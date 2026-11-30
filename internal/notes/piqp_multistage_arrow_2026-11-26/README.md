@@ -30,3 +30,13 @@ them equal to PIQP's, so the test pins two `banded_qp` problems that each change
 
 PIQP's merge loop steps past a block it has just merged, so a block is never merged twice in a
 row. The port keeps that, and no problem tried here tells the two behaviours apart.
+
+## The stage factorization on the chain-mass problem, 2026-11-30
+
+`benchmark/` holds one run of `examples/case_studies/multistage/benchmark.py --M 2,5,10 --N 10,50,100`
+on the development machine, not la015: `results.md` (status, iterations and solution against
+PIQP 0.7.0's `sparse_multistage`, generation, compilation, run time, C and object sizes),
+`record.md` (stage pattern, ordering, flops per stage and kernel source size) and the figures
+`plot.py` draws from `results.json`. Every solver solved every problem in PIQP's iterations, within
+4e-11 of its solution; the C of either backend keeps about its size from N = 10 to N = 100. The
+timings are one machine's medians, not benchmark-protocol evidence.

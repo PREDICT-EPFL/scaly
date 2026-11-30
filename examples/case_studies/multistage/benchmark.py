@@ -1,6 +1,6 @@
 """Measure the solvers that factor ``Psi`` by stages against PIQP's multistage solver on the chain-mass problem.
 
-    uv run examples/case_studies/multistage/benchmark.py [--work DIR] [--core C] [--M 2,5,10] [--N 10,100]
+    uv run examples/case_studies/multistage/benchmark.py [--work DIR] [--core C] [--M 2,5,10] [--N 10,50,100]
 
 For each chain-mass problem, one scenario, ``M`` masses and horizon ``N``, three solvers:
 
@@ -342,7 +342,7 @@ def main() -> None:
   parser.add_argument("--work", type=Path, default=HERE / "build")
   parser.add_argument("--core", type=int, default=3)
   parser.add_argument("--M", default="2,5,10", help="numbers of masses, comma separated")
-  parser.add_argument("--N", default="10,100", help="horizons, comma separated")
+  parser.add_argument("--N", default="10,50,100", help="horizons, comma separated")
   args = parser.parse_args()
   cases = [(int(M), int(N)) for M in args.M.split(",") for N in args.N.split(",")]
   args.work.mkdir(parents=True, exist_ok=True)
