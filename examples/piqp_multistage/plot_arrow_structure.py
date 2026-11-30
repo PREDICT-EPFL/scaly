@@ -21,10 +21,12 @@ from scipy import sparse
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import scaly as sc  # noqa: E402
+from scaly import linalg  # noqa: E402
 
 from piqp_multistage import MultistageKKT  # noqa: E402
 from piqp_multistage.problems import QP, banded_qp, mpc_qp  # noqa: E402
 from piqp_sparse.data import Structure, make_data  # noqa: E402
+from piqp_sparse.kkt import KKT as SparseKKT  # noqa: E402
 from piqp_sparse.utils import F64, INF  # noqa: E402
 
 # categorical slots 1 to 4 of the dataviz palette, one per kind of block, and red for a change
@@ -47,10 +49,10 @@ def x_reg(qp: QP) -> float:
   return 1.0 + max(0.0, float(np.max(off - diagonal, initial=0.0)))
 
 
-def factor(kkt: MultistageKKT, qp: QP) -> sparse.csc_array:
-  """``L`` from the generated factorization, with ``delta`` and ``z_reg`` at one and ``x_reg`` from `x_reg`."""
-  s = kkt.structure
-  _, P, A, G = Structure.from_matrices(qp.P, qp.A, qp.G)
+def factor(qp: QP) -> sparse.csc_array:
+  """``L`` from ``piqp_sparse``'s assembly of ``Psi`` and a general sparse Cholesky factorization in the given order, with ``delta`` and ``z_reg`` at one and ``x_reg`` from `x_reg`."""
+  s, P, A, G = Structure.from_matrices(qp.P, qp.A, qp.G)
+  kkt = SparseKKT(s)
   vector = lambda name, size: sc.arg(name, sc.TensorType((size,), F64))  # noqa: E731
   const = lambda value, size: sc.const(np.full(size, value))  # noqa: E731
   reg = x_reg(qp)
@@ -59,13 +61,37 @@ def factor(kkt: MultistageKKT, qp: QP) -> sparse.csc_array:
   def piqp_multistage_factor(P: sc.Expr, A: sc.Expr, G: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
     n, p, m = s.n, s.p, s.m
     data = make_data(s, P, const(0.0, n), A, const(0.0, p), G, const(-1.0, m), const(1.0, m), const(-INF, n), const(INF, n))
-    AtA = kkt.kkt.init_AtA(data)
-    L, ok = kkt.update_scalings_and_factor(data, AtA, sc.const(1.0), const(reg, n), const(1.0, m))
-    return L, ok
+    Psi = sc.pack(kkt.assemble(data, kkt.init_AtA(data), sc.const(1.0), const(reg, n), const(1.0, m)), kkt.pattern)
+    L, status = linalg.cholesky(Psi, ordering="natural")
+    return L, sc.equal(status, 0)
 
   L, ok = piqp_multistage_factor(P, A, G)
   assert bool(np.asarray(ok)), "a pivot of Psi is unusable"
   return sparse.csc_array(L)
+
+
+def dense_factor(qp: QP) -> np.ndarray:
+  """``L`` from ``piqp_dense``'s generated factorization of the same ``Psi`` as `factor`'s, every matrix dense."""
+  from piqp_dense import data as dense_data
+  from piqp_dense.kkt import KKT as DenseKKT
+
+  P, A, G = (np.asarray(M.toarray()) for M in (qp.P, qp.A, qp.G))
+  s = dense_data.Structure.of(P, A, G)
+  kkt = DenseKKT(s)
+  reg = x_reg(qp)
+  types = dense_data.raw_types(s)
+  const = lambda value, size: sc.const(np.full(size, value))  # noqa: E731
+
+  @sc.function(*(sc.arg(name, types[i]) for i, name in ((0, "P"), (2, "A"), (4, "G"))), name="piqp_multistage_dense_factor")
+  def piqp_multistage_dense_factor(P: sc.Expr, A: sc.Expr, G: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    n, p, m = s.n, s.p, s.m
+    data = dense_data.make_data(s, P, const(0.0, n), A, const(0.0, p), G, const(-1.0, m), const(1.0, m), const(-INF, n), const(INF, n))
+    factor = kkt.update_scalings_and_factor(data, kkt.init_AtA(data), sc.const(1.0), const(reg, n), const(1.0, m))
+    return factor.L, factor.ok
+
+  L, ok = piqp_multistage_dense_factor(P, A, G)
+  assert bool(np.asarray(ok)), "a pivot of Psi is not positive"
+  return np.asarray(L)
 
 
 def psi(qp: QP) -> sparse.csc_array:
@@ -80,36 +106,21 @@ def psi(qp: QP) -> sparse.csc_array:
 def _origin(kkt: MultistageKKT, kind: str, i: int) -> tuple[int, int]:
   """The top left corner of block ``kind`` of stage ``i``, whether or not the stage stores that block."""
   start, diag, _ = kkt.block_info[i]
-  rows = {"D": start, "B": start + diag, "E": kkt.structure.n - kkt.arrow_width}[kind]
+  rows = {"D": start, "B": start + diag, "E": kkt.n - kkt.arrow_width}[kind]
   return rows, start
 
 
-def stage_entries(kkt: MultistageKKT, L: sparse.csc_array) -> list[set[tuple[str, int, int]]]:
-  """For each stage, a block other than the corner, the stored entries of ``L`` in its ``D_i``, ``B_i`` and ``E_i``, as ``(kind, row, col)`` within each block."""
-  stored = np.tril(sparse.csc_array(L).toarray() != 0)
-  stages: list[set[tuple[str, int, int]]] = [set() for _ in range(len(kkt.block_info) - 1)]
-  for block in kkt.blocks:
-    if block.index == len(kkt.block_info) - 1:
-      continue
-    rows, cols = np.nonzero(stored[block.rows.start : block.rows.stop, block.cols.start : block.cols.stop])
-    stages[block.index] |= {(block.kind, int(r), int(c)) for r, c in zip(rows, cols, strict=True)}
-  return stages
-
-
-def stage_changes(kkt: MultistageKKT, L: sparse.csc_array) -> tuple[np.ndarray, np.ndarray, list[int]]:
+def stage_changes(kkt: MultistageKKT) -> tuple[np.ndarray, np.ndarray, list[int]]:
   """The entries of each stage of ``L`` absent from the previous stage, those of the previous stage absent from it, as global ``(row, col)`` pairs, and the count per stage."""
-  stages = stage_entries(kkt, L)
   added: list[tuple[int, int]] = []
   missing: list[tuple[int, int]] = []
-  counts = [0]
-  for i in range(1, len(stages)):
-    new, gone = stages[i] - stages[i - 1], stages[i - 1] - stages[i]
-    counts.append(len(new) + len(gone))
-    for target, entries in ((added, new), (missing, gone)):
-      for kind, r, c in entries:
-        # an entry of a block the previous stage has but this one lacks is drawn where it would sit
-        r0, c0 = _origin(kkt, kind, i)
-        target.append((r0 + r, c0 + c))
+  counts = [0] * kkt.stages
+  for change in kkt.stage_changes():
+    counts[change.stage] += len(change.added) + len(change.removed)
+    # an entry of a block the previous stage has but this one lacks is drawn where it would sit
+    r0, c0 = _origin(kkt, change.kind, change.stage)
+    added += [(r0 + r, c0 + c) for r, c in change.added]
+    missing += [(r0 + r, c0 + c) for r, c in change.removed]
   as_array = lambda xs: np.asarray(xs, dtype=np.int64).reshape(-1, 2)  # noqa: E731
   return as_array(added), as_array(missing), counts
 
@@ -165,11 +176,11 @@ def draw(ax, matrix: sparse.csc_array, kkt: MultistageKKT, title: str) -> None:
 
 
 def draw_changes(ax, L: sparse.csc_array, kkt: MultistageKKT) -> int:
-  added, missing, counts = stage_changes(kkt, L)
+  added, missing, counts = stage_changes(kkt)
   lower = sparse.tril(L).tocoo()
   n = L.shape[0]
   changed = sum(counts)
-  _frame(ax, kkt, n, f"L, {changed} entries differ from the previous stage")
+  _frame(ax, kkt, n, f"L, {changed} entries differ from the previous stage, in {len(kkt.changed_stages())} of {kkt.stages} stages")
   _entries(ax, lower.row, lower.col, n, MUTED)
   _entries(ax, added[:, 0], added[:, 1], n, CHANGED, scale=2.5)
   _entries(ax, missing[:, 0], missing[:, 1], n, CHANGED, scale=2.5, hollow=True)
@@ -206,9 +217,8 @@ def plot(stem: str, title: str, qp: QP, out_dir: Path) -> Path:
   from matplotlib.lines import Line2D
   from matplotlib.patches import Patch
 
-  structure, *_ = Structure.from_matrices(qp.P, qp.A, qp.G)
-  kkt = MultistageKKT(structure)
-  Psi, L = psi(qp), factor(kkt, qp)
+  kkt = MultistageKKT.from_matrices(qp.P, qp.A, qp.G)
+  Psi, L = psi(qp), factor(qp)
   assert np.allclose((L @ L.T).toarray(), Psi.toarray(), atol=1e-9 * abs(Psi).max())
   mask = kkt.block_mask()
   for name, matrix in (("Psi", Psi), ("L", L)):
@@ -223,17 +233,17 @@ def plot(stem: str, title: str, qp: QP, out_dir: Path) -> Path:
   handles += [
     Line2D([], [], marker="s", linestyle="", color=CHANGED, label="in this stage, not the previous"),
     Line2D([], [], marker="s", linestyle="", markerfacecolor="none", markeredgecolor=CHANGED, label="in the previous stage, not this")
-    if structure.n < RASTER
+    if kkt.n < RASTER
     else Line2D([], [], marker="s", linestyle="", color=MISSING_FILL, label="in the previous stage, not this"),
   ]
   fig.legend(handles=handles, loc="lower center", ncol=6, frameon=False, fontsize=9)
   stages = len(kkt.block_info) - 1
-  fig.suptitle(f"{title}\nn = {structure.n}, {stages} stages and an arrow {kkt.arrow_width} wide", fontsize=12, color=INK)
+  fig.suptitle(f"{title}\nn = {kkt.n}, {stages} stages and an arrow {kkt.arrow_width} wide", fontsize=12, color=INK)
   fig.tight_layout(rect=(0, 0.05, 1, 0.97))
   out = out_dir / f"{stem}.png"
-  fig.savefig(out, dpi=130 if structure.n < RASTER else 220)
+  fig.savefig(out, dpi=130 if kkt.n < RASTER else 220)
   plt.close(fig)
-  print(f"{stem:32s} n = {structure.n:4d}  stages = {stages:3d}  arrow = {kkt.arrow_width:3d}  changed entries = {changed:5d}  -> {out}")
+  print(f"{stem:32s} n = {kkt.n:4d}  stages = {stages:3d}  arrow = {kkt.arrow_width:3d}  changed entries = {changed:5d}  -> {out}")
   return out
 
 

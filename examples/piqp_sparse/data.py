@@ -19,7 +19,8 @@ from scipy import sparse
 
 import scaly as sc
 
-from .utils import BOOL, F64, INF, index
+from .entries import WHOLE, Entries, Read
+from .utils import BOOL, F64, INF
 
 if TYPE_CHECKING:
   from scaly.ir.types import CanonicalPattern
@@ -150,7 +151,18 @@ def data_types(s: Structure) -> tuple[sc.TensorType, ...]:
 
 
 def make_data(
-  s: Structure, P: sc.Expr, c: sc.Expr, A: sc.Expr, b: sc.Expr, G: sc.Expr, h_l: sc.Expr, h_u: sc.Expr, x_l: sc.Expr, x_u: sc.Expr
+  s: Structure,
+  P: sc.Expr,
+  c: sc.Expr,
+  A: sc.Expr,
+  b: sc.Expr,
+  G: sc.Expr,
+  h_l: sc.Expr,
+  h_u: sc.Expr,
+  x_l: sc.Expr,
+  x_u: sc.Expr,
+  *,
+  entries: Entries = WHOLE,
 ) -> Data:
   """The data PIQP's ``setup`` stores, before equilibration.
 
@@ -160,7 +172,7 @@ def make_data(
   h_l_finite, h_u_finite = h_l > -INF, h_u < INF
   disabled = ~h_l_finite & ~h_u_finite
   if s.G.nnz:
-    G = sc.where(sc.gather(disabled, index(s.G_rows)), 0.0, G)
+    G = entries.map(lambda off, g: sc.where(off, 0.0, g), Read(disabled, s.G_rows), Read(G))
   h_l = sc.where(disabled, -1.0, sc.where(h_l_finite, h_l, -INF))
   h_u = sc.where(disabled, 1.0, sc.where(h_u_finite, h_u, INF))
   x_l_mask, x_u_mask = x_l > -INF, x_u < INF

@@ -59,6 +59,43 @@ def _scalar(value: float) -> sc.Expr:
   return sc.const(float(value))
 
 
+@dataclass(frozen=True)
+class Backend:
+  """What differs between PIQP's dense and sparse modes, which share ``solver.tpp`` and ``kkt_system.tpp``.
+
+  ``kkt`` builds the KKT system of a structure, ``raw_types`` gives the types of the nine raw inputs
+  ``P, c, A, b, G, h_l, h_u, x_l, x_u``, and ``key`` the part of a structure that decides the
+  generated code. The others are the mode's ``make_data``, ``data_types``, ``scale_data`` and
+  ``reuse_scaling``. ``name`` labels the iteration table that ``verbose`` prints.
+  """
+
+  name: str
+  kkt: Callable[[Any], Any]
+  raw_types: Callable[[Any], tuple[sc.TensorType, ...]]
+  key: Callable[[Any], tuple[Any, ...]]
+  make_data: Callable[..., Data]
+  data_types: Callable[[Any], tuple[sc.TensorType, ...]]
+  scale_data: Callable[[Any, Data, Settings], tuple[Data, Scaling]]
+  reuse_scaling: Callable[[Any, Data, Scaling], Data]
+
+
+def _sparse_raw_types(s: Structure) -> tuple[sc.TensorType, ...]:
+  """The stored values of ``P``'s upper triangle, ``A`` and ``G`` in the structure's order, and the vectors."""
+  return tuple(sc.TensorType((size,), F64) for size in (s.P.nnz, s.n, s.A.nnz, s.p, s.G.nnz, s.m, s.m, s.n, s.n))
+
+
+SPARSE = Backend(
+  name="piqp_sparse",
+  kkt=KKT,
+  raw_types=_sparse_raw_types,
+  key=lambda s: (s.n, s.P.digest, s.A.digest, s.G.digest),
+  make_data=make_data,
+  data_types=data_types,
+  scale_data=scale_data,
+  reuse_scaling=reuse_scaling,
+)
+
+
 # The state of the iteration, PIQP's m_result, res_nr, prox_vars, delta_vars and m_result.info, as
 # named Scaly values. Every function below reads a state and returns the next one.
 State = dict[str, sc.Expr]
@@ -68,13 +105,15 @@ State = dict[str, sc.Expr]
 class _Method:
   """One generated solver: the iteration of ``solver.tpp`` for one structure and settings."""
 
-  structure: Structure
+  structure: Any  # the backend's structure: piqp_sparse's Structure or piqp_dense's
   settings: Settings
   name: str = "piqp_sparse"
+  backend: Backend = SPARSE
 
   @cached_property
-  def kkt(self) -> KKT:
-    return KKT(self.structure)
+  def kkt(self) -> Any:
+    """The backend's KKT system: ``KKT`` here, ``piqp_dense``'s dense one there."""
+    return self.backend.kkt(self.structure)
 
   @cached_property
   def kkt_system(self) -> KKTSystem:
@@ -320,14 +359,14 @@ class _Method:
     out = self._factor_kernel({f"st_{k}": st[k] for k in self._FACTOR_STATE} | dict(p))
     st = dict(st) | {k: out[f"st_{k}"] for k in self._FACTOR_STATE[:5]}
     scalings = Scalings(**{k: out[f"scalings_{k}"] for k in Scalings._fields})
-    factor = Factor(**{k: out[f"factor_{k}"] for k in Factor._fields})
+    factor = self.kkt.Factor(**{k: out[f"factor_{k}"] for k in self.kkt.Factor._fields})
     return st, scalings, factor, out["failed"], out["changed"]
 
   @cached_property
   def _solve_kernel(self) -> Kernel:
     def run(inputs: State) -> State:
       scalings = Scalings(**{k: inputs[f"scalings_{k}"] for k in Scalings._fields})
-      factor = Factor(**{k: inputs[f"factor_{k}"] for k in Factor._fields})
+      factor = self.kkt.Factor(**{k: inputs[f"factor_{k}"] for k in self.kkt.Factor._fields})
       rhs = Variables(*(inputs[f"rhs_{k}"] for k in Variables._fields))
       return self.kkt_system.solve(self.data(inputs), inputs["AtA"], scalings, factor, rhs)._asdict()
 
@@ -343,9 +382,6 @@ class _Method:
   def _factor_kkt(self, st: State, p: State) -> tuple[State, Scalings, Factor, sc.Expr, sc.Expr]:
     settings, data = self.settings, self.data(p)
     v = self.variables(st)
-    # The factor's pattern, for the loop's initial carry; the traced factorization is unused.
-    L_pattern = self.kkt.update_scalings_and_factor(data, p["AtA"], _scalar(1.0), zeros(self.structure.n), _ones_like(v.s_l)).L.type.pattern
-    assert L_pattern is not None
     attempt = {
       "refine": st["refine"],
       "rho": st["rho"],
@@ -355,9 +391,8 @@ class _Method:
       "changed": const_bool(False),
       "ok": const_bool(False),
       "failed": const_bool(False),
-      "L": sc.pack(zeros(L_pattern.nnz), L_pattern),
-      "d": zeros(self.structure.n),
-    }
+    } | self.kkt.empty_factor(data, p["AtA"])
+    parts = [k for k in self.kkt.Factor._fields if k != "ok"]
     params = dict(p) | {f"var_{k}": st[k] for k in ("z_l", "z_u", "z_bl", "z_bu", "s_l", "s_u", "s_bl", "s_bu")}
 
     def keep_going(a: State, _: State) -> sc.Expr:
@@ -376,7 +411,8 @@ class _Method:
       out["reg_limit"] = sc.where(retry, std_min(10.0 * a["reg_limit"], settings.eps_abs), a["reg_limit"])
       out["changed"] = a["changed"] | retry
       out["failed"] = failed_now & a["refine"] & ~retry
-      out["ok"], out["L"], out["d"] = factor.ok, factor.L, factor.d
+      out["ok"] = factor.ok
+      out |= {k: getattr(factor, k) for k in parts}
       return out
 
     final = loop(keep_going, attempt_factor, attempt, params, settings.max_factor_retires + 2, "factor_kkt")
@@ -385,7 +421,7 @@ class _Method:
       st[k] = final[k]
     st["factor_retires"] = sc.where(final["failed"], st["factor_retires"], const_int(0))
     scalings = self.kkt_system.update_scalings(data, st["refine"], st["rho"], st["delta"], v)
-    return st, scalings, Factor(final["L"], final["d"], final["ok"]), final["failed"], final["changed"]
+    return st, scalings, self.kkt.Factor(**{k: final[k] for k in parts}, ok=final["ok"]), final["failed"], final["changed"]
 
   def _factor_variables(self, q: State) -> Variables:
     n, p = self.structure.n, self.structure.p
@@ -493,7 +529,7 @@ class _Method:
     if settings.verbose:
       st["primal_obj"] = sc.print(
         # sc.print returns its first value, which takes primal_obj's place in the state.
-        "piqp_sparse prim_obj={} iter={} dual_obj={} duality_gap={} prim_res={} dual_res={} rho={} delta={} mu={} p_step={} d_step={}",
+        self.backend.name + " prim_obj={} iter={} dual_obj={} duality_gap={} prim_res={} dual_res={} rho={} delta={} mu={} p_step={} d_step={}",
         st["primal_obj"],
         st["iter"],
         st["dual_obj"],
@@ -593,7 +629,7 @@ class _Method:
     data = self.data(p)
     present = self.inequality_count(data) > 0.0
     operands = st | p | {f"res_{k}": v for k, v in res.items()} | {f"kkt_{f}": v for f, v in scalings._asdict().items()}
-    operands |= {"kkt_L": factor.L, "kkt_d": factor.d}
+    operands |= {f"kkt_{k}": v for k, v in self.kkt_system.factor_parts(factor).items()}
 
     def unpack(o: State) -> tuple[State, State, State, Scalings, Factor]:
       q = {k: o[k] for k in p}
@@ -602,7 +638,7 @@ class _Method:
         q,
         {k: o[f"res_{k}"] for k in _RESIDUALS},
         Scalings(*(o[f"kkt_{f}"] for f in Scalings._fields)),
-        Factor(o["kkt_L"], o["kkt_d"], const_bool(True)),
+        self.kkt_system.factor_of({k: o[f"kkt_{k}"] for k in self.kkt.Factor._fields if k != "ok"}),
       )
 
     return branch(present, operands, lambda o: self.full_step(*unpack(o)), lambda o: self.predictor_corrector_step(*unpack(o)), Layout.of(st), "inequalities")
@@ -756,13 +792,11 @@ class _Method:
   # The generated Functions.
 
   def _raw_inputs(self) -> Any:
-    s = self.structure
-    sizes = dict(zip(RAW_INPUTS, (s.P.nnz, s.n, s.A.nnz, s.p, s.G.nnz, s.m, s.m, s.n, s.n), strict=True))
-    return Layout(RAW_INPUTS, tuple(sc.TensorType((size,), F64) for size in sizes.values()), "raw_")
+    return Layout(RAW_INPUTS, self.backend.raw_types(self.structure), "raw_")
 
   @cached_property
   def _data_layout(self) -> Layout:
-    return Layout(Data._fields, data_types(self.structure), "data_")
+    return Layout(Data._fields, self.backend.data_types(self.structure), "data_")
 
   @cached_property
   def _scaling_layout(self) -> Layout:
@@ -770,7 +804,7 @@ class _Method:
 
   @cached_property
   def _AtA_type(self) -> sc.TensorType:
-    return sc.TensorType((len(self.kkt._AtA.rows),), F64)
+    return self.kkt.AtA_type
 
   @cached_property
   def setup_function(self) -> sc.Function:
@@ -780,8 +814,8 @@ class _Method:
 
     @sc.function(raw.tree(), outputs=outputs, name=f"{self.name}_setup")
     def setup(tree: Any) -> Any:
-      data = make_data(self.structure, **raw.unpack(tree))
-      data, scaling = scale_data(self.structure, data, self.settings)
+      data = self.backend.make_data(self.structure, **raw.unpack(tree))
+      data, scaling = self.backend.scale_data(self.structure, data, self.settings)
       return data_layout.pack(data._asdict()), scaling_layout.pack(scaling._asdict()), self.kkt.init_AtA(data)
 
     return setup
@@ -794,8 +828,8 @@ class _Method:
 
     @sc.function(raw.tree(), scaling_layout.tree(), outputs=outputs, name=f"{self.name}_update")
     def update(tree: Any, scaling_tree: Any) -> Any:
-      data = make_data(self.structure, **raw.unpack(tree))
-      data = reuse_scaling(self.structure, data, Scaling(**scaling_layout.unpack(scaling_tree)))
+      data = self.backend.make_data(self.structure, **raw.unpack(tree))
+      data = self.backend.reuse_scaling(self.structure, data, Scaling(**scaling_layout.unpack(scaling_tree)))
       return data_layout.pack(data._asdict()), self.kkt.init_AtA(data)
 
     return update
@@ -826,17 +860,13 @@ def _scaly_status(status: sc.Expr) -> sc.Expr:
   return out
 
 
-def _ones_like(x: sc.Expr) -> sc.Expr:
-  return sc.const(np.ones(x.shape))
-
-
 _METHODS: dict[tuple[Any, ...], _Method] = {}
 
 
-def _method(structure: Structure, settings: Settings, name: str = "piqp_sparse") -> _Method:
-  key = (structure.n, structure.P.digest, structure.A.digest, structure.G.digest, settings, name)
+def _method(structure: Any, settings: Settings, name: str = "piqp_sparse", backend: Backend = SPARSE) -> _Method:
+  key = (backend.name, *backend.key(structure), settings, name)
   if (cached := _METHODS.get(key)) is None:
-    cached = _METHODS[key] = _Method(structure, settings, name)
+    cached = _METHODS[key] = _Method(structure, settings, name, backend)
   return cached
 
 
@@ -886,9 +916,30 @@ class SparseSolver:
   ``setup`` or ``update``.
   """
 
+  backend: Backend = SPARSE
+
+  @staticmethod
+  def _matrices(P: Any, A: Any, G: Any) -> tuple[Any, Any, Any]:
+    """``P``, ``A`` and ``G`` as the backend takes them, an absent ``A`` or ``G`` with no rows."""
+    P = sparse.csc_array(P)
+    n = P.shape[0]
+    A = sparse.csc_array((0, n)) if A is None else sparse.csc_array(A)
+    G = sparse.csc_array((0, n)) if G is None else sparse.csc_array(G)
+    return P, A, G
+
+  @staticmethod
+  def _structure_of(P: Any, A: Any, G: Any) -> tuple[Any, Any, Any, Any]:
+    """The structure of the three matrices and their raw values."""
+    return Structure.from_matrices(P, A, G)
+
+  @staticmethod
+  def _values(structure: Any, name: str, matrix: Any) -> Any:
+    """The raw values of a new ``P``, ``A`` or ``G``, which must keep the structure."""
+    return structure.values(name, sparse.csc_array(matrix))
+
   def __init__(self, settings: Settings | None = None) -> None:
     self.settings = settings or Settings()
-    self._structure: Structure | None = None
+    self._structure: Any = None
     self._raw: dict[str, np.ndarray] = {}
     self._scaled: Any = None
     self._result: Result | None = None
@@ -912,19 +963,17 @@ class SparseSolver:
     x_u: Any = None,
   ) -> None:
     """Generate the solver for the patterns of ``P`` (its upper triangle), ``A`` and ``G``, and equilibrate the data."""
-    P = sparse.csc_array(P)
+    P, A, G = self._matrices(P, A, G)
     n = P.shape[0]
     if P.shape != (n, n):
       raise ValueError("P must be square")
-    A = sparse.csc_array((0, n)) if A is None else sparse.csc_array(A)
-    G = sparse.csc_array((0, n)) if G is None else sparse.csc_array(G)
     if A.shape[1] != n or G.shape[1] != n:
       raise ValueError("A and G must have one column per variable")
     if G.shape[0] and h_l is None and h_u is None:
       raise ValueError("h_l or h_u should be provided")
     if A.shape[0] and b is None:
       raise ValueError("b must be provided with A")
-    structure, P_values, A_values, G_values = Structure.from_matrices(P, A, G)
+    structure, P_values, A_values, G_values = self._structure_of(P, A, G)
     self._structure = structure
     self._raw = {
       "P": P_values,
@@ -958,7 +1007,7 @@ class SparseSolver:
     matrices = {"P": P, "A": A, "G": G}
     for name, matrix in matrices.items():
       if matrix is not None:
-        self._raw[name] = s.values(name, sparse.csc_array(matrix))
+        self._raw[name] = self._values(s, name, matrix)
     vectors = {"c": (c, s.n), "b": (b, s.p), "h_l": (h_l, s.m), "h_u": (h_u, s.m), "x_l": (x_l, s.n), "x_u": (x_u, s.n)}
     for name, (value, size) in vectors.items():
       if value is not None:
@@ -968,7 +1017,7 @@ class SparseSolver:
 
   def _scale(self, reuse: bool) -> None:
     assert self._structure is not None
-    method = _method(self._structure, self.settings)
+    method = _method(self._structure, self.settings, self.backend.name, self.backend)
     nested = pack_raw(*(self._raw[name] for name in RAW_INPUTS))
     if reuse and self._scaled is not None:
       data, AtA = method.update_function(nested, self._scaled[1])
@@ -982,7 +1031,7 @@ class SparseSolver:
       raise RuntimeError("Solver not setup yet")
     if not self.settings.verify_settings():
       return Status.INVALID_SETTINGS
-    method = _method(self._structure, self.settings)
+    method = _method(self._structure, self.settings, self.backend.name, self.backend)
     variables, status, info = method.solve_function(*self._scaled)
     values = dict(zip(Variables._fields, _leaves(variables), strict=True))
     stats = dict(zip(INFO_FIELDS, _leaves(info), strict=True))

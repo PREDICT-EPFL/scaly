@@ -1,13 +1,13 @@
-"""The multistage KKT system, PIQP 0.7.0's ``sparse::MultistageKKT``, up to the factorization.
+"""The multistage structure of a KKT system, PIQP 0.7.0's ``sparse::MultistageKKT`` up to its factorization: the same for ``piqp_sparse`` and ``piqp_dense``.
 
-The condensed matrix is ``piqp_sparse``'s,
+The condensed matrix of both examples is
 
     Psi = P + diag(x_reg) + A^T A / delta + G^T diag(z_reg)^-1 G,
 
-kept in the given order of the variables instead of an AMD ordering. For a problem written stage
-after stage, ``Psi`` is then block tridiagonal with an arrow: the variables coupled to every stage,
-such as a parameter shared by all stages, collect in a dense border at the end. PIQP's
-``extract_arrow_structure`` finds that structure from the pattern of ``Psi`` alone:
+kept in the given order of the variables. For a problem written stage after stage, ``Psi`` is then
+block tridiagonal with an arrow: the variables coupled to every stage, such as a parameter shared
+by all stages, collect in a dense border at the end. PIQP's ``extract_arrow_structure`` finds that
+structure from the pattern of ``Psi`` alone:
 
     [D_1                                  ]
     [B_1 D_2                              ]
@@ -18,25 +18,29 @@ such as a parameter shared by all stages, collect in a dense border at the end. 
     [E_1 E_2 E_3 ... E_N-3 E_N-2 E_N-1 D_N]
 
 and a Cholesky factor of ``Psi`` in this order keeps it: the fill of ``L`` stays inside the blocks.
-As in PIQP, the structure depends only on the patterns and is decided when the solver is
-generated. Here the factorization is still the general sparse one, ``scaly.linalg.cholesky`` in
-natural order; the block recursion over the stages comes next.
+
+Everything here reads only that pattern, so a sparse ``piqp_sparse`` structure and the nonzero
+entries of ``piqp_dense``'s matrices give the same analysis: the blocks, the symbolic pattern of
+``L``, and where consecutive stages differ (`MultistageKKT.stage_changes`) or can share a kernel
+(`MultistageKKT.stage_kernels`). The one choice that depends on how the blocks are factored is the
+flop model that places the arrow, a `BlockCost`. ``stages.py`` factors the blocks, and
+``backends.py`` connects that factorization to each solver.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import TYPE_CHECKING, NamedTuple
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
+from scipy import sparse
 
-import scaly as sc
-from scaly import linalg
+from scaly.linalg import symbolic
 
-from piqp_sparse.data import Data, Structure
+from piqp_sparse.data import Structure
 from piqp_sparse.kkt import KKT
-from piqp_sparse.utils import all_true
 
 if TYPE_CHECKING:
   from scaly.ir.types import CanonicalPattern
@@ -50,13 +54,6 @@ class BlockInfo(NamedTuple):
   off_diag_size: int
 
 
-class Factor(NamedTuple):
-  """``Psi``'s factorization ``Psi = L L^T`` in the given order and whether every pivot is usable."""
-
-  L: sc.Expr
-  ok: sc.Expr
-
-
 class Block(NamedTuple):
   """One block of the lower triangle: ``kind`` is ``"D"``, ``"B"`` or ``"E"``, ``index`` counts from zero, and the block spans ``rows`` by ``cols``."""
 
@@ -64,6 +61,60 @@ class Block(NamedTuple):
   index: int
   rows: range
   cols: range
+
+
+class StageChange(NamedTuple):
+  """Where block ``kind`` of stage ``stage`` of ``L`` differs from the previous stage's.
+
+  ``shape`` and ``previous_shape`` are the block's shape in the two stages, ``None`` for a stage
+  without that block. ``added`` and ``removed`` are the entries, as ``(row, col)`` within the block,
+  that this stage stores and the previous does not, and the other way around.
+  """
+
+  stage: int
+  kind: str
+  shape: tuple[int, int] | None
+  previous_shape: tuple[int, int] | None
+  added: tuple[tuple[int, int], ...]
+  removed: tuple[tuple[int, int], ...]
+
+
+class BlockKernel(NamedTuple):
+  """One kernel for blocks of one kind: the pattern it computes, and the stages that run it.
+
+  ``shape`` and ``entries``, as ``(row, col)`` within the block, are the pattern of the stage it
+  was taken from. ``padded`` names, for each other stage whose pattern is smaller, the entries the
+  kernel computes that the stage does not store, which that stage passes as zeros.
+  """
+
+  kind: str
+  shape: tuple[int, int]
+  entries: frozenset[tuple[int, int]]
+  stages: tuple[int, ...]
+  padded: dict[int, tuple[tuple[int, int], ...]]
+
+
+class StageRun(NamedTuple):
+  """Consecutive stages ``first`` to ``last`` that run the same kernel for each kind, by its position in ``StageKernels``; ``None`` for a kind the stages lack."""
+
+  first: int
+  last: int
+  D: int | None
+  B: int | None
+  E: int | None
+
+
+class StageKernels(NamedTuple):
+  """The kernels each kind of block needs, which stage runs which, and the runs of stages that share all three: what one loop over stages can compute."""
+
+  D: tuple[BlockKernel, ...]
+  B: tuple[BlockKernel, ...]
+  E: tuple[BlockKernel, ...]
+  runs: tuple[StageRun, ...]
+
+  def kernel_of(self, kind: str, stage: int) -> int | None:
+    """The position, in ``self.D``, ``self.B`` or ``self.E``, of the kernel ``stage`` runs for ``kind``, or ``None`` when it has no such block."""
+    return next((k for k, kernel in enumerate(getattr(self, kind)) if stage in kernel.stages), None)
 
 
 # PIQP counts flops in `usize`, an unsigned 64-bit integer, and compares differences of such
@@ -95,6 +146,26 @@ def flops_potrf(n: int) -> int:
   return _usize(_usize(n) * _usize(n) * _usize(n)) // 3
 
 
+class BlockCost(NamedTuple):
+  """The flop counts of the four block operations, from which `extract_arrow_structure` decides whether an entry grows a block or widens the arrow.
+
+  The counts depend on how the blocks are factored, not on which solver assembles ``Psi``.
+  ``DENSE_BLOCKS`` is PIQP's, for kernels that compute every entry of a block, as BLASFEO's and
+  ``stages.py``'s do: both ``piqp_sparse`` and ``piqp_dense`` factor by stages with them. A kernel
+  that computes only a block's pattern would need counts over that pattern instead; in the given
+  order its flops are the same whichever way an entry goes, so the arrow would then have to be
+  chosen by another rule.
+  """
+
+  gemm: Callable[[int, int, int], int]
+  trsm: Callable[[int, int], int]
+  syrk: Callable[[int, int], int]
+  potrf: Callable[[int], int]
+
+
+DENSE_BLOCKS = BlockCost(flops_gemm, flops_trsm, flops_syrk, flops_potrf)
+
+
 @dataclass
 class _Cursor:
   """PIQP's ``block_structure_info``: the block being grown and the arrow so far."""
@@ -106,7 +177,7 @@ class _Cursor:
   arrow_width: int = 0
 
 
-def extract_arrow_structure(pattern: CanonicalPattern) -> tuple[BlockInfo, ...]:
+def extract_arrow_structure(pattern: CanonicalPattern, cost: BlockCost = DENSE_BLOCKS) -> tuple[BlockInfo, ...]:
   """PIQP's ``extract_arrow_structure``: the blocks of a symmetric pattern, the last one the corner of the arrow.
 
   ``pattern`` is the upper triangle of ``Psi``, row-major, with its diagonal stored. PIQP walks
@@ -115,7 +186,7 @@ def extract_arrow_structure(pattern: CanonicalPattern) -> tuple[BlockInfo, ...]:
   flops, widens the arrow so that the entry falls in the border instead. It closes a block once
   the diagonal part is at least twice the coupling to the next one, once the next row would grow
   it, or at the arrow. Blocks split in two are merged at the end, which saves kernel calls and no
-  flops.
+  flops. ``cost`` counts the flops, PIQP's dense ones by default.
   """
   n = pattern.shape[0]
   rows = np.asarray(pattern.rows, dtype=np.int64)
@@ -146,9 +217,9 @@ def extract_arrow_structure(pattern: CanonicalPattern) -> tuple[BlockInfo, ...]:
         # L_i = chol(D_i - C_{i-1} C_{i-1}^T), C_i = B_i L_i^-T
         flops_tridiag_new = (
           flops_tridiag
-          + flops_syrk(new_diag_block_size, nxt.prev_diag_block_size)
-          + flops_potrf(new_diag_block_size)
-          + flops_trsm(new_diag_block_size, new_off_diag_block_size)
+          + cost.syrk(new_diag_block_size, nxt.prev_diag_block_size)
+          + cost.potrf(new_diag_block_size)
+          + cost.trsm(new_diag_block_size, new_off_diag_block_size)
         )
 
         # the dense kernels work on blocks at least 4 wide, so the arrow is counted in multiples of 4
@@ -157,17 +228,17 @@ def extract_arrow_structure(pattern: CanonicalPattern) -> tuple[BlockInfo, ...]:
         flops_arrow = (
           arrow_width_flops * flops_arrow_normalized_no_syrk
           + arrow_width_flops * arrow_width_flops * flops_arrow_normalized_syrk
-          + flops_potrf(arrow_width_flops)
+          + cost.potrf(arrow_width_flops)
         )
         flops_arrow_new = (
           new_arrow_width_flops * flops_arrow_normalized_no_syrk
           + new_arrow_width_flops * new_arrow_width_flops * flops_arrow_normalized_syrk
           # F_i = (E_i - F_{i-1} C_{i-1}^T) L_i^-T
-          + flops_gemm(new_arrow_width_flops, nxt.prev_diag_block_size, new_diag_block_size)
-          + flops_trsm(new_diag_block_size, new_arrow_width_flops)
+          + cost.gemm(new_arrow_width_flops, nxt.prev_diag_block_size, new_diag_block_size)
+          + cost.trsm(new_diag_block_size, new_arrow_width_flops)
           # L_N = chol(D_N - sum F_i F_i^T)
-          + flops_syrk(new_arrow_width_flops, new_diag_block_size)
-          + flops_potrf(new_arrow_width_flops)
+          + cost.syrk(new_arrow_width_flops, new_diag_block_size)
+          + cost.potrf(new_arrow_width_flops)
         )
 
         # grow the diagonal block, or give the entry to the arrow
@@ -200,12 +271,12 @@ def extract_arrow_structure(pattern: CanonicalPattern) -> tuple[BlockInfo, ...]:
 
     if hit_optimal_ratio or at_end or next_block_grows():
       blocks.append(BlockInfo(cur.diag_block_start, cur.diag_block_size, cur.off_diag_block_size))
-      flops_tridiag += flops_syrk(cur.diag_block_size, cur.prev_diag_block_size + 1)
-      flops_tridiag += flops_potrf(cur.diag_block_size)
-      flops_tridiag += flops_trsm(cur.diag_block_size, cur.off_diag_block_size)
-      flops_arrow_normalized_no_syrk += flops_gemm(1, cur.prev_diag_block_size, cur.diag_block_size)
-      flops_arrow_normalized_no_syrk += flops_trsm(cur.diag_block_size, 1)
-      flops_arrow_normalized_syrk += flops_syrk(1, cur.diag_block_size)
+      flops_tridiag += cost.syrk(cur.diag_block_size, cur.prev_diag_block_size + 1)
+      flops_tridiag += cost.potrf(cur.diag_block_size)
+      flops_tridiag += cost.trsm(cur.diag_block_size, cur.off_diag_block_size)
+      flops_arrow_normalized_no_syrk += cost.gemm(1, cur.prev_diag_block_size, cur.diag_block_size)
+      flops_arrow_normalized_no_syrk += cost.trsm(cur.diag_block_size, 1)
+      flops_arrow_normalized_syrk += cost.syrk(1, cur.diag_block_size)
       close_block(cur)
 
     # the last block before the arrow
@@ -231,26 +302,74 @@ def extract_arrow_structure(pattern: CanonicalPattern) -> tuple[BlockInfo, ...]:
   return tuple(blocks)
 
 
+def _lower_nonzeros(L: Any) -> sparse.csc_array:
+  """Which entries of a factor, dense or sparse, are nonzero on and below the diagonal."""
+  lower = sparse.tril(sparse.csc_array(L)).tocsc()
+  lower.eliminate_zeros()
+  return sparse.csc_array(lower != 0)
+
+
+def _fits(kind: str, stage: int, pattern: tuple[tuple[int, int], frozenset[tuple[int, int]]], kernel: tuple[tuple[int, int], frozenset[tuple[int, int]]], block_info: tuple[BlockInfo, ...]) -> bool:
+  """Whether ``stage``'s block of ``kind`` is the kernel's pattern with entries left out, padded as `MultistageKKT.stage_kernels` allows."""
+  (rows, cols), entries = pattern
+  (kernel_rows, kernel_cols), kernel_entries = kernel
+  if kind == "B":
+    shape_fits = cols == kernel_cols and rows <= kernel_rows <= block_info[stage + 1].diag_size
+  else:
+    shape_fits = (rows, cols) == (kernel_rows, kernel_cols)
+  return shape_fits and entries <= kernel_entries
+
+
+def _cover(kind: str, patterns: tuple[dict[str, Any], ...], block_info: tuple[BlockInfo, ...]) -> tuple[BlockKernel, ...]:
+  """Greedily, the stages' own patterns of ``kind`` that every stage with such a block fits, each assigning the stages it covers."""
+  present = {i: stage[kind] for i, stage in enumerate(patterns) if kind in stage}
+  candidates = list(dict.fromkeys(present.values()))  # distinct patterns, in order of first appearance
+  remaining, kernels = set(present), []
+  while remaining:
+
+    def covered(kernel: tuple[tuple[int, int], frozenset[tuple[int, int]]]) -> list[int]:
+      return sorted(i for i in remaining if _fits(kind, i, present[i], kernel, block_info))
+
+    # the pattern the most remaining stages fit; on a tie, the one more stages have exactly, then the first
+    best = max(candidates, key=lambda k: (len(covered(k)), sum(present[i] == k for i in remaining), -candidates.index(k)))
+    stages = covered(best)
+    shape, entries = best
+    padded = {i: tuple(sorted(entries - present[i][1])) for i in stages if present[i] != best}
+    kernels.append(BlockKernel(kind, shape, entries, tuple(stages), padded))
+    remaining -= set(stages)
+  return tuple(sorted(kernels, key=lambda k: k.stages[0]))
+
+
 @dataclass(frozen=True, eq=False)
 class MultistageKKT:
-  """The multistage KKT system of one QP structure."""
+  """The multistage structure of ``Psi``, from its pattern alone: the same object for ``piqp_sparse`` and ``piqp_dense``.
 
-  structure: Structure
+  ``pattern`` is ``Psi``'s upper triangle in the given order of the variables; `of_structure` and
+  `from_matrices` build it from either solver's problem. ``cost`` is the flop model that places
+  the arrow.
+  """
 
-  @cached_property
-  def kkt(self) -> KKT:
-    """``piqp_sparse``'s condensed system, which holds the pattern and the assembly of ``Psi``."""
-    return KKT(self.structure)
+  pattern: CanonicalPattern
+  cost: BlockCost = DENSE_BLOCKS
 
-  @cached_property
-  def pattern(self) -> CanonicalPattern:
-    """``Psi``'s upper triangle, in the given order of the variables."""
-    return self.kkt.pattern
+  @classmethod
+  def of_structure(cls, structure: Structure, cost: BlockCost = DENSE_BLOCKS) -> MultistageKKT:
+    """From ``piqp_sparse``'s structure: the pattern of ``Psi`` its KKT system assembles."""
+    return cls(KKT(structure).pattern, cost)
+
+  @classmethod
+  def from_matrices(cls, P: Any, A: Any, G: Any, cost: BlockCost = DENSE_BLOCKS) -> MultistageKKT:
+    """From ``P``, ``A`` and ``G``, sparse or dense: the stored entries of a sparse matrix, the nonzero ones of a dense array, ``P``'s upper triangle."""
+    return cls.of_structure(Structure.from_matrices(P, A, G)[0], cost)
+
+  @property
+  def n(self) -> int:
+    return self.pattern.shape[0]
 
   @cached_property
   def block_info(self) -> tuple[BlockInfo, ...]:
     """PIQP's ``block_info``, which its constructor computes first."""
-    return extract_arrow_structure(self.pattern)
+    return extract_arrow_structure(self.pattern, self.cost)
 
   @property
   def arrow_width(self) -> int:
@@ -263,7 +382,7 @@ class MultistageKKT:
     As in PIQP's ``construct_kkt_fac``, there is a ``B_i`` for every block but the last two, and
     it spans only the first ``off_diag_size`` rows of the next block.
     """
-    n, info = self.structure.n, self.block_info
+    n, info = self.n, self.block_info
     arrow = range(n - self.arrow_width, n)
     out = []
     for i, (start, diag, off) in enumerate(info):
@@ -277,19 +396,96 @@ class MultistageKKT:
 
   def block_mask(self) -> np.ndarray:
     """Which entries of the lower triangle the blocks cover."""
-    n = self.structure.n
+    n = self.n
     mask = np.zeros((n, n), dtype=bool)
     for block in self.blocks:
       mask[block.rows.start : block.rows.stop, block.cols.start : block.cols.stop] = True
     return np.tril(mask)
 
-  # Values.
+  # The pattern of L, stage by stage.
 
-  def update_scalings_and_factor(self, data: Data, AtA: sc.Expr, delta: sc.Expr, x_reg: sc.Expr, z_reg: sc.Expr) -> Factor:
-    """Assemble ``Psi`` as ``piqp_sparse`` does and factor it in the given order, as PIQP's ``factor_kkt`` does by blocks.
+  @cached_property
+  def factor_pattern(self) -> sparse.csc_array:
+    """The lower pattern of ``L``, its diagonal included: the structural pattern a Cholesky factorization of ``Psi`` in the given order stores.
 
-    Success means every pivot is usable, as PIQP's ``blasfeo_dpotrf_l`` reports.
+    It is the structural pattern of the symbolic analysis in the given order, the one the generated
+    factorization stores, so an entry that cancels numerically is still in it.
     """
-    Psi = sc.pack(self.kkt.assemble(data, AtA, delta, x_reg, z_reg), self.pattern)
-    L, status = linalg.cholesky(Psi, ordering="natural")
-    return Factor(L, all_true(sc.equal(status, 0)))
+    analysis = symbolic.ldl(self.pattern, "natural")
+    n = analysis.n
+    rows = np.concatenate([np.asarray(analysis.l_rows, dtype=np.int64), np.arange(n)])
+    cols = np.concatenate([np.repeat(np.arange(n), np.diff(analysis.l_ptr)), np.arange(n)])
+    return sparse.csc_array((np.ones(len(rows), dtype=bool), (rows, cols)), shape=(n, n))
+
+  @property
+  def stages(self) -> int:
+    """The number of stages, the blocks before the corner of the arrow."""
+    return len(self.block_info) - 1
+
+  def stage_patterns(self, L: Any = None) -> tuple[dict[str, tuple[tuple[int, int], frozenset[tuple[int, int]]]], ...]:
+    """For each stage, the shape of its ``D_i``, ``B_i`` and ``E_i`` and the entries ``L`` stores in each, as ``(row, col)`` within the block.
+
+    ``L`` defaults to ``factor_pattern``. Any other factor, a NumPy array or a SciPy matrix, counts
+    its nonzero entries on and below the diagonal: the dense factor of ``piqp_dense`` stores every
+    entry, and its nonzeros are the pattern to compare. A stage without a ``B_i`` or ``E_i`` has no
+    key for it.
+    """
+    L = self.factor_pattern if L is None else _lower_nonzeros(L)
+    stages: list[dict[str, tuple[tuple[int, int], frozenset[tuple[int, int]]]]] = [{} for _ in range(self.stages)]
+    for block in self.blocks:
+      if block.index == self.stages:
+        continue
+      local = L[block.rows.start : block.rows.stop, block.cols.start : block.cols.stop].tocoo()
+      entries = frozenset(zip(local.row.tolist(), local.col.tolist(), strict=True))
+      stages[block.index][block.kind] = ((len(block.rows), len(block.cols)), entries)
+    return tuple(stages)
+
+  def stage_changes(self, L: Any = None) -> tuple[StageChange, ...]:
+    """Every block of ``L`` whose shape or pattern differs from the same block of the previous stage, by stage and then ``D``, ``B``, ``E``.
+
+    ``L`` is as in `stage_patterns`. Stage 0 has no previous stage and is never flagged. A loop over
+    the stages can share one body only between stages that no change separates.
+    """
+    patterns = self.stage_patterns(L)
+    changes = []
+    for i in range(1, len(patterns)):
+      for kind in ("D", "B", "E"):
+        shape, entries = patterns[i].get(kind, (None, frozenset()))
+        previous_shape, previous = patterns[i - 1].get(kind, (None, frozenset()))
+        if shape != previous_shape or entries != previous:
+          changes.append(StageChange(i, kind, shape, previous_shape, tuple(sorted(entries - previous)), tuple(sorted(previous - entries))))
+    return tuple(changes)
+
+  def changed_stages(self, L: Any = None) -> tuple[int, ...]:
+    """The stages whose ``L`` blocks differ from the previous stage's in shape or pattern; ``L`` is as in `stage_patterns`."""
+    return tuple(sorted({change.stage for change in self.stage_changes(L)}))
+
+  def stage_kernels(self, L: Any = None) -> StageKernels:
+    """The fewest kernels per kind of block that compute every stage, a stage running a kernel whose pattern contains its own.
+
+    After `stage_changes`, which flags every stage whose pattern differs from the previous one,
+    this finds which of those differences only need zeros: a stage fits a kernel when its pattern
+    is the kernel's with some entries left out, which the stage then passes as zeros, as the first
+    stage of the chain-mass problem does with the one row of its ``B_0`` that the others store.
+
+    - ``D_i`` and ``E_i`` fit a kernel of their own shape. A diagonal block padded with rows and
+      columns would have zero pivots, and ``E_i``'s rows are the arrow and its columns the stage's.
+    - ``B_i`` fits a kernel with as many columns and at least as many rows, as long as the next
+      block has those rows: the extra rows are rows of ``D_{i+1}``, which hold zeros in ``Psi``.
+
+    The kernels' patterns are stages' own, chosen greedily: each time, the pattern that the most
+    remaining stages fit, so a kernel never computes more than the largest stage it serves.
+    ``runs`` lists the consecutive stages that run the same three kernels. ``L`` is as in
+    `stage_patterns`.
+    """
+    patterns = self.stage_patterns(L)
+    kernels = {kind: _cover(kind, patterns, self.block_info) for kind in ("D", "B", "E")}
+    table = StageKernels(kernels["D"], kernels["B"], kernels["E"], ())
+    runs: list[StageRun] = []
+    for i in range(self.stages):
+      ids = (table.kernel_of("D", i), table.kernel_of("B", i), table.kernel_of("E", i))
+      if runs and (runs[-1].D, runs[-1].B, runs[-1].E) == ids and runs[-1].last == i - 1:
+        runs[-1] = runs[-1]._replace(last=i)
+      else:
+        runs.append(StageRun(i, i, *ids))
+    return table._replace(runs=tuple(runs))
