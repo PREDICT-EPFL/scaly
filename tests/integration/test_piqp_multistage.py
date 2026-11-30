@@ -272,7 +272,7 @@ def test_stage_factorization_follows_piqp(backend, M, N):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_stage_code_is_the_same_at_every_horizon(backend, tmp_path):
-  """The generated C defines each kernel the same number of times at horizons 15 and 40, and loops over the stages."""
+  """The generated C defines the same stage functions at horizons 15 and 40, one body for each loop over the stages."""
   import re
 
   from scaly.codegen import write_module
@@ -287,10 +287,9 @@ def test_stage_code_is_the_same_at_every_horizon(backend, tmp_path):
     text = (tmp_path / f"chain_mass_{backend}_N{N}_solve.c").read_text()
     definitions[N] = sorted(re.findall(r"^static inline void (ms_[a-z]+_(?:D|B|E|corner|stage))_\w*_raw\(", text, flags=re.MULTILINE))
     assert re.search(rf"< {N - 2}; \+\+i_loop\w*\)", text), "the regular stages run in a loop"
-  # regular and last stage of factor_D and factor_E; one factor_B for every stage, the first included
+  # one body per loop over the stages; the regular stages' kernels may be written into it
   assert definitions[15] == definitions[40]
-  assert definitions[15].count("ms_factor_D") == definitions[15].count("ms_factor_E") == 2
-  assert definitions[15].count("ms_factor_B") == definitions[15].count("ms_factor_stage") == 1
+  assert all(definitions[15].count(f"ms_{loop}_stage") == 1 for loop in ("factor", "forward", "backward"))
 
 
 # Which flagged stages fit another stage's kernel with zeros: stage_kernels.
