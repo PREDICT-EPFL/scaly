@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cache, cached_property
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 import numpy as np
 from scipy import sparse
@@ -24,7 +24,8 @@ import scaly as sc
 from scaly import linalg
 
 from .data import Data, Structure
-from .utils import all_true, index, zeros
+from .entries import WHOLE, Entries, Part, Read
+from .utils import F64, all_true, index, unique_name, zeros
 
 if TYPE_CHECKING:
   from scaly.ir.types import CanonicalPattern
@@ -88,7 +89,15 @@ def _mt_m(m: int, n: int, rows: np.ndarray, cols: np.ndarray) -> _MtM:
 # exactly those, where PIQP skips the others with `if (i > j) continue`.
 
 
-@sc.function(sc.arg("tmp_scatter", dtype=...), sc.arg("t", I64), sc.arg("M", dtype=...), sc.arg("Mkj", dtype=...), sc.arg("r_col", dtype=...), sc.arg("start", I64), name="kkt_mt_m_add")
+@sc.function(
+  sc.arg("tmp_scatter", dtype=...),
+  sc.arg("t", I64),
+  sc.arg("M", dtype=...),
+  sc.arg("Mkj", dtype=...),
+  sc.arg("r_col", dtype=...),
+  sc.arg("start", I64),
+  name="kkt_mt_m_add",
+)
 def _add(tmp_scatter: sc.Expr, t: sc.Expr, M: sc.Expr, Mkj: sc.Expr, r_col: sc.Expr, start: sc.Expr) -> sc.Expr:
   # tmp_scatter(i) += M(k, j) * M(k, i)
   q = start + t
@@ -175,9 +184,18 @@ def _update_MT_M(M: sc.Expr, z_reg: sc.Expr | None, t: _MtM, n: int) -> sc.Expr:
 
 @dataclass(frozen=True, eq=False)
 class KKT:
-  """The all-eliminated KKT system of one QP structure."""
+  """The all-eliminated KKT system of one QP structure.
+
+  Besides the factorization and the solve, it holds what PIQP's iteration reads from the matrices
+  of the mode it runs in: ``P``'s diagonal, the products ``eval_*`` and the type of ``A^T A``.
+  ``piqp_dense`` supplies the same methods over dense matrices.
+  """
 
   structure: Structure
+
+  Factor: ClassVar[type[Factor]] = Factor
+  # how the loops over stored entries are written: whole, with tables as long as the matrices
+  entries: ClassVar[Entries] = WHOLE
 
   @cached_property
   def _AtA(self) -> _MtM:
@@ -240,7 +258,55 @@ class KKT:
   def _GtG_to_Ki(self) -> np.ndarray:
     return self._targets(self._GtG.rows, self._GtG.cols)
 
+  @cached_property
+  def AtA_type(self) -> sc.TensorType:
+    """The type of what ``init_AtA`` returns: the values of ``A^T A``'s upper triangle."""
+    return sc.TensorType((len(self._AtA.rows),), F64)
+
   # Values.
+
+  def empty_factor(self, data: Data, AtA: sc.Expr) -> dict[str, sc.Expr]:
+    """Zeros of the types of the factor's ``L`` and ``d``, which start the loop that retries the factorization."""
+    n = self.structure.n
+    # The factor's pattern; the traced factorization is unused.
+    L_pattern = self.update_scalings_and_factor(data, AtA, sc.const(1.0), zeros(n), sc.const(np.ones(self.structure.m))).L.type.pattern
+    assert L_pattern is not None
+    return {"L": sc.pack(zeros(L_pattern.nnz), L_pattern), "d": zeros(n)}
+
+  def P_diag(self, data: Data) -> sc.Expr:
+    """``P``'s diagonal, zero where it stores none."""
+    s = self.structure
+    return self.entries.map(lambda d: d, Read(data.P, s.P_diagonal, fill=0.0)) if s.P.nnz else zeros(s.n)
+
+  # eval_P_x
+  @cached_property
+  def _eval_P_x(self) -> sc.Function:
+    return _eval_P_x_function(self.structure, self.entries)
+
+  def eval_P_x(self, data: Data, x: sc.Expr) -> sc.Expr:
+    """``P x`` from its upper triangle: ``P_utri x`` plus the strictly lower part of ``P_utri^T x``."""
+    s = self.structure
+    return self._eval_P_x(data.P, x) if s.P.nnz else zeros(s.n)
+
+  # eval_A_xn_and_AT_xt
+  @cached_property
+  def _eval_A_xn_and_AT_xt(self) -> sc.Function:
+    return _eval_xn_and_t_xt_function(self.structure, "A", self.entries)
+
+  def eval_A_xn_and_AT_xt(self, data: Data, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """``(A xn, A^T xt)``."""
+    s = self.structure
+    return self._eval_A_xn_and_AT_xt(data.A, xn, xt) if s.A.nnz else (zeros(s.p), zeros(s.n))
+
+  # eval_G_xn_and_GT_xt
+  @cached_property
+  def _eval_G_xn_and_GT_xt(self) -> sc.Function:
+    return _eval_xn_and_t_xt_function(self.structure, "G", self.entries)
+
+  def eval_G_xn_and_GT_xt(self, data: Data, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """``(G xn, G^T xt)``."""
+    s = self.structure
+    return self._eval_G_xn_and_GT_xt(data.G, xn, xt) if s.G.nnz else (zeros(s.m), zeros(s.n))
 
   def init_AtA(self, data: Data) -> sc.Expr:
     """The values of ``A^T A``'s upper triangle, PIQP's ``update_AT_A``, which it runs once per setup; each factorization scales them by ``1 / delta``."""
@@ -289,25 +355,33 @@ class KKT:
     As in PIQP, the products here are single ones, ``data.GT * work_z`` and ``data.AT.transpose() * lhs_x``,
     not ``KKTSystem``'s paired ``eval_*`` products.
     """
-    s = self.structure
+    s, entries = self.structure, self.entries
     delta_inv = 1.0 / delta
     z_reg_inv = 1.0 / z_reg
 
     rhs = rhs_x
     if s.m:
-      rhs = rhs + product(data.G, s.G, z_reg_inv * rhs_z, transpose=True)
+      rhs = rhs + product(data.G, s.G, z_reg_inv * rhs_z, transpose=True, entries=entries)
     if s.p:
-      rhs = rhs + delta_inv * product(data.A, s.A, rhs_y, transpose=True)
+      rhs = rhs + delta_inv * product(data.A, s.A, rhs_y, transpose=True, entries=entries)
 
     lhs_x = self.solve_ldlt_in_place(factor, rhs)
 
-    lhs_y = delta_inv * product(data.A, s.A, lhs_x) - delta_inv * rhs_y
-    lhs_z = (product(data.G, s.G, lhs_x) - rhs_z) * z_reg_inv
+    lhs_y = delta_inv * product(data.A, s.A, lhs_x, entries=entries) - delta_inv * rhs_y
+    lhs_z = (product(data.G, s.G, lhs_x, entries=entries) - rhs_z) * z_reg_inv
     return lhs_x, lhs_y, lhs_z
 
 
-def product(values: sc.Expr, pattern: CanonicalPattern, x: sc.Expr, *, transpose: bool = False) -> sc.Expr:
-  """``M x``, or ``M^T x`` with ``transpose``, for the sparse matrix storing ``values`` in ``pattern``.
+def product(
+  values: sc.Expr,
+  pattern: CanonicalPattern,
+  x: sc.Expr,
+  *,
+  transpose: bool = False,
+  positions: np.ndarray | None = None,
+  entries: Entries = WHOLE,
+) -> sc.Expr:
+  """``M x``, or ``M^T x`` with ``transpose``, for the sparse matrix storing ``values`` in ``pattern``, or ``values[positions]`` with ``positions``.
 
   One loop over the stored entries, reading two index tables of ``nnz`` entries. It adds the terms
   of each output in the order PIQP's CSC products do. ``sc.pack(values, pattern) @ x`` computes
@@ -321,4 +395,46 @@ def product(values: sc.Expr, pattern: CanonicalPattern, x: sc.Expr, *, transpose
   if transpose:
     r, c = c, r
   # out[r[k]] += values[k] * x[c[k]], in the stored order
-  return sc.segment_sum(values * sc.gather(x, index(c)), index(r), cols if transpose else rows)
+  part = Part(lambda v, xc: v * xc, [Read(values, positions), Read(x, c)], r)
+  return entries.segment([part], cols if transpose else rows)
+
+
+# Products with the data: PIQP's eval_P_x, eval_A_xn_and_AT_xt and eval_G_xn_and_GT_xt.
+#
+# Each is one sc.function, so the generated C holds one loop per product and one copy of its
+# index tables, called from update_residuals_nr, check_infeasibility_certificates and
+# mul_condensed_kkt. PIQP's alpha arguments are left out: the callers negate a result where
+# PIQP passes alpha = -1, which gives the same values.
+
+
+def _eval_P_x_function(s: Structure, entries: Entries = WHOLE) -> sc.Function:
+  strict, above = s.P_strict
+
+  @sc.function(sc.arg("P", s.P.nnz), sc.arg("x", s.n), outputs=sc.arg("z", s.n), name=unique_name("eval_P_x"))
+  def eval_P_x(P: sc.Expr, x: sc.Expr) -> sc.Expr:
+    z = product(P, s.P, x, entries=entries)
+    if len(above):
+      # the strictly lower part of P_utri^T
+      z = z + product(P, strict, x, transpose=True, positions=above, entries=entries)
+    return z
+
+  return eval_P_x
+
+
+def _eval_xn_and_t_xt_function(s: Structure, which: str, entries: Entries = WHOLE) -> sc.Function:
+  pattern = getattr(s, which)
+  rows, cols = pattern.shape
+
+  @sc.function(
+    sc.arg(which, pattern.nnz),
+    sc.arg("xn", cols),
+    sc.arg("xt", rows),
+    outputs=sc.group(sc.arg("zn", rows), sc.arg("zt", cols)),
+    name=unique_name(f"eval_{which}_xn_and_{which}T_xt"),
+  )
+  def eval_xn_and_t_xt(M: sc.Expr, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    zn = product(M, pattern, xn, entries=entries)
+    zt = product(M, pattern, xt, transpose=True, entries=entries)
+    return zn, zt
+
+  return eval_xn_and_t_xt

@@ -144,9 +144,14 @@ uses.
 | `sparse/data.hpp`, `data.tpp` | `data.py` | `Structure` (the patterns), `Data` (the values), `make_data` (`set_h_l`, `disable_inf_constraints`, ...) |
 | `sparse/preconditioner.hpp`, `.tpp` | `preconditioner.py` | Ruiz equilibration (`scale_data`) and the `unscale_*` helpers of `Scaling` |
 | `sparse/kkt.hpp`, `kkt.tpp`, `kkt_all_eliminated.hpp` | `kkt.py` | `KKT`: the pattern and ordering of `Psi`, its assembly, `update_scalings_and_factor`, `solve`, `eval_P_x`, ... |
+| (the loops over stored entries inside the files above) | `entries.py` | `Entries`, which `kkt.py`, `preconditioner.py` and `make_data` write each such loop through; `piqp_multistage` passes one that loops by stages |
 | `sparse/ordering.hpp`, `ldlt.hpp` | `scaly.linalg.permutation`, `ldl` and `solve_triangular` | the AMD ordering, the factorization, and QDLDL's `lsolve` and `ltsolve` |
 | `kkt_system.hpp`, `.tpp` | `kkt_system.py` | `KKTSystem`: `x_reg` and `z_reg`, iterative refinement, recovery of the eliminated duals and slacks |
 | `solver.hpp`, `solver.tpp` | `solver.py` | `SparseSolver` (`setup`, `update`, `solve`), `build_solver` and the iteration: `calculate_mu`, `calculate_step`, `update_residuals_nr`, `check_infeasibility_certificates`, ... |
+
+PIQP shares `kkt_system.tpp` and `solver.tpp` between its dense and sparse modes, and so do the
+modules here: the iteration takes the data, the equilibration and the KKT system from a `Backend`,
+`SPARSE` in `solver.py`. `examples/piqp_dense` supplies the dense one.
 
 Everything that depends only on the patterns runs in NumPy when the solver is generated: the
 pattern of `Psi`, its fill-reducing ordering, and the tables that place each product of entries.

@@ -9,8 +9,9 @@ import numpy as np
 import scaly as sc
 
 from .data import Data, Structure
+from .entries import WHOLE, Entries, Part, Read
 from .settings import Settings
-from .utils import F64, index, inf_norm, loop
+from .utils import F64, inf_norm, loop
 
 # PIQP's bounds on a scaling factor, MIN_SCALING and MAX_SCALING.
 _MIN_SCALING = 1e-4
@@ -73,12 +74,14 @@ def limit_scaling(d: sc.Expr) -> sc.Expr:
   return sc.where(d < _MIN_SCALING, 1.0, sc.where(d > _MAX_SCALING, _MAX_SCALING, d))
 
 
-def pre_post_mult_diagonal(values: sc.Expr, pre: sc.Expr, pre_idx: np.ndarray, post: sc.Expr, post_idx: np.ndarray) -> sc.Expr:
+def pre_post_mult_diagonal(
+  values: sc.Expr, pre: sc.Expr, pre_idx: np.ndarray, post: sc.Expr, post_idx: np.ndarray, entries: Entries = WHOLE
+) -> sc.Expr:
   """PIQP's ``pre_mult_diagonal`` then ``post_mult_diagonal`` on the stored ``values``: ``values[k] * pre[pre_idx[k]] * post[post_idx[k]]``."""
-  return values * sc.gather(pre, index(pre_idx)) * sc.gather(post, index(post_idx))
+  return entries.map(lambda v, a, b: v * a * b, Read(values), Read(pre, pre_idx), Read(post, post_idx))
 
 
-def kkt_scaling(s: Structure, data: dict[str, sc.Expr]) -> sc.Expr:
+def kkt_scaling(s: Structure, data: dict[str, sc.Expr], entries: Entries = WHOLE) -> sc.Expr:
   """The largest magnitude in each column of the full KKT matrix, PIQP's ``kkt_scaling`` block.
 
   [ P AT GT D ]
@@ -88,31 +91,29 @@ def kkt_scaling(s: Structure, data: dict[str, sc.Expr]) -> sc.Expr:
   where D is the diagonal of the bounds scaling.
   """
   n, p = s.n, s.p
-  values: list[sc.Expr] = [data["x_b_scaling"]]
-  ids: list[np.ndarray] = [np.arange(n)]
+  same = lambda x: x  # noqa: E731
+  parts = [Part(same, [Read(data["x_b_scaling"])], np.arange(n))]
   if s.P.nnz:
     # P_utri and its mirror below the diagonal
     above = s.P_strict[1]
     P = data["P"].abs()
-    values += [P, sc.gather(P, index(above))]
-    ids += [s.P_cols, s.P_rows[above]]
+    parts += [Part(same, [Read(P)], s.P_cols), Part(same, [Read(P, above)], s.P_rows[above])]
   if s.A.nnz:
     A = data["A"].abs()
-    values += [A, A]
-    ids += [s.A_cols, n + s.A_rows]
+    parts += [Part(same, [Read(A)], s.A_cols), Part(same, [Read(A)], n + s.A_rows)]
   if s.G.nnz:
     G = data["G"].abs()
-    values += [G, G]
-    ids += [s.G_cols, n + p + s.G_rows]
-  return sc.segment_max(sc.concat(values), index(np.concatenate(ids)), n + p + s.m, fill_value=0.0)
+    parts += [Part(same, [Read(G)], s.G_cols), Part(same, [Read(G)], n + p + s.G_rows)]
+  return entries.segment(parts, n + p + s.m, combine="max", fill=0.0)
 
 
-def cost_scaling(s: Structure, data: dict[str, sc.Expr]) -> sc.Expr:
+def cost_scaling(s: Structure, data: dict[str, sc.Expr], entries: Entries = WHOLE) -> sc.Expr:
   """``gamma``, PIQP's ``cost_scaling`` block: one over the mean column norm of ``P``, at least ``|c|_inf``."""
   if s.P.nnz:
     above = s.P_strict[1]
     P = data["P"].abs()
-    delta_iter_cost = sc.segment_max(sc.concat([P, sc.gather(P, index(above))]), index(np.concatenate([s.P_cols, s.P_rows[above]])), s.n, fill_value=0.0)
+    same = lambda x: x  # noqa: E731
+    delta_iter_cost = entries.segment([Part(same, [Read(P)], s.P_cols), Part(same, [Read(P, above)], s.P_rows[above])], s.n, combine="max", fill=0.0)
 
     # average over the columns of P which are actually populated, since empty
     # columns carry no cost and would only drag the average towards zero
@@ -127,17 +128,17 @@ def cost_scaling(s: Structure, data: dict[str, sc.Expr]) -> sc.Expr:
   return 1.0 / gamma
 
 
-def scale_cost_A_G(s: Structure, data: dict[str, sc.Expr], delta_x: sc.Expr, delta_y: sc.Expr, delta_z: sc.Expr) -> None:
+def scale_cost_A_G(s: Structure, data: dict[str, sc.Expr], delta_x: sc.Expr, delta_y: sc.Expr, delta_z: sc.Expr, entries: Entries = WHOLE) -> None:
   """The ``scale cost``, ``scale AT`` and ``scale GT`` blocks of ``scale_data``, without ``c``."""
   # scale cost
   if s.P.nnz:
-    data["P"] = pre_post_mult_diagonal(data["P"], delta_x, s.P_rows, delta_x, s.P_cols)
+    data["P"] = pre_post_mult_diagonal(data["P"], delta_x, s.P_rows, delta_x, s.P_cols, entries)
   # scale AT
   if s.A.nnz:
-    data["A"] = pre_post_mult_diagonal(data["A"], delta_x, s.A_cols, delta_y, s.A_rows)
+    data["A"] = pre_post_mult_diagonal(data["A"], delta_x, s.A_cols, delta_y, s.A_rows, entries)
   # scale GT
   if s.G.nnz:
-    data["G"] = pre_post_mult_diagonal(data["G"], delta_x, s.G_cols, delta_z, s.G_rows)
+    data["G"] = pre_post_mult_diagonal(data["G"], delta_x, s.G_cols, delta_z, s.G_rows, entries)
 
 
 def scale_bounds(data: dict[str, sc.Expr], scaling: Scaling) -> None:
@@ -149,7 +150,7 @@ def scale_bounds(data: dict[str, sc.Expr], scaling: Scaling) -> None:
   data["x_u"] = data["x_u"] * scaling.delta_b
 
 
-def scale_data(s: Structure, data: Data, settings: Settings) -> tuple[Data, Scaling]:
+def scale_data(s: Structure, data: Data, settings: Settings, *, entries: Entries = WHOLE) -> tuple[Data, Scaling]:
   """PIQP's ``scale_data`` without ``reuse_prev_scaling``: at most ``preconditioner_iter`` Ruiz iterations."""
   n, p = s.n, s.p
   epsilon = 1e-3
@@ -176,7 +177,7 @@ def scale_data(s: Structure, data: Data, settings: Settings) -> tuple[Data, Scal
     st = dict(st)
 
     # calculate scaling of full KKT matrix
-    delta_iter = kkt_scaling(s, st)
+    delta_iter = kkt_scaling(s, st, entries)
     delta_iter_b = st["x_b_scaling"]
 
     delta_iter = limit_scaling(delta_iter)
@@ -187,7 +188,7 @@ def scale_data(s: Structure, data: Data, settings: Settings) -> tuple[Data, Scal
     delta_x, delta_y, delta_z = delta_iter[:n], delta_iter[n : n + p], delta_iter[n + p :]
 
     # scale cost, AT and GT
-    scale_cost_A_G(s, st, delta_x, delta_y, delta_z)
+    scale_cost_A_G(s, st, delta_x, delta_y, delta_z, entries)
     st["c"] = st["c"] * delta_x
 
     # scale box scalings
@@ -198,7 +199,7 @@ def scale_data(s: Structure, data: Data, settings: Settings) -> tuple[Data, Scal
 
     if settings.preconditioner_scale_cost:
       # scaling for the cost
-      gamma = cost_scaling(s, st)
+      gamma = cost_scaling(s, st, entries)
 
       # scale cost
       st["P"] = st["P"] * gamma
@@ -221,14 +222,14 @@ def scale_data(s: Structure, data: Data, settings: Settings) -> tuple[Data, Scal
   return Data(**scaled), scaling
 
 
-def reuse_scaling(s: Structure, data: Data, scaling: Scaling) -> Data:
+def reuse_scaling(s: Structure, data: Data, scaling: Scaling, *, entries: Entries = WHOLE) -> Data:
   """PIQP's ``scale_data`` with ``reuse_prev_scaling``: the previous scaling applied to new data."""
   scaled = data._asdict()
 
   # scale cost
   if s.P.nnz:
     scaled["P"] = scaled["P"] * scaling.c
-  scale_cost_A_G(s, scaled, scaling.delta_x, scaling.delta_y, scaling.delta_z)
+  scale_cost_A_G(s, scaled, scaling.delta_x, scaling.delta_y, scaling.delta_z, entries)
   scaled["c"] = scaled["c"] * (scaling.c * scaling.delta_x)
 
   # scale box scalings

@@ -9,15 +9,14 @@ duals and slacks are recovered.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import cached_property
 from typing import NamedTuple
 
 import scaly as sc
 
 from .data import Data
-from .kkt import KKT, Factor, product
+from .kkt import KKT, Factor
 from .settings import Settings
-from .utils import Layout, branch, const_bool, const_int, index, inf_norm, loop, std_max, unique_name, zeros
+from .utils import Layout, branch, const_bool, const_int, inf_norm, loop, std_max
 from .variables import Variables
 
 
@@ -52,45 +51,36 @@ def _masked(mask: sc.Expr, value: sc.Expr) -> sc.Expr:
 
 @dataclass(frozen=True, eq=False)
 class KKTSystem:
-  """PIQP's ``KKTSystem`` over the all-eliminated ``KKT``."""
+  """PIQP's ``KKTSystem`` over the all-eliminated ``KKT``, sparse or ``piqp_dense``'s dense one."""
 
   kkt: KKT
   settings: Settings
 
+  # What PIQP's iteration reads from the matrices, which the KKT system of each mode supplies.
+
   def P_diag(self, data: Data) -> sc.Expr:
     """``P``'s diagonal, zero where it stores none."""
-    s = self.kkt.structure
-    return sc.gather(data.P, sc.const(s.P_diagonal, dtype=sc.dtypes.int64), mode="fill", fill_value=0.0) if s.P.nnz else zeros(s.n)
-
-  # eval_P_x
-  @cached_property
-  def _eval_P_x(self) -> sc.Function:
-    return _eval_P_x_function(self.kkt)
+    return self.kkt.P_diag(data)
 
   def eval_P_x(self, data: Data, x: sc.Expr) -> sc.Expr:
-    """``P x`` from its upper triangle: ``P_utri x`` plus the strictly lower part of ``P_utri^T x``."""
-    s = self.kkt.structure
-    return self._eval_P_x(data.P, x) if s.P.nnz else zeros(s.n)
-
-  # eval_A_xn_and_AT_xt
-  @cached_property
-  def _eval_A_xn_and_AT_xt(self) -> sc.Function:
-    return _eval_xn_and_t_xt_function(self.kkt, "A")
+    """``P x`` from its upper triangle."""
+    return self.kkt.eval_P_x(data, x)
 
   def eval_A_xn_and_AT_xt(self, data: Data, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
     """``(A xn, A^T xt)``."""
-    s = self.kkt.structure
-    return self._eval_A_xn_and_AT_xt(data.A, xn, xt) if s.A.nnz else (zeros(s.p), zeros(s.n))
-
-  # eval_G_xn_and_GT_xt
-  @cached_property
-  def _eval_G_xn_and_GT_xt(self) -> sc.Function:
-    return _eval_xn_and_t_xt_function(self.kkt, "G")
+    return self.kkt.eval_A_xn_and_AT_xt(data, xn, xt)
 
   def eval_G_xn_and_GT_xt(self, data: Data, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
     """``(G xn, G^T xt)``."""
-    s = self.kkt.structure
-    return self._eval_G_xn_and_GT_xt(data.G, xn, xt) if s.G.nnz else (zeros(s.m), zeros(s.n))
+    return self.kkt.eval_G_xn_and_GT_xt(data, xn, xt)
+
+  def factor_parts(self, factor: Factor) -> dict[str, sc.Expr]:
+    """The factor's matrices, everything but ``ok``, by name: what a loop or branch carries."""
+    return {k: v for k, v in factor._asdict().items() if k != "ok"}
+
+  def factor_of(self, parts: dict[str, sc.Expr]) -> Factor:
+    """A factor known to have succeeded, from ``factor_parts``."""
+    return self.kkt.Factor(**parts, ok=const_bool(True))
 
   def update_scalings(self, data: Data, refine: sc.Expr, rho: sc.Expr, delta: sc.Expr, v: Variables) -> Scalings:
     """The first half of PIQP's ``update_scalings_and_factor``: the diagonals ``x_reg`` and ``z_reg``."""
@@ -163,13 +153,13 @@ class KKTSystem:
     state = {"x": lhs[0], "y": lhs[1], "z": lhs[2], "err_x": err_x, "err_y": err_y, "err_z": err_z, "error": error}
     state |= {"i": const_int(0), "done": ~error.isfinite()}
     # A loop's step sees only its carry and its parameters, so the system travels as parameters.
-    params = {"rx": rhs[0], "ry": rhs[1], "rz": rhs[2], "tolerance": tolerance, "L": factor.L, "d": factor.d}
+    params = {"rx": rhs[0], "ry": rhs[1], "rz": rhs[2], "tolerance": tolerance} | self.factor_parts(factor)
     params |= {f"data_{k}": v for k, v in data._asdict().items()} | {f"sc_{k}": v for k, v in sc_._asdict().items()}
 
     def system(q: dict[str, sc.Expr]) -> tuple[Data, Scalings, Factor, tuple[sc.Expr, sc.Expr, sc.Expr]]:
       d = Data(**{k[5:]: v for k, v in q.items() if k.startswith("data_")})
       s = Scalings(**{k[3:]: v for k, v in q.items() if k.startswith("sc_")})
-      return d, s, Factor(q["L"], q["d"], const_bool(True)), (q["rx"], q["ry"], q["rz"])
+      return d, s, self.factor_of({k: q[k] for k in self.kkt.Factor._fields if k != "ok"}), (q["rx"], q["ry"], q["rz"])
 
     def keep_going(s: dict[str, sc.Expr], q: dict[str, sc.Expr]) -> sc.Expr:
       return ~s["done"] & (s["i"] < st.iterative_refinement_max_iter) & ~(s["error"] <= q["tolerance"])
@@ -244,14 +234,14 @@ class KKTSystem:
     """Refinement runs only while it is enabled, after a failed factorization or with ``iterative_refinement_always_enabled``."""
     if self.settings.iterative_refinement_max_iter == 0:
       return lhs
-    operands = {"lx": lhs[0], "ly": lhs[1], "lz": lhs[2], "rx": rhs[0], "ry": rhs[1], "rz": rhs[2], "AtA": AtA, "L": factor.L, "d": factor.d}
+    operands = {"lx": lhs[0], "ly": lhs[1], "lz": lhs[2], "rx": rhs[0], "ry": rhs[1], "rz": rhs[2], "AtA": AtA} | self.factor_parts(factor)
     operands |= {f"data_{k}": v for k, v in data._asdict().items()} | {f"sc_{k}": v for k, v in sc_._asdict().items()}
     outputs = Layout.of({"lx": lhs[0], "ly": lhs[1], "lz": lhs[2]})
 
     def unpack(o: dict[str, sc.Expr]) -> tuple[Data, Scalings, Factor]:
       d = Data(**{k[5:]: v for k, v in o.items() if k.startswith("data_")})
       s = Scalings(**{k[3:]: v for k, v in o.items() if k.startswith("sc_")})
-      return d, s, Factor(o["L"], o["d"], const_bool(True))
+      return d, s, self.factor_of({k: o[k] for k in self.kkt.Factor._fields if k != "ok"})
 
     def keep(o: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
       return {"lx": o["lx"], "ly": o["ly"], "lz": o["lz"]}
@@ -267,46 +257,3 @@ class KKTSystem:
 
 def _inf_norm3(x: sc.Expr, y: sc.Expr, z: sc.Expr) -> sc.Expr:
   return std_max(std_max(inf_norm(x), inf_norm(y)), inf_norm(z))
-
-
-# Products with the data: PIQP's eval_P_x, eval_A_xn_and_AT_xt and eval_G_xn_and_GT_xt.
-#
-# Each is one sc.function, so the generated C holds one loop per product and one copy of its
-# index tables, called from update_residuals_nr, check_infeasibility_certificates and
-# mul_condensed_kkt. PIQP's alpha arguments are left out: the callers negate a result where
-# PIQP passes alpha = -1, which gives the same values.
-
-
-def _eval_P_x_function(kkt: KKT) -> sc.Function:
-  s = kkt.structure
-  strict, above = s.P_strict
-
-  @sc.function(sc.arg("P", s.P.nnz), sc.arg("x", s.n), outputs=sc.arg("z", s.n), name=unique_name("eval_P_x"))
-  def eval_P_x(P: sc.Expr, x: sc.Expr) -> sc.Expr:
-    z = product(P, s.P, x)
-    if len(above):
-      # the strictly lower part of P_utri^T
-      z = z + product(sc.gather(P, index(above)), strict, x, transpose=True)
-    return z
-
-  return eval_P_x
-
-
-def _eval_xn_and_t_xt_function(kkt: KKT, which: str) -> sc.Function:
-  s = kkt.structure
-  pattern = getattr(s, which)
-  rows, cols = pattern.shape
-
-  @sc.function(
-    sc.arg(which, pattern.nnz),
-    sc.arg("xn", cols),
-    sc.arg("xt", rows),
-    outputs=sc.group(sc.arg("zn", rows), sc.arg("zt", cols)),
-    name=unique_name(f"eval_{which}_xn_and_{which}T_xt"),
-  )
-  def eval_xn_and_t_xt(M: sc.Expr, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    zn = product(M, pattern, xn)
-    zt = product(M, pattern, xt, transpose=True)
-    return zn, zt
-
-  return eval_xn_and_t_xt

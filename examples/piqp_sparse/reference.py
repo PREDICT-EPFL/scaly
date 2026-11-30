@@ -20,9 +20,11 @@ from .settings import Settings
 _int = ctypes.c_int
 _float = ctypes.c_double
 _ptr = ctypes.POINTER(_float)
-# piqp_kkt_solver in piqp_typedef.h: the full KKT system, and the one with every constraint eliminated.
+# piqp_kkt_solver in piqp_typedef.h: the full KKT system, the one with every constraint eliminated,
+# and the block factorization by stages of examples/piqp_multistage.
 SPARSE_LDLT = 1
 SPARSE_LDLT_COND = 4
+SPARSE_MULTISTAGE = 5
 
 
 class _CSC(ctypes.Structure):

@@ -1,0 +1,4052 @@
+[
+ {
+  "M": 2,
+  "N": 10,
+  "solver": "sparse",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.32,
+   "source_setup_bytes": 78334,
+   "generate_solve_s": 6.234,
+   "source_solve_bytes": 514573,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     54
+    ],
+    [
+     "y",
+     "<f8",
+     40
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     54
+    ],
+    [
+     "z_bu",
+     "<f8",
+     54
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     54
+    ],
+    [
+     "s_bu",
+     "<f8",
+     54
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.414,
+   "object_setup_bytes": 18697,
+   "compile_solve_s": 3.32,
+   "object_solve_bytes": 113573
+  },
+  "timing": {
+   "setup_median_us": 40.741,
+   "setup_min_us": 40.643,
+   "setup_reps": 1000,
+   "solve_median_us": 220.531,
+   "solve_min_us": 219.319,
+   "solve_reps": 1000
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 54.078,
+   "solve_us": 166.9855,
+   "reps": 1000
+  },
+  "dx": "5e-12"
+ },
+ {
+  "M": 2,
+  "N": 10,
+  "solver": "dense",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 2.782,
+   "source_setup_bytes": 64772,
+   "generate_solve_s": 6.535,
+   "source_solve_bytes": 481041,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     54
+    ],
+    [
+     "y",
+     "<f8",
+     40
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     54
+    ],
+    [
+     "z_bu",
+     "<f8",
+     54
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     54
+    ],
+    [
+     "s_bu",
+     "<f8",
+     54
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.515,
+   "object_setup_bytes": 11321,
+   "compile_solve_s": 3.02,
+   "object_solve_bytes": 105013
+  },
+  "timing": {
+   "setup_median_us": 242.179,
+   "setup_min_us": 236.796,
+   "setup_reps": 1000,
+   "solve_median_us": 255.306,
+   "solve_min_us": 254.325,
+   "solve_reps": 1000
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 54.078,
+   "solve_us": 166.9855,
+   "reps": 1000
+  },
+  "dx": "2e-12"
+ },
+ {
+  "M": 2,
+  "N": 50,
+  "solver": "sparse",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.555,
+   "source_setup_bytes": 64327,
+   "generate_solve_s": 6.907,
+   "source_solve_bytes": 521351,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     254
+    ],
+    [
+     "y",
+     "<f8",
+     200
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     254
+    ],
+    [
+     "z_bu",
+     "<f8",
+     254
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     254
+    ],
+    [
+     "s_bu",
+     "<f8",
+     254
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.365,
+   "object_setup_bytes": 15905,
+   "compile_solve_s": 3.12,
+   "object_solve_bytes": 120125
+  },
+  "timing": {
+   "setup_median_us": 205.636,
+   "setup_min_us": 204.879,
+   "setup_reps": 1000,
+   "solve_median_us": 1140.995,
+   "solve_min_us": 1117.142,
+   "solve_reps": 1000
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 203.247,
+   "solve_us": 779.6770000000001,
+   "reps": 1000
+  },
+  "dx": "2e-11"
+ },
+ {
+  "M": 2,
+  "N": 50,
+  "solver": "dense",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.23,
+   "source_setup_bytes": 61062,
+   "generate_solve_s": 7.441,
+   "source_solve_bytes": 500051,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     254
+    ],
+    [
+     "y",
+     "<f8",
+     200
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     254
+    ],
+    [
+     "z_bu",
+     "<f8",
+     254
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     254
+    ],
+    [
+     "s_bu",
+     "<f8",
+     254
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 1.416,
+   "object_setup_bytes": 13721,
+   "compile_solve_s": 3.871,
+   "object_solve_bytes": 110125
+  },
+  "timing": {
+   "setup_median_us": 8393.652,
+   "setup_min_us": 8219.328,
+   "setup_reps": 212,
+   "solve_median_us": 3091.648,
+   "solve_min_us": 3037.007,
+   "solve_reps": 581
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 203.247,
+   "solve_us": 779.6770000000001,
+   "reps": 1000
+  },
+  "dx": "4e-11"
+ },
+ {
+  "M": 2,
+  "N": 100,
+  "solver": "sparse",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.89,
+   "source_setup_bytes": 65504,
+   "generate_solve_s": 8.121,
+   "source_solve_bytes": 539792,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     504
+    ],
+    [
+     "y",
+     "<f8",
+     400
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     504
+    ],
+    [
+     "z_bu",
+     "<f8",
+     504
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     504
+    ],
+    [
+     "s_bu",
+     "<f8",
+     504
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.264,
+   "object_setup_bytes": 14209,
+   "compile_solve_s": 2.868,
+   "object_solve_bytes": 120221
+  },
+  "timing": {
+   "setup_median_us": 419.559,
+   "setup_min_us": 417.191,
+   "setup_reps": 1000,
+   "solve_median_us": 2262.175,
+   "solve_min_us": 2215.877,
+   "solve_reps": 726
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 391.605,
+   "solve_us": 1553.387,
+   "reps": 849
+  },
+  "dx": "4e-11"
+ },
+ {
+  "M": 2,
+  "N": 100,
+  "solver": "dense",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.345,
+   "source_setup_bytes": 76886,
+   "generate_solve_s": 5.986,
+   "source_solve_bytes": 518371,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     504
+    ],
+    [
+     "y",
+     "<f8",
+     400
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     504
+    ],
+    [
+     "z_bu",
+     "<f8",
+     504
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     504
+    ],
+    [
+     "s_bu",
+     "<f8",
+     504
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 7.277,
+   "object_setup_bytes": 20345,
+   "compile_solve_s": 8.53,
+   "object_solve_bytes": 110269
+  },
+  "timing": {
+   "setup_median_us": 43424.046,
+   "setup_min_us": 42623.075,
+   "setup_reps": 42,
+   "solve_median_us": 11498.145,
+   "solve_min_us": 11273.509,
+   "solve_reps": 139
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 391.605,
+   "solve_us": 1553.387,
+   "reps": 849
+  },
+  "dx": "4e-11"
+ },
+ {
+  "M": 5,
+  "N": 10,
+  "solver": "sparse",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.734,
+   "source_setup_bytes": 160283,
+   "generate_solve_s": 7.851,
+   "source_solve_bytes": 611688,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     150
+    ],
+    [
+     "y",
+     "<f8",
+     100
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     150
+    ],
+    [
+     "z_bu",
+     "<f8",
+     150
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     150
+    ],
+    [
+     "s_bu",
+     "<f8",
+     150
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.916,
+   "object_setup_bytes": 90237,
+   "compile_solve_s": 3.469,
+   "object_solve_bytes": 135406
+  },
+  "timing": {
+   "setup_median_us": 292.651,
+   "setup_min_us": 289.107,
+   "setup_reps": 1000,
+   "solve_median_us": 2772.228,
+   "solve_min_us": 2755.622,
+   "solve_reps": 639
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 189.345,
+   "solve_us": 389.9395,
+   "reps": 1000
+  },
+  "dx": "3e-13"
+ },
+ {
+  "M": 5,
+  "N": 10,
+  "solver": "dense",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 1.141,
+   "source_setup_bytes": 101527,
+   "generate_solve_s": 9.2,
+   "source_solve_bytes": 569291,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     150
+    ],
+    [
+     "y",
+     "<f8",
+     100
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     150
+    ],
+    [
+     "z_bu",
+     "<f8",
+     150
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     150
+    ],
+    [
+     "s_bu",
+     "<f8",
+     150
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 1.316,
+   "object_setup_bytes": 20929,
+   "compile_solve_s": 3.571,
+   "object_solve_bytes": 121678
+  },
+  "timing": {
+   "setup_median_us": 2137.053,
+   "setup_min_us": 2092.554,
+   "setup_reps": 806,
+   "solve_median_us": 3075.45,
+   "solve_min_us": 3025.268,
+   "solve_reps": 607
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 189.345,
+   "solve_us": 389.9395,
+   "reps": 1000
+  },
+  "dx": "3e-13"
+ },
+ {
+  "M": 5,
+  "N": 50,
+  "solver": "sparse",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.973,
+   "source_setup_bytes": 118179,
+   "generate_solve_s": 9.113,
+   "source_solve_bytes": 610293,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     710
+    ],
+    [
+     "y",
+     "<f8",
+     500
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     710
+    ],
+    [
+     "z_bu",
+     "<f8",
+     710
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     710
+    ],
+    [
+     "s_bu",
+     "<f8",
+     710
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.415,
+   "object_setup_bytes": 80645,
+   "compile_solve_s": 3.421,
+   "object_solve_bytes": 140582
+  },
+  "timing": {
+   "setup_median_us": 1520.054,
+   "setup_min_us": 1488.024,
+   "setup_reps": 1000,
+   "solve_median_us": 14431.479,
+   "solve_min_us": 14129.107,
+   "solve_reps": 120
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 870.417,
+   "solve_us": 2028.0710000000001,
+   "reps": 604
+  },
+  "dx": "3e-13"
+ },
+ {
+  "M": 5,
+  "N": 50,
+  "solver": "dense",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.434,
+   "source_setup_bytes": 91877,
+   "generate_solve_s": 6.847,
+   "source_solve_bytes": 612585,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     710
+    ],
+    [
+     "y",
+     "<f8",
+     500
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     710
+    ],
+    [
+     "z_bu",
+     "<f8",
+     710
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     710
+    ],
+    [
+     "s_bu",
+     "<f8",
+     710
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 19.1,
+   "object_setup_bytes": 28169,
+   "compile_solve_s": 18.85,
+   "object_solve_bytes": 145485
+  },
+  "timing": {
+   "setup_median_us": 105603.708,
+   "setup_min_us": 102607.365,
+   "setup_reps": 18,
+   "solve_median_us": 36002.103,
+   "solve_min_us": 35414.905,
+   "solve_reps": 46
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 870.417,
+   "solve_us": 2028.0710000000001,
+   "reps": 604
+  },
+  "dx": "2e-13"
+ },
+ {
+  "M": 5,
+  "N": 100,
+  "solver": "sparse",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 1.776,
+   "source_setup_bytes": 121919,
+   "generate_solve_s": 6.948,
+   "source_solve_bytes": 612400,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     1410
+    ],
+    [
+     "y",
+     "<f8",
+     1000
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     1410
+    ],
+    [
+     "z_bu",
+     "<f8",
+     1410
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     1410
+    ],
+    [
+     "s_bu",
+     "<f8",
+     1410
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.464,
+   "object_setup_bytes": 80145,
+   "compile_solve_s": 3.521,
+   "object_solve_bytes": 128574
+  },
+  "timing": {
+   "setup_median_us": 3093.853,
+   "setup_min_us": 3028.237,
+   "setup_reps": 511,
+   "solve_median_us": 29127.281,
+   "solve_min_us": 28495.05,
+   "solve_reps": 58
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 1749.794,
+   "solve_us": 4048.7680000000005,
+   "reps": 315
+  },
+  "dx": "2e-13"
+ },
+ {
+  "M": 5,
+  "N": 100,
+  "solver": "dense",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.838,
+   "source_setup_bytes": 140026,
+   "generate_solve_s": 7.109,
+   "source_solve_bytes": 662625,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     1410
+    ],
+    [
+     "y",
+     "<f8",
+     1000
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     1410
+    ],
+    [
+     "z_bu",
+     "<f8",
+     1410
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     1410
+    ],
+    [
+     "s_bu",
+     "<f8",
+     1410
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 1.967,
+   "object_setup_bytes": 58849,
+   "compile_solve_s": 5.073,
+   "object_solve_bytes": 165117
+  },
+  "timing": {
+   "setup_median_us": 1068131.696,
+   "setup_min_us": 1052581.631,
+   "setup_reps": 3,
+   "solve_median_us": 238311.625,
+   "solve_min_us": 230682.908,
+   "solve_reps": 7
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 1749.794,
+   "solve_us": 4048.7680000000005,
+   "reps": 315
+  },
+  "dx": "3e-13"
+ },
+ {
+  "M": 10,
+  "N": 10,
+  "solver": "sparse",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.719,
+   "source_setup_bytes": 428348,
+   "generate_solve_s": 12.95,
+   "source_solve_bytes": 788017,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     310
+    ],
+    [
+     "y",
+     "<f8",
+     200
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     310
+    ],
+    [
+     "z_bu",
+     "<f8",
+     310
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     310
+    ],
+    [
+     "s_bu",
+     "<f8",
+     310
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.414,
+   "object_setup_bytes": 501589,
+   "compile_solve_s": 6.576,
+   "object_solve_bytes": 207198
+  },
+  "timing": {
+   "setup_median_us": 1511.788,
+   "setup_min_us": 1478.938,
+   "setup_reps": 984,
+   "solve_median_us": 11564.331,
+   "solve_min_us": 11327.218,
+   "solve_reps": 163
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 690.3170000000001,
+   "solve_us": 1120.666,
+   "reps": 923
+  },
+  "dx": "1e-11"
+ },
+ {
+  "M": 10,
+  "N": 10,
+  "solver": "dense",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.233,
+   "source_setup_bytes": 64648,
+   "generate_solve_s": 8.427,
+   "source_solve_bytes": 695827,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     310
+    ],
+    [
+     "y",
+     "<f8",
+     200
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     310
+    ],
+    [
+     "z_bu",
+     "<f8",
+     310
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     310
+    ],
+    [
+     "s_bu",
+     "<f8",
+     310
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 2.568,
+   "object_setup_bytes": 15417,
+   "compile_solve_s": 7.579,
+   "object_solve_bytes": 176038
+  },
+  "timing": {
+   "setup_median_us": 11524.258,
+   "setup_min_us": 11447.548,
+   "setup_reps": 137,
+   "solve_median_us": 13360.256,
+   "solve_min_us": 12824.533,
+   "solve_reps": 126
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 690.3170000000001,
+   "solve_us": 1120.666,
+   "reps": 923
+  },
+  "dx": "7e-12"
+ },
+ {
+  "M": 10,
+  "N": 50,
+  "solver": "sparse",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 2.373,
+   "source_setup_bytes": 463181,
+   "generate_solve_s": 9.015,
+   "source_solve_bytes": 783605,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     1470
+    ],
+    [
+     "y",
+     "<f8",
+     1000
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     1470
+    ],
+    [
+     "z_bu",
+     "<f8",
+     1470
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     1470
+    ],
+    [
+     "s_bu",
+     "<f8",
+     1470
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.465,
+   "object_setup_bytes": 501885,
+   "compile_solve_s": 6.375,
+   "object_solve_bytes": 192926
+  },
+  "timing": {
+   "setup_median_us": 7992.236,
+   "setup_min_us": 7920.417,
+   "setup_reps": 210,
+   "solve_median_us": 64176.84,
+   "solve_min_us": 62824.452,
+   "solve_reps": 26
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 4792.14,
+   "solve_us": 5881.9475,
+   "reps": 176
+  },
+  "dx": "1e-11"
+ },
+ {
+  "M": 10,
+  "N": 50,
+  "solver": "dense",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 0.932,
+   "source_setup_bytes": 144076,
+   "generate_solve_s": 8.729,
+   "source_solve_bytes": 687640,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     1470
+    ],
+    [
+     "y",
+     "<f8",
+     1000
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     1470
+    ],
+    [
+     "z_bu",
+     "<f8",
+     1470
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     1470
+    ],
+    [
+     "s_bu",
+     "<f8",
+     1470
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 2.118,
+   "object_setup_bytes": 61105,
+   "compile_solve_s": 6.427,
+   "object_solve_bytes": 173494
+  },
+  "timing": {
+   "setup_median_us": 1218151.151,
+   "setup_min_us": 1213969.643,
+   "setup_reps": 3,
+   "solve_median_us": 290406.076,
+   "solve_min_us": 282395.159,
+   "solve_reps": 6
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 10,
+   "setup_us": 4792.14,
+   "solve_us": 5881.9475,
+   "reps": 176
+  },
+  "dx": "1e-11"
+ },
+ {
+  "M": 10,
+  "N": 100,
+  "solver": "sparse",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 1.049,
+   "source_setup_bytes": 464376,
+   "generate_solve_s": 9.435,
+   "source_solve_bytes": 781376,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     2920
+    ],
+    [
+     "y",
+     "<f8",
+     2000
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     2920
+    ],
+    [
+     "z_bu",
+     "<f8",
+     2920
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     2920
+    ],
+    [
+     "s_bu",
+     "<f8",
+     2920
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.414,
+   "object_setup_bytes": 500701,
+   "compile_solve_s": 6.126,
+   "object_solve_bytes": 182414
+  },
+  "timing": {
+   "setup_median_us": 16325.627,
+   "setup_min_us": 15968.489,
+   "setup_reps": 97,
+   "solve_median_us": 150590.782,
+   "solve_min_us": 145304.078,
+   "solve_reps": 13
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 11,
+   "setup_us": 6919.197,
+   "solve_us": 12932.1265,
+   "reps": 96
+  },
+  "dx": "2e-13"
+ },
+ {
+  "M": 10,
+  "N": 100,
+  "solver": "dense",
+  "build": {
+   "stage": "built",
+   "generate_setup_s": 1.471,
+   "source_setup_bytes": 65060,
+   "generate_solve_s": 9.381,
+   "source_solve_bytes": 693041,
+   "outputs": [
+    [
+     "x",
+     "<f8",
+     2920
+    ],
+    [
+     "y",
+     "<f8",
+     2000
+    ],
+    [
+     "z_l",
+     "<f8",
+     0
+    ],
+    [
+     "z_u",
+     "<f8",
+     0
+    ],
+    [
+     "z_bl",
+     "<f8",
+     2920
+    ],
+    [
+     "z_bu",
+     "<f8",
+     2920
+    ],
+    [
+     "s_l",
+     "<f8",
+     0
+    ],
+    [
+     "s_u",
+     "<f8",
+     0
+    ],
+    [
+     "s_bl",
+     "<f8",
+     2920
+    ],
+    [
+     "s_bu",
+     "<f8",
+     2920
+    ],
+    [
+     "status",
+     "<i4",
+     1
+    ],
+    [
+     "iter",
+     "<i4",
+     1
+    ],
+    [
+     "rho",
+     "<f8",
+     1
+    ],
+    [
+     "delta",
+     "<f8",
+     1
+    ],
+    [
+     "mu",
+     "<f8",
+     1
+    ],
+    [
+     "sigma",
+     "<f8",
+     1
+    ],
+    [
+     "primal_step",
+     "<f8",
+     1
+    ],
+    [
+     "dual_step",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "primal_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg",
+     "<f8",
+     1
+    ],
+    [
+     "dual_res_reg_rel",
+     "<f8",
+     1
+    ],
+    [
+     "primal_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "dual_prox_inf",
+     "<f8",
+     1
+    ],
+    [
+     "prev_primal_res",
+     "<f8",
+     1
+    ],
+    [
+     "prev_dual_res",
+     "<f8",
+     1
+    ],
+    [
+     "primal_obj",
+     "<f8",
+     1
+    ],
+    [
+     "dual_obj",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap",
+     "<f8",
+     1
+    ],
+    [
+     "duality_gap_rel",
+     "<f8",
+     1
+    ],
+    [
+     "factor_retires",
+     "<i4",
+     1
+    ],
+    [
+     "reg_limit",
+     "<f8",
+     1
+    ],
+    [
+     "no_primal_update",
+     "<i4",
+     1
+    ],
+    [
+     "no_dual_update",
+     "<i4",
+     1
+    ]
+   ],
+   "compile_command": "/usr/bin/cc -O2 -march=native -fno-math-errno -c",
+   "compile_setup_s": 0.214,
+   "object_setup_bytes": 28721,
+   "compile_solve_s": 5.925,
+   "object_solve_bytes": 174078
+  },
+  "timing": {
+   "setup_median_us": 16660819.844,
+   "setup_min_us": 16600474.593,
+   "setup_reps": 3,
+   "solve_median_us": 1383755.432,
+   "solve_min_us": 1375142.261,
+   "solve_reps": 3
+  },
+  "piqp": {
+   "status": "SOLVED",
+   "iter": 11,
+   "setup_us": 6919.197,
+   "solve_us": 12932.1265,
+   "reps": 96
+  },
+  "dx": "1e-13"
+ }
+]

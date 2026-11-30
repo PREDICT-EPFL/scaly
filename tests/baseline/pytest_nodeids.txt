@@ -3690,6 +3690,61 @@ tests/integration/test_acados_race_car.py::test_acados_race_car_straight_line
 tests/integration/test_call_support.py::test_chain_M9_hessian_seed_axis_support_matches_independent_jacobian_images
 tests/integration/test_overlapping_stage_hessian.py::test_overlapping_stage_hessian_matches_numpy_through_packed_masks[30]
 tests/integration/test_overlapping_stage_hessian.py::test_overlapping_stage_hessian_matches_numpy_through_packed_masks[8]
+tests/integration/test_piqp_dense.py::test_cases_follow_piqp[bounds_only]
+tests/integration/test_piqp_dense.py::test_cases_follow_piqp[cost_scaling]
+tests/integration/test_piqp_dense.py::test_cases_follow_piqp[dual_infeasible]
+tests/integration/test_piqp_dense.py::test_cases_follow_piqp[equalities_only]
+tests/integration/test_piqp_dense.py::test_cases_follow_piqp[lp]
+tests/integration/test_piqp_dense.py::test_cases_follow_piqp[no_equilibration]
+tests/integration/test_piqp_dense.py::test_cases_follow_piqp[primal_infeasible]
+tests/integration/test_piqp_dense.py::test_cases_follow_piqp[refinement]
+tests/integration/test_piqp_dense.py::test_equilibration_follows_piqp[30]
+tests/integration/test_piqp_dense.py::test_equilibration_follows_piqp[5]
+tests/integration/test_piqp_dense.py::test_functions_return_int32_scaly_status[dual_infeasible]
+tests/integration/test_piqp_dense.py::test_functions_return_int32_scaly_status[primal_infeasible]
+tests/integration/test_piqp_dense.py::test_functions_return_int32_scaly_status[qp]
+tests/integration/test_piqp_dense.py::test_iterations_follow_piqp
+tests/integration/test_piqp_dense.py::test_reads_the_upper_triangle_of_P
+tests/integration/test_piqp_dense.py::test_update_follows_piqp
+tests/integration/test_piqp_dense.py::test_update_refuses_another_shape
+tests/integration/test_piqp_multistage.py::test_block_info_is_piqps[banded_qp(16, 2, 0.3, 0, 2)]
+tests/integration/test_piqp_multistage.py::test_block_info_is_piqps[banded_qp(16, 4, 0.3, 2, 3)]
+tests/integration/test_piqp_multistage.py::test_block_info_is_piqps[mpc_qp(10, 2, 1, 0, 3)]
+tests/integration/test_piqp_multistage.py::test_block_info_is_piqps[mpc_qp(20, 6, 3, 3, 2)]
+tests/integration/test_piqp_multistage.py::test_block_info_is_piqps[mpc_qp(5, 3, 2, 0, 0)]
+tests/integration/test_piqp_multistage.py::test_block_info_is_piqps[mpc_qp(8, 4, 2, 2, 1)]
+tests/integration/test_piqp_multistage.py::test_chain_mass_stages_share_kernels_once_the_first_b_is_padded
+tests/integration/test_piqp_multistage.py::test_dense_factor_changes_where_the_symbolic_pattern_does[banded]
+tests/integration/test_piqp_multistage.py::test_dense_factor_changes_where_the_symbolic_pattern_does[stages_alike]
+tests/integration/test_piqp_multistage.py::test_dense_factor_changes_where_the_symbolic_pattern_does[stages_random]
+tests/integration/test_piqp_multistage.py::test_dense_matrices_give_the_same_structure[banded]
+tests/integration/test_piqp_multistage.py::test_dense_matrices_give_the_same_structure[stages_alike]
+tests/integration/test_piqp_multistage.py::test_dense_matrices_give_the_same_structure[stages_random]
+tests/integration/test_piqp_multistage.py::test_every_stage_fits_its_kernel[banded_qp(16, 2, 0.3, 0, 2)]
+tests/integration/test_piqp_multistage.py::test_every_stage_fits_its_kernel[banded_qp(16, 4, 0.3, 2, 3)]
+tests/integration/test_piqp_multistage.py::test_every_stage_fits_its_kernel[mpc_qp(10, 2, 1, 0, 3)]
+tests/integration/test_piqp_multistage.py::test_every_stage_fits_its_kernel[mpc_qp(20, 6, 3, 3, 2)]
+tests/integration/test_piqp_multistage.py::test_every_stage_fits_its_kernel[mpc_qp(5, 3, 2, 0, 0)]
+tests/integration/test_piqp_multistage.py::test_every_stage_fits_its_kernel[mpc_qp(8, 4, 2, 2, 1)]
+tests/integration/test_piqp_multistage.py::test_every_stored_entry_of_psi_has_a_block
+tests/integration/test_piqp_multistage.py::test_factor_pattern_is_the_generated_ls
+tests/integration/test_piqp_multistage.py::test_factor_stays_inside_the_blocks
+tests/integration/test_piqp_multistage.py::test_one_entry_missing_from_a_stage_flags_it_and_the_next
+tests/integration/test_piqp_multistage.py::test_patterns_that_do_not_contain_each_other_keep_their_kernels
+tests/integration/test_piqp_multistage.py::test_scenarios_run_the_same_kernels
+tests/integration/test_piqp_multistage.py::test_stage_code_is_the_same_at_every_horizon[dense]
+tests/integration/test_piqp_multistage.py::test_stage_code_is_the_same_at_every_horizon[sparse]
+tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-15-dense]
+tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-15-sparse]
+tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-40-dense]
+tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-40-sparse]
+tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[3-15-dense]
+tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[3-15-sparse]
+tests/integration/test_piqp_multistage.py::test_stage_factorization_solves_psi[dense]
+tests/integration/test_piqp_multistage.py::test_stage_factorization_solves_psi[sparse]
+tests/integration/test_piqp_multistage.py::test_stage_patterns_drawn_at_random_change
+tests/integration/test_piqp_multistage.py::test_stages_with_one_pattern_change_only_where_the_last_block_merges
+tests/integration/test_piqp_multistage.py::test_the_analysis_is_the_same_for_both_backends
 tests/integration/test_piqp_sparse.py::test_cases_follow_piqp[bounds_only]
 tests/integration/test_piqp_sparse.py::test_cases_follow_piqp[cost_scaling]
 tests/integration/test_piqp_sparse.py::test_cases_follow_piqp[dual_infeasible]
