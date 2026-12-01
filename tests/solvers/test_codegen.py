@@ -13,6 +13,7 @@ import ctypes
 import os
 from pathlib import Path
 import subprocess
+import sys
 from typing import Any
 
 import numpy as np
@@ -209,6 +210,7 @@ def test_two_sqp_wrappers_in_one_translation_unit() -> None:
 
 
 @pytest.mark.solver("piqp")
+@pytest.mark.skipif(sys.platform == "win32", reason="MinGW gcc cannot open the extended-length paths of the Windows JIT cache")
 def test_solver_bridge_compiles_with_typed_where_scratch(tmp_path: Path) -> None:
   from scaly.codegen import render_c_module
   from scaly.codegen.external import prepare_library
@@ -237,7 +239,7 @@ def test_solver_bridge_compiles_with_typed_where_scratch(tmp_path: Path) -> None
       "-Wstrict-aliasing",
       "-Werror",
       "-c",
-      (build.directory / name).as_posix(),
+      str(build.directory / name),
       "-o",
       str(tmp_path / "bridge.o"),
     ],
