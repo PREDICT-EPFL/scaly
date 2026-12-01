@@ -269,9 +269,12 @@ def test_maros_meszaros_follows_piqp(name):
 
   A problem is sensitive when PIQP's own full and condensed KKT systems disagree on it, in status or
   iterations: late in a solve, with ``rho`` and ``delta`` at ``1e-10``, the condensed matrix is so
-  ill-conditioned that the elimination order alone decides whether a step makes progress. On those
-  problems the objectives must agree when both solvers solve. Several problems are linear programs
-  whose optimum is not unique, so the solutions may differ where the objectives agree.
+  ill-conditioned that the elimination order alone decides whether a step makes progress. Systems
+  that agree there but stall on a different number of steps share the status only: QRECIPE takes 19
+  iterations in both on x86-64, four and two of them without progress, and the generated solver takes
+  19 there and 20 on linux-arm64. On sensitive problems the objectives must agree when both solvers
+  solve. Several problems are linear programs whose optimum is not unique, so the solutions may
+  differ where the objectives agree.
   """
   problem = maros_meszaros.load(name)
   solver, status = _solve(problem, Settings())
@@ -279,6 +282,7 @@ def test_maros_meszaros_follows_piqp(name):
   full = reference.solve(**problem, kkt_solver=reference.SPARSE_LDLT)
   if (full.status, full.info["iter"]) == (ref.status, ref.info["iter"]):
     assert status == ref.status
-    assert solver.result.info.iter == ref.info["iter"]
+    if all(full.info[key] == ref.info[key] for key in ("no_primal_update", "no_dual_update")):
+      assert solver.result.info.iter == ref.info["iter"]
   if status == ref.status == Status.SOLVED:
     assert solver.result.info.primal_obj == pytest.approx(ref.info["primal_obj"], rel=1e-6, abs=1e-6)
