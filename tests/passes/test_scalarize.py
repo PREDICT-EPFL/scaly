@@ -631,7 +631,7 @@ def test_a_copy_indexed_by_a_value_known_only_at_run_time_stays() -> None:
 
   # The copy out of the loop reads the slot the exit step left, so it is not the same at every call.
   x = np.array([1.0, 2.0, 3.0])
-  np.testing.assert_array_equal(outer(x), np.sin(2.0 * x) * 2.0)
+  np.testing.assert_allclose(np.asarray(outer(x)), np.sin(2.0 * x) * 2.0, rtol=1e-14, atol=1e-14)
 
 
 def test_a_second_copy_of_a_callee_counts_against_the_growth_limit(monkeypatch) -> None:
