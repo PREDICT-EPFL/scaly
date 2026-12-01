@@ -267,17 +267,21 @@ FAST_PROBLEMS = ("HS21", "HS35", "HS118", "QAFIRO", "DUALC1")
 def test_maros_meszaros_follows_piqp(name):
   """Same status, iterations and objective, unless the problem is sensitive to rounding.
 
-  A problem is sensitive when PIQP's own full and condensed KKT systems disagree on it, in status or
-  iterations: late in a solve, with ``rho`` and ``delta`` at ``1e-10``, the condensed matrix is so
-  ill-conditioned that the elimination order alone decides whether a step makes progress. On those
-  problems the objectives must agree when both solvers solve. Several problems are linear programs
-  whose optimum is not unique, so the solutions may differ where the objectives agree.
+  A problem is sensitive when PIQP's own full and condensed KKT systems disagree on it, in status,
+  iterations or the number of steps that made no progress: late in a solve, with ``rho`` and
+  ``delta`` at ``1e-10``, the condensed matrix is so ill-conditioned that the elimination order alone
+  decides whether a step makes progress. QRECIPE is one: on x86-64 both systems take 19 iterations,
+  four and two of them without progress, and the generated solver takes 19 there and 20 on
+  linux-arm64. On sensitive problems the objectives must agree when both solvers solve. Several
+  problems are linear programs whose optimum is not unique, so the solutions may differ where the
+  objectives agree.
   """
   problem = maros_meszaros.load(name)
   solver, status = _solve(problem, Settings())
   ref = reference.solve(**problem)
   full = reference.solve(**problem, kkt_solver=reference.SPARSE_LDLT)
-  if (full.status, full.info["iter"]) == (ref.status, ref.info["iter"]):
+  path = lambda result: (result.status, *(result.info[key] for key in ("iter", "no_primal_update", "no_dual_update")))  # noqa: E731
+  if path(full) == path(ref):
     assert status == ref.status
     assert solver.result.info.iter == ref.info["iter"]
   if status == ref.status == Status.SOLVED:

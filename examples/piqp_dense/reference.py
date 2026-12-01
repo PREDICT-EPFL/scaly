@@ -83,7 +83,7 @@ def solve(
   native.kkt_solver = DENSE_CHOLESKY
   native.verbose = int(settings.verbose)
   workspace = ctypes.POINTER(_sparse._Workspace)()
-  with _sparse._captured_stdout() as captured:
+  with _sparse._captured_stdout(settings.verbose) as captured:
     lib.piqp_setup_dense(ctypes.byref(workspace), ctypes.byref(data), ctypes.byref(native))
     status = Status(lib.piqp_solve(workspace))
   log = captured.read()

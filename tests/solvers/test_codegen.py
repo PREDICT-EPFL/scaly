@@ -211,6 +211,7 @@ def test_two_sqp_wrappers_in_one_translation_unit() -> None:
 @pytest.mark.solver("piqp")
 def test_solver_bridge_compiles_with_typed_where_scratch(tmp_path: Path) -> None:
   from scaly.codegen import render_c_module
+  from scaly.codegen.external import prepare_library
 
   @sc.problem(vars=sc.arg("x", ()), params=sc.arg("p", 1030))
   def tracking(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
@@ -221,20 +222,22 @@ def test_solver_bridge_compiles_with_typed_where_scratch(tmp_path: Path) -> None
   solve = sc.solver(tracking, "piqp")
   module = render_c_module(solve.function, lanes=1, frame_budget=0)
   assert "bool b[" in module.header
-  (build,) = module._library_builds
-  ((name, generated),) = build.library.sources
+  (library,) = module._libraries
+  ((name, generated),) = library.sources
   assert "uint8_t* w_b" in generated
   assert "_entry_raw(" in generated
+  gcc = named_compiler("gcc")
+  build = prepare_library(library, gcc)
   subprocess.run(
     [
-      *named_compiler("gcc"),
+      *gcc,
       *build.flags,
       "-O3",
       "-fstrict-aliasing",
       "-Wstrict-aliasing",
       "-Werror",
       "-c",
-      str(build.directory / name),
+      (build.directory / name).as_posix(),
       "-o",
       str(tmp_path / "bridge.o"),
     ],
