@@ -83,7 +83,7 @@ def emit_reduction(
     ctx.emit(outer, [*(initial for _, _, initial in accumulators), *loops, *stores], delinearize=delinearize)
 
   count = trip_count(outputs[-1]) if outputs else 1
-  if count is not None and count >= 4 and not loaded and not carried:
+  if len(outputs) > batch_axes and count is not None and count >= 4 and not loaded and not carried:
     axis = outputs[-1]
     blocks, tail = divmod(count, 4)
     block_name = ctx.names.allocate(f"{axis.attrs['name']}_block")

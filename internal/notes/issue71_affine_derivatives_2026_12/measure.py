@@ -183,9 +183,54 @@ int main(int argc, char** argv) {{
 """
 
 
+def loop_counts(program):
+  from scaly.ir.program import ProgramOp, walk_program
+
+  def operators(nodes):
+    return sorted(
+      {
+        ("/" if n.op == ProgramOp.DIV else "%") + (str(n.args[1].attrs["value"]) if n.args[1].op == ProgramOp.CONST_INT else "?")
+        for n in nodes
+        if n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD)
+      }
+    )
+
+  widened, scalar = 0, 0
+  widened_sites, scalar_sites = [], []
+  for proc in program.args:
+    pending = list(proc.args[proc.attrs["param_count"] :])
+    while pending:
+      node = pending.pop()
+      if node.op != ProgramOp.FOR:
+        if node.op in (ProgramOp.BLOCK, ProgramOp.IF):
+          pending.extend(node.args)
+        continue
+      rng, *body = node.args
+      site = {"procedure": proc.attrs["name"], "range": rng.attrs["name"]}
+      if (helper := node.attrs.get("vector_helper")) is not None:
+        widened += 1
+        if ops := operators(n for stmt in body for n in walk_program(stmt)):
+          widened_sites.append({**site, "helper": helper, "trips": node.attrs["vector_count"], "operators": ops})
+        continue
+
+      scalar += 1
+      # Charge a scalar division to its nearest loop. A widened helper owns its full body.
+      direct = [rng]
+      while body:
+        stmt = body.pop()
+        if stmt.op == ProgramOp.FOR:
+          pending.append(stmt)
+        elif stmt.op in (ProgramOp.BLOCK, ProgramOp.IF):
+          body.extend(stmt.args)
+        else:
+          direct.append(stmt)
+      if ops := operators(n for stmt in direct for n in walk_program(stmt)):
+        scalar_sites.append({**site, "operators": ops})
+  return {"widened_loops": widened, "widened_index_dividers": widened_sites, "scalar_loops": scalar, "scalar_index_dividers": scalar_sites}
+
+
 def build(cell, masses, kernel, probe_only):
   from scaly.codegen import write_module
-  from scaly.ir.program import ProgramOp, walk_program
   from scaly.solvers._stage import stage_oracles
 
   problem = paper_chain(masses).stage_problem()
@@ -194,32 +239,10 @@ def build(cell, masses, kernel, probe_only):
   source_size = (cell / module.source_name).stat().st_size
   if source_size > 50 * 1024**2:
     raise RuntimeError(f"{cell}: generated source exceeds 50 MiB")
-  dividers = []
-  widened = 0
-  for node in walk_program(module.program):
-    if node.op != ProgramOp.FOR or "vector_helper" not in node.attrs:
-      continue
-    widened += 1
-    operators = {
-      ("/" if n.op == ProgramOp.DIV else "%") + (str(n.args[1].attrs["value"]) if n.args[1].op == ProgramOp.CONST_INT else "?")
-      for stmt in node.args[1:]
-      for n in walk_program(stmt)
-      if n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD)
-    }
-    if operators:
-      dividers.append(
-        {
-          "helper": node.attrs["vector_helper"],
-          "range": node.args[0].attrs["name"],
-          "trips": node.attrs["vector_count"],
-          "operators": sorted(operators),
-        }
-      )
   info = {
     "source_bytes": source_size,
     "workspace_bytes": module.workspace_size,
-    "widened_loops": widened,
-    "widened_index_dividers": dividers,
+    **loop_counts(module.program),
     "scaly_source": str(Path(sys.modules["scaly"].__file__).resolve()),
   }
   if probe_only:
@@ -330,7 +353,9 @@ def run(args):
           )
         info = json.loads((cell / "build.json").read_text())
         print(
-          f"M={masses} {kernel} {label}: {len(info['widened_index_dividers'])}/{info['widened_loops']} widened loops with integer / or %", flush=True
+          f"M={masses} {kernel} {label}: {len(info['widened_index_dividers'])}/{info['widened_loops']} widened, "
+          f"{len(info['scalar_index_dividers'])}/{info['scalar_loops']} scalar loops with integer / or %",
+          flush=True,
         )
       if args.probe_only:
         continue
@@ -379,7 +404,7 @@ def main():
   parser.add_argument("--repetitions", type=int, default=5)
   modes = parser.add_mutually_exclusive_group()
   modes.add_argument("--check-only", action="store_true", help="build and check the C kernels without timing them")
-  modes.add_argument("--probe-only", action="store_true", help="emit C and count widened loops with integer division or remainder")
+  modes.add_argument("--probe-only", action="store_true", help="emit C and count loops with integer division or remainder")
   parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
   args = parser.parse_args()
   if args.worker:
