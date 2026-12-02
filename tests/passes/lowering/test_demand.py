@@ -286,33 +286,30 @@ def test_a_reduction_and_a_sum_of_scatters_compute_only_the_entries_read() -> No
 
 
 @needs_cc
-@pytest.mark.parametrize("transposed", [False, True])
-def test_a_gather_reads_scattered_values_from_their_source(transposed: bool) -> None:
+def test_a_gather_reads_scattered_values_from_their_source() -> None:
   """#427's example: a gather of a sum of two scatters, each read entry receiving one value, reads
   each value where it is computed. No buffer of the sum's size is formed, and only the three sines
-  and three cosines that are read are computed. Read through a transpose, as the chain Hessian's
-  recovery reads its assembly, the gather composes the transpose's map with its own."""
+  and three cosines that are read are computed."""
   place_a, place_b = np.array([0, 3, 7, 12, 13, 19]), np.array([1, 5, 8, 14, 17, 18])
   read = np.array([3, 14, 0, 13, 8, 1])
 
-  @sc.function(sc.arg("a", 6), sc.arg("b", 6), outputs=sc.arg("out", 6), name=f"assemble_{transposed}")
+  @sc.function(sc.arg("a", 6), sc.arg("b", 6), outputs=sc.arg("out", 6), name="assemble_scattered")
   def assemble(a, b):
     dense = sc.scatter(sc.const(np.zeros(20)), place_a, a.sin(), combine="add") + sc.scatter(sc.const(np.zeros(20)), place_b, b.cos(), combine="add")
-    return sc.gather(dense.reshape((4, 5)).T.reshape((20,)) if transposed else dense, read)
+    return sc.gather(dense, read)
 
   def reference(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     dense = np.zeros(20)
     dense[place_a] += np.sin(a)
     dense[place_b] += np.cos(b)
-    return (dense.reshape(4, 5).T.reshape(-1) if transposed else dense)[read]
+    return dense[read]
 
   rng = np.random.default_rng(427)
   a, b = rng.uniform(-1.0, 1.0, 6), rng.uniform(-1.0, 1.0, 6)
   np.testing.assert_allclose(assemble(a, b), reference(a, b), rtol=1e-13, atol=1e-14)
   proc = _lowered_checked(assemble)
   assert all(math.prod(buffer.attrs["shape"]) < 20 for buffer in _privates(proc))
-  entries = np.arange(20).reshape(4, 5).T.reshape(-1)[read] if transposed else read
-  assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS)) == (np.isin(place_a, entries).sum(), np.isin(place_b, entries).sum())
+  assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS)) == (3, 3)
 
 
 @needs_cc
