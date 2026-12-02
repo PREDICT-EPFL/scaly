@@ -446,10 +446,12 @@ registers on the target, so a large body gets fewer lanes. It is also capped
 at the smallest power of two not below the loop's iteration count. In the default
 `gnu` dialect the helper uses a vector type, loading and storing whole groups
 from the first element when all lanes are valid, and falling back to a per-lane
-loop with the clamped indices for the partial group. A mapped loop is widened after its stage has been inlined. The steps of a
-`scan` or `while_loop` are never widened, only the loops inside one step. A loop stays
-scalar if it touches integer values, still contains a call, or
-carries a dependency between iterations other than an ordered sum.
+loop with the clamped indices for the partial group. A mapped loop is widened
+after its stage has been inlined. If the stage reads a strided input repeatedly,
+the compiler can copy it once per group so that neighbouring lanes read adjacent
+values. The steps of a `scan` or `while_loop` are never widened, only the loops inside
+one step. A loop stays scalar if it touches integer values, still contains a call,
+or carries a dependency between iterations other than an ordered sum.
 
 A sum whose bounds are loaded from a table, such as the sum over one row of a
 sparse matrix, is split instead. Each lane adds every lane-count-th term into
