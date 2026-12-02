@@ -497,6 +497,39 @@ def test_mapped_pipeline_reuses_temporaries_inside_each_chunk(tmp_path, dialect,
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("frame_budget", [0, 65536])
+def test_lane_buffers_stay_live_across_trips_of_an_inner_map(tmp_path, dialect, frame_budget):
+  def mapped(name, count):
+    rng = p.range_(name, 0, count)
+    return ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
+
+  x, y = p.buffer("x", dtypes.float64, (68,)), p.buffer("y", dtypes.float64, (136,))
+  a, b = (p.buffer(name, dtypes.float64, (4,), address_space="private") for name in ("a", "b"))
+  i, j = p.var("i"), p.var("j")
+  flat = p.add(p.mul(i, p.const_int(4)), j)
+  data = p.load(p.view(x, [flat]))
+  previous = p.sub(j, p.div(p.add(j, p.const_int(3)), p.const_int(4)))
+  inner = p.for_(
+    mapped("j", 4),
+    [
+      p.store(p.view(a, [j]), data),
+      p.store(p.view(y, [flat]), p.load(p.view(a, [previous]))),
+      p.store(p.view(b, [j]), p.add(data, p.const_float(100))),
+      p.store(p.view(y, [p.add(flat, p.const_int(68))]), p.load(p.view(b, [j]))),
+    ],
+  )
+  prog = pack_workspace(
+    widen_ranges(p.program([p.proc("kernel", [x, y], [p.for_(mapped("i", 17), [a, b, inner])])]), lanes=4), frame_budget=frame_budget
+  )
+  run, _ = _compile(prog, tmp_path, dialect=dialect)
+  data = np.arange(68.0).reshape(17, 4)
+  result = np.empty((2, 17, 4))
+  pointer = ctypes.POINTER(ctypes.c_double)
+  run(data.ctypes.data_as(pointer), result.ctypes.data_as(pointer))
+  np.testing.assert_array_equal(result, np.stack((data[:, [0, 0, 1, 2]], data + 100)))
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("frame_budget", [0, 65536])
 def test_mapped_temporaries_share_unused_tail_of_larger_slot(tmp_path, dialect, frame_budget):
   stages = 17
   x, y = (p.buffer(name, dtypes.float64, (stages * size,)) for name, size in (("x", 8), ("y", 4)))

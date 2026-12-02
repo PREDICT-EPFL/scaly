@@ -76,7 +76,7 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
   deps: dict[str, set[str]] = {}
   tail_candidates = {name for name, decl in packable.items() if "lane_storage" in decl.attrs}.difference(alias_src.values())
   statements: list[ProgramNode] = []
-  scopes: list[tuple[int, int]] = []
+  scopes: list[tuple[int, int, bool]] = []
 
   def append(stmt: ProgramNode) -> None:
     mapped = (
@@ -88,7 +88,7 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
       children = stmt.args[1].args[1:] if "vector_helper" in stmt.attrs else stmt.args[1:]
       for child in children:
         append(child)
-      scopes.append((start, len(statements)))
+      scopes.append((start, len(statements), "vector_helper" in stmt.attrs))
     else:
       statements.append(stmt)
 
@@ -120,14 +120,14 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     for b in writes | reads:
       last_use[b] = i
 
-  # Per-call and promoted lane buffers can share storage between kernels inside an inlined map.
-  # Values entering or leaving the map stay live across all trips.
-  for start, stop in scopes:
+  # Per-call buffers can share storage between kernels inside an inlined map, and lane buffers inside
+  # the widened map that promoted them. Values entering or leaving the map stay live across all trips.
+  for start, stop, widened in scopes:
     for b in set().union(*references[start:stop]):
       if b not in first_write:
         continue
       attrs = packable[b].attrs
-      iteration_local = attrs.get("per_call") or "lane_storage" in attrs
+      iteration_local = attrs.get("per_call") or widened and "lane_storage" in attrs
       if not iteration_local or first_write[b] < start or first_read.get(b, stop) <= first_write[b] or last_use[b] >= stop:
         first_write[b] = min(first_write.get(b, start), start)
         last_use[b] = max(last_use[b], stop - 1)
