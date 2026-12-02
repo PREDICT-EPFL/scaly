@@ -108,7 +108,6 @@ def test_a_product_read_through_a_gather_computes_only_the_gathered_entries() ->
   assert (_flops(proc, ProgramOp.MUL), _flops(proc, ProgramOp.SIN)) == (527 * 3, 527 * 3)
 
 
-
 @needs_cc
 def test_a_product_of_two_matrices_read_at_a_tenth_of_its_entries_computes_one_dot_per_entry() -> None:
   """#427's measured threshold: a product of two matrices read through a table at a tenth of its
@@ -120,6 +119,7 @@ def test_a_product_of_two_matrices_read_at_a_tenth_of_its_entries_computes_one_d
   proc = _lowered_checked(fn)
   assert _flops(proc, ProgramOp.MUL) == 204 * 32
   assert any(node.op == ProgramOp.ASSIGN for node in walk_program(proc))
+
 
 _SCATTERED = np.array([1, 4, 5, 8, 9, 11])
 _SEEDS = np.zeros((4, 6))
