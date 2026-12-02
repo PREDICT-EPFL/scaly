@@ -1,0 +1,226 @@
+## slice_copy
+
+main:   loops 1, integer divisions 2, private buffers [], constant tables []
+branch: loops 2, integer divisions 0, private buffers [], constant tables []
+
+static inline void SCALY_KERNEL_slice_copy(const double* a, double* slice_copy_2) {
+  for (long long i_slice_copy_2_start = 0; i_slice_copy_2_start <= 63 - SCALY_WIDTH_8_8_8_8; i_slice_copy_2_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_1(i_slice_copy_2_start, SCALY_WIDTH_8_8_8_8, a, slice_copy_2);
+  }
+#if (63 % SCALY_WIDTH_8_8_8_8) != 0
+  lanes_1(63 - 63 % SCALY_WIDTH_8_8_8_8, 63 % SCALY_WIDTH_8_8_8_8, a, slice_copy_2);
+#endif
+}
+static inline void SCALY_KERNEL_slice_copy(const double* a, double* slice_copy_2) {
+  for (long long i = 0; i < 7; ++i) {
+    for (long long i_2 = 0; i_2 < 9; ++i_2) {
+      slice_copy_2[((i * 9) + i_2)] = a[(((i * 27) + i_2) + 9)];
+    }
+  }
+}
+## bcast_mul
+
+main:   loops 1, integer divisions 1, private buffers [], constant tables []
+branch: loops 2, integer divisions 0, private buffers [], constant tables []
+
+static inline void SCALY_KERNEL_bcast_mul(const double* a, const double* b, double* bcast_mul_2) {
+  for (long long i_bcast_mul_2_start = 0; i_bcast_mul_2_start <= 63 - SCALY_WIDTH_8_8_8_8; i_bcast_mul_2_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_1(i_bcast_mul_2_start, SCALY_WIDTH_8_8_8_8, a, b, bcast_mul_2);
+  }
+#if (63 % SCALY_WIDTH_8_8_8_8) != 0
+  lanes_1(63 - 63 % SCALY_WIDTH_8_8_8_8, 63 % SCALY_WIDTH_8_8_8_8, a, b, bcast_mul_2);
+#endif
+}
+static inline void SCALY_KERNEL_bcast_mul(const double* a, const double* b, double* bcast_mul_2) {
+  for (long long i = 0; i < 7; ++i) {
+    for (long long i_2 = 0; i_2 < 9; ++i_2) {
+      int64_t v0 = ((i * 9) + i_2);
+      bcast_mul_2[v0] = (a[v0] * b[i]);
+    }
+  }
+}
+## slice_sin
+
+main:   loops 1, integer divisions 2, private buffers [], constant tables []
+branch: loops 2, integer divisions 0, private buffers [], constant tables []
+
+static inline void SCALY_KERNEL_slice_sin(const double* a, double* slice_sin_2) {
+  for (long long i_slice_sin_2_start = 0; i_slice_sin_2_start <= 63 - SCALY_WIDTH_8_8_8_8; i_slice_sin_2_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_1(i_slice_sin_2_start, SCALY_WIDTH_8_8_8_8, a, slice_sin_2);
+  }
+#if (63 % SCALY_WIDTH_8_8_8_8) != 0
+  lanes_1(63 - 63 % SCALY_WIDTH_8_8_8_8, 63 % SCALY_WIDTH_8_8_8_8, a, slice_sin_2);
+#endif
+}
+static inline void SCALY_KERNEL_slice_sin(const double* a, double* slice_sin_2) {
+  for (long long i = 0; i < 7; ++i) {
+    for (long long i_2 = 0; i_2 < 9; ++i_2) {
+      slice_sin_2[((i * 9) + i_2)] = sin(a[(((i * 27) + i_2) + 9)]);
+    }
+  }
+}
+## demanded_slice
+
+main:   loops 2, integer divisions 2, private buffers [(30,)], constant tables [(20,)]
+branch: loops 5, integer divisions 0, private buffers [], constant tables []
+
+static inline void SCALY_KERNEL_demanded_slice(const double* x, double* demanded_slice_2) {
+  double s0[30];
+  static const int64_t k2[20] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 5};
+  for (long long i_t1_start = 0; i_t1_start <= 19 - SCALY_WIDTH_8_8_8_8; i_t1_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_1(i_t1_start, SCALY_WIDTH_8_8_8_8, s0, x);
+  }
+#if (19 % SCALY_WIDTH_8_8_8_8) != 0
+  lanes_1(19 - 19 % SCALY_WIDTH_8_8_8_8, 19 % SCALY_WIDTH_8_8_8_8, s0, x);
+#endif
+  for (long long i_demanded_slice_2_start = 0; i_demanded_slice_2_start <= 20 - SCALY_WIDTH_8_8_8_8; i_demanded_slice_2_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_2(i_demanded_slice_2_start, SCALY_WIDTH_8_8_8_8, demanded_slice_2, k2, s0);
+  }
+#if (20 % SCALY_WIDTH_8_8_8_8) != 0
+  lanes_2(20 - 20 % SCALY_WIDTH_8_8_8_8, 20 % SCALY_WIDTH_8_8_8_8, demanded_slice_2, k2, s0);
+#endif
+}
+static inline void SCALY_KERNEL_demanded_slice(const double* x, double* demanded_slice_2) {
+  for (long long i = 0; i < 3; ++i) {
+    demanded_slice_2[i] = x[(i + 9)];
+  }
+  for (long long i_2 = 0; i_2 < 6; ++i_2) {
+    demanded_slice_2[(i_2 + 3)] = x[(i_2 + 24)];
+  }
+  for (long long i_3 = 0; i_3 < 6; ++i_3) {
+    demanded_slice_2[(i_3 + 9)] = x[(i_3 + 42)];
+  }
+  for (long long i_4 = 0; i_4 < 4; ++i_4) {
+    demanded_slice_2[(i_4 + 15)] = x[(i_4 + 60)];
+  }
+  for (long long i_5 = 0; i_5 < 1; ++i_5) {
+    demanded_slice_2[19] = x[11];
+  }
+}
+## gather_scatter_fused
+
+main:   loops 3, integer divisions 1, private buffers [(20,)], constant tables [(4,), (3,)]
+branch: loops 2, integer divisions 0, private buffers [], constant tables [(4,)]
+
+static inline void SCALY_KERNEL_gather_scatter_fused(const double* v, double* gather_scatter_fused_2) {
+  static const int64_t k0[3] = {0, 4, 15};
+  double s0[20];
+  static const int64_t k2[4] = {0, 4, 4, 15};
+  for (long long z_t1_start = 0; z_t1_start <= 20 - SCALY_WIDTH_8_8_8_8; z_t1_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_1(z_t1_start, SCALY_WIDTH_8_8_8_8, s0);
+  }
+#if (20 % SCALY_WIDTH_8_8_8_8) != 0
+  lanes_1(20 - 20 % SCALY_WIDTH_8_8_8_8, 20 % SCALY_WIDTH_8_8_8_8, s0);
+#endif
+  for (long long i_t1 = 0; i_t1 < 4; ++i_t1) {
+    int64_t v0 = k2[i_t1];
+    s0[v0] = (s0[v0] + v[((i_t1 / 2) + i_t1)]);
+  }
+  for (long long i_gather_scatter_fused_2 = 0; i_gather_scatter_fused_2 < 3; ++i_gather_scatter_fused_2) {
+    gather_scatter_fused_2[i_gather_scatter_fused_2] = (2.0 * s0[k0[i_gather_scatter_fused_2]]);
+  }
+}
+static inline void SCALY_KERNEL_gather_scatter_fused(const double* v, double* gather_scatter_fused_2) {
+  static const int64_t k[4] = {0, 1, 3, 4};
+  for (long long i = 0; i < 3; ++i) {
+    double acc = 0.0;
+    for (long long r = k[i]; r < k[(i + 1)]; ++r) {
+      acc = (acc + v[k[r]]);
+    }
+    gather_scatter_fused_2[i] = (2.0 * acc);
+  }
+}
+## chain_m9_hessian
+
+main:   loops 11, integer divisions 9, private buffers [(900,)], constant tables [(252,)]
+branch: loops 2, integer divisions 0, private buffers [], constant tables [(324,), (253,)]
+
+static inline void SCALY_KERNEL_chain_m9_hessian(const double* h, double* chain_m9_hessian_2) {
+  static const int64_t k1[252] = {0, 30, 60, 90, 120, 150, 1, 31, 61, 91, 121, 151, 2, 32, 62, 92, 122, 152, 3, 33, 63, 93, 123, 153, 183, 213, 243, 4, 34, 64, 94, 124, 154, 184, 214, 244, 5, 35, 65, 95, 125, 155, 185, 215, 245, 96, 126, 156, 186, 216, 246, 276, 306, 336, 97, 127, 157, 187, 217, 247, 277, 307, 337, 98, 128, 158, 188, 218, 248, 278, 308, 338, 189, 219, 249, 279, 309, 339, 369, 399, 429, 190, 220, 250, 280, 310, 340, 370, 400, 430, 191, 221, 251, 281, 311, 341, 371, 401, 431, 282, 312, 342, 372, 402, 432, 462, 492, 522, 283, 313, 343, 373, 403, 433, 463, 493, 523, 284, 314, 344, 374, 404, 434, 464, 494, 524, 375, 405, 435, 465, 495, 525, 555, 585, 615, 376, 406, 436, 466, 496, 526, 556, 586, 616, 377, 407, 437, 467, 497, 527, 557, 587, 617, 468, 498, 528, 558, 588, 618, 648, 678, 708, 469, 499, 529, 559, 589, 619, 649, 679, 709, 470, 500, 530, 560, 590, 620, 650, 680, 710, 561, 591, 621, 651, 681, 711, 741, 771, 801, 562, 592, 622, 652, 682, 712, 742, 772, 802, 563, 593, 623, 653, 683, 713, 743, 773, 803, 654, 684, 714, 744, 774, 804, 834, 864, 894, 655, 685, 715, 745, 775, 805, 835, 865, 895, 656, 686, 716, 746, 776, 806, 836, 866, 896, 747, 777, 807, 837, 867, 897, 748, 778, 808, 838, 868, 898, 749, 779, 809, 839, 869, 899};
+  double s0[900];
+  for (long long z_t2_start = 0; z_t2_start <= 900 - SCALY_WIDTH_8_8_8_8; z_t2_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_1(z_t2_start, SCALY_WIDTH_8_8_8_8, s0);
+  }
+#if (900 % SCALY_WIDTH_8_8_8_8) != 0
+  lanes_1(900 - 900 % SCALY_WIDTH_8_8_8_8, 900 % SCALY_WIDTH_8_8_8_8, s0);
+#endif
+  for (long long i_t2 = 0; i_t2 < 36; ++i_t2) {
+    s0[(((i_t2 / 6) * 24) + i_t2)] = h[i_t2];
+  }
+  for (long long i_t2_2 = 0; i_t2_2 < 36; ++i_t2_2) {
+    int64_t v0 = ((93 + ((i_t2_2 / 6) * 24)) + i_t2_2);
+    s0[v0] = (s0[v0] + h[(36 + i_t2_2)]);
+  }
+  for (long long i_t2_3 = 0; i_t2_3 < 36; ++i_t2_3) {
+    int64_t v1 = ((186 + ((i_t2_3 / 6) * 24)) + i_t2_3);
+    s0[v1] = (s0[v1] + h[(72 + i_t2_3)]);
+  }
+  for (long long i_t2_4 = 0; i_t2_4 < 36; ++i_t2_4) {
+    int64_t v2 = ((279 + ((i_t2_4 / 6) * 24)) + i_t2_4);
+    s0[v2] = (s0[v2] + h[(108 + i_t2_4)]);
+  }
+  for (long long i_t2_5 = 0; i_t2_5 < 36; ++i_t2_5) {
+    int64_t v3 = ((372 + ((i_t2_5 / 6) * 24)) + i_t2_5);
+    s0[v3] = (s0[v3] + h[(144 + i_t2_5)]);
+  }
+  for (long long i_t2_6 = 0; i_t2_6 < 36; ++i_t2_6) {
+    int64_t v4 = ((465 + ((i_t2_6 / 6) * 24)) + i_t2_6);
+    s0[v4] = (s0[v4] + h[(180 + i_t2_6)]);
+  }
+  for (long long i_t2_7 = 0; i_t2_7 < 36; ++i_t2_7) {
+    int64_t v5 = ((558 + ((i_t2_7 / 6) * 24)) + i_t2_7);
+    s0[v5] = (s0[v5] + h[(216 + i_t2_7)]);
+  }
+  for (long long i_t2_8 = 0; i_t2_8 < 36; ++i_t2_8) {
+    int64_t v6 = ((651 + ((i_t2_8 / 6) * 24)) + i_t2_8);
+    s0[v6] = (s0[v6] + h[(252 + i_t2_8)]);
+  }
+  for (long long i_t2_9 = 0; i_t2_9 < 36; ++i_t2_9) {
+    int64_t v7 = ((744 + ((i_t2_9 / 6) * 24)) + i_t2_9);
+    s0[v7] = (s0[v7] + h[(288 + i_t2_9)]);
+  }
+  for (long long i_chain_m9_hessian_2_start = 0; i_chain_m9_hessian_2_start <= 252 - SCALY_WIDTH_8_8_8_8; i_chain_m9_hessian_2_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_2(i_chain_m9_hessian_2_start, SCALY_WIDTH_8_8_8_8, chain_m9_hessian_2, k1, s0);
+  }
+#if (252 % SCALY_WIDTH_8_8_8_8) != 0
+  lanes_2(252 - 252 % SCALY_WIDTH_8_8_8_8, 252 % SCALY_WIDTH_8_8_8_8, chain_m9_hessian_2, k1, s0);
+#endif
+}
+static inline void SCALY_KERNEL_chain_m9_hessian(const double* h, double* chain_m9_hessian_2) {
+  static const int64_t k[253] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 25, 27, 28, 29, 30, 31, 32, 33, 35, 37, 39, 40, 41, 42, 43, 44, 45, 47, 49, 51, 52, 53, 54, 55, 56, 57, 59, 61, 63, 64, 65, 66, 67, 68, 69, 71, 73, 75, 76, 77, 78, 79, 80, 81, 83, 85, 87, 88, 89, 90, 91, 92, 93, 95, 97, 99, 100, 101, 102, 103, 104, 105, 107, 109, 111, 112, 113, 114, 115, 116, 117, 119, 121, 123, 124, 125, 126, 127, 128, 129, 131, 133, 135, 136, 137, 138, 139, 140, 141, 143, 145, 147, 148, 149, 150, 151, 152, 153, 155, 157, 159, 160, 161, 162, 163, 164, 165, 167, 169, 171, 172, 173, 174, 175, 176, 177, 179, 181, 183, 184, 185, 186, 187, 188, 189, 191, 193, 195, 196, 197, 198, 199, 200, 201, 203, 205, 207, 208, 209, 210, 211, 212, 213, 215, 217, 219, 220, 221, 222, 223, 224, 225, 227, 229, 231, 232, 233, 234, 235, 236, 237, 239, 241, 243, 244, 245, 246, 247, 248, 249, 251, 253, 255, 256, 257, 258, 259, 260, 261, 263, 265, 267, 268, 269, 270, 271, 272, 273, 275, 277, 279, 280, 281, 282, 283, 284, 285, 287, 289, 291, 292, 293, 294, 295, 296, 297, 299, 301, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324};
+  static const int64_t k_2[324] = {0, 6, 12, 18, 24, 30, 1, 7, 13, 19, 25, 31, 2, 8, 14, 20, 26, 32, 3, 9, 15, 21, 36, 27, 42, 33, 48, 54, 60, 66, 4, 10, 16, 22, 37, 28, 43, 34, 49, 55, 61, 67, 5, 11, 17, 23, 38, 29, 44, 35, 50, 56, 62, 68, 39, 45, 51, 57, 72, 63, 78, 69, 84, 90, 96, 102, 40, 46, 52, 58, 73, 64, 79, 70, 85, 91, 97, 103, 41, 47, 53, 59, 74, 65, 80, 71, 86, 92, 98, 104, 75, 81, 87, 93, 108, 99, 114, 105, 120, 126, 132, 138, 76, 82, 88, 94, 109, 100, 115, 106, 121, 127, 133, 139, 77, 83, 89, 95, 110, 101, 116, 107, 122, 128, 134, 140, 111, 117, 123, 129, 144, 135, 150, 141, 156, 162, 168, 174, 112, 118, 124, 130, 145, 136, 151, 142, 157, 163, 169, 175, 113, 119, 125, 131, 146, 137, 152, 143, 158, 164, 170, 176, 147, 153, 159, 165, 180, 171, 186, 177, 192, 198, 204, 210, 148, 154, 160, 166, 181, 172, 187, 178, 193, 199, 205, 211, 149, 155, 161, 167, 182, 173, 188, 179, 194, 200, 206, 212, 183, 189, 195, 201, 216, 207, 222, 213, 228, 234, 240, 246, 184, 190, 196, 202, 217, 208, 223, 214, 229, 235, 241, 247, 185, 191, 197, 203, 218, 209, 224, 215, 230, 236, 242, 248, 219, 225, 231, 237, 252, 243, 258, 249, 264, 270, 276, 282, 220, 226, 232, 238, 253, 244, 259, 250, 265, 271, 277, 283, 221, 227, 233, 239, 254, 245, 260, 251, 266, 272, 278, 284, 255, 261, 267, 273, 288, 279, 294, 285, 300, 306, 312, 318, 256, 262, 268, 274, 289, 280, 295, 286, 301, 307, 313, 319, 257, 263, 269, 275, 290, 281, 296, 287, 302, 308, 314, 320, 291, 297, 303, 309, 315, 321, 292, 298, 304, 310, 316, 322, 293, 299, 305, 311, 317, 323};
+  for (long long i = 0; i < 252; ++i) {
+    double acc = 0.0;
+    for (long long r = k[i]; r < k[(i + 1)]; ++r) {
+      acc = (acc + h[k_2[r]]);
+    }
+    chain_m9_hessian_2[i] = (2.0 * acc);
+  }
+}
+## csr_to_csc
+
+main:   loops 2, integer divisions 0, private buffers [(5,)], constant tables [(5,)]
+branch: loops 1, integer divisions 0, private buffers [], constant tables [(5,)]
+
+static inline void SCALY_KERNEL_csr_to_csc(const double* x, double* y) {
+  double s0[5];
+  static const int64_t k2[5] = {0, 3, 2, 1, 4};
+  for (long long map_t1_start = 0; map_t1_start <= 5 - SCALY_WIDTH_8_8_8_8; map_t1_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_1(map_t1_start, SCALY_WIDTH_8_8_8_8, s0, x);
+  }
+#if (5 % SCALY_WIDTH_8_8_8_8) != 0
+  lanes_1(5 - 5 % SCALY_WIDTH_8_8_8_8, 5 % SCALY_WIDTH_8_8_8_8, s0, x);
+#endif
+  for (long long map_y_start = 0; map_y_start <= 5 - SCALY_WIDTH_8_8_8_8; map_y_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_2(map_y_start, SCALY_WIDTH_8_8_8_8, k2, s0, y);
+  }
+#if (5 % SCALY_WIDTH_8_8_8_8) != 0
+  lanes_2(5 - 5 % SCALY_WIDTH_8_8_8_8, 5 % SCALY_WIDTH_8_8_8_8, k2, s0, y);
+#endif
+}
+static inline void SCALY_KERNEL_csr_to_csc(const double* x, double* y) {
+  static const int64_t k[5] = {0, 3, 2, 1, 4};
+  for (long long i = 0; i < 5; ++i) {
+    y[i] = (2.0 * tanh(sin(x[k[i]])));
+  }
+}

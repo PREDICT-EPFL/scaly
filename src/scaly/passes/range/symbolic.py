@@ -22,7 +22,7 @@ from ...ir.match import Pattern, PatternMatcher, rewrite
 from ...ir.program import ProgramOp
 from ...ir.types import dtypes
 from .index_map import affine
-from .ir import Compressed, RangeNode, RangeOp, const, domain_of, index, length, table, toposort
+from .ir import Compressed, RangeNode, RangeOp, alu, const, domain_of, index, length, table, toposort
 
 type Bound = int | float
 
@@ -86,12 +86,13 @@ def ranges(node: RangeNode) -> frozenset[RangeNode]:
 
 
 def _free(node: RangeNode) -> frozenset[RangeNode]:
-  if node.op == RangeOp.STAGE:
-    return frozenset()
+  # A compressed range's bounds depend on its outer range, which the REDUCE binding it depends on.
+  if node.op in (RangeOp.RANGE, RangeOp.STAGE):
+    return frozenset({node} if node.op == RangeOp.RANGE else ())
   free = frozenset().union(*(_RANGES[a] for a in node.args))
-  if node.op == RangeOp.RANGE:
-    return free | {node}
-  return free - set(node.args[1:]) if node.op == RangeOp.REDUCE else free
+  if node.op != RangeOp.REDUCE:
+    return free
+  return free - set(node.args[1:]) | frozenset().union(*(_RANGES[a] for r in node.args[1:] for a in r.args))
 
 
 def bounds(node: RangeNode) -> tuple[Bound, Bound]:
@@ -189,7 +190,7 @@ def _table_read(node: RangeNode) -> bool:
 def evaluate(node: RangeNode, env: Mapping[RangeNode, np.ndarray]) -> np.ndarray:
   """The value of a ``static`` node at every point of ``env``, which maps its ranges to broadcastable arrays."""
   memo: dict[RangeNode, np.ndarray] = {}
-  for n in toposort((node,)):
+  for n in toposort((node,), lambda n: () if n.op == RangeOp.RANGE else n.args):
     if n.op == RangeOp.RANGE:
       memo[n] = np.asarray(env[n])
     elif is_const(n):
@@ -307,6 +308,8 @@ def _select(node: RangeNode) -> RangeNode | None:
   cond, a, b = node.args
   if is_const(cond):
     return a if cond.attrs["value"] else b
+  if a.op == RangeOp.INDEX and b.op == RangeOp.INDEX and a.args[0] is b.args[0]:
+    return index(a.args[0], alu(ProgramOp.SELECT, cond, a.args[1], b.args[1]))
   return a if a is b else None
 
 
@@ -385,4 +388,4 @@ def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode]) -> Range
 
 def simplify(node: RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
   """Apply the rules until none fires anywhere below ``node``."""
-  return rewrite(node, SIMPLIFY, rebuild=rebuild, memo=memo)
+  return rewrite(node, SIMPLIFY, rebuild=rebuild, revisit=True, memo=memo)

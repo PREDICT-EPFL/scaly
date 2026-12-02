@@ -279,7 +279,7 @@ class _Rangeify:
     elif op == ExprOp.REDUCE and node.args[0].type.pattern is not None:
       reads, build = _stored_reduce(self, node, self.densify(node, coords))
     else:
-      rule = _RULES.get(op, _elementwise if op in ELEMENTWISE else None)
+      rule = _scatter_sum if _terms(node) else _RULES.get(op, _elementwise if op in ELEMENTWISE else None)
       if rule is None:
         raise Unsupported(f"{op.value} lands with control flow and calls in #559")
       reads, build = self.sparse_operands(*rule(self, node, self.densify(node, coords)))
@@ -339,6 +339,48 @@ def _stored_reduce(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, 
   return [(src, _unflat(pull.position, src.type.storage_shape))], build
 
 
+def _terms(node: Expr) -> list[tuple[np.ndarray, Expr]] | None:
+  """The places and sources of the static add-scatters onto zeros that ``node`` sums, if it is such a sum.
+
+  Only a scatter that lands at most one source on each entry joins a running sum: adding it then
+  adds the same terms in the same order as one scatter of all the sources does.
+  """
+  terms = []
+  while node.op == ExprOp.ADD and node.type.pattern is None and node.args[0].shape == node.args[1].shape == node.shape:
+    if (term := _scatter_onto_zeros(node.args[1])) is None or len(np.unique(term[0])) < len(term[0]):
+      return None
+    terms.append(term)
+    node = node.args[0]
+  if (first := _scatter_onto_zeros(node)) is None:
+    return None
+  return [first, *reversed(terms)]
+
+
+def _scatter_onto_zeros(node: Expr) -> tuple[np.ndarray, Expr] | None:
+  if node.op != ExprOp.SCATTER or node.attrs["combine"] != "add" or node.args[1].value is None or node.args[0].support != frozenset():
+    return None
+  return index_entries(node.shape, node.args[1].value, node.attrs["axis"]).reshape(-1), node.args[2]
+
+
+def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  """A sum of static add-scatters onto zeros is one scatter of all their sources, so a target that
+  several land on reduces over them once, whichever scatter each comes from."""
+  terms = _terms(node)
+  assert terms is not None
+  places = np.concatenate([place for place, _ in terms])
+  pull = self.pullback(_flat(coords, node.shape), places, "add")
+  parts, choose = _choose(pull.position, [len(place) for place, _ in terms])
+  zero = const(0, node.type.dtype)
+  # Where places repeat, a lone source still adds into the zero it lands on, as NumPy's does.
+  lone = (lambda x: x) if len(np.unique(places)) == len(places) else (lambda x: alu(ProgramOp.ADD, zero, x))
+
+  def build(v: list) -> RangeNode:
+    total = pull.contribution(choose(v))
+    return alu(ProgramOp.SELECT, pull.hit, total if total.op == RangeOp.REDUCE else lone(total), zero)
+
+  return [(terms[k][1], _unflat(local, terms[k][1].shape)) for k, local in parts], build
+
+
 def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   base, indices, values = node.args
   if indices.value is None:
@@ -349,8 +391,7 @@ def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]
 
   def build(v: list) -> RangeNode:
     total, old = pull.contribution(v[0]), const(0, node.type.dtype) if zero_base else v[1]
-    # A lone source still adds into the zero it lands on, as NumPy's does; a reduction starts from zero already.
-    if how == "add" and not (zero_base and total.op == RangeOp.REDUCE):
+    if how == "add":
       total = alu(ProgramOp.ADD, old, total)
     elif how in ("max", "min"):
       total = _extremum(how, old, total)
@@ -431,25 +472,29 @@ def _slice(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
 
 
 def _join(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
-  """``STACK`` and ``CONCAT``: each part the coordinate can reach, read there clamped into it, then chosen by position."""
+  """``STACK`` and ``CONCAT``: each part the coordinate can reach, read at its local coordinate."""
   axis = node.attrs["axis"]
-  at = coords[axis]
-  lo, hi = bounds(at)
-  sizes = [1 if node.op == ExprOp.STACK else arg.shape[axis] for arg in node.args]
-  starts = np.concatenate(([0], np.cumsum(sizes))).tolist()
-  parts = [(arg, start, size) for arg, start, size in zip(node.args, starts[:-1], sizes, strict=True) if max(lo, start) < min(hi + 1, start + size)]
-  reads: Reads = []
-  for arg, start, size in parts or [(node.args[0], 0, sizes[0])]:
-    local = () if node.op == ExprOp.STACK else (alu(ProgramOp.MAXIMUM, alu(ProgramOp.MINIMUM, at - start, const(max(size - 1, 0))), const(0)),)
-    reads.append((arg, (*coords[:axis], *local, *coords[axis + 1 :])))
+  parts, choose = _choose(coords[axis], [1 if node.op == ExprOp.STACK else arg.shape[axis] for arg in node.args])
+  stacked = node.op == ExprOp.STACK
+  return [(node.args[k], (*coords[:axis], *(() if stacked else (local,)), *coords[axis + 1 :])) for k, local in parts], choose
 
-  def build(v: list) -> RangeNode:
+
+def _choose(at: RangeNode, sizes: Sequence[int]) -> tuple[list[tuple[int, RangeNode]], Build]:
+  """The consecutive parts of ``sizes`` that ``at`` can reach, each with ``at`` clamped into it, and
+  the build that picks the value of the part ``at`` falls in."""
+  lo, hi = bounds(at)
+  starts = np.concatenate(([0], np.cumsum(sizes))).tolist()
+  reached = [(k, start, size) for k, (start, size) in enumerate(zip(starts[:-1], sizes, strict=True)) if max(lo, start) < min(hi + 1, start + size)]
+  reached = reached or [(0, 0, sizes[0])]
+  parts = [(k, alu(ProgramOp.MAXIMUM, alu(ProgramOp.MINIMUM, at - start, const(max(size - 1, 0))), const(0))) for k, start, size in reached]
+
+  def choose(v: list) -> RangeNode:
     out = v[-1]
-    for value, (_, stop, _) in zip(reversed(v[:-1]), reversed(parts[1:]), strict=True):
+    for value, (_, stop, _) in zip(reversed(v[:-1]), reversed(reached[1:]), strict=True):
       out = alu(ProgramOp.SELECT, at < stop, value, out)
     return out
 
-  return reads, build
+  return parts, choose
 
 
 _RULES: dict[ExprOp, Callable[[_Rangeify, Expr, Coords], tuple[Reads, Build]]] = {
