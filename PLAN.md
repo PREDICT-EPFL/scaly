@@ -23,7 +23,7 @@ State: `todo`, `running`, `merged-here` (on this branch), `pr` (its own pull req
 | P4 Carried loop body | *A carried loop is vectorized inside one trip only* | the `auto_scalarize` choice for a carried body callee (`passes/lowering/calls.py`, `ctx.py::lower_function`), `tests/passes/test_carried_ranges.py` | byte-identical | merged-here; pr #554 (`ted/issue-71-carried-bodies`), ready, reviewed |
 | P5 Transposed operand by strides | *A transposed operand is read in place or copied by its strides* | `passes/lowering/contraction.py`, `passes/lowering/fusion.py` (transpose materialization only) | regenerates | merged-here; pr #555 (`ted/issue-71-transpose-strides`), draft: its Gram timing (P9) picks the rule, then review; rebase after #553 merges (one sweep test counts P3's lane scratch) |
 | P6 Lanes over nests (P6a: slices and broadcasts; P6b: affine derivative maps and the seed axis) | *Strided slice copies and broadcasts become nests again*, *Derivative index maps stay affine*, seed-axis lanes | `passes/program/widen_ranges.py`, `passes/lowering/movement.py::_lower_slice`, `passes/lowering/elementwise.py`, `tests/passes/lowering/test_nest.py` | regenerates | P6a: variant A (`ted/nest-lanes-contiguous-stores`, 26a20db7, nests re-linearized before widening) done; variant B (plain nests, no re-linearization) running; P9 times flat, A and B to pick one. P6b after P6a |
-| P7 Block callees in maps, loop order | *A mapped matrix-vector product runs like a matrix product* | `passes/program/fuse_ranges.py`, `widen_ranges.py` interchange | regenerates | todo, after P6 |
+| P7 Block callees in maps, loop order | *A mapped matrix-vector product runs like a matrix product* | `passes/program/fuse_ranges.py`, `widen_ranges.py` interchange | regenerates | running (`ted/mapped-matvec-order`, from this branch; its interchange stays clear of P6a's store-nest code) |
 | P8 Seed-support forward helpers | maintainer's 2026-12-01 hand-over from #427 | `plans.py::plan_seed_map`, `contraction.py::_lower_supported_matmul`, `reduce.py::_lower_supported_reduce` | regenerates | todo, after P5 and #427 merges |
 | P9 Measurements | *The regressions C-79 left open*, *Alignment is measured before the ABI changes*, every timing gate | `internal/notes/issue71_<date>/` | none | todo, last |
 
@@ -80,6 +80,7 @@ None yet.
 | P5 | `#71 P5: transposed operands by strides` | `ted/transpose-stride-scheduling` | 2026-12-02, done, merged here |
 | P6a | `#71 P6a: slice copies and broadcasts as nests` | `ted/nest-lanes-contiguous-stores` | 2026-12-02, done (variant A) |
 | P6a-B | `#71 P6a-B: pure nests and a three-way measurement` | `ted/nest-lanes-pure` | 2026-12-02 |
+| P7 | `#71 P7: mapped matvec runs like a matrix product` | `ted/mapped-matvec-order` | 2026-12-02 |
 
 Reviews done: Opus (xhigh) and sol (bug hunt) on #552, #553 and #554, fixes confirmed; Fable (low) on #549. #555 and P6a are reviewed after their timing picks a rule.
 
