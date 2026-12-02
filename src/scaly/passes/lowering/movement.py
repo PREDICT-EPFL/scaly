@@ -63,13 +63,15 @@ def _lower_const(ctx: LowerCtx, node: Expr) -> None:
 
 @lowers(ExprOp.SLICE)
 def _lower_slice(ctx: LowerCtx, node: Expr) -> None:
-  """Alias a contiguous slice when possible, or copy it over the output's axes."""
+  """Alias a contiguous dense slice of a stored value unless the slice is an output.
+
+  Copy other dense slices over their output axes, or just at the entries their readers use.
+  """
   if _sparse_movement(ctx, node):
     return
   src = node.args[0]
   src_shape = src.shape
   index = node.attrs["index"]
-  # A contiguous slice of a stored value that is not an output aliases the source pointer.
   if (
     node.id not in ctx._output_alias
     and src.id in ctx.value_buffers

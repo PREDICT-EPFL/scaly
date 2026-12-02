@@ -1,4 +1,4 @@
-"""Compare flat lowering, repacked nests, and affine nests on two Hessians."""
+"""Compare flat lowering and affine nests on two Hessians."""
 
 import argparse
 from filecmp import cmp
@@ -16,7 +16,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[3]
 CELLS = (("chain", 9), ("unbumpercars", 8))
-VARIANTS = ("flat", "a", "b")
+VARIANTS = ("flat", "b")
 EVENT = "resyncs_or_nc_redirects:u"
 
 
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {{
 
 def build(args: argparse.Namespace) -> None:
   out = args.output
-  refs = dict(zip(VARIANTS, (args.flat_ref, args.a_ref, args.b_ref), strict=True))
+  refs = dict(zip(VARIANTS, (args.flat_ref, args.b_ref), strict=True))
   revisions = {variant: subprocess.check_output(["git", "rev-parse", ref], cwd=ROOT, text=True).strip() for variant, ref in refs.items()}
   out.mkdir()
   settings = {
@@ -183,7 +183,6 @@ def main() -> None:
   parser.add_argument("action", choices=["study", "build", "count", "time", "_build"])
   parser.add_argument("output", type=lambda path: Path(path).resolve())
   parser.add_argument("--flat-ref", default="c51a57cc")
-  parser.add_argument("--a-ref", default="26a20db7")
   parser.add_argument("--b-ref", default="HEAD")
   parser.add_argument("--harvested-unbumpercars", type=lambda path: Path(path).resolve())
   parser.add_argument("--cpu", type=int, default=3, help="logical CPU for counters and timings")
