@@ -7,6 +7,7 @@ from collections import Counter
 from typing import TypeAlias
 
 from ...ir.match import Pattern, rewrite
+from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.types import DType, DeviceSpec, dtypes
 from ._common import (
@@ -28,6 +29,7 @@ WorkspaceLayout: TypeAlias = tuple[tuple[DType, int], ...]
 @dataclass(slots=True)
 class _PackPlan:
   rename: dict[str, str] = field(default_factory=dict)  # private buffer name -> slot name
+  buffer_offset: dict[str, int] = field(default_factory=dict)
   slot_dtype: dict[str, DType] = field(default_factory=dict)  # slot name -> dtype
   slot_size: dict[str, int] = field(default_factory=dict)  # slot name -> element count
   spill_offset: dict[str, int] = field(default_factory=dict)
@@ -72,6 +74,7 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
   first_read: dict[str, int] = {}
   last_use: dict[str, int] = {}
   deps: dict[str, set[str]] = {}
+  tail_candidates = {name for name, decl in packable.items() if "lane_storage" in decl.attrs}.difference(alias_src.values())
   statements: list[ProgramNode] = []
   scopes: list[tuple[int, int]] = []
 
@@ -100,6 +103,7 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     loads, stores = refs.loads, refs.stores
     call_inputs = {owner(b) for b in refs.call_inputs} & packable.keys()
     call_outputs = {owner(b) for b in refs.call_outputs} & packable.keys()
+    tail_candidates.difference_update(call_inputs, call_outputs)
     writes = {owner(b) for b in stores} & packable.keys() | call_outputs
     reads = ({owner(b) for b in loads} & packable.keys()) | call_inputs
     references[i] = writes | reads
@@ -116,13 +120,15 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     for b in writes | reads:
       last_use[b] = i
 
-  # A lowered temporary is defined anew at every call. Its kernels inside an inlined map may
-  # share storage within one iteration; inputs and values used after the map stay live across all trips.
+  # Per-call and promoted lane buffers can share storage between kernels inside an inlined map.
+  # Values entering or leaving the map stay live across all trips.
   for start, stop in scopes:
     for b in set().union(*references[start:stop]):
       if b not in first_write:
         continue
-      if not packable[b].attrs.get("per_call") or first_write[b] < start or first_read.get(b, stop) <= first_write[b] or last_use[b] >= stop:
+      attrs = packable[b].attrs
+      iteration_local = attrs.get("per_call") or "lane_storage" in attrs
+      if not iteration_local or first_write[b] < start or first_read.get(b, stop) <= first_write[b] or last_use[b] >= stop:
         first_write[b] = min(first_write.get(b, start), start)
         last_use[b] = max(last_use[b], stop - 1)
 
@@ -151,7 +157,50 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     plan.slot_size[chosen] = max(plan.slot_size[chosen], size)
     free_at[chosen] = last_use[buf] + 1
 
+  if scopes and tail_candidates:
+    _reuse_slot_tails(plan, packable, tail_candidates, first_write, last_use)
   return plan
+
+
+def _reuse_slot_tails(
+  plan: _PackPlan,
+  packable: dict[str, ProgramNode],
+  candidates: set[str],
+  first_write: dict[str, int],
+  last_use: dict[str, int],
+) -> None:
+  # A slot reserves its largest member's capacity. Place a smaller slot past the end of
+  # every member live at the same time. Move only buffers addressed by views, whose indices
+  # can carry the offset. Keep both ends of the lifetime inclusive.
+  members: dict[str, list[str]] = {slot: [] for slot in plan.slot_size}
+  sizes = {buf: _size_of(packable[buf].attrs["shape"]) for buf in plan.rename}
+  for buf, slot in plan.rename.items():
+    members[slot].append(buf)
+
+  slots = sorted(plan.slot_size, key=plan.slot_size.__getitem__, reverse=True)
+  for i, slot in enumerate(slots):
+    buffers = members[slot]
+    if not candidates.issuperset(buffers):
+      continue
+    size = plan.slot_size[slot]
+    for host in slots[:i]:
+      if host not in members or plan.slot_dtype[slot] != plan.slot_dtype[host] or size >= plan.slot_size[host]:
+        continue
+      offset = max(
+        (
+          plan.buffer_offset.get(other, 0) + sizes[other]
+          for other in members[host]
+          if any(first_write[other] <= last_use[buf] and first_write[buf] <= last_use[other] for buf in buffers)
+        ),
+        default=0,
+      )
+      if offset + size <= plan.slot_size[host]:
+        for buf in buffers:
+          plan.rename[buf] = host
+          plan.buffer_offset[buf] = offset
+        members[host].extend(members.pop(slot))
+        del plan.slot_size[slot], plan.slot_dtype[slot]
+        break
 
 
 def _slot_bytes(plan: _PackPlan, slot: str) -> int:
@@ -262,7 +311,10 @@ def _apply_pack(proc: ProgramNode, plan: _PackPlan, layouts: dict[str, Workspace
     if n.op == ProgramOp.BUFFER and n.attrs.get("name") in plan.rename:
       return slot_bufs[plan.rename[n.attrs["name"]]]
     if n.op == ProgramOp.VIEW and n.attrs.get("buffer") in plan.rename:
-      return ProgramNode(ProgramOp.VIEW, n.args, {**n.attrs, "buffer": plan.rename[n.attrs["buffer"]]}, dtype=n.dtype)
+      buf = n.attrs["buffer"]
+      offset = plan.buffer_offset.get(buf, 0)
+      index = p.add(n.args[0], p.const_int(offset)) if offset else n.args[0]
+      return ProgramNode(ProgramOp.VIEW, (index,), {**n.attrs, "buffer": plan.rename[buf]}, dtype=n.dtype)
     if n.op == ProgramOp.CALL:
       callee = n.attrs["callee"]
       offsets = tuple((dtype, plan.own_spill.get(dtype, 0)) for dtype, _ in layouts.get(callee, ()))
