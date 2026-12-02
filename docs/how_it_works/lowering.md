@@ -453,11 +453,11 @@ values. The steps of a `scan` or `while_loop` are never widened, only the loops 
 one step. A loop stays scalar if it touches integer values, still contains a call,
 or carries a dependency between iterations other than an ordered sum.
 
-A sum whose bounds are loaded from a table, such as the sum over one row of a
-sparse matrix, is split instead. Each lane adds every lane-count-th term into
-its own partial sum, a remainder loop adds the terms left over, and the partial
-sums are added at the end. This changes the order of the additions, so the
-result can round differently from the sum without lanes.
+When a floating-point sum, maximum or minimum has bounds loaded from a table,
+each lane combines every lane-count-th term into its own accumulator. A
+remainder loop handles the terms left over, then the accumulators are combined.
+A maximum or minimum propagates NaN from any lane or from the remainder. The
+changed addition order can round differently from a sum without lanes.
 
 ## Temporary storage
 

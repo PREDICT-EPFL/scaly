@@ -9,9 +9,10 @@ from ...ir.expr import Expr, ExprOp
 from ...ir.support import reduce_entries, support_indices
 from ...ir.types import stored_indices
 from ..arith import constant
+from ..program._common import combine_reduction
 from ..program.scalarize import AUTO_SCALAR_OPS_PER_PROC
 from .ctx import LowerCtx, lowers, _flat
-from .schedule import combine_reduction, emit_reduction
+from .schedule import emit_reduction
 
 
 @lowers(ExprOp.REDUCE)

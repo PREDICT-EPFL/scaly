@@ -39,8 +39,7 @@ def prepare_scalar_expressions(prog: ProgramNode) -> ProgramNode:
         continue
       if stmt.op == ProgramOp.ASSIGN:
         declarations, roots = schedule_values((stmt.args[0],), names)
-        target = stmt.attrs["target"]
-        out.extend((*declarations, p.assign(target, roots[0], stmt.dtype, declare=stmt.attrs.get("declare", False))))
+        out.extend((*declarations, ProgramNode(stmt.op, roots, stmt.attrs, dtype=stmt.dtype)))
         continue
       if stmt.op == ProgramOp.CALL:
         roots = tuple(arg for node in stmt.args if node.op == ProgramOp.VIEW for arg in node.args)

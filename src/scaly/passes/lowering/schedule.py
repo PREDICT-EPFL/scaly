@@ -8,7 +8,7 @@ from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.types import dtypes
 from ..arith import constant
-from ..program._common import substitute_var, trip_count
+from ..program._common import combine_reduction, substitute_var, trip_count
 from .ctx import LowerCtx, _coefficients
 
 
@@ -65,7 +65,10 @@ def emit_reduction(
     values = [substitute_var(value, outputs[-1].attrs["name"], coord) for coord in coordinates] if coordinates else [value]
     targets = [substitute_var(target, outputs[-1].attrs["name"], coord) for coord in coordinates] if coordinates else [target]
     accumulators = [accumulator() for _ in values]
-    updates = [p.assign(name, combine(acc, term)) for (name, acc, _), term in zip(accumulators, values, strict=True)]
+    updates = [
+      ProgramNode(ProgramOp.ASSIGN, (combine(acc, term),), {"target": name, "reduction": kind}, dtype=acc.dtype)
+      for (name, acc, _), term in zip(accumulators, values, strict=True)
+    ]
     # An empty reduction must not remove its identity or final store.
     ranges, updates = ctx.delinearize(reductions, updates, outer=outer) if delinearize else (reductions, updates)
     loops = ctx.nest_body(ranges, updates)
@@ -87,13 +90,3 @@ def emit_reduction(
       emit([*outputs[:-1], p.range_(axis.attrs["name"], axis.args[0].attrs["value"] + 4 * blocks, axis.args[1], kind=axis.attrs["kind"])])
   else:
     emit(outputs)
-
-
-def combine_reduction(a: ProgramNode, b: ProgramNode, kind: str) -> ProgramNode:
-  """Combine extrema with SELECT so either operand's NaN propagates."""
-  if kind == "add":
-    return p.add(a, b)
-  chosen = ProgramNode(ProgramOp.LT, (b, a) if kind == "max" else (a, b), dtype=dtypes.bool_)
-  nan = ProgramNode(ProgramOp.NE, (a, a), dtype=dtypes.bool_)
-  condition = ProgramNode(ProgramOp.OR, (nan, chosen), dtype=dtypes.bool_)
-  return ProgramNode(ProgramOp.SELECT, (condition, a, b), dtype=a.dtype)
