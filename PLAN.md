@@ -101,6 +101,7 @@ To file at the end: the `c` dialect's `memset` over interleaved lane scratch (pr
 
 ## Validation
 
+- Timing study (P9 part): plan posted on #71 (comment 7345597318); first start at 13:38 stopped at the lock, held by #427's measurement; a T3 scheduled check retries at 14:15 with `run_study.sh` from the clean worktree `wt-measure` at b3228e16.
 - #543 check (2026-12-02, issue branch at 0ecfb475 with P2–P7): clang 18.1.6 (zig 0.13), `test_piqp_multistage.py -k "follows_piqp and sparse"` gives the same 2 failed, 1 passed as main. The nightly's `ubuntu-24.04 clang-18` toolchain job already fails on main (run 46703509568, with `clang-14`, `clang-22` and `zig cc`), so it cannot tell a part's effect; the local reproduction is the check.
 
 - `wt hook pre-merge --yes` passed at 757b84c7 (P1 and P2 merged): 5,676 passed, 18 skipped.
