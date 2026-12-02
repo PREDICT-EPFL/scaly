@@ -5179,6 +5179,7 @@ tests/passes/test_carried_ranges.py::test_scan_keeps_scalar_body_when_vectorizat
 tests/passes/test_carried_ranges.py::test_scan_keeps_scalar_body_when_vectorization_is_unwanted[64-False-1]
 tests/passes/test_carried_ranges.py::test_scan_keeps_scalar_body_when_vectorization_is_unwanted[64-True-4]
 tests/passes/test_carried_ranges.py::test_scan_vectorizes_inside_one_trip
+tests/passes/test_carried_ranges.py::test_scan_whose_body_is_a_map_vectorizes_inside_one_trip
 tests/passes/test_carried_ranges.py::test_unrolling_keeps_exit_variable_even_without_a_break[0]
 tests/passes/test_carried_ranges.py::test_unrolling_keeps_exit_variable_even_without_a_break[1]
 tests/passes/test_carried_ranges.py::test_widening_refuses_carried_trips_and_enclosing_ranges[False]

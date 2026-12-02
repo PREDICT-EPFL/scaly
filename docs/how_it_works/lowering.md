@@ -211,9 +211,14 @@ nodes combine into the policy for its procedure:
 
 | Hint | Effect on the containing procedure |
 | --- | --- |
-| none | `auto`: expand if the procedure is small and not the entry point |
+| none | `auto`: expand if the procedure is small and not the entry point, with the exception below for loop bodies |
 | `.scalar()` | Expand, ignoring the size limits, including the entry point |
 | `.block()` | Keep loops and buffers |
+
+With lanes on, the body of a `scan` or `while_loop` keeps its loops under
+`auto` when one of them runs at least 16 floating-point trips and the body is
+not also called or mapped elsewhere. The steps of such a loop never share lanes,
+so only the loops inside one step can get them.
 
 A `block` hint anywhere in a function wins over `.scalar()`. Under
 `auto`, the size limits in `passes/program/scalarize.py` include 4096 scalar
@@ -441,7 +446,8 @@ registers on the target, so a large body gets fewer lanes. It is also capped
 at the smallest power of two not below the loop's iteration count. In the default
 `gnu` dialect the helper uses a vector type, loading and storing whole groups
 from the first element when all lanes are valid, and falling back to a per-lane
-loop with the clamped indices for the partial group. A mapped loop is widened after its stage has been inlined. A loop stays
+loop with the clamped indices for the partial group. A mapped loop is widened after its stage has been inlined. The steps of a
+`scan` or `while_loop` are never widened, only the loops inside one step. A loop stays
 scalar if it touches integer values, still contains a call, or
 carries a dependency between iterations other than an ordered sum.
 
