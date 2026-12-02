@@ -93,7 +93,7 @@ To file with `update-issues` when the last part merges:
 | P6b | `#71 P6b: affine derivative maps and seed-axis lanes` | `ted/affine-derivative-maps` | 2026-12-02, done |
 | P2b | `#71 P2b: partial sums for the remaining reductions` | `ted/remaining-partial-sums` | 2026-12-02, done |
 
-Reviews done: Opus (xhigh) and sol (bug hunt) on #552, #553 and #554, fixes confirmed; Fable (low) on #549. #555 is reviewed after its timing picks a rule. #556: sol bug hunt found nothing (1,202 NumPy comparisons over both dialects and lanes 1/2/4/8/auto); Opus (xhigh) review found nine items (notes measured the integration branch, a local-only hash, a stale docs listing, a lanes test whose cells mostly get no lanes, fused broadcasts still dividing); all fixed in a4b9d450 and the description updated.
+Reviews done: Opus (xhigh) and sol (bug hunt) on #552, #553 and #554, fixes confirmed; Fable (low) on #549. #555 is reviewed after its timing picks a rule. #556: sol bug hunt found nothing (1,202 NumPy comparisons over both dialects and lanes 1/2/4/8/auto); Opus (xhigh) review found nine items (notes measured the integration branch, a local-only hash, a stale docs listing, a lanes test whose cells mostly get no lanes, fused broadcasts still dividing); all fixed in a4b9d450 and the description updated. Opus (low) fix check: fixed, `pack_masks` change correct; its one question (an extra copy in the `hoist_invariant` listing) is main's own output, the listing on main was stale and the example's C is byte-identical.
 
 For the closing part: update `internal/notes/core_compiler_roadmap.md` (two passages still describe the flat slice and broadcast form) once #556's timing passes.
 
