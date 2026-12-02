@@ -28,9 +28,9 @@ def emit_reduction(
   """Use four scalar output lanes for unit-stride reductions, otherwise put reduction axes first.
 
   Four output lanes expand during emission, each with its own named accumulator. A strided
-  reduction carries its running sums in the destination between iterations, with batch axes outside. Loaded bounds keep
-  their output coordinates outside the reduction and disable lane expansion, and so does a carried output range, which
-  is never split or moved inside another loop.
+  reduction carries its running sums in the destination between iterations, with batch axes outside.
+  Loaded bounds keep the output coordinates outside the reduction and expose the accumulator to
+  `widen_ranges`. A carried output range stays outside the reduction.
 
   With ``finish``, apply the consumer to the completed accumulator. For a strided reduction this
   uses the same destination for the partial sums and finishes it in place after accumulation.
