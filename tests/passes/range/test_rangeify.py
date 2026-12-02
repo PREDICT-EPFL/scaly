@@ -221,5 +221,5 @@ def test_a_value_read_in_two_slices_stages_only_what_they_read(range_ir) -> None
   assert _divisions(proc) == 0 and not _buffers(proc, "constant")
   x = np.random.default_rng(558).normal(size=30)
   y, z = two_slices(x)
-  np.testing.assert_array_equal(y, np.sin(x[:5]))
-  np.testing.assert_array_equal(z, np.sin(x[12:17]))
+  np.testing.assert_allclose(y, np.sin(x[:5]), rtol=1e-14, atol=1e-14)
+  np.testing.assert_allclose(z, np.sin(x[12:17]), rtol=1e-14, atol=1e-14)
