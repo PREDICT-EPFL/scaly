@@ -67,7 +67,7 @@ def test_unit_stride_reduction_has_four_independent_accumulators_and_a_tail():
     assert not any(n.op == ProgramOp.STORE for n in walk_program(loop))
 
 
-def _assert_loaded_reduction_lanes(program, dtype):
+def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):
   reductions = [
     n
     for n in walk_program(program)
@@ -75,20 +75,20 @@ def _assert_loaded_reduction_lanes(program, dtype):
     and n.args[0].attrs["kind"] == RangeKind.REDUCE
     and any(a.op == ProgramOp.LOAD for bound in n.args[0].args[:2] for a in walk_program(bound))
   ]
-  assert len(reductions) == 2, "expected a loop over full lane groups and a remainder loop"
-  blocks, tail = sorted(reductions, key=lambda n: n.args[0].args[2].attrs["value"], reverse=True)
-  start, end, step = blocks.args[0].args
-  assert step.attrs["value"] > 1
-  assert start.op == ProgramOp.LOAD
-  assert tail.args[0].args[0] is end
-  assert tail.args[0].args[1].op == ProgramOp.LOAD
-  assert tail.args[0].args[2] == p.const_int(1)
-  updates = [n for n in blocks.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")]
-  names = {n.attrs["target"] for n in updates}
-  assert len(updates) == len(names) == step.attrs["value"]
-  assert all(n.dtype == dtype for n in updates)
+  assert len(reductions) == 2 * groups, "expected a full lane groups loop and a remainder loop per reduction"
+  blocks = [n for n in reductions if n.args[0].args[2].attrs["value"] > 1]
+  assert len(blocks) == groups
   initial = {n.attrs["target"]: n for n in walk_program(program) if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
-  assert all(initial[name].dtype == dtype for name in names)
+  for block in blocks:
+    start, end, step = block.args[0].args
+    assert start.op == ProgramOp.LOAD
+    (tail,) = [n for n in reductions if n.args[0].args[0] is end]
+    assert tail.args[0].args[1].op == ProgramOp.LOAD
+    assert tail.args[0].args[2] == p.const_int(1)
+    updates = [n for n in block.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")]
+    names = {n.attrs["target"] for n in updates}
+    assert len(updates) == len(names) == step.attrs["value"]
+    assert all(n.dtype == initial[n.attrs["target"]].dtype == dtype for n in updates)
 
 
 @pytest.mark.parametrize("dtype", [sc.dtypes.float64, sc.dtypes.float32], ids=["float64", "float32"])
@@ -129,6 +129,37 @@ def test_triangular_row_dots_have_lanes_inside_each_row(isolated_cache):
   transpose = t.toarray().T
   np.testing.assert_allclose(np.asarray(row_dots(t, x)), transpose @ x, atol=1e-14, rtol=1e-14)
   _assert_loaded_reduction_lanes(lower_function(row_dots, lanes="auto"), sc.dtypes.float64)
+
+
+@pytest.mark.parametrize("kind", ["max", "min"])
+def test_loaded_extrema_have_lanes_and_propagate_nan(kind, isolated_cache, monkeypatch):
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", lanes=4))
+  lengths = np.array([0, 1, 3, 9, 17, 17])
+  shape = (len(lengths), int(max(lengths)))
+  rows = np.repeat(np.arange(shape[0]), lengths)
+  cols = np.concatenate([np.arange(n) for n in lengths])
+  pattern = CanonicalPattern(shape, tuple(rows.tolist()), tuple(cols.tolist()))
+  dtype = sc.dtypes.float32
+
+  @sc.function(sc.arg("x", sc.TensorType(shape, dtype, pattern=pattern), layout="csr"), outputs=sc.arg("y"))
+  def extrema(x):
+    return getattr(x, kind)(axis=1).block()
+
+  sign = 1 if kind == "max" else -1
+  values = sign * (cols - 7).astype(dtype.numpy())
+  values[rows == 4] = -sign * (cols[rows == 4] + 1)
+  values[(rows == 4) & (cols == 3)] = -0.5 * sign
+  values[(rows == 5) & (cols == 1)] = np.nan
+  x = sparse.csr_array((values, (rows, cols)), shape=shape)
+  for nan_tail in (False, True):
+    if nan_tail:
+      x.data[(rows == 3) & (cols == 8)] = np.nan
+      x.data[(rows == 4) & (cols == 2)] = sign * np.inf
+    np.testing.assert_array_equal(extrema(x), getattr(x.toarray(), kind)(axis=1))
+  _assert_loaded_reduction_lanes(lower_function(extrema, lanes=4), dtype, groups=2)
 
 
 def test_strided_reduction_precedes_the_contiguous_output_axis():
