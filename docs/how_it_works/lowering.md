@@ -533,7 +533,8 @@ lowering hints do not change these flags.
 
 The sign of a zero result is not specified either. The sum of `[-0.0, -0.0]` is `-0.0` under
 `.with_lowering("scalar")`, which adds the terms without the zero a sum starts from, and `0.0`
-under `"block"` and in NumPy. Scaly does not spend an addition in every sum to make them agree.
+under `"block"` and in NumPy. Scaly does not spend an addition in every scalar-lowered sum to
+make them agree.
 
 `reciprocal=True` allows one further change. A division `x / y` whose divisor
 does not change inside a loop becomes a multiplication by `1 / y` computed
