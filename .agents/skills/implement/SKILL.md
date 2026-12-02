@@ -160,9 +160,13 @@ What you or a subagent finds on the way goes one of two ways:
 - **It serves the issue's goal:** add it to `PLAN.md` and do it. The goal bounds the issue, and
   the examples illustrate it. Write an example for the new work in the issue's form, test it as
   in step 4, and mark it "added by the thread" in the description. The maintainer may refuse it.
-- **It does not:** add it to *Left out* with the reason. There are two good reasons: doing it
-  would widen the issue beyond its goal, or it waits on work outside the issue, which you name.
-  "It was not listed", "it is hard" and "it can come later" are not reasons.
+- **It does not:** add it to *Left out* with the reason and its owner. There are two good
+  reasons: doing it would widen the issue beyond its goal, or it waits on work outside the issue,
+  which you name. "It was not listed", "it is hard" and "it can come later" are not reasons. The
+  owner is the open issue whose goal covers the item. Look for it with `inspect-issues` among the
+  issues in the same milestone and the ones this issue blocks, then search the tracker for the
+  item's topic. Name the owner as "#N", "#N, which does not say so yet" when its goal covers the
+  item but its text does not, or "no issue" when none covers it.
 
 If the issue turns out much larger than its one to three days, say so on the issue with what is
 done and what remains. The maintainer decides whether a part lands early or the issue is split.
@@ -211,8 +215,8 @@ order:
    change, show what happens inside the compiler even when the output stays the same.
 3. **Decisions.** Each choice you made where the design was silent, with the alternative.
    "None" when there were none.
-4. **Left out.** Each item with its reason. The maintainer may refuse any of them. "None" when
-   nothing was.
+4. **Left out.** Each item with its reason and its owner. The maintainer may refuse any of them.
+   "None" when nothing was.
 5. **Review.** The line from `cross-review`, the points it left open, and anything a reviewer
    could not check.
 6. **Measurements**, when the issue asked for them.
@@ -242,9 +246,10 @@ turns.
   and the description and its evidence are updated when it is done.
 - **A decision is needed:** ask with your question tool, with a recommendation. If you are blocked
   without one, stop your watches and end with **Needs you** and the exact action.
-- **It merges:** file each remaining *Left out* item as an issue in one batch, with `update-issues`
-  and the label `source:agent`, each with its goal and whatever example or reproduction you have.
-  Then unwatch.
+- **It merges:** file each remaining *Left out* item with no issue as an issue in one batch, with
+  `update-issues` and the label `source:agent`, each with its goal and whatever example or
+  reproduction you have. For an item whose owner does not say so yet, add a line to that issue's
+  scope instead, leaving its examples unchanged. Then unwatch.
 
 Never merge or queue. The maintainer does both.
 
