@@ -202,11 +202,12 @@ def test_carried_range_is_never_split_into_lanes():
   assert widen_ranges(program, lanes=4) is program
 
 
-def test_loaded_bound_reduce_is_never_fused_or_widened():
+@pytest.mark.parametrize("carried", [False, True])
+def test_loaded_bound_reduce_splits_only_when_not_carried(carried):
   x, out = p.buffer("x", sc.dtypes.float64, (19,)), p.buffer("out", sc.dtypes.float64, (9,))
   bounds = p.const_buffer("bounds", sc.dtypes.int64, (10,), [0, 2, 3, 7, 8, 10, 12, 15, 18, 19])
   row, k = p.var("row"), p.var("k")
-  reduced = p.range_("k", p.load(p.view(bounds, [row])), p.load(p.view(bounds, [p.add(row, p.const_int(1))])), kind=RangeKind.REDUCE)
+  reduced = p.range_("k", p.load(p.view(bounds, [row])), p.load(p.view(bounds, [p.add(row, p.const_int(1))])), kind=RangeKind.REDUCE, carried=carried)
   acc = p.var("acc", sc.dtypes.float64)
   body = [
     p.assign("acc", p.const_float(0), declare=True),
@@ -216,7 +217,18 @@ def test_loaded_bound_reduce_is_never_fused_or_widened():
   loop = p.for_(p.range_("row", 0, 9), body)
   program = p.program([p.proc("loaded_contract", [x, out], [bounds, loop])])
   assert fuse_ranges(program) is program
-  assert widen_ranges(program, lanes=4) is program
+  widened = widen_ranges(program, lanes=4)
+  if carried:
+    assert widened is program
+    return
+  loops = [n for n in walk_program(widened) if n.op == ProgramOp.FOR]
+  assert loop.args[0] in [n.args[0] for n in loops]
+  reductions = [n for n in loops if n.args[0].attrs["kind"] == RangeKind.REDUCE]
+  assert len(reductions) == 2
+  blocks, tail = sorted(reductions, key=lambda n: n.args[0].args[2].attrs["value"], reverse=True)
+  width = blocks.args[0].args[2].attrs["value"]
+  assert width > 1 and tail.args[0].args[2] == p.const_int(1)
+  assert len({n.attrs["target"] for n in blocks.args[1:] if n.op == ProgramOp.ASSIGN}) == width
 
 
 @pytest.mark.parametrize("operation", ["gather", "scatter", "stack", "concat"])

@@ -55,7 +55,7 @@ def _peak_live(body: list[ProgramNode]) -> int:
 
 
 def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4, 8] = "auto") -> ProgramNode:
-  """Widen independent mapped or contiguous elementwise ranges with a fixed or target-selected width."""
+  """Widen independent ranges and split sums with loaded bounds into partial sums."""
   if lanes not in ("auto", 1, 2, 4, 8):
     raise ValueError("lanes must be 'auto', 1, 2, 4 or 8")
 
@@ -70,6 +70,14 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
     promoted: list[ProgramNode] = []
     declarations = {n.attrs["name"]: n for n in walk_program(proc) if n.op == ProgramOp.BUFFER}
     proc_aliases = {name: n.attrs["alias_of"] for name, n in declarations.items() if "alias_of" in n.attrs}
+    reduction_width = 4 if lanes == "auto" else lanes
+
+    def transform_body(body: list[ProgramNode]) -> list[ProgramNode]:
+      out = []
+      for stmt in body:
+        split = _split_loaded_sum(stmt, reduction_width, spellings) if reduction_width > 1 else None
+        out.extend(split if split is not None else [transform(stmt)])
+      return out
 
     def transform(stmt: ProgramNode) -> ProgramNode:
       nonlocal helpers
@@ -78,7 +86,8 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
       rng, *inner = stmt.args
 
       def recurse() -> ProgramNode:
-        return ProgramNode(stmt.op, (rng, *(transform(child) for child in stmt.args[1:])), stmt.attrs, dtype=stmt.dtype)
+        body = transform_body(list(stmt.args[1:]))
+        return ProgramNode(stmt.op, (rng, *body), {**stmt.attrs, "body_len": len(body)}, dtype=stmt.dtype)
 
       count = trip_count(rng)
       if rng.attrs.get("carried") or count is None or count < 2 or rng.args[2].attrs.get("value") != 1 or (lanes != "auto" and count < 2 * lanes):
@@ -239,10 +248,44 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
         dtype=result.dtype,
       )
 
-    transformed = [transform(stmt) for stmt in body]
+    transformed = transform_body(body)
     return _rebuild_proc(proc, params, [*promoted, *transformed])
 
   return prune_procedures(_map_procs(prog, widen_proc))
+
+
+def _split_loaded_sum(stmt: ProgramNode, width: int, names: NameScope) -> list[ProgramNode] | None:
+  if stmt.op != ProgramOp.FOR or len(stmt.args) != 2:
+    return None
+  rng, update = stmt.args
+  if rng.attrs.get("carried") or stmt.attrs.get("zero_fill") or update.op != ProgramOp.ASSIGN or not update.dtype.is_floating:
+    return None
+  start, stop, step = rng.args
+  if step != p.const_int(1) or start.dtype != step.dtype or stop.dtype != step.dtype or trip_count(rng) is not None:
+    return None
+  bounds = list(walk_program(p.block(start, stop)))
+  target = update.attrs["target"]
+  loop = rng.attrs["name"]
+  if not any(n.op == ProgramOp.LOAD for n in bounds) or any(n.op == ProgramOp.VAR and n.attrs["name"] in (target, loop) for n in bounds):
+    return None
+  if _ordered_reduction([update], rng, {}) is None:
+    return None
+
+  acc, term = update.args[0].args
+  block = names.allocate(f"{loop}_block")
+  full_stop = p.sub(stop, p.mod(p.sub(stop, start), p.const_int(width)))
+  block_range = p.range_(block, start, full_stop, step=width, kind=RangeKind.REDUCE)
+  tail_range = p.range_(loop, full_stop, stop, kind=RangeKind.REDUCE)
+  partials = [acc, *(p.var(names.allocate(target), acc.dtype) for _ in range(width - 1))]
+  initial = [p.assign(part.attrs["name"], p.const_float(0, acc.dtype), declare=True) for part in partials[1:]]
+  updates = [
+    p.assign(part.attrs["name"], p.add(part, substitute_var(term, loop, p.add(p.var(block), p.const_int(lane)))))
+    for lane, part in enumerate(partials)
+  ]
+  total = acc
+  for part in partials[1:]:
+    total = p.add(total, part)
+  return [*initial, p.for_(block_range, updates), p.for_(tail_range, [update]), p.assign(target, total)]
 
 
 def _inline_calls(body: list[ProgramNode], procedures: dict[str, ProgramNode], spellings: NameScope) -> list[ProgramNode]:

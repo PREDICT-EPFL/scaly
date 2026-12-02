@@ -4858,6 +4858,8 @@ tests/passes/lowering/test_reduce.py::test_sum_mean_every_axis_subset[scalar-sha
 tests/passes/lowering/test_reduce.py::test_sum_mean_every_axis_subset[scalar-shape2]
 tests/passes/lowering/test_reduce.py::test_sum_mean_every_axis_subset[scalar-shape3]
 tests/passes/lowering/test_reduce.py::test_sum_mean_every_axis_subset[scalar-shape4]
+tests/passes/lowering/test_schedule.py::test_blocked_sum_has_typed_lanes_and_a_remainder[float32]
+tests/passes/lowering/test_schedule.py::test_blocked_sum_has_typed_lanes_and_a_remainder[float64]
 tests/passes/lowering/test_schedule.py::test_mapped_sums_keep_scalar_accumulators_in_their_procedure
 tests/passes/lowering/test_schedule.py::test_product_keeps_each_outputs_reference_sum_order
 tests/passes/lowering/test_schedule.py::test_product_matches_numpy[block-sa0-sb0]
@@ -4870,6 +4872,7 @@ tests/passes/lowering/test_schedule.py::test_strided_product_keeps_automatic_sca
 tests/passes/lowering/test_schedule.py::test_strided_reduction_precedes_the_contiguous_output_axis
 tests/passes/lowering/test_schedule.py::test_sum_of_special_values_matches_numpy
 tests/passes/lowering/test_schedule.py::test_sum_updates_a_scalar_and_stores_once
+tests/passes/lowering/test_schedule.py::test_triangular_row_dots_have_lanes_inside_each_row
 tests/passes/lowering/test_schedule.py::test_unit_stride_reduction_has_four_independent_accumulators_and_a_tail
 tests/passes/lowering/test_seed_pairs.py::test_callee_support_variants_are_bounded_and_fallback_remains_sound
 tests/passes/lowering/test_seed_pairs.py::test_mapped_jvp_with_distinct_seed_supports_matches_numpy
@@ -4896,7 +4899,8 @@ tests/passes/lowering/test_sparse_plans.py::test_each_map_region_form_matches_nu
 tests/passes/lowering/test_sparse_plans.py::test_each_map_region_form_matches_numpy[table]
 tests/passes/lowering/test_sparse_plans.py::test_elementwise_structural_zeros_skip_infinity_and_runtime_stored_zeros_do_not[block]
 tests/passes/lowering/test_sparse_plans.py::test_elementwise_structural_zeros_skip_infinity_and_runtime_stored_zeros_do_not[scalar]
-tests/passes/lowering/test_sparse_plans.py::test_loaded_bound_reduce_is_never_fused_or_widened
+tests/passes/lowering/test_sparse_plans.py::test_loaded_bound_reduce_splits_only_when_not_carried[False]
+tests/passes/lowering/test_sparse_plans.py::test_loaded_bound_reduce_splits_only_when_not_carried[True]
 tests/passes/lowering/test_sparse_plans.py::test_mixed_product_uses_loaded_bounds_and_linear_tables[False-False]
 tests/passes/lowering/test_sparse_plans.py::test_mixed_product_uses_loaded_bounds_and_linear_tables[False-True]
 tests/passes/lowering/test_sparse_plans.py::test_mixed_product_uses_loaded_bounds_and_linear_tables[True-False]
