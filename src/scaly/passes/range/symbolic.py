@@ -71,23 +71,32 @@ def is_const(node: RangeNode) -> bool:
   return node.op == RangeOp.CONST and "value" in node.attrs
 
 
+def _bottom_up[T](node: RangeNode, cache: weakref.WeakKeyDictionary[RangeNode, T], compute: Callable[[RangeNode], T]) -> T:
+  """``compute(node)``, cached, after every node below it; iterative, so a deep graph cannot overflow the stack."""
+  if (hit := cache.get(node)) is None:
+    for n in toposort((node,), done=cache):
+      cache[n] = compute(n)
+    hit = cache[node]
+  return hit
+
+
 def ranges(node: RangeNode) -> frozenset[RangeNode]:
-  """The free ranges ``node`` depends on: those not bound by a ``REDUCE`` inside it."""
-  if (cached := _RANGES.get(node)) is None:
-    free = frozenset().union(*map(ranges, node.args))
-    if node.op == RangeOp.RANGE:
-      free |= {node}
-    elif node.op == RangeOp.REDUCE:
-      free -= set(node.args[1:])
-    cached = _RANGES[node] = free
-  return cached
+  """The free ranges ``node`` depends on: those not bound by a ``REDUCE`` or ``STAGE`` inside it."""
+  return _bottom_up(node, _RANGES, _free)
+
+
+def _free(node: RangeNode) -> frozenset[RangeNode]:
+  if node.op == RangeOp.STAGE:
+    return frozenset()
+  free = frozenset().union(*(_RANGES[a] for a in node.args))
+  if node.op == RangeOp.RANGE:
+    return free | {node}
+  return free - set(node.args[1:]) if node.op == RangeOp.REDUCE else free
 
 
 def bounds(node: RangeNode) -> tuple[Bound, Bound]:
   """Exact interval bounds of an integer or Boolean node, ``(-inf, inf)`` when unknown."""
-  if (cached := _BOUNDS.get(node)) is None:
-    cached = _BOUNDS[node] = _bounds(node)
-  return cached
+  return _bottom_up(node, _BOUNDS, _bounds)
 
 
 def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
@@ -129,7 +138,7 @@ def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
     return x0 // d, (x1 // d if x1 < math.inf else math.inf)
   if op in _COMPARE:
     decided = _COMPARE[op](*b[0], *b[1])
-    return unknown if decided is None else (int(decided),) * 2
+    return unknown if decided is None else (int(decided), int(decided))
   if op == ProgramOp.AND:
     return min(b[0][0], b[1][0]), min(b[0][1], b[1][1])
   if op == ProgramOp.OR:
@@ -161,16 +170,16 @@ def static(node: RangeNode) -> bool:
 
 def _facts(node: RangeNode) -> tuple[bool, int]:
   """Whether ``node`` is static, and the length of the longest constant table it reads (0 for none)."""
-  if (cached := _FACTS.get(node)) is None:
-    if node.op in (RangeOp.CONST, RangeOp.RANGE):
-      cached = (True, 0)
-    else:
-      facts = [_facts(a) for a in node.args]
-      own = node.op in _EVAL and not node.dtype.is_floating or _table_read(node)
-      longest = max((f[1] for f in facts), default=0)
-      cached = (own and all(f[0] for f in facts), max(longest, len(node.args[0].attrs["values"])) if _table_read(node) else longest)
-    _FACTS[node] = cached
-  return cached
+  return _bottom_up(node, _FACTS, _fact)
+
+
+def _fact(node: RangeNode) -> tuple[bool, int]:
+  if node.op in (RangeOp.CONST, RangeOp.RANGE):
+    return True, 0
+  facts = [_FACTS[a] for a in node.args]
+  own = node.op in _EVAL and not node.dtype.is_floating or _table_read(node)
+  longest = max((f[1] for f in facts), default=0)
+  return own and all(f[0] for f in facts), max(longest, len(node.args[0].attrs["values"])) if _table_read(node) else longest
 
 
 def _table_read(node: RangeNode) -> bool:
@@ -190,7 +199,7 @@ def evaluate(node: RangeNode, env: Mapping[RangeNode, np.ndarray]) -> np.ndarray
     elif n.op == RangeOp.INDEX:
       memo[n] = memo[n.args[0]][memo[n.args[1]]]
     else:
-      memo[n] = np.asarray(_EVAL[n.op](*(memo[a] for a in n.args)))
+      memo[n] = np.asarray(_EVAL[ProgramOp(n.op)](*(memo[a] for a in n.args)))
   return memo[node]
 
 

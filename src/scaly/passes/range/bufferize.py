@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...ir import program as p
-from ...ir.program import ProgramNode, RangeKind
+from ...ir.program import ProgramNode, ProgramOp, RangeKind
 from ...utils.names import NameScope
 from ..arith import constant
 from ..lowering.schedule import combine_reduction
@@ -39,6 +39,11 @@ class _Scope:
 def bufferize(stages: Sequence[RangeNode], names: NameScope, buffers: dict[str, ProgramNode]) -> list[ProgramNode]:
   """The statements that run ``stages`` and every stage they read, given the parameter ``buffers`` by name."""
   return _Bufferize(names, buffers).run(stages)
+
+
+def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
+  """The nodes whose values lowering ``node`` reads; a reduction lowers its body inside its own loops."""
+  return (node.args[1],) if node.op == RangeOp.INDEX else () if node.op in (RangeOp.RANGE, RangeOp.REDUCE) else node.args
 
 
 class _Bufferize:
@@ -97,7 +102,9 @@ class _Bufferize:
       start = self.lower(r.args[0], scopes)
       bounds = p.load(p.view(ptr, [start])), p.load(p.view(ptr, [p.add(start, p.const_int(1))]))
     else:
-      bounds = 0, length(domain)
+      n = length(domain)
+      assert n is not None
+      bounds = 0, n
     self.vars[r] = self.names.allocate("r" if r.attrs["axis_type"] == AxisType.REDUCE else "i")
     rng = p.range_(self.vars[r], *bounds, kind=_KINDS[r.attrs["axis_type"]])
     inner = _Scope(outer.bound | {r}, [], outer.lowered.new_child())
@@ -105,27 +112,22 @@ class _Bufferize:
     outer.statements.append(p.for_(rng, inner.statements))
 
   def lower(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
-    if node.op == RangeOp.REDUCE:
-      free = ranges(node)
-      depth = next(k for k, scope in enumerate(scopes) if free <= scope.bound)
-      scopes = scopes[: depth + 1]
-    scope = scopes[-1]
-    if (done := scope.lowered.get(node)) is not None:
-      return done
-    if node.op == RangeOp.RANGE:
-      out = p.var(self.vars[node])
-    elif node.op == RangeOp.CONST:
-      out = constant(node.attrs["value"], node.dtype)
-    elif node.op == RangeOp.INDEX:
-      source, position = node.args
-      buf = self.table(source) if is_table(source) else self.buffer(source)
-      out = p.load(p.view(buf, [self.lower(position, scopes)]))
-    elif node.op == RangeOp.REDUCE:
-      out = self.reduce(node, scopes)
-    else:
-      out = ProgramNode(node.op, tuple(self.lower(a, scopes) for a in node.args), dtype=node.dtype)
-    scope.lowered[node] = out
-    return out
+    """``node`` as a program value inside the innermost of ``scopes``, after the values it reads."""
+    lowered = scopes[-1].lowered
+    for n in toposort((node,), _operands, lowered):
+      if n.op == RangeOp.REDUCE:
+        depth = next(k for k, scope in enumerate(scopes) if ranges(n) <= scope.bound)
+        scopes[depth].lowered[n] = self.reduce(n, scopes[: depth + 1])
+      elif n.op == RangeOp.RANGE:
+        lowered[n] = p.var(self.vars[n])
+      elif n.op == RangeOp.CONST:
+        lowered[n] = constant(n.attrs["value"], n.dtype)
+      elif n.op == RangeOp.INDEX:
+        source, position = n.args
+        lowered[n] = p.load(p.view(self.table(source) if is_table(source) else self.buffer(source), [lowered[position]]))
+      else:
+        lowered[n] = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
+    return lowered[node]
 
   def reduce(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
     body, *loops = node.args

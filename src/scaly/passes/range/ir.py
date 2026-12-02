@@ -9,9 +9,8 @@ Integer arithmetic on nodes uses Python's operators and builds nodes without sim
 
 from __future__ import annotations
 
-import itertools
 import weakref
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -65,7 +64,6 @@ class SparseSlot:
 type RangeDomain = Dense | Compressed | SparseSlot
 
 _CACHE: weakref.WeakValueDictionary[tuple[Any, ...], RangeNode] = weakref.WeakValueDictionary()
-_RANGE_IDS = itertools.count()
 
 
 @dataclass(frozen=True, slots=True, weakref_slot=True, eq=False, init=False)
@@ -143,9 +141,9 @@ def param(name: str, size: int, dtype: DType, kind: str) -> RangeNode:
   return RangeNode(RangeOp.PARAM, attrs={"name": name, "size": size, "kind": kind}, dtype=dtype)
 
 
-def range_(domain: RangeDomain, *args: RangeNode, axis_type: AxisType = AxisType.LOOP) -> RangeNode:
-  """A fresh index variable over ``domain``. Two calls never return the same range."""
-  return RangeNode(RangeOp.RANGE, args, {"id": next(_RANGE_IDS), "domain": domain, "axis_type": axis_type}, dtype=dtypes.int64)
+def range_(uid: int, domain: RangeDomain, *args: RangeNode, axis_type: AxisType = AxisType.LOOP) -> RangeNode:
+  """The index variable ``uid`` over ``domain``; a lowering numbers its ranges so that no two are the same."""
+  return RangeNode(RangeOp.RANGE, args, {"id": uid, "domain": domain, "axis_type": axis_type}, dtype=dtypes.int64)
 
 
 def index(source: RangeNode, position: RangeNode | int) -> RangeNode:
@@ -182,23 +180,21 @@ def length(domain: RangeDomain) -> int | None:
   return domain.length if isinstance(domain, Dense) else domain.layout.pattern.nnz if isinstance(domain, SparseSlot) else None
 
 
-def toposort(roots: Iterable[RangeNode]) -> list[RangeNode]:
-  """Every node below ``roots``, each after its arguments."""
+def toposort(
+  roots: Iterable[RangeNode], below: Callable[[RangeNode], Iterable[RangeNode]] = lambda n: n.args, done: Container[RangeNode] = ()
+) -> list[RangeNode]:
+  """Every node reachable from ``roots`` through ``below`` and not in ``done``, each after the nodes below it."""
   order: list[RangeNode] = []
   seen: set[RangeNode] = set()
   stack = [(root, False) for root in reversed(tuple(roots))]
   while stack:
     node, ready = stack.pop()
-    if node in seen:
+    if node in seen or node in done:
       continue
     if ready:
       seen.add(node)
       order.append(node)
       continue
     stack.append((node, True))
-    stack.extend((arg, False) for arg in reversed(node.args) if arg not in seen)
+    stack.extend((arg, False) for arg in reversed(tuple(below(node))) if arg not in seen)
   return order
-
-
-def walk(root: RangeNode) -> Iterator[RangeNode]:
-  return iter(toposort((root,)))

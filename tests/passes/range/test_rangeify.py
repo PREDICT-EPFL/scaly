@@ -52,7 +52,7 @@ _NESTS: dict[str, tuple[tuple[tuple[int, ...], ...], Callable[..., Expr], Callab
 @pytest.mark.parametrize("name", _NESTS)
 def test_slices_and_broadcasts_lower_to_affine_nests(name: str, range_ir) -> None:
   shapes, body, reference = _NESTS[name]
-  fn = sc.function(*(sc.arg(f"x{k}", s) for k, s in enumerate(shapes)), outputs=sc.arg("y"), name=name)(body)
+  fn = sc.function(*(sc.arg(f"x{k}", s) for k, s in enumerate(shapes)), name=name)(body)
   proc = _proc(fn)
   assert _divisions(proc) == 0
   assert [_depth(loop) for loop in proc.args if loop.op == ProgramOp.FOR] == [2]
@@ -66,7 +66,7 @@ def test_slices_and_broadcasts_lower_to_affine_nests(name: str, range_ir) -> Non
 @needs_cc
 def test_a_contiguous_demanded_slice_reads_affine_boxes(range_ir) -> None:
   picks = np.r_[3:22, 5]
-  fn = sc.function(sc.arg("x", (5, 18)), outputs=sc.arg("y"), name="demanded_slice")(lambda x: sc.gather(x[:, 6:12], picks))
+  fn = sc.function(sc.arg("x", (5, 18)), name="demanded_slice")(lambda x: sc.gather(x[:, 6:12], picks))
   proc = _proc(fn)
   assert _divisions(proc) == 0
   assert not _buffers(proc, "constant")
@@ -80,7 +80,7 @@ _READ = np.array([0, 4, 15])
 
 @needs_cc
 def test_a_scaled_gather_of_a_scatter_allocates_no_target(range_ir) -> None:
-  @sc.function(sc.arg("v", 6), outputs=sc.arg("y"), name="gather_scatter_fused")
+  @sc.function(sc.arg("v", 6), name="gather_scatter_fused")
   def fused(v):
     s = sc.scatter(sc.const(np.zeros(20)), _PLACE, v, combine="add")
     return (2.0 * sc.gather(s, _READ)).block()
@@ -132,7 +132,10 @@ _CHAINS: dict[str, Callable[[Expr], Expr]] = {
 @needs_cc
 @pytest.mark.parametrize("name", _CHAINS)
 def test_overlapping_stage_hessians_assemble_without_a_dense_buffer(name: str, range_ir) -> None:
-  fn = sc.function(sc.arg("h", (_M, 2 * _NX, 2 * _NX)), outputs=sc.arg("y"), name=f"chain_{name}")(lambda h: 2.0 * _CHAINS[name](h))
+  @sc.function(sc.arg("h", (_M, 2 * _NX, 2 * _NX)), name=f"chain_{name}")
+  def fn(h):
+    return 2.0 * _CHAINS[name](h)
+
   assert all(np.prod(b.attrs["shape"]) < _N * _N for b in _buffers(_proc(fn), "private"))
   h = np.random.default_rng(558).normal(size=(_M, 2 * _NX, 2 * _NX))
   dense = np.zeros(_N * _N)
@@ -179,6 +182,7 @@ def test_consumers_in_two_stored_orders_share_one_staged_buffer(range_ir) -> Non
   assert [b.attrs["shape"] for b in privates] == [(_PATTERN.nnz,)]
   values = np.random.default_rng(558).normal(size=_PATTERN.nnz)
   y, z = two_orders(_scipy(values, "csr"))
+  assert isinstance(y, sparse.csr_array) and isinstance(z, sparse.csc_array)
   shared = np.tanh(np.sin(_scipy(values, "csr").toarray()))
   np.testing.assert_allclose(y.toarray(), 2.0 * shared, rtol=1e-14, atol=1e-14)
   np.testing.assert_allclose(z.toarray(), np.sin(shared), rtol=1e-14, atol=1e-14)

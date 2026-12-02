@@ -35,6 +35,7 @@ from .ir import (
   AxisType,
   Compressed,
   Dense,
+  RangeDomain,
   RangeNode,
   RangeOp,
   SparseSlot,
@@ -96,6 +97,7 @@ class _Rangeify:
   def __init__(self, fun: ConcreteFunction, inputs: Sequence[str], private: Callable[[], str]) -> None:
     self.fun, self.private = fun, private
     self.memo: dict[RangeNode, RangeNode] = {}
+    self.ranges = 0
     self.params = {
       expr: (param(name, max(expr.type.storage_size, 1), expr.type.dtype, "input"), layout)
       for name, expr, layout in zip(inputs, fun.inputs, fun.input_tree.layouts, strict=True)
@@ -136,6 +138,10 @@ class _Rangeify:
   def simplify(self, node: RangeNode) -> RangeNode:
     return simplify(node, self.memo)
 
+  def range(self, domain: RangeDomain, *args: RangeNode, axis_type: AxisType = AxisType.LOOP) -> RangeNode:
+    self.ranges += 1
+    return range_(self.ranges, domain, *args, axis_type=axis_type)
+
   def split(self, node: RangeNode) -> RangeNode:
     """A stage, simplified, with each loop cut where an index atom of that loop alone changes affine run.
 
@@ -158,7 +164,7 @@ class _Rangeify:
         continue
       out = dest
       for start, stop in itertools.pairwise(cuts):
-        piece = range_(Dense(stop - start))
+        piece = self.range(Dense(stop - start))
         moved = substitute(node, {r: piece + start})
         out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
       return out
@@ -170,18 +176,18 @@ class _Rangeify:
     """Ranges over a staged value's whole domain, which are also its coordinates: canonical slots when sparse."""
     shape = node.type.shape
     if node.type.pattern is None:
-      return tuple(range_(Dense(n)) for n in shape)
-    return (*(range_(Dense(n)) for n in shape[:-2]), range_(SparseSlot(sparse_layout(node.type.pattern, "csr"))))
+      return tuple(self.range(Dense(n)) for n in shape)
+    return (*(self.range(Dense(n)) for n in shape[:-2]), self.range(SparseSlot(sparse_layout(node.type.pattern, "csr"))))
 
   def output_domain(self, expr: Expr, layout: object) -> tuple[Coords, Coords, RangeNode]:
     """An output's ranges, the coordinates its expression is asked at, and the position each point writes."""
     shape, pattern = expr.type.shape, expr.type.pattern
     if pattern is None:
-      ranges_ = tuple(range_(Dense(n)) for n in shape)
+      ranges_ = tuple(self.range(Dense(n)) for n in shape)
       return ranges_, ranges_, _dense_position(ranges_, shape, layout)
     assert isinstance(layout, SparseLayout)
-    batch = tuple(range_(Dense(n)) for n in shape[:-2])
-    slot = range_(SparseSlot(layout))
+    batch = tuple(self.range(Dense(n)) for n in shape[:-2])
+    slot = self.range(SparseSlot(layout))
     canonical = self.simplify(index(table(np.asarray(layout.permutation)), slot))
     return (*batch, slot), (*batch, canonical), _flat(batch, shape[:-2]) * pattern.nnz + slot
 
@@ -237,7 +243,7 @@ class _Rangeify:
     if counts.max(initial=0) <= 1 or kind == "set":
       chosen = np.where(counts > 0, src[np.maximum(ptr[1:] - 1, 0)] if len(src) else 0, 0)
       return _Pullback(_from_box(chosen.reshape(flat.shape), free), lambda v: v, hit, free, flat)
-    p = range_(Compressed(tuple(map(int, ptr))), _box_position(free), axis_type=AxisType.REDUCE)
+    p = self.range(Compressed(tuple(map(int, ptr))), _box_position(free), axis_type=AxisType.REDUCE)
     return _Pullback(index(table(src), p), lambda v: reduce(kind, v, (p,)), hit, free, flat)
 
   # --- reading operands ------------------------------------------------------------------------
@@ -280,13 +286,21 @@ class _Rangeify:
     return _Plan([(arg, c if c is WHOLE else tuple(map(self.simplify, c))) for arg, c in reads], build)
 
   def sparse_operands(self, reads: Reads, build: Build) -> tuple[Reads, Build]:
-    """Read each sparse operand at the stored slot of its dense coordinates, as zero where nothing is stored."""
+    """Read each sparse operand at the stored slot of its dense coordinates, as zero where nothing is stored.
+
+    An operand with nothing stored at any of the coordinates is not read at all."""
     looked = [(arg, (c, None) if c is WHOLE or arg.type.pattern is None else self.lookup(arg, c)) for arg, c in reads]
-    masks = [mask for _, (_, mask) in looked]
-    out = [(arg, c) for arg, (c, _) in looked]
-    if all(m is None for m in masks):
-      return out, build
-    return out, lambda v: build([x if m is None else alu(ProgramOp.SELECT, m, x, const(0, x.dtype)) for x, m in zip(v, masks, strict=True)])
+    never = const(False, dtypes.bool_)
+
+    def masked(v: list) -> RangeNode:
+      it = iter(v)
+      out = []
+      for arg, (_, mask) in looked:
+        x = const(0, arg.type.dtype) if mask is never else next(it)
+        out.append(x if mask is None or mask is never else alu(ProgramOp.SELECT, mask, x, const(0, x.dtype)))
+      return build(out)
+
+    return [(arg, c) for arg, (c, mask) in looked if mask is not never], masked
 
 
 def _is_view(node: Expr) -> bool:
@@ -374,7 +388,7 @@ def _gather(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
 def _reduce(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   src = node.args[0]
   kept = iter(coords)
-  reduced = {axis: range_(Dense(src.shape[axis]), axis_type=AxisType.REDUCE) for axis in node.attrs["axes"]}
+  reduced = {axis: self.range(Dense(src.shape[axis]), axis_type=AxisType.REDUCE) for axis in node.attrs["axes"]}
   src_coords = tuple(reduced[axis] if axis in reduced else next(kept) for axis in range(len(src.shape)))
   return [(src, src_coords)], lambda v: reduce(node.attrs["kind"], v[0], reduced.values())
 
@@ -387,7 +401,7 @@ def _matmul(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   outer, rest = coords[: len(batch)], iter(coords[len(batch) :])
   i = (next(rest),) if len(x.shape) > 1 else ()
   j = (next(rest),) if len(y.shape) > 1 else ()
-  k = range_(Dense(x.shape[-1]), axis_type=AxisType.REDUCE)
+  k = self.range(Dense(x.shape[-1]), axis_type=AxisType.REDUCE)
   reads = [(x, (*_broadcast(outer, batch, x.shape[:-2]), *i, k)), (y, (*_broadcast(outer, batch, y.shape[:-2]), k, *j))]
   return reads, lambda v: reduce("add", alu(ProgramOp.MUL, v[0], v[1]), (k,))
 
@@ -422,7 +436,7 @@ def _join(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   lo, hi = bounds(at)
   sizes = [1 if node.op == ExprOp.STACK else arg.shape[axis] for arg in node.args]
   starts = np.concatenate(([0], np.cumsum(sizes))).tolist()
-  parts = [(arg, start, size) for arg, start, size in zip(node.args, starts[:-1], sizes, strict=True) if start <= hi and lo < start + size]
+  parts = [(arg, start, size) for arg, start, size in zip(node.args, starts[:-1], sizes, strict=True) if max(lo, start) < min(hi + 1, start + size)]
   reads: Reads = []
   for arg, start, size in parts or [(node.args[0], 0, sizes[0])]:
     local = () if node.op == ExprOp.STACK else (alu(ProgramOp.MAXIMUM, alu(ProgramOp.MINIMUM, at - start, const(max(size - 1, 0))), const(0)),)
