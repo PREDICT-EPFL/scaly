@@ -13,13 +13,7 @@ from .plans import lower_elementwise, lower_supported_elementwise
 
 @lowers(*ELEMENTWISE)
 def _lower_elementwise(ctx: LowerCtx, node: Expr) -> None:
-  """One flat loop over the output. An operand of the output's shape reads at the loop variable, and
-  a broadcast one at its trailing coordinates as quotients and remainders, zero on a broadcast axis.
-
-  A broadcast stays flat rather than a nest of rows: lanes over such a nest store each row apart, and
-  the gathers reading the result back stall (unbumpercars C=8 ran 7% slower). Until lanes handle
-  nests (#71). An operand read through a transpose makes the loop a nest over the output, merged where
-  contiguous, so the remap divides only on the axes a reshape merges."""
+  """Use the output's axes for broadcasts and transposed reads, merging contiguous axes."""
   if node.type.pattern is not None:
     lower_elementwise(ctx, node)
     return
@@ -35,9 +29,11 @@ def _lower_elementwise(ctx: LowerCtx, node: Expr) -> None:
   if (entries := ctx.domains.get(node.id)) is not None:
     ctx.emit_domain(node, out, entries)
     return
-  if node.id in ctx.permutes:
+  permuted = node.id in ctx.permutes
+  broadcast = any(a.size not in (1, node.size) for a in node.args)
+  if permuted or broadcast:
     ranges, coords = ctx.nest(node.shape, f"i_{out.attrs['name']}")
-    ctx.emit(ranges, [ctx.write(node, coords, ctx.compute(node, coords))], delinearize=True)
+    ctx.emit(ranges, [ctx.write(node, coords, ctx.compute(node, coords))], delinearize=permuted)
     return
   ranges, (flat,) = ctx.nest((node.size,), f"i_{out.attrs['name']}")
   ctx.emit(ranges, [p.store(p.view(out, [flat]), ctx.compute_flat(node, flat))])
