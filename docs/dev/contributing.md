@@ -174,11 +174,10 @@ Python groups include slow tests:
 - `benchmarks / <platform>` runs the full benchmark smoke and every supported closed-loop pair
   once on each of the four platforms.
 
-Nightly compile caches and Google Benchmark builds start cold. The baseline toolchain entries
-save their compile caches for CI to restore through `SCALY_CACHE_DIR`. The nightly also saves
-native libraries and Google Benchmark builds on main so pull requests can reuse them. On Mondays
-the native builds also start without a cache and compile both solver plugins from source. A
-manual nightly run accepts `rebuild-native` to exercise this source build on another day.
+Nightly compile caches and Google Benchmark builds start cold. The nightly saves native
+libraries and Google Benchmark builds on main so pull requests can reuse them. On Mondays the
+native builds also start without a cache and compile both solver plugins from source. A manual
+nightly run accepts `rebuild-native` to exercise this source build on another day.
 Scheduled runs skip an unchanged main except on Mondays.
 
 A failing scheduled run opens or updates one issue with the labels `source:maintainer`, `kind:bug`
