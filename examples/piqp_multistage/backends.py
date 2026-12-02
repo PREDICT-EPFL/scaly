@@ -121,7 +121,7 @@ class SparseMultistageKKT(SparseKKT):
   ``setup`` computes once, is kept as the blocks it adds to.
   """
 
-  Factor: ClassVar[type[StageFactor]] = StageFactor  # type: ignore[assignment]
+  Factor: ClassVar[type[StageFactor]] = StageFactor  # ty: ignore[incompatible-attribute-override]
   entries: ClassVar[Entries] = PERIODIC
 
   @cached_property
@@ -189,11 +189,11 @@ class SparseMultistageKKT(SparseKKT):
   def empty_factor(self, data: Data, AtA: sc.Expr) -> dict[str, sc.Expr]:
     return stages.empty_factor(self.layout)
 
-  def update_scalings_and_factor(self, data: Data, AtA: sc.Expr, delta: sc.Expr, x_reg: sc.Expr, z_reg: sc.Expr) -> StageFactor:  # type: ignore[override]
+  def update_scalings_and_factor(self, data: Data, AtA: sc.Expr, delta: sc.Expr, x_reg: sc.Expr, z_reg: sc.Expr) -> StageFactor:  # ty: ignore[incompatible-method-override]
     """Assemble ``Psi``'s blocks and factor them by stages."""
     return stages.factor(self.assemble_blocks(data, AtA, delta, x_reg, z_reg), self.layout)
 
-  def solve_ldlt_in_place(self, factor: StageFactor, b: sc.Expr) -> sc.Expr:  # type: ignore[override]
+  def solve_ldlt_in_place(self, factor: StageFactor, b: sc.Expr) -> sc.Expr:  # ty: ignore[incompatible-method-override]
     return stages.solve(factor, b, self.layout)
 
 
@@ -226,7 +226,7 @@ def structure_of(P: Any, A: Any, G: Any) -> MultistageStructure:
 class DenseMultistageKKT(DenseKKT):
   """``piqp_dense``'s KKT system with ``Psi`` factored by stages; its ``structure`` is a ``MultistageStructure``."""
 
-  Factor: ClassVar[type[StageFactor]] = StageFactor  # type: ignore[assignment]
+  Factor: ClassVar[type[StageFactor]] = StageFactor  # ty: ignore[incompatible-attribute-override]
 
   @cached_property
   def layout(self) -> StageLayout:
@@ -259,11 +259,11 @@ class DenseMultistageKKT(DenseKKT):
   def empty_factor(self, data: Data, AtA: sc.Expr) -> dict[str, sc.Expr]:
     return stages.empty_factor(self.layout)
 
-  def update_scalings_and_factor(self, data: Data, AtA: sc.Expr, delta: sc.Expr, x_reg: sc.Expr, z_reg: sc.Expr) -> StageFactor:  # type: ignore[override]
+  def update_scalings_and_factor(self, data: Data, AtA: sc.Expr, delta: sc.Expr, x_reg: sc.Expr, z_reg: sc.Expr) -> StageFactor:  # ty: ignore[incompatible-method-override]
     """Assemble ``Psi`` whole, as ``piqp_dense`` does, and factor it by stages."""
     return stages.factor(self.blocks(self.assemble(data, AtA, delta, x_reg, z_reg)), self.layout)
 
-  def solve_ldlt_in_place(self, factor: StageFactor, b: sc.Expr) -> sc.Expr:  # type: ignore[override]
+  def solve_ldlt_in_place(self, factor: StageFactor, b: sc.Expr) -> sc.Expr:  # ty: ignore[incompatible-method-override]
     return stages.solve(factor, b, self.layout)
 
 

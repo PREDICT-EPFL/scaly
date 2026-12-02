@@ -102,7 +102,11 @@ name, and an input name.
 ::: scaly.function.sugar.while_loop
     options:
       show_source: false
+      show_signature: false
+      heading: "while_loop(cond, body, init, *, max_iter, params=(), index=False, max_trajectory=None)"
 
 ::: scaly.function.sugar.cond
     options:
       show_source: false
+      show_signature: false
+      heading: "cond(selector, branches, *operands)"

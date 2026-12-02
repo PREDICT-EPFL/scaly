@@ -26,6 +26,7 @@ from scaly.codegen.jit import CompiledFunction, JitError
 from scaly.solvers.registry import available_backends
 from scaly.solvers.stats import CSolverStats
 from scaly.solvers.paths import solver_paths
+from scaly.solvers.graph import solver_descriptor
 from tests.compilers import c_compiler, cxx_compiler, named_compiler
 
 pytestmark = pytest.mark.skipif(
@@ -134,10 +135,11 @@ def test_solver_interface_is_static(backend: str, monkeypatch: pytest.MonkeyPatc
     source = render_c_source(solve.function)
     assert f"piqp_setup_{'sparse' if sparse else 'dense'}(" in source
     assert f"piqp_setup_{'dense' if sparse else 'sparse'}(" not in source
-    descriptor = solve.function.instantiate().descriptor
+    descriptor = solver_descriptor(solve.function.instantiate())
     assert not any(option.name in (b"sparse", b"qp") for option in descriptor.runtime_options)
     if backend == "piqp":
       assert (descriptor.P_sparsity is not None) == sparse
+      assert descriptor.oracle is not None
       assert descriptor.oracle.outputs[0].size == (2 if sparse else 4)
     np.testing.assert_allclose(solve(())[0], np.ones(2), atol=1e-5, rtol=0)
     assert solve.stats().status == sc.ScalySolveStatus.OK

@@ -19,7 +19,7 @@ def _cost(stages: int) -> sc.Function:
     return (x.sin() * y.cos()).sum() + 0.1 * (x[0] * x[1] * y[2]).exp()
 
   @sc.function(sc.arg("z", NX * (stages + 1)), outputs=sc.arg("cost"), name=f"overlap_cost_N{stages}")
-  def cost(z):
+  def cost(z: sc.Expr):
     return sc.vmap(stage, stages)(sc.window(z, 0, NX)).ravel().sum()
 
   return cost

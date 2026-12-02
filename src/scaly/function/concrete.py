@@ -19,6 +19,7 @@ if TYPE_CHECKING:
   from ..ir.support import Support
   from ..ad.helpers import HelperKey
   from ..codegen.jit import CompiledFunction
+  from ..solvers.model import SolverDescriptor
   from ..solvers.stats import SolverStats
 
 
@@ -134,7 +135,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
   outputs: tuple[Expr, ...]
   output_coloring_widths: tuple[int | None, ...]
   device: DeviceSpec
-  descriptor: Any = None
+  descriptor: SolverDescriptor | None = None
   role: Role | None = None
   rules: CustomRules | None = None
   _memo: _Memo = field(init=False, repr=False, default_factory=_Memo)
@@ -150,7 +151,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     *,
     output_coloring_widths: Sequence[int | None] | None = None,
     device: DeviceSpec | str | None = None,
-    descriptor: Any = None,
+    descriptor: SolverDescriptor | None = None,
     role: Role | None = None,
   ) -> ConcreteFunction[Any, Any, Any, Any]:
     """Build a function from its trees and the expressions at their leaves.

@@ -74,7 +74,7 @@ def _structural_key(expr: Expr) -> tuple[Any, ...]:
   if expr.op in {ExprOp.ADD, ExprOp.MUL}:
     children = tuple(sorted(children))
   key = (
-    ExprOp(expr.op).value,
+    expr.op.value,
     expr.name,
     expr.type.shape,
     expr.type.dtype,

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Set, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Mapping, cast
+from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
 
 from .types import CanonicalPattern, _uniform_value, stored_indices, stored_slots
 
 if TYPE_CHECKING:
+  from ..function.concrete import ConcreteFunction
   from .expr import Expr, ExprOp, OpInfo
 
 
@@ -64,10 +65,10 @@ class _SupportSet(Set[int]):
     assert self._hash_cache is not None
     return self._hash_cache
 
-  def __and__(self, other):
+  def __and__(self, other: Set[int]) -> frozenset[int] | _SupportSet:
     return _make_support(np.intersect1d(self._entries, support_indices(other), assume_unique=True))
 
-  def __or__(self, other):
+  def __or__(self, other: Set[int]) -> frozenset[int] | _SupportSet:
     return _make_support(np.union1d(self._entries, support_indices(other)))
 
   __rand__ = __and__
@@ -81,7 +82,7 @@ class _SupportSet(Set[int]):
 type Support = frozenset[int] | _SupportSet | None
 
 
-def support_indices(support: frozenset[int] | _SupportSet) -> np.ndarray:
+def support_indices(support: Set[int]) -> np.ndarray:
   """Read known support as a coordinate array without copying an existing compact cache."""
   return support._entries if isinstance(support, _SupportSet) else np.sort(np.fromiter(support, dtype=np.int64, count=len(support)))
 
@@ -102,7 +103,7 @@ def compute_support(root: Expr, rules: Mapping[ExprOp, OpInfo], is_map: Callable
 
 
 def specialize_support(
-  callee: Any, arguments: tuple[Support, ...], rules: Mapping[ExprOp, OpInfo], is_map: Callable[[Expr], bool]
+  callee: ConcreteFunction[Any, Any, Any, Any], arguments: tuple[Support, ...], rules: Mapping[ExprOp, OpInfo], is_map: Callable[[Expr], bool]
 ) -> Callable[[Expr], Support]:
   """Return a node-support lookup for the callee, using its own supports beyond the cache bound."""
 
@@ -136,7 +137,9 @@ def _run_support(walk, rules: Mapping[ExprOp, OpInfo], is_map: Callable[[Expr], 
   return result
 
 
-def _specialized_support(callee: Any, arguments: tuple[Support, ...], rules: Mapping[ExprOp, OpInfo], is_map: Callable[[Expr], bool]):
+def _specialized_support(
+  callee: ConcreteFunction[Any, Any, Any, Any], arguments: tuple[Support, ...], rules: Mapping[ExprOp, OpInfo], is_map: Callable[[Expr], bool]
+):
   context = {formal: _bound_support(formal, support) for formal, support in zip(callee.inputs, arguments, strict=True)}
   result = yield from _walk_support(callee.results, rules, context, is_map)
   callee._memo.supports[arguments] = context
@@ -154,7 +157,7 @@ def _walk_support(roots: Sequence[Expr], rules: Mapping[ExprOp, OpInfo], context
       yield from _walk_support((node,), rules, None, is_map)
       context[node] = _cached(node)
       continue
-    info = rules[cast("ExprOp", node.op)]
+    info = rules[node.op]
     rule = info.support_rule or info.pattern_rule
     if not visited:
       stack.append((node, True))

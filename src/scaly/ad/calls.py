@@ -53,7 +53,9 @@ def _masked_seed(cot: Expr, condition: Expr) -> Expr:
   return seed if cot.type.pattern is None else pack(seed, cot.type.pattern, shape=cot.shape)
 
 
-def body_tangents(callee: Any, outputs: Sequence[int], seeds: dict[int, Expr], nseed: int, pushforward: _Pushforward) -> tuple[Expr | None, ...]:
+def body_tangents(
+  callee: ConcreteFunction[Any, Any, Any, Any], outputs: Sequence[int], seeds: dict[int, Expr], nseed: int, pushforward: _Pushforward
+) -> tuple[Expr | None, ...]:
   """Tangents of the selected results of ``callee``, with ``seeds`` keyed by input index.
 
   An output with a forward rule, ``jvp`` or ``tangent``, maps the single-seed rule over the seeds.
@@ -68,16 +70,17 @@ def body_tangents(callee: Any, outputs: Sequence[int], seeds: dict[int, Expr], n
   return tuple(tangents[i] if i in tangents else _rule_tangent(callee, i, seeds, nseed) for i in outputs)
 
 
-def _forward_rule(callee: Any) -> Any:
+def _forward_rule(callee: ConcreteFunction[Any, Any, Any, Any]) -> ConcreteFunction[Any, Any, Any, Any] | None:
   """The forward rule of ``callee``, ``jvp`` or ``tangent``, or ``None``."""
   rules = callee.rules
   return None if rules is None else rules.jvp or rules.tangent
 
 
-def _rule_tangent(callee: Any, output: int, seeds: dict[int, Expr], nseed: int) -> Expr:
+def _rule_tangent(callee: ConcreteFunction[Any, Any, Any, Any], output: int, seeds: dict[int, Expr], nseed: int) -> Expr:
   """The rule mapped over the seeds. A ``tangent`` rule reads the residuals of a call of ``callee``
   on its own inputs, which a forward helper receives from its caller's invocation."""
   rule = _forward_rule(callee)
+  assert rule is not None and callee.rules is not None
   reads = _reads(callee, output)
   leading = callee._call(callee.inputs)[len(callee.outputs) :] if rule is callee.rules.tangent else callee.inputs
   specs = [(values(value).ravel(), 0, 0) for value in leading]
@@ -91,7 +94,7 @@ def _rule_tangent(callee: Any, output: int, seeds: dict[int, Expr], nseed: int) 
   return _stored_result(_mapped_call(rule, nseed, specs, output), callee.outputs[output], (nseed,))
 
 
-def _reads(callee: Any, output: int) -> tuple[bool, ...]:
+def _reads(callee: ConcreteFunction[Any, Any, Any, Any], output: int) -> tuple[bool, ...]:
   """Which input tangents the derivative of ``callee``'s result ``output`` reads."""
   rule = None if output >= len(callee.outputs) else _forward_rule(callee)
   if rule is None:
@@ -108,7 +111,9 @@ def read_args(expr: Expr) -> tuple[Expr, ...]:
   return tuple(arg for arg, read in zip(expr.args, _reads(expr.attrs["callee"], expr.attrs["output"]), strict=True) if read)
 
 
-def body_cotangents(callee: Any, output: int, wrts: Sequence[int], cotangent: Expr, pullback: _Pullback) -> tuple[Expr, ...]:
+def body_cotangents(
+  callee: ConcreteFunction[Any, Any, Any, Any], output: int, wrts: Sequence[int], cotangent: Expr, pullback: _Pullback
+) -> tuple[Expr, ...]:
   """Cotangents of the inputs ``wrts`` of ``callee`` given the cotangent of its result ``output``.
 
   An output with a reverse rule calls ``bwd`` on the residuals, as results of a call of ``callee``
@@ -299,7 +304,7 @@ def _sibling(expr: Expr, result: int) -> Expr:
   return Expr(expr.op, expr.args, template.type, attrs={**expr.attrs, "output": result}, lowering=expr.lowering)
 
 
-def _inline_residuals(callee: Any, exprs: Sequence[Expr | None]) -> tuple[Expr | None, ...]:
+def _inline_residuals(callee: ConcreteFunction[Any, Any, Any, Any], exprs: Sequence[Expr | None]) -> tuple[Expr | None, ...]:
   """Read ``callee``'s residuals in ``exprs`` from its own results, where they are built over its inputs.
 
   A body that also computes ``callee``'s outputs from its results, such as a loop's forward body,
@@ -450,11 +455,12 @@ def _loop_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
   skip = nc + int(attrs["index"])
   carries = tuple(i for i in range(nc) if callee.inputs[i].type.dtype.is_floating)
   floating = tuple(i for i in range(nc, len(callee.results)) if callee.results[i].type.dtype.is_floating)
-  outers = tuple(i for i in range(len(attrs["starts"])) if tangents[nc + i] is not None)
+  present_tangents = {i: tangent for i, tangent in enumerate(tangents) if tangent is not None}
+  outers = tuple(i for i in range(len(attrs["starts"])) if nc + i in present_tangents)
   active = (*carries, *(skip + i for i in outers))
-  masked_outers = tuple(i for i in outers if _mask_of(cast(Expr, tangents[nc + i])) is not None)
+  masked_outers = tuple(i for i in outers if _mask_of(present_tangents[nc + i]) is not None)
   masked = (
-    *tuple(i for i in carries if tangents[i] is not None and _mask_of(cast(Expr, tangents[i])) is not None),
+    *tuple(i for i in carries if i in present_tangents and _mask_of(present_tangents[i]) is not None),
     *(skip + i for i in masked_outers),
   )
   key = HelperKey.of(callee, "forward", tuple(range(len(callee.results))), active, nseed=nseed, n_carry=nc, masked=masked or False)
@@ -477,19 +483,22 @@ def _loop_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
         if i not in masks:
           masks[i] = Expr(ExprOp.INPUT, type=TensorType(seeds[i].type.storage_shape, dtypes.bool_), name=fresh(f"mask:{seeds[i].name}"))
       body_seeds = {i: _masked_seed(seed, masks[i]) if i in masks else seed for i, seed in seeds.items()}
-      derivs = _inline_residuals(callee, body_tangents(callee, tuple(range(len(callee.results))), body_seeds, nseed, pushforward))
+      derivs = {
+        i: deriv
+        for i, deriv in enumerate(_inline_residuals(callee, body_tangents(callee, tuple(range(len(callee.results))), body_seeds, nseed, pushforward)))
+        if deriv is not None
+      }
       # An unflagged carry seed can hide a masked contribution in a sum.
       propagated = masked_formals | {
         i
         for i in carries
-        if _mask_of(cast(Expr, derivs[i])) is not None
-        or any(node not in primal_nodes and _mask_of(node) is not None for node in topo((cast(Expr, derivs[i]),)))
+        if _mask_of(derivs[i]) is not None or any(node not in primal_nodes and _mask_of(node) is not None for node in topo((derivs[i],)))
       }
       if propagated == masked_formals:
         break
       masked_formals = propagated
     masked_carries = tuple(i for i in carries if i in masked_formals)
-    masked_results = tuple(i for i in floating if _mask_of(cast(Expr, derivs[i])) is not None)
+    masked_results = tuple(i for i in floating if _mask_of(derivs[i]) is not None)
     inputs = (
       *callee.inputs[:nc],
       *(seeds[i] for i in carries),
@@ -500,11 +509,11 @@ def _loop_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
     )
     outputs = (
       *callee.results[:nc],
-      *(cast(Expr, derivs[i]) for i in carries),
-      *(stop_gradient(cast_expr(values(activity(cast(Expr, derivs[i]))), dtypes.bool_)) for i in masked_carries),
+      *(derivs[i] for i in carries),
+      *(stop_gradient(cast_expr(values(activity(derivs[i])), dtypes.bool_)) for i in masked_carries),
       *callee.results[nc:],
-      *(cast(Expr, derivs[i]) for i in floating),
-      *(stop_gradient(cast_expr(values(activity(cast(Expr, derivs[i]))), dtypes.bool_)) for i in masked_results),
+      *(derivs[i] for i in floating),
+      *(stop_gradient(cast_expr(values(activity(derivs[i])), dtypes.bool_)) for i in masked_results),
     )
     helper_key = HelperKey.of(
       callee,
@@ -535,7 +544,7 @@ def _loop_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
     primal = callee.inputs[i]
     return _stored_result(Expr.const(np.zeros((nseed, *primal.type.storage_shape)), dtype=primal.type.dtype), primal, (nseed,))
 
-  initial_tangents = {i: cast(Expr, tangents[i]) if tangents[i] is not None else zero(i) for i in carries}
+  initial_tangents = {i: present_tangents[i] if i in present_tangents else zero(i) for i in carries}
   args = [
     *expr.args[:nc],
     *initial_tangents.values(),
@@ -543,10 +552,9 @@ def _loop_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
     *expr.args[nc : nc + len(attrs["starts"])],
   ]
   starts, strides = list(attrs["starts"]), list(attrs["strides"])
-  outer_tangents = [(i, tangents[nc + i]) for i in outers]
-  outer_tangents.extend((i, stop_gradient(cast_expr(values(activity(cast(Expr, tangents[nc + i]))), dtypes.bool_))) for i in masked_outers)
+  outer_tangents = [(i, present_tangents[nc + i]) for i in outers]
+  outer_tangents.extend((i, stop_gradient(cast_expr(values(activity(present_tangents[nc + i])), dtypes.bool_))) for i in masked_outers)
   for i, tangent in outer_tangents:
-    assert tangent is not None
     formal = callee.inputs[skip + i]
     width = formal.type.storage_size
     start, stride = attrs["starts"][i], attrs["strides"][i]

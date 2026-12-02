@@ -33,7 +33,9 @@ def test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs():
   rng = np.random.default_rng(225)
   x, d = rng.normal(size=(3, 4)), rng.normal(size=(3, 12, 4))
   expected = (d * mask * (np.cos(x) + x)[:, None, :]).sum(axis=2)
-  np.testing.assert_allclose(fun(x, d), expected)
+  actual = fun(x, d)
+  assert isinstance(actual, np.ndarray)
+  np.testing.assert_allclose(actual, expected)
   module = render_c_module(fun, lanes=1)
   inner = next(proc for proc in module.program.args if proc.attrs.get("name", "").startswith("seed_pair_inner"))
 

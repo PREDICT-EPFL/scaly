@@ -162,16 +162,18 @@ class SparseLayout:
     canonical = copied.data[order].reshape(storage_shape)
     return np.ascontiguousarray(canonical[..., self.permutation], dtype=dtype)
 
-  def sparse_array(self, values: np.ndarray, shape: tuple[int, ...]) -> sparse.sparray:
+  def sparse_array(self, values: np.ndarray, shape: tuple[int, ...]) -> SparseArray:
     """Attach the shared read-only indices to a fresh declared-order value buffer."""
     if len(shape) == 2 and self.format != "coo":
       constructor = sparse.csc_array if self.format == "csc" else sparse.csr_array
       result = constructor((values.reshape(-1), self.indices, self.indptr), shape=shape, copy=False)
       result.indices, result.indptr = self.indices, self.indptr
       return result
-    return sparse.coo_array((values.reshape(-1), self.coordinates(shape)), shape=shape, copy=False)
+    # SciPy's coordinate-tuple overload only covers one and two dimensions.
+    return sparse.coo_array((values.reshape(-1), self.coordinates(shape)), shape=shape, copy=False)  # ty: ignore[no-matching-overload]
 
 
+type SparseArray = sparse.coo_array | sparse.csr_array | sparse.csc_array
 type LeafLayout = DenseLayout | SparseLayout | None
 type Layout = str | SparsityPattern | SparseLayout | DenseLayout | None
 _LAYOUTS: WeakValueDictionary[tuple[Any, ...], SparseLayout] = WeakValueDictionary()

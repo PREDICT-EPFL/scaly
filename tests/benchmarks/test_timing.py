@@ -19,7 +19,7 @@ if TYPE_CHECKING:
   timing_summary["build_ms"] = "invalid"  # ty: ignore[invalid-assignment]
   modes = mode_rows({"problem": "synthetic", "solver": "ipopt", "oracle": "scaly", **timing_summary})
   assert_type(modes[0]["time_to_first_solve_ms"], float | None)
-  modes[0]["time_to_frist_solve_ms"] = 1.0  # ty: ignore[invalid-key]
+  modes[0]["time_to_frist_solve_ms"] = 1.0  # ty: ignore[invalid-typed-dict-key]
 
   def check_recorder_types(recorder: Recorder, channel: Channel) -> None:
     assert_type(Recorder._log(channel, RunMetadata, {}, 0), RunMetadata)
@@ -80,6 +80,7 @@ def test_interpreted_casadi_mode_solves_and_records_stats() -> None:
   result = solver(np.zeros(1), np.zeros(0), np.array([-10.0]), np.array([10.0]), np.zeros(0), np.zeros(0), np.zeros(1), np.zeros(0))
   assert result[0] == pytest.approx([2.0])
   assert not solver.compiled
+  assert solver.last_stats is not None
   assert solver.last_stats.status.value == 0
   assert solver.last_stats.t_total > 0
   assert solver.last_stats.n_eval_f > 0
@@ -88,7 +89,7 @@ def test_interpreted_casadi_mode_solves_and_records_stats() -> None:
   from pathlib import Path
 
   filename = "libipopt-3.dll" if sys.platform == "win32" else f"libipopt{shared_lib_ext()}"
-  assert solver.ipopt_library.endswith(filename)
+  assert Path(solver.ipopt_library).name == filename
   assert Path(solver.ipopt_library).is_file()
 
 

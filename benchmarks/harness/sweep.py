@@ -23,6 +23,7 @@ from scaly.codegen.abi import c_ident
 from scaly.codegen.aot import render_c_module
 from scaly.ir.expr import is_map, topo
 from scaly.ir.program import walk_program, ProgramNode, ProgramOp
+from scaly.solvers.graph import solver_descriptor
 from benchmarks.harness import ROOT, RESULTS, constant_tables, gbench, object_bytes, object_constant_symbols, vector_libm
 from benchmarks.harness.correctness import check_dense_reference, write_samples
 from benchmarks.harness.provenance import collect, write, require_headline_settings
@@ -386,7 +387,7 @@ def _render_scaly(fun: sc.Function | ConcreteFunction, name: str, out_dir: Path)
 
 
 def _descriptor_kernel(solver: sc.Solver, kind: str):
-  descriptor = solver.function.instantiate().descriptor
+  descriptor = solver_descriptor(solver.function.instantiate())
   function = getattr(descriptor, kind)
   sparsity = getattr(descriptor, f"{kind}_sparsity")
   if not isinstance(function, ConcreteFunction) or sparsity is None:

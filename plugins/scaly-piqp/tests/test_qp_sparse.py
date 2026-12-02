@@ -7,6 +7,7 @@ import pytest
 
 from scaly.function.model import as_concrete
 import scaly as sc
+from scaly.solvers.graph import solver_descriptor
 from tests.solvers.problem_helpers import build_qp, solve_qp
 
 
@@ -36,7 +37,7 @@ def _sparse_problem(sparse: bool, name: str) -> sc.Solver:
 @pytest.mark.solver("piqp")
 def test_sparse_qp_patterns_exclude_structural_zeros() -> None:
   qp = _sparse_problem(sparse=True, name="sparse_pattern_qp")
-  desc = as_concrete(qp.function).descriptor
+  desc = solver_descriptor(as_concrete(qp.function))
   assert desc.P_sparsity is not None and desc.A_sparsity is not None and desc.G_sparsity is not None
   # P: upper triangle of {(0,0),(0,1),(1,1),(2,2),(3,3)}; dense triu would be 10.
   assert set(zip(desc.P_sparsity.rows, desc.P_sparsity.cols)) == {(0, 0), (0, 1), (1, 1), (2, 2), (3, 3)}
@@ -70,8 +71,9 @@ def test_sparse_qp_bakes_exactly_the_upper_triangle() -> None:
   triangle. Compare against a dense solve of that symmetrized matrix."""
   kwargs: dict = {"c": np.array([-1.0, -1.0]), "x_lb": np.full(2, -3.0), "x_ub": np.full(2, 3.0)}
   sparse_qp = build_qp(P=np.array([[4.0, 1.0], [3.0, 4.0]]), sparse=True, name="asym_sparse", **kwargs)
-  assert as_concrete(sparse_qp.function).descriptor.P_sparsity is not None
-  assert set(zip(as_concrete(sparse_qp.function).descriptor.P_sparsity.rows, as_concrete(sparse_qp.function).descriptor.P_sparsity.cols)) == {
+  pattern = solver_descriptor(as_concrete(sparse_qp.function)).P_sparsity
+  assert pattern is not None
+  assert set(zip(pattern.rows, pattern.cols)) == {
     (0, 0),
     (0, 1),
     (1, 1),
@@ -96,8 +98,9 @@ def test_sparse_qp_structurally_zero_P_keeps_valid_csc_handle() -> None:
     sparse=True,
     name="sparse_zero_P_lp",
   )
-  assert as_concrete(qp.function).descriptor.P_sparsity is not None
-  assert list(zip(as_concrete(qp.function).descriptor.P_sparsity.rows, as_concrete(qp.function).descriptor.P_sparsity.cols)) == [(0, 0)]
+  pattern = solver_descriptor(as_concrete(qp.function)).P_sparsity
+  assert pattern is not None
+  assert list(zip(pattern.rows, pattern.cols)) == [(0, 0)]
   out = solve_qp(qp, np.zeros(2), np.zeros(0), np.zeros(0))
   assert qp.stats() is not None and qp.stats().status == sc.ScalySolveStatus.OK
   np.testing.assert_allclose(out["x"], [-1.0, 1.0], atol=1e-6)

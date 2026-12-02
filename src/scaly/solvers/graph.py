@@ -20,11 +20,12 @@ if TYPE_CHECKING:
 
 def is_solver_function(fun: ConcreteFunction) -> bool:
   """Return whether ``fun`` is a solver's own concrete graph."""
-  desc = fun.descriptor
-  return isinstance(getattr(desc, "backend", None), str)
+  return fun.descriptor is not None
 
 
 def solver_descriptor(fun: ConcreteFunction) -> SolverDescriptor:
+  """The descriptor of ``fun``, a solver's own concrete graph."""
+  assert fun.descriptor is not None, f"{fun.name} is not a solver Function"
   return fun.descriptor
 
 

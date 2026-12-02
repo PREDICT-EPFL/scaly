@@ -22,6 +22,7 @@ from scaly.function.model import as_concrete
 from scaly.function.concrete import ConcreteFunction
 import scaly as sc
 from scaly.passes.lowering import lower_function
+from scaly.solvers.graph import solver_descriptor
 from benchmarks.harness import check_fastest_casadi_encoding, problem_stats, solve_problem
 from benchmarks.problems.chain import (
   END_REF,
@@ -65,7 +66,7 @@ def check_stage_layout() -> None:
   """Detection recovers the chain states, controls and original equality rows."""
   for n_masses, horizon in ((3, 1), (5, 3)):
     nx = n_state(n_masses)
-    layout = as_concrete(chain_nlp(n_masses, horizon).function).descriptor.stage_layout
+    layout = solver_descriptor(as_concrete(chain_nlp(n_masses, horizon).function)).stage_layout
     assert layout.N == horizon
     assert layout.nx == (nx,) * (horizon + 1)
     assert layout.nu == (NU,) * horizon + (0,)
@@ -79,7 +80,7 @@ def check_eq_jacobian_matches_casadi_and_dense_reference() -> None:
   for n_masses, horizon in ((3, 2), (5, 3)):
     fn = chain_eq_function(n_masses, horizon)
     dense = fn.factory(f"chain_dense_M{n_masses}_N{horizon}", ["z", "p"], [sc.factory.Jac("eq", "z")])
-    sparse = as_concrete(chain_nlp(n_masses, horizon).function).descriptor.jac
+    sparse = solver_descriptor(as_concrete(chain_nlp(n_masses, horizon).function)).jac
     assert isinstance(sparse, ConcreteFunction)
     ca_dense = ca_chain_eq_jac(n_masses, horizon)
     zv, pv = sample_inputs(n_masses, horizon, seed=11)
@@ -105,10 +106,10 @@ def check_nlp_objective_matches_casadi() -> None:
   zv[horizon * nz :] = base
 
   generated = chain_nlp(n_masses, horizon)
-  assert as_concrete(generated.function).descriptor.hess is not None
+  assert solver_descriptor(as_concrete(generated.function)).hess is not None
   assert not any(
     option.name == b"hessian_approximation" and option.text == b"limited-memory"
-    for option in as_concrete(generated.function).descriptor.runtime_options
+    for option in solver_descriptor(as_concrete(generated.function)).runtime_options
   )
   scaly_out = solve_problem(generated, zv, np.zeros(nx * (horizon + 1)), np.zeros(0), np.zeros(n_dec(n_masses, horizon)), pv)
   stats = problem_stats(generated)
@@ -315,7 +316,7 @@ def check_recorded_scene() -> None:
   recorded_references: list[dict[str, tuple[float, ...]]] = []
   plans: list[tuple[int, int]] = []
 
-  def spy_chain(self, points, *, control=None, _seen=controls):  # type: ignore[no-untyped-def]
+  def spy_chain(self, points, *, control=None, _seen=controls):
     _seen.append(None if control is None else list(control.applied))
     return record_chain(self, points, control=control)
 
@@ -323,7 +324,7 @@ def check_recorded_scene() -> None:
     recorded_references.append({name: tuple(position) for name, position in references.items()})
     return record_references(self, references)
 
-  def spy_plan(self, plan, _seen=plans):  # type: ignore[no-untyped-def]
+  def spy_plan(self, plan, _seen=plans):
     logged = record_plan(self, plan)
     _seen.append((len(logged.nodes), logged.n_masses))
     return logged

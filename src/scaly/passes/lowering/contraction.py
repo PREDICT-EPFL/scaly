@@ -71,7 +71,7 @@ def _emit_dense_matmul(ctx: LowerCtx, node: Expr, epilogue: SeedEpilogue | None 
     source = epilogue.chain[1]
     for expr in epilogue.chain[2:]:
       args = tuple(value if arg is source else ctx.read(arg, _broadcast(coords[:-1], arg.shape)) for arg in expr.args)
-      value = ProgramNode(ELEMENTWISE[ExprOp(expr.op)].program, args, dtype=expr.type.dtype)
+      value = ProgramNode(ELEMENTWISE[expr.op].program, args, dtype=expr.type.dtype)
       source = expr
     return value
 

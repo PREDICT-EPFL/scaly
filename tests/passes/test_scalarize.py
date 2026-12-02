@@ -347,7 +347,7 @@ def test_known_zero_entries_survive_loop_invariant_hoisting() -> None:
     return x + masked
 
   @sc.function(sc.arg("x", (2, 3)), sc.arg("w", 3), outputs=sc.arg("y", (2, 3)))
-  def fn(x, w):
+  def fn(x: sc.Expr, w: sc.Expr):
     return sc.vmap(stage, 2)(x, sc.broadcast(w)).scalar()
 
   observed = {}
@@ -642,7 +642,7 @@ def test_a_second_copy_of_a_callee_counts_against_the_growth_limit(monkeypatch) 
     return A @ x
 
   @sc.function(sc.arg("A", a_type), sc.arg("xs", (2, 3)), outputs=sc.group(sc.arg("y"), sc.arg("ys")), name="outer")
-  def outer(A, xs):
+  def outer(A: sc.Expr, xs: sc.Expr):
     return inner(A, xs[0]), sc.vmap(inner, 2)(sc.broadcast(A), xs)
 
   # The mapped call keeps the canonical callee, so the specialization adds a second body.

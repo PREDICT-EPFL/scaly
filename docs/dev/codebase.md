@@ -136,7 +136,7 @@ one, never a higher one.
 | --- | --- | --- |
 | 0 | `utils/*` | Leaves. Environment, identifier spelling and file parsing; no scaly concepts. |
 | 1 | `ir/*` | The vocabulary. Both dialects, their verifiers, their text, and the machinery for defining passes. |
-| 2 | `passes/affine`, `passes/arith`, `passes/expr`, `ad/rules`, `ad/sparsity`, `solvers/{stats,stages}`, `linalg/symbolic` | Above import layer 1 but below the frontend: index-map recovery, shared arithmetic identities, expression rewrites, the elementwise table, structural sparsity, solver statistics, stage layouts and the symbolic analysis of sparse factorizations. Nothing here knows what a `Function` is. |
+| 2 | `passes/affine`, `passes/arith`, `passes/expr`, `ad/rules`, `ad/sparsity`, `solvers/{stats,stages}`, `linalg/symbolic` | Above import layer 1 but below the frontend: index-map recovery, shared arithmetic identities, expression rewrites, the elementwise table, structural sparsity, solver statistics, stage layouts and the symbolic analysis of sparse factorizations. Nothing here imports `Function` at run time. |
 | 3 | `function/{model,concrete,tree,digest,extern}` | Function declarations, concrete graph instances, typed trees over import layer 1, external declarations, and the digest of a graph. |
 | 4 | `ad/{forward,reverse,calls,helpers,derivatives,sparse}`, `function/sugar` | Differentiation, which has to look inside a callee, and the one builder that does too (`vmap`). |
 | 5 | `function/{factory,api}`, the rest of `solvers/`, the rest of `linalg/` | The user-facing request layer: typed derivative specs, the decorator, the solver builders, and the library Functions built with them. |
@@ -158,7 +158,7 @@ and verifies that each exception is still needed. It also imports each module fi
 interpreter to catch failures caused by partially initialized packages.
 
 The test excludes `if TYPE_CHECKING:` imports and dynamic plugin loading through `EntryPoint.load`.
-These can still create dependencies, as the [text renderer example](#one-dependency-the-table-cannot-see) shows.
+These can still create dependencies, as the [text renderer example](#dependencies-the-table-cannot-see) shows.
 
 ### The two sanctioned exceptions
 
@@ -176,12 +176,18 @@ They use the following arrangements:
 `scaly/__init__.py` does not import `scaly.viz`. An ordinary `import scaly` must not enable
 recording for an application that never uses visualization.
 
-### One dependency the table cannot see
+### Dependencies the table cannot see
 
 `ir/text.py` resolves a declared `Function` and renders its concrete instance by reading its `name`, `inputs`, `outputs`, `input_names`, and
 `output_names` attributes. Its import exists only under `TYPE_CHECKING`, so the import-layer test
 does not see this dependency. If you change those attributes, update the renderer and run
 `tests/viz/test_assembly.py` too.
+
+`ir/expr.py`, `ir/support.py` and `ad/sparsity.py` import `ConcreteFunction`, and the first and
+last also `_Extern`, only under `TYPE_CHECKING`, to annotate the callees whose graphs and custom
+rules they read. `function/concrete.py` imports `SolverDescriptor` the same way to type
+`ConcreteFunction.descriptor`. These modules run without the import they name, and ty checks
+their reads against its types.
 
 ## Where to add things
 

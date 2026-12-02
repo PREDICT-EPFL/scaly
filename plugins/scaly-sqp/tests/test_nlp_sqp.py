@@ -10,6 +10,7 @@ import scaly as sc
 from tests.solvers.problem_helpers import render_solver_source as render_c_source
 from scaly.ir.types import SparsityPattern
 from scaly_piqp import PIQP_VERSION
+from scaly.solvers.graph import solver_descriptor
 from tests.solvers.problem_helpers import build_nlp, solve_nlp
 
 
@@ -194,7 +195,7 @@ def test_sqp_maps_lower_and_full_hessian_patterns_to_first_canonical_sources(
 
 def test_sqp_bakes_csc_patterns_from_the_descriptor_sparsity() -> None:
   solver = _coupled_problem("sqp_csc_pattern")
-  desc = as_concrete(solver.function).descriptor
+  desc = solver_descriptor(as_concrete(solver.function))
   assert desc.jac_sparsity is not None and desc.hess_sparsity is not None
   jac_sparsity, hess_sparsity = desc.jac_sparsity, desc.hess_sparsity
   source = render_c_source(solver.function)
@@ -549,7 +550,7 @@ def test_same_sqp_wrapper_accepts_casadi_codegen_oracles(monkeypatch: pytest.Mon
   assert set(transformed) == {fn.name() for fn in (base, grad, jac, hess)} | {"external_fixture_sqp_bounds"}
   for fn in (base, grad, jac):
     assert captured[fn.name()].serialize() == transform(fn, {}).serialize()
-  pattern = as_concrete(solver.function).descriptor.hess_sparsity
+  pattern = solver_descriptor(as_concrete(solver.function)).hess_sparsity
   assert pattern is not None and pattern.nnz == 3
   assert all(r <= c for r, c in zip(pattern.rows, pattern.cols))
   values = (np.array([0.3, 0.7]), np.array([0.2, 0.8]), 1.7, np.array([0.4]))

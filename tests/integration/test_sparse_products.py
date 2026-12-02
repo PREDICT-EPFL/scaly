@@ -55,7 +55,9 @@ def test_mpc_weighted_normal_equations_and_gram_derivatives(layout):
 
   expected = reference(v, w)
   np.testing.assert_allclose(sparse.coo_array(normal(v, w)).toarray(), expected, atol=1e-12)
-  np.testing.assert_allclose(gram(v).toarray(), (g.T @ g).toarray(), atol=1e-12)
+  actual_gram = gram(v)
+  assert isinstance(actual_gram, sparse.coo_array if layout == "coordinates" else sparse.csc_array)
+  np.testing.assert_allclose(actual_gram.toarray(), (g.T @ g).toarray(), atol=1e-12)
   ref_loss = lambda v, w: np.sin(reference(v, w)[pc.rows, pc.cols]).sum()
   np.testing.assert_allclose(sc.gradient(loss, wrt="v")(v, w), finite_difference(lambda x: ref_loss(x, w), v).ravel(), atol=1e-7)
   np.testing.assert_allclose(sc.gradient(loss, wrt="w")(v, w), finite_difference(lambda x: ref_loss(v, x), w).ravel(), atol=1e-7)

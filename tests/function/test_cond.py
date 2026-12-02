@@ -39,7 +39,7 @@ def test_integer_selection_clamps_and_groups_results(which):
   f = choose()
   x = np.array([0.4, -0.7, 1.2])
   expected = (square, sine, affine)[max(0, min(which, 2))](x)
-  got = f(np.int64(which), x)
+  got = f(np.array(which, dtype=np.int64), x)
   for actual, ref in zip(got, expected, strict=True):
     np.testing.assert_allclose(actual, ref, rtol=1e-14)
   nodes = [n for n in f.instantiate().nodes if n.op == sc.ExprOp.COND]

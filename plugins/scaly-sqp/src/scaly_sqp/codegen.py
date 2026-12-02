@@ -21,7 +21,6 @@ from scaly_piqp import PIQP_VERSION
 if TYPE_CHECKING:
   from scaly.codegen.solver import SolverWrapperCtx
   from scaly.function.concrete import ConcreteFunction
-  from scaly.solvers.model import SolverDescriptor
 
 
 _TEMPLATE = Environment(
@@ -47,7 +46,8 @@ def _csc(entries: list[tuple[int, int, int]], n_cols: int) -> tuple[list[int], l
 
 
 def render_wrapper(fun: ConcreteFunction, ctx: SolverWrapperCtx) -> list[str]:
-  desc: SolverDescriptor = fun.descriptor
+  desc = fun.descriptor
+  assert desc is not None
   base, grad, jac, hess, bounds = desc.base, desc.grad, desc.jac, desc.hess, desc.bounds
   assert base is not None and grad is not None and hess is not None and bounds is not None
   assert jac is not None or not (desc.n_eq + desc.n_ineq)

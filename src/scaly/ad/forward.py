@@ -135,7 +135,7 @@ def _pushforward(outputs: Sequence[Expr], seeds: dict[Expr, Expr], nseed: int, c
       elif callees_of(expr):
         read = {arg.id for arg in args}
         call_tangents = [simplify_cse_fixpoint(t) if arg.id in read and (t := tangents[arg.id]) is not None else None for arg in expr.args]
-        rule = {ExprOp.CALL: _call_jvp_many, ExprOp.LOOP: _loop_jvp_many, ExprOp.COND: _cond_jvp_many}[ExprOp(expr.op)]
+        rule = {ExprOp.CALL: _call_jvp_many, ExprOp.LOOP: _loop_jvp_many, ExprOp.COND: _cond_jvp_many}[expr.op]
         tangent = rule(expr, call_tangents, nseed, pushforward=_pushforward)
       elif expr.op in ELEMENTWISE:
         if ELEMENTWISE[expr.op].partials is None:

@@ -12,6 +12,7 @@ from scaly.function.sugar import _mapped_call
 import scaly as sc
 from scaly.ir.expr import is_map, topo
 from scaly.solvers.registry import SolverPluginError
+from scaly.solvers.graph import solver_descriptor
 
 
 @sc.problem(vars=sc.arg("x", 3), params=sc.arg("scale", ()))
@@ -62,7 +63,7 @@ def test_box_bound_leaves_broadcast_and_keep_ieee_infinity_in_core_oracle() -> N
   assert isinstance(quadratic.spec.ub, sc.Expr) and quadratic.spec.ub.shape == (3,)
 
   solve = sc.solver(filter_problem, "sqp", name="filter_bound_oracle")
-  bounds = as_concrete(solve.function).descriptor.bounds
+  bounds = solver_descriptor(as_concrete(solve.function)).bounds
   assert isinstance(bounds, ConcreteFunction)
   x_lb, x_ub, l_ineq, u_ineq = bounds(np.zeros(4), np.zeros(2))
   np.testing.assert_array_equal(x_lb, [-np.inf, -np.inf, 0.0])
@@ -124,22 +125,20 @@ def test_nlp_solver_is_plain_typed_function_and_reuses_problem_oracles() -> None
   assert as_concrete(ipopt).output_names == ("u", "s", "lam:u", "lam:s", "lam_eq", "lam_ineq")
   assert as_concrete(ipopt).input_shapes == ((2,), (1,), (2,), (1,), (1,), (3,), (4,), (2,))
   assert as_concrete(ipopt).output_shapes == ((2,), (1,), (2,), (1,), (1,), (3,))
-  assert as_concrete(ipopt).descriptor.base is as_concrete(sqp).descriptor.base
-  assert as_concrete(ipopt).descriptor.grad is as_concrete(sqp).descriptor.grad
-  assert as_concrete(ipopt).descriptor.jac is as_concrete(sqp).descriptor.jac
-  assert as_concrete(ipopt).descriptor.hess is not as_concrete(sqp).descriptor.hess
-  assert as_concrete(sqp).descriptor.hess is as_concrete(another_sqp).descriptor.hess
-  assert as_concrete(sqp).descriptor.hess.output_names == ("sphess_gamma_u_s_u_s",)
-  assert as_concrete(sqp).descriptor.hess.input_names == ("u_s", "x", "u_ref", "lam:f", "lam:g")
+  ipopt_desc, sqp_desc = solver_descriptor(as_concrete(ipopt)), solver_descriptor(as_concrete(sqp))
+  assert ipopt_desc.base is sqp_desc.base
+  assert ipopt_desc.grad is sqp_desc.grad
+  assert ipopt_desc.jac is sqp_desc.jac
+  assert ipopt_desc.hess is not sqp_desc.hess
+  assert sqp_desc.hess is solver_descriptor(as_concrete(another_sqp)).hess
+  assert isinstance(sqp_desc.hess, ConcreteFunction)
+  assert sqp_desc.hess.output_names == ("sphess_gamma_u_s_u_s",)
+  assert sqp_desc.hess.input_names == ("u_s", "x", "u_ref", "lam:f", "lam:g")
   assert sc.Function.__doc__ is not None
-  assert as_concrete(ipopt).descriptor.hess_sparsity is not None
-  assert as_concrete(sqp).descriptor.hess_sparsity is not None
-  assert all(
-    row >= col for row, col in zip(as_concrete(ipopt).descriptor.hess_sparsity.rows, as_concrete(ipopt).descriptor.hess_sparsity.cols, strict=True)
-  )
-  assert all(
-    row <= col for row, col in zip(as_concrete(sqp).descriptor.hess_sparsity.rows, as_concrete(sqp).descriptor.hess_sparsity.cols, strict=True)
-  )
+  lower, upper = ipopt_desc.hess_sparsity, sqp_desc.hess_sparsity
+  assert lower is not None and upper is not None
+  assert all(row >= col for row, col in zip(lower.rows, lower.cols, strict=True))
+  assert all(row <= col for row, col in zip(upper.rows, upper.cols, strict=True))
 
 
 @sc.function(sc.arg("stage", 2), outputs=sc.arg("row"), name="single_block_stage")
@@ -157,7 +156,7 @@ def test_descriptor_lagrangian_hessian_matches_dense_reference() -> None:
     return sc.ProblemSpec(minimize=objective, eq=(equality,), ineq=(sc.bounded(inequality, hi=3.0),))
 
   solve = sc.solver(nonlinear_hessian, "sqp", name="descriptor_hessian_sqp")
-  hess = as_concrete(solve.function).descriptor.hess
+  hess = solver_descriptor(as_concrete(solve.function)).hess
   assert isinstance(hess, ConcreteFunction)
   x = np.array([0.4, -0.7, 0.2])
   weight = np.array(1.3)
@@ -180,11 +179,12 @@ def test_single_block_problem_preserves_vmap_decision_input() -> None:
     return sc.ProblemSpec(minimize=(z * z).sum() + p, eq=(rows,))
 
   solve = sc.solver(mapped_problem, "sqp", name="single_block_vmap_sqp")
-  mapped = next(node for node in topo(as_concrete(solve.function).descriptor.base.outputs) if is_map(node))
-  assert mapped.args[0] is as_concrete(solve.function).descriptor.base.inputs[0]
+  desc = solver_descriptor(as_concrete(solve.function))
+  assert isinstance(desc.base, ConcreteFunction) and isinstance(desc.hess, ConcreteFunction)
+  mapped = next(node for node in topo(desc.base.outputs) if is_map(node))
+  assert mapped.args[0] is desc.base.inputs[0]
 
-  hess = as_concrete(solve.function).descriptor.hess
-  assert hess is not None
+  hess = desc.hess
   z, p = np.linspace(-0.7, 0.9, 6), np.array(0.3)
   lam_f, lam_g = np.array(1.7), np.linspace(-1.1, 0.8, 6)
   actual = hess(z, p, (lam_f, lam_g)).toarray()

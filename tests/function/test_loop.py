@@ -504,7 +504,7 @@ def test_a_mapped_invariant_while_loop_keeps_its_exit_variable_with_its_reader()
     return x + c.sum(), count
 
   @sc.function(sc.arg("xs", 5), sc.arg("w", 3))
-  def mapped(xs, w):
+  def mapped(xs: sc.Expr, w: sc.Expr):
     y, count = sc.vmap(invariant_while, 5)(xs, sc.broadcast(w))
     return y, count.cast(sc.dtypes.float64)
 

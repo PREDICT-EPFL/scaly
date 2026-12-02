@@ -17,6 +17,7 @@ from scaly.codegen import solver
 from scaly.solvers import registry
 from scaly.solvers.registry import SOLVER_PLUGIN_PROTOCOL_VERSION, SolverPluginError
 from scaly.solvers.model import ExternalOracle, SolverDescriptor, descriptor_function
+from scaly.solvers.graph import solver_descriptor
 
 
 class _FakeEntryPoint:
@@ -45,8 +46,8 @@ class _FakeBackend:
     return {}, dict(options)
 
   def render_wrapper(self, fun, ctx):  # noqa: ANN001, ANN201 - protocol mirror
-    inputs = ", ".join(f"const double* in{i}" for i in range(len(as_concrete(fun).descriptor.input_signature)))
-    outputs = ", ".join(f"double* out{i}" for i in range(len(as_concrete(fun).descriptor.output_signature)))
+    inputs = ", ".join(f"const double* in{i}" for i in range(len(solver_descriptor(as_concrete(fun)).input_signature)))
+    outputs = ", ".join(f"double* out{i}" for i in range(len(solver_descriptor(as_concrete(fun)).output_signature)))
     return [
       f"static void {ctx.raw_symbol}({inputs}, {outputs}, {', '.join([*ctx.workspace_declarations, 'const scaly_solver_option* options'])}) {{",
       f"  {ctx.stats_symbol}.version = SCALY_SOLVER_STATS_VERSION;",
@@ -159,7 +160,7 @@ def test_external_oracle_source_and_symbol_cross_the_plugin_boundary(monkeypatch
 
   class _ExternalBackend(_FakeBackend):
     def render_wrapper(self, fun, ctx):  # noqa: ANN001, ANN201
-      assert ctx.raw_symbol_of(as_concrete(fun).descriptor.base) == "foreign_base_raw"
+      assert ctx.raw_symbol_of(solver_descriptor(as_concrete(fun)).base) == "foreign_base_raw"
       return super().render_wrapper(fun, ctx)
 
   monkeypatch.setattr(registry, "get_backend", lambda name: _ExternalBackend())

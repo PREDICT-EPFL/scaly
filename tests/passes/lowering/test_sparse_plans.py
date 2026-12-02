@@ -122,7 +122,7 @@ def test_sparse_movement_maps_match_numpy(operation, lowering):
 @pytest.mark.parametrize("vector", [True, False])
 def test_mixed_product_uses_loaded_bounds_and_linear_tables(left, vector):
   n = 41
-  source = sparse.diags_array([np.arange(1.0, n), np.arange(2.0, n + 2)], offsets=[-1, 0], shape=(n, n), format="csc")
+  source = sparse.diags_array([list(np.arange(1.0, n)), list(np.arange(2.0, n + 2))], offsets=[-1, 0], shape=(n, n), format="csc")
   pattern = _pattern(source)
   dense_shape = (n,) if vector else ((n, 7) if left else (7, n))
   fn = sc.function(sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csc"), sc.arg("b", dense_shape), name=f"mixed_{left}_{vector}")(
@@ -131,6 +131,7 @@ def test_mixed_product_uses_loaded_bounds_and_linear_tables(left, vector):
   values = np.random.default_rng(46).normal(size=dense_shape)
   result = fn(source, values)
   reference = source @ values if left else values @ source
+  assert isinstance(reference, np.ndarray)
   np.testing.assert_allclose(result.toarray() if sparse.issparse(result) else result, reference, atol=1e-12)
   program = _lowered(fn)
   loaded = [n for n in walk_program(program) if n.op == ProgramOp.RANGE and any(a.op == ProgramOp.LOAD for a in n.args[:2])]
@@ -233,7 +234,7 @@ def test_sparse_zero_movement_keeps_its_stored_type(operation):
     }[operation]().block()
 
   fn = sc.function(sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern)), name=f"sparse_zero_{operation}")(body)
-  result = fn(sparse.eye_array(2))
+  result = fn(sparse.eye_array(2, format="csc"))
   assert isinstance(result, sparse.sparray)
   np.testing.assert_array_equal(sparse.coo_array(result).data, 0)
 
@@ -243,7 +244,8 @@ def test_sparse_slice_of_stack_keeps_its_stored_type():
   fn = sc.function(sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern)), name="sparse_slice_stack")(
     lambda x: sc.stack((x, -x))[:, 0, :].block()
   )
-  result = fn(sparse.eye_array(2))
+  # The types name the COO, CSR and CSC arrays that Scaly returns; other formats such as DIA still convert.
+  result = fn(sparse.eye_array(2))  # ty: ignore[no-matching-overload]
   assert isinstance(result, sparse.sparray)
   np.testing.assert_array_equal(sparse.coo_array(result).toarray(), [[1, 0], [-1, 0]])
 
@@ -374,7 +376,10 @@ def test_batched_shared_sparse_output_copies_between_declared_layouts():
 
   fn = sc.function(sc.arg("x", type_, layout="csc"), outputs=outputs, name="direct_shared_batched")(body)
   assert not any(n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private" for n in walk_program(_lowered(fn)))
-  source = sparse.coo_array((np.arange(8.0), (np.repeat(np.arange(2), 4), np.tile(pattern.rows, 2), np.tile(pattern.cols, 2))), shape=type_.shape)
+  # SciPy's coordinate-tuple overload does not cover batched coordinates.
+  source = sparse.coo_array[np.float64](  # ty: ignore[no-matching-overload]
+    (np.arange(8.0), (np.repeat(np.arange(2), 4), np.tile(pattern.rows, 2), np.tile(pattern.cols, 2))), shape=type_.shape
+  )
   for actual in fn(source):
     assert isinstance(actual, sparse.sparray)
     np.testing.assert_array_equal(sparse.coo_array(actual).toarray(), -source.toarray())

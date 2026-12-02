@@ -200,7 +200,7 @@ def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callabl
     if oracle.workspace_size:
       counts[dtypes.float64] = max(counts.get(dtypes.float64, 0), oracle.workspace_size)
   workspace = tuple((dtype, counts[dtype]) for dtype in WORKSPACE_MEMBERS if dtype in counts)
-  backend = get_backend(fun.descriptor.backend)
+  backend = get_backend(solver_descriptor(fun).backend)
   symbol = c_ident(fun.name)
   lines = [
     *_includes(
@@ -324,7 +324,7 @@ def render_solver_defaults(fun: ConcreteFunction) -> list[str]:
     symbol = c_ident(fn.name)
     lines.append(f"const scaly_solver_option* {symbol}_default_options(void) {{")
     lines.append("  static const scaly_solver_option options[] = {")
-    _, defaults = get_backend(fn.descriptor.backend).prepare_options({})
+    _, defaults = get_backend(solver_descriptor(fn).backend).prepare_options({})
     for name, value in defaults.items():
       if isinstance(value, (bool, int)):
         literal = f"0, {int(value)}, 0.0, NULL"

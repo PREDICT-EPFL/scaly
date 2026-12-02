@@ -81,9 +81,9 @@ def _raw(name: str) -> dict[str, Any]:
       return {"P": matrix("P"), "A": matrix("A"), "q": np.array(raw["q"]), "l": np.array(raw["l"]), "u": np.array(raw["u"])}
   from scipy import io
 
-  mat = io.loadmat(str(fetch(name)))
+  mat = io.loadmat(str(fetch(name)), spmatrix=False)
   vector = lambda key: np.asarray(mat[key], dtype=float).ravel()  # noqa: E731
-  return {"P": sparse.csc_array(mat["P"], dtype=float), "A": sparse.csc_array(mat["A"], dtype=float), "q": vector("q"), "l": vector("l"), "u": vector("u")}
+  return {"P": sparse.csc_array(mat["P"], dtype=np.float64), "A": sparse.csc_array(mat["A"], dtype=np.float64), "q": vector("q"), "l": vector("l"), "u": vector("u")}
 
 
 def load(name: str) -> dict[str, Any]:

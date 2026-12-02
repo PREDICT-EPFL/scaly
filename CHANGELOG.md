@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+Type hints are checked with ty 1.0. The operands of `Expr` operators and `sc.*` functions are
+typed `ExprLike`, an `Expr` or a NumPy or Python value, and indices are typed `Index`.
+`sc.cond` returns its branches' output type, and `sc.scan` and `sc.while_loop` type their
+results when the body has one carry and at most one output. `Expr.op` is typed `ExprOp`, and
+constructing an `Expr` directly needs an `ExprOp` rather than its string value.
+`ConcreteFunction.descriptor` is typed `SolverDescriptor | None`, so a solver plugin asserts
+that it is set. Sparse inputs and results are typed `coo_array | csr_array | csc_array`
+instead of `sparray`, so that type checkers see their methods. Other sparse formats are still
+accepted as inputs at run time.
+
 `scaly.linalg.solve_triangular` takes a sparse triangular matrix, such as the `L`
 of a sparse `ldl`, and `scaly.linalg.permutation` returns the ordering that a
 sparse `cholesky` or `ldl` applies, so that one sparse factorization serves

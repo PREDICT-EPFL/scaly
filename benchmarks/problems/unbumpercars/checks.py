@@ -21,6 +21,7 @@ from typing import cast
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
 import scaly as sc
+from scaly.solvers.graph import solver_descriptor
 import numpy as np
 from scipy import sparse
 
@@ -502,8 +503,9 @@ def check_casadi_ipopt_is_compiled() -> None:
   loop_cfg = ClosedLoopConfig(ncars=2, steps=1)
   controller = CasadiDTCBFSafetyFilter(loop_cfg, FilterConfig(ipopt_max_iter=40), load_dt_mlp_weights())
   expected = solver_paths(required=True).loads["ipopt"]
+  assert isinstance(controller.solver, filters.casadi_ipopt.CompiledCasadiIpopt)
   assert controller.solver.compiled and not controller.solver.expand and expected is not None
-  assert controller.solver.resolved_ipopt_library.read_bytes() == Path(expected).read_bytes()
+  assert Path(controller.solver.resolved_ipopt_library).read_bytes() == Path(expected).read_bytes()
   states = sample_initial_states(loop_cfg)
   clock = [0.0]
   native_call = type(controller.solver).__call__
@@ -614,7 +616,8 @@ def check_typed_problem_keeps_hessian_in_place() -> None:
   from benchmarks.problems.unbumpercars.common import ClosedLoopConfig, FilterConfig
   from benchmarks.problems.unbumpercars.filters import build_scaly_nlp
 
-  hessian = as_concrete(build_scaly_nlp(ClosedLoopConfig(ncars=2), FilterConfig(model="dt")).function).descriptor.hess
+  hessian = solver_descriptor(as_concrete(build_scaly_nlp(ClosedLoopConfig(ncars=2), FilterConfig(model="dt")).function)).hess
+  assert isinstance(hessian, ConcreteFunction)
   module = render_c_module(hessian, lanes=1)
 
   # Scalar lowering isolates CALL boundaries from vector helper code and lane staging.

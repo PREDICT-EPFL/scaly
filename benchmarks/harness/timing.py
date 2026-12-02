@@ -3,6 +3,7 @@
 from scaly.function.concrete import ConcreteFunction
 
 from scaly.function.model import as_concrete
+from scaly.solvers.graph import solver_descriptor
 
 from benchmarks.harness import registered_base
 
@@ -66,7 +67,7 @@ def prepare_checks(controller) -> None:
 
   if isinstance(controller, sc.Solver):
     plain = controller.function
-    for function in (as_concrete(plain).descriptor.base, registered_base(plain)):
+    for function in (solver_descriptor(as_concrete(plain)).base, registered_base(plain)):
       if isinstance(function, sc.Function | ConcreteFunction):
         function.compile()
 

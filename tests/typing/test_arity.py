@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, assert_type
 
 import numpy as np
+from scipy import sparse
 
 import scaly as sc
 from scaly.function import Tree
@@ -133,7 +134,7 @@ if TYPE_CHECKING:
   assert_type(dynamic_group((sc.sym("a", 1), sc.sym("b", 1))), sc.Expr)
   dynamic_group((sc.sym("a", 1), np.ones(1)))  # ty: ignore[no-matching-overload]
   assert_type(square.solver_stats(), SolverStats)
-  square.solver_stats().not_a_statistic  # ty: ignore[unresolved-attribute]
+  square.solver_stats().not_a_statistic  # ty: ignore[missing-attribute]
   assert_type(sc.NO_LB, sc.Expr)
   assert_type(sc.NO_UB, sc.Expr)
   sc.arg("x", "3")  # ty: ignore[no-matching-overload]
@@ -208,7 +209,7 @@ if TYPE_CHECKING:
     ],
   )
   assert_type(qp3, sc.Problem[sc.Expr, np.ndarray, sc.QPData[sc.Expr], sc.QPData[np.ndarray]])
-  sc.problem(vars=sc.group(sc.arg("u", 2), sc.arg("s", 1)), params=sc.arg("p", ()))(lambda variables, p: sc.ProblemSpec(minimize=variables.sum()))  # ty: ignore[unresolved-attribute]
+  sc.problem(vars=sc.group(sc.arg("u", 2), sc.arg("s", 1)), params=sc.arg("p", ()))(lambda variables, p: sc.ProblemSpec(minimize=variables.sum()))  # ty: ignore[missing-attribute]
   sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))(lambda x, p: sc.ProblemSpec(minimize=x.sum(), lb=(x, x)))  # ty: ignore[invalid-argument-type]
 
   assert_type(quadratic_ipopt, sc.Solver[sc.Expr, np.ndarray, sc.Expr, np.ndarray])
@@ -427,3 +428,12 @@ if TYPE_CHECKING:
       np.ndarray,
     ],
   )
+
+  carry = sc.sym("carry", 3)
+  assert_type(sc.scan(square, carry, length=4), tuple[sc.Expr, tuple[()]])
+  assert_type(sc.scan(duplicate, carry, length=4), tuple[sc.Expr, tuple[sc.Expr]])
+  assert_type(sc.while_loop(square, square, carry, max_iter=4), tuple[sc.Expr, sc.Expr])
+  assert_type(sc.cond(sc.sym("which", ()), (square, square), carry), sc.Expr)
+  carry + object()  # ty: ignore[unsupported-operator]
+  carry @ sparse.eye_array(3, format="csc")  # ty: ignore[unsupported-operator]
+  carry[1.5]  # ty: ignore[invalid-argument-type]
