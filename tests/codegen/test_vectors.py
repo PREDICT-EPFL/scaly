@@ -570,6 +570,91 @@ def test_mapped_temporaries_share_unused_tail_of_larger_slot(tmp_path, dialect, 
     assert packed.args[0].attrs["workspace_layout"] == ((dtypes.float64, 32),)
 
 
+def _run_mapped_privates(tmp_path, dialect, privates, statements, expected):
+  stages, nx, ny = 17, 8, 6
+  x, y = p.buffer("x", dtypes.float64, (stages * nx,)), p.buffer("y", dtypes.float64, (stages * ny,))
+  buffers = {name: p.buffer(name, dtypes.float64, (size,), address_space="private") for name, size in privates}
+  i, j = p.var("i"), p.var("j")
+  at_x = lambda index: p.view(x, [p.add(p.mul(i, p.const_int(nx)), index)])
+  at_y = lambda index: p.view(y, [p.add(p.mul(i, p.const_int(ny)), index)])
+  at = lambda name, index: p.view(buffers[name], [index])
+  rng = p.range_("i", 0, stages)
+  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
+  proc = p.proc("kernel", [x, y], [p.for_(rng, [*buffers.values(), *statements(at_x, at_y, at, j)])])
+  function, source = _compile(pack_workspace(widen_ranges(p.program([proc]), lanes=4)), tmp_path, dialect=dialect)
+  values = np.arange(stages * nx, dtype=np.float64).reshape(stages, nx) + 1.0
+  out = np.full(stages * ny, 8765.0)
+  pointer = ctypes.POINTER(ctypes.c_double)
+  function(values.ctypes.data_as(pointer), out.ctypes.data_as(pointer))
+  np.testing.assert_array_equal(out.reshape(stages, ny), expected(values))
+  return source
+
+
+def _loop(n, stmt):
+  return p.for_(p.range_("j", 0, n), [stmt])
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+def test_tail_guest_first_written_by_the_last_read_of_its_host(tmp_path, dialect):
+  def statements(at_x, at_y, at, j):
+    return [
+      _loop(8, p.store(at("src", j), p.load(at_x(j)))),
+      _loop(3, p.store(at("dst", j), p.load(at("src", p.sub(p.const_int(2), j))))),
+      _loop(3, p.store(at_y(j), p.load(at("dst", j)))),
+    ]
+
+  def expected(v):
+    out = np.full((17, 6), 8765.0)
+    out[:, :3] = v[:, 2::-1]
+    return out
+
+  _run_mapped_privates(tmp_path, dialect, [("src", 8), ("dst", 3)], statements, expected)
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+def test_tail_host_first_written_by_the_last_read_of_its_guest(tmp_path, dialect):
+  def statements(at_x, at_y, at, j):
+    return [
+      _loop(3, p.store(at("g", j), p.load(at_x(j)))),
+      _loop(3, p.store(at("h", j), p.load(at("g", p.sub(p.const_int(2), j))))),
+      _loop(8, p.store(at("h", p.add(j, p.const_int(3))), p.load(at_x(j)))),
+      _loop(3, p.store(at_y(j), p.load(at("h", j)))),
+      p.store(at_y(p.const_int(3)), p.load(at("h", p.const_int(10)))),
+    ]
+
+  def expected(v):
+    out = np.full((17, 6), 8765.0)
+    out[:, :3] = v[:, 2::-1]
+    out[:, 3] = v[:, 7]
+    return out
+
+  _run_mapped_privates(tmp_path, dialect, [("g", 3), ("h", 11)], statements, expected)
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+def test_two_tail_guests_stack_in_one_host(tmp_path, dialect):
+  def statements(at_x, at_y, at, j):
+    return [
+      p.store(at("prefix", p.const_int(0)), p.load(at_x(p.const_int(0)))),
+      _loop(3, p.store(at("g1", j), p.load(at_x(p.add(j, p.const_int(1)))))),
+      _loop(2, p.store(at("g2", j), p.load(at_x(p.add(j, p.const_int(4)))))),
+      _loop(3, p.store(at_y(j), p.add(p.load(at("prefix", p.const_int(0))), p.load(at("g1", j))))),
+      _loop(2, p.store(at_y(p.add(j, p.const_int(3))), p.load(at("g2", j)))),
+      _loop(8, p.store(at("wide", j), p.load(at_x(j)))),
+      p.store(at_y(p.const_int(5)), p.load(at("wide", p.const_int(7)))),
+    ]
+
+  def expected(v):
+    out = np.empty((17, 6))
+    out[:, :3] = v[:, :1] + v[:, 1:4]
+    out[:, 3:5] = v[:, 4:6]
+    out[:, 5] = v[:, 7]
+    return out
+
+  source = _run_mapped_privates(tmp_path, dialect, [("prefix", 1), ("g1", 3), ("g2", 2), ("wide", 8)], statements, expected)
+  assert re.findall(r"^  double s\d+\[(\d+)\];$", source, re.MULTILINE) == ["32"]
+
+
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 def test_mutable_integer_indices_stay_scalar(tmp_path, dialect):
   x, y = p.buffer("x", dtypes.float64, (20,)), p.buffer("y", dtypes.float64, (9,))

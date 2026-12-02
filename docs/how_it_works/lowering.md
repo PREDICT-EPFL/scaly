@@ -471,6 +471,12 @@ a greedy interval assignment like linear-scan register allocation[^linscan].
 A view such as a slice keeps the buffer it points into live until the view's
 last use.
 
+Inside a widened mapped loop, a temporary of the mapped stage holds one value
+per lane and lives within one group of iterations, so the temporaries of a
+stage share slots as the stage's own kernels finish with them. A smaller one can
+also use the unused end of a larger slot while the values held there end before
+it.
+
 With the default frame budget, these slots stay local arrays. With
 `frame_budget=8192`, the largest slot moves to the caller's workspace.
 Each dtype has its own array, and every spilled slot starts at a multiple
