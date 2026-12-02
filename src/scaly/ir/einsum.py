@@ -3,14 +3,13 @@
 from collections import Counter
 from math import prod
 import string
-from typing import Any
 
 import numpy as np
 
-from .expr import Expr, as_expr, matmul
+from .expr import Expr, ExprLike, as_expr, matmul
 
 
-def einsum(spec: str, *operands: Any) -> Expr:
+def einsum(spec: str, *operands: ExprLike) -> Expr:
   """Contract labelled axes, with NumPy's string subscript and broadcasting rules.
 
   A label repeated within one operand selects a diagonal, and ``...`` stands for

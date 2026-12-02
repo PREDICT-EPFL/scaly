@@ -808,6 +808,7 @@ class ScalyDTCBFSafetyFilter:
       else:
         self.fallback_nlp = build_casadi_sqp(loop_cfg, filt_cfg, weights, sqp_options={"globalization": "l1", "watchdog": 5})
     descriptor = self.nlp.function.instantiate().descriptor
+    assert descriptor is not None
     self.jac_sparsity = descriptor.jac_sparsity
     self.hess_fn = descriptor.hess
     hess_sp = descriptor.hess_sparsity
@@ -855,6 +856,7 @@ class ScalyDTCBFSafetyFilter:
 
     def solve(active_nlp: sc.Solver):
       descriptor = as_concrete(active_nlp.function).descriptor
+      assert descriptor is not None
       if descriptor.n_var_blocks == 2:
         variables0 = (z0[: self.n_u], z0[self.n_u :])
         box0 = (lam_box0[: self.n_u], lam_box0[self.n_u :])

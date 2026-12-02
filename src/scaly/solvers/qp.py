@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 
@@ -304,7 +304,7 @@ def build_qp[SV, NV, SP, NP](
     A_sparsity=A_sp,
     G_sparsity=G_sp,
   )
-  return cast(Any, descriptor_function(descriptor, input_tree, output_tree))
+  return descriptor_function(descriptor, input_tree, output_tree)
 
 
 def qp_problem(n: int, n_eq: int, n_ineq: int) -> Problem[Expr, np.ndarray, QPData[Expr], QPData[np.ndarray]]:

@@ -17,10 +17,13 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Generator, Iterable, Literal, Mapping
+from types import EllipsisType
+from typing import TYPE_CHECKING, Any, Generator, Iterable, Literal, Mapping, Sequence
 
 import numpy as np
+from numpy.typing import ArrayLike
 
+from .layout import SparseArray
 from .support import Support, compute_support, index_entries, index_shape, reduce_entries, slice_entries, transpose_entries, _constant_condition
 from .types import (
   CanonicalPattern,
@@ -36,6 +39,16 @@ from .types import (
   frozen,
   stored_indices,
 )
+
+if TYPE_CHECKING:
+  from ..function.concrete import ConcreteFunction
+  from ..function.extern import _Extern
+
+type ExprLike = Expr | ArrayLike | SparseArray
+"""An operand: an ``Expr``, or a NumPy, Python or SciPy sparse value that becomes a constant."""
+type IndexItem = int | np.integer | slice | EllipsisType | None
+type Index = IndexItem | tuple[IndexItem, ...]
+"""A static index for ``Expr.__getitem__``: integers, slices, ``...`` and ``None``."""
 
 
 class ExprOp(StrEnum):
@@ -434,7 +447,7 @@ def check_stored_pattern(op: ExprOp, args: tuple[Expr, ...], type_: TensorType, 
     )
 
 
-def _asarray(value: Any, *, dtype: DType | str | None = None) -> np.ndarray:
+def _asarray(value: ArrayLike | SparseArray, *, dtype: DType | str | None = None) -> np.ndarray:
   np_dtype = as_dtype(dtype).numpy() if dtype is not None else np.float64
   if np.issubdtype(np_dtype, np.floating):
     return np.asarray(value).astype(np_dtype, copy=False)
@@ -738,7 +751,7 @@ class Expr:
   def T(self) -> Expr:
     return self.transpose()
 
-  def __getitem__(self, index: Any) -> Expr:
+  def __getitem__(self, index: Index) -> Expr:
     """Select with integers, slices and steps. ``...`` fills remaining axes and ``None`` inserts a singleton axis."""
     index = _normalize_index(index, self.shape)
     shape = tuple(np.broadcast_to(np.empty(()), self.shape)[index].shape)
@@ -752,7 +765,7 @@ class Expr:
       lowering=self.lowering,
     )
 
-  def gather(self, indices: Any, *, axis: int | None = None, mode: str = "promise_in_bounds", fill_value: float = 0.0) -> Expr:
+  def gather(self, indices: ExprLike, *, axis: int | None = None, mode: str = "promise_in_bounds", fill_value: float = 0.0) -> Expr:
     return gather(self, indices, axis=axis, mode=mode, fill_value=fill_value)
 
   def values(self) -> Expr:
@@ -803,7 +816,7 @@ class Expr:
     """Minimum over axes, with the same rules as ``sc.min``."""
     return min(self, axis, keepdims=keepdims)
 
-  def dot(self, other: Any) -> Expr:
+  def dot(self, other: ExprLike) -> Expr:
     return dot(self, other)
 
   def sumsqr(self) -> Expr:
@@ -830,7 +843,7 @@ class Expr:
   def atan(self) -> Expr:
     return unary(ExprOp.ATAN, self)
 
-  def atan2(self, other: Any) -> Expr:
+  def atan2(self, other: ExprLike) -> Expr:
     return atan2(self, other)
 
   def sinh(self) -> Expr:
@@ -870,89 +883,89 @@ class Expr:
   def cast(self, dtype: DType | str) -> Expr:
     return cast(self, dtype)
 
-  def minimum(self, other: Any) -> Expr:
+  def minimum(self, other: ExprLike) -> Expr:
     return minimum(self, other)
 
-  def maximum(self, other: Any) -> Expr:
+  def maximum(self, other: ExprLike) -> Expr:
     return maximum(self, other)
 
   def __neg__(self) -> Expr:
     return unary(ExprOp.NEG, self)
 
-  def __add__(self, other: Any) -> Expr:
+  def __add__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.ADD, self, _coerce(other, self))
 
-  def __radd__(self, other: Any) -> Expr:
+  def __radd__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.ADD, _coerce(other, self), self)
 
-  def __sub__(self, other: Any) -> Expr:
+  def __sub__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.SUB, self, _coerce(other, self))
 
-  def __rsub__(self, other: Any) -> Expr:
+  def __rsub__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.SUB, _coerce(other, self), self)
 
-  def __mul__(self, other: Any) -> Expr:
+  def __mul__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.MUL, self, _coerce(other, self))
 
-  def __rmul__(self, other: Any) -> Expr:
+  def __rmul__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.MUL, _coerce(other, self), self)
 
-  def __truediv__(self, other: Any) -> Expr:
+  def __truediv__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.DIV, self, _coerce(other, self))
 
-  def __rtruediv__(self, other: Any) -> Expr:
+  def __rtruediv__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.DIV, _coerce(other, self), self)
 
-  def __pow__(self, other: Any) -> Expr:
+  def __pow__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.POW, self, _coerce(other, self))
 
-  def __rpow__(self, other: Any) -> Expr:
+  def __rpow__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.POW, _coerce(other, self), self)
 
-  def __floordiv__(self, other: Any) -> Expr:
+  def __floordiv__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.FLOORDIV, self, _coerce(other, self))
 
-  def __rfloordiv__(self, other: Any) -> Expr:
+  def __rfloordiv__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.FLOORDIV, _coerce(other, self), self)
 
-  def __mod__(self, other: Any) -> Expr:
+  def __mod__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.MOD, self, _coerce(other, self))
 
-  def __rmod__(self, other: Any) -> Expr:
+  def __rmod__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.MOD, _coerce(other, self), self)
 
   # ``==`` stays identity, which interning relies on; ``sc.equal`` compares values.
-  def __lt__(self, other: Any) -> Expr:
+  def __lt__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.LT, self, _coerce(other, self))
 
-  def __le__(self, other: Any) -> Expr:
+  def __le__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.LE, self, _coerce(other, self))
 
-  def __gt__(self, other: Any) -> Expr:
+  def __gt__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.LT, _coerce(other, self), self)
 
-  def __ge__(self, other: Any) -> Expr:
+  def __ge__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.LE, _coerce(other, self), self)
 
-  def __and__(self, other: Any) -> Expr:
+  def __and__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.AND, self, _condition(other))
 
-  def __rand__(self, other: Any) -> Expr:
+  def __rand__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.AND, _condition(other), self)
 
-  def __or__(self, other: Any) -> Expr:
+  def __or__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.OR, self, _condition(other))
 
-  def __ror__(self, other: Any) -> Expr:
+  def __ror__(self, other: ExprLike) -> Expr:
     return binary(ExprOp.OR, _condition(other), self)
 
   def __invert__(self) -> Expr:
     return unary(ExprOp.NOT, self)
 
-  def __matmul__(self, other: Any) -> Expr:
+  def __matmul__(self, other: ExprLike) -> Expr:
     return matmul(self, _coerce(other, self))
 
-  def __rmatmul__(self, other: Any) -> Expr:
+  def __rmatmul__(self, other: ExprLike) -> Expr:
     return matmul(_coerce(other, self), self)
 
   def __bool__(self) -> bool:
@@ -980,7 +993,7 @@ def _array_key(value: np.ndarray) -> tuple[Any, ...]:
   return (value.shape, value.dtype.str, compact.shape, hashlib.blake2b(data, digest_size=32).digest(), data)
 
 
-def _uniform(value: Any, shape: tuple[int, ...], *, dtype: DType = dtypes.float64, lowering: Lowering = "auto") -> Expr:
+def _uniform(value: ArrayLike, shape: tuple[int, ...], *, dtype: DType = dtypes.float64, lowering: Lowering = "auto") -> Expr:
   return Expr.const(np.broadcast_to(np.asarray(value, dtype=dtype.numpy()), shape), dtype=dtype, lowering=lowering)
 
 
@@ -1011,7 +1024,7 @@ def _attrs_key(attrs: Mapping[str, Any]) -> tuple[tuple[str, Any], ...]:
   return tuple((k, key(v)) for k, v in sorted(attrs.items()))
 
 
-def callees_of(node: Expr) -> tuple[Any, ...]:
+def callees_of(node: Expr) -> tuple[ConcreteFunction[Any, Any, Any, Any] | _Extern, ...]:
   """The concrete functions invoked by ``node``, or an empty tuple for other operations."""
   if node.op == ExprOp.COND:
     return node.attrs["branches"]
@@ -1033,20 +1046,20 @@ def is_map(node: Expr) -> bool:
   )
 
 
-def invocation_key(node: Expr) -> tuple[Any, ...]:
+def invocation_key(node: Expr) -> tuple[ExprOp, tuple[int, ...], tuple[int, ...], tuple[tuple[str, object], ...]]:
   """Group a call operation's results by operation, callee identity, argument identity and invocation attributes."""
   attrs = {k: v for k, v in node.attrs.items() if k not in ("callee", "branches", "output")}
   return node.op, tuple(id(callee) for callee in callees_of(node)), tuple(arg.id for arg in node.args), _attrs_key(attrs)
 
 
-def as_expr(x: Any) -> Expr:
+def as_expr(x: ExprLike) -> Expr:
   return x if isinstance(x, Expr) else Expr.const(x)
 
 
 _WEAK_KINDS = {"b": 0, "i": 1, "u": 1, "f": 2}
 
 
-def _weak_kind(x: Any) -> int:
+def _weak_kind(x: ExprLike) -> int:
   # Read from the Python values: NumPy infers ``object`` for an int beyond int64 and ``float64`` for ``[]``.
   if isinstance(x, list | tuple):
     return builtins.max(map(_weak_kind, x), default=0)
@@ -1059,7 +1072,7 @@ def _weak_kind(x: Any) -> int:
   return _WEAK_KINDS.get(np.asarray(x).dtype.kind, len(_WEAK_KINDS))
 
 
-def _coerce(x: Any, like: Expr | None) -> Expr:
+def _coerce(x: ExprLike, like: Expr | None) -> Expr:
   """``x`` as an operand beside ``like``. A Python value is weak and takes ``like``'s dtype; an
   ``Expr`` or a NumPy value is strong and keeps its own, which ``elementwise_dtype`` then checks."""
   if isinstance(x, Expr | np.ndarray | np.generic) or like is None:
@@ -1070,7 +1083,7 @@ def _coerce(x: Any, like: Expr | None) -> Expr:
   return Expr.const(x, dtype=dtype)
 
 
-def _operands(*xs: Any) -> tuple[Expr, ...]:
+def _operands(*xs: ExprLike) -> tuple[Expr, ...]:
   """Coerce every operand beside the first ``Expr`` among them, or else the first NumPy value."""
   strong = [x for x in xs if isinstance(x, Expr | np.ndarray | np.generic)]
   like = next((x for x in strong if isinstance(x, Expr)), as_expr(strong[0]) if strong else None)
@@ -1204,7 +1217,7 @@ def check_prints_reach(prints: Iterable[Expr], outputs: Iterable[Expr], owner: s
       raise ValueError(f"print {node.attrs['format']!r} in {owner} does not reach its outputs; use the value it returns")
 
 
-def print_(fmt: str, *values: Any) -> Expr:
+def print_(fmt: str, *values: ExprLike) -> Expr:
   """Return the first of ``values``, printing them all each time generated code computes it.
 
   ``fmt`` has one ``{}`` for each value, and ``{{`` and ``}}`` for literal braces. Each print ends
@@ -1230,7 +1243,7 @@ def print_(fmt: str, *values: Any) -> Expr:
   return node
 
 
-def stop_gradient(value: Any) -> Expr:
+def stop_gradient(value: ExprLike) -> Expr:
   """Return ``value`` unchanged in evaluation and treat it as a constant in derivatives.
 
   Forward and reverse derivatives through this expression are zero, as is its Jacobian sparsity.
@@ -1240,22 +1253,22 @@ def stop_gradient(value: Any) -> Expr:
   return Expr(ExprOp.STOP_GRADIENT, (expr,), expr.type, lowering=expr.lowering)
 
 
-def atan2(y: Any, x: Any) -> Expr:
+def atan2(y: ExprLike, x: ExprLike) -> Expr:
   """Two-argument arctangent, elementwise: the angle of the point ``(x, y)``."""
   return binary(ExprOp.ATAN2, *_operands(y, x))
 
 
-def equal(x: Any, y: Any) -> Expr:
+def equal(x: ExprLike, y: ExprLike) -> Expr:
   """Elementwise ``x == y`` as a bool expression. The ``==`` operator compares expressions by identity."""
   return binary(ExprOp.EQ, *_operands(x, y))
 
 
-def not_equal(x: Any, y: Any) -> Expr:
+def not_equal(x: ExprLike, y: ExprLike) -> Expr:
   """Elementwise ``x != y`` as a bool expression, true wherever either side is NaN."""
   return binary(ExprOp.NE, *_operands(x, y))
 
 
-def isfinite(x: Any) -> Expr:
+def isfinite(x: ExprLike) -> Expr:
   """Elementwise test that a floating value is neither infinite nor NaN.
 
   The generated C refuses to compile under ``-ffast-math``, which assumes no value is either.
@@ -1263,13 +1276,13 @@ def isfinite(x: Any) -> Expr:
   return unary(ExprOp.ISFINITE, as_expr(x))
 
 
-def _condition(x: Any) -> Expr:
+def _condition(x: ExprLike) -> Expr:
   if not isinstance(x, Expr | np.ndarray | np.generic):
     raise TypeError(f"a condition is a bool expression, got {type(x).__name__}; == compares identity, use sc.equal")
   return as_expr(x)
 
 
-def where(condition: Any, x: Any, y: Any) -> Expr:
+def where(condition: ExprLike, x: ExprLike, y: ExprLike) -> Expr:
   """Choose elementwise: ``x`` where the bool ``condition`` holds, ``y`` elsewhere.
 
   The three broadcast together and ``x`` and ``y`` share a dtype. The generated C computes both
@@ -1306,7 +1319,7 @@ def where(condition: Any, x: Any, y: Any) -> Expr:
   )
 
 
-def cast(x: Any, dtype: DType | str) -> Expr:
+def cast(x: ExprLike, dtype: DType | str) -> Expr:
   """Convert ``x`` elementwise to ``dtype``.
 
   A float becomes an integer by dropping its fraction. Out-of-range and non-finite float-to-integer
@@ -1325,17 +1338,17 @@ def cast(x: Any, dtype: DType | str) -> Expr:
   return Expr(ExprOp.CAST, (x,), TensorType(x.shape, dtype=dtype, diff=diff), lowering=x.lowering)
 
 
-def minimum(x: Any, y: Any) -> Expr:
+def minimum(x: ExprLike, y: ExprLike) -> Expr:
   """Elementwise minimum, propagating NaN. Derivatives split equally at ties."""
   return binary(ExprOp.MINIMUM, *_operands(x, y))
 
 
-def maximum(x: Any, y: Any) -> Expr:
+def maximum(x: ExprLike, y: ExprLike) -> Expr:
   """Elementwise maximum, propagating NaN. Derivatives split equally at ties."""
   return binary(ExprOp.MAXIMUM, *_operands(x, y))
 
 
-def _normalize_index(index: Any, shape: tuple[int, ...]) -> tuple[Any, ...]:
+def _normalize_index(index: Index, shape: tuple[int, ...]) -> tuple[int | slice | None, ...]:
   if not isinstance(index, tuple):
     index = (index,)
   ellipses = [i for i, item in enumerate(index) if item is Ellipsis]
@@ -1353,7 +1366,7 @@ def _normalize_index(index: Any, shape: tuple[int, ...]) -> tuple[Any, ...]:
     raise IndexError(f"too many indices for shape {shape}")
   index = index + (slice(None),) * (len(shape) - consumed)
 
-  def integer(item: Any) -> int:
+  def integer(item: object) -> int:
     if isinstance(item, bool | np.bool_) or not isinstance(item, int | np.integer):
       raise TypeError(f"unsupported index component {item!r}")
     return int(item)
@@ -1368,7 +1381,7 @@ def _normalize_index(index: Any, shape: tuple[int, ...]) -> tuple[Any, ...]:
   )
 
 
-def squeeze(a: Any, axis: int | tuple[int, ...] | None = None) -> Expr:
+def squeeze(a: ExprLike, axis: int | tuple[int, ...] | None = None) -> Expr:
   """Remove axes of extent one, retaining the dtype and row-major value order.
 
   ``axis`` selects an integer axis or a tuple of axes, with negative axes counting
@@ -1382,7 +1395,7 @@ def squeeze(a: Any, axis: int | tuple[int, ...] | None = None) -> Expr:
   return x.reshape(shape)
 
 
-def expand_dims(a: Any, axis: int | tuple[int, ...]) -> Expr:
+def expand_dims(a: ExprLike, axis: int | tuple[int, ...]) -> Expr:
   """Insert singleton axes at ``axis``, an integer or tuple of output-axis positions.
 
   Negative axes count from the end of the resulting shape. Values and dtype are unchanged.
@@ -1395,7 +1408,7 @@ def expand_dims(a: Any, axis: int | tuple[int, ...]) -> Expr:
   return x.reshape(shape)
 
 
-def broadcast_to(array: Any, shape: int | tuple[int, ...], subok: bool = False) -> Expr:
+def broadcast_to(array: ExprLike, shape: int | tuple[int, ...], subok: bool = False) -> Expr:
   """Broadcast to a fixed shape using NumPy's trailing-axis rules, retaining the dtype.
 
   Each source extent must equal its target or be one. ``subok`` has no effect on expressions.
@@ -1422,7 +1435,7 @@ def _shape_axes(axis: int | tuple[int, ...], ndim: int, helper: str) -> tuple[in
   return axes
 
 
-def flip(m: Any, axis: int | tuple[int, ...] | None = None) -> Expr:
+def flip(m: ExprLike, axis: int | tuple[int, ...] | None = None) -> Expr:
   """Reverse entries along the selected axes, or every axis when ``axis`` is ``None``.
 
   Negative axes count from the end. The result keeps the input's shape and dtype.
@@ -1432,7 +1445,7 @@ def flip(m: Any, axis: int | tuple[int, ...] | None = None) -> Expr:
   return x[tuple(slice(None, None, -1) if i in axes else slice(None) for i in range(len(x.shape)))]
 
 
-def pad(array: Any, pad_width: Any, mode: str = "constant", *, constant_values: Any = 0) -> Expr:
+def pad(array: ExprLike, pad_width: int | tuple[int, int] | Sequence[tuple[int, int]], mode: str = "constant", *, constant_values: float = 0) -> Expr:
   """Pad each axis with a scalar constant, converted to the input's dtype.
 
   ``pad_width`` is a nonnegative integer, a shared ``(before, after)`` pair, or
@@ -1469,7 +1482,7 @@ def pad(array: Any, pad_width: Any, mode: str = "constant", *, constant_values: 
   return x
 
 
-def swapaxes(a: Any, axis1: int, axis2: int) -> Expr:
+def swapaxes(a: ExprLike, axis1: int, axis2: int) -> Expr:
   """Exchange two axes of ``a``, retaining its dtype. Negative axes count from the end."""
   x = as_expr(a)
   (axis1,) = _shape_axes((axis1,), len(x.shape), "swapaxes")
@@ -1479,7 +1492,7 @@ def swapaxes(a: Any, axis1: int, axis2: int) -> Expr:
   return x.transpose(tuple(axes))
 
 
-def moveaxis(a: Any, source: int | tuple[int, ...], destination: int | tuple[int, ...]) -> Expr:
+def moveaxis(a: ExprLike, source: int | tuple[int, ...], destination: int | tuple[int, ...]) -> Expr:
   """Move source axes to destination positions, keeping other axes in their relative order.
 
   ``source`` and ``destination`` are integers or equally long tuples of distinct axes.
@@ -1568,7 +1581,7 @@ def _reduce(x: Expr, kind: str, axis: int | tuple[int, ...] | None = None) -> Ex
   )
 
 
-def max(x: Any, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
+def max(x: ExprLike, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
   """Maximum over axes, propagating NaN and splitting derivatives equally at ties.
 
   Axes and ``keepdims`` follow ``Expr.sum``. Structural zeros participate in sparse
@@ -1577,12 +1590,12 @@ def max(x: Any, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = F
   return _extreme(x, "max", axis, keepdims)
 
 
-def min(x: Any, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
+def min(x: ExprLike, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
   """Minimum over axes, with the same shape, NaN and derivative rules as ``sc.max``."""
   return _extreme(x, "min", axis, keepdims)
 
 
-def _extreme(x: Any, kind: str, axis: int | tuple[int, ...] | None, keepdims: bool) -> Expr:
+def _extreme(x: ExprLike, kind: str, axis: int | tuple[int, ...] | None, keepdims: bool) -> Expr:
   x = as_expr(x)
   if not x.type.dtype.is_floating:
     raise TypeError(f"extremum reductions take floating values, got {x.type.dtype}; convert with sc.cast")
@@ -1593,7 +1606,7 @@ def _extreme(x: Any, kind: str, axis: int | tuple[int, ...] | None, keepdims: bo
   return result.reshape(tuple(1 if i in axes else n for i, n in enumerate(x.shape))) if keepdims else result
 
 
-def argmax(x: Any, axis: int | None = None, *, keepdims: bool = False) -> Expr:
+def argmax(x: ExprLike, axis: int | None = None, *, keepdims: bool = False) -> Expr:
   """Index of the first maximum or NaN, as nondifferentiable int64 values.
 
   Floating operands, a single integer axis or ``None``, and ``keepdims`` follow
@@ -1605,12 +1618,12 @@ def argmax(x: Any, axis: int | None = None, *, keepdims: bool = False) -> Expr:
   return _arg_extreme(x, "max", axis, keepdims)
 
 
-def argmin(x: Any, axis: int | None = None, *, keepdims: bool = False) -> Expr:
+def argmin(x: ExprLike, axis: int | None = None, *, keepdims: bool = False) -> Expr:
   """Index of the first minimum or NaN, with the same rules as ``argmax``."""
   return _arg_extreme(x, "min", axis, keepdims)
 
 
-def _arg_extreme(x: Any, kind: str, axis: int | None, keepdims: bool) -> Expr:
+def _arg_extreme(x: ExprLike, kind: str, axis: int | None, keepdims: bool) -> Expr:
   x = to_dense(as_expr(x))
   original = x.shape
   flattened = axis is None
@@ -1634,17 +1647,17 @@ def _arg_extreme(x: Any, kind: str, axis: int | None, keepdims: bool) -> Expr:
   return result
 
 
-def norm_inf(x: Any) -> Expr:
+def norm_inf(x: ExprLike) -> Expr:
   """Maximum absolute value over every entry, propagating NaN. Empty inputs raise ``ValueError``."""
   return max(as_expr(x).abs())
 
 
-def norm_1(x: Any) -> Expr:
+def norm_1(x: ExprLike) -> Expr:
   """Sum of absolute values over every entry, with slope zero at zero and value zero for empty inputs."""
   return as_expr(x).abs().sum()
 
 
-def diag(x: Any, k: int = 0) -> Expr:
+def diag(x: ExprLike, k: int = 0) -> Expr:
   """Build a diagonal matrix from a vector, or extract a matrix's diagonal.
 
   ``k`` selects the diagonal above the main one when positive, below when negative.
@@ -1667,7 +1680,7 @@ def diag(x: Any, k: int = 0) -> Expr:
   raise ValueError("diag requires a vector or a matrix")
 
 
-def dot(x: Any, y: Any) -> Expr:
+def dot(x: ExprLike, y: ExprLike) -> Expr:
   """Scalar product of two expressions with the same number of entries, whatever their shapes."""
   x, y = _operands(x, y)
   if x.size != y.size:
@@ -1679,13 +1692,13 @@ def dot(x: Any, y: Any) -> Expr:
   return (x.ravel() * y.ravel()).sum()
 
 
-def sumsqr(x: Any) -> Expr:
+def sumsqr(x: ExprLike) -> Expr:
   """Sum of squares of every entry: ``dot(x, x)``, a scalar."""
   x = as_expr(x)
   return dot(x, x)
 
 
-def norm_2(x: Any) -> Expr:
+def norm_2(x: ExprLike) -> Expr:
   """Euclidean norm of every entry, as a scalar."""
   return sumsqr(x).sqrt()
 
@@ -1698,7 +1711,7 @@ def linear_combination(terms: dict[str, Expr], multipliers: dict[str, Expr], nam
   return as_expr(0.0) if out is None else out
 
 
-def _index_array(indices: Any, upper_bound: int) -> np.ndarray:
+def _index_array(indices: ArrayLike, upper_bound: int) -> np.ndarray:
   idx = np.asarray(indices, dtype=np.int64)
   if idx.size and (idx.min() < 0 or idx.max() >= upper_bound):
     raise IndexError(f"indices must be in [0, {upper_bound})")
@@ -1719,7 +1732,7 @@ def _index_axis(shape: tuple[int, ...], axis: int | None) -> int | None:
   return axis % len(shape)
 
 
-def gather(x: Any, indices: Any, *, axis: int | None = None, mode: str = "promise_in_bounds", fill_value: float = 0.0) -> Expr:
+def gather(x: ExprLike, indices: ExprLike, *, axis: int | None = None, mode: str = "promise_in_bounds", fill_value: float = 0.0) -> Expr:
   """Read ``x`` at int64 ``indices``, preserving the index shape.
 
   With ``axis=None``, indices address the flattened source. Otherwise, the
@@ -1750,7 +1763,9 @@ def gather(x: Any, indices: Any, *, axis: int | None = None, mode: str = "promis
   )
 
 
-def scatter(base: Any, indices: Any, values: Any, *, axis: int | None = None, combine: str = "add", mode: str = "promise_in_bounds") -> Expr:
+def scatter(
+  base: ExprLike, indices: ExprLike, values: ExprLike, *, axis: int | None = None, combine: str = "add", mode: str = "promise_in_bounds"
+) -> Expr:
   """Update a tensor at flat int64 indices, resolving duplicates in index order.
 
   ``combine`` is ``set``, ``add``, ``max`` or ``min``. ``fill`` discards
@@ -1791,12 +1806,14 @@ def scatter(base: Any, indices: Any, values: Any, *, axis: int | None = None, co
   )
 
 
-def _scatter_zero(values: Any, indices: Any, shape: int | tuple[int, ...], *, axis: int | None = None, mode: str = "promise_in_bounds") -> Expr:
+def _scatter_zero(
+  values: ExprLike, indices: ExprLike, shape: int | tuple[int, ...], *, axis: int | None = None, mode: str = "promise_in_bounds"
+) -> Expr:
   values = as_expr(values)
   return scatter(_uniform(0, as_shape(shape), dtype=values.type.dtype, lowering=values.lowering), indices, values, axis=axis, mode=mode)
 
 
-def segment_sum(values: Any, ids: Any, n: int) -> Expr:
+def segment_sum(values: ExprLike, ids: ExprLike, n: int) -> Expr:
   """Sum flat ``values`` by segment id into a vector of length ``n``.
 
   Segment ids are int64 values in ``[0, n)``. Empty segments are zero, and
@@ -1805,7 +1822,7 @@ def segment_sum(values: Any, ids: Any, n: int) -> Expr:
   return _scatter_zero(values, ids, n)
 
 
-def segment_max(values: Any, ids: Any, n: int, *, fill_value: float = -np.inf) -> Expr:
+def segment_max(values: ExprLike, ids: ExprLike, n: int, *, fill_value: float = -np.inf) -> Expr:
   """Take the maximum in each segment, using ``fill_value`` for empty segments.
 
   Out-of-range segment ids are discarded. NaN propagates within a segment.
@@ -1815,7 +1832,7 @@ def segment_max(values: Any, ids: Any, n: int, *, fill_value: float = -np.inf) -
   return scatter(_uniform(fill_value, (n,), dtype=values.type.dtype), ids, values, combine="max", mode="fill")
 
 
-def take(x: Any, indices: Any, *, axis: int = -1, mode: str = "fill", fill_value: float = 0.0) -> Expr:
+def take(x: ExprLike, indices: ExprLike, *, axis: int = -1, mode: str = "fill", fill_value: float = 0.0) -> Expr:
   """Read entries along ``axis``, inserting the shape of the int64 indices.
 
   Negative indices are out of range. Under ``fill`` they return ``fill_value``.
@@ -1823,7 +1840,7 @@ def take(x: Any, indices: Any, *, axis: int = -1, mode: str = "fill", fill_value
   return gather(x, indices, axis=axis, mode=mode, fill_value=fill_value)
 
 
-def dynamic_slice(x: Any, start: Any, size: int, *, axis: int = -1, mode: str = "fill", fill_value: float = 0.0) -> Expr:
+def dynamic_slice(x: ExprLike, start: ExprLike, size: int, *, axis: int = -1, mode: str = "fill", fill_value: float = 0.0) -> Expr:
   """Read a fixed-size interval with an int64 start that may vary at runtime.
 
   Positions past either end of the selected axis return ``fill_value`` under
@@ -1838,17 +1855,17 @@ def dynamic_slice(x: Any, start: Any, size: int, *, axis: int = -1, mode: str = 
   return take(x, indices, axis=axis, mode=mode, fill_value=fill_value)
 
 
-def index_add(base: Any, indices: Any, values: Any, *, axis: int = -1, mode: str = "fill") -> Expr:
+def index_add(base: ExprLike, indices: ExprLike, values: ExprLike, *, axis: int = -1, mode: str = "fill") -> Expr:
   """Add updates along ``axis``, summing duplicate indices in input order."""
   return scatter(base, indices, as_expr(values), axis=axis, combine="add", mode=mode)
 
 
-def index_set(base: Any, indices: Any, values: Any, *, axis: int = -1, mode: str = "fill") -> Expr:
+def index_set(base: ExprLike, indices: ExprLike, values: ExprLike, *, axis: int = -1, mode: str = "fill") -> Expr:
   """Replace entries along ``axis``. The last update to each entry wins."""
   return scatter(base, indices, as_expr(values), axis=axis, combine="set", mode=mode)
 
 
-def split(x: Any, sections: int | Iterable[int], *, axis: int = 0) -> tuple[Expr, ...]:
+def split(x: ExprLike, sections: int | Iterable[int], *, axis: int = 0) -> tuple[Expr, ...]:
   """Split ``x`` along ``axis``, into ``sections`` equal parts or at the given boundaries."""
   x = as_expr(x)
   axis = axis if axis >= 0 else axis + len(x.shape)
@@ -1874,7 +1891,7 @@ def split(x: Any, sections: int | Iterable[int], *, axis: int = 0) -> tuple[Expr
   return tuple(ret)
 
 
-def stack(xs: Iterable[Any], *, axis: int = 0) -> Expr:
+def stack(xs: Iterable[ExprLike], *, axis: int = 0) -> Expr:
   """Join equally shaped expressions along a new axis, adding one to the rank."""
   exprs = _operands(*xs)
   if not exprs:
@@ -1900,7 +1917,7 @@ def stack(xs: Iterable[Any], *, axis: int = 0) -> Expr:
   )
 
 
-def concat(xs: Iterable[Any], *, axis: int = 0) -> Expr:
+def concat(xs: Iterable[ExprLike], *, axis: int = 0) -> Expr:
   """Join expressions along an existing ``axis``. All other dimensions must agree."""
   exprs = _operands(*xs)
   if not exprs:
@@ -1927,7 +1944,7 @@ def concat(xs: Iterable[Any], *, axis: int = 0) -> Expr:
   )
 
 
-def ravel(x: Any) -> Expr:
+def ravel(x: ExprLike) -> Expr:
   """Flatten ``x`` to rank 1 in row-major order."""
   return as_expr(x).ravel()
 
@@ -1943,7 +1960,7 @@ def zeros_like(x: Expr) -> Expr:
   return _full_like(0, x)
 
 
-def pack(value: Any, pattern: CanonicalPattern | SparsityPattern, *, shape: tuple[int, ...] | None = None) -> Expr:
+def pack(value: ExprLike, pattern: CanonicalPattern | SparsityPattern, *, shape: tuple[int, ...] | None = None) -> Expr:
   """Build a sparse tensor from its stored values, including explicit zeros.
 
   A ``SparsityPattern`` takes the values in its own coordinate order, a canonical pattern in
@@ -1964,7 +1981,7 @@ def pack(value: Any, pattern: CanonicalPattern | SparsityPattern, *, shape: tupl
   return Expr(ExprOp.PACK, (x,), type_, attrs={"pattern": pattern}, lowering=x.lowering)
 
 
-def values(value: Any) -> Expr:
+def values(value: ExprLike) -> Expr:
   """Return a sparse tensor's stored values, in row-major coordinate order, as a dense tensor.
 
   The result has the storage shape. A dense tensor is returned unchanged.
@@ -1977,7 +1994,7 @@ def values(value: Any) -> Expr:
   return Expr(ExprOp.VALUES, (x,), TensorType(x.type.storage_shape, x.type.dtype, x.type.diff), lowering=x.lowering)
 
 
-def to_dense(value: Any) -> Expr:
+def to_dense(value: ExprLike) -> Expr:
   """Return a dense tensor with zeros outside the pattern. A dense tensor is returned unchanged."""
   x = as_expr(value)
   if x.type.pattern is None:
@@ -1985,7 +2002,7 @@ def to_dense(value: Any) -> Expr:
   return _scatter_zero(values(x).ravel(), stored_indices(x.type), x.size).reshape(x.shape)
 
 
-def from_dense(value: Any, pattern: CanonicalPattern | SparsityPattern) -> Expr:
+def from_dense(value: ExprLike, pattern: CanonicalPattern | SparsityPattern) -> Expr:
   """Keep the entries of a dense tensor inside ``pattern`` as a sparse tensor and drop the others."""
   x = as_expr(value)
   if x.type.pattern is not None:
@@ -1995,7 +2012,7 @@ def from_dense(value: Any, pattern: CanonicalPattern | SparsityPattern) -> Expr:
   return pack(gather(x, stored_indices(type_).reshape(type_.storage_shape)), canonical, shape=x.shape)
 
 
-def sparsify(value: Any) -> Expr:
+def sparsify(value: ExprLike) -> Expr:
   """Store only the entries that ``Expr.support`` says may be nonzero.
 
   Batch axes share one pattern, covering the entries of every batch entry. A sparse tensor is

@@ -27,6 +27,7 @@ from scaly.codegen.jit import get_compiled
 from scaly.function.model import as_concrete
 from scaly.function.concrete import ConcreteFunction
 from scaly.solvers.paths import solver_paths
+from scaly.solvers.graph import solver_descriptor
 from benchmarks.harness import check_fastest_casadi_encoding, problem_stats, solve_problem
 from benchmarks.problems.race_cars import (
   CAR_LENGTH,
@@ -160,7 +161,7 @@ def check_default_constants() -> None:
   """Regression pin on the full-size Formula Student defaults; any constant edit changes these."""
   horizon = 1
   solver = _race_car_nlp(EpisodeConfig(horizon=horizon))
-  fn = as_concrete(solver.function).descriptor.jac
+  fn = solver_descriptor(as_concrete(solver.function)).jac
   assert isinstance(fn, ConcreteFunction)
   rng = np.random.default_rng(0)
   zv = rng.normal(size=NZ * (horizon + 1))
@@ -204,17 +205,18 @@ def check_mapped_cost_matches_casadi() -> None:
   rng = np.random.default_rng(19)
   for horizon in (1, 4):
     config = EpisodeConfig(horizon=horizon)
-    descriptor = as_concrete(_race_car_nlp(config).function).descriptor
+    descriptor = solver_descriptor(as_concrete(_race_car_nlp(config).function))
     pieces = build_casadi_race_car_nlp(config)
     z, p, cost = pieces["z"], pieces["p"], pieces["f"]
     reference = ca.Function("cost_reference", [z, p], [cost, ca.gradient(cost, z), ca.hessian(cost, z)[0]])
     zv = rng.normal(size=NZ * (horizon + 1))
     pv = np.concatenate([rng.normal(size=NX * (horizon + 1)), config.params.array()])
     expected = reference(zv, pv)
-    np.testing.assert_allclose(descriptor.base(zv, pv)[0], np.asarray(expected[0]).reshape(-1), rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(descriptor.grad(zv, pv), np.asarray(expected[1]).reshape(-1), rtol=1e-12, atol=1e-12)
-    assert descriptor.hess is not None
-    actual = descriptor.hess(zv, pv, (np.array(1.0), np.zeros(NX * (horizon + 1) + 2 * horizon))).toarray()
+    base, grad, hess = descriptor.base, descriptor.grad, descriptor.hess
+    assert isinstance(base, ConcreteFunction) and isinstance(grad, ConcreteFunction) and isinstance(hess, ConcreteFunction)
+    np.testing.assert_allclose(base(zv, pv)[0], np.asarray(expected[0]).reshape(-1), rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(grad(zv, pv), np.asarray(expected[1]).reshape(-1), rtol=1e-12, atol=1e-12)
+    actual = hess(zv, pv, (np.array(1.0), np.zeros(NX * (horizon + 1) + 2 * horizon))).toarray()
     actual += np.tril(actual, -1).T
     np.testing.assert_allclose(actual, np.asarray(expected[2]), rtol=1e-12, atol=1e-12)
 
@@ -222,18 +224,19 @@ def check_mapped_cost_matches_casadi() -> None:
 def check_exact_hessian_default() -> None:
   """The canonical solver asks every provider for exact Lagrangian Hessians."""
   solver = _race_car_nlp(EpisodeConfig.smoke())
-  assert as_concrete(solver.function).descriptor.hess is not None
+  assert solver_descriptor(as_concrete(solver.function)).hess is not None
   assert not any(
-    option.name == b"hessian_approximation" and option.text == b"limited-memory" for option in as_concrete(solver.function).descriptor.runtime_options
+    option.name == b"hessian_approximation" and option.text == b"limited-memory"
+    for option in solver_descriptor(as_concrete(solver.function)).runtime_options
   )
   sqp = _race_car_nlp(EpisodeConfig.smoke(), solver="sqp")
-  assert next(option.integer for option in as_concrete(sqp.function).descriptor.runtime_options if option.name == b"hessian") == 1
+  assert next(option.integer for option in solver_descriptor(as_concrete(sqp.function)).runtime_options if option.name == b"hessian") == 1
 
 
 def check_stage_layout() -> None:
   """Detection recovers the race-car stages, terminal controls and corridor rows."""
   for horizon in (1, 3):
-    layout = as_concrete(_race_car_nlp(EpisodeConfig(horizon=horizon)).function).descriptor.stage_layout
+    layout = solver_descriptor(as_concrete(_race_car_nlp(EpisodeConfig(horizon=horizon)).function)).stage_layout
     n_eq = NX * (horizon + 1)
     assert layout.N == horizon
     assert layout.nx == (NX,) * (horizon + 1)

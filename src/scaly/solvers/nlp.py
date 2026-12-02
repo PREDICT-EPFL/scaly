@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
 
 import numpy as np
 
@@ -73,4 +72,4 @@ def build_nlp[SV, NV, SP, NP](
     compile_options=tuple(sorted(compile_options.items())),
     runtime_options=solver_options(resolved_options),
   )
-  return cast(Any, descriptor_function(descriptor, input_tree, output_tree))
+  return descriptor_function(descriptor, input_tree, output_tree)

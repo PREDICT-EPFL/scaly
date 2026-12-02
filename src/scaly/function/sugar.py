@@ -9,7 +9,7 @@ from typing import Any, cast, overload
 import numpy as np
 from scipy import sparse
 
-from ..ir.expr import Expr, ExprOp, as_expr, common_lowering, stop_gradient, pack, values
+from ..ir.expr import Expr, ExprLike, ExprOp, as_expr, common_lowering, stop_gradient, pack, values
 from ..ir.expr_spec import loop_result_type
 from ..ir.layout import bind_sparse
 from ..ir.types import CanonicalPattern, TensorType
@@ -18,7 +18,7 @@ from .tree import Tree, _G, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
 from .concrete import ConcreteFunction
 
 
-def _mapped_call(callee: Any, length: int, inputs: Any, output: int = 0) -> Expr:
+def _mapped_call(callee: Function[Any, Any, Any, Any] | ConcreteFunction[Any, Any, Any, Any], length: int, inputs: Any, output: int = 0) -> Expr:
   """Create an independent ``ExprOp.LOOP`` node: ``length`` independent calls of ``callee``.
 
   ``inputs`` holds one ``(outer, start, stride)`` per callee input, in order. The i-th call reads
@@ -371,7 +371,7 @@ def _cond_node(branches: tuple[ConcreteFunction, ...], args: tuple[Expr, ...], o
   return Expr(ExprOp.COND, args, replace(type_, diff=diff), attrs={"branches": branches, "output": output}, lowering=common_lowering(*args))
 
 
-def cond(selector: Any, branches: tuple[Function | ConcreteFunction, ...], *operands: Any) -> Any:
+def cond[SO](selector: ExprLike, branches: tuple[_Body[SO], ...], *operands: Any) -> SO:
   """Call the branch selected by a scalar boolean or integer, with ``operands`` as its inputs.
 
   False selects branch zero and True selects branch one. A boolean requires exactly two
@@ -459,19 +459,22 @@ def _symbolic(item: Any) -> Any:
   return item if isinstance(item, Expr) else Expr.const(item)
 
 
+type _Body[SO] = Function[Any, Any, SO, Any] | ConcreteFunction[Any, Any, SO, Any]
+
+
 def _loop(
-  body: Any,
-  cond: Any,
+  body: _Body[Any],
+  cond: _Body[Any] | None,
   init: Any,
   xs: tuple[Any, ...],
   length: int,
-  trip: Any,
+  trip: Expr | int | None,
   index: bool,
   reverse: bool,
   what: str,
   in_place: tuple[int | str, ...] = (),
   max_trajectory: int | None = None,
-) -> tuple[Any, Any, Expr]:
+) -> tuple[Any, tuple[Any, ...], Expr]:
   if not isinstance(body, Function | ConcreteFunction) or cond is not None and not isinstance(cond, Function | ConcreteFunction):
     raise TypeError(f"{what} body and condition must be scaly Functions")
   length = int(length)
@@ -522,18 +525,63 @@ def _loop(
   return carry if isinstance(init, tuple) else carry[0], stacked, _loop_node(callee, cond, args, attrs, len(callee.results))
 
 
+@overload
 def scan(
-  body: Any,
-  init: Any,
+  body: _Body[Expr],
+  init: Expr,
   xs: tuple[Any, ...] = (),
   *,
   length: int,
-  trip: Any = None,
+  trip: Expr | int | None = None,
   index: bool = False,
   reverse: bool = False,
   in_place: tuple[int | str, ...] = (),
   max_trajectory: int | None = None,
-) -> tuple[Any, Any]:
+) -> tuple[Expr, tuple[()]]: ...
+
+
+@overload
+def scan[Y](
+  body: _Body[tuple[Expr, Y]],
+  init: Expr,
+  xs: tuple[Any, ...] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: bool = False,
+  reverse: bool = False,
+  in_place: tuple[int | str, ...] = (),
+  max_trajectory: int | None = None,
+) -> tuple[Expr, tuple[Y]]: ...
+
+
+@overload
+def scan(
+  body: _Body[Any],
+  init: Any,
+  xs: tuple[Any, ...] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: bool = False,
+  reverse: bool = False,
+  in_place: tuple[int | str, ...] = (),
+  max_trajectory: int | None = None,
+) -> tuple[Any, tuple[Any, ...]]: ...
+
+
+def scan(
+  body: _Body[Any],
+  init: Any,
+  xs: tuple[Any, ...] = (),
+  *,
+  length: int,
+  trip: Expr | int | None = None,
+  index: bool = False,
+  reverse: bool = False,
+  in_place: tuple[int | str, ...] = (),
+  max_trajectory: int | None = None,
+) -> tuple[Any, tuple[Any, ...]]:
   """Run ``body`` for ``length`` steps, threading a carry and stacking per-step outputs.
 
   ``body`` takes one parameter per entry of ``init`` (one carry when ``init`` is not a tuple),
@@ -558,8 +606,41 @@ def scan(
   return carry, ys
 
 
+@overload
 def while_loop(
-  cond: Any, body: Any, init: Any, *, max_iter: int, params: tuple[Any, ...] = (), index: bool = False, max_trajectory: int | None = None
+  cond: _Body[Expr],
+  body: _Body[Expr],
+  init: Expr,
+  *,
+  max_iter: int,
+  params: tuple[Any, ...] = (),
+  index: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[Expr, Expr]: ...
+
+
+@overload
+def while_loop(
+  cond: _Body[Any],
+  body: _Body[Any],
+  init: Any,
+  *,
+  max_iter: int,
+  params: tuple[Any, ...] = (),
+  index: bool = False,
+  max_trajectory: int | None = None,
+) -> tuple[Any, Expr]: ...
+
+
+def while_loop(
+  cond: _Body[Any],
+  body: _Body[Any],
+  init: Any,
+  *,
+  max_iter: int,
+  params: tuple[Any, ...] = (),
+  index: bool = False,
+  max_trajectory: int | None = None,
 ) -> tuple[Any, Expr]:
   """Apply ``body`` to a carry while ``cond`` holds, at most ``max_iter`` times.
 

@@ -15,12 +15,12 @@ from .stage_codegen import render_callbacks
 if TYPE_CHECKING:
   from scaly.codegen.solver import SolverWrapperCtx
   from scaly.function.concrete import ConcreteFunction
-  from scaly.solvers.model import SolverDescriptor
 
 
 def render_wrapper(fun: ConcreteFunction, ctx: SolverWrapperCtx) -> list[str]:
   """Generate one OCPCInterface using the descriptor's checked stage layout."""
-  desc: SolverDescriptor = fun.descriptor
+  desc = fun.descriptor
+  assert desc is not None
   layout = desc.stage_layout
   n, m, stages = desc.n, desc.n_eq + desc.n_ineq, layout.N + 1
   nv = desc.n_var_blocks

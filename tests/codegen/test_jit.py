@@ -588,6 +588,7 @@ _ENVIRONMENT_CHANGE_SCRIPT = """
 import os
 import numpy as np
 import scaly as sc
+from scaly.solvers.graph import solver_descriptor
 
 def build(k, backend):
   @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()), name=f"q{k}")
@@ -662,13 +663,14 @@ def test_unsupported_lowering_still_raises_jit_unavailable(isolated_cache: Path,
 
 def test_distinct_solver_functions_with_same_exported_name_are_user_errors(isolated_cache: Path) -> None:
   from tests.solvers.problem_helpers import build_qp
+  from scaly.solvers.graph import solver_descriptor
   from scaly.solvers.model import descriptor_function
 
   left = build_qp(P=np.eye(2), c=np.ones(2), name="same_solver")
   right = build_qp(P=np.eye(2), c=np.ones(2) * 2, name="same_solver")
 
-  left = as_concrete(descriptor_function(as_concrete(left.function).descriptor))
-  right = as_concrete(descriptor_function(as_concrete(right.function).descriptor))
+  left = as_concrete(descriptor_function(solver_descriptor(as_concrete(left.function))))
+  right = as_concrete(descriptor_function(solver_descriptor(as_concrete(right.function))))
 
   @sc.function(outputs=sc.arg("y", 2), name="solver_host")
   def host():

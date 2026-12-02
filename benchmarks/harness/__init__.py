@@ -15,6 +15,7 @@ import sys
 from weakref import WeakKeyDictionary
 from scaly.codegen.jit import HOST_CFLAGS
 from scaly.codegen.toolchain import VectorLibm, find_c_compiler, native_recipe
+from scaly.solvers.graph import solver_descriptor
 
 ROOT = Path(__file__).resolve().parents[2]
 RESULTS = ROOT / "benchmarks" / "results"
@@ -221,7 +222,7 @@ def solve_problem(solver, x0, lam_eq, lam_ineq, lam_box, params):
     return solver(x0, lam_eq, lam_ineq, lam_box, params)
 
   x, lam_box, lam_eq, lam_ineq = solver(params, warm=(x0, lam_box, lam_eq, lam_ineq))
-  descriptor = as_concrete(solver.function).descriptor
+  descriptor = solver_descriptor(as_concrete(solver.function))
   base = descriptor.base
   if isinstance(base, ConcreteFunction):
     values = base.numerical_call(np.asarray(x).reshape(-1), params)

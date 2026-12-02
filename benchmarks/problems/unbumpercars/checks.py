@@ -21,6 +21,7 @@ from typing import cast
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
 import scaly as sc
+from scaly.solvers.graph import solver_descriptor
 import numpy as np
 from scipy import sparse
 
@@ -615,7 +616,8 @@ def check_typed_problem_keeps_hessian_in_place() -> None:
   from benchmarks.problems.unbumpercars.common import ClosedLoopConfig, FilterConfig
   from benchmarks.problems.unbumpercars.filters import build_scaly_nlp
 
-  hessian = as_concrete(build_scaly_nlp(ClosedLoopConfig(ncars=2), FilterConfig(model="dt")).function).descriptor.hess
+  hessian = solver_descriptor(as_concrete(build_scaly_nlp(ClosedLoopConfig(ncars=2), FilterConfig(model="dt")).function)).hess
+  assert isinstance(hessian, ConcreteFunction)
   module = render_c_module(hessian, lanes=1)
 
   # Scalar lowering isolates CALL boundaries from vector helper code and lane staging.

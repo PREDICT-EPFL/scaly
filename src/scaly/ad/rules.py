@@ -122,6 +122,7 @@ def _mul_jvp(e: Expr, tangents: Sequence[Expr | None]) -> Expr:
     return _tangent_sum(e, tangents)
   (x, y), (dx, dy) = e.args, tangents
   if x is y:
+    assert dx is not None
     return _seed_axis(_const(2, e) * x) * dx
   left = None if dx is None else dx * _seed_axis(y, e)
   right = None if dy is None else _seed_axis(x, e) * dy
@@ -142,6 +143,7 @@ def _div_jvp(e: Expr, tangents: Sequence[Expr | None]) -> Expr:
     assert numerator is not None
     return _masked(numerator, lambda t: t / _seed_axis(e.args[1], e))
   numerator = dx if db is None else -(quotient * db) if dx is None else dx - quotient * db
+  assert numerator is not None
   return numerator / _seed_axis(e.args[1], e)
 
 

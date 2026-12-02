@@ -23,6 +23,7 @@ import numpy as np
 from scaly.function.model import as_concrete
 import scaly as sc
 from scaly.solvers.paths import solver_paths
+from scaly.solvers.graph import solver_descriptor
 from benchmarks.harness import check_fastest_casadi_encoding, problem_stats, solve_problem
 from benchmarks.problems.npmpc import (
   DT,
@@ -382,9 +383,9 @@ def check_nlp_uses_an_exact_hessian() -> None:
   P = terminal_P(config.decoder, pw, config.weights, config.dt)
   controller = build_solver(config, "ipopt", "scaly")
   assert isinstance(controller, sc.Solver)
-  assert as_concrete(controller.function).descriptor.hess is not None
+  assert solver_descriptor(as_concrete(controller.function)).hess is not None
   requested = next(
-    (option.text for option in as_concrete(controller.function).descriptor.runtime_options if option.name == b"hessian_approximation"), None
+    (option.text for option in solver_descriptor(as_concrete(controller.function)).runtime_options if option.name == b"hessian_approximation"), None
   )
   assert requested is None, f"the IPOPT column asks for hessian_approximation={requested!r}"
 

@@ -158,7 +158,7 @@ and verifies that each exception is still needed. It also imports each module fi
 interpreter to catch failures caused by partially initialized packages.
 
 The test excludes `if TYPE_CHECKING:` imports and dynamic plugin loading through `EntryPoint.load`.
-These can still create dependencies, as the [text renderer example](#one-dependency-the-table-cannot-see) shows.
+These can still create dependencies, as the [text renderer example](#dependencies-the-table-cannot-see) shows.
 
 ### The two sanctioned exceptions
 
@@ -176,12 +176,16 @@ They use the following arrangements:
 `scaly/__init__.py` does not import `scaly.viz`. An ordinary `import scaly` must not enable
 recording for an application that never uses visualization.
 
-### One dependency the table cannot see
+### Dependencies the table cannot see
 
 `ir/text.py` resolves a declared `Function` and renders its concrete instance by reading its `name`, `inputs`, `outputs`, `input_names`, and
 `output_names` attributes. Its import exists only under `TYPE_CHECKING`, so the import-layer test
 does not see this dependency. If you change those attributes, update the renderer and run
 `tests/viz/test_assembly.py` too.
+
+`ir/expr.py`, `ir/support.py` and `ad/sparsity.py` import `ConcreteFunction` and `_Extern` only
+under `TYPE_CHECKING`, to annotate the callees whose graphs and custom rules they read. They run
+without the frontend, and ty checks those reads against the frontend's types.
 
 ## Where to add things
 

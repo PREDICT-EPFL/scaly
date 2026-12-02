@@ -16,6 +16,7 @@ from scaly.codegen import render_c_source
 from scaly.function.model import as_concrete
 from scaly.ir.expr import is_map, ExprOp, topo
 from scaly.passes.lowering import lower_function
+from scaly.solvers.graph import solver_descriptor
 
 
 def test_reverse_compaction_checks_each_callee_once(monkeypatch) -> None:
@@ -679,13 +680,13 @@ def _cho_solve(lower, b):
     for k in range(i):
       e = e - lower[i, k] * y[k]
     y.append(e / lower[i, i])
-  x: list[sc.Expr | None] = [None] * N
+  x: dict[int, sc.Expr] = {}
   for i in reversed(range(N)):
     e = y[i]
     for k in range(i + 1, N):
       e = e - lower[k, i] * x[k]
     x[i] = e / lower[i, i]
-  return sc.stack(x)
+  return sc.stack([x[i] for i in range(N)])
 
 
 @sc.function(sc.arg("A", (N, N)), sc.arg("b", N))
@@ -891,7 +892,8 @@ def test_a_solver_oracle_with_rules_keeps_the_signature_its_solver_calls() -> No
   def base_bwd(x, cot):
     return 2.0 * x * cot, ()
 
-  descriptor = as_concrete(sc.solver(quadratic, "sqp").function).descriptor
+  descriptor = solver_descriptor(as_concrete(sc.solver(quadratic, "sqp").function))
+  assert isinstance(descriptor.base, ConcreteFunction)
   base = as_concrete(sc.custom_derivative(descriptor.base, fwd=base_fwd, bwd=base_bwd))
   solver = as_concrete(descriptor_function(replace(descriptor, base=base)))
 

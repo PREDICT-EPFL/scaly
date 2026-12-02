@@ -11,6 +11,7 @@ import numpy as np
 from .types import CanonicalPattern, _uniform_value, stored_indices, stored_slots
 
 if TYPE_CHECKING:
+  from ..function.concrete import ConcreteFunction
   from .expr import Expr, ExprOp, OpInfo
 
 
@@ -102,7 +103,7 @@ def compute_support(root: Expr, rules: Mapping[ExprOp, OpInfo], is_map: Callable
 
 
 def specialize_support(
-  callee: Any, arguments: tuple[Support, ...], rules: Mapping[ExprOp, OpInfo], is_map: Callable[[Expr], bool]
+  callee: ConcreteFunction[Any, Any, Any, Any], arguments: tuple[Support, ...], rules: Mapping[ExprOp, OpInfo], is_map: Callable[[Expr], bool]
 ) -> Callable[[Expr], Support]:
   """Return a node-support lookup for the callee, using its own supports beyond the cache bound."""
 
@@ -136,7 +137,9 @@ def _run_support(walk, rules: Mapping[ExprOp, OpInfo], is_map: Callable[[Expr], 
   return result
 
 
-def _specialized_support(callee: Any, arguments: tuple[Support, ...], rules: Mapping[ExprOp, OpInfo], is_map: Callable[[Expr], bool]):
+def _specialized_support(
+  callee: ConcreteFunction[Any, Any, Any, Any], arguments: tuple[Support, ...], rules: Mapping[ExprOp, OpInfo], is_map: Callable[[Expr], bool]
+):
   context = {formal: _bound_support(formal, support) for formal, support in zip(callee.inputs, arguments, strict=True)}
   result = yield from _walk_support(callee.results, rules, context, is_map)
   callee._memo.supports[arguments] = context

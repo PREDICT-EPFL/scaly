@@ -15,7 +15,7 @@ from ..function.concrete import ConcreteFunction
 from ..function.model import as_concrete
 from ..function.tree import Tree, append_parameter, arg, flat_tree, parameter_list
 from ..function.tree import group as tree_group
-from ..ir.expr import Expr, ExprOp, as_expr, check_prints_reach, concat, promote_dtype, recording_prints, substitute
+from ..ir.expr import Expr, ExprLike, ExprOp, as_expr, check_prints_reach, concat, promote_dtype, recording_prints, substitute
 from ..ir.layout import SparseLayout
 from ..ir.types import SparsityPattern, TensorType
 from ..passes.expr import simplify_cse_fixpoint
@@ -43,7 +43,7 @@ class Bounded:
   name: str | None = None
 
 
-def bounded(expr: Expr, lo: Any = None, hi: Any = None, *, name: str | None = None) -> Bounded:
+def bounded(expr: Expr, lo: ExprLike | None = None, hi: ExprLike | None = None, *, name: str | None = None) -> Bounded:
   """Declare a lower- and/or upper-bounded inequality group.
 
   A numerical bound converts to the expression's dtype when NumPy's ``same_kind`` rule allows it,
@@ -54,7 +54,7 @@ def bounded(expr: Expr, lo: Any = None, hi: Any = None, *, name: str | None = No
   expr = as_expr(expr)
   dtype = expr.type.dtype
 
-  def limit(bound: Any) -> Expr | None:
+  def limit(bound: ExprLike | None) -> Expr | None:
     if bound is None or isinstance(bound, Expr):
       return bound
     array = np.asarray(bound)

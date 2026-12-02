@@ -25,6 +25,8 @@ def is_solver_function(fun: ConcreteFunction) -> bool:
 
 
 def solver_descriptor(fun: ConcreteFunction) -> SolverDescriptor:
+  """The descriptor of ``fun``, a solver's own concrete graph."""
+  assert fun.descriptor is not None, f"{fun.name} is not a solver Function"
   return fun.descriptor
 
 
