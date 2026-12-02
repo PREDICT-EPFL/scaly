@@ -391,7 +391,9 @@ def test_a_conditional_returned_in_csc_order_is_reordered():
     return sc.cond(sc.const(False, dtype=sc.dtypes.bool_), (identity, identity), x)
 
   x = sparse.csr_array([[0.0, 2.0], [3.0, 0.0]])
-  np.testing.assert_array_equal(f(x).toarray(), x.toarray())
+  y = f(x)
+  assert isinstance(y, sparse.sparray)
+  np.testing.assert_array_equal(y.toarray(), x.toarray())
 
 
 def test_equal_conditionals_with_different_hints_bind_both_results():
