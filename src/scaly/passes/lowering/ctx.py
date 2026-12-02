@@ -26,7 +26,7 @@ from ...utils.names import NameScope
 from ..affine import affine_index_map
 from ..arith import constant
 from ...ad.rules import ELEMENTWISE
-from .demand import affine, cheap, parts, plan_demand
+from .demand import affine, parts, plan_demand
 from .fusion import ALIASES, SeedEpilogue, _contiguous_slice_offset, adds_into_zeros, plan_fusion, product_outputs, source_positions
 from .plans import MapRegion, compact_reads, has_compact_map, map_regions, plan_seed_map
 from ..arith import fold_program
@@ -451,11 +451,12 @@ class LowerCtx:
     """Whether a stored node is computed at only the ``entries`` its consumers read.
 
     A loop over entries that are not an affine run reads them from a table and loses its vector
-    lanes. That pays for an axis reduction and a product with a vector operand, whose entries are
-    each a whole dot product, and for an elementwise value that calls libm when it skips a third of
-    its entries. A product of two matrices, which is vectorized whole along its columns, and any
-    other value narrow only along an affine run. A sum of scatters into zeros stores only some of
-    its values when ``scattered_values`` allows it. Forward helpers keep their seed-support plans."""
+    lanes. Measured on la015 (``internal/notes/hessian_assembly_2026_12_02/thresholds``), that pays
+    at any fraction for an axis reduction and a product with a vector operand, whose entries are
+    each a whole dot product, at a tenth of the entries for a product of two matrices, and at a
+    twentieth for an elementwise value. Any other value narrows only along an affine run. A sum of
+    scatters into zeros stores only some of its values when ``scattered_values`` allows it. Forward
+    helpers keep their seed-support plans."""
     if any(arg.type.pattern is not None for arg in node.args):
       return False
     op = node.op
@@ -465,26 +466,19 @@ class LowerCtx:
       support = self.support_of(node.args[0])
       return len(node.attrs["axes"]) != len(node.args[0].shape) and (support is None or len(support) == node.args[0].size)
     if op == ExprOp.MATMUL:
-      return not self.seed_pairs and len(node.args) == 2 and (any(len(arg.shape) == 1 for arg in node.args) or affine(entries))
+      return (
+        not self.seed_pairs
+        and len(node.args) == 2
+        and (any(len(arg.shape) == 1 for arg in node.args) or affine(entries) or 10 * len(entries) <= node.size)
+      )
     if op in ELEMENTWISE:
-      return not self.seed_pairs and (affine(entries) or self._calls_libm(node) and cheap(entries, node.size))
+      return not self.seed_pairs and (affine(entries) or 20 * len(entries) <= node.size)
     if op in (ExprOp.CONCAT, ExprOp.STACK):
       owner, place = parts(node, entries)
       return all(affine(place[owner == k]) and affine(entries[owner == k]) for k in range(len(node.args)))
     if op == ExprOp.GATHER:
       return node.args[1].value is not None and node.attrs["mode"] != "fill" and affine(entries)
     return op in (ExprOp.TRANSPOSE, ExprOp.SLICE) and affine(entries)
-
-  def _calls_libm(self, node: Expr) -> bool:
-    """Whether evaluating ``node`` calls libm, in its own operation or in a value evaluated in place under it."""
-    stack, seen = [node], set()
-    while stack:
-      expr = stack.pop()
-      if expr.op in ELEMENTWISE and ELEMENTWISE[expr.op].expensive:
-        return True
-      stack.extend(arg for arg in expr.args if arg.id in self.deferred and arg.id not in seen)
-      seen.update(arg.id for arg in expr.args)
-    return False
 
   def emit_domain(self, node: Expr, out: ProgramNode, entries: np.ndarray) -> None:
     """Store ``node`` at its demanded ``entries`` only, each evaluated by ``compute``."""

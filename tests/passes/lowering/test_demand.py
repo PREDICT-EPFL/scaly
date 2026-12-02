@@ -108,6 +108,19 @@ def test_a_product_read_through_a_gather_computes_only_the_gathered_entries() ->
   assert (_flops(proc, ProgramOp.MUL), _flops(proc, ProgramOp.SIN)) == (527 * 3, 527 * 3)
 
 
+
+@needs_cc
+def test_a_product_of_two_matrices_read_at_a_tenth_of_its_entries_computes_one_dot_per_entry() -> None:
+  """#427's measured threshold: a product of two matrices read through a table at a tenth of its
+  entries or fewer computes each read entry alone, as one scalar dot."""
+  picks = np.sort(np.random.default_rng(427).choice(2048, 204, replace=False))
+  shapes = ((32, 32), (32, 64))
+  fn = _function("dots", shapes, lambda a, b: sc.gather((a @ b).reshape((2048,)), picks))
+  _check(fn, shapes, lambda a, b: (a @ b).reshape(-1)[picks])
+  proc = _lowered_checked(fn)
+  assert _flops(proc, ProgramOp.MUL) == 204 * 32
+  assert any(node.op == ProgramOp.ASSIGN for node in walk_program(proc))
+
 _SCATTERED = np.array([1, 4, 5, 8, 9, 11])
 _SEEDS = np.zeros((4, 6))
 _SEEDS[0, 0], _SEEDS[1, 1], _SEEDS[3, 5] = 1.0, -2.5, 1.0
@@ -158,8 +171,8 @@ def test_a_gather_that_repeats_entries_reads_a_sum_computed_once_per_entry() -> 
   """Devrush's first guard: a gather that repeats entries does not distribute over a sum. The sum
   is stored and computed once at each entry read, which the gather then repeats."""
   picks = np.array([1, 1, 2, 3, 3, 3, 17])
-  fn = _function("repeats", ((24,),), lambda x: sc.gather(x.sin() + x.cos(), picks))
-  _check(fn, ((24,),), lambda x: (np.sin(x) + np.cos(x))[picks])
+  fn = _function("repeats", ((100,),), lambda x: sc.gather(x.sin() + x.cos(), picks))
+  _check(fn, ((100,),), lambda x: (np.sin(x) + np.cos(x))[picks])
   proc = _lowered_checked(fn)
   assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS), _flops(proc, ProgramOp.ADD)) == (4, 4, 4)
   place = np.array([17, 3, 9, 1, 2, 11, 5])

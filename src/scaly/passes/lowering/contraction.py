@@ -9,9 +9,11 @@ from ...ir import program as p
 from ...ir.expr import Expr, ExprOp
 from ...ir.program import ProgramNode
 from ...ir.support import support_indices
+from ..arith import constant
 from ..program.scalarize import AUTO_SCALAR_OPS_PER_PROC
 from .ctx import LowerCtx, lowers, _broadcast, _flat
 from .fusion import SeedEpilogue
+from .demand import affine
 from .schedule import emit_reduction
 from .plans import lower_sparse_product
 
@@ -75,6 +77,15 @@ def _emit_dense_matmul(ctx: LowerCtx, node: Expr, epilogue: SeedEpilogue | None 
       source = expr
     return value
 
+  if entries is not None and len(a.shape) > 1 and len(b.shape) > 1 and not affine(entries):
+    # Entries read through a table: one scalar dot each, which measured faster than the strided schedule.
+    acc_name = ctx.names.allocate(f"acc_{name}")
+    acc = p.var(acc_name, node.type.dtype)
+    dot = ctx.nest_body(reductions, [p.assign(acc_name, p.add(acc, p.mul(ctx.read(a, a_coords), rhs)))])
+    ctx.emit(
+      outputs, [p.assign(acc_name, constant(0, node.type.dtype), declare=True), *dot, p.store(target, acc)], delinearize=node.id in ctx.permutes
+    )
+    return
   emit_reduction(
     ctx,
     outputs,

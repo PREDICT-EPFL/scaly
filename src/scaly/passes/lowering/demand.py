@@ -138,12 +138,6 @@ def matmul_entries(node: Expr, entries: np.ndarray) -> tuple[np.ndarray, np.ndar
   return left, right
 
 
-def cheap(entries: np.ndarray, size: int) -> bool:
-  """Whether computing at ``entries`` costs less than computing all ``size``: an affine run needs no
-  table, and a table pays when it skips at least a third of the work."""
-  return 3 * len(entries) <= 2 * size or affine(entries)
-
-
 def affine(entries: np.ndarray) -> bool:
   """Whether a loop reaches ``entries`` by arithmetic on its index, without a table."""
   return len(affine_index_map(entries).residual) <= 1

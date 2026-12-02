@@ -1,0 +1,126 @@
+waiting for a quiet machine from Wed Dec  2 12:24:54 PM CET 2026
+quiet at Wed Dec  2 01:36:55 PM CET 2026, load 0.78 2.86 6.58 6/1284 2643921
+arithmetic ((984,), (984,)) 49/984: whole=984, narrowed=49; outputs agree
+arithmetic ((984,), (984,)) 98/984: whole=984, narrowed=98; outputs agree
+arithmetic ((984,), (984,)) 197/984: whole=984, narrowed=197; outputs agree
+arithmetic ((984,), (984,)) 295/984: whole=984, narrowed=295; outputs agree
+arithmetic ((984,), (984,)) 394/984: whole=984, narrowed=394; outputs agree
+arithmetic ((984,), (984,)) 492/984: whole=984, narrowed=492; outputs agree
+arithmetic ((984,), (984,)) 590/984: whole=984, narrowed=590; outputs agree
+arithmetic ((984,), (984,)) 656/984: whole=984, narrowed=656; outputs agree
+arithmetic ((984,), (984,)) 738/984: whole=984, narrowed=738; outputs agree
+arithmetic ((984,), (984,)) 886/984: whole=984, narrowed=886; outputs agree
+arithmetic ((8192,), (8192,)) 410/8192: whole=8192, narrowed=410; outputs agree
+arithmetic ((8192,), (8192,)) 819/8192: whole=8192, narrowed=819; outputs agree
+arithmetic ((8192,), (8192,)) 1638/8192: whole=8192, narrowed=1638; outputs agree
+arithmetic ((8192,), (8192,)) 2458/8192: whole=8192, narrowed=2458; outputs agree
+arithmetic ((8192,), (8192,)) 3277/8192: whole=8192, narrowed=3277; outputs agree
+arithmetic ((8192,), (8192,)) 4096/8192: whole=8192, narrowed=4096; outputs agree
+arithmetic ((8192,), (8192,)) 4915/8192: whole=8192, narrowed=4915; outputs agree
+arithmetic ((8192,), (8192,)) 5461/8192: whole=8192, narrowed=5461; outputs agree
+arithmetic ((8192,), (8192,)) 6144/8192: whole=8192, narrowed=6144; outputs agree
+arithmetic ((8192,), (8192,)) 7373/8192: whole=8192, narrowed=7373; outputs agree
+sin ((984,),) 49/984: whole=984, narrowed=49; outputs agree
+sin ((984,),) 98/984: whole=984, narrowed=98; outputs agree
+sin ((984,),) 197/984: whole=984, narrowed=197; outputs agree
+sin ((984,),) 295/984: whole=984, narrowed=295; outputs agree
+sin ((984,),) 394/984: whole=984, narrowed=394; outputs agree
+sin ((984,),) 492/984: whole=984, narrowed=492; outputs agree
+sin ((984,),) 590/984: whole=984, narrowed=590; outputs agree
+sin ((984,),) 656/984: whole=984, narrowed=656; outputs agree
+sin ((984,),) 738/984: whole=984, narrowed=738; outputs agree
+sin ((984,),) 886/984: whole=984, narrowed=886; outputs agree
+sin ((8192,),) 410/8192: whole=8192, narrowed=410; outputs agree
+sin ((8192,),) 819/8192: whole=8192, narrowed=819; outputs agree
+sin ((8192,),) 1638/8192: whole=8192, narrowed=1638; outputs agree
+sin ((8192,),) 2458/8192: whole=8192, narrowed=2458; outputs agree
+sin ((8192,),) 3277/8192: whole=8192, narrowed=3277; outputs agree
+sin ((8192,),) 4096/8192: whole=8192, narrowed=4096; outputs agree
+sin ((8192,),) 4915/8192: whole=8192, narrowed=4915; outputs agree
+sin ((8192,),) 5461/8192: whole=8192, narrowed=5461; outputs agree
+sin ((8192,),) 6144/8192: whole=8192, narrowed=6144; outputs agree
+sin ((8192,),) 7373/8192: whole=8192, narrowed=7373; outputs agree
+row_sum ((246, 3),) 12/246: whole=738, narrowed=36; outputs agree
+row_sum ((246, 3),) 25/246: whole=738, narrowed=75; outputs agree
+row_sum ((246, 3),) 49/246: whole=738, narrowed=147; outputs agree
+row_sum ((246, 3),) 74/246: whole=738, narrowed=222; outputs agree
+row_sum ((246, 3),) 98/246: whole=738, narrowed=294; outputs agree
+row_sum ((246, 3),) 123/246: whole=738, narrowed=369; outputs agree
+row_sum ((246, 3),) 148/246: whole=738, narrowed=444; outputs agree
+row_sum ((246, 3),) 164/246: whole=738, narrowed=492; outputs agree
+row_sum ((246, 3),) 184/246: whole=738, narrowed=552; outputs agree
+row_sum ((246, 3),) 221/246: whole=738, narrowed=663; outputs agree
+row_sum ((1024, 32),) 51/1024: whole=32768, narrowed=1632; outputs agree
+row_sum ((1024, 32),) 102/1024: whole=32768, narrowed=3264; outputs agree
+row_sum ((1024, 32),) 205/1024: whole=32768, narrowed=6560; outputs agree
+row_sum ((1024, 32),) 307/1024: whole=32768, narrowed=9824; outputs agree
+row_sum ((1024, 32),) 410/1024: whole=32768, narrowed=13120; outputs agree
+row_sum ((1024, 32),) 512/1024: whole=32768, narrowed=16384; outputs agree
+row_sum ((1024, 32),) 614/1024: whole=32768, narrowed=19648; outputs agree
+row_sum ((1024, 32),) 683/1024: whole=32768, narrowed=21856; outputs agree
+row_sum ((1024, 32),) 768/1024: whole=32768, narrowed=24576; outputs agree
+row_sum ((1024, 32),) 922/1024: whole=32768, narrowed=29504; outputs agree
+matvec ((246, 3), (3,)) 12/246: whole=738, narrowed=36; outputs agree
+matvec ((246, 3), (3,)) 25/246: whole=738, narrowed=75; outputs agree
+matvec ((246, 3), (3,)) 49/246: whole=738, narrowed=147; outputs agree
+matvec ((246, 3), (3,)) 74/246: whole=738, narrowed=222; outputs agree
+matvec ((246, 3), (3,)) 98/246: whole=738, narrowed=294; outputs agree
+matvec ((246, 3), (3,)) 123/246: whole=738, narrowed=369; outputs agree
+matvec ((246, 3), (3,)) 148/246: whole=738, narrowed=444; outputs agree
+matvec ((246, 3), (3,)) 164/246: whole=738, narrowed=492; outputs agree
+matvec ((246, 3), (3,)) 184/246: whole=738, narrowed=552; outputs agree
+matvec ((246, 3), (3,)) 221/246: whole=738, narrowed=663; outputs agree
+matvec ((1024, 32), (32,)) 51/1024: whole=32768, narrowed=1632; outputs agree
+matvec ((1024, 32), (32,)) 102/1024: whole=32768, narrowed=3264; outputs agree
+matvec ((1024, 32), (32,)) 205/1024: whole=32768, narrowed=6560; outputs agree
+matvec ((1024, 32), (32,)) 307/1024: whole=32768, narrowed=9824; outputs agree
+matvec ((1024, 32), (32,)) 410/1024: whole=32768, narrowed=13120; outputs agree
+matvec ((1024, 32), (32,)) 512/1024: whole=32768, narrowed=16384; outputs agree
+matvec ((1024, 32), (32,)) 614/1024: whole=32768, narrowed=19648; outputs agree
+matvec ((1024, 32), (32,)) 683/1024: whole=32768, narrowed=21856; outputs agree
+matvec ((1024, 32), (32,)) 768/1024: whole=32768, narrowed=24576; outputs agree
+matvec ((1024, 32), (32,)) 922/1024: whole=32768, narrowed=29504; outputs agree
+matmat ((4, 3), (3, 246)) 49/984: whole=2952, narrowed=147, dot=147, sampled=dynamic; outputs agree
+matmat ((4, 3), (3, 246)) 98/984: whole=2952, narrowed=294, dot=294, sampled=dynamic; outputs agree
+matmat ((4, 3), (3, 246)) 197/984: whole=2952, narrowed=591, dot=591, sampled=dynamic; outputs agree
+matmat ((4, 3), (3, 246)) 295/984: whole=2952, narrowed=885, dot=885, sampled=dynamic; outputs agree
+matmat ((4, 3), (3, 246)) 394/984: whole=2952, narrowed=1182, dot=1182, sampled=dynamic; outputs agree
+matmat ((4, 3), (3, 246)) 492/984: whole=2952, narrowed=1476, dot=1476, sampled=dynamic; outputs agree
+matmat ((4, 3), (3, 246)) 590/984: whole=2952, narrowed=1770, dot=1770, sampled=dynamic; outputs agree
+matmat ((4, 3), (3, 246)) 656/984: whole=2952, narrowed=1968, dot=1968, sampled=dynamic; outputs agree
+matmat ((4, 3), (3, 246)) 738/984: whole=2952, narrowed=2214, dot=2214, sampled=dynamic; outputs agree
+matmat ((4, 3), (3, 246)) 886/984: whole=2952, narrowed=2658, dot=2658, sampled=dynamic; outputs agree
+matmat ((32, 32), (32, 64)) 102/2048: whole=65536, narrowed=3264, dot=3264, sampled=dynamic; outputs agree
+matmat ((32, 32), (32, 64)) 205/2048: whole=65536, narrowed=6560, dot=6560, sampled=dynamic; outputs agree
+matmat ((32, 32), (32, 64)) 410/2048: whole=65536, narrowed=13120, dot=13120, sampled=dynamic; outputs agree
+matmat ((32, 32), (32, 64)) 614/2048: whole=65536, narrowed=19648, dot=19648, sampled=dynamic; outputs agree
+matmat ((32, 32), (32, 64)) 819/2048: whole=65536, narrowed=26208, dot=26208, sampled=dynamic; outputs agree
+matmat ((32, 32), (32, 64)) 1024/2048: whole=65536, narrowed=32768, dot=32768, sampled=dynamic; outputs agree
+matmat ((32, 32), (32, 64)) 1229/2048: whole=65536, narrowed=39328, dot=39328, sampled=dynamic; outputs agree
+matmat ((32, 32), (32, 64)) 1365/2048: whole=65536, narrowed=43680, dot=43680, sampled=dynamic; outputs agree
+matmat ((32, 32), (32, 64)) 1536/2048: whole=65536, narrowed=49152, dot=49152, sampled=dynamic; outputs agree
+matmat ((32, 32), (32, 64)) 1843/2048: whole=65536, narrowed=58976, dot=58976, sampled=dynamic; outputs agree
+composed_scatter_sum ((738,), (738,)) 49/984: whole=738, narrowed=36; outputs agree
+composed_scatter_sum ((738,), (738,)) 98/984: whole=738, narrowed=73; outputs agree
+composed_scatter_sum ((738,), (738,)) 197/984: whole=738, narrowed=145; outputs agree
+composed_scatter_sum ((738,), (738,)) 295/984: whole=738, narrowed=223; outputs agree
+composed_scatter_sum ((738,), (738,)) 394/984: whole=738, narrowed=299; outputs agree
+composed_scatter_sum ((738,), (738,)) 492/984: whole=738, narrowed=375; outputs agree
+composed_scatter_sum ((738,), (738,)) 590/984: whole=738, narrowed=450; outputs agree
+composed_scatter_sum ((738,), (738,)) 656/984: whole=738, narrowed=498; outputs agree
+composed_scatter_sum ((738,), (738,)) 738/984: whole=738, narrowed=557; outputs agree
+composed_scatter_sum ((738,), (738,)) 886/984: whole=738, narrowed=670; outputs agree
+composed_scatter_sum ((6144,), (6144,)) 410/8192: whole=6144, narrowed=306; outputs agree
+composed_scatter_sum ((6144,), (6144,)) 819/8192: whole=6144, narrowed=617; outputs agree
+composed_scatter_sum ((6144,), (6144,)) 1638/8192: whole=6144, narrowed=1225; outputs agree
+composed_scatter_sum ((6144,), (6144,)) 2458/8192: whole=6144, narrowed=1847; outputs agree
+composed_scatter_sum ((6144,), (6144,)) 3277/8192: whole=6144, narrowed=2454; outputs agree
+composed_scatter_sum ((6144,), (6144,)) 4096/8192: whole=6144, narrowed=3081; outputs agree
+composed_scatter_sum ((6144,), (6144,)) 4915/8192: whole=6144, narrowed=3705; outputs agree
+composed_scatter_sum ((6144,), (6144,)) 5461/8192: whole=6144, narrowed=4119; outputs agree
+composed_scatter_sum ((6144,), (6144,)) 6144/8192: whole=6144, narrowed=4621; outputs agree
+composed_scatter_sum ((6144,), (6144,)) 7373/8192: whole=6144, narrowed=5540; outputs agree
+Wrote /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-implement-issue-427-95d1fdeca613d171/0f2eceb3-5f54-4e37-ab33-3489f2a76e15/scratchpad/measure/internal/notes/hessian_assembly_2026_12_02/thresholds/results.json
+study exit 0
+The one-minute load average is 1.41, above 1.0
+timings exit 1
