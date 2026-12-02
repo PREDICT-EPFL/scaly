@@ -5166,6 +5166,7 @@ tests/passes/test_arith.py::test_sparse_zero_matmul_preserves_product_pattern[dt
 tests/passes/test_arith.py::test_sparse_zero_matmul_preserves_product_pattern[dtype1-False-True]
 tests/passes/test_arith.py::test_sparse_zero_matmul_preserves_product_pattern[dtype1-True-False]
 tests/passes/test_arith.py::test_sparse_zero_matmul_preserves_product_pattern[dtype1-True-True]
+tests/passes/test_carried_ranges.py::test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip
 tests/passes/test_carried_ranges.py::test_hoisting_a_pure_prologue_preserves_the_carried_loop_attributes
 tests/passes/test_carried_ranges.py::test_hoisting_keeps_carried_work_and_exit_variable_users_in_the_body[False]
 tests/passes/test_carried_ranges.py::test_hoisting_keeps_carried_work_and_exit_variable_users_in_the_body[True]
@@ -5174,6 +5175,10 @@ tests/passes/test_carried_ranges.py::test_index_folding_keeps_carried_coordinate
 tests/passes/test_carried_ranges.py::test_range_fusion_refuses_carried_seeds_and_consumers[consumer]
 tests/passes/test_carried_ranges.py::test_range_fusion_refuses_carried_seeds_and_consumers[producer]
 tests/passes/test_carried_ranges.py::test_scalarization_refuses_carried_work_and_its_callers
+tests/passes/test_carried_ranges.py::test_scan_keeps_scalar_body_when_vectorization_is_unwanted[3-False-4]
+tests/passes/test_carried_ranges.py::test_scan_keeps_scalar_body_when_vectorization_is_unwanted[64-False-1]
+tests/passes/test_carried_ranges.py::test_scan_keeps_scalar_body_when_vectorization_is_unwanted[64-True-4]
+tests/passes/test_carried_ranges.py::test_scan_vectorizes_inside_one_trip
 tests/passes/test_carried_ranges.py::test_unrolling_keeps_exit_variable_even_without_a_break[0]
 tests/passes/test_carried_ranges.py::test_unrolling_keeps_exit_variable_even_without_a_break[1]
 tests/passes/test_carried_ranges.py::test_widening_refuses_carried_trips_and_enclosing_ranges[False]
