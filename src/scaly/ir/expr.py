@@ -1981,7 +1981,7 @@ def pack(value: ExprLike, pattern: CanonicalPattern | SparsityPattern, *, shape:
   return Expr(ExprOp.PACK, (x,), type_, attrs={"pattern": pattern}, lowering=x.lowering)
 
 
-def values(value: ExprLike) -> Expr:
+def values(value: ExprLike | SparseArray) -> Expr:
   """Return a sparse tensor's stored values, in row-major coordinate order, as a dense tensor.
 
   The result has the storage shape. A dense tensor is returned unchanged.
