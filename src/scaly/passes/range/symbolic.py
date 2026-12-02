@@ -1,0 +1,379 @@
+"""Symbolic integer algebra on Range IR: exact bounds, evaluation, and the simplification rules.
+
+Every integer or Boolean node has exact interval bounds ``(vmin, vmax)`` computed bottom-up from
+its range domains and constant tables. ``simplify`` rewrites with a small ``PatternMatcher``: a node
+whose bounds pin one value becomes that constant; sums become canonical affine combinations;
+``divandmod`` removes a division or remainder whenever bounds and coefficients allow, which is what
+keeps a split range ``f = C * q + r`` free of ``/`` and ``%``; and an integer expression of one
+range that reads a constant table is evaluated once into one table, or into the affine expression
+the table turns out to be.
+"""
+
+from __future__ import annotations
+
+import math
+import weakref
+from collections.abc import Callable, Mapping
+from functools import reduce
+
+import numpy as np
+
+from ...ir.match import Pattern, PatternMatcher, rewrite
+from ...ir.program import ProgramOp
+from ...ir.types import dtypes
+from .index_map import affine
+from .ir import Compressed, RangeNode, RangeOp, const, domain_of, index, length, table, toposort
+
+type Bound = int | float
+
+_BOUNDS: weakref.WeakKeyDictionary[RangeNode, tuple[Bound, Bound]] = weakref.WeakKeyDictionary()
+_RANGES: weakref.WeakKeyDictionary[RangeNode, frozenset[RangeNode]] = weakref.WeakKeyDictionary()
+_TABLES: weakref.WeakKeyDictionary[RangeNode, np.ndarray] = weakref.WeakKeyDictionary()
+_FACTS: weakref.WeakKeyDictionary[RangeNode, tuple[bool, int]] = weakref.WeakKeyDictionary()
+_COMPARE: dict[ProgramOp, Callable[[Bound, Bound, Bound, Bound], bool | None]] = {
+  ProgramOp.LT: lambda a0, a1, b0, b1: True if a1 < b0 else False if a0 >= b1 else None,
+  ProgramOp.LE: lambda a0, a1, b0, b1: True if a1 <= b0 else False if a0 > b1 else None,
+  ProgramOp.EQ: lambda a0, a1, b0, b1: True if a0 == a1 == b0 == b1 else False if a1 < b0 or b1 < a0 else None,
+  ProgramOp.NE: lambda a0, a1, b0, b1: False if a0 == a1 == b0 == b1 else True if a1 < b0 or b1 < a0 else None,
+}
+_EVAL: dict[ProgramOp, Callable[..., np.ndarray]] = {
+  ProgramOp.ADD: np.add,
+  ProgramOp.SUB: np.subtract,
+  ProgramOp.MUL: np.multiply,
+  ProgramOp.NEG: np.negative,
+  ProgramOp.DIV: lambda a, b: np.where((a < 0) != (b < 0), -(-a // b), a // b),  # C truncation
+  ProgramOp.MOD: lambda a, b: a - b * np.where((a < 0) != (b < 0), -(-a // b), a // b),
+  ProgramOp.LT: np.less,
+  ProgramOp.LE: np.less_equal,
+  ProgramOp.EQ: np.equal,
+  ProgramOp.NE: np.not_equal,
+  ProgramOp.AND: np.logical_and,
+  ProgramOp.OR: np.logical_or,
+  ProgramOp.NOT: np.logical_not,
+  ProgramOp.SELECT: np.where,
+  ProgramOp.MINIMUM: np.minimum,
+  ProgramOp.MAXIMUM: np.maximum,
+}
+
+
+def values(node: RangeNode) -> np.ndarray:
+  """The entries of a constant table."""
+  if (cached := _TABLES.get(node)) is None:
+    cached = _TABLES[node] = np.asarray(node.attrs["values"], dtype=node.dtype.numpy())
+  return cached
+
+
+def is_table(node: RangeNode) -> bool:
+  return node.op == RangeOp.CONST and "values" in node.attrs
+
+
+def is_const(node: RangeNode) -> bool:
+  return node.op == RangeOp.CONST and "value" in node.attrs
+
+
+def ranges(node: RangeNode) -> frozenset[RangeNode]:
+  """The free ranges ``node`` depends on: those not bound by a ``REDUCE`` inside it."""
+  if (cached := _RANGES.get(node)) is None:
+    free = frozenset().union(*map(ranges, node.args))
+    if node.op == RangeOp.RANGE:
+      free |= {node}
+    elif node.op == RangeOp.REDUCE:
+      free -= set(node.args[1:])
+    cached = _RANGES[node] = free
+  return cached
+
+
+def bounds(node: RangeNode) -> tuple[Bound, Bound]:
+  """Exact interval bounds of an integer or Boolean node, ``(-inf, inf)`` when unknown."""
+  if (cached := _BOUNDS.get(node)) is None:
+    cached = _BOUNDS[node] = _bounds(node)
+  return cached
+
+
+def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
+  unknown: tuple[Bound, Bound] = (0, 1) if node.dtype == dtypes.bool_ else (-math.inf, math.inf)
+  op, args = node.op, node.args
+  if is_const(node):
+    return (node.attrs["value"],) * 2
+  if op == RangeOp.RANGE:
+    domain = domain_of(node)
+    if isinstance(domain, Compressed):
+      return domain.ptr[0], domain.ptr[-1] - 1
+    n = length(domain)
+    assert n is not None
+    return 0, n - 1
+  if op == RangeOp.INDEX and is_table(args[0]):
+    data = values(args[0])
+    lo, hi = bounds(args[1])
+    window = data[max(int(lo) if lo > -math.inf else 0, 0) : (int(hi) + 1 if hi < math.inf else len(data))]
+    window = window if len(window) else data
+    return (window.min().item(), window.max().item()) if len(window) else unknown
+  if op not in _EVAL or node.dtype.is_floating:
+    return unknown
+  b = [bounds(a) for a in args]
+  if op == ProgramOp.ADD:
+    return b[0][0] + b[1][0], b[0][1] + b[1][1]
+  if op == ProgramOp.SUB:
+    return b[0][0] - b[1][1], b[0][1] - b[1][0]
+  if op == ProgramOp.NEG:
+    return -b[0][1], -b[0][0]
+  if op == ProgramOp.MUL:
+    products = [_times(x, y) for x in b[0] for y in b[1]]
+    return min(products), max(products)
+  if op in (ProgramOp.DIV, ProgramOp.MOD):
+    (x0, x1), d = b[0], _divisor(node)
+    if d is None or x0 < 0:
+      return unknown
+    if op == ProgramOp.MOD:
+      return (x0, x1) if x1 < d else (0, d - 1)
+    return x0 // d, (x1 // d if x1 < math.inf else math.inf)
+  if op in _COMPARE:
+    decided = _COMPARE[op](*b[0], *b[1])
+    return unknown if decided is None else (int(decided),) * 2
+  if op == ProgramOp.AND:
+    return min(b[0][0], b[1][0]), min(b[0][1], b[1][1])
+  if op == ProgramOp.OR:
+    return max(b[0][0], b[1][0]), max(b[0][1], b[1][1])
+  if op == ProgramOp.NOT:
+    return 1 - b[0][1], 1 - b[0][0]
+  if op == ProgramOp.SELECT:
+    if b[0][0] == b[0][1]:
+      return b[1] if b[0][0] else b[2]
+    return min(b[1][0], b[2][0]), max(b[1][1], b[2][1])
+  if op == ProgramOp.MINIMUM:
+    return min(b[0][0], b[1][0]), min(b[0][1], b[1][1])
+  return max(b[0][0], b[1][0]), max(b[0][1], b[1][1])
+
+
+def _times(x: Bound, y: Bound) -> Bound:
+  return 0 if x == 0 or y == 0 else x * y
+
+
+def _divisor(node: RangeNode) -> int | None:
+  d = node.args[1]
+  return d.attrs["value"] if is_const(d) and d.attrs["value"] > 0 else None
+
+
+def static(node: RangeNode) -> bool:
+  """Whether ``node`` depends on nothing but its ranges and constants, so ``evaluate`` can compute it."""
+  return _facts(node)[0]
+
+
+def _facts(node: RangeNode) -> tuple[bool, int]:
+  """Whether ``node`` is static, and the length of the longest constant table it reads (0 for none)."""
+  if (cached := _FACTS.get(node)) is None:
+    if node.op in (RangeOp.CONST, RangeOp.RANGE):
+      cached = (True, 0)
+    else:
+      facts = [_facts(a) for a in node.args]
+      own = node.op in _EVAL and not node.dtype.is_floating or _table_read(node)
+      longest = max((f[1] for f in facts), default=0)
+      cached = (own and all(f[0] for f in facts), max(longest, len(node.args[0].attrs["values"])) if _table_read(node) else longest)
+    _FACTS[node] = cached
+  return cached
+
+
+def _table_read(node: RangeNode) -> bool:
+  return node.op == RangeOp.INDEX and is_table(node.args[0])
+
+
+def evaluate(node: RangeNode, env: Mapping[RangeNode, np.ndarray]) -> np.ndarray:
+  """The value of a ``static`` node at every point of ``env``, which maps its ranges to broadcastable arrays."""
+  memo: dict[RangeNode, np.ndarray] = {}
+  for n in toposort((node,)):
+    if n.op == RangeOp.RANGE:
+      memo[n] = np.asarray(env[n])
+    elif is_const(n):
+      memo[n] = np.asarray(n.attrs["value"], dtype=n.dtype.numpy())
+    elif is_table(n):
+      memo[n] = values(n)
+    elif n.op == RangeOp.INDEX:
+      memo[n] = memo[n.args[0]][memo[n.args[1]]]
+    else:
+      memo[n] = np.asarray(_EVAL[n.op](*(memo[a] for a in n.args)))
+  return memo[node]
+
+
+# --- simplification ---------------------------------------------------------------------------
+
+
+def _key(node: RangeNode) -> tuple:
+  """A deterministic order on nodes for canonical sums: ranges by creation, then structure."""
+  if node.op == RangeOp.RANGE:
+    return (0, node.attrs["id"])
+  attrs = node.attrs.get("value", node.attrs.get("name", hash(node.attrs["values"]) if "values" in node.attrs else node.attrs.get("kind")))
+  return (1, node.op.value, attrs, tuple(map(_key, node.args)))
+
+
+def linear(node: RangeNode) -> tuple[dict[RangeNode, int], int]:
+  """``node`` as ``sum(coefficient * term) + constant`` over terms that are not sums or scalings."""
+  if is_const(node):
+    return {}, node.attrs["value"]
+  op, args = node.op, node.args
+  if op in (ProgramOp.ADD, ProgramOp.SUB):
+    (ta, ca), (tb, cb) = linear(args[0]), linear(args[1])
+    sign = 1 if op == ProgramOp.ADD else -1
+    terms = dict(ta)
+    for t, c in tb.items():
+      terms[t] = terms.get(t, 0) + sign * c
+    return {t: c for t, c in terms.items() if c}, ca + sign * cb
+  if op == ProgramOp.NEG:
+    terms, c = linear(args[0])
+    return {t: -k for t, k in terms.items()}, -c
+  if op == ProgramOp.MUL and (is_const(args[0]) or is_const(args[1])):
+    scale, other = (args[0].attrs["value"], args[1]) if is_const(args[0]) else (args[1].attrs["value"], args[0])
+    terms, c = linear(other)
+    return {t: scale * k for t, k in terms.items() if scale * k}, scale * c
+  return {node: 1}, 0
+
+
+def combine(terms: Mapping[RangeNode, int], constant: int) -> RangeNode:
+  """Build a canonical affine sum, terms in ``_key`` order and the constant last."""
+  out: RangeNode | None = None
+  for term in sorted(terms, key=_key):
+    c = terms[term]
+    piece = term if c == 1 else term * c
+    out = piece if out is None else out + piece
+  if out is None:
+    return const(constant)
+  return out + constant if constant else out
+
+
+def _recombine(terms: dict[RangeNode, int]) -> tuple[dict[RangeNode, int], int]:
+  """``(x // d) * d + x % d -> x``: fold each matching quotient and remainder pair back into ``x``."""
+  extra = 0
+  for rem in [t for t in terms if t.op == ProgramOp.MOD and _divisor(t) is not None]:
+    x, d, c = rem.args[0], _divisor(rem), terms[rem]
+    assert d is not None
+    quotient = RangeNode(ProgramOp.DIV, rem.args, dtype=rem.dtype)
+    if terms.get(quotient) == c * d:
+      del terms[rem], terms[quotient]
+      inner, k = linear(x)
+      for t, ct in inner.items():
+        terms[t] = terms.get(t, 0) + c * ct
+      extra += c * k
+  return {t: c for t, c in terms.items() if c}, extra
+
+
+def _canonical(node: RangeNode) -> RangeNode | None:
+  terms, c = linear(node)
+  terms, extra = _recombine(dict(terms))
+  return combine(terms, c + extra)
+
+
+def _divandmod(node: RangeNode) -> RangeNode | None:
+  d = _divisor(node)
+  x = node.args[0]
+  if d is None or bounds(x)[0] < 0:
+    return None
+  is_div = node.op == ProgramOp.DIV
+  if d == 1:
+    return x if is_div else const(0)
+  if bounds(x)[1] < d:
+    return const(0) if is_div else x
+  if is_div and x.op == ProgramOp.DIV and (inner := _divisor(x)) is not None:
+    return x.args[0] // (inner * d)
+  terms, c = linear(x)
+  g = reduce(math.gcd, terms.values(), math.gcd(d, c))
+  if g > 1:
+    reduced = combine({t: k // g for t, k in terms.items()}, c // g)
+    return reduced // (d // g) if is_div else (reduced % (d // g)) * g
+  moved = {t: k // d for t, k in terms.items() if k % d == 0}
+  if not moved and c < d:
+    return None
+  rest = combine({t: k for t, k in terms.items() if t not in moved}, c % d)
+  if bounds(rest)[0] < 0:
+    return None
+  return combine(moved, c // d) + rest // d if is_div else rest % d
+
+
+def _pinned(node: RangeNode) -> RangeNode | None:
+  lo, hi = bounds(node)
+  if lo != hi or not math.isfinite(lo):
+    return None
+  return const(lo, node.dtype)
+
+
+def _select(node: RangeNode) -> RangeNode | None:
+  cond, a, b = node.args
+  if is_const(cond):
+    return a if cond.attrs["value"] else b
+  return a if a is b else None
+
+
+def _extremum(node: RangeNode) -> RangeNode | None:
+  (a0, a1), (b0, b1) = map(bounds, node.args)
+  first = a1 <= b0 if node.op == ProgramOp.MINIMUM else b1 <= a0
+  second = b1 <= a0 if node.op == ProgramOp.MINIMUM else a1 <= b0
+  return node.args[0] if first else node.args[1] if second else None
+
+
+def _logic(node: RangeNode) -> RangeNode | None:
+  a, b = node.args
+  neutral = 1 if node.op == ProgramOp.AND else 0
+  return b if is_const(a) and a.attrs["value"] == neutral else a if is_const(b) and b.attrs["value"] == neutral else None
+
+
+def fold_table(node: RangeNode) -> RangeNode | None:
+  """An integer or Boolean node of at most one range that reads a constant table, as one table or affine map.
+
+  The new table is never longer than the longest one read, so folding cannot grow a program."""
+  if node.dtype.is_floating or node.op in (RangeOp.CONST, RangeOp.RANGE):
+    return None
+  is_static, longest = _facts(node)
+  free = ranges(node)
+  if not is_static or not longest or len(free) > 1:
+    return None
+  if not free:
+    return const(evaluate(node, {}).item(), node.dtype)
+  (r,) = free
+  lo, hi = map(int, bounds(r))
+  n = hi - lo + 1
+  if n > longest:
+    return None
+  data = np.broadcast_to(evaluate(node, {r: np.arange(lo, hi + 1)}), (n,))
+  shifted = combine({r: 1}, -lo)
+  if node.dtype == dtypes.bool_:
+    if data.all() or not data.any():
+      return const(bool(data[0]), dtypes.bool_)
+  elif (amap := affine(data)) is not None:
+    base, (stride,) = amap
+    return combine({shifted: stride} if stride else {}, base)
+  if node.op == RangeOp.INDEX and node.args[1] is shifted and len(node.args[0].attrs["values"]) == n:
+    return None
+  return index(table(data), shifted)
+
+
+def _rule(op: object, predicate: Callable[[RangeNode], bool], rule: Callable[[RangeNode], RangeNode | None]) -> Pattern[RangeNode]:
+  """A pattern whose ``rule`` declines with ``None``; the matcher expects the node itself."""
+  return Pattern(op, predicate, lambda n: n if (out := rule(n)) is None else out)
+
+
+_SCALARS = (ProgramOp.ADD, ProgramOp.SUB, ProgramOp.MUL, ProgramOp.NEG)
+SIMPLIFY: PatternMatcher[RangeNode] = PatternMatcher(
+  [
+    _rule(None, lambda n: n.op not in (RangeOp.CONST, RangeOp.RANGE) and (not n.dtype.is_floating or _table_read(n)), _pinned),
+    _rule(None, lambda n: True, fold_table),
+    *(_rule(op, lambda n: n.dtype == dtypes.int64, _canonical) for op in _SCALARS),
+    *(_rule(op, lambda n: n.dtype == dtypes.int64, _divandmod) for op in (ProgramOp.DIV, ProgramOp.MOD)),
+    *(_rule(op, lambda n: not n.dtype.is_floating, _extremum) for op in (ProgramOp.MINIMUM, ProgramOp.MAXIMUM)),
+    *(_rule(op, lambda n: True, _logic) for op in (ProgramOp.AND, ProgramOp.OR)),
+    _rule(ProgramOp.SELECT, lambda n: True, _select),
+  ]
+)
+
+
+def rebuild(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
+  return RangeNode(node.op, args, node.attrs, dtype=node.dtype)
+
+
+def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode]) -> RangeNode:
+  """``node`` with each range in ``mapping`` replaced by its image, then simplified."""
+  return simplify(
+    rewrite(node, PatternMatcher([Pattern(RangeOp.RANGE, lambda n: n in mapping, lambda n: mapping[n])]), rebuild=rebuild, fixpoint=False)
+  )
+
+
+def simplify(node: RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
+  """Apply the rules until none fires anywhere below ``node``."""
+  return rewrite(node, SIMPLIFY, rebuild=rebuild, memo=memo)
