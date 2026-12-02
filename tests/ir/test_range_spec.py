@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 
@@ -33,8 +35,9 @@ f64 = dtypes.float64
 _PATTERN = CanonicalPattern((3, 3), (0, 0, 1, 2, 2), (0, 2, 1, 0, 2))
 
 
-# Interning treats ``"float64"`` as ``dtypes.float64``, ``1`` as ``1.0`` and ``"loop"`` as ``AxisType.LOOP``,
-# so each forged node below carries a value no valid node uses, or it would come back as that node.
+# Interning treats ``"float64"`` as ``dtypes.float64``, ``1`` as ``1.0`` and ``"loop"`` as ``AxisType.LOOP``. A forged
+# node below that matched a valid one would be returned in its place, in this test or a later lowering, so each
+# carries a value no lowering builds and lives only for its test.
 
 
 def _valid() -> tuple[RangeNode, ...]:
@@ -85,54 +88,64 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
 
 
 @pytest.mark.parametrize(
-  ("node", "op", "rule"),
+  ("build", "op", "rule"),
   [
-    (_write(RangeNode(RangeOp.CONST, attrs={"value": 5.5}, dtype="float64")), "const", "dtype-is-DType"),  # ty: ignore[invalid-argument-type]
-    (_write(RangeNode(ProgramOp.VAR, attrs={"name": "v"}, dtype=f64)), "var", "op-in-dialect"),
-    (_write(index(param("x", -1, f64, "input"), _I)), "param", "param-attrs"),
-    (_write(index(param("x", 4, f64, "scratch"), _I)), "param", "param-attrs"),
-    (_write(index(RangeNode(RangeOp.PARAM, attrs={"size": 4, "kind": "input"}, dtype=f64), _I)), "param", "param-attrs"),
-    (_write(RangeNode(RangeOp.CONST, dtype=f64)), "const", "const-attrs"),
-    (_write(RangeNode(RangeOp.CONST, attrs={"value": 7}, dtype=f64)), "const", "const-attrs"),
-    (_write(index(RangeNode(RangeOp.CONST, attrs={"values": b"\0" * 12}, dtype=f64), _I)), "const", "const-attrs"),
-    (stage(_Y, _I, const(0.0, f64), (range_(1, Dense(-4)),)), "range", "range-attrs"),
-    (stage(_Y, _I, const(0.0, f64), (range_(1, Compressed((0, 2))),)), "range", "range-attrs"),
-    (stage(_Y, _I, const(0.0, f64), (_I, range_(3, Compressed((0, 2, 1, 3, 4)), _I))), "range", "range-attrs"),
-    (stage(_Y, _I, const(0.0, f64), (_I, range_(3, Compressed((0, 1, 2, 3, 4)), const(1.0, f64)))), "range", "range-attrs"),
+    (lambda: _write(RangeNode(RangeOp.CONST, attrs={"value": -0.125}, dtype="float64")), "const", "dtype-is-DType"),  # ty: ignore[invalid-argument-type]
+    (lambda: _write(RangeNode(ProgramOp.VAR, attrs={"name": "v"}, dtype=f64)), "var", "op-in-dialect"),
+    (lambda: _write(index(param("x", -1, f64, "input"), _I)), "param", "param-attrs"),
+    (lambda: _write(index(param("x", 4, f64, "scratch"), _I)), "param", "param-attrs"),
+    (lambda: _write(index(RangeNode(RangeOp.PARAM, attrs={"size": 4, "kind": "input"}, dtype=f64), _I)), "param", "param-attrs"),
+    (lambda: _write(RangeNode(RangeOp.CONST, dtype=f64)), "const", "const-attrs"),
+    (lambda: _write(RangeNode(RangeOp.CONST, attrs={"value": -7}, dtype=f64)), "const", "const-attrs"),
+    (lambda: _write(index(RangeNode(RangeOp.CONST, attrs={"values": b"\0" * 12}, dtype=f64), _I)), "const", "const-attrs"),
+    (lambda: stage(_Y, _I, const(0.0, f64), (range_(1, Dense(-4)),)), "range", "range-attrs"),
+    (lambda: stage(_Y, _I, const(0.0, f64), (range_(1, Compressed((0, 2))),)), "range", "range-attrs"),
+    (lambda: stage(_Y, _I, const(0.0, f64), (_I, range_(3, Compressed((0, 2, 1, 3, 4)), _I))), "range", "range-attrs"),
+    (lambda: stage(_Y, _I, const(0.0, f64), (_I, range_(3, Compressed((0, 1, 2, 3, 4)), const(1.0, f64)))), "range", "range-attrs"),
     (
-      stage(_Y, _I, const(0.0, f64), (RangeNode(RangeOp.RANGE, (), {"id": 9, "domain": Dense(4), "axis_type": "loop"}, dtype=dtypes.int64),)),
+      lambda: stage(
+        _Y, _I, const(0.0, f64), (RangeNode(RangeOp.RANGE, (), {"id": -1, "domain": Dense(4), "axis_type": "loop"}, dtype=dtypes.int64),)
+      ),
       "range",
       "range-attrs",
     ),
-    (_write(index(const(1.0, f64), _I)), "index", "index-operands"),
-    (_write(index(param("x", 4, f64, "input"), alu(ProgramOp.CAST, _I, dtype=f64))), "index", "index-operands"),
-    (_write(RangeNode(RangeOp.INDEX, (param("x", 4, dtypes.int64, "input"), _I), dtype=f64)), "index", "index-operands"),
-    (_write(reduce("mul", const(1.0, f64), (_R,))), "reduce", "reduce-operands"),
-    (_write(reduce("add", const(1.0, f64), (_I,))), "reduce", "reduce-operands"),
-    (_write(reduce("add", const(1.0, f64), (_R,), start=const(0))), "reduce", "reduce-operands"),
-    (_write(RangeNode(RangeOp.REDUCE, (const(0.0, f64), const(1.0, f64), const(1)), {"kind": "add"}, dtype=f64)), "reduce", "reduce-operands"),
-    (stage(param("x", 4, f64, "input"), _I, const(0.0, f64), (_I,)), "stage", "stage-operands"),
-    (stage(param("y", 4, dtypes.int64, "output"), _I, const(0.0, f64), (_I,)), "stage", "stage-operands"),
-    (stage(_Y, alu(ProgramOp.CAST, _I, dtype=f64), const(0.0, f64), (_I,)), "stage", "stage-operands"),
-    (stage(_Y, _R, const(0.0, f64), (_R,)), "stage", "stage-operands"),
-    (stage(_Y, const(0), const(0.0, f64), (const(0),)), "stage", "stage-operands"),
-    (_write(RangeNode(ProgramOp.ADD, (const(1.0, f64),), dtype=f64)), "add", "scalar-operands"),
-    (_write(alu(ProgramOp.ADD, const(1.0, f64), const(1))), "add", "scalar-operands"),
-    (_write(alu(ProgramOp.SELECT, alu(ProgramOp.LT, _I, const(2), dtype=dtypes.int64), const(1.0, f64), const(0.0, f64))), "lt", "scalar-operands"),
-    (_write(alu(ProgramOp.ADD, param("x", 4, f64, "input"), const(1.0, f64))), "add", "scalar-operands"),
-    (stage(_Y, _I, alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
-    (stage(_Y, _I, reduce("add", const(1.0, f64), (_R,)) + alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
+    (lambda: _write(index(const(1.0, f64), _I)), "index", "index-operands"),
+    (lambda: _write(index(param("x", 4, f64, "input"), alu(ProgramOp.CAST, _I, dtype=f64))), "index", "index-operands"),
+    (lambda: _write(RangeNode(RangeOp.INDEX, (param("x", 4, dtypes.int64, "input"), _I), dtype=f64)), "index", "index-operands"),
+    (lambda: _write(reduce("mul", const(1.0, f64), (_R,))), "reduce", "reduce-operands"),
+    (lambda: _write(reduce("add", const(1.0, f64), (_I,))), "reduce", "reduce-operands"),
+    (lambda: _write(reduce("add", const(1.0, f64), (_R,), start=const(0))), "reduce", "reduce-operands"),
     (
-      stage(_Y, const(0), reduce("add", const(1.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I, axis_type=AxisType.REDUCE),)), ()),
+      lambda: _write(RangeNode(RangeOp.REDUCE, (const(0.0, f64), const(1.0, f64), const(1)), {"kind": "add"}, dtype=f64)),
+      "reduce",
+      "reduce-operands",
+    ),
+    (lambda: stage(param("x", 4, f64, "input"), _I, const(0.0, f64), (_I,)), "stage", "stage-operands"),
+    (lambda: stage(param("y", 4, dtypes.int64, "output"), _I, const(0.0, f64), (_I,)), "stage", "stage-operands"),
+    (lambda: stage(_Y, alu(ProgramOp.CAST, _I, dtype=f64), const(0.0, f64), (_I,)), "stage", "stage-operands"),
+    (lambda: stage(_Y, _R, const(0.0, f64), (_R,)), "stage", "stage-operands"),
+    (lambda: stage(_Y, const(0), const(0.0, f64), (const(0),)), "stage", "stage-operands"),
+    (lambda: _write(RangeNode(ProgramOp.ADD, (const(1.0, f64),), dtype=f64)), "add", "scalar-operands"),
+    (lambda: _write(alu(ProgramOp.ADD, const(1.0, f64), const(1))), "add", "scalar-operands"),
+    (
+      lambda: _write(alu(ProgramOp.SELECT, alu(ProgramOp.LT, _I, const(2), dtype=dtypes.int64), const(1.0, f64), const(0.0, f64))),
+      "lt",
+      "scalar-operands",
+    ),
+    (lambda: _write(alu(ProgramOp.ADD, param("x", 4, f64, "input"), const(1.0, f64))), "add", "scalar-operands"),
+    (lambda: stage(_Y, _I, alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
+    (lambda: stage(_Y, _I, reduce("add", const(1.0, f64), (_R,)) + alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
+    (
+      lambda: stage(_Y, const(0), reduce("add", const(1.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I, axis_type=AxisType.REDUCE),)), ()),
       "stage",
       "range-scope",
     ),
-    (stage(_Y, _I, const(0.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I), _I)), "stage", "range-scope"),
-    (index(param("x", 4, f64, "input"), const(0)), "index", "stage-roots"),
+    (lambda: stage(_Y, _I, const(0.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I), _I)), "stage", "range-scope"),
+    (lambda: index(param("x", 4, f64, "input"), const(0)), "index", "stage-roots"),
   ],
 )
-def test_a_malformed_node_names_its_op_and_rule(node: RangeNode, op: str, rule: str) -> None:
-  _rejects(node, op, rule)
+def test_a_malformed_node_names_its_op_and_rule(build: Callable[[], RangeNode], op: str, rule: str) -> None:
+  _rejects(build(), op, rule)
 
 
 def test_a_phase_spec_adds_its_own_rules() -> None:
