@@ -27,13 +27,14 @@ from ._common import (
   trip_count,
 )
 
-MAX_LANE_WIDTH = 8
-_LANE_WIDTHS = (1, 2, 4, MAX_LANE_WIDTH)
+type LaneCount = Literal["auto"] | Literal[1, 2, 4, 8]
 
 
-def has_two_lane_groups(count: int, width: int) -> bool:
-  """Whether the range meets the trip-count threshold for a fixed width."""
-  return count >= 2 * width
+def enough_lane_trips(count: int, lanes: LaneCount, *, elementwise: bool = False) -> bool:
+  """Whether the trip count allows widening a range this way."""
+  if lanes == "auto":
+    return count >= (4 if elementwise else 2)
+  return count >= 2 * lanes
 
 
 def _minimum(left: ProgramNode, right: ProgramNode) -> ProgramNode:
@@ -62,12 +63,11 @@ def _peak_live(body: list[ProgramNode]) -> int:
   return max(1, peak)
 
 
-def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4, 8] = "auto") -> ProgramNode:
+def widen_ranges(prog: ProgramNode, *, lanes: LaneCount = "auto") -> ProgramNode:
   """Widen independent mapped or contiguous elementwise ranges with a fixed or target-selected width."""
-  if lanes not in ("auto", *_LANE_WIDTHS):
+  if lanes not in ("auto", 1, 2, 4, 8):
     raise ValueError("lanes must be 'auto', 1, 2, 4 or 8")
 
-  min_width = 1 if lanes == "auto" else lanes
   procedures = {n.attrs["name"]: n for n in prog.args if n.op == ProgramOp.PROC}
   global_spellings = name_scope(prog)
   widths: dict[tuple[tuple[int, ...], DType], tuple[str, str]] = {}
@@ -90,7 +90,7 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
         return ProgramNode(stmt.op, (rng, *(transform(child) for child in stmt.args[1:])), stmt.attrs, dtype=stmt.dtype)
 
       count = trip_count(rng)
-      if rng.attrs.get("carried") or count is None or not has_two_lane_groups(count, min_width) or rng.args[2].attrs.get("value") != 1:
+      if rng.attrs.get("carried") or count is None or not enough_lane_trips(count, lanes) or rng.args[2].attrs.get("value") != 1:
         return recurse()
       if rng.attrs.get("mapped"):
         inner = _inline_calls(inner, procedures, spellings)
@@ -145,12 +145,12 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
         inner = [reduction]
       if not rng.attrs.get("mapped") and reduction is None and not independent:
         return recurse()
-      if lanes == "auto" and count < 4 and not rng.attrs.get("mapped") and reduction is None:
+      if lanes == "auto" and not rng.attrs.get("mapped") and reduction is None and not enough_lane_trips(count, lanes, elementwise=True):
         return recurse()
       inner = _interleave_stores(_split_pairs(inner), aliases)
       peak = _peak_live(inner)
       trip_cap = 1 << (count - 1).bit_length()
-      fits = [w for w in _LANE_WIDTHS if w <= trip_cap and (lanes == "auto" or w <= lanes)]
+      fits = [w for w in (1, 2, 4, 8) if w <= trip_cap and (lanes == "auto" or w <= lanes)]
       caps = tuple(max(w for w in fits if peak * w <= 4 * slots or w == 1) for slots in (16, 32, 64, 256))
       cap = caps[-1]
       helpers += 1

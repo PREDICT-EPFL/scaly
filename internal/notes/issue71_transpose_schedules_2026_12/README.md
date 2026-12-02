@@ -17,19 +17,60 @@ library runs within measurement noise.
 | Clang | 4 | 162.1 | 85.0 | 0.52 |
 | Clang | 8 | 162.4 | 304.5 | 1.88 |
 
-The in-place schedule emits four scalar accumulators and no explicit lane
-loops. The copied schedule widens the transpose copy, output zero fill, and
-eight-column update inside the reduction at two and four lanes. At eight
-fixed lanes only the 64-entry zero fill widens. The column loop has eight
-trips and widening requires two groups. A forced copy with `lanes="auto"`
-widens all three loops because automatic widening admits the eight-trip
-column loop and leaves the width to the C compiler.
+The in-place schedule emits four scalar accumulators. The copied schedule
+widens the transpose copy, output zero fill, and eight-column update inside
+the sum at two and four fixed lanes. At eight fixed lanes only the 64-entry
+zero fill widens. Eight columns are one group and the fixed-width trip test
+requires two.
 
-A dense floating-point matrix product copies a reused right transpose with
-unit reduction stride when its copied output-column loop meets the fixed-width
-trip-count threshold. With one lane, it reads the transpose in place. With
-`lanes="auto"`, it applies the fixed-width threshold at eight lanes, the
-widest automatic width. The 8 × 8 result therefore reads in place with
-`auto` on AVX2 and gives up the roughly 2× speedup measured at four lanes.
-At two fixed lanes the rule chooses the copy even though Clang ran it slower
-on la015.
+## Automatic width
+
+Both compilers selected eight lanes with `-march=native` on la015. The generated
+C selects eight with AVX-512 Foundation, four with AVX or a Scalable Vector
+Extension width of at least 256 bits, two with SSE2 or AArch64, and one
+otherwise. The preprocessor confirmed widths of eight, four and two in the
+three runs. The four- and two-lane overrides keep the native compiler target
+and change the generated width only.
+
+In every automatic case the copied C uses `SCALY_WIDTH_8_8_8_8` for the
+transpose copy, the zero fill and the eight-column update inside the sum.
+The in-place C uses four scalar accumulators and emits no lane helpers.
+
+| Compiler | Automatic width | In place, median ns | Copied, median ns | Copied / in place |
+| --- | --- | ---: | ---: | ---: |
+| GCC 13.3 | Native (8) | 220.8 | 126.5 | 0.57 |
+| GCC 13.3 | Forced 4 | 221.0 | 98.0 | 0.44 |
+| GCC 13.3 | Forced 2 | 221.0 | 172.4 | 0.78 |
+| Clang 20.1 | Native (8) | 161.7 | 83.4 | 0.52 |
+| Clang 20.1 | Forced 4 | 162.2 | 85.3 | 0.53 |
+| Clang 20.1 | Forced 2 | 162.4 | 198.6 | 1.22 |
+
+Each median comes from five fresh processes per schedule. The runs used
+CPU 3, the `performance` governor, boost off and `-ffp-contract=off`.
+The one-minute load was 0.51 when timing began. Both schedules passed the
+NumPy reference check before timing and produced the same bits at all three
+widths for each compiler. The [raw CSV](auto.csv) records all 30 pairs.
+Run from the repository root on an idle la015:
+
+```bash
+OPENBLAS_NUM_THREADS=1 taskset -c 3 uv run --no-sync \
+  internal/notes/issue71_transpose_schedules_2026_12/measure.py \
+  benchmarks/results/gram-auto-review --auto --repetitions 5
+```
+
+## Lowering rule
+
+For a reused right transpose whose sum reads contiguous memory and whose
+columns are strided, use the copy when the output-column loop can widen.
+Automatic widening requires four columns for this elementwise loop and lets
+the compiler select the width. A fixed width above one needs two groups of
+columns. A widened map uses its lanes across calls, so its body makes the
+copy decision at one lane.
+
+The copy wins at native width and at four lanes under both compilers. Clang
+takes 22 percent longer at two lanes with either the fixed width or the
+automatic override. The rule uses the same trip test for both compilers.
+
+A right transpose with contiguous columns stays in place. A left transpose
+with a strided sum is copied when that lets both operands read the sum
+contiguously.

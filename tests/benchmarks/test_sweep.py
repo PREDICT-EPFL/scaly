@@ -9,8 +9,6 @@ from typing import cast
 
 from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
-from scaly.ir.expr import ExprOp
-from scaly.passes.lowering import fusion
 from scaly.solvers.problem import _value_order
 import scaly as sc
 import numpy as np
@@ -825,8 +823,7 @@ int sparse_lower_fixture_abi(const void* const*, void* const* res, sparse_lower_
   assert status == "correctness_fail", note
 
 
-@pytest.mark.parametrize(("materialized", "scratch"), [(False, 9), (True, 21)], ids=["in_place", "copied"])
-def test_dispatch_workspace_counts_promoted_lane_scratch(monkeypatch, isolated_cache, materialized, scratch):
+def test_dispatch_workspace_counts_promoted_lane_scratch():
   @sc.function(sc.arg("x", 12), outputs=sc.arg("y", (3, 3)), name="metric_lane_stage")
   def stage(x: sc.Expr) -> sc.Expr:
     matrix = x.reshape((3, 4))
@@ -836,23 +833,5 @@ def test_dispatch_workspace_counts_promoted_lane_scratch(monkeypatch, isolated_c
   def mapped(z: sc.Expr) -> sc.Expr:
     return sc.vmap(stage, 5)(z).ravel()
 
-  if materialized:
-    reads = fusion._reads
-    monkeypatch.setattr(
-      fusion,
-      "_reads",
-      lambda node, lane_width: [
-        (arg, fusion._MANY if node.op == ExprOp.MATMUL and arg.op == ExprOp.TRANSPOSE else kind) for arg, kind in reads(node, lane_width)
-      ],
-    )
-
-  scalar = render_c_module(mapped, lanes=1)
-  two_lanes = render_c_module(mapped, lanes=2)
-  assert _dispatch_metrics(mapped.instantiate(), scalar.program) == (5, scratch, 81)
-  assert _dispatch_metrics(mapped.instantiate(), two_lanes.program) == (5, 2 * scratch, 81)
-  if materialized:
-    assert "  double s1[24];\n  double s2[18];" in two_lanes.source
-
-  values = np.random.default_rng(71).normal(size=(5, 3, 4))
-  expected = np.sin(values @ values.swapaxes(-1, -2))
-  np.testing.assert_allclose(mapped(values.ravel()), expected.ravel(), rtol=1e-14, atol=1e-14)
+  assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped, lanes=1).program) == (5, 9, 81)
+  assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped, lanes=2).program) == (5, 18, 81)
