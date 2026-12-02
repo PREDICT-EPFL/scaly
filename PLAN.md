@@ -19,9 +19,9 @@ State: `todo`, `running`, `merged-here` (on this branch), `pr` (its own pull req
 | P1 Sign of a zero sum | *The sign of a zero sum is not specified* | `tests/passes/lowering/test_reduce.py` (one test), `internal/notes/compiler_run_2026_11_10/tensor_operations/checks.py`, `docs/how_it_works/lowering.md` (*Arithmetic semantics*) | byte-identical | pr #549 (`ted/issue-71-signed-zero`), ready, reviewed |
 | P2 Loaded-bound reductions and float32 lanes | *Lanes on a reduction whose bounds are loaded* (loaded bounds, float32) | `passes/lowering/schedule.py`, loaded-bound guards in `passes/program/widen_ranges.py`, tests | byte-identical | merged-here; pr #552 (`ted/issue-71-loaded-reductions`), in review |
 | P3 Nested lifetimes | *Temporaries inside a nest share storage by lifetime* | `passes/program/pack_workspace.py`, tests | byte-identical | merged-here; pr #553 (`ted/issue-71-nested-lifetimes`), in review |
-| P4 Carried loop body | *A carried loop is vectorized inside one trip only* | the `auto_scalarize` choice for a carried body callee (`passes/lowering/calls.py`, `ctx.py::lower_function`), `tests/passes/test_carried_ranges.py` | probably regenerates | running |
-| P5 Transposed operand by strides | *A transposed operand is read in place or copied by its strides* | `passes/lowering/contraction.py`, `passes/lowering/fusion.py` (transpose materialization only) | regenerates | todo |
-| P6 Lanes over nests | *Strided slice copies and broadcasts become nests again*, *Derivative index maps stay affine*, seed-axis lanes | `passes/program/widen_ranges.py`, `passes/lowering/movement.py::_lower_slice`, `passes/lowering/elementwise.py`, `tests/passes/lowering/test_nest.py` | regenerates | todo, after P2 |
+| P4 Carried loop body | *A carried loop is vectorized inside one trip only* | the `auto_scalarize` choice for a carried body callee (`passes/lowering/calls.py`, `ctx.py::lower_function`), `tests/passes/test_carried_ranges.py` | byte-identical | merged-here; pr #554 (`ted/issue-71-carried-bodies`), in review |
+| P5 Transposed operand by strides | *A transposed operand is read in place or copied by its strides* | `passes/lowering/contraction.py`, `passes/lowering/fusion.py` (transpose materialization only) | regenerates | running; its Gram timing runs in P9 |
+| P6 Lanes over nests (P6a: slices and broadcasts; P6b: affine derivative maps and the seed axis) | *Strided slice copies and broadcasts become nests again*, *Derivative index maps stay affine*, seed-axis lanes | `passes/program/widen_ranges.py`, `passes/lowering/movement.py::_lower_slice`, `passes/lowering/elementwise.py`, `tests/passes/lowering/test_nest.py` | regenerates | P6a running; P6b after P6a |
 | P7 Block callees in maps, loop order | *A mapped matrix-vector product runs like a matrix product* | `passes/program/fuse_ranges.py`, `widen_ranges.py` interchange | regenerates | todo, after P6 |
 | P8 Seed-support forward helpers | maintainer's 2026-12-01 hand-over from #427 | `plans.py::plan_seed_map`, `contraction.py::_lower_supported_matmul`, `reduce.py::_lower_supported_reduce` | regenerates | todo, after P5 and #427 merges |
 | P9 Measurements | *The regressions C-79 left open*, *Alignment is measured before the ABI changes*, every timing gate | `internal/notes/issue71_<date>/` | none | todo, last |
@@ -48,6 +48,12 @@ unused-entry counts of the three helpers and edits `demand.py`, `gather.py` and 
   and a smaller slot of lane buffers may live in the unused suffix of a larger slot when no buffer
   live at the same time reaches that offset. Alternative: reorder whole-slot assignment, which
   cannot reduce horizon 6.
+- P4 (implementer's choice): with lanes on, a callee used only as a carried body keeps its
+  loops when one is a floating-point loop of at least 16 trips. Alternative: lower every carried
+  body as a root, which would remove scalarization from small steps.
+- #552 bug hunt, not acted on: a loaded range whose bounds overflow `stop - start` (impossible for
+  the compiler's monotone pattern tables), and reassociation overflowing to infinity where the
+  reference order stays finite (allowed by decision 13; stated in the description).
 - P4 found the cause on main: callees are lowered with `auto_scalarize=True`, the root without, so a
   carried body is scalarized and its trip axis cannot take lanes.
 
@@ -68,9 +74,11 @@ None yet.
 | --- | --- | --- | --- |
 | P2 | `#71 P2: lanes on loaded-bound reductions` | `ted/loaded-reduction-lanes` | 2026-12-02, done, merged here |
 | P3 | `#71 P3: nested lifetimes in pack_workspace` | `ted/reuse-nested-temporaries` | 2026-12-02, done, merged here |
-| P4 | `#71 P4: lanes inside one carried trip` | its own worktree | 2026-12-02 |
+| P4 | `#71 P4: lanes inside one carried trip` | `ted/vectorize-carried-loop-bodies` | 2026-12-02, done, merged here |
+| P5 | `#71 P5: transposed operands by strides` | its own worktree | 2026-12-02 |
+| P6a | `#71 P6a: slice copies and broadcasts as nests` | its own worktree | 2026-12-02 |
 
-Reviews running: Opus (xhigh) and sol (bug hunt) on #552 and on #553. #549 reviewed by Fable (low), fixes confirmed.
+Reviews running: Opus (xhigh) on #552, #553 and #554; sol (bug hunt) on #554. Sol's bug hunts on #552 (two notes, see below) and #553 (one fix, d1cf835f) are in. #549 reviewed by Fable (low), fixes confirmed.
 
 ## Validation
 
