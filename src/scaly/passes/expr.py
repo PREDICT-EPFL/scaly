@@ -213,7 +213,7 @@ def _reshape_identity(e: Expr) -> Expr:
 
 def _reshape_of_reshape(e: Expr) -> Expr:
   source = e.args[0].args[0]
-  if source.type.pattern is not None and e.args[0].type.pattern is None:
+  if source.type.pattern is not None and e.args[0].type.pattern is None and len(e.shape) >= 2:
     return e  # A dense intermediate drops the pattern, and rebuilding one can enumerate every batch.
   result = source.reshape(e.shape)
   return result if result.type == e.type else e

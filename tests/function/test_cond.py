@@ -392,7 +392,7 @@ def test_a_conditional_returned_in_csc_order_is_reordered():
 
   x = sparse.csr_array([[0.0, 2.0], [3.0, 0.0]])
   y = f(x)
-  assert isinstance(y, sparse.sparray)
+  assert isinstance(y, sparse.csc_array)
   np.testing.assert_array_equal(y.toarray(), x.toarray())
 
 
