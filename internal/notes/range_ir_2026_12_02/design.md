@@ -1,8 +1,10 @@
 # Range Intermediate Representation (Range IR) Loop Compiler Design
 
-**Status:** Settled design (2026-12-02), recorded as Decision 16 in
+**Status:** Settled design (2026-12-02; revised 2026-12-02 to promote Range IR to a third dialect
+in `src/scaly/ir/`), recorded as Decision 16 in
 [`core_compiler_roadmap.md`](../core_compiler_roadmap.md#decisions) and tracked in
 [#558](https://github.com/PREDICT-EPFL/scaly/issues/558) →
+[#564](https://github.com/PREDICT-EPFL/scaly/issues/564) →
 [#559](https://github.com/PREDICT-EPFL/scaly/issues/559) →
 [#560](https://github.com/PREDICT-EPFL/scaly/issues/560) →
 [#561](https://github.com/PREDICT-EPFL/scaly/issues/561) →
@@ -90,10 +92,20 @@ from Issue 1, and switched on the public API, CLI, C macros, and snapshots once 
 
 ## 2. Pipeline boundary and what stays untouched
 
-Scaly keeps its two public/verified dialects: `Expr` (`ir/expr.py`) and `ProgramNode`
-(`ir/program.py`). Range IR is **internal to `src/scaly/passes/range/`** — replacing the private
-`IterationPlan`, `FusionPlan`, `DemandPlan`, and `SeedMapPlan` structures with one hash-consed
-functional loop graph:
+Scaly moves to **three verified dialects**: `Expr` (`ir/expr.py`, whole-tensor math), `RangeNode`
+(`ir/range.py`, functional indexed iteration and scheduling), and `ProgramNode` (`ir/program.py`,
+imperative statements and memory). Range IR's vocabulary, verifier (`ir/range_spec.py`,
+`verify_range`), and assembly printer (`render_range_assembly` in `ir/text.py`) sit at Import
+Layer 1 alongside `expr` and `prog`, while its passes live in `src/scaly/passes/range/` — replacing
+the private `IterationPlan`, `FusionPlan`, `DemandPlan`, and `SeedMapPlan` structures with one
+hash-consed functional loop graph. *(Revised 2026-12-02: replaced "Scaly keeps two dialects and
+Range IR stays private inside `passes/range/`", because Range IR now owns fusion, scheduling, and
+scalarization and needs verified pass boundaries and readable assembly listings across
+[#559](https://github.com/PREDICT-EPFL/scaly/issues/559)–[#561](https://github.com/PREDICT-EPFL/scaly/issues/561).
+The dialect stays internal — nothing exported from `scaly/__init__.py` and no `docs/how_it_works/`
+changes — until [#562](https://github.com/PREDICT-EPFL/scaly/issues/562) cuts over (which re-exports
+`sc.render_range_assembly` alongside `sc.render_expr_assembly` and `sc.render_program_assembly`);
+`scaly.viz` stays out of scope while unmaintained.)*
 
 ```
 Expr (ir/expr.py, ad/, linalg/, solvers/)
@@ -132,8 +144,11 @@ superseded imperative passes in `src/scaly/passes/program/` (`scalarize.py`, `fu
 
 ## 3. Range IR vocabulary
 
-A `RangeNode` is a frozen, hash-consed dataclass `(op, args, attrs, dtype)` — the same pattern as
-`Expr` and `ProgramNode`, so `ir/match.py`'s `PatternMatcher` works on it directly. Every node
+A `RangeNode` (in `src/scaly/ir/range.py`, verified by `src/scaly/ir/range_spec.py`, printed with
+the `range.` prefix by `render_range_assembly` in `src/scaly/ir/text.py`) is a frozen, hash-consed
+dataclass `(op, args, attrs, dtype)` — the same pattern as `Expr` and `ProgramNode`, so
+`ir/match.py`'s `PatternMatcher` works on it directly. Scalar compute reuses `ProgramOp`'s
+`SCALAR_OPS` (`op: RangeOp | ProgramOp`) rather than duplicating scalar math ops. Every node
 represents a **pointwise value parameterized by the free `RANGE` nodes in its subgraph**, except
 `STAGE`, `SPARSE_CONTRACT`, `SCATTER_ADD`, `CALL`, and `CARRIED_LOOP`, which represent explicit
 storage or control boundaries.
@@ -508,28 +523,30 @@ Bufferization lowers the scheduled, expanded `RangeGraph` into verified `Program
 
 ## 8. Cutover plan and issue breakdown
 
-The rebuild decomposes cleanly into **five sequential issues**, one per vertical slice, built
-alongside the frozen legacy stack behind an internal-only switch (never published in docs or API)
-until Issue 5 flips the default and deletes the old passes.
+The rebuild decomposes cleanly into **six sequential issues**, built alongside the frozen legacy
+stack behind an internal-only switch (never published in user docs or public API) until
+[#562](https://github.com/PREDICT-EPFL/scaly/issues/562) flips the default and deletes the old
+passes.
 
-Why shadow-build through Issues 1–4 and cut over once in Issue 5:
-- Zero C snapshot churn and zero regressions on `main` during Issues 1–4; unblocked solver and
+Why shadow-build through [#558](https://github.com/PREDICT-EPFL/scaly/issues/558)–[#561](https://github.com/PREDICT-EPFL/scaly/issues/561) and cut over once in [#562](https://github.com/PREDICT-EPFL/scaly/issues/562):
+- Zero C snapshot churn and zero regressions on `main` during the shadow build; unblocked solver and
   example work ([#538](https://github.com/PREDICT-EPFL/scaly/issues/538),
   [#543](https://github.com/PREDICT-EPFL/scaly/issues/543),
   [#544](https://github.com/PREDICT-EPFL/scaly/issues/544),
   [#531](https://github.com/PREDICT-EPFL/scaly/issues/531),
   [#492](https://github.com/PREDICT-EPFL/scaly/issues/492)) never gets disrupted.
 - Every slice has concrete, executable differential and structural tests against NumPy and against
-  `main`, so each pull request delivers one coherent, reviewable result (~500–900 lines).
-- C snapshots regenerate **once**, in Issue 5, paired with one complete `la015` benchmark study.
+  `main`, so each pull request delivers one coherent, reviewable result (~300–900 lines).
+- C snapshots regenerate **once**, in [#562](https://github.com/PREDICT-EPFL/scaly/issues/562), paired with one complete `la015` benchmark study.
 
-| Issue | Vertical slice | New modules (`passes/range/`) | Coherent result & verification gates |
+| Issue | Vertical slice | New / updated modules | Coherent result & verification gates |
 | --- | --- | --- | --- |
-| **[#558](https://github.com/PREDICT-EPFL/scaly/issues/558)** | **Range IR core, symbolic index algebra, dense/sparse `rangeify`, and basic bufferizer** | `ir.py`, `symbolic.py`, `index_map.py`, `rangeify.py`, `bufferize.py` | End-to-end `Expr -> RangeGraph -> ProgramNode -> C` for all dense ops, movement, reductions, dense `MATMUL`, static `GATHER`/`SCATTER` relational pullback, and stored sparse ops (CSR/CSC layout propagation). Zero `/` or `%` on slices/broadcasts/demanded boxes; chain M = 9 Hessian builds with zero dense buffer; CSR→CSC `2*tanh(sin(x))` fuses (folds [#473](https://github.com/PREDICT-EPFL/scaly/issues/473)); differential pass against NumPy on all non-control-flow lowering tests. |
-| **[#559](https://github.com/PREDICT-EPFL/scaly/issues/559)** | **Control flow, `SPARSE_CONTRACT`, periodic maps, and cost-based `remove_stage`** | `contract.py`, `remove_stage.py`, `rangeify.py` extensions | Full `ExprOp` coverage (`LOOP`/`vmap`, `COND`, `CALL`, `EXTERN`, `PRINT`), associative carry-to-`REDUCE` promotion (`trisolve` backward dot), `while_loop` invariant hoisting and non-canonical sparse carries, Gustavson/sampled/batched sparse `MATMUL` (lowering half of [#403](https://github.com/PREDICT-EPFL/scaly/issues/403)), piecewise-affine & periodic static map compression (folds [#446](https://github.com/PREDICT-EPFL/scaly/issues/446)), and cost-based `remove_stage`. **100% functional parity**: entire 5,600+ pytest suite passes when routed through Range IR (`vector_width=1`), and Fatrop M = 6 fusion loss from [#452](https://github.com/PREDICT-EPFL/scaly/pull/452) is recovered. |
-| **[#560](https://github.com/PREDICT-EPFL/scaly/issues/560)** | **Pre-bufferization scheduler and scalarization (`VECTOR` vs `UNROLL`)** | `schedule.py`, `expand.py` | Unified axis ordering, contraction staging (`X @ W.T` matches `vmap(W @ x)`), transpose-copy scheduling without the 8-lane cliff, `VECTOR` vectorization (outer mapped, standalone dense, seed axes, loaded-bound & dense reductions/extrema, carried bodies), budgeted `UNROLL` scalarization, and static carried-loop partial evaluation preserving [#470](https://github.com/PREDICT-EPFL/scaly/issues/470)/[#496](https://github.com/PREDICT-EPFL/scaly/issues/496). Folds [#71](https://github.com/PREDICT-EPFL/scaly/issues/71), ports all 28 slice 1–3 tests from [`harvested_issue71_tests.patch`](harvested_issue71_tests.patch); Fatrop M = 6 November Hessian **under 912 µs** on `la015`. |
-| **[#561](https://github.com/PREDICT-EPFL/scaly/issues/561)** | **Destination passing, in-place reuse, and vector-aware lifetime packing** | `bufferize.py` completion, `pack_workspace.py` cleanup | View-aware output forwarding (`vmap` without `.ravel()` has zero staging copy), in-place loop carries, scatter targets, and `mode="fill"` reuse (folds [#532](https://github.com/PREDICT-EPFL/scaly/issues/532) and [#376](https://github.com/PREDICT-EPFL/scaly/issues/376)), dead zero-fill & identity-reorder elision, and chunk-scoped vector storage. Ports the 6 lifetime tests from [`harvested_issue71_tests.patch`](harvested_issue71_tests.patch), eliminates the `YAO`/`CVXQP1_M` copy storm, and fixes the `c`-dialect interleaved-lane `memset` bug. |
-| **[#562](https://github.com/PREDICT-EPFL/scaly/issues/562)** | **Cutover, legacy deletion, snapshot regeneration, and benchmark gate** | Default switch; delete retired `passes/lowering/` & `passes/program/` modules | Flip default compiler pipeline to Range IR, delete ~5,000+ lines of superseded lowering/program passes, rename `lanes=` / `--lanes` / `SCALY_LANES` → `vector_width=` / `--vector-width` / `SCALY_VECTOR_WIDTH` across `BuildRecipe`, CLI, codegen, and docs (retiring "lane widening" → "vectorization"), update `docs/how_it_works/` and `docs/dev/codebase.md`, regenerate the 11 C snapshots once, and pass the full `la015` benchmark gate against `e7f80e1f` (closing [#481](https://github.com/PREDICT-EPFL/scaly/issues/481)). Folds [#467](https://github.com/PREDICT-EPFL/scaly/issues/467); unblocks [#74](https://github.com/PREDICT-EPFL/scaly/issues/74). |
+| **[#558](https://github.com/PREDICT-EPFL/scaly/issues/558)** *(done, `160f5b8f`)* | **Range IR core, symbolic index algebra, dense/sparse `rangeify`, and basic bufferizer** | `passes/range/{ir,symbolic,index_map,rangeify,bufferize}.py` | End-to-end `Expr -> RangeNode -> ProgramNode -> C` for all dense ops, movement, reductions, dense `MATMUL`, static `GATHER`/`SCATTER` relational pullback, and stored sparse ops (CSR/CSC layout propagation). Zero `/` or `%` on slices/broadcasts/demanded boxes; chain M = 9 Hessian builds with zero dense buffer; CSR→CSC `2*tanh(sin(x))` fuses (folds [#473](https://github.com/PREDICT-EPFL/scaly/issues/473)); differential pass against NumPy on all non-control-flow lowering tests. |
+| **[#564](https://github.com/PREDICT-EPFL/scaly/issues/564)** | **Promote Range IR to a third IR dialect with verifier and assembly printer** | `ir/range.py` (moved from `passes/range/ir.py`), `ir/range_spec.py`, `ir/text.py` (`render_range_assembly`), `docs/dev/{codebase,conventions}.md` | Moves `RangeNode`/`RangeOp`/`RangeDomain`/`AxisType` to Import Layer 1 (`ir/range.py`, sharing `ProgramOp`'s `SCALAR_OPS`), adds `Spec`-based `verify_range` (with phase hook) wired before `bufferize`, adds deterministic `range.` textual assembly in `ir/text.py`, keeps dialect internal (no `scaly/__init__.py`, `docs/how_it_works/`, or `scaly.viz` edits) and snapshots byte-identical. |
+| **[#559](https://github.com/PREDICT-EPFL/scaly/issues/559)** | **Control flow, `SPARSE_CONTRACT`, periodic maps, and cost-based `remove_stage`** | `passes/range/{contract,remove_stage,rangeify}.py`; extend `ir/{range,range_spec,text}.py` | Full `ExprOp` coverage (`LOOP`/`vmap`, `COND`, `CALL`, `EXTERN`, `PRINT`), associative carry-to-`REDUCE` promotion (`trisolve` backward dot), `while_loop` invariant hoisting and non-canonical sparse carries, Gustavson/sampled/batched sparse `MATMUL` (lowering half of [#403](https://github.com/PREDICT-EPFL/scaly/issues/403)), piecewise-affine & periodic static map compression (folds [#446](https://github.com/PREDICT-EPFL/scaly/issues/446)), and cost-based `remove_stage`. **100% functional parity**: entire 5,600+ pytest suite passes when routed through Range IR (`vector_width=1`), `verify_range` passes after `rangeify` and `remove_stage`, and Fatrop M = 6 fusion loss from [#452](https://github.com/PREDICT-EPFL/scaly/pull/452) is recovered. |
+| **[#560](https://github.com/PREDICT-EPFL/scaly/issues/560)** | **Pre-bufferization scheduler and scalarization (`VECTOR` vs `UNROLL`)** | `passes/range/{schedule,expand}.py`; extend `ir/{range,range_spec,text}.py` | Unified axis ordering, contraction staging (`X @ W.T` matches `vmap(W @ x)`), transpose-copy scheduling without the 8-lane cliff, `VECTOR` vectorization (outer mapped, standalone dense, seed axes, loaded-bound & dense reductions/extrema, carried bodies), budgeted `UNROLL` scalarization, static carried-loop partial evaluation preserving [#470](https://github.com/PREDICT-EPFL/scaly/issues/470)/[#496](https://github.com/PREDICT-EPFL/scaly/issues/496), and post-`schedule`/`expand_unroll` `verify_range` invariants. Folds [#71](https://github.com/PREDICT-EPFL/scaly/issues/71), ports all 28 slice 1–3 tests from [`harvested_issue71_tests.patch`](harvested_issue71_tests.patch); Fatrop M = 6 November Hessian **under 912 µs** on `la015`. |
+| **[#561](https://github.com/PREDICT-EPFL/scaly/issues/561)** | **Destination passing, in-place reuse, and vector-aware lifetime packing** | `passes/range/bufferize.py`, `pack_workspace.py`; update `ir/{range,range_spec,text}.py` as needed | View-aware output forwarding (`vmap` without `.ravel()` has zero staging copy), in-place loop carries, scatter targets, and `mode="fill"` reuse (folds [#532](https://github.com/PREDICT-EPFL/scaly/issues/532) and [#376](https://github.com/PREDICT-EPFL/scaly/issues/376)), dead zero-fill & identity-reorder elision, and chunk-scoped vector storage. Ports the 6 lifetime tests from [`harvested_issue71_tests.patch`](harvested_issue71_tests.patch), eliminates the `YAO`/`CVXQP1_M` copy storm, and fixes the `c`-dialect interleaved-lane `memset` bug. |
+| **[#562](https://github.com/PREDICT-EPFL/scaly/issues/562)** | **Cutover, three-dialect docs, legacy deletion, snapshot regeneration, and benchmark gate** | Default switch; delete retired `passes/lowering/` & `passes/program/` modules; update `docs/how_it_works/` | Flip default compiler pipeline to Range IR, delete ~5,000+ lines of superseded lowering/program passes, rename `lanes=` / `--lanes` / `SCALY_LANES` → `vector_width=` / `--vector-width` / `SCALY_VECTOR_WIDTH` across `BuildRecipe`, CLI, codegen, and docs (retiring "lane widening" → "vectorization"), update `docs/how_it_works/` to three dialects (`expr` → `range` → `prog`) and `docs/dev/codebase.md`, re-export `sc.render_range_assembly` from `scaly/__init__.py`, regenerate the 11 C snapshots once, and pass the full `la015` benchmark gate against `e7f80e1f` (closing [#481](https://github.com/PREDICT-EPFL/scaly/issues/481)). Folds [#467](https://github.com/PREDICT-EPFL/scaly/issues/467); unblocks [#74](https://github.com/PREDICT-EPFL/scaly/issues/74). |
 
 ---
 
@@ -574,3 +591,16 @@ Confirmed by the maintainer on 2026-12-02; ready for `record-decisions`:
      [#403](https://github.com/PREDICT-EPFL/scaly/issues/403) (narrowed to `ad/sparsity.py`; lowering half in [#559](https://github.com/PREDICT-EPFL/scaly/issues/559)),
      [#481](https://github.com/PREDICT-EPFL/scaly/issues/481) (blocked by [#562](https://github.com/PREDICT-EPFL/scaly/issues/562), closed by its `la015` gate),
      [#74](https://github.com/PREDICT-EPFL/scaly/issues/74) (blocked by [#562](https://github.com/PREDICT-EPFL/scaly/issues/562)).
+8. **Third IR dialect in `src/scaly/ir/` (added 2026-12-02, tracked in [#564](https://github.com/PREDICT-EPFL/scaly/issues/564)).**
+   Promote Range IR from `passes/range/ir.py` to Scaly's third dialect in `src/scaly/ir/range.py`,
+   `src/scaly/ir/range_spec.py` (`verify_range`, using `ir/spec.py` with a phase hook), and
+   `render_range_assembly` in `src/scaly/ir/text.py` (Import Layer 1) immediately after
+   [#558](https://github.com/PREDICT-EPFL/scaly/issues/558) (`160f5b8f`) and before
+   [#559](https://github.com/PREDICT-EPFL/scaly/issues/559). Keep reusing `ProgramOp`'s
+   `SCALAR_OPS` (`RangeOp | ProgramOp`) so adding a scalar op stays a three-file change. Keep the
+   dialect internal (no `scaly/__init__.py` exports and no `docs/how_it_works/` updates) until
+   [#562](https://github.com/PREDICT-EPFL/scaly/issues/562) switches the architecture docs to three
+   dialects and re-exports `sc.render_range_assembly` alongside `sc.render_expr_assembly` and
+   `sc.render_program_assembly`; leave `scaly.viz` out of scope while unmaintained. *Replaced the earlier "internal to
+   `passes/range/` with no verifier or text form" framing so [#559](https://github.com/PREDICT-EPFL/scaly/issues/559)–[#561](https://github.com/PREDICT-EPFL/scaly/issues/561)
+   build on verified pass boundaries and readable assembly listings from day one.*

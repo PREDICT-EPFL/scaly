@@ -62,15 +62,14 @@ What planning, implementing or reviewing a Scaly change needs to know, whatever 
   notes in `internal/notes/`. Compiler work also reads `internal/notes/compiler_maintenance_context.md`
   and *Where to add things* in `docs/dev/codebase.md`.
 - **Freeze (2026-12-02).** `src/scaly/passes/lowering/` and `src/scaly/passes/program/` are frozen
-  while the loop compiler is rebuilt around a Range IR (`internal/notes/range_ir_2026_12_02/design.md`,
+  while the loop compiler is rebuilt around the Range dialect (`internal/notes/range_ir_2026_12_02/design.md`,
   tracked in [#558](https://github.com/PREDICT-EPFL/scaly/issues/558) →
+  [#564](https://github.com/PREDICT-EPFL/scaly/issues/564) →
   [#559](https://github.com/PREDICT-EPFL/scaly/issues/559) →
   [#560](https://github.com/PREDICT-EPFL/scaly/issues/560) →
   [#561](https://github.com/PREDICT-EPFL/scaly/issues/561) →
   [#562](https://github.com/PREDICT-EPFL/scaly/issues/562)). Do not edit the frozen packages
-  outside that sequence (only finishing queued pull requests
-  [#549](https://github.com/PREDICT-EPFL/scaly/pull/549) and
-  [#551](https://github.com/PREDICT-EPFL/scaly/pull/551) is exempt). Work outside lowering and
+  outside that sequence. Work outside lowering and
   program passes (`ir/expr.py`, `ad/`, `linalg/`, `solvers/`, `codegen/`, `examples/`) stays
   unblocked.
 - **Checks.** `wt hook pre-merge --yes` runs everything a merge needs: `ty`, both Ruff checks, the
@@ -130,8 +129,8 @@ Identifier spellings, several of which reach the generated C:
 - `_grad`, `_jac`, `_hess` — never `_gradient`, `_jacobian`, `_hessian`. The long forms exist only
   as the user-facing wrappers `sc.gradient`, `sc.jacobian`, `sc.hessian`.
 - `zprev`, `z`, `znext` for multistage stage variables — never `zm`/`zp`.
-- `Expr*` for expression-dialect names, `Program*` for program-dialect names. There is no third
-  vocabulary; "semantic IR" and the `P`-prefixed spellings are gone.
+- `Expr*` for expression-dialect names, `Range*` for range-dialect names, and `Program*` for
+  program-dialect names. Retired names ("semantic IR" and the `P`-prefixed spellings) stay gone.
 - Derived outputs are `{kind}_{of}_{wrt}`. These become C symbols and the sparsity-table prefixes in
   the generated header, so renaming one moves symbols in everyone's build.
 

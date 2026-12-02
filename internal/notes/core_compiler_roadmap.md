@@ -195,30 +195,43 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
     `BuildRecipe` fields `cpu`, `lanes`, `dialect`, `vector_libm`, `reciprocal`, one added per
     need), because the thresholds an expert tunes per chip are too many to stay flat fields and
     most follow from a few hardware facts.*
-16. **Range IR loop compiler, vectorization terminology, and `vector_width=` (settled 2026-12-02;
-    design in [`range_ir_2026_12_02/design.md`](range_ir_2026_12_02/design.md)).** Lowering moves
-    through an internal hash-consed functional Range IR (`src/scaly/passes/range/`) between `Expr`
-    and `ProgramNode`: five typed range domains (`Dense`, `Compressed`, `SparseSlot`, `Mapped`,
-    `Carried`), symbolic index algebra (`divandmod`, interval bounds, piecewise-affine and periodic
-    static index maps, static scatter-gather relational pullback), unified range propagation and
-    cost-based `remove_stage`, one pre-bufferization scheduler driven by an internal
-    `ScheduleTarget` choosing directly among **vectorization** (`VECTOR`), **scalarization**
-    (`UNROLL`, including static carried-loop partial evaluation), and **looping**
-    (`LOOP`/`REDUCE`/`CARRIED`), explicit `SPARSE_CONTRACT` for Gustavson/sampled/batched sparse
-    products, and view-aware destination passing + in-place bufferization. Retire "lane widening"
-    and `widen_ranges` in favor of **vectorization** vs **scalarization**, and rename `lanes=` /
-    `--lanes` / `SCALY_LANES` to `vector_width=` / `--vector-width` / `SCALY_VECTOR_WIDTH` (used
-    inside `passes/range/` from the first slice, and switched on the public API, CLI, C macros,
-    docs, and snapshots once at cutover). Build `passes/range/` in parallel behind an internal
-    switch across four sequential issues (zero snapshot churn, zero disruption to unblocked work),
-    then cut over, delete the superseded `passes/lowering/` and `passes/program/` passes, and
-    regenerate the 11 C snapshots once in the fifth issue. *Rejected alternatives: continuing to
-    patch the 7,402-line imperative lowering and program-pass stack (interacting phase-ordering
-    regressions across fusion, scalarization, widening, and workspace packing); incremental
-    op-by-op replacement (repeated adapter glue and snapshot churn); synthesizing Gustavson sparse
-    workspaces from pull-based `REDUCE` (explicit `SPARSE_CONTRACT` guarantees O(nnz) work and can
-    be revisited later); keeping `lanes=` on the public API (`vector_width=` is clearer to users
-    outside SIMD compiler work).*
+16. **Range IR dialect, loop compiler, vectorization terminology, and `vector_width=` (settled
+    2026-12-02; revised 2026-12-02; design in
+    [`range_ir_2026_12_02/design.md`](range_ir_2026_12_02/design.md)).** Lowering moves through a
+    third hash-consed functional IR dialect — the Range dialect (`src/scaly/ir/range.py`,
+    `src/scaly/ir/range_spec.py`, `render_range_assembly` in `src/scaly/ir/text.py`, Import Layer 1;
+    passes in `src/scaly/passes/range/`) — between `Expr` and `ProgramNode`, sharing `ProgramOp`'s
+    scalar op subset (`RangeOp | ProgramOp`) rather than duplicating scalar ops: five typed range
+    domains (`Dense`, `Compressed`, `SparseSlot`, `Mapped`, `Carried`), symbolic index algebra
+    (`divandmod`, interval bounds, piecewise-affine and periodic static index maps, static
+    scatter-gather relational pullback), unified range propagation and cost-based `remove_stage`,
+    one pre-bufferization scheduler driven by an internal `ScheduleTarget` choosing directly among
+    **vectorization** (`VECTOR`), **scalarization** (`UNROLL`, including static carried-loop partial
+    evaluation), and **looping** (`LOOP`/`REDUCE`/`CARRIED`), explicit `SPARSE_CONTRACT` for
+    Gustavson/sampled/batched sparse products, and view-aware destination passing + in-place
+    bufferization. The Range dialect stays internal (nothing exported from `scaly/__init__.py` and
+    no `docs/how_it_works/` edits) until cutover in `#562`, when `docs/how_it_works/` switches to
+    three dialects (`expr` -> `range` -> `prog`) and `sc.render_range_assembly` is re-exported
+    alongside `sc.render_expr_assembly` and `sc.render_program_assembly`. Retire "lane widening" and `widen_ranges` in favor
+    of **vectorization** vs **scalarization**, and rename `lanes=` / `--lanes` / `SCALY_LANES` to
+    `vector_width=` / `--vector-width` / `SCALY_VECTOR_WIDTH` (used inside `passes/range/` from the
+    first slice, and switched on the public API, CLI, C macros, docs, and snapshots once at
+    cutover). Build `passes/range/` in parallel behind an internal switch across `#558`, `#564`, and
+    `#559`–`#561` (zero snapshot churn, zero disruption to unblocked work), then cut over, delete
+    the superseded `passes/lowering/` and `passes/program/` passes, and regenerate the 11 C
+    snapshots once in `#562`. *Revised 2026-12-02: promoted Range IR from an internal module in
+    `passes/range/ir.py` (with no verifier or text form) to a third dialect in `src/scaly/ir/`
+    (`#564`, before `#559`; `scaly.viz` deferred while unmaintained), because Range IR now owns
+    fusion, scheduling, and scalarization and needs verified pass boundaries (`verify_range`) and
+    stable assembly listings (`render_range_assembly`) across `#559`–`#561`. Rejected: waiting until
+    `#562` to promote it (forfeits verifier checks during `#559`–`#561` and moves files later) or
+    copying `ProgramOp`'s scalar ops into `RangeOp` (breaks the three-file scalar-op rule). Earlier
+    rejected alternatives: continuing to patch the 7,402-line imperative lowering and program-pass
+    stack (interacting phase-ordering regressions across fusion, scalarization, widening, and
+    workspace packing); incremental op-by-op replacement (repeated adapter glue and snapshot churn);
+    synthesizing Gustavson sparse workspaces from pull-based `REDUCE` (explicit `SPARSE_CONTRACT`
+    guarantees O(nnz) work and can be revisited later); keeping `lanes=` on the public API
+    (`vector_width=` is clearer to users outside SIMD compiler work).*
 
 ## The core language
 
@@ -252,17 +265,19 @@ What devrush's registered ops needed from the compiler, and the core capability 
 ## Order of work
 
 > **Freeze & Range IR rebuild (2026-12-02).** `src/scaly/passes/lowering/` and
-> `src/scaly/passes/program/` are frozen while the loop compiler is rebuilt in parallel under
-> `src/scaly/passes/range/` (Decision 16, [`range_ir_2026_12_02/design.md`](range_ir_2026_12_02/design.md),
-> harvested `#71` tests and measurements in [`range_ir_2026_12_02/harvested_issue71_gates.md`](range_ir_2026_12_02/harvested_issue71_gates.md)).
-> Sequential execution chain: `#558` (core + dense/sparse rangeify) -> `#559` (control flow,
-> `SPARSE_CONTRACT`, periodic maps, `remove_stage`) -> `#560` (vectorization, scalarization, static
-> loop partial evaluation) -> `#561` (destination passing, in-place reuse, chunk-scoped lifetimes)
-> -> `#562` (cutover, `vector_width=` rename, legacy deletion, single snapshot regeneration, `#481`
-> benchmark gate). Superseded issues (`#71`, `#532`, `#376`, `#473`, `#446`, `#467`) are folded into
-> that chain; `#403` narrows to `ad/sparsity.py`, and `#74` and `#481` wait on `#562`. Only queued
-> pull requests `#549` and `#551` are exempt from the freeze. Work outside lowering and program
-> passes (`ir/expr.py`, `ad/`, `linalg/`, `solvers/`, `codegen/`, `examples/`) remains unblocked.
+> `src/scaly/passes/program/` are frozen while the loop compiler is rebuilt around the Range
+> dialect (`src/scaly/ir/range.py`, `src/scaly/ir/range_spec.py`, `src/scaly/passes/range/`,
+> Decision 16, [`range_ir_2026_12_02/design.md`](range_ir_2026_12_02/design.md), harvested `#71`
+> tests and measurements in [`range_ir_2026_12_02/harvested_issue71_gates.md`](range_ir_2026_12_02/harvested_issue71_gates.md)).
+> Sequential execution chain: `#558` (core + dense/sparse rangeify, merged at `160f5b8f`) -> `#564`
+> (promote to third dialect in `ir/range.py`, `ir/range_spec.py`, `ir/text.py`) -> `#559` (control
+> flow, `SPARSE_CONTRACT`, periodic maps, `remove_stage`) -> `#560` (vectorization, scalarization,
+> static loop partial evaluation) -> `#561` (destination passing, in-place reuse, chunk-scoped
+> lifetimes) -> `#562` (cutover, three-dialect docs, `vector_width=` rename, legacy deletion, single
+> snapshot regeneration, `#481` benchmark gate). Superseded issues (`#71`, `#532`, `#376`, `#473`,
+> `#446`, `#467`) are folded into that chain; `#403` narrows to `ad/sparsity.py`, and `#74` and
+> `#481` wait on `#562`. Work outside lowering and program passes (`ir/expr.py`, `ad/`, `linalg/`,
+> `solvers/`, `codegen/`, `examples/`) remains unblocked.
 
 Revised 2026-10-22. The 2026-10-01 order ended milestone 1 with loops, so that generated solvers
 could start early. On main those solvers would have run without fusion, lanes or blocked kernels,
