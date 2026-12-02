@@ -83,5 +83,6 @@ def test_chain_m9_hessian_stage_reaches_the_october_operation_count() -> None:
   # where 58,541 and 2.32 MB came from stage-independent terminal entries keeping the stage whole.
   kernel, _, _ = _descriptor_kernel(chain.chain_nlp(9, 40), "hess")
   module = render_c_module(kernel)
-  assert _dispatch_metrics(module.fun, module.program)[2] <= 47_000
+  operations = _dispatch_metrics(module.fun, module.program)[2]
+  assert isinstance(operations, int) and operations <= 47_000
   assert len(module.body.encode()) <= 1_650_000
