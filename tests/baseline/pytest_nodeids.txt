@@ -4574,6 +4574,9 @@ tests/passes/lowering/test_calls.py::test_loop_residuals_precede_the_count_and_t
 tests/passes/lowering/test_calls.py::test_multi_output_map_uses_one_loop_and_matches_numpy[0]
 tests/passes/lowering/test_calls.py::test_multi_output_map_uses_one_loop_and_matches_numpy[5]
 tests/passes/lowering/test_calls.py::test_nested_scan_work_is_included_in_outer_budget
+tests/passes/lowering/test_calls.py::test_round_trip_argument_shares_one_invocation[pack]
+tests/passes/lowering/test_calls.py::test_round_trip_argument_shares_one_invocation[reshape]
+tests/passes/lowering/test_calls.py::test_round_trip_argument_shares_one_invocation[values]
 tests/passes/lowering/test_calls.py::test_small_static_triangle_folds_masked_terms
 tests/passes/lowering/test_calls.py::test_sparse_siblings_preserve_each_declared_layout[0]
 tests/passes/lowering/test_calls.py::test_sparse_siblings_preserve_each_declared_layout[5]
@@ -5201,6 +5204,7 @@ tests/passes/test_expr.py::test_cse_merges_equivalent_subgraphs
 tests/passes/test_expr.py::test_gather_with_identity_indices_is_a_reshape
 tests/passes/test_expr.py::test_matmul_with_ones_vector_becomes_sums
 tests/passes/test_expr.py::test_simplify_constant_folds_erf
+tests/passes/test_expr.py::test_simplify_folds_a_reshape_of_a_reshape_into_one
 tests/passes/test_expr.py::test_simplify_folds_matrix_transpose_into_matmul
 tests/passes/test_expr.py::test_simplify_keeps_hint_when_replacement_is_declared_input[block]
 tests/passes/test_expr.py::test_simplify_keeps_hint_when_replacement_is_declared_input[opaque]
