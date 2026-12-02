@@ -16,10 +16,10 @@ State: `todo`, `running`, `merged-here` (on this branch), `pr` (its own pull req
 
 | Part | Examples served | Owns | Snapshots | State |
 | --- | --- | --- | --- | --- |
-| P1 Sign of a zero sum | *The sign of a zero sum is not specified* | `tests/passes/lowering/test_reduce.py` (one test), `internal/notes/compiler_run_2026_11_10/tensor_operations/checks.py`, `docs/how_it_works/lowering.md` (*Arithmetic semantics*) | byte-identical | todo (me) |
-| P2 Loaded-bound reductions and float32 lanes | *Lanes on a reduction whose bounds are loaded* (loaded bounds, float32) | `passes/lowering/schedule.py`, loaded-bound guards in `passes/program/widen_ranges.py`, tests | regenerates | todo |
-| P3 Nested lifetimes | *Temporaries inside a nest share storage by lifetime* | `passes/program/pack_workspace.py`, tests | regenerates | todo |
-| P4 Carried loop body | *A carried loop is vectorized inside one trip only* | `passes/program/scalarize.py` policy for a carried body callee, `tests/passes/test_carried_ranges.py` | probably regenerates | todo |
+| P1 Sign of a zero sum | *The sign of a zero sum is not specified* | `tests/passes/lowering/test_reduce.py` (one test), `internal/notes/compiler_run_2026_11_10/tensor_operations/checks.py`, `docs/how_it_works/lowering.md` (*Arithmetic semantics*) | byte-identical | pr #549 (`ted/issue-71-signed-zero`), in review |
+| P2 Loaded-bound reductions and float32 lanes | *Lanes on a reduction whose bounds are loaded* (loaded bounds, float32) | `passes/lowering/schedule.py`, loaded-bound guards in `passes/program/widen_ranges.py`, tests | byte-identical | merged-here; pr #552 (`ted/issue-71-loaded-reductions`), in review |
+| P3 Nested lifetimes | *Temporaries inside a nest share storage by lifetime* | `passes/program/pack_workspace.py`, tests | regenerates | running |
+| P4 Carried loop body | *A carried loop is vectorized inside one trip only* | the `auto_scalarize` choice for a carried body callee (`passes/lowering/calls.py`, `ctx.py::lower_function`), `tests/passes/test_carried_ranges.py` | probably regenerates | running |
 | P5 Transposed operand by strides | *A transposed operand is read in place or copied by its strides* | `passes/lowering/contraction.py`, `passes/lowering/fusion.py` (transpose materialization only) | regenerates | todo |
 | P6 Lanes over nests | *Strided slice copies and broadcasts become nests again*, *Derivative index maps stay affine*, seed-axis lanes | `passes/program/widen_ranges.py`, `passes/lowering/movement.py::_lower_slice`, `passes/lowering/elementwise.py`, `tests/passes/lowering/test_nest.py` | regenerates | todo, after P2 |
 | P7 Block callees in maps, loop order | *A mapped matrix-vector product runs like a matrix product* | `passes/program/fuse_ranges.py`, `widen_ranges.py` interchange | regenerates | todo, after P6 |
@@ -40,6 +40,13 @@ unused-entry counts of the three helpers and edits `demand.py`, `gather.py` and 
 
 ## Decisions
 
+- P2 (implementer's choice): loaded-bound sums are split in `widen_ranges`, so the number of partial
+  sums follows the requested lane count (4 under `auto`); the partial sums are scalars in the
+  kernel's dtype. Alternative: fix the width during lowering in `schedule.py`, as #45 does for its
+  output-axis lanes.
+- P4 found the cause on main: callees are lowered with `auto_scalarize=True`, the root without, so a
+  carried body is scalarized and its trip axis cannot take lanes.
+
 - Failing tests are written by the part that implements them, as its first commit, and shown to
   fail on main in its report. Alternative: write every example's test on this branch before
   delegating, which would front-load eight areas of reading into one thread.
@@ -53,4 +60,14 @@ None yet.
 
 ## Subagents
 
-None running.
+| Part | Thread | Branch | Started |
+| --- | --- | --- | --- |
+| P2 | `#71 P2: lanes on loaded-bound reductions` | `ted/loaded-reduction-lanes` | 2026-12-02, done, merged here |
+| P3 | `#71 P3: nested lifetimes in pack_workspace` | its own worktree | 2026-12-02 |
+| P4 | `#71 P4: lanes inside one carried trip` | its own worktree | 2026-12-02 |
+
+Reviews running: Fable (low) on #549; Opus (xhigh) and sol (bug hunt) on #552.
+
+## Validation
+
+- `wt hook pre-merge --yes` passed at 757b84c7 (P1 and P2 merged): 5,676 passed, 18 skipped.
