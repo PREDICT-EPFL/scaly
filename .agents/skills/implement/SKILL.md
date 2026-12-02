@@ -226,7 +226,7 @@ The title states the result in plain words. It becomes the commit on main.
 
 ## 8. Until it merges
 
-Watch the pull request with `watch_pull_request` and `until: "merged"`, and keep the watch between
+Watch the pull request with `watch_pull_request` and `until: "checks"`, and keep the watch between
 turns.
 
 - **CI fails:** fix and push. A failure the project lists as a known flake gets one rerun with
