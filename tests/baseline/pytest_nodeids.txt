@@ -4950,7 +4950,12 @@ tests/passes/lowering/test_reduce.py::test_sum_mean_every_axis_subset[scalar-sha
 tests/passes/lowering/test_reduce.py::test_sum_mean_every_axis_subset[scalar-shape4]
 tests/passes/lowering/test_schedule.py::test_blocked_sum_has_typed_lanes_and_a_remainder[float32]
 tests/passes/lowering/test_schedule.py::test_blocked_sum_has_typed_lanes_and_a_remainder[float64]
-tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[16-auto-True]
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[8-1-False]
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[8-2-True]
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[8-4-True]
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[8-8-False]
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[8-auto-False]
 tests/passes/lowering/test_schedule.py::test_loaded_extrema_have_lanes_and_propagate_nan[max]
 tests/passes/lowering/test_schedule.py::test_loaded_extrema_have_lanes_and_propagate_nan[min]
 tests/passes/lowering/test_schedule.py::test_mapped_sums_keep_scalar_accumulators_in_their_procedure

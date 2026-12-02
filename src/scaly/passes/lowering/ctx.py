@@ -18,6 +18,7 @@ from ...function.tree import flat_tree
 from ...ir.layout import SparseLayout, sparse_layout
 from ..program import ProgramObserver, optimize_program
 from ..program._common import rebuild_program, substitute_var, trip_count
+from ..program.widen_ranges import MAX_LANE_WIDTH
 from ...ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
 from ...ir.program_spec import verify_program
 from ...ir.support import Support, _make_support, support_indices, specialize_support
@@ -93,7 +94,8 @@ def lower_function(
   fun = as_concrete(fun)
   names, symbols, residuals, broadcasts = _function_names(fun, reserved_names)
   callees: dict[ProcKey, ProgramNode] = {}
-  root = _lower_to_proc(fun, callees, names, symbols, residuals, broadcasts, auto_scalarize=False, observe_expr=observe_expr)
+  lane_width = MAX_LANE_WIDTH if lanes == "auto" else lanes
+  root = _lower_to_proc(fun, callees, names, symbols, residuals, broadcasts, lane_width=lane_width, auto_scalarize=False, observe_expr=observe_expr)
   if lanes != 1 and callees:
     carried: set[ConcreteFunction] = set()
     other: set[ConcreteFunction] = set()
@@ -203,6 +205,7 @@ def _lower_to_proc(
   residuals: frozenset[ConcreteFunction],
   broadcasts: Mapping[ConcreteFunction, frozenset[frozenset[int]]],
   *,
+  lane_width: int,
   auto_scalarize: bool = True,
   observe_expr: ExprObserver | None = None,
   argument_support: tuple[Support, ...] | None = None,
@@ -217,7 +220,7 @@ def _lower_to_proc(
     fun = _normalize_function(fun, residuals=fun in residuals)
   if observe_expr is not None:
     observe_expr("normalized", fun)
-  ctx = LowerCtx(fun, callees, names, symbols, residuals, broadcasts, observe_expr, invariant=invariant)
+  ctx = LowerCtx(fun, callees, names, symbols, residuals, broadcasts, observe_expr, invariant=invariant, lane_width=lane_width)
   if argument_support is not None:
     ctx.seed_pairs = True
     ctx.support_of = specialize_support(fun, argument_support, OP_INFO, is_map)
@@ -266,12 +269,14 @@ class LowerCtx:
     broadcasts: Mapping[ConcreteFunction, frozenset[frozenset[int]]],
     observe_expr: ExprObserver | None = None,
     *,
+    lane_width: int,
     invariant: frozenset[frozenset[int]] = frozenset(),
   ) -> None:
     self.fun = fun
     self.seed_pairs = fun.role == "forward"
     self.support_of: Callable[[Expr], Support] = lambda node: node.support
     self.scalarize = False
+    self.lane_width = lane_width
     self.callees = callees
     self.program_names = names
     self.names = names.child()
@@ -410,6 +415,7 @@ class LowerCtx:
       self.invariant,
       roots=self._computed,
       scalar=self.scalarize,
+      lane_width=self.lane_width,
       seed_pairs=self.seed_pairs,
       support_of=self.support_of,
       reads_at=reads_at,

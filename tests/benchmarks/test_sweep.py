@@ -841,7 +841,9 @@ def test_dispatch_workspace_counts_promoted_lane_scratch(monkeypatch, isolated_c
     monkeypatch.setattr(
       fusion,
       "_reads",
-      lambda node: [(arg, fusion._MANY if node.op == ExprOp.MATMUL and arg.op == ExprOp.TRANSPOSE else kind) for arg, kind in reads(node)],
+      lambda node, lane_width: [
+        (arg, fusion._MANY if node.op == ExprOp.MATMUL and arg.op == ExprOp.TRANSPOSE else kind) for arg, kind in reads(node, lane_width)
+      ],
     )
 
   scalar = render_c_module(mapped, lanes=1)

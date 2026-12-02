@@ -17,6 +17,7 @@ from ...ir import program as p
 from ...ir.program import ProgramNode
 from ...ir.support import Support, support_indices
 from ...ir.types import stored_indices
+from ..program.widen_ranges import has_two_lane_groups
 from .plans import compact_reads
 
 ALIASES = frozenset({ExprOp.RESHAPE, ExprOp.STOP_GRADIENT, ExprOp.PACK, ExprOp.VALUES})
@@ -148,11 +149,12 @@ def product_outputs(roots: Sequence[Expr], outputs: dict[int, str]) -> dict[int,
   return result
 
 
-def _reads(node: Expr) -> list[tuple[Expr, int]]:
+def _reads(node: Expr, lane_width: int) -> list[tuple[Expr, int]]:
   """How ``node`` reads each argument: each element once, some elements several times, or only whole
   from a buffer. A mixed sparse product can defer a transpose into its stored-column traversal.
   A dense product can defer a repeated transpose read if the reduction has unit stride in the
-  row-major source layout.
+  row-major source layout. Copy a right transpose when the copied output-column loop has enough
+  trips to widen at the given width.
   """
   op = ExprOp(node.op)
   if op == ExprOp.MATMUL and len(node.args) == 2 and sum(a.type.pattern is not None for a in node.args) == 1:
@@ -168,7 +170,8 @@ def _reads(node: Expr) -> list[tuple[Expr, int]]:
       kind = _ONCE if trips == arg.size else _MANY
       if trips > arg.size and arg.op == ExprOp.TRANSPOSE:
         axis = arg.attrs["axes"][-1 if i == 0 else -2]
-        if math.prod(arg.args[0].shape[axis + 1 :]) == 1:
+        copy_for_lanes = i == 1 and lane_width > 1 and node.type.dtype.is_floating and has_two_lane_groups(arg.shape[-1], lane_width)
+        if not copy_for_lanes and math.prod(arg.args[0].shape[axis + 1 :]) == 1:
           kind = _STRIDED
       reads.append((arg, kind))
     return reads
@@ -192,6 +195,7 @@ def plan_fusion(
   *,
   roots: Sequence[Expr],
   scalar: bool,
+  lane_width: int,
   seed_pairs: bool,
   support_of: Callable[[Expr], Support],
   reads_at: Callable[[Expr, ProgramNode], Sequence[tuple[Expr, ProgramNode]]],
@@ -226,7 +230,7 @@ def plan_fusion(
   nodes, outputs = tuple(topo(roots)), frozenset(o.id for o in roots)
   readers: dict[int, list[tuple[Expr, int]]] = {}
   for node in nodes:
-    for arg, kind in _reads(node):
+    for arg, kind in _reads(node, lane_width):
       readers.setdefault(arg.id, []).append((node, kind))
   position = {x.id: 1 << k for k, x in enumerate(fun.inputs)}
   depends: dict[int, int] = {}
@@ -382,6 +386,7 @@ def plan_fusion(
     reads_at,
     lambda node, consumer: hoistable(node.id, consumer) or crosses_write(node.id, consumer),
     keep_zeros,
+    lane_width=lane_width,
   )
   mapped_terminals: dict[int, int] = {}
   for node in reversed(nodes):
@@ -460,6 +465,8 @@ def _merge_consumers(
   reads_at: Callable[[Expr, ProgramNode], Sequence[tuple[Expr, ProgramNode]]],
   barrier: Callable[[Expr, int], bool],
   keep_zeros: Callable[[Expr], bool],
+  *,
+  lane_width: int,
 ) -> dict[int, tuple[Expr, ...]]:
   """Propagate consumer domains backwards and merge loops only where every read agrees."""
   eligible = {
@@ -534,13 +541,13 @@ def _merge_consumers(
       active = [(node.id, index, _ONCE)]
     else:
       active = [None]
-    kinds = {arg.id: kind for arg, kind in _reads(node)}
+    kinds = {arg.id: kind for arg, kind in _reads(node, lane_width)}
     if node.op == ExprOp.CONCAT and node.id in deferred:
       # A selected concat reads every part at each entry; a computed part is not evaluated there.
       kinds = dict.fromkeys(kinds, _MANY)
     if any(use is None for use in active):
-      for arg, _ in _reads(node):
-        requests.setdefault(arg.id, set()).add(None)
+      for arg_id in kinds:
+        requests.setdefault(arg_id, set()).add(None)
     for use in active:
       if use is None:
         continue

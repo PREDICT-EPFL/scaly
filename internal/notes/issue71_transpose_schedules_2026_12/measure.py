@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
 import csv
 from itertools import product
 import os
@@ -38,11 +37,12 @@ def gram(a: sc.Expr) -> sc.Expr:
 def prepare(directory: Path, schedule: str, lanes: LaneCount, libm: VectorLibm, a: np.ndarray, expected: np.ndarray) -> dict:
   directory.mkdir()
   reads = fusion._reads
+  forced = fusion._MANY if schedule == "copied" else fusion._STRIDED
 
-  def force_copy(node: Expr) -> list[tuple[Expr, int]]:
-    return [(arg, fusion._MANY if node.op == ExprOp.MATMUL and arg.op == ExprOp.TRANSPOSE else kind) for arg, kind in reads(node)]
+  def force_schedule(node: Expr, lane_width: int) -> list[tuple[Expr, int]]:
+    return [(arg, forced if node.op == ExprOp.MATMUL and arg.op == ExprOp.TRANSPOSE else kind) for arg, kind in reads(node, lane_width)]
 
-  with patch.object(fusion, "_reads", force_copy) if schedule == "copied" else nullcontext():
+  with patch.object(fusion, "_reads", force_schedule):
     module = render_c_module(gram, cpu="native", lanes=lanes, vector_libm=libm)
   source = directory / "gram.c"
   source.write_text(module.source)
