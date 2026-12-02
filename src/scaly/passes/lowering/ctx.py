@@ -403,10 +403,7 @@ class LowerCtx:
     # scatter (``fused_value``), which the walk does not follow, so it computes every entry.
     if not self.inout_carries:
       leaves = {leaf.id for chain in self.sums.values() for leaf in chain}
-      exact = frozenset(leaf.id for _, chain, _ in self.gathered.values() for leaf in chain)
-      self.domains = plan_demand(
-        self._computed, self.deferred | leaves, lambda node, entries: node.id not in groups and self._narrows(node, entries), exact=exact
-      )
+      self.domains = plan_demand(self._computed, self.deferred | leaves, lambda node, entries: node.id not in groups and self._narrows(node, entries))
     needed = set()
     for node in topo(self._computed):
       operands = node.args

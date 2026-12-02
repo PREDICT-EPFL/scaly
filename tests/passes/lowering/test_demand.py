@@ -162,6 +162,12 @@ def test_a_gather_that_repeats_entries_reads_a_sum_computed_once_per_entry() -> 
   _check(fn, ((24,),), lambda x: (np.sin(x) + np.cos(x))[picks])
   proc = _lowered_checked(fn)
   assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS), _flops(proc, ProgramOp.ADD)) == (4, 4, 4)
+  place = np.array([17, 3, 9, 1, 2, 11, 5])
+  scattered = _function(
+    "repeats_scattered", ((24,),), lambda x: sc.gather(_scatter_zero(x[:7].sin(), place, 24) + _scatter_zero(x[7:14].cos(), place[::-1], 24), picks)
+  )
+  _check(scattered, ((24,),), lambda x: (np.bincount(place, np.sin(x[:7]), 24) + np.bincount(place[::-1], np.cos(x[7:14]), 24))[picks])
+  assert any(math.prod(buffer.attrs["shape"]) == 24 for buffer in _privates(_lowered_checked(scattered)))
 
 
 @needs_cc
@@ -209,7 +215,7 @@ def test_the_sampled_adjoint_is_the_product_at_its_demanded_entries(monkeypatch)
   programs = []
   for demand in (True, False):
     if not demand:
-      monkeypatch.setattr(ctx, "plan_demand", lambda *args, **kwargs: {})
+      monkeypatch.setattr(ctx, "plan_demand", lambda *args: {})
     seen: dict[str, ProgramNode] = {}
     lower_function(fn, observe=seen.__setitem__)
     programs.append(format_program(seen["lowered"]))
@@ -280,30 +286,33 @@ def test_a_reduction_and_a_sum_of_scatters_compute_only_the_entries_read() -> No
 
 
 @needs_cc
-def test_a_gather_reads_scattered_values_from_their_source() -> None:
+@pytest.mark.parametrize("transposed", [False, True])
+def test_a_gather_reads_scattered_values_from_their_source(transposed: bool) -> None:
   """#427's example: a gather of a sum of two scatters, each read entry receiving one value, reads
   each value where it is computed. No buffer of the sum's size is formed, and only the three sines
-  and three cosines that are read are computed."""
+  and three cosines that are read are computed. Read through a transpose, as the chain Hessian's
+  recovery reads its assembly, the gather composes the transpose's map with its own."""
   place_a, place_b = np.array([0, 3, 7, 12, 13, 19]), np.array([1, 5, 8, 14, 17, 18])
   read = np.array([3, 14, 0, 13, 8, 1])
 
-  @sc.function(sc.arg("a", 6), sc.arg("b", 6), outputs=sc.arg("out", 6))
+  @sc.function(sc.arg("a", 6), sc.arg("b", 6), outputs=sc.arg("out", 6), name=f"assemble_{transposed}")
   def assemble(a, b):
     dense = sc.scatter(sc.const(np.zeros(20)), place_a, a.sin(), combine="add") + sc.scatter(sc.const(np.zeros(20)), place_b, b.cos(), combine="add")
-    return sc.gather(dense, read)
+    return sc.gather(dense.reshape((4, 5)).T.reshape((20,)) if transposed else dense, read)
 
   def reference(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     dense = np.zeros(20)
     dense[place_a] += np.sin(a)
     dense[place_b] += np.cos(b)
-    return dense[read]
+    return (dense.reshape(4, 5).T.reshape(-1) if transposed else dense)[read]
 
   rng = np.random.default_rng(427)
   a, b = rng.uniform(-1.0, 1.0, 6), rng.uniform(-1.0, 1.0, 6)
   np.testing.assert_allclose(assemble(a, b), reference(a, b), rtol=1e-13, atol=1e-14)
   proc = _lowered_checked(assemble)
   assert all(math.prod(buffer.attrs["shape"]) < 20 for buffer in _privates(proc))
-  assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS)) == (3, 3)
+  entries = np.arange(20).reshape(4, 5).T.reshape(-1)[read] if transposed else read
+  assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS)) == (np.isin(place_a, entries).sum(), np.isin(place_b, entries).sum())
 
 
 @needs_cc

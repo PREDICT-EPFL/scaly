@@ -536,8 +536,6 @@ def _fuse(proc: ProgramNode, procs: dict[str, ProgramNode]) -> ProgramNode:
     output = cells[name]
     for index in output.order[output.trips[output.order] == no_trip]:
       value = values[int(output.values[index])]
-      if value.stage_loads:
-        return proc
       position = int(output.positions[index])
       replacements = {load: p.load(rebuild_program(load.args[0], (p.const_int(int(offsets[position])),))) for load, offsets in value.loads.items()}
       unmapped.append(p.store(p.view(declarations[name], [p.const_int(int(index))]), rewrite_value(value.node, replacements)))
