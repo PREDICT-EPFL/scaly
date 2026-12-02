@@ -157,6 +157,30 @@ def test_different_map_layouts_are_distinct_invocations() -> None:
   assert sum(node.op == ProgramOp.CALL for node in walk_program(_lowered_main(outer))) == 4
 
 
+_ROUND_TRIP_PATTERN = CanonicalPattern((2, 3), (0, 0, 1), (0, 2, 1))
+
+
+@pytest.mark.parametrize(
+  "arg_type, round_trip",
+  [
+    (4, lambda x: x.reshape((2, 2)).reshape(4)),
+    (sc.TensorType((2, 3), pattern=_ROUND_TRIP_PATTERN), lambda x: sc.pack(sc.values(x), _ROUND_TRIP_PATTERN)),
+    (3, lambda x: sc.values(sc.pack(x, _ROUND_TRIP_PATTERN).reshape((2, 3)))),
+  ],
+  ids=["reshape", "pack", "values"],
+)
+def test_round_trip_argument_shares_one_invocation(arg_type, round_trip) -> None:
+  @sc.function(sc.arg("x", arg_type))
+  def callee(x):
+    return (x * x).block()
+
+  @sc.function(sc.arg("x", arg_type))
+  def outer(x):
+    return callee(x) + callee(round_trip(x))
+
+  assert sum(node.op == ProgramOp.CALL for node in walk_program(_lowered_main(outer))) == 1
+
+
 @pytest.mark.parametrize("length", [None, 0, 5])
 def test_sparse_siblings_preserve_each_declared_layout(length) -> None:
   pattern = CanonicalPattern((3, 4), (0, 0, 1, 2, 2), (0, 3, 1, 0, 2))
