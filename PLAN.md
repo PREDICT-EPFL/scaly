@@ -1,0 +1,47 @@
+# #427: Assemble the Hessian from scattered values without the dense buffer
+
+Branch `ted/implement-issue-427`. Lands after #435, #375 and #377 in the snapshot order, before
+#532 and the parts of #71. Stays in draft until those of #435, #375 and #377 that are open have
+merged.
+
+## Baseline (main `c51a57cc`, la015 under load, counts exact, times observations)
+
+| Kernel | Operations per stage | C bytes | Caller workspace (doubles) | Generation |
+|---|---:|---:|---:|---:|
+| chain M=9 Hessian | 58,541 | 2,320,987 | 238,776 | 47 s |
+| chain M=5 Hessian | 21,679 | 788,666 | 66,744 | 18 s |
+
+`fuse_ranges` gives up on the chain M=9 main procedure at its no-trip guard
+(`fuse_ranges.py`, "an output entry has no mapped trip"), as the diagnosis of 2026-11-11 found.
+Chain M=5's dense assembly (24 x 981) has 12,003 read entries: 1,803 receive one value and 10,200
+two (a stage block and a cost block), from 42 scatters of 37,512 values of which 22,203 land on a
+read entry.
+
+## Parts
+
+| Part | Examples | Files | Owner | State |
+|---|---|---|---|---|
+| A. Stage-independent entries stored beside the fused range | chain M=9 gate | `passes/program/fuse_ranges.py`, `tests/passes/test_fuse_ranges.py`, `tests/benchmarks/test_kernel_gates.py` | this thread | prototype: 46,736 ops, 903,576 bytes |
+| B. A gather reads a sum of scatters in place through composed tables | gather example, chain M=5 pin | `passes/lowering/{gather,demand,fusion,ctx}.py`, `tests/passes/lowering/test_demand.py` | this thread | tests failing |
+| C. Unused-entry counts on the three paths #75 left whole | demanded entries example | `internal/notes/hessian_assembly_2026_12_02/unused_entries.py` | delegate (sol) | not started |
+| D. Threshold study, narrowed against whole | thresholds example | `internal/notes/hessian_assembly_2026_12_02/thresholds/`, then `LowerCtx._narrows` (this thread) | delegate (sol) writes the study; run under `benchmark-study` | not started |
+| E. Chain timings (M=9 evaluation against 507 µs) | chain M=9 gate | study notes | `benchmark-study` when la015 is quiet | not started |
+
+Forward helpers planned by seed support (`plan_seed_map`, `_lower_supported_matmul`,
+`_lower_supported_reduce`): count only, unchanged (maintainer, 2026-12-01; #71 takes them over).
+
+## Decisions
+
+- Part A: entries of a fused output that depend on no stage are stored once in a unit range after
+  the fused ranges, instead of refusing the fusion. Alternative: carry the caller's demand into the
+  mapped callee in lowering, a new mechanism across call boundaries and through the forward-helper
+  path the maintainer left to #71. The roadmap keeps `fuse_ranges` ("inlining a scalarized callee
+  into its mapped range is not something lowering-time deferral can do").
+- Part B, several values at one read entry: the gather's output is zeroed where the first scatter
+  does not write, and the later scatters add, in the sum's order, as `lower_scatter_sum` does for
+  the whole buffer. Alternative: one loop per (scatter, first-or-later) pair storing without zeros,
+  which needs two tables per scatter.
+
+## Left out
+
+(none yet)

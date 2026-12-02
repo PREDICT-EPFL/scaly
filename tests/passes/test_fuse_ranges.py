@@ -54,6 +54,24 @@ def test_transpose_gather_discards_unused_scalar_outputs(length):
   np.testing.assert_allclose(fn(data), expected, rtol=1e-14, atol=1e-14)
 
 
+def test_an_entry_that_depends_on_no_stage_does_not_keep_the_stages_whole():
+  """A terminal cost's Hessian entries sit beside the stage blocks and read no stage. They are stored
+  once beside the fused range, which still computes only the stage values the output reads."""
+  x = sc.sym("x", 2)
+  stage = _function("range_terminal_stage", [x], [sc.stack([x[0].sin() + x[1] ** 2, x[0].cos(), x[1].exp(), x[0] * x[1]])])
+  z = sc.sym("z", 11)
+  mapped = _mapped_call(stage, 4, [(z, 1, 2)])
+  selected = sc.gather(mapped.reshape((4, 2, 2)).transpose((1, 0, 2)).reshape((16,)), np.arange(8))
+  fn = _function("range_terminal", [z], [_scatter_zero(selected, np.arange(8), (10,)) + _scatter_zero(z[-2:] * z[-1], np.array([8, 9]), (10,))])
+  prog = lower_function(fn)
+  _assert_fused(prog)
+  assert not any(n.op == ProgramOp.EXP for n in walk_program(prog))
+  data = np.linspace(-0.8, 0.9, 11)
+  stages = data[1:9].reshape(4, 2)
+  expected = np.stack([np.sin(stages[:, 0]) + stages[:, 1] ** 2, np.cos(stages[:, 0])], axis=1).reshape(-1)
+  np.testing.assert_allclose(fn(data), np.concatenate([expected, data[-2:] * data[-1]]), rtol=1e-14, atol=1e-14)
+
+
 def test_shared_consumers_schedule_expensive_scalar_once():
   x = sc.sym("x", 1)
   stage = _function("range_shared_stage", [x], [x.sin()])

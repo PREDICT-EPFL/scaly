@@ -17,7 +17,7 @@ from scaly.ir.text import format_program
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.lowering import ctx, lower_function
 from scaly.passes.program._common import trip_count
-from tests.passes.lowering.test_fusion import _function, _lowered, needs_cc
+from tests.passes.lowering.test_fusion import _function, _lowered, _privates, needs_cc
 
 _INDEX = {
   ProgramOp.ADD: lambda a, b: a + b,
@@ -277,6 +277,33 @@ def test_a_reduction_and_a_sum_of_scatters_compute_only_the_entries_read() -> No
   _check(fn, ((8, 5), (6,)), lambda x, y: np.sin(x).sum(axis=1)[rows] + np.array([np.cos(y[0]), np.exp(y[0]), np.cos(y[1])]))
   proc = _lowered_checked(fn)
   assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS), _flops(proc, ProgramOp.EXP)) == (15, 2, 1)
+
+
+@needs_cc
+def test_a_gather_reads_scattered_values_from_their_source() -> None:
+  """#427's example: a gather of a sum of two scatters, each read entry receiving one value, reads
+  each value where it is computed. No buffer of the sum's size is formed, and only the three sines
+  and three cosines that are read are computed."""
+  place_a, place_b = np.array([0, 3, 7, 12, 13, 19]), np.array([1, 5, 8, 14, 17, 18])
+  read = np.array([3, 14, 0, 13, 8, 1])
+
+  @sc.function(sc.arg("a", 6), sc.arg("b", 6), outputs=sc.arg("out", 6))
+  def assemble(a, b):
+    dense = sc.scatter(sc.const(np.zeros(20)), place_a, a.sin(), combine="add") + sc.scatter(sc.const(np.zeros(20)), place_b, b.cos(), combine="add")
+    return sc.gather(dense, read)
+
+  def reference(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    dense = np.zeros(20)
+    dense[place_a] += np.sin(a)
+    dense[place_b] += np.cos(b)
+    return dense[read]
+
+  rng = np.random.default_rng(427)
+  a, b = rng.uniform(-1.0, 1.0, 6), rng.uniform(-1.0, 1.0, 6)
+  np.testing.assert_allclose(assemble(a, b), reference(a, b), rtol=1e-13, atol=1e-14)
+  proc = _lowered_checked(assemble)
+  assert all(math.prod(buffer.attrs["shape"]) < 20 for buffer in _privates(proc))
+  assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS)) == (3, 3)
 
 
 @needs_cc
