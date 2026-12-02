@@ -86,6 +86,17 @@ def scatter_targets(node: Expr) -> np.ndarray:
   return indices if src.type.pattern is None else indices[stored_indices(src.type)]
 
 
+def source_positions(expr: Expr) -> np.ndarray:
+  """The flat position in its source of each element of a transpose, a slice or a gather."""
+  src = expr.args[0]
+  if ExprOp(expr.op) == ExprOp.GATHER:
+    return _index_values(expr).reshape(-1)
+  positions = np.arange(src.size, dtype=np.int64).reshape(src.shape)
+  if ExprOp(expr.op) == ExprOp.TRANSPOSE:
+    return positions.transpose(expr.attrs["axes"]).reshape(-1)
+  return positions[expr.attrs["index"]].reshape(-1)
+
+
 def adds_into_zeros(node: Expr) -> bool:
   """Whether a scatter adds the values of a static index table into zeros, dense."""
   return (
@@ -187,9 +198,16 @@ def plan_fusion(
   support_of: Callable[[Expr], Support],
   reads_at: Callable[[Expr, ProgramNode], Sequence[tuple[Expr, ProgramNode]]],
   shares_traversal: Callable[[Expr, Expr], bool],
-) -> tuple[frozenset[int], dict[int, tuple[Expr, ...]], dict[int, tuple[Expr, ...]], dict[int, SeedEpilogue]]:
+) -> tuple[
+  frozenset[int],
+  dict[int, tuple[Expr, ...]],
+  dict[int, tuple[Expr, ...]],
+  dict[int, SeedEpilogue],
+  dict[int, tuple[Expr, tuple[Expr, ...], np.ndarray]],
+]:
   """The deferred node ids, scatter sums keyed by their output id, and consumer loop groups keyed
-  by each member id, and supported matrix-vector epilogues keyed by their final operation.
+  by each member id, supported matrix-vector epilogues keyed by their final operation, and the
+  gathers that read a sum of scatters straight from its scattered values (``_gathered_sums``).
 
   A movement op or a constant is an index remap, deferred unless it is an output or a consumer needs
   it whole. A strided slice or a gather is also stored when one read visits entries repeatedly.
@@ -374,6 +392,7 @@ def plan_fusion(
     lambda node, consumer: hoistable(node.id, consumer) or crosses_write(node.id, consumer),
     keep_zeros,
   )
+  gathered = _gathered_sums(nodes, outputs, deferred, sums, terminal, groups)
   mapped_terminals: dict[int, int] = {}
   for node in reversed(nodes):
     uses = readers.get(node.id, ())
@@ -439,7 +458,46 @@ def plan_fusion(
       following = products.get(consumer.id)
       if following is not None and consumer.args[1] is view and np.array_equal(plan.seeds, following.seeds):
         epilogues[result] = replace(plan, packed_consumer=consumer.id)
-  return frozenset(deferred), sums, groups, epilogues
+  return frozenset(deferred), sums, groups, epilogues, gathered
+
+
+def _gathered_sums(
+  nodes: Sequence[Expr],
+  outputs: frozenset[int],
+  deferred: set[int],
+  sums: dict[int, tuple[Expr, ...]],
+  terminal: dict[int, list[tuple[int, int, bool]]],
+  groups: dict[int, tuple[Expr, ...]],
+) -> dict[int, tuple[Expr, tuple[Expr, ...], np.ndarray]]:
+  """The gathers that alone read a sum of scatters into zeros, or one such scatter, through deferred
+  movement, and read no entry of it twice: each gather's id, the sum, its scatters and the flat entry
+  of the sum each gathered element reads. Such a gather takes the scattered values straight into its
+  output, so no buffer of the sum's size is formed. A gather that repeats entries does not, so that
+  a value it reads twice is not computed twice."""
+  by_id = {node.id: node for node in nodes}
+  leaves = {leaf.id for chain in sums.values() for leaf in chain}
+  scatters = {node.id: (node,) for node in nodes if node.op == ExprOp.SCATTER and adds_into_zeros(node) and node.id not in leaves | deferred}
+  gathered = {}
+  for total_id, chain in {**sums, **scatters}.items():
+    if total_id in outputs or len(edges := terminal[total_id]) != 1:
+      continue
+    reader = by_id[edges[0][0]]
+    if (
+      reader.op != ExprOp.GATHER
+      or reader.args[1].value is None
+      or reader.attrs["mode"] == "fill"
+      or reader.type.pattern is not None
+      or reader.id in deferred
+      or reader.id in groups
+    ):
+      continue
+    entries, source = _index_values(reader).reshape(-1), reader.args[0]
+    while source.id != total_id and source.id in deferred and source.op in MOVEMENT - {ExprOp.CONST}:
+      entries = entries if source.op in ALIASES else source_positions(source)[entries]
+      source = source.args[0]
+    if source.id == total_id and len(np.unique(entries)) == len(entries):
+      gathered[reader.id] = (by_id[total_id], chain, entries)
+  return gathered
 
 
 def _merge_consumers(

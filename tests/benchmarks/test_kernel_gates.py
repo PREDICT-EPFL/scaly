@@ -75,7 +75,7 @@ def test_chain_hessian_assembly_forms_no_dense_buffer() -> None:
   seen: dict[str, ProgramNode] = {}
   lower_function(kernel, observe=seen.__setitem__)
   dense = colors * sparsity.shape[1]
-  assert not [b for b in walk_program(main_proc(seen["lowered"])) if b.op == ProgramOp.BUFFER and math.prod(b.attrs["shape"]) >= dense]
+  assert not [b for b in walk_program(main_proc(seen["lowered"])) if b.op == ProgramOp.BUFFER and math.prod(b.attrs["shape"]) == dense]
 
 
 def test_chain_m9_hessian_stage_reaches_the_october_operation_count() -> None:

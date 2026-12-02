@@ -209,7 +209,7 @@ def test_the_sampled_adjoint_is_the_product_at_its_demanded_entries(monkeypatch)
   programs = []
   for demand in (True, False):
     if not demand:
-      monkeypatch.setattr(ctx, "plan_demand", lambda *args: {})
+      monkeypatch.setattr(ctx, "plan_demand", lambda *args, **kwargs: {})
     seen: dict[str, ProgramNode] = {}
     lower_function(fn, observe=seen.__setitem__)
     programs.append(format_program(seen["lowered"]))

@@ -27,7 +27,7 @@ from ..affine import affine_index_map
 from ..arith import constant
 from ...ad.rules import ELEMENTWISE
 from .demand import affine, cheap, parts, plan_demand
-from .fusion import ALIASES, SeedEpilogue, _contiguous_slice_offset, adds_into_zeros, plan_fusion, product_outputs
+from .fusion import ALIASES, SeedEpilogue, _contiguous_slice_offset, adds_into_zeros, plan_fusion, product_outputs, source_positions
 from .plans import MapRegion, compact_reads, has_compact_map, map_regions, plan_seed_map
 from ..arith import fold_program
 from ..program.fold_arith import _fold_index as _fold_bounded
@@ -287,6 +287,8 @@ class LowerCtx:
     self.seed_epilogues: dict[int, SeedEpilogue] = {}
     self.packed_seed_inputs: dict[int, ProgramNode] = {}
     self.sums: dict[int, tuple[Expr, ...]] = {}
+    # Gathers that read a sum of scatters straight from the scattered values: the sum, its scatters, the entries read.
+    self.gathered: dict[int, tuple[Expr, tuple[Expr, ...], np.ndarray]] = {}
     self._compact_reads: dict[int, tuple[np.ndarray, ...]] = {}
     self.planned_maps: dict[int, tuple[MapRegion, ...]] = {}
     self.seed_maps: dict[int, tuple[int, tuple[tuple[MapRegion, tuple[int, int]], ...]] | None] = {}
@@ -378,7 +380,7 @@ class LowerCtx:
       reads, _ = self._step((node, True, (at,)))
       return [(arg, _fold_index(coords[0] if flat else _flat(arg.shape, coords))) for arg, flat, coords in reads]
 
-    self.deferred, self.sums, groups, self.seed_epilogues = plan_fusion(
+    self.deferred, self.sums, groups, self.seed_epilogues, self.gathered = plan_fusion(
       self.fun,
       self.invariant,
       roots=self._computed,
@@ -389,6 +391,7 @@ class LowerCtx:
       shares_traversal=self._shares_traversal,
     )
     absorbed = {leaf.id for leaves in self.sums.values() for leaf in leaves}
+    absorbed.update(total.id for total, _, _ in self.gathered.values())
     absorbed.update(plan.chain[0].id for plan in self.seed_epilogues.values())
     self.product_outputs = product_outputs(self._computed, self._output_alias)
     absorbed.update(movement.id for _, _, chain in self.product_outputs.values() for movement in chain)
@@ -400,7 +403,10 @@ class LowerCtx:
     # scatter (``fused_value``), which the walk does not follow, so it computes every entry.
     if not self.inout_carries:
       leaves = {leaf.id for chain in self.sums.values() for leaf in chain}
-      self.domains = plan_demand(self._computed, self.deferred | leaves, lambda node, entries: node.id not in groups and self._narrows(node, entries))
+      exact = frozenset(leaf.id for _, chain, _ in self.gathered.values() for leaf in chain)
+      self.domains = plan_demand(
+        self._computed, self.deferred | leaves, lambda node, entries: node.id not in groups and self._narrows(node, entries), exact=exact
+      )
     needed = set()
     for node in topo(self._computed):
       operands = node.args
@@ -899,7 +905,7 @@ class LowerCtx:
     if op == ExprOp.SLICE and flat and (offset := _contiguous_slice_offset(expr.attrs["index"], src.shape, expr.shape)) is not None:
       return [(src, True, (_shift(position, offset),))], _only
     if op == ExprOp.GATHER or op in (ExprOp.TRANSPOSE, ExprOp.SLICE) and flat and position in self._indexed:
-      table = _source_positions(expr)
+      table = source_positions(expr)
       if (known := self._indexed.get(position)) is not None:
         return [(src, True, (self.index_at(table[known[0]], known[1], shared=True),))], _only
       return [(src, True, (self.index_at(table, position, shared=True),))], _only
@@ -1025,17 +1031,6 @@ def _flat(shape: tuple[int, ...], coords: Sequence[ProgramNode]) -> ProgramNode:
   if out is None:
     return p.const_int(offset)
   return p.add(p.const_int(offset), out) if offset else out
-
-
-def _source_positions(expr: Expr) -> np.ndarray:
-  """The flat position in its source of each element of a transpose, a slice or a gather."""
-  src = expr.args[0]
-  if expr.op == ExprOp.GATHER:
-    return _index_values(expr).reshape(-1)
-  positions = np.arange(src.size, dtype=np.int64).reshape(src.shape)
-  if expr.op == ExprOp.TRANSPOSE:
-    return positions.transpose(expr.attrs["axes"]).reshape(-1)
-  return positions[expr.attrs["index"]].reshape(-1)
 
 
 def _permute_slots(slots: np.ndarray, order: np.ndarray | None) -> np.ndarray:
