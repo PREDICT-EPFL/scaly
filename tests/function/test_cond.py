@@ -377,3 +377,31 @@ def test_both_dialects_render_conditional_calls():
   assert 'branches=["square", "sine", "affine"]' in assembly
   assert "if " in listing and "else:" in listing
   assert "prog.if " in program_assembly and "} else {" in program_assembly
+
+
+def test_a_conditional_returned_in_csc_order_is_reordered():
+  from scipy import sparse
+
+  pattern = sc.SparsityPattern((2, 2), (0, 1), (1, 0)).canonicalize()[0]
+  type_ = sc.TensorType(pattern.shape, pattern=pattern)
+  identity = sc.function(sc.arg("x", type_), name="identity")(lambda x: x)
+
+  @sc.function(sc.arg("x", type_), outputs=sc.arg("y", type_, layout="csc"))
+  def f(x):
+    return sc.cond(sc.const(False, dtype=sc.dtypes.bool_), (identity, identity), x)
+
+  x = sparse.csr_array([[0.0, 2.0], [3.0, 0.0]])
+  np.testing.assert_array_equal(f(x).toarray(), x.toarray())
+
+
+def test_equal_conditionals_with_different_hints_bind_both_results():
+  square = sc.function(sc.arg("x", 4), name="square")(lambda x: x * x)
+
+  @sc.function(sc.arg("x", 4))
+  def f(x):
+    flag = x[0] > 0
+    return sc.cond(flag, (square, square), x), sc.cond(flag, (square, square), x).block()
+
+  x = np.linspace(-1.0, 2.0, 4)
+  for got in f(x):
+    np.testing.assert_allclose(got, x * x)

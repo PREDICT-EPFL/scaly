@@ -161,10 +161,13 @@ def _lower_map_group(ctx: LowerCtx, node: Expr, stages: np.ndarray, symbol: str)
 @lowers(ExprOp.COND)
 def _lower_cond(ctx: LowerCtx, node: Expr) -> None:
   branches = node.attrs["branches"]
-  used = {int(sibling.attrs["output"]): sibling for sibling in ctx.used_results[invocation_key(node)]}
+  siblings = ctx.used_results[invocation_key(node)]
+  used = {int(sibling.attrs["output"]): sibling for sibling in siblings}
   buffers = [
     ctx.alloc_tmp(used[i]) if i in used else ctx.new_private(out.type.dtype, out.type.storage_shape) for i, out in enumerate(branches[0].outputs)
   ]
+  for sibling in siblings:
+    ctx.value_buffers[sibling.id] = buffers[int(sibling.attrs["output"])].attrs["name"]
   operands = [ctx.buf_of(arg) for arg in node.args[1:]]
   bodies = []
   for branch in branches:

@@ -3337,6 +3337,7 @@ tests/function/test_api.py::test_print_unreachable_from_the_outputs_raises_at_tr
 tests/function/test_api.py::test_prints_are_recorded_per_thread
 tests/function/test_api.py::test_scoped_function_decorator_builds_fresh_named_function
 tests/function/test_api.py::test_seeded_factory_outputs_require_seed_inputs
+tests/function/test_cond.py::test_a_conditional_returned_in_csc_order_is_reordered
 tests/function/test_cond.py::test_boolean_false_selects_first_branch[False]
 tests/function/test_cond.py::test_boolean_false_selects_first_branch[True]
 tests/function/test_cond.py::test_both_ad_modes_match_finite_differences[0]
@@ -3352,6 +3353,7 @@ tests/function/test_cond.py::test_csc_input_is_canonical_before_either_branch
 tests/function/test_cond.py::test_custom_branch_rules_preserve_derivatives_outside_primal_support
 tests/function/test_cond.py::test_derivatives_of_a_mapped_conditional_with_multiple_operands[0.0]
 tests/function/test_cond.py::test_derivatives_of_a_mapped_conditional_with_multiple_operands[1.0]
+tests/function/test_cond.py::test_equal_conditionals_with_different_hints_bind_both_results
 tests/function/test_cond.py::test_forward_does_not_differentiate_an_unused_loop_result
 tests/function/test_cond.py::test_integer_selection_clamps_and_groups_results[-9]
 tests/function/test_cond.py::test_integer_selection_clamps_and_groups_results[0]
@@ -5203,6 +5205,7 @@ tests/passes/test_expr.py::test_constant_mask_of_the_result_shape_folds_when_uni
 tests/passes/test_expr.py::test_cse_merges_equivalent_subgraphs
 tests/passes/test_expr.py::test_gather_with_identity_indices_is_a_reshape
 tests/passes/test_expr.py::test_matmul_with_ones_vector_becomes_sums
+tests/passes/test_expr.py::test_reshape_through_a_dense_intermediate_keeps_a_sparse_operand_unfolded
 tests/passes/test_expr.py::test_simplify_constant_folds_erf
 tests/passes/test_expr.py::test_simplify_folds_a_reshape_of_a_reshape_into_one
 tests/passes/test_expr.py::test_simplify_folds_matrix_transpose_into_matmul

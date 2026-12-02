@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 import numpy as np
 
 from ...ir import program as p
-from ...ir.expr import Expr, ExprOp, OP_INFO, _index_values, callees_of, gather, invocation_key, is_map, topo
+from ...ir.expr import CALLEE_OPS, Expr, ExprOp, OP_INFO, _index_values, callees_of, gather, invocation_key, is_map, topo
 from ...ir.match import Pattern, rewrite
 from ...function.concrete import ConcreteFunction
 from ...function.extern import _Extern
@@ -333,11 +333,7 @@ class LowerCtx:
         self._declared[name] = declared
         expr, layout = declared, None
       self._computed.append(expr)
-      if (
-        expr.op in (ExprOp.INPUT, ExprOp.CONST)
-        or expr.id in seen
-        or (layout is not None and (expr.type.pattern is None or expr.op in (ExprOp.CALL, ExprOp.LOOP)))
-      ):
+      if expr.op in (ExprOp.INPUT, ExprOp.CONST) or expr.id in seen or (layout is not None and (expr.type.pattern is None or expr.op in CALLEE_OPS)):
         continue  # INPUT/CONST or shared output: emit_outputs inserts the copy
       seen.add(expr.id)
       self._output_alias[expr.id] = name
