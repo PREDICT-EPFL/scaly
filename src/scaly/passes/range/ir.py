@@ -132,9 +132,9 @@ def as_node(x: RangeNode | int) -> RangeNode:
 
 
 def table(values: np.ndarray) -> RangeNode:
-  """A static read-only table, read with ``index``."""
-  values = np.asarray(values)
-  return RangeNode(RangeOp.CONST, attrs={"values": tuple(values.reshape(-1).tolist())}, dtype=as_dtype(values.dtype.name))
+  """A static read-only table, read with ``index``. Its entries are kept as bytes, which hash fast."""
+  values = np.ascontiguousarray(values).reshape(-1)
+  return RangeNode(RangeOp.CONST, attrs={"values": values.tobytes()}, dtype=as_dtype(values.dtype.name))
 
 
 def param(name: str, size: int, dtype: DType, kind: str) -> RangeNode:

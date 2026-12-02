@@ -52,7 +52,7 @@ from .ir import (
   table,
   toposort,
 )
-from .symbolic import _key, bounds, combine, evaluate, is_table, ranges, simplify, static, substitute
+from .symbolic import bounds, combine, evaluate, is_table, ranges, simplify, static, substitute
 
 type Coords = tuple[RangeNode, ...]
 type Reader = Callable[[Coords], RangeNode]
@@ -106,6 +106,7 @@ class _Rangeify:
     }
     self.plans: dict[Expr, dict[Coords, _Plan]] = {}
     self.staged: dict[Expr, RangeNode | None] = {}
+    self.held: dict[Expr, tuple[RangeNode, np.ndarray]] = {}
     self.values: dict[tuple[Expr, Coords], RangeNode] = {}
 
   def run(self, names: Sequence[str]) -> list[RangeNode]:
@@ -122,7 +123,7 @@ class _Rangeify:
         continue
       # A view costs nothing to recompute, so each request plans it afresh rather than staging it.
       if WHOLE in asked or len(asked) > 1 and not _is_view(node):
-        asked, self.staged[node] = [self.fresh(node)], None
+        asked, self.staged[node] = [self.demand(node, asked)], None
       self.plans[node] = {coords: self.plan(node, coords) for coords in asked if coords is not None}
       for plan in self.plans[node].values():
         for arg, c in plan.reads:
@@ -131,8 +132,10 @@ class _Rangeify:
       for coords, plan in self.plans.get(node, {}).items():
         value = plan.build([self.reader(arg) if c is WHOLE else self.read(arg, c) for arg, c in plan.reads])
         if node in self.staged:
-          dest = param(self.private(), max(node.type.storage_size, 1), node.type.dtype, "private")
-          self.staged[node] = self.split(stage(dest, self.position(node, coords), value, coords))
+          q, held = self.held.get(node, (None, None))
+          dest = param(self.private(), max(node.type.storage_size if held is None else len(held), 1), node.type.dtype, "private")
+          at, loops = (self.position(node, coords), coords) if q is None else (q, (q,))
+          self.staged[node] = self.split(stage(dest, at, value, loops))
         else:
           self.values[node, coords] = value
     return [self.split(stage(dest, position, self.read(expr, coords), ranges_)) for dest, position, expr, coords, ranges_ in writes]
@@ -147,8 +150,9 @@ class _Rangeify:
   def split(self, node: RangeNode) -> RangeNode:
     """A stage, simplified, with each loop cut where an index atom of that loop alone changes affine run.
 
-    Index atoms are table reads, divisions and comparisons. On each piece every atom is affine, so
-    the simplifier turns the piece's reads into affine boxes free of tables and of ``/`` and ``%``.
+    Index atoms are table reads, divisions and comparisons, and a comparison is cut where its value
+    changes. On each piece every atom is affine or constant, so the simplifier turns the piece's
+    reads into affine boxes free of tables and of ``/`` and ``%``. A piece of one point is no loop.
     The pieces write the stage's buffer one after another and the last one is returned.
     """
     node = self.simplify(node)
@@ -161,14 +165,22 @@ class _Rangeify:
       if not atoms or n is None or n > _TABULATE_LIMIT:
         continue
       grid = np.arange(n)
-      cuts = sorted({start for a in atoms for start, _ in runs(np.broadcast_to(evaluate(a, {r: grid}), (n,)).astype(np.int64))} | {n})
+      cuts = {n}
+      for a in atoms:
+        data = np.broadcast_to(evaluate(a, {r: grid}), (n,)).astype(np.int64)
+        cuts |= {0, *(np.flatnonzero(np.diff(data)) + 1).tolist()} if a.dtype == dtypes.bool_ else {start for start, _ in runs(data)}
+      cuts = sorted(cuts)
       if len(cuts) <= 2 or (len(cuts) - 1) * _MIN_RUN > n:
         continue
       out = dest
       for start, stop in itertools.pairwise(cuts):
-        piece = self.range(Dense(stop - start))
-        moved = substitute(node, {r: piece + start})
-        out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
+        if stop - start > 1:
+          piece = self.range(Dense(stop - start))
+          at, kept = piece + start, [piece if q is r else q for q in loops]
+        else:
+          at, kept = const(start), [q for q in loops if q is not r]
+        moved = substitute(node, {r: at})
+        out = self.split(stage(out, moved.args[1], moved.args[2], kept))
       return out
     return node
 
@@ -180,6 +192,22 @@ class _Rangeify:
     if node.type.pattern is None:
       return tuple(self.range(Dense(n)) for n in shape)
     return (*(self.range(Dense(n)) for n in shape[:-2]), self.range(SparseSlot(sparse_layout(node.type.pattern, "csr"))))
+
+  def demand(self, node: Expr, asked: list[Coords | None]) -> Coords:
+    """The coordinates a staged value is computed at: the entries its readers read, when they are
+    known statically and are not all of them, else its whole domain."""
+    if WHOLE not in asked:
+      try:
+        held = np.unique(np.concatenate([self.tabulate((self.position(node, c),), "")[1][0].reshape(-1) for c in asked if c is not None]))
+      except Unsupported:
+        held = None
+      if held is not None and len(held) < node.type.storage_size:
+        q = self.range(Dense(len(held)))
+        self.held[node] = (q, held)
+        pattern = node.type.pattern
+        shape = node.type.shape if pattern is None else (*node.type.shape[:-2], pattern.nnz)
+        return tuple(map(self.simplify, _unflat(index(table(held), q), shape)))
+    return self.fresh(node)
 
   def output_domain(self, expr: Expr, layout: object) -> tuple[Coords, Coords, RangeNode]:
     """An output's ranges, the coordinates its expression is asked at, and the position each point writes."""
@@ -204,6 +232,8 @@ class _Rangeify:
     """The dense coordinates of a sparse value's entry at ``coords``."""
     if (pattern := node.type.pattern) is None:
       return coords
+    if not pattern.nnz:
+      return (*coords[:-1], const(0), const(0))
     rows, cols = (index(table(np.asarray(axis, dtype=np.int64)), coords[-1]) for axis in (pattern.rows, pattern.cols))
     return (*coords[:-1], rows, cols)
 
@@ -223,7 +253,7 @@ class _Rangeify:
     nodes = [self.simplify(n) for n in nodes]
     if not all(map(static, nodes)):
       raise Unsupported(f"{what} read at coordinates known only at run time lands in #559")
-    free = tuple(sorted(frozenset().union(*map(ranges, nodes)), key=_key))
+    free = tuple(sorted(frozenset().union(*map(ranges, nodes)), key=lambda r: r.attrs["id"]))
     lows = [int(bounds(r)[0]) for r in free]
     shape = tuple(int(bounds(r)[1]) + 1 - lo for r, lo in zip(free, lows, strict=True))
     if math.prod(shape) > _TABULATE_LIMIT:
@@ -266,7 +296,11 @@ class _Rangeify:
         return const(data.flat[0].item(), node.type.dtype)
       return index(table(np.ascontiguousarray(data).reshape(-1)), _flat(coords, node.shape))
     if (staged := self.staged.get(node)) is not None:
-      return index(staged, self.position(node, coords))
+      position = self.position(node, coords)
+      if node in self.held:
+        free, (flat,) = self.tabulate((position,), "a staged value")
+        position = _from_box(np.searchsorted(self.held[node][1], flat), free)
+      return index(staged, position)
     return self.values[node, coords]
 
   def reader(self, node: Expr) -> Reader:
@@ -385,7 +419,7 @@ def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Bu
 def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   base, indices, values = node.args
   if indices.value is None:
-    raise Unsupported("a scatter at runtime indices lands with SCATTER_ADD in #559")
+    raise Unsupported("a scatter at runtime indices lands in #559")
   how = node.attrs["combine"]
   pull = self.pullback(_flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how)
   zero_base = base.support == frozenset()

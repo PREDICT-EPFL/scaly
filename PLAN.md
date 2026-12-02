@@ -34,9 +34,15 @@ convention, so splitting them across writers would split single functions.
   of staged (design 5.2: movement allocates no buffer). Alternative: stage on disagreement, then
   let #559's `remove_stage` inline views.
 - `CONCAT`/`STACK` read only the parts the coordinate's bounds can reach.
-- A stage's loop is split where its index atoms (table reads, `/`, `%`, comparisons of that loop
-  alone) change affine run, when the pieces average at least 4 points. This is the demanded-box
-  part of the design's piecewise-affine maps; periodic maps stay with #559.
+- A stage's loop is split where its index atoms (table reads, `/`, `%` of that loop alone) change
+  affine run and its comparisons change value, when the pieces average at least 4 points; a piece
+  of one point is emitted without a loop. This is the demanded-box part of the design's
+  piecewise-affine maps; periodic maps stay with #559.
+- A value read at several coordinates is staged only at the entries its readers read (design
+  5.3), when those are known statically and are not all of them: a dense range over the sorted
+  positions, read back through their rank. Otherwise it is staged over its whole domain.
+- `REDUCE` carries a start value, so a scatter adds its sources into a non-zero base one by one in
+  index order, as NumPy does. Alternative: sum the sources, then add the base.
 - A sum of static add-scatters onto zeros pulls back as one scatter of all their sources (one
   compressed fan-in), when each later scatter lands at most one source per entry, so the
   additions keep their order and grouping. With a select-of-loads rule
@@ -49,11 +55,24 @@ convention, so splitting them across writers would split single functions.
 - The simplifier rewrites with `revisit=True`, so the children a rule builds are simplified too.
 - Range ids are numbered per lowering (`_Rangeify.range`), not by a module counter.
 - `vector_width` is accepted and threaded from `lanes`; every width emits scalar loops until #560.
-- "One fewer index table" in `csr_to_csc`: the default lowering's first program has two
-  (`k0`, `k2`), Range IR's has one, the composed CSR-to-CSC order.
+- Float tables are never folded to one constant by their bounds, which compare `-0.0` equal to `0.0`.
+
+## Needs the maintainer
+
+- "One fewer index table" in `csr_to_csc` cannot be met as written: the default lowering's program
+  has one index table (`k2`; `k0` is the scalar 2.0), and so does Range IR's, the composed
+  CSR-to-CSC order. Proposed wording: "no more index tables than main; none when input and output
+  share the stored order". The pull request stays in draft until this is settled.
 
 ## Left out
 
-- Exact demand for staged values (design 5.3): a staged value covers its whole domain. Waits on
-  #559's cost-based `remove_stage`, which decides what stays staged.
 - Vectorized emission at `vector_width > 1`: #560.
+- Hoisting loop-invariant work out of inner loops (for example a table read that depends only on
+  an outer range): #560's scheduler orders and places loops.
+- Push-style emission for a static scatter that is read densely (one pass over the sources instead
+  of a fan-in table per target): a follow-up; pullback is what the issue asks for.
+- The entry point imports `_function_names` and `_normalize_function` from the frozen
+  `passes/lowering/ctx.py`; #562 deletes that module and moves them.
+- Small costs noted in review: `split` re-simplifies each piece, the scatter-sum fan-in recognises
+  only left-nested sums and walks them twice, and the 4-point threshold splits a loop entirely or
+  not at all.

@@ -62,7 +62,7 @@ static inline void SCALY_KERNEL_slice_sin(const double* a, double* slice_sin_2) 
 ## demanded_slice
 
 main:   loops 2, integer divisions 2, private buffers [(30,)], constant tables [(20,)]
-branch: loops 5, integer divisions 0, private buffers [], constant tables []
+branch: loops 4, integer divisions 0, private buffers [], constant tables []
 
 static inline void SCALY_KERNEL_demanded_slice(const double* x, double* demanded_slice_2) {
   double s0[30];
@@ -93,9 +93,7 @@ static inline void SCALY_KERNEL_demanded_slice(const double* x, double* demanded
   for (long long i_4 = 0; i_4 < 4; ++i_4) {
     demanded_slice_2[(i_4 + 15)] = x[(i_4 + 60)];
   }
-  for (long long i_5 = 0; i_5 < 1; ++i_5) {
-    demanded_slice_2[19] = x[11];
-  }
+  demanded_slice_2[19] = x[11];
 }
 ## gather_scatter_fused
 

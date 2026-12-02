@@ -59,7 +59,7 @@ _EVAL: dict[ProgramOp, Callable[..., np.ndarray]] = {
 def values(node: RangeNode) -> np.ndarray:
   """The entries of a constant table."""
   if (cached := _TABLES.get(node)) is None:
-    cached = _TABLES[node] = np.asarray(node.attrs["values"], dtype=node.dtype.numpy())
+    cached = _TABLES[node] = np.frombuffer(node.attrs["values"], dtype=node.dtype.numpy())
   return cached
 
 
@@ -180,7 +180,7 @@ def _fact(node: RangeNode) -> tuple[bool, int]:
   facts = [_FACTS[a] for a in node.args]
   own = node.op in _EVAL and not node.dtype.is_floating or _table_read(node)
   longest = max((f[1] for f in facts), default=0)
-  return own and all(f[0] for f in facts), max(longest, len(node.args[0].attrs["values"])) if _table_read(node) else longest
+  return own and all(f[0] for f in facts), max(longest, len(values(node.args[0]))) if _table_read(node) else longest
 
 
 def _table_read(node: RangeNode) -> bool:
@@ -211,7 +211,7 @@ def _key(node: RangeNode) -> tuple:
   """A deterministic order on nodes for canonical sums: ranges by creation, then structure."""
   if node.op == RangeOp.RANGE:
     return (0, node.attrs["id"])
-  attrs = node.attrs.get("value", node.attrs.get("name", hash(node.attrs["values"]) if "values" in node.attrs else node.attrs.get("kind")))
+  attrs = next(((name, node.attrs[name]) for name in ("value", "name", "values", "kind") if name in node.attrs), ("", 0))
   return (1, node.op.value, attrs, tuple(map(_key, node.args)))
 
 
@@ -351,7 +351,7 @@ def fold_table(node: RangeNode) -> RangeNode | None:
   elif (amap := affine(data)) is not None:
     base, (stride,) = amap
     return combine({shifted: stride} if stride else {}, base)
-  if node.op == RangeOp.INDEX and node.args[1] is shifted and len(node.args[0].attrs["values"]) == n:
+  if node.op == RangeOp.INDEX and node.args[1] is shifted and len(values(node.args[0])) == n:
     return None
   return index(table(data), shifted)
 
@@ -364,7 +364,7 @@ def _rule(op: object, predicate: Callable[[RangeNode], bool], rule: Callable[[Ra
 _SCALARS = (ProgramOp.ADD, ProgramOp.SUB, ProgramOp.MUL, ProgramOp.NEG)
 SIMPLIFY: PatternMatcher[RangeNode] = PatternMatcher(
   [
-    _rule(None, lambda n: n.op not in (RangeOp.CONST, RangeOp.RANGE) and (not n.dtype.is_floating or _table_read(n)), _pinned),
+    _rule(None, lambda n: n.op not in (RangeOp.CONST, RangeOp.RANGE) and not n.dtype.is_floating, _pinned),
     _rule(None, lambda n: True, fold_table),
     *(_rule(op, lambda n: n.dtype == dtypes.int64, _canonical) for op in _SCALARS),
     *(_rule(op, lambda n: n.dtype == dtypes.int64, _divandmod) for op in (ProgramOp.DIV, ProgramOp.MOD)),

@@ -192,3 +192,34 @@ def test_a_scatter_adds_into_its_base_in_index_order(range_ir) -> None:
   """The sources used to be summed before the base, which lost the 1 below to rounding against 1e16."""
   fn = sc.function(sc.arg("b", 3), sc.arg("u", 2), name="based")(lambda b, u: sc.scatter(b, np.array([1, 1]), u, combine="add"))
   np.testing.assert_array_equal(fn(np.array([0.0, 1e16, 0.0]), np.array([-1e16, 1.0])), [0.0, 1.0, 0.0])
+
+
+@needs_cc
+def test_a_table_of_signed_zeros_keeps_each_sign(range_ir) -> None:
+  """Bounds compare -0.0 equal to 0.0, which used to fold the table to one zero."""
+  fn = sc.function(sc.arg("x", 3), name="signed_zeros")(lambda x: x / sc.const(np.array([0.0, -0.0, 0.0])))
+  np.testing.assert_array_equal(fn(np.ones(3)), [np.inf, -np.inf, np.inf])
+
+
+@needs_cc
+def test_an_empty_pattern_under_a_transpose_reads_as_zero(range_ir) -> None:
+  """A slot over no stored entries used to be read from an empty row table."""
+  empty = TensorType((3, 5), dtypes.float64, pattern=CanonicalPattern((3, 5), (), ()))
+  fn = sc.function(sc.arg("a", empty, layout="csr"), name="empty_twice")(lambda a: a + a.T.T)
+  assert sparse.coo_array(fn(sparse.csr_array((3, 5)))).nnz == 0
+
+
+@needs_cc
+def test_a_value_read_in_two_slices_stages_only_what_they_read(range_ir) -> None:
+  @sc.function(sc.arg("x", 30), outputs=sc.group(sc.arg("y", 5), sc.arg("z", 5)), name="two_slices")
+  def two_slices(x):
+    s = x.sin()
+    return s[:5], s[12:17]
+
+  proc = _proc(two_slices)
+  assert [b.attrs["shape"] for b in _buffers(proc, "private")] == [(10,)]
+  assert _divisions(proc) == 0 and not _buffers(proc, "constant")
+  x = np.random.default_rng(558).normal(size=30)
+  y, z = two_slices(x)
+  np.testing.assert_array_equal(y, np.sin(x[:5]))
+  np.testing.assert_array_equal(z, np.sin(x[12:17]))
