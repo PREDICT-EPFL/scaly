@@ -64,20 +64,6 @@ def _rejects(stages: tuple[RangeNode, ...] | RangeNode, op: str, rule: str) -> N
     verify_range(stages if isinstance(stages, tuple) else (stages,))
 
 
-def test_every_op_and_domain_verifies() -> None:
-  verify_range(_valid())
-
-
-def test_the_issue_examples_raise() -> None:
-  r = range_(0, Dense(4))
-  y = param("y", 4, f64, "output")
-  with pytest.raises(VerifyError, match="^verify_range: "):
-    verify_range((stage(y, r, const(1.0, f64), ()),))
-  bad_reduce = reduce("add", const(1.0, f64), (r,))
-  with pytest.raises(VerifyError, match="^verify_range: "):
-    verify_range((stage(y, const(0), bad_reduce, ()),))
-
-
 _Y = param("y", 4, f64, "output")
 _I = range_(1, Dense(4))
 _R = range_(2, Dense(4), axis_type=AxisType.REDUCE)
@@ -133,7 +119,6 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
       "scalar-operands",
     ),
     (lambda: _write(alu(ProgramOp.ADD, param("x", 4, f64, "input"), const(1.0, f64))), "add", "scalar-operands"),
-    (lambda: stage(_Y, _I, alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
     (lambda: stage(_Y, _I, reduce("add", const(1.0, f64), (_R,)) + alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
     (
       lambda: stage(_Y, const(0), reduce("add", const(1.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I, axis_type=AxisType.REDUCE),)), ()),

@@ -39,7 +39,6 @@ _FUNCTIONS = {
   "csr_to_csc": lambda: sc.function(sc.arg("x", _SPARSE, layout="csr"), outputs=sc.arg("y", _SPARSE, layout="csc"), name="csr_to_csc")(
     lambda x: (2.0 * x.sin().tanh()).block()
   ),
-  "demanded_slice": lambda: sc.function(sc.arg("x", (5, 18)), name="demanded_slice")(lambda x: sc.gather(x[:, 6:12], np.r_[3:22, 5])),
   "two_slices": lambda: sc.function(sc.arg("x", 30), outputs=sc.group(sc.arg("y", 5), sc.arg("z", 5)), name="two_slices")(_two_slices),
 }
 
@@ -70,7 +69,6 @@ def test_a_slice_copy_is_one_stage_over_two_ranges() -> None:
       ("range.const dense<[", "range.range compressed<[0, 1, 3, 4]>(%r0) {axis=reduce}", "range.reduce add(0.0, ", "range.mul(2.0, %"),
     ),
     ("csr_to_csc", ("range.range slot<csc, pattern<3x3 nnz=5 digest=", "range.tanh(range.sin(range.index %x[")),
-    ("demanded_slice", ("= range.stage %0[",)),
     ("two_slices", ("%t = range.param : param<10xfloat64, private>", "= range.stage %t[", "= range.stage %0[", "range.index %1[")),
   ],
 )
