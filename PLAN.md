@@ -18,11 +18,11 @@ State: `todo`, `running`, `merged-here` (on this branch), `pr` (its own pull req
 | --- | --- | --- | --- | --- |
 | P1 Sign of a zero sum | *The sign of a zero sum is not specified* | `tests/passes/lowering/test_reduce.py` (one test), `internal/notes/compiler_run_2026_11_10/tensor_operations/checks.py`, `docs/how_it_works/lowering.md` (*Arithmetic semantics*) | byte-identical | pr #549 (`ted/issue-71-signed-zero`), ready, reviewed |
 | P2 Loaded-bound reductions and float32 lanes | *Lanes on a reduction whose bounds are loaded* (loaded bounds, float32) | `passes/lowering/schedule.py`, loaded-bound guards in `passes/program/widen_ranges.py`, tests | byte-identical | merged-here; pr #552 (`ted/issue-71-loaded-reductions`), ready, reviewed |
-| P2b Partial sums for the remaining reductions | *Lanes on a reduction whose bounds are loaded* (`trisolve`'s own partial sums), and the roadmap's "per-lane accumulators on any reduction" | `linalg/sparse.py::_upper_sweep` (its dot as a loaded-bound sum inside one trip), `widen_ranges.py::_split_loaded_sum` (max and min with loaded bounds, dense sums to a scalar) | probably regenerates | todo, after P6a (both edit `widen_ranges.py`) |
+| P2b Partial sums for the remaining reductions | *Lanes on a reduction whose bounds are loaded* (`trisolve`'s own partial sums), and the roadmap's "per-lane accumulators on any reduction" | `linalg/sparse.py::_upper_sweep` (its dot as a loaded-bound sum inside one trip), `widen_ranges.py::_split_loaded_sum` (max and min with loaded bounds, dense sums to a scalar) | probably regenerates | running (`ted/remaining-partial-sums`) |
 | P3 Nested lifetimes | *Temporaries inside a nest share storage by lifetime* | `passes/program/pack_workspace.py`, tests | byte-identical | merged-here; pr #553 (`ted/issue-71-nested-lifetimes`), ready, reviewed |
 | P4 Carried loop body | *A carried loop is vectorized inside one trip only* | the `auto_scalarize` choice for a carried body callee (`passes/lowering/calls.py`, `ctx.py::lower_function`), `tests/passes/test_carried_ranges.py` | byte-identical | merged-here; pr #554 (`ted/issue-71-carried-bodies`), ready, reviewed |
 | P5 Transposed operand by strides | *A transposed operand is read in place or copied by its strides* | `passes/lowering/contraction.py`, `passes/lowering/fusion.py` (transpose materialization only) | regenerates | merged-here; pr #555 (`ted/issue-71-transpose-strides`), draft: its Gram timing (P9) picks the rule, then review; rebase after #553 merges (one sweep test counts P3's lane scratch) |
-| P6 Lanes over nests (P6a: slices and broadcasts; P6b: affine derivative maps and the seed axis) | *Strided slice copies and broadcasts become nests again*, *Derivative index maps stay affine*, seed-axis lanes | `passes/program/widen_ranges.py`, `passes/lowering/movement.py::_lower_slice`, `passes/lowering/elementwise.py`, `tests/passes/lowering/test_nest.py` | regenerates | P6a: variant A (`ted/nest-lanes-contiguous-stores`, 26a20db7, nests re-linearized before widening) done; variant B (plain nests, no re-linearization) running; P9 times flat, A and B to pick one. P6b after P6a |
+| P6 Lanes over nests (P6a: slices and broadcasts; P6b: affine derivative maps and the seed axis) | *Strided slice copies and broadcasts become nests again*, *Derivative index maps stay affine*, seed-axis lanes | `passes/program/widen_ranges.py`, `passes/lowering/movement.py::_lower_slice`, `passes/lowering/elementwise.py`, `tests/passes/lowering/test_nest.py` | regenerates | P6a: variant B (plain nests) merged here; pr #556 (`ted/issue-71-nest-lanes`), draft until its timing (P9), clang-18 nightly and #543; byte-identical snapshots. Variant A (`ted/nest-lanes-contiguous-stores`, re-linearized) is kept only for the timing comparison. P6b running (`ted/affine-derivative-maps`) |
 | P7 Block callees in maps, loop order | *A mapped matrix-vector product runs like a matrix product* | `passes/program/fuse_ranges.py`, `widen_ranges.py` interchange | regenerates | running (`ted/mapped-matvec-order`, from this branch; its interchange stays clear of P6a's store-nest code) |
 | P8 Seed-support forward helpers | maintainer's 2026-12-01 hand-over from #427 | `plans.py::plan_seed_map`, `contraction.py::_lower_supported_matmul`, `reduce.py::_lower_supported_reduce` | regenerates | todo, after P5 and #427 merges |
 | P9 Measurements | *The regressions C-79 left open*, *Alignment is measured before the ABI changes*, every timing gate | `internal/notes/issue71_<date>/` | none | todo, last |
@@ -55,7 +55,7 @@ unused-entry counts of the three helpers and edits `demand.py`, `gather.py` and 
 - #552 bug hunt, not acted on: a loaded range whose bounds overflow `stop - start` (impossible for
   the compiler's monotone pattern tables), and reassociation overflowing to infinity where the
   reference order stays finite (allowed by decision 13; stated in the description).
-- P6a (orchestrator's choice): build both a re-linearized variant (A, today's widened code) and plain nests (B, no `/` or `%` in widened loops, as *Derivative index maps stay affine* wants) and let the timing decide.
+- P6a (orchestrator's choice): variant B, plain nests widened by the existing rules, goes forward. It removes #275's workaround with no new widening code and keeps `/` and `%` out of the nests, as *Derivative index maps stay affine* wants. Variant A re-linearized marked nests before widening (about 60 more lines); its resync counts were similar and neither showed #275's replay. The three-way timing in P9 can still overturn this. Alternative: A, if it is measurably faster on unbumpercars C=8.
 - P4 found the cause on main: callees are lowered with `auto_scalarize=True`, the root without, so a
   carried body is scalarized and its trip axis cannot take lanes.
 
@@ -79,10 +79,12 @@ None yet.
 | P4 | `#71 P4: lanes inside one carried trip` | `ted/vectorize-carried-loop-bodies` | 2026-12-02, done, merged here |
 | P5 | `#71 P5: transposed operands by strides` | `ted/transpose-stride-scheduling` | 2026-12-02, done, merged here |
 | P6a | `#71 P6a: slice copies and broadcasts as nests` | `ted/nest-lanes-contiguous-stores` | 2026-12-02, done (variant A) |
-| P6a-B | `#71 P6a-B: pure nests and a three-way measurement` | `ted/nest-lanes-pure` | 2026-12-02 |
+| P6a-B | `#71 P6a-B: pure nests and a three-way measurement` | `ted/nest-lanes-pure` | 2026-12-02, done, merged here |
 | P7 | `#71 P7: mapped matvec runs like a matrix product` | `ted/mapped-matvec-order` | 2026-12-02 |
+| P6b | `#71 P6b: affine derivative maps and seed-axis lanes` | `ted/affine-derivative-maps` | 2026-12-02 |
+| P2b | `#71 P2b: partial sums for the remaining reductions` | `ted/remaining-partial-sums` | 2026-12-02 |
 
-Reviews done: Opus (xhigh) and sol (bug hunt) on #552, #553 and #554, fixes confirmed; Fable (low) on #549. #555 and P6a are reviewed after their timing picks a rule.
+Reviews done: Opus (xhigh) and sol (bug hunt) on #552, #553 and #554, fixes confirmed; Fable (low) on #549. #555 is reviewed after its timing picks a rule. #556: Opus (xhigh) review and sol bug hunt running.
 
 To file at the end: the `c` dialect's `memset` over interleaved lane scratch (pre-existing, found by #553's bug hunt).
 
