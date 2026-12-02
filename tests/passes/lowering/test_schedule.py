@@ -8,8 +8,9 @@ import scaly as sc
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.function.sugar import _mapped_call
 from scaly.ir import program as p
+from scaly.ir.expr import ExprOp
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
-from scaly.ir.types import CanonicalPattern
+from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.lowering import lower_function, main_proc
 
 
@@ -175,7 +176,7 @@ def test_strided_reduction_precedes_the_contiguous_output_axis():
 
 @pytest.mark.parametrize(
   ("rows", "lanes", "copied"),
-  [(8, 1, False), (8, 2, True), (8, 4, True), (8, 8, False), (8, "auto", False), (16, "auto", True)],
+  [(8, 1, False), (8, 2, True), (8, 4, True), (8, 8, False), (8, "auto", True), (3, "auto", False), (4, "auto", True)],
 )
 def test_gram_transpose_switches_the_reduction_schedule(monkeypatch, isolated_cache, rows, lanes, copied):
   from scaly.codegen import jit
@@ -186,31 +187,114 @@ def test_gram_transpose_switches_the_reduction_schedule(monkeypatch, isolated_ca
   fn = _function(((rows, 16),), lambda a: a @ a.T)
   a = np.random.default_rng(71).normal(size=(rows, 16))
 
-  def reduction(proc):
-    return next(n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
-
-  proc = _lowered(fn, lanes=lanes)
-  scratch = [n.attrs["shape"] for n in proc.args if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"]
+  seen = {}
+  program = lower_function(fn, lanes=lanes, observe=seen.__setitem__)
+  proc = main_proc(seen["lowered"])
+  scratch = _scratch_shapes(proc)
   assert scratch == ([(16, rows)] if copied else [])
-  output_loops = walk_program(reduction(main_proc(lower_function(fn, lanes=lanes))))
-  assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_count") == rows for n in output_loops) == copied
-  result = np.asarray(fn((a,)))
-  np.testing.assert_allclose(result, a @ a.T, rtol=1e-14, atol=1e-14)
+  assert (
+    any(
+      n.op == ProgramOp.FOR and n.attrs.get("vector_count") == rows for reduction in _reductions(main_proc(program)) for n in walk_program(reduction)
+    )
+    == copied
+  )
 
-  if copied:
-    monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=1))
-    fn.recompile()
-    np.testing.assert_array_equal(np.asarray(fn((a,))).view(np.uint64), result.view(np.uint64))
+  expected = np.zeros((rows, rows))
+  for column in a.T:
+    expected += column[:, None] * column
+  np.testing.assert_array_equal(fn((a,)), expected)
+  if not copied:
+    updates = next(_reductions(proc)).args[1:]
+    assert len(updates) == (4 if rows >= 4 else 1)
+    assert all(n.op == ProgramOp.ASSIGN for n in updates)
+
+
+def _scratch_shapes(proc):
+  return [n.attrs["shape"] for n in proc.args if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"]
+
+
+def _reductions(proc):
+  return (n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
+
+
+def test_integer_gram_keeps_the_transpose_in_place(isolated_cache):
+  @sc.function(sc.arg("a", TensorType((8, 16), dtype=dtypes.int64)), outputs=sc.arg("y"), name="integer_gram")
+  def gram(a):
+    # The public @ operator rejects integer operands, so exercise the lowering through the expression dialect.
+    return sc.Expr(ExprOp.MATMUL, (a, a.T), TensorType((8, 8), dtype=a.type.dtype)).block()
+
+  assert _scratch_shapes(_lowered(gram, lanes=4)) == []
+  a = np.random.default_rng(71).integers(-8, 9, size=(8, 16))
+  np.testing.assert_array_equal(gram(a), a @ a.T)
+
+
+@pytest.mark.parametrize("stages", [3, 16])
+def test_mapped_gram_can_share_its_function_with_a_direct_call(monkeypatch, isolated_cache, stages):
+  from scaly.codegen import jit
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+
+  @sc.function(sc.arg("a", (8, 16)), outputs=sc.arg("y"), name="gram_stage")
+  def gram(a):
+    return (a @ a.T).block()
+
+  @sc.function(
+    sc.group(sc.arg("batch", (stages, 8, 16)), sc.arg("single", (8, 16))),
+    outputs=sc.group(sc.arg("mapped"), sc.arg("direct")),
+    name="mixed_gram",
+  )
+  def both(inputs):
+    batch, single = inputs
+    return sc.vmap(gram, stages)(batch), gram(single)
+
+  seen = {}
+  program = lower_function(both, lanes=4, observe=seen.__setitem__)
+  root = main_proc(seen["lowered"])
+  mapped = next(n for n in walk_program(root) if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped"))
+  map_call = next(n for n in mapped.args if n.op == ProgramOp.CALL)
+  direct_call = next(n for n in root.args if n.op == ProgramOp.CALL)
+  procs = {n.attrs["name"]: n for n in seen["lowered"].args if n.op == ProgramOp.PROC}
+  assert _scratch_shapes(procs[direct_call.attrs["callee"]]) == [(16, 8)]
+  assert _scratch_shapes(procs[map_call.attrs["callee"]]) == ([] if stages == 16 else [(16, 8)])
+  assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") for n in walk_program(main_proc(program))) == (stages == 16)
+
+  rng = np.random.default_rng(71)
+  batch, single = (rng.integers(-8, 9, size=shape).astype(float) for shape in ((stages, 8, 16), (8, 16)))
+  mapped, direct = both((batch, single))
+  np.testing.assert_array_equal(mapped, batch @ batch.swapaxes(-1, -2))
+  np.testing.assert_array_equal(direct, single @ single.T)
+
+
+@pytest.mark.parametrize("batched", [False, True], ids=["left", "right"])
+def test_matmul_defers_a_transpose_when_copying_preserves_the_schedule(monkeypatch, isolated_cache, batched):
+  from scaly.codegen import jit
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  if batched:
+    shapes = ((3, 4, 7), (7, 3, 8))
+    fn = _function(shapes, lambda a, b: a @ b.transpose((1, 0, 2)))
   else:
-    updates = reduction(proc).args[1:]
-    assert len(updates) == 4 and all(n.op == ProgramOp.ASSIGN for n in updates)
+    shapes = ((16, 8),)
+    fn = _function(shapes, lambda j: j.T @ j)
+
+  seen = {}
+  program = lower_function(fn, lanes=4, observe=seen.__setitem__)
+  assert _scratch_shapes(main_proc(seen["lowered"])) == []
+  reduction = next(_reductions(main_proc(program)))
+  assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_count") == 8 for n in walk_program(reduction))
+  rng = np.random.default_rng(71)
+  values = tuple(rng.integers(-8, 9, size=shape).astype(float) for shape in shapes)
+  a = values[0]
+  expected = a @ values[1].transpose(1, 0, 2) if batched else a.T @ a
+  np.testing.assert_array_equal(fn(values), expected)
 
 
 def test_reused_left_transpose_is_copied_to_make_the_reduction_contiguous(isolated_cache):
   fn = _function(((16, 6), (9, 16)), lambda a, b: a.T @ b.T)
   proc = _lowered(fn)
-  assert [n.attrs["shape"] for n in proc.args if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"] == [(6, 16)]
-  reductions = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
+  assert _scratch_shapes(proc) == [(6, 16)]
+  assert _scratch_shapes(_lowered(fn, lanes=4)) == [(16, 9)]
+  reductions = list(_reductions(proc))
   assert sorted(len(loop.args) - 1 for loop in reductions) == [1, 4]
   assert all(n.op == ProgramOp.ASSIGN for loop in reductions for n in loop.args[1:])
 

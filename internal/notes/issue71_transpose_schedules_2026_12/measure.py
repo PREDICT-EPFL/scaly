@@ -11,6 +11,7 @@ import random
 import shutil
 import subprocess
 import sys
+import time
 from unittest.mock import patch
 
 import numpy as np
@@ -39,8 +40,8 @@ def prepare(directory: Path, schedule: str, lanes: LaneCount, libm: VectorLibm, 
   reads = fusion._reads
   forced = fusion._MANY if schedule == "copied" else fusion._STRIDED
 
-  def force_schedule(node: Expr, lane_width: int) -> list[tuple[Expr, int]]:
-    return [(arg, forced if node.op == ExprOp.MATMUL and arg.op == ExprOp.TRANSPOSE else kind) for arg, kind in reads(node, lane_width)]
+  def force_schedule(node: Expr, lanes: LaneCount) -> list[tuple[Expr, int]]:
+    return [(arg, forced if node.op == ExprOp.MATMUL and arg.op == ExprOp.TRANSPOSE else kind) for arg, kind in reads(node, lanes)]
 
   with patch.object(fusion, "_reads", force_schedule):
     module = render_c_module(gram, cpu="native", lanes=lanes, vector_libm=libm)
@@ -92,6 +93,7 @@ def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("out_dir", type=Path)
   parser.add_argument("--repetitions", type=int, default=1, help="fresh benchmark processes per cell")
+  parser.add_argument("--auto", action="store_true", help="time automatic lanes at native width and with widths 4 and 2")
   parser.add_argument("--native-contraction", action="store_true", help="use the compiler's default floating-point contraction policy")
   args = parser.parse_args()
   if args.repetitions < 1:
@@ -104,58 +106,94 @@ def main() -> None:
   expected = a @ a.T
   schedules = ["in_place", "copied"]
   random.Random(0).shuffle(schedules)
-  fields = ["compiler", "lanes", "libm", "repetition", "first", "in_place_ns", "copied_ns", "bitwise_equal"]
+  settings: list[tuple[LaneCount, int | None, VectorLibm]] = (
+    [("auto", width, "none") for width in (None, 4, 2)]
+    if args.auto
+    else [(lanes, None, libm) for lanes, libm in product((1, 2, 4, 8), ("none", "glibc"))]
+  )
+  cells = []
+  cxx = (shutil.which("clang++") or "clang++",)
+  for c in ("gcc", "clang"):
+    cc = (shutil.which(c) or c,)
+    base_flags = (*gbench.NATIVE_CFLAGS, *no_gather_flags(cc), *(("-ffp-contract=off",) if not args.native_contraction else ()))
+    scalar_reference = None
+    for lanes, width, libm in settings:
+      flags = (*base_flags, *((f"-DSCALY_LANES={width}",) if width is not None else ()))
+      cell = out / c / f"lanes-{lanes}{f'-{width}' if width is not None else ''}" / libm
+      cell.mkdir(parents=True)
+      with (
+        patch.dict(os.environ, SCALY_CC=cc[0], SCALY_VECTOR_LIBM=libm, SCALY_CACHE_DIR=str(cell / "jit")),
+        patch.object(gbench, "c_compiler", return_value=cc),
+        patch.object(gbench, "compiler", return_value=cxx),
+        patch.object(gbench, "NATIVE_CFLAGS", flags),
+      ):
+        provenance = collect(ROOT, cxx, sys.argv)
+        provenance.update(kernel_compiler=cc, kernel_flags=("-O3", *flags, *gbench.math_flags(*cc)[0]), lanes=lanes, override_width=width)
+        write(cell / "gram", provenance)
+        kernels, checked = {}, {}
+        for schedule in schedules:
+          directory = cell / schedule
+          info = kernels[schedule] = prepare(directory, schedule, lanes, libm, a, expected)
+          status, _, note = gbench.compile_kernel(info, directory, timeout=180)
+          if status != "ok":
+            raise RuntimeError(f"{directory}: {status}: {note}")
+          checked[schedule] = check(directory, expected)
+
+      equal = checked["in_place"] == checked["copied"]
+      if not args.native_contraction and not equal:
+        raise RuntimeError(f"{cell}: the two schedules produced different bits")
+      if not args.native_contraction and libm == "none":
+        if scalar_reference is None:
+          scalar_reference = checked["in_place"]
+        elif checked["in_place"] != scalar_reference:
+          raise RuntimeError(f"{cell}: changing lane width changed the result bits")
+      cells.append((c, lanes, width, libm, cell, kernels, equal))
+
+  lock = Path.home() / ".scaly-measuring"
+  while True:
+    load = os.getloadavg()
+    if not lock.exists() and load[0] < 2:
+      try:
+        with lock.open("x") as owner:
+          owner.write(f"{out.name} pid:{os.getpid()} out:{out}\n")
+      except FileExistsError:
+        pass
+      else:
+        break
+    print(f"Waiting for the measurement lock and a quiet machine (load {load[0]:.2f})", flush=True)
+    time.sleep(5)
+  try:
+    print(f"Starting timing with load {load[0]:.2f}", flush=True)
+    measure(out, cells, schedules, args.repetitions)
+  finally:
+    lock.unlink()
+
+
+def measure(out: Path, cells: list, schedules: list[str], repetitions: int) -> None:
+  fields = ["compiler", "lanes", "override_width", "libm", "repetition", "first", "in_place_ns", "copied_ns", "bitwise_equal"]
   with (out / "gram.csv").open("w", newline="") as stream:
-    results = csv.DictWriter(stream, fieldnames=fields)
+    results = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
     results.writeheader()
-    cxx = (shutil.which("clang++") or "clang++",)
-    for c in ("gcc", "clang"):
-      cc = (shutil.which(c) or c,)
-      flags = (*gbench.NATIVE_CFLAGS, *no_gather_flags(cc), *(("-ffp-contract=off",) if not args.native_contraction else ()))
-      scalar_reference = None
-      for index, (lanes, libm, repetition) in enumerate(product((1, 2, 4, 8), ("none", "glibc"), range(1, args.repetitions + 1))):
-        cell = out / c / f"lanes-{lanes}" / libm / str(repetition)
-        cell.mkdir(parents=True)
-        order = schedules if index % 2 == 0 else schedules[::-1]
-        with (
-          patch.dict(os.environ, SCALY_CC=cc[0], SCALY_VECTOR_LIBM=libm, SCALY_CACHE_DIR=str(cell / "jit")),
-          patch.object(gbench, "c_compiler", return_value=cc),
-          patch.object(gbench, "compiler", return_value=cxx),
-          patch.object(gbench, "NATIVE_CFLAGS", flags),
-        ):
-          provenance = collect(ROOT, cxx, sys.argv)
-          provenance.update(kernel_compiler=cc, kernel_flags=("-O3", *flags, *gbench.math_flags(*cc)[0]), lanes=lanes, order=order)
-          write(cell / "gram", provenance)
-          kernels, checked = {}, {}
-          for schedule in order:
-            directory = cell / schedule
-            info = kernels[schedule] = prepare(directory, schedule, lanes, libm, a, expected)
-            status, _, note = gbench.compile_kernel(info, directory, timeout=180)
-            if status != "ok":
-              raise RuntimeError(f"{directory}: {status}: {note}")
-            checked[schedule] = check(directory, expected)
+    for cell_index, (c, lanes, width, libm, cell, kernels, equal) in enumerate(cells):
+      for index in range(repetitions):
+        repetition = index + 1
+        order = schedules if (cell_index + index) % 2 == 0 else schedules[::-1]
 
-          equal = checked["in_place"] == checked["copied"]
-          if not args.native_contraction and not equal:
-            raise RuntimeError(f"{cell}: the two schedules produced different bits")
-          if not args.native_contraction and libm == "none":
-            if scalar_reference is None:
-              scalar_reference = checked["in_place"]
-            elif checked["in_place"] != scalar_reference:
-              raise RuntimeError(f"{cell}: changing lane width changed the result bits")
-
-          times = {}
-          for schedule in order:
-            require_headline_settings(expected_boost=False)
-            status, elapsed, note = gbench.run_kernel(kernels[schedule], cell / schedule, "0.1s")
-            require_headline_settings(expected_boost=False)
-            if status != "ok":
-              raise RuntimeError(f"{cell / schedule}: {status}: {note}")
-            times[f"{schedule}_ns"] = elapsed
-          row = dict(compiler=c, lanes=lanes, libm=libm, repetition=repetition, first=order[0], bitwise_equal=equal, **times)
-          results.writerow(row)
-          stream.flush()
-          print(row, flush=True)
+        times = {}
+        for schedule in order:
+          require_headline_settings(expected_boost=False)
+          directory = cell / schedule
+          status, elapsed, note = gbench.run_kernel(kernels[schedule], directory, "0.1s")
+          for name in ("benchmark.json", "run.log"):
+            (directory / name).rename(directory / f"{repetition}-{name}")
+          require_headline_settings(expected_boost=False)
+          if status != "ok":
+            raise RuntimeError(f"{cell / schedule}: {status}: {note}")
+          times[f"{schedule}_ns"] = elapsed
+        row = dict(compiler=c, lanes=lanes, override_width=width, libm=libm, repetition=repetition, first=order[0], bitwise_equal=equal, **times)
+        results.writerow(row)
+        stream.flush()
+        print(row, flush=True)
 
 
 if __name__ == "__main__":

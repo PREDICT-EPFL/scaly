@@ -18,7 +18,7 @@ from ...function.tree import flat_tree
 from ...ir.layout import SparseLayout, sparse_layout
 from ..program import ProgramObserver, optimize_program
 from ..program._common import rebuild_program, substitute_var, trip_count
-from ..program.widen_ranges import MAX_LANE_WIDTH
+from ..program.widen_ranges import LaneCount
 from ...ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
 from ...ir.program_spec import verify_program
 from ...ir.support import Support, _make_support, support_indices, specialize_support
@@ -40,7 +40,7 @@ from ..expr import cse_many, simplify
 # integers would promote to int in C.
 _EXACT_STORES = (dtypes.float64, dtypes.float32, dtypes.int64, dtypes.int32, dtypes.bool_)
 LowerRule = Callable[["LowerCtx", Expr], None]
-ProcKey = ConcreteFunction | tuple[ConcreteFunction, tuple[Support, ...]]
+ProcKey = tuple[ConcreteFunction, tuple[Support, ...] | None, LaneCount]
 _RULES: dict[ExprOp, LowerRule] = {}
 
 
@@ -78,7 +78,7 @@ def lower_function(
   observe_expr: ExprObserver | None = None,
   *,
   reciprocal: bool = False,
-  lanes: Literal["auto"] | Literal[1, 2, 4, 8] = 1,
+  lanes: LaneCount = 1,
   frame_budget: int = 65536,
   reserved_names: Iterable[str] = (),
   fold_reorders: bool = True,
@@ -94,8 +94,7 @@ def lower_function(
   fun = as_concrete(fun)
   names, symbols, residuals, broadcasts = _function_names(fun, reserved_names)
   callees: dict[ProcKey, ProgramNode] = {}
-  lane_width = MAX_LANE_WIDTH if lanes == "auto" else lanes
-  root = _lower_to_proc(fun, callees, names, symbols, residuals, broadcasts, lane_width=lane_width, auto_scalarize=False, observe_expr=observe_expr)
+  root = _lower_to_proc(fun, callees, names, symbols, residuals, broadcasts, lanes=lanes, auto_scalarize=False, observe_expr=observe_expr)
   if lanes != 1 and callees:
     carried: set[ConcreteFunction] = set()
     other: set[ConcreteFunction] = set()
@@ -107,7 +106,7 @@ def lower_function(
           else:
             other.add(callee)
     for callee in carried - other:
-      proc = callees.get(callee)
+      proc = callees.get((callee, None, lanes))
       if proc is None or proc.attrs["lowering"] != "auto" or proc.attrs["scalarize_mode"] != "procedure":
         continue
       # Require two full groups at the widest supported lane count of eight.
@@ -118,7 +117,7 @@ def lower_function(
         and any(n.op == ProgramOp.CALL or n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating for n in walk_program(loop))
         for loop in loops
       ):
-        callees[callee] = ProgramNode(proc.op, proc.args, {**proc.attrs, "scalarize_mode": "disabled"}, dtype=proc.dtype)
+        callees[callee, None, lanes] = ProgramNode(proc.op, proc.args, {**proc.attrs, "scalarize_mode": "disabled"}, dtype=proc.dtype)
   if fold_reorders:
     root = ProgramNode(root.op, root.args, {**root.attrs, "fold_reorders": True}, dtype=root.dtype)
   prog = p.program([*callees.values(), root])
@@ -205,7 +204,7 @@ def _lower_to_proc(
   residuals: frozenset[ConcreteFunction],
   broadcasts: Mapping[ConcreteFunction, frozenset[frozenset[int]]],
   *,
-  lane_width: int,
+  lanes: LaneCount,
   auto_scalarize: bool = True,
   observe_expr: ExprObserver | None = None,
   argument_support: tuple[Support, ...] | None = None,
@@ -220,7 +219,7 @@ def _lower_to_proc(
     fun = _normalize_function(fun, residuals=fun in residuals)
   if observe_expr is not None:
     observe_expr("normalized", fun)
-  ctx = LowerCtx(fun, callees, names, symbols, residuals, broadcasts, observe_expr, invariant=invariant, lane_width=lane_width)
+  ctx = LowerCtx(fun, callees, names, symbols, residuals, broadcasts, observe_expr, invariant=invariant, lanes=lanes)
   if argument_support is not None:
     ctx.seed_pairs = True
     ctx.support_of = specialize_support(fun, argument_support, OP_INFO, is_map)
@@ -269,14 +268,14 @@ class LowerCtx:
     broadcasts: Mapping[ConcreteFunction, frozenset[frozenset[int]]],
     observe_expr: ExprObserver | None = None,
     *,
-    lane_width: int,
+    lanes: LaneCount,
     invariant: frozenset[frozenset[int]] = frozenset(),
   ) -> None:
     self.fun = fun
     self.seed_pairs = fun.role == "forward"
     self.support_of: Callable[[Expr], Support] = lambda node: node.support
     self.scalarize = False
-    self.lane_width = lane_width
+    self.lanes = lanes
     self.callees = callees
     self.program_names = names
     self.names = names.child()
@@ -415,7 +414,7 @@ class LowerCtx:
       self.invariant,
       roots=self._computed,
       scalar=self.scalarize,
-      lane_width=self.lane_width,
+      lanes=self.lanes,
       seed_pairs=self.seed_pairs,
       support_of=self.support_of,
       reads_at=reads_at,

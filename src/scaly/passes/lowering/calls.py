@@ -14,6 +14,7 @@ from ...function.concrete import ConcreteFunction
 from ...ir.support import Support, _mapped_support_groups
 from ..arith import CONSTANTS
 from ..program.scalarize import _DataDependent, _OverBudget, expand_static_loop
+from ..program.widen_ranges import enough_lane_trips
 from .ctx import LowerCtx, LoweringError, lowers, _lower_to_proc, _normalize_function
 from .in_place import carry_reuse
 
@@ -21,18 +22,23 @@ from .in_place import carry_reuse
 STATIC_LOOP_BUDGET = 256
 
 
-def _ensure_callee(ctx: LowerCtx, callee: ConcreteFunction, arguments: tuple[Support, ...] | None = None) -> str:
+def _ensure_callee(ctx: LowerCtx, callee: ConcreteFunction, arguments: tuple[Support, ...] | None = None, *, mapped: bool = False) -> str:
   if arguments is not None:
     arguments = tuple(
       arg.support if support is not None and len(support) == arg.size else support for arg, support in zip(callee.inputs, arguments, strict=True)
     )
   if arguments == tuple(arg.support for arg in callee.inputs):
     arguments = None
-  key = callee if arguments is None else (callee, arguments)
-  if key not in ctx.callees and arguments is not None and sum(isinstance(k, tuple) and k[0] is callee for k in ctx.callees) >= 32:
-    return _ensure_callee(ctx, callee)
+  lanes = 1 if mapped else ctx.lanes
+  key = callee, arguments, lanes
+  if key not in ctx.callees and arguments is not None and sum(fn is callee and support is not None for fn, support, _ in ctx.callees) >= 32:
+    return _ensure_callee(ctx, callee, mapped=mapped)
   if key not in ctx.callees:
-    symbol = ctx.symbols[callee] if arguments is None else ctx.program_names.procedure(f"{ctx.symbols[callee]}_support")
+    symbol = ctx.symbols[callee]
+    if arguments is not None:
+      symbol = ctx.program_names.procedure(f"{symbol}_support")
+    elif any(fn is callee and support is None for fn, support, _ in ctx.callees):
+      symbol = ctx.program_names.procedure(f"{symbol}_lanes")
     ctx.callees[key] = _lower_to_proc(
       callee,
       ctx.callees,
@@ -40,7 +46,7 @@ def _ensure_callee(ctx: LowerCtx, callee: ConcreteFunction, arguments: tuple[Sup
       ctx.symbols,
       ctx.residuals,
       ctx.broadcasts,
-      lane_width=ctx.lane_width,
+      lanes=lanes,
       observe_expr=ctx.observe_expr,
       argument_support=arguments,
       symbol=symbol,
@@ -100,7 +106,8 @@ def _lower_map(ctx: LowerCtx, node: Expr) -> None:
   callee = node.attrs["callee"]
   groups = _mapped_support_groups(node, ctx.support_of)
   for arguments, stages in groups.items():
-    _lower_map_group(ctx, node, np.asarray(stages, dtype=np.int64), _ensure_callee(ctx, callee, arguments))
+    mapped = ctx.lanes != 1 and enough_lane_trips(len(stages), ctx.lanes)
+    _lower_map_group(ctx, node, np.asarray(stages, dtype=np.int64), _ensure_callee(ctx, callee, arguments, mapped=mapped))
   if not groups:
     _result_buffers(ctx, node)
 
@@ -169,7 +176,7 @@ def _lower_cond(ctx: LowerCtx, node: Expr) -> None:
   operands = [ctx.buf_of(arg) for arg in node.args[1:]]
   bodies = []
   for branch in branches:
-    _ensure_callee(ctx, branch)
+    symbol = _ensure_callee(ctx, branch)
     before = len(ctx.statements)
     ins = [
       buf if layout is None else ctx.reorder(buf, arg, layout.permutation)
@@ -179,7 +186,7 @@ def _lower_cond(ctx: LowerCtx, node: Expr) -> None:
       buf if layout is None else ctx.new_private(out.type.dtype, out.type.storage_shape)
       for buf, out, layout in zip(buffers, branch.outputs, branch.output_tree.layouts, strict=True)
     ]
-    ctx.statements.append(_call(ctx, branch, ins, _proc_results(ctx, branch, outs)))
+    ctx.statements.append(_call(symbol, ins, _proc_results(ctx, branch, outs)))
     for i, layout in enumerate(branch.output_tree.layouts):
       if layout is not None:
         ctx.reorder(outs[i], branch.outputs[i], layout.inverse_permutation, buffers[i])
@@ -247,15 +254,15 @@ def _lower_loop(ctx: LowerCtx, node: Expr) -> None:
   results = callee.results if callee in ctx.residuals else callee.outputs
   layouts = (*callee.output_tree.layouts, *(None for _ in results[len(callee.outputs) :]))
   n_ys, count_output = len(results) - n_carry, len(callee.results)
+  symbol = _ensure_callee(ctx, callee)
+  cond_symbol = None if cond is None else _ensure_callee(ctx, cond)
   for fn in (callee, *(() if cond is None else (cond,))):
-    _ensure_callee(ctx, fn)
     carry_layouts = (*fn.input_tree.layouts[:n_carry], *(fn.output_tree.layouts[:n_carry] if fn is callee else ()))
     if any(layout is not None and not np.array_equal(layout.permutation, np.arange(len(layout.permutation))) for layout in carry_layouts):
       raise LoweringError(f"loop carries of {fn.name!r} must use the canonical sparse layout")
   siblings = ctx.used_results[invocation_key(node)]
   used = {int(sibling.attrs["output"]): sibling for sibling in siblings}
   traj = {c for c in range(n_carry) if count_output + 1 + c in used}
-  symbol = ctx.symbols[callee]
   normalized = _normalize_function(callee, residuals=callee in ctx.residuals)
   chains = carry_reuse(normalized, n_carry, length, index, traj, _inner_reuse(ctx))
   reuse = set(chains)
@@ -267,14 +274,14 @@ def _lower_loop(ctx: LowerCtx, node: Expr) -> None:
     symbol = ctx.program_names.procedure(f"{callee.name}_inplace")
     variant = normalized._replace(name=symbol)
     ctx.symbols[variant] = symbol
-    ctx.callees[variant] = _lower_to_proc(
+    ctx.callees[variant, None, ctx.lanes] = _lower_to_proc(
       variant,
       ctx.callees,
       ctx.program_names,
       ctx.symbols,
       ctx.residuals,
       {**ctx.broadcasts, variant: ctx.broadcasts.get(callee, frozenset())},
-      lane_width=ctx.lane_width,
+      lanes=ctx.lanes,
       observe_expr=ctx.observe_expr,
       inout_carries=chains,
     )
@@ -344,8 +351,9 @@ def _lower_loop(ctx: LowerCtx, node: Expr) -> None:
     return args + [view if layout is None else ctx.reorder(view, formal, layout.permutation) for view, formal, layout in formals]
 
   if cond is not None:
+    assert cond_symbol is not None
     flag = ctx.new_private(dtypes.bool_, (1,))
-    ctx.statements.append(_call(ctx, cond, inputs(cond), _proc_results(ctx, cond, [flag])))
+    ctx.statements.append(_call(cond_symbol, inputs(cond), _proc_results(ctx, cond, [flag])))
     flag_value = p.load(p.view(flag, [p.const_int(0)]))
     ctx.statements.append(p.break_if(ProgramNode(ProgramOp.NOT, (flag_value,), dtype=dtypes.bool_)))
   outs = [p.view(slots[j], [slot(j, p.add(i, p.const_int(1)))]) for j in range(n_carry)]
@@ -472,7 +480,7 @@ def _operations(value: ProgramNode) -> int:
   return len(seen)
 
 
-def _call(ctx: LowerCtx, fn: ConcreteFunction, ins: list[ProgramNode], outs: list[ProgramNode]) -> ProgramNode:
+def _call(symbol: str, ins: list[ProgramNode], outs: list[ProgramNode]) -> ProgramNode:
   return ProgramNode(
-    ProgramOp.CALL, (*ins, *outs), attrs={"callee": ctx.symbols[fn], "n_in": len(ins), "n_out": len(outs), "returns": ()}, dtype=dtypes.float64
+    ProgramOp.CALL, (*ins, *outs), attrs={"callee": symbol, "n_in": len(ins), "n_out": len(outs), "returns": ()}, dtype=dtypes.float64
   )

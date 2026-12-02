@@ -13,9 +13,11 @@ every other value inside the loop that reads it. A value is stored when it is
 an output, when a call, a reduction, a product or a scatter computes it, or when
 two operations read it. An elementwise operation read by one other operation is
 not stored: its expression goes into that operation's loop at the coordinates it
-reads. A transpose, a reshape, a slice or a gather can be read by indexing its
-source. A matrix product can also copy a reused transpose to make its reduction
-contiguous or to let the output-column loop use lanes. For this function
+reads. A transpose, a reshape, a slice or a gather usually stays in place and the
+reader indexes the source through it. A matrix product may copy a transpose it
+reads several times so the sum or the loop over output columns can read contiguous
+memory. Contiguous columns can also let that loop use [vector lanes](#vector-lanes).
+For this function
 
 ```python
 import scaly as sc
