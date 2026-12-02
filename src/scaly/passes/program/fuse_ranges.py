@@ -526,16 +526,23 @@ def _fuse(proc: ProgramNode, procs: dict[str, ProgramNode]) -> ProgramNode:
           save(ps, trips[ps], intern(value, pending), scheduled)
 
   final: list[tuple[str, ProgramNode, np.ndarray, np.ndarray]] = []
+  # Entries that depend on no stage, such as a terminal cost's, are stored once beside the loops.
+  unmapped: list[ProgramNode] = []
   boundaries: set[int] = set()
   for param in params[proc.attrs["input_count"] :]:
     name = param.attrs["name"]
     if name not in produced or name not in cells:
       continue
     output = cells[name]
-    indices = output.order
+    for index in output.order[output.trips[output.order] == no_trip]:
+      value = values[int(output.values[index])]
+      if value.stage_loads:
+        return proc
+      position = int(output.positions[index])
+      replacements = {load: p.load(rebuild_program(load.args[0], (p.const_int(int(offsets[position])),))) for load, offsets in value.loads.items()}
+      unmapped.append(p.store(p.view(declarations[name], [p.const_int(int(index))]), rewrite_value(value.node, replacements)))
+    indices = output.order[output.trips[output.order] != no_trip]
     trips = output.trips[indices]
-    if np.any(trips == no_trip):
-      return proc
     resolved = np.empty(len(indices), dtype=np.int64)
     partitions = groups([output.values[indices]], len(indices))
     assert partitions is not None
@@ -568,7 +575,7 @@ def _fuse(proc: ProgramNode, procs: dict[str, ProgramNode]) -> ProgramNode:
         boundaries.update((ts[gaps] + 1).tolist())
         boundaries.update(ends[gaps].tolist())
         boundaries.add(int(ts[0]))
-  if len(final) > store_count:
+  if len(final) + len(unmapped) > store_count:
     return proc
   bounds = sorted(boundaries)
   if len(bounds) > 2 * len(region) + 2:
@@ -592,7 +599,7 @@ def _fuse(proc: ProgramNode, procs: dict[str, ProgramNode]) -> ProgramNode:
       loops.append(p.for_(rng, scheduled))
   if buffer_refs(p.block(*loops)).reads & {node.attrs["name"] for node in new_constants}:
     return proc
-  replacement = loops
+  replacement = [*loops, p.for_(p.range_(names.fresh(), 0, 1, kind=p.RangeKind.GLOBAL), unmapped)] if unmapped else loops
   result = [stmt for i, stmt in enumerate(body) if i not in region]
   insertion = sum(i < last and i not in region for i in range(len(body)))
   result[insertion:insertion] = replacement
