@@ -26,8 +26,8 @@ from ...utils.names import NameScope
 from ..affine import affine_index_map
 from ..arith import constant
 from ...ad.rules import ELEMENTWISE
-from .demand import affine, cheap, parts, plan_demand
-from .fusion import ALIASES, SeedEpilogue, _contiguous_slice_offset, adds_into_zeros, plan_fusion, product_outputs
+from .demand import affine, parts, plan_demand
+from .fusion import ALIASES, SeedEpilogue, _contiguous_slice_offset, adds_into_zeros, plan_fusion, product_outputs, source_positions
 from .plans import MapRegion, compact_reads, has_compact_map, map_regions, plan_seed_map
 from ..arith import fold_program
 from ..program.fold_arith import _fold_index as _fold_bounded
@@ -287,6 +287,8 @@ class LowerCtx:
     self.seed_epilogues: dict[int, SeedEpilogue] = {}
     self.packed_seed_inputs: dict[int, ProgramNode] = {}
     self.sums: dict[int, tuple[Expr, ...]] = {}
+    # Gathers that read a sum of scatters straight from the scattered values: the sum, its scatters, the entries read.
+    self.gathered: dict[int, tuple[Expr, tuple[Expr, ...], np.ndarray]] = {}
     self._compact_reads: dict[int, tuple[np.ndarray, ...]] = {}
     self.planned_maps: dict[int, tuple[MapRegion, ...]] = {}
     self.seed_maps: dict[int, tuple[int, tuple[tuple[MapRegion, tuple[int, int]], ...]] | None] = {}
@@ -378,7 +380,7 @@ class LowerCtx:
       reads, _ = self._step((node, True, (at,)))
       return [(arg, _fold_index(coords[0] if flat else _flat(arg.shape, coords))) for arg, flat, coords in reads]
 
-    self.deferred, self.sums, groups, self.seed_epilogues = plan_fusion(
+    self.deferred, self.sums, groups, self.seed_epilogues, self.gathered = plan_fusion(
       self.fun,
       self.invariant,
       roots=self._computed,
@@ -389,6 +391,7 @@ class LowerCtx:
       shares_traversal=self._shares_traversal,
     )
     absorbed = {leaf.id for leaves in self.sums.values() for leaf in leaves}
+    absorbed.update(total.id for total, _, _ in self.gathered.values())
     absorbed.update(plan.chain[0].id for plan in self.seed_epilogues.values())
     self.product_outputs = product_outputs(self._computed, self._output_alias)
     absorbed.update(movement.id for _, _, chain in self.product_outputs.values() for movement in chain)
@@ -400,7 +403,10 @@ class LowerCtx:
     # scatter (``fused_value``), which the walk does not follow, so it computes every entry.
     if not self.inout_carries:
       leaves = {leaf.id for chain in self.sums.values() for leaf in chain}
-      self.domains = plan_demand(self._computed, self.deferred | leaves, lambda node, entries: node.id not in groups and self._narrows(node, entries))
+      exact = frozenset(leaf.id for _, chain, _ in self.gathered.values() for leaf in chain)
+      self.domains = plan_demand(
+        self._computed, self.deferred | leaves, lambda node, entries: node.id not in groups and self._narrows(node, entries), exact=exact
+      )
     needed = set()
     for node in topo(self._computed):
       operands = node.args
@@ -448,11 +454,12 @@ class LowerCtx:
     """Whether a stored node is computed at only the ``entries`` its consumers read.
 
     A loop over entries that are not an affine run reads them from a table and loses its vector
-    lanes. That pays for an axis reduction and a product with a vector operand, whose entries are
-    each a whole dot product, and for an elementwise value that calls libm when it skips a third of
-    its entries. A product of two matrices, which is vectorized whole along its columns, and any
-    other value narrow only along an affine run. A sum of scatters into zeros stores only some of
-    its values when ``scattered_values`` allows it. Forward helpers keep their seed-support plans."""
+    lanes. Measured on la015 (``internal/notes/hessian_assembly_2026_12_02/thresholds``), that pays
+    at any fraction for an axis reduction and a product with a vector operand, whose entries are
+    each a whole dot product, at a tenth of the entries for a product of two matrices, and at a
+    twentieth for an elementwise value. Any other value narrows only along an affine run. A sum of
+    scatters into zeros stores only some of its values when ``scattered_values`` allows it. Forward
+    helpers keep their seed-support plans."""
     if any(arg.type.pattern is not None for arg in node.args):
       return False
     op = node.op
@@ -462,26 +469,19 @@ class LowerCtx:
       support = self.support_of(node.args[0])
       return len(node.attrs["axes"]) != len(node.args[0].shape) and (support is None or len(support) == node.args[0].size)
     if op == ExprOp.MATMUL:
-      return not self.seed_pairs and len(node.args) == 2 and (any(len(arg.shape) == 1 for arg in node.args) or affine(entries))
+      return (
+        not self.seed_pairs
+        and len(node.args) == 2
+        and (any(len(arg.shape) == 1 for arg in node.args) or affine(entries) or 10 * len(entries) <= node.size)
+      )
     if op in ELEMENTWISE:
-      return not self.seed_pairs and (affine(entries) or self._calls_libm(node) and cheap(entries, node.size))
+      return not self.seed_pairs and (affine(entries) or 20 * len(entries) <= node.size)
     if op in (ExprOp.CONCAT, ExprOp.STACK):
       owner, place = parts(node, entries)
       return all(affine(place[owner == k]) and affine(entries[owner == k]) for k in range(len(node.args)))
     if op == ExprOp.GATHER:
       return node.args[1].value is not None and node.attrs["mode"] != "fill" and affine(entries)
     return op in (ExprOp.TRANSPOSE, ExprOp.SLICE) and affine(entries)
-
-  def _calls_libm(self, node: Expr) -> bool:
-    """Whether evaluating ``node`` calls libm, in its own operation or in a value evaluated in place under it."""
-    stack, seen = [node], set()
-    while stack:
-      expr = stack.pop()
-      if expr.op in ELEMENTWISE and ELEMENTWISE[expr.op].expensive:
-        return True
-      stack.extend(arg for arg in expr.args if arg.id in self.deferred and arg.id not in seen)
-      seen.update(arg.id for arg in expr.args)
-    return False
 
   def emit_domain(self, node: Expr, out: ProgramNode, entries: np.ndarray) -> None:
     """Store ``node`` at its demanded ``entries`` only, each evaluated by ``compute``."""
@@ -899,7 +899,7 @@ class LowerCtx:
     if op == ExprOp.SLICE and flat and (offset := _contiguous_slice_offset(expr.attrs["index"], src.shape, expr.shape)) is not None:
       return [(src, True, (_shift(position, offset),))], _only
     if op == ExprOp.GATHER or op in (ExprOp.TRANSPOSE, ExprOp.SLICE) and flat and position in self._indexed:
-      table = _source_positions(expr)
+      table = source_positions(expr)
       if (known := self._indexed.get(position)) is not None:
         return [(src, True, (self.index_at(table[known[0]], known[1], shared=True),))], _only
       return [(src, True, (self.index_at(table, position, shared=True),))], _only
@@ -1025,17 +1025,6 @@ def _flat(shape: tuple[int, ...], coords: Sequence[ProgramNode]) -> ProgramNode:
   if out is None:
     return p.const_int(offset)
   return p.add(p.const_int(offset), out) if offset else out
-
-
-def _source_positions(expr: Expr) -> np.ndarray:
-  """The flat position in its source of each element of a transpose, a slice or a gather."""
-  src = expr.args[0]
-  if expr.op == ExprOp.GATHER:
-    return _index_values(expr).reshape(-1)
-  positions = np.arange(src.size, dtype=np.int64).reshape(src.shape)
-  if expr.op == ExprOp.TRANSPOSE:
-    return positions.transpose(expr.attrs["axes"]).reshape(-1)
-  return positions[expr.attrs["index"]].reshape(-1)
 
 
 def _permute_slots(slots: np.ndarray, order: np.ndarray | None) -> np.ndarray:

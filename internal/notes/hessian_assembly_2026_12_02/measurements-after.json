@@ -1,0 +1,79 @@
+{
+  "chain_5": {
+    "source_bytes": 350760,
+    "source_sha256": "e9d640b19ebd03dd8208b6e1b53b90b120b797b0106d0cc145d59b9a4c67f5aa",
+    "operations_per_stage": 17383,
+    "workspace_doubles": 0,
+    "generation_ms": 8300.9
+  },
+  "chain_9": {
+    "source_bytes": 902909,
+    "source_sha256": "cee891c14e397beb56debcd086c3b54b8dea2aede792a1c53fee90d3b11fe58a",
+    "operations_per_stage": 46736,
+    "workspace_doubles": 0,
+    "generation_ms": 19478.9
+  },
+  "chain_jac_5": {
+    "source_bytes": 157684,
+    "source_sha256": "cddba3bed534d7e8f2566d8cbf7a5d755fe9ef621a01236896a3a50d63fba882",
+    "operations_per_stage": 6529,
+    "workspace_doubles": 20160,
+    "generation_ms": 3141.9
+  },
+  "race_cars_5": {
+    "source_bytes": 74894,
+    "source_sha256": "70c9d90adc69155fc591a8c0956aa27f73c7f4dc08ec59069060114f2ab0d1d4",
+    "operations_per_stage": 1189,
+    "workspace_doubles": 0,
+    "generation_ms": 893.8
+  },
+  "race_cars_50": {
+    "source_bytes": 78226,
+    "source_sha256": "41a38b3c319c158082a89fb2b29c2e602e84dfa559dbf5b923a873f3b1ac779d",
+    "operations_per_stage": 1189,
+    "workspace_doubles": 0,
+    "generation_ms": 795.8
+  },
+  "race_cars_jac_5": {
+    "source_bytes": 39900,
+    "source_sha256": "59b7c422177657ecee9cfc6781e9cfb950ff96a6608e8dbb45b7a6bbee09df7c",
+    "operations_per_stage": 470,
+    "workspace_doubles": 0,
+    "generation_ms": 270.6
+  },
+  "unbumpercars_8": {
+    "source_bytes": 266512,
+    "source_sha256": "90f9965b46037e1842e3c2cda5dd1bb3da49366192c975513016571a2371374c",
+    "operations_per_stage": 976438,
+    "workspace_doubles": 59648,
+    "generation_ms": 1719.2
+  },
+  "npmpc_12": {
+    "source_bytes": 94024,
+    "source_sha256": "521f4739480a0a55a481530f0c38315c6362969c305112be68d02c9cc35adf3d",
+    "operations_per_stage": 28915,
+    "workspace_doubles": 1536,
+    "generation_ms": 1177.8
+  },
+  "npmpc_100": {
+    "source_bytes": 150941,
+    "source_sha256": "b070b4aa6e9e620aaea46b1b42922535be7cf1b4957b25dedfcf755d3a2e7edd",
+    "operations_per_stage": 28915,
+    "workspace_doubles": 18912,
+    "generation_ms": 1209.7
+  },
+  "npmpc_jac_100": {
+    "source_bytes": 64593,
+    "source_sha256": "7cf66b465563c97e9c1b0c4fe044734ec9ce6c6299f4f5cefd438ef8cbb9306a",
+    "operations_per_stage": 17026,
+    "workspace_doubles": 0,
+    "generation_ms": 798.3
+  },
+  "npmpc_decoder_128": {
+    "source_bytes": 94306,
+    "source_sha256": "b834be1a190d52c2d55f01a9bfd7ffa26a3270fb800712e6694fb5803672b3dc",
+    "operations_per_stage": 361075,
+    "workspace_doubles": 20480,
+    "generation_ms": 449.0
+  }
+}

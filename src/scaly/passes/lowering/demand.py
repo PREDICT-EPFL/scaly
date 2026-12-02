@@ -18,14 +18,17 @@ Entries = np.ndarray | None
 TRACKED = 1 << 22
 
 
-def plan_demand(roots: Sequence[Expr], in_place: frozenset[int], narrows: Callable[[Expr, np.ndarray], bool]) -> dict[int, np.ndarray]:
+def plan_demand(
+  roots: Sequence[Expr], in_place: frozenset[int], narrows: Callable[[Expr, np.ndarray], bool], *, exact: frozenset[int] = frozenset()
+) -> dict[int, np.ndarray]:
   """The entries each node is computed at, for the nodes computed at fewer than all of them.
 
   Walking from the outputs, a node's demanded entries are the union of the entries its consumers
   read. A node in ``in_place`` is evaluated where it is read, so it is computed at exactly its
   demanded entries. A stored node is computed there when ``narrows`` accepts them, and at every
   entry otherwise. A node's operands are then demanded at the entries its computation reads, which
-  every lowering rule must not exceed."""
+  every lowering rule must not exceed. A scatter in ``exact`` stores exactly the values landing on its
+  demanded entries, since its reader looks them up through a table anyway."""
   # Each read node's demanded entries as a mask, None when all of them.
   wanted: dict[int, np.ndarray | None] = {root.id: None for root in roots}
   domains: dict[int, np.ndarray] = {}
@@ -39,7 +42,7 @@ def plan_demand(roots: Sequence[Expr], in_place: frozenset[int], narrows: Callab
       if 0 < len(entries) < node.size and (node.id in in_place or narrows(node, entries)):
         computed = domains[node.id] = entries
     tracked = all(arg.size <= TRACKED for arg in node.args)
-    reads = operand_entries(node, computed, placeholder=node.id in in_place) if tracked else (None,) * len(node.args)
+    reads = operand_entries(node, computed, placeholder=node.id in in_place, exact=node.id in exact) if tracked else (None,) * len(node.args)
     for arg, read in zip(node.args, reads, strict=True):
       if arg.id in wanted and wanted[arg.id] is None:
         continue
@@ -53,7 +56,7 @@ def plan_demand(roots: Sequence[Expr], in_place: frozenset[int], narrows: Callab
   return domains
 
 
-def operand_entries(node: Expr, entries: Entries, *, placeholder: bool = False) -> tuple[Entries, ...]:
+def operand_entries(node: Expr, entries: Entries, *, placeholder: bool = False, exact: bool = False) -> tuple[Entries, ...]:
   """The flat entries of each operand that computing ``node`` at ``entries`` reads, ``None`` for all
   of them; ``entries`` is ``None`` for the whole node. A concatenation evaluated in place reads
   every part at each entry, an unselected part at the first entry it computes, so with
@@ -86,7 +89,7 @@ def operand_entries(node: Expr, entries: Entries, *, placeholder: bool = False) 
     picked = [place[owner == k] for k in range(len(node.args))]
     return tuple(np.zeros(1, dtype=np.int64) if placeholder and arg.size and not len(p) else p for p, arg in zip(picked, node.args, strict=True))
   if op == ExprOp.SCATTER and adds_into_zeros(node):
-    return (None, None, scattered_values(node, entries))
+    return (None, None, scattered_values(node, entries, exact=exact))
   if op == ExprOp.REDUCE:
     src = node.args[0]
     return (np.flatnonzero(np.isin(reduce_entries(np.arange(src.size), src.shape, node.attrs["axes"]), entries)),)
@@ -95,15 +98,15 @@ def operand_entries(node: Expr, entries: Entries, *, placeholder: bool = False) 
   return everything
 
 
-def scattered_values(node: Expr, entries: Entries) -> np.ndarray:
+def scattered_values(node: Expr, entries: Entries, *, exact: bool = False) -> np.ndarray:
   """The values a scatter into zeros stores when its consumers read ``entries``: those landing there,
-  when that needs no index table a loop over all of them does not, else all of them."""
+  when ``exact`` or when that needs no index table a loop over all of them does not, else all of them."""
   targets = scatter_targets(node)
   every = np.arange(len(targets), dtype=np.int64)
   if entries is None:
     return every
   lanes = np.flatnonzero(np.isin(targets, entries))
-  return lanes if affine(lanes) and (affine(targets[lanes]) or not affine(targets)) else every
+  return lanes if exact or affine(lanes) and (affine(targets[lanes]) or not affine(targets)) else every
 
 
 def parts(node: Expr, entries: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -136,12 +139,6 @@ def matmul_entries(node: Expr, entries: np.ndarray) -> tuple[np.ndarray, np.ndar
   left = (rows[:, None] * inner + np.arange(inner)).reshape(-1)
   right = (columns[:, None] // width * inner * width + np.arange(inner) * width + columns[:, None] % width).reshape(-1)
   return left, right
-
-
-def cheap(entries: np.ndarray, size: int) -> bool:
-  """Whether computing at ``entries`` costs less than computing all ``size``: an affine run needs no
-  table, and a table pays when it skips at least a third of the work."""
-  return 3 * len(entries) <= 2 * size or affine(entries)
 
 
 def affine(entries: np.ndarray) -> bool:

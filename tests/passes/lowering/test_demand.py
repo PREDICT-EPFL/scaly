@@ -17,7 +17,7 @@ from scaly.ir.text import format_program
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.lowering import ctx, lower_function
 from scaly.passes.program._common import trip_count
-from tests.passes.lowering.test_fusion import _function, _lowered, needs_cc
+from tests.passes.lowering.test_fusion import _function, _lowered, _privates, needs_cc
 
 _INDEX = {
   ProgramOp.ADD: lambda a, b: a + b,
@@ -108,6 +108,32 @@ def test_a_product_read_through_a_gather_computes_only_the_gathered_entries() ->
   assert (_flops(proc, ProgramOp.MUL), _flops(proc, ProgramOp.SIN)) == (527 * 3, 527 * 3)
 
 
+@needs_cc
+@pytest.mark.parametrize(("read", "multiplies"), [(204, 204 * 32), (410, 2048 * 32)])
+def test_a_product_of_two_matrices_narrows_through_a_table_at_a_tenth_of_its_entries(read: int, multiplies: int) -> None:
+  """#427's measured threshold: a product of two matrices read through a table at a tenth of its
+  entries or fewer computes each read entry alone, as one scalar dot, and at a fifth, where the
+  study found the table slower, computes every entry."""
+  picks = np.sort(np.random.default_rng(427).choice(2048, read, replace=False))
+  shapes = ((32, 32), (32, 64))
+  fn = _function(f"dots_{read}", shapes, lambda a, b: sc.gather((a @ b).reshape((2048,)), picks))
+  _check(fn, shapes, lambda a, b: (a @ b).reshape(-1)[picks])
+  proc = _lowered_checked(fn)
+  assert _flops(proc, ProgramOp.MUL) == multiplies
+  assert read == 410 or any(node.op == ProgramOp.ASSIGN for node in walk_program(proc))
+
+
+@needs_cc
+@pytest.mark.parametrize(("read", "sines"), [(4, 4), (30, 100)])
+def test_an_elementwise_value_narrows_through_a_table_at_a_twentieth_of_its_entries(read: int, sines: int) -> None:
+  """#427's measured threshold: a stored sine read through a table at a twentieth of its entries or
+  fewer computes those alone, and at 30%, where the study found the table slower, all of them."""
+  picks = np.sort(np.random.default_rng(read).choice(100, read, replace=False))
+  fn = _function(f"sines_{read}", ((100,),), lambda x: sc.gather(x.sin(), picks) + sc.gather(x.sin(), picks[::-1]))
+  _check(fn, ((100,),), lambda x: np.sin(x)[picks] + np.sin(x)[picks[::-1]])
+  assert _flops(_lowered_checked(fn), ProgramOp.SIN) == sines
+
+
 _SCATTERED = np.array([1, 4, 5, 8, 9, 11])
 _SEEDS = np.zeros((4, 6))
 _SEEDS[0, 0], _SEEDS[1, 1], _SEEDS[3, 5] = 1.0, -2.5, 1.0
@@ -158,10 +184,16 @@ def test_a_gather_that_repeats_entries_reads_a_sum_computed_once_per_entry() -> 
   """Devrush's first guard: a gather that repeats entries does not distribute over a sum. The sum
   is stored and computed once at each entry read, which the gather then repeats."""
   picks = np.array([1, 1, 2, 3, 3, 3, 17])
-  fn = _function("repeats", ((24,),), lambda x: sc.gather(x.sin() + x.cos(), picks))
-  _check(fn, ((24,),), lambda x: (np.sin(x) + np.cos(x))[picks])
+  fn = _function("repeats", ((100,),), lambda x: sc.gather(x.sin() + x.cos(), picks))
+  _check(fn, ((100,),), lambda x: (np.sin(x) + np.cos(x))[picks])
   proc = _lowered_checked(fn)
   assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS), _flops(proc, ProgramOp.ADD)) == (4, 4, 4)
+  place = np.array([17, 3, 9, 1, 2, 11, 5])
+  scattered = _function(
+    "repeats_scattered", ((24,),), lambda x: sc.gather(_scatter_zero(x[:7].sin(), place, 24) + _scatter_zero(x[7:14].cos(), place[::-1], 24), picks)
+  )
+  _check(scattered, ((24,),), lambda x: (np.bincount(place, np.sin(x[:7]), 24) + np.bincount(place[::-1], np.cos(x[7:14]), 24))[picks])
+  assert any(math.prod(buffer.attrs["shape"]) == 24 for buffer in _privates(_lowered_checked(scattered)))
 
 
 @needs_cc
@@ -209,7 +241,7 @@ def test_the_sampled_adjoint_is_the_product_at_its_demanded_entries(monkeypatch)
   programs = []
   for demand in (True, False):
     if not demand:
-      monkeypatch.setattr(ctx, "plan_demand", lambda *args: {})
+      monkeypatch.setattr(ctx, "plan_demand", lambda *args, **kwargs: {})
     seen: dict[str, ProgramNode] = {}
     lower_function(fn, observe=seen.__setitem__)
     programs.append(format_program(seen["lowered"]))
@@ -280,6 +312,47 @@ def test_a_reduction_and_a_sum_of_scatters_compute_only_the_entries_read() -> No
 
 
 @needs_cc
+def test_a_gather_reads_scattered_values_from_their_source() -> None:
+  """#427's example: a gather of a sum of two scatters, each read entry receiving one value, reads
+  each value where it is computed. No buffer of the sum's size is formed, and only the three sines
+  and three cosines that are read are computed."""
+  place_a, place_b = np.array([0, 3, 7, 12, 13, 19]), np.array([1, 5, 8, 14, 17, 18])
+  read = np.array([3, 14, 0, 13, 8, 1])
+
+  @sc.function(sc.arg("a", 6), sc.arg("b", 6), outputs=sc.arg("out", 6), name="assemble_scattered")
+  def assemble(a, b):
+    dense = sc.scatter(sc.const(np.zeros(20)), place_a, a.sin(), combine="add") + sc.scatter(sc.const(np.zeros(20)), place_b, b.cos(), combine="add")
+    return sc.gather(dense, read)
+
+  def reference(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    dense = np.zeros(20)
+    dense[place_a] += np.sin(a)
+    dense[place_b] += np.cos(b)
+    return dense[read]
+
+  rng = np.random.default_rng(427)
+  a, b = rng.uniform(-1.0, 1.0, 6), rng.uniform(-1.0, 1.0, 6)
+  np.testing.assert_allclose(assemble(a, b), reference(a, b), rtol=1e-13, atol=1e-14)
+  proc = _lowered_checked(assemble)
+  assert all(math.prod(buffer.attrs["shape"]) < 20 for buffer in _privates(proc))
+  assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS)) == (3, 3)
+
+
+@needs_cc
+def test_a_gathered_scatter_stores_values_computed_only_where_they_are_read() -> None:
+  """A product stored under a scatter that a gather reads in place is computed at the rows whose
+  values land on a read entry, three of six, as a gather of the product would compute them."""
+  place_a, place_b = np.array([0, 3, 7, 12, 13, 19]), np.array([1, 5, 8, 14, 17, 18])
+  read, v = np.array([3, 14, 0, 13, 8, 1]), np.arange(1.0, 6.0)
+  shapes = ((6, 5), (6, 5))
+  fn = _function(
+    "stored_values", shapes, lambda a, b: sc.gather(_scatter_zero(a @ sc.const(v), place_a, 20) + _scatter_zero(b.sum(axis=1), place_b, 20), read)
+  )
+  _check(fn, shapes, lambda a, b: (np.bincount(place_a, a @ v, 20) + np.bincount(place_b, b.sum(axis=1), 20))[read])
+  assert _flops(_lowered_checked(fn), ProgramOp.MUL) == 3 * 5
+
+
+@needs_cc
 def test_a_scalar_product_no_entry_of_which_is_read_still_lowers() -> None:
   """A scalar product in a part that two selected concatenations never select is demanded nowhere
   and computed whole."""
@@ -308,8 +381,10 @@ def test_a_narrowed_scatter_keeps_the_sign_of_zero() -> None:
     (((1 << 24, 1), (1, 1 << 24)), lambda a, b: sc.gather(a + b, np.array([0]))),
     (((2, 1), (1, 1 << 40)), lambda a, b: sc.gather((a + b).sum(axis=1), np.array([0]))),
     (((1 << 40,), (1 << 40,)), lambda a, b: sc.gather(sc.concat([a, b]), np.array([0, 1 << 40]))),
+    (((2,), (1,)), lambda a, b: sc.gather(_scatter_zero(a, np.array([0, (1 << 40) - 1]), 1 << 40), np.array([(1 << 40) - 1, 0]))),
+    (((2,), (1,)), lambda a, b: sc.gather(_scatter_zero(a, np.array([0, (1 << 40) - 1]), 1 << 40).reshape((2, 1 << 39)).T, np.array([1, 0]))),
   ],
-  ids=["broadcast", "reduction", "concatenation"],
+  ids=["broadcast", "reduction", "concatenation", "scattered", "scattered_transposed"],
 )
 def test_a_gather_from_a_huge_value_plans_no_work_in_proportion_to_it(shapes, body) -> None:
   """Demand of a value too large to track is the whole value, so a gather reading one of its entries

@@ -987,6 +987,19 @@ demand: sparse values and seed-support plans compute all they store, and a dense
 still multiplied, as documented. A selected concatenation reads a computed part from storage.
 Taking scattered values straight into their reader, without the dense buffer, is not done.
 
+As built by [#427] (recorded 2026-12-02): a gather that alone reads a sum of scatters into zeros,
+through deferred movement and without repeating an entry, stores each scattered value that lands
+on a read entry straight into its output through composed tables, and the values landing nowhere
+are not computed. `fuse_ranges` stores the entries of a fused output that depend on no stage
+beside the stage loops instead of giving up. The narrowing thresholds are measured
+(`internal/notes/hessian_assembly_2026_12_02/`): a table-driven loop pays for an elementwise value
+at a twentieth of its entries, for a matrix-matrix product at a tenth, as one scalar dot per entry,
+and for an axis reduction, a product with a vector operand and a gathered sum of scatters at any
+fraction. The chain M=9 Hessian takes 46,736 operations per stage, 0.90 MB of C and 251 µs on
+la015. Sparse compact maps and in-place carry bodies stay whole (no benchmark kernel has either),
+and seed-support plans go to [#71]. A gather evaluated inside its reader still reads the dense
+buffer.
+
 **[#76]. Frame budget.** As the todo describes. It can land any time after [#9]: a budget computed
 over the final program stays valid as the schedules change.
 
