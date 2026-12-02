@@ -6,7 +6,6 @@ import numpy as np
 
 from ...ir import program as p
 from ...ir.expr import Expr, ExprOp
-from ...ir.program import ProgramNode
 from ...ir.types import _uniform_value
 from .ctx import LowerCtx, lowers, _shape_or_scalar, _shift, _slice_coords
 from .fusion import _contiguous_slice_offset
@@ -85,9 +84,7 @@ def _lower_slice(ctx: LowerCtx, node: Expr) -> None:
     return
   ranges, coords = ctx.nest(node.shape, f"i_{out.attrs['name']}")
   source = _slice_coords(index, src_shape, coords)
-  target, value = ctx.write(node, coords, ctx.read(src, source)).args
-  target = ProgramNode(target.op, target.args, {**target.attrs, "pack_rows": True}, dtype=target.dtype)
-  ctx.emit(ranges, [p.store(target, value)], delinearize=node.id in ctx.permutes)
+  ctx.emit(ranges, [ctx.write(node, coords, ctx.read(src, source))], delinearize=node.id in ctx.permutes)
 
 
 @lowers(ExprOp.TRANSPOSE)

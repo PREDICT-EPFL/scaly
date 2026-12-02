@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from ...ir import program as p
 from ...ir.expr import Expr
-from ...ir.program import ProgramNode
 from ...ad.rules import ELEMENTWISE
 from .ctx import LowerCtx, lowers
 from .contraction import lower_seed_epilogue
@@ -34,10 +33,7 @@ def _lower_elementwise(ctx: LowerCtx, node: Expr) -> None:
   broadcast = any(a.size not in (1, node.size) for a in node.args)
   if permuted or broadcast:
     ranges, coords = ctx.nest(node.shape, f"i_{out.attrs['name']}")
-    target, value = ctx.write(node, coords, ctx.compute(node, coords)).args
-    if broadcast:
-      target = ProgramNode(target.op, target.args, {**target.attrs, "pack_rows": True}, dtype=target.dtype)
-    ctx.emit(ranges, [p.store(target, value)], delinearize=permuted)
+    ctx.emit(ranges, [ctx.write(node, coords, ctx.compute(node, coords))], delinearize=permuted)
     return
   ranges, (flat,) = ctx.nest((node.size,), f"i_{out.attrs['name']}")
   ctx.emit(ranges, [p.store(p.view(out, [flat]), ctx.compute_flat(node, flat))])

@@ -142,16 +142,13 @@ def test_broadcasts_lower_to_affine_nests(case) -> None:
 
 
 def test_strided_slice_copies_in_an_affine_nest() -> None:
-  fn = _compiled("nest_slice", ((7, 27),), lambda a: a[:, 9:18])
-  (copy,) = _nests(_lowered(fn))
+  (copy,) = _nests(_lowered(_compiled("nest_slice", ((7, 27),), lambda a: a[:, 9:18])))
   row, col = _loops(copy)
   assert [r.args[1].attrs["value"] for r in (row, col)] == [7, 9]
   row_name, col_name = (r.attrs["name"] for r in (row, col))
   assert _strides(copy, "x0") == [{row_name: 27, col_name: 1}]
   assert _strides(copy, "y") == [{row_name: 9, col_name: 1}]
   assert not _divides(copy)
-  (chunk,) = [n for n in walk_program(lower_function(fn, lanes=8)) if n.attrs.get("vector_helper")]
-  assert chunk.attrs["vector_count"] == 63
 
 
 @needs_cc

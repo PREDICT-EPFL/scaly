@@ -73,44 +73,6 @@ def test_overlapping_contiguous_stores_are_not_independent():
   assert widen_ranges(prog) is prog
 
 
-def test_lanes_store_contiguously_across_short_rows():
-  x = p.buffer("x", dtypes.float64, (189,))
-  y = p.buffer("y", dtypes.float64, (63,))
-  i, j = p.var("i"), p.var("j")
-  source = p.add(p.mul(i, p.const_int(27)), p.add(j, p.const_int(9)))
-  target = p.view(y, [p.add(p.mul(i, p.const_int(9)), j)])
-  target = ProgramNode(target.op, target.args, {**target.attrs, "pack_rows": True}, dtype=target.dtype)
-  store = p.store(target, p.load(p.view(x, [source])))
-  loop = p.for_(p.range_("i", 0, 7, kind=RangeKind.GLOBAL), [p.for_(p.range_("j", 0, 9, kind=RangeKind.GLOBAL), [store])])
-  result = widen_ranges(p.program([p.proc("slice_rows", [x, y], [loop])]), lanes=8)
-  verify_program(result)
-  (chunk,) = [n for n in walk_program(result) if n.attrs.get("vector_helper")]
-  assert chunk.attrs["vector_count"] == 63
-  (view,) = [n.args[0] for n in walk_program(chunk) if n.op == ProgramOp.STORE]
-  assert view.attrs["lane_stride"] == 1
-
-
-def test_mapped_broadcast_uses_one_loop_over_its_rows():
-  x = p.buffer("x", dtypes.float64, (256,))
-  y = p.buffer("y", dtypes.float64, (8 * 512,))
-  stage, row, col = p.var("stage"), p.var("row"), p.var("col")
-  index = p.add(p.mul(row, p.const_int(256)), col)
-  target = p.view(y, [p.add(p.mul(stage, p.const_int(512)), index)])
-  target = ProgramNode(target.op, target.args, {**target.attrs, "pack_rows": True}, dtype=target.dtype)
-  store = p.store(target, p.load(p.view(x, [col])))
-  broadcast = p.for_(p.range_("row", 0, 2, kind=RangeKind.GLOBAL), [p.for_(p.range_("col", 0, 256, kind=RangeKind.GLOBAL), [store])])
-  stages = p.range_("stage", 0, 8, kind=RangeKind.GLOBAL)
-  stages = ProgramNode(stages.op, stages.args, {**stages.attrs, "mapped": True}, dtype=stages.dtype)
-  prog = p.program([p.proc("broadcast", [x, y], [p.for_(stages, [broadcast])])])
-
-  result = widen_ranges(prog)
-  verify_program(result)
-  (vector,) = [n for n in walk_program(result) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.VECTOR]
-  _, body = vector.args
-  assert body.args[0].args == (p.const_int(0), p.const_int(512), p.const_int(1))
-  assert body.args[1].op == ProgramOp.STORE
-
-
 @pytest.mark.parametrize("count", [2, 9])
 def test_register_cap_uses_peak_live_values(count):
   proc = _program(count).args[0]

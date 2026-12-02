@@ -11,9 +11,8 @@ import numpy as np
 from ...ir import program as p
 from ...ir.match import Pattern, rewrite
 from ...ir.program import walk_program, ProgramNode, ProgramOp, RangeKind
-from ...ir.types import DType, dtypes
+from ...ir.types import DType
 from ...utils.names import C_MATH, NameScope
-from ..arith import fold_program
 from ._common import (
   _map_procs,
   _proc_parts,
@@ -84,18 +83,17 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
       nonlocal helpers
       if stmt.op != ProgramOp.FOR or stmt.attrs.get("zero_fill"):
         return stmt
-      rng, *inner = _linearize_store_nest(stmt).args
+      rng, *inner = stmt.args
 
       def recurse() -> ProgramNode:
         body = transform_body(list(stmt.args[1:]))
-        return ProgramNode(stmt.op, (stmt.args[0], *body), {**stmt.attrs, "body_len": len(body)}, dtype=stmt.dtype)
+        return ProgramNode(stmt.op, (rng, *body), {**stmt.attrs, "body_len": len(body)}, dtype=stmt.dtype)
 
       count = trip_count(rng)
       if rng.attrs.get("carried") or count is None or count < 2 or rng.args[2].attrs.get("value") != 1 or (lanes != "auto" and count < 2 * lanes):
         return recurse()
       if rng.attrs.get("mapped"):
         inner = _inline_calls(inner, procedures, spellings)
-        inner = [rewrite(n, [_STORE_NEST], rebuild=rebuild_program, fixpoint=False) for n in inner]
       nodes = list(walk_program(p.block(*inner)))
       floating = {n.dtype for n in nodes if n.op in p.SCALAR_OPS | {ProgramOp.BUFFER, ProgramOp.VIEW} and n.dtype.is_floating}
       if len(floating) != 1:
@@ -254,73 +252,6 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
     return _rebuild_proc(proc, params, [*promoted, *transformed])
 
   return prune_procedures(_map_procs(prog, widen_proc))
-
-
-def _linearize_store_nest(stmt: ProgramNode) -> ProgramNode:
-  """Schedule a dense store by its row-major position so a chunk can cross a row boundary."""
-  if len(stmt.args) != 2 or stmt.args[1].op != ProgramOp.FOR:
-    return stmt
-  extents: list[tuple[str, int]] = []
-  leaf = stmt
-  while True:
-    rng, *body = leaf.args
-    count = trip_count(rng)
-    if (
-      rng.attrs["kind"] != RangeKind.GLOBAL
-      or rng.attrs.get("carried")
-      or rng.attrs.get("mapped")
-      or leaf.attrs.get("zero_fill")
-      or count is None
-      or count < 2
-      or rng.args[0] != p.const_int(0)
-      or rng.args[2] != p.const_int(1)
-    ):
-      return stmt
-    extents.append((rng.attrs["name"], count))
-    if len(body) != 1 or body[0].op != ProgramOp.FOR:
-      break
-    leaf = body[0]
-  stores = [n for n in body if n.op == ProgramOp.STORE]
-  assignments = [n for n in body if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")]
-  if len(stores) != 1 or not stores[0].args[0].attrs.get("pack_rows") or len(body) != len(assignments) + 1:
-    return stmt
-  strides: dict[str, int] = {}
-  count = 1
-  for name, extent in reversed(extents):
-    strides[name] = count
-    count *= extent
-  if len(strides) != len(extents) or count >= 1 << 63:
-    return stmt
-  definitions = {n.attrs["target"]: n.args[0] for n in assignments if n.dtype.is_integer}
-  if len({n.attrs["target"] for n in assignments} | strides.keys()) != len(assignments) + len(strides):
-    return stmt
-
-  def compact(index: ProgramNode) -> bool:
-    return index.dtype == dtypes.int64 and all(_axis_stride(index, name, set()) == stride for name, stride in strides.items())
-
-  target = stores[0].args[0]
-  if len(target.args) != 1 or not compact(_expand_index(target.args[0], definitions)):
-    return stmt
-
-  position = p.var(extents[-1][0])
-  replacements = {}
-  for k, (name, extent) in enumerate(extents):
-    stride = strides[name]
-    quotient = position if stride == 1 else p.div(position, p.const_int(stride))
-    replacements[p.var(name)] = p.mod(quotient, p.const_int(extent)) if k else quotient
-  zeros = {coord: p.const_int(0) for coord in replacements}
-  integer_arithmetic = Pattern(None, lambda n: n.dtype == dtypes.int64 and n.op in (ProgramOp.ADD, ProgramOp.SUB, ProgramOp.MUL), fold_program)
-  indices = {n.args[0] for n in walk_program(p.block(*body)) if n.op == ProgramOp.VIEW and len(n.args) == 1}
-  for index in (indices - {p.var(name) for name in definitions}) | set(definitions.values()):
-    expanded = _expand_index(index, definitions)
-    if compact(expanded):
-      base = rewrite(expanded, [integer_arithmetic], rebuild=rebuild_program, memo=dict(zeros))
-      replacements[index] = fold_program(p.add(base, position))
-  linear = [rewrite(n, (), rebuild=rebuild_program, memo=replacements) for n in body]
-  return p.for_(p.range_(position.attrs["name"], 0, count, kind=RangeKind.GLOBAL), linear)
-
-
-_STORE_NEST = Pattern(ProgramOp.FOR, lambda n: len(n.args) == 2 and n.args[1].op == ProgramOp.FOR, _linearize_store_nest)
 
 
 def _split_loaded_sum(stmt: ProgramNode, width: int, names: NameScope) -> list[ProgramNode] | None:
