@@ -266,7 +266,7 @@ def test_dispatch_metrics_follow_hoisted_callees_and_exclude_the_prologue(stages
 
   assert any(proc.attrs.get("hoisted_from") == stage.name for proc in render_c_module(mapped, lanes=1).program.args)
   program = render_c_module(mapped).program
-  assert _dispatch_metrics(mapped.instantiate(), program) == (stages, 3 if stages == 1 else 24, 21)
+  assert _dispatch_metrics(mapped.instantiate(), program) == (stages, 3 if stages == 1 else 48, 21)
 
 
 def test_dispatch_metrics_allow_scheduled_indices_before_a_mapped_call() -> None:
@@ -825,8 +825,8 @@ int sparse_lower_fixture_abi(const void* const*, void* const* res, sparse_lower_
   assert status == "correctness_fail", note
 
 
-@pytest.mark.parametrize(("materialized", "scratch"), [(False, 9), (True, 21)], ids=["in_place", "copied"])
-def test_dispatch_workspace_counts_promoted_lane_scratch(monkeypatch, isolated_cache, materialized, scratch):
+@pytest.mark.parametrize(("materialized", "scalar_scratch", "wide_scratch"), [(False, 9, 42), (True, 21, 66)], ids=["in_place", "copied"])
+def test_dispatch_workspace_counts_promoted_lane_scratch(monkeypatch, isolated_cache, materialized, scalar_scratch, wide_scratch):
   @sc.function(sc.arg("x", 12), outputs=sc.arg("y", (3, 3)), name="metric_lane_stage")
   def stage(x: sc.Expr) -> sc.Expr:
     matrix = x.reshape((3, 4))
@@ -846,10 +846,10 @@ def test_dispatch_workspace_counts_promoted_lane_scratch(monkeypatch, isolated_c
 
   scalar = render_c_module(mapped, lanes=1)
   two_lanes = render_c_module(mapped, lanes=2)
-  assert _dispatch_metrics(mapped.instantiate(), scalar.program) == (5, scratch, 81)
-  assert _dispatch_metrics(mapped.instantiate(), two_lanes.program) == (5, 2 * scratch, 81)
+  assert _dispatch_metrics(mapped.instantiate(), scalar.program) == (5, scalar_scratch, 81)
+  assert _dispatch_metrics(mapped.instantiate(), two_lanes.program) == (5, wide_scratch, 81)
   if materialized:
-    assert "  double s1[24];\n  double s2[18];" in two_lanes.source
+    assert "  double s1[24];\n  double s2[24];\n  double s3[18];" in two_lanes.source
 
   values = np.random.default_rng(71).normal(size=(5, 3, 4))
   expected = np.sin(values @ values.swapaxes(-1, -2))

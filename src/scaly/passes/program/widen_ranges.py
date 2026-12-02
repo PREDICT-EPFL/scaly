@@ -93,6 +93,7 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
       if rng.attrs.get("carried") or count is None or count < 2 or rng.args[2].attrs.get("value") != 1 or (lanes != "auto" and count < 2 * lanes):
         return recurse()
       if rng.attrs.get("mapped"):
+        inner = _stage_reused_inputs(inner, rng.attrs["name"], procedures, spellings)
         inner = _inline_calls(inner, procedures, spellings)
       nodes = list(walk_program(p.block(*inner)))
       floating = {n.dtype for n in nodes if n.op in p.SCALAR_OPS | {ProgramOp.BUFFER, ProgramOp.VIEW} and n.dtype.is_floating}
@@ -336,6 +337,54 @@ def _inline_calls(body: list[ProgramNode], procedures: dict[str, ProgramNode], s
 
     pattern = Pattern(None, lambda _n: True, replace)
     out.extend(rewrite(n, [pattern], rebuild=rebuild_program, fixpoint=False) for n in statements)
+  return out
+
+
+def _reads_repeatedly(body: list[ProgramNode], names: set[str]) -> bool:
+  def visit(stmt: ProgramNode, loops: frozenset[str]) -> bool:
+    if stmt.op == ProgramOp.FOR:
+      return any(visit(child, loops | {stmt.args[0].attrs["name"]}) for child in stmt.args[1:])
+    return bool(loops) and any(
+      n.op == ProgramOp.LOAD
+      and n.args[0].attrs["buffer"] in names
+      and loops - {v.attrs["name"] for v in walk_program(n.args[0]) if v.op == ProgramOp.VAR}
+      for n in walk_program(stmt)
+    )
+
+  return any(visit(stmt, frozenset()) for stmt in body)
+
+
+def _stage_reused_inputs(body: list[ProgramNode], axis: str, procedures: dict[str, ProgramNode], names: NameScope) -> list[ProgramNode]:
+  out: list[ProgramNode] = []
+  for stmt in body:
+    callee = procedures.get(stmt.attrs["callee"]) if stmt.op == ProgramOp.CALL else None
+    if callee is None:
+      out.append(stmt)
+      continue
+    params, statements = _proc_parts(callee)
+    aliases = {n.attrs["name"]: n.attrs["alias_of"] for n in statements if n.op == ProgramOp.BUFFER and "alias_of" in n.attrs}
+    args = list(stmt.args)
+    for i, param in enumerate(params[: callee.attrs.get("input_count", 0)]):
+      arg = args[i]
+      if (
+        param.attrs.get("intent") == "inout"
+        or arg.op != ProgramOp.VIEW
+        or not arg.dtype.is_floating
+        or len(arg.args) != 1
+        or _axis_stride(arg.args[0], axis, set()) in (None, 0, 1)
+      ):
+        continue
+      name = param.attrs["name"]
+      if not _reads_repeatedly(statements, {name} | {alias for alias in aliases if _resolve_alias(alias, aliases) == name}):
+        continue
+      size = int(np.prod(param.attrs["shape"]))
+      staged = p.buffer(names.allocate(f"{name}_lanes"), arg.dtype, (size,), address_space="private")
+      k = names.allocate("stage_k")
+      index = p.var(k)
+      read = rebuild_program(arg, (p.add(arg.args[0], index),))
+      out.extend((staged, p.for_(p.range_(k, 0, size), [p.store(p.view(staged, [index]), p.load(read))])))
+      args[i] = staged
+    out.append(rebuild_program(stmt, tuple(args)))
   return out
 
 
