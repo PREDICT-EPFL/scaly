@@ -74,7 +74,7 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
   first_read: dict[str, int] = {}
   last_use: dict[str, int] = {}
   deps: dict[str, set[str]] = {}
-  tail_candidates = {name for name, decl in packable.items() if "lane_storage" in decl.attrs}.difference(alias_src.values())
+  tail_candidates = {name for name, decl in packable.items() if "lane_storage" in decl.attrs}
   statements: list[ProgramNode] = []
   scopes: list[tuple[int, int, bool]] = []
 
@@ -103,7 +103,6 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     loads, stores = refs.loads, refs.stores
     call_inputs = {owner(b) for b in refs.call_inputs} & packable.keys()
     call_outputs = {owner(b) for b in refs.call_outputs} & packable.keys()
-    tail_candidates.difference_update(call_inputs, call_outputs)
     writes = {owner(b) for b in stores} & packable.keys() | call_outputs
     reads = ({owner(b) for b in loads} & packable.keys()) | call_inputs
     references[i] = writes | reads
@@ -170,8 +169,8 @@ def _reuse_slot_tails(
   last_use: dict[str, int],
 ) -> None:
   # A slot reserves its largest member's capacity. Place a smaller slot past the end of
-  # every member live at the same time. Move only buffers addressed by views, whose indices
-  # can carry the offset. Keep both ends of the lifetime inclusive.
+  # every member live at the same time. Lane buffers are reached only through views, whose
+  # indices carry the offset. Keep both ends of the lifetime inclusive.
   members: dict[str, list[str]] = {slot: [] for slot in plan.slot_size}
   sizes = {buf: _size_of(packable[buf].attrs["shape"]) for buf in plan.rename}
   for buf, slot in plan.rename.items():
