@@ -512,7 +512,24 @@ class LowerCtx:
 
   def emit_domain(self, node: Expr, out: ProgramNode, entries: np.ndarray) -> None:
     """Store ``node`` at its demanded ``entries`` only, each evaluated by ``compute``."""
-    ranges, (k,) = self.nest((len(entries),), f"i_{out.attrs['name']}")
+    name = f"i_{out.attrs['name']}"
+    shape = node.shape
+    if len(shape) > 1 and node.op != ExprOp.GATHER and len(entries) and int(entries[-1]) - int(entries[0]) + 1 == len(entries):
+      start, stop = int(entries[0]), int(entries[-1]) + 1
+      strides = tuple(_stride(shape, axis) for axis in range(len(shape)))
+      while start < stop:
+        # Take the largest aligned box at this entry, including any complete trailing axes.
+        axis = next(i for i, stride in enumerate(strides) if start % stride == 0 and start + stride <= stop)
+        offsets = [start // stride % extent for stride, extent in zip(strides, shape, strict=True)]
+        count = min(shape[axis] - offsets[axis], (stop - start) // strides[axis])
+        extents = (1,) * axis + (count,) + shape[axis + 1 :]
+        ranges, coords = self.nest(extents, name)
+        coords = [_shift(coord, offset) for coord, offset in zip(coords, offsets, strict=True)]
+        self.emit(ranges, [p.store(p.view(out, [_flat(shape, coords)]), self.compute(node, coords))], delinearize=node.id in self.permutes)
+        start += count * strides[axis]
+      return
+
+    ranges, (k,) = self.nest((len(entries),), name)
     position = self.index_at(entries, k, shared=True)
     if ExprOp(node.op) in ELEMENTWISE and any(arg.size != node.size for arg in node.args):
       value = self.compute(node, self.domain_coords(node.shape, entries, k))

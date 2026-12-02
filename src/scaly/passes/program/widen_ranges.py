@@ -13,8 +13,7 @@ from ...ir.match import Pattern, rewrite
 from ...ir.program import walk_program, ProgramNode, ProgramOp, RangeKind
 from ...ir.types import DType
 from ...utils.names import C_MATH, NameScope
-from ..arith import fold_program
-from .fold_arith import _fold_index, _index_bounds
+from .fold_arith import _index_bounds
 from ._common import (
   combine_reduction,
   _map_procs,
@@ -82,8 +81,7 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
         if split is not None:
           out.extend(split)
           continue
-        widened = transform(stmt)
-        out.extend(widened.args if stmt.op == ProgramOp.FOR and widened.op == ProgramOp.BLOCK else [widened])
+        out.append(transform(stmt))
       return out
 
     def transform(stmt: ProgramNode) -> ProgramNode:
@@ -144,9 +142,12 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
       index_definitions = {n.attrs["target"]: n.args[0] for n in assigned if n.dtype.is_integer}
       varying_indices = set(index_writes)
       reduction = _ordered_reduction(inner, rng, aliases)
-      independent = _independent_outputs(nodes, rng, index_definitions, varying_indices) and not any(
-        n.op == ProgramOp.VIEW and n.attrs["buffer"] in aliases for n in nodes
+      output_stride = (
+        None
+        if any(n.op == ProgramOp.VIEW and n.attrs["buffer"] in aliases for n in nodes)
+        else _independent_output_stride(inner, nodes, rng, index_definitions, varying_indices)
       )
+      independent = output_stride is not None
       if (reads & writes) - local_names and reduction is None and not independent:
         return recurse()
       if reduction is not None:
@@ -155,17 +156,12 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
         return recurse()
       if lanes == "auto" and count < 4 and not rng.attrs.get("mapped") and reduction is None:
         return recurse()
-      if (
-        independent
-        and reduction is None
-        and rng.attrs["kind"] == RangeKind.GLOBAL
-        and rng.args[0] == p.const_int(0)
-        and not rng.attrs.get("mapped")
-        and not stmt.attrs.get("exit_var")
-      ):
-        rows = _split_index_rows(inner, rng, count, index_definitions, spellings)
-        if rows is not None:
-          return p.block(*transform_body(rows))
+      if output_stride is not None and output_stride > 1 and any(n.op == ProgramOp.FOR for n in nodes):
+        # A strided batch uses lanes only if ordinary widening leaves its inner loops scalar.
+        before = helpers
+        nested = recurse()
+        if helpers > before:
+          return nested
       inner = _interleave_stores(_split_pairs(inner), aliases)
       peak = _peak_live(inner)
       trip_cap = 1 << (count - 1).bit_length()
@@ -484,79 +480,57 @@ def _axis_stride(index: ProgramNode, axis: str, varying: set[str]) -> int | None
   return None
 
 
-def _independent_outputs(nodes: list[ProgramNode], rng: ProgramNode, definitions: dict[str, ProgramNode], varying: set[str]) -> bool:
+def _independent_output_stride(
+  body: list[ProgramNode], nodes: list[ProgramNode], rng: ProgramNode, definitions: dict[str, ProgramNode], varying: set[str]
+) -> int | None:
+  """Prove disjoint output windows and return the largest stride across buffers."""
   if any(n.op == ProgramOp.STORE_PAIR for n in nodes):
-    return False
-  stores = [n.args[0] for n in nodes if n.op == ProgramOp.STORE]
+    return None
+  stores = {n.args[0] for n in nodes if n.op == ProgramOp.STORE}
   if not stores or any(len(view.args) != 1 for view in stores):
-    return False
-  axis = rng.attrs["name"]
-  written: dict[str, dict[ProgramNode, ProgramNode]] = {}
-  for view in stores:
-    written.setdefault(view.attrs["buffer"], {})[view] = _expand_index(view.args[0], definitions)
-  for views in written.values():
-    strides = {_axis_stride(index, axis, varying) for index in views.values()}
-    if strides == {1} and len(views) == 1:
-      continue
-    # A batch of scalar accumulators writes one contiguous row per iteration.
-    if not rng.attrs.get("batch_axis") or strides != {len(views)}:
-      return False
-    bounds = [_index_bounds(substitute_var(index, axis, p.const_int(0)), {}) for index in views.values()]
-    if any(bound is None for bound in bounds):
-      return False
-    offsets = sorted(bound[0] for bound in bounds if bound is not None)
-    if offsets != list(range(offsets[0], offsets[0] + len(views))):
-      return False
-  return all(n.args[0] in stores for n in nodes if n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] in written)
-
-
-def _split_index_rows(
-  body: list[ProgramNode], rng: ProgramNode, count: int, definitions: dict[str, ProgramNode], names: NameScope
-) -> list[ProgramNode] | None:
-  """Recover affine rows of an independent flat copy before staging its lanes."""
-  if any(stmt.op not in (ProgramOp.STORE, ProgramOp.ASSIGN) for stmt in body):
     return None
   axis = rng.attrs["name"]
-  divisions = {
-    n: _expand_index(n, definitions) for n in walk_program(p.block(*body)) if n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD)
-  }
-  periods = []
-  for left, right in (n.args for n in divisions.values()):
-    if right.op != ProgramOp.CONST_INT or not 1 < right.attrs["value"] < count or _axis_stride(left, axis, set()) != 1:
-      continue
-    offset = _index_bounds(substitute_var(left, axis, p.const_int(0)), {})
-    if offset is not None:
-      periods.append((int(right.attrs["value"]), offset[0]))
-  if not periods:
+  if axis in varying:
     return None
-
-  width, offset = min(periods)
-  head = -offset % width
-  rows, tail = divmod(count - head, width)
-  if not rows:
+  windows: dict[str, tuple[int, dict[str, int], int, int]] = {}
+  pending: list[tuple[ProgramNode, dict[str, tuple[int, int]]]] = [(stmt, {}) for stmt in body]
+  while pending:
+    stmt, bounds = pending.pop()
+    if stmt.op == ProgramOp.FOR:
+      nested, *children = stmt.args
+      name = nested.attrs["name"]
+      count = trip_count(nested)
+      if count is None or name == axis or name in bounds or name in varying:
+        return None
+      if count:
+        start, _, step = (int(arg.attrs["value"]) for arg in nested.args)
+        pending.extend((child, {**bounds, name: (start, start + (count - 1) * step)}) for child in children)
+    elif stmt.op == ProgramOp.BLOCK:
+      pending.extend((child, bounds) for child in stmt.args)
+    elif stmt.op == ProgramOp.STORE:
+      view = stmt.args[0]
+      index = _expand_index(view.args[0], definitions)
+      stride = _axis_stride(index, axis, varying)
+      if stride is None or stride < 1 or stride != 1 and not rng.attrs.get("batch_axis"):
+        return None
+      # Enclosing loop variables can shift the window, but must shift every store by the same amount.
+      invariants = {n.attrs["name"] for n in walk_program(index) if n.op == ProgramOp.VAR} - bounds.keys() - {axis}
+      shifts = {name: coeff for name in invariants if (coeff := _axis_stride(index, name, varying))}
+      offset = _index_bounds(index, bounds | dict.fromkeys(invariants | {axis}, (0, 0)))
+      if offset is None:
+        return None
+      lo, hi = offset
+      buffer = view.attrs["buffer"]
+      if (prev := windows.get(buffer)) is not None:
+        if prev[:2] != (stride, shifts):
+          return None
+        lo, hi = min(lo, prev[2]), max(hi, prev[3])
+      if hi - lo >= stride:
+        return None
+      windows[buffer] = stride, shifts, lo, hi
+  if any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] in windows and n.args[0] not in stores for n in nodes):
     return None
-  expand = Pattern(None, lambda n: n in divisions, lambda n: divisions[n])
-  body = [rewrite(stmt, [expand], rebuild=rebuild_program, fixpoint=False) for stmt in body]
-  result = []
-  for start, columns, repeats in ((0, head, 1), (head, width, rows), (count - tail, tail, 1)):
-    if not columns:
-      continue
-    col = names.allocate(axis)
-    index = p.add(p.const_int(start), p.var(col))
-    bounds = {col: (0, columns - 1)}
-    row = names.allocate(f"{axis}_row") if repeats > 1 else None
-    if row is not None:
-      bounds[row] = (0, repeats - 1)
-      index = p.add(p.mul(p.var(row), p.const_int(width)), index)
-    fold = Pattern(
-      None, lambda n: n.dtype.is_integer, lambda n: (_fold_index(n, bounds) if n.op in (ProgramOp.DIV, ProgramOp.MOD) else None) or fold_program(n)
-    )
-    stmts = [rewrite(substitute_var(stmt, axis, index), [fold], rebuild=rebuild_program, revisit=True) for stmt in body]
-    if any(n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD) for n in walk_program(p.block(*stmts))):
-      return None
-    loop = p.for_(p.range_(col, 0, columns, kind=rng.attrs["kind"]), stmts)
-    result.append(p.for_(p.range_(row, 0, repeats, kind=rng.attrs["kind"]), [loop]) if row is not None else loop)
-  return result
+  return max((stride for stride, _, _, _ in windows.values()), default=None)
 
 
 def _split_pairs(body: list[ProgramNode]) -> list[ProgramNode]:

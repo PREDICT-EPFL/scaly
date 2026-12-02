@@ -261,14 +261,15 @@ def test_widened_derivative_slice_keeps_affine_indices(monkeypatch, isolated_cac
 
 
 @needs_cc
-def test_forward_matvec_widens_seed_axis(monkeypatch, isolated_cache) -> None:
-  @sc.function(sc.arg("A", (4, 5)), sc.arg("x", 5), sc.arg("seeds", (17, 5)), outputs=sc.arg("tangent"))
+@pytest.mark.parametrize("rows", [1, 2, 3, 4, 5, 8])
+def test_forward_matvec_widens_seed_axis(rows, monkeypatch, isolated_cache) -> None:
+  @sc.function(sc.arg("A", (rows, 5)), sc.arg("x", 5), sc.arg("seeds", (17, 5)), outputs=sc.arg("tangent"))
   def derivative(A, x, seeds):
     return jvp_many((A @ x).sin(), x, seeds).block()
 
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
   rng = np.random.default_rng(71)
-  matrix, x, seeds = rng.normal(size=(4, 5)), rng.normal(size=5), rng.normal(size=(17, 5))
+  matrix, x, seeds = rng.normal(size=(rows, 5)), rng.normal(size=5), rng.normal(size=(17, 5))
   np.testing.assert_allclose(np.asarray(derivative(matrix, x, seeds)), (seeds @ matrix.T) * np.cos(matrix @ x), rtol=1e-14, atol=1e-14)
 
   proc = main_proc(lower_function(derivative, lanes=4))

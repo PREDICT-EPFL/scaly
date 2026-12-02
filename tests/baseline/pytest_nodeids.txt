@@ -4667,6 +4667,7 @@ tests/passes/lowering/test_demand.py::test_a_stored_copy_computes_only_the_entri
 tests/passes/lowering/test_demand.py::test_a_stored_copy_computes_only_the_entries_two_readers_use[slice]
 tests/passes/lowering/test_demand.py::test_a_stored_copy_computes_only_the_entries_two_readers_use[stack]
 tests/passes/lowering/test_demand.py::test_a_stored_copy_computes_only_the_entries_two_readers_use[transpose]
+tests/passes/lowering/test_demand.py::test_demanded_slice_emits_affine_boxes
 tests/passes/lowering/test_demand.py::test_the_sampled_adjoint_is_the_product_at_its_demanded_entries
 tests/passes/lowering/test_fusion.py::test_a_carried_range_is_never_merged_split_or_reordered
 tests/passes/lowering/test_fusion.py::test_a_libm_call_is_not_duplicated_by_two_reads[False]
@@ -4807,7 +4808,12 @@ tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes0-<la
 tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes1-<lambda>]
 tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes2-<lambda>]
 tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes3-<lambda>]
-tests/passes/lowering/test_nest.py::test_forward_matvec_widens_seed_axis
+tests/passes/lowering/test_nest.py::test_forward_matvec_widens_seed_axis[1]
+tests/passes/lowering/test_nest.py::test_forward_matvec_widens_seed_axis[2]
+tests/passes/lowering/test_nest.py::test_forward_matvec_widens_seed_axis[3]
+tests/passes/lowering/test_nest.py::test_forward_matvec_widens_seed_axis[4]
+tests/passes/lowering/test_nest.py::test_forward_matvec_widens_seed_axis[5]
+tests/passes/lowering/test_nest.py::test_forward_matvec_widens_seed_axis[8]
 tests/passes/lowering/test_nest.py::test_fused_reads_lower_to_affine_nests[broadcast_add]
 tests/passes/lowering/test_nest.py::test_fused_reads_lower_to_affine_nests[broadcast_scale]
 tests/passes/lowering/test_nest.py::test_fused_reads_lower_to_affine_nests[slice]
@@ -5548,6 +5554,7 @@ tests/passes/test_widen_ranges.py::test_empty_and_unit_ranges_stay_scalar
 tests/passes/test_widen_ranges.py::test_explicit_lane_range_and_clamped_stage[1]
 tests/passes/test_widen_ranges.py::test_explicit_lane_range_and_clamped_stage[8]
 tests/passes/test_widen_ranges.py::test_explicit_lane_range_and_clamped_stage[auto]
+tests/passes/test_widen_ranges.py::test_flat_copy_with_two_columns_keeps_its_lanes
 tests/passes/test_widen_ranges.py::test_integer_value_loops_stay_scalar
 tests/passes/test_widen_ranges.py::test_invalid_lane_option_rejected
 tests/passes/test_widen_ranges.py::test_lane_cap_does_not_exceed_rounded_trip_count[2-2]
@@ -5557,6 +5564,7 @@ tests/passes/test_widen_ranges.py::test_lane_layout_of_a_table_indexed_read_foll
 tests/passes/test_widen_ranges.py::test_lane_layout_of_a_table_indexed_read_follows_its_values[table1-strided-3]
 tests/passes/test_widen_ranges.py::test_lane_layout_of_a_table_indexed_read_follows_its_values[table2-gather-None]
 tests/passes/test_widen_ranges.py::test_local_alias_of_external_buffer_stays_scalar
+tests/passes/test_widen_ranges.py::test_nested_stores_overlap_between_iterations
 tests/passes/test_widen_ranges.py::test_overlapping_contiguous_stores_are_not_independent
 tests/passes/test_widen_ranges.py::test_reduction_does_not_stage_an_aliased_accumulator
 tests/passes/test_widen_ranges.py::test_register_cap_uses_peak_live_values[2]
@@ -5568,7 +5576,7 @@ tests/passes/test_widen_ranges.py::test_scalar_accumulator_is_staged_only_for_an
 tests/passes/test_widen_ranges.py::test_scheduled_index_is_not_an_independent_contiguous_output
 tests/passes/test_widen_ranges.py::test_store_schedule_reduces_live_values_without_reordering_memory
 tests/passes/test_widen_ranges.py::test_store_schedule_refuses_alias_reads_and_mutable_scalars
-tests/passes/test_widen_ranges.py::test_widening_recovers_rows_from_shifted_index_temporary
+tests/passes/test_widen_ranges.py::test_strided_batch_leaves_lanes_on_the_inner_loop
 tests/solvers/test_codegen.py::test_exported_solver_accepts_runtime_options[c]
 tests/solvers/test_codegen.py::test_exported_solver_accepts_runtime_options[cpp]
 tests/solvers/test_codegen.py::test_missing_solver_library_keeps_the_solver_diagnostic

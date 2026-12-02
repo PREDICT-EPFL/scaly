@@ -457,12 +457,16 @@ values. The steps of a `scan` or `while_loop` are never widened, only the loops 
 one step. A loop stays scalar if it touches integer values, still contains a call,
 or carries a dependency between iterations other than an ordered sum.
 
-A batch axis can be widened when each iteration's scalar accumulators write a
-separate contiguous row. This includes the seed axis of a forward matrix derivative.
-When the index of an independent flat copy still divides the loop counter
-at regular boundaries, widening can recover rows first. It folds the
-quotients and remainders using the row and column bounds, including any
-partial row at either end.
+The seed axis of a forward matrix derivative can get lanes when its stores
+are independent across seeds. For each output buffer, the stores must advance
+by the same stride. The largest and smallest offsets, including those reached
+by nested loops, must differ by less than that stride. A strided batch axis
+gets lanes only when no loop inside it can be widened.
+
+Lowering can emit a demanded interval of a dense tensor as boxes along its
+axes. A matrix interval can have a partial first row, a group of complete rows,
+and a partial last row. The loops use the box coordinates directly in their
+offsets.
 
 When a floating-point sum, maximum or minimum has bounds loaded from a table,
 each lane combines every lane-count-th term into its own accumulator. A
