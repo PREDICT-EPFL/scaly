@@ -94,6 +94,29 @@ def lower_function(
   names, symbols, residuals, broadcasts = _function_names(fun, reserved_names)
   callees: dict[ProcKey, ProgramNode] = {}
   root = _lower_to_proc(fun, callees, names, symbols, residuals, broadcasts, auto_scalarize=False, observe_expr=observe_expr)
+  if lanes != 1 and callees:
+    carried: set[ConcreteFunction] = set()
+    other: set[ConcreteFunction] = set()
+    for fn in symbols:
+      for node in fn.nodes:
+        for callee in callees_of(node):
+          if node.op == ExprOp.LOOP and callee is node.attrs["callee"] and not is_map(node):
+            carried.add(callee)
+          else:
+            other.add(callee)
+    for callee in carried - other:
+      proc = callees.get(callee)
+      if proc is None or proc.attrs["lowering"] != "auto" or proc.attrs["scalarize_mode"] != "procedure":
+        continue
+      # Require two full groups at the widest supported lane count of eight.
+      loops = (n for n in walk_program(proc) if n.op == ProgramOp.FOR and not n.attrs.get("zero_fill"))
+      if any(
+        not loop.args[0].attrs.get("carried")
+        and (trip_count(loop.args[0]) or 0) >= 16
+        and any(n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating for n in walk_program(loop))
+        for loop in loops
+      ):
+        callees[callee] = ProgramNode(proc.op, proc.args, {**proc.attrs, "scalarize_mode": "disabled"}, dtype=proc.dtype)
   if fold_reorders:
     root = ProgramNode(root.op, root.args, {**root.attrs, "fold_reorders": True}, dtype=root.dtype)
   prog = p.program([*callees.values(), root])

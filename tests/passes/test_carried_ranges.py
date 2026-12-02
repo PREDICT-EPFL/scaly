@@ -1,17 +1,121 @@
-"""Hand-built carried ranges survive the program optimizations that assume independent trips."""
+"""Carried ranges survive optimizations that assume independent trips."""
 
+import numpy as np
 import pytest
 
+import scaly as sc
+from scaly.function.sugar import _loop
 from scaly.ir import program as p
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.program_spec import verify_program
 from scaly.ir.types import dtypes
+from scaly.passes.lowering import lower_function, main_proc
 from scaly.passes.program.fuse_ranges import fuse_ranges
 from scaly.passes.program.fold_arith import fold_arith
 from scaly.passes.program.hoist_invariant import hoist_invariant
 from scaly.passes.program.scalarize import scalarize_program
 from scaly.passes.program.unroll_unit_loops import unroll_unit_loops
 from scaly.passes.program.widen_ranges import widen_ranges
+
+
+def _step(size, *, scalar=False):
+  @sc.function(sc.arg("h", size), sc.arg("x", size), outputs=sc.arg("h_next", size))
+  def step(h, x):
+    h_next = (h * x).sin() + h
+    return h_next.scalar() if scalar else h_next
+
+  return step
+
+
+def _carried_loop(program):
+  root = main_proc(program)
+  (loop,) = [n for n in walk_program(root) if n.op == ProgramOp.FOR and n.args[0].attrs.get("carried")]
+  assert loop in root.args
+  assert "lanes" not in loop.args[0].attrs
+  return loop
+
+
+def _loop_body(program, loop):
+  # The body call follows the optional condition and break.
+  call = [n for n in loop.args[1:] if n.op == ProgramOp.CALL][-1]
+  return next(proc for proc in program.args if proc.attrs["name"] == call.attrs["callee"])
+
+
+def _assert_body_lanes(run):
+  stages = {}
+  program = lower_function(run, observe=stages.__setitem__, lanes=4)
+  loop, original = _carried_loop(program), _carried_loop(stages["lowered"])
+  assert loop.args[0] is original.args[0]
+  assert [n.op for n in loop.args[1:]] == [n.op for n in original.args[1:]]
+  body = _loop_body(program, loop)
+  assert any(
+    n.op == ProgramOp.FOR and n.args[0].attrs.get("lanes") == 4 and any(value.op == ProgramOp.SIN for value in walk_program(n))
+    for n in walk_program(body)
+  ), "the per-trip sine has no four-lane range"
+  return loop
+
+
+def test_scan_vectorizes_inside_one_trip(isolated_cache):
+  step = _step(64)
+
+  @sc.function(sc.arg("h0", 64), sc.arg("xs", (20, 64)))
+  def run(h0, xs):
+    # The column copy is a separate, independent range of the same length as the scan.
+    return sc.scan(step, h0, (xs,), length=20)[0], xs[:, 0]
+
+  rng = np.random.default_rng(71)
+  h0, xs = rng.uniform(-0.5, 0.5, 64), rng.uniform(-0.1, 0.1, (20, 64))
+  expected = h0
+  for x in xs:
+    expected = np.sin(expected * x) + expected
+  carry, column = run(h0, xs)
+  np.testing.assert_allclose(carry, expected, atol=1e-14, rtol=1e-14)
+  np.testing.assert_array_equal(column, xs[:, 0])
+  loop = _assert_body_lanes(run)
+  assert loop.args[0].args == (p.const_int(0), p.const_int(20), p.const_int(1))
+
+
+def test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip(isolated_cache):
+  step = _step(64)
+
+  @sc.function(sc.arg("h", 64), sc.arg("x", 64))
+  def cond(h, x):
+    return x[0] > 0.0
+
+  @sc.function(sc.arg("h0", 64), sc.arg("xs", (20, 64)), sc.arg("trip", sc.TensorType((), dtypes.int64)))
+  def run(h0, xs, trip):
+    carry, _, count = _loop(step, cond, h0, (xs,), 20, trip, False, False, "scan", ())
+    return carry, count
+
+  rng = np.random.default_rng(72)
+  h0, xs = rng.uniform(-0.5, 0.5, 64), rng.uniform(0.0, 0.1, (20, 64))
+  xs[7, 0] = -1.0
+  for trip in (-1, 4, 25):
+    expected, steps = h0, 0
+    for x in xs[: max(0, trip)]:
+      if x[0] <= 0.0:
+        break
+      expected = np.sin(expected * x) + expected
+      steps += 1
+    carry, count = run(h0, xs, np.array(trip, dtype=np.int64))
+    np.testing.assert_allclose(carry, expected, atol=1e-14, rtol=1e-14)
+    assert count == steps
+  loop = _assert_body_lanes(run)
+  assert loop.attrs.get("exit_var") and any(n.op == ProgramOp.BREAK_IF for n in walk_program(loop))
+  assert any(n.op == ProgramOp.LOAD for n in walk_program(loop.args[0].args[1]))
+
+
+@pytest.mark.parametrize("size,scalar,lanes", [(3, False, 4), (64, True, 4), (64, False, 1)])
+def test_scan_keeps_scalar_body_when_vectorization_is_unwanted(size, scalar, lanes):
+  step = _step(size, scalar=scalar)
+
+  @sc.function(sc.arg("h0", size), sc.arg("xs", (40, size)))
+  def run(h0, xs):
+    return sc.scan(step, h0, (xs,), length=40)[0]
+
+  program = lower_function(run, lanes=lanes)
+  body = _loop_body(program, _carried_loop(program))
+  assert body.attrs.get("scalarized")
 
 
 def _range(name, count):
