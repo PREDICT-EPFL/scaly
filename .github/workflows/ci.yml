@@ -68,6 +68,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: uv run pytest --collect-only -q -m=
 
+      - name: Lowering and sparse tests through Range IR
+        if: ${{ !cancelled() }}
+        run: uv run pytest -q -n=auto --range-ir tests/passes/lowering tests/passes/range tests/integration/test_sparse_kkt.py tests/ad/test_sparse_boundary.py tests/ir/test_sparse_boundary.py tests/codegen/test_sparse_boundary.py
+
       - name: Cortex-M build tools
         run: |
           uv run --frozen --extra toolchain zig version

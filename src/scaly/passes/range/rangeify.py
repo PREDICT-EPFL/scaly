@@ -349,7 +349,8 @@ def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]
 
   def build(v: list) -> RangeNode:
     total, old = pull.contribution(v[0]), const(0, node.type.dtype) if zero_base else v[1]
-    if how == "add" and not zero_base:
+    # A lone source still adds into the zero it lands on, as NumPy's does; a reduction starts from zero already.
+    if how == "add" and not (zero_base and total.op == RangeOp.REDUCE):
       total = alu(ProgramOp.ADD, old, total)
     elif how in ("max", "min"):
       total = _extremum(how, old, total)
