@@ -1,0 +1,160 @@
+"""``verify_range``: well-formed Range IR verifies, and each malformed form names its op and rule."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+import scaly as sc
+import scaly.passes.range as range_passes
+from scaly.ir.layout import sparse_layout
+from scaly.ir.program import ProgramOp
+from scaly.ir.range import (
+  AxisType,
+  Compressed,
+  Dense,
+  RangeNode,
+  RangeOp,
+  SparseSlot,
+  alu,
+  const,
+  index,
+  param,
+  range_,
+  reduce,
+  stage,
+  table,
+)
+from scaly.ir.range_spec import spec_range, verify_range
+from scaly.ir.spec import Rule, Spec, VerifyError
+from scaly.ir.types import CanonicalPattern, dtypes
+
+f64 = dtypes.float64
+_PATTERN = CanonicalPattern((3, 3), (0, 0, 1, 2, 2), (0, 2, 1, 0, 2))
+
+
+# Interning treats ``"float64"`` as ``dtypes.float64``, ``1`` as ``1.0`` and ``"loop"`` as ``AxisType.LOOP``,
+# so each forged node below carries a value no valid node uses, or it would come back as that node.
+
+
+def _valid() -> tuple[RangeNode, ...]:
+  """Every op and domain of the dialect, in the shapes ``rangeify`` builds them."""
+  x = param("x", 12, f64, "input")
+  t = param("t", 4, f64, "private")
+  y = param("y", 4, f64, "output")
+  i = range_(1, Dense(4))
+  first = stage(t, i, alu(ProgramOp.SIN, index(x, i * 3)), (i,))
+  # A chained stage: the split pieces of one loop write one buffer in turn.
+  second = stage(first, const(0), const(0.0, f64), ())
+  j = range_(2, Dense(4))
+  k = range_(3, Compressed((0, 1, 3, 3, 5)), j, axis_type=AxisType.REDUCE)
+  picked = index(table(np.array([0, 2, 1, 3, 0], dtype=np.int64)), k)
+  total = reduce("add", index(second, picked), (k,))
+  s = range_(4, SparseSlot(sparse_layout(_PATTERN, "csc")))
+  masked = alu(ProgramOp.SELECT, alu(ProgramOp.LT, j, const(2)), total, alu(ProgramOp.CAST, j, dtype=f64))
+  z = param("z", _PATTERN.nnz, f64, "output")
+  return stage(y, j, masked, (j,)), stage(z, s, alu(ProgramOp.CAST, s, dtype=f64), (s,))
+
+
+def _rejects(stages: tuple[RangeNode, ...] | RangeNode, op: str, rule: str) -> None:
+  with pytest.raises(VerifyError, match=rf"^verify_range: .*op={op}\b.*'{rule}'"):
+    verify_range(stages if isinstance(stages, tuple) else (stages,))
+
+
+def test_every_op_and_domain_verifies() -> None:
+  verify_range(_valid())
+
+
+def test_the_issue_examples_raise() -> None:
+  r = range_(0, Dense(4))
+  y = param("y", 4, f64, "output")
+  with pytest.raises(VerifyError, match="^verify_range: "):
+    verify_range((stage(y, r, const(1.0, f64), ()),))
+  bad_reduce = reduce("add", const(1.0, f64), (r,))
+  with pytest.raises(VerifyError, match="^verify_range: "):
+    verify_range((stage(y, const(0), bad_reduce, ()),))
+
+
+_Y = param("y", 4, f64, "output")
+_I = range_(1, Dense(4))
+_R = range_(2, Dense(4), axis_type=AxisType.REDUCE)
+
+
+def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
+  return stage(_Y, position, value, (_I,))
+
+
+@pytest.mark.parametrize(
+  ("node", "op", "rule"),
+  [
+    (_write(RangeNode(RangeOp.CONST, attrs={"value": 5.5}, dtype="float64")), "const", "dtype-is-DType"),  # type: ignore[arg-type]
+    (_write(RangeNode(ProgramOp.VAR, attrs={"name": "v"}, dtype=f64)), "var", "op-in-dialect"),
+    (_write(index(param("x", -1, f64, "input"), _I)), "param", "param-attrs"),
+    (_write(index(param("x", 4, f64, "scratch"), _I)), "param", "param-attrs"),
+    (_write(index(RangeNode(RangeOp.PARAM, attrs={"size": 4, "kind": "input"}, dtype=f64), _I)), "param", "param-attrs"),
+    (_write(RangeNode(RangeOp.CONST, dtype=f64)), "const", "const-attrs"),
+    (_write(RangeNode(RangeOp.CONST, attrs={"value": 7}, dtype=f64)), "const", "const-attrs"),
+    (_write(index(RangeNode(RangeOp.CONST, attrs={"values": b"\0" * 12}, dtype=f64), _I)), "const", "const-attrs"),
+    (stage(_Y, _I, const(0.0, f64), (range_(1, Dense(-4)),)), "range", "range-attrs"),
+    (stage(_Y, _I, const(0.0, f64), (range_(1, Compressed((0, 2))),)), "range", "range-attrs"),
+    (stage(_Y, _I, const(0.0, f64), (_I, range_(3, Compressed((0, 2, 1, 3, 4)), _I))), "range", "range-attrs"),
+    (stage(_Y, _I, const(0.0, f64), (_I, range_(3, Compressed((0, 1, 2, 3, 4)), const(1.0, f64)))), "range", "range-attrs"),
+    (
+      stage(_Y, _I, const(0.0, f64), (RangeNode(RangeOp.RANGE, (), {"id": 9, "domain": Dense(4), "axis_type": "loop"}, dtype=dtypes.int64),)),
+      "range",
+      "range-attrs",
+    ),
+    (_write(index(const(1.0, f64), _I)), "index", "index-operands"),
+    (_write(index(param("x", 4, f64, "input"), alu(ProgramOp.CAST, _I, dtype=f64))), "index", "index-operands"),
+    (_write(RangeNode(RangeOp.INDEX, (param("x", 4, dtypes.int64, "input"), _I), dtype=f64)), "index", "index-operands"),
+    (_write(reduce("mul", const(1.0, f64), (_R,))), "reduce", "reduce-operands"),
+    (_write(reduce("add", const(1.0, f64), (_I,))), "reduce", "reduce-operands"),
+    (_write(reduce("add", const(1.0, f64), (_R,), start=const(0))), "reduce", "reduce-operands"),
+    (_write(RangeNode(RangeOp.REDUCE, (const(0.0, f64), const(1.0, f64), const(1)), {"kind": "add"}, dtype=f64)), "reduce", "reduce-operands"),
+    (stage(param("x", 4, f64, "input"), _I, const(0.0, f64), (_I,)), "stage", "stage-operands"),
+    (stage(param("y", 4, dtypes.int64, "output"), _I, const(0.0, f64), (_I,)), "stage", "stage-operands"),
+    (stage(_Y, alu(ProgramOp.CAST, _I, dtype=f64), const(0.0, f64), (_I,)), "stage", "stage-operands"),
+    (stage(_Y, _R, const(0.0, f64), (_R,)), "stage", "stage-operands"),
+    (stage(_Y, const(0), const(0.0, f64), (const(0),)), "stage", "stage-operands"),
+    (_write(RangeNode(ProgramOp.ADD, (const(1.0, f64),), dtype=f64)), "add", "scalar-operands"),
+    (_write(alu(ProgramOp.ADD, const(1.0, f64), const(1))), "add", "scalar-operands"),
+    (_write(alu(ProgramOp.SELECT, alu(ProgramOp.LT, _I, const(2), dtype=dtypes.int64), const(1.0, f64), const(0.0, f64))), "lt", "scalar-operands"),
+    (_write(alu(ProgramOp.ADD, param("x", 4, f64, "input"), const(1.0, f64))), "add", "scalar-operands"),
+    (stage(_Y, _I, alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
+    (stage(_Y, _I, reduce("add", const(1.0, f64), (_R,)) + alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
+    (
+      stage(_Y, const(0), reduce("add", const(1.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I, axis_type=AxisType.REDUCE),)), ()),
+      "stage",
+      "range-scope",
+    ),
+    (stage(_Y, _I, const(0.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I), _I)), "stage", "range-scope"),
+    (index(param("x", 4, f64, "input"), const(0)), "index", "stage-roots"),
+  ],
+)
+def test_a_malformed_node_names_its_op_and_rule(node: RangeNode, op: str, rule: str) -> None:
+  _rejects(node, op, rule)
+
+
+def test_a_phase_spec_adds_its_own_rules() -> None:
+  def no_compressed(n: RangeNode) -> str | None:
+    return "a Compressed range remains" if isinstance(n.attrs["domain"], Compressed) else None
+
+  stages = _valid()
+  verify_range(stages, spec_range)
+  with pytest.raises(VerifyError, match="op=range.*'no-compressed'"):
+    verify_range(stages, spec_range.merge(Spec([Rule(RangeOp.RANGE, "no-compressed", no_compressed)])))
+
+
+def test_lowering_verifies_the_stages_before_bufferizing(monkeypatch: pytest.MonkeyPatch) -> None:
+  def rangeify(*args, **kwargs):
+    r = range_(1, Dense(4))
+    return [stage(param("y", 4, f64, "output"), r, const(1.0, f64), ())]
+
+  def bufferize(*args, **kwargs):
+    raise AssertionError("bufferize ran on unverified stages")
+
+  monkeypatch.setattr(range_passes, "rangeify", rangeify)
+  monkeypatch.setattr(range_passes, "bufferize", bufferize)
+  fn = sc.function(sc.arg("x", 4), name="unverified")(lambda x: x.sin())
+  with pytest.raises(VerifyError, match="'range-scope'"):
+    range_passes.lower_function_range(fn)

@@ -16,11 +16,11 @@ import numpy as np
 
 from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, RangeKind
+from ...ir.range import AxisType, Compressed, RangeNode, RangeOp, domain_of, length, table, toposort
 from ...utils.names import NameScope
 from ..arith import constant
 from ..lowering.schedule import combine_reduction
 from ..program.scheduling import ScalarNameAllocator, schedule_values
-from .ir import AxisType, Compressed, RangeNode, RangeOp, domain_of, length, table, toposort
 from .symbolic import is_table, ranges, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}

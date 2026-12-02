@@ -1,6 +1,6 @@
-"""The verifier machinery both dialects share: one ``Rule``, one ``Spec`` table, one ``VerifyError``.
+"""The verifier machinery every dialect shares: one ``Rule``, one ``Spec`` table, one ``VerifyError``.
 
-The dialect-specific rule tables and entry points are ``ir/expr_spec.py`` and ``ir/program_spec.py``.
+The dialect-specific rule tables and entry points are ``ir/expr_spec.py``, ``ir/range_spec.py`` and ``ir/program_spec.py``.
 """
 
 from __future__ import annotations
@@ -15,9 +15,9 @@ Op = TypeVar("Op", bound=Hashable)
 
 
 class VerifyError(Exception):
-  """Raised by ``verify_expr`` and ``verify_program`` at the first node failing a rule.
+  """Raised by ``verify_expr``, ``verify_range`` and ``verify_program`` at the first node failing a rule.
 
-  The message names the node, its op and the rule it broke. Both dialects raise this one type.
+  The message names the node, its op and the rule it broke. Every dialect raises this one type.
   """
 
 
@@ -39,7 +39,7 @@ class Rule(Generic[Node, Op]):
 class Spec(Generic[Node, Op]):
   """A verifier: a set of ``Rule``s, indexed by op so checking a node touches only its own.
 
-  Rules with ``op=None`` apply to every node. Both dialects build their specs from this class.
+  Rules with ``op=None`` apply to every node. Every dialect builds its spec from this class.
   """
 
   def __init__(self, rules: Iterable[Rule[Node, Op]]) -> None:

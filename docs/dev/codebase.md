@@ -23,9 +23,11 @@ src/scaly/
     expr_spec.py         expression-dialect verify rules, verify_expr
     program.py           ProgramOp, RangeKind, ProgramNode, interning, builders
     program_spec.py      program-dialect verify rules, verify_program
+    range.py             RangeOp, AxisType, range domains, RangeNode, interning, builders (internal)
+    range_spec.py        range-dialect verify rules, verify_range
     spec.py              the shared Rule/Spec table machinery and the one VerifyError
     match.py             Pattern, PatternMatcher, rewrite: how a pass is defined and applied
-    text.py              the stable assembly listings for both dialects, plus format_program
+    text.py              the stable assembly listings for each dialect, plus format_program
 
   passes/                every concrete IR-to-IR transformation
     affine.py            the affine structure of a concrete index array, for table-free gathers
@@ -46,7 +48,6 @@ src/scaly/
       effects.py        prints
     range/               the Range IR loop compiler, beside lowering/ until it replaces it (internal)
       __init__.py        lower_function_range, reached from tests with pytest --range-ir
-      ir.py              RangeNode, its ops, typed range domains, and the builders
       index_map.py       affine structure, affine runs and scatter fan-in of static integer maps
       symbolic.py        exact bounds, evaluation, and the divandmod and table-folding rules
       rangeify.py        expressions to stages: coordinate rules, scatter pullback, sparse layouts
@@ -142,7 +143,7 @@ one, never a higher one.
 | Import layer | Modules | Why here |
 | --- | --- | --- |
 | 0 | `utils/*` | Leaves. Environment, identifier spelling and file parsing; no scaly concepts. |
-| 1 | `ir/*` | The vocabulary. Both dialects, their verifiers, their text, and the machinery for defining passes. |
+| 1 | `ir/*` | The vocabulary. The three dialects, their verifiers, their text, and the machinery for defining passes. |
 | 2 | `passes/affine`, `passes/arith`, `passes/expr`, `ad/rules`, `ad/sparsity`, `solvers/{stats,stages}`, `linalg/symbolic` | Above import layer 1 but below the frontend: index-map recovery, shared arithmetic identities, expression rewrites, the elementwise table, structural sparsity, solver statistics, stage layouts and the symbolic analysis of sparse factorizations. Nothing here imports `Function` at run time. |
 | 3 | `function/{model,concrete,tree,digest,extern}` | Function declarations, concrete graph instances, typed trees over import layer 1, external declarations, and the digest of a graph. |
 | 4 | `ad/{forward,reverse,calls,helpers,derivatives,sparse}`, `function/sugar` | Differentiation, which has to look inside a callee, and the one builder that does too (`vmap`). |
@@ -217,6 +218,7 @@ whole.
 | An expression rewrite | a pattern in `passes/expr.py` |
 | An arithmetic identity | a rule in `simplify_arith` in `passes/arith.py`; it reaches expression graphs, scalarized code and loop bodies through their adapters |
 | A program-dialect optimization | a module in `passes/program/` and an explicit entry in its `__init__.py` pipeline |
+| A range op | `RangeOp` and its builder in `ir/range.py`; a rule in `ir/range_spec.py`; a branch in `render_range_assembly` in `ir/text.py`; its handling in the `passes/range/` passes that meet it. Scalar math reuses `ProgramOp` and needs none of these |
 | A program op | `ProgramOp`, its builder, and the right op-category set (`SCALAR_OPS`, `UNARY_FN_OPS`, ...) in `ir/program.py`; a rule in `ir/program_spec.py`; a branch in `ir/text.py` for a statement op (scalars need none); the C spelling in `codegen/c.py` |
 | A derivative kind | a frozen `DerivSpec` subclass in `function/factory.py`, plus a wrapper in `function/api.py` |
 | A solver backend | a distribution under `plugins/`, an entry point, and a `render_wrapper` hook; see [Solver plugins](solver_plugins.md) |
@@ -241,5 +243,5 @@ whole.
 
 Two tests carry most of this. `tests/test_import_layering.py` holds the import-layer table and the
 exceptions, and `tests/test_import_boundaries.py` pins the public names (`sc.Expr is ir.expr.Expr`,
-both dialects verify through the same `Spec` type, retired module paths and vocabulary stay gone).
+every dialect verifies through the same `Spec` type, retired module paths and vocabulary stay gone).
 

@@ -16,6 +16,7 @@ from scaly.ir.expr import Expr, ExprOp
 from scaly.ir.expr_spec import spec_expr
 from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.ir.program_spec import spec_program_full
+from scaly.ir.range_spec import spec_range
 from scaly.ir.spec import Rule, Spec, VerifyError
 from scaly.linalg.dense import lu_factor
 from scaly.linalg.entry import cholesky, ldl, permutation, solve, solve_triangular
@@ -138,14 +139,16 @@ def test_public_exports_are_canonical() -> None:
   assert not hasattr(sc, "vjp_many") and not hasattr(sc.ad, "vjp_many")
 
 
-def test_both_dialects_use_the_shared_spec_types() -> None:
-  assert isinstance(spec_expr, Spec)
-  assert isinstance(spec_program_full, Spec)
+def test_every_dialect_uses_the_shared_spec_types() -> None:
+  assert all(isinstance(spec, Spec) for spec in (spec_expr, spec_range, spec_program_full))
   assert all(
-    type(rule) is Rule for spec in (spec_expr, spec_program_full) for rule in (*spec.any, *(r for rules in spec.by_op.values() for r in rules))
+    type(rule) is Rule
+    for spec in (spec_expr, spec_range, spec_program_full)
+    for rule in (*spec.any, *(r for rules in spec.by_op.values() for r in rules))
   )
   assert __import__("scaly.ir.expr_spec", fromlist=["VerifyError"]).VerifyError is VerifyError
   assert __import__("scaly.ir.program_spec", fromlist=["VerifyError"]).VerifyError is VerifyError
+  assert __import__("scaly.ir.range_spec", fromlist=["VerifyError"]).VerifyError is VerifyError
 
 
 def test_obsolete_module_paths_and_vocabulary_are_absent() -> None:

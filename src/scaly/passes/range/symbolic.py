@@ -20,9 +20,9 @@ import numpy as np
 
 from ...ir.match import Pattern, PatternMatcher, rewrite
 from ...ir.program import ProgramOp
+from ...ir.range import Compressed, RangeNode, RangeOp, alu, const, domain_of, index, length, table, toposort
 from ...ir.types import dtypes
 from .index_map import affine
-from .ir import Compressed, RangeNode, RangeOp, alu, const, domain_of, index, length, table, toposort
 
 type Bound = int | float
 

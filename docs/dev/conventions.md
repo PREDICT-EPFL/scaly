@@ -14,8 +14,9 @@ Use `zprev`, `z`, and `znext` for the previous, current, and next stage variable
 Avoid `zm` and `zp`, whose meaning is unclear without context.
 
 Dialect vocabulary follows the dialect. Expression-side names are `Expr*` (`ExprOp`, `verify_expr`,
-`spec_expr`) and print with an `expr.` prefix. Program-side names are `Program*` (`ProgramOp`,
-`ProgramNode`, `verify_program`) and print with `prog.`.
+`spec_expr`) and print with an `expr.` prefix. Range-side names are `Range*` (`RangeOp`,
+`RangeNode`, `verify_range`, `spec_range`) and print with `range.`. Program-side names are
+`Program*` (`ProgramOp`, `ProgramNode`, `verify_program`) and print with `prog.`.
 
 A derivative output is named `{kind}_{of}_{wrt}`, or `{kind}_{of}_{wrt}_{wrt}` for the two Hessian
 kinds. These become generated C symbols and the prefixes of the sparsity tables in the header, so

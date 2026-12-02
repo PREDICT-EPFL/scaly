@@ -7,13 +7,14 @@ procedure (``bufferize``), and the program passes that prepare C finish it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 
 from ...function.concrete import ConcreteFunction
 from ...function.model import Function, as_concrete
 from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp
 from ...ir.program_spec import verify_program
+from ...ir.range import RangeNode
 from ..lowering.ctx import ExprObserver, _function_names, _normalize_function, workspace_dtype
 from ..program import ProgramObserver
 from ..program._common import prune_procedures
@@ -32,6 +33,7 @@ def lower_function_range(
   observe: ProgramObserver | None = None,
   observe_expr: ExprObserver | None = None,
   *,
+  observe_range: Callable[[str, Sequence[RangeNode]], None] | None = None,
   reciprocal: bool = False,
   vector_width: int | str = 1,
   frame_budget: int = 65536,
@@ -40,6 +42,7 @@ def lower_function_range(
 ) -> ProgramNode:
   """Lower ``fun`` into a verified ``PROGRAM`` through Range IR, as ``lower_function`` does by default.
 
+  ``observe_range`` sees the stages after each Range IR pass, under the pass's name.
   ``vector_width`` is the target's SIMD width. No stage is vectorized yet, so every width emits
   scalar loops. ``fold_reorders`` concerns callees, which Range IR does not lower yet.
   """
@@ -59,6 +62,8 @@ def lower_function_range(
     p.buffer(name, e.type.dtype, e.type.storage_shape or (1,)) for name, e in zip((*inputs, *outputs), (*fun.inputs, *fun.outputs), strict=True)
   ]
   stages = rangeify(fun, inputs, outputs, lambda: scope.allocate("t"))
+  if observe_range is not None:
+    observe_range("rangeify", stages)
   body = bufferize(stages, scope, {buf.attrs["name"]: buf for buf in params})
   proc = p.proc(symbol, params, body)
   proc = ProgramNode(
