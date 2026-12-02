@@ -127,7 +127,9 @@ Measured on 2026-11-02:
     only the unit tests on linux-x86_64 for every version in the package classifiers, and
     `benchmarks / <platform>` running the full benchmarks and every closed-loop pair once per
     platform. Caches start cold, and the nightly saves the compile cache that CI restores. On
-    Mondays it rebuilds the native libraries from source.
+    Mondays it rebuilds the native libraries from source. Revised on 2026-12-02: the compile cache
+    is no longer saved or restored, because a restored cache never matched and slowed the tests
+    (#449).
 14. **The failure issue's labels follow what failed**: `source:maintainer`, `kind:bug` and
     `area:tooling`, plus `area:benchmarks` when a benchmark entry fails. Putting the issue on the
     Project as Ready needs a credential the default Actions token lacks, and is dropped for now.

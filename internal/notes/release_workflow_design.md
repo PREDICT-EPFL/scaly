@@ -17,8 +17,8 @@ The tests install the plugin wheels rather than editable builds.
 
 The nightly calls the same build, then runs independent toolchain, Python and benchmark groups.
 Its Python versions come from the package classifiers. Compile caches and Google Benchmark builds
-start cold, and the baseline platform entries save caches that CI can restore. Native builds
-restore their cache except on Mondays or a manual `rebuild-native` run, which builds from source.
+start cold. Native builds restore their cache except on Mondays or a manual `rebuild-native` run,
+which builds from source.
 The nightly saves native libraries and Google Benchmark on main so pull requests can reuse them.
 
 ## Releasing
