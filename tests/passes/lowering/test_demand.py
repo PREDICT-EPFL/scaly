@@ -11,7 +11,7 @@ from scipy import sparse
 
 import scaly as sc
 from scaly.ad.reverse import vjp
-from scaly.ir.expr import _scatter_zero
+from scaly.ir.expr import _scatter_zero, ExprOp
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.text import format_program
 from scaly.ir.types import CanonicalPattern
@@ -162,6 +162,29 @@ def test_a_gather_that_repeats_entries_reads_a_sum_computed_once_per_entry() -> 
   _check(fn, ((24,),), lambda x: (np.sin(x) + np.cos(x))[picks])
   proc = _lowered_checked(fn)
   assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS), _flops(proc, ProgramOp.ADD)) == (4, 4, 4)
+
+
+@needs_cc
+def test_demanded_slice_emits_affine_boxes(monkeypatch) -> None:
+  picks = np.r_[3:22, 5]
+  shape = (5, 18)
+  fn = _function("demanded_slice", (shape,), lambda x: sc.gather(x[:, 6:12], picks))
+  _check(fn, (shape,), lambda x: x[:, 6:12].reshape(-1)[picks])
+
+  emit_domain = ctx.LowerCtx.emit_domain
+  nests = []
+
+  def capture(self, node, out, entries):
+    start = len(self.statements)
+    emit_domain(self, node, out, entries)
+    if node.op == ExprOp.SLICE:
+      np.testing.assert_array_equal(entries, np.arange(3, 22))
+      nests.extend(stmt for stmt in self.statements[start:] if stmt.op == ProgramOp.FOR)
+
+  monkeypatch.setattr(ctx.LowerCtx, "emit_domain", capture)
+  _lowered_checked(fn)
+  assert len(nests) == 3
+  assert not any(n.op in (ProgramOp.DIV, ProgramOp.MOD) for nest in nests for n in walk_program(nest))
 
 
 @needs_cc

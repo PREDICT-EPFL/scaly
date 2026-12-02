@@ -1,5 +1,6 @@
 """Lane splitting preserves independent range provenance and bounds live scalar values."""
 
+import numpy as np
 import pytest
 
 from scaly.ir import program as p
@@ -8,6 +9,7 @@ from scaly.ir.program_spec import verify_program
 from scaly.ir.types import dtypes
 from scaly.ir.program import walk_program
 from scaly.passes.program.widen_ranges import _peak_live, widen_ranges
+from tests.codegen.test_float32 import _run_raw
 
 
 def _program(count=9):
@@ -73,19 +75,34 @@ def test_overlapping_contiguous_stores_are_not_independent():
   assert widen_ranges(prog) is prog
 
 
-def test_widening_recovers_rows_from_shifted_index_temporary():
-  x = p.buffer("x", dtypes.float64, (126,))
-  y = p.buffer("y", dtypes.float64, (39,))
-  i, entry = p.var("i"), p.var("entry")
-  index = p.add(p.mul(p.div(entry, p.const_int(6)), p.const_int(18)), p.mod(entry, p.const_int(6)))
-  body = [p.assign("entry", p.add(i, p.const_int(3)), declare=True), p.store(p.view(y, [i]), p.load(p.view(x, [index])))]
-  prog = p.program([p.proc("copy", [x, y], [p.for_(p.range_("i", 0, 39, kind=RangeKind.GLOBAL), body)])])
+def test_nested_stores_overlap_between_iterations(tmp_path):
+  x = p.buffer("x", dtypes.float64, (16,))
+  y = p.buffer("y", dtypes.float64, (17,))
+  i, j = p.var("i"), p.var("j")
+  store = p.store(p.view(y, [p.add(i, j)]), p.load(p.view(x, [i])))
+  loop = p.for_(p.range_("i", 0, 16), [p.for_(p.range_("j", 0, 2), [store])])
+  prog = p.program([p.proc("overlap", [x, y], [loop])])
 
-  result = widen_ranges(prog, lanes=2)
-  verify_program(result)
-  nodes = list(walk_program(result))
-  assert not any(node.op in (ProgramOp.DIV, ProgramOp.MOD) for node in nodes)
-  assert [node.attrs["vector_count"] for node in nodes if "vector_helper" in node.attrs] == [6]
+  result = widen_ranges(prog, lanes=4)
+  values, out = np.arange(16, dtype=float), np.full(17, np.nan)
+  _run_raw(result, tmp_path, [values], [out])
+  np.testing.assert_array_equal(out, np.r_[values, values[-1]])
+  assert result is prog
+
+
+def test_flat_copy_with_two_columns_keeps_its_lanes(tmp_path):
+  x = p.buffer("x", dtypes.float64, (2000,))
+  y = p.buffer("y", dtypes.float64, (1000,))
+  i = p.var("i")
+  index = p.add(p.mul(p.div(i, p.const_int(2)), p.const_int(4)), p.mod(i, p.const_int(2)))
+  store = p.store(p.view(y, [i]), p.load(p.view(x, [index])))
+  prog = p.program([p.proc("copy", [x, y], [p.for_(p.range_("i", 0, 1000, kind=RangeKind.GLOBAL), [store])])])
+
+  result = widen_ranges(prog, lanes=4)
+  values, out = np.arange(2000, dtype=float), np.full(1000, np.nan)
+  _run_raw(result, tmp_path, [values], [out])
+  np.testing.assert_array_equal(out, values.reshape(500, 4)[:, :2].reshape(-1))
+  assert [node.attrs["vector_count"] for node in walk_program(result) if "vector_helper" in node.attrs] == [1000]
 
 
 @pytest.mark.parametrize("count", [2, 9])
