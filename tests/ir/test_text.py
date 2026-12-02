@@ -71,7 +71,7 @@ def test_a_slice_copy_is_one_stage_over_two_ranges() -> None:
     ),
     ("csr_to_csc", ("range.range slot<csc, pattern<3x3 nnz=5 digest=", "range.tanh(range.sin(range.index %x[")),
     ("demanded_slice", ("= range.stage %0[",)),
-    ("two_slices", ("range.param : param<10xfloat64, private>", "range.index %t")),
+    ("two_slices", ("%t = range.param : param<10xfloat64, private>", "= range.stage %t[", "= range.stage %0[", "range.index %1[")),
   ],
 )
 def test_each_op_and_domain_prints(name: str, fragments: tuple[str, ...]) -> None:

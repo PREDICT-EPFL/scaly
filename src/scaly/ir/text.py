@@ -1,4 +1,4 @@
-"""Stable textual forms of the two IR dialects: an assembly listing for each, plus the program
+"""Stable textual forms of the three IR dialects: an assembly listing for each, plus the program
 debug dump. The expression dialect's debug dump — ``format_expr`` — stays in ``ir/expr.py``,
 where ``Expr.debug`` can reach it without this module's imports.
 
@@ -11,6 +11,7 @@ labels — is ``viz/graph.py``.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterable, Mapping, Set
 from typing import TYPE_CHECKING, Any, cast
 
@@ -18,7 +19,8 @@ import numpy as np
 
 from .expr import Expr, ExprOp, _pattern_text, callees_of, topo
 from .program import BINARY_FN_OPS, SCALAR_OPS, UNARY_FN_OPS, ProgramNode, ProgramOp
-from .types import CanonicalPattern, TensorType
+from .range import Compressed, Dense, RangeDomain, RangeNode, RangeOp, toposort
+from .types import CanonicalPattern, TensorType, dtypes
 
 if TYPE_CHECKING:
   from ..function.concrete import ConcreteFunction
@@ -154,6 +156,83 @@ def _render_expr_region(outputs: Iterable[Expr], *, name: str | None = None) -> 
   if name:
     lines.append("}")
   return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Range dialect assembly.
+# ---------------------------------------------------------------------------
+
+
+def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = None) -> str:
+  """Render Range IR stages as a ``range.func`` listing whose signature is their input and output buffers.
+
+  Every other buffer, each table, range, reduction and stage, and each scalar read by two or more
+  nodes gets a line; the other scalars print where they are read. Values are numbered in order of
+  first appearance, so the listing does not depend on range ids or object identity.
+  """
+  nodes = toposort(tuple(stages))
+  uses = Counter(arg for node in nodes for arg in node.args)
+  names: dict[RangeNode, str] = {}
+  counts: Counter[str] = Counter()
+  params: list[RangeNode] = []
+  body: list[str] = []
+  for n in nodes:
+    if n.op == RangeOp.PARAM:
+      names[n] = f"%{n.attrs['name']}"
+      if n.attrs["kind"] == "private":
+        body.append(f"  {names[n]} = range.param : {_param_asm(n)}")
+      else:
+        params.append(n)
+    elif n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE) or ("values" in n.attrs if n.op == RangeOp.CONST else uses[n] > 1):
+      prefix = "r" if n.op == RangeOp.RANGE else "k" if n.op == RangeOp.CONST else ""
+      body.append(f"  %{prefix}{counts[prefix]} = {_range_asm(n, names)} : {n.dtype.name}")
+      names[n] = f"%{prefix}{counts[prefix]}"
+      counts[prefix] += 1
+  signature = ", ".join(f"{names[n]}: {_param_asm(n)}" for n in sorted(params, key=lambda n: n.attrs["kind"] != "input"))
+  return "\n".join([f"range.func{f' @{name}' if name else ''}({signature}) {{", *body, "}"])
+
+
+def _param_asm(n: RangeNode) -> str:
+  return f"param<{n.attrs['size']}x{n.dtype.name}, {n.attrs['kind']}>"
+
+
+def _domain_asm(domain: RangeDomain) -> str:
+  if isinstance(domain, Dense):
+    return f"dense<{domain.length}>"
+  if isinstance(domain, Compressed):
+    return f"compressed<{_value_asm(np.asarray(domain.ptr))}>"
+  return f"slot<{domain.layout.format}, {_value_asm(domain.layout.pattern)}>"
+
+
+def _range_asm(n: RangeNode, names: Mapping[RangeNode, str]) -> str:
+  """``n`` written out, with its operands by name where they have a line and written out where not."""
+
+  def operand(arg: RangeNode) -> str:
+    return names.get(arg) or _range_asm(arg, names)
+
+  def over(ranges: Iterable[RangeNode]) -> str:
+    return f"over ({', '.join(map(operand, ranges))})"
+
+  if n.op == RangeOp.CONST:
+    if "values" in n.attrs:
+      return f"range.const dense<{_value_asm(np.frombuffer(n.attrs['values'], n.dtype.numpy()))}>"
+    value = n.attrs["value"]
+    text = ("true" if value else "false") if n.dtype.is_bool else repr(value)
+    return text if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{text}:{n.dtype.name}"
+  if n.op == RangeOp.RANGE:
+    outer = f"({operand(n.args[0])})" if n.args else ""
+    return f"range.range {_domain_asm(n.attrs['domain'])}{outer} {{axis={n.attrs['axis_type'].value}}}"
+  if n.op == RangeOp.INDEX:
+    return f"range.index {operand(n.args[0])}[{operand(n.args[1])}]"
+  if n.op == RangeOp.REDUCE:
+    start, value, *ranges = n.args
+    return f"range.reduce {n.attrs['kind']}({operand(start)}, {operand(value)}) {over(ranges)}"
+  if n.op == RangeOp.STAGE:
+    dest, position, value, *ranges = n.args
+    return f"range.stage {operand(dest)}[{operand(position)}] = {operand(value)}{f' {over(ranges)}' if ranges else ''}"
+  if n.op == ProgramOp.CAST:
+    return f"range.cast<{n.dtype.name}>({operand(n.args[0])})"
+  return f"range.{n.op.value}({', '.join(map(operand, n.args))})"
 
 
 # ---------------------------------------------------------------------------

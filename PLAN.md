@@ -7,8 +7,8 @@ Branch `ted/6865369e`, based on `origin/main` at `652752b3` (the Decision 16 rev
 | Part | Examples | Files | Owner | State |
 | --- | --- | --- | --- | --- |
 | A. Move the vocabulary to `ir/range.py`, docs, layering table, `observe_range` hook | 1, 4 | `src/scaly/ir/range.py` (moved), `src/scaly/passes/range/{__init__,bufferize,rangeify,symbolic}.py`, `src/scaly/ir/{__init__,spec,types}.py` docstrings, `docs/dev/{codebase,conventions,contributing}.md`, `tests/test_import_layering.py`, `tests/test_import_boundaries.py` | this thread | done |
-| B. `verify_range` and its wiring before `bufferize` | 2 | `src/scaly/ir/range_spec.py` (new), the `verify_range` call in `src/scaly/passes/range/__init__.py` | implementer (delegated) | not started |
-| C. `render_range_assembly` | 3 | `src/scaly/ir/text.py` | this thread | not started |
+| B. `verify_range` and its wiring before `bufferize` | 2 | `src/scaly/ir/range_spec.py` (new), the `verify_range` call in `src/scaly/passes/range/__init__.py` | implementer `gpt-6.1-sol`, child thread "verify_range for the Range dialect", own worktree from `2f2c0148`, started 2026-12-02 | running |
+| C. `render_range_assembly` | 3 | `src/scaly/ir/text.py` | this thread | done |
 
 Failing tests: `tests/ir/test_range_spec.py` (B), `tests/ir/test_text.py` (C),
 `tests/test_import_layering.py` and `tests/test_import_boundaries.py` (A and B).
