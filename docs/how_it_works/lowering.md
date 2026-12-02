@@ -445,6 +445,12 @@ loop with the clamped indices for the partial group. A mapped loop is widened af
 scalar if it touches integer values, still contains a call, or
 carries a dependency between iterations other than an ordered sum.
 
+A sum whose bounds are loaded from a table, such as the sum over one row of a
+sparse matrix, is split instead. Each lane adds every lane-count-th term into
+its own partial sum, a remainder loop adds the terms left over, and the partial
+sums are added at the end. This changes the order of the additions, so the
+result can round differently from the sum without lanes.
+
 ## Temporary storage
 
 `pack_workspace` lets temporaries share memory when their lifetimes do not
@@ -523,8 +529,9 @@ never reaches the NaN that IEEE 754 gives. This is intended: simplification
 treats every operand as a real number. To put a NaN in a model, write
 `sc.const(np.nan)`, which is kept as is.
 
-Scalar expansion and lane widening keep the order in which a reduction adds its
-terms. Scalar and loop forms of the same function are still not promised to
+Scalar expansion keeps the order in which a reduction adds its terms, and so
+does lane widening, except for the [partial sums](#vector-lanes) of a sum whose
+bounds are loaded from a table. Scalar and loop forms of the same function are still not promised to
 give bit-identical results, because the expression trees differ and the C
 compiler rounds each one its own way. They can also differ at invalid operations
 because [expansion skips known-zero entries](#loops-or-scalar-code). Neither the

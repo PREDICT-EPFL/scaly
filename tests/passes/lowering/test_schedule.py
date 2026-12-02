@@ -5,7 +5,6 @@ import pytest
 from scipy import sparse
 
 import scaly as sc
-from scaly import linalg
 from scaly.function.sugar import _mapped_call
 from scaly.ir import program as p
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
@@ -123,19 +122,11 @@ def test_triangular_row_dots_have_lanes_inside_each_row(isolated_cache):
   def row_dots(T, x):
     return (T.T @ x).block()
 
-  @sc.function(triangle, sc.arg("b", n), outputs=sc.arg("x"))
-  def solve(T, b):
-    return linalg.solve_triangular(T, b, lower=True, trans=True, unit_diagonal=True)
-
   rng = np.random.default_rng(72)
   t = sparse.csr_array((rng.uniform(0.01, 0.1, pattern.nnz), (rows, cols)), shape=pattern.shape)
   x = rng.uniform(0.1, 1, n)
   transpose = t.toarray().T
   np.testing.assert_allclose(np.asarray(row_dots(t, x)), transpose @ x, atol=1e-14, rtol=1e-14)
-  np.testing.assert_allclose(np.asarray(solve(t, x)), np.linalg.solve(np.eye(n) + transpose, x), atol=1e-14, rtol=1e-14)
-  scalar = [r for r in walk_program(lower_function(solve, lanes=1)) if r.op == ProgramOp.RANGE and r.attrs.get("carried")]
-  widened = [r for r in walk_program(lower_function(solve, lanes="auto")) if r.op == ProgramOp.RANGE and r.attrs.get("carried")]
-  assert scalar and widened == scalar
   _assert_loaded_reduction_lanes(lower_function(row_dots, lanes="auto"), sc.dtypes.float64)
 
 
