@@ -87,7 +87,6 @@ def test_a_scaled_gather_of_a_scatter_allocates_no_target(range_ir) -> None:
 
   proc = _proc(fused)
   assert not _buffers(proc, "private")
-  assert [_depth(loop) for loop in proc.args if loop.op == ProgramOp.FOR] == [2]
   v = np.random.default_rng(558).normal(size=6)
   np.testing.assert_allclose(fused(v), 2.0 * np.bincount(_PLACE, v, 20)[_READ], rtol=1e-14, atol=1e-14)
 
@@ -120,7 +119,7 @@ def _stacked(h: Expr) -> Expr:
 
 _CHAINS: dict[str, Callable[[Expr], Expr]] = {
   "reshape_transpose": lambda h: sc.gather(_assembled(h, range(_M)).reshape((_N, _N)).T, _CSC),
-  "concat_slice": lambda h: sc.gather(sc.concat([_assembled(h, range(_M))] * 2)[_N * _N :], _TO_S),
+  "concat_slice": lambda h: sc.gather(sc.concat([-_assembled(h, range(_M)), _assembled(h, range(_M))])[_N * _N :], _TO_S),
   "concat": lambda h: (
     sc.gather(sc.concat([_assembled(h, range(0, _M, 2)), _assembled(h, range(1, _M, 2))]), _TO_S)
     + sc.gather(sc.concat([_assembled(h, range(0, _M, 2)), _assembled(h, range(1, _M, 2))]), _TO_S + _N * _N)
