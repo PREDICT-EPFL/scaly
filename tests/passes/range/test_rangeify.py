@@ -13,7 +13,7 @@ from scaly.codegen.toolchain import find_c_compiler
 from scaly.ir.expr import Expr
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
-from scaly.passes.lowering import main_proc
+from scaly.passes.lowering import lower_function, main_proc
 from scaly.passes.range import lower_function_range
 
 needs_cc = pytest.mark.skipif(find_c_compiler() is None, reason="no C compiler available for JIT numeric check")
@@ -153,17 +153,19 @@ def _scipy(values: np.ndarray, layout: str) -> sparse.csr_array | sparse.csc_arr
 
 
 @needs_cc
-def test_a_csc_consumer_walks_a_csr_elementwise_chain_in_one_loop(range_ir) -> None:
-  @sc.function(sc.arg("x", _SPARSE, layout="csr"), outputs=sc.arg("y", _SPARSE, layout="csc"), name="csr_to_csc")
-  def csr_to_csc(x):
-    return (2.0 * x.sin().tanh()).block()
-
-  proc = _proc(csr_to_csc)
+@pytest.mark.parametrize("source", ["csr", "csc"])
+def test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop(source: str, range_ir) -> None:
+  fn = sc.function(sc.arg("x", _SPARSE, layout=source), outputs=sc.arg("y", _SPARSE, layout="csc"), name=f"{source}_to_csc")(
+    lambda x: (2.0 * x.sin().tanh()).block()
+  )
+  proc = _proc(fn)
   assert len(_loops(proc)) == 1
   assert not _buffers(proc, "private")
-  assert len(_buffers(proc, "constant")) == 1
+  tables = len(_buffers(proc, "constant"))
+  assert tables <= len(_buffers(main_proc(lower_function(fn)), "constant"))
+  assert tables == (source != "csc")
   values = np.random.default_rng(558).normal(size=_PATTERN.nnz)
-  result = csr_to_csc(_scipy(values, "csr"))
+  result = fn(_scipy(values, source))
   assert isinstance(result, sparse.csc_array)
   np.testing.assert_allclose(result.toarray(), 2.0 * np.tanh(np.sin(_scipy(values, "csr").toarray())), rtol=1e-14, atol=1e-14)
 

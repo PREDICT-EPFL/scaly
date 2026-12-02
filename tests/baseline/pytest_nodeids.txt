@@ -4996,7 +4996,8 @@ tests/passes/lowering/test_sparse_products.py::test_sparse_product_skips_absent_
 tests/passes/lowering/test_sparse_products.py::test_weighted_gram_tables_and_workspace_follow_fill[128-32]
 tests/passes/lowering/test_sparse_products.py::test_weighted_gram_tables_and_workspace_follow_fill[64-5]
 tests/passes/range/test_rangeify.py::test_a_contiguous_demanded_slice_reads_affine_boxes
-tests/passes/range/test_rangeify.py::test_a_csc_consumer_walks_a_csr_elementwise_chain_in_one_loop
+tests/passes/range/test_rangeify.py::test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop[csc]
+tests/passes/range/test_rangeify.py::test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop[csr]
 tests/passes/range/test_rangeify.py::test_a_scaled_gather_of_a_scatter_allocates_no_target
 tests/passes/range/test_rangeify.py::test_a_scatter_adds_into_its_base_in_index_order
 tests/passes/range/test_rangeify.py::test_a_table_of_signed_zeros_keeps_each_sign
