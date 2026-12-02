@@ -2,11 +2,14 @@
 
 import numpy as np
 import pytest
+from scipy import sparse
 
 import scaly as sc
+from scaly import linalg
 from scaly.function.sugar import _mapped_call
 from scaly.ir import program as p
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
+from scaly.ir.types import CanonicalPattern
 from scaly.passes.lowering import lower_function, main_proc
 
 
@@ -62,6 +65,78 @@ def test_unit_stride_reduction_has_four_independent_accumulators_and_a_tail():
     assert all(n.op == ProgramOp.ASSIGN and not n.attrs.get("declare") for n in updates)
     assert len({n.attrs["target"] for n in updates}) == len(updates)
     assert not any(n.op == ProgramOp.STORE for n in walk_program(loop))
+
+
+def _assert_loaded_reduction_lanes(program, dtype):
+  reductions = [
+    n
+    for n in walk_program(program)
+    if n.op == ProgramOp.FOR
+    and n.args[0].attrs["kind"] == RangeKind.REDUCE
+    and any(a.op == ProgramOp.LOAD for bound in n.args[0].args[:2] for a in walk_program(bound))
+  ]
+  assert len(reductions) == 2, "expected a loop over full lane groups and a remainder loop"
+  blocks, tail = sorted(reductions, key=lambda n: n.args[0].args[2].attrs["value"], reverse=True)
+  start, end, step = blocks.args[0].args
+  assert step.attrs["value"] > 1
+  assert start.op == ProgramOp.LOAD
+  assert tail.args[0].args[0] is end
+  assert tail.args[0].args[1].op == ProgramOp.LOAD
+  assert tail.args[0].args[2] == p.const_int(1)
+  updates = [n for n in blocks.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")]
+  names = {n.attrs["target"] for n in updates}
+  assert len(updates) == len(names) == step.attrs["value"]
+  assert all(n.dtype == dtype for n in updates)
+  initial = {n.attrs["target"]: n for n in walk_program(program) if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
+  assert all(initial[name].dtype == dtype for name in names)
+
+
+@pytest.mark.parametrize("dtype", [sc.dtypes.float64, sc.dtypes.float32], ids=["float64", "float32"])
+def test_blocked_sum_has_typed_lanes_and_a_remainder(dtype, isolated_cache):
+  lengths = np.array([1, 0, *range(2, 18)])
+  shape = (len(lengths), int(max(lengths)))
+  rows = np.repeat(np.arange(shape[0]), lengths)
+  cols = np.concatenate([np.arange(n) for n in lengths])
+  pattern = CanonicalPattern(shape, tuple(rows.tolist()), tuple(cols.tolist()))
+
+  @sc.function(sc.arg("x", sc.TensorType(shape, dtype, pattern=pattern), layout="csr"), outputs=sc.arg("y"))
+  def blocked_sum(x):
+    return x.sum(axis=1).block()
+
+  values = np.random.default_rng(71).uniform(0.1, 1, pattern.nnz).astype(dtype.numpy())
+  x = sparse.csr_array((values, (rows, cols)), shape=shape)
+  expected = x.toarray().sum(axis=1, dtype=dtype.numpy())
+  actual = blocked_sum(x)
+  assert isinstance(actual, np.ndarray)
+  assert actual.dtype == expected.dtype
+  np.testing.assert_array_max_ulp(actual, expected, maxulp=4)
+  _assert_loaded_reduction_lanes(lower_function(blocked_sum, lanes="auto"), dtype)
+
+
+def test_triangular_row_dots_have_lanes_inside_each_row(isolated_cache):
+  n = 18
+  rows, cols = np.tril_indices(n, -1)
+  pattern = CanonicalPattern((n, n), tuple(rows.tolist()), tuple(cols.tolist()))
+  triangle = sc.arg("T", sc.TensorType(pattern.shape, pattern=pattern), layout="csr")
+
+  @sc.function(triangle, sc.arg("x", n), outputs=sc.arg("y"))
+  def row_dots(T, x):
+    return (T.T @ x).block()
+
+  @sc.function(triangle, sc.arg("b", n), outputs=sc.arg("x"))
+  def solve(T, b):
+    return linalg.solve_triangular(T, b, lower=True, trans=True, unit_diagonal=True)
+
+  rng = np.random.default_rng(72)
+  t = sparse.csr_array((rng.uniform(0.01, 0.1, pattern.nnz), (rows, cols)), shape=pattern.shape)
+  x = rng.uniform(0.1, 1, n)
+  transpose = t.toarray().T
+  np.testing.assert_allclose(np.asarray(row_dots(t, x)), transpose @ x, atol=1e-14, rtol=1e-14)
+  np.testing.assert_allclose(np.asarray(solve(t, x)), np.linalg.solve(np.eye(n) + transpose, x), atol=1e-14, rtol=1e-14)
+  scalar = [r for r in walk_program(lower_function(solve, lanes=1)) if r.op == ProgramOp.RANGE and r.attrs.get("carried")]
+  widened = [r for r in walk_program(lower_function(solve, lanes="auto")) if r.op == ProgramOp.RANGE and r.attrs.get("carried")]
+  assert scalar and widened == scalar
+  _assert_loaded_reduction_lanes(lower_function(row_dots, lanes="auto"), sc.dtypes.float64)
 
 
 def test_strided_reduction_precedes_the_contiguous_output_axis():
