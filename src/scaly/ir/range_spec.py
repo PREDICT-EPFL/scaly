@@ -1,0 +1,218 @@
+"""Range-dialect verifier: the rule table and ``verify_range``.
+
+``spec_range`` holds the invariants every node must satisfy. The shared ``Rule``/``Spec`` machinery is ``ir/spec.py``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+
+from .layout import SparseLayout
+from .program import SCALAR_OPS, UNARY_FN_OPS, ProgramOp
+from .range import AxisType, Compressed, Dense, RangeNode, RangeOp, SparseSlot, toposort
+from .spec import Rule, Spec, VerifyError
+from .types import DType
+
+_SCALAR_OPS = SCALAR_OPS - {ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT, ProgramOp.VAR, ProgramOp.LOAD}
+_UNARY_OPS = UNARY_FN_OPS | {ProgramOp.NEG, ProgramOp.NOT, ProgramOp.ISFINITE, ProgramOp.CAST}
+_COMPARISONS = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
+_LOGIC = frozenset({ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT})
+
+
+def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None) -> None:
+  """Topologically check ``stages`` against ``spec_range`` or ``spec``, then check roots and range scope."""
+  if spec is None:
+    spec = spec_range
+  stages = tuple(stages)
+  order = toposort(stages)
+  for node in order:
+    result = spec.check(node)
+    if result is not None:
+      rule, diag = result
+      raise VerifyError(f"verify_range: node op={node.op.value} failed rule {rule.description!r}: {diag}")
+  for node in stages:
+    if node.op != RangeOp.STAGE:
+      raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'stage-roots': root must be a STAGE")
+  _verify_scope(order)
+
+
+def _is_value(n: RangeNode) -> bool:
+  return n.op not in {RangeOp.PARAM, RangeOp.STAGE} and not (n.op == RangeOp.CONST and "values" in n.attrs)
+
+
+def _dtype_is_dtype(n: RangeNode) -> str | None:
+  if not isinstance(n.dtype, DType):
+    return f"dtype is {type(n.dtype).__name__}, expected DType"
+  return None
+
+
+def _op_in_dialect(n: RangeNode) -> str | None:
+  if not (isinstance(n.op, RangeOp) or isinstance(n.op, ProgramOp) and n.op in _SCALAR_OPS):
+    return "op must be a RangeOp or a scalar ProgramOp other than CONST_INT, CONST_FLOAT, VAR and LOAD"
+  return None
+
+
+def _param_attrs(n: RangeNode) -> str | None:
+  if n.args or not isinstance(n.attrs.get("name"), str):
+    return "PARAM takes no args and requires a string 'name'"
+  size = n.attrs.get("size")
+  if not isinstance(size, int) or size < 0:
+    return "PARAM 'size' must be a nonnegative integer"
+  if n.attrs.get("kind") not in {"input", "output", "private"}:
+    return "PARAM 'kind' must be input, output or private"
+  return None
+
+
+def _const_attrs(n: RangeNode) -> str | None:
+  if n.args or ("value" in n.attrs) == ("values" in n.attrs):
+    return "CONST takes no args and requires exactly one of 'value' and 'values'"
+  if "values" in n.attrs:
+    values = n.attrs["values"]
+    if not isinstance(values, bytes) or len(values) % n.dtype.itemsize:
+      return "CONST 'values' must be bytes with a whole number of dtype entries"
+  else:
+    value = n.attrs["value"]
+    if not (
+      n.dtype.is_bool
+      and isinstance(value, bool)
+      or n.dtype.is_integer
+      and isinstance(value, int)
+      and not isinstance(value, bool)
+      or n.dtype.is_floating
+      and isinstance(value, float)
+    ):
+      return f"CONST 'value' must be a Python scalar of dtype {n.dtype}'s kind"
+  return None
+
+
+def _range_attrs(n: RangeNode) -> str | None:
+  if not n.dtype.is_integer or not isinstance(n.attrs.get("id"), int) or not isinstance(n.attrs.get("axis_type"), AxisType):
+    return "RANGE requires integer dtype, integer 'id' and AxisType 'axis_type'"
+  domain = n.attrs.get("domain")
+  if isinstance(domain, Dense):
+    if n.args or not isinstance(domain.length, int) or domain.length < 0:
+      return "Dense RANGE takes no args and requires a nonnegative integer length"
+  elif isinstance(domain, SparseSlot):
+    if n.args or not isinstance(domain.layout, SparseLayout):
+      return "SparseSlot RANGE takes no args and requires a SparseLayout"
+  elif isinstance(domain, Compressed):
+    if len(n.args) != 1 or not _is_value(n.args[0]) or not n.args[0].dtype.is_integer:
+      return "Compressed RANGE takes one integer value for its outer position"
+    ptr = domain.ptr
+    if not isinstance(ptr, tuple) or not ptr or any(not isinstance(p, int) or p < 0 for p in ptr):
+      return "Compressed RANGE requires a nonempty tuple of nonnegative integer pointers"
+    if any(a > b for a, b in zip(ptr, ptr[1:])):
+      return "Compressed RANGE pointers must be nondecreasing"
+  else:
+    return "RANGE 'domain' must be Dense, SparseSlot or Compressed"
+  return None
+
+
+def _index_operands(n: RangeNode) -> str | None:
+  if len(n.args) != 2:
+    return "INDEX takes a source and a position"
+  source, position = n.args
+  if source.op not in {RangeOp.PARAM, RangeOp.STAGE} and not (source.op == RangeOp.CONST and "values" in source.attrs):
+    return "INDEX source must be a PARAM, STAGE or table CONST"
+  if not _is_value(position) or not position.dtype.is_integer:
+    return "INDEX position must be an integer value"
+  if n.dtype != source.dtype:
+    return "INDEX dtype must match its source"
+  return None
+
+
+def _reduce_operands(n: RangeNode) -> str | None:
+  if len(n.args) < 3 or n.attrs.get("kind") not in {"add", "max", "min"}:
+    return "REDUCE takes start, body and at least one range, with kind add, max or min"
+  start, body, *loops = n.args
+  if any(not _is_value(a) or a.dtype != n.dtype for a in (start, body)):
+    return "REDUCE start and body must be values of its dtype"
+  if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] != AxisType.REDUCE for r in loops):
+    return "REDUCE ranges must have AxisType.REDUCE"
+  return None
+
+
+def _stage_operands(n: RangeNode) -> str | None:
+  if len(n.args) < 3:
+    return "STAGE takes dest, position, value and optional ranges"
+  dest, position, value, *loops = n.args
+  if not (dest.op == RangeOp.STAGE or dest.op == RangeOp.PARAM and dest.attrs["kind"] in {"output", "private"}) or dest.dtype != n.dtype:
+    return "STAGE dest must be an output or private PARAM, or a STAGE, of its dtype"
+  if not _is_value(position) or not position.dtype.is_integer:
+    return "STAGE position must be an integer value"
+  if not _is_value(value) or value.dtype != n.dtype:
+    return "STAGE value must be a value of its dtype"
+  if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] != AxisType.LOOP for r in loops):
+    return "STAGE ranges must have AxisType.LOOP"
+  return None
+
+
+def _scalar_operands(n: RangeNode) -> str | None:
+  arity = 1 if n.op in _UNARY_OPS else 3 if n.op in {ProgramOp.SELECT, ProgramOp.BIT_SELECT} else 2
+  if len(n.args) != arity:
+    return f"{n.op.value} expects {arity} args, got {len(n.args)}"
+  if any(not _is_value(a) for a in n.args):
+    return f"{n.op.value} takes only value operands"
+  if n.op in _COMPARISONS:
+    if not n.dtype.is_bool or n.args[0].dtype != n.args[1].dtype:
+      return f"{n.op.value} takes two operands of one dtype and gives bool"
+  elif n.op in _LOGIC:
+    if not n.dtype.is_bool or any(not a.dtype.is_bool for a in n.args):
+      return f"{n.op.value} takes and gives bool"
+  elif n.op == ProgramOp.ISFINITE:
+    if not n.dtype.is_bool:
+      return "ISFINITE gives bool"
+  elif n.op == ProgramOp.SELECT:
+    if not n.args[0].dtype.is_bool or any(a.dtype != n.dtype for a in n.args[1:]):
+      return "SELECT takes a bool condition and two values of its dtype"
+  elif n.op == ProgramOp.BIT_SELECT:
+    word, bit, value = n.args
+    if not word.dtype.is_integer or not bit.dtype.is_integer or not value.dtype.is_floating or value.dtype != n.dtype:
+      return "BIT_SELECT takes integer word and bit, and a floating value of its dtype"
+  elif n.op != ProgramOp.CAST:
+    if any(a.dtype != n.dtype for a in n.args):
+      return f"{n.op.value} takes operands of its dtype"
+    if n.op in {ProgramOp.FLOORDIV, ProgramOp.FLOORMOD} and not n.dtype.is_integer:
+      return f"{n.op.value} takes and gives integers"
+  return None
+
+
+def _verify_scope(order: Sequence[RangeNode]) -> None:
+  free: dict[RangeNode, set[RangeNode]] = {}
+  for node in order:
+    if node.op in {RangeOp.REDUCE, RangeOp.STAGE}:
+      offset = 2 if node.op == RangeOp.REDUCE else 3
+      start, *body = node.args[:offset]
+      loops = node.args[offset:]
+      free[node] = free[start] | (set().union(*(free[a] for a in body)) - set(loops))
+      for k, rng in enumerate(loops):
+        outer = set().union(*(free[a] for a in rng.args))
+        if late := outer.intersection(loops[k:]):
+          uid = min(r.attrs["id"] for r in late)
+          raise VerifyError(
+            f"verify_range: node op={node.op.value} failed rule 'range-scope': "
+            f"range {rng.attrs['id']} depends on range {uid} bound at the same position or later"
+          )
+        free[node] |= outer.difference(loops[:k])
+      if node.op == RangeOp.STAGE and free[node]:
+        uid = min(r.attrs["id"] for r in free[node])
+        raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'range-scope': range {uid} escapes the stage")
+    else:
+      free[node] = set().union(*(free[a] for a in node.args))
+      if node.op == RangeOp.RANGE:
+        free[node].add(node)
+
+
+spec_range = Spec(
+  [
+    Rule(None, "dtype-is-DType", _dtype_is_dtype),
+    Rule(None, "op-in-dialect", _op_in_dialect),
+    Rule(RangeOp.PARAM, "param-attrs", _param_attrs),
+    Rule(RangeOp.CONST, "const-attrs", _const_attrs),
+    Rule(RangeOp.RANGE, "range-attrs", _range_attrs),
+    Rule(RangeOp.INDEX, "index-operands", _index_operands),
+    Rule(RangeOp.REDUCE, "reduce-operands", _reduce_operands),
+    Rule(RangeOp.STAGE, "stage-operands", _stage_operands),
+    *(Rule(op, "scalar-operands", _scalar_operands) for op in _SCALAR_OPS),
+  ]
+)

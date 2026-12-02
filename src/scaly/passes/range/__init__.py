@@ -15,6 +15,7 @@ from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp
 from ...ir.program_spec import verify_program
 from ...ir.range import RangeNode
+from ...ir.range_spec import verify_range
 from ..lowering.ctx import ExprObserver, _function_names, _normalize_function, workspace_dtype
 from ..program import ProgramObserver
 from ..program._common import prune_procedures
@@ -64,6 +65,7 @@ def lower_function_range(
   stages = rangeify(fun, inputs, outputs, lambda: scope.allocate("t"))
   if observe_range is not None:
     observe_range("rangeify", stages)
+  verify_range(stages)
   body = bufferize(stages, scope, {buf.attrs["name"]: buf for buf in params})
   proc = p.proc(symbol, params, body)
   proc = ProgramNode(
