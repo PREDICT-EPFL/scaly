@@ -53,7 +53,7 @@ def main() -> None:
   rows = [
     {"revision": revision, **row}
     for revision in ("before", "after")
-    for path in sorted((args.out / revision).glob("round_*.csv"))
+    for path in sorted((args.out / revision).glob("round_*.csv")) if not path.name.endswith(".summary.csv")
     for row in csv.DictReader(path.open())
   ]
   (args.out / "rows.json").write_text(json.dumps({"base": args.base, "rows": rows}, indent=2) + "\n")

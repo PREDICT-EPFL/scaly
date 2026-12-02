@@ -52,9 +52,19 @@ SHA-256. The threshold change of the last commit leaves every one of these sourc
 ## Chain timings
 
 `chain_timings.py` alternates main and the branch over five fresh-process sweeps of chain M=5 and
-M=9, with `--headline --boost off`, and writes `chain_timings/rows.json`.
+M=9, with `--headline --boost off`, and writes `chain_timings/rows.json`. It ran from 13:53 on
+2026-12-02 on quiet la015 under `~/.scaly-measuring`, with Clang 20.1.8 at
+`-O3 -march=native -fno-math-errno -fveclib=libmvec`. The branch side was the measurement checkout
+at `9468ef4c`, whose chain sources are byte-identical to this branch's head. `git_dirty` is its
+untracked `third_party` link. Medians of five, with the range of the evaluation:
 
-(pending)
+| Kernel | Evaluation µs, main / #427 | Generation ms, main / #427 | Clang compile ms, main / #427 |
+|---|---:|---:|---:|
+| chain M=5 Hessian | 164.2 (163.4–164.5) / 93.7 (93.7–93.8) | 9,415 / 7,979 | 3,750 / 2,000 |
+| chain M=9 Hessian | 497.8 (496.0–500.0) / 251.1 (251.1–252.7) | 25,290 / 19,472 | 20,449 / 7,491 |
+
+The chain M=9 gate holds: 46,736 operations per stage, 902,909 bytes of C, and 251 µs, against
+47,000, 1.65 MB and 507 µs. The October study's build reached 282 µs.
 
 ## Thresholds
 
