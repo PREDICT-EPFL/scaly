@@ -181,6 +181,20 @@ def test_simplify_revisits_new_children_in_one_bounded_walk() -> None:
   assert sc.simplify(expr) is x
 
 
+def test_simplify_folds_a_reshape_of_a_reshape_into_one() -> None:
+  x = sc.sym("x", 4)
+
+  folded = sc.simplify(x.reshape((2, 2)).reshape((1, 4)))
+  assert folded.op == sc.ExprOp.RESHAPE and folded.args[0] is x and folded.shape == (1, 4)
+
+
+def test_reshape_through_a_dense_intermediate_keeps_a_sparse_operand_unfolded() -> None:
+  s = sc.pack(sc.sym("x", (2**60, 0)), sc.SparsityPattern((0, 2), (), ()).canonicalize()[0])
+  expr = s.reshape(0).reshape((1, 0))
+
+  assert sc.simplify(expr) is expr
+
+
 def test_simplify_preserves_conflicting_hint_precedence() -> None:
   x = sc.sym("x", 2)
 

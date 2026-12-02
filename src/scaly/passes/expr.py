@@ -22,7 +22,8 @@ def simplify(expr: Expr) -> Expr:
 
   Covers the shared arithmetic identities of ``passes/arith.py`` (neutral elements, zero
   annihilation, ``x - x``, negation normalization, small constant powers), folding of all-constant
-  subgraphs, identity reshape, transpose and gather, slice of slice, slice of stack, ``A.T @ v`` as
+  subgraphs, identity reshape, transpose and gather, reshape of reshape, ``pack(values(s))`` and
+  ``values(pack(v))`` round trips, slice of slice, slice of stack, ``A.T @ v`` as
   ``v @ A`` (and ``v @ A.T`` as ``A @ v``), and a matmul with an all-ones vector as sums.
   Also folds elementwise and matrix products with no possible nonzero terms, and sums,
   gathers, scatters, stacks and concatenations of known zeros.
@@ -210,6 +211,20 @@ def _reshape_identity(e: Expr) -> Expr:
   return e.args[0] if e.args[0].shape == e.shape else e
 
 
+def _reshape_of_reshape(e: Expr) -> Expr:
+  source = e.args[0].args[0]
+  if source.type.pattern is not None and e.args[0].type.pattern is None and len(e.shape) >= 2:
+    return e  # A dense intermediate drops the pattern, and rebuilding one can enumerate every batch.
+  result = source.reshape(e.shape)
+  return result if result.type == e.type else e
+
+
+def _round_trip(e: Expr) -> Expr:
+  """``pack(values(s))`` with ``s``'s own pattern is ``s``, and ``values(pack(v))`` is ``v``."""
+  source = e.args[0].args[0]
+  return source if source.type == e.type else e
+
+
 def _transpose_identity(e: Expr) -> Expr:
   axes = e.attrs["axes"]
   return e.args[0] if axes == tuple(range(len(axes))) else e
@@ -313,6 +328,9 @@ SIMPLIFY_PATTERNS: tuple[Pattern, ...] = (
   Pattern(None, _all_args_const, _constant_fold),
   *(Pattern(op, lambda e: not _all_args_const(e), _arith) for op in (ExprOp.ADD, ExprOp.SUB, ExprOp.MUL, ExprOp.DIV, ExprOp.NEG, ExprOp.POW)),
   Pattern(ExprOp.RESHAPE, lambda e: e.args[0].shape == e.shape and not e.attrs.get("lowering_identity"), _reshape_identity),
+  Pattern(ExprOp.RESHAPE, lambda e: e.args[0].op == ExprOp.RESHAPE and not e.attrs.get("lowering_identity"), _reshape_of_reshape),
+  Pattern(ExprOp.PACK, lambda e: e.args[0].op == ExprOp.VALUES, _round_trip),
+  Pattern(ExprOp.VALUES, lambda e: e.args[0].op == ExprOp.PACK, _round_trip),
   Pattern(ExprOp.TRANSPOSE, lambda e: e.attrs["axes"] == tuple(range(len(e.attrs["axes"]))), _transpose_identity),
   Pattern(ExprOp.MATMUL, _matmul_of_transpose_and_vector, _matmul_transpose_fold),
   Pattern(ExprOp.MATMUL, _matmul_ones_vector, _matmul_ones),
