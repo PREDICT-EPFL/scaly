@@ -54,6 +54,10 @@ def emit_reduction(
 
   loaded = any(n.op == ProgramOp.LOAD for r in reductions for bound in r.args[:2] for n in walk_program(bound))
   carried = any(r.attrs.get("carried") for r in outputs)
+  outputs = [
+    *(ProgramNode(r.op, r.args, {**r.attrs, "batch_axis": True}, dtype=r.dtype) for r in outputs[:batch_axes]),
+    *outputs[batch_axes:],
+  ]
   if strided and not loaded and not carried:
     ctx.emit(outputs, [p.store(target, identity)])
     ctx.emit([*outputs[:batch_axes], *reductions, *outputs[batch_axes:]], [p.store(target, combine(p.load(target), value))], delinearize=delinearize)

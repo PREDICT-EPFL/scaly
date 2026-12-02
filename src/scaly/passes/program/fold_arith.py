@@ -89,8 +89,11 @@ def _fold_index(node: ProgramNode, bounds: dict[str, tuple[int, int]]) -> Progra
   divisor = int(right.attrs["value"])
   quotient, remainder = _index_quotient(left, divisor)
   interval = _index_bounds(remainder, bounds)
-  if interval is not None and 0 <= interval[0] <= interval[1] < divisor:
-    return quotient if node.op == ProgramOp.DIV else remainder
+  if interval is not None and 0 <= interval[0] and interval[0] // divisor == interval[1] // divisor:
+    carry = interval[0] // divisor
+    if not carry:
+      return quotient if node.op == ProgramOp.DIV else remainder
+    return p.add(quotient, p.const_int(carry)) if node.op == ProgramOp.DIV else p.sub(remainder, p.const_int(carry * divisor))
   return None
 
 

@@ -457,6 +457,13 @@ values. The steps of a `scan` or `while_loop` are never widened, only the loops 
 one step. A loop stays scalar if it touches integer values, still contains a call,
 or carries a dependency between iterations other than an ordered sum.
 
+A batch axis can be widened when each iteration's scalar accumulators write a
+separate contiguous row. This includes the seed axis of a forward matrix derivative.
+When the index of an independent flat copy still divides the loop counter
+at regular boundaries, widening can recover rows first. It folds the
+quotients and remainders using the row and column bounds, including any
+partial row at either end.
+
 A sum whose bounds are loaded from a table, such as the sum over one row of a
 sparse matrix, is split instead. Each lane adds every lane-count-th term into
 its own partial sum, a remainder loop adds the terms left over, and the partial
