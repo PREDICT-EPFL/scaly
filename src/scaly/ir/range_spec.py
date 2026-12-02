@@ -33,6 +33,10 @@ def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None) -> None:
   for node in stages:
     if node.op != RangeOp.STAGE:
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'stage-roots': root must be a STAGE")
+  buffers: dict[str, RangeNode] = {}
+  for node in order:
+    if node.op == RangeOp.PARAM and buffers.setdefault(node.attrs["name"], node) is not node:
+      raise VerifyError(f"verify_range: node op=param failed rule 'buffer-names': two buffers are named {node.attrs['name']!r}")
   _verify_scope(order)
 
 
@@ -114,6 +118,8 @@ def _index_operands(n: RangeNode) -> str | None:
   source, position = n.args
   if source.op not in {RangeOp.PARAM, RangeOp.STAGE} and not (source.op == RangeOp.CONST and "values" in source.attrs):
     return "INDEX source must be a PARAM, STAGE or table CONST"
+  if source.op == RangeOp.PARAM and source.attrs["kind"] != "input":
+    return "INDEX reads an output or private buffer through the STAGE that writes it"
   if not _is_value(position) or not position.dtype.is_integer:
     return "INDEX position must be an integer value"
   if n.dtype != source.dtype:
@@ -127,8 +133,8 @@ def _reduce_operands(n: RangeNode) -> str | None:
   start, body, *loops = n.args
   if any(not _is_value(a) or a.dtype != n.dtype for a in (start, body)):
     return "REDUCE start and body must be values of its dtype"
-  if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] != AxisType.REDUCE for r in loops):
-    return "REDUCE ranges must have AxisType.REDUCE"
+  if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] != AxisType.REDUCE for r in loops) or len(set(loops)) != len(loops):
+    return "REDUCE ranges must be distinct and have AxisType.REDUCE"
   return None
 
 
@@ -142,8 +148,8 @@ def _stage_operands(n: RangeNode) -> str | None:
     return "STAGE position must be an integer value"
   if not _is_value(value) or value.dtype != n.dtype:
     return "STAGE value must be a value of its dtype"
-  if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] != AxisType.LOOP for r in loops):
-    return "STAGE ranges must have AxisType.LOOP"
+  if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] != AxisType.LOOP for r in loops) or len(set(loops)) != len(loops):
+    return "STAGE ranges must be distinct and have AxisType.LOOP"
   return None
 
 
@@ -178,12 +184,20 @@ def _scalar_operands(n: RangeNode) -> str | None:
 
 
 def _verify_scope(order: Sequence[RangeNode]) -> None:
+  """Every range is bound once around its uses: ``free`` holds the ranges a node reads unbound, and
+  ``bound`` those bound inside it, up to the STAGEs it reads, which bind their own."""
   free: dict[RangeNode, set[RangeNode]] = {}
+  bound: dict[RangeNode, set[RangeNode]] = {}
   for node in order:
     if node.op in {RangeOp.REDUCE, RangeOp.STAGE}:
       offset = 2 if node.op == RangeOp.REDUCE else 3
       start, *body = node.args[:offset]
       loops = node.args[offset:]
+      inner = set().union(*(bound[a] for a in body))
+      if again := inner.intersection(loops):
+        uid = min(r.attrs["id"] for r in again)
+        raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'range-scope': range {uid} is bound again inside it")
+      bound[node] = set() if node.op == RangeOp.STAGE else bound[start] | inner | set(loops)
       free[node] = free[start] | (set().union(*(free[a] for a in body)) - set(loops))
       for k, rng in enumerate(loops):
         outer = set().union(*(free[a] for a in rng.args))
@@ -198,6 +212,7 @@ def _verify_scope(order: Sequence[RangeNode]) -> None:
         uid = min(r.attrs["id"] for r in free[node])
         raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'range-scope': range {uid} escapes the stage")
     else:
+      bound[node] = set().union(*(bound[a] for a in node.args))
       free[node] = set().union(*(free[a] for a in node.args))
       if node.op == RangeOp.RANGE:
         free[node].add(node)

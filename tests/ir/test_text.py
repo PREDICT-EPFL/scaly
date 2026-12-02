@@ -12,7 +12,7 @@ import pytest
 
 import scaly as sc
 from scaly.ir.program import ProgramOp
-from scaly.ir.range import Dense, RangeNode, alu, index, param, range_, stage
+from scaly.ir.range import Dense, RangeNode, alu, const, index, param, range_, stage, table
 from scaly.ir.text import render_range_assembly
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.range import lower_function_range
@@ -95,11 +95,23 @@ def test_a_chain_deeper_than_the_recursion_limit_prints() -> None:
   assert listing.count("range.sin(") == sys.getrecursionlimit()
 
 
-@pytest.mark.slow
-def test_the_listing_is_the_same_in_every_process() -> None:
-  script = (
-    "import sys; sys.path.insert(0, 'tests/ir'); import test_text; print('\\n\\n'.join(test_text._listing(name) for name in test_text._FUNCTIONS))"
+def test_casts_constants_and_long_tables_print_whole() -> None:
+  r = range_(1, Dense(4))
+  f32 = dtypes.float32
+  cast = alu(ProgramOp.CAST, index(param("x", 4, dtypes.float64, "input"), r), dtype=f32)
+  value = alu(ProgramOp.SELECT, const(True, dtypes.bool_), cast, const(1.5, f32))
+  listing = render_range_assembly((stage(param("y", 4, f32, "output"), r, value, (r,)),))
+  assert (
+    listing.splitlines()[2]
+    == "  %0 = range.stage %y[%r0] = range.select(true, range.cast<float32>(range.index %x[%r0]), 1.5:float32) over (%r0) : float32"
   )
+  tables = [np.arange(12), np.r_[0:5, 6, 5, 7:12]]
+  reads = [render_range_assembly((stage(param("y", 12, dtypes.int64, "output"), r, index(table(t), r), (r,)),)) for t in tables]
+  assert reads[0] != reads[1]
+
+
+def test_the_listing_is_the_same_in_every_process() -> None:
+  script = "from tests.ir.test_text import _FUNCTIONS, _listing; print('\\n\\n'.join(_listing(name) for name in _FUNCTIONS))"
   root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
   runs = [
     subprocess.run(

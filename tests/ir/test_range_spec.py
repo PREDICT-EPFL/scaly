@@ -35,7 +35,7 @@ f64 = dtypes.float64
 _PATTERN = CanonicalPattern((3, 3), (0, 0, 1, 2, 2), (0, 2, 1, 0, 2))
 
 
-# Interning treats ``"float64"`` as ``dtypes.float64``, ``1`` as ``1.0`` and ``"loop"`` as ``AxisType.LOOP``. A forged
+# Interning treats ``"float64"`` as ``dtypes.float64`` and ``"loop"`` as ``AxisType.LOOP``. A forged
 # node below that matched a valid one would be returned in its place, in this test or a later lowering, so each
 # carries a value no lowering builds and lives only for its test.
 
@@ -122,6 +122,18 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
     (lambda: _write(alu(ProgramOp.MOD, const(1.0, f64), const(2.0, f64))), "mod", "scalar-operands"),
     (lambda: _write(alu(ProgramOp.SELECT, alu(ProgramOp.ISFINITE, const(1)), const(1.0, f64), const(0.0, f64))), "isfinite", "scalar-operands"),
     (lambda: _write(alu(ProgramOp.SELECT, const(1), const(1.0, f64), const(0.0, f64))), "select", "scalar-operands"),
+    (lambda: _write(alu(ProgramOp.SELECT, alu(ProgramOp.AND, _I, _I), const(1.0, f64), const(0.0, f64))), "and", "scalar-operands"),
+    (lambda: _write(alu(ProgramOp.BIT_SELECT, const(1.0, f64), const(0), const(1.0, f64))), "bit_select", "scalar-operands"),
+    (lambda: _write(alu(ProgramOp.FLOORDIV, const(1.0, f64), const(2.0, f64))), "floordiv", "scalar-operands"),
+    (lambda: stage(_Y, _I, const(0.0, f64), (_I, range_(5, SparseSlot(None)))), "range", "range-attrs"),  # ty: ignore[invalid-argument-type]
+    (lambda: stage(_Y, _I, const(0.0, f64), (_I, range_(5, Compressed((-1, 2)), _I))), "range", "range-attrs"),
+    (lambda: stage(_Y, _I, const(0.0, f64), (range_(5, "dense"), _I)), "range", "range-attrs"),  # ty: ignore[invalid-argument-type]
+    (lambda: _write(RangeNode(RangeOp.INDEX, (param("x", 4, f64, "input"),), dtype=f64)), "index", "index-operands"),
+    (lambda: _write(index(param("o", 4, f64, "output"), _I)), "index", "index-operands"),
+    (lambda: RangeNode(RangeOp.STAGE, (_Y, _I), dtype=f64), "stage", "stage-operands"),
+    (lambda: stage(_Y, _I, alu(ProgramOp.CAST, _I, dtype=f64), (_I, _I)), "stage", "stage-operands"),
+    (lambda: _write(reduce("add", reduce("add", const(1.0, f64), (_R,)), (_R,))), "reduce", "range-scope"),
+    (lambda: stage(_Y, _I, index(param("y", 8, f64, "input"), _I), (_I,)), "param", "buffer-names"),
     (lambda: stage(_Y, _I, reduce("add", const(1.0, f64), (_R,)) + alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
     (
       lambda: stage(_Y, const(0), reduce("add", const(1.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I, axis_type=AxisType.REDUCE),)), ()),

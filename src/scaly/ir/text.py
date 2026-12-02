@@ -10,6 +10,7 @@ labels — is ``viz/graph.py``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
 from collections.abc import Iterable, Mapping, Set
@@ -202,12 +203,21 @@ def _param_asm(n: RangeNode) -> str:
   return f"param<{n.attrs['size']}x{n.dtype.name}, {n.attrs['kind']}>"
 
 
+def _array_asm(values: np.ndarray) -> str:
+  """``values``, abbreviated past eight entries, with their count and digest so that no two arrays print alike."""
+  if values.size <= 8:
+    return _value_asm(values)
+  return f"{_value_asm(values)} size={values.size} digest={hashlib.sha256(values.tobytes()).hexdigest()[:12]}"
+
+
 def _domain_asm(domain: RangeDomain) -> str:
   if isinstance(domain, Dense):
     return f"dense<{domain.length}>"
   if isinstance(domain, Compressed):
-    return f"compressed<{_value_asm(np.asarray(domain.ptr))}>"
-  return f"slot<{domain.layout.format}, {_value_asm(domain.layout.pattern)}>"
+    return f"compressed<{_array_asm(np.asarray(domain.ptr))}>"
+  layout = domain.layout
+  order = f" order={_array_asm(np.asarray(layout.order))}" if layout.format == "coo" else ""
+  return f"slot<{layout.format}, {_value_asm(layout.pattern)}{order}>"
 
 
 def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> str:
@@ -219,7 +229,7 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> str:
 
   if n.op == RangeOp.CONST:
     if "values" in n.attrs:
-      return f"range.const dense<{_value_asm(np.frombuffer(n.attrs['values'], n.dtype.numpy()))}>"
+      return f"range.const dense<{_array_asm(np.frombuffer(n.attrs['values'], n.dtype.numpy()))}>"
     value = n.attrs["value"]
     literal = ("true" if value else "false") if n.dtype.is_bool else repr(value)
     return literal if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{literal}:{n.dtype.name}"
