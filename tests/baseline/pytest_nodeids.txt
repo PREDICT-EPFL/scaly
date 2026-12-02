@@ -4795,6 +4795,9 @@ tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes0-<la
 tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes1-<lambda>]
 tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes2-<lambda>]
 tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes3-<lambda>]
+tests/passes/lowering/test_nest.py::test_fused_reads_lower_to_affine_nests[broadcast_add]
+tests/passes/lowering/test_nest.py::test_fused_reads_lower_to_affine_nests[broadcast_scale]
+tests/passes/lowering/test_nest.py::test_fused_reads_lower_to_affine_nests[slice]
 tests/passes/lowering/test_nest.py::test_fusion_reads_a_transpose_and_a_broadcast_in_place
 tests/passes/lowering/test_nest.py::test_inner_bounds_can_forbid_a_merge
 tests/passes/lowering/test_nest.py::test_leading_seed_matvec_access_maps

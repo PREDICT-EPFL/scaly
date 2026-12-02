@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from ...ir import program as p
 from ...ir.expr import Expr
 from ...ad.rules import ELEMENTWISE
 from .ctx import LowerCtx, lowers
@@ -13,7 +12,7 @@ from .plans import lower_elementwise, lower_supported_elementwise
 
 @lowers(*ELEMENTWISE)
 def _lower_elementwise(ctx: LowerCtx, node: Expr) -> None:
-  """Use the output's axes for broadcasts and transposed reads, merging contiguous axes."""
+  """Loop over the output axes of a full dense kernel, merging axes that every access traverses contiguously."""
   if node.type.pattern is not None:
     lower_elementwise(ctx, node)
     return
@@ -29,11 +28,5 @@ def _lower_elementwise(ctx: LowerCtx, node: Expr) -> None:
   if (entries := ctx.domains.get(node.id)) is not None:
     ctx.emit_domain(node, out, entries)
     return
-  permuted = node.id in ctx.permutes
-  broadcast = any(a.size not in (1, node.size) for a in node.args)
-  if permuted or broadcast:
-    ranges, coords = ctx.nest(node.shape, f"i_{out.attrs['name']}")
-    ctx.emit(ranges, [ctx.write(node, coords, ctx.compute(node, coords))], delinearize=permuted)
-    return
-  ranges, (flat,) = ctx.nest((node.size,), f"i_{out.attrs['name']}")
-  ctx.emit(ranges, [p.store(p.view(out, [flat]), ctx.compute_flat(node, flat))])
+  ranges, coords = ctx.nest(node.shape, f"i_{out.attrs['name']}")
+  ctx.emit(ranges, [ctx.write(node, coords, ctx.compute(node, coords))], delinearize=node.id in ctx.permutes)

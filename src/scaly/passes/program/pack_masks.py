@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import prod
 
 import numpy as np
 
@@ -18,7 +19,7 @@ _WORD_BITS = 8
 
 @dataclass(frozen=True)
 class _Layout:
-  """A loop over ``directions * positions`` entries whose other reads depend on the position only.
+  """A flat loop or nest over ``directions * positions`` row-major entries.
 
   ``reads`` maps each position-dependent read to ``(start, stride)``: entry ``d * positions + j``
   reads ``start + stride * j`` of its buffer.
@@ -27,6 +28,8 @@ class _Layout:
   directions: int
   positions: int
   reads: dict[int, tuple[int, int]]
+  store: ProgramNode
+  loop_name: str
 
 
 def pack_masks(prog: ProgramNode) -> ProgramNode:
@@ -35,9 +38,9 @@ def pack_masks(prog: ProgramNode) -> ProgramNode:
   A forward-over-reverse Hessian over overlapping stage windows assembles its global compressed
   product as such sums: ``mask_l`` holds, for each direction and stage entry, whether local color
   ``l`` feeds that global direction. The masks are ``static const double`` tables of
-  ``directions * stages * entries`` zeros and ones, which grow linearly with the horizon, and the
-  flat index ``f(i) = i % (stages * entries)`` keeps the loop from vectorizing. This stores each
-  mask as one bit per entry, a direction's row padded to whole bytes, and splits the loop into
+  ``directions * stages * entries`` zeros and ones, which grow linearly with the horizon. The
+  assembly can arrive as a flat loop or a row-major nest. This stores each mask as one bit per
+  entry, a direction's row padded to whole bytes, and splits the loop into
   directions, blocks of eight positions and the eight lanes of a block, so the reads of ``x_l`` are
   contiguous and each lane keeps or zeroes its value by testing one bit of the block's byte.
   """
@@ -55,15 +58,15 @@ _INDEX_OPS = {
 }
 
 
-def _int_values(node: ProgramNode, name: str, i: np.ndarray) -> np.ndarray | None:
-  """Evaluate an integer index expression at every ``name = i``, or None when it reads memory or another variable."""
+def _int_values(node: ProgramNode, coords: dict[str, np.ndarray], size: int) -> np.ndarray | None:
+  """Evaluate an index at the loop coordinates, or return None if it reads memory or another variable."""
   if node.op == ProgramOp.CONST_INT:
-    return np.full_like(i, int(node.attrs["value"]))
+    return np.full(size, int(node.attrs["value"]), dtype=np.int64)
   if node.op == ProgramOp.VAR:
-    return i if node.attrs["name"] == name else None
+    return coords.get(node.attrs["name"])
   if node.op not in _INDEX_OPS:
     return None
-  a, b = (_int_values(arg, name, i) for arg in node.args)
+  a, b = (_int_values(arg, coords, size) for arg in node.args)
   if a is None or b is None:
     return None
   # C truncates toward zero where NumPy floors; they agree for a nonnegative dividend and positive divisor.
@@ -72,66 +75,76 @@ def _int_values(node: ProgramNode, name: str, i: np.ndarray) -> np.ndarray | Non
   return _INDEX_OPS[node.op](a, b)
 
 
-def _uses_var(node: ProgramNode, name: str) -> bool:
-  return any(n.op == ProgramOp.VAR and n.attrs["name"] == name for n in walk_program(node))
+def _uses_var(node: ProgramNode, names: frozenset[str]) -> bool:
+  return any(n.op == ProgramOp.VAR and n.attrs["name"] in names for n in walk_program(node))
 
 
-def _is_mask(node: ProgramNode, name: str, masks: dict[str, ProgramNode]) -> bool:
+def _is_mask(node: ProgramNode, index: ProgramNode, masks: dict[str, ProgramNode]) -> bool:
   if node.op != ProgramOp.LOAD:
     return False
   view = node.args[0]
-  index = view.args[0]
-  return view.attrs["buffer"] in masks and index.op == ProgramOp.VAR and index.attrs["name"] == name
+  return view.attrs["buffer"] in masks and view.args[0] == index
 
 
-def _mask_products(value: ProgramNode, name: str, masks: dict[str, ProgramNode]) -> list[ProgramNode]:
+def _mask_products(value: ProgramNode, index: ProgramNode, masks: dict[str, ProgramNode]) -> list[ProgramNode]:
   return [
     n
     for n in walk_program(value)
-    if n.op == ProgramOp.MUL and any(_is_mask(a, name, masks) for a in n.args) and not all(_is_mask(a, name, masks) for a in n.args)
+    if n.op == ProgramOp.MUL and any(_is_mask(a, index, masks) for a in n.args) and not all(_is_mask(a, index, masks) for a in n.args)
   ]
 
 
 def _layout(stmt: ProgramNode, masks: dict[str, ProgramNode]) -> tuple[_Layout, set[str]] | None:
   """The layout of an eligible loop and the masks it multiplies by, or None."""
-  if stmt.op != ProgramOp.FOR or len(stmt.args) != 2:
-    return None
-  rng, store = stmt.args
-  if rng.attrs.get("carried"):
-    return None
-  start, stop, step = (a.attrs.get("value") if a.op == ProgramOp.CONST_INT else None for a in rng.args)
-  name = rng.attrs["name"]
-  if start != 0 or step != 1 or stop is None or stop <= 0 or store.op != ProgramOp.STORE:
+  extents: dict[str, int] = {}
+  store = stmt
+  while store.op == ProgramOp.FOR and len(store.args) == 2:
+    rng, body = store.args
+    start, stop, step = (a.attrs.get("value") if a.op == ProgramOp.CONST_INT else None for a in rng.args)
+    if rng.attrs.get("carried") or store.attrs.get("exit_var") or start != 0 or step != 1 or stop is None or stop <= 0:
+      return None
+    if rng.attrs["kind"] != stmt.args[0].attrs["kind"] or rng.attrs["name"] in extents:
+      return None
+    extents[rng.attrs["name"]] = int(stop)
+    store = body
+  if not extents or store.op != ProgramOp.STORE:
     return None
   target, value = store.args
-  if not (target.args[0].op == ProgramOp.VAR and target.args[0].attrs["name"] == name) or not value.dtype.is_floating:
+  index = target.args[0]
+  loop_name = next(reversed(extents))
+  if not value.dtype.is_floating or (len(extents) == 1 and index != p.var(loop_name)):
     return None
-  products = _mask_products(value, name, masks)
+  products = _mask_products(value, index, masks)
   if not products:
     return None
   # Each use of a mask must be one the rewrite replaces: a mask[i] operand of one of those products.
   product_ids = {id(n) for n in products}
   for parent in [store, *walk_program(value)]:
     for arg in parent.args:
-      if arg.op == ProgramOp.LOAD and arg.args[0].attrs["buffer"] in masks and not (id(parent) in product_ids and _is_mask(arg, name, masks)):
+      if arg.op == ProgramOp.LOAD and arg.args[0].attrs["buffer"] in masks and not (id(parent) in product_ids and _is_mask(arg, index, masks)):
         return None
-  used = {a.args[0].attrs["buffer"] for prod in products for a in prod.args if _is_mask(a, name, masks)}
+  used = {a.args[0].attrs["buffer"] for product in products for a in product.args if _is_mask(a, index, masks)}
   shapes = {tuple(masks[m].attrs["shape"]) for m in used}
   if len(shapes) != 1:
     return None
   shape = next(iter(shapes))
-  if len(shape) < 2 or int(np.prod(shape)) != stop:
+  size = prod(extents.values())
+  if len(shape) < 2 or prod(shape) != size:
+    return None
+  entries = np.arange(size, dtype=np.int64)
+  coords = dict(zip(extents, np.unravel_index(entries, tuple(extents.values())), strict=True))
+  if len(extents) > 1 and ((offsets := _int_values(index, coords, size)) is None or not np.array_equal(offsets, entries)):
     return None
   directions = shape[0]
-  positions = stop // directions
-  # Every other use of the loop variable is a read whose index depends on the position alone,
+  positions = size // directions
+  # Every other use of a loop variable is a read whose index depends on the position alone,
   # contiguously or with a constant stride, so the split loop can read it as start + stride * j.
   reads: dict[int, tuple[int, int]] = {}
-  mask_loads = {id(a) for prod in products for a in prod.args if _is_mask(a, name, masks)}
+  mask_loads = {id(a) for product in products for a in product.args if _is_mask(a, index, masks)}
+  names = frozenset(extents)
   for node in walk_program(value):
-    if node.op == ProgramOp.LOAD and id(node) not in mask_loads and _uses_var(node.args[0], name):
-      index = node.args[0].args[0]
-      values = _int_values(index, name, np.arange(stop, dtype=np.int64))
+    if node.op == ProgramOp.LOAD and id(node) not in mask_loads and _uses_var(node.args[0], names):
+      values = _int_values(node.args[0].args[0], coords, size)
       if values is None:
         return None
       per_position = values[:positions]
@@ -139,12 +152,12 @@ def _layout(stmt: ProgramNode, masks: dict[str, ProgramNode]) -> tuple[_Layout, 
       if not (values == np.tile(per_position, directions)).all() or not (np.diff(per_position) == stride).all():
         return None
       reads[id(node)] = (int(per_position[0]), stride)
-  # The loop variable must not appear anywhere but in those reads and the mask loads.
+  # Loop variables must not appear anywhere but in those reads and the mask loads.
   allowed = {id(n) for n in walk_program(value) if n.op == ProgramOp.LOAD and (id(n) in reads or id(n) in mask_loads)}
   remaining = [n for n in walk_program(value) if n.op == ProgramOp.LOAD and id(n) not in allowed]
-  if any(_uses_var(n, name) for n in remaining) or any(n.op == ProgramOp.VAR and n.attrs["name"] == name for n in _walk_outside_loads(value)):
+  if any(_uses_var(n, names) for n in remaining) or any(n.op == ProgramOp.VAR and n.attrs["name"] in names for n in _walk_outside_loads(value)):
     return None
-  return _Layout(directions, positions, reads), used
+  return _Layout(directions, positions, reads, store, loop_name), used
 
 
 def _walk_outside_loads(node: ProgramNode):
@@ -178,10 +191,10 @@ def _owner(name: str, buffers: dict[str, ProgramNode]) -> tuple[str, int]:
 
 
 def _rewrite(stmt: ProgramNode, layout: _Layout, masks: dict[str, ProgramNode], names: set[str], buffers: dict[str, ProgramNode]) -> ProgramNode:
-  rng, store = stmt.args
-  target, value = store.args
-  name = rng.attrs["name"]
-  kind = rng.attrs["kind"]
+  target, value = layout.store.args
+  out_index = target.args[0]
+  name = layout.loop_name
+  kind = stmt.args[0].attrs["kind"]
 
   def fresh(suffix: str) -> str:
     candidate, k = f"{name}_{suffix}", 0
@@ -198,8 +211,12 @@ def _rewrite(stmt: ProgramNode, layout: _Layout, masks: dict[str, ProgramNode], 
 
   def body(position: ProgramNode, word_index: ProgramNode, bit: ProgramNode) -> ProgramNode:
     def visit(node: ProgramNode) -> ProgramNode:
-      if node.op == ProgramOp.MUL and any(_is_mask(a, name, masks) for a in node.args) and not all(_is_mask(a, name, masks) for a in node.args):
-        mask, other = (node.args[0], node.args[1]) if _is_mask(node.args[0], name, masks) else (node.args[1], node.args[0])
+      if (
+        node.op == ProgramOp.MUL
+        and any(_is_mask(a, out_index, masks) for a in node.args)
+        and not all(_is_mask(a, out_index, masks) for a in node.args)
+      ):
+        mask, other = (node.args[0], node.args[1]) if _is_mask(node.args[0], out_index, masks) else (node.args[1], node.args[0])
         word = p.load(ProgramNode(ProgramOp.VIEW, (word_index,), mask.args[0].attrs, dtype=dtypes.uint8))
         return p.bit_select(word, bit, visit(other))
       if node.op == ProgramOp.LOAD and id(node) in layout.reads:

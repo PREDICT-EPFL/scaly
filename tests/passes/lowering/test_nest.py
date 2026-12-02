@@ -10,7 +10,7 @@ import pytest
 
 import scaly as sc
 from scaly.ad.forward import jvp_many
-from scaly.codegen import jit
+from scaly.codegen import jit, render_c_module
 from scaly.codegen.toolchain import BuildRecipe, find_c_compiler
 from scaly.function.concrete import ConcreteFunction
 from scaly.ir import program as p
@@ -31,13 +31,14 @@ def _compiled(name: str, shapes: tuple[tuple[int, ...], ...], body: Callable[...
   return fn
 
 
-def _check(name: str, shapes: tuple[tuple[int, ...], ...], body: Callable[..., Expr], reference: Callable[..., np.ndarray]) -> None:
+def _check(name: str, shapes: tuple[tuple[int, ...], ...], body: Callable[..., Expr], reference: Callable[..., np.ndarray]) -> sc.Function:
   """Integer-valued inputs keep each product and sum exact, so the C must equal NumPy bit for bit."""
   rng = np.random.default_rng(0)
   values = tuple(rng.integers(-8, 9, s).astype(np.float64) for s in shapes)
   fn = _compiled(name, shapes, body)
   fn.recompile()
   np.testing.assert_array_equal(fn(values), reference(*values))
+  return fn
 
 
 def _lowered(fn: sc.Function | ConcreteFunction) -> ProgramNode:
@@ -152,15 +153,39 @@ def test_strided_slice_copies_in_an_affine_nest() -> None:
 
 
 @needs_cc
+@pytest.mark.parametrize(
+  ("shapes", "body", "reference"),
+  [
+    pytest.param(((7, 27),), lambda a: a[:, 9:18].sin(), lambda a: np.sin(a[:, 9:18]), id="slice"),
+    pytest.param(((7, 9), (7, 1), (7, 9)), lambda a, b, c: a * b + c, lambda a, b, c: a * b + c, id="broadcast_add"),
+    pytest.param(((7, 9), (7, 1)), lambda a, b: (a * b) * 2, lambda a, b: (a * b) * 2, id="broadcast_scale"),
+  ],
+)
+def test_fused_reads_lower_to_affine_nests(shapes, body, reference, isolated_cache) -> None:
+  fn = _compiled("nest_fused", shapes, body)
+  (loop,) = _nests(_lowered(fn))
+  assert not _divides(loop)
+  rng = np.random.default_rng(0)
+  values = tuple(rng.standard_normal(shape) for shape in shapes)
+  np.testing.assert_allclose(fn(values), reference(*values), rtol=1e-14, atol=1e-14)
+
+
+@needs_cc
 @pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("delta", [-1, 0, 1], ids=["short", "equal", "long"])
 def test_nested_slice_and_broadcast_with_lanes_match_numpy(lanes, dialect, delta, isolated_cache, monkeypatch) -> None:
-  width = (8 if lanes == "auto" else lanes) + delta
+  """Test around the widening threshold of two groups, using four lanes for auto."""
+  width = 2 * (4 if lanes == "auto" else lanes) + delta
   recipe = BuildRecipe(cpu="native", lanes=lanes, dialect=dialect)
   monkeypatch.setattr(jit, "native_recipe", lambda _compiler: recipe)
-  _check("lane_slice", ((7, 3 * width),), lambda a: a[:, width : 2 * width], lambda a: a[:, width : 2 * width])
-  _check("lane_broadcast", ((7, width), (7, 1)), lambda a, b: a * b, lambda a, b: a * b)
+  sliced = _check("lane_slice", ((7, 3 * width),), lambda a: a[:, width : 2 * width], lambda a: a[:, width : 2 * width])
+  broadcast = _check("lane_broadcast", ((7, width), (7, 1)), lambda a, b: a * b, lambda a, b: a * b)
+  for fn in (sliced, broadcast):
+    module = render_c_module(fn, cpu=recipe.cpu, lanes=lanes, dialect=dialect)
+    if delta >= 0:
+      assert "void lanes_1(" in module.body
+    assert not _divides(module.program)
 
 
 @pytest.mark.parametrize(
@@ -210,9 +235,12 @@ def test_leading_seed_matvec_access_maps() -> None:
   assert _strides(product, "S") == [{batch: 5}]
   assert any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "A" for n in walk_program(product))
   (tangent,) = (s for s in _nests(proc) if any(v.op == ProgramOp.VIEW and v.attrs["buffer"] == "t" for v in walk_program(s)))
-  seed, row = _loops(tangent)
-  assert [r.args[1].attrs["value"] for r in (seed, row)] == [3, 4]
-  assert _strides(tangent, "t") == [{seed.attrs["name"]: 4, row.attrs["name"]: 1}]
+  ranges = _loops(tangent)
+  counts = [int(r.args[1].attrs["value"]) for r in ranges]
+  assert np.prod(counts) == 12
+  strides = {r.attrs["name"]: int(np.prod(counts[k + 1 :])) for k, r in enumerate(ranges)}
+  assert _strides(tangent, "t") == [strides]
+  assert not _divides(tangent)
 
 
 @needs_cc
@@ -240,8 +268,6 @@ def test_fusion_reads_a_transpose_and_a_broadcast_in_place() -> None:
   variable, are all evaluated in their consumer's loop."""
 
   def privates(fn: sc.Function) -> int:
-    from scaly.codegen import render_c_module
-
     proc = main_proc(render_c_module(fn, lanes=1).program)
     return sum(s.op == ProgramOp.BUFFER and s.attrs["address_space"] == "private" and "alias_of" not in s.attrs for s in proc.args)
 
