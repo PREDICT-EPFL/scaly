@@ -4859,7 +4859,12 @@ tests/passes/lowering/test_reduce.py::test_sum_mean_every_axis_subset[scalar-sha
 tests/passes/lowering/test_reduce.py::test_sum_mean_every_axis_subset[scalar-shape2]
 tests/passes/lowering/test_reduce.py::test_sum_mean_every_axis_subset[scalar-shape3]
 tests/passes/lowering/test_reduce.py::test_sum_mean_every_axis_subset[scalar-shape4]
-tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[16-auto-True]
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[8-1-False]
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[8-2-True]
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[8-4-True]
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[8-8-False]
+tests/passes/lowering/test_schedule.py::test_gram_transpose_switches_the_reduction_schedule[8-auto-False]
 tests/passes/lowering/test_schedule.py::test_mapped_sums_keep_scalar_accumulators_in_their_procedure
 tests/passes/lowering/test_schedule.py::test_product_keeps_each_outputs_reference_sum_order
 tests/passes/lowering/test_schedule.py::test_product_matches_numpy[block-sa0-sb0]

@@ -40,6 +40,7 @@ def _ensure_callee(ctx: LowerCtx, callee: ConcreteFunction, arguments: tuple[Sup
       ctx.symbols,
       ctx.residuals,
       ctx.broadcasts,
+      lane_width=ctx.lane_width,
       observe_expr=ctx.observe_expr,
       argument_support=arguments,
       symbol=symbol,
@@ -273,6 +274,7 @@ def _lower_loop(ctx: LowerCtx, node: Expr) -> None:
       ctx.symbols,
       ctx.residuals,
       {**ctx.broadcasts, variant: ctx.broadcasts.get(callee, frozenset())},
+      lane_width=ctx.lane_width,
       observe_expr=ctx.observe_expr,
       inout_carries=chains,
     )

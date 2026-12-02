@@ -4,11 +4,11 @@ import numpy as np
 import pytest
 
 import scaly as sc
+from scaly.codegen.toolchain import BuildRecipe
 from scaly.function.sugar import _mapped_call
 from scaly.ir import program as p
-from scaly.ir.expr import ExprOp
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
-from scaly.passes.lowering import fusion, lower_function, main_proc
+from scaly.passes.lowering import lower_function, main_proc
 
 
 def _function(shapes, body, lowering="block"):
@@ -19,9 +19,9 @@ def _function(shapes, body, lowering="block"):
   return fn
 
 
-def _lowered(fn):
+def _lowered(fn, *, lanes=1):
   seen = {}
-  lower_function(fn, observe=seen.__setitem__)
+  lower_function(fn, lanes=lanes, observe=seen.__setitem__)
   return main_proc(seen["lowered"])
 
 
@@ -76,36 +76,37 @@ def test_strided_reduction_precedes_the_contiguous_output_axis():
   assert update.args[1].args[0].op == ProgramOp.LOAD and update.args[1].args[0].args[0] is update.args[0]
 
 
-def test_gram_transpose_switches_the_reduction_schedule(monkeypatch, isolated_cache):
+@pytest.mark.parametrize(
+  ("rows", "lanes", "copied"),
+  [(8, 1, False), (8, 2, True), (8, 4, True), (8, 8, False), (8, "auto", False), (16, "auto", True)],
+)
+def test_gram_transpose_switches_the_reduction_schedule(monkeypatch, isolated_cache, rows, lanes, copied):
   from scaly.codegen import jit
 
   flags = jit.compile_flags
   monkeypatch.setattr(jit, "compile_flags", lambda recipe=None: (*flags(recipe), "-ffp-contract=off"))
-  fn = _function(((8, 16),), lambda a: a @ a.T)
-  a = np.random.default_rng(71).normal(size=(8, 16))
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  fn = _function(((rows, 16),), lambda a: a @ a.T)
+  a = np.random.default_rng(71).normal(size=(rows, 16))
 
   def reduction(proc):
     return next(n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
 
-  inplace = _lowered(fn)
-  assert not any(n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private" for n in inplace.args)
-  updates = reduction(inplace).args[1:]
-  assert len(updates) == 4 and all(n.op == ProgramOp.ASSIGN for n in updates)
+  proc = _lowered(fn, lanes=lanes)
+  scratch = [n.attrs["shape"] for n in proc.args if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"]
+  assert scratch == ([(16, rows)] if copied else [])
+  output_loops = walk_program(reduction(main_proc(lower_function(fn, lanes=lanes))))
+  assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_count") == rows for n in output_loops) == copied
   result = np.asarray(fn((a,)))
   np.testing.assert_allclose(result, a @ a.T, rtol=1e-14, atol=1e-14)
 
-  reads = fusion._reads
-  monkeypatch.setattr(
-    fusion,
-    "_reads",
-    lambda node: [(arg, fusion._MANY if node.op == ExprOp.MATMUL and arg.op == ExprOp.TRANSPOSE else kind) for arg, kind in reads(node)],
-  )
-  copied = _lowered(fn)
-  assert [n.attrs["shape"] for n in copied.args if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"] == [(16, 8)]
-  output_loops = walk_program(reduction(main_proc(lower_function(fn, lanes="auto"))))
-  assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_count") == 8 for n in output_loops)
-  fn.recompile()
-  np.testing.assert_array_equal(np.asarray(fn((a,))).view(np.uint64), result.view(np.uint64))
+  if copied:
+    monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=1))
+    fn.recompile()
+    np.testing.assert_array_equal(np.asarray(fn((a,))).view(np.uint64), result.view(np.uint64))
+  else:
+    updates = reduction(proc).args[1:]
+    assert len(updates) == 4 and all(n.op == ProgramOp.ASSIGN for n in updates)
 
 
 def test_reused_left_transpose_is_copied_to_make_the_reduction_contiguous(isolated_cache):
