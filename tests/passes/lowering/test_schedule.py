@@ -152,6 +152,10 @@ def test_strided_reduction_precedes_the_contiguous_output_axis():
 
 
 def test_gram_transpose_switches_the_reduction_schedule(monkeypatch, isolated_cache):
+  from scaly.codegen import jit
+
+  flags = jit.compile_flags
+  monkeypatch.setattr(jit, "compile_flags", lambda recipe=None: (*flags(recipe), "-ffp-contract=off"))
   fn = _function(((8, 16),), lambda a: a @ a.T)
   a = np.random.default_rng(71).normal(size=(8, 16))
 
@@ -183,8 +187,9 @@ def test_reused_left_transpose_is_copied_to_make_the_reduction_contiguous(isolat
   fn = _function(((16, 6), (9, 16)), lambda a, b: a.T @ b.T)
   proc = _lowered(fn)
   assert [n.attrs["shape"] for n in proc.args if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"] == [(6, 16)]
-  reduction = next(n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
-  assert len(reduction.args[1:]) == 4 and all(n.op == ProgramOp.ASSIGN for n in reduction.args[1:])
+  reductions = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
+  assert sorted(len(loop.args) - 1 for loop in reductions) == [1, 4]
+  assert all(n.op == ProgramOp.ASSIGN for loop in reductions for n in loop.args[1:])
 
   rng = np.random.default_rng(71)
   a, b = rng.normal(size=(16, 6)), rng.normal(size=(9, 16))
