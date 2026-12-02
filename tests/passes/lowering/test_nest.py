@@ -10,7 +10,8 @@ import pytest
 
 import scaly as sc
 from scaly.ad.forward import jvp_many
-from scaly.codegen.toolchain import find_c_compiler
+from scaly.codegen import jit
+from scaly.codegen.toolchain import BuildRecipe, find_c_compiler
 from scaly.function.concrete import ConcreteFunction
 from scaly.ir import program as p
 from scaly.ir.expr import Expr
@@ -125,27 +126,41 @@ _BROADCASTS = sorted(case for case, (a, b) in _ELEMENTWISE.items() if np.prod(b)
 
 
 @pytest.mark.parametrize("case", [c for c in _BROADCASTS if not c.startswith("empty")])
-def test_broadcasts_in_one_flat_loop(case) -> None:
-  """Lanes over a broadcast's nest of rows store each row apart and the reads after it stall, so until
-  lanes handle nests a broadcast is one flat loop: an operand of the output's shape reads at the loop
-  variable, the broadcast one at quotients and remainders of it."""
-  a_shape, _ = _ELEMENTWISE[case]
-  (loop,) = _nests(_lowered(_compiled(f"nest_bflat_{case}", _ELEMENTWISE[case], lambda a, b: a * b)))
-  (rng,) = _loops(loop)
-  assert int(rng.args[1].attrs["value"]) == int(np.prod(np.broadcast_shapes(*_ELEMENTWISE[case])))
-  assert _strides(loop, "y") == [{rng.attrs["name"]: 1}]
-  if a_shape == np.broadcast_shapes(*_ELEMENTWISE[case]):
-    assert _strides(loop, "x0") == [{rng.attrs["name"]: 1}]
+def test_broadcasts_lower_to_affine_nests(case) -> None:
+  shapes = _ELEMENTWISE[case]
+  (loop,) = _nests(_lowered(_compiled(f"nest_broadcast_{case}", shapes, lambda a, b: a * b)))
+  ranges = _loops(loop)
+  counts = [int(r.args[1].attrs["value"]) for r in ranges]
+  assert len(counts) >= 2
+  assert np.prod(counts) == np.prod(np.broadcast_shapes(*shapes))
+  strides = {r.attrs["name"]: int(np.prod(counts[k + 1 :])) for k, r in enumerate(ranges)}
+  assert _strides(loop, "y") == [strides]
+  assert not _divides(loop)
+  for k, shape in enumerate(shapes):
+    if shape == np.broadcast_shapes(*shapes):
+      assert _strides(loop, f"x{k}") == [strides]
 
 
-def test_strided_slice_copies_in_one_flat_loop() -> None:
-  """Lanes over a nest of short rows split each row's store across cache lines, so until lanes handle
-  nests a strided slice copy is one flat loop whose source coordinates divide."""
-  (copy,) = _nests(_lowered(_compiled("nest_flat_slice", ((7, 27),), lambda a: a[:, 9:18])))
-  (rng,) = _loops(copy)
-  assert int(rng.args[1].attrs["value"]) == 63
-  assert _strides(copy, "y") == [{rng.attrs["name"]: 1}]
-  assert _divides(copy)
+def test_strided_slice_copies_in_an_affine_nest() -> None:
+  (copy,) = _nests(_lowered(_compiled("nest_slice", ((7, 27),), lambda a: a[:, 9:18])))
+  row, col = _loops(copy)
+  assert [r.args[1].attrs["value"] for r in (row, col)] == [7, 9]
+  row_name, col_name = (r.attrs["name"] for r in (row, col))
+  assert _strides(copy, "x0") == [{row_name: 27, col_name: 1}]
+  assert _strides(copy, "y") == [{row_name: 9, col_name: 1}]
+  assert not _divides(copy)
+
+
+@needs_cc
+@pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("delta", [-1, 0, 1], ids=["short", "equal", "long"])
+def test_nested_slice_and_broadcast_with_lanes_match_numpy(lanes, dialect, delta, isolated_cache, monkeypatch) -> None:
+  width = (8 if lanes == "auto" else lanes) + delta
+  recipe = BuildRecipe(cpu="native", lanes=lanes, dialect=dialect)
+  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: recipe)
+  _check("lane_slice", ((7, 3 * width),), lambda a: a[:, width : 2 * width], lambda a: a[:, width : 2 * width])
+  _check("lane_broadcast", ((7, width), (7, 1)), lambda a, b: a * b, lambda a, b: a * b)
 
 
 @pytest.mark.parametrize(
@@ -188,14 +203,16 @@ def test_leading_seed_matvec_matches_numpy(isolated_cache) -> None:
 def test_leading_seed_matvec_access_maps() -> None:
   """Seeds are a batch axis and are read directly by the product's reduction."""
   proc = _lowered(_leading_seed_matvec())
-  (product,) = (s for s in _nests(proc) if [r.attrs["kind"] for r in _loops(s)] == [RangeKind.GLOBAL] * 2)
+  (product,) = (s for s in _nests(proc) if _strides(s, "S"))
+  assert [r.attrs["kind"] for r in _loops(product)] == [RangeKind.GLOBAL] * 2
   assert not _divides(product)
   batch, _ = (r.attrs["name"] for r in _loops(product))
   assert _strides(product, "S") == [{batch: 5}]
   assert any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "A" for n in walk_program(product))
   (tangent,) = (s for s in _nests(proc) if any(v.op == ProgramOp.VIEW and v.attrs["buffer"] == "t" for v in walk_program(s)))
-  (rng,) = _loops(tangent)
-  assert int(rng.args[1].attrs["value"]) == 12 and _strides(tangent, "t") == [{rng.attrs["name"]: 1}]
+  seed, row = _loops(tangent)
+  assert [r.args[1].attrs["value"] for r in (seed, row)] == [3, 4]
+  assert _strides(tangent, "t") == [{seed.attrs["name"]: 4, row.attrs["name"]: 1}]
 
 
 @needs_cc

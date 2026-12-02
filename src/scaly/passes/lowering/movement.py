@@ -7,7 +7,7 @@ import numpy as np
 from ...ir import program as p
 from ...ir.expr import Expr, ExprOp
 from ...ir.types import _uniform_value
-from .ctx import LowerCtx, lowers, _flat_coordinates, _shape_or_scalar, _shift, _slice_coords
+from .ctx import LowerCtx, lowers, _shape_or_scalar, _shift, _slice_coords
 from .fusion import _contiguous_slice_offset
 from .demand import parts
 from .plans import lower_movement, emit_map
@@ -63,10 +63,7 @@ def _lower_const(ctx: LowerCtx, node: Expr) -> None:
 
 @lowers(ExprOp.SLICE)
 def _lower_slice(ctx: LowerCtx, node: Expr) -> None:
-  """General SLICE: integer indices drop a dim, slices keep one. A contiguous slice (constant
-  flat offset, no stride) becomes a zero-copy pointer alias of its source; otherwise one flat loop
-  over the output reads source coordinate ``start + step * c``. Covers rank-1, multi-dim, integer,
-  strided."""
+  """Alias a contiguous slice when possible, or copy it over the output's axes."""
   if _sparse_movement(ctx, node):
     return
   src = node.args[0]
@@ -85,12 +82,9 @@ def _lower_slice(ctx: LowerCtx, node: Expr) -> None:
   if (entries := ctx.domains.get(node.id)) is not None:
     ctx.emit_domain(node, out, entries)
     return
-  # One flat loop, its coordinates as quotients and remainders, rather than a nest of short rows:
-  # lanes over such a nest split each row's vector store across cache lines, and the loads that
-  # read the copy back stall (chain M=9 ran 1.4 times slower). Until lanes handle nests (#71).
-  ranges, (k,) = ctx.nest((node.size,), f"i_{out.attrs['name']}")
-  source = _slice_coords(index, src_shape, _flat_coordinates(k, node.shape))
-  ctx.emit(ranges, [p.store(p.view(out, [k]), ctx.read(src, source))], delinearize=node.id in ctx.permutes)
+  ranges, coords = ctx.nest(node.shape, f"i_{out.attrs['name']}")
+  source = _slice_coords(index, src_shape, coords)
+  ctx.emit(ranges, [ctx.write(node, coords, ctx.read(src, source))], delinearize=node.id in ctx.permutes)
 
 
 @lowers(ExprOp.TRANSPOSE)
