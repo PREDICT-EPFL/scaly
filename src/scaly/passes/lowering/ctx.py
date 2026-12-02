@@ -113,7 +113,7 @@ def lower_function(
       if any(
         not loop.args[0].attrs.get("carried")
         and (trip_count(loop.args[0]) or 0) >= 16
-        and any(n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating for n in walk_program(loop))
+        and any(n.op == ProgramOp.CALL or n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating for n in walk_program(loop))
         for loop in loops
       ):
         callees[callee] = ProgramNode(proc.op, proc.args, {**proc.attrs, "scalarize_mode": "disabled"}, dtype=proc.dtype)

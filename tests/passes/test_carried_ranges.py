@@ -56,21 +56,30 @@ def _assert_body_lanes(run):
 
 
 def test_scan_vectorizes_inside_one_trip(isolated_cache):
-  step = _step(64)
+  @sc.function(sc.arg("h", 64), sc.arg("x", 64), outputs=sc.group(sc.arg("h_next", 64), sc.arg("y", 64)))
+  def step(h, x):
+    h_next = (h * x).sin() + h
+    return h_next, h_next
+
+  @sc.function(sc.arg("y", 64), outputs=sc.arg("z", 64))
+  def post(y):
+    return 2.0 * y
 
   @sc.function(sc.arg("h0", 64), sc.arg("xs", (20, 64)))
   def run(h0, xs):
-    # The column copy is a separate, independent range of the same length as the scan.
-    return sc.scan(step, h0, (xs,), length=20)[0], xs[:, 0]
+    # A mapped consumer of the stacked outputs has the scan's length, and fusion must not merge it into the carried range.
+    carry, (ys,) = sc.scan(step, h0, (xs,), length=20)
+    return carry, sc.vmap(post, 20)(ys)
 
   rng = np.random.default_rng(71)
   h0, xs = rng.uniform(-0.5, 0.5, 64), rng.uniform(-0.1, 0.1, (20, 64))
-  expected = h0
+  expected, steps = h0, []
   for x in xs:
     expected = np.sin(expected * x) + expected
-  carry, column = run(h0, xs)
+    steps.append(expected)
+  carry, doubled = run(h0, xs)
   np.testing.assert_allclose(carry, expected, atol=1e-14, rtol=1e-14)
-  np.testing.assert_array_equal(column, xs[:, 0])
+  np.testing.assert_allclose(doubled, 2.0 * np.array(steps), atol=1e-14, rtol=1e-14)
   loop = _assert_body_lanes(run)
   assert loop.args[0].args == (p.const_int(0), p.const_int(20), p.const_int(1))
 
@@ -103,6 +112,28 @@ def test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip(iso
   loop = _assert_body_lanes(run)
   assert loop.attrs.get("exit_var") and any(n.op == ProgramOp.BREAK_IF for n in walk_program(loop))
   assert any(n.op == ProgramOp.LOAD for n in walk_program(loop.args[0].args[1]))
+
+
+def test_scan_whose_body_is_a_map_vectorizes_inside_one_trip(isolated_cache):
+  @sc.function(sc.arg("h"), sc.arg("x"), outputs=sc.arg("h_next"))
+  def entry(h, x):
+    return (h * x).sin() + h
+
+  @sc.function(sc.arg("h", 64), sc.arg("x", 64), outputs=sc.arg("h_next", 64))
+  def step(h, x):
+    return sc.vmap(entry, 64)(h, x)
+
+  @sc.function(sc.arg("h0", 64), sc.arg("xs", (20, 64)))
+  def run(h0, xs):
+    return sc.scan(step, h0, (xs,), length=20)[0]
+
+  rng = np.random.default_rng(73)
+  h0, xs = rng.uniform(-0.5, 0.5, 64), rng.uniform(-0.1, 0.1, (20, 64))
+  expected = h0
+  for x in xs:
+    expected = np.sin(expected * x) + expected
+  np.testing.assert_allclose(run(h0, xs), expected, atol=1e-14, rtol=1e-14)
+  _assert_body_lanes(run)
 
 
 @pytest.mark.parametrize("size,scalar,lanes", [(3, False, 4), (64, True, 4), (64, False, 1)])
