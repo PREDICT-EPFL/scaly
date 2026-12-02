@@ -8,9 +8,11 @@ import subprocess
 import numpy as np
 import pytest
 
+import scaly as sc
+from scaly.codegen.aot import render_c_module
 from scaly.codegen.c import _includes, _render_raw_callee
 from scaly.ir import program as p
-from scaly.ir.program import ProgramNode, ProgramOp
+from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
 from scaly.ir.types import dtypes
 from scaly.utils.names import NameScope
 from scaly.passes.program.fold_tiles import fold_tiles
@@ -389,6 +391,107 @@ def _compile_module(module, tmp_path, dialect, *, defines=()):
     + f"{module.fun.name}_abi(arg, res, &w); }}\n"
   )
   return _compile_source(source, tmp_path, dialect=dialect, defines=defines)
+
+
+def _mapped_matvec(weights, batch, variant):
+  rows, terms = weights.shape
+
+  @sc.function(sc.arg("x", terms), outputs=sc.arg("y", rows))
+  def layer(x: sc.Expr) -> sc.Expr:
+    y = sc.const(weights) @ x
+    if variant == "bias":
+      y = y + sc.const(np.arange(rows, dtype=np.float64))
+    if variant == "tanh":
+      y = y.tanh()
+    return y.block()
+
+  shape = (terms,) if variant == "broadcast" else (batch, terms)
+
+  @sc.function(sc.arg("X", shape), outputs=sc.arg("Y", (batch, rows)))
+  def mapped(X: sc.Expr) -> sc.Expr:
+    return sc.vmap(layer, batch)(sc.broadcast(X) if variant == "broadcast" else X)
+
+  return mapped
+
+
+@pytest.mark.parametrize("lanes", [4, "auto"])
+@pytest.mark.parametrize("variant", ["plain", "bias", "tanh", "broadcast"])
+def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, variant):
+  weights = np.random.default_rng(0).normal(size=(12, 512))
+  module = render_c_module(_mapped_matvec(weights, 64, variant), lanes=lanes)
+  proc = module.program.args[-1]
+  nodes = list(walk_program(proc))
+  assert not any(n.op == ProgramOp.CALL for n in nodes)
+  (chunks,) = (n for n in nodes if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped"))
+  assert chunks.attrs["vector_count"] == 64
+  (batch,) = chunks.args[1:]
+  assert batch.args[0].attrs["kind"] == RangeKind.VECTOR
+  (reduction,) = (n for n in walk_program(batch) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
+  terms = (p.const_int(0), p.const_int(512), p.const_int(1))
+  assert reduction.args[0].args == terms
+  for update in reduction.args[1:]:
+    assert update.op == ProgramOp.ASSIGN and not update.attrs.get("declare")
+    assert update.args[0].op == ProgramOp.ADD and update.args[0].args[0] is p.var(update.attrs["target"], update.dtype)
+
+  constants = {n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER and "values" in n.attrs}
+  views = [n.args[0] for n in walk_program(reduction) if n.op == ProgramOp.LOAD]
+  weight_reads = [view for view in views if view.attrs["buffer"] in constants]
+  input_reads = [view for view in views if view.attrs["buffer"] not in constants]
+  assert all(view.attrs.get("lane_layout") != "gather" for view in views)
+  assert weight_reads and all(view.attrs["lane_stride"] == 0 for view in weight_reads)
+
+  def source_reads(stmt):
+    return [n.args[0] for n in walk_program(stmt) if n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "X"]
+
+  if variant == "broadcast":
+    assert input_reads == source_reads(proc)
+    assert input_reads and all(view.attrs.get("lane_stride") == 0 for view in input_reads)
+  else:
+    assert input_reads and all(view.attrs.get("lane_stride") == 1 for view in input_reads)
+    (copy,) = (stmt for stmt in batch.args[1:] if source_reads(stmt))
+    assert copy.op == ProgramOp.FOR and copy.args[0].args == terms
+    assert reduction not in walk_program(copy)
+    (read,) = source_reads(copy)
+    assert source_reads(proc) == [read]
+    assert read.attrs.get("lane_stride") == 512
+    (write,) = (n.args[0] for n in walk_program(copy) if n.op == ProgramOp.STORE)
+    assert all(view.attrs["buffer"] == write.attrs["buffer"] for view in input_reads)
+
+
+@pytest.mark.parametrize(
+  ("dialect", "batch", "lanes", "variant"),
+  [
+    ("gnu", 64, 4, "plain"),
+    ("gnu", 65, "auto", "plain"),
+    ("c", 65, 4, "plain"),
+    ("c", 65, 1, "plain"),
+    ("gnu", 65, "auto", "bias"),
+    ("gnu", 65, "auto", "tanh"),
+    ("gnu", 65, "auto", "broadcast"),
+  ],
+)
+def test_mapped_matvec_matches_numpy_and_keeps_each_rows_sum_order(tmp_path, dialect, batch, lanes, variant):
+  rng = np.random.default_rng(0)
+  weights = rng.normal(size=(12, 512))
+  values = rng.normal(size=512 if variant == "broadcast" else (batch, 512))
+  module = render_c_module(_mapped_matvec(weights, batch, variant), lanes=lanes, dialect=dialect)
+  defines = ("-DSCALY_LANES=8",) if lanes == "auto" else ()
+  function, _ = _compile_module(module, tmp_path, dialect, defines=("-ffp-contract=off", *defines))
+  actual = _evaluate(function, values, batch * 12)[: batch * 12].reshape(batch, 12)
+  values = np.broadcast_to(values, (batch, 512))
+  expected = values @ weights.T
+  ordered = np.zeros_like(actual)
+  for k in range(512):
+    ordered += values[:, k, None] * weights[:, k]
+  if variant == "bias":
+    expected += np.arange(12)
+    ordered += np.arange(12)
+  if variant == "tanh":
+    np.testing.assert_allclose(actual, np.tanh(expected), rtol=1e-13, atol=1e-12)
+    np.testing.assert_allclose(actual, np.tanh(ordered), rtol=1e-15, atol=1e-15)
+  else:
+    np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-12)
+    np.testing.assert_array_equal(actual, ordered)
 
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
