@@ -92,7 +92,7 @@ def _free(node: RangeNode) -> frozenset[RangeNode]:
   free = frozenset().union(*(_RANGES[a] for a in node.args))
   if node.op != RangeOp.REDUCE:
     return free
-  return free - set(node.args[1:]) | frozenset().union(*(_RANGES[a] for r in node.args[1:] for a in r.args))
+  return free - set(node.args[2:]) | frozenset().union(*(_RANGES[a] for r in node.args[2:] for a in r.args))
 
 
 def bounds(node: RangeNode) -> tuple[Bound, Bound]:

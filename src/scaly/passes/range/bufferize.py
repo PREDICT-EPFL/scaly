@@ -21,7 +21,6 @@ from ..arith import constant
 from ..lowering.schedule import combine_reduction
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .ir import AxisType, Compressed, RangeNode, RangeOp, domain_of, length, table, toposort
-from .rangeify import _identity
 from .symbolic import is_table, ranges, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
@@ -130,11 +129,11 @@ class _Bufferize:
     return lowered[node]
 
   def reduce(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
-    body, *loops = node.args
+    start, body, *loops = node.args
     kind = node.attrs["kind"]
     name = self.names.allocate("acc")
     acc = p.var(name, node.dtype)
-    scopes[-1].statements.append(p.assign(name, self.lower(_identity(kind, node.dtype), scopes), node.dtype, declare=True))
+    scopes[-1].statements.append(p.assign(name, self.lower(start, scopes), node.dtype, declare=True))
 
     def update(inner: list[_Scope]) -> None:
       declarations, (term,) = schedule_values([self.lower(body, inner)], self.scalars)

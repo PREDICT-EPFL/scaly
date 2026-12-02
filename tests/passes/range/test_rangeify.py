@@ -185,3 +185,10 @@ def test_consumers_in_two_stored_orders_share_one_staged_buffer(range_ir) -> Non
   shared = np.tanh(np.sin(_scipy(values, "csr").toarray()))
   np.testing.assert_allclose(y.toarray(), 2.0 * shared, rtol=1e-14, atol=1e-14)
   np.testing.assert_allclose(z.toarray(), np.sin(shared), rtol=1e-14, atol=1e-14)
+
+
+@needs_cc
+def test_a_scatter_adds_into_its_base_in_index_order(range_ir) -> None:
+  """The sources used to be summed before the base, which lost the 1 below to rounding against 1e16."""
+  fn = sc.function(sc.arg("b", 3), sc.arg("u", 2), name="based")(lambda b, u: sc.scatter(b, np.array([1, 1]), u, combine="add"))
+  np.testing.assert_array_equal(fn(np.array([0.0, 1e16, 0.0]), np.array([-1e16, 1.0])), [0.0, 1.0, 0.0])

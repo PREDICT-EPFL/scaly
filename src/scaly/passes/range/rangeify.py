@@ -29,7 +29,7 @@ from ...ir.expr import Expr, ExprOp, topo
 from ...ir.layout import DenseLayout, SparseLayout, sparse_layout
 from ...ir.program import ProgramOp
 from ...ir.support import index_entries, reduce_entries
-from ...ir.types import DType, dtypes, stored_indices
+from ...ir.types import dtypes, stored_indices
 from .index_map import affine, fan_in, runs
 from .ir import (
   AxisType,
@@ -42,6 +42,7 @@ from .ir import (
   alu,
   const,
   domain_of,
+  identity,
   index,
   length,
   param,
@@ -82,7 +83,8 @@ class _Pullback:
   whether any lands, over the box of the targets' free ranges."""
 
   position: RangeNode
-  contribution: Callable[[RangeNode], RangeNode]
+  contribution: Callable[[RangeNode, RangeNode | None], RangeNode]
+  """The sources' value read at ``position``, combined into a start value, or alone without one."""
   hit: RangeNode
   free: tuple[RangeNode, ...]
   targets: np.ndarray
@@ -242,9 +244,9 @@ class _Rangeify:
     hit = _from_box((counts > 0).reshape(flat.shape), free)
     if counts.max(initial=0) <= 1 or kind == "set":
       chosen = np.where(counts > 0, src[np.maximum(ptr[1:] - 1, 0)] if len(src) else 0, 0)
-      return _Pullback(_from_box(chosen.reshape(flat.shape), free), lambda v: v, hit, free, flat)
+      return _Pullback(_from_box(chosen.reshape(flat.shape), free), lambda v, start: _combine(kind, start, v), hit, free, flat)
     p = self.range(Compressed(tuple(map(int, ptr))), _box_position(free), axis_type=AxisType.REDUCE)
-    return _Pullback(index(table(src), p), lambda v: reduce(kind, v, (p,)), hit, free, flat)
+    return _Pullback(index(table(src), p), lambda v, start: reduce(kind, v, (p,), start), hit, free, flat)
 
   # --- reading operands ------------------------------------------------------------------------
 
@@ -329,10 +331,10 @@ def _stored_reduce(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, 
   zero = const(0, node.type.dtype)
 
   def build(v: list) -> RangeNode:
-    total = pull.contribution(v[0])
+    total = pull.contribution(v[0], None)
     if kind != "add":
       if domain == 0:
-        return _identity(kind, node.type.dtype)
+        return identity(kind, node.type.dtype)
       total = alu(ProgramOp.SELECT, incomplete, _extremum(kind, total, zero), total)
     return alu(ProgramOp.SELECT, pull.hit, total, zero)
 
@@ -371,12 +373,11 @@ def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Bu
   pull = self.pullback(_flat(coords, node.shape), places, "add")
   parts, choose = _choose(pull.position, [len(place) for place, _ in terms])
   zero = const(0, node.type.dtype)
-  # Where places repeat, a lone source still adds into the zero it lands on, as NumPy's does.
-  lone = (lambda x: x) if len(np.unique(places)) == len(places) else (lambda x: alu(ProgramOp.ADD, zero, x))
+  # Where places repeat, every source adds into the zero it lands on, as NumPy's does.
+  start = None if len(np.unique(places)) == len(places) else zero
 
   def build(v: list) -> RangeNode:
-    total = pull.contribution(choose(v))
-    return alu(ProgramOp.SELECT, pull.hit, total if total.op == RangeOp.REDUCE else lone(total), zero)
+    return alu(ProgramOp.SELECT, pull.hit, pull.contribution(choose(v), start), zero)
 
   return [(terms[k][1], _unflat(local, terms[k][1].shape)) for k, local in parts], build
 
@@ -390,12 +391,8 @@ def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]
   zero_base = base.support == frozenset()
 
   def build(v: list) -> RangeNode:
-    total, old = pull.contribution(v[0]), const(0, node.type.dtype) if zero_base else v[1]
-    if how == "add":
-      total = alu(ProgramOp.ADD, old, total)
-    elif how in ("max", "min"):
-      total = _extremum(how, old, total)
-    return alu(ProgramOp.SELECT, pull.hit, total, old)
+    old = const(0, node.type.dtype) if zero_base else v[1]
+    return alu(ProgramOp.SELECT, pull.hit, pull.contribution(v[0], old), old)
 
   return [(values, _unflat(pull.position, values.shape)), *([] if zero_base else [(base, coords)])], build
 
@@ -564,13 +561,11 @@ def _from_box(data: np.ndarray, free: Sequence[RangeNode]) -> RangeNode:
   return index(table(np.ascontiguousarray(data).reshape(-1)), _box_position(free))
 
 
-def _identity(kind: str, dtype: DType) -> RangeNode:
-  if kind == "add":
-    return const(0, dtype)
-  if dtype.is_integer:
-    info = np.iinfo(dtype.numpy())
-    return const(info.min if kind == "max" else info.max, dtype)
-  return const(-math.inf if kind == "max" else math.inf, dtype)
+def _combine(kind: str, start: RangeNode | None, value: RangeNode) -> RangeNode:
+  """One source combined into ``start`` by a scatter of kind ``kind``; ``set`` overwrites it."""
+  if start is None or kind == "set":
+    return value
+  return alu(ProgramOp.ADD, start, value) if kind == "add" else _extremum(kind, start, value)
 
 
 def _extremum(kind: str, a: RangeNode, b: RangeNode) -> RangeNode:

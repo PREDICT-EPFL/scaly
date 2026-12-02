@@ -9,6 +9,7 @@ Integer arithmetic on nodes uses Python's operators and builds nodes without sim
 
 from __future__ import annotations
 
+import math
 import weakref
 from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -150,9 +151,20 @@ def index(source: RangeNode, position: RangeNode | int) -> RangeNode:
   return RangeNode(RangeOp.INDEX, (source, as_node(position)), dtype=source.dtype)
 
 
-def reduce(kind: str, body: RangeNode, ranges: Iterable[RangeNode]) -> RangeNode:
+def reduce(kind: str, body: RangeNode, ranges: Iterable[RangeNode], start: RangeNode | None = None) -> RangeNode:
+  """``body`` combined by ``kind`` over ``ranges`` in order, into ``start`` or else the identity of ``kind``."""
   ranges = tuple(ranges)
-  return RangeNode(RangeOp.REDUCE, (body, *ranges), {"kind": kind}, dtype=body.dtype) if ranges else body
+  start = identity(kind, body.dtype) if start is None else start
+  return RangeNode(RangeOp.REDUCE, (start, body, *ranges), {"kind": kind}, dtype=body.dtype) if ranges else body
+
+
+def identity(kind: str, dtype: DType) -> RangeNode:
+  if kind == "add":
+    return const(0, dtype)
+  if dtype.is_integer:
+    info = np.iinfo(dtype.numpy())
+    return const(info.min if kind == "max" else info.max, dtype)
+  return const(-math.inf if kind == "max" else math.inf, dtype)
 
 
 def stage(dest: RangeNode, position: RangeNode, value: RangeNode, ranges: Iterable[RangeNode]) -> RangeNode:
