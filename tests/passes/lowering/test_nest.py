@@ -244,6 +244,43 @@ def test_leading_seed_matvec_access_maps() -> None:
 
 
 @needs_cc
+def test_widened_derivative_slice_keeps_affine_indices(monkeypatch, isolated_cache) -> None:
+  @sc.function(sc.arg("x", (4, 18)), sc.arg("seeds", (24, 4, 18)), outputs=sc.arg("tangent"))
+  def derivative(x, seeds):
+    return jvp_many(2.5 * x[:, 6:12], x, seeds).block()
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=2))
+  rng = np.random.default_rng(71)
+  x, seeds = rng.normal(size=(4, 18)), rng.normal(size=(24, 4, 18))
+  np.testing.assert_array_equal(derivative(x, seeds), 2.5 * seeds[:, :, 6:12])
+
+  proc = main_proc(lower_function(derivative, lanes=2))
+  widened = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs]
+  assert widened
+  assert not any(n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD) for loop in widened for n in walk_program(loop))
+
+
+@needs_cc
+def test_forward_matvec_widens_seed_axis(monkeypatch, isolated_cache) -> None:
+  @sc.function(sc.arg("A", (4, 5)), sc.arg("x", 5), sc.arg("seeds", (17, 5)), outputs=sc.arg("tangent"))
+  def derivative(A, x, seeds):
+    return jvp_many((A @ x).sin(), x, seeds).block()
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  rng = np.random.default_rng(71)
+  matrix, x, seeds = rng.normal(size=(4, 5)), rng.normal(size=5), rng.normal(size=(17, 5))
+  np.testing.assert_allclose(np.asarray(derivative(matrix, x, seeds)), (seeds @ matrix.T) * np.cos(matrix @ x), rtol=1e-14, atol=1e-14)
+
+  proc = main_proc(lower_function(derivative, lanes=4))
+  assert any(
+    node.op == ProgramOp.FOR
+    and node.attrs.get("vector_count") == len(seeds)
+    and any(view.op == ProgramOp.VIEW and view.attrs["buffer"] == "seeds" for view in walk_program(node))
+    for node in walk_program(proc)
+  )
+
+
+@needs_cc
 def test_reshape_reads_a_transpose_in_place() -> None:
   """A reshape after a transpose is not affine in the reshape's coordinates. The product reads the
   transpose in place as a 4 x 6 nest: output axis 0 is source axis 2, and output axis 1 merges source

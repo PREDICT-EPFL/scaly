@@ -73,6 +73,21 @@ def test_overlapping_contiguous_stores_are_not_independent():
   assert widen_ranges(prog) is prog
 
 
+def test_widening_recovers_rows_from_shifted_index_temporary():
+  x = p.buffer("x", dtypes.float64, (126,))
+  y = p.buffer("y", dtypes.float64, (39,))
+  i, entry = p.var("i"), p.var("entry")
+  index = p.add(p.mul(p.div(entry, p.const_int(6)), p.const_int(18)), p.mod(entry, p.const_int(6)))
+  body = [p.assign("entry", p.add(i, p.const_int(3)), declare=True), p.store(p.view(y, [i]), p.load(p.view(x, [index])))]
+  prog = p.program([p.proc("copy", [x, y], [p.for_(p.range_("i", 0, 39, kind=RangeKind.GLOBAL), body)])])
+
+  result = widen_ranges(prog, lanes=2)
+  verify_program(result)
+  nodes = list(walk_program(result))
+  assert not any(node.op in (ProgramOp.DIV, ProgramOp.MOD) for node in nodes)
+  assert [node.attrs["vector_count"] for node in nodes if "vector_helper" in node.attrs] == [6]
+
+
 @pytest.mark.parametrize("count", [2, 9])
 def test_register_cap_uses_peak_live_values(count):
   proc = _program(count).args[0]
