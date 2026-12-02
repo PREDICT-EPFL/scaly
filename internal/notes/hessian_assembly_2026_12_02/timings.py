@@ -1,8 +1,8 @@
-"""Time the chain M=5 and M=9 Hessians before and after #427 on la015, alternating the revisions.
+"""Time benchmark kernels before and after #427 on la015, alternating the revisions.
 
 Usage, from the repository root of a clean checkout of the branch:
 
-  uv run --no-sync internal/notes/hessian_assembly_2026_12_02/chain_timings.py BASE OUT_DIR [--rounds 5]
+  uv run --no-sync internal/notes/hessian_assembly_2026_12_02/timings.py BASE OUT_DIR [--workloads chain] [--sizes 5,9] [--rounds 5]
 
 Each round runs one fresh-process sweep per revision, in alternating order, through this checkout's
 harness with ``PYTHONPATH`` set to the revision's ``src/`` (the base from ``git archive BASE src``).
@@ -25,6 +25,8 @@ def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("base")
   parser.add_argument("out", type=Path)
+  parser.add_argument("--workloads", default="chain")
+  parser.add_argument("--sizes", default="5,9")
   parser.add_argument("--rounds", type=int, default=5)
   args = parser.parse_args()
   if platform.node() != "la015":
@@ -33,7 +35,7 @@ def main() -> None:
   lock = Path.home() / ".scaly-measuring"
   try:
     with lock.open("x") as stream:
-      stream.write(f"#427 chain timings pid:{os.getpid()}\n")
+      stream.write(f"#427 timings pid:{os.getpid()}\n")
   except FileExistsError:
     raise SystemExit(f"Another measurement holds {lock}") from None
   try:
@@ -46,14 +48,27 @@ def main() -> None:
         for revision in ("before", "after") if round_ % 2 == 0 else ("after", "before"):
           env = {**os.environ, "PYTHONPATH": f"{sources[revision]}:{ROOT}", "PYTHONHASHSEED": "0", "SCALY_VECTOR_LIBM": "glibc"}
           out = args.out / revision / f"round_{round_}.csv"
-          command = ["uv", "run", "--no-sync", "benchmarks/run.py", "sweep", "--workloads", "chain", "--sizes", "5,9", "--backends", "scaly"]
+          command = [
+            "uv",
+            "run",
+            "--no-sync",
+            "benchmarks/run.py",
+            "sweep",
+            "--workloads",
+            args.workloads,
+            "--sizes",
+            args.sizes,
+            "--backends",
+            "scaly",
+          ]
           subprocess.run([*command, "--headline", "--boost", "off", "--out", str(out)], check=True, cwd=ROOT, env=env)
   finally:
     lock.unlink()
   rows = [
     {"revision": revision, **row}
     for revision in ("before", "after")
-    for path in sorted((args.out / revision).glob("round_*.csv")) if not path.name.endswith(".summary.csv")
+    for path in sorted((args.out / revision).glob("round_*.csv"))
+    if not path.name.endswith(".summary.csv")
     for row in csv.DictReader(path.open())
   ]
   (args.out / "rows.json").write_text(json.dumps({"base": args.base, "rows": rows}, indent=2) + "\n")

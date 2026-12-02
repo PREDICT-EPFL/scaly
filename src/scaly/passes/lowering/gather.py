@@ -181,7 +181,7 @@ def lower_scatter_sum(ctx: LowerCtx, node: Expr, scatters: Sequence[Expr], read:
     repeated = len(set(idx.tolist())) != len(idx)
     irng = p.range_(iname, 0, len(idx), kind=RangeKind.REDUCE if repeated else RangeKind.GLOBAL)
     i = p.var(iname)
-    target = p.view(out, [ctx.index_at(idx, i)])
+    target = p.view(out, [ctx.index_at(idx, i, shared=True)])
     value = ctx.read_stored(leaf.args[2], kept, i)
     stmt = p.store(target, p.add(p.load(target), value) if add else value)
     if leaf.id in ctx.permutes:

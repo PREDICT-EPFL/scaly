@@ -47,10 +47,18 @@ Forward helpers planned by seed support (`plan_seed_map`, `_lower_supported_matm
   `a*b + a` the other way round, so a twentieth is the point where both classes pay at both sizes.
   The libm case and `cheap` are gone.
 - Composed tables for a gathered sum of scatters stay unconditional: they paid at every fraction
-  (0.82 and 0.91 of the dense buffer's time at 90%). npmpc N=100 grows from 133,543 to 161,426
-  bytes for it, from two tables per scatter.
+  (0.82 and 0.91 of the dense buffer's time at 90%). npmpc N=100 grows from 133,543 to 150,941
+  bytes for them, with the target tables shared (review). npmpc timings check it on the kernel
+  whose scatters need no table whole.
+- The values of a gathered scatter are demanded exactly where they land on a read entry (restored
+  after review: a stored product under such a scatter was computed at every row).
 
 ## Left out
 
 - Sparse compact maps and in-place carry bodies: no benchmark kernel has either (count 0).
 - Forward helpers planned by seed support: counts reported, path left to #71 (maintainer, 2026-12-01).
+- A gather evaluated inside its reader (`sc.gather(dense, read) * 2.0`) still reads the dense
+  buffer. Its reader's loop runs over the gather's entries and evaluates the gather at each, so
+  taking the scattered values straight would need the reader to iterate over the scatters instead,
+  a different lowering of the reader than the issue's assembly. No benchmark kernel has it: each
+  Hessian's assembly gather is stored.

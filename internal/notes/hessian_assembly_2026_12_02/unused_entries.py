@@ -33,7 +33,18 @@ from scaly.passes.lowering import lower_function
 from scaly.passes.lowering import calls, contraction, ctx, demand, gather, plans, reduce
 from scaly.passes.lowering.fusion import scatter_targets
 
-CELLS = (("chain", 5), ("chain", 9), ("race_cars", 5), ("npmpc_jac", 100), ("npmpc", 100), ("chain_jac", 5))
+CELLS = (
+  ("chain", 5),
+  ("chain", 9),
+  ("race_cars", 5),
+  ("race_cars_jac", 5),
+  ("npmpc_jac", 100),
+  ("npmpc", 100),
+  ("npmpc_decoder", 128),
+  ("npmpc_decoder_jac", 128),
+  ("chain_jac", 5),
+  ("unbumpercars", 8),
+)
 PATHS = ("sparse_compact_maps", "seed_support", "in_place_carry")
 FIELDS = ("procedures", "nodes", "computed", "unused")
 EMPTY = np.empty(0, dtype=np.int64)

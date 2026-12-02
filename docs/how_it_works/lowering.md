@@ -121,14 +121,19 @@ gather at the end of a chain reaches back to the values it needs.
 
 When the loop cannot reach the entries used by arithmetic on its counter, as it
 reaches every fifth entry above, it reads them from a table. That costs a load
-per entry and stops the compiler from vectorizing the loop. An axis reduction,
-or a product with a vector operand, is still computed only where it is read,
-since each entry it skips saves a whole dot product. An elementwise value that
-calls a function such as `sin` or `exp` is computed only where it is read when
-that skips at least a third of its entries. Every other value, including a
-product of two matrices, which is vectorized along its columns when computed
-whole, is narrowed only when it needs no table it did not already need.
+per entry and stops the compiler from vectorizing the loop. Timings on the
+reference machine decide when it still pays. An axis reduction, or a product
+with a vector operand, is computed only where it is read, since each entry it
+skips saves a whole dot product. A product of two matrices is computed only
+where it is read when that is a tenth of its entries or fewer, one dot per
+entry, and an elementwise value when that is a twentieth or fewer. Every other
+value is narrowed only when it needs no table it did not already need.
 Otherwise it is computed whole in one contiguous loop.
+
+A gather that reads a sum of scatters into zeros, as a sparse Hessian's
+assembly does, takes each scattered value straight from where it is computed.
+No buffer of the sum's size is formed, and the values that land on no read
+entry are not computed.
 
 Sparse values and the forward-mode helpers that skip known zeros of their seeds
 keep computing every entry they store. A known zero in a dense value is not

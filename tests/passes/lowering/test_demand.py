@@ -109,16 +109,29 @@ def test_a_product_read_through_a_gather_computes_only_the_gathered_entries() ->
 
 
 @needs_cc
-def test_a_product_of_two_matrices_read_at_a_tenth_of_its_entries_computes_one_dot_per_entry() -> None:
+@pytest.mark.parametrize(("read", "multiplies"), [(204, 204 * 32), (410, 2048 * 32)])
+def test_a_product_of_two_matrices_narrows_through_a_table_at_a_tenth_of_its_entries(read: int, multiplies: int) -> None:
   """#427's measured threshold: a product of two matrices read through a table at a tenth of its
-  entries or fewer computes each read entry alone, as one scalar dot."""
-  picks = np.sort(np.random.default_rng(427).choice(2048, 204, replace=False))
+  entries or fewer computes each read entry alone, as one scalar dot, and at a fifth, where the
+  study found the table slower, computes every entry."""
+  picks = np.sort(np.random.default_rng(427).choice(2048, read, replace=False))
   shapes = ((32, 32), (32, 64))
-  fn = _function("dots", shapes, lambda a, b: sc.gather((a @ b).reshape((2048,)), picks))
+  fn = _function(f"dots_{read}", shapes, lambda a, b: sc.gather((a @ b).reshape((2048,)), picks))
   _check(fn, shapes, lambda a, b: (a @ b).reshape(-1)[picks])
   proc = _lowered_checked(fn)
-  assert _flops(proc, ProgramOp.MUL) == 204 * 32
-  assert any(node.op == ProgramOp.ASSIGN for node in walk_program(proc))
+  assert _flops(proc, ProgramOp.MUL) == multiplies
+  assert read == 410 or any(node.op == ProgramOp.ASSIGN for node in walk_program(proc))
+
+
+@needs_cc
+@pytest.mark.parametrize(("read", "sines"), [(4, 4), (30, 100)])
+def test_an_elementwise_value_narrows_through_a_table_at_a_twentieth_of_its_entries(read: int, sines: int) -> None:
+  """#427's measured threshold: a stored sine read through a table at a twentieth of its entries or
+  fewer computes those alone, and at 30%, where the study found the table slower, all of them."""
+  picks = np.sort(np.random.default_rng(read).choice(100, read, replace=False))
+  fn = _function(f"sines_{read}", ((100,),), lambda x: sc.gather(x.sin(), picks) + sc.gather(x.sin(), picks[::-1]))
+  _check(fn, ((100,),), lambda x: np.sin(x)[picks] + np.sin(x)[picks[::-1]])
+  assert _flops(_lowered_checked(fn), ProgramOp.SIN) == sines
 
 
 _SCATTERED = np.array([1, 4, 5, 8, 9, 11])
@@ -228,7 +241,7 @@ def test_the_sampled_adjoint_is_the_product_at_its_demanded_entries(monkeypatch)
   programs = []
   for demand in (True, False):
     if not demand:
-      monkeypatch.setattr(ctx, "plan_demand", lambda *args: {})
+      monkeypatch.setattr(ctx, "plan_demand", lambda *args, **kwargs: {})
     seen: dict[str, ProgramNode] = {}
     lower_function(fn, observe=seen.__setitem__)
     programs.append(format_program(seen["lowered"]))
@@ -323,6 +336,20 @@ def test_a_gather_reads_scattered_values_from_their_source() -> None:
   proc = _lowered_checked(assemble)
   assert all(math.prod(buffer.attrs["shape"]) < 20 for buffer in _privates(proc))
   assert (_flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS)) == (3, 3)
+
+
+@needs_cc
+def test_a_gathered_scatter_stores_values_computed_only_where_they_are_read() -> None:
+  """A product stored under a scatter that a gather reads in place is computed at the rows whose
+  values land on a read entry, three of six, as a gather of the product would compute them."""
+  place_a, place_b = np.array([0, 3, 7, 12, 13, 19]), np.array([1, 5, 8, 14, 17, 18])
+  read, v = np.array([3, 14, 0, 13, 8, 1]), np.arange(1.0, 6.0)
+  shapes = ((6, 5), (6, 5))
+  fn = _function(
+    "stored_values", shapes, lambda a, b: sc.gather(_scatter_zero(a @ sc.const(v), place_a, 20) + _scatter_zero(b.sum(axis=1), place_b, 20), read)
+  )
+  _check(fn, shapes, lambda a, b: (np.bincount(place_a, a @ v, 20) + np.bincount(place_b, b.sum(axis=1), 20))[read])
+  assert _flops(_lowered_checked(fn), ProgramOp.MUL) == 3 * 5
 
 
 @needs_cc

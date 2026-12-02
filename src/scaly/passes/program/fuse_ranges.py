@@ -535,11 +535,11 @@ def _fuse(proc: ProgramNode, procs: dict[str, ProgramNode]) -> ProgramNode:
       continue
     output = cells[name]
     untripped = output.order[output.trips[output.order] == no_trip]
-    for ps in groups([output.values[untripped]], len(untripped)) or [] if len(untripped) else []:
-      value, count = values[int(output.values[untripped[ps[0]]])], np.arange(len(ps))
+    for ps in (groups([output.values[untripped]], len(untripped)) or []) if len(untripped) else []:
+      value, lane = values[int(output.values[untripped[ps[0]]])], np.arange(len(ps))
       positions = output.positions[untripped[ps]]
-      replacements = {load: p.load(rebuild_program(load.args[0], (index_expr(offsets[positions], count),))) for load, offsets in value.loads.items()}
-      store = p.store(p.view(declarations[name], [index_expr(untripped[ps], count)]), rewrite_value(value.node, replacements))
+      replacements = {load: p.load(rebuild_program(load.args[0], (index_expr(offsets[positions], lane),))) for load, offsets in value.loads.items()}
+      store = p.store(p.view(declarations[name], [index_expr(untripped[ps], lane)]), rewrite_value(value.node, replacements))
       unmapped.append(p.for_(p.range_(coordinate, 0, len(ps), kind=p.RangeKind.GLOBAL), [store]))
     indices = output.order[output.trips[output.order] != no_trip]
     if not len(indices):
