@@ -84,7 +84,7 @@ None yet.
 | P6b | `#71 P6b: affine derivative maps and seed-axis lanes` | `ted/affine-derivative-maps` | 2026-12-02 |
 | P2b | `#71 P2b: partial sums for the remaining reductions` | `ted/remaining-partial-sums` | 2026-12-02 |
 
-Reviews done: Opus (xhigh) and sol (bug hunt) on #552, #553 and #554, fixes confirmed; Fable (low) on #549. #555 is reviewed after its timing picks a rule. #556: Opus (xhigh) review and sol bug hunt running.
+Reviews done: Opus (xhigh) and sol (bug hunt) on #552, #553 and #554, fixes confirmed; Fable (low) on #549. #555 is reviewed after its timing picks a rule. #556: sol bug hunt found nothing (1,202 NumPy comparisons over both dialects and lanes 1/2/4/8/auto); Opus (xhigh) review running.
 
 To file at the end: the `c` dialect's `memset` over interleaved lane scratch (pre-existing, found by #553's bug hunt).
 
