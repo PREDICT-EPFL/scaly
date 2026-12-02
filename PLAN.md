@@ -16,9 +16,9 @@ State: `todo`, `running`, `merged-here` (on this branch), `pr` (its own pull req
 
 | Part | Examples served | Owns | Snapshots | State |
 | --- | --- | --- | --- | --- |
-| P1 Sign of a zero sum | *The sign of a zero sum is not specified* | `tests/passes/lowering/test_reduce.py` (one test), `internal/notes/compiler_run_2026_11_10/tensor_operations/checks.py`, `docs/how_it_works/lowering.md` (*Arithmetic semantics*) | byte-identical | pr #549 (`ted/issue-71-signed-zero`), in review |
+| P1 Sign of a zero sum | *The sign of a zero sum is not specified* | `tests/passes/lowering/test_reduce.py` (one test), `internal/notes/compiler_run_2026_11_10/tensor_operations/checks.py`, `docs/how_it_works/lowering.md` (*Arithmetic semantics*) | byte-identical | pr #549 (`ted/issue-71-signed-zero`), ready, reviewed |
 | P2 Loaded-bound reductions and float32 lanes | *Lanes on a reduction whose bounds are loaded* (loaded bounds, float32) | `passes/lowering/schedule.py`, loaded-bound guards in `passes/program/widen_ranges.py`, tests | byte-identical | merged-here; pr #552 (`ted/issue-71-loaded-reductions`), in review |
-| P3 Nested lifetimes | *Temporaries inside a nest share storage by lifetime* | `passes/program/pack_workspace.py`, tests | regenerates | running |
+| P3 Nested lifetimes | *Temporaries inside a nest share storage by lifetime* | `passes/program/pack_workspace.py`, tests | byte-identical | merged-here; pr #553 (`ted/issue-71-nested-lifetimes`), in review |
 | P4 Carried loop body | *A carried loop is vectorized inside one trip only* | the `auto_scalarize` choice for a carried body callee (`passes/lowering/calls.py`, `ctx.py::lower_function`), `tests/passes/test_carried_ranges.py` | probably regenerates | running |
 | P5 Transposed operand by strides | *A transposed operand is read in place or copied by its strides* | `passes/lowering/contraction.py`, `passes/lowering/fusion.py` (transpose materialization only) | regenerates | todo |
 | P6 Lanes over nests | *Strided slice copies and broadcasts become nests again*, *Derivative index maps stay affine*, seed-axis lanes | `passes/program/widen_ranges.py`, `passes/lowering/movement.py::_lower_slice`, `passes/lowering/elementwise.py`, `tests/passes/lowering/test_nest.py` | regenerates | todo, after P2 |
@@ -44,6 +44,10 @@ unused-entry counts of the three helpers and edits `demand.py`, `gather.py` and 
   sums follows the requested lane count (4 under `auto`); the partial sums are scalars in the
   kernel's dtype. Alternative: fix the width during lowering in `schedule.py`, as #45 does for its
   output-axis lanes.
+- P3 (implementer's choice): promoted lane buffers count as iteration-local inside a mapped scope,
+  and a smaller slot of lane buffers may live in the unused suffix of a larger slot when no buffer
+  live at the same time reaches that offset. Alternative: reorder whole-slot assignment, which
+  cannot reduce horizon 6.
 - P4 found the cause on main: callees are lowered with `auto_scalarize=True`, the root without, so a
   carried body is scalarized and its trip axis cannot take lanes.
 
@@ -63,10 +67,10 @@ None yet.
 | Part | Thread | Branch | Started |
 | --- | --- | --- | --- |
 | P2 | `#71 P2: lanes on loaded-bound reductions` | `ted/loaded-reduction-lanes` | 2026-12-02, done, merged here |
-| P3 | `#71 P3: nested lifetimes in pack_workspace` | its own worktree | 2026-12-02 |
+| P3 | `#71 P3: nested lifetimes in pack_workspace` | `ted/reuse-nested-temporaries` | 2026-12-02, done, merged here |
 | P4 | `#71 P4: lanes inside one carried trip` | its own worktree | 2026-12-02 |
 
-Reviews running: Fable (low) on #549; Opus (xhigh) and sol (bug hunt) on #552.
+Reviews running: Opus (xhigh) and sol (bug hunt) on #552 and on #553. #549 reviewed by Fable (low), fixes confirmed.
 
 ## Validation
 
