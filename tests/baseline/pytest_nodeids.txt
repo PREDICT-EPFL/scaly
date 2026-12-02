@@ -4818,7 +4818,8 @@ tests/passes/lowering/test_reduce.py::test_mean_dtype_matches_numpy[bool]
 tests/passes/lowering/test_reduce.py::test_mean_dtype_matches_numpy[float32]
 tests/passes/lowering/test_reduce.py::test_mean_dtype_matches_numpy[int32]
 tests/passes/lowering/test_reduce.py::test_mean_dtype_matches_numpy[int64]
-tests/passes/lowering/test_reduce.py::test_no_axis_sum_keeps_numpy_signed_zero
+tests/passes/lowering/test_reduce.py::test_no_axis_sum_matches_numpy_up_to_the_sign_of_zero[block]
+tests/passes/lowering/test_reduce.py::test_no_axis_sum_matches_numpy_up_to_the_sign_of_zero[scalar]
 tests/passes/lowering/test_reduce.py::test_reverse_broadcast_evaluates_only_the_known_support
 tests/passes/lowering/test_reduce.py::test_sparse_extrema_full_partial_and_absent_rows[block]
 tests/passes/lowering/test_reduce.py::test_sparse_extrema_full_partial_and_absent_rows[scalar]

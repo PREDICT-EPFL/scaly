@@ -21,6 +21,7 @@ def compiled(build, shape, lowering):
   return ConcreteFunction._from_exprs("check", [x], [build(x).with_lowering(lowering)], ["x"], ["y"])
 
 
+# The sign of a zero result is not specified (roadmap decision 13), so values are compared without it.
 print("== 1. signed zeros through sums, against NumPy ==")
 zeros = {
   "sum(axis=()) of [-0, 0, 1]": (np.array([-0.0, 0.0, 1.0]), lambda x: x.sum(axis=())),
@@ -32,8 +33,8 @@ for label, (value, build) in zeros.items():
   want = np.asarray(build(value))
   for lowering in ("auto", "block", "scalar"):
     got = np.asarray(compiled(build, value.shape, lowering)(value))
-    same = np.array_equal(got, want) and np.array_equal(np.signbit(got), np.signbit(want))
-    print(f"{label:30} {lowering:6} scaly {got.tolist()!s:14} numpy {want.tolist()!s:14} {'same bits' if same else 'the sign of zero differs'}")
+    same = np.array_equal(got, want)
+    print(f"{label:30} {lowering:6} scaly {got.tolist()!s:14} numpy {want.tolist()!s:14} {'same value' if same else 'DIFFERENT VALUE'}")
 
 print("\n== 2. which forward rule a seed batch takes through a product ==")
 taken = []
