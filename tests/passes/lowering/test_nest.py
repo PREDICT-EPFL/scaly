@@ -142,13 +142,16 @@ def test_broadcasts_lower_to_affine_nests(case) -> None:
 
 
 def test_strided_slice_copies_in_an_affine_nest() -> None:
-  (copy,) = _nests(_lowered(_compiled("nest_slice", ((7, 27),), lambda a: a[:, 9:18])))
+  fn = _compiled("nest_slice", ((7, 27),), lambda a: a[:, 9:18])
+  (copy,) = _nests(_lowered(fn))
   row, col = _loops(copy)
   assert [r.args[1].attrs["value"] for r in (row, col)] == [7, 9]
   row_name, col_name = (r.attrs["name"] for r in (row, col))
   assert _strides(copy, "x0") == [{row_name: 27, col_name: 1}]
   assert _strides(copy, "y") == [{row_name: 9, col_name: 1}]
   assert not _divides(copy)
+  (chunk,) = [n for n in walk_program(lower_function(fn, lanes=8)) if n.attrs.get("vector_helper")]
+  assert chunk.attrs["vector_count"] == 63
 
 
 @needs_cc
@@ -203,14 +206,16 @@ def test_leading_seed_matvec_matches_numpy(isolated_cache) -> None:
 def test_leading_seed_matvec_access_maps() -> None:
   """Seeds are a batch axis and are read directly by the product's reduction."""
   proc = _lowered(_leading_seed_matvec())
-  (product,) = (s for s in _nests(proc) if [r.attrs["kind"] for r in _loops(s)] == [RangeKind.GLOBAL] * 2)
+  (product,) = (s for s in _nests(proc) if _strides(s, "S"))
+  assert [r.attrs["kind"] for r in _loops(product)] == [RangeKind.GLOBAL] * 2
   assert not _divides(product)
   batch, _ = (r.attrs["name"] for r in _loops(product))
   assert _strides(product, "S") == [{batch: 5}]
   assert any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "A" for n in walk_program(product))
   (tangent,) = (s for s in _nests(proc) if any(v.op == ProgramOp.VIEW and v.attrs["buffer"] == "t" for v in walk_program(s)))
-  (rng,) = _loops(tangent)
-  assert int(rng.args[1].attrs["value"]) == 12 and _strides(tangent, "t") == [{rng.attrs["name"]: 1}]
+  seed, row = _loops(tangent)
+  assert [r.args[1].attrs["value"] for r in (seed, row)] == [3, 4]
+  assert _strides(tangent, "t") == [{seed.attrs["name"]: 4, row.attrs["name"]: 1}]
 
 
 @needs_cc
