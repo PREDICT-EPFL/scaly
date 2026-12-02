@@ -170,8 +170,11 @@ def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("out_dir", type=Path, help="new directory for source, logs and results")
   parser.add_argument("--lanes", type=lambda value: value if value == "auto" else int(value), default="auto", choices=(1, 2, 4, 8, "auto"))
+  parser.add_argument("--base-ref", default=REFS["base"])
+  parser.add_argument("--head-ref", default=REFS["head"])
   parser.add_argument("--kernel", choices=KERNELS, help=argparse.SUPPRESS)
   args = parser.parse_args()
+  REFS.update(base=args.base_ref, head=args.head_ref)
   out = args.out_dir.resolve()
   if args.kernel:
     run_cell(out, args.kernel, args.lanes)
