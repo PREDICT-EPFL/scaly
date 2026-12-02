@@ -378,9 +378,9 @@ widening produce these kinds:
 
 The C renderer emits a `global` or `reduce` loop as a plain `for`. The kind
 matters to the passes. Loop fusion leaves `reduce` loops alone, and lane
-widening splits an independent loop, or a reduction whose order it can keep,
-into `serial` chunks of `vector` lanes, and splits a sum whose bounds are loaded
-from a table into one partial sum per lane. With
+widening splits an independent loop or an ordered reduction into `serial`
+chunks of `vector` lanes. It gives sums and extrema with table-loaded bounds
+one accumulator per lane and a remainder loop. With
 `lanes=4`, the loop of `x.sin() * x` over 64 elements becomes this (trimmed to
 the loop headers):
 
