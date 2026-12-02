@@ -56,6 +56,7 @@ unused-entry counts of the three helpers and edits `demand.py`, `gather.py` and 
   the compiler's monotone pattern tables), and reassociation overflowing to infinity where the
   reference order stays finite (allowed by decision 13; stated in the description).
 - P6a (orchestrator's choice): variant B, plain nests widened by the existing rules, goes forward. It removes #275's workaround with no new widening code and keeps `/` and `%` out of the nests, as *Derivative index maps stay affine* wants. Variant A re-linearized marked nests before widening (about 60 more lines); its resync counts were similar and neither showed #275's replay. The three-way timing in P9 can still overturn this. Alternative: A, if it is measurably faster on unbumpercars C=8.
+- #556 (orchestrator's choice, from its review): every elementwise operation lowers to a nest over its output and `_merge` folds same-shape kernels back into one loop, so a broadcast or slice fused into its reader stops dividing too. Alternative: nests only when an operand broadcasts, which left `a[:, 9:18].sin()` dividing.
 - P4 found the cause on main: callees are lowered with `auto_scalarize=True`, the root without, so a
   carried body is scalarized and its trip axis cannot take lanes.
 
@@ -84,7 +85,9 @@ None yet.
 | P6b | `#71 P6b: affine derivative maps and seed-axis lanes` | `ted/affine-derivative-maps` | 2026-12-02 |
 | P2b | `#71 P2b: partial sums for the remaining reductions` | `ted/remaining-partial-sums` | 2026-12-02 |
 
-Reviews done: Opus (xhigh) and sol (bug hunt) on #552, #553 and #554, fixes confirmed; Fable (low) on #549. #555 is reviewed after its timing picks a rule. #556: sol bug hunt found nothing (1,202 NumPy comparisons over both dialects and lanes 1/2/4/8/auto); Opus (xhigh) review running.
+Reviews done: Opus (xhigh) and sol (bug hunt) on #552, #553 and #554, fixes confirmed; Fable (low) on #549. #555 is reviewed after its timing picks a rule. #556: sol bug hunt found nothing (1,202 NumPy comparisons over both dialects and lanes 1/2/4/8/auto); Opus (xhigh) review found nine items (notes measured the integration branch, a local-only hash, a stale docs listing, a lanes test whose cells mostly get no lanes, fused broadcasts still dividing), fixes running in `#556 fixes: review findings on nests`.
+
+For the closing part: update `internal/notes/core_compiler_roadmap.md` (two passages still describe the flat slice and broadcast form) once #556's timing passes.
 
 To file at the end: the `c` dialect's `memset` over interleaved lane scratch (pre-existing, found by #553's bug hunt).
 
