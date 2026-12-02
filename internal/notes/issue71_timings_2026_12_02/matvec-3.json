@@ -1,0 +1,21 @@
+{
+  "cpu_time_ns": {
+    "base": {
+      "mapped": 20018.654662840745,
+      "explicit_product": 153861.3457207207
+    },
+    "head": {
+      "mapped": 17580.328497540053,
+      "explicit_product": 151686.10834236187
+    }
+  },
+  "mapped_over_explicit": {
+    "base": 0.13010840746952343,
+    "head": 0.11589939704867712
+  },
+  "head_over_base": {
+    "mapped": 0.8781973011489733,
+    "explicit_product": 0.9858623530934976
+  },
+  "head_within_2x": true
+}
