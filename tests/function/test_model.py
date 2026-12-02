@@ -5,6 +5,7 @@ import pytest
 
 from scaly.function.model import as_concrete
 from scaly.function.concrete import ConcreteFunction
+from scaly.solvers.model import SolverDescriptor
 import scaly as sc
 from scaly.ir.expr import topo
 
@@ -48,11 +49,11 @@ def test_declaration_rejects_wrong_body_arity() -> None:
 def test_build_takes_trees_and_records_descriptor_and_role() -> None:
   x = sc.sym("x", 2)
   input_tree, output_tree = sc.group(sc.arg("x", 2)), sc.arg("y", 2)
-  descriptor = object()
-  fn = ConcreteFunction.build("built", input_tree, [x], output_tree, [x.cos()], descriptor=descriptor, role="forward")  # ty: ignore[invalid-argument-type]
+  descriptor = SolverDescriptor("built", "sqp", 2, 0, 0, (), (), (), 1)
+  fn = ConcreteFunction.build("built", input_tree, [x], output_tree, [x.cos()], descriptor=descriptor, role="forward")
   assert (fn.descriptor, fn.role, fn.input_names, fn.output_names) == (descriptor, "forward", ("x",), ("y",))
-  np.testing.assert_allclose(fn(np.array([0.1, 0.2])), np.cos([0.1, 0.2]))
   assert fn._replace(name="renamed").descriptor is descriptor
+  np.testing.assert_allclose(fn._replace(descriptor=None)(np.array([0.1, 0.2])), np.cos([0.1, 0.2]))
   with pytest.raises(ValueError, match="output tree"):
     ConcreteFunction.build("bad", input_tree, [x], sc.arg("y", 3), [x])
   with pytest.raises(ValueError, match="non-input"):

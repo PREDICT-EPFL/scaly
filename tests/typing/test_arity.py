@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, assert_type
 
 import numpy as np
+from scipy import sparse
 
 import scaly as sc
 from scaly.function import Tree
@@ -427,3 +428,12 @@ if TYPE_CHECKING:
       np.ndarray,
     ],
   )
+
+  carry = sc.sym("carry", 3)
+  assert_type(sc.scan(square, carry, length=4), tuple[sc.Expr, tuple[()]])
+  assert_type(sc.scan(duplicate, carry, length=4), tuple[sc.Expr, tuple[sc.Expr]])
+  assert_type(sc.while_loop(square, square, carry, max_iter=4), tuple[sc.Expr, sc.Expr])
+  assert_type(sc.cond(sc.sym("which", ()), (square, square), carry), sc.Expr)
+  carry + object()  # ty: ignore[unsupported-operator]
+  carry @ sparse.eye_array(3, format="csc")  # ty: ignore[unsupported-operator]
+  carry[1.5]  # ty: ignore[invalid-argument-type]

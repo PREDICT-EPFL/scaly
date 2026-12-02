@@ -44,10 +44,10 @@ if TYPE_CHECKING:
   from ..function.concrete import ConcreteFunction
   from ..function.extern import _Extern
 
-type ExprLike = Expr | ArrayLike | SparseArray
-"""An operand: an ``Expr``, or a NumPy, Python or SciPy sparse value that becomes a constant."""
-type IndexItem = int | np.integer | slice | EllipsisType | None
-type Index = IndexItem | tuple[IndexItem, ...]
+type ExprLike = Expr | ArrayLike
+"""An operand: an ``Expr``, or a NumPy or Python value that becomes a constant."""
+type _IndexItem = int | np.integer | slice | EllipsisType | None
+type Index = _IndexItem | tuple[_IndexItem, ...]
 """A static index for ``Expr.__getitem__``: integers, slices, ``...`` and ``None``."""
 
 
@@ -1052,7 +1052,7 @@ def invocation_key(node: Expr) -> tuple[ExprOp, tuple[int, ...], tuple[int, ...]
   return node.op, tuple(id(callee) for callee in callees_of(node)), tuple(arg.id for arg in node.args), _attrs_key(attrs)
 
 
-def as_expr(x: ExprLike) -> Expr:
+def as_expr(x: ExprLike | SparseArray) -> Expr:
   return x if isinstance(x, Expr) else Expr.const(x)
 
 
@@ -1994,7 +1994,7 @@ def values(value: ExprLike) -> Expr:
   return Expr(ExprOp.VALUES, (x,), TensorType(x.type.storage_shape, x.type.dtype, x.type.diff), lowering=x.lowering)
 
 
-def to_dense(value: ExprLike) -> Expr:
+def to_dense(value: ExprLike | SparseArray) -> Expr:
   """Return a dense tensor with zeros outside the pattern. A dense tensor is returned unchanged."""
   x = as_expr(value)
   if x.type.pattern is None:

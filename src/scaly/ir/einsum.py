@@ -7,9 +7,10 @@ import string
 import numpy as np
 
 from .expr import Expr, ExprLike, as_expr, matmul
+from .layout import SparseArray
 
 
-def einsum(spec: str, *operands: ExprLike) -> Expr:
+def einsum(spec: str, *operands: ExprLike | SparseArray) -> Expr:
   """Contract labelled axes, with NumPy's string subscript and broadcasting rules.
 
   A label repeated within one operand selects a diagonal, and ``...`` stands for

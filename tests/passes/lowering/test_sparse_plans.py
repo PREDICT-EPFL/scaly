@@ -244,7 +244,8 @@ def test_sparse_slice_of_stack_keeps_its_stored_type():
   fn = sc.function(sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern)), name="sparse_slice_stack")(
     lambda x: sc.stack((x, -x))[:, 0, :].block()
   )
-  result = fn(sparse.eye_array(2, format="csc"))
+  # The types name the COO, CSR and CSC arrays that Scaly returns; other formats such as DIA still convert.
+  result = fn(sparse.eye_array(2))  # ty: ignore[no-matching-overload]
   assert isinstance(result, sparse.sparray)
   np.testing.assert_array_equal(sparse.coo_array(result).toarray(), [[1, 0], [-1, 0]])
 

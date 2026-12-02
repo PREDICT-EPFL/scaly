@@ -28,6 +28,10 @@ interfaces for inspecting or extending the compiler.
       show_signature: false
       heading: "const(value, *, dtype=None, pattern=None)"
 
+::: scaly.ir.expr.ExprLike
+
+::: scaly.ir.expr.Index
+
 ::: scaly.ir.expr.ExprOp
     options:
       show_source: false

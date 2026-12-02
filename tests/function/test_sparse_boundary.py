@@ -9,7 +9,8 @@ from scipy import sparse
 
 import scaly as sc
 from scaly.function.sugar import _view_window
-from scaly.ir.layout import LeafLayout, SparseLayout
+from scaly.function.tree import NumericalArray
+from scaly.ir.layout import Layout, LeafLayout, SparseLayout
 from scaly.ir.types import CanonicalPattern, SparsityPattern
 
 
@@ -366,7 +367,7 @@ def test_sparse_custom_rules_preserve_boundaries_and_reject_different_patterns()
 
 
 @pytest.mark.parametrize("input_order,output_order", [(COORDINATE_LAYOUT, "csr"), ("csc", COORDINATE_LAYOUT)])
-def test_sparse_derived_results_inherit_the_primal_leaf_layout(input_order, output_order):
+def test_sparse_derived_results_inherit_the_primal_leaf_layout(input_order: Layout, output_order: Layout):
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
   inp = sc.arg("x", type_, layout=input_order)
   out = sc.arg("y", type_, layout=output_order)
@@ -375,7 +376,7 @@ def test_sparse_derived_results_inherit_the_primal_leaf_layout(input_order, outp
   source = sparse.coo_array(([0.2, -0.5, 1.2, 0.7], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   seed = sparse.coo_array(([1.0, -2.0, 0.0, 3.0], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   expected = np.cos(source.toarray()) * seed.toarray()
-  cases: list[tuple[sc.Function[Any, Any, sc.Expr, np.ndarray], LeafLayout, tuple[sparse.coo_array, ...], np.ndarray]] = [
+  cases: list[tuple[sc.Function[Any, Any, sc.Expr, NumericalArray], LeafLayout, tuple[sparse.coo_array, ...], np.ndarray]] = [
     (sc.forward(stage), out.layouts[0], (source, seed), expected),
     (sc.adjoint(stage), inp.layouts[0], (source, seed), expected),
     (sc.gradient(objective), inp.layouts[0], (source,), 2 * source.toarray()),

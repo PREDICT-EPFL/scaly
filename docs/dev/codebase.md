@@ -136,7 +136,7 @@ one, never a higher one.
 | --- | --- | --- |
 | 0 | `utils/*` | Leaves. Environment, identifier spelling and file parsing; no scaly concepts. |
 | 1 | `ir/*` | The vocabulary. Both dialects, their verifiers, their text, and the machinery for defining passes. |
-| 2 | `passes/affine`, `passes/arith`, `passes/expr`, `ad/rules`, `ad/sparsity`, `solvers/{stats,stages}`, `linalg/symbolic` | Above import layer 1 but below the frontend: index-map recovery, shared arithmetic identities, expression rewrites, the elementwise table, structural sparsity, solver statistics, stage layouts and the symbolic analysis of sparse factorizations. Nothing here knows what a `Function` is. |
+| 2 | `passes/affine`, `passes/arith`, `passes/expr`, `ad/rules`, `ad/sparsity`, `solvers/{stats,stages}`, `linalg/symbolic` | Above import layer 1 but below the frontend: index-map recovery, shared arithmetic identities, expression rewrites, the elementwise table, structural sparsity, solver statistics, stage layouts and the symbolic analysis of sparse factorizations. Nothing here imports `Function` at run time. |
 | 3 | `function/{model,concrete,tree,digest,extern}` | Function declarations, concrete graph instances, typed trees over import layer 1, external declarations, and the digest of a graph. |
 | 4 | `ad/{forward,reverse,calls,helpers,derivatives,sparse}`, `function/sugar` | Differentiation, which has to look inside a callee, and the one builder that does too (`vmap`). |
 | 5 | `function/{factory,api}`, the rest of `solvers/`, the rest of `linalg/` | The user-facing request layer: typed derivative specs, the decorator, the solver builders, and the library Functions built with them. |
@@ -183,9 +183,11 @@ recording for an application that never uses visualization.
 does not see this dependency. If you change those attributes, update the renderer and run
 `tests/viz/test_assembly.py` too.
 
-`ir/expr.py`, `ir/support.py` and `ad/sparsity.py` import `ConcreteFunction` and `_Extern` only
-under `TYPE_CHECKING`, to annotate the callees whose graphs and custom rules they read. They run
-without the frontend, and ty checks those reads against the frontend's types.
+`ir/expr.py`, `ir/support.py` and `ad/sparsity.py` import `ConcreteFunction`, and the first and
+last also `_Extern`, only under `TYPE_CHECKING`, to annotate the callees whose graphs and custom
+rules they read. `function/concrete.py` imports `SolverDescriptor` the same way to type
+`ConcreteFunction.descriptor`. These modules run without the import they name, and ty checks
+their reads against its types.
 
 ## Where to add things
 

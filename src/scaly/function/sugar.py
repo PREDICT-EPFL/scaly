@@ -18,7 +18,10 @@ from .tree import Tree, _G, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
 from .concrete import ConcreteFunction
 
 
-def _mapped_call(callee: Function[Any, Any, Any, Any] | ConcreteFunction[Any, Any, Any, Any], length: int, inputs: Any, output: int = 0) -> Expr:
+type _Callee[SO] = Function[Any, Any, SO, Any] | ConcreteFunction[Any, Any, SO, Any]
+
+
+def _mapped_call(callee: _Callee[Any], length: int, inputs: Any, output: int = 0) -> Expr:
   """Create an independent ``ExprOp.LOOP`` node: ``length`` independent calls of ``callee``.
 
   ``inputs`` holds one ``(outer, start, stride)`` per callee input, in order. The i-th call reads
@@ -371,7 +374,7 @@ def _cond_node(branches: tuple[ConcreteFunction, ...], args: tuple[Expr, ...], o
   return Expr(ExprOp.COND, args, replace(type_, diff=diff), attrs={"branches": branches, "output": output}, lowering=common_lowering(*args))
 
 
-def cond[SO](selector: ExprLike, branches: tuple[_Body[SO], ...], *operands: Any) -> SO:
+def cond[SO](selector: ExprLike, branches: tuple[_Callee[SO], ...], *operands: Any) -> SO:
   """Call the branch selected by a scalar boolean or integer, with ``operands`` as its inputs.
 
   False selects branch zero and True selects branch one. A boolean requires exactly two
@@ -459,12 +462,9 @@ def _symbolic(item: Any) -> Any:
   return item if isinstance(item, Expr) else Expr.const(item)
 
 
-type _Body[SO] = Function[Any, Any, SO, Any] | ConcreteFunction[Any, Any, SO, Any]
-
-
 def _loop(
-  body: _Body[Any],
-  cond: _Body[Any] | None,
+  body: _Callee[Any],
+  cond: _Callee[Any] | None,
   init: Any,
   xs: tuple[Any, ...],
   length: int,
@@ -527,7 +527,7 @@ def _loop(
 
 @overload
 def scan(
-  body: _Body[Expr],
+  body: _Callee[Expr],
   init: Expr,
   xs: tuple[Any, ...] = (),
   *,
@@ -542,7 +542,7 @@ def scan(
 
 @overload
 def scan[Y](
-  body: _Body[tuple[Expr, Y]],
+  body: _Callee[tuple[Expr, Y]],
   init: Expr,
   xs: tuple[Any, ...] = (),
   *,
@@ -557,7 +557,7 @@ def scan[Y](
 
 @overload
 def scan(
-  body: _Body[Any],
+  body: _Callee[Any],
   init: Any,
   xs: tuple[Any, ...] = (),
   *,
@@ -571,7 +571,7 @@ def scan(
 
 
 def scan(
-  body: _Body[Any],
+  body: _Callee[Any],
   init: Any,
   xs: tuple[Any, ...] = (),
   *,
@@ -608,8 +608,8 @@ def scan(
 
 @overload
 def while_loop(
-  cond: _Body[Expr],
-  body: _Body[Expr],
+  cond: _Callee[Expr],
+  body: _Callee[Expr],
   init: Expr,
   *,
   max_iter: int,
@@ -621,8 +621,8 @@ def while_loop(
 
 @overload
 def while_loop(
-  cond: _Body[Any],
-  body: _Body[Any],
+  cond: _Callee[Any],
+  body: _Callee[Any],
   init: Any,
   *,
   max_iter: int,
@@ -633,8 +633,8 @@ def while_loop(
 
 
 def while_loop(
-  cond: _Body[Any],
-  body: _Body[Any],
+  cond: _Callee[Any],
+  body: _Callee[Any],
   init: Any,
   *,
   max_iter: int,

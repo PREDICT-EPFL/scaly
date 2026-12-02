@@ -138,7 +138,8 @@ def test_solver_interface_is_static(backend: str, monkeypatch: pytest.MonkeyPatc
     descriptor = solver_descriptor(solve.function.instantiate())
     assert not any(option.name in (b"sparse", b"qp") for option in descriptor.runtime_options)
     if backend == "piqp":
-      assert (descriptor.P_sparsity is not None) == sparse and descriptor.oracle is not None
+      assert (descriptor.P_sparsity is not None) == sparse
+      assert descriptor.oracle is not None
       assert descriptor.oracle.outputs[0].size == (2 if sparse else 4)
     np.testing.assert_allclose(solve(())[0], np.ones(2), atol=1e-5, rtol=0)
     assert solve.stats().status == sc.ScalySolveStatus.OK
