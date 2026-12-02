@@ -87,7 +87,7 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
 @pytest.mark.parametrize(
   ("node", "op", "rule"),
   [
-    (_write(RangeNode(RangeOp.CONST, attrs={"value": 5.5}, dtype="float64")), "const", "dtype-is-DType"),  # type: ignore[arg-type]
+    (_write(RangeNode(RangeOp.CONST, attrs={"value": 5.5}, dtype="float64")), "const", "dtype-is-DType"),  # ty: ignore[invalid-argument-type]
     (_write(RangeNode(ProgramOp.VAR, attrs={"name": "v"}, dtype=f64)), "var", "op-in-dialect"),
     (_write(index(param("x", -1, f64, "input"), _I)), "param", "param-attrs"),
     (_write(index(param("x", 4, f64, "scratch"), _I)), "param", "param-attrs"),
