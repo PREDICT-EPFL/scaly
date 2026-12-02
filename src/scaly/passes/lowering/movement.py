@@ -63,7 +63,7 @@ def _lower_const(ctx: LowerCtx, node: Expr) -> None:
 
 @lowers(ExprOp.SLICE)
 def _lower_slice(ctx: LowerCtx, node: Expr) -> None:
-  """Alias a contiguous dense slice of a stored value unless the slice is an output.
+  """Alias a contiguous dense slice of a stored value when it has no assigned output buffer.
 
   Copy other dense slices over their output axes, or just at the entries their readers use.
   """

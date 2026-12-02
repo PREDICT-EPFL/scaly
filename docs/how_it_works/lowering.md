@@ -3,8 +3,8 @@
 Lowering is the one step from the expression dialect to the program dialect,
 described in the [architecture overview](architecture.md#why-two-dialects). This
 page shows what the first program looks like and what each optimization pass
-then does to it. Every listing is real output. The listings trim the attributes
-of `prog.proc` lines, and trim more where they say so.
+then does to it. Every listing is real output. The listings omit some assembly attributes
+and show excerpts where indicated.
 
 ## What lowering emits
 
@@ -61,15 +61,18 @@ prog.module {
     prog.for %i_t0 = 0 to 3 step 1 {kind=global} {
       prog.store prog.sin(prog.load %x[%i_t0]), %t0[%i_t0] : float64
     }
-    prog.for %i_out = 0 to 12 step 1 {kind=global} {
-      prog.store prog.mul(prog.load %t0[prog.mod(%i_out, 3)], prog.load %y[%i_out]), %out[%i_out] : float64
+    prog.for %i_out_0 = 0 to 4 step 1 {kind=global} {
+      prog.for %i_out = 0 to 3 step 1 {kind=global} {
+        prog.store prog.mul(prog.load %t0[%i_out], prog.load %y[prog.add(prog.mul(%i_out_0, 3), %i_out)]), %out[prog.add(prog.mul(%i_out_0, 3), %i_out)] : float64
+      }
     }
   }
 }
 ```
 
 Evaluating the sine in the product's loop would call `sin` twelve times instead
-of three, so lowering stores it. The same holds for an operand of a matrix
+of three, so lowering stores it. The inner loop reads the stored sine by column
+and reuses it on every row. The same holds for an operand of a matrix
 product that each entry of the result reads again. A value that holds a call
 such as `sin`, `exp` or `pow` is evaluated in place only where it is read once,
 so the call is never repeated. In a function that `sc.vmap` or `sc.scan` runs
@@ -128,7 +131,7 @@ calls a function such as `sin` or `exp` is computed only where it is read when
 that skips at least a third of its entries. Every other value, including a
 product of two matrices, which is vectorized along its columns when computed
 whole, is narrowed only when it needs no table it did not already need.
-Otherwise it is computed whole in one contiguous loop.
+Otherwise lowering computes the whole value.
 
 Sparse values and the forward-mode helpers that skip known zeros of their seeds
 keep computing every entry they store. A known zero in a dense value is not
@@ -157,12 +160,11 @@ prog.module {
     prog.for %v0 = 0 to 5 step 1 {kind=global} {
       %v1 = prog.assign prog.mul(3, %v0) : int64 {declare=True}
       %v2 = prog.assign prog.load %xs[%v1] : float64 {declare=True}
-      %v3 = prog.assign %v1 : int64 {declare=True}
-      %v4 = prog.assign prog.load %xs[prog.add(%v3, 1)] : float64 {declare=True}
-      %v5 = prog.assign prog.load %xs[prog.add(%v3, 2)] : float64 {declare=True}
+      %v3 = prog.assign prog.load %xs[prog.add(%v1, 1)] : float64 {declare=True}
+      %v4 = prog.assign prog.load %xs[prog.add(%v1, 2)] : float64 {declare=True}
       prog.store prog.mul(prog.sin(%v2), %v2), %ys[prog.mul(3, %v0)] : float64
-      prog.store prog.mul(prog.sin(%v4), %v4), %ys[prog.add(1, prog.mul(3, %v0))] : float64
-      prog.store prog.mul(prog.sin(%v5), %v5), %ys[prog.add(2, prog.mul(3, %v0))] : float64
+      prog.store prog.mul(prog.sin(%v3), %v3), %ys[prog.add(1, prog.mul(3, %v0))] : float64
+      prog.store prog.mul(prog.sin(%v4), %v4), %ys[prog.add(2, prog.mul(3, %v0))] : float64
     }
   }
 }
@@ -280,11 +282,15 @@ the loop, and its result is passed to the rest of the stage as an extra input
 (listing after `hoist_invariant`, trimmed to the horizon procedure):
 
 ```
-prog.proc @horizon(%xs: memref<15xfloat64>, %w: memref<9xfloat64>, %ys: memref<15xfloat64>) {
-  %it_ys_t0 = prog.buffer : memref<3x3xfloat64, private>
-  prog.call @stage_hoist_1(%w[0], %it_ys_t0) {n_in=1, n_out=1}
-  prog.for %it_ys = 0 to 5 step 1 {kind=global} {
-    prog.call @stage_hoisted_1(%xs[prog.add(0, prog.mul(3, %it_ys))], %w[0], %it_ys_t0, %ys[prog.mul(%it_ys, 3)]) {n_in=3, n_out=1}
+prog.proc @horizon(%xs: memref<15xfloat64>, %w_: memref<9xfloat64>, %ys: memref<15xfloat64>) {
+  %t0 = prog.buffer : memref<15xfloat64, private>
+  %it_t0_t0 = prog.buffer : memref<3x3xfloat64, private>
+  prog.call @stage_hoist_1(%w_[0], %it_t0_t0) {n_in=1, n_out=1}
+  prog.for %it_t0 = 0 to 5 step 1 {kind=global} {
+    prog.call @stage_hoisted_1(%xs[prog.add(0, prog.mul(3, %it_t0))], %w_[0], %it_t0_t0, %t0[prog.mul(%it_t0, 3)]) {n_in=3, n_out=1}
+  }
+  prog.for %i_ys = 0 to 15 step 1 {kind=global} {
+    prog.store prog.load %t0[%i_ys], %ys[%i_ys] : float64
   }
 }
 ```
@@ -312,10 +318,10 @@ def firsts(xs):
 
 ```
 prog.module {
-  prog.proc @firsts(%xs: memref<15xfloat64>, %firsts: memref<5xfloat64>) {
+  prog.proc @firsts(%xs: memref<15xfloat64>, %firsts_2: memref<5xfloat64>) {
     prog.for %v0 = 0 to 5 step 1 {kind=global} {
       %v1 = prog.assign prog.load %xs[prog.mul(3, %v0)] : float64 {declare=True}
-      prog.store prog.mul(prog.sin(%v1), %v1), %firsts[%v0] : float64
+      prog.store prog.mul(prog.sin(%v1), %v1), %firsts_2[%v0] : float64
     }
   }
 }
@@ -415,15 +421,13 @@ static inline void lanes_1(long long i, long long n, double* out, const double* 
     out[((i + k) < 9 ? (i + k) : 9)] = ((sin(x[((i + k) < 9 ? (i + k) : 9)]) + v0) * v0);
   }
 }
-int f(const double** arg, double** res, int* iw, double* w, int mem) {
-  ...
+static inline void SCALY_KERNEL_f(const double* x, const double* y, double* out) {
   for (long long i_out_start = 0; i_out_start <= 10 - SCALY_WIDTH_4_4_4_4; i_out_start += SCALY_WIDTH_4_4_4_4) {
-    lanes_1(i_out_start, SCALY_WIDTH_4_4_4_4, res[0], arg[0], arg[1]);
+    lanes_1(i_out_start, SCALY_WIDTH_4_4_4_4, out, x, y);
   }
 #if (10 % SCALY_WIDTH_4_4_4_4) != 0
-  lanes_1(10 - 10 % SCALY_WIDTH_4_4_4_4, 10 % SCALY_WIDTH_4_4_4_4, res[0], arg[0], arg[1]);
+  lanes_1(10 - 10 % SCALY_WIDTH_4_4_4_4, 10 % SCALY_WIDTH_4_4_4_4, out, x, y);
 #endif
-  return SCALY_SUCCESS;
 }
 ```
 
