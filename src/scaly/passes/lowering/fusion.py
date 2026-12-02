@@ -151,7 +151,8 @@ def product_outputs(roots: Sequence[Expr], outputs: dict[int, str]) -> dict[int,
 def _reads(node: Expr) -> list[tuple[Expr, int]]:
   """How ``node`` reads each argument: each element once, some elements several times, or only whole
   from a buffer. A mixed sparse product can defer a transpose into its stored-column traversal.
-  The dense path retains its layout choice because the operand strides determine its reduction schedule.
+  A dense product can defer a repeated transpose read if the reduction has unit stride in the
+  row-major source layout.
   """
   op = ExprOp(node.op)
   if op == ExprOp.MATMUL and len(node.args) == 2 and sum(a.type.pattern is not None for a in node.args) == 1:
@@ -162,7 +163,15 @@ def _reads(node: Expr) -> list[tuple[Expr, int]]:
     return [(a, _ONCE if a.size == node.size else _MANY) for a in node.args]
   if op == ExprOp.MATMUL:
     trips = node.size * node.args[0].shape[-1]
-    return [(a, _ONCE if trips == a.size else _MANY) for a in node.args]
+    reads = []
+    for i, arg in enumerate(node.args):
+      kind = _ONCE if trips == arg.size else _MANY
+      if trips > arg.size and arg.op == ExprOp.TRANSPOSE:
+        axis = arg.attrs["axes"][-1 if i == 0 else -2]
+        if math.prod(arg.args[0].shape[axis + 1 :]) == 1:
+          kind = _STRIDED
+      reads.append((arg, kind))
+    return reads
   if op == ExprOp.GATHER:
     if node.args[1].value is None or node.attrs["mode"] == "fill":
       return [(a, _BUFFER) for a in node.args]

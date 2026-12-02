@@ -7,9 +7,10 @@ from scipy import sparse
 import scaly as sc
 from scaly.function.sugar import _mapped_call
 from scaly.ir import program as p
+from scaly.ir.expr import ExprOp
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.lowering import lower_function, main_proc
+from scaly.passes.lowering import fusion, lower_function, main_proc
 
 
 def _function(shapes, body, lowering="block"):
@@ -139,6 +140,51 @@ def test_strided_reduction_precedes_the_contiguous_output_axis():
   (update,) = output.args[1:]
   assert update.op == ProgramOp.STORE and update.args[1].op == ProgramOp.ADD
   assert update.args[1].args[0].op == ProgramOp.LOAD and update.args[1].args[0].args[0] is update.args[0]
+
+
+def test_gram_transpose_switches_the_reduction_schedule(monkeypatch, isolated_cache):
+  from scaly.codegen import jit
+
+  flags = jit.compile_flags
+  monkeypatch.setattr(jit, "compile_flags", lambda recipe=None: (*flags(recipe), "-ffp-contract=off"))
+  fn = _function(((8, 16),), lambda a: a @ a.T)
+  a = np.random.default_rng(71).normal(size=(8, 16))
+
+  def reduction(proc):
+    return next(n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
+
+  inplace = _lowered(fn)
+  assert not any(n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private" for n in inplace.args)
+  updates = reduction(inplace).args[1:]
+  assert len(updates) == 4 and all(n.op == ProgramOp.ASSIGN for n in updates)
+  result = np.asarray(fn((a,)))
+  np.testing.assert_allclose(result, a @ a.T, rtol=1e-14, atol=1e-14)
+
+  reads = fusion._reads
+  monkeypatch.setattr(
+    fusion,
+    "_reads",
+    lambda node: [(arg, fusion._MANY if node.op == ExprOp.MATMUL and arg.op == ExprOp.TRANSPOSE else kind) for arg, kind in reads(node)],
+  )
+  copied = _lowered(fn)
+  assert [n.attrs["shape"] for n in copied.args if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"] == [(16, 8)]
+  output_loops = walk_program(reduction(main_proc(lower_function(fn, lanes="auto"))))
+  assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_count") == 8 for n in output_loops)
+  fn.recompile()
+  np.testing.assert_array_equal(np.asarray(fn((a,))).view(np.uint64), result.view(np.uint64))
+
+
+def test_reused_left_transpose_is_copied_to_make_the_reduction_contiguous(isolated_cache):
+  fn = _function(((16, 6), (9, 16)), lambda a, b: a.T @ b.T)
+  proc = _lowered(fn)
+  assert [n.attrs["shape"] for n in proc.args if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"] == [(6, 16)]
+  reductions = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
+  assert sorted(len(loop.args) - 1 for loop in reductions) == [1, 4]
+  assert all(n.op == ProgramOp.ASSIGN for loop in reductions for n in loop.args[1:])
+
+  rng = np.random.default_rng(71)
+  a, b = rng.normal(size=(16, 6)), rng.normal(size=(9, 16))
+  np.testing.assert_allclose(fn((a, b)), a.T @ b.T, rtol=1e-14, atol=1e-14)
 
 
 def test_sum_of_special_values_matches_numpy(isolated_cache):
