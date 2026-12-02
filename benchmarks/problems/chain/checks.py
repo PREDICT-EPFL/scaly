@@ -315,7 +315,7 @@ def check_recorded_scene() -> None:
   recorded_references: list[dict[str, tuple[float, ...]]] = []
   plans: list[tuple[int, int]] = []
 
-  def spy_chain(self, points, *, control=None, _seen=controls):  # type: ignore[no-untyped-def]
+  def spy_chain(self, points, *, control=None, _seen=controls):
     _seen.append(None if control is None else list(control.applied))
     return record_chain(self, points, control=control)
 
@@ -323,7 +323,7 @@ def check_recorded_scene() -> None:
     recorded_references.append({name: tuple(position) for name, position in references.items()})
     return record_references(self, references)
 
-  def spy_plan(self, plan, _seen=plans):  # type: ignore[no-untyped-def]
+  def spy_plan(self, plan, _seen=plans):
     logged = record_plan(self, plan)
     _seen.append((len(logged.nodes), logged.n_masses))
     return logged

@@ -476,7 +476,7 @@ def test_a_residual_input_never_takes_a_seed_name(name: str) -> None:
   ruled_product = sc.custom_derivative(product, fwd=keep, tangent=product_tangent)
 
   @sc.function(sc.arg("x", ()), sc.arg("v", 3))
-  def outer(x, v):
+  def outer(x: sc.Expr, v: sc.Expr):
     return sc.jvp(sc.vmap(ruled_product, 3)(x * v, sc.broadcast(x)), x, sc.const(1.0))
 
   np.testing.assert_allclose(outer(np.array(2.0), np.array([1.0, 2.0, 3.0])), [4.0, 8.0, 12.0], rtol=1e-15)

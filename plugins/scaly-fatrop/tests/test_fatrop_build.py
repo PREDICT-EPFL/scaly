@@ -10,6 +10,7 @@ import re
 import runpy
 import subprocess
 import sys
+from typing import Protocol, cast
 
 import pytest
 
@@ -17,6 +18,23 @@ from scaly.codegen.toolchain import find_c_compiler
 
 ROOT = Path(__file__).parents[1]
 native = pytest.mark.solver("fatrop")
+
+
+class _Export(Protocol):
+  name: bytes
+
+
+class _ExportDirectory(Protocol):
+  symbols: list[_Export]
+
+
+class _Import(Protocol):
+  dll: bytes
+
+
+class _PEDirectories(Protocol):
+  DIRECTORY_ENTRY_EXPORT: _ExportDirectory
+  DIRECTORY_ENTRY_IMPORT: list[_Import]
 
 
 @pytest.mark.parametrize(
@@ -72,8 +90,9 @@ def test_only_c_interface_is_exported():
     import pefile
 
     with pefile.PE(str(package.lib_dir() / "fatrop.dll")) as library:
-      symbols = {entry.name.decode() for entry in library.DIRECTORY_ENTRY_EXPORT.symbols}
-      imports = {entry.dll.decode().lower() for entry in library.DIRECTORY_ENTRY_IMPORT}
+      directories = cast(_PEDirectories, library)
+      symbols = {entry.name.decode() for entry in directories.DIRECTORY_ENTRY_EXPORT.symbols}
+      imports = {entry.dll.decode().lower() for entry in directories.DIRECTORY_ENTRY_IMPORT}
     assert all(name in {"kernel32.dll", "ucrtbase.dll"} or name.startswith("api-ms-win-crt-") for name in imports), imports
   else:
     library = next(package.lib_dir().glob("libfatrop.*"))

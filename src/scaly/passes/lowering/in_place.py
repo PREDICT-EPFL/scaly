@@ -36,7 +36,7 @@ _EXACT_INDEX_OPS = {
 
 
 def _exact_index(node: Expr, values: dict[int, np.ndarray], length: int) -> np.ndarray | None:
-  row = ELEMENTWISE[ExprOp(node.op)]
+  row = ELEMENTWISE[node.op]
   if row.program not in _EXACT_INDEX_OPS or any(arg.type.dtype.is_floating for arg in (*node.args, node)):
     return None
   rank = len(node.shape)
@@ -298,5 +298,5 @@ def fused_value(ctx, node: Expr, scatter: Expr, address, coords):
     return ctx.read(
       node, [coord if dim != 1 else p.const_int(0) for coord, dim in zip(coords[len(coords) - len(node.shape) :], node.shape, strict=True)]
     )
-  op = ELEMENTWISE[ExprOp(node.op)].program
+  op = ELEMENTWISE[node.op].program
   return ProgramNode(op, tuple(fused_value(ctx, arg, scatter, address, coords) for arg in node.args), dtype=node.type.dtype)

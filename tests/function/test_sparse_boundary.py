@@ -9,7 +9,7 @@ from scipy import sparse
 
 import scaly as sc
 from scaly.function.sugar import _view_window
-from scaly.ir.layout import SparseLayout
+from scaly.ir.layout import LeafLayout, SparseLayout
 from scaly.ir.types import CanonicalPattern, SparsityPattern
 
 
@@ -375,11 +375,11 @@ def test_sparse_derived_results_inherit_the_primal_leaf_layout(input_order, outp
   source = sparse.coo_array(([0.2, -0.5, 1.2, 0.7], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   seed = sparse.coo_array(([1.0, -2.0, 0.0, 3.0], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   expected = np.cos(source.toarray()) * seed.toarray()
-  cases = (
+  cases: list[tuple[sc.Function[Any, Any, sc.Expr, np.ndarray], LeafLayout, tuple[sparse.coo_array, ...], np.ndarray]] = [
     (sc.forward(stage), out.layouts[0], (source, seed), expected),
     (sc.adjoint(stage), inp.layouts[0], (source, seed), expected),
     (sc.gradient(objective), inp.layouts[0], (source,), 2 * source.toarray()),
-  )
+  ]
   for derivative, layout, args, reference in cases:
     assert isinstance(layout, SparseLayout)
     assert derivative.instantiate().output_tree.layouts[0] is layout

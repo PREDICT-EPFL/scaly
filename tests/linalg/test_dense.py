@@ -43,7 +43,7 @@ def test_triangular_solve_matches_scipy(lower, trans, unit, rhs) -> None:
   def solve(T, b):
     return linalg.solve_triangular(T, b, lower=lower, trans=trans, unit_diagonal=unit)
 
-  expected = scipy.linalg.solve_triangular(t, b, lower=lower, trans=int(trans), unit_diagonal=unit)
+  expected = scipy.linalg.solve_triangular(t, b, lower=lower, trans=1 if trans else 0, unit_diagonal=unit)
   np.testing.assert_allclose(solve(t, b), expected, rtol=1e-13, atol=1e-14)
 
 

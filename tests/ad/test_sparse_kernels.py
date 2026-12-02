@@ -28,9 +28,9 @@ def _pattern(array):
 def test_banded_sparse_leaf_gradient_and_hessian_have_no_square_buffer(symmetric):
   n = 100
   q = (
-    sparse.diags_array([-np.ones(n - 1), 4 * np.ones(n), -np.ones(n - 1)], offsets=[-1, 0, 1], format="csc")
+    sparse.diags_array([[-1.0] * (n - 1), [4.0] * n, [-1.0] * (n - 1)], offsets=[-1, 0, 1], format="csc")
     if symmetric
-    else sparse.diags_array([-np.ones(n - 1)], offsets=[1], shape=(n, n), format="csc")
+    else sparse.diags_array([[-1.0] * (n - 1)], offsets=[1], shape=(n, n), format="csc")
   )
   pattern = _pattern(q)
 
@@ -47,7 +47,9 @@ def test_banded_sparse_leaf_gradient_and_hessian_have_no_square_buffer(symmetric
       sizes = [np.prod(b.attrs["shape"]) for b in walk_program(program) if b.op == ProgramOp.BUFFER and b.attrs["address_space"] == "private"]
       assert max(sizes, default=0) <= 20 * n
   x = np.random.default_rng(46).normal(size=n)
-  np.testing.assert_allclose(np.asarray(grad(q, x)), (q + q.T) @ x, atol=1e-12)
+  expected_grad = (q + q.T) @ x
+  assert isinstance(expected_grad, np.ndarray)
+  np.testing.assert_allclose(np.asarray(grad(q, x)), expected_grad, atol=1e-12)
   hp = hess.sparsity()
   assert hp is not None
   actual = hess(q, x)
@@ -55,8 +57,12 @@ def test_banded_sparse_leaf_gradient_and_hessian_have_no_square_buffer(symmetric
   np.testing.assert_allclose(actual.toarray(), (q + q.T).toarray(), atol=1e-12)
   for direction in np.random.default_rng(47).normal(size=(3, n)):
     eps = 1e-5
-    difference = (grad(q, x + eps * direction) - grad(q, x - eps * direction)) / (2 * eps)
-    np.testing.assert_allclose(actual @ direction, difference, rtol=1e-8, atol=1e-8)
+    plus, minus = grad(q, x + eps * direction), grad(q, x - eps * direction)
+    assert isinstance(plus, np.ndarray) and isinstance(minus, np.ndarray)
+    difference = (plus - minus) / (2 * eps)
+    product = actual @ direction
+    assert isinstance(product, np.ndarray)
+    np.testing.assert_allclose(product, difference, rtol=1e-8, atol=1e-8)
 
 
 @pytest.mark.parametrize("left", [True, False])
@@ -123,7 +129,7 @@ def test_sparse_movement_derivatives_match_finite_differences(operation):
 @pytest.mark.parametrize("kind", ["grad", "sparse_jac"])
 def test_sparse_movement_derivative_buffers_scale_with_stored_entries(operation, kind):
   n = 512
-  source = sparse.diags_array([-np.ones(n - 1), 4 * np.ones(n), -np.ones(n - 1)], offsets=[-1, 0, 1], format="coo")
+  source = sparse.diags_array([[-1.0] * (n - 1), [4.0] * n, [-1.0] * (n - 1)], offsets=[-1, 0, 1], format="coo")
   pattern = _pattern(source)
   leaf = sc.arg("a", sc.TensorType(source.shape, pattern=pattern), layout="csc")
   reverse = np.arange(n - 1, -1, -1)

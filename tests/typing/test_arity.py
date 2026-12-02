@@ -133,7 +133,7 @@ if TYPE_CHECKING:
   assert_type(dynamic_group((sc.sym("a", 1), sc.sym("b", 1))), sc.Expr)
   dynamic_group((sc.sym("a", 1), np.ones(1)))  # ty: ignore[no-matching-overload]
   assert_type(square.solver_stats(), SolverStats)
-  square.solver_stats().not_a_statistic  # ty: ignore[unresolved-attribute]
+  square.solver_stats().not_a_statistic  # ty: ignore[missing-attribute]
   assert_type(sc.NO_LB, sc.Expr)
   assert_type(sc.NO_UB, sc.Expr)
   sc.arg("x", "3")  # ty: ignore[no-matching-overload]
@@ -208,7 +208,7 @@ if TYPE_CHECKING:
     ],
   )
   assert_type(qp3, sc.Problem[sc.Expr, np.ndarray, sc.QPData[sc.Expr], sc.QPData[np.ndarray]])
-  sc.problem(vars=sc.group(sc.arg("u", 2), sc.arg("s", 1)), params=sc.arg("p", ()))(lambda variables, p: sc.ProblemSpec(minimize=variables.sum()))  # ty: ignore[unresolved-attribute]
+  sc.problem(vars=sc.group(sc.arg("u", 2), sc.arg("s", 1)), params=sc.arg("p", ()))(lambda variables, p: sc.ProblemSpec(minimize=variables.sum()))  # ty: ignore[missing-attribute]
   sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))(lambda x, p: sc.ProblemSpec(minimize=x.sum(), lb=(x, x)))  # ty: ignore[invalid-argument-type]
 
   assert_type(quadratic_ipopt, sc.Solver[sc.Expr, np.ndarray, sc.Expr, np.ndarray])

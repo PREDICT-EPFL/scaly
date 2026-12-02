@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 from scipy import sparse
 from scipy.linalg import solve_discrete_are
 from scipy.signal import cont2discrete
@@ -46,8 +47,8 @@ class ChainMassSystem:
     ])  # fmt: skip
     B = np.block([[np.zeros((2 * M - self.nu, self.nu))], [np.eye(self.nu)]])
     discrete = cont2discrete((A, B, np.eye(self.nx), np.zeros((self.nx, self.nu))), 0.5, method="zoh")
-    self.Ad: np.ndarray = np.asarray(discrete[0])
-    self.Bd: np.ndarray = np.asarray(discrete[1])
+    self.Ad: NDArray[np.float64] = np.asarray(discrete[0])
+    self.Bd: NDArray[np.float64] = np.asarray(discrete[1])
     self.Q = 1e3 * np.eye(self.nx)
     self.R = 1e-1 * np.eye(self.nu)
     self.R_diff = 1e-1 * np.eye(self.nu)

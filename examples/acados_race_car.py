@@ -32,8 +32,8 @@ from pathlib import Path
 
 import casadi as ca
 import numpy as np
-from acados_template import AcadosOcp, AcadosOcpSolver  # ty: ignore[unresolved-import]
-from acados_template.builders import ocp_get_default_cmake_builder  # ty: ignore[unresolved-import]
+from acados_template import AcadosOcp, AcadosOcpSolver  # ty: ignore[import-not-found]
+from acados_template.builders import ocp_get_default_cmake_builder  # ty: ignore[import-not-found]
 
 import scaly as sc
 from scaly.codegen import write_module

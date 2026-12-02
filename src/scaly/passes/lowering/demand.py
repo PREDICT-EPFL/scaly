@@ -58,7 +58,7 @@ def operand_entries(node: Expr, entries: Entries, *, placeholder: bool = False) 
   of them; ``entries`` is ``None`` for the whole node. A concatenation evaluated in place reads
   every part at each entry, an unselected part at the first entry it computes, so with
   ``placeholder`` a part it reads nowhere still computes its first entry."""
-  op = ExprOp(node.op)
+  op = node.op
   dense = node.type.pattern is None and all(arg.type.pattern is None for arg in node.args)
   everything: tuple[Entries, ...] = (None,) * len(node.args)
   if not dense:

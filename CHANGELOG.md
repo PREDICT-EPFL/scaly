@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Type hints are checked with ty 1.0. `Expr.op` is typed `ExprOp`, and constructing an
+`Expr` directly needs an `ExprOp` rather than its string value. Sparse results are typed
+`coo_array | csr_array | csc_array` instead of `sparray`, so that type checkers see their
+methods.
+
 `scaly.linalg.solve_triangular` takes a sparse triangular matrix, such as the `L`
 of a sparse `ldl`, and `scaly.linalg.permutation` returns the ordering that a
 sparse `cholesky` or `ldl` applies, so that one sparse factorization serves

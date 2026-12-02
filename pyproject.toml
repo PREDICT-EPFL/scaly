@@ -68,7 +68,7 @@ dev = [
   "pytest>=8.4.2",
   "pytest-xdist>=3.8.0",
   "ruff>=0.17.1",
-  "ty>=0.0.90",
+  "ty>=1.0.0",
   "matplotlib>=3.11.0",
   "foxglove-sdk>=0.25.3",
   "pydantic>=2.13.4",
@@ -76,6 +76,7 @@ dev = [
   "hatchling>=1.32.4",
   "cmake>=4.4.4",
   "ninja>=1.13.2",
+  "scipy-stubs>=1.18.1.1",
 ]
 docs = ["zensical>=0.0.28", "mkdocstrings-python>=2.0.3"]
 
@@ -130,6 +131,12 @@ exclude = [
   ".venv/**",
   "internal/**",
 ]
+
+[tool.ty.rules]
+disjoint-cast = "error"
+
+[tool.ty.analysis]
+return-type-inference = "always"
 
 [[tool.ty.overrides]]
 include = ["benchmarks/**"]

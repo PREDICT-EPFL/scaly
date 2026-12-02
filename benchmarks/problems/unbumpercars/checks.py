@@ -502,8 +502,9 @@ def check_casadi_ipopt_is_compiled() -> None:
   loop_cfg = ClosedLoopConfig(ncars=2, steps=1)
   controller = CasadiDTCBFSafetyFilter(loop_cfg, FilterConfig(ipopt_max_iter=40), load_dt_mlp_weights())
   expected = solver_paths(required=True).loads["ipopt"]
+  assert isinstance(controller.solver, filters.casadi_ipopt.CompiledCasadiIpopt)
   assert controller.solver.compiled and not controller.solver.expand and expected is not None
-  assert controller.solver.resolved_ipopt_library.read_bytes() == Path(expected).read_bytes()
+  assert Path(controller.solver.resolved_ipopt_library).read_bytes() == Path(expected).read_bytes()
   states = sample_initial_states(loop_cfg)
   clock = [0.0]
   native_call = type(controller.solver).__call__

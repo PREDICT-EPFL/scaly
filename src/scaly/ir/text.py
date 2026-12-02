@@ -137,7 +137,7 @@ def _render_expr_region(outputs: Iterable[Expr], *, name: str | None = None) -> 
   pad = "  " if name else ""
   for i, e in enumerate(nodes):
     args = ", ".join(f"%{loc[a.id]}" for a in e.args)
-    op = ExprOp(e.op)
+    op = e.op
     attrs = dict(e.attrs)
     if op == ExprOp.INPUT:
       attrs = {**attrs, "name": e.name, "lowering": e.lowering}

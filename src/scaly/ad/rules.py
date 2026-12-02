@@ -293,13 +293,13 @@ def tangent(expr: Expr, tangents: Sequence[Expr | None], nseed: int) -> Expr:
       None if t is None else _sample_stored(_broadcast_tangent(t, arg, expr, nseed), seed_type) for arg, t in zip(expr.args, tangents, strict=True)
     ]
     return pack(tangent(compact, seeds, nseed), expr.type.pattern, shape=seed_type.shape)
-  row = ELEMENTWISE[ExprOp(expr.op)]
+  row = ELEMENTWISE[expr.op]
   aligned = [None if t is None else _broadcast_tangent(t, arg, expr, nseed) for arg, t in zip(expr.args, tangents, strict=True)]
   return row.jvp(expr, aligned) if row.jvp is not None else _tangent_sum(expr, aligned)
 
 
 def _tangent_sum(expr: Expr, aligned: Sequence[Expr | None]) -> Expr:
-  partials = ELEMENTWISE[ExprOp(expr.op)].partials
+  partials = ELEMENTWISE[expr.op].partials
   assert partials is not None
   total: Expr | None = None
   for partial, dx in zip(partials, aligned, strict=True):
@@ -322,7 +322,7 @@ def cotangent(expr: Expr, cot: Expr, position: int) -> Expr:
   summed over the axes the operand was broadcast along."""
   if expr.type.pattern is not None:
     compact = _compact_elementwise(expr)
-    partials = ELEMENTWISE[ExprOp(expr.op)].partials
+    partials = ELEMENTWISE[expr.op].partials
     assert partials is not None
     local = partials[position](compact)
     contribution = _masked(_sample_stored(cot, expr.type), lambda t: _times_partial(local, t))
@@ -340,7 +340,7 @@ def cotangent(expr: Expr, cot: Expr, position: int) -> Expr:
     (result,) = carry_mask(contribution, transpose)
     assert result is not None
     return result
-  partials = ELEMENTWISE[ExprOp(expr.op)].partials
+  partials = ELEMENTWISE[expr.op].partials
   assert partials is not None
   local = partials[position](expr)
   # A cotangent a select masked keeps its mask outside the product, so a NaN or infinite partial
@@ -403,7 +403,7 @@ def _mask_of(cot: Expr) -> tuple[Expr, Expr] | None:
     assert cot.type.pattern is not None
     condition = mask[0] | Expr.const(np.zeros(cot.type.storage_shape, dtype=bool), dtype=mask[0].type.dtype)
     return pack(condition, cot.type.pattern, shape=cot.shape), pack(mask[1], cot.type.pattern, shape=cot.shape)
-  if ExprOp(cot.op) != ExprOp.SELECT:
+  if cot.op != ExprOp.SELECT:
     return None
   condition, x, y = cot.args
   for inner, other in ((x, y), (y, x)):

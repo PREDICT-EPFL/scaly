@@ -442,7 +442,7 @@ def test_descriptor_kernel_exposes_carried_hessian_coloring_width() -> None:
   hessian = sc.sparse_hessian(primal, "y", "x").instantiate()
   hess_sparsity = _value_order(hessian)
   descriptor = SimpleNamespace(name="sweep_width_fixture", hess=hessian, hess_sparsity=hess_sparsity)
-  solver = cast(sc.Solver, SimpleNamespace(function=SimpleNamespace(instantiate=lambda: SimpleNamespace(descriptor=descriptor))))
+  solver = cast(sc.Solver, SimpleNamespace(function=SimpleNamespace(instantiate=lambda: SimpleNamespace(descriptor=descriptor))))  # ty: ignore[disjoint-cast]
 
   _, sparsity, coloring_width = _descriptor_kernel(solver, "hess")
 

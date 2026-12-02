@@ -259,6 +259,7 @@ def check_builder_matches_hand_written() -> None:
   for solver in ("ipopt", "sqp"):
     guess = _feasible_guess(state, reference, config) if solver == "sqp" else _reference_guess(reference, config)
     hand = build_solver(config, solver)
+    assert isinstance(hand, sc.Solver)
     expected, *_ = hand(np.concatenate([reference.reshape(-1), config.params.array()]), x0=guess)
     builder = sc.solver(ocp.problem(), solver, options=solver_options(config, solver))
     stages = guess.reshape(n + 1, NZ)
@@ -298,9 +299,12 @@ def check_casadi_ipopt_is_compiled() -> None:
   """The timed CasADi column is generated C linked to Scaly's IPOPT."""
   config = EpisodeConfig.smoke()
   controller = build_solver(config, "ipopt", "casadi")
+  from benchmarks.problems.race_cars.casadi_nlp import CasadiRaceCarSolver
+
+  assert isinstance(controller, CasadiRaceCarSolver)
   expected = solver_paths(required=True).loads["ipopt"]
   assert controller.compiled and controller.expand and expected is not None
-  assert controller.resolved_ipopt_library.read_bytes() == Path(expected).read_bytes()
+  assert Path(controller.resolved_ipopt_library).read_bytes() == Path(expected).read_bytes()
   planner = MotionPlanner(load_track(config.track).center_line, horizon=config.horizon, dt=config.params.dt, v_ref=config.v_ref)
   start = planner.center_path[0]
   heading = float(planner.phi_ref[0])
@@ -336,6 +340,7 @@ def check_harvested_sqp_globalizations() -> None:
     cache_key = None
     for name, options, expected_iter in globalizations:
       solver = build_solver(EpisodeConfig(horizon=40), "sqp", oracle, sqp_options=options)
+      assert isinstance(solver, sc.Solver)
       out = solve_problem(solver, inputs["z0"], inputs["lam_eq0"], inputs["lam_ineq0"], inputs["lam_box0"], inputs["p"])
       compiled = get_compiled(solver.function)
       if cache_key is None:

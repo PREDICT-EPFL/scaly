@@ -16,7 +16,6 @@ drop this coverage. The benchmark keeps its own formulation gates in
 
 from __future__ import annotations
 
-from typing import cast
 
 import numpy as np
 import pytest
@@ -24,6 +23,7 @@ import pytest
 from scaly.function.model import as_concrete
 import scaly as sc
 from scaly.function import Tree
+from scaly.function.tree import NumericalArray
 from scaly.ir.expr import topo
 
 NX, NU, NZ = 4, 2, 6
@@ -73,12 +73,12 @@ def stage_interstage(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
   return _rk4(z[:NX], z[NX : NX + NU], params) - znext[:NX]
 
 
-def _inputs_tree(horizon: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]:
-  p = cast(Tree[sc.Expr, np.ndarray], sc.arg("p", sc.TensorType((n_param(horizon),), diff=False)))
+def _inputs_tree(horizon: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
+  p = sc.arg("p", sc.TensorType((n_param(horizon),), diff=False))
   return sc.group(sc.arg("z", NZ * (horizon + 1)), p)
 
 
-def bicycle_eq_function(horizon: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]], sc.Expr, np.ndarray]:
+def bicycle_eq_function(horizon: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
   """Per-stage unrolled transcription, built from `Function.call` on the stage functions."""
 
   @sc.function(
@@ -97,7 +97,9 @@ def bicycle_eq_function(horizon: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Exp
   return fn
 
 
-def bicycle_eq_function_vmap(horizon: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]], sc.Expr, np.ndarray]:
+def bicycle_eq_function_vmap(
+  horizon: int,
+) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
   """Same semantics through `sc.vmap`, so the loop survives into the rendered C."""
 
   @sc.function(

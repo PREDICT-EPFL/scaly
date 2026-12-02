@@ -102,6 +102,7 @@ def test_factors_and_solves_match_scipy(name: str, ordering: Ordering) -> None:
   permuted = _symmetric(a)[np.ix_(perm, perm)]
 
   (L, status), (L_unit, d, status_sym), (x_pos, x_sym) = run(K, b)
+  assert isinstance(L, sparse.csc_array) and isinstance(L_unit, sparse.csc_array)
   assert status == 0 and status_sym == 0
   # The factor stores the analysis' pattern of L, with its diagonal, in the reordered numbering.
   expected_pattern = np.zeros((n, n), dtype=bool)
@@ -405,7 +406,7 @@ def test_every_loop_updates_its_carries_in_place(assume: str, kind: str, monkeyp
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("assume", ["pos", "sym"])
-def test_a_scipy_matrix_takes_any_right_hand_side(assume: str, dtype: type) -> None:
+def test_a_scipy_matrix_takes_any_right_hand_side(assume: str, dtype: type[np.float64] | type[np.float32]) -> None:
   """A SciPy matrix is converted first, so a Python ``b`` takes its dtype, and a NumPy or symbolic one is accepted."""
   K = sparse.eye_array(2, dtype=dtype)
   ones = np.ones(2, dtype=dtype)
@@ -450,7 +451,7 @@ def test_sparse_triangular_solves_match_scipy(lower: bool, trans: bool, unit: bo
 
   b = rng.normal(size=(n, 2))
   X, x = run(sparse.csc_array(m), b)
-  expected = scipy.linalg.solve_triangular(m, b, lower=lower, trans=int(trans), unit_diagonal=unit)
+  expected = scipy.linalg.solve_triangular(m, b, lower=lower, trans=1 if trans else 0, unit_diagonal=unit)
   np.testing.assert_allclose(X, expected, rtol=1e-13, atol=1e-14)
   np.testing.assert_allclose(x, expected[:, 0], rtol=1e-13, atol=1e-14)
 

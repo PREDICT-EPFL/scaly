@@ -870,6 +870,7 @@ class ScalyDTCBFSafetyFilter:
       else:
         z_sol, box_sol = variables, box
       evaluator = registered_base(active_nlp.function)
+      assert evaluator is not None
       _, constraints = evaluator(z_sol, *params)
       return {
         "x": np.asarray(z_sol),

@@ -302,7 +302,7 @@ def _broadcast_pattern(type_: TensorType, shape: tuple[int, int]) -> CanonicalPa
 
 
 def _movement_entries(
-  op: ExprOp | str, types: tuple[TensorType, ...], shape: tuple[int, ...], attrs: Mapping[str, Any], indices: np.ndarray | None
+  op: ExprOp, types: tuple[TensorType, ...], shape: tuple[int, ...], attrs: Mapping[str, Any], indices: np.ndarray | None
 ) -> np.ndarray:
   chunks = []
   offset = 0
@@ -334,7 +334,7 @@ def _movement_entries(
 
 
 def stored_pattern(
-  op: ExprOp | str,
+  op: ExprOp,
   types: tuple[TensorType, ...],
   shape: tuple[int, ...],
   attrs: Mapping[str, Any] | None = None,
@@ -369,7 +369,7 @@ def stored_pattern(
     width = shape[-2] * shape[-1]
     local = np.unique(entries % width) if width else np.empty(0, dtype=np.int64)
     return CanonicalPattern((shape[-2], shape[-1]), tuple(map(int, local // shape[-1])), tuple(map(int, local % shape[-1])))
-  rule = OP_INFO[ExprOp(op)].pattern_rule
+  rule = OP_INFO[op].pattern_rule
   if rule == "matmul" and len(shape) < 2:
     return None
   if rule is None or len(shape) < 2:
@@ -400,7 +400,7 @@ def _type_text(type_: TensorType) -> str:
   return f"{type_.dtype}{type_.shape}{_pattern_text(type_.pattern)}"
 
 
-def check_stored_pattern(op: ExprOp | str, args: tuple[Expr, ...], type_: TensorType, attrs: Mapping[str, Any] | None = None) -> None:
+def check_stored_pattern(op: ExprOp, args: tuple[Expr, ...], type_: TensorType, attrs: Mapping[str, Any] | None = None) -> None:
   """Reject an unsupported sparse operation or an output pattern that disagrees with its rule."""
   if op == ExprOp.INPUT:
     return
@@ -453,7 +453,7 @@ _NODE_CACHE: weakref.WeakValueDictionary[tuple[Any, ...], "Expr"] = weakref.Weak
 
 
 def _intern_key(
-  op: ExprOp | str,
+  op: ExprOp,
   args: tuple["Expr", ...],
   type_: "TensorType",
   name: str | None,
@@ -461,10 +461,9 @@ def _intern_key(
   attrs: Mapping[str, Any],
   lowering: Lowering,
 ) -> tuple[Any, ...]:
-  op_norm = op if isinstance(op, ExprOp) else ExprOp(op)
   args_key = tuple(weakref.ref(a) for a in args)
   value_key = None if value is None else _array_key(value)
-  return (op_norm.value, args_key, type_, name, value_key, _attrs_key(attrs), lowering)
+  return (op.value, args_key, type_, name, value_key, _attrs_key(attrs), lowering)
 
 
 # ``init=False``: ``__new__`` is the whole constructor. A generated ``__init__`` would run again on
@@ -478,7 +477,7 @@ class Expr:
   and builders below.
   """
 
-  op: ExprOp | str
+  op: ExprOp
   args: tuple[Expr, ...] = ()
   type: TensorType = field(default_factory=TensorType)
   name: str | None = None
@@ -504,7 +503,7 @@ class Expr:
 
   def __new__(
     cls,
-    op: ExprOp | str | None = None,
+    op: ExprOp | None = None,
     args: tuple["Expr", ...] = (),
     type: TensorType | None = None,
     name: str | None = None,
@@ -529,7 +528,7 @@ class Expr:
       return cached
     instance = object.__new__(cls)
     put = object.__setattr__
-    put(instance, "op", ExprOp(op))
+    put(instance, "op", op)
     put(instance, "args", tuple(args))
     put(instance, "type", type_eff)
     put(instance, "name", name)
@@ -632,7 +631,7 @@ class Expr:
         continue
       value_key = node._value_key
       key = (
-        ExprOp(node.op).value,
+        node.op.value,
         node.name,
         node.type.shape,
         node.type.dtype,
@@ -1091,8 +1090,8 @@ def diff_any(*exprs: Expr) -> bool:
   return any(e.type.diff for e in exprs)
 
 
-def op_diff(op: ExprOp | str, *exprs: Expr) -> bool:
-  return OP_INFO[ExprOp(op)].differentiable and diff_any(*exprs)
+def op_diff(op: ExprOp, *exprs: Expr) -> bool:
+  return OP_INFO[op].differentiable and diff_any(*exprs)
 
 
 def promote_dtype(*exprs: Expr) -> DType:
@@ -1122,10 +1121,9 @@ _INTEGER_OPS = _PREDICATES | {
 }
 
 
-def elementwise_dtype(op: ExprOp | str, *operands: DType) -> DType:
+def elementwise_dtype(op: ExprOp, *operands: DType) -> DType:
   """The dtype of an elementwise ``op`` on operands of these dtypes, or a ``TypeError`` saying what
   to change. A ``CAST`` is not asked: its dtype is its target."""
-  op = ExprOp(op)
   if op == ExprOp.SELECT:
     condition, *operands_ = operands
     if not condition.is_bool:
@@ -1149,12 +1147,12 @@ def elementwise_dtype(op: ExprOp | str, *operands: DType) -> DType:
   return dtypes.bool_ if op in _PREDICATES or op == ExprOp.ISFINITE else first
 
 
-def unary(op: ExprOp | str, x: Expr) -> Expr:
+def unary(op: ExprOp, x: Expr) -> Expr:
   dtype = elementwise_dtype(op, x.type.dtype)
   return Expr(op, (x,), TensorType(x.shape, dtype=dtype, diff=op_diff(op, x), pattern=stored_pattern(op, (x.type,), x.shape)), lowering=x.lowering)
 
 
-def binary(op: ExprOp | str, x: Expr, y: Expr) -> Expr:
+def binary(op: ExprOp, x: Expr, y: Expr) -> Expr:
   shape = broadcast_shape(x.shape, y.shape)
   return Expr(
     op,
@@ -2049,7 +2047,7 @@ def format_expr(outputs: Expr | Iterable[Expr]) -> str:
       head = f"loop[{e.attrs['length']}{', reverse' if e.attrs['reverse'] else ''}{', index' if e.attrs['index'] else ''}]"
       rhs = f"{head} {e.attrs['callee'].name}[{e.attrs['output']}]({bindings}){trip}" + (f" while {cond.name}" if cond is not None else "")
     else:
-      rhs = f"{ExprOp(e.op).value}({', '.join(f'%{loc[a.id]}' for a in e.args)})"
+      rhs = f"{e.op.value}({', '.join(f'%{loc[a.id]}' for a in e.args)})"
     lines.append(f"{lhs} = {rhs} : {_type_text(e.type)}")
   lines.append("outputs " + ", ".join(f"%{loc[e.id]}" for e in outs))
   return "\n".join(lines)

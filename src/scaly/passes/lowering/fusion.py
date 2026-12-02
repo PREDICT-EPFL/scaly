@@ -70,7 +70,7 @@ def _contiguous_slice_offset(index: tuple[object, ...], in_shape: tuple[int, ...
 def _free(node: Expr) -> bool:
   """Whether reading ``node`` in place costs nothing over reading its source: an alias, a contiguous
   slice or a constant."""
-  op = ExprOp(node.op)
+  op = node.op
   return (
     op in ALIASES
     or op == ExprOp.CONST
@@ -153,7 +153,7 @@ def _reads(node: Expr) -> list[tuple[Expr, int]]:
   from a buffer. A mixed sparse product can defer a transpose into its stored-column traversal.
   The dense path retains its layout choice because the operand strides determine its reduction schedule.
   """
-  op = ExprOp(node.op)
+  op = node.op
   if op == ExprOp.MATMUL and len(node.args) == 2 and sum(a.type.pattern is not None for a in node.args) == 1:
     return [(a, _STRIDED if a.type.pattern is None else _BUFFER) for a in node.args]
   if node.type.pattern is not None or any(a.type.pattern is not None for a in node.args):
@@ -251,7 +251,7 @@ def plan_fusion(
 
   inline_costly: set[int] = set()
   for node in nodes:
-    op, uses = ExprOp(node.op), readers.get(node.id, ())
+    op, uses = node.op, readers.get(node.id, ())
     if (
       node.id not in outputs
       and (op in ELEMENTWISE or op in MOVEMENT)
@@ -268,7 +268,7 @@ def plan_fusion(
   # Each node's reads as seen through deferred movement: (consumer id, how it reads, read directly).
   terminal: dict[int, list[tuple[int, int, bool]]] = {}
   for node in reversed(nodes):
-    op = ExprOp(node.op)
+    op = node.op
     edges: list[tuple[int, int, bool]] = []
     for consumer, kind in readers.get(node.id, ()):
       if consumer.id in deferred and (consumer.op in MOVEMENT or consumer.op == ExprOp.CONCAT):
@@ -277,7 +277,7 @@ def plan_fusion(
         edges += [(c, max(kind, k), False) for c, k, _ in terminal[consumer.id]]
       else:
         # A stored alias that is not an output shares its source's buffer.
-        shares = ExprOp(consumer.op) in ALIASES and consumer.id not in outputs
+        shares = consumer.op in ALIASES and consumer.id not in outputs
         edges.append((consumer.id, _BUFFER if shares else kind, True))
     terminal[node.id] = edges
     dense = all(e.type.pattern is None for e in (node, *node.args))
@@ -306,17 +306,17 @@ def plan_fusion(
       deferred.add(node.id)
 
   def scatter(arg: Expr, parent: Expr) -> Expr | None:
-    while arg.id in deferred and ExprOp(arg.op) in ALIASES:
+    while arg.id in deferred and arg.op in ALIASES:
       arg = arg.args[0]
     edges = terminal[arg.id]
-    if ExprOp(arg.op) != ExprOp.SCATTER or arg.id in outputs or arg.size != parent.size or len(edges) != 1 or edges[0][:2] != (parent.id, _ONCE):
+    if arg.op != ExprOp.SCATTER or arg.id in outputs or arg.size != parent.size or len(edges) != 1 or edges[0][:2] != (parent.id, _ONCE):
       return None
     return arg if adds_into_zeros(arg) else None
 
   chains: dict[int, tuple[Expr, ...]] = {}
   extended: set[int] = set()
   for node in nodes:
-    if ExprOp(node.op) != ExprOp.ADD or node.type.pattern is not None or any(a.size != node.size for a in node.args):
+    if node.op != ExprOp.ADD or node.type.pattern is not None or any(a.size != node.size for a in node.args):
       continue
     left, right = node.args
     if (last := scatter(right, node)) is None:
@@ -341,7 +341,7 @@ def plan_fusion(
 
   expensive: set[int] = set()
   for node in nodes:
-    op = ExprOp(node.op)
+    op = node.op
     if node.id in sums:
       continue
     if node.id in deferred:

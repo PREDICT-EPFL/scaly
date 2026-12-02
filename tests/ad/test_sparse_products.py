@@ -179,6 +179,8 @@ def test_sparse_product_forward_and_reverse(case):
     )
 
   dc, abar, bbar = derivatives(a, b, batch(pa, dav), batch(pb, dbv), cot)
+  assert isinstance(dc, sparse.coo_array)
+  assert isinstance(abar, sparse.csc_array) and isinstance(bbar, sparse.csc_array)
   eps = 1e-5
   for i in range(2):
     da, db = matrix(pa, dav[i]), matrix(pb, dbv[i])

@@ -1,6 +1,6 @@
 """Pattern bindings share graph instances across symbolic and numerical calls."""
 
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -53,7 +53,7 @@ def test_pattern_instances_reuse_symbolic_numerical_and_explicit_bindings() -> N
 
 
 @pytest.mark.parametrize("format_", ["coo", "csc"])
-def test_scipy_binding_canonicalizes_a_copy_and_recomputes_mutable_patterns(format_: str) -> None:
+def test_scipy_binding_canonicalizes_a_copy_and_recomputes_mutable_patterns(format_: Literal["coo", "csr", "csc"]) -> None:
   identity: Any = sc.function(sc.arg("x", SHAPE, pattern=...))(lambda x: x)
   source = sparse.coo_array(([2.0, 3.0, -2.0, 0.0], ([2, 0, 2, 1], [0, 3, 0, 1])), shape=SHAPE).asformat(format_)
   before = source.copy()
@@ -62,9 +62,11 @@ def test_scipy_binding_canonicalizes_a_copy_and_recomputes_mutable_patterns(form
   assert result.nnz == 3
   np.testing.assert_array_equal(source.data, before.data)
   if format_ == "coo":
+    assert isinstance(source, sparse.coo_array) and isinstance(before, sparse.coo_array)
     np.testing.assert_array_equal(source.row, before.row)
     np.testing.assert_array_equal(source.col, before.col)
   else:
+    assert isinstance(source, sparse.csr_array | sparse.csc_array) and isinstance(before, sparse.csr_array | sparse.csc_array)
     np.testing.assert_array_equal(source.indices, before.indices)
     np.testing.assert_array_equal(source.indptr, before.indptr)
   source = sparse.coo_array(([4.0], ([0], [0])), shape=SHAPE)

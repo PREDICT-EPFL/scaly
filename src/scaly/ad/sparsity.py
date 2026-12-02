@@ -295,7 +295,7 @@ def _jac_mask_uncached(expr: Expr, wrt: Expr, memo: _JacContext) -> sparse.coo_a
     return _jac_mask(expr.args[0], wrt, memo)
   if expr.op in COMMON_ELEMENTWISE_BINARY:
     x, y = expr.args
-    rule = OP_INFO[ExprOp(expr.op)]
+    rule = OP_INFO[expr.op]
     xs = x if rule.pattern_rule == "intersection" or rule.support_rule == "numerator" else None
     ys = y if rule.pattern_rule == "intersection" else None
     xm = _broadcast_mask(_jac_mask(x, wrt, memo), x.shape, expr.shape, ys, memo.support_of(ys) if ys is not None else None)

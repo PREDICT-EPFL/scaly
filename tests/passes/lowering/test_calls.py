@@ -26,7 +26,7 @@ def test_multi_output_map_uses_one_loop_and_matches_numpy(length) -> None:
     return x.sin() + p, x * x, x.sum() * p
 
   @sc.function(sc.arg("xs", 2 * length + 1), sc.arg("p", ()))
-  def outer(xs, p):
+  def outer(xs: sc.Expr, p: sc.Expr):
     a, _, b = sc.vmap(pair, length)(sc.window(xs, 1, 2), sc.broadcast(p))
     return b, a, b
 
@@ -141,7 +141,7 @@ def test_different_map_layouts_are_distinct_invocations() -> None:
     return x.sin(), x.sum()
 
   @sc.function(sc.arg("xs", 9))
-  def outer(xs):
+  def outer(xs: sc.Expr):
     a, b = sc.vmap(pair, 3)(sc.window(xs, 0, 2))
     c, d = sc.vmap(pair, 3)(sc.window(xs, 1, 2))
     e, f = sc.vmap(pair, 3)(sc.window(xs, 0, 3))
