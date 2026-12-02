@@ -4052,7 +4052,9 @@ tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-index-index-operands1]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-index-index-operands2]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-index-stage-roots]
+tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-isfinite-scalar-operands]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-lt-scalar-operands]
+tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-mod-scalar-operands]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-param-param-attrs0]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-param-param-attrs1]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-param-param-attrs2]
@@ -4065,6 +4067,7 @@ tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-reduce-reduce-operands1]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-reduce-reduce-operands2]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-reduce-reduce-operands3]
+tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-select-scalar-operands]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-stage-range-scope0]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-stage-range-scope1]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-stage-range-scope2]
@@ -4201,7 +4204,9 @@ tests/ir/test_support.py::test_support_combines_many_parts_in_one_coordinate_bat
 tests/ir/test_support.py::test_support_is_lazy_cached_immutable_and_outside_identity
 tests/ir/test_support.py::test_support_walk_is_iterative_through_shared_graphs_and_callees
 tests/ir/test_support.py::test_zero_folding_preserves_dtype_and_lowering_hint
+tests/ir/test_text.py::test_a_chain_deeper_than_the_recursion_limit_prints
 tests/ir/test_text.py::test_a_slice_copy_is_one_stage_over_two_ranges
+tests/ir/test_text.py::test_a_value_is_never_named_like_a_buffer
 tests/ir/test_text.py::test_each_op_and_domain_prints[bcast_mul-fragments0]
 tests/ir/test_text.py::test_each_op_and_domain_prints[csr_to_csc-fragments2]
 tests/ir/test_text.py::test_each_op_and_domain_prints[gather_scatter_fused-fragments1]

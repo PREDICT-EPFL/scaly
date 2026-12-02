@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 
 import scaly as sc
-from scaly.ir.range import RangeNode
+from scaly.ir.program import ProgramOp
+from scaly.ir.range import Dense, RangeNode, alu, index, param, range_, stage
 from scaly.ir.text import render_range_assembly
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.range import lower_function_range
@@ -77,6 +78,21 @@ def test_each_op_and_domain_prints(name: str, fragments: tuple[str, ...]) -> Non
   assert listing.startswith(f"range.func @{name}(") and listing.endswith("\n}")
   for fragment in fragments:
     assert fragment in listing, f"{fragment!r} not in\n{listing}"
+
+
+def test_a_value_is_never_named_like_a_buffer() -> None:
+  r = range_(1, Dense(4))
+  listing = render_range_assembly((stage(param("y", 4, dtypes.float64, "output"), r, index(param("r0", 4, dtypes.float64, "input"), r), (r,)),))
+  assert listing.splitlines()[1] == "  %r1 = range.range dense<4> {axis=loop} : int64"
+
+
+def test_a_chain_deeper_than_the_recursion_limit_prints() -> None:
+  r = range_(1, Dense(4))
+  value = index(param("x", 4, dtypes.float64, "input"), r)
+  for _ in range(sys.getrecursionlimit()):
+    value = alu(ProgramOp.SIN, value)
+  listing = render_range_assembly((stage(param("y", 4, dtypes.float64, "output"), r, value, (r,)),))
+  assert listing.count("range.sin(") == sys.getrecursionlimit()
 
 
 @pytest.mark.slow

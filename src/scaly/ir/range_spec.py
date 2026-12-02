@@ -160,8 +160,8 @@ def _scalar_operands(n: RangeNode) -> str | None:
     if not n.dtype.is_bool or any(not a.dtype.is_bool for a in n.args):
       return f"{n.op.value} takes and gives bool"
   elif n.op == ProgramOp.ISFINITE:
-    if not n.dtype.is_bool:
-      return "ISFINITE gives bool"
+    if not n.dtype.is_bool or not n.args[0].dtype.is_floating:
+      return "ISFINITE takes a floating operand and gives bool"
   elif n.op == ProgramOp.SELECT:
     if not n.args[0].dtype.is_bool or any(a.dtype != n.dtype for a in n.args[1:]):
       return "SELECT takes a bool condition and two values of its dtype"
@@ -172,7 +172,7 @@ def _scalar_operands(n: RangeNode) -> str | None:
   elif n.op != ProgramOp.CAST:
     if any(a.dtype != n.dtype for a in n.args):
       return f"{n.op.value} takes operands of its dtype"
-    if n.op in {ProgramOp.FLOORDIV, ProgramOp.FLOORMOD} and not n.dtype.is_integer:
+    if n.op in {ProgramOp.MOD, ProgramOp.FLOORDIV, ProgramOp.FLOORMOD} and not n.dtype.is_integer:
       return f"{n.op.value} takes and gives integers"
   return None
 

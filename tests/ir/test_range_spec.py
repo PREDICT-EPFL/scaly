@@ -119,6 +119,9 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
       "scalar-operands",
     ),
     (lambda: _write(alu(ProgramOp.ADD, param("x", 4, f64, "input"), const(1.0, f64))), "add", "scalar-operands"),
+    (lambda: _write(alu(ProgramOp.MOD, const(1.0, f64), const(2.0, f64))), "mod", "scalar-operands"),
+    (lambda: _write(alu(ProgramOp.SELECT, alu(ProgramOp.ISFINITE, const(1)), const(1.0, f64), const(0.0, f64))), "isfinite", "scalar-operands"),
+    (lambda: _write(alu(ProgramOp.SELECT, const(1), const(1.0, f64), const(0.0, f64))), "select", "scalar-operands"),
     (lambda: stage(_Y, _I, reduce("add", const(1.0, f64), (_R,)) + alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
     (
       lambda: stage(_Y, const(0), reduce("add", const(1.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I, axis_type=AxisType.REDUCE),)), ()),

@@ -168,27 +168,33 @@ def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = Non
 
   Every other buffer, each table, range, reduction and stage, and each scalar read by two or more
   nodes gets a line; the other scalars print where they are read. Values are numbered in order of
-  first appearance, so the listing does not depend on range ids or object identity.
+  first appearance, skipping the names of buffers, so the listing does not depend on range ids or
+  object identity.
   """
   nodes = toposort(tuple(stages))
   uses = Counter(arg for node in nodes for arg in node.args)
-  names: dict[RangeNode, str] = {}
+  buffers = {f"%{n.attrs['name']}" for n in nodes if n.op == RangeOp.PARAM}
+  text: dict[RangeNode, str] = {}
   counts: Counter[str] = Counter()
   params: list[RangeNode] = []
   body: list[str] = []
   for n in nodes:
     if n.op == RangeOp.PARAM:
-      names[n] = f"%{n.attrs['name']}"
+      text[n] = f"%{n.attrs['name']}"
       if n.attrs["kind"] == "private":
-        body.append(f"  {names[n]} = range.param : {_param_asm(n)}")
+        body.append(f"  {text[n]} = range.param : {_param_asm(n)}")
       else:
         params.append(n)
-    elif n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE) or ("values" in n.attrs if n.op == RangeOp.CONST else uses[n] > 1):
+      continue
+    text[n] = _range_asm(n, text)
+    if n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE) or ("values" in n.attrs if n.op == RangeOp.CONST else uses[n] > 1):
       prefix = "r" if n.op == RangeOp.RANGE else "k" if n.op == RangeOp.CONST else ""
-      body.append(f"  %{prefix}{counts[prefix]} = {_range_asm(n, names)} : {n.dtype.name}")
-      names[n] = f"%{prefix}{counts[prefix]}"
+      while (ref := f"%{prefix}{counts[prefix]}") in buffers:
+        counts[prefix] += 1
       counts[prefix] += 1
-  signature = ", ".join(f"{names[n]}: {_param_asm(n)}" for n in sorted(params, key=lambda n: n.attrs["kind"] != "input"))
+      body.append(f"  {ref} = {text[n]} : {n.dtype.name}")
+      text[n] = ref
+  signature = ", ".join(f"{text[n]}: {_param_asm(n)}" for n in sorted(params, key=lambda n: n.attrs["kind"] != "input"))
   return "\n".join([f"range.func{f' @{name}' if name else ''}({signature}) {{", *body, "}"])
 
 
@@ -204,11 +210,9 @@ def _domain_asm(domain: RangeDomain) -> str:
   return f"slot<{domain.layout.format}, {_value_asm(domain.layout.pattern)}>"
 
 
-def _range_asm(n: RangeNode, names: Mapping[RangeNode, str]) -> str:
-  """``n`` written out, with its operands by name where they have a line and written out where not."""
-
-  def operand(arg: RangeNode) -> str:
-    return names.get(arg) or _range_asm(arg, names)
+def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> str:
+  """``n`` written out, given the ``text`` of its operands: their names where they have a line."""
+  operand = text.__getitem__
 
   def over(ranges: Iterable[RangeNode]) -> str:
     return f"over ({', '.join(map(operand, ranges))})"
@@ -217,8 +221,8 @@ def _range_asm(n: RangeNode, names: Mapping[RangeNode, str]) -> str:
     if "values" in n.attrs:
       return f"range.const dense<{_value_asm(np.frombuffer(n.attrs['values'], n.dtype.numpy()))}>"
     value = n.attrs["value"]
-    text = ("true" if value else "false") if n.dtype.is_bool else repr(value)
-    return text if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{text}:{n.dtype.name}"
+    literal = ("true" if value else "false") if n.dtype.is_bool else repr(value)
+    return literal if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{literal}:{n.dtype.name}"
   if n.op == RangeOp.RANGE:
     outer = f"({operand(n.args[0])})" if n.args else ""
     return f"range.range {_domain_asm(n.attrs['domain'])}{outer} {{axis={n.attrs['axis_type'].value}}}"
