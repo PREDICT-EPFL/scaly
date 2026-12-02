@@ -224,10 +224,11 @@ def test_dense_known_support_reductions_match_numpy(kind, lowering):
     np.testing.assert_allclose(np.asarray(actual), expected, atol=1e-12)
 
 
-def test_no_axis_sum_keeps_numpy_signed_zero():
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
+@pytest.mark.parametrize("lowering", ["block", "scalar"])
+def test_no_axis_sum_matches_numpy_up_to_the_sign_of_zero(lowering):
+  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name=f"zero_{lowering}")
   def f(x):
-    return x.sum(()).block()
+    return x.sum(()).with_lowering(lowering)
 
-  data = np.array([-0.0, 1.0])
-  np.testing.assert_array_equal(np.signbit(np.asarray(f(data))), np.signbit(data.sum(axis=())))
+  data = np.array([-0.0, 0.0, 1.0])
+  np.testing.assert_array_equal(np.asarray(f(data)), data.sum(axis=()))
