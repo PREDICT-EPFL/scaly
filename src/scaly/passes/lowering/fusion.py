@@ -15,7 +15,7 @@ from ...function.concrete import ConcreteFunction
 from ...ir.expr import Expr, ExprOp, _index_values, topo
 from ...ir import program as p
 from ...ir.program import ProgramNode
-from ...ir.support import Support, support_indices
+from ...ir.support import Support, slice_indices, support_indices, transpose_entries
 from ...ir.types import stored_indices
 from .plans import compact_reads
 
@@ -86,11 +86,18 @@ def scatter_targets(node: Expr) -> np.ndarray:
   return indices if src.type.pattern is None else indices[stored_indices(src.type)]
 
 
-def source_positions(expr: Expr) -> np.ndarray:
-  """The flat position in its source of each element of a transpose, a slice or a gather."""
+def source_positions(expr: Expr, entries: np.ndarray | None = None) -> np.ndarray:
+  """The flat position in its source of each element of a transpose, a slice or a gather, or of the
+  elements at ``entries`` alone, without enumerating the source."""
   src = expr.args[0]
   if ExprOp(expr.op) == ExprOp.GATHER:
-    return _index_values(expr).reshape(-1)
+    picked = _index_values(expr).reshape(-1)
+    return picked if entries is None else picked[entries]
+  if entries is not None and ExprOp(expr.op) == ExprOp.TRANSPOSE:
+    axes = tuple(int(a) for a in expr.attrs["axes"])
+    return transpose_entries(entries, expr.shape, tuple(axes.index(dim) for dim in range(len(axes))))
+  if entries is not None:
+    return slice_indices(src.shape, expr.attrs["index"], entries).reshape(-1)
   positions = np.arange(src.size, dtype=np.int64).reshape(src.shape)
   if ExprOp(expr.op) == ExprOp.TRANSPOSE:
     return positions.transpose(expr.attrs["axes"]).reshape(-1)
@@ -493,7 +500,7 @@ def _gathered_sums(
       continue
     entries, source = _index_values(reader).reshape(-1), reader.args[0]
     while source.id != total_id and source.id in deferred and source.op in MOVEMENT - {ExprOp.CONST}:
-      entries = entries if source.op in ALIASES else source_positions(source)[entries]
+      entries = entries if source.op in ALIASES else source_positions(source, entries)
       source = source.args[0]
     if source.id == total_id and len(np.unique(entries)) == len(entries):
       gathered[reader.id] = (by_id[total_id], chain, entries)

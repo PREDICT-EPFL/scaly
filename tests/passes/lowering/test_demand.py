@@ -354,8 +354,10 @@ def test_a_narrowed_scatter_keeps_the_sign_of_zero() -> None:
     (((1 << 24, 1), (1, 1 << 24)), lambda a, b: sc.gather(a + b, np.array([0]))),
     (((2, 1), (1, 1 << 40)), lambda a, b: sc.gather((a + b).sum(axis=1), np.array([0]))),
     (((1 << 40,), (1 << 40,)), lambda a, b: sc.gather(sc.concat([a, b]), np.array([0, 1 << 40]))),
+    (((2,), (1,)), lambda a, b: sc.gather(_scatter_zero(a, np.array([0, (1 << 40) - 1]), 1 << 40), np.array([(1 << 40) - 1, 0]))),
+    (((2,), (1,)), lambda a, b: sc.gather(_scatter_zero(a, np.array([0, (1 << 40) - 1]), 1 << 40).reshape((2, 1 << 39)).T, np.array([1, 0]))),
   ],
-  ids=["broadcast", "reduction", "concatenation"],
+  ids=["broadcast", "reduction", "concatenation", "scattered", "scattered_transposed"],
 )
 def test_a_gather_from_a_huge_value_plans_no_work_in_proportion_to_it(shapes, body) -> None:
   """Demand of a value too large to track is the whole value, so a gather reading one of its entries

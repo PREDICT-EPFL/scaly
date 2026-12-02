@@ -159,10 +159,10 @@ def lower_scatter_sum(ctx: LowerCtx, node: Expr, scatters: Sequence[Expr], read:
     slots = [targets[kept] for targets, kept in zip(writes, lanes, strict=True)]
   else:
     entries = np.arange(node.size) if entries is None else entries
-    place = np.full(scatters[0].size, -1, dtype=np.int64)
-    place[read[entries]] = entries
-    lanes = [np.flatnonzero(place[targets] >= 0) for targets in writes]
-    slots = [place[targets[kept]] for targets, kept in zip(writes, lanes, strict=True)]
+    order = np.argsort(read[entries])
+    ordered = read[entries][order]
+    lanes = [np.flatnonzero(np.isin(targets, ordered)) for targets in writes]
+    slots = [entries[order[np.searchsorted(ordered, targets[kept])]] for targets, kept in zip(writes, lanes, strict=True)]
   # A scatter repeating any index adds into zeros, as it does whole, even where it stores fewer
   # values, so that each entry keeps the sum and the sign of zero of the whole scatter.
   adds = [k > 0 or len(np.unique(targets)) != len(targets) for k, targets in enumerate(writes)]
