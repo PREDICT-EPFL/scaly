@@ -1,0 +1,1754 @@
+{
+  "kernels": {
+    "chain_5": {
+      "sparse_compact_maps": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "seed_support": {
+        "procedures": 9,
+        "nodes": 233,
+        "computed": 25203,
+        "unused": 1584,
+        "enabled_procedures": 14
+      },
+      "in_place_carry": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "mapped_calls": [
+        {
+          "caller": "chain_ode_M5",
+          "callee": "chain_mass_accel",
+          "lowered_callees": [
+            "chain_mass_accel_support",
+            "chain_mass_accel"
+          ],
+          "result_storage_shapes": [
+            [
+              3
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 3,
+          "used_per_stage": [
+            3,
+            3,
+            3
+          ],
+          "computed": 9,
+          "unused": 0,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_ode_M5_fwd_28ec9a5da7",
+          "callee": "chain_mass_accel_fwd_pack_3a0c9c6189",
+          "lowered_callees": [
+            "chain_mass_accel_fwd_pack_3a0c9c6189_support",
+            "chain_mass_accel_fwd_pack_3a0c9c6189"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            18,
+            27,
+            27
+          ],
+          "computed": 81,
+          "unused": 9,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_ode_M5_fwd_bf9e4da8c4_support",
+          "callee": "chain_mass_accel_fwd_pack_3a0c9c6189",
+          "lowered_callees": [
+            "chain_mass_accel_fwd_pack_3a0c9c6189_support",
+            "chain_mass_accel_fwd_pack_3a0c9c6189"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            18,
+            27,
+            27
+          ],
+          "computed": 81,
+          "unused": 9,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_ode_M5_fwd_bf9e4da8c4_support_2",
+          "callee": "chain_mass_accel_fwd_pack_3a0c9c6189",
+          "lowered_callees": [
+            "chain_mass_accel_fwd_pack_3a0c9c6189_support",
+            "chain_mass_accel_fwd_pack_3a0c9c6189"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            18,
+            27,
+            27
+          ],
+          "computed": 81,
+          "unused": 9,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M5_adj_37fe63231a_fwd_612c7f031f",
+          "callee": "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7_support",
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7"
+          ],
+          "result_storage_shapes": [
+            [
+              81
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 81,
+          "used_per_stage": [
+            36,
+            63,
+            63
+          ],
+          "computed": 243,
+          "unused": 81,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M5_adj_37fe63231a_fwd_612c7f031f",
+          "callee": "chain_mass_accel_adj_52e1b6bd60",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_support",
+            "chain_mass_accel_adj_52e1b6bd60"
+          ],
+          "result_storage_shapes": [
+            [
+              9
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 9,
+          "used_per_stage": [
+            6,
+            9,
+            6
+          ],
+          "computed": 27,
+          "unused": 6,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M5_adj_37fe63231a_fwd_612c7f031f",
+          "callee": "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7_support",
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7"
+          ],
+          "result_storage_shapes": [
+            [
+              81
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 81,
+          "used_per_stage": [
+            36,
+            63,
+            63
+          ],
+          "computed": 243,
+          "unused": 81,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M5_adj_37fe63231a_fwd_612c7f031f",
+          "callee": "chain_mass_accel_adj_52e1b6bd60",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_support",
+            "chain_mass_accel_adj_52e1b6bd60"
+          ],
+          "result_storage_shapes": [
+            [
+              9
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 9,
+          "used_per_stage": [
+            6,
+            9,
+            6
+          ],
+          "computed": 27,
+          "unused": 6,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M5_adj_37fe63231a_fwd_612c7f031f",
+          "callee": "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f_support",
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f"
+          ],
+          "result_storage_shapes": [
+            [
+              108
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 108,
+          "used_per_stage": [
+            54,
+            90,
+            90
+          ],
+          "computed": 324,
+          "unused": 90,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M5_adj_37fe63231a_fwd_612c7f031f",
+          "callee": "chain_mass_accel_adj_52e1b6bd60",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_support",
+            "chain_mass_accel_adj_52e1b6bd60"
+          ],
+          "result_storage_shapes": [
+            [
+              9
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 9,
+          "used_per_stage": [
+            0,
+            0,
+            0
+          ],
+          "computed": 27,
+          "unused": 27,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M5_adj_37fe63231a_fwd_612c7f031f",
+          "callee": "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f_support",
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f"
+          ],
+          "result_storage_shapes": [
+            [
+              108
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 108,
+          "used_per_stage": [
+            54,
+            90,
+            90
+          ],
+          "computed": 324,
+          "unused": 90,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_M5_N40_hess_lower",
+          "callee": "chain_eq_stage_M5_adj_37fe63231a_fwd_612c7f031f",
+          "lowered_callees": [
+            "chain_eq_stage_M5_adj_37fe63231a_fwd_612c7f031f"
+          ],
+          "result_storage_shapes": [
+            [
+              24,
+              45
+            ]
+          ],
+          "stages": 40,
+          "computed_per_stage": 1080,
+          "used_per_stage": [
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300,
+            300
+          ],
+          "computed": 43200,
+          "unused": 31200,
+          "seed_support": true
+        }
+      ]
+    },
+    "chain_9": {
+      "sparse_compact_maps": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "seed_support": {
+        "procedures": 9,
+        "nodes": 233,
+        "computed": 66945,
+        "unused": 2142,
+        "enabled_procedures": 14
+      },
+      "in_place_carry": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "mapped_calls": [
+        {
+          "caller": "chain_ode_M9",
+          "callee": "chain_mass_accel",
+          "lowered_callees": [
+            "chain_mass_accel_support",
+            "chain_mass_accel"
+          ],
+          "result_storage_shapes": [
+            [
+              3
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 3,
+          "used_per_stage": [
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3
+          ],
+          "computed": 21,
+          "unused": 0,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_ode_M9_fwd_2c7c0916b6",
+          "callee": "chain_mass_accel_fwd_pack_3a0c9c6189",
+          "lowered_callees": [
+            "chain_mass_accel_fwd_pack_3a0c9c6189_support",
+            "chain_mass_accel_fwd_pack_3a0c9c6189"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            18,
+            27,
+            27,
+            27,
+            27,
+            27,
+            27
+          ],
+          "computed": 189,
+          "unused": 9,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_ode_M9_fwd_f247c795c0_support",
+          "callee": "chain_mass_accel_fwd_pack_3a0c9c6189",
+          "lowered_callees": [
+            "chain_mass_accel_fwd_pack_3a0c9c6189_support",
+            "chain_mass_accel_fwd_pack_3a0c9c6189"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            18,
+            27,
+            27,
+            27,
+            27,
+            27,
+            27
+          ],
+          "computed": 189,
+          "unused": 9,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_ode_M9_fwd_f247c795c0_support_2",
+          "callee": "chain_mass_accel_fwd_pack_3a0c9c6189",
+          "lowered_callees": [
+            "chain_mass_accel_fwd_pack_3a0c9c6189_support",
+            "chain_mass_accel_fwd_pack_3a0c9c6189"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            18,
+            27,
+            27,
+            27,
+            27,
+            27,
+            27
+          ],
+          "computed": 189,
+          "unused": 9,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M9_adj_37fe63231a_fwd_2219777397",
+          "callee": "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7_support",
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7"
+          ],
+          "result_storage_shapes": [
+            [
+              81
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 81,
+          "used_per_stage": [
+            36,
+            63,
+            63,
+            63,
+            63,
+            63,
+            63
+          ],
+          "computed": 567,
+          "unused": 153,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M9_adj_37fe63231a_fwd_2219777397",
+          "callee": "chain_mass_accel_adj_52e1b6bd60",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_support",
+            "chain_mass_accel_adj_52e1b6bd60"
+          ],
+          "result_storage_shapes": [
+            [
+              9
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 9,
+          "used_per_stage": [
+            6,
+            9,
+            9,
+            9,
+            9,
+            9,
+            6
+          ],
+          "computed": 63,
+          "unused": 6,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M9_adj_37fe63231a_fwd_2219777397",
+          "callee": "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7_support",
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_1a05fae1f7"
+          ],
+          "result_storage_shapes": [
+            [
+              81
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 81,
+          "used_per_stage": [
+            36,
+            63,
+            63,
+            63,
+            63,
+            63,
+            63
+          ],
+          "computed": 567,
+          "unused": 153,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M9_adj_37fe63231a_fwd_2219777397",
+          "callee": "chain_mass_accel_adj_52e1b6bd60",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_support",
+            "chain_mass_accel_adj_52e1b6bd60"
+          ],
+          "result_storage_shapes": [
+            [
+              9
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 9,
+          "used_per_stage": [
+            6,
+            9,
+            9,
+            9,
+            9,
+            9,
+            6
+          ],
+          "computed": 63,
+          "unused": 6,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M9_adj_37fe63231a_fwd_2219777397",
+          "callee": "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f_support",
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f"
+          ],
+          "result_storage_shapes": [
+            [
+              108
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 108,
+          "used_per_stage": [
+            54,
+            90,
+            90,
+            90,
+            90,
+            90,
+            90
+          ],
+          "computed": 756,
+          "unused": 162,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M9_adj_37fe63231a_fwd_2219777397",
+          "callee": "chain_mass_accel_adj_52e1b6bd60",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_support",
+            "chain_mass_accel_adj_52e1b6bd60"
+          ],
+          "result_storage_shapes": [
+            [
+              9
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 9,
+          "used_per_stage": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "computed": 63,
+          "unused": 63,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_eq_stage_M9_adj_37fe63231a_fwd_2219777397",
+          "callee": "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f",
+          "lowered_callees": [
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f_support",
+            "chain_mass_accel_adj_52e1b6bd60_fwd_pack_7194730f8f"
+          ],
+          "result_storage_shapes": [
+            [
+              108
+            ]
+          ],
+          "stages": 7,
+          "computed_per_stage": 108,
+          "used_per_stage": [
+            54,
+            90,
+            90,
+            90,
+            90,
+            90,
+            90
+          ],
+          "computed": 756,
+          "unused": 162,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_M9_N40_hess_lower",
+          "callee": "chain_eq_stage_M9_adj_37fe63231a_fwd_2219777397",
+          "lowered_callees": [
+            "chain_eq_stage_M9_adj_37fe63231a_fwd_2219777397"
+          ],
+          "result_storage_shapes": [
+            [
+              42,
+              93
+            ]
+          ],
+          "stages": 40,
+          "computed_per_stage": 3906,
+          "used_per_stage": [
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816,
+            816
+          ],
+          "computed": 156240,
+          "unused": 123600,
+          "seed_support": true
+        }
+      ]
+    },
+    "race_cars_5": {
+      "sparse_compact_maps": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "seed_support": {
+        "procedures": 3,
+        "nodes": 30,
+        "computed": 299,
+        "unused": 88,
+        "enabled_procedures": 5
+      },
+      "in_place_carry": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "mapped_calls": [
+        {
+          "caller": "race_car_closed_loop_N5_hess_lower",
+          "callee": "race_car_corridor_stage_adj_8652465680_fwd_96e873d2eb",
+          "lowered_callees": [
+            "race_car_corridor_stage_adj_8652465680_fwd_96e873d2eb"
+          ],
+          "result_storage_shapes": [
+            [
+              1,
+              6
+            ]
+          ],
+          "stages": 5,
+          "computed_per_stage": 6,
+          "used_per_stage": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "computed": 30,
+          "unused": 25,
+          "seed_support": true
+        },
+        {
+          "caller": "race_car_closed_loop_N5_hess_lower",
+          "callee": "race_car_eq_interstage_adj_3b380608b7_fwd_6c913f97d0",
+          "lowered_callees": [
+            "race_car_eq_interstage_adj_3b380608b7_fwd_6c913f97d0_support",
+            "race_car_eq_interstage_adj_3b380608b7_fwd_6c913f97d0_support_2"
+          ],
+          "result_storage_shapes": [
+            [
+              4,
+              12
+            ]
+          ],
+          "stages": 5,
+          "computed_per_stage": 48,
+          "used_per_stage": [
+            10,
+            13,
+            13,
+            13,
+            13
+          ],
+          "computed": 240,
+          "unused": 178,
+          "seed_support": true
+        },
+        {
+          "caller": "race_car_closed_loop_N5_hess_lower",
+          "callee": "race_car_cost_stage_fwd_c37da436c4",
+          "lowered_callees": [
+            "race_car_cost_stage_fwd_c37da436c4"
+          ],
+          "result_storage_shapes": [
+            [
+              2,
+              6
+            ]
+          ],
+          "stages": 6,
+          "computed_per_stage": 12,
+          "used_per_stage": [
+            8,
+            12,
+            12,
+            12,
+            12,
+            12
+          ],
+          "computed": 72,
+          "unused": 4,
+          "seed_support": true
+        },
+        {
+          "caller": "race_car_closed_loop_N5_hess_lower",
+          "callee": "race_car_cost_stage_adj_8652465680_fwd_2df9927fb1",
+          "lowered_callees": [
+            "race_car_cost_stage_adj_8652465680_fwd_2df9927fb1"
+          ],
+          "result_storage_shapes": [
+            [
+              2,
+              6
+            ]
+          ],
+          "stages": 6,
+          "computed_per_stage": 12,
+          "used_per_stage": [
+            8,
+            12,
+            12,
+            12,
+            12,
+            12
+          ],
+          "computed": 72,
+          "unused": 4,
+          "seed_support": true
+        }
+      ]
+    },
+    "npmpc_jac_100": {
+      "sparse_compact_maps": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "seed_support": {
+        "procedures": 2,
+        "nodes": 6,
+        "computed": 36,
+        "unused": 0,
+        "enabled_procedures": 3
+      },
+      "in_place_carry": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "mapped_calls": [
+        {
+          "caller": "npmpc_N100_jac",
+          "callee": "npmpc_stage_h32x32_fwd_a6dc01fa5d",
+          "lowered_callees": [
+            "npmpc_stage_h32x32_fwd_a6dc01fa5d"
+          ],
+          "result_storage_shapes": [
+            [
+              4,
+              4
+            ]
+          ],
+          "stages": 100,
+          "computed_per_stage": 16,
+          "used_per_stage": [
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13
+          ],
+          "computed": 1600,
+          "unused": 300,
+          "seed_support": true
+        },
+        {
+          "caller": "npmpc_N100_jac",
+          "callee": "npmpc_stage_h32x32_fwd_01855f3015",
+          "lowered_callees": [
+            "npmpc_stage_h32x32_fwd_01855f3015"
+          ],
+          "result_storage_shapes": [
+            [
+              1,
+              4
+            ]
+          ],
+          "stages": 100,
+          "computed_per_stage": 4,
+          "used_per_stage": [
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4
+          ],
+          "computed": 400,
+          "unused": 0,
+          "seed_support": true
+        },
+        {
+          "caller": "npmpc_N100_jac",
+          "callee": "npmpc_stage_h32x32_fwd_8f73513f0f",
+          "lowered_callees": [
+            "npmpc_stage_h32x32_fwd_8f73513f0f"
+          ],
+          "result_storage_shapes": [
+            [
+              1,
+              4
+            ]
+          ],
+          "stages": 100,
+          "computed_per_stage": 4,
+          "used_per_stage": [
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4,
+            4
+          ],
+          "computed": 400,
+          "unused": 0,
+          "seed_support": true
+        }
+      ]
+    },
+    "npmpc_100": {
+      "sparse_compact_maps": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "seed_support": {
+        "procedures": 2,
+        "nodes": 6,
+        "computed": 21,
+        "unused": 0,
+        "enabled_procedures": 2
+      },
+      "in_place_carry": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "mapped_calls": [
+        {
+          "caller": "npmpc_N100_hess_lower",
+          "callee": "npmpc_stage_h32x32_adj_52e1b6bd60_fwd_pack_3e44b2d815",
+          "lowered_callees": [
+            "npmpc_stage_h32x32_adj_52e1b6bd60_fwd_pack_3e44b2d815"
+          ],
+          "result_storage_shapes": [
+            [
+              36
+            ]
+          ],
+          "stages": 100,
+          "computed_per_stage": 36,
+          "used_per_stage": [
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10,
+            10
+          ],
+          "computed": 3600,
+          "unused": 2600,
+          "seed_support": true
+        },
+        {
+          "caller": "npmpc_N100_hess_lower",
+          "callee": "npmpc_stage_cost_adj_52e1b6bd60_fwd_pack_c92eee8b8e",
+          "lowered_callees": [
+            "npmpc_stage_cost_adj_52e1b6bd60_fwd_pack_c92eee8b8e"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 100,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13,
+            13
+          ],
+          "computed": 2700,
+          "unused": 1400,
+          "seed_support": true
+        }
+      ]
+    },
+    "chain_jac_5": {
+      "sparse_compact_maps": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "seed_support": {
+        "procedures": 6,
+        "nodes": 72,
+        "computed": 8187,
+        "unused": 0,
+        "enabled_procedures": 12
+      },
+      "in_place_carry": {
+        "procedures": 0,
+        "nodes": 0,
+        "computed": 0,
+        "unused": 0
+      },
+      "mapped_calls": [
+        {
+          "caller": "chain_ode_M5_fwd_28ec9a5da7",
+          "callee": "chain_mass_accel_fwd_pack_3a0c9c6189",
+          "lowered_callees": [
+            "chain_mass_accel_fwd_pack_3a0c9c6189_support",
+            "chain_mass_accel_fwd_pack_3a0c9c6189"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            18,
+            27,
+            27
+          ],
+          "computed": 81,
+          "unused": 9,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_ode_M5",
+          "callee": "chain_mass_accel",
+          "lowered_callees": [
+            "chain_mass_accel_support",
+            "chain_mass_accel"
+          ],
+          "result_storage_shapes": [
+            [
+              3
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 3,
+          "used_per_stage": [
+            3,
+            3,
+            3
+          ],
+          "computed": 9,
+          "unused": 0,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_ode_M5_fwd_bf9e4da8c4_support",
+          "callee": "chain_mass_accel_fwd_pack_3a0c9c6189",
+          "lowered_callees": [
+            "chain_mass_accel_fwd_pack_3a0c9c6189_support",
+            "chain_mass_accel_fwd_pack_3a0c9c6189"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            18,
+            27,
+            27
+          ],
+          "computed": 81,
+          "unused": 9,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_ode_M5_fwd_bf9e4da8c4_support_2",
+          "callee": "chain_mass_accel_fwd_pack_3a0c9c6189",
+          "lowered_callees": [
+            "chain_mass_accel_fwd_pack_3a0c9c6189_support",
+            "chain_mass_accel_fwd_pack_3a0c9c6189"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            18,
+            27,
+            27
+          ],
+          "computed": 81,
+          "unused": 9,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_ode_M5_fwd_bf9e4da8c4_support_3",
+          "callee": "chain_mass_accel_fwd_pack_3a0c9c6189",
+          "lowered_callees": [
+            "chain_mass_accel_fwd_pack_3a0c9c6189_support",
+            "chain_mass_accel_fwd_pack_3a0c9c6189"
+          ],
+          "result_storage_shapes": [
+            [
+              27
+            ]
+          ],
+          "stages": 3,
+          "computed_per_stage": 27,
+          "used_per_stage": [
+            18,
+            27,
+            27
+          ],
+          "computed": 81,
+          "unused": 9,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_M5_N40_jac",
+          "callee": "chain_eq_stage_M5_fwd_612c7f031f",
+          "lowered_callees": [
+            "chain_eq_stage_M5_fwd_612c7f031f"
+          ],
+          "result_storage_shapes": [
+            [
+              24,
+              21
+            ]
+          ],
+          "stages": 40,
+          "computed_per_stage": 504,
+          "used_per_stage": [
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375,
+            375
+          ],
+          "computed": 20160,
+          "unused": 5160,
+          "seed_support": true
+        },
+        {
+          "caller": "chain_M5_N40_jac",
+          "callee": "chain_eq_stage_M5_fwd_dc5d117fa6",
+          "lowered_callees": [
+            "chain_eq_stage_M5_fwd_dc5d117fa6"
+          ],
+          "result_storage_shapes": [
+            [
+              1,
+              21
+            ]
+          ],
+          "stages": 40,
+          "computed_per_stage": 21,
+          "used_per_stage": [
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21,
+            21
+          ],
+          "computed": 840,
+          "unused": 0,
+          "seed_support": true
+        }
+      ]
+    }
+  },
+  "other_workloads_with_carried_loops": {
+    "race_cars_jac_5": false,
+    "unbumpercars_2": false,
+    "npmpc_decoder_16": false,
+    "npmpc_decoder_jac_16": false
+  }
+}
