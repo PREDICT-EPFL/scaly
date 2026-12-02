@@ -73,6 +73,22 @@ def test_overlapping_contiguous_stores_are_not_independent():
   assert widen_ranges(prog) is prog
 
 
+def test_lanes_store_contiguously_across_short_rows():
+  x = p.buffer("x", dtypes.float64, (189,))
+  y = p.buffer("y", dtypes.float64, (63,))
+  i, j = p.var("i"), p.var("j")
+  source = p.add(p.mul(i, p.const_int(27)), p.add(j, p.const_int(9)))
+  target = p.add(p.mul(i, p.const_int(9)), j)
+  store = p.store(p.view(y, [target]), p.load(p.view(x, [source])))
+  loop = p.for_(p.range_("i", 0, 7), [p.for_(p.range_("j", 0, 9), [store])])
+  result = widen_ranges(p.program([p.proc("slice_rows", [x, y], [loop])]), lanes=8)
+  verify_program(result)
+  (chunk,) = [n for n in walk_program(result) if n.attrs.get("vector_helper")]
+  assert chunk.attrs["vector_count"] == 63
+  (view,) = [n.args[0] for n in walk_program(chunk) if n.op == ProgramOp.STORE]
+  assert view.attrs["lane_stride"] == 1
+
+
 @pytest.mark.parametrize("count", [2, 9])
 def test_register_cap_uses_peak_live_values(count):
   proc = _program(count).args[0]
