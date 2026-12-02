@@ -90,6 +90,24 @@ def test_nested_stores_overlap_between_iterations(tmp_path):
   assert result is prog
 
 
+def test_strided_batch_leaves_lanes_on_the_inner_loop(tmp_path):
+  shape = (16, 12)
+  x, y = (p.buffer(name, dtypes.float64, shape) for name in ("x", "y"))
+  batch = p.range_("batch", 0, shape[0], kind=RangeKind.GLOBAL)
+  batch = ProgramNode(batch.op, batch.args, {**batch.attrs, "batch_axis": True}, dtype=batch.dtype)
+  entry = p.add(p.mul(p.var("batch"), p.const_int(shape[1])), p.var("column"))
+  store = p.store(p.view(y, [entry]), p.load(p.view(x, [entry])))
+  inner = p.for_(p.range_("column", 0, shape[1], kind=RangeKind.GLOBAL), [store])
+  prog = p.program([p.proc("batch_copy", [x, y], [p.for_(batch, [inner])])])
+
+  result = widen_ranges(prog, lanes=4)
+  values = np.arange(np.prod(shape), dtype=float).reshape(shape)
+  out = np.full(shape, np.nan)
+  _run_raw(result, tmp_path, [values], [out])
+  np.testing.assert_array_equal(out, values)
+  assert [node.attrs["vector_count"] for node in walk_program(result) if "vector_helper" in node.attrs] == [shape[1]]
+
+
 def test_flat_copy_with_two_columns_keeps_its_lanes(tmp_path):
   x = p.buffer("x", dtypes.float64, (2000,))
   y = p.buffer("y", dtypes.float64, (1000,))
