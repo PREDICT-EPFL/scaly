@@ -91,6 +91,38 @@ def pytest_collection_modifyitems(items) -> None:
     raise pytest.UsageError(f"SCALY_REQUIRE_SOLVERS={require} but not loadable: {', '.join(sorted(missing))}\n\n{solver_diagnostic()}")
 
 
+def pytest_addoption(parser) -> None:
+  parser.addoption("--range-ir", action="store_true", help="compile every function through the Range IR lowering in passes/range")
+
+
+def _route_range_ir(monkeypatch: pytest.MonkeyPatch) -> None:
+  """Lower JIT and module renders through ``lower_function_range``, and skip an op it does not lower yet."""
+  import scaly.codegen.aot as aot
+  import scaly.codegen.jit as jit
+  from scaly.passes.range import Unsupported, lower_function_range
+
+  def lower(fun, *, lanes=1, **kwargs):
+    try:
+      return lower_function_range(fun, vector_width=lanes, **kwargs)
+    except Unsupported as exc:
+      pytest.skip(f"Range IR: {exc}")
+
+  monkeypatch.setattr(aot, "lower_function", lower)
+  # The index keys on the source and graph, not the lowering, so it would load a library built the default way.
+  monkeypatch.setattr(jit, "_index_key", lambda fun, compiler: None)
+
+
+@pytest.fixture
+def range_ir(monkeypatch: pytest.MonkeyPatch) -> None:
+  _route_range_ir(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _range_ir_option(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+  if request.config.getoption("range_ir"):
+    _route_range_ir(monkeypatch)
+
+
 @pytest.fixture
 def isolated_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
   import scaly.codegen.jit as jit

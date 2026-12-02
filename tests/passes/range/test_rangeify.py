@@ -1,0 +1,184 @@
+"""Range IR lowering of #558's examples: affine nests, scatter-gather pullback and sparse layouts."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import numpy as np
+import pytest
+from scipy import sparse
+
+import scaly as sc
+from scaly.codegen.toolchain import find_c_compiler
+from scaly.ir.expr import Expr
+from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.types import CanonicalPattern, TensorType, dtypes
+from scaly.passes.lowering import main_proc
+from scaly.passes.range import lower_function_range
+
+needs_cc = pytest.mark.skipif(find_c_compiler() is None, reason="no C compiler available for JIT numeric check")
+
+
+def _proc(fn: sc.Function) -> ProgramNode:
+  return main_proc(lower_function_range(fn))
+
+
+def _divisions(proc: ProgramNode) -> int:
+  ops = (ProgramOp.DIV, ProgramOp.MOD, ProgramOp.FLOORDIV, ProgramOp.FLOORMOD)
+  return sum(n.op in ops and n.dtype.is_integer for n in walk_program(proc))
+
+
+def _buffers(proc: ProgramNode, space: str) -> list[ProgramNode]:
+  return [n for n in walk_program(proc) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == space]
+
+
+def _loops(proc: ProgramNode) -> list[ProgramNode]:
+  return [n for n in walk_program(proc) if n.op == ProgramOp.FOR]
+
+
+def _depth(stmt: ProgramNode) -> int:
+  inner = [s for s in stmt.args[1:] if s.op == ProgramOp.FOR]
+  return 1 + max(map(_depth, inner), default=0)
+
+
+_NESTS: dict[str, tuple[tuple[tuple[int, ...], ...], Callable[..., Expr], Callable[..., np.ndarray]]] = {
+  "slice_copy": (((7, 27),), lambda a: a[:, 9:18].block(), lambda a: a[:, 9:18]),
+  "bcast_mul": (((7, 9), (7, 1)), lambda a, b: (a * b).block(), lambda a, b: a * b),
+  "slice_sin": (((7, 27),), lambda a: a[:, 9:18].sin().block(), lambda a: np.sin(a[:, 9:18])),
+}
+
+
+@needs_cc
+@pytest.mark.parametrize("name", _NESTS)
+def test_slices_and_broadcasts_lower_to_affine_nests(name: str, range_ir) -> None:
+  shapes, body, reference = _NESTS[name]
+  fn = sc.function(*(sc.arg(f"x{k}", s) for k, s in enumerate(shapes)), outputs=sc.arg("y"), name=name)(body)
+  proc = _proc(fn)
+  assert _divisions(proc) == 0
+  assert [_depth(loop) for loop in proc.args if loop.op == ProgramOp.FOR] == [2]
+  rng = np.random.default_rng(558)
+  integers = [rng.integers(-8, 9, s).astype(np.float64) for s in shapes]
+  np.testing.assert_array_equal(fn(*integers), reference(*integers))
+  floats = [rng.normal(size=s) for s in shapes]
+  np.testing.assert_allclose(fn(*floats), reference(*floats), rtol=1e-14, atol=1e-14)
+
+
+@needs_cc
+def test_a_contiguous_demanded_slice_reads_affine_boxes(range_ir) -> None:
+  picks = np.r_[3:22, 5]
+  fn = sc.function(sc.arg("x", (5, 18)), outputs=sc.arg("y"), name="demanded_slice")(lambda x: sc.gather(x[:, 6:12], picks))
+  proc = _proc(fn)
+  assert _divisions(proc) == 0
+  assert not _buffers(proc, "constant")
+  x = np.random.default_rng(558).normal(size=(5, 18))
+  np.testing.assert_array_equal(fn(x), x[:, 6:12].reshape(-1)[picks])
+
+
+_PLACE = np.array([0, 4, 7, 4, 15, 19])
+_READ = np.array([0, 4, 15])
+
+
+@needs_cc
+def test_a_scaled_gather_of_a_scatter_allocates_no_target(range_ir) -> None:
+  @sc.function(sc.arg("v", 6), outputs=sc.arg("y"), name="gather_scatter_fused")
+  def fused(v):
+    s = sc.scatter(sc.const(np.zeros(20)), _PLACE, v, combine="add")
+    return (2.0 * sc.gather(s, _READ)).block()
+
+  proc = _proc(fused)
+  assert not _buffers(proc, "private")
+  assert [_depth(loop) for loop in proc.args if loop.op == ProgramOp.FOR] == [2]
+  v = np.random.default_rng(558).normal(size=6)
+  np.testing.assert_allclose(fused(v), 2.0 * np.bincount(_PLACE, v, 20)[_READ], rtol=1e-14, atol=1e-14)
+
+
+# A chain of M = 9 stages whose 6 x 6 Hessian blocks overlap their neighbours' on 3 x 3 corners.
+_M, _NX = 9, 3
+_N = _NX * (_M + 1)
+_BLOCK = np.arange(2 * _NX)
+_PLACES = [((k * _NX + _BLOCK)[:, None] * _N + k * _NX + _BLOCK).ravel() for k in range(_M)]
+_DENSE = np.zeros((_N, _N), dtype=bool)
+for _place in _PLACES:
+  _DENSE.flat[_place] = True
+_CSC = np.flatnonzero(_DENSE.T)  # the transpose's row-major positions: the matrix's column-major order
+_TO_S = _CSC % _N * _N + _CSC // _N  # the same entries' positions in the row-major matrix
+
+
+def _assembled(h: Expr, ks: range) -> Expr:
+  zero = sc.const(np.zeros(_N * _N))
+  terms = [sc.scatter(zero, _PLACES[k], h[k].ravel(), combine="add") for k in ks]
+  total = terms[0]
+  for term in terms[1:]:
+    total = total + term
+  return total
+
+
+def _stacked(h: Expr) -> Expr:
+  pair = sc.gather(sc.stack([_assembled(h, range(0, _M, 2)), _assembled(h, range(1, _M, 2))]), np.r_[_TO_S, _TO_S + _N * _N])
+  return pair[: len(_TO_S)] + pair[len(_TO_S) :]
+
+
+_CHAINS: dict[str, Callable[[Expr], Expr]] = {
+  "reshape_transpose": lambda h: sc.gather(_assembled(h, range(_M)).reshape((_N, _N)).T, _CSC),
+  "concat_slice": lambda h: sc.gather(sc.concat([_assembled(h, range(_M))] * 2)[_N * _N :], _TO_S),
+  "concat": lambda h: (
+    sc.gather(sc.concat([_assembled(h, range(0, _M, 2)), _assembled(h, range(1, _M, 2))]), _TO_S)
+    + sc.gather(sc.concat([_assembled(h, range(0, _M, 2)), _assembled(h, range(1, _M, 2))]), _TO_S + _N * _N)
+  ),
+  "stack": _stacked,
+}
+
+
+@needs_cc
+@pytest.mark.parametrize("name", _CHAINS)
+def test_overlapping_stage_hessians_assemble_without_a_dense_buffer(name: str, range_ir) -> None:
+  fn = sc.function(sc.arg("h", (_M, 2 * _NX, 2 * _NX)), outputs=sc.arg("y"), name=f"chain_{name}")(lambda h: 2.0 * _CHAINS[name](h))
+  assert all(np.prod(b.attrs["shape"]) < _N * _N for b in _buffers(_proc(fn), "private"))
+  h = np.random.default_rng(558).normal(size=(_M, 2 * _NX, 2 * _NX))
+  dense = np.zeros(_N * _N)
+  for k in range(_M):
+    np.add.at(dense, _PLACES[k], h[k].ravel())
+  np.testing.assert_allclose(fn(h), 2.0 * dense[_TO_S], rtol=1e-14, atol=1e-14)
+
+
+_PATTERN = CanonicalPattern((3, 3), (0, 0, 1, 2, 2), (0, 2, 1, 0, 2))
+_SPARSE = TensorType((3, 3), dtypes.float64, pattern=_PATTERN)
+
+
+def _scipy(values: np.ndarray, layout: str) -> sparse.csr_array | sparse.csc_array:
+  matrix = sparse.csr_array((values, (np.array(_PATTERN.rows), np.array(_PATTERN.cols))), shape=_PATTERN.shape)
+  return matrix.tocsc() if layout == "csc" else matrix
+
+
+@needs_cc
+def test_a_csc_consumer_walks_a_csr_elementwise_chain_in_one_loop(range_ir) -> None:
+  @sc.function(sc.arg("x", _SPARSE, layout="csr"), outputs=sc.arg("y", _SPARSE, layout="csc"), name="csr_to_csc")
+  def csr_to_csc(x):
+    return (2.0 * x.sin().tanh()).block()
+
+  proc = _proc(csr_to_csc)
+  assert len(_loops(proc)) == 1
+  assert not _buffers(proc, "private")
+  assert len(_buffers(proc, "constant")) == 1
+  values = np.random.default_rng(558).normal(size=_PATTERN.nnz)
+  result = csr_to_csc(_scipy(values, "csr"))
+  assert isinstance(result, sparse.csc_array)
+  np.testing.assert_allclose(result.toarray(), 2.0 * np.tanh(np.sin(_scipy(values, "csr").toarray())), rtol=1e-14, atol=1e-14)
+
+
+@needs_cc
+def test_consumers_in_two_stored_orders_share_one_staged_buffer(range_ir) -> None:
+  outputs = sc.group(sc.arg("y", _SPARSE, layout="csr"), sc.arg("z", _SPARSE, layout="csc"))
+
+  @sc.function(sc.arg("x", _SPARSE, layout="csr"), outputs=outputs, name="two_orders")
+  def two_orders(x):
+    shared = x.sin().tanh()
+    return 2.0 * shared, shared.sin()
+
+  privates = _buffers(_proc(two_orders), "private")
+  assert [b.attrs["shape"] for b in privates] == [(_PATTERN.nnz,)]
+  values = np.random.default_rng(558).normal(size=_PATTERN.nnz)
+  y, z = two_orders(_scipy(values, "csr"))
+  shared = np.tanh(np.sin(_scipy(values, "csr").toarray()))
+  np.testing.assert_allclose(y.toarray(), 2.0 * shared, rtol=1e-14, atol=1e-14)
+  np.testing.assert_allclose(z.toarray(), np.sin(shared), rtol=1e-14, atol=1e-14)
