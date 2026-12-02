@@ -21,11 +21,11 @@ read entry.
 
 | Part | Examples | Files | Owner | State |
 |---|---|---|---|---|
-| A. Stage-independent entries stored beside the fused range | chain M=9 gate | `passes/program/fuse_ranges.py`, `tests/passes/test_fuse_ranges.py`, `tests/benchmarks/test_kernel_gates.py` | this thread | prototype: 46,736 ops, 903,576 bytes |
-| B. A gather reads a sum of scatters in place through composed tables | gather example, chain M=5 pin | `passes/lowering/{gather,demand,fusion,ctx}.py`, `tests/passes/lowering/test_demand.py` | this thread | tests failing |
-| C. Unused-entry counts on the three paths #75 left whole | demanded entries example | `internal/notes/hessian_assembly_2026_12_02/unused_entries.py` | delegate (sol) | not started |
-| D. Threshold study, narrowed against whole | thresholds example | `internal/notes/hessian_assembly_2026_12_02/thresholds/`, then `LowerCtx._narrows` (this thread) | delegate (sol) writes the study; run under `benchmark-study` | not started |
-| E. Chain timings (M=9 evaluation against 507 µs) | chain M=9 gate | study notes | `benchmark-study` when la015 is quiet | not started |
+| A. Stage-independent entries stored beside the fused range | chain M=9 gate | `passes/program/fuse_ranges.py`, `tests/passes/test_fuse_ranges.py`, `tests/benchmarks/test_kernel_gates.py` | this thread | done (`a1e248aa`): M=9 46,736 ops, 902,800 bytes; M=5 17,383 ops, 351,194 bytes, no workspace |
+| B. A gather reads a sum of scatters in place through composed tables | gather example, chain M=5 pin | `passes/lowering/{gather,demand,fusion,ctx}.py`, `tests/passes/lowering/test_demand.py` | this thread | done (`0365a31b`), tests pass; M=5 350,651 bytes |
+| C. Unused-entry counts on the three paths #75 left whole | demanded entries example | `internal/notes/hessian_assembly_2026_12_02/unused_entries.py` | sol, thread "Unused-entry counts for #427", branch `ted/measure-unused-hessian-entries`, started 11:50 | merged (`bf1e037c`): no kernel has a sparse compact map or a carry body; seed plans 2,142 of 66,945 unused at M=9 |
+| D. Threshold study, narrowed against whole | thresholds example | `internal/notes/hessian_assembly_2026_12_02/thresholds/`, then `LowerCtx._narrows` (this thread) | sol wrote the harness (thread "Narrowing threshold study harness for #427", branch `ted/measure-narrowing-thresholds`, started 11:51); this thread added the composed-table case | harness merged; full run waits for a quiet la015 under `benchmark-study` |
+| E. Chain timings (M=9 evaluation against 507 µs, generation, compile) | chain M=9 gate | study notes | `benchmark-study` when la015 is quiet | not started |
 
 Forward helpers planned by seed support (`plan_seed_map`, `_lower_supported_matmul`,
 `_lower_supported_reduce`): count only, unchanged (maintainer, 2026-12-01; #71 takes them over).

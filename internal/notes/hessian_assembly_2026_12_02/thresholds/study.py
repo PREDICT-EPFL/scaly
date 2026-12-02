@@ -24,7 +24,7 @@ import scaly as sc
 from scaly.codegen import CModule, render_c_module
 from scaly.codegen import aot
 from scaly.ir import program as p
-from scaly.ir.expr import matmul
+from scaly.ir.expr import _scatter_zero, matmul
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.lowering import contraction, ctx, lower_function, main_proc
@@ -54,9 +54,14 @@ PLAN_FUSION = ctx.plan_fusion
 
 
 def store_gather_producer(*args, roots, **kwargs):
-  deferred, sums, groups, epilogues = PLAN_FUSION(*args, roots=roots, **kwargs)
+  deferred, *planned = PLAN_FUSION(*args, roots=roots, **kwargs)
   (gather,) = roots
-  return deferred.difference((gather.args[0].id,)), sums, groups, epilogues
+  return deferred.difference((gather.args[0].id,)), *planned
+
+
+def through_dense_buffer(*args, **kwargs):
+  *planned, _ = PLAN_FUSION(*args, **kwargs)
+  return *planned, {}
 
 
 STORE_PRODUCER = ((ctx, "plan_fusion", store_gather_producer),)
@@ -88,6 +93,9 @@ WHOLE = Variant("whole", False, ((ctx.LowerCtx, "_narrows", lambda *_: False),),
 NARROWED = Variant("narrowed", True, ((ctx.LowerCtx, "_narrows", lambda *_: True),), True)
 DOT = Variant("dot", True, (*NARROWED.patches, (contraction, "emit_reduction", emit_dot)), True, True)
 SAMPLED = Variant("sampled", True, (), True, True)
+# A gather of a sum of scatters: through the dense buffer, or each value stored straight into the gather's output.
+DENSE_SUM = Variant("whole", False, ((ctx, "plan_fusion", through_dense_buffer),), True)
+COMPOSED = Variant("narrowed", True, (), True)
 
 
 @dataclass(frozen=True, eq=False)
@@ -101,6 +109,7 @@ class Case:
   ops_per_entry: Callable[[Shapes], int] = lambda _: 1
   patches: tuple[LoweringPatch, ...] = ()
   variants: tuple[Variant, ...] = (WHOLE, NARROWED)
+  expected: Callable[[Variant, Shapes, np.ndarray], int] | None = None
 
 
 def multiply_add(a, b):
@@ -109,6 +118,30 @@ def multiply_add(a, b):
 
 def row_sum(a):
   return a.sum(axis=1)
+
+
+def placements(values: int) -> tuple[np.ndarray, np.ndarray, int]:
+  """Where two scatters of ``values`` each place them in a sum of four thirds as many entries, so that
+  some entries receive two values, some one and some none."""
+  size = 4 * values // 3
+  rng = np.random.default_rng([SEED, values])
+  return np.sort(rng.permutation(size)[:values]), np.sort(rng.permutation(size)[:values]), size
+
+
+def scatter_sum(a, b):
+  first, second, size = placements(a.shape[0])
+  if isinstance(a, np.ndarray):
+    out = np.zeros(size)
+    np.add.at(out, first, a)
+    np.add.at(out, second, b)
+    return out
+  return _scatter_zero(a, first, (size,)) + _scatter_zero(b, second, (size,))
+
+
+def scatter_sum_adds(variant: Variant, shapes: Shapes, picks: np.ndarray) -> int:
+  """The second scatter adds each value it stores: all of them into the dense buffer, else those read."""
+  _, second, _ = placements(shapes[0][0])
+  return len(second) if variant is DENSE_SUM else int(np.isin(second, picks).sum())
 
 
 CASES = (
@@ -134,7 +167,16 @@ CASES = (
     lambda shapes: shapes[0][1],
     variants=(replace(WHOLE, scalar_dot=False), replace(NARROWED, scalar_dot=False), DOT, SAMPLED),
   ),
-  # Add the composed_scatter_sum case here with its whole and narrowed lowering patches.
+  Case(
+    "composed_scatter_sum",
+    (((738,), (738,)), ((6144,), (6144,))),
+    ((12,), (12,)),
+    scatter_sum,
+    scatter_sum,
+    ProgramOp.ADD,
+    variants=(DENSE_SUM, COMPOSED),
+    expected=scatter_sum_adds,
+  ),
 )
 
 
@@ -211,7 +253,7 @@ def render_variant(case: Case, variant: Variant, shapes: Shapes, output_shape: S
 
   work = lowered_work(main_proc(stages["lowered"]), case.operation)
   entries = len(picks) if variant.narrowed else math.prod(output_shape)
-  expected = None if variant is SAMPLED else entries * case.ops_per_entry(shapes)
+  expected = None if variant is SAMPLED else entries * case.ops_per_entry(shapes) if case.expected is None else case.expected(variant, shapes, picks)
   label = (case.name, variant.name, shapes, len(picks))
   assert work.operations == expected, (label, work.operations, expected)
   assert work.table_driven == variant.table_driven, (label, work.table_driven)

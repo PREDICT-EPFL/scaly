@@ -12,6 +12,7 @@ The result records the actual fraction after rounding to a whole number of entri
 | `row_sum` | Sum across columns | 246 × 3 and 1,024 × 32 |
 | `matvec` | Matrix times vector | 246 × 3 and 1,024 × 32 matrices |
 | `matmat` | Matrix times matrix | 4 × 3 by 3 × 246 and 32 × 32 by 32 × 64 |
+| `composed_scatter_sum` | A gather of a sum of two scatters of stored values | 984 and 8,192 entries, from two scatters of 738 and 6,144 values |
 
 The ordinary variants force `LowerCtx._narrows` to refuse or accept the demanded domain.
 Both elementwise variants keep the gather's producer stored so that lowering does not
@@ -26,6 +27,11 @@ input patterns fully populated in row-major order and the output pattern set to 
 That variant includes the sampled kernel's sparse index bookkeeping and writes compact output.
 Its loop bounds are dynamic, so the lowered-program check reports the scalar accumulator
 and table use in place of a static operation count.
+
+For the sum of scatters, `whole` adds the scattered values into a dense buffer that the gather
+reads, as before #427, and `narrowed` stores each value landing on a read entry straight into the
+gather's output through its composed tables. Each scatter places its values at random entries of a
+sum a third larger, so some read entries receive two values, some one and some none.
 
 From the repository root, validate one tiny cell per case with one repetition.
 
