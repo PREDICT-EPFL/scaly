@@ -18,7 +18,7 @@ State: `todo`, `running`, `merged-here` (on this branch), `pr` (its own pull req
 | --- | --- | --- | --- | --- |
 | P1 Sign of a zero sum | *The sign of a zero sum is not specified* | `tests/passes/lowering/test_reduce.py` (one test), `internal/notes/compiler_run_2026_11_10/tensor_operations/checks.py`, `docs/how_it_works/lowering.md` (*Arithmetic semantics*) | byte-identical | pr #549 (`ted/issue-71-signed-zero`), ready, reviewed |
 | P2 Loaded-bound reductions and float32 lanes | *Lanes on a reduction whose bounds are loaded* (loaded bounds, float32) | `passes/lowering/schedule.py`, loaded-bound guards in `passes/program/widen_ranges.py`, tests | byte-identical | merged-here; pr #552 (`ted/issue-71-loaded-reductions`), ready, reviewed |
-| P2b Partial sums for the remaining reductions | *Lanes on a reduction whose bounds are loaded* (`trisolve`'s own partial sums), and the roadmap's "per-lane accumulators on any reduction" | `linalg/sparse.py::_upper_sweep` (its dot as a loaded-bound sum inside one trip), `widen_ranges.py::_split_loaded_sum` (max and min with loaded bounds, dense sums to a scalar) | regenerates (`workspace.c`) | done on `ted/remaining-partial-sums` (d458e37e): loaded max/min and long dense scalar sums split; trisolve's dot left out (too large); Opus review running |
+| P2b Partial sums for the remaining reductions | *Lanes on a reduction whose bounds are loaded* (`trisolve`'s own partial sums), and the roadmap's "per-lane accumulators on any reduction" | `linalg/sparse.py::_upper_sweep` (its dot as a loaded-bound sum inside one trip), `widen_ranges.py::_split_loaded_sum` (max and min with loaded bounds, dense sums to a scalar) | byte-identical (after the rework) | reworked per Opus review (`ted/loaded-extrema-lanes`, running): loaded max/min and bodies with locals kept; dense sums and `split_static` dropped |
 | P3 Nested lifetimes | *Temporaries inside a nest share storage by lifetime* | `passes/program/pack_workspace.py`, tests | byte-identical | merged-here; pr #553 (`ted/issue-71-nested-lifetimes`), ready, reviewed |
 | P4 Carried loop body | *A carried loop is vectorized inside one trip only* | the `auto_scalarize` choice for a carried body callee (`passes/lowering/calls.py`, `ctx.py::lower_function`), `tests/passes/test_carried_ranges.py` | byte-identical | merged-here; pr #554 (`ted/issue-71-carried-bodies`), ready, reviewed |
 | P5 Transposed operand by strides | *A transposed operand is read in place or copied by its strides* | `passes/lowering/contraction.py`, `passes/lowering/fusion.py` (transpose materialization only) | regenerates | merged-here; pr #555 (`ted/issue-71-transpose-strides`), draft: its Gram timing (P9) picks the rule, then review; rebase after #553 merges (one sweep test counts P3's lane scratch) |
@@ -60,6 +60,7 @@ unused-entry counts of the three helpers and edits `demand.py`, `gather.py` and 
 - P7 (orchestrator's choice, from Opus's design review): widening copies a mapped call input into a private buffer when the input moves with the batch at a stride other than 0 or 1 and the callee reads it again, so batch lanes read it at unit stride. Block callees are already inlined into widened maps by `widen_ranges._inline_calls`, so inlining stays there, and only when lanes apply. Alternative, set aside: a recognizer for a constant matrix times one input, inlined in `fuse_ranges` at every width; it missed bias, `tanh`, two layers and the neural MPC stage, and duplicated constant tables.
 - P7 pin reading, for the maintainer: the copy itself reads the row-major input at stride 512, once per lane group, with scalar loads and no gather instructions. The part reads "the loads are unit stride" as the reduction's loads and says so in its pull request. Its timing covers the base too, since the base may already meet the 2× gate.
 - P7 has no size threshold for the copy, so three scratch counts in `tests/benchmarks/test_sweep.py` grow. Alternative: skip inputs under some size, which needs a measured number.
+- P2b (from Opus's review): land loaded-bound max/min only. Dense scalar sums are left out: the 16/32 thresholds were fitted to tests that pin the opposite rule (19-term sums keep order), the rule was not monotone, and it regenerates `workspace.c` without a measurement. Alternative: split at `count >= 2*width` everywhere, rewrite the three order tests, regenerate with a measurement; filed as follow-up.
 - P4 found the cause on main: callees are lowered with `auto_scalarize=True`, the root without, so a
   carried body is scalarized and its trip axis cannot take lanes.
 
@@ -72,7 +73,10 @@ unused-entry counts of the three helpers and edits `demand.py`, `gather.py` and 
 
 ## Left out
 
-None yet.
+To file with `update-issues` when the last part merges:
+
+- Per-lane partial sums for dense scalar sums: `count >= 2*width` wherever the matcher applies, the three order-keeping tests (`test_reduction_stages_loads_but_keeps_original_sum_order`, `test_float32_lane_reduction_keeps_sequential_rounding[assign-*]`, `test_scalar_accumulator_is_staged_only_for_an_ordered_update[ordered]`) rewritten to pin `lanes=1` and the store-form reduction, `workspace.c` regenerated with a measurement.
+- `trisolve`'s backward dot: a carried `scan` with one entry per trip, so it cannot be split. Either an expression primitive for a sum over `ptr[j]` to `ptr[j+1]` with `j` a scan index, or lowering a scan whose carry is only updated as `carry ± f(t)` to a reduction loop; the second bends the roadmap's carried-loop rule, so it is a roadmap decision.
 
 ## Subagents
 
