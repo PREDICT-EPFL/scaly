@@ -1,0 +1,608 @@
+"""Range propagation: a normalized function's expressions become Range IR stages.
+
+Each output asks for its expression at fresh output ranges. Walking the graph from the outputs, a
+node whose consumers all ask for it at the same coordinates is computed inside them; a node asked
+at different coordinates, or at coordinates known only at run time, is staged once over its whole
+domain and its consumers index the stage. An op's rule turns the coordinates it is asked at into
+its operands' coordinates: movement and gathers transform them, reductions and products add
+``REDUCE`` ranges, and a static scatter read at static coordinates is pulled back to its sources,
+so no buffer of the scatter's size exists.
+
+Coordinates are one integer node per axis of a dense value. A sparse value is asked at its batch
+axes and a canonical stored slot. Its rule sees the matching dense coordinates, and a sparse
+operand's dense coordinates are looked up among its stored entries, with a mask for absent ones,
+so the stored order an output declares travels back to the inputs.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from ...ad.rules import ELEMENTWISE
+from ...function.concrete import ConcreteFunction
+from ...ir.expr import Expr, ExprOp, topo
+from ...ir.layout import DenseLayout, SparseLayout, sparse_layout
+from ...ir.program import ProgramOp
+from ...ir.support import index_entries, reduce_entries
+from ...ir.types import dtypes, stored_indices
+from .index_map import affine, fan_in, runs
+from .ir import (
+  AxisType,
+  Compressed,
+  Dense,
+  RangeDomain,
+  RangeNode,
+  RangeOp,
+  SparseSlot,
+  alu,
+  const,
+  domain_of,
+  identity,
+  index,
+  length,
+  param,
+  range_,
+  reduce,
+  stage,
+  table,
+  toposort,
+)
+from .symbolic import bounds, combine, evaluate, is_table, ranges, simplify, static, substitute
+
+type Coords = tuple[RangeNode, ...]
+type Reader = Callable[[Coords], RangeNode]
+type Reads = list[tuple[Expr, Coords | None]]
+type Build = Callable[[list], RangeNode]
+WHOLE = None
+"""Coordinates known only at run time: the operand is staged whole and read through a ``Reader``."""
+_TABULATE_LIMIT = 1 << 24
+_MIN_RUN = 4
+"""A loop splits into affine pieces only when they average at least this many points."""
+_VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.CONCAT, ExprOp.STACK, ExprOp.PACK, ExprOp.VALUES})
+_ATOMS = frozenset({ProgramOp.DIV, ProgramOp.MOD, ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
+
+
+class Unsupported(NotImplementedError):
+  """An op or case Range IR does not lower yet; the message names the issue that adds it."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Plan:
+  reads: Reads
+  build: Build
+
+
+@dataclass(frozen=True, slots=True)
+class _Pullback:
+  """A static scatter read at static targets: the source position read, how sources combine, and
+  whether any lands, over the box of the targets' free ranges."""
+
+  position: RangeNode
+  contribution: Callable[[RangeNode, RangeNode | None], RangeNode]
+  """The sources' value read at ``position``, combined into a start value, or alone without one."""
+  hit: RangeNode
+  free: tuple[RangeNode, ...]
+  targets: np.ndarray
+
+
+def rangeify(fun: ConcreteFunction, inputs: Sequence[str], outputs: Sequence[str], private: Callable[[], str]) -> list[RangeNode]:
+  """The stage writing each output of ``fun``; every other stage precedes them through their reads."""
+  return _Rangeify(fun, inputs, private).run(outputs)
+
+
+class _Rangeify:
+  def __init__(self, fun: ConcreteFunction, inputs: Sequence[str], private: Callable[[], str]) -> None:
+    self.fun, self.private = fun, private
+    self.memo: dict[RangeNode, RangeNode] = {}
+    self.ranges = 0
+    self.params = {
+      expr: (param(name, max(expr.type.storage_size, 1), expr.type.dtype, "input"), layout)
+      for name, expr, layout in zip(inputs, fun.inputs, fun.input_tree.layouts, strict=True)
+    }
+    self.plans: dict[Expr, dict[Coords, _Plan]] = {}
+    self.staged: dict[Expr, RangeNode | None] = {}
+    self.held: dict[Expr, tuple[RangeNode, np.ndarray]] = {}
+    self.values: dict[tuple[Expr, Coords], RangeNode] = {}
+
+  def run(self, names: Sequence[str]) -> list[RangeNode]:
+    requests: dict[Expr, list[Coords | None]] = {}
+    writes = []
+    for name, expr, layout in zip(names, self.fun.outputs, self.fun.output_tree.layouts, strict=True):
+      ranges_, coords, position = self.output_domain(expr, layout)
+      requests.setdefault(expr, []).append(coords)
+      writes.append((param(name, max(expr.type.storage_size, 1), expr.type.dtype, "output"), position, expr, coords, ranges_))
+    order = topo(self.fun.outputs)
+    for node in reversed(order):
+      asked = list(dict.fromkeys(requests.get(node, ())))
+      if not asked or node.op in (ExprOp.INPUT, ExprOp.CONST):
+        continue
+      # A view costs nothing to recompute, so each request plans it afresh rather than staging it.
+      if WHOLE in asked or len(asked) > 1 and not _is_view(node):
+        asked, self.staged[node] = [self.demand(node, asked)], None
+      self.plans[node] = {coords: self.plan(node, coords) for coords in asked if coords is not None}
+      for plan in self.plans[node].values():
+        for arg, c in plan.reads:
+          requests.setdefault(arg, []).append(c)
+    for node in order:
+      for coords, plan in self.plans.get(node, {}).items():
+        value = plan.build([self.reader(arg) if c is WHOLE else self.read(arg, c) for arg, c in plan.reads])
+        if node in self.staged:
+          q, held = self.held.get(node, (None, None))
+          dest = param(self.private(), max(node.type.storage_size if held is None else len(held), 1), node.type.dtype, "private")
+          at, loops = (self.position(node, coords), coords) if q is None else (q, (q,))
+          self.staged[node] = self.split(stage(dest, at, value, loops))
+        else:
+          self.values[node, coords] = value
+    return [self.split(stage(dest, position, self.read(expr, coords), ranges_)) for dest, position, expr, coords, ranges_ in writes]
+
+  def simplify(self, node: RangeNode) -> RangeNode:
+    return simplify(node, self.memo)
+
+  def range(self, domain: RangeDomain, *args: RangeNode, axis_type: AxisType = AxisType.LOOP) -> RangeNode:
+    self.ranges += 1
+    return range_(self.ranges, domain, *args, axis_type=axis_type)
+
+  def split(self, node: RangeNode) -> RangeNode:
+    """A stage, simplified, with each loop cut where an index atom of that loop alone changes affine run.
+
+    Index atoms are table reads, divisions and comparisons, and a comparison is cut where its value
+    changes. On each piece every atom is affine or constant, so the simplifier turns the piece's
+    reads into affine boxes free of tables and of ``/`` and ``%``. A piece of one point is no loop.
+    The pieces write the stage's buffer one after another and the last one is returned.
+    """
+    node = self.simplify(node)
+    dest, position, value, *loops = node.args
+    for r in loops:
+      n = length(domain_of(r))
+      atoms = [
+        a for a in toposort((position, value)) if (a.op in _ATOMS or a.op == RangeOp.INDEX and is_table(a.args[0])) and ranges(a) == {r} and static(a)
+      ]
+      if not atoms or n is None or n > _TABULATE_LIMIT:
+        continue
+      grid = np.arange(n)
+      cuts = {n}
+      for a in atoms:
+        data = np.broadcast_to(evaluate(a, {r: grid}), (n,)).astype(np.int64)
+        cuts |= {0, *(np.flatnonzero(np.diff(data)) + 1).tolist()} if a.dtype == dtypes.bool_ else {start for start, _ in runs(data)}
+      cuts = sorted(cuts)
+      if len(cuts) <= 2 or (len(cuts) - 1) * _MIN_RUN > n:
+        continue
+      out = dest
+      for start, stop in itertools.pairwise(cuts):
+        if stop - start > 1:
+          piece = self.range(Dense(stop - start))
+          at, kept = piece + start, [piece if q is r else q for q in loops]
+        else:
+          at, kept = const(start), [q for q in loops if q is not r]
+        moved = substitute(node, {r: at})
+        out = self.split(stage(out, moved.args[1], moved.args[2], kept))
+      return out
+    return node
+
+  # --- coordinates ---------------------------------------------------------------------------
+
+  def fresh(self, node: Expr) -> Coords:
+    """Ranges over a staged value's whole domain, which are also its coordinates: canonical slots when sparse."""
+    shape = node.type.shape
+    if node.type.pattern is None:
+      return tuple(self.range(Dense(n)) for n in shape)
+    return (*(self.range(Dense(n)) for n in shape[:-2]), self.range(SparseSlot(sparse_layout(node.type.pattern, "csr"))))
+
+  def demand(self, node: Expr, asked: list[Coords | None]) -> Coords:
+    """The coordinates a staged value is computed at: the entries its readers read, when they are
+    known statically and are not all of them, else its whole domain."""
+    if WHOLE not in asked:
+      try:
+        held = np.unique(np.concatenate([self.tabulate((self.position(node, c),), "")[1][0].reshape(-1) for c in asked if c is not None]))
+      except Unsupported:
+        held = None
+      if held is not None and len(held) < node.type.storage_size:
+        q = self.range(Dense(len(held)))
+        self.held[node] = (q, held)
+        pattern = node.type.pattern
+        shape = node.type.shape if pattern is None else (*node.type.shape[:-2], pattern.nnz)
+        return tuple(map(self.simplify, _unflat(index(table(held), q), shape)))
+    return self.fresh(node)
+
+  def output_domain(self, expr: Expr, layout: object) -> tuple[Coords, Coords, RangeNode]:
+    """An output's ranges, the coordinates its expression is asked at, and the position each point writes."""
+    shape, pattern = expr.type.shape, expr.type.pattern
+    if pattern is None:
+      ranges_ = tuple(self.range(Dense(n)) for n in shape)
+      return ranges_, ranges_, _dense_position(ranges_, shape, layout)
+    assert isinstance(layout, SparseLayout)
+    batch = tuple(self.range(Dense(n)) for n in shape[:-2])
+    slot = self.range(SparseSlot(layout))
+    canonical = self.simplify(index(table(np.asarray(layout.permutation)), slot))
+    return (*batch, slot), (*batch, canonical), _flat(batch, shape[:-2]) * pattern.nnz + slot
+
+  def position(self, node: Expr, coords: Coords) -> RangeNode:
+    """Where a value's entry at ``coords`` sits in its canonical row-major storage."""
+    shape = node.type.shape
+    if node.type.pattern is None:
+      return _flat(coords, shape)
+    return _flat(coords[:-1], shape[:-2]) * node.type.pattern.nnz + coords[-1]
+
+  def densify(self, node: Expr, coords: Coords) -> Coords:
+    """The dense coordinates of a sparse value's entry at ``coords``."""
+    if (pattern := node.type.pattern) is None:
+      return coords
+    if not pattern.nnz:
+      return (*coords[:-1], const(0), const(0))
+    rows, cols = (index(table(np.asarray(axis, dtype=np.int64)), coords[-1]) for axis in (pattern.rows, pattern.cols))
+    return (*coords[:-1], rows, cols)
+
+  def lookup(self, node: Expr, coords: Coords) -> tuple[Coords, RangeNode | None]:
+    """A sparse value's coordinates at dense ``coords``, and the mask of stored entries unless all are."""
+    pattern = node.type.pattern
+    assert pattern is not None
+    free, (keys,) = self.tabulate((coords[-2] * pattern.shape[1] + coords[-1],), "a sparse operand")
+    stored = np.asarray(pattern.rows, dtype=np.int64) * pattern.shape[1] + np.asarray(pattern.cols, dtype=np.int64)
+    slots = np.minimum(np.searchsorted(stored, keys), max(pattern.nnz - 1, 0))
+    found = stored[slots] == keys if pattern.nnz else np.zeros(keys.shape, dtype=bool)
+    mask = _from_box(found, free)
+    return (*coords[:-2], _from_box(np.where(found, slots, 0), free)), None if mask is const(True, dtypes.bool_) else mask
+
+  def tabulate(self, nodes: Sequence[RangeNode], what: str) -> tuple[tuple[RangeNode, ...], list[np.ndarray]]:
+    """Static ``nodes`` evaluated at every point of the box of their free ranges."""
+    nodes = [self.simplify(n) for n in nodes]
+    if not all(map(static, nodes)):
+      raise Unsupported(f"{what} read at coordinates known only at run time lands in #559")
+    free = tuple(sorted(frozenset().union(*map(ranges, nodes)), key=lambda r: r.attrs["id"]))
+    lows = [int(bounds(r)[0]) for r in free]
+    shape = tuple(int(bounds(r)[1]) + 1 - lo for r, lo in zip(free, lows, strict=True))
+    if math.prod(shape) > _TABULATE_LIMIT:
+      raise Unsupported(f"a static index map over {math.prod(shape)} points needs the compressed maps of #559")
+    grid = np.indices(shape, sparse=True) if shape else ()
+    env = {r: g + lo for r, g, lo in zip(free, grid, lows, strict=True)}
+    return free, [np.broadcast_to(evaluate(n, env), shape) for n in nodes]
+
+  def pullback(self, target: RangeNode, place: np.ndarray, kind: str) -> _Pullback:
+    """Read the static scatter of sources landing at ``place`` at flat ``target``.
+
+    A target with at most one source reads it through a table, the last one for ``set``. Targets
+    with several reduce over a compressed range of them, in source order.
+    """
+    free, (flat,) = self.tabulate((target,), "a static scatter")
+    ptr, src = fan_in(flat.reshape(-1), place)
+    counts = np.diff(ptr)
+    hit = _from_box((counts > 0).reshape(flat.shape), free)
+    if counts.max(initial=0) <= 1 or kind == "set":
+      chosen = np.where(counts > 0, src[np.maximum(ptr[1:] - 1, 0)] if len(src) else 0, 0)
+      return _Pullback(_from_box(chosen.reshape(flat.shape), free), lambda v, start: _combine(kind, start, v), hit, free, flat)
+    p = self.range(Compressed(tuple(map(int, ptr))), _box_position(free), axis_type=AxisType.REDUCE)
+    return _Pullback(index(table(src), p), lambda v, start: reduce(kind, v, (p,), start), hit, free, flat)
+
+  # --- reading operands ------------------------------------------------------------------------
+
+  def read(self, node: Expr, coords: Coords) -> RangeNode:
+    if node.op == ExprOp.INPUT:
+      buffer, layout = self.params[node]
+      shape, pattern = node.type.shape, node.type.pattern
+      if pattern is None:
+        return index(buffer, _dense_position(coords, shape, layout))
+      assert isinstance(layout, SparseLayout)
+      slot = index(table(np.asarray(layout.inverse_permutation)), coords[-1])
+      return index(buffer, _flat(coords[:-1], shape[:-2]) * pattern.nnz + slot)
+    if node.op == ExprOp.CONST:
+      data = np.asarray(node.value)
+      bits = data.reshape(-1).view(f"u{data.itemsize}")
+      if bits.size and (bits == bits[0]).all():
+        return const(data.flat[0].item(), node.type.dtype)
+      return index(table(np.ascontiguousarray(data).reshape(-1)), _flat(coords, node.shape))
+    if (staged := self.staged.get(node)) is not None:
+      position = self.position(node, coords)
+      if node in self.held:
+        free, (flat,) = self.tabulate((position,), "a staged value")
+        position = _from_box(np.searchsorted(self.held[node][1], flat), free)
+      return index(staged, position)
+    return self.values[node, coords]
+
+  def reader(self, node: Expr) -> Reader:
+    return lambda coords: self.read(node, coords)
+
+  # --- rules -----------------------------------------------------------------------------------
+
+  def plan(self, node: Expr, coords: Coords) -> _Plan:
+    op = node.op
+    if op in (ExprOp.PACK, ExprOp.VALUES):
+      reads, build = [(node.args[0], coords)], _first
+    elif op == ExprOp.REDUCE and node.args[0].type.pattern is not None:
+      reads, build = _stored_reduce(self, node, self.densify(node, coords))
+    else:
+      rule = _scatter_sum if _terms(node) else _RULES.get(op, _elementwise if op in ELEMENTWISE else None)
+      if rule is None:
+        raise Unsupported(f"{op.value} lands with control flow and calls in #559")
+      reads, build = self.sparse_operands(*rule(self, node, self.densify(node, coords)))
+    return _Plan([(arg, c if c is WHOLE else tuple(map(self.simplify, c))) for arg, c in reads], build)
+
+  def sparse_operands(self, reads: Reads, build: Build) -> tuple[Reads, Build]:
+    """Read each sparse operand at the stored slot of its dense coordinates, as zero where nothing is stored.
+
+    An operand with nothing stored at any of the coordinates is not read at all."""
+    looked = [(arg, (c, None) if c is WHOLE or arg.type.pattern is None else self.lookup(arg, c)) for arg, c in reads]
+    never = const(False, dtypes.bool_)
+
+    def masked(v: list) -> RangeNode:
+      it = iter(v)
+      out = []
+      for arg, (_, mask) in looked:
+        x = const(0, arg.type.dtype) if mask is never else next(it)
+        out.append(x if mask is None or mask is never else alu(ProgramOp.SELECT, mask, x, const(0, x.dtype)))
+      return build(out)
+
+    return [(arg, c) for arg, (c, mask) in looked if mask is not never], masked
+
+
+def _is_view(node: Expr) -> bool:
+  return node.op in _VIEWS or node.op == ExprOp.GATHER and node.args[1].value is not None
+
+
+def _first(values: list) -> RangeNode:
+  return values[0]
+
+
+def _elementwise(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  program = ELEMENTWISE[node.op].program
+  return [(arg, _broadcast(coords, node.shape, arg.shape)) for arg in node.args], lambda v: alu(program, *v, dtype=node.type.dtype)
+
+
+def _stored_reduce(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  """A reduction of a sparse value is a static scatter of its stored entries onto the result. Absent
+  entries count as zeros, which matters to an extremum over a group with fewer entries than its domain."""
+  src = node.args[0]
+  kind, axes = node.attrs["kind"], node.attrs["axes"]
+  place = reduce_entries(stored_indices(src.type), src.shape, axes)
+  domain = math.prod(src.shape[axis] for axis in axes)
+  pull = self.pullback(_flat(coords, node.shape), place, kind)
+  counts = np.bincount(place, minlength=node.size)
+  incomplete = _from_box(counts[pull.targets] < domain, pull.free)
+  zero = const(0, node.type.dtype)
+
+  def build(v: list) -> RangeNode:
+    total = pull.contribution(v[0], None)
+    if kind != "add":
+      if domain == 0:
+        return identity(kind, node.type.dtype)
+      total = alu(ProgramOp.SELECT, incomplete, _extremum(kind, total, zero), total)
+    return alu(ProgramOp.SELECT, pull.hit, total, zero)
+
+  return [(src, _unflat(pull.position, src.type.storage_shape))], build
+
+
+def _terms(node: Expr) -> list[tuple[np.ndarray, Expr]] | None:
+  """The places and sources of the static add-scatters onto zeros that ``node`` sums, if it is such a sum.
+
+  Only a scatter that lands at most one source on each entry joins a running sum: adding it then
+  adds the same terms in the same order as one scatter of all the sources does.
+  """
+  terms = []
+  while node.op == ExprOp.ADD and node.type.pattern is None and node.args[0].shape == node.args[1].shape == node.shape:
+    if (term := _scatter_onto_zeros(node.args[1])) is None or len(np.unique(term[0])) < len(term[0]):
+      return None
+    terms.append(term)
+    node = node.args[0]
+  if (first := _scatter_onto_zeros(node)) is None:
+    return None
+  return [first, *reversed(terms)]
+
+
+def _scatter_onto_zeros(node: Expr) -> tuple[np.ndarray, Expr] | None:
+  if node.op != ExprOp.SCATTER or node.attrs["combine"] != "add" or node.args[1].value is None or node.args[0].support != frozenset():
+    return None
+  return index_entries(node.shape, node.args[1].value, node.attrs["axis"]).reshape(-1), node.args[2]
+
+
+def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  """A sum of static add-scatters onto zeros is one scatter of all their sources, so a target that
+  several land on reduces over them once, whichever scatter each comes from."""
+  terms = _terms(node)
+  assert terms is not None
+  places = np.concatenate([place for place, _ in terms])
+  pull = self.pullback(_flat(coords, node.shape), places, "add")
+  parts, choose = _choose(pull.position, [len(place) for place, _ in terms])
+  zero = const(0, node.type.dtype)
+  # Where places repeat, every source adds into the zero it lands on, as NumPy's does.
+  start = None if len(np.unique(places)) == len(places) else zero
+
+  def build(v: list) -> RangeNode:
+    return alu(ProgramOp.SELECT, pull.hit, pull.contribution(choose(v), start), zero)
+
+  return [(terms[k][1], _unflat(local, terms[k][1].shape)) for k, local in parts], build
+
+
+def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  base, indices, values = node.args
+  if indices.value is None:
+    raise Unsupported("a scatter at runtime indices lands in #559")
+  how = node.attrs["combine"]
+  pull = self.pullback(_flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how)
+  zero_base = base.support == frozenset()
+
+  def build(v: list) -> RangeNode:
+    old = const(0, node.type.dtype) if zero_base else v[1]
+    return alu(ProgramOp.SELECT, pull.hit, pull.contribution(v[0], old), old)
+
+  return [(values, _unflat(pull.position, values.shape)), *([] if zero_base else [(base, coords)])], build
+
+
+def _gather(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  src, indices = node.args
+  axis = node.attrs["axis"]
+  lo, hi = (0, len(indices.shape)) if axis is None else (axis, axis + len(indices.shape))
+  extent = src.size if axis is None else src.shape[axis]
+  fill = const(node.attrs["fill_value"], node.type.dtype)
+
+  def at(position: RangeNode) -> Coords:
+    return _unflat(position, src.shape) if axis is None else (*coords[:lo], position, *coords[hi:])
+
+  if indices.value is not None:
+    data = np.asarray(indices.value, dtype=np.int64).reshape(-1)
+    valid = (data >= 0) & (data < extent)
+    k = _flat(coords[lo:hi], indices.shape)
+    mask = index(table(valid), k)
+    return [(src, at(index(table(np.where(valid, data, 0)), k)))], lambda v: alu(ProgramOp.SELECT, mask, v[0], fill)
+
+  def build(v: list) -> RangeNode:
+    raw, read = v
+    if node.attrs["mode"] != "fill":
+      return read(at(raw))
+    clamped = alu(ProgramOp.MAXIMUM, alu(ProgramOp.MINIMUM, raw, const(max(extent - 1, 0))), const(0))
+    return alu(ProgramOp.SELECT, alu(ProgramOp.AND, raw >= 0, raw < extent), read(at(clamped)), fill)
+
+  return [(indices, coords[lo:hi]), (src, WHOLE)], build
+
+
+def _reduce(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  src = node.args[0]
+  kept = iter(coords)
+  reduced = {axis: self.range(Dense(src.shape[axis]), axis_type=AxisType.REDUCE) for axis in node.attrs["axes"]}
+  src_coords = tuple(reduced[axis] if axis in reduced else next(kept) for axis in range(len(src.shape)))
+  return [(src, src_coords)], lambda v: reduce(node.attrs["kind"], v[0], reduced.values())
+
+
+def _matmul(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  x, y = node.args[:2]
+  if len(node.args) > 2 or "sampled" in node.attrs or x.type.pattern is not None or y.type.pattern is not None:
+    raise Unsupported("a product with a sparse operand lands with SPARSE_CONTRACT in #559")
+  batch = node.shape[: len(node.shape) - (len(x.shape) > 1) - (len(y.shape) > 1)]
+  outer, rest = coords[: len(batch)], iter(coords[len(batch) :])
+  i = (next(rest),) if len(x.shape) > 1 else ()
+  j = (next(rest),) if len(y.shape) > 1 else ()
+  k = self.range(Dense(x.shape[-1]), axis_type=AxisType.REDUCE)
+  reads = [(x, (*_broadcast(outer, batch, x.shape[:-2]), *i, k)), (y, (*_broadcast(outer, batch, y.shape[:-2]), k, *j))]
+  return reads, lambda v: reduce("add", alu(ProgramOp.MUL, v[0], v[1]), (k,))
+
+
+def _reshape(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  src = node.args[0]
+  return [(src, coords if src.shape == node.shape else _unflat(_flat(coords, node.shape), src.shape))], _first
+
+
+def _transpose(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  inverse = np.argsort(node.attrs["axes"])
+  return [(node.args[0], tuple(coords[k] for k in inverse))], _first
+
+
+def _slice(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  src = node.args[0]
+  out = iter(coords)
+  src_coords = []
+  for dim, item in zip(src.shape, node.attrs["index"], strict=True):
+    if isinstance(item, slice):
+      start, _, step = item.indices(dim)
+      src_coords.append(next(out) * step + start)
+    else:
+      src_coords.append(const(item % dim))
+  return [(src, tuple(src_coords))], _first
+
+
+def _join(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+  """``STACK`` and ``CONCAT``: each part the coordinate can reach, read at its local coordinate."""
+  axis = node.attrs["axis"]
+  parts, choose = _choose(coords[axis], [1 if node.op == ExprOp.STACK else arg.shape[axis] for arg in node.args])
+  stacked = node.op == ExprOp.STACK
+  return [(node.args[k], (*coords[:axis], *(() if stacked else (local,)), *coords[axis + 1 :])) for k, local in parts], choose
+
+
+def _choose(at: RangeNode, sizes: Sequence[int]) -> tuple[list[tuple[int, RangeNode]], Build]:
+  """The consecutive parts of ``sizes`` that ``at`` can reach, each with ``at`` clamped into it, and
+  the build that picks the value of the part ``at`` falls in."""
+  lo, hi = bounds(at)
+  starts = np.concatenate(([0], np.cumsum(sizes))).tolist()
+  reached = [(k, start, size) for k, (start, size) in enumerate(zip(starts[:-1], sizes, strict=True)) if max(lo, start) < min(hi + 1, start + size)]
+  reached = reached or [(0, 0, sizes[0])]
+  parts = [(k, alu(ProgramOp.MAXIMUM, alu(ProgramOp.MINIMUM, at - start, const(max(size - 1, 0))), const(0))) for k, start, size in reached]
+
+  def choose(v: list) -> RangeNode:
+    out = v[-1]
+    for value, (_, stop, _) in zip(reversed(v[:-1]), reversed(reached[1:]), strict=True):
+      out = alu(ProgramOp.SELECT, at < stop, value, out)
+    return out
+
+  return parts, choose
+
+
+_RULES: dict[ExprOp, Callable[[_Rangeify, Expr, Coords], tuple[Reads, Build]]] = {
+  ExprOp.SCATTER: _scatter,
+  ExprOp.GATHER: _gather,
+  ExprOp.REDUCE: _reduce,
+  ExprOp.MATMUL: _matmul,
+  ExprOp.RESHAPE: _reshape,
+  ExprOp.TRANSPOSE: _transpose,
+  ExprOp.SLICE: _slice,
+  ExprOp.STACK: _join,
+  ExprOp.CONCAT: _join,
+}
+
+
+# --- helpers ------------------------------------------------------------------------------------
+
+
+def _flat(coords: Sequence[RangeNode], shape: Sequence[int]) -> RangeNode:
+  out: RangeNode = const(0)
+  for coord, n in zip(coords, shape, strict=True):
+    out = out * n + coord
+  return out
+
+
+def _unflat(position: RangeNode, shape: Sequence[int]) -> Coords:
+  if math.prod(shape) == 0:
+    return tuple(const(0) for _ in shape)
+  coords = []
+  stride = math.prod(shape)
+  for n in shape:
+    stride //= n
+    coords.append((position // stride) % n)
+  return tuple(coords)
+
+
+def _dense_position(coords: Sequence[RangeNode], shape: tuple[int, ...], layout: object) -> RangeNode:
+  if not isinstance(layout, DenseLayout) or len(shape) < 2:
+    return _flat(coords, shape)
+  return _flat((*coords[:-2], coords[-1], coords[-2]), (*shape[:-2], shape[-1], shape[-2]))
+
+
+def _broadcast(coords: Coords, shape: Sequence[int], operand: Sequence[int]) -> Coords:
+  """An operand's coordinates under NumPy broadcasting: leading axes dropped, unit axes at zero."""
+  tail = coords[len(coords) - len(operand) :] if operand else ()
+  return tuple(const(0) if n == 1 and m != 1 else c for c, n, m in zip(tail, operand, shape[len(shape) - len(operand) :], strict=True))
+
+
+def _box_position(free: Sequence[RangeNode]) -> RangeNode:
+  """A point's row-major position in the box of ``free``."""
+  out: RangeNode = const(0)
+  for r in free:
+    lo, hi = bounds(r)
+    out = out * int(hi - lo + 1) + (r - int(lo))
+  return out
+
+
+def _from_box(data: np.ndarray, free: Sequence[RangeNode]) -> RangeNode:
+  """The node equal to ``data`` at each point of the box of ``free``: affine when it can be, else a table."""
+  if data.dtype == bool:
+    if data.all() or not data.any():
+      return const(bool(data.all()), dtypes.bool_)
+  elif (amap := affine(data)) is not None:
+    base, strides = amap
+    lows = [int(bounds(r)[0]) for r in free]
+    return combine({r: s for r, s in zip(free, strides, strict=True) if s}, base - sum(s * lo for s, lo in zip(strides, lows, strict=True)))
+  return index(table(np.ascontiguousarray(data).reshape(-1)), _box_position(free))
+
+
+def _combine(kind: str, start: RangeNode | None, value: RangeNode) -> RangeNode:
+  """One source combined into ``start`` by a scatter of kind ``kind``; ``set`` overwrites it."""
+  if start is None or kind == "set":
+    return value
+  return alu(ProgramOp.ADD, start, value) if kind == "add" else _extremum(kind, start, value)
+
+
+def _extremum(kind: str, a: RangeNode, b: RangeNode) -> RangeNode:
+  """The larger (or smaller) of ``a`` and ``b``, propagating either one's NaN, as ``combine_reduction`` does."""
+  chosen = alu(ProgramOp.LT, *((b, a) if kind == "max" else (a, b)))
+  return alu(ProgramOp.SELECT, alu(ProgramOp.OR, alu(ProgramOp.NE, a, a), chosen), a, b)

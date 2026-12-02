@@ -44,6 +44,13 @@ src/scaly/
       fusion.py         which values are evaluated in their readers' loops, and sums of scatters
       demand.py         which entries of each value its readers use, and where it is computed
       effects.py        prints
+    range/               the Range IR loop compiler, beside lowering/ until it replaces it (internal)
+      __init__.py        lower_function_range, reached from tests with pytest --range-ir
+      ir.py              RangeNode, its ops, typed range domains, and the builders
+      index_map.py       affine structure, affine runs and scatter fan-in of static integer maps
+      symbolic.py        exact bounds, evaluation, and the divandmod and table-folding rules
+      rangeify.py        expressions to stages: coordinate rules, scatter pullback, sparse layouts
+      bufferize.py       stages to the loop nests, buffers and accumulators of one procedure
     program/             program optimizations                    (ProgramNode -> ProgramNode)
       __init__.py        explicit PASS_PIPELINE and optimize_program
       _common.py         shared buffer references, loop helpers, names, and reachability
@@ -140,7 +147,7 @@ one, never a higher one.
 | 3 | `function/{model,concrete,tree,digest,extern}` | Function declarations, concrete graph instances, typed trees over import layer 1, external declarations, and the digest of a graph. |
 | 4 | `ad/{forward,reverse,calls,helpers,derivatives,sparse}`, `function/sugar` | Differentiation, which has to look inside a callee, and the one builder that does too (`vmap`). |
 | 5 | `function/{factory,api}`, the rest of `solvers/`, the rest of `linalg/` | The user-facing request layer: typed derivative specs, the decorator, the solver builders, and the library Functions built with them. |
-| 6 | `passes/lowering/*`, `passes/program/*` | Lower whole Functions, including their solver callees, and optimize the program dialect. |
+| 6 | `passes/lowering/*`, `passes/program/*`, `passes/range/*` | Lower whole Functions, including their solver callees, and optimize the program dialect. |
 | 7 | `codegen/*` | The backend: render, compile, load, dispatch. |
 | 8 | `viz/*` | Observes the backend. Nothing in the compiler depends on it. |
 | 9 | `scaly/__init__` | The public names sit above everything they re-export. |
