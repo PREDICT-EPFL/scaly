@@ -460,7 +460,8 @@ or carries a dependency between iterations other than an ordered sum.
 The seed axis of a forward matrix derivative can get lanes when its stores
 are independent across seeds. For each output buffer, the stores must advance
 by the same stride. The largest and smallest offsets, including those reached
-by nested loops, must differ by less than that stride.
+by nested loops, must differ by less than that stride. A strided batch axis
+gets lanes only when no loop inside it can be widened.
 
 Lowering can emit a demanded interval of a dense tensor as boxes along its
 axes. A matrix interval can have a partial first row, a group of complete rows,

@@ -142,9 +142,12 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
       index_definitions = {n.attrs["target"]: n.args[0] for n in assigned if n.dtype.is_integer}
       varying_indices = set(index_writes)
       reduction = _ordered_reduction(inner, rng, aliases)
-      independent = _independent_outputs(inner, nodes, rng, index_definitions, varying_indices) and not any(
-        n.op == ProgramOp.VIEW and n.attrs["buffer"] in aliases for n in nodes
+      output_stride = (
+        None
+        if any(n.op == ProgramOp.VIEW and n.attrs["buffer"] in aliases for n in nodes)
+        else _independent_output_stride(inner, nodes, rng, index_definitions, varying_indices)
       )
+      independent = output_stride is not None
       if (reads & writes) - local_names and reduction is None and not independent:
         return recurse()
       if reduction is not None:
@@ -153,6 +156,12 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
         return recurse()
       if lanes == "auto" and count < 4 and not rng.attrs.get("mapped") and reduction is None:
         return recurse()
+      if output_stride is not None and output_stride > 1 and any(n.op == ProgramOp.FOR for n in nodes):
+        # A strided batch uses lanes only if ordinary widening leaves its inner loops scalar.
+        before = helpers
+        nested = recurse()
+        if helpers > before:
+          return nested
       inner = _interleave_stores(_split_pairs(inner), aliases)
       peak = _peak_live(inner)
       trip_cap = 1 << (count - 1).bit_length()
@@ -471,17 +480,18 @@ def _axis_stride(index: ProgramNode, axis: str, varying: set[str]) -> int | None
   return None
 
 
-def _independent_outputs(
+def _independent_output_stride(
   body: list[ProgramNode], nodes: list[ProgramNode], rng: ProgramNode, definitions: dict[str, ProgramNode], varying: set[str]
-) -> bool:
+) -> int | None:
+  """Prove disjoint output windows and return the largest stride across buffers."""
   if any(n.op == ProgramOp.STORE_PAIR for n in nodes):
-    return False
+    return None
   stores = {n.args[0] for n in nodes if n.op == ProgramOp.STORE}
   if not stores or any(len(view.args) != 1 for view in stores):
-    return False
+    return None
   axis = rng.attrs["name"]
   if axis in varying:
-    return False
+    return None
   windows: dict[str, tuple[int, dict[str, int], int, int]] = {}
   pending: list[tuple[ProgramNode, dict[str, tuple[int, int]]]] = [(stmt, {}) for stmt in body]
   while pending:
@@ -491,7 +501,7 @@ def _independent_outputs(
       name = nested.attrs["name"]
       count = trip_count(nested)
       if count is None or name == axis or name in bounds or name in varying:
-        return False
+        return None
       if count:
         start, _, step = (int(arg.attrs["value"]) for arg in nested.args)
         pending.extend((child, {**bounds, name: (start, start + (count - 1) * step)}) for child in children)
@@ -502,23 +512,25 @@ def _independent_outputs(
       index = _expand_index(view.args[0], definitions)
       stride = _axis_stride(index, axis, varying)
       if stride is None or stride < 1 or stride != 1 and not rng.attrs.get("batch_axis"):
-        return False
+        return None
       # Enclosing loop variables can shift the window, but must shift every store by the same amount.
       invariants = {n.attrs["name"] for n in walk_program(index) if n.op == ProgramOp.VAR} - bounds.keys() - {axis}
       shifts = {name: coeff for name in invariants if (coeff := _axis_stride(index, name, varying))}
       offset = _index_bounds(index, bounds | dict.fromkeys(invariants | {axis}, (0, 0)))
       if offset is None:
-        return False
+        return None
       lo, hi = offset
       buffer = view.attrs["buffer"]
       if (prev := windows.get(buffer)) is not None:
         if prev[:2] != (stride, shifts):
-          return False
+          return None
         lo, hi = min(lo, prev[2]), max(hi, prev[3])
       if hi - lo >= stride:
-        return False
+        return None
       windows[buffer] = stride, shifts, lo, hi
-  return bool(windows) and all(n.args[0] in stores for n in nodes if n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] in windows)
+  if any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] in windows and n.args[0] not in stores for n in nodes):
+    return None
+  return max((stride for stride, _, _, _ in windows.values()), default=None)
 
 
 def _split_pairs(body: list[ProgramNode]) -> list[ProgramNode]:

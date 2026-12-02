@@ -18,10 +18,12 @@ For each output buffer, all stores must have the same positive stride along the
 candidate axis. The farthest offsets at iteration zero must differ by less
 than that stride, including offsets reached by nested constant loops. Enclosing
 variables may shift the window by the same amount for every store. The batch
-marker still permits strides greater than one. Removing that check in a probe
-widened four-accumulator contraction blocks in unbumpercars C = 8 and raised
-its emitted helper count from 40 to 47. When the seed axis is the only output
-loop, the reduction scheduler keeps it intact so widening can use it.
+marker still permits strides greater than one. When the window rule was
+first added, removing the marker check widened four-accumulator contraction
+blocks in unbumpercars C = 8. When the seed axis is the only output loop, the
+reduction scheduler keeps it intact so widening can use it. A strided batch
+axis gets lanes only when its inner loops stay scalar under the usual widening
+rules.
 
 ## Fatrop paper chain, M = 6
 
@@ -76,26 +78,32 @@ sources.
 
 ## Unbumpercars C = 8
 
-The Hessian C grows from 266,623 to 266,884 bytes and has 40 emitted lane
+The Hessian C grows from 266,623 to 266,945 bytes and has 40 emitted lane
 helpers instead of 39. The header is byte-identical and caller workspace is
 304,640 bytes on both revisions.
 
-- The window rule puts `i_t33`'s lanes on the four outer batch entries.
-  Its 128-entry inner axis formerly had lanes with contiguous reads and
-  stores. The new helper uses strided reads and stores across batches.
-- The four entries of `i_t43` get one flat widened loop with `%2` for the
-  coefficient lookup. The old splitter emitted two scalar loops of length two.
+- `i_t33` has lanes over its 128-entry inner loop, with contiguous reads
+  and stores, as on `b3228e16`. The window rule also proves the four outer
+  batch entries independent, but the inner loop takes priority.
+- `i_t43` uses one flat widened loop, as on `origin/main`. The loop uses `%2`
+  to read two repeated coefficients and writes four consecutive values.
+  The old splitter emitted two scalar loops of length two.
 - `i_t18` and `i_t21` each use one widened 196-entry loop with `/7` in its
-  source index. The old splitter used 28 rows of seven entries.
+  source index, as on `origin/main`. `gather.py::lower_scatter_sum` emits
+  those flat loops with the `/7` already present. The removed widening
+  splitter used 28 rows of seven entries on `b3228e16`. Emitting those rows
+  at the source belongs to [#427](https://github.com/PREDICT-EPFL/scaly/issues/427).
 
 ## Checks and measurement
 
 The tests compare the emitted functions with NumPy. They cover 17 forward
 seeds at four lanes for 1, 2, 3, 4, 5 and 8 output rows, an offset-three demand
 with two partial rows, nested overlapping stores, and a flat 1,000-entry copy
-whose rows have two entries. On `b3228e16`, the demanded slice used one flat
-range, the nested stores wrote 12 wrong entries, the copy had no lanes, and
-all seed cases except four output rows had no widened seed loop.
+whose rows have two entries. A batched copy also checks that a unit-stride
+12-column loop keeps its four lanes inside a 16-entry batch. On `b3228e16`,
+the demanded slice used one flat range, the nested stores wrote 12 wrong
+entries, the flat copy had no lanes, and all seed cases except four output
+rows had no widened seed loop.
 
 `--probe-only` emits C without compiling it. Use `--check-only --masses 6`
 to compile the C and compare it with the CasADi reference without timing.
