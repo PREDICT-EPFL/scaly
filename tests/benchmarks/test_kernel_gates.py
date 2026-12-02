@@ -9,9 +9,7 @@ import re
 
 import pytest
 
-from benchmarks.harness.sweep import _descriptor_kernel, _dispatch_metrics, build_kernel
-from benchmarks.problems import chain
-from scaly.codegen import render_c_module
+from benchmarks.harness.sweep import build_kernel
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.passes.lowering import lower_function, main_proc
 
@@ -68,21 +66,19 @@ def test_race_cars_lagrangian_hessian_needs_no_workspace(tmp_path: Path) -> None
   assert int(_build(tmp_path, "race_cars", 5)["w_size"]) == 0
 
 
-def test_chain_hessian_assembly_forms_no_dense_buffer() -> None:
+def test_chain_hessian_assembly_forms_no_dense_buffer(tmp_path: Path) -> None:
   # #427: the recovery gather reads the stage and cost blocks where they are stored, instead of a
   # dense buffer of one row per color, 24 x 981 doubles at M=5, that they are first added into.
-  kernel, sparsity, colors = _descriptor_kernel(chain.chain_nlp(5, 40), "hess")
+  built = _build(tmp_path, "chain", 5)
   seen: dict[str, ProgramNode] = {}
-  lower_function(kernel, observe=seen.__setitem__)
-  dense = colors * sparsity.shape[1]
+  lower_function(built["callable"], observe=seen.__setitem__)
+  dense = built["coloring_width"] * built["n_cols"]
   assert not [b for b in walk_program(main_proc(seen["lowered"])) if b.op == ProgramOp.BUFFER and math.prod(b.attrs["shape"]) == dense]
 
 
-def test_chain_m9_hessian_stage_reaches_the_october_operation_count() -> None:
+def test_chain_m9_hessian_stage_reaches_the_october_operation_count(tmp_path: Path) -> None:
   # #427's gate: at most about 47,000 operations per stage and 1.65 MB of C with default budgets,
   # where 58,541 and 2.32 MB came from stage-independent terminal entries keeping the stage whole.
-  kernel, _, _ = _descriptor_kernel(chain.chain_nlp(9, 40), "hess")
-  module = render_c_module(kernel)
-  operations = _dispatch_metrics(module.fun, module.program)[2]
-  assert isinstance(operations, int) and operations <= 47_000
-  assert len(module.body.encode()) <= 1_650_000
+  built = _build(tmp_path, "chain", 9)
+  assert built["dispatch_arithmetic"] <= 47_000
+  assert built["source_bytes"] <= 1_650_000
