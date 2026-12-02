@@ -93,7 +93,7 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
       if rng.attrs.get("carried") or count is None or count < 2 or rng.args[2].attrs.get("value") != 1 or (lanes != "auto" and count < 2 * lanes):
         return recurse()
       if rng.attrs.get("mapped"):
-        inner = _stage_reused_inputs(inner, rng.attrs["name"], procedures, spellings)
+        inner = _stage_reused_inputs(inner, rng.attrs["name"], procedures, spellings, proc_aliases)
         inner = _inline_calls(inner, procedures, spellings)
       nodes = list(walk_program(p.block(*inner)))
       floating = {n.dtype for n in nodes if n.op in p.SCALAR_OPS | {ProgramOp.BUFFER, ProgramOp.VIEW} and n.dtype.is_floating}
@@ -208,7 +208,11 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
 
       def local_view(node: ProgramNode) -> ProgramNode:
         owner, offset = local_owners[node.attrs["buffer"]]
-        scalar_index = p.add(node.args[0], p.const_int(offset)) if offset else node.args[0]
+        scalar_index = node.args[0]
+        if scalar_index.dtype != width.dtype:
+          scalar_index = ProgramNode(ProgramOp.CAST, (scalar_index,), dtype=width.dtype)
+        if offset:
+          scalar_index = p.add(scalar_index, p.const_int(offset))
         inner_index = p.add(p.mul(scalar_index, width), lane)
         attrs = {key: value for key, value in node.attrs.items() if key != "lane_stride"} | {"buffer": owner, "lane_local": True}
         # Each lane owns one element of a slot, so the lanes are contiguous only when they share the slot.
@@ -354,7 +358,10 @@ def _reads_repeatedly(body: list[ProgramNode], names: set[str]) -> bool:
   return any(visit(stmt, frozenset()) for stmt in body)
 
 
-def _stage_reused_inputs(body: list[ProgramNode], axis: str, procedures: dict[str, ProgramNode], names: NameScope) -> list[ProgramNode]:
+def _stage_reused_inputs(
+  body: list[ProgramNode], axis: str, procedures: dict[str, ProgramNode], names: NameScope, proc_aliases: dict[str, str]
+) -> list[ProgramNode]:
+  writes = buffer_refs(p.block(*body), proc_aliases).writes
   out: list[ProgramNode] = []
   for stmt in body:
     callee = procedures.get(stmt.attrs["callee"]) if stmt.op == ProgramOp.CALL else None
@@ -371,6 +378,7 @@ def _stage_reused_inputs(body: list[ProgramNode], axis: str, procedures: dict[st
         or arg.op != ProgramOp.VIEW
         or not arg.dtype.is_floating
         or len(arg.args) != 1
+        or _resolve_alias(arg.attrs["buffer"], proc_aliases) in writes
         or _axis_stride(arg.args[0], axis, set()) in (None, 0, 1)
       ):
         continue
@@ -380,7 +388,7 @@ def _stage_reused_inputs(body: list[ProgramNode], axis: str, procedures: dict[st
       size = int(np.prod(param.attrs["shape"]))
       staged = p.buffer(names.allocate(f"{name}_lanes"), arg.dtype, (size,), address_space="private")
       k = names.allocate("stage_k")
-      index = p.var(k)
+      index = p.var(k, arg.args[0].dtype)
       read = rebuild_program(arg, (p.add(arg.args[0], index),))
       out.extend((staged, p.for_(p.range_(k, 0, size), [p.store(p.view(staged, [index]), p.load(read))])))
       args[i] = staged

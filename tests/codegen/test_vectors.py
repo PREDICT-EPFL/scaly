@@ -183,6 +183,66 @@ def test_mapped_nested_reduction_keeps_each_lane_order(tmp_path, dialect, lanes)
   assert f"scratch[{3 * lanes}]" in source
 
 
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("lanes", [2, 4])
+@pytest.mark.parametrize("inout", [False, True], ids=["output", "inout_alias"])
+def test_mapped_call_reads_writes_through_aliased_argument(tmp_path, dialect, lanes, inout):
+  count = 9
+  x, y = (p.buffer(name, dtypes.float64, (2 * count,)) for name in ("x", "y"))
+  scratch = p.buffer("scratch", dtypes.float64, (2 * count,), address_space="private")
+  read = p.buffer("read", dtypes.float64, (2,))
+  result = p.buffer("result", dtypes.float64, (2,))
+  updated = p.buffer("updated", dtypes.float64, (2,), intent="inout" if inout else None)
+  zero = p.const_int(0)
+  value = p.load(p.view(read, [zero]))
+  write = p.store(p.view(updated, [zero]), p.const_float(7))
+  loop = p.for_(p.range_("j", 0, 2), [p.store(p.view(result, [p.var("j")]), value)])
+  callee = p.proc("inner", [read, updated, result], [write, loop])
+  callee = ProgramNode(callee.op, callee.args, {**callee.attrs, "input_count": 2 if inout else 1}, dtype=callee.dtype)
+  offset = p.mul(p.var("stage"), p.const_int(2))
+  mapped_body = [scratch]
+  backing = scratch
+  if inout:
+    backing = ProgramNode(ProgramOp.BUFFER, (), {**scratch.attrs, "name": "alias", "alias_of": "scratch", "alias_offset": 0}, dtype=scratch.dtype)
+    mapped_body.append(backing)
+  for k in (offset, p.add(offset, p.const_int(1))):
+    mapped_body.append(p.store(p.view(scratch, [k]), p.load(p.view(x, [k]))))
+  call = ProgramNode(
+    ProgramOp.CALL,
+    (p.view(scratch, [offset]), p.view(backing, [offset]), p.view(y, [offset])),
+    {"callee": "inner", "n_in": 2 if inout else 1, "n_out": 1 if inout else 2, "inout": (1,) if inout else ()},
+    dtype=dtypes.float64,
+  )
+  rng = p.range_("stage", 0, count)
+  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
+  prog = p.program([callee, p.proc("kernel", [x, y], [p.for_(rng, [*mapped_body, call])])])
+  function, _ = _compile(widen_ranges(prog, lanes=lanes), tmp_path, dialect=dialect)
+  values = np.arange(2 * count, dtype=np.float64)
+  np.testing.assert_array_equal(_evaluate(function, values, 2 * count)[: 2 * count], np.full(2 * count, 7.0))
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("lanes", [2, 4])
+def test_mapped_call_stages_input_with_int32_view_index(tmp_path, dialect, lanes):
+  count = 9
+  x, y = (p.buffer(name, dtypes.float64, (2 * count,)) for name in ("x", "y"))
+  a, b = (p.buffer(name, dtypes.float64, (2,)) for name in ("a", "b"))
+  zero = ProgramNode(ProgramOp.CONST_INT, attrs={"value": 0}, dtype=dtypes.int32)
+  two = ProgramNode(ProgramOp.CONST_INT, attrs={"value": 2}, dtype=dtypes.int32)
+  value = p.load(p.view(a, [zero]))
+  loop = p.for_(p.range_("j", 0, 2), [p.store(p.view(b, [p.var("j", dtypes.int32)]), value)])
+  callee = p.proc("inner", [a, b], [loop])
+  callee = ProgramNode(callee.op, callee.args, {**callee.attrs, "input_count": 1}, dtype=callee.dtype)
+  offset = p.mul(p.var("stage", dtypes.int32), two)
+  call = ProgramNode(ProgramOp.CALL, (p.view(x, [offset]), p.view(y, [offset])), {"callee": "inner", "n_in": 1, "n_out": 1}, dtype=dtypes.float64)
+  rng = p.range_("stage", 0, count)
+  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
+  prog = p.program([callee, p.proc("kernel", [x, y], [p.for_(rng, [call])])])
+  function, _ = _compile(widen_ranges(prog, lanes=lanes), tmp_path, dialect=dialect)
+  values = np.arange(2 * count, dtype=np.float64)
+  np.testing.assert_array_equal(_evaluate(function, values, 2 * count)[: 2 * count], np.repeat(values[::2], 2))
+
+
 @pytest.mark.parametrize("compiler", ["gcc", "clang", "zig"])
 @pytest.mark.parametrize("lanes", [1, 2, 4, 8])
 def test_glibc_vector_symbols_are_opt_in(tmp_path, lanes, compiler):
