@@ -106,14 +106,23 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
    reduction order, workspace, writes) and chooses per region among straight-line code, loops over
    constant tables, affine loops and dense blocks. The dense loop nest of [#27] is the all-dense
    case of these plans, so there is one loop compiler. Sparse kernels do not wait for fusion, but
-   the plan's interface is designed for both before [#27] fixes it.
+   the plan's interface is designed for both before [#27] fixes it. *Revised 2026-12-02: per-kernel
+   iteration plans are replaced by the internal Range IR of decision 16 (`passes/range/`), which
+   unifies dense nests, sparse traversals, fusion, demand, scheduling, and bufferization in one
+   functional representation rather than separate lowering planners and imperative program passes.*
 6. **One loop op for maps, scans and while loops.** `LOOP` has an optional condition, a static
    bound, a trip count that may be given at run time under that bound, and documented numbered
    results: final carries, stacked outputs including custom-rule residuals, the trip count as int64,
    and per-carry trajectories. The count follows all of the callee's results, including residuals. A
    map is a `LOOP` with no carry and no condition; `VMAP` folds into it once `LOOP` exists, as a
    rename that keeps every snapshot byte for byte. Devrush had separate `SCAN` and `WHILE` ops, a
-   hidden `output=-1` trajectory node and duplicated AD builders.
+   hidden `output=-1` trajectory node and duplicated AD builders. *Revised 2026-12-02: a carried
+   `LOOP` without a condition whose carry has no trajectory output and no other read in the body,
+   updating strictly as `c ± term(t)` or `max`/`min(c, term(t))` with carry-independent `term(t)`,
+   may be promoted to `REDUCE` during Range IR lowering so loaded-bound reductions such as
+   `trisolve`'s backward dot vectorize automatically. Rejected: keeping every carried scan strictly
+   sequential or adding a separate ragged-dot core op, because the carry-to-`REDUCE` rewrite is
+   local (~25 lines) and keeps the core language closed.*
 7. **One node per output, grouped by an invocation key.** `CALL` already emits one node per output.
    Every callee op (`CALL`, `LOOP`, `COND`, `EXTERN`) shares one `invocation_key`, and lowering emits
    each invocation once with all its used results, including the residuals a custom forward rule
@@ -186,6 +195,30 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
     `BuildRecipe` fields `cpu`, `lanes`, `dialect`, `vector_libm`, `reciprocal`, one added per
     need), because the thresholds an expert tunes per chip are too many to stay flat fields and
     most follow from a few hardware facts.*
+16. **Range IR loop compiler, vectorization terminology, and `vector_width=` (settled 2026-12-02;
+    design in [`range_ir_2026_12_02/design.md`](range_ir_2026_12_02/design.md)).** Lowering moves
+    through an internal hash-consed functional Range IR (`src/scaly/passes/range/`) between `Expr`
+    and `ProgramNode`: five typed range domains (`Dense`, `Compressed`, `SparseSlot`, `Mapped`,
+    `Carried`), symbolic index algebra (`divandmod`, interval bounds, piecewise-affine and periodic
+    static index maps, static scatter-gather relational pullback), unified range propagation and
+    cost-based `remove_stage`, one pre-bufferization scheduler driven by an internal
+    `ScheduleTarget` choosing directly among **vectorization** (`VECTOR`), **scalarization**
+    (`UNROLL`, including static carried-loop partial evaluation), and **looping**
+    (`LOOP`/`REDUCE`/`CARRIED`), explicit `SPARSE_CONTRACT` for Gustavson/sampled/batched sparse
+    products, and view-aware destination passing + in-place bufferization. Retire "lane widening"
+    and `widen_ranges` in favor of **vectorization** vs **scalarization**, and rename `lanes=` /
+    `--lanes` / `SCALY_LANES` to `vector_width=` / `--vector-width` / `SCALY_VECTOR_WIDTH` (used
+    inside `passes/range/` from the first slice, and switched on the public API, CLI, C macros,
+    docs, and snapshots once at cutover). Build `passes/range/` in parallel behind an internal
+    switch across four sequential issues (zero snapshot churn, zero disruption to unblocked work),
+    then cut over, delete the superseded `passes/lowering/` and `passes/program/` passes, and
+    regenerate the 11 C snapshots once in the fifth issue. *Rejected alternatives: continuing to
+    patch the 7,402-line imperative lowering and program-pass stack (interacting phase-ordering
+    regressions across fusion, scalarization, widening, and workspace packing); incremental
+    op-by-op replacement (repeated adapter glue and snapshot churn); synthesizing Gustavson sparse
+    workspaces from pull-based `REDUCE` (explicit `SPARSE_CONTRACT` guarantees O(nnz) work and can
+    be revisited later); keeping `lanes=` on the public API (`vector_width=` is clearer to users
+    outside SIMD compiler work).*
 
 ## The core language
 
@@ -217,6 +250,19 @@ What devrush's registered ops needed from the compiler, and the core capability 
 | `trisolve`'s four partial sums, `blocked_sum` | lanes on a reduction whose bounds are loaded | lanes with a remainder loop, [#71] |
 
 ## Order of work
+
+> **Freeze & Range IR rebuild (2026-12-02).** `src/scaly/passes/lowering/` and
+> `src/scaly/passes/program/` are frozen while the loop compiler is rebuilt in parallel under
+> `src/scaly/passes/range/` (Decision 16, [`range_ir_2026_12_02/design.md`](range_ir_2026_12_02/design.md),
+> harvested `#71` tests and measurements in [`range_ir_2026_12_02/harvested_issue71_gates.md`](range_ir_2026_12_02/harvested_issue71_gates.md)).
+> Sequential execution chain: `#558` (core + dense/sparse rangeify) -> `#559` (control flow,
+> `SPARSE_CONTRACT`, periodic maps, `remove_stage`) -> `#560` (vectorization, scalarization, static
+> loop partial evaluation) -> `#561` (destination passing, in-place reuse, chunk-scoped lifetimes)
+> -> `#562` (cutover, `vector_width=` rename, legacy deletion, single snapshot regeneration, `#481`
+> benchmark gate). Superseded issues (`#71`, `#532`, `#376`, `#473`, `#446`, `#467`) are folded into
+> that chain; `#403` narrows to `ad/sparsity.py`, and `#74` and `#481` wait on `#562`. Only queued
+> pull requests `#549` and `#551` are exempt from the freeze. Work outside lowering and program
+> passes (`ir/expr.py`, `ad/`, `linalg/`, `solvers/`, `codegen/`, `examples/`) remains unblocked.
 
 Revised 2026-10-22. The 2026-10-01 order ended milestone 1 with loops, so that generated solvers
 could start early. On main those solvers would have run without fusion, lanes or blocked kernels,

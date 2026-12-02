@@ -1,0 +1,282 @@
+{
+  "casadi_version": "3.8.0",
+  "cli_args": [
+    "internal/notes/issue71_mapped_matvec_2026_12/measure.py",
+    "benchmarks/results/issue71-mapped-matvec",
+    "--base-ref",
+    "eff38278^1",
+    "--head-ref",
+    "b3228e16"
+  ],
+  "compilation_caches": {
+    "SCALY_CACHE_DIR": null,
+    "SCALY_CASADI_IPOPT_CACHE": null
+  },
+  "compiler": "Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)",
+  "compiler_commands": {
+    "closed_loop": {
+      "cflags": [
+        "-O2",
+        "-march=native",
+        "-fno-math-errno"
+      ],
+      "compiler": [
+        "/usr/bin/gcc"
+      ],
+      "math_libs": [
+        "-lmvec",
+        "-lm"
+      ],
+      "version": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
+    },
+    "sweep": {
+      "cflags": [
+        "-O3",
+        "-march=native",
+        "-fno-math-errno",
+        "-fveclib=libmvec",
+        "-std=c++17"
+      ],
+      "compiler": [
+        "/usr/bin/clang++"
+      ],
+      "math_libs": [
+        "-lmvec",
+        "-lm"
+      ]
+    }
+  },
+  "cpu_settings": {
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "boost_enabled": false,
+    "policies": {
+      "policy0": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy1": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy10": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy11": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy12": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy13": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy14": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy15": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy2": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy3": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy4": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy5": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy6": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy7": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy8": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy9": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      }
+    }
+  },
+  "environment": {
+    "CXX": "clang++",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "PYTHONHASHSEED": "0",
+    "SCALY_CC": "gcc",
+    "SCALY_VECTOR_LIBM": "glibc"
+  },
+  "git_commit": "b3228e1615dfd989aff754506e4ac964029c4904",
+  "git_dirty": false,
+  "glibc": [
+    "glibc",
+    "2.39"
+  ],
+  "jit_vector_symbols": {},
+  "kernel_compiler": [
+    "/usr/bin/clang"
+  ],
+  "kernel_compiler_version": "Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)",
+  "kernel_flags": [
+    "-mno-gather",
+    "-mno-scatter",
+    "-O3",
+    "-march=native",
+    "-fno-math-errno",
+    "-fveclib=libmvec"
+  ],
+  "lanes": "auto",
+  "native_cflags": [
+    "-march=native",
+    "-fno-math-errno"
+  ],
+  "native_solvers": {
+    "ipopt": {
+      "build": {
+        "blas": {
+          "branch": "v0.3.28",
+          "dynamic_arch": true,
+          "implementation": "OpenBLAS",
+          "linkage": "static",
+          "openmp": false,
+          "version": "0.3.28"
+        },
+        "ipopt": {
+          "branch": "releases/3.14.19",
+          "linkage": "shared",
+          "version": "3.14.19"
+        },
+        "metis": {
+          "gklib_commit": "3b7d61b9f885063c89901f3901fb4426f9cfb58f",
+          "linkage": "static",
+          "tag": "v5.2.1",
+          "version": "5.2.1"
+        },
+        "mumps": {
+          "coinor_branch": "releases/3.0.12",
+          "coinor_version": "3.0.12",
+          "linkage": "static",
+          "version": "5.8.2"
+        }
+      },
+      "library": "/tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-implement-issue-71-b3086c710ae1427b/21cd50f4-8d99-4e02-8b6c-8d8bcec1d395/scratchpad/wt-measure/plugins/scaly-ipopt/src/scaly_ipopt/lib/libipopt.so.3",
+      "link_library": "/tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-implement-issue-71-b3086c710ae1427b/21cd50f4-8d99-4e02-8b6c-8d8bcec1d395/scratchpad/wt-measure/plugins/scaly-ipopt/src/scaly_ipopt/lib/libipopt.so"
+    }
+  },
+  "numpy_version": "2.4.6",
+  "order": [
+    [
+      "head",
+      "mapped"
+    ],
+    [
+      "base",
+      "mapped"
+    ],
+    [
+      "base",
+      "explicit_product"
+    ],
+    [
+      "head",
+      "explicit_product"
+    ]
+  ],
+  "platform": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+  "python_version": "3.14.3",
+  "refs": {
+    "base": "eff38278^1",
+    "head": "b3228e16"
+  },
+  "revisions": {
+    "base": "6913db4b4620a84bb0974462535605fc169565eb",
+    "head": "b3228e1615dfd989aff754506e4ac964029c4904"
+  },
+  "scaly_vector_libm_override": "glibc",
+  "scaly_version": "0.1.1",
+  "timestamp": "2026-12-02T14:20:22.957610+00:00",
+  "vector_libm": "glibc"
+}
