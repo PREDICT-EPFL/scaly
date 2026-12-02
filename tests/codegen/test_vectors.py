@@ -382,13 +382,13 @@ def test_scheduled_nonaffine_index_uses_gather(tmp_path, lanes):
   np.testing.assert_array_equal(_evaluate(function, values, 17)[:17], expected)
 
 
-def _compile_module(module, tmp_path, dialect):
+def _compile_module(module, tmp_path, dialect, *, defines=()):
   source = (
     module.body
     + f"\nvoid run(double *x, double *y) {{ const void *arg[] = {{x}}; void *res[] = {{y}}; static {module.fun.name}_workspace_t w; "
     + f"{module.fun.name}_abi(arg, res, &w); }}\n"
   )
-  return _compile_source(source, tmp_path, dialect=dialect)
+  return _compile_source(source, tmp_path, dialect=dialect, defines=defines)
 
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
@@ -452,6 +452,89 @@ def test_public_mapped_block_matrix_promotes_lane_scratch(tmp_path, dialect):
   function, _ = _compile_module(module, tmp_path, dialect)
   values = np.linspace(-2, 3, size * stages)
   np.testing.assert_allclose(_evaluate(function, values, size * stages)[: size * stages], values * values, rtol=1e-15, atol=1e-15)
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize(("lanes", "capacity"), [(2, 2), (4, 4), ("auto", 8)])
+@pytest.mark.parametrize("stages", [16, 17])
+def test_mapped_pipeline_reuses_temporaries_inside_each_chunk(tmp_path, dialect, lanes, capacity, stages):
+  import scaly as sc
+  from scaly.codegen.aot import render_c_module
+
+  size = 32
+  rng = np.random.default_rng(0)
+  weights = [rng.normal(size=(size, size)) / 6 for _ in range(6)]
+
+  @sc.function(sc.arg("x", size), outputs=sc.arg("y", size))
+  def pipeline(x):
+    h = x
+    for w in weights:
+      h = (sc.const(w) @ h).tanh()
+    return h.block()
+
+  @sc.function(sc.arg("X", (stages, size)), outputs=sc.arg("Y", (stages, size)))
+  def mapped_pipeline(X):
+    return sc.vmap(pipeline, stages)(X)
+
+  module = render_c_module(mapped_pipeline, lanes=lanes, dialect=dialect)
+  assert module.workspace_size == 0
+  function, source = _compile_module(module, tmp_path, dialect, defines=("-DSCALY_LANES=8",) if lanes == "auto" else ())
+  ptr = ctypes.POINTER(ctypes.c_double)
+  for aliased in (False, True):
+    values = rng.normal(size=(stages + 1, size))
+    expected = values[:-1].copy()
+    for w in weights:
+      expected = np.tanh(expected @ w.T)
+    actual = values if aliased else np.full_like(values, 8765.0)
+    sentinel = actual[-1].copy()
+    function(values.ctypes.data_as(ptr), actual.ctypes.data_as(ptr))
+    np.testing.assert_allclose(actual[:-1], expected, rtol=1e-13, atol=1e-14)
+    np.testing.assert_array_equal(actual[-1], sentinel)
+
+  sizes = [int(n) for n in re.findall(r"^  double s\d+\[(\d+)\];$", source, re.MULTILINE)]
+  assert sorted(sizes) == [size * capacity, size * capacity, stages * size]
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("frame_budget", [0, 65536])
+def test_mapped_temporaries_share_unused_tail_of_larger_slot(tmp_path, dialect, frame_budget):
+  stages = 17
+  x, y = (p.buffer(name, dtypes.float64, (stages * size,)) for name, size in (("x", 8), ("y", 4)))
+  prefix, small, wide = (
+    p.buffer(name, dtypes.float64, (size,), address_space="private") for name, size in (("prefix", 1), ("small", 3), ("wide", 8))
+  )
+  i, j = p.var("i"), p.var("j")
+  at_x = lambda index: p.view(x, [p.add(p.mul(i, p.const_int(8)), index)])
+  at_y = lambda index: p.view(y, [p.add(p.mul(i, p.const_int(4)), index)])
+  at_prefix = p.view(prefix, [p.const_int(0)])
+  at_small, at_wide = p.view(small, [j]), p.view(wide, [j])
+  fill_small = p.store(at_small, p.load(at_x(p.add(j, p.const_int(1)))))
+  add_prefix = p.store(at_y(j), p.add(p.load(at_prefix), p.load(at_small)))
+  fill_wide = p.store(at_wide, p.load(at_x(j)))
+  rng = p.range_("i", 0, stages)
+  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
+  body = [
+    prefix,
+    small,
+    wide,
+    p.store(at_prefix, p.load(at_x(p.const_int(0)))),
+    p.for_(p.range_("j", 0, 3), [fill_small]),
+    p.for_(p.range_("j", 0, 3), [add_prefix]),
+    p.for_(p.range_("j", 0, 8), [fill_wide]),
+    p.store(at_y(p.const_int(3)), p.load(p.view(wide, [p.const_int(7)]))),
+  ]
+  proc = p.proc("kernel", [x, y], [p.for_(rng, body)])
+  packed = pack_workspace(widen_ranges(p.program([proc]), lanes=4), frame_budget=frame_budget)
+  function, source = _compile(packed, tmp_path, dialect=dialect)
+  values = np.arange(stages * 8, dtype=np.float64).reshape(stages, 8)
+  expected = np.column_stack((values[:, :1] + values[:, 1:4], values[:, 7]))
+  actual = _evaluate(function, values, stages * 4)
+  np.testing.assert_array_equal(actual[: stages * 4].reshape(stages, 4), expected)
+  np.testing.assert_array_equal(actual[stages * 4 :], 8765.0)
+  if frame_budget:
+    assert re.findall(r"^  double s\d+\[(\d+)\];$", source, re.MULTILINE) == ["32"]
+  else:
+    assert packed.args[0].attrs["workspace_layout"] == ((dtypes.float64, 32),)
 
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
