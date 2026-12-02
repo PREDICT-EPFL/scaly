@@ -48,8 +48,8 @@ Forward helpers planned by seed support (`plan_seed_map`, `_lower_supported_matm
   The libm case and `cheap` are gone.
 - Composed tables for a gathered sum of scatters stay unconditional: they paid at every fraction
   (0.82 and 0.91 of the dense buffer's time at 90%). npmpc N=100 grows from 133,543 to 150,941
-  bytes for them, with the target tables shared (review). npmpc timings check it on the kernel
-  whose scatters need no table whole.
+  bytes for them, with the target tables shared (review). npmpc timings on the kernel whose
+  scatters need no table whole: N=12 15.12 -> 14.55 µs, N=100 110.2 -> 93.8 µs (medians of five).
 - The values of a gathered scatter are demanded exactly where they land on a read entry (restored
   after review: a stored product under such a scatter was computed at every row).
 

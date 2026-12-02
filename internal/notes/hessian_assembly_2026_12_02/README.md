@@ -73,7 +73,16 @@ evaluation.
 The chain M=9 gate holds: 46,736 operations per stage, 902,909 bytes of C, and 251 µs, against
 47,000, 1.65 MB and 507 µs. The October study's build reached 282 µs.
 
-`timings_npmpc/`: (pending)
+`timings_npmpc/`, from 15:25 on 2026-12-02:
+
+| Kernel | Evaluation µs, main / #427 | Generation ms, main / #427 | Clang compile ms, main / #427 |
+|---|---:|---:|---:|
+| npmpc N=12 Hessian | 15.12 (15.05–15.78) / 14.55 (13.88–14.88) | 1,262 / 1,234 | 1,617 / 1,636 |
+| npmpc N=100 Hessian | 110.2 (101.2–124.4) / 93.8 (92.0–103.0) | 1,318 / 1,294 | 1,672 / 1,594 |
+
+Reading the gathered sum through composed tables is faster here too, although main's scatters
+need no table: 4% at N=12 and 15% at N=100, where the rounds spread more and the ranges overlap
+slightly.
 
 ## Thresholds
 
