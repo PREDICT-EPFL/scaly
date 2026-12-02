@@ -140,6 +140,14 @@ def test_matmul_operand_read_once_is_inlined() -> None:
 
 
 @needs_cc
+def test_matmul_defers_a_left_transpose_that_keeps_unit_reduction_stride() -> None:
+  shapes = ((2, 3, 5, 7), (6, 7))
+  fn = _function("permuted_batch_product", shapes, lambda a, b: a.transpose((1, 0, 2, 3)) @ b.T)
+  assert not _privates(_lowered(fn))
+  _check(fn, shapes, lambda a, b: a.transpose(1, 0, 2, 3) @ b.T)
+
+
+@needs_cc
 @pytest.mark.parametrize("width", [None, 5])
 def test_folded_matmul_seeds_keep_their_logical_layout(width):
   rows, cols = (0, 0, 1, 2, 2), (0, 3, 2, 1, 3)
