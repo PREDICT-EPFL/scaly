@@ -4807,6 +4807,7 @@ tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes0-<la
 tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes1-<lambda>]
 tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes2-<lambda>]
 tests/passes/lowering/test_nest.py::test_empty_extent_emits_no_store[shapes3-<lambda>]
+tests/passes/lowering/test_nest.py::test_forward_matvec_widens_seed_axis
 tests/passes/lowering/test_nest.py::test_fused_reads_lower_to_affine_nests[broadcast_add]
 tests/passes/lowering/test_nest.py::test_fused_reads_lower_to_affine_nests[broadcast_scale]
 tests/passes/lowering/test_nest.py::test_fused_reads_lower_to_affine_nests[slice]
@@ -4858,6 +4859,7 @@ tests/passes/lowering/test_nest.py::test_reshape_reads_a_transpose_in_place
 tests/passes/lowering/test_nest.py::test_single_seed_jvp_keeps_reduction_outermost
 tests/passes/lowering/test_nest.py::test_strided_slice_copies_in_an_affine_nest
 tests/passes/lowering/test_nest.py::test_unit_loop_not_from_zero_keeps_constant_indices
+tests/passes/lowering/test_nest.py::test_widened_derivative_slice_keeps_affine_indices
 tests/passes/lowering/test_reduce.py::test_dense_known_support_reductions_match_numpy[block-add]
 tests/passes/lowering/test_reduce.py::test_dense_known_support_reductions_match_numpy[block-max]
 tests/passes/lowering/test_reduce.py::test_dense_known_support_reductions_match_numpy[block-min]
@@ -5566,6 +5568,7 @@ tests/passes/test_widen_ranges.py::test_scalar_accumulator_is_staged_only_for_an
 tests/passes/test_widen_ranges.py::test_scheduled_index_is_not_an_independent_contiguous_output
 tests/passes/test_widen_ranges.py::test_store_schedule_reduces_live_values_without_reordering_memory
 tests/passes/test_widen_ranges.py::test_store_schedule_refuses_alias_reads_and_mutable_scalars
+tests/passes/test_widen_ranges.py::test_widening_recovers_rows_from_shifted_index_temporary
 tests/solvers/test_codegen.py::test_exported_solver_accepts_runtime_options[c]
 tests/solvers/test_codegen.py::test_exported_solver_accepts_runtime_options[cpp]
 tests/solvers/test_codegen.py::test_missing_solver_library_keeps_the_solver_diagnostic
