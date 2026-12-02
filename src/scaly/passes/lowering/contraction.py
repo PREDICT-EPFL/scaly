@@ -78,7 +78,7 @@ def _emit_dense_matmul(ctx: LowerCtx, node: Expr, epilogue: SeedEpilogue | None 
     return value
 
   if entries is not None and len(a.shape) > 1 and len(b.shape) > 1 and not affine(entries):
-    # Entries read through a table: one scalar dot each, which measured faster than the strided schedule.
+    # Entries read through a table: one scalar dot each, the schedule the threshold study of #427 measured.
     acc_name = ctx.names.allocate(f"acc_{name}")
     acc = p.var(acc_name, node.type.dtype)
     dot = ctx.nest_body(reductions, [p.assign(acc_name, p.add(acc, p.mul(ctx.read(a, a_coords), rhs)))])

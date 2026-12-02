@@ -24,8 +24,8 @@ read entry.
 | A. Stage-independent entries stored beside the fused range | chain M=9 gate | `passes/program/fuse_ranges.py`, `tests/passes/test_fuse_ranges.py`, `tests/benchmarks/test_kernel_gates.py` | this thread | done (`a1e248aa`): M=9 46,736 ops, 902,800 bytes; M=5 17,383 ops, 351,194 bytes, no workspace |
 | B. A gather reads a sum of scatters in place through composed tables | gather example, chain M=5 pin | `passes/lowering/{gather,demand,fusion,ctx}.py`, `tests/passes/lowering/test_demand.py` | this thread | done (`0365a31b`), tests pass; M=5 350,651 bytes |
 | C. Unused-entry counts on the three paths #75 left whole | demanded entries example | `internal/notes/hessian_assembly_2026_12_02/unused_entries.py` | sol, thread "Unused-entry counts for #427", branch `ted/measure-unused-hessian-entries`, started 11:50 | merged (`bf1e037c`): no kernel has a sparse compact map or a carry body; seed plans 2,142 of 66,945 unused at M=9 |
-| D. Threshold study, narrowed against whole | thresholds example | `internal/notes/hessian_assembly_2026_12_02/thresholds/`, then `LowerCtx._narrows` (this thread) | sol wrote the harness (thread "Narrowing threshold study harness for #427", branch `ted/measure-narrowing-thresholds`, started 11:51); this thread added the composed-table case | harness merged; full run waits for a quiet la015 under `benchmark-study` |
-| E. Chain timings (M=9 evaluation against 507 µs, generation, compile) | chain M=9 gate | study notes | `benchmark-study` when la015 is quiet | not started |
+| D. Threshold study, narrowed against whole | thresholds example | `internal/notes/hessian_assembly_2026_12_02/thresholds/`, then `LowerCtx._narrows` (this thread) | sol wrote the harness (thread "Narrowing threshold study harness for #427", branch `ted/measure-narrowing-thresholds`, started 11:51); this thread added the composed-table case | done (`96194d23`): run 13:37 on quiet la015; elementwise at 1/20, matrix-matrix at 1/10 as one dot per entry, composed scatter sum always; no benchmark kernel's C changes |
+| E. Chain timings (M=9 evaluation against 507 µs, generation, compile) | chain M=9 gate | study notes | `benchmark-study` when la015 is quiet | first run discarded (my own builds overlapped it); rerun armed 13:50, tmux `timings2-issue-427` |
 
 Forward helpers planned by seed support (`plan_seed_map`, `_lower_supported_matmul`,
 `_lower_supported_reduce`): count only, unchanged (maintainer, 2026-12-01; #71 takes them over).
@@ -42,6 +42,15 @@ Forward helpers planned by seed support (`plan_seed_map`, `_lower_supported_matm
   the whole buffer. Alternative: one loop per (scatter, first-or-later) pair storing without zeros,
   which needs two tables per scatter.
 
+- Thresholds: one fraction per operation class that pays at both measured sizes, instead of a
+  size-dependent rule. Sine pays up to about 38% at 984 entries but only about 8% at 8,192, and
+  `a*b + a` the other way round, so a twentieth is the point where both classes pay at both sizes.
+  The libm case and `cheap` are gone.
+- Composed tables for a gathered sum of scatters stay unconditional: they paid at every fraction
+  (0.82 and 0.91 of the dense buffer's time at 90%). npmpc N=100 grows from 133,543 to 161,426
+  bytes for it, from two tables per scatter.
+
 ## Left out
 
-(none yet)
+- Sparse compact maps and in-place carry bodies: no benchmark kernel has either (count 0).
+- Forward helpers planned by seed support: counts reported, path left to #71 (maintainer, 2026-12-01).
