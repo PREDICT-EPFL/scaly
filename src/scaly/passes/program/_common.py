@@ -7,8 +7,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...ir import program as p
 from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp, walk_program
+from ...ir.types import dtypes
 from ...utils.names import c_ident, NameScope
 
 
@@ -31,6 +33,16 @@ def _postorder(root: ProgramNode) -> Iterable[ProgramNode]:
 def rebuild_program(node: ProgramNode, args: tuple[ProgramNode, ...]) -> ProgramNode:
   """The program-dialect adapter for ``ir.match.rewrite``: ``node`` with new ``args``."""
   return ProgramNode(node.op, args, node.attrs, dtype=node.dtype)
+
+
+def combine_reduction(a: ProgramNode, b: ProgramNode, kind: str) -> ProgramNode:
+  """Combine extrema with SELECT so either operand's NaN propagates."""
+  if kind == "add":
+    return p.add(a, b)
+  chosen = ProgramNode(ProgramOp.LT, (b, a) if kind == "max" else (a, b), dtype=dtypes.bool_)
+  nan = ProgramNode(ProgramOp.NE, (a, a), dtype=dtypes.bool_)
+  condition = ProgramNode(ProgramOp.OR, (nan, chosen), dtype=dtypes.bool_)
+  return ProgramNode(ProgramOp.SELECT, (condition, a, b), dtype=a.dtype)
 
 
 def substitute_var(node: ProgramNode, name: str, replacement: ProgramNode) -> ProgramNode:

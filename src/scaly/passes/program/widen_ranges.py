@@ -14,6 +14,7 @@ from ...ir.program import walk_program, ProgramNode, ProgramOp, RangeKind
 from ...ir.types import DType
 from ...utils.names import C_MATH, NameScope
 from ._common import (
+  combine_reduction,
   _map_procs,
   _proc_parts,
   _rebuild_proc,
@@ -75,7 +76,7 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
     def transform_body(body: list[ProgramNode]) -> list[ProgramNode]:
       out = []
       for stmt in body:
-        split = _split_loaded_sum(stmt, reduction_width, spellings) if reduction_width > 1 else None
+        split = _split_loaded_reduction(stmt, reduction_width, spellings) if reduction_width > 1 else None
         out.extend(split if split is not None else [transform(stmt)])
       return out
 
@@ -254,38 +255,62 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
   return prune_procedures(_map_procs(prog, widen_proc))
 
 
-def _split_loaded_sum(stmt: ProgramNode, width: int, names: NameScope) -> list[ProgramNode] | None:
-  if stmt.op != ProgramOp.FOR or len(stmt.args) != 2:
+def _split_loaded_reduction(stmt: ProgramNode, width: int, names: NameScope) -> list[ProgramNode] | None:
+  if stmt.op != ProgramOp.FOR or len(stmt.args) < 2:
     return None
-  rng, update = stmt.args
-  if rng.attrs.get("carried") or stmt.attrs.get("zero_fill") or update.op != ProgramOp.ASSIGN or not update.dtype.is_floating:
+  rng, *prelude, update = stmt.args
+  if rng.attrs.get("carried") or rng.attrs["kind"] != RangeKind.REDUCE or stmt.attrs.get("zero_fill"):
+    return None
+  if update.op != ProgramOp.ASSIGN or update.attrs.get("declare") or not update.dtype.is_floating:
     return None
   start, stop, step = rng.args
-  if step != p.const_int(1) or start.dtype != step.dtype or stop.dtype != step.dtype or trip_count(rng) is not None:
+  if step != p.const_int(1) or start.dtype != step.dtype or stop.dtype != step.dtype:
     return None
   bounds = list(walk_program(p.block(start, stop)))
   target = update.attrs["target"]
   loop = rng.attrs["name"]
   if not any(n.op == ProgramOp.LOAD for n in bounds) or any(n.op == ProgramOp.VAR and n.attrs["name"] in (target, loop) for n in bounds):
     return None
-  if _ordered_reduction([update], rng, {}) is None:
+  if any(n.op != ProgramOp.ASSIGN or not n.attrs.get("declare") or n.attrs["target"] in (target, loop) for n in prelude):
     return None
 
-  acc, term = update.args[0].args
+  value = update.args[0]
+  kind = update.attrs.get("reduction")
+  if kind is None:
+    if value.op != ProgramOp.ADD:
+      return None
+    kind = "add"
+  acc = p.var(target, update.dtype)
+  if len(value.args) < 2 or value.args[-2] is not acc:
+    return None
+  term = value.args[-1]
+  if any(n is acc for n in walk_program(p.block(*prelude, term))):
+    return None
+
+  identity = {"add": 0.0, "max": -float("inf"), "min": float("inf")}[kind]
   block = names.allocate(f"{loop}_block")
   full_stop = p.sub(stop, p.mod(p.sub(stop, start), p.const_int(width)))
   block_range = p.range_(block, start, full_stop, step=width, kind=RangeKind.REDUCE)
   tail_range = p.range_(loop, full_stop, stop, kind=RangeKind.REDUCE)
   partials = [acc, *(p.var(names.allocate(target), acc.dtype) for _ in range(width - 1))]
-  initial = [p.assign(part.attrs["name"], p.const_float(0, acc.dtype), declare=True) for part in partials[1:]]
-  updates = [
-    p.assign(part.attrs["name"], p.add(part, substitute_var(term, loop, p.add(p.var(block), p.const_int(lane)))))
-    for lane, part in enumerate(partials)
-  ]
-  total = acc
-  for part in partials[1:]:
-    total = p.add(total, part)
-  return [*initial, p.for_(block_range, updates), p.for_(tail_range, [update]), p.assign(target, total)]
+  initial = [p.assign(part.attrs["name"], p.const_float(identity, acc.dtype), declare=True) for part in partials[1:]]
+  updates = []
+  for lane, part in enumerate(partials):
+    replacements = {loop: p.add(p.var(block), p.const_int(lane))}
+    replace = Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in replacements, lambda n: replacements[n.attrs["name"]])
+    for local in prelude:
+      base = local.attrs["target"]
+      name = names.allocate(base)
+      updates.append(p.assign(name, rewrite(local.args[0], [replace], rebuild=rebuild_program, fixpoint=False), local.dtype, declare=True))
+      replacements[base] = p.var(name, local.dtype)
+    lane_term = rewrite(term, [replace], rebuild=rebuild_program, fixpoint=False)
+    if kind != "add" and lane_term.op not in (ProgramOp.VAR, ProgramOp.CONST_FLOAT):
+      local = names.allocate(f"{target}_term")
+      updates.append(p.assign(local, lane_term, declare=True))
+      lane_term = p.var(local, acc.dtype)
+    updates.append(p.assign(part.attrs["name"], combine_reduction(part, lane_term, kind)))
+  finish = [p.assign(target, combine_reduction(acc, part, kind)) for part in partials[1:]]
+  return [*initial, p.for_(block_range, updates), p.for_(tail_range, [*prelude, update]), *finish]
 
 
 def _inline_calls(body: list[ProgramNode], procedures: dict[str, ProgramNode], spellings: NameScope) -> list[ProgramNode]:
