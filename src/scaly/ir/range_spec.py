@@ -248,14 +248,23 @@ def _control_operands(n: RangeNode) -> str | None:
         root = root.args[0]
       if root is not buf:
         return "nested graph stage must write its declared output buffer"
-    if kind == "cond" and len(graph.inputs) != len(n.args) - 1:
-      return "conditional branch arguments must match its operands"
+    if kind == "cond" and (
+      len(graph.inputs) != len(n.args) - 1
+      or any(buf.dtype != a.dtype or buf.attrs["size"] != _extent(a) for buf, a in zip(graph.inputs, n.args[1:], strict=True))
+    ):
+      return "conditional branch arguments must match its operands in number, dtype and size"
     if kind == "cond" and any(
       i >= len(graph.outputs) or buf.dtype != graph.outputs[i].dtype or buf.attrs["size"] != graph.outputs[i].attrs["size"]
       for i, buf in buffers.items()
     ):
       return "conditional branch outputs must match its result buffers"
   return None
+
+
+def _extent(n: RangeNode) -> int:
+  while n.op == RangeOp.STAGE:
+    n = n.args[0]
+  return n.attrs["size"]
 
 
 def _reduce_operands(n: RangeNode) -> str | None:

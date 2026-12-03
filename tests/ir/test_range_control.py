@@ -64,6 +64,14 @@ def test_a_conditional_verifies_each_branch_graph() -> None:
     verify_range((_write(call),))
 
 
+@pytest.mark.parametrize("formal", [param("x", 8, F64, "input"), param("x", 4, dtypes.float32, "input")], ids=["size", "dtype"])
+def test_a_conditional_branch_takes_its_operands_size_and_dtype(formal: RangeNode) -> None:
+  branch = RangeGraph((formal,), (Y,), (stage(Y, AXIS, index(formal, AXIS), (AXIS,)),))
+  call = RangeNode(RangeOp.CALL, (param("flag", 1, dtypes.bool_, "input"), X), {**_call().attrs, "kind": "cond", "branches": (branch,)}, dtype=F64)
+  with pytest.raises(VerifyError, match="must match its operands in number, dtype and size"):
+    verify_range((_write(call),))
+
+
 @pytest.mark.parametrize(
   "attrs",
   [
