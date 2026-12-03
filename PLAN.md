@@ -28,9 +28,9 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | T. Port harvested tests | 2, 3, 4, harvested slice 1–3 | new files `tests/passes/range/test_vectorize.py`, `tests/passes/range/test_schedule.py` | merged: 76 of 98 cases fail for the issue's reasons |
 | 2. Vectorization (starts after Part 1 merges, since both edit `bufferize.py`) | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | merged; 23 cases left for Part 3 |
 | 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting; the 23 cases Part 2 left (strided operand staging, transpose copy, Gram batching, transpose deferral, affine boxes, DIV/MOD in the plain stage Hessian) | `schedule.py` staging, `bufferize.py` | merged |
-| 4. Callee support specialization | `test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs` (240 operations, 60 allowed): a `.block()` callee specialized to the zero support of its arguments | `rangeify.py`, `lower_function_range` | next, parallel with 3 |
+| 4. Callee support specialization | `test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs` (240 operations, 60 allowed): a `.block()` callee specialized to the zero support of its arguments | `rangeify.py`, `lower_function_range` | merged |
 | 5. Lowering-time profile | the Risks entry | measurements only, no edits | done |
-| 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py`, `rangeify.py` | after 3 and 4 merge |
+| 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py` (shared callee graphs in `rangeify.py` left to a later step) | running |
 | M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | last |
 
 ## Decisions
@@ -93,12 +93,22 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   operations and result stores. `"auto"` width counts as 4 lanes when deciding whether a dense axis
   is short enough to scalarize. LDL^T switches from unrolled to looped between orders 12 and 13, and
   Cholesky between 15 and 16, the same sizes as the default lowering.
+- Growth cap, in the default scalarizer's units (unique emitted scalar arithmetic plus stores):
+  4,096 per expanded procedure, 16,384 growth per schedule and expansion context, 65,536 attempted
+  expansion work per procedure. A candidate whose exact check cannot finish stays rolled or keeps
+  its `CALL`. The cap is per procedure; separately lowered procedures do not share it.
+
+- A callee is lowered once per distinct argument support, at most 32 variants per callee, after
+  which calls use the general procedure; full support keeps the original procedure. A mapped body
+  binds the union of its input windows' supports. Reductions narrow to the support only in a
+  specialized callee, and procedure boundaries stay.
 
 ## Debt to settle before review
 
 - `schedule.py` imports private `_Budget`, `_Evaluator`, `_static_loop` from `expand.py`.
 - Hints travel as stage attrs (`lowering`, `sparse`, `auto_scalarize`, `scalar_kernel`).
 - Every pure `CALL` carries a second rangeified copy of its callee (`scalar_body`).
+- `rangeify.py` imports private `_mapped_support_groups` from `ir/support.py`.
 
 ## Found along the way
 
@@ -114,6 +124,12 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   right in every single-stepped run, right with `lfence` after any one of the loads, right with clang,
   `-mno-avx512f` or `x86-64-v3`. It threatens any `-march=native` build on la015, benchmarks
   included, under either lowering. Raised with the maintainer; not worked around here.
+
+- `tests/passes/range/test_carried.py::test_a_carried_running_sum_keeps_its_order[add, sub]` fail
+  since the AVX-512 default merge: vectorizing a promoted scan reassociates it (the decision above),
+  and at 8 lanes the test's data happened to give the sequential result. This conflicts with the
+  issue's "carried loops stay sequential across trips". Waiting on the maintainer: keep scan order
+  always, keep the reassociation, or allow it only for library reductions.
 
 ## Risks
 
@@ -142,4 +158,4 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Subagents
 
-Parts 1, T, 1b and 2 merged. Part 3 merged. Running: Part 4, from 83db431a.
+Parts 1, T, 1b, 2, 3 and 4 merged. Running: Part 6, from f877f5c0.
