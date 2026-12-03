@@ -2,13 +2,15 @@
 
 Internal: nothing public calls it, and tests reach it with ``pytest --range-ir``. A function's
 normalized expressions become Range IR stages (``rangeify``), inexpensive private stages are
-substituted at their reads (``remove_stage``), the stages become one program procedure
-(``bufferize``), and the program passes that prepare C finish it.
+substituted at their reads (``remove_stage``), each range is vectorized, scalarized or looped
+(``schedule``), scalarized ranges are written out (``expand_unroll``), the stages become one program
+procedure (``bufferize``), and the program passes that prepare C finish it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
+from typing import Literal
 
 from ...function.concrete import ConcreteFunction
 from ...function.extern import _Extern
@@ -17,7 +19,7 @@ from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.program_spec import verify_program
 from ...ir.range import RangeNode
-from ...ir.range_spec import verify_range
+from ...ir.range_spec import spec_expanded, verify_range
 from ..lowering.ctx import ExprObserver, _function_names, _normalize_function, workspace_dtype
 from ..program import ProgramObserver
 from ..program._common import prune_procedures
@@ -28,8 +30,10 @@ from ..program.pack_masks import pack_masks
 from ..program.pack_workspace import pack_workspace
 from ..program.prepare_scalar import prepare_scalar_expressions
 from .bufferize import bufferize
+from .expand import expand_unroll
 from .rangeify import Unsupported, rangeify
 from .remove_stage import remove_stage
+from .schedule import ScheduleTarget, schedule
 
 
 def lower_function_range(
@@ -39,7 +43,7 @@ def lower_function_range(
   *,
   observe_range: Callable[[str, Sequence[RangeNode]], None] | None = None,
   reciprocal: bool = False,
-  vector_width: int | str = 1,
+  vector_width: Literal["auto", 1, 2, 4, 8] = 1,
   frame_budget: int = 65536,
   reserved_names: Iterable[str] = (),
   fold_reorders: bool = True,
@@ -47,10 +51,9 @@ def lower_function_range(
   """Lower ``fun`` into a verified ``PROGRAM`` through Range IR, as ``lower_function`` does by default.
 
   ``observe_range`` sees the stages after each Range IR pass, under the pass's name.
-  ``vector_width`` is the target's SIMD width. No stage is vectorized yet, so every width emits
-  scalar loops. ``fold_reorders`` permits the renderer to fold callee boundary reorders.
+  ``vector_width`` and ``frame_budget`` describe the target ``schedule`` chooses for. ``fold_reorders`` permits the renderer to fold callee boundary reorders.
   """
-  del vector_width
+  target = ScheduleTarget(vector_width=vector_width, frame_budget=frame_budget)
   fun = as_concrete(fun)
   names, symbols, residuals, _ = _function_names(fun, reserved_names)
   procs = []
@@ -79,6 +82,14 @@ def lower_function_range(
     if observe_range is not None and original is fun:
       observe_range("remove_stage", stages)
     verify_range(stages)
+    stages = schedule(stages, target)
+    if observe_range is not None and original is fun:
+      observe_range("schedule", stages)
+    verify_range(stages)
+    stages = expand_unroll(stages)
+    if observe_range is not None and original is fun:
+      observe_range("expand_unroll", stages)
+    verify_range(stages, spec_expanded)
     body = bufferize(stages, scope, {buf.attrs["name"]: buf for buf in params})
     for stmt in walk_program(p.block(*body)):
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
@@ -129,4 +140,4 @@ def lower_function_range(
   return prog
 
 
-__all__ = ["Unsupported", "lower_function_range"]
+__all__ = ["ScheduleTarget", "Unsupported", "lower_function_range"]

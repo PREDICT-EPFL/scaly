@@ -41,11 +41,19 @@ class RangeOp(StrEnum):
 
 
 class AxisType(StrEnum):
-  """How a range runs: a loop over output points or a reduction bound by its ``REDUCE``."""
+  """How a range runs, as ``schedule`` chooses it.
+
+  ``LOOP``, ``REDUCE`` and ``CARRIED`` are scalar loops over output points, over the terms of their
+  ``REDUCE`` and over sequential steps. ``VECTOR`` runs the range in SIMD lanes, kept through to C;
+  on a reduction range it combines partial accumulators, one per lane. ``UNROLL`` writes each point
+  out as its own scalar expressions, which ``expand_unroll`` does before bufferization.
+  """
 
   LOOP = "loop"
   REDUCE = "reduce"
   CARRIED = "carried"
+  VECTOR = "vector"
+  UNROLL = "unroll"
 
 
 @dataclass(frozen=True, slots=True)

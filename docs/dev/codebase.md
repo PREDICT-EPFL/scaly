@@ -52,6 +52,8 @@ src/scaly/
       symbolic.py        exact bounds, evaluation, and the divandmod and table-folding rules
       rangeify.py        expressions to stages: coordinate rules, scatter pullback, sparse layouts
       remove_stage.py    cost-based substitution of private stages at indexed reads
+      schedule.py        each range vectorized, scalarized or looped for a ScheduleTarget
+      expand.py          scalarized ranges written out with known zeros folded and shared values
       contract.py        stored-entry contraction regions and ordered runtime scatters
       bufferize.py       stages to the loop nests, buffers and accumulators of one procedure
     program/             program optimizations                    (ProgramNode -> ProgramNode)

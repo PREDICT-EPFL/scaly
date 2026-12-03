@@ -115,6 +115,8 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.passes.range.remove_stage": 6,
   "scaly.passes.range.contract": 6,
   "scaly.passes.range.bufferize": 6,
+  "scaly.passes.range.schedule": 6,
+  "scaly.passes.range.expand": 6,
   "scaly.passes.lowering": 6,
   "scaly.passes.lowering.ctx": 6,
   "scaly.passes.lowering.elementwise": 6,

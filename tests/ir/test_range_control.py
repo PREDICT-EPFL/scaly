@@ -98,7 +98,12 @@ def test_a_carried_loop_rejects_a_mapped_domain() -> None:
 
 @pytest.mark.parametrize(
   "domain,axis,args",
-  [(Mapped(-1), AxisType.LOOP, ()), (Carried(3), AxisType.LOOP, ()), (Carried(3, trip=True), AxisType.CARRIED, (const(1.0, F64),))],
+  [
+    (Mapped(-1), AxisType.LOOP, ()),
+    (Carried(3), AxisType.LOOP, ()),
+    (Carried(3), AxisType.VECTOR, ()),
+    (Carried(3, trip=True), AxisType.CARRIED, (const(1.0, F64),)),
+  ],
 )
 def test_invalid_control_domains_fail(domain, axis, args) -> None:
   r = range_(10, domain, *args, axis_type=axis)
