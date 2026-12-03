@@ -10,9 +10,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 
 from ...function.concrete import ConcreteFunction
+from ...function.extern import _Extern
 from ...function.model import Function, as_concrete
 from ...ir import program as p
-from ...ir.program import ProgramNode, ProgramOp
+from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.program_spec import verify_program
 from ...ir.range import RangeNode
 from ...ir.range_spec import verify_range
@@ -45,38 +46,62 @@ def lower_function_range(
 
   ``observe_range`` sees the stages after each Range IR pass, under the pass's name.
   ``vector_width`` is the target's SIMD width. No stage is vectorized yet, so every width emits
-  scalar loops. ``fold_reorders`` concerns callees, which Range IR does not lower yet.
+  scalar loops. ``fold_reorders`` permits the renderer to fold callee boundary reorders.
   """
-  del vector_width, fold_reorders
+  del vector_width
   fun = as_concrete(fun)
-  names, symbols, _, _ = _function_names(fun, reserved_names)
-  if len(symbols) > 1:
-    raise Unsupported("calls to other functions land in #559")
-  symbol = symbols[fun]
-  fun = _normalize_function(fun)
-  if observe_expr is not None:
-    observe_expr("normalized", fun)
-  scope = names.child()
-  inputs = [scope.allocate(name) for name in fun.input_names]
-  outputs = [scope.allocate(name) for name in fun.output_names]
-  params = [
-    p.buffer(name, e.type.dtype, e.type.storage_shape or (1,)) for name, e in zip((*inputs, *outputs), (*fun.inputs, *fun.outputs), strict=True)
-  ]
-  stages = rangeify(fun, inputs, outputs, lambda: scope.allocate("t"))
-  if observe_range is not None:
-    observe_range("rangeify", stages)
-  verify_range(stages)
-  body = bufferize(stages, scope, {buf.attrs["name"]: buf for buf in params})
-  proc = p.proc(symbol, params, body)
-  proc = ProgramNode(
-    ProgramOp.PROC,
-    proc.args,
-    {**proc.attrs, "input_count": len(inputs), "lowering": fun._effective_lowering, "scalarize_mode": "disabled"},
-    dtype=proc.dtype,
-  )
-  prog = p.program([proc])
+  names, symbols, residuals, _ = _function_names(fun, reserved_names)
+  procs = []
+  lowered: set[ConcreteFunction] = set()
+  functions = {symbol: fn for fn, symbol in symbols.items() if not isinstance(fn, _Extern)}
+
+  def lower(original: ConcreteFunction) -> None:
+    if original in lowered:
+      return
+    lowered.add(original)
+    normalized = _normalize_function(original, residuals=original in residuals)
+    if observe_expr is not None:
+      observe_expr("normalized", normalized)
+    scope = names.child()
+    inputs = [scope.allocate(name) for name in normalized.input_names]
+    outputs = [scope.allocate(name) for name in normalized.output_names]
+    params = [
+      p.buffer(name, e.type.dtype, e.type.storage_shape or (1,))
+      for name, e in zip((*inputs, *outputs), (*normalized.inputs, *normalized.outputs), strict=True)
+    ]
+    stages = rangeify(normalized, inputs, outputs, lambda: scope.allocate("t"), symbols=symbols, residuals=residuals)
+    if observe_range is not None and original is fun:
+      observe_range("rangeify", stages)
+    verify_range(stages)
+    body = bufferize(stages, scope, {buf.attrs["name"]: buf for buf in params})
+    for stmt in walk_program(p.block(*body)):
+      if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
+        lower(functions[stmt.attrs["callee"]])
+    proc = p.proc(symbols[original], params, body)
+    procs.append(
+      ProgramNode(
+        ProgramOp.PROC,
+        proc.args,
+        {
+          **proc.attrs,
+          "input_count": len(inputs),
+          "lowering": normalized._effective_lowering,
+          "scalarize_mode": "disabled",
+          **({"noinline": True} if original.role == "forward" else {}),
+          **({"fold_reorders": True} if original is fun and fold_reorders else {}),
+        },
+        dtype=proc.dtype,
+      )
+    )
+
+  lower(fun)
+  prog = p.program(procs)
+  externs = tuple(fn for fn in symbols if isinstance(fn, _Extern))
   prog = ProgramNode(
-    prog.op, prog.args, {**prog.attrs, "function_symbols": tuple(symbols.items()), "workspace_dtype": workspace_dtype(fun)}, dtype=prog.dtype
+    prog.op,
+    prog.args,
+    {**prog.attrs, "function_symbols": tuple(symbols.items()), "workspace_dtype": workspace_dtype(fun), **({"externs": externs} if externs else {})},
+    dtype=prog.dtype,
   )
   passes: list[tuple[str, Callable[[ProgramNode], ProgramNode]]] = [
     ("prune_procedures", prune_procedures),
