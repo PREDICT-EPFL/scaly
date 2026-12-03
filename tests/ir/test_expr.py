@@ -659,7 +659,7 @@ def test_sparse_batch_error():
   assert product.shape == (4, 2, 2)
   assert product.type.pattern is CanonicalPattern((2, 2), (0, 0, 1, 1), (0, 1, 0, 1))
   fn = ConcreteFunction._from_exprs("batched_sparse", [x, y], [product], ["x", "y"], ["product"])
-  with pytest.raises(LoweringError, match="Range IR"):
+  with pytest.raises(LoweringError, match="to_dense"):
     lower_function(fn)
 
 
