@@ -298,6 +298,7 @@ def test_a_value_and_its_gradient_share_one_factorization(assume, factor) -> Non
     ("gen", {"lu_column", "lu_row", "solve_triangular_lnu_row", "solve_triangular_unn_row"}),
   ],
 )
+@pytest.mark.default_lowering("Range IR reuses buffers in place with #561")
 def test_the_primal_loops_update_their_carries_in_place(assume, loops, monkeypatch) -> None:
   # Small factorizations unroll; a zero budget keeps the loops whose carries this checks.
   monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 0)

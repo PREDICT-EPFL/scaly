@@ -144,6 +144,7 @@ def _results(fn: sc.Function, a: np.ndarray, routine: str, b: np.ndarray, patter
   return [part.toarray() if sparse.issparse(part) else np.asarray(part) for part in out]
 
 
+@pytest.mark.default_lowering("Range IR unrolls within the budget with #560")
 @pytest.mark.parametrize("ordering", ORDERINGS)
 @pytest.mark.parametrize("routine", ROUTINES)
 @pytest.mark.parametrize("name", list(PATTERNS))
@@ -191,6 +192,7 @@ def test_a_pattern_within_the_budget_factors_in_straight_line_code(name: str, ro
   assert int(unrolled[-1]) == 0
 
 
+@pytest.mark.default_lowering("Range IR unrolls within the budget with #560")
 @pytest.mark.parametrize("layouts", [("csc", "csc"), ("csr", "csr"), ("csr", "csc"), ("coordinates", "csr")])
 def test_every_layout_reads_and_writes_the_procedure_directly(layouts: tuple[str, str]) -> None:
   a = _values(PATTERNS["arrow, hub first"](), np.random.default_rng(24))
@@ -220,6 +222,7 @@ def test_every_layout_reads_and_writes_the_procedure_directly(layouts: tuple[str
   assert not np.asarray(status).any()
 
 
+@pytest.mark.default_lowering("Range IR unrolls within the budget with #560")
 @pytest.mark.parametrize("routine", ROUTINES)
 def test_an_unusable_pivot_sets_the_status_without_an_early_return(routine: str) -> None:
   a = _values(PATTERNS["arrow, hub last"](), np.random.default_rng(21))
@@ -261,6 +264,7 @@ def test_back_substitution_subtracts_each_term_from_the_row_in_turn(budget: int,
   assert int(status) == 0
 
 
+@pytest.mark.default_lowering("Range IR unrolls within the budget with #560")
 @pytest.mark.parametrize("routine", ROUTINES)
 def test_one_size_over_the_budget_keeps_the_loops(routine: str) -> None:
   """Banded LDL^T of order 12 fits the budget in natural order and order 13 does not; Cholesky, with
@@ -292,6 +296,7 @@ def _stage_matrix() -> np.ndarray:
   return np.tril(m)
 
 
+@pytest.mark.default_lowering("Range IR unrolls within the budget with #560")
 def test_a_stage_solve_inside_a_scan_gives_the_same_code_at_every_horizon() -> None:
   mask = _stage_matrix()
   pattern = _pattern(mask)

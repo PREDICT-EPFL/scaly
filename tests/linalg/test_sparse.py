@@ -373,6 +373,7 @@ def test_ordering_applies_to_sparse_matrices_only() -> None:
       as_concrete(sc.function(sc.arg("A", type_))(body))
 
 
+@pytest.mark.default_lowering("Range IR reuses buffers in place with #561")
 @pytest.mark.parametrize(("assume", "kind"), [("pos", "cholesky"), ("sym", "ldl")])
 def test_every_loop_updates_its_carries_in_place(assume: str, kind: str, monkeypatch) -> None:
   """The loop structure of a left-looking factorization: one step per column that loads the column,

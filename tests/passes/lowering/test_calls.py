@@ -437,6 +437,7 @@ def _spd(n):
   return m @ m.T + n * np.eye(n)
 
 
+@pytest.mark.default_lowering("Range IR unrolls within the budget with #560")
 @pytest.mark.parametrize("n", [6, 7])
 def test_dense_factorization_unrolls_its_triangle_within_the_budget(n, tmp_path, monkeypatch) -> None:
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
@@ -502,6 +503,7 @@ def _table_driven_reference(x, scale=1.0, flips=_FLIP):
   return w
 
 
+@pytest.mark.default_lowering("Range IR unrolls within the budget with #560")
 def test_table_driven_nest_goes_straight_line_and_keeps_the_taken_branch(tmp_path, monkeypatch) -> None:
   from scaly.passes.lowering import calls
 

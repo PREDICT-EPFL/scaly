@@ -569,6 +569,7 @@ def _tridiagonal() -> tuple[sparse.csc_array, sc.TensorType]:
   return a, sc.TensorType((3, 3), pattern=pattern)
 
 
+@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 @pytest.mark.parametrize("layout", ["csc", "csr"])
 def test_layout_copies_move_into_the_expanded_callee_they_feed(layout: str) -> None:
   a, a_type = _tridiagonal()
