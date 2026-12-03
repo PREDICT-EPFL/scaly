@@ -4044,6 +4044,8 @@ tests/ir/test_program.py::test_view_rejects_non_scalar_index
 tests/ir/test_program.py::test_view_requires_buffer
 tests/ir/test_program.py::test_view_requires_one_flat_index[2]
 tests/ir/test_range_control.py::test_a_carried_loop_rejects_a_mapped_domain
+tests/ir/test_range_control.py::test_a_conditional_branch_takes_its_operands_size_and_dtype[dtype]
+tests/ir/test_range_control.py::test_a_conditional_branch_takes_its_operands_size_and_dtype[size]
 tests/ir/test_range_control.py::test_a_conditional_verifies_each_branch_graph
 tests/ir/test_range_control.py::test_a_malformed_call_reports_its_boundary_rule[attrs0]
 tests/ir/test_range_control.py::test_a_malformed_call_reports_its_boundary_rule[attrs1]
@@ -5086,6 +5088,8 @@ tests/passes/range/test_carried.py::test_a_loop_carries_a_matrix_in_any_declared
 tests/passes/range/test_carried.py::test_a_while_loop_computes_its_invariant_once
 tests/passes/range/test_carried.py::test_a_while_loop_with_an_invariant_matches_numpy[runs]
 tests/passes/range/test_carried.py::test_a_while_loop_with_an_invariant_matches_numpy[stops_at_once]
+tests/passes/range/test_contract.py::test_a_masked_out_batch_adds_nothing_to_the_dense_operands_derivative
+tests/passes/range/test_contract.py::test_a_sampled_batched_product_keeps_the_dense_operands_condition
 tests/passes/range/test_contract.py::test_batched_sparse_product_derivatives_match_numpy[forward]
 tests/passes/range/test_contract.py::test_batched_sparse_product_derivatives_match_numpy[reverse]
 tests/passes/range/test_contract.py::test_batched_sparse_products_match_numpy[broadcast_batches]
@@ -5230,6 +5234,7 @@ tests/passes/range/test_rangeify.py::test_a_scaled_gather_of_a_scatter_allocates
 tests/passes/range/test_rangeify.py::test_a_scatter_adds_into_its_base_in_index_order
 tests/passes/range/test_rangeify.py::test_a_table_of_signed_zeros_keeps_each_sign
 tests/passes/range/test_rangeify.py::test_a_value_read_in_two_slices_stages_only_what_they_read
+tests/passes/range/test_rangeify.py::test_a_written_zero_adds_its_sign
 tests/passes/range/test_rangeify.py::test_an_empty_pattern_under_a_transpose_reads_as_zero
 tests/passes/range/test_rangeify.py::test_consumers_in_two_stored_orders_share_one_staged_buffer
 tests/passes/range/test_rangeify.py::test_overlapping_stage_hessians_assemble_without_a_dense_buffer[concat]
