@@ -34,18 +34,20 @@ class _Dynamic(Exception):
 @dataclass
 class _Budget:
   remaining: int | None
-  work: int = 65536
+  work: int | None = 65536
+  stores: int = 0
   seen: set[RangeNode] = field(default_factory=set)
 
   def charge(self, amount: int) -> None:
-    self.work -= amount
-    if self.work < 0:
-      raise _Dynamic
+    if self.work is not None:
+      self.work -= amount
+      if self.work < 0:
+        raise _Dynamic
 
   def spend(self, value: RangeNode) -> None:
     for n in toposort((value,), lambda n: () if n.op == RangeOp.INDEX else n.args, self.seen):
       self.seen.add(n)
-      if self.remaining is not None and isinstance(n.op, ProgramOp):
+      if self.remaining is not None and (isinstance(n.op, ProgramOp) or n.op == RangeOp.REDUCE):
         self.remaining -= 1
     if self.remaining is not None and self.remaining < 0:
       raise _Dynamic
@@ -96,14 +98,23 @@ class _Evaluator:
   """Evaluate static addresses while keeping runtime values as shared scalar expressions."""
 
   def __init__(
-    self, budget: _Budget, *, force: bool = False, strict: bool = False, inline: bool = False, bindings: dict[RangeNode, _Buffer] | None = None
+    self,
+    budget: _Budget,
+    *,
+    force: bool = False,
+    strict: bool = False,
+    inline: bool = False,
+    scheduled: bool = False,
+    bindings: dict[RangeNode, _Buffer] | None = None,
   ) -> None:
     self.budget, self.force, self.strict = budget, force, strict
     self.inline = inline or force
+    self.scheduled = scheduled
     self.arrays = dict(bindings or {})
     self.controls: dict[str, dict[int, _Buffer]] = {}
     self.simplified: dict[RangeNode, RangeNode] = {}
     self.scalars: dict[RangeNode, RangeNode] = {}
+    self.prepared: _Evaluator | None = None
 
   def integer(self, node: RangeNode, env: dict[RangeNode, RangeNode]) -> int:
     value = self.value(node, env)
@@ -188,6 +199,7 @@ class _Evaluator:
         result = _Buffer(result)
         for env in self.points(piece.args[3:], {}):
           self.budget.charge(1)
+          self.budget.stores += 1
           at = self.integer(piece.args[1], env)
           value = self.value(piece.args[2], env)
           self.budget.spend(value)
@@ -210,6 +222,7 @@ class _Evaluator:
       for update in reversed(updates):
         for env in self.points(update.args[3:], {}):
           self.budget.charge(1)
+          self.budget.stores += 1
           at = self.integer(update.args[1], env)
           value = self.value(update.args[2], env)
           combine = node.attrs["combine"]
@@ -236,6 +249,12 @@ class _Evaluator:
     return [child.array(s) for s in graph.stages]
 
   def control(self, node: RangeNode) -> dict[int, _Buffer]:
+    stores = self.budget.stores
+    result = self._control(node)
+    self.budget.stores = stores
+    return result
+
+  def _control(self, node: RangeNode) -> dict[int, _Buffer]:
     attrs = node.attrs
     if attrs.get("lowering") in {"block", "opaque"}:
       raise _Dynamic
@@ -243,8 +262,21 @@ class _Evaluator:
     if kind == "loop":
       if not self.force and attrs["range"].attrs["axis_type"] != AxisType.UNROLL:
         raise _Dynamic
+      if not self.force and node.op == RangeOp.CARRIED_LOOP:
+        if self.prepared is None:
+          self.prepared = _Evaluator(_Budget(None), force=True, strict=True)
+        outputs = _static_loop(node, None, prepared=self.prepared, probe=self.budget)
+        if outputs is None:
+          raise _Dynamic
+        for slot, buf in attrs["outputs"]:
+          size = attrs["carry_sizes"][slot] if slot < attrs["n_carry"] else buf.attrs["size"]
+          for at in range(size):
+            self.budget.spend(outputs[slot][at])
+        return outputs
       return self.loop(node)
-    if self.inline and kind in {"call", "cond"} and ("scalar_body" in attrs or "branches" in attrs):
+    if (
+      self.inline and (not self.scheduled or attrs.get("scalarize")) and kind in {"call", "cond"} and ("scalar_body" in attrs or "branches" in attrs)
+    ):
       inputs = [self.array(a) for a in node.args]
       if kind == "cond":
         selector = inputs.pop(0)[0]
@@ -315,10 +347,14 @@ class _Evaluator:
     return results
 
 
-def _static_loop(node: RangeNode, budget: int | None) -> dict[int, _Buffer] | None:
+def _static_loop(
+  node: RangeNode, budget: int | None, *, prepared: _Evaluator | None = None, probe: _Budget | None = None
+) -> dict[int, _Buffer] | None:
   """Try bounded, ordered partial evaluation of one static carried invocation."""
   domain = domain_of(node.attrs["range"])
   if not isinstance(domain, Carried) or domain.trip or domain.cond:
+    return None
+  if budget is not None and sum(buf.attrs["size"] for _, buf in node.attrs["outputs"]) > budget:
     return None
   if any(n.dtype.is_floating and n.dtype.bits != 64 for n in toposort(node.attrs["body"].stages)):
     return None
@@ -334,13 +370,16 @@ def _static_loop(node: RangeNode, budget: int | None) -> dict[int, _Buffer] | No
         cost += count * (1 + sum(isinstance(n.op, ProgramOp) for n in scalar))
     if domain.length * max(1, cost) > budget:
       return None
-  limit = _Budget(None)
-  evaluator = _Evaluator(limit, force=True, strict=True)
+  prepared = prepared or _Evaluator(_Budget(None), force=True, strict=True)
+  prepared.budget.work = probe.work if probe is not None else 65536
   try:
     for arg in node.args:
-      evaluator.array(arg)
-    limit.remaining = budget
+      prepared.array(arg)
+    limit = _Budget(budget, work=prepared.budget.work, seen=set(prepared.budget.seen))
+    evaluator = _Evaluator(limit, force=True, strict=True, bindings=prepared.arrays)
     results = evaluator.loop(node)
+    if probe is not None:
+      probe.work = limit.work
     if limit.remaining is not None:
       limit.remaining -= sum(buf.attrs["size"] for _, buf in node.attrs["outputs"])
       if limit.remaining < 0:
@@ -351,7 +390,7 @@ def _static_loop(node: RangeNode, budget: int | None) -> dict[int, _Buffer] | No
 
 
 def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
-  """``stages`` with every ``UNROLL`` range expanded."""
+  """Materialize the scalar expansions accepted by ``schedule``."""
   graphs: dict[RangeGraph, RangeGraph] = {}
 
   def graph(g: RangeGraph) -> RangeGraph:
@@ -364,11 +403,43 @@ def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
     closed = {n: n for n in toposort(body.args, lambda n: () if n.op == RangeOp.STAGE else n.args) if n.op == RangeOp.STAGE}
     return rewrite(body, (), rebuild=rebuild, fixpoint=False, memo={**closed, **env})
 
+  def expand(node: RangeNode, evaluator: _Evaluator, reader: _Evaluator, protected: set[RangeNode]) -> RangeNode:
+    args, offset = node.args, 3 if node.op == RangeOp.STAGE else 2
+    loops = args[offset:]
+    expanded = args[0]
+
+    def points(rest: Sequence[RangeNode], env: dict[RangeNode, RangeNode], kept: tuple[RangeNode, ...]):
+      if not rest:
+        yield env, kept
+      elif rest[0].attrs["axis_type"] == AxisType.UNROLL:
+        r = rest[0]
+        moved = substitute(r, env)
+        for point in evaluator.points((moved,), {}):
+          yield from points(rest[1:], {**env, r: point[moved]}, kept)
+      else:
+        yield from points(rest[1:], env, (*kept, substitute(rest[0], env)))
+
+    for env, kept in points(loops, {}, ()):
+      body = fold_value(bind(args[2 if offset == 3 else 1], env), protected, reader)
+      if offset == 3:
+        expanded = RangeNode(node.op, (expanded, substitute(args[1], env), body, *kept), node.attrs, dtype=node.dtype)
+      else:
+        term = RangeNode(node.op, (expanded, body, *kept), node.attrs, dtype=node.dtype) if kept else body
+        op = {"add": ProgramOp.ADD, "sub": ProgramOp.SUB, "max": ProgramOp.MAXIMUM, "min": ProgramOp.MINIMUM}[node.attrs["kind"]]
+        expanded = term if kept else _fold(alu(op, expanded, term))
+    if offset == 3 and expanded is args[0]:
+      empty = RangeNode(loops[0].op, attrs={**loops[0].attrs, "domain": Dense(0), "axis_type": AxisType.LOOP}, dtype=loops[0].dtype)
+      expanded = RangeNode(node.op, (expanded, const(0), const(0, node.dtype), empty), node.attrs, dtype=node.dtype)
+    return expanded
+
   def run(roots: Sequence[RangeNode], *, hoisted: int = 0) -> list[RangeNode]:
     rewritten: dict[RangeNode, RangeNode] = {}
-    evaluator = _Evaluator(_Budget(None), inline=True)
+    work = _Budget(None, work=None)
+    evaluator = _Evaluator(work, inline=True, scheduled=True)
+    prepared = _Evaluator(_Budget(None), force=True, strict=True)
     invoked: dict[str, dict[int, RangeNode]] = {}
     protected = set(roots[:hoisted])
+    reader = _Evaluator(work, inline=True, scheduled=True, bindings={s: _Buffer(s) for s in protected})
     scalarized: set[RangeNode] = set()
     scalarize = any(
       s.attrs.get("lowering") not in {"block", "opaque"} and (s.attrs.get("lowering") == "scalar" or s.attrs.get("auto_scalarize", True))
@@ -385,29 +456,30 @@ def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
           attrs["branches"] = tuple(graph(g) for g in attrs["branches"])
       result = RangeNode(node.op, args, attrs, dtype=node.dtype)
       if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and (
-        attrs["kind"] == "loop" and attrs["range"].attrs["axis_type"] == AxisType.UNROLL or attrs["kind"] == "call" and scalarize
+        attrs["kind"] == "loop" and attrs["range"].attrs["axis_type"] == AxisType.UNROLL or attrs["kind"] == "call" and attrs.get("scalarize")
       ):
         name = attrs["invocation"]
         if name not in invoked:
-          try:
-            outputs = _static_loop(result, None) if node.op == RangeOp.CARRIED_LOOP else evaluator.control(result)
-            if outputs is not None:
-              invoked[name] = {}
-              for slot, buf in attrs["outputs"]:
-                dest = buf
-                size = attrs["carry_sizes"][slot] if attrs["kind"] == "loop" and slot < attrs["n_carry"] else buf.attrs["size"]
-                for at in range(size):
-                  dest = stage(dest, const(at), outputs[slot][at], ())
-                if not size:
-                  empty = RangeNode(
-                    RangeOp.RANGE, attrs={**attrs["range"].attrs, "domain": Dense(0), "axis_type": AxisType.LOOP}, dtype=attrs["range"].dtype
-                  )
-                  dest = stage(dest, const(0), const(0, buf.dtype), (empty,))
-                invoked[name][slot] = dest
-                scalarized.add(dest)
-          except _Dynamic:
-            pass
-        result = invoked.get(name, {}).get(attrs["output"], result)
+          invoked[name] = {}
+          outputs = (
+            _static_loop(result, None, prepared=prepared)
+            if node.op == RangeOp.CARRIED_LOOP
+            else _Evaluator(work, force=True, bindings=evaluator.arrays).control(result)
+          )
+          assert outputs is not None
+          for slot, buf in attrs["outputs"]:
+            dest = buf
+            size = attrs["carry_sizes"][slot] if attrs["kind"] == "loop" and slot < attrs["n_carry"] else buf.attrs["size"]
+            for at in range(size):
+              dest = stage(dest, const(at), outputs[slot][at], ())
+            if not size:
+              empty = RangeNode(
+                RangeOp.RANGE, attrs={**attrs["range"].attrs, "domain": Dense(0), "axis_type": AxisType.LOOP}, dtype=attrs["range"].dtype
+              )
+              dest = stage(dest, const(0), const(0, buf.dtype), (empty,))
+            invoked[name][slot] = dest
+            scalarized.add(dest)
+        result = invoked[name][attrs["output"]]
       elif node.op == RangeOp.INDEX:
         source, at = args
         if is_const(at) and source.op == RangeOp.STAGE and source not in protected and (scalarize or source in scalarized):
@@ -421,56 +493,29 @@ def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
         loops = args[offset:]
         deferred = offset == 2 and any(isinstance(domain_of(r), Compressed) and not is_const(r.args[0]) for r in loops)
         if not deferred and any(r.attrs["axis_type"] == AxisType.UNROLL for r in loops):
-          expanded = args[0]
-
-          def points(rest: Sequence[RangeNode], env: dict[RangeNode, RangeNode], kept: tuple[RangeNode, ...]):
-            if not rest:
-              yield env, kept
-            elif rest[0].attrs["axis_type"] == AxisType.UNROLL:
-              r = rest[0]
-              moved = substitute(r, env)
-              for point in evaluator.points((moved,), {}):
-                yield from points(rest[1:], {**env, r: point[moved]}, kept)
-            else:
-              yield from points(rest[1:], env, (*kept, substitute(rest[0], env)))
-
-          for env, kept in points(loops, {}, ()):
-            body = fold_value(bind(args[2 if offset == 3 else 1], env), protected)
-            if offset == 3:
-              expanded = RangeNode(node.op, (expanded, substitute(args[1], env), body, *kept), attrs, dtype=node.dtype)
-            else:
-              term = RangeNode(node.op, (expanded, body, *kept), attrs, dtype=node.dtype) if kept else body
-              op = {"add": ProgramOp.ADD, "sub": ProgramOp.SUB, "max": ProgramOp.MAXIMUM, "min": ProgramOp.MINIMUM}[attrs["kind"]]
-              expanded = term if kept else _fold(alu(op, expanded, term))
-          if offset == 3 and expanded is args[0]:
-            empty = RangeNode(loops[0].op, attrs={**loops[0].attrs, "domain": Dense(0), "axis_type": AxisType.LOOP}, dtype=loops[0].dtype)
-            expanded = RangeNode(node.op, (expanded, const(0), const(0, node.dtype), empty), attrs, dtype=node.dtype)
-          result = expanded
+          result = expand(result, evaluator, reader, protected)
           if node.op == RangeOp.STAGE:
             scalarized.add(result)
-      elif node.op in (RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT) and scalarize:
-        try:
-          array = evaluator.array(result)
-          dest = result.args[result.attrs.get("result", 0)]
-          while dest.op == RangeOp.STAGE:
-            dest = dest.args[0]
-          for at in range(dest.attrs["size"]):
-            dest = stage(dest, const(at), array[at], ())
-          result = dest
-          scalarized.add(result)
-        except _Dynamic:
-          pass
+      elif node.op in (RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT) and attrs.get("scalarize"):
+        array = _Evaluator(work, force=True, bindings=evaluator.arrays).array(result)
+        dest = result.args[result.attrs.get("result", 0)]
+        while dest.op == RangeOp.STAGE:
+          dest = dest.args[0]
+        for at in range(dest.attrs["size"]):
+          dest = stage(dest, const(at), array[at], ())
+        result = dest
+        scalarized.add(result)
       elif isinstance(node.op, ProgramOp) and (scalarize or not node.dtype.is_floating):
         result = _fold(result, memo=evaluator.simplified)
       rewritten[node] = result
       if node in protected:
         protected.add(result)
         evaluator.arrays[result] = _Buffer(result)
+        reader.arrays[result] = _Buffer(result)
     return [rewritten[root] for root in roots]
 
-  def fold_value(node: RangeNode, protected: set[RangeNode]) -> RangeNode:
+  def fold_value(node: RangeNode, protected: set[RangeNode], reader: _Evaluator) -> RangeNode:
     memo: dict[RangeNode, RangeNode] = {}
-    reader = _Evaluator(_Budget(None), inline=True, bindings={s: _Buffer(s) for s in protected})
     for n in toposort((node,), lambda n: () if n.op == RangeOp.STAGE else n.args):
       if n.op == RangeOp.STAGE:
         memo[n] = n
@@ -480,7 +525,7 @@ def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
         reduction, result = result, result.args[0]
         op = {"add": ProgramOp.ADD, "sub": ProgramOp.SUB, "max": ProgramOp.MAXIMUM, "min": ProgramOp.MINIMUM}[reduction.attrs["kind"]]
         for env in reader.points(reduction.args[2:], {}):
-          body = fold_value(bind(reduction.args[1], env), protected)
+          body = fold_value(bind(reduction.args[1], env), protected, reader)
           result = _fold(alu(op, result, body))
       if result.op == RangeOp.INDEX and is_const(result.args[1]) and result.args[0].op == RangeOp.STAGE and result.args[0] not in protected:
         try:
