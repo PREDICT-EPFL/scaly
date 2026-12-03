@@ -397,7 +397,8 @@ class _Rangeify:
 
       loops, coords, position = self.output_domain(sibling, _canonical_layout(sibling))
       child.ranges = self.ranges
-      value = pull(term, _broadcast(coords, sibling.type.storage_shape, term.type.storage_shape))
+      reads, build = child.sparse_operands([(term, _broadcast(child.densify(sibling, coords), sibling.shape, term.shape))], _first)
+      value = build([pull(arg, c) for arg, c in reads if c is not WHOLE])
       self.ranges = child.ranges
       kind = _ASSOCIATIVE[operation]
       start = index(args[j], self.position(sibling, coords))

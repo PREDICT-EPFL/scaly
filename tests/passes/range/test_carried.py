@@ -132,3 +132,31 @@ def test_a_carried_running_sum_keeps_its_order(kind: str, range_ir) -> None:
   for x, y in zip(a, b):
     c = _CARRIES[kind][1](c, x * y)
   assert _running(kind)(np.array(0.75), a, b) == c
+
+
+@needs_cc
+@pytest.mark.parametrize("sparse_carry", [False, True], ids=["dense", "sparse"])
+def test_a_carried_tensor_sum_reads_the_terms_pattern(sparse_carry: bool, range_ir) -> None:
+  subset = CanonicalPattern(_PATTERN.shape, (0, 2), (3, 1))
+  carry_type = sc.TensorType(_PATTERN.shape, pattern=_PATTERN if sparse_carry else None)
+  term_type = sc.TensorType(subset.shape, pattern=subset)
+
+  @sc.function(sc.arg("c", carry_type), sc.arg("s", term_type), outputs=sc.arg("cn", carry_type))
+  def body(c, s):
+    return c + s if sparse_carry else c + sc.to_dense(s)
+
+  @sc.function(sc.arg("c0", carry_type), sc.arg("s", term_type))
+  def running(c0, s):
+    result = sc.scan(body, c0, (sc.broadcast(s),), length=3)[0]
+    return sc.to_dense(result) if sparse_carry else result
+
+  c0 = np.arange(12.0).reshape(_PATTERN.shape)
+  if sparse_carry:
+    c0 = np.zeros(_PATTERN.shape)
+    c0[_PATTERN.rows, _PATTERN.cols] = np.arange(1.0, 6.0)
+  term = np.zeros(subset.shape)
+  term[subset.rows, subset.cols] = [10.0, 100.0]
+  ops = {n.op for n in toposort(_stages(running))}
+  assert RangeOp.REDUCE in ops
+  assert RangeOp.CARRIED_LOOP not in ops
+  np.testing.assert_allclose(running(sparse.csr_array(c0) if sparse_carry else c0, sparse.csr_array(term)), c0 + 3 * term)
