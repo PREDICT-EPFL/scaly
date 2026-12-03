@@ -422,6 +422,9 @@ class _Rangeify:
     if any(length(domain_of(r)) == 0 for r in node.args[3:]):
       return node
     node = self.simplify(node)
+    # Stage removal needs an affine write box to inline predicates at their reads.
+    if node.dtype == dtypes.bool_:
+      return node
     dest, position, value, *loops = node.args
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args)
     arithmetic = [a for a in scalar_nodes if a.dtype.is_floating and isinstance(a.op, ProgramOp) and a.op != ProgramOp.SELECT]
@@ -505,7 +508,12 @@ class _Rangeify:
 
   def demand(self, node: Expr, asked: list[Coords | None]) -> Coords:
     """The coordinates a staged value is computed at: the entries its readers read, when they are
-    known statically and are not all of them, else its whole domain."""
+    known statically and are not all of them, else its whole domain.
+
+    Tensor selections keep their axes so stage removal can substitute them at their reads.
+    """
+    if node.op == ExprOp.SELECT and len(node.type.storage_shape) > 1:
+      return self.fresh(node)
     if WHOLE not in asked:
       try:
         held = np.unique(np.concatenate([self.tabulate((self.position(node, c),), "")[1][0].reshape(-1) for c in asked if c is not None]))

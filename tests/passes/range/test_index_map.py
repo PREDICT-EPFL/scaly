@@ -11,12 +11,13 @@ import scaly.codegen.aot as aot
 from scaly.codegen.aot import render_c_source
 from scaly.function.model import as_concrete
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
-from scaly.ir.range import Dense, alu, const, index, param, stage, table, toposort
+from scaly.ir.range import Dense, RangeOp, alu, const, index, param, stage, table, toposort
 from scaly.ir.types import dtypes
 from scaly.passes.lowering import lower_function
 from scaly.passes.range import lower_function_range
 from scaly.passes.range.index_map import periodic, runs
 from scaly.passes.range.rangeify import _Rangeify
+from scaly.passes.range.remove_stage import remove_stage
 from scaly.passes.range.symbolic import evaluate, from_box, is_table, simplify, values
 from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
 from tests.passes.range.counting import executed
@@ -66,6 +67,19 @@ def test_an_empty_loop_keeps_its_stage_binding(empty_axis: int) -> None:
   body = alu(ProgramOp.SELECT, r % 2 < 1, index(source, r), const(0.0, dtypes.float64))
   producer = stage(param("t", 1, dtypes.float64, "private"), r, body, loops)
   assert compiler.split(producer) is producer
+
+
+def test_a_boolean_stage_keeps_an_invertible_write_domain() -> None:
+  fn = sc.function(sc.arg("x", 40))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(40))
+  mask = index(table(np.random.default_rng(559).integers(0, 2, 40).astype(bool)), r)
+  source = param("x", 40, dtypes.bool_, "input")
+  body = alu(ProgramOp.SELECT, mask, index(source, r), const(False, dtypes.bool_))
+  producer = compiler.split(stage(param("t", 40, dtypes.bool_, "private"), r, body, (r,)))
+  root = stage(param("y", 40, dtypes.bool_, "output"), r, index(producer, r), (r,))
+  (result,) = remove_stage((root,))
+  assert [n for n in toposort((result,)) if n.op == RangeOp.STAGE] == [result]
 
 
 def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
