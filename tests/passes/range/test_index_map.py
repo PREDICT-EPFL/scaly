@@ -12,9 +12,21 @@ from scaly.codegen.aot import render_c_source
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.passes.lowering import lower_function
 from scaly.passes.range import lower_function_range
+from scaly.passes.range.index_map import periodic, runs
 from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
 from tests.passes.range.counting import executed
 from tests.passes.range.test_rangeify import needs_cc
+
+
+def test_an_affine_map_needs_no_periodic_split() -> None:
+  points = np.arange(79)
+  assert periodic(np.stack((points, 3 * points + 2))) is None
+
+
+def test_affine_runs_compare_differences_without_integer_overflow() -> None:
+  limits = np.iinfo(np.int64)
+  with np.errstate(over="raise"):
+    assert runs(np.array([limits.min, limits.max, limits.max - 1])) == [(0, 2), (2, 3)]
 
 
 def _table_entries(prog: ProgramNode) -> list[int]:
