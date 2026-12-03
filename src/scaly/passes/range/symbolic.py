@@ -101,6 +101,8 @@ def bounds(node: RangeNode) -> tuple[Bound, Bound]:
 
 
 def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
+  if "bounds" in node.attrs:
+    return node.attrs["bounds"]
   unknown: tuple[Bound, Bound] = (0, 1) if node.dtype == dtypes.bool_ else (-math.inf, math.inf)
   op, args = node.op, node.args
   if is_const(node):

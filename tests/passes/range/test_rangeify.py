@@ -92,6 +92,36 @@ def test_a_runtime_flat_gather_does_not_decode_and_reencode_its_position(mode: s
     np.testing.assert_array_equal(gathered(x, indices), np.full(4, -7.0))
 
 
+@needs_cc
+@pytest.mark.parametrize("axis", [None, 0, 1])
+@pytest.mark.parametrize("source", ["input", "inlined", "staged"])
+def test_a_promised_runtime_gather_adds_no_comparisons(axis: int | None, source: str, range_ir) -> None:
+  @sc.function(sc.arg("x", (3, 3)), sc.arg("indices", sc.TensorType((4,), dtypes.int64)))
+  def gathered(x, indices):
+    value = x.sin() if source == "staged" else x * x if source == "inlined" else x
+    return sc.gather(value, indices, axis=axis)
+
+  comparisons = (ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE, ProgramOp.MINIMUM, ProgramOp.MAXIMUM)
+  assert not [node for node in walk_program(_proc(gathered)) if node.op in comparisons]
+  x = np.arange(9, dtype=np.float64).reshape(3, 3) * 0.1
+  value = np.sin(x) if source == "staged" else x * x if source == "inlined" else x
+  indices = np.array([8, 0, 5, 3] if axis is None else [2, 0, 1, 0], dtype=np.int64)
+  np.testing.assert_array_equal(gathered(x, indices), np.take(value, indices, axis=axis))
+
+
+@needs_cc
+def test_a_gather_promise_does_not_bound_other_uses_of_the_index(range_ir) -> None:
+  @sc.function(sc.arg("x", 9), sc.arg("indices", sc.TensorType((4,), dtypes.int64)))
+  def gathered(x, indices):
+    return sc.gather(x, indices), sc.gather(x[:3], indices, mode="fill", fill_value=-7.0)
+
+  x = np.arange(9, dtype=np.float64)
+  indices = np.array([8, 0, 2, 3], dtype=np.int64)
+  promised, filled = gathered(x, indices)
+  np.testing.assert_array_equal(promised, x[indices])
+  np.testing.assert_array_equal(filled, [-7.0, 0.0, 2.0, -7.0])
+
+
 _PLACE = np.array([0, 4, 7, 4, 15, 19])
 _READ = np.array([0, 4, 15])
 
