@@ -201,19 +201,34 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
 
   def contraction(n: RangeNode, active: bool) -> RangeNode:
     dest, position, value, *loops = n.args
-    if len(loops) < 2 or value.op != RangeOp.REDUCE or len(value.args) != 3 or value.args[1].op != ProgramOp.MUL or not n.dtype.is_floating:
+    if not loops or value.op != RangeOp.REDUCE or len(value.args) != 3 or value.args[1].op != ProgramOp.MUL or not n.dtype.is_floating:
       return n
     k = value.args[2]
     operands = value.args[1].args
     if (
-      not isinstance(domain_of(k), Dense)
-      or any(a.op != RangeOp.INDEX or is_table(a.args[0]) for a in operands)
+      not isinstance(reduction := domain_of(k), Dense)
+      or any(a.op != RangeOp.INDEX for a in operands)
       or any(not isinstance(domain_of(r), Dense) or r.attrs["axis_type"] == AxisType.UNROLL for r in loops)
     ):
       return n
     inner = loops[-1]
     size = length(domain_of(inner))
     assert size is not None
+    if (
+      (active or any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops[:-1]))
+      and size >= 4
+      and reduction.length >= 8
+      and inner.attrs["axis_type"] == AxisType.LOOP
+      and k.attrs["axis_type"] == AxisType.REDUCE
+      and value.attrs["kind"] == "add"
+      and stride(position, inner) == 1
+      and any(
+        is_table(weight.args[0]) and stride(data.args[1], inner) == 0 and stride(data.args[1], k) == 1 for data, weight in (operands, operands[::-1])
+      )
+    ):
+      return RangeNode(n.op, n.args, {**n.attrs, "output_batch": 4}, dtype=n.dtype)
+    if len(loops) < 2 or any(is_table(a.args[0]) for a in operands):
+      return n
     width = 1 if active else 4 if target.vector_width == "auto" else target.vector_width
     vector = width > 1 and size >= width and stride(position, inner) == 1 and any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops)
     attrs = dict(n.attrs)

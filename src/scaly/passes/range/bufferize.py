@@ -221,10 +221,14 @@ class _Bufferize:
       enclosing = _Scope(scopes[-1].bound, statements, scopes[-1].lowered.new_child())
 
       def update(inner: list[_Scope]) -> None:
+        shared = {a: self.lower(a, inner) for a in body.args if r not in ranges(a)}
         for acc, scope in zip(accumulators, outputs, strict=True):
-          term_scope = _Scope(inner[-1].bound | {r}, inner[-1].statements, scope.lowered.new_child({k: p.var(self.vars[k])}))
+          term_scope = _Scope(inner[-1].bound | {r}, inner[-1].statements, scope.lowered.new_child({**shared, k: p.var(self.vars[k])}))
           term = self.lower(body, [*scopes, scope, term_scope])
-          inner[-1].statements.append(p.assign(acc, combine_reduction(p.var(acc, node.dtype), term, value.attrs["kind"]), node.dtype))
+          assignment = p.assign(acc, combine_reduction(p.var(acc, node.dtype), term, value.attrs["kind"]), node.dtype)
+          if self.active is not None or self.lane_mode:
+            assignment = ProgramNode(assignment.op, assignment.args, {**assignment.attrs, "ordered_reduction": True}, dtype=assignment.dtype)
+          inner[-1].statements.append(assignment)
 
       self.nest((k,), [*scopes, enclosing], update)
       for acc, scope in zip(accumulators, outputs, strict=True):

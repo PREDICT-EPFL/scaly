@@ -199,6 +199,8 @@ def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, varia
   (reduction,) = (n for n in walk_program(batch) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
   terms = (p.const_int(0), p.const_int(512), p.const_int(1))
   assert reduction.args[0].args == terms
+  if variant == "plain":
+    assert len({update.attrs["target"] for update in reduction.args[1:]}) == 4
   for update in reduction.args[1:]:
     assert update.op == ProgramOp.ASSIGN and not update.attrs.get("declare")
     assert update.args[0].op == ProgramOp.ADD and update.args[0].args[0] is p.var(update.attrs["target"], update.dtype)
