@@ -30,7 +30,7 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting; the 23 cases Part 2 left (strided operand staging, transpose copy, Gram batching, transpose deferral, affine boxes, DIV/MOD in the plain stage Hessian) | `schedule.py` staging, `bufferize.py` | merged |
 | 4. Callee support specialization | `test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs` (240 operations, 60 allowed): a `.block()` callee specialized to the zero support of its arguments | `rangeify.py`, `lower_function_range` | merged |
 | 5. Lowering-time profile | the Risks entry | measurements only, no edits | done |
-| 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py` (shared callee graphs in `rangeify.py` left to a later step) | running |
+| 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py` | merged; `rangeify` time (shared callee graphs) running as 6b |
 | M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | last |
 
 ## Decisions
@@ -93,10 +93,14 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   operations and result stores. `"auto"` width counts as 4 lanes when deciding whether a dense axis
   is short enough to scalarize. LDL^T switches from unrolled to looped between orders 12 and 13, and
   Cholesky between 15 and 16, the same sizes as the default lowering.
-- Growth cap, in the default scalarizer's units (unique emitted scalar arithmetic plus stores):
-  4,096 per expanded procedure, 16,384 growth per schedule and expansion context, 65,536 attempted
-  expansion work per procedure. A candidate whose exact check cannot finish stays rolled or keeps
-  its `CALL`. The cap is per procedure; separately lowered procedures do not share it.
+- `schedule` alone accepts scalar expansion, before vector selection. A nested reduction's trips
+  count toward its consumer's cost, and a candidate whose exact check cannot finish stays rolled or
+  keeps its `CALL`. Each accepted candidate's exact cost is charged, in acceptance order, against
+  4,096 per graph and, across one procedure's nested graphs, 16,384 growth and 65,536 work, in the
+  default scalarizer's units (unique emitted scalar arithmetic plus stores). Costs ignore sharing
+  between candidates, so expansion never exceeds them; `expand_unroll` has no fallback. Separately
+  lowered procedures do not share a budget. A static carried loop is rejected early when its output
+  stores alone exceed its 256 budget.
 
 - A callee is lowered once per distinct argument support, at most 32 variants per callee, after
   which calls use the general procedure; full support keeps the original procedure. A mapped body
@@ -131,19 +135,19 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   issue's "carried loops stay sequential across trips". Waiting on the maintainer: keep scan order
   always, keep the reassociation, or allow it only for library reductions.
 
+- Every Range IR suite before Part 6 ran at 8 lanes, since la015 built with AVX-512. At 4 lanes,
+  f877f5c0 failed 83 tests (66 rolled extrema `SELECT`s in vector bodies, 10 stale staged reads on
+  `UNROLL` axes, 2 compressed bounds on a shared vector axis, 2 stale `output_batch` annotations,
+  the running sums, the seed pair). Part 6 fixed them in `_vectorize`. Measurements and gates run at
+  4 lanes from here on.
+
 ## Risks
 
-- Lowering through Range IR is much slower on large functions, because `_unroll` accepts expansions
-  its budget never checked. Part 5 measured the PIQP multistage solve on a reserved core (lowering /
-  C compile, wall): `ms2x15` default 5.4 s / 3.9 s, Range IR 171 s / 48 s; `ms2x40` default
-  5.1 s / 3.6 s, Range IR 223 s / 82 s, with 7.3 times the C and 27 times the program nodes. Causes:
-  a nested `REDUCE`'s trips are not multiplied into its consumer's cost (a 79 × 60 product is charged
-  316 operations, not about 9,700); the exact budget probe stops at the first rolled range or runtime
-  call, usually with its whole 4,096 budget left, and keeps the optimistic marks; and nothing caps
-  growth across a procedure or program, where the default lowering caps it at 16,384. Smaller costs:
-  `_static_loop` decisions recomputed per output node, `NameScope.allocate` restarting its suffix
-  search, repeated callee graph construction, fresh evaluators per folded value. The maintainer wants
-  this fixed in #560 (Part 6, after Parts 3 and 4 merge, since it edits `schedule.py`).
+- Range IR lowering is still slower than the default lowering. After Part 6, on CPU 1 at 4 lanes
+  (lowering wall / C bytes): `ms2x15` default 5.0 s / 484 KB, Range IR 16.2 s / 356 KB (was 140 s /
+  1.69 MB); `ms2x40` default 4.7 s / 492 KB, Range IR 33.8 s / 358 KB (was 195 s / 3.68 MB). Most of
+  the rest is preparing producer arrays for carried loops that are then rejected (18 s on ms2x40),
+  and `rangeify` graph construction (50 of 52.5 s on the sparse Gram Hessian `[coordinates]` test).
 
 ## Left out
 
@@ -158,4 +162,4 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Subagents
 
-Parts 1, T, 1b, 2, 3 and 4 merged. Running: Part 6, from f877f5c0.
+Parts 1, T, 1b, 2, 3, 4 and 6 merged. Running: Part 6b (`rangeify` time).
