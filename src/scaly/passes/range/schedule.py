@@ -215,7 +215,12 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
         or n.op == RangeOp.CALL
         and "scalar_body" not in n.attrs
         or n.dtype.is_floating
-        and (n.op in (ProgramOp.SELECT, ProgramOp.CAST) or n.dtype != value.dtype)
+        and n.dtype != value.dtype
+        or n.op == ProgramOp.CAST
+        and n.dtype.is_floating
+        or n.op == ProgramOp.SELECT
+        and n.dtype.is_floating
+        and not (static(n.args[0]) and all(r.attrs["axis_type"] == AxisType.UNROLL for r in ranges(n.args[0])))
       ):
         return False
       pending.extend(n.args)
@@ -248,7 +253,11 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
     order = toposort(roots)
     selected: set[RangeNode] = set()
     frozen: set[RangeNode] = set()
+    conflicts: dict[RangeNode, set[RangeNode]] = {}
     for n in order:
+      if n.op == RangeOp.STAGE:
+        for r in n.args[3:]:
+          conflicts.setdefault(r, set()).update(a for a in n.args[3:] if a is not r)
       if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
         frozen.update(r for r in toposort(n.args) if r.op == RangeOp.RANGE)
       elif n.op == RangeOp.STAGE and not eligible(n.args[2]):
@@ -262,6 +271,7 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
           for r in n.args[3:]
           if r not in frozen
           and r.attrs["axis_type"] == AxisType.LOOP
+          and not conflicts[r] & selected
           and isinstance(domain_of(r), (Dense, Mapped, SparseSlot))
           and (length(domain_of(r)) or 0) >= (2 if target.vector_width == "auto" and isinstance(domain_of(r), Mapped) else width)
           and independent(n, r)
