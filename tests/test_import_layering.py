@@ -113,6 +113,7 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.passes.range.symbolic": 6,
   "scaly.passes.range.rangeify": 6,
   "scaly.passes.range.remove_stage": 6,
+  "scaly.passes.range.contract": 6,
   "scaly.passes.range.bufferize": 6,
   "scaly.passes.lowering": 6,
   "scaly.passes.lowering.ctx": 6,

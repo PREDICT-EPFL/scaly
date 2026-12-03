@@ -17,7 +17,7 @@ import numpy as np
 from ...ir import program as p
 from ...ir.expr import print_pieces
 from ...ir.program import ProgramNode, ProgramOp, RangeKind
-from ...ir.range import AxisType, Carried, Compressed, Mapped, RangeGraph, RangeNode, RangeOp, domain_of, length, table, toposort
+from ...ir.range import AxisType, Carried, Compressed, Mapped, RangeGraph, RangeNode, RangeOp, const, domain_of, length, table, toposort
 from ...ir.types import dtypes
 from ...utils.names import NameScope
 from ..arith import constant
@@ -26,6 +26,7 @@ from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .symbolic import is_table, ranges, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
+_COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,10 +71,14 @@ class _Bufferize:
           if buf.attrs["size"] == dest.attrs["size"] and buf.attrs["name"] not in self.buffers:
             self.buffers[buf.attrs["name"]] = self.buffer(dest)
             forwarded.add(stage)
-    for node in toposort(stages):
+    order = toposort(stages)
+    regions = {a for n in order if n.op in _COMPOUND for a in n.args}
+    for node in order:
       if node in self.done or node in forwarded:
         continue
-      if node.op == RangeOp.STAGE:
+      if node.op in _COMPOUND:
+        self.compound(node)
+      elif node.op == RangeOp.STAGE and node not in regions:
         self.stage(node)
       elif node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         self.control(node)
@@ -82,8 +87,8 @@ class _Bufferize:
 
   def buffer(self, node: RangeNode) -> ProgramNode:
     """The buffer a ``PARAM``, or a chain of stages writing one, refers to, declared at first use if private."""
-    while node.op == RangeOp.STAGE:
-      node = node.args[0]
+    while node.op == RangeOp.STAGE or node.op in _COMPOUND:
+      node = node.args[node.attrs["result"]] if node.op == RangeOp.SPARSE_CONTRACT else node.args[0]
     if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
       node = dict(node.attrs["outputs"])[node.attrs["output"]]
     name = node.attrs["name"]
@@ -102,15 +107,35 @@ class _Bufferize:
       self.top.statements.append(buf)
     return self.tables[node]
 
-  def stage(self, node: RangeNode) -> None:
+  def stage(self, node: RangeNode, scopes: list[_Scope] | None = None, *, skip: int = 0, combine: str = "set") -> None:
     dest, position, value, *loops = node.args
     target = self.buffer(dest)
 
     def store(scopes: list[_Scope]) -> None:
-      declarations, (at, stored) = schedule_values([self.lower(position, scopes), self.lower(value, scopes)], self.scalars)
+      at, stored = self.lower(position, scopes), self.lower(value, scopes)
+      if combine != "set":
+        stored = combine_reduction(p.load(_view(target, at)), stored, combine)
+      declarations, (at, stored) = schedule_values([at, stored], self.scalars)
       scopes[-1].statements.extend([*declarations, p.store(_view(target, at), stored)])
 
-    self.nest(loops, [self.top], store)
+    self.nest(loops[skip:], [self.top] if scopes is None else scopes, store)
+
+  def compound(self, node: RangeNode) -> None:
+    if node.op == RangeOp.SCATTER_ADD:
+      self.stage(node.args[0])
+      value = node.args[0].args[2]
+      if value is const(0, value.dtype) and value.dtype.is_floating:
+        loop = self.top.statements[-1]
+        self.top.statements[-1] = ProgramNode(loop.op, loop.args, {**loop.attrs, "zero_fill": True}, dtype=loop.dtype)
+      self.stage(node.args[1], combine=node.attrs["combine"])
+      return
+    outer = node.attrs["outer"]
+
+    def regions(scopes: list[_Scope]) -> None:
+      for region in node.args:
+        self.stage(region, scopes, skip=outer)
+
+    self.nest(node.args[0].args[3 : 3 + outer], [self.top], regions)
 
   def nest(self, loops: Sequence[RangeNode], scopes: list[_Scope], body) -> None:
     """Run ``body`` inside a loop per range of ``loops``, outermost first."""

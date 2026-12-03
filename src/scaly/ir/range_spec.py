@@ -17,6 +17,7 @@ _SCALAR_OPS = SCALAR_OPS - {ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT, ProgramO
 _UNARY_OPS = UNARY_FN_OPS | {ProgramOp.NEG, ProgramOp.NOT, ProgramOp.ISFINITE, ProgramOp.CAST}
 _COMPARISONS = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
 _LOGIC = frozenset({ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT})
+_STORAGE = frozenset({RangeOp.STAGE, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 
 
 def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None) -> None:
@@ -51,7 +52,7 @@ def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None) -> None:
 
 
 def _is_value(n: RangeNode) -> bool:
-  return n.op not in {RangeOp.PARAM, RangeOp.STAGE, RangeOp.CALL, RangeOp.CARRIED_LOOP} and not (n.op == RangeOp.CONST and "values" in n.attrs)
+  return n.op not in {RangeOp.PARAM, RangeOp.CALL, RangeOp.CARRIED_LOOP, *_STORAGE} and not (n.op == RangeOp.CONST and "values" in n.attrs)
 
 
 def _dtype_is_dtype(n: RangeNode) -> str | None:
@@ -135,10 +136,10 @@ def _index_operands(n: RangeNode) -> str | None:
   if len(n.args) != 2:
     return "INDEX takes a source and a position"
   source, position = n.args
-  if source.op not in {RangeOp.PARAM, RangeOp.STAGE, RangeOp.CALL, RangeOp.CARRIED_LOOP} and not (
+  if source.op not in {RangeOp.PARAM, RangeOp.CALL, RangeOp.CARRIED_LOOP, *_STORAGE} and not (
     source.op == RangeOp.CONST and "values" in source.attrs
   ):
-    return "INDEX source must be a PARAM, STAGE or table CONST"
+    return "INDEX source must be a PARAM, storage op, call or table CONST"
   if source.op == RangeOp.PARAM and source.attrs["kind"] != "input":
     return "INDEX reads an output or private buffer through the STAGE that writes it"
   if not _is_value(position) or not position.dtype.is_integer:
@@ -310,6 +311,30 @@ def _scalar_operands(n: RangeNode) -> str | None:
   return None
 
 
+def _sparse_contract_operands(n: RangeNode) -> str | None:
+  if not n.args or any(a.op != RangeOp.STAGE for a in n.args):
+    return "SPARSE_CONTRACT takes nonempty STAGE regions"
+  outer, result = n.attrs.get("outer"), n.attrs.get("result")
+  if not isinstance(outer, int) or outer < 0 or not isinstance(result, int) or not 0 <= result < len(n.args):
+    return "SPARSE_CONTRACT requires nonnegative 'outer' and a valid 'result' region"
+  prefix = n.args[0].args[3 : 3 + outer]
+  if len(prefix) != outer or any(a.args[3 : 3 + outer] != prefix for a in n.args):
+    return "SPARSE_CONTRACT regions must share their outer range prefix"
+  if n.args[result].dtype != n.dtype:
+    return "SPARSE_CONTRACT dtype must match its result region"
+  return None
+
+
+def _scatter_add_operands(n: RangeNode) -> str | None:
+  if len(n.args) != 2 or any(a.op != RangeOp.STAGE or a.dtype != n.dtype for a in n.args):
+    return "SCATTER_ADD takes initialization and update STAGEs of its dtype"
+  if n.args[1].args[0] is not n.args[0]:
+    return "SCATTER_ADD updates must write the initialized buffer"
+  if n.attrs.get("combine") not in {"add", "set", "max", "min"} or n.attrs.get("mode") not in {"promise_in_bounds", "fill"}:
+    return "SCATTER_ADD requires combine add, set, max or min, and mode promise_in_bounds or fill"
+  return None
+
+
 def _verify_scope(order: Sequence[RangeNode]) -> None:
   """Every range is bound once around its uses: ``free`` holds the ranges a node reads unbound, and
   ``bound`` those bound inside it, up to the STAGEs it reads, which bind their own."""
@@ -357,6 +382,8 @@ spec_range = Spec(
     Rule(RangeOp.STAGE, "stage-operands", _stage_operands),
     Rule(RangeOp.CALL, "call-operands", _control_operands),
     Rule(RangeOp.CARRIED_LOOP, "carried-loop-operands", _control_operands),
+    Rule(RangeOp.SPARSE_CONTRACT, "sparse-contract-operands", _sparse_contract_operands),
+    Rule(RangeOp.SCATTER_ADD, "scatter-add-operands", _scatter_add_operands),
     *(Rule(op, "scalar-operands", _scalar_operands) for op in _SCALAR_OPS),
   ]
 )

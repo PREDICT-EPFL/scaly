@@ -360,8 +360,14 @@ def stored_pattern(
       raise ValueError("select has no stored-pattern rule for a sparse condition with dense branches; use to_dense() explicitly")
     types = types[1:]
   if op == ExprOp.MATMUL and attrs is not None and (sampled := attrs.get("sampled")) is not None:
-    if not isinstance(sampled, CanonicalPattern) or sampled.shape != shape or any(t.ndim != 2 or t.pattern is None for t in types):
-      raise ValueError("sampled MATMUL requires two sparse matrices and a matching canonical output pattern")
+    if (
+      not isinstance(sampled, CanonicalPattern)
+      or sampled.shape != shape[-2:]
+      or any(t.ndim < 2 for t in types)
+      or len(shape) == 2
+      and any(t.pattern is None for t in types)
+    ):
+      raise ValueError("sampled MATMUL requires matrix operands and a matching canonical output pattern")
     return sampled
   if not any(t.pattern is not None for t in types):
     return None
@@ -393,14 +399,14 @@ def stored_pattern(
   if rule == "intersection" and any(t.pattern is None for t in types):
     return _broadcast_pattern(next(t for t in types if t.pattern is not None), matrix_shape)
   if rule == "matmul":
-    if any(t.ndim != 2 for t in types):
-      raise ValueError(f"{op} has no stored-pattern rule for these ranks; use to_dense() explicitly")
+    if any(t.ndim == 1 for t in types):
+      return None
     x, y = types
     if x.pattern is None or y.pattern is None:
-      rows = range(x.shape[0]) if x.pattern is None else sorted(set(x.pattern.rows))
-      cols = range(y.shape[1]) if y.pattern is None else sorted(set(y.pattern.cols))
+      rows = range(x.shape[-2]) if x.pattern is None else sorted(set(x.pattern.rows))
+      cols = range(y.shape[-1]) if y.pattern is None else sorted(set(y.pattern.cols))
       return CanonicalPattern(matrix_shape, tuple(r for r in rows for _ in cols), tuple(c for _ in rows for c in cols))
-    return _broadcast_pattern(x, (x.shape[0], x.shape[1])).matmul(_broadcast_pattern(y, (y.shape[0], y.shape[1])))
+    return x.pattern.matmul(y.pattern)
   a, b = (_broadcast_pattern(t, matrix_shape) for t in types)
   return a.union(b) if rule == "union" else a.intersection(b)
 
@@ -1523,8 +1529,6 @@ def matmul(x: Expr, y: Expr, *, sampled: CanonicalPattern | None = None, conditi
   """
   if not x.type.dtype.is_floating or not y.type.dtype.is_floating:
     raise TypeError(f"@ takes floating operands, got {x.type.dtype} and {y.type.dtype}; convert with sc.cast")
-  if builtins.max(len(x.shape), len(y.shape)) > 2 and any(arg.type.pattern is not None for arg in (x, y)):
-    raise NotImplementedError("batched sparse MATMUL requires the shared-pattern CSR kernel in #403")
   if not x.shape or not y.shape or x.shape[-1] != y.shape[-2 if len(y.shape) > 1 else -1]:
     raise ValueError(f"cannot matmul shapes {x.shape} and {y.shape}")
   shape = broadcast_shape(x.shape[:-2], y.shape[:-2])
@@ -1547,8 +1551,8 @@ def matmul(x: Expr, y: Expr, *, sampled: CanonicalPattern | None = None, conditi
 
 
 def _always(x: Expr) -> Expr:
-  assert x.type.pattern is not None
-  return pack(Expr.const(np.ones(x.type.storage_shape, dtype=bool), dtype=dtypes.bool_), x.type.pattern, shape=x.shape)
+  value = Expr.const(np.ones(x.type.storage_shape, dtype=bool), dtype=dtypes.bool_)
+  return pack(value, x.type.pattern, shape=x.shape) if x.type.pattern is not None else value
 
 
 def sampled_conditions(node: Expr) -> tuple[Expr | None, Expr | None]:

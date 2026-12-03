@@ -52,6 +52,7 @@ src/scaly/
       symbolic.py        exact bounds, evaluation, and the divandmod and table-folding rules
       rangeify.py        expressions to stages: coordinate rules, scatter pullback, sparse layouts
       remove_stage.py    cost-based substitution of private stages at indexed reads
+      contract.py        stored-entry contraction regions and ordered runtime scatters
       bufferize.py       stages to the loop nests, buffers and accumulators of one procedure
     program/             program optimizations                    (ProgramNode -> ProgramNode)
       __init__.py        explicit PASS_PIPELINE and optimize_program
