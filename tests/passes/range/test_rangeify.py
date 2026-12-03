@@ -15,6 +15,7 @@ from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.lowering import lower_function, main_proc
 from scaly.passes.range import lower_function_range
+from tests.passes.range.counting import executed
 
 needs_cc = pytest.mark.skipif(find_c_compiler() is None, reason="no C compiler available for JIT numeric check")
 
@@ -251,3 +252,35 @@ def test_a_value_read_in_two_slices_stages_only_what_they_read(range_ir) -> None
   y, z = two_slices(x)
   np.testing.assert_allclose(y, np.sin(x[:5]), rtol=1e-14, atol=1e-14)
   np.testing.assert_allclose(z, np.sin(x[12:17]), rtol=1e-14, atol=1e-14)
+
+
+@needs_cc
+@pytest.mark.parametrize("start", [0, 7])
+def test_a_matrix_read_in_overlapping_slices_stages_the_demand_box(start: int, range_ir) -> None:
+  @sc.function(sc.arg("x", (100, 100)), name=f"overlapping_rows_{start}")
+  def overlapping_rows(x):
+    y = x.sin()
+    return (y[start : start + 2, :] + y[start + 1 : start + 3, :]).block()
+
+  assert executed(lower_function_range(overlapping_rows))[ProgramOp.SIN] == 300
+  x = np.random.default_rng(559).normal(size=(100, 100))
+  expected = np.sin(x[start : start + 2]) + np.sin(x[start + 1 : start + 3])
+  np.testing.assert_allclose(overlapping_rows(x), expected, rtol=1e-14, atol=1e-14)
+
+
+@needs_cc
+@pytest.mark.parametrize("expensive", [False, True], ids=["inlined", "staged"])
+def test_disjoint_matrix_slices_keep_an_affine_box_on_both_axes(expensive: bool, range_ir) -> None:
+  @sc.function(sc.arg("x", (20, 30)), name=f"disjoint_boxes_{expensive}")
+  def disjoint_boxes(x):
+    y = x.sin() if expensive else x * x
+    return (y[7:9, 11:14] + y[10:12, 13:16]).block()
+
+  program = lower_function_range(disjoint_boxes)
+  assert executed(program)[ProgramOp.SIN] == (25 if expensive else 0)
+  proc = main_proc(program)
+  assert bool(_buffers(proc, "private")) is expensive
+  assert _divisions(proc) == 0 and not _buffers(proc, "constant")
+  x = np.random.default_rng(559).normal(size=(20, 30))
+  y = np.sin(x) if expensive else x * x
+  np.testing.assert_allclose(disjoint_boxes(x), y[7:9, 11:14] + y[10:12, 13:16], rtol=1e-14, atol=1e-14)
