@@ -19,6 +19,7 @@ from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.program_spec import verify_program
 from ...ir.range import RangeNode
+from ...ir.support import Support
 from ...utils.names import c_ident
 from ...ir.range_spec import spec_expanded, verify_range
 from ..lowering.ctx import ExprObserver, _function_names, _normalize_function, workspace_dtype
@@ -63,13 +64,29 @@ def lower_function_range(
   lanes = LaneBuilder(
     names.child(c_ident(name) for fn in symbols if isinstance(fn, ConcreteFunction) for name in (*fn.input_names, *fn.output_names))
   )
-  lowered: set[ConcreteFunction] = set()
-  functions = {symbol: fn for fn, symbol in symbols.items() if not isinstance(fn, _Extern)}
+  lowered: set[str] = set()
+  functions = {symbol: (fn, None) for fn, symbol in symbols.items() if not isinstance(fn, _Extern)}
+  variants: dict[ConcreteFunction, dict[tuple[Support, ...], str]] = {}
 
-  def lower(original: ConcreteFunction) -> None:
-    if original in lowered:
+  def specialize(callee: ConcreteFunction, arguments: tuple[Support, ...]) -> str:
+    arguments = tuple(
+      arg.support if support is not None and len(support) == arg.size else support for arg, support in zip(callee.inputs, arguments, strict=True)
+    )
+    if arguments == tuple(arg.support for arg in callee.inputs):
+      return symbols[callee]
+    cache = variants.setdefault(callee, {})
+    if arguments not in cache:
+      if len(cache) >= 32:
+        return symbols[callee]
+      cache[arguments] = names.procedure(f"{symbols[callee]}_support")
+      functions[cache[arguments]] = callee, arguments
+    return cache[arguments]
+
+  def lower(original: ConcreteFunction, arguments: tuple[Support, ...] | None = None, symbol: str | None = None) -> None:
+    symbol = symbols[original] if symbol is None else symbol
+    if symbol in lowered:
       return
-    lowered.add(original)
+    lowered.add(symbol)
     normalized = _normalize_function(original, residuals=original in residuals)
     if observe_expr is not None:
       observe_expr("normalized", normalized)
@@ -88,6 +105,8 @@ def lower_function_range(
       symbols=symbols,
       residuals=residuals,
       scalarize=original is not fun or normalized._effective_lowering == "scalar",
+      argument_support=arguments,
+      specialize=specialize,
     )
     stages = [RangeNode(s.op, s.args, {**s.attrs, "auto_scalarize": original is not fun}, dtype=s.dtype) for s in stages]
     if observe_range is not None and original is fun:
@@ -108,8 +127,9 @@ def lower_function_range(
     body = bufferize(stages, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes)
     for stmt in walk_program(p.block(*body)):
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
-        lower(functions[stmt.attrs["callee"]])
-    proc = p.proc(symbols[original], params, body)
+        callee, arguments = functions[stmt.attrs["callee"]]
+        lower(callee, arguments, stmt.attrs["callee"])
+    proc = p.proc(symbol, params, body)
     procs.append(
       ProgramNode(
         ProgramOp.PROC,
