@@ -25,7 +25,7 @@ import numpy as np
 
 from ...ad.rules import ELEMENTWISE
 from ...function.concrete import ConcreteFunction
-from ...ir.expr import Expr, ExprOp, invocation_key, is_map, topo
+from ...ir.expr import Expr, ExprOp, callees_of, invocation_key, is_map, topo
 from ...ir.layout import DenseLayout, SparseLayout, sparse_layout
 from ...ir.program import ProgramOp
 from ...ir.range import (
@@ -136,6 +136,7 @@ class _Rangeify:
     self.call_layouts: dict[Expr, object] = {}
     self.materialized: dict[tuple[Expr, object], RangeNode] = {}
     self.used: dict[tuple, list[Expr]] = {}
+    self.effects: dict[ConcreteFunction, bool] = {}
     for node in fun.nodes:
       if node.op in _CONTROL:
         self.used.setdefault(invocation_key(node), []).append(node)
@@ -215,7 +216,7 @@ class _Rangeify:
       effect: dict[Expr, bool] = {}
       for expr in fun.nodes:
         dependent[expr] = expr in varying_inputs or any(dependent[a] for a in expr.args)
-        effect[expr] = expr.op in _CONTROL or any(effect[a] for a in expr.args)
+        effect[expr] = self.effectful(expr) or any(effect[a] for a in expr.args)
       invariants = list(
         dict.fromkeys(
           a
@@ -238,6 +239,16 @@ class _Rangeify:
         s = s.args[0]
       outputs.append(s)
     return RangeGraph(tuple(buf for buf, _ in child.params.values()), tuple(outputs), stages, hoisted)
+
+  def effectful(self, node: Expr) -> bool:
+    if node.op in (ExprOp.PRINT, ExprOp.EXTERN):
+      return True
+    for callee in callees_of(node):
+      if callee not in self.effects:
+        self.effects[callee] = any(self.effectful(e) for e in callee.nodes)
+      if self.effects[callee]:
+        return True
+    return False
 
   def control(self, node: Expr) -> None:
     key = invocation_key(node)
