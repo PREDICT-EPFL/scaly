@@ -77,7 +77,7 @@ _ASSOCIATIVE = {ProgramOp.ADD: "add", ProgramOp.SUB: "sub", ProgramOp.MAXIMUM: "
 
 
 class Unsupported(NotImplementedError):
-  """An op or case Range IR does not lower yet; the message names the issue that adds it."""
+  """An op or case Range IR does not lower; the message says which."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -572,12 +572,12 @@ class _Rangeify:
     """Static ``nodes`` evaluated at every point of the box of their free ranges."""
     nodes = [self.simplify(n) for n in nodes]
     if not all(map(static, nodes)):
-      raise Unsupported(f"{what} read at coordinates known only at run time lands in #559")
+      raise Unsupported(f"{what} read at coordinates known only at run time")
     free = tuple(sorted(frozenset().union(*map(ranges, nodes)), key=lambda r: r.attrs["id"]))
     lows = [int(bounds(r)[0]) for r in free]
     shape = tuple(int(bounds(r)[1]) + 1 - lo for r, lo in zip(free, lows, strict=True))
     if math.prod(shape) > _TABULATE_LIMIT:
-      raise Unsupported(f"a static index map over {math.prod(shape)} points needs the compressed maps of #559")
+      raise Unsupported(f"a static index map over {math.prod(shape)} points is too large to tabulate")
     grid = np.indices(shape, sparse=True) if shape else ()
     env = {r: g + lo for r, g, lo in zip(free, grid, lows, strict=True)}
     return free, [np.broadcast_to(evaluate(n, env), shape) for n in nodes]
@@ -639,7 +639,7 @@ class _Rangeify:
     else:
       rule = _scatter_sum if _terms(node) else _RULES.get(op, _elementwise if op in ELEMENTWISE else None)
       if rule is None:
-        raise Unsupported(f"{op.value} lands with control flow and calls in #559")
+        raise Unsupported(f"Range IR has no rule for {op.value}")
       reads, build = self.sparse_operands(*rule(self, node, self.densify(node, coords)))
     return _Plan([(arg, c if c is WHOLE else tuple(map(self.simplify, c))) for arg, c in reads], build)
 
