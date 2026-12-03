@@ -225,7 +225,17 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
     return value.dtype.is_floating
 
   def independent(stage: RangeNode, r: RangeNode) -> bool:
+    def owner(n: RangeNode) -> RangeNode:
+      while n.op == RangeOp.STAGE:
+        n = n.args[0]
+      return n
+
     position, loops = stage.args[1], stage.args[3:]
+    if any(
+      n.op == RangeOp.INDEX and owner(n.args[0]) is owner(stage.args[0]) and n.args[1] is not position
+      for n in toposort((stage.args[2],), lambda n: n.args[1:] if n.op == RangeOp.INDEX else n.args)
+    ):
+      return False
     step = stride(position, r)
     if step is None or step <= 0:
       return False
@@ -253,7 +263,7 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
           if r not in frozen
           and r.attrs["axis_type"] == AxisType.LOOP
           and isinstance(domain_of(r), (Dense, Mapped, SparseSlot))
-          and (length(domain_of(r)) or 0) >= width
+          and (length(domain_of(r)) or 0) >= (2 if target.vector_width == "auto" and isinstance(domain_of(r), Mapped) else width)
           and independent(n, r)
         ]
         if candidates:
@@ -309,7 +319,12 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
       elif node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         mapped = node.op == RangeOp.CALL and attrs["kind"] == "loop" and isinstance(domain_of(attrs["range"]), Mapped)
         outer_vector = False
-        if mapped and not active and attrs["range"].attrs["axis_type"] != AxisType.UNROLL and attrs["length"] >= width:
+        if (
+          mapped
+          and not active
+          and attrs["range"].attrs["axis_type"] != AxisType.UNROLL
+          and attrs["length"] >= (2 if target.vector_width == "auto" else width)
+        ):
           g = attrs["body"]
           nodes = toposort((*g.hoisted, *g.stages))
           wide_inner = any(
