@@ -59,7 +59,7 @@ from ..lowering.ctx import LoweringError, _normalize_function
 from ..lowering.in_place import carry_reuse
 from .index_map import fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
-from .symbolic import bounds, evaluate, from_box, is_table, ranges, simplify, static, substitute
+from .symbolic import bounds, evaluate, from_box, is_const, is_table, ranges, simplify, static, substitute, values
 
 type Coords = tuple[RangeNode, ...]
 type Reader = Callable[[Coords], RangeNode]
@@ -421,6 +421,7 @@ class _Rangeify:
     """
     node = self.simplify(node)
     dest, position, value, *loops = node.args
+    scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args)
     for r in loops:
       n = length(domain_of(r))
       if n == 1:
@@ -428,14 +429,40 @@ class _Rangeify:
         return self.split(stage(dest, moved.args[1], moved.args[2], [q for q in loops if q is not r]))
       atoms = [
         a
-        for a in toposort((position, value))
+        for a in scalar_nodes
         if not a.dtype.is_floating and (a.op in _ATOMS or a.op == RangeOp.INDEX and is_table(a.args[0])) and ranges(a) == {r} and static(a)
       ]
       if not atoms or n is None or n > _TABULATE_LIMIT:
         continue
       grid = np.arange(n)
       data = [np.broadcast_to(evaluate(a, {r: grid}), (n,)).astype(np.int64) for a in atoms]
-      if (tile := periodic(np.stack(data))) is not None:
+      predicates = [a.args[0] for a in reversed(scalar_nodes) if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0])]
+      if predicates:
+        membership = np.broadcast_to(evaluate(predicates[0], {r: grid}), (n,))
+        if membership.all() or not membership.any():
+          return self.split(substitute(node, {predicates[0]: const(bool(membership.all()), dtypes.bool_)}))
+        if (
+          sum(
+            a.dtype.is_floating
+            and isinstance(a.op, ProgramOp)
+            and a.op != ProgramOp.SELECT
+            and (a.op != ProgramOp.ADD or all(not is_const(q) or q.attrs["value"] != 0 for q in a.args))
+            for a in scalar_nodes
+          )
+          > 1
+        ):
+          out = dest
+          for selected in (False, True):
+            entries = np.flatnonzero(membership == selected)
+            if not len(entries):
+              continue
+            piece = self.range(Dense(len(entries)))
+            moved = substitute(node, {r: _from_box(entries, (piece,))})
+            out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
+          return out
+      if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
+        continue
+      if (tile := periodic(np.stack(data))) is not None and tile[2] > 1 and tile[1] - tile[0] >= n * 0.75:
         start, stop, width = tile
         out = dest
         for lo, hi in ((0, start), (start, stop), (stop, n)):
@@ -451,23 +478,11 @@ class _Rangeify:
           kept = [q for loop in loops for q in (replacement if loop is r else [loop])]
           out = self.split(stage(out, moved.args[1], moved.args[2], kept))
         return out
-      predicates = [a.args[0] for a in reversed(toposort((value,))) if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0])]
-      if predicates:
-        membership = np.broadcast_to(evaluate(predicates[0], {r: grid}), (n,))
-        out = dest
-        for selected in (False, True):
-          entries = np.flatnonzero(membership == selected)
-          if not len(entries):
-            continue
-          piece = self.range(Dense(len(entries)))
-          moved = substitute(node, {r: _from_box(entries, (piece,))})
-          out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
-        return out
       cuts = {n}
       for a, entries in zip(atoms, data, strict=True):
         cuts |= {0, *(np.flatnonzero(np.diff(entries)) + 1).tolist()} if a.dtype == dtypes.bool_ else {start for start, _ in runs(entries)}
       cuts = sorted(cuts)
-      if len(cuts) <= 2 or (len(cuts) - 1) * _MIN_RUN > n:
+      if not 2 < len(cuts) <= 9 or (len(cuts) - 1) * _MIN_RUN > n:
         continue
       out = dest
       for start, stop in itertools.pairwise(cuts):

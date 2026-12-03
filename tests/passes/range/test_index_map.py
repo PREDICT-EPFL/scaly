@@ -9,10 +9,15 @@ from scipy import sparse
 import scaly as sc
 import scaly.codegen.aot as aot
 from scaly.codegen.aot import render_c_source
+from scaly.function.model import as_concrete
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.range import Dense, alu, const, index, param, stage, table, toposort
+from scaly.ir.types import dtypes
 from scaly.passes.lowering import lower_function
 from scaly.passes.range import lower_function_range
 from scaly.passes.range.index_map import periodic, runs
+from scaly.passes.range.rangeify import _Rangeify
+from scaly.passes.range.symbolic import evaluate, from_box, is_table, simplify, values
 from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
 from tests.passes.range.counting import executed
 from tests.passes.range.test_rangeify import needs_cc
@@ -27,6 +32,65 @@ def test_affine_runs_compare_differences_without_integer_overflow() -> None:
   limits = np.iinfo(np.int64)
   with np.errstate(over="raise"):
     assert runs(np.array([limits.min, limits.max, limits.max - 1])) == [(0, 2), (2, 3)]
+
+
+def test_a_static_predicate_can_be_constant_without_pinned_bounds() -> None:
+  fn = sc.function(sc.arg("x", 12))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(12))
+  mask = alu(ProgramOp.OR, r % 2 < 1, r % 2 >= 1)
+  source = param("x", 12, dtypes.float64, "input")
+  body = alu(ProgramOp.SELECT, mask, index(source, r), const(0.0, dtypes.float64))
+  result = compiler.split(stage(param("y", 12, dtypes.float64, "output"), r, body, (r,)))
+  assert result.args[2] is index(source, r)
+  assert result.args[3:] == (r,)
+
+
+def test_splitting_a_consumer_leaves_its_producers_ranges_bound() -> None:
+  fn = sc.function(sc.arg("x", 40))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(40))
+  source = param("x", 40, dtypes.float64, "input")
+  producer = stage(param("t", 40, dtypes.float64, "private"), r, index(source, r % 7), (r,))
+  consumer = stage(param("y", 40, dtypes.float64, "output"), r, index(producer, r), (r,))
+  assert compiler.split(consumer) is simplify(consumer)
+
+
+def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
+  fn = sc.function(sc.arg("x", 16))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  row, col = compiler.range(Dense(16)), compiler.range(Dense(16))
+  entries = (8 * np.arange(16)[:, None] + np.arange(4)).reshape(-1)
+  at = (row * 16 + col) % len(entries)
+  result = simplify(index(table(entries), at))
+  assert not any(is_table(n) for n in toposort((result,)))
+  grid = np.indices((16, 16))
+  np.testing.assert_array_equal(evaluate(result, {row: grid[0], col: grid[1]}), entries[(grid[0] * 16 + grid[1]) % len(entries)])
+
+
+@pytest.mark.parametrize("boolean", [False, True])
+def test_diagonal_blocks_compress_without_a_table_over_both_axes(boolean: bool) -> None:
+  fn = sc.function(sc.arg("x", 16))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  row, col = compiler.range(Dense(16)), compiler.range(Dense(16))
+  grid = np.indices((16, 16))
+  hit = grid[0] // 2 == grid[1] // 2
+  data = hit if boolean else np.where(hit, 8 * (grid[0] // 2) + grid[0] % 2 + 2 * (grid[1] % 2), 0)
+  result = simplify(from_box(data, (row, col)))
+  assert not any(is_table(n) for n in toposort((result,)))
+  np.testing.assert_array_equal(evaluate(result, {row: grid[0], col: grid[1]}), data)
+
+
+def test_composing_seed_tables_preserves_float_bits() -> None:
+  fn = sc.function(sc.arg("x", 32))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(32))
+  bits = np.tile(np.array([0, 1 << 63, 0x7FF8000000000001, 0x7FF8000000000002], dtype=np.uint64), 8)
+  original = index(table(bits.view(np.float64)), (r * 3) % 32)
+  result = simplify(original)
+  assert max((len(values(n)) for n in toposort((result,)) if is_table(n)), default=0) <= 4
+  actual = evaluate(result, {r: np.arange(32)})
+  np.testing.assert_array_equal(actual.view(np.uint64), bits[np.arange(32) * 3 % 32])
 
 
 def _table_entries(prog: ProgramNode) -> list[int]:
