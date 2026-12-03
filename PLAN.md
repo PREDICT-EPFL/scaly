@@ -181,4 +181,5 @@ https://github.com/PREDICT-EPFL/scaly/issues/570. Part 7 made `mapped_support_gr
 
 ## Subagents
 
-Parts 1, T, 1b, 2, 3, 4, 6 and 7 merged. Next: Part M at 4 lanes, against main also at 4 lanes.
+Parts 1, T, 1b, 2, 3, 4, 6 and 7 merged. Running: Part M (gpt-6.2-sol) at 4 lanes, against main
+also at 4 lanes, from 11a5cf6d; plan posted on https://github.com/PREDICT-EPFL/scaly/pull/568.
