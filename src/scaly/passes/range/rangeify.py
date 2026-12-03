@@ -59,7 +59,7 @@ from ..lowering.ctx import LoweringError, _normalize_function
 from ..lowering.in_place import carry_reuse
 from .index_map import fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
-from .symbolic import bounds, evaluate, from_box, is_const, is_table, ranges, simplify, static, substitute, values
+from .symbolic import bounds, evaluate, from_box, is_table, ranges, simplify, static, substitute, values
 
 type Coords = tuple[RangeNode, ...]
 type Reader = Callable[[Coords], RangeNode]
@@ -422,6 +422,7 @@ class _Rangeify:
     node = self.simplify(node)
     dest, position, value, *loops = node.args
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args)
+    arithmetic = [a for a in scalar_nodes if a.dtype.is_floating and isinstance(a.op, ProgramOp) and a.op != ProgramOp.SELECT]
     for r in loops:
       n = length(domain_of(r))
       if n == 1:
@@ -442,14 +443,9 @@ class _Rangeify:
         if membership.all() or not membership.any():
           return self.split(substitute(node, {predicates[0]: const(bool(membership.all()), dtypes.bool_)}))
         if (
-          sum(
-            a.dtype.is_floating
-            and isinstance(a.op, ProgramOp)
-            and a.op != ProgramOp.SELECT
-            and (a.op != ProgramOp.ADD or all(not is_const(q) or q.attrs["value"] != 0 for q in a.args))
-            for a in scalar_nodes
-          )
-          > 1
+          len(arithmetic) != 1
+          or arithmetic[0].op != ProgramOp.ADD
+          or not any(a.op in (RangeOp.STAGE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
         ):
           out = dest
           for selected in (False, True):
