@@ -178,7 +178,8 @@ class _Rangeify:
         if node in self.staged:
           q, held = self.held.get(node, (None, None))
           dest = param(self.private(), max(node.type.storage_size if held is None else len(held), 1), node.type.dtype, "private")
-          at, loops = (self.position(node, coords), coords) if q is None else (q, (q,))
+          loops = tuple(sorted(frozenset().union(*map(ranges, coords)), key=lambda r: r.attrs["id"])) if q is None else (q,)
+          at = self.position(node, coords) if q is None else q
           self.staged[node] = self.split(stage(dest, at, value, loops))
         else:
           self.values[node, coords] = value
@@ -512,9 +513,16 @@ class _Rangeify:
     """The coordinates a staged value is computed at: the entries its readers read, when they are
     known statically and are not all of them, else its whole domain.
 
-    Pointwise tensors keep their axes so stage removal can substitute them at their reads.
+    Pointwise tensors keep an affine bounding box so stage removal can substitute their reads.
     """
     if node.op in ELEMENTWISE and len(node.type.storage_shape) > 1:
+      if WHOLE not in asked:
+        box = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*(c for c in asked if c is not None), strict=True)]
+        if all(math.isfinite(lo) and math.isfinite(hi) for lo, hi in box):
+          return tuple(
+            self.range(Dense(max(min(int(hi), n - 1) - max(int(lo), 0) + 1, 0))) + max(int(lo), 0)
+            for (lo, hi), n in zip(box, node.type.storage_shape, strict=True)
+          )
       return self.fresh(node)
     if WHOLE not in asked:
       try:
