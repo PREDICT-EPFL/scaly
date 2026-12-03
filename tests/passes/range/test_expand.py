@@ -106,6 +106,23 @@ def test_a_fixed_dense_body_keeps_its_loop_above_the_budget() -> None:
   assert loop.attrs["range"].attrs["axis_type"] == r.AxisType.CARRIED
 
 
+def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache, range_ir) -> None:
+  @sc.function(sc.arg("c"))
+  def step(c):
+    return c * 1.01
+
+  @sc.function(sc.arg("x", 600))
+  def run(x):
+    return sc.scan(step, x.sin().sum(), length=3)[0]
+
+  seen = {}
+  lower_function_range(run, observe_range=seen.__setitem__)
+  (loop,) = [n for n in r.toposort(seen["schedule"]) if n.op == r.RangeOp.CARRIED_LOOP]
+  assert loop.attrs["range"].attrs["axis_type"] == r.AxisType.UNROLL
+  x = np.linspace(-1.0, 2.0, 600)
+  np.testing.assert_allclose(run(x), np.sin(x).sum() * 1.01**3, rtol=1e-14, atol=1e-14)
+
+
 def test_the_budget_counts_reduction_work_at_every_output_point() -> None:
   outer = r.range_(1, r.Dense(3))
   inner = r.range_(2, r.Dense(16), axis_type=r.AxisType.REDUCE)
@@ -117,6 +134,80 @@ def test_the_budget_counts_reduction_work_at_every_output_point() -> None:
   (scheduled,) = schedule((root,), ScheduleTarget(vector_width=4, scalarize_budget=200))
   assert scheduled.args[3].attrs["axis_type"] == r.AxisType.LOOP
   assert scheduled.args[2].args[2].attrs["axis_type"] == r.AxisType.REDUCE
+
+
+def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
+  source = r.RangeNode(
+    r.RangeOp.CALL,
+    (r.param("x", 4740, dtypes.float64, "input"),),
+    {
+      "invocation": "invoke",
+      "kind": "call",
+      "callee": "f",
+      "outputs": ((0, r.param("t", 4740, dtypes.float64, "private")),),
+      "output": 0,
+      "size": 4740,
+    },
+    dtype=dtypes.float64,
+  )
+  for rows, cols in ((3, 1), (3, 3), (79, 60)):
+    outer = r.range_(1, r.Dense(rows))
+    inner = r.range_(1, r.Dense(cols), axis_type=r.AxisType.REDUCE)
+    value = r.alu(ProgramOp.MUL, r.index(source, outer * cols + inner), r.const(2.0, dtypes.float64))
+    root = r.stage(r.param("y", rows, dtypes.float64, "output"), outer, r.reduce("add", value, (inner,)), (outer,))
+    (scheduled,) = schedule((root,), ScheduleTarget(vector_width=1))
+    assert not any(n.attrs.get("axis_type") == r.AxisType.UNROLL for n in r.toposort((scheduled,)))
+
+
+def test_expansion_falls_back_when_operations_and_stores_or_work_exceed_the_limit(tmp_path) -> None:
+  from scaly.ir import program as p
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.utils.names import NameScope
+  from tests.codegen.test_float32 import _run_raw
+
+  for size in (2048, 2049, 65537):
+    axis = r.range_(1, r.Dense(size), axis_type=r.AxisType.UNROLL)
+    x, y = r.param("x", size, dtypes.float64, "input"), r.param("y", size, dtypes.float64, "output")
+    root = r.stage(y, axis, r.alu(ProgramOp.SIN, r.index(x, axis)), (axis,))
+    (expanded,) = expand_unroll((root,))
+    verify_range((expanded,), spec_expanded)
+    assert bool(expanded.args[3:]) == (size > 2048)
+    params = [p.buffer("x", dtypes.float64, (size,)), p.buffer("y", dtypes.float64, (size,))]
+    body = bufferize((expanded,), NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+    program = p.program([p.proc("bounded", params, body)])
+    values, actual = np.linspace(-1, 1, size), np.empty(size)
+    directory = tmp_path / str(size)
+    directory.mkdir()
+    _run_raw(program, directory, [values], [actual])
+    np.testing.assert_allclose(actual, np.sin(values), rtol=1e-15, atol=1e-15)
+
+
+def test_nested_graphs_share_the_expansion_growth_limit() -> None:
+  branches = []
+  for i in range(5):
+    x, y = r.param(f"x{i}", 2048, dtypes.float64, "input"), r.param(f"y{i}", 2048, dtypes.float64, "output")
+    axis = r.range_(i, r.Dense(2048), axis_type=r.AxisType.UNROLL)
+    root = r.stage(y, axis, r.alu(ProgramOp.SIN, r.index(x, axis)), (axis,))
+    branches.append(r.RangeGraph((x,), (y,), (root,)))
+  call = r.RangeNode(
+    r.RangeOp.CALL,
+    (r.param("selector", 1, dtypes.int64, "input"), r.param("x", 2048, dtypes.float64, "input")),
+    {
+      "invocation": "invoke",
+      "kind": "cond",
+      "branches": tuple(branches),
+      "outputs": ((0, r.param("t", 2048, dtypes.float64, "private")),),
+      "output": 0,
+      "size": 2048,
+    },
+    dtype=dtypes.float64,
+  )
+  axis = r.range_(6, r.Dense(2048))
+  root = r.stage(r.param("y", 2048, dtypes.float64, "output"), axis, r.index(call, axis), (axis,))
+  (expanded,) = expand_unroll((root,))
+  verify_range((expanded,), spec_expanded)
+  (call,) = [n for n in r.toposort((expanded,)) if n.op == r.RangeOp.CALL]
+  assert [bool(g.stages[0].args[3:]) for g in call.attrs["branches"]] == [False, False, False, False, True]
 
 
 def test_index_folding_keeps_a_loaded_reduction_range_bound() -> None:
