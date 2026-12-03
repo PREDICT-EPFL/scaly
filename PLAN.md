@@ -23,7 +23,7 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | Part | Examples | Owns | State |
 | --- | --- | --- | --- |
 | 0. Vocabulary and wiring | 4 (axis types, verifier) | `ir/range.py`, `ir/range_spec.py`, `ir/text.py`, `passes/range/{__init__,schedule,expand}.py` skeletons, CI | done (me) |
-| 1. Scalarization | 4 (static carried loops #470/#496, small/sparse/`.scalar()`/width-1 bodies), suite parity on the 22 tests marked `#560` | `passes/range/expand.py`, the `UNROLL` choice in `schedule.py` (`_unroll` function), shared scalar naming across stores in `bufferize.py`, proc attrs in `__init__.py` | delegated |
+| 1. Scalarization | 4 (static carried loops #470/#496, small/sparse/`.scalar()`/width-1 bodies), suite parity on the 22 tests marked `#560` | `passes/range/expand.py`, the `UNROLL` choice in `schedule.py` (`_unroll` function), shared scalar naming across stores in `bufferize.py`, proc attrs in `__init__.py` | merged; 6 tests left to triage (below) |
 | T. Port harvested tests | 2, 3, 4, harvested slice 1–3 | new files `tests/passes/range/test_vectorize.py`, `tests/passes/range/test_schedule.py` | merged: 76 of 98 cases fail for the issue's reasons |
 | 2. Vectorization (starts after Part 1 merges, since both edit `bufferize.py`) | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | after T |
 | 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting | `schedule.py` staging, `bufferize.py` | after 2 |
@@ -56,13 +56,23 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 - Promoted reductions are built `ordered` (and `sub` must be ordered), so the verifier forbids
   `VECTOR` on them. Part 2 decides when a promoted add/sub may split (design Decision 4).
 
+- Scalarization budgets: 4,096 scalar operations per nest, 256 for a static carried loop's
+  operations and result stores. `"auto"` width counts as 4 lanes when deciding whether a dense axis
+  is short enough to scalarize. LDL^T switches from unrolled to looped between orders 12 and 13, and
+  Cholesky between 15 and 16, the same sizes as the default lowering.
+
+## Debt to settle before review
+
+- `schedule.py` imports private `_Budget`, `_Evaluator`, `_static_loop` from `expand.py`.
+- Hints travel as stage attrs (`lowering`, `sparse`, `auto_scalarize`, `scalar_kernel`).
+- Every pure `CALL` carries a second rangeified copy of its callee (`scalar_body`).
+- Wrong answer with reorder folding: `tests/linalg/test_sparse.py::test_factors_and_solves_match_scipy[arrow, hub first-amd]`
+  (`x_sym` off by 0.03) when `_fold_reorders` folds a copy of the strided `b[:, 0]` argument.
+
 ## Left out
 
 (none yet)
 
 ## Subagents
 
-- Part 1, scalarization: `gpt-6.1-sol` xhigh, worktree from `c18c8bed`, started 2026-12-03 12:40 UTC.
-  Thread "Range IR scalarization (expand_unroll)".
-- Part T, harvested tests: `gpt-6.1-sol` xhigh, worktree from `c18c8bed`, started 2026-12-03 12:45 UTC.
-  Thread "Port harvested #71 tests to Range IR".
+(none running; Parts 1 and T merged)
