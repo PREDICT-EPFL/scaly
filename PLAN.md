@@ -85,4 +85,4 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Subagents
 
-Parts 1 and T merged.
+Parts 1 and T merged. Running in worktrees on `gpt-6.1-sol` (xhigh, priority): Part 1b (substitution scans, seed-pair callee) and Part 2 (vectorization).
