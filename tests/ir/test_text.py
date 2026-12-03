@@ -92,12 +92,16 @@ def test_a_chain_deeper_than_the_recursion_limit_prints_in_memory_linear_in_its_
   value = index(param("x", 4, dtypes.float64, "input"), r)
   for _ in range(sys.getrecursionlimit()):
     value = alu(ProgramOp.SIN, value)
+  tracing = tracemalloc.is_tracing()
   tracemalloc.start()
+  tracemalloc.reset_peak()
   try:
+    before = tracemalloc.get_traced_memory()[0]
     listing = render_range_assembly((stage(param("y", 4, dtypes.float64, "output"), r, value, (r,)),))
-    peak = tracemalloc.get_traced_memory()[1]
+    peak = tracemalloc.get_traced_memory()[1] - before
   finally:
-    tracemalloc.stop()
+    if not tracing:
+      tracemalloc.stop()
   assert listing.count("range.sin(") == sys.getrecursionlimit()
   assert peak < 50 * len(listing)
 
