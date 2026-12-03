@@ -199,7 +199,7 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
 
   def contraction(n: RangeNode, active: bool) -> RangeNode:
     dest, position, value, *loops = n.args
-    if not loops or value.op != RangeOp.REDUCE or len(value.args) != 3 or value.args[1].op != ProgramOp.MUL or not n.dtype.is_floating:
+    if len(loops) < 2 or value.op != RangeOp.REDUCE or len(value.args) != 3 or value.args[1].op != ProgramOp.MUL or not n.dtype.is_floating:
       return n
     k = value.args[2]
     operands = value.args[1].args
