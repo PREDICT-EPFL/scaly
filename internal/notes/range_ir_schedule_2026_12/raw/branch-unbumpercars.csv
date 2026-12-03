@@ -1,0 +1,6 @@
+process_id,repetition,backend_order,workload,size,backend,layout,codegen_ms,source_bytes,source_constant_bytes,executable_bytes,executable_constant_bytes,source_lines,workspace,integer_workspace,argument_pointers,result_pointers,dispatch_trip_count,dispatch_workspace,dispatch_arithmetic,coloring_width,nnz,compile_ms,kernel_compile_ms,wrapper_compile_ms,link_ms,compile_status,runtime_ns,runtime_status,note,build_ms,render_ms
+400473,1,1,unbumpercars,8,scaly,lower,4775.6,223633,27314,138284,44696,3286,110816,0,8,1,8,11212,143388616,16,136,1713.6,1126.0,522.2,65.3,ok,262134137.0,ok,,520.6,4255.1
+400501,2,1,unbumpercars,8,scaly,lower,4736.8,223633,27314,138284,44696,3286,110816,0,8,1,8,11212,143388616,16,136,1717.8,1126.6,524.4,66.6,ok,261083746.0,ok,,515.5,4221.3
+400522,3,1,unbumpercars,8,scaly,lower,4920.1,223633,27314,138284,44696,3286,110816,0,8,1,8,11212,143388616,16,136,1715.5,1124.5,523.8,67.0,ok,262085905.0,ok,,524.3,4395.8
+400545,4,1,unbumpercars,8,scaly,lower,4857.8,223633,27314,138284,44696,3286,110816,0,8,1,8,11212,143388616,16,136,1731.9,1140.0,525.0,66.7,ok,262326558.0,ok,,519.3,4338.6
+400898,5,1,unbumpercars,8,scaly,lower,4752.4,223633,27314,138284,44696,3286,110816,0,8,1,8,11212,143388616,16,136,1719.9,1127.4,525.2,67.0,ok,262120190.0,ok,,522.5,4229.9
