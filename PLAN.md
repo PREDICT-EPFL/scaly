@@ -56,6 +56,10 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   example 3 pins; the harvested test expected none, which was the cliff.
 - Promoted reductions are built `ordered` (and `sub` must be ordered), so the verifier forbids
   `VECTOR` on them. Part 2 decides when a promoted add/sub may split (design Decision 4).
+- A range on a `Carried` domain may be `VECTOR` only as the reduction range of an unordered
+  `REDUCE` (a scan promoted by #559, which has no carry dependency left); a `CARRIED_LOOP` range and
+  an ordered `REDUCE` never are. Alternative: a separate runtime-bound reduction domain, a larger
+  vocabulary change, left out of #560.
 
 - Scalarization budgets: 4,096 scalar operations per nest, 256 for a static carried loop's
   operations and result stores. `"auto"` width counts as 4 lanes when deciding whether a dense axis
