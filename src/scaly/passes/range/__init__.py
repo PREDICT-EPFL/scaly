@@ -1,8 +1,9 @@
 """The Range IR loop compiler, built beside the default lowering, and its entry point ``lower_function_range``.
 
 Internal: nothing public calls it, and tests reach it with ``pytest --range-ir``. A function's
-normalized expressions become Range IR stages (``rangeify``), the stages become one program
-procedure (``bufferize``), and the program passes that prepare C finish it.
+normalized expressions become Range IR stages (``rangeify``), inexpensive private stages are
+substituted at their reads (``remove_stage``), the stages become one program procedure
+(``bufferize``), and the program passes that prepare C finish it.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from ..program.pack_workspace import pack_workspace
 from ..program.prepare_scalar import prepare_scalar_expressions
 from .bufferize import bufferize
 from .rangeify import Unsupported, rangeify
+from .remove_stage import remove_stage
 
 
 def lower_function_range(
@@ -72,6 +74,10 @@ def lower_function_range(
     stages = rangeify(normalized, inputs, outputs, lambda: scope.allocate("t"), symbols=symbols, residuals=residuals)
     if observe_range is not None and original is fun:
       observe_range("rangeify", stages)
+    verify_range(stages)
+    stages = remove_stage(stages)
+    if observe_range is not None and original is fun:
+      observe_range("remove_stage", stages)
     verify_range(stages)
     body = bufferize(stages, scope, {buf.attrs["name"]: buf for buf in params})
     for stmt in walk_program(p.block(*body)):

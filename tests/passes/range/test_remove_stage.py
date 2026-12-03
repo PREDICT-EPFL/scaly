@@ -11,6 +11,7 @@ import pytest
 import scaly as sc
 import scaly.codegen.aot as aot
 import scaly.codegen.jit as jit
+from scaly.ir import range as r
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
@@ -18,6 +19,8 @@ from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.passes.lowering import lower_function
 from scaly.passes.program._common import trip_count
 from scaly.passes.range import lower_function_range
+from scaly.passes.range.remove_stage import remove_stage
+from scaly.passes.range.symbolic import evaluate
 from scaly.solvers._stage import stage_oracles
 from tests.passes.range.test_rangeify import needs_cc
 
@@ -124,6 +127,31 @@ def _direction_sized(stages: Sequence[RangeNode]) -> int:
 
 def test_guarding_the_link_norm_stages_nothing_over_the_directions() -> None:
   assert _direction_sized(_after_remove_stage(_hessian(guard=True))) <= _direction_sized(_after_remove_stage(_hessian(guard=False)))
+
+
+def test_piecewise_stages_decode_gapped_strides_before_substitution() -> None:
+  outer, inner, output = [r.range_(k, r.Dense(n)) for k, n in enumerate((3, 6, 21), start=1)]
+  private = r.param("t", 21, sc.dtypes.float64, "private")
+  data = r.table(np.arange(18, dtype=np.float64) * 0.25)
+  gaps = r.stage(private, outer * 7, r.const(0.0, sc.dtypes.float64), (outer,))
+  body = r.alu(ProgramOp.ADD, r.index(data, outer * 6 + inner), r.const(0.5, sc.dtypes.float64))
+  filled = r.stage(gaps, outer * 7 + inner + 1, body, (outer, inner))
+  root = r.stage(r.param("y", 21, sc.dtypes.float64, "output"), output, r.index(filled, output), (output,))
+  (rewritten,) = remove_stage((root,))
+  assert [n for n in toposort((rewritten,)) if n.op == RangeOp.STAGE] == [rewritten]
+  expected = np.zeros((3, 7))
+  expected[:, 1:] = np.arange(18).reshape(3, 6) * 0.25 + 0.5
+  np.testing.assert_array_equal(evaluate(rewritten.args[2], {output: np.arange(21)}), expected.ravel())
+
+
+def test_stage_cost_keeps_repeated_expensive_work_and_fuses_cheap_work() -> None:
+  source, repeated = r.range_(1, r.Dense(4)), r.range_(2, r.Dense(8))
+  x = r.param("x", 4, sc.dtypes.float64, "input")
+  loaded = r.index(x, source)
+  for value, kept in ((r.alu(ProgramOp.MUL, loaded, loaded), False), (r.alu(ProgramOp.SIN, loaded), True)):
+    staged = r.stage(r.param("t", 4, sc.dtypes.float64, "private"), source, value, (source,))
+    root = r.stage(r.param("y", 8, sc.dtypes.float64, "output"), repeated, r.index(staged, repeated % 4), (repeated,))
+    assert (staged in toposort(remove_stage((root,)))) is kept
 
 
 @needs_cc
