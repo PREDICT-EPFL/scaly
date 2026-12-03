@@ -51,8 +51,8 @@ from ...ir.range import (
 )
 from ...ir.support import index_entries, reduce_entries
 from ...ir.types import dtypes, stored_indices
-from .index_map import affine, fan_in, runs
-from .symbolic import bounds, combine, evaluate, is_table, ranges, simplify, static, substitute
+from .index_map import fan_in, periodic, runs
+from .symbolic import bounds, evaluate, from_box, is_table, ranges, simplify, static, substitute
 
 type Coords = tuple[RangeNode, ...]
 type Reader = Callable[[Coords], RangeNode]
@@ -148,27 +148,59 @@ class _Rangeify:
     return range_(self.ranges, domain, *args, axis_type=axis_type)
 
   def split(self, node: RangeNode) -> RangeNode:
-    """A stage, simplified, with each loop cut where an index atom of that loop alone changes affine run.
+    """Compress a stage's static index maps into tiled nests, branch regions and affine pieces.
 
-    Index atoms are table reads, divisions and comparisons, and a comparison is cut where its value
-    changes. On each piece every atom is affine or constant, so the simplifier turns the piece's
-    reads into affine boxes free of tables and of ``/`` and ``%``. A piece of one point is no loop.
-    The pieces write the stage's buffer one after another and the last one is returned.
+    A static selection groups its points by branch, so inactive reads disappear before their maps
+    are compressed. Reordering these independent stores preserves each scalar expression's order.
+    Pieces write the same buffer one after another and the last stage is returned.
     """
     node = self.simplify(node)
     dest, position, value, *loops = node.args
     for r in loops:
       n = length(domain_of(r))
+      if n == 1:
+        moved = substitute(node, {r: const(0)})
+        return self.split(stage(dest, moved.args[1], moved.args[2], [q for q in loops if q is not r]))
       atoms = [
-        a for a in toposort((position, value)) if (a.op in _ATOMS or a.op == RangeOp.INDEX and is_table(a.args[0])) and ranges(a) == {r} and static(a)
+        a
+        for a in toposort((position, value))
+        if not a.dtype.is_floating and (a.op in _ATOMS or a.op == RangeOp.INDEX and is_table(a.args[0])) and ranges(a) == {r} and static(a)
       ]
       if not atoms or n is None or n > _TABULATE_LIMIT:
         continue
       grid = np.arange(n)
+      data = [np.broadcast_to(evaluate(a, {r: grid}), (n,)).astype(np.int64) for a in atoms]
+      if (tile := periodic(np.stack(data))) is not None:
+        start, stop, width = tile
+        out = dest
+        for lo, hi in ((0, start), (start, stop), (stop, n)):
+          if hi == lo:
+            continue
+          if (lo, hi) == (start, stop):
+            outer, inner = self.range(Dense((stop - start) // width)), self.range(Dense(width))
+            at, replacement = outer * width + inner + start, [outer, inner]
+          else:
+            piece = self.range(Dense(hi - lo))
+            at, replacement = piece + lo, [piece]
+          moved = substitute(node, {r: at})
+          kept = [q for loop in loops for q in (replacement if loop is r else [loop])]
+          out = self.split(stage(out, moved.args[1], moved.args[2], kept))
+        return out
+      predicates = [a.args[0] for a in reversed(toposort((value,))) if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0])]
+      if predicates:
+        membership = np.broadcast_to(evaluate(predicates[0], {r: grid}), (n,))
+        out = dest
+        for selected in (False, True):
+          entries = np.flatnonzero(membership == selected)
+          if not len(entries):
+            continue
+          piece = self.range(Dense(len(entries)))
+          moved = substitute(node, {r: _from_box(entries, (piece,))})
+          out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
+        return out
       cuts = {n}
-      for a in atoms:
-        data = np.broadcast_to(evaluate(a, {r: grid}), (n,)).astype(np.int64)
-        cuts |= {0, *(np.flatnonzero(np.diff(data)) + 1).tolist()} if a.dtype == dtypes.bool_ else {start for start, _ in runs(data)}
+      for a, entries in zip(atoms, data, strict=True):
+        cuts |= {0, *(np.flatnonzero(np.diff(entries)) + 1).tolist()} if a.dtype == dtypes.bool_ else {start for start, _ in runs(entries)}
       cuts = sorted(cuts)
       if len(cuts) <= 2 or (len(cuts) - 1) * _MIN_RUN > n:
         continue
@@ -584,15 +616,8 @@ def _box_position(free: Sequence[RangeNode]) -> RangeNode:
 
 
 def _from_box(data: np.ndarray, free: Sequence[RangeNode]) -> RangeNode:
-  """The node equal to ``data`` at each point of the box of ``free``: affine when it can be, else a table."""
-  if data.dtype == bool:
-    if data.all() or not data.any():
-      return const(bool(data.all()), dtypes.bool_)
-  elif (amap := affine(data)) is not None:
-    base, strides = amap
-    lows = [int(bounds(r)[0]) for r in free]
-    return combine({r: s for r, s in zip(free, strides, strict=True) if s}, base - sum(s * lo for s, lo in zip(strides, lows, strict=True)))
-  return index(table(np.ascontiguousarray(data).reshape(-1)), _box_position(free))
+  """The compressed node equal to ``data`` at every point of the box of ``free``."""
+  return from_box(data, tuple(free))
 
 
 def _combine(kind: str, start: RangeNode | None, value: RangeNode) -> RangeNode:
