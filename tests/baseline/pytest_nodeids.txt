@@ -5106,10 +5106,9 @@ tests/passes/range/test_contract.py::test_batched_sparse_products_multiply_only_
 tests/passes/range/test_contract.py::test_batched_sparse_products_multiply_only_stored_entries[left_vector]
 tests/passes/range/test_contract.py::test_batched_sparse_products_multiply_only_stored_entries[right_matrix]
 tests/passes/range/test_contract.py::test_batched_sparse_products_multiply_only_stored_entries[sparse_sparse]
-tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[carried<]
 tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[mapped<]
 tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.call]
-tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.carried_loop]
+tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.carried_loop carried<]
 tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.scatter_add]
 tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.sparse_contract]
 tests/passes/range/test_index_map.py::test_a_boolean_stage_keeps_an_invertible_write_domain

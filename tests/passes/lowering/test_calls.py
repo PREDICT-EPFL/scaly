@@ -437,8 +437,7 @@ def _spd(n):
   return m @ m.T + n * np.eye(n)
 
 
-@pytest.mark.default_lowering("Range IR unrolls within the budget with #560")
-@pytest.mark.parametrize("n", [6, 7])
+@pytest.mark.parametrize("n", [pytest.param(6, marks=pytest.mark.default_lowering("Range IR unrolls within the budget with #560")), 7])
 def test_dense_factorization_unrolls_its_triangle_within_the_budget(n, tmp_path, monkeypatch) -> None:
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
 

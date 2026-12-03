@@ -478,8 +478,9 @@ def test_carried_reverse_drops_select_activity():
   np.testing.assert_allclose(evaluate([x], [grad], [point]), expected, atol=1e-12)
 
 
-@pytest.mark.default_lowering("Range IR honours the scalar hint on carried loops with #560")
-@pytest.mark.parametrize("hint", ["block", "scalar"])
+@pytest.mark.parametrize(
+  "hint", ["block", pytest.param("scalar", marks=pytest.mark.default_lowering("Range IR honours the scalar hint on carried loops with #560"))]
+)
 @pytest.mark.parametrize("split", [False, True])
 def test_selected_carries_reverse_matches_unrolled_at_singular_partials(hint, split):
   from scaly.ad.derivatives import finite_difference

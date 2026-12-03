@@ -27,8 +27,9 @@ def _step(c, x):
 
 _FUNCTIONS = {
   "mapped<": lambda: sc.function(sc.arg("z", (6, 3)), name="mapped")(lambda z: sc.vmap(_body, 6)(z).block()),
-  "range.carried_loop": lambda: sc.function(sc.arg("c0", 3), sc.arg("xs", 5), name="carried")(lambda c0, xs: sc.scan(_step, c0, (xs,), length=5)[0]),
-  "carried<": lambda: sc.function(sc.arg("c0", 3), sc.arg("xs", 5), name="carried_domain")(lambda c0, xs: sc.scan(_step, c0, (xs,), length=5)[0]),
+  "range.carried_loop carried<": lambda: sc.function(sc.arg("c0", 3), sc.arg("xs", 5), name="carried")(
+    lambda c0, xs: sc.scan(_step, c0, (xs,), length=5)[0]
+  ),
   "range.call": lambda: sc.function(sc.arg("x", 3), name="printed")(lambda x: sc.print("{}", x.sin()).block()),
   "range.sparse_contract": lambda: sc.function(sc.arg("a", sc.TensorType((5, 4, 4), pattern=_DIAG)), sc.arg("v", 4), name="contract")(
     lambda a, v: (a @ v).block()
@@ -44,4 +45,5 @@ def test_each_op_and_domain_prints_after_every_verified_pass(word: str) -> None:
   seen: dict[str, Sequence[RangeNode]] = {}
   lower_function_range(_FUNCTIONS[word](), observe_range=seen.__setitem__)
   assert list(seen) == ["rangeify", "remove_stage"]
-  assert word in render_range_assembly(seen["rangeify"])
+  text = render_range_assembly(seen["rangeify"])
+  assert all(w in text for w in word.split())
