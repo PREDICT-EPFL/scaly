@@ -20,10 +20,14 @@ _LOGIC = frozenset({ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT})
 _STORAGE = frozenset({RangeOp.STAGE, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 
 
-def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None) -> None:
-  """Topologically check ``stages`` against ``spec_range`` or ``spec``, then check roots and range scope."""
+def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
+  """Topologically check ``stages`` against ``spec_range`` or ``spec``, then check roots and range scope.
+
+  A nested graph is checked once, however many results of its call or loop read it.
+  """
   if spec is None:
     spec = spec_range
+  checked = set() if _checked is None else _checked
   stages = tuple(stages)
   order = toposort(stages)
   for node in order:
@@ -33,8 +37,9 @@ def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None) -> None:
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule {rule.description!r}: {diag}")
     if node.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP}:
       for graph in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
-        if graph is not None:
-          verify_range((*graph.hoisted, *graph.stages), spec)
+        if graph is not None and id(graph) not in checked:
+          checked.add(id(graph))
+          verify_range((*graph.hoisted, *graph.stages), spec, _checked=checked)
       if "range" in node.attrs:
         rng = node.attrs["range"]
         result = spec.check(rng)
