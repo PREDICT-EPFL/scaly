@@ -158,6 +158,9 @@ def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
     (scheduled,) = schedule((root,), ScheduleTarget(vector_width=1))
     assert not any(n.attrs.get("axis_type") == r.AxisType.UNROLL for n in r.toposort((scheduled,)))
 
+  forced = r.RangeNode(root.op, root.args, {"lowering": "scalar"}, dtype=root.dtype)
+  assert any(n.op == r.RangeOp.CALL for n in r.toposort(expand_unroll(schedule((forced,), ScheduleTarget(vector_width=1)))))
+
 
 def test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit(tmp_path) -> None:
   from scaly.ir import program as p

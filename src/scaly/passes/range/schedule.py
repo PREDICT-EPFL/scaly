@@ -400,7 +400,7 @@ def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
     outputs_by_invocation: dict[str, dict[int, _Buffer]] = {}
 
     def probe() -> _Evaluator:
-      return _Evaluator(_Budget(min(remaining, growth), work=work_left), inline=True, bindings=expanded_inputs)
+      return _Evaluator(_Budget(None if hint == "scalar" else min(remaining, growth), work=work_left), inline=True, bindings=expanded_inputs)
 
     accepted: dict[str, bool] = {}
     rewritten: dict[RangeNode, RangeNode] = {}
@@ -456,7 +456,7 @@ def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
               if accepted[invocation]:
                 outputs_by_invocation[invocation] = outputs
             except _Dynamic:
-              accepted[invocation] = hint == "scalar"
+              accepted[invocation] = False
           if accepted[invocation]:
             attrs["scalarize"] = True
           elif attrs["kind"] == "loop":
