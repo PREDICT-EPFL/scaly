@@ -40,6 +40,10 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 - `ScheduleTarget.vector_libm` exists but `lower_function_range` does not take it yet: nothing in
   the build recipe passes it to lowering today.
 - The files whose `#560` marks were removed join CI's `--range-ir` step, so the parity gate runs in CI.
+- Temporary shortcut: `lower_function_range` reuses `passes.program.scalarize._fold_reorders` to fold
+  boundary layout copies into fully expanded callees (the `_reordered` procedures the sparse tests pin).
+  #562 deletes `scalarize.py` and must move this function. Alternative: native Range IR layout
+  specialization of callees, which belongs with #561's layout work.
 
 ## Left out
 
