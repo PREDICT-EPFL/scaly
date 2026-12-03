@@ -15,14 +15,30 @@ from scaly.passes.lowering import main_proc
 from scipy import sparse
 from scaly.ir.expr import ExprOp
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
+from scaly.passes.range import lower_function_range
 from tests.passes.lowering.test_schedule import _function
 from tests.passes.lowering.test_fusion import _check, _function as _named_function, _privates
+from tests.passes.range.counting import executed
 
 
 def _lowered(fn, *, lanes=1):
   seen = {}
   aot.lower_function(fn, lanes=lanes, observe=seen.__setitem__)
   return main_proc(seen["lowered"])
+
+
+def test_a_dot_inside_a_reduction_runs_once_per_point(isolated_cache, range_ir):
+  rows, cols, inner, terms = 3, 7, 11, 17
+
+  @sc.function(sc.arg("x", (rows, terms)), sc.arg("w", (terms, inner)), sc.arg("y", (cols, inner)))
+  def nested(x, w, y):
+    return ((x @ w)[:, None, :] * y[None, :, :]).sum(axis=-1).block()
+
+  counts = executed(lower_function_range(nested))
+  assert counts[ProgramOp.MUL] == rows * inner * (terms + cols)
+  rng = np.random.default_rng(1)
+  x, w, y = (rng.normal(size=shape) for shape in ((rows, terms), (terms, inner), (cols, inner)))
+  np.testing.assert_allclose(nested(x, w, y), (x @ w) @ y.T, atol=1e-12)
 
 
 def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):
