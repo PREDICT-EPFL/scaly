@@ -191,3 +191,18 @@ def test_a_periodic_multistage_map_reads_the_right_entries(range_ir) -> None:
   table, size = _periodic(12)
   x = np.random.default_rng(446).normal(size=size)
   np.testing.assert_array_equal(_gather(12)(x), x[table] * 2.0)
+
+
+@needs_cc
+def test_a_long_affine_gather_tables_only_its_short_tail(range_ir) -> None:
+  sizes = []
+  for stages in (15, 40, 80):
+    interior = np.arange(75 * stages)
+    tail = (75 * stages + np.arange(14)[:, None] * 10 + np.arange(9)).reshape(-1)
+    entries = np.concatenate((interior, tail))
+    size = int(entries.max()) + 2
+    fn = sc.function(sc.arg("x", size))(lambda x: (sc.gather(x, entries) * 2.0).block())
+    sizes.append(max(_table_entries(lower_function_range(fn)), default=0))
+    x = np.random.default_rng(559).normal(size=size)
+    np.testing.assert_array_equal(fn(x), x[entries] * 2.0)
+  assert sizes[0] == sizes[1] == sizes[2] <= len(tail)

@@ -432,7 +432,6 @@ class _Rangeify:
     if dest.op == RangeOp.PARAM and dest.attrs["kind"] == "private" and value.op == RangeOp.INDEX:
       return node
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args)
-    arithmetic = [a for a in scalar_nodes if a.dtype.is_floating and isinstance(a.op, ProgramOp) and a.op != ProgramOp.SELECT]
     for r in loops:
       n = length(domain_of(r))
       atoms = [
@@ -449,20 +448,15 @@ class _Rangeify:
         membership = np.broadcast_to(evaluate(predicates[0], {r: grid}), (n,))
         if membership.all() or not membership.any():
           return self.split(substitute(node, {predicates[0]: const(bool(membership.all()), dtypes.bool_)}))
-        if (
-          len(arithmetic) != 1
-          or arithmetic[0].op != ProgramOp.ADD
-          or not any(a.op in (RangeOp.STAGE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
-        ):
-          out = dest
-          for selected in (False, True):
-            entries = np.flatnonzero(membership == selected)
-            if not len(entries):
-              continue
-            piece = self.range(Dense(len(entries)))
-            moved = substitute(node, {r: _from_box(entries, (piece,))})
-            out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
-          return out
+        out = dest
+        for selected in (False, True):
+          entries = np.flatnonzero(membership == selected)
+          if not len(entries):
+            continue
+          piece = self.range(Dense(len(entries)))
+          moved = substitute(node, {r: _from_box(entries, (piece,))})
+          out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
+        return out
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
         continue
       if (tile := periodic(np.stack(data))) is not None and tile[2] > 1 and tile[1] - tile[0] >= n * 0.75:
@@ -486,7 +480,11 @@ class _Rangeify:
         cuts |= {0, *(np.flatnonzero(np.diff(entries)) + 1).tolist()} if a.dtype == dtypes.bool_ else {start for start, _ in runs(entries)}
       cuts = sorted(cuts)
       if not 2 < len(cuts) <= 9 or (len(cuts) - 1) * _MIN_RUN > n:
-        continue
+        start, stop = max(itertools.pairwise(cuts), key=lambda pair: pair[1] - pair[0])
+        peeled = sorted({0, start, stop, n})
+        if len(peeled) <= 2 or stop - start < (len(peeled) - 1) * _MIN_RUN:
+          continue
+        cuts = peeled
       out = dest
       for start, stop in itertools.pairwise(cuts):
         if stop - start > 1:
