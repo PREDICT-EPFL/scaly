@@ -686,7 +686,10 @@ C compilation time. Partial groups use guarded stores, and input and output
 arrays need no extra padding. Workspace capacity supports up to eight lanes,
 so changing the lane selection does not change the header's workspace size.
 
-`cpu="native"` selects `-march=native` on x86 or `-mcpu=native` on AArch64.
+`cpu="native"` selects `-march=native -mno-avx512f` on x86 or `-mcpu=native` on AArch64.
+AVX-512 stays off because GCC's AVX-512 code computed wrong values on AMD Zen 4 processors.
+`SCALY_AVX512=1` turns it back on for `native`, and `x86-64-v4` always includes it. Use them only
+on a processor known to run AVX-512 correctly.
 The other named targets are `x86-64-v3`, `x86-64-v4`, and `apple-m4`.
 `module.recipe.cpu_flags` gives their matching flags.
 

@@ -2986,6 +2986,8 @@ tests/codegen/test_toolchain.py::test_native_recipe_uses_compiler_target_macros[
 tests/codegen/test_toolchain.py::test_native_recipe_uses_compiler_target_macros[__SSE2__-2]
 tests/codegen/test_toolchain.py::test_native_recipe_uses_compiler_target_macros[__aarch64__-2]
 tests/codegen/test_toolchain.py::test_native_recipe_uses_fixed_sve_width
+tests/codegen/test_toolchain.py::test_native_x86_flags_leave_out_avx512_unless_asked[False]
+tests/codegen/test_toolchain.py::test_native_x86_flags_leave_out_avx512_unless_asked[True]
 tests/codegen/test_toolchain.py::test_no_gather_flags_target_clang_on_x86[clang-aarch64]
 tests/codegen/test_toolchain.py::test_no_gather_flags_target_clang_on_x86[clang]
 tests/codegen/test_toolchain.py::test_no_gather_flags_target_clang_on_x86[gcc]
@@ -2994,6 +2996,7 @@ tests/codegen/test_toolchain.py::test_no_gather_flags_target_clang_on_x86[zig]
 tests/codegen/test_toolchain.py::test_plain_c_module_header_compiles_as_c99
 tests/codegen/test_toolchain.py::test_solver_dir_override_discovery_and_flags
 tests/codegen/test_toolchain.py::test_solver_paths_required_needs_both_libraries
+tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
 tests/codegen/test_toolchain.py::test_toolchain_extra_compiles_a_jit_function
 tests/codegen/test_toolchain.py::test_vector_libm_flags_select_libmvec_for_clang[clang-scalar]
 tests/codegen/test_toolchain.py::test_vector_libm_flags_select_libmvec_for_clang[clang]
