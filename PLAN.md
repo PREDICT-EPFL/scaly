@@ -93,7 +93,8 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 ## Found along the way
 
 - The Zen 4 finding below led to https://github.com/PREDICT-EPFL/scaly/pull/569, which turns
-  AVX-512 off for native builds by default. Rebase onto it once merged.
+  AVX-512 off for native builds by default (`SCALY_AVX512=1` restores it). Merged into this branch;
+  measurements and baselines from here on are without AVX-512.
 
 - `tests/linalg/test_sparse.py::test_factors_and_solves_match_scipy[arrow, hub first-amd]` fails
   under `--range-ir` on la015 only, from a CPU bug, not a lowering bug. With `-march=native`,
