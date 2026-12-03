@@ -422,20 +422,16 @@ def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
   def roll(node: RangeNode) -> RangeNode:
     order = toposort((node,), lambda n: () if n.op == RangeOp.STAGE and n is not node else n.args)
     reductions = {r for n in order if n.op == RangeOp.REDUCE for r in n.args[2:]}
-    return rewrite(
-      node,
-      (),
-      rebuild=rebuild,
-      fixpoint=False,
-      memo={
-        **{n: n for n in order if n.op == RangeOp.STAGE and n is not node},
-        **{
-          r: RangeNode(r.op, r.args, {**r.attrs, "axis_type": AxisType.REDUCE if r in reductions else AxisType.LOOP}, dtype=r.dtype)
-          for r in order
-          if r.op == RangeOp.RANGE and r.attrs["axis_type"] == AxisType.UNROLL
-        },
-      },
-    )
+    moved = {}
+    for n in order:
+      if n.op == RangeOp.STAGE and n is not node:
+        moved[n] = n
+        continue
+      attrs = n.attrs
+      if n.op == RangeOp.RANGE and attrs["axis_type"] == AxisType.UNROLL:
+        attrs = {**attrs, "axis_type": AxisType.REDUCE if n in reductions else AxisType.LOOP}
+      moved[n] = RangeNode(n.op, tuple(moved[a] for a in n.args), attrs, dtype=n.dtype)
+    return moved[node]
 
   def run(roots: Sequence[RangeNode], *, hoisted: int = 0) -> list[RangeNode]:
     nonlocal growth

@@ -165,10 +165,15 @@ def test_expansion_falls_back_when_operations_and_stores_or_work_exceed_the_limi
   from scaly.utils.names import NameScope
   from tests.codegen.test_float32 import _run_raw
 
-  for size in (2048, 2049, 65537):
+  for size, compressed in ((2048, False), (2049, False), (65537, False), (2049, True)):
     axis = r.range_(1, r.Dense(size), axis_type=r.AxisType.UNROLL)
     x, y = r.param("x", size, dtypes.float64, "input"), r.param("y", size, dtypes.float64, "output")
-    root = r.stage(y, axis, r.alu(ProgramOp.SIN, r.index(x, axis)), (axis,))
+    if compressed:
+      inner = r.range_(2, r.Compressed(tuple(range(size + 1))), axis, axis_type=r.AxisType.UNROLL)
+      value = r.reduce("add", r.alu(ProgramOp.SIN, r.index(x, inner)), (inner,))
+    else:
+      value = r.alu(ProgramOp.SIN, r.index(x, axis))
+    root = r.stage(y, axis, value, (axis,))
     (expanded,) = expand_unroll((root,))
     verify_range((expanded,), spec_expanded)
     assert bool(expanded.args[3:]) == (size > 2048)
@@ -176,7 +181,7 @@ def test_expansion_falls_back_when_operations_and_stores_or_work_exceed_the_limi
     body = bufferize((expanded,), NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
     program = p.program([p.proc("bounded", params, body)])
     values, actual = np.linspace(-1, 1, size), np.empty(size)
-    directory = tmp_path / str(size)
+    directory = tmp_path / f"{size}-{compressed}"
     directory.mkdir()
     _run_raw(program, directory, [values], [actual])
     np.testing.assert_allclose(actual, np.sin(values), rtol=1e-15, atol=1e-15)
