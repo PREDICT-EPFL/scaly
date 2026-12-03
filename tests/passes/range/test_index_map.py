@@ -56,6 +56,18 @@ def test_splitting_a_consumer_leaves_its_producers_ranges_bound() -> None:
   assert compiler.split(consumer) is simplify(consumer)
 
 
+@pytest.mark.parametrize("empty_axis", [0, 1])
+def test_an_empty_loop_keeps_its_stage_binding(empty_axis: int) -> None:
+  fn = sc.function(sc.arg("x", 12))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  loops = [compiler.range(Dense(0 if axis == empty_axis else 12)) for axis in range(2)]
+  r = loops[1 - empty_axis]
+  source = param("x", 12, dtypes.float64, "input")
+  body = alu(ProgramOp.SELECT, r % 2 < 1, index(source, r), const(0.0, dtypes.float64))
+  producer = stage(param("t", 1, dtypes.float64, "private"), r, body, loops)
+  assert compiler.split(producer) is producer
+
+
 def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
   fn = sc.function(sc.arg("x", 16))(lambda x: x)
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())

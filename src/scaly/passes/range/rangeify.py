@@ -419,6 +419,8 @@ class _Rangeify:
     are compressed. Reordering these independent stores preserves each scalar expression's order.
     Pieces write the same buffer one after another and the last stage is returned.
     """
+    if any(length(domain_of(r)) == 0 for r in node.args[3:]):
+      return node
     node = self.simplify(node)
     dest, position, value, *loops = node.args
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args)
