@@ -188,6 +188,9 @@ def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = Non
         params.append(n)
       continue
     text[n] = _range_asm(n, text)
+    for arg in n.args:
+      if uses[arg] == 1:
+        del text[arg]
     if n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE) or ("values" in n.attrs if n.op == RangeOp.CONST else uses[n] > 1):
       prefix = "r" if n.op == RangeOp.RANGE else "k" if n.op == RangeOp.CONST else ""
       while (ref := f"%{prefix}{counts[prefix]}") in buffers:
@@ -195,7 +198,7 @@ def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = Non
       counts[prefix] += 1
       body.append(f"  {ref} = {text[n]} : {n.dtype.name}")
       text[n] = ref
-  signature = ", ".join(f"{text[n]}: {_param_asm(n)}" for n in sorted(params, key=lambda n: n.attrs["kind"] != "input"))
+  signature = ", ".join(f"%{n.attrs['name']}: {_param_asm(n)}" for n in sorted(params, key=lambda n: n.attrs["kind"] != "input"))
   return "\n".join([f"range.func{f' @{name}' if name else ''}({signature}) {{", *body, "}"])
 
 
