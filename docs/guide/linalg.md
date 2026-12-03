@@ -295,6 +295,24 @@ print(arrow_steps(K_value, np.ones(5)))
 # [0.   0.25 0.25 0.25 0.25]
 ```
 
+`transpose=True` makes `cholesky` and `ldl` return \(L^T\), upper triangular, in place of \(L\).
+A sparse factorization computes \(L\) column by column, which is \(L^T\) row by row, the order a
+sparse value stores. \(L^T\) therefore leaves the factorization as computed, while \(L\) takes one
+reordering of its values. The solves read either directly. With \(L^T\), `lower=False` says which
+triangle holds the factor, and `trans=True` solves with \(L\):
+
+```python
+@sc.function(sc.arg("K", K_type), sc.arg("b", 5), outputs=sc.arg("x", 5))
+def arrow_steps_transposed(K: sc.Expr, b: sc.Expr) -> sc.Expr:
+    LT, d, status = linalg.ldl(K, transpose=True)
+    y = linalg.solve_triangular(LT, sc.gather(b, sc.const(perm)), lower=False, trans=True, unit_diagonal=True)
+    y = linalg.solve_triangular(LT, y / d, lower=False, unit_diagonal=True)
+    return sc.gather(y, sc.const(np.argsort(perm)))
+
+print(arrow_steps_transposed(K_value, np.ones(5)))
+# [0.   0.25 0.25 0.25 0.25]
+```
+
 Each call of a library function with the same types calls one function of the generated C, so
 the solves of several right-hand sides share their code.
 
