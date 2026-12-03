@@ -1,8 +1,9 @@
 """The Range IR loop compiler, built beside the default lowering, and its entry point ``lower_function_range``.
 
 Internal: nothing public calls it, and tests reach it with ``pytest --range-ir``. A function's
-normalized expressions become Range IR stages (``rangeify``), the stages become one program
-procedure (``bufferize``), and the program passes that prepare C finish it.
+normalized expressions become Range IR stages (``rangeify``), inexpensive private stages are
+substituted at their reads (``remove_stage``), the stages become one program procedure
+(``bufferize``), and the program passes that prepare C finish it.
 """
 
 from __future__ import annotations

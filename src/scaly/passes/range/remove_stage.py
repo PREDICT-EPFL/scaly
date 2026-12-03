@@ -14,6 +14,7 @@ from .symbolic import linear, simplify, substitute
 
 _EXPENSIVE = frozenset(row.program for row in ELEMENTWISE.values() if row.expensive)
 _MEMORY_COST = 4
+_REGIONS = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 
 
 def _scalar_args(node: RangeNode) -> tuple[RangeNode, ...]:
@@ -21,6 +22,7 @@ def _scalar_args(node: RangeNode) -> tuple[RangeNode, ...]:
 
 
 def _box(position: RangeNode, loops: Sequence[RangeNode]) -> tuple[dict[RangeNode, int], int] | None:
+  """An invertible affine box, possibly reversed or gapped between its axes."""
   terms, offset = linear(position)
   if set(terms) != set(loops):
     return None
@@ -51,13 +53,15 @@ def _read(stage: RangeNode, position: RangeNode) -> RangeNode:
     box = _box(written, loops)
     assert box is not None
     terms, offset = box
-    at = simplify(position - offset)
+    at = simplify(alu(ProgramOp.MAXIMUM, position - offset, const(0)))
     coords = {}
-    for rng, stride in terms.items():
+    # A larger stride need not be a multiple of the smaller axes' extents.
+    for rng, stride in sorted(terms.items(), key=lambda pair: -abs(pair[1])):
       size = length(domain_of(rng))
       assert size is not None
       coord = at // abs(stride) % size if size else const(0)
       coords[rng] = size - 1 - coord if stride < 0 else coord
+      at = at % abs(stride)
     moved = substitute(body, coords)
     if value is None:
       value = moved
@@ -82,6 +86,10 @@ def _cost(value: RangeNode) -> float:
   return cost
 
 
+def _trips(loops: Sequence[RangeNode]) -> float:
+  return math.prod(math.inf if (size := length(domain_of(rng))) is None else size for rng in loops)
+
+
 def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
   """Inline inexpensive private stages at their reads, including inside nested control graphs."""
   graphs: dict[RangeGraph, RangeGraph] = {}
@@ -94,6 +102,7 @@ def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
 
   def run(roots: Sequence[RangeNode]) -> list[RangeNode]:
     order = toposort(roots)
+    frozen = set(toposort(arg for node in order if node.op in _REGIONS for arg in node.args))
     uses: dict[RangeNode, list[tuple[RangeNode, RangeNode, tuple[RangeNode, ...]]]] = defaultdict(list)
     whole = {arg for node in order if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) for arg in node.args}
     for consumer in (node for node in order if node.op == RangeOp.STAGE):
@@ -115,6 +124,9 @@ def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
     rewritten: dict[RangeNode, RangeNode] = {}
     eligible: dict[RangeNode, bool] = {}
     for node in order:
+      if node in frozen:
+        rewritten[node] = node
+        continue
       args = tuple(rewritten[a] for a in node.args)
       attrs = node.attrs
       if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
@@ -135,9 +147,9 @@ def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
           always = all(body.op in (RangeOp.CONST, RangeOp.INDEX) or body.dtype.is_bool for body in bodies)
           once = len(reads) == 1 and _box(reads[0][1].args[1], reads[0][2]) is not None
           cost = sum(_cost(body) for body in bodies) + len(pieces) - 1
-          count = sum(math.prod(length(domain_of(r)) or math.inf for r in loops) for _, _, loops in reads)
-          stored = sum(math.prod(length(domain_of(r)) or math.inf for r in piece.args[3:]) for piece in pieces)
-          can = always or once or cost * max(count - stored, 0) < _MEMORY_COST * (stored + count)
+          count = sum(_trips(loops) for _, _, loops in reads)
+          stored = sum(_trips(piece.args[3:]) for piece in pieces)
+          can = once or cost < math.inf and (always or cost * max(count - stored, 0) < _MEMORY_COST * (stored + count))
         eligible[node] = can
       elif node.op == RangeOp.INDEX and eligible.get(node.args[0], False):
         result = _read(args[0], args[1])
