@@ -23,7 +23,7 @@ vectorized stores, workspace spilling, pass names). See part H.
 
 | Part | Examples | Owns | State |
 | --- | --- | --- | --- |
-| A. Calls, maps, conditionals, prints | 4 (dialect: `mapped<`, `range.call`), 1,075 suite skips | `passes/range/__init__.py`, call rules in `rangeify.py`, `bufferize.py`, `ir/range.py`, `ir/range_spec.py`, `ir/text.py` | implemented on `part-a-control-flow`, final checks running |
+| A. Calls, maps, conditionals, prints | 4 (dialect: `mapped<`, `range.call`), 1,075 suite skips | `passes/range/__init__.py`, call rules in `rangeify.py`, `bufferize.py`, `ir/range.py`, `ir/range_spec.py`, `ir/text.py` | implemented and checked on `part-a-control-flow`; integration remains |
 | B. Carried loops | 3, 4 (`range.carried_loop`, `carried<`) | same files as A, implemented together | implemented with A |
 | C. Sparse contractions and runtime scatters | 1, 4 (`range.sparse_contract`, `range.scatter_add`), 111 suite skips | new `passes/range/contract.py`, `_matmul`/`_scatter` in `rangeify.py`, their lowering in `bufferize.py`, `ir/expr.py` `matmul`, `ad/` rules for batched sparse products, `ir/range*.py`, `ir/text.py` | after D |
 | D. Static index maps | 2 | `passes/range/index_map.py`, `_Rangeify.split`, `_from_box`, `tabulate` in `rangeify.py`, `passes/range/symbolic.py` | to start |
@@ -60,4 +60,8 @@ lowered program runs.
 
 ## Left out
 
-(none yet)
+- Part A leaves condition-side invariant hoisting and physical carry buffer reuse for later.
+- Part A exposes default-lowering structural assertions and known-zero arithmetic checks that calls
+  previously skipped. The enclosing task must classify them alongside parts C, D and E.
+- Adding `RangeOp.CALL` exposes a `ty` narrowing error in `symbolic.py`'s `_COMPARE[op]` lookup.
+  Part D owns that file; use `ProgramOp(op)` as the lookup key at integration.
