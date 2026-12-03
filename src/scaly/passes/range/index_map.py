@@ -30,7 +30,7 @@ def runs(data: np.ndarray) -> list[tuple[int, int]]:
   start = 0
   while start < len(data):
     stop = start + 1
-    while stop + 1 < len(data) and data[stop + 1] - data[stop] == data[start + 1] - data[start]:
+    while stop + 1 < len(data) and int(data[stop + 1]) - int(data[stop]) == int(data[start + 1]) - int(data[start]):
       stop += 1
     out.append((start, min(stop + 1, len(data))))
     start = out[-1][1]
@@ -45,6 +45,8 @@ def periodic(data: np.ndarray) -> tuple[int, int, int] | None:
   entire region, and keep the longest found, stopping once it covers nine tenths of the map.
   """
   size = data.shape[1]
+  if size < 3 or ((data[:, 2:] - data[:, 1:-1]) == (data[:, 1:-1] - data[:, :-2])).all():
+    return None
   window = min(64, size // 16)
   if window < 2:
     return None
