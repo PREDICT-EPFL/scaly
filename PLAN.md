@@ -29,7 +29,8 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | 2. Vectorization (starts after Part 1 merges, since both edit `bufferize.py`) | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | merged; 23 cases left for Part 3 |
 | 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting; the 23 cases Part 2 left (strided operand staging, transpose copy, Gram batching, transpose deferral, affine boxes, DIV/MOD in the plain stage Hessian) | `schedule.py` staging, `bufferize.py` | next |
 | 4. Callee support specialization | `test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs` (240 operations, 60 allowed): a `.block()` callee specialized to the zero support of its arguments | `rangeify.py`, `lower_function_range` | next, parallel with 3 |
-| 5. Lowering time | the Risks entry: Range IR lowering 20–36 times slower on the PIQP tests | profile first (no edits), then fixes briefed from it | profiling running |
+| 5. Lowering-time profile | the Risks entry | measurements only, no edits | done |
+| 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py`, `rangeify.py` | after 3 and 4 merge |
 | M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | last |
 
 ## Decisions
@@ -107,9 +108,17 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Risks
 
-- Lowering through Range IR is much slower on large functions. Under concurrent load,
-  `test_stage_factorization_follows_piqp[2-15-dense]` took 551 s against 15 s by default, and the
-  PIQP dense iterations 226 s against 39 s. #562's gate compares generation time; the maintainer wants it fixed in #560 (Part 5).
+- Lowering through Range IR is much slower on large functions, because `_unroll` accepts expansions
+  its budget never checked. Part 5 measured the PIQP multistage solve on a reserved core (lowering /
+  C compile, wall): `ms2x15` default 5.4 s / 3.9 s, Range IR 171 s / 48 s; `ms2x40` default
+  5.1 s / 3.6 s, Range IR 223 s / 82 s, with 7.3 times the C and 27 times the program nodes. Causes:
+  a nested `REDUCE`'s trips are not multiplied into its consumer's cost (a 79 × 60 product is charged
+  316 operations, not about 9,700); the exact budget probe stops at the first rolled range or runtime
+  call, usually with its whole 4,096 budget left, and keeps the optimistic marks; and nothing caps
+  growth across a procedure or program, where the default lowering caps it at 16,384. Smaller costs:
+  `_static_loop` decisions recomputed per output node, `NameScope.allocate` restarting its suffix
+  search, repeated callee graph construction, fresh evaluators per folded value. The maintainer wants
+  this fixed in #560 (Part 6, after Parts 3 and 4 merge, since it edits `schedule.py`).
 
 ## Left out
 
@@ -124,4 +133,4 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Subagents
 
-Parts 1, T, 1b and 2 merged. Running in worktrees on `gpt-6.1-sol` (xhigh, priority): Part 3 and Part 4, from 83db431a; Part 5 profiling, from 87a475ca.
+Parts 1, T, 1b and 2 merged. Running in worktrees on `gpt-6.1-sol` (xhigh, priority): Part 3 and Part 4, from 83db431a.
