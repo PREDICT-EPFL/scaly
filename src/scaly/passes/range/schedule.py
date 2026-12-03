@@ -35,6 +35,7 @@ from ...ir.range import (
   toposort,
 )
 from ...ir.program import ProgramOp
+from ...utils.names import NameScope
 from ..lowering import calls
 from .expand import _Budget, _Buffer, _Dynamic, _Evaluator, _static_loop
 from .symbolic import bounds, combine, flat, is_const, is_table, linear, ranges, simplify, static, stride, substitute, values
@@ -57,9 +58,9 @@ class ScheduleTarget:
   unroll_budget: int = 256
 
 
-def schedule(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+def schedule(stages: Sequence[RangeNode], target: ScheduleTarget, *, names: NameScope | None = None) -> list[RangeNode]:
   """``stages`` with each range given the axis type ``target`` favours."""
-  return _contractions(_affine_nests(_vectorize(_unroll(stages, target), target), target), target)
+  return _contractions(_affine_nests(_vectorize(_unroll(stages, target), target), target), target, NameScope() if names is None else names)
 
 
 def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
@@ -170,22 +171,14 @@ def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
   return run(stages, False)
 
 
-def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget, names: NameScope) -> list[RangeNode]:
   graphs: dict[tuple[RangeGraph, bool], RangeGraph] = {}
-  names = {n.attrs["name"] for n in toposort(stages) if n.op == RangeOp.PARAM}
 
   def graph(g: RangeGraph, active: bool) -> RangeGraph:
     if (g, active) not in graphs:
       roots = run((*g.hoisted, *g.stages), active)
       graphs[g, active] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stages=tuple(roots[len(g.hoisted) :]))
     return graphs[g, active]
-
-  def temporary(stem: str, size: int, dtype) -> RangeNode:
-    name = stem
-    while name in names:
-      name += "_"
-    names.add(name)
-    return param(name, size, dtype, "private")
 
   def place_reductions(n: RangeNode) -> RangeNode:
     dest, position, value, *loops = n.args
@@ -226,7 +219,7 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
       copied = [range_(r.attrs["id"], domain_of(r)) for r in axes]
       mapping = dict(zip(axes, copied, strict=True))
       moved = substitute(substitute(a, replacements), mapping)
-      temp = temporary("t_reduction", math.prod(extents), a.dtype)
+      temp = param(names.allocate("t_reduction"), math.prod(extents), a.dtype, "private")
       replacements[a] = index(stage(temp, substitute(at, mapping), moved, copied), at)
     return RangeNode(n.op, (dest, position, substitute(value, replacements), *loops), n.attrs, dtype=n.dtype)
 
@@ -237,7 +230,7 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
       size = length(domain_of(r))
       assert size is not None
       sizes.append(size)
-    buf = temporary("t_transpose", math.prod(sizes), read.dtype)
+    buf = param(names.allocate("t_transpose"), math.prod(sizes), read.dtype, "private")
     mapping = {
       r: RangeNode(r.op, r.args, {**r.attrs, "axis_type": AxisType.LOOP}, dtype=r.dtype) for r in axes if r.attrs["axis_type"] == AxisType.REDUCE
     }
@@ -310,7 +303,7 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
   def run(roots: Sequence[RangeNode], active: bool) -> list[RangeNode]:
     order = toposort(roots)
     regions = {a for n in order if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD) for a in n.args}
-    names.update(n.attrs["name"] for n in order if n.op == RangeOp.PARAM)
+    names.occupied.update(n.attrs["name"] for n in order if n.op == RangeOp.PARAM)
     rewritten = {}
     for n in order:
       args, attrs = tuple(rewritten[a] for a in n.args), dict(n.attrs)
