@@ -684,7 +684,7 @@ class _Rangeify:
     env = {r: g + lo for r, g, lo in zip(free, grid, lows, strict=True)}
     return free, [np.broadcast_to(evaluate(n, env), shape) for n in nodes]
 
-  def pullback(self, target: RangeNode, place: np.ndarray, kind: str) -> _Pullback:
+  def pullback(self, target: RangeNode, place: np.ndarray, kind: str, *, ordered: bool = False) -> _Pullback:
     """Read the static scatter of sources landing at ``place`` at flat ``target``.
 
     A target with at most one source reads it through a table, the last one for ``set``. Targets
@@ -698,7 +698,12 @@ class _Rangeify:
       chosen = np.where(counts > 0, src[np.maximum(ptr[1:] - 1, 0)] if len(src) else 0, 0)
       return _Pullback(from_box(chosen.reshape(flat.shape), free), lambda v, start: _combine(kind, start, v), hit, free, flat)
     p = self.range(Compressed(tuple(map(int, ptr))), _box_position(free), axis_type=AxisType.REDUCE)
-    return _Pullback(index(table(src), p), lambda v, start: reduce(kind, v, (p,), start), hit, free, flat)
+
+    def contribution(value: RangeNode, start: RangeNode | None) -> RangeNode:
+      total = reduce(kind, value, (p,), start)
+      return RangeNode(total.op, total.args, {**total.attrs, "ordered": ordered}, dtype=total.dtype)
+
+    return _Pullback(index(table(src), p), contribution, hit, free, flat)
 
   # --- reading operands ------------------------------------------------------------------------
 
@@ -843,7 +848,7 @@ def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Bu
   terms = _terms(node)
   assert terms is not None
   places = np.concatenate([place for place, _ in terms])
-  pull = self.pullback(flat(coords, node.shape), places, "add")
+  pull = self.pullback(flat(coords, node.shape), places, "add", ordered=True)
   parts, choose = _choose(pull.position, [len(place) for place, _ in terms])
   zero = const(0, node.type.dtype)
   # Where places repeat, every source adds into the zero it lands on, as NumPy's does.
@@ -860,7 +865,7 @@ def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]
   if indices.value is None:
     return runtime_scatter(self, node, coords)
   how = node.attrs["combine"]
-  pull = self.pullback(flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how)
+  pull = self.pullback(flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how, ordered=True)
   zero_base = base.support == frozenset()
 
   def build(v: list) -> RangeNode:
