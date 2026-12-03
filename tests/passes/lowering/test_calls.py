@@ -278,6 +278,7 @@ def test_unrolling_preserves_reduction_order_bitwise(reverse) -> None:
     assert expanded(x).tobytes() == rolled(x).tobytes()
 
 
+@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 def test_small_static_triangle_folds_masked_terms() -> None:
   from scaly.codegen import render_c_source
 

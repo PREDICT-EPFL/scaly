@@ -318,6 +318,7 @@ def test_known_zero_entries_skip_arithmetic_and_still_initialize_outputs(interme
     np.testing.assert_allclose(fn(data), expected, rtol=1e-14, atol=1e-14)
 
 
+@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 def test_known_zeros_in_nested_mapped_calls_use_local_output_coordinates() -> None:
   @sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
   def stage(x):
@@ -342,6 +343,7 @@ def test_known_zeros_in_nested_mapped_calls_use_local_output_coordinates() -> No
   np.testing.assert_allclose(alias, expected.ravel()[2:8], rtol=1e-14, atol=1e-14)
 
 
+@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 def test_known_zero_entries_survive_loop_invariant_hoisting() -> None:
   @sc.function(sc.arg("x", 3), sc.arg("w", 3), outputs=sc.arg("y"))
   def stage(x, w):
