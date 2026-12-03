@@ -38,15 +38,14 @@ def test_a_while_loop_computes_its_invariant_once() -> None:
 
 
 @needs_cc
-@pytest.mark.parametrize("scale", [1e-3], ids=["stops_at_once"])
-def test_a_while_loop_with_an_invariant_matches_numpy(scale: float, range_ir) -> None:
+@pytest.mark.parametrize(("start", "steps"), [(1.0, 200), (0.0, 0)], ids=["runs", "stops_at_once"])
+def test_a_while_loop_with_an_invariant_matches_numpy(start: float, steps: int, range_ir) -> None:
   rng = np.random.default_rng(559)
-  c0, p = rng.normal(size=8) * scale, rng.normal(size=8) * 0.1
-  c = c0.copy()
-  for _ in range(200):
-    if not c.sum() > 1.0:
-      break
-    c = c * 0.5 + np.exp(p * p)
+  c0, p = start + rng.normal(size=8) * 1e-3, rng.normal(size=8) * 0.1
+  c, taken = c0.copy(), 0
+  while taken < 200 and c.sum() > 1.0:
+    c, taken = c * 0.5 + np.exp(p * p), taken + 1
+  assert taken == steps
   np.testing.assert_allclose(roll_while(c0, p), c, rtol=1e-14)
 
 
@@ -87,14 +86,28 @@ def test_a_loop_carries_a_matrix_in_any_declared_layout(loop: str, layout: str, 
   np.testing.assert_allclose(roll(sparse.csr_array(a0), np.array(0.25)), ref, rtol=1e-15)
 
 
-@sc.function(sc.arg("c", ()), sc.arg("a", ()), sc.arg("b", ()), name="dot_step")
-def dot_step(c, a, b):
-  return c - a * b
+# name: (the step on the carry and one product, its NumPy twin)
+_CARRIES = {
+  "sub": (lambda c, t: c - t, lambda c, t: c - t),
+  "add": (lambda c, t: c + t, lambda c, t: c + t),
+  "max": (sc.maximum, max),
+  "min": (sc.minimum, min),
+}
 
 
-@sc.function(sc.arg("c0", ()), sc.arg("a", 9), sc.arg("b", 9), name="backward_dot")
-def backward_dot(c0, a, b):
-  return sc.scan(dot_step, c0, (a, b), length=9)[0]
+def _running(kind: str) -> sc.Function:
+  """A carried loop that folds one product per step into a scalar carry."""
+  step = _CARRIES[kind][0]
+
+  @sc.function(sc.arg("c", ()), sc.arg("a", ()), sc.arg("b", ()), name=f"{kind}_step")
+  def body(c, a, b):
+    return step(c, a * b)
+
+  @sc.function(sc.arg("c0", ()), sc.arg("a", 9), sc.arg("b", 9), name=f"running_{kind}")
+  def running(c0, a, b):
+    return sc.scan(body, c0, (a, b), length=9)[0]
+
+  return running
 
 
 def _stages(fn: sc.Function) -> Sequence[RangeNode]:
@@ -103,17 +116,19 @@ def _stages(fn: sc.Function) -> Sequence[RangeNode]:
   return seen["rangeify"]
 
 
-def test_a_carried_running_sum_becomes_a_reduction() -> None:
-  ops = {n.op for n in toposort(_stages(backward_dot))}
+@pytest.mark.parametrize("kind", _CARRIES)
+def test_a_carried_running_sum_becomes_a_reduction(kind: str) -> None:
+  ops = {n.op for n in toposort(_stages(_running(kind)))}
   assert RangeOp.REDUCE in ops
   assert not any(op.value == "carried_loop" for op in ops)
 
 
 @needs_cc
-def test_a_carried_running_sum_keeps_its_order(range_ir) -> None:
+@pytest.mark.parametrize("kind", _CARRIES)
+def test_a_carried_running_sum_keeps_its_order(kind: str, range_ir) -> None:
   rng = np.random.default_rng(55)
   a, b = rng.normal(size=9), rng.normal(size=9)
   c = 0.75
   for x, y in zip(a, b):
-    c = c - x * y
-  assert backward_dot(np.array(0.75), a, b) == c
+    c = _CARRIES[kind][1](c, x * y)
+  assert _running(kind)(np.array(0.75), a, b) == c

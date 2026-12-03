@@ -186,9 +186,11 @@ def test_a_chain_reading_each_value_twice_lowers_in_linear_time() -> None:
 def test_the_stage_hessian_matches_the_default_lowering(guard: bool, monkeypatch: pytest.MonkeyPatch) -> None:
   rng = np.random.default_rng(452)
   inputs = [rng.normal(size=x.type.shape) * 0.1 + 0.3 for x in as_concrete(_hessian(guard)).inputs]
-  expected = _hessian.__wrapped__(guard)(*inputs)
-  monkeypatch.setattr(aot, "lower_function", lambda fun, *, lanes=1, **kwargs: lower_function_range(fun, vector_width=lanes, **kwargs))
   monkeypatch.setattr(jit, "_index_key", lambda fun, compiler: None)
+  with monkeypatch.context() as default:
+    default.setattr(aot, "lower_function", lower_function)
+    expected = _hessian.__wrapped__(guard)(*inputs)
+  monkeypatch.setattr(aot, "lower_function", lambda fun, *, lanes=1, **kwargs: lower_function_range(fun, vector_width=lanes, **kwargs))
   actual = _hessian.__wrapped__(guard)(*inputs)
   for a, e in zip(actual, expected, strict=True):
     np.testing.assert_allclose(a, e, rtol=1e-12, atol=1e-12)
