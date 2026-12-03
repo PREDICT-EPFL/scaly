@@ -464,7 +464,12 @@ class _Rangeify:
           dtype=reduction.dtype,
         )
         return self.split(substitute(node, {reduction: moved}))
+    scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args[:1] if n.op == RangeOp.REDUCE else n.args)
     scalar_nodes += toposort(pointers)
+    buffer = dest
+    while buffer.op == RangeOp.STAGE:
+      buffer = buffer.args[0]
+    keep_box = buffer.attrs["kind"] == "private" and any(a.op in (RangeOp.STAGE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
     for r in loops:
       n = length(domain_of(r))
       atoms = [
@@ -481,15 +486,16 @@ class _Rangeify:
         membership = np.broadcast_to(evaluate(predicates[0], {r: grid}), (n,))
         if membership.all() or not membership.any():
           return self.split(substitute(node, {predicates[0]: const(bool(membership.all()), dtypes.bool_)}))
-        out = dest
-        for selected in (False, True):
-          entries = np.flatnonzero(membership == selected)
-          if not len(entries):
-            continue
-          piece = self.range(Dense(len(entries)))
-          moved = substitute(node, {r: _from_box(entries, (piece,))})
-          out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
-        return out
+        if not keep_box:
+          out = dest
+          for selected in (False, True):
+            entries = np.flatnonzero(membership == selected)
+            if not len(entries):
+              continue
+            piece = self.range(Dense(len(entries)))
+            moved = substitute(node, {r: _from_box(entries, (piece,))})
+            out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
+          return out
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
         continue
       if (tile := periodic(np.stack(data))) is not None and tile[2] > 1 and tile[1] - tile[0] >= n * 0.75:

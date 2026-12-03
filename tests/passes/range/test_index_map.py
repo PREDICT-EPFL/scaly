@@ -224,4 +224,4 @@ def test_multistage_solver_keeps_index_tables_independent_of_the_horizon(range_i
     source = render_c_source(solve, lanes=1)
     tables = [int(size) for size in re.findall(r"static const (?:u?int\w+|bool) \w+\[(\d+)\]", source)]
     sizes.append(max(tables, default=0))
-  assert sizes == [24, 24, 24]
+  assert sizes == [25, 25, 25]
