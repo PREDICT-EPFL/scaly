@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tracemalloc
 from collections.abc import Sequence
 
 import numpy as np
@@ -86,13 +87,19 @@ def test_a_value_is_never_named_like_a_buffer() -> None:
   assert listing.splitlines()[1] == "  %r1 = range.range dense<4> {axis=loop} : int64"
 
 
-def test_a_chain_deeper_than_the_recursion_limit_prints() -> None:
+def test_a_chain_deeper_than_the_recursion_limit_prints_in_memory_linear_in_its_length() -> None:
   r = range_(1, Dense(4))
   value = index(param("x", 4, dtypes.float64, "input"), r)
   for _ in range(sys.getrecursionlimit()):
     value = alu(ProgramOp.SIN, value)
-  listing = render_range_assembly((stage(param("y", 4, dtypes.float64, "output"), r, value, (r,)),))
+  tracemalloc.start()
+  try:
+    listing = render_range_assembly((stage(param("y", 4, dtypes.float64, "output"), r, value, (r,)),))
+    peak = tracemalloc.get_traced_memory()[1]
+  finally:
+    tracemalloc.stop()
   assert listing.count("range.sin(") == sys.getrecursionlimit()
+  assert peak < 50 * len(listing)
 
 
 def test_casts_constants_and_long_tables_print_whole() -> None:
