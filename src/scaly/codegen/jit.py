@@ -10,6 +10,7 @@ rendering decisions of its own.
 - ``SCALY_CC_OPT`` overrides the optimization flag (default: ``-O2``). Benchmark harnesses that
   compile a baseline at ``-O3`` should set it, so both sides of a comparison get the same level.
 - ``SCALY_VECTOR_LIBM`` selects ``none`` or ``glibc``; unset uses the native recipe.
+- ``SCALY_AVX512=1`` lets native x86-64 builds use AVX-512, which is off by default.
 - ``SCALY_JIT_KEY=verify`` renders a Function even when the index names its library, and raises
   when that library was built from other C, workspace size or link flags than the render gives.
 

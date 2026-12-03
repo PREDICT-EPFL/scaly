@@ -181,11 +181,17 @@ regenerates them. No other failure is acceptable there.
    changes generated C, keep your pull request in draft while another one that regenerates the
    snapshots is ready for review or queued, or is the one your start message says lands first.
    Once that one has merged, fetch and rebase again.
-2. **Prune.** Run `prune-tests` on the tests the branch added or changed, with the issue as
+2. **Simplify.** Read the production code in `git diff origin/main...HEAD` once more for changes
+   that leave less code: inline small helpers used once, narrow functions more general than their
+   callers need, and drop internal checks that an earlier check or a type already guarantees. Keep
+   boundary validation, IR invariants and verifier checks: a check missing in the compiler rarely
+   fails cleanly downstream, it yields a wrong derivative or wrong C. Stay inside the diff. Rerun
+   the affected tests. There may be nothing to simplify.
+3. **Prune.** Run `prune-tests` on the tests the branch added or changed, with the issue as
    context.
-3. **Regenerate the C snapshots, once**, and regenerate the node-ID baseline with the recipe in
+4. **Regenerate the C snapshots, once**, and regenerate the node-ID baseline with the recipe in
    `docs/dev/contributing.md`. Read the snapshot diff line by line.
-4. **Prove it.** Run `wt hook pre-merge --yes`, then add what the change type needs:
+5. **Prove it.** Run `wt hook pre-merge --yes`, then add what the change type needs:
 
    | Change | Also needed |
    |---|---|
@@ -196,10 +202,10 @@ regenerates them. No other failure is acceptable there.
    | Tooling or CI | The changed command run locally where possible, and the pull request's own CI run |
 
    Commit raw measurements, scripts and the snapshot audit under `internal/notes/<topic>_<date>/`.
-5. **Review.** Commit and push everything first: a reviewer reads the committed diff and sees
+6. **Review.** Commit and push everything first: a reviewer reads the committed diff and sees
    nothing else. Then run `cross-review`, giving it the issue, the diff, and `PLAN.md` or, without
    one, your decisions and left-out items.
-6. **Hand over.** Check once more that no other pull request that regenerates the snapshots has
+7. **Hand over.** Check once more that no other pull request that regenerates the snapshots has
    become ready in the meantime. Delete `PLAN.md` in the last commit, write the description below,
    and mark the pull request ready. Check that the issue's status is now In review.
 
