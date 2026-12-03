@@ -74,7 +74,8 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 - Vectorizing a promoted add or sub reduction reassociates it; a sub becomes an add of negated terms
   with the same initial value. Width 1 and explicitly ordered reductions keep sequential order.
   `test_a_carried_running_sum_keeps_its_order` therefore pins exact order at width 1 only, as #559
-  promises; it had passed at 8 lanes because its data happened to round the same way.
+  promises (maintainer's decision). It passed at 8 lanes only because its 9 trips are under the
+  `2 * width` threshold, so the sum was never split.
 - A shared nest selects at most one `VECTOR` axis, even when its stages would prefer different ones.
 - A static `SELECT` may sit in a vector body only when every range of its condition is `UNROLL`, so
   expansion removes it. Every floating value in a mapped helper has one dtype, constants included.
