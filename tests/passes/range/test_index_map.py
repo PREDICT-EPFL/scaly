@@ -82,6 +82,17 @@ def test_a_boolean_stage_keeps_an_invertible_write_domain() -> None:
   assert [n for n in toposort((result,)) if n.op == RangeOp.STAGE] == [result]
 
 
+def test_a_private_copy_drops_its_unit_loop_before_stage_removal() -> None:
+  fn = sc.function(sc.arg("x", 1))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(1))
+  source = param("x", 1, dtypes.float64, "input")
+  producer = compiler.split(stage(param("t", 1, dtypes.float64, "private"), r, index(source, r), (r,)))
+  root = stage(param("y", 1, dtypes.float64, "output"), const(0), index(producer, 0), ())
+  (result,) = remove_stage((root,))
+  assert [n for n in toposort((result,)) if n.op == RangeOp.STAGE] == [result]
+
+
 def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
   fn = sc.function(sc.arg("x", 16))(lambda x: x)
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())

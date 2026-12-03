@@ -422,17 +422,19 @@ class _Rangeify:
     if any(length(domain_of(r)) == 0 for r in node.args[3:]):
       return node
     node = self.simplify(node)
+    dest, position, value, *loops = node.args
+    if unit := {r: const(0) for r in loops if length(domain_of(r)) == 1}:
+      moved = substitute(node, unit)
+      return self.split(stage(dest, moved.args[1], moved.args[2], [r for r in loops if r not in unit]))
     # Stage removal needs an affine write box to inline predicates at their reads.
     if node.dtype == dtypes.bool_:
       return node
-    dest, position, value, *loops = node.args
+    if dest.op == RangeOp.PARAM and dest.attrs["kind"] == "private" and value.op == RangeOp.INDEX:
+      return node
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args)
     arithmetic = [a for a in scalar_nodes if a.dtype.is_floating and isinstance(a.op, ProgramOp) and a.op != ProgramOp.SELECT]
     for r in loops:
       n = length(domain_of(r))
-      if n == 1:
-        moved = substitute(node, {r: const(0)})
-        return self.split(stage(dest, moved.args[1], moved.args[2], [q for q in loops if q is not r]))
       atoms = [
         a
         for a in scalar_nodes
@@ -510,9 +512,9 @@ class _Rangeify:
     """The coordinates a staged value is computed at: the entries its readers read, when they are
     known statically and are not all of them, else its whole domain.
 
-    Tensor selections keep their axes so stage removal can substitute them at their reads.
+    Pointwise tensors keep their axes so stage removal can substitute them at their reads.
     """
-    if node.op == ExprOp.SELECT and len(node.type.storage_shape) > 1:
+    if node.op in ELEMENTWISE and len(node.type.storage_shape) > 1:
       return self.fresh(node)
     if WHOLE not in asked:
       try:
