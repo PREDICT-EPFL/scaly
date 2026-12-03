@@ -139,6 +139,9 @@ class _Rangeify:
     self.symbols, self.residuals = symbols, residuals
     self.specialize = specialize
     self.support_of = (lambda node: node.support) if argument_support is None else specialize_support(fun, argument_support, OP_INFO, is_map)
+    self.specialized = argument_support is not None and any(
+      support is not None and len(support) < formal.type.storage_size for formal, support in zip(fun.inputs, argument_support, strict=True)
+    )
     self.memo: dict[RangeNode, RangeNode] = {}
     self.ranges = 0
     self.params = {
@@ -899,7 +902,7 @@ def _gather(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
 
 def _reduce(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   src = node.args[0]
-  if (support := self.support_of(src)) is not None and len(support) < src.size:
+  if self.specialized and (support := self.support_of(src)) is not None and len(support) < src.size:
     if not support:
       domain = math.prod(src.shape[axis] for axis in node.attrs["axes"])
       return [], lambda v: const(0, node.type.dtype) if domain else identity(node.attrs["kind"], node.type.dtype)

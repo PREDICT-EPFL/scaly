@@ -3,9 +3,11 @@
 import numpy as np
 import pytest
 import scaly as sc
+from scipy import sparse
 
 from scaly.codegen import render_c_module
 from scaly.ir.program import ProgramOp, walk_program
+from scaly.ir.types import CanonicalPattern
 
 
 def _arithmetic(node):
@@ -109,3 +111,28 @@ def test_supported_reductions_include_absent_zeros(range_ir, kind):
 
   x = np.array([[-1.0, -2, -3, -4], [-1.0, -2, -3, -4], [1.0, 2, 3, 4]])
   np.testing.assert_allclose(host(x), getattr(np, kind)(x * mask, axis=1))
+
+
+@pytest.mark.parametrize("kind", ["max", "min"])
+def test_specialized_scalar_sparse_extrema_keep_outer_coordinates(range_ir, kind):
+  pattern = CanonicalPattern((3, 4), (0, 0, 1, 2), (0, 2, 1, 3))
+  mask = np.array([1.0, 0, 1, 1])
+  axes = (None, 0, -1, ())
+  build, arg = (sc.max, sc.argmax) if kind == "max" else (sc.min, sc.argmin)
+  reference, arg_reference = (np.max, np.argmax) if kind == "max" else (np.min, np.argmin)
+
+  @sc.function(sc.arg("x", 4), name="scalar_support_extrema")
+  def inner(x):
+    source = sc.pack(x, pattern).scalar()
+    return tuple((build(source, axis=axis, keepdims=True), arg(source, axis=axis if axis != () else 1, keepdims=True)) for axis in axes)
+
+  @sc.function(sc.arg("x", 4), name="scalar_support_extrema_host")
+  def host(x):
+    return tuple(tuple(value.block() for value in pair) for pair in inner(x * mask))
+
+  for x in (np.array([-1.0, 2, 0, -3]), np.array([np.nan, 2, 0, np.nan])):
+    dense = np.zeros(pattern.shape)
+    dense[pattern.rows, pattern.cols] = x * mask
+    for (value, index), axis in zip(host(x), axes, strict=True):
+      np.testing.assert_equal(value.toarray() if sparse.issparse(value) else value, reference(dense, axis=axis, keepdims=True))
+      np.testing.assert_equal(index, arg_reference(dense, axis=axis if axis != () else 1, keepdims=True))
