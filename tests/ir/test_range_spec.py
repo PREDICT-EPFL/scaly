@@ -13,6 +13,8 @@ from scaly.ir.layout import sparse_layout
 from scaly.ir.program import ProgramOp
 from scaly.ir.range import (
   AxisType,
+  Carried,
+  RangeGraph,
   Compressed,
   Dense,
   RangeNode,
@@ -186,3 +188,37 @@ def test_lowering_verifies_the_stages_before_bufferizing(monkeypatch: pytest.Mon
   fn = sc.function(sc.arg("x", 4), name="unverified")(lambda x: x.sin())
   with pytest.raises(VerifyError, match="'range-scope'"):
     range_passes.lower_function_range(fn)
+
+
+def test_promoted_runtime_sum_accepts_vector_lanes() -> None:
+  r = range_(3, Carried(8, trip=True), const(6), const(2), axis_type=AxisType.VECTOR)
+  verify_range((_write(reduce("add", const(1.0, f64), (r,))),))
+
+
+def test_ordered_runtime_sum_rejects_vector_lanes() -> None:
+  r = range_(3, Carried(8, trip=True), const(6), axis_type=AxisType.VECTOR)
+  total = RangeNode(RangeOp.REDUCE, (const(0.0, f64), const(1.0, f64), r), {"kind": "add", "ordered": True}, dtype=f64)
+  _rejects(_write(total), "reduce", "reduce-operands")
+
+
+def test_carried_loop_rejects_vector_lanes() -> None:
+  carry = param("carry", 1, f64, "input")
+  result = param("next", 1, f64, "output")
+  graph = RangeGraph((carry,), (result,), (stage(result, const(0), index(carry, 0), ()),))
+  output = param("loop_output", 1, f64, "private")
+  loop = RangeNode(
+    RangeOp.CARRIED_LOOP,
+    (carry,),
+    {
+      "kind": "loop",
+      "invocation": "carried",
+      "outputs": ((0, output),),
+      "output": 0,
+      "size": 1,
+      "range": range_(3, Carried(8), axis_type=AxisType.VECTOR),
+      "body": graph,
+      "cond": None,
+    },
+    dtype=f64,
+  )
+  _rejects(_write(index(loop, 0)), "carried_loop", "carried-loop-operands")

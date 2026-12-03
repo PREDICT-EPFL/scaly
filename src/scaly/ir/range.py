@@ -86,7 +86,7 @@ class Mapped:
 
 @dataclass(frozen=True, slots=True)
 class Carried:
-  """Sequential steps, bounded by ``length`` and optionally stopped by a trip count or condition."""
+  """Bounded steps, optionally stopped by a trip or condition; a promoted sum has no carry dependency left."""
 
   length: int
   trip: bool = False
