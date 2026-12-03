@@ -254,7 +254,7 @@ class _Bufferize:
     if len(inputs) > nc + len(starts):
       trip = p.load(_view(inputs[-1], p.const_int(0)))
       count = ProgramNode(ProgramOp.MINIMUM, (ProgramNode(ProgramOp.MAXIMUM, (trip, p.const_int(0)), dtype=dtypes.int64), count), dtype=dtypes.int64)
-    name = self.names.allocate("it")
+    name = self.names.allocate("i_loop" if isinstance(domain_of(attrs["range"]), Carried) else "it")
     it = p.var(name)
     k = p.sub(p.sub(count, p.const_int(1)), it) if attrs["reverse"] else it
     slots = [self.scratch(buf.dtype, (length_ + 1 if j in trajectories else 2) * carry_sizes[j]) for j, buf in enumerate(inputs[:nc])]
