@@ -655,7 +655,7 @@ class _Rangeify:
       out = []
       for arg, (_, mask) in looked:
         x = const(0, arg.type.dtype) if mask is never else next(it)
-        out.append(x if mask is None or mask is never else alu(ProgramOp.SELECT, mask, x, const(0, x.dtype)))
+        out.append(x if mask is None or mask is never else RangeNode(ProgramOp.SELECT, (mask, x, const(0, x.dtype)), {"absent": True}, dtype=x.dtype))
       return build(out)
 
     return [(arg, c) for arg, (c, mask) in looked if mask is not never], masked

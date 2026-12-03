@@ -222,6 +222,14 @@ def test_a_table_of_signed_zeros_keeps_each_sign(range_ir) -> None:
 
 
 @needs_cc
+def test_a_written_zero_adds_its_sign(range_ir) -> None:
+  """Only an absent sparse entry may drop out of a sum; this zero used to vanish and leave -0.0."""
+  mask = sc.const(np.array([True, False]))
+  fn = sc.function(sc.arg("x", 2), sc.arg("y", 2), name="written_zero")(lambda x, y: 1.0 / (sc.where(mask, x, 0.0) + y))
+  np.testing.assert_array_equal(fn(np.ones(2), np.full(2, -0.0)), [1.0, np.inf])
+
+
+@needs_cc
 def test_an_empty_pattern_under_a_transpose_reads_as_zero(range_ir) -> None:
   """A slot over no stored entries used to be read from an empty row table."""
   empty = TensorType((3, 5), dtypes.float64, pattern=CanonicalPattern((3, 5), (), ()))

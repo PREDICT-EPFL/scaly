@@ -461,10 +461,10 @@ SIMPLIFY: PatternMatcher[RangeNode] = PatternMatcher(
 
 
 def rebuild(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
-  # A masked-out operand adds nothing. Explicit scatter initializers still add signed zero.
-  if node.op == ProgramOp.ADD and node.dtype.is_floating:
+  # An absent sparse entry adds nothing, while a written zero still adds its sign.
+  if node.op == ProgramOp.ADD:
     for old, a, b in ((node.args[0], args[0], args[1]), (node.args[1], args[1], args[0])):
-      if old.op == ProgramOp.SELECT and is_const(a) and a.attrs["value"] == 0:
+      if old.attrs.get("absent") and is_const(a) and a.attrs["value"] == 0:
         return b
   return RangeNode(node.op, args, node.attrs, dtype=node.dtype)
 
