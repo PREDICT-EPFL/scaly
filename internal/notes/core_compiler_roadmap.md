@@ -322,7 +322,6 @@ Milestone 2: the loop compiler
   tensor       #66 axis reductions (after #45) -> #67 batched matmul -> #68 einsum
   fusion       #69 lowering-time fusion, sparse-aware (after #29, #45, #46, #68)
                -> #71 lanes and block callees (after #55)
-               then #73 reverse keeps the call boundary -> #90 the primal shared with its derivative
                #75 demanded entries (after #40), designed with #69
 
 Milestone 3: control flow, dense and sparse linear algebra, and generated solvers
@@ -350,8 +349,11 @@ Added to 0.2.0 on 2026-11-19
   #509 float32 and int32 statuses in scaly.linalg (before #205 and #206)
   #470 unrolling loops with inner trip counts and indices from constant tables (before #496)
 
+Outside the release, independently of the loop compiler
+  #58 Function-level jvp/vjp -> #59 npmpc example and guide
+  #73 reverse call boundaries and primal reuse, #375 forward helpers, #435 finite derivatives
+
 In a capability milestone, with no place in this order yet
-  #58 Function-level jvp/vjp -> #59 npmpc example and guide (Loop compiler);
   #78 checked builds (after #35, #77; Control flow support)
 
 Then #109, the GPU milestone definition.
@@ -631,7 +633,7 @@ IPM solvers, with the digest about 1% of a render.
 
 ## One AD engine
 
-0.1.0, except [#73], which follows [#71] in milestone 2. The maintainer's four-step plan, with the
+0.1.0, except [#73], which can land independently of the loop compiler release. The maintainer's four-step plan, with the
 details filled in.
 
 **[#15]. The differential harness, before any change.** A parameterized test under `tests/ad/`
@@ -738,7 +740,7 @@ forward over forward, and a solve whose derivative reuses its factorization. Dev
 implicit-rule gradient of a solve 5.6 times faster than differentiating through the steps, and
 exact.
 
-**[#73]. Reverse mode keeps the call boundary.** Milestone 2, after [#71]. Reverse mode through
+**[#73]. Reverse mode keeps the call boundary.** Reverse mode through
 `CALL` inlines the callee's adjoint by substitution today, so no call survives. Emit one adjoint
 helper call per invocation instead, sharing the cotangents of sibling outputs, and route map
 adjoints through the accumulating scatter, which also handles stride-0 and overlapping windows.
