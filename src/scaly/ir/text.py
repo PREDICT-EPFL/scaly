@@ -192,7 +192,7 @@ def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = Non
     if n.op == RangeOp.CONST and "values" not in n.attrs:
       text[n] = _join(n, parts)
       continue
-    if n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE, RangeOp.CONST) or uses[n] > 1:
+    if n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE, RangeOp.CONST, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD) or uses[n] > 1:
       prefix = "r" if n.op == RangeOp.RANGE else "k" if n.op == RangeOp.CONST else ""
       while (ref := f"%{prefix}{counts[prefix]}") in buffers:
         counts[prefix] += 1
@@ -262,6 +262,10 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeN
   if n.op == RangeOp.STAGE:
     dest, position, value, *ranges = n.args
     return ["range.stage ", operand(dest), "[", operand(position), "] = ", operand(value), f" {over(ranges)}" if ranges else ""]
+  if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
+    keys = ("outer", "result") if n.op == RangeOp.SPARSE_CONTRACT else ("combine", "mode")
+    args = [part for arg in n.args for part in (", ", operand(arg))][1:]
+    return [f"range.{n.op.value} (", *args, ") {" + ", ".join(f"{k}={n.attrs[k]}" for k in keys) + "}"]
   if n.op == ProgramOp.CAST:
     return [f"range.cast<{n.dtype.name}>(", operand(n.args[0]), ")"]
   return [f"range.{n.op.value}(", *[part for arg in n.args for part in (", ", operand(arg))][1:], ")"]

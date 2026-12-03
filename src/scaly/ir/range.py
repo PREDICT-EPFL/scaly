@@ -34,6 +34,8 @@ class RangeOp(StrEnum):
   INDEX = "index"  # read ``source`` at one flat integer position
   REDUCE = "reduce"  # combine ``body`` over ``ranges`` with ``kind``
   STAGE = "stage"  # write ``value`` at ``position`` into ``dest`` over ``ranges``
+  SPARSE_CONTRACT = "sparse_contract"
+  SCATTER_ADD = "scatter_add"
 
 
 class AxisType(StrEnum):
@@ -172,6 +174,21 @@ def identity(kind: str, dtype: DType) -> RangeNode:
 def stage(dest: RangeNode, position: RangeNode, value: RangeNode, ranges: Iterable[RangeNode]) -> RangeNode:
   """Write ``value`` at ``position`` of ``dest``'s buffer at every point of ``ranges``, outermost first."""
   return RangeNode(RangeOp.STAGE, (dest, position, value, *ranges), dtype=value.dtype)
+
+
+def sparse_contract(regions: Iterable[RangeNode], *, outer: int = 0, result: int = 0) -> RangeNode:
+  """Run store regions in order inside their shared ``outer`` ranges, returning ``result``'s buffer.
+
+  The regions bind their complete ranges, including the shared prefix. Together they describe
+  initialization, stored-entry accumulation and extraction without exposing partial writes to readers.
+  """
+  regions = tuple(regions)
+  return RangeNode(RangeOp.SPARSE_CONTRACT, regions, {"outer": outer, "result": result}, dtype=regions[result].dtype)
+
+
+def scatter_add(initial: RangeNode, updates: RangeNode, *, combine: str, mode: str) -> RangeNode:
+  """Initialize a buffer, then apply ``updates`` in source order, including repeated destinations."""
+  return RangeNode(RangeOp.SCATTER_ADD, (initial, updates), {"combine": combine, "mode": mode}, dtype=initial.dtype)
 
 
 _PREDICATES = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE, ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT, ProgramOp.ISFINITE})

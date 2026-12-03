@@ -52,6 +52,7 @@ from ...ir.range import (
 from ...ir.support import index_entries, reduce_entries
 from ...ir.types import dtypes, stored_indices
 from .index_map import fan_in, periodic, runs
+from .contract import sparse_product, runtime_scatter
 from .symbolic import bounds, evaluate, from_box, is_table, ranges, simplify, static, substitute
 
 type Coords = tuple[RangeNode, ...]
@@ -451,7 +452,7 @@ def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Bu
 def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   base, indices, values = node.args
   if indices.value is None:
-    raise Unsupported("a scatter at runtime indices lands in #559")
+    return runtime_scatter(self, node, coords)
   how = node.attrs["combine"]
   pull = self.pullback(_flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how)
   zero_base = base.support == frozenset()
@@ -501,7 +502,7 @@ def _reduce(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
 def _matmul(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   x, y = node.args[:2]
   if len(node.args) > 2 or "sampled" in node.attrs or x.type.pattern is not None or y.type.pattern is not None:
-    raise Unsupported("a product with a sparse operand lands with SPARSE_CONTRACT in #559")
+    return sparse_product(self, node, coords)
   batch = node.shape[: len(node.shape) - (len(x.shape) > 1) - (len(y.shape) > 1)]
   outer, rest = coords[: len(batch)], iter(coords[len(batch) :])
   i = (next(rest),) if len(x.shape) > 1 else ()

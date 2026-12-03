@@ -302,10 +302,10 @@ def _pushforward_rule(expr: Expr, d: Sequence[Expr], nseed: int, callee: str) ->
 
 
 def _jvp_many_matmul_left(x: Expr, y: Expr, dx: Expr, nseed: int) -> Expr:
-  if x.type.pattern is not None:
+  unbatched = max(len(x.shape), len(y.shape)) <= 2
+  if unbatched and x.type.pattern is not None:
     return to_dense((dx * y).sum(axis=2)) if len(y.shape) == 1 else stack(dx[i] @ y for i in range(nseed))
-  # Keep folded seeds for stored kernels until #403 adds batched sparse products.
-  if y.type.pattern is not None:
+  if unbatched and y.type.pattern is not None:
     if len(x.shape) == 1:
       return dx @ y
     m, k = x.shape
@@ -317,9 +317,10 @@ def _jvp_many_matmul_left(x: Expr, y: Expr, dx: Expr, nseed: int) -> Expr:
 
 
 def _jvp_many_matmul_right(x: Expr, y: Expr, dy: Expr, nseed: int) -> Expr:
-  if y.type.pattern is not None:
+  unbatched = max(len(x.shape), len(y.shape)) <= 2
+  if unbatched and y.type.pattern is not None:
     return to_dense((x.reshape((1, x.size, 1)) * dy).sum(axis=1)) if len(x.shape) == 1 else stack(x @ dy[i] for i in range(nseed))
-  if x.type.pattern is not None:
+  if unbatched and x.type.pattern is not None:
     if len(y.shape) == 1:
       return (x @ dy.T).T
     k, n = y.shape

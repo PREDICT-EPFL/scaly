@@ -47,7 +47,10 @@ _CASES = {
 
 def _function(name: str) -> tuple[sc.Function, tuple[sc.TensorType | tuple[int, ...], ...]]:
   types, body, _ = _CASES[name]
-  fn = sc.function(*(sc.arg(f"x{k}", t) for k, t in enumerate(types)), name=f"batched_{name}")(lambda *xs: body(*xs).block())
+  fn = sc.function(
+    *(sc.arg(f"x{k}", t, layout="csr") if isinstance(t, sc.TensorType) else sc.arg(f"x{k}", t) for k, t in enumerate(types)),
+    name=f"batched_{name}",
+  )(lambda a, b: body(a, b).block())
   return fn, types
 
 
