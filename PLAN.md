@@ -27,7 +27,7 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | 1b. Substitution scans | 4 (12×12 stage solve and banded solves at the budget orders straight-line; seed-pair callee parity) | `passes/range/expand.py`, `_unroll` in `schedule.py`, a new Range IR test for the procedure-shaped checks | merged; seed-pair callee left for Part 4 |
 | T. Port harvested tests | 2, 3, 4, harvested slice 1–3 | new files `tests/passes/range/test_vectorize.py`, `tests/passes/range/test_schedule.py` | merged: 76 of 98 cases fail for the issue's reasons |
 | 2. Vectorization (starts after Part 1 merges, since both edit `bufferize.py`) | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | merged; 23 cases left for Part 3 |
-| 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting; the 23 cases Part 2 left (strided operand staging, transpose copy, Gram batching, transpose deferral, affine boxes, DIV/MOD in the plain stage Hessian) | `schedule.py` staging, `bufferize.py` | next |
+| 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting; the 23 cases Part 2 left (strided operand staging, transpose copy, Gram batching, transpose deferral, affine boxes, DIV/MOD in the plain stage Hessian) | `schedule.py` staging, `bufferize.py` | merged |
 | 4. Callee support specialization | `test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs` (240 operations, 60 allowed): a `.block()` callee specialized to the zero support of its arguments | `rangeify.py`, `lower_function_range` | next, parallel with 3 |
 | 5. Lowering-time profile | the Risks entry | measurements only, no edits | done |
 | 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py`, `rangeify.py` | after 3 and 4 merge |
@@ -79,6 +79,15 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 - With `vector_width="auto"`, helpers take their width from the C macros, while scalar partial
   reductions plan for four accumulators. On AVX-512 hardware reductions therefore stay narrower than
   helpers; Part M shows whether that costs anything.
+
+- A strided read-only operand of a vectorized contraction is staged into chunk-local storage so the
+  reduction reads it at unit stride; per-row summation order and broadcast weights stay as they were.
+- A reused strided transpose operand is copied when the vectorized output axis runs at least one full
+  vector group; inside a vectorized mapped axis the contraction runs at width 1 and skips the copy.
+- Loop-invariant values are computed in the outermost scope that binds all their ranges, except that
+  reads stay inside a range that may be empty.
+- Adjacent translated affine boxes merge, and vectorized mapped helpers keep their multidimensional
+  coordinates, so no integer `DIV`/`MOD` decodes an index inside them.
 
 - Scalarization budgets: 4,096 scalar operations per nest, 256 for a static carried loop's
   operations and result stores. `"auto"` width counts as 4 lanes when deciding whether a dense axis
@@ -133,4 +142,4 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Subagents
 
-Parts 1, T, 1b and 2 merged. Running in worktrees on `gpt-6.1-sol` (xhigh, priority): Part 3 and Part 4, from 83db431a.
+Parts 1, T, 1b and 2 merged. Part 3 merged. Running: Part 4, from 83db431a.
