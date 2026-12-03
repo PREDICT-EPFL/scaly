@@ -83,7 +83,38 @@ class _Bufferize:
       elif node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         self.control(node)
       self.done.add(node)
-    return self.top.statements
+    return self.share(self.top.statements)
+
+  def share(self, statements: Sequence[ProgramNode]) -> list[ProgramNode]:
+    """Name shared values in consecutive stores that do not read an earlier store's destination."""
+    result: list[ProgramNode] = []
+    stores: list[ProgramNode] = []
+    written: set[str] = set()
+
+    def flush() -> None:
+      if stores:
+        declarations, values_ = schedule_values([a for s in stores for a in (s.args[0].args[0], s.args[1])], self.scalars)
+        result.extend(declarations)
+        for at, s in enumerate(stores):
+          view = ProgramNode(s.args[0].op, (values_[2 * at],), s.args[0].attrs, dtype=s.args[0].dtype)
+          result.append(p.store(view, values_[2 * at + 1]))
+        stores.clear()
+        written.clear()
+
+    for stmt in statements:
+      if stmt.op == ProgramOp.STORE:
+        reads = {n.args[0].attrs["buffer"] for n in p.walk_program(stmt) if n.op == ProgramOp.LOAD}
+        if reads & written:
+          flush()
+        stores.append(stmt)
+        written.add(stmt.args[0].attrs["buffer"])
+      else:
+        flush()
+        if stmt.op == ProgramOp.FOR:
+          stmt = ProgramNode(stmt.op, (stmt.args[0], *self.share(stmt.args[1:])), stmt.attrs, dtype=stmt.dtype)
+        result.append(stmt)
+    flush()
+    return result
 
   def buffer(self, node: RangeNode) -> ProgramNode:
     """The buffer a ``PARAM``, or a chain of stages writing one, refers to, declared at first use if private."""
@@ -115,8 +146,7 @@ class _Bufferize:
       at, stored = self.lower(position, scopes), self.lower(value, scopes)
       if combine != "set":
         stored = combine_reduction(p.load(_view(target, at)), stored, combine)
-      declarations, (at, stored) = schedule_values([at, stored], self.scalars)
-      scopes[-1].statements.extend([*declarations, p.store(_view(target, at), stored)])
+      scopes[-1].statements.append(p.store(_view(target, at), stored))
 
     self.nest(loops[skip:], [self.top] if scopes is None else scopes, store)
 

@@ -4056,7 +4056,8 @@ tests/ir/test_range_control.py::test_a_malformed_call_reports_its_boundary_rule[
 tests/ir/test_range_control.py::test_a_malformed_call_reports_its_boundary_rule[attrs6]
 tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain0-loop-args0]
 tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain1-loop-args1]
-tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain2-carried-args2]
+tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain2-vector-args2]
+tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain3-carried-args3]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-add-scalar-operands0]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-add-scalar-operands1]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-add-scalar-operands2]
@@ -4093,6 +4094,7 @@ tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-reduce-reduce-operands1]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-reduce-reduce-operands2]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-reduce-reduce-operands3]
+tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-reduce-reduce-operands4]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-select-scalar-operands]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-stage-range-scope0]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-stage-range-scope1]
@@ -4107,6 +4109,7 @@ tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-var-op-in-dialect]
 tests/ir/test_range_spec.py::test_a_phase_spec_adds_its_own_rules
 tests/ir/test_range_spec.py::test_lowering_verifies_the_stages_before_bufferizing
+tests/ir/test_range_spec.py::test_scheduled_axes_verify_until_expansion
 tests/ir/test_shape_helpers.py::test_reshape_helpers_lower_without_workspace
 tests/ir/test_shape_helpers.py::test_shape_helpers_invalid_inputs
 tests/ir/test_shape_helpers.py::test_shape_helpers_numpy_and_gradient[broadcast_to]
@@ -5116,6 +5119,16 @@ tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_v
 tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.carried_loop carried<]
 tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.scatter_add]
 tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.sparse_contract]
+tests/passes/range/test_expand.py::test_a_compressed_unroll_keeps_a_runtime_call_as_a_read
+tests/passes/range/test_expand.py::test_a_compressed_unroll_waits_for_its_outer_point
+tests/passes/range/test_expand.py::test_a_constant_zero_mask_expands_even_when_the_axis_fits_vectors
+tests/passes/range/test_expand.py::test_a_fixed_dense_body_keeps_its_loop_above_the_budget
+tests/passes/range/test_expand.py::test_a_long_stage_chain_keeps_its_earlier_writes
+tests/passes/range/test_expand.py::test_an_empty_unroll_stage_stays_an_empty_write
+tests/passes/range/test_expand.py::test_an_unreachable_empty_table_read_is_not_evaluated
+tests/passes/range/test_expand.py::test_casting_shared_float_values_keeps_integer_folding_linear
+tests/passes/range/test_expand.py::test_index_folding_keeps_a_loaded_reduction_range_bound
+tests/passes/range/test_expand.py::test_the_budget_counts_reduction_work_at_every_output_point
 tests/passes/range/test_index_map.py::test_a_boolean_stage_keeps_an_invertible_write_domain
 tests/passes/range/test_index_map.py::test_a_long_affine_gather_tables_only_its_short_tail
 tests/passes/range/test_index_map.py::test_a_periodic_multistage_map_loops_over_stages[12]
@@ -6185,9 +6198,11 @@ tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.progr
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.range.bufferize]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.range.contract]
+tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.range.expand]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.range.index_map]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.range.rangeify]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.range.remove_stage]
+tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.range.schedule]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.range.symbolic]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.range]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes]

@@ -107,9 +107,10 @@ def rangeify(
   *,
   symbols: dict[ConcreteFunction, str] | None = None,
   residuals: frozenset[ConcreteFunction] = frozenset(),
+  scalarize: bool = False,
 ) -> list[RangeNode]:
   """The stage writing each output of ``fun``; every other stage precedes them through their reads."""
-  return _Rangeify(fun, inputs, private, symbols or {}, residuals).run(outputs)
+  return _Rangeify(fun, inputs, private, symbols or {}, residuals, scalarize=scalarize).run(outputs)
 
 
 class _Rangeify:
@@ -120,8 +121,15 @@ class _Rangeify:
     private: Callable[[], str],
     symbols: dict[ConcreteFunction, str],
     residuals: frozenset[ConcreteFunction],
+    *,
+    scalarize: bool = True,
   ) -> None:
     self.fun, self.private = fun, private
+    self.scalarize = (
+      scalarize
+      and fun._effective_lowering not in {"block", "opaque"}
+      and (fun._effective_lowering == "scalar" or sum(n.type.storage_size for n in fun.nodes if n.op in ELEMENTWISE) <= 4096)
+    )
     self.symbols, self.residuals = symbols, residuals
     self.memo: dict[RangeNode, RangeNode] = {}
     self.ranges = 0
@@ -183,7 +191,20 @@ class _Rangeify:
           self.staged[node] = self.split(stage(dest, at, value, loops))
         else:
           self.values[node, coords] = value
-    return [self.split(stage(dest, position, self.read(expr, coords), ranges_)) for dest, position, expr, coords, ranges_ in writes]
+    roots = [self.split(stage(dest, position, self.read(expr, coords), ranges_)) for dest, position, expr, coords, ranges_ in writes]
+    return [
+      RangeNode(
+        s.op,
+        s.args,
+        {
+          **s.attrs,
+          "lowering": self.fun._effective_lowering,
+          "sparse": expr.type.pattern is not None or any(a.type.pattern is not None for a in self.fun.inputs),
+        },
+        dtype=s.dtype,
+      )
+      for s, expr in zip(roots, exprs, strict=True)
+    ]
 
   def layout_position(self, node: Expr, coords: Coords, layout: object) -> RangeNode:
     if node.type.pattern is None:
@@ -259,6 +280,8 @@ class _Rangeify:
       siblings = self.used[key]
       used = {int(s.attrs.get("output", 0)): s for s in siblings}
       attrs: dict = {"invocation": self.private(), "kind": node.op.value}
+      hints = {s.lowering for s in siblings}
+      attrs["lowering"] = next((h for h in ("opaque", "block", "scalar") if h in hints), "auto")
       op = RangeOp.CALL
       if node.op == ExprOp.PRINT:
         args = tuple(self.materialize(a) for a in node.args)
@@ -316,6 +339,8 @@ class _Rangeify:
         results = callee.results if callee in self.residuals else callee.outputs
         layouts = (*callee.output_tree.layouts, *(_canonical_layout(r) for r in results[len(callee.outputs) :]))
         attrs["callee"] = self.symbols[callee]
+        if node.op == ExprOp.CALL and not self.effectful(node):
+          attrs["scalar_body"] = self.nested(callee)
       if node.op == ExprOp.LOOP:
         buffers = {i: param(self.private(), max(s.type.storage_size, 1), s.type.dtype, "private") for i, s in used.items()}
       else:
@@ -690,6 +715,11 @@ class _Rangeify:
       if rule is None:
         raise Unsupported(f"Range IR has no rule for {op.value}")
       reads, build = self.sparse_operands(*rule(self, node, self.densify(node, coords)))
+    if self.scalarize and (support := node.support) is not None and len(support) < math.prod(node.shape):
+      mask = np.fromiter((at in support for at in stored_indices(node.type)), dtype=bool, count=node.type.storage_size)
+      valid = index(table(mask), self.position(node, coords))
+      previous = build
+      build = lambda values: alu(ProgramOp.SELECT, valid, previous(values), const(0, node.type.dtype))
     return _Plan([(arg, c if c is WHOLE else tuple(map(self.simplify, c))) for arg, c in reads], build)
 
   def sparse_operands(self, reads: Reads, build: Build) -> tuple[Reads, Build]:

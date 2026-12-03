@@ -29,6 +29,7 @@ from ..program.name_products import name_products
 from ..program.pack_masks import pack_masks
 from ..program.pack_workspace import pack_workspace
 from ..program.prepare_scalar import prepare_scalar_expressions
+from ..program.scalarize import _fold_reorders
 from .bufferize import bufferize
 from .expand import expand_unroll
 from .rangeify import Unsupported, rangeify
@@ -74,7 +75,16 @@ def lower_function_range(
       p.buffer(name, e.type.dtype, e.type.storage_shape or (1,))
       for name, e in zip((*inputs, *outputs), (*normalized.inputs, *normalized.outputs), strict=True)
     ]
-    stages = rangeify(normalized, inputs, outputs, lambda: scope.allocate("t"), symbols=symbols, residuals=residuals)
+    stages = rangeify(
+      normalized,
+      inputs,
+      outputs,
+      lambda: scope.allocate("t"),
+      symbols=symbols,
+      residuals=residuals,
+      scalarize=original is not fun or normalized._effective_lowering == "scalar",
+    )
+    stages = [RangeNode(s.op, s.args, {**s.attrs, "auto_scalarize": original is not fun}, dtype=s.dtype) for s in stages]
     if observe_range is not None and original is fun:
       observe_range("rangeify", stages)
     verify_range(stages)
@@ -104,6 +114,11 @@ def lower_function_range(
           "input_count": len(inputs),
           "lowering": normalized._effective_lowering,
           "scalarize_mode": "disabled",
+          **(
+            {"scalarized": True}
+            if all(n.op in {ProgramOp.STORE, ProgramOp.ASSIGN} for n in body) and (normalized._effective_lowering == "scalar" or original is not fun)
+            else {}
+          ),
           **({"noinline": True} if original.role == "forward" else {}),
           **({"fold_reorders": True} if original is fun and fold_reorders else {}),
         },
@@ -113,6 +128,18 @@ def lower_function_range(
 
   lower(fun)
   prog = p.program(procs)
+  if procs and procs[-1].attrs.get("fold_reorders"):
+    # Move this helper when https://github.com/PREDICT-EPFL/scaly/issues/562 retires scalarize.py.
+    root, specialized = _fold_reorders(
+      procs[-1], {pr.attrs["name"]: pr for pr in procs}, {pr.attrs["name"] for pr in procs if pr.attrs.get("scalarized")}, names
+    )
+    prog = p.program([*procs[:-1], *specialized, root])
+    cleaned = []
+    for pr in prog.args:
+      referenced = {n.attrs["buffer"] for n in walk_program(pr) if n.op == ProgramOp.VIEW}
+      args = tuple(n for n in pr.args if n.op != ProgramOp.BUFFER or "values" not in n.attrs or n.attrs["name"] in referenced)
+      cleaned.append(ProgramNode(pr.op, args, pr.attrs, dtype=pr.dtype))
+    prog = p.program(cleaned)
   externs = tuple(fn for fn in symbols if isinstance(fn, _Extern))
   prog = ProgramNode(
     prog.op,

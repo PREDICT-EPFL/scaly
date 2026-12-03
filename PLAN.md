@@ -23,7 +23,7 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | Part | Examples | Owns | State |
 | --- | --- | --- | --- |
 | 0. Vocabulary and wiring | 4 (axis types, verifier) | `ir/range.py`, `ir/range_spec.py`, `ir/text.py`, `passes/range/{__init__,schedule,expand}.py` skeletons, CI | done (me) |
-| 1. Scalarization | 4 (static carried loops #470/#496, small/sparse/`.scalar()`/width-1 bodies), suite parity on the 22 tests marked `#560` | `passes/range/expand.py`, the `UNROLL` choice in `schedule.py` (`_unroll` function) | not started |
+| 1. Scalarization | 4 (static carried loops #470/#496, small/sparse/`.scalar()`/width-1 bodies), suite parity on the 22 tests marked `#560` | `passes/range/expand.py`, the `UNROLL` choice in `schedule.py` (`_unroll` function) | implemented; checks below |
 | T. Port harvested tests | 2, 3, 4, harvested slice 1–3 | new files `tests/passes/range/test_vectorize.py`, `tests/passes/range/test_schedule.py` | not started |
 | 2. Vectorization | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | after T |
 | 3. Contraction staging and invariant placement | 2, 3, hoisting | `schedule.py` staging, `bufferize.py` | after 2 |
@@ -48,3 +48,37 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 ## Subagents
 
 (none running)
+
+## Scalarization worktree
+
+- [x] Read the settled design and legacy policies; record the 90-failure parity baseline.
+- [x] Implement bounded scalar evaluation and expansion of selected ranges and static carried loops.
+- [x] Carry lowering hints and select UNROLL without consuming dense vector candidates.
+- [x] Name shared scalar values across stores and derive procedure attributes from expansion.
+- [x] Run formatting, lint, types, the assigned Range gates and the default suite; commit focused changes.
+
+The coordinator authorized narrow `bufferize.py` changes for scalar sharing across stores and
+`__init__.py` changes for procedure attributes. Vector emission stays with the next part.
+
+Scalar expansion keeps floating-point operations ordered in static carried loops. It declines
+runtime-dependent bounds, narrow floating stores, effects and blocked callees. Automatic support
+masks use stored coordinates and the existing 4,096-operation estimate. Pure call templates live
+under `scalar_body`, separate from executable nested graphs. Hoisted stages remain stored reads.
+
+The coordinator also authorized temporary reuse of `program.scalarize._fold_reorders` for fully
+expanded procedures. Move that helper when https://github.com/PREDICT-EPFL/scaly/issues/562 retires
+the legacy module. Procedure boundaries in rolled carried bodies and argument-support
+specialization remain with the coordinator. The scalarization worktree must report their failing
+tests, including source-symbol assertions, without changing those boundaries or the tests.
+
+The ten expansion regressions cover empty tables and domains, dependent compressed bounds,
+runtime call reads, long stage chains, reduction scope, constant masks and bounded expansion.
+The assigned Range/core gate has 1,167 passes, two skips and six known failures: the stage procedure
+boundary, the rolled column procedure symbols, the remaining `_reordered` solve names and seed-pair
+argument support. The four sparse PIQP integration regressions pass after preserving runtime reads
+while expanding compressed reductions. The default suite has 5,906 passes and 18 skips. The full
+Range run has 5,860 passes, 53 skips and 11 failures: the six above, four excluded vector cases and
+`test_factors_and_solves_match_scipy[arrow, hub first-amd]`. The last case's symmetric solve is wrong
+only with reorder folding enabled; disabling it restores agreement within 1.12e-16. Reusing the
+helper on the strided `b[:, 0]` copy needs followup outside this part. Formatting, lint and strict
+types pass.
