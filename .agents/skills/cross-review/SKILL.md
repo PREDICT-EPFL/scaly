@@ -43,6 +43,10 @@ differentiation and code generation.
      4. Does every new test check an example or a real bug? Name tests that only show that code
         exists.
      5. When the snapshots were regenerated, is every changed line explained by the change?
+     6. Could the production code be smaller without losing behaviour: a helper used once, a
+        function more general than its callers need, an internal check another one already
+        guarantees? Boundary validation, IR invariants and verifier checks stay. Say "none" when
+        there is nothing.
 
      *Decisions* and *Left out* are in `PLAN.md`. Put them in the brief when the change has none.
    - the standards: `AGENTS.md`, `docs/dev/conventions.md` and `docs/dev/codebase.md`, and
