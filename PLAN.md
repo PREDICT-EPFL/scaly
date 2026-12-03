@@ -32,7 +32,8 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | 5. Lowering-time profile | the Risks entry | measurements only, no edits | done |
 | 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py` | merged; the `rangeify` profile (6b) moved to https://github.com/PREDICT-EPFL/scaly/issues/570 |
 | 7. Lane-width safety | Range IR suite at 2 and 8 lanes, eligibility holes claimed by the outside review, `mapped_support_groups` public | `schedule.py`, `expand.py`, `bufferize.py`, `passes/program/vector.py`, `ir/support.py` | merged |
-| M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | last |
+| 8. Fusion cost and reduction accumulators | 2 (mapped matvec 75–94 µs vs main 26.5 µs), Unbumpercars C = 8 (262 ms vs 0.40 ms) | `remove_stage.py`, reduction planning in `schedule.py` | running |
+| M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | done at 11a5cf6d; matvec and Unbumpercars cells rerun after Part 8 |
 
 ## Decisions
 
@@ -153,6 +154,16 @@ https://github.com/PREDICT-EPFL/scaly/issues/570. Part 7 made `mapped_support_gr
   reproduced as invalid GNU C at 2 and 4 lanes (fixed above); the third, dependent compressed
   output stages, is unreachable because sparse contraction regions are frozen.
 
+- Part M, at 4 lanes against main at 4 lanes: Fatrop M = 6 passes (622 µs against 4,647 µs on
+  main and the 912 µs gate; zero `DIV`/`MOD`; CasADi within 1.1e-14). The mapped and explicit
+  matrix-vector products are within 1.07× of each other, but mapped is 2.8–3.5× slower than main
+  (one accumulator per output row). Gram copies the transpose in every cell. Unbumpercars C = 8
+  is 651× slower than main: `remove_stage` fuses an invariant 256-term dot product into loops it
+  does not depend on. Part 8 fixes both regressions.
+- Example 3's timing pin (fixed 8 lanes matching native 8 lanes) cannot be measured with AVX-512
+  off, where 8 lanes are two 256-bit halves on both branches; the maintainer accepted it as not
+  measurable. Its schedule pin holds.
+
 ## Risks
 
 - Range IR lowering is still slower than the default lowering. After Part 6, on CPU 1 at 4 lanes
@@ -181,5 +192,4 @@ https://github.com/PREDICT-EPFL/scaly/issues/570. Part 7 made `mapped_support_gr
 
 ## Subagents
 
-Parts 1, T, 1b, 2, 3, 4, 6 and 7 merged. Running: Part M (gpt-6.2-sol) at 4 lanes, against main
-also at 4 lanes, from 11a5cf6d; plan posted on https://github.com/PREDICT-EPFL/scaly/pull/568.
+Parts 1, T, 1b, 2, 3, 4, 6, 7 and M merged. Running: Part 8 (gpt-6.2-sol), from f1182873.
