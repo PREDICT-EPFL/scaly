@@ -1,0 +1,139 @@
+"""Stage removal on the Fatrop paper chain's stage Hessian: views, predicates and cheap products are recomputed, not stored."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from functools import cache
+
+import numpy as np
+import pytest
+
+import scaly as sc
+import scaly.codegen.aot as aot
+import scaly.codegen.jit as jit
+from scaly.function.concrete import ConcreteFunction
+from scaly.function.model import as_concrete
+from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.range import RangeNode, RangeOp, toposort
+from scaly.passes.lowering import lower_function
+from scaly.passes.program._common import trip_count
+from scaly.passes.range import lower_function_range
+from scaly.solvers._stage import stage_oracles
+from tests.passes.range.test_rangeify import needs_cc
+
+DIRECTIONS = 42
+STATES = 39
+
+
+@cache
+def _hessian(guard: bool) -> ConcreteFunction:
+  """The M = 6 paper chain of the 2026-11 Fatrop study, over two stages; ``guard`` is December's square-root guard."""
+  m, n = 6, 2
+  nx = 3 * (2 * m + 1)
+
+  @sc.function(sc.arg("left", 3), sc.arg("right", 3))
+  def force(left, right):
+    d = right - left
+    squared = sc.sumsqr(d)
+    norm = sc.where(squared > 0, squared.sqrt(), 0.0) if guard else squared.sqrt()
+    return 1.6 * (1 - 0.0055 / norm) * d
+
+  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
+  def rhs(x, u):
+    pos = sc.concat([sc.const(np.zeros(3)), x[: 3 * (m + 1)]])
+    f = sc.vmap(force, m + 1)(sc.window(pos, 0, 3), sc.window(pos, 3, 3)).ravel()
+    return sc.concat([x[3 * (m + 1) :], u, (f[3:] - f[: 3 * m]) / 0.03 + sc.const(np.tile([0, -9.81, 0], m))])
+
+  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
+  def step(x, u):
+    h = 2 / n
+    k1 = rhs(x, u)
+    k2 = rhs(x + h / 2 * k1, u)
+    k3 = rhs(x + h / 2 * k2, u)
+    k4 = rhs(x + h * k3, u)
+    return x + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+
+  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
+  def cost(x, u):
+    return 25 * sc.sumsqr(x[3 * m : 3 * (m + 1)] - sc.const(np.array([1.0, 0, 0]))) + sc.sumsqr(x[3 * (m + 1) :]) + 0.01 * sc.sumsqr(u)
+
+  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
+  def controls(x, u):
+    return u
+
+  name = f"paper_{'guarded' if guard else 'plain'}"
+  if guard:
+    ocp = sc.DiscreteOCP(N=n, dynamics=step, stage_cost=cost, name=name, u_bounds=(-1, 1))
+  else:
+    ocp = sc.DiscreteOCP(N=n, dynamics=step, stage_cost=cost, name=name, path=(sc.StageConstraint(controls, lo=-1, hi=1),))
+  return stage_oracles(ocp.stage_problem()).hess
+
+
+def _graphs(stages: Sequence[RangeNode]) -> Iterator[tuple[RangeNode, ...]]:
+  """The stages of a graph and of every graph nested in its calls and loops."""
+  stages = tuple(stages)
+  yield stages
+  for node in toposort(stages):
+    if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+      for graph in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
+        if graph is not None:
+          yield from _graphs((*graph.hoisted, *graph.stages))
+
+
+def _private_stages(stages: Sequence[RangeNode]) -> Iterator[tuple[list[RangeNode], set[RangeNode]]]:
+  """Each private buffer's chain of stages, last piece first, with the nodes that read it whole."""
+  for graph in _graphs(stages):
+    nodes = toposort(graph)
+    pieces = {n.args[0] for n in nodes if n.op == RangeOp.STAGE}
+    for last in (n for n in nodes if n.op == RangeOp.STAGE and n not in pieces):
+      chain = [last]
+      while chain[-1].args[0].op == RangeOp.STAGE:
+        chain.append(chain[-1].args[0])
+      if chain[-1].args[0].attrs["kind"] == "private":
+        yield chain, {n for n in nodes if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and last in n.args}
+
+
+def _after_remove_stage(fn: ConcreteFunction) -> Sequence[RangeNode]:
+  seen: dict[str, Sequence[RangeNode]] = {}
+  lower_function_range(fn, observe_range=seen.__setitem__)
+  return seen["remove_stage"]
+
+
+def _product_store_loops(prog: ProgramNode) -> int:
+  """Loops over the directions and states that store one product of two loads into a private buffer."""
+  privates = {n.attrs["name"] for n in walk_program(prog) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"}
+  count = 0
+  for loop in (n for n in walk_program(prog) if n.op == ProgramOp.FOR and trip_count(n.args[0]) == DIRECTIONS * STATES):
+    for stmt in loop.args[1:]:
+      if stmt.op == ProgramOp.STORE and stmt.args[0].attrs["buffer"] in privates and stmt.args[1].op == ProgramOp.MUL:
+        count += all(a.op in (ProgramOp.LOAD, ProgramOp.VAR) for a in stmt.args[1].args)
+  return count
+
+
+def test_the_stage_hessian_keeps_its_link_products_fused() -> None:
+  fn = _hessian(guard=False)
+  assert _product_store_loops(lower_function(fn)) == 24
+  assert _product_store_loops(lower_function_range(fn)) == 0
+  copies = [chain for chain, whole in _private_stages(_after_remove_stage(fn)) if not whole and all(s.args[2].op == RangeOp.INDEX for s in chain)]
+  assert copies == []
+
+
+def _direction_sized(stages: Sequence[RangeNode]) -> int:
+  return sum(chain[-1].args[0].attrs["size"] >= DIRECTIONS * STATES for chain, _ in _private_stages(stages))
+
+
+def test_guarding_the_link_norm_stages_nothing_over_the_directions() -> None:
+  assert _direction_sized(_after_remove_stage(_hessian(guard=True))) <= _direction_sized(_after_remove_stage(_hessian(guard=False)))
+
+
+@needs_cc
+@pytest.mark.parametrize("guard", [False, True], ids=["plain", "guarded"])
+def test_the_stage_hessian_matches_the_default_lowering(guard: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+  rng = np.random.default_rng(452)
+  inputs = [rng.normal(size=x.type.shape) * 0.1 + 0.3 for x in as_concrete(_hessian(guard)).inputs]
+  expected = _hessian.__wrapped__(guard)(*inputs)
+  monkeypatch.setattr(aot, "lower_function", lambda fun, *, lanes=1, **kwargs: lower_function_range(fun, vector_width=lanes, **kwargs))
+  monkeypatch.setattr(jit, "_index_key", lambda fun, compiler: None)
+  actual = _hessian.__wrapped__(guard)(*inputs)
+  for a, e in zip(actual, expected, strict=True):
+    np.testing.assert_allclose(a, e, rtol=1e-12, atol=1e-12)

@@ -405,9 +405,15 @@ def rebuild(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
 
 
 def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode]) -> RangeNode:
-  """``node`` with each range in ``mapping`` replaced by its image, then simplified."""
+  """``node`` with each range in ``mapping`` replaced by its image, then simplified.
+
+  A stage below ``node`` binds its own ranges, which may be the same nodes, so it is left as is.
+  """
+  closed = {n: n for n in toposort(node.args, lambda n: () if n.op == RangeOp.STAGE else n.args) if n.op == RangeOp.STAGE}
   return simplify(
-    rewrite(node, PatternMatcher([Pattern(RangeOp.RANGE, lambda n: n in mapping, lambda n: mapping[n])]), rebuild=rebuild, fixpoint=False)
+    rewrite(
+      node, PatternMatcher([Pattern(RangeOp.RANGE, lambda n: n in mapping, lambda n: mapping[n])]), rebuild=rebuild, fixpoint=False, memo=closed
+    )
   )
 
 
