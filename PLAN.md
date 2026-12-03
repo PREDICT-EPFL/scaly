@@ -24,9 +24,9 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | --- | --- | --- | --- |
 | 0. Vocabulary and wiring | 4 (axis types, verifier) | `ir/range.py`, `ir/range_spec.py`, `ir/text.py`, `passes/range/{__init__,schedule,expand}.py` skeletons, CI | done (me) |
 | 1. Scalarization | 4 (static carried loops #470/#496, small/sparse/`.scalar()`/width-1 bodies), suite parity on the 22 tests marked `#560` | `passes/range/expand.py`, the `UNROLL` choice in `schedule.py` (`_unroll` function), shared scalar naming across stores in `bufferize.py`, proc attrs in `__init__.py` | delegated |
-| T. Port harvested tests | 2, 3, 4, harvested slice 1–3 | new files `tests/passes/range/test_vectorize.py`, `tests/passes/range/test_schedule.py` | delegated |
+| T. Port harvested tests | 2, 3, 4, harvested slice 1–3 | new files `tests/passes/range/test_vectorize.py`, `tests/passes/range/test_schedule.py` | merged: 76 of 98 cases fail for the issue's reasons |
 | 2. Vectorization (starts after Part 1 merges, since both edit `bufferize.py`) | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | after T |
-| 3. Contraction staging and invariant placement | 2, 3, hoisting | `schedule.py` staging, `bufferize.py` | after 2 |
+| 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting | `schedule.py` staging, `bufferize.py` | after 2 |
 | M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | last |
 
 ## Decisions
@@ -44,6 +44,17 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   boundary layout copies into fully expanded callees (the `_reordered` procedures the sparse tests pin).
   #562 deletes `scalarize.py` and must move this function. Alternative: native Range IR layout
   specialization of callees, which belongs with #561's layout work.
+
+- The carried variant of `test_loaded_bound_reduce_splits_only_when_not_carried` uses a carry that
+  is not a sum (`0.5 * c + x`). The harvested `c + x` scan is promoted to a `REDUCE` by #559's
+  carry-to-reduce promotion, and the issue pins that a promoted reduction (`trisolve`'s backward
+  dot) splits into lanes; only a reduction that stays carried must never split. Alternative: keep the
+  harvested scan and stop promoting scans with a runtime trip. Added
+  `test_trisolve_backward_dot_splits_into_lanes` for the promoted case.
+- `test_gram_transpose_switches_the_reduction_schedule` expects a copy at fixed 8 lanes on 8 × 16, as
+  example 3 pins; the harvested test expected none, which was the cliff.
+- Promoted reductions are built `ordered` (and `sub` must be ordered), so the verifier forbids
+  `VECTOR` on them. Part 2 decides when a promoted add/sub may split (design Decision 4).
 
 ## Left out
 

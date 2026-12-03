@@ -306,13 +306,14 @@ def test_loaded_bound_reduce_splits_only_when_not_carried(carried, range_ir):
   cols = np.concatenate([np.arange(n) for n in lengths])
   pattern = CanonicalPattern((9, 19), tuple(rows.tolist()), tuple(cols.tolist()))
 
+  # Halving the carry each step keeps the scan a carried loop: it is not a sum Range IR promotes to a reduction.
   @sc.function(sc.arg("c"), sc.arg("x"), outputs=sc.arg("cn"))
-  def add(c, x):
-    return c + x
+  def step(c, x):
+    return 0.5 * c + x
 
   @sc.function(sc.arg("x", 19), sc.arg("trip", TensorType((), dtypes.int64)))
   def row(x, trip):
-    return sc.scan(add, sc.const(0.0), (x,), length=19, trip=trip)[0]
+    return sc.scan(step, sc.const(0.0), (x,), length=19, trip=trip)[0]
 
   @sc.function(sc.arg("x", TensorType(pattern.shape, pattern=pattern), layout="csr"), outputs=sc.arg("out", 9))
   def loaded_contract(x):
@@ -323,16 +324,18 @@ def test_loaded_bound_reduce_splits_only_when_not_carried(carried, range_ir):
   seen = {}
   program = aot.lower_function(loaded_contract, lanes=4, observe=seen.__setitem__)
   x = sparse.csr_array((np.arange(19, dtype=float), (rows, cols)), shape=pattern.shape)
-  np.testing.assert_array_equal(loaded_contract(x), x.toarray().sum(axis=1))
-  reductions = list(_reductions(main_proc(program)))
-  assert reductions
+  dense = x.toarray()
   if carried:
-    original = list(_reductions(main_proc(seen["lowered"])))
-    assert len(reductions) == len(original) == 1
-    assert [n.args[0].attrs for n in reductions] == [n.args[0].attrs for n in original]
-    assert all(loop.args[0].attrs.get("carried") and loop.args[0].args[2] == p.const_int(1) for loop in reductions)
-    assert not any(n.op == ProgramOp.RANGE and n.attrs["kind"] == RangeKind.VECTOR for loop in reductions for n in walk_program(loop))
+    expected = np.zeros(9)
+    for k in range(19):
+      expected = np.where(k < lengths, 0.5 * expected + dense[:, k], expected)
+    np.testing.assert_array_equal(loaded_contract(x), expected)
+    loops = [n for n in walk_program(main_proc(program)) if n.op == ProgramOp.FOR and n.args[0].attrs.get("carried")]
+    assert loops and all(loop.args[0].args[2] == p.const_int(1) for loop in loops)
+    assert not any(n.op == ProgramOp.RANGE and n.attrs["kind"] == RangeKind.VECTOR for loop in loops for n in walk_program(loop))
     return
+  np.testing.assert_array_equal(loaded_contract(x), dense.sum(axis=1))
+  reductions = list(_reductions(main_proc(program)))
   loops = [n for n in walk_program(program) if n.op == ProgramOp.FOR]
   original = next(n for n in walk_program(main_proc(seen["lowered"])) if n.op == ProgramOp.FOR)
   assert original.args[0] in [n.args[0] for n in loops]
@@ -341,6 +344,33 @@ def test_loaded_bound_reduce_splits_only_when_not_carried(carried, range_ir):
   width = blocks.args[0].args[2].attrs["value"]
   assert width > 1 and tail.args[0].args[2] == p.const_int(1)
   assert len({n.attrs["target"] for n in blocks.args[1:] if n.op == ProgramOp.ASSIGN}) == width
+
+
+@pytest.mark.parametrize("lanes", [1, 4])
+def test_trisolve_backward_dot_splits_into_lanes(lanes, isolated_cache, monkeypatch, range_ir):
+  from scaly import linalg
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  # A hub-first arrow fills its factor in completely, so each backward dot reads a long column of L,
+  # and the factor is too large to unroll.
+  n = 40
+  a = np.eye(n) * n
+  a[0, :] = a[:, 0] = 1.0
+  a[0, 0] = n
+  pattern = sc.SparsityPattern.from_mask(a != 0).canonicalize()[0]
+
+  @sc.function(sc.arg("K", sc.TensorType(a.shape, pattern=pattern)), sc.arg("b", n), outputs=sc.arg("x", n))
+  def solve(K, b):
+    return linalg.solve(K, b, assume="pos", ordering="natural")[0]
+
+  b = np.random.default_rng(71).normal(size=n)
+  np.testing.assert_allclose(solve(sparse.csc_array(a), b), np.linalg.solve(a, b), rtol=1e-12, atol=1e-12)
+  split = [
+    n
+    for n in _reductions(main_proc(aot.lower_function(solve, lanes=lanes)))
+    if n.args[0].args[0].op == ProgramOp.LOAD and n.args[0].args[2].attrs["value"] > 1
+  ]
+  assert bool(split) == (lanes > 1)
 
 
 @pytest.mark.parametrize("lanes", [4, "auto"])
