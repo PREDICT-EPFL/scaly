@@ -64,6 +64,7 @@ class NameScope:
     self.occupied = set(occupied)
     self.parent = parent
     self.header = header
+    self._suffixes: dict[tuple[str, bool, tuple[str, ...]], int] = {}
 
   def child(self, occupied: Iterable[str] = ()) -> NameScope:
     return NameScope(occupied, parent=self, header=self.header)
@@ -93,9 +94,10 @@ class NameScope:
     if not generated and base.startswith("SCALY_"):
       base = "scaly_" + base[6:]
     name = base
-    suffix = 2
     if not generated and self.reserved(name):
       name = base = base + ("_2" if self.header else "_")
+    key = base, generated, suffixes
+    suffix = self._suffixes.get(key, 2)
     while (
       self.contains(name)
       or (not generated and self.reserved(name))
@@ -104,6 +106,7 @@ class NameScope:
       name = f"{base}{'' if base.endswith('_') else '_'}{suffix}"
       suffix += 1
     self.occupied.update((name, *(name + suffix for suffix in suffixes)))
+    self._suffixes[key] = suffix
     return name
 
   def procedure(self, base: str) -> str:

@@ -284,10 +284,14 @@ def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
     sparse = any(s.attrs.get("sparse") for s in roots)
     templates = {n: graph(n.attrs["scalar_body"]) for n in order if "scalar_body" in n.attrs}
     bounded = {}
+    decisions: dict[tuple, bool] = {}
     for n in order:
       if n.op == RangeOp.CARRIED_LOOP and allowed and n.attrs.get("lowering") not in {"block", "opaque"}:
         budget = None if n.attrs.get("lowering") == "scalar" else min(target.unroll_budget, calls.STATIC_LOOP_BUDGET)
-        bounded[n] = _static_loop(n, budget) is not None
+        key = n.attrs["invocation"], n.args, n.attrs["body"], n.attrs["range"], budget
+        if key not in decisions:
+          decisions[key] = _static_loop(n, budget) is not None
+        bounded[n] = decisions[key]
     scalar_kernel = sparse or any(bounded.values()) or any(s.attrs.get("scalar_kernel") for g in templates.values() for s in g.stages)
     selected: set[RangeNode] = set()
     frozen = set()
