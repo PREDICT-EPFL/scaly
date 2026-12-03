@@ -5,15 +5,15 @@ its range domains and constant tables. ``simplify`` rewrites with a small ``Patt
 whose bounds pin one value becomes that constant; sums become canonical affine combinations;
 ``divandmod`` removes a division or remainder whenever bounds and coefficients allow, which is what
 keeps a split range ``f = C * q + r`` free of ``/`` and ``%``; and an integer expression of one
-range that reads a constant table is evaluated once into one table, or into the affine expression
-the table turns out to be.
+box that reads constant tables is evaluated into an affine expression, a tiled map with recursively
+compressed inner maps, or one compact table.
 """
 
 from __future__ import annotations
 
 import math
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from functools import reduce
 
 import numpy as np
@@ -101,6 +101,8 @@ def bounds(node: RangeNode) -> tuple[Bound, Bound]:
 
 
 def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
+  if "bounds" in node.attrs:
+    return node.attrs["bounds"]
   unknown: tuple[Bound, Bound] = (0, 1) if node.dtype == dtypes.bool_ else (-math.inf, math.inf)
   op, args = node.op, node.args
   if is_const(node):
@@ -138,7 +140,7 @@ def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
       return (x0, x1) if x1 < d else (0, d - 1)
     return x0 // d, (x1 // d if x1 < math.inf else math.inf)
   if op in _COMPARE:
-    decided = _COMPARE[op](*b[0], *b[1])
+    decided = _COMPARE[ProgramOp(op)](*b[0], *b[1])
     return unknown if decided is None else (int(decided), int(decided))
   if op == ProgramOp.AND:
     return min(b[0][0], b[1][0]), min(b[0][1], b[1][1])
@@ -274,11 +276,13 @@ def _canonical(node: RangeNode) -> RangeNode | None:
 def _divandmod(node: RangeNode) -> RangeNode | None:
   d = _divisor(node)
   x = node.args[0]
-  if d is None or bounds(x)[0] < 0:
+  if d is None:
     return None
   is_div = node.op == ProgramOp.DIV
   if d == 1:
     return x if is_div else const(0)
+  if bounds(x)[0] < 0:
+    return None
   if bounds(x)[1] < d:
     return const(0) if is_div else x
   if is_div and x.op == ProgramOp.DIV and (inner := _divisor(x)) is not None:
@@ -326,34 +330,137 @@ def _logic(node: RangeNode) -> RangeNode | None:
   return b if is_const(a) and a.attrs["value"] == neutral else a if is_const(b) and b.attrs["value"] == neutral else None
 
 
-def fold_table(node: RangeNode) -> RangeNode | None:
-  """An integer or Boolean node of at most one range that reads a constant table, as one table or affine map.
+def flat(coords: Sequence[RangeNode], shape: Sequence[int]) -> RangeNode:
+  """The row-major position of ``coords`` in ``shape``."""
+  out: RangeNode = const(0)
+  for coord, n in zip(coords, shape, strict=True):
+    out = out * n + coord
+  return out
 
-  The new table is never longer than the longest one read, so folding cannot grow a program."""
-  if node.dtype.is_floating or node.op in (RangeOp.CONST, RangeOp.RANGE):
+
+def unflat(position: RangeNode, shape: Sequence[int]) -> tuple[RangeNode, ...]:
+  """The coordinates of a row-major ``position`` in ``shape``."""
+  if math.prod(shape) == 0:
+    return tuple(const(0) for _ in shape)
+  coords = []
+  stride = math.prod(shape)
+  for n in shape:
+    stride //= n
+    coords.append((position // stride) % n)
+  return tuple(coords)
+
+
+def from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
+  """An exact affine box, a tiled map with recursively compressed inner maps, or a compact table."""
+  if data.dtype == bool:
+    if data.all() or not data.any():
+      return const(bool(data.all()), dtypes.bool_)
+  elif (amap := affine(data)) is not None:
+    base, strides = amap
+    return combine(
+      {r: s for r, s in zip(free, strides, strict=True) if s}, base - sum(s * int(bounds(r)[0]) for r, s in zip(free, strides, strict=True))
+    )
+  for axis, r in enumerate(free):
+    if data.shape[axis] < 2:
+      continue
+    along = np.moveaxis(data, axis, 0)
+    base = along[0]
+    step = along[1].astype(np.int64) - base
+    predicted = base + np.arange(len(along)).reshape((-1,) + (1,) * base.ndim) * step
+    if np.array_equal(along, predicted) and (data.dtype != bool or not step.any()):
+      inner = free[:axis] + free[axis + 1 :]
+      value = from_box(base, inner)
+      return value if not step.any() else value + (r - int(bounds(r)[0])) * from_box(step, inner)
+  if data.ndim == 1:
+    return _tiled(data, free[0] - int(bounds(free[0])[0]))
+  if data.ndim == 2 and data.size:
+    grid = np.arange(data.shape[1])
+    present = data != 0
+    stop = np.where(present, grid + 1, 0).max(axis=1)
+    first = np.where(present, grid, data.shape[1]).min(axis=1)
+    width = int((stop - first).max())
+    start = stop - width
+    if width > 0 and (start >= 0).all():
+      base = data[np.arange(len(data)), start]
+      step = data[np.arange(len(data)), start + 1].astype(np.int64) - base if width > 1 else np.zeros(len(data), dtype=np.int64)
+      hit = (grid >= start[:, None]) & (grid < stop[:, None])
+      predicted = np.where(hit, base[:, None] + (grid - start[:, None]) * step[:, None], 0)
+      if np.array_equal(data, hit if data.dtype == bool else predicted):
+        row, col = free
+        col = col - int(bounds(col)[0])
+        lo = from_box(start, (row,))
+        mask = alu(ProgramOp.AND, col >= lo, col < lo + width)
+        if data.dtype == bool:
+          return mask
+        value = from_box(base, (row,)) + (col - lo) * from_box(step, (row,))
+        return alu(ProgramOp.SELECT, mask, value, const(0))
+  position = const(0)
+  for r, n in zip(free, data.shape, strict=True):
+    position = position * n + (r - int(bounds(r)[0]))
+  return index(table(np.ascontiguousarray(data).reshape(-1)), simplify(position))
+
+
+def _tiled(data: np.ndarray, at: RangeNode) -> RangeNode:
+  """Compress a table on its own domain before composing it with ``at``."""
+  at = simplify(at)
+  if data.dtype == bool:
+    if data.all() or not data.any():
+      return const(bool(data.all()), dtypes.bool_)
+  elif (amap := affine(data)) is not None:
+    base, (stride,) = amap
+    return at * stride + base
+  size = data.size
+  widths = sorted({d for k in range(1, math.isqrt(size) + 1) if size % k == 0 for d in (k, size // k)} - {size})
+  for width in widths:
+    rows = data.reshape(-1, width).astype(np.int64)
+    step = int(rows[1, 0]) - int(rows[0, 0])
+    if (
+      (size >= 32 or len(rows) >= 3 or step == 0)
+      and (data.dtype != bool or step == 0)
+      and np.array_equal(rows, rows[0] + np.arange(len(rows))[:, None] * step)
+    ):
+      value = _tiled(data[:width], at % width)
+      return value if not step else value + (at // width) * step
+  return index(table(data), at)
+
+
+def fold_table(node: RangeNode) -> RangeNode | None:
+  """Compress static table reads and affine compositions on the box of their ranges.
+
+  A table never grows. Larger boxes up to 65,536 points fold only when affine. Other dtypes use
+  exact bit palettes, preserving signed zeros and NaN payloads without floating-point arithmetic.
+  """
+  if node.dtype not in (dtypes.int64, dtypes.bool_) and not _table_read(node) or node.op in (RangeOp.CONST, RangeOp.RANGE):
     return None
+  if _table_read(node) and node.dtype in (dtypes.int64, dtypes.bool_):
+    tiled = _tiled(values(node.args[0]), node.args[1])
+    if tiled is not node:
+      return tiled
   is_static, longest = _facts(node)
   free = ranges(node)
-  if not is_static or not longest or len(free) > 1:
+  if not is_static:
+    return None
+  if not longest and (node.dtype != dtypes.int64 or node.op not in _SCALARS or all(t.op == RangeOp.RANGE for t in linear(node)[0])):
     return None
   if not free:
     return const(evaluate(node, {}).item(), node.dtype)
-  (r,) = free
-  lo, hi = map(int, bounds(r))
-  n = hi - lo + 1
-  if n > longest:
+  ordered = tuple(sorted(free, key=lambda r: r.attrs["id"]))
+  lows = [int(bounds(r)[0]) for r in ordered]
+  shape = tuple(int(bounds(r)[1]) + 1 - lo for r, lo in zip(ordered, lows, strict=True))
+  n = math.prod(shape)
+  if n > max(longest, 65536) or n > longest and node.dtype != dtypes.int64:
     return None
-  data = np.broadcast_to(evaluate(node, {r: np.arange(lo, hi + 1)}), (n,))
-  shifted = combine({r: 1}, -lo)
-  if node.dtype == dtypes.bool_:
-    if data.all() or not data.any():
-      return const(bool(data[0]), dtypes.bool_)
-  elif (amap := affine(data)) is not None:
-    base, (stride,) = amap
-    return combine({shifted: stride} if stride else {}, base)
-  if node.op == RangeOp.INDEX and node.args[1] is shifted and len(values(node.args[0])) == n:
+  grid = np.indices(shape, sparse=True)
+  data = np.broadcast_to(evaluate(node, {r: g + lo for r, g, lo in zip(ordered, grid, lows, strict=True)}), shape)
+  if n > longest and affine(data) is None:
     return None
-  return index(table(data), shifted)
+  if node.dtype not in (dtypes.int64, dtypes.bool_):
+    bits = np.ascontiguousarray(data).view(f"u{data.dtype.itemsize}")
+    unique, inverse = np.unique(bits, return_inverse=True)
+    if len(unique) >= data.size:
+      return None
+    return index(table(unique.view(data.dtype)), from_box(inverse.reshape(shape).astype(np.int64), ordered))
+  return from_box(data, ordered)
 
 
 def _rule(op: object, predicate: Callable[[RangeNode], bool], rule: Callable[[RangeNode], RangeNode | None]) -> Pattern[RangeNode]:
@@ -376,14 +483,21 @@ SIMPLIFY: PatternMatcher[RangeNode] = PatternMatcher(
 
 
 def rebuild(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
+  # An absent sparse entry adds nothing, while a written zero still adds its sign.
+  if node.op == ProgramOp.ADD:
+    for old, a, b in ((node.args[0], args[0], args[1]), (node.args[1], args[1], args[0])):
+      if old.attrs.get("absent") and is_const(a) and a.attrs["value"] == 0:
+        return b
   return RangeNode(node.op, args, node.attrs, dtype=node.dtype)
 
 
-def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode]) -> RangeNode:
-  """``node`` with each range in ``mapping`` replaced by its image, then simplified."""
-  return simplify(
-    rewrite(node, PatternMatcher([Pattern(RangeOp.RANGE, lambda n: n in mapping, lambda n: mapping[n])]), rebuild=rebuild, fixpoint=False)
-  )
+def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
+  """``node`` with each node in ``mapping`` replaced by its image, then simplified.
+
+  A stage below ``node`` binds its own ranges, which may be the same nodes, so it is left as is.
+  """
+  closed = {n: n for n in toposort(node.args, lambda n: () if n.op == RangeOp.STAGE else n.args) if n.op == RangeOp.STAGE}
+  return simplify(rewrite(node, (), rebuild=rebuild, fixpoint=False, memo={**closed, **mapping}), memo)
 
 
 def simplify(node: RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:

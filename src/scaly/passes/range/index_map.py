@@ -1,8 +1,8 @@
-"""Static integer maps: their affine structure, their affine runs, and the fan-in of a static scatter.
+"""Static integer maps: affine boxes, tiled regions, affine runs and scatter fan-in.
 
 A static map is a NumPy integer array over a box of ranges: a gather's table, a pattern's
 coordinates, a composite of tables, or a scatter's places. Rangeify and the symbolic rules ask here
-whether a map is affine on its box, where a one-axis map splits into affine runs, and which source
+whether a map is affine on its box, which tiles or affine runs compress it, and which source
 entries a static scatter sends to each entry a reader reads.
 """
 
@@ -30,11 +30,45 @@ def runs(data: np.ndarray) -> list[tuple[int, int]]:
   start = 0
   while start < len(data):
     stop = start + 1
-    while stop + 1 < len(data) and data[stop + 1] - data[stop] == data[start + 1] - data[start]:
+    while stop + 1 < len(data) and int(data[stop + 1]) - int(data[stop]) == int(data[start + 1]) - int(data[start]):
       stop += 1
     out.append((start, min(stop + 1, len(data))))
     start = out[-1][1]
   return out
+
+
+def periodic(data: np.ndarray) -> tuple[int, int, int] | None:
+  """A tiled region shared by the rows of ``data``, as ``(start, stop, tile)``.
+
+  Each tile's entries advance by the same per-entry strides. Three tiles are needed to
+  distinguish repetition from an arbitrary pair of tables. Probe short windows, verify the
+  entire region, and keep the longest found, stopping once it covers nine tenths of the map.
+  """
+  size = data.shape[1]
+  if size < 3 or ((data[:, 2:] - data[:, 1:-1]) == (data[:, 1:-1] - data[:, :-2])).all():
+    return None
+  window = min(64, size // 16)
+  if window < 2:
+    return None
+  best: tuple[int, int, int] | None = None
+  for at in dict.fromkeys((size // 3, size // 2, size // 4, size // 6, size // 8)):
+    entries = np.arange(at, at + window)
+    for chunk in range(1, (size - at - window) // 2 + 1, 256):
+      widths = np.arange(chunk, min(chunk + 256, (size - at - window) // 2 + 1))
+      first, second, third = (data[:, entries[None, :] + k * widths[:, None]] for k in range(3))
+      candidates = widths[((third - second) == (second - first)).all(axis=(0, 2))]
+      for width in candidates:
+        w = int(width)
+        same = ((data[:, 2 * w :] - data[:, w:-w]) == (data[:, w:-w] - data[:, : -2 * w])).all(axis=0)
+        breaks = np.flatnonzero(~same)
+        start = int(breaks[breaks < at].max(initial=-1)) + 1
+        end = int(breaks[breaks >= at].min(initial=len(same))) + 2 * w
+        stop = start + (end - start) // w * w
+        if stop - start >= 3 * w and (best is None or stop - start > best[1] - best[0]):
+          best = start, stop, w
+        if best is not None and best[1] - best[0] >= size * 0.9:
+          return best
+  return best
 
 
 def fan_in(read: np.ndarray, place: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

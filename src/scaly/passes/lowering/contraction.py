@@ -11,7 +11,7 @@ from ...ir.program import ProgramNode
 from ...ir.support import support_indices
 from ..arith import constant
 from ..program.scalarize import AUTO_SCALAR_OPS_PER_PROC
-from .ctx import LowerCtx, lowers, _broadcast, _flat
+from .ctx import LowerCtx, LoweringError, lowers, _broadcast, _flat
 from .fusion import SeedEpilogue
 from .demand import affine
 from .schedule import emit_reduction
@@ -21,6 +21,8 @@ from .plans import lower_sparse_product
 @lowers(ExprOp.MATMUL)
 def _lower_matmul(ctx: LowerCtx, node: Expr) -> None:
   a, b = node.args[:2]
+  if max(len(a.shape), len(b.shape)) > 2 and any(arg.type.pattern is not None for arg in (a, b, node)):
+    raise LoweringError("batched sparse MATMUL is not supported yet; apply to_dense() to the sparse operands")
   if a.type.pattern is not None or b.type.pattern is not None:
     _lower_stored_matmul(ctx, node)
     return

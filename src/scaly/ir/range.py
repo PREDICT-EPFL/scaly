@@ -34,6 +34,10 @@ class RangeOp(StrEnum):
   INDEX = "index"  # read ``source`` at one flat integer position
   REDUCE = "reduce"  # combine ``body`` over ``ranges`` with ``kind``
   STAGE = "stage"  # write ``value`` at ``position`` into ``dest`` over ``ranges``
+  CALL = "call"
+  CARRIED_LOOP = "carried_loop"
+  SPARSE_CONTRACT = "sparse_contract"
+  SCATTER_ADD = "scatter_add"
 
 
 class AxisType(StrEnum):
@@ -41,6 +45,7 @@ class AxisType(StrEnum):
 
   LOOP = "loop"
   REDUCE = "reduce"
+  CARRIED = "carried"
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +69,23 @@ class SparseSlot:
   layout: SparseLayout
 
 
-type RangeDomain = Dense | Compressed | SparseSlot
+@dataclass(frozen=True, slots=True)
+class Mapped:
+  """Independent invocations over ``0 <= m < length``."""
+
+  length: int
+
+
+@dataclass(frozen=True, slots=True)
+class Carried:
+  """Sequential steps, bounded by ``length`` and optionally stopped by a trip count or condition."""
+
+  length: int
+  trip: bool = False
+  cond: bool = False
+
+
+type RangeDomain = Dense | Compressed | SparseSlot | Mapped | Carried
 
 _CACHE: weakref.WeakValueDictionary[tuple[Any, ...], RangeNode] = weakref.WeakValueDictionary()
 
@@ -124,6 +145,16 @@ class RangeNode:
     return alu(ProgramOp.LE, as_node(other), self)
 
 
+@dataclass(frozen=True, slots=True)
+class RangeGraph:
+  """A nested graph's parameter buffers, output stages and loop-invariant prologue."""
+
+  inputs: tuple[RangeNode, ...]
+  outputs: tuple[RangeNode, ...]
+  stages: tuple[RangeNode, ...]
+  hoisted: tuple[RangeNode, ...] = ()
+
+
 def const(value: int | float | bool, dtype: DType = dtypes.int64) -> RangeNode:
   """A scalar constant, stored with ``dtype``'s NumPy value."""
   return RangeNode(RangeOp.CONST, attrs={"value": np.asarray(value).astype(dtype.numpy()).item()}, dtype=dtype)
@@ -174,6 +205,21 @@ def stage(dest: RangeNode, position: RangeNode, value: RangeNode, ranges: Iterab
   return RangeNode(RangeOp.STAGE, (dest, position, value, *ranges), dtype=value.dtype)
 
 
+def sparse_contract(regions: Iterable[RangeNode], *, outer: int = 0, result: int = 0) -> RangeNode:
+  """Run store regions in order inside their shared ``outer`` ranges, returning ``result``'s buffer.
+
+  The regions bind their complete ranges, including the shared prefix. Together they describe
+  initialization, stored-entry accumulation and extraction without exposing partial writes to readers.
+  """
+  regions = tuple(regions)
+  return RangeNode(RangeOp.SPARSE_CONTRACT, regions, {"outer": outer, "result": result}, dtype=regions[result].dtype)
+
+
+def scatter_add(initial: RangeNode, updates: RangeNode, *, combine: str, mode: str) -> RangeNode:
+  """Initialize a buffer, then apply ``updates`` in source order, including repeated destinations."""
+  return RangeNode(RangeOp.SCATTER_ADD, (initial, updates), {"combine": combine, "mode": mode}, dtype=initial.dtype)
+
+
 _PREDICATES = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE, ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT, ProgramOp.ISFINITE})
 
 
@@ -191,7 +237,7 @@ def domain_of(rng: RangeNode) -> RangeDomain:
 
 def length(domain: RangeDomain) -> int | None:
   """The static trip count, ``None`` for a ``Compressed`` range."""
-  return domain.length if isinstance(domain, Dense) else domain.layout.pattern.nnz if isinstance(domain, SparseSlot) else None
+  return domain.length if isinstance(domain, (Dense, Mapped, Carried)) else domain.layout.pattern.nnz if isinstance(domain, SparseSlot) else None
 
 
 def toposort(

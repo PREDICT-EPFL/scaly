@@ -229,6 +229,7 @@ def test_dispatch_metrics_count_retained_vmap_work_per_iteration() -> None:
   assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped).program) == (4, 0, 6)
 
 
+@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_dispatch_metrics_include_stack_scratch_and_exclude_index_arithmetic() -> None:
   matrix = sc.Expr.const(np.arange(8.0).reshape(4, 2))
 
@@ -250,6 +251,7 @@ def test_dispatch_metrics_include_stack_scratch_and_exclude_index_arithmetic() -
   assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped).program) == (4, 6, 25)
 
 
+@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 @pytest.mark.parametrize("stages", [1, 5])
 def test_dispatch_metrics_follow_hoisted_callees_and_exclude_the_prologue(stages: int) -> None:
   @sc.function(sc.group(sc.arg("x", 3), sc.arg("w", 9)), outputs=sc.arg("y"), name="metric_hoist_stage")
@@ -267,6 +269,7 @@ def test_dispatch_metrics_follow_hoisted_callees_and_exclude_the_prologue(stages
   assert _dispatch_metrics(mapped.instantiate(), program) == (stages, 3 if stages == 1 else 24, 21)
 
 
+@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_dispatch_metrics_allow_scheduled_indices_before_a_mapped_call() -> None:
   from scaly.ir.program import ProgramNode, ProgramOp, const_int
 
@@ -293,6 +296,7 @@ def test_dispatch_metrics_allow_scheduled_indices_before_a_mapped_call() -> None
   assert _dispatch_metrics(mapped.instantiate(), changed) == (4, 0, 6)
 
 
+@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_dispatch_metrics_include_spilled_nested_call_output() -> None:
   @sc.function(sc.arg("x", 1024), outputs=sc.arg("y"), name="metric_spill_inner")
   def inner(x: sc.Expr) -> sc.Expr:
@@ -344,6 +348,7 @@ def test_store_pairs_preserve_dispatch_arithmetic() -> None:
   assert [_dispatch_metrics(mapped.instantiate(), program) for program in (before, paired, prepared)] == [(4, 0, 3)] * 3
 
 
+@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_dispatch_metrics_handle_unit_and_mixed_trip_counts() -> None:
   @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="metric_scalar_stage")
   def stage(x: sc.Expr) -> sc.Expr:
@@ -823,6 +828,7 @@ int sparse_lower_fixture_abi(const void* const*, void* const* res, sparse_lower_
   assert status == "correctness_fail", note
 
 
+@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_dispatch_workspace_counts_promoted_lane_scratch():
   @sc.function(sc.arg("x", 12), outputs=sc.arg("y", (3, 3)), name="metric_lane_stage")
   def stage(x: sc.Expr) -> sc.Expr:

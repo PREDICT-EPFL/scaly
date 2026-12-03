@@ -267,6 +267,7 @@ def test_views_broadcast_gather_and_scatter() -> None:
   np.testing.assert_array_equal(alias, data[2:, 1:3])
 
 
+@pytest.mark.default_lowering("Range IR scalarizes with #560")
 def test_scalar_constants_cse_and_expression_trees() -> None:
   @sc.function(sc.arg("v0", 3), outputs=sc.arg("out0", 3), name="folded")
   def fn(x: sc.Expr) -> sc.Expr:
@@ -289,6 +290,7 @@ def test_scalar_constants_cse_and_expression_trees() -> None:
   np.testing.assert_allclose(fn(data), np.sin(data[2]) * np.array([1, 1, 2]) + np.sin([0, 1, 2]), rtol=1e-14, atol=1e-14)
 
 
+@pytest.mark.default_lowering("Range IR scalarizes with #560")
 @pytest.mark.parametrize("intermediate", [False, True])
 def test_known_zero_entries_skip_arithmetic_and_still_initialize_outputs(intermediate: bool) -> None:
   mask = np.array([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]])
@@ -316,6 +318,7 @@ def test_known_zero_entries_skip_arithmetic_and_still_initialize_outputs(interme
     np.testing.assert_allclose(fn(data), expected, rtol=1e-14, atol=1e-14)
 
 
+@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 def test_known_zeros_in_nested_mapped_calls_use_local_output_coordinates() -> None:
   @sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
   def stage(x):
@@ -340,6 +343,7 @@ def test_known_zeros_in_nested_mapped_calls_use_local_output_coordinates() -> No
   np.testing.assert_allclose(alias, expected.ravel()[2:8], rtol=1e-14, atol=1e-14)
 
 
+@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 def test_known_zero_entries_survive_loop_invariant_hoisting() -> None:
   @sc.function(sc.arg("x", 3), sc.arg("w", 3), outputs=sc.arg("y"))
   def stage(x, w):
@@ -522,6 +526,7 @@ def test_symbolic_zero_identities_and_known_invalid_constants_have_distinct_sema
   assert infinity_times_zero.op == ProgramOp.CONST_FLOAT and math.isnan(infinity_times_zero.attrs["value"])
 
 
+@pytest.mark.default_lowering("Range IR scalarizes with #560")
 def test_unfolded_constant_division_uses_floating_point_in_c() -> None:
   fn = sc.function(sc.arg("x", 1), outputs=sc.arg("out0"), name="invalid_division")(lambda x: (sc.const([0.0, 1.0]) / sc.const([0.0, 0.0])).scalar())
   source = render_c_source(fn, lanes=1)
@@ -564,6 +569,7 @@ def _tridiagonal() -> tuple[sparse.csc_array, sc.TensorType]:
   return a, sc.TensorType((3, 3), pattern=pattern)
 
 
+@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 @pytest.mark.parametrize("layout", ["csc", "csr"])
 def test_layout_copies_move_into_the_expanded_callee_they_feed(layout: str) -> None:
   a, a_type = _tridiagonal()

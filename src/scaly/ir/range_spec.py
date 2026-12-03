@@ -9,7 +9,7 @@ from collections.abc import Iterable, Sequence
 
 from .layout import SparseLayout
 from .program import SCALAR_OPS, UNARY_FN_OPS, ProgramOp
-from .range import AxisType, Compressed, Dense, RangeNode, RangeOp, SparseSlot, toposort
+from .range import AxisType, Carried, Compressed, Dense, Mapped, RangeGraph, RangeNode, RangeOp, SparseSlot, toposort
 from .spec import Rule, Spec, VerifyError
 from .types import DType
 
@@ -17,12 +17,17 @@ _SCALAR_OPS = SCALAR_OPS - {ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT, ProgramO
 _UNARY_OPS = UNARY_FN_OPS | {ProgramOp.NEG, ProgramOp.NOT, ProgramOp.ISFINITE, ProgramOp.CAST}
 _COMPARISONS = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
 _LOGIC = frozenset({ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT})
+_STORAGE = frozenset({RangeOp.STAGE, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 
 
-def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None) -> None:
-  """Topologically check ``stages`` against ``spec_range`` or ``spec``, then check roots and range scope."""
+def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
+  """Topologically check ``stages`` against ``spec_range`` or ``spec``, then check roots and range scope.
+
+  A nested graph is checked once, however many results of its call or loop read it.
+  """
   if spec is None:
     spec = spec_range
+  checked = set() if _checked is None else _checked
   stages = tuple(stages)
   order = toposort(stages)
   for node in order:
@@ -30,6 +35,17 @@ def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None) -> None:
     if result is not None:
       rule, diag = result
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule {rule.description!r}: {diag}")
+    if node.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP}:
+      for graph in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
+        if graph is not None and id(graph) not in checked:
+          checked.add(id(graph))
+          verify_range((*graph.hoisted, *graph.stages), spec, _checked=checked)
+      if "range" in node.attrs:
+        rng = node.attrs["range"]
+        result = spec.check(rng)
+        if result is not None:
+          rule, diag = result
+          raise VerifyError(f"verify_range: node op=range failed rule {rule.description!r}: {diag}")
   for node in stages:
     if node.op != RangeOp.STAGE:
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'stage-roots': root must be a STAGE")
@@ -41,7 +57,7 @@ def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None) -> None:
 
 
 def _is_value(n: RangeNode) -> bool:
-  return n.op not in {RangeOp.PARAM, RangeOp.STAGE} and not (n.op == RangeOp.CONST and "values" in n.attrs)
+  return n.op not in {RangeOp.PARAM, RangeOp.CALL, RangeOp.CARRIED_LOOP, *_STORAGE} and not (n.op == RangeOp.CONST and "values" in n.attrs)
 
 
 def _dtype_is_dtype(n: RangeNode) -> str | None:
@@ -93,9 +109,18 @@ def _range_attrs(n: RangeNode) -> str | None:
   if not n.dtype.is_integer or not isinstance(n.attrs.get("id"), int) or not isinstance(n.attrs.get("axis_type"), AxisType):
     return "RANGE requires integer dtype, integer 'id' and AxisType 'axis_type'"
   domain = n.attrs.get("domain")
-  if isinstance(domain, Dense):
-    if n.args or not isinstance(domain.length, int) or domain.length < 0:
+  if isinstance(domain, (Dense, Mapped, Carried)):
+    if not isinstance(domain.length, int) or domain.length < 0:
       return "Dense RANGE takes no args and requires a nonnegative integer length"
+    if isinstance(domain, Carried) and n.args:
+      if not domain.trip or len(n.args) != 1 or not _is_value(n.args[0]) or not n.args[0].dtype.is_integer:
+        return "Carried RANGE takes at most one integer trip count"
+    elif n.args:
+      return "Dense and Mapped RANGE take no args"
+    if isinstance(domain, Carried) and (
+      n.attrs["axis_type"] not in {AxisType.CARRIED, AxisType.REDUCE} or not isinstance(domain.trip, bool) or not isinstance(domain.cond, bool)
+    ):
+      return "Carried RANGE requires AxisType.CARRIED and boolean trip and cond flags"
   elif isinstance(domain, SparseSlot):
     if n.args or not isinstance(domain.layout, SparseLayout):
       return "SparseSlot RANGE takes no args and requires a SparseLayout"
@@ -108,7 +133,7 @@ def _range_attrs(n: RangeNode) -> str | None:
     if any(a > b for a, b in zip(ptr, ptr[1:])):
       return "Compressed RANGE pointers must be nondecreasing"
   else:
-    return "RANGE 'domain' must be Dense, SparseSlot or Compressed"
+    return "RANGE 'domain' must be Dense, SparseSlot, Compressed, Mapped or Carried"
   return None
 
 
@@ -116,8 +141,10 @@ def _index_operands(n: RangeNode) -> str | None:
   if len(n.args) != 2:
     return "INDEX takes a source and a position"
   source, position = n.args
-  if source.op not in {RangeOp.PARAM, RangeOp.STAGE} and not (source.op == RangeOp.CONST and "values" in source.attrs):
-    return "INDEX source must be a PARAM, STAGE or table CONST"
+  if source.op not in {RangeOp.PARAM, RangeOp.CALL, RangeOp.CARRIED_LOOP, *_STORAGE} and not (
+    source.op == RangeOp.CONST and "values" in source.attrs
+  ):
+    return "INDEX source must be a PARAM, storage op, call or table CONST"
   if source.op == RangeOp.PARAM and source.attrs["kind"] != "input":
     return "INDEX reads an output or private buffer through the STAGE that writes it"
   if not _is_value(position) or not position.dtype.is_integer:
@@ -127,9 +154,124 @@ def _index_operands(n: RangeNode) -> str | None:
   return None
 
 
+def _control_operands(n: RangeNode) -> str | None:
+  outputs = n.attrs.get("outputs")
+  if not isinstance(n.attrs.get("invocation"), str) or not isinstance(outputs, tuple) or not outputs:
+    return "control boundary requires an invocation name and output buffers"
+  if any(
+    not isinstance(pair, tuple)
+    or len(pair) != 2
+    or not isinstance(pair[0], int)
+    or not isinstance(pair[1], RangeNode)
+    or pair[1].op != RangeOp.PARAM
+    or pair[1].attrs.get("kind") != "private"
+    for pair in outputs
+  ):
+    return "control outputs must pair distinct integer slots with private PARAM buffers"
+  buffers = dict(outputs)
+  if any(_param_attrs(buf) is not None for buf in buffers.values()):
+    return "control output buffers must have valid PARAM attributes"
+  if len(buffers) != len(outputs) or n.attrs.get("output") not in buffers:
+    return "control result must select one of the distinct output slots"
+  buf = buffers[n.attrs["output"]]
+  if buf.dtype != n.dtype or buf.attrs["size"] != n.attrs.get("size"):
+    return "control result dtype and size must match its selected buffer"
+  if any(a.op not in {RangeOp.PARAM, RangeOp.STAGE, RangeOp.CALL, RangeOp.CARRIED_LOOP} for a in n.args):
+    return "control inputs must be buffers or stored results"
+  kind = n.attrs.get("kind")
+  if kind not in {"call", "extern", "print", "cond", "loop"}:
+    return "CALL kind must be call, extern, print, cond or loop"
+  if kind in {"call", "extern"} and not isinstance(n.attrs.get("callee"), str):
+    return "CALL requires a callee symbol"
+  if kind == "print" and (not n.args or not isinstance(n.attrs.get("format"), str) or len(n.attrs.get("shapes", ())) != len(n.args)):
+    return "print CALL requires a format and one shape per input"
+  if kind == "cond" and (
+    not n.args
+    or not isinstance(n.attrs.get("branches"), tuple)
+    or not n.attrs["branches"]
+    or any(not isinstance(g, RangeGraph) for g in n.attrs["branches"])
+  ):
+    return "conditional CALL requires a selector and branch graphs"
+  if kind == "loop":
+    rng, body, cond = n.attrs.get("range"), n.attrs.get("body"), n.attrs.get("cond")
+    if (
+      not isinstance(rng, RangeNode)
+      or rng.op != RangeOp.RANGE
+      or not isinstance(body, RangeGraph)
+      or cond is not None
+      and not isinstance(cond, RangeGraph)
+    ):
+      return "loop requires a range, body graph and optional condition graph"
+    domain = rng.attrs.get("domain")
+    if not isinstance(domain, Carried if n.op == RangeOp.CARRIED_LOOP else Mapped):
+      return "loop range domain must match its carried or mapped boundary"
+    nc = n.attrs.get("n_carry")
+    if not isinstance(nc, int) or nc < 0 or nc > len(n.args) or nc > len(body.outputs):
+      return "loop carry count must fit its inputs and body outputs"
+    if len(n.attrs.get("starts", ())) != len(n.attrs.get("strides", ())):
+      return "loop starts and strides must have equal lengths"
+    ns = len(n.attrs["starts"])
+    indexed = n.attrs.get("index")
+    if not isinstance(indexed, bool) or len(body.inputs) != nc + indexed + ns or len(n.args) not in {nc + ns, nc + ns + 1}:
+      return "loop arguments must match its carry, index and sliced input slots"
+    if domain.length != n.attrs.get("length") or not isinstance(n.attrs.get("reverse"), bool):
+      return "loop range length and direction must match its invocation"
+    if isinstance(domain, Mapped) and (nc or cond is not None or indexed or n.attrs["reverse"] or len(n.args) != ns):
+      return "mapped loop must have independent, forward, static invocations"
+    if isinstance(domain, Carried) and (domain.trip != (len(n.args) > nc + ns) or domain.cond != (cond is not None)):
+      return "carried domain trip and condition flags must match its invocation"
+    if cond is not None and (
+      len(cond.inputs) != len(body.inputs) or not cond.outputs or not cond.outputs[0].dtype.is_bool or cond.outputs[0].attrs.get("size") != 1
+    ):
+      return "loop condition must take the body inputs and return a scalar bool"
+    sizes = n.attrs.get("sizes", ())
+    if len(sizes) != len(body.outputs) or any(
+      not isinstance(size, int) or max(size, 1) != buf.attrs.get("size") for size, buf in zip(sizes, body.outputs, strict=True)
+    ):
+      return "loop result sizes must match its body output buffers"
+  elif n.op == RangeOp.CARRIED_LOOP:
+    return "CARRIED_LOOP requires kind loop"
+  graphs = (*n.attrs.get("branches", ()), n.attrs.get("body"), n.attrs.get("cond"))
+  for graph in graphs:
+    if graph is None:
+      continue
+    if any(
+      buf.op != RangeOp.PARAM or buf.attrs.get("kind") != intent or _param_attrs(buf) is not None
+      for bufs, intent in ((graph.inputs, "input"), (graph.outputs, "output"))
+      for buf in bufs
+    ):
+      return "nested graph parameters must be input and output PARAM buffers"
+    if len(graph.outputs) != len(graph.stages):
+      return "nested graph must have one stage per output"
+    for buf, root in zip(graph.outputs, graph.stages, strict=True):
+      while root.op == RangeOp.STAGE:
+        root = root.args[0]
+      if root is not buf:
+        return "nested graph stage must write its declared output buffer"
+    if kind == "cond" and (
+      len(graph.inputs) != len(n.args) - 1
+      or any(buf.dtype != a.dtype or buf.attrs["size"] != _extent(a) for buf, a in zip(graph.inputs, n.args[1:], strict=True))
+    ):
+      return "conditional branch arguments must match its operands in number, dtype and size"
+    if kind == "cond" and any(
+      i >= len(graph.outputs) or buf.dtype != graph.outputs[i].dtype or buf.attrs["size"] != graph.outputs[i].attrs["size"]
+      for i, buf in buffers.items()
+    ):
+      return "conditional branch outputs must match its result buffers"
+  return None
+
+
+def _extent(n: RangeNode) -> int:
+  while n.op == RangeOp.STAGE:
+    n = n.args[0]
+  return n.attrs["size"]
+
+
 def _reduce_operands(n: RangeNode) -> str | None:
-  if len(n.args) < 3 or n.attrs.get("kind") not in {"add", "max", "min"}:
-    return "REDUCE takes start, body and at least one range, with kind add, max or min"
+  if len(n.args) < 3 or n.attrs.get("kind") not in {"add", "sub", "max", "min"}:
+    return "REDUCE takes start, body and at least one range, with kind add, sub, max or min"
+  if n.attrs["kind"] == "sub" and n.attrs.get("ordered") is not True:
+    return "subtraction REDUCE must preserve sequential order"
   start, body, *loops = n.args
   if any(not _is_value(a) or a.dtype != n.dtype for a in (start, body)):
     return "REDUCE start and body must be values of its dtype"
@@ -183,6 +325,30 @@ def _scalar_operands(n: RangeNode) -> str | None:
   return None
 
 
+def _sparse_contract_operands(n: RangeNode) -> str | None:
+  if not n.args or any(a.op != RangeOp.STAGE for a in n.args):
+    return "SPARSE_CONTRACT takes nonempty STAGE regions"
+  outer, result = n.attrs.get("outer"), n.attrs.get("result")
+  if not isinstance(outer, int) or outer < 0 or not isinstance(result, int) or not 0 <= result < len(n.args):
+    return "SPARSE_CONTRACT requires nonnegative 'outer' and a valid 'result' region"
+  prefix = n.args[0].args[3 : 3 + outer]
+  if len(prefix) != outer or any(a.args[3 : 3 + outer] != prefix for a in n.args):
+    return "SPARSE_CONTRACT regions must share their outer range prefix"
+  if n.args[result].dtype != n.dtype:
+    return "SPARSE_CONTRACT dtype must match its result region"
+  return None
+
+
+def _scatter_add_operands(n: RangeNode) -> str | None:
+  if len(n.args) != 2 or any(a.op != RangeOp.STAGE or a.dtype != n.dtype for a in n.args):
+    return "SCATTER_ADD takes initialization and update STAGEs of its dtype"
+  if n.args[1].args[0] is not n.args[0]:
+    return "SCATTER_ADD updates must write the initialized buffer"
+  if n.attrs.get("combine") not in {"add", "set", "max", "min"} or n.attrs.get("mode") not in {"promise_in_bounds", "fill"}:
+    return "SCATTER_ADD requires combine add, set, max or min, and mode promise_in_bounds or fill"
+  return None
+
+
 def _verify_scope(order: Sequence[RangeNode]) -> None:
   """Every range is bound once around its uses: ``free`` holds the ranges a node reads unbound, and
   ``bound`` those bound inside it, up to the STAGEs it reads, which bind their own."""
@@ -228,6 +394,10 @@ spec_range = Spec(
     Rule(RangeOp.INDEX, "index-operands", _index_operands),
     Rule(RangeOp.REDUCE, "reduce-operands", _reduce_operands),
     Rule(RangeOp.STAGE, "stage-operands", _stage_operands),
+    Rule(RangeOp.CALL, "call-operands", _control_operands),
+    Rule(RangeOp.CARRIED_LOOP, "carried-loop-operands", _control_operands),
+    Rule(RangeOp.SPARSE_CONTRACT, "sparse-contract-operands", _sparse_contract_operands),
+    Rule(RangeOp.SCATTER_ADD, "scatter-add-operands", _scatter_add_operands),
     *(Rule(op, "scalar-operands", _scalar_operands) for op in _SCALAR_OPS),
   ]
 )

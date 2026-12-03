@@ -15,6 +15,7 @@ from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.lowering import lower_function, main_proc
 from scaly.passes.range import lower_function_range
+from tests.passes.range.counting import executed
 
 needs_cc = pytest.mark.skipif(find_c_compiler() is None, reason="no C compiler available for JIT numeric check")
 
@@ -72,6 +73,54 @@ def test_a_contiguous_demanded_slice_reads_affine_boxes(range_ir) -> None:
   assert not _buffers(proc, "constant")
   x = np.random.default_rng(558).normal(size=(5, 18))
   np.testing.assert_array_equal(fn(x), x[:, 6:12].reshape(-1)[picks])
+
+
+@needs_cc
+@pytest.mark.parametrize("mode", ["promise_in_bounds", "fill"])
+@pytest.mark.parametrize("expensive", [False, True], ids=["inlined", "staged"])
+def test_a_runtime_flat_gather_does_not_decode_and_reencode_its_position(mode: str, expensive: bool, range_ir) -> None:
+  @sc.function(sc.arg("x", (3, 3)), sc.arg("indices", sc.TensorType((4,), dtypes.int64)))
+  def gathered(x, indices):
+    return sc.gather(x.sin() if expensive else x * x, indices, mode=mode, fill_value=-7.0)
+
+  assert _divisions(_proc(gathered)) == 0
+  x = np.arange(9, dtype=np.float64).reshape(3, 3) * 0.1
+  values = np.sin(x) if expensive else x * x
+  indices = np.array([8, 0, 5, 3], dtype=np.int64)
+  np.testing.assert_allclose(gathered(x, indices), values.ravel()[indices], rtol=1e-15, atol=0)
+  if mode == "fill":
+    indices = np.array([np.iinfo(np.int64).min, -1, 9, np.iinfo(np.int64).max], dtype=np.int64)
+    np.testing.assert_array_equal(gathered(x, indices), np.full(4, -7.0))
+
+
+@needs_cc
+@pytest.mark.parametrize("axis", [None, 0, 1])
+@pytest.mark.parametrize("source", ["input", "inlined", "staged"])
+def test_a_promised_runtime_gather_adds_no_comparisons(axis: int | None, source: str, range_ir) -> None:
+  @sc.function(sc.arg("x", (3, 3)), sc.arg("indices", sc.TensorType((4,), dtypes.int64)))
+  def gathered(x, indices):
+    value = x.sin() if source == "staged" else x * x if source == "inlined" else x
+    return sc.gather(value, indices, axis=axis)
+
+  comparisons = (ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE, ProgramOp.MINIMUM, ProgramOp.MAXIMUM)
+  assert not [node for node in walk_program(_proc(gathered)) if node.op in comparisons]
+  x = np.arange(9, dtype=np.float64).reshape(3, 3) * 0.1
+  value = np.sin(x) if source == "staged" else x * x if source == "inlined" else x
+  indices = np.array([8, 0, 5, 3] if axis is None else [2, 0, 1, 0], dtype=np.int64)
+  np.testing.assert_allclose(gathered(x, indices), np.take(value, indices, axis=axis), rtol=1e-15, atol=0)
+
+
+@needs_cc
+def test_a_gather_promise_does_not_bound_other_uses_of_the_index(range_ir) -> None:
+  @sc.function(sc.arg("x", 9), sc.arg("indices", sc.TensorType((4,), dtypes.int64)))
+  def gathered(x, indices):
+    return sc.gather(x, indices), sc.gather(x[:3], indices, mode="fill", fill_value=-7.0)
+
+  x = np.arange(9, dtype=np.float64)
+  indices = np.array([8, 0, 2, 3], dtype=np.int64)
+  promised, filled = gathered(x, indices)
+  np.testing.assert_array_equal(promised, x[indices])
+  np.testing.assert_array_equal(filled, [-7.0, 0.0, 2.0, -7.0])
 
 
 _PLACE = np.array([0, 4, 7, 4, 15, 19])
@@ -204,6 +253,14 @@ def test_a_table_of_signed_zeros_keeps_each_sign(range_ir) -> None:
 
 
 @needs_cc
+def test_a_written_zero_adds_its_sign(range_ir) -> None:
+  """Only an absent sparse entry may drop out of a sum; this zero used to vanish and leave -0.0."""
+  mask = sc.const(np.array([True, False]))
+  fn = sc.function(sc.arg("x", 2), sc.arg("y", 2), name="written_zero")(lambda x, y: 1.0 / (sc.where(mask, x, 0.0) + y))
+  np.testing.assert_array_equal(fn(np.ones(2), np.full(2, -0.0)), [1.0, np.inf])
+
+
+@needs_cc
 def test_an_empty_pattern_under_a_transpose_reads_as_zero(range_ir) -> None:
   """A slot over no stored entries used to be read from an empty row table."""
   empty = TensorType((3, 5), dtypes.float64, pattern=CanonicalPattern((3, 5), (), ()))
@@ -225,3 +282,35 @@ def test_a_value_read_in_two_slices_stages_only_what_they_read(range_ir) -> None
   y, z = two_slices(x)
   np.testing.assert_allclose(y, np.sin(x[:5]), rtol=1e-14, atol=1e-14)
   np.testing.assert_allclose(z, np.sin(x[12:17]), rtol=1e-14, atol=1e-14)
+
+
+@needs_cc
+@pytest.mark.parametrize("start", [0, 7])
+def test_a_matrix_read_in_overlapping_slices_stages_the_demand_box(start: int, range_ir) -> None:
+  @sc.function(sc.arg("x", (100, 100)), name=f"overlapping_rows_{start}")
+  def overlapping_rows(x):
+    y = x.sin()
+    return (y[start : start + 2, :] + y[start + 1 : start + 3, :]).block()
+
+  assert executed(lower_function_range(overlapping_rows))[ProgramOp.SIN] == 300
+  x = np.random.default_rng(559).normal(size=(100, 100))
+  expected = np.sin(x[start : start + 2]) + np.sin(x[start + 1 : start + 3])
+  np.testing.assert_allclose(overlapping_rows(x), expected, rtol=1e-14, atol=1e-14)
+
+
+@needs_cc
+@pytest.mark.parametrize("expensive", [False, True], ids=["inlined", "staged"])
+def test_disjoint_matrix_slices_keep_an_affine_box_on_both_axes(expensive: bool, range_ir) -> None:
+  @sc.function(sc.arg("x", (20, 30)), name=f"disjoint_boxes_{expensive}")
+  def disjoint_boxes(x):
+    y = x.sin() if expensive else x * x
+    return (y[7:9, 11:14] + y[10:12, 13:16]).block()
+
+  program = lower_function_range(disjoint_boxes)
+  assert executed(program)[ProgramOp.SIN] == (25 if expensive else 0)
+  proc = main_proc(program)
+  assert bool(_buffers(proc, "private")) is expensive
+  assert _divisions(proc) == 0 and not _buffers(proc, "constant")
+  x = np.random.default_rng(559).normal(size=(20, 30))
+  y = np.sin(x) if expensive else x * x
+  np.testing.assert_allclose(disjoint_boxes(x), y[7:9, 11:14] + y[10:12, 13:16], rtol=1e-14, atol=1e-14)
