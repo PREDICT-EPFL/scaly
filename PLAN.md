@@ -23,8 +23,8 @@ vectorized stores, workspace spilling, pass names). See part H.
 
 | Part | Examples | Owns | State |
 | --- | --- | --- | --- |
-| A. Calls, maps, conditionals, prints | 4 (dialect: `mapped<`, `range.call`), 1,075 suite skips | `passes/range/__init__.py`, new `passes/range/calls.py`, call rules in `rangeify.py`, `bufferize.py`, `ir/range.py`, `ir/range_spec.py`, `ir/text.py` | in progress on `part-a-control-flow` |
-| B. Carried loops | 3, 4 (`range.carried_loop`, `carried<`) | same files as A, implemented together | in progress with A |
+| A. Calls, maps, conditionals, prints | 4 (dialect: `mapped<`, `range.call`), 1,075 suite skips | `passes/range/__init__.py`, call rules in `rangeify.py`, `bufferize.py`, `ir/range.py`, `ir/range_spec.py`, `ir/text.py` | implemented on `part-a-control-flow`, final checks running |
+| B. Carried loops | 3, 4 (`range.carried_loop`, `carried<`) | same files as A, implemented together | implemented with A |
 | C. Sparse contractions and runtime scatters | 1, 4 (`range.sparse_contract`, `range.scatter_add`), 111 suite skips | new `passes/range/contract.py`, `_matmul`/`_scatter` in `rangeify.py`, their lowering in `bufferize.py`, `ir/expr.py` `matmul`, `ad/` rules for batched sparse products, `ir/range*.py`, `ir/text.py` | after D |
 | D. Static index maps | 2 | `passes/range/index_map.py`, `_Rangeify.split`, `_from_box`, `tabulate` in `rangeify.py`, `passes/range/symbolic.py` | to start |
 | E. Cost-based `remove_stage` | 4 (Fatrop fusion, guarded predicates, `remove_stage` phase) | new `passes/range/remove_stage.py`, its wiring in `passes/range/__init__.py` | after A and B; Fatrop tests written when it starts |
@@ -38,7 +38,14 @@ lowered program runs.
 ## Decisions
 
 - Part A keeps plain calls as shared procedures and rangeifies mapped and carried bodies recursively.
-  Alternatives: inline plain calls too, or keep loop bodies behind procedure calls.
+  Conditional branches are nested graphs too, emitted only under their selected branch.
+  Alternatives: inline plain calls too, or keep loop bodies and conditional branches behind procedures.
+- Nested graphs use canonical storage internally; declared sparse layouts are converted at the enclosing
+  procedure or plain-call boundary. Condition-side invariants remain in the loop. Carry reuse remains
+  for [#561](https://github.com/PREDICT-EPFL/scaly/issues/561), with explicit hints validated now.
+- Promoted subtractions use ordered `REDUCE(kind="sub")`, initialized from the carry. Runtime trip
+  counts are integer dependencies of the reduction range. This preserves sequential rounding without
+  constructing a separate final addition to the initial carry.
 - Part A phases: add vocabulary and recursive verification; lower calls, branches and prints;
   lower mapped and carried graphs with invariants and ordered carry reductions; run the part's
   checks and both suites, then commit the assigned files. Parts C and D remain independent.

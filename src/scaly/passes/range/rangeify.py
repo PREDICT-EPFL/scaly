@@ -71,6 +71,7 @@ _MIN_RUN = 4
 _VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.CONCAT, ExprOp.STACK, ExprOp.PACK, ExprOp.VALUES})
 _ATOMS = frozenset({ProgramOp.DIV, ProgramOp.MOD, ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
 _CONTROL = frozenset({ExprOp.CALL, ExprOp.EXTERN, ExprOp.COND, ExprOp.PRINT, ExprOp.LOOP})
+_ASSOCIATIVE = {ProgramOp.ADD: "add", ProgramOp.SUB: "sub", ProgramOp.MAXIMUM: "max", ProgramOp.MINIMUM: "min"}
 
 
 class Unsupported(NotImplementedError):
@@ -337,11 +338,11 @@ class _Rangeify:
       if j >= nc or len(node.attrs["callee"].results) + 1 + j in used:
         continue
       update, carry = fun.outputs[j], fun.inputs[j]
-      if update.op not in (ExprOp.ADD, ExprOp.SUB, ExprOp.MAXIMUM, ExprOp.MINIMUM):
+      if update.op not in ELEMENTWISE or (operation := ELEMENTWISE[update.op].program) not in _ASSOCIATIVE:
         continue
       if update.args[0] is carry:
         term = update.args[1]
-      elif update.op == ExprOp.ADD and update.args[1] is carry:
+      elif operation == ProgramOp.ADD and update.args[1] is carry:
         term = update.args[0]
       else:
         continue
@@ -382,8 +383,10 @@ class _Rangeify:
         return memo[key]
 
       loops, coords, position = self.output_domain(sibling, _canonical_layout(sibling))
+      child.ranges = self.ranges
       value = pull(term, _broadcast(coords, sibling.type.storage_shape, term.type.storage_shape))
-      kind = "max" if update.op == ExprOp.MAXIMUM else "min" if update.op == ExprOp.MINIMUM else "sub" if update.op == ExprOp.SUB else "add"
+      self.ranges = child.ranges
+      kind = _ASSOCIATIVE[operation]
       start = index(args[j], self.position(sibling, coords))
       total = RangeNode(RangeOp.REDUCE, (start, value, r), {"kind": kind, "ordered": True}, dtype=sibling.type.dtype)
       out[j] = self.split(stage(param(self.private(), max(sibling.type.storage_size, 1), sibling.type.dtype, "private"), position, total, loops))
