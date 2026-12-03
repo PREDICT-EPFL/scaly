@@ -222,6 +222,7 @@ class _Evaluator:
       for update in reversed(updates):
         for env in self.points(update.args[3:], {}):
           self.budget.charge(1)
+          self.budget.stores += 1
           at = self.integer(update.args[1], env)
           value = self.value(update.args[2], env)
           combine = node.attrs["combine"]
