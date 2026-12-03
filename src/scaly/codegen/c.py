@@ -833,10 +833,11 @@ def _lane_defines(prog: ProgramNode | None, *, dialect: CDialect, vector_libm: V
 
 
 def _ordered_accumulators(stmt: ProgramNode) -> dict[str, ProgramNode]:
+  declared = {n.attrs["target"] for n in walk_program(stmt) if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
   return {
     n.attrs["target"]: p.view(p.buffer(n.attrs["target"], n.dtype, (1,)), [p.const_int(0)])
     for n in walk_program(stmt)
-    if n.op == ProgramOp.ASSIGN and n.attrs.get("ordered_reduction")
+    if n.op == ProgramOp.ASSIGN and n.attrs.get("ordered_reduction") and n.attrs["target"] not in declared
   }
 
 
@@ -872,6 +873,9 @@ def _emit_vector_calls(stmt: ProgramNode, ptr_expr: dict[str, str], lines: list[
   ]
   captures += [c_ident(n.attrs["name"]) for n in variables]
   suffix = ", " + ", ".join(captures) if captures else ""
+  if stmt.attrs.get("vector_single"):
+    lines.append(f"{pad}{helper}(0, {count}{suffix});")
+    return
   lines += [
     f"{pad}for (long long {outer} = 0; {outer} <= {count} - {width}; {outer} += {width}) {{",
     f"{pad}  {helper}({outer}, {width}{suffix});",

@@ -59,6 +59,7 @@ class LaneBuilder:
     *,
     local_owners: dict[str, tuple[str, int]] | None = None,
     expand_index: Callable[[ProgramNode], ProgramNode] = lambda n: n,
+    single_group: bool = False,
   ) -> tuple[ProgramNode, list[ProgramNode]]:
     """Wrap a scheduled scalar body in chunk and lane ranges, promoting its private buffers."""
     local_owners = {} if local_owners is None else local_owners
@@ -156,6 +157,12 @@ class LaneBuilder:
     return ProgramNode(
       result.op,
       result.args,
-      {**result.attrs, "vector_helper": helper, "vector_count": count, "vector_mapped": bool(rng.attrs.get("mapped"))},
+      {
+        **result.attrs,
+        "vector_helper": helper,
+        "vector_count": count,
+        "vector_mapped": bool(rng.attrs.get("mapped")),
+        **({"vector_single": True} if single_group and lanes != "auto" and count == lanes and min(caps) == count else {}),
+      },
       dtype=result.dtype,
     ), promoted
