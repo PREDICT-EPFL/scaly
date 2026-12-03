@@ -61,6 +61,11 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   an ordered `REDUCE` never are. Alternative: a separate runtime-bound reduction domain, a larger
   vocabulary change, left out of #560.
 
+- `schedule` alone decides `VECTOR`: it keeps a range scalar when any operation reachable from its
+  body, including a `CALL`'s `scalar_body` that `expand_unroll` may inline, is one the lane form does
+  not render. Alternatives: demote unsupported `VECTOR` ranges after expansion (a second place that
+  decides), or extend the C renderer (the default lowering does not vectorize these either).
+
 - Scalarization budgets: 4,096 scalar operations per nest, 256 for a static carried loop's
   operations and result stores. `"auto"` width counts as 4 lanes when deciding whether a dense axis
   is short enough to scalarize. LDL^T switches from unrolled to looped between orders 12 and 13, and
