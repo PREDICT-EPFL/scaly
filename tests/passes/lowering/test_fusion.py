@@ -422,7 +422,6 @@ def test_sparse_fusion_keeps_the_read_before_an_overwriting_scatter() -> None:
   np.testing.assert_allclose(actual, 2 * np.sin(base) * (base + 10))
 
 
-@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 @needs_cc
 def test_sparse_fusion_preserves_scalarized_known_zeros_with_infinity() -> None:
   pattern = _SPARSE_FUSION_PATTERN
@@ -732,7 +731,6 @@ def test_loop_body_fuses_within_one_trip_and_keeps_shared_work_apart() -> None:
   np.testing.assert_allclose(got[1], ys, rtol=1e-14)
 
 
-@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 @needs_cc
 def test_automatic_scalarization_preserves_known_zeros_with_infinity() -> None:
   stage = _function("known_zero_stage", ((2,), (2,)), lambda x, w: (x * sc.const([0.0, 1.0])) * sc.const([np.inf, 1.0]) + w)

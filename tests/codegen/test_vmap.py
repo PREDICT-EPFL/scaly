@@ -48,7 +48,6 @@ def test_vmap_sparse_hessian_c_source_is_constant_in_length(lanes: LaneCount) ->
   assert len({source.count("for (") for source, _, _, _ in rendered}) == 1
 
 
-@pytest.mark.default_lowering("Range IR fuses mapped calls into their caller and vectorizes them with #560")
 @pytest.mark.parametrize("lanes", [1, "auto"])
 def test_vmap_sparse_hessian_c_source_is_one_mapped_loop(lanes: LaneCount) -> None:
   for length in (2, 8, 32):
