@@ -231,6 +231,8 @@ def _stored_movement_vjp(expr: Expr, cot: Expr) -> Expr:
 def _stored_matmul_vjp(
   x: Expr, y: Expr, cot: Expr, active: tuple[int, ...] | None, conditions: tuple[Expr | None, Expr | None]
 ) -> tuple[Expr | None, ...]:
+  if max(len(x.shape), len(y.shape)) > 2:
+    return _batched_stored_matmul_vjp(x, y, cot, active, conditions)
   if x.type.pattern is not None and y.type.pattern is not None:
     active = (0, 1) if active is None else active
     cx, cy = conditions
@@ -270,6 +272,33 @@ def _stored_matmul_vjp(
       contribution = _masked(sampled, lambda c: values(src).reshape((pattern.nnz, 1)) * c)
       (dense_cot,) = carry_mask(contribution, lambda c: (_scatter_zero(c.ravel(), dense_indices.reshape(-1), dense.shape),))
   return (sparse_cot, dense_cot) if left else (dense_cot, sparse_cot)
+
+
+def _batched_stored_matmul_vjp(
+  x: Expr, y: Expr, cot: Expr, active: tuple[int, ...] | None, conditions: tuple[Expr | None, Expr | None]
+) -> tuple[Expr | None, Expr | None]:
+  a = x.reshape((1, *x.shape)) if len(x.shape) == 1 else x
+  b = y.reshape((*y.shape, 1)) if len(y.shape) == 1 else y
+  batch = (a @ b).shape[:-2]
+  c = cot.reshape((*batch, a.shape[-2], b.shape[-1]))
+  active = (0, 1) if active is None else active
+
+  def transpose(value: Expr | None) -> Expr | None:
+    return None if value is None else value.transpose((*range(len(value.shape) - 2), len(value.shape) - 1, len(value.shape) - 2))
+
+  def adjoint(operand: Expr, coefficient: Expr, own: Expr | None, other: Expr | None, left: bool) -> Expr:
+    if operand.type.pattern is not None:
+      result = _masked_sampled_matmul(c, coefficient, operand.type.pattern, own, other, left=left)
+    else:
+      result = c @ coefficient if left else coefficient @ c
+    return _unbroadcast(result, operand.shape, result.shape)
+
+  at, bt = transpose(a), transpose(b)
+  assert at is not None and bt is not None
+  cx, cy = conditions
+  da = adjoint(a, bt, cx, transpose(cy), True).reshape(x.shape) if 0 in active else None
+  db = adjoint(b, at, cy, transpose(cx), False).reshape(y.shape) if 1 in active else None
+  return da, db
 
 
 def _masked_sampled_matmul(cot: Expr, coefficient: Expr, pattern: CanonicalPattern, own: Expr | None, other: Expr | None, *, left: bool) -> Expr:
