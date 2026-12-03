@@ -23,9 +23,10 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | Part | Examples | Owns | State |
 | --- | --- | --- | --- |
 | 0. Vocabulary and wiring | 4 (axis types, verifier) | `ir/range.py`, `ir/range_spec.py`, `ir/text.py`, `passes/range/{__init__,schedule,expand}.py` skeletons, CI | done (me) |
-| 1. Scalarization | 4 (static carried loops #470/#496, small/sparse/`.scalar()`/width-1 bodies), suite parity on the 22 tests marked `#560` | `passes/range/expand.py`, the `UNROLL` choice in `schedule.py` (`_unroll` function), shared scalar naming across stores in `bufferize.py`, proc attrs in `__init__.py` | merged; 6 tests left to triage (below) |
+| 1. Scalarization | 4 (static carried loops #470/#496, small/sparse/`.scalar()`/width-1 bodies), suite parity on the 22 tests marked `#560` | `passes/range/expand.py`, the `UNROLL` choice in `schedule.py` (`_unroll` function), shared scalar naming across stores in `bufferize.py`, proc attrs in `__init__.py` | merged |
+| 1b. Substitution scans | 4 (12×12 stage solve and banded solves at the budget orders straight-line; seed-pair callee parity) | `passes/range/expand.py`, `_unroll` in `schedule.py`, a new Range IR test for the procedure-shaped checks | delegated, parallel with 2 |
 | T. Port harvested tests | 2, 3, 4, harvested slice 1–3 | new files `tests/passes/range/test_vectorize.py`, `tests/passes/range/test_schedule.py` | merged: 76 of 98 cases fail for the issue's reasons |
-| 2. Vectorization (starts after Part 1 merges, since both edit `bufferize.py`) | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | after T |
+| 2. Vectorization (starts after Part 1 merges, since both edit `bufferize.py`) | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | delegated, parallel with 1b |
 | 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting | `schedule.py` staging, `bufferize.py` | after 2 |
 | M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | last |
 
@@ -66,8 +67,17 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 - `schedule.py` imports private `_Budget`, `_Evaluator`, `_static_loop` from `expand.py`.
 - Hints travel as stage attrs (`lowering`, `sparse`, `auto_scalarize`, `scalar_kernel`).
 - Every pure `CALL` carries a second rangeified copy of its callee (`scalar_body`).
-- Wrong answer with reorder folding: `tests/linalg/test_sparse.py::test_factors_and_solves_match_scipy[arrow, hub first-amd]`
-  (`x_sym` off by 0.03) when `_fold_reorders` folds a copy of the strided `b[:, 0]` argument.
+
+## Found along the way
+
+- `tests/linalg/test_sparse.py::test_factors_and_solves_match_scipy[arrow, hub first-amd]` fails
+  under `--range-ir` on la015 only, from a CPU bug, not a lowering bug. With `-march=native`,
+  GCC 13.3 loads halves with `vmovhpd mem, %xmmN, %xmm26`; on Zen 4 (Ryzen 9 7940HS, microcode
+  0xa704108) a VEX `vmov{h,l}p{s,d}` into xmm16–31 sometimes merges the wrong half (reported by
+  Tavis Ormandy, oss-security 2023-09-21; no AMD fix). Evidence: wrong in most free-running calls,
+  right in every single-stepped run, right with `lfence` after any one of the loads, right with clang,
+  `-mno-avx512f` or `x86-64-v3`. It threatens any `-march=native` build on la015, benchmarks
+  included, under either lowering. Raised with the maintainer; not worked around here.
 
 ## Left out
 
@@ -75,4 +85,4 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Subagents
 
-(none running; Parts 1 and T merged)
+Parts 1 and T merged.
