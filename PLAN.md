@@ -123,4 +123,4 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Subagents
 
-Parts 1, T, 1b and 2 merged.
+Parts 1, T, 1b and 2 merged. Running in worktrees on `gpt-6.1-sol` (xhigh, priority): Part 3 and Part 4, from 83db431a.
