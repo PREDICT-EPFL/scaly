@@ -558,7 +558,7 @@ class _Rangeify:
     """
     if node.op in ELEMENTWISE and len(node.type.storage_shape) > 1:
       if WHOLE not in asked:
-        box = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*(c for c in asked if c is not None), strict=True)]
+        box = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*asked, strict=True)]
         if all(math.isfinite(lo) and math.isfinite(hi) for lo, hi in box):
           return tuple(
             self.range(Dense(max(min(int(hi), n - 1) - max(int(lo), 0) + 1, 0))) + max(int(lo), 0)
