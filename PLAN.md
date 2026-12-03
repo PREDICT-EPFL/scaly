@@ -31,7 +31,7 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | 4. Callee support specialization | `test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs` (240 operations, 60 allowed): a `.block()` callee specialized to the zero support of its arguments | `rangeify.py`, `lower_function_range` | merged |
 | 5. Lowering-time profile | the Risks entry | measurements only, no edits | done |
 | 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py` | merged; the `rangeify` profile (6b) moved to https://github.com/PREDICT-EPFL/scaly/issues/570 |
-| 7. Lane-width safety | Range IR suite at 2 and 8 lanes, eligibility holes claimed by the outside review, `mapped_support_groups` public | `schedule.py`, `expand.py`, `bufferize.py`, `passes/program/vector.py`, `ir/support.py` | running |
+| 7. Lane-width safety | Range IR suite at 2 and 8 lanes, eligibility holes claimed by the outside review, `mapped_support_groups` public | `schedule.py`, `expand.py`, `bufferize.py`, `passes/program/vector.py`, `ir/support.py` | merged |
 | M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | last |
 
 ## Decisions
@@ -105,6 +105,12 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   between candidates, so expansion never exceeds them; `expand_unroll` has no fallback. Separately
   lowered procedures do not share a budget. A static carried loop is rejected early when its output
   stores alone exceed its 256 budget.
+- A reduction built from a static scatter or a fused scatter sum is `ordered`: it accumulates in
+  index order, as NumPy's `add.at` does, at every lane width. Reductions over stored entries and
+  promoted scans may still split.
+- A non-floating value computed from floating operands (a cast, a comparison, `isfinite`) keeps
+  its ranges scalar unless it is static and fully unrolled, and every stage of a vectorized mapped
+  body must be eligible, integer stages included. Both are decided before vector selection.
 
 - A callee is lowered once per distinct argument support, at most 32 variants per callee, after
   which calls use the general procedure; full support keeps the original procedure. A mapped body
@@ -115,12 +121,11 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 All three listed below move to follow-ups (maintainer's decision after an outside review): the
 first to https://github.com/PREDICT-EPFL/scaly/issues/571, the other two to
-https://github.com/PREDICT-EPFL/scaly/issues/570. The `_mapped_support_groups` import is Part 7's.
+https://github.com/PREDICT-EPFL/scaly/issues/570. Part 7 made `mapped_support_groups` public.
 
 - `schedule.py` imports private `_Budget`, `_Evaluator`, `_static_loop` from `expand.py`.
 - Hints travel as stage attrs (`lowering`, `sparse`, `auto_scalarize`, `scalar_kernel`).
 - Every pure `CALL` carries a second rangeified copy of its callee (`scalar_body`).
-- `rangeify.py` imports private `_mapped_support_groups` from `ir/support.py`.
 
 ## Found along the way
 
@@ -142,6 +147,11 @@ https://github.com/PREDICT-EPFL/scaly/issues/570. The `_mapped_support_groups` i
   `UNROLL` axes, 2 compressed bounds on a shared vector axis, 2 stale `output_batch` annotations,
   the running sums, the seed pair). Part 6 fixed them in `_vectorize`. Measurements and gates run at
   4 lanes from here on.
+- Part 7 ran the full Range IR suite with lanes forced to 2 and 8 as well. At 2 lanes a scatter of
+  five terms onto one index was split into partial sums (fixed above); at 4 and 8 lanes it stayed
+  sequential only because 5 is under `2 * width`. Two eligibility holes an outside review claimed
+  reproduced as invalid GNU C at 2 and 4 lanes (fixed above); the third, dependent compressed
+  output stages, is unreachable because sparse contraction regions are frozen.
 
 ## Risks
 
@@ -171,5 +181,4 @@ https://github.com/PREDICT-EPFL/scaly/issues/570. The `_mapped_support_groups` i
 
 ## Subagents
 
-Parts 1, T, 1b, 2, 3, 4 and 6 merged. Running: Part 7, from e1ff9d18. Then Part M at 4 lanes,
-against main also at 4 lanes.
+Parts 1, T, 1b, 2, 3, 4, 6 and 7 merged. Next: Part M at 4 lanes, against main also at 4 lanes.
