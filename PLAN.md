@@ -23,8 +23,8 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | Part | Examples | Owns | State |
 | --- | --- | --- | --- |
 | 0. Vocabulary and wiring | 4 (axis types, verifier) | `ir/range.py`, `ir/range_spec.py`, `ir/text.py`, `passes/range/{__init__,schedule,expand}.py` skeletons, CI | done (me) |
-| 1. Scalarization | 4 (static carried loops #470/#496, small/sparse/`.scalar()`/width-1 bodies), suite parity on the 22 tests marked `#560` | `passes/range/expand.py`, the `UNROLL` choice in `schedule.py` (`_unroll` function) | not started |
-| T. Port harvested tests | 2, 3, 4, harvested slice 1–3 | new files `tests/passes/range/test_vectorize.py`, `tests/passes/range/test_schedule.py` | not started |
+| 1. Scalarization | 4 (static carried loops #470/#496, small/sparse/`.scalar()`/width-1 bodies), suite parity on the 22 tests marked `#560` | `passes/range/expand.py`, the `UNROLL` choice in `schedule.py` (`_unroll` function) | delegated |
+| T. Port harvested tests | 2, 3, 4, harvested slice 1–3 | new files `tests/passes/range/test_vectorize.py`, `tests/passes/range/test_schedule.py` | delegated |
 | 2. Vectorization | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | after T |
 | 3. Contraction staging and invariant placement | 2, 3, hoisting | `schedule.py` staging, `bufferize.py` | after 2 |
 | M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | last |
@@ -47,4 +47,7 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Subagents
 
-(none running)
+- Part 1, scalarization: `gpt-6.1-sol` xhigh, worktree from `c18c8bed`, started 2026-12-03 12:40 UTC.
+  Thread "Range IR scalarization (expand_unroll)".
+- Part T, harvested tests: `gpt-6.1-sol` xhigh, worktree from `c18c8bed`, started 2026-12-03 12:45 UTC.
+  Thread "Port harvested #71 tests to Range IR".
