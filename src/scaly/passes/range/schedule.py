@@ -530,6 +530,9 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
         and n.dtype != value.dtype
         or n.op == ProgramOp.CAST
         and n.dtype.is_floating
+        or not n.dtype.is_floating
+        and any(a.dtype.is_floating for a in n.args)
+        and not (static(n) and all(r.attrs["axis_type"] == AxisType.UNROLL for r in ranges(n)))
         or n.op == RangeOp.REDUCE
         and n.attrs["kind"] in {"max", "min"}
         and any(r.attrs["axis_type"] != AxisType.UNROLL for r in n.args[2:])
@@ -689,7 +692,7 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
           )
           outer_vector = (
             outer_vector
-            and all(eligible(n.args[2]) for n in nodes if n.op == RangeOp.STAGE and n.dtype.is_floating)
+            and all(eligible(n.args[2]) for n in nodes if n.op == RangeOp.STAGE)
             and len({n.dtype for n in nodes if n.dtype.is_floating}) == 1
             and all(buf.dtype.is_floating for buf in g.outputs)
           )

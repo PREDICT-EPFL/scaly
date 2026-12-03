@@ -49,6 +49,43 @@ def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):
     assert all(n.dtype == initial[n.attrs["target"]].dtype == dtype for n in updates)
 
 
+@pytest.mark.parametrize("lanes", [2, 4, 8])
+@pytest.mark.parametrize("fused", [False, True])
+def test_static_scatter_keeps_source_order(lanes, fused, isolated_cache, monkeypatch, range_ir):
+  size = 2 * lanes + 1
+
+  @sc.function(sc.arg("v", size))
+  def scatter(v):
+    zero = sc.const(np.zeros(6))
+    result = sc.scatter(zero, [2], v[:1]) if fused else sc.scatter(zero, [2] * size, v)
+    if fused:
+      for i in range(1, size):
+        result = result + sc.scatter(zero, [2], v[i : i + 1])
+    return result.block()
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  values = np.zeros(size)
+  values[[0, 1, lanes, lanes + 1, 2 * lanes]] = [1e16, 1.0, -1e16, 2.0, 3.0]
+  expected = np.zeros(6)
+  np.add.at(expected, [2] * size, values)
+  np.testing.assert_array_equal(scatter(values), expected)
+
+
+@pytest.mark.parametrize("lanes", [2, 4, 8])
+def test_dense_sum_still_splits_into_lanes(lanes, isolated_cache, monkeypatch, range_ir):
+  size = 2 * lanes + 1
+
+  @sc.function(sc.arg("x", size))
+  def total(x):
+    return x.sum().block()
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  values = np.arange(size, dtype=np.float64)
+  np.testing.assert_array_equal(total(values), values.sum())
+  reductions = list(_reductions(main_proc(aot.lower_function(total, lanes=lanes))))
+  assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [1, lanes]
+
+
 @pytest.mark.parametrize("dtype", [sc.dtypes.float64, sc.dtypes.float32], ids=["float64", "float32"])
 def test_blocked_sum_has_typed_lanes_and_a_remainder(dtype, isolated_cache, range_ir):
   lengths = np.array([1, 0, *range(2, 18)])

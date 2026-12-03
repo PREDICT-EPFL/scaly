@@ -41,6 +41,56 @@ def _compile_module(module, tmp_path, dialect, *, defines=()):
   return _compile_source(source, tmp_path, dialect=dialect, defines=defines)
 
 
+@pytest.mark.parametrize("lanes", [2, 4])
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("kind", ["cast", "compare", "isfinite"])
+def test_float_values_in_integer_indices_stay_scalar(tmp_path, lanes, dialect, kind, range_ir):
+  from tests.codegen.test_float32 import _run_raw
+
+  @sc.function(sc.arg("x", 17), sc.arg("a", 16))
+  def indexed(x, a):
+    value = x * x
+    integer = value.cast("int64") if kind == "cast" else (value > 1).cast("int64") if kind == "compare" else value.isfinite().cast("int64")
+    return (sc.gather(a, integer + sc.const(1, dtype="int64")) + value).block()
+
+  x, a = np.tile([-0.5, 0.0, 1.25, 2.75], 5)[:17], np.arange(16.0)
+  if kind == "isfinite":
+    x[-2:] = np.nan, np.inf
+  value = x * x
+  integer = value.astype(np.int64) if kind == "cast" else (value > 1).astype(np.int64) if kind == "compare" else np.isfinite(value).astype(np.int64)
+  program = aot.lower_function(indexed, lanes=lanes)
+  actual = np.empty(17)
+  _run_raw(program, tmp_path, [x, a], [actual], dialect=dialect)
+  np.testing.assert_array_equal(actual, a[integer + 1] + value)
+
+
+@pytest.mark.parametrize("lanes", [2, 4])
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+def test_a_mapped_integer_stage_stays_scalar(tmp_path, lanes, dialect, range_ir):
+  from tests.codegen.test_float32 import _run_raw
+
+  @sc.function(sc.arg("x", 8), sc.arg("i", sc.TensorType((3,), dtypes.int64)))
+  def stage(x, i):
+    index = i
+    for divisor in (7, 6, 5, 4, 3):
+      index = (index + sc.const(1, dtype="int64")) % sc.const(divisor, dtype="int64")
+    index = index.block()
+    return (sc.gather(x, index) + sc.gather(x, index[::-1])).block()
+
+  @sc.function(sc.arg("x", (9, 8)), sc.arg("i", sc.TensorType((9, 3), dtypes.int64)))
+  def mapped(x, i):
+    return sc.vmap(stage, 9)(x, i)
+
+  x, indices = np.arange(72.0).reshape(9, 8), np.tile(np.array([1, 3, 4], dtype=np.int64), (9, 1))
+  index = indices.copy()
+  for divisor in (7, 6, 5, 4, 3):
+    index = (index + 1) % divisor
+  program = aot.lower_function(mapped, lanes=lanes)
+  actual = np.empty((9, 3))
+  _run_raw(program, tmp_path, [x, indices], [actual], dialect=dialect)
+  np.testing.assert_array_equal(actual, x[np.arange(9)[:, None], index] + x[np.arange(9)[:, None], index[:, ::-1]])
+
+
 @pytest.mark.parametrize(
   ("shapes", "body", "reference"),
   [

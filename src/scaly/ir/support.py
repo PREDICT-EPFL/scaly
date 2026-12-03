@@ -198,7 +198,7 @@ def _call_support(node: Expr, op: str, support_of: Callable[[Expr], Support]):
   length = node.attrs["length"]
   if not length:
     return frozenset()
-  groups = _mapped_support_groups(node, support_of)
+  groups = mapped_support_groups(node, support_of)
   tiles = []
   result_expr = callee.results[output]
   for arguments, stages in groups.items():
@@ -269,7 +269,7 @@ def _loop_support(node: Expr, support_of: Callable[[Expr], Support]):
   return _tile(carries[j], callee.inputs[j].type, length)
 
 
-def _mapped_support_groups(node: Expr, support_of: Callable[[Expr], Support]) -> dict[tuple[Support, ...], list[int]]:
+def mapped_support_groups(node: Expr, support_of: Callable[[Expr], Support]) -> dict[tuple[Support, ...], list[int]]:
   """Share mapped argument windows and specialization keys between analysis and lowering."""
   callee = node.attrs["callee"]
   groups: dict[tuple[Support, ...], list[int]] = {}
