@@ -20,7 +20,7 @@ import numpy as np
 
 from .expr import Expr, ExprOp, _pattern_text, callees_of, topo
 from .program import BINARY_FN_OPS, SCALAR_OPS, UNARY_FN_OPS, ProgramNode, ProgramOp
-from .range import Compressed, Dense, RangeDomain, RangeNode, RangeOp, toposort
+from .range import Carried, Compressed, Dense, Mapped, RangeDomain, RangeNode, RangeOp, toposort
 from .types import CanonicalPattern, TensorType, dtypes
 
 if TYPE_CHECKING:
@@ -192,7 +192,7 @@ def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = Non
     if n.op == RangeOp.CONST and "values" not in n.attrs:
       text[n] = _join(n, parts)
       continue
-    if n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE, RangeOp.CONST) or uses[n] > 1:
+    if n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE, RangeOp.CONST, RangeOp.CALL, RangeOp.CARRIED_LOOP) or uses[n] > 1:
       prefix = "r" if n.op == RangeOp.RANGE else "k" if n.op == RangeOp.CONST else ""
       while (ref := f"%{prefix}{counts[prefix]}") in buffers:
         counts[prefix] += 1
@@ -229,6 +229,10 @@ def _array_asm(values: np.ndarray) -> str:
 def _domain_asm(domain: RangeDomain) -> str:
   if isinstance(domain, Dense):
     return f"dense<{domain.length}>"
+  if isinstance(domain, Mapped):
+    return f"mapped<{domain.length}>"
+  if isinstance(domain, Carried):
+    return f"carried<{domain.length}, trip={domain.trip}, cond={domain.cond}>"
   if isinstance(domain, Compressed):
     return f"compressed<{_array_asm(np.asarray(domain.ptr))}>"
   layout = domain.layout
@@ -262,6 +266,13 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeN
   if n.op == RangeOp.STAGE:
     dest, position, value, *ranges = n.args
     return ["range.stage ", operand(dest), "[", operand(position), "] = ", operand(value), f" {over(ranges)}" if ranges else ""]
+  if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+    domain = f" over {_domain_asm(n.attrs['range'].attrs['domain'])}" if "range" in n.attrs else ""
+    target = n.attrs.get("callee", n.attrs["kind"])
+    graphs = (*n.attrs.get("branches", ()), n.attrs.get("body"), n.attrs.get("cond"))
+    nested = "".join("\n" + render_range_assembly((*g.hoisted, *g.stages)) for g in graphs if g is not None)
+    args = [part for arg in n.args for part in (", ", operand(arg))][1:]
+    return [f"range.{n.op.value} @{target}(", *args, f") result={n.attrs['output']}{domain}{nested}"]
   if n.op == ProgramOp.CAST:
     return [f"range.cast<{n.dtype.name}>(", operand(n.args[0]), ")"]
   return [f"range.{n.op.value}(", *[part for arg in n.args for part in (", ", operand(arg))][1:], ")"]

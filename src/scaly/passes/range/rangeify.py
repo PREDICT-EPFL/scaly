@@ -25,14 +25,18 @@ import numpy as np
 
 from ...ad.rules import ELEMENTWISE
 from ...function.concrete import ConcreteFunction
-from ...ir.expr import Expr, ExprOp, topo
+from ...function.extern import _Extern
+from ...ir.expr import Expr, ExprOp, callees_of, invocation_key, is_map, topo
 from ...ir.layout import DenseLayout, SparseLayout, sparse_layout
 from ...ir.program import ProgramOp
 from ...ir.range import (
   AxisType,
+  Carried,
   Compressed,
   Dense,
+  Mapped,
   RangeDomain,
+  RangeGraph,
   RangeNode,
   RangeOp,
   SparseSlot,
@@ -51,6 +55,8 @@ from ...ir.range import (
 )
 from ...ir.support import index_entries, reduce_entries
 from ...ir.types import dtypes, stored_indices
+from ..lowering.ctx import LoweringError, _normalize_function
+from ..lowering.in_place import carry_reuse
 from .index_map import fan_in, periodic, runs
 from .symbolic import bounds, evaluate, from_box, is_table, ranges, simplify, static, substitute
 
@@ -65,6 +71,8 @@ _MIN_RUN = 4
 """A loop splits into affine pieces only when they average at least this many points."""
 _VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.CONCAT, ExprOp.STACK, ExprOp.PACK, ExprOp.VALUES})
 _ATOMS = frozenset({ProgramOp.DIV, ProgramOp.MOD, ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
+_CONTROL = frozenset({ExprOp.CALL, ExprOp.EXTERN, ExprOp.COND, ExprOp.PRINT, ExprOp.LOOP})
+_ASSOCIATIVE = {ProgramOp.ADD: "add", ProgramOp.SUB: "sub", ProgramOp.MAXIMUM: "max", ProgramOp.MINIMUM: "min"}
 
 
 class Unsupported(NotImplementedError):
@@ -90,14 +98,30 @@ class _Pullback:
   targets: np.ndarray
 
 
-def rangeify(fun: ConcreteFunction, inputs: Sequence[str], outputs: Sequence[str], private: Callable[[], str]) -> list[RangeNode]:
+def rangeify(
+  fun: ConcreteFunction,
+  inputs: Sequence[str],
+  outputs: Sequence[str],
+  private: Callable[[], str],
+  *,
+  symbols: dict[ConcreteFunction, str] | None = None,
+  residuals: frozenset[ConcreteFunction] = frozenset(),
+) -> list[RangeNode]:
   """The stage writing each output of ``fun``; every other stage precedes them through their reads."""
-  return _Rangeify(fun, inputs, private).run(outputs)
+  return _Rangeify(fun, inputs, private, symbols or {}, residuals).run(outputs)
 
 
 class _Rangeify:
-  def __init__(self, fun: ConcreteFunction, inputs: Sequence[str], private: Callable[[], str]) -> None:
+  def __init__(
+    self,
+    fun: ConcreteFunction,
+    inputs: Sequence[str],
+    private: Callable[[], str],
+    symbols: dict[ConcreteFunction, str],
+    residuals: frozenset[ConcreteFunction],
+  ) -> None:
     self.fun, self.private = fun, private
+    self.symbols, self.residuals = symbols, residuals
     self.memo: dict[RangeNode, RangeNode] = {}
     self.ranges = 0
     self.params = {
@@ -108,27 +132,46 @@ class _Rangeify:
     self.staged: dict[Expr, RangeNode | None] = {}
     self.held: dict[Expr, tuple[RangeNode, np.ndarray]] = {}
     self.values: dict[tuple[Expr, Coords], RangeNode] = {}
+    self.bound: dict[Expr, RangeNode] = {}
+    self.invocations: dict[tuple, dict[int, RangeNode]] = {}
+    self.call_layouts: dict[Expr, object] = {}
+    self.materialized: dict[tuple[Expr, object], RangeNode] = {}
+    self.used: dict[tuple, list[Expr]] = {}
+    self.effects: dict[ConcreteFunction | _Extern, bool] = {}
+    for node in fun.nodes:
+      if node.op in _CONTROL:
+        self.used.setdefault(invocation_key(node), []).append(node)
 
-  def run(self, names: Sequence[str]) -> list[RangeNode]:
+  def run(self, names: Sequence[str], exprs: Sequence[Expr] | None = None, layouts: Sequence[object] | None = None) -> list[RangeNode]:
+    exprs = self.fun.outputs if exprs is None else exprs
+    layouts = self.fun.output_tree.layouts if layouts is None else layouts
     requests: dict[Expr, list[Coords | None]] = {}
     writes = []
-    for name, expr, layout in zip(names, self.fun.outputs, self.fun.output_tree.layouts, strict=True):
+    for name, expr, layout in zip(names, exprs, layouts, strict=True):
       ranges_, coords, position = self.output_domain(expr, layout)
       requests.setdefault(expr, []).append(coords)
       writes.append((param(name, max(expr.type.storage_size, 1), expr.type.dtype, "output"), position, expr, coords, ranges_))
-    order = topo(self.fun.outputs)
+    order = topo(exprs)
     for node in reversed(order):
       asked = list(dict.fromkeys(requests.get(node, ())))
-      if not asked or node.op in (ExprOp.INPUT, ExprOp.CONST):
+      if not asked or node in self.bound or node.op in (ExprOp.INPUT, ExprOp.CONST):
+        continue
+      if node.op in _CONTROL:
+        self.staged[node] = None
+        for arg in node.args:
+          requests.setdefault(arg, []).append(WHOLE)
         continue
       # A view costs nothing to recompute, so each request plans it afresh rather than staging it.
-      if WHOLE in asked or len(asked) > 1 and not _is_view(node):
+      if WHOLE in asked or (len(asked) > 1 or len(requests[node]) > 1 and not node.shape) and not _is_view(node):
         asked, self.staged[node] = [self.demand(node, asked)], None
       self.plans[node] = {coords: self.plan(node, coords) for coords in asked if coords is not None}
       for plan in self.plans[node].values():
         for arg, c in plan.reads:
           requests.setdefault(arg, []).append(c)
     for node in order:
+      if node.op in _CONTROL and node in self.staged:
+        self.control(node)
+        continue
       for coords, plan in self.plans.get(node, {}).items():
         value = plan.build([self.reader(arg) if c is WHOLE else self.read(arg, c) for arg, c in plan.reads])
         if node in self.staged:
@@ -139,6 +182,227 @@ class _Rangeify:
         else:
           self.values[node, coords] = value
     return [self.split(stage(dest, position, self.read(expr, coords), ranges_)) for dest, position, expr, coords, ranges_ in writes]
+
+  def layout_position(self, node: Expr, coords: Coords, layout: object) -> RangeNode:
+    if node.type.pattern is None:
+      return _dense_position(coords, node.shape, layout)
+    assert isinstance(layout, SparseLayout)
+    return _flat(coords[:-1], node.shape[:-2]) * node.type.pattern.nnz + index(table(np.asarray(layout.inverse_permutation)), coords[-1])
+
+  def materialize(self, node: Expr, layout: object = None) -> RangeNode:
+    layout = _canonical_layout(node) if layout is None else layout
+    if node.op == ExprOp.INPUT and self.params[node][1] == layout:
+      return self.params[node][0]
+    key = node, layout
+    if key not in self.materialized:
+      loops, coords, position = self.output_domain(node, layout)
+      dest = param(self.private(), max(node.type.storage_size, 1), node.type.dtype, "private")
+      self.materialized[key] = self.split(stage(dest, position, self.read(node, coords), loops))
+    return self.materialized[key]
+
+  def nested(self, fun: ConcreteFunction, varying: set[int] | None = None) -> RangeGraph:
+    fun = _normalize_function(fun, residuals=fun in self.residuals)
+    inputs = [self.private() for _ in fun.inputs]
+
+    def compiler() -> _Rangeify:
+      child = _Rangeify(fun, inputs, self.private, self.symbols, self.residuals)
+      child.params = {expr: (buf, _canonical_layout(expr)) for expr, (buf, _) in child.params.items()}
+      return child
+
+    child = compiler()
+    hoisted: tuple[RangeNode, ...] = ()
+    if varying is not None:
+      varying_inputs = {fun.inputs[i] for i in varying}
+      dependent: dict[Expr, bool] = {}
+      effect: dict[Expr, bool] = {}
+      for expr in fun.nodes:
+        dependent[expr] = expr in varying_inputs or any(dependent[a] for a in expr.args)
+        effect[expr] = self.effectful(expr) or any(effect[a] for a in expr.args)
+      invariants = list(
+        dict.fromkeys(
+          a
+          for expr in fun.nodes
+          if dependent[expr]
+          for a in expr.args
+          if not dependent[a] and not effect[a] and a.op not in (ExprOp.INPUT, ExprOp.CONST)
+        )
+      )
+      invariants += [
+        e for e in fun.outputs if not dependent[e] and not effect[e] and e.op not in (ExprOp.INPUT, ExprOp.CONST) and e not in invariants
+      ]
+      if invariants:
+        hoisted = tuple(compiler().run([self.private() for _ in invariants], invariants, [_canonical_layout(e) for e in invariants]))
+        child.bound = dict(zip(invariants, hoisted, strict=True))
+    stages = tuple(child.run([self.private() for _ in fun.outputs], layouts=[_canonical_layout(e) for e in fun.outputs]))
+    outputs = []
+    for s in stages:
+      while s.op == RangeOp.STAGE:
+        s = s.args[0]
+      outputs.append(s)
+    return RangeGraph(tuple(buf for buf, _ in child.params.values()), tuple(outputs), stages, hoisted)
+
+  def effectful(self, node: Expr) -> bool:
+    if node.op in (ExprOp.PRINT, ExprOp.EXTERN):
+      return True
+    for callee in callees_of(node):
+      if callee not in self.effects:
+        self.effects[callee] = any(self.effectful(e) for e in callee.nodes)
+      if self.effects[callee]:
+        return True
+    return False
+
+  def control(self, node: Expr) -> None:
+    key = invocation_key(node)
+    if key not in self.invocations:
+      siblings = self.used[key]
+      used = {int(s.attrs.get("output", 0)): s for s in siblings}
+      attrs: dict = {"invocation": self.private(), "kind": node.op.value}
+      op = RangeOp.CALL
+      if node.op == ExprOp.PRINT:
+        args = tuple(self.materialize(a) for a in node.args)
+        attrs.update(format=node.attrs["format"], shapes=tuple(a.shape for a in node.args))
+        results, layouts = (node.args[0],), (None,)
+      elif node.op == ExprOp.COND:
+        args = tuple(self.materialize(a) for a in node.args)
+        branches = node.attrs["branches"]
+        attrs["branches"] = tuple(self.nested(branch) for branch in branches)
+        results = branches[0].outputs
+        layouts = tuple(_canonical_layout(r) for r in results)
+      elif node.op == ExprOp.LOOP:
+        promoted = self.promote(node, used)
+        if len(promoted) == len(used):
+          self.invocations[key] = promoted
+          for sibling in siblings:
+            self.staged[sibling] = promoted[int(sibling.attrs["output"])]
+          return
+        args = tuple(self.materialize(a) for a in node.args)
+        callee = node.attrs["callee"]
+        n_carry, indexed = node.attrs["n_carry"], node.attrs["index"]
+        count_output = len(callee.results)
+        trajectories = {j for j in range(n_carry) if count_output + 1 + j in used}
+        normalized = _normalize_function(callee, residuals=callee in self.residuals)
+        if node.attrs["in_place"]:
+
+          def inner(loop: Expr, excluded: set[int]) -> frozenset[int]:
+            fn = _normalize_function(loop.attrs["callee"], residuals=loop.attrs["callee"] in self.residuals)
+            return frozenset(carry_reuse(fn, loop.attrs["n_carry"], loop.attrs["length"], loop.attrs["index"], excluded, inner))
+
+          proved = carry_reuse(normalized, n_carry, node.attrs["length"], indexed, trajectories, inner)
+          for j in node.attrs["in_place"]:
+            if j not in proved:
+              raise LoweringError(f"cannot prove in_place carry {callee.input_names[j]!r} of {callee.name!r}")
+        varying = set(range(n_carry + indexed)) | {n_carry + indexed + k for k, stride in enumerate(node.attrs["strides"]) if stride}
+        attrs.update({k: node.attrs[k] for k in ("n_carry", "length", "starts", "strides", "index", "reverse", "in_place")})
+        attrs.update(body=self.nested(callee, varying), cond=None if node.attrs["cond"] is None else self.nested(node.attrs["cond"]))
+        mapped = all(is_map(s) for s in siblings)
+        attrs["range"] = self.range(
+          Mapped(node.attrs["length"])
+          if mapped
+          else Carried(node.attrs["length"], len(args) > n_carry + len(node.attrs["starts"]), node.attrs["cond"] is not None),
+          axis_type=AxisType.LOOP if mapped else AxisType.CARRIED,
+        )
+        attrs["count_output"] = count_output
+        attrs["trajectories"] = tuple(sorted(trajectories))
+        attrs["sizes"] = tuple(r.type.storage_size for r in normalized.outputs)
+        attrs["carry_sizes"] = tuple(a.type.storage_size for a in callee.inputs[:n_carry])
+        op = RangeOp.CALL if mapped else RangeOp.CARRIED_LOOP
+        results = tuple(used.values())
+        layouts = tuple(_canonical_layout(r) for r in results)
+      else:
+        callee = node.attrs["callee"]
+        args = tuple(self.materialize(a, layout) for a, layout in zip(node.args, callee.input_tree.layouts, strict=True))
+        results = callee.results if callee in self.residuals else callee.outputs
+        layouts = (*callee.output_tree.layouts, *(_canonical_layout(r) for r in results[len(callee.outputs) :]))
+        attrs["callee"] = self.symbols[callee]
+      if node.op == ExprOp.LOOP:
+        buffers = {i: param(self.private(), max(s.type.storage_size, 1), s.type.dtype, "private") for i, s in used.items()}
+      else:
+        buffers = {i: param(self.private(), max(r.type.storage_size, 1), r.type.dtype, "private") for i, r in enumerate(results)}
+      attrs["outputs"] = tuple(buffers.items())
+      self.invocations[key] = {
+        i: RangeNode(op, args, {**attrs, "output": i, "size": buf.attrs["size"]}, dtype=buf.dtype) for i, buf in buffers.items()
+      }
+      if node.op == ExprOp.LOOP:
+        self.invocations[key].update(promoted)
+      if node.op != ExprOp.LOOP:
+        for sibling in siblings:
+          i = int(sibling.attrs.get("output", 0))
+          if node.op != ExprOp.PRINT:
+            self.call_layouts[sibling] = layouts[i]
+    for sibling in self.used[key]:
+      self.staged[sibling] = self.invocations[key][int(sibling.attrs.get("output", 0))]
+
+  def promote(self, node: Expr, used: dict[int, Expr]) -> dict[int, RangeNode]:
+    nc = node.attrs["n_carry"]
+    if not nc or node.attrs["cond"] is not None or node.attrs["in_place"]:
+      return {}
+    fun = _normalize_function(node.attrs["callee"], residuals=node.attrs["callee"] in self.residuals)
+    if any(e.op in _CONTROL for e in fun.nodes):
+      return {}
+    carries = set(fun.inputs[:nc])
+    dependent: dict[Expr, bool] = {}
+    effect: dict[Expr, bool] = {}
+    for e in fun.nodes:
+      dependent[e] = e in carries or any(dependent[a] for a in e.args)
+      effect[e] = e.op in _CONTROL or any(effect[a] for a in e.args)
+    out = {}
+    for j, sibling in used.items():
+      if j >= nc or len(node.attrs["callee"].results) + 1 + j in used:
+        continue
+      update, carry = fun.outputs[j], fun.inputs[j]
+      if update.op not in ELEMENTWISE or (operation := ELEMENTWISE[update.op].program) not in _ASSOCIATIVE:
+        continue
+      if update.args[0] is carry:
+        term = update.args[1]
+      elif operation == ProgramOp.ADD and update.args[1] is carry:
+        term = update.args[0]
+      else:
+        continue
+      if dependent[term] or effect[term] or sum(a is carry for e in fun.nodes for a in e.args) != 1 or any(e is carry for e in fun.outputs):
+        continue
+      args = tuple(self.materialize(a) for a in node.args)
+      starts, strides, length_ = node.attrs["starts"], node.attrs["strides"], node.attrs["length"]
+      r = self.range(Dense(length_), axis_type=AxisType.REDUCE)
+      stop = None
+      if len(args) > nc + len(starts):
+        trip = index(args[-1], 0)
+        stop = alu(ProgramOp.MINIMUM, alu(ProgramOp.MAXIMUM, trip, const(0)), const(length_))
+        r = self.range(Carried(length_, trip=True), stop, axis_type=AxisType.REDUCE)
+      k = (const(length_) if stop is None else stop) - 1 - r if node.attrs["reverse"] else r
+      child = _Rangeify(fun, [self.private() for _ in fun.inputs], self.private, self.symbols, self.residuals)
+      readers: dict[Expr, Reader] = {}
+      for c, arg in zip(fun.inputs[:nc], args[:nc], strict=True):
+        readers[c] = lambda coords, c=c, arg=arg: index(arg, child.position(c, coords))
+      if node.attrs["index"]:
+        readers[fun.inputs[nc]] = lambda coords: k
+      for formal, arg, start, stride in zip(fun.inputs[nc + node.attrs["index"] :], args[nc : nc + len(starts)], starts, strides, strict=True):
+        readers[formal] = lambda coords, formal=formal, arg=arg, start=start, stride=stride: index(
+          arg, const(start) + k * stride + child.position(formal, coords)
+        )
+      memo: dict[tuple[Expr, Coords], RangeNode] = {}
+
+      def pull(expr: Expr, coords: Coords) -> RangeNode:
+        key = expr, coords
+        if key not in memo:
+          if expr.op == ExprOp.INPUT:
+            value = readers[expr](coords)
+          elif expr.op == ExprOp.CONST:
+            value = child.read(expr, coords)
+          else:
+            plan = child.plan(expr, coords)
+            value = plan.build([(lambda coords, arg=arg: pull(arg, coords)) if c is None else pull(arg, c) for arg, c in plan.reads])
+          memo[key] = value
+        return memo[key]
+
+      loops, coords, position = self.output_domain(sibling, _canonical_layout(sibling))
+      child.ranges = self.ranges
+      value = pull(term, _broadcast(coords, sibling.type.storage_shape, term.type.storage_shape))
+      self.ranges = child.ranges
+      kind = _ASSOCIATIVE[operation]
+      start = index(args[j], self.position(sibling, coords))
+      total = RangeNode(RangeOp.REDUCE, (start, value, r), {"kind": kind, "ordered": True}, dtype=sibling.type.dtype)
+      out[j] = self.split(stage(param(self.private(), max(sibling.type.storage_size, 1), sibling.type.dtype, "private"), position, total, loops))
+    return out
 
   def simplify(self, node: RangeNode) -> RangeNode:
     return simplify(node, self.memo)
@@ -313,6 +577,8 @@ class _Rangeify:
   # --- reading operands ------------------------------------------------------------------------
 
   def read(self, node: Expr, coords: Coords) -> RangeNode:
+    if node in self.bound:
+      return index(self.bound[node], self.position(node, coords))
     if node.op == ExprOp.INPUT:
       buffer, layout = self.params[node]
       shape, pattern = node.type.shape, node.type.pattern
@@ -328,7 +594,7 @@ class _Rangeify:
         return const(data.flat[0].item(), node.type.dtype)
       return index(table(np.ascontiguousarray(data).reshape(-1)), _flat(coords, node.shape))
     if (staged := self.staged.get(node)) is not None:
-      position = self.position(node, coords)
+      position = self.layout_position(node, coords, self.call_layouts[node]) if node in self.call_layouts else self.position(node, coords)
       if node in self.held:
         free, (flat,) = self.tabulate((position,), "a staged value")
         position = _from_box(np.searchsorted(self.held[node][1], flat), free)
@@ -373,6 +639,10 @@ class _Rangeify:
 
 def _is_view(node: Expr) -> bool:
   return node.op in _VIEWS or node.op == ExprOp.GATHER and node.args[1].value is not None
+
+
+def _canonical_layout(node: Expr) -> SparseLayout | None:
+  return None if node.type.pattern is None else sparse_layout(node.type.pattern, "csr")
 
 
 def _first(values: list) -> RangeNode:

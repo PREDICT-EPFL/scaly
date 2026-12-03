@@ -25,10 +25,10 @@ These now carry `@pytest.mark.default_lowering(reason)`, which `--range-ir` skip
 
 | Part | Examples | Owns | State |
 | --- | --- | --- | --- |
-| A. Calls, maps, conditionals, prints, carried loops | 3, 4 (dialect: `mapped<`, `carried<`, `range.call`, `range.carried_loop`), 1,075 suite skips | `passes/range/__init__.py`, new `passes/range/calls.py`, control-flow rules in `rangeify.py`, `bufferize.py`, `ir/range.py`, `ir/range_spec.py`, `ir/text.py` | delegated 2026-12-03 to gpt-6.1-sol, thread "Range IR control flow (#559 part A)", branch `part-a-control-flow` from `991e5c03` |
-| C. Sparse contractions and runtime scatters | 1, 4 (`range.sparse_contract`, `range.scatter_add`), 111 suite skips | new `passes/range/contract.py`, `_matmul`/`_scatter` in `rangeify.py`, their lowering in `bufferize.py`, `ir/expr.py` `matmul`, `ad/` rules for batched sparse products, `ir/range*.py`, `ir/text.py` | after D merges |
-| D. Static index maps | 2 | `passes/range/index_map.py`, `_Rangeify.split`, `_from_box`, `tabulate`, `_box_position` in `rangeify.py`, `passes/range/symbolic.py` | delegated 2026-12-03 to gpt-6.1-sol, thread "Range IR static index maps (#559 part D)", branch `part-d-index-maps` from `991e5c03` |
-| E. Cost-based `remove_stage` | 4 (Fatrop fusion, guarded predicates, `remove_stage` phase) | new `passes/range/remove_stage.py`, its wiring in `passes/range/__init__.py` | after A; Fatrop tests written when it starts |
+| A. Calls, maps, conditionals, prints, carried loops | 3, 4 (dialect: `mapped<`, `carried<`, `range.call`, `range.carried_loop`), 1,075 suite skips | `passes/range/__init__.py`, control-flow rules in `rangeify.py`, `bufferize.py`, `ir/range.py`, `ir/range_spec.py`, `ir/text.py` | merged (`32c7616d`) |
+| C. Sparse contractions and runtime scatters | 1, 4 (`range.sparse_contract`, `range.scatter_add`), 111 suite skips | new `passes/range/contract.py`, `_matmul`/`_scatter` in `rangeify.py`, their lowering in `bufferize.py`, `ir/expr.py` `matmul`, `ad/` rules for batched sparse products, `ir/range*.py`, `ir/text.py` | delegated 2026-12-03 to gpt-6.1-sol, thread "Range IR sparse contractions (#559 part C)", branch `part-c-sparse-contract` from `14533d1d` |
+| D. Static index maps | 2 | `passes/range/index_map.py`, `_Rangeify.split`, `_from_box`, `tabulate`, `_box_position` in `rangeify.py`, `passes/range/symbolic.py` | merged (`a462a4c1`); notes in `internal/notes/range_ir_index_maps_2026_12_03/` |
+| E. Cost-based `remove_stage` | 4 (Fatrop fusion, guarded predicates, `remove_stage` phase) | new `passes/range/remove_stage.py`, its wiring in `passes/range/__init__.py` | to start; Fatrop tests first |
 | H. Harness and parity (this thread) | 4 (suite parity, snapshots) | `conftest.py`, markers on default-only tests | markers done; at the end, drop the `Unsupported` skip from `--range-ir` |
 
 Failing tests committed for the examples: `tests/passes/range/test_contract.py` (1),
@@ -38,6 +38,15 @@ lowered program runs.
 
 ## Decisions
 
+- Plain calls stay shared procedures behind `CALL`; mapped bodies, carried bodies and conditional
+  branches are nested Range graphs (`RangeGraph`) inside a `CALL`/`CARRIED_LOOP` boundary, and a
+  branch runs only when selected. The design has a mapped call's `Mapped` range propagate into the
+  callee's graph, fusing it with the caller; that fusion is left to #560's scheduler, which needs it
+  for vectorizing mapped axes. Alternatives: inline plain calls too, or keep every body a procedure.
+- Nested graphs use canonical sparse storage; declared layouts convert at procedure and call
+  boundaries. Condition-side invariants stay in the loop (left free by the issue).
+- A promoted running difference is an ordered `REDUCE(kind="sub")` started from the carry, so its
+  rounding matches the sequential loop.
 - The explicit `range_ir` fixture fails on `Unsupported` instead of skipping, so the example tests
   fail rather than skip; `--range-ir` still skips until the last part lands. Alternative: skip in
   both, which hides the failing examples.

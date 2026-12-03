@@ -34,6 +34,8 @@ class RangeOp(StrEnum):
   INDEX = "index"  # read ``source`` at one flat integer position
   REDUCE = "reduce"  # combine ``body`` over ``ranges`` with ``kind``
   STAGE = "stage"  # write ``value`` at ``position`` into ``dest`` over ``ranges``
+  CALL = "call"
+  CARRIED_LOOP = "carried_loop"
 
 
 class AxisType(StrEnum):
@@ -41,6 +43,7 @@ class AxisType(StrEnum):
 
   LOOP = "loop"
   REDUCE = "reduce"
+  CARRIED = "carried"
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +67,23 @@ class SparseSlot:
   layout: SparseLayout
 
 
-type RangeDomain = Dense | Compressed | SparseSlot
+@dataclass(frozen=True, slots=True)
+class Mapped:
+  """Independent invocations over ``0 <= m < length``."""
+
+  length: int
+
+
+@dataclass(frozen=True, slots=True)
+class Carried:
+  """Sequential steps, bounded by ``length`` and optionally stopped by a trip count or condition."""
+
+  length: int
+  trip: bool = False
+  cond: bool = False
+
+
+type RangeDomain = Dense | Compressed | SparseSlot | Mapped | Carried
 
 _CACHE: weakref.WeakValueDictionary[tuple[Any, ...], RangeNode] = weakref.WeakValueDictionary()
 
@@ -122,6 +141,16 @@ class RangeNode:
 
   def __ge__(self, other: RangeNode | int) -> RangeNode:
     return alu(ProgramOp.LE, as_node(other), self)
+
+
+@dataclass(frozen=True, slots=True)
+class RangeGraph:
+  """A nested graph's parameter buffers, output stages and loop-invariant prologue."""
+
+  inputs: tuple[RangeNode, ...]
+  outputs: tuple[RangeNode, ...]
+  stages: tuple[RangeNode, ...]
+  hoisted: tuple[RangeNode, ...] = ()
 
 
 def const(value: int | float | bool, dtype: DType = dtypes.int64) -> RangeNode:
@@ -191,7 +220,7 @@ def domain_of(rng: RangeNode) -> RangeDomain:
 
 def length(domain: RangeDomain) -> int | None:
   """The static trip count, ``None`` for a ``Compressed`` range."""
-  return domain.length if isinstance(domain, Dense) else domain.layout.pattern.nnz if isinstance(domain, SparseSlot) else None
+  return domain.length if isinstance(domain, (Dense, Mapped, Carried)) else domain.layout.pattern.nnz if isinstance(domain, SparseSlot) else None
 
 
 def toposort(
