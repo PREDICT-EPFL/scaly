@@ -1,16 +1,24 @@
 """Scalar expansion preserves empty domains and resolves dependent compressed bounds."""
 
+import re
+
 import numpy as np
+import pytest
 import scaly as sc
 
+from scaly import linalg
+from scaly.codegen import render_c_module
 from scaly.ir import range as r
-from scaly.ir.program import ProgramOp
+from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.range_spec import spec_expanded, verify_range
 from scaly.ir.types import dtypes
 from scaly.passes.range.expand import expand_unroll
 from scaly.passes.range.schedule import ScheduleTarget, schedule
 from scaly.passes.range import symbolic
 from scaly.passes.range import lower_function_range
+from tests.linalg.test_sparse import _pattern, _symmetric, _values
+from tests.linalg.test_sparse_unrolled import _results, _routine, _stage_matrix
+from tests.linalg.test_symbolic import _banded
 
 
 def test_an_empty_unroll_stage_stays_an_empty_write() -> None:
@@ -136,3 +144,92 @@ def test_a_compressed_unroll_keeps_a_runtime_call_as_a_read() -> None:
   expanded = expand_unroll((root,))
   verify_range(expanded, spec_expanded)
   assert call in r.toposort(expanded)
+
+
+def _assert_no_index_tables(proc) -> None:
+  nodes = list(walk_program(proc))
+  assert not any(n.attrs.get("index_table") for n in nodes)
+  assigned = {n.attrs["target"]: n.args[0] for n in nodes if n.op == ProgramOp.ASSIGN}
+  for view in nodes:
+    if view.op != ProgramOp.VIEW:
+      continue
+    pending, seen = list(view.args), set()
+    while pending:
+      node = pending.pop()
+      if node in seen:
+        continue
+      seen.add(node)
+      assert node.op != ProgramOp.LOAD
+      pending.extend((assigned[node.attrs["name"]],) if node.op == ProgramOp.VAR and node.attrs["name"] in assigned else node.args)
+
+
+@pytest.mark.parametrize("routine,last", [("cholesky", 15), ("ldl", 12), ("pos", 15), ("sym", 12)])
+def test_sparse_factors_and_substitutions_share_the_budget_boundary(routine, last, isolated_cache, range_ir) -> None:
+  for n in (last, last + 1):
+    a = _values(_banded(n, 2), np.random.default_rng(22), negative=1 if routine == "sym" else 0)
+    fn = _routine(a, routine, "natural")
+    module = render_c_module(fn, lanes=1)
+    procedures = module.program.args[:-1]
+    assert procedures
+    looped = any(node.op == ProgramOp.FOR for proc in procedures for node in walk_program(proc))
+    assert looped == (n > last)
+    for proc in procedures:
+      body = re.search(rf"static inline void {re.escape(proc.attrs['name'])}_raw\(.*?\n}}\n", module.body, re.S)
+      assert body is not None
+      assert ("for (" in body.group(0)) == (n > last)
+      if n == last:
+        assert "static const" not in body.group(0)
+        _assert_no_index_tables(proc)
+    b = np.linspace(-1.0, 1.0, n)
+    values = _results(fn, a, routine, b)
+    if routine in ("pos", "sym"):
+      np.testing.assert_allclose(values[0], np.linalg.solve(_symmetric(a), b), rtol=1e-12, atol=1e-13)
+    elif routine == "cholesky":
+      np.testing.assert_allclose(values[0], np.linalg.cholesky(_symmetric(a)), rtol=1e-12, atol=1e-13)
+    else:
+      np.testing.assert_allclose(values[0] @ np.diag(values[1]) @ values[0].T, _symmetric(a), rtol=1e-12, atol=1e-13)
+    assert not values[-1].any()
+
+
+def test_sparse_stage_substitutions_stay_straight_line_at_every_horizon(isolated_cache, range_ir) -> None:
+  mask = _stage_matrix()
+  pattern = _pattern(mask)
+  n = mask.shape[0]
+
+  @sc.function(sc.arg("c", n), sc.arg("k", pattern.nnz), sc.arg("b", n))
+  def stage(c, k, b):
+    x, status = linalg.solve(sc.pack(k, pattern), b + 0.5 * c, assume="sym", ordering="amd")
+    return x, x, status
+
+  rng = np.random.default_rng(23)
+  bodies, sizes = set(), []
+  for horizon in (10, 100, 1000):
+
+    @sc.function(sc.arg("ks", (horizon, pattern.nnz)), sc.arg("bs", (horizon, n)), name="horizon")
+    def run(ks, bs):
+      _, (xs, statuses) = sc.scan(stage, sc.const(np.zeros(n)), (ks, bs), length=horizon)
+      return xs, statuses
+
+    module = render_c_module(run, lanes=1)
+    (scan,) = [node for node in walk_program(module.program) if node.op == ProgramOp.FOR and node.args[0].attrs.get("carried")]
+    for copy in (node for stmt in scan.args[1:] for node in walk_program(stmt) if node.op == ProgramOp.FOR):
+      assert all(stmt.op == ProgramOp.STORE and stmt.args[1].op == ProgramOp.LOAD for stmt in copy.args[1:])
+    for proc in module.program.args:
+      _assert_no_index_tables(proc)
+    assert "static const" not in module.body[module.body.index('extern "C"') :]
+    name = re.escape(scan.args[0].attrs["name"])
+    body = re.search(rf"for \(long long {name} = [^\n]* {{\n(.*?)\n  }}", module.body, re.S)
+    assert body is not None
+    bodies.add(body.group(1))
+    sizes.append(len(module.body))
+    matrices = [_values(mask, rng, negative=6) for _ in range(horizon)]
+    ks = np.stack([m[np.asarray(pattern.rows), np.asarray(pattern.cols)] for m in matrices])
+    bs = rng.normal(size=(horizon, n))
+    xs, statuses = run(ks, bs)
+    c = np.zeros(n)
+    for m, b, x in zip(matrices, bs, xs, strict=True):
+      c = np.linalg.solve(_symmetric(m), b + 0.5 * c)
+      np.testing.assert_allclose(x, c, rtol=1e-12, atol=1e-13)
+    assert not np.asarray(statuses).any()
+  assert len(bodies) == 1
+  assert max(sizes) - min(sizes) < 0.02 * min(sizes)
