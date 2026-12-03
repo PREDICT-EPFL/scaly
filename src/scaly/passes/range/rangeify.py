@@ -432,6 +432,39 @@ class _Rangeify:
     if dest.op == RangeOp.PARAM and dest.attrs["kind"] == "private" and value.op == RangeOp.INDEX:
       return node
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args)
+    pointers = []
+    for reduction in scalar_nodes:
+      if reduction.op != RangeOp.REDUCE:
+        continue
+      for q in reduction.args[2:]:
+        domain = domain_of(q)
+        if not isinstance(domain, Compressed) or not static(q.args[0]) or not ranges(q.args[0]) <= set(loops):
+          continue
+        if math.prod(bounds(r)[1] - bounds(r)[0] + 1 for r in ranges(q.args[0])) > _TABULATE_LIMIT:
+          continue
+        free, (rows,) = self.tabulate((q.args[0],), "a compressed range")
+        ptr = np.asarray(domain.ptr, dtype=np.int64)
+        counts = ptr[rows + 1] - ptr[rows]
+        if (counts == counts.flat[0]).all():
+          piece = self.range(Dense(int(counts.flat[0])), axis_type=q.attrs["axis_type"])
+          at = piece + _from_box(ptr[rows], free)
+        elif len(held := np.unique(rows)) + 1 < len(ptr):
+          widths = ptr[held + 1] - ptr[held]
+          compact = np.concatenate(([0], np.cumsum(widths)))
+          piece = self.range(Compressed(tuple(map(int, compact))), _from_box(np.searchsorted(held, rows), free), axis_type=q.attrs["axis_type"])
+          entries = np.repeat(ptr[held] - compact[:-1], widths) + np.arange(compact[-1])
+          at = _from_box(entries, (piece,))
+        else:
+          pointers.extend(index(table(ptr), q.args[0] + offset) for offset in (0, 1))
+          continue
+        moved = RangeNode(
+          RangeOp.REDUCE,
+          (*(substitute(a, {q: at}) for a in reduction.args[:2]), *(piece if r is q else r for r in reduction.args[2:])),
+          reduction.attrs,
+          dtype=reduction.dtype,
+        )
+        return self.split(substitute(node, {reduction: moved}))
+    scalar_nodes += toposort(pointers)
     for r in loops:
       n = length(domain_of(r))
       atoms = [
