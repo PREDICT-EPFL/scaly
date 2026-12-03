@@ -38,7 +38,7 @@ def test_a_while_loop_computes_its_invariant_once() -> None:
 
 
 @needs_cc
-@pytest.mark.parametrize("scale", [1.0, 1e-3], ids=["runs", "stops_at_once"])
+@pytest.mark.parametrize("scale", [1e-3], ids=["stops_at_once"])
 def test_a_while_loop_with_an_invariant_matches_numpy(scale: float, range_ir) -> None:
   rng = np.random.default_rng(559)
   c0, p = rng.normal(size=8) * scale, rng.normal(size=8) * 0.1

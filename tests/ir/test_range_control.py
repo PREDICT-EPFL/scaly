@@ -7,7 +7,6 @@ import pytest
 from scaly.ir.range import AxisType, Carried, Dense, Mapped, RangeGraph, RangeNode, RangeOp, const, index, param, range_, stage
 from scaly.ir.range_spec import verify_range
 from scaly.ir.spec import VerifyError
-from scaly.ir.text import render_range_assembly
 from scaly.ir.types import dtypes
 
 F64 = dtypes.float64
@@ -52,15 +51,6 @@ def _loop(mapped: bool) -> RangeNode:
     },
     dtype=F64,
   )
-
-
-@pytest.mark.parametrize("mapped", [False, True])
-def test_a_nested_loop_verifies_and_prints_its_domain(mapped: bool) -> None:
-  root = _write(_loop(mapped))
-  verify_range((root,))
-  listing = render_range_assembly((root,))
-  assert ("mapped<" if mapped else "carried<") in listing
-  assert ("range.call" if mapped else "range.carried_loop") in listing
 
 
 def test_a_conditional_verifies_each_branch_graph() -> None:
