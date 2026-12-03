@@ -51,6 +51,7 @@ src/scaly/
       index_map.py       affine structure, affine runs and scatter fan-in of static integer maps
       symbolic.py        exact bounds, evaluation, and the divandmod and table-folding rules
       rangeify.py        expressions to stages: coordinate rules, scatter pullback, sparse layouts
+      remove_stage.py    cost-based substitution of private stages at indexed reads
       contract.py        stored-entry contraction regions and ordered runtime scatters
       bufferize.py       stages to the loop nests, buffers and accumulators of one procedure
     program/             program optimizations                    (ProgramNode -> ProgramNode)
