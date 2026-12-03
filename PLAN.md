@@ -30,7 +30,8 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting; the 23 cases Part 2 left (strided operand staging, transpose copy, Gram batching, transpose deferral, affine boxes, DIV/MOD in the plain stage Hessian) | `schedule.py` staging, `bufferize.py` | merged |
 | 4. Callee support specialization | `test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs` (240 operations, 60 allowed): a `.block()` callee specialized to the zero support of its arguments | `rangeify.py`, `lower_function_range` | merged |
 | 5. Lowering-time profile | the Risks entry | measurements only, no edits | done |
-| 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py` | merged; `rangeify` time (shared callee graphs) running as 6b |
+| 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py` | merged; the `rangeify` profile (6b) moved to https://github.com/PREDICT-EPFL/scaly/issues/570 |
+| 7. Lane-width safety | Range IR suite at 2 and 8 lanes, eligibility holes claimed by the outside review, `mapped_support_groups` public | `schedule.py`, `expand.py`, `bufferize.py`, `passes/program/vector.py`, `ir/support.py` | running |
 | M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | last |
 
 ## Decisions
@@ -112,6 +113,10 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Debt to settle before review
 
+All three listed below move to follow-ups (maintainer's decision after an outside review): the
+first to https://github.com/PREDICT-EPFL/scaly/issues/571, the other two to
+https://github.com/PREDICT-EPFL/scaly/issues/570. The `_mapped_support_groups` import is Part 7's.
+
 - `schedule.py` imports private `_Budget`, `_Evaluator`, `_static_loop` from `expand.py`.
 - Hints travel as stage attrs (`lowering`, `sparse`, `auto_scalarize`, `scalar_kernel`).
 - Every pure `CALL` carries a second rangeified copy of its callee (`scalar_body`).
@@ -148,6 +153,13 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Left out
 
+- The remaining lowering-time gap and the callee graph copies: sharing callee graphs, removing
+  `scalar_body`, moving hints off stages and splitting `select` chains in one pass go to
+  https://github.com/PREDICT-EPFL/scaly/issues/570 (before #561). Deciding and expanding
+  scalarization in one pass before vector scheduling, lazy static-loop inputs and multi-width CI
+  go to https://github.com/PREDICT-EPFL/scaly/issues/571 (before #562). Moving `_fold_reorders`
+  joined #561's scope.
+
 - `tests/benchmarks/test_sweep.py` dispatch metrics for a vectorized mapped call
   (`count_retained_vmap_work_per_iteration`, `count_shared_scalar_arithmetic_once`) count lane
   scratch, like the six neighbours already marked for #561's workspace and lane-scratch packing.
@@ -159,4 +171,5 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Subagents
 
-Parts 1, T, 1b, 2, 3, 4 and 6 merged. Running: Part 6b (`rangeify` time).
+Parts 1, T, 1b, 2, 3, 4 and 6 merged. Running: Part 7, from e1ff9d18. Then Part M at 4 lanes,
+against main also at 4 lanes.
