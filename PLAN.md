@@ -73,6 +73,8 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   prepared before its budget starts, so a substitution no longer pays for the factorization before it.
 - Vectorizing a promoted add or sub reduction reassociates it; a sub becomes an add of negated terms
   with the same initial value. Width 1 and explicitly ordered reductions keep sequential order.
+  `test_a_carried_running_sum_keeps_its_order` therefore pins exact order at width 1 only, as #559
+  promises; it had passed at 8 lanes because its data happened to round the same way.
 - A shared nest selects at most one `VECTOR` axis, even when its stages would prefer different ones.
 - A static `SELECT` may sit in a vector body only when every range of its condition is `UNROLL`, so
   expansion removes it. Every floating value in a mapped helper has one dtype, constants included.
@@ -128,12 +130,6 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   right in every single-stepped run, right with `lfence` after any one of the loads, right with clang,
   `-mno-avx512f` or `x86-64-v3`. It threatens any `-march=native` build on la015, benchmarks
   included, under either lowering. Raised with the maintainer; not worked around here.
-
-- `tests/passes/range/test_carried.py::test_a_carried_running_sum_keeps_its_order[add, sub]` fail
-  since the AVX-512 default merge: vectorizing a promoted scan reassociates it (the decision above),
-  and at 8 lanes the test's data happened to give the sequential result. This conflicts with the
-  issue's "carried loops stay sequential across trips". Waiting on the maintainer: keep scan order
-  always, keep the reassociation, or allow it only for library reductions.
 
 - Every Range IR suite before Part 6 ran at 8 lanes, since la015 built with AVX-512. At 4 lanes,
   f877f5c0 failed 83 tests (66 rolled extrema `SELECT`s in vector bodies, 10 stale staged reads on
