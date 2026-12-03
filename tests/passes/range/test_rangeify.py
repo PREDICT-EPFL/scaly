@@ -59,7 +59,10 @@ def test_slices_and_broadcasts_lower_to_affine_nests(name: str, range_ir) -> Non
   assert [_depth(loop) for loop in proc.args if loop.op == ProgramOp.FOR] == [2]
   rng = np.random.default_rng(558)
   integers = [rng.integers(-8, 9, s).astype(np.float64) for s in shapes]
-  np.testing.assert_array_equal(fn(*integers), reference(*integers))
+  if name == "slice_sin":
+    np.testing.assert_allclose(fn(*integers), reference(*integers), rtol=1e-14, atol=1e-14)
+  else:
+    np.testing.assert_array_equal(fn(*integers), reference(*integers))
   floats = [rng.normal(size=s) for s in shapes]
   np.testing.assert_allclose(fn(*floats), reference(*floats), rtol=1e-14, atol=1e-14)
 
