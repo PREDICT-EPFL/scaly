@@ -53,7 +53,7 @@ from ...ir.range import (
   table,
   toposort,
 )
-from ...ir.support import Support, _mapped_support_groups, index_entries, reduce_entries, specialize_support, support_indices
+from ...ir.support import Support, index_entries, mapped_support_groups, reduce_entries, specialize_support, support_indices
 from ...ir.types import dtypes, stored_indices
 from ..lowering.ctx import LoweringError, _normalize_function
 from ..lowering.in_place import carry_reuse
@@ -332,7 +332,7 @@ class _Rangeify:
         mapped = all(is_map(s) for s in siblings)
         arguments = None
         if mapped:
-          groups = _mapped_support_groups(node, self.support_of)
+          groups = mapped_support_groups(node, self.support_of)
           arguments = (
             tuple(None if any(s is None for s in supports) else frozenset().union(*supports) for supports in zip(*groups, strict=True))
             if groups

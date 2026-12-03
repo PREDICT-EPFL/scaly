@@ -152,7 +152,7 @@ def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
   )
   for rows, cols in ((3, 1), (3, 3), (79, 60)):
     outer = r.range_(1, r.Dense(rows))
-    inner = r.range_(1, r.Dense(cols), axis_type=r.AxisType.REDUCE)
+    inner = r.range_(2, r.Dense(cols), axis_type=r.AxisType.REDUCE)
     value = r.alu(ProgramOp.MUL, r.index(source, outer * cols + inner), r.const(2.0, dtypes.float64))
     root = r.stage(r.param("y", rows, dtypes.float64, "output"), outer, r.reduce("add", value, (inner,)), (outer,))
     (scheduled,) = schedule((root,), ScheduleTarget(vector_width=1))
