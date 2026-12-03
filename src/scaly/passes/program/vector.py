@@ -126,6 +126,7 @@ class LaneBuilder:
       expanded = expand_index(scalar_index)
       if not any(n.op == ProgramOp.VAR and n.attrs["name"] == rng.attrs["name"] for n in walk_program(expanded)):
         attrs["lane_stride"] = 1
+        attrs["lane_layout"] = "contiguous"
       return ProgramNode(node.op, (inner_index,), attrs, dtype=node.dtype)
 
     accesses = Pattern(ProgramOp.VIEW, lambda _n: True, access)

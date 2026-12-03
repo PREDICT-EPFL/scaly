@@ -163,6 +163,104 @@ def _reductions(proc):
   return (n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
 
 
+@pytest.mark.parametrize("lanes", [1, 4])
+def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes):
+  from scaly.ir import range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from scaly.utils.names import NameScope
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = sc.dtypes.float64
+  data = np.random.default_rng(560).normal(size=5)
+  x, y = r.param("x", 35, dtype, "input"), r.param("y", 35, dtype, "output")
+  outer, inner = r.range_(0, r.Dense(5)), r.range_(1, r.Dense(7))
+  at = outer * 7 + inner
+  invariant = r.alu(ProgramOp.SIN, r.index(r.table(data), outer))
+  root = r.stage(y, at, r.alu(ProgramOp.MUL, invariant, r.index(x, at)), (outer, inner))
+  root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=dtype)
+  params = [p.buffer("x", dtype, (35,)), p.buffer("y", dtype, (35,))]
+  body = bufferize(schedule([root], ScheduleTarget(vector_width=lanes)), NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  program = p.program([p.proc("table_read", params, body)])
+  (outer_loop,) = [n for n in body if n.op == ProgramOp.FOR]
+  table_read = next(n for n in outer_loop.args[1:] if any(a.op == ProgramOp.SIN for a in walk_program(n)))
+  assert table_read.op == ProgramOp.ASSIGN
+  assert not any(n.op == ProgramOp.SIN for stmt in outer_loop.args[1:] if stmt.op == ProgramOp.FOR for n in walk_program(stmt))
+  values, actual = np.arange(35.0).reshape(5, 7), np.empty((5, 7))
+  _run_raw(program, tmp_path, [values], [actual])
+  np.testing.assert_allclose(actual, np.sin(data)[:, None] * values, rtol=1e-14, atol=1e-14)
+
+
+def test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body(tmp_path):
+  from scaly.ir import range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.utils.names import NameScope
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = sc.dtypes.float64
+  x, y = r.param("x", 2, dtype, "input"), r.param("y", 3, dtype, "output")
+  row = r.range_(0, r.Dense(3))
+  k = r.range_(1, r.Compressed((0, 1, 1, 2)), row, axis_type=r.AxisType.REDUCE)
+  at = r.index(r.table(np.array([0, 100, 1], dtype=np.int64)), row)
+  read = r.index(r.table(np.array([3.0, 7.0])), at)
+  root = r.stage(y, row, r.reduce("add", r.alu(ProgramOp.MUL, r.index(x, k), read), (k,)), (row,))
+  params = [p.buffer("x", dtype, (2,)), p.buffer("y", dtype, (3,))]
+  body = bufferize([root], NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  program = p.program([p.proc("empty_row", params, body)])
+  table = next(n.attrs["name"] for n in body if n.op == ProgramOp.BUFFER and n.dtype.is_floating)
+  (outer,) = [n for n in body if n.op == ProgramOp.FOR]
+  assert not any(
+    n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == table for stmt in outer.args[1:] if stmt.op != ProgramOp.FOR for n in walk_program(stmt)
+  )
+  actual = np.empty(3)
+  _run_raw(program, tmp_path, [np.array([2.0, 5.0])], [actual])
+  np.testing.assert_array_equal(actual, [6.0, 0.0, 35.0])
+
+
+def test_translated_boxes_preserve_shared_scalar_work(tmp_path, monkeypatch):
+  from scaly.ir import range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from scaly.utils.names import NameScope
+  from tests.codegen.test_float32 import _run_raw
+
+  counts = []
+  for depth in (8, 12):
+    x, y = r.param("x", 16, sc.dtypes.float64, "input"), r.param("y", 16, sc.dtypes.float64, "output")
+    a, b = r.range_(0, r.Dense(8)), r.range_(1, r.Dense(8))
+
+    def expression(at):
+      value = r.index(x, at)
+      for _ in range(depth):
+        value = r.alu(ProgramOp.ADD, r.alu(ProgramOp.SIN, value), value)
+      return value
+
+    first = r.stage(y, a, expression(a), (a,))
+    root = r.stage(first, b + 8, expression(b + 8), (b,))
+    root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=root.dtype)
+    original, count = r.RangeNode.__new__, 0
+
+    def counted(cls, *args, **kwargs):
+      nonlocal count
+      count += 1
+      return original(cls, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+      patch.setattr(r.RangeNode, "__new__", staticmethod(counted))
+      stages = schedule([root], ScheduleTarget(vector_width=1))
+    counts.append(count)
+  assert counts[1] <= 2 * counts[0]
+  params = [p.buffer("x", sc.dtypes.float64, (16,)), p.buffer("y", sc.dtypes.float64, (16,))]
+  body = bufferize(stages, NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  program = p.program([p.proc("translated_boxes", params, body)])
+  values, actual = np.arange(16.0) * 0.25, np.empty(16)
+  expected = values.copy()
+  for _ in range(12):
+    expected = np.sin(expected) + expected
+  _run_raw(program, tmp_path, [values], [actual])
+  np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=1e-14)
+
+
 def test_integer_gram_keeps_the_transpose_in_place(isolated_cache, range_ir):
   @sc.function(sc.arg("a", TensorType((8, 16), dtype=dtypes.int64)), outputs=sc.arg("y"), name="integer_gram")
   def gram(a):
@@ -196,7 +294,7 @@ def test_mapped_gram_can_share_its_function_with_a_direct_call(monkeypatch, isol
   seen = {}
   program = aot.lower_function(both, lanes=4, observe=seen.__setitem__)
   root = main_proc(seen["lowered"])
-  mapped = next(n for n in walk_program(root) if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped"))
+  mapped = next(n for n in walk_program(root) if n.op == ProgramOp.FOR and (n.args[0].attrs.get("mapped") or n.attrs.get("vector_mapped")))
   direct_call = next(n for n in root.args if n.op == ProgramOp.CALL)
   procs = {n.attrs["name"]: n for n in seen["lowered"].args if n.op == ProgramOp.PROC}
   assert _scratch_shapes(procs[direct_call.attrs["callee"]]) == [(16 * 8,)]
@@ -283,11 +381,14 @@ def test_demanded_slice_emits_affine_boxes(range_ir):
     if node.op == ProgramOp.FOR:
       rng = node.args[0]
       for k in range(*(value(arg, env) for arg in rng.args)):
+        inner = {**env, rng.attrs["name"]: k}
         for stmt in node.args[1:]:
-          reads(stmt, {**env, rng.attrs["name"]: k})
+          reads(stmt, inner)
     elif node.op == ProgramOp.LOAD and node.args[0].attrs["buffer"] == "x0":
       at = value(node.args[0].args[0], env)
       indices.append(at // 18 * 6 + at % 18 - 6)
+    elif node.op == ProgramOp.ASSIGN:
+      env[node.attrs["target"]] = value(node.args[0], env)
     else:
       for arg in node.args:
         reads(arg, env)
@@ -419,6 +520,29 @@ def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes, fo
     assert not any(n.op == ProgramOp.VIEW and n.attrs.get("lane_layout") == "gather" for n in walk_program(proc))
     schedules.append((chunk.attrs["vector_count"], batch.args[0].attrs["lane_caps"], reduction.args[0].args))
   assert schedules[0] == schedules[1]
+
+
+def test_mapped_contraction_keeps_staging_when_its_scalar_outputs_are_batched(tmp_path, range_ir):
+  from tests.codegen.test_float32 import _run_raw
+
+  @sc.function(sc.arg("a", (3, 9)), sc.arg("b", (9, 5)), outputs=sc.arg("y", (3, 5)))
+  def piece(a: sc.Expr, b: sc.Expr) -> sc.Expr:
+    return (a @ b).block()
+
+  @sc.function(sc.arg("a", (16, 3, 9)), sc.arg("b", (9, 5)), outputs=sc.arg("y", (16, 3, 5)))
+  def mapped(a: sc.Expr, b: sc.Expr) -> sc.Expr:
+    return sc.vmap(piece, 16)(a, sc.broadcast(b))
+
+  module = render_c_module(mapped, lanes=4)
+  views = [n.args[0] for loop in _reductions(main_proc(module.program)) for n in walk_program(loop) if n.op == ProgramOp.LOAD]
+  assert views and not any(view.attrs["buffer"] == "a" for view in views)
+  assert any(view.attrs["buffer"] == "b" for view in views)
+  assert all(view.attrs.get("lane_stride") == (0 if view.attrs["buffer"] == "b" else 1) for view in views)
+  rng = np.random.default_rng(560)
+  a, b = [rng.integers(-8, 9, size=shape).astype(float) for shape in ((16, 3, 9), (9, 5))]
+  actual = np.empty((16, 3, 5))
+  _run_raw(module.program, tmp_path, [a, b], [actual])
+  np.testing.assert_array_equal(actual, a @ b)
 
 
 @pytest.mark.parametrize("guard", [False, True], ids=["plain", "guarded"])
