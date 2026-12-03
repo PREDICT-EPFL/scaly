@@ -83,7 +83,7 @@ def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
   def translate(a: RangeNode, b: RangeNode, axis: RangeNode) -> RangeNode | None:
     if a is b:
       return a
-    if a.dtype.is_integer:
+    if a.dtype == axis.dtype:
       (ta, ca), (tb, cb) = linear(a), linear(b)
       if ta == tb:
         return simplify(a + axis * (cb - ca))
