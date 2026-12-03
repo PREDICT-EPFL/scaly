@@ -26,6 +26,7 @@ def _function():
   return kernel
 
 
+@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_zero_frame_budget_spills_bool_mask_with_float32_leaves(tmp_path) -> None:
   n = 4096
   x_type = sc.TensorType((n,), dtype=sc.dtypes.float32)

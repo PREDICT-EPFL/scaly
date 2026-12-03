@@ -189,6 +189,7 @@ def test_reverse_over_reverse_matches_forward_over_reverse(routine) -> None:
   np.testing.assert_allclose(twice(p), sc.hessian(cost, "c", "p")(p) @ np.ones(N * N + N), rtol=1e-10, atol=1e-12)
 
 
+@pytest.mark.default_lowering("Range IR reuses buffers in place with #561")
 def test_the_primal_loops_update_their_carries_in_place(monkeypatch) -> None:
   # Small factorizations unroll; a zero budget keeps the loops whose carries this checks.
   monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 0)

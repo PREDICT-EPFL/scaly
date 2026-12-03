@@ -274,11 +274,13 @@ def _canonical(node: RangeNode) -> RangeNode | None:
 def _divandmod(node: RangeNode) -> RangeNode | None:
   d = _divisor(node)
   x = node.args[0]
-  if d is None or bounds(x)[0] < 0:
+  if d is None:
     return None
   is_div = node.op == ProgramOp.DIV
   if d == 1:
     return x if is_div else const(0)
+  if bounds(x)[0] < 0:
+    return None
   if bounds(x)[1] < d:
     return const(0) if is_div else x
   if is_div and x.op == ProgramOp.DIV and (inner := _divisor(x)) is not None:
