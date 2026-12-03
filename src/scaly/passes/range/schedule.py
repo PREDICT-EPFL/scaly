@@ -216,12 +216,12 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
     assert size is not None
     width = 1 if active else 4 if target.vector_width == "auto" else target.vector_width
     vector = width > 1 and size >= width and stride(position, inner) == 1 and any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops)
-    value = substitute(
-      value, {a: RangeNode(a.op, a.args, {key: v for key, v in a.attrs.items() if key != "stage_read"}, dtype=a.dtype) for a in operands}
-    )
     attrs = dict(n.attrs)
-    mapping = {}
     if vector:
+      value = substitute(
+        value, {a: RangeNode(a.op, a.args, {key: v for key, v in a.attrs.items() if key != "stage_read"}, dtype=a.dtype) for a in operands}
+      )
+      mapping = {}
       for r in loops:
         axis = AxisType.VECTOR if r is inner else AxisType.LOOP
         mapping[r] = RangeNode(

@@ -522,6 +522,29 @@ def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes, fo
   assert schedules[0] == schedules[1]
 
 
+def test_mapped_contraction_keeps_staging_when_its_scalar_outputs_are_batched(tmp_path, range_ir):
+  from tests.codegen.test_float32 import _run_raw
+
+  @sc.function(sc.arg("a", (3, 9)), sc.arg("b", (9, 5)), outputs=sc.arg("y", (3, 5)))
+  def piece(a: sc.Expr, b: sc.Expr) -> sc.Expr:
+    return (a @ b).block()
+
+  @sc.function(sc.arg("a", (16, 3, 9)), sc.arg("b", (9, 5)), outputs=sc.arg("y", (16, 3, 5)))
+  def mapped(a: sc.Expr, b: sc.Expr) -> sc.Expr:
+    return sc.vmap(piece, 16)(a, sc.broadcast(b))
+
+  module = render_c_module(mapped, lanes=4)
+  views = [n.args[0] for loop in _reductions(main_proc(module.program)) for n in walk_program(loop) if n.op == ProgramOp.LOAD]
+  assert views and not any(view.attrs["buffer"] == "a" for view in views)
+  assert any(view.attrs["buffer"] == "b" for view in views)
+  assert all(view.attrs.get("lane_stride") == (0 if view.attrs["buffer"] == "b" else 1) for view in views)
+  rng = np.random.default_rng(560)
+  a, b = [rng.integers(-8, 9, size=shape).astype(float) for shape in ((16, 3, 9), (9, 5))]
+  actual = np.empty((16, 3, 5))
+  _run_raw(module.program, tmp_path, [a, b], [actual])
+  np.testing.assert_array_equal(actual, a @ b)
+
+
 @pytest.mark.parametrize("guard", [False, True], ids=["plain", "guarded"])
 def test_stage_hessian_has_affine_vector_chunks(guard, monkeypatch, range_ir):
   from scaly.function.model import as_concrete
