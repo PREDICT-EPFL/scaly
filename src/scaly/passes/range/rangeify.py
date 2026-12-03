@@ -788,9 +788,12 @@ def _gather(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
 
   def build(v: list) -> RangeNode:
     raw, read = v
-    clamped = alu(ProgramOp.MAXIMUM, alu(ProgramOp.MINIMUM, raw, const(max(extent - 1, 0))), const(0))
     if node.attrs["mode"] != "fill":
-      return read(at(clamped))
+      # A same-dtype cast keeps this use's bounds through index rewrites without changing its value.
+      low, high = bounds(raw)
+      promised = raw if 0 <= low and high < extent else RangeNode(ProgramOp.CAST, (raw,), {"bounds": (0, max(extent - 1, 0))}, dtype=raw.dtype)
+      return read(at(promised))
+    clamped = alu(ProgramOp.MAXIMUM, alu(ProgramOp.MINIMUM, raw, const(max(extent - 1, 0))), const(0))
     return alu(ProgramOp.SELECT, alu(ProgramOp.AND, raw >= 0, raw < extent), read(at(clamped)), fill)
 
   return [(indices, coords[lo:hi]), (src, WHOLE)], build

@@ -101,6 +101,8 @@ def bounds(node: RangeNode) -> tuple[Bound, Bound]:
 
 
 def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
+  if "bounds" in node.attrs:
+    return node.attrs["bounds"]
   unknown: tuple[Bound, Bound] = (0, 1) if node.dtype == dtypes.bool_ else (-math.inf, math.inf)
   op, args = node.op, node.args
   if is_const(node):
@@ -469,13 +471,13 @@ def rebuild(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
   return RangeNode(node.op, args, node.attrs, dtype=node.dtype)
 
 
-def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode]) -> RangeNode:
+def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
   """``node`` with each node in ``mapping`` replaced by its image, then simplified.
 
   A stage below ``node`` binds its own ranges, which may be the same nodes, so it is left as is.
   """
   closed = {n: n for n in toposort(node.args, lambda n: () if n.op == RangeOp.STAGE else n.args) if n.op == RangeOp.STAGE}
-  return simplify(rewrite(node, (), rebuild=rebuild, fixpoint=False, memo={**closed, **mapping}))
+  return simplify(rewrite(node, (), rebuild=rebuild, fixpoint=False, memo={**closed, **mapping}), memo)
 
 
 def simplify(node: RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:

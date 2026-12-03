@@ -45,7 +45,7 @@ def _pieces(node: RangeNode) -> tuple[RangeNode, list[RangeNode]]:
   return node, pieces[::-1]
 
 
-def _read(stage: RangeNode, position: RangeNode) -> RangeNode:
+def _read(stage: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode]) -> RangeNode:
   _, pieces = _pieces(stage)
   value = None
   for piece in pieces:
@@ -53,7 +53,7 @@ def _read(stage: RangeNode, position: RangeNode) -> RangeNode:
     box = _box(written, loops)
     assert box is not None
     terms, offset = box
-    at = simplify(alu(ProgramOp.MAXIMUM, position - offset, const(0)))
+    at = simplify(alu(ProgramOp.MAXIMUM, position - offset, const(0)), memo)
     coords = {}
     # A larger stride need not be a multiple of the smaller axes' extents.
     for rng, stride in sorted(terms.items(), key=lambda pair: -abs(pair[1])):
@@ -62,12 +62,12 @@ def _read(stage: RangeNode, position: RangeNode) -> RangeNode:
       coord = at // abs(stride) % size if size else const(0)
       coords[rng] = size - 1 - coord if stride < 0 else coord
       at = at % abs(stride)
-    moved = substitute(body, coords)
+    moved = substitute(body, coords, memo=memo)
     if value is None:
       value = moved
     else:
-      hit = alu(ProgramOp.EQ, substitute(written, coords), position)
-      value = simplify(alu(ProgramOp.SELECT, hit, moved, value))
+      hit = alu(ProgramOp.EQ, substitute(written, coords, memo=memo), position)
+      value = simplify(alu(ProgramOp.SELECT, hit, moved, value), memo)
   assert value is not None
   return value
 
@@ -121,6 +121,7 @@ def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
         else:
           stack.extend((arg, loops) for arg in _scalar_args(node))
 
+    memo: dict[RangeNode, RangeNode] = {}
     rewritten: dict[RangeNode, RangeNode] = {}
     eligible: dict[RangeNode, bool] = {}
     for node in order:
@@ -152,7 +153,7 @@ def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
           can = once or cost < math.inf and (always or cost * max(count - stored, 0) < _MEMORY_COST * (stored + count))
         eligible[node] = can
       elif node.op == RangeOp.INDEX and eligible.get(node.args[0], False):
-        result = _read(args[0], args[1])
+        result = _read(args[0], args[1], memo)
       rewritten[node] = result
     return [rewritten[root] for root in roots]
 

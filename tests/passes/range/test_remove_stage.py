@@ -19,6 +19,7 @@ from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.passes.lowering import lower_function
 from scaly.passes.program._common import trip_count
 from scaly.passes.range import lower_function_range
+from scaly.passes.range import symbolic
 from scaly.passes.range.remove_stage import remove_stage
 from scaly.passes.range.symbolic import evaluate
 from scaly.solvers._stage import stage_oracles
@@ -154,14 +155,28 @@ def test_stage_cost_keeps_repeated_expensive_work_and_fuses_cheap_work() -> None
     assert (staged in toposort(remove_stage((root,)))) is kept
 
 
-def _tree_before_naming(depth: int) -> int:
+def test_a_guarded_read_still_clamps_an_untrusted_position() -> None:
+  source, output = r.range_(1, r.Dense(3)), r.range_(2, r.Dense(4))
+  data = r.table(np.array([0.5, 1.5, 2.5]))
+  staged = r.stage(r.param("t", 3, sc.dtypes.float64, "private"), source, r.index(data, source), (source,))
+  position = r.index(r.table(np.array([-1, 0, 2, 4], dtype=np.int64)), output)
+  valid = r.alu(ProgramOp.AND, position >= 0, position < 3)
+  value = r.alu(ProgramOp.SELECT, valid, r.index(staged, position), r.const(-7.0, sc.dtypes.float64))
+  root = r.stage(r.param("y", 4, sc.dtypes.float64, "output"), output, value, (output,))
+  (rewritten,) = remove_stage((root,))
+  assert [n for n in toposort((rewritten,)) if n.op == RangeOp.STAGE] == [rewritten]
+  # Evaluation reads both sides of SELECT, just as hoisting the loads would.
+  np.testing.assert_array_equal(evaluate(rewritten.args[2], {output: np.arange(4)}), [-7.0, 0.5, 2.5, -7.0])
+
+
+def _tree_before_naming(depth: int, different_coords: bool) -> int:
   """Nodes ``name_products`` walks for a chain where every level reads the previous value twice,
   counting a shared subtree once per occurrence, as that pass does."""
 
   @sc.function(sc.arg("x", 4), name=f"twice_read_{depth}")
   def chain(x):
     for _ in range(depth):
-      x = (x * 1.01).sin() + x
+      x = x[::-1] * 1.01 + x if different_coords else (x * 1.01).sin() + x
     return x
 
   seen: dict[str, ProgramNode] = {}
@@ -176,9 +191,24 @@ def _tree_before_naming(depth: int) -> int:
   return size(seen["pass:pack_workspace"])
 
 
-def test_a_chain_reading_each_value_twice_lowers_in_linear_time() -> None:
+def test_a_chain_reading_each_value_twice_lowers_in_linear_time(monkeypatch: pytest.MonkeyPatch) -> None:
+  visits = 0
+  rewrite = symbolic.SIMPLIFY.rewrite
+
+  def counted(node: RangeNode) -> RangeNode | None:
+    nonlocal visits
+    visits += 1
+    return rewrite(node)
+
+  monkeypatch.setattr(symbolic.SIMPLIFY, "rewrite", counted)
   # Inlining each value into both readers doubles the tree at every level.
-  assert _tree_before_naming(2000) <= 11 * _tree_before_naming(200)
+  for different_coords in (False, True):
+    visits = 0
+    small = _tree_before_naming(200, different_coords)
+    small_visits = visits
+    visits = 0
+    assert _tree_before_naming(2000, different_coords) <= 11 * small
+    assert visits <= 11 * small_visits
 
 
 @needs_cc
