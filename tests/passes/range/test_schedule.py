@@ -191,6 +191,32 @@ def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes)
   np.testing.assert_allclose(actual, np.sin(data)[:, None] * values, rtol=1e-14, atol=1e-14)
 
 
+def test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body(tmp_path):
+  from scaly.ir import range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.utils.names import NameScope
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = sc.dtypes.float64
+  x, y = r.param("x", 2, dtype, "input"), r.param("y", 3, dtype, "output")
+  row = r.range_(0, r.Dense(3))
+  k = r.range_(1, r.Compressed((0, 1, 1, 2)), row, axis_type=r.AxisType.REDUCE)
+  at = r.index(r.table(np.array([0, 100, 1], dtype=np.int64)), row)
+  read = r.index(r.table(np.array([3.0, 7.0])), at)
+  root = r.stage(y, row, r.reduce("add", r.alu(ProgramOp.MUL, r.index(x, k), read), (k,)), (row,))
+  params = [p.buffer("x", dtype, (2,)), p.buffer("y", dtype, (3,))]
+  body = bufferize([root], NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  program = p.program([p.proc("empty_row", params, body)])
+  table = next(n.attrs["name"] for n in body if n.op == ProgramOp.BUFFER and n.dtype.is_floating)
+  (outer,) = [n for n in body if n.op == ProgramOp.FOR]
+  assert not any(
+    n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == table for stmt in outer.args[1:] if stmt.op != ProgramOp.FOR for n in walk_program(stmt)
+  )
+  actual = np.empty(3)
+  _run_raw(program, tmp_path, [np.array([2.0, 5.0])], [actual])
+  np.testing.assert_array_equal(actual, [6.0, 0.0, 35.0])
+
+
 def test_integer_gram_keeps_the_transpose_in_place(isolated_cache, range_ir):
   @sc.function(sc.arg("a", TensorType((8, 16), dtype=dtypes.int64)), outputs=sc.arg("y"), name="integer_gram")
   def gram(a):
@@ -311,11 +337,14 @@ def test_demanded_slice_emits_affine_boxes(range_ir):
     if node.op == ProgramOp.FOR:
       rng = node.args[0]
       for k in range(*(value(arg, env) for arg in rng.args)):
+        inner = {**env, rng.attrs["name"]: k}
         for stmt in node.args[1:]:
-          reads(stmt, {**env, rng.attrs["name"]: k})
+          reads(stmt, inner)
     elif node.op == ProgramOp.LOAD and node.args[0].attrs["buffer"] == "x0":
       at = value(node.args[0].args[0], env)
       indices.append(at // 18 * 6 + at % 18 - 6)
+    elif node.op == ProgramOp.ASSIGN:
+      env[node.attrs["target"]] = value(node.args[0], env)
     else:
       for arg in node.args:
         reads(arg, env)

@@ -9,6 +9,7 @@ budget and cost knob these choices read.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from collections import Counter
 from dataclasses import dataclass, replace
 import math
 from typing import Literal
@@ -28,6 +29,7 @@ from ...ir.range import (
   index,
   length,
   param,
+  range_,
   stage,
   toposort,
 )
@@ -56,7 +58,114 @@ class ScheduleTarget:
 
 def schedule(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
   """``stages`` with each range given the axis type ``target`` favours."""
-  return _contractions(_vectorize(_unroll(stages, target), target), target)
+  return _contractions(_affine_nests(_vectorize(_unroll(stages, target), target), target), target)
+
+
+def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+  def children(n: RangeNode) -> tuple[RangeNode, ...]:
+    graphs = (*n.attrs.get("branches", ()), *(n.attrs[key] for key in ("body", "cond", "scalar_body") if n.attrs.get(key) is not None))
+    return (*n.args, *(a for g in graphs for a in (*g.hoisted, *g.stages)), *((n.attrs["range"],) if "range" in n.attrs else ()))
+
+  uid = max((n.attrs["id"] for n in toposort(stages, children) if n.op == RangeOp.RANGE), default=-1)
+  graphs: dict[tuple[RangeGraph, bool], RangeGraph] = {}
+
+  def fresh(size: int) -> RangeNode:
+    nonlocal uid
+    uid += 1
+    return range_(uid, Dense(size))
+
+  def graph(g: RangeGraph, active: bool) -> RangeGraph:
+    if (g, active) not in graphs:
+      roots = run((*g.hoisted, *g.stages), active)
+      graphs[g, active] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stages=tuple(roots[len(g.hoisted) :]))
+    return graphs[g, active]
+
+  def translate(a: RangeNode, b: RangeNode, axis: RangeNode) -> RangeNode | None:
+    if a is b:
+      return a
+    if a.dtype.is_integer:
+      (ta, ca), (tb, cb) = linear(a), linear(b)
+      if ta == tb:
+        return simplify(a + axis * (cb - ca))
+    if a.op != b.op or a.attrs != b.attrs or a.op in (RangeOp.CONST, RangeOp.STAGE, RangeOp.PARAM, RangeOp.REDUCE):
+      return None
+    moved = []
+    for x, y in zip(a.args, b.args, strict=True):
+      value = translate(x, y, axis)
+      if value is None:
+        return None
+      moved.append(value)
+    return RangeNode(a.op, tuple(moved), a.attrs, dtype=a.dtype)
+
+  def split(n: RangeNode, active: bool) -> RangeNode:
+    dest, position, value, *loops = n.args
+    scalar = toposort((position, value), lambda a: () if a.op == RangeOp.STAGE else a.args)
+    for r in loops:
+      size = length(domain_of(r))
+      if not isinstance(domain_of(r), Dense) or not size:
+        continue
+      divisors = [
+        a.args[1].attrs["value"]
+        for a in scalar
+        if a.op in (ProgramOp.DIV, ProgramOp.MOD) and a.args[0] is r and is_const(a.args[1]) and 1 < a.args[1].attrs["value"] < size
+      ]
+      width = math.lcm(*divisors)
+      if not divisors or width >= size or size % width:
+        continue
+      if not active and r.attrs["axis_type"] == AxisType.VECTOR and width < (4 if target.vector_width == "auto" else target.vector_width):
+        continue
+      outer, inner = fresh(size // width), fresh(width)
+      if r.attrs["axis_type"] in (AxisType.VECTOR, AxisType.UNROLL):
+        inner = RangeNode(inner.op, inner.args, {**r.attrs, "id": inner.attrs["id"], "domain": domain_of(inner)}, dtype=inner.dtype)
+      if r.attrs["axis_type"] == AxisType.UNROLL:
+        outer = RangeNode(outer.op, outer.args, {**outer.attrs, "axis_type": AxisType.UNROLL}, dtype=outer.dtype)
+      mapping = {r: outer * width + inner}
+      moved = RangeNode(
+        n.op,
+        (dest, substitute(position, mapping), substitute(value, mapping), *(a for q in loops for a in ((outer, inner) if q is r else (q,)))),
+        n.attrs,
+        dtype=n.dtype,
+      )
+      return split(moved, active)
+    return n
+
+  def run(roots: Sequence[RangeNode], active: bool) -> list[RangeNode]:
+    order = toposort(roots)
+    uses = Counter(a for n in order for a in n.args)
+    rewritten = {}
+    for n in order:
+      args, attrs = tuple(rewritten[a] for a in n.args), dict(n.attrs)
+      if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+        nested = active or attrs.get("range") is not None and attrs["range"].attrs["axis_type"] == AxisType.VECTOR
+        for key in ("body", "cond", "scalar_body"):
+          if attrs.get(key) is not None:
+            attrs[key] = graph(attrs[key], nested)
+        if "branches" in attrs:
+          attrs["branches"] = tuple(graph(g, active) for g in attrs["branches"])
+      result = RangeNode(n.op, args, attrs, dtype=n.dtype)
+      if n.op == RangeOp.STAGE:
+        result = split(result, active)
+        previous = result.args[0]
+        if (
+          len(result.args) == 4
+          and previous.op == RangeOp.STAGE
+          and len(previous.args) == 4
+          and uses[n.args[0]] == 1
+          and n.args[0] not in roots
+          and domain_of(previous.args[3]) == domain_of(result.args[3])
+        ):
+          a, b = previous.args[3], result.args[3]
+          size = length(domain_of(a))
+          at = substitute(result.args[1], {b: a})
+          if size is not None and stride(previous.args[1], a) == stride(at, a) == 1 and simplify(at - previous.args[1]) is const(size):
+            axis = fresh(2)
+            value = translate(previous.args[2], substitute(result.args[2], {b: a}), axis)
+            if value is not None:
+              result = RangeNode(n.op, (previous.args[0], simplify(previous.args[1] + axis * size), value, axis, a), n.attrs, dtype=n.dtype)
+      rewritten[n] = result
+    return [rewritten[n] for n in roots]
+
+  return run(stages, False)
 
 
 def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
@@ -104,7 +213,7 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
     size = length(domain_of(inner))
     assert size is not None
     width = 1 if active else 4 if target.vector_width == "auto" else target.vector_width
-    vector = width > 1 and size >= width and stride(position, inner) == 1
+    vector = width > 1 and size >= width and stride(position, inner) == 1 and any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops)
     value = substitute(
       value, {a: RangeNode(a.op, a.args, {key: v for key, v in a.attrs.items() if key != "stage_read"}, dtype=a.dtype) for a in operands}
     )

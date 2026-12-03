@@ -330,6 +330,12 @@ class _Bufferize:
     """``node`` as a program value inside the innermost of ``scopes``, after the values it reads."""
     for n in toposort((node,), _operands, scopes[-1].lowered):
       depth = next(k for k, scope in enumerate(scopes) if ranges(n) <= scope.bound)
+      for k in range(depth + 1, len(scopes)):
+        if any(
+          isinstance(domain_of(r), Compressed) or isinstance(domain_of(r), Carried) and r.args or length(domain_of(r)) == 0
+          for r in scopes[k].bound - scopes[k - 1].bound
+        ):
+          depth = k
       lowered = scopes[depth].lowered
       if n.op == RangeOp.REDUCE:
         lowered[n] = self.reduce(n, scopes[: depth + 1])
