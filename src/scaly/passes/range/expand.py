@@ -332,6 +332,8 @@ def _static_loop(node: RangeNode, budget: int | None, *, prepared: _Evaluator | 
   domain = domain_of(node.attrs["range"])
   if not isinstance(domain, Carried) or domain.trip or domain.cond:
     return None
+  if budget is not None and sum(buf.attrs["size"] for _, buf in node.attrs["outputs"]) > budget:
+    return None
   if any(n.dtype.is_floating and n.dtype.bits != 64 for n in toposort(node.attrs["body"].stages)):
     return None
   order = toposort(node.attrs["body"].stages)
