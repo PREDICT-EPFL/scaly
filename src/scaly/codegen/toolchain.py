@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Literal
 
 from ..solvers.paths import SolverLibraryError, backend_compile_flags, solver_discoverable, solver_loadable, solver_paths
-from ..utils.env import env_path
+from ..utils.env import env_bool, env_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,11 +34,28 @@ class Compiler:
   source: str
 
 
+AVX512 = env_bool("SCALY_AVX512")
+"""Whether ``native`` x86-64 builds may use AVX-512, read once when scaly is imported.
+
+Off by default for correctness: on Zen 4, a VEX load into one half of a register xmm16 to xmm31,
+which GCC emits for ordinary scalar code once AVX-512 is enabled, sometimes merges the wrong half.
+"""
+
+_ZIG_AVX512 = (
+  "-avx512bf16-avx512bitalg-avx512bw-avx512cd-avx512dq-avx512er-avx512f-avx512fp16-avx512ifma-avx512pf"
+  "-avx512vbmi-avx512vbmi2-avx512vl-avx512vnni-avx512vp2intersect-avx512vpopcntdq-avx10_1-avx10_2-amx_avx512"
+)
+"""zig cc ignores ``-mno-avx512f`` and keeps any feature that implies AVX-512F, so it loses them all."""
+
 CPU_LEVELS = ("generic", "native", "x86-64-v3", "x86-64-v4", "apple-m4")
 type CpuLevel = Literal["generic", "native", "x86-64-v3", "x86-64-v4", "apple-m4"]
 type LaneCount = Literal["auto"] | Literal[1, 2, 4, 8]
 type CDialect = Literal["gnu", "c"]
 type VectorLibm = Literal["none", "glibc"]
+
+
+def _arm() -> bool:
+  return platform.machine().lower() in ("arm64", "aarch64")
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,10 +86,10 @@ class BuildRecipe:
   @property
   def cpu_flags(self) -> tuple[str, ...]:
     """Target flags shared by GCC and Clang for the selected CPU baseline."""
-    native = "-mcpu=native" if platform.machine().lower() in ("arm64", "aarch64") else "-march=native"
+    native = ("-mcpu=native",) if _arm() else ("-march=native",) if AVX512 else ("-march=native", "-mno-avx512f")
     return {
       "generic": (),
-      "native": (native,),
+      "native": native,
       "x86-64-v3": ("-march=x86-64-v3",),
       "x86-64-v4": ("-march=x86-64-v4",),
       "apple-m4": ("-mcpu=apple-m4",),
@@ -107,7 +124,7 @@ class BuildRecipe:
 def _native_macros(command: tuple[str, ...]) -> str:
   """The compiler's predefined macros for the native CPU: its target features and its version."""
   return subprocess.run(
-    [*command, *BuildRecipe(cpu="native").cpu_flags, "-dM", "-E", "-x", "c", "-"],
+    [*command, *BuildRecipe(cpu="native").cpu_flags, *((_zig_cpu(),) if _is_zig(command) and not _arm() else ()), "-dM", "-E", "-x", "c", "-"],
     input="",
     text=True,
     capture_output=True,
@@ -129,19 +146,29 @@ def native_recipe(command: tuple[str, ...]) -> BuildRecipe:
   return BuildRecipe(cpu="native", lanes=lanes, vector_libm=vector_libm)
 
 
+def _is_zig(command: tuple[str, ...]) -> bool:
+  return Path(command[0]).stem == "zig"
+
+
+def _zig_cpu() -> str:
+  """zig cc's native x86-64 CPU: it ignores ``-m`` feature flags and takes features in ``-mcpu`` instead."""
+  return "-mcpu=native+prefer_no_gather+prefer_no_scatter" + ("" if AVX512 else _ZIG_AVX512)
+
+
 @lru_cache(maxsize=8)
 def no_gather_flags(command: tuple[str, ...]) -> tuple[str, ...]:
   """Flags that stop a Clang-family compiler from vectorizing strided loads into x86 gathers.
 
   LLVM turns the generated matrix-vector loops into AVX-512 gathers, which made closed-loop function
   evaluation up to 1.5x slower than gcc's scalar loops on Zen 4. ``zig cc`` ignores ``-mno-gather``
-  and takes the tuning as CPU features instead; a clang too old for the flags gets none.
+  and takes the tuning as CPU features instead, with AVX-512 removed unless ``SCALY_AVX512`` is set;
+  a clang too old for the flags gets none.
   """
   macros = _native_macros(command)
   if "__clang__" not in macros or "__x86_64__" not in macros:
     return ()
-  if Path(command[0]).stem == "zig":
-    return ("-mcpu=native+prefer_no_gather+prefer_no_scatter",)
+  if _is_zig(command):
+    return (_zig_cpu(),)
   flags = ("-mno-gather", "-mno-scatter")
   return flags if subprocess.run([*command, *flags, "-E", "-x", "c", "-"], input="", capture_output=True).returncode == 0 else ()
 

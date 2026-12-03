@@ -10,9 +10,9 @@ fixed, the machine they ran on, and what the results do not show.
   timed Hessian is checked against a separately constructed reference before it counts. Chain,
   race cars and neural-process MPC use NumPy references. Unbumpercars uses a separate CasADi MX
   formulation, which cannot rule out an error shared by both formulations.
-- **The same compiler and flags.** Both use the same optimization level and `-march=native`,
-  because Scaly compiles on the machine it runs on. Both use glibc's vector math library, with
-  no fast-math options that could reorder floating-point arithmetic.
+- **The same compiler and flags.** Both use the same optimization level and `-march=native`
+  without AVX-512, because Scaly compiles on the machine it runs on. Both use glibc's vector
+  math library, with no fast-math options that could reorder floating-point arithmetic.
 - **The same solver.** Closed-loop pairs share the solver build, its settings, bounds, warm starts
   and tolerances. Only the provider of the model functions changes.
 - **The same timing boundary.** The timers cover native code only. Python, plant simulation and

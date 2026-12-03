@@ -273,18 +273,18 @@ directory per key, each with `energy.c` and `libenergy.so`.
 
 ### The host recipe
 
-The JIT probes the compiler once per process with `cc -march=native -dM -E`
+The JIT probes the compiler once per process with `cc -march=native -mno-avx512f -dM -E`
 and reads the target macros. The widest supported vector width becomes a
-fixed lane count, 8 with AVX-512, and glibc vector math is selected on x86-64
+fixed lane count, 4 with AVX2, and glibc vector math is selected on x86-64
 with glibc 2.35 or newer. On such a machine the rendered recipe reads:
 
 ```c
 /* Scaly build recipe
  * CPU baseline: host-local native CPU
- * lanes=8, dialect=gnu, vector_libm=glibc, reciprocal=False
+ * lanes=4, dialect=gnu, vector_libm=glibc, reciprocal=False
  * Math library: glibc x86-64; tanh requires glibc >= 2.35
- * gcc -O3 -march=native -fno-math-errno -c energy.c
- * clang -O3 -march=native -fno-math-errno -fveclib=libmvec -c energy.c
+ * gcc -O3 -march=native -mno-avx512f -fno-math-errno -c energy.c
+ * clang -O3 -march=native -mno-avx512f -fno-math-errno -fveclib=libmvec -c energy.c
  * Link with: -lmvec -lm
  */
 ```
