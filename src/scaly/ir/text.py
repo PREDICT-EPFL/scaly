@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Set
+from collections.abc import Iterable, Mapping, Set
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -177,14 +177,6 @@ def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = Non
   buffers = {f"%{n.attrs['name']}" for n in nodes if n.op == RangeOp.PARAM}
   text: dict[RangeNode, str] = {}
   parts: dict[RangeNode, list[str | RangeNode]] = {}
-  inlined: list[RangeNode] = []
-
-  def operand(arg: RangeNode) -> str:
-    if arg in text:
-      return text[arg]
-    inlined.append(arg)
-    return "\0"
-
   counts: Counter[str] = Counter()
   params: list[RangeNode] = []
   body: list[str] = []
@@ -196,13 +188,10 @@ def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = Non
       else:
         params.append(n)
       continue
-    asm = _range_asm(n, operand)
+    parts[n] = _range_asm(n, text)
     if n.op == RangeOp.CONST and "values" not in n.attrs:
-      text[n] = asm
+      text[n] = _join(n, parts)
       continue
-    pieces = asm.split("\0")
-    parts[n] = [*(part for pair in zip(pieces, inlined) for part in pair), pieces[-1]]
-    inlined.clear()
     if n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE, RangeOp.CONST) or uses[n] > 1:
       prefix = "r" if n.op == RangeOp.RANGE else "k" if n.op == RangeOp.CONST else ""
       while (ref := f"%{prefix}{counts[prefix]}") in buffers:
@@ -247,32 +236,35 @@ def _domain_asm(domain: RangeDomain) -> str:
   return f"slot<{layout.format}, {_value_asm(layout.pattern)}{order}>"
 
 
-def _range_asm(n: RangeNode, operand: Callable[[RangeNode], str]) -> str:
-  """``n`` written out, given ``operand``, which writes each of its operands in the order they appear."""
+def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeNode]:
+  """``n`` written out in pieces, given the ``text`` of its operands that have one; each other operand is a piece, written out in its place later."""
+
+  def operand(arg: RangeNode) -> str | RangeNode:
+    return text.get(arg, arg)
 
   def over(ranges: Iterable[RangeNode]) -> str:
-    return f"over ({', '.join(map(operand, ranges))})"
+    return f"over ({', '.join(text[r] for r in ranges)})"
 
   if n.op == RangeOp.CONST:
     if "values" in n.attrs:
-      return f"range.const dense<{_array_asm(np.frombuffer(n.attrs['values'], n.dtype.numpy()))}>"
+      return [f"range.const dense<{_array_asm(np.frombuffer(n.attrs['values'], n.dtype.numpy()))}>"]
     value = n.attrs["value"]
     literal = ("true" if value else "false") if n.dtype.is_bool else repr(value)
-    return literal if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{literal}:{n.dtype.name}"
+    return [literal if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{literal}:{n.dtype.name}"]
   if n.op == RangeOp.RANGE:
-    outer = f"({operand(n.args[0])})" if n.args else ""
-    return f"range.range {_domain_asm(n.attrs['domain'])}{outer} {{axis={n.attrs['axis_type'].value}}}"
+    outer = f"({text[n.args[0]]})" if n.args else ""
+    return [f"range.range {_domain_asm(n.attrs['domain'])}{outer} {{axis={n.attrs['axis_type'].value}}}"]
   if n.op == RangeOp.INDEX:
-    return f"range.index {operand(n.args[0])}[{operand(n.args[1])}]"
+    return ["range.index ", operand(n.args[0]), "[", operand(n.args[1]), "]"]
   if n.op == RangeOp.REDUCE:
     start, value, *ranges = n.args
-    return f"range.reduce {n.attrs['kind']}({operand(start)}, {operand(value)}) {over(ranges)}"
+    return [f"range.reduce {n.attrs['kind']}(", operand(start), ", ", operand(value), f") {over(ranges)}"]
   if n.op == RangeOp.STAGE:
     dest, position, value, *ranges = n.args
-    return f"range.stage {operand(dest)}[{operand(position)}] = {operand(value)}{f' {over(ranges)}' if ranges else ''}"
+    return ["range.stage ", operand(dest), "[", operand(position), "] = ", operand(value), f" {over(ranges)}" if ranges else ""]
   if n.op == ProgramOp.CAST:
-    return f"range.cast<{n.dtype.name}>({operand(n.args[0])})"
-  return f"range.{n.op.value}({', '.join(map(operand, n.args))})"
+    return [f"range.cast<{n.dtype.name}>(", operand(n.args[0]), ")"]
+  return [f"range.{n.op.value}(", *[part for arg in n.args for part in (", ", operand(arg))][1:], ")"]
 
 
 # ---------------------------------------------------------------------------
