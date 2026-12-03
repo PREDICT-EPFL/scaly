@@ -400,6 +400,9 @@ class _Rangeify:
       reads, build = child.sparse_operands([(term, _broadcast(child.densify(sibling, coords), sibling.shape, term.shape))], _first)
       value = build([pull(arg, c) for arg, c in reads if c is not WHOLE])
       self.ranges = child.ranges
+      # A term's own stages cannot capture the reduction range.
+      if any(e.op == RangeOp.STAGE and e not in args for e in toposort((value,), lambda e: () if e in args else e.args)):
+        continue
       kind = _ASSOCIATIVE[operation]
       start = index(args[j], self.position(sibling, coords))
       total = RangeNode(RangeOp.REDUCE, (start, value, r), {"kind": kind, "ordered": True}, dtype=sibling.type.dtype)
