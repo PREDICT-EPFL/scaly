@@ -280,15 +280,11 @@ def _pushforward_rule(expr: Expr, d: Sequence[Expr], nseed: int, callee: str) ->
         mask = operand_mask(d[0])
         terms.append(
           stack(matmul(d[0][i], args[1], sampled=sampled, conditions=(_both(cx, None if mask is None else mask[i]), cy)) for i in range(nseed))
-          if args[0].type.pattern is not None
-          else _jvp_many_matmul_left(args[0], args[1], d[0], nseed)
         )
       if not _is_zero_const(d[1]):
         mask = operand_mask(d[1])
         terms.append(
           stack(matmul(args[0], d[1][i], sampled=sampled, conditions=(cx, _both(cy, None if mask is None else mask[i]))) for i in range(nseed))
-          if args[1].type.pattern is not None
-          else _jvp_many_matmul_right(args[0], args[1], d[1], nseed)
         )
       return terms[0] if len(terms) == 1 else terms[0] + terms[1]
     if args[0] is args[1] and d[0] is d[1] and len(args[0].shape) == 1:

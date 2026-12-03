@@ -280,7 +280,8 @@ def _batched_stored_matmul_vjp(
   a = x.reshape((1, *x.shape)) if len(x.shape) == 1 else x
   b = y.reshape((*y.shape, 1)) if len(y.shape) == 1 else y
   batch = (a @ b).shape[:-2]
-  c = cot.reshape((*batch, a.shape[-2], b.shape[-1]))
+  (c,) = carry_mask(cot, lambda v: (v.reshape((*batch, a.shape[-2], b.shape[-1])),))
+  assert c is not None
   active = (0, 1) if active is None else active
 
   def transpose(value: Expr | None) -> Expr | None:
@@ -289,8 +290,15 @@ def _batched_stored_matmul_vjp(
   def adjoint(operand: Expr, coefficient: Expr, own: Expr | None, other: Expr | None, left: bool) -> Expr:
     if operand.type.pattern is not None:
       result = _masked_sampled_matmul(c, coefficient, operand.type.pattern, own, other, left=left)
-    else:
+    elif other is None and operand_mask(c) is None:
       result = c @ coefficient if left else coefficient @ c
+    else:
+      # A masked-out term must add nothing even against an infinite coefficient, which a dense product cannot skip.
+      m, n = operand.shape[-2:]
+      every = CanonicalPattern((m, n), tuple(i for i in range(m) for _ in range(n)), tuple(j for _ in range(m) for j in range(n)))
+      result = to_dense(_masked_sampled_matmul(c, coefficient, every, None, other, left=left))
+    if operand.type.pattern is None and own is not None:
+      result = where(own, result, zeros_like(result))
     return _unbroadcast(result, operand.shape, result.shape)
 
   at, bt = transpose(a), transpose(b)

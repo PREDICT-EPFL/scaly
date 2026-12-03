@@ -7,6 +7,7 @@ import pytest
 from scipy import sparse
 
 import scaly as sc
+from scaly.ir.expr import matmul
 from scaly.ir.program import ProgramOp
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.range import lower_function_range
@@ -104,3 +105,35 @@ def test_batched_sparse_product_derivatives_match_numpy(mode: str, range_ir) -> 
   else:
     np.testing.assert_allclose(first.reshape(5, -1), (w @ np.swapaxes(b, -1, -2))[:, DIAG.rows, DIAG.cols], atol=1e-12)
     np.testing.assert_allclose(second, np.swapaxes(a, -1, -2) @ w, atol=1e-12)
+
+
+@needs_cc
+def test_a_masked_out_batch_adds_nothing_to_the_dense_operands_derivative(range_ir) -> None:
+  """The mask used to be lost, so the infinite entry in the dropped batch made the derivative nan."""
+
+  @sc.function(sc.arg("a", _sparse((2,)), layout="csr"), sc.arg("b", (2, 4, 3)), sc.arg("keep", (2, 1, 1)), name="masked_batch")
+  def masked_batch(a, b, keep):
+    product = a @ b
+    selected = sc.where(keep > 0, product, sc.pack(sc.const(np.zeros(product.type.storage_shape)), product.type.pattern))
+    (db,) = sc.vjp([selected], [b], [sc.const(np.ones((2, 4, 3)))])
+    return db.block()
+
+  a = np.ones((2, 4))
+  a[1, 2] = np.inf
+  np.testing.assert_array_equal(masked_batch(a, np.ones((2, 4, 3)), np.array([1.0, 0.0]).reshape(2, 1, 1)), [np.ones((4, 3)), np.zeros((4, 3))])
+
+
+@needs_cc
+def test_a_sampled_batched_product_keeps_the_dense_operands_condition(range_ir) -> None:
+  """Both derivatives used to ignore a condition on the dense operand."""
+
+  @sc.function(sc.arg("a", _sparse((1,)), layout="csr"), sc.arg("b", (1, 4, 4)), name="sampled_condition")
+  def sampled_condition(a, b):
+    product = matmul(a, b, sampled=DIAG, conditions=(None, sc.const(np.zeros((1, 4, 4), dtype=bool))))
+    seed = sc.const(np.ones((1, 4, 4)))
+    (cotangent,) = sc.vjp([product], [b], [seed])
+    return sc.values(sc.jvp(product, b, seed)).block(), cotangent.block()
+
+  tangent, cotangent = sampled_condition(np.ones((1, 4)), np.ones((1, 4, 4)))
+  np.testing.assert_array_equal(tangent, np.zeros((1, 4)))
+  np.testing.assert_array_equal(cotangent, np.zeros((1, 4, 4)))
