@@ -22,8 +22,9 @@ from ...ir.types import dtypes
 from ...utils.names import NameScope
 from ..arith import constant
 from ..lowering.schedule import combine_reduction
+from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
-from .symbolic import is_table, ranges, values
+from .symbolic import is_table, ranges, stride, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
@@ -38,9 +39,11 @@ class _Scope:
   lowered: ChainMap[RangeNode, ProgramNode]
 
 
-def bufferize(stages: Sequence[RangeNode], names: NameScope, buffers: dict[str, ProgramNode]) -> list[ProgramNode]:
+def bufferize(
+  stages: Sequence[RangeNode], names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder | None = None
+) -> list[ProgramNode]:
   """The statements that run ``stages`` and every stage they read, given the parameter ``buffers`` by name."""
-  return _Bufferize(names, buffers).run(stages)
+  return _Bufferize(names, buffers, lanes=lanes).run(stages)
 
 
 def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
@@ -49,8 +52,11 @@ def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
 
 
 class _Bufferize:
-  def __init__(self, names: NameScope, buffers: dict[str, ProgramNode]) -> None:
+  def __init__(self, names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder | None = None, lane_mode: bool = False) -> None:
     self.names, self.buffers = names, dict(buffers)
+    self.lanes = LaneBuilder(names) if lanes is None else lanes
+    self.active: RangeNode | None = None
+    self.lane_mode = lane_mode
     self.scalars = ScalarNameAllocator(names)
     self.top = _Scope(frozenset(), [], ChainMap())
     self.tables: dict[RangeNode, ProgramNode] = {}
@@ -145,8 +151,8 @@ class _Bufferize:
     def store(scopes: list[_Scope]) -> None:
       at, stored = self.lower(position, scopes), self.lower(value, scopes)
       if combine != "set":
-        stored = combine_reduction(p.load(_view(target, at)), stored, combine)
-      scopes[-1].statements.append(p.store(_view(target, at), stored))
+        stored = combine_reduction(p.load(self.view(target, at, position)), stored, combine)
+      scopes[-1].statements.append(p.store(self.view(target, at, position), stored))
 
     self.nest(loops[skip:], [self.top] if scopes is None else scopes, store)
 
@@ -185,10 +191,61 @@ class _Bufferize:
       if isinstance(domain, Carried) and r.args:
         bounds = 0, self.lower(r.args[0], scopes)
     self.vars[r] = self.names.allocate("r" if r.attrs["axis_type"] == AxisType.REDUCE else "i")
-    rng = p.range_(self.vars[r], *bounds, kind=_KINDS[r.attrs["axis_type"]])
+    vector = r.attrs["axis_type"] == AxisType.VECTOR
+    rng = p.range_(self.vars[r], *bounds, kind=RangeKind.GLOBAL if vector else _KINDS[r.attrs["axis_type"]])
     inner = _Scope(outer.bound | {r}, [], outer.lowered.new_child())
+    previous = self.active
+    if vector:
+      self.active = r
     self.nest(loops[1:], [*scopes, inner], body)
-    outer.statements.append(p.for_(rng, inner.statements))
+    self.active = previous
+    if vector:
+      self.vector(r, rng, inner.statements, outer.statements)
+    else:
+      outer.statements.append(p.for_(rng, inner.statements))
+
+  def view(self, buf: ProgramNode, at: ProgramNode, position: RangeNode | None = None) -> ProgramNode:
+    view = _view(buf, at)
+    if self.active is not None and position is not None:
+      step = stride(position, self.active)
+    elif (
+      self.lane_mode
+      and position is not None
+      and any(
+        n.op == RangeOp.INDEX and not is_table(n.args[0]) and self.buffer(n.args[0]).attrs.get("lane_stride", 0) != 0
+        for n in toposort((position,), _operands)
+      )
+    ):
+      step = None
+    else:
+      step = view.attrs.get("lane_stride", 0)
+    attrs = {**view.attrs, "lane_layout": "contiguous" if step == 1 else "strided" if step is not None else "gather"}
+    if step is not None:
+      attrs["lane_stride"] = step
+    else:
+      attrs.pop("lane_stride", None)
+    return ProgramNode(view.op, view.args, attrs, dtype=view.dtype) if self.active is not None or self.lane_mode else view
+
+  def vector(
+    self, r: RangeNode, rng: ProgramNode, body: list[ProgramNode], statements: list[ProgramNode], *, local: Sequence[ProgramNode] = ()
+  ) -> None:
+    count = length(domain_of(r))
+    assert count is not None
+    dtype = next(n.dtype for n in p.walk_program(p.block(*body)) if n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating)
+    owners = {buf.attrs["name"]: (buf.attrs["name"], 0) for buf in local if "values" not in buf.attrs}
+    result, promoted = self.lanes.build(
+      rng,
+      self.share([*local, *body]),
+      count,
+      dtype,
+      r.attrs["vector_width"],
+      self.names,
+      lambda view: view.attrs.get("lane_stride"),
+      local_owners=owners,
+      single_group=True,
+    )
+    self.top.statements.extend(promoted)
+    statements.append(result)
 
   def lower(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
     """``node`` as a program value inside the innermost of ``scopes``, after the values it reads."""
@@ -203,14 +260,14 @@ class _Bufferize:
         lowered[n] = constant(n.attrs["value"], n.dtype)
       elif n.op == RangeOp.INDEX:
         source, position = n.args
-        lowered[n] = p.load(_view(self.table(source) if is_table(source) else self.buffer(source), lowered[position]))
+        lowered[n] = p.load(self.view(self.table(source) if is_table(source) else self.buffer(source), lowered[position], position))
       else:
         lowered[n] = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
     return lowered[node]
 
   def inline(self, graph: RangeGraph, inputs: Sequence[ProgramNode], outputs: Sequence[ProgramNode], *, hoist: bool = False) -> list[ProgramNode]:
     bindings = {buf.attrs["name"]: actual for buf, actual in zip((*graph.inputs, *graph.outputs), (*inputs, *outputs), strict=True)}
-    child = _Bufferize(self.names, {**self.buffers, **bindings})
+    child = _Bufferize(self.names, {**self.buffers, **bindings}, lanes=self.lanes, lane_mode=self.lane_mode)
     child.done = set(self.done)
     child.called = set(self.called)
     statements = child.run(graph.hoisted if hoist else graph.stages)
@@ -299,6 +356,9 @@ class _Bufferize:
 
   def loop(self, node: RangeNode, inputs: list[ProgramNode], outputs: dict[int, ProgramNode]) -> None:
     attrs = node.attrs
+    if attrs["range"].attrs["axis_type"] == AxisType.VECTOR:
+      self.mapped(node, inputs, outputs)
+      return
     graph, cond = attrs["body"], attrs["cond"]
     nc, length_, indexed = attrs["n_carry"], attrs["length"], attrs["index"]
     starts, strides = attrs["starts"], attrs["strides"]
@@ -370,8 +430,87 @@ class _Bufferize:
           p.for_(p.range_(zname, p.mul(taken, p.const_int(size)), length_ * size), [p.store(_view(buf, zi), constant(0, buf.dtype))])
         )
 
+  def mapped(self, node: RangeNode, inputs: list[ProgramNode], outputs: dict[int, ProgramNode]) -> None:
+    attrs, start = node.attrs, len(self.top.statements)
+    name = self.names.allocate("it")
+    it = p.var(name)
+    graph = attrs["body"]
+
+    def argument(buf: ProgramNode, offset: ProgramNode, step: int) -> ProgramNode:
+      view = _view(buf, offset)
+      return ProgramNode(view.op, view.args, {**view.attrs, "lane_stride": step}, dtype=view.dtype)
+
+    ins = [
+      argument(buf, p.add(p.const_int(offset), p.mul(it, p.const_int(step))), step)
+      for buf, offset, step in zip(inputs, attrs["starts"], attrs["strides"], strict=True)
+    ]
+    scratch = [self.scratch(buf.dtype, size) for buf, size in zip(graph.outputs, attrs["sizes"], strict=True)]
+    previous = self.lane_mode
+    self.lane_mode = True
+    body = self.inline(graph, ins, scratch)
+    self.lane_mode = previous
+    for j, buf in outputs.items():
+      size = attrs["sizes"][j]
+      destination = argument(buf, p.mul(it, p.const_int(size)), size)
+      body += self.copy_statements(destination, 0, scratch[j], 0, size)
+    local = self.top.statements[start:]
+    del self.top.statements[start:]
+    rng = p.range_(name, 0, attrs["length"])
+    rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
+    self.vector(attrs["range"], rng, body, self.top.statements, local=local)
+
+  def partial_reduce(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
+    start, body, r = node.args
+    domain = domain_of(r)
+    width = 4 if r.attrs["vector_width"] == "auto" else r.attrs["vector_width"]
+    kind = node.attrs["kind"]
+    if isinstance(domain, Compressed):
+      ptr = self.table(table(np.asarray(domain.ptr, dtype=np.int64)))
+      at = self.lower(r.args[0], scopes)
+      first, stop = p.load(p.view(ptr, [at])), p.load(p.view(ptr, [p.add(at, p.const_int(1))]))
+    else:
+      first = p.const_int(0)
+      n = length(domain)
+      assert n is not None
+      stop = self.lower(r.args[0], scopes) if r.args else p.const_int(n)
+      if len(r.args) == 2:
+        first = self.lower(r.args[1], scopes)
+        stop = p.add(first, stop)
+    end = p.add(first, p.mul(p.div(p.sub(stop, first), p.const_int(width)), p.const_int(width)))
+    block = self.names.allocate("r")
+    name = self.names.allocate("acc")
+    acc = p.var(name, node.dtype)
+    statements = scopes[-1].statements
+    statements.append(p.assign(name, self.lower(start, scopes), node.dtype, declare=True))
+    partials = [self.names.allocate("acc") for _ in range(width)]
+    identity = constant({"add": 0, "max": -float("inf"), "min": float("inf")}[kind], node.dtype)
+    statements.extend(p.assign(n, identity, node.dtype, declare=True) for n in partials)
+    updates = []
+    for lane, partial in enumerate(partials):
+      inner = _Scope(
+        scopes[-1].bound | {r},
+        [],
+        scopes[-1].lowered.new_child(
+          {r: p.sub(p.add(p.var(block), p.const_int(lane)), first) if len(r.args) == 2 else p.add(p.var(block), p.const_int(lane))}
+        ),
+      )
+      term = self.lower(body, [*scopes, inner])
+      updates += [*inner.statements, p.assign(partial, combine_reduction(p.var(partial, node.dtype), term, kind), node.dtype)]
+    statements.append(p.for_(p.range_(block, first, end, step=width, kind=RangeKind.REDUCE), updates))
+    for partial in partials:
+      statements.append(p.assign(name, combine_reduction(acc, p.var(partial, node.dtype), kind), node.dtype))
+    tail = self.names.allocate("r")
+    inner = _Scope(scopes[-1].bound | {r}, [], scopes[-1].lowered.new_child({r: p.sub(p.var(tail), first) if len(r.args) == 2 else p.var(tail)}))
+    term = self.lower(body, [*scopes, inner])
+    statements.append(
+      p.for_(p.range_(tail, end, stop, kind=RangeKind.REDUCE), [*inner.statements, p.assign(name, combine_reduction(acc, term, kind), node.dtype)])
+    )
+    return acc
+
   def reduce(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
     start, body, *loops = node.args
+    if any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops):
+      return self.partial_reduce(node, scopes)
     kind = node.attrs["kind"]
     name = self.names.allocate("acc")
     acc = p.var(name, node.dtype)
@@ -380,7 +519,10 @@ class _Bufferize:
     def update(inner: list[_Scope]) -> None:
       declarations, (term,) = schedule_values([self.lower(body, inner)], self.scalars)
       combined = p.sub(acc, term) if kind == "sub" else combine_reduction(acc, term, kind)
-      inner[-1].statements.extend([*declarations, p.assign(name, combined)])
+      assignment = p.assign(name, combined)
+      if self.active is not None or self.lane_mode:
+        assignment = ProgramNode(assignment.op, assignment.args, {**assignment.attrs, "ordered_reduction": True}, dtype=assignment.dtype)
+      inner[-1].statements.extend([*declarations, assignment])
 
     self.nest(loops, scopes, update)
     return acc

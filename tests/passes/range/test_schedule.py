@@ -366,9 +366,7 @@ def test_trisolve_backward_dot_splits_into_lanes(lanes, isolated_cache, monkeypa
   b = np.random.default_rng(71).normal(size=n)
   np.testing.assert_allclose(solve(sparse.csc_array(a), b), np.linalg.solve(a, b), rtol=1e-12, atol=1e-12)
   split = [
-    n
-    for n in _reductions(main_proc(aot.lower_function(solve, lanes=lanes)))
-    if n.args[0].args[0].op == ProgramOp.LOAD and n.args[0].args[2].attrs["value"] > 1
+    n for n in _reductions(aot.lower_function(solve, lanes=lanes)) if n.args[0].args[0].op == ProgramOp.LOAD and n.args[0].args[2].attrs["value"] > 1
   ]
   assert bool(split) == (lanes > 1)
 

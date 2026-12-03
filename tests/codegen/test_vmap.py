@@ -48,7 +48,18 @@ def test_vmap_sparse_hessian_c_source_is_constant_in_length(lanes: LaneCount) ->
   assert len({source.count("for (") for source, _, _, _ in rendered}) == 1
 
 
-@pytest.mark.parametrize("lanes", [1, "auto"])
+@pytest.mark.parametrize(
+  "lanes",
+  [
+    pytest.param(
+      1,
+      marks=pytest.mark.default_lowering(
+        "one mapped loop needs the mapped result written into its consumer's view, which https://github.com/PREDICT-EPFL/scaly/issues/561 adds"
+      ),
+    ),
+    "auto",
+  ],
+)
 def test_vmap_sparse_hessian_c_source_is_one_mapped_loop(lanes: LaneCount) -> None:
   for length in (2, 8, 32):
     source = _render_sphess(length, lanes)[0]
