@@ -26,10 +26,11 @@ These now carry `@pytest.mark.default_lowering(reason)`, which `--range-ir` skip
 | Part | Examples | Owns | State |
 | --- | --- | --- | --- |
 | A. Calls, maps, conditionals, prints, carried loops | 3, 4 (dialect: `mapped<`, `carried<`, `range.call`, `range.carried_loop`), 1,075 suite skips | `passes/range/__init__.py`, control-flow rules in `rangeify.py`, `bufferize.py`, `ir/range.py`, `ir/range_spec.py`, `ir/text.py` | merged (`32c7616d`) |
-| C. Sparse contractions and runtime scatters | 1, 4 (`range.sparse_contract`, `range.scatter_add`), 111 suite skips | new `passes/range/contract.py`, `_matmul`/`_scatter` in `rangeify.py`, their lowering in `bufferize.py`, `ir/expr.py` `matmul`, `ad/` rules for batched sparse products, `ir/range*.py`, `ir/text.py` | delegated 2026-12-03 to gpt-6.1-sol, thread "Range IR sparse contractions (#559 part C)", branch `part-c-sparse-contract` from `14533d1d` |
+| C. Sparse contractions and runtime scatters | 1, 4 (`range.sparse_contract`, `range.scatter_add`), 111 suite skips | new `passes/range/contract.py`, `_matmul`/`_scatter` in `rangeify.py`, their lowering in `bufferize.py`, `ir/expr.py` `matmul`, `ad/` rules for batched sparse products, `ir/range*.py`, `ir/text.py` | merged (`5bd87424`); notes in `internal/notes/range_ir_sparse_contract_2026_12_03/` |
 | D. Static index maps | 2 | `passes/range/index_map.py`, `_Rangeify.split`, `_from_box`, `tabulate`, `_box_position` in `rangeify.py`, `passes/range/symbolic.py` | merged (`a462a4c1`); notes in `internal/notes/range_ir_index_maps_2026_12_03/` |
-| E. Cost-based `remove_stage` | 4 (Fatrop fusion, guarded predicates, `remove_stage` phase) | new `passes/range/remove_stage.py`, its wiring in `passes/range/__init__.py` | to start; Fatrop tests first |
-| H. Harness and parity (this thread) | 4 (suite parity, snapshots) | `conftest.py`, markers on default-only tests | markers done; at the end, drop the `Unsupported` skip from `--range-ir` |
+| D2. Index maps after the control-flow merge | 2, suite parity | as D | delegated 2026-12-03 to gpt-6.1-sol, branch `part-d2-index-maps` from `83e097e3`: the `split` recursion in `test_stage_factorization_solves_psi[dense]`, and vmapped sparse Hessians whose tables and source grow with the horizon (`test_affine_index`, `test_vmap_mlp`, `test_vmap`) |
+| E. Cost-based `remove_stage` | 4 (Fatrop fusion, guarded predicates, `remove_stage` phase) | new `passes/range/remove_stage.py`, its wiring in `passes/range/__init__.py` | delegated 2026-12-03 to gpt-6.1-sol, branch `part-e-remove-stage` from `83e097e3`; tests in `test_remove_stage.py` |
+| H. Harness and parity (this thread) | 4 (suite parity, snapshots) | `conftest.py`, markers on default-only tests | markers done (`83e097e3` adds 20 more after part A); `split` no longer substitutes into nested stages (`925e62a6`); at the end, drop the `Unsupported` skip from `--range-ir` |
 
 Failing tests committed for the examples: `tests/passes/range/test_contract.py` (1),
 `test_index_map.py` (2), `test_carried.py` (3), `test_dialect.py` (4, op and domain coverage and the
@@ -60,4 +61,8 @@ lowered program runs.
 
 ## Left out
 
-(none yet)
+- A mapped call's callee is not specialized to the known zeros of its arguments, so
+  `test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs` runs 240 products where the
+  default lowering runs 60. Plain calls stay shared procedures (decision above); known-zero folding
+  across calls goes to #560 with the rest of known-zero folding, and the test is marked.
+- Condition-side invariant hoisting and physical reuse of carry buffers (part A) go to #561.
