@@ -74,6 +74,24 @@ def test_a_contiguous_demanded_slice_reads_affine_boxes(range_ir) -> None:
   np.testing.assert_array_equal(fn(x), x[:, 6:12].reshape(-1)[picks])
 
 
+@needs_cc
+@pytest.mark.parametrize("mode", ["promise_in_bounds", "fill"])
+@pytest.mark.parametrize("expensive", [False, True], ids=["inlined", "staged"])
+def test_a_runtime_flat_gather_does_not_decode_and_reencode_its_position(mode: str, expensive: bool, range_ir) -> None:
+  @sc.function(sc.arg("x", (3, 3)), sc.arg("indices", sc.TensorType((4,), dtypes.int64)))
+  def gathered(x, indices):
+    return sc.gather(x.sin() if expensive else x * x, indices, mode=mode, fill_value=-7.0)
+
+  assert _divisions(_proc(gathered)) == 0
+  x = np.arange(9, dtype=np.float64).reshape(3, 3) * 0.1
+  values = np.sin(x) if expensive else x * x
+  indices = np.array([8, 0, 5, 3], dtype=np.int64)
+  np.testing.assert_array_equal(gathered(x, indices), values.ravel()[indices])
+  if mode == "fill":
+    indices = np.array([np.iinfo(np.int64).min, -1, 9, np.iinfo(np.int64).max], dtype=np.int64)
+    np.testing.assert_array_equal(gathered(x, indices), np.full(4, -7.0))
+
+
 _PLACE = np.array([0, 4, 7, 4, 15, 19])
 _READ = np.array([0, 4, 15])
 

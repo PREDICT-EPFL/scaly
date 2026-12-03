@@ -776,9 +776,9 @@ def _gather(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
 
   def build(v: list) -> RangeNode:
     raw, read = v
-    if node.attrs["mode"] != "fill":
-      return read(at(raw))
     clamped = alu(ProgramOp.MAXIMUM, alu(ProgramOp.MINIMUM, raw, const(max(extent - 1, 0))), const(0))
+    if node.attrs["mode"] != "fill":
+      return read(at(clamped))
     return alu(ProgramOp.SELECT, alu(ProgramOp.AND, raw >= 0, raw < extent), read(at(clamped)), fill)
 
   return [(indices, coords[lo:hi]), (src, WHOLE)], build
