@@ -19,6 +19,7 @@ from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.program_spec import verify_program
 from ...ir.range import RangeNode
+from ...utils.names import c_ident
 from ...ir.range_spec import spec_expanded, verify_range
 from ..lowering.ctx import ExprObserver, _function_names, _normalize_function, workspace_dtype
 from ..program import ProgramObserver
@@ -28,6 +29,7 @@ from ..program.hoist_reciprocals import hoist_reciprocals
 from ..program.name_products import name_products
 from ..program.pack_masks import pack_masks
 from ..program.pack_workspace import pack_workspace
+from ..program.vector import LaneBuilder
 from ..program.prepare_scalar import prepare_scalar_expressions
 from ..program.scalarize import _fold_reorders
 from .bufferize import bufferize
@@ -58,6 +60,9 @@ def lower_function_range(
   fun = as_concrete(fun)
   names, symbols, residuals, _ = _function_names(fun, reserved_names)
   procs = []
+  lanes = LaneBuilder(
+    names.child(c_ident(name) for fn in symbols if isinstance(fn, ConcreteFunction) for name in (*fn.input_names, *fn.output_names))
+  )
   lowered: set[ConcreteFunction] = set()
   functions = {symbol: fn for fn, symbol in symbols.items() if not isinstance(fn, _Extern)}
 
@@ -100,7 +105,7 @@ def lower_function_range(
     if observe_range is not None and original is fun:
       observe_range("expand_unroll", stages)
     verify_range(stages, spec_expanded)
-    body = bufferize(stages, scope, {buf.attrs["name"]: buf for buf in params})
+    body = bufferize(stages, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes)
     for stmt in walk_program(p.block(*body)):
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
         lower(functions[stmt.attrs["callee"]])

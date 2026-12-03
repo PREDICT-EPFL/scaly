@@ -13,11 +13,11 @@ from dataclasses import dataclass, replace
 import math
 from typing import Literal
 
-from ...ir.range import AxisType, Carried, Compressed, Dense, Mapped, RangeGraph, RangeNode, RangeOp, SparseSlot, domain_of, length, toposort
+from ...ir.range import AxisType, Carried, Compressed, Dense, Mapped, RangeGraph, RangeNode, RangeOp, SparseSlot, const, domain_of, length, toposort
 from ...ir.program import ProgramOp
 from ..lowering import calls
 from .expand import _Budget, _Dynamic, _Evaluator, _static_loop
-from .symbolic import is_const, is_table, ranges, static, values
+from .symbolic import bounds, combine, is_const, is_table, linear, ranges, simplify, static, stride, substitute, values
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,7 +39,7 @@ class ScheduleTarget:
 
 def schedule(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
   """``stages`` with each range given the axis type ``target`` favours."""
-  return _unroll(stages, target)
+  return _vectorize(_unroll(stages, target), target)
 
 
 def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
@@ -188,3 +188,143 @@ def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
     return result
 
   return run(stages)
+
+
+def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+  if target.vector_width == 1:
+    return list(stages)
+  width = 4 if target.vector_width == "auto" else target.vector_width
+  graphs: dict[tuple[RangeGraph, bool], RangeGraph] = {}
+
+  def graph(g: RangeGraph, active: bool = False) -> RangeGraph:
+    key = g, active
+    if key not in graphs:
+      roots = run((*g.hoisted, *g.stages), active)
+      graphs[key] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stages=tuple(roots[len(g.hoisted) :]))
+    return graphs[key]
+
+  def eligible(value: RangeNode) -> bool:
+    return value.dtype.is_floating and not any(
+      n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT)
+      or n.dtype.is_floating
+      and n.op in (ProgramOp.SELECT, ProgramOp.CAST)
+      or n.dtype.is_floating
+      and n.dtype != value.dtype
+      for n in toposort((value,), lambda n: n.args[1:] if n.op == RangeOp.INDEX else n.args)
+    )
+
+  def independent(stage: RangeNode, r: RangeNode) -> bool:
+    position, loops = stage.args[1], stage.args[3:]
+    step = stride(position, r)
+    if step is None or step <= 0:
+      return False
+    at = loops.index(r)
+    residual = substitute(position, {a: const(0) for a in loops[: at + 1]})
+    low, high = bounds(residual)
+    return high - low < step
+
+  def run(roots: Sequence[RangeNode], active: bool) -> list[RangeNode]:
+    order = toposort(roots)
+    selected: set[RangeNode] = set()
+    frozen: set[RangeNode] = set()
+    for n in order:
+      if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
+        frozen.update(r for r in toposort(n.args) if r.op == RangeOp.RANGE)
+    if not active:
+      for n in order:
+        if n.op != RangeOp.STAGE or not eligible(n.args[2]) or n.args[2].op == RangeOp.INDEX and n.args[0].attrs.get("kind") == "private":
+          continue
+        candidates = [
+          r
+          for r in n.args[3:]
+          if r not in frozen
+          and r.attrs["axis_type"] == AxisType.LOOP
+          and isinstance(domain_of(r), (Dense, Mapped, SparseSlot))
+          and (length(domain_of(r)) or 0) >= width
+          and independent(n, r)
+        ]
+        if candidates:
+          reductions = [a for a in toposort((n.args[2],)) if a.op == RangeOp.REDUCE]
+          chosen = candidates[0] if reductions else candidates[-1]
+          if not any(
+            isinstance(domain_of(r), (Compressed, Carried)) and chosen in ranges(r.args[0]) for a in reductions for r in a.args[2:] if r.args
+          ):
+            selected.add(chosen)
+      for n in order:
+        if n.op != RangeOp.REDUCE or not n.dtype.is_floating or ranges(n) & selected:
+          continue
+        if n.attrs.get("ordered") and not n.attrs.get("promoted"):
+          continue
+        loops = n.args[2:]
+        if len(loops) == 1 and loops[0].attrs["axis_type"] == AxisType.REDUCE:
+          r = loops[0]
+          domain = domain_of(r)
+          if isinstance(domain, (Compressed, Carried)) or not ranges(n) and (length(domain) or 0) >= 2 * width:
+            selected.add(r)
+    offsets: dict[RangeNode, RangeNode] = {}
+    for n in order:
+      if n.op != RangeOp.REDUCE or not n.attrs.get("promoted"):
+        continue
+      for r in n.args[2:]:
+        if r not in selected or not isinstance(domain_of(r), Carried) or not r.args:
+          continue
+        for read in toposort((n.args[1],), lambda n: n.args[1:] if n.op == RangeOp.INDEX else n.args):
+          if read.op != RangeOp.INDEX:
+            continue
+          position = read.args[1]
+          while position.op == ProgramOp.CAST and position.dtype == position.args[0].dtype:
+            position = position.args[0]
+          terms, offset = linear(position)
+          if terms.get(r) == 1 and not any(r in ranges(t) for t in terms if t is not r):
+            origin = simplify(combine({t: c for t, c in terms.items() if t is not r}, offset))
+            if origin.op == RangeOp.INDEX:
+              offsets[r] = origin
+              break
+    rewritten: dict[RangeNode, RangeNode] = {}
+    for node in toposort(roots, lambda n: (*n.args, offsets[n]) if n in offsets else n.args):
+      attrs = dict(node.attrs)
+      args = tuple(rewritten[a] for a in node.args)
+      if node.op == RangeOp.RANGE and node in selected:
+        if node in offsets:
+          args = (*args, rewritten[offsets[node]])
+        attrs.update(axis_type=AxisType.VECTOR, vector_width=target.vector_width)
+      elif node.op == RangeOp.REDUCE and node.attrs.get("promoted") and any(r in selected for r in node.args[2:]):
+        attrs["ordered"] = False
+        if attrs["kind"] == "sub":
+          attrs["kind"] = "add"
+          args = (args[0], RangeNode(ProgramOp.NEG, (args[1],), dtype=node.dtype), *args[2:])
+      elif node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+        mapped = node.op == RangeOp.CALL and attrs["kind"] == "loop" and isinstance(domain_of(attrs["range"]), Mapped)
+        outer_vector = False
+        if mapped and not active and attrs["range"].attrs["axis_type"] != AxisType.UNROLL and attrs["length"] >= width:
+          g = attrs["body"]
+          nodes = toposort((*g.hoisted, *g.stages))
+          wide_inner = any(
+            s.op == RangeOp.STAGE
+            and not any(a.op == RangeOp.REDUCE for a in toposort((s.args[2],)))
+            and any(stride(s.args[1], r) == 1 and (length(domain_of(r)) or 0) >= 2 * width for r in s.args[3:])
+            for s in nodes
+          )
+          outer_vector = (
+            not wide_inner
+            and all(n.op not in (RangeOp.CALL, RangeOp.CARRIED_LOOP) for n in nodes)
+            and all(not isinstance(domain_of(r), (Compressed, Carried)) for n in nodes if n.op == RangeOp.REDUCE for r in n.args[2:])
+          )
+          outer_vector = (
+            outer_vector
+            and all(eligible(n.args[2]) for n in nodes if n.op == RangeOp.STAGE and n.dtype.is_floating)
+            and len({n.dtype for n in nodes if n.op == RangeOp.INDEX and n.dtype.is_floating}) == 1
+            and all(buf.dtype.is_floating for buf in g.outputs)
+          )
+          if outer_vector:
+            r = attrs["range"]
+            attrs["range"] = RangeNode(r.op, r.args, {**r.attrs, "axis_type": AxisType.VECTOR, "vector_width": target.vector_width}, dtype=r.dtype)
+        for key in ("body", "cond", "scalar_body"):
+          if attrs.get(key) is not None:
+            attrs[key] = graph(attrs[key], active or outer_vector)
+        if "branches" in attrs:
+          attrs["branches"] = tuple(graph(g, active) for g in attrs["branches"])
+      rewritten[node] = RangeNode(node.op, args, attrs, dtype=node.dtype)
+    return [rewritten[root] for root in roots]
+
+  return run(stages, False)

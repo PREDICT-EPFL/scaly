@@ -431,7 +431,7 @@ class _Rangeify:
         continue
       kind = _ASSOCIATIVE[operation]
       start = index(args[j], self.position(sibling, coords))
-      total = RangeNode(RangeOp.REDUCE, (start, value, r), {"kind": kind, "ordered": True}, dtype=sibling.type.dtype)
+      total = RangeNode(RangeOp.REDUCE, (start, value, r), {"kind": kind, "ordered": True, "promoted": True}, dtype=sibling.type.dtype)
       out[j] = self.split(stage(param(self.private(), max(sibling.type.storage_size, 1), sibling.type.dtype, "private"), position, total, loops))
     return out
 
@@ -475,6 +475,9 @@ class _Rangeify:
         free, (rows,) = self.tabulate((q.args[0],), "a compressed range")
         ptr = np.asarray(domain.ptr, dtype=np.int64)
         counts = ptr[rows + 1] - ptr[rows]
+        if (counts == counts.flat[0]).all() and reduction.attrs["kind"] != "add":
+          pointers.extend(index(table(ptr), q.args[0] + offset) for offset in (0, 1))
+          continue
         if (counts == counts.flat[0]).all():
           piece = self.range(Dense(int(counts.flat[0])), axis_type=q.attrs["axis_type"])
           at = piece + from_box(ptr[rows], free)
