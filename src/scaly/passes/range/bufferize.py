@@ -10,21 +10,35 @@ from __future__ import annotations
 
 from collections import ChainMap
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from ...ir import program as p
 from ...ir.expr import print_pieces
 from ...ir.program import ProgramNode, ProgramOp, RangeKind
-from ...ir.range import AxisType, Carried, Compressed, Mapped, RangeGraph, RangeNode, RangeOp, const, domain_of, length, table, toposort
+from ...ir.range import (
+  AxisType,
+  Carried,
+  Compressed,
+  Mapped,
+  RangeGraph,
+  RangeNode,
+  RangeOp,
+  const,
+  domain_of,
+  length,
+  stage as range_stage,
+  table,
+  toposort,
+)
 from ...ir.types import dtypes
 from ...utils.names import NameScope
 from ..arith import constant
 from ..lowering.schedule import combine_reduction
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
-from .symbolic import is_table, ranges, stride, values
+from .symbolic import is_table, ranges, stride, substitute, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
@@ -37,6 +51,7 @@ class _Scope:
   bound: frozenset[RangeNode]
   statements: list[ProgramNode]
   lowered: ChainMap[RangeNode, ProgramNode]
+  staged: dict[RangeNode, ProgramNode] = field(default_factory=dict)
 
 
 def bufferize(
@@ -78,6 +93,25 @@ class _Bufferize:
             self.buffers[buf.attrs["name"]] = self.buffer(dest)
             forwarded.add(stage)
     order = toposort(stages)
+    destinations = {n.args[0] for n in order if n.op in (RangeOp.STAGE, RangeOp.SCATTER_ADD)}
+    for node in order:
+      if node.op != RangeOp.STAGE or node in stages or node in destinations:
+        continue
+      dest, position, value, *loops = node.args
+      if (
+        dest.op == RangeOp.PARAM
+        and dest.attrs["kind"] == "private"
+        and value.op == RangeOp.INDEX
+        and value.args[1] is position
+        and len(loops) == 1
+        and position is loops[0]
+        and length(domain_of(position)) == dest.attrs["size"]
+        and value.args[0].op == RangeOp.PARAM
+        and value.args[0].attrs["kind"] == "input"
+        and value.args[0].attrs["size"] == dest.attrs["size"]
+      ):
+        self.buffers[dest.attrs["name"]] = self.buffer(value.args[0])
+        forwarded.add(node)
     regions = {a for n in order if n.op in _COMPOUND for a in n.args}
     for node in order:
       if node in self.done or node in forwarded:
@@ -146,6 +180,15 @@ class _Bufferize:
 
   def stage(self, node: RangeNode, scopes: list[_Scope] | None = None, *, skip: int = 0, combine: str = "set") -> None:
     dest, position, value, *loops = node.args
+    scopes = [self.top] if scopes is None else scopes
+    if node.attrs.get("outer_reduction"):
+      start, body, *reductions = value.args
+      self.stage(range_stage(dest, position, start, loops), scopes)
+      self.nest(reductions, scopes, lambda inner: self.stage(range_stage(dest, position, body, loops), inner, combine=value.attrs["kind"]))
+      return
+    if "output_batch" in node.attrs:
+      self.nest(loops[:-1], scopes, lambda inner: self.batched(node, inner))
+      return
     target = self.buffer(dest)
 
     def store(scopes: list[_Scope]) -> None:
@@ -154,7 +197,39 @@ class _Bufferize:
         stored = combine_reduction(p.load(self.view(target, at, position)), stored, combine)
       scopes[-1].statements.append(p.store(self.view(target, at, position), stored))
 
-    self.nest(loops[skip:], [self.top] if scopes is None else scopes, store)
+    self.nest(loops[skip:], scopes, store)
+
+  def batched(self, node: RangeNode, scopes: list[_Scope]) -> None:
+    dest, position, value, *loops = node.args
+    start, body, k = value.args
+    r, width = loops[-1], node.attrs["output_batch"]
+    size = length(domain_of(r))
+    assert size is not None
+    stop = size // width * width
+    target = self.buffer(dest)
+    for first, last, count in ((0, stop, width), (stop, size, 1)):
+      if first == last:
+        continue
+      name = self.names.allocate("i")
+      statements: list[ProgramNode] = []
+      outputs = [
+        _Scope(scopes[-1].bound | {r}, statements, scopes[-1].lowered.new_child({r: p.add(p.var(name), p.const_int(j))})) for j in range(count)
+      ]
+      accumulators = [self.names.allocate("acc") for _ in outputs]
+      for acc, scope in zip(accumulators, outputs, strict=True):
+        statements.append(p.assign(acc, self.lower(start, [*scopes, scope]), node.dtype, declare=True))
+      enclosing = _Scope(scopes[-1].bound, statements, scopes[-1].lowered.new_child())
+
+      def update(inner: list[_Scope]) -> None:
+        for acc, scope in zip(accumulators, outputs, strict=True):
+          term_scope = _Scope(inner[-1].bound | {r}, inner[-1].statements, scope.lowered.new_child({k: p.var(self.vars[k])}))
+          term = self.lower(body, [*scopes, scope, term_scope])
+          inner[-1].statements.append(p.assign(acc, combine_reduction(p.var(acc, node.dtype), term, value.attrs["kind"]), node.dtype))
+
+      self.nest((k,), [*scopes, enclosing], update)
+      for acc, scope in zip(accumulators, outputs, strict=True):
+        statements.append(p.store(self.view(target, self.lower(position, [*scopes, scope]), position), p.var(acc, node.dtype)))
+      scopes[-1].statements.append(p.for_(p.range_(name, first, last, step=count), statements))
 
   def compound(self, node: RangeNode) -> None:
     if node.op == RangeOp.SCATTER_ADD:
@@ -232,7 +307,11 @@ class _Bufferize:
     count = length(domain_of(r))
     assert count is not None
     dtype = next(n.dtype for n in p.walk_program(p.block(*body)) if n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating)
-    owners = {buf.attrs["name"]: (buf.attrs["name"], 0) for buf in local if "values" not in buf.attrs}
+    owners = {
+      buf.attrs["name"]: (buf.attrs["name"], 0)
+      for buf in (*local, *p.walk_program(p.block(*body)))
+      if buf.op == ProgramOp.BUFFER and "values" not in buf.attrs
+    }
     result, promoted = self.lanes.build(
       rng,
       self.share([*local, *body]),
@@ -259,8 +338,11 @@ class _Bufferize:
       elif n.op == RangeOp.CONST:
         lowered[n] = constant(n.attrs["value"], n.dtype)
       elif n.op == RangeOp.INDEX:
-        source, position = n.args
-        lowered[n] = p.load(self.view(self.table(source) if is_table(source) else self.buffer(source), lowered[position], position))
+        if "stage_read" in n.attrs:
+          lowered[n] = self.staged_read(n, scopes[: depth + 1])
+        else:
+          source, position = n.args
+          lowered[n] = p.load(self.view(self.table(source) if is_table(source) else self.buffer(source), lowered[position], position))
       else:
         lowered[n] = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
       if depth < len(scopes) - 1 and n.op not in (RangeOp.RANGE, RangeOp.CONST, RangeOp.REDUCE):
@@ -268,6 +350,27 @@ class _Bufferize:
         scopes[depth].statements.append(p.assign(name, lowered[n], n.dtype, declare=True))
         lowered[n] = p.var(name, n.dtype)
     return scopes[-1].lowered[node]
+
+  def staged_read(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
+    k = next(r for r in ranges(node) if r.attrs["id"] == node.attrs["stage_read"])
+    depth = next(i for i, scope in enumerate(scopes) if ranges(node) - {k} <= scope.bound)
+    scope = scopes[depth]
+    if node not in scope.staged:
+      size = length(domain_of(k))
+      assert size is not None
+      buf = p.buffer(self.names.allocate("t"), node.dtype, (size,), address_space="private")
+      scope.statements.append(buf)
+      scope.staged[node] = buf
+      raw = RangeNode(node.op, node.args, {key: value for key, value in node.attrs.items() if key != "stage_read"}, dtype=node.dtype)
+      copy_axis = RangeNode(k.op, k.args, {**k.attrs, "axis_type": AxisType.LOOP}, dtype=k.dtype)
+      raw = substitute(raw, {k: copy_axis})
+
+      def copy(inner: list[_Scope]) -> None:
+        value = self.lower(raw, inner)
+        inner[-1].statements.append(p.store(self.view(buf, self.lower(copy_axis, inner), copy_axis), value))
+
+      self.nest((copy_axis,), scopes[: depth + 1], copy)
+    return p.load(self.view(scope.staged[node], self.lower(k, scopes), k))
 
   def inline(self, graph: RangeGraph, inputs: Sequence[ProgramNode], outputs: Sequence[ProgramNode], *, hoist: bool = False) -> list[ProgramNode]:
     bindings = {buf.attrs["name"]: actual for buf, actual in zip((*graph.inputs, *graph.outputs), (*inputs, *outputs), strict=True)}

@@ -224,7 +224,7 @@ def test_mapped_gram_can_share_its_function_with_a_direct_call(monkeypatch, isol
   seen = {}
   program = aot.lower_function(both, lanes=4, observe=seen.__setitem__)
   root = main_proc(seen["lowered"])
-  mapped = next(n for n in walk_program(root) if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped"))
+  mapped = next(n for n in walk_program(root) if n.op == ProgramOp.FOR and (n.args[0].attrs.get("mapped") or n.attrs.get("vector_mapped")))
   direct_call = next(n for n in root.args if n.op == ProgramOp.CALL)
   procs = {n.attrs["name"]: n for n in seen["lowered"].args if n.op == ProgramOp.PROC}
   assert _scratch_shapes(procs[direct_call.attrs["callee"]]) == [(16 * 8,)]
