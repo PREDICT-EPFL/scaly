@@ -85,7 +85,10 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Left out
 
-(none yet)
+- `tests/codegen/test_vmap.py::test_vmap_sparse_hessian_c_source_is_one_mapped_loop[1]` under
+  `--range-ir`: at width 1 the mapped result is copied into a staging buffer before its consumer.
+  Writing it straight into the consumer's view is example 1 of
+  https://github.com/PREDICT-EPFL/scaly/issues/561.
 
 ## Subagents
 
