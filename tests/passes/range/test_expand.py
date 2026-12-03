@@ -159,22 +159,22 @@ def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
     assert not any(n.attrs.get("axis_type") == r.AxisType.UNROLL for n in r.toposort((scheduled,)))
 
 
-def test_expansion_falls_back_when_operations_and_stores_or_work_exceed_the_limit(tmp_path) -> None:
+def test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit(tmp_path) -> None:
   from scaly.ir import program as p
   from scaly.passes.range.bufferize import bufferize
   from scaly.utils.names import NameScope
   from tests.codegen.test_float32 import _run_raw
 
   for size, compressed in ((2048, False), (2049, False), (65537, False), (2049, True)):
-    axis = r.range_(1, r.Dense(size), axis_type=r.AxisType.UNROLL)
+    axis = r.range_(1, r.Dense(size), axis_type=r.AxisType.LOOP)
     x, y = r.param("x", size, dtypes.float64, "input"), r.param("y", size, dtypes.float64, "output")
     if compressed:
-      inner = r.range_(2, r.Compressed(tuple(range(size + 1))), axis, axis_type=r.AxisType.UNROLL)
+      inner = r.range_(2, r.Compressed(tuple(range(size + 1))), axis, axis_type=r.AxisType.REDUCE)
       value = r.reduce("add", r.alu(ProgramOp.SIN, r.index(x, inner)), (inner,))
     else:
       value = r.alu(ProgramOp.SIN, r.index(x, axis))
     root = r.stage(y, axis, value, (axis,))
-    (expanded,) = expand_unroll((root,))
+    (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=1)))
     verify_range((expanded,), spec_expanded)
     assert bool(expanded.args[3:]) == (size > 2048)
     params = [p.buffer("x", dtypes.float64, (size,)), p.buffer("y", dtypes.float64, (size,))]
@@ -191,7 +191,7 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   branches = []
   for i in range(5):
     x, y = r.param(f"x{i}", 2048, dtypes.float64, "input"), r.param(f"y{i}", 2048, dtypes.float64, "output")
-    axis = r.range_(i, r.Dense(2048), axis_type=r.AxisType.UNROLL)
+    axis = r.range_(i, r.Dense(2048), axis_type=r.AxisType.LOOP)
     root = r.stage(y, axis, r.alu(ProgramOp.SIN, r.index(x, axis)), (axis,))
     branches.append(r.RangeGraph((x,), (y,), (root,)))
   call = r.RangeNode(
@@ -209,10 +209,65 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   )
   axis = r.range_(6, r.Dense(2048))
   root = r.stage(r.param("y", 2048, dtypes.float64, "output"), axis, r.index(call, axis), (axis,))
-  (expanded,) = expand_unroll((root,))
+  (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=1)))
   verify_range((expanded,), spec_expanded)
   (call,) = [n for n in r.toposort((expanded,)) if n.op == r.RangeOp.CALL]
   assert [bool(g.stages[0].args[3:]) for g in call.attrs["branches"]] == [False, False, False, False, True]
+
+
+def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
+  from scaly.codegen.c import _render_raw_callee
+  from scaly.ir import program as p
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.utils.names import NameScope
+
+  roots, params = [], []
+  for j in range(9):
+    x, y = r.param(f"x{j}", 12, dtypes.float64, "input"), r.param(f"y{j}", 12, dtypes.float64, "output")
+    a, b = r.param(f"a{j}", 3, dtypes.float64, "input"), r.param(f"b{j}", 3, dtypes.float64, "output")
+    axis = r.range_(j + 1, r.Dense(3))
+    terms = [r.alu(ProgramOp.SIN, r.index(a, axis) + r.const((k + 333 * j) * 0.001, dtypes.float64)) for k in range(333)]
+    while len(terms) > 1:
+      terms = [terms[k] + terms[k + 1] if k + 1 < len(terms) else terms[k] for k in range(0, len(terms), 2)]
+    value = r.alu(ProgramOp.SELECT, axis < 2, terms[0], r.const(0.0, dtypes.float64))
+    g = r.RangeGraph((a,), (b,), (r.stage(b, axis, value, (axis,)),))
+    call = r.RangeNode(
+      r.RangeOp.CALL,
+      (x,),
+      {
+        "invocation": f"invoke{j}",
+        "kind": "loop",
+        "body": g,
+        "cond": None,
+        "range": r.range_(100 + j, r.Mapped(4)),
+        "length": 4,
+        "n_carry": 0,
+        "carry_sizes": (),
+        "sizes": (3,),
+        "starts": (0,),
+        "strides": (3,),
+        "reverse": False,
+        "index": False,
+        "trajectories": (),
+        "count_output": 1,
+        "outputs": ((0, r.param(f"t{j}", 12, dtypes.float64, "private")),),
+        "output": 0,
+        "size": 12,
+      },
+      dtype=dtypes.float64,
+    )
+    out = r.range_(200 + j, r.Dense(12))
+    root = r.stage(y, out, r.index(call, out), (out,))
+    roots.append(r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=root.dtype))
+    params.extend((p.buffer(f"x{j}", dtypes.float64, (12,)), p.buffer(f"y{j}", dtypes.float64, (12,))))
+  scheduled = schedule(roots, ScheduleTarget(vector_width=4))
+  expanded = expand_unroll(scheduled)
+  verify_range(expanded, spec_expanded)
+  maps = [n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL]
+  assert [n.attrs["range"].attrs["axis_type"] for n in maps] == [r.AxisType.VECTOR] * 8 + [r.AxisType.LOOP]
+  assert [bool(n.attrs["body"].stages[0].args[3:]) for n in maps] == [False] * 8 + [True]
+  body = bufferize(expanded, NameScope(buf.attrs["name"] for buf in params), {buf.attrs["name"]: buf for buf in params})
+  _render_raw_callee(p.proc("many", params, body), dialect="gnu", vector_libm="glibc")
 
 
 def test_index_folding_keeps_a_loaded_reduction_range_bound() -> None:
