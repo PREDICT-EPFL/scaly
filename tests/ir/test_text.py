@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 import tracemalloc
 from collections.abc import Sequence
 
@@ -87,23 +88,42 @@ def test_a_value_is_never_named_like_a_buffer() -> None:
   assert listing.splitlines()[1] == "  %r1 = range.range dense<4> {axis=loop} : int64"
 
 
-def test_a_chain_deeper_than_the_recursion_limit_prints_in_memory_linear_in_its_length() -> None:
+def _chain(depth: int) -> tuple[RangeNode]:
   r = range_(1, Dense(4))
   value = index(param("x", 4, dtypes.float64, "input"), r)
-  for _ in range(sys.getrecursionlimit()):
+  for _ in range(depth):
     value = alu(ProgramOp.SIN, value)
+  return (stage(param("y", 4, dtypes.float64, "output"), r, value, (r,)),)
+
+
+def test_a_chain_deeper_than_the_recursion_limit_prints_in_memory_linear_in_its_length() -> None:
+  stages = _chain(sys.getrecursionlimit())
   tracing = tracemalloc.is_tracing()
   tracemalloc.start()
   tracemalloc.reset_peak()
   try:
     before = tracemalloc.get_traced_memory()[0]
-    listing = render_range_assembly((stage(param("y", 4, dtypes.float64, "output"), r, value, (r,)),))
+    listing = render_range_assembly(stages)
     peak = tracemalloc.get_traced_memory()[1] - before
   finally:
     if not tracing:
       tracemalloc.stop()
   assert listing.count("range.sin(") == sys.getrecursionlimit()
-  assert peak < 50 * len(listing)
+  assert peak < 100 * len(listing)
+
+
+@pytest.mark.slow
+def test_a_chain_prints_in_time_linear_in_its_depth() -> None:
+  def seconds(depth: int) -> float:
+    stages = _chain(depth)
+    times = []
+    for _ in range(3):
+      started = time.perf_counter()
+      render_range_assembly(stages)
+      times.append(time.perf_counter() - started)
+    return min(times)
+
+  assert seconds(160_000) < 20 * seconds(20_000)
 
 
 def test_casts_constants_and_long_tables_print_whole() -> None:

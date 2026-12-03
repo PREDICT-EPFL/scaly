@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Callable, Iterable, Mapping, Set
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -176,6 +176,15 @@ def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = Non
   uses = Counter(arg for node in nodes for arg in node.args)
   buffers = {f"%{n.attrs['name']}" for n in nodes if n.op == RangeOp.PARAM}
   text: dict[RangeNode, str] = {}
+  parts: dict[RangeNode, list[str | RangeNode]] = {}
+  inlined: list[RangeNode] = []
+
+  def operand(arg: RangeNode) -> str:
+    if arg in text:
+      return text[arg]
+    inlined.append(arg)
+    return "\0"
+
   counts: Counter[str] = Counter()
   params: list[RangeNode] = []
   body: list[str] = []
@@ -187,19 +196,34 @@ def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = Non
       else:
         params.append(n)
       continue
-    text[n] = _range_asm(n, text)
-    for arg in n.args:
-      if uses[arg] == 1:
-        del text[arg]
-    if n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE) or ("values" in n.attrs if n.op == RangeOp.CONST else uses[n] > 1):
+    asm = _range_asm(n, operand)
+    if n.op == RangeOp.CONST and "values" not in n.attrs:
+      text[n] = asm
+      continue
+    pieces = asm.split("\0")
+    parts[n] = [*(part for pair in zip(pieces, inlined) for part in pair), pieces[-1]]
+    inlined.clear()
+    if n.op in (RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE, RangeOp.CONST) or uses[n] > 1:
       prefix = "r" if n.op == RangeOp.RANGE else "k" if n.op == RangeOp.CONST else ""
       while (ref := f"%{prefix}{counts[prefix]}") in buffers:
         counts[prefix] += 1
       counts[prefix] += 1
-      body.append(f"  {ref} = {text[n]} : {n.dtype.name}")
+      body.append(f"  {ref} = {_join(n, parts)} : {n.dtype.name}")
       text[n] = ref
-  signature = ", ".join(f"%{n.attrs['name']}: {_param_asm(n)}" for n in sorted(params, key=lambda n: n.attrs["kind"] != "input"))
+  signature = ", ".join(f"{text[n]}: {_param_asm(n)}" for n in sorted(params, key=lambda n: n.attrs["kind"] != "input"))
   return "\n".join([f"range.func{f' @{name}' if name else ''}({signature}) {{", *body, "}"])
+
+
+def _join(n: RangeNode, parts: dict[RangeNode, list[str | RangeNode]]) -> str:
+  """``n`` written out with each operand it inlines in place, taking every inlined node's parts out of ``parts``."""
+  out: list[str] = []
+  stack: list[str | RangeNode] = [n]
+  while stack:
+    if isinstance(top := stack.pop(), str):
+      out.append(top)
+    else:
+      stack.extend(reversed(parts.pop(top)))
+  return "".join(out)
 
 
 def _param_asm(n: RangeNode) -> str:
@@ -223,9 +247,8 @@ def _domain_asm(domain: RangeDomain) -> str:
   return f"slot<{layout.format}, {_value_asm(layout.pattern)}{order}>"
 
 
-def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> str:
-  """``n`` written out, given the ``text`` of its operands: their names where they have a line."""
-  operand = text.__getitem__
+def _range_asm(n: RangeNode, operand: Callable[[RangeNode], str]) -> str:
+  """``n`` written out, given ``operand``, which writes each of its operands in the order they appear."""
 
   def over(ranges: Iterable[RangeNode]) -> str:
     return f"over ({', '.join(map(operand, ranges))})"
