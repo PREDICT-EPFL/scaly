@@ -13,26 +13,10 @@ from ...ir.program import ProgramOp
 from ...ir.range import AxisType, Compressed, Dense, RangeNode, alu, const, index, param, reduce, scatter_add, sparse_contract, stage, table
 from ...ir.types import dtypes
 from ..lowering.plans import SparseProductPlan
-from .symbolic import from_box
+from .symbolic import flat, from_box, unflat
 
 if TYPE_CHECKING:
   from .rangeify import Build, Coords, Reads, _Rangeify
-
-
-def _flat(coords: Sequence[RangeNode], shape: Sequence[int]) -> RangeNode:
-  out = const(0)
-  for c, n in zip(coords, shape, strict=True):
-    out = out * n + c
-  return out
-
-
-def _unflat(at: RangeNode, shape: Sequence[int]) -> tuple[RangeNode, ...]:
-  stride = math.prod(shape)
-  out = []
-  for n in shape:
-    stride //= n if n else 1
-    out.append((at // stride) % n if n and stride else const(0))
-  return tuple(out)
 
 
 def _batch(coords: Coords, shape: Sequence[int]) -> Coords:
@@ -86,7 +70,7 @@ def _gustavson(self: _Rangeify, node: Expr, read: list) -> RangeNode:
   bv = read[1]((*_batch(batch, b.shape[:-2]), _at(plan.right_slots, right)))
   update = stage(clear, row, alu(ProgramOp.ADD, index(clear, row), alu(ProgramOp.MUL, av, bv)), (*outer, right, left))
   dest = param(self.private(), max(node.type.storage_size, 1), node.type.dtype, "private")
-  at = _flat(batch, node.shape[:-2]) * pc.nnz + _at(plan.output_writes, entry)
+  at = flat(batch, node.shape[:-2]) * pc.nnz + _at(plan.output_writes, entry)
   write = stage(dest, at, index(update, _at(plan.output_rows, entry)), (*outer, entry))
   return sparse_contract((clear, update, write), outer=len(outer), result=2)
 
@@ -153,7 +137,7 @@ def _sampled(self: _Rangeify, node: Expr, read: list) -> RangeNode:
     keep = alu(ProgramOp.AND, keep, alu(ProgramOp.AND, read[2](ac), read[3](bc)))
   term = alu(ProgramOp.SELECT, keep, alu(ProgramOp.MUL, read[0](ac), read[1](bc)), const(0, node.type.dtype))
   dest = param(self.private(), max(node.type.storage_size, 1), node.type.dtype, "private")
-  write = stage(dest, _flat(batch, node.shape[:-2]) * pc.nnz + entry, reduce("add", term, (right,)), (*outer, entry))
+  write = stage(dest, flat(batch, node.shape[:-2]) * pc.nnz + entry, reduce("add", term, (right,)), (*outer, entry))
   cleared = stage(filled, _at(pa.cols, left), const(-1), (*outer, left))
   return sparse_contract((filled, write, cleared), outer=len(outer), result=1)
 
@@ -168,9 +152,9 @@ def runtime_scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads,
   after = 1 if axis is None else math.prod(base.shape[axis + 1 :])
   which = source if axis is None else (source // after) % indices.size
   extent = base.size if axis is None else base.shape[axis]
-  reads = [(indices, _unflat(which, indices.shape)), (values, _unflat(source, values.shape))]
+  reads = [(indices, unflat(which, indices.shape)), (values, unflat(source, values.shape))]
   if base.size:
-    reads.append((base, _unflat(initial, base.shape)))
+    reads.append((base, unflat(initial, base.shape)))
 
   def build(v: list) -> RangeNode:
     raw, value = v[:2]

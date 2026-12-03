@@ -59,7 +59,7 @@ from ..lowering.ctx import LoweringError, _normalize_function
 from ..lowering.in_place import carry_reuse
 from .index_map import fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
-from .symbolic import bounds, evaluate, from_box, is_table, ranges, simplify, static, substitute, values
+from .symbolic import bounds, evaluate, flat, from_box, is_table, ranges, simplify, static, substitute, unflat, values
 
 type Coords = tuple[RangeNode, ...]
 type Reader = Callable[[Coords], RangeNode]
@@ -189,7 +189,7 @@ class _Rangeify:
     if node.type.pattern is None:
       return _dense_position(coords, node.shape, layout)
     assert isinstance(layout, SparseLayout)
-    return _flat(coords[:-1], node.shape[:-2]) * node.type.pattern.nnz + index(table(np.asarray(layout.inverse_permutation)), coords[-1])
+    return flat(coords[:-1], node.shape[:-2]) * node.type.pattern.nnz + index(table(np.asarray(layout.inverse_permutation)), coords[-1])
 
   def materialize(self, node: Expr, layout: object = None) -> RangeNode:
     layout = _canonical_layout(node) if layout is None else layout
@@ -294,7 +294,7 @@ class _Rangeify:
             if j not in proved:
               raise LoweringError(f"cannot prove in_place carry {callee.input_names[j]!r} of {callee.name!r}")
         varying = set(range(n_carry + indexed)) | {n_carry + indexed + k for k, stride in enumerate(node.attrs["strides"]) if stride}
-        attrs.update({k: node.attrs[k] for k in ("n_carry", "length", "starts", "strides", "index", "reverse", "in_place")})
+        attrs.update({k: node.attrs[k] for k in ("n_carry", "length", "starts", "strides", "index", "reverse")})
         attrs.update(body=self.nested(callee, varying), cond=None if node.attrs["cond"] is None else self.nested(node.attrs["cond"]))
         mapped = all(is_map(s) for s in siblings)
         attrs["range"] = self.range(
@@ -452,13 +452,13 @@ class _Rangeify:
         counts = ptr[rows + 1] - ptr[rows]
         if (counts == counts.flat[0]).all():
           piece = self.range(Dense(int(counts.flat[0])), axis_type=q.attrs["axis_type"])
-          at = piece + _from_box(ptr[rows], free)
+          at = piece + from_box(ptr[rows], free)
         elif len(held := np.unique(rows)) + 1 < len(ptr):
           widths = ptr[held + 1] - ptr[held]
           compact = np.concatenate(([0], np.cumsum(widths)))
-          piece = self.range(Compressed(tuple(map(int, compact))), _from_box(np.searchsorted(held, rows), free), axis_type=q.attrs["axis_type"])
+          piece = self.range(Compressed(tuple(map(int, compact))), from_box(np.searchsorted(held, rows), free), axis_type=q.attrs["axis_type"])
           entries = np.repeat(ptr[held] - compact[:-1], widths) + np.arange(compact[-1])
-          at = _from_box(entries, (piece,))
+          at = from_box(entries, (piece,))
         else:
           pointers.extend(index(table(ptr), q.args[0] + offset) for offset in (0, 1))
           continue
@@ -498,7 +498,7 @@ class _Rangeify:
             if not len(entries):
               continue
             piece = self.range(Dense(len(entries)))
-            moved = substitute(node, {r: _from_box(entries, (piece,))})
+            moved = substitute(node, {r: from_box(entries, (piece,))})
             out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
           return out
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
@@ -575,7 +575,7 @@ class _Rangeify:
         self.held[node] = (q, held)
         pattern = node.type.pattern
         shape = node.type.shape if pattern is None else (*node.type.shape[:-2], pattern.nnz)
-        return tuple(map(self.simplify, _unflat(index(table(held), q), shape)))
+        return tuple(map(self.simplify, unflat(index(table(held), q), shape)))
     return self.fresh(node)
 
   def output_domain(self, expr: Expr, layout: object) -> tuple[Coords, Coords, RangeNode]:
@@ -588,14 +588,14 @@ class _Rangeify:
     batch = tuple(self.range(Dense(n)) for n in shape[:-2])
     slot = self.range(SparseSlot(layout))
     canonical = self.simplify(index(table(np.asarray(layout.permutation)), slot))
-    return (*batch, slot), (*batch, canonical), _flat(batch, shape[:-2]) * pattern.nnz + slot
+    return (*batch, slot), (*batch, canonical), flat(batch, shape[:-2]) * pattern.nnz + slot
 
   def position(self, node: Expr, coords: Coords) -> RangeNode:
     """Where a value's entry at ``coords`` sits in its canonical row-major storage."""
     shape = node.type.shape
     if node.type.pattern is None:
-      return _flat(coords, shape)
-    return _flat(coords[:-1], shape[:-2]) * node.type.pattern.nnz + coords[-1]
+      return flat(coords, shape)
+    return flat(coords[:-1], shape[:-2]) * node.type.pattern.nnz + coords[-1]
 
   def densify(self, node: Expr, coords: Coords) -> Coords:
     """The dense coordinates of a sparse value's entry at ``coords``."""
@@ -614,8 +614,8 @@ class _Rangeify:
     stored = np.asarray(pattern.rows, dtype=np.int64) * pattern.shape[1] + np.asarray(pattern.cols, dtype=np.int64)
     slots = np.minimum(np.searchsorted(stored, keys), max(pattern.nnz - 1, 0))
     found = stored[slots] == keys if pattern.nnz else np.zeros(keys.shape, dtype=bool)
-    mask = _from_box(found, free)
-    return (*coords[:-2], _from_box(np.where(found, slots, 0), free)), None if mask is const(True, dtypes.bool_) else mask
+    mask = from_box(found, free)
+    return (*coords[:-2], from_box(np.where(found, slots, 0), free)), None if mask is const(True, dtypes.bool_) else mask
 
   def tabulate(self, nodes: Sequence[RangeNode], what: str) -> tuple[tuple[RangeNode, ...], list[np.ndarray]]:
     """Static ``nodes`` evaluated at every point of the box of their free ranges."""
@@ -640,10 +640,10 @@ class _Rangeify:
     free, (flat,) = self.tabulate((target,), "a static scatter")
     ptr, src = fan_in(flat.reshape(-1), place)
     counts = np.diff(ptr)
-    hit = _from_box((counts > 0).reshape(flat.shape), free)
+    hit = from_box((counts > 0).reshape(flat.shape), free)
     if counts.max(initial=0) <= 1 or kind == "set":
       chosen = np.where(counts > 0, src[np.maximum(ptr[1:] - 1, 0)] if len(src) else 0, 0)
-      return _Pullback(_from_box(chosen.reshape(flat.shape), free), lambda v, start: _combine(kind, start, v), hit, free, flat)
+      return _Pullback(from_box(chosen.reshape(flat.shape), free), lambda v, start: _combine(kind, start, v), hit, free, flat)
     p = self.range(Compressed(tuple(map(int, ptr))), _box_position(free), axis_type=AxisType.REDUCE)
     return _Pullback(index(table(src), p), lambda v, start: reduce(kind, v, (p,), start), hit, free, flat)
 
@@ -659,18 +659,18 @@ class _Rangeify:
         return index(buffer, _dense_position(coords, shape, layout))
       assert isinstance(layout, SparseLayout)
       slot = index(table(np.asarray(layout.inverse_permutation)), coords[-1])
-      return index(buffer, _flat(coords[:-1], shape[:-2]) * pattern.nnz + slot)
+      return index(buffer, flat(coords[:-1], shape[:-2]) * pattern.nnz + slot)
     if node.op == ExprOp.CONST:
       data = np.asarray(node.value)
       bits = data.reshape(-1).view(f"u{data.itemsize}")
       if bits.size and (bits == bits[0]).all():
         return const(data.flat[0].item(), node.type.dtype)
-      return index(table(np.ascontiguousarray(data).reshape(-1)), _flat(coords, node.shape))
+      return index(table(np.ascontiguousarray(data).reshape(-1)), flat(coords, node.shape))
     if (staged := self.staged.get(node)) is not None:
       position = self.layout_position(node, coords, self.call_layouts[node]) if node in self.call_layouts else self.position(node, coords)
       if node in self.held:
-        free, (flat,) = self.tabulate((position,), "a staged value")
-        position = _from_box(np.searchsorted(self.held[node][1], flat), free)
+        free, (entries,) = self.tabulate((position,), "a staged value")
+        position = from_box(np.searchsorted(self.held[node][1], entries), free)
       return index(staged, position)
     return self.values[node, coords]
 
@@ -734,9 +734,9 @@ def _stored_reduce(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, 
   kind, axes = node.attrs["kind"], node.attrs["axes"]
   place = reduce_entries(stored_indices(src.type), src.shape, axes)
   domain = math.prod(src.shape[axis] for axis in axes)
-  pull = self.pullback(_flat(coords, node.shape), place, kind)
+  pull = self.pullback(flat(coords, node.shape), place, kind)
   counts = np.bincount(place, minlength=node.size)
-  incomplete = _from_box(counts[pull.targets] < domain, pull.free)
+  incomplete = from_box(counts[pull.targets] < domain, pull.free)
   zero = const(0, node.type.dtype)
 
   def build(v: list) -> RangeNode:
@@ -747,7 +747,7 @@ def _stored_reduce(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, 
       total = alu(ProgramOp.SELECT, incomplete, _extremum(kind, total, zero), total)
     return alu(ProgramOp.SELECT, pull.hit, total, zero)
 
-  return [(src, _unflat(pull.position, src.type.storage_shape))], build
+  return [(src, unflat(pull.position, src.type.storage_shape))], build
 
 
 def _terms(node: Expr) -> list[tuple[np.ndarray, Expr]] | None:
@@ -779,7 +779,7 @@ def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Bu
   terms = _terms(node)
   assert terms is not None
   places = np.concatenate([place for place, _ in terms])
-  pull = self.pullback(_flat(coords, node.shape), places, "add")
+  pull = self.pullback(flat(coords, node.shape), places, "add")
   parts, choose = _choose(pull.position, [len(place) for place, _ in terms])
   zero = const(0, node.type.dtype)
   # Where places repeat, every source adds into the zero it lands on, as NumPy's does.
@@ -788,7 +788,7 @@ def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Bu
   def build(v: list) -> RangeNode:
     return alu(ProgramOp.SELECT, pull.hit, pull.contribution(choose(v), start), zero)
 
-  return [(terms[k][1], _unflat(local, terms[k][1].shape)) for k, local in parts], build
+  return [(terms[k][1], unflat(local, terms[k][1].shape)) for k, local in parts], build
 
 
 def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
@@ -796,14 +796,14 @@ def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]
   if indices.value is None:
     return runtime_scatter(self, node, coords)
   how = node.attrs["combine"]
-  pull = self.pullback(_flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how)
+  pull = self.pullback(flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how)
   zero_base = base.support == frozenset()
 
   def build(v: list) -> RangeNode:
     old = const(0, node.type.dtype) if zero_base else v[1]
     return alu(ProgramOp.SELECT, pull.hit, pull.contribution(v[0], old), old)
 
-  return [(values, _unflat(pull.position, values.shape)), *([] if zero_base else [(base, coords)])], build
+  return [(values, unflat(pull.position, values.shape)), *([] if zero_base else [(base, coords)])], build
 
 
 def _gather(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
@@ -814,12 +814,12 @@ def _gather(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   fill = const(node.attrs["fill_value"], node.type.dtype)
 
   def at(position: RangeNode) -> Coords:
-    return _unflat(position, src.shape) if axis is None else (*coords[:lo], position, *coords[hi:])
+    return unflat(position, src.shape) if axis is None else (*coords[:lo], position, *coords[hi:])
 
   if indices.value is not None:
     data = np.asarray(indices.value, dtype=np.int64).reshape(-1)
     valid = (data >= 0) & (data < extent)
-    k = _flat(coords[lo:hi], indices.shape)
+    k = flat(coords[lo:hi], indices.shape)
     mask = index(table(valid), k)
     return [(src, at(index(table(np.where(valid, data, 0)), k)))], lambda v: alu(ProgramOp.SELECT, mask, v[0], fill)
 
@@ -859,7 +859,7 @@ def _matmul(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
 
 def _reshape(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   src = node.args[0]
-  return [(src, coords if src.shape == node.shape else _unflat(_flat(coords, node.shape), src.shape))], _first
+  return [(src, coords if src.shape == node.shape else unflat(flat(coords, node.shape), src.shape))], _first
 
 
 def _transpose(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
@@ -922,28 +922,10 @@ _RULES: dict[ExprOp, Callable[[_Rangeify, Expr, Coords], tuple[Reads, Build]]] =
 # --- helpers ------------------------------------------------------------------------------------
 
 
-def _flat(coords: Sequence[RangeNode], shape: Sequence[int]) -> RangeNode:
-  out: RangeNode = const(0)
-  for coord, n in zip(coords, shape, strict=True):
-    out = out * n + coord
-  return out
-
-
-def _unflat(position: RangeNode, shape: Sequence[int]) -> Coords:
-  if math.prod(shape) == 0:
-    return tuple(const(0) for _ in shape)
-  coords = []
-  stride = math.prod(shape)
-  for n in shape:
-    stride //= n
-    coords.append((position // stride) % n)
-  return tuple(coords)
-
-
 def _dense_position(coords: Sequence[RangeNode], shape: tuple[int, ...], layout: object) -> RangeNode:
   if not isinstance(layout, DenseLayout) or len(shape) < 2:
-    return _flat(coords, shape)
-  return _flat((*coords[:-2], coords[-1], coords[-2]), (*shape[:-2], shape[-1], shape[-2]))
+    return flat(coords, shape)
+  return flat((*coords[:-2], coords[-1], coords[-2]), (*shape[:-2], shape[-1], shape[-2]))
 
 
 def _broadcast(coords: Coords, shape: Sequence[int], operand: Sequence[int]) -> Coords:
@@ -959,11 +941,6 @@ def _box_position(free: Sequence[RangeNode]) -> RangeNode:
     lo, hi = bounds(r)
     out = out * int(hi - lo + 1) + (r - int(lo))
   return out
-
-
-def _from_box(data: np.ndarray, free: Sequence[RangeNode]) -> RangeNode:
-  """The compressed node equal to ``data`` at every point of the box of ``free``."""
-  return from_box(data, tuple(free))
 
 
 def _combine(kind: str, start: RangeNode | None, value: RangeNode) -> RangeNode:

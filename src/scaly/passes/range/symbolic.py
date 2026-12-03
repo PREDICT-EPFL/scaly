@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from functools import reduce
 
 import numpy as np
@@ -328,6 +328,26 @@ def _logic(node: RangeNode) -> RangeNode | None:
   a, b = node.args
   neutral = 1 if node.op == ProgramOp.AND else 0
   return b if is_const(a) and a.attrs["value"] == neutral else a if is_const(b) and b.attrs["value"] == neutral else None
+
+
+def flat(coords: Sequence[RangeNode], shape: Sequence[int]) -> RangeNode:
+  """The row-major position of ``coords`` in ``shape``."""
+  out: RangeNode = const(0)
+  for coord, n in zip(coords, shape, strict=True):
+    out = out * n + coord
+  return out
+
+
+def unflat(position: RangeNode, shape: Sequence[int]) -> tuple[RangeNode, ...]:
+  """The coordinates of a row-major ``position`` in ``shape``."""
+  if math.prod(shape) == 0:
+    return tuple(const(0) for _ in shape)
+  coords = []
+  stride = math.prod(shape)
+  for n in shape:
+    stride //= n
+    coords.append((position // stride) % n)
+  return tuple(coords)
 
 
 def from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
