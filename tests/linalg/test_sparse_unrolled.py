@@ -262,6 +262,9 @@ def test_back_substitution_subtracts_each_term_from_the_row_in_turn(budget: int,
 
 
 @pytest.mark.parametrize("routine", ROUTINES)
+@pytest.mark.default_lowering(
+  "finds procedures by their default-lowering names; tests/passes/range/test_expand.py checks the same shapes under Range IR"
+)
 def test_one_size_over_the_budget_keeps_the_loops(routine: str) -> None:
   """Banded LDL^T of order 12 fits the budget in natural order and order 13 does not; Cholesky, with
   no products ``d[k] L[j, k]`` and no finiteness check of its pivots, switches three orders later.
@@ -292,6 +295,9 @@ def _stage_matrix() -> np.ndarray:
   return np.tril(m)
 
 
+@pytest.mark.default_lowering(
+  "finds procedures by their default-lowering names; tests/passes/range/test_expand.py checks the same shapes under Range IR"
+)
 def test_a_stage_solve_inside_a_scan_gives_the_same_code_at_every_horizon() -> None:
   mask = _stage_matrix()
   pattern = _pattern(mask)

@@ -334,9 +334,12 @@ def _static_loop(node: RangeNode, budget: int | None) -> dict[int, _Buffer] | No
         cost += count * (1 + sum(isinstance(n.op, ProgramOp) for n in scalar))
     if domain.length * max(1, cost) > budget:
       return None
-  limit = _Budget(budget)
+  limit = _Budget(None)
   evaluator = _Evaluator(limit, force=True, strict=True)
   try:
+    for arg in node.args:
+      evaluator.array(arg)
+    limit.remaining = budget
     results = evaluator.loop(node)
     if limit.remaining is not None:
       limit.remaining -= sum(buf.attrs["size"] for _, buf in node.attrs["outputs"])
