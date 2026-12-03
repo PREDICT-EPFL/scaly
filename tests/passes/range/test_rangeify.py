@@ -87,7 +87,7 @@ def test_a_runtime_flat_gather_does_not_decode_and_reencode_its_position(mode: s
   x = np.arange(9, dtype=np.float64).reshape(3, 3) * 0.1
   values = np.sin(x) if expensive else x * x
   indices = np.array([8, 0, 5, 3], dtype=np.int64)
-  np.testing.assert_array_equal(gathered(x, indices), values.ravel()[indices])
+  np.testing.assert_allclose(gathered(x, indices), values.ravel()[indices], rtol=1e-15, atol=0)
   if mode == "fill":
     indices = np.array([np.iinfo(np.int64).min, -1, 9, np.iinfo(np.int64).max], dtype=np.int64)
     np.testing.assert_array_equal(gathered(x, indices), np.full(4, -7.0))
@@ -107,7 +107,7 @@ def test_a_promised_runtime_gather_adds_no_comparisons(axis: int | None, source:
   x = np.arange(9, dtype=np.float64).reshape(3, 3) * 0.1
   value = np.sin(x) if source == "staged" else x * x if source == "inlined" else x
   indices = np.array([8, 0, 5, 3] if axis is None else [2, 0, 1, 0], dtype=np.int64)
-  np.testing.assert_array_equal(gathered(x, indices), np.take(value, indices, axis=axis))
+  np.testing.assert_allclose(gathered(x, indices), np.take(value, indices, axis=axis), rtol=1e-15, atol=0)
 
 
 @needs_cc

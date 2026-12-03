@@ -126,8 +126,8 @@ def test_a_carried_running_sum_becomes_a_reduction(kind: str) -> None:
 @needs_cc
 @pytest.mark.parametrize("kind", _CARRIES)
 def test_a_carried_running_sum_keeps_its_order(kind: str, range_ir) -> None:
-  rng = np.random.default_rng(55)
-  a, b = rng.normal(size=9), rng.normal(size=9)
+  # Exact products, so a fused multiply-add rounds like the loop; the sums round differently in any other order.
+  a, b = np.array([1e16, 1.0, -1e16, 1.0, 3.0, -2.0, 0.5, 1e16, -1e16]), np.ones(9)
   c = 0.75
   for x, y in zip(a, b):
     c = _CARRIES[kind][1](c, x * y)
