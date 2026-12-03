@@ -10,8 +10,12 @@ contraction work, `symbolic.py`, `remove_stage.py` and the embedded solve tests.
 on `part-f-index-division`, with a commit after each fix passes its narrow tests. Logs and generated
 C remain untracked here. `status.md` records the latest restart point after each commit.
 
+The fix reuses the existing gather clamp for promised indices too. Valid promised indices keep
+their values, and the clamp gives coordinate decoding finite bounds. The alternative was carrying
+value bounds through staged buffers and nested graph parameters. This change needs no new metadata.
+
 - [x] Run both full suites before editing production code.
 - [x] Trace the generated divisions to their Range constructs and add small failing regressions.
 - [x] Fix each cause, check guarded reads and the relevant Range tests, then commit.
-- [ ] Run formatting, lint, type checks, Range and IR tests, embedded tests and slow index-map tests.
-- [ ] Run both full suites again and report results, decisions and remaining work.
+- [x] Run formatting, lint, type checks, Range and IR tests, embedded tests and slow index-map tests.
+- [x] Run both full suites again and report results, decisions and remaining work.
