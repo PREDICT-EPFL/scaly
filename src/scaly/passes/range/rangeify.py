@@ -437,7 +437,44 @@ class _Rangeify:
     if dest.op == RangeOp.PARAM and dest.attrs["kind"] == "private" and value.op == RangeOp.INDEX:
       return node
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args)
-    arithmetic = [a for a in scalar_nodes if a.dtype.is_floating and isinstance(a.op, ProgramOp) and a.op != ProgramOp.SELECT]
+    pointers = []
+    for reduction in scalar_nodes:
+      if reduction.op != RangeOp.REDUCE:
+        continue
+      for q in reduction.args[2:]:
+        domain = domain_of(q)
+        if not isinstance(domain, Compressed) or not static(q.args[0]) or not ranges(q.args[0]) <= set(loops):
+          continue
+        if math.prod(bounds(r)[1] - bounds(r)[0] + 1 for r in ranges(q.args[0])) > _TABULATE_LIMIT:
+          continue
+        free, (rows,) = self.tabulate((q.args[0],), "a compressed range")
+        ptr = np.asarray(domain.ptr, dtype=np.int64)
+        counts = ptr[rows + 1] - ptr[rows]
+        if (counts == counts.flat[0]).all():
+          piece = self.range(Dense(int(counts.flat[0])), axis_type=q.attrs["axis_type"])
+          at = piece + _from_box(ptr[rows], free)
+        elif len(held := np.unique(rows)) + 1 < len(ptr):
+          widths = ptr[held + 1] - ptr[held]
+          compact = np.concatenate(([0], np.cumsum(widths)))
+          piece = self.range(Compressed(tuple(map(int, compact))), _from_box(np.searchsorted(held, rows), free), axis_type=q.attrs["axis_type"])
+          entries = np.repeat(ptr[held] - compact[:-1], widths) + np.arange(compact[-1])
+          at = _from_box(entries, (piece,))
+        else:
+          pointers.extend(index(table(ptr), q.args[0] + offset) for offset in (0, 1))
+          continue
+        moved = RangeNode(
+          RangeOp.REDUCE,
+          (*(substitute(a, {q: at}) for a in reduction.args[:2]), *(piece if r is q else r for r in reduction.args[2:])),
+          reduction.attrs,
+          dtype=reduction.dtype,
+        )
+        return self.split(substitute(node, {reduction: moved}))
+    scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args[:1] if n.op == RangeOp.REDUCE else n.args)
+    scalar_nodes += toposort(pointers)
+    buffer = dest
+    while buffer.op == RangeOp.STAGE:
+      buffer = buffer.args[0]
+    keep_box = buffer.attrs["kind"] == "private" and any(a.op in (RangeOp.STAGE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
     for r in loops:
       n = length(domain_of(r))
       atoms = [
@@ -454,11 +491,7 @@ class _Rangeify:
         membership = np.broadcast_to(evaluate(predicates[0], {r: grid}), (n,))
         if membership.all() or not membership.any():
           return self.split(substitute(node, {predicates[0]: const(bool(membership.all()), dtypes.bool_)}))
-        if (
-          len(arithmetic) != 1
-          or arithmetic[0].op != ProgramOp.ADD
-          or not any(a.op in (RangeOp.STAGE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
-        ):
+        if not keep_box:
           out = dest
           for selected in (False, True):
             entries = np.flatnonzero(membership == selected)
@@ -491,7 +524,11 @@ class _Rangeify:
         cuts |= {0, *(np.flatnonzero(np.diff(entries)) + 1).tolist()} if a.dtype == dtypes.bool_ else {start for start, _ in runs(entries)}
       cuts = sorted(cuts)
       if not 2 < len(cuts) <= 9 or (len(cuts) - 1) * _MIN_RUN > n:
-        continue
+        start, stop = max(itertools.pairwise(cuts), key=lambda pair: pair[1] - pair[0])
+        peeled = sorted({0, start, stop, n})
+        if len(peeled) <= 2 or stop - start < (len(peeled) - 1) * _MIN_RUN:
+          continue
+        cuts = peeled
       out = dest
       for start, stop in itertools.pairwise(cuts):
         if stop - start > 1:

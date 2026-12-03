@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import importlib
+import re
+
 import numpy as np
 import pytest
 from scipy import sparse
@@ -191,3 +194,34 @@ def test_a_periodic_multistage_map_reads_the_right_entries(range_ir) -> None:
   table, size = _periodic(12)
   x = np.random.default_rng(446).normal(size=size)
   np.testing.assert_array_equal(_gather(12)(x), x[table] * 2.0)
+
+
+@needs_cc
+def test_a_long_affine_gather_tables_only_its_short_tail(range_ir) -> None:
+  sizes = []
+  for stages in (15, 40, 80):
+    interior = np.arange(75 * stages)
+    tail = (75 * stages + np.arange(14)[:, None] * 10 + np.arange(9)).reshape(-1)
+    entries = np.concatenate((interior, tail))
+    size = int(entries.max()) + 2
+    fn = sc.function(sc.arg("x", size))(lambda x: (sc.gather(x, entries) * 2.0).block())
+    sizes.append(max(_table_entries(lower_function_range(fn)), default=0))
+    x = np.random.default_rng(559).normal(size=size)
+    np.testing.assert_array_equal(fn(x), x[entries] * 2.0)
+  assert sizes[0] == sizes[1] == sizes[2] <= len(tail)
+
+
+@pytest.mark.slow
+def test_multistage_solver_keeps_index_tables_independent_of_the_horizon(range_ir) -> None:
+  from tests.integration.test_piqp_multistage import chain_mass
+
+  backends = importlib.import_module("piqp_multistage.backends")
+  settings = importlib.import_module("piqp_sparse").Settings(eps_abs=1e-6, eps_rel=1e-6)
+  sizes = []
+  for horizon in (15, 40, 80):
+    matrices = chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=horizon).matrices
+    _, solve, _ = backends.build_solver(matrices["P"], matrices["A"], matrices["G"], settings, backend="sparse", name=f"tables_{horizon}")
+    source = render_c_source(solve, lanes=1)
+    tables = [int(size) for size in re.findall(r"static const (?:u?int\w+|bool) \w+\[(\d+)\]", source)]
+    sizes.append(max(tables, default=0))
+  assert sizes == [25, 25, 25]
