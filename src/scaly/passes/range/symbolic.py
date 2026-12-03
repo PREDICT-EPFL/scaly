@@ -138,7 +138,7 @@ def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
       return (x0, x1) if x1 < d else (0, d - 1)
     return x0 // d, (x1 // d if x1 < math.inf else math.inf)
   if op in _COMPARE:
-    decided = _COMPARE[op](*b[0], *b[1])
+    decided = _COMPARE[ProgramOp(op)](*b[0], *b[1])
     return unknown if decided is None else (int(decided), int(decided))
   if op == ProgramOp.AND:
     return min(b[0][0], b[1][0]), min(b[0][1], b[1][1])

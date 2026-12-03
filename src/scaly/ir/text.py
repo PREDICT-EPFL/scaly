@@ -164,6 +164,11 @@ def _render_expr_region(outputs: Iterable[Expr], *, name: str | None = None) -> 
 # ---------------------------------------------------------------------------
 
 
+_LINES = frozenset(
+  {RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE, RangeOp.CONST, RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD}
+)
+
+
 def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = None) -> str:
   """Render Range IR stages as a ``range.func`` listing whose signature is their input and output buffers.
 
@@ -192,20 +197,7 @@ def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = Non
     if n.op == RangeOp.CONST and "values" not in n.attrs:
       text[n] = _join(n, parts)
       continue
-    if (
-      n.op
-      in (
-        RangeOp.RANGE,
-        RangeOp.REDUCE,
-        RangeOp.STAGE,
-        RangeOp.CONST,
-        RangeOp.CALL,
-        RangeOp.CARRIED_LOOP,
-        RangeOp.SPARSE_CONTRACT,
-        RangeOp.SCATTER_ADD,
-      )
-      or uses[n] > 1
-    ):
+    if n.op in _LINES or uses[n] > 1:
       prefix = "r" if n.op == RangeOp.RANGE else "k" if n.op == RangeOp.CONST else ""
       while (ref := f"%{prefix}{counts[prefix]}") in buffers:
         counts[prefix] += 1
