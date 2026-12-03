@@ -25,6 +25,7 @@ import numpy as np
 
 from ...ad.rules import ELEMENTWISE
 from ...function.concrete import ConcreteFunction
+from ...function.extern import _Extern
 from ...ir.expr import Expr, ExprOp, callees_of, invocation_key, is_map, topo
 from ...ir.layout import DenseLayout, SparseLayout, sparse_layout
 from ...ir.program import ProgramOp
@@ -136,7 +137,7 @@ class _Rangeify:
     self.call_layouts: dict[Expr, object] = {}
     self.materialized: dict[tuple[Expr, object], RangeNode] = {}
     self.used: dict[tuple, list[Expr]] = {}
-    self.effects: dict[ConcreteFunction, bool] = {}
+    self.effects: dict[ConcreteFunction | _Extern, bool] = {}
     for node in fun.nodes:
       if node.op in _CONTROL:
         self.used.setdefault(invocation_key(node), []).append(node)
