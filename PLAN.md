@@ -30,7 +30,7 @@ These now carry `@pytest.mark.default_lowering(reason)`, which `--range-ir` skip
 | D. Static index maps | 2 | `passes/range/index_map.py`, `_Rangeify.split`, `_from_box`, `tabulate`, `_box_position` in `rangeify.py`, `passes/range/symbolic.py` | merged (`a462a4c1`); notes in `internal/notes/range_ir_index_maps_2026_12_03/` |
 | D2. Index maps after the control-flow merge | 2, suite parity | as D | merged (`b4222f3f`); status in `internal/notes/range_ir_index_maps_2026_12_03/d2_status.md` |
 | E. Cost-based `remove_stage` | 4 (Fatrop fusion, guarded predicates, `remove_stage` phase) | new `passes/range/remove_stage.py`, its wiring in `passes/range/__init__.py` | merged (`a56f9186`); finished in this thread after the delegate's provider stream closed three times |
-| F. No runtime 64-bit division in index arithmetic | 4 (suite parity: `test_cortex_m_float32_solve_links_no_double_precision_helper[*-sparse *]`) | `passes/range/{symbolic,rangeify,remove_stage,contract,bufferize,index_map}.py` | delegated 2026-12-03 to gpt-6.1-sol, branch `part-f-index-division` from `55a7d3d6` |
+| F. No runtime 64-bit division in index arithmetic | 4 (suite parity: `test_cortex_m_float32_solve_links_no_double_precision_helper[*-sparse *]`) | `_gather` in `rangeify.py` | merged (`a2686f6f`): promised gathers are clamped like fill gathers, so decodes have bounds |
 | H. Harness and parity (this thread) | 4 (suite parity, snapshots) | `conftest.py`, markers on default-only tests | markers done (`83e097e3` adds 20 more after part A); `split` no longer substitutes into nested stages (`925e62a6`); at the end, drop the `Unsupported` skip from `--range-ir` |
 
 Failing tests committed for the examples: `tests/passes/range/test_contract.py` (1),
@@ -62,9 +62,11 @@ lowered program runs.
   from growing with the horizon). Alternative: exact demand with flat index maps, which `remove_stage`
   cannot invert.
 - The new Pin of 2026-12-03 (a chain reading each value twice lowers in linear time) holds because
-  `remove_stage` keeps a value read twice staged when its body is expensive;
-  `test_a_chain_reading_each_value_twice_lowers_in_linear_time` allows 15x, since linear growth gives
-  about 10x and timing on a loaded machine varies.
+  `remove_stage` keeps a value read twice staged when its body is expensive.
+  `test_a_chain_reading_each_value_twice_lowers_in_linear_time` counts the nodes `name_products`
+  walks (a shared subtree once per occurrence) instead of timing the lowering, which failed under a
+  loaded machine: 14,015 at depth 2,000 against 1,415 at depth 200, while the default lowering doubles
+  per level (458,760 at depth 16).
 - "No source growth" in example 2 compares the Range IR C source of each assembly with the default
   lowering's at `lanes=1`.
 

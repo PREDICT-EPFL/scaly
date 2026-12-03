@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Iterator, Sequence
 from functools import cache
 
@@ -155,8 +154,9 @@ def test_stage_cost_keeps_repeated_expensive_work_and_fuses_cheap_work() -> None
     assert (staged in toposort(remove_stage((root,)))) is kept
 
 
-def _lowering_seconds(depth: int) -> float:
-  """The best of three times to lower a chain where every level reads the previous value twice."""
+def _tree_before_naming(depth: int) -> int:
+  """Nodes ``name_products`` walks for a chain where every level reads the previous value twice,
+  counting a shared subtree once per occurrence, as that pass does."""
 
   @sc.function(sc.arg("x", 4), name=f"twice_read_{depth}")
   def chain(x):
@@ -164,17 +164,21 @@ def _lowering_seconds(depth: int) -> float:
       x = (x * 1.01).sin() + x
     return x
 
-  best = float("inf")
-  for _ in range(3):
-    start = time.perf_counter()
-    lower_function_range(chain)
-    best = min(best, time.perf_counter() - start)
-  return best
+  seen: dict[str, ProgramNode] = {}
+  lower_function_range(chain, observe=seen.__setitem__)
+  sizes: dict[ProgramNode, int] = {}
+
+  def size(node: ProgramNode) -> int:
+    if node not in sizes:
+      sizes[node] = 1 + sum(size(a) for a in node.args)
+    return sizes[node]
+
+  return size(seen["pass:pack_workspace"])
 
 
 def test_a_chain_reading_each_value_twice_lowers_in_linear_time() -> None:
-  # Linear growth gives about 10x; inlining each value into both readers grows exponentially.
-  assert _lowering_seconds(2000) <= 15 * _lowering_seconds(200)
+  # Inlining each value into both readers doubles the tree at every level.
+  assert _tree_before_naming(2000) <= 11 * _tree_before_naming(200)
 
 
 @needs_cc
