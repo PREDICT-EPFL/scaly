@@ -204,14 +204,25 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
     return graphs[key]
 
   def eligible(value: RangeNode) -> bool:
-    return value.dtype.is_floating and not any(
-      n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT)
-      or n.dtype.is_floating
-      and n.op in (ProgramOp.SELECT, ProgramOp.CAST)
-      or n.dtype.is_floating
-      and n.dtype != value.dtype
-      for n in toposort((value,), lambda n: n.args[1:] if n.op == RangeOp.INDEX else n.args)
-    )
+    pending, seen = [value], set()
+    while pending:
+      n = pending.pop()
+      if n in seen:
+        continue
+      seen.add(n)
+      if (
+        n.op in (RangeOp.CARRIED_LOOP, RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT)
+        or n.op == RangeOp.CALL
+        and "scalar_body" not in n.attrs
+        or n.dtype.is_floating
+        and (n.op in (ProgramOp.SELECT, ProgramOp.CAST) or n.dtype != value.dtype)
+      ):
+        return False
+      pending.extend(n.args)
+      if "scalar_body" in n.attrs:
+        g = n.attrs["scalar_body"]
+        pending.extend((*g.hoisted, *g.stages))
+    return value.dtype.is_floating
 
   def independent(stage: RangeNode, r: RangeNode) -> bool:
     position, loops = stage.args[1], stage.args[3:]
@@ -230,6 +241,8 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
     for n in order:
       if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
         frozen.update(r for r in toposort(n.args) if r.op == RangeOp.RANGE)
+      elif n.op == RangeOp.STAGE and not eligible(n.args[2]):
+        frozen.update(n.args[3:])
     if not active:
       for n in order:
         if n.op != RangeOp.STAGE or not eligible(n.args[2]) or n.args[2].op == RangeOp.INDEX and n.args[0].attrs.get("kind") == "private":
