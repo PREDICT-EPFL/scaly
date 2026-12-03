@@ -351,7 +351,7 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
           outer_vector = (
             outer_vector
             and all(eligible(n.args[2]) for n in nodes if n.op == RangeOp.STAGE and n.dtype.is_floating)
-            and len({n.dtype for n in nodes if n.op == RangeOp.INDEX and n.dtype.is_floating}) == 1
+            and len({n.dtype for n in nodes if n.dtype.is_floating}) == 1
             and all(buf.dtype.is_floating for buf in g.outputs)
           )
           if outer_vector:

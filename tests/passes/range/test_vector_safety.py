@@ -96,3 +96,23 @@ def test_shared_stage_nests_choose_one_vector_axis(tmp_path):
   out = np.full((9, 9), np.nan)
   _run_raw(program, tmp_path, [values], [out])
   np.testing.assert_allclose(out, np.repeat(values.sum(axis=1)[:, None], 9, axis=1), rtol=1e-14, atol=1e-14)
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+def test_mapped_mixed_float_outputs_keep_their_precision(tmp_path, dialect):
+  @sc.function(sc.arg("x", sc.TensorType((3,), sc.dtypes.float32)), outputs=sc.group(sc.arg("a"), sc.arg("b")))
+  def piece(x):
+    return x * 2, sc.const(np.ones(3, dtype=np.float64))
+
+  @sc.function(sc.arg("x", sc.TensorType((9, 3), sc.dtypes.float32)), outputs=sc.group(sc.arg("a"), sc.arg("b")))
+  def mapped(x):
+    return sc.vmap(piece, 9)(x)
+
+  program = lower_function_range(mapped, vector_width=4)
+  for chunk in (n for n in walk_program(program) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs):
+    assert len({n.dtype for n in walk_program(chunk) if n.op == ProgramOp.STORE and n.dtype.is_floating}) == 1
+  values = np.arange(27, dtype=np.float32).reshape(9, 3) * 0.25
+  actual = [np.full((9, 3), np.nan, dtype=dtype) for dtype in (np.float32, np.float64)]
+  _run_raw(program, tmp_path, [values], actual, dialect=dialect)
+  np.testing.assert_array_equal(actual[0], values * 2)
+  np.testing.assert_array_equal(actual[1], np.ones((9, 3)))
