@@ -15,20 +15,21 @@ whole suite, with the default lowering and the C snapshots untouched.
 | 15 | a scatter at runtime indices |
 | 16 | environment (toolchain extra, qemu, acados, Windows) |
 
-The 23 failures: 12 JIT index tests (the harness turned the index off; fixed in `conftest.py`), 5 C
-snapshots, and 6 tests that pin default-lowering behaviour Range IR gains later (scalarization,
-vectorized stores, workspace spilling, pass names). See part H.
+The 23 failures were all tests that pin the default lowering's output or share artifacts with a
+default build: 9 JIT index tests (the harness turned the index off; fixed in `conftest.py`), 3 cache
+tests whose child process builds the default way, 5 C snapshots, and 6 tests of behaviour Range IR
+gains later (scalarization and known-zero folding #560, workspace spilling #561, pass names #562).
+These now carry `@pytest.mark.default_lowering(reason)`, which `--range-ir` skips with the reason.
 
 ## Parts
 
 | Part | Examples | Owns | State |
 | --- | --- | --- | --- |
-| A. Calls, maps, conditionals, prints | 4 (dialect: `mapped<`, `range.call`), 1,075 suite skips | `passes/range/__init__.py`, new `passes/range/calls.py`, call rules in `rangeify.py`, `bufferize.py`, `ir/range.py`, `ir/range_spec.py`, `ir/text.py` | to start |
-| B. Carried loops | 3, 4 (`range.carried_loop`, `carried<`) | same files as A, after A merges | waits on A |
-| C. Sparse contractions and runtime scatters | 1, 4 (`range.sparse_contract`, `range.scatter_add`), 111 suite skips | new `passes/range/contract.py`, `_matmul`/`_scatter` in `rangeify.py`, their lowering in `bufferize.py`, `ir/expr.py` `matmul`, `ad/` rules for batched sparse products, `ir/range*.py`, `ir/text.py` | after D |
-| D. Static index maps | 2 | `passes/range/index_map.py`, `_Rangeify.split`, `_from_box`, `tabulate` in `rangeify.py`, `passes/range/symbolic.py` | to start |
-| E. Cost-based `remove_stage` | 4 (Fatrop fusion, guarded predicates, `remove_stage` phase) | new `passes/range/remove_stage.py`, its wiring in `passes/range/__init__.py` | after A and B; Fatrop tests written when it starts |
-| H. Harness and parity (this thread) | 4 (suite parity, snapshots) | `conftest.py`, markers on default-only tests | in progress |
+| A. Calls, maps, conditionals, prints, carried loops | 3, 4 (dialect: `mapped<`, `carried<`, `range.call`, `range.carried_loop`), 1,075 suite skips | `passes/range/__init__.py`, new `passes/range/calls.py`, control-flow rules in `rangeify.py`, `bufferize.py`, `ir/range.py`, `ir/range_spec.py`, `ir/text.py` | delegated 2026-12-03 to gpt-6.1-sol, thread "Range IR control flow (#559 part A)", branch `part-a-control-flow` from `991e5c03` |
+| C. Sparse contractions and runtime scatters | 1, 4 (`range.sparse_contract`, `range.scatter_add`), 111 suite skips | new `passes/range/contract.py`, `_matmul`/`_scatter` in `rangeify.py`, their lowering in `bufferize.py`, `ir/expr.py` `matmul`, `ad/` rules for batched sparse products, `ir/range*.py`, `ir/text.py` | after D merges |
+| D. Static index maps | 2 | `passes/range/index_map.py`, `_Rangeify.split`, `_from_box`, `tabulate`, `_box_position` in `rangeify.py`, `passes/range/symbolic.py` | delegated 2026-12-03 to gpt-6.1-sol, thread "Range IR static index maps (#559 part D)", branch `part-d-index-maps` from `991e5c03` |
+| E. Cost-based `remove_stage` | 4 (Fatrop fusion, guarded predicates, `remove_stage` phase) | new `passes/range/remove_stage.py`, its wiring in `passes/range/__init__.py` | after A; Fatrop tests written when it starts |
+| H. Harness and parity (this thread) | 4 (suite parity, snapshots) | `conftest.py`, markers on default-only tests | markers done; at the end, drop the `Unsupported` skip from `--range-ir` |
 
 Failing tests committed for the examples: `tests/passes/range/test_contract.py` (1),
 `test_index_map.py` (2), `test_carried.py` (3), `test_dialect.py` (4, op and domain coverage and the
@@ -42,6 +43,9 @@ lowered program runs.
   both, which hides the failing examples.
 - Range IR builds get their own JIT index key (`<key>-range`) instead of no index, so the JIT index
   tests run under `--range-ir`. Alternative: keep the index off and skip those tests.
+- Tests that pin default-lowering output carry `default_lowering(reason)` naming the issue that
+  brings the behaviour to Range IR, and `--range-ir` skips them. Alternative: route them anyway and
+  accept failures, which leaves "the suite passes" unmeasurable until #562.
 - "No source growth" in example 2 compares the Range IR C source of each assembly with the default
   lowering's at `lanes=1`.
 

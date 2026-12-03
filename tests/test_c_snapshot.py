@@ -146,6 +146,7 @@ def _rendered(fun: sc.Function) -> dict[str, str]:
   return result
 
 
+@pytest.mark.default_lowering("the snapshots are regenerated from Range IR in #562")
 @pytest.mark.parametrize("name", sorted(CORPUS))
 def test_generated_c_matches_snapshot(name: str) -> None:
   for suffix, text in _rendered(CORPUS[name]()).items():

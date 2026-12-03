@@ -123,6 +123,8 @@ def range_ir(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _range_ir_option(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
   if request.config.getoption("range_ir"):
+    if (mark := request.node.get_closest_marker("default_lowering")) is not None:
+      pytest.skip(f"default lowering only: {mark.args[0]}")
     _route_range_ir(monkeypatch, skip=True)
 
 

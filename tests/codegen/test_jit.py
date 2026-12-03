@@ -338,6 +338,7 @@ np.testing.assert_allclose(fn(xv), (np.sin(xv) + xv * xv).sum())
 """
 
 
+@pytest.mark.default_lowering("the child process it shares a cache with builds through the default lowering")
 @pytest.mark.parametrize("phase", ["link", "publish", "load"])
 def test_invalidation_preserves_another_process_artifact(isolated_cache: Path, monkeypatch: pytest.MonkeyPatch, phase: str) -> None:
   monkeypatch.setenv("SCALY_CACHE_DIR", str(isolated_cache / "shared"))

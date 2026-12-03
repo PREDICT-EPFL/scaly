@@ -151,4 +151,5 @@ norecursedirs = ["third_party", ".venv"]
 markers = [
   "slow: excluded by default; include with -m=",
   "solver(name): needs a loadable vendored solver; skipped without it, selected by CI's solver job",
+  "default_lowering(reason): pins output of the default lowering that Range IR does not produce yet; skipped under --range-ir",
 ]
