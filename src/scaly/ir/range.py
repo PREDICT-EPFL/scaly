@@ -1,4 +1,6 @@
-"""Range IR vocabulary: ``RangeNode``, its ops, typed range domains, and the builders.
+"""Range dialect vocabulary: ``RangeOp``, ``RangeNode``, typed range domains, interning, and the builders.
+
+The verify rules are ``ir/range_spec.py`` and the printer is ``ir/text.py``.
 
 A ``RangeNode`` is a frozen, hash-consed ``(op, args, attrs, dtype)`` node, like ``Expr`` and
 ``ProgramNode``, so ``ir/match.py`` rewrites it. A node is a scalar value parameterized by the free
@@ -18,9 +20,9 @@ from typing import Any
 
 import numpy as np
 
-from ...ir.layout import SparseLayout
-from ...ir.program import SCALAR_OPS, ProgramOp, _attrs_key
-from ...ir.types import DType, as_dtype, dtypes, frozen
+from .layout import SparseLayout
+from .program import SCALAR_OPS, ProgramOp, _attrs_key
+from .types import DType, as_dtype, dtypes, frozen
 
 
 class RangeOp(StrEnum):

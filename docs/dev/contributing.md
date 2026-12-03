@@ -210,7 +210,7 @@ has its tests in `tests/passes/lowering/`. Outside the mirror:
 Two root-level tests are structural and permanent. `tests/test_import_layering.py` holds the
 import-layer table, the two sanctioned exceptions and the acyclicity check. A new module needs an
 entry in `IMPORT_LAYERS`. `tests/test_import_boundaries.py` pins the public names: that `sc.Expr` is
-`scaly.ir.expr.Expr`, that both dialects verify through the same types, and that retired module
+`scaly.ir.expr.Expr`, that every dialect verifies through the same types, and that retired module
 paths stay retired.
 
 The integration tests include fourth-order Runge-Kutta stage derivatives in

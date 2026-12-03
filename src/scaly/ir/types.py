@@ -1,4 +1,4 @@
-"""The type vocabulary both dialects share: dtypes, device placement, tensor types and sparsity patterns."""
+"""The type vocabulary the dialects share: dtypes, device placement, tensor types and sparsity patterns."""
 
 from __future__ import annotations
 

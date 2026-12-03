@@ -28,10 +28,7 @@ from ...function.concrete import ConcreteFunction
 from ...ir.expr import Expr, ExprOp, topo
 from ...ir.layout import DenseLayout, SparseLayout, sparse_layout
 from ...ir.program import ProgramOp
-from ...ir.support import index_entries, reduce_entries
-from ...ir.types import dtypes, stored_indices
-from .index_map import affine, fan_in, runs
-from .ir import (
+from ...ir.range import (
   AxisType,
   Compressed,
   Dense,
@@ -52,6 +49,9 @@ from .ir import (
   table,
   toposort,
 )
+from ...ir.support import index_entries, reduce_entries
+from ...ir.types import dtypes, stored_indices
+from .index_map import affine, fan_in, runs
 from .symbolic import bounds, combine, evaluate, is_table, ranges, simplify, static, substitute
 
 type Coords = tuple[RangeNode, ...]
