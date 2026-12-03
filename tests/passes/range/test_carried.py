@@ -1,0 +1,119 @@
+"""Carried loops through Range IR: invariants leave the loop, carries keep any sparse layout, and sums become reductions."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import numpy as np
+import pytest
+from scipy import sparse
+
+import scaly as sc
+from scaly.function.tree import Layout
+from scaly.ir.program import ProgramOp
+from scaly.ir.range import RangeNode, RangeOp, toposort
+from scaly.ir.types import CanonicalPattern
+from scaly.passes.range import lower_function_range
+from tests.passes.range.counting import executed
+from tests.passes.range.test_rangeify import needs_cc
+
+
+@sc.function(sc.arg("c", 8), sc.arg("p", 8), name="wbody")
+def wbody(c, p):
+  return c * 0.5 + (p * p).exp()
+
+
+@sc.function(sc.arg("c", 8), sc.arg("p", 8), name="wcond")
+def wcond(c, p):
+  return c.sum() > 1.0
+
+
+@sc.function(sc.arg("c0", 8), sc.arg("p", 8), name="roll_while")
+def roll_while(c0, p):
+  return sc.while_loop(wcond, wbody, c0, max_iter=200, params=(p,))[0]
+
+
+def test_a_while_loop_computes_its_invariant_once() -> None:
+  assert executed(lower_function_range(roll_while))[ProgramOp.EXP] == 8
+
+
+@needs_cc
+@pytest.mark.parametrize("scale", [1.0, 1e-3], ids=["runs", "stops_at_once"])
+def test_a_while_loop_with_an_invariant_matches_numpy(scale: float, range_ir) -> None:
+  rng = np.random.default_rng(559)
+  c0, p = rng.normal(size=8) * scale, rng.normal(size=8) * 0.1
+  c = c0.copy()
+  for _ in range(200):
+    if not c.sum() > 1.0:
+      break
+    c = c * 0.5 + np.exp(p * p)
+  np.testing.assert_allclose(roll_while(c0, p), c, rtol=1e-14)
+
+
+_PATTERN = CanonicalPattern((3, 4), (0, 0, 1, 2, 2), (0, 3, 1, 1, 2))
+
+
+def _layout(name: str) -> Layout:
+  return sc.SparsityPattern(_PATTERN.shape, _PATTERN.rows[::-1], _PATTERN.cols[::-1]) if name == "custom" else name
+
+
+@needs_cc
+@pytest.mark.parametrize("loop", ["scan", "while_loop"])
+@pytest.mark.parametrize("layout", ["csc", "csr", "custom"])
+def test_a_loop_carries_a_matrix_in_any_declared_layout(loop: str, layout: str, range_ir) -> None:
+  t = sc.TensorType(_PATTERN.shape, pattern=_PATTERN)
+
+  @sc.function(sc.arg("a", t, layout=_layout(layout)), sc.arg("x", ()), outputs=sc.arg("an", t, layout=_layout(layout)), name=f"step_{loop}_{layout}")
+  def step(a, x):
+    return a * 0.5 + a * x
+
+  @sc.function(sc.arg("a", t, layout=_layout(layout)), sc.arg("x", ()), name=f"more_{layout}")
+  def more(a, x):
+    return sc.values(a).sum() > 0.1
+
+  @sc.function(sc.arg("a0", t, layout="csr"), sc.arg("x", ()), name=f"roll_{loop}_{layout}")
+  def roll(a0, x):
+    if loop == "scan":
+      return sc.to_dense(sc.scan(step, a0, (sc.broadcast(x),), length=3)[0])
+    return sc.to_dense(sc.while_loop(more, step, a0, max_iter=3, params=(x,))[0])
+
+  a0 = np.zeros(_PATTERN.shape)
+  a0[_PATTERN.rows, _PATTERN.cols] = [1.0, 2.0, 3.0, 4.0, 5.0]
+  ref = a0.copy()
+  for _ in range(3):
+    if loop == "while_loop" and not ref.sum() > 0.1:
+      break
+    ref = ref * 0.5 + ref * 0.25
+  np.testing.assert_allclose(roll(sparse.csr_array(a0), np.array(0.25)), ref, rtol=1e-15)
+
+
+@sc.function(sc.arg("c", ()), sc.arg("a", ()), sc.arg("b", ()), name="dot_step")
+def dot_step(c, a, b):
+  return c - a * b
+
+
+@sc.function(sc.arg("c0", ()), sc.arg("a", 9), sc.arg("b", 9), name="backward_dot")
+def backward_dot(c0, a, b):
+  return sc.scan(dot_step, c0, (a, b), length=9)[0]
+
+
+def _stages(fn: sc.Function) -> Sequence[RangeNode]:
+  seen: dict[str, Sequence[RangeNode]] = {}
+  lower_function_range(fn, observe_range=seen.__setitem__)
+  return seen["rangeify"]
+
+
+def test_a_carried_running_sum_becomes_a_reduction() -> None:
+  ops = {n.op for n in toposort(_stages(backward_dot))}
+  assert RangeOp.REDUCE in ops
+  assert not any(op.value == "carried_loop" for op in ops)
+
+
+@needs_cc
+def test_a_carried_running_sum_keeps_its_order(range_ir) -> None:
+  rng = np.random.default_rng(55)
+  a, b = rng.normal(size=9), rng.normal(size=9)
+  c = 0.75
+  for x, y in zip(a, b):
+    c = c - x * y
+  assert backward_dot(np.array(0.75), a, b) == c

@@ -95,8 +95,8 @@ def pytest_addoption(parser) -> None:
   parser.addoption("--range-ir", action="store_true", help="compile every function through the Range IR lowering in passes/range")
 
 
-def _route_range_ir(monkeypatch: pytest.MonkeyPatch) -> None:
-  """Lower JIT and module renders through ``lower_function_range``, and skip an op it does not lower yet."""
+def _route_range_ir(monkeypatch: pytest.MonkeyPatch, *, skip: bool) -> None:
+  """Lower JIT and module renders through ``lower_function_range``, skipping an op it does not lower yet when ``skip``."""
   import scaly.codegen.aot as aot
   import scaly.codegen.jit as jit
   from scaly.passes.range import Unsupported, lower_function_range
@@ -105,22 +105,25 @@ def _route_range_ir(monkeypatch: pytest.MonkeyPatch) -> None:
     try:
       return lower_function_range(fun, vector_width=lanes, **kwargs)
     except Unsupported as exc:
-      pytest.skip(f"Range IR: {exc}")
+      if skip:
+        pytest.skip(f"Range IR: {exc}")
+      raise
 
   monkeypatch.setattr(aot, "lower_function", lower)
-  # The index keys on the source and graph, not the lowering, so it would load a library built the default way.
-  monkeypatch.setattr(jit, "_index_key", lambda fun, compiler: None)
+  # The index keys on the source and graph, not the lowering, so Range IR builds get keys of their own.
+  index_key = jit._index_key
+  monkeypatch.setattr(jit, "_index_key", lambda fun, compiler: None if (key := index_key(fun, compiler)) is None else f"{key}-range")
 
 
 @pytest.fixture
 def range_ir(monkeypatch: pytest.MonkeyPatch) -> None:
-  _route_range_ir(monkeypatch)
+  _route_range_ir(monkeypatch, skip=False)
 
 
 @pytest.fixture(autouse=True)
 def _range_ir_option(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
   if request.config.getoption("range_ir"):
-    _route_range_ir(monkeypatch)
+    _route_range_ir(monkeypatch, skip=True)
 
 
 @pytest.fixture

@@ -62,8 +62,9 @@ def _check_buffers(program, budget, full_sizes):
       assert size not in full_sizes
 
 
-@pytest.mark.parametrize("name", [pytest.param(name, marks=() if name in FAST_PROBLEMS else pytest.mark.slow) for name in PROBLEMS])
-def test_maros_meszaros_kkt_and_products_without_dense_matrix_buffers(name):
+def kkt_assembly(name):
+  """The problem's matrices, its packed vector's offsets, ``quantities(v)``: the matrices from the vector, and
+  ``assemble(v, upper)``: the full or upper KKT matrix from it."""
   P, A, G = _problem(name)
   n, p, m = P.shape[0], A.shape[0], G.shape[0]
   upper_P = sparse.triu(P, format="csc")
@@ -92,6 +93,15 @@ def test_maros_meszaros_kkt_and_products_without_dense_matrix_buffers(name):
       ),
       axis=0,
     )
+
+  return (P, A, G), offsets, quantities, assemble
+
+
+@pytest.mark.parametrize("name", [pytest.param(name, marks=() if name in FAST_PROBLEMS else pytest.mark.slow) for name in PROBLEMS])
+def test_maros_meszaros_kkt_and_products_without_dense_matrix_buffers(name):
+  (P, A, G), offsets, quantities, assemble = kkt_assembly(name)
+  n, p, m = P.shape[0], A.shape[0], G.shape[0]
+  upper_P = sparse.triu(P, format="csc")
 
   def product(matrix, label, transposed):
     cp = sc.SparsityPattern(matrix.shape, *_coordinates(matrix)).canonicalize()[0]
