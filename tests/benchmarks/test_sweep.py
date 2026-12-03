@@ -217,6 +217,7 @@ def test_benchmark_compiler_commands_preserve_packaged_zig_and_spaces(tmp_path: 
   assert gbench.compiler() == ("unrelated-clang++",)
 
 
+@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_dispatch_metrics_count_retained_vmap_work_per_iteration() -> None:
   @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="metric_stage")
   def stage(x: sc.Expr) -> sc.Expr:
@@ -315,6 +316,7 @@ def test_dispatch_metrics_include_spilled_nested_call_output() -> None:
   assert _dispatch_metrics(mapped.instantiate(), module.program) == (2, 1024, 2048)
 
 
+@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_dispatch_metrics_count_shared_scalar_arithmetic_once() -> None:
   @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="metric_shared_stage")
   def stage(x: sc.Expr) -> sc.Expr:

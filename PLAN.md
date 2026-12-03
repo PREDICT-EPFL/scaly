@@ -24,10 +24,11 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | --- | --- | --- | --- |
 | 0. Vocabulary and wiring | 4 (axis types, verifier) | `ir/range.py`, `ir/range_spec.py`, `ir/text.py`, `passes/range/{__init__,schedule,expand}.py` skeletons, CI | done (me) |
 | 1. Scalarization | 4 (static carried loops #470/#496, small/sparse/`.scalar()`/width-1 bodies), suite parity on the 22 tests marked `#560` | `passes/range/expand.py`, the `UNROLL` choice in `schedule.py` (`_unroll` function), shared scalar naming across stores in `bufferize.py`, proc attrs in `__init__.py` | merged |
-| 1b. Substitution scans | 4 (12×12 stage solve and banded solves at the budget orders straight-line; seed-pair callee parity) | `passes/range/expand.py`, `_unroll` in `schedule.py`, a new Range IR test for the procedure-shaped checks | delegated, parallel with 2 |
+| 1b. Substitution scans | 4 (12×12 stage solve and banded solves at the budget orders straight-line; seed-pair callee parity) | `passes/range/expand.py`, `_unroll` in `schedule.py`, a new Range IR test for the procedure-shaped checks | merged; seed-pair callee left for Part 4 |
 | T. Port harvested tests | 2, 3, 4, harvested slice 1–3 | new files `tests/passes/range/test_vectorize.py`, `tests/passes/range/test_schedule.py` | merged: 76 of 98 cases fail for the issue's reasons |
-| 2. Vectorization (starts after Part 1 merges, since both edit `bufferize.py`) | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | delegated, parallel with 1b |
-| 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting | `schedule.py` staging, `bufferize.py` | after 2 |
+| 2. Vectorization (starts after Part 1 merges, since both edit `bufferize.py`) | 2, 3, 4 (mapped, dense, seed axes, loaded and dense reductions, carried bodies), test_vmap / public mapped block | `passes/range/bufferize.py`, the `VECTOR` choice in `schedule.py`, a shared lane-form builder taken out of `passes/program/widen_ranges.py` | merged; 23 cases left for Part 3 |
+| 3. Contraction staging, invariant placement, and the demanded-slice box count (`test_demanded_slice_emits_affine_boxes` sees four boxes, three expected) | 2, 3, hoisting; the 23 cases Part 2 left (strided operand staging, transpose copy, Gram batching, transpose deferral, affine boxes, DIV/MOD in the plain stage Hessian) | `schedule.py` staging, `bufferize.py` | next |
+| 4. Callee support specialization | `test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs` (240 operations, 60 allowed): a `.block()` callee specialized to the zero support of its arguments | `rangeify.py`, `lower_function_range` | next, parallel with 3 |
 | M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | last |
 
 ## Decisions
@@ -66,6 +67,17 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   not render. Alternatives: demote unsupported `VECTOR` ranges after expansion (a second place that
   decides), or extend the C renderer (the default lowering does not vectorize these either).
 
+- A static carried loop's budget counts only its own arithmetic: the argument arrays it reads are
+  prepared before its budget starts, so a substitution no longer pays for the factorization before it.
+- Vectorizing a promoted add or sub reduction reassociates it; a sub becomes an add of negated terms
+  with the same initial value. Width 1 and explicitly ordered reductions keep sequential order.
+- A shared nest selects at most one `VECTOR` axis, even when its stages would prefer different ones.
+- A static `SELECT` may sit in a vector body only when every range of its condition is `UNROLL`, so
+  expansion removes it. Every floating value in a mapped helper has one dtype, constants included.
+- With `vector_width="auto"`, helpers take their width from the C macros, while scalar partial
+  reductions plan for four accumulators. On AVX-512 hardware reductions therefore stay narrower than
+  helpers; Part M shows whether that costs anything.
+
 - Scalarization budgets: 4,096 scalar operations per nest, 256 for a static carried loop's
   operations and result stores. `"auto"` width counts as 4 lanes when deciding whether a dense axis
   is short enough to scalarize. LDL^T switches from unrolled to looped between orders 12 and 13, and
@@ -79,6 +91,9 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Found along the way
 
+- The Zen 4 finding below led to https://github.com/PREDICT-EPFL/scaly/pull/569, which turns
+  AVX-512 off for native builds by default. Rebase onto it once merged.
+
 - `tests/linalg/test_sparse.py::test_factors_and_solves_match_scipy[arrow, hub first-amd]` fails
   under `--range-ir` on la015 only, from a CPU bug, not a lowering bug. With `-march=native`,
   GCC 13.3 loads halves with `vmovhpd mem, %xmmN, %xmm26`; on Zen 4 (Ryzen 9 7940HS, microcode
@@ -88,7 +103,18 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
   `-mno-avx512f` or `x86-64-v3`. It threatens any `-march=native` build on la015, benchmarks
   included, under either lowering. Raised with the maintainer; not worked around here.
 
+## Risks
+
+- Lowering through Range IR is much slower on large functions. Under concurrent load,
+  `test_stage_factorization_follows_piqp[2-15-dense]` took 551 s against 15 s by default, and the
+  PIQP dense iterations 226 s against 39 s. #562's gate compares generation time, so this needs a
+  profile before then.
+
 ## Left out
+
+- `tests/benchmarks/test_sweep.py` dispatch metrics for a vectorized mapped call
+  (`count_retained_vmap_work_per_iteration`, `count_shared_scalar_arithmetic_once`) count lane
+  scratch, like the six neighbours already marked for #561's workspace and lane-scratch packing.
 
 - `tests/codegen/test_vmap.py::test_vmap_sparse_hessian_c_source_is_one_mapped_loop[1]` under
   `--range-ir`: at width 1 the mapped result is copied into a staging buffer before its consumer.
@@ -97,4 +123,4 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 
 ## Subagents
 
-Parts 1 and T merged. Running in worktrees on `gpt-6.1-sol` (xhigh, priority): Part 1b (substitution scans, seed-pair callee) and Part 2 (vectorization).
+Parts 1, T, 1b and 2 merged.
