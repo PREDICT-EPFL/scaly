@@ -473,6 +473,9 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
         and n.dtype != value.dtype
         or n.op == ProgramOp.CAST
         and n.dtype.is_floating
+        or n.op == RangeOp.REDUCE
+        and n.attrs["kind"] in {"max", "min"}
+        and any(r.attrs["axis_type"] != AxisType.UNROLL for r in n.args[2:])
         or n.op == ProgramOp.SELECT
         and n.dtype.is_floating
         and not (static(n.args[0]) and all(r.attrs["axis_type"] == AxisType.UNROLL for r in ranges(n.args[0])))
@@ -515,8 +518,14 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
           conflicts.setdefault(r, set()).update(a for a in n.args[3:] if a is not r)
       if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
         frozen.update(r for r in toposort(n.args) if r.op == RangeOp.RANGE)
-      elif n.op == RangeOp.STAGE and not eligible(n.args[2]):
-        frozen.update(n.args[3:])
+      elif n.op == RangeOp.STAGE:
+        if not eligible(n.args[2]):
+          frozen.update(n.args[3:])
+        for reduction in toposort((n.args[2],)):
+          if reduction.op == RangeOp.REDUCE:
+            for r in reduction.args[2:]:
+              if isinstance(domain_of(r), (Compressed, Carried)) and r.args:
+                frozen.update(set(n.args[3:]) & ranges(r.args[0]))
     if not active:
       for n in order:
         if n.op != RangeOp.STAGE or not eligible(n.args[2]) or n.args[2].op == RangeOp.INDEX and n.args[0].attrs.get("kind") == "private":
@@ -539,7 +548,7 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
           ):
             selected.add(chosen)
       for n in order:
-        if n.op != RangeOp.REDUCE or not n.dtype.is_floating or ranges(n) & selected:
+        if n.op != RangeOp.REDUCE or not eligible(n.args[1]) or ranges(n) & selected:
           continue
         if n.attrs.get("ordered") and not n.attrs.get("promoted"):
           continue
@@ -555,7 +564,7 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
         continue
       a, b = n.args[1].args
       k = n.args[2]
-      if not isinstance(domain_of(k), Dense) or a.op != RangeOp.INDEX or b.op != RangeOp.INDEX:
+      if k.attrs["axis_type"] == AxisType.UNROLL or not isinstance(domain_of(k), Dense) or a.op != RangeOp.INDEX or b.op != RangeOp.INDEX:
         continue
       for read, other in ((a, b), (b, a)):
         if is_table(read.args[0]) or stride(read.args[1], k) != 1:
