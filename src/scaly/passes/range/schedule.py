@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from collections import Counter
 from dataclasses import dataclass, replace
+from functools import cache
 import math
 from typing import Literal
 
@@ -80,6 +81,7 @@ def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
       graphs[g, active] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stages=tuple(roots[len(g.hoisted) :]))
     return graphs[g, active]
 
+  @cache
   def translate(a: RangeNode, b: RangeNode, axis: RangeNode) -> RangeNode | None:
     if a is b:
       return a

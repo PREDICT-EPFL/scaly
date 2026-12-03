@@ -217,6 +217,50 @@ def test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body(tmp_path):
   np.testing.assert_array_equal(actual, [6.0, 0.0, 35.0])
 
 
+def test_translated_boxes_preserve_shared_scalar_work(tmp_path, monkeypatch):
+  from scaly.ir import range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from scaly.utils.names import NameScope
+  from tests.codegen.test_float32 import _run_raw
+
+  counts = []
+  for depth in (8, 12):
+    x, y = r.param("x", 16, sc.dtypes.float64, "input"), r.param("y", 16, sc.dtypes.float64, "output")
+    a, b = r.range_(0, r.Dense(8)), r.range_(1, r.Dense(8))
+
+    def expression(at):
+      value = r.index(x, at)
+      for _ in range(depth):
+        value = r.alu(ProgramOp.ADD, r.alu(ProgramOp.SIN, value), value)
+      return value
+
+    first = r.stage(y, a, expression(a), (a,))
+    root = r.stage(first, b + 8, expression(b + 8), (b,))
+    root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=root.dtype)
+    original, count = r.RangeNode.__new__, 0
+
+    def counted(cls, *args, **kwargs):
+      nonlocal count
+      count += 1
+      return original(cls, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+      patch.setattr(r.RangeNode, "__new__", staticmethod(counted))
+      stages = schedule([root], ScheduleTarget(vector_width=1))
+    counts.append(count)
+  assert counts[1] <= 2 * counts[0]
+  params = [p.buffer("x", sc.dtypes.float64, (16,)), p.buffer("y", sc.dtypes.float64, (16,))]
+  body = bufferize(stages, NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  program = p.program([p.proc("translated_boxes", params, body)])
+  values, actual = np.arange(16.0) * 0.25, np.empty(16)
+  expected = values.copy()
+  for _ in range(12):
+    expected = np.sin(expected) + expected
+  _run_raw(program, tmp_path, [values], [actual])
+  np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=1e-14)
+
+
 def test_integer_gram_keeps_the_transpose_in_place(isolated_cache, range_ir):
   @sc.function(sc.arg("a", TensorType((8, 16), dtype=dtypes.int64)), outputs=sc.arg("y"), name="integer_gram")
   def gram(a):
