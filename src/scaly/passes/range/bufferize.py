@@ -249,11 +249,11 @@ class _Bufferize:
 
   def lower(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
     """``node`` as a program value inside the innermost of ``scopes``, after the values it reads."""
-    lowered = scopes[-1].lowered
-    for n in toposort((node,), _operands, lowered):
+    for n in toposort((node,), _operands, scopes[-1].lowered):
+      depth = next(k for k, scope in enumerate(scopes) if ranges(n) <= scope.bound)
+      lowered = scopes[depth].lowered
       if n.op == RangeOp.REDUCE:
-        depth = next(k for k, scope in enumerate(scopes) if ranges(n) <= scope.bound)
-        scopes[depth].lowered[n] = self.reduce(n, scopes[: depth + 1])
+        lowered[n] = self.reduce(n, scopes[: depth + 1])
       elif n.op == RangeOp.RANGE:
         lowered[n] = p.var(self.vars[n])
       elif n.op == RangeOp.CONST:
@@ -263,7 +263,11 @@ class _Bufferize:
         lowered[n] = p.load(self.view(self.table(source) if is_table(source) else self.buffer(source), lowered[position], position))
       else:
         lowered[n] = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
-    return lowered[node]
+      if depth < len(scopes) - 1 and n.op not in (RangeOp.RANGE, RangeOp.CONST, RangeOp.REDUCE):
+        name = self.names.allocate("v")
+        scopes[depth].statements.append(p.assign(name, lowered[n], n.dtype, declare=True))
+        lowered[n] = p.var(name, n.dtype)
+    return scopes[-1].lowered[node]
 
   def inline(self, graph: RangeGraph, inputs: Sequence[ProgramNode], outputs: Sequence[ProgramNode], *, hoist: bool = False) -> list[ProgramNode]:
     bindings = {buf.attrs["name"]: actual for buf, actual in zip((*graph.inputs, *graph.outputs), (*inputs, *outputs), strict=True)}

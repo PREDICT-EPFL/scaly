@@ -163,6 +163,34 @@ def _reductions(proc):
   return (n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
 
 
+@pytest.mark.parametrize("lanes", [1, 4])
+def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes):
+  from scaly.ir import range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from scaly.utils.names import NameScope
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = sc.dtypes.float64
+  data = np.random.default_rng(560).normal(size=5)
+  x, y = r.param("x", 35, dtype, "input"), r.param("y", 35, dtype, "output")
+  outer, inner = r.range_(0, r.Dense(5)), r.range_(1, r.Dense(7))
+  at = outer * 7 + inner
+  invariant = r.alu(ProgramOp.SIN, r.index(r.table(data), outer))
+  root = r.stage(y, at, r.alu(ProgramOp.MUL, invariant, r.index(x, at)), (outer, inner))
+  root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=dtype)
+  params = [p.buffer("x", dtype, (35,)), p.buffer("y", dtype, (35,))]
+  body = bufferize(schedule([root], ScheduleTarget(vector_width=lanes)), NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  program = p.program([p.proc("table_read", params, body)])
+  (outer_loop,) = [n for n in body if n.op == ProgramOp.FOR]
+  table_read = next(n for n in outer_loop.args[1:] if any(a.op == ProgramOp.SIN for a in walk_program(n)))
+  assert table_read.op == ProgramOp.ASSIGN
+  assert not any(n.op == ProgramOp.SIN for stmt in outer_loop.args[1:] if stmt.op == ProgramOp.FOR for n in walk_program(stmt))
+  values, actual = np.arange(35.0).reshape(5, 7), np.empty((5, 7))
+  _run_raw(program, tmp_path, [values], [actual])
+  np.testing.assert_allclose(actual, np.sin(data)[:, None] * values, rtol=1e-14, atol=1e-14)
+
+
 def test_integer_gram_keeps_the_transpose_in_place(isolated_cache, range_ir):
   @sc.function(sc.arg("a", TensorType((8, 16), dtype=dtypes.int64)), outputs=sc.arg("y"), name="integer_gram")
   def gram(a):
