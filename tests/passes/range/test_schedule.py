@@ -61,7 +61,7 @@ def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):
     (tail,) = [n for n in reductions if n.args[0].args[0] is end]
     assert tail.args[0].args[1].op == ProgramOp.LOAD
     assert tail.args[0].args[2] == p.const_int(1)
-    updates = [n for n in block.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")]
+    updates = [n for n in block.args[1:] if n.op == ProgramOp.ASSIGN and n.dtype.is_floating and not n.attrs.get("declare")]
     names = {n.attrs["target"] for n in updates}
     assert len(updates) == len(names) == step.attrs["value"]
     assert all(n.dtype == initial[n.attrs["target"]].dtype == dtype for n in updates)
@@ -173,6 +173,45 @@ def test_loaded_extrema_have_lanes_and_propagate_nan(kind, isolated_cache, monke
       x.data[(rows == 4) & (cols == 2)] = sign * np.inf
     np.testing.assert_array_equal(extrema(x), getattr(x.toarray(), kind)(axis=1))
   _assert_loaded_reduction_lanes(aot.lower_function(extrema, lanes=4), dtype, groups=2)
+
+
+@pytest.mark.parametrize("lanes", [1, 4])
+def test_contracted_scan_subtracts_in_order(lanes, isolated_cache, monkeypatch, range_ir):
+  @sc.function(sc.arg("carry", (5, 5)), sc.arg("x", 5), sc.arg("y", 5))
+  def step(carry, x, y):
+    return carry - x[:, None] * y[None, :]
+
+  @sc.function(sc.arg("start", (5, 5)), sc.arg("xs", (8, 5)), sc.arg("ys", (8, 5)))
+  def subtract(start, xs, ys):
+    return sc.scan(step, start, (xs, ys), length=8)[0].block()
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  start = np.full((5, 5), 100.0)
+  xs = ys = np.ones((8, 5))
+  expected = start.copy()
+  for x, y in zip(xs, ys, strict=True):
+    expected -= x[:, None] * y[None, :]
+  np.testing.assert_array_equal(subtract(start, xs, ys), expected)
+
+
+@pytest.mark.parametrize("lanes", [2, 4])
+@pytest.mark.parametrize("dtype", [dtypes.float32, dtypes.float64], ids=["float32", "float64"])
+@pytest.mark.parametrize("kind", ["max", "min"])
+def test_dense_extrema_keep_the_last_zero_sign(kind, dtype, lanes, isolated_cache, monkeypatch, range_ir):
+  @sc.function(sc.arg("x", TensorType((17,), dtype)))
+  def extrema(x):
+    return getattr(x, kind)().block()
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  values = np.full(17, -1.0 if kind == "max" else 1.0, dtype=dtype.numpy())
+  for first, last in [(0.0, -0.0), (-0.0, 0.0)]:
+    values[[3, 8]] = [first, last]
+    expected = getattr(np, kind)(values)
+    actual = extrema(values)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(np.signbit(actual), np.signbit(expected))
+  reductions = _reductions(main_proc(aot.lower_function(extrema, lanes=lanes)))
+  assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [1, lanes]
 
 
 @pytest.mark.parametrize(

@@ -2,8 +2,8 @@
 
 ``schedule`` sees every stage's whole nest before bufferization and gives each range its
 ``AxisType``: ``VECTOR`` to run it in SIMD lanes, ``UNROLL`` to have ``expand_unroll`` write out its
-points, or a scalar ``LOOP``, ``REDUCE`` or ``CARRIED`` loop. ``ScheduleTarget`` holds every width,
-budget and cost knob these choices read.
+points, or a scalar ``LOOP``, ``REDUCE`` or ``CARRIED`` loop. ``ScheduleTarget`` supplies the target
+width and budgets. The scheduler applies its own cost rules.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from functools import cache
 import math
-from typing import Literal
+from typing import Literal, cast
 
 from ...ir.range import (
   AxisType,
@@ -214,7 +214,7 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget, names: Na
       if a not in candidates:
         continue
       axes = candidates[a]
-      extents = [domain.length for r in axes if isinstance(domain := domain_of(r), Dense)]
+      extents = [cast(Dense, domain_of(r)).length for r in axes]
       at = simplify(flat(axes, extents))
       copied = [range_(r.attrs["id"], domain_of(r)) for r in axes]
       mapping = dict(zip(axes, copied, strict=True))

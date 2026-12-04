@@ -25,7 +25,7 @@ from ._common import (
   trip_count,
 )
 
-from .vector import LaneBuilder, _peak_live as _peak_live
+from .vector import LaneBuilder
 
 
 def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4, 8] = "auto") -> ProgramNode:

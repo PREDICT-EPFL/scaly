@@ -35,7 +35,7 @@ from ...ir.range import (
 from ...ir.types import dtypes
 from ...utils.names import NameScope
 from ..arith import constant
-from ..lowering.schedule import combine_reduction
+from ..lowering.schedule import combine_reduction, extreme_keeps_left
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .symbolic import is_table, ranges, stride, substitute, values
@@ -600,20 +600,42 @@ class _Bufferize:
     partials = [self.names.allocate("acc") for _ in range(width)]
     identity = constant({"add": 0, "max": -float("inf"), "min": float("inf")}[kind], node.dtype)
     statements.extend(p.assign(n, identity, node.dtype, declare=True) for n in partials)
+    best_index = self.names.allocate("best") if kind != "add" else None
+    lane_indices = [self.names.allocate("best") for _ in partials] if best_index is not None else []
+    if best_index is not None:
+      statements.extend(p.assign(n, p.const_int(-1), declare=True) for n in [best_index, *lane_indices])
     updates = []
     for lane, partial in enumerate(partials):
+      at = p.add(p.var(block), p.const_int(lane))
       inner = _Scope(
         scopes[-1].bound | {r},
         [],
-        scopes[-1].lowered.new_child(
-          {r: p.sub(p.add(p.var(block), p.const_int(lane)), first) if len(r.args) == 2 else p.add(p.var(block), p.const_int(lane))}
-        ),
+        scopes[-1].lowered.new_child({r: p.sub(at, first) if len(r.args) == 2 else at}),
       )
       term = self.lower(body, [*scopes, inner])
-      updates += [*inner.statements, p.assign(partial, combine_reduction(p.var(partial, node.dtype), term, kind), node.dtype)]
+      updates.extend(inner.statements)
+      value = p.var(partial, node.dtype)
+      if best_index is not None:
+        term_name = self.names.allocate("term")
+        updates.append(p.assign(term_name, term, declare=True))
+        term = p.var(term_name, node.dtype)
+        index = lane_indices[lane]
+        keep = extreme_keeps_left(value, term, kind)
+        updates.append(p.assign(index, ProgramNode(ProgramOp.SELECT, (keep, p.var(index), at), dtype=dtypes.int64)))
+      updates.append(p.assign(partial, combine_reduction(value, term, kind), node.dtype))
     statements.append(p.for_(p.range_(block, first, end, step=width, kind=RangeKind.REDUCE), updates))
-    for partial in partials:
-      statements.append(p.assign(name, combine_reduction(acc, p.var(partial, node.dtype), kind), node.dtype))
+    for lane, partial in enumerate(partials):
+      value = p.var(partial, node.dtype)
+      if best_index is None:
+        statements.append(p.assign(name, combine_reduction(acc, value, kind), node.dtype))
+        continue
+      # Compare in input order so equal extrema keep the later value and NaNs keep the earlier one.
+      index = p.var(lane_indices[lane])
+      earlier = ProgramNode(ProgramOp.LT, (index, p.var(best_index)), dtype=dtypes.bool_)
+      keep_partial = extreme_keeps_left(value, acc, kind)
+      replace_acc = ProgramNode(ProgramOp.NOT, (extreme_keeps_left(acc, value, kind),), dtype=dtypes.bool_)
+      take = ProgramNode(ProgramOp.SELECT, (earlier, keep_partial, replace_acc), dtype=dtypes.bool_)
+      statements.append(p.if_(take, [p.assign(name, value), p.assign(best_index, index)]))
     tail = self.names.allocate("r")
     inner = _Scope(scopes[-1].bound | {r}, [], scopes[-1].lowered.new_child({r: p.sub(p.var(tail), first) if len(r.args) == 2 else p.var(tail)}))
     term = self.lower(body, [*scopes, inner])
@@ -633,8 +655,7 @@ class _Bufferize:
 
     def update(inner: list[_Scope]) -> None:
       declarations, (term,) = schedule_values([self.lower(body, inner)], self.scalars)
-      combined = p.sub(acc, term) if kind == "sub" else combine_reduction(acc, term, kind)
-      assignment = p.assign(name, combined)
+      assignment = p.assign(name, combine_reduction(acc, term, kind))
       if self.active is not None or self.lane_mode:
         assignment = ProgramNode(assignment.op, assignment.args, {**assignment.attrs, "ordered_reduction": True}, dtype=assignment.dtype)
       inner[-1].statements.extend([*declarations, assignment])
