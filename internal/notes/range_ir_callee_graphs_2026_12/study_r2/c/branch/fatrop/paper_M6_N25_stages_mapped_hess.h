@@ -50,14 +50,14 @@ typedef struct { SCALY_ALIGNAS(16) double data[1089]; } paper_M6_N25_stages_mapp
 typedef struct { SCALY_ALIGNAS(16) double data[45150]; } paper_M6_N25_stages_mapped_hess_stages_t;
 typedef struct { SCALY_ALIGNAS(16) double data[1560]; } paper_M6_N25_stages_mapped_hess_terminal_t;
 typedef struct {
-  SCALY_ALIGNAS(64) double f64[68576];
+  SCALY_ALIGNAS(64) double f64[68200];
 } paper_M6_N25_stages_mapped_hess_workspace_t;
 #endif
 
 #define paper_M6_N25_stages_mapped_hess_SZ_ARG 4
 #define paper_M6_N25_stages_mapped_hess_SZ_RES 2
-#define paper_M6_N25_stages_mapped_hess_WORKSPACE_BYTES 548608
-#define paper_M6_N25_stages_mapped_hess_FRAME_BYTES 62264
+#define paper_M6_N25_stages_mapped_hess_WORKSPACE_BYTES 545600
+#define paper_M6_N25_stages_mapped_hess_FRAME_BYTES 54200
 
 #ifdef __cplusplus
 extern "C" {
