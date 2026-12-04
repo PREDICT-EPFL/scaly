@@ -30,6 +30,7 @@ _BOUNDS: weakref.WeakKeyDictionary[RangeNode, tuple[Bound, Bound]] = weakref.Wea
 _RANGES: weakref.WeakKeyDictionary[RangeNode, frozenset[RangeNode]] = weakref.WeakKeyDictionary()
 _TABLES: weakref.WeakKeyDictionary[RangeNode, np.ndarray] = weakref.WeakKeyDictionary()
 _FACTS: weakref.WeakKeyDictionary[RangeNode, tuple[bool, int]] = weakref.WeakKeyDictionary()
+_BOXES: weakref.WeakKeyDictionary[RangeNode, dict[tuple, weakref.ref[RangeNode]]] = weakref.WeakKeyDictionary()
 _COMPARE: dict[ProgramOp, Callable[[Bound, Bound, Bound, Bound], bool | None]] = {
   ProgramOp.LT: lambda a0, a1, b0, b1: True if a1 < b0 else False if a0 >= b1 else None,
   ProgramOp.LE: lambda a0, a1, b0, b1: True if a1 <= b0 else False if a0 > b1 else None,
@@ -358,6 +359,18 @@ def unflat(position: RangeNode, shape: Sequence[int]) -> tuple[RangeNode, ...]:
 
 def from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
   """An exact affine box, a tiled map with recursively compressed inner maps, or a compact table."""
+  if not free:
+    return _from_box(data, free)
+  known = _BOXES.setdefault(free[0], {})
+  key = (data.tobytes(), data.shape, data.dtype.str, free[1:])
+  if (ref := known.get(key)) is not None and (out := ref()) is not None:
+    return out
+  out = _from_box(data, free)
+  known[key] = weakref.ref(out)
+  return out
+
+
+def _from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
   if data.dtype == bool:
     if data.all() or not data.any():
       return const(bool(data.all()), dtypes.bool_)

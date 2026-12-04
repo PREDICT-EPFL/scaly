@@ -239,7 +239,7 @@ class _Rangeify:
 
   def trivial(self, node: Expr) -> bool:
     row = ELEMENTWISE.get(node.op)
-    if row is None or row.expensive or node.op in (ExprOp.DIV, ExprOp.SELECT):
+    if row is None or row.expensive or row.program in (ProgramOp.DIV, ProgramOp.SELECT):
       return False
 
     def leaf(a: Expr) -> bool:
