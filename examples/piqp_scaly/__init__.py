@@ -3,11 +3,12 @@
 The modules here are what every backend shares, as PIQP shares ``solver.tpp`` and ``kkt_system.tpp``
 between its modes: ``settings``, ``results``, ``variables``, ``data``, ``preconditioner`` (Ruiz
 equilibration), ``kkt`` (the KKT solver's interface), ``kkt_system``, ``setup``, ``solver`` and
-``update``. ``sparse`` and ``dense`` supply the matrix storage and the KKT solver of each backend.
+``update``, and ``build``, which generates ``setup``, ``solve`` and ``update`` as three Functions. ``sparse`` and ``dense`` supply the matrix storage and the KKT solver of each backend.
 ``reference`` runs the PIQP library the ``scaly-piqp`` plugin vendors, for comparison.
 """
 
 from .backend import Backend
+from .build import Solver, build_solver
 from .dense import DENSE
 from .results import Info, Result, Status
 from .settings import Settings
@@ -16,4 +17,4 @@ from .solver import solve
 from .sparse import SPARSE
 from .update import update
 
-__all__ = ["DENSE", "SPARSE", "Backend", "Info", "Result", "Settings", "Status", "setup", "solve", "update"]
+__all__ = ["DENSE", "SPARSE", "Backend", "Info", "Result", "Settings", "Solver", "Status", "build_solver", "setup", "solve", "update"]

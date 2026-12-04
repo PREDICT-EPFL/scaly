@@ -67,6 +67,9 @@ class Problem:
 
   # ------------------ supplied by the backend ------------------
 
+  # whether P_utri, AT and GT keep only the entries of patterns fixed at generation
+  stores_pattern = False
+
   @staticmethod
   def zero_matrix(rows: int, cols: int) -> sc.Expr:
     """A ``rows x cols`` matrix, as ``resize`` leaves it."""

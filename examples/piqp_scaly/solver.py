@@ -252,7 +252,11 @@ def _carry_fields(state: _SolverState) -> dict[str, tuple[str, ...]]:
 
 def _params_fields(state: _SolverState) -> dict[str, tuple[str, ...]]:
   """What an iteration only reads."""
-  problem = state.problem
+  return params_fields(state.problem, state.kkt)
+
+
+def params_fields(problem: Problem, kkt: KKT) -> dict[str, tuple[str, ...]]:
+  """What the iterations only read, which setup and update write: the scaled data, the scaling, the diagonal of ``P`` and the KKT solver's ``param_fields``."""
   return {
     "problem": (
       "P_utri",
@@ -268,7 +272,7 @@ def _params_fields(state: _SolverState) -> dict[str, tuple[str, ...]]:
     ),
     "preconditioner": ("c_inv", "delta", "delta_inv", "delta_b", "delta_b_inv"),
     "kkt_system": ("P_diag",),
-    "kkt": state.kkt.param_fields(problem),
+    "kkt": kkt.param_fields(problem),
   }
 
 
