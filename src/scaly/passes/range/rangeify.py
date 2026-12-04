@@ -164,6 +164,7 @@ class _Rangeify:
     self.invocations: dict[tuple, dict[int, RangeNode]] = {}
     self.call_layouts: dict[Expr, object] = {}
     self.materialized: dict[tuple[Expr, object], RangeNode] = {}
+    self.lookups: dict[tuple, tuple[RangeNode, RangeNode | None]] = {}
     self.used: dict[tuple, list[Expr]] = {}
     self.effects: dict[ConcreteFunction | _Extern, bool] = {}
     for node in fun.nodes:
@@ -782,12 +783,17 @@ class _Rangeify:
     """A sparse value's coordinates at dense ``coords``, and the mask of stored entries unless all are."""
     pattern = node.type.pattern
     assert pattern is not None
-    free, (keys,) = self.tabulate((coords[-2] * pattern.shape[1] + coords[-1],), "a sparse operand")
-    stored = np.asarray(pattern.rows, dtype=np.int64) * pattern.shape[1] + np.asarray(pattern.cols, dtype=np.int64)
-    slots = np.minimum(np.searchsorted(stored, keys), max(pattern.nnz - 1, 0))
-    found = stored[slots] == keys if pattern.nnz else np.zeros(keys.shape, dtype=bool)
-    mask = from_box(found, free)
-    return (*coords[:-2], from_box(np.where(found, slots, 0), free)), None if mask is const(True, dtypes.bool_) else mask
+    position = self.simplify(coords[-2] * pattern.shape[1] + coords[-1])
+    key = pattern, position
+    if key not in self.lookups:
+      free, (keys,) = self.tabulate((position,), "a sparse operand")
+      stored = np.asarray(pattern.rows, dtype=np.int64) * pattern.shape[1] + np.asarray(pattern.cols, dtype=np.int64)
+      slots = np.minimum(np.searchsorted(stored, keys), max(pattern.nnz - 1, 0))
+      found = stored[slots] == keys if pattern.nnz else np.zeros(keys.shape, dtype=bool)
+      mask = from_box(found, free)
+      self.lookups[key] = from_box(np.where(found, slots, 0), free), None if mask is const(True, dtypes.bool_) else mask
+    slot, mask = self.lookups[key]
+    return (*coords[:-2], slot), mask
 
   def tabulate(self, nodes: Sequence[RangeNode], what: str) -> tuple[tuple[RangeNode, ...], list[np.ndarray]]:
     """Static ``nodes`` evaluated at every point of the box of their free ranges."""

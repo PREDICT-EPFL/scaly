@@ -74,8 +74,9 @@ Hessian time for 6.
    a value holding that same range. A range's own entry now stays empty, so the cache and every
    range die with the lowering. Three runs: 2.54×, 2.44×, 2.42× (`boxes_time_*.json`). A weak
    cache of `simplify` results and stopping `inline_stores`' read costing at the first rejected
-   read each moved the ratio by less than run-to-run noise, so neither is kept. Neither is part
-   B's cache of sparse lookups, which the review measured at no gain.
+   read each moved the ratio by less than run-to-run noise, so neither is kept. Part B's cache
+   of sparse lookups stays: the review measured no gain, but dropping it raised the pinned
+   Range IR lowering time from 2.44 s to 2.62 s, 184 more tabulations of sparse positions.
 8. **`CONCAT` and `STACK` stay views, except where a read repeats** (review). Each read of them
    picks a source with a select. They are planned afresh per request like the other views, but
    under a loop axis their coordinates do not use, and as invariants of a mapped or carried body,
