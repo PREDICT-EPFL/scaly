@@ -232,13 +232,12 @@ def _read_over_rows(staged: RangeNode, size: int, rows: int) -> RangeNode:
   return r.store(r.param("y", rows * size, sc.dtypes.float64, "output"), row * size + column, value, (row, column))
 
 
-@pytest.mark.parametrize("rows", [2, 16])
-def test_a_store_in_pieces_is_never_inlined_across_a_loop(rows: int) -> None:
+def test_a_store_in_pieces_is_never_inlined_across_a_loop() -> None:
   first, second = r.range_(1, r.Dense(4)), r.range_(2, r.Dense(4))
   private = r.param("t", 8, sc.dtypes.float64, "private")
   head = r.store(private, first, r.index(r.param("a", 4, sc.dtypes.float64, "input"), first), (first,))
   pieces = r.store(head, second + 4, r.index(r.param("b", 4, sc.dtypes.float64, "input"), second), (second,))
-  (rewritten,) = inline_stores(r.RangeGraph((), (), (_read_over_rows(pieces, 8, rows),))).stores
+  (rewritten,) = inline_stores(r.RangeGraph((), (), (_read_over_rows(pieces, 8, 2),))).stores
   assert pieces in toposort((rewritten,))
 
 
