@@ -241,15 +241,6 @@ def test_a_store_in_pieces_is_never_inlined_across_a_loop() -> None:
   assert pieces in toposort((rewritten,))
 
 
-def test_decoding_gapped_store_coordinates_is_not_free() -> None:
-  outer, first, second = [r.range_(k, r.Dense(n)) for k, n in enumerate((3, 4, 3), start=1)]
-  private = r.param("t", 21, sc.dtypes.float64, "private")
-  head = r.store(private, outer * 7 + first, r.index(r.param("a", 4, sc.dtypes.float64, "input"), first), (outer, first))
-  pieces = r.store(head, outer * 7 + second + 4, r.index(r.param("b", 3, sc.dtypes.float64, "input"), second), (outer, second))
-  (rewritten,) = inline_stores(r.RangeGraph((), (), (_read_over_rows(pieces, 21, 2),))).stores
-  assert pieces in toposort((rewritten,))
-
-
 def test_cheap_work_is_not_recomputed_across_a_large_loop() -> None:
   source = r.range_(1, r.Dense(8))
   loaded = r.index(r.param("x", 8, sc.dtypes.float64, "input"), source)

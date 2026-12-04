@@ -122,7 +122,7 @@ def lower_function_range(
       graph = run(graph)
       if observe_range is not None and original is fun:
         observe_range(name, graph.stores)
-      verify_range(graph, spec_expanded if name == "expand_unroll" else None, templates=template)
+      verify_range(graph, spec_expanded if name == "expand_unroll" else None)
     templates[symbol] = graph
     contexts[symbol] = normalized, scope, params
     return graph

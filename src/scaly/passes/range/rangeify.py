@@ -2,11 +2,11 @@
 
 Each output asks for its expression at fresh output ranges. Walking the graph from the outputs, a
 node whose consumers all ask for it at the same coordinates is computed inside them. Nontrivial
-work read under additional loop axes, at different coordinates, or at coordinates known only at run
-time is staged on its demanded domain and its consumers index the store. An op's rule turns the coordinates it is asked at into
-its operands' coordinates: movement and gathers transform them, reductions and products add
-``REDUCE`` ranges, and a static scatter read at static coordinates is pulled back to its sources,
-so no buffer of the scatter's size exists.
+work read under additional loop axes, at different coordinates, or at coordinates known only at
+run time is staged on its demanded domain and its consumers index the store. An op's rule turns
+the coordinates it is asked at into its operands' coordinates: movement and gathers transform
+them, reductions and products add ``REDUCE`` ranges, and a static scatter read at static
+coordinates is pulled back to its sources, so no buffer of the scatter's size exists.
 
 Coordinates are one integer node per axis of a dense value. A sparse value is asked at its batch
 axes and a canonical stored slot. Its rule sees the matching dense coordinates, and a sparse
@@ -71,7 +71,9 @@ WHOLE = None
 _TABULATE_LIMIT = 1 << 24
 _MIN_RUN = 4
 """A loop splits into affine pieces only when they average at least this many points."""
-_VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.PACK, ExprOp.VALUES})
+_VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.CONCAT, ExprOp.STACK, ExprOp.PACK, ExprOp.VALUES})
+_SELECTING = frozenset({ExprOp.CONCAT, ExprOp.STACK})
+"""Views that choose a source at each coordinate, so each read costs a select."""
 _ATOMS = frozenset({ProgramOp.DIV, ProgramOp.MOD, ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
 _CONTROL = frozenset({ExprOp.CALL, ExprOp.EXTERN, ExprOp.COND, ExprOp.PRINT, ExprOp.LOOP})
 _ASSOCIATIVE = {ProgramOp.ADD: "add", ProgramOp.SUB: "sub", ProgramOp.MAXIMUM: "max", ProgramOp.MINIMUM: "min"}
@@ -162,7 +164,6 @@ class _Rangeify:
     self.invocations: dict[tuple, dict[int, RangeNode]] = {}
     self.call_layouts: dict[Expr, object] = {}
     self.materialized: dict[tuple[Expr, object], RangeNode] = {}
-    self.lookups: dict[tuple, tuple[RangeNode, RangeNode | None]] = {}
     self.used: dict[tuple, list[Expr]] = {}
     self.effects: dict[ConcreteFunction | _Extern, bool] = {}
     for node in fun.nodes:
@@ -196,17 +197,13 @@ class _Rangeify:
           ask(arg, WHOLE, frozenset())
         continue
       # A view costs nothing to recompute, so each request plans it afresh rather than staging it.
+      # Work read again under loop axes its coordinates do not use is staged unless it is index
+      # arithmetic or one cheap operation on leaves.
       multiplied = any(
         any(length(domain_of(r)) not in (0, 1) for r in enclosing[node, c] - frozenset().union(*map(ranges, c))) for c in asked if c is not None
       )
-      if (
-        WHOLE in asked
-        or (len(asked) > 1 or len(requests[node]) > 1 and not node.shape)
-        and not _is_view(node)
-        or multiplied
-        and not _is_view(node)
-        and not self.trivial(node)
-      ):
+      repeated = multiplied and not _reindexes(node) and not self.trivial(node)
+      if WHOLE in asked or (len(asked) > 1 or len(requests[node]) > 1 and not node.shape) and not _is_view(node) or repeated:
         asked, self.staged[node] = [self.demand(node, asked)], None
       self.plans[node] = {coords: self.plan(node, coords) for coords in asked if coords is not None}
       for coords, plan in self.plans[node].items():
@@ -243,7 +240,7 @@ class _Rangeify:
       return False
 
     def leaf(a: Expr) -> bool:
-      return a in self.staged or a in self.bound or a.op in (ExprOp.INPUT, ExprOp.CONST) or _is_view(a) and all(leaf(b) for b in a.args)
+      return a in self.bound or a.op in (ExprOp.INPUT, ExprOp.CONST) or _reindexes(a) and all(leaf(b) for b in a.args)
 
     return all(leaf(a) for a in node.args)
 
@@ -298,7 +295,7 @@ class _Rangeify:
       if expr in seen or dependent[expr] or effect[expr] or expr.op in (ExprOp.INPUT, ExprOp.CONST):
         return
       seen.add(expr)
-      if _is_view(expr):
+      if _reindexes(expr):
         for arg in expr.args:
           invariant(arg)
       else:
@@ -620,17 +617,26 @@ class _Rangeify:
       if predicates:
         active = {a: np.ones(n, dtype=bool) for a in (position, value, *pointers)}
         reached: dict[RangeNode, np.ndarray] = {}
+
+        def reach(cond: RangeNode, mask: np.ndarray) -> None:
+          reached[cond] = reached.get(cond, np.zeros(n, dtype=bool)) | mask
+
         for a in reversed(scalar_nodes):
           if (mask := active.pop(a, None)) is None or not mask.any():
             continue
           if a in predicates:
-            reached[a] = reached.get(a, np.zeros(n, dtype=bool)) | mask
+            reach(a, mask)
             continue
           if a.op == ProgramOp.SELECT and a.args[0] in predicates:
             cond, yes, no = a.args
-            reached[cond] = reached.get(cond, np.zeros(n, dtype=bool)) | mask
+            reach(cond, mask)
             children = ((yes, mask & predicates[cond]), (no, mask & ~predicates[cond]))
           else:
+            # Substitution also rewrites a reduction's body, so every condition in it is reached with the reduction.
+            if a.op == RangeOp.REDUCE:
+              for b in toposort(a.args[1:], lambda b: () if b.op == RangeOp.STORE else b.args):
+                if b in predicates:
+                  reach(b, mask)
             children = ((arg, mask) for arg in (() if a.op == RangeOp.STORE else a.args[:1] if a.op == RangeOp.REDUCE else a.args))
           for arg, selected in children:
             active[arg] = active.get(arg, np.zeros(n, dtype=bool)) | selected
@@ -776,17 +782,12 @@ class _Rangeify:
     """A sparse value's coordinates at dense ``coords``, and the mask of stored entries unless all are."""
     pattern = node.type.pattern
     assert pattern is not None
-    position = self.simplify(coords[-2] * pattern.shape[1] + coords[-1])
-    key = pattern, position
-    if key not in self.lookups:
-      free, (keys,) = self.tabulate((position,), "a sparse operand")
-      stored = np.asarray(pattern.rows, dtype=np.int64) * pattern.shape[1] + np.asarray(pattern.cols, dtype=np.int64)
-      slots = np.minimum(np.searchsorted(stored, keys), max(pattern.nnz - 1, 0))
-      found = stored[slots] == keys if pattern.nnz else np.zeros(keys.shape, dtype=bool)
-      mask = from_box(found, free)
-      self.lookups[key] = from_box(np.where(found, slots, 0), free), None if mask is const(True, dtypes.bool_) else mask
-    slot, mask = self.lookups[key]
-    return (*coords[:-2], slot), mask
+    free, (keys,) = self.tabulate((coords[-2] * pattern.shape[1] + coords[-1],), "a sparse operand")
+    stored = np.asarray(pattern.rows, dtype=np.int64) * pattern.shape[1] + np.asarray(pattern.cols, dtype=np.int64)
+    slots = np.minimum(np.searchsorted(stored, keys), max(pattern.nnz - 1, 0))
+    found = stored[slots] == keys if pattern.nnz else np.zeros(keys.shape, dtype=bool)
+    mask = from_box(found, free)
+    return (*coords[:-2], from_box(np.where(found, slots, 0), free)), None if mask is const(True, dtypes.bool_) else mask
 
   def tabulate(self, nodes: Sequence[RangeNode], what: str) -> tuple[tuple[RangeNode, ...], list[np.ndarray]]:
     """Static ``nodes`` evaluated at every point of the box of their free ranges."""
@@ -898,6 +899,11 @@ class _Rangeify:
 
 def _is_view(node: Expr) -> bool:
   return node.op in _VIEWS or node.op == ExprOp.GATHER and node.args[1].value is not None
+
+
+def _reindexes(node: Expr) -> bool:
+  """A view read by index arithmetic alone."""
+  return _is_view(node) and node.op not in _SELECTING
 
 
 def _canonical_layout(node: Expr) -> SparseLayout | None:

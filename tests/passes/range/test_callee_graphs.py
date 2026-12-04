@@ -113,15 +113,9 @@ def test_lowering_builds_one_graph_per_callee_support_and_varying_inputs(monkeyp
   for stores in verified:
     for node in toposort(stores):
       assert "scalar_body" not in node.attrs
+      assert node.op != RangeOp.STORE or not _HINTS & set(node.attrs)
       for graph in _nested(node):
         assert (*graph.hoisted, *graph.stores) in checked
-
-
-def test_hints_travel_on_graphs_not_stores(monkeypatch: pytest.MonkeyPatch) -> None:
-  verified = _verified(monkeypatch)
-  lower_function_range(_gram_hessian(), vector_width=4)
-  stores = [node for graph in verified for node in toposort(graph) if node.op == RangeOp.STORE]
-  assert stores and not any(_HINTS & set(node.attrs) for node in stores)
 
 
 @needs_cc

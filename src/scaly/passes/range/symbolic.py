@@ -83,17 +83,18 @@ def _bottom_up[T](node: RangeNode, cache: weakref.WeakKeyDictionary[RangeNode, T
 
 def ranges(node: RangeNode) -> frozenset[RangeNode]:
   """The free ranges ``node`` depends on: those not bound by a ``REDUCE`` or ``STORE`` inside it."""
-  return _bottom_up(node, _RANGES, _free)
+  return frozenset({node}) if node.op == RangeOp.RANGE else _bottom_up(node, _RANGES, _free)
 
 
 def _free(node: RangeNode) -> frozenset[RangeNode]:
+  # A range's own entry stays empty: holding the range in its weak cache entry would keep it alive.
   # A compressed range's bounds depend on its outer range, which the REDUCE binding it depends on.
   if node.op in (RangeOp.RANGE, RangeOp.STORE):
-    return frozenset({node} if node.op == RangeOp.RANGE else ())
-  free = frozenset().union(*(_RANGES[a] for a in node.args))
+    return frozenset()
+  free = frozenset().union(*map(ranges, node.args))
   if node.op != RangeOp.REDUCE:
     return free
-  return free - set(node.args[2:]) | frozenset().union(*(_RANGES[a] for r in node.args[2:] for a in r.args))
+  return free - set(node.args[2:]) | frozenset().union(*(ranges(a) for r in node.args[2:] for a in r.args))
 
 
 def bounds(node: RangeNode) -> tuple[Bound, Bound]:

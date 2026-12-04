@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib
+import itertools
 import re
+from collections.abc import Iterator, Sequence
 
 import numpy as np
 import pytest
@@ -14,14 +16,30 @@ import scaly.codegen.aot as aot
 from scaly.codegen.aot import render_c_source
 from scaly.function.model import as_concrete
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
-from scaly.ir.range import RangeGraph, Dense, RangeOp, alu, const, index, param, store, table, toposort
+from scaly.ir.range import (
+  AxisType,
+  Dense,
+  RangeGraph,
+  RangeNode,
+  RangeOp,
+  alu,
+  const,
+  domain_of,
+  index,
+  length,
+  param,
+  reduce,
+  store,
+  table,
+  toposort,
+)
 from scaly.ir.types import dtypes
 from scaly.passes.lowering import lower_function
 from scaly.passes.range import lower_function_range
 from scaly.passes.range.index_map import runs
 from scaly.passes.range.rangeify import _Rangeify
 from scaly.passes.range.inline_stores import inline_stores
-from scaly.passes.range.symbolic import evaluate, from_box, is_table, simplify, values
+from scaly.passes.range.symbolic import _EVAL, evaluate, from_box, is_table, simplify, values
 from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
 from tests.passes.range.counting import executed
 from tests.passes.range.test_rangeify import needs_cc
@@ -225,3 +243,51 @@ def test_multistage_solver_keeps_index_tables_independent_of_the_horizon(range_i
     tables = [int(size) for size in re.findall(r"static const (?:u?int\w+|bool) \w+\[(\d+)\]", source)]
     sizes.append(max(tables, default=0))
   assert sizes == [25, 25, 25]
+
+
+def _run_stores(root: RangeNode, buffers: dict[str, np.ndarray]) -> np.ndarray:
+  """A store chain's output, evaluated point by point over NumPy ``buffers``."""
+
+  def points(loops: Sequence[RangeNode]) -> Iterator[dict[RangeNode, int]]:
+    for point in itertools.product(*(range(length(domain_of(q)) or 0) for q in loops)):
+      yield dict(zip(loops, point, strict=True))
+
+  def value(n: RangeNode, at: dict[RangeNode, int]) -> float:
+    if n.op == RangeOp.RANGE:
+      return at[n]
+    if n.op == RangeOp.CONST:
+      return n.attrs["value"]
+    if n.op == RangeOp.INDEX:
+      return buffers[n.args[0].attrs["name"]][int(value(n.args[1], at))]
+    if n.op == RangeOp.REDUCE:
+      start, body, k = n.args
+      return value(start, at) + sum(value(body, {**at, **inner}) for inner in points((k,)))
+    return float(_EVAL[ProgramOp(n.op)](*(value(a, at) for a in n.args)))
+
+  pieces = []
+  while root.op == RangeOp.STORE:
+    pieces.append(root)
+    root = root.args[0]
+  out = np.full(root.attrs["size"], np.nan)
+  for piece in reversed(pieces):
+    _, position, body, *loops = piece.args
+    for at in points(loops):
+      out[int(value(position, at))] = value(body, at)
+  return out
+
+
+def test_splitting_fixes_a_condition_only_where_a_reduction_body_agrees() -> None:
+  fn = sc.function(sc.arg("x", 8))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r, k = compiler.range(Dense(8)), compiler.range(Dense(3), axis_type=AxisType.REDUCE)
+  f64 = dtypes.float64
+  x, w = index(param("x", 8, f64, "input"), r), index(param("w", 3, f64, "input"), k)
+  high, low, below = alu(ProgramOp.LT, const(3), r), alu(ProgramOp.LT, r, const(2)), alu(ProgramOp.LT, r, const(3))
+  value = (
+    alu(ProgramOp.SELECT, high, alu(ProgramOp.SELECT, below, x * const(2.0, f64), x * const(3.0, f64)), const(5.0, f64))
+    + alu(ProgramOp.SELECT, low, alu(ProgramOp.SELECT, below, x + const(1.0, f64), x + const(2.0, f64)), const(7.0, f64))
+    + reduce("add", alu(ProgramOp.SELECT, below, w, w * const(10.0, f64)), (k,))
+  )
+  root = store(param("y", 8, f64, "output"), r, value, (r,))
+  buffers = {"x": np.arange(8.0), "w": np.array([1.0, 2.0, 3.0])}
+  np.testing.assert_array_equal(_run_stores(compiler.split(root), buffers), _run_stores(root, buffers))

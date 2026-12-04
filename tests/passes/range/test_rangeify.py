@@ -344,6 +344,30 @@ def test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain(name: s
 
 
 @needs_cc
+def test_a_select_of_inputs_read_under_an_added_loop_axis_runs_on_its_own_domain(range_ir) -> None:
+  @sc.function(sc.arg("W", (128, 256)), sc.arg("m", TensorType((256,), dtypes.bool_)), sc.arg("z", 256), name="layer_select")
+  def layer(W, m, z):
+    return W @ sc.where(m, z, 0.0)
+
+  assert executed(lower_function_range(layer))[ProgramOp.SELECT] == 256
+  rng = np.random.default_rng(570)
+  w, m, z = rng.normal(size=(128, 256)), rng.random(256) < 0.5, rng.normal(size=256)
+  np.testing.assert_allclose(layer(w, m, z), w @ np.where(m, z, 0.0), rtol=1e-12, atol=1e-14)
+
+
+@needs_cc
+def test_a_concat_of_small_pieces_read_in_a_reduction_is_staged(range_ir) -> None:
+  @sc.function(sc.arg("W", (256, 6)), sc.arg("x", 2), sc.arg("y", 3), sc.arg("t", ()), name="layer_concat")
+  def layer(W, x, y, t):
+    return W @ sc.concat([x, y, t.reshape((1,))])
+
+  assert executed(lower_function_range(layer))[ProgramOp.SELECT] == 0
+  rng = np.random.default_rng(570)
+  w, x, y, t = rng.normal(size=(256, 6)), rng.normal(size=2), rng.normal(size=3), np.array(0.7)
+  np.testing.assert_allclose(layer(w, x, y, t), w @ np.concatenate([x, y, [t]]), rtol=1e-12, atol=1e-14)
+
+
+@needs_cc
 def test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work(range_ir) -> None:
   @sc.function(sc.arg("x", 4), sc.arg("w", 12), sc.arg("p", ()), name="view_body")
   def body(x, w, p):

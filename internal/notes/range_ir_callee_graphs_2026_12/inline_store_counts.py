@@ -21,7 +21,7 @@ from scaly.ir.range import RangeOp, toposort
 
 def nodes_in_graphs(roots):
   seen = set()
-  pending = [roots]
+  pending = [(*roots.hoisted, *roots.stores) if hasattr(roots, "stores") else roots]
   while pending:
     for node in toposort(pending.pop()):
       if node in seen:

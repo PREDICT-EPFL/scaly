@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 
 from .layout import SparseLayout
 from .program import SCALAR_OPS, UNARY_FN_OPS, ProgramOp
@@ -22,13 +22,7 @@ _LOOP_AXES = frozenset({AxisType.LOOP, AxisType.VECTOR, AxisType.UNROLL})
 _REDUCE_AXES = frozenset({AxisType.REDUCE, AxisType.VECTOR, AxisType.UNROLL})
 
 
-def verify_range(
-  stores: RangeGraph | Iterable[RangeNode],
-  spec: Spec | None = None,
-  *,
-  templates: Callable[[str], RangeGraph] | None = None,
-  _checked: set[int] | None = None,
-) -> RangeGraph:
+def verify_range(stores: RangeGraph | Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
   """Topologically check ``stores`` against ``spec_range`` or ``spec``, then check roots and range scope.
 
   After ``expand_unroll``, ``spec_expanded`` also checks that no ``UNROLL`` range is left.
@@ -38,8 +32,7 @@ def verify_range(
   if spec is None:
     spec = spec_range
   checked = set() if _checked is None else _checked
-  graph = stores if isinstance(stores, RangeGraph) else RangeGraph((), (), tuple(stores))
-  stores = (*graph.hoisted, *graph.stores)
+  stores = (*stores.hoisted, *stores.stores) if isinstance(stores, RangeGraph) else tuple(stores)
   order = toposort(stores)
   reduction_axes = {r for n in order if n.op == RangeOp.REDUCE for r in n.args[2:]}
   for node in order:
@@ -57,13 +50,10 @@ def verify_range(
       rule, diag = result
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule {rule.description!r}: {diag}")
     if node.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP}:
-      nested = (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond"))
-      if node.attrs.get("pure") and templates is not None:
-        nested = (*nested, templates(node.attrs["callee"]))
-      for child in nested:
-        if child is not None and id(child) not in checked:
-          checked.add(id(child))
-          verify_range(child, spec, templates=templates, _checked=checked)
+      for graph in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
+        if graph is not None and id(graph) not in checked:
+          checked.add(id(graph))
+          verify_range(graph, spec, _checked=checked)
       if "range" in node.attrs:
         rng = node.attrs["range"]
         result = spec.check(rng)
@@ -78,7 +68,6 @@ def verify_range(
     if node.op == RangeOp.PARAM and buffers.setdefault(node.attrs["name"], node) is not node:
       raise VerifyError(f"verify_range: node op=param failed rule 'buffer-names': two buffers are named {node.attrs['name']!r}")
   _verify_scope(order)
-  return graph
 
 
 def _is_value(n: RangeNode) -> bool:
