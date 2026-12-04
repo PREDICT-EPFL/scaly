@@ -270,7 +270,7 @@ def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes)
   outer, inner = r.range_(0, r.Dense(5)), r.range_(1, r.Dense(7))
   at = outer * 7 + inner
   invariant = r.alu(ProgramOp.SIN, r.index(r.table(data), outer))
-  root = r.stage(y, at, r.alu(ProgramOp.MUL, invariant, r.index(x, at)), (outer, inner))
+  root = r.store(y, at, r.alu(ProgramOp.MUL, invariant, r.index(x, at)), (outer, inner))
   root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=dtype)
   params = [p.buffer("x", dtype, (35,)), p.buffer("y", dtype, (35,))]
   scope = NameScope(("x", "y"))
@@ -297,7 +297,7 @@ def test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body(tmp_path):
   k = r.range_(1, r.Compressed((0, 1, 1, 2)), row, axis_type=r.AxisType.REDUCE)
   at = r.index(r.table(np.array([0, 100, 1], dtype=np.int64)), row)
   read = r.index(r.table(np.array([3.0, 7.0])), at)
-  root = r.stage(y, row, r.reduce("add", r.alu(ProgramOp.MUL, r.index(x, k), read), (k,)), (row,))
+  root = r.store(y, row, r.reduce("add", r.alu(ProgramOp.MUL, r.index(x, k), read), (k,)), (row,))
   params = [p.buffer("x", dtype, (2,)), p.buffer("y", dtype, (3,))]
   body = bufferize([root], (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
   program = p.program([p.proc("empty_row", params, body)])
@@ -328,8 +328,8 @@ def test_translated_boxes_preserve_shared_scalar_work(tmp_path, monkeypatch):
         value = r.alu(ProgramOp.ADD, r.alu(ProgramOp.SIN, value), value)
       return value
 
-    first = r.stage(y, a, expression(a), (a,))
-    root = r.stage(first, b + 8, expression(b + 8), (b,))
+    first = r.store(y, a, expression(a), (a,))
+    root = r.store(first, b + 8, expression(b + 8), (b,))
     root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=root.dtype)
     original, count = r.RangeNode.__new__, 0
 
@@ -623,7 +623,7 @@ def test_mapped_contraction_keeps_staging_when_its_scalar_outputs_are_batched(tm
 def test_stage_hessian_has_affine_vector_chunks(guard, monkeypatch, range_ir):
   from scaly.function.model import as_concrete
   from scaly.passes.lowering import lower_function
-  from tests.passes.range.test_remove_stage import _hessian
+  from tests.passes.range.test_inline_stores import _hessian
 
   fn = _hessian(guard)
   rng = np.random.default_rng(452)

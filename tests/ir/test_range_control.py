@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from scaly.ir.range import AxisType, Carried, Dense, Mapped, RangeGraph, RangeNode, RangeOp, const, index, param, range_, stage
+from scaly.ir.range import AxisType, Carried, Dense, Mapped, RangeGraph, RangeNode, RangeOp, const, index, param, range_, store
 from scaly.ir.range_spec import verify_range
 from scaly.ir.spec import VerifyError
 from scaly.ir.types import dtypes
@@ -14,7 +14,7 @@ X = param("x", 4, F64, "input")
 T = param("t", 4, F64, "private")
 Y = param("y", 4, F64, "output")
 AXIS = range_(1, Dense(4))
-G = RangeGraph((X,), (Y,), (stage(Y, AXIS, index(X, AXIS), (AXIS,)),))
+G = RangeGraph((X,), (Y,), (store(Y, AXIS, index(X, AXIS), (AXIS,)),))
 
 
 def _call(**attrs) -> RangeNode:
@@ -24,7 +24,7 @@ def _call(**attrs) -> RangeNode:
 
 
 def _write(value: RangeNode) -> RangeNode:
-  return stage(Y, AXIS, index(value, AXIS), (AXIS,))
+  return store(Y, AXIS, index(value, AXIS), (AXIS,))
 
 
 def _loop(mapped: bool) -> RangeNode:
@@ -58,7 +58,7 @@ def test_a_conditional_verifies_each_branch_graph() -> None:
   attrs = {**_call().attrs, "kind": "cond", "branches": (G, G)}
   call = RangeNode(RangeOp.CALL, (selector, X), attrs, dtype=F64)
   verify_range((_write(call),))
-  invalid = replace(G, stages=(stage(Y, AXIS, index(X, AXIS), ()),))
+  invalid = replace(G, stores=(store(Y, AXIS, index(X, AXIS), ()),))
   call = RangeNode(call.op, call.args, {**attrs, "branches": (G, invalid)}, dtype=F64)
   with pytest.raises(VerifyError, match="range-scope"):
     verify_range((_write(call),))
@@ -66,7 +66,7 @@ def test_a_conditional_verifies_each_branch_graph() -> None:
 
 @pytest.mark.parametrize("formal", [param("x", 8, F64, "input"), param("x", 4, dtypes.float32, "input")], ids=["size", "dtype"])
 def test_a_conditional_branch_takes_its_operands_size_and_dtype(formal: RangeNode) -> None:
-  branch = RangeGraph((formal,), (Y,), (stage(Y, AXIS, index(formal, AXIS), (AXIS,)),))
+  branch = RangeGraph((formal,), (Y,), (store(Y, AXIS, index(formal, AXIS), (AXIS,)),))
   call = RangeNode(RangeOp.CALL, (param("flag", 1, dtypes.bool_, "input"), X), {**_call().attrs, "kind": "cond", "branches": (branch,)}, dtype=F64)
   with pytest.raises(VerifyError, match="must match its operands in number, dtype and size"):
     verify_range((_write(call),))
@@ -108,4 +108,4 @@ def test_a_carried_loop_rejects_a_mapped_domain() -> None:
 def test_invalid_control_domains_fail(domain, axis, args) -> None:
   r = range_(10, domain, *args, axis_type=axis)
   with pytest.raises(VerifyError, match="range-attrs"):
-    verify_range((stage(Y, r, const(0.0, F64), (r,)),))
+    verify_range((store(Y, r, const(0.0, F64), (r,)),))

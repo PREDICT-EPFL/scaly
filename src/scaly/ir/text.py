@@ -165,19 +165,19 @@ def _render_expr_region(outputs: Iterable[Expr], *, name: str | None = None) -> 
 
 
 _LINES = frozenset(
-  {RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STAGE, RangeOp.CONST, RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD}
+  {RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STORE, RangeOp.CONST, RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD}
 )
 
 
-def render_range_assembly(stages: Iterable[RangeNode], *, name: str | None = None) -> str:
-  """Render Range IR stages as a ``range.func`` listing whose signature is their input and output buffers.
+def render_range_assembly(stores: Iterable[RangeNode], *, name: str | None = None) -> str:
+  """Render Range IR stores as a ``range.func`` listing whose signature is their input and output buffers.
 
-  Every other buffer, each table, range, reduction and stage, and each scalar read by two or more
+  Every other buffer, each table, range, reduction and store, and each scalar read by two or more
   nodes gets a line; the other scalars print where they are read. Values are numbered in order of
   first appearance, skipping the names of buffers, so the listing does not depend on range ids or
   object identity.
   """
-  nodes = toposort(tuple(stages))
+  nodes = toposort(tuple(stores))
   uses = Counter(arg for node in nodes for arg in node.args)
   buffers = {f"%{n.attrs['name']}" for n in nodes if n.op == RangeOp.PARAM}
   text: dict[RangeNode, str] = {}
@@ -268,15 +268,15 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeN
   if n.op == RangeOp.REDUCE:
     start, value, *ranges = n.args
     return [f"range.reduce {n.attrs['kind']}(", operand(start), ", ", operand(value), f") {over(ranges)}"]
-  if n.op == RangeOp.STAGE:
+  if n.op == RangeOp.STORE:
     dest, position, value, *ranges = n.args
-    return ["range.stage ", operand(dest), "[", operand(position), "] = ", operand(value), f" {over(ranges)}" if ranges else ""]
+    return ["range.store ", operand(dest), "[", operand(position), "] = ", operand(value), f" {over(ranges)}" if ranges else ""]
   if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
     rng = n.attrs.get("range")
     domain = f" over {_domain_asm(rng.attrs['domain'])} {{axis={rng.attrs['axis_type'].value}}}" if rng is not None else ""
     target = n.attrs.get("callee", n.attrs["kind"])
     graphs = (*n.attrs.get("branches", ()), n.attrs.get("body"), n.attrs.get("cond"))
-    nested = "".join("\n" + render_range_assembly((*g.hoisted, *g.stages)) for g in graphs if g is not None)
+    nested = "".join("\n" + render_range_assembly((*g.hoisted, *g.stores)) for g in graphs if g is not None)
     args = [part for arg in n.args for part in (", ", operand(arg))][1:]
     return [f"range.{n.op.value} @{target}(", *args, f") result={n.attrs['output']}{domain}{nested}"]
   if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):

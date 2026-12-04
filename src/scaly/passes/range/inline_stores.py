@@ -1,4 +1,4 @@
-"""Remove private stages when indexed substitution costs less than storing and reloading them."""
+"""Remove private stores when indexed substitution costs less than storing and reloading them."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ _REGIONS = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 
 
 def _scalar_args(node: RangeNode) -> tuple[RangeNode, ...]:
-  return node.args[1:] if node.op == RangeOp.INDEX else () if node.op in (RangeOp.STAGE, RangeOp.PARAM) else node.args
+  return node.args[1:] if node.op == RangeOp.INDEX else () if node.op in (RangeOp.STORE, RangeOp.PARAM) else node.args
 
 
 def _box(position: RangeNode, loops: Sequence[RangeNode]) -> tuple[dict[RangeNode, int], int] | None:
@@ -39,14 +39,14 @@ def _box(position: RangeNode, loops: Sequence[RangeNode]) -> tuple[dict[RangeNod
 
 def _pieces(node: RangeNode) -> tuple[RangeNode, list[RangeNode]]:
   pieces = []
-  while node.op == RangeOp.STAGE:
+  while node.op == RangeOp.STORE:
     pieces.append(node)
     node = node.args[0]
   return node, pieces[::-1]
 
 
-def _read(stage: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode]) -> RangeNode:
-  _, pieces = _pieces(stage)
+def _read(store: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode]) -> RangeNode:
+  _, pieces = _pieces(store)
   value = None
   for piece in pieces:
     _, written, body, *loops = piece.args
@@ -90,14 +90,14 @@ def _trips(loops: Sequence[RangeNode]) -> float:
   return math.prod(math.inf if (size := length(domain_of(rng))) is None else size for rng in loops)
 
 
-def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
-  """Inline inexpensive private stages at their reads, including inside nested control graphs."""
+def inline_stores(stores: Sequence[RangeNode]) -> list[RangeNode]:
+  """Inline inexpensive private stores at their reads, including inside nested control graphs."""
   graphs: dict[RangeGraph, RangeGraph] = {}
 
   def graph(g: RangeGraph) -> RangeGraph:
     if g not in graphs:
-      rewritten = run((*g.hoisted, *g.stages))
-      graphs[g] = replace(g, hoisted=tuple(rewritten[: len(g.hoisted)]), stages=tuple(rewritten[len(g.hoisted) :]))
+      rewritten = run((*g.hoisted, *g.stores))
+      graphs[g] = replace(g, hoisted=tuple(rewritten[: len(g.hoisted)]), stores=tuple(rewritten[len(g.hoisted) :]))
     return graphs[g]
 
   def run(roots: Sequence[RangeNode]) -> list[RangeNode]:
@@ -105,7 +105,7 @@ def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
     frozen = set(toposort(arg for node in order if node.op in _REGIONS for arg in node.args))
     uses: dict[RangeNode, list[tuple[RangeNode, RangeNode, tuple[RangeNode, ...]]]] = defaultdict(list)
     whole = {arg for node in order if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) for arg in node.args}
-    for consumer in (node for node in order if node.op == RangeOp.STAGE):
+    for consumer in (node for node in order if node.op == RangeOp.STORE):
       seen = set()
       stack = [(node, consumer.args[3:]) for node in consumer.args[1:3]]
       while stack:
@@ -113,7 +113,7 @@ def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
         if (node, loops) in seen:
           continue
         seen.add((node, loops))
-        if node.op == RangeOp.INDEX and node.args[0].op == RangeOp.STAGE:
+        if node.op == RangeOp.INDEX and node.args[0].op == RangeOp.STORE:
           uses[node.args[0]].append((consumer, node, loops))
         if node.op == RangeOp.REDUCE:
           stack.append((node.args[0], loops))
@@ -138,7 +138,7 @@ def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
         if "branches" in attrs:
           attrs["branches"] = tuple(graph(g) for g in attrs["branches"])
       result = RangeNode(node.op, args, attrs, dtype=node.dtype)
-      if node.op == RangeOp.STAGE:
+      if node.op == RangeOp.STORE:
         dest, pieces = _pieces(result)
         reads = uses[node]
         can = dest.attrs["kind"] == "private" and node not in whole and node not in roots and bool(reads)
@@ -157,4 +157,4 @@ def remove_stage(stages: Sequence[RangeNode]) -> list[RangeNode]:
       rewritten[node] = result
     return [rewritten[root] for root in roots]
 
-  return run(stages)
+  return run(stores)

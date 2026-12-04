@@ -1,6 +1,6 @@
 """Pre-bufferization scheduling: each range becomes a vector, scalarized or looped axis for one target.
 
-``schedule`` sees every stage's whole nest before bufferization and gives each range its
+``schedule`` sees every store's whole nest before bufferization and gives each range its
 ``AxisType``: ``VECTOR`` to run it in SIMD lanes, ``UNROLL`` to have ``expand_unroll`` write out its
 points, or a scalar ``LOOP``, ``REDUCE`` or ``CARRIED`` loop. ``ScheduleTarget`` supplies the target
 width and budgets. The scheduler applies its own cost rules.
@@ -31,7 +31,7 @@ from ...ir.range import (
   length,
   param,
   range_,
-  stage,
+  store,
   toposort,
 )
 from ...ir.program import ProgramOp
@@ -58,17 +58,17 @@ class ScheduleTarget:
   unroll_budget: int = 256
 
 
-def schedule(stages: Sequence[RangeNode], target: ScheduleTarget, *, names: NameScope) -> list[RangeNode]:
-  """``stages`` with each range given the axis type ``target`` favours."""
-  return _contractions(_affine_nests(_vectorize(_unroll(stages, target), target), target), target, names)
+def schedule(stores: Sequence[RangeNode], target: ScheduleTarget, *, names: NameScope) -> list[RangeNode]:
+  """``stores`` with each range given the axis type ``target`` favours."""
+  return _contractions(_affine_nests(_vectorize(_unroll(stores, target), target), target), target, names)
 
 
-def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+def _affine_nests(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
   def children(n: RangeNode) -> tuple[RangeNode, ...]:
     graphs = (*n.attrs.get("branches", ()), *(n.attrs[key] for key in ("body", "cond", "scalar_body") if n.attrs.get(key) is not None))
-    return (*n.args, *(a for g in graphs for a in (*g.hoisted, *g.stages)), *((n.attrs["range"],) if "range" in n.attrs else ()))
+    return (*n.args, *(a for g in graphs for a in (*g.hoisted, *g.stores)), *((n.attrs["range"],) if "range" in n.attrs else ()))
 
-  uid = max((n.attrs["id"] for n in toposort(stages, children) if n.op == RangeOp.RANGE), default=-1)
+  uid = max((n.attrs["id"] for n in toposort(stores, children) if n.op == RangeOp.RANGE), default=-1)
   graphs: dict[tuple[RangeGraph, bool], RangeGraph] = {}
 
   def fresh(size: int) -> RangeNode:
@@ -78,8 +78,8 @@ def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
 
   def graph(g: RangeGraph, active: bool) -> RangeGraph:
     if (g, active) not in graphs:
-      roots = run((*g.hoisted, *g.stages), active)
-      graphs[g, active] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stages=tuple(roots[len(g.hoisted) :]))
+      roots = run((*g.hoisted, *g.stores), active)
+      graphs[g, active] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
     return graphs[g, active]
 
   @cache
@@ -90,7 +90,7 @@ def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
       (ta, ca), (tb, cb) = linear(a), linear(b)
       if ta == tb:
         return simplify(a + axis * (cb - ca))
-    if a.op != b.op or a.attrs != b.attrs or a.op in (RangeOp.CONST, RangeOp.STAGE, RangeOp.PARAM, RangeOp.REDUCE):
+    if a.op != b.op or a.attrs != b.attrs or a.op in (RangeOp.CONST, RangeOp.STORE, RangeOp.PARAM, RangeOp.REDUCE):
       return None
     moved = []
     for x, y in zip(a.args, b.args, strict=True):
@@ -102,7 +102,7 @@ def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
 
   def split(n: RangeNode, active: bool) -> RangeNode:
     dest, position, value, *loops = n.args
-    scalar = toposort((position, value), lambda a: () if a.op == RangeOp.STAGE else a.args)
+    scalar = toposort((position, value), lambda a: () if a.op == RangeOp.STORE else a.args)
     for r in loops:
       size = length(domain_of(r))
       if not isinstance(domain_of(r), Dense) or not size:
@@ -146,12 +146,12 @@ def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
         if "branches" in attrs:
           attrs["branches"] = tuple(graph(g, active) for g in attrs["branches"])
       result = RangeNode(n.op, args, attrs, dtype=n.dtype)
-      if n.op == RangeOp.STAGE:
+      if n.op == RangeOp.STORE:
         result = split(result, active)
         previous = result.args[0]
         if (
           len(result.args) == 4
-          and previous.op == RangeOp.STAGE
+          and previous.op == RangeOp.STORE
           and len(previous.args) == 4
           and uses[n.args[0]] == 1
           and n.args[0] not in roots
@@ -168,16 +168,16 @@ def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
       rewritten[n] = result
     return [rewritten[n] for n in roots]
 
-  return run(stages, False)
+  return run(stores, False)
 
 
-def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget, names: NameScope) -> list[RangeNode]:
+def _contractions(stores: Sequence[RangeNode], target: ScheduleTarget, names: NameScope) -> list[RangeNode]:
   graphs: dict[tuple[RangeGraph, bool], RangeGraph] = {}
 
   def graph(g: RangeGraph, active: bool) -> RangeGraph:
     if (g, active) not in graphs:
-      roots = run((*g.hoisted, *g.stages), active)
-      graphs[g, active] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stages=tuple(roots[len(g.hoisted) :]))
+      roots = run((*g.hoisted, *g.stores), active)
+      graphs[g, active] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
     return graphs[g, active]
 
   def place_reductions(n: RangeNode) -> RangeNode:
@@ -205,7 +205,7 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget, names: Na
         pending.extend(((a.args[0], enclosing), (a.args[1], (*enclosing, *a.args[2:]))))
       elif a.op == RangeOp.INDEX:
         pending.append((a.args[1], enclosing))
-      elif a.op not in (RangeOp.STAGE, RangeOp.PARAM, RangeOp.CALL, RangeOp.CARRIED_LOOP):
+      elif a.op not in (RangeOp.STORE, RangeOp.PARAM, RangeOp.CALL, RangeOp.CARRIED_LOOP):
         pending.extend((arg, enclosing) for arg in a.args)
     if not candidates:
       return n
@@ -220,7 +220,7 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget, names: Na
       mapping = dict(zip(axes, copied, strict=True))
       moved = substitute(substitute(a, replacements), mapping)
       temp = param(names.allocate("t_reduction"), math.prod(extents), a.dtype, "private")
-      replacements[a] = index(stage(temp, substitute(at, mapping), moved, copied), at)
+      replacements[a] = index(store(temp, substitute(at, mapping), moved, copied), at)
     return RangeNode(n.op, (dest, position, substitute(value, replacements), *loops), n.attrs, dtype=n.dtype)
 
   def copy(read: RangeNode, loops: Sequence[RangeNode], contiguous: RangeNode) -> RangeNode:
@@ -235,7 +235,7 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget, names: Na
       r: RangeNode(r.op, r.args, {**r.attrs, "axis_type": AxisType.LOOP}, dtype=r.dtype) for r in axes if r.attrs["axis_type"] == AxisType.REDUCE
     }
     position = simplify(flat(axes, sizes))
-    copied = stage(buf, substitute(position, mapping), substitute(read, mapping), [mapping.get(r, r) for r in axes])
+    copied = store(buf, substitute(position, mapping), substitute(read, mapping), [mapping.get(r, r) for r in axes])
     return index(copied, position)
 
   def contraction(n: RangeNode, active: bool) -> RangeNode:
@@ -315,15 +315,15 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget, names: Na
         if "branches" in attrs:
           attrs["branches"] = tuple(graph(g, active) for g in attrs["branches"])
       result = RangeNode(n.op, args, attrs, dtype=n.dtype)
-      if n.op == RangeOp.STAGE:
+      if n.op == RangeOp.STORE:
         result = contraction(place_reductions(result) if n not in regions else result, active)
       rewritten[n] = result
     return [rewritten[n] for n in roots]
 
-  return run(stages, False)
+  return run(stores, False)
 
 
-def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+def _unroll(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
   """Select bounded scalar expansion, leaving dense uniform axes for vector scheduling."""
   graphs: dict[RangeGraph, RangeGraph] = {}
   growth, work_left = 16384, 65536
@@ -340,7 +340,7 @@ def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
     pending, seen, cost = [(n, 1) for n in roots], set(), 0
     while pending:
       n, count = pending.pop()
-      if (n, count) in seen or n.op in (RangeOp.STAGE, RangeOp.INDEX, RangeOp.CALL, RangeOp.CARRIED_LOOP):
+      if (n, count) in seen or n.op in (RangeOp.STORE, RangeOp.INDEX, RangeOp.CALL, RangeOp.CARRIED_LOOP):
         continue
       seen.add((n, count))
       if n.op == RangeOp.REDUCE:
@@ -354,8 +354,8 @@ def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
 
   def graph(g: RangeGraph) -> RangeGraph:
     if g not in graphs:
-      roots = run((*g.hoisted, *g.stages))
-      graphs[g] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stages=tuple(roots[len(g.hoisted) :]))
+      roots = run((*g.hoisted, *g.stores))
+      graphs[g] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
     return graphs[g]
 
   def run(roots: Sequence[RangeNode]) -> list[RangeNode]:
@@ -378,7 +378,7 @@ def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
         if key not in decisions:
           decisions[key] = _static_loop(n, budget, prepared=prepared) is not None
         bounded[n] = decisions[key]
-    scalar_kernel = sparse or any(bounded.values()) or any(s.attrs.get("scalar_kernel") for g in templates.values() for s in g.stages)
+    scalar_kernel = sparse or any(bounded.values()) or any(s.attrs.get("scalar_kernel") for g in templates.values() for s in g.stores)
     selected: set[RangeNode] = set()
     frozen = set()
     for n in order:
@@ -388,19 +388,19 @@ def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
         frozen.update(n.args[1].args[3:])
     work = 0
     for node in order:
-      if node.op not in (RangeOp.STAGE, RangeOp.REDUCE):
+      if node.op not in (RangeOp.STORE, RangeOp.REDUCE):
         continue
-      loops = node.args[3 if node.op == RangeOp.STAGE else 2 :]
+      loops = node.args[3 if node.op == RangeOp.STORE else 2 :]
       count = math.prod(trips(r) for r in loops)
       if not count:
         continue
       scalar = toposort(
-        node.args[1:3] if node.op == RangeOp.STAGE else node.args[:2],
-        lambda n: () if n.op in (RangeOp.STAGE, RangeOp.INDEX, RangeOp.CALL, RangeOp.CARRIED_LOOP) else n.args,
+        node.args[1:3] if node.op == RangeOp.STORE else node.args[:2],
+        lambda n: () if n.op in (RangeOp.STORE, RangeOp.INDEX, RangeOp.CALL, RangeOp.CARRIED_LOOP) else n.args,
       )
-      cost = count * (1 + scalar_cost(node.args[1:3] if node.op == RangeOp.STAGE else node.args[:2]))
+      cost = count * (1 + scalar_cost(node.args[1:3] if node.op == RangeOp.STORE else node.args[:2]))
       work += cost
-      loop_result = any(bounded.values()) and node.op == RangeOp.STAGE and any(bounded.get(n) for n in toposort((node.args[2],)))
+      loop_result = any(bounded.values()) and node.op == RangeOp.STORE and any(bounded.get(n) for n in toposort((node.args[2],)))
       if not (enabled or allowed and loop_result) or hint != "scalar" and work > target.scalarize_budget:
         continue
       candidates = []
@@ -527,7 +527,7 @@ def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
           current = RangeNode(node.op, args, attrs, dtype=node.dtype)
           evaluator.array(current)
           dest = args[attrs.get("result", 0)]
-          while dest.op == RangeOp.STAGE:
+          while dest.op == RangeOp.STORE:
             dest = dest.args[0]
           evaluator.budget.charge(dest.attrs["size"])
           if hint == "scalar" or accept(evaluator, dest.attrs["size"]):
@@ -558,20 +558,20 @@ def _unroll(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
         result = [restored[root] for root in roots]
     return result
 
-  return run(stages)
+  return run(stores)
 
 
-def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+def _vectorize(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
   if target.vector_width == 1:
-    return list(stages)
+    return list(stores)
   width = 4 if target.vector_width == "auto" else target.vector_width
   graphs: dict[tuple[RangeGraph, bool, tuple[int, ...]], RangeGraph] = {}
 
   def graph(g: RangeGraph, active: bool = False, input_strides: tuple[int, ...] = ()) -> RangeGraph:
     key = g, active, input_strides
     if key not in graphs:
-      roots = run((*g.hoisted, *g.stages), active, dict(zip(g.inputs, input_strides)) if input_strides else {})
-      graphs[key] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stages=tuple(roots[len(g.hoisted) :]))
+      roots = run((*g.hoisted, *g.stores), active, dict(zip(g.inputs, input_strides)) if input_strides else {})
+      graphs[key] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
     return graphs[key]
 
   def eligible(value: RangeNode) -> bool:
@@ -603,19 +603,19 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
       pending.extend(n.args)
       if "scalar_body" in n.attrs:
         g = n.attrs["scalar_body"]
-        pending.extend((*g.hoisted, *g.stages))
+        pending.extend((*g.hoisted, *g.stores))
     return value.dtype.is_floating
 
-  def independent(stage: RangeNode, r: RangeNode) -> bool:
+  def independent(store: RangeNode, r: RangeNode) -> bool:
     def owner(n: RangeNode) -> RangeNode:
-      while n.op == RangeOp.STAGE:
+      while n.op == RangeOp.STORE:
         n = n.args[0]
       return n
 
-    position, loops = stage.args[1], stage.args[3:]
+    position, loops = store.args[1], store.args[3:]
     if any(
-      n.op == RangeOp.INDEX and owner(n.args[0]) is owner(stage.args[0]) and n.args[1] is not position
-      for n in toposort((stage.args[2],), lambda n: n.args[1:] if n.op == RangeOp.INDEX else n.args)
+      n.op == RangeOp.INDEX and owner(n.args[0]) is owner(store.args[0]) and n.args[1] is not position
+      for n in toposort((store.args[2],), lambda n: n.args[1:] if n.op == RangeOp.INDEX else n.args)
     ):
       return False
     step = stride(position, r)
@@ -632,12 +632,12 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
     frozen: set[RangeNode] = set()
     conflicts: dict[RangeNode, set[RangeNode]] = {}
     for n in order:
-      if n.op == RangeOp.STAGE:
+      if n.op == RangeOp.STORE:
         for r in n.args[3:]:
           conflicts.setdefault(r, set()).update(a for a in n.args[3:] if a is not r)
       if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
         frozen.update(r for r in toposort(n.args) if r.op == RangeOp.RANGE)
-      elif n.op == RangeOp.STAGE:
+      elif n.op == RangeOp.STORE:
         if not eligible(n.args[2]):
           frozen.update(n.args[3:])
         for reduction in toposort((n.args[2],)):
@@ -647,7 +647,7 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
                 frozen.update(set(n.args[3:]) & ranges(r.args[0]))
     if not active:
       for n in order:
-        if n.op != RangeOp.STAGE or not eligible(n.args[2]) or n.args[2].op == RangeOp.INDEX and n.args[0].attrs.get("kind") == "private":
+        if n.op != RangeOp.STORE or not eligible(n.args[2]) or n.args[2].op == RangeOp.INDEX and n.args[0].attrs.get("kind") == "private":
           continue
         candidates = [
           r
@@ -737,9 +737,9 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
           and attrs["length"] >= (2 if target.vector_width == "auto" else width)
         ):
           g = attrs["body"]
-          nodes = toposort((*g.hoisted, *g.stages))
+          nodes = toposort((*g.hoisted, *g.stores))
           wide_inner = any(
-            s.op == RangeOp.STAGE
+            s.op == RangeOp.STORE
             and not any(a.op == RangeOp.REDUCE for a in toposort((s.args[2],)))
             and any(stride(s.args[1], r) == 1 and (length(domain_of(r)) or 0) >= 2 * width for r in s.args[3:])
             for s in nodes
@@ -751,7 +751,7 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
           )
           outer_vector = (
             outer_vector
-            and all(eligible(n.args[2]) for n in nodes if n.op == RangeOp.STAGE)
+            and all(eligible(n.args[2]) for n in nodes if n.op == RangeOp.STORE)
             and len({n.dtype for n in nodes if n.dtype.is_floating}) == 1
             and all(buf.dtype.is_floating for buf in g.outputs)
           )
@@ -767,4 +767,4 @@ def _vectorize(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
       rewritten[node] = RangeNode(node.op, args, attrs, dtype=node.dtype)
     return [rewritten[root] for root in roots]
 
-  return run(stages, False, {})
+  return run(stores, False, {})

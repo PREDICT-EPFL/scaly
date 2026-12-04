@@ -1,9 +1,9 @@
-"""Range propagation: a normalized function's expressions become Range IR stages.
+"""Range propagation: a normalized function's expressions become Range IR stores.
 
 Each output asks for its expression at fresh output ranges. Walking the graph from the outputs, a
 node whose consumers all ask for it at the same coordinates is computed inside them; a node asked
 at different coordinates, or at coordinates known only at run time, is staged once over its whole
-domain and its consumers index the stage. An op's rule turns the coordinates it is asked at into
+domain and its consumers index the store. An op's rule turns the coordinates it is asked at into
 its operands' coordinates: movement and gathers transform them, reductions and products add
 ``REDUCE`` ranges, and a static scatter read at static coordinates is pulled back to its sources,
 so no buffer of the scatter's size exists.
@@ -49,7 +49,7 @@ from ...ir.range import (
   param,
   range_,
   reduce,
-  stage,
+  store,
   table,
   toposort,
 )
@@ -111,7 +111,7 @@ def rangeify(
   argument_support: tuple[Support, ...] | None = None,
   specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str] | None = None,
 ) -> list[RangeNode]:
-  """The stage writing each output of ``fun``; every other stage precedes them through their reads."""
+  """The store writing each output of ``fun``; every other store precedes them through their reads."""
   return _Rangeify(fun, inputs, private, symbols or {}, residuals, scalarize=scalarize, argument_support=argument_support, specialize=specialize).run(
     outputs
   )
@@ -199,10 +199,10 @@ class _Rangeify:
           dest = param(self.private(), max(node.type.storage_size if held is None else len(held), 1), node.type.dtype, "private")
           loops = tuple(sorted(frozenset().union(*map(ranges, coords)), key=lambda r: r.attrs["id"])) if q is None else (q,)
           at = self.position(node, coords) if q is None else q
-          self.staged[node] = self.split(stage(dest, at, value, loops))
+          self.staged[node] = self.split(store(dest, at, value, loops))
         else:
           self.values[node, coords] = value
-    roots = [self.split(stage(dest, position, self.read(expr, coords), ranges_)) for dest, position, expr, coords, ranges_ in writes]
+    roots = [self.split(store(dest, position, self.read(expr, coords), ranges_)) for dest, position, expr, coords, ranges_ in writes]
     return [
       RangeNode(
         s.op,
@@ -231,7 +231,7 @@ class _Rangeify:
     if key not in self.materialized:
       loops, coords, position = self.output_domain(node, layout)
       dest = param(self.private(), max(node.type.storage_size, 1), node.type.dtype, "private")
-      self.materialized[key] = self.split(stage(dest, position, self.read(node, coords), loops))
+      self.materialized[key] = self.split(store(dest, position, self.read(node, coords), loops))
     return self.materialized[key]
 
   def nested(self, fun: ConcreteFunction, varying: set[int] | None = None, argument_support: tuple[Support, ...] | None = None) -> RangeGraph:
@@ -267,13 +267,13 @@ class _Rangeify:
       if invariants:
         hoisted = tuple(compiler().run([self.private() for _ in invariants], invariants, [_canonical_layout(e) for e in invariants]))
         child.bound = dict(zip(invariants, hoisted, strict=True))
-    stages = tuple(child.run([self.private() for _ in fun.outputs], layouts=[_canonical_layout(e) for e in fun.outputs]))
+    stores = tuple(child.run([self.private() for _ in fun.outputs], layouts=[_canonical_layout(e) for e in fun.outputs]))
     outputs = []
-    for s in stages:
-      while s.op == RangeOp.STAGE:
+    for s in stores:
+      while s.op == RangeOp.STORE:
         s = s.args[0]
       outputs.append(s)
-    return RangeGraph(tuple(buf for buf, _ in child.params.values()), tuple(outputs), stages, hoisted)
+    return RangeGraph(tuple(buf for buf, _ in child.params.values()), tuple(outputs), stores, hoisted)
 
   def effectful(self, node: Expr) -> bool:
     if node.op in (ExprOp.PRINT, ExprOp.EXTERN):
@@ -451,13 +451,13 @@ class _Rangeify:
       reads, build = child.sparse_operands([(term, _broadcast(child.densify(sibling, coords), sibling.shape, term.shape))], _first)
       value = build([pull(arg, c) for arg, c in reads if c is not WHOLE])
       self.ranges = child.ranges
-      # A term's own stages cannot capture the reduction range.
-      if any(e.op == RangeOp.STAGE and e not in args for e in toposort((value,), lambda e: () if e in args else e.args)):
+      # A term's own stores cannot capture the reduction range.
+      if any(e.op == RangeOp.STORE and e not in args for e in toposort((value,), lambda e: () if e in args else e.args)):
         continue
       kind = _ASSOCIATIVE[operation]
       start = index(args[j], self.position(sibling, coords))
       total = RangeNode(RangeOp.REDUCE, (start, value, r), {"kind": kind, "ordered": True, "promoted": True}, dtype=sibling.type.dtype)
-      out[j] = self.split(stage(param(self.private(), max(sibling.type.storage_size, 1), sibling.type.dtype, "private"), position, total, loops))
+      out[j] = self.split(store(param(self.private(), max(sibling.type.storage_size, 1), sibling.type.dtype, "private"), position, total, loops))
     return out
 
   def simplify(self, node: RangeNode) -> RangeNode:
@@ -468,11 +468,11 @@ class _Rangeify:
     return range_(self.ranges, domain, *args, axis_type=axis_type)
 
   def split(self, node: RangeNode) -> RangeNode:
-    """Compress a stage's static index maps into tiled nests, branch regions and affine pieces.
+    """Compress a store's static index maps into tiled nests, branch regions and affine pieces.
 
     A static selection groups its points by branch, so inactive reads disappear before their maps
     are compressed. Reordering these independent stores preserves each scalar expression's order.
-    Pieces write the same buffer one after another and the last stage is returned.
+    Pieces write the same buffer one after another and the last store is returned.
     """
     if any(length(domain_of(r)) == 0 for r in node.args[3:]):
       return node
@@ -480,13 +480,13 @@ class _Rangeify:
     dest, position, value, *loops = node.args
     if unit := {r: const(0) for r in loops if length(domain_of(r)) == 1}:
       moved = substitute(node, unit)
-      return self.split(stage(dest, moved.args[1], moved.args[2], [r for r in loops if r not in unit]))
-    # Stage removal needs an affine write box to inline predicates at their reads.
+      return self.split(store(dest, moved.args[1], moved.args[2], [r for r in loops if r not in unit]))
+    # Store removal needs an affine write box to inline predicates at their reads.
     if node.dtype == dtypes.bool_:
       return node
     if dest.op == RangeOp.PARAM and dest.attrs["kind"] == "private" and value.op == RangeOp.INDEX:
       return node
-    scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args)
+    scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args)
     pointers = []
     for reduction in scalar_nodes:
       if reduction.op != RangeOp.REDUCE:
@@ -522,12 +522,12 @@ class _Rangeify:
           dtype=reduction.dtype,
         )
         return self.split(substitute(node, {reduction: moved}))
-    scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STAGE else n.args[:1] if n.op == RangeOp.REDUCE else n.args)
+    scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args[:1] if n.op == RangeOp.REDUCE else n.args)
     scalar_nodes += toposort(pointers)
     buffer = dest
-    while buffer.op == RangeOp.STAGE:
+    while buffer.op == RangeOp.STORE:
       buffer = buffer.args[0]
-    keep_box = buffer.attrs["kind"] == "private" and any(a.op in (RangeOp.STAGE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
+    keep_box = buffer.attrs["kind"] == "private" and any(a.op in (RangeOp.STORE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
     for r in loops:
       n = length(domain_of(r))
       atoms = [
@@ -552,7 +552,7 @@ class _Rangeify:
               continue
             piece = self.range(Dense(len(entries)))
             moved = substitute(node, {r: from_box(entries, (piece,))})
-            out = self.split(stage(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
+            out = self.split(store(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
           return out
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
         continue
@@ -570,7 +570,7 @@ class _Rangeify:
             at, replacement = piece + lo, [piece]
           moved = substitute(node, {r: at})
           kept = [q for loop in loops for q in (replacement if loop is r else [loop])]
-          out = self.split(stage(out, moved.args[1], moved.args[2], kept))
+          out = self.split(store(out, moved.args[1], moved.args[2], kept))
         return out
       cuts = {n}
       for a, entries in zip(atoms, data, strict=True):
@@ -590,7 +590,7 @@ class _Rangeify:
         else:
           at, kept = const(start), [q for q in loops if q is not r]
         moved = substitute(node, {r: at})
-        out = self.split(stage(out, moved.args[1], moved.args[2], kept))
+        out = self.split(store(out, moved.args[1], moved.args[2], kept))
       return out
     return node
 
@@ -607,7 +607,7 @@ class _Rangeify:
     """The coordinates a staged value is computed at: the entries its readers read, when they are
     known statically and are not all of them, else its whole domain.
 
-    Pointwise tensors keep an affine bounding box so stage removal can substitute their reads.
+    Pointwise tensors keep an affine bounding box so store inlining can substitute their reads.
     """
     if node.op in ELEMENTWISE and len(node.type.storage_shape) > 1:
       if WHOLE not in asked:

@@ -1,15 +1,15 @@
 import sys
 sys.path.insert(0, ".")
 from collections import Counter
-from tests.passes.range.test_remove_stage import _hessian, _after_remove_stage, _private_stages, _direction_sized, DIRECTIONS, STATES
+from tests.passes.range.test_inline_stores import _hessian, _after_inline_stores, _private_stores, _direction_sized, DIRECTIONS, STATES
 from scaly.passes.range import lower_function_range
 from scaly.passes.lowering import lower_function
 from scaly.ir.program import ProgramOp, walk_program
 
 for guard in (False, True):
-  stages = _after_remove_stage(_hessian(guard))
-  sized = Counter((chain[-1].args[0].dtype.name, chain[-1].args[0].attrs["size"]) for chain, _ in _private_stages(stages) if chain[-1].args[0].attrs["size"] >= DIRECTIONS * STATES)
-  bools = Counter(chain[-1].args[0].attrs["size"] for chain, _ in _private_stages(stages) if chain[-1].args[0].dtype.name == "bool")
+  stages = _after_inline_stores(_hessian(guard))
+  sized = Counter((chain[-1].args[0].dtype.name, chain[-1].args[0].attrs["size"]) for chain, _ in _private_stores(stages) if chain[-1].args[0].attrs["size"] >= DIRECTIONS * STATES)
+  bools = Counter(chain[-1].args[0].attrs["size"] for chain, _ in _private_stores(stages) if chain[-1].args[0].dtype.name == "bool")
   print("guard", guard, "direction-sized private stages", _direction_sized(stages), dict(sized), "| bool stages by size", dict(bools))
   for name, lower in (("range", lower_function_range), ("default", lower_function)):
     prog = lower(_hessian(guard))

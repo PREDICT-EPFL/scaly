@@ -14,7 +14,7 @@ import pytest
 
 import scaly as sc
 from scaly.ir.program import ProgramOp
-from scaly.ir.range import Dense, RangeNode, alu, const, index, param, range_, stage, table
+from scaly.ir.range import Dense, RangeNode, alu, const, index, param, range_, store, table
 from scaly.ir.text import render_range_assembly
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.range import lower_function_range
@@ -52,7 +52,7 @@ def _listing(name: str) -> str:
   return render_range_assembly(seen[0], name=name)
 
 
-def test_a_slice_copy_is_one_stage_over_two_ranges() -> None:
+def test_a_slice_copy_is_one_store_over_two_ranges() -> None:
   assert _listing("slice_copy") == (
     "range.func @slice_copy(%a: param<189xfloat64, input>, %slice_copy_2: param<63xfloat64, output>) {\n"
     "  %r0 = range.range dense<7> {axis=loop} : int64\n"
@@ -84,7 +84,7 @@ def test_each_op_and_domain_prints(name: str, fragments: tuple[str, ...]) -> Non
 
 def test_a_value_is_never_named_like_a_buffer() -> None:
   r = range_(1, Dense(4))
-  listing = render_range_assembly((stage(param("y", 4, dtypes.float64, "output"), r, index(param("r0", 4, dtypes.float64, "input"), r), (r,)),))
+  listing = render_range_assembly((store(param("y", 4, dtypes.float64, "output"), r, index(param("r0", 4, dtypes.float64, "input"), r), (r,)),))
   assert listing.splitlines()[1] == "  %r1 = range.range dense<4> {axis=loop} : int64"
 
 
@@ -93,7 +93,7 @@ def _chain(depth: int) -> tuple[RangeNode]:
   value = index(param("x", 4, dtypes.float64, "input"), r)
   for _ in range(depth):
     value = alu(ProgramOp.SIN, value)
-  return (stage(param("y", 4, dtypes.float64, "output"), r, value, (r,)),)
+  return (store(param("y", 4, dtypes.float64, "output"), r, value, (r,)),)
 
 
 def test_a_chain_deeper_than_the_recursion_limit_prints_in_memory_linear_in_its_length() -> None:
@@ -131,13 +131,13 @@ def test_casts_constants_and_long_tables_print_whole() -> None:
   f32 = dtypes.float32
   cast = alu(ProgramOp.CAST, index(param("x", 4, dtypes.float64, "input"), r), dtype=f32)
   value = alu(ProgramOp.SELECT, const(True, dtypes.bool_), cast, const(1.5, f32))
-  listing = render_range_assembly((stage(param("y", 4, f32, "output"), r, value, (r,)),))
+  listing = render_range_assembly((store(param("y", 4, f32, "output"), r, value, (r,)),))
   assert (
     listing.splitlines()[2]
     == "  %0 = range.store %y[%r0] = range.select(true, range.cast<float32>(range.index %x[%r0]), 1.5:float32) over (%r0) : float32"
   )
   tables = [np.arange(12), np.r_[0:5, 6, 5, 7:12]]
-  reads = [render_range_assembly((stage(param("y", 12, dtypes.int64, "output"), r, index(table(t), r), (r,)),)) for t in tables]
+  reads = [render_range_assembly((store(param("y", 12, dtypes.int64, "output"), r, index(table(t), r), (r,)),)) for t in tables]
   assert reads[0] != reads[1]
 
 

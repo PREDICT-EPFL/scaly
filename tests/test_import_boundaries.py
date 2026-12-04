@@ -12,6 +12,7 @@ from scaly.codegen import aot
 from scaly.function.factory import Adj, DerivSpec, Fwd, Grad, Hess, Jac, SpHess, SpJac
 from scaly.function.model import Function
 from scaly.function.tree import group, arg, Tree
+from scaly.ir import range as range_ir
 from scaly.ir.expr import Expr, ExprOp
 from scaly.ir.expr_spec import spec_expr
 from scaly.ir.program import ProgramNode, ProgramOp
@@ -162,6 +163,7 @@ def test_obsolete_module_paths_and_vocabulary_are_absent() -> None:
     "scaly.jit",
     "scaly.lowering",
     "scaly.ops",
+    "scaly.passes.range.remove_stage",
     "scaly.program",
     "scaly.rewrite",
     "scaly.sparse",
@@ -177,6 +179,9 @@ def test_obsolete_module_paths_and_vocabulary_are_absent() -> None:
   program = __import__("scaly.ir.program", fromlist=["ProgramNode"])
   assert not hasattr(program, "PNode")
   assert not hasattr(program, "POps")
+  assert not hasattr(range_ir.RangeOp, "STAGE")
+  assert not hasattr(range_ir, "stage")
+  assert not hasattr(range_ir.RangeGraph, "stages")
 
 
 def test_tests_do_not_import_benchmark_problems() -> None:

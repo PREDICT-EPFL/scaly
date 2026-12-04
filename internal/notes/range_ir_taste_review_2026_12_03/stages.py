@@ -13,4 +13,4 @@ def build(depth, twice_coords):
 for twice in (False, True):
   seen = {}
   lower_function_range(build(50, twice), observe_range=seen.__setitem__)
-  print("reads at two coordinates" if twice else "pinned chain", {k: sum(n.op == RangeOp.STAGE for n in toposort(v)) for k, v in seen.items()})
+  print("reads at two coordinates" if twice else "pinned chain", {k: sum(n.op == RangeOp.STORE for n in toposort(v)) for k, v in seen.items()})

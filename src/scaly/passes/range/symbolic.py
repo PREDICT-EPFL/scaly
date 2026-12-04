@@ -81,13 +81,13 @@ def _bottom_up[T](node: RangeNode, cache: weakref.WeakKeyDictionary[RangeNode, T
 
 
 def ranges(node: RangeNode) -> frozenset[RangeNode]:
-  """The free ranges ``node`` depends on: those not bound by a ``REDUCE`` or ``STAGE`` inside it."""
+  """The free ranges ``node`` depends on: those not bound by a ``REDUCE`` or ``STORE`` inside it."""
   return _bottom_up(node, _RANGES, _free)
 
 
 def _free(node: RangeNode) -> frozenset[RangeNode]:
   # A compressed range's bounds depend on its outer range, which the REDUCE binding it depends on.
-  if node.op in (RangeOp.RANGE, RangeOp.STAGE):
+  if node.op in (RangeOp.RANGE, RangeOp.STORE):
     return frozenset({node} if node.op == RangeOp.RANGE else ())
   free = frozenset().union(*(_RANGES[a] for a in node.args))
   if node.op != RangeOp.REDUCE:
@@ -500,9 +500,9 @@ def rebuild(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
 def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
   """``node`` with each node in ``mapping`` replaced by its image, then simplified.
 
-  A stage below ``node`` binds its own ranges, which may be the same nodes, so it is left as is.
+  A store below ``node`` binds its own ranges, which may be the same nodes, so it is left as is.
   """
-  closed = {n: n for n in toposort(node.args, lambda n: () if n.op == RangeOp.STAGE else n.args) if n.op == RangeOp.STAGE}
+  closed = {n: n for n in toposort(node.args, lambda n: () if n.op == RangeOp.STORE else n.args) if n.op == RangeOp.STORE}
   return simplify(rewrite(node, (), rebuild=rebuild, fixpoint=False, memo={**closed, **mapping}), memo)
 
 

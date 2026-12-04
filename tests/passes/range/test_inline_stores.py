@@ -1,4 +1,4 @@
-"""Stage removal on the Fatrop paper chain's stage Hessian: views, predicates and cheap products are recomputed, not stored."""
+"""Store inlining on the Fatrop paper chain's stage Hessian: views, predicates and cheap products are recomputed, not stored."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from scaly.passes.lowering import lower_function
 from scaly.passes.program._common import trip_count
 from scaly.passes.range import lower_function_range
 from scaly.passes.range import symbolic
-from scaly.passes.range.remove_stage import remove_stage
+from scaly.passes.range.inline_stores import inline_stores
 from scaly.passes.range.symbolic import evaluate
 from scaly.solvers._stage import stage_oracles
 from tests.passes.range.test_rangeify import needs_cc
@@ -74,33 +74,33 @@ def _hessian(guard: bool) -> ConcreteFunction:
 
 
 def _graphs(stages: Sequence[RangeNode]) -> Iterator[tuple[RangeNode, ...]]:
-  """The stages of a graph and of every graph nested in its calls and loops."""
+  """The stores of a graph and of every graph nested in its calls and loops."""
   stages = tuple(stages)
   yield stages
   for node in toposort(stages):
     if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
       for graph in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
         if graph is not None:
-          yield from _graphs((*graph.hoisted, *graph.stages))
+          yield from _graphs((*graph.hoisted, *graph.stores))
 
 
-def _private_stages(stages: Sequence[RangeNode]) -> Iterator[tuple[list[RangeNode], set[RangeNode]]]:
-  """Each private buffer's chain of stages, last piece first, with the nodes that read it whole."""
+def _private_stores(stages: Sequence[RangeNode]) -> Iterator[tuple[list[RangeNode], set[RangeNode]]]:
+  """Each private buffer's chain of stores, last piece first, with the nodes that read it whole."""
   for graph in _graphs(stages):
     nodes = toposort(graph)
-    pieces = {n.args[0] for n in nodes if n.op == RangeOp.STAGE}
-    for last in (n for n in nodes if n.op == RangeOp.STAGE and n not in pieces):
+    pieces = {n.args[0] for n in nodes if n.op == RangeOp.STORE}
+    for last in (n for n in nodes if n.op == RangeOp.STORE and n not in pieces):
       chain = [last]
-      while chain[-1].args[0].op == RangeOp.STAGE:
+      while chain[-1].args[0].op == RangeOp.STORE:
         chain.append(chain[-1].args[0])
       if chain[-1].args[0].attrs["kind"] == "private":
         yield chain, {n for n in nodes if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and last in n.args}
 
 
-def _after_remove_stage(fn: ConcreteFunction) -> Sequence[RangeNode]:
+def _after_inline_stores(fn: ConcreteFunction) -> Sequence[RangeNode]:
   seen: dict[str, Sequence[RangeNode]] = {}
   lower_function_range(fn, observe_range=seen.__setitem__)
-  return seen["remove_stage"]
+  return seen["inline_stores"]
 
 
 def _product_store_loops(prog: ProgramNode) -> int:
@@ -118,53 +118,53 @@ def test_the_stage_hessian_keeps_its_link_products_fused() -> None:
   fn = _hessian(guard=False)
   assert _product_store_loops(lower_function(fn)) == 24
   assert _product_store_loops(lower_function_range(fn)) == 0
-  copies = [chain for chain, whole in _private_stages(_after_remove_stage(fn)) if not whole and all(s.args[2].op == RangeOp.INDEX for s in chain)]
+  copies = [chain for chain, whole in _private_stores(_after_inline_stores(fn)) if not whole and all(s.args[2].op == RangeOp.INDEX for s in chain)]
   assert copies == []
 
 
 def _direction_sized(stages: Sequence[RangeNode]) -> int:
-  return sum(chain[-1].args[0].attrs["size"] >= DIRECTIONS * STATES for chain, _ in _private_stages(stages))
+  return sum(chain[-1].args[0].attrs["size"] >= DIRECTIONS * STATES for chain, _ in _private_stores(stages))
 
 
-def test_guarding_the_link_norm_stages_nothing_over_the_directions() -> None:
-  assert _direction_sized(_after_remove_stage(_hessian(guard=True))) <= _direction_sized(_after_remove_stage(_hessian(guard=False)))
+def test_guarding_the_link_norm_stores_nothing_over_the_directions() -> None:
+  assert _direction_sized(_after_inline_stores(_hessian(guard=True))) <= _direction_sized(_after_inline_stores(_hessian(guard=False)))
 
 
-def test_piecewise_stages_decode_gapped_strides_before_substitution() -> None:
+def test_piecewise_stores_decode_gapped_strides_before_substitution() -> None:
   outer, inner, output = [r.range_(k, r.Dense(n)) for k, n in enumerate((3, 6, 21), start=1)]
   private = r.param("t", 21, sc.dtypes.float64, "private")
   data = r.table(np.arange(18, dtype=np.float64) * 0.25)
-  gaps = r.stage(private, outer * 7, r.const(0.0, sc.dtypes.float64), (outer,))
+  gaps = r.store(private, outer * 7, r.const(0.0, sc.dtypes.float64), (outer,))
   body = r.alu(ProgramOp.ADD, r.index(data, outer * 6 + inner), r.const(0.5, sc.dtypes.float64))
-  filled = r.stage(gaps, outer * 7 + inner + 1, body, (outer, inner))
-  root = r.stage(r.param("y", 21, sc.dtypes.float64, "output"), output, r.index(filled, output), (output,))
-  (rewritten,) = remove_stage((root,))
-  assert [n for n in toposort((rewritten,)) if n.op == RangeOp.STAGE] == [rewritten]
+  filled = r.store(gaps, outer * 7 + inner + 1, body, (outer, inner))
+  root = r.store(r.param("y", 21, sc.dtypes.float64, "output"), output, r.index(filled, output), (output,))
+  (rewritten,) = inline_stores((root,))
+  assert [n for n in toposort((rewritten,)) if n.op == RangeOp.STORE] == [rewritten]
   expected = np.zeros((3, 7))
   expected[:, 1:] = np.arange(18).reshape(3, 6) * 0.25 + 0.5
   np.testing.assert_array_equal(evaluate(rewritten.args[2], {output: np.arange(21)}), expected.ravel())
 
 
-def test_stage_cost_keeps_repeated_expensive_work_and_fuses_cheap_work() -> None:
+def test_inlining_cost_keeps_repeated_expensive_work_and_fuses_cheap_work() -> None:
   source, repeated = r.range_(1, r.Dense(4)), r.range_(2, r.Dense(8))
   x = r.param("x", 4, sc.dtypes.float64, "input")
   loaded = r.index(x, source)
   for value, kept in ((r.alu(ProgramOp.MUL, loaded, loaded), False), (r.alu(ProgramOp.SIN, loaded), True)):
-    staged = r.stage(r.param("t", 4, sc.dtypes.float64, "private"), source, value, (source,))
-    root = r.stage(r.param("y", 8, sc.dtypes.float64, "output"), repeated, r.index(staged, repeated % 4), (repeated,))
-    assert (staged in toposort(remove_stage((root,)))) is kept
+    staged = r.store(r.param("t", 4, sc.dtypes.float64, "private"), source, value, (source,))
+    root = r.store(r.param("y", 8, sc.dtypes.float64, "output"), repeated, r.index(staged, repeated % 4), (repeated,))
+    assert (staged in toposort(inline_stores((root,)))) is kept
 
 
 def test_a_guarded_read_still_clamps_an_untrusted_position() -> None:
   source, output = r.range_(1, r.Dense(3)), r.range_(2, r.Dense(4))
   data = r.table(np.array([0.5, 1.5, 2.5]))
-  staged = r.stage(r.param("t", 3, sc.dtypes.float64, "private"), source, r.index(data, source), (source,))
+  staged = r.store(r.param("t", 3, sc.dtypes.float64, "private"), source, r.index(data, source), (source,))
   position = r.index(r.table(np.array([-1, 0, 2, 4], dtype=np.int64)), output)
   valid = r.alu(ProgramOp.AND, position >= 0, position < 3)
   value = r.alu(ProgramOp.SELECT, valid, r.index(staged, position), r.const(-7.0, sc.dtypes.float64))
-  root = r.stage(r.param("y", 4, sc.dtypes.float64, "output"), output, value, (output,))
-  (rewritten,) = remove_stage((root,))
-  assert [n for n in toposort((rewritten,)) if n.op == RangeOp.STAGE] == [rewritten]
+  root = r.store(r.param("y", 4, sc.dtypes.float64, "output"), output, value, (output,))
+  (rewritten,) = inline_stores((root,))
+  assert [n for n in toposort((rewritten,)) if n.op == RangeOp.STORE] == [rewritten]
   # Evaluation reads both sides of SELECT, just as hoisting the loads would.
   np.testing.assert_array_equal(evaluate(rewritten.args[2], {output: np.arange(4)}), [-7.0, 0.5, 2.5, -7.0])
 
