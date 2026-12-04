@@ -143,11 +143,17 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
       "range-scope",
     ),
     (lambda: stage(_Y, _I, const(0.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I), _I)), "stage", "range-scope"),
-    (lambda: index(param("x", 4, f64, "input"), const(0)), "index", "stage-roots"),
+    (lambda: index(param("x", 4, f64, "input"), const(0)), "index", "store-roots"),
   ],
 )
 def test_a_malformed_node_names_its_op_and_rule(build: Callable[[], RangeNode], op: str, rule: str) -> None:
   _rejects(build(), op, rule)
+
+
+def test_a_program_store_is_rejected_even_when_its_operands_match_a_range_store() -> None:
+  valid = _write(const(0.0, f64))
+  verify_range((valid,))
+  _rejects(RangeNode(ProgramOp.STORE, valid.args, dtype=valid.dtype), "store", "op-in-dialect")
 
 
 def test_a_phase_spec_adds_its_own_rules() -> None:

@@ -57,7 +57,7 @@ def test_a_slice_copy_is_one_stage_over_two_ranges() -> None:
     "range.func @slice_copy(%a: param<189xfloat64, input>, %slice_copy_2: param<63xfloat64, output>) {\n"
     "  %r0 = range.range dense<7> {axis=loop} : int64\n"
     "  %r1 = range.range dense<9> {axis=loop} : int64\n"
-    "  %0 = range.stage %slice_copy_2[range.add(range.mul(%r0, 9), %r1)] = "
+    "  %0 = range.store %slice_copy_2[range.add(range.mul(%r0, 9), %r1)] = "
     "range.index %a[range.add(range.add(range.mul(%r0, 27), %r1), 9)] over (%r0, %r1) : float64\n"
     "}"
   )
@@ -72,7 +72,7 @@ def test_a_slice_copy_is_one_stage_over_two_ranges() -> None:
       ("range.const dense<[", "range.range compressed<[0, 1, 3, 4]>(%r0) {axis=reduce}", "range.reduce add(0.0, ", "range.mul(2.0, %"),
     ),
     ("csr_to_csc", ("range.range slot<csc, pattern<3x3 nnz=5 digest=", "range.tanh(range.sin(range.index %x[")),
-    ("two_slices", ("%t = range.param : param<10xfloat64, private>", "= range.stage %t[", "= range.stage %0[", "range.index %1[")),
+    ("two_slices", ("%t = range.param : param<10xfloat64, private>", "= range.store %t[", "= range.store %0[", "range.index %1[")),
   ],
 )
 def test_each_op_and_domain_prints(name: str, fragments: tuple[str, ...]) -> None:
@@ -134,7 +134,7 @@ def test_casts_constants_and_long_tables_print_whole() -> None:
   listing = render_range_assembly((stage(param("y", 4, f32, "output"), r, value, (r,)),))
   assert (
     listing.splitlines()[2]
-    == "  %0 = range.stage %y[%r0] = range.select(true, range.cast<float32>(range.index %x[%r0]), 1.5:float32) over (%r0) : float32"
+    == "  %0 = range.store %y[%r0] = range.select(true, range.cast<float32>(range.index %x[%r0]), 1.5:float32) over (%r0) : float32"
   )
   tables = [np.arange(12), np.r_[0:5, 6, 5, 7:12]]
   reads = [render_range_assembly((stage(param("y", 12, dtypes.int64, "output"), r, index(table(t), r), (r,)),)) for t in tables]
