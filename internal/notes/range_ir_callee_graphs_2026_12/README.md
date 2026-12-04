@@ -2,9 +2,9 @@
 
 Measurements for [issue #570](https://github.com/PREDICT-EPFL/scaly/issues/570), on la015 on
 2026-12-04. Two studies compared `main` at `2eb699eb` (default lowering) with the branch under
-Range IR: `study/` at `dabdae3e`, and `study_r2/` at `bbd4b3f8`, after the review fixes. `study.sh` drove it: it reruns the
-[#560 grid](../range_ir_schedule_2026_12/README.md) unchanged and then example 1's lowering-time
-measurement. CPU 3 used the `performance` governor with boost off, and the build used four lanes.
+Range IR: `study/` at `dabdae3e`, and `study_r2/` at `bbd4b3f8`, after the review fixes.
+`study.sh` drove both: it reruns the [#560 grid](../range_ir_schedule_2026_12/README.md)
+unchanged and then example 1's lowering-time measurement. CPU 3 used the `performance` governor with boost off, and the build used four lanes.
 Each timing is the median of five fresh processes.
 
 ## Example 1: lowering time of the sparse Gram test
@@ -59,5 +59,6 @@ rests on those two cells, which measure the default lowering this branch leaves 
 
 In the second study, every cell is within 3% of the first. The exception is Fatrop, 4.8% faster.
 Each study directory holds the per-process timings in `raw/`, `summary.csv` and the grid's
-`run.log`. `study_r2/c/` holds the generated C of the final code; the sparse lookup cache and the
-direct reads in `symbolic._free` change no generated code.
+`run.log`. `study_r2/c/` holds the generated C at `bbd4b3f8`. The two later commits, which
+restore the sparse lookup cache and read free ranges directly in `symbolic._free`, leave the
+lowered programs of the sparse Gram Hessian and the Unbumpercars C = 8 Hessian byte-identical.
