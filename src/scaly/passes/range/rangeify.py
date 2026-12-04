@@ -71,7 +71,7 @@ WHOLE = None
 _TABULATE_LIMIT = 1 << 24
 _MIN_RUN = 4
 """A loop splits into affine pieces only when they average at least this many points."""
-_VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.CONCAT, ExprOp.STACK, ExprOp.PACK, ExprOp.VALUES})
+_VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.PACK, ExprOp.VALUES})
 _ATOMS = frozenset({ProgramOp.DIV, ProgramOp.MOD, ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
 _CONTROL = frozenset({ExprOp.CALL, ExprOp.EXTERN, ExprOp.COND, ExprOp.PRINT, ExprOp.LOOP})
 _ASSOCIATIVE = {ProgramOp.ADD: "add", ProgramOp.SUB: "sub", ProgramOp.MAXIMUM: "max", ProgramOp.MINIMUM: "min"}
@@ -173,10 +173,16 @@ class _Rangeify:
     exprs = self.fun.outputs if exprs is None else exprs
     layouts = self.fun.output_tree.layouts if layouts is None else layouts
     requests: dict[Expr, list[Coords | None]] = {}
+    enclosing: dict[tuple[Expr, Coords | None], frozenset[RangeNode]] = {}
+
+    def ask(node: Expr, coords: Coords | None, axes: frozenset[RangeNode]) -> None:
+      requests.setdefault(node, []).append(coords)
+      enclosing[node, coords] = enclosing.get((node, coords), frozenset()) | axes
+
     writes = []
     for name, expr, layout in zip(names, exprs, layouts, strict=True):
       ranges_, coords, position = self.output_domain(expr, layout)
-      requests.setdefault(expr, []).append(coords)
+      ask(expr, coords, frozenset(ranges_))
       writes.append((param(name, max(expr.type.storage_size, 1), expr.type.dtype, "output"), position, expr, coords, ranges_))
     order = topo(exprs)
     for node in reversed(order):
@@ -186,15 +192,27 @@ class _Rangeify:
       if node.op in _CONTROL:
         self.staged[node] = None
         for arg in node.args:
-          requests.setdefault(arg, []).append(WHOLE)
+          ask(arg, WHOLE, frozenset())
         continue
       # A view costs nothing to recompute, so each request plans it afresh rather than staging it.
-      if WHOLE in asked or (len(asked) > 1 or len(requests[node]) > 1 and not node.shape) and not _is_view(node):
+      multiplied = any(
+        any(length(domain_of(r)) not in (0, 1) for r in enclosing[node, c] - frozenset().union(*map(ranges, c))) for c in asked if c is not None
+      )
+      if (
+        WHOLE in asked
+        or (len(asked) > 1 or len(requests[node]) > 1 and not node.shape)
+        and not _is_view(node)
+        or multiplied
+        and not _is_view(node)
+        and not self.trivial(node)
+      ):
         asked, self.staged[node] = [self.demand(node, asked)], None
       self.plans[node] = {coords: self.plan(node, coords) for coords in asked if coords is not None}
-      for plan in self.plans[node].values():
+      for coords, plan in self.plans[node].items():
+        axes = frozenset().union(*map(ranges, coords)) if node in self.staged else enclosing[node, coords]
+        axes |= frozenset().union(*(ranges(c) for _, read in plan.reads if read is not None for c in read))
         for arg, c in plan.reads:
-          requests.setdefault(arg, []).append(c)
+          ask(arg, c, axes)
     for node in order:
       if node.op in _CONTROL and node in self.staged:
         self.control(node)
@@ -218,6 +236,16 @@ class _Rangeify:
       lowering=self.fun._effective_lowering,
       sparse=any(e.type.pattern is not None for e in (*exprs, *self.fun.inputs)),
     )
+
+  def trivial(self, node: Expr) -> bool:
+    row = ELEMENTWISE.get(node.op)
+    if row is None or row.expensive or node.op in (ExprOp.DIV, ExprOp.SELECT):
+      return False
+
+    def leaf(a: Expr) -> bool:
+      return a in self.staged or a in self.bound or a.op in (ExprOp.INPUT, ExprOp.CONST) or _is_view(a) and all(leaf(b) for b in a.args)
+
+    return all(leaf(a) for a in node.args)
 
   def layout_position(self, node: Expr, coords: Coords, layout: object) -> RangeNode:
     if node.type.pattern is None:
@@ -263,18 +291,25 @@ class _Rangeify:
     for expr in self.fun.nodes:
       dependent[expr] = expr in varying_inputs or any(dependent[a] for a in expr.args)
       effect[expr] = self.effectful(expr) or any(effect[a] for a in expr.args)
-    invariants = list(
-      dict.fromkeys(
-        a
-        for expr in self.fun.nodes
-        if dependent[expr]
-        for a in expr.args
-        if not dependent[a] and not effect[a] and a.op not in (ExprOp.INPUT, ExprOp.CONST)
-      )
-    )
-    invariants += [
-      e for e in self.fun.outputs if not dependent[e] and not effect[e] and e.op not in (ExprOp.INPUT, ExprOp.CONST) and e not in invariants
-    ]
+    invariants: list[Expr] = []
+    seen: set[Expr] = set()
+
+    def invariant(expr: Expr) -> None:
+      if expr in seen or dependent[expr] or effect[expr] or expr.op in (ExprOp.INPUT, ExprOp.CONST):
+        return
+      seen.add(expr)
+      if _is_view(expr):
+        for arg in expr.args:
+          invariant(arg)
+      else:
+        invariants.append(expr)
+
+    for expr in self.fun.nodes:
+      if dependent[expr]:
+        for arg in expr.args:
+          invariant(arg)
+    for expr in self.fun.outputs:
+      invariant(expr)
     if not invariants:
       return ()
     prologue = self.run([self.private() for _ in invariants], invariants, [_canonical_layout(e) for e in invariants])
