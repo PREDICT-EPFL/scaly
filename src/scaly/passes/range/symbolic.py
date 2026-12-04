@@ -91,10 +91,14 @@ def _free(node: RangeNode) -> frozenset[RangeNode]:
   # A compressed range's bounds depend on its outer range, which the REDUCE binding it depends on.
   if node.op in (RangeOp.RANGE, RangeOp.STORE):
     return frozenset()
-  free = frozenset().union(*map(ranges, node.args))
+  free = frozenset().union(*map(_own, node.args))
   if node.op != RangeOp.REDUCE:
     return free
-  return free - set(node.args[2:]) | frozenset().union(*(ranges(a) for r in node.args[2:] for a in r.args))
+  return free - set(node.args[2:]) | frozenset().union(*(_own(a) for r in node.args[2:] for a in r.args))
+
+
+def _own(node: RangeNode) -> frozenset[RangeNode]:
+  return frozenset({node}) if node.op == RangeOp.RANGE else _RANGES[node]
 
 
 def bounds(node: RangeNode) -> tuple[Bound, Bound]:
