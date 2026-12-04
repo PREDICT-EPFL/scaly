@@ -1,6 +1,6 @@
-"""Bufferization: Range IR stages become the statements of one program procedure.
+"""Bufferization: Range IR stores become the statements of one program procedure.
 
-Each ``STAGE`` becomes a loop nest over its ranges that stores its value, in dependency order. A
+Each ``STORE`` becomes a loop nest over its ranges that stores its value, in dependency order. A
 private buffer is declared before its first write and a constant table before its first read. A
 ``REDUCE`` becomes an accumulator and its loops, placed in the outermost loop that binds every range
 it depends on, so a reduction that does not vary along an inner loop runs once outside it.
@@ -28,7 +28,7 @@ from ...ir.range import (
   const,
   domain_of,
   length,
-  stage as range_stage,
+  store as range_store,
   table,
   toposort,
 )
@@ -54,9 +54,9 @@ class _Scope:
   staged: dict[RangeNode, ProgramNode] = field(default_factory=dict)
 
 
-def bufferize(stages: Sequence[RangeNode], names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder) -> list[ProgramNode]:
-  """The statements that run ``stages`` and every stage they read, given the parameter ``buffers`` by name."""
-  return _Bufferize(names, buffers, lanes=lanes).run(stages)
+def bufferize(stores: Sequence[RangeNode], names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder) -> list[ProgramNode]:
+  """The statements that run ``stores`` and every store they read, given the parameter ``buffers`` by name."""
+  return _Bufferize(names, buffers, lanes=lanes).run(stores)
 
 
 def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
@@ -77,23 +77,23 @@ class _Bufferize:
     self.done: set[RangeNode] = set()
     self.called: set[str] = set()
 
-  def run(self, stages: Sequence[RangeNode]) -> list[ProgramNode]:
+  def run(self, stores: Sequence[RangeNode]) -> list[ProgramNode]:
     forwarded = set()
-    for stage in stages:
-      if stage.op != RangeOp.STAGE:
+    for store in stores:
+      if store.op != RangeOp.STORE:
         continue
-      dest, position, value, *_ = stage.args
+      dest, position, value, *_ = store.args
       if dest.op == RangeOp.PARAM and dest.attrs["kind"] == "output" and value.op == RangeOp.INDEX:
         source, at = value.args
         if source.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and at is position:
           buf = dict(source.attrs["outputs"])[source.attrs["output"]]
           if buf.attrs["size"] == dest.attrs["size"] and buf.attrs["name"] not in self.buffers:
             self.buffers[buf.attrs["name"]] = self.buffer(dest)
-            forwarded.add(stage)
-    order = toposort(stages)
-    destinations = {n.args[0] for n in order if n.op in (RangeOp.STAGE, RangeOp.SCATTER_ADD)}
+            forwarded.add(store)
+    order = toposort(stores)
+    destinations = {n.args[0] for n in order if n.op in (RangeOp.STORE, RangeOp.SCATTER_ADD)}
     for node in order:
-      if node.op != RangeOp.STAGE or node in stages or node in destinations:
+      if node.op != RangeOp.STORE or node in stores or node in destinations:
         continue
       dest, position, value, *loops = node.args
       if (
@@ -116,8 +116,8 @@ class _Bufferize:
         continue
       if node.op in _COMPOUND:
         self.compound(node)
-      elif node.op == RangeOp.STAGE and node not in regions:
-        self.stage(node)
+      elif node.op == RangeOp.STORE and node not in regions:
+        self.store(node)
       elif node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         self.control(node)
       self.done.add(node)
@@ -155,8 +155,8 @@ class _Bufferize:
     return result
 
   def buffer(self, node: RangeNode) -> ProgramNode:
-    """The buffer a ``PARAM``, or a chain of stages writing one, refers to, declared at first use if private."""
-    while node.op == RangeOp.STAGE or node.op in _COMPOUND:
+    """The buffer a ``PARAM``, or a chain of stores writing one, refers to, declared at first use if private."""
+    while node.op == RangeOp.STORE or node.op in _COMPOUND:
       node = node.args[node.attrs["result"]] if node.op == RangeOp.SPARSE_CONTRACT else node.args[0]
     if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
       node = dict(node.attrs["outputs"])[node.attrs["output"]]
@@ -176,13 +176,13 @@ class _Bufferize:
       self.top.statements.append(buf)
     return self.tables[node]
 
-  def stage(self, node: RangeNode, scopes: list[_Scope] | None = None, *, skip: int = 0, combine: str = "set") -> None:
+  def store(self, node: RangeNode, scopes: list[_Scope] | None = None, *, skip: int = 0, combine: str = "set") -> None:
     dest, position, value, *loops = node.args
     scopes = [self.top] if scopes is None else scopes
     if node.attrs.get("outer_reduction"):
       start, body, *reductions = value.args
-      self.stage(range_stage(dest, position, start, loops), scopes)
-      self.nest(reductions, scopes, lambda inner: self.stage(range_stage(dest, position, body, loops), inner, combine=value.attrs["kind"]))
+      self.store(range_store(dest, position, start, loops), scopes)
+      self.nest(reductions, scopes, lambda inner: self.store(range_store(dest, position, body, loops), inner, combine=value.attrs["kind"]))
       return
     if "output_batch" in node.attrs:
       self.nest(loops[:-1], scopes, lambda inner: self.batched(node, inner))
@@ -235,18 +235,18 @@ class _Bufferize:
 
   def compound(self, node: RangeNode) -> None:
     if node.op == RangeOp.SCATTER_ADD:
-      self.stage(node.args[0])
+      self.store(node.args[0])
       value = node.args[0].args[2]
       if value is const(0, value.dtype) and value.dtype.is_floating:
         loop = self.top.statements[-1]
         self.top.statements[-1] = ProgramNode(loop.op, loop.args, {**loop.attrs, "zero_fill": True}, dtype=loop.dtype)
-      self.stage(node.args[1], combine=node.attrs["combine"])
+      self.store(node.args[1], combine=node.attrs["combine"])
       return
     outer = node.attrs["outer"]
 
     def regions(scopes: list[_Scope]) -> None:
       for region in node.args:
-        self.stage(region, scopes, skip=outer)
+        self.store(region, scopes, skip=outer)
 
     self.nest(node.args[0].args[3 : 3 + outer], [self.top], regions)
 
@@ -385,7 +385,7 @@ class _Bufferize:
     child = _Bufferize(self.names, {**self.buffers, **bindings}, lanes=self.lanes, lane_mode=self.lane_mode)
     child.done = set(self.done)
     child.called = set(self.called)
-    statements = child.run(graph.hoisted if hoist else graph.stages)
+    statements = child.run(graph.hoisted if hoist else graph.stores)
     self.buffers.update({name: buf for name, buf in child.buffers.items() if name not in bindings})
     self.top.statements.extend(s for s in statements if s.op == ProgramOp.BUFFER)
     if hoist:

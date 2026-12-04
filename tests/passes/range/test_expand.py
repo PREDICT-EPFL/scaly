@@ -23,9 +23,9 @@ from tests.linalg.test_sparse_unrolled import _results, _routine, _stage_matrix
 from tests.linalg.test_symbolic import _banded
 
 
-def test_an_empty_unroll_stage_stays_an_empty_write() -> None:
+def test_an_empty_unroll_store_stays_an_empty_write() -> None:
   axis = r.range_(1, r.Dense(0), axis_type=r.AxisType.UNROLL)
-  root = r.stage(r.param("y", 1, dtypes.float64, "output"), axis, r.const(2.0, dtypes.float64), (axis,))
+  root = r.store(r.param("y", 1, dtypes.float64, "output"), axis, r.const(2.0, dtypes.float64), (axis,))
   (expanded,) = expand_unroll((root,))
   verify_range((expanded,), spec_expanded)
   assert r.domain_of(expanded.args[3]) == r.Dense(0)
@@ -34,7 +34,7 @@ def test_an_empty_unroll_stage_stays_an_empty_write() -> None:
 def test_an_unreachable_empty_table_read_is_not_evaluated() -> None:
   data = r.table(np.empty(0, dtype=np.float64))
   value = r.alu(ProgramOp.SELECT, r.const(False, dtypes.bool_), r.index(data, 0), r.const(3.0, dtypes.float64))
-  root = r.stage(r.param("y", 1, dtypes.float64, "output"), r.const(0), value, ())
+  root = r.store(r.param("y", 1, dtypes.float64, "output"), r.const(0), value, ())
   (expanded,) = expand_unroll((root,))
   assert expanded.args[2] is r.const(3.0, dtypes.float64)
 
@@ -43,22 +43,22 @@ def test_a_compressed_unroll_waits_for_its_outer_point() -> None:
   outer = r.range_(1, r.Dense(3), axis_type=r.AxisType.UNROLL)
   inner = r.range_(2, r.Compressed((0, 2, 2, 3)), outer, axis_type=r.AxisType.UNROLL)
   value = r.reduce("add", r.index(r.table(np.array([1.0, 2.0, 4.0])), inner), (inner,))
-  root = r.stage(r.param("y", 3, dtypes.float64, "output"), outer, value, (outer,))
+  root = r.store(r.param("y", 3, dtypes.float64, "output"), outer, value, (outer,))
   (expanded,) = expand_unroll((root,))
   verify_range((expanded,), spec_expanded)
   values = []
-  while expanded.op == r.RangeOp.STAGE:
+  while expanded.op == r.RangeOp.STORE:
     values.append(expanded.args[2].attrs["value"])
     expanded = expanded.args[0]
   assert values[::-1] == [3.0, 0.0, 4.0]
 
 
-def test_a_long_stage_chain_keeps_its_earlier_writes() -> None:
+def test_a_long_store_chain_keeps_its_earlier_writes() -> None:
   x = r.param("x", 1, dtypes.float64, "input")
-  source = r.stage(r.param("t", 1501, dtypes.float64, "private"), r.const(0), r.index(x, 0), ())
+  source = r.store(r.param("t", 1501, dtypes.float64, "private"), r.const(0), r.index(x, 0), ())
   for at in range(1, 1501):
-    source = r.stage(source, r.const(at), r.const(float(at), dtypes.float64), ())
-  root = r.stage(r.param("y", 1, dtypes.float64, "output"), r.const(0), r.index(source, 0), ())
+    source = r.store(source, r.const(at), r.const(float(at), dtypes.float64), ())
+  root = r.store(r.param("y", 1, dtypes.float64, "output"), r.const(0), r.index(source, 0), ())
   (expanded,) = expand_unroll((root,))
   assert expanded.args[2] is r.index(x, 0)
 
@@ -67,10 +67,10 @@ def test_a_constant_zero_mask_expands_even_when_the_axis_fits_vectors() -> None:
   axis = r.range_(1, r.Dense(8))
   x = r.param("x", 8, dtypes.float64, "input")
   value = r.alu(ProgramOp.SELECT, axis < 3, r.index(x, axis), r.const(0.0, dtypes.float64))
-  root = r.stage(r.param("y", 8, dtypes.float64, "output"), axis, value, (axis,))
+  root = r.store(r.param("y", 8, dtypes.float64, "output"), axis, value, (axis,))
   (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=4), names=NameScope()))
   verify_range((expanded,), spec_expanded)
-  assert all(not n.args[3:] for n in r.toposort((expanded,)) if n.op == r.RangeOp.STAGE)
+  assert all(not n.args[3:] for n in r.toposort((expanded,)) if n.op == r.RangeOp.STORE)
 
 
 def test_casting_shared_float_values_keeps_integer_folding_linear(monkeypatch) -> None:
@@ -79,7 +79,7 @@ def test_casting_shared_float_values_keeps_integer_folding_linear(monkeypatch) -
   for _ in range(12):
     value = r.alu(ProgramOp.MUL, value, value)
   value = r.alu(ProgramOp.ADD, r.alu(ProgramOp.CAST, value, dtype=dtypes.int64), r.const(1))
-  root = r.stage(r.param("y", 3, dtypes.int64, "output"), axis, value, (axis,))
+  root = r.store(r.param("y", 3, dtypes.int64, "output"), axis, value, (axis,))
   key, visits = symbolic._key, 0
 
   def counted(node):
@@ -132,7 +132,7 @@ def test_the_budget_counts_reduction_work_at_every_output_point() -> None:
   for _ in range(4):
     value = r.alu(ProgramOp.SIN, value)
   value = r.alu(ProgramOp.SELECT, inner < 15, value, r.const(0.0, dtypes.float64))
-  root = r.stage(r.param("y", 3, dtypes.float64, "output"), outer, r.reduce("add", value, (inner,)), (outer,))
+  root = r.store(r.param("y", 3, dtypes.float64, "output"), outer, r.reduce("add", value, (inner,)), (outer,))
   (scheduled,) = schedule((root,), ScheduleTarget(vector_width=4, scalarize_budget=200), names=NameScope())
   assert scheduled.args[3].attrs["axis_type"] == r.AxisType.LOOP
   assert scheduled.args[2].args[2].attrs["axis_type"] == r.AxisType.REDUCE
@@ -156,7 +156,7 @@ def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
     outer = r.range_(1, r.Dense(rows))
     inner = r.range_(2, r.Dense(cols), axis_type=r.AxisType.REDUCE)
     value = r.alu(ProgramOp.MUL, r.index(source, outer * cols + inner), r.const(2.0, dtypes.float64))
-    root = r.stage(r.param("y", rows, dtypes.float64, "output"), outer, r.reduce("add", value, (inner,)), (outer,))
+    root = r.store(r.param("y", rows, dtypes.float64, "output"), outer, r.reduce("add", value, (inner,)), (outer,))
     (scheduled,) = schedule((root,), ScheduleTarget(vector_width=1), names=NameScope())
     assert not any(n.attrs.get("axis_type") == r.AxisType.UNROLL for n in r.toposort((scheduled,)))
 
@@ -177,7 +177,7 @@ def test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit(tmp_
       value = r.reduce("add", r.alu(ProgramOp.SIN, r.index(x, inner)), (inner,))
     else:
       value = r.alu(ProgramOp.SIN, r.index(x, axis))
-    root = r.stage(y, axis, value, (axis,))
+    root = r.store(y, axis, value, (axis,))
     (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=1), names=NameScope()))
     verify_range((expanded,), spec_expanded)
     assert bool(expanded.args[3:]) == (size > 2048)
@@ -196,7 +196,7 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   for i in range(5):
     x, y = r.param(f"x{i}", 2048, dtypes.float64, "input"), r.param(f"y{i}", 2048, dtypes.float64, "output")
     axis = r.range_(i, r.Dense(2048), axis_type=r.AxisType.LOOP)
-    root = r.stage(y, axis, r.alu(ProgramOp.SIN, r.index(x, axis)), (axis,))
+    root = r.store(y, axis, r.alu(ProgramOp.SIN, r.index(x, axis)), (axis,))
     branches.append(r.RangeGraph((x,), (y,), (root,)))
   call = r.RangeNode(
     r.RangeOp.CALL,
@@ -212,11 +212,11 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
     dtype=dtypes.float64,
   )
   axis = r.range_(6, r.Dense(2048))
-  root = r.stage(r.param("y", 2048, dtypes.float64, "output"), axis, r.index(call, axis), (axis,))
+  root = r.store(r.param("y", 2048, dtypes.float64, "output"), axis, r.index(call, axis), (axis,))
   (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=1), names=NameScope()))
   verify_range((expanded,), spec_expanded)
   (call,) = [n for n in r.toposort((expanded,)) if n.op == r.RangeOp.CALL]
-  assert [bool(g.stages[0].args[3:]) for g in call.attrs["branches"]] == [False, False, False, False, True]
+  assert [bool(g.stores[0].args[3:]) for g in call.attrs["branches"]] == [False, False, False, False, True]
 
 
 def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
@@ -233,7 +233,7 @@ def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
     while len(terms) > 1:
       terms = [terms[k] + terms[k + 1] if k + 1 < len(terms) else terms[k] for k in range(0, len(terms), 2)]
     value = r.alu(ProgramOp.SELECT, axis < 2, terms[0], r.const(0.0, dtypes.float64))
-    g = r.RangeGraph((a,), (b,), (r.stage(b, axis, value, (axis,)),))
+    g = r.RangeGraph((a,), (b,), (r.store(b, axis, value, (axis,)),))
     call = r.RangeNode(
       r.RangeOp.CALL,
       (x,),
@@ -260,7 +260,7 @@ def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
       dtype=dtypes.float64,
     )
     out = r.range_(200 + j, r.Dense(12))
-    root = r.stage(y, out, r.index(call, out), (out,))
+    root = r.store(y, out, r.index(call, out), (out,))
     roots.append(r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=root.dtype))
     params.extend((p.buffer(f"x{j}", dtypes.float64, (12,)), p.buffer(f"y{j}", dtypes.float64, (12,))))
   scheduled = schedule(roots, ScheduleTarget(vector_width=4), names=NameScope())
@@ -268,7 +268,7 @@ def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
   verify_range(expanded, spec_expanded)
   maps = [n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL]
   assert [n.attrs["range"].attrs["axis_type"] for n in maps] == [r.AxisType.VECTOR] * 8 + [r.AxisType.LOOP]
-  assert [bool(n.attrs["body"].stages[0].args[3:]) for n in maps] == [False] * 8 + [True]
+  assert [bool(n.attrs["body"].stores[0].args[3:]) for n in maps] == [False] * 8 + [True]
   body = bufferize(
     expanded, (scope := NameScope(buf.attrs["name"] for buf in params)), {buf.attrs["name"]: buf for buf in params}, lanes=LaneBuilder(scope)
   )
@@ -281,7 +281,7 @@ def test_index_folding_keeps_a_loaded_reduction_range_bound() -> None:
   trip = r.alu(ProgramOp.MINIMUM, r.alu(ProgramOp.MAXIMUM, trip, r.const(0)), r.const(8))
   inner = r.range_(2, r.Carried(8, trip=True), trip, axis_type=r.AxisType.REDUCE)
   value = r.reduce("add", r.index(r.param("x", 9, dtypes.float64, "input"), inner + 1), (inner,))
-  root = r.stage(r.param("y", 2, dtypes.float64, "output"), outer, value, (outer,))
+  root = r.store(r.param("y", 2, dtypes.float64, "output"), outer, value, (outer,))
   verify_range(expand_unroll((root,)), spec_expanded)
 
 
@@ -296,7 +296,7 @@ def test_a_compressed_unroll_keeps_a_runtime_call_as_a_read() -> None:
   outer = r.range_(1, r.Dense(2), axis_type=r.AxisType.UNROLL)
   inner = r.range_(2, r.Compressed((0, 2, 3)), outer, axis_type=r.AxisType.UNROLL)
   value = r.reduce("add", r.index(call, inner), (inner,), start=r.index(call, 0))
-  root = r.stage(r.param("y", 2, dtypes.float64, "output"), outer, value, (outer,))
+  root = r.store(r.param("y", 2, dtypes.float64, "output"), outer, value, (outer,))
   expanded = expand_unroll((root,))
   verify_range(expanded, spec_expanded)
   assert call in r.toposort(expanded)

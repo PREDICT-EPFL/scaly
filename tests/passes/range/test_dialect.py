@@ -44,6 +44,6 @@ _FUNCTIONS = {
 def test_each_op_and_domain_prints_after_every_verified_pass(word: str) -> None:
   seen: dict[str, Sequence[RangeNode]] = {}
   lower_function_range(_FUNCTIONS[word](), observe_range=seen.__setitem__)
-  assert list(seen) == ["rangeify", "remove_stage", "schedule", "expand_unroll"]
+  assert list(seen) == ["rangeify", "inline_stores", "schedule", "expand_unroll"]
   text = render_range_assembly(seen["rangeify"])
   assert all(w in text for w in word.split())

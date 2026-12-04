@@ -17,13 +17,13 @@ _SCALAR_OPS = SCALAR_OPS - {ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT, ProgramO
 _UNARY_OPS = UNARY_FN_OPS | {ProgramOp.NEG, ProgramOp.NOT, ProgramOp.ISFINITE, ProgramOp.CAST}
 _COMPARISONS = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
 _LOGIC = frozenset({ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT})
-_STORAGE = frozenset({RangeOp.STAGE, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
+_STORAGE = frozenset({RangeOp.STORE, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 _LOOP_AXES = frozenset({AxisType.LOOP, AxisType.VECTOR, AxisType.UNROLL})
 _REDUCE_AXES = frozenset({AxisType.REDUCE, AxisType.VECTOR, AxisType.UNROLL})
 
 
-def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
-  """Topologically check ``stages`` against ``spec_range`` or ``spec``, then check roots and range scope.
+def verify_range(stores: Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
+  """Topologically check ``stores`` against ``spec_range`` or ``spec``, then check roots and range scope.
 
   After ``expand_unroll``, ``spec_expanded`` also checks that no ``UNROLL`` range is left.
 
@@ -32,8 +32,8 @@ def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None, *, _chec
   if spec is None:
     spec = spec_range
   checked = set() if _checked is None else _checked
-  stages = tuple(stages)
-  order = toposort(stages)
+  stores = tuple(stores)
+  order = toposort(stores)
   reduction_axes = {r for n in order if n.op == RangeOp.REDUCE for r in n.args[2:]}
   for node in order:
     if (
@@ -53,16 +53,16 @@ def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None, *, _chec
       for graph in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
         if graph is not None and id(graph) not in checked:
           checked.add(id(graph))
-          verify_range((*graph.hoisted, *graph.stages), spec, _checked=checked)
+          verify_range((*graph.hoisted, *graph.stores), spec, _checked=checked)
       if "range" in node.attrs:
         rng = node.attrs["range"]
         result = spec.check(rng)
         if result is not None:
           rule, diag = result
           raise VerifyError(f"verify_range: node op=range failed rule {rule.description!r}: {diag}")
-  for node in stages:
-    if node.op != RangeOp.STAGE:
-      raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'stage-roots': root must be a STAGE")
+  for node in stores:
+    if node.op != RangeOp.STORE:
+      raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'store-roots': root must be a STORE")
   buffers: dict[str, RangeNode] = {}
   for node in order:
     if node.op == RangeOp.PARAM and buffers.setdefault(node.attrs["name"], node) is not node:
@@ -166,7 +166,7 @@ def _index_operands(n: RangeNode) -> str | None:
   ):
     return "INDEX source must be a PARAM, storage op, call or table CONST"
   if source.op == RangeOp.PARAM and source.attrs["kind"] != "input":
-    return "INDEX reads an output or private buffer through the STAGE that writes it"
+    return "INDEX reads an output or private buffer through the STORE that writes it"
   if not _is_value(position) or not position.dtype.is_integer:
     return "INDEX position must be an integer value"
   if n.dtype != source.dtype:
@@ -196,7 +196,7 @@ def _control_operands(n: RangeNode) -> str | None:
   buf = buffers[n.attrs["output"]]
   if buf.dtype != n.dtype or buf.attrs["size"] != n.attrs.get("size"):
     return "control result dtype and size must match its selected buffer"
-  if any(a.op not in {RangeOp.PARAM, RangeOp.STAGE, RangeOp.CALL, RangeOp.CARRIED_LOOP} for a in n.args):
+  if any(a.op not in {RangeOp.PARAM, RangeOp.STORE, RangeOp.CALL, RangeOp.CARRIED_LOOP} for a in n.args):
     return "control inputs must be buffers or stored results"
   kind = n.attrs.get("kind")
   if kind not in {"call", "extern", "print", "cond", "loop"}:
@@ -265,13 +265,13 @@ def _control_operands(n: RangeNode) -> str | None:
       for buf in bufs
     ):
       return "nested graph parameters must be input and output PARAM buffers"
-    if len(graph.outputs) != len(graph.stages):
-      return "nested graph must have one stage per output"
-    for buf, root in zip(graph.outputs, graph.stages, strict=True):
-      while root.op == RangeOp.STAGE:
+    if len(graph.outputs) != len(graph.stores):
+      return "nested graph must have one store per output"
+    for buf, root in zip(graph.outputs, graph.stores, strict=True):
+      while root.op == RangeOp.STORE:
         root = root.args[0]
       if root is not buf:
-        return "nested graph stage must write its declared output buffer"
+        return "nested graph store must write its declared output buffer"
     if kind == "cond" and (
       len(graph.inputs) != len(n.args) - 1
       or any(buf.dtype != a.dtype or buf.attrs["size"] != _extent(a) for buf, a in zip(graph.inputs, n.args[1:], strict=True))
@@ -286,7 +286,7 @@ def _control_operands(n: RangeNode) -> str | None:
 
 
 def _extent(n: RangeNode) -> int:
-  while n.op == RangeOp.STAGE:
+  while n.op == RangeOp.STORE:
     n = n.args[0]
   return n.attrs["size"]
 
@@ -306,20 +306,20 @@ def _reduce_operands(n: RangeNode) -> str | None:
   return None
 
 
-def _stage_operands(n: RangeNode) -> str | None:
+def _store_operands(n: RangeNode) -> str | None:
   if len(n.args) < 3:
-    return "STAGE takes dest, position, value and optional ranges"
+    return "STORE takes dest, position, value and optional ranges"
   dest, position, value, *loops = n.args
   if any(r.op == RangeOp.RANGE and isinstance(r.attrs.get("domain"), Carried) and r.attrs.get("axis_type") == AxisType.VECTOR for r in loops):
-    return "a Carried range may be VECTOR only in an unordered REDUCE; a STAGE cannot bind it"
-  if not (dest.op == RangeOp.STAGE or dest.op == RangeOp.PARAM and dest.attrs["kind"] in {"output", "private"}) or dest.dtype != n.dtype:
-    return "STAGE dest must be an output or private PARAM, or a STAGE, of its dtype"
+    return "a Carried range may be VECTOR only in an unordered REDUCE; a STORE cannot bind it"
+  if not (dest.op == RangeOp.STORE or dest.op == RangeOp.PARAM and dest.attrs["kind"] in {"output", "private"}) or dest.dtype != n.dtype:
+    return "STORE dest must be an output or private PARAM, or a STORE, of its dtype"
   if not _is_value(position) or not position.dtype.is_integer:
-    return "STAGE position must be an integer value"
+    return "STORE position must be an integer value"
   if not _is_value(value) or value.dtype != n.dtype:
-    return "STAGE value must be a value of its dtype"
+    return "STORE value must be a value of its dtype"
   if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] not in _LOOP_AXES for r in loops) or len(set(loops)) != len(loops):
-    return "STAGE ranges must be distinct and have AxisType.LOOP, VECTOR or UNROLL"
+    return "STORE ranges must be distinct and have AxisType.LOOP, VECTOR or UNROLL"
   return None
 
 
@@ -354,8 +354,8 @@ def _scalar_operands(n: RangeNode) -> str | None:
 
 
 def _sparse_contract_operands(n: RangeNode) -> str | None:
-  if not n.args or any(a.op != RangeOp.STAGE for a in n.args):
-    return "SPARSE_CONTRACT takes nonempty STAGE regions"
+  if not n.args or any(a.op != RangeOp.STORE for a in n.args):
+    return "SPARSE_CONTRACT takes nonempty STORE regions"
   outer, result = n.attrs.get("outer"), n.attrs.get("result")
   if not isinstance(outer, int) or outer < 0 or not isinstance(result, int) or not 0 <= result < len(n.args):
     return "SPARSE_CONTRACT requires nonnegative 'outer' and a valid 'result' region"
@@ -368,8 +368,8 @@ def _sparse_contract_operands(n: RangeNode) -> str | None:
 
 
 def _scatter_add_operands(n: RangeNode) -> str | None:
-  if len(n.args) != 2 or any(a.op != RangeOp.STAGE or a.dtype != n.dtype for a in n.args):
-    return "SCATTER_ADD takes initialization and update STAGEs of its dtype"
+  if len(n.args) != 2 or any(a.op != RangeOp.STORE or a.dtype != n.dtype for a in n.args):
+    return "SCATTER_ADD takes initialization and update STORE nodes of its dtype"
   if n.args[1].args[0] is not n.args[0]:
     return "SCATTER_ADD updates must write the initialized buffer"
   if n.attrs.get("combine") not in {"add", "set", "max", "min"} or n.attrs.get("mode") not in {"promise_in_bounds", "fill"}:
@@ -379,11 +379,11 @@ def _scatter_add_operands(n: RangeNode) -> str | None:
 
 def _verify_scope(order: Sequence[RangeNode]) -> None:
   """Every range is bound once around its uses: ``free`` holds the ranges a node reads unbound, and
-  ``bound`` those bound inside it, up to the STAGEs it reads, which bind their own."""
+  ``bound`` those bound inside it, up to the STORE nodes it reads, which bind their own."""
   free: dict[RangeNode, set[RangeNode]] = {}
   bound: dict[RangeNode, set[RangeNode]] = {}
   for node in order:
-    if node.op in {RangeOp.REDUCE, RangeOp.STAGE}:
+    if node.op in {RangeOp.REDUCE, RangeOp.STORE}:
       offset = 2 if node.op == RangeOp.REDUCE else 3
       start, *body = node.args[:offset]
       loops = node.args[offset:]
@@ -391,7 +391,7 @@ def _verify_scope(order: Sequence[RangeNode]) -> None:
       if again := inner.intersection(loops):
         uid = min(r.attrs["id"] for r in again)
         raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'range-scope': range {uid} is bound again inside it")
-      bound[node] = set() if node.op == RangeOp.STAGE else bound[start] | inner | set(loops)
+      bound[node] = set() if node.op == RangeOp.STORE else bound[start] | inner | set(loops)
       free[node] = free[start] | (set().union(*(free[a] for a in body)) - set(loops))
       for k, rng in enumerate(loops):
         outer = set().union(*(free[a] for a in rng.args))
@@ -402,9 +402,9 @@ def _verify_scope(order: Sequence[RangeNode]) -> None:
             f"range {rng.attrs['id']} depends on range {uid} bound at the same position or later"
           )
         free[node] |= outer.difference(loops[:k])
-      if node.op == RangeOp.STAGE and free[node]:
+      if node.op == RangeOp.STORE and free[node]:
         uid = min(r.attrs["id"] for r in free[node])
-        raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'range-scope': range {uid} escapes the stage")
+        raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'range-scope': range {uid} escapes the store")
     else:
       bound[node] = set().union(*(bound[a] for a in node.args))
       free[node] = set().union(*(free[a] for a in node.args))
@@ -421,7 +421,7 @@ spec_range = Spec(
     Rule(RangeOp.RANGE, "range-attrs", _range_attrs),
     Rule(RangeOp.INDEX, "index-operands", _index_operands),
     Rule(RangeOp.REDUCE, "reduce-operands", _reduce_operands),
-    Rule(RangeOp.STAGE, "stage-operands", _stage_operands),
+    Rule(RangeOp.STORE, "store-operands", _store_operands),
     Rule(RangeOp.CALL, "call-operands", _control_operands),
     Rule(RangeOp.CARRIED_LOOP, "carried-loop-operands", _control_operands),
     Rule(RangeOp.SPARSE_CONTRACT, "sparse-contract-operands", _sparse_contract_operands),

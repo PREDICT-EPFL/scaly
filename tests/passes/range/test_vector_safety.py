@@ -70,7 +70,7 @@ def test_runtime_index_reverse_keeps_inlined_casts_scalar(tmp_path, range_ir):
     np.testing.assert_allclose(got, expected, rtol=1e-14, atol=1e-14)
 
 
-def test_shared_stage_nests_choose_one_vector_axis(tmp_path):
+def test_shared_store_nests_choose_one_vector_axis(tmp_path):
   from scaly.ir import program as p, range as r
   from scaly.passes.range.bufferize import bufferize
   from scaly.passes.range.expand import expand_unroll
@@ -82,10 +82,10 @@ def test_shared_stage_nests_choose_one_vector_axis(tmp_path):
   i, j = r.range_(1, r.Dense(9)), r.range_(2, r.Dense(9))
   k = r.range_(3, r.Dense(5), axis_type=r.AxisType.REDUCE)
   position = i * 9 + j
-  initial = r.stage(temporary, position, r.const(0.0, dtype), (i, j))
+  initial = r.store(temporary, position, r.const(0.0, dtype), (i, j))
   total = r.reduce("add", r.index(x, i * 5 + k), (k,))
-  updated = r.stage(initial, position, total, (i, j))
-  root = r.stage(y, position, r.index(updated, position), (i, j))
+  updated = r.store(initial, position, total, (i, j))
+  root = r.store(y, position, r.index(updated, position), (i, j))
   root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=dtype)
   stages = expand_unroll(schedule([root], ScheduleTarget(vector_width=4), names=NameScope()))
   params = [p.buffer("x", dtype, (45,)), p.buffer("y", dtype, (81,))]

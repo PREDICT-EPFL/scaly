@@ -13,7 +13,7 @@ import math
 
 from ...ir.match import rewrite
 from ...ir.program import ProgramOp
-from ...ir.range import AxisType, Carried, Compressed, Dense, RangeGraph, RangeNode, RangeOp, alu, const, domain_of, index, length, stage, toposort
+from ...ir.range import AxisType, Carried, Compressed, Dense, RangeGraph, RangeNode, RangeOp, alu, const, domain_of, index, length, store, toposort
 from ..arith import Arith, evaluate, fold
 from .symbolic import is_const, is_table, ranges, rebuild, simplify, static, substitute, values
 
@@ -189,9 +189,9 @@ class _Evaluator:
       return self.arrays[node]
     if node.op == RangeOp.PARAM:
       result = _Buffer(node if node.attrs["kind"] == "input" else None)
-    elif node.op == RangeOp.STAGE:
+    elif node.op == RangeOp.STORE:
       chain, base = [], node
-      while base.op == RangeOp.STAGE and base not in self.arrays:
+      while base.op == RangeOp.STORE and base not in self.arrays:
         chain.append(base)
         base = base.args[0]
       result = self.array(base)
@@ -215,7 +215,7 @@ class _Evaluator:
       updates = []
       update = node.args[1]
       while update is not node.args[0]:
-        if update.op != RangeOp.STAGE:
+        if update.op != RangeOp.STORE:
           raise _Dynamic
         updates.append(update)
         update = update.args[0]
@@ -240,13 +240,13 @@ class _Evaluator:
 
   def graph(self, graph: RangeGraph, inputs: Sequence[_Buffer]) -> list[_Buffer]:
     if (
-      any(s.attrs.get("lowering") in {"block", "opaque"} for s in graph.stages)
+      any(s.attrs.get("lowering") in {"block", "opaque"} for s in graph.stores)
       or self.strict
-      and any(n.dtype.is_floating and n.dtype.bits != 64 for n in toposort(graph.stages))
+      and any(n.dtype.is_floating and n.dtype.bits != 64 for n in toposort(graph.stores))
     ):
       raise _Dynamic
     child = _Evaluator(self.budget, force=self.force, strict=self.strict, inline=self.inline, bindings=dict(zip(graph.inputs, inputs, strict=True)))
-    return [child.array(s) for s in graph.stages]
+    return [child.array(s) for s in graph.stores]
 
   def control(self, node: RangeNode) -> dict[int, _Buffer]:
     stores = self.budget.stores
@@ -356,17 +356,17 @@ def _static_loop(
     return None
   if budget is not None and sum(buf.attrs["size"] for _, buf in node.attrs["outputs"]) > budget:
     return None
-  if any(n.dtype.is_floating and n.dtype.bits != 64 for n in toposort(node.attrs["body"].stages)):
+  if any(n.dtype.is_floating and n.dtype.bits != 64 for n in toposort(node.attrs["body"].stores)):
     return None
-  order = toposort(node.attrs["body"].stages)
+  order = toposort(node.attrs["body"].stores)
   if budget is not None and not any(
     n.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.REDUCE} or n.op == RangeOp.RANGE and isinstance(domain_of(n), Compressed) for n in order
   ):
     cost = 0
     for n in order:
-      if n.op == RangeOp.STAGE:
+      if n.op == RangeOp.STORE:
         count = math.prod(length(domain_of(r)) or 0 for r in n.args[3:])
-        scalar = toposort((n.args[2],), lambda n: () if n.op in {RangeOp.INDEX, RangeOp.STAGE} else n.args)
+        scalar = toposort((n.args[2],), lambda n: () if n.op in {RangeOp.INDEX, RangeOp.STORE} else n.args)
         cost += count * (1 + sum(isinstance(n.op, ProgramOp) for n in scalar))
     if domain.length * max(1, cost) > budget:
       return None
@@ -389,22 +389,22 @@ def _static_loop(
     return None
 
 
-def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
+def expand_unroll(stores: Sequence[RangeNode]) -> list[RangeNode]:
   """Materialize the scalar expansions accepted by ``schedule``."""
   graphs: dict[RangeGraph, RangeGraph] = {}
 
   def graph(g: RangeGraph) -> RangeGraph:
     if g not in graphs:
-      rewritten = run((*g.hoisted, *g.stages), hoisted=len(g.hoisted))
-      graphs[g] = replace(g, hoisted=tuple(rewritten[: len(g.hoisted)]), stages=tuple(rewritten[len(g.hoisted) :]))
+      rewritten = run((*g.hoisted, *g.stores), hoisted=len(g.hoisted))
+      graphs[g] = replace(g, hoisted=tuple(rewritten[: len(g.hoisted)]), stores=tuple(rewritten[len(g.hoisted) :]))
     return graphs[g]
 
   def bind(body: RangeNode, env: dict[RangeNode, RangeNode]) -> RangeNode:
-    closed = {n: n for n in toposort(body.args, lambda n: () if n.op == RangeOp.STAGE else n.args) if n.op == RangeOp.STAGE}
+    closed = {n: n for n in toposort(body.args, lambda n: () if n.op == RangeOp.STORE else n.args) if n.op == RangeOp.STORE}
     return rewrite(body, (), rebuild=rebuild, fixpoint=False, memo={**closed, **env})
 
   def expand(node: RangeNode, evaluator: _Evaluator, reader: _Evaluator, protected: set[RangeNode]) -> RangeNode:
-    args, offset = node.args, 3 if node.op == RangeOp.STAGE else 2
+    args, offset = node.args, 3 if node.op == RangeOp.STORE else 2
     loops = args[offset:]
     expanded = args[0]
 
@@ -471,38 +471,38 @@ def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
             dest = buf
             size = attrs["carry_sizes"][slot] if attrs["kind"] == "loop" and slot < attrs["n_carry"] else buf.attrs["size"]
             for at in range(size):
-              dest = stage(dest, const(at), outputs[slot][at], ())
+              dest = store(dest, const(at), outputs[slot][at], ())
             if not size:
               empty = RangeNode(
                 RangeOp.RANGE, attrs={**attrs["range"].attrs, "domain": Dense(0), "axis_type": AxisType.LOOP}, dtype=attrs["range"].dtype
               )
-              dest = stage(dest, const(0), const(0, buf.dtype), (empty,))
+              dest = store(dest, const(0), const(0, buf.dtype), (empty,))
             invoked[name][slot] = dest
             scalarized.add(dest)
         result = invoked[name][attrs["output"]]
       elif node.op == RangeOp.INDEX:
         source, at = args
-        if is_const(at) and source.op == RangeOp.STAGE and source not in protected and (scalarize or source in scalarized):
+        if is_const(at) and source.op == RangeOp.STORE and source not in protected and (scalarize or source in scalarized):
           try:
             result = evaluator.array(source)[int(at.attrs["value"])]
           except _Dynamic:
             pass
         result = _fold(result)
-      elif node.op in (RangeOp.STAGE, RangeOp.REDUCE):
-        offset = 3 if node.op == RangeOp.STAGE else 2
+      elif node.op in (RangeOp.STORE, RangeOp.REDUCE):
+        offset = 3 if node.op == RangeOp.STORE else 2
         loops = args[offset:]
         deferred = offset == 2 and any(isinstance(domain_of(r), Compressed) and not is_const(r.args[0]) for r in loops)
         if not deferred and any(r.attrs["axis_type"] == AxisType.UNROLL for r in loops):
           result = expand(result, evaluator, reader, protected)
-          if node.op == RangeOp.STAGE:
+          if node.op == RangeOp.STORE:
             scalarized.add(result)
       elif node.op in (RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT) and attrs.get("scalarize"):
         array = _Evaluator(work, force=True, bindings=evaluator.arrays).array(result)
         dest = result.args[result.attrs.get("result", 0)]
-        while dest.op == RangeOp.STAGE:
+        while dest.op == RangeOp.STORE:
           dest = dest.args[0]
         for at in range(dest.attrs["size"]):
-          dest = stage(dest, const(at), array[at], ())
+          dest = store(dest, const(at), array[at], ())
         result = dest
         scalarized.add(result)
       elif isinstance(node.op, ProgramOp) and (scalarize or not node.dtype.is_floating):
@@ -516,8 +516,8 @@ def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
 
   def fold_value(node: RangeNode, protected: set[RangeNode], reader: _Evaluator) -> RangeNode:
     memo: dict[RangeNode, RangeNode] = {}
-    for n in toposort((node,), lambda n: () if n.op == RangeOp.STAGE else n.args):
-      if n.op == RangeOp.STAGE:
+    for n in toposort((node,), lambda n: () if n.op == RangeOp.STORE else n.args):
+      if n.op == RangeOp.STORE:
         memo[n] = n
         continue
       result = _fold(RangeNode(n.op, tuple(memo[a] for a in n.args), n.attrs, dtype=n.dtype))
@@ -527,7 +527,7 @@ def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
         for env in reader.points(reduction.args[2:], {}):
           body = fold_value(bind(reduction.args[1], env), protected, reader)
           result = _fold(alu(op, result, body))
-      if result.op == RangeOp.INDEX and is_const(result.args[1]) and result.args[0].op == RangeOp.STAGE and result.args[0] not in protected:
+      if result.op == RangeOp.INDEX and is_const(result.args[1]) and result.args[0].op == RangeOp.STORE and result.args[0] not in protected:
         try:
           result = reader.array(result.args[0])[int(result.args[1].attrs["value"])]
         except _Dynamic:
@@ -535,4 +535,4 @@ def expand_unroll(stages: Sequence[RangeNode]) -> list[RangeNode]:
       memo[n] = result
     return memo[node]
 
-  return run(stages)
+  return run(stores)

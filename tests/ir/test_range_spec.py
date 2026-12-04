@@ -26,7 +26,7 @@ from scaly.ir.range import (
   param,
   range_,
   reduce,
-  stage,
+  store,
   table,
 )
 from scaly.ir.range_spec import spec_expanded, spec_range, verify_range
@@ -48,9 +48,9 @@ def _valid() -> tuple[RangeNode, ...]:
   t = param("t", 4, f64, "private")
   y = param("y", 4, f64, "output")
   i = range_(1, Dense(4))
-  first = stage(t, i, alu(ProgramOp.SIN, index(x, i * 3)), (i,))
-  # A chained stage: the split pieces of one loop write one buffer in turn.
-  second = stage(first, const(0), const(0.0, f64), ())
+  first = store(t, i, alu(ProgramOp.SIN, index(x, i * 3)), (i,))
+  # A chained store: the split pieces of one loop write one buffer in turn.
+  second = store(first, const(0), const(0.0, f64), ())
   j = range_(2, Dense(4))
   k = range_(3, Compressed((0, 1, 3, 3, 5)), j, axis_type=AxisType.REDUCE)
   picked = index(table(np.array([0, 2, 1, 3, 0], dtype=np.int64)), k)
@@ -58,12 +58,12 @@ def _valid() -> tuple[RangeNode, ...]:
   s = range_(4, SparseSlot(sparse_layout(_PATTERN, "csc")))
   masked = alu(ProgramOp.SELECT, alu(ProgramOp.LT, j, const(2)), total, alu(ProgramOp.CAST, j, dtype=f64))
   z = param("z", _PATTERN.nnz, f64, "output")
-  return stage(y, j, masked, (j,)), stage(z, s, alu(ProgramOp.CAST, s, dtype=f64), (s,))
+  return store(y, j, masked, (j,)), store(z, s, alu(ProgramOp.CAST, s, dtype=f64), (s,))
 
 
-def _rejects(stages: tuple[RangeNode, ...] | RangeNode, op: str, rule: str) -> None:
+def _rejects(stores: tuple[RangeNode, ...] | RangeNode, op: str, rule: str) -> None:
   with pytest.raises(VerifyError, match=rf"^verify_range: .*op={op}\b.*'{rule}'"):
-    verify_range(stages if isinstance(stages, tuple) else (stages,))
+    verify_range(stores if isinstance(stores, tuple) else (stores,))
 
 
 _Y = param("y", 4, f64, "output")
@@ -72,7 +72,7 @@ _R = range_(2, Dense(4), axis_type=AxisType.REDUCE)
 
 
 def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
-  return stage(_Y, position, value, (_I,))
+  return store(_Y, position, value, (_I,))
 
 
 @pytest.mark.parametrize(
@@ -86,12 +86,12 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
     (lambda: _write(RangeNode(RangeOp.CONST, dtype=f64)), "const", "const-attrs"),
     (lambda: _write(RangeNode(RangeOp.CONST, attrs={"value": -7}, dtype=f64)), "const", "const-attrs"),
     (lambda: _write(index(RangeNode(RangeOp.CONST, attrs={"values": b"\0" * 12}, dtype=f64), _I)), "const", "const-attrs"),
-    (lambda: stage(_Y, _I, const(0.0, f64), (range_(1, Dense(-4)),)), "range", "range-attrs"),
-    (lambda: stage(_Y, _I, const(0.0, f64), (range_(1, Compressed((0, 2))),)), "range", "range-attrs"),
-    (lambda: stage(_Y, _I, const(0.0, f64), (_I, range_(3, Compressed((0, 2, 1, 3, 4)), _I))), "range", "range-attrs"),
-    (lambda: stage(_Y, _I, const(0.0, f64), (_I, range_(3, Compressed((0, 1, 2, 3, 4)), const(1.0, f64)))), "range", "range-attrs"),
+    (lambda: store(_Y, _I, const(0.0, f64), (range_(1, Dense(-4)),)), "range", "range-attrs"),
+    (lambda: store(_Y, _I, const(0.0, f64), (range_(1, Compressed((0, 2))),)), "range", "range-attrs"),
+    (lambda: store(_Y, _I, const(0.0, f64), (_I, range_(3, Compressed((0, 2, 1, 3, 4)), _I))), "range", "range-attrs"),
+    (lambda: store(_Y, _I, const(0.0, f64), (_I, range_(3, Compressed((0, 1, 2, 3, 4)), const(1.0, f64)))), "range", "range-attrs"),
     (
-      lambda: stage(
+      lambda: store(
         _Y, _I, const(0.0, f64), (RangeNode(RangeOp.RANGE, (), {"id": -1, "domain": Dense(4), "axis_type": "loop"}, dtype=dtypes.int64),)
       ),
       "range",
@@ -108,11 +108,11 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
       "reduce",
       "reduce-operands",
     ),
-    (lambda: stage(param("x", 4, f64, "input"), _I, const(0.0, f64), (_I,)), "stage", "stage-operands"),
-    (lambda: stage(param("y", 4, dtypes.int64, "output"), _I, const(0.0, f64), (_I,)), "stage", "stage-operands"),
-    (lambda: stage(_Y, alu(ProgramOp.CAST, _I, dtype=f64), const(0.0, f64), (_I,)), "stage", "stage-operands"),
-    (lambda: stage(_Y, _R, const(0.0, f64), (_R,)), "stage", "stage-operands"),
-    (lambda: stage(_Y, const(0), const(0.0, f64), (const(0),)), "stage", "stage-operands"),
+    (lambda: store(param("x", 4, f64, "input"), _I, const(0.0, f64), (_I,)), "store", "store-operands"),
+    (lambda: store(param("y", 4, dtypes.int64, "output"), _I, const(0.0, f64), (_I,)), "store", "store-operands"),
+    (lambda: store(_Y, alu(ProgramOp.CAST, _I, dtype=f64), const(0.0, f64), (_I,)), "store", "store-operands"),
+    (lambda: store(_Y, _R, const(0.0, f64), (_R,)), "store", "store-operands"),
+    (lambda: store(_Y, const(0), const(0.0, f64), (const(0),)), "store", "store-operands"),
     (lambda: _write(RangeNode(ProgramOp.ADD, (const(1.0, f64),), dtype=f64)), "add", "scalar-operands"),
     (lambda: _write(alu(ProgramOp.ADD, const(1.0, f64), const(1))), "add", "scalar-operands"),
     (
@@ -127,55 +127,61 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
     (lambda: _write(alu(ProgramOp.SELECT, alu(ProgramOp.AND, _I, _I), const(1.0, f64), const(0.0, f64))), "and", "scalar-operands"),
     (lambda: _write(alu(ProgramOp.BIT_SELECT, const(1.0, f64), const(0), const(1.0, f64))), "bit_select", "scalar-operands"),
     (lambda: _write(alu(ProgramOp.FLOORDIV, const(1.0, f64), const(2.0, f64))), "floordiv", "scalar-operands"),
-    (lambda: stage(_Y, _I, const(0.0, f64), (_I, range_(5, SparseSlot(None)))), "range", "range-attrs"),  # ty: ignore[invalid-argument-type]
-    (lambda: stage(_Y, _I, const(0.0, f64), (_I, range_(5, Compressed((-1, 2)), _I))), "range", "range-attrs"),
-    (lambda: stage(_Y, _I, const(0.0, f64), (range_(5, "dense"), _I)), "range", "range-attrs"),  # ty: ignore[invalid-argument-type]
+    (lambda: store(_Y, _I, const(0.0, f64), (_I, range_(5, SparseSlot(None)))), "range", "range-attrs"),  # ty: ignore[invalid-argument-type]
+    (lambda: store(_Y, _I, const(0.0, f64), (_I, range_(5, Compressed((-1, 2)), _I))), "range", "range-attrs"),
+    (lambda: store(_Y, _I, const(0.0, f64), (range_(5, "dense"), _I)), "range", "range-attrs"),  # ty: ignore[invalid-argument-type]
     (lambda: _write(RangeNode(RangeOp.INDEX, (param("x", 4, f64, "input"),), dtype=f64)), "index", "index-operands"),
     (lambda: _write(index(param("o", 4, f64, "output"), _I)), "index", "index-operands"),
-    (lambda: RangeNode(RangeOp.STAGE, (_Y, _I), dtype=f64), "stage", "stage-operands"),
-    (lambda: stage(_Y, _I, alu(ProgramOp.CAST, _I, dtype=f64), (_I, _I)), "stage", "stage-operands"),
+    (lambda: RangeNode(RangeOp.STORE, (_Y, _I), dtype=f64), "store", "store-operands"),
+    (lambda: store(_Y, _I, alu(ProgramOp.CAST, _I, dtype=f64), (_I, _I)), "store", "store-operands"),
     (lambda: _write(reduce("add", reduce("add", const(1.0, f64), (_R,)), (_R,))), "reduce", "range-scope"),
-    (lambda: stage(_Y, _I, index(param("y", 8, f64, "input"), _I), (_I,)), "param", "buffer-names"),
-    (lambda: stage(_Y, _I, reduce("add", const(1.0, f64), (_R,)) + alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "stage", "range-scope"),
+    (lambda: store(_Y, _I, index(param("y", 8, f64, "input"), _I), (_I,)), "param", "buffer-names"),
+    (lambda: store(_Y, _I, reduce("add", const(1.0, f64), (_R,)) + alu(ProgramOp.CAST, _R, dtype=f64), (_I,)), "store", "range-scope"),
     (
-      lambda: stage(_Y, const(0), reduce("add", const(1.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I, axis_type=AxisType.REDUCE),)), ()),
-      "stage",
+      lambda: store(_Y, const(0), reduce("add", const(1.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I, axis_type=AxisType.REDUCE),)), ()),
+      "store",
       "range-scope",
     ),
-    (lambda: stage(_Y, _I, const(0.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I), _I)), "stage", "range-scope"),
-    (lambda: index(param("x", 4, f64, "input"), const(0)), "index", "stage-roots"),
+    (lambda: store(_Y, _I, const(0.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I), _I)), "store", "range-scope"),
+    (lambda: index(param("x", 4, f64, "input"), const(0)), "index", "store-roots"),
   ],
 )
 def test_a_malformed_node_names_its_op_and_rule(build: Callable[[], RangeNode], op: str, rule: str) -> None:
   _rejects(build(), op, rule)
 
 
+def test_a_program_store_is_rejected_even_when_its_operands_match_a_range_store() -> None:
+  valid = _write(const(0.0, f64))
+  verify_range((valid,))
+  _rejects(RangeNode(ProgramOp.STORE, valid.args, dtype=valid.dtype), "store", "op-in-dialect")
+
+
 def test_a_phase_spec_adds_its_own_rules() -> None:
   def no_compressed(n: RangeNode) -> str | None:
     return "a Compressed range remains" if isinstance(n.attrs["domain"], Compressed) else None
 
-  stages = _valid()
-  verify_range(stages, spec_range)
+  stores = _valid()
+  verify_range(stores, spec_range)
   with pytest.raises(VerifyError, match="op=range.*'no-compressed'"):
-    verify_range(stages, spec_range.merge(Spec([Rule(RangeOp.RANGE, "no-compressed", no_compressed)])))
+    verify_range(stores, spec_range.merge(Spec([Rule(RangeOp.RANGE, "no-compressed", no_compressed)])))
 
 
 def test_scheduled_axes_verify_until_expansion() -> None:
   i, j = range_(1, Dense(4), axis_type=AxisType.VECTOR), range_(2, Dense(4), axis_type=AxisType.UNROLL)
   x = param("x", 16, f64, "input")
-  stages = (stage(_Y, i, reduce("add", index(x, i * 4 + j), (j,)), (i,)),)
-  verify_range(stages)
+  stores = (store(_Y, i, reduce("add", index(x, i * 4 + j), (j,)), (i,)),)
+  verify_range(stores)
   with pytest.raises(VerifyError, match="op=range.*'expanded'"):
-    verify_range(stages, spec_expanded)
+    verify_range(stores, spec_expanded)
 
 
-def test_lowering_verifies_the_stages_before_bufferizing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lowering_verifies_the_stores_before_bufferizing(monkeypatch: pytest.MonkeyPatch) -> None:
   def rangeify(*args, **kwargs):
     r = range_(1, Dense(4))
-    return [stage(param("y", 4, f64, "output"), r, const(1.0, f64), ())]
+    return [store(param("y", 4, f64, "output"), r, const(1.0, f64), ())]
 
   def bufferize(*args, **kwargs):
-    raise AssertionError("bufferize ran on unverified stages")
+    raise AssertionError("bufferize ran on unverified stores")
 
   monkeypatch.setattr(range_passes, "rangeify", rangeify)
   monkeypatch.setattr(range_passes, "bufferize", bufferize)
@@ -199,7 +205,7 @@ def test_ordered_runtime_sum_rejects_vector_lanes() -> None:
 def test_carried_loop_rejects_vector_lanes(axis_type: AxisType) -> None:
   carry = param("carry", 1, f64, "input")
   result = param("next", 1, f64, "output")
-  graph = RangeGraph((carry,), (result,), (stage(result, const(0), index(carry, 0), ()),))
+  graph = RangeGraph((carry,), (result,), (store(result, const(0), index(carry, 0), ()),))
   output = param("loop_output", 1, f64, "private")
   loop = RangeNode(
     RangeOp.CARRIED_LOOP,

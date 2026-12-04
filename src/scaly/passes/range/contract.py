@@ -10,7 +10,7 @@ import numpy as np
 
 from ...ir.expr import Expr
 from ...ir.program import ProgramOp
-from ...ir.range import AxisType, Compressed, Dense, RangeNode, alu, const, index, param, reduce, scatter_add, sparse_contract, stage, table
+from ...ir.range import AxisType, Compressed, Dense, RangeNode, alu, const, index, param, reduce, scatter_add, sparse_contract, store, table
 from ...ir.types import dtypes
 from ..lowering.plans import SparseProductPlan
 from .symbolic import flat, from_box, unflat
@@ -64,14 +64,14 @@ def _gustavson(self: _Rangeify, node: Expr, read: list) -> RangeNode:
   left_ptr, group = _groups(np.asarray(pa.cols)[plan.left_slots], np.asarray(pb.rows)[plan.right_slots])
   left = self.range(Compressed(left_ptr), _at(group, right))
   work = param(self.private(), max(pa.shape[0], 1), node.type.dtype, "private")
-  clear = stage(work, _at(plan.output_rows, entry), const(0, node.type.dtype), (*outer, entry))
+  clear = store(work, _at(plan.output_rows, entry), const(0, node.type.dtype), (*outer, entry))
   row = _at(plan.left_rows, left)
   av = read[0]((*_batch(batch, a.shape[:-2]), _at(plan.left_slots, left)))
   bv = read[1]((*_batch(batch, b.shape[:-2]), _at(plan.right_slots, right)))
-  update = stage(clear, row, alu(ProgramOp.ADD, index(clear, row), alu(ProgramOp.MUL, av, bv)), (*outer, right, left))
+  update = store(clear, row, alu(ProgramOp.ADD, index(clear, row), alu(ProgramOp.MUL, av, bv)), (*outer, right, left))
   dest = param(self.private(), max(node.type.storage_size, 1), node.type.dtype, "private")
   at = flat(batch, node.shape[:-2]) * pc.nnz + _at(plan.output_writes, entry)
-  write = stage(dest, at, index(update, _at(plan.output_rows, entry)), (*outer, entry))
+  write = store(dest, at, index(update, _at(plan.output_rows, entry)), (*outer, entry))
   return sparse_contract((clear, update, write), outer=len(outer), result=2)
 
 
@@ -105,7 +105,7 @@ def _dot(self: _Rangeify, node: Expr, read: list) -> RangeNode:
     keep = alu(ProgramOp.AND, read[2](ac), read[3](bc))
     value = alu(ProgramOp.SELECT, keep, value, const(0, node.type.dtype))
   dest = param(self.private(), max(node.type.storage_size, 1), node.type.dtype, "private")
-  return sparse_contract((stage(dest, self.position(node, loops), reduce("add", value, (k,)), loops),))
+  return sparse_contract((store(dest, self.position(node, loops), reduce("add", value, (k,)), loops),))
 
 
 def _sampled(self: _Rangeify, node: Expr, read: list) -> RangeNode:
@@ -126,8 +126,8 @@ def _sampled(self: _Rangeify, node: Expr, read: list) -> RangeNode:
   slots = param(self.private(), max(pa.shape[1], 1), dtypes.int64, "private")
   active = np.unique(pb.rows)
   initial = self.range(Dense(len(active)))
-  initialized = stage(slots, _at(active, initial), const(-1), (initial,))
-  filled = stage(initialized, _at(pa.cols, left), left, (*outer, left))
+  initialized = store(slots, _at(active, initial), const(-1), (initial,))
+  filled = store(initialized, _at(pa.cols, left), left, (*outer, left))
   bs = _at(right_slots, right)
   slot = index(filled, _at(pb.rows, bs))
   ac = (*_batch(batch, a.shape[:-2]), alu(ProgramOp.MAXIMUM, slot, const(0)))
@@ -137,8 +137,8 @@ def _sampled(self: _Rangeify, node: Expr, read: list) -> RangeNode:
     keep = alu(ProgramOp.AND, keep, alu(ProgramOp.AND, read[2](ac), read[3](bc)))
   term = alu(ProgramOp.SELECT, keep, alu(ProgramOp.MUL, read[0](ac), read[1](bc)), const(0, node.type.dtype))
   dest = param(self.private(), max(node.type.storage_size, 1), node.type.dtype, "private")
-  write = stage(dest, flat(batch, node.shape[:-2]) * pc.nnz + entry, reduce("add", term, (right,)), (*outer, entry))
-  cleared = stage(filled, _at(pa.cols, left), const(-1), (*outer, left))
+  write = store(dest, flat(batch, node.shape[:-2]) * pc.nnz + entry, reduce("add", term, (right,)), (*outer, entry))
+  cleared = store(filled, _at(pa.cols, left), const(-1), (*outer, left))
   return sparse_contract((filled, write, cleared), outer=len(outer), result=1)
 
 
@@ -168,8 +168,8 @@ def runtime_scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads,
     if fill:
       old = alu(ProgramOp.SELECT, initial < base.size, old, const(0, node.type.dtype))
     dest = param(self.private(), max(base.size + int(fill), 1), node.type.dtype, "private")
-    initialized = stage(dest, initial, old, (initial,))
-    updated = stage(initialized, at, value, (source,))
+    initialized = store(dest, initial, old, (initial,))
+    updated = store(initialized, at, value, (source,))
     result = scatter_add(initialized, updated, combine=node.attrs["combine"], mode=mode)
     return index(result, self.position(node, coords))
 

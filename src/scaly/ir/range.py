@@ -4,7 +4,7 @@ The verify rules are ``ir/range_spec.py`` and the printer is ``ir/text.py``.
 
 A ``RangeNode`` is a frozen, hash-consed ``(op, args, attrs, dtype)`` node, like ``Expr`` and
 ``ProgramNode``, so ``ir/match.py`` rewrites it. A node is a scalar value parameterized by the free
-``RANGE`` nodes below it, except ``STAGE``, which writes a value into a buffer at every point of
+``RANGE`` nodes below it, except ``STORE``, which writes a value into a buffer at every point of
 its ranges. Scalar compute reuses the scalar subset of ``ProgramOp``; ``RangeOp`` adds the rest.
 Integer arithmetic on nodes uses Python's operators and builds nodes without simplifying them.
 """
@@ -33,7 +33,7 @@ class RangeOp(StrEnum):
   RANGE = "range"  # an index variable over a ``RangeDomain``
   INDEX = "index"  # read ``source`` at one flat integer position
   REDUCE = "reduce"  # combine ``body`` over ``ranges`` with ``kind``
-  STAGE = "stage"  # write ``value`` at ``position`` into ``dest`` over ``ranges``
+  STORE = "store"  # write ``value`` at ``position`` into ``dest`` over ``ranges``
   CALL = "call"
   CARRIED_LOOP = "carried_loop"
   SPARSE_CONTRACT = "sparse_contract"
@@ -109,7 +109,7 @@ class RangeNode:
 
   def __new__(cls, op: RangeOp | ProgramOp, args: tuple[RangeNode, ...] = (), attrs: Mapping[str, Any] | None = None, *, dtype: DType) -> RangeNode:
     attrs = attrs or {}
-    key = (op.value, tuple(weakref.ref(a) for a in args), _attrs_key(attrs), dtype)
+    key = (type(op), op.value, tuple(weakref.ref(a) for a in args), _attrs_key(attrs), dtype)
     if (cached := _CACHE.get(key)) is not None:
       return cached
     node = object.__new__(cls)
@@ -155,11 +155,11 @@ class RangeNode:
 
 @dataclass(frozen=True, slots=True)
 class RangeGraph:
-  """A nested graph's parameter buffers, output stages and loop-invariant prologue."""
+  """A nested graph's parameter buffers, output stores and loop-invariant prologue."""
 
   inputs: tuple[RangeNode, ...]
   outputs: tuple[RangeNode, ...]
-  stages: tuple[RangeNode, ...]
+  stores: tuple[RangeNode, ...]
   hoisted: tuple[RangeNode, ...] = ()
 
 
@@ -208,9 +208,9 @@ def identity(kind: str, dtype: DType) -> RangeNode:
   return const(-math.inf if kind == "max" else math.inf, dtype)
 
 
-def stage(dest: RangeNode, position: RangeNode, value: RangeNode, ranges: Iterable[RangeNode]) -> RangeNode:
+def store(dest: RangeNode, position: RangeNode, value: RangeNode, ranges: Iterable[RangeNode]) -> RangeNode:
   """Write ``value`` at ``position`` of ``dest``'s buffer at every point of ``ranges``, outermost first."""
-  return RangeNode(RangeOp.STAGE, (dest, position, value, *ranges), dtype=value.dtype)
+  return RangeNode(RangeOp.STORE, (dest, position, value, *ranges), dtype=value.dtype)
 
 
 def sparse_contract(regions: Iterable[RangeNode], *, outer: int = 0, result: int = 0) -> RangeNode:

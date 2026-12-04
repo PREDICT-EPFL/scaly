@@ -1,9 +1,9 @@
 """The Range IR loop compiler, built beside the default lowering, and its entry point ``lower_function_range``.
 
 Internal: nothing public calls it, and tests reach it with ``pytest --range-ir``. A function's
-normalized expressions become Range IR stages (``rangeify``), inexpensive private stages are
-substituted at their reads (``remove_stage``), each range is vectorized, scalarized or looped
-(``schedule``), scalarized ranges are written out (``expand_unroll``), the stages become one program
+normalized expressions become Range IR stores (``rangeify``), inexpensive private stores are
+substituted at their reads (``inline_stores``), each range is vectorized, scalarized or looped
+(``schedule``), scalarized ranges are written out (``expand_unroll``), the stores become one program
 procedure (``bufferize``), and the program passes that prepare C finish it.
 """
 
@@ -36,7 +36,7 @@ from ..program.scalarize import _fold_reorders
 from .bufferize import bufferize
 from .expand import expand_unroll
 from .rangeify import Unsupported, rangeify
-from .remove_stage import remove_stage
+from .inline_stores import inline_stores
 from .schedule import ScheduleTarget, schedule
 
 
@@ -54,7 +54,7 @@ def lower_function_range(
 ) -> ProgramNode:
   """Lower ``fun`` into a verified ``PROGRAM`` through Range IR, as ``lower_function`` does by default.
 
-  ``observe_range`` sees the stages after each Range IR pass, under the pass's name.
+  ``observe_range`` sees the stores after each Range IR pass, under the pass's name.
   ``vector_width`` and ``frame_budget`` describe the target ``schedule`` chooses for. ``fold_reorders`` permits the renderer to fold callee boundary reorders.
   """
   target = ScheduleTarget(vector_width=vector_width, frame_budget=frame_budget)
@@ -97,7 +97,7 @@ def lower_function_range(
       p.buffer(name, e.type.dtype, e.type.storage_shape or (1,))
       for name, e in zip((*inputs, *outputs), (*normalized.inputs, *normalized.outputs), strict=True)
     ]
-    stages = rangeify(
+    stores = rangeify(
       normalized,
       inputs,
       outputs,
@@ -108,23 +108,23 @@ def lower_function_range(
       argument_support=arguments,
       specialize=specialize,
     )
-    stages = [RangeNode(s.op, s.args, {**s.attrs, "auto_scalarize": original is not fun}, dtype=s.dtype) for s in stages]
+    stores = [RangeNode(s.op, s.args, {**s.attrs, "auto_scalarize": original is not fun}, dtype=s.dtype) for s in stores]
     if observe_range is not None and original is fun:
-      observe_range("rangeify", stages)
-    verify_range(stages)
-    stages = remove_stage(stages)
+      observe_range("rangeify", stores)
+    verify_range(stores)
+    stores = inline_stores(stores)
     if observe_range is not None and original is fun:
-      observe_range("remove_stage", stages)
-    verify_range(stages)
-    stages = schedule(stages, target, names=scope)
+      observe_range("inline_stores", stores)
+    verify_range(stores)
+    stores = schedule(stores, target, names=scope)
     if observe_range is not None and original is fun:
-      observe_range("schedule", stages)
-    verify_range(stages)
-    stages = expand_unroll(stages)
+      observe_range("schedule", stores)
+    verify_range(stores)
+    stores = expand_unroll(stores)
     if observe_range is not None and original is fun:
-      observe_range("expand_unroll", stages)
-    verify_range(stages, spec_expanded)
-    body = bufferize(stages, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes)
+      observe_range("expand_unroll", stores)
+    verify_range(stores, spec_expanded)
+    body = bufferize(stores, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes)
     for stmt in walk_program(p.block(*body)):
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
         callee, arguments = functions[stmt.attrs["callee"]]
