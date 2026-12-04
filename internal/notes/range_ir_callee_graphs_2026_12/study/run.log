@@ -1,0 +1,241 @@
+2026-12-04T21:40:22+01:00
+0.97 2.98 3.90 1/875 2400374
+pid 2400352's current affinity list: 0-15
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
++ [[ fatrop == unbumpercars ]]
++ local name=fatrop
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py fatrop /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/fatrop --repetitions 5
+{"scaly_path": "/tmp/scaly-range-ir-570-main.HXVdFG/src/scaly/__init__.py", "symbol": "bench_entry", "lanes": "auto", "kernel": "hess", "december": false, "guard": false, "box_bounds": false, "historical_affine": false, "omit_pass": null, "input_shapes": [[1089], [39], [], [1089]], "output_shapes": [[25, 43, 42], [40, 39]], "input_data_sha256": "6903c07d87ae8f96cb2ce0d9d4a1ec6e82b6cb139743535fed5f33f13a135fa9", "source_bytes": 517924, "source_sha256": "d5bc3ae9ae603e481107cc1b202eb37caa59a68eb7744205e456adea05ec248b", "workspace": 624448, "workspace_unit": "bytes"}
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/fatrop CasADi max absolute error 1.07e-14
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/fatrop process 1: 4644.127 us
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/fatrop process 2: 4648.104 us
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/fatrop process 3: 4646.561 us
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/fatrop process 4: 4649.116 us
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/fatrop process 5: 4657.041 us
++ [[ fatrop == unbumpercars ]]
++ local name=fatrop
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py fatrop /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/fatrop --repetitions 5
+{"scaly_path": "/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/src/scaly/__init__.py", "symbol": "bench_entry", "lanes": "auto", "kernel": "hess", "december": false, "guard": false, "box_bounds": false, "historical_affine": false, "omit_pass": null, "input_shapes": [[1089], [39], [], [1089]], "output_shapes": [[25, 43, 42], [40, 39]], "input_data_sha256": "6903c07d87ae8f96cb2ce0d9d4a1ec6e82b6cb139743535fed5f33f13a135fa9", "source_bytes": 237945, "source_sha256": "1b9b2adc8422db74b0b85b6b1d977fe067a641bbf28df4afc670b0a8c5ee0fe2", "workspace": 548608, "workspace_unit": "bytes"}
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/fatrop CasADi max absolute error 1.02e-14
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/fatrop process 1: 623.305 us
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/fatrop process 2: 620.851 us
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/fatrop process 3: 625.213 us
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/fatrop process 4: 620.179 us
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/fatrop process 5: 621.732 us
++ [[ mapped == unbumpercars ]]
++ local name=matvec/gcc-13/mapped
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py mapped /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/mapped --repetitions 5 --compiler gcc-13
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/mapped process 1: 26498.89 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/mapped process 2: 26726.29 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/mapped process 3: 26468.93 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/mapped process 4: 26453.82 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/mapped process 5: 26473.13 ns
++ [[ mapped == unbumpercars ]]
++ local name=matvec/gcc-13/mapped
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py mapped /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/mapped --repetitions 5 --compiler gcc-13
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/mapped process 1: 30550.44 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/mapped process 2: 30745.08 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/mapped process 3: 30592.39 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/mapped process 4: 30464.67 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/mapped process 5: 30639.51 ns
++ [[ explicit_product == unbumpercars ]]
++ local name=matvec/gcc-13/explicit_product
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py explicit_product /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/explicit_product --repetitions 5 --compiler gcc-13
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/explicit_product process 1: 129220.46 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/explicit_product process 2: 106583.34 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/explicit_product process 3: 121242.56 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/explicit_product process 4: 126941.19 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/gcc-13/explicit_product process 5: 127485.86 ns
++ [[ explicit_product == unbumpercars ]]
++ local name=matvec/gcc-13/explicit_product
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py explicit_product /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/explicit_product --repetitions 5 --compiler gcc-13
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/explicit_product process 1: 30438.16 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/explicit_product process 2: 30404.56 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/explicit_product process 3: 30410.48 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/explicit_product process 4: 30415.66 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/gcc-13/explicit_product process 5: 30465.95 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/gcc-13/4
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/4 --repetitions 5 --compiler gcc-13 --lanes 4
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/4 process 1: 117.91 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/4 process 2: 117.91 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/4 process 3: 119.75 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/4 process 4: 117.84 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/4 process 5: 119.70 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/gcc-13/4
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/4 --repetitions 5 --compiler gcc-13 --lanes 4
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/4 process 1: 115.93 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/4 process 2: 116.48 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/4 process 3: 117.26 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/4 process 4: 115.53 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/4 process 5: 117.27 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/gcc-13/8
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/8 --repetitions 5 --compiler gcc-13 --lanes 8
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/8 process 1: 312.32 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/8 process 2: 313.30 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/8 process 3: 312.81 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/8 process 4: 314.66 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/8 process 5: 316.39 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/gcc-13/8
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/8 --repetitions 5 --compiler gcc-13 --lanes 8
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/8 process 1: 338.36 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/8 process 2: 338.60 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/8 process 3: 338.31 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/8 process 4: 338.46 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/8 process 5: 350.74 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/gcc-13/auto
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/auto --repetitions 5 --compiler gcc-13 --lanes auto
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/auto process 1: 118.37 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/auto process 2: 117.89 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/auto process 3: 117.87 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/auto process 4: 117.90 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/gcc-13/auto process 5: 118.05 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/gcc-13/auto
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/auto --repetitions 5 --compiler gcc-13 --lanes auto
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/auto process 1: 115.86 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/auto process 2: 116.12 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/auto process 3: 154.19 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/auto process 4: 115.57 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/gcc-13/auto process 5: 115.55 ns
++ [[ mapped == unbumpercars ]]
++ local name=matvec/clang-20/mapped
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py mapped /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/mapped --repetitions 5 --compiler clang-20
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/mapped process 1: 26522.10 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/mapped process 2: 26566.96 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/mapped process 3: 26585.06 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/mapped process 4: 26552.11 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/mapped process 5: 26581.23 ns
++ [[ mapped == unbumpercars ]]
++ local name=matvec/clang-20/mapped
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py mapped /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/mapped --repetitions 5 --compiler clang-20
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/mapped process 1: 30311.65 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/mapped process 2: 30268.60 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/mapped process 3: 30280.89 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/mapped process 4: 30509.15 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/mapped process 5: 30279.77 ns
++ [[ explicit_product == unbumpercars ]]
++ local name=matvec/clang-20/explicit_product
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py explicit_product /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/explicit_product --repetitions 5 --compiler clang-20
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/explicit_product process 1: 179926.31 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/explicit_product process 2: 169947.36 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/explicit_product process 3: 166018.48 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/explicit_product process 4: 188699.49 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/matvec/clang-20/explicit_product process 5: 183997.64 ns
++ [[ explicit_product == unbumpercars ]]
++ local name=matvec/clang-20/explicit_product
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py explicit_product /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/explicit_product --repetitions 5 --compiler clang-20
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/explicit_product process 1: 30359.84 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/explicit_product process 2: 30122.42 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/explicit_product process 3: 30283.75 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/explicit_product process 4: 30294.36 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/matvec/clang-20/explicit_product process 5: 30171.88 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/clang-20/4
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/4 --repetitions 5 --compiler clang-20 --lanes 4
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/4 process 1: 118.74 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/4 process 2: 119.14 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/4 process 3: 118.89 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/4 process 4: 121.02 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/4 process 5: 118.72 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/clang-20/4
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/4 --repetitions 5 --compiler clang-20 --lanes 4
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/4 process 1: 123.52 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/4 process 2: 124.08 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/4 process 3: 123.52 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/4 process 4: 124.24 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/4 process 5: 128.40 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/clang-20/8
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/8 --repetitions 5 --compiler clang-20 --lanes 8
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/8 process 1: 297.52 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/8 process 2: 298.09 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/8 process 3: 296.86 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/8 process 4: 297.77 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/8 process 5: 298.61 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/clang-20/8
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/8 --repetitions 5 --compiler clang-20 --lanes 8
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/8 process 1: 176.27 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/8 process 2: 177.13 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/8 process 3: 177.63 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/8 process 4: 176.16 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/8 process 5: 176.16 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/clang-20/auto
++ shift
++ taskset -c 3 uv run --project /tmp/scaly-range-ir-570-main.HXVdFG --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/auto --repetitions 5 --compiler clang-20 --lanes auto
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/auto process 1: 122.05 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/auto process 2: 119.60 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/auto process 3: 119.03 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/auto process 4: 121.51 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/gram/clang-20/auto process 5: 130.00 ns
++ [[ gram == unbumpercars ]]
++ local name=gram/clang-20/auto
++ shift
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d --no-sync /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/internal/notes/range_ir_schedule_2026_12/measure.py gram /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/auto --repetitions 5 --compiler clang-20 --lanes auto
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/auto process 1: 124.70 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/auto process 2: 123.66 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/auto process 3: 123.96 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/auto process 4: 124.20 ns
+/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/gram/clang-20/auto process 5: 123.49 ns
++ [[ unbumpercars == unbumpercars ]]
++ local dest=/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/sweep/unbumpercars/unbumpercars.csv
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads unbumpercars --sizes 8 --backends scaly --repetitions 5 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/sweep/unbumpercars/unbumpercars.csv
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/sweep/unbumpercars/unbumpercars.csv
++ taskset -c 3 uv run --no-sync python -c '
+import csv, sys
+with open(sys.argv[1]) as stream:
+  rows = list(csv.DictReader(stream))
+assert len(rows) == int(sys.argv[2]) and all(r["runtime_status"] == "ok" for r in rows), rows
+' /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/main/sweep/unbumpercars/unbumpercars.csv 5
++ [[ unbumpercars == unbumpercars ]]
++ local dest=/home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/sweep/unbumpercars/unbumpercars.csv
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads unbumpercars --sizes 8 --backends scaly --repetitions 5 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/sweep/unbumpercars/unbumpercars.csv
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/sweep/unbumpercars/unbumpercars.csv
++ taskset -c 3 uv run --no-sync python -c '
+import csv, sys
+with open(sys.argv[1]) as stream:
+  rows = list(csv.DictReader(stream))
+assert len(rows) == int(sys.argv[2]) and all(r["runtime_status"] == "ok" for r in rows), rows
+' /home/ted/.t3/worktrees/scaly/ted-9c06484a-98b4514217592b7d/benchmarks/results/range-ir-570/full/branch/sweep/unbumpercars/unbumpercars.csv 5
+1.07 2.35 3.55 1/875 2402896
+2026-12-04T21:42:26+01:00
+Wall time: 124s
