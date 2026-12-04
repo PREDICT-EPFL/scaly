@@ -1,0 +1,23 @@
+{
+  "head": "9c7f7fd082ad2c1626b992a728367b35cca105fa",
+  "inline_stores_source": "working tree",
+  "inline_stores_diff": "diff --git a/src/scaly/passes/range/inline_stores.py b/src/scaly/passes/range/inline_stores.py\nindex c9f74f84..0ed3d7ae 100644\n--- a/src/scaly/passes/range/inline_stores.py\n+++ b/src/scaly/passes/range/inline_stores.py\n@@ -72,9 +72,9 @@ def _read(store: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode\n   return value\n \n \n-def _cost(value: RangeNode) -> float:\n+def _cost(value: RangeNode, position: RangeNode) -> float:\n   cost = 0\n-  for node in toposort((value,), lambda n: () if n.op == RangeOp.INDEX else _scalar_args(n)):\n+  for node in toposort((value,), _scalar_args, done=toposort((position,), _scalar_args)):\n     if node.op == RangeOp.REDUCE or node.op in _EXPENSIVE or node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):\n       return math.inf\n     if isinstance(node.op, RangeOp):\n@@ -144,13 +144,14 @@ def inline_stores(stores: Sequence[RangeNode]) -> list[RangeNode]:\n         can = dest.attrs[\"kind\"] == \"private\" and node not in whole and node not in roots and bool(reads)\n         can = can and all(_box(piece.args[1], piece.args[3:]) is not None for piece in pieces)\n         if can:\n-          bodies = [piece.args[2] for piece in pieces]\n-          always = all(body.op in (RangeOp.CONST, RangeOp.INDEX) or body.dtype.is_bool for body in bodies)\n           once = len(reads) == 1 and _box(reads[0][1].args[1], reads[0][2]) is not None\n-          cost = sum(_cost(body) for body in bodies) + len(pieces) - 1\n-          count = sum(_trips(loops) for _, _, loops in reads)\n-          stored = sum(_trips(piece.args[3:]) for piece in pieces)\n-          can = once or cost < math.inf and (always or cost * max(count - stored, 0) < _MEMORY_COST * (stored + count))\n+          if not once:\n+            body = pieces[0].args[2]\n+            always = len(pieces) == 1 and (body.op in (RangeOp.CONST, RangeOp.INDEX) or body.dtype.is_bool)\n+            cost = max(_cost(_read(result, read.args[1], memo), read.args[1]) for _, read, _ in reads)\n+            count = sum(_trips(loops) for _, _, loops in reads)\n+            stored = sum(_trips(piece.args[3:]) for piece in pieces)\n+            can = cost < math.inf and (always or cost * max(count - stored, 0) < _MEMORY_COST * stored)\n         eligible[node] = can\n       elif node.op == RangeOp.INDEX and eligible.get(node.args[0], False):\n         result = _read(args[0], args[1], memo)\n",
+  "kernel": "ctdt_scaly_problem_N8_walls_hess_lower",
+  "vector_width": 4,
+  "counting": "Unique terminal private store chains and unique SELECT nodes per inline_stores invocation, including nested graphs. A chain is inlined when its destination has no remaining store. SELECT conditions must be EQ and contain both division and modulo by 68, as coordinate recovery emits.",
+  "totals": {
+    "multi_piece_private_stores_before": 2,
+    "multi_piece_private_stores_inlined": 0,
+    "coordinate_selects_before": 0,
+    "coordinate_selects_after": 0
+  },
+  "calls": [
+    {
+      "multi_piece_private_stores_before": 2,
+      "multi_piece_private_stores_inlined": 0,
+      "inlined_stores": [],
+      "coordinate_selects_before": 0,
+      "coordinate_selects_after": 0
+    }
+  ]
+}

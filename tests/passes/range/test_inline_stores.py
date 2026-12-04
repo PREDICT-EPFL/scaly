@@ -232,12 +232,22 @@ def _read_over_rows(staged: RangeNode, size: int, rows: int) -> RangeNode:
   return r.store(r.param("y", rows * size, sc.dtypes.float64, "output"), row * size + column, value, (row, column))
 
 
-def test_a_store_in_pieces_is_never_inlined_across_a_loop() -> None:
+@pytest.mark.parametrize("rows", [2, 16])
+def test_a_store_in_pieces_is_never_inlined_across_a_loop(rows: int) -> None:
   first, second = r.range_(1, r.Dense(4)), r.range_(2, r.Dense(4))
   private = r.param("t", 8, sc.dtypes.float64, "private")
   head = r.store(private, first, r.index(r.param("a", 4, sc.dtypes.float64, "input"), first), (first,))
   pieces = r.store(head, second + 4, r.index(r.param("b", 4, sc.dtypes.float64, "input"), second), (second,))
-  (rewritten,) = inline_stores((_read_over_rows(pieces, 8, 16),))
+  (rewritten,) = inline_stores((_read_over_rows(pieces, 8, rows),))
+  assert pieces in toposort((rewritten,))
+
+
+def test_decoding_gapped_store_coordinates_is_not_free() -> None:
+  outer, first, second = [r.range_(k, r.Dense(n)) for k, n in enumerate((3, 4, 3), start=1)]
+  private = r.param("t", 21, sc.dtypes.float64, "private")
+  head = r.store(private, outer * 7 + first, r.index(r.param("a", 4, sc.dtypes.float64, "input"), first), (outer, first))
+  pieces = r.store(head, outer * 7 + second + 4, r.index(r.param("b", 3, sc.dtypes.float64, "input"), second), (outer, second))
+  (rewritten,) = inline_stores((_read_over_rows(pieces, 21, 2),))
   assert pieces in toposort((rewritten,))
 
 

@@ -72,9 +72,9 @@ def _read(store: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode
   return value
 
 
-def _cost(value: RangeNode) -> float:
+def _cost(value: RangeNode, position: RangeNode) -> float:
   cost = 0
-  for node in toposort((value,), lambda n: () if n.op == RangeOp.INDEX else _scalar_args(n)):
+  for node in toposort((value,), _scalar_args, done=toposort((position,), _scalar_args)):
     if node.op == RangeOp.REDUCE or node.op in _EXPENSIVE or node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
       return math.inf
     if isinstance(node.op, RangeOp):
@@ -144,13 +144,14 @@ def inline_stores(stores: Sequence[RangeNode]) -> list[RangeNode]:
         can = dest.attrs["kind"] == "private" and node not in whole and node not in roots and bool(reads)
         can = can and all(_box(piece.args[1], piece.args[3:]) is not None for piece in pieces)
         if can:
-          bodies = [piece.args[2] for piece in pieces]
-          always = all(body.op in (RangeOp.CONST, RangeOp.INDEX) or body.dtype.is_bool for body in bodies)
           once = len(reads) == 1 and _box(reads[0][1].args[1], reads[0][2]) is not None
-          cost = sum(_cost(body) for body in bodies) + len(pieces) - 1
-          count = sum(_trips(loops) for _, _, loops in reads)
-          stored = sum(_trips(piece.args[3:]) for piece in pieces)
-          can = once or cost < math.inf and (always or cost * max(count - stored, 0) < _MEMORY_COST * (stored + count))
+          if not once:
+            body = pieces[0].args[2]
+            always = len(pieces) == 1 and (body.op in (RangeOp.CONST, RangeOp.INDEX) or body.dtype.is_bool)
+            cost = max(_cost(_read(result, read.args[1], memo), read.args[1]) for _, read, _ in reads)
+            count = sum(_trips(loops) for _, _, loops in reads)
+            stored = sum(_trips(piece.args[3:]) for piece in pieces)
+            can = cost < math.inf and (always or cost * max(count - stored, 0) < _MEMORY_COST * stored)
         eligible[node] = can
       elif node.op == RangeOp.INDEX and eligible.get(node.args[0], False):
         result = _read(args[0], args[1], memo)
