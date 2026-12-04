@@ -42,8 +42,7 @@ def _verified(monkeypatch: pytest.MonkeyPatch) -> list[tuple[RangeNode, ...]]:
   verify = range_spec.verify_range
 
   def spy(stores, *args, **kwargs):
-    stores = (*stores.hoisted, *stores.stores) if isinstance(stores, RangeGraph) else tuple(stores)
-    seen.append(stores)
+    seen.append((*stores.hoisted, *stores.stores) if isinstance(stores, RangeGraph) else tuple(stores))
     return verify(stores, *args, **kwargs)
 
   monkeypatch.setattr(range_spec, "verify_range", spy)

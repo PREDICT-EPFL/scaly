@@ -61,6 +61,7 @@ from .index_map import fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
 from .symbolic import bounds, evaluate, flat, from_box, is_table, ranges, simplify, static, substitute, unflat, values
 
+type Graphs = dict[tuple[ConcreteFunction, tuple[Support, ...] | None, frozenset[int] | None], RangeGraph]
 type Coords = tuple[RangeNode, ...]
 type Reader = Callable[[Coords], RangeNode]
 type Reads = list[tuple[Expr, Coords | None]]
@@ -110,11 +111,12 @@ def rangeify(
   scalarize: bool = False,
   argument_support: tuple[Support, ...] | None = None,
   specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str] | None = None,
-) -> list[RangeNode]:
+  graphs: Graphs | None = None,
+) -> RangeGraph:
   """The store writing each output of ``fun``; every other store precedes them through their reads."""
-  return _Rangeify(fun, inputs, private, symbols or {}, residuals, scalarize=scalarize, argument_support=argument_support, specialize=specialize).run(
-    outputs
-  )
+  return _Rangeify(
+    fun, inputs, private, symbols or {}, residuals, scalarize=scalarize, argument_support=argument_support, specialize=specialize, graphs=graphs
+  ).run(outputs)
 
 
 class _Rangeify:
@@ -129,8 +131,12 @@ class _Rangeify:
     scalarize: bool = True,
     argument_support: tuple[Support, ...] | None = None,
     specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str] | None = None,
+    graphs: Graphs | None = None,
+    varying: frozenset[int] | None = None,
   ) -> None:
     self.fun, self.private = fun, private
+    self.argument_support, self.varying = argument_support, varying
+    self.graphs = {} if graphs is None else graphs
     self.scalarize = (
       scalarize
       and fun._effective_lowering not in {"block", "opaque"}
@@ -162,7 +168,8 @@ class _Rangeify:
       if node.op in _CONTROL:
         self.used.setdefault(invocation_key(node), []).append(node)
 
-  def run(self, names: Sequence[str], exprs: Sequence[Expr] | None = None, layouts: Sequence[object] | None = None) -> list[RangeNode]:
+  def run(self, names: Sequence[str], exprs: Sequence[Expr] | None = None, layouts: Sequence[object] | None = None) -> RangeGraph:
+    hoisted = self.hoist() if exprs is None and self.varying is not None else ()
     exprs = self.fun.outputs if exprs is None else exprs
     layouts = self.fun.output_tree.layouts if layouts is None else layouts
     requests: dict[Expr, list[Coords | None]] = {}
@@ -203,19 +210,14 @@ class _Rangeify:
         else:
           self.values[node, coords] = value
     roots = [self.split(store(dest, position, self.read(expr, coords), ranges_)) for dest, position, expr, coords, ranges_ in writes]
-    return [
-      RangeNode(
-        s.op,
-        s.args,
-        {
-          **s.attrs,
-          "lowering": self.fun._effective_lowering,
-          "sparse": expr.type.pattern is not None or any(a.type.pattern is not None for a in self.fun.inputs),
-        },
-        dtype=s.dtype,
-      )
-      for s, expr in zip(roots, exprs, strict=True)
-    ]
+    return RangeGraph(
+      tuple(buf for buf, _ in self.params.values()),
+      tuple(dest for dest, *_ in writes),
+      tuple(roots),
+      hoisted,
+      lowering=self.fun._effective_lowering,
+      sparse=any(e.type.pattern is not None for e in (*exprs, *self.fun.inputs)),
+    )
 
   def layout_position(self, node: Expr, coords: Coords, layout: object) -> RangeNode:
     if node.type.pattern is None:
@@ -235,45 +237,54 @@ class _Rangeify:
     return self.materialized[key]
 
   def nested(self, fun: ConcreteFunction, varying: set[int] | None = None, argument_support: tuple[Support, ...] | None = None) -> RangeGraph:
-    fun = _normalize_function(fun, residuals=fun in self.residuals)
-    inputs = [self.private() for _ in fun.inputs]
-
-    def compiler() -> _Rangeify:
-      child = _Rangeify(fun, inputs, self.private, self.symbols, self.residuals, argument_support=argument_support, specialize=self.specialize)
-      child.params = {expr: (buf, _canonical_layout(expr)) for expr, (buf, _) in child.params.items()}
-      return child
-
-    child = compiler()
-    hoisted: tuple[RangeNode, ...] = ()
-    if varying is not None:
-      varying_inputs = {fun.inputs[i] for i in varying}
-      dependent: dict[Expr, bool] = {}
-      effect: dict[Expr, bool] = {}
-      for expr in fun.nodes:
-        dependent[expr] = expr in varying_inputs or any(dependent[a] for a in expr.args)
-        effect[expr] = self.effectful(expr) or any(effect[a] for a in expr.args)
-      invariants = list(
-        dict.fromkeys(
-          a
-          for expr in fun.nodes
-          if dependent[expr]
-          for a in expr.args
-          if not dependent[a] and not effect[a] and a.op not in (ExprOp.INPUT, ExprOp.CONST)
-        )
+    key = fun, argument_support, None if varying is None else frozenset(varying)
+    if key not in self.graphs:
+      normalized = _normalize_function(fun, residuals=fun in self.residuals)
+      child = _Rangeify(
+        normalized,
+        [self.private() for _ in normalized.inputs],
+        self.private,
+        self.symbols,
+        self.residuals,
+        argument_support=argument_support,
+        specialize=self.specialize,
+        graphs=self.graphs,
+        varying=key[2],
       )
-      invariants += [
-        e for e in fun.outputs if not dependent[e] and not effect[e] and e.op not in (ExprOp.INPUT, ExprOp.CONST) and e not in invariants
-      ]
-      if invariants:
-        hoisted = tuple(compiler().run([self.private() for _ in invariants], invariants, [_canonical_layout(e) for e in invariants]))
-        child.bound = dict(zip(invariants, hoisted, strict=True))
-    stores = tuple(child.run([self.private() for _ in fun.outputs], layouts=[_canonical_layout(e) for e in fun.outputs]))
-    outputs = []
-    for s in stores:
-      while s.op == RangeOp.STORE:
-        s = s.args[0]
-      outputs.append(s)
-    return RangeGraph(tuple(buf for buf, _ in child.params.values()), tuple(outputs), stores, hoisted)
+      child.params = {expr: (buf, _canonical_layout(expr)) for expr, (buf, _) in child.params.items()}
+      self.graphs[key] = child.run([self.private() for _ in normalized.outputs], layouts=[_canonical_layout(e) for e in normalized.outputs])
+    return self.graphs[key]
+
+  def hoist(self) -> tuple[RangeNode, ...]:
+    assert self.varying is not None
+    varying_inputs = {self.fun.inputs[i] for i in self.varying}
+    dependent: dict[Expr, bool] = {}
+    effect: dict[Expr, bool] = {}
+    for expr in self.fun.nodes:
+      dependent[expr] = expr in varying_inputs or any(dependent[a] for a in expr.args)
+      effect[expr] = self.effectful(expr) or any(effect[a] for a in expr.args)
+    invariants = list(
+      dict.fromkeys(
+        a
+        for expr in self.fun.nodes
+        if dependent[expr]
+        for a in expr.args
+        if not dependent[a] and not effect[a] and a.op not in (ExprOp.INPUT, ExprOp.CONST)
+      )
+    )
+    invariants += [
+      e for e in self.fun.outputs if not dependent[e] and not effect[e] and e.op not in (ExprOp.INPUT, ExprOp.CONST) and e not in invariants
+    ]
+    if not invariants:
+      return ()
+    prologue = self.run([self.private() for _ in invariants], invariants, [_canonical_layout(e) for e in invariants])
+    self.bound = dict(zip(invariants, prologue.stores, strict=True))
+    self.plans.clear()
+    self.staged.clear()
+    self.held.clear()
+    self.values.clear()
+    self.materialized.clear()
+    return prologue.stores
 
   def effectful(self, node: Expr) -> bool:
     if node.op in (ExprOp.PRINT, ExprOp.EXTERN):
@@ -365,7 +376,7 @@ class _Rangeify:
           if self.specialize is not None:
             attrs["callee"] = self.specialize(callee, arguments)
         if node.op == ExprOp.CALL and not self.effectful(node):
-          attrs["scalar_body"] = self.nested(callee, argument_support=arguments)
+          attrs["pure"] = True
       if node.op == ExprOp.LOOP:
         buffers = {i: param(self.private(), max(s.type.storage_size, 1), s.type.dtype, "private") for i, s in used.items()}
       else:
@@ -421,7 +432,9 @@ class _Rangeify:
         stop = alu(ProgramOp.MINIMUM, alu(ProgramOp.MAXIMUM, trip, const(0)), const(length_))
         r = self.range(Carried(length_, trip=True), stop, axis_type=AxisType.REDUCE)
       k = (const(length_) if stop is None else stop) - 1 - r if node.attrs["reverse"] else r
-      child = _Rangeify(fun, [self.private() for _ in fun.inputs], self.private, self.symbols, self.residuals, specialize=self.specialize)
+      child = _Rangeify(
+        fun, [self.private() for _ in fun.inputs], self.private, self.symbols, self.residuals, specialize=self.specialize, graphs=self.graphs
+      )
       readers: dict[Expr, Reader] = {}
       for c, arg in zip(fun.inputs[:nc], args[:nc], strict=True):
         readers[c] = lambda coords, c=c, arg=arg: index(arg, child.position(c, coords))

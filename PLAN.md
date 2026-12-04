@@ -61,3 +61,11 @@ Hessian time for 6.
 ## Left out
 
 (none yet)
+
+## Part C progress
+
+- [x] Read the decisions and capture the failing callee-graph tests and Gram lowering timing.
+- [ ] Put hints on graphs and share completed procedure templates through an explicit lookup.
+- [ ] Cache nested graphs and allocate fresh private names for each inline site.
+- [ ] Adapt direct pass callers and prove the invariant test fails without renaming.
+- [ ] Compare required checks and suites against the starting revision, record measurements and commit.

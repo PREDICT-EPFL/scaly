@@ -271,10 +271,9 @@ def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes)
   at = outer * 7 + inner
   invariant = r.alu(ProgramOp.SIN, r.index(r.table(data), outer))
   root = r.store(y, at, r.alu(ProgramOp.MUL, invariant, r.index(x, at)), (outer, inner))
-  root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=dtype)
   params = [p.buffer("x", dtype, (35,)), p.buffer("y", dtype, (35,))]
   scope = NameScope(("x", "y"))
-  stages = schedule([root], ScheduleTarget(vector_width=lanes), names=scope)
+  stages = schedule(r.RangeGraph((), (), (root,), auto_scalarize=False), ScheduleTarget(vector_width=lanes), names=scope).stores
   body = bufferize(stages, scope, dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
   program = p.program([p.proc("table_read", params, body)])
   (outer_loop,) = [n for n in body if n.op == ProgramOp.FOR]
@@ -330,7 +329,6 @@ def test_translated_boxes_preserve_shared_scalar_work(tmp_path, monkeypatch):
 
     first = r.store(y, a, expression(a), (a,))
     root = r.store(first, b + 8, expression(b + 8), (b,))
-    root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=root.dtype)
     original, count = r.RangeNode.__new__, 0
 
     def counted(cls, *args, **kwargs):
@@ -340,7 +338,7 @@ def test_translated_boxes_preserve_shared_scalar_work(tmp_path, monkeypatch):
 
     with monkeypatch.context() as patch:
       patch.setattr(r.RangeNode, "__new__", staticmethod(counted))
-      stages = schedule([root], ScheduleTarget(vector_width=1), names=NameScope())
+      stages = schedule(r.RangeGraph((), (), (root,), auto_scalarize=False), ScheduleTarget(vector_width=1), names=NameScope()).stores
     counts.append(count)
   assert counts[1] <= 2 * counts[0]
   params = [p.buffer("x", sc.dtypes.float64, (16,)), p.buffer("y", sc.dtypes.float64, (16,))]
