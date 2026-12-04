@@ -28,13 +28,19 @@ def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None
   Normalizing one callee twice gives the same output expressions, while two callees that share a name do not.
   """
   builds = []
-  run = _Rangeify.run
+  supports = {}
+  init, run = _Rangeify.__init__, _Rangeify.run
+
+  def construct(self, *args, argument_support=None, varying=None, **kwargs):
+    supports[id(self)] = argument_support, varying
+    init(self, *args, argument_support=argument_support, varying=varying, **kwargs)
 
   def spy(self, names, exprs=None, layouts=None):
     if exprs is None:
-      builds.append((self.fun.name, self.fun.role, tuple(self.fun.outputs), getattr(self, "argument_support", None), getattr(self, "varying", None)))
+      builds.append((self.fun.name, self.fun.role, tuple(self.fun.outputs), *supports[id(self)]))
     return run(self, names, exprs, layouts)
 
+  monkeypatch.setattr(_Rangeify, "__init__", construct)
   monkeypatch.setattr(_Rangeify, "run", spy)
   return builds
 

@@ -59,7 +59,7 @@ from ..lowering.ctx import LoweringError, _normalize_function
 from ..lowering.in_place import carry_reuse
 from .index_map import fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
-from .symbolic import bounds, evaluate, flat, from_box, is_table, ranges, rebuild, simplify, static, substitute, unflat, values
+from .symbolic import bounds, evaluate, flat, from_box, is_table, ranges, rebuild, simplify, static, unflat, values
 
 type Graphs = dict[tuple[ConcreteFunction, tuple[Support, ...] | None, frozenset[int] | None], RangeGraph]
 type Coords = tuple[RangeNode, ...]
@@ -135,7 +135,7 @@ class _Rangeify:
     varying: frozenset[int] | None = None,
   ) -> None:
     self.fun, self.private = fun, private
-    self.argument_support, self.varying = argument_support, varying
+    self.varying = varying
     self.graphs = {} if graphs is None else graphs
     self.scalarize = (
       scalarize
@@ -591,7 +591,7 @@ class _Rangeify:
           continue
         moved = RangeNode(
           RangeOp.REDUCE,
-          (*(substitute(a, {q: at}, memo=self.memo) for a in reduction.args[:2]), *(piece if r is q else r for r in reduction.args[2:])),
+          (*(self.substitute(a, {q: at}) for a in reduction.args[:2]), *(piece if r is q else r for r in reduction.args[2:])),
           reduction.attrs,
           dtype=reduction.dtype,
         )
