@@ -4411,6 +4411,10 @@ tests/linalg/test_sparse.py::test_a_scipy_matrix_takes_any_right_hand_side[pos-f
 tests/linalg/test_sparse.py::test_a_scipy_matrix_takes_any_right_hand_side[sym-float32]
 tests/linalg/test_sparse.py::test_a_scipy_matrix_takes_any_right_hand_side[sym-float64]
 tests/linalg/test_sparse.py::test_a_subnormal_pivot_scales_its_column_without_overflow
+tests/linalg/test_sparse.py::test_a_transposed_factor_is_the_transpose_and_solves_through_it[dense-cholesky]
+tests/linalg/test_sparse.py::test_a_transposed_factor_is_the_transpose_and_solves_through_it[dense-ldl]
+tests/linalg/test_sparse.py::test_a_transposed_factor_is_the_transpose_and_solves_through_it[sparse-cholesky]
+tests/linalg/test_sparse.py::test_a_transposed_factor_is_the_transpose_and_solves_through_it[sparse-ldl]
 tests/linalg/test_sparse.py::test_a_value_and_its_gradient_share_one_factorization[pos-cholesky]
 tests/linalg/test_sparse.py::test_a_value_and_its_gradient_share_one_factorization[sym-ldl]
 tests/linalg/test_sparse.py::test_an_unusable_pivot_sets_the_status_in_the_reordered_numbering[cholesky-amd]
@@ -4483,6 +4487,10 @@ tests/linalg/test_sparse.py::test_sparse_triangular_solves_match_scipy[True-True
 tests/linalg/test_sparse.py::test_sparse_triangular_solves_match_scipy[True-True-True]
 tests/linalg/test_sparse.py::test_the_factor_outputs_are_declared_nondifferentiable[cholesky]
 tests/linalg/test_sparse.py::test_the_factor_outputs_are_declared_nondifferentiable[ldl]
+tests/linalg/test_sparse.py::test_triangular_solves_read_the_matrix_where_it_is_stored[False-False]
+tests/linalg/test_sparse.py::test_triangular_solves_read_the_matrix_where_it_is_stored[False-True]
+tests/linalg/test_sparse.py::test_triangular_solves_read_the_matrix_where_it_is_stored[True-False]
+tests/linalg/test_sparse.py::test_triangular_solves_read_the_matrix_where_it_is_stored[True-True]
 tests/linalg/test_sparse.py::test_triangular_solves_with_one_factor_share_one_kernel
 tests/linalg/test_sparse_unrolled.py::test_a_pattern_within_the_budget_factors_in_straight_line_code[arrow, hub first-cholesky-amd]
 tests/linalg/test_sparse_unrolled.py::test_a_pattern_within_the_budget_factors_in_straight_line_code[arrow, hub first-cholesky-natural]
@@ -5149,9 +5157,9 @@ tests/passes/range/test_expand.py::test_casting_shared_float_values_keeps_intege
 tests/passes/range/test_expand.py::test_index_folding_keeps_a_loaded_reduction_range_bound
 tests/passes/range/test_expand.py::test_nested_graphs_share_the_expansion_growth_limit
 tests/passes/range/test_expand.py::test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit
-tests/passes/range/test_expand.py::test_sparse_factors_and_substitutions_share_the_budget_boundary[cholesky-15]
+tests/passes/range/test_expand.py::test_sparse_factors_and_substitutions_share_the_budget_boundary[cholesky-14]
 tests/passes/range/test_expand.py::test_sparse_factors_and_substitutions_share_the_budget_boundary[ldl-12]
-tests/passes/range/test_expand.py::test_sparse_factors_and_substitutions_share_the_budget_boundary[pos-15]
+tests/passes/range/test_expand.py::test_sparse_factors_and_substitutions_share_the_budget_boundary[pos-14]
 tests/passes/range/test_expand.py::test_sparse_factors_and_substitutions_share_the_budget_boundary[sym-12]
 tests/passes/range/test_expand.py::test_sparse_stage_substitutions_stay_straight_line_at_every_horizon
 tests/passes/range/test_expand.py::test_the_budget_counts_reduction_work_at_every_output_point
