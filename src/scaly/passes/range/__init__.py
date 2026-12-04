@@ -127,8 +127,8 @@ def lower_function_range(
     contexts[symbol] = normalized, scope, params
     return graph
 
-  def lower(original: ConcreteFunction, arguments: tuple[Support, ...] | None = None, symbol: str | None = None) -> None:
-    symbol = symbols[original] if symbol is None else symbol
+  def lower(symbol: str) -> None:
+    original, _ = functions[symbol]
     if symbol in lowered:
       return
     lowered.add(symbol)
@@ -137,8 +137,7 @@ def lower_function_range(
     body = bufferize(graph.stores, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes)
     for stmt in walk_program(p.block(*body)):
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
-        callee, arguments = functions[stmt.attrs["callee"]]
-        lower(callee, arguments, stmt.attrs["callee"])
+        lower(stmt.attrs["callee"])
     proc = p.proc(symbol, params, body)
     procs.append(
       ProgramNode(
@@ -161,7 +160,7 @@ def lower_function_range(
       )
     )
 
-  lower(fun)
+  lower(symbols[fun])
   prog = p.program(procs)
   if procs and procs[-1].attrs.get("fold_reorders"):
     # Move this helper when https://github.com/PREDICT-EPFL/scaly/issues/562 retires scalarize.py.
