@@ -17,7 +17,7 @@ substitutions (first commit) brings it to 4.0 s (4.2×). The rest: duplicate cal
 | --- | --- | --- | --- |
 | A. Honest `inline_stores` cost | 6 | `src/scaly/passes/range/inline_stores.py`, `tests/passes/range/test_inline_stores.py` | merged (`8ef6bb43`); the agent dropped twice on provider errors, so the coordinator ran its suites |
 | C. Callee graph table, hints on graphs, renamed inlines | 1 (rangeified once), 2, 3, 7 | `rangeify.py` (`run`'s return, `control`, `nested`), `ir/range.py`, `ir/range_spec.py`, `passes/range/__init__.py`, `schedule.py`, `expand.py`, `bufferize.py`, `tests/passes/range/test_callee_graphs.py`, tests that put hints on stores | merged (`487314d9`); the agent dropped twice on provider errors, so the coordinator ran its suites |
-| B. `ending_ranges`, view hoisting, one-pass `split` | 1 (time), 4, 5 | `rangeify.py` (`run`'s staging rule, `nested`'s invariants, `split`), `tests/passes/range/test_rangeify.py` | merged (`62d5fca6`); examples 4 and 5 pass; the timing pin remains above 3× (3.5×) |
+| B. `ending_ranges`, view hoisting, one-pass `split` | 1 (time), 4, 5 | `rangeify.py` (`run`'s staging rule, `nested`'s invariants, `split`), `tests/passes/range/test_rangeify.py` | merged (`62d5fca6`); examples 4 and 5 pass; it left the timing at 3.5×, which decision 7 brings to 2.4–2.5× |
 
 Failing tests already on the branch:
 - `test_callee_graphs.py`: forward helper rangeified once (1), one graph per key and nested graphs
@@ -67,14 +67,18 @@ Hessian time for 6.
 6. **`inline_stores` prices the substituted read** (part A). `_cost` counts the index arithmetic
    `_read` generates, excluding the consumer's own position, takes the highest cost among the
    reads, and keeps `_MEMORY_COST` at 4. The `once` rule still bypasses costing.
+7. **`from_box` reuses its result for the same data over the same ranges** (coordinator, after
+   part B). Lowering the Gram Hessian called it 8,218 times on 2,957 distinct inputs, nearly all
+   from `fold_table` re-folding tables it had just built. The cache is weak on the first range, so
+   it lives only as long as the lowering's ranges. Three runs: 2.54×, 2.44×, 2.42×
+   (`boxes_time_*.json`). A weak cache of `simplify` results and stopping `inline_stores`' read
+   costing at the first rejected read each moved the ratio by less than run-to-run noise, so
+   neither is kept.
 
 ## Left out
 
-Part B's example 1 timing pin remains unmet. The final before/after runs and profiles are in
-`internal/notes/range_ir_callee_graphs_2026_12/fusion_time_*.json` and `fusion_profile_*.txt`.
-The remaining cost includes table normalization in `symbolic._tiled` and the indexed substitutions
-`inline_stores` considers for the new producer boundaries. Removing `_tiled`'s index normalization
-breaks rewrite invariants; caching it regressed time. Both experiments were reverted.
+Nothing yet. Part B's runs and profiles are in `fusion_time_*.json` and `fusion_profile_*.txt`
+(profiles trimmed to their first 120 lines).
 
 ## Part B execution
 
