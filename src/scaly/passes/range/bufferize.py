@@ -633,8 +633,7 @@ class _Bufferize:
 
     def update(inner: list[_Scope]) -> None:
       declarations, (term,) = schedule_values([self.lower(body, inner)], self.scalars)
-      combined = p.sub(acc, term) if kind == "sub" else combine_reduction(acc, term, kind)
-      assignment = p.assign(name, combined)
+      assignment = p.assign(name, combine_reduction(acc, term, kind))
       if self.active is not None or self.lane_mode:
         assignment = ProgramNode(assignment.op, assignment.args, {**assignment.attrs, "ordered_reduction": True}, dtype=assignment.dtype)
       inner[-1].statements.extend([*declarations, assignment])

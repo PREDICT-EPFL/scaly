@@ -175,6 +175,25 @@ def test_loaded_extrema_have_lanes_and_propagate_nan(kind, isolated_cache, monke
   _assert_loaded_reduction_lanes(aot.lower_function(extrema, lanes=4), dtype, groups=2)
 
 
+@pytest.mark.parametrize("lanes", [1, 4])
+def test_contracted_scan_subtracts_in_order(lanes, isolated_cache, monkeypatch, range_ir):
+  @sc.function(sc.arg("carry", (5, 5)), sc.arg("x", 5), sc.arg("y", 5))
+  def step(carry, x, y):
+    return carry - x[:, None] * y[None, :]
+
+  @sc.function(sc.arg("start", (5, 5)), sc.arg("xs", (8, 5)), sc.arg("ys", (8, 5)))
+  def subtract(start, xs, ys):
+    return sc.scan(step, start, (xs, ys), length=8)[0].block()
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  start = np.full((5, 5), 100.0)
+  xs = ys = np.ones((8, 5))
+  expected = start.copy()
+  for x, y in zip(xs, ys, strict=True):
+    expected -= x[:, None] * y[None, :]
+  np.testing.assert_array_equal(subtract(start, xs, ys), expected)
+
+
 @pytest.mark.parametrize(
   ("rows", "lanes", "copied"),
   [(8, 1, False), (8, 2, True), (8, 4, True), (8, 8, True), (8, "auto", True), (3, "auto", False), (4, "auto", True)],
