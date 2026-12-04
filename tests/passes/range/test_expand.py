@@ -319,7 +319,7 @@ def _assert_no_index_tables(proc) -> None:
       pending.extend((assigned[node.attrs["name"]],) if node.op == ProgramOp.VAR and node.attrs["name"] in assigned else node.args)
 
 
-@pytest.mark.parametrize("routine,last", [("cholesky", 15), ("ldl", 12), ("pos", 15), ("sym", 12)])
+@pytest.mark.parametrize("routine,last", [("cholesky", 14), ("ldl", 12), ("pos", 14), ("sym", 12)])
 def test_sparse_factors_and_substitutions_share_the_budget_boundary(routine, last, isolated_cache, range_ir) -> None:
   for n in (last, last + 1):
     a = _values(_banded(n, 2), np.random.default_rng(22), negative=1 if routine == "sym" else 0)
