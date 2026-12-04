@@ -22,14 +22,17 @@ from tests.passes.range.test_rangeify import needs_cc
 _HINTS = frozenset({"lowering", "sparse", "auto_scalarize", "scalar_kernel"})
 
 
-def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, object, object]]:
-  """Each Range graph built from a whole function: its name, role, argument support and varying inputs."""
+def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, object, object, object]]:
+  """Each Range graph built from a whole function: its name, role, outputs, argument support and varying inputs.
+
+  Normalizing one callee twice gives the same output expressions, while two callees that share a name do not.
+  """
   builds = []
   run = _Rangeify.run
 
   def spy(self, names, exprs=None, layouts=None):
     if exprs is None:
-      builds.append((self.fun.name, self.fun.role, getattr(self, "argument_support", None), getattr(self, "varying", None)))
+      builds.append((self.fun.name, self.fun.role, tuple(self.fun.outputs), getattr(self, "argument_support", None), getattr(self, "varying", None)))
     return run(self, names, exprs, layouts)
 
   monkeypatch.setattr(_Rangeify, "run", spy)
@@ -123,7 +126,7 @@ def test_inlined_calls_of_one_graph_hoist_their_own_invariants(tmp_path, dialect
     return x * (p * p).exp()
 
   @sc.function(sc.arg("x", 8), sc.arg("p", ()), sc.arg("q", ()), outputs=sc.arg("y", 16), name="hoisting_twice")
-  def twice(x, p, q):
+  def twice(x: sc.Expr, p: sc.Expr, q: sc.Expr):
     return sc.concat([sc.vmap(body, 8)(x, sc.broadcast(p)), sc.vmap(body, 8)(x, sc.broadcast(q))])
 
   x, p, q = np.linspace(-1.0, 1.0, 8), np.array(0.3), np.array(-1.2)

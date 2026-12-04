@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pytest
@@ -350,15 +350,15 @@ def test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work(
     return x * w[3:7] + (p * p).exp()
 
   @sc.function(sc.arg("x", (8, 4)), sc.arg("w", 12), sc.arg("p", ()), name="view_map")
-  def mapped(x, w, p):
+  def mapped(x: sc.Expr, w: sc.Expr, p: sc.Expr):
     return sc.vmap(body, 8)(x, sc.broadcast(w), sc.broadcast(p))
 
-  seen: dict[str, tuple[RangeNode, ...]] = {}
+  seen: dict[str, Sequence[RangeNode]] = {}
   program = lower_function_range(mapped, observe_range=seen.__setitem__)
   (call,) = [n for n in toposort(seen["rangeify"]) if n.op == RangeOp.CALL]
   hoisted = call.attrs["body"].hoisted
   assert [s.args[2].op for s in hoisted] == [ProgramOp.EXP]
   assert executed(program)[ProgramOp.EXP] == 1
   rng = np.random.default_rng(570)
-  x, w, p = rng.normal(size=(8, 4)), rng.normal(size=12), 0.4
+  x, w, p = rng.normal(size=(8, 4)), rng.normal(size=12), np.array(0.4)
   np.testing.assert_allclose(mapped(x, w, p), x * w[3:7] + np.exp(p * p), rtol=1e-14)
