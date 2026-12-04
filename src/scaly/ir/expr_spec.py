@@ -55,7 +55,7 @@ def verify_expr(root: Expr | Iterable[Expr], spec: "Spec | None" = None) -> None
     if result is not None:
       rule, diag = result
       label = node.name or f"%{node.id}"
-      raise VerifyError(f"verify_expr: node {label} op={ExprOp(node.op).value} failed rule {rule.description!r}: {diag}")
+      raise VerifyError(f"verify_expr: node {label} op={node.op.value} failed rule {rule.description!r}: {diag}")
 
 
 # ---------------------------------------------------------------------------
@@ -76,7 +76,7 @@ def _dtype_is_dtype(expr: Expr) -> str | None:
 
 
 def _arity_matches(expr: Expr) -> str | None:
-  info = OP_INFO.get(ExprOp(expr.op))
+  info = OP_INFO.get(expr.op)
   if info is None or info.arity is None:
     return None
   if len(expr.args) != info.arity:

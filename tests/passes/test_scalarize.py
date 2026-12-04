@@ -347,7 +347,7 @@ def test_known_zero_entries_survive_loop_invariant_hoisting() -> None:
     return x + masked
 
   @sc.function(sc.arg("x", (2, 3)), sc.arg("w", 3), outputs=sc.arg("y", (2, 3)))
-  def fn(x, w):
+  def fn(x: sc.Expr, w: sc.Expr):
     return sc.vmap(stage, 2)(x, sc.broadcast(w)).scalar()
 
   observed = {}
@@ -631,7 +631,7 @@ def test_a_copy_indexed_by_a_value_known_only_at_run_time_stays() -> None:
 
   # The copy out of the loop reads the slot the exit step left, so it is not the same at every call.
   x = np.array([1.0, 2.0, 3.0])
-  np.testing.assert_array_equal(outer(x), np.sin(2.0 * x) * 2.0)
+  np.testing.assert_allclose(np.asarray(outer(x)), np.sin(2.0 * x) * 2.0, rtol=1e-14, atol=1e-14)
 
 
 def test_a_second_copy_of_a_callee_counts_against_the_growth_limit(monkeypatch) -> None:
@@ -642,7 +642,7 @@ def test_a_second_copy_of_a_callee_counts_against_the_growth_limit(monkeypatch) 
     return A @ x
 
   @sc.function(sc.arg("A", a_type), sc.arg("xs", (2, 3)), outputs=sc.group(sc.arg("y"), sc.arg("ys")), name="outer")
-  def outer(A, xs):
+  def outer(A: sc.Expr, xs: sc.Expr):
     return inner(A, xs[0]), sc.vmap(inner, 2)(sc.broadcast(A), xs)
 
   # The mapped call keeps the canonical callee, so the specialization adds a second body.

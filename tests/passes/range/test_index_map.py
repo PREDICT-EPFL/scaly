@@ -1,0 +1,227 @@
+"""Static index maps through Range IR: periodic and piecewise-affine maps become loops, not tables."""
+
+from __future__ import annotations
+
+import importlib
+import re
+
+import numpy as np
+import pytest
+from scipy import sparse
+
+import scaly as sc
+import scaly.codegen.aot as aot
+from scaly.codegen.aot import render_c_source
+from scaly.function.model import as_concrete
+from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.range import Dense, RangeOp, alu, const, index, param, store, table, toposort
+from scaly.ir.types import dtypes
+from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function_range
+from scaly.passes.range.index_map import runs
+from scaly.passes.range.rangeify import _Rangeify
+from scaly.passes.range.inline_stores import inline_stores
+from scaly.passes.range.symbolic import evaluate, from_box, is_table, simplify, values
+from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
+from tests.passes.range.counting import executed
+from tests.passes.range.test_rangeify import needs_cc
+
+
+def test_affine_runs_compare_differences_without_integer_overflow() -> None:
+  limits = np.iinfo(np.int64)
+  with np.errstate(over="raise"):
+    assert runs(np.array([limits.min, limits.max, limits.max - 1])) == [(0, 2), (2, 3)]
+
+
+def test_a_static_predicate_can_be_constant_without_pinned_bounds() -> None:
+  fn = sc.function(sc.arg("x", 12))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(12))
+  mask = alu(ProgramOp.OR, r % 2 < 1, r % 2 >= 1)
+  source = param("x", 12, dtypes.float64, "input")
+  body = alu(ProgramOp.SELECT, mask, index(source, r), const(0.0, dtypes.float64))
+  result = compiler.split(store(param("y", 12, dtypes.float64, "output"), r, body, (r,)))
+  assert result.args[2] is index(source, r)
+  assert result.args[3:] == (r,)
+
+
+def test_splitting_a_consumer_leaves_its_producers_ranges_bound() -> None:
+  fn = sc.function(sc.arg("x", 40))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(40))
+  source = param("x", 40, dtypes.float64, "input")
+  producer = store(param("t", 40, dtypes.float64, "private"), r, index(source, r % 7), (r,))
+  consumer = store(param("y", 40, dtypes.float64, "output"), r, index(producer, r), (r,))
+  assert compiler.split(consumer) is simplify(consumer)
+
+
+@pytest.mark.parametrize("empty_axis", [0, 1])
+def test_an_empty_loop_keeps_its_store_binding(empty_axis: int) -> None:
+  fn = sc.function(sc.arg("x", 12))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  loops = [compiler.range(Dense(0 if axis == empty_axis else 12)) for axis in range(2)]
+  r = loops[1 - empty_axis]
+  source = param("x", 12, dtypes.float64, "input")
+  body = alu(ProgramOp.SELECT, r % 2 < 1, index(source, r), const(0.0, dtypes.float64))
+  producer = store(param("t", 1, dtypes.float64, "private"), r, body, loops)
+  assert compiler.split(producer) is producer
+
+
+def test_a_boolean_store_keeps_an_invertible_write_domain() -> None:
+  fn = sc.function(sc.arg("x", 40))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(40))
+  mask = index(table(np.random.default_rng(559).integers(0, 2, 40).astype(bool)), r)
+  source = param("x", 40, dtypes.bool_, "input")
+  body = alu(ProgramOp.SELECT, mask, index(source, r), const(False, dtypes.bool_))
+  producer = compiler.split(store(param("t", 40, dtypes.bool_, "private"), r, body, (r,)))
+  root = store(param("y", 40, dtypes.bool_, "output"), r, index(producer, r), (r,))
+  (result,) = inline_stores((root,))
+  assert [n for n in toposort((result,)) if n.op == RangeOp.STORE] == [result]
+
+
+def test_a_private_copy_drops_its_unit_loop_before_store_inlining() -> None:
+  fn = sc.function(sc.arg("x", 1))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(1))
+  source = param("x", 1, dtypes.float64, "input")
+  producer = compiler.split(store(param("t", 1, dtypes.float64, "private"), r, index(source, r), (r,)))
+  root = store(param("y", 1, dtypes.float64, "output"), const(0), index(producer, 0), ())
+  (result,) = inline_stores((root,))
+  assert [n for n in toposort((result,)) if n.op == RangeOp.STORE] == [result]
+
+
+def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
+  fn = sc.function(sc.arg("x", 16))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  row, col = compiler.range(Dense(16)), compiler.range(Dense(16))
+  entries = (8 * np.arange(16)[:, None] + np.arange(4)).reshape(-1)
+  at = (row * 16 + col) % len(entries)
+  result = simplify(index(table(entries), at))
+  assert not any(is_table(n) for n in toposort((result,)))
+  grid = np.indices((16, 16))
+  np.testing.assert_array_equal(evaluate(result, {row: grid[0], col: grid[1]}), entries[(grid[0] * 16 + grid[1]) % len(entries)])
+
+
+@pytest.mark.parametrize("boolean", [False, True])
+def test_diagonal_blocks_compress_without_a_table_over_both_axes(boolean: bool) -> None:
+  fn = sc.function(sc.arg("x", 16))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  row, col = compiler.range(Dense(16)), compiler.range(Dense(16))
+  grid = np.indices((16, 16))
+  hit = grid[0] // 2 == grid[1] // 2
+  data = hit if boolean else np.where(hit, 8 * (grid[0] // 2) + grid[0] % 2 + 2 * (grid[1] % 2), 0)
+  result = simplify(from_box(data, (row, col)))
+  assert not any(is_table(n) for n in toposort((result,)))
+  np.testing.assert_array_equal(evaluate(result, {row: grid[0], col: grid[1]}), data)
+
+
+def test_composing_seed_tables_preserves_float_bits() -> None:
+  fn = sc.function(sc.arg("x", 32))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(32))
+  bits = np.tile(np.array([0, 1 << 63, 0x7FF8000000000001, 0x7FF8000000000002], dtype=np.uint64), 8)
+  original = index(table(bits.view(np.float64)), (r * 3) % 32)
+  result = simplify(original)
+  assert max((len(values(n)) for n in toposort((result,)) if is_table(n)), default=0) <= 4
+  actual = evaluate(result, {r: np.arange(32)})
+  np.testing.assert_array_equal(actual.view(np.uint64), bits[np.arange(32) * 3 % 32])
+
+
+def _table_entries(prog: ProgramNode) -> list[int]:
+  return [len(n.attrs["values"]) for n in walk_program(prog) if n.op == ProgramOp.BUFFER and n.attrs.get("index_table")]
+
+
+def _kkt(name: str, upper: bool) -> tuple[sc.Function, np.ndarray, np.ndarray]:
+  """The assembly, a packed vector of values, and SciPy's matrix from them."""
+  (P, A, G), offsets, _, assemble = kkt_assembly(name)
+  n, m = P.shape[0], G.shape[0]
+  fn = sc.function(sc.arg("v", int(offsets[-1])), name=f"{'upper' if upper else 'kkt'}_{name}")(lambda v: assemble(v, upper).block())
+  v = np.concatenate((sparse.triu(P).tocsc().data, A.data, G.data, np.linspace(0.1, 0.3, n), np.linspace(0.2, 0.4, m), [0.03]))
+  reference = sparse.block_array(
+    [
+      [P + sparse.diags_array(v[offsets[3] : offsets[4]]), A.T, G.T],
+      [A, -0.03 * sparse.eye_array(A.shape[0]), None],
+      [G, None, -sparse.diags_array(v[offsets[4] : offsets[5]])],
+    ]
+  ).toarray()
+  return fn, v, np.triu(reference) if upper else reference
+
+
+def test_primalc5_assembly_needs_no_index_table() -> None:
+  fn, _, _ = _kkt("PRIMALC5", upper=False)
+  prog = lower_function_range(fn)
+  assert _table_entries(prog) == []
+  counts = executed(prog)
+  assert (counts[ProgramOp.ADD], counts[ProgramOp.NEG]) == (286, 8)
+
+
+@needs_cc
+@pytest.mark.parametrize("upper", [False, True], ids=["kkt", "upper"])
+@pytest.mark.parametrize("name", [pytest.param(name, marks=() if name in FAST_PROBLEMS else pytest.mark.slow) for name in PROBLEMS])
+def test_assemblies_match_scipy_without_growing_the_source(name: str, upper: bool, range_ir, monkeypatch: pytest.MonkeyPatch) -> None:
+  fn, v, reference = _kkt(name, upper)
+  with monkeypatch.context() as default:
+    default.setattr(aot, "lower_function", lower_function)
+    before = len(render_c_source(fn, lanes=1))
+  assert len(render_c_source(fn, lanes=1)) <= before
+  np.testing.assert_allclose(sparse.coo_array(fn(v)).toarray(), reference, atol=1e-11)
+
+
+def _periodic(stages: int) -> tuple[np.ndarray, int]:
+  """A multistage map: an irregular first stage, ``stages`` copies of one irregular stage shifted by
+  nine entries each, and an irregular last stage, read from a source of ``size`` entries."""
+  inner = np.array([3, 0, 7, 2, 5, 8, 1])
+  body = (np.arange(stages)[:, None] * 9 + 4 + inner).reshape(-1)
+  last = 4 + 9 * stages
+  return np.concatenate(([2, 0, 3, 1], body, [last + 2, last, last + 1])), last + 3
+
+
+def _gather(stages: int) -> sc.Function:
+  table, size = _periodic(stages)
+  return sc.function(sc.arg("x", size), name=f"periodic_{stages}")(lambda x: (sc.gather(x, table) * 2.0).block())
+
+
+@pytest.mark.parametrize("stages", [12, 48])
+def test_a_periodic_multistage_map_loops_over_stages(stages: int) -> None:
+  tables = _table_entries(lower_function_range(_gather(stages)))
+  assert max(tables, default=0) <= 7
+  assert tables == _table_entries(lower_function_range(_gather(5)))
+
+
+@needs_cc
+def test_a_periodic_multistage_map_reads_the_right_entries(range_ir) -> None:
+  table, size = _periodic(12)
+  x = np.random.default_rng(446).normal(size=size)
+  np.testing.assert_array_equal(_gather(12)(x), x[table] * 2.0)
+
+
+@needs_cc
+def test_a_long_affine_gather_tables_only_its_short_tail(range_ir) -> None:
+  sizes = []
+  for stages in (15, 40, 80):
+    interior = np.arange(75 * stages)
+    tail = (75 * stages + np.arange(14)[:, None] * 10 + np.arange(9)).reshape(-1)
+    entries = np.concatenate((interior, tail))
+    size = int(entries.max()) + 2
+    fn = sc.function(sc.arg("x", size))(lambda x: (sc.gather(x, entries) * 2.0).block())
+    sizes.append(max(_table_entries(lower_function_range(fn)), default=0))
+    x = np.random.default_rng(559).normal(size=size)
+    np.testing.assert_array_equal(fn(x), x[entries] * 2.0)
+  assert sizes[0] == sizes[1] == sizes[2] <= len(tail)
+
+
+@pytest.mark.slow
+def test_multistage_solver_keeps_index_tables_independent_of_the_horizon(range_ir) -> None:
+  from tests.integration.test_piqp_multistage import chain_mass
+
+  backends = importlib.import_module("piqp_multistage.backends")
+  settings = importlib.import_module("piqp_sparse").Settings(eps_abs=1e-6, eps_rel=1e-6)
+  sizes = []
+  for horizon in (15, 40, 80):
+    matrices = chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=horizon).matrices
+    _, solve, _ = backends.build_solver(matrices["P"], matrices["A"], matrices["G"], settings, backend="sparse", name=f"tables_{horizon}")
+    source = render_c_source(solve, lanes=1)
+    tables = [int(size) for size in re.findall(r"static const (?:u?int\w+|bool) \w+\[(\d+)\]", source)]
+    sizes.append(max(tables, default=0))
+  assert sizes == [25, 25, 25]

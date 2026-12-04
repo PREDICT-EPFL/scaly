@@ -9,8 +9,10 @@ import pytest
 
 import scaly as sc
 from scaly.function.model import as_concrete
+from scaly.function.concrete import ConcreteFunction
 from scaly.solvers import registry
 from scaly.solvers.nlp import build_nlp
+from scaly.solvers.graph import solver_descriptor
 
 
 def _ocp(N=3, *, globals_=True):
@@ -66,7 +68,7 @@ def test_backend_without_stage_oracles_keeps_whole_problem_oracles(monkeypatch, 
     backend.stage_oracles = declared
   monkeypatch.setattr(registry, "get_backend", lambda name: backend)
   problem = _ocp().stage_problem()
-  desc = as_concrete(build_nlp(problem, registry.require_backend("fatrop", "nlp"), name="legacy", options=None)).descriptor
+  desc = solver_descriptor(as_concrete(build_nlp(problem, registry.require_backend("fatrop", "nlp"), name="legacy", options=None)))
   assert desc.stage_oracles is None
   assert desc.jac is problem._nlp.jac
   assert desc.hess is problem._nlp.hess("lower")
@@ -87,7 +89,7 @@ def test_backend_can_request_stage_oracles_under_any_name(monkeypatch):
   )
   monkeypatch.setattr(registry, "get_backend", lambda name: backend)
   problem = _ocp().stage_problem()
-  desc = as_concrete(build_nlp(problem, registry.require_backend("mapped_backend", "nlp"), name="mapped", options=None)).descriptor
+  desc = solver_descriptor(as_concrete(build_nlp(problem, registry.require_backend("mapped_backend", "nlp"), name="mapped", options=None)))
   assert desc.stage_oracles is not None
   assert desc.grad is desc.stage_oracles.grad
   assert desc.jac is desc.hess is None
@@ -119,11 +121,13 @@ def test_attached_stage_functions_require_a_layout():
 
 def test_dense_stage_derivatives_match_whole_problem():
   problem = _ocp().stage_problem()
-  desc = as_concrete(sc.solver(problem, "fatrop").function).descriptor
+  desc = solver_descriptor(as_concrete(sc.solver(problem, "fatrop").function))
   stage = desc.stage_oracles
   assert stage is not None and desc.jac is desc.hess is None
   assert "jac" not in problem._nlp.__dict__ and "hess_full" not in problem._nlp.__dict__
-  reference = as_concrete(sc.solver(problem, "ipopt").function).descriptor
+  reference = solver_descriptor(as_concrete(sc.solver(problem, "ipopt").function))
+  assert isinstance(desc.grad, ConcreteFunction) and isinstance(reference.grad, ConcreteFunction)
+  assert isinstance(reference.jac, ConcreteFunction) and isinstance(reference.hess, ConcreteFunction)
   layout = desc.stage_layout
   rng = np.random.default_rng(42)
   x = rng.normal(size=desc.n)

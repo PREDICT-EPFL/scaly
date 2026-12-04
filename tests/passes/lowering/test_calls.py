@@ -26,7 +26,7 @@ def test_multi_output_map_uses_one_loop_and_matches_numpy(length) -> None:
     return x.sin() + p, x * x, x.sum() * p
 
   @sc.function(sc.arg("xs", 2 * length + 1), sc.arg("p", ()))
-  def outer(xs, p):
+  def outer(xs: sc.Expr, p: sc.Expr):
     a, _, b = sc.vmap(pair, length)(sc.window(xs, 1, 2), sc.broadcast(p))
     return b, a, b
 
@@ -141,7 +141,7 @@ def test_different_map_layouts_are_distinct_invocations() -> None:
     return x.sin(), x.sum()
 
   @sc.function(sc.arg("xs", 9))
-  def outer(xs):
+  def outer(xs: sc.Expr):
     a, b = sc.vmap(pair, 3)(sc.window(xs, 0, 2))
     c, d = sc.vmap(pair, 3)(sc.window(xs, 1, 2))
     e, f = sc.vmap(pair, 3)(sc.window(xs, 0, 3))
@@ -155,6 +155,30 @@ def test_different_map_layouts_are_distinct_invocations() -> None:
     np.testing.assert_allclose(got[2 * i], np.sin(rows))
     np.testing.assert_allclose(got[2 * i + 1], rows.sum(axis=1))
   assert sum(node.op == ProgramOp.CALL for node in walk_program(_lowered_main(outer))) == 4
+
+
+_ROUND_TRIP_PATTERN = CanonicalPattern((2, 3), (0, 0, 1), (0, 2, 1))
+
+
+@pytest.mark.parametrize(
+  "arg_type, round_trip",
+  [
+    (4, lambda x: x.reshape((2, 2)).reshape(4)),
+    (sc.TensorType((2, 3), pattern=_ROUND_TRIP_PATTERN), lambda x: sc.pack(sc.values(x), _ROUND_TRIP_PATTERN)),
+    (3, lambda x: sc.values(sc.pack(x, _ROUND_TRIP_PATTERN).reshape((2, 3)))),
+  ],
+  ids=["reshape", "pack", "values"],
+)
+def test_round_trip_argument_shares_one_invocation(arg_type, round_trip) -> None:
+  @sc.function(sc.arg("x", arg_type))
+  def callee(x):
+    return (x * x).block()
+
+  @sc.function(sc.arg("x", arg_type))
+  def outer(x):
+    return callee(x) + callee(round_trip(x))
+
+  assert sum(node.op == ProgramOp.CALL for node in walk_program(_lowered_main(outer))) == 1
 
 
 @pytest.mark.parametrize("length", [None, 0, 5])

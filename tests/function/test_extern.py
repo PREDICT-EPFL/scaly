@@ -109,7 +109,7 @@ def test_library_content_and_flags_change_jit_key(tmp_path, monkeypatch):
   for item, scale in zip(compiled[:3], (1, 2, 3), strict=True):
     np.testing.assert_allclose(item.run([value])[0], scale * value**2)
   with pytest.raises(FrozenInstanceError):
-    original.name = "changed"
+    original.name = "changed"  # ty: ignore[invalid-assignment]
 
 
 @pytest.mark.parametrize("mode", ["forward", "reverse"])
@@ -248,4 +248,4 @@ def test_library_rejects_a_bare_string_for_a_sequence_field():
 
 def test_custom_derivative_of_an_extern_asks_for_a_wrapping_function():
   with pytest.raises(TypeError, match="wrap.*Function"):
-    sc.custom_derivative(pair(), sparsity=lambda of, wrt, shape: np.eye(*shape, dtype=bool))
+    sc.custom_derivative(pair(), sparsity=lambda of, wrt, shape: np.eye(*shape, dtype=bool))  # ty: ignore[invalid-argument-type]

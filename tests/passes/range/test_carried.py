@@ -1,0 +1,215 @@
+"""Carried loops through Range IR: invariants leave the loop, carries keep any sparse layout, and sums become reductions."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import numpy as np
+import pytest
+from scipy import sparse
+
+import scaly as sc
+from scaly.codegen import jit
+from scaly.codegen.toolchain import BuildRecipe
+from scaly.function.tree import Layout
+from scaly.ir.program import ProgramOp
+from scaly.ir.range import RangeNode, RangeOp, toposort
+from scaly.ir.types import CanonicalPattern
+from scaly.passes.range import lower_function_range
+from tests.passes.range.counting import executed
+from tests.passes.range.test_rangeify import needs_cc
+
+
+@sc.function(sc.arg("c", 8), sc.arg("p", 8), name="wbody")
+def wbody(c, p):
+  return c * 0.5 + (p * p).exp()
+
+
+@sc.function(sc.arg("c", 8), sc.arg("p", 8), name="wcond")
+def wcond(c, p):
+  return c.sum() > 1.0
+
+
+@sc.function(sc.arg("c0", 8), sc.arg("p", 8), name="roll_while")
+def roll_while(c0, p):
+  return sc.while_loop(wcond, wbody, c0, max_iter=200, params=(p,))[0]
+
+
+def test_a_while_loop_computes_its_invariant_once() -> None:
+  assert executed(lower_function_range(roll_while))[ProgramOp.EXP] == 8
+
+
+@needs_cc
+@pytest.mark.parametrize(("start", "steps"), [(1.0, 200), (0.0, 0)], ids=["runs", "stops_at_once"])
+def test_a_while_loop_with_an_invariant_matches_numpy(start: float, steps: int, range_ir) -> None:
+  rng = np.random.default_rng(559)
+  c0, p = start + rng.normal(size=8) * 1e-3, rng.normal(size=8) * 0.1
+  c, taken = c0.copy(), 0
+  while taken < 200 and c.sum() > 1.0:
+    c, taken = c * 0.5 + np.exp(p * p), taken + 1
+  assert taken == steps
+  np.testing.assert_allclose(roll_while(c0, p), c, rtol=1e-14)
+
+
+_PATTERN = CanonicalPattern((3, 4), (0, 0, 1, 2, 2), (0, 3, 1, 1, 2))
+
+
+def _layout(name: str) -> Layout:
+  return sc.SparsityPattern(_PATTERN.shape, _PATTERN.rows[::-1], _PATTERN.cols[::-1]) if name == "custom" else name
+
+
+@needs_cc
+@pytest.mark.parametrize("loop", ["scan", "while_loop"])
+@pytest.mark.parametrize("layout", ["csc", "csr", "custom"])
+def test_a_loop_carries_a_matrix_in_any_declared_layout(loop: str, layout: str, range_ir) -> None:
+  t = sc.TensorType(_PATTERN.shape, pattern=_PATTERN)
+
+  @sc.function(sc.arg("a", t, layout=_layout(layout)), sc.arg("x", ()), outputs=sc.arg("an", t, layout=_layout(layout)), name=f"step_{loop}_{layout}")
+  def step(a, x):
+    return a * 0.5 + a * x
+
+  @sc.function(sc.arg("a", t, layout=_layout(layout)), sc.arg("x", ()), name=f"more_{layout}")
+  def more(a, x):
+    return sc.values(a).sum() > 0.1
+
+  @sc.function(sc.arg("a0", t, layout="csr"), sc.arg("x", ()), name=f"roll_{loop}_{layout}")
+  def roll(a0, x):
+    if loop == "scan":
+      return sc.to_dense(sc.scan(step, a0, (sc.broadcast(x),), length=3)[0])
+    return sc.to_dense(sc.while_loop(more, step, a0, max_iter=3, params=(x,))[0])
+
+  a0 = np.zeros(_PATTERN.shape)
+  a0[_PATTERN.rows, _PATTERN.cols] = [1.0, 2.0, 3.0, 4.0, 5.0]
+  ref = a0.copy()
+  for _ in range(3):
+    if loop == "while_loop" and not ref.sum() > 0.1:
+      break
+    ref = ref * 0.5 + ref * 0.25
+  np.testing.assert_allclose(roll(sparse.csr_array(a0), np.array(0.25)), ref, rtol=1e-15)
+
+
+# name: (the step on the carry and one product, its NumPy twin)
+_CARRIES = {
+  "sub": (lambda c, t: c - t, lambda c, t: c - t),
+  "add": (lambda c, t: c + t, lambda c, t: c + t),
+  "max": (sc.maximum, max),
+  "min": (sc.minimum, min),
+}
+
+
+def _running(kind: str) -> sc.Function:
+  """A carried loop that folds one product per step into a scalar carry."""
+  step = _CARRIES[kind][0]
+
+  @sc.function(sc.arg("c", ()), sc.arg("a", ()), sc.arg("b", ()), name=f"{kind}_step")
+  def body(c, a, b):
+    return step(c, a * b)
+
+  @sc.function(sc.arg("c0", ()), sc.arg("a", 9), sc.arg("b", 9), name=f"running_{kind}")
+  def running(c0, a, b):
+    return sc.scan(body, c0, (a, b), length=9)[0]
+
+  return running
+
+
+def _stages(fn: sc.Function) -> Sequence[RangeNode]:
+  seen: dict[str, Sequence[RangeNode]] = {}
+  lower_function_range(fn, observe_range=seen.__setitem__)
+  return seen["rangeify"]
+
+
+@pytest.mark.parametrize("kind", _CARRIES)
+def test_a_carried_running_sum_becomes_a_reduction(kind: str) -> None:
+  ops = {n.op for n in toposort(_stages(_running(kind)))}
+  assert RangeOp.REDUCE in ops
+  assert not any(op.value == "carried_loop" for op in ops)
+
+
+@needs_cc
+@pytest.mark.parametrize("kind", _CARRIES)
+def test_a_carried_running_sum_keeps_its_order(kind: str, isolated_cache, monkeypatch, range_ir) -> None:
+  # One lane keeps the promoted sum in order; wider lanes may split it into partial sums (#560 example 4).
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=1))
+  # Exact products, so a fused multiply-add rounds like the loop; the sums round differently in any other order.
+  a, b = np.array([1e16, 1.0, -1e16, 1.0, 3.0, -2.0, 0.5, 1e16, -1e16]), np.ones(9)
+  c = 0.75
+  for x, y in zip(a, b):
+    c = _CARRIES[kind][1](c, x * y)
+  assert _running(kind)(np.array(0.75), a, b) == c
+
+
+@needs_cc
+@pytest.mark.parametrize("sparse_carry", [False, True], ids=["dense", "sparse"])
+def test_a_carried_tensor_sum_reads_the_terms_pattern(sparse_carry: bool, range_ir) -> None:
+  subset = CanonicalPattern(_PATTERN.shape, (0, 2), (3, 1))
+  carry_type = sc.TensorType(_PATTERN.shape, pattern=_PATTERN if sparse_carry else None)
+  term_type = sc.TensorType(subset.shape, pattern=subset)
+
+  @sc.function(sc.arg("c", carry_type), sc.arg("s", term_type), outputs=sc.arg("cn", carry_type))
+  def body(c, s):
+    return c + s if sparse_carry else c + sc.to_dense(s)
+
+  @sc.function(sc.arg("c0", carry_type), sc.arg("s", term_type))
+  def running(c0, s):
+    result = sc.scan(body, c0, (sc.broadcast(s),), length=3)[0]
+    return sc.to_dense(result) if sparse_carry else result
+
+  c0 = np.arange(12.0).reshape(_PATTERN.shape)
+  if sparse_carry:
+    c0 = np.zeros(_PATTERN.shape)
+    c0[_PATTERN.rows, _PATTERN.cols] = np.arange(1.0, 6.0)
+  term = np.zeros(subset.shape)
+  term[subset.rows, subset.cols] = [10.0, 100.0]
+  ops = {n.op for n in toposort(_stages(running))}
+  assert RangeOp.REDUCE in ops
+  assert RangeOp.CARRIED_LOOP not in ops
+  np.testing.assert_allclose(running(sparse.csr_array(c0) if sparse_carry else c0, sparse.csr_array(term)), c0 + 3 * term)
+
+
+@needs_cc
+def test_a_carried_sum_of_sparse_products_matches_numpy(range_ir) -> None:
+  diagonal = CanonicalPattern((4, 4), (0, 1, 2, 3), (0, 1, 2, 3))
+  matrix_type = sc.TensorType(diagonal.shape, pattern=diagonal)
+
+  @sc.function(sc.arg("c", 4), sc.arg("a", matrix_type), sc.arg("x", 4))
+  def body(c, a, x):
+    return c + a @ x
+
+  @sc.function(sc.arg("c0", 4), sc.arg("a", matrix_type), sc.arg("xs", (3, 4)))
+  def running(c0, a, xs):
+    return sc.scan(body, c0, (sc.broadcast(a), xs), length=3)[0]
+
+  c0 = np.arange(4.0)
+  a = np.diag([1.0, 2.0, 3.0, 4.0])
+  xs = np.arange(1.0, 13.0).reshape(3, 4)
+  assert RangeOp.CARRIED_LOOP in {n.op for n in toposort(_stages(running))}
+  np.testing.assert_allclose(running(c0, sparse.csr_array(a), xs), c0 + (a @ xs.T).sum(axis=1))
+
+
+@needs_cc
+@pytest.mark.parametrize("kind", ["gather", "scatter"])
+def test_a_carried_sum_of_runtime_indexing_matches_numpy(kind: str, range_ir) -> None:
+  size = 2 if kind == "gather" else 5
+  values_size = 6 if kind == "gather" else 2
+  index_type = sc.TensorType((2,), sc.dtypes.int64)
+
+  @sc.function(sc.arg("c", size), sc.arg("i", index_type), sc.arg("v", values_size))
+  def body(c, i, v):
+    return c + (sc.gather(v.sin(), i) if kind == "gather" else sc.scatter(sc.const(np.zeros(size)), i, v))
+
+  @sc.function(sc.arg("c0", size), sc.arg("idx", sc.TensorType((3, 2), sc.dtypes.int64)), sc.arg("vs", (3, values_size)))
+  def running(c0, idx, vs):
+    return sc.scan(body, c0, (idx, vs), length=3)[0]
+
+  c0 = np.arange(float(size))
+  indices = np.array([[0, 1], [1, 4], [3, 3]])
+  values = np.arange(3.0 * values_size).reshape(3, values_size) + 1
+  ref = c0.copy()
+  for i, v in zip(indices, values, strict=True):
+    term = np.sin(v)[i] if kind == "gather" else np.zeros(size)
+    if kind == "scatter":
+      np.add.at(term, i, v)
+    ref += term
+  ops = {n.op for n in toposort(_stages(running))}
+  assert (RangeOp.CARRIED_LOOP in ops) == (kind == "scatter")
+  np.testing.assert_allclose(running(c0, indices, values), ref, rtol=1e-14)

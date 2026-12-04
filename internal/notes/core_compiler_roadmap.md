@@ -106,14 +106,23 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
    reduction order, workspace, writes) and chooses per region among straight-line code, loops over
    constant tables, affine loops and dense blocks. The dense loop nest of [#27] is the all-dense
    case of these plans, so there is one loop compiler. Sparse kernels do not wait for fusion, but
-   the plan's interface is designed for both before [#27] fixes it.
+   the plan's interface is designed for both before [#27] fixes it. *Revised 2026-12-02: per-kernel
+   iteration plans are replaced by the internal Range IR of decision 16 (`passes/range/`), which
+   unifies dense nests, sparse traversals, fusion, demand, scheduling, and bufferization in one
+   functional representation rather than separate lowering planners and imperative program passes.*
 6. **One loop op for maps, scans and while loops.** `LOOP` has an optional condition, a static
    bound, a trip count that may be given at run time under that bound, and documented numbered
    results: final carries, stacked outputs including custom-rule residuals, the trip count as int64,
    and per-carry trajectories. The count follows all of the callee's results, including residuals. A
    map is a `LOOP` with no carry and no condition; `VMAP` folds into it once `LOOP` exists, as a
    rename that keeps every snapshot byte for byte. Devrush had separate `SCAN` and `WHILE` ops, a
-   hidden `output=-1` trajectory node and duplicated AD builders.
+   hidden `output=-1` trajectory node and duplicated AD builders. *Revised 2026-12-02: a carried
+   `LOOP` without a condition whose carry has no trajectory output and no other read in the body,
+   updating strictly as `c ± term(t)` or `max`/`min(c, term(t))` with carry-independent `term(t)`,
+   may be promoted to `REDUCE` during Range IR lowering so loaded-bound reductions such as
+   `trisolve`'s backward dot vectorize automatically. Rejected: keeping every carried scan strictly
+   sequential or adding a separate ragged-dot core op, because the carry-to-`REDUCE` rewrite is
+   local (~25 lines) and keeps the core language closed.*
 7. **One node per output, grouped by an invocation key.** `CALL` already emits one node per output.
    Every callee op (`CALL`, `LOOP`, `COND`, `EXTERN`) shares one `invocation_key`, and lowering emits
    each invocation once with all its used results, including the residuals a custom forward rule
@@ -186,6 +195,62 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
     `BuildRecipe` fields `cpu`, `lanes`, `dialect`, `vector_libm`, `reciprocal`, one added per
     need), because the thresholds an expert tunes per chip are too many to stay flat fields and
     most follow from a few hardware facts.*
+16. **Range IR dialect, loop compiler, vectorization terminology, and `vector_width=` (settled
+    2026-12-02; revised 2026-12-02 and 2026-12-04; design in
+    [`range_ir_2026_12_02/design.md`](range_ir_2026_12_02/design.md)).** Lowering moves through a
+    third hash-consed functional IR dialect — the Range dialect (`src/scaly/ir/range.py`,
+    `src/scaly/ir/range_spec.py`, `render_range_assembly` in `src/scaly/ir/text.py`, Import Layer 1;
+    passes in `src/scaly/passes/range/`) — between `Expr` and `ProgramNode`, sharing `ProgramOp`'s
+    scalar op subset (`RangeOp | ProgramOp`) rather than duplicating scalar ops: five typed range
+    domains (`Dense`, `Compressed`, `SparseSlot`, `Mapped`, `Carried`), symbolic index algebra
+    (`divandmod`, interval bounds, piecewise-affine and periodic static index maps, static
+    scatter-gather relational pullback), unified range propagation (including loop-multiplicative
+    `ending_ranges` staging, zero-cost invariant views, and cached callee graphs) and honest
+    cost-based `inline_stores`, unified pre-scheduling `scalarize` (decide + expand `UNROLL`,
+    including lazy static carried-loop partial evaluation under one budget rule), one local
+    pre-bufferization `schedule` pass driven by an internal `ScheduleTarget` choosing directly among
+    **vectorization** (`VECTOR`, with vector `SELECT` in `codegen/c.py`, top-down outer `Mapped`
+    lanes, unit-stride inner axis selection, unified two-case contractions, amortized `stage_read`,
+    and promoted-scan reassociation matching Decision 13) and **looping** (`LOOP`/`REDUCE`/`CARRIED`),
+    explicit `SPARSE_CONTRACT` for Gustavson/sampled/batched sparse products, and view-aware
+    destination passing + in-place bufferization. The Range dialect stays internal (nothing exported
+    from `scaly/__init__.py` and no `docs/how_it_works/` edits) until cutover in `#562`, when
+    `docs/how_it_works/` switches to three dialects (`expr` -> `range` -> `prog` using `range.store`)
+    and `sc.render_range_assembly` is re-exported alongside `sc.render_expr_assembly` and
+    `sc.render_program_assembly`. Retire "lane widening" and `widen_ranges` in favor of
+    **vectorization** vs **scalarization**, and rename `lanes=` / `--lanes` / `SCALY_LANES` to
+    `vector_width=` / `--vector-width` / `SCALY_VECTOR_WIDTH` (used inside `passes/range/` from the
+    first slice, and switched on the public API, CLI, C macros, docs, and snapshots once at
+    cutover). Build `passes/range/` in parallel behind an internal switch across `#558`, `#564`,
+    `#559`, `#560`, `#573`, `#570`, `#571`, and `#561` (zero snapshot churn, zero disruption to
+    unblocked work), then cut over, delete the superseded `passes/lowering/` and `passes/program/`
+    passes (clearly separating surviving general C-prep from multistage/colored-Hessian C-prep
+    `pack_masks` and `fold_reorders`), and regenerate the 11 C snapshots once in `#562`. *Revised
+    2026-12-04: (1) renamed `RangeOp.STAGE` → `RangeOp.STORE` and `remove_stage` → `inline_stores`
+    (`#573`, before `#570`/`#561`) so Range IR does not collide with optimal-control time stages
+    (rejected: `BUFFERIZE`, `fuse_stores`, or folding into `#570`); (2) moved unified `scalarize`
+    before `schedule` (`#571`), replacing the tinygrad-style `schedule → expand_unroll` order that
+    forced prediction of expansion and caused 78 of 83 4-lane failures after `#569`; (3) added
+    `ending_ranges` loop-multiplicative staging, zero-cost invariant view hoisting, and honest
+    `inline_stores` cost (`#570`), replacing multi-consumer-only staging and `place_reductions` that
+    caused Unbumpercars' 3.3× op blowup; (4) replaced `is_table` branching, `wide_inner` on
+    contraction bodies, and unconditional 8-lane `stage_read` with a unified two-case contraction
+    law, amortized staging, local `eligible()`, vector `SELECT` in `codegen/c.py`, and
+    promoted-scan reassociation (`#571`); (5) required matched `-mno-avx512f` benchmarking and a
+    pre-cutover 27-cell shadow sweep for `#481`/`#562` after `#569` disabled AVX-512 by default.*
+    *Revised 2026-12-02: promoted Range IR from an internal module in `passes/range/ir.py` (with no
+    verifier or text form) to a third dialect in `src/scaly/ir/` (`#564`, before `#559`; `scaly.viz`
+    deferred while unmaintained), because Range IR now owns fusion, scheduling, and scalarization
+    and needs verified pass boundaries (`verify_range`) and stable assembly listings
+    (`render_range_assembly`) across `#559`–`#561`. Rejected: waiting until `#562` to promote it
+    (forfeits verifier checks during `#559`–`#561` and moves files later) or copying `ProgramOp`'s
+    scalar ops into `RangeOp` (breaks the three-file scalar-op rule). Earlier rejected alternatives:
+    continuing to patch the 7,402-line imperative lowering and program-pass stack (interacting
+    phase-ordering regressions across fusion, scalarization, widening, and workspace packing);
+    incremental op-by-op replacement (repeated adapter glue and snapshot churn); synthesizing
+    Gustavson sparse workspaces from pull-based `REDUCE` (explicit `SPARSE_CONTRACT` guarantees
+    O(nnz) work and can be revisited later); keeping `lanes=` on the public API (`vector_width=` is
+    clearer to users outside SIMD compiler work).*
 
 ## The core language
 
@@ -217,6 +282,26 @@ What devrush's registered ops needed from the compiler, and the core capability 
 | `trisolve`'s four partial sums, `blocked_sum` | lanes on a reduction whose bounds are loaded | lanes with a remainder loop, [#71] |
 
 ## Order of work
+
+> **Freeze & Range IR rebuild (2026-12-02; revised 2026-12-04).** `src/scaly/passes/lowering/` and
+> `src/scaly/passes/program/` are frozen while the loop compiler is rebuilt around the Range
+> dialect (`src/scaly/ir/range.py`, `src/scaly/ir/range_spec.py`, `src/scaly/passes/range/`,
+> Decision 16, [`range_ir_2026_12_02/design.md`](range_ir_2026_12_02/design.md), harvested `#71`
+> tests and measurements in [`range_ir_2026_12_02/harvested_issue71_gates.md`](range_ir_2026_12_02/harvested_issue71_gates.md)).
+> Execution chain: `#558` (core + dense/sparse rangeify, done `160f5b8f`) -> `#564` (third dialect
+> in `ir/range.py`, `ir/range_spec.py`, `ir/text.py`, done) -> `#559` (control flow,
+> `SPARSE_CONTRACT`, periodic maps, `remove_stage`, done) -> `#560` (initial vectorization,
+> scalarization, static loop partial evaluation, done `9c26a180`) -> `#573` (rename
+> `STAGE`/`remove_stage` to `STORE`/`inline_stores`) -> `#570` (callee cache, one-pass `split`,
+> `ending_ranges` staging, zero-cost invariant views, honest `inline_stores` cost) -> `#571`
+> (unified `scalarize` before `schedule`, 6-rule scheduler, vector `SELECT`, Unbumpercars gate,
+> simplification) in parallel with `#561` (destination passing, in-place reuse, chunk-scoped
+> lifetimes) -> pre-cutover 27-cell shadow sweep -> `#562` (cutover, three-dialect docs,
+> `vector_width=` rename, legacy deletion, single snapshot regeneration, `#481` benchmark gate at
+> matched `-mno-avx512f`). Superseded issues (`#71`, `#532`, `#376`, `#473`, `#446`, `#467`) are
+> folded into that chain; `#403` narrows to `ad/sparsity.py`, and `#74` and `#481` wait on `#562`.
+> Work outside lowering and program passes (`ir/expr.py`, `ad/`, `linalg/`, `solvers/`, `codegen/`,
+> `examples/`) remains unblocked.
 
 Revised 2026-10-22. The 2026-10-01 order ended milestone 1 with loops, so that generated solvers
 could start early. On main those solvers would have run without fusion, lanes or blocked kernels,
@@ -261,7 +346,6 @@ Milestone 2: the loop compiler
   tensor       #66 axis reductions (after #45) -> #67 batched matmul -> #68 einsum
   fusion       #69 lowering-time fusion, sparse-aware (after #29, #45, #46, #68)
                -> #71 lanes and block callees (after #55)
-               then #73 reverse keeps the call boundary -> #90 the primal shared with its derivative
                #75 demanded entries (after #40), designed with #69
 
 Milestone 3: control flow, dense and sparse linear algebra, and generated solvers
@@ -289,8 +373,11 @@ Added to 0.2.0 on 2026-11-19
   #509 float32 and int32 statuses in scaly.linalg (before #205 and #206)
   #470 unrolling loops with inner trip counts and indices from constant tables (before #496)
 
+Outside the release, independently of the loop compiler
+  #58 Function-level jvp/vjp -> #59 npmpc example and guide
+  #73 reverse call boundaries and primal reuse, #375 forward helpers, #435 finite derivatives
+
 In a capability milestone, with no place in this order yet
-  #58 Function-level jvp/vjp -> #59 npmpc example and guide (Loop compiler);
   #78 checked builds (after #35, #77; Control flow support)
 
 Then #109, the GPU milestone definition.
@@ -570,7 +657,7 @@ IPM solvers, with the digest about 1% of a render.
 
 ## One AD engine
 
-0.1.0, except [#73], which follows [#71] in milestone 2. The maintainer's four-step plan, with the
+0.1.0, except [#73], which can land independently of the loop compiler release. The maintainer's four-step plan, with the
 details filled in.
 
 **[#15]. The differential harness, before any change.** A parameterized test under `tests/ad/`
@@ -677,7 +764,7 @@ forward over forward, and a solve whose derivative reuses its factorization. Dev
 implicit-rule gradient of a solve 5.6 times faster than differentiating through the steps, and
 exact.
 
-**[#73]. Reverse mode keeps the call boundary.** Milestone 2, after [#71]. Reverse mode through
+**[#73]. Reverse mode keeps the call boundary.** Reverse mode through
 `CALL` inlines the callee's adjoint by substitution today, so no call survives. Emit one adjoint
 helper call per invocation instead, sharing the cotangents of sibling outputs, and route map
 adjoints through the accumulating scatter, which also handles stride-0 and overlapping windows.
@@ -940,6 +1027,19 @@ reductions and matrix-vector products at 54%). Support is not intersected with
 demand: sparse values and seed-support plans compute all they store, and a dense known zero is
 still multiplied, as documented. A selected concatenation reads a computed part from storage.
 Taking scattered values straight into their reader, without the dense buffer, is not done.
+
+As built by [#427] (recorded 2026-12-02): a gather that alone reads a sum of scatters into zeros,
+through deferred movement and without repeating an entry, stores each scattered value that lands
+on a read entry straight into its output through composed tables, and the values landing nowhere
+are not computed. `fuse_ranges` stores the entries of a fused output that depend on no stage
+beside the stage loops instead of giving up. The narrowing thresholds are measured
+(`internal/notes/hessian_assembly_2026_12_02/`): a table-driven loop pays for an elementwise value
+at a twentieth of its entries, for a matrix-matrix product at a tenth, as one scalar dot per entry,
+and for an axis reduction, a product with a vector operand and a gathered sum of scatters at any
+fraction. The chain M=9 Hessian takes 46,736 operations per stage, 0.90 MB of C and 251 µs on
+la015. Sparse compact maps and in-place carry bodies stay whole (no benchmark kernel has either),
+and seed-support plans go to [#71]. A gather evaluated inside its reader still reads the dense
+buffer.
 
 **[#76]. Frame budget.** As the todo describes. It can land any time after [#9]: a budget computed
 over the final program stays valid as the schedules change.

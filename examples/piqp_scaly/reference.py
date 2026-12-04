@@ -284,7 +284,7 @@ def _copy_settings(settings: Settings, native: _Settings, kkt_solver: int, compu
 def _run(lib: ctypes.CDLL, setup: Any, data: Any, native: _Settings) -> ReferenceResult:
   """PIQP's setup and solve, and its result and iteration table."""
   workspace = ctypes.POINTER(_Workspace)()
-  with _captured_stdout() as captured:
+  with _captured_stdout(bool(native.verbose)) as captured:
     setup(ctypes.byref(workspace), ctypes.byref(data), ctypes.byref(native))
     status = Status(lib.piqp_solve(workspace))
   log = captured.read()
@@ -298,9 +298,18 @@ def _run(lib: ctypes.CDLL, setup: Any, data: Any, native: _Settings) -> Referenc
 
 
 class _captured_stdout:
-  """Redirect the C library's standard output to a temporary file, flushing around it."""
+  """Redirect the C library's standard output to a temporary file, flushing around it.
+
+  Inactive, it leaves standard output alone and reads nothing: a quiet solve prints nothing, and only
+  POSIX flushes the C runtime's output on demand.
+  """
+
+  def __init__(self, active: bool = True) -> None:
+    self._active = active
 
   def __enter__(self) -> _captured_stdout:
+    if not self._active:
+      return self
     sys.stdout.flush()
     self._libc = ctypes.CDLL(None)
     self._file = tempfile.TemporaryFile(mode="w+b")
@@ -309,11 +318,15 @@ class _captured_stdout:
     return self
 
   def __exit__(self, *exc: object) -> None:
+    if not self._active:
+      return
     self._libc.fflush(None)
     os.dup2(self._saved, 1)
     os.close(self._saved)
 
   def read(self) -> str:
+    if not self._active:
+      return ""
     self._file.seek(0)
     text = self._file.read().decode()
     self._file.close()

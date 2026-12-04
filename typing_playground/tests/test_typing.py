@@ -150,7 +150,7 @@ if TYPE_CHECKING:
   assert_type(cost_t.instantiate(((30, 40), (5,))), ConcreteFunction[tuple[Expr, Expr], tuple[Buffer, Buffer], Expr, Buffer])
   assert_type(cost.instantiate().numerical_call(Buffer((3,)), Buffer(())), Buffer)
   assert_type(cost.instantiate().input_shapes, tuple[tuple[int, ...], ...])
-  cost.input_shapes  # ty: ignore[unresolved-attribute]
+  cost.input_shapes  # ty: ignore[missing-attribute]
   assert_type(caller, Function[tuple[Expr], tuple[Buffer], Expr, Buffer])
   cost_t.numerical_call(Buffer((3,)))  # ty: ignore[invalid-argument-type]
   cost_t.numerical_call(Expr((3,)), Expr((3,)))  # ty: ignore[invalid-argument-type]
@@ -175,7 +175,7 @@ if TYPE_CHECKING:
   assert_type(quadratic, Problem[Expr, Buffer, Expr, Buffer])
   assert_type(filter_problem, Problem[tuple[Expr, Expr], tuple[Buffer, Buffer], tuple[Expr, Expr], tuple[Buffer, Buffer]])
   assert_type(qp3, Problem[Expr, Buffer, QPData[Expr], QPData[Buffer]])
-  problem(vars=group(arg("u", 2), arg("s", 1)), params=arg("p", ()))(lambda x, p: ProblemSpec(minimize=x.sum()))  # ty: ignore[unresolved-attribute]
+  problem(vars=group(arg("u", 2), arg("s", 1)), params=arg("p", ()))(lambda x, p: ProblemSpec(minimize=x.sum()))  # ty: ignore[missing-attribute]
   problem(vars=arg("x", 2), params=arg("p", ()))(lambda x, p: ProblemSpec(minimize=x.sum(), lb=(x, x)))  # ty: ignore[invalid-argument-type]
 
   # solvers are Functions with a fixed five-group input and four-group output

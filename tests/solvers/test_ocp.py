@@ -8,7 +8,9 @@ import pytest
 
 import scaly as sc
 from scaly.function.model import as_concrete
+from scaly.function.concrete import ConcreteFunction
 from scaly.solvers.stages import StageLayout
+from scaly.solvers.graph import solver_descriptor
 
 A = np.array([[1.0, 0.1], [0.0, 1.0]])
 B = np.array([[0.005], [0.1]])
@@ -84,7 +86,7 @@ def test_the_stage_layout_and_variables() -> None:
     nx=(2,) * 5, nu=(1,) * 4 + (0,), dynamics=tuple(tuple(range(2 + 2 * k, 4 + 2 * k)) for k in range(4)), eq=((0, 1), (), (), (), ()), ineq=((),) * 5
   )
   assert staged.stage_layout == layout and general.stage_layout is None
-  assert as_concrete(sc.solver(general, "ipopt").function).descriptor.stage_layout == layout
+  assert solver_descriptor(as_concrete(sc.solver(general, "ipopt").function)).stage_layout == layout
   assert general.vars.names == staged.vars.names == ("z", "x_N")
   assert general.vars.shapes == ((4, 3), (2,)) and general.params.names == ("initial_state",)
   assert (general.n_eq, general.n_ineq) == (10, 0)
@@ -131,7 +133,7 @@ def test_a_free_final_time_reaches_the_same_solution_through_both_lowerings() ->
     eq=((0, 1),) + ((),) * n,
     ineq=((),) * n + ((staged.n_eq, staged.n_eq + 1, staged.n_eq + 2),),
   )
-  descriptor = as_concrete(sc.solver(general, "ipopt").function).descriptor
+  descriptor = solver_descriptor(as_concrete(sc.solver(general, "ipopt").function))
   with pytest.raises(ValueError, match="stage form"):
     _ = descriptor.stage_layout
 
@@ -195,11 +197,10 @@ def test_the_stage_functions_compute_every_row_of_the_stage_form() -> None:
   rng = np.random.default_rng(0)
   z, x_last = rng.normal(size=(n, 4)), rng.normal(size=3)
   initial, gain, ref = rng.normal(size=2), np.array(0.7), rng.normal(size=(n + 1, 2))
-  descriptor = as_concrete(sc.solver(staged, "ipopt").function).descriptor
-  assert descriptor.base is not None
+  descriptor = solver_descriptor(as_concrete(sc.solver(staged, "ipopt").function))
+  assert isinstance(descriptor.base, ConcreteFunction) and isinstance(descriptor.bounds, ConcreteFunction)
   f, g = descriptor.base(np.concatenate([z.ravel(), x_last]), (initial, gain, ref))
   # The bounds leave x_0 and the carried global variable free and bound u at every stage.
-  assert descriptor.bounds is not None
   x_lb, x_ub, _, _ = descriptor.bounds(initial, gain, ref)
   inf = np.inf
   np.testing.assert_array_equal(x_lb, [-inf, -inf, -inf, -inf, *[-5.0, -5.0, -inf, -inf] * (n - 1), -5.0, -5.0, -inf])

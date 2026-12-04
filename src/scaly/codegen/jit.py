@@ -10,6 +10,7 @@ rendering decisions of its own.
 - ``SCALY_CC_OPT`` overrides the optimization flag (default: ``-O2``). Benchmark harnesses that
   compile a baseline at ``-O3`` should set it, so both sides of a comparison get the same level.
 - ``SCALY_VECTOR_LIBM`` selects ``none`` or ``glibc``; unset uses the native recipe.
+- ``SCALY_AVX512=1`` lets native x86-64 builds use AVX-512, which is off by default.
 - ``SCALY_JIT_KEY=verify`` renders a Function even when the index names its library, and raises
   when that library was built from other C, workspace size or link flags than the render gives.
 
@@ -49,8 +50,11 @@ from .aot import _RENDER_OBSERVERS, CModule, render_c_module
 from .solver import solver_stats_symbols, solver_functions
 from ..ir.layout import DenseLayout, SparseLayout
 from ..passes import program
+from ..passes.lowering import calls
+from ..passes.program import scalarize
 from ..passes.program.pack_workspace import WORKSPACE_ALIGNMENT
 from ..passes.program._common import prints
+from ..solvers.graph import solver_descriptor
 from ..solvers.model import CSolverOption
 from ..solvers.stats import SCALY_SOLVER_STATS_VERSION, CSolverStats, SolverStats
 from .toolchain import (
@@ -400,7 +404,8 @@ def _index_key(fun: ConcreteFunction, compiler: Compiler) -> str | None:
   command = _compile_command(compiler.command, recipe, flags, "module.c", "module" + shared_lib_ext(), external=bool(libraries))
   libc = platform.libc_ver() if recipe.vector_libm == "glibc" else ()
   toolchain = _toolchain(fun, compiler, libraries)
-  return _hash_parts(_JIT_CACHE_VERSION, _scaly_version(), source, graph, repr(recipe), toolchain, *libc, *command)
+  budgets = f"{calls.STATIC_LOOP_BUDGET} {scalarize.AUTO_SCALAR_GROWTH_PER_PROGRAM}"
+  return _hash_parts(_JIT_CACHE_VERSION, _scaly_version(), source, graph, repr(recipe), toolchain, budgets, *libc, *command)
 
 
 @dataclass(frozen=True, slots=True)
@@ -603,7 +608,7 @@ class CompiledFunction:
     solvers = solver_functions(fun)
     entry = getattr(self._lib, f"{symbol}_abi_with_options" if solvers else f"{symbol}_abi")
     entry.argtypes = [_C_VOID_PP, _C_VOID_PP, ctypes.c_void_p]
-    self._options = (ctypes.POINTER(CSolverOption) * len(solvers))(*(fn.descriptor.runtime_options for fn in solvers))
+    self._options = (ctypes.POINTER(CSolverOption) * len(solvers))(*(solver_descriptor(fn).runtime_options for fn in solvers))
     if solvers:
       entry.argtypes = [*entry.argtypes, ctypes.POINTER(ctypes.POINTER(CSolverOption))]
     entry.restype = ctypes.c_int

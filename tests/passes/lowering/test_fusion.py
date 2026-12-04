@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 import numpy as np
 import pytest
+from scipy import sparse
 
 import scaly as sc
 from scaly.codegen.toolchain import find_c_compiler
@@ -192,7 +193,7 @@ def test_seed_contraction_applies_the_activation_before_storing():
     return (sc.jvp_many(w @ (w @ x).sin(), x, d) * x.cos()).block()
 
   @sc.function(sc.arg("x", (2, 4)), sc.arg("d", (2, 3, 4)), sc.arg("w", (4, 4)), name="seed_activation_map")
-  def mapped(x, d, w):
+  def mapped(x: sc.Expr, d: sc.Expr, w: sc.Expr):
     return sc.vmap(inner, 2)(x, d * mask, sc.broadcast(w)).block()
 
   rng = np.random.default_rng(69)
@@ -340,7 +341,9 @@ def test_sparse_fusion_requires_the_same_stored_traversal(transpose: bool) -> No
   values = np.linspace(-1.0, 1.0, pattern.nnz)
   expected = np.zeros(pattern.shape)
   expected[pattern.rows, pattern.cols] = np.tanh(np.sin(values))
-  actual = fn(values).toarray()
+  result = fn(values)
+  assert isinstance(result, sparse.csr_array)
+  actual = result.toarray()
   np.testing.assert_allclose(actual, expected.T if transpose else expected * 2.0)
   proc = _lowered(fn)
   assert _work(proc, ProgramOp.SIN) == pattern.nnz
@@ -363,7 +366,9 @@ def test_sparse_fusion_keeps_each_regions_operand_slots() -> None:
   left, right = np.zeros(pattern.shape), np.zeros(pattern.shape)
   left[pattern.rows, pattern.cols] = x
   right[subset.rows, subset.cols] = y
-  np.testing.assert_allclose(fn(x, y).toarray(), np.maximum(left + right, right))
+  result = fn(x, y)
+  assert isinstance(result, sparse.csr_array)
+  np.testing.assert_allclose(result.toarray(), np.maximum(left + right, right))
   assert not _privates(_lowered(fn))
 
 
@@ -389,7 +394,9 @@ def test_sparse_fusion_keeps_sampled_product_conditions() -> None:
   right[coords] = np.where(y < 2, y, 0.0)
   expected = np.zeros(pattern.shape)
   expected[coords] = (left @ right)[coords]
-  np.testing.assert_allclose(fn(x, y).toarray(), expected)
+  result = fn(x, y)
+  assert isinstance(result, sparse.csr_array)
+  np.testing.assert_allclose(result.toarray(), expected)
   proc = _lowered(fn)
   assert _work(proc, ProgramOp.SIN) == pattern.nnz
   # The contraction reads the coefficient from storage. Its two pointwise operations share it.
@@ -409,7 +416,9 @@ def test_sparse_fusion_keeps_the_read_before_an_overwriting_scatter() -> None:
 
   x = np.linspace(-1.0, 1.0, pattern.nnz)
   base = 1.5 * x
-  actual = fn(x).toarray()[pattern.rows, pattern.cols]
+  result = fn(x)
+  assert isinstance(result, sparse.csr_array)
+  actual = result.toarray()[pattern.rows, pattern.cols]
   np.testing.assert_allclose(actual, 2 * np.sin(base) * (base + 10))
 
 
@@ -432,7 +441,9 @@ def test_sparse_fusion_preserves_scalarized_known_zeros_with_infinity() -> None:
   x, w = np.linspace(1.0, 2.0, pattern.nnz), np.arange(pattern.nnz, dtype=float)
   expected = x + w
   expected[3] = w[3]
-  np.testing.assert_array_equal(fn(x, w).toarray()[pattern.rows, pattern.cols], expected)
+  result = fn(x, w)
+  assert isinstance(result, sparse.csr_array)
+  np.testing.assert_array_equal(result.toarray()[pattern.rows, pattern.cols], expected)
 
 
 def test_sampled_product_counts_its_condition_read() -> None:

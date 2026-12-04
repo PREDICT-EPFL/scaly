@@ -12,41 +12,61 @@ from scaly.ir.expr import is_map
 from scaly.codegen.toolchain import LaneCount
 
 
-@pytest.mark.parametrize("lanes", [1, "auto"])
-def test_vmap_sparse_hessian_c_source_is_constant_in_length(lanes: LaneCount) -> None:
+@sc.function(sc.arg("x", 2), outputs=sc.arg("g"), name="vmap_sphess_codegen_piece")
+def _sphess_piece(x: sc.Expr) -> sc.Expr:
+  hidden = sc.stack([x[0] * x[1], x[0] - 0.4 * x[1]])
+  return sc.stack([(hidden.tanh() ** 2).sum()])
+
+
+def _render_sphess(length: int, lanes: LaneCount) -> tuple[str, tuple[str, ...], int, dict[str, int]]:
+  """The mapped sparse Hessian's C source, its second-order callees, map count, and inlined callee copies."""
   from scaly.codegen import render_c_source
   from scaly.ir.expr import topo
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("g"), name="vmap_sphess_codegen_piece")
-  def piece(x: sc.Expr) -> sc.Expr:
-    hidden = sc.stack([x[0] * x[1], x[0] - 0.4 * x[1]])
-    return sc.stack([(hidden.tanh() ** 2).sum()])
+  @sc.function(sc.arg("z", 2 * length), outputs=sc.group(sc.arg("f"), sc.arg("g")), name=f"vmap_sphess_codegen_base_{length}")
+  def base(z: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    return ((z * z).sum(), _mapped_call(_sphess_piece, length, [(z, 0, 2)]))
 
-  def render(length: int) -> tuple[str, tuple[str, ...], int, dict[str, int]]:
-    @sc.function(sc.arg("z", 2 * length), outputs=sc.group(sc.arg("f"), sc.arg("g")), name=f"vmap_sphess_codegen_base_{length}")
-    def base(z: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-      return ((z * z).sum(), _mapped_call(piece, length, [(z, 0, 2)]))
+  sphess = base.factory(f"vmap_sphess_codegen_{length}", ["z", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z")], aux={"gamma": ["f", "g"]})
+  vmap_nodes = [node for node in topo(as_concrete(sphess).outputs) if is_map(node)]
+  mapped_callees = sorted({node.attrs["callee"].name for node in vmap_nodes})
+  second_order = tuple(name for name in mapped_callees if "_adj" in name and "_fwd" in name)
+  source = render_c_source(sphess, lanes=lanes)
+  copies = {name: source.count(f"{name.replace(':', '_')}_raw(") for name in mapped_callees}
+  return source, second_order, len(vmap_nodes), copies
 
-    sphess = base.factory(f"vmap_sphess_codegen_{length}", ["z", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z")], aux={"gamma": ["f", "g"]})
-    vmap_nodes = [node for node in topo(as_concrete(sphess).outputs) if is_map(node)]
-    mapped_callees = sorted({node.attrs["callee"].name for node in vmap_nodes})
-    second_order = tuple(name for name in mapped_callees if "_adj" in name and "_fwd" in name)
-    source = render_c_source(sphess, lanes=lanes)
-    copies = {name: source.count(f"{name.replace(':', '_')}_raw(") for name in mapped_callees}
-    return source, second_order, len(vmap_nodes), copies
 
-  rendered = [render(length) for length in (2, 8, 32)]
+@pytest.mark.parametrize("lanes", [1, "auto"])
+def test_vmap_sparse_hessian_c_source_is_constant_in_length(lanes: LaneCount) -> None:
+  rendered = [_render_sphess(length, lanes) for length in (2, 8, 32)]
   assert len({source.count("\n") for source, _, _, _ in rendered}) == 1
   assert all(names for _, names, _, _ in rendered)
   assert len({names for _, names, _, _ in rendered}) == 1
   assert len({vmap_count for _, _, vmap_count, _ in rendered}) == 1
-  for source, _, _, copies in rendered:
+  for _, _, _, copies in rendered:
     assert all(count == 0 for count in copies.values())
+  assert len({source.count("for (") for source, _, _, _ in rendered}) == 1
+
+
+@pytest.mark.parametrize(
+  "lanes",
+  [
+    pytest.param(
+      1,
+      marks=pytest.mark.default_lowering(
+        "one mapped loop needs the mapped result written into its consumer's view, which https://github.com/PREDICT-EPFL/scaly/issues/561 adds"
+      ),
+    ),
+    "auto",
+  ],
+)
+def test_vmap_sparse_hessian_c_source_is_one_mapped_loop(lanes: LaneCount) -> None:
+  for length in (2, 8, 32):
+    source = _render_sphess(length, lanes)[0]
     if lanes == 1:
       assert source.count("for (") == 1
     else:
       assert "SCALY_LANES" in source
-  assert len({source.count("for (") for source, _, _, _ in rendered}) == 1
 
 
 def test_sparse_hessian_triangle_c_source_has_no_full_nnz_buffer() -> None:

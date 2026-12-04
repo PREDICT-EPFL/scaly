@@ -202,4 +202,4 @@ def test_indexing_accepts_numpy_integers() -> None:
   assert [type(item) for item in row.attrs["index"][:1] + (block.attrs["index"][0].stop, block.attrs["index"][1])] == [int, int, int]
   for bad in [True, np.True_, 1.0]:
     with pytest.raises(TypeError, match="index"):
-      _ = x[bad]
+      _ = x[bad]  # ty: ignore[invalid-argument-type]

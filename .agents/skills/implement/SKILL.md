@@ -160,9 +160,13 @@ What you or a subagent finds on the way goes one of two ways:
 - **It serves the issue's goal:** add it to `PLAN.md` and do it. The goal bounds the issue, and
   the examples illustrate it. Write an example for the new work in the issue's form, test it as
   in step 4, and mark it "added by the thread" in the description. The maintainer may refuse it.
-- **It does not:** add it to *Left out* with the reason. There are two good reasons: doing it
-  would widen the issue beyond its goal, or it waits on work outside the issue, which you name.
-  "It was not listed", "it is hard" and "it can come later" are not reasons.
+- **It does not:** add it to *Left out* with the reason and its owner. There are two good
+  reasons: doing it would widen the issue beyond its goal, or it waits on work outside the issue,
+  which you name. "It was not listed", "it is hard" and "it can come later" are not reasons. The
+  owner is the open issue whose goal covers the item. Look for it with `inspect-issues` among the
+  issues in the same milestone and the ones this issue blocks, then search the tracker for the
+  item's topic. Name the owner as "#N", "#N, which does not say so yet" when its goal covers the
+  item but its text does not, or "no issue" when none covers it.
 
 If the issue turns out much larger than its one to three days, say so on the issue with what is
 done and what remains. The maintainer decides whether a part lands early or the issue is split.
@@ -177,11 +181,17 @@ regenerates them. No other failure is acceptable there.
    changes generated C, keep your pull request in draft while another one that regenerates the
    snapshots is ready for review or queued, or is the one your start message says lands first.
    Once that one has merged, fetch and rebase again.
-2. **Prune.** Run `prune-tests` on the tests the branch added or changed, with the issue as
+2. **Simplify.** Read the production code in `git diff origin/main...HEAD` once more for changes
+   that leave less code: inline small helpers used once, narrow functions more general than their
+   callers need, and drop internal checks that an earlier check or a type already guarantees. Keep
+   boundary validation, IR invariants and verifier checks: a check missing in the compiler rarely
+   fails cleanly downstream, it yields a wrong derivative or wrong C. Stay inside the diff. Rerun
+   the affected tests. There may be nothing to simplify.
+3. **Prune.** Run `prune-tests` on the tests the branch added or changed, with the issue as
    context.
-3. **Regenerate the C snapshots, once**, and regenerate the node-ID baseline with the recipe in
+4. **Regenerate the C snapshots, once**, and regenerate the node-ID baseline with the recipe in
    `docs/dev/contributing.md`. Read the snapshot diff line by line.
-4. **Prove it.** Run `wt hook pre-merge --yes`, then add what the change type needs:
+5. **Prove it.** Run `wt hook pre-merge --yes`, then add what the change type needs:
 
    | Change | Also needed |
    |---|---|
@@ -192,10 +202,10 @@ regenerates them. No other failure is acceptable there.
    | Tooling or CI | The changed command run locally where possible, and the pull request's own CI run |
 
    Commit raw measurements, scripts and the snapshot audit under `internal/notes/<topic>_<date>/`.
-5. **Review.** Commit and push everything first: a reviewer reads the committed diff and sees
+6. **Review.** Commit and push everything first: a reviewer reads the committed diff and sees
    nothing else. Then run `cross-review`, giving it the issue, the diff, and `PLAN.md` or, without
    one, your decisions and left-out items.
-6. **Hand over.** Check once more that no other pull request that regenerates the snapshots has
+7. **Hand over.** Check once more that no other pull request that regenerates the snapshots has
    become ready in the meantime. Delete `PLAN.md` in the last commit, write the description below,
    and mark the pull request ready. Check that the issue's status is now In review.
 
@@ -211,8 +221,8 @@ order:
    change, show what happens inside the compiler even when the output stays the same.
 3. **Decisions.** Each choice you made where the design was silent, with the alternative.
    "None" when there were none.
-4. **Left out.** Each item with its reason. The maintainer may refuse any of them. "None" when
-   nothing was.
+4. **Left out.** Each item with its reason and its owner. The maintainer may refuse any of them.
+   "None" when nothing was.
 5. **Review.** The line from `cross-review`, the points it left open, and anything a reviewer
    could not check.
 6. **Measurements**, when the issue asked for them.
@@ -226,7 +236,7 @@ The title states the result in plain words. It becomes the commit on main.
 
 ## 8. Until it merges
 
-Watch the pull request with `watch_pull_request` and `until: "merged"`, and keep the watch between
+Watch the pull request with `watch_pull_request` and `until: "checks"`, and keep the watch between
 turns.
 
 - **CI fails:** fix and push. A failure the project lists as a known flake gets one rerun with
@@ -242,9 +252,10 @@ turns.
   and the description and its evidence are updated when it is done.
 - **A decision is needed:** ask with your question tool, with a recommendation. If you are blocked
   without one, stop your watches and end with **Needs you** and the exact action.
-- **It merges:** file each remaining *Left out* item as an issue in one batch, with `update-issues`
-  and the label `source:agent`, each with its goal and whatever example or reproduction you have.
-  Then unwatch.
+- **It merges:** file each remaining *Left out* item with no issue as an issue in one batch, with
+  `update-issues` and the label `source:agent`, each with its goal and whatever example or
+  reproduction you have. For an item whose owner does not say so yet, add a line to that issue's
+  scope instead, leaving its examples unchanged. Then unwatch.
 
 Never merge or queue. The maintainer does both.
 

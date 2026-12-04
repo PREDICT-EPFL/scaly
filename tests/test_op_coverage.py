@@ -26,6 +26,7 @@ EXISTING_ELEMENTWISE_REFERENCES = {
   ("ir/expr_spec.py", "_elementwise_shape_dtype"): "CAST",
   # A sum of scatters accumulates into one buffer at lowering.
   ("passes/lowering/fusion.py", "plan_fusion"): "ADD",
+  ("passes/range/rangeify.py", "_terms"): "ADD",
 }
 
 

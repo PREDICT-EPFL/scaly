@@ -23,15 +23,19 @@ its examples must be kept.
 
 1. **Baseline.** Run the scoped tests with `uv run pytest` and record the test count and any
    failures that already exist.
-2. **Spawn** a fresh subagent with the contents of `test-sicko.md` (next to this file) as its
-   instructions, the scope, the issue when there is one, and the baseline failures, and wait for
-   its report. Do not restate its rules.
-3. **Inspect** its report and diff. Reject edits to production code, deletions outside the scope,
-   kills without a reason line, twins whose named survivor does not exist or does not catch the
-   same breakage, and deletions of tests that its own rules keep or that the issue's Pin items
-   need. For a doubtful twin kill, break the behavior on purpose, run the survivors, and restore
-   the code after. Delete fixtures, helpers and snapshots it left orphaned. If the report is
-   rejected, revert it and rerun once with the failure named. If the second report is also
+2. **Spawn** Test Sicko with `delegate_task` and `isolation: "worktree"`, after pushing your branch
+   so its checkout starts from your head. Its brief is the contents of `test-sicko.md` (next to
+   this file), the scope, the issue when there is one, and the baseline failures, plus two rules:
+   restore any production code it breaks to test a test, and finish every test run it starts
+   before it reports. It commits its deletions on its own branch and reports the branch and head
+   commit. Follow the task's `next` and wait for its report. Do not restate its rules.
+3. **Inspect** its report and its branch's diff. Reject edits to production code, deletions outside
+   the scope, kills without a reason line, twins whose named survivor does not exist or does not
+   catch the same breakage, and deletions of tests that its own rules keep or that the issue's Pin
+   items need. For a doubtful twin kill, break the behavior on purpose, run the survivors, and
+   restore the code after. Merge its branch, restore the tests whose kills you rejected, and
+   delete fixtures, helpers and snapshots it left orphaned. If the whole report is rejected, leave
+   its branch unmerged and rerun once with the failure named. If the second report is also
    rejected, report it as open and stop.
 4. **Verify.** Run the scoped tests again. Apart from the deleted tests, the results must match the
    baseline, with no new import or collection errors. Regenerate the node-ID baseline with the

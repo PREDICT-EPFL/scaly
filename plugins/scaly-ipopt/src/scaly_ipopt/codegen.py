@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   from scaly.codegen.solver import SolverWrapperCtx
   from scaly.function.concrete import ConcreteFunction
-  from scaly.solvers.model import SolverDescriptor
 
 _IPOPT_INF = 2e19
 
@@ -50,7 +49,8 @@ def render_wrapper(fun: ConcreteFunction, ctx: SolverWrapperCtx) -> list[str]:
     outputs, and fills the scaly stats struct (status mapped via the vendored
     ``ApplicationReturnStatus`` enum so upstream drift breaks at compile time).
   """
-  desc: SolverDescriptor = fun.descriptor
+  desc = fun.descriptor
+  assert desc is not None
   symbol = ctx.symbol
   raw = ctx.raw_symbol
   n, n_h, n_g = desc.n, desc.n_eq, desc.n_ineq

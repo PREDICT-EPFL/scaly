@@ -23,9 +23,11 @@ src/scaly/
     expr_spec.py         expression-dialect verify rules, verify_expr
     program.py           ProgramOp, RangeKind, ProgramNode, interning, builders
     program_spec.py      program-dialect verify rules, verify_program
+    range.py             RangeOp, AxisType, range domains, RangeNode, interning, builders (internal)
+    range_spec.py        range-dialect verify rules, verify_range
     spec.py              the shared Rule/Spec table machinery and the one VerifyError
     match.py             Pattern, PatternMatcher, rewrite: how a pass is defined and applied
-    text.py              the stable assembly listings for both dialects, plus format_program
+    text.py              the stable assembly listings for each dialect, plus format_program
 
   passes/                every concrete IR-to-IR transformation
     affine.py            the affine structure of a concrete index array, for table-free gathers
@@ -44,6 +46,16 @@ src/scaly/
       fusion.py         which values are evaluated in their readers' loops, and sums of scatters
       demand.py         which entries of each value its readers use, and where it is computed
       effects.py        prints
+    range/               the Range IR loop compiler, beside lowering/ until it replaces it (internal)
+      __init__.py        lower_function_range, reached from tests with pytest --range-ir
+      index_map.py       affine structure, affine runs and scatter fan-in of static integer maps
+      symbolic.py        exact bounds, evaluation, and the divandmod and table-folding rules
+      rangeify.py        expressions to stores: coordinate rules, scatter pullback, sparse layouts
+      inline_stores.py   cost-based substitution of private stores at indexed reads
+      schedule.py        each range vectorized, scalarized or looped for a ScheduleTarget
+      expand.py          scalarized ranges written out with known zeros folded and shared values
+      contract.py        stored-entry contraction regions and ordered runtime scatters
+      bufferize.py       stores to the loop nests, buffers and accumulators of one procedure
     program/             program optimizations                    (ProgramNode -> ProgramNode)
       __init__.py        explicit PASS_PIPELINE and optimize_program
       _common.py         shared buffer references, loop helpers, names, and reachability
@@ -135,12 +147,12 @@ one, never a higher one.
 | Import layer | Modules | Why here |
 | --- | --- | --- |
 | 0 | `utils/*` | Leaves. Environment, identifier spelling and file parsing; no scaly concepts. |
-| 1 | `ir/*` | The vocabulary. Both dialects, their verifiers, their text, and the machinery for defining passes. |
-| 2 | `passes/affine`, `passes/arith`, `passes/expr`, `ad/rules`, `ad/sparsity`, `solvers/{stats,stages}`, `linalg/symbolic` | Above import layer 1 but below the frontend: index-map recovery, shared arithmetic identities, expression rewrites, the elementwise table, structural sparsity, solver statistics, stage layouts and the symbolic analysis of sparse factorizations. Nothing here knows what a `Function` is. |
+| 1 | `ir/*` | The vocabulary. The three dialects, their verifiers, their text, and the machinery for defining passes. |
+| 2 | `passes/affine`, `passes/arith`, `passes/expr`, `ad/rules`, `ad/sparsity`, `solvers/{stats,stages}`, `linalg/symbolic` | Above import layer 1 but below the frontend: index-map recovery, shared arithmetic identities, expression rewrites, the elementwise table, structural sparsity, solver statistics, stage layouts and the symbolic analysis of sparse factorizations. Nothing here imports `Function` at run time. |
 | 3 | `function/{model,concrete,tree,digest,extern}` | Function declarations, concrete graph instances, typed trees over import layer 1, external declarations, and the digest of a graph. |
 | 4 | `ad/{forward,reverse,calls,helpers,derivatives,sparse}`, `function/sugar` | Differentiation, which has to look inside a callee, and the one builder that does too (`vmap`). |
 | 5 | `function/{factory,api}`, the rest of `solvers/`, the rest of `linalg/` | The user-facing request layer: typed derivative specs, the decorator, the solver builders, and the library Functions built with them. |
-| 6 | `passes/lowering/*`, `passes/program/*` | Lower whole Functions, including their solver callees, and optimize the program dialect. |
+| 6 | `passes/lowering/*`, `passes/program/*`, `passes/range/*` | Lower whole Functions, including their solver callees, and optimize the program dialect. |
 | 7 | `codegen/*` | The backend: render, compile, load, dispatch. |
 | 8 | `viz/*` | Observes the backend. Nothing in the compiler depends on it. |
 | 9 | `scaly/__init__` | The public names sit above everything they re-export. |
@@ -158,7 +170,7 @@ and verifies that each exception is still needed. It also imports each module fi
 interpreter to catch failures caused by partially initialized packages.
 
 The test excludes `if TYPE_CHECKING:` imports and dynamic plugin loading through `EntryPoint.load`.
-These can still create dependencies, as the [text renderer example](#one-dependency-the-table-cannot-see) shows.
+These can still create dependencies, as the [text renderer example](#dependencies-the-table-cannot-see) shows.
 
 ### The two sanctioned exceptions
 
@@ -176,12 +188,18 @@ They use the following arrangements:
 `scaly/__init__.py` does not import `scaly.viz`. An ordinary `import scaly` must not enable
 recording for an application that never uses visualization.
 
-### One dependency the table cannot see
+### Dependencies the table cannot see
 
 `ir/text.py` resolves a declared `Function` and renders its concrete instance by reading its `name`, `inputs`, `outputs`, `input_names`, and
 `output_names` attributes. Its import exists only under `TYPE_CHECKING`, so the import-layer test
 does not see this dependency. If you change those attributes, update the renderer and run
 `tests/viz/test_assembly.py` too.
+
+`ir/expr.py`, `ir/support.py` and `ad/sparsity.py` import `ConcreteFunction`, and the first and
+last also `_Extern`, only under `TYPE_CHECKING`, to annotate the callees whose graphs and custom
+rules they read. `function/concrete.py` imports `SolverDescriptor` the same way to type
+`ConcreteFunction.descriptor`. These modules run without the import they name, and ty checks
+their reads against its types.
 
 ## Where to add things
 
@@ -204,6 +222,7 @@ whole.
 | An expression rewrite | a pattern in `passes/expr.py` |
 | An arithmetic identity | a rule in `simplify_arith` in `passes/arith.py`; it reaches expression graphs, scalarized code and loop bodies through their adapters |
 | A program-dialect optimization | a module in `passes/program/` and an explicit entry in its `__init__.py` pipeline |
+| A range op | `RangeOp` and its builder in `ir/range.py`; a rule in `ir/range_spec.py`; a branch in `render_range_assembly` in `ir/text.py`; its handling in the `passes/range/` passes that meet it. Scalar math reuses `ProgramOp` and needs none of these |
 | A program op | `ProgramOp`, its builder, and the right op-category set (`SCALAR_OPS`, `UNARY_FN_OPS`, ...) in `ir/program.py`; a rule in `ir/program_spec.py`; a branch in `ir/text.py` for a statement op (scalars need none); the C spelling in `codegen/c.py` |
 | A derivative kind | a frozen `DerivSpec` subclass in `function/factory.py`, plus a wrapper in `function/api.py` |
 | A solver backend | a distribution under `plugins/`, an entry point, and a `render_wrapper` hook; see [Solver plugins](solver_plugins.md) |
@@ -228,5 +247,5 @@ whole.
 
 Two tests carry most of this. `tests/test_import_layering.py` holds the import-layer table and the
 exceptions, and `tests/test_import_boundaries.py` pins the public names (`sc.Expr is ir.expr.Expr`,
-both dialects verify through the same `Spec` type, retired module paths and vocabulary stay gone).
+every dialect verifies through the same `Spec` type, retired module paths and vocabulary stay gone).
 

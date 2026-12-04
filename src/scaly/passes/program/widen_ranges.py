@@ -11,8 +11,7 @@ import numpy as np
 from ...ir import program as p
 from ...ir.match import Pattern, rewrite
 from ...ir.program import walk_program, ProgramNode, ProgramOp, RangeKind
-from ...ir.types import DType
-from ...utils.names import C_MATH, NameScope
+from ...utils.names import NameScope
 from ._common import (
   _map_procs,
   _proc_parts,
@@ -23,35 +22,10 @@ from ._common import (
   buffer_refs,
   prune_procedures,
   rebuild_program,
-  substitute_var,
   trip_count,
 )
 
-
-def _minimum(left: ProgramNode, right: ProgramNode) -> ProgramNode:
-  return ProgramNode(ProgramOp.MINIMUM, (left, right), dtype=left.dtype)
-
-
-def _peak_live(body: list[ProgramNode]) -> int:
-  def flatten(statements: list[ProgramNode]) -> list[ProgramNode]:
-    return [node for stmt in statements for node in (flatten(list(stmt.args[1:])) if stmt.op == ProgramOp.FOR else [stmt])]
-
-  body = flatten(body)
-  definitions = {n.attrs["target"]: i for i, n in enumerate(body) if n.op == ProgramOp.ASSIGN and n.dtype.is_floating}
-  last = dict(definitions)
-  for i, stmt in enumerate(body):
-    for node in walk_program(stmt):
-      if node.op == ProgramOp.VAR and node.attrs["name"] in definitions:
-        last[node.attrs["name"]] = i
-  events: dict[int, int] = {}
-  for name, first in definitions.items():
-    events[first] = events.get(first, 0) + 1
-    events[last[name] + 1] = events.get(last[name] + 1, 0) - 1
-  live = peak = 0
-  for i in sorted(events):
-    live += events[i]
-    peak = max(peak, live)
-  return max(1, peak)
+from .vector import LaneBuilder
 
 
 def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4, 8] = "auto") -> ProgramNode:
@@ -61,8 +35,7 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
 
   procedures = {n.attrs["name"]: n for n in prog.args if n.op == ProgramOp.PROC}
   global_spellings = name_scope(prog)
-  widths: dict[tuple[tuple[int, ...], DType], tuple[str, str]] = {}
-  helpers = 0
+  builder = LaneBuilder(global_spellings)
 
   def widen_proc(proc: ProgramNode) -> ProgramNode:
     params, body = _proc_parts(proc)
@@ -72,7 +45,6 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
     proc_aliases = {name: n.attrs["alias_of"] for name, n in declarations.items() if "alias_of" in n.attrs}
 
     def transform(stmt: ProgramNode) -> ProgramNode:
-      nonlocal helpers
       if stmt.op != ProgramOp.FOR or stmt.attrs.get("zero_fill"):
         return stmt
       rng, *inner = stmt.args
@@ -139,105 +111,28 @@ def widen_ranges(prog: ProgramNode, *, lanes: Literal["auto"] | Literal[1, 2, 4,
       if lanes == "auto" and count < 4 and not rng.attrs.get("mapped") and reduction is None:
         return recurse()
       inner = _interleave_stores(_split_pairs(inner), aliases)
-      peak = _peak_live(inner)
-      trip_cap = 1 << (count - 1).bit_length()
-      fits = [w for w in (1, 2, 4, 8) if w <= trip_cap and (lanes == "auto" or w <= lanes)]
-      caps = tuple(max(w for w in fits if peak * w <= 4 * slots or w == 1) for slots in (16, 32, 64, 256))
-      cap = caps[-1]
-      helpers += 1
-      helper = global_spellings.allocate(f"lanes_{helpers}")
-      if (caps, dtype) not in widths:
-        key = "_".join(map(str, caps)) + ("_f32" if dtype.bits == 32 else "")
-        widths[caps, dtype] = (
-          global_spellings.allocate(f"SCALY_WIDTH_{key}", generated=True),
-          global_spellings.allocate(f"lanes_{key}_vec", suffixes=("_mem", "_st", *(f"_{name}" for name in sorted(C_MATH)))),
-        )
-      width_macro, vector = widths[caps, dtype]
-      width = p.var(width_macro)
-      outer_name = spellings.allocate(f"{rng.attrs['name']}_start")
-      lane_name = spellings.allocate(f"{rng.attrs['name']}_lane")
-      outer, lane = p.var(outer_name), p.var(lane_name)
-      index = _minimum(p.add(outer, lane), p.const_int(count - 1))
-      if rng.args[0].attrs.get("value") != 0:
-        index = p.add(rng.args[0], index)
-      valid = _minimum(width, p.sub(p.const_int(count), outer))
-      lane_range = p.range_(lane_name, 0, valid, kind=RangeKind.VECTOR)
-      lane_range = ProgramNode(
-        lane_range.op,
-        lane_range.args,
-        {
-          **lane_range.attrs,
-          "lanes": lanes,
-          "lane_cap": cap,
-          "lane_caps": caps,
-          "lane_width": width_macro,
-          "lane_vector": vector,
-          "lane_dtype": dtype,
-          "peak_live": peak,
-        },
-        dtype=lane_range.dtype,
-      )
 
-      def access(view: ProgramNode) -> ProgramNode:
+      def stride_of(view: ProgramNode) -> int | None:
         expanded = _expand_index(view.args[0], index_definitions) if len(view.args) == 1 else None
         values = _index_values(expanded, rng, declarations) if expanded is not None else None
         stride = _axis_stride(expanded, rng.attrs["name"], varying_indices) if expanded is not None else None
         if values is not None and len(values) > 1 and (np.diff(values) == values[1] - values[0]).all():
           stride = int(values[1] - values[0])
-        attrs = {**view.attrs, "lane_layout": "contiguous" if stride == 1 else "strided" if stride is not None else "gather", "lane_storage": cap}
-        if stride is not None:
-          attrs["lane_stride"] = stride
-        return ProgramNode(view.op, view.args, attrs, dtype=view.dtype)
+        return stride
 
-      def local_buffer(node: ProgramNode) -> ProgramNode:
-        size = 1
-        for dim in node.attrs["shape"]:
-          size *= dim
-        attrs = {**node.attrs, "shape": (size * cap,), "lane_storage": cap}
-        return ProgramNode(node.op, node.args, attrs, dtype=node.dtype)
-
-      def local_view(node: ProgramNode) -> ProgramNode:
-        owner, offset = local_owners[node.attrs["buffer"]]
-        scalar_index = p.add(node.args[0], p.const_int(offset)) if offset else node.args[0]
-        inner_index = p.add(p.mul(scalar_index, width), lane)
-        attrs = {key: value for key, value in node.attrs.items() if key != "lane_stride"} | {"buffer": owner, "lane_local": True}
-        # Each lane owns one element of a slot, so the lanes are contiguous only when they share the slot.
-        expanded = _expand_index(scalar_index, index_definitions)
-        if not any(n.op == ProgramOp.VAR and n.attrs["name"] == rng.attrs["name"] for n in walk_program(expanded)):
-          attrs["lane_stride"] = 1
-        return ProgramNode(node.op, (inner_index,), attrs, dtype=node.dtype)
-
-      accesses = Pattern(ProgramOp.VIEW, lambda _n: True, access)
-      inner = [rewrite(n, [accesses], rebuild=rebuild_program, fixpoint=False) for n in inner]
-      storage = [
-        Pattern(ProgramOp.BUFFER, lambda n: n.attrs["name"] in local_names, local_buffer),
-        Pattern(ProgramOp.VIEW, lambda n: n.attrs["buffer"] in local_names, local_view),
-      ]
-      inner = [rewrite(n, storage, rebuild=rebuild_program, fixpoint=False) for n in inner]
-
-      def promote(statements: list[ProgramNode]) -> list[ProgramNode]:
-        kept: list[ProgramNode] = []
-        for node in statements:
-          if node.op == ProgramOp.BUFFER and node.attrs["name"] in local_names:
-            if "alias_of" not in node.attrs:
-              promoted.append(node)
-          elif node.op == ProgramOp.FOR:
-            children = promote(list(node.args[1:]))
-            kept.append(ProgramNode(node.op, (node.args[0], *children), {**node.attrs, "body_len": len(children)}, dtype=node.dtype))
-          else:
-            kept.append(node)
-        return kept
-
-      inner = promote(inner)
-      vector = p.for_(lane_range, [substitute_var(n, rng.attrs["name"], index) for n in inner])
-      outer_range = p.range_(outer_name, 0, count, step=width, kind=RangeKind.SERIAL)
-      result = p.for_(outer_range, [vector])
-      return ProgramNode(
-        result.op,
-        result.args,
-        {**result.attrs, "vector_helper": helper, "vector_count": count, "vector_mapped": bool(rng.attrs.get("mapped"))},
-        dtype=result.dtype,
+      result, buffers = builder.build(
+        rng,
+        inner,
+        count,
+        dtype,
+        lanes,
+        spellings,
+        stride_of,
+        local_owners=local_owners,
+        expand_index=lambda n: _expand_index(n, index_definitions),
       )
+      promoted.extend(buffers)
+      return result
 
     transformed = [transform(stmt) for stmt in body]
     return _rebuild_proc(proc, params, [*promoted, *transformed])

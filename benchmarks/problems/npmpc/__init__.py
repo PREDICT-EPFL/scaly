@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, assert_type
 
 import numpy as np
+from numpy.typing import NDArray
 
 import scaly as sc
 from scaly.utils import load_torch_state_dict
@@ -479,7 +480,7 @@ def _unpack_nlp_params(decoder: Decoder, p: np.ndarray) -> tuple[np.ndarray, np.
   return p[:NX], p[pw_slice], float(p[dt_slice][0]), p[cost_slice], p[P_slice].reshape(NX, NX)
 
 
-def linearize(decoder: Decoder, pw: np.ndarray, dt: float = DT) -> tuple[np.ndarray, np.ndarray]:
+def linearize(decoder: Decoder, pw: np.ndarray, dt: float = DT) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
   """`A`, `B` of the learned one-step map at the upright equilibrium.
 
   The stage residual is `x + f(x, u) - xnext`, so its derivatives with respect to `x` and `u` at
@@ -497,7 +498,8 @@ def terminal_P(decoder: Decoder, pw: np.ndarray, weights: CostWeights = CostWeig
   from scipy.linalg import solve_discrete_are
 
   A, B = linearize(decoder, pw, dt)
-  return np.asarray(solve_discrete_are(A, B, np.diag(weights.x_end), np.diag([weights.u_end])), dtype=np.float64)
+  Q, R = np.diag(np.asarray(weights.x_end, dtype=np.float64)), np.diag(np.asarray([weights.u_end], dtype=np.float64))
+  return np.asarray(solve_discrete_are(A, B, Q, R), dtype=np.float64)
 
 
 def riccati_residual(P: np.ndarray, A: np.ndarray, B: np.ndarray, weights: CostWeights = CostWeights()) -> float:

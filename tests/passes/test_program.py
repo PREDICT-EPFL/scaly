@@ -377,6 +377,7 @@ def test_workspace_slots_do_not_collide_with_output_names() -> None:
   np.testing.assert_allclose(got_difference, square_ref - cube_ref)
 
 
+@pytest.mark.default_lowering("Range IR reuses buffers in place with #561")
 def test_call_output_does_not_reuse_slot_that_produced_input() -> None:
   """Regression for the macOS Apple-clang inline-callee miscompile.
 

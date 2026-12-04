@@ -306,7 +306,7 @@ def _lower_nonzeros(L: Any) -> sparse.csc_array:
   """Which entries of a factor, dense or sparse, are nonzero on and below the diagonal."""
   lower = sparse.tril(sparse.csc_array(L)).tocsc()
   lower.eliminate_zeros()
-  return sparse.csc_array(lower != 0)
+  return lower.astype(bool)
 
 
 def _fits(kind: str, stage: int, pattern: tuple[tuple[int, int], frozenset[tuple[int, int]]], kernel: tuple[tuple[int, int], frozenset[tuple[int, int]]], block_info: tuple[BlockInfo, ...]) -> bool:

@@ -23,6 +23,7 @@ def _inout(fn):
   return [n for n in walk_program(program) if n.op == ProgramOp.BUFFER and n.attrs.get("intent") == "inout"]
 
 
+@pytest.mark.default_lowering("Range IR reuses buffers in place with #561")
 def test_last_use():
   @sc.function(sc.arg("carry", 8))
   def step(carry):

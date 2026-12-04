@@ -29,7 +29,7 @@ inputs:
     description: Install and require the toolchain extra
     default: 'false'
   save-cache:
-    description: Save the nightly compile and Google Benchmark caches
+    description: Save the Google Benchmark cache
     default: 'false'
   download:
     description: Download the platform and pure distributions from this run
@@ -109,14 +109,6 @@ runs:
           subprocess.run([*compiler(), "warm.cpp", "-o", "warm.exe", "-lshlwapi"], cwd=tmp, check=True)
         EOF
 
-    - name: Restore the nightly compile cache
-      if: ${{ false }}
-      uses: actions/cache/restore@v6
-      with:
-        path: ${{ env.SCALY_CACHE_DIR }}
-        key: jit-${{ inputs.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-        restore-keys: jit-${{ inputs.platform }}-
-
     # The compiler fingerprint gives each Google Benchmark build its own key.
     - name: Locate Google Benchmark
       id: gbench
@@ -186,10 +178,3 @@ runs:
         uv run benchmarks/run.py closed-loop --problem race_cars --solver ipopt --oracle scaly,casadi --smoke --repetitions 2 --out-dir benchmarks/results/smoke/repeated/episodes
         uv run benchmarks/run.py closed-loop --problem race_cars --solver ipopt --oracle casadi --casadi-interpreted --smoke --repetitions 2 --out-dir benchmarks/results/smoke/repeated/episodes
         uv run benchmarks/run.py modes benchmarks/results/smoke/repeated/episodes --out benchmarks/results/smoke/repeated/modes.csv
-
-    - name: Save the nightly compile cache
-      if: success() && inputs.save-cache == 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: ${{ env.SCALY_CACHE_DIR }}
-        key: jit-${{ inputs.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}

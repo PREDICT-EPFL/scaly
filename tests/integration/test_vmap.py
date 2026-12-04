@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from typing import cast
 
 import numpy as np
 from scipy import sparse
@@ -8,6 +7,7 @@ from scipy import sparse
 from scaly.function.model import as_concrete
 import scaly as sc
 from scaly.function import Tree
+from scaly.function.tree import NumericalArray
 from scaly.ad import finite_difference
 
 
@@ -67,11 +67,11 @@ def test_race_car_eq_primal_source_is_constant_in_horizon() -> None:
     z, znext, p = inputs
     return rk4(z[:NX], z[NX : NX + NU]) - znext[:NX]
 
-  def inputs_tree(N: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]:
-    p = cast(Tree[sc.Expr, np.ndarray], sc.arg("p", sc.TensorType((NX * (N + 1),), diff=False)))
+  def inputs_tree(N: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
+    p = sc.arg("p", sc.TensorType((NX * (N + 1),), diff=False))
     return sc.group(sc.arg("z", NZ * (N + 1)), p)
 
-  def build(N: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]], sc.Expr, np.ndarray]:
+  def build(N: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
     @sc.function(
       inputs_tree(N),
       outputs=sc.arg("eq", NX * (N + 1)),
@@ -152,11 +152,11 @@ def test_sparse_jacobian_of_race_car_vmap_matches_unrolled_concat() -> None:
     z, znext, p = inputs
     return rk4(z[:NX], z[NX : NX + NU]) - znext[:NX]
 
-  def inputs_tree(N: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]:
-    p = cast(Tree[sc.Expr, np.ndarray], sc.arg("p", sc.TensorType((NX * (N + 1),), diff=False)))
+  def inputs_tree(N: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
+    p = sc.arg("p", sc.TensorType((NX * (N + 1),), diff=False))
     return sc.group(sc.arg("z", NZ * (N + 1)), p)
 
-  def build_vmap(N: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]], sc.Expr, np.ndarray]:
+  def build_vmap(N: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
     @sc.function(inputs_tree(N), outputs=sc.arg("eq", NX * (N + 1)), name=f"tr_vmap_N{N}")
     def fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
       z, p = inputs
@@ -166,7 +166,7 @@ def test_sparse_jacobian_of_race_car_vmap_matches_unrolled_concat() -> None:
 
     return fn
 
-  def build_unroll(N: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]], sc.Expr, np.ndarray]:
+  def build_unroll(N: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
     @sc.function(inputs_tree(N), outputs=sc.arg("eq", NX * (N + 1)), name=f"tr_unroll_N{N}")
     def fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
       z, p = inputs
@@ -237,8 +237,8 @@ def _pair_index_table(bodies: list[int]) -> np.ndarray:
   return np.concatenate([np.arange(NS, dtype=np.int64) + k * NS for k in bodies])
 
 
-def _build_pairs_fn(mapped: bool) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]], sc.Expr, np.ndarray]:
-  p_tree = cast(Tree[sc.Expr, np.ndarray], sc.arg("p", sc.TensorType((NS * NB,), diff=False)))
+def _build_pairs_fn(mapped: bool) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
+  p_tree = sc.arg("p", sc.TensorType((NS * NB,), diff=False))
 
   @sc.function(
     sc.group(sc.arg("u", NU * NB + 1), p_tree),

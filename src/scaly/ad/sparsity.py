@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from scipy import sparse
@@ -38,6 +38,10 @@ from ..ir.support import (
 )
 from ..ir.types import SparsityPattern, TensorType, broadcast_shape, stored_indices
 from .rules import ELEMENTWISE, zero_partial
+
+if TYPE_CHECKING:
+  from ..function.concrete import ConcreteFunction
+  from ..function.extern import _Extern
 
 
 def _stored_slots(type_: TensorType, entries: np.ndarray) -> np.ndarray:
@@ -295,7 +299,7 @@ def _jac_mask_uncached(expr: Expr, wrt: Expr, memo: _JacContext) -> sparse.coo_a
     return _jac_mask(expr.args[0], wrt, memo)
   if expr.op in COMMON_ELEMENTWISE_BINARY:
     x, y = expr.args
-    rule = OP_INFO[ExprOp(expr.op)]
+    rule = OP_INFO[expr.op]
     xs = x if rule.pattern_rule == "intersection" or rule.support_rule == "numerator" else None
     ys = y if rule.pattern_rule == "intersection" else None
     xm = _broadcast_mask(_jac_mask(x, wrt, memo), x.shape, expr.shape, ys, memo.support_of(ys) if ys is not None else None)
@@ -494,24 +498,27 @@ def _matmul_mask(expr: Expr, wrt: Expr, memo: _JacContext) -> sparse.coo_array:
   return _or(contribution(xm, y, left=True), contribution(ym, x, left=False))
 
 
-def _declared(callee: Any, output: int) -> bool:
+def _declared(callee: ConcreteFunction[Any, Any, Any, Any] | _Extern, output: int) -> bool:
   """Whether the pattern of ``callee``'s result ``output`` is declared rather than read from its body."""
   return callee.rules is not None and output < len(callee.outputs)
 
 
-def _callee_mask(callee: Any, output: int, k: int, memo: dict[tuple[int, int], sparse.coo_array] | _JacContext) -> sparse.coo_array:
+def _callee_mask(
+  callee: ConcreteFunction[Any, Any, Any, Any], output: int, k: int, memo: dict[tuple[int, int], sparse.coo_array] | _JacContext
+) -> sparse.coo_array:
   """The pattern of ``callee``'s result ``output`` in its input ``k``.
 
   A function with custom rules has the pattern it declares, or a dense one; its body need not
   describe the derivative its rules compute.
   """
   out, formal = callee.results[output], callee.inputs[k]
-  if not _declared(callee, output):
+  rules = callee.rules
+  if rules is None or output >= len(callee.outputs):
     return _jac_mask(out, formal, memo)
-  if callee.rules.sparsity is None:
+  if rules.sparsity is None:
     rows, cols = stored_indices(out.type), stored_indices(formal.type)
     return _incidence((out.size, formal.size), np.repeat(rows, len(cols)), np.tile(cols, len(rows)))
-  pattern = callee.rules.sparsity[output][k]
+  pattern = rules.sparsity[output][k]
   rows, cols = np.asarray(pattern.rows, dtype=np.int64), np.asarray(pattern.cols, dtype=np.int64)
   keep = np.ones(len(rows), dtype=bool)
   if out.type.pattern is not None:

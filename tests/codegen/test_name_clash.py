@@ -13,6 +13,7 @@ from scaly.ir import program as p
 from scaly.ir.program_spec import verify_program
 from scaly.ir.spec import VerifyError
 from scaly.ir.types import dtypes
+from scaly.solvers.graph import solver_descriptor
 from tests.compilers import c_compiler, check_c_syntax, cxx_compiler
 
 
@@ -218,7 +219,8 @@ def test_solver_oracles_with_same_name_keep_their_identity() -> None:
 
   left = build_qp(P=np.eye(2), c=np.array([1.0, 2.0]), name="left_solver").function
   right = build_qp(P=np.eye(2), c=np.array([3.0, 4.0]), name="right_solver").function
-  left_desc, right_desc = as_concrete(left).descriptor, as_concrete(right).descriptor
+  left_desc, right_desc = solver_descriptor(as_concrete(left)), solver_descriptor(as_concrete(right))
+  assert left_desc.oracle is not None and right_desc.oracle is not None
   # Rebuild the second oracle under the first's name without changing its expressions.
   oracle = right_desc.oracle
   renamed = ConcreteFunction._from_exprs(left_desc.oracle.name, oracle.inputs, oracle.outputs, oracle.input_names, oracle.output_names)
@@ -247,7 +249,8 @@ def test_solver_bridge_reserves_its_own_raw_symbol() -> None:
   from tests.solvers.problem_helpers import build_qp
 
   original = build_qp(P=np.eye(2), c=np.array([1.0, 2.0]))
-  descriptor = as_concrete(original.function).descriptor
+  descriptor = solver_descriptor(as_concrete(original.function))
+  assert descriptor.oracle is not None
   solve = descriptor_function(replace(descriptor, name=descriptor.oracle.name))
   zero, empty = np.zeros(2), np.zeros(0)
   np.testing.assert_allclose(solve(zero, zero, empty, empty)[0], [-1.0, -2.0], atol=1e-7)

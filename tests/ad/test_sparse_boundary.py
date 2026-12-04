@@ -22,18 +22,27 @@ def _input(name, pattern, batch=()):
 
 
 def _evaluate(name, inputs, outputs, values):
-  fn = ConcreteFunction._from_exprs(name, inputs, outputs, [x.name for x in inputs], [f"out{i}" for i in range(len(outputs))])
+  names = []
+  for x in inputs:
+    assert x.name is not None
+    names.append(x.name)
+  fn = ConcreteFunction._from_exprs(name, inputs, outputs, names, [f"out{i}" for i in range(len(outputs))])
   actuals = [
     sparse.coo_array((value.reshape(-1), np.unravel_index(stored_indices(x.type), x.shape)), shape=x.shape) if x.type.pattern is not None else value
     for x, value in zip(inputs, values, strict=True)
   ]
-  return fn._flat_numerical_call(*actuals)
+  results: list[np.ndarray] = []
+  for result in fn._flat_numerical_call(*actuals):
+    assert isinstance(result, np.ndarray)
+    results.append(result)
+  return results
 
 
 @pytest.mark.parametrize("mapped", [False, True])
 def test_sparse_call_seed_and_adjoint_storage_match_numpy(mapped):
   pattern = CanonicalPattern((3, 4), (0, 1, 2), (3, 0, 2))
   formal = _input("sparse_ad_formal", pattern)
+  assert formal.name is not None
   callee = ConcreteFunction._from_exprs("sparse_ad_body", [formal], [formal.sin()], [formal.name], ["y"])
   shape = (2,) if mapped else ()
   x = _input("sparse_ad_outer", pattern, shape)
@@ -68,6 +77,7 @@ def test_sparse_seed_batches_and_compact_jacobian_use_stored_columns():
 def test_sparse_mapped_multiseeds_and_incidence_use_stored_windows():
   pattern = CanonicalPattern((3, 4), (0, 1, 2), (3, 0, 2))
   formal = _input("sparse_ad_many_formal", pattern)
+  assert formal.name is not None
   callee = ConcreteFunction._from_exprs("sparse_ad_many_body", [formal], [formal.sin()], [formal.name], ["y"])
   x = _input("sparse_ad_many_outer", pattern, (2,))
   result = vmap(callee, 2).symbolic_call(x)

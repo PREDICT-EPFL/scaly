@@ -77,6 +77,9 @@ def _lower_gather(ctx: LowerCtx, node: Expr) -> None:
         value = ProgramNode(ProgramOp.SELECT, (valid, value, fill), dtype=node.type.dtype)
     ctx.emit(ranges, [p.store(p.view(out, [k]), value)])
     return
+  if (plan := ctx.gathered.get(node.id)) is not None:
+    lower_scatter_sum(ctx, node, plan[1], plan[2])
+    return
   idx = _index_values(node).reshape(-1)
   out = ctx.alloc_tmp(node)
   if (entries := ctx.domains.get(node.id)) is not None:
@@ -139,37 +142,46 @@ def _lower_scatter(ctx: LowerCtx, node: Expr) -> None:
   lower_scatter_sum(ctx, node, (node,))
 
 
-def lower_scatter_sum(ctx: LowerCtx, node: Expr, scatters: Sequence[Expr]) -> None:
+def lower_scatter_sum(ctx: LowerCtx, node: Expr, scatters: Sequence[Expr], read: np.ndarray | None = None) -> None:
   """Zero ``node``'s buffer once, then let each scatter store into it, or accumulate when it repeats
   an index or follows another scatter.
 
   Where the consumers read only some entries, a scatter may store only the values that land on them
   (``scattered_values``), and the entries written and not overwritten by the first scatter's stores are
-  zeroed alone when they are evenly spaced."""
+  zeroed alone when they are evenly spaced. With ``read``, ``node`` is a gather that reads the sum at
+  those flat entries: each scatter stores the values landing there straight into the gather's output,
+  its targets composed with the gather's table, so no buffer of the sum's size is formed."""
   out = ctx.alloc_tmp(node)
   entries = ctx.domains.get(node.id)
   writes = [scatter_targets(leaf) for leaf in scatters]
-  lanes = [scattered_values(leaf, entries) for leaf in scatters]
+  if read is None:
+    lanes = [scattered_values(leaf, entries) for leaf in scatters]
+    slots = [targets[kept] for targets, kept in zip(writes, lanes, strict=True)]
+  else:
+    entries = np.arange(node.size) if entries is None else entries
+    order = np.argsort(read[entries])
+    ordered = read[entries][order]
+    lanes = [np.flatnonzero(np.isin(targets, ordered)) for targets in writes]
+    slots = [entries[order[np.searchsorted(ordered, targets[kept])]] for targets, kept in zip(writes, lanes, strict=True)]
   # A scatter repeating any index adds into zeros, as it does whole, even where it stores fewer
   # values, so that each entry keeps the sum and the sign of zero of the whole scatter.
   adds = [k > 0 or len(np.unique(targets)) != len(targets) for k, targets in enumerate(writes)]
   zeros = None
   if entries is not None:
-    written = np.union1d(entries, np.concatenate([idx[kept] for idx, kept in zip(writes, lanes, strict=True)]))
-    zeros = written if adds[0] else np.setdiff1d(written, writes[0][lanes[0]])
+    written = np.union1d(entries, np.concatenate(slots))
+    zeros = written if adds[0] else np.setdiff1d(written, slots[0])
     zeros = zeros if affine(zeros) else None
   if zeros is None or len(zeros):
     zname = ctx.names.allocate(f"z_{out.attrs['name']}")
     zrng = p.range_(zname, 0, _size_of(node.shape) if zeros is None else len(zeros), kind=RangeKind.GLOBAL)
     z = p.var(zname) if zeros is None else ctx.index_at(zeros, p.var(zname), shared=True)
     ctx.statements.append(p.for_(zrng, [p.store(p.view(out, [z]), constant(0, node.type.dtype))]))
-  for leaf, targets, kept, add in zip(scatters, writes, lanes, adds, strict=True):
-    idx = targets[kept]
+  for leaf, idx, kept, add in zip(scatters, slots, lanes, adds, strict=True):
     iname = ctx.names.allocate(f"i_{out.attrs['name']}")
     repeated = len(set(idx.tolist())) != len(idx)
     irng = p.range_(iname, 0, len(idx), kind=RangeKind.REDUCE if repeated else RangeKind.GLOBAL)
     i = p.var(iname)
-    target = p.view(out, [ctx.index_at(idx, i)])
+    target = p.view(out, [ctx.index_at(idx, i, shared=True)])
     value = ctx.read_stored(leaf.args[2], kept, i)
     stmt = p.store(target, p.add(p.load(target), value) if add else value)
     if leaf.id in ctx.permutes:

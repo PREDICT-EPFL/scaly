@@ -3,8 +3,10 @@
 import importlib.util
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
+from numpy.typing import NDArray
 import pytest
 import scaly as sc
 from scipy import sparse
@@ -32,27 +34,43 @@ reference = importlib.import_module("piqp_sparse.reference")
 Settings, SparseSolver, Status = piqp_sparse.Settings, piqp_sparse.SparseSolver, piqp_sparse.Status
 
 
-def _qp(seed, n=14, p=2, m=9):
+class _QP(TypedDict):
+  P: sparse.csc_array[np.float64]
+  c: NDArray[np.float64]
+  A: sparse.csc_array[np.float64]
+  b: NDArray[np.float64]
+  G: sparse.csc_array[np.float64]
+  h_l: NDArray[np.float64]
+  h_u: NDArray[np.float64]
+  x_l: NDArray[np.float64]
+  x_u: NDArray[np.float64]
+
+
+def _qp(seed: int, n: int = 14, p: int = 2, m: int = 9) -> _QP:
   """A feasible QP with every kind of constraint: equalities, one- and two-sided inequalities, a row with both bounds infinite, and finite and infinite box bounds."""
   rng = np.random.default_rng(seed)
   M = sparse.random_array((n, n), density=0.25, rng=rng)
   A = sparse.random_array((p, n), density=0.5, rng=rng)
   G = sparse.random_array((m, n), density=0.35, rng=rng)
   x0 = rng.standard_normal(n)
-  h_l, h_u = G @ x0 - rng.uniform(0.1, 1.0, m), G @ x0 + rng.uniform(0.1, 1.0, m)
+  gx0, b = G @ x0, A @ x0
+  assert isinstance(gx0, np.ndarray) and isinstance(b, np.ndarray)
+  h_l, h_u = gx0 - rng.uniform(0.1, 1.0, m), gx0 + rng.uniform(0.1, 1.0, m)
   h_l[[1, 4]], h_u[[2, 4]] = -np.inf, np.inf
   x_l, x_u = x0 - rng.uniform(0.1, 2.0, n), x0 + rng.uniform(0.1, 2.0, n)
   x_l[::3], x_u[1::4] = -np.inf, np.inf
   P = (M @ M.T + 1e-2 * sparse.eye_array(n)).tocsc()
-  return {"P": P, "c": rng.standard_normal(n), "A": A.tocsc(), "b": A @ x0, "G": G.tocsc(), "h_l": h_l, "h_u": h_u, "x_l": x_l, "x_u": x_u}
+  return {"P": P, "c": rng.standard_normal(n), "A": A.tocsc(), "b": b, "G": G.tocsc(), "h_l": h_l, "h_u": h_u, "x_l": x_l, "x_u": x_u}
 
 
 def _lp():
   rng = np.random.default_rng(3)
   n, m = 10, 16
-  G = sparse.random_array((m, n), density=0.4, rng=rng).tocsc()
+  G = sparse.random_array((m, n), density=0.4, rng=rng, dtype=np.float64).tocsc()
   x0 = rng.standard_normal(n)
-  return {"P": sparse.csc_array((n, n)), "c": rng.standard_normal(n), "G": G, "h_l": G @ x0 - 1, "h_u": G @ x0 + 1, "x_l": x0 - 3, "x_u": x0 + 3}
+  gx0 = G @ x0
+  assert isinstance(gx0, np.ndarray)
+  return {"P": sparse.csc_array((n, n)), "c": rng.standard_normal(n), "G": G, "h_l": gx0 - 1, "h_u": gx0 + 1, "x_l": x0 - 3, "x_u": x0 + 3}
 
 
 def _equalities_only():
@@ -269,9 +287,12 @@ def test_maros_meszaros_follows_piqp(name):
 
   A problem is sensitive when PIQP's own full and condensed KKT systems disagree on it, in status or
   iterations: late in a solve, with ``rho`` and ``delta`` at ``1e-10``, the condensed matrix is so
-  ill-conditioned that the elimination order alone decides whether a step makes progress. On those
-  problems the objectives must agree when both solvers solve. Several problems are linear programs
-  whose optimum is not unique, so the solutions may differ where the objectives agree.
+  ill-conditioned that the elimination order alone decides whether a step makes progress. Systems
+  that agree there but stall on a different number of steps share the status only: QRECIPE takes 19
+  iterations in both on x86-64, four and two of them without progress, and the generated solver takes
+  19 there and 20 on linux-arm64. On sensitive problems the objectives must agree when both solvers
+  solve. Several problems are linear programs whose optimum is not unique, so the solutions may
+  differ where the objectives agree.
   """
   problem = maros_meszaros.load(name)
   solver, status = _solve(problem, Settings())
@@ -279,6 +300,7 @@ def test_maros_meszaros_follows_piqp(name):
   full = reference.solve(**problem, kkt_solver=reference.SPARSE_LDLT)
   if (full.status, full.info["iter"]) == (ref.status, ref.info["iter"]):
     assert status == ref.status
-    assert solver.result.info.iter == ref.info["iter"]
+    if all(full.info[key] == ref.info[key] for key in ("no_primal_update", "no_dual_update")):
+      assert solver.result.info.iter == ref.info["iter"]
   if status == ref.status == Status.SOLVED:
     assert solver.result.info.primal_obj == pytest.approx(ref.info["primal_obj"], rel=1e-6, abs=1e-6)

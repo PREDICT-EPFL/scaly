@@ -447,7 +447,7 @@ def test_public_mapped_block_matrix_promotes_lane_scratch(tmp_path, dialect):
   module = render_c_module(fn, lanes=4, dialect=dialect, frame_budget=16384)
   main = module.program.args[-1]
   assert any(n.attrs.get("vector_mapped") for n in walk_program(main))
-  assert module.workspace_size == size * stages * dtypes.float64.itemsize
+  assert module.workspace_size == 0
   assert any(n.op == ProgramOp.BUFFER and n.attrs["shape"] == (size * 4,) and "workspace_offset" not in n.attrs for n in walk_program(main))
   function, _ = _compile_module(module, tmp_path, dialect)
   values = np.linspace(-2, 3, size * stages)

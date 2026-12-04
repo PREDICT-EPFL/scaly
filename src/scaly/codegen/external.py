@@ -13,7 +13,7 @@ import tempfile
 from ..function.extern import CLibrary, _Extern
 from ..function.concrete import ConcreteFunction
 from ..ir.expr import callees_of
-from ..solvers.graph import solver_callees
+from ..solvers.graph import solver_callees, solver_descriptor
 from ..solvers.model import _SolverLibrary
 from ..solvers.paths import SolverLibraryError, solver_diagnostic, solver_discoverable
 from .toolchain import LinkedLibrary, cache_root, compiler_fingerprint, directory_fingerprint, no_gather_flags, resolve_library, vector_libm_flags
@@ -23,7 +23,7 @@ def libraries_of(fun: ConcreteFunction) -> tuple[CLibrary, ...]:
   """The libraries in a graph, in the same callee order lowering follows, without lowering."""
   found: dict[CLibrary, None] = {}
   seen = set()
-  pending = [fun]
+  pending: list[ConcreteFunction | _Extern] = [fun]
   while pending:
     callee = pending.pop()
     if callee in seen:
@@ -85,8 +85,8 @@ def link_flags(builds: tuple[LibraryBuild, ...]) -> tuple[str, ...]:
 
 def prepare_library(library: CLibrary, compiler: tuple[str, ...]) -> LibraryBuild:
   """Fingerprint source, expanded headers, flags, compiler and resolved linked libraries."""
-  if isinstance(library, _SolverLibrary) and not solver_discoverable(library.function.descriptor.backend):
-    raise SolverLibraryError(solver_diagnostic(library.function.descriptor.backend))
+  if isinstance(library, _SolverLibrary) and not solver_discoverable(solver_descriptor(library.function).backend):
+    raise SolverLibraryError(solver_diagnostic(solver_descriptor(library.function).backend))
   description = json.dumps({field: getattr(library, field) for field in CLibrary.__dataclass_fields__}, sort_keys=True)
   directory = cache_root() / "extern" / hashlib.sha256(description.encode()).hexdigest()
   directory.mkdir(parents=True, exist_ok=True)

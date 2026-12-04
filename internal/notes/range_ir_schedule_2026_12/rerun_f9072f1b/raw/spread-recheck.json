@@ -1,0 +1,626 @@
+{
+  "gram_fixed_8": [
+    {
+      "context": {
+        "date": "2026-12-04T07:40:04+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          1.85303,
+          0.911133,
+          0.435547
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_gram",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_gram",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 7970623,
+          "real_time": 175.7015744639728,
+          "cpu_time": 175.6822102864481,
+          "time_unit": "ns",
+          "items_per_second": 364294141.65298027
+        }
+      ]
+    },
+    {
+      "context": {
+        "date": "2026-12-04T07:40:10+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          1.72168,
+          0.914551,
+          0.442383
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_gram",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_gram",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 7969543,
+          "real_time": 175.6406410052639,
+          "cpu_time": 175.62130350510688,
+          "time_unit": "ns",
+          "items_per_second": 364420481.58547544
+        }
+      ]
+    },
+    {
+      "context": {
+        "date": "2026-12-04T07:40:11+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          1.72168,
+          0.914551,
+          0.442383
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_gram",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_gram",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 7972112,
+          "real_time": 175.69158678252126,
+          "cpu_time": 175.66798898460033,
+          "time_unit": "ns",
+          "items_per_second": 364323633.29217863
+        }
+      ]
+    },
+    {
+      "context": {
+        "date": "2026-12-04T07:40:17+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 3964,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          1.66357,
+          0.916016,
+          0.445801
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_gram",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_gram",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 7951441,
+          "real_time": 178.19385757952924,
+          "cpu_time": 178.1722065220631,
+          "time_unit": "ns",
+          "items_per_second": 359203049.9553524
+        }
+      ]
+    },
+    {
+      "context": {
+        "date": "2026-12-04T07:40:19+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 3961,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          1.66357,
+          0.916016,
+          0.445801
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_gram",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_gram",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 7944173,
+          "real_time": 175.6672440064859,
+          "cpu_time": 175.65004639249426,
+          "time_unit": "ns",
+          "items_per_second": 364360848.826595
+        }
+      ]
+    }
+  ],
+  "unbumpercars": [
+    {
+      "context": {
+        "date": "2026-12-04T07:40:05+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 3966,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          1.78467,
+          0.913086,
+          0.438965
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 224,
+          "real_time": 5895624.178395207,
+          "cpu_time": 5895048.258928572,
+          "time_unit": "ns",
+          "items_per_second": 23070.20978055879
+        }
+      ]
+    },
+    {
+      "context": {
+        "date": "2026-12-04T07:40:07+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          1.78467,
+          0.913086,
+          0.438965
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 224,
+          "real_time": 6272829.422544288,
+          "cpu_time": 6272219.861607142,
+          "time_unit": "ns",
+          "items_per_second": 21682.91338645015
+        }
+      ]
+    },
+    {
+      "context": {
+        "date": "2026-12-04T07:40:13+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          1.72168,
+          0.914551,
+          0.442383
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 256,
+          "real_time": 5459206.304294639,
+          "cpu_time": 5458307.91796875,
+          "time_unit": "ns",
+          "items_per_second": 24916.14655015852
+        }
+      ]
+    },
+    {
+      "context": {
+        "date": "2026-12-04T07:40:15+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          1.66357,
+          0.916016,
+          0.445801
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 219,
+          "real_time": 6279275.525089133,
+          "cpu_time": 6278469.9269406395,
+          "time_unit": "ns",
+          "items_per_second": 21661.328569311125
+        }
+      ]
+    },
+    {
+      "context": {
+        "date": "2026-12-04T07:40:20+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          1.69092,
+          0.934082,
+          0.45459
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 216,
+          "real_time": 6603678.005005889,
+          "cpu_time": 6603079.949074076,
+          "time_unit": "ns",
+          "items_per_second": 20596.449088742407
+        }
+      ]
+    }
+  ]
+}

@@ -270,6 +270,7 @@ def test_stage_factorization_follows_piqp(backend, M, N):
   np.testing.assert_allclose(solver.result.x, ref.variables["x"], rtol=0, atol=1e-8)
 
 
+@pytest.mark.default_lowering("counts named stage procedures, and Range IR writes carried bodies inline; #562 revisits it")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_stage_code_is_the_same_at_every_horizon(backend, tmp_path):
   """The generated C defines the same stage functions at horizons 15 and 40, one body for each loop over the stages."""

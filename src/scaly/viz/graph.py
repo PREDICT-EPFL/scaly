@@ -85,7 +85,7 @@ def expr_graph(obj: Function | ConcreteFunction | Expr | Iterable[Expr]) -> dict
   graph_nodes = []
   edges = []
   for i, e in enumerate(nodes):
-    op = ExprOp(e.op)
+    op = e.op
     label = f"{op.value.upper()}\n%{i}\n{e.type.dtype.name}{e.shape}"
     if e.name:
       label += f"\n{e.name}"

@@ -7,7 +7,9 @@ import pytest
 
 import scaly as sc
 from scaly.function.model import as_concrete
+from scaly.function.concrete import ConcreteFunction
 from scaly.solvers.stages import StageLayout, detect_stage_layout
+from scaly.solvers.graph import solver_descriptor
 
 
 def _tracking(*, initial: bool = True, terminal_controls: int = 0, controls: int = 1) -> sc.Problem:
@@ -34,7 +36,7 @@ def _tracking(*, initial: bool = True, terminal_controls: int = 0, controls: int
 @pytest.mark.parametrize("controls", [0, 1, 2])
 def test_detects_initial_rows_dynamics_and_separate_inequalities(initial: bool, terminal_controls: int, controls: int) -> None:
   problem = _tracking(initial=initial, terminal_controls=terminal_controls, controls=controls)
-  descriptor = as_concrete(sc.solver(problem, "ipopt").function).descriptor
+  descriptor = solver_descriptor(as_concrete(sc.solver(problem, "ipopt").function))
   layout = descriptor.stage_layout
   first = 2 if initial else 0
   assert layout == StageLayout(
@@ -62,7 +64,7 @@ def test_detects_reordered_and_partial_initial_conditions(initial: str) -> None:
   else:
     residual = z[0] + z[1] - p[0]
   problem = replace(problem, spec=replace(problem.spec, eq=(residual, *problem.spec.eq[1:])))
-  layout = as_concrete(sc.solver(problem, "ipopt").function).descriptor.stage_layout
+  layout = solver_descriptor(as_concrete(sc.solver(problem, "ipopt").function)).stage_layout
   first = residual.size
   nx0 = 1 if initial == "partial_first" else 2
   assert layout == StageLayout(
@@ -82,7 +84,7 @@ def test_preserves_initial_state_size_when_state_grows() -> None:
       eq=(z[:1] - p, z[3:6] - z[0] ** 2 - z[1:3].sum(), z[7:8] - z[3:6].sum() - z[6]),
     )
 
-  layout = as_concrete(sc.solver(growing, "ipopt").function).descriptor.stage_layout
+  layout = solver_descriptor(as_concrete(sc.solver(growing, "ipopt").function)).stage_layout
   assert layout == StageLayout(nx=(1, 3, 1), nu=(2, 1, 0), dynamics=((1, 2, 3), (4,)), eq=((0,), (), ()), ineq=((), (), ()))
 
 
@@ -101,7 +103,7 @@ def test_detects_local_equalities_and_changing_stage_sizes() -> None:
       ineq=(sc.bounded(z[4], hi=1.0),),
     )
 
-  layout = as_concrete(sc.solver(varying, "ipopt").function).descriptor.stage_layout
+  layout = solver_descriptor(as_concrete(sc.solver(varying, "ipopt").function)).stage_layout
   assert layout == StageLayout(
     nx=(2, 1, 3),
     nu=(1, 1, 1),
@@ -120,11 +122,11 @@ def test_mapped_dynamics_match_an_unrolled_layout() -> None:
   def mapped(z: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(z), eq=(z[:2], sc.vmap(gap, 2)(sc.window(z, 0, 3), sc.window(z, 3, 3)).ravel()))
 
-  descriptor = as_concrete(sc.solver(mapped, "ipopt").function).descriptor
-  reference = as_concrete(sc.solver(_tracking(terminal_controls=1), "ipopt").function).descriptor.stage_layout
+  descriptor = solver_descriptor(as_concrete(sc.solver(mapped, "ipopt").function))
+  reference = solver_descriptor(as_concrete(sc.solver(_tracking(terminal_controls=1), "ipopt").function)).stage_layout
   assert descriptor.stage_layout == replace(reference, ineq=((), (), ()))
   z = np.linspace(0.1, 0.9, 9)
-  assert descriptor.base is not None
+  assert isinstance(descriptor.base, ConcreteFunction)
   _, actual = descriptor.base(z, ())
   expected = np.concatenate([z[:2], *(z[k + 3 : k + 5] - z[k : k + 2] ** 2 - z[k + 2] for k in (0, 3))])
   np.testing.assert_allclose(actual, expected)
@@ -138,7 +140,7 @@ def test_builder_supplied_layout_skips_detection(monkeypatch: pytest.MonkeyPatch
 
   monkeypatch.setattr("scaly.solvers.model.detect_stage_layout", unexpected)
   problem = replace(_tracking(), stage_layout=layout)
-  descriptor = as_concrete(sc.solver(problem, "ipopt").function).descriptor
+  descriptor = solver_descriptor(as_concrete(sc.solver(problem, "ipopt").function))
   assert descriptor.stage_layout is layout
 
 
@@ -162,7 +164,7 @@ def test_rejects_nonlocal_jacobian_entries(rule: str, row: int, variable: int) -
       ineq=(sc.bounded(local, hi=0.0),) if rule == "local_inequality" else (),
     )
 
-  descriptor = as_concrete(sc.solver(invalid, "ipopt").function).descriptor
+  descriptor = solver_descriptor(as_concrete(sc.solver(invalid, "ipopt").function))
   with pytest.raises(ValueError, match=rf"constraint row {row}.*variable {variable}"):
     _ = descriptor.stage_layout
 
@@ -178,7 +180,7 @@ def test_rejects_cross_stage_lagrangian_hessian(backend: str, source: str) -> No
     initial, first, second = problem.spec.eq
     spec = replace(problem.spec, eq=(initial, first + sc.stack([z[0] * z[3], sc.const(0.0)]), second))
   problem = replace(problem, spec=spec)
-  descriptor = as_concrete(sc.solver(problem, backend).function).descriptor
+  descriptor = solver_descriptor(as_concrete(sc.solver(problem, backend).function))
   with pytest.raises(ValueError, match="Hessian.*variables.*0.*3"):
     _ = descriptor.stage_layout
 
@@ -195,7 +197,7 @@ def test_rejects_shared_final_time_with_builder_guidance(position: str) -> None:
       eq=(z[:2], z[3:5] - time * z[:2] - z[2], z[6:8] - time * z[3:5] - z[5]),
     )
 
-  descriptor = as_concrete(sc.solver(free_time, "ipopt").function).descriptor
+  descriptor = solver_descriptor(as_concrete(sc.solver(free_time, "ipopt").function))
   with pytest.raises(ValueError, match=r"constraint row \d+.*variable \d+.*stage form.*#88"):
     _ = descriptor.stage_layout
 
@@ -205,7 +207,7 @@ def test_rejects_missing_equalities_and_empty_first_row() -> None:
   def unconstrained(z: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(z))
 
-  descriptor = as_concrete(sc.solver(unconstrained, "ipopt").function).descriptor
+  descriptor = solver_descriptor(as_concrete(sc.solver(unconstrained, "ipopt").function))
   with pytest.raises(ValueError, match="at least one equality"):
     _ = descriptor.stage_layout
 
@@ -213,13 +215,13 @@ def test_rejects_missing_equalities_and_empty_first_row() -> None:
   def constant_row(z: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(z), eq=(sc.const(0.0), z[1] - z[0]))
 
-  descriptor = as_concrete(sc.solver(constant_row, "ipopt").function).descriptor
+  descriptor = solver_descriptor(as_concrete(sc.solver(constant_row, "ipopt").function))
   with pytest.raises(ValueError, match="constraint row 0.*no decision variable"):
     _ = descriptor.stage_layout
 
 
 def test_detector_accepts_coordinate_storage_order() -> None:
-  descriptor = as_concrete(sc.solver(_tracking(), "ipopt").function).descriptor
+  descriptor = solver_descriptor(as_concrete(sc.solver(_tracking(), "ipopt").function))
   jac, hess = descriptor.jac_sparsity, descriptor.hess_sparsity
   assert jac is not None and hess is not None
   permuted = sc.SparsityPattern(jac.shape, jac.rows[::-1], jac.cols[::-1])

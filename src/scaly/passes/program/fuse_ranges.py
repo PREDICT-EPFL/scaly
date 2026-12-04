@@ -526,16 +526,25 @@ def _fuse(proc: ProgramNode, procs: dict[str, ProgramNode]) -> ProgramNode:
           save(ps, trips[ps], intern(value, pending), scheduled)
 
   final: list[tuple[str, ProgramNode, np.ndarray, np.ndarray]] = []
+  # Entries that depend on no stage, such as a terminal cost's, are stored beside the mapped loops, one loop per value.
+  unmapped: list[ProgramNode] = []
   boundaries: set[int] = set()
   for param in params[proc.attrs["input_count"] :]:
     name = param.attrs["name"]
     if name not in produced or name not in cells:
       continue
     output = cells[name]
-    indices = output.order
+    untripped = output.order[output.trips[output.order] == no_trip]
+    for ps in (groups([output.values[untripped]], len(untripped)) or []) if len(untripped) else []:
+      value, lane = values[int(output.values[untripped[ps[0]]])], np.arange(len(ps))
+      positions = output.positions[untripped[ps]]
+      replacements = {load: p.load(rebuild_program(load.args[0], (index_expr(offsets[positions], lane),))) for load, offsets in value.loads.items()}
+      store = p.store(p.view(declarations[name], [index_expr(untripped[ps], lane)]), rewrite_value(value.node, replacements))
+      unmapped.append(p.for_(p.range_(coordinate, 0, len(ps), kind=p.RangeKind.GLOBAL), [store]))
+    indices = output.order[output.trips[output.order] != no_trip]
+    if not len(indices):
+      continue
     trips = output.trips[indices]
-    if np.any(trips == no_trip):
-      return proc
     resolved = np.empty(len(indices), dtype=np.int64)
     partitions = groups([output.values[indices]], len(indices))
     assert partitions is not None
@@ -568,7 +577,7 @@ def _fuse(proc: ProgramNode, procs: dict[str, ProgramNode]) -> ProgramNode:
         boundaries.update((ts[gaps] + 1).tolist())
         boundaries.update(ends[gaps].tolist())
         boundaries.add(int(ts[0]))
-  if len(final) > store_count:
+  if len(final) + len(unmapped) > store_count:
     return proc
   bounds = sorted(boundaries)
   if len(bounds) > 2 * len(region) + 2:
@@ -590,9 +599,9 @@ def _fuse(proc: ProgramNode, procs: dict[str, ProgramNode]) -> ProgramNode:
       rng = p.range_(coordinate, start, stop, kind=p.RangeKind.GLOBAL)
       rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
       loops.append(p.for_(rng, scheduled))
-  if buffer_refs(p.block(*loops)).reads & {node.attrs["name"] for node in new_constants}:
+  if buffer_refs(p.block(*loops, *unmapped)).reads & {node.attrs["name"] for node in new_constants}:
     return proc
-  replacement = loops
+  replacement = [*loops, *unmapped]
   result = [stmt for i, stmt in enumerate(body) if i not in region]
   insertion = sum(i < last and i not in region for i in range(len(body)))
   result[insertion:insertion] = replacement

@@ -13,6 +13,7 @@ import ctypes
 import os
 from pathlib import Path
 import subprocess
+import sys
 from typing import Any
 
 import numpy as np
@@ -25,6 +26,7 @@ from scaly.codegen.jit import CompiledFunction, JitError
 from scaly.solvers.registry import available_backends
 from scaly.solvers.stats import CSolverStats
 from scaly.solvers.paths import solver_paths
+from scaly.solvers.graph import solver_descriptor
 from tests.compilers import c_compiler, cxx_compiler, named_compiler
 
 pytestmark = pytest.mark.skipif(
@@ -133,10 +135,11 @@ def test_solver_interface_is_static(backend: str, monkeypatch: pytest.MonkeyPatc
     source = render_c_source(solve.function)
     assert f"piqp_setup_{'sparse' if sparse else 'dense'}(" in source
     assert f"piqp_setup_{'dense' if sparse else 'sparse'}(" not in source
-    descriptor = solve.function.instantiate().descriptor
+    descriptor = solver_descriptor(solve.function.instantiate())
     assert not any(option.name in (b"sparse", b"qp") for option in descriptor.runtime_options)
     if backend == "piqp":
       assert (descriptor.P_sparsity is not None) == sparse
+      assert descriptor.oracle is not None
       assert descriptor.oracle.outputs[0].size == (2 if sparse else 4)
     np.testing.assert_allclose(solve(())[0], np.ones(2), atol=1e-5, rtol=0)
     assert solve.stats().status == sc.ScalySolveStatus.OK
@@ -209,8 +212,10 @@ def test_two_sqp_wrappers_in_one_translation_unit() -> None:
 
 
 @pytest.mark.solver("piqp")
+@pytest.mark.skipif(sys.platform == "win32", reason="MinGW gcc cannot open the extended-length paths of the Windows JIT cache")
 def test_solver_bridge_compiles_with_typed_where_scratch(tmp_path: Path) -> None:
   from scaly.codegen import render_c_module
+  from scaly.codegen.external import prepare_library
 
   @sc.problem(vars=sc.arg("x", ()), params=sc.arg("p", 1030))
   def tracking(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
@@ -221,13 +226,15 @@ def test_solver_bridge_compiles_with_typed_where_scratch(tmp_path: Path) -> None
   solve = sc.solver(tracking, "piqp")
   module = render_c_module(solve.function, lanes=1, frame_budget=0)
   assert "bool b[" in module.header
-  (build,) = module._library_builds
-  ((name, generated),) = build.library.sources
+  (library,) = module._libraries
+  ((name, generated),) = library.sources
   assert "uint8_t* w_b" in generated
   assert "_entry_raw(" in generated
+  gcc = named_compiler("gcc")
+  build = prepare_library(library, gcc)
   subprocess.run(
     [
-      *named_compiler("gcc"),
+      *gcc,
       *build.flags,
       "-O3",
       "-fstrict-aliasing",

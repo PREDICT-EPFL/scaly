@@ -43,7 +43,7 @@ def test_triangular_solve_matches_scipy(lower, trans, unit, rhs) -> None:
   def solve(T, b):
     return linalg.solve_triangular(T, b, lower=lower, trans=trans, unit_diagonal=unit)
 
-  expected = scipy.linalg.solve_triangular(t, b, lower=lower, trans=int(trans), unit_diagonal=unit)
+  expected = scipy.linalg.solve_triangular(t, b, lower=lower, trans=1 if trans else 0, unit_diagonal=unit)
   np.testing.assert_allclose(solve(t, b), expected, rtol=1e-13, atol=1e-14)
 
 
@@ -115,11 +115,11 @@ def _unrolled_substitution(t: sc.Expr, b: sc.Expr, lower: bool, trans: bool, uni
   n = t.shape[0]
   entry = (lambda i, k: t[k, i]) if trans else (lambda i, k: t[i, k])
   order = range(n) if lower != trans else range(n - 1, -1, -1)
-  x: list[sc.Expr | None] = [None] * n
+  x: dict[int, sc.Expr] = {}
   for i in order:
-    s = b[i] - sum((entry(i, k) * x[k] for k in range(n) if x[k] is not None), sc.const(0.0))
+    s = b[i] - sum((entry(i, k) * x[k] for k in range(n) if k in x), sc.const(0.0))
     x[i] = s if unit else s / entry(i, i)
-  return sc.stack(x)
+  return sc.stack([x[i] for i in range(n)])
 
 
 def _check_derivatives(fn, ref, p: np.ndarray, of: str) -> None:
@@ -189,6 +189,7 @@ def test_reverse_over_reverse_matches_forward_over_reverse(routine) -> None:
   np.testing.assert_allclose(twice(p), sc.hessian(cost, "c", "p")(p) @ np.ones(N * N + N), rtol=1e-10, atol=1e-12)
 
 
+@pytest.mark.default_lowering("Range IR reuses buffers in place with #561")
 def test_the_primal_loops_update_their_carries_in_place(monkeypatch) -> None:
   # Small factorizations unroll; a zero budget keeps the loops whose carries this checks.
   monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 0)

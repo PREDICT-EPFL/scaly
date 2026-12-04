@@ -35,7 +35,7 @@ LABELS = {"D": "D_i, diagonal", "B": "B_i, coupling to the next block", "E": "E_
 INK, MUTED, CHANGED = "#0b0b0b", "#a9a8a2", "#e34948"
 
 
-def _symmetric(P: sparse.sparray) -> sparse.csr_array:
+def _symmetric(P: sparse.csc_array) -> sparse.csr_array:
   """``P`` as PIQP reads it: its upper triangle and the mirror of it."""
   upper = sparse.triu(sparse.csr_array(P))
   return sparse.csr_array(upper + sparse.triu(upper, k=1).T)
@@ -200,7 +200,7 @@ def problems(piqp_data: Path | None) -> Iterator[tuple[str, str, QP]]:
   from scipy import io
 
   for path in sorted(piqp_data.glob("*.mat")):
-    mat = io.loadmat(path)
+    mat = io.loadmat(path, spmatrix=False)
     if mat["P"].shape[0] > 2000:
       continue
     matrix = lambda key: sparse.csc_array(mat[key]) if mat[key].size else sparse.csc_array(mat[key].shape)  # noqa: E731

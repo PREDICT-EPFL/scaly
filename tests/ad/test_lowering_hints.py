@@ -42,7 +42,10 @@ def test_derived_procs_inherit_stage_hint(hint: Lowering) -> None:
       jvp(mapped, z, seed),
     )
 
-  callees = _callees(lower_function(fn))
+  # Read before ``fuse_ranges``, which inlines scalarized callees into their mapped ranges.
+  seen: dict[str, ProgramNode] = {}
+  lower_function(fn, observe=seen.__setitem__)
+  callees = _callees(seen["pass:scalarize"])
   names = [str(proc.attrs["name"]) for proc in callees]
   helper = "[0-9a-f]{10}"
   assert sorted(re.sub(helper, "#", n) for n in names) == ["hint_stage_adj_#", "hint_stage_adj_#_fwd_#", "hint_stage_fwd_#", "hint_stage_fwd_#"]

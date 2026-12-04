@@ -1,0 +1,74 @@
+[
+  {
+    "procedure": "paper_chain_M6_stages_mapped_hess",
+    "name": "s83",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_mapped_hess",
+    "name": "s82",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_mapped_hess",
+    "name": "s81",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_mapped_hess",
+    "name": "s80",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_mapped_hess",
+    "name": "s94",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_mapped_hess",
+    "name": "s89",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_mapped_hess",
+    "name": "s86",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_mapped_hess",
+    "name": "s79",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_mapped_hess",
+    "name": "s2",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  }
+]

@@ -71,7 +71,9 @@ def render_wrapper(fun: Function, ctx: SolverWrapperCtx) -> list[str]: ...
 `fun` is the concrete graph instance being rendered. `fun.descriptor` (a `SolverDescriptor`,
 `src/scaly/solvers/model.py`) carries the problem dimensions, input/output signatures,
 oracle `Function`s and sparsity patterns. Its `compile_options` records structural
-choices. Tuning options are Python runtime data.
+choices. Tuning options are Python runtime data. The attribute is typed
+`SolverDescriptor | None`, because only a solver's graph has one, so assert that it is set
+before reading it.
 `ctx` supplies the C names and helpers needed by the wrapper through
 `scaly.codegen.solver.SolverWrapperCtx`:
 

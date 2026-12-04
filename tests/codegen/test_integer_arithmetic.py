@@ -21,7 +21,7 @@ from tests.compilers import named_compiler
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 def test_hoisted_sparse_indices_keep_float64_c_spelling(dialect) -> None:
   n = 100
-  q = sparse.diags_array([-np.ones(n - 1), 4 * np.ones(n), -np.ones(n - 1)], offsets=[-1, 0, 1], format="csc")
+  q = sparse.diags_array([[-1.0] * (n - 1), [4.0] * n, [-1.0] * (n - 1)], offsets=[-1, 0, 1], format="csc")
   coo = q.tocoo()
   pattern = CanonicalPattern(q.shape, tuple(map(int, coo.row)), tuple(map(int, coo.col)))
 

@@ -23,6 +23,7 @@ import numpy as np
 from scaly.function.model import as_concrete
 import scaly as sc
 from scaly.solvers.paths import solver_paths
+from scaly.solvers.graph import solver_descriptor
 from benchmarks.harness import check_fastest_casadi_encoding, problem_stats, solve_problem
 from benchmarks.problems.npmpc import (
   DT,
@@ -381,9 +382,10 @@ def check_nlp_uses_an_exact_hessian() -> None:
   pw = pack_params(config.decoder, load_decoder_weights(config.decoder))
   P = terminal_P(config.decoder, pw, config.weights, config.dt)
   controller = build_solver(config, "ipopt", "scaly")
-  assert as_concrete(controller.function).descriptor.hess is not None
+  assert isinstance(controller, sc.Solver)
+  assert solver_descriptor(as_concrete(controller.function)).hess is not None
   requested = next(
-    (option.text for option in as_concrete(controller.function).descriptor.runtime_options if option.name == b"hessian_approximation"), None
+    (option.text for option in solver_descriptor(as_concrete(controller.function)).runtime_options if option.name == b"hessian_approximation"), None
   )
   assert requested is None, f"the IPOPT column asks for hessian_approximation={requested!r}"
 
@@ -410,9 +412,12 @@ def check_casadi_ipopt_is_compiled() -> None:
   pw = pack_params(config.decoder, load_decoder_weights(config.decoder))
   P = terminal_P(config.decoder, pw, config.weights, config.dt)
   controller = build_solver(config, "ipopt", "casadi")
+  from benchmarks.problems.npmpc.casadi_nlp import CasadiNpmpcSolver
+
+  assert isinstance(controller, CasadiNpmpcSolver)
   expected = solver_paths(required=True).loads["ipopt"]
   assert controller.compiled and not controller.expand and expected is not None
-  assert controller.resolved_ipopt_library.read_bytes() == Path(expected).read_bytes()
+  assert Path(controller.resolved_ipopt_library).read_bytes() == Path(expected).read_bytes()
   n_eq, n_ineq = constraint_counts(config.horizon)
   start = np.array(config.x_start)
   solve_problem(
@@ -670,17 +675,17 @@ def check_recorded_scene() -> None:
   plans: list[int] = []
   statics: list[tuple[float, float, float]] = []
 
-  def spy_state(self, state, _seen=poses):  # type: ignore[no-untyped-def]
+  def spy_state(self, state, _seen=poses):
     logged = record_state(self, state)
     _seen.append((logged.theta, logged.phi, logged.torque))
     return logged
 
-  def spy_plan(self, plan, _seen=plans):  # type: ignore[no-untyped-def]
+  def spy_plan(self, plan, _seen=plans):
     logged = record_plan(self, plan)
     _seen.append(len(logged.theta))
     return logged
 
-  def spy_static(self, _seen=statics):  # type: ignore[no-untyped-def]
+  def spy_static(self, _seen=statics):
     _seen.append((self.shape.arm_length, self.shape.pendulum_length, self.shape.arm_limit))
     return record_static(self)
 

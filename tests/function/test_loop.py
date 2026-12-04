@@ -504,7 +504,7 @@ def test_a_mapped_invariant_while_loop_keeps_its_exit_variable_with_its_reader()
     return x + c.sum(), count
 
   @sc.function(sc.arg("xs", 5), sc.arg("w", 3))
-  def mapped(xs, w):
+  def mapped(xs: sc.Expr, w: sc.Expr):
     y, count = sc.vmap(invariant_while, 5)(xs, sc.broadcast(w))
     return y, count.cast(sc.dtypes.float64)
 
@@ -635,6 +635,7 @@ def test_a_body_that_ignores_or_keeps_its_carry() -> None:
   np.testing.assert_allclose(got[8], np.sin(uv * 2.0), rtol=8e-16, atol=0.0)
 
 
+@pytest.mark.default_lowering("pins the default lowering refusing a non-canonical carry, which Range IR accepts")
 @pytest.mark.parametrize("layout", ["csr", "csc"])
 def test_sparse_carries_and_outputs(layout: str) -> None:
   """A carry with a stored pattern keeps it through every step; a sparse per-step output is stacked in its declared layout."""

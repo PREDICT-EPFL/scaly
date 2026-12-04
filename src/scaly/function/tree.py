@@ -10,13 +10,13 @@ import numpy as np
 from scipy import sparse
 
 from ..ir.expr import Expr, ExprOp
-from ..ir.layout import DenseLayout, Layout, LeafLayout, SparseLayout, sparse_layout
+from ..ir.layout import DenseLayout, Layout, LeafLayout, SparseArray, SparseLayout, sparse_layout
 from ..ir.types import TensorType, as_shape
 
 type ShapeDecl = int | tuple[int, ...] | TensorType | None
 type LeafDecl = TensorType | None
 type Array = np.ndarray
-type NumericalArray = Array | sparse.sparray
+type NumericalArray = Array | SparseArray
 type _DenseNumerical = Array | tuple[_DenseNumerical, ...]
 # declaring a type alias makes the inferred types of functions easier to read:
 # Function[tuple[Expr, Expr, Expr], tuple[Array, Array, Array], Expr, Array]

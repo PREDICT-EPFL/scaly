@@ -1,0 +1,553 @@
+{
+  "command": [
+    "internal/notes/issue71_affine_derivatives_2026_12/measure.py",
+    "benchmarks/results/issue71-affine-derivatives",
+    "--base-ref",
+    "origin/main",
+    "--head-ref",
+    "b3228e16"
+  ],
+  "revisions": {
+    "base": "c51a57cc154e2e811fe79d8e30ba61ba8264b0f8",
+    "head": "b3228e1615dfd989aff754506e4ac964029c4904"
+  },
+  "settings": {
+    "SCALY_CC": "gcc",
+    "SCALY_VECTOR_LIBM": "glibc",
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "PYTHONHASHSEED": "0"
+  },
+  "host": "la015",
+  "glibc": [
+    "glibc",
+    "2.39"
+  ],
+  "python": "3.14.3",
+  "packages": {
+    "numpy": "2.4.6",
+    "casadi": "3.8.0"
+  },
+  "runs": [
+    {
+      "M": 3,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 100194.9479654048,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 104794.5185242359,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 97613.84220131968,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 98574.41112676056,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 97909.30997342286,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 100828.18466848842,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 96473.54753375587,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 99132.72384996463,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 102115.89574499197,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 102584.75051455454,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "hess",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 4983702.85,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "hess",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 5068086.99,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "hess",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 4924590.768115943,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "hess",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 5007305.768115943,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "hess",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 4992058.935714286,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "hess",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 5392240.7,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "hess",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 5385924.45,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "hess",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 5329344.464285715,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "hess",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 5523395.69,
+      "note": ""
+    },
+    {
+      "M": 3,
+      "kernel": "hess",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 5539142.2,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 487188.40761245677,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 493224.822740113,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 490291.5191905094,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 482844.0807665982,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 495621.88243526936,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 494647.787804878,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 486055.7602217602,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 480077.49384404917,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 482359.35561681597,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 487752.9123783032,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "hess",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 17073713.121951222,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "hess",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 17776674.439024393,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "hess",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 16849527.214285713,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "hess",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 17046133.121951222,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "hess",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 16971016.63414634,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "hess",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 16536395.166666666,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "hess",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 16544867.261904761,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "hess",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 16881252.78048781,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "hess",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 17012482.951219514,
+      "note": ""
+    },
+    {
+      "M": 6,
+      "kernel": "hess",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 16633375.761904765,
+      "note": ""
+    },
+    {
+      "M": 15,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 2487017.40569395,
+      "note": ""
+    },
+    {
+      "M": 15,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 2452935.7491408936,
+      "note": ""
+    },
+    {
+      "M": 15,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 2438636.969111969,
+      "note": ""
+    },
+    {
+      "M": 15,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 2508974.3697183104,
+      "note": ""
+    },
+    {
+      "M": 15,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 3683279.3917525774,
+      "note": ""
+    },
+    {
+      "M": 15,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 3665539.787564766,
+      "note": ""
+    },
+    {
+      "M": 15,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 3647680.0264550266,
+      "note": ""
+    },
+    {
+      "M": 15,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 3700264.2751322747,
+      "note": ""
+    },
+    {
+      "M": 15,
+      "kernel": "jac",
+      "revision": "base",
+      "status": "ok",
+      "cpu_ns": 3692196.575268818,
+      "note": ""
+    },
+    {
+      "M": 15,
+      "kernel": "jac",
+      "revision": "head",
+      "status": "ok",
+      "cpu_ns": 3596072.030150754,
+      "note": ""
+    }
+  ],
+  "cpu_before": {
+    "policies": {
+      "policy0": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy1": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy10": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy11": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy12": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy13": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy14": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy15": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy2": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy3": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy4": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy5": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy6": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy7": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy8": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      },
+      "policy9": {
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "energy_performance_preference": "performance",
+        "scaling_min_freq": "1100947",
+        "scaling_max_freq": "4001000"
+      }
+    },
+    "boost_enabled": false,
+    "affinity": [
+      3
+    ]
+  }
+}

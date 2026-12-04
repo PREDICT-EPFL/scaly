@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 import numpy as np
 
 from ...ir import program as p
-from ...ir.expr import Expr, ExprOp, OP_INFO, _index_values, callees_of, gather, invocation_key, is_map, topo
+from ...ir.expr import CALLEE_OPS, Expr, ExprOp, OP_INFO, _index_values, callees_of, gather, invocation_key, is_map, topo
 from ...ir.match import Pattern, rewrite
 from ...function.concrete import ConcreteFunction
 from ...function.extern import _Extern
@@ -26,8 +26,8 @@ from ...utils.names import NameScope
 from ..affine import affine_index_map
 from ..arith import constant
 from ...ad.rules import ELEMENTWISE
-from .demand import affine, cheap, parts, plan_demand
-from .fusion import ALIASES, SeedEpilogue, _contiguous_slice_offset, adds_into_zeros, plan_fusion, product_outputs
+from .demand import affine, parts, plan_demand
+from .fusion import ALIASES, SeedEpilogue, _contiguous_slice_offset, adds_into_zeros, plan_fusion, product_outputs, source_positions
 from .plans import MapRegion, compact_reads, has_compact_map, map_regions, plan_seed_map
 from ..arith import fold_program
 from ..program.fold_arith import _fold_index as _fold_bounded
@@ -287,6 +287,8 @@ class LowerCtx:
     self.seed_epilogues: dict[int, SeedEpilogue] = {}
     self.packed_seed_inputs: dict[int, ProgramNode] = {}
     self.sums: dict[int, tuple[Expr, ...]] = {}
+    # Gathers that read a sum of scatters straight from the scattered values: the sum, its scatters, the entries read.
+    self.gathered: dict[int, tuple[Expr, tuple[Expr, ...], np.ndarray]] = {}
     self._compact_reads: dict[int, tuple[np.ndarray, ...]] = {}
     self.planned_maps: dict[int, tuple[MapRegion, ...]] = {}
     self.seed_maps: dict[int, tuple[int, tuple[tuple[MapRegion, tuple[int, int]], ...]] | None] = {}
@@ -333,11 +335,7 @@ class LowerCtx:
         self._declared[name] = declared
         expr, layout = declared, None
       self._computed.append(expr)
-      if (
-        expr.op in (ExprOp.INPUT, ExprOp.CONST)
-        or expr.id in seen
-        or (layout is not None and (expr.type.pattern is None or expr.op in (ExprOp.CALL, ExprOp.LOOP)))
-      ):
+      if expr.op in (ExprOp.INPUT, ExprOp.CONST) or expr.id in seen or (layout is not None and (expr.type.pattern is None or expr.op in CALLEE_OPS)):
         continue  # INPUT/CONST or shared output: emit_outputs inserts the copy
       seen.add(expr.id)
       self._output_alias[expr.id] = name
@@ -382,7 +380,7 @@ class LowerCtx:
       reads, _ = self._step((node, True, (at,)))
       return [(arg, _fold_index(coords[0] if flat else _flat(arg.shape, coords))) for arg, flat, coords in reads]
 
-    self.deferred, self.sums, groups, self.seed_epilogues = plan_fusion(
+    self.deferred, self.sums, groups, self.seed_epilogues, self.gathered = plan_fusion(
       self.fun,
       self.invariant,
       roots=self._computed,
@@ -393,18 +391,22 @@ class LowerCtx:
       shares_traversal=self._shares_traversal,
     )
     absorbed = {leaf.id for leaves in self.sums.values() for leaf in leaves}
+    absorbed.update(total.id for total, _, _ in self.gathered.values())
     absorbed.update(plan.chain[0].id for plan in self.seed_epilogues.values())
     self.product_outputs = product_outputs(self._computed, self._output_alias)
     absorbed.update(movement.id for _, _, chain in self.product_outputs.values() for movement in chain)
     self.permutes = set()
     for node in topo(self._computed):
-      if ExprOp(node.op) == ExprOp.TRANSPOSE or any(a.id in self.deferred and a.id in self.permutes for a in node.args):
+      if node.op == ExprOp.TRANSPOSE or any(a.id in self.deferred and a.id in self.permutes for a in node.args):
         self.permutes.add(node.id)
     # A loop body that updates a carry in place evaluates the scattered values inside the carry's
     # scatter (``fused_value``), which the walk does not follow, so it computes every entry.
     if not self.inout_carries:
       leaves = {leaf.id for chain in self.sums.values() for leaf in chain}
-      self.domains = plan_demand(self._computed, self.deferred | leaves, lambda node, entries: node.id not in groups and self._narrows(node, entries))
+      exact = frozenset(leaf.id for _, chain, _ in self.gathered.values() for leaf in chain)
+      self.domains = plan_demand(
+        self._computed, self.deferred | leaves, lambda node, entries: node.id not in groups and self._narrows(node, entries), exact=exact
+      )
     needed = set()
     for node in topo(self._computed):
       operands = node.args
@@ -435,7 +437,7 @@ class LowerCtx:
         continue
       if node.id in self.value_buffers or node.id in self.deferred or node.id in absorbed:
         continue  # input (or already lowered)
-      rule = _RULES.get(ExprOp(node.op))
+      rule = _RULES.get(node.op)
       if rule is None:
         raise LoweringError(f"Expression op {node.op!r} is not yet lowered to Program IR")
       # A loop lowers every result of its invocation at once, so each one in a chain takes its buffer now.
@@ -452,23 +454,28 @@ class LowerCtx:
     """Whether a stored node is computed at only the ``entries`` its consumers read.
 
     A loop over entries that are not an affine run reads them from a table and loses its vector
-    lanes. That pays for an axis reduction and a product with a vector operand, whose entries are
-    each a whole dot product, and for an elementwise value that calls libm when it skips a third of
-    its entries. A product of two matrices, which is vectorized whole along its columns, and any
-    other value narrow only along an affine run. A sum of scatters into zeros stores only some of
-    its values when ``scattered_values`` allows it. Forward helpers keep their seed-support plans."""
+    lanes. Measured on la015 (``internal/notes/hessian_assembly_2026_12_02/thresholds``), that pays
+    at any fraction for an axis reduction and a product with a vector operand, whose entries are
+    each a whole dot product, at a tenth of the entries for a product of two matrices, and at a
+    twentieth for an elementwise value. Any other value narrows only along an affine run. A sum of
+    scatters into zeros stores only some of its values when ``scattered_values`` allows it. Forward
+    helpers keep their seed-support plans."""
     if any(arg.type.pattern is not None for arg in node.args):
       return False
-    op = ExprOp(node.op)
+    op = node.op
     if node.id in self.sums or op == ExprOp.SCATTER and adds_into_zeros(node):
       return True
     if op == ExprOp.REDUCE:
       support = self.support_of(node.args[0])
       return len(node.attrs["axes"]) != len(node.args[0].shape) and (support is None or len(support) == node.args[0].size)
     if op == ExprOp.MATMUL:
-      return not self.seed_pairs and len(node.args) == 2 and (any(len(arg.shape) == 1 for arg in node.args) or affine(entries))
+      return (
+        not self.seed_pairs
+        and len(node.args) == 2
+        and (any(len(arg.shape) == 1 for arg in node.args) or affine(entries) or 10 * len(entries) <= node.size)
+      )
     if op in ELEMENTWISE:
-      return not self.seed_pairs and (affine(entries) or self._calls_libm(node) and cheap(entries, node.size))
+      return not self.seed_pairs and (affine(entries) or 20 * len(entries) <= node.size)
     if op in (ExprOp.CONCAT, ExprOp.STACK):
       owner, place = parts(node, entries)
       return all(affine(place[owner == k]) and affine(entries[owner == k]) for k in range(len(node.args)))
@@ -476,22 +483,11 @@ class LowerCtx:
       return node.args[1].value is not None and node.attrs["mode"] != "fill" and affine(entries)
     return op in (ExprOp.TRANSPOSE, ExprOp.SLICE) and affine(entries)
 
-  def _calls_libm(self, node: Expr) -> bool:
-    """Whether evaluating ``node`` calls libm, in its own operation or in a value evaluated in place under it."""
-    stack, seen = [node], set()
-    while stack:
-      expr = stack.pop()
-      if expr.op in ELEMENTWISE and ELEMENTWISE[ExprOp(expr.op)].expensive:
-        return True
-      stack.extend(arg for arg in expr.args if arg.id in self.deferred and arg.id not in seen)
-      seen.update(arg.id for arg in expr.args)
-    return False
-
   def emit_domain(self, node: Expr, out: ProgramNode, entries: np.ndarray) -> None:
     """Store ``node`` at its demanded ``entries`` only, each evaluated by ``compute``."""
     ranges, (k,) = self.nest((len(entries),), f"i_{out.attrs['name']}")
     position = self.index_at(entries, k, shared=True)
-    if ExprOp(node.op) in ELEMENTWISE and any(arg.size != node.size for arg in node.args):
+    if node.op in ELEMENTWISE and any(arg.size != node.size for arg in node.args):
       value = self.compute(node, self.domain_coords(node.shape, entries, k))
     else:
       value = self.compute_flat(node, position)
@@ -524,7 +520,7 @@ class LowerCtx:
   def _store(self, expr: Expr) -> None:
     """Give a deferred value a buffer, for a consumer that needs it whole: its source's buffer for an
     alias, the constant's own rule, else one flat loop that evaluates it."""
-    op = ExprOp(expr.op)
+    op = expr.op
     if op in ALIASES:
       self.value_buffers[expr.id] = self.raw_buf_of(expr.args[0]).attrs["name"]
       return
@@ -808,7 +804,7 @@ class LowerCtx:
       computed = iter(resolved)
       args = tuple(next(computed) if value is None else value for value in values)
       if expr.op in ELEMENTWISE:
-        return ProgramNode(ELEMENTWISE[ExprOp(expr.op)].program, args, dtype=expr.type.dtype)
+        return ProgramNode(ELEMENTWISE[expr.op].program, args, dtype=expr.type.dtype)
       return args[0]
 
     return reads, build
@@ -858,7 +854,7 @@ class LowerCtx:
       seed_map = self.seed_maps.get(expr.id)
       region = self.planned_maps[expr.id][number] if seed_map is None else seed_map[1][number][0]
       return self._map_step(expr, expr.args[: len(region.reads)], region, number, k)
-    op = ExprOp(expr.op)
+    op = expr.op
     if op in ELEMENTWISE:
       coords = _flat_coordinates(at[0], expr.shape) if flat and any(a.size != expr.size for a in expr.args) else at
       reads: list[_Read] = [(a, True, at) if flat and a.size == expr.size else (a, False, _broadcast(coords, a.shape)) for a in expr.args]
@@ -897,13 +893,13 @@ class LowerCtx:
       return reads, choose
     src = expr.args[0]
     if op in ALIASES:
-      if not flat and src.id in self.deferred and src.id not in self.value_buffers and ExprOp(src.op) in (ExprOp.TRANSPOSE, ExprOp.SLICE):
+      if not flat and src.id in self.deferred and src.id not in self.value_buffers and src.op in (ExprOp.TRANSPOSE, ExprOp.SLICE):
         return [(src, False, tuple(_reshape_coords(at, expr.shape, src.shape)))], _only
       return [(src, True, (position,))], _only
     if op == ExprOp.SLICE and flat and (offset := _contiguous_slice_offset(expr.attrs["index"], src.shape, expr.shape)) is not None:
       return [(src, True, (_shift(position, offset),))], _only
     if op == ExprOp.GATHER or op in (ExprOp.TRANSPOSE, ExprOp.SLICE) and flat and position in self._indexed:
-      table = _source_positions(expr)
+      table = source_positions(expr)
       if (known := self._indexed.get(position)) is not None:
         return [(src, True, (self.index_at(table[known[0]], known[1], shared=True),))], _only
       return [(src, True, (self.index_at(table, position, shared=True),))], _only
@@ -1029,17 +1025,6 @@ def _flat(shape: tuple[int, ...], coords: Sequence[ProgramNode]) -> ProgramNode:
   if out is None:
     return p.const_int(offset)
   return p.add(p.const_int(offset), out) if offset else out
-
-
-def _source_positions(expr: Expr) -> np.ndarray:
-  """The flat position in its source of each element of a transpose, a slice or a gather."""
-  src = expr.args[0]
-  if ExprOp(expr.op) == ExprOp.GATHER:
-    return _index_values(expr).reshape(-1)
-  positions = np.arange(src.size, dtype=np.int64).reshape(src.shape)
-  if ExprOp(expr.op) == ExprOp.TRANSPOSE:
-    return positions.transpose(expr.attrs["axes"]).reshape(-1)
-  return positions[expr.attrs["index"]].reshape(-1)
 
 
 def _permute_slots(slots: np.ndarray, order: np.ndarray | None) -> np.ndarray:

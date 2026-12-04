@@ -119,10 +119,10 @@ Scaly native toolchain
   native build recipe:
 /* Scaly build recipe
  * CPU baseline: host-local native CPU
- * lanes=8, dialect=gnu, vector_libm=glibc, reciprocal=False
+ * lanes=4, dialect=gnu, vector_libm=glibc, reciprocal=False
  * Math library: glibc x86-64; tanh requires glibc >= 2.35
- * gcc -O3 -march=native -fno-math-errno -c module.c
- * clang -O3 -march=native -fno-math-errno -fveclib=libmvec -c module.c
+ * gcc -O3 -march=native -mno-avx512f -fno-math-errno -c module.c
+ * clang -O3 -march=native -mno-avx512f -fno-math-errno -fveclib=libmvec -c module.c
  * Link with: -lmvec -lm
  */
   solver source: plugin

@@ -7,7 +7,8 @@ from scaly.ir.program import ProgramNode, ProgramOp, RangeKind
 from scaly.ir.program_spec import verify_program
 from scaly.ir.types import dtypes
 from scaly.ir.program import walk_program
-from scaly.passes.program.widen_ranges import _peak_live, widen_ranges
+from scaly.passes.program.vector import _peak_live
+from scaly.passes.program.widen_ranges import widen_ranges
 
 
 def _program(count=9):

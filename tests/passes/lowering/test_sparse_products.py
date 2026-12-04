@@ -25,7 +25,7 @@ def _operands(case):
   if case == "empty_product":
     return sparse.coo_array(([2.0], ([1], [0])), shape=(4, 3)), sparse.coo_array(([3.0], ([2], [1])), shape=(3, 5))
   if case == "empty_operand":
-    return sparse.coo_array((4, 3)), sparse.eye_array(3, 5)
+    return sparse.coo_array((4, 3)), sparse.eye_array(3, 5, format="csc")
   if case == "empty_dimension":
     return sparse.coo_array((4, 0)), sparse.coo_array((0, 5))
   if case == "singleton":
@@ -54,6 +54,7 @@ def test_sparse_product_matches_scipy_in_declared_layout(case, layout, lowering)
     name=f"sparse_product_{case}_{layout}_{lowering}",
   )(lambda a, b: (a @ b).with_lowering(lowering))
   actual = fn(a, b)
+  assert isinstance(actual, sparse.coo_array | sparse.csr_array | sparse.csc_array)
   assert actual.nnz == pc.nnz
   np.testing.assert_allclose(actual.toarray(), (a @ b).toarray(), atol=1e-12)
   observed = {}
@@ -184,5 +185,7 @@ def test_conditioned_sampled_product_reads_conditions_in_their_own_layout(loweri
   # Conditioned-off entries hold inf and nan, so a misread condition shows in the result.
   xv, yv = np.where(kx, x.data, np.inf), np.where(ky, y.data, np.nan)
   expected = stored(px, np.where(kx, x.data, 0)).toarray() @ stored(py, np.where(ky, y.data, 0)).toarray()
-  actual = fn(stored(px, xv), stored(py, yv), stored(px, kx), stored(py, ky)).toarray()
+  result = fn(stored(px, xv), stored(py, yv), stored(px, kx), stored(py, ky))
+  assert isinstance(result, sparse.coo_array)
+  actual = result.toarray()
   np.testing.assert_allclose(actual[output.rows, output.cols], expected[output.rows, output.cols], atol=1e-12)

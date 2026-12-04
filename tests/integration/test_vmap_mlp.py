@@ -10,7 +10,6 @@ formulation, so nothing here depends on a trained checkpoint or on a solver plug
 
 from __future__ import annotations
 
-from typing import cast
 
 import numpy as np
 import pytest
@@ -20,6 +19,7 @@ import scaly as sc
 from scaly.codegen import render_c_source
 from scaly.codegen.toolchain import LaneCount
 from scaly.function import Tree
+from scaly.function.tree import NumericalArray
 
 # Two positions, two velocities and one input, so the stage closes its position rows by trapezoidal
 # integration exactly as a second-order mechanical system does.
@@ -65,8 +65,8 @@ def n_dec(stages: int) -> int:
   return NX * (stages + 1) + NU * stages
 
 
-def _inputs_tree(stages: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]:
-  p = cast(Tree[sc.Expr, np.ndarray], sc.arg("p", sc.TensorType((N_PW,), diff=False)))
+def _inputs_tree(stages: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
+  p = sc.arg("p", sc.TensorType((N_PW,), diff=False))
   return sc.group(sc.arg("z", n_dec(stages)), p)
 
 
@@ -82,7 +82,7 @@ def _cost_stage() -> sc.Function[tuple[tuple[sc.Expr, sc.Expr, sc.Expr]], tuple[
 
 def vmapped(
   stages: int,
-) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]], tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]:
+) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]:
   """Objective and equalities together, both using VMAP, which is what a Lagrangian Hessian needs."""
 
   @sc.function(_inputs_tree(stages), outputs=sc.group(sc.arg("cost", ()), sc.arg("eq", stages * NX)), name=f"vmap_mlp_N{stages}")
@@ -99,7 +99,7 @@ def vmapped(
 
 def unrolled(
   stages: int,
-) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]], tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]:
+) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]:
   """The same formulation stage by stage, so the VMAP version can be tested against it."""
   stage, cost_stage = stage_function(), _cost_stage()
   offset = NX * (stages + 1)

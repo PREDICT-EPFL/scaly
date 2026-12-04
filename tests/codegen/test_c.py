@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 import scaly as sc
 from tests.compilers import c_compiler, cxx_compiler
@@ -86,6 +87,7 @@ def test_c_source_executes_scalar_subset_through_universal_abi(tmp_path) -> None
   assert lib.f_abi(bad_args, res, None) == 4
 
 
+@pytest.mark.default_lowering("Range IR packs large buffers into the workspace with #561")
 def test_entry_refuses_a_null_workspace_it_needs(tmp_path) -> None:
   cc = c_compiler()
 

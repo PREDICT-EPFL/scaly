@@ -156,7 +156,7 @@ def test_unseeded_derivatives_bind_and_keep_declared_output_names(operation: _De
   assert isinstance(values, np.ndarray)
   assert np.all(np.isfinite(values))
   if operation is sc.gradient:
-    second = sc.jacobian(derivative, "grad_f_x", "x")
+    second = sc.jacobian(sc.gradient(cost, name="derived"), "grad_f_x", "x")
     np.testing.assert_array_equal(second(np.array([2.0, 3.0])), 2.0 * np.eye(2))
 
 

@@ -1,0 +1,22 @@
+{
+  "event": "cycles:u",
+  "sample_frequency_hz": 997,
+  "affinity": [3],
+  "profiled_kernel_text_matches_timed_kernel": true,
+  "main": {
+    "samples": 1844,
+    "cpu_ns_per_hessian": 404497
+  },
+  "branch": {
+    "samples": 1824,
+    "hessian_kernel_samples": 1815,
+    "cpu_ns_per_hessian": 261222499,
+    "source_loop": "r_24",
+    "source_lines": [3180, 3182],
+    "annotated_instruction_ranges_inclusive": [
+      ["0x20820", "0x20977"],
+      ["0x20d90", "0x20ee3"]
+    ],
+    "sum_of_annotated_period_percent": 91.13
+  }
+}

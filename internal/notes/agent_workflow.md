@@ -181,13 +181,18 @@ early landing costs a full review, so an issue that needs several was drawn wron
 The finishing steps, in order:
 
 1. Rebase onto main.
-2. `prune-tests` on the tests the branch added or changed.
-3. Regenerate the C snapshots, once. If another pull request that regenerates them is ready for
+2. One pass over the branch's production code for changes that leave less code: helpers used once,
+   functions more general than their callers, internal checks already guaranteed elsewhere. The
+   rules against these bind agents while they write, yet such code still appears, most of all
+   after delegated parts are merged, and it is only visible in the whole diff. The pass runs
+   before pruning so that tests of deleted code go with it.
+3. `prune-tests` on the tests the branch added or changed.
+4. Regenerate the C snapshots, once. If another pull request that regenerates them is ready for
    review or queued, the thread waits for it to merge first.
-4. The checks a merge needs, and the measurements the issue asks for, with the raw data committed
+5. The checks a merge needs, and the measurements the issue asks for, with the raw data committed
    under `internal/notes/<topic>_<date>/`.
-5. `cross-review`: one review from another model, then a short check on the fixes.
-6. The description, as the next section says.
+6. `cross-review`: one review from another model, then a short check on the fixes.
+7. The description, as the next section says.
 
 ## Reviewing the pull request
 

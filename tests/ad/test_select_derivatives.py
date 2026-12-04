@@ -917,7 +917,7 @@ def test_forward_calls_carry_selected_activity_in_both_directions(mapped: bool, 
     np.testing.assert_allclose(second, curvature, rtol=1e-14)
     np.testing.assert_allclose(stationary_second, curvature, rtol=1e-14)
     np.testing.assert_allclose(plain, seeds * (point / np.sqrt(point * point + 1.0)), rtol=1e-14)
-    expected_jacobian = np.tile(np.diag(slope), (3, 1))
+    expected_jacobian: np.ndarray = np.tile(np.diag(slope), (3, 1))
     np.testing.assert_allclose(finite_difference(lambda v: np.asarray(derivatives(v, seeds)[0]), point), expected_jacobian, rtol=1e-7, atol=1e-9)
 
 
