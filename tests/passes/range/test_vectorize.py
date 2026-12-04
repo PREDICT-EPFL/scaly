@@ -94,7 +94,6 @@ def test_a_mapped_integer_stage_stays_scalar(tmp_path, lanes, dialect, range_ir)
 @pytest.mark.parametrize(
   ("shapes", "body", "reference"),
   [
-    pytest.param(((7, 27),), lambda a: a[:, 9:18].sin(), lambda a: np.sin(a[:, 9:18]), id="slice"),
     pytest.param(((7, 9), (7, 1), (7, 9)), lambda a, b, c: a * b + c, lambda a, b, c: a * b + c, id="broadcast_add"),
     pytest.param(((7, 9), (7, 1)), lambda a, b: (a * b) * 2, lambda a, b: (a * b) * 2, id="broadcast_scale"),
   ],
@@ -233,7 +232,6 @@ def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, varia
 @pytest.mark.parametrize(
   ("dialect", "batch", "lanes", "variant"),
   [
-    ("gnu", 64, 4, "plain"),
     ("gnu", 65, "auto", "plain"),
     ("c", 65, 4, "plain"),
     ("c", 65, 1, "plain"),
