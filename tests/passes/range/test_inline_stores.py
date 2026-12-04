@@ -224,3 +224,27 @@ def test_the_stage_hessian_matches_the_default_lowering(guard: bool, monkeypatch
   actual = _hessian.__wrapped__(guard)(*inputs)
   for a, e in zip(actual, expected, strict=True):
     np.testing.assert_allclose(a, e, rtol=1e-12, atol=1e-12)
+
+
+def _read_over_rows(staged: RangeNode, size: int, rows: int) -> RangeNode:
+  row, column = r.range_(8, r.Dense(rows)), r.range_(9, r.Dense(size))
+  value = r.alu(ProgramOp.MUL, r.index(staged, column), r.index(r.param("w", rows * size, sc.dtypes.float64, "input"), row * size + column))
+  return r.store(r.param("y", rows * size, sc.dtypes.float64, "output"), row * size + column, value, (row, column))
+
+
+def test_a_store_in_pieces_is_never_inlined_across_a_loop() -> None:
+  first, second = r.range_(1, r.Dense(4)), r.range_(2, r.Dense(4))
+  private = r.param("t", 8, sc.dtypes.float64, "private")
+  head = r.store(private, first, r.index(r.param("a", 4, sc.dtypes.float64, "input"), first), (first,))
+  pieces = r.store(head, second + 4, r.index(r.param("b", 4, sc.dtypes.float64, "input"), second), (second,))
+  (rewritten,) = inline_stores((_read_over_rows(pieces, 8, 16),))
+  assert pieces in toposort((rewritten,))
+
+
+def test_cheap_work_is_not_recomputed_across_a_large_loop() -> None:
+  source = r.range_(1, r.Dense(8))
+  loaded = r.index(r.param("x", 8, sc.dtypes.float64, "input"), source)
+  value = r.alu(ProgramOp.ADD, r.alu(ProgramOp.MUL, loaded, r.const(2.0, sc.dtypes.float64)), r.const(1.0, sc.dtypes.float64))
+  staged = r.store(r.param("t", 8, sc.dtypes.float64, "private"), source, value, (source,))
+  (rewritten,) = inline_stores((_read_over_rows(staged, 8, 16),))
+  assert staged in toposort((rewritten,))

@@ -12,6 +12,7 @@ import scaly as sc
 from scaly.codegen.toolchain import find_c_compiler
 from scaly.ir.expr import Expr
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.lowering import lower_function, main_proc
 from scaly.passes.range import lower_function_range
@@ -317,3 +318,47 @@ def test_disjoint_matrix_slices_keep_an_affine_box_on_both_axes(expensive: bool,
   x = np.random.default_rng(559).normal(size=(20, 30))
   y = np.sin(x) if expensive else x * x
   np.testing.assert_allclose(disjoint_boxes(x), y[7:9, 11:14] + y[10:12, 13:16], rtol=1e-14, atol=1e-14)
+
+
+_STAGED_PRODUCERS = {
+  "softplus_sqrt": (lambda z: 0.5 * (z + (z * z + 1e-4).sqrt()), {ProgramOp.SQRT: 256}),
+  "reciprocal": (lambda z: 1.0 / z, {ProgramOp.DIV: 256}),
+  "polynomial": (lambda z: z * z + z, {ProgramOp.MUL: 128 * 256 + 256, ProgramOp.ADD: 128 * 256 + 256}),
+}
+
+
+@needs_cc
+@pytest.mark.parametrize("name", _STAGED_PRODUCERS)
+def test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain(name: str, range_ir) -> None:
+  producer, counts = _STAGED_PRODUCERS[name]
+
+  @sc.function(sc.arg("W", (128, 256)), sc.arg("z", 256), name=f"layer_{name}")
+  def layer(W, z):
+    return W @ producer(z)
+
+  ran = executed(lower_function_range(layer))
+  assert {op: ran[op] for op in counts} == counts
+  rng = np.random.default_rng(570)
+  w, z = rng.normal(size=(128, 256)), rng.uniform(0.5, 1.5, size=256)
+  np.testing.assert_allclose(layer(w, z), w @ producer(z), rtol=1e-12)
+
+
+@needs_cc
+def test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work(range_ir) -> None:
+  @sc.function(sc.arg("x", 4), sc.arg("w", 12), sc.arg("p", ()), name="view_body")
+  def body(x, w, p):
+    return x * w[3:7] + (p * p).exp()
+
+  @sc.function(sc.arg("x", (8, 4)), sc.arg("w", 12), sc.arg("p", ()), name="view_map")
+  def mapped(x, w, p):
+    return sc.vmap(body, 8)(x, sc.broadcast(w), sc.broadcast(p))
+
+  seen: dict[str, tuple[RangeNode, ...]] = {}
+  program = lower_function_range(mapped, observe_range=seen.__setitem__)
+  (call,) = [n for n in toposort(seen["rangeify"]) if n.op == RangeOp.CALL]
+  hoisted = call.attrs["body"].hoisted
+  assert [s.args[2].op for s in hoisted] == [ProgramOp.EXP]
+  assert executed(program)[ProgramOp.EXP] == 1
+  rng = np.random.default_rng(570)
+  x, w, p = rng.normal(size=(8, 4)), rng.normal(size=12), 0.4
+  np.testing.assert_allclose(mapped(x, w, p), x * w[3:7] + np.exp(p * p), rtol=1e-14)
