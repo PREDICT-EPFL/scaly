@@ -14,6 +14,8 @@ from .utils import empty_sparse, rows_cols, upper_triangular
 class SparseProblem(Problem):
   """PIQP's ``sparse::Data``: ``P_utri``, ``AT`` and ``GT`` hold their stored entries only."""
 
+  stores_pattern = True
+
   @staticmethod
   def zero_matrix(rows: int, cols: int) -> sc.Expr:
     return empty_sparse(rows, cols)

@@ -77,6 +77,46 @@ A sparse update must also keep the patterns of `P`, `A` and `G`, or it raises `V
 nonzeros mismatch"). A dense update may change any entry. A new matrix runs the equilibration
 again, unless `preconditioner_reuse_on_update`; new vectors reuse the scaling.
 
+## Generating setup, solve and update
+
+`build_solver` generates the three calls as separate Functions, each its own C entry point. It
+reads only the problem's structure: the shapes, the patterns of `P` (its upper triangle), `A` and
+`G` for `SPARSE`, and which entries of each bound are finite. A bound left out is absent.
+
+```python
+from piqp_scaly import SPARSE, Settings, build_solver
+
+solver = build_solver(P, A, G, h_l, h_u, x_l, x_u, settings=Settings(), backend=SPARSE, name="my_qp")
+
+state = solver.setup(solver.values(P=P, c=c, A=A, b=b, G=G, h_l=h_l, h_u=h_u, x_l=x_l, x_u=x_u))
+status, solution, info = solver.solve(state)
+error, state = solver.update(state, solver.values(solver.update_inputs, P=P2, c=c2, ...))
+
+write_module(solver.solve, out_dir)  # my_qp_solve.c and my_qp_solve.h; the same for setup and update
+```
+
+The generated code keeps nothing between calls, so the caller holds the solver's state, as a C
+caller holds PIQP's workspace struct:
+
+| Function | Takes | Returns |
+|---|---|---|
+| `{name}_setup` | the problem's inputs, `solver.inputs` | the state |
+| `{name}_solve` | the state | a `ScalySolveStatus` code (int32), the solution (`SOLUTION_FIELDS`) and PIQP's `Info` without its timings (`INFO_FIELDS`) |
+| `{name}_update` | the state, then the inputs it replaces, `solver.update_inputs` | an error code, `ERROR` when the new bounds are not finite where setup's were and `OK` otherwise, and the new state |
+
+The state is what the iterations only read: the scaled data, the scaling, the diagonal of `P` and
+the KKT solver's `param_fields`, which `params_fields` in `solver.py` lists, plus the cost scaling `c`,
+which `update` reuses. `solve` and `update` rebuild the solver's objects from it.
+
+A matrix is passed as the backend stores it: for `SPARSE` its stored values row by row, on the
+pattern the solver was built for; for `DENSE` the whole matrix, row-major. `solver.values` does
+this from SciPy and NumPy data.
+
+`update_parts` names the parts `update` replaces, all nine by default. Which parts an update
+gives decides whether it runs the equilibration again, as in PIQP, so each choice is its own
+generated `update`: with `update_parts=("c", "b", "h_l", "h_u")` it takes only those vectors and
+reuses the scaling.
+
 ## How the code is laid out
 
 PIQP shares `solver.tpp` and `kkt_system.tpp` between its modes. Its modes differ only in how the
@@ -86,7 +126,7 @@ parent classes.
 
 ```
 piqp_scaly/
-  __init__.py        setup, solve, update, Settings, Status, Info, Result, SPARSE, DENSE
+  __init__.py        build_solver, setup, solve, update, Settings, Status, Info, Result, SPARSE, DENSE
   settings.py        Settings
   results.py         Status, Info, Result
   variables.py       BasicVariables, Variables
@@ -98,6 +138,7 @@ piqp_scaly/
   solver.py          solve: the iteration, the factorization loop, the residuals and the certificates
   setup.py           setup
   update.py          update
+  build.py           build_solver: setup, solve and update as three generated Functions
   backend.py         Backend: the three classes setup builds the solver from
   reference.py       PIQP itself, for comparison: solve (sparse interface) and solve_dense
   sparse/            SPARSE: SparseProblem, SparseRuizEquilibration, SparseKKT
