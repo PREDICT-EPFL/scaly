@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import ChainMap
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -380,6 +380,28 @@ class _Bufferize:
       self.nest((copy_axis,), scopes[: depth + 1], copy)
     return p.load(self.view(scope.staged[node], self.lower(k, scopes), k))
 
+  def fresh(self, graph: RangeGraph) -> RangeGraph:
+    formal = set((*graph.inputs, *graph.outputs))
+    rewritten = {}
+    invocations = {}
+    for node in toposort(
+      (*graph.hoisted, *graph.stores),
+      lambda n: (*n.args, *(buf for _, buf in n.attrs.get("outputs", ())), *((n.attrs["range"],) if "range" in n.attrs else ())),
+    ):
+      attrs = dict(node.attrs)
+      if node.op == RangeOp.PARAM and node not in formal:
+        attrs["name"] = self.names.allocate(attrs["name"])
+      if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+        invocation = attrs["invocation"]
+        if invocation not in invocations:
+          invocations[invocation] = self.names.allocate(invocation)
+        attrs["invocation"] = invocations[invocation]
+        attrs["outputs"] = tuple((slot, rewritten[buf]) for slot, buf in attrs["outputs"])
+        if "range" in attrs:
+          attrs["range"] = rewritten[attrs["range"]]
+      rewritten[node] = RangeNode(node.op, tuple(rewritten[a] for a in node.args), attrs, dtype=node.dtype)
+    return replace(graph, hoisted=tuple(rewritten[s] for s in graph.hoisted), stores=tuple(rewritten[s] for s in graph.stores))
+
   def inline(self, graph: RangeGraph, inputs: Sequence[ProgramNode], outputs: Sequence[ProgramNode], *, hoist: bool = False) -> list[ProgramNode]:
     bindings = {buf.attrs["name"]: actual for buf, actual in zip((*graph.inputs, *graph.outputs), (*inputs, *outputs), strict=True)}
     child = _Bufferize(self.names, {**self.buffers, **bindings}, lanes=self.lanes, lane_mode=self.lane_mode)
@@ -423,6 +445,7 @@ class _Bufferize:
       selector = p.load(_view(inputs[0], p.const_int(0)))
       bodies = []
       for graph in node.attrs["branches"]:
+        graph = self.fresh(graph)
         outs = [outputs[i] if i in outputs else self.scratch(buf.dtype, buf.attrs["size"]) for i, buf in enumerate(graph.outputs)]
         bodies.append(self.inline(graph, inputs[1:], outs))
       body = bodies[-1]
@@ -474,7 +497,9 @@ class _Bufferize:
     if attrs["range"].attrs["axis_type"] == AxisType.VECTOR:
       self.mapped(node, inputs, outputs)
       return
-    graph, cond = attrs["body"], attrs["cond"]
+    graph, cond = self.fresh(attrs["body"]), attrs["cond"]
+    if cond is not None:
+      cond = self.fresh(cond)
     nc, length_, indexed = attrs["n_carry"], attrs["length"], attrs["index"]
     starts, strides = attrs["starts"], attrs["strides"]
     sizes, carry_sizes = attrs["sizes"], attrs["carry_sizes"]
@@ -549,7 +574,7 @@ class _Bufferize:
     attrs, start = node.attrs, len(self.top.statements)
     name = self.names.allocate("it")
     it = p.var(name)
-    graph = attrs["body"]
+    graph = self.fresh(attrs["body"])
 
     def argument(buf: ProgramNode, offset: ProgramNode, step: int) -> ProgramNode:
       view = _view(buf, offset)

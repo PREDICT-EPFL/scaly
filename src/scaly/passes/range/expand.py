@@ -7,7 +7,7 @@ into expressions that stay vector-valued.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 import math
 
@@ -106,8 +106,10 @@ class _Evaluator:
     inline: bool = False,
     scheduled: bool = False,
     bindings: dict[RangeNode, _Buffer] | None = None,
+    templates: Callable[[str], RangeGraph] | None = None,
   ) -> None:
     self.budget, self.force, self.strict = budget, force, strict
+    self.templates = templates
     self.inline = inline or force
     self.scheduled = scheduled
     self.arrays = dict(bindings or {})
@@ -239,13 +241,16 @@ class _Evaluator:
     return result
 
   def graph(self, graph: RangeGraph, inputs: Sequence[_Buffer]) -> list[_Buffer]:
-    if (
-      any(s.attrs.get("lowering") in {"block", "opaque"} for s in graph.stores)
-      or self.strict
-      and any(n.dtype.is_floating and n.dtype.bits != 64 for n in toposort(graph.stores))
-    ):
+    if graph.lowering in {"block", "opaque"} or self.strict and any(n.dtype.is_floating and n.dtype.bits != 64 for n in toposort(graph.stores)):
       raise _Dynamic
-    child = _Evaluator(self.budget, force=self.force, strict=self.strict, inline=self.inline, bindings=dict(zip(graph.inputs, inputs, strict=True)))
+    child = _Evaluator(
+      self.budget,
+      templates=self.templates,
+      force=self.force,
+      strict=self.strict,
+      inline=self.inline,
+      bindings=dict(zip(graph.inputs, inputs, strict=True)),
+    )
     return [child.array(s) for s in graph.stores]
 
   def control(self, node: RangeNode) -> dict[int, _Buffer]:
@@ -264,7 +269,7 @@ class _Evaluator:
         raise _Dynamic
       if not self.force and node.op == RangeOp.CARRIED_LOOP:
         if self.prepared is None:
-          self.prepared = _Evaluator(_Budget(None), force=True, strict=True)
+          self.prepared = _Evaluator(_Budget(None), templates=self.templates, force=True, strict=True)
         outputs = _static_loop(node, None, prepared=self.prepared, probe=self.budget)
         if outputs is None:
           raise _Dynamic
@@ -275,7 +280,10 @@ class _Evaluator:
         return outputs
       return self.loop(node)
     if (
-      self.inline and (not self.scheduled or attrs.get("scalarize")) and kind in {"call", "cond"} and ("scalar_body" in attrs or "branches" in attrs)
+      self.inline
+      and (not self.scheduled or attrs.get("scalarize"))
+      and kind in {"call", "cond"}
+      and (attrs.get("pure") and self.templates is not None or "branches" in attrs)
     ):
       inputs = [self.array(a) for a in node.args]
       if kind == "cond":
@@ -284,7 +292,8 @@ class _Evaluator:
           raise _Dynamic
         graph = attrs["branches"][min(max(int(selector.attrs["value"]), 0), len(attrs["branches"]) - 1)]
       else:
-        graph = attrs["scalar_body"]
+        assert self.templates is not None
+        graph = self.templates(attrs["callee"])
       return dict(enumerate(self.graph(graph, inputs)))
     raise _Dynamic
 
@@ -376,7 +385,7 @@ def _static_loop(
     for arg in node.args:
       prepared.array(arg)
     limit = _Budget(budget, work=prepared.budget.work, seen=set(prepared.budget.seen))
-    evaluator = _Evaluator(limit, force=True, strict=True, bindings=prepared.arrays)
+    evaluator = _Evaluator(limit, templates=prepared.templates, force=True, strict=True, bindings=prepared.arrays)
     results = evaluator.loop(node)
     if probe is not None:
       probe.work = limit.work
@@ -389,13 +398,13 @@ def _static_loop(
     return None
 
 
-def expand_unroll(stores: Sequence[RangeNode]) -> list[RangeNode]:
+def expand_unroll(stores: RangeGraph, *, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
   """Materialize the scalar expansions accepted by ``schedule``."""
   graphs: dict[RangeGraph, RangeGraph] = {}
 
   def graph(g: RangeGraph) -> RangeGraph:
     if g not in graphs:
-      rewritten = run((*g.hoisted, *g.stores), hoisted=len(g.hoisted))
+      rewritten = run(g)
       graphs[g] = replace(g, hoisted=tuple(rewritten[: len(g.hoisted)]), stores=tuple(rewritten[len(g.hoisted) :]))
     return graphs[g]
 
@@ -432,24 +441,22 @@ def expand_unroll(stores: Sequence[RangeNode]) -> list[RangeNode]:
       expanded = RangeNode(node.op, (expanded, const(0), const(0, node.dtype), empty), node.attrs, dtype=node.dtype)
     return expanded
 
-  def run(roots: Sequence[RangeNode], *, hoisted: int = 0) -> list[RangeNode]:
+  def run(g: RangeGraph) -> list[RangeNode]:
+    roots = (*g.hoisted, *g.stores)
     rewritten: dict[RangeNode, RangeNode] = {}
     work = _Budget(None, work=None)
-    evaluator = _Evaluator(work, inline=True, scheduled=True)
-    prepared = _Evaluator(_Budget(None), force=True, strict=True)
+    evaluator = _Evaluator(work, templates=templates, inline=True, scheduled=True)
+    prepared = _Evaluator(_Budget(None), templates=templates, force=True, strict=True)
     invoked: dict[str, dict[int, RangeNode]] = {}
-    protected = set(roots[:hoisted])
-    reader = _Evaluator(work, inline=True, scheduled=True, bindings={s: _Buffer(s) for s in protected})
+    protected = set(g.hoisted)
+    reader = _Evaluator(work, templates=templates, inline=True, scheduled=True, bindings={s: _Buffer(s) for s in protected})
     scalarized: set[RangeNode] = set()
-    scalarize = any(
-      s.attrs.get("lowering") not in {"block", "opaque"} and (s.attrs.get("lowering") == "scalar" or s.attrs.get("auto_scalarize", True))
-      for s in roots
-    )
+    scalarize = g.lowering not in {"block", "opaque"} and (g.lowering == "scalar" or g.auto_scalarize)
     for node in toposort(roots):
       args = tuple(rewritten[a] for a in node.args)
       attrs = dict(node.attrs)
       if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
-        for key in ("body", "cond", "scalar_body"):
+        for key in ("body", "cond"):
           if attrs.get(key) is not None:
             attrs[key] = graph(attrs[key])
         if "branches" in attrs:
@@ -464,7 +471,7 @@ def expand_unroll(stores: Sequence[RangeNode]) -> list[RangeNode]:
           outputs = (
             _static_loop(result, None, prepared=prepared)
             if node.op == RangeOp.CARRIED_LOOP
-            else _Evaluator(work, force=True, bindings=evaluator.arrays).control(result)
+            else _Evaluator(work, templates=templates, force=True, bindings=evaluator.arrays).control(result)
           )
           assert outputs is not None
           for slot, buf in attrs["outputs"]:
@@ -497,7 +504,7 @@ def expand_unroll(stores: Sequence[RangeNode]) -> list[RangeNode]:
           if node.op == RangeOp.STORE:
             scalarized.add(result)
       elif node.op in (RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT) and attrs.get("scalarize"):
-        array = _Evaluator(work, force=True, bindings=evaluator.arrays).array(result)
+        array = _Evaluator(work, templates=templates, force=True, bindings=evaluator.arrays).array(result)
         dest = result.args[result.attrs.get("result", 0)]
         while dest.op == RangeOp.STORE:
           dest = dest.args[0]
@@ -535,4 +542,4 @@ def expand_unroll(stores: Sequence[RangeNode]) -> list[RangeNode]:
       memo[n] = result
     return memo[node]
 
-  return run(stores)
+  return graph(stores)

@@ -14,7 +14,7 @@ import scaly.codegen.aot as aot
 from scaly.codegen.aot import render_c_source
 from scaly.function.model import as_concrete
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
-from scaly.ir.range import Dense, RangeOp, alu, const, index, param, store, table, toposort
+from scaly.ir.range import RangeGraph, Dense, RangeOp, alu, const, index, param, store, table, toposort
 from scaly.ir.types import dtypes
 from scaly.passes.lowering import lower_function
 from scaly.passes.range import lower_function_range
@@ -76,7 +76,7 @@ def test_a_boolean_store_keeps_an_invertible_write_domain() -> None:
   body = alu(ProgramOp.SELECT, mask, index(source, r), const(False, dtypes.bool_))
   producer = compiler.split(store(param("t", 40, dtypes.bool_, "private"), r, body, (r,)))
   root = store(param("y", 40, dtypes.bool_, "output"), r, index(producer, r), (r,))
-  (result,) = inline_stores((root,))
+  (result,) = inline_stores(RangeGraph((), (), (root,))).stores
   assert [n for n in toposort((result,)) if n.op == RangeOp.STORE] == [result]
 
 
@@ -87,7 +87,7 @@ def test_a_private_copy_drops_its_unit_loop_before_store_inlining() -> None:
   source = param("x", 1, dtypes.float64, "input")
   producer = compiler.split(store(param("t", 1, dtypes.float64, "private"), r, index(source, r), (r,)))
   root = store(param("y", 1, dtypes.float64, "output"), const(0), index(producer, 0), ())
-  (result,) = inline_stores((root,))
+  (result,) = inline_stores(RangeGraph((), (), (root,))).stores
   assert [n for n in toposort((result,)) if n.op == RangeOp.STORE] == [result]
 
 

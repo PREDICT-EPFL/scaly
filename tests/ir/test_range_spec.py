@@ -178,7 +178,7 @@ def test_scheduled_axes_verify_until_expansion() -> None:
 def test_lowering_verifies_the_stores_before_bufferizing(monkeypatch: pytest.MonkeyPatch) -> None:
   def rangeify(*args, **kwargs):
     r = range_(1, Dense(4))
-    return [store(param("y", 4, f64, "output"), r, const(1.0, f64), ())]
+    return RangeGraph((), (), (store(param("y", 4, f64, "output"), r, const(1.0, f64), ()),))
 
   def bufferize(*args, **kwargs):
     raise AssertionError("bufferize ran on unverified stores")

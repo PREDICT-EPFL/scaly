@@ -90,7 +90,7 @@ def _trips(loops: Sequence[RangeNode]) -> float:
   return math.prod(math.inf if (size := length(domain_of(rng))) is None else size for rng in loops)
 
 
-def inline_stores(stores: Sequence[RangeNode]) -> list[RangeNode]:
+def inline_stores(stores: RangeGraph) -> RangeGraph:
   """Inline inexpensive private stores at their reads, including inside nested control graphs."""
   graphs: dict[RangeGraph, RangeGraph] = {}
 
@@ -158,4 +158,4 @@ def inline_stores(stores: Sequence[RangeNode]) -> list[RangeNode]:
       rewritten[node] = result
     return [rewritten[root] for root in roots]
 
-  return run(stores)
+  return graph(stores)

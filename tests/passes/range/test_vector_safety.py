@@ -86,8 +86,7 @@ def test_shared_store_nests_choose_one_vector_axis(tmp_path):
   total = r.reduce("add", r.index(x, i * 5 + k), (k,))
   updated = r.store(initial, position, total, (i, j))
   root = r.store(y, position, r.index(updated, position), (i, j))
-  root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=dtype)
-  stages = expand_unroll(schedule([root], ScheduleTarget(vector_width=4), names=NameScope()))
+  stages = expand_unroll(schedule(r.RangeGraph((), (), (root,), auto_scalarize=False), ScheduleTarget(vector_width=4), names=NameScope())).stores
   params = [p.buffer("x", dtype, (45,)), p.buffer("y", dtype, (81,))]
   statements = bufferize(stages, (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
   program = p.program([p.proc("kernel", params, statements)])
