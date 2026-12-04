@@ -427,7 +427,6 @@ def test_c99_noinline_implementation_name_is_reserved():
   assert "(*volatile f_fwd_raw)" in source
 
 
-@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 def test_public_mapped_block_matrix_promotes_lane_scratch(tmp_path, dialect):
   import scaly as sc

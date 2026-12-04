@@ -295,7 +295,6 @@ int main() {
   subprocess.run([str(exe)], check=True)
 
 
-@pytest.mark.default_lowering("Range IR scalarizes with #560")
 def test_scalarized_stores_coalesce_into_vector_accesses() -> None:
   from scaly.codegen.aot import render_c_source
 

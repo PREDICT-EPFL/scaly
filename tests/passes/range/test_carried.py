@@ -9,6 +9,8 @@ import pytest
 from scipy import sparse
 
 import scaly as sc
+from scaly.codegen import jit
+from scaly.codegen.toolchain import BuildRecipe
 from scaly.function.tree import Layout
 from scaly.ir.program import ProgramOp
 from scaly.ir.range import RangeNode, RangeOp, toposort
@@ -125,7 +127,9 @@ def test_a_carried_running_sum_becomes_a_reduction(kind: str) -> None:
 
 @needs_cc
 @pytest.mark.parametrize("kind", _CARRIES)
-def test_a_carried_running_sum_keeps_its_order(kind: str, range_ir) -> None:
+def test_a_carried_running_sum_keeps_its_order(kind: str, isolated_cache, monkeypatch, range_ir) -> None:
+  # One lane keeps the promoted sum in order; wider lanes may split it into partial sums (#560 example 4).
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=1))
   # Exact products, so a fused multiply-add rounds like the loop; the sums round differently in any other order.
   a, b = np.array([1e16, 1.0, -1e16, 1.0, 3.0, -2.0, 0.5, 1e16, -1e16]), np.ones(9)
   c = 0.75

@@ -11,7 +11,7 @@ from ...ir.expr import Expr, ExprOp, is_map, invocation_key
 from ...ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
 from ...ir.types import DType, dtypes
 from ...function.concrete import ConcreteFunction
-from ...ir.support import Support, _mapped_support_groups
+from ...ir.support import Support, mapped_support_groups
 from ..arith import CONSTANTS
 from ..program.scalarize import _DataDependent, _OverBudget, expand_static_loop
 from .ctx import LowerCtx, LoweringError, lowers, _lower_to_proc, _normalize_function
@@ -97,7 +97,7 @@ def _result_buffers(ctx: LowerCtx, node: Expr) -> tuple[list[ProgramNode], dict[
 
 def _lower_map(ctx: LowerCtx, node: Expr) -> None:
   callee = node.attrs["callee"]
-  groups = _mapped_support_groups(node, ctx.support_of)
+  groups = mapped_support_groups(node, ctx.support_of)
   for arguments, stages in groups.items():
     _lower_map_group(ctx, node, np.asarray(stages, dtype=np.int64), _ensure_callee(ctx, callee, arguments))
   if not groups:

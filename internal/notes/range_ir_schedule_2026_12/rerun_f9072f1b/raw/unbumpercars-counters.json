@@ -1,0 +1,626 @@
+[
+  {
+    "repetition": 1,
+    "benchmark": {
+      "context": {
+        "date": "2026-12-04T07:41:11+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          0.87793,
+          0.834961,
+          0.445801
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 256,
+          "real_time": 6382391.4661043091,
+          "cpu_time": 6381366.5468750000,
+          "time_unit": "ns",
+          "items_per_second": 21312.049543149995
+        }
+      ]
+    },
+    "counters": [
+      {
+        "counter-value": "6472857552.000000",
+        "unit": "",
+        "event": "cycles:u",
+        "event-runtime": 1641274038,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "8589849491.000000",
+        "unit": "",
+        "event": "instructions:u",
+        "event-runtime": 1641274038,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1382911.000000",
+        "unit": "",
+        "event": "cache-misses:u",
+        "event-runtime": 1641274038,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1641.274038",
+        "unit": "msec",
+        "event": "task-clock",
+        "event-runtime": 1641274038,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "18.000000",
+        "unit": "",
+        "event": "context-switches",
+        "event-runtime": 1641274038,
+        "pcnt-running": 100.00
+      }
+    ],
+    "cpu11_before": "cpu11 5262375 2214960 1155531 239621361 40777 0 2084 0 0 0",
+    "cpu11_after": "cpu11 5262375 2214960 1155531 239621528 40777 0 2084 0 0 0"
+  },
+  {
+    "repetition": 2,
+    "benchmark": {
+      "context": {
+        "date": "2026-12-04T07:41:13+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          0.87793,
+          0.834961,
+          0.445801
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 256,
+          "real_time": 6453260.5629210593,
+          "cpu_time": 6452460.8984375000,
+          "time_unit": "ns",
+          "items_per_second": 21077.229624581403
+        }
+      ]
+    },
+    "counters": [
+      {
+        "counter-value": "6549512880.000000",
+        "unit": "",
+        "event": "cycles:u",
+        "event-runtime": 1660198670,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "8589849293.000000",
+        "unit": "",
+        "event": "instructions:u",
+        "event-runtime": 1660198670,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1359587.000000",
+        "unit": "",
+        "event": "cache-misses:u",
+        "event-runtime": 1660198670,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1660.198670",
+        "unit": "msec",
+        "event": "task-clock",
+        "event-runtime": 1660198670,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "14.000000",
+        "unit": "",
+        "event": "context-switches",
+        "event-runtime": 1660198670,
+        "pcnt-running": 100.00
+      }
+    ],
+    "cpu11_before": "cpu11 5262375 2214960 1155531 239621529 40777 0 2084 0 0 0",
+    "cpu11_after": "cpu11 5262375 2214960 1155531 239621697 40777 0 2084 0 0 0"
+  },
+  {
+    "repetition": 3,
+    "benchmark": {
+      "context": {
+        "date": "2026-12-04T07:41:15+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          0.888184,
+          0.837891,
+          0.449219
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 256,
+          "real_time": 6484634.9960134830,
+          "cpu_time": 6483760.4765625000,
+          "time_unit": "ns",
+          "items_per_second": 20975.481819788507
+        }
+      ]
+    },
+    "counters": [
+      {
+        "counter-value": "6580927002.000000",
+        "unit": "",
+        "event": "cycles:u",
+        "event-runtime": 1668415499,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "8589849382.000000",
+        "unit": "",
+        "event": "instructions:u",
+        "event-runtime": 1668415499,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1285764.000000",
+        "unit": "",
+        "event": "cache-misses:u",
+        "event-runtime": 1668415499,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1668.415499",
+        "unit": "msec",
+        "event": "task-clock",
+        "event-runtime": 1668415499,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "14.000000",
+        "unit": "",
+        "event": "context-switches",
+        "event-runtime": 1668415499,
+        "pcnt-running": 100.00
+      }
+    ],
+    "cpu11_before": "cpu11 5262375 2214960 1155531 239621697 40777 0 2084 0 0 0",
+    "cpu11_after": "cpu11 5262376 2214960 1155531 239621867 40777 0 2084 0 0 0"
+  },
+  {
+    "repetition": 4,
+    "benchmark": {
+      "context": {
+        "date": "2026-12-04T07:41:16+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          0.888184,
+          0.837891,
+          0.449219
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 256,
+          "real_time": 6420037.3435596703,
+          "cpu_time": 6419232.4531250009,
+          "time_unit": "ns",
+          "items_per_second": 21186.333567620331
+        }
+      ]
+    },
+    "counters": [
+      {
+        "counter-value": "6512086651.000000",
+        "unit": "",
+        "event": "cycles:u",
+        "event-runtime": 1651810099,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "8589848662.000000",
+        "unit": "",
+        "event": "instructions:u",
+        "event-runtime": 1651810099,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1329195.000000",
+        "unit": "",
+        "event": "cache-misses:u",
+        "event-runtime": 1651810099,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1651.810099",
+        "unit": "msec",
+        "event": "task-clock",
+        "event-runtime": 1651810099,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "12.000000",
+        "unit": "",
+        "event": "context-switches",
+        "event-runtime": 1651810099,
+        "pcnt-running": 100.00
+      }
+    ],
+    "cpu11_before": "cpu11 5262376 2214960 1155531 239621867 40777 0 2084 0 0 0",
+    "cpu11_after": "cpu11 5262376 2214960 1155531 239622034 40777 0 2084 0 0 0"
+  },
+  {
+    "repetition": 5,
+    "benchmark": {
+      "context": {
+        "date": "2026-12-04T07:41:18+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          0.888184,
+          0.837891,
+          0.449219
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 256,
+          "real_time": 6468177.7275836794,
+          "cpu_time": 6467294.6718749991,
+          "time_unit": "ns",
+          "items_per_second": 21028.885631489382
+        }
+      ]
+    },
+    "counters": [
+      {
+        "counter-value": "6559596834.000000",
+        "unit": "",
+        "event": "cycles:u",
+        "event-runtime": 1663979247,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "8589849600.000000",
+        "unit": "",
+        "event": "instructions:u",
+        "event-runtime": 1663979247,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1327799.000000",
+        "unit": "",
+        "event": "cache-misses:u",
+        "event-runtime": 1663979247,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1663.979247",
+        "unit": "msec",
+        "event": "task-clock",
+        "event-runtime": 1663979247,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "15.000000",
+        "unit": "",
+        "event": "context-switches",
+        "event-runtime": 1663979247,
+        "pcnt-running": 100.00
+      }
+    ],
+    "cpu11_before": "cpu11 5262376 2214960 1155531 239622034 40777 0 2084 0 0 0",
+    "cpu11_after": "cpu11 5262377 2214960 1155531 239622203 40777 0 2084 0 0 0"
+  },
+  {
+    "repetition": 6,
+    "benchmark": {
+      "context": {
+        "date": "2026-12-04T07:41:20+01:00",
+        "host_name": "la015",
+        "executable": "./benchmark",
+        "num_cpus": 16,
+        "mhz_per_cpu": 1101,
+        "cpu_scaling_enabled": false,
+        "aslr_enabled": true,
+        "caches": [
+          {
+            "type": "Data",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Instruction",
+            "level": 1,
+            "size": 32768,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 2,
+            "size": 1048576,
+            "num_sharing": 2
+          },
+          {
+            "type": "Unified",
+            "level": 3,
+            "size": 16777216,
+            "num_sharing": 16
+          }
+        ],
+        "load_avg": [
+          0.897461,
+          0.84082,
+          0.452637
+        ],
+        "library_version": "v1.9.5",
+        "library_build_type": "release",
+        "json_schema_version": 1
+      },
+      "benchmarks": [
+        {
+          "name": "BM_ScalyUnbumpercarsLagHessC8",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_ScalyUnbumpercarsLagHessC8",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 256,
+          "real_time": 5536091.7758662254,
+          "cpu_time": 5535158.7617187500,
+          "time_unit": "ns",
+          "items_per_second": 24570.207622693368
+        }
+      ]
+    },
+    "counters": [
+      {
+        "counter-value": "5617761506.000000",
+        "unit": "",
+        "event": "cycles:u",
+        "event-runtime": 1425554507,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "8589849297.000000",
+        "unit": "",
+        "event": "instructions:u",
+        "event-runtime": 1425554507,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1712329.000000",
+        "unit": "",
+        "event": "cache-misses:u",
+        "event-runtime": 1425554507,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "1425.554507",
+        "unit": "msec",
+        "event": "task-clock",
+        "event-runtime": 1425554507,
+        "pcnt-running": 100.00
+      },
+      {
+        "counter-value": "14.000000",
+        "unit": "",
+        "event": "context-switches",
+        "event-runtime": 1425554507,
+        "pcnt-running": 100.00
+      }
+    ],
+    "cpu11_before": "cpu11 5262377 2214960 1155531 239622203 40777 0 2084 0 0 0",
+    "cpu11_after": "cpu11 5262386 2214960 1155531 239622340 40777 0 2084 0 0 0"
+  }
+]

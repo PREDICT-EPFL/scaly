@@ -239,6 +239,12 @@ def linear(node: RangeNode) -> tuple[dict[RangeNode, int], int]:
   return {node: 1}, 0
 
 
+def stride(node: RangeNode, axis: RangeNode) -> int | None:
+  """The exact affine stride along ``axis``, or ``None`` when an axis-dependent term is not affine."""
+  terms, _ = linear(node)
+  return None if any(axis in ranges(term) for term in terms if term is not axis) else terms.get(axis, 0)
+
+
 def combine(terms: Mapping[RangeNode, int], constant: int) -> RangeNode:
   """Build a canonical affine sum, terms in ``_key`` order and the constant last."""
   out: RangeNode | None = None

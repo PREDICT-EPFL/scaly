@@ -28,7 +28,6 @@ def _mapped_tangents():
   return host, mask
 
 
-@pytest.mark.default_lowering("Range IR scalarizes and folds known zeros with #560")
 def test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs():
   fun, mask = _mapped_tangents()
   rng = np.random.default_rng(225)

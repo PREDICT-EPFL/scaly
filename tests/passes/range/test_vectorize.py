@@ -1,0 +1,499 @@
+"""Range IR lane schedules for mapped calls, affine nests, seeds and carried bodies."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+import scaly as sc
+import scaly.codegen.aot as aot
+from scaly.codegen import jit, render_c_module
+from scaly.codegen.toolchain import BuildRecipe
+from scaly.ir import program as p
+from scaly.ir.program import ProgramOp, RangeKind, walk_program
+from scaly.passes.lowering import main_proc
+from scaly.ad.forward import jvp_many
+from scaly.function.sugar import _loop
+from scaly.ir.types import dtypes
+from tests.codegen.test_vectors import _compile_source, _evaluate
+from tests.passes.lowering.test_nest import _compiled, _divides, _nests
+
+
+def _check(name, shapes, body, reference):
+  rng = np.random.default_rng(0)
+  values = tuple(rng.integers(-8, 9, s).astype(np.float64) for s in shapes)
+  fn = _compiled(name, shapes, body)
+  fn.recompile()
+  np.testing.assert_array_equal(fn(values), reference(*values))
+  return fn
+
+
+def _lowered(fn):
+  return main_proc(aot.lower_function(fn))
+
+
+def _compile_module(module, tmp_path, dialect, *, defines=()):
+  source = (
+    module.body
+    + f"\nvoid run(double *x, double *y) {{ const void *arg[] = {{x}}; void *res[] = {{y}}; static {module.fun.name}_workspace_t w; "
+    + f"{module.fun.name}_abi(arg, res, &w); }}\n"
+  )
+  return _compile_source(source, tmp_path, dialect=dialect, defines=defines)
+
+
+@pytest.mark.parametrize("lanes", [2, 4])
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("kind", ["cast", "compare", "isfinite"])
+def test_float_values_in_integer_indices_stay_scalar(tmp_path, lanes, dialect, kind, range_ir):
+  from tests.codegen.test_float32 import _run_raw
+
+  @sc.function(sc.arg("x", 17), sc.arg("a", 16))
+  def indexed(x, a):
+    value = x * x
+    integer = value.cast("int64") if kind == "cast" else (value > 1).cast("int64") if kind == "compare" else value.isfinite().cast("int64")
+    return (sc.gather(a, integer + sc.const(1, dtype="int64")) + value).block()
+
+  x, a = np.tile([-0.5, 0.0, 1.25, 2.75], 5)[:17], np.arange(16.0)
+  if kind == "isfinite":
+    x[-2:] = np.nan, np.inf
+  value = x * x
+  integer = value.astype(np.int64) if kind == "cast" else (value > 1).astype(np.int64) if kind == "compare" else np.isfinite(value).astype(np.int64)
+  program = aot.lower_function(indexed, lanes=lanes)
+  actual = np.empty(17)
+  _run_raw(program, tmp_path, [x, a], [actual], dialect=dialect)
+  np.testing.assert_array_equal(actual, a[integer + 1] + value)
+
+
+@pytest.mark.parametrize("lanes", [2, 4])
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+def test_a_mapped_integer_stage_stays_scalar(tmp_path, lanes, dialect, range_ir):
+  from tests.codegen.test_float32 import _run_raw
+
+  @sc.function(sc.arg("x", 8), sc.arg("i", sc.TensorType((3,), dtypes.int64)))
+  def stage(x, i):
+    index = i
+    for divisor in (7, 6, 5, 4, 3):
+      index = (index + sc.const(1, dtype="int64")) % sc.const(divisor, dtype="int64")
+    index = index.block()
+    return (sc.gather(x, index) + sc.gather(x, index[::-1])).block()
+
+  @sc.function(sc.arg("x", (9, 8)), sc.arg("i", sc.TensorType((9, 3), dtypes.int64)))
+  def mapped(x, i):
+    return sc.vmap(stage, 9)(x, i)
+
+  x, indices = np.arange(72.0).reshape(9, 8), np.tile(np.array([1, 3, 4], dtype=np.int64), (9, 1))
+  index = indices.copy()
+  for divisor in (7, 6, 5, 4, 3):
+    index = (index + 1) % divisor
+  program = aot.lower_function(mapped, lanes=lanes)
+  actual = np.empty((9, 3))
+  _run_raw(program, tmp_path, [x, indices], [actual], dialect=dialect)
+  np.testing.assert_array_equal(actual, x[np.arange(9)[:, None], index] + x[np.arange(9)[:, None], index[:, ::-1]])
+
+
+@pytest.mark.parametrize(
+  ("shapes", "body", "reference"),
+  [
+    pytest.param(((7, 9), (7, 1), (7, 9)), lambda a, b, c: a * b + c, lambda a, b, c: a * b + c, id="broadcast_add"),
+    pytest.param(((7, 9), (7, 1)), lambda a, b: (a * b) * 2, lambda a, b: (a * b) * 2, id="broadcast_scale"),
+  ],
+)
+def test_fused_reads_lower_to_affine_nests(shapes, body, reference, isolated_cache, range_ir) -> None:
+  fn = _compiled("nest_fused", shapes, body)
+  (loop,) = _nests(_lowered(fn))
+  assert not _divides(loop)
+  rng = np.random.default_rng(0)
+  values = tuple(rng.standard_normal(shape) for shape in shapes)
+  np.testing.assert_allclose(fn(values), reference(*values), rtol=1e-14, atol=1e-14)
+
+
+@pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("delta", [-1, 0, 1], ids=["short", "equal", "long"])
+def test_nested_slice_and_broadcast_with_lanes_match_numpy(lanes, dialect, delta, isolated_cache, monkeypatch, range_ir) -> None:
+  """Test around the widening threshold of two groups, using four lanes for auto."""
+  width = 2 * (4 if lanes == "auto" else lanes) + delta
+  recipe = BuildRecipe(cpu="native", lanes=lanes, dialect=dialect)
+  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: recipe)
+  sliced = _check("lane_slice", ((7, 3 * width),), lambda a: a[:, width : 2 * width], lambda a: a[:, width : 2 * width])
+  broadcast = _check("lane_broadcast", ((7, width), (7, 1)), lambda a, b: a * b, lambda a, b: a * b)
+  for fn in (sliced, broadcast):
+    module = render_c_module(fn, cpu=recipe.cpu, lanes=lanes, dialect=dialect)
+    if delta >= 0:
+      assert "void lanes_1(" in module.body
+    assert not _divides(module.program)
+
+
+def test_widened_derivative_slice_keeps_affine_indices(monkeypatch, isolated_cache, range_ir) -> None:
+  @sc.function(sc.arg("x", (4, 18)), sc.arg("seeds", (24, 4, 18)), outputs=sc.arg("tangent"))
+  def derivative(x, seeds):
+    return jvp_many(2.5 * x[:, 6:12], x, seeds).block()
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=2))
+  rng = np.random.default_rng(71)
+  x, seeds = rng.normal(size=(4, 18)), rng.normal(size=(24, 4, 18))
+  np.testing.assert_array_equal(derivative(x, seeds), 2.5 * seeds[:, :, 6:12])
+
+  proc = main_proc(aot.lower_function(derivative, lanes=2))
+  widened = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs]
+  assert widened
+  assert not any(n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD) for loop in widened for n in walk_program(loop))
+
+
+@pytest.mark.parametrize("rows", [1, 2, 3, 4, 5, 8])
+def test_forward_matvec_widens_seed_axis(rows, monkeypatch, isolated_cache, range_ir) -> None:
+  @sc.function(sc.arg("A", (rows, 5)), sc.arg("x", 5), sc.arg("seeds", (17, 5)), outputs=sc.arg("tangent"))
+  def derivative(A, x, seeds):
+    return jvp_many((A @ x).sin(), x, seeds).block()
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  rng = np.random.default_rng(71)
+  matrix, x, seeds = rng.normal(size=(rows, 5)), rng.normal(size=5), rng.normal(size=(17, 5))
+  np.testing.assert_allclose(np.asarray(derivative(matrix, x, seeds)), (seeds @ matrix.T) * np.cos(matrix @ x), rtol=1e-14, atol=1e-14)
+
+  proc = main_proc(aot.lower_function(derivative, lanes=4))
+  assert any(
+    node.op == ProgramOp.FOR
+    and node.attrs.get("vector_count") == len(seeds)
+    and any(view.op == ProgramOp.VIEW and view.attrs["buffer"] == "seeds" for view in walk_program(node))
+    for node in walk_program(proc)
+  )
+
+
+def _mapped_matvec(weights, batch, variant):
+  rows, terms = weights.shape
+
+  @sc.function(sc.arg("x", terms), outputs=sc.arg("y", rows))
+  def layer(x: sc.Expr) -> sc.Expr:
+    y = sc.const(weights) @ x
+    if variant == "bias":
+      y = y + sc.const(np.arange(rows, dtype=np.float64))
+    if variant == "tanh":
+      y = y.tanh()
+    return y.block()
+
+  shape = (terms,) if variant == "broadcast" else (batch, terms)
+
+  @sc.function(sc.arg("X", shape), outputs=sc.arg("Y", (batch, rows)))
+  def mapped(X: sc.Expr) -> sc.Expr:
+    return sc.vmap(layer, batch)(sc.broadcast(X) if variant == "broadcast" else X)
+
+  return mapped
+
+
+@pytest.mark.parametrize("lanes", [4, "auto"])
+@pytest.mark.parametrize("variant", ["plain", "bias", "tanh", "broadcast"])
+def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, variant, range_ir):
+  weights = np.random.default_rng(0).normal(size=(12, 512))
+  module = render_c_module(_mapped_matvec(weights, 64, variant), lanes=lanes)
+  proc = module.program.args[-1]
+  nodes = list(walk_program(proc))
+  assert not any(n.op == ProgramOp.CALL for n in nodes)
+  mapped_chunks = [n for n in nodes if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped")]
+  assert len(mapped_chunks) == 1, "expected one vectorized mapped batch"
+  (chunks,) = mapped_chunks
+  assert chunks.attrs["vector_count"] == 64
+  (batch,) = chunks.args[1:]
+  assert batch.args[0].attrs["kind"] == RangeKind.VECTOR
+  (reduction,) = (n for n in walk_program(batch) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
+  terms = (p.const_int(0), p.const_int(512), p.const_int(1))
+  assert reduction.args[0].args == terms
+  if variant == "plain":
+    assert len({update.attrs["target"] for update in reduction.args[1:]}) == 4
+  for update in reduction.args[1:]:
+    assert update.op == ProgramOp.ASSIGN and not update.attrs.get("declare")
+    assert update.args[0].op == ProgramOp.ADD and update.args[0].args[0] is p.var(update.attrs["target"], update.dtype)
+
+  constants = {n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER and "values" in n.attrs}
+  views = [n.args[0] for n in walk_program(reduction) if n.op == ProgramOp.LOAD]
+  weight_reads = [view for view in views if view.attrs["buffer"] in constants]
+  input_reads = [view for view in views if view.attrs["buffer"] not in constants]
+  assert all(view.attrs.get("lane_layout") != "gather" for view in views)
+  assert weight_reads and all(view.attrs["lane_stride"] == 0 for view in weight_reads)
+
+  def source_reads(stmt):
+    return [n.args[0] for n in walk_program(stmt) if n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "X"]
+
+  if variant == "broadcast":
+    assert input_reads == source_reads(proc)
+    assert input_reads and all(view.attrs.get("lane_stride") == 0 for view in input_reads)
+  else:
+    assert input_reads and all(view.attrs.get("lane_stride") == 1 for view in input_reads)
+    (copy,) = (stmt for stmt in batch.args[1:] if source_reads(stmt))
+    assert copy.op == ProgramOp.FOR and copy.args[0].args == terms
+    assert reduction not in walk_program(copy)
+    (read,) = source_reads(copy)
+    assert source_reads(proc) == [read]
+    assert read.attrs.get("lane_stride") == 512
+    (write,) = (n.args[0] for n in walk_program(copy) if n.op == ProgramOp.STORE)
+    assert all(view.attrs["buffer"] == write.attrs["buffer"] for view in input_reads)
+
+
+@pytest.mark.parametrize(
+  ("dialect", "batch", "lanes", "variant"),
+  [
+    ("gnu", 65, "auto", "plain"),
+    ("c", 65, 4, "plain"),
+    ("c", 65, 1, "plain"),
+    ("gnu", 65, "auto", "bias"),
+    ("gnu", 65, "auto", "tanh"),
+    ("gnu", 65, "auto", "broadcast"),
+  ],
+)
+def test_mapped_matvec_matches_numpy_and_keeps_each_rows_sum_order(tmp_path, dialect, batch, lanes, variant, range_ir):
+  rng = np.random.default_rng(0)
+  weights = rng.normal(size=(12, 512))
+  values = rng.normal(size=512 if variant == "broadcast" else (batch, 512))
+  module = render_c_module(_mapped_matvec(weights, batch, variant), lanes=lanes, dialect=dialect)
+  defines = ("-DSCALY_LANES=8",) if lanes == "auto" else ()
+  function, _ = _compile_module(module, tmp_path, dialect, defines=("-ffp-contract=off", *defines))
+  actual = _evaluate(function, values, batch * 12)[: batch * 12].reshape(batch, 12)
+  values = np.broadcast_to(values, (batch, 512))
+  expected = values @ weights.T
+  ordered = np.zeros_like(actual)
+  for k in range(512):
+    ordered += values[:, k, None] * weights[:, k]
+  if variant == "bias":
+    expected += np.arange(12)
+    ordered += np.arange(12)
+  if variant == "tanh":
+    np.testing.assert_allclose(actual, np.tanh(expected), rtol=1e-13, atol=1e-12)
+    np.testing.assert_allclose(actual, np.tanh(ordered), rtol=1e-15, atol=1e-15)
+  else:
+    np.testing.assert_allclose(actual, expected, rtol=1e-13, atol=1e-12)
+    np.testing.assert_array_equal(actual, ordered)
+
+
+def _step(size, *, scalar=False):
+  @sc.function(sc.arg("h", size), sc.arg("x", size), outputs=sc.arg("h_next", size))
+  def step(h, x):
+    h_next = (h * x).sin() + h
+    return h_next.scalar() if scalar else h_next
+
+  return step
+
+
+def _carried_loop(program):
+  root = main_proc(program)
+  (loop,) = [n for n in walk_program(root) if n.op == ProgramOp.FOR and n.args[0].attrs.get("carried")]
+  assert loop in root.args
+  assert "lanes" not in loop.args[0].attrs
+  return loop
+
+
+def _loop_body(program, loop):
+  return p.block(*loop.args[1:])
+
+
+def _assert_body_lanes(run):
+  stages = {}
+  program = aot.lower_function(run, observe=stages.__setitem__, lanes=4)
+  loop, original = _carried_loop(program), _carried_loop(stages["lowered"])
+  assert loop.args[0] is original.args[0]
+  assert [n.op for n in loop.args[1:]] == [n.op for n in original.args[1:]]
+  body = _loop_body(program, loop)
+  assert any(
+    n.op == ProgramOp.FOR and n.args[0].attrs.get("lanes") == 4 and any(value.op == ProgramOp.SIN for value in walk_program(n))
+    for n in walk_program(body)
+  ), "the per-trip sine has no four-lane range"
+  return loop
+
+
+def test_scan_vectorizes_inside_one_trip(isolated_cache, range_ir):
+  @sc.function(sc.arg("h", 64), sc.arg("x", 64), outputs=sc.group(sc.arg("h_next", 64), sc.arg("y", 64)))
+  def step(h, x):
+    h_next = (h * x).sin() + h
+    return h_next, h_next
+
+  @sc.function(sc.arg("y", 64), outputs=sc.arg("z", 64))
+  def post(y):
+    return 2.0 * y
+
+  @sc.function(sc.arg("h0", 64), sc.arg("xs", (20, 64)))
+  def run(h0, xs):
+    # A mapped consumer of the stacked outputs has the scan's length, and fusion must not merge it into the carried range.
+    carry, (ys,) = sc.scan(step, h0, (xs,), length=20)
+    return carry, sc.vmap(post, 20)(ys)
+
+  rng = np.random.default_rng(71)
+  h0, xs = rng.uniform(-0.5, 0.5, 64), rng.uniform(-0.1, 0.1, (20, 64))
+  expected, steps = h0, []
+  for x in xs:
+    expected = np.sin(expected * x) + expected
+    steps.append(expected)
+  carry, doubled = run(h0, xs)
+  np.testing.assert_allclose(carry, expected, atol=1e-14, rtol=1e-14)
+  np.testing.assert_allclose(doubled, 2.0 * np.array(steps), atol=1e-14, rtol=1e-14)
+  loop = _assert_body_lanes(run)
+  assert loop.args[0].args == (p.const_int(0), p.const_int(20), p.const_int(1))
+
+
+def test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip(isolated_cache, range_ir):
+  step = _step(64)
+
+  @sc.function(sc.arg("h", 64), sc.arg("x", 64))
+  def cond(h, x):
+    return x[0] > 0.0
+
+  @sc.function(sc.arg("h0", 64), sc.arg("xs", (20, 64)), sc.arg("trip", sc.TensorType((), dtypes.int64)))
+  def run(h0, xs, trip):
+    carry, _, count = _loop(step, cond, h0, (xs,), 20, trip, False, False, "scan", ())
+    return carry, count
+
+  rng = np.random.default_rng(72)
+  h0, xs = rng.uniform(-0.5, 0.5, 64), rng.uniform(0.0, 0.1, (20, 64))
+  xs[7, 0] = -1.0
+  for trip in (-1, 4, 25):
+    expected, steps = h0, 0
+    for x in xs[: max(0, trip)]:
+      if x[0] <= 0.0:
+        break
+      expected = np.sin(expected * x) + expected
+      steps += 1
+    carry, count = run(h0, xs, np.array(trip, dtype=np.int64))
+    np.testing.assert_allclose(carry, expected, atol=1e-14, rtol=1e-14)
+    assert count == steps
+  loop = _assert_body_lanes(run)
+  assert loop.attrs.get("exit_var") and any(n.op == ProgramOp.BREAK_IF for n in walk_program(loop))
+  assert any(n.op == ProgramOp.LOAD for n in walk_program(loop.args[0].args[1]))
+
+
+def test_scan_whose_body_is_a_map_vectorizes_inside_one_trip(isolated_cache, range_ir):
+  @sc.function(sc.arg("h"), sc.arg("x"), outputs=sc.arg("h_next"))
+  def entry(h, x):
+    return (h * x).sin() + h
+
+  @sc.function(sc.arg("h", 64), sc.arg("x", 64), outputs=sc.arg("h_next", 64))
+  def step(h, x):
+    return sc.vmap(entry, 64)(h, x)
+
+  @sc.function(sc.arg("h0", 64), sc.arg("xs", (20, 64)))
+  def run(h0, xs):
+    return sc.scan(step, h0, (xs,), length=20)[0]
+
+  rng = np.random.default_rng(73)
+  h0, xs = rng.uniform(-0.5, 0.5, 64), rng.uniform(-0.1, 0.1, (20, 64))
+  expected = h0
+  for x in xs:
+    expected = np.sin(expected * x) + expected
+  np.testing.assert_allclose(run(h0, xs), expected, atol=1e-14, rtol=1e-14)
+  _assert_body_lanes(run)
+
+
+@pytest.mark.parametrize("size,scalar,lanes", [(3, False, 4), (64, True, 4), (64, False, 1)])
+def test_scan_keeps_scalar_body_when_vectorization_is_unwanted(size, scalar, lanes, range_ir):
+  step = _step(size, scalar=scalar)
+
+  @sc.function(sc.arg("h0", size), sc.arg("xs", (40, size)))
+  def run(h0, xs):
+    return sc.scan(step, h0, (xs,), length=40)[0]
+
+  program = aot.lower_function(run, lanes=lanes)
+  body = _loop_body(program, _carried_loop(program))
+  assert not any(n.op == ProgramOp.FOR and any(value.op == ProgramOp.SIN for value in walk_program(n)) for n in walk_program(body))
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("lanes", [2, 4])
+@pytest.mark.parametrize("inout", [False, True], ids=["output", "inout_alias"])
+def test_mapped_call_reads_writes_through_aliased_argument(tmp_path, dialect, lanes, inout, range_ir):
+  @sc.function(sc.arg("read", 2), sc.arg("updated", 2), outputs=sc.arg("result", 2))
+  def inner(read, updated):
+    value = read[0] + updated[0] + 7.0
+    return sc.stack([value, value]).block()
+
+  @sc.function(sc.arg("x", (9, 2)), outputs=sc.arg("y", (9, 2)))
+  def mapped(x):
+    return sc.vmap(inner, 9)(x, x if inout else sc.const(np.zeros((9, 2))))
+
+  module = render_c_module(mapped, lanes=lanes, dialect=dialect)
+  source = module.body + (
+    f"\nvoid run(double *x, double *y) {{ const void *arg[] = {{x}}; void *res[] = {{x}}; "
+    f"static {module.fun.name}_workspace_t w; {module.fun.name}_abi(arg, res, &w); "
+    "for (int k = 0; k < 18; ++k) y[k] = x[k]; }\n"
+  )
+  function, _ = _compile_source(source, tmp_path, dialect=dialect)
+  values = np.arange(18, dtype=np.float64)
+  expected = np.repeat(values[::2] * (2 if inout else 1) + 7.0, 2)
+  np.testing.assert_array_equal(_evaluate(function, values, 18)[:18], expected)
+  np.testing.assert_array_equal(values, expected)
+  assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") and n.attrs["vector_count"] == 9 for n in walk_program(module.program))
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("lanes", [2, 4])
+def test_mapped_call_stages_input_with_int32_view_index(tmp_path, dialect, lanes, range_ir):
+  from tests.codegen.test_float32 import _run_raw
+
+  @sc.function(sc.arg("a", 2), outputs=sc.arg("b", 2))
+  def inner(a):
+    return sc.stack([a[0], a[0]]).block()
+
+  @sc.function(sc.arg("x", 18), sc.arg("indices", sc.TensorType((9, 2), dtypes.int32)), outputs=sc.arg("y", (9, 2)))
+  def mapped(x, indices):
+    return sc.vmap(inner, 9)(sc.gather(x, sc.cast(indices, "int64")))
+
+  program = aot.lower_function(mapped, lanes=lanes)
+  values, indices = np.arange(18, dtype=np.float64), np.arange(18, dtype=np.int32).reshape(9, 2)
+  out = np.full((9, 2), np.nan)
+  _run_raw(program, tmp_path, [values, indices], [out], dialect=dialect)
+  np.testing.assert_array_equal(out.ravel(), np.repeat(values[::2], 2))
+  assert any(
+    n.op == ProgramOp.VIEW and any(a.op == ProgramOp.LOAD and a.dtype == dtypes.int32 for a in walk_program(n.args[0])) for n in walk_program(program)
+  )
+  assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") for n in walk_program(program))
+
+
+def test_nested_stores_overlap_between_iterations(tmp_path, range_ir):
+  from tests.codegen.test_float32 import _run_raw
+
+  @sc.function(sc.arg("x", 16), sc.arg("indices", sc.TensorType((16, 2), dtypes.int64)), outputs=sc.arg("y", 17))
+  def overlap(x, indices):
+    return sc.scatter(sc.const(np.zeros(17)), indices, sc.stack([x, x], axis=1), combine="set").block()
+
+  seen = {}
+  result = aot.lower_function(overlap, lanes=4, observe=seen.__setitem__)
+  values, out = np.arange(16, dtype=float), np.full(17, np.nan)
+  indices = np.arange(16, dtype=np.int64)[:, None] + np.arange(2, dtype=np.int64)
+  _run_raw(result, tmp_path, [values, indices], [out])
+  np.testing.assert_array_equal(out, np.r_[values, values[-1]])
+
+  def scatter_loops(program):
+    return [
+      n
+      for n in walk_program(program)
+      if n.op == ProgramOp.FOR and any(v.op == ProgramOp.LOAD and v.args[0].attrs["buffer"] == "indices" for v in walk_program(n))
+    ]
+
+  original = scatter_loops(seen["lowered"])
+  scheduled = scatter_loops(result)
+  assert original and [n.args[0] for n in scheduled] == [n.args[0] for n in original]
+  assert not any("vector_helper" in n.attrs or n.args[0].attrs["kind"] == RangeKind.VECTOR for n in original)
+
+
+def test_strided_batch_leaves_lanes_on_the_inner_loop(tmp_path, range_ir):
+  @sc.function(sc.arg("x", 12), outputs=sc.arg("y", 12))
+  def copy(x):
+    return (x + 0.0).block()
+
+  @sc.function(sc.arg("x", (16, 12)), outputs=sc.arg("y", (16, 12)))
+  def batch_copy(x):
+    return sc.vmap(copy, 16)(x)
+
+  module = render_c_module(batch_copy, lanes=4)
+  function, _ = _compile_module(module, tmp_path, "gnu")
+  values = np.arange(16 * 12, dtype=float).reshape(16, 12)
+  np.testing.assert_array_equal(_evaluate(function, values, values.size)[: values.size].reshape(values.shape), values)
+  assert [node.attrs["vector_count"] for node in walk_program(module.program) if "vector_helper" in node.attrs] == [12]
+
+
+def test_flat_copy_with_two_columns_keeps_its_lanes(tmp_path, range_ir):
+  @sc.function(sc.arg("x", 2000), outputs=sc.arg("y", 1000))
+  def copy(x):
+    return x.reshape((500, 4))[:, :2].ravel().block()
+
+  module = render_c_module(copy, lanes=4)
+  function, _ = _compile_module(module, tmp_path, "gnu")
+  values = np.arange(2000, dtype=float)
+  np.testing.assert_array_equal(_evaluate(function, values, 1000)[:1000], values.reshape(500, 4)[:, :2].reshape(-1))
+  assert [node.attrs["vector_count"] for node in walk_program(module.program) if "vector_helper" in node.attrs] == [1000]

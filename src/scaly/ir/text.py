@@ -272,7 +272,8 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeN
     dest, position, value, *ranges = n.args
     return ["range.stage ", operand(dest), "[", operand(position), "] = ", operand(value), f" {over(ranges)}" if ranges else ""]
   if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
-    domain = f" over {_domain_asm(n.attrs['range'].attrs['domain'])}" if "range" in n.attrs else ""
+    rng = n.attrs.get("range")
+    domain = f" over {_domain_asm(rng.attrs['domain'])} {{axis={rng.attrs['axis_type'].value}}}" if rng is not None else ""
     target = n.attrs.get("callee", n.attrs["kind"])
     graphs = (*n.attrs.get("branches", ()), n.attrs.get("body"), n.attrs.get("cond"))
     nested = "".join("\n" + render_range_assembly((*g.hoisted, *g.stages)) for g in graphs if g is not None)

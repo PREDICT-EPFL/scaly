@@ -18,10 +18,14 @@ _UNARY_OPS = UNARY_FN_OPS | {ProgramOp.NEG, ProgramOp.NOT, ProgramOp.ISFINITE, P
 _COMPARISONS = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
 _LOGIC = frozenset({ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT})
 _STORAGE = frozenset({RangeOp.STAGE, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
+_LOOP_AXES = frozenset({AxisType.LOOP, AxisType.VECTOR, AxisType.UNROLL})
+_REDUCE_AXES = frozenset({AxisType.REDUCE, AxisType.VECTOR, AxisType.UNROLL})
 
 
 def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
   """Topologically check ``stages`` against ``spec_range`` or ``spec``, then check roots and range scope.
+
+  After ``expand_unroll``, ``spec_expanded`` also checks that no ``UNROLL`` range is left.
 
   A nested graph is checked once, however many results of its call or loop read it.
   """
@@ -30,7 +34,17 @@ def verify_range(stages: Iterable[RangeNode], spec: Spec | None = None, *, _chec
   checked = set() if _checked is None else _checked
   stages = tuple(stages)
   order = toposort(stages)
+  reduction_axes = {r for n in order if n.op == RangeOp.REDUCE for r in n.args[2:]}
   for node in order:
+    if (
+      node.op == RangeOp.RANGE
+      and isinstance(node.attrs.get("domain"), Carried)
+      and node.attrs.get("axis_type") == AxisType.VECTOR
+      and node not in reduction_axes
+    ):
+      raise VerifyError(
+        "verify_range: node op=range failed rule 'range-attrs': a Carried range may be VECTOR only in an unordered REDUCE; a CARRIED_LOOP never splits"
+      )
     result = spec.check(node)
     if result is not None:
       rule, diag = result
@@ -113,14 +127,20 @@ def _range_attrs(n: RangeNode) -> str | None:
     if not isinstance(domain.length, int) or domain.length < 0:
       return "Dense RANGE takes no args and requires a nonnegative integer length"
     if isinstance(domain, Carried) and n.args:
-      if not domain.trip or len(n.args) != 1 or not _is_value(n.args[0]) or not n.args[0].dtype.is_integer:
-        return "Carried RANGE takes at most one integer trip count"
+      if (
+        not domain.trip
+        or len(n.args) not in ({1, 2} if n.attrs["axis_type"] == AxisType.VECTOR else {1})
+        or any(not _is_value(a) or not a.dtype.is_integer for a in n.args)
+      ):
+        return "Carried RANGE takes an integer trip count and, for VECTOR, an optional integer chunk origin"
     elif n.args:
       return "Dense and Mapped RANGE take no args"
     if isinstance(domain, Carried) and (
-      n.attrs["axis_type"] not in {AxisType.CARRIED, AxisType.REDUCE} or not isinstance(domain.trip, bool) or not isinstance(domain.cond, bool)
+      n.attrs["axis_type"] not in {AxisType.CARRIED, AxisType.REDUCE, AxisType.UNROLL, AxisType.VECTOR}
+      or not isinstance(domain.trip, bool)
+      or not isinstance(domain.cond, bool)
     ):
-      return "Carried RANGE requires AxisType.CARRIED and boolean trip and cond flags"
+      return "Carried RANGE requires AxisType.CARRIED, REDUCE, UNROLL or VECTOR, and boolean trip and cond flags"
   elif isinstance(domain, SparseSlot):
     if n.args or not isinstance(domain.layout, SparseLayout):
       return "SparseSlot RANGE takes no args and requires a SparseLayout"
@@ -205,6 +225,10 @@ def _control_operands(n: RangeNode) -> str | None:
     domain = rng.attrs.get("domain")
     if not isinstance(domain, Carried if n.op == RangeOp.CARRIED_LOOP else Mapped):
       return "loop range domain must match its carried or mapped boundary"
+    if isinstance(domain, Carried) and rng.attrs["axis_type"] == AxisType.VECTOR:
+      return "a Carried range may be VECTOR only in an unordered REDUCE; a CARRIED_LOOP never splits"
+    if isinstance(domain, Mapped) and rng.attrs["axis_type"] not in _LOOP_AXES:
+      return "a mapped loop range has AxisType.LOOP, VECTOR or UNROLL"
     nc = n.attrs.get("n_carry")
     if not isinstance(nc, int) or nc < 0 or nc > len(n.args) or nc > len(body.outputs):
       return "loop carry count must fit its inputs and body outputs"
@@ -275,8 +299,10 @@ def _reduce_operands(n: RangeNode) -> str | None:
   start, body, *loops = n.args
   if any(not _is_value(a) or a.dtype != n.dtype for a in (start, body)):
     return "REDUCE start and body must be values of its dtype"
-  if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] != AxisType.REDUCE for r in loops) or len(set(loops)) != len(loops):
-    return "REDUCE ranges must be distinct and have AxisType.REDUCE"
+  if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] not in _REDUCE_AXES for r in loops) or len(set(loops)) != len(loops):
+    return "REDUCE ranges must be distinct and have AxisType.REDUCE, VECTOR or UNROLL"
+  if n.attrs.get("ordered") and any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops):
+    return "an ordered REDUCE keeps its order and is never split into lanes"
   return None
 
 
@@ -284,14 +310,16 @@ def _stage_operands(n: RangeNode) -> str | None:
   if len(n.args) < 3:
     return "STAGE takes dest, position, value and optional ranges"
   dest, position, value, *loops = n.args
+  if any(r.op == RangeOp.RANGE and isinstance(r.attrs.get("domain"), Carried) and r.attrs.get("axis_type") == AxisType.VECTOR for r in loops):
+    return "a Carried range may be VECTOR only in an unordered REDUCE; a STAGE cannot bind it"
   if not (dest.op == RangeOp.STAGE or dest.op == RangeOp.PARAM and dest.attrs["kind"] in {"output", "private"}) or dest.dtype != n.dtype:
     return "STAGE dest must be an output or private PARAM, or a STAGE, of its dtype"
   if not _is_value(position) or not position.dtype.is_integer:
     return "STAGE position must be an integer value"
   if not _is_value(value) or value.dtype != n.dtype:
     return "STAGE value must be a value of its dtype"
-  if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] != AxisType.LOOP for r in loops) or len(set(loops)) != len(loops):
-    return "STAGE ranges must be distinct and have AxisType.LOOP"
+  if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] not in _LOOP_AXES for r in loops) or len(set(loops)) != len(loops):
+    return "STAGE ranges must be distinct and have AxisType.LOOP, VECTOR or UNROLL"
   return None
 
 
@@ -401,3 +429,12 @@ spec_range = Spec(
     *(Rule(op, "scalar-operands", _scalar_operands) for op in _SCALAR_OPS),
   ]
 )
+
+
+def _expanded(n: RangeNode) -> str | None:
+  if n.attrs["axis_type"] == AxisType.UNROLL:
+    return "no UNROLL range is left after expand_unroll"
+  return None
+
+
+spec_expanded = spec_range.merge(Spec([Rule(RangeOp.RANGE, "expanded", _expanded)]))
