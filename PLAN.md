@@ -15,8 +15,8 @@ substitutions (first commit) brings it to 4.0 s (4.2×). The rest: duplicate cal
 
 | Part | Examples | Owns | State |
 | --- | --- | --- | --- |
-| A. Honest `inline_stores` cost | 6 | `src/scaly/passes/range/inline_stores.py`, `tests/passes/range/test_inline_stores.py` | to start |
-| C. Callee graph table, hints on graphs, renamed inlines | 1 (rangeified once), 2, 3, 7 | `rangeify.py` (`run`'s return, `control`, `nested`), `ir/range.py`, `ir/range_spec.py`, `passes/range/__init__.py`, `schedule.py`, `expand.py`, `bufferize.py`, `tests/passes/range/test_callee_graphs.py`, tests that put hints on stores | to start |
+| A. Honest `inline_stores` cost | 6 | `src/scaly/passes/range/inline_stores.py`, `tests/passes/range/test_inline_stores.py` | running: gpt-6.1-sol, thread "Honest inline_stores cost (#570 part A)", worktree from `9c7f7fd0`, started 2026-12-04 |
+| C. Callee graph table, hints on graphs, renamed inlines | 1 (rangeified once), 2, 3, 7 | `rangeify.py` (`run`'s return, `control`, `nested`), `ir/range.py`, `ir/range_spec.py`, `passes/range/__init__.py`, `schedule.py`, `expand.py`, `bufferize.py`, `tests/passes/range/test_callee_graphs.py`, tests that put hints on stores | running: gpt-6.1-sol, thread "Range IR callee graph table (#570 part C)", worktree from `9c7f7fd0`, started 2026-12-04 |
 | B. `ending_ranges`, view hoisting, one-pass `split` | 1 (time), 4, 5 | `rangeify.py` (`run`'s staging rule, `nested`'s invariants, `split`), `tests/passes/range/test_rangeify.py` | after C merges (shares `run` and `nested`) |
 
 Failing tests already on the branch:
