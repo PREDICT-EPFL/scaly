@@ -116,7 +116,7 @@ def lower_function_range(
     if observe_range is not None and original is fun:
       observe_range("remove_stage", stages)
     verify_range(stages)
-    stages = schedule(stages, target)
+    stages = schedule(stages, target, names=scope)
     if observe_range is not None and original is fun:
       observe_range("schedule", stages)
     verify_range(stages)

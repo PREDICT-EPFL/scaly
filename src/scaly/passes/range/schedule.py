@@ -35,6 +35,7 @@ from ...ir.range import (
   toposort,
 )
 from ...ir.program import ProgramOp
+from ...utils.names import NameScope
 from ..lowering import calls
 from .expand import _Budget, _Buffer, _Dynamic, _Evaluator, _static_loop
 from .symbolic import bounds, combine, flat, is_const, is_table, linear, ranges, simplify, static, stride, substitute, values
@@ -57,9 +58,9 @@ class ScheduleTarget:
   unroll_budget: int = 256
 
 
-def schedule(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+def schedule(stages: Sequence[RangeNode], target: ScheduleTarget, *, names: NameScope | None = None) -> list[RangeNode]:
   """``stages`` with each range given the axis type ``target`` favours."""
-  return _contractions(_affine_nests(_vectorize(_unroll(stages, target), target), target), target)
+  return _contractions(_affine_nests(_vectorize(_unroll(stages, target), target), target), target, NameScope() if names is None else names)
 
 
 def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
@@ -170,15 +171,57 @@ def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
   return run(stages, False)
 
 
-def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget, names: NameScope) -> list[RangeNode]:
   graphs: dict[tuple[RangeGraph, bool], RangeGraph] = {}
-  names = {n.attrs["name"] for n in toposort(stages) if n.op == RangeOp.PARAM}
 
   def graph(g: RangeGraph, active: bool) -> RangeGraph:
     if (g, active) not in graphs:
       roots = run((*g.hoisted, *g.stages), active)
       graphs[g, active] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stages=tuple(roots[len(g.hoisted) :]))
     return graphs[g, active]
+
+  def place_reductions(n: RangeNode) -> RangeNode:
+    dest, position, value, *loops = n.args
+    pending = [(value, tuple(loops))]
+    seen = set()
+    candidates = {}
+    while pending:
+      a, enclosing = pending.pop()
+      if (a, enclosing) in seen:
+        continue
+      seen.add((a, enclosing))
+      if a.op == RangeOp.REDUCE:
+        free = ranges(a)
+        required = tuple(r for r in enclosing if r in free)
+        if (
+          required
+          and len(required) == len(free)
+          and any(r not in free and length(domain_of(r)) != 1 for r in enclosing[: enclosing.index(required[-1])])
+          and all(isinstance(domain := domain_of(r), Dense) and domain.length > 0 for r in (*enclosing, *a.args[2:]))
+          and all(r.attrs["axis_type"] in (AxisType.LOOP, AxisType.REDUCE) for r in enclosing)
+          and all(r.attrs["axis_type"] == AxisType.REDUCE for r in a.args[2:])
+        ):
+          candidates[a] = required
+        pending.extend(((a.args[0], enclosing), (a.args[1], (*enclosing, *a.args[2:]))))
+      elif a.op == RangeOp.INDEX:
+        pending.append((a.args[1], enclosing))
+      elif a.op not in (RangeOp.STAGE, RangeOp.PARAM, RangeOp.CALL, RangeOp.CARRIED_LOOP):
+        pending.extend((arg, enclosing) for arg in a.args)
+    if not candidates:
+      return n
+    replacements = {}
+    for a in toposort(candidates, lambda a: a.args[1:] if a.op == RangeOp.INDEX else a.args):
+      if a not in candidates:
+        continue
+      axes = candidates[a]
+      extents = [domain.length for r in axes if isinstance(domain := domain_of(r), Dense)]
+      at = simplify(flat(axes, extents))
+      copied = [range_(r.attrs["id"], domain_of(r)) for r in axes]
+      mapping = dict(zip(axes, copied, strict=True))
+      moved = substitute(substitute(a, replacements), mapping)
+      temp = param(names.allocate("t_reduction"), math.prod(extents), a.dtype, "private")
+      replacements[a] = index(stage(temp, substitute(at, mapping), moved, copied), at)
+    return RangeNode(n.op, (dest, position, substitute(value, replacements), *loops), n.attrs, dtype=n.dtype)
 
   def copy(read: RangeNode, loops: Sequence[RangeNode], contiguous: RangeNode) -> RangeNode:
     axes = [r for r in loops if r in ranges(read.args[1]) and r is not contiguous] + [contiguous]
@@ -187,11 +230,7 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
       size = length(domain_of(r))
       assert size is not None
       sizes.append(size)
-    name = "t_transpose"
-    while name in names:
-      name += "_"
-    names.add(name)
-    buf = param(name, math.prod(sizes), read.dtype, "private")
+    buf = param(names.allocate("t_transpose"), math.prod(sizes), read.dtype, "private")
     mapping = {
       r: RangeNode(r.op, r.args, {**r.attrs, "axis_type": AxisType.LOOP}, dtype=r.dtype) for r in axes if r.attrs["axis_type"] == AxisType.REDUCE
     }
@@ -201,19 +240,34 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
 
   def contraction(n: RangeNode, active: bool) -> RangeNode:
     dest, position, value, *loops = n.args
-    if len(loops) < 2 or value.op != RangeOp.REDUCE or len(value.args) != 3 or value.args[1].op != ProgramOp.MUL or not n.dtype.is_floating:
+    if not loops or value.op != RangeOp.REDUCE or len(value.args) != 3 or value.args[1].op != ProgramOp.MUL or not n.dtype.is_floating:
       return n
     k = value.args[2]
     operands = value.args[1].args
     if (
-      not isinstance(domain_of(k), Dense)
-      or any(a.op != RangeOp.INDEX or is_table(a.args[0]) for a in operands)
+      not isinstance(reduction := domain_of(k), Dense)
+      or any(a.op != RangeOp.INDEX for a in operands)
       or any(not isinstance(domain_of(r), Dense) or r.attrs["axis_type"] == AxisType.UNROLL for r in loops)
     ):
       return n
     inner = loops[-1]
     size = length(domain_of(inner))
     assert size is not None
+    if (
+      (active or any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops[:-1]))
+      and size >= 4
+      and reduction.length >= 8
+      and inner.attrs["axis_type"] == AxisType.LOOP
+      and k.attrs["axis_type"] == AxisType.REDUCE
+      and value.attrs["kind"] == "add"
+      and stride(position, inner) == 1
+      and any(
+        is_table(weight.args[0]) and stride(data.args[1], inner) == 0 and stride(data.args[1], k) == 1 for data, weight in (operands, operands[::-1])
+      )
+    ):
+      return RangeNode(n.op, n.args, {**n.attrs, "output_batch": 4}, dtype=n.dtype)
+    if len(loops) < 2 or any(is_table(a.args[0]) for a in operands):
+      return n
     width = 1 if active else 4 if target.vector_width == "auto" else target.vector_width
     vector = width > 1 and size >= width and stride(position, inner) == 1 and any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops)
     attrs = dict(n.attrs)
@@ -247,8 +301,11 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
     return RangeNode(n.op, (dest, position, value, *loops), attrs, dtype=n.dtype)
 
   def run(roots: Sequence[RangeNode], active: bool) -> list[RangeNode]:
+    order = toposort(roots)
+    regions = {a for n in order if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD) for a in n.args}
+    names.occupied.update(n.attrs["name"] for n in order if n.op == RangeOp.PARAM)
     rewritten = {}
-    for n in toposort(roots):
+    for n in order:
       args, attrs = tuple(rewritten[a] for a in n.args), dict(n.attrs)
       if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         nested = active or attrs.get("range") is not None and attrs["range"].attrs["axis_type"] == AxisType.VECTOR
@@ -258,7 +315,9 @@ def _contractions(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[R
         if "branches" in attrs:
           attrs["branches"] = tuple(graph(g, active) for g in attrs["branches"])
       result = RangeNode(n.op, args, attrs, dtype=n.dtype)
-      rewritten[n] = contraction(result, active) if n.op == RangeOp.STAGE else result
+      if n.op == RangeOp.STAGE:
+        result = contraction(place_reductions(result) if n not in regions else result, active)
+      rewritten[n] = result
     return [rewritten[n] for n in roots]
 
   return run(stages, False)
