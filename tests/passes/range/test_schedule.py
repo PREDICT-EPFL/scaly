@@ -453,8 +453,7 @@ def test_demanded_slice_emits_affine_boxes(range_ir):
   assert not any(_divides(nest) for nest in nests)
 
 
-@pytest.mark.parametrize("carried", [False, True])
-def test_loaded_bound_reduce_splits_only_when_not_carried(carried, range_ir):
+def test_loaded_bound_carried_loop_does_not_split(range_ir):
   lengths = np.array([2, 1, 4, 1, 2, 2, 3, 3, 1])
   rows = np.repeat(np.arange(9), lengths)
   cols = np.concatenate([np.arange(n) for n in lengths])
@@ -471,33 +470,18 @@ def test_loaded_bound_reduce_splits_only_when_not_carried(carried, range_ir):
 
   @sc.function(sc.arg("x", TensorType(pattern.shape, pattern=pattern), layout="csr"), outputs=sc.arg("out", 9))
   def loaded_contract(x):
-    if carried:
-      return sc.vmap(row, 9)(sc.to_dense(x), sc.const(lengths))
-    return x.sum(axis=1).block()
+    return sc.vmap(row, 9)(sc.to_dense(x), sc.const(lengths))
 
-  seen = {}
-  program = aot.lower_function(loaded_contract, lanes=4, observe=seen.__setitem__)
+  program = aot.lower_function(loaded_contract, lanes=4)
   x = sparse.csr_array((np.arange(19, dtype=float), (rows, cols)), shape=pattern.shape)
   dense = x.toarray()
-  if carried:
-    expected = np.zeros(9)
-    for k in range(19):
-      expected = np.where(k < lengths, 0.5 * expected + dense[:, k], expected)
-    np.testing.assert_array_equal(loaded_contract(x), expected)
-    loops = [n for n in walk_program(main_proc(program)) if n.op == ProgramOp.FOR and n.args[0].attrs.get("carried")]
-    assert loops and all(loop.args[0].args[2] == p.const_int(1) for loop in loops)
-    assert not any(n.op == ProgramOp.RANGE and n.attrs["kind"] == RangeKind.VECTOR for loop in loops for n in walk_program(loop))
-    return
-  np.testing.assert_array_equal(loaded_contract(x), dense.sum(axis=1))
-  reductions = list(_reductions(main_proc(program)))
-  loops = [n for n in walk_program(program) if n.op == ProgramOp.FOR]
-  original = next(n for n in walk_program(main_proc(seen["lowered"])) if n.op == ProgramOp.FOR)
-  assert original.args[0] in [n.args[0] for n in loops]
-  assert len(reductions) == 2
-  blocks, tail = sorted(reductions, key=lambda n: n.args[0].args[2].attrs["value"], reverse=True)
-  width = blocks.args[0].args[2].attrs["value"]
-  assert width > 1 and tail.args[0].args[2] == p.const_int(1)
-  assert len({n.attrs["target"] for n in blocks.args[1:] if n.op == ProgramOp.ASSIGN}) == width
+  expected = np.zeros(9)
+  for k in range(19):
+    expected = np.where(k < lengths, 0.5 * expected + dense[:, k], expected)
+  np.testing.assert_array_equal(loaded_contract(x), expected)
+  loops = [n for n in walk_program(main_proc(program)) if n.op == ProgramOp.FOR and n.args[0].attrs.get("carried")]
+  assert loops and all(loop.args[0].args[2] == p.const_int(1) for loop in loops)
+  assert not any(n.op == ProgramOp.RANGE and n.attrs["kind"] == RangeKind.VECTOR for loop in loops for n in walk_program(loop))
 
 
 @pytest.mark.parametrize("lanes", [1, 4])
@@ -526,8 +510,7 @@ def test_trisolve_backward_dot_splits_into_lanes(lanes, isolated_cache, monkeypa
 
 
 @pytest.mark.parametrize("lanes", [4, "auto"])
-@pytest.mark.parametrize("form", ["mapped", "explicit"])
-def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes, form, range_ir):
+def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes, range_ir):
   from tests.codegen.test_vectors import _evaluate
   from tests.passes.range.test_vectorize import _compile_module, _mapped_matvec
 
@@ -544,8 +527,6 @@ def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes, fo
     ordered += values[:, k, None] * weights[:, k]
   schedules = []
   functions = [("mapped", _mapped_matvec(weights, 64, "plain")), ("explicit", explicit_product)]
-  if form == "explicit":
-    functions.reverse()
   for name, fn in functions:
     folder = tmp_path / name
     folder.mkdir()

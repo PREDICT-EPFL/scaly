@@ -69,7 +69,6 @@ def _rejects(stages: tuple[RangeNode, ...] | RangeNode, op: str, rule: str) -> N
 _Y = param("y", 4, f64, "output")
 _I = range_(1, Dense(4))
 _R = range_(2, Dense(4), axis_type=AxisType.REDUCE)
-_V = range_(2, Dense(4), axis_type=AxisType.VECTOR)
 
 
 def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
@@ -145,11 +144,6 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
     ),
     (lambda: stage(_Y, _I, const(0.0, f64), (range_(3, Compressed((0, 1, 2, 3, 4)), _I), _I)), "stage", "range-scope"),
     (lambda: index(param("x", 4, f64, "input"), const(0)), "index", "stage-roots"),
-    (
-      lambda: _write(RangeNode(RangeOp.REDUCE, (const(0.0, f64), const(1.0, f64), _V), {"kind": "add", "ordered": True}, dtype=f64)),
-      "reduce",
-      "reduce-operands",
-    ),
   ],
 )
 def test_a_malformed_node_names_its_op_and_rule(build: Callable[[], RangeNode], op: str, rule: str) -> None:

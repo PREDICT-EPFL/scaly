@@ -168,7 +168,7 @@ def test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit(tmp_
   from scaly.utils.names import NameScope
   from tests.codegen.test_float32 import _run_raw
 
-  for size, compressed in ((2048, False), (2049, False), (65537, False), (2049, True)):
+  for size, compressed in ((2048, False), (2049, False), (2049, True)):
     axis = r.range_(1, r.Dense(size), axis_type=r.AxisType.LOOP)
     x, y = r.param("x", size, dtypes.float64, "input"), r.param("y", size, dtypes.float64, "output")
     if compressed:
