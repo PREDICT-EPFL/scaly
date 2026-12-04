@@ -169,8 +169,8 @@ def test_assemblies_match_scipy_without_growing_the_source(name: str, upper: boo
 
 
 def _periodic(stages: int) -> tuple[np.ndarray, int]:
-  """A multistage map: an irregular first store, ``stages`` copies of one irregular stage shifted by
-  nine entries each, and an irregular last store, read from a source of ``size`` entries."""
+  """A multistage map: an irregular first stage, ``stages`` copies of one irregular stage shifted by
+  nine entries each, and an irregular last stage, read from a source of ``size`` entries."""
   inner = np.array([3, 0, 7, 2, 5, 8, 1])
   body = (np.arange(stages)[:, None] * 9 + 4 + inner).reshape(-1)
   last = 4 + 9 * stages
