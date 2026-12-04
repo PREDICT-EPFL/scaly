@@ -1,4 +1,4 @@
-"""Rerun the two high-spread main/Clang cells in fresh native processes."""
+"""Rerun high-spread cells in fresh native processes."""
 
 import argparse
 import json
@@ -9,11 +9,8 @@ import subprocess
 from benchmarks.harness.provenance import require_headline_settings
 
 
-def recheck(run, destination):
-  cells = {
-    "explicit_product": run / "main/matvec/clang-20/explicit_product",
-    "gram_fixed_8": run / "main/gram/clang-20/8",
-  }
+def recheck(run, destination, selection):
+  cells = {name: run / path for name, path in selection}
   raw = {name: [] for name in cells}
   for repetition in range(5):
     order = list(cells) if repetition % 2 == 0 else list(reversed(cells))
@@ -41,5 +38,10 @@ if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("run", type=Path)
   parser.add_argument("out", type=Path)
+  parser.add_argument("--cell", nargs=2, action="append", metavar=("LABEL", "PATH"), help="cell directory relative to the run")
   args = parser.parse_args()
-  recheck(args.run.resolve(), args.out)
+  recheck(
+    args.run.resolve(),
+    args.out,
+    args.cell or [("explicit_product", "main/matvec/clang-20/explicit_product"), ("gram_fixed_8", "main/gram/clang-20/8")],
+  )
