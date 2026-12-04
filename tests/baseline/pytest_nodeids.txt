@@ -5311,6 +5311,7 @@ tests/passes/range/test_remove_stage.py::test_stage_cost_keeps_repeated_expensiv
 tests/passes/range/test_remove_stage.py::test_the_stage_hessian_keeps_its_link_products_fused
 tests/passes/range/test_remove_stage.py::test_the_stage_hessian_matches_the_default_lowering[guarded]
 tests/passes/range/test_remove_stage.py::test_the_stage_hessian_matches_the_default_lowering[plain]
+tests/passes/range/test_schedule.py::test_a_dot_inside_a_reduction_runs_once_per_point
 tests/passes/range/test_schedule.py::test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body
 tests/passes/range/test_schedule.py::test_an_outer_table_read_is_computed_before_the_inner_range[1]
 tests/passes/range/test_schedule.py::test_an_outer_table_read_is_computed_before_the_inner_range[4]

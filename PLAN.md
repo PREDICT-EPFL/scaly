@@ -32,7 +32,7 @@ and `verify_range(spec_expanded)` after `expand_unroll`.
 | 5. Lowering-time profile | the Risks entry | measurements only, no edits | done |
 | 6. Lowering-time fixes | the Risks entry: unroll budget, growth cap, caches | `schedule.py`, `expand.py`, `utils/names.py` | merged; the `rangeify` profile (6b) moved to https://github.com/PREDICT-EPFL/scaly/issues/570 |
 | 7. Lane-width safety | Range IR suite at 2 and 8 lanes, eligibility holes claimed by the outside review, `mapped_support_groups` public | `schedule.py`, `expand.py`, `bufferize.py`, `passes/program/vector.py`, `ir/support.py` | merged |
-| 8. Fusion cost and reduction accumulators | 2 (mapped matvec 75–94 µs vs main 26.5 µs), Unbumpercars C = 8 (262 ms vs 0.40 ms) | `remove_stage.py`, reduction planning in `schedule.py` | running |
+| 8. Fusion cost and reduction accumulators | 2 (mapped matvec 75–94 µs vs main 26.5 µs), Unbumpercars C = 8 (262 ms vs 0.40 ms) | reduction planning in `schedule.py`, `bufferize.py` | merged; the Unbumpercars runtime gate moved to #571 |
 | M. Measurements on la015 | 1, 2, 3, Unbumpercars | `internal/notes/range_ir_schedule_2026_12/` | done at 11a5cf6d; matvec and Unbumpercars cells rerun after Part 8 |
 
 ## Decisions
@@ -160,6 +160,15 @@ https://github.com/PREDICT-EPFL/scaly/issues/570. Part 7 made `mapped_support_gr
   (one accumulator per output row). Gram copies the transpose in every cell. Unbumpercars C = 8
   is 651× slower than main: `remove_stage` fuses an invariant 256-term dot product into loops it
   does not depend on. Part 8 fixes both regressions.
+- Part 8: the cause of the repeated dot product was affine splitting, not `remove_stage`. A dense
+  reduction nested inside loops it does not depend on is now computed once into a private buffer
+  over its own ranges, and a vectorized matrix-vector reduction advances four output rows, each in
+  order. Quick replays: Unbumpercars C = 8 at 6.4 ms (from 262 ms; main 0.40 ms), mapped matvec
+  at 30–31 µs (from 75–94 µs; main 26.5 µs). The rest of the Unbumpercars gap needs its two
+  derivative maps vectorized across cars: the mapped-body check counts hoisted weight copies, and
+  three floating `SELECT`s on a rolled six-term reduction cannot be rendered in lanes. The
+  maintainer moved that gate to https://github.com/PREDICT-EPFL/scaly/issues/571 (example 4) and
+  #560's acceptance line now says so.
 - Example 3's timing pin (fixed 8 lanes matching native 8 lanes) cannot be measured with AVX-512
   off, where 8 lanes are two 256-bit halves on both branches; the maintainer accepted it as not
   measurable. Its schedule pin holds.
@@ -192,4 +201,5 @@ https://github.com/PREDICT-EPFL/scaly/issues/570. Part 7 made `mapped_support_gr
 
 ## Subagents
 
-Parts 1, T, 1b, 2, 3, 4, 6, 7 and M merged. Running: Part 8 (gpt-6.2-sol), from f1182873.
+Parts 1, T, 1b, 2, 3, 4, 6, 7, M and 8 merged. Next: rerun Part M's grid at the merged head, then the
+finishing steps.
