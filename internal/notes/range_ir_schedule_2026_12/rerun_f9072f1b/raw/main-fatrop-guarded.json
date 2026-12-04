@@ -1,0 +1,114 @@
+[
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoist_1",
+    "name": "s0",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s134",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s133",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s131",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s79",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s78",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s76",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s53",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s51",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s48",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s38",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s11",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_stage_hess_hoisted_1",
+    "name": "s10",
+    "dtype": "bool",
+    "shape": [
+      1638
+    ]
+  },
+  {
+    "procedure": "paper_chain_M6_stages_mapped_hess",
+    "name": "s5",
+    "dtype": "float64",
+    "shape": [
+      1638
+    ]
+  }
+]
