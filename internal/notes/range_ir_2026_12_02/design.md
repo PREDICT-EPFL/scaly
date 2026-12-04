@@ -1,13 +1,18 @@
 # Range Intermediate Representation (Range IR) Loop Compiler Design
 
 **Status:** Settled design (2026-12-02; revised 2026-12-02 to promote Range IR to a third dialect
-in `src/scaly/ir/`), recorded as Decision 16 in
-[`core_compiler_roadmap.md`](../core_compiler_roadmap.md#decisions) and tracked in
+in `src/scaly/ir/`; revised 2026-12-04 after [#560](https://github.com/PREDICT-EPFL/scaly/issues/560)
+to rename `STAGE`/`remove_stage` to `STORE`/`inline_stores`, move unified `scalarize` before
+`schedule`, add loop-multiplicative staging, and simplify contraction/vector scheduling), recorded
+as Decision 16 in [`core_compiler_roadmap.md`](../core_compiler_roadmap.md#decisions) and tracked in
 [#558](https://github.com/PREDICT-EPFL/scaly/issues/558) →
 [#564](https://github.com/PREDICT-EPFL/scaly/issues/564) →
 [#559](https://github.com/PREDICT-EPFL/scaly/issues/559) →
 [#560](https://github.com/PREDICT-EPFL/scaly/issues/560) →
-[#561](https://github.com/PREDICT-EPFL/scaly/issues/561) →
+[#573](https://github.com/PREDICT-EPFL/scaly/issues/573) →
+[#570](https://github.com/PREDICT-EPFL/scaly/issues/570) →
+([#571](https://github.com/PREDICT-EPFL/scaly/issues/571) ∥
+[#561](https://github.com/PREDICT-EPFL/scaly/issues/561)) →
 [#562](https://github.com/PREDICT-EPFL/scaly/issues/562).
 
 **Context:** Harvested tests, measurement scripts, and timing gates from the paused
@@ -112,27 +117,34 @@ Expr (ir/expr.py, ad/, linalg/, solvers/)
   │
   ▼  1. mop_cleanup             (collapse trivial reshape/transpose/slice/pack chains on Expr)
   ▼  2. rangeify                (reverse-toposort range propagation, relational scatter-gather
-  │                              pullback, multi-consumer staging, exact demand)
+  │                              pullback, multi-consumer + loop-multiplicative staging, exact
+  │                              demand, zero-cost invariant views, cached callee graphs,
+  │                              one-pass select split)
   ▼  3. symbolic + index_map    (divandmod, vmin/vmax bounds, piecewise-affine/periodic compression)
-  ▼  4. remove_stage            (cost-based fusion / recomputation vs materialization)
-  ▼  5. schedule                (axis order, transpose staging, VECTOR vs UNROLL vs LOOP,
-  │                              loaded-bound partial accumulators, static carried unroll)
-  ▼  6. expand_unroll           (scalarization: expand UNROLL ranges with zero-folding & CSE)
-  ▼  7. bufferize               (STAGE → BUFFER/STORE, destination passing, in-place reuse,
+  ▼  4. inline_stores           (honest cost-based private store inlining vs materialization)
+  ▼  5. scalarize               (unified decide + expand UNROLL with zero-folding, CSE, and lazy
+  │                              static carried-loop partial evaluation — before vector scheduling)
+  ▼  6. schedule                (local non-transitive vectorization, top-down outer Mapped lanes,
+  │                              unit-stride axis choice, unified 2-case contractions, amortized
+  │                              operand staging, loaded-bound/dense partial accumulators)
+  ▼  7. bufferize               (STORE → BUFFER/STORE, destination passing, in-place reuse,
   │                              vector-aware chunk scoping)
   ▼
 ProgramNode (ir/program.py)
   │
-  ▼  Thin C-prep passes         (pack_workspace, pack_masks, hoist_reciprocals, name_products,
-  │                              coalesce_stores, prepare_scalar, prune_procedures)
+  ▼  Thin C-prep passes         (general: pack_workspace, hoist_reciprocals, name_products,
+  │                              coalesce_stores, prepare_scalar, prune_procedures;
+  │                              multistage/colored-Hessian: pack_masks, fold_reorders)
   ▼
-C codegen & ABI (codegen/c.py, aot.py, jit.py)
+C codegen & ABI (codegen/c.py [incl. vector SELECT], aot.py, jit.py)
 ```
 
 **Untouched packages:** `ir/expr.py`, `ir/expr_spec.py`, `ir/types.py`, `ir/support.py`,
 `ir/layout.py`, `ir/program.py` (at most minor cleanup of obsolete attrs at cutover), `function/`,
-`ad/`, `linalg/`, `solvers/`, `codegen/`, `plugins/`, and `examples/`. The C ABI, typed workspace
-struct, sparse leaf header tables, and all public Python APIs stay unchanged.
+`ad/`, `linalg/`, `solvers/`, `plugins/`, and `examples/`. `codegen/c.py` gains only vector
+`SELECT` lane blending (~15 lines, [#571](https://github.com/PREDICT-EPFL/scaly/issues/571)); the
+rest of `codegen/`, the C ABI, typed workspace struct, sparse leaf header tables, and all public
+Python APIs stay unchanged.
 
 **Retired at cutover (Issue 5):** the old `src/scaly/passes/lowering/` stack (fusion, demand,
 plans, schedule, movement, gather, contraction, reduce, elementwise, calls, in_place, ctx) and the
@@ -150,7 +162,7 @@ dataclass `(op, args, attrs, dtype)` — the same pattern as `Expr` and `Program
 `ir/match.py`'s `PatternMatcher` works on it directly. Scalar compute reuses `ProgramOp`'s
 `SCALAR_OPS` (`op: RangeOp | ProgramOp`) rather than duplicating scalar math ops. Every node
 represents a **pointwise value parameterized by the free `RANGE` nodes in its subgraph**, except
-`STAGE`, `SPARSE_CONTRACT`, `SCATTER_ADD`, `CALL`, and `CARRIED_LOOP`, which represent explicit
+`STORE`, `SPARSE_CONTRACT`, `SCATTER_ADD`, `CALL`, and `CARRIED_LOOP`, which represent explicit
 storage or control boundaries.
 
 ### 3.1 Typed range domains and scheduling tags
@@ -186,19 +198,22 @@ Every `RANGE` node also carries an `axis_type: AxisType`:
    - `RANGE(id, domain, axis_type)` — index variable (`int64` / `int32`).
    - `INDEX(source, coords..., valid=True)` — read `source` at symbolic integer coordinate(s),
      returning `0` when `valid` is statically or dynamically false. `source` may be a `PARAM`,
-     `CONST`, `STAGE`, `SPARSE_CONTRACT`, `SCATTER_ADD`, `CALL`, or `CARRIED_LOOP` output.
+     `CONST`, `STORE`, `SPARSE_CONTRACT`, `SCATTER_ADD`, `CALL`, or `CARRIED_LOOP` output.
 2. **Scalar / pointwise compute:**
    - The exact scalar subset of `ProgramOp` (unary math, binary arithmetic, comparisons, boolean
      ops, `SELECT`, `CAST`, `FLOORDIV`, `MOD`, `ISFINITE`). No tensor-level elementwise ops exist
      in Range IR.
 3. **Reduction:**
    - `REDUCE(kind, body, ranges...)` where `kind ∈ {ADD, MAX, MIN, PROD}` and `attrs["ordered"]`
-     records whether exact left-to-right order is pinned (e.g., `lanes=1` or explicit order test).
-4. **Staging (materialization boundary):**
-   - `STAGE(value, write_ranges..., shape, pattern, layout, in_place_hint)` — defines an array
-     indexed by `write_ranges` whose entry at `write_ranges` is `value` (tinygrad's `BUFFERIZE`).
-     Consumers read it via `INDEX(stage, read_coords...)`. Before bufferization, `remove_stage` can
-     eliminate a `STAGE` by substituting `read_coords` into `write_ranges`.
+     records whether exact left-to-right order is pinned (e.g., `vector_width=1` or explicit order
+     test). Promoted floating-point carried reductions (`attrs["promoted"]`) may reassociate across
+     SIMD lanes when vectorized (consistent with Decision 13).
+4. **Buffer materialization (`STORE`, renamed from `STAGE` in [#573](https://github.com/PREDICT-EPFL/scaly/issues/573)):**
+   - `STORE(dest, position, value, write_ranges...)` — defines an array written at `position` over
+     `write_ranges` with scalar `value` (tinygrad's `BUFFERIZE`, mirrored on `ProgramOp.STORE` so
+     Range IR does not collide with optimal-control time stages). Consumers read it via
+     `INDEX(store, read_coords...)`. Before scalarization, `inline_stores` can eliminate a private
+     `STORE` by substituting `read_coords` into `write_ranges`.
 5. **Workspace-backed sparse contraction (`SPARSE_CONTRACT`):**
    - `SPARSE_CONTRACT(lhs, rhs, out_pattern, batch_ranges, mode)` — covers Gustavson SpGEMM,
      sampled sparse products `(A @ B)[P]`, and batched sparse `MATMUL`
@@ -224,10 +239,10 @@ Every `RANGE` node also carries an `axis_type: AxisType`:
 - **Stored patterns (`CanonicalPattern`)** define the iteration space of sparse inputs and outputs
   as `SparseSlot(pattern, order)` or `(outer, Compressed(ptr, outer))`. No pass walks `m × n`
   dense pairs for a sparse tensor.
-- **Derived support (`Expr.support`)** is consulted during `rangeify` and `expand_unroll`:
+- **Derived support (`Expr.support`)** is consulted during `rangeify` and `scalarize`:
   - If `INDEX(node, coords)` is evaluated at a statically known entry outside `node.support`, it
     folds directly to `CONST(0)` with zero computation.
-  - When a `STAGE` is materialized for a dense node with sparse `Support` (such as a forward
+  - When a `STORE` is materialized for a dense node with sparse `Support` (such as a forward
     tangent with seed support, [#225](https://github.com/PREDICT-EPFL/scaly/issues/225)), its
     write domain can be restricted to the supported entries or compressed static index map rather
     than writing known zeros.
@@ -241,7 +256,7 @@ Every `RANGE` node also carries an `axis_type: AxisType`:
 Every integer `RangeNode` carries cached exact interval bounds `(vmin, vmax)` propagated bottom-up
 from `RangeDomain` bounds (`0 <= r < N`, `0 <= k < nnz`, table min/max for static `CONST` index
 tables). A small `PatternMatcher` rule set simplifies index expressions continuously during
-`rangeify`, `schedule`, and `expand_unroll`:
+`rangeify`, `scalarize`, and `schedule`:
 
 - **Canonical affine sum:** normalize linear combinations `base + sum(stride_i * r_i)`.
 - **`divandmod` simplification (from tinygrad `uop/divandmod.py`):**
@@ -310,7 +325,7 @@ buffer:
 
 ---
 
-## 5. Unified range propagation and fusion (`rangeify` + `remove_stage`)
+## 5. Unified range propagation and fusion (`rangeify` + `inline_stores`)
 
 ### 5.1 Pre-pass: `mop_cleanup` on `Expr`
 
@@ -337,12 +352,17 @@ Starting from the function's output `Expr`s, assign fresh output `Range`s (`Dens
   `GATHER`); trigger relational pullback when hitting static `SCATTER`.
 - **`REDUCE` and dense `MATMUL`:** append fresh `REDUCE` range(s) for contracted axes and propagate
   `(consumer_ranges, reduce_ranges)` to operands.
-- **`SPARSE_CONTRACT`:** create a `STAGE` boundary with `SparseSlot(out_pattern, preferred_order)`
+- **`SPARSE_CONTRACT`:** create a `STORE` boundary with `SparseSlot(out_pattern, preferred_order)`
   or dense output ranges; batch dimensions remain outer `Range`s.
-- **Mapped calls (`vmap` / carry-free `LOOP`):** bind a `Mapped(N)` range and propagate it straight
-  into the callee's `Expr` graph (respecting explicit user `.block()` / size limits so huge shared
-  callees can still stay separate `CALL`s when code size warrants). Replaces `fuse_ranges.py`
-  completely.
+- **Mapped calls (`vmap` / carry-free `LOOP`) and cached callee graphs:** bind a `Mapped(N)` range
+  and cache each nested `RangeGraph` once per `(callee, argument_support, varying_inputs)` rather
+  than rebuilding per call site or duplicating an eager `scalar_body` ([#570](https://github.com/PREDICT-EPFL/scaly/issues/570)).
+  When hoisting loop-invariant expressions out of a nested body, **skip pure views**
+  (`SLICE`/`RESHAPE`/`TRANSPOSE` of invariant inputs or parameters) so they compile to offset
+  indexing (`pw[offset + ...]`) instead of private buffer copies.
+- **One-pass static `SELECT` splitting:** partition static `SELECT` chains in one pass rather than
+  peeling one condition at a time and re-simplifying the whole tree at each step
+  ([#570](https://github.com/PREDICT-EPFL/scaly/issues/570)).
 - **`CARRIED_LOOP`:** bind a `Carried` range and run `rangeify` recursively on `body_graph` and
   `cond_graph`. Any value inside `body_graph` that does not depend on the `Carried` range or loop
   carries is automatically loop-invariant (hoisted for free by the DAG structure!).
@@ -353,129 +373,152 @@ Starting from the function's output `Expr`s, assign fresh output `Range`s (`Dens
     `c_init ⊕ REDUCE(op, ±term(t), range(t))` (over the loop's static or runtime-bound `range(t)`).
     When `c` is the sole carry (as in `scaly.linalg.sparse._upper_sweep`'s backward dot over
     `ptr[j]..ptr[j+1]`), the entire `CARRIED_LOOP` collapses into one `REDUCE` node that inherits
-    loaded-bound vectorization (`lanes != 1`) or preserves exact sequential order (`lanes == 1`).
+    loaded-bound vectorization (`vector_width != 1`) or preserves exact sequential order
+    (`vector_width == 1`).
 
-### 5.3 Multi-consumer agreement and exact demand
+### 5.3 Materialization boundaries: multi-consumer agreement, loop-multiplicative staging, and exact demand
 
-When a node `X` has multiple consumer uses with incoming range-tuples `R_1, ..., R_m`:
+A non-view producer `X` materializes into a private `STORE` in two cases:
 
-1. **All consumers agree** (same symbolic coordinates and compatible `SparseSlot` layout order):
-   `X` inherits `R_1` and fuses directly into every consumer — no `STAGE`, no buffer.
-   - For sparse tensors ([#473](https://github.com/PREDICT-EPFL/scaly/issues/473)): a CSR producer
-     feeding a CSC output through `2 * tanh(sin(x))` propagates the consumer's `SparseSlot(P, "csc")`
-     backward across the elementwise chain; the permutation from CSR to CSC happens **once** at the
-     input read, fusing the entire chain with zero intermediate buffer!
-2. **Consumers disagree** (different index expressions, e.g., `x[i]` vs `x[i+1]`, or `A` read both
-   normally and transposed, or a reduction output consumed along a different axis):
-   - Compute the **exact demanded domain** of `X` from the union of consumer index maps (restricted
-     to `X.support`).
-   - Insert a `STAGE` node on `X` over that demanded domain (compressed via `StaticIndexMap` so a
-     contiguous demanded slice becomes an affine box, never a flat division loop!).
-   - Consumers read the `STAGE` via `INDEX(stage, consumer_coords)`.
-   - Exact demand ([#75](https://github.com/PREDICT-EPFL/scaly/issues/75)) is therefore built into
-     `STAGE` creation — not bolted on after fusion!
+1. **Multi-consumer disagreement:** `X` has multiple consumer uses with incoming coordinate tuples
+   `R_1, ..., R_m` that do not all agree (different index expressions, e.g., `x[i]` vs `x[i+1]`, or
+   `A` read both normally and transposed, or a reduction output consumed along a different axis).
+   When all consumers agree (same symbolic coordinates and compatible `SparseSlot` layout order),
+   `X` fuses directly — e.g., a CSR producer feeding a CSC output through `2 * tanh(sin(x))`
+   ([#473](https://github.com/PREDICT-EPFL/scaly/issues/473)) performs the CSR→CSC permutation once
+   at the input read with zero intermediate buffer.
+2. **Loop-multiplicative consumption (`ending_ranges`, added 2026-12-04 in [#570](https://github.com/PREDICT-EPFL/scaly/issues/570)):**
+   A consumer evaluates `X` inside extra enclosing loop axes that `X` does not depend on
+   (`trip_multiplier > 1`, e.g., a 1D activation `h = softplus(z)` or its adjoint derivative read
+   inside a 2D contraction `W @ h`, or a 6-element `CONCAT` read inside a `256 × 6` matmul).
+   Mirroring tinygrad's `ending_ranges` rule, materialize `X` as a private `STORE` on its own
+   minimal domain unless `X` is a pure view or a trivial 0–1-op scalar expression (never fuse
+   `expensive` ops such as `sqrt`/`sin`/`exp`, `DIV`, `SELECT`, `REDUCE`, or multi-op trees across
+   an added loop dimension). This eliminates the 3.3× op blowup (`262,144` scalar `sqrt`s and
+   `1,048,576` scalar FP divisions) measured on Unbumpercars after [#560](https://github.com/PREDICT-EPFL/scaly/issues/560)
+   and removes the need for `place_reductions` in `schedule.py`.
 
-### 5.4 Cost-based `remove_stage`
+When `X` materializes:
+- Compute the **exact demanded domain** of `X` from the union of consumer index maps (restricted
+  to `X.support`).
+- Insert a `STORE` node on `X` over that demanded domain (compressed via `StaticIndexMap` so a
+  contiguous demanded slice becomes an affine box, never a flat division loop!).
+- Consumers read the `STORE` via `INDEX(store, consumer_coords)`.
+- Exact demand ([#75](https://github.com/PREDICT-EPFL/scaly/issues/75)) is therefore built into
+  `STORE` creation — not bolted on after fusion!
 
-A single pass walks `STAGE` nodes and decides whether to eliminate (inline/recompute) or keep each
-one, using target parameters (`ScheduleTarget`, [#492](https://github.com/PREDICT-EPFL/scaly/issues/492)):
+### 5.4 Cost-based `inline_stores` (formerly `remove_stage`)
 
-- **Always eliminate:** pure views/movement/broadcasts/constants, boolean predicates/masks, and
-  single-consumer `STAGE`s whose consumer reads each entry at most once (except explicit
-  contraction/stride-staging hints decided by the scheduler).
-- **Eliminate by cost:** cheap multi-consumer elementwise expressions (arithmetic, negation,
-  casts, small `a * b` products) when recomputing costs less than a store + reload, **never**
-  recomputing across a `REDUCE`, `SPARSE_CONTRACT`, `CALL`, or expensive transcendental
-  (`sin`/`cos`/`exp`/`log`/`sqrt`/`tanh`) when read multiple times.
-  - *Concrete win:* immediately restores the link-adjoint elementwise fusion lost in
-    [#452](https://github.com/PREDICT-EPFL/scaly/pull/452) on the Fatrop M = 6 Hessian!
-- **Never leaks state:** eliminating a `STAGE` is a pure functional substitution on immutable
+A single pass walks private `STORE` nodes and decides whether to eliminate (inline/recompute) or
+keep each one, using target parameters (`ScheduleTarget`, [#492](https://github.com/PREDICT-EPFL/scaly/issues/492)):
+
+- **Always eliminate:** single-piece pure views/constants/direct index reads (`len(pieces) == 1`)
+  and single-consumer `STORE`s whose consumer reads each entry at most once (1-to-1 invertible
+  index map). Multi-piece `STORE`s (`len(pieces) > 1`, whose `_read()` synthesizes
+  `MAXIMUM`/`DIV`/`MOD`/`EQ`/`SELECT` chains) are **never** unconditionally inlined.
+- **Eliminate by honest CPU cost (revised 2026-12-04 in [#570](https://github.com/PREDICT-EPFL/scaly/issues/570)):**
+  price both the body and any `DIV`/`MOD`/`SELECT` coordinate-recovery ops emitted by `_read()`,
+  never recompute across a `REDUCE`, `SPARSE_CONTRACT`, `CALL`, or `expensive` transcendental
+  (`sin`/`cos`/`exp`/`log`/`sqrt`/`tanh`), and require
+  `recompute_cost * max(count - stored, 0) < memory_cost * stored` (not `memory_cost * (stored + count)`,
+  which wrongly let 3–4-op expressions inline across 128× loop expansion on CPU L1-resident vectors).
+  - *Concrete win:* restores the link-adjoint elementwise fusion lost in
+    [#452](https://github.com/PREDICT-EPFL/scaly/pull/452) on the Fatrop M = 6 Hessian without
+    turning Unbumpercars' multi-piece stores into `/ 68 % 68` `SELECT` trees.
+- **Never leaks state:** eliminating a `STORE` is a pure functional substitution on immutable
   `RangeNode`s — no mutable `LowerCtx` table mutation, closing the root cause of
   [#467](https://github.com/PREDICT-EPFL/scaly/issues/467).
 
 ---
 
-## 6. Pre-bufferization scheduler (`schedule` + `expand_unroll`)
+## 6. Pre-bufferization scalarization and scheduling (`scalarize` + `schedule`)
 
-After `remove_stage`, every `STAGE` defines a kernel nest with all its enclosing `Mapped`,
-`Carried`, `Dense`, `Compressed`, `SparseSlot`, and `REDUCE` ranges visible together. One
-scheduler tags every range (`VECTOR`, `UNROLL`, `LOOP`, `REDUCE`, `CARRIED`), chooses axis order,
-and decides local operand staging — all driven by `ScheduleTarget(vector_width, vector_libm,
-frame_budget, scalarize_budget, unroll_budget)`.
+*(Revised 2026-12-04 in [#571](https://github.com/PREDICT-EPFL/scaly/issues/571): replaced the
+earlier `schedule → expand_unroll` order — which copied tinygrad's post-tiling GPU micro-unroll —
+with unified `scalarize` before `schedule`. In Scaly, scalarization is a graph simplification and
+sparse constant-folding pass that changes which loops exist; deciding `UNROLL` before expanding
+forced `schedule` to predict what expansion would delete, ran `_static_loop` up to three times per
+loop, required `unroll_from` and private `schedule → expand` coupling, and caused 78 of 83 4-lane
+failures after [#569](https://github.com/PREDICT-EPFL/scaly/pull/569).)*
 
-### 6.1 Axis ordering and contraction staging
+### 6.1 Unified scalarization (`passes/range/scalarize.py`, runs BEFORE `schedule`)
 
-- **Contiguous-store order:** for every `STAGE`, order output `Dense` ranges so the unit-stride
-  output dimension is innermost, unless an enclosing `Mapped` axis is vectorized (in which case
-  the `Mapped` lane axis becomes the SIMD vector dimension across independent scalar/unrolled
-  inner work).
-- **Contractions (`REDUCE` over `MATMUL` / inner products):**
-  - Unifies `X @ W.T` (`explicit_product`) and `sc.vmap(W @ x, 64)` (`mapped`): when a batch or
-    row axis (`batch=64`) is independent and the inner reduction (`k=512`) broadcasts the other
-    operand (`W[row, k]`), the scheduler tiles/vectorizes the independent axis under the ordered
-    `k` reduction and stages any strided read-only operand (`X[batch, k]`, stride 512) into a
-    chunk-local `(k, lane)` buffer (when non-aliased — preserving the
-    `test_mapped_call_reads_writes_through_aliased_argument` safety rule!). Both `X @ W.T` and
-    `vmap(W @ x)` produce the same fast schedule (~17 µs instead of 154 µs).
-  - **Transposed operand copy rule** (subsuming [#555](https://github.com/PREDICT-EPFL/scaly/pull/555)):
-    when a reused operand is strided along the vectorized output axis (e.g., `a @ a.T`), copy it
-    iff the vectorized output loop can take at least **one full vector group** at the target
-    vector width `W` (no artificial two-group cliff at fixed 8 lanes on 8 columns!). When
-    enclosed inside an already-vectorized `Mapped` axis, the inner contraction runs at width 1
-    (each lane already runs an independent matrix product) and skips the transpose copy without
-    needing to lower the function twice!
+One width-independent pass decides `UNROLL` and expands it immediately, followed by `verify_range`:
 
-### 6.2 Vectorization (`VECTOR`) vs scalarization (`UNROLL`)
+- **Small / sparse / explicit `.scalar()` axes:** expand ranges within `scalarize_budget` into
+  hash-consed scalar expressions, immediately simplifying symbolic indices, folding structural zeros
+  from `Support`/`Valid`, folding constant arithmetic, and collapsing common subexpressions (CSE).
+- **Static carried-loop partial evaluation** ([#470](https://github.com/PREDICT-EPFL/scaly/issues/470),
+  [#496](https://github.com/PREDICT-EPFL/scaly/issues/496)): when a `Carried` loop has a static
+  bound and no runtime `trip`/`cond`, evaluate it lazily (reading only the input elements the loop
+  actually touches, fixing `ms2x40`'s 18.5 s wasted eager input preparation) under one clean
+  operation budget (`unroll_budget`, counting only the loop's own arithmetic and result stores, not
+  upstream producers). Do not contort the budget around brittle exact order pins (`LDL^T` 12→13,
+  `Cholesky` 15→16); treat those as sanity checks on the single budget rule.
+- After `scalarize`, every remaining range is rolled (`LOOP`, `REDUCE`, `CARRIED`, `Mapped`,
+  `Compressed`, `SparseSlot`), so `schedule` never predicts expansion.
 
-Given target vector width `W` (fixed `2`/`4`/`8`, or `"auto"` emitting `SCALY_WIDTH_*` helpers
-selecting `8` on AVX-512, `4` on AVX2/SVE-256, `2` on SSE2/NEON, `1` scalar):
+### 6.2 Vectorization (`passes/range/schedule.py`, runs AFTER `scalarize`)
 
-1. **Outer `Mapped` axis present:**
-   - Tag `Mapped(N)` as `VECTOR` (via `shift_to`: outer chunk loop `0..(N // W)` + inner
-     `VECTOR(W)` lane axis + scalar remainder `0..(N % W)` when `N % W != 0`).
-   - Tag small or sparse inner axes inside the mapped body as `UNROLL` (within `scalarize_budget`),
-     so structural zeros fold away per lane while every nonzero executes as a `W`-wide SIMD op!
-   - Large dense inner loops stay `LOOP`/`REDUCE` with vector-typed operands across the `W` lanes.
-2. **No outer parallel axis (standalone kernel or inside one trip of a `Carried` loop):**
-   - **Dense uniform axis (`length >= W`, floating-point):** tag `VECTOR`! When `length == W`
-     (e.g., a 4-element or 8-element dense vector), there is **no loop at all** — just one `W`-wide
-     vector operation. When `length > W`, split via `shift_to` into chunk loop + `VECTOR(W)` +
-     remainder.
-   - **Seed axes (forward-over-reverse AD):** check symbolically that all stores along the seed
-     axis share one positive stride `S` with inner offset span `< S` (exact window independence),
-     then tag the seed axis `VECTOR` (unless an inner unit-stride output axis is already a better
-     `VECTOR` target, preserving `test_strided_batch_leaves_lanes_on_the_inner_loop`).
-   - **Loaded-bound and dense scalar reductions (`ADD`/`MAX`/`MIN`, `float64`/`float32`,
-     non-carried, non-ordered):** split the `Compressed` or `Dense` `REDUCE` axis into `W`
-     per-lane partial accumulators over full `W`-step groups + scalar remainder loop + final
-     horizontal combine (preserving NaN propagation for `MAX`/`MIN` and ULP accuracy for `ADD`,
-     subsuming [#552](https://github.com/PREDICT-EPFL/scaly/pull/552),
-     [#557](https://github.com/PREDICT-EPFL/scaly/pull/557), and dense scalar sums!).
-   - **Small sparse / constant-heavy axes (or explicit `.scalar()`, or `lanes=1`):** tag `UNROLL`
-     within `scalarize_budget`.
-   - **Carried loops (`CARRIED_LOOP`):** never vectorize across `Carried`; schedule `body_graph`
-     with the exact same rule above, so a 64-wide dense body gets `VECTOR` while a 3-element or
-     sparse body gets `UNROLL` (fixing [#554](https://github.com/PREDICT-EPFL/scaly/pull/554)'s
-     all-or-nothing tradeoff!).
-3. **Static carried-loop partial evaluation** ([#470](https://github.com/PREDICT-EPFL/scaly/issues/470),
-   [#496](https://github.com/PREDICT-EPFL/scaly/issues/496)):
-   - When a `Carried` loop has a static bound, no runtime `trip`/`cond`, and unrolling it resolves
-     inner `Compressed` bounds and constant-table indices into compile-time constants within
-     `unroll_budget`, tag it `UNROLL`. The exact same `expand_unroll` pass produces straight-line
-     sparse factorizations (e.g., per-stage sparse LDL^T inside a horizon loop, unblocking
-     [#497](https://github.com/PREDICT-EPFL/scaly/issues/497)).
+Given `ScheduleTarget(vector_width, vector_libm, frame_budget, ...)` where `"auto"` resolves from
+the target width (never hardcoded to `4` in scheduler branches):
 
-### 6.3 Scalarization (`expand_unroll`) vs explicit SIMD retention
+- **Local, non-transitive `eligible()`:** check only the expression inside the current `STORE` or
+  `REDUCE`, stopping at `RangeOp.INDEX` buffer boundaries (reading a buffer is always a valid vector
+  load regardless of how the upstream `STORE` was computed).
+- **Vector `SELECT` in [codegen/c.py](../../../src/scaly/codegen/c.py):** support lane-blended
+  floating-point `SELECT` directly in vectorized bodies (~15 lines), so piecewise dynamics,
+  clamping, `maximum`/`minimum`, and `np.where` vectorize cleanly without forcing scalar fallbacks.
+- **Top-down outer `Mapped` axis (`vmap`):** prefer vectorizing an enclosing `Mapped(N)` axis
+  whenever `N >= W` (or `N >= 2` at `"auto"`), the body is vectorizable, and either the body
+  contains contractions/shared-parameter reads (turning shared weight loads into 1-load broadcasts
+  with zero horizontal reductions) or lacks wide unit-stride inner loops. Do **not** let a
+  `wide_inner` check reject outer-`Mapped` vectorization on hoisted invariants or on MLP/dynamics
+  bodies containing contractions (e.g., Unbumpercars' 256-wide `softplus` stage between matmuls).
+  Inner buffers become lane-interleaved (`[size * W]`) so every inner activation stays contiguous
+  SIMD across the `W` mapped items.
+- **Unit-stride inner axis (`STORE` without outer `VECTOR`):** pick the **unit-stride output (or
+  read) axis** with `length >= W` (not `candidates[-1]`). When `length == W` (e.g., 4 or 8
+  columns), emit a single full vector group with no scalar loop — eliminating the 8-lane Gram cliff.
+  For forward-over-reverse AD seed axes, verify symbolically that stores along the seed axis have
+  positive stride `S` with inner offset span `< S`, preferring an inner unit-stride output axis when
+  it is better (`test_strided_batch_leaves_lanes_on_the_inner_loop`).
+- **Unordered scalar reductions (`ADD`/`MAX`/`MIN`, `float64`/`float32`):** split loaded-bound
+  (`Compressed` or promoted `Carried`) or unnested `Dense` (`length >= 2 * W`) reductions into `W`
+  per-lane partial accumulators + scalar remainder + horizontal combine (preserving NaN propagation
+  for `MAX`/`MIN` and ULP accuracy for `ADD`, subsuming [#552](https://github.com/PREDICT-EPFL/scaly/pull/552)
+  and [#557](https://github.com/PREDICT-EPFL/scaly/pull/557)). Promoted carried scans may
+  reassociate across SIMD lanes (Decision 13).
+- **Carried loops (`CARRIED_LOOP`):** never vectorize across `Carried`; schedule `body_graph` with
+  the exact same rules above (fixing [#554](https://github.com/PREDICT-EPFL/scaly/pull/554)'s
+  all-or-nothing tradeoff).
+- **`VECTOR` retention:** unlike tinygrad's GPU devectorizer, Scaly keeps `VECTOR` ranges explicit
+  into `ProgramNode` so `codegen/c.py` emits GNU vector typedefs, glibc `vector_libm` calls, or C99
+  lane loops cleanly.
 
-- **`UNROLL` expansion (`passes/range/expand.py`):** walks `RangeNode`s bottom-up and expands
-  every `UNROLL` range into a tuple of `RangeNode`s (one per trip), immediately simplifying
-  symbolic indices, folding structural zeros from `Support`/`Valid`, folding constant arithmetic,
-  and hash-consing identical subexpressions (CSE). When an `UNROLL` range sits inside an outer
-  `VECTOR` range, the expanded nodes stay vector-valued! This single ~150-line pass replaces both
-  `passes/program/scalarize.py` and `expand_static_loop`.
-- **`VECTOR` retention:** unlike tinygrad's GPU devectorizer (which breaks vectors into scalars for
-  SIMT threads), Scaly keeps `VECTOR` ranges explicit into `ProgramNode` so `codegen/c.py` emits
-  GNU vector typedefs, glibc `vector_libm` calls, or C99 lane loops cleanly.
+### 6.3 Unified two-case contraction schedule (no `is_table` branching)
+
+Every dense floating-point contraction `C[..., i, j] = sum_k A[...] * B[...]` — whether weights are
+a constant table or a runtime parameter such as `pw` — follows two hardware rules (retiring the
+ad-hoc `is_table(weight)` split and `place_reductions` from [#560](https://github.com/PREDICT-EPFL/scaly/issues/560)):
+
+1. **Case A — Strided `k`, unit-stride output `j` (`W.T @ v`, `a @ a.T`, `A @ B`):** put `k`
+   outside and vectorize unit-stride `j` inside (`outer_reduction`, allowing a single full vector
+   group at `length == W`). Scratch-copy a strided operand into a contiguous tile only when outer
+   reuse amortizes the copy (`reuse >= 4`, e.g., `a @ a.T` has reuse `8`) and the contraction is
+   not already inside an outer `VECTOR` mapped loop.
+2. **Case B — Unit-stride `k` (`W @ v`, `vmap(W @ x)`, `X @ W.T`):** vectorize the batch axis (if
+   present, unifying `X @ W.T` with `vmap(W @ x)` and sharing weights across lanes) and apply
+   FMA-latency register blocking (`output_batch = 4`) along the output row axis whenever `rows >= 4`
+   and `k >= 8`, regardless of whether the weight operand is a constant table or a runtime input.
+3. **Amortized operand staging (`stage_read`):** stage a strided batch-varying input (`X[batch, k]`,
+   when non-aliased — preserving `test_mapped_call_reads_writes_through_aliased_argument`) into a
+   lane-contiguous `(k, lane)` scratch buffer **only when reuse or cache-set aliasing pays for the
+   copy** (e.g., `vector_width >= 8` with power-of-two/page-aligned stride, or high row-block reuse
+   `rows / 4 >= 8`). *Revised 2026-12-04: unconditional `stage_read` was tuned for 8-lane AVX-512
+   L1D 8-way aliasing in [#548](https://github.com/PREDICT-EPFL/scaly/pull/548) and regressed 4-lane
+   AVX2 `mapped` matvec (`reuse = 3`) by 14–16% (`26.5 → 30.7 µs`) after
+   [#569](https://github.com/PREDICT-EPFL/scaly/pull/569).*
 
 ---
 
@@ -484,11 +527,11 @@ selecting `8` on AVX-512, `4` on AVX2/SVE-256, `2` on SSE2/NEON, `1` scalar):
 Bufferization lowers the scheduled, expanded `RangeGraph` into verified `ProgramNode` in one pass:
 
 1. **View-aware destination passing:**
-   - Before allocating a private buffer for a `STAGE`, check if its sole consumer is a function
+   - Before allocating a private buffer for a `STORE`, check if its sole consumer is a function
      output, a view-compatible slice of an output (`RESHAPE`, `SLICE`, `CONCAT`, `STACK`, `PACK`,
      `VALUES`, `vmap` output slice), or a `CALL`/`COND`/`CARRIED_LOOP` output slot — and prove no
      input alias conflict.
-   - When safe, bind the `STAGE` directly to the destination view (zero staging buffer, zero copy!).
+   - When safe, bind the `STORE` directly to the destination view (zero staging buffer, zero copy!).
    - Immediately eliminates the 8,960-byte staging buffer + copy loop in `sc.vmap(stage, 8)(z)`
      without `.ravel()`.
 2. **In-place updates for carries, scatter targets, and sparse layouts** (absorbing
@@ -514,19 +557,30 @@ Bufferization lowers the scheduled, expanded `RangeGraph` into verified `Program
    - `pack_workspace` runs afterward on the emitted `ProgramNode` to pack non-overlapping private
      buffers (and unused slot tails, preserving `#553`'s Neural MPC and 6-layer MLP reductions)
      into stack slots under `frame_budget` or into the typed workspace struct.
-4. **Thin `ProgramNode` finishing passes:**
-   - Only `pack_workspace`, `pack_masks` (for 1-bit Hessian color masks), `hoist_reciprocals`,
-     `name_products`, `coalesce_stores`, `prepare_scalar`, and `prune_procedures` remain after
-     bufferization.
+4. **Thin `ProgramNode` finishing passes (grouped explicitly by role in `docs/dev/codebase.md`):**
+   - **General C-prep:** `pack_workspace`, `hoist_reciprocals`, `name_products`, `coalesce_stores`,
+     `prepare_scalar`, and `prune_procedures`.
+   - **Multistage / colored-Hessian C-prep:** `pack_masks` (1-bit compression of forward-over-reverse
+     coloring multiplier tables) and `fold_reorders` (boundary layout folding for scalarized
+     multistage callees, moved out of retired `scalarize.py`). Keeping these explicitly labelled
+     post-bufferization passes avoids leaking multistage special cases into general Range IR
+     scheduling.
 
 ---
 
 ## 8. Cutover plan and issue breakdown
 
-The rebuild decomposes cleanly into **six sequential issues**, built alongside the frozen legacy
-stack behind an internal-only switch (never published in user docs or public API) until
-[#562](https://github.com/PREDICT-EPFL/scaly/issues/562) flips the default and deletes the old
-passes.
+The rebuild builds alongside the frozen legacy stack behind an internal-only switch (never published
+in user docs or public API) until [#562](https://github.com/PREDICT-EPFL/scaly/issues/562) flips the
+default and deletes the old passes. After [#560](https://github.com/PREDICT-EPFL/scaly/issues/560)
+landed at `9c26a180`, a post-merge audit inserted three focused cleanup issues before cutover
+([#573](https://github.com/PREDICT-EPFL/scaly/issues/573) →
+[#570](https://github.com/PREDICT-EPFL/scaly/issues/570) →
+[#571](https://github.com/PREDICT-EPFL/scaly/issues/571) ∥
+[#561](https://github.com/PREDICT-EPFL/scaly/issues/561) →
+[#562](https://github.com/PREDICT-EPFL/scaly/issues/562)) plus a pre-cutover shadow sweep of all 27
+[#481](https://github.com/PREDICT-EPFL/scaly/issues/481) cells under matched `-mno-avx512f` flags
+(AVX-512 was disabled by default in [#569](https://github.com/PREDICT-EPFL/scaly/pull/569)).
 
 Why shadow-build through [#558](https://github.com/PREDICT-EPFL/scaly/issues/558)–[#561](https://github.com/PREDICT-EPFL/scaly/issues/561) and cut over once in [#562](https://github.com/PREDICT-EPFL/scaly/issues/562):
 - Zero C snapshot churn and zero regressions on `main` during the shadow build; unblocked solver and
@@ -536,23 +590,26 @@ Why shadow-build through [#558](https://github.com/PREDICT-EPFL/scaly/issues/558
   [#531](https://github.com/PREDICT-EPFL/scaly/issues/531),
   [#492](https://github.com/PREDICT-EPFL/scaly/issues/492)) never gets disrupted.
 - Every slice has concrete, executable differential and structural tests against NumPy and against
-  `main`, so each pull request delivers one coherent, reviewable result (~300–900 lines).
-- C snapshots regenerate **once**, in [#562](https://github.com/PREDICT-EPFL/scaly/issues/562), paired with one complete `la015` benchmark study.
+  `main`, so each pull request delivers one coherent, reviewable result.
+- C snapshots regenerate **once**, in [#562](https://github.com/PREDICT-EPFL/scaly/issues/562), paired with one complete `la015` benchmark study under matched `-mno-avx512f` flags.
 
 | Issue | Vertical slice | New / updated modules | Coherent result & verification gates |
 | --- | --- | --- | --- |
-| **[#558](https://github.com/PREDICT-EPFL/scaly/issues/558)** *(done, `160f5b8f`)* | **Range IR core, symbolic index algebra, dense/sparse `rangeify`, and basic bufferizer** | `passes/range/{ir,symbolic,index_map,rangeify,bufferize}.py` | End-to-end `Expr -> RangeNode -> ProgramNode -> C` for all dense ops, movement, reductions, dense `MATMUL`, static `GATHER`/`SCATTER` relational pullback, and stored sparse ops (CSR/CSC layout propagation). Zero `/` or `%` on slices/broadcasts/demanded boxes; chain M = 9 Hessian builds with zero dense buffer; CSR→CSC `2*tanh(sin(x))` fuses (folds [#473](https://github.com/PREDICT-EPFL/scaly/issues/473)); differential pass against NumPy on all non-control-flow lowering tests. |
-| **[#564](https://github.com/PREDICT-EPFL/scaly/issues/564)** | **Promote Range IR to a third IR dialect with verifier and assembly printer** | `ir/range.py` (moved from `passes/range/ir.py`), `ir/range_spec.py`, `ir/text.py` (`render_range_assembly`), `docs/dev/{codebase,conventions}.md` | Moves `RangeNode`/`RangeOp`/`RangeDomain`/`AxisType` to Import Layer 1 (`ir/range.py`, sharing `ProgramOp`'s `SCALAR_OPS`), adds `Spec`-based `verify_range` (with phase hook) wired before `bufferize`, adds deterministic `range.` textual assembly in `ir/text.py`, keeps dialect internal (no `scaly/__init__.py`, `docs/how_it_works/`, or `scaly.viz` edits) and snapshots byte-identical. |
-| **[#559](https://github.com/PREDICT-EPFL/scaly/issues/559)** | **Control flow, `SPARSE_CONTRACT`, periodic maps, and cost-based `remove_stage`** | `passes/range/{contract,remove_stage,rangeify}.py`; extend `ir/{range,range_spec,text}.py` | Full `ExprOp` coverage (`LOOP`/`vmap`, `COND`, `CALL`, `EXTERN`, `PRINT`), associative carry-to-`REDUCE` promotion (`trisolve` backward dot), `while_loop` invariant hoisting and non-canonical sparse carries, Gustavson/sampled/batched sparse `MATMUL` (lowering half of [#403](https://github.com/PREDICT-EPFL/scaly/issues/403)), piecewise-affine & periodic static map compression (folds [#446](https://github.com/PREDICT-EPFL/scaly/issues/446)), and cost-based `remove_stage`. **100% functional parity**: entire 5,600+ pytest suite passes when routed through Range IR (`vector_width=1`), `verify_range` passes after `rangeify` and `remove_stage`, and Fatrop M = 6 fusion loss from [#452](https://github.com/PREDICT-EPFL/scaly/pull/452) is recovered. |
-| **[#560](https://github.com/PREDICT-EPFL/scaly/issues/560)** | **Pre-bufferization scheduler and scalarization (`VECTOR` vs `UNROLL`)** | `passes/range/{schedule,expand}.py`; extend `ir/{range,range_spec,text}.py` | Unified axis ordering, contraction staging (`X @ W.T` matches `vmap(W @ x)`), transpose-copy scheduling without the 8-lane cliff, `VECTOR` vectorization (outer mapped, standalone dense, seed axes, loaded-bound & dense reductions/extrema, carried bodies), budgeted `UNROLL` scalarization, static carried-loop partial evaluation preserving [#470](https://github.com/PREDICT-EPFL/scaly/issues/470)/[#496](https://github.com/PREDICT-EPFL/scaly/issues/496), and post-`schedule`/`expand_unroll` `verify_range` invariants. Folds [#71](https://github.com/PREDICT-EPFL/scaly/issues/71), ports all 28 slice 1–3 tests from [`harvested_issue71_tests.patch`](harvested_issue71_tests.patch); Fatrop M = 6 November Hessian **under 912 µs** on `la015`. |
-| **[#561](https://github.com/PREDICT-EPFL/scaly/issues/561)** | **Destination passing, in-place reuse, and vector-aware lifetime packing** | `passes/range/bufferize.py`, `pack_workspace.py`; update `ir/{range,range_spec,text}.py` as needed | View-aware output forwarding (`vmap` without `.ravel()` has zero staging copy), in-place loop carries, scatter targets, and `mode="fill"` reuse (folds [#532](https://github.com/PREDICT-EPFL/scaly/issues/532) and [#376](https://github.com/PREDICT-EPFL/scaly/issues/376)), dead zero-fill & identity-reorder elision, and chunk-scoped vector storage. Ports the 6 lifetime tests from [`harvested_issue71_tests.patch`](harvested_issue71_tests.patch), eliminates the `YAO`/`CVXQP1_M` copy storm, and fixes the `c`-dialect interleaved-lane `memset` bug. |
-| **[#562](https://github.com/PREDICT-EPFL/scaly/issues/562)** | **Cutover, three-dialect docs, legacy deletion, snapshot regeneration, and benchmark gate** | Default switch; delete retired `passes/lowering/` & `passes/program/` modules; update `docs/how_it_works/` | Flip default compiler pipeline to Range IR, delete ~5,000+ lines of superseded lowering/program passes, rename `lanes=` / `--lanes` / `SCALY_LANES` → `vector_width=` / `--vector-width` / `SCALY_VECTOR_WIDTH` across `BuildRecipe`, CLI, codegen, and docs (retiring "lane widening" → "vectorization"), update `docs/how_it_works/` to three dialects (`expr` → `range` → `prog`) and `docs/dev/codebase.md`, re-export `sc.render_range_assembly` from `scaly/__init__.py`, regenerate the 11 C snapshots once, and pass the full `la015` benchmark gate against `e7f80e1f` (closing [#481](https://github.com/PREDICT-EPFL/scaly/issues/481)). Folds [#467](https://github.com/PREDICT-EPFL/scaly/issues/467); unblocks [#74](https://github.com/PREDICT-EPFL/scaly/issues/74). |
+| **[#558](https://github.com/PREDICT-EPFL/scaly/issues/558)** *(done, `160f5b8f`)* | **Range IR core, symbolic index algebra, dense/sparse `rangeify`, and basic bufferizer** | `passes/range/{ir,symbolic,index_map,rangeify,bufferize}.py` | End-to-end `Expr -> RangeNode -> ProgramNode -> C` for all dense ops, movement, reductions, dense `MATMUL`, static `GATHER`/`SCATTER` relational pullback, and stored sparse ops (CSR/CSC layout propagation; folds [#473](https://github.com/PREDICT-EPFL/scaly/issues/473)). |
+| **[#564](https://github.com/PREDICT-EPFL/scaly/issues/564)** *(done, [#565](https://github.com/PREDICT-EPFL/scaly/pull/565))* | **Promote Range IR to a third IR dialect with verifier and assembly printer** | `ir/range.py`, `ir/range_spec.py`, `ir/text.py` (`render_range_assembly`), `docs/dev/{codebase,conventions}.md` | Import Layer 1 dialect, `Spec`-based `verify_range`, deterministic `range.` assembly printer. |
+| **[#559](https://github.com/PREDICT-EPFL/scaly/issues/559)** *(done, [#567](https://github.com/PREDICT-EPFL/scaly/pull/567))* | **Control flow, `SPARSE_CONTRACT`, periodic maps, and cost-based `remove_stage`** | `passes/range/{contract,remove_stage,rangeify}.py`; `ir/{range,range_spec,text}.py` | Full `ExprOp` coverage, carry-to-`REDUCE` promotion, Gustavson/sampled/batched sparse `MATMUL` (lowering half of [#403](https://github.com/PREDICT-EPFL/scaly/issues/403)), periodic/piecewise-affine maps (folds [#446](https://github.com/PREDICT-EPFL/scaly/issues/446)), 100% 1-lane suite parity. |
+| **[#560](https://github.com/PREDICT-EPFL/scaly/issues/560)** *(done, `9c26a180`)* | **Initial scheduler and scalarization (`VECTOR` vs `UNROLL`)** | `passes/range/{schedule,expand}.py`; `ir/{range,range_spec,text}.py` | Initial vectorization/scalarization/static-loop unrolling, Fatrop M = 6 Hessian `4,647 → 622 µs` (7.5× faster, beats 912 µs gate), unified `explicit_product` matvec, folds [#71](https://github.com/PREDICT-EPFL/scaly/issues/71). Follow-up cleanup split into [#573](https://github.com/PREDICT-EPFL/scaly/issues/573), [#570](https://github.com/PREDICT-EPFL/scaly/issues/570), and [#571](https://github.com/PREDICT-EPFL/scaly/issues/571). |
+| **[#573](https://github.com/PREDICT-EPFL/scaly/issues/573)** | **Rename `RangeOp.STAGE` → `RangeOp.STORE` and `remove_stage` → `inline_stores`** | `ir/{range,range_spec,text}.py`, `passes/range/`, `tests/`, `docs/dev/codebase.md` | Pure mechanical rename avoiding collision with OCP time stages before [#570](https://github.com/PREDICT-EPFL/scaly/issues/570) and [#561](https://github.com/PREDICT-EPFL/scaly/issues/561). Zero behavior or snapshot change. |
+| **[#570](https://github.com/PREDICT-EPFL/scaly/issues/570)** | **Callee graph sharing, one-pass `split`, `ending_ranges` staging, zero-cost invariant views, and honest `inline_stores` cost** | `passes/range/{rangeify,inline_stores,bufferize}.py` | Canonical callee cache (no `scalar_body`), one-pass `split()` (Gram Hessian lowering within 3× of default), `ending_ranges` loop-multiplicative staging (eliminating Unbumpercars' 3.3× op blowup, 262K `sqrt`s, 1M `div`s), skip zero-cost views in `nested()` (eliminating 3× `pw` copies), honest `inline_stores` cost (no multi-piece `/68` `SELECT` inlining), and simplification cleanup. |
+| **[#571](https://github.com/PREDICT-EPFL/scaly/issues/571)** *(parallelizable with [#561](https://github.com/PREDICT-EPFL/scaly/issues/561) after [#570](https://github.com/PREDICT-EPFL/scaly/issues/570))* | **Unified `scalarize` before `schedule`, 6-rule scheduler, vector `SELECT`, and code simplification** | `passes/range/{scalarize,schedule}.py`, `codegen/c.py` | Single-pass `scalarize` before `schedule` with lazy static-loop inputs (`ms2x15`/`ms2x40` lowering within 2× of default) and single budget rule; local non-transitive `eligible()`, vector `SELECT` in `codegen/c.py`, top-down outer-`Mapped` lanes, unit-stride axis choice, unified 2-case contractions (no `is_table` / `place_reductions` / `wide_inner`), amortized `stage_read`, promoted-scan reassociation, full `1/2/4/8/auto` width suite + CI, Unbumpercars C = 8 within 5% of `main`, and trimming `passes/range/` from 4,143 toward ~2,800–3,200 lines. |
+| **[#561](https://github.com/PREDICT-EPFL/scaly/issues/561)** *(parallelizable with [#571](https://github.com/PREDICT-EPFL/scaly/issues/571) after [#570](https://github.com/PREDICT-EPFL/scaly/issues/570))* | **Destination passing, in-place reuse, and vector-aware lifetime packing** | `passes/range/bufferize.py`, `pack_workspace.py`; `ir/{range,range_spec,text}.py` | View-aware output forwarding (`vmap` without `.ravel()` has zero staging copy), in-place loop carries, scatter targets, and `mode="fill"` reuse (folds [#532](https://github.com/PREDICT-EPFL/scaly/issues/532) and [#376](https://github.com/PREDICT-EPFL/scaly/issues/376)), dead zero-fill & identity-reorder elision, chunk-scoped vector storage, and `c`-dialect interleaved-lane zeroing fix. Eliminates `YAO`/`CVXQP1_M` copy storm. |
+| **[#562](https://github.com/PREDICT-EPFL/scaly/issues/562)** | **Cutover, three-dialect docs, legacy deletion, snapshot regeneration, and benchmark gate** | Default switch; delete retired `passes/lowering/` & `passes/program/` modules; update `docs/how_it_works/` and `docs/dev/codebase.md` | Preceded by a shadow `--range-ir` sweep of all 27 [#481](https://github.com/PREDICT-EPFL/scaly/issues/481) cells under matched `-mno-avx512f`. Flips default pipeline, deletes ~6,400 lines of legacy passes, groups surviving general vs. multistage/colored-Hessian C-prep passes clearly in `docs/dev/codebase.md`, renames `lanes=` → `vector_width=`, updates `docs/how_it_works/` to `expr → range → prog` with `range.store`, re-exports `sc.render_range_assembly`, regenerates the 11 C snapshots once, and closes [#481](https://github.com/PREDICT-EPFL/scaly/issues/481). Folds [#467](https://github.com/PREDICT-EPFL/scaly/issues/467); unblocks [#74](https://github.com/PREDICT-EPFL/scaly/issues/74). |
 
 ---
 
-## 9. Decisions (all settled 2026-12-02)
+## 9. Decisions (settled 2026-12-02; revised 2026-12-04)
 
-Confirmed by the maintainer on 2026-12-02; ready for `record-decisions`:
+Confirmed by the maintainer on 2026-12-02 (items 1–8) and 2026-12-04 (items 9–14):
 
 1. **Terminology: "vectorization" vs "scalarization", and `vector_width=`.** Retire "lane widening"
    and `widen_ranges`, contrasting **vectorization** (`VECTOR`) directly against **scalarization**
@@ -604,3 +661,48 @@ Confirmed by the maintainer on 2026-12-02; ready for `record-decisions`:
    `sc.render_program_assembly`; leave `scaly.viz` out of scope while unmaintained. *Replaced the earlier "internal to
    `passes/range/` with no verifier or text form" framing so [#559](https://github.com/PREDICT-EPFL/scaly/issues/559)–[#561](https://github.com/PREDICT-EPFL/scaly/issues/561)
    build on verified pass boundaries and readable assembly listings from day one.*
+9. **Rename `RangeOp.STAGE` → `RangeOp.STORE` and `remove_stage` → `inline_stores` (settled
+   2026-12-04, tracked in [#573](https://github.com/PREDICT-EPFL/scaly/issues/573)).** Mirror
+   `ProgramOp.STORE` across dialects so Range IR's buffer write never collides with optimal-control
+   time stages (`stage_problem`, `stage_cost`, `stage_oracles`). Land as a standalone mechanical PR
+   before [#570](https://github.com/PREDICT-EPFL/scaly/issues/570) and
+   [#561](https://github.com/PREDICT-EPFL/scaly/issues/561). *Rejected: `BUFFERIZE` (tinygrad
+   jargon), `fuse_stores` (less explicit than `inline_stores`), or folding the rename into
+   [#570](https://github.com/PREDICT-EPFL/scaly/issues/570) (muddies a behavioral diff).*
+10. **Unified `scalarize` before `schedule` and single static-loop budget (settled 2026-12-04,
+    tracked in [#571](https://github.com/PREDICT-EPFL/scaly/issues/571)).** Move unified
+    decide-and-expand scalarization before vector scheduling with lazy static-loop input evaluation
+    and one clean budget rule (treating the legacy `LDL^T` 12→13 / `Cholesky` 15→16 orders as sanity
+    checks rather than brittle exact pins). *Replaced the 2026-12-02 `schedule → expand_unroll`
+    order copied from tinygrad, which forced `schedule` to predict what expansion would delete and
+    caused 78 of 83 4-lane failures after [#569](https://github.com/PREDICT-EPFL/scaly/pull/569).*
+11. **Loop-multiplicative staging (`ending_ranges`), zero-cost invariant views, and honest
+    `inline_stores` cost (settled 2026-12-04, tracked in [#570](https://github.com/PREDICT-EPFL/scaly/issues/570)).**
+    Stage non-view producers in `rangeify` whenever a consumer evaluates them under extra enclosing
+    loop axes (`trip_multiplier > 1`) unless trivial 0–1-op scalar arithmetic; skip pure views in
+    `nested()` invariant hoisting; block `always` on multi-piece stores and compare
+    `recompute_cost * (count - stored) < memory_cost * stored` in `inline_stores`. *Replaced the
+    multi-consumer-only staging rule in [#558](https://github.com/PREDICT-EPFL/scaly/issues/558) and
+    `place_reductions` in [#560](https://github.com/PREDICT-EPFL/scaly/issues/560), which caused a
+    3.3× op blowup (`262,144` `sqrt`s, `1,048,576` FP divisions) and 3× `pw` copies on Unbumpercars.*
+12. **General six-rule scheduler, vector `SELECT`, amortized `stage_read`, and promoted-scan
+    reassociation (settled 2026-12-04, tracked in [#571](https://github.com/PREDICT-EPFL/scaly/issues/571)).**
+    Keep `eligible()` local (stopping at `INDEX(store)`), add vector `SELECT` blending in
+    `codegen/c.py`, choose outer-`Mapped` vectorization top-down on bodies with contractions or
+    shared weights (dropping `wide_inner` there), replace `is_table` branching with the unified
+    two-case contraction law, gate `stage_read` on reuse or 8-lane cache aliasing (relaxing the
+    unconditional 8-lane AVX-512 test pin that slowed 4-lane `mapped` matvec by 14–16%), and allow
+    promoted floating-point carried reductions to reassociate across SIMD lanes (matching Decision 13).
+13. **Code-size simplification during [#570](https://github.com/PREDICT-EPFL/scaly/issues/570) and
+    [#571](https://github.com/PREDICT-EPFL/scaly/issues/571) (settled 2026-12-04).** Trim
+    `src/scaly/passes/range/` back from 4,143 lines toward ~2,800–3,200 lines before
+    [#561](https://github.com/PREDICT-EPFL/scaly/issues/561) by removing `scalar_body`,
+    `place_reductions`, `is_table`, `wide_inner`, `unroll_from`, duplicate `_static_loop` runs, and
+    the `schedule`/`expand` split.
+14. **Explicitly separate multistage/colored-Hessian C-prep passes and matched `-mno-avx512f`
+    benchmark gates (settled 2026-12-04, tracked in [#562](https://github.com/PREDICT-EPFL/scaly/issues/562)
+    and [#481](https://github.com/PREDICT-EPFL/scaly/issues/481)).** Document surviving
+    `passes/program/` passes explicitly as general C-prep vs. multistage/colored-Hessian C-prep
+    (`pack_masks`, `fold_reorders`), run a shadow `--range-ir` sweep of all 27
+    [#481](https://github.com/PREDICT-EPFL/scaly/issues/481) cells before cutover, and re-measure
+    `e7f80e1f` under matched `-mno-avx512f` flags after [#569](https://github.com/PREDICT-EPFL/scaly/pull/569).

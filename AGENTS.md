@@ -61,13 +61,17 @@ What planning, implementing or reviewing a Scaly change needs to know, whatever 
   decisions, *Order of work*, *Release scope* and *Rules for every item*. Other designs are dated
   notes in `internal/notes/`. Compiler work also reads `internal/notes/compiler_maintenance_context.md`
   and *Where to add things* in `docs/dev/codebase.md`.
-- **Freeze (2026-12-02).** `src/scaly/passes/lowering/` and `src/scaly/passes/program/` are frozen
-  while the loop compiler is rebuilt around the Range dialect (`internal/notes/range_ir_2026_12_02/design.md`,
-  tracked in [#558](https://github.com/PREDICT-EPFL/scaly/issues/558) →
+- **Freeze (2026-12-02; revised 2026-12-04).** `src/scaly/passes/lowering/` and
+  `src/scaly/passes/program/` are frozen while the loop compiler is rebuilt around the Range dialect
+  (`internal/notes/range_ir_2026_12_02/design.md`, tracked in
+  [#558](https://github.com/PREDICT-EPFL/scaly/issues/558) →
   [#564](https://github.com/PREDICT-EPFL/scaly/issues/564) →
   [#559](https://github.com/PREDICT-EPFL/scaly/issues/559) →
   [#560](https://github.com/PREDICT-EPFL/scaly/issues/560) →
-  [#561](https://github.com/PREDICT-EPFL/scaly/issues/561) →
+  [#573](https://github.com/PREDICT-EPFL/scaly/issues/573) →
+  [#570](https://github.com/PREDICT-EPFL/scaly/issues/570) →
+  ([#571](https://github.com/PREDICT-EPFL/scaly/issues/571) ∥
+  [#561](https://github.com/PREDICT-EPFL/scaly/issues/561)) →
   [#562](https://github.com/PREDICT-EPFL/scaly/issues/562)). Do not edit the frozen packages
   outside that sequence. Work outside lowering and
   program passes (`ir/expr.py`, `ad/`, `linalg/`, `solvers/`, `codegen/`, `examples/`) stays
