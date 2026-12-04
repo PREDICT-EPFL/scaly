@@ -1,4 +1,4 @@
-"""PIQP 0.7.0's ``KKTSystem`` (``kkt_system.hpp``) for the sparse solver: the KKT system's scalings and work vectors."""
+"""PIQP 0.7.0's ``KKTSystem`` (``kkt_system.hpp``): the KKT system's scalings and work vectors, the same for every backend."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import scaly as sc
 from .data import Problem
 from .kkt import KKT, KKTUpdateOptions
 from .settings import Settings
-from .utils import BOOL, all_finite, const_bool, declare, index, inf_norm, set_head, with_values, zeros
+from .utils import BOOL, all_finite, const_bool, declare, index, inf_norm, named, nested, set_head, with_values, zeros
 from .variables import Variables
 
 
@@ -44,7 +44,7 @@ class KKTSystem:
   use_iterative_refinement: sc.Expr | bool = False  # a value of the generated code once a factorization ran
 
   def init(self, data: Problem) -> None:
-    """PIQP's ``init`` without ``init_kkt_solver``: the sparse solver's factorization is generated, not chosen at setup."""
+    """PIQP's ``init`` without ``init_kkt_solver``, which setup does by building the backend's ``KKT``."""
     # PIQP leaves these unset until update_scalings_and_factor writes them. The factorization loop
     # in solve carries them, so they need a starting value; it is never read.
     self.m_delta = sc.const(0.0)
@@ -81,7 +81,7 @@ class KKTSystem:
     vars: Variables,
     kkt_solver: KKT,
   ) -> sc.Expr:
-    """PIQP's ``update_scalings_and_factor``: the condensed scalings ``x_reg`` and ``z_reg`` of the current iterate, then the numeric factorization.
+    """PIQP's ``update_scalings_and_factor``: the condensed scalings ``x_reg`` and ``z_reg`` of the current iterate, then the factorization.
 
     ``kkt_solver`` is PIQP's ``kkt_solver`` member. Returns whether the factorization succeeded.
     """
@@ -129,7 +129,7 @@ class KKTSystem:
     self.work_z = m_z_reg_iter_ref
 
     self.use_iterative_refinement = iterative_refinement
-    return kkt_solver.factorize_numeric(data, delta_reg, self.m_x_reg, m_z_reg_iter_ref)
+    return kkt_solver.update_scalings_and_factor(data, delta_reg, self.m_x_reg, m_z_reg_iter_ref)
 
   def solve(self, data: Problem, settings: Settings, rhs: Variables, lhs: Variables, kkt_solver: KKT) -> sc.Expr:
     """PIQP's ``solve``: the step ``lhs`` for the right-hand side ``rhs``, and whether it is finite.
@@ -165,25 +165,32 @@ class KKTSystem:
     lhs.x, lhs.y, self.work_z = kkt_solver.solve(data, self.rhs_x_bar, rhs.y, self.rhs_z_bar)
 
     # if use_iterative_refinement: refine lhs, else: check it is finite. sc.cond runs only the
-    # selected branch; both see only their operands.
+    # selected branch; both see only their operands. A matrix with no columns is left out, and the
+    # KKT solver's fields are its solve_fields.
     operands = (
       {"lhs_x": lhs.x, "lhs_y": lhs.y, "lhs_z": self.work_z},
-      {"rhs_x_bar": self.rhs_x_bar, "rhs_y": rhs.y, "rhs_z_bar": self.rhs_z_bar, "P_utri": data.P_utri, "AT": data.AT, "GT": data.GT, "P_diag": self.P_diag},
+      {
+        "rhs_x_bar": self.rhs_x_bar,
+        "rhs_y": rhs.y,
+        "rhs_z_bar": self.rhs_z_bar,
+        "P_utri": data.P_utri,
+        **({"AT": data.AT} if data.p > 0 else {}),
+        **({"GT": data.GT} if data.m > 0 else {}),
+        "P_diag": self.P_diag,
+      },
       {
         "m_x_reg": self.m_x_reg,
         "m_z_reg": self.m_z_reg,
         "m_delta": self.m_delta,
-        "LT": kkt_solver.LT,
-        "D_inv": kkt_solver.D_inv,
-        "m_z_reg_inv": kkt_solver.m_z_reg_inv,
-        "kkt_m_delta": kkt_solver.m_delta,
+        **{f"kkt_{name}": getattr(kkt_solver, name) for name in kkt_solver.solve_fields},
       },
     )
+    names = [list(group) for group in operands]
     operand_args, operand_values = declare(operands)
     # allFinite is a boolean variable to warn if any lhs is not a finite number
     outputs = sc.group(sc.arg("x", lhs.x.type), sc.arg("y", lhs.y.type), sc.arg("z", self.work_z.type), sc.arg("allFinite", sc.TensorType((), BOOL)))
-    check_finite = sc.function(operand_args, outputs=outputs, name="solve_check_finite")(_check_finite)
-    refine = sc.function(operand_args, outputs=outputs, name="solve_refine")(lambda operands: _refine(operands, data, settings, self, kkt_solver))
+    check_finite = sc.function(operand_args, outputs=outputs, name="solve_check_finite")(lambda tree: _check_finite(named(names, tree)))
+    refine = sc.function(operand_args, outputs=outputs, name="solve_refine")(lambda tree: _refine(named(names, tree), data, settings, self, kkt_solver))
     lhs.x, lhs.y, self.work_z, allFinite = sc.cond(self.use_iterative_refinement, (check_finite, refine), operand_values)
     lhs_z = self.work_z
 
@@ -256,17 +263,8 @@ class KKTSystem:
     return (err_x, err_y, err_z), sc.maximum(sc.maximum(inf_norm(err_x), inf_norm(err_y)), inf_norm(err_z))
 
   def extract_P_diag(self, data: Problem) -> None:
-    """PIQP's sparse ``extract_P_diag``: copy the stored diagonal entries of ``P_utri`` into ``P_diag``.
-
-    PIQP walks every stored entry and keeps those with row equal to column. Here the pattern is
-    fixed when the solver is generated, so the positions of the diagonal entries are found then,
-    and the generated code copies only those values. A diagonal entry ``P_utri`` does not store
-    stays zero.
-    """
-    rows, cols = np.asarray(data.P_utri.type.pattern.rows), np.asarray(data.P_utri.type.pattern.cols)
-    on_diagonal = np.flatnonzero(rows == cols)
-    if len(on_diagonal) > 0:
-      self.P_diag = sc.index_set(self.P_diag, index(cols[on_diagonal]), sc.gather(data.P_utri.values(), index(on_diagonal)))
+    """PIQP's ``extract_P_diag``: the diagonal of ``P_utri``, read as the backend stores it."""
+    self.P_diag = data.P_diagonal()
 
   def update_data(self, data: Problem, options: KKTUpdateOptions, kkt_solver: KKT) -> None:
     """PIQP's ``update_data``: after an update, the parts of the KKT system that depend on the matrices it changed."""
@@ -278,22 +276,31 @@ class KKTSystem:
 
 
 # The branches of the sc.cond in KKTSystem.solve and the refinement loop. They see only their
-# arguments, so they run the methods on copies of the objects that hold them.
+# arguments, given by name, so they run the methods on copies of the objects that hold them.
+
+_RHS_NAMES = ("rhs_x_bar", "rhs_y", "rhs_z_bar", "P_utri", "AT", "GT", "P_diag")
+_SYSTEM_NAMES = ("m_x_reg", "m_z_reg", "m_delta")
 
 
-def _check_finite(operands: tuple) -> tuple:
+def _copies(values: dict[str, sc.Expr], data: Problem, system: KKTSystem, kkt_solver: KKT) -> tuple[Problem, KKTSystem, KKT]:
+  """Copies of the data, the KKT system and the KKT solver that hold the values a branch or a loop step got."""
+  data = with_values(data, **{name: values[name] for name in ("P_utri", "AT", "GT") if name in values})
+  system = with_values(system, P_diag=values["P_diag"], m_x_reg=values["m_x_reg"], m_z_reg=values["m_z_reg"], m_delta=values["m_delta"])
+  kkt_solver = with_values(kkt_solver, **{name: values[f"kkt_{name}"] for name in kkt_solver.solve_fields})
+  return data, system, kkt_solver
+
+
+def _check_finite(values: dict[str, sc.Expr]) -> tuple:
   """Without iterative refinement: ``lhs`` unchanged, and whether it is finite."""
-  (lhs_x, lhs_y, lhs_z), _, _ = operands
+  lhs_x, lhs_y, lhs_z = values["lhs_x"], values["lhs_y"], values["lhs_z"]
   return lhs_x, lhs_y, lhs_z, all_finite(lhs_x, lhs_y, lhs_z)
 
 
-def _refine(operands: tuple, data: Problem, settings: Settings, system: KKTSystem, kkt_solver: KKT) -> tuple:
+def _refine(values: dict[str, sc.Expr], data: Problem, settings: Settings, system: KKTSystem, kkt_solver: KKT) -> tuple:
   """PIQP's iterative refinement: correct ``lhs`` with solves of its residual until it is small or stops improving."""
-  (lhs_x, lhs_y, lhs_z), rhs_group, kkt_group = operands
-  (rhs_x_bar, rhs_y, rhs_z_bar, P_utri, AT, GT, P_diag), (m_x_reg, m_z_reg, m_delta, LT, D_inv, m_z_reg_inv, kkt_m_delta) = rhs_group, kkt_group
-  data = with_values(data, P_utri=P_utri, AT=AT, GT=GT)
-  system = with_values(system, P_diag=P_diag, m_x_reg=m_x_reg, m_z_reg=m_z_reg, m_delta=m_delta)
-  kkt_solver = with_values(kkt_solver, LT=LT, D_inv=D_inv, m_z_reg_inv=m_z_reg_inv, m_delta=kkt_m_delta)
+  data, system, kkt_solver = _copies(values, data, system, kkt_solver)
+  lhs_x, lhs_y, lhs_z = values["lhs_x"], values["lhs_y"], values["lhs_z"]
+  rhs_x_bar, rhs_y, rhs_z_bar = values["rhs_x_bar"], values["rhs_y"], values["rhs_z_bar"]
 
   rhs_norm = sc.maximum(sc.maximum(inf_norm(rhs_x_bar), inf_norm(rhs_y)), inf_norm(rhs_z_bar))
   (err_x, err_y, err_z), refine_error = system.get_refine_error(data, lhs_x, lhs_y, lhs_z, rhs_x_bar, rhs_y, rhs_z_bar)
@@ -303,44 +310,41 @@ def _refine(operands: tuple, data: Problem, settings: Settings, system: KKTSyste
     {"x": lhs_x, "y": lhs_y, "z": lhs_z},
     {"err_x": err_x, "err_y": err_y, "err_z": err_z, "refine_error": refine_error, "stop": ~all_finite(err_x, err_y, err_z)},
   )
-  rhs_names = ("rhs_x_bar", "rhs_y", "rhs_z_bar", "P_utri", "AT", "GT", "P_diag")
-  kkt_names = ("m_x_reg", "m_z_reg", "m_delta", "LT", "D_inv", "m_z_reg_inv", "kkt_m_delta")
-  params = ({**dict(zip(rhs_names, rhs_group, strict=True)), "rhs_norm": rhs_norm}, dict(zip(kkt_names, kkt_group, strict=True)))
+  params = (
+    {**{name: values[name] for name in _RHS_NAMES if name in values}, "rhs_norm": rhs_norm},
+    {name: values[name] for name in (*_SYSTEM_NAMES, *(f"kkt_{name}" for name in kkt_solver.solve_fields))},
+  )
+  carry_names, params_names = [list(group) for group in carry], [list(group) for group in params]
   carry_args, carry_values = declare(carry)
   params_args, params_values = declare(params)
   not_refined = sc.function(carry_args, params_args, outputs=sc.arg("go", sc.TensorType((), BOOL)), name="not_refined")(
-    lambda carry, params: _not_refined(carry, params, settings)
+    lambda carry, params: _not_refined(named(carry_names, carry), named(params_names, params), settings)
   )
   refine_step = sc.function(carry_args, params_args, outputs=carry_args, name="refine_step")(
-    lambda carry, params: _refine_step(carry, params, data, settings, system, kkt_solver)
+    lambda carry, params: nested(carry_names, _refine_step(named(carry_names, carry), named(params_names, params), data, settings, system, kkt_solver))
   )
   (carry_values,), _ = sc.while_loop(not_refined, refine_step, (carry_values,), max_iter=settings.iterative_refinement_max_iter, params=(params_values,))
 
-  (lhs_x, lhs_y, lhs_z), (err_x, err_y, err_z, _, _) = carry_values
-  return lhs_x, lhs_y, lhs_z, all_finite(err_x, err_y, err_z)
+  final = named(carry_names, carry_values)
+  return final["x"], final["y"], final["z"], all_finite(final["err_x"], final["err_y"], final["err_z"])
 
 
-def _not_refined(carry: tuple, params: tuple, settings: Settings) -> sc.Expr:
+def _not_refined(carry: dict[str, sc.Expr], params: dict[str, sc.Expr], settings: Settings) -> sc.Expr:
   """The refinement loop's condition: go on while the error is above the tolerance and the last step did not stop it."""
-  _, (_, _, _, refine_error, stop) = carry
-  rhs_norm = params[0][7]
-  return ~stop & (refine_error > settings.iterative_refinement_eps_abs + settings.iterative_refinement_eps_rel * rhs_norm)
+  return ~carry["stop"] & (carry["refine_error"] > settings.iterative_refinement_eps_abs + settings.iterative_refinement_eps_rel * params["rhs_norm"])
 
 
-def _refine_step(carry: tuple, params: tuple, data: Problem, settings: Settings, system: KKTSystem, kkt_solver: KKT) -> tuple:
+def _refine_step(carry: dict[str, sc.Expr], params: dict[str, sc.Expr], data: Problem, settings: Settings, system: KKTSystem, kkt_solver: KKT) -> dict[str, sc.Expr]:
   """One refinement step: solve for the residual, add the correction, keep it if it improved."""
-  (x, y, z), (err_x, err_y, err_z, refine_error, _) = carry
-  (rhs_x_bar, rhs_y, rhs_z_bar, P_utri, AT, GT, P_diag, _), (m_x_reg, m_z_reg, m_delta, LT, D_inv, m_z_reg_inv, kkt_m_delta) = params
-  data = with_values(data, P_utri=P_utri, AT=AT, GT=GT)
-  system = with_values(system, P_diag=P_diag, m_x_reg=m_x_reg, m_z_reg=m_z_reg, m_delta=m_delta)
-  kkt_solver = with_values(kkt_solver, LT=LT, D_inv=D_inv, m_z_reg_inv=m_z_reg_inv, m_delta=kkt_m_delta)
+  data, system, kkt_solver = _copies(params, data, system, kkt_solver)
+  x, y, z = carry["x"], carry["y"], carry["z"]
 
-  prev_refine_error = refine_error
-  ref_lhs_x, ref_lhs_y, ref_lhs_z = kkt_solver.solve(data, err_x, err_y, err_z)
+  prev_refine_error = carry["refine_error"]
+  ref_lhs_x, ref_lhs_y, ref_lhs_z = kkt_solver.solve(data, carry["err_x"], carry["err_y"], carry["err_z"])
 
   # use ref_lhs to store refined solution
   ref_lhs_x, ref_lhs_y, ref_lhs_z = ref_lhs_x + x, ref_lhs_y + y, ref_lhs_z + z
-  (err_x, err_y, err_z), refine_error = system.get_refine_error(data, ref_lhs_x, ref_lhs_y, ref_lhs_z, rhs_x_bar, rhs_y, rhs_z_bar)
+  (err_x, err_y, err_z), refine_error = system.get_refine_error(data, ref_lhs_x, ref_lhs_y, ref_lhs_z, params["rhs_x_bar"], params["rhs_y"], params["rhs_z_bar"])
 
   # PIQP swaps lhs and ref_lhs, except when the improvement is too slow and not an improvement
   improvement_rate = prev_refine_error / refine_error
@@ -348,4 +352,4 @@ def _refine_step(carry: tuple, params: tuple, data: Problem, settings: Settings,
   keep = ~too_slow | (improvement_rate > 1.0)
   x, y, z = sc.where(keep, ref_lhs_x, x), sc.where(keep, ref_lhs_y, y), sc.where(keep, ref_lhs_z, z)
   stop = too_slow | ~all_finite(err_x, err_y, err_z)
-  return (x, y, z), (err_x, err_y, err_z, refine_error, stop)
+  return {"x": x, "y": y, "z": z, "err_x": err_x, "err_y": err_y, "err_z": err_z, "refine_error": refine_error, "stop": stop}

@@ -1,4 +1,9 @@
-"""Ruiz equilibration, PIQP 0.7.0's ``dense::RuizEquilibration`` (``dense/preconditioner.tpp``): the scaling of a dense QP's data."""
+"""Ruiz equilibration, PIQP 0.7.0's ``sparse::RuizEquilibration`` and ``dense::RuizEquilibration``: the scaling of a QP's data.
+
+Both of PIQP's versions take the same steps. They differ only in how a column maximum and a
+diagonal scaling of ``P_utri``, ``AT`` and ``GT`` run over the stored matrix, which a backend's
+subclass supplies.
+"""
 
 from __future__ import annotations
 
@@ -8,17 +13,18 @@ import numpy as np
 
 import scaly as sc
 
-from piqp_sparse.preconditioner import limit_scaling, populated_mean
-from piqp_sparse.results import Result
-from piqp_sparse.utils import index, inf_norm, loop, set_head
-
 from .data import Problem
-from .utils import column, row
+from .results import Result
+from .utils import F64, index, inf_norm, loop, set_head
+
+# PIQP's bounds on a scaling factor, MIN_SCALING and MAX_SCALING.
+_MIN_SCALING = 1e-4
+_MAX_SCALING = 1e4
 
 
 @dataclass
 class RuizEquilibration:
-  """PIQP's ``dense::RuizEquilibration``."""
+  """PIQP's ``RuizEquilibration``."""
 
   n: int = 0
   p: int = 0
@@ -31,6 +37,38 @@ class RuizEquilibration:
   c_inv: sc.Expr | None = None
   delta_inv: sc.Expr | None = None
   delta_b_inv: sc.Expr | None = None
+
+  # ------------------ supplied by the backend ------------------
+
+  @staticmethod
+  def kkt_column_max(P_utri: sc.Expr, AT: sc.Expr | None, GT: sc.Expr | None, x_b_scaling: sc.Expr, n: int, p: int, m: int) -> sc.Expr:
+    """The largest magnitude in each of the first ``n + p + m`` columns of the full KKT matrix ``[P AT GT D; A 0 0 0; G 0 0 0; D 0 0 0]``.
+
+    ``AT`` is ``None`` without equalities and ``GT`` without inequalities.
+    """
+    raise NotImplementedError
+
+  @staticmethod
+  def P_column_max(P_utri: sc.Expr) -> sc.Expr:
+    """The largest magnitude in each column of ``P``, from its upper triangle: the cost scaling's column norms."""
+    raise NotImplementedError
+
+  @staticmethod
+  def scale_P(P_utri: sc.Expr, d: sc.Expr) -> sc.Expr:
+    """``diag(d) P_utri diag(d)``."""
+    raise NotImplementedError
+
+  @staticmethod
+  def scale_matrix(M: sc.Expr, pre: sc.Expr, post: sc.Expr) -> sc.Expr:
+    """PIQP's ``pre_mult_diagonal`` then ``post_mult_diagonal``: ``diag(pre) M diag(post)``."""
+    raise NotImplementedError
+
+  @staticmethod
+  def scale_values(M: sc.Expr, s: sc.Expr) -> sc.Expr:
+    """``M * s`` for a scalar ``s``."""
+    raise NotImplementedError
+
+  # ------------------ shared ------------------
 
   def init(self, data: Problem) -> None:
     self.n = data.n
@@ -83,17 +121,7 @@ class RuizEquilibration:
         # [ G 0  0  0 ]
         # [ D 0  0  0 ]
         # where D is the diagonal of the bounds scaling
-        delta_iter_x = sc.maximum(P_column_norms(st["P_utri"]), st["x_b_scaling"])
-        parts = []
-        if p > 0:
-          AT_abs = st["AT"].abs()
-          delta_iter_x = sc.maximum(delta_iter_x, AT_abs.max(axis=1))  # AT.row(k)
-          parts.append(AT_abs.max(axis=0))  # AT.col(k)
-        if m > 0:
-          GT_abs = st["GT"].abs()
-          delta_iter_x = sc.maximum(delta_iter_x, GT_abs.max(axis=1))  # GT.row(k)
-          parts.append(GT_abs.max(axis=0))  # GT.col(k)
-        delta_iter = sc.concat([delta_iter_x, *parts]) if parts else delta_iter_x
+        delta_iter = self.kkt_column_max(st["P_utri"], st.get("AT"), st.get("GT"), st["x_b_scaling"], n, p, m)
         delta_iter_b = st["x_b_scaling"]
 
         delta_iter = limit_scaling(delta_iter)
@@ -103,17 +131,17 @@ class RuizEquilibration:
         delta_iter_b = 1.0 / delta_iter_b.sqrt()
         delta_x, delta_y, delta_z = delta_iter[:n], delta_iter[n : n + p], delta_iter[n + p :]
 
-        # scale cost: column k of P_utri, then row k, by delta_x[k]
-        st["P_utri"] = st["P_utri"] * row(delta_x) * column(delta_x)
+        # scale cost
+        st["P_utri"] = self.scale_P(st["P_utri"], delta_x)
         st["c_data"] = st["c_data"] * delta_x
 
         # scale AT
         if p > 0:
-          st["AT"] = column(delta_x) * st["AT"] * row(delta_y)
+          st["AT"] = self.scale_matrix(st["AT"], delta_x, delta_y)
 
         # scale GT
         if m > 0:
-          st["GT"] = column(delta_x) * st["GT"] * row(delta_z)
+          st["GT"] = self.scale_matrix(st["GT"], delta_x, delta_z)
 
         # scale box scalings
         st["x_b_scaling"] = st["x_b_scaling"] * (delta_iter_b * delta_x)
@@ -125,14 +153,14 @@ class RuizEquilibration:
           # scaling for the cost
           # average over the columns of P which are actually populated, since empty
           # columns carry no cost and would only drag the average towards zero
-          gamma = populated_mean(P_column_norms(st["P_utri"]))
+          gamma = populated_mean(self.P_column_max(st["P_utri"]))
           gamma = limit_scaling(gamma)
           gamma = sc.maximum(gamma, inf_norm(st["c_data"]))
           gamma = limit_scaling(gamma)
           gamma = 1.0 / gamma
 
           # scale cost
-          st["P_utri"] = st["P_utri"] * gamma
+          st["P_utri"] = self.scale_values(st["P_utri"], gamma)
           st["c_data"] = st["c_data"] * gamma
 
           st["c"] = st["c"] * gamma
@@ -159,16 +187,16 @@ class RuizEquilibration:
       delta_x, delta_y, delta_z = self.delta[:n], self.delta[n : n + p], self.delta[n + p :]
 
       # scale cost
-      data.P_utri = data.P_utri * self.c * row(delta_x) * column(delta_x)
+      data.P_utri = self.scale_P(self.scale_values(data.P_utri, self.c), delta_x)
       data.c = data.c * (self.c * delta_x)
 
       # scale AT
       if p > 0:
-        data.AT = column(delta_x) * data.AT * row(delta_y)
+        data.AT = self.scale_matrix(data.AT, delta_x, delta_y)
 
       # scale GT
       if m > 0:
-        data.GT = column(delta_x) * data.GT * row(delta_z)
+        data.GT = self.scale_matrix(data.GT, delta_x, delta_z)
 
       # scale box scalings
       data.x_b_scaling = data.x_b_scaling * (self.delta_b * delta_x)
@@ -194,15 +222,15 @@ class RuizEquilibration:
     n, p, m = self.n, self.p, self.m
     delta_x_inv, delta_y_inv, delta_z_inv = self.delta_inv[:n], self.delta_inv[n : n + p], self.delta_inv[n + p :]
 
-    # unscale cost: column k of P_utri, then row k, by delta_x_inv[k]
-    data.P_utri = data.P_utri * self.c_inv * row(delta_x_inv) * column(delta_x_inv)
+    # unscale cost
+    data.P_utri = self.scale_P(self.scale_values(data.P_utri, self.c_inv), delta_x_inv)
     data.c = data.c * (self.c_inv * delta_x_inv)
 
     # unscale AT and GT
     if p > 0:
-      data.AT = column(delta_x_inv) * data.AT * row(delta_y_inv)
+      data.AT = self.scale_matrix(data.AT, delta_x_inv, delta_y_inv)
     if m > 0:
-      data.GT = column(delta_x_inv) * data.GT * row(delta_z_inv)
+      data.GT = self.scale_matrix(data.GT, delta_x_inv, delta_z_inv)
 
     # unscale box scalings
     data.x_b_scaling = data.x_b_scaling * (self.delta_b_inv * delta_x_inv)
@@ -279,10 +307,15 @@ class RuizEquilibration:
       result.s_bu = set_head(result.s_bu, self.unscale_slack_b_i(result.s_bu[:n_x_u], x_u_idx), n_x_u)
 
 
-def P_column_norms(P_utri: sc.Expr) -> sc.Expr:
-  """The largest magnitude in each column of ``P``, from its upper triangle: PIQP's ``max(P_utri.col(k).head(k), P_utri.row(k).tail(n - k))``.
+def limit_scaling(d: sc.Expr) -> sc.Expr:
+  """PIQP's ``limit_scaling``: a scaling below ``MIN_SCALING`` becomes one and one above ``MAX_SCALING`` is capped."""
+  return sc.where(d < _MIN_SCALING, 1.0, sc.where(d > _MAX_SCALING, _MAX_SCALING, d))
 
-  ``P_utri`` is zero below the diagonal, so column ``k`` of ``P`` holds column ``k`` and row ``k`` of ``P_utri``.
-  """
-  P_abs = P_utri.abs()
-  return sc.maximum(P_abs.max(axis=0), P_abs.max(axis=1))
+
+def populated_mean(d: sc.Expr) -> sc.Expr:
+  """The mean of the positive entries of ``d``, zero when none is: empty columns of ``P`` carry no cost."""
+  if d.size == 0:
+    return sc.const(0.0)
+  n_populated = sc.cast(d > 0.0, F64).sum()
+  total = sc.where(d > 0.0, d, 0.0).sum()
+  return sc.where(n_populated > 0.0, total / sc.maximum(n_populated, 1.0), 0.0)

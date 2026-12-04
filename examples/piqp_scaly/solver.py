@@ -1,4 +1,4 @@
-"""PIQP 0.7.0's ``SolverBase::solve_impl`` (``solver.tpp``): the interior-point iterations on the data ``setup`` scaled, then the results unscaled."""
+"""PIQP 0.7.0's ``SolverBase::solve_impl`` (``solver.tpp``): the interior-point iterations on the data ``setup`` scaled, then the results unscaled, the same for every backend."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from .kkt_system import KKTSystem
 from .preconditioner import RuizEquilibration
 from .results import Info, Result, Status
 from .settings import Settings
-from .variables import BasicVariables, Variables
 from .utils import (
   BOOL,
   INF,
@@ -32,14 +31,16 @@ from .utils import (
   index,
   inf_norm,
   masked_min,
+  named,
+  nested,
   ones_at,
   set_fields,
   set_head,
   std_max,
   std_min,
-  with_values,
   zeros,
 )
+from .variables import BasicVariables, Variables
 
 
 def solve(
@@ -110,10 +111,6 @@ def solve(
 
   solver_vars.enable_iterative_refinement = const_bool(settings.iterative_refinement_always_enabled)
 
-  # while loop that does the numeric factorization (if it fails, it tries to enable the iterative refinement and then 
-  # increase the regularization terms up to a max number of tries)
-  _factorize(problem, result, solver_vars, kkt_system, kkt, settings)
-
   # The whole state of the solver in one value, which the stages below take as their argument.
   state = _SolverState(
     problem,
@@ -130,124 +127,20 @@ def solve(
     kkt,
   )
 
-  def initial_point(state: _SolverState) -> None:
-    problem, result, info, solver_vars, preconditioner, kkt_system, kkt = (
-      state.problem,
-      state.result,
-      state.info,
-      state.solver_vars,
-      state.preconditioner,
-      state.kkt_system,
-      state.kkt,
-    )
-    info.factor_retries = const_int(0)
-
-    # the right-hand side of the first solve
-    res = solver_vars.res
-    res.x = -problem.c
-    res.y = problem.b
-    res.z_l = -problem.h_l
-    res.z_u = problem.h_u
-    res.z_bl = -problem.x_l
-    res.z_bu = problem.x_u
-    res.s_l = zeros(problem.m)
-    res.s_u = zeros(problem.m)
-    res.s_bl = zeros(problem.n)
-    res.s_bu = zeros(problem.n)
-
-    kkt_system.solve(problem, settings, res, result, kkt)
-
-    # the finite bounds: h_l_idx and h_u_idx list them, the box ones are the heads of the box vectors
-    h_l = index(problem.h_l_idx[: problem.n_h_l])
-    h_u = index(problem.h_u_idx[: problem.n_h_u])
-    bl = index(np.arange(problem.n_x_l))
-    bu = index(np.arange(problem.n_x_u))
-    prox_vars = solver_vars.prox_vars
-
-    if problem.m + problem.n_x_l + problem.n_x_u > 0:
-      delta_s = sc.const(0.0)
-      if problem.m > 0:
-        delta_s = std_max(delta_s, -result.s_l.min())
-        delta_s = std_max(delta_s, -result.s_u.min())
-      if problem.n_x_l > 0:
-        delta_s = std_max(delta_s, -sc.gather(result.s_bl, bl).min())
-      if problem.n_x_u > 0:
-        delta_s = std_max(delta_s, -sc.gather(result.s_bu, bu).min())
-      delta_z = sc.const(0.0)
-      if problem.m > 0:
-        delta_z = std_max(delta_z, -result.z_l.min())
-        delta_z = std_max(delta_z, -result.z_u.min())
-      if problem.n_x_l > 0:
-        delta_z = std_max(delta_z, -sc.gather(result.z_bl, bl).min())
-      if problem.n_x_u > 0:
-        delta_z = std_max(delta_z, -sc.gather(result.z_bu, bu).min())
-
-      # shift the finite bounds' entries
-      if problem.n_h_l > 0:
-        result.s_l = sc.index_add(result.s_l, h_l, sc.broadcast_to(delta_s, (problem.n_h_l,)))
-        result.z_l = sc.index_add(result.z_l, h_l, sc.broadcast_to(delta_z, (problem.n_h_l,)))
-      if problem.n_h_u > 0:
-        result.s_u = sc.index_add(result.s_u, h_u, sc.broadcast_to(delta_s, (problem.n_h_u,)))
-        result.z_u = sc.index_add(result.z_u, h_u, sc.broadcast_to(delta_z, (problem.n_h_u,)))
-      if problem.n_x_l > 0:
-        result.s_bl = sc.index_add(result.s_bl, bl, sc.broadcast_to(delta_s, (problem.n_x_l,)))
-        result.z_bl = sc.index_add(result.z_bl, bl, sc.broadcast_to(delta_z, (problem.n_x_l,)))
-      if problem.n_x_u > 0:
-        result.s_bu = sc.index_add(result.s_bu, bu, sc.broadcast_to(delta_s, (problem.n_x_u,)))
-        result.z_bu = sc.index_add(result.z_bu, bu, sc.broadcast_to(delta_z, (problem.n_x_u,)))
-
-      info.mu = std_max(_calculate_mu(problem, result), 1e-10)
-
-      # on each finite bound: c = z - delta_z, z = (c + sqrt(c^2 + 4 mu)) / 2, s = z - c
-      if problem.n_h_l > 0:
-        c = sc.gather(result.z_l, h_l) - delta_z
-        z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
-        result.z_l = sc.index_set(result.z_l, h_l, z)
-        result.s_l = sc.index_set(result.s_l, h_l, z - c)
-      if problem.n_h_u > 0:
-        c = sc.gather(result.z_u, h_u) - delta_z
-        z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
-        result.z_u = sc.index_set(result.z_u, h_u, z)
-        result.s_u = sc.index_set(result.s_u, h_u, z - c)
-      if problem.n_x_l > 0:
-        c = sc.gather(result.z_bl, bl) - delta_z
-        z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
-        result.z_bl = sc.index_set(result.z_bl, bl, z)
-        result.s_bl = sc.index_set(result.s_bl, bl, z - c)
-      if problem.n_x_u > 0:
-        c = sc.gather(result.z_bu, bu) - delta_z
-        z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
-        result.z_bu = sc.index_set(result.z_bu, bu, z)
-        result.s_bu = sc.index_set(result.s_bu, bu, z - c)
-
-      info.mu = _calculate_mu(problem, result)
-
-    # the proximal centers start at the initial point
-    prox_vars.x = result.x
-    prox_vars.y = result.y
-    prox_vars.z_l = result.z_l
-    prox_vars.z_u = result.z_u
-    prox_vars.z_bl = set_head(prox_vars.z_bl, result.z_bl, problem.n_x_l)
-    prox_vars.z_bu = set_head(prox_vars.z_bu, result.z_bu, problem.n_x_u)
-
-    # PIQP's if (iter == 0) block runs at the start of the first iteration, before anything else
-    # reads what it writes, so it runs here, once, before the loop
-    _update_residuals_nr(problem, result, solver_vars, preconditioner, kkt)
-    solver_vars.prox_c_x = solver_vars.cert_c_x
-    solver_vars.prox_dual_lin = solver_vars.cert_dual_lin
-    info.prev_primal_res = info.primal_res
-    info.prev_dual_res = info.dual_res
+  # while loop that does the factorization (if it fails, it tries to enable the iterative refinement and then
+  # increase the regularization terms up to a max number of tries)
+  _factorize(state, settings)
 
   # PIQP returns when the first factorization failed (status NUMERICS): the initial point runs only
   # when it did not (sc.cond), and the main loop then does not start since status is not UNSOLVED
-  _return_if(sc.equal(info.status, const_int(Status.NUMERICS)), state, initial_point, "first_factorization")
+  _return_if(sc.equal(info.status, const_int(Status.NUMERICS)), state, lambda state: _initial_point(state, settings), "first_factorization")
 
   # ------------------ main loop ------------------
   # PIQP: while (iter < max_iter) { ... }. The loop's body sees only its arguments: the carry, what
-  # an iteration changes, and the params, what it only reads (_CARRY and _PARAMS list them). A
-  # return inside the iteration sets status, which ends the loop.
-  carry_layout = Layout.of(get_fields(state, _CARRY), "carry_")
-  params_layout = Layout.of(get_fields(state, _PARAMS), "param_")
+  # an iteration changes, and the params, what it only reads (_carry_fields and _params_fields list
+  # them). A return inside the iteration sets status, which ends the loop.
+  carry_layout = Layout.of(get_fields(state, _carry_fields(state)), "carry_")
+  params_layout = Layout.of(get_fields(state, _params_fields(state)), "param_")
 
   @sc.function(carry_layout.tree(), params_layout.tree(), outputs=sc.arg("go", sc.TensorType((), BOOL)), name="keep_iterating")
   def keep_iterating(carry: Any, params: Any) -> sc.Expr:
@@ -291,7 +184,7 @@ def solve(
 
       _avoid_local_minimum(info, settings)
 
-      _factorize(problem, result, state.solver_vars, state.kkt_system, state.kkt, settings)
+      _factorize(state, settings)
 
       # PIQP returns when the factorization failed (status NUMERICS): the predictor-corrector step
       # runs only when it did not (sc.cond)
@@ -300,60 +193,83 @@ def solve(
     # PIQP returns when the problem is solved or a certificate was found: the rest of the iteration
     # runs only while status is UNSOLVED (sc.cond)
     _return_if(sc.not_equal(info.status, const_int(Status.UNSOLVED)), iter_state, rest_of_iteration, "returned")
-    return carry_layout.pack(get_fields(iter_state, _CARRY))
+    return carry_layout.pack(get_fields(iter_state, _carry_fields(iter_state)))
 
-  first_carry, params = carry_layout.pack(get_fields(state, _CARRY)), params_layout.pack(get_fields(state, _PARAMS))
+  first_carry = carry_layout.pack(get_fields(state, _carry_fields(state)))
+  params = params_layout.pack(get_fields(state, _params_fields(state)))
   (last_carry,), _ = sc.while_loop(keep_iterating, iteration, (first_carry,), max_iter=settings.max_iter, params=(params,))
   set_fields(state, carry_layout.unpack(last_carry))
 
   # the loop ran out of iterations when it ended with status still UNSOLVED
   info.status = sc.where(sc.equal(info.status, const_int(Status.UNSOLVED)), const_int(Status.MAX_ITER_REACHED), info.status)
 
-  # Report the reuslts back in the units of the problem and the duals and slacks of the bounds where the problem has them
+  # Report the results back in the units of the problem and the duals and slacks of the bounds where the problem has them
   preconditioner.unscale_results(problem, result)
   _restore_dual(problem, result)
 
   return info.status
 
+
 # ------------------ the main loop's state ------------------
 # The loop's body and the sc.cond of each early return see only their arguments: the fields below,
-# named member__attribute (get_fields), which _copy_with sets on copies of the state's members. _CARRY is what
-# an iteration changes, _PARAMS what it only reads.
+# named member__attribute (get_fields), which _copy_with sets on copies of the state's members. The
+# carry is what an iteration changes, the params what it only reads. A matrix with no columns is left
+# out. The KKT solver's fields are the backend's: its factor_fields and param_fields.
 
 _VARIABLES = ("x", "y", "z_l", "z_u", "z_bl", "z_bu")
 _SLACKS = ("s_l", "s_u", "s_bl", "s_bu")
-_CARRY: dict[str, tuple[str, ...]] = {
-  "result": _VARIABLES + _SLACKS,
-  "info": tuple(field.name for field in dataclasses.fields(Info)),
-  "res_nr": _VARIABLES,
-  "res": _VARIABLES + _SLACKS,
-  "step": _VARIABLES + _SLACKS,
-  "prox_vars": _VARIABLES,
-  "delta_vars": _VARIABLES,
-  "solver_vars": ("cert_c_x", "cert_dual_lin", "prox_c_x", "prox_dual_lin", "delta_c_x", "delta_dual_lin", "enable_iterative_refinement"),
-  "kkt_system": (
-    "m_delta",
-    "m_s_l",
-    "m_s_u",
-    "m_s_bl",
-    "m_s_bu",
-    "m_z_l_inv",
-    "m_z_u_inv",
-    "m_z_bl_inv",
-    "m_z_bu_inv",
-    "m_x_reg",
-    "m_z_reg",
-    "work_z",
-    "use_iterative_refinement",
-  ),
-  "kkt": ("m_delta", "m_z_reg_inv", "GT_W_delta_inv_G", "LT", "D", "D_inv"),
-}
-_PARAMS: dict[str, tuple[str, ...]] = {
-  "problem": ("P_utri", "AT", "GT", "c", "b", "h_l", "h_u", "x_l", "x_u", "x_b_scaling"),
-  "preconditioner": ("c_inv", "delta", "delta_inv", "delta_b", "delta_b_inv"),
-  "kkt_system": ("P_diag",),
-  "kkt": ("AT_A", "P_strict_utri"),
-}
+
+
+def _carry_fields(state: _SolverState) -> dict[str, tuple[str, ...]]:
+  """What an iteration changes."""
+  return {
+    "result": _VARIABLES + _SLACKS,
+    "info": tuple(field.name for field in dataclasses.fields(Info)),
+    "res_nr": _VARIABLES,
+    "res": _VARIABLES + _SLACKS,
+    "step": _VARIABLES + _SLACKS,
+    "prox_vars": _VARIABLES,
+    "delta_vars": _VARIABLES,
+    "solver_vars": ("cert_c_x", "cert_dual_lin", "prox_c_x", "prox_dual_lin", "delta_c_x", "delta_dual_lin", "enable_iterative_refinement"),
+    "kkt_system": (
+      "m_delta",
+      "m_s_l",
+      "m_s_u",
+      "m_s_bl",
+      "m_s_bu",
+      "m_z_l_inv",
+      "m_z_u_inv",
+      "m_z_bl_inv",
+      "m_z_bu_inv",
+      "m_x_reg",
+      "m_z_reg",
+      "work_z",
+      "use_iterative_refinement",
+    ),
+    "kkt": state.kkt.factor_fields,
+  }
+
+
+def _params_fields(state: _SolverState) -> dict[str, tuple[str, ...]]:
+  """What an iteration only reads."""
+  problem = state.problem
+  return {
+    "problem": (
+      "P_utri",
+      *(("AT",) if problem.p > 0 else ()),
+      *(("GT",) if problem.m > 0 else ()),
+      "c",
+      "b",
+      "h_l",
+      "h_u",
+      "x_l",
+      "x_u",
+      "x_b_scaling",
+    ),
+    "preconditioner": ("c_inv", "delta", "delta_inv", "delta_b", "delta_b_inv"),
+    "kkt_system": ("P_diag",),
+    "kkt": state.kkt.param_fields(problem),
+  }
 
 
 class _SolverState(NamedTuple):
@@ -390,21 +306,137 @@ def _keep_if(condition: sc.Expr, state: _SolverState, update: Callable[[_SolverS
   """PIQP's ``if (condition) update();`` for a cheap update: it runs on copies, and what it changed is kept where ``condition`` holds."""
   updated = _copy_with(state, {})
   update(updated)
-  before, after = get_fields(state, _CARRY), get_fields(updated, _CARRY)
+  fields = _carry_fields(state)
+  before, after = get_fields(state, fields), get_fields(updated, fields)
   set_fields(state, {key: sc.where(condition, after[key], value) for key, value in before.items() if after[key] is not value})
 
 
 def _return_if(returned: sc.Expr, state: _SolverState, rest_of_iteration: Callable[[_SolverState], None], name: str) -> None:
   """PIQP's ``if (returned) return;``: the rest of the iteration runs only when ``returned`` does not hold (sc.cond)."""
-  carry = get_fields(state, _CARRY)
+  fields = _carry_fields(state)
+  carry = get_fields(state, fields)
 
   def run_rest(values: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
     copies = _copy_with(state, values)
     rest_of_iteration(copies)
-    return get_fields(copies, _CARRY)
+    return get_fields(copies, fields)
 
-  operands = {**carry, **get_fields(state, _PARAMS)}
+  operands = {**carry, **get_fields(state, _params_fields(state))}
   set_fields(state, branch(returned, operands, if_false=run_rest, if_true=lambda values: {key: values[key] for key in carry}, outputs=Layout.of(carry), name=name))
+
+
+# ------------------ the stages of an iteration ------------------
+
+
+def _initial_point(state: _SolverState, settings: Settings) -> None:
+  """The initial point: a first solve, shifted so that the slacks and duals of the finite bounds are positive, and the proximal centers there."""
+  problem, result, info, solver_vars, preconditioner, kkt_system, kkt = (
+    state.problem,
+    state.result,
+    state.info,
+    state.solver_vars,
+    state.preconditioner,
+    state.kkt_system,
+    state.kkt,
+  )
+  info.factor_retries = const_int(0)
+
+  # the right-hand side of the first solve
+  res = solver_vars.res
+  res.x = -problem.c
+  res.y = problem.b
+  res.z_l = -problem.h_l
+  res.z_u = problem.h_u
+  res.z_bl = -problem.x_l
+  res.z_bu = problem.x_u
+  res.s_l = zeros(problem.m)
+  res.s_u = zeros(problem.m)
+  res.s_bl = zeros(problem.n)
+  res.s_bu = zeros(problem.n)
+
+  kkt_system.solve(problem, settings, res, result, kkt)
+
+  # the finite bounds: h_l_idx and h_u_idx list them, the box ones are the heads of the box vectors
+  h_l = index(problem.h_l_idx[: problem.n_h_l])
+  h_u = index(problem.h_u_idx[: problem.n_h_u])
+  bl = index(np.arange(problem.n_x_l))
+  bu = index(np.arange(problem.n_x_u))
+  prox_vars = solver_vars.prox_vars
+
+  if problem.m + problem.n_x_l + problem.n_x_u > 0:
+    delta_s = sc.const(0.0)
+    if problem.m > 0:
+      delta_s = std_max(delta_s, -result.s_l.min())
+      delta_s = std_max(delta_s, -result.s_u.min())
+    if problem.n_x_l > 0:
+      delta_s = std_max(delta_s, -sc.gather(result.s_bl, bl).min())
+    if problem.n_x_u > 0:
+      delta_s = std_max(delta_s, -sc.gather(result.s_bu, bu).min())
+    delta_z = sc.const(0.0)
+    if problem.m > 0:
+      delta_z = std_max(delta_z, -result.z_l.min())
+      delta_z = std_max(delta_z, -result.z_u.min())
+    if problem.n_x_l > 0:
+      delta_z = std_max(delta_z, -sc.gather(result.z_bl, bl).min())
+    if problem.n_x_u > 0:
+      delta_z = std_max(delta_z, -sc.gather(result.z_bu, bu).min())
+
+    # shift the finite bounds' entries
+    if problem.n_h_l > 0:
+      result.s_l = sc.index_add(result.s_l, h_l, sc.broadcast_to(delta_s, (problem.n_h_l,)))
+      result.z_l = sc.index_add(result.z_l, h_l, sc.broadcast_to(delta_z, (problem.n_h_l,)))
+    if problem.n_h_u > 0:
+      result.s_u = sc.index_add(result.s_u, h_u, sc.broadcast_to(delta_s, (problem.n_h_u,)))
+      result.z_u = sc.index_add(result.z_u, h_u, sc.broadcast_to(delta_z, (problem.n_h_u,)))
+    if problem.n_x_l > 0:
+      result.s_bl = sc.index_add(result.s_bl, bl, sc.broadcast_to(delta_s, (problem.n_x_l,)))
+      result.z_bl = sc.index_add(result.z_bl, bl, sc.broadcast_to(delta_z, (problem.n_x_l,)))
+    if problem.n_x_u > 0:
+      result.s_bu = sc.index_add(result.s_bu, bu, sc.broadcast_to(delta_s, (problem.n_x_u,)))
+      result.z_bu = sc.index_add(result.z_bu, bu, sc.broadcast_to(delta_z, (problem.n_x_u,)))
+
+    info.mu = std_max(_calculate_mu(problem, result), 1e-10)
+
+    # on each finite bound: c = z - delta_z, z = (c + sqrt(c^2 + 4 mu)) / 2, s = z - c
+    if problem.n_h_l > 0:
+      c = sc.gather(result.z_l, h_l) - delta_z
+      z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
+      result.z_l = sc.index_set(result.z_l, h_l, z)
+      result.s_l = sc.index_set(result.s_l, h_l, z - c)
+    if problem.n_h_u > 0:
+      c = sc.gather(result.z_u, h_u) - delta_z
+      z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
+      result.z_u = sc.index_set(result.z_u, h_u, z)
+      result.s_u = sc.index_set(result.s_u, h_u, z - c)
+    if problem.n_x_l > 0:
+      c = sc.gather(result.z_bl, bl) - delta_z
+      z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
+      result.z_bl = sc.index_set(result.z_bl, bl, z)
+      result.s_bl = sc.index_set(result.s_bl, bl, z - c)
+    if problem.n_x_u > 0:
+      c = sc.gather(result.z_bu, bu) - delta_z
+      z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
+      result.z_bu = sc.index_set(result.z_bu, bu, z)
+      result.s_bu = sc.index_set(result.s_bu, bu, z - c)
+
+    info.mu = _calculate_mu(problem, result)
+
+  # the proximal centers start at the initial point
+  prox_vars.x = result.x
+  prox_vars.y = result.y
+  prox_vars.z_l = result.z_l
+  prox_vars.z_u = result.z_u
+  prox_vars.z_bl = set_head(prox_vars.z_bl, result.z_bl, problem.n_x_l)
+  prox_vars.z_bu = set_head(prox_vars.z_bu, result.z_bu, problem.n_x_u)
+
+  # PIQP's if (iter == 0) block runs at the start of the first iteration, before anything else
+  # reads what it writes, so it runs here, once, before the loop
+  _update_residuals_nr(problem, result, solver_vars, preconditioner, kkt)
+  solver_vars.prox_c_x = solver_vars.cert_c_x
+  solver_vars.prox_dual_lin = solver_vars.cert_dual_lin
+  info.prev_primal_res = info.primal_res
+  info.prev_dual_res = info.dual_res
+
 
 def _check_infeasibility(state: _SolverState, settings: Settings) -> None:
   """The infeasibility certificates: status PRIMAL_INFEASIBLE or DUAL_INFEASIBLE when one is found."""
@@ -572,139 +604,96 @@ def _calculate_mu(problem: Problem, result: Result) -> sc.Expr:
   return mu / float(problem.n_h_l + problem.n_h_u + problem.n_x_l + problem.n_x_u)
 
 
-def _factorize(problem: Problem, result: Result, solver_vars: SolverVars, kkt_system: KKTSystem, kkt: KKT, settings: Settings) -> None:
-  """PIQP's factorization loop, ``while (!update_scalings_and_factor(...)) { retry }``: status NUMERICS when every retry failed."""
-  info = result.info
-  # Loop responsbiel for updating the scaling parameters and matrix entries until factorization succeeds  
-  # PIQP: while (!update_scalings_and_factor(...)) { retry }
-  # carry: what the loop changes and solve reads after it. params: what it only reads.
-  carry = (
-    # the flag, and what the retry changes
-    {
-      "factorized": const_bool(False),
-      "rho": info.rho,
-      "delta": info.delta,
-      "enable_iterative_refinement": solver_vars.enable_iterative_refinement,
-      "factor_retries": info.factor_retries,
-      "reg_limit": info.reg_limit,
-      "status": info.status,
-    },
-    # what KKTSystem.update_scalings_and_factor writes
-    {
-      "kkt_system_m_delta": kkt_system.m_delta,
-      "m_s_l": kkt_system.m_s_l,
-      "m_s_u": kkt_system.m_s_u,
-      "m_s_bl": kkt_system.m_s_bl,
-      "m_s_bu": kkt_system.m_s_bu,
-      "m_z_l_inv": kkt_system.m_z_l_inv,
-    },
-    {
-      "m_z_u_inv": kkt_system.m_z_u_inv,
-      "m_z_bl_inv": kkt_system.m_z_bl_inv,
-      "m_z_bu_inv": kkt_system.m_z_bu_inv,
-      "m_x_reg": kkt_system.m_x_reg,
-      "m_z_reg": kkt_system.m_z_reg,
-      "work_z": kkt_system.work_z,
-      "use_iterative_refinement": kkt_system.use_iterative_refinement,
-    },
-    # what KKT.factorize_numeric writes
-    {"kkt_m_delta": kkt.m_delta, "m_z_reg_inv": kkt.m_z_reg_inv, "GT_W_delta_inv_G": kkt.GT_W_delta_inv_G, "LT": kkt.LT, "D": kkt.D, "D_inv": kkt.D_inv},
-  )
-  params = (
-    # the scaled data and the parts of the KKT matrix that do not depend on the iterate
-    {"P_utri": problem.P_utri, "GT": problem.GT, "x_b_scaling": problem.x_b_scaling, "P_diag": kkt_system.P_diag, "AT_A": kkt.AT_A},
-    # the iterate the scalings are computed from
-    {
-      "s_l": result.s_l,
-      "s_u": result.s_u,
-      "s_bl": result.s_bl,
-      "s_bu": result.s_bu,
-      "z_l": result.z_l,
-      "z_u": result.z_u,
-      "z_bl": result.z_bl,
-      "z_bu": result.z_bu,
-    },
-  )
-  # the declarations (name and type) of the loop's inputs, and the values as plain tuples
-  carry_args, carry_values = declare(carry)
-  params_args, params_values = declare(params)
+# ------------------ the factorization loop ------------------
 
-  # the loop's condition and body as Scaly Functions of the carry and the params; the body also
-  # needs the objects, which the lambda passes
-  not_factorized = sc.function(carry_args, params_args, outputs=sc.arg("go", sc.TensorType((), BOOL)), name="not_factorized")(_not_factorized)
-  factor = sc.function(carry_args, params_args, outputs=carry_args, name="factor")(lambda carry, params: _factor(carry, params, problem, result, kkt_system, kkt, settings))
+
+def _factorize(state: _SolverState, settings: Settings) -> None:
+  """PIQP's factorization loop, ``while (!update_scalings_and_factor(...)) { retry }``: status NUMERICS when every retry failed."""
+  problem = state.problem
+  # carry: what the loop changes and solve reads after it. params: what it only reads.
+  carry_fields = (
+    # what the retry changes
+    {"info": ("rho", "delta", "factor_retries", "reg_limit", "status"), "solver_vars": ("enable_iterative_refinement",)},
+    # what KKTSystem.update_scalings_and_factor writes
+    {"kkt_system": ("m_delta", "m_s_l", "m_s_u", "m_s_bl", "m_s_bu", "m_z_l_inv")},
+    {"kkt_system": ("m_z_u_inv", "m_z_bl_inv", "m_z_bu_inv", "m_x_reg", "m_z_reg", "work_z", "use_iterative_refinement")},
+    # what the backend's KKT.update_scalings_and_factor writes and its solve reads
+    {"kkt": state.kkt.factor_fields},
+  )
+  params_fields = (
+    # the scaled data and the parts of the KKT matrix that do not depend on the iterate
+    {
+      "problem": ("P_utri", "x_b_scaling", *(("GT",) if problem.m > 0 else ())),
+      "kkt_system": ("P_diag",),
+      "kkt": state.kkt.param_fields(problem),
+    },
+    # the iterate the scalings are computed from
+    {"result": ("s_l", "s_u", "s_bl", "s_bu", "z_l", "z_u", "z_bl", "z_bu")},
+  )
+  carry = [get_fields(state, fields) for fields in carry_fields]
+  carry[0] = {"factorized": const_bool(False), **carry[0]}
+  params = [get_fields(state, fields) for fields in params_fields]
+  carry_names, params_names = [list(group) for group in carry], [list(group) for group in params]
+
+  # the declarations (name and type) of the loop's inputs, and the values as plain tuples
+  carry_args, carry_values = declare(tuple(carry))
+  params_args, params_values = declare(tuple(params))
+
+  def not_factorized(carry_tree: Any, params_tree: Any) -> sc.Expr:
+    """The loop's condition: go on while the last factorization failed and the retry has not given up."""
+    values = named(carry_names, carry_tree)
+    return ~values["factorized"] & sc.not_equal(values["info__status"], const_int(Status.NUMERICS))
+
+  def factor(carry_tree: Any, params_tree: Any) -> Any:
+    """The loop's body, on copies of the state that hold its arguments."""
+    values = {**named(carry_names, carry_tree), **named(params_names, params_tree)}
+    del values["factorized"]
+    copies = _copy_with(state, values)
+    factorized = _factor(copies, settings)
+    out = {"factorized": factorized}
+    for fields in carry_fields:
+      out.update(get_fields(copies, fields))
+    return nested(carry_names, out)
+
+  cond = sc.function(carry_args, params_args, outputs=sc.arg("go", sc.TensorType((), BOOL)), name="not_factorized")(not_factorized)
+  body = sc.function(carry_args, params_args, outputs=carry_args, name="factor")(factor)
 
   # A Scaly condition returns only its bool, so the body factorizes and the condition reads its flag:
   #   factorized = false
   #   while (!factorized && status != NUMERICS) { factorized = update_scalings_and_factor(...); if (!factorized) retry }
   # The retry ends the loop itself: the first try, one retry with iterative refinement, then
-  # max_factor_retries retries with more regularization. n_factorizations counts the steps that ran.
-  (carry_values,), n_factorizations = sc.while_loop(not_factorized, factor, (carry_values,), max_iter=settings.max_factor_retries + 2, params=(params_values,))
+  # max_factor_retries retries with more regularization.
+  (carry_values,), _ = sc.while_loop(cond, body, (carry_values,), max_iter=settings.max_factor_retries + 2, params=(params_values,))
 
-  # the last carry back into the objects
-  (factorized, info.rho, info.delta, solver_vars.enable_iterative_refinement, info.factor_retries, info.reg_limit, info.status), system_a, system_b, kkt_fields = carry_values
-  kkt_system.m_delta, kkt_system.m_s_l, kkt_system.m_s_u, kkt_system.m_s_bl, kkt_system.m_s_bu, kkt_system.m_z_l_inv = system_a
-  (kkt_system.m_z_u_inv, kkt_system.m_z_bl_inv, kkt_system.m_z_bu_inv, kkt_system.m_x_reg, kkt_system.m_z_reg, kkt_system.work_z, kkt_system.use_iterative_refinement) = system_b
-  kkt.m_delta, kkt.m_z_reg_inv, kkt.GT_W_delta_inv_G, kkt.LT, kkt.D, kkt.D_inv = kkt_fields
-
-
-def _not_factorized(carry: tuple, params: tuple) -> sc.Expr:
-  """The loop's condition: go on while the last factorization failed and the retry has not given up."""
-  (factorized, _, _, _, _, _, status), _, _, _ = carry
-  return ~factorized & sc.not_equal(status, const_int(Status.NUMERICS))
+  # the last carry back into the state
+  final = named(carry_names, carry_values)
+  del final["factorized"]
+  set_fields(state, final)
 
 
-def _factor(carry: tuple, params: tuple, problem: Problem, result: Result, kkt_system: KKTSystem, kkt: KKT, settings: Settings) -> tuple:
-  """The loop's body: the scalings of the iterate and the factorization, then the retry if it failed."""
-  (_, rho, delta, enable_iterative_refinement, factor_retries, reg_limit, status), system_a, system_b, kkt_fields = carry
-  (P_utri, GT, x_b_scaling, P_diag, AT_A), (s_l, s_u, s_bl, s_bu, z_l, z_u, z_bl, z_bu) = params
-  m_delta, m_s_l, m_s_u, m_s_bl, m_s_bu, m_z_l_inv = system_a
-  m_z_u_inv, m_z_bl_inv, m_z_bu_inv, m_x_reg, m_z_reg, work_z, use_iterative_refinement = system_b
-  kkt_m_delta, m_z_reg_inv, GT_W_delta_inv_G, LT, D, D_inv = kkt_fields
-
-  # the body sees only its arguments: copies of the objects that hold them
-  data = with_values(problem, P_utri=P_utri, GT=GT, x_b_scaling=x_b_scaling)
-  vars = with_values(result, s_l=s_l, s_u=s_u, s_bl=s_bl, s_bu=s_bu, z_l=z_l, z_u=z_u, z_bl=z_bl, z_bu=z_bu)
-  system = with_values(
-    kkt_system,
-    P_diag=P_diag,
-    m_delta=m_delta,
-    m_s_l=m_s_l,
-    m_s_u=m_s_u,
-    m_s_bl=m_s_bl,
-    m_s_bu=m_s_bu,
-    m_z_l_inv=m_z_l_inv,
-    m_z_u_inv=m_z_u_inv,
-    m_z_bl_inv=m_z_bl_inv,
-    m_z_bu_inv=m_z_bu_inv,
-    m_x_reg=m_x_reg,
-    m_z_reg=m_z_reg,
-    work_z=work_z,
-    use_iterative_refinement=use_iterative_refinement,
+def _factor(state: _SolverState, settings: Settings) -> sc.Expr:
+  """One step of the loop: the scalings of the iterate and the factorization, then the retry if it failed."""
+  info, solver_vars = state.info, state.solver_vars
+  factorized = state.kkt_system.update_scalings_and_factor(
+    state.problem, settings, solver_vars.enable_iterative_refinement, info.rho, info.delta, state.result, state.kkt
   )
-  solver = with_values(kkt, AT_A=AT_A, m_delta=kkt_m_delta, m_z_reg_inv=m_z_reg_inv, GT_W_delta_inv_G=GT_W_delta_inv_G, LT=LT, D=D, D_inv=D_inv)
-
-  factorized = system.update_scalings_and_factor(data, settings, enable_iterative_refinement, rho, delta, vars, solver)
 
   # retry, for the next step: first switch iterative refinement on, then raise the regularization
   # up to max_factor_retries times, then give up
   failed = ~factorized
-  switch_refinement_on = failed & ~enable_iterative_refinement
-  regularize = failed & enable_iterative_refinement & (factor_retries < settings.max_factor_retries)
-  give_up = failed & enable_iterative_refinement & (factor_retries >= settings.max_factor_retries)
-  enable_iterative_refinement = enable_iterative_refinement | switch_refinement_on
-  delta = sc.where(regularize, 100.0 * delta, delta)
-  rho = sc.where(regularize, 100.0 * rho, rho)
-  factor_retries = sc.where(regularize, factor_retries + const_int(1), factor_retries)
-  reg_limit = sc.where(regularize, std_min(10.0 * reg_limit, settings.eps_abs), reg_limit)
-  status = sc.where(give_up, const_int(Status.NUMERICS), status)
+  switch_refinement_on = failed & ~solver_vars.enable_iterative_refinement
+  regularize = failed & solver_vars.enable_iterative_refinement & (info.factor_retries < settings.max_factor_retries)
+  give_up = failed & solver_vars.enable_iterative_refinement & (info.factor_retries >= settings.max_factor_retries)
+  solver_vars.enable_iterative_refinement = solver_vars.enable_iterative_refinement | switch_refinement_on
+  info.delta = sc.where(regularize, 100.0 * info.delta, info.delta)
+  info.rho = sc.where(regularize, 100.0 * info.rho, info.rho)
+  info.factor_retries = sc.where(regularize, info.factor_retries + const_int(1), info.factor_retries)
+  info.reg_limit = sc.where(regularize, std_min(10.0 * info.reg_limit, settings.eps_abs), info.reg_limit)
+  info.status = sc.where(give_up, const_int(Status.NUMERICS), info.status)
+  return factorized
 
-  return (
-    (factorized, rho, delta, enable_iterative_refinement, factor_retries, reg_limit, status),
-    (system.m_delta, system.m_s_l, system.m_s_u, system.m_s_bl, system.m_s_bu, system.m_z_l_inv),
-    (system.m_z_u_inv, system.m_z_bl_inv, system.m_z_bu_inv, system.m_x_reg, system.m_z_reg, system.work_z, system.use_iterative_refinement),
-    (solver.m_delta, solver.m_z_reg_inv, solver.GT_W_delta_inv_G, solver.LT, solver.D, solver.D_inv),
-  )
+
+# ------------------ the helpers of solve_impl ------------------
 
 
 def _is_solved(info: Info, settings: Settings) -> sc.Expr:
@@ -999,6 +988,7 @@ def _check_infeasibility_certificates(
 
   status = sc.where(dual_infeasible, const_int(Status.DUAL_INFEASIBLE), const_int(Status.UNSOLVED))
   return sc.where(primal_infeasible, const_int(Status.PRIMAL_INFEASIBLE), status)
+
 
 def _restore_dual(problem: Problem, result: Result) -> None:
   """PIQP's ``restore_dual``: an inactive bound gets slack INF, and the box bounds' duals and slacks move to their variable's index."""

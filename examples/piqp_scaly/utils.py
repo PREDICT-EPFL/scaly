@@ -1,4 +1,4 @@
-"""What the other modules share: PIQP's infinity, C++-style extrema, masked norms, and named groups of values for Scaly loops and branches."""
+"""What every module shares, whatever the backend: PIQP's infinity, C++-style extrema, masked norms, and named groups of values for Scaly loops and branches."""
 
 from __future__ import annotations
 
@@ -60,12 +60,6 @@ def std_min(a: Any, b: Any) -> sc.Expr:
   return sc.where(b < a, b, a)
 
 
-def empty_sparse(rows: int, cols: int) -> sc.Expr:
-  """A sparse ``rows x cols`` matrix with no stored entries, as ``SparseMat::resize`` leaves it."""
-  pattern, _ = sc.SparsityPattern((rows, cols), rows=(), cols=()).canonicalize()
-  return sc.pack(sc.const(np.zeros(0)), pattern)
-
-
 def check_input_data(
   n: int,
   p: int,
@@ -107,14 +101,6 @@ def check_input_data(
     raise ValueError("x_l must have correct dimensions")
   if x_u is not None and x_u.shape[0] != n:
     raise ValueError("x_u must have correct dimensions")
-
-
-def upper_triangular(P: sc.Expr) -> sc.Expr:
-  """PIQP's ``P.triangularView<Upper>()``: the stored entries of ``P`` on and above the diagonal."""
-  rows, cols = np.asarray(P.type.pattern.rows), np.asarray(P.type.pattern.cols)
-  keep = np.flatnonzero(rows <= cols)
-  pattern, _ = sc.SparsityPattern(P.shape, rows=tuple(rows[keep].tolist()), cols=tuple(cols[keep].tolist())).canonicalize()
-  return sc.pack(sc.gather(P.values(), sc.const(keep, dtype=I64)), pattern)
 
 
 def set_head(x: sc.Expr, source: sc.Expr, count: int) -> sc.Expr:
@@ -266,6 +252,16 @@ def declare(groups: tuple[dict[str, sc.Expr], ...]) -> tuple[Any, tuple[tuple[sc
     )
   )
   return args, tuple(tuple(group.values()) for group in groups)
+
+
+def named(groups: list[list[str]], tree: Any) -> dict[str, sc.Expr]:
+  """The values of a loop's or a branch's nested argument, by name: ``groups`` lists the names of each group."""
+  return {name: value for names, values in zip(groups, tree) for name, value in zip(names, values)}
+
+
+def nested(groups: list[list[str]], values: dict[str, sc.Expr]) -> tuple[tuple[sc.Expr, ...], ...]:
+  """Named values in the nesting of a loop's or a branch's argument: the inverse of ``named``."""
+  return tuple(tuple(values[name] for name in names) for names in groups)
 
 
 def with_values(obj: Any, **values: sc.Expr) -> Any:

@@ -1,4 +1,4 @@
-"""A sparse QP's data, PIQP 0.7.0's ``sparse/data.hpp``: the patterns fixed at generation time and the values a solve reads.
+"""A QP's data, PIQP 0.7.0's ``sparse::Data`` and ``dense::Data``: what both keep, and the matrix operations each backend supplies.
 
 The QP is
 
@@ -17,13 +17,17 @@ import numpy as np
 
 import scaly as sc
 
-from .utils import INF, empty_sparse, index, zeros
+from .utils import INF, index, zeros
 from .variables import BasicVariables, Variables
 
 
 @dataclass
 class Problem:
-  """PIQP's ``sparse::Data``: the problem the solver works on, filled by ``setup``."""
+  """PIQP's ``Data``: the problem the solver works on, filled by ``setup``.
+
+  The vectors and the bounds are the same for every backend. How ``P_utri``, ``AT`` and ``GT`` are
+  stored is the backend's: a subclass supplies the methods marked as such below.
+  """
 
   n: int = 0  # number of variables
   p: int = 0  # number of equality constraints
@@ -52,16 +56,49 @@ class Problem:
   x_l_idx: np.ndarray | None = None
   x_u_idx: np.ndarray | None = None
 
+  # the finite entries of each bound as setup was given them, before disable_inf_constraints. They
+  # are fixed for the generated solver, so an update must keep them.
+  h_l_finite: np.ndarray | None = None
+  h_u_finite: np.ndarray | None = None
+  x_l_finite: np.ndarray | None = None
+  x_u_finite: np.ndarray | None = None
+
   x_b_scaling: sc.Expr | None = None  # scaling of x_l and x_u, i.e. x_l <= x_b_scaling .* x <= x_u
+
+  # ------------------ supplied by the backend ------------------
+
+  @staticmethod
+  def zero_matrix(rows: int, cols: int) -> sc.Expr:
+    """A ``rows x cols`` matrix, as ``resize`` leaves it."""
+    raise NotImplementedError
+
+  @staticmethod
+  def upper_triangular(P: sc.Expr) -> sc.Expr:
+    """PIQP's ``P.triangularView<Upper>()``, as the backend stores it."""
+    raise NotImplementedError
+
+  def same_structure(self, new: sc.Expr, old: sc.Expr) -> bool:
+    """Whether an update's matrix ``new`` fits where ``old`` is stored: PIQP's sparse update refuses a different pattern."""
+    raise NotImplementedError
+
+  def set_G_row_zero(self, row: int) -> None:
+    """PIQP's ``GT.col(row).setZero()``: row ``row`` of ``G`` is column ``row`` of ``GT``."""
+    raise NotImplementedError
+
+  def P_diagonal(self) -> sc.Expr:
+    """The diagonal of ``P_utri``, which ``KKTSystem.extract_P_diag`` copies."""
+    raise NotImplementedError
+
+  # ------------------ shared ------------------
 
   def resize(self, n: int, p: int, m: int) -> None:
     self.n = n
     self.p = p
     self.m = m
 
-    self.P_utri = empty_sparse(n, n)
-    self.AT = empty_sparse(n, p)
-    self.GT = empty_sparse(n, m)
+    self.P_utri = self.zero_matrix(n, n)
+    self.AT = self.zero_matrix(n, p)
+    self.GT = self.zero_matrix(n, m)
 
     self.c = zeros(n)
     self.b = zeros(p)
@@ -133,12 +170,6 @@ class Problem:
       if self.n_x_u > 0:
         # the finite bounds go in the first n_x_u fields
         self.x_u = sc.index_set(self.x_u, index(np.arange(self.n_x_u)), sc.gather(x_u, index(self.x_u_idx)))
-
-  def set_G_row_zero(self, row: int) -> None:
-    """Zero the stored entries of ``G``'s row ``row``, which is column ``row`` of ``GT``."""
-    in_row = np.flatnonzero(np.asarray(self.GT.type.pattern.cols) == row)
-    if len(in_row) > 0:
-      self.GT = sc.pack(sc.index_set(self.GT.values(), index(in_row), zeros(len(in_row))), self.GT.type.pattern)
 
 
 @dataclass

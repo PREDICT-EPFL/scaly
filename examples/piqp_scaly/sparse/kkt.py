@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import enum
-
 import numpy as np
 
 import scaly as sc
@@ -11,25 +9,26 @@ from scaly.ir.types import CanonicalPattern
 from scaly.linalg import symbolic
 from scaly.linalg.symbolic import LDLSymbolic, Ordering
 
-from .data import Problem
-from .utils import empty_sparse, index, upper_triangular, zeros
+from ..data import Problem
+from ..kkt import KKT, KKTUpdateOptions
+from ..utils import index, zeros
+from .utils import empty_sparse, upper_triangular
 
 
-class KKTUpdateOptions(enum.IntFlag):
-  """PIQP's ``KKTUpdateOptions`` (``kkt_fwd.hpp``): which matrices an update changed."""
-
-  KKT_UPDATE_NONE = 0
-  KKT_UPDATE_P = 0x1
-  KKT_UPDATE_A = 0x2
-  KKT_UPDATE_G = 0x4
-
-
-class KKT:
+class SparseKKT(KKT):
   """PIQP's ``sparse::KKT<T, I, KKT_ALL_ELIMINATED>``.
 
   Both the equality and the inequality rows are eliminated, so the matrix it factorizes is ``n x n``:
-  ``P + diag(x_reg) + 1/delta * AT A + GT W^-1 G``.
+  ``P + diag(x_reg) + 1/delta * AT A + GT W^-1 G``, factored as ``L D L^T``.
   """
+
+  # the field tables of KKT: what the factorization writes, what solve reads, what only setup and
+  # update write
+  factor_fields = ("m_delta", "m_z_reg_inv", "GT_W_delta_inv_G", "LT", "D", "D_inv")
+  solve_fields = ("m_delta", "m_z_reg_inv", "LT", "D_inv")
+
+  def param_fields(self, data: Problem) -> tuple[str, ...]:
+    return ("AT_A", "P_strict_utri")
 
   m_delta: sc.Expr
 
@@ -74,8 +73,7 @@ class KKT:
   GT_G_to_Ki: np.ndarray
   diag_to_Ki: np.ndarray  # where each diagonal entry is, which PIQP finds from PKPt's column starts
 
-  # the KKT matrix's pattern, upper triangle. PIQP keeps it local to the constructor; it is kept
-  # here so that setup can run permute_and_factorize after construction.
+  # the KKT matrix's pattern, upper triangle. PIQP keeps it local to the constructor.
   KKT_pattern: CanonicalPattern
 
   def __init__(self, data: Problem) -> None:
@@ -98,6 +96,8 @@ class KKT:
 
     self.init_workspace(data)
     self.KKT_pattern = self.create_kkt_matrix(data)
+
+    self.permute_and_factorize()
 
   @staticmethod
   def kkt_size(data: Problem) -> int:
@@ -155,7 +155,7 @@ class KKT:
     self.ldlt = symbolic.ldl(self.KKT_pattern, self.ordering)
 
     # PIQP's factorize_symbolic also resizes L_vals, D and D_inv. Here they get their pattern and size,
-    # values are zero until factorize_numeric runs. Row k of LT is column k of L with its diagonal.
+    # values are zero until update_scalings_and_factor runs. Row k of LT is column k of L with its diagonal.
     n = self.ldlt.n
     rows = np.concatenate([np.repeat(np.arange(n), np.diff(self.ldlt.l_ptr)), np.arange(n)])
     cols = np.concatenate([np.asarray(self.ldlt.l_rows, dtype=np.int64), np.arange(n)])
@@ -165,8 +165,8 @@ class KKT:
     self.D = zeros(n)
     self.D_inv = zeros(n)
 
-  def factorize_numeric(self, data: Problem, delta: sc.Expr, x_reg: sc.Expr, z_reg: sc.Expr) -> sc.Expr:
-    """PIQP's ``KKT::update_scalings_and_factor``: write the KKT matrix's values for ``delta``, ``x_reg`` and ``z_reg``, then factor it numerically.
+  def update_scalings_and_factor(self, data: Problem, delta: sc.Expr, x_reg: sc.Expr, z_reg: sc.Expr) -> sc.Expr:
+    """PIQP's ``update_scalings_and_factor``: write the KKT matrix's values for ``delta``, ``x_reg`` and ``z_reg``, then factor it numerically.
 
     Returns whether every pivot is usable, PIQP's ``n == PKPt.cols()``. Scaly's test is stricter
     than PIQP's, which only fails on a zero pivot: a pivot no larger than machine epsilon times its
@@ -235,18 +235,6 @@ class KKT:
   def eval_P_x(self, data: Problem, alpha: float, x: sc.Expr) -> sc.Expr:
     """PIQP's ``eval_P_x``: ``alpha * P x``, with ``P`` from its upper triangle and the transpose of its strictly upper one."""
     return alpha * (data.P_utri @ x) + alpha * (self.P_strict_utri.T @ x)
-
-  def eval_A_xn_and_AT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    """PIQP's ``eval_A_xn_and_AT_xt``: ``(alpha_n * A xn, alpha_t * AT xt)``."""
-    if data.p == 0:
-      return zeros(0), zeros(data.n)
-    return alpha_n * (data.AT.T @ xn), alpha_t * (data.AT @ xt)
-
-  def eval_G_xn_and_GT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    """PIQP's ``eval_G_xn_and_GT_xt``: ``(alpha_n * G xn, alpha_t * GT xt)``."""
-    if data.m == 0:
-      return zeros(0), zeros(data.n)
-    return alpha_n * (data.GT.T @ xn), alpha_t * (data.GT @ xt)
 
   def update_P_strict_utri(self, data: Problem) -> None:
     """``P_strict_utri``: the entries of ``P_utri`` above the diagonal, picked out by positions found at generation."""

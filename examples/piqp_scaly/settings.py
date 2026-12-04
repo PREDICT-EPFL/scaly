@@ -13,8 +13,9 @@ _EPS = float(np.finfo(np.float64).eps)
 class Settings:
   """PIQP's settings and defaults. The generated code folds them in as constants, so changing one generates a new solver.
 
-  PIQP's ``kkt_solver``, ``num_threads`` and ``compute_timings`` have no counterpart: this solver
-  always eliminates every constraint (PIQP's ``sparse_ldlt_cond``) and runs on one thread.
+  PIQP's ``kkt_solver``, ``num_threads`` and ``compute_timings`` have no counterpart: the backend
+  given to ``setup`` chooses the KKT solver (PIQP's ``sparse_ldlt_cond`` for ``SPARSE``,
+  ``dense_cholesky`` for ``DENSE``), and the solver runs on one thread.
   ``verbose`` prints PIQP's iteration table from the generated code.
   """
 

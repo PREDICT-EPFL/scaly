@@ -1,15 +1,14 @@
-"""Helpers of the dense solver that work on whole matrices. The vector helpers are in ``piqp_sparse.utils``."""
+"""Helpers of the dense backend that work on whole matrices."""
 
 from __future__ import annotations
 
 from functools import cache
-from typing import Any
 
 import numpy as np
 
 import scaly as sc
 
-from piqp_sparse.utils import I64
+from ..utils import I64
 
 
 @cache
@@ -58,16 +57,6 @@ def lower_triangular_product(M: sc.Expr, K: sc.Expr) -> sc.Expr:
   """
   _, (lower,) = sc.scan(_lower_product_row, (), (sc.broadcast(M), sc.broadcast(K)), length=M.shape[0], index=True)
   return lower
-
-
-def named(groups: list[list[str]], tree: Any) -> dict[str, sc.Expr]:
-  """The values of a loop's or a branch's nested argument, by name: ``groups`` lists the names of each group."""
-  return {name: value for names, values in zip(groups, tree) for name, value in zip(names, values)}
-
-
-def nested(groups: list[list[str]], values: dict[str, sc.Expr]) -> tuple[tuple[sc.Expr, ...], ...]:
-  """Named values in the nesting of a loop's or a branch's argument: the inverse of ``named``."""
-  return tuple(tuple(values[name] for name in names) for names in groups)
 
 
 def row(v: sc.Expr) -> sc.Expr:

@@ -6,19 +6,28 @@ import numpy as np
 
 import scaly as sc
 
-from piqp_sparse.kkt import KKTUpdateOptions
-from piqp_sparse.utils import zeros
-
-from .data import Problem
+from ..data import Problem
+from ..kkt import KKT, KKTUpdateOptions
+from ..utils import zeros
 from .utils import column, lower_triangular_product
 
 
-class KKT:
+class DenseKKT(KKT):
   """PIQP's ``dense::KKT``.
 
   Both the equality and the inequality rows are eliminated, so the matrix it factorizes is ``n x n``:
   ``P + diag(x_reg) + 1/delta * AT A + GT W^-1 G``, factored as ``L L^T`` (Eigen's ``LLT``, lower).
   """
+
+  # the field tables of KKT: what the factorization writes, what solve reads, what only setup and
+  # update write. The KKT matrix and W_delta_inv_G are rebuilt by every factorization and read by
+  # nothing else, so they are not carried.
+  factor_fields = ("m_delta", "m_z_reg_inv", "L")
+  solve_fields = ("m_delta", "m_z_reg_inv", "L")
+
+  def param_fields(self, data: Problem) -> tuple[str, ...]:
+    # without equalities PIQP leaves AT_A unallocated
+    return ("AT_A",) if data.p > 0 else ()
 
   m_delta: sc.Expr
 
@@ -102,18 +111,6 @@ class KKT:
     """
     alpha_x = alpha * x
     return alpha * (data.P_utri @ x) + (data.P_utri.T @ alpha_x - sc.diag(data.P_utri) * alpha_x)
-
-  def eval_A_xn_and_AT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    """PIQP's ``eval_A_xn_and_AT_xt``: ``(alpha_n * A xn, alpha_t * AT xt)``."""
-    if data.p == 0:
-      return zeros(0), zeros(data.n)
-    return alpha_n * (data.AT.T @ xn), alpha_t * (data.AT @ xt)
-
-  def eval_G_xn_and_GT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    """PIQP's ``eval_G_xn_and_GT_xt``: ``(alpha_n * G xn, alpha_t * GT xt)``."""
-    if data.m == 0:
-      return zeros(0), zeros(data.n)
-    return alpha_n * (data.GT.T @ xn), alpha_t * (data.GT @ xt)
 
   def update_kkt(self, data: Problem, x_reg: sc.Expr) -> None:
     """PIQP's ``update_kkt``: the lower triangle of ``P + diag(x_reg) + 1/delta * AT A + GT W^-1 G``.

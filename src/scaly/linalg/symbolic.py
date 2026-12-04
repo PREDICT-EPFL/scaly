@@ -56,21 +56,21 @@ class LDLSymbolic:
   - ``l_ptr``, ``l_rows``: the strictly lower pattern of ``L``, column by column with rows ascending.
   """
 
-  n: int
-  perm: tuple[int, ...]
-  iperm: tuple[int, ...]
-  a_ptr: tuple[int, ...]
-  a_rows: tuple[int, ...]
-  a_source: tuple[int, ...]
-  parent: tuple[int, ...]
-  postorder: tuple[int, ...]
-  l_ptr: tuple[int, ...]
-  l_rows: tuple[int, ...]
-  digest: str
+  n: int  # size of the square matrix
+  perm: tuple[int, ...]  # the ordering, perm[new] = old (PIQP's ordering.P)
+  iperm: tuple[int, ...]  # its inverse, iperm[old] = new (PIQP's ordering.P_inv)
+  a_ptr: tuple[int, ...]  # where each column of the permuted lower triangle starts, n + 1 entries
+  a_rows: tuple[int, ...]  # row of each entry of the permuted lower triangle
+  a_source: tuple[int, ...]  # position among the matrix's stored values that each permuted entry reads (the inverse of PIQP's PKi)
+  parent: tuple[int, ...]  # elimination tree: the parent of each column, -1 at a root (PIQP's etree)
+  postorder: tuple[int, ...]  # the columns in an order where each comes after its descendants in the tree
+  l_ptr: tuple[int, ...]  # where each column of L starts, n + 1 entries (PIQP's L_cols)
+  l_rows: tuple[int, ...]  # row of each entry of L below the diagonal (PIQP's L_ind)
+  digest: str  # hash of the tables, the key two equal analyses share
 
   @property
   def col_counts(self) -> tuple[int, ...]:
-    """Entries of each column of ``L`` below the diagonal."""
+    """Entries of each column of ``L`` below the diagonal (PIQP's ``L_nnz``)."""
     return tuple(self.l_ptr[j + 1] - self.l_ptr[j] for j in range(self.n))
 
   @property

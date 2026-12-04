@@ -1,4 +1,8 @@
-"""PIQP 0.7.0 itself, through the C interface of the library the ``scaly-piqp`` plugin vendors: the reference the generated solver is compared with."""
+"""PIQP 0.7.0 itself, through the C interface of the library the ``scaly-piqp`` plugin vendors: the reference the generated solver is compared with.
+
+``solve`` runs PIQP's sparse interface, the reference of the ``SPARSE`` backend, and ``solve_dense``
+its dense interface, the reference of ``DENSE``.
+"""
 
 from __future__ import annotations
 
@@ -21,7 +25,8 @@ _int = ctypes.c_int
 _float = ctypes.c_double
 _ptr = ctypes.POINTER(_float)
 # piqp_kkt_solver in piqp_typedef.h: the full KKT system, the one with every constraint eliminated,
-# and the block factorization by stages of examples/piqp_multistage.
+# the block factorization by stages of examples/piqp_multistage, and the dense Cholesky factorization.
+DENSE_CHOLESKY = 0
 SPARSE_LDLT = 1
 SPARSE_LDLT_COND = 4
 SPARSE_MULTISTAGE = 5
@@ -87,6 +92,12 @@ class _Settings(ctypes.Structure):
   _fields_ = _SETTINGS
 
 
+class _DataDense(ctypes.Structure):
+  """``piqp_data_dense``: the matrices are row-major arrays, as the C interface maps them."""
+
+  _fields_ = [("n", _int), ("p", _int), ("m", _int), *((name, _ptr) for name in ("P", "c", "A", "b", "G", "h_l", "h_u", "x_l", "x_u"))]
+
+
 _INFO = [
   ("status", _int),
   ("iter", _int),
@@ -126,6 +137,8 @@ def _library() -> ctypes.CDLL:
   lib = ctypes.CDLL(str(lib_dir / names.get(sys.platform, "libpiqpc.so")))
   lib.piqp_set_default_settings_sparse.argtypes = [ctypes.POINTER(_Settings)]
   lib.piqp_setup_sparse.argtypes = [ctypes.POINTER(ctypes.POINTER(_Workspace)), ctypes.POINTER(_Data), ctypes.POINTER(_Settings)]
+  lib.piqp_set_default_settings_dense.argtypes = [ctypes.POINTER(_Settings)]
+  lib.piqp_setup_dense.argtypes = [ctypes.POINTER(ctypes.POINTER(_Workspace)), ctypes.POINTER(_DataDense), ctypes.POINTER(_Settings)]
   lib.piqp_solve.argtypes = [ctypes.POINTER(_Workspace)]
   lib.piqp_solve.restype = _int
   lib.piqp_cleanup.argtypes = [ctypes.POINTER(_Workspace)]
@@ -212,19 +225,71 @@ def solve(
   )
   native = _Settings()
   lib.piqp_set_default_settings_sparse(ctypes.byref(native))
+  _copy_settings(settings, native, kkt_solver, compute_timings)
+  return _run(lib, lib.piqp_setup_sparse, data, native)
+
+
+def solve_dense(
+  P: Any,
+  c: Any,
+  A: Any = None,
+  b: Any = None,
+  G: Any = None,
+  h_l: Any = None,
+  h_u: Any = None,
+  x_l: Any = None,
+  x_u: Any = None,
+  settings: Settings | None = None,
+  compute_timings: bool = False,
+) -> ReferenceResult:
+  """Set up and solve one QP with PIQP's dense interface and its ``dense_cholesky`` KKT solver. Only the upper triangle of ``P`` is read."""
+  settings = settings or Settings()
+  lib = _library()
+  keep: list[Any] = []
+  dense = lambda M: None if M is None else (M.toarray() if hasattr(M, "toarray") else np.asarray(M, dtype=np.float64))  # noqa: E731
+  P, A, G = dense(P), dense(A), dense(G)
+  # an empty array is passed as a null pointer
+  array = lambda M: None if M is None or np.size(M) == 0 else _vector(np.ascontiguousarray(M).ravel(), keep)  # noqa: E731
+  n = P.shape[0]
+  data = _DataDense(
+    n,
+    0 if A is None else A.shape[0],
+    0 if G is None else G.shape[0],
+    array(P),
+    array(c),
+    array(A),
+    array(b),
+    array(G),
+    array(h_l),
+    array(h_u),
+    array(x_l),
+    array(x_u),
+  )
+  native = _Settings()
+  lib.piqp_set_default_settings_dense(ctypes.byref(native))
+  _copy_settings(settings, native, DENSE_CHOLESKY, compute_timings)
+  return _run(lib, lib.piqp_setup_dense, data, native)
+
+
+def _copy_settings(settings: Settings, native: _Settings, kkt_solver: int, compute_timings: bool) -> None:
+  """``settings`` into PIQP's C settings, which spell ``max_factor_retries`` as ``max_factor_retires``."""
   for field in fields(settings):
     if field.name != "verbose":
-      setattr(native, field.name, getattr(settings, field.name))
+      setattr(native, "max_factor_retires" if field.name == "max_factor_retries" else field.name, getattr(settings, field.name))
   native.kkt_solver = kkt_solver
   native.compute_timings = int(compute_timings)
   native.verbose = int(settings.verbose)
+
+
+def _run(lib: ctypes.CDLL, setup: Any, data: Any, native: _Settings) -> ReferenceResult:
+  """PIQP's setup and solve, and its result and iteration table."""
   workspace = ctypes.POINTER(_Workspace)()
-  log = ""
   with _captured_stdout() as captured:
-    lib.piqp_setup_sparse(ctypes.byref(workspace), ctypes.byref(data), ctypes.byref(native))
+    setup(ctypes.byref(workspace), ctypes.byref(data), ctypes.byref(native))
     status = Status(lib.piqp_solve(workspace))
   log = captured.read()
   result = workspace.contents.result.contents
+  n = data.n
   sizes = {"x": n, "y": data.p, "z_l": data.m, "z_u": data.m, "z_bl": n, "z_bu": n, "s_l": data.m, "s_u": data.m, "s_bl": n, "s_bu": n}
   variables = {name: np.ctypeslib.as_array(getattr(result, name), shape=(size,)).copy() if size else np.zeros(0) for name, size in sizes.items()}
   info = {name: getattr(result.info, name) for name, _ in _INFO}
