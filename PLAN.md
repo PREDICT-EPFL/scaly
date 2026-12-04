@@ -67,7 +67,7 @@ Hessian time for 6.
 - [x] Confirm the three producer cases and the invariant-view case fail on the starting tree.
 - [x] Record three baseline lowering runs, a profile, and Unbumpercars fusion/copy counts.
 - [x] Stage nontrivial work when consumers add loop axes, and leave invariant views inline.
-- [ ] Partition static SELECT conditions together, respecting unreachable branches.
+- [x] Partition static SELECT conditions together, respecting unreachable branches.
 - [ ] Check perturbations, record after measurements and profile, and run the assigned checks.
 - [ ] Commit each verified step and hand off the branch to the coordinator.
 

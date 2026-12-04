@@ -528,7 +528,8 @@ class _Rangeify:
     dest, position, value, *loops = node.args
     if unit := {r: const(0) for r in loops if length(domain_of(r)) == 1}:
       moved = substitute(node, unit, memo=self.memo)
-      return self.split(store(dest, moved.args[1], moved.args[2], [r for r in loops if r not in unit]))
+      node = store(dest, moved.args[1], moved.args[2], [r for r in loops if r not in unit])
+      dest, position, value, *loops = node.args
     # Store removal needs an affine write box to inline predicates at their reads.
     if node.dtype == dtypes.bool_:
       return node
@@ -586,22 +587,61 @@ class _Rangeify:
       if not atoms or n is None or n > _TABULATE_LIMIT:
         continue
       grid = np.arange(n)
-      data = [np.broadcast_to(evaluate(a, {r: grid}), (n,)).astype(np.int64) for a in atoms]
-      predicates = [a.args[0] for a in reversed(scalar_nodes) if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0])]
+      predicates = {
+        a.args[0]: np.broadcast_to(evaluate(a.args[0], {r: grid}), (n,))
+        for a in reversed(scalar_nodes)
+        if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0])
+      }
       if predicates:
-        membership = np.broadcast_to(evaluate(predicates[0], {r: grid}), (n,))
-        if membership.all() or not membership.any():
-          return self.split(substitute(node, {predicates[0]: const(bool(membership.all()), dtypes.bool_)}, memo=self.memo))
-        if not keep_box:
-          out = dest
-          for selected in (False, True):
-            entries = np.flatnonzero(membership == selected)
-            if not len(entries):
+        active = {a: np.ones(n, dtype=bool) for a in (position, value, *pointers)}
+        reached: dict[RangeNode, np.ndarray] = {}
+        for a in reversed(scalar_nodes):
+          if (mask := active.pop(a, None)) is None or not mask.any():
+            continue
+          if a in predicates:
+            reached[a] = reached.get(a, np.zeros(n, dtype=bool)) | mask
+            continue
+          if a.op == ProgramOp.SELECT and a.args[0] in predicates:
+            cond, yes, no = a.args
+            reached[cond] = reached.get(cond, np.zeros(n, dtype=bool)) | mask
+            children = ((yes, mask & predicates[cond]), (no, mask & ~predicates[cond]))
+          else:
+            children = ((arg, mask) for arg in (() if a.op == RangeOp.STORE else a.args[:1] if a.op == RangeOp.REDUCE else a.args))
+          for arg, selected in children:
+            active[arg] = active.get(arg, np.zeros(n, dtype=bool)) | selected
+        pieces = [(grid, {})]
+        for cond, membership in predicates.items():
+          if cond not in reached:
+            continue
+          partitioned = []
+          for entries, mapping in pieces:
+            relevant = reached[cond][entries]
+            if not relevant.any():
+              partitioned.append((entries, mapping))
               continue
-            piece = self.range(Dense(len(entries)))
-            moved = substitute(node, {r: from_box(entries, (piece,))}, memo=self.memo)
-            out = self.split(store(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
+            choices = membership[entries][relevant]
+            if choices.all() or not choices.any():
+              partitioned.append((entries, {**mapping, cond: const(bool(choices.all()), dtypes.bool_)}))
+              continue
+            selected = relevant & membership[entries]
+            for choice in (False, True):
+              partitioned.append((entries[selected == choice], {**mapping, cond: const(choice, dtypes.bool_)}))
+          pieces = partitioned
+        if len(pieces) == 1:
+          if pieces[0][1]:
+            return self.split(substitute(node, pieces[0][1], memo=self.memo))
+        elif not keep_box:
+          out = dest
+          for entries, mapping in pieces:
+            if len(entries) > 1:
+              piece = self.range(Dense(len(entries)))
+              mapping[r], kept = from_box(entries, (piece,)), [piece if q is r else q for q in loops]
+            else:
+              mapping[r], kept = const(int(entries[0])), [q for q in loops if q is not r]
+            moved = substitute(node, mapping, memo=self.memo)
+            out = self.split(store(out, moved.args[1], moved.args[2], kept))
           return out
+      data = [np.broadcast_to(evaluate(a, {r: grid}), (n,)).astype(np.int64) for a in atoms]
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
         continue
       if (tile := periodic(np.stack(data))) is not None and tile[2] > 1 and tile[1] - tile[0] >= n * 0.75:
