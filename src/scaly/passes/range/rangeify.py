@@ -479,7 +479,7 @@ class _Rangeify:
     node = self.simplify(node)
     dest, position, value, *loops = node.args
     if unit := {r: const(0) for r in loops if length(domain_of(r)) == 1}:
-      moved = substitute(node, unit)
+      moved = substitute(node, unit, memo=self.memo)
       return self.split(store(dest, moved.args[1], moved.args[2], [r for r in loops if r not in unit]))
     # Store removal needs an affine write box to inline predicates at their reads.
     if node.dtype == dtypes.bool_:
@@ -517,11 +517,11 @@ class _Rangeify:
           continue
         moved = RangeNode(
           RangeOp.REDUCE,
-          (*(substitute(a, {q: at}) for a in reduction.args[:2]), *(piece if r is q else r for r in reduction.args[2:])),
+          (*(substitute(a, {q: at}, memo=self.memo) for a in reduction.args[:2]), *(piece if r is q else r for r in reduction.args[2:])),
           reduction.attrs,
           dtype=reduction.dtype,
         )
-        return self.split(substitute(node, {reduction: moved}))
+        return self.split(substitute(node, {reduction: moved}, memo=self.memo))
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args[:1] if n.op == RangeOp.REDUCE else n.args)
     scalar_nodes += toposort(pointers)
     buffer = dest
@@ -543,7 +543,7 @@ class _Rangeify:
       if predicates:
         membership = np.broadcast_to(evaluate(predicates[0], {r: grid}), (n,))
         if membership.all() or not membership.any():
-          return self.split(substitute(node, {predicates[0]: const(bool(membership.all()), dtypes.bool_)}))
+          return self.split(substitute(node, {predicates[0]: const(bool(membership.all()), dtypes.bool_)}, memo=self.memo))
         if not keep_box:
           out = dest
           for selected in (False, True):
@@ -551,7 +551,7 @@ class _Rangeify:
             if not len(entries):
               continue
             piece = self.range(Dense(len(entries)))
-            moved = substitute(node, {r: from_box(entries, (piece,))})
+            moved = substitute(node, {r: from_box(entries, (piece,))}, memo=self.memo)
             out = self.split(store(out, moved.args[1], moved.args[2], [piece if q is r else q for q in loops]))
           return out
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
@@ -568,7 +568,7 @@ class _Rangeify:
           else:
             piece = self.range(Dense(hi - lo))
             at, replacement = piece + lo, [piece]
-          moved = substitute(node, {r: at})
+          moved = substitute(node, {r: at}, memo=self.memo)
           kept = [q for loop in loops for q in (replacement if loop is r else [loop])]
           out = self.split(store(out, moved.args[1], moved.args[2], kept))
         return out
@@ -589,7 +589,7 @@ class _Rangeify:
           at, kept = piece + start, [piece if q is r else q for q in loops]
         else:
           at, kept = const(start), [q for q in loops if q is not r]
-        moved = substitute(node, {r: at})
+        moved = substitute(node, {r: at}, memo=self.memo)
         out = self.split(store(out, moved.args[1], moved.args[2], kept))
       return out
     return node
