@@ -17,7 +17,7 @@ substitutions (first commit) brings it to 4.0 s (4.2×). The rest: duplicate cal
 | --- | --- | --- | --- |
 | A. Honest `inline_stores` cost | 6 | `src/scaly/passes/range/inline_stores.py`, `tests/passes/range/test_inline_stores.py` | merged (`8ef6bb43`); the agent dropped twice on provider errors, so the coordinator ran its suites |
 | C. Callee graph table, hints on graphs, renamed inlines | 1 (rangeified once), 2, 3, 7 | `rangeify.py` (`run`'s return, `control`, `nested`), `ir/range.py`, `ir/range_spec.py`, `passes/range/__init__.py`, `schedule.py`, `expand.py`, `bufferize.py`, `tests/passes/range/test_callee_graphs.py`, tests that put hints on stores | merged (`487314d9`); the agent dropped twice on provider errors, so the coordinator ran its suites |
-| B. `ending_ranges`, view hoisting, one-pass `split` | 1 (time), 4, 5 | `rangeify.py` (`run`'s staging rule, `nested`'s invariants, `split`), `tests/passes/range/test_rangeify.py` | after C merges (shares `run` and `nested`) |
+| B. `ending_ranges`, view hoisting, one-pass `split` | 1 (time), 4, 5 | `rangeify.py` (`run`'s staging rule, `nested`'s invariants, `split`), `tests/passes/range/test_rangeify.py` | running: gpt-6.1-sol, thread "Fusion boundaries and one-pass split (#570 part B)", worktree from `384ff849`, started 2026-12-04 |
 
 Failing tests already on the branch:
 - `test_callee_graphs.py`: forward helper rangeified once (1), one graph per key and nested graphs
