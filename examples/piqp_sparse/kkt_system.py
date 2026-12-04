@@ -19,7 +19,6 @@ from .variables import Variables
 class KKTSystem:
   """PIQP's ``KKTSystem``."""
 
-  m_rho: sc.Expr | None = None
   m_delta: sc.Expr | None = None
 
   P_diag: sc.Expr | None = None
@@ -48,7 +47,6 @@ class KKTSystem:
     """PIQP's ``init`` without ``init_kkt_solver``: the sparse solver's factorization is generated, not chosen at setup."""
     # PIQP leaves these unset until update_scalings_and_factor writes them. The factorization loop
     # in solve carries them, so they need a starting value; it is never read.
-    self.m_rho = sc.const(0.0)
     self.m_delta = sc.const(0.0)
     self.use_iterative_refinement = const_bool(False)
 
@@ -88,7 +86,6 @@ class KKTSystem:
     ``kkt_solver`` is PIQP's ``kkt_solver`` member. Returns whether the factorization succeeded.
     """
     # PIQP's m_z_reg_iter_ref is work_z's memory: z_reg with the static regularization
-    self.m_rho = rho
     self.m_delta = delta
     self.m_s_l = vars.s_l
     self.m_s_u = vars.s_u

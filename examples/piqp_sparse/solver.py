@@ -332,7 +332,6 @@ _CARRY: dict[str, tuple[str, ...]] = {
   "delta_vars": _VARIABLES,
   "solver_vars": ("cert_c_x", "cert_dual_lin", "prox_c_x", "prox_dual_lin", "delta_c_x", "delta_dual_lin", "enable_iterative_refinement"),
   "kkt_system": (
-    "m_rho",
     "m_delta",
     "m_s_l",
     "m_s_u",
@@ -592,7 +591,6 @@ def _factorize(problem: Problem, result: Result, solver_vars: SolverVars, kkt_sy
     },
     # what KKTSystem.update_scalings_and_factor writes
     {
-      "kkt_system_m_rho": kkt_system.m_rho,
       "kkt_system_m_delta": kkt_system.m_delta,
       "m_s_l": kkt_system.m_s_l,
       "m_s_u": kkt_system.m_s_u,
@@ -645,7 +643,7 @@ def _factorize(problem: Problem, result: Result, solver_vars: SolverVars, kkt_sy
 
   # the last carry back into the objects
   (factorized, info.rho, info.delta, solver_vars.enable_iterative_refinement, info.factor_retries, info.reg_limit, info.status), system_a, system_b, kkt_fields = carry_values
-  kkt_system.m_rho, kkt_system.m_delta, kkt_system.m_s_l, kkt_system.m_s_u, kkt_system.m_s_bl, kkt_system.m_s_bu, kkt_system.m_z_l_inv = system_a
+  kkt_system.m_delta, kkt_system.m_s_l, kkt_system.m_s_u, kkt_system.m_s_bl, kkt_system.m_s_bu, kkt_system.m_z_l_inv = system_a
   (kkt_system.m_z_u_inv, kkt_system.m_z_bl_inv, kkt_system.m_z_bu_inv, kkt_system.m_x_reg, kkt_system.m_z_reg, kkt_system.work_z, kkt_system.use_iterative_refinement) = system_b
   kkt.m_delta, kkt.m_z_reg_inv, kkt.GT_W_delta_inv_G, kkt.LT, kkt.D, kkt.D_inv = kkt_fields
 
@@ -660,7 +658,7 @@ def _factor(carry: tuple, params: tuple, problem: Problem, result: Result, kkt_s
   """The loop's body: the scalings of the iterate and the factorization, then the retry if it failed."""
   (_, rho, delta, enable_iterative_refinement, factor_retries, reg_limit, status), system_a, system_b, kkt_fields = carry
   (P_utri, GT, x_b_scaling, P_diag, AT_A), (s_l, s_u, s_bl, s_bu, z_l, z_u, z_bl, z_bu) = params
-  m_rho, m_delta, m_s_l, m_s_u, m_s_bl, m_s_bu, m_z_l_inv = system_a
+  m_delta, m_s_l, m_s_u, m_s_bl, m_s_bu, m_z_l_inv = system_a
   m_z_u_inv, m_z_bl_inv, m_z_bu_inv, m_x_reg, m_z_reg, work_z, use_iterative_refinement = system_b
   kkt_m_delta, m_z_reg_inv, GT_W_delta_inv_G, LT, D, D_inv = kkt_fields
 
@@ -670,7 +668,6 @@ def _factor(carry: tuple, params: tuple, problem: Problem, result: Result, kkt_s
   system = with_values(
     kkt_system,
     P_diag=P_diag,
-    m_rho=m_rho,
     m_delta=m_delta,
     m_s_l=m_s_l,
     m_s_u=m_s_u,
@@ -704,7 +701,7 @@ def _factor(carry: tuple, params: tuple, problem: Problem, result: Result, kkt_s
 
   return (
     (factorized, rho, delta, enable_iterative_refinement, factor_retries, reg_limit, status),
-    (system.m_rho, system.m_delta, system.m_s_l, system.m_s_u, system.m_s_bl, system.m_s_bu, system.m_z_l_inv),
+    (system.m_delta, system.m_s_l, system.m_s_u, system.m_s_bl, system.m_s_bu, system.m_z_l_inv),
     (system.m_z_u_inv, system.m_z_bl_inv, system.m_z_bu_inv, system.m_x_reg, system.m_z_reg, system.work_z, system.use_iterative_refinement),
     (solver.m_delta, solver.m_z_reg_inv, solver.GT_W_delta_inv_G, solver.LT, solver.D, solver.D_inv),
   )
