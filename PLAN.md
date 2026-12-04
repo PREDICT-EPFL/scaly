@@ -57,6 +57,16 @@ Hessian time for 6.
 4. **`bufferize` gives each inline site fresh private names.** Before inlining a graph, it renames
    the graph's private buffers to names allocated in the caller's scope, once per call or loop
    node, so that the hoisted prologue and the body share them and two sites never share one.
+5. **A store reading a call whose callee is a scalar kernel does not vectorize.** The old
+   eligibility walk saw the raw template's `SPARSE_CONTRACT` and kept such stores scalar; the
+   expanded template no longer contains it, so `_vectorize` now asks the template's
+   `scalar_kernel` instead. Without this, a layout copy after a call to a sparse callee
+   vectorized and `fold_reorders` could not fold it
+   (`test_layout_copies_move_into_the_expanded_callee_they_feed[csr]` under `--range-ir`).
+   Alternative: keep each callee's rangeify-stage graph for the walk, a second lookup.
+6. **`inline_stores` prices the substituted read** (part A). `_cost` counts the index arithmetic
+   `_read` generates, excluding the consumer's own position, takes the highest cost among the
+   reads, and keeps `_MEMORY_COST` at 4. The `once` rule still bypasses costing.
 
 ## Left out
 

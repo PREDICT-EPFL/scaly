@@ -602,6 +602,8 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
       pending.extend(n.args)
       if n.attrs.get("pure") and templates is not None:
         g = templates(n.attrs["callee"])
+        if g.scalar_kernel:
+          return False
         pending.extend((*g.hoisted, *g.stores))
     return value.dtype.is_floating
 
