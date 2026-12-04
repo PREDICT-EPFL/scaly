@@ -54,9 +54,7 @@ class _Scope:
   staged: dict[RangeNode, ProgramNode] = field(default_factory=dict)
 
 
-def bufferize(
-  stages: Sequence[RangeNode], names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder | None = None
-) -> list[ProgramNode]:
+def bufferize(stages: Sequence[RangeNode], names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder) -> list[ProgramNode]:
   """The statements that run ``stages`` and every stage they read, given the parameter ``buffers`` by name."""
   return _Bufferize(names, buffers, lanes=lanes).run(stages)
 
@@ -67,9 +65,9 @@ def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
 
 
 class _Bufferize:
-  def __init__(self, names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder | None = None, lane_mode: bool = False) -> None:
+  def __init__(self, names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder, lane_mode: bool = False) -> None:
     self.names, self.buffers = names, dict(buffers)
-    self.lanes = LaneBuilder(names) if lanes is None else lanes
+    self.lanes = lanes
     self.active: RangeNode | None = None
     self.lane_mode = lane_mode
     self.scalars = ScalarNameAllocator(names)

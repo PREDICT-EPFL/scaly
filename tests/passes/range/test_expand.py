@@ -15,7 +15,9 @@ from scaly.ir.types import dtypes
 from scaly.passes.range.expand import expand_unroll
 from scaly.passes.range.schedule import ScheduleTarget, schedule
 from scaly.passes.range import symbolic
+from scaly.passes.program.vector import LaneBuilder
 from scaly.passes.range import lower_function_range
+from scaly.utils.names import NameScope
 from tests.linalg.test_sparse import _pattern, _symmetric, _values
 from tests.linalg.test_sparse_unrolled import _results, _routine, _stage_matrix
 from tests.linalg.test_symbolic import _banded
@@ -66,7 +68,7 @@ def test_a_constant_zero_mask_expands_even_when_the_axis_fits_vectors() -> None:
   x = r.param("x", 8, dtypes.float64, "input")
   value = r.alu(ProgramOp.SELECT, axis < 3, r.index(x, axis), r.const(0.0, dtypes.float64))
   root = r.stage(r.param("y", 8, dtypes.float64, "output"), axis, value, (axis,))
-  (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=4)))
+  (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=4), names=NameScope()))
   verify_range((expanded,), spec_expanded)
   assert all(not n.args[3:] for n in r.toposort((expanded,)) if n.op == r.RangeOp.STAGE)
 
@@ -131,7 +133,7 @@ def test_the_budget_counts_reduction_work_at_every_output_point() -> None:
     value = r.alu(ProgramOp.SIN, value)
   value = r.alu(ProgramOp.SELECT, inner < 15, value, r.const(0.0, dtypes.float64))
   root = r.stage(r.param("y", 3, dtypes.float64, "output"), outer, r.reduce("add", value, (inner,)), (outer,))
-  (scheduled,) = schedule((root,), ScheduleTarget(vector_width=4, scalarize_budget=200))
+  (scheduled,) = schedule((root,), ScheduleTarget(vector_width=4, scalarize_budget=200), names=NameScope())
   assert scheduled.args[3].attrs["axis_type"] == r.AxisType.LOOP
   assert scheduled.args[2].args[2].attrs["axis_type"] == r.AxisType.REDUCE
 
@@ -155,17 +157,16 @@ def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
     inner = r.range_(2, r.Dense(cols), axis_type=r.AxisType.REDUCE)
     value = r.alu(ProgramOp.MUL, r.index(source, outer * cols + inner), r.const(2.0, dtypes.float64))
     root = r.stage(r.param("y", rows, dtypes.float64, "output"), outer, r.reduce("add", value, (inner,)), (outer,))
-    (scheduled,) = schedule((root,), ScheduleTarget(vector_width=1))
+    (scheduled,) = schedule((root,), ScheduleTarget(vector_width=1), names=NameScope())
     assert not any(n.attrs.get("axis_type") == r.AxisType.UNROLL for n in r.toposort((scheduled,)))
 
   forced = r.RangeNode(root.op, root.args, {"lowering": "scalar"}, dtype=root.dtype)
-  assert any(n.op == r.RangeOp.CALL for n in r.toposort(expand_unroll(schedule((forced,), ScheduleTarget(vector_width=1)))))
+  assert any(n.op == r.RangeOp.CALL for n in r.toposort(expand_unroll(schedule((forced,), ScheduleTarget(vector_width=1), names=NameScope()))))
 
 
 def test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit(tmp_path) -> None:
   from scaly.ir import program as p
   from scaly.passes.range.bufferize import bufferize
-  from scaly.utils.names import NameScope
   from tests.codegen.test_float32 import _run_raw
 
   for size, compressed in ((2048, False), (2049, False), (2049, True)):
@@ -177,11 +178,11 @@ def test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit(tmp_
     else:
       value = r.alu(ProgramOp.SIN, r.index(x, axis))
     root = r.stage(y, axis, value, (axis,))
-    (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=1)))
+    (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=1), names=NameScope()))
     verify_range((expanded,), spec_expanded)
     assert bool(expanded.args[3:]) == (size > 2048)
     params = [p.buffer("x", dtypes.float64, (size,)), p.buffer("y", dtypes.float64, (size,))]
-    body = bufferize((expanded,), NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+    body = bufferize((expanded,), (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
     program = p.program([p.proc("bounded", params, body)])
     values, actual = np.linspace(-1, 1, size), np.empty(size)
     directory = tmp_path / f"{size}-{compressed}"
@@ -212,7 +213,7 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   )
   axis = r.range_(6, r.Dense(2048))
   root = r.stage(r.param("y", 2048, dtypes.float64, "output"), axis, r.index(call, axis), (axis,))
-  (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=1)))
+  (expanded,) = expand_unroll(schedule((root,), ScheduleTarget(vector_width=1), names=NameScope()))
   verify_range((expanded,), spec_expanded)
   (call,) = [n for n in r.toposort((expanded,)) if n.op == r.RangeOp.CALL]
   assert [bool(g.stages[0].args[3:]) for g in call.attrs["branches"]] == [False, False, False, False, True]
@@ -222,7 +223,6 @@ def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
   from scaly.codegen.c import _render_raw_callee
   from scaly.ir import program as p
   from scaly.passes.range.bufferize import bufferize
-  from scaly.utils.names import NameScope
 
   roots, params = [], []
   for j in range(9):
@@ -263,13 +263,15 @@ def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
     root = r.stage(y, out, r.index(call, out), (out,))
     roots.append(r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=root.dtype))
     params.extend((p.buffer(f"x{j}", dtypes.float64, (12,)), p.buffer(f"y{j}", dtypes.float64, (12,))))
-  scheduled = schedule(roots, ScheduleTarget(vector_width=4))
+  scheduled = schedule(roots, ScheduleTarget(vector_width=4), names=NameScope())
   expanded = expand_unroll(scheduled)
   verify_range(expanded, spec_expanded)
   maps = [n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL]
   assert [n.attrs["range"].attrs["axis_type"] for n in maps] == [r.AxisType.VECTOR] * 8 + [r.AxisType.LOOP]
   assert [bool(n.attrs["body"].stages[0].args[3:]) for n in maps] == [False] * 8 + [True]
-  body = bufferize(expanded, NameScope(buf.attrs["name"] for buf in params), {buf.attrs["name"]: buf for buf in params})
+  body = bufferize(
+    expanded, (scope := NameScope(buf.attrs["name"] for buf in params)), {buf.attrs["name"]: buf for buf in params}, lanes=LaneBuilder(scope)
+  )
   _render_raw_callee(p.proc("many", params, body), dialect="gnu", vector_libm="glibc")
 
 

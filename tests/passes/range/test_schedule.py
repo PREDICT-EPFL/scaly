@@ -15,7 +15,9 @@ from scaly.passes.lowering import main_proc
 from scipy import sparse
 from scaly.ir.expr import ExprOp
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
+from scaly.passes.program.vector import LaneBuilder
 from scaly.passes.range import lower_function_range
+from scaly.utils.names import NameScope
 from tests.passes.lowering.test_schedule import _function
 from tests.passes.lowering.test_fusion import _check, _function as _named_function, _privates
 from tests.passes.range.counting import executed
@@ -221,7 +223,6 @@ def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes)
   from scaly.ir import range as r
   from scaly.passes.range.bufferize import bufferize
   from scaly.passes.range.schedule import ScheduleTarget, schedule
-  from scaly.utils.names import NameScope
   from tests.codegen.test_float32 import _run_raw
 
   dtype = sc.dtypes.float64
@@ -233,7 +234,9 @@ def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes)
   root = r.stage(y, at, r.alu(ProgramOp.MUL, invariant, r.index(x, at)), (outer, inner))
   root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=dtype)
   params = [p.buffer("x", dtype, (35,)), p.buffer("y", dtype, (35,))]
-  body = bufferize(schedule([root], ScheduleTarget(vector_width=lanes)), NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  scope = NameScope(("x", "y"))
+  stages = schedule([root], ScheduleTarget(vector_width=lanes), names=scope)
+  body = bufferize(stages, scope, dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
   program = p.program([p.proc("table_read", params, body)])
   (outer_loop,) = [n for n in body if n.op == ProgramOp.FOR]
   table_read = next(n for n in outer_loop.args[1:] if any(a.op == ProgramOp.SIN for a in walk_program(n)))
@@ -247,7 +250,6 @@ def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes)
 def test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body(tmp_path):
   from scaly.ir import range as r
   from scaly.passes.range.bufferize import bufferize
-  from scaly.utils.names import NameScope
   from tests.codegen.test_float32 import _run_raw
 
   dtype = sc.dtypes.float64
@@ -258,7 +260,7 @@ def test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body(tmp_path):
   read = r.index(r.table(np.array([3.0, 7.0])), at)
   root = r.stage(y, row, r.reduce("add", r.alu(ProgramOp.MUL, r.index(x, k), read), (k,)), (row,))
   params = [p.buffer("x", dtype, (2,)), p.buffer("y", dtype, (3,))]
-  body = bufferize([root], NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  body = bufferize([root], (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
   program = p.program([p.proc("empty_row", params, body)])
   table = next(n.attrs["name"] for n in body if n.op == ProgramOp.BUFFER and n.dtype.is_floating)
   (outer,) = [n for n in body if n.op == ProgramOp.FOR]
@@ -274,7 +276,6 @@ def test_translated_boxes_preserve_shared_scalar_work(tmp_path, monkeypatch):
   from scaly.ir import range as r
   from scaly.passes.range.bufferize import bufferize
   from scaly.passes.range.schedule import ScheduleTarget, schedule
-  from scaly.utils.names import NameScope
   from tests.codegen.test_float32 import _run_raw
 
   counts = []
@@ -300,11 +301,11 @@ def test_translated_boxes_preserve_shared_scalar_work(tmp_path, monkeypatch):
 
     with monkeypatch.context() as patch:
       patch.setattr(r.RangeNode, "__new__", staticmethod(counted))
-      stages = schedule([root], ScheduleTarget(vector_width=1))
+      stages = schedule([root], ScheduleTarget(vector_width=1), names=NameScope())
     counts.append(count)
   assert counts[1] <= 2 * counts[0]
   params = [p.buffer("x", sc.dtypes.float64, (16,)), p.buffer("y", sc.dtypes.float64, (16,))]
-  body = bufferize(stages, NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  body = bufferize(stages, (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
   program = p.program([p.proc("translated_boxes", params, body)])
   values, actual = np.arange(16.0) * 0.25, np.empty(16)
   expected = values.copy()

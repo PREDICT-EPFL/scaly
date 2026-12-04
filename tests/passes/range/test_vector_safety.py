@@ -5,7 +5,9 @@ import pytest
 
 import scaly as sc
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
+from scaly.passes.program.vector import LaneBuilder
 from scaly.passes.range import lower_function_range
+from scaly.utils.names import NameScope
 from tests.codegen.test_float32 import _run_raw
 
 
@@ -73,7 +75,6 @@ def test_shared_stage_nests_choose_one_vector_axis(tmp_path):
   from scaly.passes.range.bufferize import bufferize
   from scaly.passes.range.expand import expand_unroll
   from scaly.passes.range.schedule import ScheduleTarget, schedule
-  from scaly.utils.names import NameScope
 
   dtype = sc.dtypes.float64
   x, y = r.param("x", 45, dtype, "input"), r.param("y", 81, dtype, "output")
@@ -86,9 +87,9 @@ def test_shared_stage_nests_choose_one_vector_axis(tmp_path):
   updated = r.stage(initial, position, total, (i, j))
   root = r.stage(y, position, r.index(updated, position), (i, j))
   root = r.RangeNode(root.op, root.args, {"auto_scalarize": False}, dtype=dtype)
-  stages = expand_unroll(schedule([root], ScheduleTarget(vector_width=4)))
+  stages = expand_unroll(schedule([root], ScheduleTarget(vector_width=4), names=NameScope()))
   params = [p.buffer("x", dtype, (45,)), p.buffer("y", dtype, (81,))]
-  statements = bufferize(stages, NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  statements = bufferize(stages, (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
   program = p.program([p.proc("kernel", params, statements)])
   for chunk in (n for n in walk_program(program) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs):
     assert not any(n.op == ProgramOp.FOR and "vector_helper" in n.attrs for n in walk_program(chunk.args[1]))

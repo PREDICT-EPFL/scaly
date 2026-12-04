@@ -58,9 +58,9 @@ class ScheduleTarget:
   unroll_budget: int = 256
 
 
-def schedule(stages: Sequence[RangeNode], target: ScheduleTarget, *, names: NameScope | None = None) -> list[RangeNode]:
+def schedule(stages: Sequence[RangeNode], target: ScheduleTarget, *, names: NameScope) -> list[RangeNode]:
   """``stages`` with each range given the axis type ``target`` favours."""
-  return _contractions(_affine_nests(_vectorize(_unroll(stages, target), target), target), target, NameScope() if names is None else names)
+  return _contractions(_affine_nests(_vectorize(_unroll(stages, target), target), target), target, names)
 
 
 def _affine_nests(stages: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
