@@ -31,9 +31,9 @@ def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None
   supports = {}
   init, run = _Rangeify.__init__, _Rangeify.run
 
-  def construct(self, *args, argument_support=None, varying=None, **kwargs):
-    supports[id(self)] = argument_support, varying
-    init(self, *args, argument_support=argument_support, varying=varying, **kwargs)
+  def construct(self, *args, **kwargs):
+    supports[id(self)] = kwargs.get("argument_support"), kwargs.get("varying")
+    init(self, *args, **kwargs)
 
   def spy(self, names, exprs=None, layouts=None):
     if exprs is None:
