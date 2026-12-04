@@ -171,7 +171,15 @@ https://github.com/PREDICT-EPFL/scaly/issues/570. Part 7 made `mapped_support_gr
   #560's acceptance line now says so.
 - Example 3's timing pin (fixed 8 lanes matching native 8 lanes) cannot be measured with AVX-512
   off, where 8 lanes are two 256-bit halves on both branches; the maintainer accepted it as not
-  measurable. Its schedule pin holds.
+  measurable. Its schedule pin holds. The same holds for example 2's absolute "near or below 18 µs"
+  (an 8-lane AVX-512 figure): mapped matvec measures 30.7 µs at 4 lanes against 26.5 µs on main, so
+  its within-2× pin passes and the absolute figure is accepted as not measurable on the same grounds.
+- The cross-review found two reduction bugs, both fixed with tests at widths 1, 2 and 4:
+  `combine_reduction` treated `sub` as `min` (an ordered `sc.scan` subtraction returned 1 instead
+  of 92), and lane-split extrema merged partials by lane number, so `max` over +0.0 then -0.0
+  returned +0.0. Partials now carry their winning input position and merge in input order.
+- Unbumpercars C = 8 still executes 3.3× main's per-car arithmetic (3,207,624 against 976,438
+  operations); its once-per-point pin is tested on a smaller stand-in. Both belong with #571's gate.
 
 ## Risks
 
@@ -189,6 +197,13 @@ https://github.com/PREDICT-EPFL/scaly/issues/570. Part 7 made `mapped_support_gr
   scalarization in one pass before vector scheduling, lazy static-loop inputs and multi-width CI
   go to https://github.com/PREDICT-EPFL/scaly/issues/571 (before #562). Moving `_fold_reorders`
   joined #561's scope.
+- Two vector-selection gaps also go to https://github.com/PREDICT-EPFL/scaly/issues/571, which
+  restructures that selection: lanes go on the innermost eligible axis rather than the unit-stride
+  one (design §6.1; a column-major `(8, 64)` store picks the stride-8 axis), and reductions that
+  `place_reductions` hoists are always scalar. So does the nested-graph walk that `schedule.py`
+  repeats five times, and its use of `calls.STATIC_LOOP_BUDGET`.
+- Test Sicko's two suggestions stay open: a test that only the 65,536 work cap rejects, and a long
+  sparse scan at 4 lanes.
 
 - `tests/benchmarks/test_sweep.py` dispatch metrics for a vectorized mapped call
   (`count_retained_vmap_work_per_iteration`, `count_shared_scalar_arithmetic_once`) count lane
@@ -201,5 +216,5 @@ https://github.com/PREDICT-EPFL/scaly/issues/570. Part 7 made `mapped_support_gr
 
 ## Subagents
 
-Parts 1, T, 1b, 2, 3, 4, 6, 7, M and 8 merged. Next: rerun Part M's grid at the merged head, then the
-finishing steps.
+Parts 1, T, 1b, 2, 3, 4, 6, 7, M and 8 merged, Part M rerun after Part 8, and the cross-review
+fixes merged. Next: the delta check on the fixes, then the pull request.

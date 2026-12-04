@@ -4110,7 +4110,8 @@ tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-stage-stage-operands6]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-var-op-in-dialect]
 tests/ir/test_range_spec.py::test_a_phase_spec_adds_its_own_rules
-tests/ir/test_range_spec.py::test_carried_loop_rejects_vector_lanes
+tests/ir/test_range_spec.py::test_carried_loop_rejects_vector_lanes[carried]
+tests/ir/test_range_spec.py::test_carried_loop_rejects_vector_lanes[vector]
 tests/ir/test_range_spec.py::test_lowering_verifies_the_stages_before_bufferizing
 tests/ir/test_range_spec.py::test_ordered_runtime_sum_rejects_vector_lanes
 tests/ir/test_range_spec.py::test_promoted_runtime_sum_accepts_vector_lanes
@@ -5316,7 +5317,17 @@ tests/passes/range/test_schedule.py::test_an_outer_table_read_is_computed_before
 tests/passes/range/test_schedule.py::test_an_outer_table_read_is_computed_before_the_inner_range[4]
 tests/passes/range/test_schedule.py::test_blocked_sum_has_typed_lanes_and_a_remainder[float32]
 tests/passes/range/test_schedule.py::test_blocked_sum_has_typed_lanes_and_a_remainder[float64]
+tests/passes/range/test_schedule.py::test_contracted_scan_subtracts_in_order[1]
+tests/passes/range/test_schedule.py::test_contracted_scan_subtracts_in_order[4]
 tests/passes/range/test_schedule.py::test_demanded_slice_emits_affine_boxes
+tests/passes/range/test_schedule.py::test_dense_extrema_keep_the_last_zero_sign[max-float32-2]
+tests/passes/range/test_schedule.py::test_dense_extrema_keep_the_last_zero_sign[max-float32-4]
+tests/passes/range/test_schedule.py::test_dense_extrema_keep_the_last_zero_sign[max-float64-2]
+tests/passes/range/test_schedule.py::test_dense_extrema_keep_the_last_zero_sign[max-float64-4]
+tests/passes/range/test_schedule.py::test_dense_extrema_keep_the_last_zero_sign[min-float32-2]
+tests/passes/range/test_schedule.py::test_dense_extrema_keep_the_last_zero_sign[min-float32-4]
+tests/passes/range/test_schedule.py::test_dense_extrema_keep_the_last_zero_sign[min-float64-2]
+tests/passes/range/test_schedule.py::test_dense_extrema_keep_the_last_zero_sign[min-float64-4]
 tests/passes/range/test_schedule.py::test_dense_sum_still_splits_into_lanes[2]
 tests/passes/range/test_schedule.py::test_dense_sum_still_splits_into_lanes[4]
 tests/passes/range/test_schedule.py::test_dense_sum_still_splits_into_lanes[8]

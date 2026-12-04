@@ -195,7 +195,8 @@ def test_ordered_runtime_sum_rejects_vector_lanes() -> None:
   _rejects(_write(total), "reduce", "reduce-operands")
 
 
-def test_carried_loop_rejects_vector_lanes() -> None:
+@pytest.mark.parametrize("axis_type", [AxisType.CARRIED, AxisType.VECTOR])
+def test_carried_loop_rejects_vector_lanes(axis_type: AxisType) -> None:
   carry = param("carry", 1, f64, "input")
   result = param("next", 1, f64, "output")
   graph = RangeGraph((carry,), (result,), (stage(result, const(0), index(carry, 0), ()),))
@@ -209,10 +210,21 @@ def test_carried_loop_rejects_vector_lanes() -> None:
       "outputs": ((0, output),),
       "output": 0,
       "size": 1,
-      "range": range_(3, Carried(8), axis_type=AxisType.VECTOR),
+      "range": range_(3, Carried(8), axis_type=axis_type),
       "body": graph,
       "cond": None,
+      "n_carry": 1,
+      "starts": (),
+      "strides": (),
+      "index": False,
+      "length": 8,
+      "reverse": False,
+      "sizes": (1,),
     },
     dtype=f64,
   )
-  _rejects(_write(index(loop, 0)), "carried_loop", "carried-loop-operands")
+  if axis_type == AxisType.CARRIED:
+    verify_range((_write(index(loop, 0)),))
+  else:
+    with pytest.raises(VerifyError, match="a CARRIED_LOOP never splits"):
+      verify_range((_write(index(loop, 0)),))
