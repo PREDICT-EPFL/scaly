@@ -321,7 +321,7 @@ def test_disjoint_matrix_slices_keep_an_affine_box_on_both_axes(expensive: bool,
 
 
 _STAGED_PRODUCERS = {
-  "softplus_sqrt": (lambda z: 0.5 * (z + (z * z + 1e-4).sqrt()), {ProgramOp.SQRT: 256}),
+  "softplus_sqrt": (lambda z: 0.5 * (z + np.sqrt(z * z + 1e-4)), {ProgramOp.SQRT: 256}),
   "reciprocal": (lambda z: 1.0 / z, {ProgramOp.DIV: 256}),
   "polynomial": (lambda z: z * z + z, {ProgramOp.MUL: 128 * 256 + 256, ProgramOp.ADD: 128 * 256 + 256}),
 }
