@@ -10,185 +10,182 @@ and a bound at or beyond ``INF`` in magnitude is absent.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from functools import cached_property
-from typing import TYPE_CHECKING, Any, NamedTuple
+import sys
+from dataclasses import dataclass, field
 
 import numpy as np
-from scipy import sparse
 
 import scaly as sc
 
-from .entries import WHOLE, Entries, Read
-from .utils import BOOL, F64, INF
-
-if TYPE_CHECKING:
-  from scaly.ir.types import CanonicalPattern
+from .utils import INF, empty_sparse, index, zeros
+from .variables import BasicVariables, Variables
 
 
-def _canonical(matrix: Any, shape: tuple[int, int]) -> tuple[CanonicalPattern, np.ndarray]:
-  """The row-major pattern of a SciPy matrix's stored entries, explicit zeros included, and its values in that order."""
-  csr = sparse.csr_array(matrix, shape=shape, dtype=np.float64)
-  csr.sum_duplicates()
-  csr.sort_indices()
-  rows = np.repeat(np.arange(shape[0]), np.diff(csr.indptr))
-  pattern, order = sc.SparsityPattern(shape, rows=tuple(rows.tolist()), cols=tuple(csr.indices.tolist())).canonicalize()
-  assert tuple(order) == tuple(range(len(rows))), "CSR order with sorted indices is row-major"
-  return pattern, np.array(csr.data)
+@dataclass
+class Problem:
+  """PIQP's ``sparse::Data``: the problem the solver works on, filled by ``setup``."""
+
+  n: int = 0  # number of variables
+  p: int = 0  # number of equality constraints
+  m: int = 0  # number of inequality constraints
+
+  P_utri: sc.Expr | None = None  # upper triangular part of P
+  AT: sc.Expr | None = None  # A transpose
+  GT: sc.Expr | None = None  # G transpose
+
+  c: sc.Expr | None = None
+  b: sc.Expr | None = None
+  h_l: sc.Expr | None = None
+  h_u: sc.Expr | None = None
+  x_l: sc.Expr | None = None  # stores finite lower bounds in the first n_x_l fields
+  x_u: sc.Expr | None = None  # stores finite upper bounds in the first n_x_u fields
+
+  # which bounds are finite is chosen when the solver is generated, so these are plain numbers
+  n_h_l: int = 0
+  n_h_u: int = 0
+  n_x_l: int = 0
+  n_x_u: int = 0
+
+  # stores the indexes of the finite bounds, in the first n_* fields
+  h_l_idx: np.ndarray | None = None
+  h_u_idx: np.ndarray | None = None
+  x_l_idx: np.ndarray | None = None
+  x_u_idx: np.ndarray | None = None
+
+  x_b_scaling: sc.Expr | None = None  # scaling of x_l and x_u, i.e. x_l <= x_b_scaling .* x <= x_u
+
+  def resize(self, n: int, p: int, m: int) -> None:
+    self.n = n
+    self.p = p
+    self.m = m
+
+    self.P_utri = empty_sparse(n, n)
+    self.AT = empty_sparse(n, p)
+    self.GT = empty_sparse(n, m)
+
+    self.c = zeros(n)
+    self.b = zeros(p)
+    self.h_l = zeros(m)
+    self.h_u = zeros(m)
+    self.x_l = zeros(n)
+    self.x_u = zeros(n)
+
+    self.h_l_idx = np.zeros(m, dtype=np.int64)
+    self.h_u_idx = np.zeros(m, dtype=np.int64)
+    self.x_l_idx = np.zeros(n, dtype=np.int64)
+    self.x_u_idx = np.zeros(n, dtype=np.int64)
+
+    self.x_b_scaling = sc.const(np.ones(n))
+
+  # In the set_* functions below, the *_idx argument lists the finite entries of the bound. It is
+  # chosen when the solver is generated, so only the bound's values are read when it runs.
+
+  def set_h_l(self, h_l: sc.Expr | None, h_l_idx: np.ndarray) -> None:
+    self.n_h_l = 0
+    self.h_l = sc.const(np.full(self.m, -INF))
+    if h_l is not None:
+      self.n_h_l = len(h_l_idx)
+      self.h_l_idx = np.asarray(h_l_idx, dtype=np.int64)
+      if self.n_h_l > 0:
+        self.h_l = sc.index_set(self.h_l, index(self.h_l_idx), sc.gather(h_l, index(self.h_l_idx)))
+
+  def set_h_u(self, h_u: sc.Expr | None, h_u_idx: np.ndarray) -> None:
+    self.n_h_u = 0
+    self.h_u = sc.const(np.full(self.m, INF))
+    if h_u is not None:
+      self.n_h_u = len(h_u_idx)
+      self.h_u_idx = np.asarray(h_u_idx, dtype=np.int64)
+      if self.n_h_u > 0:
+        self.h_u = sc.index_set(self.h_u, index(self.h_u_idx), sc.gather(h_u, index(self.h_u_idx)))
+
+  def disable_inf_constraints(self) -> None:
+    finite_l, finite_u = self.h_l_idx[: self.n_h_l], self.h_u_idx[: self.n_h_u]
+    disabled = []
+    for i in range(self.m):
+      if i not in finite_l and i not in finite_u:
+        self.set_G_row_zero(i)
+        self.h_l = sc.index_set(self.h_l, i, -1.0)
+        self.h_u = sc.index_set(self.h_u, i, 1.0)
+        disabled.append(i)
+    if disabled:
+      # printed when the solver is generated, since the disabled rows are known then
+      print(f"h_l[i] and h_u[i] are both close to -/+ infinity for i = {disabled[0]} (and potentially other indices).", file=sys.stderr)
+      print("PIQP is setting the corresponding rows in G to zero (sparsity structure preserving).", file=sys.stderr)
+      print("Consider removing the corresponding constraints for faster solves.", file=sys.stderr)
+      # recalculate idx: the disabled rows now have the finite bounds -1 and 1
+      self.set_h_l(self.h_l, np.union1d(finite_l, disabled))
+      self.set_h_u(self.h_u, np.union1d(finite_u, disabled))
+
+  def set_x_l(self, x_l: sc.Expr | None, x_l_idx: np.ndarray) -> None:
+    self.n_x_l = 0
+    if x_l is not None:
+      self.n_x_l = len(x_l_idx)
+      self.x_l_idx = np.asarray(x_l_idx, dtype=np.int64)
+      if self.n_x_l > 0:
+        # the finite bounds go in the first n_x_l fields
+        self.x_l = sc.index_set(self.x_l, index(np.arange(self.n_x_l)), sc.gather(x_l, index(self.x_l_idx)))
+
+  def set_x_u(self, x_u: sc.Expr | None, x_u_idx: np.ndarray) -> None:
+    self.n_x_u = 0
+    if x_u is not None:
+      self.n_x_u = len(x_u_idx)
+      self.x_u_idx = np.asarray(x_u_idx, dtype=np.int64)
+      if self.n_x_u > 0:
+        # the finite bounds go in the first n_x_u fields
+        self.x_u = sc.index_set(self.x_u, index(np.arange(self.n_x_u)), sc.gather(x_u, index(self.x_u_idx)))
+
+  def set_G_row_zero(self, row: int) -> None:
+    """Zero the stored entries of ``G``'s row ``row``, which is column ``row`` of ``GT``."""
+    in_row = np.flatnonzero(np.asarray(self.GT.type.pattern.cols) == row)
+    if len(in_row) > 0:
+      self.GT = sc.pack(sc.index_set(self.GT.values(), index(in_row), zeros(len(in_row))), self.GT.type.pattern)
 
 
-def _upper(P: Any) -> sparse.coo_array:
-  """PIQP's ``P.triangularView<Upper>()``: the stored entries on and above the diagonal."""
-  coo = sparse.coo_array(P)
-  keep = coo.row <= coo.col
-  return sparse.coo_array((coo.data[keep], (coo.row[keep], coo.col[keep])), shape=P.shape)
+@dataclass
+class SolverVars:
+  """The work vectors of PIQP's ``SolverBase``, allocated by ``init_workspace``."""
 
+  res_nr: BasicVariables = field(default_factory=BasicVariables)  # non-regularized residuals
+  res: Variables = field(default_factory=Variables)  # residuals
+  step: Variables = field(default_factory=Variables)  # primal and dual steps
+  prox_vars: BasicVariables = field(default_factory=BasicVariables)  # proximal variables (xi, lambda, nu)
+  delta_vars: BasicVariables = field(
+    default_factory=BasicVariables
+  )  # displacement from the proximal variables (infeasibility certificate candidates)
 
-@dataclass(frozen=True, eq=False)
-class Structure:
-  """The sizes and stored patterns of a QP, which decide the generated code: values never enter."""
+  # work vectors of the infeasibility certificates
+  cert_work_n_1: sc.Expr | None = None
+  cert_work_n_2: sc.Expr | None = None
+  cert_work_p: sc.Expr | None = None
+  cert_work_m_1: sc.Expr | None = None
+  cert_work_m_2: sc.Expr | None = None
 
-  n: int  # number of variables
-  p: int  # number of equality constraints
-  m: int  # number of inequality constraints
+  # c^T x and b^T y - h_l^T z_l + h_u^T z_u - x_l^T z_bl + x_u^T z_bu, at the iterate (cert_*), at the
+  # proximal centers (prox_*) and their difference (delta_*), which the certificates read
+  cert_c_x: sc.Expr | None = None
+  cert_dual_lin: sc.Expr | None = None
+  prox_c_x: sc.Expr | None = None
+  prox_dual_lin: sc.Expr | None = None
+  delta_c_x: sc.Expr | None = None
+  delta_dual_lin: sc.Expr | None = None
 
-  P: CanonicalPattern  # pattern of the upper triangular part of P
-  A: CanonicalPattern  # pattern of A, row-major (PIQP stores A transpose)
-  G: CanonicalPattern  # pattern of G, row-major (PIQP stores G transpose)
+  # switched on when a factorization fails
+  enable_iterative_refinement: sc.Expr | None = None
 
-  @classmethod
-  def from_matrices(cls, P: Any, A: Any, G: Any) -> tuple[Structure, np.ndarray, np.ndarray, np.ndarray]:
-    """The structure of ``P``'s upper triangle, ``A`` and ``G``, and their stored values in its order."""
-    n = P.shape[0]
-    P_pattern, P_values = _canonical(_upper(P), (n, n))
-    A_pattern, A_values = _canonical(A, (A.shape[0], n))
-    G_pattern, G_values = _canonical(G, (G.shape[0], n))
-    return cls(n, A.shape[0], G.shape[0], P_pattern, A_pattern, G_pattern), P_values, A_values, G_values
-
-  def values(self, which: str, matrix: Any) -> np.ndarray:
-    """The stored values of a new ``P``, ``A`` or ``G``, which must keep this structure's pattern."""
-    pattern = getattr(self, which)
-    new, values = _canonical(_upper(matrix) if which == "P" else matrix, pattern.shape)
-    if new is not pattern:
-      raise ValueError(f"{which} has a different sparsity pattern than at setup")
-    return values
-
-  @cached_property
-  def P_rows(self) -> np.ndarray:
-    return np.asarray(self.P.rows, dtype=np.int64)
-
-  @cached_property
-  def P_cols(self) -> np.ndarray:
-    return np.asarray(self.P.cols, dtype=np.int64)
-
-  @cached_property
-  def A_rows(self) -> np.ndarray:
-    return np.asarray(self.A.rows, dtype=np.int64)
-
-  @cached_property
-  def A_cols(self) -> np.ndarray:
-    return np.asarray(self.A.cols, dtype=np.int64)
-
-  @cached_property
-  def G_rows(self) -> np.ndarray:
-    return np.asarray(self.G.rows, dtype=np.int64)
-
-  @cached_property
-  def G_cols(self) -> np.ndarray:
-    return np.asarray(self.G.cols, dtype=np.int64)
-
-  @cached_property
-  def P_diagonal(self) -> np.ndarray:
-    """For each variable, the position of ``P``'s stored diagonal entry, or ``-1``."""
-    positions = np.full(self.n, -1, dtype=np.int64)
-    on_diagonal = self.P_rows == self.P_cols
-    positions[self.P_rows[on_diagonal]] = np.flatnonzero(on_diagonal)
-    return positions
-
-  @cached_property
-  def P_strict(self) -> tuple[CanonicalPattern, np.ndarray]:
-    """The pattern of ``P``'s entries above the diagonal and their positions among its values."""
-    above = np.flatnonzero(self.P_rows < self.P_cols)
-    pattern, order = sc.SparsityPattern(
-      (self.n, self.n), rows=tuple(self.P_rows[above].tolist()), cols=tuple(self.P_cols[above].tolist())
-    ).canonicalize()
-    assert tuple(order) == tuple(range(len(above)))
-    return pattern, above
-
-
-class Data(NamedTuple):
-  """The values of a QP in a structure's patterns, after PIQP's ``set_h_l``, ``set_h_u``, ``disable_inf_constraints``, ``set_x_l`` and ``set_x_u``.
-
-  The masks name the finite bounds. PIQP lists their indices instead and keeps the finite box
-  bounds first; a mask keeps one entry per row or variable, with ``x_l`` and ``x_u`` zero where
-  the bound is infinite. ``x_b_scaling`` is the box bounds' row of the equilibrated problem.
-  """
-
-  P: sc.Expr  # values of the upper triangular part of P, in the structure's order
-  c: sc.Expr
-  A: sc.Expr  # values of A, in the structure's order
-  b: sc.Expr
-  G: sc.Expr  # values of G, in the structure's order, zero on disabled rows
-  h_l: sc.Expr
-  h_u: sc.Expr
-  x_l: sc.Expr  # lower box bounds, zero where infinite (PIQP: finite bounds first)
-  x_u: sc.Expr  # upper box bounds, zero where infinite (PIQP: finite bounds first)
-
-  x_b_scaling: sc.Expr  # scaling of x_l and x_u, i.e. x_l <= x_b_scaling .* x <= x_u
-
-  # which bounds are finite (PIQP: h_l_idx, h_u_idx, x_l_idx, x_u_idx, the indexes of the finite bounds)
-  h_l_mask: sc.Expr
-  h_u_mask: sc.Expr
-  x_l_mask: sc.Expr
-  x_u_mask: sc.Expr
-
-
-def data_types(s: Structure) -> tuple[sc.TensorType, ...]:
-  """The type of each field of ``Data`` for a structure, in order."""
-  vectors = (sc.TensorType((size,), F64) for size in (s.P.nnz, s.n, s.A.nnz, s.p, s.G.nnz, s.m, s.m, s.n, s.n, s.n))
-  masks = (sc.TensorType((size,), BOOL) for size in (s.m, s.m, s.n, s.n))
-  return (*vectors, *masks)
-
-
-def make_data(
-  s: Structure,
-  P: sc.Expr,
-  c: sc.Expr,
-  A: sc.Expr,
-  b: sc.Expr,
-  G: sc.Expr,
-  h_l: sc.Expr,
-  h_u: sc.Expr,
-  x_l: sc.Expr,
-  x_u: sc.Expr,
-  *,
-  entries: Entries = WHOLE,
-) -> Data:
-  """The data PIQP's ``setup`` stores, before equilibration.
-
-  A row of ``G`` with both bounds infinite becomes ``-1 <= 0 x <= 1``, which keeps the pattern, as
-  PIQP's ``disable_inf_constraints`` does.
-  """
-  h_l_finite, h_u_finite = h_l > -INF, h_u < INF
-  disabled = ~h_l_finite & ~h_u_finite
-  if s.G.nnz:
-    G = entries.map(lambda off, g: sc.where(off, 0.0, g), Read(disabled, s.G_rows), Read(G))
-  h_l = sc.where(disabled, -1.0, sc.where(h_l_finite, h_l, -INF))
-  h_u = sc.where(disabled, 1.0, sc.where(h_u_finite, h_u, INF))
-  x_l_mask, x_u_mask = x_l > -INF, x_u < INF
-  return Data(
-    P=P,
-    c=c,
-    A=A,
-    b=b,
-    G=G,
-    h_l=h_l,
-    h_u=h_u,
-    x_l=sc.where(x_l_mask, x_l, 0.0),
-    x_u=sc.where(x_u_mask, x_u, 0.0),
-    x_b_scaling=sc.const(np.ones(s.n)),
-    h_l_mask=h_l_finite | disabled,
-    h_u_mask=h_u_finite | disabled,
-    x_l_mask=x_l_mask,
-    x_u_mask=x_u_mask,
-  )
+  def resize(self, n: int, p: int, m: int) -> None:
+    self.res_nr.resize(n, p, m)
+    self.res.resize(n, p, m)
+    self.step.resize(n, p, m)
+    self.prox_vars.resize(n, p, m)
+    self.delta_vars.resize(n, p, m)
+    self.cert_work_n_1 = zeros(n)
+    self.cert_work_n_2 = zeros(n)
+    self.cert_work_p = zeros(p)
+    self.cert_work_m_1 = zeros(m)
+    self.cert_work_m_2 = zeros(m)
+    self.cert_c_x = sc.const(0.0)
+    self.cert_dual_lin = sc.const(0.0)
+    self.prox_c_x = sc.const(0.0)
+    self.prox_dual_lin = sc.const(0.0)
+    self.delta_c_x = sc.const(0.0)
+    self.delta_dual_lin = sc.const(0.0)

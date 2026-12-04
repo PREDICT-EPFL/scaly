@@ -2,39 +2,45 @@
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from dataclasses import dataclass
 
 import scaly as sc
 
 from .utils import zeros
 
 
-class Variables(NamedTuple):
-  """One value per variable of the QP, its constraints and their slacks.
+@dataclass
+class BasicVariables:
+  """PIQP's ``BasicVariables``: the primal variables and the duals."""
 
-  PIQP stores the box duals and slacks of the finite bounds first. Here they have one entry per
-  variable, zero where the bound is infinite, so that one mask selects them.
-  """
+  x: sc.Expr | None = None
+  y: sc.Expr | None = None
+  z_l: sc.Expr | None = None
+  z_u: sc.Expr | None = None
+  z_bl: sc.Expr | None = None
+  z_bu: sc.Expr | None = None
 
-  x: sc.Expr
-  y: sc.Expr
-  z_l: sc.Expr
-  z_u: sc.Expr
-  z_bl: sc.Expr
-  z_bu: sc.Expr
-  
-  s_l: sc.Expr
-  s_u: sc.Expr
-  s_bl: sc.Expr
-  s_bu: sc.Expr
+  def resize(self, n: int, p: int, m: int) -> None:
+    self.x = zeros(n)
+    self.y = zeros(p)
+    self.z_l = zeros(m)
+    self.z_u = zeros(m)
+    self.z_bl = zeros(n)
+    self.z_bu = zeros(n)
 
-  @classmethod
-  def zeros(cls, n: int, p: int, m: int) -> Variables:
-    return cls(zeros(n), zeros(p), zeros(m), zeros(m), zeros(n), zeros(n), zeros(m), zeros(m), zeros(n), zeros(n))
 
-  def named(self, prefix: str) -> dict[str, sc.Expr]:
-    return {f"{prefix}{field}": value for field, value in zip(self._fields, self, strict=True)}
+@dataclass
+class Variables(BasicVariables):
+  """PIQP's ``Variables``: ``BasicVariables`` and the slacks."""
 
-  @classmethod
-  def from_named(cls, values: dict[str, sc.Expr], prefix: str) -> Variables:
-    return cls(*(values[f"{prefix}{field}"] for field in cls._fields))
+  s_l: sc.Expr | None = None
+  s_u: sc.Expr | None = None
+  s_bl: sc.Expr | None = None
+  s_bu: sc.Expr | None = None
+
+  def resize(self, n: int, p: int, m: int) -> None:
+    super().resize(n, p, m)
+    self.s_l = zeros(m)
+    self.s_u = zeros(m)
+    self.s_bl = zeros(n)
+    self.s_bu = zeros(n)

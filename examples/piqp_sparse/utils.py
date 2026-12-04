@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import functools
 import itertools
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -58,14 +60,74 @@ def std_min(a: Any, b: Any) -> sc.Expr:
   return sc.where(b < a, b, a)
 
 
+def empty_sparse(rows: int, cols: int) -> sc.Expr:
+  """A sparse ``rows x cols`` matrix with no stored entries, as ``SparseMat::resize`` leaves it."""
+  pattern, _ = sc.SparsityPattern((rows, cols), rows=(), cols=()).canonicalize()
+  return sc.pack(sc.const(np.zeros(0)), pattern)
+
+
+def check_input_data(
+  n: int,
+  p: int,
+  m: int,
+  P: sc.Expr | None = None,
+  c: sc.Expr | None = None,
+  A: sc.Expr | None = None,
+  b: sc.Expr | None = None,
+  G: sc.Expr | None = None,
+  h_l: sc.Expr | None = None,
+  h_u: sc.Expr | None = None,
+  x_l: sc.Expr | None = None,
+  x_u: sc.Expr | None = None,
+  *,
+  setup: bool = False,
+) -> None:
+  """The sizes of a QP's data, the ones ``setup`` and ``update`` check: each part given must fit ``n``, ``p`` and ``m``.
+
+  With ``setup``, the parts a problem cannot leave out must also be given: ``b`` when there are
+  equality constraints, and ``h_l`` or ``h_u`` when there are inequality constraints.
+  """
+  if P is not None and (P.shape[0] != n or P.shape[1] != n):
+    raise ValueError("P must be square")
+  if A is not None and (A.shape[0] != p or A.shape[1] != n):
+    raise ValueError("A must have correct dimensions")
+  if G is not None and (G.shape[0] != m or G.shape[1] != n):
+    raise ValueError("G must have correct dimensions")
+  if c is not None and c.shape[0] != n:
+    raise ValueError("c must have correct dimensions")
+  if (b is not None and b.shape[0] != p) or (setup and b is None and p > 0):
+    raise ValueError("b must have correct dimensions")
+  if h_l is not None and h_l.shape[0] != m:
+    raise ValueError("h_l must have correct dimensions")
+  if h_u is not None and h_u.shape[0] != m:
+    raise ValueError("h_u must have correct dimensions")
+  if setup and h_l is None and h_u is None and m > 0:
+    raise ValueError("h_l or h_u should be provided")
+  if x_l is not None and x_l.shape[0] != n:
+    raise ValueError("x_l must have correct dimensions")
+  if x_u is not None and x_u.shape[0] != n:
+    raise ValueError("x_u must have correct dimensions")
+
+
+def upper_triangular(P: sc.Expr) -> sc.Expr:
+  """PIQP's ``P.triangularView<Upper>()``: the stored entries of ``P`` on and above the diagonal."""
+  rows, cols = np.asarray(P.type.pattern.rows), np.asarray(P.type.pattern.cols)
+  keep = np.flatnonzero(rows <= cols)
+  pattern, _ = sc.SparsityPattern(P.shape, rows=tuple(rows[keep].tolist()), cols=tuple(cols[keep].tolist())).canonicalize()
+  return sc.pack(sc.gather(P.values(), sc.const(keep, dtype=I64)), pattern)
+
+
+def set_head(x: sc.Expr, source: sc.Expr, count: int) -> sc.Expr:
+  """Eigen's ``x.head(count) = source.head(count)``: the rest of ``x`` keeps its values."""
+  if count == 0:
+    return x
+  head = index(np.arange(count))
+  return sc.index_set(x, head, sc.gather(source, head))
+
+
 def inf_norm(x: sc.Expr) -> sc.Expr:
   """Eigen's ``lpNorm<Infinity>``, zero for an empty vector."""
   return sc.const(0.0) if x.size == 0 else sc.norm_inf(x)
-
-
-def masked_max(x: sc.Expr, mask: sc.Expr) -> sc.Expr:
-  """The largest entry of ``x`` where ``mask`` holds, ``-inf`` when none does."""
-  return sc.const(-np.inf) if x.size == 0 else sc.where(mask, x, -np.inf).max()
 
 
 def masked_min(x: sc.Expr, mask: sc.Expr) -> sc.Expr:
@@ -73,13 +135,13 @@ def masked_min(x: sc.Expr, mask: sc.Expr) -> sc.Expr:
   return sc.const(np.inf) if x.size == 0 else sc.where(mask, x, np.inf).min()
 
 
-def masked_inf_norm(x: sc.Expr, mask: sc.Expr) -> sc.Expr:
-  """The infinity norm of the entries of ``x`` where ``mask`` holds."""
-  return sc.const(0.0) if x.size == 0 else sc.where(mask, x.abs(), 0.0).max()
-
-
 def all_true(mask: sc.Expr) -> sc.Expr:
   return const_bool(True) if mask.size == 0 else (to_float(mask).min() > 0.5)
+
+
+def all_finite(*vectors: sc.Expr) -> sc.Expr:
+  """Eigen's ``allFinite`` over several vectors."""
+  return functools.reduce(lambda a, b: a & b, (all_true(sc.isfinite(v)) for v in vectors))
 
 
 def any_true(mask: sc.Expr) -> sc.Expr:
@@ -191,53 +253,43 @@ def loop(
   return carry.unpack(final)
 
 
-class Kernel:
-  """A sub-function generated once and called wherever it is used, as a C function is, rather than traced into each caller.
+def declare(groups: tuple[dict[str, sc.Expr], ...]) -> tuple[Any, tuple[tuple[sc.Expr, ...], ...]]:
+  """The ``sc.arg`` declarations of named values, one ``sc.group`` per dict, and the values in the same nesting.
 
-  ``fn`` maps named inputs to named outputs. The first call traces it for its inputs' names and
-  types. Every later call must pass the same ones and calls the same Function, which the
-  generated C defines once.
+  Each value is declared with its name and its own type. A sparse value crosses a loop or a
+  branch in row-major order, the order its values are stored in.
   """
+  args = sc.group(
+    *(
+      sc.group(*(sc.arg(name, value.type, layout="csr" if value.type.pattern is not None else None) for name, value in group.items()))
+      for group in groups
+    )
+  )
+  return args, tuple(tuple(group.values()) for group in groups)
 
-  def __init__(self, fn: Callable[[dict[str, sc.Expr]], Mapping[str, sc.Expr]], name: str) -> None:
-    self._fn, self._name = fn, name
-    self._function: Any = None
-    self._inputs: Layout | None = None
-    self._outputs: Layout | None = None
 
-  def __call__(self, inputs: Mapping[str, sc.Expr]) -> dict[str, sc.Expr]:
-    # A constant is declared nondifferentiable; the declaration leaves that out, so that a
-    # constant and a computed value of one type call the same Function.
-    declare = lambda type_: sc.TensorType(type_.shape, type_.dtype, pattern=type_.pattern)  # noqa: E731
-    layout = Layout(tuple(inputs), tuple(declare(v.type) for v in inputs.values()), "in_")
-    if self._function is None:
-      self._inputs = layout
-      self._outputs = self._output_layout(layout, inputs)
-      outputs = self._outputs
+def with_values(obj: Any, **values: sc.Expr) -> Any:
+  """A copy of ``obj`` with these attributes set: how a loop body or branch holds its inputs, since it sees only its arguments."""
+  obj = copy.copy(obj)
+  for name, value in values.items():
+    setattr(obj, name, value)
+  return obj
 
-      def body(tree: Any) -> Any:
-        return outputs.pack(self._fn(layout.unpack(tree)))
 
-      self._function = sc.function(layout.tree(), outputs=outputs.tree(), name=unique_name(self._name))(body)
-    elif layout != self._inputs:
-      raise ValueError(f"{self._name}: called with other inputs than at its first call")
-    assert self._outputs is not None
-    return self._outputs.unpack(self._function(layout.pack(inputs)))
+def get_fields(objects: Any, fields: Mapping[str, tuple[str, ...]]) -> dict[str, sc.Expr]:
+  """The attributes listed in ``fields`` (member name to attribute names) of ``objects``' members, named ``member__attribute``."""
+  return {f"{member}__{name}": getattr(getattr(objects, member), name) for member, names in fields.items() for name in names}
 
-  def _output_layout(self, layout: Layout, inputs: Mapping[str, sc.Expr]) -> Layout:
-    """The outputs' names and types, read from a first trace.
 
-    Declared outputs keep a sparse value in the graph's row-major order, as ``Layout.tree`` does
-    for inputs. Left to inference, a sparse output would take the default CSC order, and every
-    call would permute its values on the way out and back.
-    """
-    names: list[str] = []
+def set_fields(objects: Any, values: Mapping[str, sc.Expr]) -> None:
+  """Set the values named ``member__attribute`` on ``objects``' members: the inverse of ``get_fields``."""
+  for key, value in values.items():
+    member, name = key.split("__")
+    setattr(getattr(objects, member), name, value)
 
-    def body(tree: Any) -> Any:
-      out = self._fn(layout.unpack(tree))
-      names.extend(out)
-      return _nest([out[name] for name in names], lambda *parts: parts)
 
-    probe = sc.function(layout.tree(), name=unique_name(f"{self._name}_probe"))(body)
-    leaves = _flatten(probe(layout.pack(inputs)))
-    return Layout(tuple(names), tuple(sc.TensorType(v.type.shape, v.type.dtype, pattern=v.type.pattern) for v in leaves), "out_")
+def ones_at(size: int, idx: np.ndarray) -> sc.Expr:
+  """A vector of ``size`` zeros with ones at ``idx``, both known when the solver is generated: Eigen's ``setZero`` and a loop setting ones."""
+  values = np.zeros(size)
+  values[idx] = 1.0
+  return sc.const(values)

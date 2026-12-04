@@ -1,72 +1,271 @@
-"""Ruiz equilibration, PIQP 0.7.0's ``sparse::RuizEquilibration``: the scaling of a QP's data and the unscaling of what a solve reports."""
+"""Ruiz equilibration, PIQP 0.7.0's ``sparse::RuizEquilibration``: the scaling of a QP's data."""
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from dataclasses import dataclass
 
 import numpy as np
 
 import scaly as sc
 
-from .data import Data, Structure
-from .entries import WHOLE, Entries, Part, Read
-from .settings import Settings
-from .utils import F64, inf_norm, loop
+from .data import Problem
+from .results import Result
+from .utils import F64, index, inf_norm, loop, set_head
 
 # PIQP's bounds on a scaling factor, MIN_SCALING and MAX_SCALING.
 _MIN_SCALING = 1e-4
 _MAX_SCALING = 1e4
 
 
-class Scaling(NamedTuple):
-  """The scaling of the cost (``c``), the variables, the equality and inequality rows, and the box bounds.
+@dataclass
+class RuizEquilibration:
+  """PIQP's ``sparse::RuizEquilibration``."""
 
-  PIQP keeps the three middle ones as one vector ``delta`` of length ``n + p + m``.
-  """
+  n: int = 0
+  p: int = 0
+  m: int = 0
 
-  c: sc.Expr
-  delta_x: sc.Expr
-  delta_y: sc.Expr
-  delta_z: sc.Expr
-  delta_b: sc.Expr
+  c: sc.Expr | None = None
+  delta: sc.Expr | None = None
+  delta_b: sc.Expr | None = None
+
+  c_inv: sc.Expr | None = None
+  delta_inv: sc.Expr | None = None
+  delta_b_inv: sc.Expr | None = None
+
+  # temporary storage for the column norms of P in the cost scaling
+  delta_cost: sc.Expr | None = None
+
+  def init(self, data: Problem) -> None:
+    self.n = data.n
+    self.p = data.p
+    self.m = data.m
+
+    self.delta_cost = sc.const(np.zeros(self.n))
+
+    self.c = sc.const(1.0)
+    self.delta = sc.const(np.ones(self.n + self.p + self.m))
+    self.delta_b = sc.const(np.ones(self.n))
+    self.c_inv = sc.const(1.0)
+    self.delta_inv = sc.const(np.ones(self.n + self.p + self.m))
+    self.delta_b_inv = sc.const(np.ones(self.n))
+
+  def scale_data(self, data: Problem, reuse_prev_scaling: bool = False, scale_cost: bool = False, max_iter: int = 10, epsilon: float = 1e-3) -> None:
+    """PIQP's ``scale_data``: scale ``data`` in place and store the scaling.
+
+    Every product and maximum below runs over the stored entries of ``P_utri``, ``AT`` and ``GT``
+    only, with the row and column of each entry read from its pattern when the solver is generated.
+    """
+    n, p, m = self.n, self.p, self.m
+
+    if not reuse_prev_scaling:
+      # init scaling in case max_iter is 0
+      self.c = sc.const(1.0)
+      self.delta = sc.const(np.ones(n + p + m))
+      self.delta_b = sc.const(np.ones(n))
+
+      # PIQP keeps delta_iter in delta_inv's memory and delta_iter_b in delta_b_inv's, both are
+      # overwritten after the loop
+      state = {
+        "P_utri": data.P_utri,
+        "AT": data.AT,
+        "GT": data.GT,
+        "c_data": data.c,
+        "x_b_scaling": data.x_b_scaling,
+        "c": self.c,
+        "delta": self.delta,
+        "delta_b": self.delta_b,
+        "delta_iter": sc.const(np.zeros(n + p + m)),
+        "delta_iter_b": sc.const(np.zeros(n)),
+        "delta_cost": self.delta_cost,
+      }
+
+      def keep_going(st: dict[str, sc.Expr], _: dict[str, sc.Expr]) -> sc.Expr:
+        return sc.maximum(inf_norm(1.0 - st["delta_iter"]), inf_norm(1.0 - st["delta_iter_b"])) > epsilon
+
+      def ruiz_iteration(st: dict[str, sc.Expr], _: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
+        st = dict(st)
+
+        # calculate scaling of full KKT matrix
+        # [ P AT GT D ]
+        # [ A 0  0  0 ]
+        # [ G 0  0  0 ]
+        # [ D 0  0  0 ]
+        # where D is the diagonal of the bounds scaling
+        delta_iter = kkt_column_max(st["P_utri"], st["AT"], st["GT"], st["x_b_scaling"], n, p, m)
+        delta_iter_b = st["x_b_scaling"]
+
+        delta_iter = limit_scaling(delta_iter)
+        delta_iter_b = limit_scaling(delta_iter_b)
+
+        delta_iter = 1.0 / delta_iter.sqrt()
+        delta_iter_b = 1.0 / delta_iter_b.sqrt()
+        delta_x, delta_y, delta_z = delta_iter[:n], delta_iter[n : n + p], delta_iter[n + p :]
+
+        # scale cost
+        st["P_utri"] = pre_post_mult_diagonal(st["P_utri"], delta_x, delta_x)
+        st["c_data"] = st["c_data"] * delta_x
+
+        # scale AT
+        st["AT"] = pre_post_mult_diagonal(st["AT"], delta_x, delta_y)
+
+        # scale GT
+        st["GT"] = pre_post_mult_diagonal(st["GT"], delta_x, delta_z)
+
+        # scale box scalings
+        st["x_b_scaling"] = st["x_b_scaling"] * (delta_iter_b * delta_x)
+
+        st["delta"] = st["delta"] * delta_iter
+        st["delta_b"] = st["delta_b"] * delta_iter_b
+
+        if scale_cost:
+          # scaling for the cost
+          st["delta_cost"] = column_max(st["P_utri"], n, mirror=True)
+          gamma = populated_mean(st["delta_cost"])
+          gamma = limit_scaling(gamma)
+          gamma = sc.maximum(gamma, inf_norm(st["c_data"]))
+          gamma = limit_scaling(gamma)
+          gamma = 1.0 / gamma
+
+          # scale cost
+          st["P_utri"] = scale_values(st["P_utri"], gamma)
+          st["c_data"] = st["c_data"] * gamma
+
+          st["c"] = st["c"] * gamma
+
+        st["delta_iter"], st["delta_iter_b"] = delta_iter, delta_iter_b
+        return st
+
+      if max_iter > 0:
+        state = loop(keep_going, ruiz_iteration, state, {}, max_iter, "ruiz")
+
+      data.P_utri, data.AT, data.GT = state["P_utri"], state["AT"], state["GT"]
+      data.c, data.x_b_scaling = state["c_data"], state["x_b_scaling"]
+      self.c, self.delta, self.delta_b = state["c"], state["delta"], state["delta_b"]
+      self.delta_cost = state["delta_cost"]
+
+      # inverse scaling
+      self.c_inv = 1.0 / self.c
+      self.delta_inv = 1.0 / self.delta
+      self.delta_b_inv = 1.0 / self.delta_b
+    else:
+      delta_x, delta_y, delta_z = self.delta[:n], self.delta[n : n + p], self.delta[n + p :]
+
+      # scale cost
+      data.P_utri = pre_post_mult_diagonal(scale_values(data.P_utri, self.c), delta_x, delta_x)
+      data.c = data.c * (self.c * delta_x)
+
+      # scale AT
+      data.AT = pre_post_mult_diagonal(data.AT, delta_x, delta_y)
+
+      # scale GT
+      data.GT = pre_post_mult_diagonal(data.GT, delta_x, delta_z)
+
+      # scale box scalings
+      data.x_b_scaling = data.x_b_scaling * (self.delta_b * delta_x)
+
+    # scale bounds
+    if p > 0:
+      data.b = data.b * self.delta[n : n + p]
+    if m > 0:
+      data.h_l = data.h_l * self.delta[n + p :]
+      data.h_u = data.h_u * self.delta[n + p :]
+    # only the first n_x_l and n_x_u fields hold bounds, the one of variable x_l_idx[i] at i
+    if data.n_x_l > 0:
+      first = index(np.arange(data.n_x_l))
+      scaled = sc.gather(data.x_l, first) * sc.gather(self.delta_b, index(data.x_l_idx[: data.n_x_l]))
+      data.x_l = sc.index_set(data.x_l, first, scaled)
+    if data.n_x_u > 0:
+      first = index(np.arange(data.n_x_u))
+      scaled = sc.gather(data.x_u, first) * sc.gather(self.delta_b, index(data.x_u_idx[: data.n_x_u]))
+      data.x_u = sc.index_set(data.x_u, first, scaled)
+
+  def unscale_data(self, data: Problem) -> None:
+    """PIQP's ``unscale_data``: undo ``scale_data`` on ``data`` in place, with the stored scaling."""
+    n, p, m = self.n, self.p, self.m
+    delta_x_inv, delta_y_inv, delta_z_inv = self.delta_inv[:n], self.delta_inv[n : n + p], self.delta_inv[n + p :]
+
+    # unscale cost
+    data.P_utri = pre_post_mult_diagonal(scale_values(data.P_utri, self.c_inv), delta_x_inv, delta_x_inv)
+    data.c = data.c * (self.c_inv * delta_x_inv)
+
+    # unscale AT and GT
+    data.AT = pre_post_mult_diagonal(data.AT, delta_x_inv, delta_y_inv)
+    data.GT = pre_post_mult_diagonal(data.GT, delta_x_inv, delta_z_inv)
+
+    # unscale box scalings
+    data.x_b_scaling = data.x_b_scaling * (self.delta_b_inv * delta_x_inv)
+
+    # unscale bounds
+    if p > 0:
+      data.b = data.b * delta_y_inv
+    if m > 0:
+      data.h_l = data.h_l * delta_z_inv
+      data.h_u = data.h_u * delta_z_inv
+    # only the first n_x_l and n_x_u fields hold bounds, the one of variable x_l_idx[i] at i
+    if data.n_x_l > 0:
+      first = index(np.arange(data.n_x_l))
+      unscaled = sc.gather(data.x_l, first) * sc.gather(self.delta_b_inv, index(data.x_l_idx[: data.n_x_l]))
+      data.x_l = sc.index_set(data.x_l, first, unscaled)
+    if data.n_x_u > 0:
+      first = index(np.arange(data.n_x_u))
+      unscaled = sc.gather(data.x_u, first) * sc.gather(self.delta_b_inv, index(data.x_u_idx[: data.n_x_u]))
+      data.x_u = sc.index_set(data.x_u, first, unscaled)
+
+  # PIQP's unscale_* functions: a scaled quantity back in the units of the problem as given. The
+  # *_b_i ones take the box entries with the variable index of each, idx, as a NumPy array.
 
   def unscale_cost(self, cost: sc.Expr) -> sc.Expr:
-    return (1.0 / self.c) * cost
+    return self.c_inv * cost
 
   def unscale_primal(self, x: sc.Expr) -> sc.Expr:
-    return x * self.delta_x
+    return x * self.delta[: self.n]
 
   def unscale_dual_eq(self, y: sc.Expr) -> sc.Expr:
-    return y * (1.0 / self.c) * self.delta_y
+    return y * self.c_inv * self.delta[self.n : self.n + self.p]
 
   def unscale_dual_ineq(self, z: sc.Expr) -> sc.Expr:
-    return z * (1.0 / self.c) * self.delta_z
+    return z * self.c_inv * self.delta[self.n + self.p :]
 
-  def unscale_dual_b(self, z_b: sc.Expr) -> sc.Expr:
-    return z_b * (1.0 / self.c) * self.delta_b
+  def unscale_dual_b_i(self, z_b: sc.Expr, idx: np.ndarray) -> sc.Expr:
+    return z_b * self.c_inv * sc.gather(self.delta_b, index(idx))
+
+  def unscale_primal_res_eq(self, p_res_eq: sc.Expr) -> sc.Expr:
+    return p_res_eq * self.delta_inv[self.n : self.n + self.p]
+
+  def unscale_primal_res_ineq(self, p_res_in: sc.Expr) -> sc.Expr:
+    return p_res_in * self.delta_inv[self.n + self.p :]
+
+  def unscale_primal_res_b_i(self, p_res_b: sc.Expr, idx: np.ndarray) -> sc.Expr:
+    return p_res_b * sc.gather(self.delta_b_inv, index(idx))
+
+  def unscale_dual_res(self, d_res: sc.Expr) -> sc.Expr:
+    return d_res * self.c_inv * self.delta_inv[: self.n]
 
   def unscale_slack_ineq(self, s: sc.Expr) -> sc.Expr:
-    return s * (1.0 / self.delta_z)
+    return s * self.delta_inv[self.n + self.p :]
 
-  def unscale_slack_b(self, s_b: sc.Expr) -> sc.Expr:
-    return s_b * (1.0 / self.delta_b)
+  def unscale_slack_b_i(self, s_b: sc.Expr, idx: np.ndarray) -> sc.Expr:
+    return s_b * sc.gather(self.delta_b_inv, index(idx))
 
-  def unscale_primal_res_eq(self, r: sc.Expr) -> sc.Expr:
-    return r * (1.0 / self.delta_y)
-
-  def unscale_primal_res_ineq(self, r: sc.Expr) -> sc.Expr:
-    return r * (1.0 / self.delta_z)
-
-  def unscale_primal_res_b(self, r: sc.Expr) -> sc.Expr:
-    return r * (1.0 / self.delta_b)
-
-  def unscale_dual_res(self, r: sc.Expr) -> sc.Expr:
-    return r * (1.0 / self.c) * (1.0 / self.delta_x)
-
-
-def scaling_types(s: Structure) -> tuple[sc.TensorType, ...]:
-  """The type of each field of ``Scaling`` for a structure, in order."""
-  return (sc.TensorType((), F64), *(sc.TensorType((size,), F64) for size in (s.n, s.p, s.m, s.n)))
+  def unscale_results(self, data: Problem, result: Result) -> None:
+    """PIQP's ``SolverBase::unscale_results``: the iterate back in the units of the problem as given."""
+    result.x = self.unscale_primal(result.x)
+    result.y = self.unscale_dual_eq(result.y)
+    result.z_l = self.unscale_dual_ineq(result.z_l)
+    result.z_u = self.unscale_dual_ineq(result.z_u)
+    result.s_l = self.unscale_slack_ineq(result.s_l)
+    result.s_u = self.unscale_slack_ineq(result.s_u)
+    # the finite box bounds are in the first n_x_l (n_x_u) entries, x_l_idx (x_u_idx) gives the variable of each
+    n_x_l, n_x_u = data.n_x_l, data.n_x_u
+    if n_x_l > 0:
+      x_l_idx = data.x_l_idx[:n_x_l]
+      result.z_bl = set_head(result.z_bl, self.unscale_dual_b_i(result.z_bl[:n_x_l], x_l_idx), n_x_l)
+      result.s_bl = set_head(result.s_bl, self.unscale_slack_b_i(result.s_bl[:n_x_l], x_l_idx), n_x_l)
+    if n_x_u > 0:
+      x_u_idx = data.x_u_idx[:n_x_u]
+      result.z_bu = set_head(result.z_bu, self.unscale_dual_b_i(result.z_bu[:n_x_u], x_u_idx), n_x_u)
+      result.s_bu = set_head(result.s_bu, self.unscale_slack_b_i(result.s_bu[:n_x_u], x_u_idx), n_x_u)
 
 
 def limit_scaling(d: sc.Expr) -> sc.Expr:
@@ -74,167 +273,65 @@ def limit_scaling(d: sc.Expr) -> sc.Expr:
   return sc.where(d < _MIN_SCALING, 1.0, sc.where(d > _MAX_SCALING, _MAX_SCALING, d))
 
 
-def pre_post_mult_diagonal(
-  values: sc.Expr, pre: sc.Expr, pre_idx: np.ndarray, post: sc.Expr, post_idx: np.ndarray, entries: Entries = WHOLE
-) -> sc.Expr:
-  """PIQP's ``pre_mult_diagonal`` then ``post_mult_diagonal`` on the stored ``values``: ``values[k] * pre[pre_idx[k]] * post[post_idx[k]]``."""
-  return entries.map(lambda v, a, b: v * a * b, Read(values), Read(pre, pre_idx), Read(post, post_idx))
+def _rows_cols(M: sc.Expr) -> tuple[np.ndarray, np.ndarray]:
+  """The row and column of each stored entry of ``M``, in the order of ``M.values()``."""
+  return np.asarray(M.type.pattern.rows, dtype=np.int64), np.asarray(M.type.pattern.cols, dtype=np.int64)
 
 
-def kkt_scaling(s: Structure, data: dict[str, sc.Expr], entries: Entries = WHOLE) -> sc.Expr:
-  """The largest magnitude in each column of the full KKT matrix, PIQP's ``kkt_scaling`` block.
+def scale_values(M: sc.Expr, s: sc.Expr) -> sc.Expr:
+  """``M * s`` for a scalar ``s``, over the stored entries only."""
+  if M.type.pattern.nnz == 0:
+    return M
+  return sc.pack(M.values() * s, M.type.pattern)
 
-  [ P AT GT D ]
-  [ A 0  0  0 ]
-  [ G 0  0  0 ]
-  [ D 0  0  0 ]
-  where D is the diagonal of the bounds scaling.
+
+def pre_post_mult_diagonal(M: sc.Expr, pre: sc.Expr, post: sc.Expr) -> sc.Expr:
+  """PIQP's ``pre_mult_diagonal`` then ``post_mult_diagonal``: ``diag(pre) M diag(post)``, entry ``(i, j)`` times ``pre[i] * post[j]``."""
+  if M.type.pattern.nnz == 0:
+    return M
+  rows, cols = _rows_cols(M)
+  return sc.pack(M.values() * sc.gather(pre, index(rows)) * sc.gather(post, index(cols)), M.type.pattern)
+
+
+def column_max(M: sc.Expr, size: int, *, mirror: bool = False) -> sc.Expr:
+  """The largest magnitude in each column of ``M``. With ``mirror``, ``M`` is an upper triangle and its mirror below the diagonal counts too."""
+  rows, cols = _rows_cols(M)
+  if len(rows) == 0:
+    return sc.const(np.zeros(size))
+  values, ids = M.values().abs(), cols
+  if mirror:
+    above = np.flatnonzero(rows != cols)
+    values, ids = sc.concat([values, sc.gather(values, index(above))]), np.concatenate([cols, rows[above]])
+  return sc.segment_max(values, index(ids), size, fill_value=0.0)
+
+
+def kkt_column_max(P_utri: sc.Expr, AT: sc.Expr, GT: sc.Expr, x_b_scaling: sc.Expr, n: int, p: int, m: int) -> sc.Expr:
+  """The largest magnitude in each of the first ``n + p + m`` columns of the full KKT matrix.
+
+  Column ``j < n`` gathers ``P``'s column ``j``, row ``j`` of ``AT`` and ``GT``, and ``x_b_scaling[j]``.
+  Column ``n + j`` is column ``j`` of ``AT`` and column ``n + p + j`` is column ``j`` of ``GT``.
   """
-  n, p = s.n, s.p
-  same = lambda x: x  # noqa: E731
-  parts = [Part(same, [Read(data["x_b_scaling"])], np.arange(n))]
-  if s.P.nnz:
+  values, ids = [x_b_scaling], [np.arange(n)]
+  P_rows, P_cols = _rows_cols(P_utri)
+  if len(P_rows):
     # P_utri and its mirror below the diagonal
-    above = s.P_strict[1]
-    P = data["P"].abs()
-    parts += [Part(same, [Read(P)], s.P_cols), Part(same, [Read(P, above)], s.P_rows[above])]
-  if s.A.nnz:
-    A = data["A"].abs()
-    parts += [Part(same, [Read(A)], s.A_cols), Part(same, [Read(A)], n + s.A_rows)]
-  if s.G.nnz:
-    G = data["G"].abs()
-    parts += [Part(same, [Read(G)], s.G_cols), Part(same, [Read(G)], n + p + s.G_rows)]
-  return entries.segment(parts, n + p + s.m, combine="max", fill=0.0)
+    P = P_utri.values().abs()
+    above = np.flatnonzero(P_rows != P_cols)
+    values += [P, sc.gather(P, index(above))]
+    ids += [P_cols, P_rows[above]]
+  for M, offset in ((AT, n), (GT, n + p)):
+    rows, cols = _rows_cols(M)
+    if len(rows):
+      M_abs = M.values().abs()
+      values += [M_abs, M_abs]
+      ids += [rows, offset + cols]
+  return sc.segment_max(sc.concat(values), index(np.concatenate(ids)), n + p + m, fill_value=0.0)
 
 
-def cost_scaling(s: Structure, data: dict[str, sc.Expr], entries: Entries = WHOLE) -> sc.Expr:
-  """``gamma``, PIQP's ``cost_scaling`` block: one over the mean column norm of ``P``, at least ``|c|_inf``."""
-  if s.P.nnz:
-    above = s.P_strict[1]
-    P = data["P"].abs()
-    same = lambda x: x  # noqa: E731
-    delta_iter_cost = entries.segment([Part(same, [Read(P)], s.P_cols), Part(same, [Read(P, above)], s.P_rows[above])], s.n, combine="max", fill=0.0)
-
-    # average over the columns of P which are actually populated, since empty
-    # columns carry no cost and would only drag the average towards zero
-    n_populated = sc.cast(delta_iter_cost > 0.0, F64).sum()
-    gamma_sum = sc.where(delta_iter_cost > 0.0, delta_iter_cost, 0.0).sum()
-    gamma = sc.where(n_populated > 0.0, gamma_sum / n_populated, 0.0)
-  else:
-    gamma = sc.const(0.0)
-  gamma = limit_scaling(gamma)
-  gamma = sc.maximum(gamma, inf_norm(data["c"]))
-  gamma = limit_scaling(gamma)
-  return 1.0 / gamma
-
-
-def scale_cost_A_G(s: Structure, data: dict[str, sc.Expr], delta_x: sc.Expr, delta_y: sc.Expr, delta_z: sc.Expr, entries: Entries = WHOLE) -> None:
-  """The ``scale cost``, ``scale AT`` and ``scale GT`` blocks of ``scale_data``, without ``c``."""
-  # scale cost
-  if s.P.nnz:
-    data["P"] = pre_post_mult_diagonal(data["P"], delta_x, s.P_rows, delta_x, s.P_cols, entries)
-  # scale AT
-  if s.A.nnz:
-    data["A"] = pre_post_mult_diagonal(data["A"], delta_x, s.A_cols, delta_y, s.A_rows, entries)
-  # scale GT
-  if s.G.nnz:
-    data["G"] = pre_post_mult_diagonal(data["G"], delta_x, s.G_cols, delta_z, s.G_rows, entries)
-
-
-def scale_bounds(data: dict[str, sc.Expr], scaling: Scaling) -> None:
-  """The ``scale bounds`` block of ``scale_data``."""
-  data["b"] = data["b"] * scaling.delta_y
-  data["h_l"] = data["h_l"] * scaling.delta_z
-  data["h_u"] = data["h_u"] * scaling.delta_z
-  data["x_l"] = data["x_l"] * scaling.delta_b
-  data["x_u"] = data["x_u"] * scaling.delta_b
-
-
-def scale_data(s: Structure, data: Data, settings: Settings, *, entries: Entries = WHOLE) -> tuple[Data, Scaling]:
-  """PIQP's ``scale_data`` without ``reuse_prev_scaling``: at most ``preconditioner_iter`` Ruiz iterations."""
-  n, p = s.n, s.p
-  epsilon = 1e-3
-
-  # init scaling in case max_iter is 0
-  state = {
-    "P": data.P,
-    "c": data.c,
-    "A": data.A,
-    "G": data.G,
-    "x_b_scaling": data.x_b_scaling,
-    "cost": sc.const(1.0),
-    "delta": sc.const(np.ones(n + p + s.m)),
-    "delta_b": sc.const(np.ones(n)),
-    "delta_iter": sc.const(np.zeros(n + p + s.m)),
-    "delta_iter_b": sc.const(np.zeros(n)),
-  }
-
-  def check_exit_cond(st: dict[str, sc.Expr], _: dict[str, sc.Expr]) -> sc.Expr:
-    """PIQP's loop condition: some scaling of the last iteration is more than ``epsilon`` away from one."""
-    return sc.maximum(inf_norm(1.0 - st["delta_iter"]), inf_norm(1.0 - st["delta_iter_b"])) > epsilon
-
-  def ruiz_iteration(st: dict[str, sc.Expr], _: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
-    st = dict(st)
-
-    # calculate scaling of full KKT matrix
-    delta_iter = kkt_scaling(s, st, entries)
-    delta_iter_b = st["x_b_scaling"]
-
-    delta_iter = limit_scaling(delta_iter)
-    delta_iter_b = limit_scaling(delta_iter_b)
-
-    delta_iter = 1.0 / delta_iter.sqrt()
-    delta_iter_b = 1.0 / delta_iter_b.sqrt()
-    delta_x, delta_y, delta_z = delta_iter[:n], delta_iter[n : n + p], delta_iter[n + p :]
-
-    # scale cost, AT and GT
-    scale_cost_A_G(s, st, delta_x, delta_y, delta_z, entries)
-    st["c"] = st["c"] * delta_x
-
-    # scale box scalings
-    st["x_b_scaling"] = st["x_b_scaling"] * (delta_iter_b * delta_x)
-
-    st["delta"] = st["delta"] * delta_iter
-    st["delta_b"] = st["delta_b"] * delta_iter_b
-
-    if settings.preconditioner_scale_cost:
-      # scaling for the cost
-      gamma = cost_scaling(s, st, entries)
-
-      # scale cost
-      st["P"] = st["P"] * gamma
-      st["c"] = st["c"] * gamma
-
-      st["cost"] = st["cost"] * gamma
-
-    st["delta_iter"], st["delta_iter_b"] = delta_iter, delta_iter_b
-    return st
-
-  final = loop(check_exit_cond, ruiz_iteration, state, {}, settings.preconditioner_iter, "ruiz") if settings.preconditioner_iter else state
-
-  delta = final["delta"]
-  scaling = Scaling(final["cost"], delta[:n], delta[n : n + p], delta[n + p :], final["delta_b"])
-  scaled = data._asdict()
-  scaled.update({name: final[name] for name in ("P", "c", "A", "G", "x_b_scaling")})
-
-  # scale bounds
-  scale_bounds(scaled, scaling)
-  return Data(**scaled), scaling
-
-
-def reuse_scaling(s: Structure, data: Data, scaling: Scaling, *, entries: Entries = WHOLE) -> Data:
-  """PIQP's ``scale_data`` with ``reuse_prev_scaling``: the previous scaling applied to new data."""
-  scaled = data._asdict()
-
-  # scale cost
-  if s.P.nnz:
-    scaled["P"] = scaled["P"] * scaling.c
-  scale_cost_A_G(s, scaled, scaling.delta_x, scaling.delta_y, scaling.delta_z, entries)
-  scaled["c"] = scaled["c"] * (scaling.c * scaling.delta_x)
-
-  # scale box scalings
-  scaled["x_b_scaling"] = scaled["x_b_scaling"] * (scaling.delta_b * scaling.delta_x)
-
-  # scale bounds
-  scale_bounds(scaled, scaling)
-  return Data(**scaled)
+def populated_mean(d: sc.Expr) -> sc.Expr:
+  """The mean of the positive entries of ``d``, zero when none is: empty columns of ``P`` carry no cost."""
+  if d.size == 0:
+    return sc.const(0.0)
+  n_populated = sc.cast(d > 0.0, F64).sum()
+  total = sc.where(d > 0.0, d, 0.0).sum()
+  return sc.where(n_populated > 0.0, total / sc.maximum(n_populated, 1.0), 0.0)

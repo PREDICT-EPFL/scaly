@@ -41,8 +41,7 @@ class Settings:
 
   max_iter: int = 250
 
-  # PIQP's spelling.
-  max_factor_retires: int = 10
+  max_factor_retries: int = 10
 
   preconditioner_scale_cost: bool = False
   preconditioner_reuse_on_update: bool = False
@@ -59,30 +58,3 @@ class Settings:
   iterative_refinement_static_regularization_rel: float = _EPS * _EPS
   
   verbose: bool = False
-
-  def verify_settings(self) -> bool:
-    """PIQP's ``Settings::verify_settings``: whether every setting lies in its valid range."""
-    return (
-      self.rho_init > 0
-      and self.delta_init > 0
-      and self.eps_abs > 0
-      and self.eps_rel >= 0
-      and self.eps_duality_gap_abs > 0
-      and self.eps_duality_gap_rel >= 0
-      and self.infeasibility_threshold >= 0
-      and self.eps_primal_inf > 0
-      and self.eps_dual_inf > 0
-      and self.reg_lower_limit > 0
-      and self.reg_finetune_primal_update_threshold >= 0
-      and self.reg_finetune_dual_update_threshold >= 0
-      and self.max_iter > 0
-      and self.max_factor_retires > 0
-      and self.preconditioner_iter >= 0
-      and 0 < self.tau <= 1
-      and self.iterative_refinement_eps_abs > 0
-      and self.iterative_refinement_eps_rel >= 0
-      and self.iterative_refinement_max_iter >= 0
-      and self.iterative_refinement_min_improvement_rate >= 1.0
-      and self.iterative_refinement_static_regularization_eps > 0
-      and self.iterative_refinement_static_regularization_rel >= 0
-    )

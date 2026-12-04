@@ -1,1048 +1,1034 @@
-"""The solver, PIQP 0.7.0's ``SparseSolver``: ``setup``, ``update`` and ``solve`` in Python, and the proximal interior-point method of ``solver.tpp`` as generated code.
-
-``build_solver`` returns the three Scaly Functions generated for each structure and settings.
-``setup`` is PIQP's setup: the data's infinite bounds, its Ruiz equilibration and the product
-``A^T A`` the factorizations reuse. ``solve`` is PIQP's ``solve``: the whole iteration, from the
-initial point to the unscaled result, as one call. ``update`` is PIQP's update when the scaling is
-reused: the setup without the equilibration.
-"""
+"""PIQP 0.7.0's ``SolverBase::solve_impl`` (``solver.tpp``): the interior-point iterations on the data ``setup`` scaled, then the results unscaled."""
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 from collections.abc import Callable
-from dataclasses import dataclass
-from functools import cached_property
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
-from scipy import sparse
 
 import scaly as sc
 
-from .data import Data, Structure, data_types, make_data
-from .kkt import KKT, Factor
-from .kkt_system import KKTSystem, Scalings
-from .preconditioner import Scaling, reuse_scaling, scale_data, scaling_types
-from .results import FROM_SCALY_STATUS, INFO_FIELDS, INTEGER_INFO, TO_SCALY_STATUS, Info, Result, Status
+from .data import Problem, SolverVars
+from .kkt import KKT
+from .kkt_system import KKTSystem
+from .preconditioner import RuizEquilibration
+from .results import Info, Result, Status
 from .settings import Settings
+from .variables import BasicVariables, Variables
 from .utils import (
-  Kernel,
-  F64,
-  I32,
+  BOOL,
   INF,
   Layout,
+  all_true,
   any_true,
   branch,
   const_bool,
   const_int,
+  declare,
+  get_fields,
+  index,
   inf_norm,
-  loop,
-  masked_inf_norm,
-  masked_max,
   masked_min,
+  ones_at,
+  set_fields,
+  set_head,
   std_max,
   std_min,
-  to_float,
+  with_values,
   zeros,
 )
-from .variables import Variables
-
-_EPS = float(np.finfo(np.float64).eps)
-RAW_INPUTS = ("P", "c", "A", "b", "G", "h_l", "h_u", "x_l", "x_u")
-_RESIDUALS = ("x", "y", "z_l", "z_u", "z_bl", "z_bu")
-_BOUNDS = ("l", "u", "bl", "bu")
-_COUNTERS = ("iter", "factor_retires", "no_primal_update", "no_dual_update")
-_CERTIFICATES = ("cert_c_x", "cert_dual_lin", "prox_c_x", "prox_dual_lin", "delta_c_x", "delta_dual_lin")
 
 
-def _scalar(value: float) -> sc.Expr:
-  return sc.const(float(value))
+def solve(
+  problem: Problem,
+  result: Result,
+  solver_vars: SolverVars,
+  preconditioner: RuizEquilibration,
+  kkt_system: KKTSystem,
+  kkt: KKT,
+  settings: Settings,
+) -> sc.Expr:
+  """``solve_impl``: solve the problem ``setup`` returned and return the status."""
+  # PIQP's kkt_factor_time and kkt_solve_time are timings, which the generated code does not keep
+  result.info = Info(
+    status=const_int(Status.UNSOLVED),
+    iter=const_int(0),
+    reg_limit=sc.const(settings.reg_lower_limit),
+    factor_retries=const_int(0),
+    no_primal_update=const_int(0),
+    no_dual_update=const_int(0),
+    mu=sc.const(0.0),
+    primal_step=sc.const(0.0),
+    dual_step=sc.const(0.0),
+    rho=sc.const(settings.rho_init),
+    delta=sc.const(settings.delta_init),
+    # PIQP leaves these unset here; update_residuals_nr copies them into prev_* before setting them
+    primal_res=sc.const(0.0),
+    dual_res=sc.const(0.0),
+    # PIQP leaves these unset until the main loop writes them; the loop carries them, so they need a
+    # starting value, which is never read
+    sigma=sc.const(0.0),
+    primal_res_reg=sc.const(0.0),
+    primal_res_reg_rel=sc.const(0.0),
+    dual_res_reg=sc.const(0.0),
+    dual_res_reg_rel=sc.const(0.0),
+    primal_prox_inf=sc.const(0.0),
+    dual_prox_inf=sc.const(0.0),
+    # set by the initial point's update_residuals_nr, which the first factorization's early exit
+    # skips; the branch carries them, so they need a starting value
+    primal_res_rel=sc.const(0.0),
+    dual_res_rel=sc.const(0.0),
+    prev_primal_res=sc.const(0.0),
+    prev_dual_res=sc.const(0.0),
+    primal_obj=sc.const(0.0),
+    dual_obj=sc.const(0.0),
+    duality_gap=sc.const(0.0),
+    duality_gap_rel=sc.const(0.0),
+  )
+  info = result.info
 
+  # Infinite bounds have never active constraints.
+  # Note that we set for all inactive constraints
+  # z = 0 as well as s = 0. To be correct, we should
+  # have s = Inf. But keeping it zero, simplifies calculations
+  # down the road (e.g. norm calculations).
+  # We are correcting this at the end when we restore the solution.
+  # which bounds are finite is known at generation, so each vector is a constant
+  result.s_l = ones_at(problem.m, problem.h_l_idx[: problem.n_h_l])
+  result.s_u = ones_at(problem.m, problem.h_u_idx[: problem.n_h_u])
+  result.z_l = ones_at(problem.m, problem.h_l_idx[: problem.n_h_l])
+  result.z_u = ones_at(problem.m, problem.h_u_idx[: problem.n_h_u])
 
-@dataclass(frozen=True)
-class Backend:
-  """What differs between PIQP's dense and sparse modes, which share ``solver.tpp`` and ``kkt_system.tpp``.
+  # all finite bounds are stored in the head
+  result.s_bl = ones_at(problem.n, np.arange(problem.n_x_l))
+  result.s_bu = ones_at(problem.n, np.arange(problem.n_x_u))
+  result.z_bl = ones_at(problem.n, np.arange(problem.n_x_l))
+  result.z_bu = ones_at(problem.n, np.arange(problem.n_x_u))
 
-  ``kkt`` builds the KKT system of a structure, ``raw_types`` gives the types of the nine raw inputs
-  ``P, c, A, b, G, h_l, h_u, x_l, x_u``, and ``key`` the part of a structure that decides the
-  generated code. The others are the mode's ``make_data``, ``data_types``, ``scale_data`` and
-  ``reuse_scaling``. ``name`` labels the iteration table that ``verbose`` prints.
-  """
+  solver_vars.enable_iterative_refinement = const_bool(settings.iterative_refinement_always_enabled)
 
-  name: str
-  kkt: Callable[[Any], Any]
-  raw_types: Callable[[Any], tuple[sc.TensorType, ...]]
-  key: Callable[[Any], tuple[Any, ...]]
-  make_data: Callable[..., Data]
-  data_types: Callable[[Any], tuple[sc.TensorType, ...]]
-  scale_data: Callable[[Any, Data, Settings], tuple[Data, Scaling]]
-  reuse_scaling: Callable[[Any, Data, Scaling], Data]
+  # while loop that does the numeric factorization (if it fails, it tries to enable the iterative refinement and then 
+  # increase the regularization terms up to a max number of tries)
+  _factorize(problem, result, solver_vars, kkt_system, kkt, settings)
 
+  # The whole state of the solver in one value, which the stages below take as their argument.
+  state = _SolverState(
+    problem,
+    result,
+    result.info,
+    solver_vars,
+    solver_vars.res_nr,
+    solver_vars.res,
+    solver_vars.step,
+    solver_vars.prox_vars,
+    solver_vars.delta_vars,
+    preconditioner,
+    kkt_system,
+    kkt,
+  )
 
-def _sparse_raw_types(s: Structure) -> tuple[sc.TensorType, ...]:
-  """The stored values of ``P``'s upper triangle, ``A`` and ``G`` in the structure's order, and the vectors."""
-  return tuple(sc.TensorType((size,), F64) for size in (s.P.nnz, s.n, s.A.nnz, s.p, s.G.nnz, s.m, s.m, s.n, s.n))
-
-
-SPARSE = Backend(
-  name="piqp_sparse",
-  kkt=KKT,
-  raw_types=_sparse_raw_types,
-  key=lambda s: (s.n, s.P.digest, s.A.digest, s.G.digest),
-  make_data=make_data,
-  data_types=data_types,
-  scale_data=scale_data,
-  reuse_scaling=reuse_scaling,
-)
-
-
-# The state of the iteration, PIQP's m_result, res_nr, prox_vars, delta_vars and m_result.info, as
-# named Scaly values. Every function below reads a state and returns the next one.
-State = dict[str, sc.Expr]
-
-
-@dataclass(frozen=True, eq=False)
-class _Method:
-  """One generated solver: the iteration of ``solver.tpp`` for one structure and settings."""
-
-  structure: Any  # the backend's structure: piqp_sparse's Structure or piqp_dense's
-  settings: Settings
-  name: str = "piqp_sparse"
-  backend: Backend = SPARSE
-
-  @cached_property
-  def kkt(self) -> Any:
-    """The backend's KKT system: ``KKT`` here, ``piqp_dense``'s dense one there."""
-    return self.backend.kkt(self.structure)
-
-  @cached_property
-  def kkt_system(self) -> KKTSystem:
-    return KKTSystem(self.kkt, self.settings)
-
-  @cached_property
-  def has_inequalities(self) -> bool | None:
-    """PIQP's ``m + n_x_l + n_x_u > 0``: true when ``G`` has rows, otherwise decided by the bounds at run time."""
-    return True if self.structure.m else None
-
-  # Inputs and their names.
-
-  def params(self, data: Data, scaling: Scaling, AtA: sc.Expr) -> State:
-    return {f"data_{k}": v for k, v in data._asdict().items()} | {f"scaling_{k}": v for k, v in scaling._asdict().items()} | {"AtA": AtA}
-
-  @staticmethod
-  def data(p: State) -> Data:
-    return Data(**{k[5:]: v for k, v in p.items() if k.startswith("data_")})
-
-  @staticmethod
-  def scaling(p: State) -> Scaling:
-    return Scaling(**{k[8:]: v for k, v in p.items() if k.startswith("scaling_")})
-
-  @staticmethod
-  def variables(st: State) -> Variables:
-    return Variables(*(st[f] for f in Variables._fields))
-
-  # PIQP's calculate_mu and calculate_step.
-
-  def inequality_count(self, data: Data) -> sc.Expr:
-    return sum((to_float(mask).sum() for mask in (data.h_l_mask, data.h_u_mask, data.x_l_mask, data.x_u_mask) if mask.size), _scalar(0.0))
-
-  def calculate_mu(self, st: State, data: Data) -> sc.Expr:
-    complementarity = sc.dot(st["s_l"], st["z_l"]) + sc.dot(st["s_u"], st["z_u"]) + sc.dot(st["s_bl"], st["z_bl"]) + sc.dot(st["s_bu"], st["z_bu"])
-    return complementarity / self.inequality_count(data)
-
-  def calculate_step(self, st: State, step: Variables) -> tuple[sc.Expr, sc.Expr]:
-    """The largest steps in ``[0, 1]`` that keep the slacks and the duals nonnegative."""
-
-    def largest(value: sc.Expr, direction: sc.Expr) -> sc.Expr:
-      if not value.size:
-        return _scalar(1.0)
-      return sc.minimum(1.0, sc.where(direction < 0.0, -value / direction, np.inf).min())
-
-    alpha_s = sc.minimum(sc.minimum(largest(st["s_l"], step.s_l), largest(st["s_u"], step.s_u)), sc.minimum(largest(st["s_bl"], step.s_bl), largest(st["s_bu"], step.s_bu)))
-    alpha_z = sc.minimum(sc.minimum(largest(st["z_l"], step.z_l), largest(st["z_u"], step.z_u)), sc.minimum(largest(st["z_bl"], step.z_bl), largest(st["z_bu"], step.z_bu)))
-    return alpha_s, alpha_z
-
-  # PIQP's residuals: update_residuals_nr, update_residuals_r and the norms they report.
-
-  def primal_res(self, r: State, data: Data, sc_: Scaling) -> sc.Expr:
-    """PIQP's ``primal_res_nr`` and ``primal_res_r``. The box terms enter signed, as PIQP's do, so a negative one never counts."""
-    norm = std_max(std_max(inf_norm(sc_.unscale_primal_res_eq(r["y"])), inf_norm(sc_.unscale_primal_res_ineq(r["z_l"]))), inf_norm(sc_.unscale_primal_res_ineq(r["z_u"])))
-    norm = std_max(norm, masked_max(sc_.unscale_primal_res_b(r["z_bl"]), data.x_l_mask))
-    return std_max(norm, masked_max(sc_.unscale_primal_res_b(r["z_bu"]), data.x_u_mask))
-
-  def update_residuals_nr(self, st: State, data: Data, sc_: Scaling) -> State:
-    """The unregularized residuals, the objectives and the duality gap, all reported unscaled."""
-    kkt, st = self.kkt_system, dict(st)
-    x, y = st["x"], st["y"]
-    # we calculate these term here first to be able to reuse temporary vectors
-    # res_nr.y = -A * x
-    # work_x = A^T * y
-    Ax, work_x = kkt.eval_A_xn_and_AT_xt(data, x, y)
-    res_y = -Ax
-    # res_nr.z_u = -G * x
-    # res_nr.z_l = G * x
-    # work_x += G^T * (z_u - z_l)
-    Gx, work_x_2 = kkt.eval_G_xn_and_GT_xt(data, x, st["z_u"] - st["z_l"])
-    work_x = work_x + work_x_2
-
-    # first part of dual residual and infeasibility calculation (used in cost calculation)
-    res_x = -kkt.eval_P_x(data, x)
-    dual_rel_norm = inf_norm(sc_.unscale_dual_res(res_x))
-
-    xPx = -sc.dot(x, res_x)
-    primal_obj, dual_obj = 0.5 * xPx, -0.5 * xPx
-    gap_norm = sc_.unscale_cost(xPx.abs())
-    c_x = sc.dot(data.c, x)
-    primal_obj = primal_obj + c_x
-    gap_norm = std_max(gap_norm, sc_.unscale_cost(c_x.abs()))
-    dual_lin = _scalar(0.0)
-    terms = (
-      sc.dot(data.b, y),
-      -sc.dot(sc.where(data.h_l_mask, data.h_l, 0.0), st["z_l"]),
-      sc.dot(sc.where(data.h_u_mask, data.h_u, 0.0), st["z_u"]),
-      -sc.dot(data.x_l, st["z_bl"]),
-      sc.dot(data.x_u, st["z_bu"]),
+  def initial_point(state: _SolverState) -> None:
+    problem, result, info, solver_vars, preconditioner, kkt_system, kkt = (
+      state.problem,
+      state.result,
+      state.info,
+      state.solver_vars,
+      state.preconditioner,
+      state.kkt_system,
+      state.kkt,
     )
-    for i, term in enumerate(terms):
-      dual_obj = dual_obj - term
-      dual_lin = term if i == 0 else dual_lin + term
-      gap_norm = std_max(gap_norm, sc_.unscale_cost(term.abs()))
-    gap = (primal_obj - dual_obj).abs()
-    st["primal_obj"] = sc_.unscale_cost(primal_obj)
-    st["dual_obj"] = sc_.unscale_cost(dual_obj)
-    st["duality_gap"] = sc_.unscale_cost(gap)
-    st["duality_gap_rel"] = st["duality_gap"] / std_max(1.0, gap_norm)
-    st["cert_c_x"], st["cert_dual_lin"] = c_x, dual_lin
+    info.factor_retries = const_int(0)
 
-    res_x = res_x - data.c
-    dual_rel_norm = std_max(dual_rel_norm, inf_norm(sc_.unscale_dual_res(data.c)))
-    work_x = work_x - sc.where(data.x_l_mask, data.x_b_scaling * st["z_bl"], 0.0)
-    work_x = work_x + sc.where(data.x_u_mask, data.x_b_scaling * st["z_bu"], 0.0)
-    dual_rel_norm = std_max(dual_rel_norm, inf_norm(sc_.unscale_dual_res(work_x)))
-    res_x = res_x - work_x
+    # the right-hand side of the first solve
+    res = solver_vars.res
+    res.x = -problem.c
+    res.y = problem.b
+    res.z_l = -problem.h_l
+    res.z_u = problem.h_u
+    res.z_bl = -problem.x_l
+    res.z_bu = problem.x_u
+    res.s_l = zeros(problem.m)
+    res.s_u = zeros(problem.m)
+    res.s_bl = zeros(problem.n)
+    res.s_bu = zeros(problem.n)
 
-    primal_rel_norm = inf_norm(sc_.unscale_primal_res_eq(res_y))
-    res_y = res_y + data.b
-    primal_rel_norm = std_max(primal_rel_norm, inf_norm(sc_.unscale_primal_res_eq(data.b)))
+    kkt_system.solve(problem, settings, res, result, kkt)
 
-    # The inequality and box rows enter the relative norm signed, as in PIQP.
-    def signed(value: sc.Expr, mask: sc.Expr, scale: Callable[[sc.Expr], sc.Expr]) -> sc.Expr:
-      return masked_max(scale(value), mask)
+    # the finite bounds: h_l_idx and h_u_idx list them, the box ones are the heads of the box vectors
+    h_l = index(problem.h_l_idx[: problem.n_h_l])
+    h_u = index(problem.h_u_idx[: problem.n_h_u])
+    bl = index(np.arange(problem.n_x_l))
+    bu = index(np.arange(problem.n_x_u))
+    prox_vars = solver_vars.prox_vars
 
-    ineq, box = sc_.unscale_primal_res_ineq, sc_.unscale_primal_res_b
-    for value in (Gx, data.h_l, st["s_l"]):
-      primal_rel_norm = std_max(primal_rel_norm, signed(value, data.h_l_mask, ineq))
-    for value in (-Gx, data.h_u, st["s_u"]):
-      primal_rel_norm = std_max(primal_rel_norm, signed(value, data.h_u_mask, ineq))
-    res_z_l = sc.where(data.h_l_mask, Gx + (-data.h_l - st["s_l"]), 0.0)
-    res_z_u = sc.where(data.h_u_mask, -Gx + (data.h_u - st["s_u"]), 0.0)
-    x_b = data.x_b_scaling * x
-    for value in (x_b, data.x_l, st["s_bl"]):
-      primal_rel_norm = std_max(primal_rel_norm, signed(value, data.x_l_mask, box))
-    for value in (-x_b, data.x_u, st["s_bu"]):
-      primal_rel_norm = std_max(primal_rel_norm, signed(value, data.x_u_mask, box))
-    res_z_bl = sc.where(data.x_l_mask, x_b + (-data.x_l - st["s_bl"]), 0.0)
-    res_z_bu = sc.where(data.x_u_mask, -x_b + (data.x_u - st["s_bu"]), 0.0)
+    if problem.m + problem.n_x_l + problem.n_x_u > 0:
+      delta_s = sc.const(0.0)
+      if problem.m > 0:
+        delta_s = std_max(delta_s, -result.s_l.min())
+        delta_s = std_max(delta_s, -result.s_u.min())
+      if problem.n_x_l > 0:
+        delta_s = std_max(delta_s, -sc.gather(result.s_bl, bl).min())
+      if problem.n_x_u > 0:
+        delta_s = std_max(delta_s, -sc.gather(result.s_bu, bu).min())
+      delta_z = sc.const(0.0)
+      if problem.m > 0:
+        delta_z = std_max(delta_z, -result.z_l.min())
+        delta_z = std_max(delta_z, -result.z_u.min())
+      if problem.n_x_l > 0:
+        delta_z = std_max(delta_z, -sc.gather(result.z_bl, bl).min())
+      if problem.n_x_u > 0:
+        delta_z = std_max(delta_z, -sc.gather(result.z_bu, bu).min())
 
-    res = {"x": res_x, "y": res_y, "z_l": res_z_l, "z_u": res_z_u, "z_bl": res_z_bl, "z_bu": res_z_bu}
-    st |= {f"res_nr_{k}": v for k, v in res.items()}
-    st["prev_primal_res"], st["prev_dual_res"] = st["primal_res"], st["dual_res"]
-    st["primal_res"] = self.primal_res(res, data, sc_)
-    st["primal_res_rel"] = st["primal_res"] / std_max(1.0, primal_rel_norm)
-    st["dual_res"] = inf_norm(sc_.unscale_dual_res(res_x))
-    st["dual_res_rel"] = st["dual_res"] / std_max(1.0, dual_rel_norm)
-    return st
+      # shift the finite bounds' entries
+      if problem.n_h_l > 0:
+        result.s_l = sc.index_add(result.s_l, h_l, sc.broadcast_to(delta_s, (problem.n_h_l,)))
+        result.z_l = sc.index_add(result.z_l, h_l, sc.broadcast_to(delta_z, (problem.n_h_l,)))
+      if problem.n_h_u > 0:
+        result.s_u = sc.index_add(result.s_u, h_u, sc.broadcast_to(delta_s, (problem.n_h_u,)))
+        result.z_u = sc.index_add(result.z_u, h_u, sc.broadcast_to(delta_z, (problem.n_h_u,)))
+      if problem.n_x_l > 0:
+        result.s_bl = sc.index_add(result.s_bl, bl, sc.broadcast_to(delta_s, (problem.n_x_l,)))
+        result.z_bl = sc.index_add(result.z_bl, bl, sc.broadcast_to(delta_z, (problem.n_x_l,)))
+      if problem.n_x_u > 0:
+        result.s_bu = sc.index_add(result.s_bu, bu, sc.broadcast_to(delta_s, (problem.n_x_u,)))
+        result.z_bu = sc.index_add(result.z_bu, bu, sc.broadcast_to(delta_z, (problem.n_x_u,)))
 
-  def update_residuals_r(self, st: State, data: Data, sc_: Scaling) -> tuple[State, State]:
-    """The residuals of the proximal subproblem, and the proximal infeasibility measures; returns the state and the residuals."""
-    st = dict(st)
-    rho, delta = st["rho"], st["delta"]
-    res = {"x": st["res_nr_x"] - rho * (st["x"] - st["prox_x"])}
-    for k in ("y", "z_l", "z_u", "z_bl", "z_bu"):
-      res[k] = st[f"res_nr_{k}"] - delta * (st[f"prox_{k}"] - st[k])
-    primal_scaling = sc.where(st["primal_res_rel"] > 0.0, st["primal_res"] / st["primal_res_rel"], 1.0)
-    dual_scaling = sc.where(st["dual_res_rel"] > 0.0, st["dual_res"] / st["dual_res_rel"], 1.0)
-    st["primal_res_reg"] = self.primal_res(res, data, sc_)
-    st["primal_res_reg_rel"] = st["primal_res_reg"] / primal_scaling
-    st["dual_res_reg"] = inf_norm(sc_.unscale_dual_res(res["x"]))
-    st["dual_res_reg_rel"] = st["dual_res_reg"] / dual_scaling
+      info.mu = std_max(_calculate_mu(problem, result), 1e-10)
 
-    prox_inf = std_max(inf_norm(sc_.unscale_dual_eq(st["prox_y"] - st["y"])), inf_norm(sc_.unscale_dual_ineq(st["prox_z_l"] - st["z_l"])))
-    prox_inf = std_max(prox_inf, inf_norm(sc_.unscale_dual_ineq(st["prox_z_u"] - st["z_u"])))
-    prox_inf = std_max(prox_inf, masked_max(sc_.unscale_dual_b(st["prox_z_bl"] - st["z_bl"]), data.x_l_mask))
-    prox_inf = std_max(prox_inf, masked_max(sc_.unscale_dual_b(st["prox_z_bu"] - st["z_bu"]), data.x_u_mask))
-    st["primal_prox_inf"] = prox_inf * delta
-    st["dual_prox_inf"] = inf_norm(sc_.unscale_primal(st["x"] - st["prox_x"])) * rho
-    return st, res
+      # on each finite bound: c = z - delta_z, z = (c + sqrt(c^2 + 4 mu)) / 2, s = z - c
+      if problem.n_h_l > 0:
+        c = sc.gather(result.z_l, h_l) - delta_z
+        z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
+        result.z_l = sc.index_set(result.z_l, h_l, z)
+        result.s_l = sc.index_set(result.s_l, h_l, z - c)
+      if problem.n_h_u > 0:
+        c = sc.gather(result.z_u, h_u) - delta_z
+        z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
+        result.z_u = sc.index_set(result.z_u, h_u, z)
+        result.s_u = sc.index_set(result.s_u, h_u, z - c)
+      if problem.n_x_l > 0:
+        c = sc.gather(result.z_bl, bl) - delta_z
+        z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
+        result.z_bl = sc.index_set(result.z_bl, bl, z)
+        result.s_bl = sc.index_set(result.s_bl, bl, z - c)
+      if problem.n_x_u > 0:
+        c = sc.gather(result.z_bu, bu) - delta_z
+        z = (c + (c * c + 4.0 * info.mu).sqrt()) / 2.0
+        result.z_bu = sc.index_set(result.z_bu, bu, z)
+        result.s_bu = sc.index_set(result.s_bu, bu, z - c)
 
-  @staticmethod
-  def update_primal_prox_center(st: State, move: sc.Expr) -> State:
-    st = dict(st)
-    st["prox_x"] = sc.where(move, st["x"], st["prox_x"])
-    st["prox_c_x"] = sc.where(move, st["cert_c_x"], st["prox_c_x"])
-    return st
+      info.mu = _calculate_mu(problem, result)
 
-  @staticmethod
-  def update_dual_prox_center(st: State, move: sc.Expr) -> State:
-    st = dict(st)
-    for k in ("y", "z_l", "z_u", "z_bl", "z_bu"):
-      st[f"prox_{k}"] = sc.where(move, st[k], st[f"prox_{k}"])
-    st["prox_dual_lin"] = sc.where(move, st["cert_dual_lin"], st["prox_dual_lin"])
-    return st
+    # the proximal centers start at the initial point
+    prox_vars.x = result.x
+    prox_vars.y = result.y
+    prox_vars.z_l = result.z_l
+    prox_vars.z_u = result.z_u
+    prox_vars.z_bl = set_head(prox_vars.z_bl, result.z_bl, problem.n_x_l)
+    prox_vars.z_bu = set_head(prox_vars.z_bu, result.z_bu, problem.n_x_u)
 
-  # PIQP's check_infeasibility_certificates, store_primal_infeasibility_certificate and store_dual_infeasibility_certificate.
+    # PIQP's if (iter == 0) block runs at the start of the first iteration, before anything else
+    # reads what it writes, so it runs here, once, before the loop
+    _update_residuals_nr(problem, result, solver_vars, preconditioner, kkt)
+    solver_vars.prox_c_x = solver_vars.cert_c_x
+    solver_vars.prox_dual_lin = solver_vars.cert_dual_lin
+    info.prev_primal_res = info.primal_res
+    info.prev_dual_res = info.dual_res
 
-  def check_infeasibility_certificates(self, st: State, data: Data, sc_: Scaling) -> State:
-    """Test the proximal step as a Farkas certificate of primal infeasibility or as an unbounded direction, and store the one found."""
-    kkt, settings, st = self.kkt_system, self.settings, dict(st)
-    d = {k: st[f"delta_{k}"] for k in _RESIDUALS}
-    dz_l, dz_u = sc_.unscale_dual_ineq(d["z_l"]), sc_.unscale_dual_ineq(d["z_u"])
-    dz_bl, dz_bu = sc_.unscale_dual_b(d["z_bl"]), sc_.unscale_dual_b(d["z_bu"])
-    norm_dual = std_max(inf_norm(sc_.unscale_dual_eq(d["y"])), masked_inf_norm(dz_l, data.h_l_mask))
-    norm_dual = std_max(std_max(norm_dual, masked_inf_norm(dz_u, data.h_u_mask)), masked_inf_norm(dz_bl, data.x_l_mask))
-    norm_dual = std_max(norm_dual, masked_inf_norm(dz_bu, data.x_u_mask))
-    eps_p = settings.eps_primal_inf * norm_dual
-    primal = (st["primal_res"] >= 0.95 * st["prev_primal_res"]) & (norm_dual > 0.0) & (sc_.unscale_cost(st["delta_dual_lin"]) < -eps_p)
-    for value, mask in ((dz_l, data.h_l_mask), (dz_u, data.h_u_mask), (dz_bl, data.x_l_mask), (dz_bu, data.x_u_mask)):
-      primal = primal & ~(masked_min(value, mask) < -eps_p)
+  # PIQP returns when the first factorization failed (status NUMERICS): the initial point runs only
+  # when it did not (sc.cond), and the main loop then does not start since status is not UNSOLVED
+  _return_if(sc.equal(info.status, const_int(Status.NUMERICS)), state, initial_point, "first_factorization")
 
-    dx = sc_.unscale_primal(d["x"])
-    norm_dx = inf_norm(dx)
-    eps_d = settings.eps_dual_inf * norm_dx
-    dual = (st["dual_res"] >= 0.95 * st["prev_dual_res"]) & (norm_dx > 0.0) & (sc_.unscale_cost(st["delta_c_x"]) < -eps_d)
-    dual = dual & ~(masked_min(dx, data.x_l_mask) < -eps_d) & ~(masked_max(dx, data.x_u_mask) > eps_d)
+  # ------------------ main loop ------------------
+  # PIQP: while (iter < max_iter) { ... }. The loop's body sees only its arguments: the carry, what
+  # an iteration changes, and the params, what it only reads (_CARRY and _PARAMS list them). A
+  # return inside the iteration sets status, which ends the loop.
+  carry_layout = Layout.of(get_fields(state, _CARRY), "carry_")
+  params_layout = Layout.of(get_fields(state, _PARAMS), "param_")
 
-    dz = sc.where(data.h_u_mask, d["z_u"], 0.0) - sc.where(data.h_l_mask, d["z_l"], 0.0)
-    # cert_work_p = A dx, cert_work_n_1 = A^T dy
-    Adx, ATdy = kkt.eval_A_xn_and_AT_xt(data, d["x"], d["y"])
-    # cert_work_m_2 = G dx, cert_work_n_2 = G^T (dz_u - dz_l)
-    Gdx, GTdz = kkt.eval_G_xn_and_GT_xt(data, d["x"], dz)
-    farkas = ATdy + GTdz
-    farkas = farkas - sc.where(data.x_l_mask, data.x_b_scaling * d["z_bl"], 0.0) + sc.where(data.x_u_mask, data.x_b_scaling * d["z_bu"], 0.0)
-    primal = primal & (inf_norm(sc_.unscale_dual_res(farkas)) <= eps_p)
+  @sc.function(carry_layout.tree(), params_layout.tree(), outputs=sc.arg("go", sc.TensorType((), BOOL)), name="keep_iterating")
+  def keep_iterating(carry: Any, params: Any) -> sc.Expr:
+    fields = carry_layout.unpack(carry)
+    return (fields["info__iter"] < settings.max_iter) & sc.equal(fields["info__status"], const_int(Status.UNSOLVED))
 
-    Gdx = sc_.unscale_primal_res_ineq(Gdx)
-    dual = dual & ~(inf_norm(sc_.unscale_primal_res_eq(Adx)) > eps_d)
-    dual = dual & ~(masked_min(Gdx, data.h_l_mask) < -eps_d) & ~(masked_max(Gdx, data.h_u_mask) > eps_d)
-    dual = dual & ~primal & (inf_norm(sc_.unscale_dual_res(kkt.eval_P_x(data, d["x"]))) <= eps_d)
+  @sc.function(carry_layout.tree(), params_layout.tree(), outputs=carry_layout.tree(), name="iteration")
+  def iteration(carry: Any, params: Any) -> Any:
+    iter_state = _copy_with(state, {**carry_layout.unpack(carry), **params_layout.unpack(params)})
+    info = iter_state.info
 
-    for k in ("y", "z_bl", "z_bu"):
-      st[k] = sc.where(primal, d[k] / norm_dual, st[k])
-    st["z_l"] = sc.where(primal, sc.where(data.h_l_mask, d["z_l"] / norm_dual, 0.0), st["z_l"])
-    st["z_u"] = sc.where(primal, sc.where(data.h_u_mask, d["z_u"] / norm_dual, 0.0), st["z_u"])
-    st["x"] = sc.where(dual, d["x"] / norm_dx, st["x"])
-    status = sc.where(primal, int(Status.PRIMAL_INFEASIBLE), sc.where(dual, int(Status.DUAL_INFEASIBLE), int(Status.UNSOLVED)))
-    st["status"] = sc.cast(status, I32)
-    return st
+    # PIQP returns as soon as the problem is solved, leaving the regularized residuals and the
+    # certificates as they were: both run on copies, kept only when it is not solved
+    solved = _is_solved(info, settings)  # Check the exit condition
+    _keep_if(~solved, iter_state, lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner))
+    _keep_if(~solved & (info.iter > 0), iter_state, lambda state: _check_infeasibility(state, settings))
 
-  # Factorization with PIQP's retries: refinement first, then larger regularization.
+    def rest_of_iteration(state: _SolverState) -> None:
+      problem, result, info = state.problem, state.result, state.info
 
-  # The factorization and the solve run at several places of an iteration: each is one Kernel,
-  # one function of the generated C that every place calls.
+      # The rest of PIQP's if (iter > 0) block, after the certificates.
+      # If the regularized subproblem is solved, but the non-regularized residuals
+      # stall, we still move the proximal centers. This keeps the outer proximal
+      # point iteration going, such that the proximal steps converge to an
+      # infeasibility certificate.
+      after_first_iteration = info.iter > 0
+      move_dual_center = after_first_iteration & (info.primal_res_reg < 0.1 * info.primal_res)
+      move_primal_center = after_first_iteration & (info.dual_res_reg < 0.1 * info.dual_res)
+      _keep_if(move_dual_center, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars))
+      _keep_if(move_primal_center, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars))
+      _keep_if(move_dual_center | move_primal_center, state, lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner))
 
-  _FACTOR_STATE = ("refine", "rho", "delta", "factor_retires", "reg_limit", *Variables._fields)
+      info.iter = info.iter + const_int(1)
 
-  @cached_property
-  def _factor_kernel(self) -> Kernel:
-    def run(inputs: State) -> State:
-      st = {k: inputs[f"st_{k}"] for k in self._FACTOR_STATE}
-      p = {k: v for k, v in inputs.items() if not k.startswith("st_")}
-      st, scalings, factor, failed, changed = self._factor_kkt(st, p)
-      out = {f"st_{k}": st[k] for k in self._FACTOR_STATE[:5]}
-      out |= {f"scalings_{k}": v for k, v in scalings._asdict().items()} | {f"factor_{k}": v for k, v in factor._asdict().items()}
-      return out | {"failed": failed, "changed": changed}
+      # avoid getting to close to boundary which can result in a division by zero
+      result.z_l, shifted_l = _shift_from_boundary(result.z_l, problem.h_l_idx[: problem.n_h_l], per_entry=True)
+      result.z_u, shifted_u = _shift_from_boundary(result.z_u, problem.h_u_idx[: problem.n_h_u], per_entry=True)
+      result.z_bl, shifted_bl = _shift_from_boundary(result.z_bl, np.arange(problem.n_x_l), per_entry=False)
+      result.z_bu, shifted_bu = _shift_from_boundary(result.z_bu, np.arange(problem.n_x_u), per_entry=False)
+      info.mu = sc.where(shifted_l | shifted_u | shifted_bl | shifted_bu, _calculate_mu(problem, result), info.mu)
 
-    return Kernel(run, "factor_kkt")
+      _avoid_local_minimum(info, settings)
 
-  def factor_kkt(self, st: State, p: State) -> tuple[State, Scalings, Factor, sc.Expr, sc.Expr]:
-    """PIQP's loop around ``update_scalings_and_factor``; returns the state, the scalings and factor that succeeded, whether all attempts failed, and whether the regularization grew."""
-    out = self._factor_kernel({f"st_{k}": st[k] for k in self._FACTOR_STATE} | dict(p))
-    st = dict(st) | {k: out[f"st_{k}"] for k in self._FACTOR_STATE[:5]}
-    scalings = Scalings(**{k: out[f"scalings_{k}"] for k in Scalings._fields})
-    factor = self.kkt.Factor(**{k: out[f"factor_{k}"] for k in self.kkt.Factor._fields})
-    return st, scalings, factor, out["failed"], out["changed"]
+      _factorize(problem, result, state.solver_vars, state.kkt_system, state.kkt, settings)
 
-  @cached_property
-  def _solve_kernel(self) -> Kernel:
-    def run(inputs: State) -> State:
-      scalings = Scalings(**{k: inputs[f"scalings_{k}"] for k in Scalings._fields})
-      factor = self.kkt.Factor(**{k: inputs[f"factor_{k}"] for k in self.kkt.Factor._fields})
-      rhs = Variables(*(inputs[f"rhs_{k}"] for k in Variables._fields))
-      return self.kkt_system.solve(self.data(inputs), inputs["AtA"], scalings, factor, rhs)._asdict()
+      # PIQP returns when the factorization failed (status NUMERICS): the predictor-corrector step
+      # runs only when it did not (sc.cond)
+      _return_if(sc.equal(info.status, const_int(Status.NUMERICS)), state, lambda state: _pred_corr_step(state, settings), "numerics")
 
-    return Kernel(run, "kkt_solve")
+    # PIQP returns when the problem is solved or a certificate was found: the rest of the iteration
+    # runs only while status is UNSOLVED (sc.cond)
+    _return_if(sc.not_equal(info.status, const_int(Status.UNSOLVED)), iter_state, rest_of_iteration, "returned")
+    return carry_layout.pack(get_fields(iter_state, _CARRY))
 
-  def kkt_solve(self, p: State, scalings: Scalings, factor: Factor, rhs: Variables) -> Variables:
-    """PIQP's ``KKTSystem::solve``, with refinement when it is on, as one Kernel."""
-    inputs = {k: v for k, v in p.items() if k.startswith("data_")} | {"AtA": p["AtA"]}
-    inputs |= {f"scalings_{k}": v for k, v in scalings._asdict().items()} | {f"factor_{k}": v for k, v in factor._asdict().items()}
-    inputs |= {f"rhs_{k}": v for k, v in rhs._asdict().items()}
-    return Variables(**self._solve_kernel(inputs))
+  first_carry, params = carry_layout.pack(get_fields(state, _CARRY)), params_layout.pack(get_fields(state, _PARAMS))
+  (last_carry,), _ = sc.while_loop(keep_iterating, iteration, (first_carry,), max_iter=settings.max_iter, params=(params,))
+  set_fields(state, carry_layout.unpack(last_carry))
 
-  def _factor_kkt(self, st: State, p: State) -> tuple[State, Scalings, Factor, sc.Expr, sc.Expr]:
-    settings, data = self.settings, self.data(p)
-    v = self.variables(st)
-    attempt = {
-      "refine": st["refine"],
-      "rho": st["rho"],
-      "delta": st["delta"],
-      "factor_retires": st["factor_retires"],
-      "reg_limit": st["reg_limit"],
-      "changed": const_bool(False),
-      "ok": const_bool(False),
-      "failed": const_bool(False),
-    } | self.kkt.empty_factor(data, p["AtA"])
-    parts = [k for k in self.kkt.Factor._fields if k != "ok"]
-    params = dict(p) | {f"var_{k}": st[k] for k in ("z_l", "z_u", "z_bl", "z_bu", "s_l", "s_u", "s_bl", "s_bu")}
+  # the loop ran out of iterations when it ended with status still UNSOLVED
+  info.status = sc.where(sc.equal(info.status, const_int(Status.UNSOLVED)), const_int(Status.MAX_ITER_REACHED), info.status)
 
-    def keep_going(a: State, _: State) -> sc.Expr:
-      return ~a["ok"] & ~a["failed"]
+  # Report the reuslts back in the units of the problem and the duals and slacks of the bounds where the problem has them
+  preconditioner.unscale_results(problem, result)
+  _restore_dual(problem, result)
 
-    def attempt_factor(a: State, q: State) -> State:
-      variables = self._factor_variables(q)
-      _, factor = self.kkt_system.update_scalings_and_factor(self.data(q), q["AtA"], a["refine"], a["rho"], a["delta"], variables)
-      failed_now = ~factor.ok
-      retry = failed_now & a["refine"] & (a["factor_retires"] < settings.max_factor_retires)
-      out = dict(a)
-      out["refine"] = a["refine"] | failed_now
-      out["rho"] = sc.where(retry, a["rho"] * 100.0, a["rho"])
-      out["delta"] = sc.where(retry, a["delta"] * 100.0, a["delta"])
-      out["factor_retires"] = a["factor_retires"] + sc.cast(retry, I32)
-      out["reg_limit"] = sc.where(retry, std_min(10.0 * a["reg_limit"], settings.eps_abs), a["reg_limit"])
-      out["changed"] = a["changed"] | retry
-      out["failed"] = failed_now & a["refine"] & ~retry
-      out["ok"] = factor.ok
-      out |= {k: getattr(factor, k) for k in parts}
-      return out
+  return info.status
 
-    final = loop(keep_going, attempt_factor, attempt, params, settings.max_factor_retires + 2, "factor_kkt")
-    st = dict(st)
-    for k in ("refine", "rho", "delta", "factor_retires", "reg_limit"):
-      st[k] = final[k]
-    st["factor_retires"] = sc.where(final["failed"], st["factor_retires"], const_int(0))
-    scalings = self.kkt_system.update_scalings(data, st["refine"], st["rho"], st["delta"], v)
-    return st, scalings, self.kkt.Factor(**{k: final[k] for k in parts}, ok=final["ok"]), final["failed"], final["changed"]
+# ------------------ the main loop's state ------------------
+# The loop's body and the sc.cond of each early return see only their arguments: the fields below,
+# named member__attribute (get_fields), which _copy_with sets on copies of the state's members. _CARRY is what
+# an iteration changes, _PARAMS what it only reads.
 
-  def _factor_variables(self, q: State) -> Variables:
-    n, p = self.structure.n, self.structure.p
-    return Variables(zeros(n), zeros(p), *(q[f"var_{k}"] for k in ("z_l", "z_u", "z_bl", "z_bu", "s_l", "s_u", "s_bl", "s_bu")))
+_VARIABLES = ("x", "y", "z_l", "z_u", "z_bl", "z_bu")
+_SLACKS = ("s_l", "s_u", "s_bl", "s_bu")
+_CARRY: dict[str, tuple[str, ...]] = {
+  "result": _VARIABLES + _SLACKS,
+  "info": tuple(field.name for field in dataclasses.fields(Info)),
+  "res_nr": _VARIABLES,
+  "res": _VARIABLES + _SLACKS,
+  "step": _VARIABLES + _SLACKS,
+  "prox_vars": _VARIABLES,
+  "delta_vars": _VARIABLES,
+  "solver_vars": ("cert_c_x", "cert_dual_lin", "prox_c_x", "prox_dual_lin", "delta_c_x", "delta_dual_lin", "enable_iterative_refinement"),
+  "kkt_system": (
+    "m_rho",
+    "m_delta",
+    "m_s_l",
+    "m_s_u",
+    "m_s_bl",
+    "m_s_bu",
+    "m_z_l_inv",
+    "m_z_u_inv",
+    "m_z_bl_inv",
+    "m_z_bu_inv",
+    "m_x_reg",
+    "m_z_reg",
+    "work_z",
+    "use_iterative_refinement",
+  ),
+  "kkt": ("m_delta", "m_z_reg_inv", "GT_W_delta_inv_G", "LT", "D", "D_inv"),
+}
+_PARAMS: dict[str, tuple[str, ...]] = {
+  "problem": ("P_utri", "AT", "GT", "c", "b", "h_l", "h_u", "x_l", "x_u", "x_b_scaling"),
+  "preconditioner": ("c_inv", "delta", "delta_inv", "delta_b", "delta_b_inv"),
+  "kkt_system": ("P_diag",),
+  "kkt": ("AT_A", "P_strict_utri"),
+}
 
-  # The iteration.
 
-  def initial_state(self) -> State:
-    """``solve_impl`` up to its loop: every slack and dual of a finite bound at one, ``rho`` and ``delta`` at their initial values."""
-    s, settings = self.structure, self.settings
-    st: State = {}
-    for k, size in zip(Variables._fields, (s.n, s.p, s.m, s.m, s.n, s.n, s.m, s.m, s.n, s.n), strict=True):
-      st[k] = zeros(size)
-      st[f"prox_{k}"] = zeros(size)
-      st[f"delta_{k}"] = zeros(size)
-      st[f"res_nr_{k}"] = zeros(size)
-      st[f"res_{k}"] = zeros(size)
-    for k in Variables._fields[6:]:
-      del st[f"prox_{k}"], st[f"delta_{k}"], st[f"res_nr_{k}"], st[f"res_{k}"]
-    for field in INFO_FIELDS:
-      st[field] = const_int(0) if field in INTEGER_INFO else _scalar(0.0)
-    for field in _CERTIFICATES:
-      st[field] = _scalar(0.0)
-    st["rho"], st["delta"] = _scalar(settings.rho_init), _scalar(settings.delta_init)
-    st["reg_limit"] = _scalar(settings.reg_lower_limit)
-    st["refine"] = const_bool(settings.iterative_refinement_always_enabled)
-    st["status"] = const_int(int(Status.UNSOLVED))
-    return st
+class _SolverState(NamedTuple):
+  """The whole state of the solver in one argument: the members of PIQP's ``SolverBase`` that the main loop reads or writes, the nested ones included."""
 
-  def start(self, st: State, p: State) -> State:
-    """The initial point: one solve with ``rho`` and ``delta`` at their initial values, shifted into the interior and onto the central path."""
-    data = self.data(p)
-    one = lambda mask: sc.where(mask, 1.0, 0.0)
-    st = dict(st)
-    st["s_l"] = st["z_l"] = one(data.h_l_mask)
-    st["s_u"] = st["z_u"] = one(data.h_u_mask)
-    st["s_bl"] = st["z_bl"] = one(data.x_l_mask)
-    st["s_bu"] = st["z_bu"] = one(data.x_u_mask)
-    st, scalings, factor, failed, _ = self.factor_kkt(st, p)
-    st["status"] = sc.where(failed, const_int(int(Status.NUMERICS)), st["status"])
-    # A failed factorization ends the solve with these values; the solve below is then discarded.
-    rhs = Variables(-data.c, data.b, -data.h_l, data.h_u, -data.x_l, data.x_u, *(zeros(st[k].size) for k in ("s_l", "s_u", "s_bl", "s_bu")))
-    started = dict(st) | self.kkt_solve(p, scalings, factor, rhs)._asdict()
-    started = self._center(started, data)
-    for k in _RESIDUALS:
-      started[f"prox_{k}"] = started[k]
-    started = self.update_residuals_nr(started, data, self.scaling(p))
-    started["prox_c_x"], started["prox_dual_lin"] = started["cert_c_x"], started["cert_dual_lin"]
-    started["prev_primal_res"], started["prev_dual_res"] = started["primal_res"], started["dual_res"]
-    return {k: sc.where(failed, v, started[k]) for k, v in st.items()}
+  problem: Problem
+  result: Result
+  info: Info  # result.info
+  solver_vars: SolverVars
+  res_nr: BasicVariables  # solver_vars.res_nr
+  res: Variables  # solver_vars.res
+  step: Variables  # solver_vars.step
+  prox_vars: BasicVariables  # solver_vars.prox_vars
+  delta_vars: BasicVariables  # solver_vars.delta_vars
+  preconditioner: RuizEquilibration
+  kkt_system: KKTSystem
+  kkt: KKT
 
-  def _center(self, st: State, data: Data) -> State:
-    """Shift the first solve's slacks and duals into the interior, then onto the central path at ``mu``."""
-    s = self.structure
 
-    def shift(prefix: str) -> sc.Expr:
-      worst = _scalar(0.0)
-      if s.m:
-        worst = std_max(std_max(worst, -st[f"{prefix}_l"].min()), -st[f"{prefix}_u"].min())
-      worst = std_max(worst, -masked_min(st[f"{prefix}_bl"], data.x_l_mask))
-      return std_max(worst, -masked_min(st[f"{prefix}_bu"], data.x_u_mask))
+def _copy_with(state: _SolverState, values: dict[str, sc.Expr]) -> _SolverState:
+  """Copies of the state's members with ``values`` set on them: how the loop's body and each branch hold their arguments."""
+  copies = _SolverState(*(copy.copy(member) for member in state))
+  copies.result.info = copies.info
+  copies.solver_vars.res_nr = copies.res_nr
+  copies.solver_vars.res = copies.res
+  copies.solver_vars.step = copies.step
+  copies.solver_vars.prox_vars = copies.prox_vars
+  copies.solver_vars.delta_vars = copies.delta_vars
+  set_fields(copies, values)
+  return copies
 
-    def centered(st: State) -> State:
-      st = dict(st)
-      delta_s, delta_z = shift("s"), shift("z")
-      masks = {"l": data.h_l_mask, "u": data.h_u_mask, "bl": data.x_l_mask, "bu": data.x_u_mask}
-      for k, mask in masks.items():
-        st[f"s_{k}"] = sc.where(mask, st[f"s_{k}"] + delta_s, st[f"s_{k}"])
-        st[f"z_{k}"] = sc.where(mask, st[f"z_{k}"] + delta_z, st[f"z_{k}"])
-      mu = std_max(self.calculate_mu(st, data), 1e-10)
-      for k, mask in masks.items():
-        c = st[f"z_{k}"] - delta_z
-        z = (c + (c * c + 4.0 * mu).sqrt()) / 2.0
-        st[f"z_{k}"] = sc.where(mask, z, st[f"z_{k}"])
-        st[f"s_{k}"] = sc.where(mask, z - c, st[f"s_{k}"])
-      st["mu"] = self.calculate_mu(st, data)
-      return st
 
-    if self.has_inequalities:
-      return centered(st)
-    shifted = centered(st)
-    present = self.inequality_count(data) > 0.0
-    return {k: sc.where(present, shifted[k], v) for k, v in st.items()}
+def _keep_if(condition: sc.Expr, state: _SolverState, update: Callable[[_SolverState], None]) -> None:
+  """PIQP's ``if (condition) update();`` for a cheap update: it runs on copies, and what it changed is kept where ``condition`` holds."""
+  updated = _copy_with(state, {})
+  update(updated)
+  before, after = get_fields(state, _CARRY), get_fields(updated, _CARRY)
+  set_fields(state, {key: sc.where(condition, after[key], value) for key, value in before.items() if after[key] is not value})
 
-  # The loop of solve_impl:
-  #
-  #   while (iter < max_iter) {
-  #     termination test, update_residuals_r, infeasibility test   (check_exit_conditions)
-  #     iter++, factorization, predictor and corrector steps        (newton_step)
-  #   }
-  #
-  # PIQP leaves the loop with a return inside its head. A Scaly loop stops only at its
-  # condition, so the head runs once before the loop and again at the end of every pass, and
-  # the condition, continue_iterating, is PIQP's test before the next pass.
 
-  def continue_iterating(self, st: State) -> sc.Expr:
-    """PIQP's ``while (iter < max_iter)``, with the returns of the loop head: no status yet and iterations left."""
-    return sc.equal(st["status"], int(Status.UNSOLVED)) & (st["iter"] < self.settings.max_iter)
+def _return_if(returned: sc.Expr, state: _SolverState, rest_of_iteration: Callable[[_SolverState], None], name: str) -> None:
+  """PIQP's ``if (returned) return;``: the rest of the iteration runs only when ``returned`` does not hold (sc.cond)."""
+  carry = get_fields(state, _CARRY)
 
-  def check_exit_conditions(self, st: State, p: State) -> State:
-    """The head of the loop, from the verbose line to the proximal centers; ``res_*`` keeps ``update_residuals_r``'s residuals for the step."""
-    data, sc_, settings = self.data(p), self.scaling(p), self.settings
-    st = dict(st)
+  def run_rest(values: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
+    copies = _copy_with(state, values)
+    rest_of_iteration(copies)
+    return get_fields(copies, _CARRY)
 
-    if settings.verbose:
-      st["primal_obj"] = sc.print(
-        # sc.print returns its first value, which takes primal_obj's place in the state.
-        self.backend.name + " prim_obj={} iter={} dual_obj={} duality_gap={} prim_res={} dual_res={} rho={} delta={} mu={} p_step={} d_step={}",
-        st["primal_obj"],
-        st["iter"],
-        st["dual_obj"],
-        st["duality_gap"],
-        st["primal_res"],
-        st["dual_res"],
-        st["rho"],
-        st["delta"],
-        st["mu"],
-        st["primal_step"],
-        st["dual_step"],
-      )
+  operands = {**carry, **get_fields(state, _PARAMS)}
+  set_fields(state, branch(returned, operands, if_false=run_rest, if_true=lambda values: {key: values[key] for key in carry}, outputs=Layout.of(carry), name=name))
 
-    solved = ((st["primal_res"] < settings.eps_abs) | (st["primal_res_rel"] < settings.eps_rel)) & (
-      (st["dual_res"] < settings.eps_abs) | (st["dual_res_rel"] < settings.eps_rel)
-    )
-    if settings.check_duality_gap:
-      solved = solved & ((st["duality_gap"] < settings.eps_duality_gap_abs) | (st["duality_gap_rel"] < settings.eps_duality_gap_rel))
+def _check_infeasibility(state: _SolverState, settings: Settings) -> None:
+  """The infeasibility certificates: status PRIMAL_INFEASIBLE or DUAL_INFEASIBLE when one is found."""
+  info = state.info
+  status = _check_infeasibility_certificates(state.problem, settings, state.result, state.solver_vars, state.preconditioner, state.kkt)
+  info.status = sc.where(sc.not_equal(status, const_int(Status.UNSOLVED)), status, info.status)
 
-    checked, res = self.update_residuals_r(st, data, sc_)
 
-    started = checked["iter"] > 0
-    certified = self.check_infeasibility_certificates(checked, data, sc_)
-    checked = {k: sc.where(started, certified[k], v) for k, v in checked.items()}
+def _avoid_local_minimum(info: Info, settings: Settings) -> None:
+  """Avoid possibility of converging to a local minimum: decrease the minimum regularization value."""
+  lower = settings.reg_finetune_lower_limit
+  primal_stuck = (info.no_primal_update > settings.reg_finetune_primal_update_threshold) & sc.equal(info.rho, info.reg_limit)
+  dual_stuck = (info.no_dual_update > settings.reg_finetune_dual_update_threshold) & sc.equal(info.delta, info.reg_limit)
+  stuck = (primal_stuck | dual_stuck) & sc.not_equal(info.reg_limit, lower)
+  finetune = stuck & (info.dual_prox_inf < settings.infeasibility_threshold) & (info.primal_prox_inf < settings.infeasibility_threshold)
+  info.reg_limit = sc.where(finetune, sc.const(lower), info.reg_limit)
+  info.no_primal_update = sc.where(finetune, const_int(0), info.no_primal_update)
+  info.no_dual_update = sc.where(finetune, const_int(0), info.no_dual_update)
 
-    # If the regularized subproblem is solved, but the non-regularized residuals
-    # stall, we still move the proximal centers. This keeps the outer proximal
-    # point iteration going, such that the proximal steps converge to an
-    # infeasibility certificate.
-    unsolved = sc.equal(checked["status"], int(Status.UNSOLVED))
-    move_dual = started & unsolved & (checked["primal_res_reg"] < 0.1 * checked["primal_res"])
-    move_primal = started & unsolved & (checked["dual_res_reg"] < 0.1 * checked["dual_res"])
-    checked = self.update_dual_prox_center(checked, move_dual)
-    checked = self.update_primal_prox_center(checked, move_primal)
-    prox_moved = move_dual | move_primal
-    moved, moved_res = self.update_residuals_r(checked, data, sc_)
-    checked = {k: sc.where(prox_moved, moved[k], v) for k, v in checked.items()}
-    checked |= {f"res_{k}": sc.where(prox_moved, moved_res[k], v) for k, v in res.items()}
 
-    # A solved problem returns before update_residuals_r, with the state as it was.
-    out = {k: sc.where(solved, st[k], checked[k]) for k in checked}
-    out["status"] = sc.where(solved, const_int(int(Status.SOLVED)), checked["status"])
-    return out
+def _pred_corr_step(state: _SolverState, settings: Settings) -> None:
+  """The iteration once factorized: the predictor and corrector steps, the update of the iterate and of the regularization."""
+  problem, result, info, solver_vars, kkt_system, kkt = state.problem, state.result, state.info, state.solver_vars, state.kkt_system, state.kkt
+  res, step, prox_vars, delta_vars = state.res, state.step, state.prox_vars, state.delta_vars
+  n_x_l, n_x_u = problem.n_x_l, problem.n_x_u
 
-  def newton_step(self, st: State, p: State) -> State:
-    """The rest of a pass of the loop: from ``iter++`` to the update of the regularization."""
-    data, settings = self.data(p), self.settings
-    res = {k: st[f"res_{k}"] for k in _RESIDUALS}
-    st = dict(st)
+  # PIQP's regularization_changed: a retry raised the regularization. factor_retries counts those
+  # retries and is zero when the factorization loop starts.
+  regularization_changed = info.factor_retries > 0
+  info.factor_retries = const_int(0)
+  _keep_if(regularization_changed, state, lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner))
 
-    st["iter"] = st["iter"] + 1
-
-    # avoid getting to close to boundary which can result in a division by zero
-    epsilon = _EPS
-    shift_l = data.h_l_mask & (st["z_l"] < epsilon)
-    shift_u = data.h_u_mask & (st["z_u"] < epsilon)
-    shift_bl = masked_min(st["z_bl"], data.x_l_mask) < epsilon
-    shift_bu = masked_min(st["z_bu"], data.x_u_mask) < epsilon
-    st["z_l"] = sc.where(shift_l, st["z_l"] + epsilon, st["z_l"])
-    st["z_u"] = sc.where(shift_u, st["z_u"] + epsilon, st["z_u"])
-    st["z_bl"] = sc.where(data.x_l_mask & shift_bl, st["z_bl"] + epsilon, st["z_bl"])
-    st["z_bu"] = sc.where(data.x_u_mask & shift_bu, st["z_bu"] + epsilon, st["z_bu"])
-    boundary_shifted = any_true(shift_l) | any_true(shift_u) | shift_bl | shift_bu
-    st["mu"] = sc.where(boundary_shifted, self.calculate_mu(st, data), st["mu"])
-
-    # avoid possibility of converging to a local minimum -> decrease the minimum regularization value
-    finetune = (
-      (st["no_primal_update"] > settings.reg_finetune_primal_update_threshold)
-      & sc.equal(st["rho"], st["reg_limit"])
-      & sc.not_equal(st["reg_limit"], settings.reg_finetune_lower_limit)
-    ) | (
-      (st["no_dual_update"] > settings.reg_finetune_dual_update_threshold)
-      & sc.equal(st["delta"], st["reg_limit"])
-      & sc.not_equal(st["reg_limit"], settings.reg_finetune_lower_limit)
-    )
-    finetune = finetune & (st["dual_prox_inf"] < settings.infeasibility_threshold) & (st["primal_prox_inf"] < settings.infeasibility_threshold)
-    st["reg_limit"] = sc.where(finetune, settings.reg_finetune_lower_limit, st["reg_limit"])
-    st["no_primal_update"] = sc.where(finetune, const_int(0), st["no_primal_update"])
-    st["no_dual_update"] = sc.where(finetune, const_int(0), st["no_dual_update"])
-
-    st, scalings, factor, failed, regularization_changed = self.factor_kkt(st, p)
-    st["status"] = sc.where(failed, const_int(int(Status.NUMERICS)), st["status"])
-
-    # if (regularization_changed) update_residuals_r();
-    recomputed, recomputed_res = self.update_residuals_r(st, data, self.scaling(p))
-    st = {k: sc.where(regularization_changed, recomputed[k], v) for k, v in st.items()}
-    res = {k: sc.where(regularization_changed, recomputed_res[k], v) for k, v in res.items()}
-
-    # A failed factorization returns PIQP_NUMERICS here; the step below is then discarded.
-    stepped = self.step(st, p, res, scalings, factor)
-    return {k: sc.where(failed, v, stepped[k]) for k, v in st.items()}
-
-  def step(self, st: State, p: State, res: State, scalings: Scalings, factor: Factor) -> State:
-    """``if (m + n_x_l + n_x_u > 0)``: the predictor-corrector step, otherwise a full step."""
-    if self.has_inequalities:
-      return self.predictor_corrector_step(st, p, res, scalings, factor)
-    data = self.data(p)
-    present = self.inequality_count(data) > 0.0
-    operands = st | p | {f"res_{k}": v for k, v in res.items()} | {f"kkt_{f}": v for f, v in scalings._asdict().items()}
-    operands |= {f"kkt_{k}": v for k, v in self.kkt_system.factor_parts(factor).items()}
-
-    def unpack(o: State) -> tuple[State, State, State, Scalings, Factor]:
-      q = {k: o[k] for k in p}
-      return (
-        {k: o[k] for k in st},
-        q,
-        {k: o[f"res_{k}"] for k in _RESIDUALS},
-        Scalings(*(o[f"kkt_{f}"] for f in Scalings._fields)),
-        self.kkt_system.factor_of({k: o[f"kkt_{k}"] for k in self.kkt.Factor._fields if k != "ok"}),
-      )
-
-    return branch(present, operands, lambda o: self.full_step(*unpack(o)), lambda o: self.predictor_corrector_step(*unpack(o)), Layout.of(st), "inequalities")
-
-  def predictor_corrector_step(self, st: State, p: State, res: State, scalings: Scalings, factor: Factor) -> State:
-    """One step with inequalities: two solves with one factorization, differing only in the right-hand side ``res.s``."""
-    data, settings, sc_ = self.data(p), self.settings, self.scaling(p)
-    kkt_solve = lambda rhs: self.kkt_solve(p, scalings, factor, rhs)  # noqa: E731
-    s = {k: st[f"s_{k}"] for k in _BOUNDS}
-    z = {k: st[f"z_{k}"] for k in _BOUNDS}
-    mask = {"l": data.h_l_mask, "u": data.h_u_mask, "bl": data.x_l_mask, "bu": data.x_u_mask}
-
+  if problem.m + n_x_l + n_x_u > 0:
     # ------------------ predictor step ------------------
-    res_s = {k: sc.where(mask[k], -s[k] * z[k], 0.0) for k in _BOUNDS}
+    res.s_l = -result.s_l * result.z_l
+    res.s_u = -result.s_u * result.z_u
+    res.s_bl = set_head(res.s_bl, -result.s_bl[:n_x_l] * result.z_bl[:n_x_l], n_x_l)
+    res.s_bu = set_head(res.s_bu, -result.s_bu[:n_x_u] * result.z_bu[:n_x_u], n_x_u)
 
-    step = kkt_solve(self.rhs(res, res_s))
+    kkt_system.solve(problem, settings, res, step, kkt)
 
     # step in the non-negative orthant
-    alpha_s, alpha_z = self.calculate_step(st, step)
+    alpha_s, alpha_z = _calculate_step(problem, result, step)
 
     # avoid getting to close to the boundary
     alpha_s = alpha_s * settings.tau
     alpha_z = alpha_z * settings.tau
 
-    sigma = _scalar(0.0)
-    for k in _BOUNDS:
-      sigma = sigma + sc.dot(s[k] + alpha_s * getattr(step, f"s_{k}"), z[k] + alpha_z * getattr(step, f"z_{k}"))
-    sigma = sigma / (st["mu"] * self.inequality_count(data))
+    sigma = sc.dot(result.s_l + alpha_s * step.s_l, result.z_l + alpha_z * step.z_l)
+    sigma = sigma + sc.dot(result.s_u + alpha_s * step.s_u, result.z_u + alpha_z * step.z_u)
+    sigma = sigma + sc.dot(result.s_bl[:n_x_l] + alpha_s * step.s_bl[:n_x_l], result.z_bl[:n_x_l] + alpha_z * step.z_bl[:n_x_l])
+    sigma = sigma + sc.dot(result.s_bu[:n_x_u] + alpha_s * step.s_bu[:n_x_u], result.z_bu[:n_x_u] + alpha_z * step.z_bu[:n_x_u])
+    sigma = sigma / (info.mu * float(problem.n_h_l + problem.n_h_u + n_x_l + n_x_u))
     sigma = std_max(0.0, std_min(1.0, sigma))
-    sigma = sigma * sigma * sigma
+    info.sigma = sigma * sigma * sigma
 
     # ------------------ corrector step ------------------
-    res_s = {k: sc.where(mask[k], res_s[k] + (-getattr(step, f"s_{k}") * getattr(step, f"z_{k}") + sigma * st["mu"]), 0.0) for k in _BOUNDS}
+    sigma_mu = info.sigma * info.mu
+    res.s_l = res.s_l + (-step.s_l * step.z_l + sigma_mu)
+    res.s_u = res.s_u + (-step.s_u * step.z_u + sigma_mu)
+    res.s_bl = set_head(res.s_bl, res.s_bl[:n_x_l] + (-step.s_bl[:n_x_l] * step.z_bl[:n_x_l] + sigma_mu), n_x_l)
+    res.s_bu = set_head(res.s_bu, res.s_bu[:n_x_u] + (-step.s_bu[:n_x_u] * step.z_bu[:n_x_u] + sigma_mu), n_x_u)
 
-    step = kkt_solve(self.rhs(res, res_s))
+    kkt_system.solve(problem, settings, res, step, kkt)
 
     # step in the non-negative orthant
-    alpha_s, alpha_z = self.calculate_step(st, step)
-
-    st = dict(st)
-    st["sigma"] = sigma
+    alpha_s, alpha_z = _calculate_step(problem, result, step)
 
     # avoid getting to close to the boundary
-    st["primal_step"] = alpha_s * settings.tau
-    st["dual_step"] = alpha_z * settings.tau
+    info.primal_step = alpha_s * settings.tau
+    info.dual_step = alpha_z * settings.tau
 
     # ------------------ update ------------------
-    for k in ("x", "s_l", "s_u", "s_bl", "s_bu"):
-      st[k] = st[k] + st["primal_step"] * getattr(step, k)
-    for k in ("y", "z_l", "z_u", "z_bl", "z_bu"):
-      st[k] = st[k] + st["dual_step"] * getattr(step, k)
+    result.x = result.x + info.primal_step * step.x
+    result.y = result.y + info.dual_step * step.y
+    result.z_l = result.z_l + info.dual_step * step.z_l
+    result.z_u = result.z_u + info.dual_step * step.z_u
+    result.z_bl = set_head(result.z_bl, result.z_bl[:n_x_l] + info.dual_step * step.z_bl[:n_x_l], n_x_l)
+    result.z_bu = set_head(result.z_bu, result.z_bu[:n_x_u] + info.dual_step * step.z_bu[:n_x_u], n_x_u)
+    result.s_l = result.s_l + info.primal_step * step.s_l
+    result.s_u = result.s_u + info.primal_step * step.s_u
+    result.s_bl = set_head(result.s_bl, result.s_bl[:n_x_l] + info.primal_step * step.s_bl[:n_x_l], n_x_l)
+    result.s_bu = set_head(result.s_bu, result.s_bu[:n_x_u] + info.primal_step * step.s_bu[:n_x_u], n_x_u)
 
     # displacement from the proximal centers, i.e., the proximal step,
     # used as candidate for the infeasibility certificates
-    for k in _RESIDUALS:
-      st[f"delta_{k}"] = st[k] - st[f"prox_{k}"]
+    delta_vars.x = result.x - prox_vars.x
+    delta_vars.y = result.y - prox_vars.y
+    delta_vars.z_l = result.z_l - prox_vars.z_l
+    delta_vars.z_u = result.z_u - prox_vars.z_u
+    delta_vars.z_bl = set_head(delta_vars.z_bl, result.z_bl[:n_x_l] - prox_vars.z_bl[:n_x_l], n_x_l)
+    delta_vars.z_bu = set_head(delta_vars.z_bu, result.z_bu[:n_x_u] - prox_vars.z_bu[:n_x_u], n_x_u)
 
-    mu_prev = st["mu"]
-    st["mu"] = self.calculate_mu(st, data)
-    mu_rate = std_max(0.0, (mu_prev - st["mu"]) / mu_prev)
+    mu_prev = info.mu
+    info.mu = _calculate_mu(problem, result)
+    mu_rate = std_max(0.0, (mu_prev - info.mu) / mu_prev)
 
     # ------------------ update regularization ------------------
-    return self.update_regularization(st, data, sc_, 1.0 - mu_rate, 1.0 - 0.666 * mu_rate, finetuned=True)
+    _update_residuals_nr(problem, result, solver_vars, state.preconditioner, kkt)
+    solver_vars.delta_c_x = solver_vars.cert_c_x - solver_vars.prox_c_x
+    solver_vars.delta_dual_lin = solver_vars.cert_dual_lin - solver_vars.prox_dual_lin
 
-  def full_step(self, st: State, p: State, res: State, scalings: Scalings, factor: Factor) -> State:
-    """One step without inequalities."""
-    data, sc_ = self.data(p), self.scaling(p)
-    s = self.structure
-
+    _update_regularization(state, settings, 1.0 - mu_rate, 1.0 - 0.666 * mu_rate, at_finetune_limit=True)
+  else:
     # since there are no inequalities we can take full steps
-    step = self.kkt_solve(p, scalings, factor, self.rhs(res, {"l": zeros(s.m), "u": zeros(s.m), "bl": zeros(s.n), "bu": zeros(s.n)}))
+    kkt_system.solve(problem, settings, res, step, kkt)
 
-    st = dict(st)
-    st["primal_step"], st["dual_step"] = _scalar(1.0), _scalar(1.0)
-    st["x"] = st["x"] + st["primal_step"] * step.x
-    st["y"] = st["y"] + st["dual_step"] * step.y
+    info.primal_step = sc.const(1.0)
+    info.dual_step = sc.const(1.0)
+    result.x = result.x + info.primal_step * step.x
+    result.y = result.y + info.dual_step * step.y
 
-    st["delta_x"] = st["x"] - st["prox_x"]
-    st["delta_y"] = st["y"] - st["prox_y"]
+    delta_vars.x = result.x - prox_vars.x
+    delta_vars.y = result.y - prox_vars.y
 
     # ------------------ update regularization ------------------
-    return self.update_regularization(st, data, sc_, _scalar(0.1), _scalar(0.5), finetuned=False)
+    _update_residuals_nr(problem, result, solver_vars, state.preconditioner, kkt)
+    solver_vars.delta_c_x = solver_vars.cert_c_x - solver_vars.prox_c_x
+    solver_vars.delta_dual_lin = solver_vars.cert_dual_lin - solver_vars.prox_dual_lin
 
-  @staticmethod
-  def rhs(res: State, res_s: State) -> Variables:
-    """PIQP's ``res``: the regularized residuals of ``update_residuals_r`` and the complementarity rows ``res.s``."""
-    return Variables(res["x"], res["y"], res["z_l"], res["z_u"], res["z_bl"], res["z_bu"], res_s["l"], res_s["u"], res_s["bl"], res_s["bu"])
-
-  def update_regularization(self, st: State, data: Data, sc_: Scaling, moved: sc.Expr, held: sc.Expr, finetuned: bool) -> State:
-    """``update_residuals_nr``, then each proximal center moves if its residual fell, and ``rho`` and ``delta`` shrink."""
-    settings = self.settings
-    st = self.update_residuals_nr(st, data, sc_)
-    st["delta_c_x"] = st["cert_c_x"] - st["prox_c_x"]
-    st["delta_dual_lin"] = st["cert_dual_lin"] - st["prox_dual_lin"]
-    early = st["iter"] < 5
-
-    dual_ok = (st["dual_res"] < 0.95 * st["prev_dual_res"]) | (st["dual_res"] < settings.eps_abs) | (st["dual_res_rel"] < settings.eps_rel)
-    if finetuned:
-      dual_ok = dual_ok | sc.equal(st["rho"], settings.reg_finetune_lower_limit)
-    st = self.update_primal_prox_center(st, dual_ok)
-    shrink = ~dual_ok & (early | (st["dual_prox_inf"] < settings.infeasibility_threshold))
-    st["rho"] = sc.where(dual_ok, std_max(st["reg_limit"], moved * st["rho"]), sc.where(shrink, std_max(st["reg_limit"], held * st["rho"]), st["rho"]))
-    st["no_primal_update"] = st["no_primal_update"] + sc.cast(~dual_ok, I32)
-
-    primal_ok = (st["primal_res"] < 0.95 * st["prev_primal_res"]) | (st["primal_res"] < settings.eps_abs) | (st["primal_res_rel"] < settings.eps_rel)
-    if finetuned:
-      primal_ok = primal_ok | sc.equal(st["delta"], settings.reg_finetune_lower_limit)
-    st = self.update_dual_prox_center(st, primal_ok)
-    shrink = ~primal_ok & (early | (st["primal_prox_inf"] < settings.infeasibility_threshold))
-    st["delta"] = sc.where(primal_ok, std_max(st["reg_limit"], moved * st["delta"]), sc.where(shrink, std_max(st["reg_limit"], held * st["delta"]), st["delta"]))
-    st["no_dual_update"] = st["no_dual_update"] + sc.cast(~primal_ok, I32)
-    return st
-
-  def unscale_results(self, st: State, data: Data, sc_: Scaling) -> Variables:
-    """PIQP's ``unscale_results`` and ``restore_dual``: an infinite bound reports a zero dual and an infinite slack."""
-    s_l, s_u = sc_.unscale_slack_ineq(st["s_l"]), sc_.unscale_slack_ineq(st["s_u"])
-    z_l, z_u = sc_.unscale_dual_ineq(st["z_l"]), sc_.unscale_dual_ineq(st["z_u"])
-    box = lambda mask, value, absent: sc.where(mask, value, absent)
-    return Variables(
-      x=sc_.unscale_primal(st["x"]),
-      y=sc_.unscale_dual_eq(st["y"]),
-      z_l=z_l,
-      z_u=z_u,
-      z_bl=box(data.x_l_mask, sc_.unscale_dual_b(st["z_bl"]), 0.0),
-      z_bu=box(data.x_u_mask, sc_.unscale_dual_b(st["z_bu"]), 0.0),
-      s_l=sc.where(sc.equal(z_l, 0.0), INF, s_l),
-      s_u=sc.where(sc.equal(z_u, 0.0), INF, s_u),
-      s_bl=box(data.x_l_mask, sc_.unscale_slack_b(st["s_bl"]), INF),
-      s_bu=box(data.x_u_mask, sc_.unscale_slack_b(st["s_bu"]), INF),
-    )
-
-  def solve_impl(self, data: Data, scaling: Scaling, AtA: sc.Expr) -> tuple[Variables, sc.Expr, State]:
-    """``solve_impl``, ``unscale_results`` and ``restore_dual``."""
-    p = self.params(data, scaling, AtA)
-    st = self.start(self.initial_state(), p)
-
-    def check_exit_conditions(st_: State, p_: State) -> State:
-      head = self.check_exit_conditions(st_, p_)
-      go = self.continue_iterating(st_)
-      return {k: sc.where(go, head[k], v) for k, v in st_.items()}
-
-    def iteration(st_: State, p_: State) -> State:
-      return check_exit_conditions(self.newton_step(st_, p_), p_)
-
-    st = check_exit_conditions(st, p)
-    st = loop(lambda st_, _: self.continue_iterating(st_), iteration, st, p, max(self.settings.max_iter, 1), "piqp_iteration")
-
-    status = sc.where(sc.equal(st["status"], int(Status.UNSOLVED)), const_int(int(Status.MAX_ITER_REACHED)), st["status"])
-    return self.unscale_results(st, data, scaling), _scaly_status(status), st
-
-  # The generated Functions.
-
-  def _raw_inputs(self) -> Any:
-    return Layout(RAW_INPUTS, self.backend.raw_types(self.structure), "raw_")
-
-  @cached_property
-  def _data_layout(self) -> Layout:
-    return Layout(Data._fields, self.backend.data_types(self.structure), "data_")
-
-  @cached_property
-  def _scaling_layout(self) -> Layout:
-    return Layout(Scaling._fields, scaling_types(self.structure), "scaling_")
-
-  @cached_property
-  def _AtA_type(self) -> sc.TensorType:
-    return self.kkt.AtA_type
-
-  @cached_property
-  def setup_function(self) -> sc.Function:
-    """PIQP's ``setup``: infinite bounds, Ruiz equilibration and ``A^T A``. Returns the scaled data, the scaling and ``A^T A``."""
-    raw, data_layout, scaling_layout = self._raw_inputs(), self._data_layout, self._scaling_layout
-    outputs = sc.group(data_layout.tree(), scaling_layout.tree(), sc.arg("AtA", self._AtA_type))
-
-    @sc.function(raw.tree(), outputs=outputs, name=f"{self.name}_setup")
-    def setup(tree: Any) -> Any:
-      data = self.backend.make_data(self.structure, **raw.unpack(tree))
-      data, scaling = self.backend.scale_data(self.structure, data, self.settings)
-      return data_layout.pack(data._asdict()), scaling_layout.pack(scaling._asdict()), self.kkt.init_AtA(data)
-
-    return setup
-
-  @cached_property
-  def update_function(self) -> sc.Function:
-    """PIQP's ``update`` when the scaling is reused: new data with the previous scaling."""
-    raw, data_layout, scaling_layout = self._raw_inputs(), self._data_layout, self._scaling_layout
-    outputs = sc.group(data_layout.tree(), sc.arg("AtA", self._AtA_type))
-
-    @sc.function(raw.tree(), scaling_layout.tree(), outputs=outputs, name=f"{self.name}_update")
-    def update(tree: Any, scaling_tree: Any) -> Any:
-      data = self.backend.make_data(self.structure, **raw.unpack(tree))
-      data = self.backend.reuse_scaling(self.structure, data, Scaling(**scaling_layout.unpack(scaling_tree)))
-      return data_layout.pack(data._asdict()), self.kkt.init_AtA(data)
-
-    return update
-
-  @cached_property
-  def solve_function(self) -> sc.Function:
-    """PIQP's ``solve``: the variables, the ``ScalySolveStatus`` code and the statistics of ``INFO_FIELDS``."""
-    data_layout, scaling_layout = self._data_layout, self._scaling_layout
-    s = self.structure
-    variables = Layout(Variables._fields, tuple(sc.TensorType((size,), F64) for size in (s.n, s.p, s.m, s.m, s.n, s.n, s.m, s.m, s.n, s.n)), "result_")
-    info = Layout(INFO_FIELDS, tuple(sc.TensorType((), I32 if f in INTEGER_INFO else F64) for f in INFO_FIELDS), "info_")
-    outputs = sc.group(variables.tree(), sc.arg("status", sc.TensorType((), I32)), info.tree())
-
-    @sc.function(data_layout.tree(), scaling_layout.tree(), sc.arg("AtA", self._AtA_type), outputs=outputs, name=f"{self.name}_solve")
-    def solve(data_tree: Any, scaling_tree: Any, AtA: sc.Expr) -> Any:
-      data, scaling = Data(**data_layout.unpack(data_tree)), Scaling(**scaling_layout.unpack(scaling_tree))
-      result, status, st = self.solve_impl(data, scaling, AtA)
-      return variables.pack(result._asdict()), status, info.pack(st)
-
-    return solve
+    _update_regularization(state, settings, 0.1, 0.5, at_finetune_limit=False)
 
 
-def _scaly_status(status: sc.Expr) -> sc.Expr:
-  """PIQP's final status as its ``ScalySolveStatus`` code, ``ERROR`` for any other."""
-  out = const_int(int(sc.ScalySolveStatus.ERROR))
-  for piqp, scaly in TO_SCALY_STATUS.items():
-    out = sc.where(sc.equal(status, int(piqp)), const_int(int(scaly)), out)
-  return out
+def _update_regularization(state: _SolverState, settings: Settings, decrease: Any, slow_decrease: Any, at_finetune_limit: bool) -> None:
+  """PIQP's update of ``rho`` and ``delta``, the same for both but for their factors.
 
-
-_METHODS: dict[tuple[Any, ...], _Method] = {}
-
-
-def _method(structure: Any, settings: Settings, name: str = "piqp_sparse", backend: Backend = SPARSE) -> _Method:
-  key = (backend.name, *backend.key(structure), settings, name)
-  if (cached := _METHODS.get(key)) is None:
-    cached = _METHODS[key] = _Method(structure, settings, name, backend)
-  return cached
-
-
-def build_solver(P: Any, A: Any = None, G: Any = None, settings: Settings | None = None, name: str = "piqp_sparse") -> tuple[sc.Function, sc.Function, sc.Function]:
-  """The generated ``setup``, ``solve`` and ``update`` for the patterns of ``P`` (its upper triangle), ``A`` and ``G``.
-
-  Only the patterns are read; the values come in at run time, as the stored entries of each matrix
-  in the order of ``Structure.from_matrices``. With ``raw`` the values of ``P, c, A, b, G, h_l, h_u,
-  x_l, x_u``, nested by ``pack_raw``::
-
-    raw = pack_raw(P_values, c, A_values, b, G_values, h_l, h_u, x_l, x_u)
-    data, scaling, AtA = setup(raw)              # infinite bounds, equilibration, A^T A
-    variables, status, info = solve(data, scaling, AtA)
-    data, AtA = update(raw, scaling)             # new values, the same scaling
-
-  ``status`` is an int32 ``ScalySolveStatus`` code and ``info`` holds ``INFO_FIELDS``, whose
-  counters are int32. The C entry points are ``{name}_setup``, ``{name}_solve`` and ``{name}_update``.
+  When the dual (primal) residual improved, the primal (dual) proximal center moves to the iterate
+  and ``rho`` (``delta``) is multiplied by ``decrease``; otherwise the no-update counter goes up and,
+  early on or while the proximal step stays small, it is multiplied by ``slow_decrease``. Neither
+  goes below ``reg_limit``. With ``at_finetune_limit``, a regularization at
+  ``reg_finetune_lower_limit`` also moves its center.
   """
-  P = sparse.csc_array(P)
-  n = P.shape[0]
-  A = sparse.csc_array((0, n)) if A is None else sparse.csc_array(A)
-  G = sparse.csc_array((0, n)) if G is None else sparse.csc_array(G)
-  method = _method(Structure.from_matrices(P, A, G)[0], settings or Settings(), name)
-  return method.setup_function, method.solve_function, method.update_function
+  info = state.info
+
+  dual_improved = (info.dual_res < 0.95 * info.prev_dual_res) | ((info.dual_res < settings.eps_abs) | (info.dual_res_rel < settings.eps_rel))
+  if at_finetune_limit:
+    dual_improved = dual_improved | sc.equal(info.rho, settings.reg_finetune_lower_limit)
+  _keep_if(dual_improved, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars))
+  slow = (info.iter < 5) | (info.dual_prox_inf < settings.infeasibility_threshold)
+  rho_slow = sc.where(slow, std_max(info.reg_limit, slow_decrease * info.rho), info.rho)
+  info.rho = sc.where(dual_improved, std_max(info.reg_limit, decrease * info.rho), rho_slow)
+  info.no_primal_update = sc.where(dual_improved, info.no_primal_update, info.no_primal_update + const_int(1))
+
+  primal_improved = (info.primal_res < 0.95 * info.prev_primal_res) | ((info.primal_res < settings.eps_abs) | (info.primal_res_rel < settings.eps_rel))
+  if at_finetune_limit:
+    primal_improved = primal_improved | sc.equal(info.delta, settings.reg_finetune_lower_limit)
+  _keep_if(primal_improved, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars))
+  slow = (info.iter < 5) | (info.primal_prox_inf < settings.infeasibility_threshold)
+  delta_slow = sc.where(slow, std_max(info.reg_limit, slow_decrease * info.delta), info.delta)
+  info.delta = sc.where(primal_improved, std_max(info.reg_limit, decrease * info.delta), delta_slow)
+  info.no_dual_update = sc.where(primal_improved, info.no_dual_update, info.no_dual_update + const_int(1))
 
 
-def pack_raw(*values: np.ndarray) -> Any:
-  """The values of ``P, c, A, b, G, h_l, h_u, x_l, x_u``, in order, as the nested input of ``setup`` and ``update``: ``sc.group`` takes at most eight parts."""
-  return Layout(RAW_INPUTS, (), "").pack(dict(zip(RAW_INPUTS, values, strict=True)))
+def _calculate_mu(problem: Problem, result: Result) -> sc.Expr:
+  """``calculate_mu``: the mean of s^T z over the finite bounds."""
+  mu = sc.const(0.0)
+  if problem.m > 0:
+    mu = mu + sc.dot(result.s_l, result.z_l) + sc.dot(result.s_u, result.z_u)
+  if problem.n_x_l > 0:
+    bl = index(np.arange(problem.n_x_l))
+    mu = mu + sc.dot(sc.gather(result.s_bl, bl), sc.gather(result.z_bl, bl))
+  if problem.n_x_u > 0:
+    bu = index(np.arange(problem.n_x_u))
+    mu = mu + sc.dot(sc.gather(result.s_bu, bu), sc.gather(result.z_bu, bu))
+  return mu / float(problem.n_h_l + problem.n_h_u + problem.n_x_l + problem.n_x_u)
 
 
-def _vector(value: Any, size: int, fill: float, name: str) -> np.ndarray:
-  if value is None:
-    return np.full(size, fill)
-  array = np.asarray(value, dtype=np.float64).reshape(-1)
-  if array.shape != (size,):
-    raise ValueError(f"{name} must have {size} entries, got {array.shape[0]}")
-  return array
+def _factorize(problem: Problem, result: Result, solver_vars: SolverVars, kkt_system: KKTSystem, kkt: KKT, settings: Settings) -> None:
+  """PIQP's factorization loop, ``while (!update_scalings_and_factor(...)) { retry }``: status NUMERICS when every retry failed."""
+  info = result.info
+  # Loop responsbiel for updating the scaling parameters and matrix entries until factorization succeeds  
+  # PIQP: while (!update_scalings_and_factor(...)) { retry }
+  # carry: what the loop changes and solve reads after it. params: what it only reads.
+  carry = (
+    # the flag, and what the retry changes
+    {
+      "factorized": const_bool(False),
+      "rho": info.rho,
+      "delta": info.delta,
+      "enable_iterative_refinement": solver_vars.enable_iterative_refinement,
+      "factor_retries": info.factor_retries,
+      "reg_limit": info.reg_limit,
+      "status": info.status,
+    },
+    # what KKTSystem.update_scalings_and_factor writes
+    {
+      "kkt_system_m_rho": kkt_system.m_rho,
+      "kkt_system_m_delta": kkt_system.m_delta,
+      "m_s_l": kkt_system.m_s_l,
+      "m_s_u": kkt_system.m_s_u,
+      "m_s_bl": kkt_system.m_s_bl,
+      "m_s_bu": kkt_system.m_s_bu,
+      "m_z_l_inv": kkt_system.m_z_l_inv,
+    },
+    {
+      "m_z_u_inv": kkt_system.m_z_u_inv,
+      "m_z_bl_inv": kkt_system.m_z_bl_inv,
+      "m_z_bu_inv": kkt_system.m_z_bu_inv,
+      "m_x_reg": kkt_system.m_x_reg,
+      "m_z_reg": kkt_system.m_z_reg,
+      "work_z": kkt_system.work_z,
+      "use_iterative_refinement": kkt_system.use_iterative_refinement,
+    },
+    # what KKT.factorize_numeric writes
+    {"kkt_m_delta": kkt.m_delta, "m_z_reg_inv": kkt.m_z_reg_inv, "GT_W_delta_inv_G": kkt.GT_W_delta_inv_G, "LT": kkt.LT, "D": kkt.D, "D_inv": kkt.D_inv},
+  )
+  params = (
+    # the scaled data and the parts of the KKT matrix that do not depend on the iterate
+    {"P_utri": problem.P_utri, "GT": problem.GT, "x_b_scaling": problem.x_b_scaling, "P_diag": kkt_system.P_diag, "AT_A": kkt.AT_A},
+    # the iterate the scalings are computed from
+    {
+      "s_l": result.s_l,
+      "s_u": result.s_u,
+      "s_bl": result.s_bl,
+      "s_bu": result.s_bu,
+      "z_l": result.z_l,
+      "z_u": result.z_u,
+      "z_bl": result.z_bl,
+      "z_bu": result.z_bu,
+    },
+  )
+  # the declarations (name and type) of the loop's inputs, and the values as plain tuples
+  carry_args, carry_values = declare(carry)
+  params_args, params_values = declare(params)
+
+  # the loop's condition and body as Scaly Functions of the carry and the params; the body also
+  # needs the objects, which the lambda passes
+  not_factorized = sc.function(carry_args, params_args, outputs=sc.arg("go", sc.TensorType((), BOOL)), name="not_factorized")(_not_factorized)
+  factor = sc.function(carry_args, params_args, outputs=carry_args, name="factor")(lambda carry, params: _factor(carry, params, problem, result, kkt_system, kkt, settings))
+
+  # A Scaly condition returns only its bool, so the body factorizes and the condition reads its flag:
+  #   factorized = false
+  #   while (!factorized && status != NUMERICS) { factorized = update_scalings_and_factor(...); if (!factorized) retry }
+  # The retry ends the loop itself: the first try, one retry with iterative refinement, then
+  # max_factor_retries retries with more regularization. n_factorizations counts the steps that ran.
+  (carry_values,), n_factorizations = sc.while_loop(not_factorized, factor, (carry_values,), max_iter=settings.max_factor_retries + 2, params=(params_values,))
+
+  # the last carry back into the objects
+  (factorized, info.rho, info.delta, solver_vars.enable_iterative_refinement, info.factor_retries, info.reg_limit, info.status), system_a, system_b, kkt_fields = carry_values
+  kkt_system.m_rho, kkt_system.m_delta, kkt_system.m_s_l, kkt_system.m_s_u, kkt_system.m_s_bl, kkt_system.m_s_bu, kkt_system.m_z_l_inv = system_a
+  (kkt_system.m_z_u_inv, kkt_system.m_z_bl_inv, kkt_system.m_z_bu_inv, kkt_system.m_x_reg, kkt_system.m_z_reg, kkt_system.work_z, kkt_system.use_iterative_refinement) = system_b
+  kkt.m_delta, kkt.m_z_reg_inv, kkt.GT_W_delta_inv_G, kkt.LT, kkt.D, kkt.D_inv = kkt_fields
 
 
-class SparseSolver:
-  """PIQP's ``SparseSolver`` with the KKT system ``sparse_ldlt_cond``, generated with Scaly.
+def _not_factorized(carry: tuple, params: tuple) -> sc.Expr:
+  """The loop's condition: go on while the last factorization failed and the retry has not given up."""
+  (factorized, _, _, _, _, _, status), _, _, _ = carry
+  return ~factorized & sc.not_equal(status, const_int(Status.NUMERICS))
 
-  ``setup`` fixes the sparsity patterns and generates the solver for them, ``update`` changes the
-  values within those patterns, and ``solve`` runs the generated code and returns PIQP's status.
-  ``settings`` is read at ``setup``; changing it afterwards generates another solver on the next
-  ``setup`` or ``update``.
+
+def _factor(carry: tuple, params: tuple, problem: Problem, result: Result, kkt_system: KKTSystem, kkt: KKT, settings: Settings) -> tuple:
+  """The loop's body: the scalings of the iterate and the factorization, then the retry if it failed."""
+  (_, rho, delta, enable_iterative_refinement, factor_retries, reg_limit, status), system_a, system_b, kkt_fields = carry
+  (P_utri, GT, x_b_scaling, P_diag, AT_A), (s_l, s_u, s_bl, s_bu, z_l, z_u, z_bl, z_bu) = params
+  m_rho, m_delta, m_s_l, m_s_u, m_s_bl, m_s_bu, m_z_l_inv = system_a
+  m_z_u_inv, m_z_bl_inv, m_z_bu_inv, m_x_reg, m_z_reg, work_z, use_iterative_refinement = system_b
+  kkt_m_delta, m_z_reg_inv, GT_W_delta_inv_G, LT, D, D_inv = kkt_fields
+
+  # the body sees only its arguments: copies of the objects that hold them
+  data = with_values(problem, P_utri=P_utri, GT=GT, x_b_scaling=x_b_scaling)
+  vars = with_values(result, s_l=s_l, s_u=s_u, s_bl=s_bl, s_bu=s_bu, z_l=z_l, z_u=z_u, z_bl=z_bl, z_bu=z_bu)
+  system = with_values(
+    kkt_system,
+    P_diag=P_diag,
+    m_rho=m_rho,
+    m_delta=m_delta,
+    m_s_l=m_s_l,
+    m_s_u=m_s_u,
+    m_s_bl=m_s_bl,
+    m_s_bu=m_s_bu,
+    m_z_l_inv=m_z_l_inv,
+    m_z_u_inv=m_z_u_inv,
+    m_z_bl_inv=m_z_bl_inv,
+    m_z_bu_inv=m_z_bu_inv,
+    m_x_reg=m_x_reg,
+    m_z_reg=m_z_reg,
+    work_z=work_z,
+    use_iterative_refinement=use_iterative_refinement,
+  )
+  solver = with_values(kkt, AT_A=AT_A, m_delta=kkt_m_delta, m_z_reg_inv=m_z_reg_inv, GT_W_delta_inv_G=GT_W_delta_inv_G, LT=LT, D=D, D_inv=D_inv)
+
+  factorized = system.update_scalings_and_factor(data, settings, enable_iterative_refinement, rho, delta, vars, solver)
+
+  # retry, for the next step: first switch iterative refinement on, then raise the regularization
+  # up to max_factor_retries times, then give up
+  failed = ~factorized
+  switch_refinement_on = failed & ~enable_iterative_refinement
+  regularize = failed & enable_iterative_refinement & (factor_retries < settings.max_factor_retries)
+  give_up = failed & enable_iterative_refinement & (factor_retries >= settings.max_factor_retries)
+  enable_iterative_refinement = enable_iterative_refinement | switch_refinement_on
+  delta = sc.where(regularize, 100.0 * delta, delta)
+  rho = sc.where(regularize, 100.0 * rho, rho)
+  factor_retries = sc.where(regularize, factor_retries + const_int(1), factor_retries)
+  reg_limit = sc.where(regularize, std_min(10.0 * reg_limit, settings.eps_abs), reg_limit)
+  status = sc.where(give_up, const_int(Status.NUMERICS), status)
+
+  return (
+    (factorized, rho, delta, enable_iterative_refinement, factor_retries, reg_limit, status),
+    (system.m_rho, system.m_delta, system.m_s_l, system.m_s_u, system.m_s_bl, system.m_s_bu, system.m_z_l_inv),
+    (system.m_z_u_inv, system.m_z_bl_inv, system.m_z_bu_inv, system.m_x_reg, system.m_z_reg, system.work_z, system.use_iterative_refinement),
+    (solver.m_delta, solver.m_z_reg_inv, solver.GT_W_delta_inv_G, solver.LT, solver.D, solver.D_inv),
+  )
+
+
+def _is_solved(info: Info, settings: Settings) -> sc.Expr:
+  """The stopping test: the residuals, and the duality gap when it is checked, are within tolerance. Sets status SOLVED when it holds."""
+  solved = ((info.primal_res < settings.eps_abs) | (info.primal_res_rel < settings.eps_rel)) & (
+    (info.dual_res < settings.eps_abs) | (info.dual_res_rel < settings.eps_rel)
+  )
+  if settings.check_duality_gap:
+    solved = solved & ((info.duality_gap < settings.eps_duality_gap_abs) | (info.duality_gap_rel < settings.eps_duality_gap_rel))
+  info.status = sc.where(solved, const_int(Status.SOLVED), info.status)
+  return solved
+
+
+def _shift_from_boundary(z: sc.Expr, idx: np.ndarray, per_entry: bool) -> tuple[sc.Expr, sc.Expr]:
+  """Add machine epsilon to the entries of ``z`` at ``idx`` below it (``per_entry``), or to all of them when any is; and whether any was."""
+  if len(idx) == 0:
+    return z, const_bool(False)
+  eps = float(np.finfo(np.float64).eps)
+  z_idx = sc.gather(z, index(idx))
+  below = z_idx < eps
+  shifted = any_true(below)
+  z_idx = sc.where(below if per_entry else shifted, z_idx + eps, z_idx)
+  return sc.index_set(z, index(idx), z_idx), shifted
+
+
+def _calculate_step(problem: Problem, result: Result, step: Variables) -> tuple[sc.Expr, sc.Expr]:
+  """``calculate_step``: the largest ``alpha_s`` and ``alpha_z`` up to one that keep the slacks and the duals nonnegative."""
+  n_l, n_u = problem.n_x_l, problem.n_x_u
+  alpha_s = sc.const(1.0)
+  for s, ds in ((result.s_l, step.s_l), (result.s_u, step.s_u), (result.s_bl[:n_l], step.s_bl[:n_l]), (result.s_bu[:n_u], step.s_bu[:n_u])):
+    alpha_s = std_min(alpha_s, masked_min(-s / ds, ds < 0))
+  alpha_z = sc.const(1.0)
+  for z, dz in ((result.z_l, step.z_l), (result.z_u, step.z_u), (result.z_bl[:n_l], step.z_bl[:n_l]), (result.z_bu[:n_u], step.z_bu[:n_u])):
+    alpha_z = std_min(alpha_z, masked_min(-z / dz, dz < 0))
+  return alpha_s, alpha_z
+
+
+def _update_residuals_nr(problem: Problem, result: Result, solver_vars: SolverVars, preconditioner: RuizEquilibration, kkt: KKT) -> None:
+  """``update_residuals_nr``: the non-regularized residuals, the objectives, the duality gap and the residual norms."""
+  info, res_nr, pre = result.info, solver_vars.res_nr, preconditioner
+  n_l, n_u = problem.n_x_l, problem.n_x_u
+  l_idx, u_idx = problem.x_l_idx[:n_l], problem.x_u_idx[:n_u]
+
+  # res_nr.y = -A x, work_x = A^T y
+  res_nr.y, work_x = kkt.eval_A_xn_and_AT_xt(problem, -1.0, 1.0, result.x, result.y)
+  # res_nr.z_l = G x, res_nr.z_u = -G x, work_x += G^T (z_u - z_l)
+  res_nr.z_l, work_x_2 = kkt.eval_G_xn_and_GT_xt(problem, 1.0, 1.0, result.x, result.z_u - result.z_l)
+  res_nr.z_u = -res_nr.z_l
+  work_x = work_x + work_x_2
+
+  # first part of the dual residual: res_nr.x = -P x
+  res_nr.x = kkt.eval_P_x(problem, -1.0, result.x)
+  dual_rel_norm = inf_norm(pre.unscale_dual_res(res_nr.x))
+
+  # the primal and dual objectives and the duality gap
+  tmp = -sc.dot(result.x, res_nr.x)  # x^T P x
+  info.primal_obj = 0.5 * tmp
+  info.dual_obj = -0.5 * tmp
+  duality_gap_rel_norm = pre.unscale_cost(tmp.abs())
+  tmp = sc.dot(problem.c, result.x)
+  info.primal_obj = info.primal_obj + tmp
+  solver_vars.cert_c_x = tmp
+  duality_gap_rel_norm = std_max(duality_gap_rel_norm, pre.unscale_cost(tmp.abs()))
+  terms = (
+    sc.dot(problem.b, result.y),
+    -sc.dot(problem.h_l, result.z_l),
+    sc.dot(problem.h_u, result.z_u),
+    -sc.dot(problem.x_l[:n_l], result.z_bl[:n_l]),
+    sc.dot(problem.x_u[:n_u], result.z_bu[:n_u]),
+  )
+  solver_vars.cert_dual_lin = terms[0]
+  for k, tmp in enumerate(terms):
+    info.dual_obj = info.dual_obj - tmp
+    if k > 0:
+      solver_vars.cert_dual_lin = solver_vars.cert_dual_lin + tmp
+    duality_gap_rel_norm = std_max(duality_gap_rel_norm, pre.unscale_cost(tmp.abs()))
+
+  info.duality_gap = (info.primal_obj - info.dual_obj).abs()
+  info.primal_obj = pre.unscale_cost(info.primal_obj)
+  info.dual_obj = pre.unscale_cost(info.dual_obj)
+  info.duality_gap = pre.unscale_cost(info.duality_gap)
+  info.duality_gap_rel = info.duality_gap / std_max(1.0, duality_gap_rel_norm)
+
+  # dual residual: res_nr.x = -P x - c - (A^T y + G^T (z_u - z_l) - x_b_scaling z_bl + x_b_scaling z_bu)
+  res_nr.x = res_nr.x - problem.c
+  dual_rel_norm = std_max(dual_rel_norm, inf_norm(pre.unscale_dual_res(problem.c)))
+  if n_l > 0:
+    work_x = sc.index_add(work_x, index(l_idx), -(sc.gather(problem.x_b_scaling, index(l_idx)) * result.z_bl[:n_l]))
+  if n_u > 0:
+    work_x = sc.index_add(work_x, index(u_idx), sc.gather(problem.x_b_scaling, index(u_idx)) * result.z_bu[:n_u])
+  dual_rel_norm = std_max(dual_rel_norm, inf_norm(pre.unscale_dual_res(work_x)))
+  res_nr.x = res_nr.x - work_x
+
+  # primal residual: res_nr.y = b - A x
+  primal_rel_norm = inf_norm(pre.unscale_primal_res_eq(res_nr.y))
+  res_nr.y = res_nr.y + problem.b
+  primal_rel_norm = std_max(primal_rel_norm, inf_norm(pre.unscale_primal_res_eq(problem.b)))
+
+  # res_nr.z_l = G x - h_l - s_l and res_nr.z_u = h_u - G x - s_u on the finite bounds, zero elsewhere.
+  # PIQP takes these unscaled entries into primal_rel_norm signed, without abs.
+  for name, h, s, sign, n_h, h_idx in (
+    ("z_l", problem.h_l, result.s_l, -1.0, problem.n_h_l, problem.h_l_idx),
+    ("z_u", problem.h_u, result.s_u, 1.0, problem.n_h_u, problem.h_u_idx),
+  ):
+    r = getattr(res_nr, name)
+    r_finite = zeros(problem.m)
+    if n_h > 0:
+      i = index(h_idx[:n_h])
+      for v in (r, h, s):
+        primal_rel_norm = std_max(primal_rel_norm, sc.gather(pre.unscale_primal_res_ineq(v), i).max())
+      r_finite = sc.index_set(r_finite, i, sc.gather(r, i) + (sign * sc.gather(h, i) - sc.gather(s, i)))
+    setattr(res_nr, name, r_finite)
+
+  # res_nr.z_bl = x_b_scaling x - x_l - s_bl and res_nr.z_bu = x_u - x_b_scaling x - s_bu on the heads
+  if n_l > 0:
+    r = sc.gather(problem.x_b_scaling, index(l_idx)) * sc.gather(result.x, index(l_idx))
+    for v in (r, problem.x_l[:n_l], result.s_bl[:n_l]):
+      primal_rel_norm = std_max(primal_rel_norm, pre.unscale_primal_res_b_i(v, l_idx).max())
+    res_nr.z_bl = set_head(res_nr.z_bl, r + (-problem.x_l[:n_l] - result.s_bl[:n_l]), n_l)
+  if n_u > 0:
+    r = -sc.gather(problem.x_b_scaling, index(u_idx)) * sc.gather(result.x, index(u_idx))
+    for v in (r, problem.x_u[:n_u], result.s_bu[:n_u]):
+      primal_rel_norm = std_max(primal_rel_norm, pre.unscale_primal_res_b_i(v, u_idx).max())
+    res_nr.z_bu = set_head(res_nr.z_bu, r + (problem.x_u[:n_u] - result.s_bu[:n_u]), n_u)
+
+  info.prev_primal_res = info.primal_res
+  info.prev_dual_res = info.dual_res
+
+  info.primal_res = _primal_res(problem, preconditioner, res_nr)
+  info.primal_res_rel = info.primal_res / std_max(1.0, primal_rel_norm)
+
+  info.dual_res = _dual_res(preconditioner, res_nr)
+  info.dual_res_rel = info.dual_res / std_max(1.0, dual_rel_norm)
+
+
+def _update_residuals_r(problem: Problem, result: Result, solver_vars: SolverVars, preconditioner: RuizEquilibration) -> None:
+  """``update_residuals_r``: the residuals regularized by the proximal terms, their norms and the proximal infeasibility measures."""
+  info, res, res_nr, prox, pre = result.info, solver_vars.res, solver_vars.res_nr, solver_vars.prox_vars, preconditioner
+  n_l, n_u = problem.n_x_l, problem.n_x_u
+
+  res.x = res_nr.x - info.rho * (result.x - prox.x)
+  res.y = res_nr.y - info.delta * (prox.y - result.y)
+  res.z_l = res_nr.z_l - info.delta * (prox.z_l - result.z_l)
+  res.z_u = res_nr.z_u - info.delta * (prox.z_u - result.z_u)
+  res.z_bl = set_head(res.z_bl, res_nr.z_bl[:n_l] - info.delta * (prox.z_bl[:n_l] - result.z_bl[:n_l]), n_l)
+  res.z_bu = set_head(res.z_bu, res_nr.z_bu[:n_u] - info.delta * (prox.z_bu[:n_u] - result.z_bu[:n_u]), n_u)
+
+  primal_rel_scaling = sc.where(info.primal_res_rel > 0, info.primal_res / info.primal_res_rel, 1.0)
+  dual_rel_scaling = sc.where(info.dual_res_rel > 0, info.dual_res / info.dual_res_rel, 1.0)
+
+  info.primal_res_reg = _primal_res(problem, preconditioner, res)
+  info.primal_res_reg_rel = info.primal_res_reg / primal_rel_scaling
+  info.dual_res_reg = _dual_res(preconditioner, res)
+  info.dual_res_reg_rel = info.dual_res_reg / dual_rel_scaling
+
+  # primal_prox_inf and dual_prox_inf: how far the iterate is from the proximal centers, unscaled.
+  # The box entries count signed, as in PIQP.
+  primal_prox_inf = inf_norm(pre.unscale_dual_eq(prox.y - result.y))
+  primal_prox_inf = std_max(primal_prox_inf, inf_norm(pre.unscale_dual_ineq(prox.z_l - result.z_l)))
+  primal_prox_inf = std_max(primal_prox_inf, inf_norm(pre.unscale_dual_ineq(prox.z_u - result.z_u)))
+  if n_l > 0:
+    primal_prox_inf = std_max(primal_prox_inf, pre.unscale_dual_b_i(prox.z_bl[:n_l] - result.z_bl[:n_l], problem.x_l_idx[:n_l]).max())
+  if n_u > 0:
+    primal_prox_inf = std_max(primal_prox_inf, pre.unscale_dual_b_i(prox.z_bu[:n_u] - result.z_bu[:n_u], problem.x_u_idx[:n_u]).max())
+  info.primal_prox_inf = primal_prox_inf * info.delta
+  info.dual_prox_inf = inf_norm(pre.unscale_primal(result.x - prox.x)) * info.rho
+
+
+def _primal_res(problem: Problem, preconditioner: RuizEquilibration, r: BasicVariables) -> sc.Expr:
+  """``primal_res_nr`` (``r = res_nr``) and ``primal_res_r`` (``r = res``): the unscaled primal residual. The box entries count signed, as in PIQP."""
+  n_l, n_u = problem.n_x_l, problem.n_x_u
+  norm = inf_norm(preconditioner.unscale_primal_res_eq(r.y))
+  norm = std_max(norm, inf_norm(preconditioner.unscale_primal_res_ineq(r.z_l)))
+  norm = std_max(norm, inf_norm(preconditioner.unscale_primal_res_ineq(r.z_u)))
+  if n_l > 0:
+    norm = std_max(norm, preconditioner.unscale_primal_res_b_i(r.z_bl[:n_l], problem.x_l_idx[:n_l]).max())
+  if n_u > 0:
+    norm = std_max(norm, preconditioner.unscale_primal_res_b_i(r.z_bu[:n_u], problem.x_u_idx[:n_u]).max())
+  return norm
+
+
+def _dual_res(preconditioner: RuizEquilibration, r: BasicVariables) -> sc.Expr:
+  """``dual_res_nr`` (``r = res_nr``) and ``dual_res_r`` (``r = res``): the unscaled dual residual."""
+  return inf_norm(preconditioner.unscale_dual_res(r.x))
+
+
+def _update_primal_prox_center(result: Result, solver_vars: SolverVars) -> None:
+  """``update_primal_prox_center``: the primal proximal center moves to the iterate."""
+  solver_vars.prox_vars.x = result.x
+  solver_vars.prox_c_x = solver_vars.cert_c_x
+
+
+def _update_dual_prox_center(problem: Problem, result: Result, solver_vars: SolverVars) -> None:
+  """``update_dual_prox_center``: the dual proximal centers move to the iterate."""
+  prox = solver_vars.prox_vars
+  prox.y = result.y
+  prox.z_l = result.z_l
+  prox.z_u = result.z_u
+  prox.z_bl = set_head(prox.z_bl, result.z_bl, problem.n_x_l)
+  prox.z_bu = set_head(prox.z_bu, result.z_bu, problem.n_x_u)
+  solver_vars.prox_dual_lin = solver_vars.cert_dual_lin
+
+
+def _check_infeasibility_certificates(
+  problem: Problem, settings: Settings, result: Result, solver_vars: SolverVars, preconditioner: RuizEquilibration, kkt: KKT
+) -> sc.Expr:
+  """``check_infeasibility_certificates``: the status the proximal step ``delta_vars`` certifies, primal or dual infeasible, or unsolved.
+
+  PIQP returns at the first test that fails; here every test is computed and combined. A certificate
+  found is stored in ``result``, as PIQP's ``store_*_infeasibility_certificate`` do.
   """
+  info, dv, pre = result.info, solver_vars.delta_vars, preconditioner
+  n_l, n_u = problem.n_x_l, problem.n_x_u
+  h_l, h_u = index(problem.h_l_idx[: problem.n_h_l]), index(problem.h_u_idx[: problem.n_h_u])
+  l_idx, u_idx = problem.x_l_idx[:n_l], problem.x_u_idx[:n_u]
 
-  backend: Backend = SPARSE
+  # ------------------ primal infeasibility candidate ------------------
+  dz_l, dz_u = pre.unscale_dual_ineq(dv.z_l), pre.unscale_dual_ineq(dv.z_u)
+  dz_bl, dz_bu = pre.unscale_dual_b_i(dv.z_bl[:n_l], l_idx), pre.unscale_dual_b_i(dv.z_bu[:n_u], u_idx)
+  norm_dual = inf_norm(pre.unscale_dual_eq(dv.y))
+  # b^T dy - h_l^T dz_l + h_u^T dz_u - x_l^T dz_bl + x_u^T dz_bu, reused from the residual calculation
+  farkas_obj = pre.unscale_cost(solver_vars.delta_dual_lin)
+  # dz_u - dz_l restricted to finite bounds
+  solver_vars.cert_work_m_1 = zeros(problem.m)
+  if problem.n_h_l > 0:
+    norm_dual = std_max(norm_dual, inf_norm(sc.gather(dz_l, h_l)))
+    solver_vars.cert_work_m_1 = sc.index_add(solver_vars.cert_work_m_1, h_l, -sc.gather(dv.z_l, h_l))
+  if problem.n_h_u > 0:
+    norm_dual = std_max(norm_dual, inf_norm(sc.gather(dz_u, h_u)))
+    solver_vars.cert_work_m_1 = sc.index_add(solver_vars.cert_work_m_1, h_u, sc.gather(dv.z_u, h_u))
+  norm_dual = std_max(norm_dual, inf_norm(dz_bl))
+  norm_dual = std_max(norm_dual, inf_norm(dz_bu))
+  eps_p = settings.eps_primal_inf * norm_dual
+  # Large dual ascent steps of a converging method can look like a certificate,
+  # hence, we only accept a certificate if the primal residual stalls.
+  primal_stalled = info.primal_res >= 0.95 * info.prev_primal_res
+  primal_candidate = primal_stalled & (norm_dual > 0) & (farkas_obj < -eps_p)
+  # dual cone: dz >= 0
+  if problem.n_h_l > 0:
+    primal_candidate = primal_candidate & all_true(sc.gather(dz_l, h_l) >= -eps_p)
+  if problem.n_h_u > 0:
+    primal_candidate = primal_candidate & all_true(sc.gather(dz_u, h_u) >= -eps_p)
+  primal_candidate = primal_candidate & all_true(dz_bl >= -eps_p) & all_true(dz_bu >= -eps_p)
 
-  @staticmethod
-  def _matrices(P: Any, A: Any, G: Any) -> tuple[Any, Any, Any]:
-    """``P``, ``A`` and ``G`` as the backend takes them, an absent ``A`` or ``G`` with no rows."""
-    P = sparse.csc_array(P)
-    n = P.shape[0]
-    A = sparse.csc_array((0, n)) if A is None else sparse.csc_array(A)
-    G = sparse.csc_array((0, n)) if G is None else sparse.csc_array(G)
-    return P, A, G
+  # ------------------ dual infeasibility candidate ------------------
+  dx = pre.unscale_primal(dv.x)
+  norm_dx = inf_norm(dx)
+  eps_d = settings.eps_dual_inf * norm_dx
+  dual_stalled = info.dual_res >= 0.95 * info.prev_dual_res
+  dual_candidate = dual_stalled & (norm_dx > 0) & (pre.unscale_cost(solver_vars.delta_c_x) < -eps_d)
+  # recession cone of the variable bounds
+  if n_l > 0:
+    dual_candidate = dual_candidate & all_true(sc.gather(dx, index(l_idx)) >= -eps_d)
+  if n_u > 0:
+    dual_candidate = dual_candidate & all_true(sc.gather(dx, index(u_idx)) <= eps_d)
 
-  @staticmethod
-  def _structure_of(P: Any, A: Any, G: Any) -> tuple[Any, Any, Any, Any]:
-    """The structure of the three matrices and their raw values."""
-    return Structure.from_matrices(P, A, G)
+  # cert_work_p = A dx, cert_work_n_1 = A^T dy, cert_work_m_2 = G dx, cert_work_n_2 = G^T (dz_u - dz_l)
+  solver_vars.cert_work_p, solver_vars.cert_work_n_1 = kkt.eval_A_xn_and_AT_xt(problem, 1.0, 1.0, dv.x, dv.y)
+  solver_vars.cert_work_m_2, solver_vars.cert_work_n_2 = kkt.eval_G_xn_and_GT_xt(problem, 1.0, 1.0, dv.x, solver_vars.cert_work_m_1)
 
-  @staticmethod
-  def _values(structure: Any, name: str, matrix: Any) -> Any:
-    """The raw values of a new ``P``, ``A`` or ``G``, which must keep the structure."""
-    return structure.values(name, sparse.csc_array(matrix))
+  # primal: A^T dy + G^T (dz_u - dz_l) - x_b_scaling dz_bl + x_b_scaling dz_bu = 0
+  solver_vars.cert_work_n_1 = solver_vars.cert_work_n_1 + solver_vars.cert_work_n_2
+  if n_l > 0:
+    solver_vars.cert_work_n_1 = sc.index_add(solver_vars.cert_work_n_1, index(l_idx), -(sc.gather(problem.x_b_scaling, index(l_idx)) * dv.z_bl[:n_l]))
+  if n_u > 0:
+    solver_vars.cert_work_n_1 = sc.index_add(solver_vars.cert_work_n_1, index(u_idx), sc.gather(problem.x_b_scaling, index(u_idx)) * dv.z_bu[:n_u])
+  primal_infeasible = primal_candidate & (inf_norm(pre.unscale_dual_res(solver_vars.cert_work_n_1)) <= eps_p)
 
-  def __init__(self, settings: Settings | None = None) -> None:
-    self.settings = settings or Settings()
-    self._structure: Any = None
-    self._raw: dict[str, np.ndarray] = {}
-    self._scaled: Any = None
-    self._result: Result | None = None
+  # dual: A dx = 0, (G dx)_i >= 0 for finite h_l, (G dx)_i <= 0 for finite h_u, P dx = 0
+  dual_infeasible = dual_candidate & ~primal_infeasible & (inf_norm(pre.unscale_primal_res_eq(solver_vars.cert_work_p)) <= eps_d)
+  G_dx = pre.unscale_primal_res_ineq(solver_vars.cert_work_m_2)
+  if problem.n_h_l > 0:
+    dual_infeasible = dual_infeasible & all_true(sc.gather(G_dx, h_l) >= -eps_d)
+  if problem.n_h_u > 0:
+    dual_infeasible = dual_infeasible & all_true(sc.gather(G_dx, h_u) <= eps_d)
+  P_dx = kkt.eval_P_x(problem, 1.0, dv.x)
+  dual_infeasible = dual_infeasible & (inf_norm(pre.unscale_dual_res(P_dx)) <= eps_d)
 
-  @property
-  def result(self) -> Result:
-    if self._result is None:
-      raise RuntimeError("solve has not run yet")
-    return self._result
+  # store_primal_infeasibility_certificate: the duals become (dy, dz) / norm_dual, on the finite bounds only
+  z_l, z_u = zeros(problem.m), zeros(problem.m)
+  if problem.n_h_l > 0:
+    z_l = sc.index_set(z_l, h_l, sc.gather(dv.z_l, h_l) / norm_dual)
+  if problem.n_h_u > 0:
+    z_u = sc.index_set(z_u, h_u, sc.gather(dv.z_u, h_u) / norm_dual)
+  result.y = sc.where(primal_infeasible, dv.y / norm_dual, result.y)
+  result.z_l = sc.where(primal_infeasible, z_l, result.z_l)
+  result.z_u = sc.where(primal_infeasible, z_u, result.z_u)
+  result.z_bl = sc.where(primal_infeasible, set_head(result.z_bl, dv.z_bl[:n_l] / norm_dual, n_l), result.z_bl)
+  result.z_bu = sc.where(primal_infeasible, set_head(result.z_bu, dv.z_bu[:n_u] / norm_dual, n_u), result.z_bu)
+  # store_dual_infeasibility_certificate: x becomes dx / norm_dx
+  result.x = sc.where(dual_infeasible, dv.x / norm_dx, result.x)
 
-  def setup(
-    self,
-    P: Any,
-    c: Any,
-    A: Any = None,
-    b: Any = None,
-    G: Any = None,
-    h_l: Any = None,
-    h_u: Any = None,
-    x_l: Any = None,
-    x_u: Any = None,
-  ) -> None:
-    """Generate the solver for the patterns of ``P`` (its upper triangle), ``A`` and ``G``, and equilibrate the data."""
-    P, A, G = self._matrices(P, A, G)
-    n = P.shape[0]
-    if P.shape != (n, n):
-      raise ValueError("P must be square")
-    if A.shape[1] != n or G.shape[1] != n:
-      raise ValueError("A and G must have one column per variable")
-    if G.shape[0] and h_l is None and h_u is None:
-      raise ValueError("h_l or h_u should be provided")
-    if A.shape[0] and b is None:
-      raise ValueError("b must be provided with A")
-    structure, P_values, A_values, G_values = self._structure_of(P, A, G)
-    self._structure = structure
-    self._raw = {
-      "P": P_values,
-      "c": _vector(c, n, 0.0, "c"),
-      "A": A_values,
-      "b": _vector(b, structure.p, 0.0, "b"),
-      "G": G_values,
-      "h_l": _vector(h_l, structure.m, -np.inf, "h_l"),
-      "h_u": _vector(h_u, structure.m, np.inf, "h_u"),
-      "x_l": _vector(x_l, n, -np.inf, "x_l"),
-      "x_u": _vector(x_u, n, np.inf, "x_u"),
-    }
-    self._scale(reuse=False)
+  status = sc.where(dual_infeasible, const_int(Status.DUAL_INFEASIBLE), const_int(Status.UNSOLVED))
+  return sc.where(primal_infeasible, const_int(Status.PRIMAL_INFEASIBLE), status)
 
-  def update(
-    self,
-    P: Any = None,
-    c: Any = None,
-    A: Any = None,
-    b: Any = None,
-    G: Any = None,
-    h_l: Any = None,
-    h_u: Any = None,
-    x_l: Any = None,
-    x_u: Any = None,
-  ) -> None:
-    """Change values within the patterns given to ``setup``. The scaling is recomputed when a matrix changes, unless ``preconditioner_reuse_on_update``."""
-    s = self._structure
-    if s is None:
-      raise RuntimeError("Solver not setup yet")
-    matrices = {"P": P, "A": A, "G": G}
-    for name, matrix in matrices.items():
-      if matrix is not None:
-        self._raw[name] = self._values(s, name, matrix)
-    vectors = {"c": (c, s.n), "b": (b, s.p), "h_l": (h_l, s.m), "h_u": (h_u, s.m), "x_l": (x_l, s.n), "x_u": (x_u, s.n)}
-    for name, (value, size) in vectors.items():
-      if value is not None:
-        self._raw[name] = _vector(value, size, 0.0, name)
-    changed_matrix = any(matrix is not None for matrix in matrices.values())
-    self._scale(reuse=self.settings.preconditioner_reuse_on_update or not changed_matrix)
+def _restore_dual(problem: Problem, result: Result) -> None:
+  """PIQP's ``restore_dual``: an inactive bound gets slack INF, and the box bounds' duals and slacks move to their variable's index."""
+  # an inactive constraint has z = 0 (an infinite bound never becomes active): its slack is infinite
+  if problem.m > 0:
+    infinite = sc.const(np.full(problem.m, INF))
+    result.s_l = sc.where(sc.equal(result.z_l, 0.0), infinite, result.s_l)
+    result.s_u = sc.where(sc.equal(result.z_u, 0.0), infinite, result.s_u)
 
-  def _scale(self, reuse: bool) -> None:
-    assert self._structure is not None
-    method = _method(self._structure, self.settings, self.backend.name, self.backend)
-    nested = pack_raw(*(self._raw[name] for name in RAW_INPUTS))
-    if reuse and self._scaled is not None:
-      data, AtA = method.update_function(nested, self._scaled[1])
-      self._scaled = (data, self._scaled[1], AtA)
-    else:
-      self._scaled = method.setup_function(nested)
-
-  def solve(self) -> Status:
-    """Run the generated solver and return its status. The solution and statistics are in ``result``."""
-    if self._structure is None:
-      raise RuntimeError("Solver not setup yet")
-    if not self.settings.verify_settings():
-      return Status.INVALID_SETTINGS
-    method = _method(self._structure, self.settings, self.backend.name, self.backend)
-    variables, status, info = method.solve_function(*self._scaled)
-    values = dict(zip(Variables._fields, _leaves(variables), strict=True))
-    stats = dict(zip(INFO_FIELDS, _leaves(info), strict=True))
-    status = FROM_SCALY_STATUS[sc.ScalySolveStatus(int(status))]
-    fields: dict[str, Any] = {k: (int(v) if k in INTEGER_INFO else float(v)) for k, v in stats.items()}
-    self._result = Result(**{k: np.asarray(v) for k, v in values.items()}, info=Info(status=status, **fields))
-    return status
+  # The finite box bounds are in the first n_x_l (n_x_u) entries: the rest gets z = 0 and s = INF, and
+  # PIQP's swaps then move entry i to x_l_idx[i]. The indices are known at generation, so the swaps
+  # become one gather.
+  result.z_bl, result.s_bl = _box_to_variables(result.z_bl, result.s_bl, problem.n, problem.x_l_idx[: problem.n_x_l])
+  result.z_bu, result.s_bu = _box_to_variables(result.z_bu, result.s_bu, problem.n, problem.x_u_idx[: problem.n_x_u])
 
 
-def _leaves(tree: Any) -> list[Any]:
-  if isinstance(tree, tuple):
-    return [leaf for part in tree for leaf in _leaves(part)]
-  return [tree]
-
+def _box_to_variables(z_b: sc.Expr, s_b: sc.Expr, n: int, idx: np.ndarray) -> tuple[sc.Expr, sc.Expr]:
+  """``restore_dual`` for one side of the box bounds: the tail set to z = 0 and s = INF, then entry i swapped with entry idx[i], from the last i down."""
+  n_b = len(idx)
+  if n_b < n:
+    tail = index(np.arange(n_b, n))
+    z_b = sc.index_set(z_b, tail, zeros(n - n_b))
+    s_b = sc.index_set(s_b, tail, sc.const(np.full(n - n_b, INF)))
+  # order[k] is the entry that ends up at k after the swaps
+  order = np.arange(n)
+  for i in reversed(range(n_b)):
+    order[[i, idx[i]]] = order[[idx[i], i]]
+  if np.array_equal(order, np.arange(n)):
+    return z_b, s_b
+  return sc.gather(z_b, index(order)), sc.gather(s_b, index(order))
