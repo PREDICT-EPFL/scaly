@@ -17,7 +17,7 @@ substitutions (first commit) brings it to 4.0 s (4.2×). The rest: duplicate cal
 | --- | --- | --- | --- |
 | A. Honest `inline_stores` cost | 6 | `src/scaly/passes/range/inline_stores.py`, `tests/passes/range/test_inline_stores.py` | merged (`8ef6bb43`); the agent dropped twice on provider errors, so the coordinator ran its suites |
 | C. Callee graph table, hints on graphs, renamed inlines | 1 (rangeified once), 2, 3, 7 | `rangeify.py` (`run`'s return, `control`, `nested`), `ir/range.py`, `ir/range_spec.py`, `passes/range/__init__.py`, `schedule.py`, `expand.py`, `bufferize.py`, `tests/passes/range/test_callee_graphs.py`, tests that put hints on stores | merged (`487314d9`); the agent dropped twice on provider errors, so the coordinator ran its suites |
-| B. `ending_ranges`, view hoisting, one-pass `split` | 1 (time), 4, 5 | `rangeify.py` (`run`'s staging rule, `nested`'s invariants, `split`), `tests/passes/range/test_rangeify.py` | after C merges (shares `run` and `nested`) |
+| B. `ending_ranges`, view hoisting, one-pass `split` | 1 (time), 4, 5 | `rangeify.py` (`run`'s staging rule, `nested`'s invariants, `split`), `tests/passes/range/test_rangeify.py` | boundary pins and one-pass splitting implemented; timing pin remains above 3× |
 
 Failing tests already on the branch:
 - `test_callee_graphs.py`: forward helper rangeified once (1), one graph per key and nested graphs
@@ -60,7 +60,11 @@ Hessian time for 6.
 
 ## Left out
 
-(none yet)
+Part B's example 1 timing pin remains unmet. The final before/after runs and profiles are in
+`internal/notes/range_ir_callee_graphs_2026_12/fusion_time_*.json` and `fusion_profile_*.txt`.
+The remaining cost includes table normalization in `symbolic._tiled` and the indexed substitutions
+`inline_stores` considers for the new producer boundaries. Removing `_tiled`'s index normalization
+breaks rewrite invariants; caching it regressed time. Both experiments were reverted.
 
 ## Part B execution
 
@@ -68,6 +72,12 @@ Hessian time for 6.
 - [x] Record three baseline lowering runs, a profile, and Unbumpercars fusion/copy counts.
 - [x] Stage nontrivial work when consumers add loop axes, and leave invariant views inline.
 - [x] Partition static SELECT conditions together, respecting unreachable branches.
-- [ ] Check perturbations, record after measurements and profile, and run the assigned checks.
-- [ ] Commit each verified step and hand off the branch to the coordinator.
+- [x] Check perturbations, record after measurements and profile, and run the assigned checks.
+- [x] Commit each verified step and hand off the branch to the coordinator.
+
+Part B's final checks: Ruff format and lint, ty, 319 Range pass tests, and 358 passing tests with
+2 skips under the requested Range IR integration selection. All four supplied cases fail on the
+baseline, pass after the changes, and fail under their respective staging/view perturbations.
+The Unbumpercars counts pass both boundary pins. The three final lowering ratios are 3.558,
+3.512 and 3.490, so example 1 still needs work before the issue can close.
 

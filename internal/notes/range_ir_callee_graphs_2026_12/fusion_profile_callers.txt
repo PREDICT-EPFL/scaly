@@ -1,0 +1,35 @@
+   Ordered by: cumulative time
+   List reduced from 6209 to 1 due to restriction <'rangeify.py:.*simplify'>
+
+Function                   was called by...
+                               ncalls  tottime  cumtime
+rangeify.py:511(simplify)  <-    2336    0.001    0.501  rangeify.py:518(substitute)
+                                 1053    0.000    2.393  rangeify.py:543(split)
+                                    7    0.000    0.003  rangeify.py:747(output_domain)
+                                 1488    0.001    0.782  rangeify.py:775(lookup)
+                                  596    0.000    0.885  rangeify.py:791(tabulate)
+                                 1008    0.000    0.052  rangeify.py:863(plan)
+
+
+   Ordered by: cumulative time
+   List reduced from 6209 to 1 due to restriction <'symbolic.py:509'>
+
+Function                   was called by...
+                               ncalls  tottime  cumtime
+symbolic.py:509(simplify)  <-     419    0.000    0.027  expand.py:72(_fold)
+                                 1750    0.001    0.174  inline_stores.py:48(_read)
+                                 6488    0.006    4.613  rangeify.py:511(simplify)
+                                    6    0.000    0.001  schedule.py:135(run)
+                                    3    0.000    0.003  symbolic.py:359(from_box)
+                            15808/11608    0.026    2.683  symbolic.py:409(_tiled)
+                                 1888    0.001    0.948  symbolic.py:500(substitute)
+
+
+   Ordered by: cumulative time
+   List reduced from 6209 to 1 due to restriction <'symbolic.py:433'>
+
+Function                     was called by...
+                                 ncalls  tottime  cumtime
+symbolic.py:433(fold_table)  <- 75935/27977    0.177    4.907  symbolic.py:474(<lambda>)
+
+

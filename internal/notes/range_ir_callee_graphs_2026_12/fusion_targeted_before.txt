@@ -1,0 +1,101 @@
+FFFF                                                                     [100%]
+=================================== FAILURES ===================================
+_ test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain[softplus_sqrt] _
+
+name = 'softplus_sqrt', range_ir = None
+
+    @needs_cc
+    @pytest.mark.parametrize("name", _STAGED_PRODUCERS)
+    def test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain(name: str, range_ir) -> None:
+      producer, counts = _STAGED_PRODUCERS[name]
+    
+      @sc.function(sc.arg("W", (128, 256)), sc.arg("z", 256), name=f"layer_{name}")
+      def layer(W, z):
+        return W @ producer(z)
+    
+      ran = executed(lower_function_range(layer))
+>     assert {op: ran[op] for op in counts} == counts
+E     AssertionError: assert {<ProgramOp.S...sqrt'>: 32768} == {<ProgramOp.S... 'sqrt'>: 256}
+E       
+E       Differing items:
+E       {<ProgramOp.SQRT: 'sqrt'>: 32768} != {<ProgramOp.SQRT: 'sqrt'>: 256}
+E       Use -v to get more diff
+
+tests/passes/range/test_rangeify.py:340: AssertionError
+_ test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain[reciprocal] _
+
+name = 'reciprocal', range_ir = None
+
+    @needs_cc
+    @pytest.mark.parametrize("name", _STAGED_PRODUCERS)
+    def test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain(name: str, range_ir) -> None:
+      producer, counts = _STAGED_PRODUCERS[name]
+    
+      @sc.function(sc.arg("W", (128, 256)), sc.arg("z", 256), name=f"layer_{name}")
+      def layer(W, z):
+        return W @ producer(z)
+    
+      ran = executed(lower_function_range(layer))
+>     assert {op: ran[op] for op in counts} == counts
+E     AssertionError: assert {<ProgramOp.D...'div'>: 32768} == {<ProgramOp.DIV: 'div'>: 256}
+E       
+E       Differing items:
+E       {<ProgramOp.DIV: 'div'>: 32768} != {<ProgramOp.DIV: 'div'>: 256}
+E       Use -v to get more diff
+
+tests/passes/range/test_rangeify.py:340: AssertionError
+_ test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain[polynomial] _
+
+name = 'polynomial', range_ir = None
+
+    @needs_cc
+    @pytest.mark.parametrize("name", _STAGED_PRODUCERS)
+    def test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain(name: str, range_ir) -> None:
+      producer, counts = _STAGED_PRODUCERS[name]
+    
+      @sc.function(sc.arg("W", (128, 256)), sc.arg("z", 256), name=f"layer_{name}")
+      def layer(W, z):
+        return W @ producer(z)
+    
+      ran = executed(lower_function_range(layer))
+>     assert {op: ran[op] for op in counts} == counts
+E     AssertionError: assert {<ProgramOp.A...'mul'>: 65536} == {<ProgramOp.A...'mul'>: 33024}
+E       
+E       Differing items:
+E       {<ProgramOp.MUL: 'mul'>: 65536} != {<ProgramOp.MUL: 'mul'>: 33024}
+E       {<ProgramOp.ADD: 'add'>: 65536} != {<ProgramOp.ADD: 'add'>: 33024}
+E       Use -v to get more diff
+
+tests/passes/range/test_rangeify.py:340: AssertionError
+_ test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work __
+
+range_ir = None
+
+    @needs_cc
+    def test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work(range_ir) -> None:
+      @sc.function(sc.arg("x", 4), sc.arg("w", 12), sc.arg("p", ()), name="view_body")
+      def body(x, w, p):
+        return x * w[3:7] + (p * p).exp()
+    
+      @sc.function(sc.arg("x", (8, 4)), sc.arg("w", 12), sc.arg("p", ()), name="view_map")
+      def mapped(x: sc.Expr, w: sc.Expr, p: sc.Expr):
+        return sc.vmap(body, 8)(x, sc.broadcast(w), sc.broadcast(p))
+    
+      seen: dict[str, Sequence[RangeNode]] = {}
+      program = lower_function_range(mapped, observe_range=seen.__setitem__)
+      (call,) = [n for n in toposort(seen["rangeify"]) if n.op == RangeOp.CALL]
+      hoisted = call.attrs["body"].hoisted
+>     assert [s.args[2].op for s in hoisted] == [ProgramOp.EXP]
+E     AssertionError: assert [<RangeOp.IND...p.EXP: 'exp'>] == [<ProgramOp.EXP: 'exp'>]
+E       
+E       At index 0 diff: <RangeOp.INDEX: 'index'> != <ProgramOp.EXP: 'exp'>
+E       Left contains one more item: <ProgramOp.EXP: 'exp'>
+E       Use -v to get more diff
+
+tests/passes/range/test_rangeify.py:360: AssertionError
+=========================== short test summary info ============================
+FAILED tests/passes/range/test_rangeify.py::test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain[softplus_sqrt]
+FAILED tests/passes/range/test_rangeify.py::test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain[reciprocal]
+FAILED tests/passes/range/test_rangeify.py::test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain[polynomial]
+FAILED tests/passes/range/test_rangeify.py::test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work
+4 failed, 35 deselected in 0.36s
