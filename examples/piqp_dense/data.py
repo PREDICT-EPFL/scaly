@@ -1,109 +1,142 @@
-"""A dense QP's data, PIQP 0.7.0's ``dense/data.hpp``: the sizes fixed at generation time and the values a solve reads.
+"""PIQP 0.7.0's ``dense::Data`` (``dense/data.hpp``): the problem the dense solver works on.
 
-The QP is the one ``piqp_sparse`` solves,
+The QP is
 
     minimize    1/2 x^T P x + c^T x
     subject to  A x = b,  h_l <= G x <= h_u,  x_l <= x <= x_u,
 
-with ``P``, ``A`` and ``G`` dense. ``Data`` is ``piqp_sparse``'s, its matrices now ``n x n``,
-``p x n`` and ``m x n`` arrays: PIQP's dense and sparse data hold the same fields.
+with ``P``, ``A`` and ``G`` dense, and a bound at or beyond ``INF`` in magnitude is absent.
 """
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
-from functools import cache
 
 import numpy as np
 
 import scaly as sc
 
-from piqp_sparse.data import Data
-from piqp_sparse.utils import BOOL, F64, I64, INF
+from piqp_sparse.utils import INF, index, zeros
+
+from .utils import row
 
 
-@dataclass(frozen=True)
-class Structure:
-  """The sizes of a dense QP, which alone decide the generated code."""
+@dataclass
+class Problem:
+  """PIQP's ``dense::Data``: the problem the solver works on, filled by ``setup``."""
 
-  n: int  # number of variables
-  p: int  # number of equality constraints
-  m: int  # number of inequality constraints
+  n: int = 0  # number of variables
+  p: int = 0  # number of equality constraints
+  m: int = 0  # number of inequality constraints
 
-  @classmethod
-  def of(cls, P: np.ndarray, A: np.ndarray, G: np.ndarray) -> Structure:
-    return cls(P.shape[0], A.shape[0], G.shape[0])
+  P_utri: sc.Expr | None = None  # upper triangular part of P, zeros below the diagonal
+  AT: sc.Expr | None = None  # A transpose
+  GT: sc.Expr | None = None  # G transpose
 
+  c: sc.Expr | None = None
+  b: sc.Expr | None = None
+  h_l: sc.Expr | None = None
+  h_u: sc.Expr | None = None
+  x_l: sc.Expr | None = None  # stores finite lower bounds in the first n_x_l fields
+  x_u: sc.Expr | None = None  # stores finite upper bounds in the first n_x_u fields
 
-@cache
-def _triangle_row(strict: bool) -> sc.Function:
-  """Row ``i`` of a matrix with the entries left of the diagonal set to zero, and the diagonal one too when ``strict``."""
+  # which bounds are finite is chosen when the solver is generated, so these are plain numbers
+  n_h_l: int = 0
+  n_h_u: int = 0
+  n_x_l: int = 0
+  n_x_u: int = 0
 
-  @sc.function(sc.arg("i", sc.TensorType((), I64)), sc.arg("row", dtype=...), sc.arg("cols", dtype=...), name="strict_upper_row" if strict else "upper_row")
-  def row(i: sc.Expr, row: sc.Expr, cols: sc.Expr) -> tuple[sc.Expr]:
-    return (sc.where((cols <= i) if strict else (cols < i), 0.0, row),)
+  # stores the indexes of the finite bounds, in the first n_* fields
+  h_l_idx: np.ndarray | None = None
+  h_u_idx: np.ndarray | None = None
+  x_l_idx: np.ndarray | None = None
+  x_u_idx: np.ndarray | None = None
 
-  return row
+  x_b_scaling: sc.Expr | None = None  # scaling of x_l and x_u, i.e. x_l <= x_b_scaling .* x <= x_u
 
+  def resize(self, n: int, p: int, m: int) -> None:
+    self.n = n
+    self.p = p
+    self.m = m
 
-def upper_triangle(M: sc.Expr, *, strict: bool = False) -> sc.Expr:
-  """``M``'s upper triangle, PIQP's ``triangularView<Upper>()``, or its strict part, with zeros elsewhere.
+    self.P_utri = sc.const(np.zeros((n, n)))
+    self.AT = sc.const(np.zeros((n, p)))
+    self.GT = sc.const(np.zeros((n, m)))
 
-  One loop over the rows compares column numbers with the row's: a mask of ``n x n`` constants
-  would be folded into a table of that size in the generated C, where the loop stores ``n``.
-  """
-  n = M.shape[0]
-  cols = sc.const(np.arange(n, dtype=np.int64), dtype=I64)
-  _, (upper,) = sc.scan(_triangle_row(strict), (), (M, sc.broadcast(cols)), length=n, index=True)
-  return upper
+    self.c = zeros(n)
+    self.b = zeros(p)
+    self.h_l = zeros(m)
+    self.h_u = zeros(m)
+    self.x_l = zeros(n)
+    self.x_u = zeros(n)
 
+    self.h_l_idx = np.zeros(m, dtype=np.int64)
+    self.h_u_idx = np.zeros(m, dtype=np.int64)
+    self.x_l_idx = np.zeros(n, dtype=np.int64)
+    self.x_u_idx = np.zeros(n, dtype=np.int64)
 
-def raw_types(s: Structure) -> tuple[sc.TensorType, ...]:
-  """The types of the raw ``P, c, A, b, G, h_l, h_u, x_l, x_u``: ``P``, ``A`` and ``G`` whole."""
-  matrices = {"P": (s.n, s.n), "A": (s.p, s.n), "G": (s.m, s.n)}
-  vectors = {"c": s.n, "b": s.p, "h_l": s.m, "h_u": s.m, "x_l": s.n, "x_u": s.n}
-  order = ("P", "c", "A", "b", "G", "h_l", "h_u", "x_l", "x_u")
-  return tuple(sc.TensorType(matrices[k], F64) if k in matrices else sc.TensorType((vectors[k],), F64) for k in order)
+    self.x_b_scaling = sc.const(np.ones(n))
 
+  # In the set_* functions below, the *_idx argument lists the finite entries of the bound. It is
+  # chosen when the solver is generated, so only the bound's values are read when it runs.
 
-def data_types(s: Structure) -> tuple[sc.TensorType, ...]:
-  """The type of each field of ``Data`` for a structure, in order."""
-  matrices = (sc.TensorType(shape, F64) for shape in ((s.n, s.n), (s.n,), (s.p, s.n), (s.p,), (s.m, s.n)))
-  vectors = (sc.TensorType((size,), F64) for size in (s.m, s.m, s.n, s.n, s.n))
-  masks = (sc.TensorType((size,), BOOL) for size in (s.m, s.m, s.n, s.n))
-  return (*matrices, *vectors, *masks)
+  def set_h_l(self, h_l: sc.Expr | None, h_l_idx: np.ndarray) -> None:
+    self.n_h_l = 0
+    self.h_l = sc.const(np.full(self.m, -INF))
+    if h_l is not None:
+      self.n_h_l = len(h_l_idx)
+      self.h_l_idx = np.asarray(h_l_idx, dtype=np.int64)
+      if self.n_h_l > 0:
+        self.h_l = sc.index_set(self.h_l, index(self.h_l_idx), sc.gather(h_l, index(self.h_l_idx)))
 
+  def set_h_u(self, h_u: sc.Expr | None, h_u_idx: np.ndarray) -> None:
+    self.n_h_u = 0
+    self.h_u = sc.const(np.full(self.m, INF))
+    if h_u is not None:
+      self.n_h_u = len(h_u_idx)
+      self.h_u_idx = np.asarray(h_u_idx, dtype=np.int64)
+      if self.n_h_u > 0:
+        self.h_u = sc.index_set(self.h_u, index(self.h_u_idx), sc.gather(h_u, index(self.h_u_idx)))
 
-def make_data(
-  s: Structure, P: sc.Expr, c: sc.Expr, A: sc.Expr, b: sc.Expr, G: sc.Expr, h_l: sc.Expr, h_u: sc.Expr, x_l: sc.Expr, x_u: sc.Expr
-) -> Data:
-  """The data PIQP's ``setup`` stores, before equilibration.
+  def disable_inf_constraints(self) -> None:
+    finite_l, finite_u = self.h_l_idx[: self.n_h_l], self.h_u_idx[: self.n_h_u]
+    disabled = []
+    for i in range(self.m):
+      if i not in finite_l and i not in finite_u:
+        self.set_G_row_zero(i)
+        self.h_l = sc.index_set(self.h_l, i, -1.0)
+        self.h_u = sc.index_set(self.h_u, i, 1.0)
+        disabled.append(i)
+    if disabled:
+      # printed when the solver is generated, since the disabled rows are known then
+      print(f"h_l[i] and h_u[i] are both close to -/+ infinity for i = {disabled[0]} (and potentially other indices).", file=sys.stderr)
+      print("PIQP is setting the corresponding rows in G to zero (sparsity structure preserving).", file=sys.stderr)
+      print("Consider removing the corresponding constraints for faster solves.", file=sys.stderr)
+      # recalculate idx: the disabled rows now have the finite bounds -1 and 1
+      self.set_h_l(self.h_l, np.union1d(finite_l, disabled))
+      self.set_h_u(self.h_u, np.union1d(finite_u, disabled))
 
-  ``P`` keeps its upper triangle, PIQP's ``P.triangularView<Upper>()``, and zeros below it. A row
-  of ``G`` with both bounds infinite becomes ``-1 <= 0 x <= 1``, as PIQP's ``disable_inf_constraints``
-  does with ``GT.col(row).setZero()``.
-  """
-  P = upper_triangle(P)
-  h_l_finite, h_u_finite = h_l > -INF, h_u < INF
-  disabled = ~h_l_finite & ~h_u_finite
-  if s.m:
-    G = sc.where(disabled.reshape((s.m, 1)), 0.0, G)
-  h_l = sc.where(disabled, -1.0, sc.where(h_l_finite, h_l, -INF))
-  h_u = sc.where(disabled, 1.0, sc.where(h_u_finite, h_u, INF))
-  x_l_mask, x_u_mask = x_l > -INF, x_u < INF
-  return Data(
-    P=P,
-    c=c,
-    A=A,
-    b=b,
-    G=G,
-    h_l=h_l,
-    h_u=h_u,
-    x_l=sc.where(x_l_mask, x_l, 0.0),
-    x_u=sc.where(x_u_mask, x_u, 0.0),
-    x_b_scaling=sc.const(np.ones(s.n)),
-    h_l_mask=h_l_finite | disabled,
-    h_u_mask=h_u_finite | disabled,
-    x_l_mask=x_l_mask,
-    x_u_mask=x_u_mask,
-  )
+  def set_x_l(self, x_l: sc.Expr | None, x_l_idx: np.ndarray) -> None:
+    self.n_x_l = 0
+    if x_l is not None:
+      self.n_x_l = len(x_l_idx)
+      self.x_l_idx = np.asarray(x_l_idx, dtype=np.int64)
+      if self.n_x_l > 0:
+        # the finite bounds go in the first n_x_l fields
+        self.x_l = sc.index_set(self.x_l, index(np.arange(self.n_x_l)), sc.gather(x_l, index(self.x_l_idx)))
+
+  def set_x_u(self, x_u: sc.Expr | None, x_u_idx: np.ndarray) -> None:
+    self.n_x_u = 0
+    if x_u is not None:
+      self.n_x_u = len(x_u_idx)
+      self.x_u_idx = np.asarray(x_u_idx, dtype=np.int64)
+      if self.n_x_u > 0:
+        # the finite bounds go in the first n_x_u fields
+        self.x_u = sc.index_set(self.x_u, index(np.arange(self.n_x_u)), sc.gather(x_u, index(self.x_u_idx)))
+
+  def set_G_row_zero(self, row_index: int) -> None:
+    """PIQP's ``GT.col(row).setZero()``: row ``row_index`` of ``G`` is column ``row_index`` of ``GT``."""
+    keep = np.ones(self.m)
+    keep[row_index] = 0.0
+    self.GT = self.GT * row(sc.const(keep))
