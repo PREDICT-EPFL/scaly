@@ -50,6 +50,12 @@ keeps its meaning (set by `scalarize`) until C decides whether `schedule` still 
    files only (`tests/passes/lowering`, `tests/passes/range`, `tests/codegen/test_{vectors,vmap,extrema}.py`),
    2.5 minutes on four workers on la015. Alternative: the whole Range IR file set at two lanes.
 
+## Open risk
+
+Example 5 (Unbumpercars C = 8 within 5% of main) was 3.4× slower after #570 (1,370 µs against
+402 µs). The maintainer wants no decision on it yet: if part C cannot close the gap, consult the
+big-picture reviewer through `cross-review` on what to do before asking the maintainer again.
+
 ## Left out
 
 None yet.
