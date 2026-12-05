@@ -5383,6 +5383,7 @@ tests/passes/range/test_schedule.py::test_mapped_runtime_weights_block_four_outp
 tests/passes/range/test_schedule.py::test_matmul_defers_a_left_transpose_that_keeps_unit_reduction_stride
 tests/passes/range/test_schedule.py::test_matmul_defers_a_transpose_when_copying_preserves_the_schedule[left]
 tests/passes/range/test_schedule.py::test_matmul_defers_a_transpose_when_copying_preserves_the_schedule[right]
+tests/passes/range/test_schedule.py::test_output_batch_selects_the_dot_when_reductions_share_an_axis
 tests/passes/range/test_schedule.py::test_reused_left_transpose_is_copied_to_make_the_reduction_contiguous
 tests/passes/range/test_schedule.py::test_stage_hessian_has_affine_vector_chunks[guarded]
 tests/passes/range/test_schedule.py::test_stage_hessian_has_affine_vector_chunks[plain]

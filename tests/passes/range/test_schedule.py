@@ -96,6 +96,38 @@ def test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split(tmp_path, lanes
     np.testing.assert_array_equal(actual, (a_data @ w_data) @ b_data.sum(axis=1).T)
 
 
+def test_output_batch_selects_the_dot_when_reductions_share_an_axis(tmp_path):
+  from scaly.ir import range as r
+  from scaly.ir.range_spec import spec_expanded, verify_range
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = dtypes.float64
+  a, w, b = [r.param(name, size, dtype, "input") for name, size in (("a", 32), ("weights", 8), ("b", 64))]
+  y = r.param("y", 4, dtype, "output")
+  row = r.range_(0, r.Dense(4))
+  k = r.range_(1, r.Dense(8), axis_type=r.AxisType.REDUCE)
+  q = r.range_(2, r.Dense(2), axis_type=r.AxisType.REDUCE)
+  other = r.reduce("add", r.index(b, row * 16 + k * 2 + q), (k, q))
+  dot = r.reduce("add", r.index(a, row * 8 + k) * r.index(w, k), (k,))
+  original = r.RangeGraph((a, w, b), (y,), (r.store(y, row, other + dot, (row,)),))
+  verify_range(original, spec_expanded)
+  names = NameScope(("a", "weights", "b", "y"))
+  scheduled = schedule(original, ScheduleTarget(vector_width=4), names=names)
+  verify_range(scheduled, spec_expanded)
+  assert scheduled.stores[0].attrs["output_batch"] == 4
+
+  buffers = {n.attrs["name"]: p.buffer(n.attrs["name"], dtype, (n.attrs["size"],)) for n in (a, w, b, y)}
+  statements = bufferize(scheduled.stores, names, buffers, lanes=LaneBuilder(names))
+  program = p.program([p.proc("shared_axis", list(buffers.values()), statements)])
+  rng = np.random.default_rng(571)
+  a_data, w_data, b_data = [rng.integers(-4, 5, size=shape).astype(float) for shape in ((4, 8), (8,), (4, 8, 2))]
+  actual = np.full(4, np.nan)
+  _run_raw(program, tmp_path, [a_data, w_data, b_data], [actual])
+  np.testing.assert_array_equal(actual, b_data.sum(axis=(1, 2)) + a_data @ w_data)
+
+
 def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):
   reductions = [
     n

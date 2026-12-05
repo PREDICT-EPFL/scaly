@@ -286,7 +286,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     elif _block_rows(operands, k, row) and row.attrs["axis_type"] == AxisType.LOOP and stride(position, row) == 1:
       attrs["output_batch"] = 4
       if value is not reduction:
-        attrs["reduction_axis"] = k.attrs["id"]
+        term = RangeNode(term.op, term.args, {**term.attrs, "batched": True}, dtype=term.dtype)
     if term is not reduction:
       value = substitute(value, {reduction: term})
     return RangeNode(n.op, (dest, position, value, *loops), attrs, dtype=n.dtype)

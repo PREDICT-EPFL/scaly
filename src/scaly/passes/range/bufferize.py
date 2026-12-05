@@ -206,8 +206,8 @@ class _Bufferize:
   def batched(self, node: RangeNode, scopes: list[_Scope]) -> None:
     dest, position, value, *loops = node.args
     reduction = value
-    if "reduction_axis" in node.attrs:
-      reduction = next(n for n in toposort((value,), _operands) if n.op == RangeOp.REDUCE and n.args[2].attrs["id"] == node.attrs["reduction_axis"])
+    if value.op != RangeOp.REDUCE:
+      reduction = next(n for n in toposort((value,), _operands) if n.attrs.get("batched"))
     start, body, k = reduction.args
     r, width = loops[-1], node.attrs["output_batch"]
     size = length(domain_of(r))
