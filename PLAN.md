@@ -58,6 +58,7 @@ Finishing: no rebase needed (`origin/main` unchanged); tests pruned (`72e5361e`)
   the factorization permutes it again on exit). It lives in `linalg/sparse.py`'s factor layouts,
   outside bufferization, and Example 2 pins only memory routines. Owner: no issue.
 - Generation time of CVXQP1_M under Range IR (263–798 s for the solve, under varying load). It
-  does not come from this change, which leaves the C byte-identical between those builds. Owner:
+  varied with machine load between builds that emitted byte-identical C, and was already 392 s
+  before the fill proof; this change does not target it. Owner:
   #562, which does not say so yet.
 - The work limits of `_overwritten_fills` as target parameters. Owner: #492.
