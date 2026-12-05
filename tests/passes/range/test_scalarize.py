@@ -350,6 +350,21 @@ def test_a_compressed_unroll_keeps_a_runtime_call_as_a_read() -> None:
   verify_range(expanded, spec_expanded)
   assert call in r.toposort(expanded)
 
+  y = r.param("result", 3, dtypes.float64, "output")
+  axis = r.range_(3, r.Dense(3))
+  scaled = r.store(y, axis, r.index(x, axis) * r.const(2.0, dtypes.float64), (axis,))
+  callee = r.RangeGraph((x,), (y,), (scaled,), sparse=True)
+  assert not scalarize(callee, ScheduleTarget(scalarize_budget=1)).scalar_kernel
+  callee = scalarize(callee, ScheduleTarget(scalarize_budget=12))
+  assert callee.scalar_kernel
+
+  call = r.RangeNode(call.op, call.args, {**call.attrs, "pure": True}, dtype=call.dtype)
+  axis = r.range_(4, r.Dense(17))
+  y = r.param("large", 17, dtypes.float64, "output")
+  root = r.store(y, axis, r.index(call, axis % 3), (axis,))
+  expanded = scalarize(r.RangeGraph((x,), (y,), (root,)), ScheduleTarget(scalarize_budget=12), templates=lambda _: callee)
+  assert call in r.toposort(expanded.stores)
+
 
 def _assert_no_index_tables(proc) -> None:
   nodes = list(walk_program(proc))

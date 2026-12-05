@@ -403,7 +403,6 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     allowed = g.lowering not in {"block", "opaque"}
     forced = g.lowering == "scalar"
     enabled = allowed and (forced or g.auto_scalarize)
-    scalar_kernel = g.sparse
     remaining = target.scalarize_budget
     frozen = set(
       toposort(
@@ -568,10 +567,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           carried = node.op == RangeOp.CARRIED_LOOP
           domain = domain_of(attrs["range"]) if attrs["kind"] == "loop" else None
           static_loop = allowed and carried and isinstance(domain, Carried) and not (domain.trip or domain.cond)
-          callee = templates(attrs["callee"]) if enabled and attrs.get("pure") and templates is not None else None
-          if callee is not None:
-            scalar_kernel |= callee.scalar_kernel
-          if static_loop or enabled and (callee is not None and (small or callee.scalar_kernel) or forced and isinstance(domain, Mapped)):
+          if static_loop or enabled and (small and attrs.get("pure") and templates is not None or forced and isinstance(domain, Mapped)):
             budget = _Budget(None if attrs.get("lowering") == "scalar" else target.unroll_budget - 1) if static_loop else new_budget()
             sizes = {slot: attrs["carry_sizes"][slot] if carried and slot < attrs["n_carry"] else buf.attrs["size"] for slot, buf in attrs["outputs"]}
             try:
@@ -580,9 +576,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
               for slot, size in sizes.items():
                 for at in range(size):
                   budget.spend(output[slot][at])
-              if static_loop:
-                scalar_kernel = True
-              else:
+              if not static_loop:
                 commit(budget)
               for slot, buf in attrs["outputs"]:
                 size = sizes[slot]
@@ -604,7 +598,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         indexed = any(n.op == ProgramOp.SELECT and static(n.args[0]) or n.op == RangeOp.INDEX and is_table(n.args[0]) for n in scalar)
         sparse_axes = any(isinstance(domain_of(r), (Compressed, SparseSlot)) for r in loops)
         candidate = (
-          enabled and (forced or sparse_axes or small and (scalar_kernel or indexed or small_carry)) or allowed and any(s in known for s in reads)
+          enabled and (forced or sparse_axes or small and (g.sparse or indexed or small_carry)) or allowed and any(s in known for s in reads)
         )
         auto = candidate and node not in frozen and all(map(_can_expand, loops)) and (bool(loops) or any(n.op == RangeOp.REDUCE for n in scalar))
         auto = auto and (
@@ -648,6 +642,14 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       rewritten[node] = result
       if node in protected:
         protected.add(result)
-    return replace(g.with_roots([rewritten[n] for n in roots]), scalar_kernel=scalar_kernel)
+    expanded = g.with_roots([rewritten[n] for n in roots])
+    scalar_kernel = (
+      forced
+      or enabled
+      and not any(
+        n.op in (RangeOp.RANGE, RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT) for n in toposort(expanded.roots)
+      )
+    )
+    return replace(expanded, scalar_kernel=scalar_kernel)
 
   return graph(stores)
