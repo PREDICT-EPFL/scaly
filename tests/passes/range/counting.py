@@ -21,7 +21,8 @@ def executed(program: ProgramNode) -> Counter[ProgramOp]:
   """How often each floating-point op, and each store, runs in one call of ``program``'s main procedure.
 
   Loop bounds may read constant tables at the indices of enclosing loops, as compressed loops do.
-  Each statement's expression is counted as a tree, and a call counts its callee once per call.
+  Each statement's expression is counted as a tree, a call counts its callee once per call, and both
+  branches of an ``if`` count, so the result bounds what any input runs.
   """
   procs = {proc.attrs["name"]: proc for proc in program.args if proc.op == ProgramOp.PROC}
   tables = {n.attrs["name"]: n.attrs["values"] for n in walk_program(program) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "constant"}
@@ -53,11 +54,14 @@ def executed(program: ProgramNode) -> Counter[ProgramOp]:
           statements(stmt.args[1:], {**env, rng.attrs["name"]: i})
       elif stmt.op == ProgramOp.BLOCK:
         statements(stmt.args, env)
+      elif stmt.op == ProgramOp.IF:
+        expression(stmt.args[0], 1)
+        statements(stmt.args[1:], env)
       elif stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in procs:
         run(procs[stmt.attrs["callee"]])
       elif stmt.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR, ProgramOp.ASSIGN):
-        if stmt.op == ProgramOp.STORE:
-          counts[ProgramOp.STORE] += 1
+        if stmt.op != ProgramOp.ASSIGN:
+          counts[ProgramOp.STORE] += 1 if stmt.op == ProgramOp.STORE else 2
         for arg in stmt.args:
           if arg.op != ProgramOp.VIEW:
             expression(arg, 1)
