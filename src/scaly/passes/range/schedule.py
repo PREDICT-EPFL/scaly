@@ -85,27 +85,25 @@ def _nested(attrs, visit, active: bool, strides: tuple[int, ...] = ()) -> None:
 
 def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
   """``stores`` with each range given the axis type ``target`` favours."""
-  return _schedule_stores(_vectorize(stores, target, templates), target, names)
+  return _schedule_stores(stores, target, names, templates)
 
 
-def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScope) -> RangeGraph:
+def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScope, templates: Callable[[str], RangeGraph] | None) -> RangeGraph:
   def children(n: RangeNode) -> tuple[RangeNode, ...]:
     graphs = (*n.attrs.get("branches", ()), *(n.attrs[key] for key in ("body", "cond") if n.attrs.get(key) is not None))
     return (*n.args, *(a for g in graphs for a in (*g.hoisted, *g.stores)), *((n.attrs["range"],) if "range" in n.attrs else ()))
 
   uid = max((n.attrs["id"] for n in toposort((*stores.hoisted, *stores.stores), children) if n.op == RangeOp.RANGE), default=-1)
-  graphs: dict[tuple[RangeGraph, bool], RangeGraph] = {}
 
   def fresh(size: int) -> RangeNode:
     nonlocal uid
     uid += 1
     return range_(uid, Dense(size))
 
-  def graph(g: RangeGraph, active: bool, _strides: tuple[int, ...] = ()) -> RangeGraph:
-    if (g, active) not in graphs:
-      roots = run((*g.hoisted, *g.stores), active)
-      graphs[g, active] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
-    return graphs[g, active]
+  @cache
+  def graph(g: RangeGraph, active: bool, *, prepare: bool) -> RangeGraph:
+    roots = run((*g.hoisted, *g.stores), active, prepare)
+    return replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
 
   @cache
   def translate(a: RangeNode, b: RangeNode, axis: RangeNode) -> RangeNode | None:
@@ -156,7 +154,51 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
       return split(moved)
     return n
 
-  def run(roots: Sequence[RangeNode], active: bool) -> list[RangeNode]:
+  def place_reductions(n: RangeNode) -> RangeNode:
+    if not any(a.op == RangeOp.REDUCE for a in toposort(n.args[1:3], _local_args)):
+      return n
+    # Splitting a flat coordinate can expose invariance that range propagation could not see.
+    split_store = split(n)
+    dest, position, value, *loops = split_store.args
+    pending = [(a, tuple(loops)) for a in (position, value)]
+    seen = set()
+    placements: dict[RangeNode, tuple[RangeNode, ...]] = {}
+    while pending:
+      a, enclosing = pending.pop()
+      if (a, enclosing) in seen:
+        continue
+      seen.add((a, enclosing))
+      if a.op == RangeOp.REDUCE:
+        free = ranges(a)
+        needed = tuple(r for r in enclosing if r in free)
+        if (
+          needed
+          and len(needed) == len(free)
+          and any(r not in free and length(domain_of(r)) != 1 for r in enclosing[: enclosing.index(needed[-1])])
+          and all(isinstance(d := domain_of(r), Dense) and d.length > 0 for r in enclosing)
+        ):
+          placements.setdefault(a, needed)
+        start, body, *axes = a.args
+        pending.extend(((start, enclosing), (body, (*enclosing, *axes))))
+      else:
+        pending.extend((arg, enclosing) for arg in _local_args(a))
+    if not placements:
+      return n
+
+    placed: dict[RangeNode, RangeNode] = {}
+    for a in toposort(placements, _local_args):
+      if a not in placements:
+        continue
+      axes = placements[a]
+      sizes = [length(domain_of(r)) or 0 for r in axes]
+      copied = [fresh(size) for size in sizes]
+      mapping = dict(zip(axes, copied, strict=True))
+      buf = param(names.allocate("t_reduction"), math.prod(sizes), a.dtype, "private")
+      moved = substitute(substitute(a, placed), mapping)
+      placed[a] = index(store(buf, simplify(flat(copied, sizes)), moved, copied), simplify(flat(axes, sizes)))
+    return RangeNode(n.op, (dest, substitute(position, placed), substitute(value, placed), *loops), n.attrs, dtype=n.dtype)
+
+  def run(roots: Sequence[RangeNode], active: bool, prepare: bool) -> list[RangeNode]:
     order = toposort(roots)
     uses = Counter(a for n in order for a in n.args)
     regions = {a for n in order if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD) for a in n.args}
@@ -165,8 +207,11 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
     for n in order:
       args, attrs = tuple(rewritten[a] for a in n.args), dict(n.attrs)
       if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
-        _nested(attrs, graph, active)
+        _nested(attrs, lambda g, vector, _: graph(g, vector, prepare=prepare), active)
       result = RangeNode(n.op, args, attrs, dtype=n.dtype)
+      if prepare:
+        rewritten[n] = place_reductions(result) if n.op == RangeOp.STORE and n not in regions else result
+        continue
       if n.op == RangeOp.STORE:
         result = split(result)
         previous = result.args[0]
@@ -231,7 +276,8 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
       attrs["output_batch"] = 4
     return RangeNode(n.op, (dest, position, value, *loops), attrs, dtype=n.dtype)
 
-  return graph(stores, False)
+  prepared = graph(stores, False, prepare=True)
+  return graph(_vectorize(prepared, target, templates), False, prepare=False)
 
 
 def _outer_reduction(operands: tuple[RangeNode, RangeNode], k: RangeNode, j: RangeNode) -> bool:

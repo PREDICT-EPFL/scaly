@@ -43,6 +43,46 @@ def test_a_dot_inside_a_reduction_runs_once_per_point(isolated_cache, range_ir):
   np.testing.assert_allclose(nested(x, w, y, np.array(0.0)), (x @ w) @ y.T, atol=1e-12)
 
 
+@pytest.mark.parametrize("lanes", [1, 4])
+def test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split(tmp_path, lanes):
+  from scaly.ir import range as r
+  from scaly.ir.range_spec import verify_range
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = dtypes.float64
+  a, w, b = [r.param(name, size, dtype, "input") for name, size in (("a", 44), ("weights", 88), ("b", 80))]
+  out = r.param("out", 8, dtype, "output")
+  seed = r.range_(0, r.Dense(8))
+  row, col, k = [r.range_(i, r.Dense(size), axis_type=r.AxisType.REDUCE) for i, size in enumerate((5, 8, 11), 1)]
+  dot = r.reduce("add", r.alu(ProgramOp.MUL, r.index(a, (seed // 2) * 11 + k), r.index(w, k * 8 + col)), (k,))
+  weight = r.index(b, (seed % 2 * 5 + row) * 8 + col)
+  total = r.reduce("add", r.reduce("add", r.alu(ProgramOp.MUL, dot, weight), (col,)), (row,))
+  root = r.store(out, seed, total, (seed,))
+  names = NameScope(("a", "weights", "b", "out"))
+  graph = schedule(r.RangeGraph((a, w, b), (out,), (root,)), ScheduleTarget(vector_width=lanes), names=names)
+  verify_range(graph)
+
+  placements = [n for n in r.toposort(graph.stores) if n.op == r.RangeOp.STORE and n.args[2].op == r.RangeOp.REDUCE and n.args[2].args[2:] == (k,)]
+  assert len(placements) == 1
+  (placed,) = placements
+  assert [r.domain_of(axis) for axis in placed.args[3:]] == [r.Dense(4), r.Dense(8)]
+  assert bool(placed.attrs.get("outer_reduction")) == (lanes == 4)
+  assert placed.args[-1].attrs["axis_type"] == (r.AxisType.VECTOR if lanes == 4 else r.AxisType.LOOP)
+
+  buffers = {n.attrs["name"]: p.buffer(n.attrs["name"], dtype, (n.attrs["size"],)) for n in (a, w, b, out)}
+  statements = bufferize(graph.stores, names, buffers, lanes=LaneBuilder(names))
+  program = p.program([p.proc("nested_dot", list(buffers.values()), statements)])
+  if lanes == 1:
+    assert executed(program)[ProgramOp.MUL] == 4 * 8 * 11 + 8 * 5 * 8
+  rng = np.random.default_rng(57)
+  a_data, w_data, b_data = [rng.integers(-4, 5, size=shape).astype(float) for shape in ((4, 11), (11, 8), (2, 5, 8))]
+  actual = np.empty((4, 2))
+  _run_raw(program, tmp_path, [a_data, w_data, b_data], [actual])
+  np.testing.assert_array_equal(actual, (a_data @ w_data) @ b_data.sum(axis=1).T)
+
+
 def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):
   reductions = [
     n
