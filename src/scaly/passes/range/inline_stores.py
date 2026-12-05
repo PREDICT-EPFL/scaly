@@ -21,7 +21,7 @@ def _scalar_args(node: RangeNode) -> tuple[RangeNode, ...]:
   return node.args[1:] if node.op == RangeOp.INDEX else () if node.op in (RangeOp.STORE, RangeOp.PARAM) else node.args
 
 
-def _box(position: RangeNode, loops: Sequence[RangeNode]) -> tuple[dict[RangeNode, int], int] | None:
+def affine_box(position: RangeNode, loops: Sequence[RangeNode]) -> tuple[dict[RangeNode, int], int] | None:
   """An invertible affine box, possibly reversed or gapped between its axes."""
   terms, offset = linear(position)
   if set(terms) != set(loops):
@@ -50,7 +50,7 @@ def _read(store: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode
   value = None
   for piece in pieces:
     _, written, body, *loops = piece.args
-    box = _box(written, loops)
+    box = affine_box(written, loops)
     assert box is not None
     terms, offset = box
     at = simplify(alu(ProgramOp.MAXIMUM, position - offset, const(0)), memo)
@@ -123,7 +123,7 @@ def inline_stores(stores: RangeGraph) -> RangeGraph:
 
     memo: dict[RangeNode, RangeNode] = {}
     rewritten: dict[RangeNode, RangeNode] = {}
-    eligible: dict[RangeNode, bool] = {}
+    eligible: set[RangeNode] = set()
     for node in order:
       if node in frozen:
         rewritten[node] = node
@@ -138,22 +138,23 @@ def inline_stores(stores: RangeGraph) -> RangeGraph:
         if "branches" in attrs:
           attrs["branches"] = tuple(graph(g) for g in attrs["branches"])
       result = RangeNode(node.op, args, attrs, dtype=node.dtype)
-      if node.op == RangeOp.STORE:
+      if node.op == RangeOp.STORE and (reads := uses.get(node)) and node not in whole and node not in roots:
         dest, pieces = _pieces(result)
-        reads = uses[node]
-        can = dest.attrs["kind"] == "private" and node not in whole and node not in roots and bool(reads)
-        can = can and all(_box(piece.args[1], piece.args[3:]) is not None for piece in pieces)
+        can = dest.attrs["kind"] == "private" and all(affine_box(piece.args[1], piece.args[3:]) is not None for piece in pieces)
         if can:
-          once = len(reads) == 1 and _box(reads[0][1].args[1], reads[0][2]) is not None
+          once = len(reads) == 1 and affine_box(reads[0][1].args[1], reads[0][2]) is not None
           if not once:
             body = pieces[0].args[2]
             always = len(pieces) == 1 and (body.op in (RangeOp.CONST, RangeOp.INDEX) or body.dtype.is_bool)
-            cost = max(_cost(_read(result, read.args[1], memo), read.args[1]) for _, read, _ in reads)
-            count = sum(_trips(loops) for _, _, loops in reads)
             stored = sum(_trips(piece.args[3:]) for piece in pieces)
-            can = cost < math.inf and (always or cost * max(count - stored, 0) < _MEMORY_COST * stored)
-        eligible[node] = can
-      elif node.op == RangeOp.INDEX and eligible.get(node.args[0], False):
+            extra = max(sum(_trips(loops) for _, _, loops in reads) - stored, 0)
+            can = all(
+              (cost := _cost(_read(result, read.args[1], memo), read.args[1])) < math.inf and (always or cost * extra < _MEMORY_COST * stored)
+              for _, read, _ in reads
+            )
+        if can:
+          eligible.add(node)
+      elif node.op == RangeOp.INDEX and node.args[0] in eligible:
         result = _read(args[0], args[1], memo)
       rewritten[node] = result
     return [rewritten[root] for root in roots]

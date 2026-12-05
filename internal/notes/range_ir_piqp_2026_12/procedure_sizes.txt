@@ -1,0 +1,10 @@
+2-15-dense-default.c 484599 {'factor_kkt': 37287, 'kkt_solve': 22001, 'root': 62158, 'remaining': 363153}
+2-15-dense-range.c 609088 {'factor_kkt': 127224, 'kkt_solve': 143975, 'root': 223717, 'remaining': 114172}
+2-15-sparse-default.c 504262 {'factor_kkt': 42087, 'kkt_solve': 24669, 'root': 61004, 'remaining': 376502}
+2-15-sparse-range.c 834492 {'factor_kkt': 141934, 'kkt_solve': 259940, 'root': 316281, 'remaining': 116337}
+2-40-dense-default.c 492815 {'factor_kkt': 37412, 'kkt_solve': 22298, 'root': 63518, 'remaining': 369587}
+2-40-dense-range.c 618910 {'factor_kkt': 127774, 'kkt_solve': 156983, 'root': 225125, 'remaining': 109028}
+2-40-sparse-default.c 515129 {'factor_kkt': 42163, 'kkt_solve': 24876, 'root': 62072, 'remaining': 386018}
+2-40-sparse-range.c 674067 {'factor_kkt': 161322, 'kkt_solve': 175026, 'root': 223681, 'remaining': 114038}
+dense-default.c 492815 {'factor_kkt': 37412, 'kkt_solve': 22298, 'root': 63518, 'remaining': 369587}
+dense-range.c 1087938 {'factor_kkt': 599304, 'kkt_solve': 156945, 'root': 225125, 'remaining': 106564}
