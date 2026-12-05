@@ -21,7 +21,7 @@ import numpy as np
 from ...ir.match import Pattern, PatternMatcher, rewrite
 from ...ir.program import ProgramOp
 from ...ir.range import Compressed, RangeNode, RangeOp, alu, const, domain_of, index, length, table, toposort
-from ...ir.types import dtypes
+from ...ir.types import DType, dtypes
 from .index_map import affine
 
 type Bound = int | float
@@ -210,6 +210,20 @@ def evaluate(node: RangeNode, env: Mapping[RangeNode, np.ndarray]) -> np.ndarray
     else:
       memo[n] = np.asarray(_EVAL[ProgramOp(n.op)](*(memo[a] for a in n.args)))
   return memo[node]
+
+
+def evaluate_integer(op: ProgramOp, args: Sequence[np.ndarray], dtype: DType) -> np.ndarray | None:
+  """Evaluate the static integer operations used in lowered loop bounds and addresses."""
+  if dtype not in (dtypes.bool_, dtypes.int32, dtypes.int64) or any(arg.dtype.kind not in "bi" for arg in args):
+    return None
+  if op == ProgramOp.CAST:
+    return args[0].astype(dtype.numpy(), copy=False)
+  if op in (ProgramOp.DIV, ProgramOp.MOD):
+    if np.any(args[0] < 0) or np.any(args[1] <= 0):
+      return None
+    return np.asarray((np.floor_divide if op == ProgramOp.DIV else np.remainder)(*args))
+  fn = _EVAL.get(op)
+  return None if fn is None else np.asarray(fn(*args)).astype(dtype.numpy(), copy=False)
 
 
 # --- simplification ---------------------------------------------------------------------------
