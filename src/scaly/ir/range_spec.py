@@ -32,7 +32,7 @@ def verify_range(stores: RangeGraph | Iterable[RangeNode], spec: Spec | None = N
   if spec is None:
     spec = spec_range
   checked = set() if _checked is None else _checked
-  stores = (*stores.hoisted, *stores.stores) if isinstance(stores, RangeGraph) else tuple(stores)
+  stores = stores.roots if isinstance(stores, RangeGraph) else tuple(stores)
   order = toposort(stores)
   reduction_axes = {r for n in order if n.op == RangeOp.REDUCE for r in n.args[2:]}
   for node in order:

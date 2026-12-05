@@ -5,20 +5,16 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import replace
+from functools import cache
 
 from ...ad.rules import ELEMENTWISE
 from ...ir.program import ProgramOp
-from ...ir.range import RangeGraph, RangeNode, RangeOp, alu, const, domain_of, length, toposort
-from .symbolic import linear, simplify, substitute
+from ...ir.range import RangeGraph, RangeNode, RangeOp, alu, const, domain_of, length, map_subgraphs, toposort
+from .symbolic import linear, scalar_args, simplify, substitute
 
 _EXPENSIVE = frozenset(row.program for row in ELEMENTWISE.values() if row.expensive)
 _MEMORY_COST = 4
 _REGIONS = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
-
-
-def _scalar_args(node: RangeNode) -> tuple[RangeNode, ...]:
-  return node.args[1:] if node.op == RangeOp.INDEX else () if node.op in (RangeOp.STORE, RangeOp.PARAM) else node.args
 
 
 def affine_box(position: RangeNode, loops: Sequence[RangeNode]) -> tuple[dict[RangeNode, int], int] | None:
@@ -74,7 +70,7 @@ def _read(store: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode
 
 def _cost(value: RangeNode, position: RangeNode) -> float:
   cost = 0
-  for node in toposort((value,), _scalar_args, done=toposort((position,), _scalar_args)):
+  for node in toposort((value,), scalar_args, done=toposort((position,), scalar_args)):
     if node.op == RangeOp.REDUCE or node.op in _EXPENSIVE or node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
       return math.inf
     if isinstance(node.op, RangeOp):
@@ -92,13 +88,10 @@ def _trips(loops: Sequence[RangeNode]) -> float:
 
 def inline_stores(stores: RangeGraph) -> RangeGraph:
   """Inline inexpensive private stores at their reads, including inside nested control graphs."""
-  graphs: dict[RangeGraph, RangeGraph] = {}
 
+  @cache
   def graph(g: RangeGraph) -> RangeGraph:
-    if g not in graphs:
-      rewritten = run((*g.hoisted, *g.stores))
-      graphs[g] = replace(g, hoisted=tuple(rewritten[: len(g.hoisted)]), stores=tuple(rewritten[len(g.hoisted) :]))
-    return graphs[g]
+    return g.with_roots(run(g.roots))
 
   def run(roots: Sequence[RangeNode]) -> list[RangeNode]:
     order = toposort(roots)
@@ -119,7 +112,7 @@ def inline_stores(stores: RangeGraph) -> RangeGraph:
           stack.append((node.args[0], loops))
           stack.append((node.args[1], (*loops, *node.args[2:])))
         else:
-          stack.extend((arg, loops) for arg in _scalar_args(node))
+          stack.extend((arg, loops) for arg in scalar_args(node))
 
     memo: dict[RangeNode, RangeNode] = {}
     rewritten: dict[RangeNode, RangeNode] = {}
@@ -132,11 +125,7 @@ def inline_stores(stores: RangeGraph) -> RangeGraph:
       attrs = node.attrs
       if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         attrs = dict(attrs)
-        for key in ("body", "cond"):
-          if attrs.get(key) is not None:
-            attrs[key] = graph(attrs[key])
-        if "branches" in attrs:
-          attrs["branches"] = tuple(graph(g) for g in attrs["branches"])
+        map_subgraphs(attrs, lambda g, _: graph(g))
       result = RangeNode(node.op, args, attrs, dtype=node.dtype)
       if node.op == RangeOp.STORE and (reads := uses.get(node)) and node not in whole and node not in roots:
         dest, pieces = _pieces(result)

@@ -60,7 +60,7 @@ from ..lowering.ctx import LoweringError, _normalize_function
 from ..lowering.in_place import carry_reuse
 from .index_map import fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
-from .symbolic import bounds, evaluate, flat, from_box, is_table, ranges, rebuild, simplify, static, unflat, values
+from .symbolic import bounds, evaluate, flat, from_box, is_table, ranges, replace_ranges, simplify, static, store_base, unflat, values
 
 type Graphs = dict[tuple[ConcreteFunction, tuple[Support, ...] | None, frozenset[int] | None], RangeGraph]
 type Coords = tuple[RangeNode, ...]
@@ -531,29 +531,7 @@ class _Rangeify:
     return range_(self.ranges, domain, *args, axis_type=axis_type)
 
   def substitute(self, node: RangeNode, mapping: dict[RangeNode, RangeNode]) -> RangeNode:
-    """Substitute one piece, dropping inactive branches before rewriting their coordinates."""
-    chosen = {}
-
-    def below(n: RangeNode) -> tuple[RangeNode, ...]:
-      if n in mapping or n.op == RangeOp.STORE and n is not node:
-        return ()
-      if n.op == ProgramOp.SELECT and (cond := mapping.get(n.args[0])) is not None and cond.op == RangeOp.CONST and "value" in cond.attrs:
-        chosen[n] = n.args[1 if cond.attrs["value"] else 2]
-        return (chosen[n],)
-      return n.args
-
-    moved = dict(mapping)
-    for n in toposort((node,), below):
-      if n in moved:
-        continue
-      if n in chosen:
-        moved[n] = moved[chosen[n]]
-      elif n.op == RangeOp.STORE and n is not node:
-        moved[n] = n
-      else:
-        args = tuple(moved[a] for a in n.args)
-        moved[n] = n if args == n.args else self.simplify(rebuild(n, args))
-    return moved[node]
+    return replace_ranges(node, mapping, simplify_changed=self.simplify)
 
   def split(self, node: RangeNode) -> RangeNode:
     """Compress a store's static index maps into tiled nests, branch regions and affine pieces.
@@ -613,10 +591,7 @@ class _Rangeify:
         return self.split(self.substitute(node, {reduction: moved}))
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args[:1] if n.op == RangeOp.REDUCE else n.args)
     scalar_nodes += toposort(pointers)
-    buffer = dest
-    while buffer.op == RangeOp.STORE:
-      buffer = buffer.args[0]
-    keep_box = buffer.attrs["kind"] == "private" and any(a.op in (RangeOp.STORE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
+    keep_box = store_base(dest).attrs["kind"] == "private" and any(a.op in (RangeOp.STORE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
     for r in loops:
       n = length(domain_of(r))
       atoms = [

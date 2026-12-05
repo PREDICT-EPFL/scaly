@@ -7,7 +7,6 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 import math
 
-from ...ir.match import rewrite
 from ...ir.program import ProgramOp
 from ...ir.range import (
   AxisType,
@@ -24,13 +23,14 @@ from ...ir.range import (
   domain_of,
   index,
   length,
+  map_subgraphs,
   store,
   toposort,
 )
 from ..arith import Arith, evaluate, fold
 from .inline_stores import affine_box
 from .schedule import ScheduleTarget
-from .symbolic import is_const, is_table, ranges, rebuild, simplify, static, substitute, values
+from .symbolic import is_const, is_table, ranges, rebuild, replace_ranges, scalar_args, simplify, static, store_base, substitute, values
 
 _ARITH: Arith[RangeNode] = Arith(
   kind=lambda n: n.op.value if n.op.value in {"add", "sub", "mul", "div", "neg", "pow"} else None,
@@ -343,10 +343,6 @@ class _Evaluator:
     return results
 
 
-def _scalar_args(n: RangeNode) -> tuple[RangeNode, ...]:
-  return n.args[1:] if n.op == RangeOp.INDEX else n.args
-
-
 def _trips(r: RangeNode) -> int:
   domain = domain_of(r)
   if isinstance(domain, Compressed):
@@ -378,7 +374,7 @@ def _store_cost(position: RangeNode, value: RangeNode, loops: Sequence[RangeNode
       pending.extend(((n.args[0], count), (n.args[1], nested)))
     else:
       cost += count * isinstance(n.op, ProgramOp)
-      pending.extend((a, count) for a in _scalar_args(n))
+      pending.extend((a, count) for a in scalar_args(n))
   return math.prod(_trips(r) for r in loops) * cost
 
 
@@ -399,7 +395,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
   @cache
   def graph(g: RangeGraph, carried_body: bool = False) -> RangeGraph:
     nonlocal growth, work_left
-    roots = (*g.hoisted, *g.stores)
+    roots = g.roots
     order = toposort(roots)
     allowed = g.lowering not in {"block", "opaque"}
     forced = g.lowering == "scalar"
@@ -542,13 +538,10 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
 
     def fold_value(node: RangeNode, env: dict[RangeNode, RangeNode], budget: _Budget, auto: bool) -> RangeNode:
       memo = dict(env)
-      below = lambda n: () if n.op == RangeOp.REDUCE else _scalar_args(n)
+      below = lambda n: () if n.op == RangeOp.REDUCE else scalar_args(n)
       for n in toposort((node,), below, done=memo):
         if n.op == RangeOp.REDUCE:
-          result = n
-          if env:
-            closed = {a: a for a in toposort(n.args, lambda a: () if a.op == RangeOp.STORE else a.args) if a.op == RangeOp.STORE}
-            result = rewrite(n, (), rebuild=rebuild, fixpoint=False, memo={**closed, **env})
+          result = replace_ranges(n, env) if env else n
           loops = result.args[2:]
           if all(_can_expand(r) for r in loops) and (auto or all(r.attrs["axis_type"] == AxisType.UNROLL for r in loops)):
             result = expand(result, budget, auto)
@@ -603,15 +596,11 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         if attrs["output"] in invocations[invocation]:
           result = invocations[invocation][attrs["output"]]
         else:
-          for key in ("body", "cond"):
-            if attrs.get(key) is not None:
-              attrs[key] = graph(attrs[key], carried_body=node.op == RangeOp.CARRIED_LOOP and key == "body")
-          if "branches" in attrs:
-            attrs["branches"] = tuple(map(graph, attrs["branches"]))
+          map_subgraphs(attrs, lambda subgraph, key: graph(subgraph, node.op == RangeOp.CARRIED_LOOP and key == "body"))
           result = RangeNode(node.op, args, attrs, dtype=node.dtype)
       elif node.op == RangeOp.STORE:
         dest, position, value, *loops = result.args
-        scalar = toposort((value,), _scalar_args)
+        scalar = toposort((value,), scalar_args)
         reads = [n.args[0] for n in scalar if n.op == RangeOp.INDEX]
         explicit_store = any(r.attrs["axis_type"] == AxisType.UNROLL for r in loops)
         explicit = explicit_store or any(r.attrs["axis_type"] == AxisType.UNROLL for n in scalar if n.op == RangeOp.REDUCE for r in n.args[2:])
@@ -647,9 +636,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         result = _fold(result)
       elif node.op in (RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT) and enabled:
         budget = new_budget()
-        dest = args[node.attrs.get("result", 0)]
-        while dest.op == RangeOp.STORE:
-          dest = dest.args[0]
+        dest = store_base(args[node.attrs.get("result", 0)])
         try:
           size = dest.attrs["size"]
           budget.use(size)
@@ -665,6 +652,6 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       rewritten[node] = result
       if node in protected:
         protected.add(result)
-    return replace(g, hoisted=tuple(rewritten[n] for n in g.hoisted), stores=tuple(rewritten[n] for n in g.stores), scalar_kernel=scalar_kernel)
+    return replace(g.with_roots([rewritten[n] for n in roots]), scalar_kernel=scalar_kernel)
 
   return graph(stores)

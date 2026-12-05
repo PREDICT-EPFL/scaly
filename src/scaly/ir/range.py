@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import math
 import weakref
-from collections.abc import Callable, Container, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
@@ -165,6 +165,25 @@ class RangeGraph:
   sparse: bool = False
   auto_scalarize: bool = True
   scalar_kernel: bool = False
+
+  @property
+  def roots(self) -> tuple[RangeNode, ...]:
+    """The prologue and result stores in execution order."""
+    return (*self.hoisted, *self.stores)
+
+  def with_roots(self, roots: Sequence[RangeNode]) -> RangeGraph:
+    """Replace the roots, preserving the split between prologue and result stores."""
+    split = len(self.hoisted)
+    return replace(self, hoisted=tuple(roots[:split]), stores=tuple(roots[split:]))
+
+
+def map_subgraphs(attrs: dict[str, Any], visit: Callable[[RangeGraph, str], RangeGraph]) -> None:
+  """Rewrite the body, condition and branches of a control node in place on an attribute copy."""
+  for key in ("body", "cond"):
+    if (graph := attrs.get(key)) is not None:
+      attrs[key] = visit(graph, key)
+  if "branches" in attrs:
+    attrs["branches"] = tuple(visit(g, "branches") for g in attrs["branches"])
 
 
 def const(value: int | float | bool, dtype: DType = dtypes.int64) -> RangeNode:
