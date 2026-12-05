@@ -329,6 +329,23 @@ def test_gather_before_an_inner_in_place_loop(range_ir) -> None:
 
 
 @needs_cc
+def test_broadcast_argument_sharing_the_initial_carry(range_ir) -> None:
+  @sc.function(sc.arg("carry", 4), sc.arg("p", 4), name="add_head")
+  def add_head(carry, p):
+    return sc.index_add(carry, [0, 1], p[0:2])
+
+  @sc.function(sc.arg("x", 4), name="add_head_scan")
+  def run(x):
+    s = (x * x + 1.0).block()
+    return sc.scan(add_head, s, (sc.broadcast(s),), length=3)[0]
+
+  x = np.arange(1.0, 5.0)
+  expected = x * x + 1.0
+  expected[:2] *= 4.0
+  np.testing.assert_array_equal(run(x), expected)
+
+
+@needs_cc
 def test_scatter_reads_old_carry_for_each_update(range_ir) -> None:
   @sc.function(sc.arg("carry", 8), sc.arg("k", _I64), name="add_previous")
   def add_previous(carry, k):
@@ -358,9 +375,14 @@ def test_constant_passed_only_as_a_call_argument(range_ir) -> None:
   np.testing.assert_array_equal(outer(), [2.0, 3.0])
 
 
-def test_two_in_place_scans_of_one_body_share_its_procedure(range_ir) -> None:
-  prog = lower_function_range(_scanned("add", calls=2))
-  assert sum(proc.attrs["name"].startswith("bump") for proc in prog.args) <= 1
+@needs_cc
+def test_two_in_place_scans_of_one_body_emit_no_helper_procedure(range_ir) -> None:
+  fn = _scanned("add", calls=2)
+  prog = lower_function_range(fn)
+  assert sum(proc.attrs["name"].startswith("bump") for proc in prog.args) == 0
+  rng = np.random.default_rng(376)
+  initial, ks = rng.normal(size=_SIZE), rng.integers(0, _SIZE - 7, size=50)
+  np.testing.assert_array_equal(fn(initial, ks), _np_scanned("add", initial, ks, calls=2))
 
 
 @sc.function(sc.arg("carry", 16), sc.arg("k", _I64), name="doubles")

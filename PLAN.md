@@ -67,7 +67,7 @@ sound place for the decision is bufferize, on the final graph's emission order.
   result; an in-place scatter's base copy is bound to the base; and a store or copy of a buffer
   onto itself is skipped.
 - Under Range IR loop bodies are inlined, so two in-place scans of one body emit no helper
-  procedure at all; the Example 3 test asserts at most one.
+  procedure at all; the Example 3 test asserts none and checks both scans against NumPy.
 - A `fill`-mode runtime scatter writes an out-of-range update at position -1, which bufferization
   guards with `0 <= position`, instead of keeping a spare slot past the end of the buffer, so the
   update can run in the carry's own buffer. Alternative: keep the spare slot outside in-place chains.
