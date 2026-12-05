@@ -17,7 +17,8 @@ be proved in place. The fast `piqp_sparse` integration tests pass under `--range
 | B. Chunk-scoped lifetimes, interleaved-lane zeroing | 4 | `passes/program/pack_workspace.py`, `tests/codegen/test_vectors.py`, `codegen/c.py` if needed; in `bufferize.py` only `vector()` and the `zero_fill` lines of `compound()` | implementer, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A9d78ec3e-74c2-47ac-9178-1b1645b7418b%3Adelegate-task%3Ac2f807fe-5de4-4158-818a-6c111965957a), started 2026-12-05 from `6ca59cc1` | merged (`f67982a1`, `dad7b8eb`); its zeroing regression now scales the scatter so the result stays in lane scratch |
 | C. Destination passing, in-place carries and scatter targets, fill-mode proofs | 1, 3 | `passes/range/bufferize.py` (all but Part B's lines), `passes/range/rangeify.py` (loop control), `passes/lowering/in_place.py`, `ir/{range,range_spec,text}.py`, `tests/passes/range/test_bufferize.py` | me | Examples 1 and 3 pass (`7fa3f20f`, `a2c8f506`); static-scatter carries keep their own slot; full suite passes with and without `--range-ir` |
 | D. YAO / CVXQP1_M copy storm | 2 | follows C in the same files; sparse carries, dead zero fills, identity layout reorders, `cond` passthrough; `internal/notes/range_ir_copies_2026_12/` | implementer, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A9d78ec3e-74c2-47ac-9178-1b1645b7418b%3Adelegate-task%3A410add5f-a053-40ae-bfa9-b74aaed020f7), started 2026-12-05 from `4a7758a3` | merged (`73be9c8c`); YAO meets every pin; the merged branch reproduces its counts (YAO 3.28M memory-routine instructions vs PIQP 3.75M; CVXQP1_M 7.42M vs 0.57M) |
-| E. Dead factor fill on CVXQP1_M | 2 (CVXQP1_M) | `_dead_fills` and the fill lines of `loop()` in `passes/range/bufferize.py`, `tests/passes/range/test_bufferize.py`, `internal/notes/range_ir_copies_2026_12/` | implementer, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A9446bf3a-35f3-48b0-bc93-eb051ec84b5c%3Adelegate-task%3A3bcf36f1-36c5-46f8-ab7d-8780ca59c5c0), started 2026-12-05 from `019643f5` | merged (`5d56a5e1`); CVXQP1_M 0.16M memory-routine instructions vs PIQP 0.57M, YAO unchanged; the batched proof replaces `_dead_fills` |
+| E. Dead factor fill on CVXQP1_M | 2 (CVXQP1_M) | `_dead_fills` and the fill lines of `loop()` in `passes/range/bufferize.py`, `tests/passes/range/test_bufferize.py`, `internal/notes/range_ir_copies_2026_12/` | implementer, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A9446bf3a-35f3-48b0-bc93-eb051ec84b5c%3Adelegate-task%3A3bcf36f1-36c5-46f8-ab7d-8780ca59c5c0), started 2026-12-05 from `019643f5` | merged (`5d56a5e1`), **to be removed in F** by the maintainer's decision (2026-12-05) |
+| F. One buffer-sharing check in bufferize; remove `_overwritten_fills` | 1, 2 (YAO), 3, 4 | `passes/range/bufferize.py` (sharing rules, `loop()`, `compound()`, `control()`), `passes/range/rangeify.py` (`control()` loop proof, `_scatter`), `passes/range/symbolic.py` (`evaluate_integer`), `tests/passes/range/test_bufferize.py`, `internal/notes/range_ir_copies_2026_12/` | implementer, starting from `PARTF_BASE` | starting |
 
 Tests: `tests/passes/range/test_bufferize.py` (Examples 1 and 3, passing), the six ported lifetime tests and the zeroing regression in `tests/codegen/test_vectors.py` (Example 4, passing). Example 2: `tests/passes/range/test_bufferize.py` sparse tests and `internal/notes/range_ir_copies_2026_12/` (both problems meet the pin). Neural MPC counts: `internal/notes/range_ir_lifetimes_2026_12/` (Range IR beats every cell counting all procedures).
 
@@ -36,7 +37,7 @@ Finishing: no rebase needed (`origin/main` unchanged); tests pruned (`72e5361e`)
   (`spread`/`add_g`, outputs `[4, 16, 28, 12]` instead of `[2, 8, 14, 12]`). Its findings 4–7 (tests
   for the constant-table fix and for the guards of `run()` and `_overwritten_fills`) are not done.
 
-**Blocked on the maintainer.** The shared proof (`carry_chains`) assumes readers of an old carry
+**Decided by the maintainer (2026-12-05):** decide carry sharing in bufferize on the final graph (Part F); drop `_overwritten_fills` and relax Example 2's CVXQP1_M memset clause; consolidate bufferize's sharing rules here and record the size target on #562. Background: The shared proof (`carry_chains`) assumes readers of an old carry
 value are stored before the update, as the default lowering does. Range IR fuses readers into their
 uses, and the passes after rangeify (`inline_stores`, `schedule`, `expand_unroll`) forward reads
 through stores and evaluate small bodies symbolically, so a reader can move after a write even when
@@ -76,6 +77,22 @@ sound place for the decision is bufferize, on the final graph's emission order.
 - Part B ports the six harvested lifetime tests itself (they build programs with `widen_ranges`,
   which #562 deletes) and shows them failing before its change.
 
+- **Part F design.** Bufferize decides every buffer share with one rule, on the graph it emits:
+  *a read of a buffer version runs before any later write to the storage that version lives in.*
+  A version is a buffer node (a `PARAM`, or the `STORE`, `SCATTER_ADD` or loop/call result that
+  produces it); sharing puts several roots in one storage. In the emission order, a read of
+  version X is stale when a write into X's storage that does not produce X is emitted between X's
+  creation and the read. A statement may read the version it overwrites only per element: a single
+  write, or every read of that version at the same position expression as the write. Each share
+  that the rules propose (output piece, loop carry slot, in-place scatter base, taken initial
+  value, cond passthrough, borrowed identity copy, private scatter base) is accepted only if its
+  storage stays valid; a rejected share falls back to its own buffer or ping-pong slots. A loop's
+  carry share is checked against its body graph, with the body's own shares inside it. The
+  rangeify proof (`carry_chains`) only marks candidates (`in_place` on loops and scatters); the
+  read filter in `rangeify.control()`, `_pinned`-style staging, `_mutations`, `_last_reads` and
+  the special cases they guard go. Alternatives: keep the rangeify proof and teach every later
+  pass to keep stored readers (the WIP branch), which binds future passes to it.
+
 ## Left out
 
 - The sparse factor's double permutation on CVXQP1_M (about 16 million indexed-copy instructions
@@ -86,4 +103,7 @@ sound place for the decision is bufferize, on the final graph's emission order.
   varied with machine load between builds that emitted byte-identical C, and was already 392 s
   before the fill proof; this change does not target it. Owner:
   #562, which does not say so yet.
-- The work limits of `_overwritten_fills` as target parameters. Owner: #492.
+- Example 2's CVXQP1_M memcpy/memset clause, relaxed by the maintainer: the zero fill of the strict
+  factor (7.15M memory-routine instructions per solve) stays until the factorization can start
+  without a fill. Owner: no issue (an uninitialized carry initial value or a fill-free factor
+  formulation in `linalg/sparse.py`); file at merge.
