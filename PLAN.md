@@ -53,4 +53,11 @@ Finishing: no rebase needed (`origin/main` unchanged); tests pruned (`72e5361e`)
 
 ## Left out
 
-(none yet)
+- The sparse factor's double permutation on CVXQP1_M (about 16 million indexed-copy instructions
+  per solve: the triangular solves gather column-order `Lx` into their own order on every call, and
+  the factorization permutes it again on exit). It lives in `linalg/sparse.py`'s factor layouts,
+  outside bufferization, and Example 2 pins only memory routines. Owner: no issue.
+- Generation time of CVXQP1_M under Range IR (263–798 s for the solve, under varying load). It
+  does not come from this change, which leaves the C byte-identical between those builds. Owner:
+  #562, which does not say so yet.
+- The work limits of `_overwritten_fills` as target parameters. Owner: #492.
