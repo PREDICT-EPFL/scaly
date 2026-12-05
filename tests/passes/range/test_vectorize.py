@@ -223,6 +223,12 @@ def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, varia
     assert all(view.attrs.get("lane_stride") == 512 for view in input_reads)
   else:
     assert input_reads and all(view.attrs.get("lane_stride") == 1 for view in input_reads)
+
+  if lanes == 8 and variant == "plain":
+    short = render_c_module(_mapped_matvec(weights[:, :4], 8, variant), lanes=lanes)
+    (reduction,) = (n for n in walk_program(short.program) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
+    reads = [n.args[0].attrs["lane_stride"] for n in walk_program(reduction) if n.op == ProgramOp.LOAD and n.args[0].attrs.get("lane_stride", 0)]
+    assert reads and set(reads) == {4}
     (copy,) = (stmt for stmt in batch.args[1:] if source_reads(stmt))
     assert copy.op == ProgramOp.FOR and copy.args[0].args == terms
     assert reduction not in walk_program(copy)

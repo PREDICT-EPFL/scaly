@@ -266,6 +266,14 @@ def test_dense_extrema_keep_the_last_zero_sign(kind, dtype, lanes, isolated_cach
   reductions = _reductions(main_proc(aot.lower_function(extrema, lanes=lanes)))
   assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [1, lanes]
 
+  @sc.function(sc.arg("x", TensorType((17,), dtype)))
+  def masked(x):
+    return getattr(sc.where(x < 0.5, x.abs(), 0.0), kind)().block()
+
+  reductions = _reductions(main_proc(aot.lower_function(masked, lanes=lanes)))
+  assert [loop.args[0].args[2].attrs["value"] for loop in reductions] == [1]
+  np.testing.assert_array_equal(masked(values), getattr(np, kind)(np.where(values < 0.5, np.abs(values), 0.0)))
+
 
 @pytest.mark.parametrize(
   ("rows", "lanes", "copied"),

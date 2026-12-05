@@ -499,7 +499,8 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         if candidates and (chosen := choose(n, candidates)) is not None:
           selected.add(chosen)
       for n in reductions:
-        if not eligible(n.args[1]) or ranges(n) & selected:
+        body = n.args[1]
+        if not eligible(body) or ranges(n) & selected:
           continue
         if n.attrs.get("ordered") and not n.attrs.get("promoted"):
           continue
@@ -508,7 +509,9 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           r = loops[0]
           domain = domain_of(r)
           if isinstance(domain, (Compressed, Carried)) or not ranges(n) and (length(domain) or 0) >= 2 * width:
-            selected.add(r)
+            # Extrema split into scalar accumulators. Only duplicate a unit-stride load in a dense loop.
+            if n.attrs["kind"] not in {"max", "min"} or not isinstance(domain, Dense) or body.op == RangeOp.INDEX and stride(body.args[1], r) == 1:
+              selected.add(r)
     staged: dict[RangeNode, int] = {}
     for n in stores:
       loops = n.args[3:]
@@ -533,7 +536,13 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
             batch_strides.append(input_strides.get(read.args[0], 0))
           reuse = math.prod(length(domain_of(r)) or 0 for r in loops if r not in selected and stride(at, r) == 0 and stride(other_at, r) != 0)
           if any(
-            step > 1 and (reuse >= 32 or width >= 8 and (step & (step - 1) == 0 or step * read.dtype.numpy().itemsize % 4096 == 0))
+            step > 1
+            and (
+              reuse >= 32
+              or width >= 8
+              and (byte_step := step * read.dtype.numpy().itemsize) >= 128
+              and (step & (step - 1) == 0 or byte_step % 4096 == 0)
+            )
             for step in batch_strides
           ):
             staged[read] = k.attrs["id"]
