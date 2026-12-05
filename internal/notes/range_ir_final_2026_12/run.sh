@@ -33,4 +33,7 @@ for route in main branch; do
     --out "$out/$route/sweep/unbumpercars/unbumpercars.csv"
 done
 unset SCALY_STUDY_BRANCH PYTHONPATH SCALY_STUDY_RANGE_IR SCALY_CACHE_DIR
+# The PIQP script takes the lock itself.
+trap - EXIT
+rm ~/.scaly-measuring
 run internal/notes/range_ir_piqp_2026_12/lowering_time.py > "$out/piqp_lowering_time.json"

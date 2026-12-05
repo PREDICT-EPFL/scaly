@@ -10,6 +10,7 @@ Set SCALY_PROBE_ITERATIONS to a comma-separated list of later iteration limits.
 Set SCALY_TRACE_KKT=1 to trace the last stage factor and primal iterate in the solver.
 """
 
+import atexit
 import json
 import os
 import socket
@@ -225,8 +226,13 @@ def compare(default_path: Path, range_path: Path) -> dict:
 
 
 if __name__ == "__main__":
-  if (Path.home() / ".scaly-measuring").exists():
+  measuring = Path.home() / ".scaly-measuring"
+  try:
+    with measuring.open("x") as f:
+      f.write(f"piqp-lowering-time pid:{os.getpid()}\n")
+  except FileExistsError:
     sys.exit("Another Scaly measurement holds the machine.")
+  atexit.register(measuring.unlink)
   print(
     json.dumps(
       {
