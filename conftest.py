@@ -110,7 +110,13 @@ def _route_range_ir(monkeypatch: pytest.MonkeyPatch, width: str | None = None) -
   monkeypatch.setattr(aot, "lower_function", lower)
   if width is not None:
     native = jit.native_recipe
-    monkeypatch.setattr(jit, "native_recipe", lambda command: replace(native(command), lanes=width if width == "auto" else int(width)))
+
+    def recipe(command):
+      host = native(command)
+      # glibc's eight-lane vector math needs AVX-512, which the host recipe may not enable.
+      return replace(host, lanes=width if width == "auto" else int(width), vector_libm="none" if width == "8" else host.vector_libm)
+
+    monkeypatch.setattr(jit, "native_recipe", recipe)
   # The index keys on the source and graph, not the lowering, so Range IR builds get keys of their own.
   index_key = jit._index_key
   monkeypatch.setattr(jit, "_index_key", lambda fun, compiler: None if (key := index_key(fun, compiler)) is None else f"{key}-range")
