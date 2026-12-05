@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
+from functools import cache
 from typing import Literal
 
 from ...function.concrete import ConcreteFunction
@@ -71,6 +72,10 @@ def lower_function_range(
   templates: dict[str, RangeGraph] = {}
   contexts = {}
 
+  @cache
+  def normalize(fn: ConcreteFunction) -> ConcreteFunction:
+    return _normalize_function(fn, residuals=fn in residuals)
+
   def specialize(callee: ConcreteFunction, arguments: tuple[Support, ...]) -> str:
     arguments = tuple(
       arg.support if support is not None and len(support) == arg.size else support for arg, support in zip(callee.inputs, arguments, strict=True)
@@ -89,7 +94,7 @@ def lower_function_range(
     if symbol in templates:
       return templates[symbol]
     original, arguments = functions[symbol]
-    normalized = _normalize_function(original, residuals=original in residuals)
+    normalized = normalize(original)
     if observe_expr is not None:
       observe_expr("normalized", normalized)
     scope = names.child()
@@ -110,6 +115,7 @@ def lower_function_range(
       argument_support=arguments,
       specialize=specialize,
       graphs=nested,
+      normalize=normalize,
     )
     graph = replace(graph, auto_scalarize=original is not fun)
     for name, run in (

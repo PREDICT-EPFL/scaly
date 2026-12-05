@@ -20,6 +20,7 @@ import itertools
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import cache
 
 import numpy as np
 
@@ -114,10 +115,20 @@ def rangeify(
   argument_support: tuple[Support, ...] | None = None,
   specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str] | None = None,
   graphs: Graphs | None = None,
+  normalize: Callable[[ConcreteFunction], ConcreteFunction] | None = None,
 ) -> RangeGraph:
   """The store writing each output of ``fun``; every other store precedes them through their reads."""
   return _Rangeify(
-    fun, inputs, private, symbols or {}, residuals, scalarize=scalarize, argument_support=argument_support, specialize=specialize, graphs=graphs
+    fun,
+    inputs,
+    private,
+    symbols or {},
+    residuals,
+    scalarize=scalarize,
+    argument_support=argument_support,
+    specialize=specialize,
+    graphs=graphs,
+    normalize=normalize,
   ).run(outputs)
 
 
@@ -130,6 +141,7 @@ class _Rangeify:
     symbols: dict[ConcreteFunction, str],
     residuals: frozenset[ConcreteFunction],
     *,
+    normalize: Callable[[ConcreteFunction], ConcreteFunction] | None = None,
     scalarize: bool = True,
     argument_support: tuple[Support, ...] | None = None,
     specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str] | None = None,
@@ -137,6 +149,7 @@ class _Rangeify:
     varying: frozenset[int] | None = None,
   ) -> None:
     self.fun, self.private = fun, private
+    self.normalize = normalize or cache(lambda fn: _normalize_function(fn, residuals=fn in residuals))
     self.varying = varying
     self.graphs = {} if graphs is None else graphs
     self.scalarize = (
@@ -265,13 +278,14 @@ class _Rangeify:
   def nested(self, fun: ConcreteFunction, varying: set[int] | None = None, argument_support: tuple[Support, ...] | None = None) -> RangeGraph:
     key = fun, argument_support, None if varying is None else frozenset(varying)
     if key not in self.graphs:
-      normalized = _normalize_function(fun, residuals=fun in self.residuals)
+      normalized = self.normalize(fun)
       child = _Rangeify(
         normalized,
         [self.private() for _ in normalized.inputs],
         self.private,
         self.symbols,
         self.residuals,
+        normalize=self.normalize,
         argument_support=argument_support,
         specialize=self.specialize,
         graphs=self.graphs,
@@ -361,11 +375,11 @@ class _Rangeify:
         n_carry, indexed = node.attrs["n_carry"], node.attrs["index"]
         count_output = len(callee.results)
         trajectories = {j for j in range(n_carry) if count_output + 1 + j in used}
-        normalized = _normalize_function(callee, residuals=callee in self.residuals)
+        normalized = self.normalize(callee)
         if node.attrs["in_place"]:
 
           def inner(loop: Expr, excluded: set[int]) -> frozenset[int]:
-            fn = _normalize_function(loop.attrs["callee"], residuals=loop.attrs["callee"] in self.residuals)
+            fn = self.normalize(loop.attrs["callee"])
             return frozenset(carry_reuse(fn, loop.attrs["n_carry"], loop.attrs["length"], loop.attrs["index"], excluded, inner))
 
           proved = carry_reuse(normalized, n_carry, node.attrs["length"], indexed, trajectories, inner)
@@ -432,7 +446,7 @@ class _Rangeify:
     nc = node.attrs["n_carry"]
     if not nc or node.attrs["cond"] is not None or node.attrs["in_place"]:
       return {}
-    fun = _normalize_function(node.attrs["callee"], residuals=node.attrs["callee"] in self.residuals)
+    fun = self.normalize(node.attrs["callee"])
     if any(e.op in _CONTROL for e in fun.nodes):
       return {}
     carries = set(fun.inputs[:nc])
@@ -466,7 +480,14 @@ class _Rangeify:
         r = self.range(Carried(length_, trip=True), stop, axis_type=AxisType.REDUCE)
       k = (const(length_) if stop is None else stop) - 1 - r if node.attrs["reverse"] else r
       child = _Rangeify(
-        fun, [self.private() for _ in fun.inputs], self.private, self.symbols, self.residuals, specialize=self.specialize, graphs=self.graphs
+        fun,
+        [self.private() for _ in fun.inputs],
+        self.private,
+        self.symbols,
+        self.residuals,
+        normalize=self.normalize,
+        specialize=self.specialize,
+        graphs=self.graphs,
       )
       readers: dict[Expr, Reader] = {}
       for c, arg in zip(fun.inputs[:nc], args[:nc], strict=True):
@@ -728,7 +749,12 @@ class _Rangeify:
     known statically and are not all of them, else its whole domain.
 
     Pointwise tensors keep an affine bounding box so store inlining can substitute their reads.
+    A whole flattened dense tensor keeps its producer's axes.
     """
+    if WHOLE in asked and node.op == ExprOp.RESHAPE and len(node.shape) == 1 and node.size and node.type.pattern is None:
+      source = node.args[0]
+      if len(source.shape) > 1 and source.type.pattern is None:
+        return (self.simplify(flat(self.fresh(source), source.shape)),)
     if node.op in ELEMENTWISE and len(node.type.storage_shape) > 1:
       if WHOLE not in asked:
         box = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*asked, strict=True)]

@@ -124,6 +124,33 @@ def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache, range_ir) -
   np.testing.assert_allclose(run(x), np.sin(x).sum() * 1.01**3, rtol=1e-14, atol=1e-14)
 
 
+def test_a_flattened_loop_input_keeps_its_producers_axes(range_ir) -> None:
+  size = 24
+
+  @sc.function(sc.arg("carry"), sc.arg("step", sc.TensorType((), sc.dtypes.int64)), sc.arg("entries", size * size))
+  def step(carry, step, entries):
+    return 0.5 * carry + sc.gather(entries, step * (size + 1))
+
+  @sc.function(sc.arg("x", (size, size)))
+  def run(x):
+    diagonal = sc.where(sc.const(np.eye(size, dtype=bool)), x, 0.0)
+    return sc.scan(step, sc.const(0.0), (sc.broadcast(diagonal.reshape((size * size,))),), length=size, index=True)[0]
+
+  seen = {}
+  lower_function_range(run, observe_range=seen.__setitem__)
+  (loop,) = [n for n in r.toposort(seen["rangeify"]) if n.op == r.RangeOp.CARRIED_LOOP]
+  assert any(
+    len(n.args[3:]) == 2 and all(r.domain_of(axis) == r.Dense(size) for axis in n.args[3:])
+    for n in r.toposort((loop.args[1],))
+    if n.op == r.RangeOp.STORE
+  )
+  x = np.arange(size * size, dtype=float).reshape((size, size))
+  expected = 0.0
+  for value in np.diag(x):
+    expected = 0.5 * expected + value
+  assert run(x) == expected
+
+
 def test_scalarize_leaves_only_rolled_ranges_for_schedule() -> None:
   @sc.function(sc.arg("c", 3))
   def step(c):
