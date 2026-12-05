@@ -411,10 +411,32 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     return offset, tuple((axis, stride, _trips(axis)) for axis, stride in sorted(terms.items(), key=lambda item: -abs(item[1])))
 
   @cache
-  def graph(g: RangeGraph, carried_body: bool = False) -> RangeGraph:
+  def order(g: RangeGraph) -> list[RangeNode]:
+    return toposort(g.roots)
+
+  @cache
+  def costs(g: RangeGraph) -> tuple[int, int]:
+    stores, controls = 0, 0
+    invocations = set()
+    for node in order(g):
+      if node.op == RangeOp.STORE:
+        stores += _store_cost(node.args[1], node.args[2], node.args[3:])
+        if stores > target.scalarize_budget:
+          break
+      elif node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and node.attrs["invocation"] not in invocations:
+        attrs = node.attrs
+        invocations.add(attrs["invocation"])
+        controls += sum(buf.attrs["size"] for _, buf in attrs["outputs"])
+        for key in ("body", "cond"):
+          if (nested := attrs.get(key)) is not None:
+            controls += sum(costs(nested))
+    return stores, controls
+
+  @cache
+  def graph(g: RangeGraph, carried_body: bool = False, branch_budget: int | None = None) -> RangeGraph:
     nonlocal growth, work_left
     roots = g.roots
-    order = toposort(roots)
+    nodes = order(g)
     allowed = g.lowering not in {"block", "opaque"}
     forced = g.lowering == "scalar"
     enabled = allowed and (forced or g.auto_scalarize)
@@ -422,7 +444,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     frozen = set(
       toposort(
         arg
-        for node in order
+        for node in nodes
         for arg in (
           node.args
           if node.op == RangeOp.SPARSE_CONTRACT and len(node.args) > 1
@@ -432,23 +454,20 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         )
       )
     )
-    total = 0
-    if enabled and not forced:
-      for n in order:
-        if n.op == RangeOp.STORE:
-          total += _store_cost(n.args[1], n.args[2], n.args[3:])
-          if total > target.scalarize_budget:
-            break
+    total, control_cost = costs(g)
+    in_branch = branch_budget is not None
+    available = max(0, (target.scalarize_budget if branch_budget is None else branch_budget) - total - control_cost)
     small = total <= target.scalarize_budget
     small_carry = not carried_body or total < target.unroll_budget
     protected = set(g.hoisted)
     rewritten: dict[RangeNode, RangeNode] = {}
     sources: dict[RangeNode, _Buffer] = {}
     invocations: dict[str, dict[int, RangeNode]] = {}
+    branch_limits: dict[str, int] = {}
     known: dict[RangeNode, _Buffer] = {}
     scalar_stores: dict[RangeNode, _Buffer] = {}
     simplify_memo: dict[RangeNode, RangeNode] = {}
-    explicit_axes = any(n.op == RangeOp.RANGE and n.attrs["axis_type"] == AxisType.UNROLL for n in order)
+    explicit_axes = any(n.op == RangeOp.RANGE and n.attrs["axis_type"] == AxisType.UNROLL for n in nodes)
 
     def has_unroll(value: RangeNode) -> bool:
       return explicit_axes and any(n.op == RangeOp.RANGE and n.attrs["axis_type"] == AxisType.UNROLL for n in toposort((value,), scalar_args))
@@ -497,17 +516,19 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       bindings = {source: _Buffer(lambda at, source=source: external_value(source, at)) for source in inputs}
       return _Evaluator(limit, templates=templates, strict=strict, bindings=bindings)
 
-    def commit(budget: _Budget) -> None:
+    def commit(budget: _Budget, cap: int = target.scalarize_budget) -> int:
       nonlocal remaining, growth, work_left
+      used = 0
       if budget.remaining is not None:
-        used = min(remaining, growth) - budget.remaining
+        used = min(remaining, growth, cap) - budget.remaining
         remaining -= used
         growth -= used
       assert budget.work is not None
       work_left = budget.work
+      return used
 
-    def new_budget() -> _Budget:
-      return _Budget(None if forced else min(remaining, growth), work=work_left)
+    def new_budget(cap: int = target.scalarize_budget) -> _Budget:
+      return _Budget(None if forced else min(remaining, growth, cap), work=work_left)
 
     def emit(dest: RangeNode, array: _Buffer, size: int) -> RangeNode:
       for at in range(size):
@@ -591,21 +612,25 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         memo[n] = result
       return memo[node]
 
-    for node in order:
+    for node in nodes:
       args = tuple(rewritten[a] for a in node.args)
       result = node if args == node.args else rebuild(node, args)
       if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         attrs = dict(node.attrs)
         invocation = attrs["invocation"]
+        carried = node.op == RangeOp.CARRIED_LOOP
         if invocation not in invocations:
           invocations[invocation] = writes = {}
-          carried = node.op == RangeOp.CARRIED_LOOP
           domain = domain_of(attrs["range"]) if attrs["kind"] == "loop" else None
           static_loop = allowed and carried and isinstance(domain, Carried) and not (domain.trip or domain.cond)
+          small_call = available > 0 if in_branch else small
           if (
-            static_loop or enabled and (small and attrs.get("pure") and templates is not None or forced and isinstance(domain, Mapped))
+            static_loop
+            or enabled
+            and ((forced or small_call) and attrs.get("pure") and templates is not None or forced and isinstance(domain, Mapped))
           ) and not effectful(result):
-            budget = _Budget(None if attrs.get("lowering") == "scalar" else target.unroll_budget - 1) if static_loop else new_budget()
+            cap = available if in_branch else target.scalarize_budget
+            budget = _Budget(None if attrs.get("lowering") == "scalar" else target.unroll_budget - 1) if static_loop else new_budget(cap)
             sizes = {slot: attrs["carry_sizes"][slot] if carried and slot < attrs["n_carry"] else buf.attrs["size"] for slot, buf in attrs["outputs"]}
             try:
               budget.use(sum(sizes.values()))
@@ -614,7 +639,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
                 for at in range(size):
                   budget.spend(output[slot][at])
               if not static_loop:
-                commit(budget)
+                available = max(0, available - commit(budget, cap))
               for slot, buf in attrs["outputs"]:
                 size = sizes[slot]
                 writes[slot] = emit(buf, output[slot], size) if size else _empty_store(buf, attrs["range"])
@@ -623,7 +648,12 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         if attrs["output"] in invocations[invocation]:
           result = invocations[invocation][attrs["output"]]
         else:
-          map_subgraphs(attrs, lambda subgraph, key: graph(subgraph, node.op == RangeOp.CARRIED_LOOP and key == "body"))
+          branch_limit = branch_limits.setdefault(invocation, min(available, remaining)) if "branches" in attrs else None
+          # A loop emits its body once, independently of the size of the caller's arrays.
+          map_subgraphs(
+            attrs,
+            lambda subgraph, key: graph(subgraph, carried and key == "body", branch_limit if key == "branches" else None),
+          )
           result = RangeNode(node.op, args, attrs, dtype=node.dtype)
       elif node.op == RangeOp.STORE:
         dest, position, value, *loops = result.args
@@ -637,7 +667,14 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         candidate = (
           enabled and (forced or sparse_axes or small and (g.sparse or indexed or small_carry)) or allowed and any(s in known for s in reads)
         )
-        auto = candidate and node not in frozen and all(map(_can_expand, loops)) and (bool(loops) or any(n.op == RangeOp.REDUCE for n in scalar))
+        passthrough = in_branch and value.op == RangeOp.INDEX and value.args[0] in g.inputs and value.args[1] is position
+        auto = (
+          candidate
+          and (forced or not passthrough)
+          and node not in frozen
+          and all(map(_can_expand, loops))
+          and (bool(loops) or any(n.op == RangeOp.REDUCE for n in scalar))
+        )
         auto = auto and (
           forced or not any(s.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP} for s in reads) and _store_cost(position, value, loops) <= remaining
         )

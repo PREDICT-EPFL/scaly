@@ -311,6 +311,48 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   assert [bool(g.stores[0].args[3:]) for g in call.attrs["branches"]] == [False, False, False, False, True]
 
 
+@pytest.mark.parametrize("work", ["small", "arithmetic", "carried"])
+def test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled(isolated_cache, range_ir, work) -> None:
+  size = {"small": 8, "arithmetic": 2050, "carried": 800}[work]
+
+  @sc.function(sc.arg("x", 8))
+  def square(x):
+    return x * x
+
+  @sc.function(sc.arg("x", 8))
+  def copy(x):
+    return x
+
+  @sc.function(sc.arg("x", 8))
+  def update(x):
+    return square(x) + 1.0
+
+  @sc.function(sc.arg("c", size))
+  def step(c):
+    return c.sin() * 0.5 + 1.0
+
+  @sc.function(sc.arg("x", 8), sc.arg("other", size), sc.arg("choose", ()))
+  def kernel(x, other, choose):
+    result = sc.scan(step, other, length=2)[0] if work == "carried" else other.sin()
+    return sc.cond(choose > 0, (copy, update), x), result.block()
+
+  seen = {}
+  lower_function_range(kernel, vector_width=4, observe_range=seen.__setitem__)
+  (conditional,) = [n for n in r.toposort(seen["scalarize"]) if n.op == r.RangeOp.CALL and n.attrs["kind"] == "cond"]
+  unchanged, changed = conditional.attrs["branches"]
+  assert any(n.op == r.RangeOp.CALL and n.attrs.get("pure") for n in r.toposort(changed.roots)) == (work != "small")
+  assert [len(n.args[3:]) for n in unchanged.stores] == [1]
+
+  x, other = np.arange(8.0), np.linspace(-1.0, 1.0, size)
+  expected_other = np.sin(other)
+  if work == "carried":
+    expected_other = np.sin(expected_other * 0.5 + 1.0) * 0.5 + 1.0
+  for flag, expected in ((0.0, x), (1.0, x * x + 1.0)):
+    actual, computed = kernel(x, other, np.array(flag))
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_allclose(computed, expected_other, atol=1e-15)
+
+
 def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
   from scaly.codegen.c import _render_raw_callee
   from scaly.ir import program as p
