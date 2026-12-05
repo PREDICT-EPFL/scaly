@@ -28,7 +28,7 @@ from ...ir.range import (
   toposort,
 )
 from ..arith import Arith, evaluate, fold
-from .inline_stores import _box
+from .inline_stores import affine_box
 from .schedule import ScheduleTarget
 from .symbolic import is_const, is_table, ranges, rebuild, simplify, static, substitute, values
 
@@ -390,7 +390,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
   def box(piece: RangeNode):
     if not all(map(_can_expand, piece.args[3:])):
       return None
-    result = _box(piece.args[1], piece.args[3:])
+    result = affine_box(piece.args[1], piece.args[3:])
     if result is None:
       return None
     terms, offset = result
@@ -427,6 +427,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           if total > target.scalarize_budget:
             break
     small = total <= target.scalarize_budget
+    small_carry = not carried_body or total < target.unroll_budget
     protected = set(g.hoisted)
     rewritten: dict[RangeNode, RangeNode] = {}
     sources: dict[RangeNode, _Buffer] = {}
@@ -618,10 +619,9 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         explicit = explicit_store or any(r.attrs["axis_type"] == AxisType.UNROLL for n in scalar if n.op == RangeOp.REDUCE for r in n.args[2:])
         budget = new_budget()
         indexed = any(n.op == ProgramOp.SELECT and static(n.args[0]) or n.op == RangeOp.INDEX and is_table(n.args[0]) for n in scalar)
-        wide_carry = carried_body and any(isinstance(domain_of(r), Dense) and _trips(r) > 16 for r in loops)
         sparse_axes = any(isinstance(domain_of(r), (Compressed, SparseSlot)) for r in loops)
         candidate = (
-          enabled and (forced or sparse_axes or small and (scalar_kernel or indexed or not wide_carry)) or allowed and any(s in known for s in reads)
+          enabled and (forced or sparse_axes or small and (scalar_kernel or indexed or small_carry)) or allowed and any(s in known for s in reads)
         )
         auto = candidate and node not in frozen and all(map(_can_expand, loops)) and (bool(loops) or any(n.op == RangeOp.REDUCE for n in scalar))
         auto = auto and (
