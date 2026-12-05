@@ -448,6 +448,10 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     known: dict[RangeNode, _Buffer] = {}
     scalar_stores: dict[RangeNode, _Buffer] = {}
     simplify_memo: dict[RangeNode, RangeNode] = {}
+    explicit_axes = any(n.op == RangeOp.RANGE and n.attrs["axis_type"] == AxisType.UNROLL for n in order)
+
+    def has_unroll(value: RangeNode) -> bool:
+      return explicit_axes and any(n.op == RangeOp.RANGE and n.attrs["axis_type"] == AxisType.UNROLL for n in toposort((value,), scalar_args))
 
     def read(source: RangeNode, at: int) -> RangeNode:
       original = source
@@ -515,6 +519,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       args, offset = node.args, 3 if node.op == RangeOp.STORE else 2
       loops = args[offset:]
       result = args[0]
+      if offset == 2 and has_unroll(result):
+        result = fold_value(result, {}, budget, auto)
       points = _Evaluator(budget).points
       written = _Buffer(input_buffer(result)) if offset == 3 else None
       fully_written = written is not None
@@ -525,16 +531,24 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           return
         r, *tail = rest
         moved = substitute(r, bindings)
-        if r.attrs["axis_type"] == AxisType.UNROLL or auto and _can_expand(moved):
+        explicit = r.attrs["axis_type"] == AxisType.UNROLL
+        can_expand = _can_expand(moved)
+        if explicit:
+          # An ordered reduction cannot move an unrolled axis outside a rolled one.
+          can_expand = can_expand and not (kept and offset == 2 and node.attrs.get("ordered")) and not any(ranges(a) for a in moved.args)
+        if (explicit or auto) and can_expand:
           for point in points((moved,), {}):
             yield from points_kept(tail, {**bindings, r: point[moved]}, kept)
         else:
+          if explicit:
+            axis_type = AxisType.LOOP if offset == 3 else AxisType.REDUCE
+            moved = RangeNode(moved.op, moved.args, {**moved.attrs, "axis_type": axis_type}, dtype=moved.dtype)
           yield from points_kept(tail, {**bindings, r: moved}, (*kept, moved))
 
       for bindings, kept in points_kept(loops, {}, ()):
         body = fold_value(args[offset - 1], bindings, budget, auto)
         if offset == 3:
-          position = substitute(args[1], bindings)
+          position = fold_value(args[1], bindings, budget, False) if has_unroll(args[1]) else substitute(args[1], bindings)
           budget.use(1)
           budget.spend(position)
           budget.spend(body)
@@ -543,6 +557,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
             written[int(position.attrs["value"])] = body
           else:
             fully_written = False
+        elif kept:
+          result = rebuild(node, (result, body, *kept))
         else:
           op = _REDUCTION_OPS[node.attrs["kind"]]
           result = _fold(alu(op, result, body))
@@ -558,9 +574,13 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       for n in toposort((node,), below, done=memo):
         if n.op == RangeOp.REDUCE:
           result = replace_ranges(n, env) if env else n
-          loops = result.args[2:]
-          if all(_can_expand(r) for r in loops) and (auto or all(r.attrs["axis_type"] == AxisType.UNROLL for r in loops)):
-            result = expand(result, budget, auto)
+          start, body, *loops = result.args
+          expand_all = auto and all(map(_can_expand, loops))
+          if expand_all or any(r.attrs["axis_type"] == AxisType.UNROLL for r in loops):
+            result = expand(result, budget, expand_all)
+          elif has_unroll(result):
+            operands = tuple(fold_value(a, {}, budget, False) if has_unroll(a) else a for a in (start, body))
+            result = rebuild(result, (*operands, *loops))
         elif n.op == RangeOp.INDEX:
           source, at = n.args[0], memo[n.args[1]]
           result = _fold(index(source, at))
@@ -610,7 +630,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         scalar = toposort((value,), scalar_args)
         reads = [n.args[0] for n in scalar if n.op == RangeOp.INDEX]
         explicit_store = any(r.attrs["axis_type"] == AxisType.UNROLL for r in loops)
-        explicit = explicit_store or any(r.attrs["axis_type"] == AxisType.UNROLL for n in scalar if n.op == RangeOp.REDUCE for r in n.args[2:])
+        explicit = explicit_store or has_unroll(value) or has_unroll(position)
         budget = new_budget()
         indexed = any(n.op == ProgramOp.SELECT and static(n.args[0]) or n.op == RangeOp.INDEX and is_table(n.args[0]) for n in scalar)
         sparse_axes = any(isinstance(domain_of(r), (Compressed, SparseSlot)) for r in loops)
@@ -629,6 +649,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
               result = expand(result, budget, auto)
             else:
               body = fold_value(value, {}, budget, auto)
+              if has_unroll(position):
+                position = fold_value(position, {}, budget, False)
               result = rebuild(result, (dest, position, body, *loops))
               budget.spend(body)
             if not explicit:

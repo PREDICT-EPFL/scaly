@@ -53,6 +53,37 @@ def test_a_compressed_unroll_waits_for_its_outer_point() -> None:
   assert values[::-1] == [3.0, 0.0, 4.0]
 
 
+@pytest.mark.parametrize("ordered", [False, True], ids=["unroll-outer", "ordered-unroll-inner"])
+def test_a_reduction_expands_its_explicit_unroll_with_a_rolled_axis(tmp_path, ordered) -> None:
+  from scaly.ir import program as p
+  from scaly.passes.range.bufferize import bufferize
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = dtypes.float64
+  x, y = r.param("x", 6, dtype, "input"), r.param("y", 1, dtype, "output")
+  outer, inner = (r.AxisType.REDUCE, r.AxisType.UNROLL) if ordered else (r.AxisType.UNROLL, r.AxisType.REDUCE)
+  i = r.range_(1, r.Dense(2), axis_type=outer)
+  j = r.range_(2, r.Dense(3), axis_type=inner)
+  value = r.RangeNode(r.RangeOp.REDUCE, (r.const(0, dtype), r.index(x, i * 3 + j), i, j), {"kind": "add", "ordered": ordered}, dtype=dtype)
+  root = r.store(y, r.const(0), value, ())
+  graph = r.RangeGraph((x,), (y,), (root,), auto_scalarize=False)
+  verify_range(graph)
+  expanded = scalarize(graph, ScheduleTarget())
+  verify_range(expanded, spec_expanded)
+
+  buffers = {"x": p.buffer("x", dtype, (6,)), "y": p.buffer("y", dtype, (1,))}
+  names = NameScope(buffers)
+  statements = bufferize(expanded.stores, names, buffers, lanes=LaneBuilder(names))
+  program = p.program([p.proc("mixed_reduce", list(buffers.values()), statements)])
+  data = np.array([1e16, 0.0, 0.0, -1e16, 2.0, 3.0])
+  actual = np.full(1, np.nan)
+  _run_raw(program, tmp_path, [data], [actual])
+  expected = 0.0
+  for entry in data:
+    expected += entry
+  assert actual[0] == expected
+
+
 def test_a_long_store_chain_keeps_its_earlier_writes() -> None:
   x = r.param("x", 1, dtypes.float64, "input")
   source = r.store(r.param("t", 1501, dtypes.float64, "private"), r.const(0), r.index(x, 0), ())
