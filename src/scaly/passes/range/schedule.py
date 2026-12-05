@@ -131,8 +131,10 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       moved.append(value)
     return RangeNode(a.op, tuple(moved), a.attrs, dtype=a.dtype)
 
-  def split(n: RangeNode) -> RangeNode:
+  def split(n: RangeNode, *, short_only: bool = False) -> RangeNode:
     dest, position, value, *loops = n.args
+    if short_only and (target.width == 1 or value.op == RangeOp.INDEX):
+      return n
     scalar = toposort((position, value), lambda a: () if a.op == RangeOp.STORE else a.args)
     for r in loops:
       size = length(domain_of(r))
@@ -145,6 +147,8 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       ]
       width = math.lcm(*divisors)
       if not divisors or width >= size or size % width:
+        continue
+      if short_only and (width >= target.width or size // width < target.width):
         continue
       vector = r.attrs["axis_type"] == AxisType.VECTOR
       if vector and width < target.width and value.op == RangeOp.INDEX:
@@ -159,7 +163,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
         n.attrs,
         dtype=n.dtype,
       )
-      return split(moved)
+      return split(moved, short_only=short_only)
     return n
 
   def place_invariants(n: RangeNode) -> RangeNode:
@@ -221,7 +225,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
         _nested(attrs, lambda g, vector, _: graph(g, vector, prepare=prepare), active)
       result = RangeNode(n.op, args, attrs, dtype=n.dtype)
       if prepare:
-        rewritten[n] = place_invariants(result) if n.op == RangeOp.STORE and n not in regions else result
+        rewritten[n] = split(place_invariants(result), short_only=True) if n.op == RangeOp.STORE and n not in regions else result
         continue
       if n.op == RangeOp.STORE:
         result = split(result)

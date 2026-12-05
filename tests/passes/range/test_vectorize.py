@@ -512,6 +512,26 @@ def test_flat_copy_with_two_columns_keeps_its_lanes(tmp_path, range_ir):
 
 _SELECTS = {
   "where": (lambda x, y: sc.where(x > y, x * 2.0, y - x), lambda x, y: np.where(x > y, x * 2.0, y - x)),
+@pytest.mark.parametrize(("size", "period", "lanes", "chunks"), [(64, 2, 4, 32), (64, 8, 4, 8), (6, 2, "auto", 2)])
+def test_periodic_arithmetic_uses_affine_vector_chunks(tmp_path, range_ir, size, period, lanes, chunks):
+  from tests.codegen.test_float32 import _run_raw
+
+  slots = np.arange(size) % period
+
+  @sc.function(sc.arg("x", size), sc.arg("c", period))
+  def scaled(x, c):
+    return (x * sc.gather(c, slots)).block()
+
+  program = aot.lower_function(scaled, lanes=lanes)
+  helpers = [n for n in walk_program(program) if "vector_helper" in n.attrs]
+  assert [n.attrs["vector_count"] for n in helpers] == [chunks]
+  assert not any(n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD) for h in helpers for n in walk_program(h))
+  x, c = np.arange(size, dtype=float), np.arange(1.0, period + 1.0)
+  actual = np.empty_like(x)
+  _run_raw(program, tmp_path, [x, c], [actual])
+  np.testing.assert_array_equal(actual, x * c[slots])
+
+
   "maximum": (lambda x, y: sc.maximum(x, y) * 2.0, lambda x, y: np.maximum(x, y) * 2.0),
   "minimum": (lambda x, y: sc.minimum(x, y) * 2.0, lambda x, y: np.minimum(x, y) * 2.0),
 }
