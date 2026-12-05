@@ -255,9 +255,15 @@ class _Rangeify:
     return flat(coords[:-1], node.shape[:-2]) * node.type.pattern.nnz + index(table(np.asarray(layout.inverse_permutation)), coords[-1])
 
   def materialize(self, node: Expr, layout: object = None) -> RangeNode:
-    layout = _canonical_layout(node) if layout is None else layout
-    if node.op == ExprOp.INPUT and self.params[node][1] == layout:
-      return self.params[node][0]
+    canonical = _canonical_layout(node)
+    layout = canonical if layout is None else layout
+    if node.op == ExprOp.INPUT:
+      buf, order = self.params[node]
+      if _same_order(order, layout):
+        return buf
+    elif node.op in _CONTROL and (result := self.staged.get(node)) is not None:
+      if _same_order(self.call_layouts.get(node, canonical), layout):
+        return result
     key = node, layout
     if key not in self.materialized:
       loops, coords, position = self.output_domain(node, layout)
@@ -376,7 +382,7 @@ class _Rangeify:
         def chains(loop: Expr, n_carry: int, excluded: set[int]) -> dict[int, tuple[Expr, ...] | str]:
           fn = _normalize_function(loop.attrs["callee"], residuals=loop.attrs["callee"] in self.residuals)
           inner = lambda loop, excluded: frozenset(k for k, c in chains(loop, loop.attrs["n_carry"], excluded).items() if not isinstance(c, str))  # noqa: E731
-          return carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True)
+          return carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True, sparse=True)
 
         proved = chains(node, n_carry, trajectories) if n_carry else {}
         for j in node.attrs["in_place"]:
@@ -934,6 +940,10 @@ def _reindexes(node: Expr) -> bool:
 
 def _canonical_layout(node: Expr) -> SparseLayout | None:
   return None if node.type.pattern is None else sparse_layout(node.type.pattern, "csr")
+
+
+def _same_order(left: object, right: object) -> bool:
+  return left == right or isinstance(left, SparseLayout) and isinstance(right, SparseLayout) and left.order == right.order
 
 
 def _first(values: list) -> RangeNode:

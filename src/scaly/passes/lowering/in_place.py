@@ -196,10 +196,12 @@ def carry_chains(
   inner: Callable[[Expr, set[int]], frozenset[int]] | None = None,
   *,
   fill: bool = False,
+  sparse: bool = False,
 ) -> dict[int, tuple[Expr, ...] | str]:
   """``carry_reuse``'s chains, with why each carry it cannot prove is not reused in their place.
 
   ``fill`` lets a ``fill``-mode scatter be a link, for a lowering that drops its out-of-range updates in place.
+  ``sparse`` admits sparse carries for a lowering that uses the same stored order throughout a chain.
   """
   nodes = tuple(fun.nodes)
   batches: dict[int, np.ndarray] | None = None
@@ -208,7 +210,7 @@ def carry_chains(
     if k in excluded:
       proved[k] = "its trajectory is used"
       continue
-    if fun.inputs[k].type.pattern is not None:
+    if not sparse and fun.inputs[k].type.pattern is not None:
       proved[k] = "it is sparse"
       continue
     chain: list[Expr] = []
