@@ -169,23 +169,52 @@ def test_a_fill_mode_update_runs_in_place_and_matches_numpy(update: str, range_i
   np.testing.assert_array_equal(fn(initial, ks), _np_scanned(update, initial, ks))
 
 
-@sc.function(sc.arg("carry", 5), sc.arg("at", sc.TensorType((5,), sc.dtypes.int64)), name="shift")
-def shift(carry, at):
+_I3 = sc.TensorType((3,), sc.dtypes.int64)
+
+
+@sc.function(sc.arg("carry", 5), sc.arg("at", sc.TensorType((5,), sc.dtypes.int64)), name="read_values")
+def read_values(carry, at):
   return sc.index_set(carry, at, carry + 1.0)
 
 
-@sc.function(sc.arg("x", 5), sc.arg("at", sc.TensorType((5,), sc.dtypes.int64)), name="shift_scan")
-def shift_scan(x, at):
-  return sc.scan(shift, x, (sc.broadcast(at),), length=2)[0]
+@sc.function(sc.arg("carry", _I3), name="read_indices")
+def read_indices(carry):
+  return sc.index_set(carry, carry + 1, sc.const(np.array([1, 2, 2])))
+
+
+@sc.function(sc.arg("carry", 4), sc.arg("i", _I64), sc.arg("at", _I3), name="read_earlier")
+def read_earlier(carry, i, at):
+  first = sc.index_set(carry, i, 7.0)
+  return sc.index_set(first, at, sc.gather(carry, [1, 2, 3]))
+
+
+@sc.function(sc.arg("x", 5), sc.arg("at", sc.TensorType((5,), sc.dtypes.int64)), name="scan_read_values")
+def scan_read_values(x, at):
+  return sc.scan(read_values, x, (sc.broadcast(at),), length=2)[0]
+
+
+@sc.function(sc.arg("x", _I3), name="scan_read_indices")
+def scan_read_indices(x):
+  return sc.scan(read_indices, x, length=1)[0]
+
+
+@sc.function(sc.arg("x", 4), sc.arg("at", _I3), name="scan_read_earlier")
+def scan_read_earlier(x, at):
+  return sc.scan(read_earlier, x, (sc.broadcast(at),), length=1, index=True)[0]
 
 
 @needs_cc
-def test_a_scatter_whose_values_read_its_carry_keeps_the_values_before_it(range_ir) -> None:
-  x, at = np.arange(1.0, 6.0), np.roll(np.arange(5), -1)
-  expected = x.copy()
-  for _ in range(2):
-    expected[at] = expected + 1.0
-  np.testing.assert_array_equal(shift_scan(x, at), expected)
+@pytest.mark.parametrize(
+  ("fn", "args", "expected"),
+  [
+    (scan_read_values, (np.arange(1.0, 6.0), np.array([1, 2, 3, 4, 0])), [6.0, 7.0, 3.0, 4.0, 5.0]),
+    (scan_read_indices, (np.array([0, 0, 1]),), [0, 2, 2]),
+    (scan_read_earlier, (np.arange(4.0), np.array([2, 3, 1])), [7.0, 3.0, 1.0, 2.0]),
+  ],
+  ids=["values", "indices", "earlier"],
+)
+def test_a_scatter_reading_its_carry_sees_the_values_before_it(fn: sc.Function, args: tuple, expected: list, range_ir) -> None:
+  np.testing.assert_array_equal(fn(*args), expected)
 
 
 def test_two_in_place_scans_of_one_body_share_its_procedure(range_ir) -> None:
