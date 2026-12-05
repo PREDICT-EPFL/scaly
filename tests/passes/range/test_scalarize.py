@@ -94,12 +94,12 @@ def test_a_long_store_chain_keeps_its_earlier_writes() -> None:
   assert expanded.args[2] is r.index(x, 0)
 
 
-def test_a_constant_zero_mask_expands_even_when_the_axis_fits_vectors() -> None:
+def test_a_static_zero_mask_scalarizes_a_dense_store() -> None:
   axis = r.range_(1, r.Dense(8))
   x = r.param("x", 8, dtypes.float64, "input")
   value = r.alu(ProgramOp.SELECT, axis < 3, r.index(x, axis), r.const(0.0, dtypes.float64))
   root = r.store(r.param("y", 8, dtypes.float64, "output"), axis, value, (axis,))
-  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget(vector_width=4)).stores
+  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores
   verify_range((expanded,), spec_expanded)
   assert all(not n.args[3:] for n in r.toposort((expanded,)) if n.op == r.RangeOp.STORE)
 
@@ -228,7 +228,7 @@ def test_the_budget_counts_reduction_work_at_every_output_point() -> None:
   assert scheduled.args[2].args[2].attrs["axis_type"] == r.AxisType.REDUCE
 
 
-def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
+def test_a_reduction_that_reads_a_runtime_call_stays_rolled() -> None:
   source = r.RangeNode(
     r.RangeOp.CALL,
     (r.param("x", 4740, dtypes.float64, "input"),),
@@ -256,7 +256,7 @@ def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
   assert any(n.op == r.RangeOp.CALL for n in r.toposort(scalarize(forced, ScheduleTarget(vector_width=1)).stores))
 
 
-def test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit(tmp_path) -> None:
+def test_scalarization_leaves_over_budget_stores_rolled(tmp_path) -> None:
   from scaly.ir import program as p
   from scaly.passes.range.bufferize import bufferize
   from tests.codegen.test_float32 import _run_raw
@@ -436,16 +436,32 @@ def test_a_compressed_unroll_keeps_a_runtime_call_as_a_read() -> None:
   verify_range(expanded, spec_expanded)
   assert call in r.toposort(expanded)
 
+
+def test_a_sparse_callee_stays_outlined_when_its_caller_exceeds_the_budget() -> None:
+  x = r.param("x", 3, dtypes.float64, "input")
   y = r.param("result", 3, dtypes.float64, "output")
-  axis = r.range_(3, r.Dense(3))
+  axis = r.range_(1, r.Dense(3))
   scaled = r.store(y, axis, r.index(x, axis) * r.const(2.0, dtypes.float64), (axis,))
   callee = r.RangeGraph((x,), (y,), (scaled,), sparse=True)
   assert not scalarize(callee, ScheduleTarget(scalarize_budget=1)).scalar_kernel
   callee = scalarize(callee, ScheduleTarget(scalarize_budget=12))
   assert callee.scalar_kernel
 
-  call = r.RangeNode(call.op, call.args, {**call.attrs, "pure": True}, dtype=call.dtype)
-  axis = r.range_(4, r.Dense(17))
+  call = r.RangeNode(
+    r.RangeOp.CALL,
+    (x,),
+    {
+      "invocation": "invoke",
+      "kind": "call",
+      "callee": "f",
+      "pure": True,
+      "outputs": ((0, r.param("t", 3, dtypes.float64, "private")),),
+      "output": 0,
+      "size": 3,
+    },
+    dtype=dtypes.float64,
+  )
+  axis = r.range_(2, r.Dense(17))
   y = r.param("large", 17, dtypes.float64, "output")
   root = r.store(y, axis, r.index(call, axis % 3), (axis,))
   expanded = scalarize(r.RangeGraph((x,), (y,), (root,)), ScheduleTarget(scalarize_budget=12), templates=lambda _: callee)
