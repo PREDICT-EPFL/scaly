@@ -21,7 +21,29 @@ be proved in place. The fast `piqp_sparse` integration tests pass under `--range
 
 Tests: `tests/passes/range/test_bufferize.py` (Examples 1 and 3, passing), the six ported lifetime tests and the zeroing regression in `tests/codegen/test_vectors.py` (Example 4, passing). Example 2: `tests/passes/range/test_bufferize.py` sparse tests and `internal/notes/range_ir_copies_2026_12/` (both problems meet the pin). Neural MPC counts: `internal/notes/range_ir_lifetimes_2026_12/` (Range IR beats every cell counting all procedures).
 
-Finishing: no rebase needed (`origin/main` unchanged); tests pruned (`72e5361e`); full suites and `wt hook pre-merge --yes` pass at `c73897da`. Review running at `c73897da`: claude-fable-5-2 xhigh (taste, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ac5c8d49f-e4cf-4ce8-aaba-db45bb625420%3Adelegate-task%3Areview-561-fable-c73897da)), gpt-6.2-sol xhigh (bugs, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ac5c8d49f-e4cf-4ce8-aaba-db45bb625420%3Adelegate-task%3Areview-561-sol-c73897da)), gemini-4-neon high (big picture, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ac5c8d49f-e4cf-4ce8-aaba-db45bb625420%3Adelegate-task%3Areview-561-neon-c73897da)).
+Finishing: no rebase needed (`origin/main` unchanged); tests pruned (`72e5361e`); full suites and
+`wt hook pre-merge --yes` passed at `c73897da`. Review at `c73897da`:
+
+- gemini-4-neon (big picture): **escalate**. `_overwritten_fills` is a Program IR interpreter with
+  budgets sized to CVXQP1_M that buys 1% of its instructions to meet the memset pin; the fill comes
+  from `linalg/sparse.py`'s zero initial value. The middle end is about 6,700 lines against the
+  design's 2,800–3,200, and `bufferize.py` stacks six order-dependent sharing rules.
+- gpt-6.2-sol (bugs, retry after a provider filter stopped the first run): three wrong results from
+  scatters reading a carry version that shares their buffer; fixed in `fd7b0182`, `d9aa223a`,
+  confirmed by its delta check. `fcfcadb7` lowers static scatters of proved chains in place.
+- claude-fable-5-2 (taste): changes needed. Finding 2 is still open at `fcfcadb7`: a value gathered
+  from the carry before an inner in-place loop is re-read after it
+  (`spread`/`add_g`, outputs `[4, 16, 28, 12]` instead of `[2, 8, 14, 12]`). Its findings 4–7 (tests
+  for the constant-table fix and for the guards of `run()` and `_overwritten_fills`) are not done.
+
+**Blocked on the maintainer.** The shared proof (`carry_chains`) assumes readers of an old carry
+value are stored before the update, as the default lowering does. Range IR fuses readers into their
+uses, and the passes after rangeify (`inline_stores`, `schedule`, `expand_unroll`) forward reads
+through stores and evaluate small bodies symbolically, so a reader can move after a write even when
+rangeify stores it first. The local branch `ted/561-pinned-readers-wip` (`0f471939`) stores and
+orders such readers; it fixes Fable's three reproductions but `expand_unroll` then rewrites
+`test_deferred_reads_keep_the_value_before_an_indexed_write[carry]` into reads after writes. The
+sound place for the decision is bufferize, on the final graph's emission order.
 
 ## Decisions
 
