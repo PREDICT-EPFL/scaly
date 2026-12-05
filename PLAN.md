@@ -103,7 +103,8 @@ sound place for the decision is bufferize, on the final graph's emission order.
   varied with machine load between builds that emitted byte-identical C, and was already 392 s
   before the fill proof; this change does not target it. Owner:
   #562, which does not say so yet.
-- Example 2's CVXQP1_M memcpy/memset clause, relaxed by the maintainer: the zero fill of the strict
-  factor (7.15M memory-routine instructions per solve) stays until the factorization can start
-  without a fill. Owner: no issue (an uninitialized carry initial value or a fill-free factor
+- Example 2's dead-fill clauses, relaxed by the maintainer for both problems: the factor's zero
+  fills stay until the factorization can start without one. Measured with the proof disabled at
+  `f00f9bb4`: YAO 9.79M memory-routine instructions per solve (PIQP 3.75M; 3.28M with the proof),
+  376.6M total (369.8M with it), 57 iterations; CVXQP1_M 7.42M (PIQP 0.57M). Owner: no issue (an uninitialized carry initial value or a fill-free factor
   formulation in `linalg/sparse.py`); file at merge.
