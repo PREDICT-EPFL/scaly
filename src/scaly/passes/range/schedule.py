@@ -573,13 +573,25 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
       graphs[key] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
     return graphs[key]
 
+  @cache
+  def blendable(condition: RangeNode) -> bool:
+    predicates = toposort((condition,), lambda n: tuple(a for a in n.args if a.dtype.is_bool) if isinstance(n.op, ProgramOp) else ())
+    return any(
+      n.op == RangeOp.INDEX
+      and n.args[0].op == RangeOp.PARAM
+      and n.args[0].attrs["kind"] == "input"
+      or isinstance(n.op, ProgramOp)
+      and any(a.dtype.is_floating for a in n.args)
+      for n in predicates
+    )
+
   def eligible(value: RangeNode) -> bool:
-    pending, seen = [value], set()
+    pending, seen = [(value, False)], set()
     while pending:
-      n = pending.pop()
-      if n in seen:
+      n, predicate = pending.pop()
+      if (n, predicate) in seen:
         continue
-      seen.add(n)
+      seen.add((n, predicate))
       if (
         n.op in (RangeOp.CARRIED_LOOP, RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT)
         or n.op == RangeOp.CALL
@@ -589,22 +601,28 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         or n.op == ProgramOp.CAST
         and n.dtype.is_floating
         or not n.dtype.is_floating
+        and not predicate
         and any(a.dtype.is_floating for a in n.args)
         and not (static(n) and all(r.attrs["axis_type"] == AxisType.UNROLL for r in ranges(n)))
         or n.op == RangeOp.REDUCE
         and n.attrs["kind"] in {"max", "min"}
         and any(r.attrs["axis_type"] != AxisType.UNROLL for r in n.args[2:])
-        or n.op == ProgramOp.SELECT
-        and n.dtype.is_floating
-        and not (static(n.args[0]) and all(r.attrs["axis_type"] == AxisType.UNROLL for r in ranges(n.args[0])))
       ):
         return False
-      pending.extend(n.args)
+      if n.op == ProgramOp.SELECT and n.dtype.is_floating:
+        condition = n.args[0]
+        predicate = blendable(condition)
+        if not predicate and not (static(condition) and all(r.attrs["axis_type"] == AxisType.UNROLL for r in ranges(condition))):
+          return False
+        pending.append((condition, predicate and isinstance(condition.op, ProgramOp)))
+        pending.extend((a, False) for a in n.args[1:])
+      else:
+        pending.extend((a, predicate and a.dtype.is_bool and isinstance(a.op, ProgramOp)) for a in n.args)
       if n.attrs.get("pure") and templates is not None:
         g = templates(n.attrs["callee"])
         if g.scalar_kernel:
           return False
-        pending.extend((*g.hoisted, *g.stores))
+        pending.extend((a, False) for a in (*g.hoisted, *g.stores))
     return value.dtype.is_floating
 
   def independent(store: RangeNode, r: RangeNode) -> bool:
