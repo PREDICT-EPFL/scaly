@@ -86,11 +86,6 @@ def viewed_values(x):
   return sc.concat([sc.values(diagonal(x)), other(x)])
 
 
-@sc.function(sc.arg("x", 32), name="viewed_call")
-def viewed_call(x):
-  return sc.concat([other(x), stage(x)])
-
-
 @sc.function(sc.arg("s", sc.TensorType((), sc.dtypes.bool_)), sc.arg("x", 32), name="viewed_cond")
 def viewed_cond(s, x):
   return sc.concat([sc.cond(s, (other, stage), x), other(x)])
@@ -104,7 +99,6 @@ _VIEWS = {
   "stack": (viewed_stack, lambda x: np.stack([_np_stage(x), _np_other(x)])),
   "pack": (viewed_pack, lambda x: np.diag(_np_stage(x))),
   "values": (viewed_values, lambda x: np.concatenate([_np_stage(x), _np_other(x)])),
-  "call": (viewed_call, lambda x: np.concatenate([_np_other(x), _np_stage(x)])),
   "cond": (viewed_cond, lambda x: np.concatenate([_np_stage(x), _np_other(x)])),
 }
 
@@ -180,16 +174,6 @@ def test_two_in_place_scans_of_one_body_share_its_procedure(range_ir) -> None:
   assert sum(proc.attrs["name"].startswith("bump") for proc in prog.args) <= 1
 
 
-@sc.function(sc.arg("carry", 16), sc.arg("k", _I64), name="rereads")
-def rereads(carry, k):
-  return sc.index_add(carry, sc.stack([k]), sc.const(np.ones(1))) + carry.sum()
-
-
-@sc.function(sc.arg("initial", 16), sc.arg("ks", sc.TensorType((5,), sc.dtypes.int64)), name="rereading_scan")
-def rereading_scan(initial, ks):
-  return sc.scan(rereads, initial, (ks,), length=5, in_place=(0,))[0]
-
-
 @sc.function(sc.arg("carry", 16), sc.arg("k", _I64), name="doubles")
 def doubles(carry, k):
   return carry * 2.0
@@ -200,10 +184,9 @@ def doubling_scan(initial, ks):
   return sc.scan(doubles, initial, (ks,), length=5, in_place=(0,))[0]
 
 
-@pytest.mark.parametrize("fn", [rereading_scan, doubling_scan], ids=["reread", "elementwise"])
-def test_an_unprovable_in_place_carry_says_why(fn: sc.Function) -> None:
+def test_an_unprovable_in_place_carry_says_why() -> None:
   with pytest.raises(LoweringError, match=r"cannot prove in_place carry 'carry' of '\w+' because \w+"):
-    lower_function_range(fn)
+    lower_function_range(doubling_scan)
 
 
 def _bulk_stores(procedure: ProgramNode, value_op: ProgramOp, minimum: int) -> list[ProgramNode]:

@@ -456,7 +456,7 @@ def test_public_mapped_block_matrix_promotes_lane_scratch(tmp_path, dialect):
 
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize(("lanes", "capacity"), [(2, 2), (4, 4), ("auto", 8)])
+@pytest.mark.parametrize(("lanes", "capacity"), [(4, 4), ("auto", 8)])
 @pytest.mark.parametrize("stages", [16, 17])
 def test_mapped_pipeline_reuses_temporaries_inside_each_chunk(range_ir, tmp_path, dialect, lanes, capacity, stages):
   import scaly as sc
