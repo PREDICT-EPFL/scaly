@@ -59,6 +59,8 @@ src/scaly/
     program/             program optimizations                    (ProgramNode -> ProgramNode)
       __init__.py        explicit PASS_PIPELINE and optimize_program
       _common.py         shared buffer references, loop helpers, names, and reachability
+      fold_reorders.py   multistage C prep, folding boundary copies into scalarized callees
+      pack_masks.py      colored Hessian C prep, packing multiplier tables into bits
       hoist_invariant.py loop-invariant callee work moved before a mapped loop
       scalarize.py       bounded scalar expansion, folding, and scheduling
       fold_tiles.py      exact periodic constant-table compression
