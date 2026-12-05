@@ -33,8 +33,11 @@ every process and Range IR is 12% faster than the default lowering (example 5: w
 | N = 40, dense | 4.8 | 6.5 | 1.37 | 492,815 | 736,618 |
 
 Every case lowers in under 2× the default lowering's time. Both lowerings solve with status 1 in 10
-iterations. `x` differs in the last bit of some entries, at most 2.2e-11, from the reassociated
-reductions; the bound multipliers `z_l`, `z_u`, `s_l` and `s_u` are bitwise equal. The C size is larger
+iterations, but the results are not bitwise equal: in every case `x`, `y`, `z_bl`, `z_bu`, `s_bl` and
+`s_bu` differ. `x` differs in 64 to 193 entries, by at most 2.2e-11 (well inside the test's 1e-8
+tolerance). The first difference is the last-stage Cholesky pivot, where Range IR sums a dot product in
+four accumulators (`internal/notes/range_ir_piqp_2026_12/kkt_trace.txt`). Only `z_l`, `z_u`, `s_l` and
+`s_u` are bitwise equal. The C size is larger
 in every case; the maintainer moved that pin out of the issue (see the pull request).
 
 ## Reproduce
