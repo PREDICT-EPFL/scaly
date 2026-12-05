@@ -30,6 +30,7 @@ Promoted-scan reassociation (example 3) is already covered by `test_trisolve_bac
 | B. Vector `SELECT` | 3 (second bullet) | implementer | `codegen/c.py`, `passes/program/vector.py`, the floating `SELECT` clause of `eligible()` in `schedule.py`, `tests/codegen/` | merged (`a1a8986f`) |
 | A2. PIQP lowering | 1 | implementer | `passes/range/{scalarize,rangeify,inline_stores,__init__}.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py`, `internal/notes/range_ir_piqp_2026_12/` | merged (`a55c51ae`); C size still above the default lowering's, see Open risk |
 | C. Scheduler rules | 3, 4, 5 | implementer | `passes/range/schedule.py`, minimal `passes/range/bufferize.py` (#582 rewrites it), `tests/passes/range/test_{schedule,vectorize,vector_safety,carried}.py`, `internal/notes/range_ir_scheduler_2026_12/` | merged (`95fcf253`): Unbumpercars C = 8 at 352.94 µs against 402.99 µs (load 3.6–4.8) |
+| E. Consult fixes | 1 | implementer | `passes/range/{schedule,scalarize}.py`, `tests/passes/range/` | running since 2026-12-05, delegated thread "Range IR PIQP C size" |
 | D. Widths, CI, simplification | 6 | thread (CI), implementer (trims) | `.github/workflows/ci.yml`; `passes/range/` except `bufferize.py` (#582), checked by hashes of the emitted C | CI done; trims merged (`2a762cf9`): 4,356 → 4,304 lines with all 984 emitted-C hashes unchanged; see Open risk |
 | Measurements | 1, 5 | thread with `benchmark-study` | `internal/notes/range_ir_scalarize_2026_12/` | not started |
 
@@ -75,8 +76,12 @@ Example 5 closed in part C's development run; the thread repeats it under the lo
 
 Example 6's line target (~2,800–3,200) is not reachable by behaviour-preserving deletion: coverage of
 `passes/range/` is 97% and the trims kept every emitted C byte. Together with example 1's C size, it went
-to the big-picture reviewer on 2026-12-05 (delegated thread "Big-picture consult on #571 pins") before
-the maintainer is asked.
+to the big-picture reviewer on 2026-12-05; its memo is
+`internal/notes/range_ir_pins_2026_12/big_picture_consult.md` (verdict `fix-here`). Part E fixes its
+findings 1 and 2 (dense `max`/`min` partial reductions bloating the PIQP C after part C; `scalar_kernel =
+g.sparse` force-inlining sparse callees, which keeps 15 sparse above 2×) and the `stage_read` stride
+floor. Findings 3 and 4 (remaining C-size gap split between #561 and an unowned outlining of carried and
+cond bodies; the line target) go to the maintainer with the pull request.
 
 Example 1 after A2 (loaded machine, load 11–38; the thread repeats it under the lock): lowering-time
 ratios 2.40× (15 sparse), 1.42× (15 dense), 1.71× (40 sparse), 1.18× (40 dense); Range IR C is 834,492,
