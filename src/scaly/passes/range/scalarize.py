@@ -498,11 +498,9 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       known[dest] = array
       return dest
 
-    def expand(node: RangeNode, budget: _Budget, auto: bool, env: dict[RangeNode, RangeNode]) -> RangeNode:
+    def expand(node: RangeNode, budget: _Budget, auto: bool) -> RangeNode:
       args, offset = node.args, 3 if node.op == RangeOp.STORE else 2
       loops = args[offset:]
-      if not any(r.attrs["axis_type"] == AxisType.UNROLL for r in loops) and not (auto and all(map(_can_expand, loops))):
-        return node
       result = args[0]
       points = _Evaluator(budget).points
       written = _Buffer(input_buffer(result)) if offset == 3 else None
@@ -520,7 +518,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         else:
           yield from points_kept(tail, {**bindings, r: moved}, (*kept, moved))
 
-      for bindings, kept in points_kept(loops, env, ()):
+      for bindings, kept in points_kept(loops, {}, ()):
         body = fold_value(args[offset - 1], bindings, budget, auto)
         if offset == 3:
           position = substitute(args[1], bindings)
@@ -553,7 +551,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
             result = rewrite(n, (), rebuild=rebuild, fixpoint=False, memo={**closed, **env})
           loops = result.args[2:]
           if all(_can_expand(r) for r in loops) and (auto or all(r.attrs["axis_type"] == AxisType.UNROLL for r in loops)):
-            result = expand(result, budget, auto, {})
+            result = expand(result, budget, auto)
         elif n.op == RangeOp.INDEX:
           source, at = n.args[0], memo[n.args[1]]
           result = _fold(index(source, at))
@@ -632,7 +630,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
             budget = _Budget(None, work=None)
           try:
             if loops and (auto or explicit_store):
-              result = expand(result, budget, auto, {})
+              result = expand(result, budget, auto)
             else:
               body = fold_value(value, {}, budget, auto)
               result = rebuild(result, (dest, position, body, *loops))

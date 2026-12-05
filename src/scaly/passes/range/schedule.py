@@ -44,14 +44,11 @@ class ScheduleTarget:
   """What the scheduler targets.
 
   ``vector_width`` is the SIMD width in lanes, ``"auto"`` to let the C compiler's target choose it.
-  ``vector_libm`` names the vector math library C may call. ``frame_budget`` is the stack, in bytes,
-  that private buffers may take. ``scalarize_budget`` caps the scalar operations a scalarized nest
+  ``scalarize_budget`` caps the scalar operations a scalarized nest
   and stores a graph may write out, and ``unroll_budget`` the arithmetic and result stores of a static carried loop.
   """
 
   vector_width: Literal["auto", 1, 2, 4, 8] = 1
-  vector_libm: str = "none"
-  frame_budget: int = 65536
   scalarize_budget: int = 4096
   unroll_budget: int = 256
 

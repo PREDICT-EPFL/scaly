@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import itertools
 import math
+from functools import cache
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from functools import cache
 
 import numpy as np
 
@@ -109,20 +109,20 @@ def rangeify(
   outputs: Sequence[str],
   private: Callable[[], str],
   *,
-  symbols: dict[ConcreteFunction, str] | None = None,
-  residuals: frozenset[ConcreteFunction] = frozenset(),
-  scalarize: bool = False,
-  argument_support: tuple[Support, ...] | None = None,
-  specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str] | None = None,
-  graphs: Graphs | None = None,
-  normalize: Callable[[ConcreteFunction], ConcreteFunction] | None = None,
+  symbols: dict[ConcreteFunction, str],
+  residuals: frozenset[ConcreteFunction],
+  scalarize: bool,
+  argument_support: tuple[Support, ...] | None,
+  specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str],
+  graphs: Graphs,
+  normalize: Callable[[ConcreteFunction], ConcreteFunction],
 ) -> RangeGraph:
   """The store writing each output of ``fun``; every other store precedes them through their reads."""
   return _Rangeify(
     fun,
     inputs,
     private,
-    symbols or {},
+    symbols,
     residuals,
     scalarize=scalarize,
     argument_support=argument_support,
@@ -417,13 +417,11 @@ class _Rangeify:
         results = callee.results if callee in self.residuals else callee.outputs
         layouts = (*callee.output_tree.layouts, *(_canonical_layout(r) for r in results[len(callee.outputs) :]))
         attrs["callee"] = self.symbols[callee]
-        arguments = None
         if node.op == ExprOp.CALL:
-          arguments = tuple(self.support_of(a) for a in node.args)
           if self.specialize is not None:
-            attrs["callee"] = self.specialize(callee, arguments)
-        if node.op == ExprOp.CALL and not self.effectful(node):
-          attrs["pure"] = True
+            attrs["callee"] = self.specialize(callee, tuple(self.support_of(a) for a in node.args))
+          if not self.effectful(node):
+            attrs["pure"] = True
       if node.op == ExprOp.LOOP:
         buffers = {i: param(self.private(), max(s.type.storage_size, 1), s.type.dtype, "private") for i, s in used.items()}
       else:
@@ -451,10 +449,8 @@ class _Rangeify:
       return {}
     carries = set(fun.inputs[:nc])
     dependent: dict[Expr, bool] = {}
-    effect: dict[Expr, bool] = {}
     for e in fun.nodes:
       dependent[e] = e in carries or any(dependent[a] for a in e.args)
-      effect[e] = e.op in _CONTROL or any(effect[a] for a in e.args)
     out = {}
     for j, sibling in used.items():
       if j >= nc or len(node.attrs["callee"].results) + 1 + j in used:
@@ -468,7 +464,7 @@ class _Rangeify:
         term = update.args[0]
       else:
         continue
-      if dependent[term] or effect[term] or sum(a is carry for e in fun.nodes for a in e.args) != 1 or any(e is carry for e in fun.outputs):
+      if dependent[term] or sum(a is carry for e in fun.nodes for a in e.args) != 1 or any(e is carry for e in fun.outputs):
         continue
       args = tuple(self.materialize(a) for a in node.args)
       starts, strides, length_ = node.attrs["starts"], node.attrs["strides"], node.attrs["length"]
