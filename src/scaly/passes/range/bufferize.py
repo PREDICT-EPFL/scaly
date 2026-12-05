@@ -602,7 +602,7 @@ class _Bufferize:
   def partial_reduce(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
     start, body, r = node.args
     domain = domain_of(r)
-    width = 4 if r.attrs["vector_width"] == "auto" else r.attrs["vector_width"]
+    width = r.attrs["vector_width"]
     kind = node.attrs["kind"]
     if isinstance(domain, Compressed):
       ptr = self.table(table(np.asarray(domain.ptr, dtype=np.int64)))

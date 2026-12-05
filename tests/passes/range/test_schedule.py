@@ -547,7 +547,7 @@ def test_trisolve_backward_dot_splits_into_lanes(lanes, isolated_cache, monkeypa
   assert bool(split) == (lanes > 1)
 
 
-@pytest.mark.parametrize("lanes", [4, "auto"])
+@pytest.mark.parametrize("lanes", [4, 8, "auto"])
 def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes, range_ir):
   from tests.codegen.test_vectors import _evaluate
   from tests.passes.range.test_vectorize import _compile_module, _mapped_matvec
@@ -588,31 +588,35 @@ def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes, ra
     weight_reads = [view for view in views if view.attrs["buffer"] in constants]
     input_reads = [view for view in views if view.attrs["buffer"] not in constants]
     assert weight_reads and all(view.attrs.get("lane_stride") == 0 for view in weight_reads)
-    assert input_reads and all(view.attrs.get("lane_stride") == 1 for view in input_reads)
+    assert input_reads and all(view.attrs.get("lane_stride") == (1 if lanes == 8 else 512) for view in input_reads)
+    assert all((view.attrs["buffer"] == "X") == (lanes != 8) for view in input_reads)
     assert not any(n.op == ProgramOp.VIEW and n.attrs.get("lane_layout") == "gather" for n in walk_program(proc))
     schedules.append((chunk.attrs["vector_count"], batch.args[0].attrs["lane_caps"], reduction.args[0].args))
   assert schedules[0] == schedules[1]
 
 
-def test_mapped_contraction_keeps_staging_when_its_scalar_outputs_are_batched(tmp_path, range_ir):
+@pytest.mark.parametrize("columns", [5, 32])
+def test_mapped_contraction_stages_input_with_enough_reuse(tmp_path, range_ir, columns):
   from tests.codegen.test_float32 import _run_raw
 
-  @sc.function(sc.arg("a", (3, 9)), sc.arg("b", (9, 5)), outputs=sc.arg("y", (3, 5)))
+  @sc.function(sc.arg("a", (3, 9)), sc.arg("b", (9, columns)), outputs=sc.arg("y", (3, columns)))
   def piece(a: sc.Expr, b: sc.Expr) -> sc.Expr:
     return (a @ b).block()
 
-  @sc.function(sc.arg("a", (16, 3, 9)), sc.arg("b", (9, 5)), outputs=sc.arg("y", (16, 3, 5)))
+  @sc.function(sc.arg("a", (16, 3, 9)), sc.arg("b", (9, columns)), outputs=sc.arg("y", (16, 3, columns)))
   def mapped(a: sc.Expr, b: sc.Expr) -> sc.Expr:
     return sc.vmap(piece, 16)(a, sc.broadcast(b))
 
   module = render_c_module(mapped, lanes=4)
   views = [n.args[0] for loop in _reductions(main_proc(module.program)) for n in walk_program(loop) if n.op == ProgramOp.LOAD]
-  assert views and not any(view.attrs["buffer"] == "a" for view in views)
-  assert any(view.attrs["buffer"] == "b" for view in views)
-  assert all(view.attrs.get("lane_stride") == (0 if view.attrs["buffer"] == "b" else 1) for view in views)
+  reads = [view for view in views if view.attrs["buffer"] != "b"]
+  assert reads and all((view.attrs["buffer"] == "a") == (columns == 5) for view in reads)
+  assert all(view.attrs.get("lane_stride") == (27 if columns == 5 else 1) for view in reads)
+  shared = [view for view in views if view.attrs["buffer"] == "b"]
+  assert shared and all(view.attrs.get("lane_stride") == 0 for view in shared)
   rng = np.random.default_rng(560)
-  a, b = [rng.integers(-8, 9, size=shape).astype(float) for shape in ((16, 3, 9), (9, 5))]
-  actual = np.empty((16, 3, 5))
+  a, b = [rng.integers(-8, 9, size=shape).astype(float) for shape in ((16, 3, 9), (9, columns))]
+  actual = np.empty((16, 3, columns))
   _run_raw(module.program, tmp_path, [a, b], [actual])
   np.testing.assert_array_equal(actual, a @ b)
 
@@ -661,7 +665,7 @@ def test_mapped_runtime_weights_block_four_output_rows(isolated_cache, range_ir)
     return sc.vmap(layer, 64)(X, sc.broadcast(w))
 
   (reduction,) = _reductions(render_c_module(mapped, lanes=4).program.args[-1])
-  assert len({n.attrs["target"] for n in reduction.args[1:] if n.op == ProgramOp.ASSIGN}) == 4
+  assert len({n.attrs["target"] for n in reduction.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")}) == 4
   rng = np.random.default_rng(5)
   X, w = rng.normal(size=(64, 512)), rng.normal(size=(12, 512))
   np.testing.assert_allclose(mapped(X, w), X @ w.T, rtol=1e-12, atol=1e-12)
