@@ -8,7 +8,7 @@ it depends on, so a reduction that does not vary along an inner loop runs once o
 
 from __future__ import annotations
 
-from collections import ChainMap
+from collections import ChainMap, Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
@@ -21,6 +21,7 @@ from ...ir.range import (
   AxisType,
   Carried,
   Compressed,
+  Dense,
   Mapped,
   RangeGraph,
   RangeNode,
@@ -38,7 +39,7 @@ from ..arith import constant
 from ..lowering.schedule import combine_reduction, extreme_keeps_left
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
-from .symbolic import is_table, ranges, stride, substitute, values
+from .symbolic import bounds, is_table, linear, ranges, stride, substitute, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
@@ -79,18 +80,35 @@ class _Bufferize:
 
   def run(self, stores: Sequence[RangeNode]) -> list[ProgramNode]:
     forwarded = set()
-    for store in stores:
-      if store.op != RangeOp.STORE:
-        continue
-      dest, position, value, *_ = store.args
-      if dest.op == RangeOp.PARAM and dest.attrs["kind"] == "output" and value.op == RangeOp.INDEX:
-        source, at = value.args
-        if source.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and at is position:
-          buf = dict(source.attrs["outputs"])[source.attrs["output"]]
-          if buf.attrs["size"] == dest.attrs["size"] and buf.attrs["name"] not in self.buffers:
-            self.buffers[buf.attrs["name"]] = self.buffer(dest)
-            forwarded.add(store)
     order = toposort(stores)
+    writes: dict[RangeNode, list[RangeNode]] = {}
+    for node in order:
+      if node.op == RangeOp.STORE:
+        writes.setdefault(_root(node), []).append(node)
+    # A private result copied into a contiguous piece of an output that nothing else writes is
+    # computed in that piece. Outputs are taken not to overlap the inputs.
+    for node in order:
+      if node.op != RangeOp.STORE or node.args[2].op != RangeOp.INDEX or is_table(node.args[2].args[0]):
+        continue
+      dest, position, (source, at), loops = node.args[0], node.args[1], node.args[2].args, node.args[3:]
+      target, buf = _root(dest), _root(source)
+      if target.attrs["kind"] != "output" or buf.attrs["kind"] != "private" or buf.attrs["name"] in self.buffers:
+        continue
+      offset = 0 if at is position and buf.attrs["size"] == target.attrs["size"] else _offset(position, at, loops, buf.attrs["size"])
+      if offset is None or not all(_disjoint(other.args[1], offset, buf.attrs["size"]) for other in writes[target] if other is not node):
+        continue
+      self.buffers[buf.attrs["name"]] = _view(self.buffer(target), p.const_int(offset)) if offset else self.buffer(target)
+      forwarded.add(node)
+    readers = _readers(order)
+    # A private initial value only its in-place loop reads is computed in the loop's result.
+    for node in order:
+      if node.op != RangeOp.CARRIED_LOOP:
+        continue
+      outputs = dict(node.attrs["outputs"])
+      for j in node.attrs.get("in_place", ()):
+        initial = _root(node.args[j])
+        if j in outputs and initial.attrs["kind"] == "private" and readers[initial] == 1 and initial.attrs["name"] not in self.buffers:
+          self.buffers[initial.attrs["name"]] = self.buffer(outputs[j])
     destinations = {n.args[0] for n in order if n.op in (RangeOp.STORE, RangeOp.SCATTER_ADD)}
     for node in order:
       if node.op != RangeOp.STORE or node in stores or node in destinations:
@@ -156,10 +174,7 @@ class _Bufferize:
 
   def buffer(self, node: RangeNode) -> ProgramNode:
     """The buffer a ``PARAM``, or a chain of stores writing one, refers to, declared at first use if private."""
-    while node.op == RangeOp.STORE or node.op in _COMPOUND:
-      node = node.args[node.attrs["result"]] if node.op == RangeOp.SPARSE_CONTRACT else node.args[0]
-    if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
-      node = dict(node.attrs["outputs"])[node.attrs["output"]]
+    node = _root(node)
     name = node.attrs["name"]
     if name not in self.buffers:
       self.buffers[name] = p.buffer(name, node.dtype, (node.attrs["size"],), address_space="private")
@@ -176,8 +191,11 @@ class _Bufferize:
       self.top.statements.append(buf)
     return self.tables[node]
 
-  def store(self, node: RangeNode, scopes: list[_Scope] | None = None, *, skip: int = 0, combine: str = "set") -> None:
+  def store(self, node: RangeNode, scopes: list[_Scope] | None = None, *, skip: int = 0, combine: str = "set", guard: bool = False) -> None:
+    """Write ``node``'s value over its loops; ``guard`` drops the writes at a negative position."""
     dest, position, value, *loops = node.args
+    if value.op == RangeOp.INDEX and value.args[1] is position and not is_table(value.args[0]) and self.buffer(value.args[0]) == self.buffer(dest):
+      return
     scopes = [self.top] if scopes is None else scopes
     if node.attrs.get("outer_reduction"):
       start, body, *reductions = value.args
@@ -193,7 +211,10 @@ class _Bufferize:
       at, stored = self.lower(position, scopes), self.lower(value, scopes)
       if combine != "set":
         stored = combine_reduction(p.load(self.view(target, at, position)), stored, combine)
-      scopes[-1].statements.append(p.store(self.view(target, at, position), stored))
+      statement = p.store(self.view(target, at, position), stored)
+      if guard:
+        statement = p.if_(ProgramNode(ProgramOp.LE, (p.const_int(0), at), dtype=dtypes.bool_), [statement])
+      scopes[-1].statements.append(statement)
 
     self.nest(loops[skip:], scopes, store)
 
@@ -235,12 +256,14 @@ class _Bufferize:
 
   def compound(self, node: RangeNode) -> None:
     if node.op == RangeOp.SCATTER_ADD:
+      dest, position, value, *_ = node.args[0].args
+      if node.attrs.get("in_place") and value.op == RangeOp.INDEX and value.args[1] is position and dest.attrs["name"] not in self.buffers:
+        self.buffers[dest.attrs["name"]] = self.buffer(value.args[0])
       self.store(node.args[0])
-      value = node.args[0].args[2]
       if value is const(0, value.dtype) and value.dtype.is_floating:
         loop = self.top.statements[-1]
         self.top.statements[-1] = ProgramNode(loop.op, loop.args, {**loop.attrs, "zero_fill": True}, dtype=loop.dtype)
-      self.store(node.args[1], combine=node.attrs["combine"])
+      self.store(node.args[1], combine=node.attrs["combine"], guard=node.attrs["mode"] == "fill")
       return
     outer = node.attrs["outer"]
 
@@ -420,6 +443,9 @@ class _Bufferize:
     if invocation in self.called:
       return
     self.called.add(invocation)
+    for j, buf in node.attrs["outputs"]:
+      if j in node.attrs.get("takes_initial", ()) and buf.attrs["name"] not in self.buffers:
+        self.buffers[buf.attrs["name"]] = self.buffer(node.args[j])
     outputs = {i: self.buffer(buf) for i, buf in node.attrs["outputs"]}
     inputs = [self.buffer(arg) for arg in node.args]
     kind = node.attrs["kind"]
@@ -484,7 +510,7 @@ class _Bufferize:
   def copy_statements(
     self, dest: ProgramNode, dest_at: ProgramNode | int, source: ProgramNode, source_at: ProgramNode | int, size: int
   ) -> list[ProgramNode]:
-    if not size:
+    if not size or dest == source and _integer(dest_at) == _integer(source_at):
       return []
     name = self.names.allocate("i")
     i = p.var(name)
@@ -512,9 +538,20 @@ class _Bufferize:
     name = self.names.allocate("i_loop" if isinstance(domain_of(attrs["range"]), Carried) else "it")
     it = p.var(name)
     k = p.sub(p.sub(count, p.const_int(1)), it) if attrs["reverse"] else it
-    slots = [self.scratch(buf.dtype, (length_ + 1 if j in trajectories else 2) * carry_sizes[j]) for j, buf in enumerate(inputs[:nc])]
+    in_place = set(attrs.get("in_place", ()))
+
+    def slot(j: int, buf: ProgramNode) -> ProgramNode:
+      if j not in in_place:
+        return self.scratch(buf.dtype, (length_ + 1 if j in trajectories else 2) * carry_sizes[j])
+      if j in attrs.get("takes_initial", ()):
+        return buf
+      return outputs[j] if j in outputs else self.scratch(buf.dtype, carry_sizes[j])
+
+    slots = [slot(j, buf) for j, buf in enumerate(inputs[:nc])]
 
     def at(j: int, t: ProgramNode) -> ProgramNode:
+      if j in in_place:
+        return p.const_int(0)
       offset = p.sub(count, t) if attrs["reverse"] else t
       if j not in trajectories and t.op == ProgramOp.CONST_INT:
         return p.const_int((t.attrs["value"] % 2) * carry_sizes[j])
@@ -525,9 +562,16 @@ class _Bufferize:
     step = self.scratch(dtypes.int64, 1) if indexed else None
     fixed = [*[_view(slots[j], at(j, p.const_int(0))) for j in range(nc)], *([] if step is None else [step])]
     fixed += [_view(buf, p.const_int(start)) for buf, start in zip(inputs[nc : nc + len(starts)], starts, strict=True)]
-    scratch = [self.scratch(buf.dtype, size) for buf, size in zip(graph.outputs, sizes, strict=True)]
+    outs = [
+      _view(slots[j], p.const_int(0))
+      if j in in_place
+      else _view(outputs[j], p.mul(k, p.const_int(sizes[j])))
+      if nc <= j and j in outputs
+      else self.scratch(buf.dtype, size)
+      for j, (buf, size) in enumerate(zip(graph.outputs, sizes, strict=True))
+    ]
     if graph.hoisted:
-      self.top.statements.extend(self.inline(graph, fixed, scratch, hoist=True))
+      self.top.statements.extend(self.inline(graph, fixed, outs, hoist=True))
     ins = [_view(slots[j], at(j, it)) for j in range(nc)]
     body = []
     if step is not None:
@@ -541,12 +585,10 @@ class _Bufferize:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
       body += self.inline(cond, ins, flags)
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
-    body += self.inline(graph, ins, scratch)
+    body += self.inline(graph, ins, outs)
     for j in range(nc):
-      body += self.copy_statements(slots[j], at(j, p.add(it, p.const_int(1))), scratch[j], 0, carry_sizes[j])
-    for j in range(nc, len(graph.outputs)):
-      if j in outputs:
-        body += self.copy_statements(outputs[j], p.mul(k, p.const_int(sizes[j])), scratch[j], 0, sizes[j])
+      if j not in in_place:
+        body += self.copy_statements(slots[j], at(j, p.add(it, p.const_int(1))), outs[j], 0, carry_sizes[j])
     rng = p.range_(name, 0, count, carried=isinstance(domain_of(attrs["range"]), Carried))
     if isinstance(domain_of(attrs["range"]), Mapped):
       rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
@@ -584,15 +626,14 @@ class _Bufferize:
       argument(buf, p.add(p.const_int(offset), p.mul(it, p.const_int(step))), step)
       for buf, offset, step in zip(inputs, attrs["starts"], attrs["strides"], strict=True)
     ]
-    scratch = [self.scratch(buf.dtype, size) for buf, size in zip(graph.outputs, attrs["sizes"], strict=True)]
+    outs = [
+      argument(outputs[j], p.mul(it, p.const_int(size)), size) if j in outputs else self.scratch(buf.dtype, size)
+      for j, (buf, size) in enumerate(zip(graph.outputs, attrs["sizes"], strict=True))
+    ]
     previous = self.lane_mode
     self.lane_mode = True
-    body = self.inline(graph, ins, scratch)
+    body = self.inline(graph, ins, outs)
     self.lane_mode = previous
-    for j, buf in outputs.items():
-      size = attrs["sizes"][j]
-      destination = argument(buf, p.mul(it, p.const_int(size)), size)
-      body += self.copy_statements(destination, 0, scratch[j], 0, size)
     local = self.top.statements[start:]
     del self.top.statements[start:]
     rng = p.range_(name, 0, attrs["length"])
@@ -687,6 +728,50 @@ class _Bufferize:
 
     self.nest(loops, scopes, update)
     return acc
+
+
+def _root(node: RangeNode) -> RangeNode:
+  """The ``PARAM`` holding the storage a node writes or reads."""
+  while node.op == RangeOp.STORE or node.op in _COMPOUND:
+    node = node.args[node.attrs["result"]] if node.op == RangeOp.SPARSE_CONTRACT else node.args[0]
+  if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+    node = dict(node.attrs["outputs"])[node.attrs["output"]]
+  return node
+
+
+def _readers(order: Sequence[RangeNode]) -> Counter[RangeNode]:
+  """How many reads, and calls taking it whole, each buffer has among ``order``."""
+  count: Counter[RangeNode] = Counter()
+  invocations = set()
+  for node in order:
+    for arg in node.args:
+      if arg.op == RangeOp.INDEX and not is_table(arg.args[0]):
+        count[_root(arg.args[0])] += 1
+    if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and node.attrs["invocation"] not in invocations:
+      invocations.add(node.attrs["invocation"])
+      count.update(_root(arg) for arg in node.args)
+  return count
+
+
+def _offset(position: RangeNode, at: RangeNode, loops: Sequence[RangeNode], size: int) -> int | None:
+  """The constant ``c`` with ``position == at + c``, when ``at`` runs over ``0..size-1`` once in row-major order of ``loops``."""
+  if not all(isinstance(domain_of(r), Dense) for r in loops):
+    return None
+  terms, start = linear(at)
+  written, offset = linear(position)
+  if start != 0 or terms != written or set(terms) != set(loops):
+    return None
+  expected = 1
+  for r in sorted(loops, key=terms.__getitem__):
+    if terms[r] != expected:
+      return None
+    expected *= length(domain_of(r)) or 0
+  return offset if expected == size else None
+
+
+def _disjoint(position: RangeNode, start: int, size: int) -> bool:
+  low, high = bounds(position)
+  return high < start or low >= start + size
 
 
 def _integer(value: ProgramNode | int) -> ProgramNode:

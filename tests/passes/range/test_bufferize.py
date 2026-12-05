@@ -31,6 +31,11 @@ def other(x):
   return (x + 2.0).cos().block()
 
 
+@sc.function(sc.arg("x", 32), outputs=sc.arg("y", 32), name="third")
+def third(x):
+  return (x * 3.0).exp().block()
+
+
 @sc.function(sc.arg("x", 32), outputs=sc.arg("d", sc.TensorType((32, 32), pattern=_DIAGONAL)), name="diagonal")
 def diagonal(x):
   return sc.pack(stage(x), _DIAGONAL)
@@ -56,7 +61,7 @@ def viewed_reshape(x):
 
 @sc.function(sc.arg("x", 32), name="viewed_slice")
 def viewed_slice(x):
-  return sc.concat([stage(x), other(x), stage(x + 1.0)])[32:96]
+  return sc.concat([stage(x), other(x), third(x)])[32:96]
 
 
 @sc.function(sc.arg("x", 32), name="viewed_concat")
@@ -92,7 +97,7 @@ def viewed_cond(s, x):
 _VIEWS = {
   "vmap": (viewed_vmap, lambda z: _np_stage(z)),
   "reshape": (viewed_reshape, lambda x: _np_stage(x).reshape(4, 8)),
-  "slice": (viewed_slice, lambda x: np.concatenate([_np_other(x), _np_stage(x + 1.0)])),
+  "slice": (viewed_slice, lambda x: np.concatenate([_np_other(x), np.exp(x * 3.0)])),
   "concat": (viewed_concat, lambda x: np.concatenate([_np_stage(x), _np_other(x)])),
   "stack": (viewed_stack, lambda x: np.stack([_np_stage(x), _np_other(x)])),
   "pack": (viewed_pack, lambda x: np.diag(_np_stage(x))),

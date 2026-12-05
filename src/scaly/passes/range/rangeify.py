@@ -56,12 +56,12 @@ from ...ir.range import (
 from ...ir.support import Support, index_entries, mapped_support_groups, reduce_entries, specialize_support, support_indices
 from ...ir.types import dtypes, stored_indices
 from ..lowering.ctx import LoweringError, _normalize_function
-from ..lowering.in_place import carry_reuse
+from ..lowering.in_place import carry_chains
 from .index_map import fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
 from .symbolic import bounds, evaluate, flat, from_box, is_table, ranges, rebuild, simplify, static, unflat, values
 
-type Graphs = dict[tuple[ConcreteFunction, tuple[Support, ...] | None, frozenset[int] | None], RangeGraph]
+type Graphs = dict[tuple[ConcreteFunction, tuple[Support, ...] | None, frozenset[int] | None, frozenset[Expr]], RangeGraph]
 type Coords = tuple[RangeNode, ...]
 type Reader = Callable[[Coords], RangeNode]
 type Reads = list[tuple[Expr, Coords | None]]
@@ -135,9 +135,12 @@ class _Rangeify:
     specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str] | None = None,
     graphs: Graphs | None = None,
     varying: frozenset[int] | None = None,
+    links: frozenset[Expr] = frozenset(),
   ) -> None:
     self.fun, self.private = fun, private
     self.varying = varying
+    # The scatters and inner loops of in-place carry chains, which may update their operand's buffer.
+    self.links = links
     self.graphs = {} if graphs is None else graphs
     self.scalarize = (
       scalarize
@@ -262,8 +265,14 @@ class _Rangeify:
       self.materialized[key] = self.split(store(dest, position, self.read(node, coords), loops))
     return self.materialized[key]
 
-  def nested(self, fun: ConcreteFunction, varying: set[int] | None = None, argument_support: tuple[Support, ...] | None = None) -> RangeGraph:
-    key = fun, argument_support, None if varying is None else frozenset(varying)
+  def nested(
+    self,
+    fun: ConcreteFunction,
+    varying: set[int] | None = None,
+    argument_support: tuple[Support, ...] | None = None,
+    links: frozenset[Expr] = frozenset(),
+  ) -> RangeGraph:
+    key = fun, argument_support, None if varying is None else frozenset(varying), links
     if key not in self.graphs:
       normalized = _normalize_function(fun, residuals=fun in self.residuals)
       child = _Rangeify(
@@ -276,6 +285,7 @@ class _Rangeify:
         specialize=self.specialize,
         graphs=self.graphs,
         varying=key[2],
+        links=links,
       )
       child.params = {expr: (buf, _canonical_layout(expr)) for expr, (buf, _) in child.params.items()}
       self.graphs[key] = child.run([self.private() for _ in normalized.outputs], layouts=[_canonical_layout(e) for e in normalized.outputs])
@@ -362,16 +372,18 @@ class _Rangeify:
         count_output = len(callee.results)
         trajectories = {j for j in range(n_carry) if count_output + 1 + j in used}
         normalized = _normalize_function(callee, residuals=callee in self.residuals)
-        if node.attrs["in_place"]:
 
-          def inner(loop: Expr, excluded: set[int]) -> frozenset[int]:
-            fn = _normalize_function(loop.attrs["callee"], residuals=loop.attrs["callee"] in self.residuals)
-            return frozenset(carry_reuse(fn, loop.attrs["n_carry"], loop.attrs["length"], loop.attrs["index"], excluded, inner))
+        def chains(loop: Expr, n_carry: int, excluded: set[int]) -> dict[int, tuple[Expr, ...] | str]:
+          fn = _normalize_function(loop.attrs["callee"], residuals=loop.attrs["callee"] in self.residuals)
+          inner = lambda loop, excluded: frozenset(k for k, c in chains(loop, loop.attrs["n_carry"], excluded).items() if not isinstance(c, str))  # noqa: E731
+          return carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True)
 
-          proved = carry_reuse(normalized, n_carry, node.attrs["length"], indexed, trajectories, inner)
-          for j in node.attrs["in_place"]:
-            if j not in proved:
-              raise LoweringError(f"cannot prove in_place carry {callee.input_names[j]!r} of {callee.name!r}")
+        proved = chains(node, n_carry, trajectories) if n_carry else {}
+        for j in node.attrs["in_place"]:
+          if isinstance(proved[j], str):
+            raise LoweringError(f"cannot prove in_place carry {callee.input_names[j]!r} of {callee.name!r} because {proved[j]}")
+        in_place = tuple(sorted(j for j, chain in proved.items() if not isinstance(chain, str)))
+        links = frozenset(link for j in in_place for link in proved[j])
         varying = set(range(n_carry + indexed)) | {n_carry + indexed + k for k, stride in enumerate(node.attrs["strides"]) if stride}
         mapped = all(is_map(s) for s in siblings)
         arguments = None
@@ -383,7 +395,14 @@ class _Rangeify:
             else None
           )
         attrs.update({k: node.attrs[k] for k in ("n_carry", "length", "starts", "strides", "index", "reverse")})
-        attrs.update(body=self.nested(callee, varying, arguments), cond=None if node.attrs["cond"] is None else self.nested(node.attrs["cond"]))
+        attrs.update(
+          body=self.nested(callee, varying, arguments, links), cond=None if node.attrs["cond"] is None else self.nested(node.attrs["cond"])
+        )
+        if in_place:
+          attrs["in_place"] = in_place
+          taken = tuple(sorted(int(s.attrs["output"]) for s in siblings if s in self.links))
+          if taken:
+            attrs["takes_initial"] = taken
         attrs["range"] = self.range(
           Mapped(node.attrs["length"])
           if mapped

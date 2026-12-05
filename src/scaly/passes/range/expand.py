@@ -226,6 +226,8 @@ class _Evaluator:
           self.budget.charge(1)
           self.budget.stores += 1
           at = self.integer(update.args[1], env)
+          if at < 0:
+            continue
           value = self.value(update.args[2], env)
           combine = node.attrs["combine"]
           if combine != "set":
