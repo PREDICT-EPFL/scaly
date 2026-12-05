@@ -40,6 +40,22 @@ four accumulators (`internal/notes/range_ir_piqp_2026_12/kkt_trace.txt`). Only `
 `s_u` are bitwise equal. The C size is larger
 in every case; the maintainer moved that pin out of the issue (see the pull request).
 
+### After the review fixes
+
+The review fixes (`dd3d04f6`) leave the Unbumpercars and matrix-vector C byte-identical, so the run times
+above stand. They change the PIQP C, which was measured again under the lock
+([raw/piqp_lowering_time_after_review.json](raw/piqp_lowering_time_after_review.json)). Other jobs
+ignored the lock: the one-minute load was 9.3 to 16.5.
+
+| Case | Default, s | Range IR, s | Ratio | Default C bytes | Range IR C bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| N = 15, sparse | 4.4 | 7.8 | 1.77 | 504,262 | 788,985 |
+| N = 15, dense | 5.1 | 6.6 | 1.28 | 484,599 | 706,457 |
+| N = 40, sparse | 4.8 | 8.2 | 1.70 | 515,129 | 790,008 |
+| N = 40, dense | 5.7 | 6.5 | 1.13 | 492,815 | 704,746 |
+
+Status, iterations and the differing outputs are as before.
+
 ## Reproduce
 
 ```bash
