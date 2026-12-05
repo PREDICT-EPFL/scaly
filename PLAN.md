@@ -29,8 +29,8 @@ Promoted-scan reassociation (example 3) is already covered by `test_trisolve_bac
 | A. `scalarize` | 2 | implementer | `passes/range/expand.py` → `scalarize.py`, `passes/range/__init__.py`, `_unroll` and its imports in `passes/range/schedule.py`, `ir/range.py`, `ir/range_spec.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py` | merged (`73cb5b16`, `d40f930c`) |
 | B. Vector `SELECT` | 3 (second bullet) | implementer | `codegen/c.py`, `passes/program/vector.py`, the floating `SELECT` clause of `eligible()` in `schedule.py`, `tests/codegen/` | merged (`a1a8986f`) |
 | A2. PIQP lowering | 1 | implementer | `passes/range/{scalarize,rangeify,inline_stores,__init__}.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py`, `internal/notes/range_ir_piqp_2026_12/` | merged (`a55c51ae`); C size still above the default lowering's, see Open risk |
-| C. Scheduler rules | 3, 4, 5 | implementer | `passes/range/schedule.py`, minimal `passes/range/bufferize.py` (#582 rewrites it), `tests/passes/range/test_{schedule,vectorize,vector_safety,carried}.py`, `internal/notes/range_ir_scheduler_2026_12/` | running since 2026-12-05, delegated thread "Range IR scheduler rules" |
-| D. Widths, CI, simplification | 6 | thread | `.github/workflows/ci.yml`, `passes/range/` trims | CI step done; trims after C |
+| C. Scheduler rules | 3, 4, 5 | implementer | `passes/range/schedule.py`, minimal `passes/range/bufferize.py` (#582 rewrites it), `tests/passes/range/test_{schedule,vectorize,vector_safety,carried}.py`, `internal/notes/range_ir_scheduler_2026_12/` | merged (`95fcf253`): Unbumpercars C = 8 at 352.94 µs against 402.99 µs (load 3.6–4.8) |
+| D. Widths, CI, simplification | 6 | thread (CI), implementer (trims) | `.github/workflows/ci.yml`; `passes/range/` except `bufferize.py` (#582), checked by hashes of the emitted C | CI done; trims running since 2026-12-05, delegated thread "Range IR simplification" (4,356 lines at start) |
 | Measurements | 1, 5 | thread with `benchmark-study` | `internal/notes/range_ir_scalarize_2026_12/` | not started |
 
 Shared contract between A, B and C: after `scalarize`, no `RANGE` has `AxisType.UNROLL` and no
@@ -63,11 +63,15 @@ keeps its meaning (set by `scalarize`) until C decides whether `schedule` still 
 8. `test_scan_keeps_scalar_body_when_vectorization_is_unwanted` drops its width-one case: a scan expanded
    at width one and rolled at width four contradicts width-independent scalarization.
 
+9. Part C keeps a general invariant placement in `schedule.py`: a reduction or an expensive expression
+   (division, transcendental, reduction) is materialized over its own free axes when unrelated nonempty
+   dense loops would repeat it. `place_reductions` is gone, but `ending_ranges` alone missed reductions
+   whose axes only an affine split separates. Portable `auto` schedules with four lanes and uses two as
+   the mapped-axis minimum; `scalar_kernel` stays at the call boundary for sparse layout copies.
+
 ## Open risk
 
-Example 5 (Unbumpercars C = 8 within 5% of main) was 3.4× slower after #570 (1,370 µs against
-402 µs). The maintainer wants no decision on it yet: if part C cannot close the gap, consult the
-big-picture reviewer through `cross-review` on what to do before asking the maintainer again.
+Example 5 closed in part C's development run; the thread repeats it under the lock.
 
 Example 1 after A2 (loaded machine, load 11–38; the thread repeats it under the lock): lowering-time
 ratios 2.40× (15 sparse), 1.42× (15 dense), 1.71× (40 sparse), 1.18× (40 dense); Range IR C is 834,492,
