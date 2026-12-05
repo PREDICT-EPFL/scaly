@@ -168,6 +168,7 @@ def lower_function_range(
     cleaned = []
     for pr in prog.args:
       referenced = {n.attrs["buffer"] for n in walk_program(pr) if n.op == ProgramOp.VIEW}
+      referenced |= {a.attrs["name"] for n in walk_program(pr) if n.op == ProgramOp.CALL for a in n.args if a.op == ProgramOp.BUFFER}
       args = tuple(n for n in pr.args if n.op != ProgramOp.BUFFER or "values" not in n.attrs or n.attrs["name"] in referenced)
       cleaned.append(ProgramNode(pr.op, args, pr.attrs, dtype=pr.dtype))
     prog = p.program(cleaned)
