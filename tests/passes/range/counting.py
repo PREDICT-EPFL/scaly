@@ -18,7 +18,7 @@ _INTEGER = {
 
 
 def executed(program: ProgramNode) -> Counter[ProgramOp]:
-  """How often each floating-point op runs in one call of ``program``'s main procedure.
+  """How often each floating-point op, and each store, runs in one call of ``program``'s main procedure.
 
   Loop bounds may read constant tables at the indices of enclosing loops, as compressed loops do.
   Each statement's expression is counted as a tree, and a call counts its callee once per call.
@@ -56,6 +56,8 @@ def executed(program: ProgramNode) -> Counter[ProgramOp]:
       elif stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in procs:
         run(procs[stmt.attrs["callee"]])
       elif stmt.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR, ProgramOp.ASSIGN):
+        if stmt.op == ProgramOp.STORE:
+          counts[ProgramOp.STORE] += 1
         for arg in stmt.args:
           if arg.op != ProgramOp.VIEW:
             expression(arg, 1)
