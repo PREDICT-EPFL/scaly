@@ -9,6 +9,7 @@ from functools import cache
 import math
 from typing import Literal
 
+from ...ad.rules import ELEMENTWISE
 from ...ir.range import (
   AxisType,
   Carried,
@@ -25,12 +26,17 @@ from ...ir.range import (
   length,
   param,
   range_,
-  store,
   toposort,
 )
 from ...ir.program import ProgramOp
 from ...utils.names import NameScope
 from .symbolic import bounds, combine, flat, is_const, linear, ranges, simplify, static, stride, substitute
+
+_COSTLY = frozenset({ProgramOp.DIV}) | frozenset(row.program for row in ELEMENTWISE.values() if row.expensive)
+
+
+def _expensive(n: RangeNode) -> bool:
+  return n.op == RangeOp.REDUCE or n.dtype.is_floating and n.op in _COSTLY
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +80,19 @@ def _product(value: RangeNode) -> tuple[RangeNode, RangeNode] | None:
   return None
 
 
+def _store_product(value: RangeNode) -> tuple[RangeNode, tuple[RangeNode, RangeNode]] | None:
+  for n in toposort((value,), lambda a: () if a.op == RangeOp.REDUCE else _local_args(a)):
+    if (operands := _product(n)) is not None:
+      return n, operands
+  return None
+
+
+def _owner(n: RangeNode) -> RangeNode:
+  while n.op == RangeOp.STORE:
+    n = n.args[0]
+  return n
+
+
 def _nested(attrs, visit, active: bool, strides: tuple[int, ...] = ()) -> None:
   outer_vector = "range" in attrs and attrs["range"].attrs["axis_type"] == AxisType.VECTOR
   for key in ("body", "cond"):
@@ -85,10 +104,7 @@ def _nested(attrs, visit, active: bool, strides: tuple[int, ...] = ()) -> None:
 
 def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
   """``stores`` with each range given the axis type ``target`` favours."""
-  return _schedule_stores(stores, target, names, templates)
 
-
-def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScope, templates: Callable[[str], RangeGraph] | None) -> RangeGraph:
   def children(n: RangeNode) -> tuple[RangeNode, ...]:
     graphs = (*n.attrs.get("branches", ()), *(n.attrs[key] for key in ("body", "cond") if n.attrs.get(key) is not None))
     return (*n.args, *(a for g in graphs for a in (*g.hoisted, *g.stores)), *((n.attrs["range"],) if "range" in n.attrs else ()))
@@ -99,6 +115,15 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
     nonlocal uid
     uid += 1
     return range_(uid, Dense(size))
+
+  def materialize(
+    value: RangeNode, axes: Sequence[RangeNode], coords: Sequence[RangeNode], name: str, attrs: dict[str, object] | None = None
+  ) -> RangeNode:
+    sizes = [length(domain_of(r)) or 0 for r in axes]
+    buf = param(names.allocate(name), math.prod(sizes), value.dtype, "private")
+    at = simplify(flat(axes, sizes))
+    written = RangeNode(RangeOp.STORE, (buf, at, value, *axes), attrs, dtype=value.dtype)
+    return index(written, at if coords is axes else simplify(flat(coords, sizes)))
 
   @cache
   def graph(g: RangeGraph, active: bool, *, prepare: bool) -> RangeGraph:
@@ -154,12 +179,16 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
       return split(moved)
     return n
 
-  def place_reductions(n: RangeNode) -> RangeNode:
-    if not any(a.op == RangeOp.REDUCE for a in toposort(n.args[1:3], _local_args)):
+  def place_invariants(n: RangeNode) -> RangeNode:
+    if not any(map(_expensive, toposort(n.args[1:3], _local_args))):
       return n
     # Splitting a flat coordinate can expose invariance that range propagation could not see.
-    split_store = split(n)
-    dest, position, value, *loops = split_store.args
+    dest, position, value, *loops = split(n).args
+    costly = set()
+    for a in toposort((position, value), _local_args):
+      if _expensive(a) or a.dtype.is_floating and any(b in costly for b in _local_args(a)):
+        costly.add(a)
+
     pending = [(a, tuple(loops)) for a in (position, value)]
     seen = set()
     placements: dict[RangeNode, tuple[RangeNode, ...]] = {}
@@ -168,7 +197,7 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
       if (a, enclosing) in seen:
         continue
       seen.add((a, enclosing))
-      if a.op == RangeOp.REDUCE:
+      if a in costly:
         free = ranges(a)
         needed = tuple(r for r in enclosing if r in free)
         if (
@@ -178,6 +207,8 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
           and all(isinstance(d := domain_of(r), Dense) and d.length > 0 for r in enclosing)
         ):
           placements.setdefault(a, needed)
+          enclosing = needed
+      if a.op == RangeOp.REDUCE:
         start, body, *axes = a.args
         pending.extend(((start, enclosing), (body, (*enclosing, *axes))))
       else:
@@ -190,12 +221,9 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
       if a not in placements:
         continue
       axes = placements[a]
-      sizes = [length(domain_of(r)) or 0 for r in axes]
-      copied = [fresh(size) for size in sizes]
-      mapping = dict(zip(axes, copied, strict=True))
-      buf = param(names.allocate("t_reduction"), math.prod(sizes), a.dtype, "private")
-      moved = substitute(substitute(a, placed), mapping)
-      placed[a] = index(store(buf, simplify(flat(copied, sizes)), moved, copied), simplify(flat(axes, sizes)))
+      copied = [fresh(r.attrs["domain"].length) for r in axes]
+      moved = substitute(substitute(a, placed), dict(zip(axes, copied, strict=True)))
+      placed[a] = materialize(moved, copied, axes, "t_invariant")
     return RangeNode(n.op, (dest, substitute(position, placed), substitute(value, placed), *loops), n.attrs, dtype=n.dtype)
 
   def run(roots: Sequence[RangeNode], active: bool, prepare: bool) -> list[RangeNode]:
@@ -210,7 +238,7 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
         _nested(attrs, lambda g, vector, _: graph(g, vector, prepare=prepare), active)
       result = RangeNode(n.op, args, attrs, dtype=n.dtype)
       if prepare:
-        rewritten[n] = place_reductions(result) if n.op == RangeOp.STORE and n not in regions else result
+        rewritten[n] = place_invariants(result) if n.op == RangeOp.STORE and n not in regions else result
         continue
       if n.op == RangeOp.STORE:
         result = split(result)
@@ -236,30 +264,26 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
 
   def copy(read: RangeNode, loops: Sequence[RangeNode], contiguous: RangeNode) -> RangeNode:
     axes = [r for r in loops if r in ranges(read.args[1]) and r is not contiguous] + [contiguous]
-    sizes = []
-    for r in axes:
-      size = length(domain_of(r))
-      assert size is not None
-      sizes.append(size)
-    buf = param(names.allocate("t_transpose"), math.prod(sizes), read.dtype, "private")
     mapping = {
       r: RangeNode(r.op, r.args, {**r.attrs, "axis_type": AxisType.LOOP}, dtype=r.dtype) for r in axes if r.attrs["axis_type"] == AxisType.REDUCE
     }
-    position = simplify(flat(axes, sizes))
-    copied = store(buf, substitute(position, mapping), substitute(read, mapping), [mapping.get(r, r) for r in axes])
-    return index(copied, position)
+    return materialize(substitute(read, mapping), [mapping.get(r, r) for r in axes], axes, "t_transpose")
 
   def contraction(n: RangeNode, active: bool) -> RangeNode:
     dest, position, value, *loops = n.args
-    operands = _product(value)
-    if operands is None or not loops or any(not isinstance(domain_of(r), Dense) for r in loops):
+    product = _store_product(value)
+    if product is None or not loops or any(not isinstance(domain_of(r), Dense) for r in loops):
       return n
-    k = value.args[2]
+    reduction, operands = product
+    k = reduction.args[2]
     if k.attrs["axis_type"] != AxisType.REDUCE:
       return n
+    row = loops[-1]
     vectors = [r for r in loops if r.attrs["axis_type"] == AxisType.VECTOR]
-    j = next((r for r in vectors if r in ranges(value) and stride(position, r) == 1 and _outer_reduction(operands, k, r)), None)
+    candidates = vectors if not active else [row] if (length(domain_of(row)) or 0) >= target.width else []
+    j = _outer_axis(n, reduction, operands, candidates)
     attrs = dict(n.attrs)
+    term = reduction
     if not active and (j is not None or not vectors):
       contiguous = k if j is None else j
       replacements = {}
@@ -268,12 +292,20 @@ def _schedule_stores(stores: RangeGraph, target: ScheduleTarget, names: NameScop
         reuse = math.prod(length(domain_of(r)) or 0 for r in loops if r is not j and stride(at, r) == 0)
         if reuse >= 4 and abs(stride(at, contiguous) or 0) > 1 and ranges(at) <= set((*loops, k)):
           replacements[read] = copy(read, (*loops, k), contiguous)
-      value = substitute(value, replacements)
-    row = loops[-1]
-    if j is not None and not active:
+      if replacements:
+        term = substitute(reduction, replacements)
+    if j is not None:
       attrs["outer_reduction"] = True
+      if value is reduction:
+        return RangeNode(n.op, (dest, position, term, *loops), attrs, dtype=n.dtype)
+      value = substitute(value, {reduction: materialize(term, loops, loops, "t_product", attrs)})
+      return RangeNode(n.op, (dest, position, value, *loops), n.attrs, dtype=n.dtype)
     elif _block_rows(operands, k, row) and row.attrs["axis_type"] == AxisType.LOOP and stride(position, row) == 1:
       attrs["output_batch"] = 4
+      if value is not reduction:
+        attrs["reduction_axis"] = k.attrs["id"]
+    if term is not reduction:
+      value = substitute(value, {reduction: term})
     return RangeNode(n.op, (dest, position, value, *loops), attrs, dtype=n.dtype)
 
   prepared = graph(stores, False, prepare=True)
@@ -286,6 +318,14 @@ def _outer_reduction(operands: tuple[RangeNode, RangeNode], k: RangeNode, j: Ran
   return any(abs(stride(read.args[1], k) or 0) > 1 for read in operands) or (
     a.args[0] is b.args[0] and any(stride(x.args[1], j) == 0 and abs(stride(y.args[1], j) or 0) > 1 for x, y in (operands, operands[::-1]))
   )
+
+
+def _outer_axis(store: RangeNode, reduction: RangeNode, operands: tuple[RangeNode, RangeNode], candidates: Sequence[RangeNode]) -> RangeNode | None:
+  for r in candidates:
+    if r in ranges(reduction) and stride(store.args[1], r) == 1 and _outer_reduction(operands, reduction.args[2], r):
+      if not any(a.op == RangeOp.INDEX and _owner(a.args[0]) is _owner(store.args[0]) for a in toposort((reduction,), _local_args)):
+        return r
+  return None
 
 
 def _block_rows(operands: tuple[RangeNode, RangeNode], k: RangeNode, row: RangeNode) -> bool:
@@ -302,14 +342,11 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
     return stores
   width = target.width
   mapped_width = 2 if target.vector_width == "auto" else width
-  graphs: dict[tuple[RangeGraph, bool, tuple[int, ...]], RangeGraph] = {}
 
+  @cache
   def graph(g: RangeGraph, active: bool = False, input_strides: tuple[int, ...] = ()) -> RangeGraph:
-    key = g, active, input_strides
-    if key not in graphs:
-      roots = run((*g.hoisted, *g.stores), active, dict(zip(g.inputs, input_strides)) if input_strides else {})
-      graphs[key] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
-    return graphs[key]
+    roots = run((*g.hoisted, *g.stores), active, dict(zip(g.inputs, input_strides)) if input_strides else {})
+    return replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
 
   @cache
   def blendable(condition: RangeNode) -> bool:
@@ -364,13 +401,8 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
     return value.dtype.is_floating
 
   def independent(store: RangeNode, r: RangeNode) -> bool:
-    def owner(n: RangeNode) -> RangeNode:
-      while n.op == RangeOp.STORE:
-        n = n.args[0]
-      return n
-
     position, loops = store.args[1], store.args[3:]
-    if any(n.op == RangeOp.INDEX and owner(n.args[0]) is owner(store.args[0]) and n.args[1] is not position for n in local(store.args[2])):
+    if any(n.op == RangeOp.INDEX and _owner(n.args[0]) is _owner(store.args[0]) and n.args[1] is not position for n in local(store.args[2])):
       return False
     step = stride(position, r)
     if step is None or step <= 0:
@@ -390,14 +422,15 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
   def choose(n: RangeNode, candidates: list[RangeNode]) -> RangeNode | None:
     _, position, value, *loops = n.args
     contiguous = next((r for r in candidates if stride(position, r) == 1), None)
-    operands = _product(value)
+    product = _store_product(value)
+    reduction, operands = product if product is not None else (value, None)
     if operands is not None and contiguous is not None and operands[0].args[0] is operands[1].args[0]:
       return contiguous
-    for reduction in local(value):
-      reads = _product(reduction)
+    for inner in local(value):
+      reads = _product(inner)
       if reads is None:
         continue
-      k = reduction.args[2]
+      k = inner.args[2]
       for r in candidates:
         if r is loops[-1]:
           continue
@@ -409,9 +442,9 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           for data, shared in (reads, reads[::-1])
         ):
           return r
-    if operands is not None and contiguous is not None and _outer_reduction(operands, value.args[2], contiguous):
+    if operands is not None and contiguous is not None and _outer_reduction(operands, reduction.args[2], contiguous):
       return contiguous
-    if operands is not None and _block_rows(operands, value.args[2], loops[-1]):
+    if operands is not None and _block_rows(operands, reduction.args[2], loops[-1]):
       candidates = [r for r in candidates if r is not loops[-1]]
       if contiguous is loops[-1]:
         contiguous = None
@@ -501,14 +534,17 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
       if n.op != RangeOp.STORE:
         continue
       loops = n.args[3:]
+      product = _store_product(n.args[2])
+      candidates = (
+        tuple(r for r in loops if r in selected) if not active else loops[-1:] if loops and (length(domain_of(loops[-1])) or 0) >= width else ()
+      )
+      outer = product is not None and _outer_axis(n, *product, candidates) is not None
       for value in local(n.args[2]):
         operands = _product(value)
         if operands is None:
           continue
         k = value.args[2]
-        if (
-          k in selected or value is n.args[2] and any(r in selected and stride(n.args[1], r) == 1 and _outer_reduction(operands, k, r) for r in loops)
-        ):
+        if k in selected or outer and product is not None and value is product[0]:
           continue
         for read, other in (operands, operands[::-1]):
           at, other_at = read.args[1], other.args[1]
