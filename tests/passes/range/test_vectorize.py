@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -510,8 +512,6 @@ def test_flat_copy_with_two_columns_keeps_its_lanes(tmp_path, range_ir):
   assert [node.attrs["vector_count"] for node in walk_program(module.program) if "vector_helper" in node.attrs] == [1000]
 
 
-_SELECTS = {
-  "where": (lambda x, y: sc.where(x > y, x * 2.0, y - x), lambda x, y: np.where(x > y, x * 2.0, y - x)),
 @pytest.mark.parametrize(("size", "period", "lanes", "chunks"), [(64, 2, 4, 32), (64, 8, 4, 8), (6, 2, "auto", 2)])
 def test_periodic_arithmetic_uses_affine_vector_chunks(tmp_path, range_ir, size, period, lanes, chunks):
   from tests.codegen.test_float32 import _run_raw
@@ -532,8 +532,10 @@ def test_periodic_arithmetic_uses_affine_vector_chunks(tmp_path, range_ir, size,
   np.testing.assert_array_equal(actual, x * c[slots])
 
 
-  "maximum": (lambda x, y: sc.maximum(x, y) * 2.0, lambda x, y: np.maximum(x, y) * 2.0),
-  "minimum": (lambda x, y: sc.minimum(x, y) * 2.0, lambda x, y: np.minimum(x, y) * 2.0),
+_SELECTS = {
+  "where": (lambda x, y: sc.where(x > y, x * 2.0, y - x), lambda x, y: np.where(x > y, x * 2.0, y - x)),
+  "clamp": (lambda x, _: sc.where(x > 1.0, 1.0, x), lambda x, _: np.where(x > 1.0, 1.0, x)),
+  "bounded_choice": (lambda x, y: sc.where((x > y) & (x < 1.5), x, 2.0 * y), lambda x, y: np.where((x > y) & (x < 1.5), x, 2.0 * y)),
 }
 
 
@@ -547,11 +549,31 @@ def test_float_selects_blend_lanes(tmp_path, dialect, kind, range_ir):
     return body(x[:66], x[66:]).block()
 
   module = render_c_module(select, lanes=4, dialect=dialect)
-  assert any(n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.VECTOR for n in walk_program(module.program))
+  helpers = [n for n in walk_program(module.program) if "vector_helper" in n.attrs]
+  assert any(n.op == ProgramOp.SELECT and n.dtype.is_floating for helper in helpers for n in walk_program(helper))
+  if dialect == "gnu":
+    assert re.search(r"typedef int64_t \w+_vec_i64 __attribute__\(\(vector_size", module.source)
+    assert " & ~" in module.source
+  else:
+    assert re.search(r"^    y\[.*\] = .* \? .* : .*;", module.source, re.MULTILINE)
   function, _ = _compile_module(module, tmp_path, dialect)
   x = np.random.default_rng(3).normal(size=2 * 66)
   x[66:70] = x[:4]
   np.testing.assert_array_equal(_evaluate(function, x, 66)[:66], reference(x[:66], x[66:]))
+
+
+def test_a_floating_comparison_and_table_mask_stay_scalar(tmp_path, range_ir):
+  mask = np.random.default_rng(8).integers(2, size=66).astype(bool)
+
+  @sc.function(sc.arg("x", 66), outputs=sc.arg("y", 66))
+  def select(x):
+    return sc.where((x > 0.5) & sc.const(mask), x, -x).block()
+
+  module = render_c_module(select, lanes=4)
+  assert not any("vector_helper" in n.attrs for n in walk_program(module.program))
+  function, _ = _compile_module(module, tmp_path, "gnu")
+  x = np.linspace(-1.0, 2.0, 66)
+  np.testing.assert_array_equal(_evaluate(function, x, 66)[:66], np.where((x > 0.5) & mask, x, -x))
 
 
 def test_a_scalar_store_does_not_keep_its_readers_scalar(range_ir):

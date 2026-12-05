@@ -337,12 +337,13 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
   @cache
   def blendable(condition: RangeNode) -> bool:
     predicates = toposort((condition,), lambda n: tuple(a for a in n.args if a.dtype.is_bool) if isinstance(n.op, ProgramOp) else ())
-    return any(
-      n.op == RangeOp.INDEX
+    return all(
+      n.op in (ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT)
+      or n.op == RangeOp.INDEX
       and n.args[0].op == RangeOp.PARAM
       and n.args[0].attrs["kind"] == "input"
-      or isinstance(n.op, ProgramOp)
-      and any(a.dtype.is_floating for a in n.args)
+      or n.op in (ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE)
+      and n.args[0].dtype.is_floating
       for n in predicates
     )
 
@@ -360,10 +361,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         continue
       seen.add((n, predicate))
       if (
-        n.op in (RangeOp.CARRIED_LOOP, RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT)
-        or n.op == RangeOp.CALL
-        and not n.attrs.get("pure")
-        or n.dtype.is_floating
+        n.dtype.is_floating
         and n.dtype != value.dtype
         or n.op == ProgramOp.CAST
         and n.dtype.is_floating
