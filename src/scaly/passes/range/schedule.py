@@ -440,7 +440,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
     nodes = toposort(g.roots)
     stores = [n for n in nodes if n.op == RangeOp.STORE]
     if (
-      any(n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) for n in nodes)
+      any(n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.SCATTER_ADD) for n in nodes)
       or any(isinstance(domain_of(r), (Compressed, Carried)) for n in nodes if n.op == RangeOp.REDUCE for r in n.args[2:])
       or any(not eligible(s.args[2]) for s in stores)
       or len({n.dtype for n in nodes if n.dtype.is_floating}) != 1

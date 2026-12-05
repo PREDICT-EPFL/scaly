@@ -5401,6 +5401,8 @@ tests/passes/range/test_vector_safety.py::test_dense_vectors_keep_their_dtype_an
 tests/passes/range/test_vector_safety.py::test_dense_vectors_keep_their_dtype_and_tail[gnu-dtype1]
 tests/passes/range/test_vector_safety.py::test_mapped_mixed_float_outputs_keep_their_precision[c]
 tests/passes/range/test_vector_safety.py::test_mapped_mixed_float_outputs_keep_their_precision[gnu]
+tests/passes/range/test_vector_safety.py::test_mapped_scatter_uses_each_items_runtime_index[c]
+tests/passes/range/test_vector_safety.py::test_mapped_scatter_uses_each_items_runtime_index[gnu]
 tests/passes/range/test_vector_safety.py::test_runtime_index_reverse_keeps_inlined_casts_scalar
 tests/passes/range/test_vector_safety.py::test_shared_store_nests_choose_one_vector_axis
 tests/passes/range/test_vectorize.py::test_a_column_major_store_vectorizes_its_unit_stride_axis
