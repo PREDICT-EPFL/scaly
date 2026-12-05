@@ -137,8 +137,8 @@ def permutation(A: Any, *, ordering: Ordering | None = None) -> np.ndarray:
   return sparse.permutation(pattern, ordering)
 
 
-def cholesky(A: Any, *, ordering: Ordering | None = None) -> tuple[Expr, Expr]:
-  """Factor a symmetric positive definite ``A`` as ``L L^T``, returning ``(L, status)``.
+def cholesky(A: Any, *, ordering: Ordering | None = None, transpose: bool = False) -> tuple[Expr, Expr]:
+  """Factor a symmetric positive definite ``A`` as ``L L^T``, returning ``(L, status)``, or ``(L^T, status)`` with ``transpose``.
 
   Only the lower triangle of ``A`` is read, and an entry below the diagonal stands for itself
   and its mirror. ``A`` is a float32 or float64 square matrix, or a stack of them over leading axes. ``L`` is lower
@@ -163,14 +163,22 @@ def cholesky(A: Any, *, ordering: Ordering | None = None) -> tuple[Expr, Expr]:
   and the forward derivative of a dense factor reuse ``L``. A sparse
   ``L`` is meant to be read, not differentiated, and is declared nondifferentiable: differentiate
   `solve` instead.
+
+  ``transpose=True`` returns ``L^T``, upper triangular, in place of ``L``. A sparse factorization
+  computes ``L`` column by column, which is ``L^T`` row by row, the order a sparse value stores,
+  so ``L^T`` leaves it as computed and ``L`` takes one reordering of the values. Solve with ``L^T``
+  through `solve_triangular` with ``lower=False``, and with ``L`` by adding ``trans=True``.
   """
   A = as_expr(A)
   ordering = _ordering("cholesky", A, ordering)
-  return dense.cholesky(A) if ordering is None else sparse.cholesky(A, ordering)
+  if ordering is not None:
+    return sparse.cholesky(A, ordering, transpose)
+  L, status = dense.cholesky(A)
+  return (L.swapaxes(-2, -1) if transpose else L), status
 
 
-def ldl(A: Any, *, ordering: Ordering | None = None) -> tuple[Expr, Expr, Expr]:
-  """Factor a symmetric quasi-definite ``A`` as ``L D L^T`` without pivoting, returning ``(L, d, status)``.
+def ldl(A: Any, *, ordering: Ordering | None = None, transpose: bool = False) -> tuple[Expr, Expr, Expr]:
+  """Factor a symmetric quasi-definite ``A`` as ``L D L^T`` without pivoting, returning ``(L, d, status)``, or ``(L^T, d, status)`` with ``transpose``.
 
   Only the lower triangle of ``A`` is read, as in `cholesky`. ``A`` is a float32 or float64 square matrix, or
   a stack of them over leading axes. ``L`` is unit lower triangular, with ones on the diagonal and
@@ -191,7 +199,12 @@ def ldl(A: Any, *, ordering: Ordering | None = None) -> tuple[Expr, Expr, Expr]:
   factors have a forward rule, which reads the factors of the call, and no reverse rule, so a
   gradient through them differentiates the loops of the factorization. Sparse factors
   are declared nondifferentiable.
+
+  ``transpose=True`` returns ``L^T`` in place of ``L``, as in `cholesky`.
   """
   A = as_expr(A)
   ordering = _ordering("ldl", A, ordering)
-  return dense.ldl(A) if ordering is None else sparse.ldl(A, ordering)
+  if ordering is not None:
+    return sparse.ldl(A, ordering, transpose)
+  L, d, status = dense.ldl(A)
+  return (L.swapaxes(-2, -1) if transpose else L), d, status

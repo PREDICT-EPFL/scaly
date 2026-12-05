@@ -1,0 +1,231 @@
+"""``build_solver``: a backend's ``setup``, ``solve`` and ``update`` for one problem structure, generated as three separate Functions, each its own C entry point.
+
+The generated code keeps nothing between calls, so the caller holds the solver's state: ``setup``
+returns it, ``solve`` reads it and ``update`` returns a new one. The state is what the iterations
+only read, ``solver.params_fields``, and the cost scaling ``c``, which ``update`` reuses.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from types import SimpleNamespace
+from typing import Any, NamedTuple
+
+import numpy as np
+from scipy import sparse
+
+import scaly as sc
+
+from .backend import Backend
+from .data import Problem, SolverVars
+from .kkt import KKT
+from .kkt_system import KKTSystem
+from .results import Info, Result, Status
+from .settings import Settings
+from .setup import setup as setup_impl
+from .solver import params_fields
+from .solver import solve as solve_impl
+from .update import update as update_impl
+from .utils import F64, I32, INF, Layout, const_int, get_fields, set_fields
+from .variables import Variables
+
+RAW_INPUTS = ("P", "c", "A", "b", "G", "h_l", "h_u", "x_l", "x_u")
+SOLUTION_FIELDS = tuple(f.name for f in dataclasses.fields(Variables))
+INFO_FIELDS = tuple(f.name for f in dataclasses.fields(Info) if f.name != "status")
+
+# PIQP's final status as the backend-neutral ScalySolveStatus code the generated solve returns
+TO_SCALY_STATUS = {
+  Status.SOLVED: sc.ScalySolveStatus.OK,
+  Status.MAX_ITER_REACHED: sc.ScalySolveStatus.MAX_ITER,
+  Status.PRIMAL_INFEASIBLE: sc.ScalySolveStatus.PRIMAL_INFEASIBLE,
+  Status.DUAL_INFEASIBLE: sc.ScalySolveStatus.DUAL_INFEASIBLE,
+  Status.NUMERICS: sc.ScalySolveStatus.NUMERICS,
+}
+FROM_SCALY_STATUS = {scaly: piqp for piqp, scaly in TO_SCALY_STATUS.items()}
+
+
+class Solver(NamedTuple):
+  """The generated Functions and the inputs they take.
+
+  ``inputs`` names what ``setup`` takes, in order, and ``update_inputs`` what ``update`` takes after
+  the state. ``values`` turns NumPy and SciPy data into those inputs.
+  """
+
+  setup: sc.Function
+  solve: sc.Function
+  update: sc.Function
+  inputs: tuple[str, ...]
+  update_inputs: tuple[str, ...]
+  types: dict[str, sc.TensorType]
+
+  def values(self, names: tuple[str, ...] | None = None, **parts: Any) -> Any:
+    """The inputs ``names`` (``inputs`` by default) from ``parts``, nested as ``setup`` and ``update`` take them: a matrix as the backend stores it, row by row, a vector as is."""
+    names = names or self.inputs
+    return Layout(names, ()).pack({name: _raw_value(name, parts[name], self.types[name]) for name in names})
+
+
+def build_solver(
+  P: Any,
+  A: Any = None,
+  G: Any = None,
+  h_l: Any = None,
+  h_u: Any = None,
+  x_l: Any = None,
+  x_u: Any = None,
+  *,
+  settings: Settings,
+  backend: Backend,
+  update_parts: tuple[str, ...] = RAW_INPUTS,
+  name: str | None = None,
+) -> Solver:
+  """The generated ``setup``, ``solve`` and ``update`` for the structure of this problem.
+
+  Only the structure is read, never the values: the shapes, the patterns of ``P`` (its upper
+  triangle), ``A`` and ``G`` for a sparse backend, and which entries of each bound are finite,
+  below ``INF`` in magnitude. A bound left out is absent and not an input. ``update_parts`` names
+  the parts the generated ``update`` replaces; the others keep their values, as in PIQP's update.
+
+  From NumPy and SciPy data::
+
+    state = solver.setup(solver.values(P=P, c=c, A=A, ...))
+    status, solution, info = solver.solve(state)
+    error, state = solver.update(state, solver.values(solver.update_inputs, P=P, c=c, ...))
+
+  ``status`` is a ``ScalySolveStatus`` code, ``solution`` holds ``SOLUTION_FIELDS`` and ``info``
+  ``INFO_FIELDS``. ``update`` returns ``ScalySolveStatus.ERROR`` when the new bounds are not finite
+  exactly where setup's were, and ``OK`` otherwise. The C entry points are ``{name}_setup``,
+  ``{name}_solve`` and ``{name}_update``.
+  """
+  name = name or f"piqp_{backend.name}"
+  P = sparse.csr_array(P)
+  n = P.shape[0]
+  A = None if A is None else sparse.csr_array(A)
+  G = None if G is None else sparse.csr_array(G)
+  bounds = {"h_l": h_l, "h_u": h_u, "x_l": x_l, "x_u": x_u}
+  idx = {f"{key}_idx": np.flatnonzero(np.abs(np.asarray(bound, dtype=np.float64)) < INF) for key, bound in bounds.items() if bound is not None}
+
+  dense = not backend.problem.stores_pattern
+  matrix = lambda M: sc.TensorType(M.shape, F64) if dense else sc.TensorType(M.shape, F64, pattern=_pattern(M))  # noqa: E731
+  vector = lambda size: sc.TensorType((size,), F64)  # noqa: E731
+  types = {"P": matrix(P if dense else sparse.triu(P, format="csr")), "c": vector(n)}
+  if A is not None:
+    types |= {"A": matrix(A), "b": vector(A.shape[0])}
+  if G is not None:
+    types["G"] = matrix(G)
+  types |= {key: vector(G.shape[0] if key.startswith("h") else n) for key, bound in bounds.items() if bound is not None and (G is not None or key.startswith("x"))}
+  inputs = tuple(key for key in RAW_INPUTS if key in types)
+  update_inputs = tuple(key for key in inputs if key in update_parts)
+  raw = Layout(inputs, tuple(types[key] for key in inputs))
+  raw_update = Layout(update_inputs, tuple(types[key] for key in update_inputs))
+  idx = {key: value for key, value in idx.items() if key[:-4] in types}
+
+  # setup is traced twice: the first trace gives the state's fields, their types and the problem
+  # whose structure solve and update rebuild their objects from; the second declares the state as
+  # setup's named outputs
+  traced: dict[str, Any] = {}
+
+  def setup_body(tree: Any) -> Any:
+    objects = _objects(*setup_impl(**raw.unpack(tree), **idx, settings=settings, backend=backend))
+    values = get_fields(objects, _state_fields(objects.problem, objects.kkt))
+    traced.setdefault("state", Layout.of(values))
+    traced.setdefault("problem", objects.problem)
+    return traced["state"].pack(values)
+
+  sc.function(raw.tree(), name=f"{name}_setup")(setup_body)
+  state, template = traced["state"], traced["problem"]
+  setup = sc.function(raw.tree(), outputs=state.tree(), name=f"{name}_setup")(setup_body)
+
+  solution = Layout(SOLUTION_FIELDS, tuple(vector(size) for size in _solution_sizes(template)), "result_")
+  info = Layout(INFO_FIELDS, tuple(sc.TensorType((), I32 if f in _INTEGER_INFO else F64) for f in INFO_FIELDS), "info_")
+
+  @sc.function(state.tree(), outputs=sc.group(sc.arg("status", sc.TensorType((), I32)), solution.tree(), info.tree()), name=f"{name}_solve")
+  def solve(state_tree: Any) -> Any:
+    objects = _restore(backend, template, state.unpack(state_tree))
+    result, solver_vars = Result(), SolverVars()
+    result.resize(template.n, template.p, template.m)
+    solver_vars.resize(template.n, template.p, template.m)
+    status = solve_impl(objects.problem, result, solver_vars, objects.preconditioner, objects.kkt_system, objects.kkt, settings)
+    stats = {f: getattr(result.info, f) for f in INFO_FIELDS}
+    return _scaly_status(status), solution.pack({f: getattr(result, f) for f in SOLUTION_FIELDS}), info.pack(stats)
+
+  updated = Layout(state.names, state.types, "updated_")
+
+  @sc.function(state.tree(), raw_update.tree(), outputs=sc.group(sc.arg("error", sc.TensorType((), I32)), updated.tree()), name=f"{name}_update")
+  def update(state_tree: Any, raw_tree: Any) -> Any:
+    objects = _restore(backend, template, state.unpack(state_tree))
+    given = raw_update.unpack(raw_tree)
+    update_idx = {key: value for key, value in idx.items() if key[:-4] in given}
+    kept = update_impl(objects.problem, objects.preconditioner, objects.kkt_system, objects.kkt, **given, **update_idx, settings=settings)
+    error = sc.where(kept, const_int(int(sc.ScalySolveStatus.OK)), const_int(int(sc.ScalySolveStatus.ERROR)))
+    return error, updated.pack(get_fields(objects, _state_fields(objects.problem, objects.kkt)))
+
+  return Solver(setup, solve, update, inputs, update_inputs, types)
+
+
+_INTEGER_INFO = frozenset({"iter", "factor_retries", "no_primal_update", "no_dual_update"})
+
+
+def _state_fields(problem: Problem, kkt: KKT) -> dict[str, tuple[str, ...]]:
+  """The state passed from one call to the next: what the iterations only read, and the cost scaling ``c``, which ``update`` reuses."""
+  fields = params_fields(problem, kkt)
+  return {**fields, "preconditioner": ("c", *fields["preconditioner"])}
+
+
+def _objects(problem: Problem, result: Result, solver_vars: SolverVars, preconditioner: Any, kkt_system: KKTSystem, kkt: KKT) -> SimpleNamespace:
+  return SimpleNamespace(problem=problem, preconditioner=preconditioner, kkt_system=kkt_system, kkt=kkt)
+
+
+def _restore(backend: Backend, template: Problem, values: dict[str, sc.Expr]) -> SimpleNamespace:
+  """The solver's objects again, from the state: what setup fixed at generation from ``template``, the rest from ``values``.
+
+  The objects are built as setup builds them, then the state's values replace what they compute.
+  What they compute is then unused, so it is not in the generated code.
+  """
+  problem = backend.problem()
+  problem.resize(template.n, template.p, template.m)
+  for key, value in vars(template).items():
+    if not isinstance(value, sc.Expr):
+      setattr(problem, key, value)
+  objects = SimpleNamespace(problem=problem)
+  set_fields(objects, {key: value for key, value in values.items() if key.startswith("problem__")})
+
+  objects.preconditioner = backend.preconditioner()
+  objects.preconditioner.init(problem)
+  objects.kkt_system = KKTSystem()
+  objects.kkt_system.init(problem)
+  objects.kkt = backend.kkt(problem)
+  set_fields(objects, values)
+  return objects
+
+
+def _solution_sizes(problem: Problem) -> tuple[int, ...]:
+  n, p, m = problem.n, problem.p, problem.m
+  return (n, p, m, m, n, n, m, m, n, n)
+
+
+def _scaly_status(status: sc.Expr) -> sc.Expr:
+  """PIQP's final status as its ``ScalySolveStatus`` code, ``ERROR`` for any other."""
+  out = const_int(int(sc.ScalySolveStatus.ERROR))
+  for piqp, scaly in TO_SCALY_STATUS.items():
+    out = sc.where(sc.equal(status, const_int(int(piqp))), const_int(int(scaly)), out)
+  return out
+
+
+def _pattern(M: Any) -> Any:
+  M = sparse.coo_array(M)
+  return sc.SparsityPattern(M.shape, rows=tuple(M.row.tolist()), cols=tuple(M.col.tolist())).canonicalize()[0]
+
+
+def _raw_value(name: str, value: Any, type_: sc.TensorType) -> np.ndarray:
+  """One input as the generated code takes it: a sparse matrix's stored values row by row on the built pattern, a dense matrix row-major, a vector as is."""
+  if type_.pattern is None:
+    array = value.toarray() if sparse.issparse(value) else np.asarray(value, dtype=np.float64)
+    if array.shape != type_.shape:
+      raise ValueError(f"{name} must have shape {type_.shape}, got {array.shape}")
+    return np.ascontiguousarray(array, dtype=np.float64)
+  M = sparse.triu(value, format="coo") if name == "P" else sparse.coo_array(value)
+  if _pattern(M) != type_.pattern:
+    raise ValueError(f"{name} does not have the pattern the solver was built for")
+  M = sparse.csr_array(M)
+  M.sort_indices()
+  return np.asarray(M.data, dtype=np.float64)
