@@ -402,3 +402,53 @@ def test_overwritten_sparse_carry_needs_no_initial_fill(range_ir) -> None:
   result = overwrite_sparse(sparse.csr_array(_LDL_LOWER))
   assert isinstance(result, sparse.csr_array)
   np.testing.assert_array_equal(result.toarray(), _LDL_LOWER**2)
+
+
+@needs_cc
+def test_left_looking_ldl_initializes_its_strict_factor_by_column(range_ir) -> None:
+  from scipy import sparse
+
+  n = 80
+  lower = np.eye(n) * 4.0
+  lower[1:, 0] = np.linspace(0.01, 0.1, n - 1)
+  rows, cols = np.nonzero(lower)
+  pattern = CanonicalPattern(lower.shape, tuple(map(int, rows)), tuple(map(int, cols)))
+
+  @sc.function(sc.arg("A", sc.TensorType(lower.shape, pattern=pattern)), name="factor_with_fill_in")
+  def factor(A):
+    return sc.linalg.ldl(A, ordering="natural")
+
+  program = lower_function_range(factor)
+  proc = next(proc for proc in program.args if proc.attrs["name"].startswith("sparse_ldl_natural"))
+  assert all(loop.args[1].args[1].attrs["value"] != 0.0 for loop in _bulk_stores(proc, ProgramOp.CONST_FLOAT, n * (n - 1) // 2))
+  L, d, status = factor(sparse.csr_array(lower))
+  assert status == 0
+  assert L.nnz == n * (n + 1) // 2
+  expected = lower + np.tril(lower, -1).T
+  np.testing.assert_allclose(L.toarray() * np.sqrt(d), np.linalg.cholesky(expected), atol=1e-14)
+
+
+@needs_cc
+def test_ragged_read_must_use_an_already_written_carry_slot(range_ir) -> None:
+  n = 65
+  indices = sc.const(np.r_[np.arange(1, n), 0])
+  trips = sc.const(np.resize(np.array([1, 2, 3], dtype=np.int64), n))
+
+  @sc.function(sc.arg("total", ()), sc.arg("value", n), sc.arg("at", _I64), name="read_in_ragged_loop")
+  def read(total, value, at):
+    return total + sc.gather(value, at)
+
+  @sc.function(sc.arg("value", n), sc.arg("j", _I64), sc.arg("delta", ()), name="write_after_ragged_read")
+  def step(value, j, delta):
+    at = sc.gather(indices, j)
+    total, _ = sc.scan(read, sc.const(0.0), (sc.broadcast(value), sc.broadcast(at)), length=3, trip=sc.gather(trips, j))
+    return sc.index_set(value, j, total + delta)
+
+  @sc.function(sc.arg("offset", ()), name="ragged_read_scan")
+  def solve(offset):
+    result, _ = sc.scan(step, sc.const(np.zeros(n)), (sc.broadcast(offset),), length=n, index=True)
+    return (result + offset).block()
+
+  program = lower_function_range(solve)
+  assert _bulk_stores(main_proc(program), ProgramOp.CONST_FLOAT, n)
+  np.testing.assert_array_equal(solve(np.array(1.0)), np.r_[np.full(n - 1, 2.0), 4.0])

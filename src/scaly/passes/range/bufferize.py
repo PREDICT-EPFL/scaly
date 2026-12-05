@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import ChainMap, Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from functools import cache
 
 import numpy as np
 
@@ -36,12 +37,12 @@ from ...ir.range import (
 )
 from ...ir.types import dtypes
 from ...utils.names import NameScope
-from ..arith import constant, evaluate
+from ..arith import constant
 from ..lowering.schedule import combine_reduction, extreme_keeps_left
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .expand import enters_loop
-from .symbolic import bounds, is_table, linear, ranges, stride, substitute, values
+from .symbolic import bounds, evaluate_integer, is_table, linear, ranges, stride, substitute, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
@@ -711,7 +712,7 @@ class _Bufferize:
     loop = p.for_(rng, body, exit_var=cond is not None)
     if fills:
       tables = tuple(buf for buf in self.buffers.values() if buf.op == ProgramOp.BUFFER and "values" in buf.attrs)
-      dead = _dead_fills((*tables, *self.top.statements), loop, fills)
+      dead = _overwritten_fills((*tables, *self.top.statements), loop, fills)
       self.top.statements[:] = [stmt for stmt in self.top.statements if stmt not in dead]
     self.top.statements.append(loop)
     taken = it if cond is not None else count
@@ -908,128 +909,215 @@ def _last_reads(order: Sequence[RangeNode]) -> dict[RangeNode, int]:
   return last
 
 
-class _UnknownAccess(Exception):
-  """The overwrite check reached control flow that depends on runtime data or exhausted its budget."""
-
-
-def _dead_fills(prefix: Sequence[ProgramNode], loop: ProgramNode, candidates: dict[str, tuple[int, ProgramNode]]) -> set[ProgramNode]:
-  """Follow static addresses until each candidate is fully written or an unwritten entry is read."""
-  unwritten = {name: set(range(size)) for name, (size, _) in candidates.items()}
-  constants: dict[str, Sequence] = {}
-  integers: dict[str, dict[int, int]] = {}
+def _overwritten_fills(prefix: Sequence[ProgramNode], loop: ProgramNode, candidates: dict[str, tuple[int, ProgramNode]]) -> set[ProgramNode]:
+  """Prove each carried step reads only slots already written and the steps write every slot."""
+  pending = {name: np.zeros(size, dtype=bool) for name, (size, _) in candidates.items()}
+  tables: dict[str, np.ndarray] = {}
+  scalars = set()
   dead: set[ProgramNode] = set()
-  fuel = 1 << 19
+  budget = 1 << 24
 
-  def relevant(stmt: ProgramNode) -> bool:
-    """Ignore preceding work that can neither change an integer address nor read a candidate."""
-    if stmt.op in (ProgramOp.BUFFER, ProgramOp.ASSIGN):
-      return not stmt.dtype.is_floating
-    for n in p.walk_program(stmt):
-      if n.op in (ProgramOp.CALL, ProgramOp.PRINT):
-        return True
-      if n.op in (ProgramOp.LOAD, ProgramOp.STORE, ProgramOp.STORE_PAIR):
-        view = n.args[0]
-        if view.attrs["buffer"] in candidates or n.op != ProgramOp.LOAD and not view.dtype.is_floating:
-          return True
-      if n.op == ProgramOp.ASSIGN and not n.dtype.is_floating and not n.attrs.get("declare"):
-        return True
-    return False
+  @cache
+  def references(node: ProgramNode) -> set[str]:
+    return {
+      n.attrs["buffer"] if n.op == ProgramOp.VIEW else n.attrs["name"]
+      for n in p.walk_program(node)
+      if n.op in (ProgramOp.VIEW, ProgramOp.VAR, ProgramOp.BUFFER)
+    }
 
-  def value(node: ProgramNode, variables: ChainMap[str, int | None]) -> int | None:
+  @cache
+  def mutations(node: ProgramNode) -> set[str]:
+    targets = set()
+    for n in p.walk_program(node):
+      if n.op == ProgramOp.ASSIGN:
+        targets.add(n.attrs["target"])
+      elif n.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR):
+        targets.add(n.args[0].attrs["buffer"])
+      elif n.op == ProgramOp.CALL:
+        targets.update(references(n))
+        targets.update(n.attrs["returns"])
+      elif n.op == ProgramOp.FOR and n.attrs.get("exit_var"):
+        targets.add(n.args[0].attrs["name"])
+    return targets
+
+  def value(node: ProgramNode, local: dict[str, np.ndarray]) -> np.ndarray | None:
     op = node.op
     if op == ProgramOp.VAR:
-      return variables.get(node.attrs["name"])
+      return local.get(node.attrs["name"])
     if op == ProgramOp.CONST_INT:
-      return node.attrs["value"]
+      number = node.attrs["value"]
+      return np.asarray(number, dtype=np.int64) if -(1 << 63) <= number < 1 << 63 else None
     if op == ProgramOp.LOAD:
       view = node.args[0]
       name = view.attrs["buffer"]
-      at = value(view.args[0], variables)
-      if name in unwritten and (at is None or at in unwritten[name]):
-        del unwritten[name]
-      if at is None or node.dtype.is_floating:
+      at = value(view.args[0], local)
+      if name in pending and not _covered(pending[name], at):
+        del pending[name]
+      if at is None:
         return None
-      if name in constants:
-        data = constants[name]
-        return int(data[at]) if 0 <= at < len(data) else None
-      return integers.get(name, {}).get(at)
-    operands = [value(arg, variables) for arg in node.args]
+      if name in local and np.all(at == 0):
+        return local[name]
+      if name in tables and _in_buffer(at, len(tables[name])):
+        return tables[name][at]
+      return None
+    operands = [value(arg, local) for arg in node.args]
     if node.dtype.is_floating or any(arg is None for arg in operands):
       return None
-    result = evaluate(op, [arg for arg in operands if arg is not None], node.dtype)
-    return None if result is None else int(result)
+    return evaluate_integer(op, [arg for arg in operands if arg is not None], node.dtype)
 
-  def run(stmts: Sequence[ProgramNode], variables: ChainMap[str, int | None], *, prove: bool = False) -> None:
-    nonlocal fuel
+  def trip(stmt: ProgramNode, local: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray] | None:
+    rng = stmt.args[0]
+    start, stop, step = [value(arg, local) for arg in rng.args]
+    if (
+      start is None
+      or stop is None
+      or step is None
+      or not np.all(step == 1)
+      or references(rng.args[1]) & mutations(stmt)
+      or references(rng.args[2]) & mutations(stmt)
+      or stmt.attrs.get("exit_var")
+      or "vector_helper" in stmt.attrs
+    ):
+      return None
+    if any(a.dtype.kind != "i" or np.any((a < -(1 << 40)) | (a > 1 << 40)) for a in (start, stop)):
+      return None
+    start, stop = (np.asarray(a, dtype=np.int64) for a in (start, stop))
+    return start, np.maximum(stop - start, 0)
+
+  def forget(stmt: ProgramNode, local: dict[str, np.ndarray]) -> None:
+    for name in mutations(stmt):
+      local.pop(name, None)
+
+  def skip(stmt: ProgramNode, local: dict[str, np.ndarray]) -> None:
+    for name in references(stmt):
+      pending.pop(name, None)
+    forget(stmt, local)
+
+  def run(stmts: Sequence[ProgramNode], local: dict[str, np.ndarray], width: int = 1, writes: dict[str, list[np.ndarray]] | None = None) -> None:
+    nonlocal budget
     for stmt in stmts:
-      if prove and not unwritten:
+      if not pending:
         return
-      fuel -= 1
-      if fuel <= 0:
-        raise _UnknownAccess
       if stmt.op == ProgramOp.FOR:
-        rng, *body = stmt.args
-        at = value(rng.args[0], variables)
-        if at is None:
-          raise _UnknownAccess
-        while True:
-          stop = value(rng.args[1], variables)
-          if stop is None:
-            raise _UnknownAccess
-          if at >= stop:
-            break
-          inside = variables.new_child({rng.attrs["name"]: at})
-          run(body, inside, prove=prove)
-          if prove and not unwritten:
-            break
-          step = value(rng.args[2], inside)
-          if step is None or step <= 0:
-            raise _UnknownAccess
-          at += step
+        domain = trip(stmt, local)
+        if domain is None:
+          skip(stmt, local)
+          continue
+        start, count = domain
+        axis = stmt.args[0].attrs["name"]
+        if count.ndim == 0 and count == 1:
+          local[axis] = start
+          run(stmt.args[1:], local, width, writes)
+          local.pop(axis, None)
+          continue
+        count = np.broadcast_to(count, (width,))
+        total = int(count.sum())
+        if not total:
+          continue
+        budget -= total
+        if total > 1 << 18 or budget < 0:
+          skip(stmt, local)
+          continue
+        # The batch reads the state at entry. Its stores become visible to later statements
+        # only once every iteration has run. Locally assigned indices are private to each lane.
+        forget(stmt, local)
+        parent = np.repeat(np.arange(width), count)
+        inner = {name: data if data.ndim == 0 else data[parent] for name, data in local.items()}
+        first = np.cumsum(count) - count
+        inner[axis] = np.broadcast_to(start, (width,))[parent] + (np.arange(total) - first[parent])
+        batch = {} if writes is None else writes
+        run(stmt.args[1:], inner, total, batch)
+        if writes is None:
+          for name, indices in batch.items():
+            if name in pending:
+              for at in indices:
+                pending[name][at] = True
       elif stmt.op == ProgramOp.IF:
-        flag, yes, no = stmt.args
-        condition = value(flag, variables)
-        if condition is None:
-          raise _UnknownAccess
-        run((yes if condition else no).args, variables.new_child(), prove=prove)
+        flag = value(stmt.args[0], local)
+        if flag is None or not (np.all(flag) or not np.any(flag)):
+          skip(stmt, local)
+        else:
+          run(stmt.args[1 if np.any(flag) else 2].args, local, width, writes)
       elif stmt.op == ProgramOp.ASSIGN:
+        data = value(stmt.args[0], local)
         target = stmt.attrs["target"]
-        stored = value(stmt.args[0], variables)
-        scope = variables.maps[0] if stmt.attrs.get("declare") else next((scope for scope in variables.maps if target in scope), None)
-        if scope is None:
-          raise _UnknownAccess
-        scope[target] = stored
-      elif stmt.op == ProgramOp.BUFFER:
-        if "values" in stmt.attrs and not stmt.dtype.is_floating:
-          constants[stmt.attrs["name"]] = stmt.attrs["values"]
+        local.pop(target, None)
+        if data is not None and stmt.attrs.get("declare"):
+          local[target] = data.astype(stmt.dtype.numpy(), copy=False)
       elif stmt.op == ProgramOp.STORE:
         view, rhs = stmt.args
         name = view.attrs["buffer"]
-        at, stored = value(view.args[0], variables), value(rhs, variables)
-        if at is not None and prove and name in unwritten:
-          unwritten[name].discard(at)
-          if not unwritten[name]:
-            del unwritten[name]
-            dead.add(candidates[name][1])
-        if not view.dtype.is_floating:
-          memory = integers.setdefault(name, {})
-          if at is None:
-            memory.clear()
-          elif stored is None:
-            memory.pop(at, None)
+        at, data = value(view.args[0], local), value(rhs, local)
+        if name in pending:
+          if at is None or not _in_buffer(at, len(pending[name])):
+            del pending[name]
+          elif writes is None:
+            pending[name][at] = True
           else:
-            memory[at] = stored
+            writes.setdefault(name, []).append(at)
+        if name in scalars:
+          local.pop(name, None)
+          if at is not None and data is not None and np.all(at == 0):
+            local[name] = data.astype(view.dtype.numpy(), copy=False)
       else:
-        raise _UnknownAccess
+        skip(stmt, local)
 
-  try:
-    initializers = {stmt for _, stmt in candidates.values()}
-    variables: ChainMap[str, int | None] = ChainMap()
-    run([stmt for stmt in prefix if stmt not in initializers and relevant(stmt)], variables)
-    run((loop,), variables, prove=True)
-  except _UnknownAccess:
-    pass
+  # A fill may be observed by hoisted code before the loop. Also collect immutable integer
+  # tables, including tables materialized by a single static store loop before the carry.
+  loop_writes = mutations(loop)
+  fills = {fill: name for name, (_, fill) in candidates.items()}
+  seen_fills: set[str] = set()
+  for stmt in prefix:
+    if stmt.op == ProgramOp.BUFFER:
+      name = stmt.attrs["name"]
+      if not stmt.dtype.is_floating:
+        if "values" in stmt.attrs:
+          tables[name] = np.asarray(stmt.attrs["values"], dtype=stmt.dtype.numpy())
+        elif stmt.attrs["shape"] == (1,):
+          scalars.add(name)
+      continue
+    for name in references(stmt) & seen_fills:
+      pending.pop(name, None)
+    if stmt in fills:
+      seen_fills.add(fills[stmt])
+    for name in mutations(stmt):
+      tables.pop(name, None)
+    if stmt.op == ProgramOp.FOR and len(stmt.args) == 2 and stmt.args[1].op == ProgramOp.STORE:
+      view, rhs = stmt.args[1].args
+      name = view.attrs["buffer"]
+      if not view.dtype.is_floating and name not in loop_writes and (domain := trip(stmt, {})) is not None:
+        start, count = domain
+        if 0 < count <= 1 << 18:
+          local = {stmt.args[0].attrs["name"]: np.arange(int(start), int(start + count))}
+          at, data = value(view.args[0], local), value(rhs, local)
+          if at is not None and data is not None and np.array_equal(at, np.arange(int(count))):
+            tables[name] = np.broadcast_to(data, at.shape).astype(view.dtype.numpy(), copy=True)
+
+  domain = trip(loop, {})
+  if not pending or domain is None or any(n.op == ProgramOp.BREAK_IF for n in p.walk_program(loop)):
+    return dead
+  start, count = domain
+  if count > 1 << 14:
+    return dead
+  for step in range(int(start), int(start + count)):
+    run(loop.args[1:], {loop.args[0].attrs["name"]: np.asarray(step)})
+    for name, written in tuple(pending.items()):
+      if written.all():
+        dead.add(candidates[name][1])
+        del pending[name]
+    if not pending:
+      break
   return dead
+
+
+def _in_buffer(at: np.ndarray, size: int) -> bool:
+  return at.dtype.kind in "iu" and 0 <= at.min() and at.max() < size
+
+
+def _covered(written: np.ndarray, at: np.ndarray | None) -> bool:
+  if at is None or not _in_buffer(at, len(written)):
+    return False
+  return bool(written[at.min() : at.max() + 1].all() or written[at].all())
 
 
 def _passthrough(graph: RangeGraph, slot: int) -> int | None:
