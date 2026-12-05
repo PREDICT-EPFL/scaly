@@ -695,7 +695,8 @@ def test_mapped_scatter_zeros_interleaved_lanes(range_ir, monkeypatch, tmp_path,
 
   @sc.function(sc.arg("x", (2, 3)), outputs=sc.arg("y", size))
   def scatter(x):
-    return sc.segment_sum(x[1], x[0].cast(dtypes.int64), size).block()
+    # Scaling keeps the scatter result in lane scratch rather than in the output it would be written into.
+    return (sc.segment_sum(x[1], x[0].cast(dtypes.int64), size) * 2.0).block()
 
   @sc.function(sc.arg("x", (stages, 2, 3)), outputs=sc.arg("y", (stages, size)))
   def mapped_scatter(x):
@@ -708,7 +709,7 @@ def test_mapped_scatter_zeros_interleaved_lanes(range_ir, monkeypatch, tmp_path,
   expected = np.zeros((stages, size))
   np.add.at(expected, (np.arange(stages)[:, None], indices), values[:, 1])
   actual = _evaluate(function, values, stages * size)
-  np.testing.assert_array_equal(actual[: stages * size].reshape(stages, size), expected)
+  np.testing.assert_array_equal(actual[: stages * size].reshape(stages, size), 2.0 * expected)
   np.testing.assert_array_equal(actual[stages * size :], 8765.0)
   nodes = list(walk_program(module.program))
   assert any(
