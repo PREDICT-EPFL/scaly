@@ -169,6 +169,25 @@ def test_a_fill_mode_update_runs_in_place_and_matches_numpy(update: str, range_i
   np.testing.assert_array_equal(fn(initial, ks), _np_scanned(update, initial, ks))
 
 
+@sc.function(sc.arg("carry", 5), sc.arg("at", sc.TensorType((5,), sc.dtypes.int64)), name="shift")
+def shift(carry, at):
+  return sc.index_set(carry, at, carry + 1.0)
+
+
+@sc.function(sc.arg("x", 5), sc.arg("at", sc.TensorType((5,), sc.dtypes.int64)), name="shift_scan")
+def shift_scan(x, at):
+  return sc.scan(shift, x, (sc.broadcast(at),), length=2)[0]
+
+
+@needs_cc
+def test_a_scatter_whose_values_read_its_carry_keeps_the_values_before_it(range_ir) -> None:
+  x, at = np.arange(1.0, 6.0), np.roll(np.arange(5), -1)
+  expected = x.copy()
+  for _ in range(2):
+    expected[at] = expected + 1.0
+  np.testing.assert_array_equal(shift_scan(x, at), expected)
+
+
 def test_two_in_place_scans_of_one_body_share_its_procedure(range_ir) -> None:
   prog = lower_function_range(_scanned("add", calls=2))
   assert sum(proc.attrs["name"].startswith("bump") for proc in prog.args) <= 1

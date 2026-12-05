@@ -386,8 +386,15 @@ class _Rangeify:
           )
           proved = carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True, sparse=True)
           if runtime:
-            static = lambda chain: any(link.op == ExprOp.SCATTER and link.args[1].value is not None for link in chain)  # noqa: E731
-            proved = {j: "static" if not isinstance(c, str) and static(c) else c for j, c in proved.items()}
+            # Range IR reads a scatter's values inside its own write loop, so the values may read the
+            # carry only for a single update, and a static scatter pulls back over the whole carry.
+            unsafe = lambda link: (
+              link.op == ExprOp.SCATTER
+              and (  # noqa: E731
+                link.args[1].value is not None or link.args[2].size > 1 and link.args[0] in topo((link.args[2],))
+              )
+            )
+            proved = {j: "unsafe" if not isinstance(c, str) and any(map(unsafe, c)) else c for j, c in proved.items()}
           return proved
 
         proved = chains(node, n_carry, trajectories, False) if n_carry else {}
