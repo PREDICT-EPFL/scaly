@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from typing import Any
 import os
 import sys
 from pathlib import Path
@@ -111,7 +112,12 @@ def _route_range_ir(monkeypatch: pytest.MonkeyPatch, width: str | None = None) -
   monkeypatch.setattr(aot, "lower_function", lower)
   # A test that lowers the default lowering's static-loop budget lowers Range IR's with it.
   target = range_ir.ScheduleTarget
-  monkeypatch.setattr(range_ir, "ScheduleTarget", lambda **kwargs: target(**{"unroll_budget": calls.STATIC_LOOP_BUDGET, **kwargs}))
+
+  def budgeted(**kwargs: Any) -> Any:
+    kwargs.setdefault("unroll_budget", calls.STATIC_LOOP_BUDGET)
+    return target(**kwargs)
+
+  monkeypatch.setattr(range_ir, "ScheduleTarget", budgeted)
   if width is not None:
     native = jit.native_recipe
 

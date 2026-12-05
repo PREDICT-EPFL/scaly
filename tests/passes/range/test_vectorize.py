@@ -549,7 +549,7 @@ def test_a_mapped_body_with_a_contraction_vectorizes_its_batch(range_ir):
     return (w @ hidden).block()
 
   @sc.function(sc.arg("X", (8, 256)), sc.arg("w", (4, 256)), outputs=sc.arg("Y", (8, 4)))
-  def cars(X, w):
+  def cars(X: sc.Expr, w: sc.Expr) -> sc.Expr:
     return sc.vmap(layer, 8)(X, sc.broadcast(w))
 
   nodes = walk_program(render_c_module(cars, lanes=4).program)

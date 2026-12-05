@@ -657,7 +657,7 @@ def test_mapped_runtime_weights_block_four_output_rows(isolated_cache, range_ir)
     return (w @ x).block()
 
   @sc.function(sc.arg("X", (64, 512)), sc.arg("w", (12, 512)), outputs=sc.arg("Y", (64, 12)))
-  def mapped(X, w):
+  def mapped(X: sc.Expr, w: sc.Expr) -> sc.Expr:
     return sc.vmap(layer, 64)(X, sc.broadcast(w))
 
   (reduction,) = _reductions(render_c_module(mapped, lanes=4).program.args[-1])
