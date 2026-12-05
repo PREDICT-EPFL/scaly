@@ -28,7 +28,7 @@ Promoted-scan reassociation (example 3) is already covered by `test_trisolve_bac
 | A. `scalarize` | 1, 2 | implementer | `passes/range/expand.py` → `scalarize.py`, `passes/range/__init__.py`, `_unroll` and its imports in `passes/range/schedule.py`, `ir/range.py`, `ir/range_spec.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py` | running since 2026-12-05 11:50 UTC, delegated thread "Range IR scalarize before schedule", branch reported on completion |
 | B. Vector `SELECT` | 3 (second bullet) | implementer | `codegen/c.py`, `passes/program/vector.py`, the floating `SELECT` clause of `eligible()` in `schedule.py`, `tests/codegen/` | running since 2026-12-05 11:52 UTC, delegated thread "Range IR vector SELECT", branch reported on completion |
 | C. Scheduler rules | 3, 4, 5 | implementer, after A and B merge | `passes/range/schedule.py`, `passes/range/bufferize.py`, `tests/passes/range/test_{schedule,vectorize,vector_safety,carried}.py` | not started |
-| D. Widths, CI, simplification | 6 | thread | `.github/workflows/ci.yml`, `passes/range/` trims | not started |
+| D. Widths, CI, simplification | 6 | thread | `.github/workflows/ci.yml`, `passes/range/` trims | CI step done; trims after C |
 | Measurements | 1, 5 | thread with `benchmark-study` | `internal/notes/range_ir_scalarize_2026_12/` | not started |
 
 Shared contract between A, B and C: after `scalarize`, no `RANGE` has `AxisType.UNROLL` and no
@@ -44,6 +44,10 @@ keeps its meaning (set by `scalarize`) until C decides whether `schedule` still 
    order 12 (Cholesky, positive definite solve) and 10 (`LDL^T`, symmetric solve), loops at 18 and 15.
    Alternative: pin the new budget's exact boundaries.
 3. `tests/passes/range/test_expand.py` moves to `test_scalarize.py` with its module.
+4. CI's `--range-ir` step gains `tests/ad` and `tests/codegen/test_extrema.py` (reductions are in
+   `tests/passes/lowering/test_reduce.py`, already there). The two-lane run covers the scheduling
+   files only (`tests/passes/lowering`, `tests/passes/range`, `tests/codegen/test_{vectors,vmap,extrema}.py`),
+   2.5 minutes on four workers on la015. Alternative: the whole Range IR file set at two lanes.
 
 ## Left out
 
