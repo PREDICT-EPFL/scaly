@@ -28,7 +28,7 @@ Promoted-scan reassociation (example 3) is already covered by `test_trisolve_bac
 | Tests | all | thread | `conftest.py`, tests | done |
 | A. `scalarize` | 2 | implementer | `passes/range/expand.py` → `scalarize.py`, `passes/range/__init__.py`, `_unroll` and its imports in `passes/range/schedule.py`, `ir/range.py`, `ir/range_spec.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py` | merged (`73cb5b16`, `d40f930c`) |
 | B. Vector `SELECT` | 3 (second bullet) | implementer | `codegen/c.py`, `passes/program/vector.py`, the floating `SELECT` clause of `eligible()` in `schedule.py`, `tests/codegen/` | merged (`a1a8986f`) |
-| A2. PIQP lowering | 1 | implementer | `passes/range/{scalarize,rangeify,inline_stores,__init__}.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py`, `internal/notes/range_ir_piqp_2026_12/` | running since 2026-12-05, delegated thread "Range IR PIQP lowering time" |
+| A2. PIQP lowering | 1 | implementer | `passes/range/{scalarize,rangeify,inline_stores,__init__}.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py`, `internal/notes/range_ir_piqp_2026_12/` | merged (`a55c51ae`); C size still above the default lowering's, see Open risk |
 | C. Scheduler rules | 3, 4, 5 | implementer | `passes/range/schedule.py`, minimal `passes/range/bufferize.py` (#582 rewrites it), `tests/passes/range/test_{schedule,vectorize,vector_safety,carried}.py`, `internal/notes/range_ir_scheduler_2026_12/` | running since 2026-12-05, delegated thread "Range IR scheduler rules" |
 | D. Widths, CI, simplification | 6 | thread | `.github/workflows/ci.yml`, `passes/range/` trims | CI step done; trims after C |
 | Measurements | 1, 5 | thread with `benchmark-study` | `internal/notes/range_ir_scalarize_2026_12/` | not started |
@@ -68,6 +68,14 @@ keeps its meaning (set by `scalarize`) until C decides whether `schedule` still 
 Example 5 (Unbumpercars C = 8 within 5% of main) was 3.4× slower after #570 (1,370 µs against
 402 µs). The maintainer wants no decision on it yet: if part C cannot close the gap, consult the
 big-picture reviewer through `cross-review` on what to do before asking the maintainer again.
+
+Example 1 after A2 (loaded machine, load 11–38; the thread repeats it under the lock): lowering-time
+ratios 2.40× (15 sparse), 1.42× (15 dense), 1.71× (40 sparse), 1.18× (40 dense); Range IR C is 834,492,
+609,088, 674,067 and 618,910 bytes against 504,262, 484,599, 515,129 and 492,815. A2 places the
+remaining bytes in inline carried and solver bodies (named stage procedures, #562) and carry and layout
+copies (#561). Both lowerings solve in 10 iterations; `x` differs by at most 1.93e-11, first at the
+last-stage Cholesky pivot, where Range IR sums a dot product in four accumulators. Ask the big-picture
+reviewer, with example 5, whether the C-size pin waits for #561 and #562.
 
 ## Left out
 
