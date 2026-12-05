@@ -12,7 +12,7 @@ from scaly.ir import range as r
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.range_spec import spec_expanded, verify_range
 from scaly.ir.types import dtypes
-from scaly.passes.range.expand import expand_unroll
+from scaly.passes.range.scalarize import scalarize
 from scaly.passes.range.schedule import ScheduleTarget, schedule
 from scaly.passes.range import symbolic
 from scaly.passes.program.vector import LaneBuilder
@@ -26,7 +26,7 @@ from tests.linalg.test_symbolic import _banded
 def test_an_empty_unroll_store_stays_an_empty_write() -> None:
   axis = r.range_(1, r.Dense(0), axis_type=r.AxisType.UNROLL)
   root = r.store(r.param("y", 1, dtypes.float64, "output"), axis, r.const(2.0, dtypes.float64), (axis,))
-  (expanded,) = expand_unroll(r.RangeGraph((), (), (root,))).stores
+  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores
   verify_range((expanded,), spec_expanded)
   assert r.domain_of(expanded.args[3]) == r.Dense(0)
 
@@ -35,7 +35,7 @@ def test_an_unreachable_empty_table_read_is_not_evaluated() -> None:
   data = r.table(np.empty(0, dtype=np.float64))
   value = r.alu(ProgramOp.SELECT, r.const(False, dtypes.bool_), r.index(data, 0), r.const(3.0, dtypes.float64))
   root = r.store(r.param("y", 1, dtypes.float64, "output"), r.const(0), value, ())
-  (expanded,) = expand_unroll(r.RangeGraph((), (), (root,))).stores
+  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores
   assert expanded.args[2] is r.const(3.0, dtypes.float64)
 
 
@@ -44,7 +44,7 @@ def test_a_compressed_unroll_waits_for_its_outer_point() -> None:
   inner = r.range_(2, r.Compressed((0, 2, 2, 3)), outer, axis_type=r.AxisType.UNROLL)
   value = r.reduce("add", r.index(r.table(np.array([1.0, 2.0, 4.0])), inner), (inner,))
   root = r.store(r.param("y", 3, dtypes.float64, "output"), outer, value, (outer,))
-  (expanded,) = expand_unroll(r.RangeGraph((), (), (root,))).stores
+  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores
   verify_range((expanded,), spec_expanded)
   values = []
   while expanded.op == r.RangeOp.STORE:
@@ -59,7 +59,7 @@ def test_a_long_store_chain_keeps_its_earlier_writes() -> None:
   for at in range(1, 1501):
     source = r.store(source, r.const(at), r.const(float(at), dtypes.float64), ())
   root = r.store(r.param("y", 1, dtypes.float64, "output"), r.const(0), r.index(source, 0), ())
-  (expanded,) = expand_unroll(r.RangeGraph((), (), (root,))).stores
+  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores
   assert expanded.args[2] is r.index(x, 0)
 
 
@@ -68,7 +68,7 @@ def test_a_constant_zero_mask_expands_even_when_the_axis_fits_vectors() -> None:
   x = r.param("x", 8, dtypes.float64, "input")
   value = r.alu(ProgramOp.SELECT, axis < 3, r.index(x, axis), r.const(0.0, dtypes.float64))
   root = r.store(r.param("y", 8, dtypes.float64, "output"), axis, value, (axis,))
-  (expanded,) = expand_unroll(schedule(r.RangeGraph((), (), (root,)), ScheduleTarget(vector_width=4), names=NameScope())).stores
+  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget(vector_width=4)).stores
   verify_range((expanded,), spec_expanded)
   assert all(not n.args[3:] for n in r.toposort((expanded,)) if n.op == r.RangeOp.STORE)
 
@@ -88,7 +88,7 @@ def test_casting_shared_float_values_keeps_integer_folding_linear(monkeypatch) -
     return key(node)
 
   monkeypatch.setattr(symbolic, "_key", counted)
-  expanded = expand_unroll(r.RangeGraph((), (), (root,))).stores
+  expanded = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores
   verify_range(expanded, spec_expanded)
   assert visits <= 4 * len(r.toposort((root,)))
 
@@ -139,6 +139,9 @@ def test_scalarize_leaves_only_rolled_ranges_for_schedule() -> None:
   for name in ("scalarize", "schedule"):
     verify_range(r.RangeGraph((), (), tuple(seen[name])), spec_expanded)
     assert not any(n.op == r.RangeOp.CARRIED_LOOP for n in r.toposort(seen[name]))
+  scalar = seen["scalarize"]
+  lower_function_range(run, vector_width=1, observe_range=seen.__setitem__)
+  assert seen["scalarize"] == scalar
 
 
 def test_the_budget_counts_reduction_work_at_every_output_point() -> None:
@@ -149,7 +152,7 @@ def test_the_budget_counts_reduction_work_at_every_output_point() -> None:
     value = r.alu(ProgramOp.SIN, value)
   value = r.alu(ProgramOp.SELECT, inner < 15, value, r.const(0.0, dtypes.float64))
   root = r.store(r.param("y", 3, dtypes.float64, "output"), outer, r.reduce("add", value, (inner,)), (outer,))
-  (scheduled,) = schedule(r.RangeGraph((), (), (root,)), ScheduleTarget(vector_width=4, scalarize_budget=200), names=NameScope()).stores
+  (scheduled,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget(scalarize_budget=200)).stores
   assert scheduled.args[3].attrs["axis_type"] == r.AxisType.LOOP
   assert scheduled.args[2].args[2].attrs["axis_type"] == r.AxisType.REDUCE
 
@@ -173,11 +176,13 @@ def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
     inner = r.range_(2, r.Dense(cols), axis_type=r.AxisType.REDUCE)
     value = r.alu(ProgramOp.MUL, r.index(source, outer * cols + inner), r.const(2.0, dtypes.float64))
     root = r.store(r.param("y", rows, dtypes.float64, "output"), outer, r.reduce("add", value, (inner,)), (outer,))
-    (scheduled,) = schedule(r.RangeGraph((), (), (root,)), ScheduleTarget(vector_width=1), names=NameScope()).stores
-    assert not any(n.attrs.get("axis_type") == r.AxisType.UNROLL for n in r.toposort((scheduled,)))
+    (scheduled,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores
+    verify_range((scheduled,), spec_expanded)
+    assert scheduled.args[3].attrs["axis_type"] == r.AxisType.LOOP
+    assert scheduled.args[2].args[2].attrs["axis_type"] == r.AxisType.REDUCE
 
   forced = r.RangeGraph((), (), (root,), lowering="scalar")
-  assert any(n.op == r.RangeOp.CALL for n in r.toposort(expand_unroll(schedule(forced, ScheduleTarget(vector_width=1), names=NameScope())).stores))
+  assert any(n.op == r.RangeOp.CALL for n in r.toposort(scalarize(forced, ScheduleTarget(vector_width=1)).stores))
 
 
 def test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit(tmp_path) -> None:
@@ -194,7 +199,7 @@ def test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit(tmp_
     else:
       value = r.alu(ProgramOp.SIN, r.index(x, axis))
     root = r.store(y, axis, value, (axis,))
-    (expanded,) = expand_unroll(schedule(r.RangeGraph((), (), (root,)), ScheduleTarget(vector_width=1), names=NameScope())).stores
+    (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget(vector_width=1)).stores
     verify_range((expanded,), spec_expanded)
     assert bool(expanded.args[3:]) == (size > 2048)
     params = [p.buffer("x", dtypes.float64, (size,)), p.buffer("y", dtypes.float64, (size,))]
@@ -229,7 +234,7 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   )
   axis = r.range_(6, r.Dense(2048))
   root = r.store(r.param("y", 2048, dtypes.float64, "output"), axis, r.index(call, axis), (axis,))
-  (expanded,) = expand_unroll(schedule(r.RangeGraph((), (), (root,)), ScheduleTarget(vector_width=1), names=NameScope())).stores
+  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget(vector_width=1)).stores
   verify_range((expanded,), spec_expanded)
   (call,) = [n for n in r.toposort((expanded,)) if n.op == r.RangeOp.CALL]
   assert [bool(g.stores[0].args[3:]) for g in call.attrs["branches"]] == [False, False, False, False, True]
@@ -279,8 +284,9 @@ def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
     root = r.store(y, out, r.index(call, out), (out,))
     roots.append(root)
     params.extend((p.buffer(f"x{j}", dtypes.float64, (12,)), p.buffer(f"y{j}", dtypes.float64, (12,))))
-  scheduled = schedule(r.RangeGraph((), (), tuple(roots), auto_scalarize=False), ScheduleTarget(vector_width=4), names=NameScope())
-  expanded = expand_unroll(scheduled).stores
+  target = ScheduleTarget(vector_width=4)
+  scalar = scalarize(r.RangeGraph((), (), tuple(roots), auto_scalarize=False), target)
+  expanded = schedule(scalar, target, names=NameScope()).stores
   verify_range(expanded, spec_expanded)
   maps = [n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL]
   assert [n.attrs["range"].attrs["axis_type"] for n in maps] == [r.AxisType.VECTOR] * 8 + [r.AxisType.LOOP]
@@ -298,7 +304,7 @@ def test_index_folding_keeps_a_loaded_reduction_range_bound() -> None:
   inner = r.range_(2, r.Carried(8, trip=True), trip, axis_type=r.AxisType.REDUCE)
   value = r.reduce("add", r.index(r.param("x", 9, dtypes.float64, "input"), inner + 1), (inner,))
   root = r.store(r.param("y", 2, dtypes.float64, "output"), outer, value, (outer,))
-  verify_range(expand_unroll(r.RangeGraph((), (), (root,))).stores, spec_expanded)
+  verify_range(scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores, spec_expanded)
 
 
 def test_a_compressed_unroll_keeps_a_runtime_call_as_a_read() -> None:
@@ -313,7 +319,7 @@ def test_a_compressed_unroll_keeps_a_runtime_call_as_a_read() -> None:
   inner = r.range_(2, r.Compressed((0, 2, 3)), outer, axis_type=r.AxisType.UNROLL)
   value = r.reduce("add", r.index(call, inner), (inner,), start=r.index(call, 0))
   root = r.store(r.param("y", 2, dtypes.float64, "output"), outer, value, (outer,))
-  expanded = expand_unroll(r.RangeGraph((), (), (root,))).stores
+  expanded = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores
   verify_range(expanded, spec_expanded)
   assert call in r.toposort(expanded)
 

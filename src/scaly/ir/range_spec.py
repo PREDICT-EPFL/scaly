@@ -25,7 +25,7 @@ _REDUCE_AXES = frozenset({AxisType.REDUCE, AxisType.VECTOR, AxisType.UNROLL})
 def verify_range(stores: RangeGraph | Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
   """Topologically check ``stores`` against ``spec_range`` or ``spec``, then check roots and range scope.
 
-  After ``expand_unroll``, ``spec_expanded`` also checks that no ``UNROLL`` range is left.
+  After ``scalarize``, ``spec_expanded`` also checks that no ``UNROLL`` range is left.
 
   A nested graph is checked once, however many results of its call or loop read it.
   """
@@ -433,7 +433,7 @@ spec_range = Spec(
 
 def _expanded(n: RangeNode) -> str | None:
   if n.attrs["axis_type"] == AxisType.UNROLL:
-    return "no UNROLL range is left after expand_unroll"
+    return "no UNROLL range is left after scalarize"
   return None
 
 

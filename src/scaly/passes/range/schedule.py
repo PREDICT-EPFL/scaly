@@ -1,10 +1,4 @@
-"""Pre-bufferization scheduling: each range becomes a vector, scalarized or looped axis for one target.
-
-``schedule`` sees every store's whole nest before bufferization and gives each range its
-``AxisType``: ``VECTOR`` to run it in SIMD lanes, ``UNROLL`` to have ``expand_unroll`` write out its
-points, or a scalar ``LOOP``, ``REDUCE`` or ``CARRIED`` loop. ``ScheduleTarget`` supplies the target
-width and budgets. The scheduler applies its own cost rules.
-"""
+"""Schedule rolled Range IR axes for vector and scalar execution on one target."""
 
 from __future__ import annotations
 
@@ -36,9 +30,7 @@ from ...ir.range import (
 )
 from ...ir.program import ProgramOp
 from ...utils.names import NameScope
-from ..lowering import calls
-from .expand import _Budget, _Buffer, _Dynamic, _Evaluator, _static_loop
-from .symbolic import bounds, combine, flat, is_const, is_table, linear, ranges, simplify, static, stride, substitute, values
+from .symbolic import bounds, combine, flat, is_const, is_table, linear, ranges, simplify, static, stride, substitute
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +40,7 @@ class ScheduleTarget:
   ``vector_width`` is the SIMD width in lanes, ``"auto"`` to let the C compiler's target choose it.
   ``vector_libm`` names the vector math library C may call. ``frame_budget`` is the stack, in bytes,
   that private buffers may take. ``scalarize_budget`` caps the scalar operations a scalarized nest
-  and stores a graph may write out, and ``unroll_budget`` the own arithmetic and result stores of a static carried loop.
+  and stores a graph may write out, and ``unroll_budget`` the arithmetic and result stores of a static carried loop.
   """
 
   vector_width: Literal["auto", 1, 2, 4, 8] = 1
@@ -60,7 +52,7 @@ class ScheduleTarget:
 
 def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
   """``stores`` with each range given the axis type ``target`` favours."""
-  return _contractions(_affine_nests(_vectorize(_unroll(stores, target, templates), target, templates), target), target, names)
+  return _contractions(_affine_nests(_vectorize(stores, target, templates), target), target, names)
 
 
 def _affine_nests(stores: RangeGraph, target: ScheduleTarget) -> RangeGraph:
@@ -321,243 +313,6 @@ def _contractions(stores: RangeGraph, target: ScheduleTarget, names: NameScope) 
     return [rewritten[n] for n in roots]
 
   return graph(stores, False)
-
-
-def _unroll(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[str], RangeGraph] | None) -> RangeGraph:
-  """Select bounded scalar expansion, leaving dense uniform axes for vector scheduling."""
-  graphs: dict[RangeGraph, RangeGraph] = {}
-  growth, work_left = 16384, 65536
-
-  def trips(rng: RangeNode) -> int:
-    domain = domain_of(rng)
-    if isinstance(domain, Compressed):
-      return max((b - a for a, b in zip(domain.ptr, domain.ptr[1:])), default=0)
-    size = length(domain)
-    assert size is not None
-    return size
-
-  def scalar_cost(roots: Sequence[RangeNode]) -> int:
-    pending, seen, cost = [(n, 1) for n in roots], set(), 0
-    while pending:
-      n, count = pending.pop()
-      if (n, count) in seen or n.op in (RangeOp.STORE, RangeOp.INDEX, RangeOp.CALL, RangeOp.CARRIED_LOOP):
-        continue
-      seen.add((n, count))
-      if n.op == RangeOp.REDUCE:
-        nested = count * math.prod(trips(r) for r in n.args[2:])
-        cost += nested
-        pending.extend(((n.args[0], count), (n.args[1], nested)))
-      else:
-        cost += count * isinstance(n.op, ProgramOp)
-        pending.extend((a, count) for a in n.args)
-    return cost
-
-  def graph(g: RangeGraph) -> RangeGraph:
-    if g not in graphs:
-      graphs[g] = run(g)
-    return graphs[g]
-
-  def run(g: RangeGraph) -> RangeGraph:
-    nonlocal growth, work_left
-    roots = (*g.hoisted, *g.stores)
-    order = toposort(roots)
-    hint = g.lowering
-    allowed = hint not in {"block", "opaque"}
-    enabled = allowed and (hint == "scalar" or g.auto_scalarize)
-    width = 4 if target.vector_width == "auto" else target.vector_width
-    callees = {n: templates(n.attrs["callee"]) for n in order if n.attrs.get("pure") and enabled and templates is not None}
-    bounded = {}
-    decisions: dict[tuple, bool] = {}
-    prepared = _Evaluator(_Budget(None), templates=templates, force=True, strict=True)
-    for n in order:
-      if n.op == RangeOp.CARRIED_LOOP and allowed and n.attrs.get("lowering") not in {"block", "opaque"}:
-        budget = None if n.attrs.get("lowering") == "scalar" else min(target.unroll_budget, calls.STATIC_LOOP_BUDGET)
-        key = n.attrs["invocation"], n.args, n.attrs["body"], n.attrs["range"], budget
-        if key not in decisions:
-          decisions[key] = _static_loop(n, budget, prepared=prepared) is not None
-        bounded[n] = decisions[key]
-    scalar_kernel = g.sparse or any(bounded.values()) or any(c.scalar_kernel for c in callees.values())
-    selected: set[RangeNode] = set()
-    frozen = set()
-    for n in order:
-      if n.op == RangeOp.SPARSE_CONTRACT and len(n.args) > 1:
-        frozen.update(r for r in toposort(n.args) if r.op == RangeOp.RANGE)
-      elif n.op == RangeOp.SCATTER_ADD and not static(n.args[1].args[1]):
-        frozen.update(n.args[1].args[3:])
-    work = 0
-    for node in order:
-      if node.op not in (RangeOp.STORE, RangeOp.REDUCE):
-        continue
-      loops = node.args[3 if node.op == RangeOp.STORE else 2 :]
-      count = math.prod(trips(r) for r in loops)
-      if not count:
-        continue
-      scalar = toposort(
-        node.args[1:3] if node.op == RangeOp.STORE else node.args[:2],
-        lambda n: () if n.op in (RangeOp.STORE, RangeOp.INDEX, RangeOp.CALL, RangeOp.CARRIED_LOOP) else n.args,
-      )
-      cost = count * (1 + scalar_cost(node.args[1:3] if node.op == RangeOp.STORE else node.args[:2]))
-      work += cost
-      loop_result = any(bounded.values()) and node.op == RangeOp.STORE and any(bounded.get(n) for n in toposort((node.args[2],)))
-      if not (enabled or allowed and loop_result) or hint != "scalar" and work > target.scalarize_budget:
-        continue
-      candidates = []
-      for rng in loops:
-        if rng in frozen:
-          continue
-        domain = domain_of(rng)
-        if isinstance(domain, Carried) and (domain.trip or domain.cond):
-          continue
-        if isinstance(domain, Compressed) and not static(rng.args[0]):
-          continue
-        n = length(domain)
-        constant_heavy = any(
-          value.op == ProgramOp.SELECT
-          and static(value.args[0])
-          and rng in ranges(value.args[0])
-          and any(is_const(a) and a.attrs["value"] == 0 for a in value.args[1:])
-          or value.op == RangeOp.INDEX
-          and is_table(value.args[0])
-          and rng in ranges(value.args[1])
-          and (value.args[0].dtype.is_integer or (values(value.args[0]) == 0).any())
-          for value in scalar
-        )
-        if (
-          hint == "scalar"
-          or scalar_kernel
-          or constant_heavy
-          or width == 1
-          or isinstance(domain, (SparseSlot, Compressed))
-          or isinstance(domain, Dense)
-          and n is not None
-          and n < width
-        ):
-          candidates.append(rng)
-      if node.op != RangeOp.REDUCE or len(candidates) == len(loops):
-        selected.update(candidates)
-    for r in order:
-      if r in selected and isinstance(domain_of(r), Compressed) and not ranges(r.args[0]) <= selected:
-        selected.remove(r)
-    remaining = target.scalarize_budget
-
-    def accept(evaluator: _Evaluator, stores: int = 0) -> bool:
-      nonlocal remaining, growth, work_left
-      budget = evaluator.budget
-      assert budget.remaining is not None and budget.work is not None
-      # Each probe counts afresh; sharing between accepted expansions can only reduce emission.
-      used = min(remaining, growth) - budget.remaining + budget.stores + stores
-      if used > min(remaining, growth):
-        return False
-      remaining -= used
-      growth -= used
-      work_left = budget.work
-      return True
-
-    expanded_inputs: dict[RangeNode, _Buffer] = {}
-    outputs_by_invocation: dict[str, dict[int, _Buffer]] = {}
-
-    def probe() -> _Evaluator:
-      return _Evaluator(
-        _Budget(None if hint == "scalar" else min(remaining, growth), work=work_left), templates=templates, inline=True, bindings=expanded_inputs
-      )
-
-    accepted: dict[str, bool] = {}
-    rewritten: dict[RangeNode, RangeNode] = {}
-    for node in order:
-      attrs = dict(node.attrs)
-      args = tuple(rewritten[a] for a in node.args)
-      if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
-        if node.op == RangeOp.CARRIED_LOOP:
-          rng = attrs["range"]
-          if bounded.get(node):
-            rng = RangeNode(rng.op, rng.args, {**rng.attrs, "axis_type": AxisType.UNROLL}, dtype=rng.dtype)
-          attrs["range"] = rng
-        for key in ("body", "cond"):
-          if attrs.get(key) is not None:
-            attrs[key] = graph(attrs[key])
-        if "branches" in attrs:
-          attrs["branches"] = tuple(graph(g) for g in attrs["branches"])
-        mapped = node.op == RangeOp.CALL and attrs["kind"] == "loop" and isinstance(domain_of(attrs["range"]), Mapped)
-        if (
-          mapped
-          and enabled
-          and attrs.get("lowering") not in {"block", "opaque"}
-          and (hint == "scalar" or attrs["length"] * (1 + sum(attrs["sizes"])) <= target.scalarize_budget and (width == 1 or attrs["length"] < width))
-        ):
-          rng = attrs["range"]
-          attrs["range"] = RangeNode(rng.op, rng.args, {**rng.attrs, "axis_type": AxisType.UNROLL}, dtype=rng.dtype)
-        candidate = attrs["kind"] == "loop" and attrs["range"].attrs["axis_type"] == AxisType.UNROLL or attrs["kind"] == "call" and enabled
-        if candidate:
-          invocation = attrs["invocation"]
-          if invocation not in accepted:
-            evaluator = probe()
-            evaluator.force = True
-            try:
-              current = RangeNode(node.op, args, attrs, dtype=node.dtype)
-              if node.op == RangeOp.CARRIED_LOOP:
-                outputs = _static_loop(
-                  current,
-                  None,
-                  prepared=_Evaluator(_Budget(None), templates=templates, force=True, strict=True, bindings=expanded_inputs),
-                  probe=evaluator.budget,
-                )
-                if outputs is None:
-                  raise _Dynamic
-                for slot, buf in attrs["outputs"]:
-                  for at in range(buf.attrs["size"]):
-                    evaluator.budget.spend(outputs[slot][at])
-              else:
-                outputs = evaluator.control(current)
-              stores = sum(buf.attrs["size"] for _, buf in attrs["outputs"])
-              evaluator.budget.charge(stores)
-              accepted[invocation] = hint == "scalar" or accept(evaluator, stores)
-              if accepted[invocation]:
-                outputs_by_invocation[invocation] = outputs
-            except _Dynamic:
-              accepted[invocation] = False
-          if accepted[invocation]:
-            attrs["scalarize"] = True
-          elif attrs["kind"] == "loop":
-            attrs["range"] = node.attrs["range"]
-      elif node.op in (RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT) and enabled:
-        evaluator = probe()
-        evaluator.force = True
-        try:
-          current = RangeNode(node.op, args, attrs, dtype=node.dtype)
-          evaluator.array(current)
-          dest = args[attrs.get("result", 0)]
-          while dest.op == RangeOp.STORE:
-            dest = dest.args[0]
-          evaluator.budget.charge(dest.attrs["size"])
-          if hint == "scalar" or accept(evaluator, dest.attrs["size"]):
-            attrs["scalarize"] = True
-        except _Dynamic:
-          pass
-      elif node.op == RangeOp.RANGE and node in selected:
-        attrs.update(axis_type=AxisType.UNROLL, unroll_from=node.attrs["axis_type"])
-      rewritten[node] = RangeNode(node.op, args, attrs, dtype=node.dtype)
-      if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and attrs["invocation"] in outputs_by_invocation:
-        expanded_inputs[rewritten[node]] = outputs_by_invocation[attrs["invocation"]][attrs["output"]]
-    result = [rewritten[root] for root in roots]
-    if selected and hint != "scalar":
-      evaluator = probe()
-      try:
-        for root in result:
-          evaluator.array(root)
-        fits = accept(evaluator)
-      except _Dynamic:
-        fits = False
-      if not fits:
-        restored: dict[RangeNode, RangeNode] = {}
-        for node in order:
-          attrs = rewritten[node].attrs
-          if node in selected:
-            attrs = {**attrs, "axis_type": node.attrs["axis_type"]}
-          restored[node] = RangeNode(node.op, tuple(restored[a] for a in node.args), attrs, dtype=node.dtype)
-        result = [restored[root] for root in roots]
-    return replace(g, hoisted=tuple(result[: len(g.hoisted)]), stores=tuple(result[len(g.hoisted) :]), scalar_kernel=scalar_kernel)
-
-  return graph(stores)
 
 
 def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[str], RangeGraph] | None) -> RangeGraph:

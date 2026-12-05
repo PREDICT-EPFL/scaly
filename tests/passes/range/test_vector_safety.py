@@ -73,7 +73,7 @@ def test_runtime_index_reverse_keeps_inlined_casts_scalar(tmp_path, range_ir):
 def test_shared_store_nests_choose_one_vector_axis(tmp_path):
   from scaly.ir import program as p, range as r
   from scaly.passes.range.bufferize import bufferize
-  from scaly.passes.range.expand import expand_unroll
+  from scaly.passes.range.scalarize import scalarize
   from scaly.passes.range.schedule import ScheduleTarget, schedule
 
   dtype = sc.dtypes.float64
@@ -86,7 +86,9 @@ def test_shared_store_nests_choose_one_vector_axis(tmp_path):
   total = r.reduce("add", r.index(x, i * 5 + k), (k,))
   updated = r.store(initial, position, total, (i, j))
   root = r.store(y, position, r.index(updated, position), (i, j))
-  stages = expand_unroll(schedule(r.RangeGraph((), (), (root,), auto_scalarize=False), ScheduleTarget(vector_width=4), names=NameScope())).stores
+  target = ScheduleTarget(vector_width=4)
+  graph = scalarize(r.RangeGraph((), (), (root,), auto_scalarize=False), target)
+  stages = schedule(graph, target, names=NameScope()).stores
   params = [p.buffer("x", dtype, (45,)), p.buffer("y", dtype, (81,))]
   statements = bufferize(stages, (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
   program = p.program([p.proc("kernel", params, statements)])
