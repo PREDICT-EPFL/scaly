@@ -26,6 +26,7 @@ from ...ir.range import (
   RangeGraph,
   RangeNode,
   RangeOp,
+  SparseSlot,
   const,
   domain_of,
   length,
@@ -1050,7 +1051,7 @@ def _passthrough(graph: RangeGraph, slot: int) -> int | None:
 
 def _offset(position: RangeNode, at: RangeNode, loops: Sequence[RangeNode], size: int) -> int | None:
   """The constant ``c`` with ``position == at + c``, when ``at`` runs over ``0..size-1`` once in row-major order of ``loops``."""
-  if not all(isinstance(domain_of(r), Dense) for r in loops):
+  if not all(isinstance(domain_of(r), (Dense, SparseSlot)) for r in loops):
     return None
   terms, start = linear(at)
   written, offset = linear(position)

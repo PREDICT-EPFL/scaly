@@ -383,3 +383,22 @@ def test_replacement_carry_keeps_its_initial_value_only_if_it_can_take_zero_step
   x = np.arange(64, dtype=float)
   np.testing.assert_array_equal(retry(x, np.array(True)), x * x + 1.0)
   np.testing.assert_array_equal(retry(x, np.array(False)), x * x + 1.0 if known_first_step else np.zeros(64))
+
+
+@needs_cc
+def test_overwritten_sparse_carry_needs_no_initial_fill(range_ir) -> None:
+  from scipy import sparse
+
+  @sc.function(sc.arg("previous", _LDL_TYPE), sc.arg("x", _LDL_TYPE), name="overwrite_sparse_step")
+  def step(previous, x):
+    return (x * x).block()
+
+  @sc.function(sc.arg("x", _LDL_TYPE, layout="csr"), outputs=sc.arg("out", _LDL_TYPE, layout="csr"), name="overwrite_sparse")
+  def overwrite_sparse(x):
+    initial = sc.pack(sc.const(np.zeros(_LDL_PATTERN.nnz)), _LDL_PATTERN)
+    return sc.scan(step, initial, (sc.broadcast(x),), length=3)[0]
+
+  assert not _bulk_stores(main_proc(lower_function_range(overwrite_sparse)), ProgramOp.CONST_FLOAT, _LDL_PATTERN.nnz)
+  result = overwrite_sparse(sparse.csr_array(_LDL_LOWER))
+  assert isinstance(result, sparse.csr_array)
+  np.testing.assert_array_equal(result.toarray(), _LDL_LOWER**2)
