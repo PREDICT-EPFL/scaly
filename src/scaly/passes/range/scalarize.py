@@ -41,6 +41,7 @@ _ARITH: Arith[RangeNode] = Arith(
   build=lambda op, args, n: RangeNode(ProgramOp(op), args, dtype=n.dtype),
 )
 _REDUCTION_OPS = {"add": ProgramOp.ADD, "sub": ProgramOp.SUB, "max": ProgramOp.MAXIMUM, "min": ProgramOp.MINIMUM}
+_WORK_LIMIT = 65536
 
 
 class _Dynamic(Exception):
@@ -50,7 +51,7 @@ class _Dynamic(Exception):
 @dataclass
 class _Budget:
   remaining: int | None
-  work: int | None = 65536
+  work: int | None = _WORK_LIMIT
   seen: set[RangeNode] = field(default_factory=set)
 
   def charge(self, amount: int) -> None:
@@ -383,7 +384,7 @@ def _store_cost(position: RangeNode, value: RangeNode, loops: Sequence[RangeNode
 
 def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
   """Expand small store nests and statically evaluable loops into shared scalar expressions."""
-  growth, work_left = 16384, 65536
+  growth, work_left = 16384, _WORK_LIMIT
   effects: dict[RangeNode, bool] = {}
 
   def effectful(root: RangeNode) -> bool:
