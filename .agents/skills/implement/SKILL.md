@@ -16,10 +16,10 @@ reasons behind this procedure. Read the tracker through `inspect-issues` and cha
 `update-issues`.
 
 This skill names roles, not models: **the implementer** (writes delegated parts), **the reviewer
-for taste**, **the second reviewer for taste**, **the reviewer for prose** and **the reviewer for
-bugs**. Your maintainer's private instructions say which model fills each, on which machine work
-runs, and when to stop starting agents because of usage limits. If they name no model for a role
-you need, ask once.
+for taste**, **the second reviewer for taste**, **the reviewer for prose**, **the reviewer for
+bugs** and **the big-picture reviewer**. Your maintainer's private instructions say which model
+fills each, on which machine work runs, and when to stop starting agents because of usage limits.
+If they name no model for a role you need, ask once.
 
 Invoking this skill authorizes committing, pushing the issue's branch, opening and updating its
 pull request, delegating parts, and updating the issue. It does not authorize merging or queueing
@@ -204,10 +204,14 @@ regenerates them. No other failure is acceptable there.
    Commit raw measurements, scripts and the snapshot audit under `internal/notes/<topic>_<date>/`.
 6. **Review.** Commit and push everything first: a reviewer reads the committed diff and sees
    nothing else. Then run `cross-review`, giving it the issue, the diff, and `PLAN.md` or, without
-   one, your decisions and left-out items.
+   one, your decisions and left-out items (plus the milestone name, active design document path
+   and measurement/emitted-C paths when a big-picture review applies). If the big-picture review
+   returns `escalate`, keep the pull request in draft and surface the evidence to the maintainer
+   instead of redesigning autonomously.
 7. **Hand over.** Check once more that no other pull request that regenerates the snapshots has
    become ready in the meantime. Delete `PLAN.md` in the last commit, write the description below,
-   and mark the pull request ready. Check that the issue's status is now In review.
+   and mark the pull request ready (unless an `escalate` verdict holds it in draft). Check that
+   the issue's status is now In review.
 
 ## 7. The description
 
@@ -223,8 +227,8 @@ order:
    "None" when there were none.
 4. **Left out.** Each item with its reason and its owner. The maintainer may refuse any of them.
    "None" when nothing was.
-5. **Review.** The line from `cross-review`, the points it left open, and anything a reviewer
-   could not check.
+5. **Review.** The line from `cross-review`, any `update-downstream` or `escalate` items from
+   the big-picture review, the points left open, and anything a reviewer could not check.
 6. **Measurements**, when the issue asked for them.
 7. `Closes #N`, or `Part of #N` for a part that lands early.
 
