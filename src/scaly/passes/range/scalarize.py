@@ -384,6 +384,21 @@ def _store_cost(position: RangeNode, value: RangeNode, loops: Sequence[RangeNode
 def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
   """Expand small store nests and statically evaluable loops into shared scalar expressions."""
   growth, work_left = 16384, 65536
+  effects: dict[RangeNode, bool] = {}
+
+  def effectful(root: RangeNode) -> bool:
+    def dependencies(node: RangeNode) -> tuple[RangeNode, ...]:
+      if node.op not in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+        return node.args
+      attrs = node.attrs
+      nested = (*attrs.get("branches", ()), attrs.get("body"), attrs.get("cond"))
+      return (*node.args, *(root for graph in nested if graph is not None for root in graph.roots))
+
+    for node in toposort((root,), dependencies, done=effects):
+      effects[node] = (node.op == RangeOp.CALL and node.attrs["kind"] in {"print", "extern", "call"} and not node.attrs.get("pure")) or any(
+        effects[arg] for arg in dependencies(node)
+      )
+    return effects[root]
 
   @cache
   def box(piece: RangeNode):
@@ -567,7 +582,9 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           carried = node.op == RangeOp.CARRIED_LOOP
           domain = domain_of(attrs["range"]) if attrs["kind"] == "loop" else None
           static_loop = allowed and carried and isinstance(domain, Carried) and not (domain.trip or domain.cond)
-          if static_loop or enabled and (small and attrs.get("pure") and templates is not None or forced and isinstance(domain, Mapped)):
+          if (
+            static_loop or enabled and (small and attrs.get("pure") and templates is not None or forced and isinstance(domain, Mapped))
+          ) and not effectful(result):
             budget = _Budget(None if attrs.get("lowering") == "scalar" else target.unroll_budget - 1) if static_loop else new_budget()
             sizes = {slot: attrs["carry_sizes"][slot] if carried and slot < attrs["n_carry"] else buf.attrs["size"] for slot, buf in attrs["outputs"]}
             try:

@@ -124,6 +124,19 @@ def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache, range_ir) -
   np.testing.assert_allclose(run(x), np.sin(x).sum() * 1.01**3, rtol=1e-14, atol=1e-14)
 
 
+def test_a_static_loop_keeps_effects_in_unread_arguments(capfd, isolated_cache, range_ir) -> None:
+  @sc.function(sc.arg("carry"), sc.arg("unused"))
+  def step(carry, unused):
+    return carry * 2
+
+  @sc.function(sc.arg("carry"), sc.arg("p"))
+  def run(carry, p):
+    return sc.scan(step, carry, (sc.broadcast(sc.print("LAZY_EFFECT {}", p)),), length=2)[0]
+
+  assert run(np.array(3.0), np.array(17.0)) == 12.0
+  assert capfd.readouterr().out == "LAZY_EFFECT 17\n"
+
+
 def test_a_flattened_loop_input_keeps_its_producers_axes(range_ir) -> None:
   size = 24
 
