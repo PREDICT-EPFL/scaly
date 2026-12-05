@@ -1,0 +1,82 @@
+2026-12-05T13:42:58+01:00
+18.19 16.42 23.71 14/1628 3699209
+main/gcc-13/mapped process 1: 36947.89 ns
+main/gcc-13/mapped process 2: 36952.05 ns
+main/gcc-13/mapped process 3: 36768.24 ns
+main/gcc-13/mapped process 4: 36984.42 ns
+main/gcc-13/mapped process 5: 36967.34 ns
+18.19 16.42 23.71 14/1629 3699323
+2026-12-05T13:43:01+01:00
+18.19 16.42 23.71 13/1629 3699325
+main/gcc-13/explicit_product process 1: 106049.33 ns
+main/gcc-13/explicit_product process 2: 105535.64 ns
+main/gcc-13/explicit_product process 3: 104731.24 ns
+main/gcc-13/explicit_product process 4: 105308.92 ns
+main/gcc-13/explicit_product process 5: 105930.06 ns
+17.77 16.36 23.66 13/1631 3699398
+2026-12-05T13:43:04+01:00
+17.77 16.36 23.66 15/1631 3699400
+main/clang-20/mapped process 1: 37282.58 ns
+main/clang-20/mapped process 2: 37300.58 ns
+main/clang-20/mapped process 3: 36922.35 ns
+main/clang-20/mapped process 4: 36047.58 ns
+main/clang-20/mapped process 5: 36936.02 ns
+17.63 16.36 23.61 13/1633 3699446
+2026-12-05T13:43:07+01:00
+17.63 16.36 23.61 13/1633 3699448
+main/clang-20/explicit_product process 1: 118957.75 ns
+main/clang-20/explicit_product process 2: 117786.43 ns
+main/clang-20/explicit_product process 3: 119446.79 ns
+main/clang-20/explicit_product process 4: 119863.80 ns
+main/clang-20/explicit_product process 5: 121564.67 ns
+17.63 16.36 23.61 17/1627 3699493
+2026-12-05T13:43:10+01:00
+17.63 16.36 23.61 18/1627 3699495
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to main/sweep/unbumpercars/unbumpercars.csv
+15.97 16.08 23.21 13/1661 3701617
+2026-12-05T13:43:49+01:00
+15.97 16.08 23.21 14/1661 3701619
+branch/gcc-13/mapped process 1: 27868.36 ns
+branch/gcc-13/mapped process 2: 26748.46 ns
+branch/gcc-13/mapped process 3: 27013.47 ns
+branch/gcc-13/mapped process 4: 26960.55 ns
+branch/gcc-13/mapped process 5: 27032.02 ns
+15.73 16.03 23.16 12/1630 3701668
+2026-12-05T13:43:52+01:00
+15.73 16.03 23.16 12/1630 3701670
+branch/gcc-13/explicit_product process 1: 37891.07 ns
+branch/gcc-13/explicit_product process 2: 37570.80 ns
+branch/gcc-13/explicit_product process 3: 37677.82 ns
+branch/gcc-13/explicit_product process 4: 37448.98 ns
+branch/gcc-13/explicit_product process 5: 37390.06 ns
+15.73 16.03 23.16 12/1634 3701717
+2026-12-05T13:43:54+01:00
+15.73 16.03 23.16 13/1634 3701719
+branch/clang-20/mapped process 1: 34285.55 ns
+branch/clang-20/mapped process 2: 35446.72 ns
+branch/clang-20/mapped process 3: 34444.47 ns
+branch/clang-20/mapped process 4: 34556.72 ns
+branch/clang-20/mapped process 5: 34490.63 ns
+15.43 15.96 23.10 12/1636 3701754
+2026-12-05T13:43:58+01:00
+15.43 15.96 23.10 12/1636 3701756
+branch/clang-20/explicit_product process 1: 38351.14 ns
+branch/clang-20/explicit_product process 2: 39478.49 ns
+branch/clang-20/explicit_product process 3: 38556.00 ns
+branch/clang-20/explicit_product process 4: 39587.92 ns
+branch/clang-20/explicit_product process 5: 39264.58 ns
+15.43 15.96 23.10 14/1641 3701998
+2026-12-05T13:44:01+01:00
+15.43 15.96 23.10 15/1641 3702000
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to branch/sweep/unbumpercars/unbumpercars.csv
+11.63 14.98 22.36 8/1321 3703305
