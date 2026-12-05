@@ -9,8 +9,9 @@ verify_range(spec_expanded) → bufferize`.
 ## Baseline (main `e3948e92`, la015)
 
 The `--range-ir` CI files plus `tests/ad` and `tests/codegen/test_extrema.py`, with the new
-`--vector-width` option: widths 1, 2 and 4 pass (3,415 passed, 18 skipped). Width 8 and auto: rerun
-after `bb4a8c64` (the first width-8 run used glibc eight-lane math without AVX-512).
+`--vector-width` option: widths 1, 2 and 4 pass (3,415 passed, 18 skipped). After `bb4a8c64` (the
+first width-8 run used glibc eight-lane math without AVX-512), width 8 and auto fail only the new
+tests of this branch.
 
 C's failing tests: `test_a_scalar_store_does_not_keep_its_readers_scalar`,
 `test_a_mapped_body_with_a_contraction_vectorizes_its_batch`,
