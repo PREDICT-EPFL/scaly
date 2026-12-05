@@ -43,6 +43,7 @@ _BIN_SYM = {ProgramOp.MOD: "%"} | {r.program: r.c for op, r in _OPERATORS.items(
 _UNARY_C = {r.program: r.c for op, r in ELEMENTWISE.items() if OP_INFO[op].arity == 1 and r.c.isidentifier()}
 _BINARY_C = {r.program: r.c for op, r in ELEMENTWISE.items() if OP_INFO[op].arity == 2 and r.c.isidentifier()}
 _VECTOR_BINARY = _BINARY_C | {ProgramOp.MINIMUM: "fmin", ProgramOp.MAXIMUM: "fmax"}
+_VECTOR_COMPARE = {ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE}
 _INTEGER_C = {r.program: r.c_integer for r in ELEMENTWISE.values() if r.c_integer is not None}
 # printf conversion and argument by dtype. Float64 round-trips with 17 significant digits, float32 with 9.
 _PRINTF = {
@@ -820,8 +821,7 @@ def _lane_defines(prog: ProgramNode | None, *, dialect: CDialect, vector_libm: V
       helpers = [
         n for n in walk_program(prog) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs and n.args[1].args[0].attrs["lane_vector"] == vec
       ]
-      if any(n.op == ProgramOp.BIT_SELECT for h in helpers for n in walk_program(h.args[1])):
-        # The lane mask uses one integer of the value's width, all ones where the bit is set.
+      if any(n.op == ProgramOp.BIT_SELECT or n.op == ProgramOp.SELECT and n.dtype.is_floating for h in helpers for n in walk_program(h.args[1])):
         lines.append(f"typedef int{dtype.bits}_t {vec}_i{dtype.bits} __attribute__((vector_size({size} * {width})));")
       operations = {n.op for h in helpers for n in walk_program(h.args[1]) if n.op in _UNARY_C or n.op in _VECTOR_BINARY and n.dtype.is_floating}
       math = [line for op in sorted(operations) for line in _vector_math(vec, vec, width, op, vector_libm, dtype)]
@@ -1004,9 +1004,12 @@ def _emit_vector_body(
         stack.append((node, True))
         stack.append((node.args[2], False))
         continue
+      operands = node.args
+      if node.op == ProgramOp.SELECT and (operands[0].op not in _VECTOR_COMPARE or operands[0].args[0].dtype != dtype):
+        operands = operands[1:]
       if not ready and node.op not in (ProgramOp.LOAD, ProgramOp.VAR, ProgramOp.CONST_FLOAT, ProgramOp.CONST_INT):
         stack.append((node, True))
-        stack.extend((a, False) for a in reversed(node.args))
+        stack.extend((a, False) for a in reversed(operands))
         continue
       if node.op == ProgramOp.BIT_SELECT:
         word_node, bit_node, value_node = node.args
@@ -1037,7 +1040,7 @@ def _emit_vector_body(
           lines.append(f"  {vec}_i{dtype.bits} {hit} = (({word} >> {lane_bits[bit_text]}) & 1) == 1;")
         text[node] = f"(({vec})((({vec}_i{dtype.bits}){text[value_node]}) & {lane_hits[word_text, bit_text]}))"
         continue
-      args = [text[a] for a in node.args] if ready else []
+      args = [text[a] for a in operands] if ready else []
       if node.op == ProgramOp.LOAD:
         name = scope.allocate("l", suffixes=("s",))
         view = node.args[0]
@@ -1062,6 +1065,16 @@ def _emit_vector_body(
         lines.append(f"  for (int {lane} = 0; {lane} < {width}; ++{lane}) {value}[{lane}] = {_emit_scalar(node, {})};")
       elif node.op == ProgramOp.NEG:
         value = f"(-{args[0]})"
+      elif node.op == ProgramOp.SELECT:
+        mask_type, mask = f"{vec}_i{dtype.bits}", scope.allocate("ks")
+        if len(args) == 3:
+          lines.append(f"  {mask_type} {mask} = ({mask_type}){args[0]};")
+        else:
+          pred = _emit_scalar(node.args[0], {}, lane_vars, index=not integer_data)
+          lines.append(f"  {mask_type} {mask};")
+          lines.append(f"  for (int {lane} = 0; {lane} < {width}; ++{lane}) {mask}[{lane}] = -(int{dtype.bits}_t)({pred} != 0);")
+        yes, no = args[-2:]
+        value = f"(({vec})((({mask_type}){yes} & {mask}) | (({mask_type}){no} & ~{mask})))"
       elif node.op in _BIN_SYM:
         value = f"({args[0]} {_BIN_SYM[node.op]} {args[1]})"
       elif node.op in _UNARY_C or node.op in _VECTOR_BINARY:
@@ -1091,6 +1104,8 @@ def _emit_vector_body(
           value = expression(stmt.args[0])
           lines.append(f"  {vec + ' ' if stmt.attrs.get('declare') else ''}{name} = {value};")
           vector_vars.add(stmt.attrs["target"])
+          lane_vars[stmt.attrs["target"]] = f"{name}[{lane}]"
+          per_lane.add(stmt.attrs["target"])
         elif varies(stmt.args[0]):
           lines.append(f"  {stmt.dtype.c_type} {name}[{width}];")
           value = _emit_scalar(stmt.args[0], {}, lane_vars, index=not integer_data)
