@@ -25,10 +25,11 @@ Promoted-scan reassociation (example 3) is already covered by `test_trisolve_bac
 
 | Part | Examples | Owner | Files | State |
 | --- | --- | --- | --- | --- |
-| Tests | all | thread | `conftest.py`, tests | A and B tests in `1bd94170`, C tests in the next commit |
-| A. `scalarize` | 1, 2 | implementer | `passes/range/expand.py` → `scalarize.py`, `passes/range/__init__.py`, `_unroll` and its imports in `passes/range/schedule.py`, `ir/range.py`, `ir/range_spec.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py` | running since 2026-12-05 11:50 UTC, delegated thread "Range IR scalarize before schedule", branch reported on completion |
-| B. Vector `SELECT` | 3 (second bullet) | implementer | `codegen/c.py`, `passes/program/vector.py`, the floating `SELECT` clause of `eligible()` in `schedule.py`, `tests/codegen/` | running since 2026-12-05 11:52 UTC, delegated thread "Range IR vector SELECT", branch reported on completion |
-| C. Scheduler rules | 3, 4, 5 | implementer, after A and B merge | `passes/range/schedule.py`, `passes/range/bufferize.py`, `tests/passes/range/test_{schedule,vectorize,vector_safety,carried}.py` | not started |
+| Tests | all | thread | `conftest.py`, tests | done |
+| A. `scalarize` | 2 | implementer | `passes/range/expand.py` → `scalarize.py`, `passes/range/__init__.py`, `_unroll` and its imports in `passes/range/schedule.py`, `ir/range.py`, `ir/range_spec.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py` | merged (`73cb5b16`, `d40f930c`) |
+| B. Vector `SELECT` | 3 (second bullet) | implementer | `codegen/c.py`, `passes/program/vector.py`, the floating `SELECT` clause of `eligible()` in `schedule.py`, `tests/codegen/` | merged (`a1a8986f`) |
+| A2. PIQP lowering | 1 | implementer | `passes/range/{scalarize,rangeify,inline_stores,__init__}.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py`, `internal/notes/range_ir_piqp_2026_12/` | running since 2026-12-05, delegated thread "Range IR PIQP lowering time" |
+| C. Scheduler rules | 3, 4, 5 | implementer | `passes/range/schedule.py`, minimal `passes/range/bufferize.py` (#582 rewrites it), `tests/passes/range/test_{schedule,vectorize,vector_safety,carried}.py`, `internal/notes/range_ir_scheduler_2026_12/` | running since 2026-12-05, delegated thread "Range IR scheduler rules" |
 | D. Widths, CI, simplification | 6 | thread | `.github/workflows/ci.yml`, `passes/range/` trims | CI step done; trims after C |
 | Measurements | 1, 5 | thread with `benchmark-study` | `internal/notes/range_ir_scalarize_2026_12/` | not started |
 
@@ -49,6 +50,18 @@ keeps its meaning (set by `scalarize`) until C decides whether `schedule` still 
    `tests/passes/lowering/test_reduce.py`, already there). The two-lane run covers the scheduling
    files only (`tests/passes/lowering`, `tests/passes/range`, `tests/codegen/test_{vectors,vmap,extrema}.py`),
    2.5 minutes on four workers on la015. Alternative: the whole Range IR file set at two lanes.
+
+5. `scalarize` expands dense ranges by one graph-wide budget, the same at every width, and reads a static
+   carried loop's inputs lazily through an on-demand cache that resolves affine copies. A static loop's
+   budget counts its own distinct arithmetic and result stores, not its producers.
+6. Vector `SELECT` blends lanes bitwise in the GNU dialect and per lane in `c`. `eligible()` admits it only
+   when the condition is a floating comparison or a boolean input: integer and index masks changed a
+   scan's rounding, vectorized a mapped body the growth cap had rejected, and put index division into
+   Hessian chunks. Part C may revisit this.
+7. Range IR reads `calls.STATIC_LOOP_BUDGET` through `conftest.py` (it routes the value into
+   `ScheduleTarget.unroll_budget`), so tests that patch the default lowering's budget patch both.
+8. `test_scan_keeps_scalar_body_when_vectorization_is_unwanted` drops its width-one case: a scan expanded
+   at width one and rolled at width four contradicts width-independent scalarization.
 
 ## Open risk
 
