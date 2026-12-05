@@ -30,7 +30,7 @@ Promoted-scan reassociation (example 3) is already covered by `test_trisolve_bac
 | B. Vector `SELECT` | 3 (second bullet) | implementer | `codegen/c.py`, `passes/program/vector.py`, the floating `SELECT` clause of `eligible()` in `schedule.py`, `tests/codegen/` | merged (`a1a8986f`) |
 | A2. PIQP lowering | 1 | implementer | `passes/range/{scalarize,rangeify,inline_stores,__init__}.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py`, `internal/notes/range_ir_piqp_2026_12/` | merged (`a55c51ae`); C size still above the default lowering's, see Open risk |
 | C. Scheduler rules | 3, 4, 5 | implementer | `passes/range/schedule.py`, minimal `passes/range/bufferize.py` (#582 rewrites it), `tests/passes/range/test_{schedule,vectorize,vector_safety,carried}.py`, `internal/notes/range_ir_scheduler_2026_12/` | merged (`95fcf253`): Unbumpercars C = 8 at 352.94 µs against 402.99 µs (load 3.6–4.8) |
-| E. Consult fixes | 1 | implementer | `passes/range/{schedule,scalarize}.py`, `tests/passes/range/` | running since 2026-12-05, delegated thread "Range IR PIQP C size" |
+| E. Consult fixes | 1 | implementer | `passes/range/{schedule,scalarize}.py`, `tests/passes/range/` | merged (`48b2ee20`): PIQP lowering 1.37–1.91×, C 726–860 KB |
 | D. Widths, CI, simplification | 6 | thread (CI), implementer (trims) | `.github/workflows/ci.yml`; `passes/range/` except `bufferize.py` (#582), checked by hashes of the emitted C | CI done; trims merged (`2a762cf9`): 4,356 → 4,304 lines with all 984 emitted-C hashes unchanged; see Open risk |
 | Measurements | 1, 5 | thread with `benchmark-study` | `internal/notes/range_ir_scalarize_2026_12/` | not started |
 
@@ -93,4 +93,14 @@ reviewer, with example 5, whether the C-size pin waits for #561 and #562.
 
 ## Left out
 
-None yet.
+The maintainer moved these out on 2026-12-05, after the big-picture consult:
+
+- Example 1's C-size pin. After part E Range IR's PIQP C is 242–355 KB above the default lowering's.
+  About 80–89 KB is copy and zero-trip loops: #561 (destination passing). About 150 KB is the
+  `_support` procedure variants duplicating inlined carried-loop and cond bodies: a new issue, filed
+  after merge, to share those bodies. About 88 KB is part B's vector `SELECT` blend helpers, kept
+  because they make the sparse solve 8–13% faster (dense 4–6% slower).
+- Example 6's line target (~2,800–3,200). The package stays at about 4,300 lines. The unification the
+  consult found (about 250–350 lines: one partial evaluator in `scalarize.py`, shared box tabulation
+  and affine-box inversion, delinearizing before `ending_ranges` instead of `split` and
+  `place_invariants` in `schedule.py`) waits until #561 and #562 land: a new issue, filed after merge.
