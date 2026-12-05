@@ -19,6 +19,8 @@ On YAO, the final factorization has no whole-buffer copy of the factor, the diag
 
 CVXQP1_M uses 13 times PIQP's memory-routine instructions. The remaining zero fill of the 68,787 strict factor entries accounts for 7,154,095 instructions per solve. The bounded overwrite proof runs out of work while following the factorization's static addresses. The ragged update alone executes 5,916,341 inner iterations per factorization. Proving that range of indexed reads together would avoid walking each iteration.
 
+Other builds and profiles kept la015 busy, so the study reports instruction counts without native solve timings.
+
 ## Reproduce
 
 From the repository root, prepare the gitignored build directory and extract the Valgrind package there.
