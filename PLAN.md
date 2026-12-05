@@ -21,6 +21,8 @@ be proved in place. The fast `piqp_sparse` integration tests pass under `--range
 
 Tests: `tests/passes/range/test_bufferize.py` (Examples 1 and 3, passing), the six ported lifetime tests and the zeroing regression in `tests/codegen/test_vectors.py` (Example 4, passing). Example 2: `tests/passes/range/test_bufferize.py` sparse tests and `internal/notes/range_ir_copies_2026_12/` (both problems meet the pin). Neural MPC counts: `internal/notes/range_ir_lifetimes_2026_12/` (Range IR beats every cell counting all procedures).
 
+Finishing: no rebase needed (`origin/main` unchanged); tests pruned (`72e5361e`); full suites and `wt hook pre-merge --yes` pass at `c73897da`. Review running at `c73897da`: claude-fable-5-2 xhigh (taste, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ac5c8d49f-e4cf-4ce8-aaba-db45bb625420%3Adelegate-task%3Areview-561-fable-c73897da)), gpt-6.2-sol xhigh (bugs, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ac5c8d49f-e4cf-4ce8-aaba-db45bb625420%3Adelegate-task%3Areview-561-sol-c73897da)), gemini-4-neon high (big picture, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ac5c8d49f-e4cf-4ce8-aaba-db45bb625420%3Adelegate-task%3Areview-561-neon-c73897da)).
+
 ## Decisions
 
 - Destination passing treats a function's inputs and outputs as distinct buffers, as Range IR's
