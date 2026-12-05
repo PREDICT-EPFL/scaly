@@ -40,6 +40,7 @@ _ARITH: Arith[RangeNode] = Arith(
   full=lambda v, n: const(v, n.dtype),
   build=lambda op, args, n: RangeNode(ProgramOp(op), args, dtype=n.dtype),
 )
+_REDUCTION_OPS = {"add": ProgramOp.ADD, "sub": ProgramOp.SUB, "max": ProgramOp.MAXIMUM, "min": ProgramOp.MINIMUM}
 
 
 class _Dynamic(Exception):
@@ -189,7 +190,7 @@ class _Evaluator:
           raise _Dynamic
       elif n.op == RangeOp.REDUCE:
         result = self.value(n.args[0], env)
-        op = {"add": ProgramOp.ADD, "sub": ProgramOp.SUB, "max": ProgramOp.MAXIMUM, "min": ProgramOp.MINIMUM}[n.attrs["kind"]]
+        op = _REDUCTION_OPS[n.attrs["kind"]]
         for point in self.points(n.args[2:], env):
           result = _fold(alu(op, result, self.value(n.args[1], point)), strict=self.strict, memo=self.simplified)
       elif n.op == ProgramOp.SELECT and len(args) == 1:
@@ -216,12 +217,7 @@ class _Evaluator:
       result = self.array(base)
       for piece in reversed(chain):
         result = _Buffer(result)
-        for env in self.points(piece.args[3:], {}):
-          self.budget.charge(1)
-          at = self.integer(piece.args[1], env)
-          value = self.value(piece.args[2], env)
-          self.budget.spend(value)
-          result[at] = value
+        self.write(result, piece)
         self.arrays[piece] = result
     elif node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
       invocation = node.attrs["invocation"]
@@ -237,23 +233,25 @@ class _Evaluator:
           raise _Dynamic
         updates.append(update)
         update = update.args[0]
+      combine = node.attrs["combine"]
       for update in reversed(updates):
-        for env in self.points(update.args[3:], {}):
-          self.budget.charge(1)
-          at = self.integer(update.args[1], env)
-          value = self.value(update.args[2], env)
-          combine = node.attrs["combine"]
-          if combine != "set":
-            op = {"add": ProgramOp.ADD, "max": ProgramOp.MAXIMUM, "min": ProgramOp.MINIMUM}[combine]
-            value = _fold(alu(op, result[at], value), strict=self.strict)
-          self.budget.spend(value)
-          result[at] = value
+        self.write(result, update, None if combine == "set" else _REDUCTION_OPS[combine])
     elif node.op == RangeOp.SPARSE_CONTRACT and len(node.args) == 1:
       result = self.array(node.args[0])
     else:
       raise _Dynamic
     self.arrays[node] = result
     return result
+
+  def write(self, buffer: _Buffer, node: RangeNode, combine: ProgramOp | None = None) -> None:
+    _, position, body, *axes = node.args
+    for env in self.points(axes, {}):
+      self.budget.charge(1)
+      at, value = self.integer(position, env), self.value(body, env)
+      if combine is not None:
+        value = _fold(alu(combine, buffer[at], value), strict=self.strict)
+      self.budget.spend(value)
+      buffer[at] = value
 
   def graph(self, graph: RangeGraph, inputs: Sequence[_Buffer]) -> list[_Buffer]:
     if graph not in self.checked:
@@ -359,6 +357,11 @@ def _can_expand(r: RangeNode) -> bool:
     and not (isinstance(domain, Carried) and (domain.trip or domain.cond))
     and (not isinstance(domain, Compressed) or static(r.args[0]))
   )
+
+
+def _empty_store(dest: RangeNode, axis: RangeNode) -> RangeNode:
+  empty = RangeNode(RangeOp.RANGE, attrs={**axis.attrs, "domain": Dense(0), "axis_type": AxisType.LOOP}, dtype=axis.dtype)
+  return store(dest, const(0), const(0, dest.dtype), (empty,))
 
 
 def _store_cost(position: RangeNode, value: RangeNode, loops: Sequence[RangeNode]) -> int:
@@ -527,11 +530,10 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           else:
             fully_written = False
         else:
-          op = {"add": ProgramOp.ADD, "sub": ProgramOp.SUB, "max": ProgramOp.MAXIMUM, "min": ProgramOp.MINIMUM}[node.attrs["kind"]]
+          op = _REDUCTION_OPS[node.attrs["kind"]]
           result = _fold(alu(op, result, body))
       if offset == 3 and result is args[0]:
-        empty = RangeNode(RangeOp.RANGE, attrs={**loops[0].attrs, "domain": Dense(0), "axis_type": AxisType.LOOP}, dtype=loops[0].dtype)
-        result = store(result, const(0), const(0, node.dtype), (empty,))
+        result = _empty_store(result, loops[0])
       if fully_written and written is not None:
         scalar_stores[result] = written
       return result
@@ -584,13 +586,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
                 commit(budget)
               for slot, buf in attrs["outputs"]:
                 size = sizes[slot]
-                if size:
-                  writes[slot] = emit(buf, output[slot], size)
-                else:
-                  empty = RangeNode(
-                    RangeOp.RANGE, attrs={**attrs["range"].attrs, "domain": Dense(0), "axis_type": AxisType.LOOP}, dtype=attrs["range"].dtype
-                  )
-                  writes[slot] = store(buf, const(0), const(0, buf.dtype), (empty,))
+                writes[slot] = emit(buf, output[slot], size) if size else _empty_store(buf, attrs["range"])
             except _Dynamic:
               pass
         if attrs["output"] in invocations[invocation]:

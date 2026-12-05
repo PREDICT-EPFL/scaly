@@ -460,26 +460,24 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
 
   def run(roots: Sequence[RangeNode], active: bool, input_strides: dict[RangeNode, int]) -> list[RangeNode]:
     order = toposort(roots)
+    stores = [n for n in order if n.op == RangeOp.STORE]
+    reductions = [n for n in order if n.op == RangeOp.REDUCE]
     selected: set[RangeNode] = set()
-    frozen: set[RangeNode] = set()
+    frozen = {r for n in order if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD) for r in toposort(n.args) if r.op == RangeOp.RANGE}
     conflicts: dict[RangeNode, set[RangeNode]] = {}
-    for n in order:
-      if n.op == RangeOp.STORE:
-        for r in n.args[3:]:
-          conflicts.setdefault(r, set()).update(a for a in n.args[3:] if a is not r)
-      if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
-        frozen.update(r for r in toposort(n.args) if r.op == RangeOp.RANGE)
-      elif n.op == RangeOp.STORE:
-        if not eligible(n.args[2]):
-          frozen.update(n.args[3:])
-        for reduction in local(n.args[2]):
-          if reduction.op == RangeOp.REDUCE:
-            for r in reduction.args[2:]:
-              if isinstance(domain_of(r), (Compressed, Carried)) and r.args:
-                frozen.update(set(n.args[3:]) & ranges(r.args[0]))
+    for n in stores:
+      loops = set(n.args[3:])
+      for r in loops:
+        conflicts.setdefault(r, set()).update(loops - {r})
+      if not eligible(n.args[2]):
+        frozen.update(loops)
+      for reduction in (a for a in local(n.args[2]) if a.op == RangeOp.REDUCE):
+        for r in reduction.args[2:]:
+          if isinstance(domain_of(r), (Compressed, Carried)) and r.args:
+            frozen.update(loops & ranges(r.args[0]))
     if not active:
-      for n in order:
-        if n.op != RangeOp.STORE or not eligible(n.args[2]):
+      for n in stores:
+        if not eligible(n.args[2]):
           continue
         if n.args[2].op == RangeOp.INDEX:
           source = n.args[2].args[0]
@@ -500,8 +498,8 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         ]
         if candidates and (chosen := choose(n, candidates)) is not None:
           selected.add(chosen)
-      for n in order:
-        if n.op != RangeOp.REDUCE or not eligible(n.args[1]) or ranges(n) & selected:
+      for n in reductions:
+        if not eligible(n.args[1]) or ranges(n) & selected:
           continue
         if n.attrs.get("ordered") and not n.attrs.get("promoted"):
           continue
@@ -512,9 +510,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           if isinstance(domain, (Compressed, Carried)) or not ranges(n) and (length(domain) or 0) >= 2 * width:
             selected.add(r)
     staged: dict[RangeNode, int] = {}
-    for n in order:
-      if n.op != RangeOp.STORE:
-        continue
+    for n in stores:
       loops = n.args[3:]
       product = _store_product(n.args[2])
       candidates = (
@@ -542,9 +538,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           ):
             staged[read] = k.attrs["id"]
     offsets: dict[RangeNode, RangeNode] = {}
-    for n in order:
-      if n.op != RangeOp.REDUCE or not n.attrs.get("promoted"):
-        continue
+    for n in (r for r in reductions if r.attrs.get("promoted")):
       for r in n.args[2:]:
         if r not in selected or not isinstance(domain_of(r), Carried) or not r.args:
           continue
