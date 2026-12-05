@@ -1,0 +1,47 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 2K of event 'cycles:u'
+# Event count (approx.): 8313150580
+#
+# Overhead  Symbol                                                                           Shared Object         Source:Line                                    IPC   [IPC Coverage]
+# ........  ...............................................................................  ....................  .............................................  ....................
+#
+    15.74%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1771  -      -
+    10.22%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:663   -      -
+    10.04%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1767  -      -
+     5.65%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1634  -      -
+     4.61%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1632  -      -
+     3.27%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1657  -      -
+     2.46%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1653  -      -
+     2.41%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:662   -      -
+     2.03%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:3801  -      -
+     1.91%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:2007  -      -
+     1.89%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1769  -      -
+     1.29%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1764  -      -
+     1.26%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1586  -      -
+     0.97%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1578  -      -
+     0.97%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1482  -      -
+     0.93%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1581  -      -
+     0.90%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1992  -      -
+     0.89%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:0     -      -
+     0.88%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1627  -      -
+     0.83%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:2048  -      -
+     0.82%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1588  -      -
+     0.73%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1576  -      -
+     0.69%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:3793  -      -
+     0.69%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1826  -      -
+     0.65%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1573  -      -
+     0.61%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:2009  -      -
+     0.60%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1996  -      -
+     0.51%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:649   -      -
+     0.51%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1487  -      -
+     0.51%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:2035  -      -
+     0.50%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower                          benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:1475  -      -
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#
