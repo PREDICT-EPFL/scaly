@@ -15,7 +15,7 @@ be proved in place. The fast `piqp_sparse` integration tests pass under `--range
 | --- | --- | --- | --- | --- |
 | A. `fold_reorders` C-prep pass | issue text (lets #562 delete `scalarize.py`) | new `passes/program/fold_reorders.py`, its test, `passes/program/scalarize.py` (removal of `_fold_reorders` and helpers only), the import in `passes/range/__init__.py`, `tests/test_import_layering.py` | implementer, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A9d78ec3e-74c2-47ac-9178-1b1645b7418b%3Adelegate-task%3Ac05c1a65-6eca-4e10-b81e-a532cf85926b), started 2026-12-05 from `6ca59cc1` | merged (`3a49c0d5`); budget and C snapshots unchanged |
 | B. Chunk-scoped lifetimes, interleaved-lane zeroing | 4 | `passes/program/pack_workspace.py`, `tests/codegen/test_vectors.py`, `codegen/c.py` if needed; in `bufferize.py` only `vector()` and the `zero_fill` lines of `compound()` | implementer, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A9d78ec3e-74c2-47ac-9178-1b1645b7418b%3Adelegate-task%3Ac2f807fe-5de4-4158-818a-6c111965957a), started 2026-12-05 from `6ca59cc1` | merged (`f67982a1`, `dad7b8eb`); its zeroing regression now scales the scatter so the result stays in lane scratch |
-| C. Destination passing, in-place carries and scatter targets, fill-mode proofs | 1, 3 | `passes/range/bufferize.py` (all but Part B's lines), `passes/range/rangeify.py` (loop control), `passes/lowering/in_place.py`, `ir/{range,range_spec,text}.py`, `tests/passes/range/test_bufferize.py` | me | Examples 1 and 3 pass (`7fa3f20f`, `a2c8f506`); full `--range-ir` suite running |
+| C. Destination passing, in-place carries and scatter targets, fill-mode proofs | 1, 3 | `passes/range/bufferize.py` (all but Part B's lines), `passes/range/rangeify.py` (loop control), `passes/lowering/in_place.py`, `ir/{range,range_spec,text}.py`, `tests/passes/range/test_bufferize.py` | me | Examples 1 and 3 pass (`7fa3f20f`, `a2c8f506`); static-scatter carries keep their own slot; full suite passes with and without `--range-ir` |
 | D. YAO / CVXQP1_M copy storm | 2 | follows C in the same files; sparse carries, dead zero fills, identity layout reorders, `cond` passthrough; `internal/notes/range_ir_copies_2026_12/` | implementer, [thread](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A9d78ec3e-74c2-47ac-9178-1b1645b7418b%3Adelegate-task%3A410add5f-a053-40ae-bfa9-b74aaed020f7), started 2026-12-05 from `4a7758a3` | running |
 
 Tests: `tests/passes/range/test_bufferize.py` (Examples 1 and 3, passing), the six ported lifetime tests and the zeroing regression in `tests/codegen/test_vectors.py` (Example 4, passing). Neural MPC counts: `internal/notes/range_ir_lifetimes_2026_12/` (Range IR beats every cell counting all procedures).
@@ -28,7 +28,10 @@ Tests: `tests/passes/range/test_bufferize.py` (Examples 1 and 3, passing), the s
   before writing its output slice. Alternative: stage whenever the producer reads a function input,
   which would keep Example 1's staging buffer.
 - Range IR updates every carry `carry_reuse` proves in place, not only the ones `in_place=` names,
-  as the default lowering does; `in_place=` only adds the error when the proof fails.
+  as the default lowering does; `in_place=` only adds the error when the proof fails. A carry whose
+  chain holds a scatter with static indices keeps its own slot: Range IR pulls such a scatter back
+  into a store over the whole carry that reads the old value at other positions, so sharing the
+  buffer would read what it already wrote, and the store copies the whole carry anyway.
 - One bufferize rule serves Examples 1–3: a private buffer copied into a contiguous piece of an
   output that no other store of that output overlaps (checked with symbolic bounds) is bound to
   that piece; a private initial value read only by its in-place loop is bound to the loop's

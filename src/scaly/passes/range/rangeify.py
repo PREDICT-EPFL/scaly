@@ -373,16 +373,22 @@ class _Rangeify:
         trajectories = {j for j in range(n_carry) if count_output + 1 + j in used}
         normalized = _normalize_function(callee, residuals=callee in self.residuals)
 
-        def chains(loop: Expr, n_carry: int, excluded: set[int]) -> dict[int, tuple[Expr, ...] | str]:
+        def chains(loop: Expr, n_carry: int, excluded: set[int], runtime: bool) -> dict[int, tuple[Expr, ...] | str]:
           fn = _normalize_function(loop.attrs["callee"], residuals=loop.attrs["callee"] in self.residuals)
-          inner = lambda loop, excluded: frozenset(k for k, c in chains(loop, loop.attrs["n_carry"], excluded).items() if not isinstance(c, str))  # noqa: E731
-          return carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True)
+          inner = lambda loop, excluded: frozenset(  # noqa: E731
+            k for k, c in chains(loop, loop.attrs["n_carry"], excluded, runtime).items() if not isinstance(c, str)
+          )
+          proved = carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True)
+          if runtime:
+            static = lambda chain: any(link.op == ExprOp.SCATTER and link.args[1].value is not None for link in chain)  # noqa: E731
+            proved = {j: "static" if not isinstance(c, str) and static(c) else c for j, c in proved.items()}
+          return proved
 
-        proved = chains(node, n_carry, trajectories) if n_carry else {}
+        proved = chains(node, n_carry, trajectories, False) if n_carry else {}
         for j in node.attrs["in_place"]:
           if isinstance(proved[j], str):
             raise LoweringError(f"cannot prove in_place carry {callee.input_names[j]!r} of {callee.name!r} because {proved[j]}")
-        proven = {j: chain for j, chain in proved.items() if not isinstance(chain, str)}
+        proven = {j: chain for j, chain in chains(node, n_carry, trajectories, True).items() if not isinstance(chain, str)} if n_carry else {}
         in_place = tuple(sorted(proven))
         links = frozenset(link for chain in proven.values() for link in chain)
         varying = set(range(n_carry + indexed)) | {n_carry + indexed + k for k, stride in enumerate(node.attrs["strides"]) if stride}
