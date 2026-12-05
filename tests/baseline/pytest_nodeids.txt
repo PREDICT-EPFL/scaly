@@ -5374,6 +5374,8 @@ tests/passes/range/test_schedule.py::test_integer_gram_keeps_the_transpose_in_pl
 tests/passes/range/test_schedule.py::test_loaded_bound_carried_loop_does_not_split
 tests/passes/range/test_schedule.py::test_loaded_extrema_have_lanes_and_propagate_nan[max]
 tests/passes/range/test_schedule.py::test_loaded_extrema_have_lanes_and_propagate_nan[min]
+tests/passes/range/test_schedule.py::test_loaded_extrema_of_computed_values_stay_rolled[carried]
+tests/passes/range/test_schedule.py::test_loaded_extrema_of_computed_values_stay_rolled[compressed]
 tests/passes/range/test_schedule.py::test_mapped_and_explicit_matvec_share_the_batch_schedule[4]
 tests/passes/range/test_schedule.py::test_mapped_and_explicit_matvec_share_the_batch_schedule[8]
 tests/passes/range/test_schedule.py::test_mapped_and_explicit_matvec_share_the_batch_schedule[auto]

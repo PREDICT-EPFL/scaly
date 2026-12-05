@@ -260,6 +260,37 @@ def test_loaded_extrema_have_lanes_and_propagate_nan(kind, isolated_cache, monke
   _assert_loaded_reduction_lanes(aot.lower_function(extrema, lanes=4), dtype, groups=2)
 
 
+@pytest.mark.parametrize("domain", ["compressed", "carried"])
+def test_loaded_extrema_of_computed_values_stay_rolled(tmp_path, domain):
+  from scaly.ir import range as r
+  from scaly.ir.range_spec import spec_expanded, verify_range
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = dtypes.float64
+  x = r.param("x", 19, dtype, "input")
+  stop = r.param("stop", 1, dtypes.int64, "input")
+  y = r.param("y", 1, dtype, "output")
+  bounds, end = (r.Compressed((0, 17)), r.const(0)) if domain == "compressed" else (r.Carried(19, trip=True), r.index(stop, 0))
+  k = r.range_(0, bounds, end, axis_type=r.AxisType.REDUCE)
+  value = r.reduce("max", r.alu(ProgramOp.ABS, r.index(x, k)), (k,))
+  graph = r.RangeGraph((x, stop), (y,), (r.store(y, r.const(0), value, ()),))
+  verify_range(graph, spec_expanded)
+  names = NameScope(("x", "stop", "y"))
+  scheduled = schedule(graph, ScheduleTarget(vector_width=4), names=names)
+  verify_range(scheduled, spec_expanded)
+  assert scheduled.stores[0].args[2].args[2].attrs["axis_type"] == r.AxisType.REDUCE
+
+  buffers = {n.attrs["name"]: p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"],)) for n in (x, stop, y)}
+  statements = bufferize(scheduled.stores, names, buffers, lanes=LaneBuilder(names))
+  program = p.program([p.proc("loaded_extrema", list(buffers.values()), statements)])
+  data = np.arange(-1.0, -20.0, -1.0)
+  result = np.full(1, np.nan)
+  _run_raw(program, tmp_path, [data, np.array([17], dtype=np.int64)], [result])
+  assert result[0] == np.abs(data[:17]).max()
+
+
 @pytest.mark.parametrize("lanes", [1, 4])
 def test_contracted_scan_subtracts_in_order(lanes, isolated_cache, monkeypatch, range_ir):
   @sc.function(sc.arg("carry", (5, 5)), sc.arg("x", 5), sc.arg("y", 5))

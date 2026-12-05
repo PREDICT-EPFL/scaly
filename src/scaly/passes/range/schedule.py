@@ -509,8 +509,8 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           r = loops[0]
           domain = domain_of(r)
           if isinstance(domain, (Compressed, Carried)) or not ranges(n) and (length(domain) or 0) >= 2 * width:
-            # Extrema split into scalar accumulators. Only duplicate a unit-stride load in a dense loop.
-            if n.attrs["kind"] not in {"max", "min"} or not isinstance(domain, Dense) or body.op == RangeOp.INDEX and stride(body.args[1], r) == 1:
+            # Extrema split into scalar accumulators. Only duplicate a unit-stride load.
+            if n.attrs["kind"] not in {"max", "min"} or body.op == RangeOp.INDEX and stride(body.args[1], r) == 1:
               selected.add(r)
     staged: dict[RangeNode, int] = {}
     for n in stores:
