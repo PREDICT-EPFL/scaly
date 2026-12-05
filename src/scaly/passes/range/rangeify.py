@@ -255,9 +255,15 @@ class _Rangeify:
     return flat(coords[:-1], node.shape[:-2]) * node.type.pattern.nnz + index(table(np.asarray(layout.inverse_permutation)), coords[-1])
 
   def materialize(self, node: Expr, layout: object = None) -> RangeNode:
-    layout = _canonical_layout(node) if layout is None else layout
-    if node.op == ExprOp.INPUT and self.params[node][1] == layout:
-      return self.params[node][0]
+    canonical = _canonical_layout(node)
+    layout = canonical if layout is None else layout
+    if node.op == ExprOp.INPUT:
+      buf, order = self.params[node]
+      if _same_order(order, layout):
+        return buf
+    elif node.op in _CONTROL and (result := self.staged.get(node)) is not None:
+      if _same_order(self.call_layouts.get(node, canonical), layout):
+        return result
     key = node, layout
     if key not in self.materialized:
       loops, coords, position = self.output_domain(node, layout)
@@ -378,7 +384,7 @@ class _Rangeify:
           inner = lambda loop, excluded: frozenset(  # noqa: E731
             k for k, c in chains(loop, loop.attrs["n_carry"], excluded, runtime).items() if not isinstance(c, str)
           )
-          proved = carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True)
+          proved = carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True, sparse=True)
           if runtime:
             static = lambda chain: any(link.op == ExprOp.SCATTER and link.args[1].value is not None for link in chain)  # noqa: E731
             proved = {j: "static" if not isinstance(c, str) and static(c) else c for j, c in proved.items()}
@@ -940,6 +946,10 @@ def _reindexes(node: Expr) -> bool:
 
 def _canonical_layout(node: Expr) -> SparseLayout | None:
   return None if node.type.pattern is None else sparse_layout(node.type.pattern, "csr")
+
+
+def _same_order(left: object, right: object) -> bool:
+  return left == right or isinstance(left, SparseLayout) and isinstance(right, SparseLayout) and left.order == right.order
 
 
 def _first(values: list) -> RangeNode:

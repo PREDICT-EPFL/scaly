@@ -204,3 +204,201 @@ def doubling_scan(initial, ks):
 def test_an_unprovable_in_place_carry_says_why(fn: sc.Function) -> None:
   with pytest.raises(LoweringError, match=r"cannot prove in_place carry 'carry' of '\w+' because \w+"):
     lower_function_range(fn)
+
+
+def _bulk_stores(procedure: ProgramNode, value_op: ProgramOp, minimum: int) -> list[ProgramNode]:
+  return [
+    loop
+    for loop in walk_program(procedure)
+    if loop.op == ProgramOp.FOR
+    and len(loop.args) == 2
+    and loop.args[0].args[1].op == ProgramOp.CONST_INT
+    and loop.args[0].args[1].attrs["value"] >= minimum
+    and loop.args[1].op == ProgramOp.STORE
+    and loop.args[1].args[1].op == value_op
+  ]
+
+
+_LDL_N = 64
+_LDL_LOWER = np.eye(_LDL_N) * 6.0 + np.eye(_LDL_N, k=-1)
+_LDL_LOWER[-1, 0] = 1.0
+_LDL_PATTERN = CanonicalPattern((_LDL_N, _LDL_N), *(tuple(map(int, axis)) for axis in np.nonzero(_LDL_LOWER)))
+_LDL_TYPE = sc.TensorType(_LDL_PATTERN.shape, pattern=_LDL_PATTERN)
+
+
+@needs_cc
+@pytest.mark.parametrize("vector_width", [1, 4])
+def test_sparse_ldl_has_no_bulk_carry_copies(vector_width: Literal[1, 4], range_ir) -> None:
+  from scipy import sparse
+
+  @sc.function(sc.arg("A", _LDL_TYPE), name="factor")
+  def factor(A):
+    return sc.linalg.ldl(A, ordering="amd")
+
+  program = lower_function_range(factor, vector_width=vector_width)
+  proc = next(proc for proc in program.args if proc.attrs["name"].startswith("sparse_ldl_amd"))
+  assert not _bulk_stores(proc, ProgramOp.LOAD, _LDL_N)
+  fills = [loop for loop in _bulk_stores(proc, ProgramOp.CONST_FLOAT, _LDL_N) if loop.args[1].args[1].attrs["value"] == 0.0]
+  assert all(loop.args[0].args[1].attrs["value"] == _LDL_N and loop.args[1].args[0].attrs["buffer"] != "d" for loop in fills)
+  perm = sc.linalg.permutation(_LDL_PATTERN, ordering="amd")
+  expected = (_LDL_LOWER + np.tril(_LDL_LOWER, -1).T)[np.ix_(perm, perm)]
+  L, d, status = factor(sparse.csr_array(_LDL_LOWER))
+  assert status == 0
+  np.testing.assert_allclose((L.toarray() * d) @ L.toarray().T, expected, atol=1e-14)
+
+
+@needs_cc
+def test_fully_overwritten_carry_needs_no_initial_fill(range_ir) -> None:
+  @sc.function(sc.arg("previous", 64), sc.arg("x", 64), name="overwrite")
+  def overwrite(previous, x):
+    return ((x + 2.0) * (x - 1.0)).block()
+
+  @sc.function(sc.arg("x", (3, 64)), name="overwrite_scan")
+  def overwrite_scan(x):
+    return sc.scan(overwrite, sc.const(np.zeros(64)), (x,), length=3)[0]
+
+  prog = lower_function_range(overwrite_scan)
+  assert not _bulk_stores(main_proc(prog), ProgramOp.CONST_FLOAT, 64)
+  assert not _bulk_stores(main_proc(prog), ProgramOp.LOAD, 64)
+  x = np.arange(192, dtype=float).reshape(3, 64)
+  np.testing.assert_array_equal(overwrite_scan(x), (x[-1] + 2.0) * (x[-1] - 1.0))
+
+
+@needs_cc
+def test_fill_remains_when_a_later_slot_is_read_before_its_write(range_ir) -> None:
+  @sc.function(sc.arg("value", 64), sc.arg("i", _I64), name="read_next")
+  def read_next(value, i):
+    return sc.index_set(value, i, sc.gather(value, (i + 1) % 64) + 1.0)
+
+  @sc.function(sc.arg("offset", ()), name="read_first")
+  def read_first(offset):
+    result, _ = sc.scan(read_next, sc.const(np.zeros(64)), (), length=64, index=True)
+    return result + offset
+
+  prog = lower_function_range(read_first)
+  assert _bulk_stores(main_proc(prog), ProgramOp.CONST_FLOAT, 64)
+  np.testing.assert_array_equal(read_first(np.array(2.0)), np.r_[np.full(63, 3.0), 4.0])
+
+
+@needs_cc
+@pytest.mark.parametrize("layout", ["csr", "csc"])
+def test_same_sparse_order_across_opaque_calls_needs_no_reorder(layout, range_ir) -> None:
+  from scipy import sparse
+
+  @sc.function(sc.arg("x", _LDL_TYPE, layout=layout), outputs=sc.arg("y", _LDL_TYPE, layout=layout), name="sparse_scale")
+  def scale(x):
+    return (x * 2.0).opaque()
+
+  @sc.function(sc.arg("x", _LDL_TYPE, layout=layout), outputs=sc.arg("z", _LDL_TYPE, layout=layout), name="sparse_double_call")
+  def double_call(x):
+    return scale(scale(x).opaque()).opaque()
+
+  proc = main_proc(lower_function_range(double_call))
+  assert not _bulk_stores(proc, ProgramOp.LOAD, _LDL_N)
+  x = sparse.csr_array((np.arange(_LDL_PATTERN.nnz, dtype=float), (_LDL_PATTERN.rows, _LDL_PATTERN.cols)), shape=_LDL_PATTERN.shape)
+  np.testing.assert_array_equal(double_call(x).toarray(), 4.0 * x.toarray())
+
+
+@needs_cc
+def test_cond_keeps_a_dead_passthrough_buffer_without_copying(range_ir) -> None:
+  @sc.function(sc.arg("value", 64), name="keep")
+  def keep(value):
+    return value
+
+  @sc.function(sc.arg("value", 64), name="change")
+  def change(value):
+    return (value + 1.0).block()
+
+  @sc.function(sc.arg("flag", sc.TensorType((), sc.dtypes.bool_)), sc.arg("x", 64), name="refine")
+  def refine(flag, x):
+    return sc.cond(flag, (keep, change), (x * x + 2.0).block())
+
+  prog = lower_function_range(refine)
+  branch = next(node for node in walk_program(main_proc(prog)) if node.op == ProgramOp.IF)
+  assert branch.args[1].op == ProgramOp.BLOCK
+  assert branch.args[1].args == ()
+  x = np.arange(64, dtype=float)
+  np.testing.assert_array_equal(refine(np.array(False), x), x * x + 2.0)
+  np.testing.assert_array_equal(refine(np.array(True), x), x * x + 3.0)
+
+
+@needs_cc
+def test_scatter_reuses_its_last_use_private_base(range_ir) -> None:
+  @sc.function(sc.arg("x", 64), sc.arg("at", sc.TensorType((4,), sc.dtypes.int64)), sc.arg("delta", 4), name="update_private")
+  def update_private(x, at, delta):
+    return sc.index_add((x * x + 1.0).block(), at, delta)
+
+  assert not _bulk_stores(main_proc(lower_function_range(update_private)), ProgramOp.LOAD, 64)
+  x = np.arange(64, dtype=float)
+  delta, at = np.array([1.0, 2.0, 4.0, 8.0]), np.array([2, 2, -1, 64])
+  expect = x * x + 1.0
+  np.add.at(expect, at[:2], delta[:2])
+  np.testing.assert_array_equal(update_private(x, at, delta), expect)
+
+
+@needs_cc
+def test_triangular_sweep_does_not_copy_its_carry_to_read_it(range_ir) -> None:
+  from scipy import sparse
+  from scipy.sparse.linalg import spsolve_triangular
+
+  size = 512
+  matrix = sparse.csr_array(np.eye(size) - 0.2 * np.eye(size, k=-1) + 0.3 * np.eye(size, k=-2))
+  rows, cols = matrix.nonzero()
+  pattern = CanonicalPattern(matrix.shape, tuple(map(int, rows)), tuple(map(int, cols)))
+
+  @sc.function(sc.arg("A", sc.TensorType(matrix.shape, pattern=pattern), layout="csr"), sc.arg("b", size), name="triangular")
+  def triangular(A, b):
+    return sc.linalg.solve_triangular(A, b, lower=True, trans=True, unit_diagonal=True)
+
+  program = lower_function_range(triangular, vector_width=4)
+  for proc in program.args:
+    for loop in walk_program(proc):
+      if loop.op == ProgramOp.FOR and loop.args[0].attrs.get("carried"):
+        assert not _bulk_stores(loop, ProgramOp.LOAD, size)
+  rhs = np.linspace(0.0, 1.0, size)
+  np.testing.assert_allclose(triangular(matrix, rhs), spsolve_triangular(matrix.T, rhs, lower=False, unit_diagonal=True), atol=1e-14)
+
+
+@needs_cc
+@pytest.mark.parametrize("known_first_step", [False, True])
+def test_replacement_carry_keeps_its_initial_value_only_if_it_can_take_zero_steps(known_first_step, range_ir) -> None:
+  flag = sc.TensorType((), sc.dtypes.bool_)
+
+  @sc.function(sc.arg("carry", 64), sc.arg("again", flag), sc.arg("x", 64), name="retry_cond")
+  def need_retry(carry, again, x):
+    return again
+
+  @sc.function(sc.arg("carry", 64), sc.arg("again", flag), sc.arg("x", 64), name="retry_body")
+  def retry_body(carry, again, x):
+    return (x * x + 1.0).block(), sc.const(False, dtype=sc.dtypes.bool_)
+
+  @sc.function(sc.arg("x", 64), sc.arg("again", flag), name="retry")
+  def retry(x, again):
+    init = sc.const(np.zeros(64)), sc.const(True, dtype=sc.dtypes.bool_) if known_first_step else again
+    (result, _), _ = sc.while_loop(need_retry, retry_body, init, max_iter=3, params=(x,))
+    return result
+
+  prog = lower_function_range(retry)
+  assert bool(_bulk_stores(main_proc(prog), ProgramOp.CONST_FLOAT, 64)) is (not known_first_step)
+  x = np.arange(64, dtype=float)
+  np.testing.assert_array_equal(retry(x, np.array(True)), x * x + 1.0)
+  np.testing.assert_array_equal(retry(x, np.array(False)), x * x + 1.0 if known_first_step else np.zeros(64))
+
+
+@needs_cc
+def test_overwritten_sparse_carry_needs_no_initial_fill(range_ir) -> None:
+  from scipy import sparse
+
+  @sc.function(sc.arg("previous", _LDL_TYPE), sc.arg("x", _LDL_TYPE), name="overwrite_sparse_step")
+  def step(previous, x):
+    return (x * x).block()
+
+  @sc.function(sc.arg("x", _LDL_TYPE, layout="csr"), outputs=sc.arg("out", _LDL_TYPE, layout="csr"), name="overwrite_sparse")
+  def overwrite_sparse(x):
+    initial = sc.pack(sc.const(np.zeros(_LDL_PATTERN.nnz)), _LDL_PATTERN)
+    return sc.scan(step, initial, (sc.broadcast(x),), length=3)[0]
+
+  assert not _bulk_stores(main_proc(lower_function_range(overwrite_sparse)), ProgramOp.CONST_FLOAT, _LDL_PATTERN.nnz)
+  result = overwrite_sparse(sparse.csr_array(_LDL_LOWER))
+  assert isinstance(result, sparse.csr_array)
+  np.testing.assert_array_equal(result.toarray(), _LDL_LOWER**2)
