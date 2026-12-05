@@ -382,8 +382,9 @@ class _Rangeify:
         for j in node.attrs["in_place"]:
           if isinstance(proved[j], str):
             raise LoweringError(f"cannot prove in_place carry {callee.input_names[j]!r} of {callee.name!r} because {proved[j]}")
-        in_place = tuple(sorted(j for j, chain in proved.items() if not isinstance(chain, str)))
-        links = frozenset(link for j in in_place for link in proved[j])
+        proven = {j: chain for j, chain in proved.items() if not isinstance(chain, str)}
+        in_place = tuple(sorted(proven))
+        links = frozenset(link for chain in proven.values() for link in chain)
         varying = set(range(n_carry + indexed)) | {n_carry + indexed + k for k, stride in enumerate(node.attrs["strides"]) if stride}
         mapped = all(is_map(s) for s in siblings)
         arguments = None

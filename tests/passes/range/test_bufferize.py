@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 import pytest
 
@@ -110,7 +112,7 @@ _VIEWS = {
 @needs_cc
 @pytest.mark.parametrize("vector_width", [1, 4])
 @pytest.mark.parametrize("name", _VIEWS)
-def test_a_stored_result_is_written_into_its_output_view(name: str, vector_width: int, range_ir) -> None:
+def test_a_stored_result_is_written_into_its_output_view(name: str, vector_width: Literal[1, 4], range_ir) -> None:
   fn, reference = _VIEWS[name]
   prog = lower_function_range(fn, vector_width=vector_width)
   assert _privates(prog) == []
