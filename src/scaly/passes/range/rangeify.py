@@ -844,10 +844,19 @@ class _Rangeify:
     free, (flat,) = self.tabulate((target,), "a static scatter")
     ptr, src = fan_in(flat.reshape(-1), place)
     counts = np.diff(ptr)
-    hit = from_box((counts > 0).reshape(flat.shape), free)
+    present = (counts > 0).reshape(flat.shape)
+    hit = from_box(present, free)
     if counts.max(initial=0) <= 1 or kind == "set":
-      chosen = np.where(counts > 0, src[np.maximum(ptr[1:] - 1, 0)] if len(src) else 0, 0)
-      return _Pullback(from_box(chosen.reshape(flat.shape), free), lambda v, start: _combine(kind, start, v), hit, free, flat)
+      chosen = np.where(counts > 0, src[np.maximum(ptr[1:] - 1, 0)] if len(src) else 0, 0).reshape(flat.shape)
+      axes = free
+      if hit.op != RangeOp.CONST:
+        # An absent target can use any valid source index, since the mask discards its value.
+        for axis in range(chosen.ndim):
+          along = chosen.max(axis=axis, keepdims=True, initial=0)
+          if ((along == chosen) | ~present).all():
+            chosen, axes = along.squeeze(axis), free[:axis] + free[axis + 1 :]
+            break
+      return _Pullback(from_box(chosen, axes), lambda v, start: _combine(kind, start, v), hit, free, flat)
     p = self.range(Compressed(tuple(map(int, ptr))), _box_position(free), axis_type=AxisType.REDUCE)
 
     def contribution(value: RangeNode, start: RangeNode | None) -> RangeNode:
