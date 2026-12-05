@@ -2,9 +2,8 @@
 
 Internal: nothing public calls it, and tests reach it with ``pytest --range-ir``. A function's
 normalized expressions become Range IR stores (``rangeify``), inexpensive private stores are
-substituted at their reads (``inline_stores``), each range is vectorized, scalarized or looped
-(``schedule``), scalarized ranges are written out (``expand_unroll``), the stores become one program
-procedure (``bufferize``), and the program passes that prepare C finish it.
+substituted at their reads (``inline_stores``), small and sparse ranges are written out (``scalarize``),
+remaining ranges are scheduled (``schedule``), and the stores become a program procedure (``bufferize``).
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ from ..program.vector import LaneBuilder
 from ..program.prepare_scalar import prepare_scalar_expressions
 from ..program.scalarize import _fold_reorders
 from .bufferize import bufferize
-from .expand import expand_unroll
+from .scalarize import scalarize
 from .rangeify import Graphs, Unsupported, rangeify
 from .inline_stores import inline_stores
 from .schedule import ScheduleTarget, schedule
@@ -116,13 +115,12 @@ def lower_function_range(
     for name, run in (
       ("rangeify", lambda g: g),
       ("inline_stores", inline_stores),
-      ("schedule", lambda g: schedule(g, target, names=scope, templates=template)),
-      ("expand_unroll", lambda g: expand_unroll(g, templates=template)),
+      ("scalarize", lambda g: scalarize(g, target, templates=template)),
     ):
       graph = run(graph)
       if observe_range is not None and original is fun:
         observe_range(name, graph.stores)
-      verify_range(graph, spec_expanded if name == "expand_unroll" else None)
+      verify_range(graph, spec_expanded if name == "scalarize" else None)
     templates[symbol] = graph
     contexts[symbol] = normalized, scope, params
     return graph
@@ -134,6 +132,10 @@ def lower_function_range(
     lowered.add(symbol)
     graph = template(symbol)
     normalized, scope, params = contexts[symbol]
+    graph = schedule(graph, target, names=scope, templates=template)
+    if observe_range is not None and original is fun:
+      observe_range("schedule", graph.stores)
+    verify_range(graph, spec_expanded)
     body = bufferize(graph.stores, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes)
     for stmt in walk_program(p.block(*body)):
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
