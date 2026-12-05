@@ -56,9 +56,10 @@ def lower_function_range(
   """Lower ``fun`` into a verified ``PROGRAM`` through Range IR, as ``lower_function`` does by default.
 
   ``observe_range`` sees the stores after each Range IR pass, under the pass's name.
-  ``vector_width`` and ``frame_budget`` describe the target ``schedule`` chooses for. ``fold_reorders`` permits the renderer to fold callee boundary reorders.
+  ``vector_width`` guides scheduling and ``frame_budget`` caps stack storage.
+  ``fold_reorders`` folds callee boundary reorders into scalar accesses.
   """
-  target = ScheduleTarget(vector_width=vector_width, frame_budget=frame_budget)
+  target = ScheduleTarget(vector_width=vector_width)
   fun = as_concrete(fun)
   names, symbols, residuals, _ = _function_names(fun, reserved_names)
   procs = []
@@ -170,7 +171,7 @@ def lower_function_range(
 
   lower(symbols[fun])
   prog = p.program(procs)
-  if procs and procs[-1].attrs.get("fold_reorders"):
+  if procs[-1].attrs.get("fold_reorders"):
     # Move this helper when https://github.com/PREDICT-EPFL/scaly/issues/562 retires scalarize.py.
     root, specialized = _fold_reorders(
       procs[-1], {pr.attrs["name"]: pr for pr in procs}, {pr.attrs["name"] for pr in procs if pr.attrs.get("scalarized")}, names

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cache
 import math
 from typing import Literal
@@ -24,13 +24,14 @@ from ...ir.range import (
   domain_of,
   index,
   length,
+  map_subgraphs,
   param,
   range_,
   toposort,
 )
 from ...ir.program import ProgramOp
 from ...utils.names import NameScope
-from .symbolic import bounds, combine, flat, is_const, linear, ranges, simplify, static, stride, substitute
+from .symbolic import bounds, combine, flat, is_const, linear, ranges, scalar_args, simplify, static, store_base, stride, substitute
 
 _COSTLY = frozenset({ProgramOp.DIV}) | frozenset(row.program for row in ELEMENTWISE.values() if row.expensive)
 
@@ -44,14 +45,11 @@ class ScheduleTarget:
   """What the scheduler targets.
 
   ``vector_width`` is the SIMD width in lanes, ``"auto"`` to let the C compiler's target choose it.
-  ``vector_libm`` names the vector math library C may call. ``frame_budget`` is the stack, in bytes,
-  that private buffers may take. ``scalarize_budget`` caps the scalar operations a scalarized nest
+  ``scalarize_budget`` caps the scalar operations a scalarized nest
   and stores a graph may write out, and ``unroll_budget`` the arithmetic and result stores of a static carried loop.
   """
 
   vector_width: Literal["auto", 1, 2, 4, 8] = 1
-  vector_libm: str = "none"
-  frame_budget: int = 65536
   scalarize_budget: int = 4096
   unroll_budget: int = 256
 
@@ -59,10 +57,6 @@ class ScheduleTarget:
   def width(self) -> int:
     """Width for static scheduling decisions. Auto vector loops use the C target's lane count."""
     return 4 if self.vector_width == "auto" else self.vector_width
-
-
-def _local_args(node: RangeNode) -> tuple[RangeNode, ...]:
-  return node.args[1:] if node.op == RangeOp.INDEX else node.args
 
 
 def _product(value: RangeNode) -> tuple[RangeNode, RangeNode] | None:
@@ -81,25 +75,15 @@ def _product(value: RangeNode) -> tuple[RangeNode, RangeNode] | None:
 
 
 def _store_product(value: RangeNode) -> tuple[RangeNode, tuple[RangeNode, RangeNode]] | None:
-  for n in toposort((value,), lambda a: () if a.op == RangeOp.REDUCE else _local_args(a)):
+  for n in toposort((value,), lambda a: () if a.op == RangeOp.REDUCE else scalar_args(a)):
     if (operands := _product(n)) is not None:
       return n, operands
   return None
 
 
-def _owner(n: RangeNode) -> RangeNode:
-  while n.op == RangeOp.STORE:
-    n = n.args[0]
-  return n
-
-
 def _nested(attrs, visit, active: bool, strides: tuple[int, ...] = ()) -> None:
   outer_vector = "range" in attrs and attrs["range"].attrs["axis_type"] == AxisType.VECTOR
-  for key in ("body", "cond"):
-    if attrs.get(key) is not None:
-      attrs[key] = visit(attrs[key], active or outer_vector, strides if key == "body" else ())
-  if "branches" in attrs:
-    attrs["branches"] = tuple(visit(g, active, ()) for g in attrs["branches"])
+  map_subgraphs(attrs, lambda g, key: visit(g, active or (outer_vector and key != "branches"), strides if key == "body" else ()))
 
 
 def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
@@ -107,9 +91,9 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
 
   def children(n: RangeNode) -> tuple[RangeNode, ...]:
     graphs = (*n.attrs.get("branches", ()), *(n.attrs[key] for key in ("body", "cond") if n.attrs.get(key) is not None))
-    return (*n.args, *(a for g in graphs for a in (*g.hoisted, *g.stores)), *((n.attrs["range"],) if "range" in n.attrs else ()))
+    return (*n.args, *(a for g in graphs for a in g.roots), *((n.attrs["range"],) if "range" in n.attrs else ()))
 
-  uid = max((n.attrs["id"] for n in toposort((*stores.hoisted, *stores.stores), children) if n.op == RangeOp.RANGE), default=-1)
+  uid = max((n.attrs["id"] for n in toposort(stores.roots, children) if n.op == RangeOp.RANGE), default=-1)
 
   def fresh(size: int) -> RangeNode:
     nonlocal uid
@@ -127,8 +111,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
 
   @cache
   def graph(g: RangeGraph, active: bool, *, prepare: bool) -> RangeGraph:
-    roots = run((*g.hoisted, *g.stores), active, prepare)
-    return replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
+    return g.with_roots(run(g.roots, active, prepare))
 
   @cache
   def translate(a: RangeNode, b: RangeNode, axis: RangeNode) -> RangeNode | None:
@@ -180,13 +163,13 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     return n
 
   def place_invariants(n: RangeNode) -> RangeNode:
-    if not any(map(_expensive, toposort(n.args[1:3], _local_args))):
+    if not any(map(_expensive, toposort(n.args[1:3], scalar_args))):
       return n
     # Splitting a flat coordinate can expose invariance that range propagation could not see.
     dest, position, value, *loops = split(n).args
     costly = set()
-    for a in toposort((position, value), _local_args):
-      if _expensive(a) or a.dtype.is_floating and any(b in costly for b in _local_args(a)):
+    for a in toposort((position, value), scalar_args):
+      if _expensive(a) or a.dtype.is_floating and any(b in costly for b in scalar_args(a)):
         costly.add(a)
 
     pending = [(a, tuple(loops)) for a in (position, value)]
@@ -212,12 +195,12 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
         start, body, *axes = a.args
         pending.extend(((start, enclosing), (body, (*enclosing, *axes))))
       else:
-        pending.extend((arg, enclosing) for arg in _local_args(a))
+        pending.extend((arg, enclosing) for arg in scalar_args(a))
     if not placements:
       return n
 
     placed: dict[RangeNode, RangeNode] = {}
-    for a in toposort(placements, _local_args):
+    for a in toposort(placements, scalar_args):
       if a not in placements:
         continue
       axes = placements[a]
@@ -323,7 +306,7 @@ def _outer_reduction(operands: tuple[RangeNode, RangeNode], k: RangeNode, j: Ran
 def _outer_axis(store: RangeNode, reduction: RangeNode, operands: tuple[RangeNode, RangeNode], candidates: Sequence[RangeNode]) -> RangeNode | None:
   for r in candidates:
     if r in ranges(reduction) and stride(store.args[1], r) == 1 and _outer_reduction(operands, reduction.args[2], r):
-      if not any(a.op == RangeOp.INDEX and _owner(a.args[0]) is _owner(store.args[0]) for a in toposort((reduction,), _local_args)):
+      if not any(a.op == RangeOp.INDEX and store_base(a.args[0]) is store_base(store.args[0]) for a in toposort((reduction,), scalar_args)):
         return r
   return None
 
@@ -345,8 +328,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
 
   @cache
   def graph(g: RangeGraph, active: bool = False, input_strides: tuple[int, ...] = ()) -> RangeGraph:
-    roots = run((*g.hoisted, *g.stores), active, dict(zip(g.inputs, input_strides)) if input_strides else {})
-    return replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
+    return g.with_roots(run(g.roots, active, dict(zip(g.inputs, input_strides))))
 
   @cache
   def blendable(condition: RangeNode) -> bool:
@@ -397,12 +379,12 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         pending.append((condition, predicate and isinstance(condition.op, ProgramOp)))
         pending.extend((a, False) for a in n.args[1:])
       else:
-        pending.extend((a, predicate and a.dtype.is_bool and isinstance(a.op, ProgramOp)) for a in _local_args(n))
+        pending.extend((a, predicate and a.dtype.is_bool and isinstance(a.op, ProgramOp)) for a in scalar_args(n))
     return value.dtype.is_floating
 
   def independent(store: RangeNode, r: RangeNode) -> bool:
     position, loops = store.args[1], store.args[3:]
-    if any(n.op == RangeOp.INDEX and _owner(n.args[0]) is _owner(store.args[0]) and n.args[1] is not position for n in local(store.args[2])):
+    if any(n.op == RangeOp.INDEX and store_base(n.args[0]) is store_base(store.args[0]) and n.args[1] is not position for n in local(store.args[2])):
       return False
     step = stride(position, r)
     if step is None or step <= 0:
@@ -417,7 +399,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
 
   @cache
   def local(value: RangeNode) -> list[RangeNode]:
-    return toposort((value,), _local_args)
+    return toposort((value,), scalar_args)
 
   def choose(n: RangeNode, candidates: list[RangeNode]) -> RangeNode | None:
     _, position, value, *loops = n.args
@@ -455,7 +437,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
 
   def mapped(attrs) -> bool:
     g = attrs["body"]
-    nodes = toposort((*g.hoisted, *g.stores))
+    nodes = toposort(g.roots)
     stores = [n for n in nodes if n.op == RangeOp.STORE]
     if (
       any(n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) for n in nodes)
@@ -478,26 +460,24 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
 
   def run(roots: Sequence[RangeNode], active: bool, input_strides: dict[RangeNode, int]) -> list[RangeNode]:
     order = toposort(roots)
+    stores = [n for n in order if n.op == RangeOp.STORE]
+    reductions = [n for n in order if n.op == RangeOp.REDUCE]
     selected: set[RangeNode] = set()
-    frozen: set[RangeNode] = set()
+    frozen = {r for n in order if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD) for r in toposort(n.args) if r.op == RangeOp.RANGE}
     conflicts: dict[RangeNode, set[RangeNode]] = {}
-    for n in order:
-      if n.op == RangeOp.STORE:
-        for r in n.args[3:]:
-          conflicts.setdefault(r, set()).update(a for a in n.args[3:] if a is not r)
-      if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
-        frozen.update(r for r in toposort(n.args) if r.op == RangeOp.RANGE)
-      elif n.op == RangeOp.STORE:
-        if not eligible(n.args[2]):
-          frozen.update(n.args[3:])
-        for reduction in local(n.args[2]):
-          if reduction.op == RangeOp.REDUCE:
-            for r in reduction.args[2:]:
-              if isinstance(domain_of(r), (Compressed, Carried)) and r.args:
-                frozen.update(set(n.args[3:]) & ranges(r.args[0]))
+    for n in stores:
+      loops = set(n.args[3:])
+      for r in loops:
+        conflicts.setdefault(r, set()).update(loops - {r})
+      if not eligible(n.args[2]):
+        frozen.update(loops)
+      for reduction in (a for a in local(n.args[2]) if a.op == RangeOp.REDUCE):
+        for r in reduction.args[2:]:
+          if isinstance(domain_of(r), (Compressed, Carried)) and r.args:
+            frozen.update(loops & ranges(r.args[0]))
     if not active:
-      for n in order:
-        if n.op != RangeOp.STORE or not eligible(n.args[2]):
+      for n in stores:
+        if not eligible(n.args[2]):
           continue
         if n.args[2].op == RangeOp.INDEX:
           source = n.args[2].args[0]
@@ -518,8 +498,8 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         ]
         if candidates and (chosen := choose(n, candidates)) is not None:
           selected.add(chosen)
-      for n in order:
-        if n.op != RangeOp.REDUCE or not eligible(n.args[1]) or ranges(n) & selected:
+      for n in reductions:
+        if not eligible(n.args[1]) or ranges(n) & selected:
           continue
         if n.attrs.get("ordered") and not n.attrs.get("promoted"):
           continue
@@ -530,9 +510,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           if isinstance(domain, (Compressed, Carried)) or not ranges(n) and (length(domain) or 0) >= 2 * width:
             selected.add(r)
     staged: dict[RangeNode, int] = {}
-    for n in order:
-      if n.op != RangeOp.STORE:
-        continue
+    for n in stores:
       loops = n.args[3:]
       product = _store_product(n.args[2])
       candidates = (
@@ -560,9 +538,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
           ):
             staged[read] = k.attrs["id"]
     offsets: dict[RangeNode, RangeNode] = {}
-    for n in order:
-      if n.op != RangeOp.REDUCE or not n.attrs.get("promoted"):
-        continue
+    for n in (r for r in reductions if r.attrs.get("promoted")):
       for r in n.args[2:]:
         if r not in selected or not isinstance(domain_of(r), Carried) or not r.args:
           continue
