@@ -497,3 +497,27 @@ def test_flat_copy_with_two_columns_keeps_its_lanes(tmp_path, range_ir):
   values = np.arange(2000, dtype=float)
   np.testing.assert_array_equal(_evaluate(function, values, 1000)[:1000], values.reshape(500, 4)[:, :2].reshape(-1))
   assert [node.attrs["vector_count"] for node in walk_program(module.program) if "vector_helper" in node.attrs] == [1000]
+
+
+_SELECTS = {
+  "where": (lambda x, y: sc.where(x > y, x * 2.0, y - x), lambda x, y: np.where(x > y, x * 2.0, y - x)),
+  "maximum": (lambda x, y: sc.maximum(x, y) * 2.0, lambda x, y: np.maximum(x, y) * 2.0),
+  "minimum": (lambda x, y: sc.minimum(x, y) * 2.0, lambda x, y: np.minimum(x, y) * 2.0),
+}
+
+
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("kind", _SELECTS)
+def test_float_selects_blend_lanes(tmp_path, dialect, kind, range_ir):
+  body, reference = _SELECTS[kind]
+
+  @sc.function(sc.arg("x", 2 * 66), outputs=sc.arg("y", 66), name=f"select_{kind}")
+  def select(x):
+    return body(x[:66], x[66:]).block()
+
+  module = render_c_module(select, lanes=4, dialect=dialect)
+  assert any(n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.VECTOR for n in walk_program(module.program))
+  function, _ = _compile_module(module, tmp_path, dialect)
+  x = np.random.default_rng(3).normal(size=2 * 66)
+  x[66:70] = x[:4]
+  np.testing.assert_array_equal(_evaluate(function, x, 66)[:66], reference(x[:66], x[66:]))

@@ -93,10 +93,13 @@ def pytest_collection_modifyitems(items) -> None:
 
 def pytest_addoption(parser) -> None:
   parser.addoption("--range-ir", action="store_true", help="compile every function through the Range IR lowering in passes/range")
+  parser.addoption("--vector-width", choices=("1", "2", "4", "8", "auto"), help="with --range-ir, the vector width of JIT builds a test does not set")
 
 
-def _route_range_ir(monkeypatch: pytest.MonkeyPatch) -> None:
-  """Lower JIT and module renders through ``lower_function_range``."""
+def _route_range_ir(monkeypatch: pytest.MonkeyPatch, width: str | None = None) -> None:
+  """Lower JIT and module renders through ``lower_function_range``, with JIT builds at ``width`` lanes when given."""
+  from dataclasses import replace
+
   import scaly.codegen.aot as aot
   import scaly.codegen.jit as jit
   from scaly.passes.range import lower_function_range
@@ -105,6 +108,9 @@ def _route_range_ir(monkeypatch: pytest.MonkeyPatch) -> None:
     return lower_function_range(fun, vector_width=lanes, **kwargs)
 
   monkeypatch.setattr(aot, "lower_function", lower)
+  if width is not None:
+    native = jit.native_recipe
+    monkeypatch.setattr(jit, "native_recipe", lambda command: replace(native(command), lanes=width if width == "auto" else int(width)))
   # The index keys on the source and graph, not the lowering, so Range IR builds get keys of their own.
   index_key = jit._index_key
   monkeypatch.setattr(jit, "_index_key", lambda fun, compiler: None if (key := index_key(fun, compiler)) is None else f"{key}-range")
@@ -120,7 +126,7 @@ def _range_ir_option(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
   if request.config.getoption("range_ir"):
     if (mark := request.node.get_closest_marker("default_lowering")) is not None:
       pytest.skip(f"default lowering only: {mark.args[0]}")
-    _route_range_ir(monkeypatch)
+    _route_range_ir(monkeypatch, request.config.getoption("vector_width"))
 
 
 @pytest.fixture

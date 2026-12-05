@@ -119,10 +119,26 @@ def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache, range_ir) -
 
   seen = {}
   lower_function_range(run, observe_range=seen.__setitem__)
-  (loop,) = [n for n in r.toposort(seen["schedule"]) if n.op == r.RangeOp.CARRIED_LOOP]
-  assert loop.attrs["range"].attrs["axis_type"] == r.AxisType.UNROLL
+  assert not any(n.op == r.RangeOp.CARRIED_LOOP for n in r.toposort(seen["scalarize"]))
   x = np.linspace(-1.0, 2.0, 600)
   np.testing.assert_allclose(run(x), np.sin(x).sum() * 1.01**3, rtol=1e-14, atol=1e-14)
+
+
+def test_scalarize_leaves_only_rolled_ranges_for_schedule() -> None:
+  @sc.function(sc.arg("c", 3))
+  def step(c):
+    return c * c * 0.5 + 1.0
+
+  @sc.function(sc.arg("x", 3), sc.arg("y", 64))
+  def run(x, y):
+    return sc.scan(step, x, length=4)[0].sum() * y
+
+  seen = {}
+  lower_function_range(run, vector_width=4, observe_range=seen.__setitem__)
+  assert list(seen) == ["rangeify", "inline_stores", "scalarize", "schedule"]
+  for name in ("scalarize", "schedule"):
+    verify_range(r.RangeGraph((), (), tuple(seen[name])), spec_expanded)
+    assert not any(n.op == r.RangeOp.CARRIED_LOOP for n in r.toposort(seen[name]))
 
 
 def test_the_budget_counts_reduction_work_at_every_output_point() -> None:
@@ -319,21 +335,22 @@ def _assert_no_index_tables(proc) -> None:
       pending.extend((assigned[node.attrs["name"]],) if node.op == ProgramOp.VAR and node.attrs["name"] in assigned else node.args)
 
 
-@pytest.mark.parametrize("routine,last", [("cholesky", 15), ("ldl", 12), ("pos", 15), ("sym", 12)])
-def test_sparse_factors_and_substitutions_share_the_budget_boundary(routine, last, isolated_cache, range_ir) -> None:
-  for n in (last, last + 1):
+# Sanity ranges on the one static-loop budget: straight-line code at the first order, loops at the second.
+@pytest.mark.parametrize("routine,straight,looped", [("cholesky", 12, 18), ("ldl", 10, 15), ("pos", 12, 18), ("sym", 10, 15)])
+def test_sparse_factors_and_substitutions_share_the_budget_boundary(routine, straight, looped, isolated_cache, range_ir) -> None:
+  for n in (straight, looped):
     a = _values(_banded(n, 2), np.random.default_rng(22), negative=1 if routine == "sym" else 0)
     fn = _routine(a, routine, "natural")
     module = render_c_module(fn, lanes=1)
     procedures = module.program.args[:-1]
     assert procedures
-    looped = any(node.op == ProgramOp.FOR for proc in procedures for node in walk_program(proc))
-    assert looped == (n > last)
+    any_loop = any(node.op == ProgramOp.FOR for proc in procedures for node in walk_program(proc))
+    assert any_loop == (n == looped)
     for proc in procedures:
       body = re.search(rf"static inline void {re.escape(proc.attrs['name'])}_raw\(.*?\n}}\n", module.body, re.S)
       assert body is not None
-      assert ("for (" in body.group(0)) == (n > last)
-      if n == last:
+      assert ("for (" in body.group(0)) == (n == looped)
+      if n == straight:
         assert "static const" not in body.group(0)
         _assert_no_index_tables(proc)
     b = np.linspace(-1.0, 1.0, n)
