@@ -30,6 +30,7 @@ _BOUNDS: weakref.WeakKeyDictionary[RangeNode, tuple[Bound, Bound]] = weakref.Wea
 _RANGES: weakref.WeakKeyDictionary[RangeNode, frozenset[RangeNode]] = weakref.WeakKeyDictionary()
 _TABLES: weakref.WeakKeyDictionary[RangeNode, np.ndarray] = weakref.WeakKeyDictionary()
 _FACTS: weakref.WeakKeyDictionary[RangeNode, tuple[bool, int]] = weakref.WeakKeyDictionary()
+_BOXES: weakref.WeakKeyDictionary[RangeNode, dict[tuple, weakref.ref[RangeNode]]] = weakref.WeakKeyDictionary()
 _COMPARE: dict[ProgramOp, Callable[[Bound, Bound, Bound, Bound], bool | None]] = {
   ProgramOp.LT: lambda a0, a1, b0, b1: True if a1 < b0 else False if a0 >= b1 else None,
   ProgramOp.LE: lambda a0, a1, b0, b1: True if a1 <= b0 else False if a0 > b1 else None,
@@ -82,17 +83,22 @@ def _bottom_up[T](node: RangeNode, cache: weakref.WeakKeyDictionary[RangeNode, T
 
 def ranges(node: RangeNode) -> frozenset[RangeNode]:
   """The free ranges ``node`` depends on: those not bound by a ``REDUCE`` or ``STORE`` inside it."""
-  return _bottom_up(node, _RANGES, _free)
+  return frozenset({node}) if node.op == RangeOp.RANGE else _bottom_up(node, _RANGES, _free)
 
 
 def _free(node: RangeNode) -> frozenset[RangeNode]:
+  # A range's own entry stays empty: holding the range in its weak cache entry would keep it alive.
   # A compressed range's bounds depend on its outer range, which the REDUCE binding it depends on.
   if node.op in (RangeOp.RANGE, RangeOp.STORE):
-    return frozenset({node} if node.op == RangeOp.RANGE else ())
-  free = frozenset().union(*(_RANGES[a] for a in node.args))
+    return frozenset()
+  free = frozenset().union(*map(_own, node.args))
   if node.op != RangeOp.REDUCE:
     return free
-  return free - set(node.args[2:]) | frozenset().union(*(_RANGES[a] for r in node.args[2:] for a in r.args))
+  return free - set(node.args[2:]) | frozenset().union(*(_own(a) for r in node.args[2:] for a in r.args))
+
+
+def _own(node: RangeNode) -> frozenset[RangeNode]:
+  return frozenset({node}) if node.op == RangeOp.RANGE else _RANGES[node]
 
 
 def bounds(node: RangeNode) -> tuple[Bound, Bound]:
@@ -358,6 +364,18 @@ def unflat(position: RangeNode, shape: Sequence[int]) -> tuple[RangeNode, ...]:
 
 def from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
   """An exact affine box, a tiled map with recursively compressed inner maps, or a compact table."""
+  if not free:
+    return _from_box(data, free)
+  known = _BOXES.setdefault(free[0], {})
+  key = (data.tobytes(), data.shape, data.dtype.str, free[1:])
+  if (ref := known.get(key)) is not None and (out := ref()) is not None:
+    return out
+  out = _from_box(data, free)
+  known[key] = weakref.ref(out)
+  return out
+
+
+def _from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
   if data.dtype == bool:
     if data.all() or not data.any():
       return const(bool(data.all()), dtypes.bool_)

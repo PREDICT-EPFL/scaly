@@ -1,0 +1,14 @@
+{
+ "node": "tests/integration/test_sparse_products.py::test_mpc_weighted_normal_equations_and_gram_derivatives[coordinates]",
+ "default": {
+  "seconds": 0.9970132256858051,
+  "lowerings": 7,
+  "exit": 0
+ },
+ "range_ir": {
+  "seconds": 4.061956528108567,
+  "lowerings": 7,
+  "exit": 0
+ },
+ "ratio": 4.074125020071335
+}

@@ -155,12 +155,16 @@ class RangeNode:
 
 @dataclass(frozen=True, slots=True)
 class RangeGraph:
-  """A nested graph's parameter buffers, output stores and loop-invariant prologue."""
+  """A procedure or nested graph's parameters, stores, invariant prologue and lowering hints."""
 
   inputs: tuple[RangeNode, ...]
   outputs: tuple[RangeNode, ...]
   stores: tuple[RangeNode, ...]
   hoisted: tuple[RangeNode, ...] = ()
+  lowering: str = "auto"
+  sparse: bool = False
+  auto_scalarize: bool = True
+  scalar_kernel: bool = False
 
 
 def const(value: int | float | bool, dtype: DType = dtypes.int64) -> RangeNode:

@@ -8,7 +8,7 @@ width and budgets. The scheduler applies its own cost rules.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from collections import Counter
 from dataclasses import dataclass, replace
 from functools import cache
@@ -58,17 +58,17 @@ class ScheduleTarget:
   unroll_budget: int = 256
 
 
-def schedule(stores: Sequence[RangeNode], target: ScheduleTarget, *, names: NameScope) -> list[RangeNode]:
+def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
   """``stores`` with each range given the axis type ``target`` favours."""
-  return _contractions(_affine_nests(_vectorize(_unroll(stores, target), target), target), target, names)
+  return _contractions(_affine_nests(_vectorize(_unroll(stores, target, templates), target, templates), target), target, names)
 
 
-def _affine_nests(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+def _affine_nests(stores: RangeGraph, target: ScheduleTarget) -> RangeGraph:
   def children(n: RangeNode) -> tuple[RangeNode, ...]:
-    graphs = (*n.attrs.get("branches", ()), *(n.attrs[key] for key in ("body", "cond", "scalar_body") if n.attrs.get(key) is not None))
+    graphs = (*n.attrs.get("branches", ()), *(n.attrs[key] for key in ("body", "cond") if n.attrs.get(key) is not None))
     return (*n.args, *(a for g in graphs for a in (*g.hoisted, *g.stores)), *((n.attrs["range"],) if "range" in n.attrs else ()))
 
-  uid = max((n.attrs["id"] for n in toposort(stores, children) if n.op == RangeOp.RANGE), default=-1)
+  uid = max((n.attrs["id"] for n in toposort((*stores.hoisted, *stores.stores), children) if n.op == RangeOp.RANGE), default=-1)
   graphs: dict[tuple[RangeGraph, bool], RangeGraph] = {}
 
   def fresh(size: int) -> RangeNode:
@@ -140,7 +140,7 @@ def _affine_nests(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[R
       args, attrs = tuple(rewritten[a] for a in n.args), dict(n.attrs)
       if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         nested = active or attrs.get("range") is not None and attrs["range"].attrs["axis_type"] == AxisType.VECTOR
-        for key in ("body", "cond", "scalar_body"):
+        for key in ("body", "cond"):
           if attrs.get(key) is not None:
             attrs[key] = graph(attrs[key], nested)
         if "branches" in attrs:
@@ -168,10 +168,10 @@ def _affine_nests(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[R
       rewritten[n] = result
     return [rewritten[n] for n in roots]
 
-  return run(stores, False)
+  return graph(stores, False)
 
 
-def _contractions(stores: Sequence[RangeNode], target: ScheduleTarget, names: NameScope) -> list[RangeNode]:
+def _contractions(stores: RangeGraph, target: ScheduleTarget, names: NameScope) -> RangeGraph:
   graphs: dict[tuple[RangeGraph, bool], RangeGraph] = {}
 
   def graph(g: RangeGraph, active: bool) -> RangeGraph:
@@ -309,7 +309,7 @@ def _contractions(stores: Sequence[RangeNode], target: ScheduleTarget, names: Na
       args, attrs = tuple(rewritten[a] for a in n.args), dict(n.attrs)
       if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         nested = active or attrs.get("range") is not None and attrs["range"].attrs["axis_type"] == AxisType.VECTOR
-        for key in ("body", "cond", "scalar_body"):
+        for key in ("body", "cond"):
           if attrs.get(key) is not None:
             attrs[key] = graph(attrs[key], nested)
         if "branches" in attrs:
@@ -320,10 +320,10 @@ def _contractions(stores: Sequence[RangeNode], target: ScheduleTarget, names: Na
       rewritten[n] = result
     return [rewritten[n] for n in roots]
 
-  return run(stores, False)
+  return graph(stores, False)
 
 
-def _unroll(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+def _unroll(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[str], RangeGraph] | None) -> RangeGraph:
   """Select bounded scalar expansion, leaving dense uniform axes for vector scheduling."""
   graphs: dict[RangeGraph, RangeGraph] = {}
   growth, work_left = 16384, 65536
@@ -354,23 +354,21 @@ def _unroll(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
 
   def graph(g: RangeGraph) -> RangeGraph:
     if g not in graphs:
-      roots = run((*g.hoisted, *g.stores))
-      graphs[g] = replace(g, hoisted=tuple(roots[: len(g.hoisted)]), stores=tuple(roots[len(g.hoisted) :]))
+      graphs[g] = run(g)
     return graphs[g]
 
-  def run(roots: Sequence[RangeNode]) -> list[RangeNode]:
+  def run(g: RangeGraph) -> RangeGraph:
     nonlocal growth, work_left
+    roots = (*g.hoisted, *g.stores)
     order = toposort(roots)
-    root_set = set(roots)
-    hint = roots[0].attrs.get("lowering", "auto") if roots else "auto"
+    hint = g.lowering
     allowed = hint not in {"block", "opaque"}
-    enabled = allowed and (hint == "scalar" or all(r.attrs.get("auto_scalarize", True) for r in roots))
+    enabled = allowed and (hint == "scalar" or g.auto_scalarize)
     width = 4 if target.vector_width == "auto" else target.vector_width
-    sparse = any(s.attrs.get("sparse") for s in roots)
-    templates = {n: graph(n.attrs["scalar_body"]) for n in order if "scalar_body" in n.attrs}
+    callees = {n: templates(n.attrs["callee"]) for n in order if n.attrs.get("pure") and enabled and templates is not None}
     bounded = {}
     decisions: dict[tuple, bool] = {}
-    prepared = _Evaluator(_Budget(None), force=True, strict=True)
+    prepared = _Evaluator(_Budget(None), templates=templates, force=True, strict=True)
     for n in order:
       if n.op == RangeOp.CARRIED_LOOP and allowed and n.attrs.get("lowering") not in {"block", "opaque"}:
         budget = None if n.attrs.get("lowering") == "scalar" else min(target.unroll_budget, calls.STATIC_LOOP_BUDGET)
@@ -378,7 +376,7 @@ def _unroll(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
         if key not in decisions:
           decisions[key] = _static_loop(n, budget, prepared=prepared) is not None
         bounded[n] = decisions[key]
-    scalar_kernel = sparse or any(bounded.values()) or any(s.attrs.get("scalar_kernel") for g in templates.values() for s in g.stores)
+    scalar_kernel = g.sparse or any(bounded.values()) or any(c.scalar_kernel for c in callees.values())
     selected: set[RangeNode] = set()
     frozen = set()
     for n in order:
@@ -459,18 +457,16 @@ def _unroll(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
     outputs_by_invocation: dict[str, dict[int, _Buffer]] = {}
 
     def probe() -> _Evaluator:
-      return _Evaluator(_Budget(None if hint == "scalar" else min(remaining, growth), work=work_left), inline=True, bindings=expanded_inputs)
+      return _Evaluator(
+        _Budget(None if hint == "scalar" else min(remaining, growth), work=work_left), templates=templates, inline=True, bindings=expanded_inputs
+      )
 
     accepted: dict[str, bool] = {}
     rewritten: dict[RangeNode, RangeNode] = {}
     for node in order:
       attrs = dict(node.attrs)
-      if node in root_set:
-        attrs["scalar_kernel"] = scalar_kernel
       args = tuple(rewritten[a] for a in node.args)
       if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
-        if node in templates:
-          attrs["scalar_body"] = templates[node]
         if node.op == RangeOp.CARRIED_LOOP:
           rng = attrs["range"]
           if bounded.get(node):
@@ -500,7 +496,10 @@ def _unroll(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
               current = RangeNode(node.op, args, attrs, dtype=node.dtype)
               if node.op == RangeOp.CARRIED_LOOP:
                 outputs = _static_loop(
-                  current, None, prepared=_Evaluator(_Budget(None), force=True, strict=True, bindings=expanded_inputs), probe=evaluator.budget
+                  current,
+                  None,
+                  prepared=_Evaluator(_Budget(None), templates=templates, force=True, strict=True, bindings=expanded_inputs),
+                  probe=evaluator.budget,
                 )
                 if outputs is None:
                   raise _Dynamic
@@ -556,14 +555,14 @@ def _unroll(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNo
             attrs = {**attrs, "axis_type": node.attrs["axis_type"]}
           restored[node] = RangeNode(node.op, tuple(restored[a] for a in node.args), attrs, dtype=node.dtype)
         result = [restored[root] for root in roots]
-    return result
+    return replace(g, hoisted=tuple(result[: len(g.hoisted)]), stores=tuple(result[len(g.hoisted) :]), scalar_kernel=scalar_kernel)
 
-  return run(stores)
+  return graph(stores)
 
 
-def _vectorize(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[RangeNode]:
+def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[str], RangeGraph] | None) -> RangeGraph:
   if target.vector_width == 1:
-    return list(stores)
+    return stores
   width = 4 if target.vector_width == "auto" else target.vector_width
   graphs: dict[tuple[RangeGraph, bool, tuple[int, ...]], RangeGraph] = {}
 
@@ -584,7 +583,7 @@ def _vectorize(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
       if (
         n.op in (RangeOp.CARRIED_LOOP, RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT)
         or n.op == RangeOp.CALL
-        and "scalar_body" not in n.attrs
+        and not n.attrs.get("pure")
         or n.dtype.is_floating
         and n.dtype != value.dtype
         or n.op == ProgramOp.CAST
@@ -601,8 +600,10 @@ def _vectorize(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
       ):
         return False
       pending.extend(n.args)
-      if "scalar_body" in n.attrs:
-        g = n.attrs["scalar_body"]
+      if n.attrs.get("pure") and templates is not None:
+        g = templates(n.attrs["callee"])
+        if g.scalar_kernel:
+          return False
         pending.extend((*g.hoisted, *g.stores))
     return value.dtype.is_floating
 
@@ -758,7 +759,7 @@ def _vectorize(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
           if outer_vector:
             r = attrs["range"]
             attrs["range"] = RangeNode(r.op, r.args, {**r.attrs, "axis_type": AxisType.VECTOR, "vector_width": target.vector_width}, dtype=r.dtype)
-        for key in ("body", "cond", "scalar_body"):
+        for key in ("body", "cond"):
           if attrs.get(key) is not None:
             strides = tuple(attrs["strides"]) if key == "body" and outer_vector else ()
             attrs[key] = graph(attrs[key], active or outer_vector, strides)
@@ -767,4 +768,4 @@ def _vectorize(stores: Sequence[RangeNode], target: ScheduleTarget) -> list[Rang
       rewritten[node] = RangeNode(node.op, args, attrs, dtype=node.dtype)
     return [rewritten[root] for root in roots]
 
-  return run(stores, False, {})
+  return graph(stores)

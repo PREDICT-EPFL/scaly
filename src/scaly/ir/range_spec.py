@@ -22,7 +22,7 @@ _LOOP_AXES = frozenset({AxisType.LOOP, AxisType.VECTOR, AxisType.UNROLL})
 _REDUCE_AXES = frozenset({AxisType.REDUCE, AxisType.VECTOR, AxisType.UNROLL})
 
 
-def verify_range(stores: Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
+def verify_range(stores: RangeGraph | Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
   """Topologically check ``stores`` against ``spec_range`` or ``spec``, then check roots and range scope.
 
   After ``expand_unroll``, ``spec_expanded`` also checks that no ``UNROLL`` range is left.
@@ -32,7 +32,7 @@ def verify_range(stores: Iterable[RangeNode], spec: Spec | None = None, *, _chec
   if spec is None:
     spec = spec_range
   checked = set() if _checked is None else _checked
-  stores = tuple(stores)
+  stores = (*stores.hoisted, *stores.stores) if isinstance(stores, RangeGraph) else tuple(stores)
   order = toposort(stores)
   reduction_axes = {r for n in order if n.op == RangeOp.REDUCE for r in n.args[2:]}
   for node in order:
@@ -53,7 +53,7 @@ def verify_range(stores: Iterable[RangeNode], spec: Spec | None = None, *, _chec
       for graph in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
         if graph is not None and id(graph) not in checked:
           checked.add(id(graph))
-          verify_range((*graph.hoisted, *graph.stores), spec, _checked=checked)
+          verify_range(graph, spec, _checked=checked)
       if "range" in node.attrs:
         rng = node.attrs["range"]
         result = spec.check(rng)

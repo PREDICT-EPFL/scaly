@@ -1,0 +1,53 @@
+FFF..                                                                    [100%]
+=================================== FAILURES ===================================
+__________________ test_the_forward_helper_is_rangeified_once __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x700e4cd34d60>
+
+    def test_the_forward_helper_is_rangeified_once(monkeypatch: pytest.MonkeyPatch) -> None:
+      builds = _graph_builds(monkeypatch)
+      lower_function_range(_gram_hessian(), vector_width=4)
+>     assert len([build for build in builds if build[1] == "forward"]) == 1
+E     AssertionError: assert 2 == 1
+E      +  where 2 = len([('graph_gram_fwd_1a8ebc4090', 'forward', None, None), ('graph_gram_fwd_1a8ebc4090', 'forward', None, None)])
+
+tests/passes/range/test_callee_graphs.py:90: AssertionError
+_____ test_lowering_builds_one_graph_per_callee_support_and_varying_inputs _____
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x700e4cd355b0>
+
+    def test_lowering_builds_one_graph_per_callee_support_and_varying_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+      from tests.integration.test_piqp_multistage import chain_mass
+    
+      backends = importlib.import_module("piqp_multistage.backends")
+      settings = importlib.import_module("piqp_sparse").Settings(eps_abs=1e-6, eps_rel=1e-6)
+      matrices = chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=15).matrices
+      _, solve, _ = backends.build_solver(matrices["P"], matrices["A"], matrices["G"], settings, backend="sparse", name="graphs_once")
+      builds = _graph_builds(monkeypatch)
+      verified = _verified(monkeypatch)
+      lower_function_range(solve, vector_width=4)
+>     assert builds and len(builds) == len(set(builds))
+E     AssertionError: assert ([('graphs_once_solve', None, None, None), ('factor_kkt_16', None, None, None), ('ms_entries_map_19_98_t80e950', None, ...ne, None, None), ('factor_kkt_body_18', None, None, None), ('ms_entries_add_21_1126_5_t9c5cfb', None, None, None), ...] and 702 == 63)
+E      +  where 702 = len([('graphs_once_solve', None, None, None), ('factor_kkt_16', None, None, None), ('ms_entries_map_19_98_t80e950', None, ...ne, None, None), ('factor_kkt_body_18', None, None, None), ('ms_entries_add_21_1126_5_t9c5cfb', None, None, None), ...])
+E      +  and   63 = len({('cholesky_5x5_t772c30', None, None, None), ('cholesky_9x9_t772c30', None, None, None), ('cholesky_column_5x5_5x5_t2b...None), ('cholesky_entry_5x5_5x5_t2b9958', None, None, None), ('cholesky_entry_9x9_9x9_t2b9958', None, None, None), ...})
+E      +    where {('cholesky_5x5_t772c30', None, None, None), ('cholesky_9x9_t772c30', None, None, None), ('cholesky_column_5x5_5x5_t2b...None), ('cholesky_entry_5x5_5x5_t2b9958', None, None, None), ('cholesky_entry_9x9_9x9_t2b9958', None, None, None), ...} = set([('graphs_once_solve', None, None, None), ('factor_kkt_16', None, None, None), ('ms_entries_map_19_98_t80e950', None, ...ne, None, None), ('factor_kkt_body_18', None, None, None), ('ms_entries_add_21_1126_5_t9c5cfb', None, None, None), ...])
+
+tests/passes/range/test_callee_graphs.py:103: AssertionError
+____________________ test_hints_travel_on_graphs_not_stores ____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x700e439a0290>
+
+    def test_hints_travel_on_graphs_not_stores(monkeypatch: pytest.MonkeyPatch) -> None:
+      verified = _verified(monkeypatch)
+      lower_function_range(_gram_hessian(), vector_width=4)
+      stores = [node for graph in verified for node in toposort(graph) if node.op == RangeOp.STORE]
+>     assert stores and not any(_HINTS & set(node.attrs) for node in stores)
+E     assert ([RangeNode(store, 4 args), RangeNode(store, 5 args), RangeNode(store, 4 args), RangeNode(store, 4 args), RangeNode(store, 5 args), RangeNode(store, 5 args), ...] and not True)
+E      +  where True = any(<generator object test_hints_travel_on_graphs_not_stores.<locals>.<genexpr> at 0x700e43d03060>)
+
+tests/passes/range/test_callee_graphs.py:116: AssertionError
+=========================== short test summary info ============================
+FAILED tests/passes/range/test_callee_graphs.py::test_the_forward_helper_is_rangeified_once
+FAILED tests/passes/range/test_callee_graphs.py::test_lowering_builds_one_graph_per_callee_support_and_varying_inputs
+FAILED tests/passes/range/test_callee_graphs.py::test_hints_travel_on_graphs_not_stores
+3 failed, 2 passed in 31.59s

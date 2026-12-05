@@ -1,0 +1,3 @@
+.                                                                        [100%]
+1 passed in 7.99s
+{"exit": 0, "lookups": 620, "distinct": 450, "distinct_simplified": 421}

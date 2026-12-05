@@ -1,0 +1,71 @@
+/* Scaly build recipe
+ * CPU baseline: host-local native CPU
+ * lanes=auto, dialect=gnu, vector_libm=glibc, reciprocal=False, frame_budget=65536
+ * Math library: glibc x86-64; tanh requires glibc >= 2.35
+ * gcc -O3 -march=native -mno-avx512f -fno-math-errno -c mapped.c
+ * clang -O3 -march=native -mno-avx512f -fno-math-errno -fveclib=libmvec -c mapped.c
+ * Link with: -lmvec -lm
+ */
+#pragma once
+
+#include <stddef.h>
+
+#ifndef SCALY_SUCCESS
+#define SCALY_SUCCESS 0
+#endif
+#ifndef SCALY_ERR_NULL_ABI
+#define SCALY_ERR_NULL_ABI 1
+#endif
+#ifndef SCALY_ERR_NULL_WORK
+#define SCALY_ERR_NULL_WORK 2
+#endif
+#ifndef SCALY_ERR_NULL_RESULT
+#define SCALY_ERR_NULL_RESULT 3
+#endif
+#ifndef SCALY_ERR_NULL_INPUT
+#define SCALY_ERR_NULL_INPUT 4
+#endif
+#ifndef SCALY_ERR_ALLOC_WORK
+#define SCALY_ERR_ALLOC_WORK 5
+#endif
+
+#ifndef SCALY_ALIGNAS
+#ifdef __cplusplus
+#define SCALY_ALIGNAS(n) alignas(n)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define SCALY_ALIGNAS(n) _Alignas(n)
+#elif defined(__GNUC__)
+#define SCALY_ALIGNAS(n) __attribute__((aligned(n)))
+#else
+#define SCALY_ALIGNAS(n)
+#endif
+#endif
+
+#ifndef SCALY_TYPES_mapped
+#define SCALY_TYPES_mapped
+typedef struct { SCALY_ALIGNAS(16) double data[32768]; } mapped_X_t;
+typedef struct { SCALY_ALIGNAS(16) double data[768]; } mapped_Y_t;
+typedef struct {
+  unsigned char unused;
+} mapped_workspace_t;
+#endif
+
+#define mapped_SZ_ARG 1
+#define mapped_SZ_RES 1
+#define mapped_WORKSPACE_BYTES 0
+#define mapped_FRAME_BYTES 10240
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+void mapped(const mapped_X_t* X, mapped_Y_t* Y, mapped_workspace_t* w);
+int mapped_abi(const void* const* arg, void* const* res, mapped_workspace_t* w);
+#ifdef __cplusplus
+}
+#endif
+
+static inline int mapped_call(const mapped_X_t* X, mapped_Y_t* Y, mapped_workspace_t* workspace) {
+  const void* arg[mapped_SZ_ARG > 0 ? mapped_SZ_ARG : 1] = {X->data};
+  void* res[mapped_SZ_RES > 0 ? mapped_SZ_RES : 1] = {Y->data};
+  return mapped_abi(arg, res, workspace);
+}

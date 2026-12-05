@@ -1,0 +1,88 @@
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+_______ test_inlined_calls_of_one_graph_hoist_their_own_invariants[gnu] ________
+
+tmp_path = PosixPath('/tmp/pytest-of-ted/pytest-3976/test_inlined_calls_of_one_grap0')
+dialect = 'gnu'
+
+    @needs_cc
+    @pytest.mark.parametrize("dialect", ["gnu", "c"])
+    def test_inlined_calls_of_one_graph_hoist_their_own_invariants(tmp_path, dialect: str) -> None:
+      @sc.function(sc.arg("x", ()), sc.arg("p", ()), name="hoisting_body")
+      def body(x, p):
+        return x * (p * p).exp()
+    
+      @sc.function(sc.arg("x", 8), sc.arg("p", ()), sc.arg("q", ()), outputs=sc.arg("y", 16), name="hoisting_twice")
+      def twice(x, p, q):
+        return sc.concat([sc.vmap(body, 8)(x, sc.broadcast(p)), sc.vmap(body, 8)(x, sc.broadcast(q))])
+    
+      x, p, q = np.linspace(-1.0, 1.0, 8), np.array(0.3), np.array(-1.2)
+      for lanes in (1, 4):
+        out = np.full(16, np.nan)
+        _run_raw(lower_function_range(twice, vector_width=lanes), tmp_path, [x, p, q], [out], dialect=dialect)
+>       np.testing.assert_allclose(out, np.concatenate([x * np.exp(p * p), x * np.exp(q * q)]), rtol=1e-15)
+E       AssertionError: 
+E       Not equal to tolerance rtol=1e-15, atol=0
+E       
+E       Mismatched elements: 8 / 16 (50%)
+E       First 5 mismatches are at indices:
+E        [0]: -4.220695816996552 (ACTUAL), -1.0941742837052104 (DESIRED)
+E        [1]: -3.014782726426109 (ACTUAL), -0.781553059789436 (DESIRED)
+E        [2]: -1.8088696358556653 (ACTUAL), -0.46893183587366166 (DESIRED)
+E        [3]: -0.6029565452852219 (ACTUAL), -0.15631061195788726 (DESIRED)
+E        [4]: 0.6029565452852215 (ACTUAL), 0.15631061195788712 (DESIRED)
+E       Max absolute difference among violations: 3.12652153
+E       Max relative difference among violations: 2.85742553
+E        ACTUAL: array([-4.220696, -3.014783, -1.80887 , -0.602957,  0.602957,  1.80887 ,
+E               3.014783,  4.220696, -4.220696, -3.014783, -1.80887 , -0.602957,
+E               0.602957,  1.80887 ,  3.014783,  4.220696])
+E        DESIRED: array([-1.094174, -0.781553, -0.468932, -0.156311,  0.156311,  0.468932,
+E               0.781553,  1.094174, -4.220696, -3.014783, -1.80887 , -0.602957,
+E               0.602957,  1.80887 ,  3.014783,  4.220696])
+
+tests/passes/range/test_callee_graphs.py:133: AssertionError
+________ test_inlined_calls_of_one_graph_hoist_their_own_invariants[c] _________
+
+tmp_path = PosixPath('/tmp/pytest-of-ted/pytest-3976/test_inlined_calls_of_one_grap1')
+dialect = 'c'
+
+    @needs_cc
+    @pytest.mark.parametrize("dialect", ["gnu", "c"])
+    def test_inlined_calls_of_one_graph_hoist_their_own_invariants(tmp_path, dialect: str) -> None:
+      @sc.function(sc.arg("x", ()), sc.arg("p", ()), name="hoisting_body")
+      def body(x, p):
+        return x * (p * p).exp()
+    
+      @sc.function(sc.arg("x", 8), sc.arg("p", ()), sc.arg("q", ()), outputs=sc.arg("y", 16), name="hoisting_twice")
+      def twice(x, p, q):
+        return sc.concat([sc.vmap(body, 8)(x, sc.broadcast(p)), sc.vmap(body, 8)(x, sc.broadcast(q))])
+    
+      x, p, q = np.linspace(-1.0, 1.0, 8), np.array(0.3), np.array(-1.2)
+      for lanes in (1, 4):
+        out = np.full(16, np.nan)
+        _run_raw(lower_function_range(twice, vector_width=lanes), tmp_path, [x, p, q], [out], dialect=dialect)
+>       np.testing.assert_allclose(out, np.concatenate([x * np.exp(p * p), x * np.exp(q * q)]), rtol=1e-15)
+E       AssertionError: 
+E       Not equal to tolerance rtol=1e-15, atol=0
+E       
+E       Mismatched elements: 8 / 16 (50%)
+E       First 5 mismatches are at indices:
+E        [0]: -4.220695816996552 (ACTUAL), -1.0941742837052104 (DESIRED)
+E        [1]: -3.014782726426109 (ACTUAL), -0.781553059789436 (DESIRED)
+E        [2]: -1.8088696358556653 (ACTUAL), -0.46893183587366166 (DESIRED)
+E        [3]: -0.6029565452852219 (ACTUAL), -0.15631061195788726 (DESIRED)
+E        [4]: 0.6029565452852215 (ACTUAL), 0.15631061195788712 (DESIRED)
+E       Max absolute difference among violations: 3.12652153
+E       Max relative difference among violations: 2.85742553
+E        ACTUAL: array([-4.220696, -3.014783, -1.80887 , -0.602957,  0.602957,  1.80887 ,
+E               3.014783,  4.220696, -4.220696, -3.014783, -1.80887 , -0.602957,
+E               0.602957,  1.80887 ,  3.014783,  4.220696])
+E        DESIRED: array([-1.094174, -0.781553, -0.468932, -0.156311,  0.156311,  0.468932,
+E               0.781553,  1.094174, -4.220696, -3.014783, -1.80887 , -0.602957,
+E               0.602957,  1.80887 ,  3.014783,  4.220696])
+
+tests/passes/range/test_callee_graphs.py:133: AssertionError
+=========================== short test summary info ============================
+FAILED tests/passes/range/test_callee_graphs.py::test_inlined_calls_of_one_graph_hoist_their_own_invariants[gnu]
+FAILED tests/passes/range/test_callee_graphs.py::test_inlined_calls_of_one_graph_hoist_their_own_invariants[c]
+2 failed in 0.90s

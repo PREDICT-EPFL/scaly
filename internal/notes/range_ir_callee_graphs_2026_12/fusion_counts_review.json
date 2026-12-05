@@ -1,0 +1,2801 @@
+{
+  "kernel": "ctdt_scaly_problem_N8_walls_hess_lower",
+  "lanes": 4,
+  "calls": [
+    {
+      "before_inline_stores": {
+        "sqrt_inside_reductions_with_multiple_axes": 0,
+        "fp_div_inside_reductions_with_multiple_axes": 3162112,
+        "arithmetic": [
+          {
+            "op": "div",
+            "loops": [
+              4,
+              256,
+              128
+            ],
+            "executed": 1048576,
+            "store_size": 4
+          },
+          {
+            "op": "div",
+            "loops": [
+              4,
+              256,
+              128
+            ],
+            "executed": 1048576,
+            "store_size": 4
+          },
+          {
+            "op": "div",
+            "loops": [
+              4,
+              256
+            ],
+            "executed": 8192,
+            "store_size": 4
+          },
+          {
+            "op": "div",
+            "loops": [
+              4,
+              256,
+              128
+            ],
+            "executed": 1048576,
+            "store_size": 4
+          },
+          {
+            "op": "div",
+            "loops": [
+              4,
+              256
+            ],
+            "executed": 8192,
+            "store_size": 4
+          }
+        ],
+        "six_element_concat_stores": [
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              2,
+              3
+            ],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          }
+        ],
+        "pw_slice_copies": [],
+        "first_layer_inputs_staged": [
+          true,
+          true,
+          true
+        ]
+      },
+      "after_inline_stores": {
+        "sqrt_inside_reductions_with_multiple_axes": 0,
+        "fp_div_inside_reductions_with_multiple_axes": 3162112,
+        "arithmetic": [
+          {
+            "op": "div",
+            "loops": [
+              4,
+              256,
+              128
+            ],
+            "executed": 1048576,
+            "store_size": 4
+          },
+          {
+            "op": "div",
+            "loops": [
+              4,
+              256,
+              128
+            ],
+            "executed": 1048576,
+            "store_size": 4
+          },
+          {
+            "op": "div",
+            "loops": [
+              4,
+              256
+            ],
+            "executed": 8192,
+            "store_size": 4
+          },
+          {
+            "op": "div",
+            "loops": [
+              4,
+              256,
+              128
+            ],
+            "executed": 1048576,
+            "store_size": 4
+          },
+          {
+            "op": "div",
+            "loops": [
+              4,
+              256
+            ],
+            "executed": 8192,
+            "store_size": 4
+          }
+        ],
+        "six_element_concat_stores": [
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              2,
+              3
+            ],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [
+              6
+            ],
+            "multiplier": 28,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          },
+          {
+            "size": 6,
+            "loops": [],
+            "multiplier": 8,
+            "has_select": false
+          }
+        ],
+        "pw_slice_copies": [],
+        "first_layer_inputs_staged": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "before_inline_stores": {
+        "sqrt_inside_reductions_with_multiple_axes": 0,
+        "fp_div_inside_reductions_with_multiple_axes": 0,
+        "arithmetic": [],
+        "six_element_concat_stores": [],
+        "pw_slice_copies": [],
+        "first_layer_inputs_staged": []
+      },
+      "after_inline_stores": {
+        "sqrt_inside_reductions_with_multiple_axes": 0,
+        "fp_div_inside_reductions_with_multiple_axes": 0,
+        "arithmetic": [],
+        "six_element_concat_stores": [],
+        "pw_slice_copies": [],
+        "first_layer_inputs_staged": []
+      }
+    }
+  ],
+  "program_arithmetic": [
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_3",
+          "kind": "global",
+          "count": 2
+        }
+      ],
+      "executed": 16,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_lane",
+          "kind": "vector",
+          "count": 4
+        }
+      ],
+      "executed": 32,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "sqrt",
+      "loops": [
+        {
+          "name": "it_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_8",
+          "kind": "global",
+          "count": 256
+        }
+      ],
+      "executed": 2048,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_9",
+          "kind": "global",
+          "count": 256
+        }
+      ],
+      "executed": 2048,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_14",
+          "kind": "global",
+          "count": 128
+        }
+      ],
+      "executed": 1024,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "sqrt",
+      "loops": [
+        {
+          "name": "it_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_14",
+          "kind": "global",
+          "count": 128
+        }
+      ],
+      "executed": 1024,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [],
+      "executed": 1,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_2",
+          "kind": "serial",
+          "count": 8
+        }
+      ],
+      "executed": 56,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "sqrt",
+      "loops": [
+        {
+          "name": "it_2",
+          "kind": "serial",
+          "count": 8
+        },
+        {
+          "name": "i_38_start",
+          "kind": "serial",
+          "count": 64
+        },
+        {
+          "name": "i_38_lane",
+          "kind": "vector",
+          "count": 4
+        }
+      ],
+      "executed": 2048,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "sqrt",
+      "loops": [
+        {
+          "name": "it_2",
+          "kind": "serial",
+          "count": 8
+        },
+        {
+          "name": "i_40_start",
+          "kind": "serial",
+          "count": 32
+        },
+        {
+          "name": "i_40_lane",
+          "kind": "vector",
+          "count": 4
+        }
+      ],
+      "executed": 1024,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "sqrt",
+      "loops": [
+        {
+          "name": "it_3",
+          "kind": "serial",
+          "count": 8
+        }
+      ],
+      "executed": 32,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_3",
+          "kind": "serial",
+          "count": 8
+        }
+      ],
+      "executed": 304,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_3",
+          "kind": "serial",
+          "count": 8
+        },
+        {
+          "name": "i_52",
+          "kind": "global",
+          "count": 4
+        }
+      ],
+      "executed": 32,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_3",
+          "kind": "serial",
+          "count": 8
+        },
+        {
+          "name": "i_54",
+          "kind": "global",
+          "count": 4
+        }
+      ],
+      "executed": 64,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_3",
+          "kind": "serial",
+          "count": 8
+        },
+        {
+          "name": "i_55",
+          "kind": "global",
+          "count": 2
+        }
+      ],
+      "executed": 16,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "sqrt",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        }
+      ],
+      "executed": 140,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        }
+      ],
+      "executed": 616,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_64",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_67",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_74",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_79",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_82",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 336,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_85",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 1512,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_86",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_87",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_93",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_95",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_105",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_107",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_116",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_119",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_126",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_131",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_134",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 336,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_137",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 1512,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_138",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_139",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_145",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_147",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_157",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_4_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_4_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_159",
+          "kind": "global",
+          "count": 6
+        }
+      ],
+      "executed": 168,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "sqrt",
+      "loops": [
+        {
+          "name": "it_5_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_5_lane",
+          "kind": "vector",
+          "count": 4
+        }
+      ],
+      "executed": 32,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_5_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_5_lane",
+          "kind": "vector",
+          "count": 4
+        }
+      ],
+      "executed": 152,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "sqrt",
+      "loops": [
+        {
+          "name": "it_6_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_6_lane",
+          "kind": "vector",
+          "count": 4
+        }
+      ],
+      "executed": 140,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_6_start",
+          "kind": "serial",
+          "count": 7
+        },
+        {
+          "name": "it_6_lane",
+          "kind": "vector",
+          "count": 4
+        }
+      ],
+      "executed": 616,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_7_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_7_lane",
+          "kind": "vector",
+          "count": 4
+        }
+      ],
+      "executed": 32,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "sqrt",
+      "loops": [
+        {
+          "name": "it_7_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_7_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_183",
+          "kind": "global",
+          "count": 256
+        }
+      ],
+      "executed": 2048,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "sqrt",
+      "loops": [
+        {
+          "name": "it_7_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_7_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_186",
+          "kind": "global",
+          "count": 128
+        }
+      ],
+      "executed": 1024,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_7_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_7_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_187",
+          "kind": "global",
+          "count": 128
+        }
+      ],
+      "executed": 1024,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_7_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_7_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_192",
+          "kind": "global",
+          "count": 256
+        }
+      ],
+      "executed": 2048,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_7_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_7_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_196",
+          "kind": "global",
+          "count": 2
+        },
+        {
+          "name": "i_197",
+          "kind": "global",
+          "count": 2
+        }
+      ],
+      "executed": 32,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_7_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_7_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_210",
+          "kind": "global",
+          "count": 2
+        },
+        {
+          "name": "i_211",
+          "kind": "global",
+          "count": 256
+        },
+        {
+          "name": "r_23",
+          "kind": "reduce",
+          "count": 128
+        }
+      ],
+      "executed": 524288,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    },
+    {
+      "op": "div",
+      "loops": [
+        {
+          "name": "it_7_start",
+          "kind": "serial",
+          "count": 2
+        },
+        {
+          "name": "it_7_lane",
+          "kind": "vector",
+          "count": 4
+        },
+        {
+          "name": "i_215",
+          "kind": "global",
+          "count": 2
+        },
+        {
+          "name": "i_216",
+          "kind": "global",
+          "count": 2
+        },
+        {
+          "name": "r_25",
+          "kind": "reduce",
+          "count": 256
+        }
+      ],
+      "executed": 8192,
+      "proc": "ctdt_scaly_problem_N8_walls_hess_lower",
+      "inside_2d_matmul": false
+    }
+  ],
+  "inside_2d_matmul": {
+    "sqrt": 0,
+    "div": 0
+  },
+  "first_layer_concat_staged": true,
+  "pw_private_slice_copies": 0,
+  "pw_copied_doubles": 0,
+  "counting": "Program sqrt/div counts run the scalar lane loops, including calls. Two-axis matmuls have two logical axes after excluding mapped it loops and merging lane/chunk loops. Raw Range counts also include higher-dimensional derivative reductions. pw copies read an input of size 35079 directly into a private or hoisted store. First-layer stores have 256 rows and reduction length 6; their inputs must index a six-element private store."
+}

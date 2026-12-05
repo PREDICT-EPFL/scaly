@@ -1,0 +1,29 @@
+{
+  "head": "9c7f7fd082ad2c1626b992a728367b35cca105fa",
+  "inline_stores_source": "git revision argument",
+  "inline_stores_diff": "",
+  "kernel": "ctdt_scaly_problem_N8_walls_hess_lower",
+  "vector_width": 4,
+  "counting": "Unique terminal private store chains and unique SELECT nodes per inline_stores invocation, including nested graphs. A chain is inlined when its destination has no remaining store. SELECT conditions must be EQ and contain both division and modulo by 68, as coordinate recovery emits.",
+  "totals": {
+    "multi_piece_private_stores_before": 2,
+    "multi_piece_private_stores_inlined": 1,
+    "coordinate_selects_before": 0,
+    "coordinate_selects_after": 55
+  },
+  "calls": [
+    {
+      "multi_piece_private_stores_before": 2,
+      "multi_piece_private_stores_inlined": 1,
+      "inlined_stores": [
+        {
+          "name": "t_250",
+          "pieces": 11,
+          "size": 512
+        }
+      ],
+      "coordinate_selects_before": 0,
+      "coordinate_selects_after": 55
+    }
+  ]
+}
