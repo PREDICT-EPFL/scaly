@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import itertools
 import math
+from functools import cache
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -59,7 +60,7 @@ from ..lowering.ctx import LoweringError, _normalize_function
 from ..lowering.in_place import carry_reuse
 from .index_map import fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
-from .symbolic import bounds, evaluate, flat, from_box, is_table, ranges, rebuild, simplify, static, unflat, values
+from .symbolic import bounds, evaluate, flat, from_box, is_table, ranges, replace_ranges, simplify, static, store_base, unflat, values
 
 type Graphs = dict[tuple[ConcreteFunction, tuple[Support, ...] | None, frozenset[int] | None], RangeGraph]
 type Coords = tuple[RangeNode, ...]
@@ -108,16 +109,26 @@ def rangeify(
   outputs: Sequence[str],
   private: Callable[[], str],
   *,
-  symbols: dict[ConcreteFunction, str] | None = None,
-  residuals: frozenset[ConcreteFunction] = frozenset(),
-  scalarize: bool = False,
-  argument_support: tuple[Support, ...] | None = None,
-  specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str] | None = None,
-  graphs: Graphs | None = None,
+  symbols: dict[ConcreteFunction, str],
+  residuals: frozenset[ConcreteFunction],
+  scalarize: bool,
+  argument_support: tuple[Support, ...] | None,
+  specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str],
+  graphs: Graphs,
+  normalize: Callable[[ConcreteFunction], ConcreteFunction],
 ) -> RangeGraph:
   """The store writing each output of ``fun``; every other store precedes them through their reads."""
   return _Rangeify(
-    fun, inputs, private, symbols or {}, residuals, scalarize=scalarize, argument_support=argument_support, specialize=specialize, graphs=graphs
+    fun,
+    inputs,
+    private,
+    symbols,
+    residuals,
+    scalarize=scalarize,
+    argument_support=argument_support,
+    specialize=specialize,
+    graphs=graphs,
+    normalize=normalize,
   ).run(outputs)
 
 
@@ -130,6 +141,7 @@ class _Rangeify:
     symbols: dict[ConcreteFunction, str],
     residuals: frozenset[ConcreteFunction],
     *,
+    normalize: Callable[[ConcreteFunction], ConcreteFunction] | None = None,
     scalarize: bool = True,
     argument_support: tuple[Support, ...] | None = None,
     specialize: Callable[[ConcreteFunction, tuple[Support, ...]], str] | None = None,
@@ -137,6 +149,7 @@ class _Rangeify:
     varying: frozenset[int] | None = None,
   ) -> None:
     self.fun, self.private = fun, private
+    self.normalize = normalize or cache(lambda fn: _normalize_function(fn, residuals=fn in residuals))
     self.varying = varying
     self.graphs = {} if graphs is None else graphs
     self.scalarize = (
@@ -265,13 +278,14 @@ class _Rangeify:
   def nested(self, fun: ConcreteFunction, varying: set[int] | None = None, argument_support: tuple[Support, ...] | None = None) -> RangeGraph:
     key = fun, argument_support, None if varying is None else frozenset(varying)
     if key not in self.graphs:
-      normalized = _normalize_function(fun, residuals=fun in self.residuals)
+      normalized = self.normalize(fun)
       child = _Rangeify(
         normalized,
         [self.private() for _ in normalized.inputs],
         self.private,
         self.symbols,
         self.residuals,
+        normalize=self.normalize,
         argument_support=argument_support,
         specialize=self.specialize,
         graphs=self.graphs,
@@ -338,10 +352,12 @@ class _Rangeify:
       hints = {s.lowering for s in siblings}
       attrs["lowering"] = next((h for h in ("opaque", "block", "scalar") if h in hints), "auto")
       op = RangeOp.CALL
+      promoted: dict[int, RangeNode] = {}
+      layouts: Sequence[object] = ()
       if node.op == ExprOp.PRINT:
         args = tuple(self.materialize(a) for a in node.args)
         attrs.update(format=node.attrs["format"], shapes=tuple(a.shape for a in node.args))
-        results, layouts = (node.args[0],), (None,)
+        results = (node.args[0],)
       elif node.op == ExprOp.COND:
         args = tuple(self.materialize(a) for a in node.args)
         branches = node.attrs["branches"]
@@ -361,11 +377,11 @@ class _Rangeify:
         n_carry, indexed = node.attrs["n_carry"], node.attrs["index"]
         count_output = len(callee.results)
         trajectories = {j for j in range(n_carry) if count_output + 1 + j in used}
-        normalized = _normalize_function(callee, residuals=callee in self.residuals)
+        normalized = self.normalize(callee)
         if node.attrs["in_place"]:
 
           def inner(loop: Expr, excluded: set[int]) -> frozenset[int]:
-            fn = _normalize_function(loop.attrs["callee"], residuals=loop.attrs["callee"] in self.residuals)
+            fn = self.normalize(loop.attrs["callee"])
             return frozenset(carry_reuse(fn, loop.attrs["n_carry"], loop.attrs["length"], loop.attrs["index"], excluded, inner))
 
           proved = carry_reuse(normalized, n_carry, node.attrs["length"], indexed, trajectories, inner)
@@ -395,36 +411,26 @@ class _Rangeify:
         attrs["sizes"] = tuple(r.type.storage_size for r in normalized.outputs)
         attrs["carry_sizes"] = tuple(a.type.storage_size for a in callee.inputs[:n_carry])
         op = RangeOp.CALL if mapped else RangeOp.CARRIED_LOOP
-        results = tuple(used.values())
-        layouts = tuple(_canonical_layout(r) for r in results)
       else:
         callee = node.attrs["callee"]
         args = tuple(self.materialize(a, layout) for a, layout in zip(node.args, callee.input_tree.layouts, strict=True))
         results = callee.results if callee in self.residuals else callee.outputs
         layouts = (*callee.output_tree.layouts, *(_canonical_layout(r) for r in results[len(callee.outputs) :]))
         attrs["callee"] = self.symbols[callee]
-        arguments = None
         if node.op == ExprOp.CALL:
-          arguments = tuple(self.support_of(a) for a in node.args)
           if self.specialize is not None:
-            attrs["callee"] = self.specialize(callee, arguments)
-        if node.op == ExprOp.CALL and not self.effectful(node):
-          attrs["pure"] = True
-      if node.op == ExprOp.LOOP:
-        buffers = {i: param(self.private(), max(s.type.storage_size, 1), s.type.dtype, "private") for i, s in used.items()}
-      else:
-        buffers = {i: param(self.private(), max(r.type.storage_size, 1), r.type.dtype, "private") for i, r in enumerate(results)}
+            attrs["callee"] = self.specialize(callee, tuple(self.support_of(a) for a in node.args))
+          if not self.effectful(node):
+            attrs["pure"] = True
+      slots = used.items() if node.op == ExprOp.LOOP else enumerate(results)
+      buffers = {i: param(self.private(), max(r.type.storage_size, 1), r.type.dtype, "private") for i, r in slots}
       attrs["outputs"] = tuple(buffers.items())
       self.invocations[key] = {
         i: RangeNode(op, args, {**attrs, "output": i, "size": buf.attrs["size"]}, dtype=buf.dtype) for i, buf in buffers.items()
       }
-      if node.op == ExprOp.LOOP:
-        self.invocations[key].update(promoted)
-      if node.op != ExprOp.LOOP:
-        for sibling in siblings:
-          i = int(sibling.attrs.get("output", 0))
-          if node.op != ExprOp.PRINT:
-            self.call_layouts[sibling] = layouts[i]
+      self.invocations[key].update(promoted)
+      if layouts:
+        self.call_layouts.update((sibling, layouts[int(sibling.attrs.get("output", 0))]) for sibling in siblings)
     for sibling in self.used[key]:
       self.staged[sibling] = self.invocations[key][int(sibling.attrs.get("output", 0))]
 
@@ -432,15 +438,13 @@ class _Rangeify:
     nc = node.attrs["n_carry"]
     if not nc or node.attrs["cond"] is not None or node.attrs["in_place"]:
       return {}
-    fun = _normalize_function(node.attrs["callee"], residuals=node.attrs["callee"] in self.residuals)
+    fun = self.normalize(node.attrs["callee"])
     if any(e.op in _CONTROL for e in fun.nodes):
       return {}
     carries = set(fun.inputs[:nc])
     dependent: dict[Expr, bool] = {}
-    effect: dict[Expr, bool] = {}
     for e in fun.nodes:
       dependent[e] = e in carries or any(dependent[a] for a in e.args)
-      effect[e] = e.op in _CONTROL or any(effect[a] for a in e.args)
     out = {}
     for j, sibling in used.items():
       if j >= nc or len(node.attrs["callee"].results) + 1 + j in used:
@@ -454,7 +458,7 @@ class _Rangeify:
         term = update.args[0]
       else:
         continue
-      if dependent[term] or effect[term] or sum(a is carry for e in fun.nodes for a in e.args) != 1 or any(e is carry for e in fun.outputs):
+      if dependent[term] or sum(a is carry for e in fun.nodes for a in e.args) != 1 or any(e is carry for e in fun.outputs):
         continue
       args = tuple(self.materialize(a) for a in node.args)
       starts, strides, length_ = node.attrs["starts"], node.attrs["strides"], node.attrs["length"]
@@ -466,7 +470,14 @@ class _Rangeify:
         r = self.range(Carried(length_, trip=True), stop, axis_type=AxisType.REDUCE)
       k = (const(length_) if stop is None else stop) - 1 - r if node.attrs["reverse"] else r
       child = _Rangeify(
-        fun, [self.private() for _ in fun.inputs], self.private, self.symbols, self.residuals, specialize=self.specialize, graphs=self.graphs
+        fun,
+        [self.private() for _ in fun.inputs],
+        self.private,
+        self.symbols,
+        self.residuals,
+        normalize=self.normalize,
+        specialize=self.specialize,
+        graphs=self.graphs,
       )
       readers: dict[Expr, Reader] = {}
       for c, arg in zip(fun.inputs[:nc], args[:nc], strict=True):
@@ -514,29 +525,7 @@ class _Rangeify:
     return range_(self.ranges, domain, *args, axis_type=axis_type)
 
   def substitute(self, node: RangeNode, mapping: dict[RangeNode, RangeNode]) -> RangeNode:
-    """Substitute one piece, dropping inactive branches before rewriting their coordinates."""
-    chosen = {}
-
-    def below(n: RangeNode) -> tuple[RangeNode, ...]:
-      if n in mapping or n.op == RangeOp.STORE and n is not node:
-        return ()
-      if n.op == ProgramOp.SELECT and (cond := mapping.get(n.args[0])) is not None and cond.op == RangeOp.CONST and "value" in cond.attrs:
-        chosen[n] = n.args[1 if cond.attrs["value"] else 2]
-        return (chosen[n],)
-      return n.args
-
-    moved = dict(mapping)
-    for n in toposort((node,), below):
-      if n in moved:
-        continue
-      if n in chosen:
-        moved[n] = moved[chosen[n]]
-      elif n.op == RangeOp.STORE and n is not node:
-        moved[n] = n
-      else:
-        args = tuple(moved[a] for a in n.args)
-        moved[n] = n if args == n.args else self.simplify(rebuild(n, args))
-    return moved[node]
+    return replace_ranges(node, mapping, simplify_changed=self.simplify)
 
   def split(self, node: RangeNode) -> RangeNode:
     """Compress a store's static index maps into tiled nests, branch regions and affine pieces.
@@ -572,10 +561,10 @@ class _Rangeify:
         free, (rows,) = self.tabulate((q.args[0],), "a compressed range")
         ptr = np.asarray(domain.ptr, dtype=np.int64)
         counts = ptr[rows + 1] - ptr[rows]
-        if (counts == counts.flat[0]).all() and reduction.attrs["kind"] != "add":
-          pointers.extend(index(table(ptr), q.args[0] + offset) for offset in (0, 1))
-          continue
         if (counts == counts.flat[0]).all():
+          if reduction.attrs["kind"] != "add":
+            pointers.extend(index(table(ptr), q.args[0] + offset) for offset in (0, 1))
+            continue
           piece = self.range(Dense(int(counts.flat[0])), axis_type=q.attrs["axis_type"])
           at = piece + from_box(ptr[rows], free)
         elif len(held := np.unique(rows)) + 1 < len(ptr):
@@ -596,10 +585,15 @@ class _Rangeify:
         return self.split(self.substitute(node, {reduction: moved}))
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args[:1] if n.op == RangeOp.REDUCE else n.args)
     scalar_nodes += toposort(pointers)
-    buffer = dest
-    while buffer.op == RangeOp.STORE:
-      buffer = buffer.args[0]
-    keep_box = buffer.attrs["kind"] == "private" and any(a.op in (RangeOp.STORE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
+    keep_box = store_base(dest).attrs["kind"] == "private" and any(a.op in (RangeOp.STORE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
+
+    def write_piece(
+      out: RangeNode, axis: RangeNode, at: RangeNode, replacement: Sequence[RangeNode], predicates: dict[RangeNode, RangeNode]
+    ) -> RangeNode:
+      moved = self.substitute(node, {**predicates, axis: at})
+      kept = [q for loop in loops for q in (replacement if loop is axis else (loop,))]
+      return self.split(store(out, moved.args[1], moved.args[2], kept))
+
     for r in loops:
       n = length(domain_of(r))
       atoms = [
@@ -667,11 +661,9 @@ class _Rangeify:
           for entries, mapping in pieces:
             if len(entries) > 1:
               piece = self.range(Dense(len(entries)))
-              mapping[r], kept = from_box(entries, (piece,)), [piece if q is r else q for q in loops]
+              out = write_piece(out, r, from_box(entries, (piece,)), (piece,), mapping)
             else:
-              mapping[r], kept = const(int(entries[0])), [q for q in loops if q is not r]
-            moved = self.substitute(node, mapping)
-            out = self.split(store(out, moved.args[1], moved.args[2], kept))
+              out = write_piece(out, r, const(int(entries[0])), (), mapping)
           return out
       data = [np.broadcast_to(evaluate(a, {r: grid}), (n,)).astype(np.int64) for a in atoms]
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
@@ -688,9 +680,7 @@ class _Rangeify:
           else:
             piece = self.range(Dense(hi - lo))
             at, replacement = piece + lo, [piece]
-          moved = self.substitute(node, {r: at})
-          kept = [q for loop in loops for q in (replacement if loop is r else [loop])]
-          out = self.split(store(out, moved.args[1], moved.args[2], kept))
+          out = write_piece(out, r, at, replacement, {})
         return out
       cuts = {n}
       for a, entries in zip(atoms, data, strict=True):
@@ -706,11 +696,9 @@ class _Rangeify:
       for start, stop in itertools.pairwise(cuts):
         if stop - start > 1:
           piece = self.range(Dense(stop - start))
-          at, kept = piece + start, [piece if q is r else q for q in loops]
+          out = write_piece(out, r, piece + start, (piece,), {})
         else:
-          at, kept = const(start), [q for q in loops if q is not r]
-        moved = self.substitute(node, {r: at})
-        out = self.split(store(out, moved.args[1], moved.args[2], kept))
+          out = write_piece(out, r, const(start), (), {})
       return out
     return node
 
@@ -728,7 +716,12 @@ class _Rangeify:
     known statically and are not all of them, else its whole domain.
 
     Pointwise tensors keep an affine bounding box so store inlining can substitute their reads.
+    A whole flattened dense tensor keeps its producer's axes.
     """
+    if WHOLE in asked and node.op == ExprOp.RESHAPE and len(node.shape) == 1 and node.size and node.type.pattern is None:
+      source = node.args[0]
+      if len(source.shape) > 1 and source.type.pattern is None:
+        return (self.simplify(flat(self.fresh(source), source.shape)),)
     if node.op in ELEMENTWISE and len(node.type.storage_shape) > 1:
       if WHOLE not in asked:
         box = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*asked, strict=True)]
@@ -818,10 +811,19 @@ class _Rangeify:
     free, (flat,) = self.tabulate((target,), "a static scatter")
     ptr, src = fan_in(flat.reshape(-1), place)
     counts = np.diff(ptr)
-    hit = from_box((counts > 0).reshape(flat.shape), free)
+    present = (counts > 0).reshape(flat.shape)
+    hit = from_box(present, free)
     if counts.max(initial=0) <= 1 or kind == "set":
-      chosen = np.where(counts > 0, src[np.maximum(ptr[1:] - 1, 0)] if len(src) else 0, 0)
-      return _Pullback(from_box(chosen.reshape(flat.shape), free), lambda v, start: _combine(kind, start, v), hit, free, flat)
+      chosen = np.where(counts > 0, src[np.maximum(ptr[1:] - 1, 0)] if len(src) else 0, 0).reshape(flat.shape)
+      axes = free
+      if hit.op != RangeOp.CONST:
+        # An absent target can use any valid source index, since the mask discards its value.
+        for axis in range(chosen.ndim):
+          along = chosen.max(axis=axis, keepdims=True, initial=0)
+          if ((along == chosen) | ~present).all():
+            chosen, axes = along.squeeze(axis), free[:axis] + free[axis + 1 :]
+            break
+      return _Pullback(from_box(chosen, axes), lambda v, start: _combine(kind, start, v), hit, free, flat)
     p = self.range(Compressed(tuple(map(int, ptr))), _box_position(free), axis_type=AxisType.REDUCE)
 
     def contribution(value: RangeNode, start: RangeNode | None) -> RangeNode:
@@ -837,17 +839,9 @@ class _Rangeify:
       return index(self.bound[node], self.position(node, coords))
     if node.op == ExprOp.INPUT:
       buffer, layout = self.params[node]
-      shape, pattern = node.type.shape, node.type.pattern
-      if pattern is None:
-        value = index(buffer, _dense_position(coords, shape, layout))
-      else:
-        assert isinstance(layout, SparseLayout)
-        slot = index(table(np.asarray(layout.inverse_permutation)), coords[-1])
-        value = index(buffer, flat(coords[:-1], shape[:-2]) * pattern.nnz + slot)
-      if (support := self.support_of(node)) is not None and len(support) < node.type.storage_size:
-        mask = np.fromiter((at in support for at in stored_indices(node.type)), dtype=bool, count=node.type.storage_size)
-        value = alu(ProgramOp.SELECT, index(table(mask), self.position(node, coords)), value, const(0, node.type.dtype))
-      return value
+      value = index(buffer, self.layout_position(node, coords, layout))
+      valid = self.support_mask(node, coords)
+      return value if valid is None else alu(ProgramOp.SELECT, valid, value, const(0, node.type.dtype))
     if node.op == ExprOp.CONST:
       data = np.asarray(node.value)
       bits = data.reshape(-1).view(f"u{data.itemsize}")
@@ -865,6 +859,13 @@ class _Rangeify:
   def reader(self, node: Expr) -> Reader:
     return lambda coords: self.read(node, coords)
 
+  def support_mask(self, node: Expr, coords: Coords) -> RangeNode | None:
+    support = self.support_of(node)
+    if support is None or len(support) >= node.type.storage_size:
+      return None
+    mask = np.fromiter((at in support for at in stored_indices(node.type)), dtype=bool, count=node.type.storage_size)
+    return index(table(mask), self.position(node, coords))
+
   # --- rules -----------------------------------------------------------------------------------
 
   def plan(self, node: Expr, coords: Coords) -> _Plan:
@@ -878,9 +879,7 @@ class _Rangeify:
       if rule is None:
         raise Unsupported(f"Range IR has no rule for {op.value}")
       reads, build = self.sparse_operands(*rule(self, node, self.densify(node, coords)))
-    if self.scalarize and (support := self.support_of(node)) is not None and len(support) < node.type.storage_size:
-      mask = np.fromiter((at in support for at in stored_indices(node.type)), dtype=bool, count=node.type.storage_size)
-      valid = index(table(mask), self.position(node, coords))
+    if self.scalarize and (valid := self.support_mask(node, coords)) is not None:
       previous = build
       build = lambda values: alu(ProgramOp.SELECT, valid, previous(values), const(0, node.type.dtype))
     return _Plan([(arg, c if c is WHOLE else tuple(map(self.simplify, c))) for arg, c in reads], build)

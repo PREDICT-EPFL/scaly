@@ -1,0 +1,10 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_________ test_a_mapped_transposed_matvec_walks_contiguous_weight_rows _________
+tests/passes/range/test_schedule.py:742: in test_a_mapped_transposed_matvec_walks_contiguous_weight_rows
+    (rows,) = [n for n in reduction.args[1:] if n.op == ProgramOp.FOR]
+    ^^^^^^^
+E   ValueError: not enough values to unpack (expected 1, got 0)
+=========================== short test summary info ============================
+FAILED tests/passes/range/test_schedule.py::test_a_mapped_transposed_matvec_walks_contiguous_weight_rows
+1 failed, 61 deselected in 0.08s

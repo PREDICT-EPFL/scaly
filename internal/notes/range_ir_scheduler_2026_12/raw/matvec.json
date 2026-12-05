@@ -1,0 +1,1018 @@
+{
+  "branch/clang-20/explicit_product": {
+    "schedule": {
+      "private_shapes": [],
+      "vector_helpers": [
+        {
+          "name": "lanes_1",
+          "count": 64,
+          "single_group": false
+        }
+      ],
+      "reduction_loads": [
+        {
+          "buffer": "k",
+          "layout": "strided",
+          "lane_stride": 0,
+          "sites": 4
+        },
+        {
+          "buffer": "X",
+          "layout": "strided",
+          "lane_stride": 512,
+          "sites": 1
+        }
+      ],
+      "lanes": 4,
+      "avx512f": false,
+      "gather_instructions": 0
+    },
+    "processes": [
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3618,
+          "real_time": 38360.38028188112,
+          "cpu_time": 38351.14151464897,
+          "time_unit": "ns",
+          "items_per_second": 20025479.54685123
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3547,
+          "real_time": 39480.61778712918,
+          "cpu_time": 39478.48632647308,
+          "time_unit": "ns",
+          "items_per_second": 19453633.395386852
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3584,
+          "real_time": 39166.56805813545,
+          "cpu_time": 38555.99888392857,
+          "time_unit": "ns",
+          "items_per_second": 19919079.31920104
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3627,
+          "real_time": 39595.67265275394,
+          "cpu_time": 39587.91756272401,
+          "time_unit": "ns",
+          "items_per_second": 19399858.524590563
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3546,
+          "real_time": 39266.70814360593,
+          "cpu_time": 39264.575578116186,
+          "time_unit": "ns",
+          "items_per_second": 19559615.472528853
+        }
+      }
+    ]
+  },
+  "branch/clang-20/mapped": {
+    "schedule": {
+      "private_shapes": [
+        [
+          48
+        ]
+      ],
+      "vector_helpers": [
+        {
+          "name": "lanes_1",
+          "count": 64,
+          "single_group": false
+        }
+      ],
+      "reduction_loads": [
+        {
+          "buffer": "X",
+          "layout": "strided",
+          "lane_stride": 512,
+          "sites": 1
+        },
+        {
+          "buffer": "k",
+          "layout": "strided",
+          "lane_stride": 0,
+          "sites": 4
+        }
+      ],
+      "lanes": 4,
+      "avx512f": false,
+      "gather_instructions": 0
+    },
+    "processes": [
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3977,
+          "real_time": 34290.12677988456,
+          "cpu_time": 34285.549157656525,
+          "time_unit": "ns",
+          "items_per_second": 22400107.884184
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 4095,
+          "real_time": 35451.31575275253,
+          "cpu_time": 35446.72258852259,
+          "time_unit": "ns",
+          "items_per_second": 21666319.02518043
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 4067,
+          "real_time": 34446.15711201782,
+          "cpu_time": 34444.46643717729,
+          "time_unit": "ns",
+          "items_per_second": 22296759.95709624
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 4022,
+          "real_time": 34565.43889758096,
+          "cpu_time": 34556.724515166585,
+          "time_unit": "ns",
+          "items_per_second": 22224328.572082486
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 4029,
+          "real_time": 34494.987661451225,
+          "cpu_time": 34490.62571357657,
+          "time_unit": "ns",
+          "items_per_second": 22266919.898112826
+        }
+      }
+    ]
+  },
+  "branch/gcc-13/explicit_product": {
+    "schedule": {
+      "private_shapes": [],
+      "vector_helpers": [
+        {
+          "name": "lanes_1",
+          "count": 64,
+          "single_group": false
+        }
+      ],
+      "reduction_loads": [
+        {
+          "buffer": "k",
+          "layout": "strided",
+          "lane_stride": 0,
+          "sites": 4
+        },
+        {
+          "buffer": "X",
+          "layout": "strided",
+          "lane_stride": 512,
+          "sites": 1
+        }
+      ],
+      "lanes": 4,
+      "avx512f": false,
+      "gather_instructions": 0
+    },
+    "processes": [
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3722,
+          "real_time": 37897.333416693444,
+          "cpu_time": 37891.07415368083,
+          "time_unit": "ns",
+          "items_per_second": 20268625.716048613
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3805,
+          "real_time": 37576.61969722805,
+          "cpu_time": 37570.80105124836,
+          "time_unit": "ns",
+          "items_per_second": 20441406.05233334
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3656,
+          "real_time": 37683.52669902162,
+          "cpu_time": 37677.82193654267,
+          "time_unit": "ns",
+          "items_per_second": 20383343.848629907
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3657,
+          "real_time": 37450.83831859835,
+          "cpu_time": 37448.982225868196,
+          "time_unit": "ns",
+          "items_per_second": 20507900.46490229
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3714,
+          "real_time": 37395.76495874936,
+          "cpu_time": 37390.06488960688,
+          "time_unit": "ns",
+          "items_per_second": 20540215.756979786
+        }
+      }
+    ]
+  },
+  "branch/gcc-13/mapped": {
+    "schedule": {
+      "private_shapes": [
+        [
+          48
+        ]
+      ],
+      "vector_helpers": [
+        {
+          "name": "lanes_1",
+          "count": 64,
+          "single_group": false
+        }
+      ],
+      "reduction_loads": [
+        {
+          "buffer": "X",
+          "layout": "strided",
+          "lane_stride": 512,
+          "sites": 1
+        },
+        {
+          "buffer": "k",
+          "layout": "strided",
+          "lane_stride": 0,
+          "sites": 4
+        }
+      ],
+      "lanes": 4,
+      "avx512f": false,
+      "gather_instructions": 0
+    },
+    "processes": [
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 5051,
+          "real_time": 27869.817627683486,
+          "cpu_time": 27868.36388833895,
+          "time_unit": "ns",
+          "items_per_second": 27558130.182208393
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 5161,
+          "real_time": 26749.93277000286,
+          "cpu_time": 26748.45514435187,
+          "time_unit": "ns",
+          "items_per_second": 28711938.534594912
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 5190,
+          "real_time": 27014.95099374899,
+          "cpu_time": 27013.473988439313,
+          "time_unit": "ns",
+          "items_per_second": 28430256.70554899
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 5214,
+          "real_time": 26963.904462854753,
+          "cpu_time": 26960.546029919453,
+          "time_unit": "ns",
+          "items_per_second": 28486069.946347244
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 5212,
+          "real_time": 27037.79934192861,
+          "cpu_time": 27032.02302379125,
+          "time_unit": "ns",
+          "items_per_second": 28410748.219771516
+        }
+      }
+    ]
+  },
+  "main/clang-20/explicit_product": {
+    "schedule": {
+      "private_shapes": [],
+      "vector_helpers": [
+        {
+          "name": "lanes_2",
+          "count": 12,
+          "single_group": false
+        },
+        {
+          "name": "lanes_1",
+          "count": 768,
+          "single_group": false
+        }
+      ],
+      "reduction_loads": [
+        {
+          "buffer": "k0",
+          "layout": "contiguous",
+          "lane_stride": 1,
+          "sites": 1
+        },
+        {
+          "buffer": "X",
+          "layout": "strided",
+          "lane_stride": 0,
+          "sites": 1
+        },
+        {
+          "buffer": "Y",
+          "layout": "contiguous",
+          "lane_stride": 1,
+          "sites": 1
+        }
+      ],
+      "lanes": 4,
+      "avx512f": false,
+      "gather_instructions": 0
+    },
+    "processes": [
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 1173,
+          "real_time": 118964.68001875935,
+          "cpu_time": 118957.74680306905,
+          "time_unit": "ns",
+          "items_per_second": 6456073.863532407
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 1189,
+          "real_time": 117792.74164853325,
+          "cpu_time": 117786.43061396133,
+          "time_unit": "ns",
+          "items_per_second": 6520275.688776736
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 1165,
+          "real_time": 119453.34522956943,
+          "cpu_time": 119446.79141630902,
+          "time_unit": "ns",
+          "items_per_second": 6429641.105413057
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 1161,
+          "real_time": 119870.12909672366,
+          "cpu_time": 119863.80103359174,
+          "time_unit": "ns",
+          "items_per_second": 6407272.198758061
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 1152,
+          "real_time": 121578.57296794343,
+          "cpu_time": 121564.67361111111,
+          "time_unit": "ns",
+          "items_per_second": 6317624.826245609
+        }
+      }
+    ]
+  },
+  "main/clang-20/mapped": {
+    "schedule": {
+      "private_shapes": [
+        [
+          768
+        ]
+      ],
+      "vector_helpers": [
+        {
+          "name": "lanes_2",
+          "count": 768,
+          "single_group": false
+        },
+        {
+          "name": "lanes_1",
+          "count": 64,
+          "single_group": false
+        }
+      ],
+      "reduction_loads": [
+        {
+          "buffer": "X",
+          "layout": "strided",
+          "lane_stride": 512,
+          "sites": 1
+        },
+        {
+          "buffer": "lane_k0",
+          "layout": "strided",
+          "lane_stride": 0,
+          "sites": 4
+        }
+      ],
+      "lanes": 4,
+      "avx512f": false,
+      "gather_instructions": 0
+    },
+    "processes": [
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3728,
+          "real_time": 37284.54996523939,
+          "cpu_time": 37282.57778969957,
+          "time_unit": "ns",
+          "items_per_second": 20599433.985816907
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3971,
+          "real_time": 37306.25585397014,
+          "cpu_time": 37300.57642911105,
+          "time_unit": "ns",
+          "items_per_second": 20589494.145206243
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3755,
+          "real_time": 36924.38620106676,
+          "cpu_time": 36922.35206391478,
+          "time_unit": "ns",
+          "items_per_second": 20800408.34534448
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3882,
+          "real_time": 36053.875310558564,
+          "cpu_time": 36047.58011334365,
+          "time_unit": "ns",
+          "items_per_second": 21305174.926727228
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 4021,
+          "real_time": 36940.07309833234,
+          "cpu_time": 36936.02014424273,
+          "time_unit": "ns",
+          "items_per_second": 20792711.20713067
+        }
+      }
+    ]
+  },
+  "main/gcc-13/explicit_product": {
+    "schedule": {
+      "private_shapes": [],
+      "vector_helpers": [
+        {
+          "name": "lanes_2",
+          "count": 12,
+          "single_group": false
+        },
+        {
+          "name": "lanes_1",
+          "count": 768,
+          "single_group": false
+        }
+      ],
+      "reduction_loads": [
+        {
+          "buffer": "k0",
+          "layout": "contiguous",
+          "lane_stride": 1,
+          "sites": 1
+        },
+        {
+          "buffer": "X",
+          "layout": "strided",
+          "lane_stride": 0,
+          "sites": 1
+        },
+        {
+          "buffer": "Y",
+          "layout": "contiguous",
+          "lane_stride": 1,
+          "sites": 1
+        }
+      ],
+      "lanes": 4,
+      "avx512f": false,
+      "gather_instructions": 0
+    },
+    "processes": [
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 1307,
+          "real_time": 106055.48296833457,
+          "cpu_time": 106049.32823259373,
+          "time_unit": "ns",
+          "items_per_second": 7241912.917313125
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 1317,
+          "real_time": 105542.11308943474,
+          "cpu_time": 105535.64312832197,
+          "time_unit": "ns",
+          "items_per_second": 7277162.2670284035
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 1338,
+          "real_time": 104736.88650926399,
+          "cpu_time": 104731.23991031392,
+          "time_unit": "ns",
+          "items_per_second": 7333055.549210275
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 1325,
+          "real_time": 105326.96538095204,
+          "cpu_time": 105308.92226415097,
+          "time_unit": "ns",
+          "items_per_second": 7292829.358500053
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_explicit_product",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_explicit_product",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 1339,
+          "real_time": 105935.55265337875,
+          "cpu_time": 105930.05601194921,
+          "time_unit": "ns",
+          "items_per_second": 7250066.967899718
+        }
+      }
+    ]
+  },
+  "main/gcc-13/mapped": {
+    "schedule": {
+      "private_shapes": [
+        [
+          768
+        ]
+      ],
+      "vector_helpers": [
+        {
+          "name": "lanes_2",
+          "count": 768,
+          "single_group": false
+        },
+        {
+          "name": "lanes_1",
+          "count": 64,
+          "single_group": false
+        }
+      ],
+      "reduction_loads": [
+        {
+          "buffer": "X",
+          "layout": "strided",
+          "lane_stride": 512,
+          "sites": 1
+        },
+        {
+          "buffer": "lane_k0",
+          "layout": "strided",
+          "lane_stride": 0,
+          "sites": 4
+        }
+      ],
+      "lanes": 4,
+      "avx512f": false,
+      "gather_instructions": 0
+    },
+    "processes": [
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3786,
+          "real_time": 36951.983583686655,
+          "cpu_time": 36947.89461172742,
+          "time_unit": "ns",
+          "items_per_second": 20786028.759436637
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3785,
+          "real_time": 36954.21270248597,
+          "cpu_time": 36952.05257595773,
+          "time_unit": "ns",
+          "items_per_second": 20783689.84838713
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3780,
+          "real_time": 36774.07222942858,
+          "cpu_time": 36768.2433862434,
+          "time_unit": "ns",
+          "items_per_second": 20887590.193861216
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3788,
+          "real_time": 36988.664913131855,
+          "cpu_time": 36984.42106652587,
+          "time_unit": "ns",
+          "items_per_second": 20765500.11742936
+        }
+      },
+      {
+        "oracle": "correctness ok: scaly full layout matches reference (64x12)",
+        "benchmark": {
+          "name": "BM_mapped",
+          "family_index": 0,
+          "per_family_instance_index": 0,
+          "run_name": "BM_mapped",
+          "run_type": "iteration",
+          "repetitions": 1,
+          "repetition_index": 0,
+          "threads": 1,
+          "iterations": 3782,
+          "real_time": 36969.480741550404,
+          "cpu_time": 36967.34003172925,
+          "time_unit": "ns",
+          "items_per_second": 20775094.97142131
+        }
+      }
+    ]
+  }
+}

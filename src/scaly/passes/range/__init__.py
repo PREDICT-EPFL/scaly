@@ -2,15 +2,15 @@
 
 Internal: nothing public calls it, and tests reach it with ``pytest --range-ir``. A function's
 normalized expressions become Range IR stores (``rangeify``), inexpensive private stores are
-substituted at their reads (``inline_stores``), each range is vectorized, scalarized or looped
-(``schedule``), scalarized ranges are written out (``expand_unroll``), the stores become one program
-procedure (``bufferize``), and the program passes that prepare C finish it.
+substituted at their reads (``inline_stores``), small and sparse ranges are written out (``scalarize``),
+remaining ranges are scheduled (``schedule``), and the stores become a program procedure (``bufferize``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
+from functools import cache
 from typing import Literal
 
 from ...function.concrete import ConcreteFunction
@@ -35,7 +35,7 @@ from ..program.vector import LaneBuilder
 from ..program.prepare_scalar import prepare_scalar_expressions
 from ..program.scalarize import _fold_reorders
 from .bufferize import bufferize
-from .expand import expand_unroll
+from .scalarize import scalarize
 from .rangeify import Graphs, Unsupported, rangeify
 from .inline_stores import inline_stores
 from .schedule import ScheduleTarget, schedule
@@ -56,9 +56,10 @@ def lower_function_range(
   """Lower ``fun`` into a verified ``PROGRAM`` through Range IR, as ``lower_function`` does by default.
 
   ``observe_range`` sees the stores after each Range IR pass, under the pass's name.
-  ``vector_width`` and ``frame_budget`` describe the target ``schedule`` chooses for. ``fold_reorders`` permits the renderer to fold callee boundary reorders.
+  ``vector_width`` guides scheduling and ``frame_budget`` caps stack storage.
+  ``fold_reorders`` folds callee boundary reorders into scalar accesses.
   """
-  target = ScheduleTarget(vector_width=vector_width, frame_budget=frame_budget)
+  target = ScheduleTarget(vector_width=vector_width)
   fun = as_concrete(fun)
   names, symbols, residuals, _ = _function_names(fun, reserved_names)
   procs = []
@@ -71,6 +72,10 @@ def lower_function_range(
   nested: Graphs = {}
   templates: dict[str, RangeGraph] = {}
   contexts = {}
+
+  @cache
+  def normalize(fn: ConcreteFunction) -> ConcreteFunction:
+    return _normalize_function(fn, residuals=fn in residuals)
 
   def specialize(callee: ConcreteFunction, arguments: tuple[Support, ...]) -> str:
     arguments = tuple(
@@ -90,7 +95,7 @@ def lower_function_range(
     if symbol in templates:
       return templates[symbol]
     original, arguments = functions[symbol]
-    normalized = _normalize_function(original, residuals=original in residuals)
+    normalized = normalize(original)
     if observe_expr is not None:
       observe_expr("normalized", normalized)
     scope = names.child()
@@ -111,18 +116,18 @@ def lower_function_range(
       argument_support=arguments,
       specialize=specialize,
       graphs=nested,
+      normalize=normalize,
     )
     graph = replace(graph, auto_scalarize=original is not fun)
     for name, run in (
       ("rangeify", lambda g: g),
       ("inline_stores", inline_stores),
-      ("schedule", lambda g: schedule(g, target, names=scope, templates=template)),
-      ("expand_unroll", lambda g: expand_unroll(g, templates=template)),
+      ("scalarize", lambda g: scalarize(g, target, templates=template)),
     ):
       graph = run(graph)
       if observe_range is not None and original is fun:
         observe_range(name, graph.stores)
-      verify_range(graph, spec_expanded if name == "expand_unroll" else None)
+      verify_range(graph, spec_expanded if name == "scalarize" else None)
     templates[symbol] = graph
     contexts[symbol] = normalized, scope, params
     return graph
@@ -134,6 +139,10 @@ def lower_function_range(
     lowered.add(symbol)
     graph = template(symbol)
     normalized, scope, params = contexts[symbol]
+    graph = schedule(graph, target, names=scope, templates=template)
+    if observe_range is not None and original is fun:
+      observe_range("schedule", graph.stores)
+    verify_range(graph, spec_expanded)
     body = bufferize(graph.stores, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes)
     for stmt in walk_program(p.block(*body)):
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
@@ -162,7 +171,7 @@ def lower_function_range(
 
   lower(symbols[fun])
   prog = p.program(procs)
-  if procs and procs[-1].attrs.get("fold_reorders"):
+  if procs[-1].attrs.get("fold_reorders"):
     # Move this helper when https://github.com/PREDICT-EPFL/scaly/issues/562 retires scalarize.py.
     root, specialized = _fold_reorders(
       procs[-1], {pr.attrs["name"]: pr for pr in procs}, {pr.attrs["name"] for pr in procs if pr.attrs.get("scalarized")}, names
