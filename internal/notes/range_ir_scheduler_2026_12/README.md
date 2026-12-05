@@ -120,3 +120,49 @@ operations for the two routes, use the same study `PYTHONPATH` and environment a
 then run `uv run --no-sync internal/notes/range_ir_scheduler_2026_12/hessian_ops.py` with
 `SCALY_STUDY_RANGE_IR` set to zero and one. Each total matches the eight-car dispatch count
 reported in the sweep CSV.
+
+## Contraction follow-up
+
+The unit-stride reductions at the earlier profile's lines 588, 617, and 4933 were visible
+in Range IR. Each sat inside a store that also applied a bias or an activation. The register
+block rule expected the store value itself to be a reduction. It now recognizes a dense dot
+inside the store's expression, computes four accumulators, and evaluates the final expression
+for each output. This also blocks the rows in the scalar map that calls `ctdt_pose_dot_raw`.
+
+The product at lines 5259–5261 also had a final scale. Its shared weights have stride 256
+along the reduction and stride one across outputs. The scheduler required an inner vector
+axis for this rule, so the active car map excluded it. It now keeps the car lanes and
+interchanges the reduction with the scalar output-row loop. That walks the weights
+contiguously. A private accumulation buffer holds the dot when the store has a final
+expression.
+
+The coefficient at line 5236 has the same dependency gap as the earlier dot. It depends
+on the seed group and reduction coordinate, and the output row loop repeats it. Invariant
+placement now includes reductions, floating divisions, and expensive math and the
+expressions that contain them. It places an expression over just its free axes and uses the
+shorter loop context when examining its operands. The rule requires nonempty dense enclosing
+ranges. Cheap indexing arithmetic stays inline. [Range IR traces before](raw/contraction-followup/trace-before.log)
+and [after](raw/contraction-followup/trace-after.log).
+
+Both lowerers ran on CPU 3 with four lanes, `-mno-avx512f`, the performance governor, and
+boost off. The one-minute load was 3.60–4.76 at the sweep boundaries. All five fresh
+processes for each lowerer passed the oracle. [Run log](raw/contraction-followup/run.log).
+
+| Lowering | Median, µs | Range, µs | Floating arithmetic per car | Divisions per car |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 402.99 | 401.98–403.05 | 976,438 | 1,616 |
+| Range IR | 352.94 | 352.83–485.93 | 982,517 | 1,626 |
+
+The Range IR median is 12.4% faster and clears the 5% limit. Its four other processes ran
+between 352.83 and 358.08 µs. Division count fell from 67,420 per car to 1,626.
+[Default timings](raw/contraction-followup/unbumpercars-main.csv),
+[Range IR timings](raw/contraction-followup/unbumpercars-branch.csv),
+[default counts](raw/contraction-followup/ops-main.json), and
+[Range IR counts](raw/contraction-followup/ops-branch.json).
+
+The focused tests pin the four accumulator updates through an activation, the contiguous
+output-row loop under the reduction in a mapped transpose, and the placement and division
+count of a coefficient that varies over fewer axes. Each test failed when its rule was
+disabled. [Activation test](raw/contraction-followup/perturb-epilogue.log),
+[transpose test](raw/contraction-followup/perturb-transpose.log), and
+[coefficient test](raw/contraction-followup/perturb-coefficient.log).

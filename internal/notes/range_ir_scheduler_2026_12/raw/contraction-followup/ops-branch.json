@@ -1,0 +1,61 @@
+{
+  "trip_count": 8,
+  "total": 982517,
+  "ops": {
+    "add": 485099,
+    "cos": 20,
+    "div": 1626,
+    "mul": 493686,
+    "neg": 11,
+    "pow": 20,
+    "sin": 20,
+    "sqrt": 1160,
+    "sub": 875
+  },
+  "dispatches": {
+    "it_start": {
+      "add": 105474,
+      "div": 390,
+      "mul": 107396,
+      "sqrt": 384,
+      "sub": 1
+    },
+    "it_2": {
+      "add": 35886,
+      "cos": 12,
+      "div": 9,
+      "mul": 35524,
+      "sin": 12,
+      "sqrt": 384,
+      "sub": 14
+    },
+    "it_3_start": {
+      "add": 37,
+      "cos": 4,
+      "div": 50,
+      "mul": 229,
+      "neg": 11,
+      "pow": 12,
+      "sin": 4,
+      "sqrt": 4,
+      "sub": 67
+    },
+    "it_5_start": {
+      "add": 18,
+      "cos": 4,
+      "div": 19,
+      "mul": 69,
+      "pow": 8,
+      "sin": 4,
+      "sqrt": 4,
+      "sub": 24
+    },
+    "it_7_start": {
+      "add": 343684,
+      "div": 1158,
+      "mul": 350468,
+      "sqrt": 384,
+      "sub": 769
+    }
+  }
+}

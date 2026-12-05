@@ -1,0 +1,10 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+________ test_mapped_runtime_weights_block_four_output_rows[activation] ________
+tests/passes/range/test_schedule.py:723: in test_mapped_runtime_weights_block_four_output_rows
+    assert len({n.attrs["target"] for n in reduction.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")}) == 4
+E   AssertionError: assert 1 == 4
+E    +  where 1 = len({'acc'})
+=========================== short test summary info ============================
+FAILED tests/passes/range/test_schedule.py::test_mapped_runtime_weights_block_four_output_rows[activation]
+1 failed, 61 deselected in 0.07s
