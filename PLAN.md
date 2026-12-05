@@ -31,10 +31,13 @@ Finishing: no rebase needed (`origin/main` unchanged); tests pruned (`72e5361e`)
   before writing its output slice. Alternative: stage whenever the producer reads a function input,
   which would keep Example 1's staging buffer.
 - Range IR updates every carry `carry_reuse` proves in place, not only the ones `in_place=` names,
-  as the default lowering does; `in_place=` only adds the error when the proof fails. A carry whose
-  chain holds a scatter with static indices keeps its own slot: Range IR pulls such a scatter back
-  into a store over the whole carry that reads the old value at other positions, so sharing the
-  buffer would read what it already wrote, and the store copies the whole carry anyway.
+  as the default lowering does; `in_place=` only adds the error when the proof fails. A scatter in
+  a proved chain lowers as an in-place runtime scatter even when its indices are static. Range IR
+  evaluates a scatter's indices and values inside its write loop, after the chain's earlier
+  writes, so a carry keeps its own slots when one of its scatters reads any version of the carry
+  other than its own base, or reads its base in more than one update. `in_place=` then still
+  lowers without error, as in the default lowering, but copies the carry each step. Alternative:
+  raise for `in_place=` there, which the default lowering accepts.
 - One bufferize rule serves Examples 1–3: a private buffer copied into a contiguous piece of an
   output that no other store of that output overlaps (checked with symbolic bounds) is bound to
   that piece; a private initial value read only by its in-place loop is bound to the loop's

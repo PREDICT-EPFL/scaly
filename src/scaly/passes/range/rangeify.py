@@ -386,16 +386,16 @@ class _Rangeify:
           )
           proved = carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True, sparse=True)
           if runtime:
-            # Range IR evaluates a scatter's indices and values inside its own write loop, so with more
-            # than one update they may read no version of the carry; a static scatter pulls back over
-            # the whole carry.
+            # Range IR evaluates a scatter's indices and values inside its own write loop, after the
+            # chain's earlier writes: they may read only the scatter's own base, and only for one update.
             def unsafe(k: int, chain: tuple[Expr, ...]) -> bool:
               versions = {fn.inputs[k], *chain}
-              return any(
-                link.op == ExprOp.SCATTER
-                and (link.args[1].value is not None or link.args[2].size > 1 and not versions.isdisjoint(topo(link.args[1:])))
-                for link in chain
-              )
+              for link in chain:
+                if link.op == ExprOp.SCATTER:
+                  read = versions.intersection(topo(link.args[1:]))
+                  if read and (link.args[2].size > 1 or read != {link.args[0]}):
+                    return True
+              return False
 
             proved = {k: "unsafe" if not isinstance(c, str) and unsafe(k, c) else c for k, c in proved.items()}
           return proved
@@ -1038,7 +1038,7 @@ def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Bu
 
 def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
   base, indices, values = node.args
-  if indices.value is None:
+  if indices.value is None or node in self.links:
     return runtime_scatter(self, node, coords)
   how = node.attrs["combine"]
   pull = self.pullback(flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how, ordered=True)

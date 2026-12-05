@@ -128,8 +128,8 @@ _SIZE = 100_000
 def _bump(update: str) -> sc.Function:
   @sc.function(sc.arg("carry", _SIZE), sc.arg("k", _I64), name=f"bump_{update}")
   def bump(carry, k):
-    at = sc.stack([k, k + 7])
-    return sc.index_add(carry, at, sc.const(np.ones(2))) if update == "add" else sc.index_set(carry, at, sc.const(np.full(2, 3.0)))
+    at = sc.const(np.array([0, 7])) if update == "static" else sc.stack([k, k + 7])
+    return sc.index_set(carry, at, sc.const(np.full(2, 3.0))) if update == "set" else sc.index_add(carry, at, sc.const(np.ones(2)))
 
   return bump
 
@@ -151,14 +151,14 @@ def _np_scanned(update: str, initial: np.ndarray, ks: np.ndarray, calls: int = 1
   carry = initial.copy()
   for _ in range(calls):
     for k in ks:
-      for at in (k, k + 7):
+      for at in (0, 7) if update == "static" else (k, k + 7):
         if 0 <= at < _SIZE:
-          carry[at] = carry[at] + 1.0 if update == "add" else 3.0
+          carry[at] = 3.0 if update == "set" else carry[at] + 1.0
   return carry
 
 
 @needs_cc
-@pytest.mark.parametrize("update", ["add", "set"])
+@pytest.mark.parametrize("update", ["add", "set", "static"])
 def test_a_fill_mode_update_runs_in_place_and_matches_numpy(update: str, range_ir) -> None:
   fn = _scanned(update)
   # One copy of the initial value into the result, then two writes per step.
