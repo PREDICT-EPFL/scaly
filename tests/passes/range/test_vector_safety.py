@@ -45,6 +45,25 @@ def test_dense_sum_splits_typed_accumulators_and_remainder(tmp_path, dtype):
   np.testing.assert_array_max_ulp(out[0], x.sum(dtype=dtype.numpy()), maxulp=4)
 
 
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+def test_mapped_scatter_uses_each_items_runtime_index(tmp_path, dialect):
+  @sc.function(sc.arg("x", 1), sc.arg("i", sc.TensorType((1,), sc.dtypes.int64)))
+  def step(x, i):
+    return sc.scatter(sc.const(np.zeros(5)), i, x).block()
+
+  @sc.function(sc.arg("x", (4, 1)), sc.arg("i", sc.TensorType((4, 1), sc.dtypes.int64)))
+  def mapped(x, i):
+    return sc.vmap(step, 4)(x, i)
+
+  x = np.arange(1.0, 5.0).reshape(4, 1)
+  i = np.arange(4, dtype=np.int64).reshape(4, 1)
+  actual = np.full((4, 5), np.nan)
+  _run_raw(lower_function_range(mapped, vector_width=4), tmp_path, [x, i], [actual], dialect=dialect)
+  expected = np.zeros_like(actual)
+  np.put_along_axis(expected, i, x, axis=1)
+  np.testing.assert_array_equal(actual, expected)
+
+
 def test_runtime_index_reverse_keeps_inlined_casts_scalar(tmp_path, range_ir):
   from scaly.codegen import render_c_module
   from scaly.function.concrete import ConcreteFunction

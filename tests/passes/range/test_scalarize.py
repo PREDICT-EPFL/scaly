@@ -53,6 +53,37 @@ def test_a_compressed_unroll_waits_for_its_outer_point() -> None:
   assert values[::-1] == [3.0, 0.0, 4.0]
 
 
+@pytest.mark.parametrize("ordered", [False, True], ids=["unroll-outer", "ordered-unroll-inner"])
+def test_a_reduction_expands_its_explicit_unroll_with_a_rolled_axis(tmp_path, ordered) -> None:
+  from scaly.ir import program as p
+  from scaly.passes.range.bufferize import bufferize
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = dtypes.float64
+  x, y = r.param("x", 6, dtype, "input"), r.param("y", 1, dtype, "output")
+  outer, inner = (r.AxisType.REDUCE, r.AxisType.UNROLL) if ordered else (r.AxisType.UNROLL, r.AxisType.REDUCE)
+  i = r.range_(1, r.Dense(2), axis_type=outer)
+  j = r.range_(2, r.Dense(3), axis_type=inner)
+  value = r.RangeNode(r.RangeOp.REDUCE, (r.const(0, dtype), r.index(x, i * 3 + j), i, j), {"kind": "add", "ordered": ordered}, dtype=dtype)
+  root = r.store(y, r.const(0), value, ())
+  graph = r.RangeGraph((x,), (y,), (root,), auto_scalarize=False)
+  verify_range(graph)
+  expanded = scalarize(graph, ScheduleTarget())
+  verify_range(expanded, spec_expanded)
+
+  buffers = {"x": p.buffer("x", dtype, (6,)), "y": p.buffer("y", dtype, (1,))}
+  names = NameScope(buffers)
+  statements = bufferize(expanded.stores, names, buffers, lanes=LaneBuilder(names))
+  program = p.program([p.proc("mixed_reduce", list(buffers.values()), statements)])
+  data = np.array([1e16, 0.0, 0.0, -1e16, 2.0, 3.0])
+  actual = np.full(1, np.nan)
+  _run_raw(program, tmp_path, [data], [actual])
+  expected = 0.0
+  for entry in data:
+    expected += entry
+  assert actual[0] == expected
+
+
 def test_a_long_store_chain_keeps_its_earlier_writes() -> None:
   x = r.param("x", 1, dtypes.float64, "input")
   source = r.store(r.param("t", 1501, dtypes.float64, "private"), r.const(0), r.index(x, 0), ())
@@ -63,12 +94,12 @@ def test_a_long_store_chain_keeps_its_earlier_writes() -> None:
   assert expanded.args[2] is r.index(x, 0)
 
 
-def test_a_constant_zero_mask_expands_even_when_the_axis_fits_vectors() -> None:
+def test_a_static_zero_mask_scalarizes_a_dense_store() -> None:
   axis = r.range_(1, r.Dense(8))
   x = r.param("x", 8, dtypes.float64, "input")
   value = r.alu(ProgramOp.SELECT, axis < 3, r.index(x, axis), r.const(0.0, dtypes.float64))
   root = r.store(r.param("y", 8, dtypes.float64, "output"), axis, value, (axis,))
-  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget(vector_width=4)).stores
+  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores
   verify_range((expanded,), spec_expanded)
   assert all(not n.args[3:] for n in r.toposort((expanded,)) if n.op == r.RangeOp.STORE)
 
@@ -122,6 +153,19 @@ def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache, range_ir) -
   assert not any(n.op == r.RangeOp.CARRIED_LOOP for n in r.toposort(seen["scalarize"]))
   x = np.linspace(-1.0, 2.0, 600)
   np.testing.assert_allclose(run(x), np.sin(x).sum() * 1.01**3, rtol=1e-14, atol=1e-14)
+
+
+def test_a_static_loop_keeps_effects_in_unread_arguments(capfd, isolated_cache, range_ir) -> None:
+  @sc.function(sc.arg("carry"), sc.arg("unused"))
+  def step(carry, unused):
+    return carry * 2
+
+  @sc.function(sc.arg("carry"), sc.arg("p"))
+  def run(carry, p):
+    return sc.scan(step, carry, (sc.broadcast(sc.print("LAZY_EFFECT {}", p)),), length=2)[0]
+
+  assert run(np.array(3.0), np.array(17.0)) == 12.0
+  assert capfd.readouterr().out == "LAZY_EFFECT 17\n"
 
 
 def test_a_flattened_loop_input_keeps_its_producers_axes(range_ir) -> None:
@@ -184,7 +228,7 @@ def test_the_budget_counts_reduction_work_at_every_output_point() -> None:
   assert scheduled.args[2].args[2].attrs["axis_type"] == r.AxisType.REDUCE
 
 
-def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
+def test_a_reduction_that_reads_a_runtime_call_stays_rolled() -> None:
   source = r.RangeNode(
     r.RangeOp.CALL,
     (r.param("x", 4740, dtypes.float64, "input"),),
@@ -212,7 +256,7 @@ def test_a_runtime_call_does_not_accept_an_unfinished_budget_check() -> None:
   assert any(n.op == r.RangeOp.CALL for n in r.toposort(scalarize(forced, ScheduleTarget(vector_width=1)).stores))
 
 
-def test_schedule_rolls_when_operations_and_stores_or_work_exceed_the_limit(tmp_path) -> None:
+def test_scalarization_leaves_over_budget_stores_rolled(tmp_path) -> None:
   from scaly.ir import program as p
   from scaly.passes.range.bufferize import bufferize
   from tests.codegen.test_float32 import _run_raw
@@ -265,6 +309,48 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   verify_range((expanded,), spec_expanded)
   (call,) = [n for n in r.toposort((expanded,)) if n.op == r.RangeOp.CALL]
   assert [bool(g.stores[0].args[3:]) for g in call.attrs["branches"]] == [False, False, False, False, True]
+
+
+@pytest.mark.parametrize("work", ["small", "arithmetic", "carried"])
+def test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled(isolated_cache, range_ir, work) -> None:
+  size = {"small": 8, "arithmetic": 2050, "carried": 800}[work]
+
+  @sc.function(sc.arg("x", 8))
+  def square(x):
+    return x * x
+
+  @sc.function(sc.arg("x", 8))
+  def copy(x):
+    return x
+
+  @sc.function(sc.arg("x", 8))
+  def update(x):
+    return square(x) + 1.0
+
+  @sc.function(sc.arg("c", size))
+  def step(c):
+    return c.sin() * 0.5 + 1.0
+
+  @sc.function(sc.arg("x", 8), sc.arg("other", size), sc.arg("choose", ()))
+  def kernel(x, other, choose):
+    result = sc.scan(step, other, length=2)[0] if work == "carried" else other.sin()
+    return sc.cond(choose > 0, (copy, update), x), result.block()
+
+  seen = {}
+  lower_function_range(kernel, vector_width=4, observe_range=seen.__setitem__)
+  (conditional,) = [n for n in r.toposort(seen["scalarize"]) if n.op == r.RangeOp.CALL and n.attrs["kind"] == "cond"]
+  unchanged, changed = conditional.attrs["branches"]
+  assert any(n.op == r.RangeOp.CALL and n.attrs.get("pure") for n in r.toposort(changed.roots)) == (work != "small")
+  assert [len(n.args[3:]) for n in unchanged.stores] == [1]
+
+  x, other = np.arange(8.0), np.linspace(-1.0, 1.0, size)
+  expected_other = np.sin(other)
+  if work == "carried":
+    expected_other = np.sin(expected_other * 0.5 + 1.0) * 0.5 + 1.0
+  for flag, expected in ((0.0, x), (1.0, x * x + 1.0)):
+    actual, computed = kernel(x, other, np.array(flag))
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_allclose(computed, expected_other, atol=1e-15)
 
 
 def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
@@ -350,16 +436,32 @@ def test_a_compressed_unroll_keeps_a_runtime_call_as_a_read() -> None:
   verify_range(expanded, spec_expanded)
   assert call in r.toposort(expanded)
 
+
+def test_a_sparse_callee_stays_outlined_when_its_caller_exceeds_the_budget() -> None:
+  x = r.param("x", 3, dtypes.float64, "input")
   y = r.param("result", 3, dtypes.float64, "output")
-  axis = r.range_(3, r.Dense(3))
+  axis = r.range_(1, r.Dense(3))
   scaled = r.store(y, axis, r.index(x, axis) * r.const(2.0, dtypes.float64), (axis,))
   callee = r.RangeGraph((x,), (y,), (scaled,), sparse=True)
   assert not scalarize(callee, ScheduleTarget(scalarize_budget=1)).scalar_kernel
   callee = scalarize(callee, ScheduleTarget(scalarize_budget=12))
   assert callee.scalar_kernel
 
-  call = r.RangeNode(call.op, call.args, {**call.attrs, "pure": True}, dtype=call.dtype)
-  axis = r.range_(4, r.Dense(17))
+  call = r.RangeNode(
+    r.RangeOp.CALL,
+    (x,),
+    {
+      "invocation": "invoke",
+      "kind": "call",
+      "callee": "f",
+      "pure": True,
+      "outputs": ((0, r.param("t", 3, dtypes.float64, "private")),),
+      "output": 0,
+      "size": 3,
+    },
+    dtype=dtypes.float64,
+  )
+  axis = r.range_(2, r.Dense(17))
   y = r.param("large", 17, dtypes.float64, "output")
   root = r.store(y, axis, r.index(call, axis % 3), (axis,))
   expanded = scalarize(r.RangeGraph((x,), (y,), (root,)), ScheduleTarget(scalarize_budget=12), templates=lambda _: callee)
