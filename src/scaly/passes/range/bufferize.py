@@ -237,7 +237,7 @@ class _Bufferize:
     if node.op == RangeOp.SCATTER_ADD:
       self.store(node.args[0])
       value = node.args[0].args[2]
-      if value is const(0, value.dtype) and value.dtype.is_floating:
+      if not self.lane_mode and value is const(0, value.dtype) and value.dtype.is_floating:
         loop = self.top.statements[-1]
         self.top.statements[-1] = ProgramNode(loop.op, loop.args, {**loop.attrs, "zero_fill": True}, dtype=loop.dtype)
       self.store(node.args[1], combine=node.attrs["combine"])
@@ -325,7 +325,9 @@ class _Bufferize:
       local_owners=owners,
       single_group=True,
     )
-    self.top.statements.extend(promoted)
+    self.top.statements.extend(
+      ProgramNode(buf.op, buf.args, {**buf.attrs, "chunk_scope": result.attrs["vector_helper"]}, dtype=buf.dtype) for buf in promoted
+    )
     statements.append(result)
 
   def lower(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
