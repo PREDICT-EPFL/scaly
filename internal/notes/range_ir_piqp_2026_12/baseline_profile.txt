@@ -1,0 +1,160 @@
+{"host": "la015", "cpus": [15], "cc_opt": "-O2", "profile_dir": "/home/ted/.t3/worktrees/scaly/ted-3d2ecbdf-68991ce927cd5d1b/.venv/piqp-baseline"}
+{
+  "node": "tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-40-dense]",
+  "default": {
+    "seconds": 17.167669009882957,
+    "cpu_seconds": 17.164477537,
+    "c_bytes": 492815,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 26.09s",
+    "load_before": [
+      9.9013671875,
+      15.0546875,
+      24.95361328125
+    ],
+    "load_after": [
+      10.6337890625,
+      14.8349609375,
+      24.6181640625
+    ]
+  },
+  "range_ir": {
+    "seconds": 197.14683148404583,
+    "cpu_seconds": 182.42504827300002,
+    "c_bytes": 1087938,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 214.66s (0:03:34)",
+    "load_before": [
+      10.6337890625,
+      14.8349609375,
+      24.6181640625
+    ],
+    "load_after": [
+      16.27734375,
+      16.126953125,
+      23.11328125
+    ]
+  },
+  "wall_ratio": 11.483610929972718,
+  "cpu_ratio": 10.628057153488179,
+  "results": {
+    "status": [
+      1,
+      1
+    ],
+    "iterations": [
+      10,
+      10
+    ],
+    "array_equal": {
+      "x": false,
+      "y": false,
+      "z_l": true,
+      "z_u": true,
+      "z_bl": false,
+      "z_bu": false,
+      "s_l": true,
+      "s_u": true,
+      "s_bl": false,
+      "s_bu": false
+    },
+    "max_abs_x_difference": 1.8011703240006227e-11
+  }
+}
+
+default
+Sat Dec  5 13:40:21 2026    .venv/piqp-baseline/dense-default.prof
+
+         61364539 function calls (60934443 primitive calls) in 17.119 seconds
+
+   Ordered by: internal time
+   List reduced from 928 to 20 due to restriction <20>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+25431/24817    2.800    0.000   10.132    0.000 match.py:94(rewrite)
+ 15891213    1.066    0.000    1.066    0.000 {built-in method builtins.id}
+  1167874    0.897    0.000    1.503    0.000 program.py:273(walk_program)
+   259844    0.619    0.000    2.632    0.000 program.py:243(__new__)
+  3502851    0.575    0.000    0.762    0.000 match.py:145(<genexpr>)
+  3248341    0.534    0.000    0.708    0.000 match.py:147(<genexpr>)
+3566358/3488486    0.491    0.000    0.738    0.000 {built-in method builtins.isinstance}
+  1153105    0.481    0.000    0.659    0.000 match.py:134(<genexpr>)
+1864338/1817418    0.480    0.000    1.317    0.000 {method 'extend' of 'list' objects}
+   428861    0.391    0.000    1.099    0.000 match.py:66(_combined_lowering)
+550831/549995    0.343    0.000    2.404    0.000 match.py:57(rewrite)
+  3414267    0.328    0.000    0.328    0.000 {method 'pop' of 'list' objects}
+339805/194259    0.257    0.000    0.584    0.000 types.py:420(frozen)
+   345835    0.246    0.000    0.405    0.000 weakref.py:160(get)
+  2955399    0.240    0.000    0.240    0.000 match.py:146(<genexpr>)
+     1051    0.212    0.000    0.240    0.000 support.py:231(_loop_support)
+   259844    0.212    0.000    0.702    0.000 program.py:222(_attrs_key)
+   338755    0.208    0.000    0.286    0.000 expr.py:91(_all_args_const)
+  1111918    0.202    0.000    0.265    0.000 match.py:53(candidates)
+    85991    0.191    0.000    1.271    0.000 expr.py:523(__new__)
+
+
+Sat Dec  5 13:40:21 2026    .venv/piqp-baseline/dense-default.prof
+
+         61364539 function calls (60934443 primitive calls) in 17.119 seconds
+
+   Ordered by: cumulative time
+   List reduced from 928 to 1 due to restriction <'periodic|:541\\(split|:385\\(scalarize|_normalize_function|^bufferize.py:\\d+\\(bufferize|^schedule.py:\\d+\\(schedule'>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      108    0.003    0.000    9.101    0.084 ctx.py:151(_normalize_function)
+
+
+
+range
+Sat Dec  5 13:43:48 2026    .venv/piqp-baseline/dense-range.prof
+
+         177630551 function calls (175575517 primitive calls) in 197.099 seconds
+
+   Ordered by: internal time
+   List reduced from 1100 to 20 due to restriction <20>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+      407   52.450    0.129   92.917    0.228 index_map.py:40(periodic)
+   122880   24.493    0.000   24.493    0.000 index_map.py:58(<genexpr>)
+      807   10.365    0.013   11.466    0.014 index_map.py:26(runs)
+   314647    8.021    0.000   14.873    0.000 range.py:255(toposort)
+97126/94135    7.935    0.000   55.480    0.001 match.py:94(rewrite)
+  1583902    6.081    0.000    6.081    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+   476179    5.735    0.000    5.735    0.000 {method 'nonzero' of 'numpy.ndarray' objects}
+6225034/6150008    4.187    0.000    7.282    0.000 {method 'extend' of 'list' objects}
+   742857    4.041    0.000   12.819    0.000 range.py:110(__new__)
+ 19882023    2.357    0.000    2.357    0.000 {built-in method builtins.id}
+11161343/11079617    2.153    0.000    3.093    0.000 {built-in method builtins.isinstance}
+2991/2984    2.080    0.001    4.366    0.001 symbolic.py:427(_tiled)
+  1088424    1.773    0.000    4.853    0.000 program.py:222(_attrs_key)
+ 12657907    1.668    0.000    1.668    0.000 {method 'pop' of 'list' objects}
+  1174443    1.487    0.000    2.115    0.000 weakref.py:160(get)
+  1596034    1.457    0.000    2.447    0.000 program.py:273(walk_program)
+    19845    1.385    0.000    1.389    0.000 symbolic.py:46(<lambda>)
+461164/124271    1.337    0.000    1.543    0.000 symbolic.py:226(linear)
+  4485560    1.279    0.000    1.714    0.000 match.py:145(<genexpr>)
+ 13948023    1.275    0.000    1.275    0.000 {built-in method builtins.len}
+
+
+Sat Dec  5 13:43:48 2026    .venv/piqp-baseline/dense-range.prof
+
+         177630551 function calls (175575517 primitive calls) in 197.099 seconds
+
+   Ordered by: cumulative time
+   List reduced from 1100 to 6 due to restriction <'periodic|:541\\(split|:385\\(scalarize|_normalize_function|^bufferize.py:\\d+\\(bufferize|^schedule.py:\\d+\\(schedule'>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+     36/2    0.001    0.000  139.712   69.856 scalarize.py:385(scalarize)
+2996/1823    0.429    0.000  116.177    0.064 rangeify.py:541(split)
+      407   52.450    0.129   92.917    0.228 index_map.py:40(periodic)
+       11    0.000    0.000   23.213    2.110 schedule.py:53(schedule)
+      107    0.007    0.000   16.544    0.155 ctx.py:151(_normalize_function)
+       11    0.003    0.000    5.881    0.535 bufferize.py:57(bufferize)
