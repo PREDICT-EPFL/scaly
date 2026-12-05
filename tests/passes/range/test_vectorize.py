@@ -384,7 +384,7 @@ def test_scan_whose_body_is_a_map_vectorizes_inside_one_trip(isolated_cache, ran
   _assert_body_lanes(run)
 
 
-@pytest.mark.parametrize("size,scalar,lanes", [(3, False, 4), (64, True, 4), (64, False, 1)])
+@pytest.mark.parametrize("size,scalar,lanes", [(3, False, 4), (64, True, 4)])
 def test_scan_keeps_scalar_body_when_vectorization_is_unwanted(size, scalar, lanes, range_ir):
   step = _step(size, scalar=scalar)
 

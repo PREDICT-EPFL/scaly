@@ -102,12 +102,16 @@ def _route_range_ir(monkeypatch: pytest.MonkeyPatch, width: str | None = None) -
 
   import scaly.codegen.aot as aot
   import scaly.codegen.jit as jit
-  from scaly.passes.range import lower_function_range
+  import scaly.passes.range as range_ir
+  from scaly.passes.lowering import calls
 
   def lower(fun, *, lanes=1, **kwargs):
-    return lower_function_range(fun, vector_width=lanes, **kwargs)
+    return range_ir.lower_function_range(fun, vector_width=lanes, **kwargs)
 
   monkeypatch.setattr(aot, "lower_function", lower)
+  # A test that lowers the default lowering's static-loop budget lowers Range IR's with it.
+  target = range_ir.ScheduleTarget
+  monkeypatch.setattr(range_ir, "ScheduleTarget", lambda **kwargs: target(**{"unroll_budget": calls.STATIC_LOOP_BUDGET, **kwargs}))
   if width is not None:
     native = jit.native_recipe
 
