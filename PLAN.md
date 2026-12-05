@@ -9,14 +9,22 @@ verify_range(spec_expanded) → bufferize`.
 ## Baseline (main `e3948e92`, la015)
 
 The `--range-ir` CI files plus `tests/ad` and `tests/codegen/test_extrema.py`, with the new
-`--vector-width` option: width 4 and width 1 pass (3,415 passed, 18 skipped). Widths 2, 8 and auto:
-see below once recorded.
+`--vector-width` option: widths 1, 2 and 4 pass (3,415 passed, 18 skipped). Width 8 and auto: rerun
+after `bb4a8c64` (the first width-8 run used glibc eight-lane math without AVX-512).
+
+C's failing tests: `test_a_scalar_store_does_not_keep_its_readers_scalar`,
+`test_a_mapped_body_with_a_contraction_vectorizes_its_batch`,
+`test_a_column_major_store_vectorizes_its_unit_stride_axis`, the four- and auto-lane cases of
+`test_mapped_matvec_widens_the_batch_under_the_ordered_reduction` (tests/passes/range/test_vectorize.py),
+`test_mapped_runtime_weights_block_four_output_rows` and
+`test_a_transposed_runtime_matvec_reduces_outside_its_lanes` (tests/passes/range/test_schedule.py).
+Promoted-scan reassociation (example 3) is already covered by `test_trisolve_backward_dot_splits_into_lanes`.
 
 ## Parts
 
 | Part | Examples | Owner | Files | State |
 | --- | --- | --- | --- | --- |
-| Tests | all | thread | `conftest.py`, tests | A and B tests committed in `1bd94170`; C tests pending |
+| Tests | all | thread | `conftest.py`, tests | A and B tests in `1bd94170`, C tests in the next commit |
 | A. `scalarize` | 1, 2 | implementer | `passes/range/expand.py` → `scalarize.py`, `passes/range/__init__.py`, `_unroll` and its imports in `passes/range/schedule.py`, `ir/range.py`, `ir/range_spec.py`, `tests/passes/range/test_scalarize.py`, `tests/test_import_layering.py` | running since 2026-12-05 11:50 UTC, delegated thread "Range IR scalarize before schedule", branch reported on completion |
 | B. Vector `SELECT` | 3 (second bullet) | implementer | `codegen/c.py`, `passes/program/vector.py`, the floating `SELECT` clause of `eligible()` in `schedule.py`, `tests/codegen/` | running since 2026-12-05 11:52 UTC, delegated thread "Range IR vector SELECT", branch reported on completion |
 | C. Scheduler rules | 3, 4, 5 | implementer, after A and B merge | `passes/range/schedule.py`, `passes/range/bufferize.py`, `tests/passes/range/test_{schedule,vectorize,vector_safety,carried}.py` | not started |

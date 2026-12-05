@@ -638,3 +638,46 @@ def test_stage_hessian_has_affine_vector_chunks(guard, monkeypatch, range_ir):
   chunks = [n for n in walk_program(program) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs]
   assert chunks
   assert not any(n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD) for loop in chunks for n in walk_program(loop))
+
+
+def _loop_nest(stmt, enclosing=()):
+  if stmt.op == ProgramOp.FOR:
+    kind = stmt.args[0].attrs["kind"]
+    yield stmt, enclosing
+    for child in stmt.args[1:]:
+      yield from _loop_nest(child, (*enclosing, kind))
+  elif stmt.op == ProgramOp.BLOCK:
+    for child in stmt.args:
+      yield from _loop_nest(child, enclosing)
+
+
+def test_mapped_runtime_weights_block_four_output_rows(isolated_cache, range_ir):
+  @sc.function(sc.arg("x", 512), sc.arg("w", (12, 512)), outputs=sc.arg("y", 12))
+  def layer(x, w):
+    return (w @ x).block()
+
+  @sc.function(sc.arg("X", (64, 512)), sc.arg("w", (12, 512)), outputs=sc.arg("Y", (64, 12)))
+  def mapped(X, w):
+    return sc.vmap(layer, 64)(X, sc.broadcast(w))
+
+  (reduction,) = _reductions(render_c_module(mapped, lanes=4).program.args[-1])
+  assert len({n.attrs["target"] for n in reduction.args[1:] if n.op == ProgramOp.ASSIGN}) == 4
+  rng = np.random.default_rng(5)
+  X, w = rng.normal(size=(64, 512)), rng.normal(size=(12, 512))
+  np.testing.assert_allclose(mapped(X, w), X @ w.T, rtol=1e-12, atol=1e-12)
+
+
+def test_a_transposed_runtime_matvec_reduces_outside_its_lanes(isolated_cache, range_ir):
+  @sc.function(sc.arg("w", (64, 64)), sc.arg("v", 64), outputs=sc.arg("y", 64))
+  def transposed(w, v):
+    return (w.T @ v).block()
+
+  proc = render_c_module(transposed, lanes=4).program.args[-1]
+  vectors = [enclosing for stmt in proc.args for loop, enclosing in _loop_nest(stmt) if loop.args[0].attrs["kind"] == RangeKind.VECTOR]
+  assert vectors and all(RangeKind.REDUCE in enclosing or RangeKind.SERIAL in enclosing for enclosing in vectors)
+  assert not any(
+    RangeKind.VECTOR in enclosing for stmt in proc.args for loop, enclosing in _loop_nest(stmt) if loop.args[0].attrs["kind"] == RangeKind.REDUCE
+  )
+  rng = np.random.default_rng(6)
+  w, v = rng.normal(size=(64, 64)), rng.normal(size=64)
+  np.testing.assert_allclose(transposed(w, v), w.T @ v, rtol=1e-12, atol=1e-12)

@@ -181,7 +181,7 @@ def _mapped_matvec(weights, batch, variant):
   return mapped
 
 
-@pytest.mark.parametrize("lanes", [4, "auto"])
+@pytest.mark.parametrize("lanes", [4, 8, "auto"])
 @pytest.mark.parametrize("variant", ["plain", "bias", "tanh", "broadcast"])
 def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, variant, range_ir):
   weights = np.random.default_rng(0).normal(size=(12, 512))
@@ -217,6 +217,10 @@ def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, varia
   if variant == "broadcast":
     assert input_reads == source_reads(proc)
     assert input_reads and all(view.attrs.get("lane_stride") == 0 for view in input_reads)
+  elif lanes != 8:
+    # Three row blocks of reuse do not pay for copying the batch into lanes at four lanes (#571).
+    assert input_reads and input_reads == source_reads(proc)
+    assert all(view.attrs.get("lane_stride") == 512 for view in input_reads)
   else:
     assert input_reads and all(view.attrs.get("lane_stride") == 1 for view in input_reads)
     (copy,) = (stmt for stmt in batch.args[1:] if source_reads(stmt))
@@ -521,3 +525,47 @@ def test_float_selects_blend_lanes(tmp_path, dialect, kind, range_ir):
   x = np.random.default_rng(3).normal(size=2 * 66)
   x[66:70] = x[:4]
   np.testing.assert_array_equal(_evaluate(function, x, 66)[:66], reference(x[:66], x[66:]))
+
+
+def test_a_scalar_store_does_not_keep_its_readers_scalar(range_ir):
+  @sc.function(sc.arg("x", 64), outputs=sc.group(sc.arg("y", 64), sc.arg("z", 64)))
+  def rounded(x):
+    y = (x.cast("float32") * 2.0).cast("float64").block()
+    return y, (y * 3.0 + 1.0).block()
+
+  loops = [n for n in walk_program(render_c_module(rounded, lanes=4).program) if n.op == ProgramOp.FOR]
+  assert any(n.args[0].attrs["kind"] == RangeKind.VECTOR for n in loops)
+  x = np.linspace(-3.0, 3.0, 64)
+  y = (x.astype(np.float32) * np.float32(2.0)).astype(np.float64)
+  actual_y, actual_z = rounded(x)
+  np.testing.assert_array_equal(actual_y, y)
+  np.testing.assert_array_equal(actual_z, y * 3.0 + 1.0)
+
+
+def test_a_mapped_body_with_a_contraction_vectorizes_its_batch(range_ir):
+  @sc.function(sc.arg("x", 256), sc.arg("w", (4, 256)), outputs=sc.arg("y", 4))
+  def layer(x, w):
+    hidden = ((x.exp() + 1.0).log()).block()
+    return (w @ hidden).block()
+
+  @sc.function(sc.arg("X", (8, 256)), sc.arg("w", (4, 256)), outputs=sc.arg("Y", (8, 4)))
+  def cars(X, w):
+    return sc.vmap(layer, 8)(X, sc.broadcast(w))
+
+  nodes = walk_program(render_c_module(cars, lanes=4).program)
+  assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") for n in nodes)
+  rng = np.random.default_rng(4)
+  X, w = rng.normal(size=(8, 256)), rng.normal(size=(4, 256))
+  np.testing.assert_allclose(cars(X, w), np.log(np.exp(X) + 1.0) @ w.T, rtol=1e-13, atol=1e-12)
+
+
+def test_a_column_major_store_vectorizes_its_unit_stride_axis(tmp_path, range_ir):
+  @sc.function(sc.arg("x", (8, 64), layout="column-major"), outputs=sc.arg("y", (8, 64), layout="column-major"))
+  def scaled(x):
+    return (x * 2.0 + 1.0).block()
+
+  module = render_c_module(scaled, lanes=4)
+  assert [node.attrs["vector_count"] for node in walk_program(module.program) if "vector_helper" in node.attrs] == [8]
+  function, _ = _compile_module(module, tmp_path, "gnu")
+  values = np.arange(512, dtype=float)
+  np.testing.assert_array_equal(_evaluate(function, values, 512)[:512], values * 2.0 + 1.0)
