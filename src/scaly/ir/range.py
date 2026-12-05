@@ -227,9 +227,14 @@ def sparse_contract(regions: Iterable[RangeNode], *, outer: int = 0, result: int
   return RangeNode(RangeOp.SPARSE_CONTRACT, regions, {"outer": outer, "result": result}, dtype=regions[result].dtype)
 
 
-def scatter_add(initial: RangeNode, updates: RangeNode, *, combine: str, mode: str) -> RangeNode:
-  """Initialize a buffer, then apply ``updates`` in source order, including repeated destinations."""
-  return RangeNode(RangeOp.SCATTER_ADD, (initial, updates), {"combine": combine, "mode": mode}, dtype=initial.dtype)
+def scatter_add(initial: RangeNode, updates: RangeNode, *, combine: str, mode: str, in_place: bool = False) -> RangeNode:
+  """Initialize a buffer, then apply ``updates`` in source order, including repeated destinations.
+
+  In ``fill`` mode an update at a negative position is dropped. ``in_place`` says nothing reads the
+  value ``initial`` copies after the updates, so they may run in that value's buffer.
+  """
+  attrs = {"combine": combine, "mode": mode, **({"in_place": True} if in_place else {})}
+  return RangeNode(RangeOp.SCATTER_ADD, (initial, updates), attrs, dtype=initial.dtype)
 
 
 _PREDICATES = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE, ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT, ProgramOp.ISFINITE})

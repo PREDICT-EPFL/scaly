@@ -278,9 +278,10 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeN
     graphs = (*n.attrs.get("branches", ()), n.attrs.get("body"), n.attrs.get("cond"))
     nested = "".join("\n" + render_range_assembly((*g.hoisted, *g.stores)) for g in graphs if g is not None)
     args = [part for arg in n.args for part in (", ", operand(arg))][1:]
-    return [f"range.{n.op.value} @{target}(", *args, f") result={n.attrs['output']}{domain}{nested}"]
+    in_place = "".join(f" {key}={n.attrs[key]}" for key in ("in_place", "takes_initial") if key in n.attrs)
+    return [f"range.{n.op.value} @{target}(", *args, f") result={n.attrs['output']}{in_place}{domain}{nested}"]
   if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
-    keys = ("outer", "result") if n.op == RangeOp.SPARSE_CONTRACT else ("combine", "mode")
+    keys = ("outer", "result") if n.op == RangeOp.SPARSE_CONTRACT else ("combine", "mode", *(("in_place",) if "in_place" in n.attrs else ()))
     args = [part for arg in n.args for part in (", ", operand(arg))][1:]
     return [f"range.{n.op.value} (", *args, ") {" + ", ".join(f"{k}={n.attrs[k]}" for k in keys) + "}"]
   if n.op == ProgramOp.CAST:

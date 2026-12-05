@@ -143,11 +143,10 @@ def _sampled(self: _Rangeify, node: Expr, read: list) -> RangeNode:
 
 
 def runtime_scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
-  """Use one ordered update loop and a discarded destination for out-of-bounds fill updates."""
+  """Use one ordered update loop; a ``fill`` update out of bounds writes at position -1, which bufferization drops."""
   base, indices, values = node.args
   axis, mode = node.attrs["axis"], node.attrs["mode"]
-  fill = mode == "fill"
-  initial = self.range(Dense(base.size + int(fill)))
+  initial = self.range(Dense(base.size))
   source = self.range(Dense(values.size))
   after = 1 if axis is None else math.prod(base.shape[axis + 1 :])
   which = source if axis is None else (source // after) % indices.size
@@ -158,19 +157,14 @@ def runtime_scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads,
 
   def build(v: list) -> RangeNode:
     raw, value = v[:2]
-    valid = alu(ProgramOp.AND, raw >= 0, raw < extent)
-    if fill:
-      raw = alu(ProgramOp.MAXIMUM, alu(ProgramOp.MINIMUM, raw, const(max(extent - 1, 0))), const(0))
     at = raw if axis is None else ((source // (indices.size * after)) * extent + raw) * after + source % after
-    if fill:
-      at = alu(ProgramOp.SELECT, valid, at, const(base.size))
+    if mode == "fill":
+      at = alu(ProgramOp.SELECT, alu(ProgramOp.AND, raw >= 0, raw < extent), at, const(-1))
     old = v[2] if base.size else const(0, node.type.dtype)
-    if fill:
-      old = alu(ProgramOp.SELECT, initial < base.size, old, const(0, node.type.dtype))
-    dest = param(self.private(), max(base.size + int(fill), 1), node.type.dtype, "private")
+    dest = param(self.private(), max(base.size, 1), node.type.dtype, "private")
     initialized = store(dest, initial, old, (initial,))
     updated = store(initialized, at, value, (source,))
-    result = scatter_add(initialized, updated, combine=node.attrs["combine"], mode=mode)
+    result = scatter_add(initialized, updated, combine=node.attrs["combine"], mode=mode, in_place=node in self.links)
     return index(result, self.position(node, coords))
 
   return reads, build
