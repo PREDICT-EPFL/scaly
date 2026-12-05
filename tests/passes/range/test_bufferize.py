@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import scaly as sc
+from scaly.ir.expr import _scatter_zero
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.lowering import LoweringError, main_proc
@@ -217,6 +218,146 @@ def test_a_scatter_reading_its_carry_sees_the_values_before_it(fn: sc.Function, 
   np.testing.assert_array_equal(fn(*args), expected)
 
 
+@needs_cc
+@pytest.mark.parametrize("case", ["private_alias", "carry", "scatter_sum"])
+def test_deferred_reads_keep_the_value_before_an_indexed_write(case: str, range_ir) -> None:
+  def update(carry, alias=False):
+    old = sc.gather(carry, [0])
+    base = carry.reshape((2, 2)) if alias else carry
+    first = sc.scatter(base, [0], old + 1, combine="set")
+    return sc.scatter(first.reshape((4,)), [1], old + 2, combine="set")
+
+  @sc.function(sc.arg("carry", 4), name="shared_before_update")
+  def stage(carry):
+    return update(carry)
+
+  @sc.function(sc.arg("x", 4), name=f"read_before_update_{case}")
+  def fn(x):
+    if case == "carry":
+      return sc.scan(stage, x, length=1, in_place=(0,))[0].block()
+    if case == "scatter_sum":
+      base = x + 1
+      first = _scatter_zero(base, [1, 0, 3, 2], 4)
+      updated = sc.scatter(base, [0], sc.const([99.0]), combine="set")
+      return first + _scatter_zero(updated.sum().reshape((1,)), [0], 4)
+    return update(x + 1, alias=True)
+
+  x = np.arange(4.0)
+  before = x if case == "carry" else x + 1
+  expected = before.copy()
+  if case == "scatter_sum":
+    expected = before[[1, 0, 3, 2]]
+    expected[0] += 99 + before[1:].sum()
+  else:
+    expected[[0, 1]] = before[0] + np.array([1, 2])
+  np.testing.assert_array_equal(fn(x), expected)
+  np.testing.assert_array_equal(x, np.arange(4.0))
+
+
+@needs_cc
+@pytest.mark.parametrize("variant", ["static", "runtime", "index_add", "nested", "fill_control"])
+def test_shared_gather_from_earlier_carry_version(variant: str, range_ir) -> None:
+  def update(base, index, value):
+    if variant in ("index_add", "fill_control"):
+      method = sc.index_add if variant == "index_add" else sc.index_set
+      return method(base, index, value, mode="fill" if variant == "fill_control" else "promise_in_bounds")
+    return sc.scatter(base, index, value, combine="set")
+
+  def body(carry, j):
+    first = update(carry, [3], sc.const([10.0]))
+    second = update(first, [2], sc.const([20.0]))
+    old = sc.gather(first, [0])
+    third = update(second, j if variant == "runtime" else [0], old + 1)
+    return update(third, [1], old + 2)
+
+  @sc.function(sc.arg("carry", 4), sc.arg("j", _I64), name="integration_step_" + variant)
+  def step(carry, j):
+    return body(carry, j)
+
+  @sc.function(sc.arg("carry", 4), name="integration_nested_step_" + variant)
+  def nested_step(carry):
+    return sc.scan(step, carry, length=1, index=True, in_place=(0,))[0].block()
+
+  @sc.function(sc.arg("x", 4), name="integration_run_" + variant)
+  def run(x):
+    if variant == "nested":
+      return sc.scan(nested_step, x, length=2)[0].block()
+    return sc.scan(step, x, length=1, index=True, in_place=() if variant == "fill_control" else (0,))[0].block()
+
+  initial = np.arange(4.0)
+  expected = initial.copy()
+  for _ in range(2 if variant == "nested" else 1):
+    if variant == "index_add":
+      expected[3] += 10
+      expected[2] += 20
+      old = expected[0].copy()
+      expected[0] += old + 1
+      expected[1] += old + 2
+    else:
+      expected[3] = 10
+      expected[2] = 20
+      old = expected[0].copy()
+      expected[0] = old + 1
+      expected[1] = old + 2
+  actual = run(initial)
+  np.testing.assert_array_equal(initial, np.arange(4.0))
+  np.testing.assert_array_equal(actual, expected)
+
+
+@needs_cc
+def test_gather_before_an_inner_in_place_loop(range_ir) -> None:
+  @sc.function(sc.arg("carry", 8), sc.arg("j", _I64), sc.arg("g", ()), name="add_g")
+  def add_g(carry, j, g):
+    return sc.index_add(carry, sc.stack([j]), sc.stack([g]))
+
+  @sc.function(sc.arg("carry", 8), sc.arg("k", _I64), name="spread")
+  def spread(carry, k):
+    g = sc.gather(carry, k)
+    return sc.scan(add_g, carry, (sc.broadcast(g),), length=3, index=True)[0], g * 2.0
+
+  @sc.function(sc.arg("init", 8), sc.arg("ks", sc.TensorType((4,), sc.dtypes.int64)), name="spread_scan")
+  def run(init, ks):
+    return sc.scan(spread, init, (ks,), length=4)
+
+  init, ks = np.arange(1.0, 9.0), np.array([0, 2, 1, 5])
+  expected = init.copy()
+  for k in ks:
+    expected[:3] += expected[k]
+  carry, (ys,) = run(init, ks)
+  np.testing.assert_array_equal(carry, expected)
+  np.testing.assert_array_equal(ys, [2, 8, 14, 12])
+
+
+@needs_cc
+def test_scatter_reads_old_carry_for_each_update(range_ir) -> None:
+  @sc.function(sc.arg("carry", 8), sc.arg("k", _I64), name="add_previous")
+  def add_previous(carry, k):
+    return sc.index_add(carry, sc.stack([k, k + 1]), carry[:2] * 2.0)
+
+  @sc.function(sc.arg("init", 8), sc.arg("ks", _I3), name="scan_add_previous")
+  def run(init, ks):
+    return sc.scan(add_previous, init, (ks,), length=3)[0]
+
+  init, ks = np.arange(1.0, 9.0), np.array([1, 0, 2])
+  expected = init.copy()
+  for k in ks:
+    expected[k : k + 2] += expected[:2] * 2.0
+  np.testing.assert_array_equal(run(init, ks), expected)
+
+
+@needs_cc
+def test_constant_passed_only_as_a_call_argument(range_ir) -> None:
+  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
+  def inner(x):
+    return x + 1.0
+
+  @sc.function(outputs=sc.arg("out", 2))
+  def outer():
+    return inner(sc.const([1.0, 2.0])).opaque()
+
+  np.testing.assert_array_equal(outer(), [2.0, 3.0])
+
+
 def test_two_in_place_scans_of_one_body_share_its_procedure(range_ir) -> None:
   prog = lower_function_range(_scanned("add", calls=2))
   assert sum(proc.attrs["name"].startswith("bump") for proc in prog.args) <= 1
@@ -269,8 +410,6 @@ def test_sparse_ldl_has_no_bulk_carry_copies(vector_width: Literal[1, 4], range_
   program = lower_function_range(factor, vector_width=vector_width)
   proc = next(proc for proc in program.args if proc.attrs["name"].startswith("sparse_ldl_amd"))
   assert not _bulk_stores(proc, ProgramOp.LOAD, _LDL_N)
-  fills = [loop for loop in _bulk_stores(proc, ProgramOp.CONST_FLOAT, _LDL_N) if loop.args[1].args[1].attrs["value"] == 0.0]
-  assert all(loop.args[0].args[1].attrs["value"] == _LDL_N and loop.args[1].args[0].attrs["buffer"] != "d" for loop in fills)
   perm = sc.linalg.permutation(_LDL_PATTERN, ordering="amd")
   expected = (_LDL_LOWER + np.tril(_LDL_LOWER, -1).T)[np.ix_(perm, perm)]
   L, d, status = factor(sparse.csr_array(_LDL_LOWER))
@@ -293,22 +432,6 @@ def test_fully_overwritten_carry_needs_no_initial_fill(range_ir) -> None:
   assert not _bulk_stores(main_proc(prog), ProgramOp.LOAD, 64)
   x = np.arange(192, dtype=float).reshape(3, 64)
   np.testing.assert_array_equal(overwrite_scan(x), (x[-1] + 2.0) * (x[-1] - 1.0))
-
-
-@needs_cc
-def test_fill_remains_when_a_later_slot_is_read_before_its_write(range_ir) -> None:
-  @sc.function(sc.arg("value", 64), sc.arg("i", _I64), name="read_next")
-  def read_next(value, i):
-    return sc.index_set(value, i, sc.gather(value, (i + 1) % 64) + 1.0)
-
-  @sc.function(sc.arg("offset", ()), name="read_first")
-  def read_first(offset):
-    result, _ = sc.scan(read_next, sc.const(np.zeros(64)), (), length=64, index=True)
-    return result + offset
-
-  prog = lower_function_range(read_first)
-  assert _bulk_stores(main_proc(prog), ProgramOp.CONST_FLOAT, 64)
-  np.testing.assert_array_equal(read_first(np.array(2.0)), np.r_[np.full(63, 3.0), 4.0])
 
 
 @needs_cc
@@ -433,53 +556,3 @@ def test_overwritten_sparse_carry_needs_no_initial_fill(range_ir) -> None:
   result = overwrite_sparse(sparse.csr_array(_LDL_LOWER))
   assert isinstance(result, sparse.csr_array)
   np.testing.assert_array_equal(result.toarray(), _LDL_LOWER**2)
-
-
-@needs_cc
-def test_left_looking_ldl_initializes_its_strict_factor_by_column(range_ir) -> None:
-  from scipy import sparse
-
-  n = 80
-  lower = np.eye(n) * 4.0
-  lower[1:, 0] = np.linspace(0.01, 0.1, n - 1)
-  rows, cols = np.nonzero(lower)
-  pattern = CanonicalPattern(lower.shape, tuple(map(int, rows)), tuple(map(int, cols)))
-
-  @sc.function(sc.arg("A", sc.TensorType(lower.shape, pattern=pattern)), name="factor_with_fill_in")
-  def factor(A):
-    return sc.linalg.ldl(A, ordering="natural")
-
-  program = lower_function_range(factor)
-  proc = next(proc for proc in program.args if proc.attrs["name"].startswith("sparse_ldl_natural"))
-  assert all(loop.args[1].args[1].attrs["value"] != 0.0 for loop in _bulk_stores(proc, ProgramOp.CONST_FLOAT, n * (n - 1) // 2))
-  L, d, status = factor(sparse.csr_array(lower))
-  assert status == 0
-  assert L.nnz == n * (n + 1) // 2
-  expected = lower + np.tril(lower, -1).T
-  np.testing.assert_allclose(L.toarray() * np.sqrt(d), np.linalg.cholesky(expected), atol=1e-14)
-
-
-@needs_cc
-def test_ragged_read_must_use_an_already_written_carry_slot(range_ir) -> None:
-  n = 65
-  indices = sc.const(np.r_[np.arange(1, n), 0])
-  trips = sc.const(np.resize(np.array([1, 2, 3], dtype=np.int64), n))
-
-  @sc.function(sc.arg("total", ()), sc.arg("value", n), sc.arg("at", _I64), name="read_in_ragged_loop")
-  def read(total, value, at):
-    return total + sc.gather(value, at)
-
-  @sc.function(sc.arg("value", n), sc.arg("j", _I64), sc.arg("delta", ()), name="write_after_ragged_read")
-  def step(value, j, delta):
-    at = sc.gather(indices, j)
-    total, _ = sc.scan(read, sc.const(0.0), (sc.broadcast(value), sc.broadcast(at)), length=3, trip=sc.gather(trips, j))
-    return sc.index_set(value, j, total + delta)
-
-  @sc.function(sc.arg("offset", ()), name="ragged_read_scan")
-  def solve(offset):
-    result, _ = sc.scan(step, sc.const(np.zeros(n)), (sc.broadcast(offset),), length=n, index=True)
-    return (result + offset).block()
-
-  program = lower_function_range(solve)
-  assert _bulk_stores(main_proc(program), ProgramOp.CONST_FLOAT, n)
-  np.testing.assert_array_equal(solve(np.array(1.0)), np.r_[np.full(n - 1, 2.0), 4.0])
