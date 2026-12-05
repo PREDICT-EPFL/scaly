@@ -26,6 +26,31 @@ through Range IR. The raw outputs are [before.json](before.json) and [after.json
 PYTHONHASHSEED=0 PYTHONPATH=src:. uv run internal/notes/range_ir_lifetimes_2026_12/measure.py
 ```
 
+## All procedures
+
+The previous study counted the root only, and at horizon 6 and width 4 its pipeline kept the stage
+in a separate procedure whose arrays the root count leaves out. Range IR inlines the stage. Counting
+the private double arrays of every procedure in the generated C, on the branch after destination
+passing (`all_procedures.py`, and the same script with `default` on the previous study's branch
+`ted/issue-71-nested-lifetimes`):
+
+| Horizon | Requested lanes | Range IR, all procedures | Previous study, all procedures |
+| ---: | :--- | ---: | ---: |
+| 6 | Auto | 652 | 2,926 |
+| 6 | 2 | 652 | 814 |
+| 6 | 4 | 652 | 738 |
+| 100 | Auto | 2,156 | 4,574 |
+| 100 | 2 | 2,156 | 2,862 |
+| 100 | 4 | 2,156 | 3,310 |
+
+Range IR beats every cell. Its counts do not depend on the width because its scheduler does not
+yet vectorize this kernel's mapped stage, so the chunk packing below does not reach it; the
+pipeline test in `tests/codegen/test_vectors.py` exercises that packing.
+
+```sh
+PYTHONHASHSEED=0 PYTHONPATH=src:. uv run internal/notes/range_ir_lifetimes_2026_12/all_procedures.py
+```
+
 ## Packing and zero fills
 
 Range bufferization records the owning vector helper on each promoted buffer. The shared
