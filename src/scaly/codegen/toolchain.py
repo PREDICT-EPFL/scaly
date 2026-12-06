@@ -43,10 +43,11 @@ def _avx512_env() -> bool | None:
 AVX512: bool | None = _avx512_env()
 """Override for native x86-64 AVX-512, read once when scaly is imported.
 
-``None`` (default) enables AVX-512 only on allowlisted non-emulated processors with native
-unthrottled 512-bit execution, keeping it off on AMD Zen 4 (where EVEX ``vmov{h,l}p{s,d}`` into
-xmm16 to xmm31 can merge the wrong half), double-pumped 256-bit FPUs, throttled Intel chips, and
-QEMU TCG software emulation. ``True`` forces it on; ``False`` forces it off everywhere.
+``None`` (default) enables AVX-512 only on allowlisted non-emulated processors with native 512-bit
+execution, keeping it off on AMD Zen 4 (where GCC's AVX-512 code computed wrong values because a
+half-register load into xmm16 to xmm31 can merge the wrong half), processors that split 512-bit
+operations across 256-bit units, Intel chips that reduce clock speed under 512-bit code, and QEMU
+TCG software emulation. ``True`` forces it on; ``False`` forces it off everywhere.
 """
 
 _ZIG_AVX512 = (
@@ -98,9 +99,12 @@ class BuildRecipe:
       if _arm():
         return ("-mcpu=native",)
       cpu = _host_cpu()
+      # On AVX10 hosts, -mno-avx512f cannot remove AVX10's AVX-512 and GCC 14.3/15 warn on the
+      # -mavx10.1 that -march=native adds, so use an explicit baseline with -mtune=native when the
+      # OS has enabled the corresponding XCR0 register state.
       if _use_avx512():
-        return ("-march=x86-64-v4", "-mtune=native") if cpu is not None and cpu.avx10 and cpu.avx10_512 else ("-march=native",)
-      return ("-march=x86-64-v3", "-mtune=native") if cpu is not None and cpu.avx10 else ("-march=native", "-mno-avx512f")
+        return ("-march=x86-64-v4", "-mtune=native") if cpu is not None and cpu.avx10_512 and cpu.os_avx512 else ("-march=native",)
+      return ("-march=x86-64-v3", "-mtune=native") if cpu is not None and cpu.avx10 and cpu.os_avx else ("-march=native", "-mno-avx512f")
     return {
       "generic": (),
       "x86-64-v3": ("-march=x86-64-v3",),
@@ -136,12 +140,13 @@ class BuildRecipe:
 
 @dataclass(frozen=True, slots=True)
 class _HostCpu:
-  """x86-64 CPUID facts read once per process to decide native AVX-512 support."""
+  """x86-64 CPUID facts read once per compiler to decide native AVX-512 support."""
 
   vendor: str
   family: int
   model: int
   avx512f: bool
+  os_avx: bool
   os_avx512: bool
   avx10: bool
   avx10_512: bool
@@ -156,7 +161,7 @@ int main(void) {
   char vendor[13] = {0}, hv[13] = {0};
   __cpuid(0, a, b, c, d);
   memcpy(vendor, &b, 4); memcpy(vendor + 4, &d, 4); memcpy(vendor + 8, &c, 4);
-  unsigned fam = 0, mod = 0, avx512f = 0, os_avx512 = 0, avx10 = 0, avx10_512 = 0, tcg = 0;
+  unsigned fam = 0, mod = 0, avx512f = 0, os_avx = 0, os_avx512 = 0, avx10 = 0, avx10_512 = 0, tcg = 0;
   if (max >= 1) {
     __cpuid(1, a, b, c, d);
     unsigned bf = a >> 8 & 0xf, bm = a >> 4 & 0xf;
@@ -165,6 +170,7 @@ int main(void) {
     if (c >> 27 & 1) {
       unsigned lo, hi;
       __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+      os_avx = (lo & 0x6u) == 0x6u;
       os_avx512 = (lo & 0xe6u) == 0xe6u;
     }
     if (c >> 31 & 1) {
@@ -183,57 +189,71 @@ int main(void) {
       avx10_512 = b >> 18 & 1;
     }
   }
-  printf("%u %u %u %u %u %u %u %s\\n", fam, mod, avx512f, os_avx512, avx10, avx10_512, tcg, vendor);
+  printf("%u %u %u %u %u %u %u %u %s\\n", fam, mod, avx512f, os_avx, os_avx512, avx10, avx10_512, tcg, vendor);
   return 0;
 }
 """
-"""Queries CPUID leaves 0, 1, 7, 0x24, and 0x40000000 plus XCR0 once per process."""
+"""Queries CPUID leaves 0, 1, 7, 0x24, and 0x40000000 plus XCR0."""
 
 
-@lru_cache(maxsize=1)
-def _host_cpu() -> _HostCpu | None:
-  """Read host x86-64 CPUID facts via a small program built by the default C compiler.
-
-  Returns ``None`` if no compiler is found or the probe cannot be built or run, so callers fall
-  back safely without surfacing a probe error before normal JIT error handling.
-  """
-  if (compiler := find_c_compiler()) is None:
-    return None
-  with tempfile.TemporaryDirectory() as tmp:
+def _run_cpuid_probe(command: tuple[str, ...], parent: Path | None) -> str:
+  if parent is not None:
+    parent.mkdir(parents=True, exist_ok=True)
+  with tempfile.TemporaryDirectory(dir=parent) as tmp:
     probe = str(Path(tmp) / "cpuid.exe")
+    subprocess.run([*command, "-x", "c", "-", "-o", probe], input=_CPUID_PROBE, text=True, capture_output=True, check=True)
+    return subprocess.run([probe], text=True, capture_output=True, check=True).stdout.strip()
+
+
+@lru_cache(maxsize=4)
+def _probe_host_cpu(command: tuple[str, ...]) -> _HostCpu | None:
+  """Build and run ``_CPUID_PROBE`` with ``command``, asking the CPU directly so compilers that predate AVX10 still find it.
+
+  Retries under ``cache_root()`` when the default temp directory is mounted ``noexec``. Returns
+  ``None`` if the probe cannot be built or run, so callers fall back without surfacing a probe error
+  before normal JIT error handling.
+  """
+  try:
     try:
-      subprocess.run([*compiler.command, "-x", "c", "-", "-o", probe], input=_CPUID_PROBE, text=True, capture_output=True, check=True)
-      out = subprocess.run([probe], text=True, capture_output=True, check=True).stdout.strip()
-      parts = out.split(maxsplit=7)
-      fam, mod, avx512f, os_avx512, avx10, avx10_512, tcg = (int(v) for v in parts[:7])
-      return _HostCpu(
-        vendor=parts[7] if len(parts) == 8 else "",
-        family=fam,
-        model=mod,
-        avx512f=bool(avx512f),
-        os_avx512=bool(os_avx512),
-        avx10=bool(avx10),
-        avx10_512=bool(avx10_512),
-        tcg=bool(tcg),
-      )
-    except (OSError, subprocess.CalledProcessError, ValueError):
-      return None
+      out = _run_cpuid_probe(command, None)
+    except PermissionError:
+      out = _run_cpuid_probe(command, cache_root())
+    parts = out.split(maxsplit=8)
+    fam, mod, avx512f, os_avx, os_avx512, avx10, avx10_512, tcg = (int(v) for v in parts[:8])
+    return _HostCpu(
+      vendor=parts[8] if len(parts) == 9 else "",
+      family=fam,
+      model=mod,
+      avx512f=bool(avx512f),
+      os_avx=bool(os_avx),
+      os_avx512=bool(os_avx512),
+      avx10=bool(avx10),
+      avx10_512=bool(avx10_512),
+      tcg=bool(tcg),
+    )
+  except (OSError, subprocess.CalledProcessError, ValueError):
+    return None
+
+
+def _host_cpu() -> _HostCpu | None:
+  """Read host x86-64 CPUID facts via the default C compiler, caching per compiler command."""
+  return None if (compiler := find_c_compiler()) is None else _probe_host_cpu(compiler.command)
 
 
 def _native_avx512_supported(cpu: _HostCpu | None) -> bool:
-  """Whether ``cpu`` is an allowlisted non-emulated processor with native unthrottled 512-bit AVX-512."""
+  """Whether ``cpu`` is an allowlisted non-emulated processor with native 512-bit AVX-512."""
   if cpu is None or cpu.tcg or not (cpu.avx512f and cpu.os_avx512):
     return False
   if cpu.avx10 and not cpu.avx10_512:
     return False
   if cpu.vendor == "AuthenticAMD":
-    # Exclude Zen 4 (family 0x19, EVEX vmov{h,l}p{s,d} erratum and double-pumped 256-bit FPU) and
-    # double-pumped Zen 5 mobile (Strix Point 0x20-0x3f, Krackan 0x60-0x6f / 0x80-0x8f).
+    # Exclude Zen 4 (family 0x19, EVEX vmov{h,l}p{s,d} erratum and 256-bit split FPU) and mobile
+    # Zen 5 parts with 256-bit FPUs (Strix Point 0x20-0x3f, Krackan 0x60-0x6f / 0x80-0x8f).
     # Allowlist native 512-bit Zen 5: Turin (0x00-0x1f), Granite Ridge (0x40-0x4f), Strix Halo (0x70-0x7f).
-    return cpu.family == 0x1A and (0x00 <= cpu.model <= 0x1F or 0x40 <= cpu.model <= 0x4F or 0x70 <= cpu.model <= 0x7F)
+    return cpu.family == 0x1A and (cpu.model <= 0x1F or 0x40 <= cpu.model <= 0x4F or 0x70 <= cpu.model <= 0x7F)
   if cpu.vendor == "GenuineIntel":
-    # Exclude Skylake-X/Cascade Lake (0x55, heavy 512-bit downclocking) and single-port client
-    # AVX-512; allowlist server Xeons with dual unthrottled 512-bit FMA pipes.
+    # Exclude Skylake-X/Cascade Lake (0x55, clock throttling) and client AVX-512; allowlist server
+    # Xeons (Ice Lake-SP/D, Sapphire/Emerald/Granite/Diamond Rapids).
     return (cpu.family == 0x06 and cpu.model in {0x6A, 0x6C, 0x8F, 0xCF, 0xAD, 0xAE}) or (cpu.family == 0x13 and cpu.model == 0x01)
   return False
 
