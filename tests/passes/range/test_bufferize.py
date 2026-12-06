@@ -578,3 +578,27 @@ def test_overwritten_sparse_carry_needs_no_initial_fill(range_ir) -> None:
   result = overwrite_sparse(sparse.csr_array(_LDL_LOWER))
   assert isinstance(result, sparse.csr_array)
   np.testing.assert_array_equal(result.toarray(), _LDL_LOWER**2)
+
+
+@needs_cc
+def test_a_ping_pong_carry_shares_its_cholesky_pivots(range_ir) -> None:
+  @sc.function(sc.arg("a", (5, 5)), name="cholesky_step")
+  def step(a):
+    L, _ = sc.linalg.cholesky(a)
+    return L @ L.T * 0.5 + sc.const(np.eye(5))
+
+  @sc.function(sc.arg("a", (5, 5)), name="cholesky_steps")
+  def steps(a):
+    return sc.scan(step, a, length=4)[0].block()
+
+  from scaly.codegen import render_c_module
+
+  assert executed(lower_function_range(steps))[ProgramOp.SQRT] == 5 * 4
+  assert render_c_module(steps).body.count("sqrt(") == 5
+  a = np.eye(5) * 4.0 + np.random.default_rng(586).uniform(-0.5, 0.5, (5, 5))
+  a = (a + a.T) / 2
+  expected = a
+  for _ in range(4):
+    L = np.linalg.cholesky(expected)
+    expected = L @ L.T * 0.5 + np.eye(5)
+  np.testing.assert_allclose(steps(a), expected, rtol=1e-14)

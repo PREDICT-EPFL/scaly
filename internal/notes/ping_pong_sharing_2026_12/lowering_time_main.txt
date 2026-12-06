@@ -1,0 +1,321 @@
+{"host": "la015", "cpus": [2], "cc_opt": "-O2", "profiled": false, "probe_initial": false, "probe_iterations": "", "probe_kkt": false, "trace_kkt": false}
+{
+  "node": "tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-15-sparse]",
+  "default": {
+    "seconds": 4.417142195161432,
+    "cpu_seconds": 4.416462321,
+    "c_bytes": 504262,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 8.70s",
+    "load_before": [
+      1.16943359375,
+      2.27099609375,
+      1.3408203125
+    ],
+    "load_after": [
+      1.14306640625,
+      2.228515625,
+      1.3369140625
+    ]
+  },
+  "range_ir": {
+    "seconds": 9.62398524908349,
+    "cpu_seconds": 9.593095466,
+    "c_bytes": 1331938,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 20.09s",
+    "load_before": [
+      1.14306640625,
+      2.228515625,
+      1.3369140625
+    ],
+    "load_after": [
+      1.244140625,
+      2.1806640625,
+      1.3408203125
+    ]
+  },
+  "wall_ratio": 2.1787809456588625,
+  "cpu_ratio": 2.17212211239422,
+  "results": {
+    "status": [
+      1,
+      1
+    ],
+    "iterations": [
+      10,
+      10
+    ],
+    "bitwise_equal": {
+      "x": false,
+      "y": false,
+      "z_l": true,
+      "z_u": true,
+      "z_bl": false,
+      "z_bu": false,
+      "s_l": true,
+      "s_u": true,
+      "s_bl": false,
+      "s_bu": false
+    },
+    "differences": {
+      "x": {
+        "different_entries": 68,
+        "first_index": 1,
+        "first_values": [
+          "-0x1.4248fc37902bdp-1",
+          "-0x1.4248fc37902bep-1"
+        ],
+        "max_abs_difference": 1.3191836512049804e-11
+      }
+    }
+  }
+}
+{
+  "node": "tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-15-dense]",
+  "default": {
+    "seconds": 5.137762123718858,
+    "cpu_seconds": 5.1370358959999995,
+    "c_bytes": 484599,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 9.72s",
+    "load_before": [
+      1.244140625,
+      2.1806640625,
+      1.3408203125
+    ],
+    "load_after": [
+      1.2802734375,
+      2.1572265625,
+      1.3427734375
+    ]
+  },
+  "range_ir": {
+    "seconds": 8.246152598410845,
+    "cpu_seconds": 8.244972582,
+    "c_bytes": 1274482,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 18.55s",
+    "load_before": [
+      1.2802734375,
+      2.1572265625,
+      1.3427734375
+    ],
+    "load_after": [
+      1.42236328125,
+      2.13037109375,
+      1.3525390625
+    ]
+  },
+  "wall_ratio": 1.6050086399177326,
+  "cpu_ratio": 1.6050058338934374,
+  "results": {
+    "status": [
+      1,
+      1
+    ],
+    "iterations": [
+      10,
+      10
+    ],
+    "bitwise_equal": {
+      "x": false,
+      "y": false,
+      "z_l": true,
+      "z_u": true,
+      "z_bl": false,
+      "z_bu": false,
+      "s_l": true,
+      "s_u": true,
+      "s_bl": false,
+      "s_bu": false
+    },
+    "differences": {
+      "x": {
+        "different_entries": 66,
+        "first_index": 2,
+        "first_values": [
+          "-0x1.4e3794ac374cbp-1",
+          "-0x1.4e3794ac374ccp-1"
+        ],
+        "max_abs_difference": 1.1062095683911366e-11
+      }
+    }
+  }
+}
+{
+  "node": "tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-40-sparse]",
+  "default": {
+    "seconds": 5.11546615511179,
+    "cpu_seconds": 5.114740857,
+    "c_bytes": 515129,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 9.75s",
+    "load_before": [
+      1.42236328125,
+      2.13037109375,
+      1.3525390625
+    ],
+    "load_after": [
+      1.51171875,
+      2.12548828125,
+      1.3603515625
+    ]
+  },
+  "range_ir": {
+    "seconds": 9.035515971947461,
+    "cpu_seconds": 9.034202488999998,
+    "c_bytes": 1330388,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 17.24s",
+    "load_before": [
+      1.51171875,
+      2.12548828125,
+      1.3603515625
+    ],
+    "load_after": [
+      1.42822265625,
+      2.0673828125,
+      1.35791015625
+    ]
+  },
+  "wall_ratio": 1.7663133129946407,
+  "cpu_ratio": 1.7663069824223547,
+  "results": {
+    "status": [
+      1,
+      1
+    ],
+    "iterations": [
+      10,
+      10
+    ],
+    "bitwise_equal": {
+      "x": false,
+      "y": false,
+      "z_l": true,
+      "z_u": true,
+      "z_bl": false,
+      "z_bu": false,
+      "s_l": true,
+      "s_u": true,
+      "s_bl": false,
+      "s_bu": false
+    },
+    "differences": {
+      "x": {
+        "different_entries": 193,
+        "first_index": 0,
+        "first_values": [
+          "-0x1.f9d6f7980adcep-1",
+          "-0x1.f9d6f7980adcdp-1"
+        ],
+        "max_abs_difference": 8.781413096681234e-12
+      }
+    }
+  }
+}
+{
+  "node": "tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-40-dense]",
+  "default": {
+    "seconds": 5.028217001352459,
+    "cpu_seconds": 5.027448075,
+    "c_bytes": 492815,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 9.46s",
+    "load_before": [
+      1.42822265625,
+      2.0673828125,
+      1.35791015625
+    ],
+    "load_after": [
+      1.5966796875,
+      2.08154296875,
+      1.37109375
+    ]
+  },
+  "range_ir": {
+    "seconds": 8.4710758398287,
+    "cpu_seconds": 8.469890552,
+    "c_bytes": 1277549,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 16.58s",
+    "load_before": [
+      1.5966796875,
+      2.08154296875,
+      1.37109375
+    ],
+    "load_after": [
+      1.6865234375,
+      2.0771484375,
+      1.38134765625
+    ]
+  },
+  "wall_ratio": 1.6847076881427754,
+  "cpu_ratio": 1.6847295935522917,
+  "results": {
+    "status": [
+      1,
+      1
+    ],
+    "iterations": [
+      10,
+      10
+    ],
+    "bitwise_equal": {
+      "x": false,
+      "y": false,
+      "z_l": true,
+      "z_u": true,
+      "z_bl": false,
+      "z_bu": false,
+      "s_l": true,
+      "s_u": true,
+      "s_bl": false,
+      "s_bu": false
+    },
+    "differences": {
+      "x": {
+        "different_entries": 191,
+        "first_index": 2,
+        "first_values": [
+          "-0x1.4e3794ac37620p-1",
+          "-0x1.4e3794ac37621p-1"
+        ],
+        "max_abs_difference": 1.5813794718155805e-11
+      }
+    }
+  }
+}
