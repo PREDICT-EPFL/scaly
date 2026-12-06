@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Runs the compiler that $AVX10_GCC, $AVX10_CLANG or $AVX10_ZIG names, after the name of this link,
+# as if this x86-64 host had AVX10.1: -march=native and -mcpu=native expand as each driver expands
+# them on Intel Granite Rapids. Scaly's AVX10 probe reads CPUID, which a wrapper cannot change, so
+# it gets a program that reports AVX10.
+name=$(basename "$0")
+case $name in
+  gcc) real=$AVX10_GCC
+    if (( $("$real" -dumpversion | cut -d. -f1) >= 14 )); then native=(-march=graniterapids -mavx10.1-256 -mavx10.1 -mavx10.1-512); else native=(-march=graniterapids); fi ;;
+  clang) real=$AVX10_CLANG; native=(-march=graniterapids -Xclang -target-feature -Xclang +avx10.1-512 -Xclang -target-feature -Xclang +avx10.1-256 -Xclang -target-feature -Xclang +evex512) ;;
+  zig) real=$AVX10_ZIG; native=(-march=diamondrapids) ;;
+esac
+: "${real:?set AVX10_$(tr a-z A-Z <<<"$name")}"
+args=()
+for arg in "$@"; do
+  case $arg in
+    */avx10.exe) exec "$real" "$@" <<<'int main(void) { return 0; }' ;;
+    -march=native) args+=("${native[@]}") ;;
+    -mcpu=native*) args+=("-mcpu=diamondrapids${arg#-mcpu=native}") ;;
+    *) args+=("$arg") ;;
+  esac
+done
+exec "$real" "${args[@]}"

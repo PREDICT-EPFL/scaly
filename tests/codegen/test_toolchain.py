@@ -232,19 +232,22 @@ def test_no_gather_flags_target_clang_on_x86(monkeypatch, command, macros: str, 
   toolchain.no_gather_flags.cache_clear()
 
 
+@pytest.mark.parametrize("avx10", [False, True])
 @pytest.mark.parametrize("avx512", [False, True])
-def test_native_x86_flags_leave_out_avx512_unless_asked(monkeypatch, avx512: bool) -> None:
+def test_native_x86_flags_leave_out_avx512_unless_asked(monkeypatch, avx512: bool, avx10: bool) -> None:
   from scaly.codegen import toolchain
 
   monkeypatch.setattr(toolchain, "AVX512", avx512)
   monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
-  assert toolchain.BuildRecipe(cpu="native").cpu_flags == (("-march=native",) if avx512 else ("-march=native", "-mno-avx512f"))
+  monkeypatch.setattr(toolchain, "_avx10_host", lambda: avx10)
+  without = ("-march=x86-64-v3", "-mtune=native") if avx10 else ("-march=native", "-mno-avx512f")
+  assert toolchain.BuildRecipe(cpu="native").cpu_flags == (("-march=native",) if avx512 else without)
   assert ("-avx512f-" in toolchain._zig_cpu()) is not avx512
   assert toolchain.BuildRecipe(cpu="x86-64-v4").cpu_flags == ("-march=x86-64-v4",)
 
 
 def test_the_compiler_sees_no_avx512_with_native_flags(monkeypatch) -> None:
-  """GCC's AVX-512 code computed wrong values on Zen 4, and zig cc ignores ``-mno-avx512f``."""
+  """GCC's AVX-512 code computed wrong values on Zen 4, zig cc ignores ``-mno-avx512f``, and it cannot remove AVX10."""
   from scaly.codegen import toolchain
 
   compiler = toolchain.find_c_compiler()
@@ -252,10 +255,16 @@ def test_the_compiler_sees_no_avx512_with_native_flags(monkeypatch) -> None:
     pytest.skip("needs an x86-64 C compiler")
   monkeypatch.setattr(toolchain, "AVX512", False)
   toolchain.no_gather_flags.cache_clear()
+  toolchain.native_recipe.cache_clear()
   flags = (*toolchain.BuildRecipe(cpu="native").cpu_flags, *toolchain.no_gather_flags(compiler.command))
-  macros = subprocess.run([*compiler.command, *flags, "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True).stdout
+  macros = subprocess.run(
+    [*compiler.command, *flags, "-Werror", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True
+  ).stdout
+  lanes = toolchain.native_recipe(compiler.command).lanes
   toolchain.no_gather_flags.cache_clear()
-  assert "__AVX512F__" not in macros
+  toolchain.native_recipe.cache_clear()
+  assert "__AVX512F__" not in macros and "__AVX10_1" not in macros
+  assert lanes != 8
 
 
 @pytest.mark.parametrize(

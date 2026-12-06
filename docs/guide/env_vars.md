@@ -34,7 +34,8 @@ not silently try another compiler.
 
 `SCALY_CC_OPT=-O3` selects a different optimization level. It is a single
 compiler argument, not a space-separated list of flags. Scaly also adds
-`-march=native -mno-avx512f`, or `-mcpu=native` on AArch64, and `-fno-math-errno`. With
+`-march=native -mno-avx512f`, or `-march=x86-64-v3 -mtune=native` on a processor
+with AVX10, or `-mcpu=native` on AArch64, and `-fno-math-errno`. With
 Clang on x86-64 it adds `-mno-gather -mno-scatter` when that Clang accepts
 them, and with `zig cc` the same setting as CPU features, because vector
 gather loads made the generated matrix-vector loops slower than scalar code.

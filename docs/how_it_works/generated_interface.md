@@ -274,7 +274,9 @@ directory per key, each with `energy.c` and `libenergy.so`.
 ### The host recipe
 
 The JIT probes the compiler once per process with `cc -march=native -mno-avx512f -dM -E`
-and reads the target macros. The widest supported vector width becomes a
+and reads the target macros. On x86-64 it first builds and runs a small program that asks the
+processor whether it has AVX10, and with AVX10 it probes with `-march=x86-64-v3 -mtune=native`
+instead. The widest supported vector width becomes a
 fixed lane count, 4 with AVX2, and glibc vector math is selected on x86-64
 with glibc 2.35 or newer. On such a machine the rendered recipe reads:
 
