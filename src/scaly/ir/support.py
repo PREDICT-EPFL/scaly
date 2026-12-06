@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Mapping
 
 import numpy as np
+from numpy.typing import NDArray
 
 from .types import CanonicalPattern, _uniform_value, stored_indices, stored_slots
 
@@ -228,6 +229,11 @@ def _tile(support: Support, type_: Any, length: int) -> Support:
   return _make_support((np.arange(length)[:, None] * type_.storage_size + slots).reshape(-1))
 
 
+def _window_entries(indices: np.ndarray, offset: int, width: int) -> NDArray[np.int64]:
+  lo, hi = np.searchsorted(indices, (offset, offset + width))
+  return indices[lo:hi] - offset
+
+
 def _loop_support(node: Expr, support_of: Callable[[Expr], Support]):
   """Iterate the body on the union of the carries' supports until it stops growing or ``length`` steps.
 
@@ -242,10 +248,15 @@ def _loop_support(node: Expr, support_of: Callable[[Expr], Support]):
   formals = callee.inputs[n_carry + node.attrs["index"] :]
   for arg, formal, start, stride in zip(node.args[n_carry:], formals, node.attrs["starts"], node.attrs["strides"], strict=False):
     support, width = support_of(arg), formal.type.storage_size
-    if support is not None:
+    if length == 0:
+      support = frozenset()
+    elif support:
       indices = support_indices(support)
-      local = [indices[(indices >= start + k * stride) & (indices < start + k * stride + width)] - start - k * stride for k in range(length)]
-      entries = np.unique(np.concatenate(local)) if local else np.empty(0, dtype=np.int64)
+      if stride == 0:
+        entries = _window_entries(indices, start, width)
+      else:
+        local = [_window_entries(indices, start + k * stride, width) for k in range(length)]
+        entries = np.unique(np.concatenate(local))
       support = _make_support(entries if formal.type.pattern is None else stored_indices(formal.type)[entries])
     slices.append(support)
   index = (None,) * node.attrs["index"]
@@ -269,26 +280,31 @@ def _loop_support(node: Expr, support_of: Callable[[Expr], Support]):
   return _tile(carries[j], callee.inputs[j].type, length)
 
 
+def _mapped_window_support(indices: np.ndarray, formal: Expr, logical: np.ndarray | None, offset: int) -> Support:
+  entries = _window_entries(indices, offset, formal.type.storage_size)
+  return formal.support if len(entries) == formal.size else _make_support(entries if logical is None else logical[entries])
+
+
 def mapped_support_groups(node: Expr, support_of: Callable[[Expr], Support]) -> dict[tuple[Support, ...], list[int]]:
   """Share mapped argument windows and specialization keys between analysis and lowering."""
-  callee = node.attrs["callee"]
+  callee, length = node.attrs["callee"], node.attrs["length"]
   groups: dict[tuple[Support, ...], list[int]] = {}
+  arguments: list[Support] = [None] * len(node.args)
   windows = []
-  for arg, formal, start, stride in zip(node.args, callee.inputs, node.attrs["starts"], node.attrs["strides"], strict=True):
+  for i, (arg, formal, start, stride) in enumerate(zip(node.args, callee.inputs, node.attrs["starts"], node.attrs["strides"], strict=True)):
     support = support_of(arg)
-    indices = None if support is None else support_indices(support)
+    if not support:
+      arguments[i] = support
+      continue
+    indices = support_indices(support)
     logical = stored_indices(formal.type) if formal.type.pattern is not None else None
-    windows.append((indices, formal, logical, start, stride))
-  for stage in range(node.attrs["length"]):
-    arguments = []
-    for indices, formal, logical, start, stride in windows:
-      support = None
-      if indices is not None:
-        offset = start + stage * stride
-        lo, hi = np.searchsorted(indices, (offset, offset + formal.type.storage_size))
-        entries = indices[lo:hi] - offset
-        support = formal.support if len(entries) == formal.size else _make_support(entries if logical is None else logical[entries])
-      arguments.append(support)
+    if stride == 0:
+      arguments[i] = _mapped_window_support(indices, formal, logical, start)
+    else:
+      windows.append((i, indices, formal, logical, start, stride))
+  for stage in range(length):
+    for i, indices, formal, logical, start, stride in windows:
+      arguments[i] = _mapped_window_support(indices, formal, logical, start + stage * stride)
     groups.setdefault(tuple(arguments), []).append(stage)
   return groups
 

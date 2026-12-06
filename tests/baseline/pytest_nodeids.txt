@@ -4278,6 +4278,15 @@ tests/ir/test_support.py::test_batched_matmul_support[known2-shapes6]
 tests/ir/test_support.py::test_batched_matmul_support[known2-shapes7]
 tests/ir/test_support.py::test_call_support_cache_is_shared_by_outputs_and_argument_support
 tests/ir/test_support.py::test_call_support_specializations_are_bounded_and_keep_cached_patterns
+tests/ir/test_support.py::test_carried_broadcast_support_uses_memory_for_one_window
+tests/ir/test_support.py::test_carried_support_preserves_empty_and_unknown_broadcasts
+tests/ir/test_support.py::test_carried_support_unions_argument_windows[0-0-3-False-False]
+tests/ir/test_support.py::test_carried_support_unions_argument_windows[1-0-3-False-False]
+tests/ir/test_support.py::test_carried_support_unions_argument_windows[2-0-3-False-True]
+tests/ir/test_support.py::test_carried_support_unions_argument_windows[2-2-3-False-False]
+tests/ir/test_support.py::test_carried_support_unions_argument_windows[2-2-3-False-True]
+tests/ir/test_support.py::test_carried_support_unions_argument_windows[2-2-3-True-False]
+tests/ir/test_support.py::test_carried_support_unions_argument_windows[9-0-0-False-False]
 tests/ir/test_support.py::test_compact_support_set_operations_and_sorted_coordinates
 tests/ir/test_support.py::test_constant_select_does_not_enumerate_two_unknown_dense_supports
 tests/ir/test_support.py::test_default_support_is_sound_unknown[acos]
@@ -4297,6 +4306,7 @@ tests/ir/test_support.py::test_elementwise_support_with_unequal_broadcast_ranks[
 tests/ir/test_support.py::test_growing_support_caches_use_compact_immutable_coordinates
 tests/ir/test_support.py::test_interrupted_call_support_does_not_publish_an_incomplete_cache
 tests/ir/test_support.py::test_mapped_argument_support_uses_windows_and_repeated_stage_patterns
+tests/ir/test_support.py::test_mapped_support_reuses_broadcast_window
 tests/ir/test_support.py::test_matmul_support_is_boolean_product
 tests/ir/test_support.py::test_predicates_select_and_casts_keep_zeros_only_where_numpy_does
 tests/ir/test_support.py::test_randomized_support_soundness_against_numpy

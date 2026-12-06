@@ -1,6 +1,7 @@
 """Value support rules, cache behavior and randomized soundness against NumPy."""
 
 import math
+import tracemalloc
 from itertools import combinations
 
 from tests.matmul_cases import SHAPES
@@ -14,6 +15,7 @@ import scaly as sc
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.sugar import _mapped_call
 from scaly.ir.expr import is_map, OP_INFO, Expr, ExprOp, binary
+from scaly.ir.support import mapped_support_groups
 from scaly.ir.types import SparsityPattern, TensorType
 
 
@@ -269,6 +271,68 @@ def test_specializations_share_argument_independent_leaf_supports() -> None:
   assert all(context[constant] is constant.support for context in callee._memo.supports.values())
 
 
+@pytest.mark.parametrize(
+  ("start", "stride", "length", "reverse", "sparse"),
+  [
+    (0, 0, 3, False, False),
+    (1, 0, 3, False, False),
+    (2, 2, 3, False, False),
+    (2, 2, 3, True, False),
+    (9, 0, 0, False, False),
+    (2, 0, 3, False, True),
+    (2, 2, 3, False, True),
+  ],
+)
+def test_carried_support_unions_argument_windows(start, stride, length, reverse, sparse) -> None:
+  pattern = SparsityPattern.from_mask(np.eye(3, dtype=bool)).canonicalize()[0]
+  tile_type = TensorType((3, 3), pattern=pattern) if sparse else TensorType((3,))
+
+  @sc.function(sc.arg("carry", 3), sc.arg("tile", tile_type))
+  def body(carry, tile):
+    return carry + sc.values(tile), tile
+
+  mask = np.array([1, 1, 0, 0, 1, 0, 0, 0, 1], dtype=bool)
+  actual = _masked("carried_windows", mask)
+  final, (tiles,) = sc.scan(body, sc.const(np.zeros(3)), (sc.window(actual, start, stride),), length=length, reverse=reverse)
+  expected = np.zeros(3, dtype=bool)
+  for step in range(length):
+    offset = start + step * stride
+    expected |= mask[offset : offset + 3]
+  assert final.support == _entries(expected)
+  stored = sc.values(tiles)
+  assert stored.support == _entries(np.tile(expected, (length, 1)))
+
+
+def test_carried_support_preserves_empty_and_unknown_broadcasts() -> None:
+  @sc.function(sc.arg("carry", 3), sc.arg("tile", 3))
+  def body(carry, tile):
+    return carry + tile
+
+  for actual, expected in [(sc.const(np.zeros(3)), frozenset()), (sc.sym("carried_unknown", 3), None)]:
+    final, _ = sc.scan(body, sc.const(np.zeros(3)), (sc.broadcast(actual),), length=3)
+    assert final.support == expected
+
+
+def test_carried_broadcast_support_uses_memory_for_one_window() -> None:
+  size = 3072
+
+  @sc.function(sc.arg("carry", size), sc.arg("tile", size))
+  def body(carry, tile):
+    return carry + tile
+
+  actual = sc.const(np.arange(size, dtype=float) % 2)
+  expected = actual.support
+  final, _ = sc.scan(body, sc.const(np.zeros(size)), (sc.broadcast(actual),), length=size)
+  tracemalloc.start()
+  try:
+    support = final.support
+    peak = tracemalloc.get_traced_memory()[1]
+  finally:
+    tracemalloc.stop()
+  assert support == expected
+  assert peak < 4 * 2**20
+
+
 def test_mapped_argument_support_uses_windows_and_repeated_stage_patterns() -> None:
   x = sc.sym("support_window_formal", 3)
   callee = ConcreteFunction._from_exprs("support_window", [x], [x.sin()], ["x"], ["y"])
@@ -279,6 +343,19 @@ def test_mapped_argument_support_uses_windows_and_repeated_stage_patterns() -> N
   expected = np.stack([mask[2 + i * 2 : 2 + i * 2 + 3] for i in range(length)])
   assert mapped.support == _entries(expected)
   assert len(callee._memo.supports) == len({tuple(row) for row in expected})
+
+
+def test_mapped_support_reuses_broadcast_window() -> None:
+  x, y = sc.sym("mapped_broadcast", 3), sc.sym("mapped_slice", 1)
+  callee = ConcreteFunction._from_exprs("support_mapped_broadcast", [x, y], [x * y], ["x", "y"], ["out"])
+  actual, stages = sc.const([1.0, 0.0, 1.0, 1.0, 1.0]), sc.const([0.0, 1.0, 1.0, 0.0])
+  mapped = _mapped_call(callee, 4, [(actual, 1, 0), (stages, 0, 1)])
+  groups = mapped_support_groups(mapped, lambda n: n.support)
+  broadcast_keys = [key[0] for key in groups]
+  assert len(broadcast_keys) == 2
+  assert broadcast_keys[0] == frozenset({1, 2})
+  assert broadcast_keys[0] is broadcast_keys[1]
+  assert mapped.support == _entries(np.array([0, 1, 1, 0])[:, None] * [0, 1, 1])
 
 
 def test_sparse_mapped_arguments_and_outputs_use_logical_support_coordinates() -> None:
