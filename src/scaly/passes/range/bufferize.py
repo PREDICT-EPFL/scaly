@@ -40,7 +40,7 @@ from ..arith import constant
 from ..lowering.schedule import combine_reduction, extreme_keeps_left
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
-from .expand import enters_loop
+from .scalarize import enters_loop
 from .symbolic import bounds, is_table, linear, ranges, stride, substitute, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
@@ -164,8 +164,14 @@ class _Bufferize:
     scopes = [self.top] if scopes is None else scopes
     if node.attrs.get("outer_reduction"):
       start, body, *reductions = value.args
-      self.store(range_store(dest, position, start, loops), scopes)
-      self.nest(reductions, scopes, lambda inner: self.store(range_store(dest, position, body, loops), inner, combine=value.attrs["kind"]))
+      j = next((i for i, r in enumerate(loops) if r.attrs["axis_type"] == AxisType.VECTOR), len(loops) - 1)
+
+      def accumulate(outer: list[_Scope]) -> None:
+        rows = loops[j:]
+        self.store(range_store(dest, position, start, rows), outer)
+        self.nest(reductions, outer, lambda inner: self.store(range_store(dest, position, body, rows), inner, combine=value.attrs["kind"]))
+
+      self.nest(loops[:j], scopes, accumulate)
       return
     if "output_batch" in node.attrs:
       self.nest(loops[:-1], scopes, lambda inner: self.batched(node, inner))
@@ -185,7 +191,10 @@ class _Bufferize:
 
   def batched(self, node: RangeNode, scopes: list[_Scope]) -> None:
     dest, position, value, *loops = node.args
-    start, body, k = value.args
+    reduction = value
+    if value.op != RangeOp.REDUCE:
+      reduction = next(n for n in toposort((value,), _operands) if n.attrs.get("batched"))
+    start, body, k = reduction.args
     r, width = loops[-1], node.attrs["output_batch"]
     size = length(domain_of(r))
     assert size is not None
@@ -201,7 +210,7 @@ class _Bufferize:
       ]
       accumulators = [self.names.allocate("acc") for _ in outputs]
       for acc, scope in zip(accumulators, outputs, strict=True):
-        statements.append(p.assign(acc, self.lower(start, [*scopes, scope]), node.dtype, declare=True))
+        statements.append(p.assign(acc, self.lower(start, [*scopes, scope]), reduction.dtype, declare=True))
       enclosing = _Scope(scopes[-1].bound, statements, scopes[-1].lowered.new_child())
 
       def update(inner: list[_Scope]) -> None:
@@ -209,14 +218,15 @@ class _Bufferize:
         for acc, scope in zip(accumulators, outputs, strict=True):
           term_scope = _Scope(inner[-1].bound | {r}, inner[-1].statements, scope.lowered.new_child({**shared, k: p.var(self.vars[k])}))
           term = self.lower(body, [*scopes, scope, term_scope])
-          assignment = p.assign(acc, combine_reduction(p.var(acc, node.dtype), term, value.attrs["kind"]), node.dtype)
+          assignment = p.assign(acc, combine_reduction(p.var(acc, reduction.dtype), term, reduction.attrs["kind"]), reduction.dtype)
           if self.active is not None or self.lane_mode:
             assignment = ProgramNode(assignment.op, assignment.args, {**assignment.attrs, "ordered_reduction": True}, dtype=assignment.dtype)
           inner[-1].statements.append(assignment)
 
       self.nest((k,), [*scopes, enclosing], update)
       for acc, scope in zip(accumulators, outputs, strict=True):
-        statements.append(p.store(self.view(target, self.lower(position, [*scopes, scope]), position), p.var(acc, node.dtype)))
+        scope.lowered[reduction] = p.var(acc, reduction.dtype)
+        statements.append(p.store(self.view(target, self.lower(position, [*scopes, scope]), position), self.lower(value, [*scopes, scope])))
       scopes[-1].statements.append(p.for_(p.range_(name, first, last, step=count), statements))
 
   def compound(self, node: RangeNode) -> None:
@@ -630,7 +640,7 @@ class _Bufferize:
   def partial_reduce(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
     start, body, r = node.args
     domain = domain_of(r)
-    width = 4 if r.attrs["vector_width"] == "auto" else r.attrs["vector_width"]
+    width = r.attrs["vector_width"]
     kind = node.attrs["kind"]
     if isinstance(domain, Compressed):
       ptr = self.table(table(np.asarray(domain.ptr, dtype=np.int64)))

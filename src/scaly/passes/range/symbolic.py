@@ -72,6 +72,18 @@ def is_const(node: RangeNode) -> bool:
   return node.op == RangeOp.CONST and "value" in node.attrs
 
 
+def scalar_args(node: RangeNode) -> tuple[RangeNode, ...]:
+  """Follow scalar operands without walking into the buffer an index reads."""
+  return node.args[1:] if node.op == RangeOp.INDEX else node.args
+
+
+def store_base(node: RangeNode) -> RangeNode:
+  """The destination at the start of a chain of stores."""
+  while node.op == RangeOp.STORE:
+    node = node.args[0]
+  return node
+
+
 def _bottom_up[T](node: RangeNode, cache: weakref.WeakKeyDictionary[RangeNode, T], compute: Callable[[RangeNode], T]) -> T:
   """``compute(node)``, cached, after every node below it; iterative, so a deep graph cannot overflow the stack."""
   if (hit := cache.get(node)) is None:
@@ -515,13 +527,38 @@ def rebuild(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
   return RangeNode(node.op, args, node.attrs, dtype=node.dtype)
 
 
-def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
-  """``node`` with each node in ``mapping`` replaced by its image, then simplified.
+def replace_ranges(
+  node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, simplify_changed: Callable[[RangeNode], RangeNode] | None = None
+) -> RangeNode:
+  """Replace nodes while leaving the ranges in producer stores bound to those stores.
 
-  A store below ``node`` binds its own ranges, which may be the same nodes, so it is left as is.
+  For piecewise index maps, simplify each change and drop branches made inactive by the mapping.
   """
-  closed = {n: n for n in toposort(node.args, lambda n: () if n.op == RangeOp.STORE else n.args) if n.op == RangeOp.STORE}
-  return simplify(rewrite(node, (), rebuild=rebuild, fixpoint=False, memo={**closed, **mapping}), memo)
+
+  def below(n: RangeNode) -> tuple[RangeNode, ...]:
+    if n.op == RangeOp.STORE and n is not node:
+      return ()
+    if simplify_changed is not None and n.op == ProgramOp.SELECT and (cond := mapping.get(n.args[0])) is not None and is_const(cond):
+      return (n.args[1 if cond.attrs["value"] else 2],)
+    return n.args
+
+  moved = dict(mapping)
+  for n in toposort((node,), below, done=moved):
+    children = below(n)
+    if n.op == ProgramOp.SELECT and len(children) == 1:
+      moved[n] = moved[children[0]]
+    elif n.op == RangeOp.STORE and n is not node:
+      moved[n] = n
+    else:
+      args = tuple(moved[a] for a in children)
+      result = n if args == n.args else rebuild(n, args)
+      moved[n] = simplify_changed(result) if simplify_changed is not None and result is not n else result
+  return moved[node]
+
+
+def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
+  """Replace nodes in a scalar expression, then simplify."""
+  return simplify(replace_ranges(node, mapping), memo)
 
 
 def simplify(node: RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:

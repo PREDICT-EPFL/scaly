@@ -684,12 +684,11 @@ def test_mapped_scatter_zeros_interleaved_lanes(range_ir, monkeypatch, tmp_path,
     return RangeNode(node.op, node.args, {**node.attrs, "range": axis}, dtype=node.dtype)
 
   def schedule_scatter(graph, target, **kwargs):
-    graph = schedule(graph, target, **kwargs)
     mapped = Pattern(RangeOp.CALL, lambda n: "range" in n.attrs and isinstance(n.attrs["range"].attrs["domain"], Mapped), vectorize_map)
     stores = tuple(rewrite(s, [mapped], rebuild=lambda n, args: RangeNode(n.op, args, n.attrs, dtype=n.dtype), fixpoint=False) for s in graph.stores)
-    return replace(graph, stores=stores)
+    return schedule(replace(graph, stores=stores), target, **kwargs)
 
-  # Runtime scatters are currently scheduled in scalar maps. Exercise bufferization of a vector map directly.
+  # Force the vector map before scheduling so the scheduler keeps the inner ranges scalar.
   monkeypatch.setattr(range_passes, "schedule", schedule_scatter)
   stages, size = 11, 7
 

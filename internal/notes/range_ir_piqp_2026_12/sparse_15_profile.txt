@@ -1,0 +1,117 @@
+{"host": "la015", "cpus": [15], "cc_opt": "-O0", "profiled": true, "probe_initial": false}
+{
+  "node": "tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-15-sparse]",
+  "default": {
+    "seconds": 29.520088910125196,
+    "cpu_seconds": 25.306510379,
+    "c_bytes": 504262,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 37.86s",
+    "load_before": [
+      10.84375,
+      13.70068359375,
+      20.5751953125
+    ],
+    "load_after": [
+      22.99951171875,
+      16.46484375,
+      21.216796875
+    ]
+  },
+  "range_ir": {
+    "seconds": 43.43941743206233,
+    "cpu_seconds": 38.532951016,
+    "c_bytes": 834492,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 51.02s",
+    "load_before": [
+      22.99951171875,
+      16.46484375,
+      21.216796875
+    ],
+    "load_after": [
+      19.4453125,
+      17.087890625,
+      21.18896484375
+    ]
+  },
+  "wall_ratio": 1.471520548746142,
+  "cpu_ratio": 1.5226497228940599,
+  "results": {
+    "status": [
+      1,
+      1
+    ],
+    "iterations": [
+      10,
+      10
+    ],
+    "bitwise_equal": {
+      "x": false,
+      "y": false,
+      "z_l": true,
+      "z_u": true,
+      "z_bl": false,
+      "z_bu": false,
+      "s_l": true,
+      "s_u": true,
+      "s_bl": false,
+      "s_bu": false
+    },
+    "differences": {
+      "x": {
+        "different_entries": 69,
+        "first_index": 0,
+        "first_values": [
+          "-0x1.f9d6f7980ace6p-1",
+          "-0x1.f9d6f7980ace5p-1"
+        ],
+        "max_abs_difference": 1.9318435739990036e-11
+      }
+    }
+  }
+}
+Sat Dec  5 13:49:24 2026    .venv/piqp-final/2-15-sparse-range.prof
+
+         104544982 function calls (102914091 primitive calls) in 43.410 seconds
+
+   Ordered by: cumulative time
+   List reduced from 1102 to 28 due to restriction <28>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000   43.439   43.439 conftest.py:109(lower)
+        1    0.017    0.017   43.439   43.439 __init__.py:44(lower_function_range)
+     27/1    0.012    0.000   39.089   39.089 __init__.py:134(lower)
+1197/1009    0.002    0.000   29.758    0.029 __init__.py:93(template)
+30638/30165    4.372    0.000   17.994    0.001 match.py:94(rewrite)
+       77    0.000    0.000   13.622    0.177 __init__.py:75(normalize)
+       77    0.017    0.000   13.622    0.177 ctx.py:151(_normalize_function)
+       91    0.015    0.000   10.956    0.120 expr.py:55(cse_many)
+     37/2    0.000    0.000   10.846    5.423 __init__.py:124(<lambda>)
+     37/2    0.001    0.000   10.846    5.423 scalarize.py:385(scalarize)
+     76/2    0.070    0.001   10.846    5.423 scalarize.py:399(graph)
+      807    0.001    0.000   10.668    0.013 ctx.py:156(<genexpr>)
+      716    0.023    0.000   10.667    0.015 expr.py:20(simplify)
+       37    0.006    0.000   10.284    0.278 rangeify.py:106(rangeify)
+    74/37    0.085    0.001   10.209    0.276 rangeify.py:187(run)
+  340/164    0.028    0.000    8.413    0.051 rangeify.py:346(control)
+   590236    1.577    0.000    6.420    0.000 range.py:110(__new__)
+       12    0.000    0.000    6.037    0.503 schedule.py:53(schedule)
+459366/458263    0.586    0.000    6.030    0.000 match.py:57(rewrite)
+118143/703    0.172    0.000    5.434    0.008 scalarize.py:204(array)
+   181299    2.736    0.000    5.120    0.000 range.py:255(toposort)
+190602/23367    0.667    0.000    5.050    0.000 scalarize.py:162(value)
+   176/92    0.001    0.000    4.906    0.053 scalarize.py:272(control)
+  491/236    0.004    0.000    4.898    0.021 scalarize.py:258(graph)
+    59/39    0.006    0.000    4.490    0.115 scalarize.py:292(loop)
+       12    0.000    0.000    4.360    0.363 schedule.py:318(_vectorize)
+   345/12    0.001    0.000    4.359    0.363 schedule.py:324(graph)
+    50/12    0.136    0.003    4.359    0.363 schedule.py:403(run)

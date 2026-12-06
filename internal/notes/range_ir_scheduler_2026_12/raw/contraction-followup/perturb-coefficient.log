@@ -1,0 +1,16 @@
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+_ test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-1] __
+tests/passes/range/test_schedule.py:75: in test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split
+    assert len(placements) == 1
+E   assert 0 == 1
+E    +  where 0 = len([])
+_ test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-4] __
+tests/passes/range/test_schedule.py:75: in test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split
+    assert len(placements) == 1
+E   assert 0 == 1
+E    +  where 0 = len([])
+=========================== short test summary info ============================
+FAILED tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-1]
+FAILED tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-4]
+2 failed, 60 deselected in 0.09s

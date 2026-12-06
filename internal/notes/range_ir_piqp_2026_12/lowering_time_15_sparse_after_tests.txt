@@ -1,0 +1,81 @@
+{"host": "la015", "cpus": [15], "cc_opt": "-O0", "profiled": false, "probe_initial": false, "probe_iterations": "", "probe_kkt": false, "trace_kkt": false}
+{
+  "node": "tests/integration/test_piqp_multistage.py::test_stage_factorization_follows_piqp[2-15-sparse]",
+  "default": {
+    "seconds": 4.885676650796086,
+    "cpu_seconds": 4.885403088,
+    "c_bytes": 504262,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 7.38s",
+    "load_before": [
+      12.11962890625,
+      23.57177734375,
+      24.52880859375
+    ],
+    "load_after": [
+      11.25830078125,
+      23.00927734375,
+      24.33544921875
+    ]
+  },
+  "range_ir": {
+    "seconds": 12.159071917645633,
+    "cpu_seconds": 11.730417823,
+    "c_bytes": 834492,
+    "lanes": 4,
+    "cpu_flags": [
+      "-march=native",
+      "-mno-avx512f"
+    ],
+    "pytest": "1 passed in 15.88s",
+    "load_before": [
+      11.25830078125,
+      23.00927734375,
+      24.33544921875
+    ],
+    "load_after": [
+      13.142578125,
+      22.80712890625,
+      24.24560546875
+    ]
+  },
+  "wall_ratio": 2.488718101240777,
+  "cpu_ratio": 2.4011156524245436,
+  "results": {
+    "status": [
+      1,
+      1
+    ],
+    "iterations": [
+      10,
+      10
+    ],
+    "bitwise_equal": {
+      "x": false,
+      "y": false,
+      "z_l": true,
+      "z_u": true,
+      "z_bl": false,
+      "z_bu": false,
+      "s_l": true,
+      "s_u": true,
+      "s_bl": false,
+      "s_bu": false
+    },
+    "differences": {
+      "x": {
+        "different_entries": 69,
+        "first_index": 0,
+        "first_values": [
+          "-0x1.f9d6f7980ace6p-1",
+          "-0x1.f9d6f7980ace5p-1"
+        ],
+        "max_abs_difference": 1.9318435739990036e-11
+      }
+    }
+  }
+}

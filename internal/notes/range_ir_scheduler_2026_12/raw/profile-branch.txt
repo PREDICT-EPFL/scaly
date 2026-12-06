@@ -1,0 +1,22 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 2K of event 'cycles:u'
+# Event count (approx.): 8326848018
+#
+# Overhead  Symbol                                                   Shared Object         Source:Line                                    IPC   [IPC Coverage]
+# ........  .......................................................  ....................  .............................................  ....................
+#
+    80.89%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower  benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:4990  -      -
+    11.27%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower  benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:4988  -      -
+     3.26%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower  benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:5009  -      -
+     1.38%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower  benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:4804  -      -
+     0.57%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower  benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:4995  -      -
+     0.57%  [.] SCALY_KERNEL_ctdt_scaly_problem_N8_walls_hess_lower  benchmark             ctdt_scaly_problem_N8_walls_hess_lower.c:4983  -      -
+
+
+#
+# (Cannot load tips.txt file, please install perf!)
+#
