@@ -5114,6 +5114,7 @@ tests/passes/lowering/test_sparse_products.py::test_weighted_gram_tables_and_wor
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[add]
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[set]
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[static]
+tests/passes/range/test_bufferize.py::test_a_ping_pong_carry_shares_its_cholesky_pivots
 tests/passes/range/test_bufferize.py::test_a_scatter_reading_its_carry_sees_the_values_before_it[earlier]
 tests/passes/range/test_bufferize.py::test_a_scatter_reading_its_carry_sees_the_values_before_it[indices]
 tests/passes/range/test_bufferize.py::test_a_scatter_reading_its_carry_sees_the_values_before_it[values]
