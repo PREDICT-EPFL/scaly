@@ -24,7 +24,7 @@ system compiles exported C.
 | `SCALY_CC` | `zig cc` from the `toolchain` extra or, on Windows, the core package, then `CC`, then `cc` from `PATH` | Compiler command for numerical evaluation |
 | `SCALY_CC_OPT` | `-O2` | One optimization flag passed to that compiler |
 | `SCALY_VECTOR_LIBM` | Native host detection | `none` for scalar math calls or `glibc` for supported vector math functions |
-| `SCALY_AVX512` | off | `1` lets native x86-64 builds use AVX-512 |
+| `SCALY_AVX512` | Host detection | `1` forces AVX-512 on and `0` forces it off for native x86-64 builds |
 
 An explicit `SCALY_CC` takes precedence over the `toolchain` extra and `CC`. Its value is an executable
 name or path, such as `clang` or `/usr/bin/clang`, or a command with arguments,
@@ -34,16 +34,36 @@ not silently try another compiler.
 
 `SCALY_CC_OPT=-O3` selects a different optimization level. It is a single
 compiler argument, not a space-separated list of flags. Scaly also adds
-`-march=native -mno-avx512f`, or `-march=x86-64-v3 -mtune=native` on a processor
-with AVX10, or `-mcpu=native` on AArch64, and `-fno-math-errno`. With
-Clang on x86-64 it adds `-mno-gather -mno-scatter` when that Clang accepts
-them, and with `zig cc` the same setting as CPU features, because vector
-gather loads made the generated matrix-vector loops slower than scalar code.
+`-fno-math-errno` and the host CPU flags (`-mcpu=native` on AArch64, or the
+x86-64 flags below). With Clang on x86-64 it adds `-mno-gather -mno-scatter`
+when that Clang accepts them, and with `zig cc` the same setting as CPU
+features, because vector gather loads made the generated matrix-vector loops
+slower than scalar code.
 
-AVX-512 stays off by default because GCC's AVX-512 code computed wrong values on AMD Zen 4
-processors: a load into one half of a register xmm16 to xmm31 sometimes merged the wrong half.
-`SCALY_AVX512=1` turns it back on, with 8 lanes where the CPU supports them. Scaly reads it once,
-when it is imported. Set it only on a processor known to run AVX-512 correctly.
+On x86-64, Scaly probes CPUID once to choose whether native builds enable
+AVX-512 and 8 lanes:
+
+| AVX-512 | Host without AVX10 | Host with AVX10 (and OS register state active) |
+| --- | --- | --- |
+| On | `-march=native` | `-march=x86-64-v4 -mtune=native` (with 512-bit AVX10) |
+| Off | `-march=native -mno-avx512f` | `-march=x86-64-v3 -mtune=native` |
+
+When `SCALY_AVX512` is unset, AVX-512 is on by default only for allowlisted
+processors with native 512-bit execution: AMD Zen 5 desktop, server and Ryzen AI
+Max (Strix Halo) models, and Intel Ice Lake-SP, Ice Lake-D, Sapphire Rapids,
+Emerald Rapids, Granite Rapids and Diamond Rapids, provided the operating system
+enables AVX-512 register state and QEMU software emulation is absent. Other
+x86-64 processors keep AVX-512 off by default. That avoids AMD Zen 4 (where
+GCC's AVX-512 code computed wrong values because a load into one half of a
+register xmm16 to xmm31 can merge the wrong half), mobile Zen 5 parts that split
+512-bit operations across 256-bit execution units, Intel Skylake-X processors
+that lower clock speed under 512-bit instructions, and 256-bit-only AVX10 hosts.
+Using `-march=x86-64-v3` or `-march=x86-64-v4` with `-mtune=native` on AVX10
+hosts avoids a GCC 14.3 and 15 warning on `-mavx10.1` and ensures `-mno-avx512f`
+does not leave AVX-512 enabled. `SCALY_AVX512=1` forces AVX-512 on, and
+`SCALY_AVX512=0` forces it off everywhere. Scaly reads it once, when it is
+imported. Set `SCALY_AVX512=1` only on a processor known to run AVX-512
+correctly.
 
 The Python compiler detects a fixed lane width for the native CPU. On supported x86-64 hosts
 with glibc 2.35 or newer, it also selects the libmvec vector math library. `SCALY_VECTOR_LIBM=none`

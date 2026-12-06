@@ -232,28 +232,153 @@ def test_no_gather_flags_target_clang_on_x86(monkeypatch, command, macros: str, 
   toolchain.no_gather_flags.cache_clear()
 
 
-@pytest.mark.parametrize("avx10", [False, True])
-@pytest.mark.parametrize("avx512", [False, True])
-def test_native_x86_flags_leave_out_avx512_unless_asked(monkeypatch, avx512: bool, avx10: bool) -> None:
+def _make_host_cpu(cpu_spec):
   from scaly.codegen import toolchain
 
-  monkeypatch.setattr(toolchain, "AVX512", avx512)
+  if cpu_spec is None:
+    return None
+  vendor, family, model, extra = cpu_spec
+  return toolchain._HostCpu(
+    vendor=vendor,
+    family=family,
+    model=model,
+    avx512f=extra.get("avx512f", True),
+    os_avx=extra.get("os_avx", True),
+    os_avx512=extra.get("os_avx512", True),
+    avx10=extra.get("avx10", False),
+    avx10_512=extra.get("avx10_512", False),
+    tcg=extra.get("tcg", False),
+  )
+
+
+@pytest.mark.parametrize(
+  "cpu_spec,expected_avx512,expected_flags",
+  [
+    # Allowlisted native 512-bit processors (non-AVX10), including model-range boundaries
+    pytest.param(("AuthenticAMD", 0x1A, 0x00, {}), True, ("-march=native",), id="zen5-turin-lo"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x1F, {}), True, ("-march=native",), id="zen5-turin-hi"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x40, {}), True, ("-march=native",), id="zen5-granite-ridge-lo"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x4F, {}), True, ("-march=native",), id="zen5-granite-ridge-hi"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x70, {}), True, ("-march=native",), id="zen5-strix-halo-lo"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x7F, {}), True, ("-march=native",), id="zen5-strix-halo-hi"),
+    pytest.param(("GenuineIntel", 0x06, 0x6A, {}), True, ("-march=native",), id="intel-icelake-sp"),
+    pytest.param(("GenuineIntel", 0x06, 0x6C, {}), True, ("-march=native",), id="intel-icelake-d"),
+    pytest.param(("GenuineIntel", 0x06, 0x8F, {}), True, ("-march=native",), id="intel-sapphire-rapids"),
+    pytest.param(("GenuineIntel", 0x06, 0xCF, {}), True, ("-march=native",), id="intel-emerald-rapids"),
+    # Allowlisted native 512-bit processors with AVX10
+    pytest.param(
+      ("GenuineIntel", 0x06, 0xAD, {"avx10": True, "avx10_512": True}), True, ("-march=x86-64-v4", "-mtune=native"), id="intel-granite-rapids-x"
+    ),
+    pytest.param(
+      ("GenuineIntel", 0x06, 0xAE, {"avx10": True, "avx10_512": True}), True, ("-march=x86-64-v4", "-mtune=native"), id="intel-granite-rapids-d"
+    ),
+    pytest.param(
+      ("GenuineIntel", 0x13, 0x01, {"avx10": True, "avx10_512": True}), True, ("-march=x86-64-v4", "-mtune=native"), id="intel-diamond-rapids"
+    ),
+    # Excluded: Zen 4 erratum, Zen 5 range outsides, Skylake-X/client Intel, no AVX512F, 256-bit AVX10, TCG, disabled XCR0, probe failure
+    pytest.param(("AuthenticAMD", 0x19, 0x74, {}), False, ("-march=native", "-mno-avx512f"), id="zen4-phoenix"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x20, {}), False, ("-march=native", "-mno-avx512f"), id="zen5-strix-point-lo"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x50, {}), False, ("-march=native", "-mno-avx512f"), id="zen5-past-granite-ridge"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x6F, {}), False, ("-march=native", "-mno-avx512f"), id="zen5-before-strix-halo"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x80, {}), False, ("-march=native", "-mno-avx512f"), id="zen5-krackan"),
+    pytest.param(("GenuineIntel", 0x06, 0x55, {}), False, ("-march=native", "-mno-avx512f"), id="intel-skylake-x"),
+    pytest.param(("GenuineIntel", 0x06, 0x7E, {}), False, ("-march=native", "-mno-avx512f"), id="intel-icelake-client"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x44, {"avx512f": False}), False, ("-march=native", "-mno-avx512f"), id="no-avx512f"),
+    pytest.param(
+      ("GenuineIntel", 0x06, 0xAD, {"avx10": True, "avx10_512": False}), False, ("-march=x86-64-v3", "-mtune=native"), id="avx10-256-only"
+    ),
+    pytest.param(
+      ("GenuineIntel", 0x06, 0xAD, {"avx10": True, "avx10_512": True, "os_avx": False, "os_avx512": False}),
+      False,
+      ("-march=native", "-mno-avx512f"),
+      id="avx10-noxsave",
+    ),
+    pytest.param(("GenuineIntel", 0x06, 0x8F, {"tcg": True}), False, ("-march=native", "-mno-avx512f"), id="qemu-tcg"),
+    pytest.param(("GenuineIntel", 0x06, 0x8F, {"os_avx512": False}), False, ("-march=native", "-mno-avx512f"), id="xcr0-disabled"),
+    pytest.param(None, False, ("-march=native", "-mno-avx512f"), id="probe-failed"),
+  ],
+)
+def test_native_x86_flags_follow_cpuid_policy(monkeypatch, cpu_spec, expected_avx512: bool, expected_flags) -> None:
+  from scaly.codegen import toolchain
+
+  monkeypatch.setattr(toolchain, "AVX512", None)
   monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
-  monkeypatch.setattr(toolchain, "_avx10_host", lambda: avx10)
-  without = ("-march=x86-64-v3", "-mtune=native") if avx10 else ("-march=native", "-mno-avx512f")
-  assert toolchain.BuildRecipe(cpu="native").cpu_flags == (("-march=native",) if avx512 else without)
-  assert ("-avx512f-" in toolchain._zig_cpu()) is not avx512
+  monkeypatch.setattr(toolchain, "_host_cpu", lambda: _make_host_cpu(cpu_spec))
+  assert toolchain.BuildRecipe(cpu="native").cpu_flags == expected_flags
+  assert ("-avx512f-" in toolchain._zig_cpu()) is not expected_avx512
   assert toolchain.BuildRecipe(cpu="x86-64-v4").cpu_flags == ("-march=x86-64-v4",)
 
 
-def test_the_compiler_sees_no_avx512_with_native_flags(monkeypatch) -> None:
-  """GCC's AVX-512 code computed wrong values on Zen 4, zig cc ignores ``-mno-avx512f``, and it cannot remove AVX10."""
+@pytest.mark.parametrize(
+  "cpu_spec,override,expected_flags",
+  [
+    pytest.param(("AuthenticAMD", 0x1A, 0x44, {}), False, ("-march=native", "-mno-avx512f"), id="off-on-zen5"),
+    pytest.param(("GenuineIntel", 0x06, 0xAD, {"avx10": True, "avx10_512": True}), False, ("-march=x86-64-v3", "-mtune=native"), id="off-on-avx10"),
+    pytest.param(
+      ("GenuineIntel", 0x06, 0xAD, {"avx10": True, "avx10_512": True, "os_avx": False, "os_avx512": False}),
+      False,
+      ("-march=native", "-mno-avx512f"),
+      id="off-on-avx10-noxsave",
+    ),
+    pytest.param(("AuthenticAMD", 0x19, 0x74, {}), True, ("-march=native",), id="on-on-zen4"),
+    pytest.param(("GenuineIntel", 0x06, 0xAD, {"avx10": True, "avx10_512": True}), True, ("-march=x86-64-v4", "-mtune=native"), id="on-on-avx10-512"),
+    pytest.param(
+      ("GenuineIntel", 0x06, 0xAD, {"avx10": True, "avx10_512": True, "os_avx512": False}), True, ("-march=native",), id="on-on-avx10-xcr0-off"
+    ),
+    pytest.param(("GenuineIntel", 0x06, 0xAD, {"avx10": True, "avx10_512": False}), True, ("-march=native",), id="on-on-avx10-256"),
+  ],
+)
+def test_native_x86_flags_honor_avx512_override(monkeypatch, cpu_spec, override: bool, expected_flags) -> None:
+  from scaly.codegen import toolchain
+
+  monkeypatch.setattr(toolchain, "AVX512", override)
+  monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
+  monkeypatch.setattr(toolchain, "_host_cpu", lambda: _make_host_cpu(cpu_spec))
+  assert toolchain.BuildRecipe(cpu="native").cpu_flags == expected_flags
+  assert ("-avx512f-" in toolchain._zig_cpu()) is not override
+
+
+def test_cpuid_probe_falls_back_to_cache_root_on_noexec_tmp(tmp_path, monkeypatch) -> None:
+  from scaly.codegen import toolchain
+
+  seen_parents: list[object] = []
+
+  def fake_run(command, parent):
+    seen_parents.append(parent)
+    if parent is None:
+      raise PermissionError("noexec")
+    return "6 173 1 1 1 1 1 0 GenuineIntel"
+
+  toolchain._probe_host_cpu.cache_clear()
+  monkeypatch.setattr(toolchain, "_run_cpuid_probe", fake_run)
+  monkeypatch.setattr(toolchain, "cache_root", lambda: tmp_path)
+  cpu = toolchain._probe_host_cpu(("cc",))
+  toolchain._probe_host_cpu.cache_clear()
+  assert seen_parents == [None, tmp_path]
+  assert cpu == toolchain._HostCpu("GenuineIntel", 6, 173, True, True, True, True, True, False)
+
+
+@pytest.mark.parametrize("raw,expected", [(None, None), ("", None), ("0", False), ("1", True)])
+def test_scaly_avx512_env_is_tristate(monkeypatch, raw: str | None, expected: bool | None) -> None:
+  from scaly.codegen import toolchain
+
+  if raw is None:
+    monkeypatch.delenv("SCALY_AVX512", raising=False)
+  else:
+    monkeypatch.setenv("SCALY_AVX512", raw)
+  assert toolchain._avx512_env() is expected
+
+
+@pytest.mark.parametrize("override", [False, None], ids=["forced-off", "auto"])
+def test_the_compiler_matches_native_avx512_policy(monkeypatch, override: bool | None) -> None:
+  """Native x86-64 builds compile cleanly under -Werror and match the CPUID policy or SCALY_AVX512=0."""
   from scaly.codegen import toolchain
 
   compiler = toolchain.find_c_compiler()
   if compiler is None or toolchain._arm():
     pytest.skip("needs an x86-64 C compiler")
-  monkeypatch.setattr(toolchain, "AVX512", False)
+  monkeypatch.setattr(toolchain, "AVX512", override)
+  toolchain._probe_host_cpu.cache_clear()
   toolchain.no_gather_flags.cache_clear()
   toolchain.native_recipe.cache_clear()
   flags = (*toolchain.BuildRecipe(cpu="native").cpu_flags, *toolchain.no_gather_flags(compiler.command))
@@ -261,10 +386,19 @@ def test_the_compiler_sees_no_avx512_with_native_flags(monkeypatch) -> None:
     [*compiler.command, *flags, "-Werror", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True
   ).stdout
   lanes = toolchain.native_recipe(compiler.command).lanes
+  cpu = toolchain._host_cpu()
+  if override is None:
+    assert cpu is not None and cpu.vendor and cpu.family > 0
+  expected_avx512 = toolchain._native_avx512_supported(cpu) if override is None else False
+  toolchain._probe_host_cpu.cache_clear()
   toolchain.no_gather_flags.cache_clear()
   toolchain.native_recipe.cache_clear()
-  assert "__AVX512F__" not in macros and "__AVX10_1" not in macros
-  assert lanes != 8
+  if expected_avx512:
+    assert "__AVX512F__" in macros
+    assert lanes == 8
+  else:
+    assert "__AVX512F__" not in macros and "__AVX10_1" not in macros
+    assert lanes != 8
 
 
 @pytest.mark.parametrize(
@@ -318,6 +452,7 @@ def test_native_recipe_uses_compiler_target_macros(monkeypatch, macros: str, exp
     commands.append(command)
     return subprocess.CompletedProcess(command, 0, f"#define {macros} 1\n" if macros else "", "")
 
+  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
   monkeypatch.setattr(toolchain.subprocess, "run", preprocess)
   monkeypatch.setattr(toolchain.platform, "libc_ver", lambda: ("", ""))
   recipe = toolchain.native_recipe(("cc",))
@@ -332,6 +467,7 @@ def test_native_recipe_checks_vector_libm_host(monkeypatch, libc: str, version: 
   from scaly.codegen import toolchain
 
   toolchain.native_recipe.cache_clear()
+  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
   monkeypatch.setattr(
     toolchain.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "#define __AVX__ 1\n#define __x86_64__ 1\n", "")
   )
@@ -344,6 +480,7 @@ def test_native_recipe_uses_fixed_sve_width(monkeypatch):
   from scaly.codegen import toolchain
 
   toolchain.native_recipe.cache_clear()
+  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
   monkeypatch.setattr(
     toolchain.subprocess,
     "run",
@@ -359,6 +496,7 @@ def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monke
   from scaly.codegen import toolchain
 
   outputs = {"version": "cc 1.0\n", "macros": "#define __AVX__ 1\n"}
+  monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
   monkeypatch.setattr(
     toolchain.subprocess,
     "run",

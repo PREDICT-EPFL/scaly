@@ -76,9 +76,12 @@ own rounding behavior. General algebraic simplification has the limits described
 
 ### CPU recipes and the command line
 
-`generic` adds no CPU-specific flag. `native` uses `-march=native -mno-avx512f` on x86,
-`-march=x86-64-v3 -mtune=native` on a processor with AVX10, or `-march=native` when
-`SCALY_AVX512=1`, and `-mcpu=native` on AArch64. The x86-64 levels use `-march=x86-64-v3` and `-march=x86-64-v4`. `apple-m4` uses
+`generic` adds no CPU-specific flag. On x86-64, `native` enables AVX-512 only on
+allowlisted native 512-bit processors (or when `SCALY_AVX512=1`) and keeps it
+off on other x86-64 processors (or when `SCALY_AVX512=0`). See
+[environment variables](../guide/env_vars.md#compiler-selection-and-optimization)
+for the exact flags and allowlist. On AArch64, `native` uses `-mcpu=native`.
+The x86-64 levels use `-march=x86-64-v3` and `-march=x86-64-v4`. `apple-m4` uses
 `-mcpu=apple-m4`. `native` describes a build for the current host. Distributable binaries need a
 CPU baseline supported by every destination machine.
 

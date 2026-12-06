@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Literal
 
 from ..solvers.paths import SolverLibraryError, backend_compile_flags, solver_discoverable, solver_loadable, solver_paths
-from ..utils.env import env_bool, env_path
+from ..utils.env import env, env_bool, env_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,11 +35,19 @@ class Compiler:
   source: str
 
 
-AVX512 = env_bool("SCALY_AVX512")
-"""Whether ``native`` x86-64 builds may use AVX-512, read once when scaly is imported.
+def _avx512_env() -> bool | None:
+  """Read ``SCALY_AVX512`` as a tri-state override: True, False, or None for the CPUID policy."""
+  return env_bool("SCALY_AVX512") if env("SCALY_AVX512") else None
 
-Off by default for correctness: on Zen 4, a VEX load into one half of a register xmm16 to xmm31,
-which GCC emits for ordinary scalar code once AVX-512 is enabled, sometimes merges the wrong half.
+
+AVX512: bool | None = _avx512_env()
+"""Override for native x86-64 AVX-512, read once when scaly is imported.
+
+``None`` (default) enables AVX-512 only on allowlisted non-emulated processors with native 512-bit
+execution, keeping it off on AMD Zen 4 (where GCC's AVX-512 code computed wrong values because a
+half-register load into xmm16 to xmm31 can merge the wrong half), processors that split 512-bit
+operations across 256-bit units, Intel chips that reduce clock speed under 512-bit code, and QEMU
+TCG software emulation. ``True`` forces it on; ``False`` forces it off everywhere.
 """
 
 _ZIG_AVX512 = (
@@ -90,7 +98,13 @@ class BuildRecipe:
     if self.cpu == "native":
       if _arm():
         return ("-mcpu=native",)
-      return ("-march=native",) if AVX512 else ("-march=x86-64-v3", "-mtune=native") if _avx10_host() else ("-march=native", "-mno-avx512f")
+      cpu = _host_cpu()
+      # On AVX10 hosts, -mno-avx512f cannot remove AVX10's AVX-512 and GCC 14.3/15 warn on the
+      # -mavx10.1 that -march=native adds, so use an explicit baseline with -mtune=native when the
+      # OS has enabled the corresponding XCR0 register state.
+      if _use_avx512():
+        return ("-march=x86-64-v4", "-mtune=native") if cpu is not None and cpu.avx10_512 and cpu.os_avx512 else ("-march=native",)
+      return ("-march=x86-64-v3", "-mtune=native") if cpu is not None and cpu.avx10 and cpu.os_avx else ("-march=native", "-mno-avx512f")
     return {
       "generic": (),
       "x86-64-v3": ("-march=x86-64-v3",),
@@ -124,27 +138,128 @@ class BuildRecipe:
     )
 
 
-_AVX10_PROBE = "#include <cpuid.h>\nint main(void) { unsigned a, b, c, d; return !(__get_cpuid_count(7, 1, &a, &b, &c, &d) && d >> 19 & 1); }\n"
-"""Exits 0 when CPUID leaf 7, subleaf 1 sets the AVX10 bit, EDX bit 19."""
+@dataclass(frozen=True, slots=True)
+class _HostCpu:
+  """x86-64 CPUID facts read once per compiler to decide native AVX-512 support."""
+
+  vendor: str
+  family: int
+  model: int
+  avx512f: bool
+  os_avx: bool
+  os_avx512: bool
+  avx10: bool
+  avx10_512: bool
+  tcg: bool
 
 
-@lru_cache(maxsize=1)
-def _avx10_host() -> bool:
-  """Whether this x86-64 CPU has AVX10, read by a CPUID program that the default C compiler builds.
+_CPUID_PROBE = """#include <cpuid.h>
+#include <stdio.h>
+#include <string.h>
+int main(void) {
+  unsigned a, b, c, d, max = __get_cpuid_max(0, NULL);
+  char vendor[13] = {0}, hv[13] = {0};
+  __cpuid(0, a, b, c, d);
+  memcpy(vendor, &b, 4); memcpy(vendor + 4, &d, 4); memcpy(vendor + 8, &c, 4);
+  unsigned fam = 0, mod = 0, avx512f = 0, os_avx = 0, os_avx512 = 0, avx10 = 0, avx10_512 = 0, tcg = 0;
+  if (max >= 1) {
+    __cpuid(1, a, b, c, d);
+    unsigned bf = a >> 8 & 0xf, bm = a >> 4 & 0xf;
+    fam = bf == 0xf ? bf + (a >> 20 & 0xff) : bf;
+    mod = (bf == 6 || bf == 0xf) ? (a >> 16 & 0xf) << 4 | bm : bm;
+    if (c >> 27 & 1) {
+      unsigned lo, hi;
+      __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+      os_avx = (lo & 0x6u) == 0x6u;
+      os_avx512 = (lo & 0xe6u) == 0xe6u;
+    }
+    if (c >> 31 & 1) {
+      __cpuid(0x40000000u, a, b, c, d);
+      memcpy(hv, &b, 4); memcpy(hv + 4, &c, 4); memcpy(hv + 8, &d, 4);
+      tcg = memcmp(hv, "TCGTCGTCGTCG", 12) == 0;
+    }
+  }
+  if (max >= 7) {
+    __cpuid_count(7, 0, a, b, c, d);
+    avx512f = b >> 16 & 1;
+    __cpuid_count(7, 1, a, b, c, d);
+    avx10 = d >> 19 & 1;
+    if (avx10 && max >= 0x24) {
+      __cpuid_count(0x24, 0, a, b, c, d);
+      avx10_512 = b >> 18 & 1;
+    }
+  }
+  printf("%u %u %u %u %u %u %u %u %s\\n", fam, mod, avx512f, os_avx, os_avx512, avx10, avx10_512, tcg, vendor);
+  return 0;
+}
+"""
+"""Queries CPUID leaves 0, 1, 7, 0x24, and 0x40000000 plus XCR0."""
 
-  ``-mno-avx512f`` cannot remove the AVX-512 that AVX10 brings: GCC 14 and 15 and Clang keep it,
-  GCC 14.3 and 15 warn about the ``-mavx10.1`` that ``-march=native`` adds, and Clang about the
-  features left. The program asks the CPU, so a compiler too old to know AVX10 still finds it.
+
+def _run_cpuid_probe(command: tuple[str, ...], parent: Path | None) -> str:
+  if parent is not None:
+    parent.mkdir(parents=True, exist_ok=True)
+  with tempfile.TemporaryDirectory(dir=parent) as tmp:
+    probe = str(Path(tmp) / "cpuid.exe")
+    subprocess.run([*command, "-x", "c", "-", "-o", probe], input=_CPUID_PROBE, text=True, capture_output=True, check=True)
+    return subprocess.run([probe], text=True, capture_output=True, check=True).stdout.strip()
+
+
+@lru_cache(maxsize=4)
+def _probe_host_cpu(command: tuple[str, ...]) -> _HostCpu | None:
+  """Build and run ``_CPUID_PROBE`` with ``command``, asking the CPU directly so compilers that predate AVX10 still find it.
+
+  Retries under ``cache_root()`` when the default temp directory is mounted ``noexec``. Returns
+  ``None`` if the probe cannot be built or run, so callers fall back without surfacing a probe error
+  before normal JIT error handling.
   """
-  if (compiler := find_c_compiler()) is None:
-    return False
-  with tempfile.TemporaryDirectory() as tmp:
-    probe = str(Path(tmp) / "avx10.exe")
+  try:
     try:
-      subprocess.run([*compiler.command, "-x", "c", "-", "-o", probe], input=_AVX10_PROBE, text=True, capture_output=True, check=True)
-      return subprocess.run([probe], capture_output=True).returncode == 0
-    except (OSError, subprocess.CalledProcessError):
-      return False
+      out = _run_cpuid_probe(command, None)
+    except PermissionError:
+      out = _run_cpuid_probe(command, cache_root())
+    parts = out.split(maxsplit=8)
+    fam, mod, avx512f, os_avx, os_avx512, avx10, avx10_512, tcg = (int(v) for v in parts[:8])
+    return _HostCpu(
+      vendor=parts[8] if len(parts) == 9 else "",
+      family=fam,
+      model=mod,
+      avx512f=bool(avx512f),
+      os_avx=bool(os_avx),
+      os_avx512=bool(os_avx512),
+      avx10=bool(avx10),
+      avx10_512=bool(avx10_512),
+      tcg=bool(tcg),
+    )
+  except (OSError, subprocess.CalledProcessError, ValueError):
+    return None
+
+
+def _host_cpu() -> _HostCpu | None:
+  """Read host x86-64 CPUID facts via the default C compiler, caching per compiler command."""
+  return None if (compiler := find_c_compiler()) is None else _probe_host_cpu(compiler.command)
+
+
+def _native_avx512_supported(cpu: _HostCpu | None) -> bool:
+  """Whether ``cpu`` is an allowlisted non-emulated processor with native 512-bit AVX-512."""
+  if cpu is None or cpu.tcg or not (cpu.avx512f and cpu.os_avx512):
+    return False
+  if cpu.avx10 and not cpu.avx10_512:
+    return False
+  if cpu.vendor == "AuthenticAMD":
+    # Exclude Zen 4 (family 0x19, EVEX vmov{h,l}p{s,d} erratum and 256-bit split FPU) and mobile
+    # Zen 5 parts with 256-bit FPUs (Strix Point 0x20-0x3f, Krackan 0x60-0x6f / 0x80-0x8f).
+    # Allowlist native 512-bit Zen 5: Turin (0x00-0x1f), Granite Ridge (0x40-0x4f), Strix Halo (0x70-0x7f).
+    return cpu.family == 0x1A and (cpu.model <= 0x1F or 0x40 <= cpu.model <= 0x4F or 0x70 <= cpu.model <= 0x7F)
+  if cpu.vendor == "GenuineIntel":
+    # Exclude Skylake-X/Cascade Lake (0x55, clock throttling) and client AVX-512; allowlist server
+    # Xeons (Ice Lake-SP/D, Sapphire/Emerald/Granite/Diamond Rapids).
+    return (cpu.family == 0x06 and cpu.model in {0x6A, 0x6C, 0x8F, 0xCF, 0xAD, 0xAE}) or (cpu.family == 0x13 and cpu.model == 0x01)
+  return False
+
+
+def _use_avx512() -> bool:
+  return _native_avx512_supported(_host_cpu()) if AVX512 is None else AVX512
 
 
 def _native_macros(command: tuple[str, ...]) -> str:
@@ -178,7 +293,7 @@ def _is_zig(command: tuple[str, ...]) -> bool:
 
 def _zig_cpu() -> str:
   """zig cc's native x86-64 CPU: it ignores ``-m`` feature flags and takes features in ``-mcpu`` instead."""
-  return "-mcpu=native+prefer_no_gather+prefer_no_scatter" + ("" if AVX512 else _ZIG_AVX512)
+  return "-mcpu=native+prefer_no_gather+prefer_no_scatter" + ("" if _use_avx512() else _ZIG_AVX512)
 
 
 @lru_cache(maxsize=8)
@@ -187,7 +302,7 @@ def no_gather_flags(command: tuple[str, ...]) -> tuple[str, ...]:
 
   LLVM turns the generated matrix-vector loops into AVX-512 gathers, which made closed-loop function
   evaluation up to 1.5x slower than gcc's scalar loops on Zen 4. ``zig cc`` ignores ``-mno-gather``
-  and takes the tuning as CPU features instead, with AVX-512 removed unless ``SCALY_AVX512`` is set;
+  and takes the tuning as CPU features instead, with AVX-512 removed when native AVX-512 is off;
   a clang too old for the flags gets none.
   """
   macros = _native_macros(command)
