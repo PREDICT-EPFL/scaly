@@ -690,6 +690,9 @@ so changing the lane selection does not change the header's workspace size.
 AVX-512 stays off because GCC's AVX-512 code computed wrong values on AMD Zen 4 processors.
 `SCALY_AVX512=1` turns it back on for `native`, and `x86-64-v4` always includes it. Use them only
 on a processor known to run AVX-512 correctly.
+On a processor with AVX10, such as Intel Granite Rapids, `-mno-avx512f` cannot turn AVX-512 off,
+and GCC 14.3 and 15 warn on every `-march=native` build. When the default C compiler finds AVX10,
+`native` selects `-march=x86-64-v3 -mtune=native` instead.
 The other named targets are `x86-64-v3`, `x86-64-v4`, and `apple-m4`.
 `module.recipe.cpu_flags` gives their matching flags.
 

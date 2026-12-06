@@ -1,0 +1,6 @@
+== GCC 15.2.0, Ubuntu clang 20.1.8
+gcc: flags '-march=x86-64-v3 -mtune=native', 0 macros, exit 0, 4 lanes; SCALY_AVX512=1: flags and lanes '-march=native 8'
+clang: flags '-march=x86-64-v3 -mtune=native', 0 macros, exit 0, 4 lanes; SCALY_AVX512=1: flags and lanes '-march=native 8'
+== GCC 14.3.0, Ubuntu clang 20.1.8
+gcc: flags '-march=x86-64-v3 -mtune=native', 0 macros, exit 0, 4 lanes; SCALY_AVX512=1: flags and lanes '-march=native 8'
+clang: flags '-march=x86-64-v3 -mtune=native', 0 macros, exit 0, 4 lanes; SCALY_AVX512=1: flags and lanes '-march=native 8'

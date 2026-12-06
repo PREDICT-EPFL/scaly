@@ -1,0 +1,24 @@
+== SCALY_CC=gcc (conda-forge GCC 15.2.0, Ubuntu clang 20.1.8)
+57 passed, 1 deselected in 3.91s
+== SCALY_CC=clang (conda-forge GCC 15.2.0, Ubuntu clang 20.1.8)
+57 passed, 1 deselected in 4.12s
+== SCALY_CC=zig cc (conda-forge GCC 15.2.0, Ubuntu clang 20.1.8)
+57 passed, 1 deselected in 4.25s
+== SCALY_CC=gcc (conda-forge GCC 15.2.0, conda-forge clang 21.1.8)
+57 passed, 1 deselected in 3.67s
+== SCALY_CC=clang (conda-forge GCC 15.2.0, conda-forge clang 21.1.8)
+57 passed, 1 deselected in 3.78s
+== SCALY_CC=zig cc (conda-forge GCC 15.2.0, conda-forge clang 21.1.8)
+57 passed, 1 deselected in 5.05s
+== SCALY_CC=gcc (conda-forge GCC 14.3.0, Ubuntu clang 20.1.8)
+57 passed, 1 deselected in 5.60s
+== SCALY_CC=clang (conda-forge GCC 14.3.0, Ubuntu clang 20.1.8)
+57 passed, 1 deselected in 4.31s
+== SCALY_CC=zig cc (conda-forge GCC 14.3.0, Ubuntu clang 20.1.8)
+57 passed, 1 deselected in 4.26s
+== SCALY_CC=gcc (conda-forge GCC 14.3.0, conda-forge clang 21.1.8)
+57 passed, 1 deselected in 3.73s
+== SCALY_CC=clang (conda-forge GCC 14.3.0, conda-forge clang 21.1.8)
+57 passed, 1 deselected in 3.78s
+== SCALY_CC=zig cc (conda-forge GCC 14.3.0, conda-forge clang 21.1.8)
+57 passed, 1 deselected in 4.12s

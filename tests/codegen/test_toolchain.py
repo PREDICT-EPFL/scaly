@@ -238,6 +238,7 @@ def test_native_x86_flags_leave_out_avx512_unless_asked(monkeypatch, avx512: boo
 
   monkeypatch.setattr(toolchain, "AVX512", avx512)
   monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
+  monkeypatch.setattr(toolchain, "_avx10_host", lambda: False)
   assert toolchain.BuildRecipe(cpu="native").cpu_flags == (("-march=native",) if avx512 else ("-march=native", "-mno-avx512f"))
   assert ("-avx512f-" in toolchain._zig_cpu()) is not avx512
   assert toolchain.BuildRecipe(cpu="x86-64-v4").cpu_flags == ("-march=x86-64-v4",)
@@ -254,7 +255,9 @@ def test_the_compiler_sees_no_avx512_with_native_flags(monkeypatch) -> None:
   toolchain.no_gather_flags.cache_clear()
   toolchain.native_recipe.cache_clear()
   flags = (*toolchain.BuildRecipe(cpu="native").cpu_flags, *toolchain.no_gather_flags(compiler.command))
-  macros = subprocess.run([*compiler.command, *flags, "-Werror", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True).stdout
+  macros = subprocess.run(
+    [*compiler.command, *flags, "-Werror", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True
+  ).stdout
   lanes = toolchain.native_recipe(compiler.command).lanes
   toolchain.no_gather_flags.cache_clear()
   toolchain.native_recipe.cache_clear()

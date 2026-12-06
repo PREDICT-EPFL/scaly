@@ -86,10 +86,12 @@ class BuildRecipe:
   @property
   def cpu_flags(self) -> tuple[str, ...]:
     """Target flags shared by GCC and Clang for the selected CPU baseline."""
-    native = ("-mcpu=native",) if _arm() else ("-march=native",) if AVX512 else ("-march=native", "-mno-avx512f")
+    if self.cpu == "native":
+      if _arm():
+        return ("-mcpu=native",)
+      return ("-march=native",) if AVX512 else ("-march=x86-64-v3", "-mtune=native") if _avx10_host() else ("-march=native", "-mno-avx512f")
     return {
       "generic": (),
-      "native": native,
       "x86-64-v3": ("-march=x86-64-v3",),
       "x86-64-v4": ("-march=x86-64-v4",),
       "apple-m4": ("-mcpu=apple-m4",),
@@ -119,6 +121,20 @@ class BuildRecipe:
         "",
       )
     )
+
+
+@lru_cache(maxsize=1)
+def _avx10_host() -> bool:
+  """Whether the default C compiler finds AVX10 on this x86-64 CPU.
+
+  ``-mno-avx512f`` cannot remove the AVX-512 that AVX10 brings: GCC 14 and 15 and Clang keep it,
+  GCC 14.3 and 15 warn about the ``-mavx10.1`` that ``-march=native`` adds, and Clang about the
+  features left.
+  """
+  if (compiler := find_c_compiler()) is None:
+    return False
+  probe = subprocess.run([*compiler.command, "-march=native", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True)
+  return "__AVX10_1" in probe.stdout
 
 
 def _native_macros(command: tuple[str, ...]) -> str:
