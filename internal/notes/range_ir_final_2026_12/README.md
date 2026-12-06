@@ -56,6 +56,37 @@ ignored the lock: the one-minute load was 9.3 to 16.5.
 
 Status, iterations and the differing outputs are as before.
 
+## After merging main (#582)
+
+`2dcfef7a` merges #582's destination passing into the branch. Everything above was measured again with
+the same script under the lock, at a one-minute load of 1.7 to 4.5
+([raw/after_main_merge/](raw/after_main_merge/)).
+
+| Kernel | Default, µs | Range IR, µs |
+| --- | ---: | ---: |
+| Mapped matrix-vector product | 26.47 | 26.48 |
+| Explicit matrix-vector product | 130.08 | 26.23 |
+| Unbumpercars Hessian, eight cars | 402.16 | 352.27 |
+
+| Case | Default, s | Range IR, s | Ratio | Default C bytes | Range IR C bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| N = 15, sparse | 4.4 | 9.4 | 2.16 | 504,262 | 1,331,938 |
+| N = 15, dense | 6.0 | 8.2 | 1.37 | 484,599 | 1,274,482 |
+| N = 40, sparse | 4.9 | 9.2 | 1.89 | 515,129 | 1,330,388 |
+| N = 40, dense | 4.6 | 7.9 | 1.71 | 492,815 | 1,277,549 |
+
+#582's bufferizer makes the PIQP C and its lowering larger. On main at `d79b2966` Range IR lowers
+15 sparse in 4.08× and 40 sparse in 4.36× the default lowering's time, with 1,417,962 and 1,150,270
+bytes of C ([raw/after_main_merge/piqp_lowering_time_main_d79b2966.json](raw/after_main_merge/piqp_lowering_time_main_d79b2966.json);
+main has no `--vector-width`, so that run used `--range-ir` alone, which builds at the host's four lanes).
+15 sparse therefore misses example 1's 2× by 8%; the maintainer accepted that for this pull request.
+A profile of the merged 15-sparse case shows no single hotspot: `rangeify` 5.9 s (mostly normalization
+the default lowering shares), `schedule` 4.9 s, `scalarize` 4.3 s, `bufferize` 3.7 s and `pack_workspace`
+1.7 s, against 14.9 s for the whole default lowering under the profiler.
+
+Status and iterations still agree; the differing outputs are the same six as above, `x` by at most
+1.6e-11.
+
 ## Reproduce
 
 ```bash

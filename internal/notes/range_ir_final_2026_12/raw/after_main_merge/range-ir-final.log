@@ -1,0 +1,50 @@
+2026-12-06T11:46:48+01:00
+3.04 5.31 4.50 1/915 2020680
+main/gcc-13/mapped process 1: 26983.21 ns
+main/gcc-13/mapped process 2: 26479.60 ns
+main/gcc-13/mapped process 3: 26467.50 ns
+main/gcc-13/mapped process 4: 26458.53 ns
+main/gcc-13/mapped process 5: 26434.19 ns
+3.04 5.31 4.50 1/900 2020744
+2026-12-06T11:46:50+01:00
+3.04 5.31 4.50 1/900 2020746
+main/gcc-13/explicit_product process 1: 128119.91 ns
+main/gcc-13/explicit_product process 2: 130292.37 ns
+main/gcc-13/explicit_product process 3: 130082.24 ns
+main/gcc-13/explicit_product process 4: 129332.84 ns
+main/gcc-13/explicit_product process 5: 131073.67 ns
+2.96 5.25 4.48 2/900 2020786
+2026-12-06T11:46:52+01:00
+2.96 5.25 4.48 2/900 2020788
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to main/sweep/unbumpercars/unbumpercars.csv
+2.36 4.93 4.39 1/912 2021550
+2026-12-06T11:47:17+01:00
+2.36 4.93 4.39 1/912 2021553
+branch/gcc-13/mapped process 1: 26549.23 ns
+branch/gcc-13/mapped process 2: 27037.09 ns
+branch/gcc-13/mapped process 3: 26477.80 ns
+branch/gcc-13/mapped process 4: 26415.68 ns
+branch/gcc-13/mapped process 5: 26397.53 ns
+2.36 4.93 4.39 2/877 2021920
+2026-12-06T11:47:19+01:00
+2.36 4.93 4.39 1/877 2021922
+branch/gcc-13/explicit_product process 1: 26233.18 ns
+branch/gcc-13/explicit_product process 2: 26310.42 ns
+branch/gcc-13/explicit_product process 3: 26201.68 ns
+branch/gcc-13/explicit_product process 4: 26210.09 ns
+branch/gcc-13/explicit_product process 5: 26674.40 ns
+2.36 4.93 4.39 1/877 2021964
+2026-12-06T11:47:21+01:00
+2.36 4.93 4.39 1/877 2021966
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to branch/sweep/unbumpercars/unbumpercars.csv
+1.88 4.48 4.26 1/875 2022497
