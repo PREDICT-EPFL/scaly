@@ -27,13 +27,13 @@ from ..lowering.ctx import ExprObserver, _function_names, _normalize_function, w
 from ..program import ProgramObserver
 from ..program._common import prune_procedures
 from ..program.coalesce_stores import coalesce_stores
+from ..program.fold_reorders import fold_reorders as fold_program_reorders
 from ..program.hoist_reciprocals import hoist_reciprocals
 from ..program.name_products import name_products
 from ..program.pack_masks import pack_masks
 from ..program.pack_workspace import pack_workspace
 from ..program.vector import LaneBuilder
 from ..program.prepare_scalar import prepare_scalar_expressions
-from ..program.scalarize import _fold_reorders
 from .bufferize import bufferize
 from .scalarize import scalarize
 from .rangeify import Graphs, Unsupported, rangeify
@@ -157,11 +157,7 @@ def lower_function_range(
           "input_count": len(graph.inputs),
           "lowering": normalized._effective_lowering,
           "scalarize_mode": "disabled",
-          **(
-            {"scalarized": True}
-            if all(n.op in {ProgramOp.STORE, ProgramOp.ASSIGN} for n in body) and (normalized._effective_lowering == "scalar" or original is not fun)
-            else {}
-          ),
+          **({"scalarized": True} if graph.scalar_kernel and all(n.op in {ProgramOp.STORE, ProgramOp.ASSIGN} for n in body) else {}),
           **({"noinline": True} if original.role == "forward" else {}),
           **({"fold_reorders": True} if original is fun and fold_reorders else {}),
         },
@@ -171,15 +167,13 @@ def lower_function_range(
 
   lower(symbols[fun])
   prog = p.program(procs)
-  if procs[-1].attrs.get("fold_reorders"):
-    # Move this helper when https://github.com/PREDICT-EPFL/scaly/issues/562 retires scalarize.py.
-    root, specialized = _fold_reorders(
-      procs[-1], {pr.attrs["name"]: pr for pr in procs}, {pr.attrs["name"] for pr in procs if pr.attrs.get("scalarized")}, names
-    )
+  if procs and procs[-1].attrs.get("fold_reorders"):
+    root, specialized = fold_program_reorders(procs, {pr.attrs["name"] for pr in procs if pr.attrs.get("scalarized")}, names)
     prog = p.program([*procs[:-1], *specialized, root])
     cleaned = []
     for pr in prog.args:
       referenced = {n.attrs["buffer"] for n in walk_program(pr) if n.op == ProgramOp.VIEW}
+      referenced |= {a.attrs["name"] for n in walk_program(pr) if n.op == ProgramOp.CALL for a in n.args if a.op == ProgramOp.BUFFER}
       args = tuple(n for n in pr.args if n.op != ProgramOp.BUFFER or "values" not in n.attrs or n.attrs["name"] in referenced)
       cleaned.append(ProgramNode(pr.op, args, pr.attrs, dtype=pr.dtype))
     prog = p.program(cleaned)

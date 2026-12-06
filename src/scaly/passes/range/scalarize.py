@@ -236,7 +236,7 @@ class _Evaluator:
         update = update.args[0]
       combine = node.attrs["combine"]
       for update in reversed(updates):
-        self.write(result, update, None if combine == "set" else _REDUCTION_OPS[combine])
+        self.write(result, update, None if combine == "set" else _REDUCTION_OPS[combine], skip_negative=node.attrs["mode"] == "fill")
     elif node.op == RangeOp.SPARSE_CONTRACT and len(node.args) == 1:
       result = self.array(node.args[0])
     else:
@@ -244,11 +244,14 @@ class _Evaluator:
     self.arrays[node] = result
     return result
 
-  def write(self, buffer: _Buffer, node: RangeNode, combine: ProgramOp | None = None) -> None:
+  def write(self, buffer: _Buffer, node: RangeNode, combine: ProgramOp | None = None, *, skip_negative: bool = False) -> None:
     _, position, body, *axes = node.args
     for env in self.points(axes, {}):
       self.budget.charge(1)
-      at, value = self.integer(position, env), self.value(body, env)
+      at = self.integer(position, env)
+      if skip_negative and at < 0:
+        continue
+      value = self.value(body, env)
       if combine is not None:
         value = _fold(alu(combine, buffer[at], value), strict=self.strict)
       self.budget.spend(value)
@@ -340,6 +343,44 @@ class _Evaluator:
         for at in range(buf.attrs["size"]):
           results[j].setdefault(at, const(0, buf.dtype))
     return results
+
+
+def enters_loop(node: RangeNode) -> bool:
+  """Prove that a carried loop takes its first step without reading any runtime values."""
+  attrs = node.attrs
+  count = attrs["length"]
+  nc, starts, strides = attrs["n_carry"], attrs["starts"], attrs["strides"]
+  evaluator = _Evaluator(_Budget(None, work=1024), strict=True)
+  try:
+    if len(node.args) > nc + len(starts):
+      trip = evaluator.array(node.args[-1])[0]
+      if not is_const(trip):
+        return False
+      count = min(count, int(trip.attrs["value"]))
+    if count <= 0:
+      return False
+    cond = attrs["cond"]
+    if cond is None:
+      return True
+    used = set(toposort(cond.stores))
+    args = [evaluator.array(arg) if formal in used else _Buffer() for arg, formal in zip(node.args[:nc], cond.inputs[:nc], strict=True)]
+    step = count - 1 if attrs["reverse"] else 0
+    if attrs["index"]:
+      counter = _Buffer()
+      counter[0] = const(step)
+      args.append(counter)
+    for arg, start, stride, formal in zip(node.args[nc : nc + len(starts)], starts, strides, cond.inputs[len(args) :], strict=True):
+      sliced = _Buffer()
+      if formal in used:
+        source = evaluator.array(arg)
+        offset = start + step * stride
+        evaluator.budget.charge(formal.attrs["size"])
+        sliced.update((at, source[offset + at]) for at in range(formal.attrs["size"]))
+      args.append(sliced)
+    flag = evaluator.graph(cond, args)[0][0]
+    return is_const(flag) and bool(flag.attrs["value"])
+  except _Dynamic:
+    return False
 
 
 def _trips(r: RangeNode) -> int:
@@ -434,7 +475,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     return stores, controls
 
   @cache
-  def graph(g: RangeGraph, carried_body: bool = False, branch_budget: int | None = None) -> RangeGraph:
+  def graph(g: RangeGraph, carried_body: bool = False, branch_budget: int | None = None, *, indexed_scan: bool = False) -> RangeGraph:
     nonlocal growth, work_left
     roots = g.roots
     nodes = order(g)
@@ -455,6 +496,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         )
       )
     )
+    frozen.update(arg for node in nodes if node.op == RangeOp.SCATTER_ADD for arg in node.args)
     total, control_cost = costs(g)
     in_branch = branch_budget is not None
     available = max(0, (target.scalarize_budget if branch_budget is None else branch_budget) - total - control_cost)
@@ -653,7 +695,12 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           # A loop emits its body once, independently of the size of the caller's arrays.
           map_subgraphs(
             attrs,
-            lambda subgraph, key: graph(subgraph, carried and key == "body", branch_limit if key == "branches" else None),
+            lambda subgraph, key: graph(
+              subgraph,
+              carried and key == "body",
+              branch_limit if key == "branches" else None,
+              indexed_scan=carried and key == "body" and attrs["index"] and not attrs["n_carry"],
+            ),
           )
           result = RangeNode(node.op, args, attrs, dtype=node.dtype)
       elif node.op == RangeOp.STORE:
@@ -669,8 +716,13 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           enabled and (forced or sparse_axes or small and (g.sparse or indexed or small_carry)) or allowed and any(s in known for s in reads)
         )
         passthrough = in_branch and value.op == RangeOp.INDEX and value.args[0] in g.inputs and value.args[1] is position
+        # GCC 13 miscompiles unrolled stores masked by the scan index. See internal/notes/range_ir_merge_2026_12/.
+        masked_scan = indexed_scan and any(
+          n.op == RangeOp.INDEX and n.args[0] is g.inputs[0] for n in toposort((s.args[0] for s in scalar if s.op == ProgramOp.SELECT), scalar_args)
+        )
         auto = (
           candidate
+          and not masked_scan
           and (forced or not passthrough)
           and node not in frozen
           and all(map(_can_expand, loops))
@@ -701,7 +753,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         if is_const(at) and source.op == RangeOp.STORE and (enabled or source in known):
           result = input_buffer(source)[int(at.attrs["value"])]
         result = _fold(result)
-      elif node.op in (RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT) and enabled:
+      elif node.op in (RangeOp.SCATTER_ADD, RangeOp.SPARSE_CONTRACT) and enabled and not node.attrs.get("in_place"):
         budget = new_budget()
         dest = store_base(args[node.attrs.get("result", 0)])
         try:

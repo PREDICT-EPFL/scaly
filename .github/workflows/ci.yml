@@ -70,7 +70,7 @@ jobs:
 
       - name: Lowering, scheduling, differentiation and sparse tests through Range IR
         if: ${{ !cancelled() }}
-        run: uv run pytest -q -n=auto --range-ir tests/passes/lowering tests/passes/range tests/passes/test_scalarize.py tests/linalg/test_sparse_unrolled.py tests/codegen/test_c.py tests/codegen/test_vectors.py tests/codegen/test_vmap.py tests/codegen/test_extrema.py tests/function/test_loop_reverse.py tests/integration/test_sparse_kkt.py tests/ad tests/ir/test_sparse_boundary.py tests/codegen/test_sparse_boundary.py
+        run: uv run pytest -q -n=auto --range-ir tests/passes/lowering tests/passes/range tests/passes/test_scalarize.py tests/passes/test_fold_reorders.py tests/linalg/test_sparse_unrolled.py tests/codegen/test_c.py tests/codegen/test_vectors.py tests/codegen/test_vmap.py tests/codegen/test_extrema.py tests/function/test_loop_reverse.py tests/integration/test_sparse_kkt.py tests/ad tests/ir/test_sparse_boundary.py tests/codegen/test_sparse_boundary.py
 
       - name: Range IR scheduling tests at two lanes
         if: ${{ !cancelled() }}

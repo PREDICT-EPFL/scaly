@@ -97,6 +97,7 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.passes.program.fold_arith": 6,
   "scaly.passes.program.fuse_ranges": 6,
   "scaly.passes.program.fold_tiles": 6,
+  "scaly.passes.program.fold_reorders": 6,
   "scaly.passes.program.pack_masks": 6,
   "scaly.passes.program.hoist_reciprocals": 6,
   "scaly.passes.program.hoist_invariant": 6,
