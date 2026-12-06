@@ -1,0 +1,44 @@
+== SCALY_CC=gcc (conda-forge GCC 15.2.0, /usr/bin/clang)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+13 failed, 45 passed in 3.53s
+== SCALY_CC=clang (conda-forge GCC 15.2.0, /usr/bin/clang)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+13 failed, 45 passed in 3.68s
+== SCALY_CC=zig cc (conda-forge GCC 15.2.0, /usr/bin/clang)
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+12 failed, 46 passed in 3.80s

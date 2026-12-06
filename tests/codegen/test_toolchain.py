@@ -244,7 +244,7 @@ def test_native_x86_flags_leave_out_avx512_unless_asked(monkeypatch, avx512: boo
 
 
 def test_the_compiler_sees_no_avx512_with_native_flags(monkeypatch) -> None:
-  """GCC's AVX-512 code computed wrong values on Zen 4, and zig cc ignores ``-mno-avx512f``."""
+  """GCC's AVX-512 code computed wrong values on Zen 4, zig cc ignores ``-mno-avx512f``, and it cannot remove AVX10."""
   from scaly.codegen import toolchain
 
   compiler = toolchain.find_c_compiler()
@@ -252,10 +252,14 @@ def test_the_compiler_sees_no_avx512_with_native_flags(monkeypatch) -> None:
     pytest.skip("needs an x86-64 C compiler")
   monkeypatch.setattr(toolchain, "AVX512", False)
   toolchain.no_gather_flags.cache_clear()
+  toolchain.native_recipe.cache_clear()
   flags = (*toolchain.BuildRecipe(cpu="native").cpu_flags, *toolchain.no_gather_flags(compiler.command))
-  macros = subprocess.run([*compiler.command, *flags, "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True).stdout
+  macros = subprocess.run([*compiler.command, *flags, "-Werror", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True).stdout
+  lanes = toolchain.native_recipe(compiler.command).lanes
   toolchain.no_gather_flags.cache_clear()
-  assert "__AVX512F__" not in macros
+  toolchain.native_recipe.cache_clear()
+  assert "__AVX512F__" not in macros and "__AVX10_1" not in macros
+  assert lanes != 8
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Runs the compiler that $AVX10_GCC, $AVX10_CLANG or $AVX10_ZIG names, after the name of this link,
+# as if this x86-64 host had AVX10.1: -march=native and -mcpu=native expand as each driver expands
+# them on Intel Granite Rapids.
+name=$(basename "$0")
+case $name in
+  gcc) real=$AVX10_GCC; native=(-march=graniterapids -mavx10.1-256 -mavx10.1 -mavx10.1-512) ;;
+  clang) real=$AVX10_CLANG; native=(-march=graniterapids -Xclang -target-feature -Xclang +avx10.1-512 -Xclang -target-feature -Xclang +avx10.1-256 -Xclang -target-feature -Xclang +evex512) ;;
+  zig) real=$AVX10_ZIG; native=(-march=diamondrapids) ;;
+esac
+args=()
+for arg in "$@"; do
+  case $arg in
+    -march=native) args+=("${native[@]}") ;;
+    -mcpu=native*) args+=("-mcpu=diamondrapids${arg#-mcpu=native}") ;;
+    *) args+=("$arg") ;;
+  esac
+done
+exec "${real:?set AVX10_$(tr a-z A-Z <<<"$name")}" "${args[@]}"
