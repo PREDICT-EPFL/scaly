@@ -579,7 +579,7 @@ class _Bufferize:
       for j, (buf, size) in enumerate(zip(graph.outputs, sizes, strict=True))
     ]
     if graph.hoisted:
-      self.top.statements.extend(_rename(self.inline(graph, fixed, outs, sharing=sharing, hoist=True), renames))
+      self.top.statements.extend(self.inline(graph, fixed, outs, sharing=sharing, hoist=True))
     ins = [_view(slots[j], at(j, it)) for j in range(nc)]
     body = []
     if step is not None:
@@ -593,7 +593,15 @@ class _Bufferize:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
       body += self.inline(cond, ins, flags)
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
-    body += _rename(self.inline(graph, ins, outs, sharing=sharing), renames)
+    body += self.inline(graph, ins, outs, sharing=sharing)
+    if renames:
+      real = Pattern(
+        ProgramOp.VIEW,
+        lambda n: n.attrs["buffer"] in renames,
+        lambda n: ProgramNode(n.op, n.args, {**n.attrs, "buffer": renames[n.attrs["buffer"]]}, dtype=n.dtype),
+      )
+      memo: dict[ProgramNode, ProgramNode] = {}
+      body = [rewrite(s, [real], rebuild=rebuild_program, fixpoint=False, memo=memo) for s in body]
     rng = p.range_(name, 0, count, carried=isinstance(domain_of(attrs["range"]), Carried))
     if isinstance(domain_of(attrs["range"]), Mapped):
       rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
@@ -1035,18 +1043,6 @@ def _offset(position: RangeNode, at: RangeNode, loops: Sequence[RangeNode], size
 def _disjoint(position: RangeNode, start: int, size: int) -> bool:
   low, high = bounds(position)
   return high < start or low >= start + size
-
-
-def _rename(statements: list[ProgramNode], renames: dict[str, str]) -> list[ProgramNode]:
-  if not renames:
-    return statements
-  pattern = Pattern(
-    ProgramOp.VIEW,
-    lambda n: n.attrs["buffer"] in renames,
-    lambda n: ProgramNode(n.op, n.args, {**n.attrs, "buffer": renames[n.attrs["buffer"]]}, dtype=n.dtype),
-  )
-  memo: dict[ProgramNode, ProgramNode] = {}
-  return [rewrite(s, [pattern], rebuild=rebuild_program, fixpoint=False, memo=memo) for s in statements]
 
 
 def _integer(value: ProgramNode | int) -> ProgramNode:
