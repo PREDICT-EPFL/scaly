@@ -232,14 +232,16 @@ def test_no_gather_flags_target_clang_on_x86(monkeypatch, command, macros: str, 
   toolchain.no_gather_flags.cache_clear()
 
 
+@pytest.mark.parametrize("avx10", [False, True])
 @pytest.mark.parametrize("avx512", [False, True])
-def test_native_x86_flags_leave_out_avx512_unless_asked(monkeypatch, avx512: bool) -> None:
+def test_native_x86_flags_leave_out_avx512_unless_asked(monkeypatch, avx512: bool, avx10: bool) -> None:
   from scaly.codegen import toolchain
 
   monkeypatch.setattr(toolchain, "AVX512", avx512)
   monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
-  monkeypatch.setattr(toolchain, "_avx10_host", lambda: False)
-  assert toolchain.BuildRecipe(cpu="native").cpu_flags == (("-march=native",) if avx512 else ("-march=native", "-mno-avx512f"))
+  monkeypatch.setattr(toolchain, "_avx10_host", lambda: avx10)
+  without = ("-march=x86-64-v3", "-mtune=native") if avx10 else ("-march=native", "-mno-avx512f")
+  assert toolchain.BuildRecipe(cpu="native").cpu_flags == (("-march=native",) if avx512 else without)
   assert ("-avx512f-" in toolchain._zig_cpu()) is not avx512
   assert toolchain.BuildRecipe(cpu="x86-64-v4").cpu_flags == ("-march=x86-64-v4",)
 

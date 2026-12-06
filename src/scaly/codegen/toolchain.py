@@ -16,6 +16,7 @@ import platform
 import shlex
 import subprocess
 import sys
+import tempfile
 from functools import lru_cache
 import shutil
 from dataclasses import dataclass
@@ -123,18 +124,27 @@ class BuildRecipe:
     )
 
 
+_AVX10_PROBE = "#include <cpuid.h>\nint main(void) { unsigned a, b, c, d; return !(__get_cpuid_count(7, 1, &a, &b, &c, &d) && d >> 19 & 1); }\n"
+"""Exits 0 when CPUID leaf 7, subleaf 1 sets the AVX10 bit, EDX bit 19."""
+
+
 @lru_cache(maxsize=1)
 def _avx10_host() -> bool:
-  """Whether the default C compiler finds AVX10 on this x86-64 CPU.
+  """Whether this x86-64 CPU has AVX10, read by a CPUID program that the default C compiler builds.
 
   ``-mno-avx512f`` cannot remove the AVX-512 that AVX10 brings: GCC 14 and 15 and Clang keep it,
   GCC 14.3 and 15 warn about the ``-mavx10.1`` that ``-march=native`` adds, and Clang about the
-  features left.
+  features left. The program asks the CPU, so a compiler too old to know AVX10 still finds it.
   """
   if (compiler := find_c_compiler()) is None:
     return False
-  probe = subprocess.run([*compiler.command, "-march=native", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True)
-  return "__AVX10_1" in probe.stdout
+  with tempfile.TemporaryDirectory() as tmp:
+    probe = str(Path(tmp) / "avx10.exe")
+    try:
+      subprocess.run([*compiler.command, "-x", "c", "-", "-o", probe], input=_AVX10_PROBE, text=True, capture_output=True, check=True)
+      return subprocess.run([probe], capture_output=True).returncode == 0
+    except (OSError, subprocess.CalledProcessError):
+      return False
 
 
 def _native_macros(command: tuple[str, ...]) -> str:
