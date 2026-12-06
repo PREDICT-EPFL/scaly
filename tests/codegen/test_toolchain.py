@@ -232,28 +232,105 @@ def test_no_gather_flags_target_clang_on_x86(monkeypatch, command, macros: str, 
   toolchain.no_gather_flags.cache_clear()
 
 
-@pytest.mark.parametrize("avx10", [False, True])
-@pytest.mark.parametrize("avx512", [False, True])
-def test_native_x86_flags_leave_out_avx512_unless_asked(monkeypatch, avx512: bool, avx10: bool) -> None:
+@pytest.mark.parametrize(
+  "cpu_spec,default_avx512,expected_auto",
+  [
+    # Allowlisted native 512-bit processors (non-AVX10)
+    (("AuthenticAMD", 0x1A, 0x02, {}), True, ("-march=native",)),  # Zen 5 Turin
+    (("AuthenticAMD", 0x1A, 0x44, {}), True, ("-march=native",)),  # Zen 5 Granite Ridge
+    (("AuthenticAMD", 0x1A, 0x70, {}), True, ("-march=native",)),  # Zen 5 Strix Halo
+    (("GenuineIntel", 0x06, 0x6A, {}), True, ("-march=native",)),  # Ice Lake-SP
+    (("GenuineIntel", 0x06, 0x8F, {}), True, ("-march=native",)),  # Sapphire Rapids
+    (("GenuineIntel", 0x06, 0xCF, {}), True, ("-march=native",)),  # Emerald Rapids
+    # Allowlisted native 512-bit processors with AVX10
+    (("GenuineIntel", 0x06, 0xAD, {"avx10": True, "avx10_512": True}), True, ("-march=x86-64-v4", "-mtune=native")),  # Granite Rapids
+    (("GenuineIntel", 0x13, 0x01, {"avx10": True, "avx10_512": True}), True, ("-march=x86-64-v4", "-mtune=native")),  # Diamond Rapids
+    # Excluded: Zen 4 erratum, double-pumped Zen 5 mobile, throttled/client Intel, 256-bit AVX10, TCG, disabled XCR0, probe failure
+    (("AuthenticAMD", 0x19, 0x74, {}), False, ("-march=native", "-mno-avx512f")),  # Zen 4 Phoenix
+    (("AuthenticAMD", 0x1A, 0x24, {}), False, ("-march=native", "-mno-avx512f")),  # Zen 5 Strix Point
+    (("AuthenticAMD", 0x1A, 0x80, {}), False, ("-march=native", "-mno-avx512f")),  # Zen 5 Krackan
+    (("GenuineIntel", 0x06, 0x55, {}), False, ("-march=native", "-mno-avx512f")),  # Skylake-X
+    (("GenuineIntel", 0x06, 0x7E, {}), False, ("-march=native", "-mno-avx512f")),  # Ice Lake client
+    (("GenuineIntel", 0x06, 0xAD, {"avx10": True, "avx10_512": False}), False, ("-march=x86-64-v3", "-mtune=native")),  # AVX10 256-bit only
+    (("GenuineIntel", 0x06, 0x8F, {"tcg": True}), False, ("-march=native", "-mno-avx512f")),  # QEMU TCG emulation
+    (("GenuineIntel", 0x06, 0x8F, {"os_avx512": False}), False, ("-march=native", "-mno-avx512f")),  # OS XCR0 off
+    (None, False, ("-march=native", "-mno-avx512f")),  # Probe failed
+  ],
+  ids=[
+    "zen5-turin",
+    "zen5-granite-ridge",
+    "zen5-strix-halo",
+    "intel-icelake-sp",
+    "intel-sapphire-rapids",
+    "intel-emerald-rapids",
+    "intel-granite-rapids-avx10",
+    "intel-diamond-rapids-avx10",
+    "zen4-phoenix",
+    "zen5-strix-point",
+    "zen5-krackan",
+    "intel-skylake-x",
+    "intel-icelake-client",
+    "avx10-256-only",
+    "qemu-tcg",
+    "xcr0-disabled",
+    "probe-failed",
+  ],
+)
+@pytest.mark.parametrize("override", [None, False, True], ids=["auto", "off", "on"])
+def test_native_x86_flags_follow_cpuid_policy_and_override(monkeypatch, cpu_spec, default_avx512: bool, expected_auto, override: bool | None) -> None:
   from scaly.codegen import toolchain
 
-  monkeypatch.setattr(toolchain, "AVX512", avx512)
+  if cpu_spec is None:
+    cpu = None
+  else:
+    vendor, family, model, extra = cpu_spec
+    cpu = toolchain._HostCpu(
+      vendor=vendor,
+      family=family,
+      model=model,
+      avx512f=extra.get("avx512f", True),
+      os_avx512=extra.get("os_avx512", True),
+      avx10=extra.get("avx10", False),
+      avx10_512=extra.get("avx10_512", False),
+      tcg=extra.get("tcg", False),
+    )
+  monkeypatch.setattr(toolchain, "AVX512", override)
   monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
-  monkeypatch.setattr(toolchain, "_avx10_host", lambda: avx10)
-  without = ("-march=x86-64-v3", "-mtune=native") if avx10 else ("-march=native", "-mno-avx512f")
-  assert toolchain.BuildRecipe(cpu="native").cpu_flags == (("-march=native",) if avx512 else without)
-  assert ("-avx512f-" in toolchain._zig_cpu()) is not avx512
+  monkeypatch.setattr(toolchain, "_host_cpu", lambda: cpu)
+  avx10 = cpu is not None and cpu.avx10
+  avx10_512 = cpu is not None and cpu.avx10_512
+  enabled = default_avx512 if override is None else override
+  if override is None:
+    expected = expected_auto
+  elif enabled:
+    expected = ("-march=x86-64-v4", "-mtune=native") if avx10 and avx10_512 else ("-march=native",)
+  else:
+    expected = ("-march=x86-64-v3", "-mtune=native") if avx10 else ("-march=native", "-mno-avx512f")
+  assert toolchain.BuildRecipe(cpu="native").cpu_flags == expected
+  assert ("-avx512f-" in toolchain._zig_cpu()) is not enabled
   assert toolchain.BuildRecipe(cpu="x86-64-v4").cpu_flags == ("-march=x86-64-v4",)
 
 
-def test_the_compiler_sees_no_avx512_with_native_flags(monkeypatch) -> None:
-  """GCC's AVX-512 code computed wrong values on Zen 4, zig cc ignores ``-mno-avx512f``, and it cannot remove AVX10."""
+@pytest.mark.parametrize("raw,expected", [(None, None), ("", None), ("0", False), ("1", True)])
+def test_scaly_avx512_env_is_tristate(monkeypatch, raw: str | None, expected: bool | None) -> None:
+  from scaly.codegen import toolchain
+
+  if raw is None:
+    monkeypatch.delenv("SCALY_AVX512", raising=False)
+  else:
+    monkeypatch.setenv("SCALY_AVX512", raw)
+  assert toolchain._avx512_env() is expected
+
+
+@pytest.mark.parametrize("override", [False, None], ids=["forced-off", "auto"])
+def test_the_compiler_matches_native_avx512_policy(monkeypatch, override: bool | None) -> None:
+  """Native x86-64 builds compile cleanly under -Werror and match the CPUID policy or SCALY_AVX512=0."""
   from scaly.codegen import toolchain
 
   compiler = toolchain.find_c_compiler()
   if compiler is None or toolchain._arm():
     pytest.skip("needs an x86-64 C compiler")
-  monkeypatch.setattr(toolchain, "AVX512", False)
+  monkeypatch.setattr(toolchain, "AVX512", override)
   toolchain.no_gather_flags.cache_clear()
   toolchain.native_recipe.cache_clear()
   flags = (*toolchain.BuildRecipe(cpu="native").cpu_flags, *toolchain.no_gather_flags(compiler.command))
@@ -261,10 +338,15 @@ def test_the_compiler_sees_no_avx512_with_native_flags(monkeypatch) -> None:
     [*compiler.command, *flags, "-Werror", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True
   ).stdout
   lanes = toolchain.native_recipe(compiler.command).lanes
+  expected_avx512 = toolchain._native_avx512_supported(toolchain._host_cpu()) if override is None else False
   toolchain.no_gather_flags.cache_clear()
   toolchain.native_recipe.cache_clear()
-  assert "__AVX512F__" not in macros and "__AVX10_1" not in macros
-  assert lanes != 8
+  if expected_avx512:
+    assert "__AVX512F__" in macros
+    assert lanes == 8
+  else:
+    assert "__AVX512F__" not in macros and "__AVX10_1" not in macros
+    assert lanes != 8
 
 
 @pytest.mark.parametrize(
