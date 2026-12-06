@@ -16,6 +16,7 @@ import numpy as np
 
 from ...ir import program as p
 from ...ir.expr import print_pieces
+from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp, RangeKind
 from ...ir.range import (
   AxisType,
@@ -38,6 +39,7 @@ from ...ir.types import dtypes
 from ...utils.names import NameScope
 from ..arith import constant
 from ..lowering.schedule import combine_reduction, extreme_keeps_left
+from ..program._common import rebuild_program
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .scalarize import enters_loop
@@ -561,8 +563,15 @@ class _Bufferize:
     step = self.scratch(dtypes.int64, 1) if indexed else None
     fixed = [*[_view(slots[j], at(j, p.const_int(0))) for j in range(nc)], *([] if step is None else [step])]
     fixed += [_view(buf, p.const_int(start)) for buf, start in zip(tail[: len(starts)], starts, strict=True)]
+    # The body writes the other half of a ping-pong slot under its own name, so sharing does not take its stores for overwrites of what it reads.
+    halves = {
+      j: ProgramNode(ProgramOp.BUFFER, (), {**slots[j].attrs, "name": self.names.allocate(slots[j].attrs["name"])}, dtype=slots[j].dtype)
+      for j in range(nc)
+      if j not in in_place
+    }
+    renames = {half.attrs["name"]: slots[j].attrs["name"] for j, half in halves.items()}
     outs = [
-      _view(slots[j], at(j, p.add(it, p.const_int(1))))
+      _view(halves.get(j, slots[j]), at(j, p.add(it, p.const_int(1))))
       if j < nc
       else _view(outputs[j], p.mul(k, p.const_int(sizes[j])))
       if nc <= j and j in outputs
@@ -570,7 +579,7 @@ class _Bufferize:
       for j, (buf, size) in enumerate(zip(graph.outputs, sizes, strict=True))
     ]
     if graph.hoisted:
-      self.top.statements.extend(self.inline(graph, fixed, outs, sharing=sharing, hoist=True))
+      self.top.statements.extend(_rename(self.inline(graph, fixed, outs, sharing=sharing, hoist=True), renames))
     ins = [_view(slots[j], at(j, it)) for j in range(nc)]
     body = []
     if step is not None:
@@ -584,7 +593,7 @@ class _Bufferize:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
       body += self.inline(cond, ins, flags)
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
-    body += self.inline(graph, ins, outs, sharing=sharing)
+    body += _rename(self.inline(graph, ins, outs, sharing=sharing), renames)
     rng = p.range_(name, 0, count, carried=isinstance(domain_of(attrs["range"]), Carried))
     if isinstance(domain_of(attrs["range"]), Mapped):
       rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
@@ -1026,6 +1035,18 @@ def _offset(position: RangeNode, at: RangeNode, loops: Sequence[RangeNode], size
 def _disjoint(position: RangeNode, start: int, size: int) -> bool:
   low, high = bounds(position)
   return high < start or low >= start + size
+
+
+def _rename(statements: list[ProgramNode], renames: dict[str, str]) -> list[ProgramNode]:
+  if not renames:
+    return statements
+  pattern = Pattern(
+    ProgramOp.VIEW,
+    lambda n: n.attrs["buffer"] in renames,
+    lambda n: ProgramNode(n.op, n.args, {**n.attrs, "buffer": renames[n.attrs["buffer"]]}, dtype=n.dtype),
+  )
+  memo: dict[ProgramNode, ProgramNode] = {}
+  return [rewrite(s, [pattern], rebuild=rebuild_program, fixpoint=False, memo=memo) for s in statements]
 
 
 def _integer(value: ProgramNode | int) -> ProgramNode:
