@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from collections import Counter
 from typing import TypeAlias
 
+from ...ir import program as p
 from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.types import DType, DeviceSpec, dtypes
@@ -28,6 +29,7 @@ WorkspaceLayout: TypeAlias = tuple[tuple[DType, int], ...]
 @dataclass(slots=True)
 class _PackPlan:
   rename: dict[str, str] = field(default_factory=dict)  # private buffer name -> slot name
+  buffer_offset: dict[str, int] = field(default_factory=dict)
   slot_dtype: dict[str, DType] = field(default_factory=dict)  # slot name -> dtype
   slot_size: dict[str, int] = field(default_factory=dict)  # slot name -> element count
   spill_offset: dict[str, int] = field(default_factory=dict)
@@ -72,20 +74,25 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
   first_read: dict[str, int] = {}
   last_use: dict[str, int] = {}
   deps: dict[str, set[str]] = {}
+  chunk_scopes = {name: decl.attrs["chunk_scope"] for name, decl in packable.items() if "chunk_scope" in decl.attrs}
+  chunk_helpers = set(chunk_scopes.values())
   statements: list[ProgramNode] = []
-  scopes: list[tuple[int, int]] = []
+  scopes: list[tuple[int, int, str | None]] = []
 
   def append(stmt: ProgramNode) -> None:
+    helper = stmt.attrs.get("vector_helper")
     mapped = (
-      stmt.op == ProgramOp.FOR and not stmt.args[0].attrs.get("carried") and (stmt.args[0].attrs.get("mapped") or stmt.attrs.get("vector_mapped"))
+      stmt.op == ProgramOp.FOR
+      and not stmt.args[0].attrs.get("carried")
+      and (stmt.args[0].attrs.get("mapped") or stmt.attrs.get("vector_mapped") or helper in chunk_helpers)
     )
     if mapped:
       start = len(statements)
       statements.append(stmt.args[0])
-      children = stmt.args[1].args[1:] if "vector_helper" in stmt.attrs else stmt.args[1:]
+      children = stmt.args[1].args[1:] if helper is not None else stmt.args[1:]
       for child in children:
         append(child)
-      scopes.append((start, len(statements)))
+      scopes.append((start, len(statements), helper))
     else:
       statements.append(stmt)
 
@@ -116,13 +123,14 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     for b in writes | reads:
       last_use[b] = i
 
-  # A lowered temporary is defined anew at every call. Its kernels inside an inlined map may
-  # share storage within one iteration; inputs and values used after the map stay live across all trips.
-  for start, stop in scopes:
+  # A temporary can share space within the iteration that defines it. An enclosing chunk's
+  # buffers stay live across every trip of a nested map unless they are also per-call.
+  for start, stop, helper in scopes:
     for b in set().union(*references[start:stop]):
       if b not in first_write:
         continue
-      if not packable[b].attrs.get("per_call") or first_write[b] < start or first_read.get(b, stop) <= first_write[b] or last_use[b] >= stop:
+      iteration_local = packable[b].attrs.get("per_call") or (helper is not None and chunk_scopes.get(b) == helper)
+      if not iteration_local or first_write[b] < start or first_read.get(b, stop) <= first_write[b] or last_use[b] >= stop:
         first_write[b] = min(first_write.get(b, start), start)
         last_use[b] = max(last_use[b], stop - 1)
 
@@ -151,7 +159,49 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     plan.slot_size[chosen] = max(plan.slot_size[chosen], size)
     free_at[chosen] = last_use[buf] + 1
 
+  if chunk_scopes:
+    _reuse_slot_tails(plan, packable, chunk_scopes.keys() - {owner(b) for b in alias_src}, first_write, last_use)
   return plan
+
+
+def _reuse_slot_tails(
+  plan: _PackPlan,
+  packable: dict[str, ProgramNode],
+  candidates: set[str],
+  first_write: dict[str, int],
+  last_use: dict[str, int],
+) -> None:
+  # A slot reserves its largest member's capacity. Place a smaller slot beyond every
+  # member of the host live at the same time, including reads and writes in the same statement.
+  members: dict[str, list[str]] = {slot: [] for slot in plan.slot_size}
+  sizes = {buf: _size_of(packable[buf].attrs["shape"]) for buf in plan.rename}
+  for buf, slot in plan.rename.items():
+    members[slot].append(buf)
+
+  slots = sorted(plan.slot_size, key=plan.slot_size.__getitem__, reverse=True)
+  for i, slot in enumerate(slots):
+    buffers = members[slot]
+    if not candidates.issuperset(buffers):
+      continue
+    size = plan.slot_size[slot]
+    for host in slots[:i]:
+      if host not in members or plan.slot_dtype[slot] != plan.slot_dtype[host] or size >= plan.slot_size[host]:
+        continue
+      offset = max(
+        (
+          plan.buffer_offset.get(other, 0) + sizes[other]
+          for other in members[host]
+          if any(first_write[other] <= last_use[buf] and first_write[buf] <= last_use[other] for buf in buffers)
+        ),
+        default=0,
+      )
+      if offset + size <= plan.slot_size[host]:
+        for buf in buffers:
+          plan.rename[buf] = host
+          plan.buffer_offset[buf] = offset
+        members[host].extend(members.pop(slot))
+        del plan.slot_size[slot], plan.slot_dtype[slot]
+        break
 
 
 def _slot_bytes(plan: _PackPlan, slot: str) -> int:
@@ -262,7 +312,10 @@ def _apply_pack(proc: ProgramNode, plan: _PackPlan, layouts: dict[str, Workspace
     if n.op == ProgramOp.BUFFER and n.attrs.get("name") in plan.rename:
       return slot_bufs[plan.rename[n.attrs["name"]]]
     if n.op == ProgramOp.VIEW and n.attrs.get("buffer") in plan.rename:
-      return ProgramNode(ProgramOp.VIEW, n.args, {**n.attrs, "buffer": plan.rename[n.attrs["buffer"]]}, dtype=n.dtype)
+      buf = n.attrs["buffer"]
+      offset = plan.buffer_offset.get(buf, 0)
+      args = (p.add(n.args[0], p.const_int(offset)),) if offset else n.args
+      return ProgramNode(ProgramOp.VIEW, args, {**n.attrs, "buffer": plan.rename[buf]}, dtype=n.dtype)
     if n.op == ProgramOp.CALL:
       callee = n.attrs["callee"]
       offsets = tuple((dtype, plan.own_spill.get(dtype, 0)) for dtype, _ in layouts.get(callee, ()))

@@ -226,6 +226,8 @@ class _Evaluator:
           self.budget.charge(1)
           self.budget.stores += 1
           at = self.integer(update.args[1], env)
+          if at < 0:
+            continue
           value = self.value(update.args[2], env)
           combine = node.attrs["combine"]
           if combine != "set":
@@ -396,6 +398,44 @@ def _static_loop(
     return results
   except _Dynamic:
     return None
+
+
+def enters_loop(node: RangeNode) -> bool:
+  """Prove that a carried loop takes its first step without reading any runtime values."""
+  attrs = node.attrs
+  count = attrs["length"]
+  nc, starts, strides = attrs["n_carry"], attrs["starts"], attrs["strides"]
+  evaluator = _Evaluator(_Budget(None, work=1024), force=True, strict=True)
+  try:
+    if len(node.args) > nc + len(starts):
+      trip = evaluator.array(node.args[-1])[0]
+      if not is_const(trip):
+        return False
+      count = min(count, int(trip.attrs["value"]))
+    if count <= 0:
+      return False
+    cond = attrs["cond"]
+    if cond is None:
+      return True
+    used = set(toposort(cond.stores))
+    args = [evaluator.array(arg) if buf in used else _Buffer() for arg, buf in zip(node.args[:nc], cond.inputs[:nc], strict=True)]
+    step = count - 1 if attrs["reverse"] else 0
+    if attrs["index"]:
+      counter = _Buffer()
+      counter[0] = const(step)
+      args.append(counter)
+    for arg, start, stride, formal in zip(node.args[nc : nc + len(starts)], starts, strides, cond.inputs[len(args) :], strict=True):
+      sliced = _Buffer()
+      if formal in used:
+        source = evaluator.array(arg)
+        offset = start + step * stride
+        evaluator.budget.charge(formal.attrs["size"])
+        sliced.update((at, source[offset + at]) for at in range(formal.attrs["size"]))
+      args.append(sliced)
+    flag = evaluator.graph(cond, args)[0][0]
+    return is_const(flag) and bool(flag.attrs["value"])
+  except _Dynamic:
+    return False
 
 
 def expand_unroll(stores: RangeGraph, *, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
