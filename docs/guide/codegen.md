@@ -686,13 +686,19 @@ C compilation time. Partial groups use guarded stores, and input and output
 arrays need no extra padding. Workspace capacity supports up to eight lanes,
 so changing the lane selection does not change the header's workspace size.
 
-`cpu="native"` selects `-march=native -mno-avx512f` on x86 or `-mcpu=native` on AArch64.
-AVX-512 stays off because GCC's AVX-512 code computed wrong values on AMD Zen 4 processors.
-`SCALY_AVX512=1` turns it back on for `native`, and `x86-64-v4` always includes it. Use them only
-on a processor known to run AVX-512 correctly.
-On a processor with AVX10, such as Intel Granite Rapids, `-mno-avx512f` cannot turn AVX-512 off,
-and GCC 14.3 and 15 warn on every `-march=native` build. When the default C compiler finds AVX10,
-`native` selects `-march=x86-64-v3 -mtune=native` instead.
+`cpu="native"` selects `-mcpu=native` on AArch64, and on x86-64 it probes CPUID
+once to decide whether AVX-512 is enabled by default. Allowlisted processors
+with native 512-bit execution (AMD Zen 5 desktop, server and Halo models, and
+Intel Ice Lake-SP, Sapphire Rapids, Emerald Rapids, Granite Rapids and Diamond
+Rapids, outside QEMU software emulation and with operating-system AVX-512 state
+active) use `-march=native`, or `-march=x86-64-v4 -mtune=native` when the CPU
+also reports 512-bit AVX10 (so GCC 14.3 and 15 do not warn on `-mavx10.1`). All
+other x86-64 processors keep AVX-512 off by default with `-march=native
+-mno-avx512f`, or `-march=x86-64-v3 -mtune=native` on an AVX10 host, avoiding
+AMD Zen 4's silent half-register merge bug as well as double-pumped 256-bit and
+downclocking AVX-512 parts. `SCALY_AVX512=1` forces AVX-512 on and
+`SCALY_AVX512=0` forces it off for `native`, and `x86-64-v4` always includes
+it. Use them only on a processor known to run AVX-512 correctly.
 The other named targets are `x86-64-v3`, `x86-64-v4`, and `apple-m4`.
 `module.recipe.cpu_flags` gives their matching flags.
 

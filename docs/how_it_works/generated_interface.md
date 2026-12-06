@@ -273,12 +273,15 @@ directory per key, each with `energy.c` and `libenergy.so`.
 
 ### The host recipe
 
-The JIT probes the compiler once per process with `cc -march=native -mno-avx512f -dM -E`
-and reads the target macros. On x86-64 it first builds and runs a small program that asks the
-processor whether it has AVX10, and with AVX10 it probes with `-march=x86-64-v3 -mtune=native`
-instead. The widest supported vector width becomes a
-fixed lane count, 4 with AVX2, and glibc vector math is selected on x86-64
-with glibc 2.35 or newer. On such a machine the rendered recipe reads:
+On x86-64 the JIT first builds and runs a small CPUID program once per process
+to read the processor family, model, AVX-512 and AVX10 support, operating-system
+register state and QEMU software-emulation signature. Allowlisted native 512-bit
+processors probe the compiler with `-march=native` (or `-march=x86-64-v4
+-mtune=native` under 512-bit AVX10), and all other x86-64 processors probe with
+`-march=native -mno-avx512f` (or `-march=x86-64-v3 -mtune=native` under AVX10)
+using `-dM -E` to read the target macros. The widest supported vector width becomes a
+fixed lane count, 8 with AVX-512 or 4 with AVX2, and glibc vector math is selected on x86-64
+with glibc 2.35 or newer. On an AVX2 host the rendered recipe reads:
 
 ```c
 /* Scaly build recipe
