@@ -375,11 +375,12 @@ class _Rangeify:
     Forward-mode seed groups map one stage's derivative body per group over the same windows.
     Interning makes the bodies' common primal nodes identical, so the merged body computes them once.
     A body with calls or loops runs its stages one at a time, so it is left alone: merging it would
-    take vector lanes from a sibling that had them.
+    take vector lanes from a sibling that had them. Other bodies the scheduler keeps scalar, such as
+    one with a max reduction or a wide stage store, are still merged and can cost a sibling its lanes.
     """
     groups: dict[tuple, dict[ConcreteFunction, list[Expr]]] = {}
     for e in fun.nodes:
-      if not is_map(e) or e in self.links:
+      if not is_map(e):
         continue
       callee = e.attrs["callee"]
       if not any(n.op in _CONTROL for n in self.normalize(callee).nodes):

@@ -524,3 +524,29 @@ def test_a_view_of_a_mapped_loop_reads_zero_outside_its_support(range_ir) -> Non
     return masked(x).block()
 
   np.testing.assert_array_equal(host(np.array([[np.inf, 1.0], [1.0, np.inf]])), [[0.0, 1.0], [1.0, 0.0]])
+
+
+def test_a_merged_pair_reading_another_merged_pair_computes_it_once() -> None:
+  @sc.function(sc.arg("x", 2), name="sin_scaled")
+  def scaled(x):
+    return (x[0].sin() * x).block()
+
+  @sc.function(sc.arg("x", 2), name="sin_shifted")
+  def moved(x):
+    return (x[0].sin() + x).block()
+
+  @sc.function(sc.arg("y", 2), name="exp_scaled")
+  def grown(y):
+    return (y[0].exp() * y).block()
+
+  @sc.function(sc.arg("y", 2), name="exp_shifted")
+  def shifted(y):
+    return (y[0].exp() + y).block()
+
+  @sc.function(sc.arg("z", (8, 2)), name="chained_pairs")
+  def chain(z: sc.Expr) -> sc.Expr:
+    a = sc.vmap(scaled, 8)(z)
+    return sc.vmap(grown, 8)(a) + sc.vmap(shifted, 8)(a) + sc.vmap(moved, 8)(z)
+
+  counts = executed(lower_function_range(chain))
+  assert (counts[ProgramOp.SIN], counts[ProgramOp.EXP]) == (8, 8)

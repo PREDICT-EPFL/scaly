@@ -14,7 +14,8 @@ uv run internal/notes/range_ir_seed_share_2026_12_07/summarize.py OUT_DIR
 ```
 
 `raw/` holds three runs, each with its run log, revisions and sweep CSVs. The revisions predate a
-rebase onto #607, which touched only tests.
+rebase onto #607, which touched only tests, and the fixes from review, which leave the C of all six
+NP-MPC cells byte-identical.
 
 ## Sharing alone (`raw/sharing`)
 
