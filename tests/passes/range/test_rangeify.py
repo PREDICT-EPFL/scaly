@@ -469,3 +469,58 @@ def test_a_mapped_body_with_a_call_leaves_its_sibling_vectorized() -> None:
   program = lower_function_range(two, vector_width=4)
   assert [n.op for n in walk_program(program) if n.op == ProgramOp.CALL] == [ProgramOp.CALL]
   assert sum(n.op == ProgramOp.FOR and bool(n.attrs.get("vector_mapped")) for n in walk_program(program)) == 1
+
+
+@sc.function(sc.arg("x"), name="sin_up")
+def _sin_up(x):
+  return x.sin() + 1
+
+
+@sc.function(sc.arg("x"), name="sin_down")
+def _sin_down(x):
+  return x.sin() - 1
+
+
+@needs_cc
+def test_merged_loops_over_a_print_run_it_once(capfd, isolated_cache, range_ir) -> None:
+  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("y", 2), sc.arg("z", 2)), name="printed_twice_over")
+  def host(x):
+    y = sc.print("ONCE {}", sc.vmap(_sin_up, 2)(x) + sc.vmap(_sin_down, 2)(x))
+    return y, sc.vmap(_sin_up, 2)(y) + sc.vmap(_sin_down, 2)(y)
+
+  x = np.array([0.3, -0.7])
+  y, z = host(x)
+  np.testing.assert_allclose(y, 2 * np.sin(x), rtol=1e-14)
+  np.testing.assert_allclose(z, 2 * np.sin(y), rtol=1e-14)
+  assert capfd.readouterr().out.count("ONCE") == 1
+
+
+def test_merged_loops_in_an_in_place_scan_keep_the_scatter_in_place() -> None:
+  size = 2**24 + 1
+
+  @sc.function(sc.arg("c", size), sc.arg("x", 2), outputs=sc.arg("c", size), name="bumped")
+  def step(c, x):
+    return sc.index_add(c, [0, 1], sc.vmap(_sin_up, 2)(x) + sc.vmap(_sin_down, 2)(x), mode="promise_in_bounds")
+
+  @sc.function(sc.arg("c", size), sc.arg("x", (2, 2)), outputs=sc.arg("c", size), name="bumps")
+  def host(c, x):
+    return sc.scan(step, c, (x,), length=2, in_place=(0,))[0]
+
+  lower_function_range(host)
+
+
+@needs_cc
+def test_a_view_of_a_mapped_loop_reads_zero_outside_its_support(range_ir) -> None:
+  @sc.function(sc.arg("x", 2), sc.arg("m", 2), name="multiply")
+  def multiply(x, m):
+    return x * m
+
+  @sc.function(sc.arg("x", (2, 2)), outputs=sc.arg("y", (2, 2)), name="masked")
+  def masked(x):
+    return sc.vmap(multiply, 2)(x, sc.const([[0.0, 1.0], [1.0, 0.0]]))
+
+  @sc.function(sc.arg("x", (2, 2)), outputs=sc.arg("y", (2, 2)), name="masked_host")
+  def host(x):
+    return masked(x).block()
+
+  np.testing.assert_array_equal(host(np.array([[np.inf, 1.0], [1.0, np.inf]])), [[0.0, 1.0], [1.0, 0.0]])

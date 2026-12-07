@@ -28,7 +28,7 @@ from ...ad.rules import ELEMENTWISE
 from ...function.concrete import ConcreteFunction
 from ...function.extern import _Extern
 from ...function.tree import flat_tree
-from ...ir.expr import OP_INFO, Expr, ExprOp, callees_of, invocation_key, is_map, substitute, topo
+from ...ir.expr import OP_INFO, Expr, ExprOp, callees_of, invocation_key, is_map, topo
 from ...ir.layout import DenseLayout, SparseLayout, sparse_layout
 from ...ir.program import ProgramOp
 from ...ir.range import (
@@ -386,7 +386,7 @@ class _Rangeify:
         op, _, args, attrs = invocation_key(e)
         key = op, args, attrs, e.lowering, callee._effective_lowering, tuple(map(id, callee.inputs))
         groups.setdefault(key, {}).setdefault(callee, []).append(e)
-    loops: dict[Expr, Expr] = {}
+    loops: dict[Expr, tuple[ConcreteFunction, int]] = {}
     for users in groups.values():
       bodies = {c: self.normalize(c) for c in users}
       parts: list[tuple[list[ConcreteFunction], set[Expr]]] = []
@@ -411,10 +411,21 @@ class _Rangeify:
         )
         offset = 0
         for c in members:
-          for e in users[c]:
-            loops[e] = Expr(e.op, e.args, e.type, attrs={**e.attrs, "callee": merged, "output": offset + e.attrs["output"]}, lowering=e.lowering)
+          loops.update((e, (merged, offset)) for e in users[c])
           offset += len(bodies[c].outputs)
-    return fun._replace(outputs=tuple(substitute(o, loops) for o in fun.outputs)) if loops else fun
+    if not loops:
+      return fun
+    # Rebuilt in order, so a loop's arguments and the links see every other replacement.
+    rebuilt: dict[Expr, Expr] = {}
+    for e in topo(fun.outputs):
+      args = tuple(rebuilt[a] for a in e.args)
+      if e in loops:
+        merged, offset = loops[e]
+        rebuilt[e] = Expr(e.op, args, e.type, attrs={**e.attrs, "callee": merged, "output": offset + e.attrs["output"]}, lowering=e.lowering)
+      else:
+        rebuilt[e] = e if args == e.args else Expr(e.op, args, e.type, e.name, e.value, dict(e.attrs), e.lowering)
+    self.links = frozenset(rebuilt.get(link, link) for link in self.links)
+    return fun._replace(outputs=tuple(rebuilt[o] for o in fun.outputs))
 
   def effectful(self, node: Expr) -> bool:
     if node.op in (ExprOp.PRINT, ExprOp.EXTERN):
@@ -951,7 +962,11 @@ class _Rangeify:
       if node in self.held:
         free, (entries,) = self.tabulate((position,), "a staged value")
         position = from_box(np.searchsorted(self.held[node][1], entries), free)
-      return index(staged, position)
+      value = index(staged, position)
+      # A loop or call may leave values outside its support, which views of it would expose.
+      if self.scalarize and node.op in _CONTROL and (valid := self.support_mask(node, coords)) is not None:
+        return alu(ProgramOp.SELECT, valid, value, const(0, node.type.dtype))
+      return value
     return self.values[node, coords]
 
   def reader(self, node: Expr) -> Reader:
