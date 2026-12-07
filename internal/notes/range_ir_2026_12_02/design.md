@@ -124,9 +124,10 @@ Expr (ir/expr.py, ad/, linalg/, solvers/)
   ▼  4. inline_stores           (honest cost-based private store inlining vs materialization)
   ▼  5. scalarize               (unified decide + expand UNROLL with zero-folding, CSE, and lazy
   │                              static carried-loop partial evaluation — before vector scheduling)
-  ▼  6. schedule                (vector axis selection, then one store rewrite for remaining
-  │                              divisor splits, adjacent store pairing, contractions and
-  │                              operand staging)
+  ▼  6. schedule                (local non-transitive vectorization, top-down outer Mapped lanes,
+  │                              unit-stride axis choice, then one rewrite for remaining divisor
+  │                              splits, unified 2-case contractions, amortized operand staging,
+  │                              loaded-bound/dense partial accumulators)
   ▼  7. bufferize               (STORE → BUFFER/STORE, destination passing, in-place reuse,
   │                              vector-aware chunk scoping)
   ▼

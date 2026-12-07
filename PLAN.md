@@ -32,7 +32,8 @@ checked by reading the diff; "Same output" by `tests/test_c_snapshot.py` (defaul
 Range IR suite at 1, 4 and 8 lanes (`pytest --range-ir --vector-width W`), the equivalence gate, and
 the Unbumpercars C=8 Hessian measured with `benchmark-study` against 352.3 µs on la015.
 `test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split` calls `schedule` directly on a
-hand-built graph to pin invariant placement; part 3 moves it to the pass that now owns it.
+hand-built graph to pin invariant placement; part 3 lowers a traced function instead, so the
+test now covers rangeify's point count while still asserting what `schedule` produces.
 
 ## Decisions
 
