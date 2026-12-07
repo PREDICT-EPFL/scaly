@@ -23,6 +23,11 @@ issues the maintainer approved in the checklist. In the main checkout, ask befor
 2. **Check the code and the tracker.** For each result the discussion wants:
    - read the code it will change, and run each example's input on main, so that "what happens
      today" in the issue is observed and not guessed
+   - when the issue names the cause of a slowdown, an operation gap or a memory cost, or the pass
+     that fixes it, show that the cause accounts for most of the gap on every cell the issue
+     pins: a runnable check on main, such as an operation count after each pass, a count of the
+     work the fix removes, or a prototype that closes the gap. Reproducing the slowdown is not
+     such a check. Without one, the issue states the measured symptom and leaves the cause open.
    - search the open issues for ones it covers, overlaps or depends on
    - list the open pull requests, drafts included, that touch the same code
 3. **Draft the examples.** Where the Python a user writes or the C the compiler generates is a

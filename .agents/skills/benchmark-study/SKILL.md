@@ -64,7 +64,13 @@ rerun. Do not restart the whole grid on your own.
    after a failure, and compare them with the previous study in
    [the comparison history](../../../internal/notes/benchmark_comparison_history.md).
 3. Explain every number you act on. A large coefficient of variation is a measurement problem to
-   rerun, not a result. Say which conclusions were measured and which are inferred.
+   rerun, not a result. Say which conclusions were measured and which are inferred. Call a cause
+   verified only when a measurement breaks the gap down (a profile, an operation count after each
+   pass, exact byte accounting) or a change removes it (a prototype fix, C rewritten by hand). A
+   cause read from function names, loop structure or a summary column such as dispatch
+   arithmetic is a hypothesis, and the study labels it so. Each slow cell carries its own
+   evidence and does not inherit a similar cell's cause. Issues that follow from the study are
+   written with `record-decisions`.
 4. Keep any analysis beyond `report` as a tracked script in `internal/notes/perf_<date>/` with a
    short README, as the earlier investigations do.
 
