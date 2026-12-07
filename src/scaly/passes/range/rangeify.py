@@ -2,7 +2,7 @@
 
 Each output asks for its expression at fresh output ranges. Walking the graph from the outputs, a
 node whose consumers all ask for it at the same coordinates is computed inside them. Nontrivial
-work read under additional loop axes, at different coordinates, or at coordinates known only at
+work read repeatedly, at different coordinates, or at coordinates known only at
 run time is staged on its demanded domain and its consumers index the store. An op's rule turns
 the coordinates it is asked at into its operands' coordinates: movement and gathers transform
 them, reductions and products add ``REDUCE`` ranges, and a static scatter read at static
@@ -64,6 +64,7 @@ from .symbolic import (
   bounds,
   box_of,
   box_position,
+  divisor_width,
   flat,
   from_box,
   is_table,
@@ -213,6 +214,20 @@ class _Rangeify:
       requests.setdefault(node, []).append(coords)
       enclosing[node, coords] = enclosing.get((node, coords), frozenset()) | axes
 
+    def multiplied(coords: Coords, axes: frozenset[RangeNode]) -> bool:
+      used = frozenset().union(*map(ranges, coords))
+      if any(length(domain_of(r)) not in (0, 1) for r in axes - used):
+        return True
+      trips = tuple(length(domain_of(r)) for r in axes)
+      if None in trips:
+        return False
+      spans = tuple(bounds(c) for c in coords)
+      repeated = all(math.isfinite(lo) and math.isfinite(hi) for lo, hi in spans) and math.prod(n for n in trips if n is not None) > math.prod(
+        hi - lo + 1 for lo, hi in spans
+      )
+      # Join coordinates are clamped outside the arm that reads them.
+      return repeated and not any(c.op in (ProgramOp.MINIMUM, ProgramOp.MAXIMUM) for c in toposort(coords))
+
     writes = []
     for name, expr, layout in zip(names, exprs, layouts, strict=True):
       ranges_, coords, position = self.output_domain(expr, layout)
@@ -229,12 +244,7 @@ class _Rangeify:
           ask(arg, WHOLE, frozenset())
         continue
       # A view costs nothing to recompute, so each request plans it afresh rather than staging it.
-      # Work read again under loop axes its coordinates do not use is staged unless it is index
-      # arithmetic or one cheap operation on leaves.
-      multiplied = any(
-        any(length(domain_of(r)) not in (0, 1) for r in enclosing[node, c] - frozenset().union(*map(ranges, c))) for c in asked if c is not None
-      )
-      repeated = multiplied and not _reindexes(node) and not self.trivial(node)
+      repeated = not _reindexes(node) and any(multiplied(c, enclosing[node, c]) for c in asked if c is not None) and not self.trivial(node)
       if WHOLE in asked or (len(asked) > 1 or len(requests[node]) > 1 and not node.shape) and not _is_view(node) or repeated:
         asked, self.staged[node] = [self.demand(node, asked)], None
       self.plans[node] = {coords: self.plan(node, coords) for coords in asked if coords is not None}
@@ -571,7 +581,7 @@ class _Rangeify:
     return replace_ranges(node, mapping, simplify_changed=self.simplify)
 
   def split(self, node: RangeNode) -> RangeNode:
-    """Compress a store's static index maps into tiled nests, branch regions and affine pieces.
+    """Compress static index maps and split flat loops over constant quotients and remainders.
 
     A static selection groups its points by branch, so inactive reads disappear before their maps
     are compressed. Reordering these independent stores preserves each scalar expression's order.
@@ -590,9 +600,9 @@ class _Rangeify:
       return node
     if dest.op == RangeOp.PARAM and dest.attrs["kind"] == "private" and value.op == RangeOp.INDEX:
       return node
-    scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args)
+    store_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args)
     pointers = []
-    for reduction in scalar_nodes:
+    for reduction in store_nodes:
       if reduction.op != RangeOp.REDUCE:
         continue
       for q in reduction.args[2:]:
@@ -707,9 +717,9 @@ class _Rangeify:
             else:
               out = write_piece(out, r, const(int(entries[0])), (), mapping)
           return out
-      data = [a.astype(np.int64) for a in tabulate(atoms, (r,), (n,))]
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
         continue
+      data = [a.astype(np.int64) for a in tabulate(atoms, (r,), (n,))]
       if (tile := periodic(np.stack(data))) is not None and tile[2] > 1 and tile[1] - tile[0] >= n * 0.75:
         start, stop, width = tile
         out = dest
@@ -742,6 +752,13 @@ class _Rangeify:
         else:
           out = write_piece(out, r, const(start), (), {})
       return out
+    if value.op != RangeOp.INDEX:
+      for r in loops:
+        if isinstance(domain := domain_of(r), Dense) and (width := divisor_width(r, domain.length, store_nodes)) is not None:
+          tiles = domain.length // width
+          if max(tiles, width) >= 4:
+            outer, inner = self.range(Dense(tiles)), self.range(Dense(width))
+            return write_piece(dest, r, outer * width + inner, (outer, inner), {})
     return node
 
   # --- coordinates ---------------------------------------------------------------------------
