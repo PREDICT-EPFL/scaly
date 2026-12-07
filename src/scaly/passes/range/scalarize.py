@@ -132,7 +132,7 @@ def _fold(node: RangeNode, *, strict: bool = False, memo: dict[RangeNode, RangeN
 
 
 class _Evaluator:
-  """Evaluate static addresses while keeping runtime values as shared scalar expressions."""
+  """Partially evaluate scalar expressions and the arrays they read."""
 
   def __init__(
     self,
@@ -141,12 +141,16 @@ class _Evaluator:
     strict: bool = False,
     bindings: dict[RangeNode, _Buffer] | None = None,
     templates: Callable[[str], RangeGraph] | None = None,
+    store_buffer: Callable[[RangeNode], _Buffer | None] = lambda _: None,
+    has_unroll: Callable[[RangeNode], bool] = lambda _: False,
+    simplified: dict[RangeNode, RangeNode] | None = None,
   ) -> None:
     self.budget, self.strict = budget, strict
     self.templates = templates
     self.arrays = dict(bindings or {})
     self.controls: dict[str, dict[int, _Buffer]] = {}
-    self.simplified: dict[RangeNode, RangeNode] = {}
+    self.store_buffer, self.has_unroll = store_buffer, has_unroll
+    self.simplified = {} if simplified is None else simplified
     self.scalars: dict[RangeNode, RangeNode] = {}
     self.checked: set[RangeGraph] = set()
 
@@ -156,63 +160,106 @@ class _Evaluator:
       raise _Dynamic
     return int(value.attrs["value"])
 
-  def points(self, loops: Sequence[RangeNode], env: dict[RangeNode, RangeNode]):
+  def points(
+    self,
+    loops: Sequence[RangeNode],
+    env: dict[RangeNode, RangeNode],
+    node: RangeNode | None = None,
+    auto: bool = False,
+    kept: tuple[RangeNode, ...] = (),
+  ):
     if not loops:
-      yield env
+      yield env, kept
       return
-    r, *rest = loops
+    axis, *rest = loops
+    r = axis if node is None else substitute(axis, env)
+    if node is not None:
+      explicit = axis.attrs["axis_type"] == AxisType.UNROLL
+      expand = (auto or explicit) and _can_expand(r)
+      if explicit:
+        # An ordered reduction cannot move an unrolled axis outside a rolled one.
+        expand = expand and not (kept and node.op == RangeOp.REDUCE and node.attrs.get("ordered")) and not any(ranges(a) for a in r.args)
+      if not expand:
+        if explicit:
+          axis_type = AxisType.LOOP if node.op == RangeOp.STORE else AxisType.REDUCE
+          r = RangeNode(r.op, r.args, {**r.attrs, "axis_type": axis_type}, dtype=r.dtype)
+        yield from self.points(rest, {**env, axis: r}, node, auto, (*kept, r))
+        return
     domain = domain_of(r)
     if isinstance(domain, Compressed):
-      at = self.integer(r.args[0], env)
+      at = self.integer(r.args[0], env if node is None else {})
       start, stop = domain.ptr[at : at + 2]
     else:
       start, stop = 0, length(domain)
       assert stop is not None
       if isinstance(domain, Carried) and r.args:
-        stop = min(stop, max(0, self.integer(r.args[0], env)))
+        stop = min(stop, max(0, self.integer(r.args[0], env if node is None else {})))
     self.budget.charge(stop - start)
     for at in range(start, stop):
-      yield from self.points(rest, {**env, r: const(at, r.dtype)})
+      yield from self.points(rest, {**env, axis: const(at, r.dtype)}, node, auto, kept)
 
-  def value(self, node: RangeNode, env: dict[RangeNode, RangeNode]) -> RangeNode:
-    memo = dict(env) if env else self.scalars
+  def reduce(self, node: RangeNode, env: dict[RangeNode, RangeNode], auto: bool | None) -> RangeNode:
+    if auto is not None and env:
+      node, env = replace_ranges(node, env), {}
+    start, body, *loops = node.args
+    if auto is not None:
+      auto = auto and all(map(_can_expand, loops))
+      if not auto and not any(r.attrs["axis_type"] == AxisType.UNROLL for r in loops):
+        operands = tuple(self.value(a, env, False) if self.has_unroll(a) else a for a in (start, body))
+        return rebuild(node, (*operands, *loops))
+    result = self.value(start, env, auto) if auto is None or self.has_unroll(start) else start
+    op = _REDUCTION_OPS[node.attrs["kind"]]
+    memo = self.simplified if auto is None else None
+    for bindings, kept in self.points(loops, env, node if auto is not None else None, bool(auto)):
+      term = self.value(body, bindings, auto)
+      result = rebuild(node, (result, term, *kept)) if kept else _fold(alu(op, result, term), strict=self.strict, memo=memo)
+    return result
+
+  def value(self, node: RangeNode, env: dict[RangeNode, RangeNode], auto: bool | None = None) -> RangeNode:
+    # None requires static axes. A Boolean permits rolled axes and controls automatic expansion.
+    keep_ranges = auto is not None
+    memo = dict(env) if env or keep_ranges else self.scalars
     pending = [node]
     while pending:
       n = pending[-1]
       if n in memo:
         pending.pop()
         continue
-      if n.op == RangeOp.RANGE:
+      if n.op == RangeOp.RANGE and not keep_ranges:
         raise _Dynamic
-      args = n.args[1:] if n.op == RangeOp.INDEX else () if n.op == RangeOp.REDUCE else n.args
-      if n.op == ProgramOp.SELECT and n.args[0] in memo and is_const(memo[n.args[0]]):
-        args = (n.args[1 if memo[n.args[0]].attrs["value"] else 2],)
-      missing = [a for a in args if a not in memo]
-      if missing:
-        pending.extend(reversed(missing[:1] if n.op == ProgramOp.SELECT else missing))
+      args = () if n.op == RangeOp.REDUCE else scalar_args(n)
+      if not keep_ranges and n.op == ProgramOp.SELECT:
+        condition = memo.get(args[0])
+        if condition is None:
+          args = args[:1]
+        elif is_const(condition):
+          args = (args[1 if condition.attrs["value"] else 2],)
+      for a in args:
+        if a not in memo:
+          pending.append(a)
+          break
+      if pending[-1] is not n:
         continue
       pending.pop()
       if n.op == RangeOp.INDEX:
-        source, at = n.args[0], memo[n.args[1]]
-        if is_table(source):
-          result = _fold(index(source, at), memo=self.simplified)
-        elif is_const(at):
-          result = self.array(source)[int(at.attrs["value"])]
-        elif source.op == RangeOp.PARAM and source.attrs["kind"] == "input" and source not in self.arrays:
-          result = index(source, at)
+        source, at = n.args[0], memo[args[0]]
+        if is_const(at) and not is_table(source):
+          buffer = self.store_buffer(source) if keep_ranges else self.array(source)
+          result = buffer[int(at.attrs["value"])] if buffer is not None else index(source, at)
+        elif keep_ranges or is_table(source) or source.op == RangeOp.PARAM and source.attrs["kind"] == "input" and source not in self.arrays:
+          result = _fold(index(source, at))
         else:
           raise _Dynamic
       elif n.op == RangeOp.REDUCE:
-        result = self.value(n.args[0], env)
-        op = _REDUCTION_OPS[n.attrs["kind"]]
-        for point in self.points(n.args[2:], env):
-          result = _fold(alu(op, result, self.value(n.args[1], point)), strict=self.strict, memo=self.simplified)
+        result = self.reduce(n, env, auto)
       elif n.op == ProgramOp.SELECT and len(args) == 1:
         result = memo[args[0]]
       elif n.op == RangeOp.CONST:
         result = n
       else:
-        result = _fold(RangeNode(n.op, tuple(memo[a] for a in args), n.attrs, dtype=n.dtype), strict=self.strict, memo=self.simplified)
+        operands = tuple(memo[a] for a in args)
+        rebuilt = rebuild(n, operands) if keep_ranges else RangeNode(n.op, operands, n.attrs, dtype=n.dtype)
+        result = _fold(rebuilt, strict=self.strict, memo=self.simplified)
       memo[n] = result
     return memo[node]
 
@@ -259,7 +306,7 @@ class _Evaluator:
 
   def write(self, buffer: _Buffer, node: RangeNode, combine: ProgramOp | None = None, *, skip_negative: bool = False) -> None:
     _, position, body, *axes = node.args
-    for env in self.points(axes, {}):
+    for env, _ in self.points(axes, {}):
       self.budget.charge(1)
       at = self.integer(position, env)
       if skip_negative and at < 0:
@@ -548,6 +595,9 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         sources[source] = _Buffer(lambda at: read(source, at))
       return sources[source]
 
+    def store_buffer(source: RangeNode) -> _Buffer | None:
+      return input_buffer(source) if source.op == RangeOp.STORE and source not in protected else None
+
     def evaluator(limit: _Budget, inputs: Sequence[RangeNode], *, strict: bool = False) -> _Evaluator:
       def external_value(source: RangeNode, at: int) -> RangeNode:
         value = input_buffer(source)[at]
@@ -577,81 +627,26 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       known[dest] = array
       return dest
 
-    def expand(node: RangeNode, budget: _Budget, auto: bool) -> RangeNode:
-      args, offset = node.args, 3 if node.op == RangeOp.STORE else 2
-      loops = args[offset:]
-      result = args[0]
-      if offset == 2 and has_unroll(result):
-        result = fold_value(result, {}, budget, auto)
-      points = _Evaluator(budget).points
-      written = _Buffer(input_buffer(result)) if offset == 3 else None
-      fully_written = written is not None
-
-      def points_kept(rest: Sequence[RangeNode], bindings: dict[RangeNode, RangeNode], kept: tuple[RangeNode, ...]):
-        if not rest:
-          yield bindings, kept
-          return
-        r, *tail = rest
-        moved = substitute(r, bindings)
-        explicit = r.attrs["axis_type"] == AxisType.UNROLL
-        can_expand = _can_expand(moved)
-        if explicit:
-          # An ordered reduction cannot move an unrolled axis outside a rolled one.
-          can_expand = can_expand and not (kept and offset == 2 and node.attrs.get("ordered")) and not any(ranges(a) for a in moved.args)
-        if (explicit or auto) and can_expand:
-          for point in points((moved,), {}):
-            yield from points_kept(tail, {**bindings, r: point[moved]}, kept)
+    def expand_store(node: RangeNode, partial: _Evaluator, auto: bool) -> RangeNode:
+      dest, at, value, *loops = node.args
+      result = dest
+      written = _Buffer(input_buffer(dest))
+      for bindings, kept in partial.points(loops, {}, node, auto):
+        body = partial.value(value, bindings, auto)
+        position = partial.value(at, bindings, False) if has_unroll(at) else substitute(at, bindings)
+        partial.budget.use(1)
+        partial.budget.spend(position)
+        partial.budget.spend(body)
+        result = rebuild(node, (result, position, body, *kept))
+        if written is not None and not kept and is_const(position):
+          written[int(position.attrs["value"])] = body
         else:
-          if explicit:
-            axis_type = AxisType.LOOP if offset == 3 else AxisType.REDUCE
-            moved = RangeNode(moved.op, moved.args, {**moved.attrs, "axis_type": axis_type}, dtype=moved.dtype)
-          yield from points_kept(tail, {**bindings, r: moved}, (*kept, moved))
-
-      for bindings, kept in points_kept(loops, {}, ()):
-        body = fold_value(args[offset - 1], bindings, budget, auto)
-        if offset == 3:
-          position = fold_value(args[1], bindings, budget, False) if has_unroll(args[1]) else substitute(args[1], bindings)
-          budget.use(1)
-          budget.spend(position)
-          budget.spend(body)
-          result = RangeNode(node.op, (result, position, body, *kept), node.attrs, dtype=node.dtype)
-          if written is not None and not kept and is_const(position):
-            written[int(position.attrs["value"])] = body
-          else:
-            fully_written = False
-        elif kept:
-          result = rebuild(node, (result, body, *kept))
-        else:
-          op = _REDUCTION_OPS[node.attrs["kind"]]
-          result = _fold(alu(op, result, body))
-      if offset == 3 and result is args[0]:
-        result = _empty_store(result, loops[0])
-      if fully_written and written is not None:
+          written = None
+      if result is dest:
+        result = _empty_store(dest, loops[0])
+      if written is not None:
         scalar_stores[result] = written
       return result
-
-    def fold_value(node: RangeNode, env: dict[RangeNode, RangeNode], budget: _Budget, auto: bool) -> RangeNode:
-      memo = dict(env)
-      below = lambda n: () if n.op == RangeOp.REDUCE else scalar_args(n)
-      for n in toposort((node,), below, done=memo):
-        if n.op == RangeOp.REDUCE:
-          result = replace_ranges(n, env) if env else n
-          start, body, *loops = result.args
-          expand_all = auto and all(map(_can_expand, loops))
-          if expand_all or any(r.attrs["axis_type"] == AxisType.UNROLL for r in loops):
-            result = expand(result, budget, expand_all)
-          elif has_unroll(result):
-            operands = tuple(fold_value(a, {}, budget, False) if has_unroll(a) else a for a in (start, body))
-            result = rebuild(result, (*operands, *loops))
-        elif n.op == RangeOp.INDEX:
-          source, at = n.args[0], memo[n.args[1]]
-          result = _fold(index(source, at))
-          if is_const(at) and source.op == RangeOp.STORE and source not in protected:
-            result = input_buffer(source)[int(at.attrs["value"])]
-        else:
-          result = _fold(rebuild(n, tuple(memo[a] for a in n.args)), memo=simplify_memo)
-        memo[n] = result
-      return memo[node]
 
     for node in nodes:
       args = tuple(rewritten[a] for a in node.args)
@@ -732,13 +727,14 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         if auto or explicit:
           if explicit:
             budget = _Budget(None, work=None)
+          partial = _Evaluator(budget, store_buffer=store_buffer, has_unroll=has_unroll, simplified=simplify_memo)
           try:
             if loops and (auto or explicit_store):
-              result = expand(result, budget, auto)
+              result = expand_store(result, partial, auto)
             else:
-              body = fold_value(value, {}, budget, auto)
+              body = partial.value(value, {}, auto)
               if has_unroll(position):
-                position = fold_value(position, {}, budget, False)
+                position = partial.value(position, {}, False)
               result = rebuild(result, (dest, position, body, *loops))
               budget.spend(body)
             if not explicit:
