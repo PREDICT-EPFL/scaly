@@ -38,7 +38,9 @@ compiler argument, not a space-separated list of flags. Scaly also adds
 x86-64 flags below). With Clang on x86-64 it adds `-mno-gather -mno-scatter`
 when that Clang accepts them, and with `zig cc` the same setting as CPU
 features, because vector gather loads made the generated matrix-vector loops
-slower than scalar code.
+slower than scalar code. With Clang 17 or 18, other than Apple Clang, it also adds
+`-fno-slp-vectorize`, because their vectorizer for straight-line code miscompiles some generated
+code.
 
 On x86-64, Scaly probes CPUID once to choose whether native builds enable
 AVX-512 and 8 lanes:

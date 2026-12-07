@@ -135,6 +135,11 @@ it on Linux and macOS, as [Installation](installation.md#compiler-selection)
 explains. With the `zig-bin` package, `uv run zig cc` takes the place of `cc` in
 these commands.
 
+Clang 17 and 18, the Clang of Ubuntu 24.04 among them, miscompile some generated
+code when they vectorize straight-line code. Add `-fno-slp-vectorize` when
+compiling exported files with them, as Scaly does for its own builds. Apple
+Clang, GCC and other Clang versions need no extra flag.
+
 ### The pointer entry
 
 The typed entry expects pointers to the structs in the header. To pass
