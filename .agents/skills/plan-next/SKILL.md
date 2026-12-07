@@ -33,7 +33,9 @@ The tracker can be wrong. For each issue that looks ready:
 - **Is it already done?** Search main for the change. Before proposing to close an issue, run the
   check the issue names and report what it showed.
 - **Is it still true?** Run an example's input on main. If "what happens today" has changed, say
-  so and propose the edit.
+  so and propose the edit. For an issue that names a cause, check the cause, not only the symptom:
+  reproducing the slowdown does not show that the named cause produces it. When main already seems
+  to do what the issue says is missing, find out what it does before starting the issue.
 - **Is the failure real?** For a CI failure, read the run history. Waiting for the next nightly
   is a valid proposal.
 - **Does it wait on a maintainer?** An issue with a `needs:examples` or `needs:decision` label
