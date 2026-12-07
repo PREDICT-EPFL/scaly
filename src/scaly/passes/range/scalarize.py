@@ -729,9 +729,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           and (bool(loops) or any(n.op == RangeOp.REDUCE for n in scalar))
         )
         auto = auto and (forced or not any(s.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP} for s in reads))
-        fits = forced or _store_cost(position, value, loops) <= remaining
-        exhausted |= auto and not fits
-        auto = auto and fits
+        if auto and not forced and _store_cost(position, value, loops) > remaining:
+          auto, exhausted = False, exhausted or not explicit
         if auto or explicit:
           if explicit:
             budget = _Budget(None, work=None)

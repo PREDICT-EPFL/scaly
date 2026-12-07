@@ -306,6 +306,15 @@ def test_a_stage_that_runs_out_of_budget_stays_rolled(monkeypatch) -> None:
   assert [multiplies(budget) for budget in (1, 200, 300, 4096)] == [192] * 4
 
 
+def test_an_explicit_unroll_over_the_budget_keeps_its_producer_expanded() -> None:
+  x, y, t = (r.param(name, 4, dtypes.float64, kind) for name, kind in (("x", "input"), ("y", "output"), ("t", "private")))
+  i, j = r.range_(0, r.Dense(4)), r.range_(1, r.Dense(4), axis_type=r.AxisType.UNROLL)
+  square = r.store(t, i, r.index(x, i) * r.index(x, i), (i,))
+  root = r.store(y, j, r.index(square, 0) + r.index(x, j), (j,))
+  expanded = scalarize(r.RangeGraph((x,), (y,), (root,)), ScheduleTarget(scalarize_budget=16))
+  assert not any(n.op == r.RangeOp.STORE and n.args[3:] for n in r.toposort(expanded.roots))
+
+
 def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   branches = []
   for i in range(5):
