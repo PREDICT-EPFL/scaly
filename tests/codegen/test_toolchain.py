@@ -232,6 +232,27 @@ def test_no_gather_flags_target_clang_on_x86(monkeypatch, command, macros: str, 
   toolchain.no_gather_flags.cache_clear()
 
 
+@pytest.mark.parametrize(
+  "macros,expected",
+  [
+    ("#define __GNUC__ 13\n", ()),
+    ("#define __clang__ 1\n#define __clang_major__ 16\n", ()),
+    ("#define __clang__ 1\n#define __clang_major__ 17\n", ("-fno-slp-vectorize",)),
+    ("#define __clang__ 1\n#define __clang_major__ 18\n", ("-fno-slp-vectorize",)),
+    ("#define __clang__ 1\n#define __clang_major__ 19\n", ()),
+    ("#define __clang__ 1\n#define __clang_major__ 17\n#define __apple_build_version__ 17000013\n", ()),
+  ],
+  ids=["gcc", "clang-16", "clang-17", "clang-18", "clang-19", "apple-clang-17"],
+)
+def test_no_slp_flags_target_llvm_17_and_18(monkeypatch, macros: str, expected) -> None:
+  from scaly.codegen import toolchain
+
+  toolchain.no_slp_flags.cache_clear()
+  monkeypatch.setattr(toolchain, "_native_macros", lambda command: macros)
+  assert toolchain.no_slp_flags(("cc",)) == expected
+  toolchain.no_slp_flags.cache_clear()
+
+
 def _make_host_cpu(cpu_spec):
   from scaly.codegen import toolchain
 

@@ -66,6 +66,7 @@ from .toolchain import (
   find_c_compiler,
   native_recipe,
   no_gather_flags,
+  no_slp_flags,
   vector_libm_flags,
 )
 from ..utils.env import ToolchainError, env, shared_lib_ext, shared_lib_flag
@@ -319,6 +320,7 @@ def _compile_command(
     *compiler,
     *compile_flags(recipe),
     *no_gather_flags(compiler),
+    *no_slp_flags(compiler),
     *vector_libm_flags(compiler, recipe.vector_libm),
     "-fPIC",
     shared_lib_flag(),
