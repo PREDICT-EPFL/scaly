@@ -5449,6 +5449,7 @@ tests/passes/range/test_scalarize.py::test_cond_uses_the_callers_budget_and_keep
 tests/passes/range/test_scalarize.py::test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled[carried]
 tests/passes/range/test_scalarize.py::test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled[small]
 tests/passes/range/test_scalarize.py::test_index_folding_keeps_a_loaded_reduction_range_bound
+tests/passes/range/test_scalarize.py::test_mapped_vectorization_preserves_the_scalarization_growth_cap
 tests/passes/range/test_scalarize.py::test_nested_graphs_share_the_expansion_growth_limit
 tests/passes/range/test_scalarize.py::test_scalarization_leaves_over_budget_stores_rolled
 tests/passes/range/test_scalarize.py::test_scalarize_leaves_only_rolled_ranges_for_schedule
@@ -5458,7 +5459,6 @@ tests/passes/range/test_scalarize.py::test_sparse_factors_and_substitutions_shar
 tests/passes/range/test_scalarize.py::test_sparse_factors_and_substitutions_share_the_budget_boundary[sym-10-15]
 tests/passes/range/test_scalarize.py::test_sparse_stage_substitutions_stay_straight_line_at_every_horizon
 tests/passes/range/test_scalarize.py::test_the_budget_counts_reduction_work_at_every_output_point
-tests/passes/range/test_scalarize.py::test_the_growth_cap_rejects_a_mapped_body_before_vector_selection
 tests/passes/range/test_schedule.py::test_a_dot_inside_a_reduction_runs_once_per_point
 tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-1]
 tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-4]
@@ -5584,6 +5584,10 @@ tests/passes/range/test_vectorize.py::test_mapped_call_stages_input_with_int32_v
 tests/passes/range/test_vectorize.py::test_mapped_call_stages_input_with_int32_view_index[2-gnu]
 tests/passes/range/test_vectorize.py::test_mapped_call_stages_input_with_int32_view_index[4-c]
 tests/passes/range/test_vectorize.py::test_mapped_call_stages_input_with_int32_view_index[4-gnu]
+tests/passes/range/test_vectorize.py::test_mapped_join_with_inner_index_predicate_vectorizes[concat-c]
+tests/passes/range/test_vectorize.py::test_mapped_join_with_inner_index_predicate_vectorizes[concat-gnu]
+tests/passes/range/test_vectorize.py::test_mapped_join_with_inner_index_predicate_vectorizes[stack-c]
+tests/passes/range/test_vectorize.py::test_mapped_join_with_inner_index_predicate_vectorizes[stack-gnu]
 tests/passes/range/test_vectorize.py::test_mapped_matvec_matches_numpy_and_keeps_each_rows_sum_order[c-65-1-plain]
 tests/passes/range/test_vectorize.py::test_mapped_matvec_matches_numpy_and_keeps_each_rows_sum_order[c-65-4-plain]
 tests/passes/range/test_vectorize.py::test_mapped_matvec_matches_numpy_and_keeps_each_rows_sum_order[gnu-65-auto-bias]
@@ -5597,6 +5601,7 @@ tests/passes/range/test_vectorize.py::test_mapped_matvec_widens_the_batch_under_
 tests/passes/range/test_vectorize.py::test_mapped_matvec_widens_the_batch_under_the_ordered_reduction[plain-8]
 tests/passes/range/test_vectorize.py::test_mapped_matvec_widens_the_batch_under_the_ordered_reduction[plain-auto]
 tests/passes/range/test_vectorize.py::test_mapped_matvec_widens_the_batch_under_the_ordered_reduction[tanh-4]
+tests/passes/range/test_vectorize.py::test_mapped_select_with_stage_index_predicate_stays_scalar
 tests/passes/range/test_vectorize.py::test_nested_slice_and_broadcast_with_lanes_match_numpy[equal-c-2]
 tests/passes/range/test_vectorize.py::test_nested_slice_and_broadcast_with_lanes_match_numpy[equal-c-4]
 tests/passes/range/test_vectorize.py::test_nested_slice_and_broadcast_with_lanes_match_numpy[equal-c-8]

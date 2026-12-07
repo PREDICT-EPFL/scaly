@@ -385,13 +385,11 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
       for n in predicates
     )
 
-  def constant_predicate(node: RangeNode) -> bool:
-    return all(
-      isinstance(n.op, ProgramOp) or n.op == RangeOp.CONST or n.op == RangeOp.INDEX and n.args[0].op == RangeOp.CONST for n in local(node)
-    ) and static(node)
+  def constant_predicate(node: RangeNode, mapped_body: bool) -> bool:
+    return static(node) and (mapped_body or not ranges(node))
 
   @cache
-  def eligible(value: RangeNode) -> bool:
+  def eligible(value: RangeNode, *, mapped_body: bool = False) -> bool:
     pending, seen = [(value, False)], set()
     while pending:
       n, predicate = pending.pop()
@@ -406,7 +404,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         or not n.dtype.is_floating
         and not predicate
         and any(a.dtype.is_floating for a in n.args)
-        and not constant_predicate(n)
+        and not constant_predicate(n, mapped_body)
         or n.op == RangeOp.REDUCE
         and n.attrs["kind"] in {"max", "min"}
       ):
@@ -414,7 +412,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
       if n.op == ProgramOp.SELECT and n.dtype.is_floating:
         condition = n.args[0]
         predicate = blendable(condition)
-        if not predicate and not constant_predicate(condition):
+        if not predicate and not constant_predicate(condition, mapped_body):
           return False
         pending.append((condition, predicate and isinstance(condition.op, ProgramOp)))
         pending.extend((a, False) for a in n.args[1:])
@@ -482,7 +480,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
     if (
       any(n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.SCATTER_ADD) for n in nodes)
       or any(isinstance(domain_of(r), (Compressed, Carried)) for n in nodes if n.op == RangeOp.REDUCE for r in n.args[2:])
-      or any(not eligible(s.args[2]) for s in stores)
+      or any(not eligible(s.args[2], mapped_body=True) for s in stores)
       or len({n.dtype for n in nodes if n.dtype.is_floating}) != 1
       or any(not buf.dtype.is_floating for buf in g.outputs)
     ):
