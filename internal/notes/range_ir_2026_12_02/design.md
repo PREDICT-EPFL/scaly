@@ -119,15 +119,14 @@ Expr (ir/expr.py, ad/, linalg/, solvers/)
   ▼  2. rangeify                (reverse-toposort range propagation, relational scatter-gather
   │                              pullback, multi-consumer + loop-multiplicative staging, exact
   │                              demand, zero-cost invariant views, cached callee graphs,
-  │                              static select and constant-divisor splits)
+  │                              one-pass select split)
   ▼  3. symbolic + index_map    (divandmod, vmin/vmax bounds, piecewise-affine/periodic compression)
   ▼  4. inline_stores           (honest cost-based private store inlining vs materialization)
   ▼  5. scalarize               (unified decide + expand UNROLL with zero-folding, CSE, and lazy
   │                              static carried-loop partial evaluation — before vector scheduling)
   ▼  6. schedule                (local non-transitive vectorization, top-down outer Mapped lanes,
-  │                              unit-stride axis choice, then one rewrite for remaining divisor
-  │                              splits, unified 2-case contractions, amortized operand staging,
-  │                              loaded-bound/dense partial accumulators)
+  │                              unit-stride axis choice, unified 2-case contractions, amortized
+  │                              operand staging, loaded-bound/dense partial accumulators)
   ▼  7. bufferize               (STORE → BUFFER/STORE, destination passing, in-place reuse,
   │                              vector-aware chunk scoping)
   ▼
@@ -389,17 +388,15 @@ A non-view producer `X` materializes into a private `STORE` in two cases:
    ([#473](https://github.com/PREDICT-EPFL/scaly/issues/473)) performs the CSR→CSC permutation once
    at the input read with zero intermediate buffer.
 2. **Loop-multiplicative consumption (`ending_ranges`, added 2026-12-04 in [#570](https://github.com/PREDICT-EPFL/scaly/issues/570)):**
-   A consumer can read `X` repeatedly when its coordinates omit an enclosing axis with more than
-   one trip or a dynamic trip count, as with a 1D activation `h = softplus(z)` read inside `W @ h`. Even when the coordinates
-   use every axis, the reads repeat if the product of the enclosing trip counts exceeds the product
-   of the coordinate bound spans. This second check requires known trip counts and finite bounds.
-   It skips clamped coordinates because a join can clamp a branch's address outside its active
-   points, where the branch never evaluates that read.
-   A flat 21-point loop reading `X[r % 3]` has only three possible positions.
-   Rangeify stages `X` on its own demanded domain. Views implemented by index arithmetic and
-   scalar expressions with at most one cheap operation preserve fusion. This eliminates the 3.3×
-   operation increase measured on Unbumpercars after [#560](https://github.com/PREDICT-EPFL/scaly/issues/560),
-   when wider loop nests ran `262,144` scalar square roots and `1,048,576` scalar floating-point divisions.
+   A consumer evaluates `X` inside extra enclosing loop axes that `X` does not depend on
+   (`trip_multiplier > 1`, e.g., a 1D activation `h = softplus(z)` or its adjoint derivative read
+   inside a 2D contraction `W @ h`, or a 6-element `CONCAT` read inside a `256 × 6` matmul).
+   Mirroring tinygrad's `ending_ranges` rule, materialize `X` as a private `STORE` on its own
+   minimal domain unless `X` is a pure view or a trivial 0–1-op scalar expression (never fuse
+   `expensive` ops such as `sqrt`/`sin`/`exp`, `DIV`, `SELECT`, `REDUCE`, or multi-op trees across
+   an added loop dimension). This eliminates the 3.3× op blowup (`262,144` scalar `sqrt`s and
+   `1,048,576` scalar FP divisions) measured on Unbumpercars after [#560](https://github.com/PREDICT-EPFL/scaly/issues/560)
+   and removes the need for `place_reductions` in `schedule.py`.
 
 When `X` materializes:
 - Compute the **exact demanded domain** of `X` from the union of consumer index maps (restricted
@@ -409,10 +406,6 @@ When `X` materializes:
 - Consumers read the `STORE` via `INDEX(store, consumer_coords)`.
 - Exact demand ([#75](https://github.com/PREDICT-EPFL/scaly/issues/75)) is therefore built into
   `STORE` creation — not bolted on after fusion!
-
-*(Revised 2026-12-07 in [#588](https://github.com/PREDICT-EPFL/scaly/issues/588): compare the number
-of enclosing points to the size of the coordinates' bounding box. Range propagation now detects
-the repeated reads that previously required `schedule.place_invariants` after splitting a flat range.)*
 
 ### 5.4 Cost-based `inline_stores` (formerly `remove_stage`)
 
@@ -470,13 +463,6 @@ One width-independent pass decides `UNROLL` and expands it immediately, followed
 Given `ScheduleTarget(vector_width, vector_libm, frame_budget, ...)` where `"auto"` resolves from
 the target width (never hardcoded to `4` in scheduler branches):
 
-- **Constant-divisor splits:** rangeify splits a dense axis into outer and inner axes when the
-  least common multiple of its direct quotient and remainder divisors divides the trip count.
-  Simple copies and splits with two axes shorter than four leave the choice to the scheduler.
-  This preserves vector lanes across a flat copy and lets auto use a narrow inner axis.
-  The scheduler selects vector axes first, then rewrites each store once. That rewrite handles
-  remaining divisors, including those introduced by inlining and scalarization, with the selected
-  vector axis in view. It also pairs adjacent stores, schedules contractions and stages operand reads.
 - **Local, non-transitive `eligible()`:** check only the expression inside the current `STORE` or
   `REDUCE`, stopping at `RangeOp.INDEX` buffer boundaries (reading a buffer is always a valid vector
   load regardless of how the upstream `STORE` was computed).
@@ -693,9 +679,8 @@ Confirmed by the maintainer on 2026-12-02 (items 1–8) and 2026-12-04 (items 9�
 11. **Loop-multiplicative staging (`ending_ranges`), zero-cost invariant views, and honest
     `inline_stores` cost (settled 2026-12-04, tracked in [#570](https://github.com/PREDICT-EPFL/scaly/issues/570)).**
     Stage non-view producers in `rangeify` whenever a consumer evaluates them under extra enclosing
-    loop axes or loops over more points than their coordinates can take, unless the producer is
-    trivial scalar arithmetic. In `nested()`, skip pure views during invariant hoisting. In
-    `inline_stores`, block `always` on multi-piece stores and compare
+    loop axes (`trip_multiplier > 1`) unless trivial 0–1-op scalar arithmetic; skip pure views in
+    `nested()` invariant hoisting; block `always` on multi-piece stores and compare
     `recompute_cost * (count - stored) < memory_cost * stored` in `inline_stores`. *Replaced the
     multi-consumer-only staging rule in [#558](https://github.com/PREDICT-EPFL/scaly/issues/558) and
     `place_reductions` in [#560](https://github.com/PREDICT-EPFL/scaly/issues/560), which caused a

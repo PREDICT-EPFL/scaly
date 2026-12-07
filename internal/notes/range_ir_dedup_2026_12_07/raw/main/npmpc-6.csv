@@ -1,6 +1,0 @@
-process_id,repetition,backend_order,workload,size,backend,layout,codegen_ms,source_bytes,source_constant_bytes,executable_bytes,executable_constant_bytes,source_lines,workspace,integer_workspace,argument_pointers,result_pointers,dispatch_trip_count,dispatch_workspace,dispatch_arithmetic,coloring_width,nnz,compile_ms,kernel_compile_ms,wrapper_compile_ms,link_ms,compile_status,runtime_ns,runtime_status,note,build_ms,render_ms
-170307,1,1,npmpc,6,scaly,lower,611.9,86727,3202,68197,1944,1477,0,0,4,1,6,6264,28228,7,101,1398.0,817.6,513.5,66.7,ok,11224.6,ok,,182.1,429.7
-170354,2,1,npmpc,6,scaly,lower,616.0,86727,3202,68197,1944,1477,0,0,4,1,6,6264,28228,7,101,1400.4,818.6,515.5,66.1,ok,11014.4,ok,,178.1,437.9
-170386,3,1,npmpc,6,scaly,lower,615.6,86727,3202,68197,1944,1477,0,0,4,1,6,6264,28228,7,101,1392.0,812.2,513.6,66.0,ok,10200.3,ok,,177.6,438.0
-170419,4,1,npmpc,6,scaly,lower,613.3,86727,3202,68197,1944,1477,0,0,4,1,6,6264,28228,7,101,1398.1,816.7,515.3,65.9,ok,8621.8,ok,,176.1,437.2
-170460,5,1,npmpc,6,scaly,lower,615.4,86727,3202,68197,1944,1477,0,0,4,1,6,6264,28228,7,101,1395.0,811.3,517.2,66.3,ok,8599.9,ok,,177.2,438.2

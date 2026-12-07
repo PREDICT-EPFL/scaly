@@ -185,14 +185,6 @@ def _divisor(node: RangeNode) -> int | None:
   return d.attrs["value"] if is_const(d) and d.attrs["value"] > 0 else None
 
 
-def divisor_width(axis: RangeNode, size: int, nodes: Sequence[RangeNode]) -> int | None:
-  """The common tile width that exposes direct quotients and remainders of an axis."""
-  width = math.lcm(
-    *(d for n in nodes if n.op in (ProgramOp.DIV, ProgramOp.MOD) and n.args[0] is axis and (d := _divisor(n)) is not None and 1 < d < size)
-  )
-  return width if 1 < width < size and size % width == 0 else None
-
-
 def static(node: RangeNode) -> bool:
   """Whether ``node`` depends on nothing but its ranges and constants, so ``evaluate`` can compute it."""
   return _facts(node)[0]

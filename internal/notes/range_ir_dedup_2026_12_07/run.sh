@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Kernel timings for #588 under the measurement lock: the Range IR Hessians whose C the staging change
-# moved (Unbumpercars C=8 and C=2, chain M=3, race cars N=5, NP-MPC N=6), main and this branch,
-# alternating per cell. Both sides lower through Range IR.
+# Kernel timing for #588 under the measurement lock: the eight-car Unbumpercars Range IR Hessian,
+# main and this branch. Both sides lower through Range IR.
 # Usage: run.sh MAIN_WORKTREE OUT_DIR [REPETITIONS]
 set -euo pipefail
 
@@ -26,7 +25,7 @@ export SCALY_AVX512=0 SCALY_VECTOR_LIBM=glibc CXX=clang++ OPENBLAS_NUM_THREADS=1
 export SCALY_STUDY_RANGE_IR=1
 unset SCALY_LANES
 
-for cell in unbumpercars:8 unbumpercars:2 chain:3 race_cars:5 npmpc:6; do
+for cell in unbumpercars:8; do
   workload=${cell%:*} size=${cell#*:}
   for route in main branch; do
     tree=$([[ $route == main ]] && echo "$main" || echo "$branch")

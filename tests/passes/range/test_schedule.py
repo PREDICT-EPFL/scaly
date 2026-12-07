@@ -47,25 +47,30 @@ def test_a_dot_inside_a_reduction_runs_once_per_point(isolated_cache, range_ir):
 @pytest.mark.parametrize("divide", [False, True], ids=["dot", "coefficient"])
 def test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split(tmp_path, lanes, divide):
   from scaly.ir import range as r
+  from scaly.ir.range_spec import verify_range
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
   from tests.codegen.test_float32 import _run_raw
 
-  @sc.function(sc.arg("a", (4, 11)), sc.arg("weights", (11, 8)), sc.arg("b", (2, 5, 8)))
-  def nested_dot(a, weights, b):
-    coefficient = a[:, :8] / (1 + a[:, :1] * a[:, :1]) if divide else a @ weights
-    product = coefficient[:, None, None, :] * b[None, :, :, :]
-    return product.reshape((8, 40)).sum(axis=-1).block()
+  dtype = dtypes.float64
+  a, w, b = [r.param(name, size, dtype, "input") for name, size in (("a", 44), ("weights", 88), ("b", 80))]
+  out = r.param("out", 8, dtype, "output")
+  seed = r.range_(0, r.Dense(8))
+  row, col, k = [r.range_(i, r.Dense(size), axis_type=r.AxisType.REDUCE) for i, size in enumerate((5, 8, 11), 1)]
+  dot = r.reduce("add", r.alu(ProgramOp.MUL, r.index(a, (seed // 2) * 11 + k), r.index(w, k * 8 + col)), (k,))
+  scale = r.index(a, (seed // 2) * 11)
+  coefficient = r.alu(ProgramOp.DIV, r.index(a, (seed // 2) * 11 + col), r.const(1.0, dtype) + scale * scale) if divide else dot
+  weight = r.index(b, (seed % 2 * 5 + row) * 8 + col)
+  total = r.reduce("add", r.reduce("add", r.alu(ProgramOp.MUL, coefficient, weight), (col,)), (row,))
+  root = r.store(out, seed, total, (seed,))
+  names = NameScope(("a", "weights", "b", "out"))
+  graph = schedule(r.RangeGraph((a, w, b), (out,), (root,)), ScheduleTarget(vector_width=lanes), names=names)
+  verify_range(graph)
 
-  seen = {}
-  program = lower_function_range(nested_dot, vector_width=lanes, observe_range=seen.__setitem__)
   placements = [
-    store
-    for store in r.toposort(seen["schedule"])
-    if store.op == r.RangeOp.STORE
-    and (
-      store.args[2].op == ProgramOp.DIV
-      if divide
-      else store.args[2].op == r.RangeOp.REDUCE and tuple(map(r.domain_of, store.args[2].args[2:])) == (r.Dense(11),)
-    )
+    n
+    for n in r.toposort(graph.stores)
+    if n.op == r.RangeOp.STORE and (n.args[2].op == ProgramOp.DIV if divide else n.args[2].op == r.RangeOp.REDUCE and n.args[2].args[2:] == (k,))
   ]
   assert len(placements) == 1
   (placed,) = placements
@@ -73,6 +78,9 @@ def test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split(tmp_path, lanes
   assert bool(placed.attrs.get("outer_reduction")) == (lanes == 4 and not divide)
   assert placed.args[-1].attrs["axis_type"] == (r.AxisType.VECTOR if lanes == 4 else r.AxisType.LOOP)
 
+  buffers = {n.attrs["name"]: p.buffer(n.attrs["name"], dtype, (n.attrs["size"],)) for n in (a, w, b, out)}
+  statements = bufferize(graph.stores, names, buffers, lanes=LaneBuilder(names))
+  program = p.program([p.proc("nested_dot", list(buffers.values()), statements)])
   if lanes == 1 and divide:
     assert executed(program)[ProgramOp.DIV] == 4 * 8
   elif lanes == 1:
