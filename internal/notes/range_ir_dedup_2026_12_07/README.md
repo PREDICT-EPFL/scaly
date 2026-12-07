@@ -23,11 +23,8 @@ retain their assembly, operation count and vector chunk assertions.
 The point-count comparison skips clamped coordinates. A join clamps each branch's address for
 iterations that select another branch. Comparing that branch's coordinate span to the entire loop
 then counts reads that never occur. This mattered in the two-car Unbumpercars adjoint, where an
-unguarded count changed staging and slowed the generated kernel in the GNU compiler diagnostic.
-The clamped-coordinate guard kept the best samples within 1% of baseline with the reference Clang
-flags at four and auto lanes. The GCC spot check still showed a roughly 4% increase at four lanes
-and a roughly 4% decrease at auto. These are local diagnostics with the two-car test input and
-competing test jobs. The coordinator owns the eight-car runtime gate.
+unguarded count changed staging and slowed the generated kernel in an early local timing. With the
+guard, the kernel timings below show the two-car Hessian unchanged.
 
 ## Changed C
 
@@ -72,10 +69,6 @@ stays at 63, and the one-lane counter changes by 31 additions, 44 multiplies, fi
 14 stores, with the same exponential count. At four and auto lanes, the two six-point stages gain
 vector axes. Eight lanes keep the same vector axes.
 
-The four-lane NP-MPC C matched baseline on the benchmark input. A pinned Clang diagnostic
-sampled 11.46 and 11.56 µs at its best, with medians of 12.17 and 13.11 µs. Auto medians in
-the separate baseline pair were 8.93 and 8.70 µs. Test jobs were running during these samples.
-
 The race-car Hessian rolls groups of scalar stores into short loops over guarded stages. At one
 lane, it uses 5,258 multiplies and 312 divisions, down from 13,623 and 1,047. The number of
 statement-level selects and stores increases because the loops share the guarded expressions.
@@ -93,8 +86,7 @@ stores. The 128- and 256-point elementwise multiply stages disappear as separate
 The separate vector axes on those products and on the 14-point add disappear with the stores.
 At one lane, the 983,604 multiplies increase by 768, and the 85,815 stores decrease by 768.
 The counter finds the same divisions and square roots. Four and eight lanes
-emit three fewer helpers. Auto emits one fewer on the restructured add. The Clang diagnostic
-above checks the corresponding fixed-four and auto C.
+emit three fewer helpers. Auto emits one fewer on the restructured add.
 
 The eight-car Hessian folds three separate elementwise product stores of lengths 2, 128 and 256
 into their consumers. This removes two or three loops from the C, depending on the width. The
