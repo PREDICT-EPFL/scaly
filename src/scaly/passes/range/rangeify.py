@@ -170,7 +170,6 @@ class _Rangeify:
     self.varying = varying
     # The scatters and inner loops of in-place carry chains, which may update their operand's buffer.
     self.links = links
-    self.effects: dict[ConcreteFunction | _Extern, bool] = {}
     self.fun = self.share(fun)
     self.graphs = {} if graphs is None else graphs
     self.scalarize = (
@@ -201,6 +200,7 @@ class _Rangeify:
     self.materialized: dict[tuple[Expr, object], RangeNode] = {}
     self.lookups: dict[tuple, tuple[RangeNode, RangeNode | None]] = {}
     self.used: dict[tuple, list[Expr]] = {}
+    self.effects: dict[ConcreteFunction | _Extern, bool] = {}
     for node in self.fun.nodes:
       if node.op in _CONTROL:
         self.used.setdefault(invocation_key(node), []).append(node)
@@ -374,11 +374,15 @@ class _Rangeify:
 
     Forward-mode seed groups map one stage's derivative body per group over the same windows.
     Interning makes the bodies' common primal nodes identical, so the merged body computes them once.
+    A body with calls or loops runs its stages one at a time, so it is left alone: merging it would
+    take vector lanes from a sibling that had them.
     """
     groups: dict[tuple, dict[ConcreteFunction, list[Expr]]] = {}
     for e in fun.nodes:
-      if is_map(e) and e not in self.links and not self.effectful(e):
-        callee = e.attrs["callee"]
+      if not is_map(e) or e in self.links:
+        continue
+      callee = e.attrs["callee"]
+      if not any(n.op in _CONTROL for n in self.normalize(callee).nodes):
         op, _, args, attrs = invocation_key(e)
         key = op, args, attrs, e.lowering, callee._effective_lowering, tuple(map(id, callee.inputs))
         groups.setdefault(key, {}).setdefault(callee, []).append(e)

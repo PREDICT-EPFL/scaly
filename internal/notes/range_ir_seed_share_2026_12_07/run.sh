@@ -2,12 +2,14 @@
 # The #594 gate under the measurement lock: npmpc_jac and npmpc_decoder_jac through the default
 # lowering and Range IR on this branch, and through Range IR on main, with the Hessians whose Range IR C
 # the change also touches.
-# Usage: run.sh MAIN_WORKTREE OUT_DIR [REPETITIONS]
+# Usage: run.sh MAIN_WORKTREE OUT_DIR [REPETITIONS [WORKLOAD:SIZES ...]]
 set -euo pipefail
 
 main=$(realpath "$1")
 out=$(realpath -m "$2")
 repeats=${3:-5}
+cells=("${@:4}")
+[[ ${#cells[@]} -gt 0 ]] || cells=(npmpc_jac:6,12,200 npmpc_decoder_jac:16,64,256 race_cars:5 unbumpercars:2,8)
 branch=$(git rev-parse --show-toplevel)
 driver="$branch/internal/notes/range_ir_schedule_2026_12"
 test "$(hostname)" = la015
@@ -25,7 +27,7 @@ git -C "$branch" rev-parse HEAD > "$out/branch.revision"
 export SCALY_AVX512=0 SCALY_VECTOR_LIBM=glibc CXX=clang++ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONHASHSEED=0
 unset SCALY_LANES
 
-for cell in npmpc_jac:6,12,200 npmpc_decoder_jac:16,64,256 race_cars:5 unbumpercars:2,8; do
+for cell in "${cells[@]}"; do
   workload=${cell%:*} sizes=${cell#*:}
   for route in default range main-range; do
     tree=$([[ $route == main-range ]] && echo "$main" || echo "$branch")
