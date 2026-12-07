@@ -102,27 +102,33 @@ contractions keep their vector axes and lane counts at all widths, and each file
 
 ## Lowering time
 
-Sums of `times.json` on la015 include lowering and rendering. The rerender shared the machine
-with test jobs, so the corpus totals include that contention.
+`render.py` and `chain_time.py` ran alternately on `origin/main` (`b2ba55e4`) and this branch, pinned
+to CPU 3 of an otherwise quiet la015, twice each (`raw/lowering_time.txt`). Times include rendering.
 
-| Lanes | Before (s) | After (s) |
+| | main (s) | branch (s) |
 | --- | ---: | ---: |
-| 1 | 9.844 | 16.083 |
-| 4 | 11.934 | 18.205 |
-| 8 | 11.417 | 12.475 |
-| Auto | 12.342 | 13.422 |
-| Total | 45.537 | 60.185 |
+| Corpus, all 68 files | 46.5, 45.3 | 41.8, 41.4 |
+| Chain M=9 Hessian, four lanes | 82.53, 81.63 | 89.24, 89.50 |
 
-The separate chain M=9 Hessian run uses the same compiler entry point and four lanes. It starts
-the timer after building the Hessian graph and stops after generating C.
+The corpus lowers about 10% faster, mostly in the race-car and chain M=3 Hessians. The chain M=9
+Hessian lowers about 9% slower: removing `place_invariants` shortens scheduling, but the stores
+rangeify now stages cost more in scalarization. Its C shrinks from 3,645,139 to 3,590,098 bytes.
+Chain M=9 generation time is the subject of #598.
 
-| | Before | After |
-| --- | ---: | ---: |
-| Lowering and rendering (s) | 81.387 | 99.851 |
-| C bytes | 3,645,139 | 3,590,098 |
+## Kernel timings
 
-In a separate pass profile with concurrent test jobs, scheduling fell from 21.0 to 17.5 seconds
-of process CPU time. Range propagation fell from 13.4 to 11.0 seconds, and bufferization from 13.6
-to 9.2 seconds. Scalarization rose from 35.9 to 62.4 seconds and dominated the total.
-Suppressing the early divisor splits in a separate diagnostic still spent 86.1 seconds of CPU
-time in scalarization. The additional work occurs even when delinearization stays late.
+`run.sh` timed the Lagrangian Hessians whose C changed, both sides through Range IR, five fresh
+processes per cell, alternating main and branch per cell, under the measurement lock on CPU 3 with
+the performance governor and boost off (`raw/`). Every process passed its correctness check.
+
+| Hessian | main median (min–max) µs | branch median (min–max) µs | branch / main |
+| --- | ---: | ---: | ---: |
+| Unbumpercars C=8 | 352.12 (351.66–357.55) | 351.22 (350.95–352.82) | 0.997 |
+| Unbumpercars C=2 | 139.59 (139.56–141.52) | 139.87 (139.55–140.46) | 1.002 |
+| Chain M=3 | 26.69 (26.65–26.76) | 26.02 (25.96–26.06) | 0.975 |
+| Race cars N=5 | 2.62 (2.61–2.64) | 0.99 (0.98–1.01) | 0.378 |
+| NP-MPC N=6 | 10.20 (8.60–11.22) | 8.24 (8.17–8.40) | 0.808 |
+
+The eight-car Unbumpercars Hessian stays at the 352.3 µs reference. The race-car Hessian runs 2.6×
+faster with half the C. Main's NP-MPC samples spread widely, so its ratio is not a measured gain;
+the branch is not slower.
