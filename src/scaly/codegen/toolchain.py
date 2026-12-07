@@ -273,12 +273,14 @@ def _native_macros(command: tuple[str, ...]) -> str:
   ).stdout
 
 
+def _macro_values(command: tuple[str, ...]) -> dict[str, str]:
+  return {parts[1]: parts[2] if len(parts) > 2 else "" for line in _native_macros(command).splitlines() if (parts := line.split())[:1] == ["#define"]}
+
+
 @lru_cache(maxsize=8)
 def native_recipe(command: tuple[str, ...]) -> BuildRecipe:
   """Resolve fixed host lanes and the available native math library for JIT compilation."""
-  macros = {
-    parts[1]: parts[2] if len(parts) > 2 else "" for line in _native_macros(command).splitlines() if (parts := line.split())[:1] == ["#define"]
-  }
+  macros = _macro_values(command)
   sve256 = macros.get("__ARM_FEATURE_SVE_BITS", "0").isdigit() and int(macros.get("__ARM_FEATURE_SVE_BITS", "0")) >= 256
   lanes = 8 if "__AVX512F__" in macros else 4 if "__AVX__" in macros or sve256 else 2 if {"__SSE2__", "__aarch64__"} & macros.keys() else 1
   libc, version = platform.libc_ver()
@@ -312,6 +314,19 @@ def no_gather_flags(command: tuple[str, ...]) -> tuple[str, ...]:
     return (_zig_cpu(),)
   flags = ("-mno-gather", "-mno-scatter")
   return flags if subprocess.run([*command, *flags, "-E", "-x", "c", "-"], input="", capture_output=True).returncode == 0 else ()
+
+
+@lru_cache(maxsize=8)
+def no_slp_flags(command: tuple[str, ...]) -> tuple[str, ...]:
+  """``-fno-slp-vectorize`` for LLVM 17 and 18, whose SLP vectorizer miscompiles generated code.
+
+  When it builds a vector from two gathers with a repeated index, as in the Ruiz equilibration of
+  the multistage PIQP setup, it leaves lanes undefined and the solver returns a wrong solution.
+  LLVM 19 fixed it. Apple Clang numbers its versions differently, so it is left alone.
+  """
+  macros = _macro_values(command)
+  llvm = "__clang__" in macros and "__apple_build_version__" not in macros
+  return ("-fno-slp-vectorize",) if llvm and macros.get("__clang_major__") in ("17", "18") else ()
 
 
 @lru_cache(maxsize=8)
