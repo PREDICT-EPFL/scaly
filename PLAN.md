@@ -21,7 +21,7 @@ compares against it with `diff -r` (ignoring `times.json`).
 | --- | --- | --- | --- | --- |
 | 1. One box tabulation and one affine-box inversion | One definition each | `symbolic.py`, `inline_stores.py`, `bufferize.py`, `rangeify.py` (`tabulate`, `_box_position`, `split`'s grid), `scalarize.py` (`box`, `read`'s inversion only) | this thread | done, Range IR C byte-identical |
 | 2. One partial-evaluation path in `scalarize.py` | One definition each; Same output | `scalarize.py` | implementer, [Unify scalarize partial evaluators](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ae28bb882-c9b7-4fa4-9fd3-293f30e0a698%3Adelegate-task%3Ad6eb3a9e-6819-4795-90a4-994bf9af4a8c), from `9fe97195`, started 2026-12-07 | merged (`0c9abde3`), Range IR C byte-identical |
-| 3. Staging owned by `ending_ranges`; one-pass `schedule` | One definition each; Same output | `schedule.py`, `rangeify.py` (`run`'s staging rule, `split`), `tests/passes/range/test_schedule.py`, design note §5.3 and §6.2 | implementer, [Move invariant staging to ending_ranges](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ae28bb882-c9b7-4fa4-9fd3-293f30e0a698%3Adelegate-task%3A876ca56f-8060-4ad8-8f9c-d8fe8c291472), from `9fe97195`, started 2026-12-07 | merged (`956e9009`); 24 of 68 Range IR C files changed, audited in the notes README; lowering time and kernel timings being measured |
+| 3. Staging owned by `ending_ranges`; one-pass `schedule` | One definition each; Same output | `schedule.py`, `rangeify.py` (`run`'s staging rule, `split`), `tests/passes/range/test_schedule.py`, design note §5.3 and §6.2 | implementer, [Move invariant staging to ending_ranges](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ae28bb882-c9b7-4fa4-9fd3-293f30e0a698%3Adelegate-task%3A876ca56f-8060-4ad8-8f9c-d8fe8c291472), from `9fe97195`, started 2026-12-07 | merged (`956e9009`); 24 of 68 Range IR C files changed, audited in the notes README; Unbumpercars C=8 Hessian 351.22 µs (main 352.12) |
 
 Parts 2 and 3 own different files and start together once part 1 is merged.
 
@@ -47,7 +47,17 @@ hand-built graph to pin invariant placement; part 3 moves it to the pass that no
   short-only prepare split. `schedule` keeps one split, after vectorization, for divisors that
   `inline_stores` and `scalarize` introduce. Alternative (fallback if the gate shows lost vector
   axes at auto or 4 lanes): fold the short split into `_vectorize`'s own pass.
+- **Part 3: copies, and splits whose two factors are both shorter than four, stay in `schedule`.**
+  Splitting them in rangeify broke two sparse assemblies and replaced contiguous vector axes with
+  strided ones; after vectorization, auto can still use the narrow inner axis.
+- **Part 3: the point count skips clamped coordinates.** A join clamps each branch's address for
+  iterations that select another branch, so comparing that span to the whole loop counts reads that
+  never happen; unguarded, it changed staging in the two-car Unbumpercars adjoint and slowed it.
+- **Part 2: one `_Evaluator` with a mode argument.** `value(node, env, auto=None)` evaluates
+  statically; `auto=True/False` keeps ranges, replacing the separate `expand` and `fold_value`
+  closures.
 
 ## Left out
 
-None yet.
+- Chain M=9 Hessian lowering at four lanes is about 9% slower (82 → 89 s): the stores rangeify now
+  stages cost more in scalarization. Generation time at that size belongs to #598.
