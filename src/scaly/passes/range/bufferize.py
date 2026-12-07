@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import ChainMap, defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -386,7 +386,7 @@ class _Bufferize:
     rewritten = {}
     invocations = {}
     for node in toposort(
-      (*graph.hoisted, *graph.stores),
+      graph.roots,
       lambda n: (*n.args, *(buf for _, buf in n.attrs.get("outputs", ())), *((n.attrs["range"],) if "range" in n.attrs else ())),
     ):
       attrs = dict(node.attrs)
@@ -401,7 +401,7 @@ class _Bufferize:
         if "range" in attrs:
           attrs["range"] = rewritten[attrs["range"]]
       rewritten[node] = RangeNode(node.op, tuple(rewritten[a] for a in node.args), attrs, dtype=node.dtype)
-    return replace(graph, hoisted=tuple(rewritten[s] for s in graph.hoisted), stores=tuple(rewritten[s] for s in graph.stores))
+    return graph.with_roots([rewritten[s] for s in graph.roots])
 
   def inline(
     self, graph: RangeGraph, inputs: Sequence[ProgramNode], outputs: Sequence[ProgramNode], *, sharing: _Sharing | None = None, hoist: bool = False

@@ -15,6 +15,7 @@ import math
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from functools import reduce
+from typing import Any, overload
 
 import numpy as np
 
@@ -224,6 +225,75 @@ def evaluate(node: RangeNode, env: Mapping[RangeNode, np.ndarray]) -> np.ndarray
   return memo[node]
 
 
+# --- boxes ------------------------------------------------------------------------------------
+
+type Box = tuple[int, tuple[tuple[RangeNode, int, int], ...]]
+"""An affine write box: the position of its first point, and each axis with its stride and size, largest stride first."""
+
+
+def box_of(nodes: Sequence[RangeNode]) -> tuple[tuple[RangeNode, ...], tuple[int, ...]]:
+  """The free ranges of ``nodes`` in creation order and the shape of the box their bounds span."""
+  free = tuple(sorted(frozenset().union(*map(ranges, nodes)), key=lambda r: r.attrs["id"]))
+  return free, tuple(int(bounds(r)[1]) + 1 - int(bounds(r)[0]) for r in free)
+
+
+def tabulate(nodes: Sequence[RangeNode], free: tuple[RangeNode, ...], shape: tuple[int, ...]) -> list[np.ndarray]:
+  """Static ``nodes`` evaluated at every point of the box ``box_of`` gives as ``free`` and ``shape``."""
+  grid = np.indices(shape, sparse=True) if shape else ()
+  env = {r: g + int(bounds(r)[0]) for r, g in zip(free, grid, strict=True)}
+  return [np.broadcast_to(evaluate(n, env), shape) for n in nodes]
+
+
+def box_position(free: Sequence[RangeNode]) -> RangeNode:
+  """A point's row-major position in the box of ``free``."""
+  out: RangeNode = const(0)
+  for r in free:
+    lo, hi = bounds(r)
+    out = out * int(hi - lo + 1) + (r - int(lo))
+  return out
+
+
+def affine_box(position: RangeNode, loops: Sequence[RangeNode]) -> Box | None:
+  """``position`` as an invertible affine box over ``loops``, possibly reversed or gapped between its axes."""
+  terms, offset = linear(position)
+  if set(terms) != set(loops):
+    return None
+  span = 0
+  for rng, stride in sorted(terms.items(), key=lambda pair: abs(pair[1])):
+    size = length(domain_of(rng))
+    if size is None or abs(stride) <= span:
+      return None
+    span += abs(stride) * max(size - 1, 0)
+    if stride < 0:
+      offset += stride * (size - 1)
+  return offset, tuple((rng, stride, length(domain_of(rng)) or 0) for rng, stride in sorted(terms.items(), key=lambda pair: -abs(pair[1])))
+
+
+@overload
+def box_coords(box: Box, at: int) -> dict[RangeNode, int] | None: ...
+@overload
+def box_coords(box: Box, at: RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> dict[RangeNode, RangeNode]: ...
+def box_coords(box: Box, at: int | RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> dict[RangeNode, Any] | None:
+  """The coordinates of the point ``box`` writes at position ``at``.
+
+  An integer ``at`` gives integers, or ``None`` when no point is written there. An expression
+  gives expressions, right wherever ``at`` is a written position.
+  """
+  offset, axes = box
+  exact = isinstance(at, int)
+  rest = at - offset if exact else simplify(alu(ProgramOp.MAXIMUM, at - offset, const(0)), memo)
+  coords = {}
+  for axis, stride, size in axes:
+    coord, rest = rest // abs(stride), rest % abs(stride)
+    if exact and not 0 <= coord < size:
+      return None
+    if not exact:
+      # A larger stride need not be a multiple of the smaller axes' extents.
+      coord = coord % size if size else const(0)
+    coords[axis] = size - 1 - coord if stride < 0 else coord
+  return coords if not exact or rest == 0 else None
+
+
 # --- simplification ---------------------------------------------------------------------------
 
 
@@ -430,10 +500,7 @@ def _from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
           return mask
         value = from_box(base, (row,)) + (col - lo) * from_box(step, (row,))
         return alu(ProgramOp.SELECT, mask, value, const(0))
-  position = const(0)
-  for r, n in zip(free, data.shape, strict=True):
-    position = position * n + (r - int(bounds(r)[0]))
-  return index(table(np.ascontiguousarray(data).reshape(-1)), simplify(position))
+  return index(table(np.ascontiguousarray(data).reshape(-1)), simplify(box_position(free)))
 
 
 def _tiled(data: np.ndarray, at: RangeNode) -> RangeNode:
@@ -480,14 +547,11 @@ def fold_table(node: RangeNode) -> RangeNode | None:
     return None
   if not free:
     return const(evaluate(node, {}).item(), node.dtype)
-  ordered = tuple(sorted(free, key=lambda r: r.attrs["id"]))
-  lows = [int(bounds(r)[0]) for r in ordered]
-  shape = tuple(int(bounds(r)[1]) + 1 - lo for r, lo in zip(ordered, lows, strict=True))
+  ordered, shape = box_of((node,))
   n = math.prod(shape)
   if n > max(longest, 65536) or n > longest and node.dtype != dtypes.int64:
     return None
-  grid = np.indices(shape, sparse=True)
-  data = np.broadcast_to(evaluate(node, {r: g + lo for r, g, lo in zip(ordered, grid, lows, strict=True)}), shape)
+  (data,) = tabulate((node,), ordered, shape)
   if n > longest and affine(data) is None:
     return None
   if node.dtype not in (dtypes.int64, dtypes.bool_):

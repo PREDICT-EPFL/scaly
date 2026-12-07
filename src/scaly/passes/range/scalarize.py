@@ -28,9 +28,22 @@ from ...ir.range import (
   toposort,
 )
 from ..arith import Arith, evaluate, fold
-from .inline_stores import affine_box
 from .schedule import ScheduleTarget
-from .symbolic import is_const, is_table, ranges, rebuild, replace_ranges, scalar_args, simplify, static, store_base, substitute, values
+from .symbolic import (
+  affine_box,
+  box_coords,
+  is_const,
+  is_table,
+  ranges,
+  rebuild,
+  replace_ranges,
+  scalar_args,
+  simplify,
+  static,
+  store_base,
+  substitute,
+  values,
+)
 
 _ARITH: Arith[RangeNode] = Arith(
   kind=lambda n: n.op.value if n.op.value in {"add", "sub", "mul", "div", "neg", "pow"} else None,
@@ -444,13 +457,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
 
   @cache
   def box(piece: RangeNode):
-    if not all(map(_can_expand, piece.args[3:])):
-      return None
-    result = affine_box(piece.args[1], piece.args[3:])
-    if result is None:
-      return None
-    terms, offset = result
-    return offset, tuple((axis, stride, _trips(axis)) for axis, stride in sorted(terms.items(), key=lambda item: -abs(item[1])))
+    return affine_box(piece.args[1], piece.args[3:]) if all(map(_can_expand, piece.args[3:])) else None
 
   @cache
   def order(g: RangeGraph) -> list[RangeNode]:
@@ -523,23 +530,14 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         dest, _, body, *_ = source.args
         if (layout := box(source)) is None:
           break
-        offset, axes = layout
-        rest = at - offset
-        env: dict[RangeNode, RangeNode] = {}
-        for axis, step, size in axes:
-          coord, rest = divmod(rest, abs(step))
-          if not 0 <= coord < size:
-            break
-          env[axis] = const(coord if step > 0 else size - 1 - coord, axis.dtype)
-        else:
-          if rest == 0:
-            if body.op == RangeOp.INDEX:
-              position = substitute(body.args[1], env, memo=simplify_memo)
-              if is_const(position):
-                return input_buffer(body.args[0])[int(position.attrs["value"])]
-            elif is_const(body):
-              return body
-            break
+        if (coords := box_coords(layout, at)) is not None:
+          if body.op == RangeOp.INDEX:
+            position = substitute(body.args[1], {axis: const(c, axis.dtype) for axis, c in coords.items()}, memo=simplify_memo)
+            if is_const(position):
+              return input_buffer(body.args[0])[int(position.attrs["value"])]
+          elif is_const(body):
+            return body
+          break
         source = dest
       if is_table(source):
         return _fold(index(source, at))

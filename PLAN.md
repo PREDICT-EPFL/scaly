@@ -19,7 +19,7 @@ compares against it with `diff -r` (ignoring `times.json`).
 
 | Part | Examples | Files owned | Writer | State |
 | --- | --- | --- | --- | --- |
-| 1. One box tabulation and one affine-box inversion | One definition each | `symbolic.py`, `inline_stores.py`, `bufferize.py`, `rangeify.py` (`tabulate`, `_box_position`, `split`'s grid), `scalarize.py` (`box`, `read`'s inversion only) | this thread | todo |
+| 1. One box tabulation and one affine-box inversion | One definition each | `symbolic.py`, `inline_stores.py`, `bufferize.py`, `rangeify.py` (`tabulate`, `_box_position`, `split`'s grid), `scalarize.py` (`box`, `read`'s inversion only) | this thread | done, Range IR C byte-identical |
 | 2. One partial-evaluation path in `scalarize.py` | One definition each; Same output | `scalarize.py` | implementer (delegated after part 1) | todo |
 | 3. Staging owned by `ending_ranges`; one-pass `schedule` | One definition each; Same output | `schedule.py`, `rangeify.py` (`run`'s staging rule, `split`), `tests/passes/range/test_schedule.py`, design note §5.3 and §6.2 | implementer (delegated after part 1) | todo |
 
