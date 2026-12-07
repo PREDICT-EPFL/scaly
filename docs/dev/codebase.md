@@ -49,11 +49,11 @@ src/scaly/
     range/               the Range IR loop compiler, beside lowering/ until it replaces it (internal)
       __init__.py        lower_function_range, reached from tests with pytest --range-ir
       index_map.py       affine structure, affine runs and scatter fan-in of static integer maps
-      symbolic.py        exact bounds, evaluation, and the divandmod and table-folding rules
+      symbolic.py        exact bounds, evaluation, affine boxes, and the divandmod and table-folding rules
       rangeify.py        expressions to stores: coordinate rules, scatter pullback, sparse layouts
       inline_stores.py   cost-based substitution of private stores at indexed reads
-      schedule.py        each range vectorized, scalarized or looped for a ScheduleTarget
-      expand.py          scalarized ranges written out with known zeros folded and shared values
+      scalarize.py       small ranges and static loops written out with known zeros folded and shared values
+      schedule.py        each remaining range vectorized or looped for a ScheduleTarget
       contract.py        stored-entry contraction regions and ordered runtime scatters
       bufferize.py       stores to the loop nests, buffers and accumulators of one procedure
     program/             program optimizations                    (ProgramNode -> ProgramNode)
