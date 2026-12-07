@@ -27,7 +27,8 @@ import numpy as np
 from ...ad.rules import ELEMENTWISE
 from ...function.concrete import ConcreteFunction
 from ...function.extern import _Extern
-from ...ir.expr import OP_INFO, Expr, ExprOp, callees_of, invocation_key, is_map, topo
+from ...function.tree import flat_tree
+from ...ir.expr import OP_INFO, Expr, ExprOp, callees_of, invocation_key, is_map, substitute, topo
 from ...ir.layout import DenseLayout, SparseLayout, sparse_layout
 from ...ir.program import ProgramOp
 from ...ir.range import (
@@ -164,11 +165,13 @@ class _Rangeify:
     varying: frozenset[int] | None = None,
     links: frozenset[Expr] = frozenset(),
   ) -> None:
-    self.fun, self.private = fun, private
+    self.private = private
     self.normalize = normalize or cache(lambda fn: _normalize_function(fn, residuals=fn in residuals))
     self.varying = varying
     # The scatters and inner loops of in-place carry chains, which may update their operand's buffer.
     self.links = links
+    self.effects: dict[ConcreteFunction | _Extern, bool] = {}
+    self.fun = self.share(fun)
     self.graphs = {} if graphs is None else graphs
     self.scalarize = (
       scalarize
@@ -177,7 +180,7 @@ class _Rangeify:
     )
     self.symbols, self.residuals = symbols, residuals
     self.specialize = specialize
-    self.support_of = (lambda node: node.support) if argument_support is None else specialize_support(fun, argument_support, OP_INFO, is_map)
+    self.support_of = (lambda node: node.support) if argument_support is None else specialize_support(self.fun, argument_support, OP_INFO, is_map)
     self.specialized = argument_support is not None and any(
       support is not None and len(support) < formal.type.storage_size for formal, support in zip(fun.inputs, argument_support, strict=True)
     )
@@ -198,8 +201,7 @@ class _Rangeify:
     self.materialized: dict[tuple[Expr, object], RangeNode] = {}
     self.lookups: dict[tuple, tuple[RangeNode, RangeNode | None]] = {}
     self.used: dict[tuple, list[Expr]] = {}
-    self.effects: dict[ConcreteFunction | _Extern, bool] = {}
-    for node in fun.nodes:
+    for node in self.fun.nodes:
       if node.op in _CONTROL:
         self.used.setdefault(invocation_key(node), []).append(node)
 
@@ -366,6 +368,49 @@ class _Rangeify:
     self.values.clear()
     self.materialized.clear()
     return prologue.stores
+
+  def share(self, fun: ConcreteFunction) -> ConcreteFunction:
+    """``fun`` with mapped loops over the same arguments merged into one loop when their bodies share work.
+
+    Forward-mode seed groups map one stage's derivative body per group over the same windows.
+    Interning makes the bodies' common primal nodes identical, so the merged body computes them once.
+    """
+    groups: dict[tuple, dict[ConcreteFunction, list[Expr]]] = {}
+    for e in fun.nodes:
+      if is_map(e) and e not in self.links and not self.effectful(e):
+        callee = e.attrs["callee"]
+        op, _, args, attrs = invocation_key(e)
+        key = op, args, attrs, e.lowering, callee._effective_lowering, tuple(map(id, callee.inputs))
+        groups.setdefault(key, {}).setdefault(callee, []).append(e)
+    loops: dict[Expr, Expr] = {}
+    for users in groups.values():
+      bodies = {c: self.normalize(c) for c in users}
+      parts: list[tuple[list[ConcreteFunction], set[Expr]]] = []
+      for c in users:
+        members, work = [c], {n for n in bodies[c].nodes if n.op not in (ExprOp.INPUT, ExprOp.CONST) and not _reindexes(n)}
+        for part in [p for p in parts if p[1] & work]:
+          parts.remove(part)
+          members, work = part[0] + members, part[1] | work
+        parts.append((members, work))
+      for members, _ in parts:
+        if len(members) < 2:
+          continue
+        outputs = tuple(o for c in members for o in bodies[c].outputs)
+        merged = bodies[members[0]]._replace(
+          outputs=outputs,
+          output_tree=flat_tree(
+            tuple(f"{k}:{name}" for k, c in enumerate(members) for name in bodies[c].output_names),
+            tuple(o.type for o in outputs),
+            layouts=tuple(layout for c in members for layout in bodies[c].output_tree.layouts),
+          ),
+          output_coloring_widths=(None,) * len(outputs),
+        )
+        offset = 0
+        for c in members:
+          for e in users[c]:
+            loops[e] = Expr(e.op, e.args, e.type, attrs={**e.attrs, "callee": merged, "output": offset + e.attrs["output"]}, lowering=e.lowering)
+          offset += len(bodies[c].outputs)
+    return fun._replace(outputs=tuple(substitute(o, loops) for o in fun.outputs)) if loops else fun
 
   def effectful(self, node: Expr) -> bool:
     if node.op in (ExprOp.PRINT, ExprOp.EXTERN):
