@@ -388,3 +388,32 @@ def test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work(
   rng = np.random.default_rng(570)
   x, w, p = rng.normal(size=(8, 4)), rng.normal(size=12), np.array(0.4)
   np.testing.assert_allclose(mapped(x, w, p), x * w[3:7] + np.exp(p * p), rtol=1e-14)
+
+
+@needs_cc
+def test_mapped_seed_loops_share_the_stage_forward_pass(range_ir) -> None:
+  n, h = 5, 3
+
+  @sc.function(sc.arg("x", 2), sc.arg("xnext", 2), sc.arg("u", 1), sc.arg("w", (h, 3)), outputs=sc.arg("eq", 2), name="shared_stage")
+  def stage(x, xnext, u, w):
+    hidden = (-(w @ sc.stack([x[0].sin(), x[0].cos(), u[0]]))).exp()
+    return x + 0.1 * sc.stack([x[1], hidden.sum()]) - xnext
+
+  @sc.function(sc.arg("z", 3 * n + 2), sc.arg("w", (h, 3)), outputs=sc.arg("eq", 2 * n), name="shared_dynamics")
+  def dynamics(z, w):
+    return sc.vmap(stage, n)(sc.window(z, 0, 2), sc.window(z, 2, 2), sc.window(z, 2 * n + 2, 1), sc.broadcast(w)).ravel()
+
+  jac = dynamics.factory("shared_dynamics_jac", ["z", "w"], [sc.factory.SpJac("eq", "z")])
+  counts = executed(lower_function_range(jac))
+  assert (counts[ProgramOp.SIN], counts[ProgramOp.COS], counts[ProgramOp.EXP]) == (n, n, n * h)
+  rng = np.random.default_rng(594)
+  z, w = rng.normal(size=3 * n + 2), rng.normal(size=(h, 3))
+  expected = np.zeros((2 * n, 3 * n + 2))
+  for k in range(n):
+    x0, u = z[2 * k], z[2 * n + 2 + k]
+    hidden = np.exp(-(w @ [np.sin(x0), np.cos(x0), u]))
+    rows, x, xnext = slice(2 * k, 2 * k + 2), slice(2 * k, 2 * k + 2), slice(2 * k + 2, 2 * k + 4)
+    expected[rows, x] = [[1, 0.1], [-0.1 * hidden @ (w[:, 0] * np.cos(x0) - w[:, 1] * np.sin(x0)), 1]]
+    expected[rows, xnext] = -np.eye(2)
+    expected[2 * k + 1, 2 * n + 2 + k] = -0.1 * hidden @ w[:, 2]
+  np.testing.assert_allclose(jac(z, w).toarray(), expected, rtol=1e-13, atol=1e-14)
