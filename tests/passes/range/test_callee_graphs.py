@@ -132,5 +132,7 @@ def test_inlined_calls_of_one_graph_hoist_their_own_invariants(tmp_path, dialect
   x, p, q = np.linspace(-1.0, 1.0, 8), np.array(0.3), np.array(-1.2)
   for lanes in (1, 4):
     out = np.full(16, np.nan)
-    _run_raw(lower_function_range(twice, vector_width=lanes), tmp_path, [x, p, q], [out], dialect=dialect)
+    directory = tmp_path / str(lanes)
+    directory.mkdir()
+    _run_raw(lower_function_range(twice, vector_width=lanes), directory, [x, p, q], [out], dialect=dialect)
     np.testing.assert_allclose(out, np.concatenate([x * np.exp(p * p), x * np.exp(q * q)]), rtol=1e-15)

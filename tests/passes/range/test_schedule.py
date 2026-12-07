@@ -322,10 +322,10 @@ def test_dense_extrema_keep_the_last_zero_sign(kind, dtype, lanes, isolated_cach
   values = np.full(17, -1.0 if kind == "max" else 1.0, dtype=dtype.numpy())
   for first, last in [(0.0, -0.0), (-0.0, 0.0)]:
     values[[3, 8]] = [first, last]
-    expected = getattr(np, kind)(values)
     actual = extrema(values)
-    np.testing.assert_array_equal(actual, expected)
-    np.testing.assert_array_equal(np.signbit(actual), np.signbit(expected))
+    np.testing.assert_array_equal(actual, 0.0)
+    # NumPy's own sign of tied zeros differs by platform, so state the last one directly.
+    assert np.signbit(actual) == np.signbit(last)
   reductions = _reductions(main_proc(aot.lower_function(extrema, lanes=lanes)))
   assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [1, lanes]
 
