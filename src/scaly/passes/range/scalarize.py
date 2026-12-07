@@ -775,7 +775,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       if node in protected:
         protected.add(result)
     if small and exhausted:
-      # Readers inline expanded values, so a partly expanded graph recomputes them between its rolled nests.
+      # Expanded readers inline the stores that rolled readers load, so a partly expanded graph computes them twice.
       return graph(g, carried_body, branch_budget, indexed_scan=indexed_scan, rolled=True)
     expanded = g.with_roots([rewritten[n] for n in roots])
     scalar_kernel = (
