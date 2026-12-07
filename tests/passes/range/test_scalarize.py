@@ -283,6 +283,29 @@ def test_scalarization_leaves_over_budget_stores_rolled(tmp_path) -> None:
     np.testing.assert_allclose(actual, np.sin(values), rtol=1e-15, atol=1e-15)
 
 
+def test_a_stage_that_runs_out_of_budget_stays_rolled(monkeypatch) -> None:
+  import scaly.passes.range as pr
+  from tests.passes.range.counting import executed
+
+  @sc.function(sc.arg("x", 8), sc.arg("y", 8))
+  def stage(x, y):
+    a = (x * y + x) * (y * x - y)
+    b = a[::-1] * a
+    c = b[::-1] * b + a
+    d = c[::-1] * c + b
+    return d[::-1] * d + c
+
+  @sc.function(sc.arg("x", (4, 8)), sc.arg("y", (4, 8)))
+  def kernel(x, y):
+    return sc.vmap(stage, 4)(x, y).block()
+
+  def multiplies(budget: int) -> int:
+    monkeypatch.setattr(pr, "ScheduleTarget", lambda **kw: ScheduleTarget(**kw, scalarize_budget=budget))
+    return executed(lower_function_range(kernel, vector_width=1))[ProgramOp.MUL]
+
+  assert [multiplies(budget) for budget in (1, 200, 300, 4096)] == [192] * 4
+
+
 def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   branches = []
   for i in range(5):
