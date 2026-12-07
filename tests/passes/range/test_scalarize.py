@@ -283,27 +283,42 @@ def test_scalarization_leaves_over_budget_stores_rolled(tmp_path) -> None:
     np.testing.assert_allclose(actual, np.sin(values), rtol=1e-15, atol=1e-15)
 
 
-def test_a_stage_that_runs_out_of_budget_stays_rolled(monkeypatch) -> None:
+@pytest.mark.parametrize("call", [False, True], ids=["stores", "call"])
+def test_a_stage_that_runs_out_of_budget_stays_rolled(tmp_path, monkeypatch, call) -> None:
   import scaly.passes.range as pr
+  from tests.codegen.test_float32 import _run_raw
   from tests.passes.range.counting import executed
 
-  @sc.function(sc.arg("x", 8), sc.arg("y", 8))
-  def stage(x, y):
+  def inner(a):
+    v = a
+    for _ in range(8):
+      v = v[::-1] * v + a
+    return v
+
+  def stage(x, y, inner):
     a = (x * y + x) * (y * x - y)
     b = a[::-1] * a
+    if call:
+      return b[::-1] * b + inner(b) * a
     c = b[::-1] * b + a
     d = c[::-1] * c + b
     return d[::-1] * d + c
 
-  @sc.function(sc.arg("x", (4, 8)), sc.arg("y", (4, 8)))
-  def kernel(x, y):
-    return sc.vmap(stage, 4)(x, y).block()
+  mapped = sc.function(sc.arg("x", 8), sc.arg("y", 8))(lambda x, y: stage(x, y, sc.function(sc.arg("a", 8))(inner)))
+  kernel = sc.function(sc.arg("x", (4, 8)), sc.arg("y", (4, 8)))(lambda x, y: sc.vmap(mapped, 4)(x, y).block())
+  x, y = np.random.default_rng(0).uniform(-1.0, 1.0, size=(2, 4, 8))
+  expected = np.stack([stage(a, b, inner) for a, b in zip(x, y, strict=True)])
 
   def multiplies(budget: int) -> int:
     monkeypatch.setattr(pr, "ScheduleTarget", lambda **kw: ScheduleTarget(**kw, scalarize_budget=budget))
-    return executed(lower_function_range(kernel, vector_width=1))[ProgramOp.MUL]
+    program = lower_function_range(kernel, vector_width=1)
+    (directory := tmp_path / str(budget)).mkdir()
+    _run_raw(program, directory, [x, y], [actual := np.full((4, 8), np.nan)])
+    np.testing.assert_allclose(actual, expected, rtol=1e-13)
+    return executed(program)[ProgramOp.MUL]
 
-  assert [multiplies(budget) for budget in (1, 200, 300, 4096)] == [192] * 4
+  rolled, full = (416, 384) if call else (192, 192)
+  assert [multiplies(budget) for budget in (1, 200, 250, 300, 4096)] == [rolled] * 4 + [full]
 
 
 def test_an_explicit_unroll_over_the_budget_keeps_its_producer_expanded() -> None:

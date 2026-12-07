@@ -686,8 +686,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
               for slot, buf in attrs["outputs"]:
                 size = sizes[slot]
                 writes[slot] = emit(buf, output[slot], size) if size else _empty_store(buf, attrs["range"])
-            except _Dynamic:
-              pass
+            except _Dynamic as error:
+              exhausted |= not static_loop and isinstance(error, _OverBudget)
         if attrs["output"] in invocations[invocation]:
           result = invocations[invocation][attrs["output"]]
         else:
@@ -775,6 +775,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         protected.add(result)
     if small and exhausted:
       # Expanded readers inline the stores that rolled readers load, so a partly expanded graph computes them twice.
+      growth += target.scalarize_budget - remaining
       return graph(g, carried_body, branch_budget, indexed_scan=indexed_scan, rolled=True)
     expanded = g.with_roots([rewritten[n] for n in roots])
     scalar_kernel = (

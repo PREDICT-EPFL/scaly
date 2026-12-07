@@ -5452,7 +5452,8 @@ tests/passes/range/test_scalarize.py::test_a_reduction_expands_its_explicit_unro
 tests/passes/range/test_scalarize.py::test_a_reduction_expands_its_explicit_unroll_with_a_rolled_axis[unroll-outer]
 tests/passes/range/test_scalarize.py::test_a_reduction_that_reads_a_runtime_call_stays_rolled
 tests/passes/range/test_scalarize.py::test_a_sparse_callee_stays_outlined_when_its_caller_exceeds_the_budget
-tests/passes/range/test_scalarize.py::test_a_stage_that_runs_out_of_budget_stays_rolled
+tests/passes/range/test_scalarize.py::test_a_stage_that_runs_out_of_budget_stays_rolled[call]
+tests/passes/range/test_scalarize.py::test_a_stage_that_runs_out_of_budget_stays_rolled[stores]
 tests/passes/range/test_scalarize.py::test_a_static_loop_does_not_pay_for_its_producer
 tests/passes/range/test_scalarize.py::test_a_static_loop_keeps_effects_in_unread_arguments
 tests/passes/range/test_scalarize.py::test_a_static_zero_mask_scalarizes_a_dense_store

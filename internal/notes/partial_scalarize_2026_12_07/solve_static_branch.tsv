@@ -1,0 +1,12 @@
+M=2 N=15 function 0 w=1	nodes 4341	FOR 96	STORE 176	MUL 254	DIV 7	procs 1	hash 5deae5daf7f0
+M=2 N=15 function 0 w=4	nodes 4589	FOR 126	STORE 176	MUL 254	DIV 7	procs 1	hash 5deae5daf7f0
+M=2 N=15 function 1 w=1	nodes 20903	FOR 749	STORE 1031	MUL 1971	DIV 251	procs 20	hash c6f5a3a87a8e
+M=2 N=15 function 1 w=4	nodes 23990	FOR 986	STORE 1029	MUL 2096	DIV 252	procs 20	hash c6f5a3a87a8e
+M=2 N=15 function 2 w=1	nodes 1716	FOR 57	STORE 73	MUL 239	DIV 1	procs 1	hash 67d6e8251fe1
+M=2 N=15 function 2 w=4	nodes 1896	FOR 79	STORE 73	MUL 239	DIV 1	procs 1	hash 67d6e8251fe1
+M=3 N=10 function 0 w=1	nodes 4818	FOR 120	STORE 169	MUL 218	DIV 3	procs 1	hash 4a2cf90f8045
+M=3 N=10 function 0 w=4	nodes 5180	FOR 166	STORE 169	MUL 218	DIV 3	procs 1	hash 4a2cf90f8045
+M=3 N=10 function 1 w=1	nodes 27261	FOR 807	STORE 1080	MUL 3151	DIV 408	procs 22	hash ed5d5b0fd9eb
+M=3 N=10 function 1 w=4	nodes 30317	FOR 1061	STORE 1071	MUL 3259	DIV 409	procs 22	hash ed5d5b0fd9eb
+M=3 N=10 function 2 w=1	nodes 1680	FOR 78	STORE 66	MUL 202	DIV 1	procs 1	hash 93471f83d701
+M=3 N=10 function 2 w=4	nodes 1969	FOR 115	STORE 66	MUL 202	DIV 1	procs 1	hash 93471f83d701
