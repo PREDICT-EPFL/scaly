@@ -1,0 +1,16 @@
+2026-12-07T15:24:23+01:00
+1.33 6.73 7.94 1/863 471620
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-f2830731-5a32f5217a0ee732/ec212265-1082-455b-a934-d8366a64265d/scratchpad/timing_opt1/main/unbumpercars-8.csv
+2026-12-07T15:25:01+01:00
+1.18 6.09 7.68 1/857 472190
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-f2830731-5a32f5217a0ee732/ec212265-1082-455b-a934-d8366a64265d/scratchpad/timing_opt1/branch/unbumpercars-8.csv

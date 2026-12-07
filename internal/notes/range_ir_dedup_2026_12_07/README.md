@@ -23,3 +23,10 @@ apart from one Unbumpercars temporary that moves from the workspace to the stack
 `run.sh` times the eight-car Unbumpercars Lagrangian Hessian through Range IR on `origin/main` and
 this branch, five fresh processes per side, under the measurement lock on CPU 3 with the
 performance governor and boost off (`raw/`).
+
+| | median µs | min–max µs |
+| --- | ---: | ---: |
+| main | 352.50 | 352.08–354.03 |
+| branch | 352.45 | 352.26–352.98 |
+
+Every process passed its correctness check. The Hessian stays at the 352.3 µs reference.
