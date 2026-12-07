@@ -241,7 +241,7 @@ The title states the result in plain words. It becomes the commit on main.
 ## 8. Until it merges
 
 Watch the pull request with `watch_pull_request` and `until: "checks"`, and keep the watch between
-turns.
+turns. When the checks first pass, send the report (see *Report*).
 
 - **CI fails:** fix and push. A failure the project lists as a known flake gets one rerun with
   `ci_rerun`.
@@ -301,5 +301,12 @@ what blocks. Leave the draft open. The next thread starts from the comment, the 
 
 ## Report
 
-End with the pull request link, each example with its evidence, the decisions, the left-out items,
-the review findings and how each was handled, and anything still open.
+Send the report once, when everything is ready for the maintainer: each pull request is marked
+ready (or held in draft by `escalate`), its checks are green, and no subagent, review or delta
+check is still running. When one thread handles several pull requests, send one report for all of
+them. Until then, end each turn with a single line saying what you are waiting on, and do not
+repeat any part of the report.
+
+The report holds the pull request link, each example with its evidence, the decisions, the
+left-out items, the review findings and how each was handled, and anything still open. Later
+turns, after review comments or a rebase, end with what changed and nothing more.
