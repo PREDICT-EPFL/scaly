@@ -124,3 +124,13 @@ the performance governor and boost off (`raw/`). Every process passed its correc
 The eight-car Unbumpercars Hessian stays at the 352.3 µs reference. The race-car Hessian runs 2.6×
 faster with half the C. Main's NP-MPC samples spread widely, so its ratio is not a measured gain;
 the branch is not slower.
+
+## Staged boxes
+
+Review found that a staged elementwise value read in a box still allocated its whole tensor: a
+gather of two entries of a 10,000-by-10,000 product asked for 800 MB. Main had the same fault for
+values read at two coordinates; the point count reached it with a single read. Staged boxes now
+allocate only the box and index it from the box's corner. Fourteen files change: the chain M=3,
+race-car N=5 and eight-car Unbumpercars Hessians at every width, and the NP-MPC Hessian at one and
+eight lanes. Only buffer sizes, strides and constant offsets differ, apart from one Unbumpercars
+temporary that moves from the workspace to the stack and offset additions that cancel.

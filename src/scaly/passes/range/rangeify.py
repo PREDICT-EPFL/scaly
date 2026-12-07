@@ -191,6 +191,7 @@ class _Rangeify:
     self.plans: dict[Expr, dict[Coords, _Plan]] = {}
     self.staged: dict[Expr, RangeNode | None] = {}
     self.held: dict[Expr, tuple[RangeNode, np.ndarray]] = {}
+    self.boxes: dict[Expr, tuple[tuple[int, ...], tuple[int, ...]]] = {}
     self.values: dict[tuple[Expr, Coords], RangeNode] = {}
     self.bound: dict[Expr, RangeNode] = {}
     self.invocations: dict[tuple, dict[int, RangeNode]] = {}
@@ -260,9 +261,10 @@ class _Rangeify:
         value = plan.build([self.reader(arg) if c is WHOLE else self.read(arg, c) for arg, c in plan.reads])
         if node in self.staged:
           q, held = self.held.get(node, (None, None))
-          dest = param(self.private(), max(node.type.storage_size if held is None else len(held), 1), node.type.dtype, "private")
+          size = len(held) if held is not None else math.prod(self.boxes[node][1]) if node in self.boxes else node.type.storage_size
+          dest = param(self.private(), max(size, 1), node.type.dtype, "private")
           loops = tuple(sorted(frozenset().union(*map(ranges, coords)), key=lambda r: r.attrs["id"])) if q is None else (q,)
-          at = self.position(node, coords) if q is None else q
+          at = self.staged_position(node, coords) if q is None else q
           self.staged[node] = self.split(store(dest, at, value, loops))
         else:
           self.values[node, coords] = value
@@ -370,6 +372,7 @@ class _Rangeify:
     self.plans.clear()
     self.staged.clear()
     self.held.clear()
+    self.boxes.clear()
     self.values.clear()
     self.materialized.clear()
     return prologue.stores
@@ -785,10 +788,11 @@ class _Rangeify:
       if WHOLE not in asked:
         box = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*asked, strict=True)]
         if all(math.isfinite(lo) and math.isfinite(hi) for lo, hi in box):
-          return tuple(
-            self.range(Dense(max(min(int(hi), n - 1) - max(int(lo), 0) + 1, 0))) + max(int(lo), 0)
-            for (lo, hi), n in zip(box, node.type.storage_shape, strict=True)
-          )
+          lows = tuple(max(int(lo), 0) for lo, _ in box)
+          sizes = tuple(max(min(int(hi), n - 1) - low + 1, 0) for (_, hi), low, n in zip(box, lows, node.type.storage_shape, strict=True))
+          if sizes != node.type.storage_shape:
+            self.boxes[node] = (lows, sizes)
+          return tuple(self.range(Dense(n)) + low for n, low in zip(sizes, lows, strict=True))
       return self.fresh(node)
     if WHOLE not in asked:
       try:
@@ -821,6 +825,13 @@ class _Rangeify:
     if node.type.pattern is None:
       return flat(coords, shape)
     return flat(coords[:-1], shape[:-2]) * node.type.pattern.nnz + coords[-1]
+
+  def staged_position(self, node: Expr, coords: Coords) -> RangeNode:
+    """Where a staged value's entry at ``coords`` sits in its buffer, which covers only the box it was demanded at."""
+    if node not in self.boxes:
+      return self.position(node, coords)
+    lows, sizes = self.boxes[node]
+    return self.simplify(flat(tuple(c - low for c, low in zip(coords, lows, strict=True)), sizes))
 
   def densify(self, node: Expr, coords: Coords) -> Coords:
     """The dense coordinates of a sparse value's entry at ``coords``."""
@@ -904,7 +915,7 @@ class _Rangeify:
         return const(data.flat[0].item(), node.type.dtype)
       return index(table(np.ascontiguousarray(data).reshape(-1)), flat(coords, node.shape))
     if (staged := self.staged.get(node)) is not None:
-      position = self.layout_position(node, coords, self.call_layouts[node]) if node in self.call_layouts else self.position(node, coords)
+      position = self.layout_position(node, coords, self.call_layouts[node]) if node in self.call_layouts else self.staged_position(node, coords)
       if node in self.held:
         free, (entries,) = self.tabulate((position,), "a staged value")
         position = from_box(np.searchsorted(self.held[node][1], entries), free)

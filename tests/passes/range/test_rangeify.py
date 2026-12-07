@@ -296,7 +296,9 @@ def test_a_matrix_read_in_overlapping_slices_stages_the_demand_box(start: int, r
     y = x.sin()
     return (y[start : start + 2, :] + y[start + 1 : start + 3, :]).block()
 
-  assert executed(lower_function_range(overlapping_rows))[ProgramOp.SIN] == 300
+  program = lower_function_range(overlapping_rows)
+  assert executed(program)[ProgramOp.SIN] == 300
+  assert [b.attrs["shape"] for b in _buffers(main_proc(program), "private")] == [(300,)]
   x = np.random.default_rng(559).normal(size=(100, 100))
   expected = np.sin(x[start : start + 2]) + np.sin(x[start + 1 : start + 3])
   np.testing.assert_allclose(overlapping_rows(x), expected, rtol=1e-14, atol=1e-14)
