@@ -447,3 +447,25 @@ def test_mapped_seed_loops_share_the_stage_forward_pass(range_ir) -> None:
 def test_a_tangent_absent_for_one_seed_is_read_unmasked_in_a_reduction() -> None:
   counts = executed(lower_function_range(_stage_jacobian()))
   assert counts[ProgramOp.SELECT] < _STAGES * _HIDDEN * _HIDDEN
+
+
+def test_a_mapped_body_with_a_call_keeps_its_own_loop() -> None:
+  @sc.function(sc.arg("x", 2), name="pose")
+  def pose(x):
+    return sc.stack([x[0].cos(), x[0].sin()]) * x[1]
+
+  @sc.function(sc.arg("x", 2), name="plain_stage")
+  def plain(x):
+    return x[0].sin() * x
+
+  @sc.function(sc.arg("x", 2), name="calling_stage")
+  def calling(x):
+    return x[0].sin() + pose(x)
+
+  @sc.function(sc.arg("z", (8, 2)), name="two_maps")
+  def two(z: sc.Expr) -> sc.Expr:
+    return sc.vmap(plain, 8)(z) + sc.vmap(calling, 8)(z)
+
+  seen: dict[str, Sequence[RangeNode]] = {}
+  lower_function_range(two, observe_range=seen.__setitem__)
+  assert len({n.attrs["invocation"] for n in toposort(seen["rangeify"]) if n.op == RangeOp.CALL and "body" in n.attrs}) == 2
