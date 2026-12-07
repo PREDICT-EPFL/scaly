@@ -449,23 +449,23 @@ def test_a_tangent_absent_for_one_seed_is_read_unmasked_in_a_reduction() -> None
   assert counts[ProgramOp.SELECT] < _STAGES * _HIDDEN * _HIDDEN
 
 
-def test_a_mapped_body_with_a_call_keeps_its_own_loop() -> None:
+def test_a_mapped_body_with_a_call_leaves_its_sibling_vectorized() -> None:
   @sc.function(sc.arg("x", 2), name="pose")
   def pose(x):
-    return sc.stack([x[0].cos(), x[0].sin()]) * x[1]
+    return (sc.stack([x[0].cos(), x[0].sin()]) * x[1]).block()
 
   @sc.function(sc.arg("x", 2), name="plain_stage")
   def plain(x):
-    return x[0].sin() * x
+    return (x[0].sin() * x).block()
 
   @sc.function(sc.arg("x", 2), name="calling_stage")
   def calling(x):
-    return x[0].sin() + pose(x)
+    return (x[0].sin() + pose(x)).block()
 
   @sc.function(sc.arg("z", (8, 2)), name="two_maps")
   def two(z: sc.Expr) -> sc.Expr:
     return sc.vmap(plain, 8)(z) + sc.vmap(calling, 8)(z)
 
-  seen: dict[str, Sequence[RangeNode]] = {}
-  lower_function_range(two, observe_range=seen.__setitem__)
-  assert len({n.attrs["invocation"] for n in toposort(seen["rangeify"]) if n.op == RangeOp.CALL and "body" in n.attrs}) == 2
+  program = lower_function_range(two, vector_width=4)
+  assert [n.op for n in walk_program(program) if n.op == ProgramOp.CALL] == [ProgramOp.CALL]
+  assert sum(n.op == ProgramOp.FOR and bool(n.attrs.get("vector_mapped")) for n in walk_program(program)) == 1
