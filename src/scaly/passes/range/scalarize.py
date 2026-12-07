@@ -61,6 +61,10 @@ class _Dynamic(Exception):
   pass
 
 
+class _OverBudget(_Dynamic):
+  pass
+
+
 @dataclass
 class _Budget:
   remaining: int | None
@@ -77,7 +81,7 @@ class _Budget:
     if self.remaining is not None:
       self.remaining -= amount
       if self.remaining < 0:
-        raise _Dynamic
+        raise _OverBudget
 
   def spend(self, value: RangeNode) -> None:
     if self.remaining is None:
@@ -529,7 +533,9 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     return stores, controls
 
   @cache
-  def graph(g: RangeGraph, carried_body: bool = False, branch_budget: int | None = None, *, indexed_scan: bool = False) -> RangeGraph:
+  def graph(
+    g: RangeGraph, carried_body: bool = False, branch_budget: int | None = None, *, indexed_scan: bool = False, rolled: bool = False
+  ) -> RangeGraph:
     nonlocal growth, work_left
     roots = g.roots
     nodes = order(g)
@@ -554,7 +560,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     total, control_cost = costs(g)
     in_branch = branch_budget is not None
     available = max(0, (target.scalarize_budget if branch_budget is None else branch_budget) - total - control_cost)
-    small = total <= target.scalarize_budget
+    small = not rolled and total <= target.scalarize_budget
+    exhausted = False
     small_carry = not carried_body or total < target.unroll_budget
     protected = set(g.hoisted)
     rewritten: dict[RangeNode, RangeNode] = {}
@@ -721,9 +728,10 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           and all(map(_can_expand, loops))
           and (bool(loops) or any(n.op == RangeOp.REDUCE for n in scalar))
         )
-        auto = auto and (
-          forced or not any(s.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP} for s in reads) and _store_cost(position, value, loops) <= remaining
-        )
+        auto = auto and (forced or not any(s.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP} for s in reads))
+        fits = forced or _store_cost(position, value, loops) <= remaining
+        exhausted |= auto and not fits
+        auto = auto and fits
         if auto or explicit:
           if explicit:
             budget = _Budget(None, work=None)
@@ -739,9 +747,10 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
               budget.spend(body)
             if not explicit:
               commit(budget)
-          except _Dynamic:
+          except _Dynamic as error:
             if explicit:
               raise
+            exhausted |= isinstance(error, _OverBudget)
       elif node.op == RangeOp.INDEX:
         source, at = args
         if is_const(at) and source.op == RangeOp.STORE and (enabled or source in known):
@@ -765,6 +774,9 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       rewritten[node] = result
       if node in protected:
         protected.add(result)
+    if small and exhausted:
+      # Readers inline expanded values, so a partly expanded graph recomputes them between its rolled nests.
+      return graph(g, carried_body, branch_budget, indexed_scan=indexed_scan, rolled=True)
     expanded = g.with_roots([rewritten[n] for n in roots])
     scalar_kernel = (
       forced
