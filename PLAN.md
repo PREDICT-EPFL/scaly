@@ -60,4 +60,6 @@ hand-built graph to pin invariant placement; part 3 moves it to the pass that no
 ## Left out
 
 - Chain M=9 Hessian lowering at four lanes is about 9% slower (82 → 89 s): the stores rangeify now
-  stages cost more in scalarization. Generation time at that size belongs to #598.
+  stages cost more in scalarization (`expand_store`), more than removing `place_invariants` saves.
+  #598 does not cover `expand_store`, and this runs against the reason #588 moved ahead of #562, so
+  it is open for the maintainer (big-picture review, escalated).

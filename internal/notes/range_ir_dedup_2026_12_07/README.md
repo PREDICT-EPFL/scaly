@@ -70,10 +70,20 @@ stays at 63, and the one-lane counter changes by 31 additions, 44 multiplies, fi
 vector axes. Eight lanes keep the same vector axes.
 
 The race-car Hessian rolls groups of scalar stores into short loops over guarded stages. At one
-lane, it uses 5,258 multiplies and 312 divisions, down from 13,623 and 1,047. The number of
-statement-level selects and stores increases because the loops share the guarded expressions.
-Four and auto gain one four-point vector axis. Eight lanes keep their vector axes. Each file
-shrinks by roughly half or more.
+lane, it uses 5,258 multiplies and 312 divisions, down from 13,623 and 1,047. Four and auto gain
+one four-point vector axis. Eight lanes keep their vector axes. Each file shrinks by roughly half
+or more. This gain is not the staging change itself: the extra staged stores push a mapped stage
+over the 4,096-operation `scalarize_budget`, so it stays rolled. Sweeping the budget at one lane
+shows the cliff on both sides:
+
+| `scalarize_budget` | main multiplies / divisions / stores | branch multiplies / divisions / stores |
+| ---: | ---: | ---: |
+| 2,000 | 5,258 / 312 / 2,252 | 5,258 / 312 / 2,552 |
+| 4,096 | 13,623 / 1,047 / 1,882 | 5,258 / 312 / 2,552 |
+| 10,000 | 7,993 / 607 / 1,122 | 13,698 / 1,032 / 1,562 |
+
+Scalarizing a stage only partly costs more than leaving it rolled or scalarizing it fully, so the
+operation count is not monotonic in the budget.
 
 In the seed-pair kernel, the cosine stage reads its input in direct order. The consumer now
 recovers the original index with its existing stride and a remainder. The early split hoists the
@@ -122,7 +132,7 @@ the performance governor and boost off (`raw/`). Every process passed its correc
 | NP-MPC N=6 | 10.20 (8.60–11.22) | 8.24 (8.17–8.40) | 0.808 |
 
 The eight-car Unbumpercars Hessian stays at the 352.3 µs reference. The race-car Hessian runs 2.6×
-faster with half the C. Main's NP-MPC samples spread widely, so its ratio is not a measured gain;
+faster with half the C, from the budget cliff above rather than from staging. Main's NP-MPC samples spread widely, so its ratio is not a measured gain;
 the branch is not slower.
 
 ## Staged boxes
