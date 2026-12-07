@@ -562,6 +562,48 @@ def test_float_selects_blend_lanes(tmp_path, dialect, kind, range_ir):
   np.testing.assert_array_equal(_evaluate(function, x, 66)[:66], reference(x[:66], x[66:]))
 
 
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize("join", ["concat", "stack"])
+def test_mapped_join_with_inner_index_predicate_vectorizes(tmp_path, dialect, join, range_ir):
+  @sc.function(sc.arg("x", 3))
+  def stage(x):
+    joined = sc.concat([x[:1], x[1:] * 2.0]) if join == "concat" else sc.stack([x, x * 2.0], axis=1)
+    return (joined * joined).sum(axis=-1).block()
+
+  batch = sc.vmap(stage, 9)
+  module = render_c_module(batch, lanes=4, dialect=dialect)
+  (chunks,) = [n for n in walk_program(module.program) if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped")]
+  (lanes,) = chunks.args[1:]
+  assert lanes.args[0].attrs["lanes"] == 4
+  assert any(n.op == ProgramOp.SELECT and n.dtype.is_floating for n in walk_program(chunks))
+
+  x = np.arange(-13.0, 14.0).reshape(9, 3)
+  joined = np.concatenate([x[:, :1], x[:, 1:] * 2.0], axis=1) if join == "concat" else np.stack([x, x * 2.0], axis=2)
+  expected = (joined * joined).sum(axis=-1)
+  function, _ = _compile_module(module, tmp_path, dialect)
+  np.testing.assert_array_equal(_evaluate(function, x, expected.size)[: expected.size].reshape(expected.shape), expected)
+
+
+def test_mapped_select_with_stage_index_predicate_stays_scalar(tmp_path, range_ir):
+  @sc.function(sc.arg("x", 3), sc.arg("i", sc.TensorType((), dtypes.int64)))
+  def stage(x, i):
+    index = i.cast("int32") + sc.const(1, dtype="int32")
+    return sc.where(index % sc.const(3, dtype="int32") < sc.const(2, dtype="int32"), x, -x).block()
+
+  indices = np.arange(9, dtype=np.int64)
+
+  @sc.function(sc.arg("x", (9, 3)))
+  def batch(x):
+    return sc.vmap(stage, 9)(x, sc.const(indices))
+
+  module = render_c_module(batch, lanes=4, dialect="gnu")
+  assert not any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") for n in walk_program(module.program))
+  x = np.arange(1.0, 28.0).reshape(9, 3)
+  expected = np.where((indices[:, None] + 1) % 3 < 2, x, -x)
+  function, _ = _compile_module(module, tmp_path, "gnu")
+  np.testing.assert_array_equal(_evaluate(function, x, x.size)[: x.size].reshape(x.shape), expected)
+
+
 def test_a_floating_comparison_and_table_mask_stay_scalar(tmp_path, range_ir):
   mask = np.random.default_rng(8).integers(2, size=66).astype(bool)
 

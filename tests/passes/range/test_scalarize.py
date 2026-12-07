@@ -353,7 +353,7 @@ def test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled(isolated_cach
     np.testing.assert_allclose(computed, expected_other, atol=1e-15)
 
 
-def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
+def test_mapped_vectorization_preserves_the_scalarization_growth_cap() -> None:
   from scaly.codegen.c import _render_raw_callee
   from scaly.ir import program as p
   from scaly.passes.range.bufferize import bufferize
@@ -402,7 +402,7 @@ def test_the_growth_cap_rejects_a_mapped_body_before_vector_selection() -> None:
   expanded = schedule(scalar, target, names=NameScope()).stores
   verify_range(expanded, spec_expanded)
   maps = [n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL]
-  assert [n.attrs["range"].attrs["axis_type"] for n in maps] == [r.AxisType.VECTOR] * 8 + [r.AxisType.LOOP]
+  assert [n.attrs["range"].attrs["axis_type"] for n in maps] == [r.AxisType.VECTOR] * 9
   assert [bool(n.attrs["body"].stores[0].args[3:]) for n in maps] == [False] * 8 + [True]
   body = bufferize(
     expanded, (scope := NameScope(buf.attrs["name"] for buf in params)), {buf.attrs["name"]: buf for buf in params}, lanes=LaneBuilder(scope)
