@@ -832,3 +832,48 @@ def test_a_transposed_runtime_matvec_reduces_outside_its_lanes(isolated_cache, r
   rng = np.random.default_rng(6)
   w, v = rng.normal(size=(64, 64)), rng.normal(size=64)
   np.testing.assert_allclose(transposed(w, v), w.T @ v, rtol=1e-12, atol=1e-12)
+
+
+def test_mapped_compressed_store_range_stays_scalar():
+  from scaly.ir import range as r
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+
+  x = r.param("x", 2, sc.dtypes.float64, "input")
+  group = r.param("group", 1, sc.dtypes.int64, "input")
+  y = r.param("y", 4, sc.dtypes.float64, "output")
+  i = r.range_(1, r.Compressed((0, 2, 4)), r.index(group, 0))
+  elem = r.index(x, r.alu(ProgramOp.MOD, i, r.const(2)))
+  val = r.alu(ProgramOp.SELECT, i < 2, elem, r.alu(ProgramOp.NEG, elem))
+  body = r.RangeGraph((x, group), (y,), (r.store(y, i, val, (i,)),))
+
+  xs = r.param("xs", 8, sc.dtypes.float64, "input")
+  groups = r.param("groups", 4, sc.dtypes.int64, "input")
+  out = r.param("out", 16, sc.dtypes.float64, "output")
+  call = r.RangeNode(
+    r.RangeOp.CALL,
+    (xs, groups),
+    {
+      "invocation": "invoke_compressed",
+      "kind": "loop",
+      "body": body,
+      "cond": None,
+      "range": r.range_(0, r.Mapped(4)),
+      "length": 4,
+      "n_carry": 0,
+      "carry_sizes": (),
+      "sizes": (2, 1),
+      "strides": (2, 1),
+      "starts": (0, 0),
+      "reverse": False,
+      "index": False,
+      "trajectories": (),
+      "count_output": 1,
+      "outputs": ((0, out),),
+      "output": 0,
+      "size": 16,
+    },
+    dtype=sc.dtypes.float64,
+  )
+  scheduled = schedule(r.RangeGraph((xs, groups), (out,), (call,)), ScheduleTarget(vector_width=4), names=NameScope())
+  (scheduled_call,) = [n for n in r.toposort(scheduled.roots) if n.op == r.RangeOp.CALL]
+  assert scheduled_call.attrs["range"].attrs["axis_type"] == r.AxisType.LOOP
