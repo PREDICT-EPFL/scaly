@@ -2,13 +2,15 @@
 
 Solves the linear MPC problem
 
-    minimize    sum_k 1/2 (x_k - xref_k)' Q (x_k - xref_k) + 1/2 (u_k - uref_k)' R (u_k - uref_k)
+    minimize    sum_{k=0}^{N-2} [1/2 (x_k - xref_k)' Q (x_k - xref_k) + 1/2 (u_k - uref_k)' R (u_k - uref_k)]
+                + 1/2 x_{N-1}' P x_{N-1} - xref_{N-1}' P x_{N-1}
     subject to  x_{k+1} = A x_k + B u_k + f,   x_0 given,
                 xmin_k <= x_k <= xmax_k,   umin_k <= u_k <= umax_k
 
-using the infinite-horizon Riccati cache baked into the generated C as constants, one
-``sc.while_loop`` for the ADMM iterations, and two ``sc.scan`` loops inside it for the backward
-Riccati pass and forward rollout. Loop-invariant linear costs and bounds are passed via
+where ``P`` is the infinite-horizon Riccati matrix (the terminal stage uses ``pnref = -P' xref_{N-1}``,
+matching TinyMPC rather than a ``Q``-weighted terminal cost). The Riccati cache is baked into the
+generated C as constants, the ADMM iterations run in one ``sc.while_loop`` with two ``sc.scan``
+horizon loops inside it, and loop-invariant linear costs and bounds are passed via
 ``sc.while_loop(..., params=...)`` rather than copied through the carry buffers.
 """
 
@@ -27,9 +29,10 @@ F64 = sc.dtypes.float64
 I32 = sc.dtypes.int32
 BOOL = sc.dtypes.bool_
 
-STATE_FIELDS = ("x", "u", "v", "z", "vnew", "znew", "g", "y")
+STATE_FIELDS = ("v", "z", "vnew", "znew", "g", "y")
 SOLUTION_FIELDS = ("x", "u")
 INFO_FIELDS = ("iter",)
+_BOUND_KEYS = frozenset({"xmin", "xmax", "umin", "umax"})
 
 
 @dataclass(frozen=True)
@@ -45,9 +48,7 @@ class Settings:
 
 
 @dataclass(frozen=True)
-class RiccatiCache:
-  """Infinite-horizon LQR cache computed once at code generation."""
-
+class _RiccatiCache:
   K: NDArray[np.float64]
   P: NDArray[np.float64]
   Quu_inv: NDArray[np.float64]
@@ -56,34 +57,34 @@ class RiccatiCache:
   BPf: NDArray[np.float64]
 
 
-def riccati_cache(A: ArrayLike, B: ArrayLike, Q: ArrayLike, R: ArrayLike, rho: float, f: ArrayLike | None = None) -> RiccatiCache:
+def _riccati_cache(A: NDArray[np.float64], B: NDArray[np.float64], Q: NDArray[np.float64], R: NDArray[np.float64], rho: float, f: NDArray[np.float64]) -> _RiccatiCache:
   """Infinite-horizon Riccati recursion matching TinyMPC's ``tiny_precompute_and_set_cache``."""
-  A_arr = np.asarray(A, dtype=np.float64)
-  B_arr = np.asarray(B, dtype=np.float64)
-  Q_arr = np.asarray(Q, dtype=np.float64)
-  R_arr = np.asarray(R, dtype=np.float64)
-  nx, nu = B_arr.shape
-  f_arr = np.zeros(nx, dtype=np.float64) if f is None else np.asarray(f, dtype=np.float64)
-  Q1 = np.diag(Q_arr + rho)
-  R1 = np.diag(R_arr + rho)
+  nx, nu = B.shape
+  Q1 = np.diag(Q + rho)
+  R1 = np.diag(R + rho)
   K = np.zeros((nu, nx), dtype=np.float64)
   P = np.eye(nx, dtype=np.float64) * rho
   for _ in range(1000):
-    K_next = np.linalg.inv(R1 + B_arr.T @ P @ B_arr) @ B_arr.T @ P @ A_arr
-    P = Q1 + A_arr.T @ P @ (A_arr - B_arr @ K_next)
+    K_next = np.linalg.inv(R1 + B.T @ P @ B) @ B.T @ P @ A
+    P = Q1 + A.T @ P @ (A - B @ K_next)
     if float(np.max(np.abs(K_next - K))) < 1e-5:
       K = K_next
       break
     K = K_next
-  Quu_inv = np.linalg.inv(R1 + B_arr.T @ P @ B_arr)
-  AmBKt = (A_arr - B_arr @ K).T
-  APf = AmBKt @ (P @ f_arr)
-  BPf = B_arr.T @ (P @ f_arr)
-  return RiccatiCache(K=K, P=P, Quu_inv=Quu_inv, AmBKt=AmBKt, APf=APf, BPf=BPf)
+  Quu_inv = np.linalg.inv(R1 + B.T @ P @ B)
+  AmBKt = (A - B @ K).T
+  return _RiccatiCache(K=K, P=P, Quu_inv=Quu_inv, AmBKt=AmBKt, APf=AmBKt @ (P @ f), BPf=B.T @ (P @ f))
+
+
+def _check_array(value: ArrayLike, shape: tuple[int, ...], label: str) -> NDArray[np.float64]:
+  arr = np.ascontiguousarray(value, dtype=np.float64)
+  if arr.shape != shape:
+    raise ValueError(f"{label} must have shape {shape}, got {arr.shape}")
+  return arr
 
 
 class Solver(NamedTuple):
-  """The generated ``solve`` Function and helpers matching ``piqp_scaly``'s ``Solver``."""
+  """The generated ``solve`` Function and input helpers."""
 
   solve: sc.Function
   inputs: tuple[str, ...]
@@ -96,31 +97,12 @@ class Solver(NamedTuple):
     for name in self.inputs:
       if name not in parts:
         raise KeyError(f"missing input {name!r}; expected {self.inputs}")
-      array = np.ascontiguousarray(parts[name], dtype=np.float64)
-      expected_shape = self.types[name].shape
-      if array.shape != expected_shape:
-        raise ValueError(f"{name} must have shape {expected_shape}, got {array.shape}")
-      result.append(array)
+      result.append(_check_array(parts[name], self.types[name].shape, name))
     return tuple(result)
 
   def zero_state(self) -> tuple[NDArray[np.float64], ...]:
     """An all-zero warm-start state matching ``solve``'s first argument."""
     return tuple(np.zeros(self.state_shapes[name], dtype=np.float64) for name in STATE_FIELDS)
-
-
-def _const_bool(value: bool) -> sc.Expr:
-  return sc.const(np.array(value, dtype=np.bool_), dtype=BOOL)
-
-
-def _const_i32(value: int) -> sc.Expr:
-  return sc.const(np.array(value, dtype=np.int32), dtype=I32)
-
-
-def _as_bound(value: ArrayLike, shape: tuple[int, ...], label: str) -> NDArray[np.float64]:
-  arr = np.ascontiguousarray(value, dtype=np.float64)
-  if arr.shape != shape:
-    raise ValueError(f"{label} must have shape {shape}, got {arr.shape}")
-  return arr
 
 
 def build_solver(
@@ -133,7 +115,6 @@ def build_solver(
   f: ArrayLike | None = None,
   settings: Settings | None = None,
   fixed_bounds: Mapping[str, ArrayLike] | None = None,
-  cache: RiccatiCache | None = None,
   name: str = "tinympc",
 ) -> Solver:
   """Generate ``{name}_solve`` for a box-constrained TinyMPC problem.
@@ -146,34 +127,27 @@ def build_solver(
         state, solver.values(x0=x0, xref=xref, uref=uref, xmin=xmin, xmax=xmax, umin=umin, umax=umax)
     )
 
-  ``status`` is an int32 ``ScalySolveStatus`` (``OK`` or ``MAX_ITER``), ``state_next`` has the
-  same layout as ``state`` for warm-starting the next solve, ``solution`` holds ``(x, u)``, and
-  ``info`` holds ``(iter,)`` (int32). Any bound passed in ``fixed_bounds`` (keys ``xmin``,
-  ``xmax``, ``umin``, ``umax``) is baked as a constant and omitted from ``solver.inputs``.
+  ``status`` is an int32 ``ScalySolveStatus`` (``OK`` or ``MAX_ITER``), ``state_next`` holds the
+  slack and dual warm-start arrays ``STATE_FIELDS`` for the next solve, ``solution`` holds
+  ``(x, u)``, and ``info`` holds ``(iter,)`` (int32). Any bound passed in ``fixed_bounds`` (keys
+  ``xmin``, ``xmax``, ``umin``, ``umax``) is baked as a constant and omitted from ``solver.inputs``.
   """
   st = settings or Settings()
   A_arr = np.ascontiguousarray(A, dtype=np.float64)
   B_arr = np.ascontiguousarray(B, dtype=np.float64)
-  Q_arr = np.ascontiguousarray(Q, dtype=np.float64)
-  R_arr = np.ascontiguousarray(R, dtype=np.float64)
   nx, nu = B_arr.shape
-  if A_arr.shape != (nx, nx):
-    raise ValueError(f"A must have shape {(nx, nx)}, got {A_arr.shape}")
-  if Q_arr.shape != (nx,) or R_arr.shape != (nu,):
-    raise ValueError(f"Q and R must have shapes {(nx,)} and {(nu,)}, got {Q_arr.shape} and {R_arr.shape}")
+  _check_array(A_arr, (nx, nx), "A")
+  Q_arr = _check_array(Q, (nx,), "Q")
+  R_arr = _check_array(R, (nu,), "R")
   if N < 2:
     raise ValueError(f"horizon N must be at least 2, got {N}")
-  f_arr = None if f is None else np.ascontiguousarray(f, dtype=np.float64)
-  if f_arr is not None and f_arr.shape != (nx,):
-    raise ValueError(f"f must have shape {(nx,)}, got {f_arr.shape}")
-  has_f = f_arr is not None and bool(np.any(f_arr != 0.0))
+  f_arr = np.zeros(nx, dtype=np.float64) if f is None else _check_array(f, (nx,), "f")
+  has_f = bool(np.any(f_arr != 0.0))
 
-  c = riccati_cache(A_arr, B_arr, Q_arr, R_arr, st.rho, f_arr) if cache is None else cache
+  c = _riccati_cache(A_arr, B_arr, Q_arr, R_arr, st.rho, f_arr)
   x_shape = (N, nx)
   u_shape = (N - 1, nu)
   state_shapes: dict[str, tuple[int, ...]] = {
-    "x": x_shape,
-    "u": u_shape,
     "v": x_shape,
     "z": u_shape,
     "vnew": x_shape,
@@ -184,9 +158,12 @@ def build_solver(
 
   fixed: dict[str, NDArray[np.float64]] = {}
   if fixed_bounds is not None:
+    unknown = set(fixed_bounds) - _BOUND_KEYS
+    if unknown:
+      raise ValueError(f"unknown fixed_bounds keys: {sorted(unknown)}; expected subset of {sorted(_BOUND_KEYS)}")
     for key, shape in (("xmin", x_shape), ("xmax", x_shape), ("umin", u_shape), ("umax", u_shape)):
       if key in fixed_bounds:
-        fixed[key] = _as_bound(fixed_bounds[key], shape, key)
+        fixed[key] = _check_array(fixed_bounds[key], shape, key)
 
   types: dict[str, sc.TensorType] = {
     "x0": sc.TensorType((nx,), F64),
@@ -208,20 +185,18 @@ def build_solver(
   state_arg = sc.group(*(sc.arg(field, sc.TensorType(state_shapes[field], F64)) for field in STATE_FIELDS))
   state_out = sc.group(*(sc.arg(f"next_{field}", sc.TensorType(state_shapes[field], F64)) for field in STATE_FIELDS))
   params_arg = sc.group(*(sc.arg(key, types[key]) for key in inputs))
+  solution_arg = sc.group(sc.arg("x", sc.TensorType(x_shape, F64)), sc.arg("u", sc.TensorType(u_shape, F64)))
   solution_out = sc.group(sc.arg("result_x", sc.TensorType(x_shape, F64)), sc.arg("result_u", sc.TensorType(u_shape, F64)))
   info_out = sc.group(sc.arg("info_iter", sc.TensorType((), I32)))
 
-  loop_param_names = ["qref", "rref", "pnref"]
   loop_param_types: dict[str, sc.TensorType] = {
+    "x0": sc.TensorType((nx,), F64),
     "qref": sc.TensorType(x_shape, F64),
     "rref": sc.TensorType(u_shape, F64),
     "pnref": sc.TensorType((nx,), F64),
+    **{key: types[key] for key in ("xmin", "xmax", "umin", "umax") if key in types},
   }
-  for key in ("xmin", "xmax", "umin", "umax"):
-    if key in types:
-      loop_param_names.append(key)
-      loop_param_types[key] = types[key]
-  loop_params_arg = sc.group(*(sc.arg(key, loop_param_types[key]) for key in loop_param_names))
+  loop_params_arg = sc.group(*(sc.arg(key, typ) for key, typ in loop_param_types.items()))
   done_arg = sc.arg("done", sc.TensorType((), BOOL))
 
   @sc.function(sc.arg("p", nx), sc.arg("r", nu), sc.arg("q", nx), name=f"{name}_riccati_backward")
@@ -237,25 +212,25 @@ def build_solver(
   def rollout(x: sc.Expr, d: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
     u = -(sc.const(c.K) @ x) - d
     x_next = sc.const(A_arr) @ x + sc.const(B_arr) @ u
-    if has_f and f_arr is not None:
+    if has_f:
       x_next = x_next + sc.const(f_arr)
     return x_next, u, x_next
 
-  @sc.function(state_arg, done_arg, loop_params_arg, outputs=sc.arg("go", sc.TensorType((), BOOL)), name=f"{name}_admm_cond")
-  def admm_cond(_state: Any, done: sc.Expr, _loop_params: Any) -> sc.Expr:
-    return sc.equal(done, _const_bool(False))
+  @sc.function(solution_arg, state_arg, done_arg, loop_params_arg, outputs=sc.arg("go", sc.TensorType((), BOOL)), name=f"{name}_admm_cond")
+  def admm_cond(_sol: Any, _state: Any, done: sc.Expr, _loop_params: Any) -> sc.Expr:
+    return sc.equal(done, sc.const(False, dtype=BOOL))
 
-  @sc.function(state_arg, done_arg, loop_params_arg, outputs=sc.group(state_arg, done_arg), name=f"{name}_admm_step")
-  def admm_step(state: Any, _done: sc.Expr, loop_params: Any) -> tuple[tuple[sc.Expr, ...], sc.Expr]:
-    x_prev, _u_prev, v_prev, z_prev, vnew_prev, znew_prev, g_prev, y_prev = state
-    lp = dict(zip(loop_param_names, loop_params, strict=True))
+  @sc.function(solution_arg, state_arg, done_arg, loop_params_arg, outputs=sc.group(solution_arg, state_arg, done_arg), name=f"{name}_admm_step")
+  def admm_step(_sol: Any, state: Any, _done: sc.Expr, loop_params: Any) -> tuple[tuple[sc.Expr, sc.Expr], tuple[sc.Expr, ...], sc.Expr]:
+    v_prev, z_prev, vnew_prev, znew_prev, g_prev, y_prev = state
+    lp = dict(zip(loop_param_types, loop_params, strict=True))
 
     q = lp["qref"] - st.rho * (vnew_prev - g_prev)
     r = lp["rref"] - st.rho * (znew_prev - y_prev)
     pn = lp["pnref"] - st.rho * (vnew_prev[-1] - g_prev[-1])
 
     _, (d,) = sc.scan(backward, pn, (r, q[:-1]), length=N - 1, reverse=True)
-    x0 = x_prev[0]
+    x0 = lp["x0"]
     _, (u, tail) = sc.scan(rollout, x0, (d,), length=N - 1)
     x = sc.concat([x0.reshape((1, nx)), tail])
 
@@ -282,7 +257,7 @@ def build_solver(
     )
     v = sc.where(done, v_prev, vnew)
     z = sc.where(done, z_prev, znew)
-    return (x, u, v, z, vnew, znew, g, y), done
+    return (x, u), (v, z, vnew, znew, g, y), done
 
   @sc.function(
     state_arg,
@@ -292,28 +267,25 @@ def build_solver(
   )
   def solve(state: Any, params: Any) -> tuple[sc.Expr, tuple[sc.Expr, ...], tuple[sc.Expr, sc.Expr], tuple[sc.Expr]]:
     p = dict(zip(inputs, params, strict=True))
-    x_init, u_init, v_init, z_init, vnew_init, znew_init, g_init, y_init = state
-    x_start = sc.concat([p["x0"].reshape((1, nx)), x_init[1:]])
-    init_state = (x_start, u_init, v_init, z_init, vnew_init, znew_init, g_init, y_init)
-
     qref = -(p["xref"] * sc.const(Q_arr + st.rho))
     rref = -(p["uref"] * sc.const(R_arr + st.rho))
     pnref = -(sc.const(c.P.T) @ p["xref"][-1])
-    loop_vals: dict[str, sc.Expr] = {"qref": qref, "rref": rref, "pnref": pnref}
+    loop_vals: dict[str, sc.Expr] = {"x0": p["x0"], "qref": qref, "rref": rref, "pnref": pnref}
     for key in ("xmin", "xmax", "umin", "umax"):
       if key in p:
         loop_vals[key] = p[key]
-    loop_params = tuple(loop_vals[key] for key in loop_param_names)
+    loop_params = tuple(loop_vals[key] for key in loop_param_types)
 
-    (final_state, done_final), iters = sc.while_loop(
+    init_sol = (sc.const(np.zeros(x_shape)), sc.const(np.zeros(u_shape)))
+    (final_sol, final_state, done_final), iters = sc.while_loop(
       admm_cond,
       admm_step,
-      (init_state, _const_bool(False)),
+      (init_sol, state, sc.const(False, dtype=BOOL)),
       max_iter=st.max_iter,
       params=(loop_params,),
     )
-    status = sc.where(done_final, _const_i32(int(sc.ScalySolveStatus.OK)), _const_i32(int(sc.ScalySolveStatus.MAX_ITER)))
-    return status, final_state, (final_state[0], final_state[1]), (sc.cast(iters, I32),)
+    status = sc.where(done_final, sc.const(int(sc.ScalySolveStatus.OK), dtype=I32), sc.const(int(sc.ScalySolveStatus.MAX_ITER), dtype=I32))
+    return status, final_state, final_sol, (sc.cast(iters, I32),)
 
   return Solver(solve=solve, inputs=inputs, types=types, state_shapes=state_shapes)
 
@@ -335,7 +307,6 @@ def reference_solve(
   umax: ArrayLike | None = None,
   f: ArrayLike | None = None,
   settings: Settings | None = None,
-  cache: RiccatiCache | None = None,
 ) -> tuple[int, tuple[NDArray[np.float64], ...], tuple[NDArray[np.float64], NDArray[np.float64]], int]:
   """Line-by-line NumPy oracle matching ``build_solver``'s generated ADMM."""
   st = settings or Settings()
@@ -343,11 +314,13 @@ def reference_solve(
   B_arr = np.asarray(B, dtype=np.float64)
   Q_arr = np.asarray(Q, dtype=np.float64)
   R_arr = np.asarray(R, dtype=np.float64)
-  nx, _ = B_arr.shape
+  nx, nu = B_arr.shape
   f_arr = np.zeros(nx, dtype=np.float64) if f is None else np.asarray(f, dtype=np.float64)
-  c = riccati_cache(A_arr, B_arr, Q_arr, R_arr, st.rho, f_arr) if cache is None else cache
+  c = _riccati_cache(A_arr, B_arr, Q_arr, R_arr, st.rho, f_arr)
 
-  x, u, v, z, vnew, znew, g, y = (np.array(arr, dtype=np.float64, copy=True) for arr in state)
+  v, z, vnew, znew, g, y = (np.array(arr, dtype=np.float64, copy=True) for arr in state)
+  x = np.zeros((N, nx), dtype=np.float64)
+  u = np.zeros((N - 1, nu), dtype=np.float64)
   x[0] = np.asarray(x0, dtype=np.float64)
   xref_arr = np.asarray(xref, dtype=np.float64)
   uref_arr = np.asarray(uref, dtype=np.float64)
@@ -389,8 +362,8 @@ def reference_solve(
       and st.rho * np.max(np.abs(z - znew)) < st.abs_dua_tol
     )
     if done:
-      return int(sc.ScalySolveStatus.OK), (x, u, v, z, vnew, znew, g, y), (x, u), it
+      return int(sc.ScalySolveStatus.OK), (v, z, vnew, znew, g, y), (x, u), it
     v = vnew.copy()
     z = znew.copy()
 
-  return int(sc.ScalySolveStatus.MAX_ITER), (x, u, v, z, vnew, znew, g, y), (x, u), st.max_iter
+  return int(sc.ScalySolveStatus.MAX_ITER), (v, z, vnew, znew, g, y), (x, u), st.max_iter

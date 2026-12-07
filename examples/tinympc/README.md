@@ -4,7 +4,9 @@ Box-constrained linear Model Predictive Control (MPC) solved with TinyMPC's Alte
 
 ## Interface
 
-`build_solver` follows the same `Solver` convention as `examples/piqp_scaly`: plain `sc.Function` entry points, explicit warm-start state passed in and returned, `int32` `ScalySolveStatus`, and grouped `solution` / `info` outputs. Because TinyMPC's infinite-horizon Riccati cache is computed once at code generation and baked in as constants, there is no separate `setup` function.
+`build_solver` returns a `Solver` named tuple holding a plain `sc.Function` (`{name}_solve`) and input helpers. The infinite-horizon Riccati cache is computed once at code generation and baked into the generated C as constants, so there is no separate `setup` function. Warm-start slacks and duals (`v`, `z`, `vnew`, `znew`, `g`, `y`) pass in as `state` and come back out as `state_next`; `status` is an `int32` `ScalySolveStatus`, `solution` is `(x, u)`, and `info` is `(iter,)`.
+
+Each solve starts with a backward Riccati pass on the current references rather than carrying `d` from a previous solve, which keeps the warm-start state smaller and can differ from upstream TinyMPC's forward-first iteration count by about one iteration.
 
 ```python
 from tinympc import Settings, build_solver
@@ -12,7 +14,7 @@ from tinympc.random_mpc import make_random_mpc
 from scaly.codegen import write_module
 
 A, B, Q, R, xref, uref, xmin, xmax, umin, umax = make_random_mpc(nx=10, nu=4, N=10)
-solver = build_solver(A, B, Q, R, N=10, settings=Settings(rho=0.1, max_iter=200), name="random_mpc")
+solver = build_solver(A, B, Q, R, N=10, settings=Settings(rho=1.0, max_iter=300), name="random_mpc")
 
 state = solver.zero_state()
 status, state, (x, u), (iters,) = solver.solve(

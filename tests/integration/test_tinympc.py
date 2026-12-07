@@ -40,6 +40,8 @@ reference_solve = tinympc.reference_solve
 def _assert_matches_reference(actual, expected, *, rtol: float = 1e-9, atol: float = 1e-9) -> None:
   status, state_next, (x, u), (iters,) = actual
   exp_status, exp_state, (exp_x, exp_u), exp_iters = expected
+  assert np.asarray(status).dtype == np.int32
+  assert np.asarray(iters).dtype == np.int32
   assert int(status) == exp_status
   assert int(iters) == exp_iters
   np.testing.assert_allclose(np.asarray(x), exp_x, rtol=rtol, atol=atol)
@@ -54,6 +56,7 @@ def test_box_constrained_solve_matches_reference_and_warm_starts() -> None:
   A, B, Q, R, xref, uref, xmin, xmax, umin, umax = random_mpc.make_random_mpc(nx, nu, N, seed=7, u_bound=0.5)
   settings = Settings(rho=2.0, abs_pri_tol=1e-3, abs_dua_tol=1e-3, max_iter=300)
   solver = build_solver(A, B, Q, R, N, settings=settings, name="tinympc_conv")
+  assert solver.solve.name == "tinympc_conv_solve"
 
   state0 = solver.zero_state()
   x0 = np.full(nx, 0.2)
