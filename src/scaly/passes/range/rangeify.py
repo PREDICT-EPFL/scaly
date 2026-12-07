@@ -973,7 +973,7 @@ class _Rangeify:
       if rule is None:
         raise Unsupported(f"Range IR has no rule for {op.value}")
       reads, build = self.sparse_operands(*rule(self, node, self.densify(node, coords)))
-    if self.scalarize and (valid := self.support_mask(node, coords)) is not None:
+    if self.scalarize and not _is_view(node) and (valid := self.support_mask(node, coords)) is not None:
       previous = build
       build = lambda values: alu(ProgramOp.SELECT, valid, previous(values), const(0, node.type.dtype))
     return _Plan([(arg, c if c is WHOLE else tuple(map(self.simplify, c))) for arg, c in reads], build)

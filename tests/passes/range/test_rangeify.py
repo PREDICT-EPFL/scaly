@@ -390,30 +390,60 @@ def test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work(
   np.testing.assert_allclose(mapped(x, w, p), x * w[3:7] + np.exp(p * p), rtol=1e-14)
 
 
+_STAGES, _HIDDEN = 4, 16
+
+
+def _stage_jacobian() -> sc.Function:
+  """The sparse Jacobian of a mapped two-layer stage. It has a state-seeded loop and a control-seeded loop, and x[1] never reaches the layers."""
+
+  @sc.function(
+    sc.arg("x", 3),
+    sc.arg("u", 1),
+    sc.arg("w", (_HIDDEN, 4)),
+    sc.arg("v", (_HIDDEN, _HIDDEN)),
+    outputs=sc.arg("eq", 3),
+    name="layer_stage",
+  )
+  def stage(x, u, w, v):
+    hidden = (v @ (w @ sc.stack([x[0].sin(), x[0].cos(), x[2], u[0]])).exp()).exp()
+    return x + 0.1 * sc.stack([x[1], x[2], hidden.sum()])
+
+  n = _STAGES
+
+  @sc.function(sc.arg("z", 4 * n), sc.arg("w", (_HIDDEN, 4)), sc.arg("v", (_HIDDEN, _HIDDEN)), outputs=sc.arg("eq", 3 * n), name="layer_dynamics")
+  def dynamics(z: sc.Expr, w: sc.Expr, v: sc.Expr) -> sc.Expr:
+    return sc.vmap(stage, n)(sc.window(z, 0, 3), sc.window(z, 3 * n, 1), sc.broadcast(w), sc.broadcast(v)).ravel()
+
+  return dynamics.factory("layer_dynamics_jac", ["z", "w", "v"], [sc.factory.SpJac("eq", "z")])
+
+
 @needs_cc
 def test_mapped_seed_loops_share_the_stage_forward_pass(range_ir) -> None:
-  n, h = 5, 3
-
-  @sc.function(sc.arg("x", 2), sc.arg("xnext", 2), sc.arg("u", 1), sc.arg("w", (h, 3)), outputs=sc.arg("eq", 2), name="shared_stage")
-  def stage(x, xnext, u, w):
-    hidden = (-(w @ sc.stack([x[0].sin(), x[0].cos(), u[0]]))).exp()
-    return x + 0.1 * sc.stack([x[1], hidden.sum()]) - xnext
-
-  @sc.function(sc.arg("z", 3 * n + 2), sc.arg("w", (h, 3)), outputs=sc.arg("eq", 2 * n), name="shared_dynamics")
-  def dynamics(z, w):
-    return sc.vmap(stage, n)(sc.window(z, 0, 2), sc.window(z, 2, 2), sc.window(z, 2 * n + 2, 1), sc.broadcast(w)).ravel()
-
-  jac = dynamics.factory("shared_dynamics_jac", ["z", "w"], [sc.factory.SpJac("eq", "z")])
+  n, h = _STAGES, _HIDDEN
+  jac = _stage_jacobian()
   counts = executed(lower_function_range(jac))
-  assert (counts[ProgramOp.SIN], counts[ProgramOp.COS], counts[ProgramOp.EXP]) == (n, n, n * h)
+  assert (counts[ProgramOp.SIN], counts[ProgramOp.COS], counts[ProgramOp.EXP]) == (n, n, 2 * n * h)
   rng = np.random.default_rng(594)
-  z, w = rng.normal(size=3 * n + 2), rng.normal(size=(h, 3))
-  expected = np.zeros((2 * n, 3 * n + 2))
+  z, w, v = rng.normal(size=4 * n), rng.normal(size=(h, 4)), rng.normal(size=(h, h)) / h
+  expected = np.zeros((3 * n, 4 * n))
   for k in range(n):
-    x0, u = z[2 * k], z[2 * n + 2 + k]
-    hidden = np.exp(-(w @ [np.sin(x0), np.cos(x0), u]))
-    rows, x, xnext = slice(2 * k, 2 * k + 2), slice(2 * k, 2 * k + 2), slice(2 * k + 2, 2 * k + 4)
-    expected[rows, x] = [[1, 0.1], [-0.1 * hidden @ (w[:, 0] * np.cos(x0) - w[:, 1] * np.sin(x0)), 1]]
-    expected[rows, xnext] = -np.eye(2)
-    expected[2 * k + 1, 2 * n + 2 + k] = -0.1 * hidden @ w[:, 2]
-  np.testing.assert_allclose(jac(z, w).toarray(), expected, rtol=1e-13, atol=1e-14)
+    x, u = z[3 * k : 3 * k + 3], z[3 * n + k]
+    inner = np.exp(w @ [np.sin(x[0]), np.cos(x[0]), x[2], u])
+    outer = np.exp(v @ inner)
+
+    def tangent(seed):
+      return outer @ (v @ (inner * (w @ seed)))
+
+    rows = slice(3 * k, 3 * k + 3)
+    expected[rows, 3 * k : 3 * k + 3] = [
+      [1, 0.1, 0],
+      [0, 1, 0.1],
+      [0.1 * tangent([np.cos(x[0]), -np.sin(x[0]), 0, 0]), 0, 1 + 0.1 * tangent([0, 0, 1, 0])],
+    ]
+    expected[3 * k + 2, 3 * n + k] = 0.1 * tangent([0, 0, 0, 1])
+  np.testing.assert_allclose(jac(z, w, v).toarray(), expected, rtol=1e-12, atol=1e-14)
+
+
+def test_a_tangent_absent_for_one_seed_is_read_unmasked_in_a_reduction() -> None:
+  counts = executed(lower_function_range(_stage_jacobian()))
+  assert counts[ProgramOp.SELECT] < _STAGES * _HIDDEN * _HIDDEN
