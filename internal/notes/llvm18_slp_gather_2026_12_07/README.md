@@ -22,13 +22,16 @@ poison:
 ## Running it
 
 ```bash
-./run.sh gcc                                 # ok
-./run.sh "$ZIG" cc                           # WRONG under zig 0.12 or 0.13
-./run.sh "$ZIG" cc -fno-slp-vectorize        # ok
+./run.sh gcc -O2                                 # ok
+./run.sh "$ZIG" cc -O2                           # WRONG under zig 0.12 or 0.13
+./run.sh "$ZIG" cc -O2 -fno-slp-vectorize        # ok
 ```
 
 `$ZIG` is the `zig` executable of the `ziglang` package from PyPI, installed into its own
-virtual environment.
+virtual environment. Put the optimization level before `-fno-slp-vectorize`: with Ubuntu's
+clang 18.1.3, `-fno-slp-vectorize -O2` still prints `WRONG`, because Clang's driver lets a later
+`-O` turn SLP vectorization back on ([llvm/llvm-project#160633](https://github.com/llvm/llvm-project/issues/160633)).
+zig's driver accepts either order. Scaly's own build commands put the flag after `-O`.
 
 ## Results
 

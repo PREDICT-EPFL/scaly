@@ -136,9 +136,10 @@ explains. With the `zig-bin` package, `uv run zig cc` takes the place of `cc` in
 these commands.
 
 Clang 17 and 18, the Clang of Ubuntu 24.04 among them, miscompile some generated
-code when they vectorize straight-line code. Add `-fno-slp-vectorize` when
-compiling exported files with them, as Scaly does for its own builds. Apple
-Clang, GCC and other Clang versions need no extra flag.
+code when they vectorize straight-line code. Add `-fno-slp-vectorize` after the
+optimization level when compiling exported files with them, as Scaly does for its
+own builds: `clang-18 -O2 -fno-slp-vectorize` in place of `cc -O2` above. With
+`clang-cl`, write it as `/clang:-fno-slp-vectorize`.
 
 ### The pointer entry
 
