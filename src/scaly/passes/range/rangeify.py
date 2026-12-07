@@ -60,7 +60,22 @@ from ..lowering.ctx import LoweringError, _normalize_function
 from ..lowering.in_place import carry_chains
 from .index_map import fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
-from .symbolic import bounds, evaluate, flat, from_box, is_table, ranges, replace_ranges, simplify, static, store_base, unflat, values
+from .symbolic import (
+  bounds,
+  box_of,
+  box_position,
+  flat,
+  from_box,
+  is_table,
+  ranges,
+  replace_ranges,
+  simplify,
+  static,
+  store_base,
+  tabulate,
+  unflat,
+  values,
+)
 
 type Graphs = dict[tuple[ConcreteFunction, tuple[Support, ...] | None, frozenset[int] | None, frozenset[Expr]], RangeGraph]
 type Coords = tuple[RangeNode, ...]
@@ -175,6 +190,7 @@ class _Rangeify:
     self.plans: dict[Expr, dict[Coords, _Plan]] = {}
     self.staged: dict[Expr, RangeNode | None] = {}
     self.held: dict[Expr, tuple[RangeNode, np.ndarray]] = {}
+    self.boxes: dict[Expr, tuple[tuple[int, ...], tuple[int, ...]]] = {}
     self.values: dict[tuple[Expr, Coords], RangeNode] = {}
     self.bound: dict[Expr, RangeNode] = {}
     self.invocations: dict[tuple, dict[int, RangeNode]] = {}
@@ -235,9 +251,10 @@ class _Rangeify:
         value = plan.build([self.reader(arg) if c is WHOLE else self.read(arg, c) for arg, c in plan.reads])
         if node in self.staged:
           q, held = self.held.get(node, (None, None))
-          dest = param(self.private(), max(node.type.storage_size if held is None else len(held), 1), node.type.dtype, "private")
+          size = len(held) if held is not None else math.prod(self.boxes[node][1]) if node in self.boxes else node.type.storage_size
+          dest = param(self.private(), max(size, 1), node.type.dtype, "private")
           loops = tuple(sorted(frozenset().union(*map(ranges, coords)), key=lambda r: r.attrs["id"])) if q is None else (q,)
-          at = self.position(node, coords) if q is None else q
+          at = self.staged_position(node, coords) if q is None else q
           self.staged[node] = self.split(store(dest, at, value, loops))
         else:
           self.values[node, coords] = value
@@ -345,6 +362,7 @@ class _Rangeify:
     self.plans.clear()
     self.staged.clear()
     self.held.clear()
+    self.boxes.clear()
     self.values.clear()
     self.materialized.clear()
     return prologue.stores
@@ -632,11 +650,10 @@ class _Rangeify:
       if not atoms or n is None or n > _TABULATE_LIMIT:
         continue
       grid = np.arange(n)
-      predicates = {
-        a.args[0]: np.broadcast_to(evaluate(a.args[0], {r: grid}), (n,))
-        for a in reversed(scalar_nodes)
-        if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0])
-      }
+      conditions = list(
+        dict.fromkeys(a.args[0] for a in reversed(scalar_nodes) if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0]))
+      )
+      predicates = dict(zip(conditions, tabulate(conditions, (r,), (n,)), strict=True))
       if predicates:
         active = {a: np.ones(n, dtype=bool) for a in (position, value, *pointers)}
         reached: dict[RangeNode, np.ndarray] = {}
@@ -693,7 +710,7 @@ class _Rangeify:
             else:
               out = write_piece(out, r, const(int(entries[0])), (), mapping)
           return out
-      data = [np.broadcast_to(evaluate(a, {r: grid}), (n,)).astype(np.int64) for a in atoms]
+      data = [a.astype(np.int64) for a in tabulate(atoms, (r,), (n,))]
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
         continue
       if (tile := periodic(np.stack(data))) is not None and tile[2] > 1 and tile[1] - tile[0] >= n * 0.75:
@@ -754,10 +771,11 @@ class _Rangeify:
       if WHOLE not in asked:
         box = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*asked, strict=True)]
         if all(math.isfinite(lo) and math.isfinite(hi) for lo, hi in box):
-          return tuple(
-            self.range(Dense(max(min(int(hi), n - 1) - max(int(lo), 0) + 1, 0))) + max(int(lo), 0)
-            for (lo, hi), n in zip(box, node.type.storage_shape, strict=True)
-          )
+          lows = tuple(max(int(lo), 0) for lo, _ in box)
+          sizes = tuple(max(min(int(hi), n - 1) - low + 1, 0) for (_, hi), low, n in zip(box, lows, node.type.storage_shape, strict=True))
+          if sizes != node.type.storage_shape:
+            self.boxes[node] = (lows, sizes)
+          return tuple(self.range(Dense(n)) + low for n, low in zip(sizes, lows, strict=True))
       return self.fresh(node)
     if WHOLE not in asked:
       try:
@@ -791,6 +809,13 @@ class _Rangeify:
       return flat(coords, shape)
     return flat(coords[:-1], shape[:-2]) * node.type.pattern.nnz + coords[-1]
 
+  def staged_position(self, node: Expr, coords: Coords) -> RangeNode:
+    """Where a staged value's entry at ``coords`` sits in its buffer, which covers only the box it was demanded at."""
+    if node not in self.boxes:
+      return self.position(node, coords)
+    lows, sizes = self.boxes[node]
+    return self.simplify(flat(tuple(c - low for c, low in zip(coords, lows, strict=True)), sizes))
+
   def densify(self, node: Expr, coords: Coords) -> Coords:
     """The dense coordinates of a sparse value's entry at ``coords``."""
     if (pattern := node.type.pattern) is None:
@@ -821,14 +846,10 @@ class _Rangeify:
     nodes = [self.simplify(n) for n in nodes]
     if not all(map(static, nodes)):
       raise Unsupported(f"{what} read at coordinates known only at run time")
-    free = tuple(sorted(frozenset().union(*map(ranges, nodes)), key=lambda r: r.attrs["id"]))
-    lows = [int(bounds(r)[0]) for r in free]
-    shape = tuple(int(bounds(r)[1]) + 1 - lo for r, lo in zip(free, lows, strict=True))
+    free, shape = box_of(nodes)
     if math.prod(shape) > _TABULATE_LIMIT:
       raise Unsupported(f"a static index map over {math.prod(shape)} points is too large to tabulate")
-    grid = np.indices(shape, sparse=True) if shape else ()
-    env = {r: g + lo for r, g, lo in zip(free, grid, lows, strict=True)}
-    return free, [np.broadcast_to(evaluate(n, env), shape) for n in nodes]
+    return free, tabulate(nodes, free, shape)
 
   def pullback(self, target: RangeNode, place: np.ndarray, kind: str, *, ordered: bool = False) -> _Pullback:
     """Read the static scatter of sources landing at ``place`` at flat ``target``.
@@ -852,7 +873,7 @@ class _Rangeify:
             chosen, axes = along.squeeze(axis), free[:axis] + free[axis + 1 :]
             break
       return _Pullback(from_box(chosen, axes), lambda v, start: _combine(kind, start, v), hit, free, flat)
-    p = self.range(Compressed(tuple(map(int, ptr))), _box_position(free), axis_type=AxisType.REDUCE)
+    p = self.range(Compressed(tuple(map(int, ptr))), box_position(free), axis_type=AxisType.REDUCE)
 
     def contribution(value: RangeNode, start: RangeNode | None) -> RangeNode:
       total = reduce(kind, value, (p,), start)
@@ -877,7 +898,7 @@ class _Rangeify:
         return const(data.flat[0].item(), node.type.dtype)
       return index(table(np.ascontiguousarray(data).reshape(-1)), flat(coords, node.shape))
     if (staged := self.staged.get(node)) is not None:
-      position = self.layout_position(node, coords, self.call_layouts[node]) if node in self.call_layouts else self.position(node, coords)
+      position = self.layout_position(node, coords, self.call_layouts[node]) if node in self.call_layouts else self.staged_position(node, coords)
       if node in self.held:
         free, (entries,) = self.tabulate((position,), "a staged value")
         position = from_box(np.searchsorted(self.held[node][1], entries), free)
@@ -1167,15 +1188,6 @@ def _broadcast(coords: Coords, shape: Sequence[int], operand: Sequence[int]) -> 
   """An operand's coordinates under NumPy broadcasting: leading axes dropped, unit axes at zero."""
   tail = coords[len(coords) - len(operand) :] if operand else ()
   return tuple(const(0) if n == 1 and m != 1 else c for c, n, m in zip(tail, operand, shape[len(shape) - len(operand) :], strict=True))
-
-
-def _box_position(free: Sequence[RangeNode]) -> RangeNode:
-  """A point's row-major position in the box of ``free``."""
-  out: RangeNode = const(0)
-  for r in free:
-    lo, hi = bounds(r)
-    out = out * int(hi - lo + 1) + (r - int(lo))
-  return out
 
 
 def _combine(kind: str, start: RangeNode | None, value: RangeNode) -> RangeNode:

@@ -9,28 +9,12 @@ from functools import cache
 
 from ...ad.rules import ELEMENTWISE
 from ...ir.program import ProgramOp
-from ...ir.range import RangeGraph, RangeNode, RangeOp, alu, const, domain_of, length, map_subgraphs, toposort
-from .symbolic import linear, scalar_args, simplify, substitute
+from ...ir.range import RangeGraph, RangeNode, RangeOp, alu, domain_of, length, map_subgraphs, toposort
+from .symbolic import affine_box, box_coords, scalar_args, simplify, substitute
 
 _EXPENSIVE = frozenset(row.program for row in ELEMENTWISE.values() if row.expensive)
 _MEMORY_COST = 4
 _REGIONS = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
-
-
-def affine_box(position: RangeNode, loops: Sequence[RangeNode]) -> tuple[dict[RangeNode, int], int] | None:
-  """An invertible affine box, possibly reversed or gapped between its axes."""
-  terms, offset = linear(position)
-  if set(terms) != set(loops):
-    return None
-  span = 0
-  for rng, stride in sorted(terms.items(), key=lambda pair: abs(pair[1])):
-    size = length(domain_of(rng))
-    if size is None or abs(stride) <= span:
-      return None
-    span += abs(stride) * max(size - 1, 0)
-    if stride < 0:
-      offset += stride * (size - 1)
-  return terms, offset
 
 
 def _pieces(node: RangeNode) -> tuple[RangeNode, list[RangeNode]]:
@@ -48,16 +32,7 @@ def _read(store: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode
     _, written, body, *loops = piece.args
     box = affine_box(written, loops)
     assert box is not None
-    terms, offset = box
-    at = simplify(alu(ProgramOp.MAXIMUM, position - offset, const(0)), memo)
-    coords = {}
-    # A larger stride need not be a multiple of the smaller axes' extents.
-    for rng, stride in sorted(terms.items(), key=lambda pair: -abs(pair[1])):
-      size = length(domain_of(rng))
-      assert size is not None
-      coord = at // abs(stride) % size if size else const(0)
-      coords[rng] = size - 1 - coord if stride < 0 else coord
-      at = at % abs(stride)
+    coords = box_coords(box, position, memo)
     moved = substitute(body, coords, memo=memo)
     if value is None:
       value = moved
