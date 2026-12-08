@@ -93,7 +93,8 @@ policy; the machine ran slower than during the run above, so only the ratios com
 [`results.csv`](schedule_prototypes/results.csv) has the medians. Statement order alone moves the
 stage body from 0.94 to 2.2 times default at equal work, which verifies that the gap is an order
 effect. Prototype 1 is fast by accident: sorting by name happens to put the stores of the stage's
-private values first, so those values are computed in the order they were created. Prototype 4
+43 private values before its 20 output stores, so those values are computed before any output is
+written. Prototype 4
 keeps every value of the stage live at once, across the vector math calls, which clobber every
 vector register. No simple rule tested here is reliably within 1.05; choosing how Range IR orders
 a stage's statements is a scheduling decision for the maintainer.
