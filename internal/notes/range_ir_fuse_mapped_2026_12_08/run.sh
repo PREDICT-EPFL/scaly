@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The #595 cells under the measurement lock: chain, chain_jac and race_cars N = 5 and 400 through the default
 # lowering and Range IR on this branch, and through Range IR on main.
-# Usage: run.sh MAIN_WORKTREE OUT_DIR [REPETITIONS [WORKLOAD:SIZES ...]]
+# Usage: [ROUTES='default range main-range'] run.sh MAIN_WORKTREE OUT_DIR [REPETITIONS [WORKLOAD:SIZES ...]]
+# Main's chain M = 9 takes more than two minutes in Clang, so compiles may take ten.
 set -euo pipefail
 
 main=$(realpath "$1")
@@ -28,14 +29,14 @@ unset SCALY_LANES
 
 for cell in "${cells[@]}"; do
   workload=${cell%:*} sizes=${cell#*:}
-  for route in default range main-range; do
+  for route in ${ROUTES:-default range main-range}; do
     tree=$([[ $route == main-range ]] && echo "$main" || echo "$branch")
     date -Is
     cat /proc/loadavg
     (cd "$tree" && SCALY_STUDY_RANGE_IR=$([[ $route == default ]] && echo 0 || echo 1) \
       PYTHONPATH="$driver:$tree:$tree/src" SCALY_CACHE_DIR="$out/$route/jit" \
       taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads "$workload" --sizes "$sizes" --backends scaly \
-      --repetitions "$repeats" --headline --boost off --out "$out/$route/$workload.csv")
+      --repetitions "$repeats" --compile-timeout 600 --headline --boost off --out "$out/$route/$workload.csv")
   done
 done
 date -Is
