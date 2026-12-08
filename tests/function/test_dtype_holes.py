@@ -137,8 +137,9 @@ def test_dtype_and_pattern_holes_bind_together() -> None:
   assert instance.input_tree.types[0].dtype == f32 and "_f32_" in instance.name and "_p" in instance.name
 
 
-def test_dtype_holes_bind_through_vmap() -> None:
-  scale: Any = sc.function(sc.arg("x", dtype=...))(lambda x: x * 3)
+@pytest.mark.parametrize("inputs", [(), (sc.arg("x", dtype=...),)], ids=["bare", "declared"])
+def test_open_dtypes_bind_through_vmap(inputs: tuple[Any, ...]) -> None:
+  scale: Any = sc.function(*inputs)(lambda x: x * 3)
   mapped: Any = sc.vmap(scale, 4)
   values = np.arange(8, dtype=np.float32).reshape(4, 2)
   result = mapped(values)

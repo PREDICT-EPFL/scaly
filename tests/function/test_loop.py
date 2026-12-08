@@ -288,7 +288,7 @@ def test_while_loop_infers_undeclared_carry_dtypes() -> None:
 
   @sc.function(sc.arg("x", 2))
   def run(x):
-    init = sc.const(np.int32(0)), sc.const(False, dtype=sc.dtypes.bool_), x
+    init = np.int32(0), False, x
     (it, done, y), count = sc.while_loop(go, step, init, max_iter=10)
     assert (it.type.dtype, done.type.dtype) == (sc.dtypes.int32, sc.dtypes.bool_)
     return it, done, y, count
@@ -300,6 +300,24 @@ def test_while_loop_infers_undeclared_carry_dtypes() -> None:
     it, done, y, count = run(x)
     assert (it, done, count) == (n, stopped, n)
     np.testing.assert_array_equal(y, ref)
+
+
+def test_scan_infers_undeclared_carry_slice_and_index_dtypes() -> None:
+  @sc.function()
+  def step(total, k, x):
+    return total + k + x, k
+
+  @sc.function(sc.arg("xs", sc.TensorType((3,), sc.dtypes.int64)))
+  def run(xs):
+    total, (indices,) = sc.scan(step, 0, (xs,), length=3, index=True)
+    return total, indices
+
+  xs = np.array([1, 2, 3], dtype=np.int64)
+  total, indices = run(xs)
+  expected_indices = np.arange(3, dtype=np.int64)
+  np.testing.assert_array_equal(indices, expected_indices)
+  assert np.asarray(total).dtype == indices.dtype == np.int64
+  assert total == np.sum(xs + expected_indices)
 
 
 def test_while_loop_checks_declared_dtypes() -> None:

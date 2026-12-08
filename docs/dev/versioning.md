@@ -57,8 +57,9 @@ declaration order, written `3x4` for a matrix and `s` for a scalar, and the nest
 hexadecimal digest of the parameter tree. An input whose dtype is left open adds `f32`, `f64`,
 `i32`, `i64` or `b` after its shape, if its shape is open, for float32, float64, int32, int64 or
 bool. These tokens appear only when some open dtype binds a dtype other than float64, so a binding
-of float64 throughout keeps the name it would have without them. A bare function includes all of its input shapes. The
-name never contains `__`, which C++ reserves. The declaration alone decides whether an instance
+of float64 throughout keeps the name it would have without them. A bare function includes all
+input shapes and treats every input dtype as open. The name never contains `__`, which C++ reserves.
+The declaration alone decides whether an instance
 name carries this suffix, never the order of calls, and a derivative given an explicit name
 inherits the suffix of its source instance. Two instances of one function that would share a name
 raise an error, as do two distinct graphs in one module whose names sanitize to the same C

@@ -68,9 +68,9 @@ def test_cond_infers_undeclared_operand_dtypes() -> None:
   @sc.function(sc.arg("select", BOOL))
   def choose_counters(select):
     results = []
-    for dtype in (np.int32, np.int64):
-      it, done = sc.cond(select, (hold, advance), sc.const(dtype(3)), np.bool_(False))
-      assert (it.type.dtype, done.type.dtype) == (sc.dtypes.from_name(dtype.__name__), sc.dtypes.bool_)
+    for value, dtype in ((np.int32(3), sc.dtypes.int32), (3, sc.dtypes.int64)):
+      it, done = sc.cond(select, (hold, advance), value, False)
+      assert (it.type.dtype, done.type.dtype) == (dtype, sc.dtypes.bool_)
       results.extend((it, done))
     return tuple(results)
 
