@@ -105,13 +105,22 @@ class _Bufferize:
     def flush() -> None:
       if not stores:
         return
-      # A load records how many earlier stores of the run wrote its buffer, so reads on either side of a write stay apart.
+      # A load of the view the buffer's latest store wrote takes that store's value. Any other load records how many
+      # earlier stores of the run wrote its buffer, so reads on either side of a write stay apart.
       writes: Counter[str] = Counter()
-      tag = [Pattern(ProgramOp.LOAD, lambda n: writes[n.args[0].attrs["buffer"]] > 0, lambda n: _version(n, writes[n.args[0].attrs["buffer"]]))]
+      stored: dict[str, tuple[ProgramNode, ProgramNode]] = {}
+      tag = [
+        Pattern(
+          ProgramOp.LOAD, lambda n: stored.get(n.args[0].attrs["buffer"], (None,))[0] == n.args[0], lambda n: stored[n.args[0].attrs["buffer"]][1]
+        ),
+        Pattern(ProgramOp.LOAD, lambda n: writes[n.args[0].attrs["buffer"]] > 0, lambda n: _version(n, writes[n.args[0].attrs["buffer"]])),
+      ]
       roots = []
       for s in stores:
-        roots += [rewrite(a, tag, rebuild=rebuild_program, fixpoint=False) for a in (s.args[0].args[0], s.args[1])]
-        writes[s.args[0].attrs["buffer"]] += 1
+        index, value = (rewrite(a, tag, rebuild=rebuild_program, fixpoint=False) for a in (s.args[0].args[0], s.args[1]))
+        roots += [index, value]
+        writes[buffer := s.args[0].attrs["buffer"]] += 1
+        stored[buffer] = (ProgramNode(s.args[0].op, (index,), s.args[0].attrs, dtype=s.args[0].dtype), value)
       declarations, values_ = schedule_values(roots, self.scalars)
       untag, memo = [Pattern(ProgramOp.LOAD, lambda n: "version" in n.attrs, lambda n: _version(n, None))], {}
 
