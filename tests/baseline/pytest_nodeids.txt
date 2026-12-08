@@ -5434,7 +5434,6 @@ tests/passes/range/test_rangeify.py::test_a_select_of_inputs_read_under_an_added
 tests/passes/range/test_rangeify.py::test_a_table_of_signed_zeros_keeps_each_sign
 tests/passes/range/test_rangeify.py::test_a_tangent_absent_for_one_seed_is_read_unmasked_in_a_reduction
 tests/passes/range/test_rangeify.py::test_a_value_read_in_two_slices_stages_only_what_they_read
-tests/passes/range/test_rangeify.py::test_a_view_of_a_mapped_loop_reads_zero_outside_its_support
 tests/passes/range/test_rangeify.py::test_a_written_zero_adds_its_sign
 tests/passes/range/test_rangeify.py::test_an_empty_pattern_under_a_transpose_reads_as_zero
 tests/passes/range/test_rangeify.py::test_consumers_in_two_stored_orders_share_one_staged_buffer

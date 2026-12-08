@@ -963,11 +963,7 @@ class _Rangeify:
       if node in self.held:
         free, (entries,) = self.tabulate((position,), "a staged value")
         position = from_box(np.searchsorted(self.held[node][1], entries), free)
-      value = index(staged, position)
-      # A loop or call may leave values outside its support, which views of it would expose.
-      if self.scalarize and node.op in _CONTROL and (valid := self.support_mask(node, coords)) is not None:
-        return alu(ProgramOp.SELECT, valid, value, const(0, node.type.dtype))
-      return value
+      return index(staged, position)
     return self.values[node, coords]
 
   def reader(self, node: Expr) -> Reader:

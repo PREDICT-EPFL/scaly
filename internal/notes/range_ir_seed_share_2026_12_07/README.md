@@ -14,9 +14,8 @@ uv run internal/notes/range_ir_seed_share_2026_12_07/summarize.py OUT_DIR
 ```
 
 `raw/` holds three runs, each with its run log, revisions and sweep CSVs. The revisions predate a
-rebase onto #607, which touched only tests, and the fixes from review. Those leave the C of all six
-NP-MPC cells byte-identical and change the Unbumpercars Hessians only by a repeated select on three
-scalar statements, which was not re-measured.
+rebase onto #607, which touched only tests, the fixes from review and the rebase onto #610. The C
+of all six NP-MPC cells at the branch head is byte-identical to the measured C.
 
 ## Sharing alone (`raw/sharing`)
 

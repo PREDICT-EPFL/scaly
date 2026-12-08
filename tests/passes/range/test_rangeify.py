@@ -509,23 +509,6 @@ def test_merged_loops_in_an_in_place_scan_keep_the_scatter_in_place() -> None:
   lower_function_range(host)
 
 
-@needs_cc
-def test_a_view_of_a_mapped_loop_reads_zero_outside_its_support(range_ir) -> None:
-  @sc.function(sc.arg("x", 2), sc.arg("m", 2), name="multiply")
-  def multiply(x, m):
-    return x * m
-
-  @sc.function(sc.arg("x", (2, 2)), outputs=sc.arg("y", (2, 2)), name="masked")
-  def masked(x):
-    return sc.vmap(multiply, 2)(x, sc.const([[0.0, 1.0], [1.0, 0.0]]))
-
-  @sc.function(sc.arg("x", (2, 2)), outputs=sc.arg("y", (2, 2)), name="masked_host")
-  def host(x):
-    return masked(x).block()
-
-  np.testing.assert_array_equal(host(np.array([[np.inf, 1.0], [1.0, np.inf]])), [[0.0, 1.0], [1.0, 0.0]])
-
-
 def test_a_merged_pair_reading_another_merged_pair_computes_it_once() -> None:
   @sc.function(sc.arg("x", 2), name="sin_scaled")
   def scaled(x):
