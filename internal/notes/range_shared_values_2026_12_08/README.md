@@ -101,3 +101,27 @@ written. Prototype 4
 keeps every value of the stage live at once, across the vector math calls, which clobber every
 vector register. No simple rule tested here is reliably within 1.05; choosing how Range IR orders
 a stage's statements is a scheduling decision for the maintainer.
+
+## Final run at e8aa3072
+
+`run.sh` ran again at the reviewed head, in [`raw/final`](raw/final), with the same provisional CPU
+policy. Another thread ran tests during it, with the load average reaching 7.95 during the
+`unbumpercars` cells, so it is noisier than the first run.
+
+| Cell | Branch / default | Branch / main Range IR | Max / min |
+| --- | ---: | ---: | ---: |
+| race_cars_jac 5 | 0.959 | 0.744 | 1.081 |
+| race_cars_jac 50 | 1.173 | 0.795 | 1.081 |
+| race_cars_jac 400 | 1.153 | 0.803 | 1.246 |
+| race_cars 5 | 0.761 | 1.024 | 1.043 |
+| npmpc_jac 6 | 0.946 | 1.001 | 1.039 |
+| npmpc_jac 200 | 0.938 | 1.008 | 1.057 |
+| npmpc_decoder_jac 64 | 0.966 | 0.865 | 1.210 |
+| unbumpercars 2 | 1.106 | 1.246 | 1.268 |
+| unbumpercars 8 | 1.103 | 1.277 | 1.263 |
+
+The `unbumpercars` rows came from the loaded minutes. [`unbumpercars_alternate.sh`](unbumpercars_alternate.sh)
+then timed the default build, main's Range IR build and both branch builds in turn, seven rounds
+each, with the load below 1.5: the branch at e8aa3072 runs at 1.000 and 0.992 times main's Range IR
+for C2 and C8, and below default lowering
+([`raw/unbumpercars_alternate.txt`](raw/unbumpercars_alternate.txt)).

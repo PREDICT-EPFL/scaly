@@ -1,0 +1,6 @@
+process_id,repetition,backend_order,workload,size,backend,layout,codegen_ms,source_bytes,source_constant_bytes,executable_bytes,executable_constant_bytes,source_lines,workspace,integer_workspace,argument_pointers,result_pointers,dispatch_trip_count,dispatch_workspace,dispatch_arithmetic,coloring_width,nnz,compile_ms,kernel_compile_ms,wrapper_compile_ms,link_ms,compile_status,runtime_ns,runtime_status,note,build_ms,render_ms
+1311533,1,1,npmpc_decoder_jac,64,scaly,full,389.8,52166,748,13205,144,915,2048,0,2,1,12,7680,58475,11,308,856.1,266.9,524.6,64.5,ok,23962.2,ok,,191.8,198.0
+1311585,2,1,npmpc_decoder_jac,64,scaly,full,383.6,52166,748,13205,144,915,2048,0,2,1,12,7680,58475,11,308,852.0,262.5,525.7,63.7,ok,23934.5,ok,,188.4,195.2
+1311625,3,1,npmpc_decoder_jac,64,scaly,full,383.2,52166,748,13205,144,915,2048,0,2,1,12,7680,58475,11,308,851.1,262.2,524.1,64.7,ok,23994.2,ok,,188.1,195.1
+1311666,4,1,npmpc_decoder_jac,64,scaly,full,383.3,52166,748,13205,144,915,2048,0,2,1,12,7680,58475,11,308,1061.3,263.9,678.6,118.7,ok,28967.2,ok,,189.3,194.0
+1311724,5,1,npmpc_decoder_jac,64,scaly,full,403.9,52166,748,13205,144,915,2048,0,2,1,12,7680,58475,11,308,906.7,274.0,563.7,68.9,ok,24299.9,ok,,194.9,209.0

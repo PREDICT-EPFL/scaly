@@ -105,7 +105,7 @@ class _Bufferize:
     result: list[ProgramNode] = []
     stores: list[ProgramNode] = []
     local = {s.attrs["name"] for s in statements if s.op == ProgramOp.BUFFER} if scoped else set()
-    touches = Counter(b for s in statements for b in _touched(s))
+    touches = Counter(b for s in statements for b in _touched(s)) if scoped else Counter()
     unread: set[str] = set()
 
     def flush() -> None:
