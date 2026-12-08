@@ -246,6 +246,11 @@ Every `RANGE` node also carries an `axis_type: AxisType`:
     tangent with seed support, [#225](https://github.com/PREDICT-EPFL/scaly/issues/225)), its
     write domain can be restricted to the supported entries or compressed static index map rather
     than writing known zeros.
+  - A support allows folding; it never requires a run-time mask. An absent entry of a dense value
+    that is computed anyway may hold what the user's arithmetic gives there, such as NaN from
+    `inf * 0` ([Decision 4](../core_compiler_roadmap.md#decisions)). Range IR still emits
+    support-mask selects in `rangeify` so that `scalarize` can fold; moving that folding into
+    `scalarize` is [#613](https://github.com/PREDICT-EPFL/scaly/issues/613).
 
 ---
 
