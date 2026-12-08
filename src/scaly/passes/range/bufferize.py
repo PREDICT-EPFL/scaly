@@ -86,9 +86,7 @@ class _Bufferize:
   def run(self, sharing: _Sharing, *, hoist: bool = False) -> list[ProgramNode]:
     self.sharing = sharing
     for node in sharing.hoisted if hoist else sharing.body:
-      if node in self.done or node in self.sharing.initial_fills or self.sharing.elides(node):
-        continue
-      if node in sharing.fused_into:
+      if node in self.done or node in self.sharing.initial_fills or self.sharing.elides(node) or node in sharing.fused_into:
         continue
       if node.op in _COMPOUND:
         self.compound(node)
@@ -859,8 +857,8 @@ class _Sharing:
 
     self.hoisted = toposort(hoisted)
     self.body, self.fused = _fuse(toposort(stores, done=set(self.hoisted)), set(stores))
-    # Each fused store's invocation and the call results it reads from per-stage scratch.
-    self.fused_into = {f.original: (invocation, slots) for invocation, (slots, group) in self.fused.items() for f in group}
+    # Each fused store and the call results it reads from per-stage scratch.
+    self.fused_into = {f.original: slots for slots, group in self.fused.values() for f in group}
     order = (*self.hoisted, *self.body)
     self.regions = {a for n in order if n.op in _COMPOUND for a in n.args}
     controls: set[RangeNode] = set()
@@ -870,8 +868,8 @@ class _Sharing:
         continue
       if node.op == RangeOp.STORE or node.op in _COMPOUND:
         # A fused store runs inside its call's loop, at the call's time.
-        invocation, scratch = self.fused_into.get(node, (None, {}))
-        if invocation is None:
+        scratch = self.fused_into.get(node, frozenset())
+        if node not in self.fused_into:
           time += 1
         for stmt in node.args if node.op in _COMPOUND else (node,):
           # A contraction interleaves its regions inside the outer loop.
@@ -1191,12 +1189,10 @@ def _fuse(order: list[RangeNode], roots: set[RangeNode]) -> tuple[list[RangeNode
       _conflict(stmt, other) for stmt in group_order for other in statements[position[call] + 1 : position[stmt]] if other not in hoist | group
     ):
       continue
-    if not _stage_windows(group_order, stages):
+    staged = [_Fused(stmt, _at_stage(stmt, k, sizes), k) for stmt in group_order if (k := stages[stmt]) is not None]
+    if not _stage_windows(staged):
       continue
-    fused[call.attrs["invocation"]] = (
-      scratch,
-      [_Fused(stmt, _at_stage(stmt, k, scratch, sizes), k) for stmt in group_order if (k := stages[stmt]) is not None],
-    )
+    fused[call.attrs["invocation"]] = scratch, staged
     moved |= hoist | group
     at = order.index(call)
     order = [n for n in order[:at] if n not in hoist | group] + before + [call] + group_order + [n for n in order[at + 1 :] if n not in hoist | group]
@@ -1205,23 +1201,21 @@ def _fuse(order: list[RangeNode], roots: set[RangeNode]) -> tuple[list[RangeNode
   return order, fused
 
 
-def _stage_windows(group: Sequence[RangeNode], stages: dict[RangeNode, RangeNode | None]) -> bool:
+def _stage_windows(group: Sequence[_Fused]) -> bool:
   """Whether the fused stores read nothing they write and each stage writes its own part of each buffer.
 
   Then running them one stage at a time, interleaved, writes the same entries as running each over
   every stage in turn.
   """
   written: dict[RangeNode, list[tuple[int, int, int]]] = defaultdict(list)
-  for stmt in group:
-    k = stages[stmt]
-    assert k is not None
-    terms, constant = linear(stmt.args[1])
-    step = terms.pop(k, 0)
-    if step <= 0 or any(k in ranges(t) for t in terms):
+  for f in group:
+    terms, constant = linear(f.original.args[1])
+    step = terms.pop(f.stage, 0)
+    if step <= 0 or any(f.stage in ranges(t) for t in terms):
       return False
     low, high = bounds(combine(terms, constant))
-    written[_root(stmt.args[0])].append((step, int(low), int(high)))
-  if any(_accesses(stmt)[0] & written.keys() for stmt in group):
+    written[_root(f.original.args[0])].append((step, int(low), int(high)))
+  if any(_accesses(f.original)[0] & written.keys() for f in group):
     return False
   return all(
     len({step for step, _, _ in parts}) == 1 and max(high for _, _, high in parts) - min(low for _, low, _ in parts) < parts[0][0]
@@ -1229,7 +1223,7 @@ def _stage_windows(group: Sequence[RangeNode], stages: dict[RangeNode, RangeNode
   )
 
 
-def _at_stage(stmt: RangeNode, k: RangeNode, scratch: frozenset[RangeNode], sizes: dict[RangeNode, int]) -> RangeNode:
+def _at_stage(stmt: RangeNode, k: RangeNode, sizes: dict[RangeNode, int]) -> RangeNode:
   """``stmt`` inside the stage loop: without ``k``, reading the stage's results at their offset in the stage,
   and with its other ranges scalar, since the stage loop already runs stages in lanes."""
   scalar = {
@@ -1243,7 +1237,7 @@ def _at_stage(stmt: RangeNode, k: RangeNode, scratch: frozenset[RangeNode], size
   local = {
     n: RangeNode(RangeOp.INDEX, (n.args[0], n.args[1] - sizes[n.args[0]] * k), n.attrs, dtype=n.dtype)
     for n in toposort((value,), lambda n: () if n.op in _STATEMENTS else n.args)
-    if n.op == RangeOp.INDEX and n.args[0] in scratch
+    if n.op == RangeOp.INDEX and n.args[0] in sizes
   }
   return range_store(dest, position, substitute(value, local), loops)
 
