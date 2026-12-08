@@ -1,0 +1,19 @@
+masses	pass	callee	stores	distinct	repeated	repeated_by_op
+3	rangeify	None	64	207	0	{}
+3	inline_stores	None	43	221	0	{}
+3	scalarize	None	254	3782	98286	{'mul': 58546, 'div': 8663, 'add': 12922, 'sub': 15542, 'sqrt': 1081, 'neg': 1532}
+3	schedule	None	254	3782	98286	{'mul': 58546, 'div': 8663, 'add': 12922, 'sub': 15542, 'sqrt': 1081, 'neg': 1532}
+3	default	dispatch	(40, 0, 3285)
+3	range	dispatch	(40, 4, 3968)
+5	rangeify	None	80	354	0	{}
+5	inline_stores	None	61	518	0	{}
+5	scalarize	None	1082	19708	734881	{'mul': 415793, 'div': 48759, 'add': 126865, 'sub': 124934, 'sqrt': 5780, 'neg': 12750}
+5	schedule	None	1082	19708	734881	{'mul': 415793, 'div': 48759, 'add': 126865, 'sub': 124934, 'sqrt': 5780, 'neg': 12750}
+5	default	dispatch	(40, 0, 17383)
+5	range	dispatch	(40, 2, 21526)
+9	rangeify	None	244	898	0	{}
+9	inline_stores	None	222	2260	3	{'mul': 3}
+9	scalarize	None	3952	53012	2170438	{'mul': 1220377, 'div': 137314, 'add': 384586, 'sub': 373056, 'sqrt': 16449, 'neg': 38656}
+9	schedule	None	3952	53012	2170438	{'mul': 1220377, 'div': 137314, 'add': 384586, 'sub': 373056, 'sqrt': 16449, 'neg': 38656}
+9	default	dispatch	(40, 0, 46736)
+9	range	dispatch	(40, 86, 67281)

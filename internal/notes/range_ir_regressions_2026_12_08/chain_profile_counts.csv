@@ -1,0 +1,10 @@
+workload,size,route,helper,total_samples,helper_samples,arithmetic_samples,other_stack_samples
+chain,3,default,lanes_1,6935,6923,3638,2526
+chain,3,range,lanes_1,7891,7422,3486,2797
+chain,5,default,lanes_1,6422,6420,3127,2844
+chain,5,range,lanes_1,6822,6514,2742,3121
+chain,9,default,lanes_1,7748,7745,3945,3243
+chain,9,range,lanes_1,9238,8766,4163,3657
+chain_jac,3,default,lanes_1,6155,6138,3684,1468
+chain_jac,3,range,lanes_2,6201,5442,3544,1178
+chain_jac,3,range,lanes_3,6201,674,0,0
