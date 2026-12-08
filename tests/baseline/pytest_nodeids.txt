@@ -3428,6 +3428,8 @@ tests/function/test_cond.py::test_builder_rejects_invalid_selectors_and_branches
 tests/function/test_cond.py::test_builder_rejects_invalid_selectors_and_branches[0-branches3-tuple]
 tests/function/test_cond.py::test_builder_rejects_invalid_selectors_and_branches[0.0-branches0-selector]
 tests/function/test_cond.py::test_builder_rejects_invalid_selectors_and_branches[True-branches1-two branches]
+tests/function/test_cond.py::test_cond_checks_declared_operand_dtypes
+tests/function/test_cond.py::test_cond_infers_undeclared_operand_dtypes
 tests/function/test_cond.py::test_cond_inside_scan_and_map
 tests/function/test_cond.py::test_csc_input_is_canonical_before_either_branch
 tests/function/test_cond.py::test_custom_branch_rules_preserve_derivatives_outside_primal_support
@@ -3591,7 +3593,9 @@ tests/function/test_loop.py::test_trajectories_and_zero_fill[False-2-True]
 tests/function/test_loop.py::test_trajectories_and_zero_fill[False-None-False]
 tests/function/test_loop.py::test_trajectories_and_zero_fill[False-None-True]
 tests/function/test_loop.py::test_trajectories_and_zero_fill[True-None-False]
+tests/function/test_loop.py::test_while_loop_checks_declared_dtypes
 tests/function/test_loop.py::test_while_loop_edge_counts
+tests/function/test_loop.py::test_while_loop_infers_undeclared_carry_dtypes
 tests/function/test_loop.py::test_while_loop_newton_matches_a_python_loop
 tests/function/test_loop.py::test_while_step_counts_at_every_boundary
 tests/function/test_loop_forward.py::test_custom_jvp_with_nonfloating_stacked_output[dtype0]

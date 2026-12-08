@@ -145,7 +145,9 @@ def _view_window(value: Expr, length: int, width: int, *, repeated: bool = False
   return value if len(value.shape) == 1 else value.ravel(), 0, 0 if repeated else width
 
 
-def _map_arguments(source: Function, length: int, name: str, args: tuple[Any, ...]) -> tuple[ConcreteFunction, list[Any], list[tuple[int, int]], Any]:
+def _map_arguments(
+  source: Function, length: int, name: str, args: tuple[Any, ...], *, infer_bare_dtype: bool = False
+) -> tuple[ConcreteFunction, list[Any], list[tuple[int, int]], Any]:
   """Bind ``source`` to per-iteration slices of ``args`` and return each slice's flat outer, start and stride."""
   actuals = []
   layouts = []
@@ -166,7 +168,8 @@ def _map_arguments(source: Function, length: int, name: str, args: tuple[Any, ..
     actual: Any = value if is_expr or sparse.issparse(value) else np.asarray(value)
     if tree is None and (sparse.issparse(actual) or is_expr and actual.type.pattern is not None):
       decl = _Hole(shape_hole=True, pattern_hole=True)
-    dtype = _bound_dtype(actual) if _dtype_hole(decl) else TensorType(()).dtype if decl is None else decl.dtype
+    infer_dtype = _dtype_hole(decl) or (tree is None and infer_bare_dtype)
+    dtype = _bound_dtype(actual) if infer_dtype else TensorType(()).dtype if decl is None else decl.dtype
     repeated = isinstance(marker, _Broadcast)
     canonical = None
     if isinstance(decl, _Hole) and not decl.pattern_hole:
@@ -381,6 +384,7 @@ def cond[SO](selector: ExprLike, branches: tuple[_Callee[SO], ...], *operands: A
   branches. Integer selectors clamp to ``[0, len(branches) - 1]``. Only the selected branch
   runs, including its prints. Branches must have matching input and output structures,
   shapes, dtypes and stored patterns. Results follow the first branch's output tree.
+  Branches written with ``@sc.function()`` take their input dtypes from ``operands``.
   The selector has no derivative. Derivatives follow the selected branch. Structural
   sparsity is the union of the branches.
   """
@@ -395,7 +399,7 @@ def cond[SO](selector: ExprLike, branches: tuple[_Callee[SO], ...], *operands: A
   actuals = None
   for fn in branches:
     source = Function._from_instance(fn) if isinstance(fn, ConcreteFunction) else fn
-    branch, prepared = source._prepare_arguments(_symbolic(_hole_constants(operands, _dtype_holes(source))), "cond")
+    branch, prepared = source._prepare_arguments(_symbolic(_hole_constants(operands, _dtype_holes(source))), "cond", infer_bare_dtype=True)
     leaves = branch.input_tree.flatten_symbolic(prepared, "cond")
     if actuals is None:
       actuals = tuple(leaves)
@@ -489,7 +493,9 @@ def _loop(
   step = (broadcast(Expr.const(np.int64(0))),) if index else ()
   if index:
     next(holes, False)
-  callee, actuals, layouts, _ = _map_arguments(source, length, what, (*_whole(inits), *step, *_symbolic(_hole_constants(xs, holes))))
+  callee, actuals, layouts, _ = _map_arguments(
+    source, length, what, (*_whole(inits), *step, *_symbolic(_hole_constants(xs, holes))), infer_bare_dtype=cond is not None
+  )
   n_carry, skip = len(leaves), len(leaves) + int(index)
   outers = tuple(actuals[skip:])
   trips = () if trip is None else (trip if isinstance(trip, Expr) else Expr.const(np.int64(trip)),)
@@ -646,11 +652,13 @@ def while_loop(
 
   ``body`` and ``cond`` take the same parameters: one per entry of ``init`` (one carry when
   ``init`` is not a tuple), then the step number as an int64 scalar when ``index`` is true, then
-  one per entry of ``params``, which every step reads whole. ``cond`` returns a bool scalar and is
-  evaluated before each step. ``body`` returns the new carries, each with its input's shape and
-  dtype. Returns ``(carry, count)``: the final carry, shaped like ``init``, and the number of
-  steps taken as an int64 scalar. Forward derivatives take the same steps, with the condition
-  evaluated on primal carries. Reverse derivatives traverse exactly the steps taken backwards.
+  one per entry of ``params``, which every step reads whole. A condition or body written with
+  ``@sc.function()`` takes its input dtypes from the values passed to the loop.
+  ``cond`` returns a bool scalar and is evaluated before each step. ``body`` returns the new
+  carries, each with its input's shape and dtype. Returns ``(carry, count)``: the final carry,
+  shaped like ``init``, and the number of steps taken as an int64 scalar. Forward derivatives
+  take the same steps, evaluating the condition on primal carries. Reverse derivatives traverse
+  exactly the steps taken backwards.
   ``max_trajectory`` limits stored carry elements using ``max_iter`` times the stored carry
   size, even when the loop exits early. Each nested loop has its own limit. ``None`` leaves
   storage unlimited. Exceeding the limit raises ``ValueError`` and suggests ``sc.custom_derivative``.

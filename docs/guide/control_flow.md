@@ -67,7 +67,11 @@ stay fixed at the static `length`, regardless of the value of `trip`.
 
 `while_loop` checks its condition before each step and stops at the first false result, up to a
 fixed `max_iter`. The condition and body are Functions with the same inputs. Parameters in
-`params=` are passed whole to each step. For example, Newton iteration approximates $\sqrt{a}$:
+`params=` are passed whole to each step. A condition or body written with `@sc.function()`
+takes the dtype of each carry and parameter from the value passed to the loop. To start with an
+int32 counter and a bool flag, use `sc.const(np.int32(0))` and `sc.const(False, dtype=sc.dtypes.bool_)`.
+
+For example, Newton iteration approximates $\sqrt{a}$:
 
 ```python
 @sc.function(sc.arg("x", ()), sc.arg("a", ()),
@@ -122,7 +126,8 @@ print(sc.gradient(absolute_root, "root", "x")(np.array(-4.0)))
 ```
 
 The branches take the same operands and return matching tuple structures, shapes, dtypes and
-sparse patterns. An integer selector can choose among more than two branches. Its value is
+sparse patterns. A branch written with `@sc.function()` takes each input's dtype from its operand.
+An integer selector can choose among more than two branches. Its value is
 clamped to the range of branch indices. The selector has no derivative. Derivatives follow the
 selected branch, and structural sparsity includes the dependencies of every branch.
 

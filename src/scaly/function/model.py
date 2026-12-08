@@ -47,12 +47,13 @@ def _bound_dtype(value: Any) -> DType:
 
 def _mangle(name: str, skeleton: Any, types: tuple[TensorType, ...], decls: tuple[TensorType | None, ...] | None = None) -> str:
   tokens = []
+  bare = decls is None
   decls = decls if decls is not None else (None,) * len(types)
-  dtype_tokens = any(_dtype_hole(decl) and type_.dtype != dtypes.float64 for decl, type_ in zip(decls, types, strict=True))
+  dtype_tokens = any((bare or _dtype_hole(decl)) and type_.dtype != dtypes.float64 for decl, type_ in zip(decls, types, strict=True))
   for decl, type_ in zip(decls, types, strict=True):
     if _shape_hole(decl):
       tokens.append("x".join(map(str, type_.shape)) if type_.shape else "s")
-    if _dtype_hole(decl) and dtype_tokens:
+    if (bare or _dtype_hole(decl)) and dtype_tokens:
       tokens.append(_DTYPE_TOKENS[type_.dtype.name])
     if _pattern_hole(decl) or decl is None and type_.pattern is not None:
       tokens.append(f"p{type_.pattern.digest[:8]}" if type_.pattern is not None else "pdense")
@@ -161,7 +162,9 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
   def _resolve(self, args: tuple[Any, ...], what: str) -> ConcreteFunction[Any, Any, Any, Any]:
     return self._prepare_arguments(args, what)[0]
 
-  def _prepare_arguments(self, args: tuple[Any, ...], what: str) -> tuple[ConcreteFunction[Any, Any, Any, Any], tuple[Any, ...]]:
+  def _prepare_arguments(
+    self, args: tuple[Any, ...], what: str, *, infer_bare_dtype: bool = False
+  ) -> tuple[ConcreteFunction[Any, Any, Any, Any], tuple[Any, ...]]:
     prepared = []
     canonical = []
 
@@ -175,13 +178,14 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
       if tree is None:
         if not isinstance(value, (Expr, np.ndarray)) and not sparse.issparse(value):
           raise TypeError(f"{what}: bare function leaves must be Expr, ndarray or SciPy sparse; use np.asarray or declare the input tree")
-        if isinstance(value, Expr) and value.type.dtype != TensorType(()).dtype:
+        if not infer_bare_dtype and isinstance(value, Expr) and value.type.dtype != TensorType(()).dtype:
           raise ValueError(f"{what}: bare functions require float64 symbolic leaves, got {value.type.dtype}")
       decl = None if tree is None else tree.decls[0]
       name = "input" if tree is None else tree.names[0]
       if _dtype_hole(decl) and not isinstance(value, Expr) and not sparse.issparse(value):
         value = np.asarray(value)
-      dtype = _bound_dtype(value) if _dtype_hole(decl) else TensorType(()).dtype if decl is None else decl.dtype
+      infer_dtype = _dtype_hole(decl) or (tree is None and infer_bare_dtype)
+      dtype = _bound_dtype(value) if infer_dtype else TensorType(()).dtype if decl is None else decl.dtype
       if isinstance(value, Expr):
         shape = value.shape
         if value.type.dtype != dtype:
@@ -200,7 +204,7 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
           pattern, value = bind_sparse(value, dtype.numpy())
           canonical.append(len(prepared))
         prepared.append(value)
-        return TensorType(shape, pattern=pattern) if decl is None else TensorType(shape, dtype, decl.diff, pattern)
+        return TensorType(shape, dtype, True if decl is None else decl.diff, pattern)
       if isinstance(decl, _Hole):
         prepared.append(value)
         return TensorType(shape, dtype, decl.diff, decl.pattern)

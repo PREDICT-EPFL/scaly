@@ -75,7 +75,7 @@ def test_cond_infers_undeclared_operand_dtypes() -> None:
     return tuple(results)
 
   for select in (False, True):
-    assert choose_counters(select) == (3 + select, select, 3 + select, select)
+    assert choose_counters(np.asarray(select)) == (3 + select, select, 3 + select, select)
 
 
 def test_cond_checks_declared_operand_dtypes() -> None:
