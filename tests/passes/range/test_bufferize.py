@@ -671,3 +671,6 @@ def test_a_vectorized_mapped_stage_runs_its_invariants_once_before_the_map() -> 
   # The stage reads the broadcast ``q[1]`` once per vector iteration and fills no lane from it one by one.
   assert re.findall(r"\bq\[[^\]]*\]", helper.group()) == ["q[1]"]
   assert not re.search(r"\[k\] = q\[", helper.group())
+  # Once the stage forwards what it stores, no private buffer is left that nothing reads.
+  loaded = {n.args[0].attrs["buffer"] for n in walk_program(prog) if n.op == ProgramOp.LOAD}
+  assert all(buf.attrs["name"] in loaded for buf in _privates(prog))
