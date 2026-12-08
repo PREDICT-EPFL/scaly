@@ -178,14 +178,14 @@
       }
     }
   },
-  "git_commit": "00471d12e06957c612f4a42775d77fea286ca188",
+  "git_commit": "c471fff02d764f7bcbb9c8f6cbdc7361c859a4b1",
   "git_dirty": false,
   "glibc": [
     "glibc",
     "2.39"
   ],
   "jit_vector_symbols": {
-    "0099533dcf117baac65c42619b3744a7dbadfac5e79672c753e812ab561fe327/libchain_stage_dense_ref_M3.so": []
+    "2fd56a09fdcc004e24b2ba7fab5c440ec9ae813d5e03d26a153f6def404c6e79/libchain_stage_dense_ref_M3.so": []
   },
   "native_cflags": [
     "-march=native",
@@ -229,6 +229,6 @@
   "python_version": "3.14.3",
   "scaly_vector_libm_override": "glibc",
   "scaly_version": "0.1.1",
-  "timestamp": "2026-12-08T16:36:59.341418+00:00",
+  "timestamp": "2026-12-08T17:49:15.594080+00:00",
   "vector_libm": "glibc"
 }

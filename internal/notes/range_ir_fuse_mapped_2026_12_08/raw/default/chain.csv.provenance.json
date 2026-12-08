@@ -178,7 +178,7 @@
       }
     }
   },
-  "git_commit": "f077b022edc5cf392a5dac015a8647ab9dee0790",
+  "git_commit": "5e54ce4cf76ffc666892c4865bd8645d54b21021",
   "git_dirty": false,
   "glibc": [
     "glibc",
@@ -227,6 +227,6 @@
   "python_version": "3.14.3",
   "scaly_vector_libm_override": "glibc",
   "scaly_version": "0.1.1",
-  "timestamp": "2026-12-08T15:56:33.428847+00:00",
+  "timestamp": "2026-12-08T17:09:42.062032+00:00",
   "vector_libm": "glibc"
 }

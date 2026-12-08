@@ -1,5 +1,5 @@
-2026-12-08T16:56:32+01:00
-1.34 5.65 4.39 1/936 1523676
+2026-12-08T18:09:41+01:00
+1.31 3.13 3.32 1/953 1683384
 [repeat 1/5 chain] size=3 backend=scaly ... ok
 [repeat 1/5 chain] size=5 backend=scaly ... ok
 [repeat 1/5 chain] size=9 backend=scaly ... ok
@@ -16,8 +16,8 @@
 [repeat 5/5 chain] size=5 backend=scaly ... ok
 [repeat 5/5 chain] size=9 backend=scaly ... ok
 Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse-mapped-p-2e75789ec604c836/5978d1d0-56a4-4281-b4a2-ed619964c086/scratchpad/study/default/chain.csv
-2026-12-08T17:01:13+01:00
-1.07 2.92 3.55 1/917 1527804
+2026-12-08T18:14:21+01:00
+1.04 1.86 2.72 1/954 1685776
 [repeat 1/5 chain] size=3 backend=scaly ... ok
 [repeat 1/5 chain] size=5 backend=scaly ... ok
 [repeat 1/5 chain] size=9 backend=scaly ... ok
@@ -34,8 +34,8 @@ Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse
 [repeat 5/5 chain] size=5 backend=scaly ... ok
 [repeat 5/5 chain] size=9 backend=scaly ... ok
 Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse-mapped-p-2e75789ec604c836/5978d1d0-56a4-4281-b4a2-ed619964c086/scratchpad/study/range/chain.csv
-2026-12-08T17:09:34+01:00
-1.14 1.53 2.56 1/914 1534421
+2026-12-08T18:21:50+01:00
+1.28 1.32 2.10 1/955 1688759
 [repeat 1/5 chain] size=3 backend=scaly ... ok
 [repeat 1/5 chain] size=5 backend=scaly ... ok
 [repeat 1/5 chain] size=9 backend=scaly ... ok
@@ -52,32 +52,32 @@ Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse
 [repeat 5/5 chain] size=5 backend=scaly ... ok
 [repeat 5/5 chain] size=9 backend=scaly ... ok
 Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse-mapped-p-2e75789ec604c836/5978d1d0-56a4-4281-b4a2-ed619964c086/scratchpad/study/main-range/chain.csv
-2026-12-08T17:34:50+01:00
-1.17 1.14 1.40 1/880 1555530
+2026-12-08T18:47:06+01:00
+1.11 1.12 1.29 1/957 1699236
 [repeat 1/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 2/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 3/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 4/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 5/5 chain_jac] size=3 backend=scaly ... ok
 Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse-mapped-p-2e75789ec604c836/5978d1d0-56a4-4281-b4a2-ed619964c086/scratchpad/study/default/chain_jac.csv
-2026-12-08T17:35:06+01:00
-1.21 1.15 1.40 1/879 1555741
+2026-12-08T18:47:22+01:00
+1.09 1.12 1.28 1/957 1699442
 [repeat 1/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 2/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 3/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 4/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 5/5 chain_jac] size=3 backend=scaly ... ok
 Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse-mapped-p-2e75789ec604c836/5978d1d0-56a4-4281-b4a2-ed619964c086/scratchpad/study/range/chain_jac.csv
-2026-12-08T17:35:22+01:00
-1.27 1.17 1.40 1/884 1556414
+2026-12-08T18:47:39+01:00
+1.12 1.12 1.28 1/957 1700091
 [repeat 1/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 2/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 3/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 4/5 chain_jac] size=3 backend=scaly ... ok
 [repeat 5/5 chain_jac] size=3 backend=scaly ... ok
 Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse-mapped-p-2e75789ec604c836/5978d1d0-56a4-4281-b4a2-ed619964c086/scratchpad/study/main-range/chain_jac.csv
-2026-12-08T17:35:39+01:00
-1.14 1.14 1.39 1/878 1556652
+2026-12-08T18:47:57+01:00
+1.10 1.12 1.27 1/957 1700307
 [repeat 1/5 race_cars] size=5 backend=scaly ... ok
 [repeat 1/5 race_cars] size=400 backend=scaly ... ok
 [repeat 2/5 race_cars] size=5 backend=scaly ... ok
@@ -89,8 +89,8 @@ Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse
 [repeat 5/5 race_cars] size=5 backend=scaly ... ok
 [repeat 5/5 race_cars] size=400 backend=scaly ... ok
 Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse-mapped-p-2e75789ec604c836/5978d1d0-56a4-4281-b4a2-ed619964c086/scratchpad/study/default/race_cars.csv
-2026-12-08T17:36:13+01:00
-1.08 1.13 1.37 1/879 1557319
+2026-12-08T18:48:30+01:00
+1.05 1.10 1.26 1/955 1700897
 [repeat 1/5 race_cars] size=5 backend=scaly ... ok
 [repeat 1/5 race_cars] size=400 backend=scaly ... ok
 [repeat 2/5 race_cars] size=5 backend=scaly ... ok
@@ -102,8 +102,8 @@ Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse
 [repeat 5/5 race_cars] size=5 backend=scaly ... ok
 [repeat 5/5 race_cars] size=400 backend=scaly ... ok
 Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse-mapped-p-2e75789ec604c836/5978d1d0-56a4-4281-b4a2-ed619964c086/scratchpad/study/range/race_cars.csv
-2026-12-08T17:36:58+01:00
-1.08 1.12 1.35 1/879 1558000
+2026-12-08T18:49:15+01:00
+1.02 1.09 1.25 1/952 1701188
 [repeat 1/5 race_cars] size=5 backend=scaly ... ok
 [repeat 1/5 race_cars] size=400 backend=scaly ... ok
 [repeat 2/5 race_cars] size=5 backend=scaly ... ok
@@ -115,4 +115,4 @@ Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse
 [repeat 5/5 race_cars] size=5 backend=scaly ... ok
 [repeat 5/5 race_cars] size=400 backend=scaly ... ok
 Results written to /tmp/claude-1000/-home-ted--t3-worktrees-scaly-ted-range-fuse-mapped-p-2e75789ec604c836/5978d1d0-56a4-4281-b4a2-ed619964c086/scratchpad/study/main-range/race_cars.csv
-2026-12-08T17:37:43+01:00
+2026-12-08T18:49:59+01:00
