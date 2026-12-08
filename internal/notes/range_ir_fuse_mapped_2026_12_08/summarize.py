@@ -23,7 +23,7 @@ for route in routes:
       sizes.setdefault(key, {})[route] = [int(row["source_bytes"]), float(row["codegen_ms"]), float(row["compile_ms"]), int(row["workspace"])]
 print(
   "| cell | default µs | main Range µs | branch Range µs | branch / default | branch / main | runs | C bytes main -> branch"
-  " | generation ms main -> branch | compile ms main -> branch | workspace B default, main, branch |"
+  " | generation ms default, main, branch | compile ms default, main, branch | workspace doubles default, main, branch |"
 )
 print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
 for (workload, size), runs in cells.items():
@@ -32,7 +32,6 @@ for (workload, size), runs in cells.items():
   print(
     f"| {workload} {size} | {m['default']:.2f} | {m['main-range']:.2f} | {m['range']:.2f} | {m['range'] / m['default']:.3f} | "
     f"{m['range'] / m['main-range']:.3f} | {len(runs['range'])}, max/min {spread:.3f} | {sizes[workload, size]['main-range'][0]:,} -> {sizes[workload, size]['range'][0]:,} | "
-    f"{sizes[workload, size]['main-range'][1]:.0f} -> {sizes[workload, size]['range'][1]:.0f} | "
-    f"{sizes[workload, size]['main-range'][2]:.0f} -> {sizes[workload, size]['range'][2]:.0f} | "
-    f"{', '.join(f'{sizes[workload, size][r][3]:,}' for r in ('default', 'main-range', 'range'))} |"
+    + " | ".join(", ".join(f"{sizes[workload, size][r][i]:,.0f}" for r in ("default", "main-range", "range")) for i in (1, 2, 3))
+    + " |"
   )

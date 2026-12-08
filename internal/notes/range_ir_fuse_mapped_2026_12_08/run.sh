@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The #595 cells under the measurement lock: chain, chain_jac and race_cars N = 400 through the default
+# The #595 cells under the measurement lock: chain, chain_jac and race_cars N = 5 and 400 through the default
 # lowering and Range IR on this branch, and through Range IR on main.
 # Usage: run.sh MAIN_WORKTREE OUT_DIR [REPETITIONS [WORKLOAD:SIZES ...]]
 set -euo pipefail
@@ -8,7 +8,7 @@ main=$(realpath "$1")
 out=$(realpath -m "$2")
 repeats=${3:-5}
 cells=("${@:4}")
-[[ ${#cells[@]} -gt 0 ]] || cells=(chain:3,5,9 chain_jac:3 race_cars:400)
+[[ ${#cells[@]} -gt 0 ]] || cells=(chain:3,5,9 chain_jac:3 race_cars:5,400)
 branch=$(git rev-parse --show-toplevel)
 driver="$branch/internal/notes/range_ir_schedule_2026_12"
 test "$(hostname)" = la015

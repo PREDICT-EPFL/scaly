@@ -1116,7 +1116,10 @@ def _terms(node: Expr) -> list[tuple[np.ndarray, Expr]] | None:
     node = node.args[0]
   if (first := _scatter_onto_zeros(node)) is None:
     return None
-  return [first, *reversed(terms)]
+  terms = [first, *reversed(terms)]
+  # Terms that land on the same entries, as dense ones all do, add best one after another, each in its own order.
+  places = np.concatenate([place for place, _ in terms])
+  return terms if len(places) < 2 * len(np.unique(places)) else None
 
 
 def _scatter_onto_zeros(node: Expr) -> tuple[np.ndarray, Expr] | None:
