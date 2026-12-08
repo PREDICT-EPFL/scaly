@@ -283,6 +283,53 @@ def test_scalarization_leaves_over_budget_stores_rolled(tmp_path) -> None:
     np.testing.assert_allclose(actual, np.sin(values), rtol=1e-15, atol=1e-15)
 
 
+@pytest.mark.parametrize("call", [False, True], ids=["stores", "call"])
+def test_a_stage_that_runs_out_of_budget_stays_rolled(tmp_path, monkeypatch, call) -> None:
+  import scaly.passes.range as pr
+  from tests.codegen.test_float32 import _run_raw
+  from tests.passes.range.counting import executed
+
+  def inner(a):
+    v = a
+    for _ in range(8):
+      v = v[::-1] * v + a
+    return v
+
+  def stage(x, y, inner):
+    a = (x * y + x) * (y * x - y)
+    b = a[::-1] * a
+    if call:
+      return b[::-1] * b + inner(b) * a
+    c = b[::-1] * b + a
+    d = c[::-1] * c + b
+    return d[::-1] * d + c
+
+  mapped = sc.function(sc.arg("x", 8), sc.arg("y", 8))(lambda x, y: stage(x, y, sc.function(sc.arg("a", 8))(inner)))
+  kernel = sc.function(sc.arg("x", (4, 8)), sc.arg("y", (4, 8)))(lambda x, y: sc.vmap(mapped, 4)(x, y).block())
+  x, y = np.random.default_rng(0).uniform(-1.0, 1.0, size=(2, 4, 8))
+  expected = np.stack([stage(a, b, inner) for a, b in zip(x, y, strict=True)])
+
+  def multiplies(budget: int) -> int:
+    monkeypatch.setattr(pr, "ScheduleTarget", lambda **kw: ScheduleTarget(**kw, scalarize_budget=budget))
+    program = lower_function_range(kernel, vector_width=1)
+    (directory := tmp_path / str(budget)).mkdir()
+    _run_raw(program, directory, [x, y], [actual := np.full((4, 8), np.nan)])
+    np.testing.assert_allclose(actual, expected, rtol=1e-13)
+    return executed(program)[ProgramOp.MUL]
+
+  rolled, full = (416, 384) if call else (192, 192)
+  assert [multiplies(budget) for budget in (1, 200, 250, 300, 4096)] == [rolled] * 4 + [full]
+
+
+def test_an_explicit_unroll_over_the_budget_keeps_its_producer_expanded() -> None:
+  x, y, t = (r.param(name, 4, dtypes.float64, kind) for name, kind in (("x", "input"), ("y", "output"), ("t", "private")))
+  i, j = r.range_(0, r.Dense(4)), r.range_(1, r.Dense(4), axis_type=r.AxisType.UNROLL)
+  square = r.store(t, i, r.index(x, i) * r.index(x, i), (i,))
+  root = r.store(y, j, r.index(square, 0) + r.index(x, j), (j,))
+  expanded = scalarize(r.RangeGraph((x,), (y,), (root,)), ScheduleTarget(scalarize_budget=16))
+  assert not any(n.op == r.RangeOp.STORE and n.args[3:] for n in r.toposort(expanded.roots))
+
+
 def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   branches = []
   for i in range(5):

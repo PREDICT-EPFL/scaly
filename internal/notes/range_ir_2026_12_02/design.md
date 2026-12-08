@@ -448,6 +448,9 @@ One width-independent pass decides `UNROLL` and expands it immediately, followed
 - **Small / sparse / explicit `.scalar()` axes:** expand ranges within `scalarize_budget` into
   hash-consed scalar expressions, immediately simplifying symbolic indices, folding structural zeros
   from `Support`/`Valid`, folding constant arithmetic, and collapsing common subexpressions (CSE).
+  A graph whose estimate fits the budget but whose expansion runs out of it partway is expanded
+  again as if it did not fit: expanded readers inline the stores that rolled readers load, so a
+  partly expanded graph computes those values twice ([#606](https://github.com/PREDICT-EPFL/scaly/issues/606)).
 - **Static carried-loop partial evaluation** ([#470](https://github.com/PREDICT-EPFL/scaly/issues/470),
   [#496](https://github.com/PREDICT-EPFL/scaly/issues/496)): when a `Carried` loop has a static
   bound and no runtime `trip`/`cond`, evaluate it lazily (reading only the input elements the loop
