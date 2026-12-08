@@ -86,6 +86,8 @@ type Build = Callable[[list], RangeNode]
 WHOLE = None
 """Coordinates known only at run time: the operand is staged whole and read through a ``Reader``."""
 _TABULATE_LIMIT = 1 << 24
+_MAX_COUNTS = 8
+"""A sum splits by its term count only when at most this many counts occur, none above it."""
 _MIN_RUN = 4
 """A loop splits into affine pieces only when they average at least this many points."""
 _VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.CONCAT, ExprOp.STACK, ExprOp.PACK, ExprOp.VALUES})
@@ -656,6 +658,7 @@ class _Rangeify:
       return node
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args)
     pointers = []
+    by_count: tuple[Compressed, RangeNode, np.ndarray] | None = None
     for reduction in scalar_nodes:
       if reduction.op != RangeOp.REDUCE:
         continue
@@ -682,6 +685,8 @@ class _Rangeify:
           at = from_box(entries, (piece,))
         else:
           pointers.extend(index(table(ptr), q.args[0] + offset) for offset in (0, 1))
+          if reduction.attrs["kind"] == "add" and len(reduction.args) == 3 and by_count is None and (axis := _count_axis(free, counts)):
+            by_count = (domain, *axis)
           continue
         moved = RangeNode(
           RangeOp.REDUCE,
@@ -700,6 +705,30 @@ class _Rangeify:
       moved = self.substitute(node, {**predicates, axis: at})
       kept = [q for loop in loops for q in (replacement if loop is axis else (loop,))]
       return self.split(store(out, moved.args[1], moved.args[2], kept))
+
+    # A sum whose term count varies along one loop alone, such as a Hessian's diagonal entries taking one
+    # more term in every stage, splits that loop by count, and each piece adds its few terms written out.
+    if by_count is not None and not keep_box:
+      compressed, r, line = by_count
+      ptr = np.asarray(compressed.ptr, dtype=np.int64)
+      out = dest
+      for count in np.unique(line):
+        entries = np.flatnonzero(line == count)
+        piece = self.range(Dense(len(entries))) if len(entries) > 1 else None
+        moved = self.substitute(node, {r: const(int(entries[0])) if piece is None else from_box(entries, (piece,))})
+        sums = toposort((moved.args[2],), lambda n: () if n.op == RangeOp.STORE else n.args)
+        # A piece that selects no term, as where nothing lands, has lost the sum.
+        reduction = next((n for n in sums if n.op == RangeOp.REDUCE and len(n.args) == 3 and domain_of(n.args[2]) == compressed), None)
+        if reduction is not None:
+          start, body, inner = reduction.args
+          free, (rows,) = self.tabulate((inner.args[0],), "a compressed range")
+          first, total = from_box(ptr[rows], free), start
+          for term in range(int(count)):
+            total = alu(ProgramOp.ADD, total, self.substitute(body, {inner: first + term}))
+          moved = self.substitute(moved, {reduction: total})
+        kept = [x for loop in loops for x in (((piece,) if piece is not None else ()) if loop is r else (loop,))]
+        out = self.split(store(out, moved.args[1], moved.args[2], kept))
+      return out
 
     for r in loops:
       n = length(domain_of(r))
@@ -1012,6 +1041,15 @@ class _Rangeify:
     return [(arg, c) for arg, (c, mask) in looked if mask is not never], masked
 
 
+def _count_axis(free: tuple[RangeNode, ...], counts: np.ndarray) -> tuple[RangeNode, np.ndarray] | None:
+  """The one range ``counts`` varies along, with its counts along it, if they are few and small."""
+  varying = [axis for axis in range(counts.ndim) if not (counts == counts.take([0], axis=axis)).all()]
+  if len(varying) != 1:
+    return None
+  line = np.moveaxis(counts, varying[0], 0).reshape(counts.shape[varying[0]], -1)[:, 0]
+  return (free[varying[0]], line) if len(np.unique(line)) <= _MAX_COUNTS and line.max() <= _MAX_COUNTS else None
+
+
 def _is_view(node: Expr) -> bool:
   return node.op in _VIEWS or node.op == ExprOp.GATHER and node.args[1].value is not None
 
@@ -1068,6 +1106,8 @@ def _terms(node: Expr) -> list[tuple[np.ndarray, Expr]] | None:
   Only a scatter that lands at most one source on each entry joins a running sum: adding it then
   adds the same terms in the same order as one scatter of all the sources does.
   """
+  if node.op == ExprOp.RESHAPE:
+    return None
   terms = []
   while node.op == ExprOp.ADD and node.type.pattern is None and node.args[0].shape == node.args[1].shape == node.shape:
     if (term := _scatter_onto_zeros(node.args[1])) is None or len(np.unique(term[0])) < len(term[0]):
@@ -1080,6 +1120,9 @@ def _terms(node: Expr) -> list[tuple[np.ndarray, Expr]] | None:
 
 
 def _scatter_onto_zeros(node: Expr) -> tuple[np.ndarray, Expr] | None:
+  # A dense reshape keeps every entry at its flat position, so its scatter's places are its own.
+  while node.op == ExprOp.RESHAPE and node.type.pattern is None and node.args[0].type.pattern is None:
+    node = node.args[0]
   if node.op != ExprOp.SCATTER or node.attrs["combine"] != "add" or node.args[1].value is None or node.args[0].support != frozenset():
     return None
   return index_entries(node.shape, node.args[1].value, node.attrs["axis"]).reshape(-1), node.args[2]
@@ -1092,15 +1135,30 @@ def _scatter_sum(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Bu
   assert terms is not None
   places = np.concatenate([place for place, _ in terms])
   pull = self.pullback(flat(coords, node.shape), places, "add", ordered=True)
-  parts, choose = _choose(pull.position, [len(place) for place, _ in terms])
   zero = const(0, node.type.dtype)
   # Where places repeat, every source adds into the zero it lands on, as NumPy's does.
   start = None if len(np.unique(places)) == len(places) else zero
+  sources = list(dict.fromkeys(source for _, source in terms))
+  reads: Reads
+  if len(sources) == len(terms):
+    parts, choose = _choose(pull.position, [len(place) for place, _ in terms])
+    reads = [(terms[k][1], unflat(local, terms[k][1].shape)) for k, local in parts]
+  else:
+    # Terms scattering one source, such as a stage block placed once per stage, read it once.
+    group = index(table(np.concatenate([np.full(len(place), sources.index(source)) for place, source in terms])), pull.position)
+    local = index(table(np.concatenate([np.arange(len(place)) for place, _ in terms])), pull.position)
+    reads = [(source, unflat(local, source.shape)) for source in sources]
+
+    def choose(v: list) -> RangeNode:
+      out = v[-1]
+      for g in reversed(range(len(v) - 1)):
+        out = alu(ProgramOp.SELECT, alu(ProgramOp.EQ, group, const(g)), v[g], out)
+      return out
 
   def build(v: list) -> RangeNode:
     return alu(ProgramOp.SELECT, pull.hit, pull.contribution(choose(v), start), zero)
 
-  return [(terms[k][1], unflat(local, terms[k][1].shape)) for k, local in parts], build
+  return reads, build
 
 
 def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
