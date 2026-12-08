@@ -122,8 +122,8 @@ class _Bufferize:
       order = {name: at for at, name in enumerate(declared)}
       for at, s in enumerate(stores):
         view = ProgramNode(s.args[0].op, (untagged(values_[2 * at]),), s.args[0].attrs, dtype=s.args[0].dtype)
-        stmt, needed, pending = p.store(view, untagged(values_[2 * at + 1])), [], []
-        pending.append(stmt)
+        stmt = p.store(view, untagged(values_[2 * at + 1]))
+        needed, pending = [], [stmt]
         while pending:
           for n in p.walk_program(pending.pop()):
             if n.op == ProgramOp.VAR and (declaration := declared.pop(n.attrs["name"], None)) is not None:
