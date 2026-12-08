@@ -371,7 +371,16 @@ class _Derived(Function[Any, Any, Any, Any]):
   _transformed: dict[ConcreteFunction[Any, Any, Any, Any], ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
 
   def _transformed_instance(self, skeleton: Any) -> ConcreteFunction[Any, Any, Any, Any]:
-    source = self._source._bind(self._source_skeleton(skeleton), self.name)
+    source_skeleton = self._source_skeleton(skeleton)
+    declared = self._source.inputs
+    if self.inputs is None and declared is not None and _structure(declared.unflatten(declared.decls)) == _structure(source_skeleton):
+      source_skeleton = declared.unflatten(
+        tuple(
+          type_ if _dtype_hole(decl) else replace(type_, dtype=dtypes.float64 if decl is None else decl.dtype)
+          for decl, type_ in zip(declared.decls, _types(source_skeleton), strict=True)
+        )
+      )
+    source = self._source._bind(source_skeleton, self.name)
     if source not in self._transformed:
       self._transformed[source] = self._transform(source)
     return self._transformed[source]
@@ -383,19 +392,26 @@ class _Derived(Function[Any, Any, Any, Any]):
     of the leaf it seeds, as a declared one would. A numerical seed is then converted as for any
     declared leaf, and a symbolic seed of another dtype is rejected by the instance.
     """
-    if self.inputs is None or skeleton in self._argument_cache:
+    if skeleton in self._argument_cache:
       return super()._bind(skeleton, what)
-    if _structure(self.inputs.unflatten(self.inputs.decls)) != _structure(skeleton):
-      raise ValueError(f"{what}: value does not have the declared structure of {self.inputs.names}")
-    expected = self._transformed_instance(skeleton).input_tree.types
+    declared = self.inputs
+    structure = _structure(skeleton)
+    if declared is not None and _structure(declared.unflatten(declared.decls)) != structure:
+      raise ValueError(f"{what}: value does not have the declared structure of {declared.names}")
+    input_tree = self._transformed_instance(skeleton).input_tree
+    expected = input_tree.types
     types = _types(skeleton)
-    if len(expected) == len(types):
-      bound = self.inputs.unflatten(
+    if len(expected) == len(types) and types != expected:
+      if declared is None and _structure(input_tree.unflatten(expected)) != structure:
+        return super()._bind(skeleton, what)
+      tree = input_tree if declared is None else declared
+      decls = (None,) * len(types) if declared is None else declared.decls
+      bound = tree.unflatten(
         tuple(
           replace(type_, dtype=want.dtype)
           if (decl is None or _dtype_hole(decl)) and type_.shape == want.shape and type_.dtype != want.dtype
           else type_
-          for decl, type_, want in zip(self.inputs.decls, types, expected, strict=True)
+          for decl, type_, want in zip(decls, types, expected, strict=True)
         )
       )
       if bound != skeleton:

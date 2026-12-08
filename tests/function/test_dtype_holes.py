@@ -226,3 +226,23 @@ def test_seeds_and_multipliers_take_the_bound_source_types() -> None:
   assert symbolic.type.dtype == f32
   with pytest.raises(ValueError, match="expected dtype float32"):
     sc.adjoint(square).symbolic_call(sc.sym("x", 2, dtype=f32), sc.sym("lam", 2))
+
+
+@pytest.mark.parametrize(("inputs", "dtype"), [((), np.float32), ((sc.arg("x"),), np.float64)], ids=["bare", "declared"])
+def test_inferred_derivative_signatures_use_source_dtypes(inputs: tuple[Any, ...], dtype: type) -> None:
+  @sc.function(*inputs)
+  def square(x: sc.Expr) -> sc.Expr:
+    return x * x
+
+  a = np.array([2.0, 3.0], np.float32)
+  seed = np.ones(2, np.float64)
+  for derivative, expected in (
+    (sc.forward(square), 2 * a),
+    (sc.adjoint(square), 2 * a),
+    (sc.lagrangian_hessian(square), 2 * np.eye(2)),
+  ):
+    result = derivative(a, seed)
+    assert result.dtype == dtype
+    np.testing.assert_array_equal(result, expected)
+    with pytest.raises(ValueError, match=f"expected dtype {dtype.__name__}"):
+      derivative.symbolic_call(sc.sym("x", 2, dtype=f32), sc.sym("seed", 2))
