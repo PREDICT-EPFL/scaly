@@ -362,6 +362,56 @@ def _block_rows(operands: tuple[RangeNode, RangeNode], k: RangeNode, row: RangeN
   )
 
 
+def _blendable(condition: RangeNode) -> bool:
+  predicates = toposort((condition,), lambda n: tuple(a for a in n.args if a.dtype.is_bool) if isinstance(n.op, ProgramOp) else ())
+  return all(
+    n.op in (ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT)
+    or n.op == RangeOp.INDEX
+    and n.args[0].op == RangeOp.PARAM
+    and n.args[0].attrs["kind"] == "input"
+    or n.op in (ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE)
+    and n.args[0].dtype.is_floating
+    for n in predicates
+  )
+
+
+def _constant_predicate(node: RangeNode, mapped_body: bool) -> bool:
+  return static(node) and (mapped_body or not ranges(node))
+
+
+def lane_eligible(value: RangeNode, *, mapped_body: bool = False) -> bool:
+  """Whether lanes can compute ``value`` together, using only ops the vector emitter supports."""
+  pending, seen = [(value, False)], set()
+  while pending:
+    n, predicate = pending.pop()
+    if (n, predicate) in seen:
+      continue
+    seen.add((n, predicate))
+    if (
+      n.dtype.is_floating
+      and n.dtype != value.dtype
+      or n.op == ProgramOp.CAST
+      and n.dtype.is_floating
+      or not n.dtype.is_floating
+      and not predicate
+      and any(a.dtype.is_floating for a in n.args)
+      and not _constant_predicate(n, mapped_body)
+      or n.op == RangeOp.REDUCE
+      and n.attrs["kind"] in {"max", "min"}
+    ):
+      return False
+    if n.op == ProgramOp.SELECT and n.dtype.is_floating:
+      condition = n.args[0]
+      predicate = _blendable(condition)
+      if not predicate and not _constant_predicate(condition, mapped_body):
+        return False
+      pending.append((condition, predicate and isinstance(condition.op, ProgramOp)))
+      pending.extend((a, False) for a in n.args[1:])
+    else:
+      pending.extend((a, predicate and a.dtype.is_bool and isinstance(a.op, ProgramOp)) for a in scalar_args(n))
+  return value.dtype.is_floating
+
+
 def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[str], RangeGraph] | None) -> RangeGraph:
   if target.vector_width == 1:
     return stores
@@ -372,53 +422,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
   def graph(g: RangeGraph, active: bool = False) -> RangeGraph:
     return g.with_roots(run(g.roots, active))
 
-  @cache
-  def blendable(condition: RangeNode) -> bool:
-    predicates = toposort((condition,), lambda n: tuple(a for a in n.args if a.dtype.is_bool) if isinstance(n.op, ProgramOp) else ())
-    return all(
-      n.op in (ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT)
-      or n.op == RangeOp.INDEX
-      and n.args[0].op == RangeOp.PARAM
-      and n.args[0].attrs["kind"] == "input"
-      or n.op in (ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE)
-      and n.args[0].dtype.is_floating
-      for n in predicates
-    )
-
-  def constant_predicate(node: RangeNode, mapped_body: bool) -> bool:
-    return static(node) and (mapped_body or not ranges(node))
-
-  @cache
-  def eligible(value: RangeNode, *, mapped_body: bool = False) -> bool:
-    pending, seen = [(value, False)], set()
-    while pending:
-      n, predicate = pending.pop()
-      if (n, predicate) in seen:
-        continue
-      seen.add((n, predicate))
-      if (
-        n.dtype.is_floating
-        and n.dtype != value.dtype
-        or n.op == ProgramOp.CAST
-        and n.dtype.is_floating
-        or not n.dtype.is_floating
-        and not predicate
-        and any(a.dtype.is_floating for a in n.args)
-        and not constant_predicate(n, mapped_body)
-        or n.op == RangeOp.REDUCE
-        and n.attrs["kind"] in {"max", "min"}
-      ):
-        return False
-      if n.op == ProgramOp.SELECT and n.dtype.is_floating:
-        condition = n.args[0]
-        predicate = blendable(condition)
-        if not predicate and not constant_predicate(condition, mapped_body):
-          return False
-        pending.append((condition, predicate and isinstance(condition.op, ProgramOp)))
-        pending.extend((a, False) for a in n.args[1:])
-      else:
-        pending.extend((a, predicate and a.dtype.is_bool and isinstance(a.op, ProgramOp)) for a in scalar_args(n))
-    return value.dtype.is_floating
+  eligible = cache(lane_eligible)
 
   def independent(store: RangeNode, r: RangeNode) -> bool:
     position, loops = store.args[1], store.args[3:]

@@ -43,6 +43,7 @@ from ..program._common import rebuild_program
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .scalarize import enters_loop
+from .schedule import lane_eligible
 from .symbolic import bounds, combine, is_table, linear, ranges, stride, substitute, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
@@ -476,8 +477,12 @@ class _Bufferize:
     if invocation in self.called:
       return
     self.called.add(invocation)
-    scratch = {c.attrs["output"] for c in self.sharing.fused.get(invocation, ((), ()))[0]}
-    outputs = {i: self.buffer(buf) for i, buf in node.attrs["outputs"] if i not in scratch}
+    scratch, group = self.sharing.fused.get(invocation, ((), ()))
+    slots = {c.attrs["output"] for c in scratch}
+    outputs = {i: self.buffer(buf) for i, buf in node.attrs["outputs"] if i not in slots}
+    # The fused stores' destinations outlive the call's loop, so they are declared outside it.
+    for fused in group:
+      self.buffer(fused.store.args[0])
     kind = node.attrs["kind"]
     if kind == "loop":
       self.loop(node, outputs)
@@ -1160,10 +1165,17 @@ def _fuse(order: list[RangeNode], roots: set[RangeNode]) -> tuple[list[RangeNode
     if call.op != RangeOp.CALL or call.attrs["kind"] != "loop" or not isinstance(domain_of(call.attrs["range"]), Mapped):
       continue
     siblings = results[call.attrs["invocation"]]
+    # A store run inside lanes must be one the lanes can compute.
+    lanes = call.attrs["range"].attrs["axis_type"] == AxisType.VECTOR
     sizes = {c: call.attrs["sizes"][c.attrs["output"]] for c in siblings if c not in barred and readers[c]}
     while True:
       group = {stmt for c in sizes for stmt in readers[c]}
-      stages = {stmt: _stage(stmt, {c: sizes[c] for c in siblings if c in sizes}, call.attrs["length"]) for stmt in group}
+      stages = {
+        stmt: _stage(stmt, {c: sizes[c] for c in siblings if c in sizes}, call.attrs["length"])
+        if not lanes or lane_eligible(stmt.args[2], mapped_body=True)
+        else None
+        for stmt in group
+      }
       kept = {
         c: size
         for c, size in sizes.items()
