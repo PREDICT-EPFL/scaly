@@ -718,7 +718,9 @@ class _Rangeify:
         moved = self.substitute(node, {r: const(int(entries[0])) if piece is None else from_box(entries, (piece,))})
         sums = toposort((moved.args[2],), lambda n: () if n.op == RangeOp.STORE else n.args)
         # A piece that selects no term, as where nothing lands, has lost the sum.
-        reduction = next((n for n in sums if n.op == RangeOp.REDUCE and len(n.args) == 3 and domain_of(n.args[2]) == compressed), None)
+        reduction = next(
+          (n for n in sums if n.op == RangeOp.REDUCE and n.attrs["kind"] == "add" and len(n.args) == 3 and domain_of(n.args[2]) == compressed), None
+        )
         if reduction is not None:
           start, body, inner = reduction.args
           free, (rows,) = self.tabulate((inner.args[0],), "a compressed range")

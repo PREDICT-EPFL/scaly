@@ -1199,9 +1199,7 @@ def _fuse(order: list[RangeNode], roots: set[RangeNode]) -> tuple[list[RangeNode
     while True:
       group = {stmt for c in sizes for stmt in readers[c]}
       stages = {
-        stmt: _stage(stmt, {c: sizes[c] for c in siblings if c in sizes}, call.attrs["length"])
-        if not lanes or lane_eligible(stmt.args[2], mapped_body=True)
-        else None
+        stmt: _stage(stmt, {c: sizes[c] for c in siblings if c in sizes}, call.attrs["length"]) if not lanes or _lane_fusible(stmt) else None
         for stmt in group
       }
       kept = {
@@ -1222,6 +1220,9 @@ def _fuse(order: list[RangeNode], roots: set[RangeNode]) -> tuple[list[RangeNode
     before = [n for n in statements[position[call] + 1 :] if n in set(needed) and n not in group]
     if any(n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and n.attrs["invocation"] == call.attrs["invocation"] for n in toposort(before)):
       continue
+    # Moving a call ahead of the mapped call would reorder their effects, such as prints.
+    if any(n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) for n in before):
+      continue
     hoist = set(before)
     if any(_conflict(n, other) for n in before for other in statements[position[call] : position[n]] if other not in hoist):
       continue
@@ -1239,6 +1240,14 @@ def _fuse(order: list[RangeNode], roots: set[RangeNode]) -> tuple[list[RangeNode
     kept = set(statements)
     statements = [n for n in order if n in kept]
   return order, fused
+
+
+def _lane_fusible(stmt: RangeNode) -> bool:
+  """Whether lanes can run ``stmt`` together, as for a vector-mapped body: no lane-varying loop bounds."""
+  nodes = toposort(stmt.args[1:], lambda n: () if n.op in _STATEMENTS else n.args)
+  return lane_eligible(stmt.args[2], mapped_body=True) and not any(
+    n.op == RangeOp.RANGE and isinstance(domain_of(n), (Compressed, Carried)) for n in nodes
+  )
 
 
 def _stage_windows(group: Sequence[_Fused]) -> bool:

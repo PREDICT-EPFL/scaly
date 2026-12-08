@@ -533,3 +533,19 @@ def test_a_merged_pair_reading_another_merged_pair_computes_it_once() -> None:
 
   counts = executed(lower_function_range(chain))
   assert (counts[ProgramOp.SIN], counts[ProgramOp.EXP]) == (8, 8)
+
+
+@needs_cc
+def test_a_sum_split_by_term_count_leaves_a_maximum_over_the_same_rows_alone(range_ir) -> None:
+  counts = np.array([1, 2] * 4)
+  ids = np.repeat(np.arange(8), counts)
+
+  @sc.function(sc.arg("a", len(ids)), sc.arg("b", len(ids)), name="sum_or_max")
+  def fn(a, b):
+    added = sc.index_add(sc.const(np.zeros(8)), ids, a)
+    return sc.where(sc.const(counts == 1), added, sc.segment_max(b, ids, 8, fill_value=0.0)).block()
+
+  a = np.arange(1.0, len(ids) + 1)
+  maximum = np.full(8, -np.inf)
+  np.maximum.at(maximum, ids, 10 * a)
+  np.testing.assert_array_equal(fn(a, 10 * a), np.where(counts == 1, np.bincount(ids, a), maximum))

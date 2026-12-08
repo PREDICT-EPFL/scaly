@@ -727,3 +727,43 @@ def test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab(monkeypatch, i
   z, lam_f, lam_g = rng.normal(size=4 * 9 + 3), 0.7, rng.normal(size=3 * 9)
   result = _shooting_hessian(9)(z, lam_f, lam_g)
   np.testing.assert_allclose(result.toarray(), _np_shooting_hessian(z, lam_f, lam_g), rtol=1e-13, atol=1e-14)
+
+
+@sc.function(sc.arg("x"), name="square_stage")
+def _square_stage(x: sc.Expr) -> sc.Expr:
+  return (x * x + 1).block()
+
+
+_RAGGED = np.repeat(np.arange(8), [1, 2, 9, 3, 12, 2, 1, 9])
+
+
+@sc.function(sc.arg("x", 8), sc.arg("a", len(_RAGGED)), name="ragged_sums")
+def _ragged_sums(x: sc.Expr, a: sc.Expr) -> sc.Expr:
+  return (sc.vmap(_square_stage, 8)(x) + sc.index_add(sc.const(np.zeros(8)), _RAGGED, a)).block()
+
+
+@needs_cc
+def test_a_sum_whose_length_varies_by_stage_stays_out_of_the_lanes(monkeypatch, isolated_cache, range_ir) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  x, a = np.arange(8.0), np.arange(1.0, len(_RAGGED) + 1)
+  np.testing.assert_allclose(np.asarray(_ragged_sums(x, a)), x * x + 1 + np.bincount(_RAGGED, a), rtol=1e-14)
+
+
+@sc.function(sc.arg("x"), name="printing_stage")
+def _printing_stage(x: sc.Expr) -> sc.Expr:
+  return 2 * sc.print("stage={}", x)
+
+
+@sc.function(sc.arg("x", 4), sc.arg("y", 4), name="printing_stages")
+def _printing_stages(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+  return sc.vmap(_printing_stage, 4)(x) + sc.print("other={}", y)
+
+
+@needs_cc
+def test_a_fused_store_keeps_the_mapped_calls_prints_first(capfd, isolated_cache, range_ir) -> None:
+  x = np.arange(4.0)
+  np.testing.assert_array_equal(_printing_stages(x, x), 3 * x)
+  assert capfd.readouterr().out.splitlines()[0] == "stage=0"
