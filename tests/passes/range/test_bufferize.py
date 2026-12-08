@@ -634,6 +634,29 @@ def test_a_mapped_stage_computes_what_its_stores_share_once(lanes, monkeypatch, 
   np.testing.assert_allclose(np.asarray(_shared_stages(z, q)), np.concatenate([k * b, k[:, ::-1] * a], axis=1), rtol=1e-14)
 
 
+@sc.function(sc.arg("x", 2), sc.arg("w", 2), sc.arg("j", _I64), name="gather_stage")
+def _gather_stage(x: sc.Expr, w: sc.Expr, j: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  return sc.stack([sc.gather(x.sin(), j), x[0] + 1.0]), sc.stack([sc.gather(w.cos(), j), w[0] - 1.0])
+
+
+@sc.function(sc.arg("x", (6, 2)), sc.arg("w", (6, 2)), sc.arg("j", sc.TensorType((6,), sc.dtypes.int64)), name="shared_gathers")
+def _shared_gathers(x: sc.Expr, w: sc.Expr, j: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  return sc.vmap(_gather_stage, 6)(x, w, j)
+
+
+@needs_cc
+def test_a_gather_index_two_stores_share_still_differs_across_lanes(monkeypatch, isolated_cache, range_ir) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  x = np.arange(12.0).reshape(6, 2) / 8
+  w, j, rows = x + 2.0, np.array([0, 1, 0, 1, 1, 0]), np.arange(6)
+  first, second = _shared_gathers(x, w, j)
+  np.testing.assert_allclose(np.asarray(first), np.stack([np.sin(x[rows, j]), x[:, 0] + 1.0], axis=1), rtol=1e-14)
+  np.testing.assert_allclose(np.asarray(second), np.stack([np.cos(w[rows, j]), w[:, 0] - 1.0], axis=1), rtol=1e-14)
+
+
 def test_a_vectorized_mapped_stage_runs_its_invariants_once_before_the_map() -> None:
   import re
 

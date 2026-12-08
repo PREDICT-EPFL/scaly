@@ -340,15 +340,20 @@ class _Bufferize:
       for buf in (*local, *p.walk_program(p.block(*body)))
       if buf.op == ProgramOp.BUFFER and "values" not in buf.attrs
     }
+    shared = self.share([*local, *body])
+    # A shared index names its value, so the lane layout must look through the name to see whether lanes differ.
+    indices = {n.attrs["target"]: n.args[0] for n in p.walk_program(p.block(*shared)) if n.op == ProgramOp.ASSIGN and n.dtype.is_integer}
+    named = [Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in indices, lambda n: indices[n.attrs["name"]])]
     result, promoted = self.lanes.build(
       rng,
-      self.share([*local, *body]),
+      shared,
       count,
       dtype,
       r.attrs["vector_width"],
       self.names,
       lambda view: view.attrs.get("lane_stride"),
       local_owners=owners,
+      expand_index=lambda index: rewrite(index, named, rebuild=rebuild_program, fixpoint=False, revisit=True),
       single_group=True,
     )
     self.top.statements.extend(
