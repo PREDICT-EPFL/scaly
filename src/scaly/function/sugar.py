@@ -384,7 +384,8 @@ def cond[SO](selector: ExprLike, branches: tuple[_Callee[SO], ...], *operands: A
   branches. Integer selectors clamp to ``[0, len(branches) - 1]``. Only the selected branch
   runs, including its prints. Branches must have matching input and output structures,
   shapes, dtypes and stored patterns. Results follow the first branch's output tree.
-  Branches written with ``@sc.function()`` take their input dtypes from ``operands``.
+  Branches written with ``@sc.function()`` take their input dtypes from ``operands``. A Python
+  scalar operand becomes float64 in this case. Use a NumPy scalar or give ``sc.const`` a dtype.
   The selector has no derivative. Derivatives follow the selected branch. Structural
   sparsity is the union of the branches.
   """
@@ -652,13 +653,15 @@ def while_loop(
 
   ``body`` and ``cond`` take the same parameters: one per entry of ``init`` (one carry when
   ``init`` is not a tuple), then the step number as an int64 scalar when ``index`` is true, then
-  one per entry of ``params``, which every step reads whole. A condition or body written with
-  ``@sc.function()`` takes its input dtypes from the values passed to the loop.
-  ``cond`` returns a bool scalar and is evaluated before each step. ``body`` returns the new
-  carries, each with its input's shape and dtype. Returns ``(carry, count)``: the final carry,
-  shaped like ``init``, and the number of steps taken as an int64 scalar. Forward derivatives
-  take the same steps, evaluating the condition on primal carries. Reverse derivatives traverse
-  exactly the steps taken backwards.
+  one per entry of ``params``, which every step reads whole. ``cond`` returns a bool scalar and is
+  evaluated before each step. ``body`` returns the new carries, each with its input's shape and
+  dtype. Returns ``(carry, count)``: the final carry, shaped like ``init``, and the number of
+  steps taken as an int64 scalar. Forward derivatives take the same steps, with the condition
+  evaluated on primal carries. Reverse derivatives traverse exactly the steps taken backwards.
+
+  A condition or body written with ``@sc.function()`` takes its input dtypes from the values
+  passed to the loop.
+
   ``max_trajectory`` limits stored carry elements using ``max_iter`` times the stored carry
   size, even when the loop exits early. Each nested loop has its own limit. ``None`` leaves
   storage unlimited. Exceeding the limit raises ``ValueError`` and suggests ``sc.custom_derivative``.

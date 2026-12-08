@@ -1161,6 +1161,9 @@ and still needs a shape; a bare `arg` leaving its dtype open, which would turn t
 conversion of integer and float32 arguments into new instances; refusing integer bindings, which
 is a constraint on holes and deferred with them.
 
+`while_loop` and `cond` infer input dtypes for bare `@sc.function()` callees. Inferred dtypes use
+the same instance naming rule as dtype holes. See [#579](https://github.com/PREDICT-EPFL/scaly/issues/579).
+
 **[#58]. Function-level `sc.jvp` and `sc.vjp`.** Arity ladders, built through `lift` and
 `Function.build`, so AD-built callees keep their trees and stop being `Any`-typed at run time. After
 [#19]. Closes [#13]'s second half, as recorded in `refactorings.md`.

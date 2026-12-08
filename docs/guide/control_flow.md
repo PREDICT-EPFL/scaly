@@ -49,6 +49,8 @@ declaration. These are the same argument rules as [mapped calls](functions.md#re
 For several carries, pass a tuple as `init` and declare one body parameter for each entry. The body
 returns the next carries before its per-step outputs. Each carry keeps its shape, dtype and sparse
 pattern throughout the loop. Carries may contain nested tuples.
+For a body written with `@sc.function()`, inputs default to float64. Use `sc.arg` to declare
+inputs with other dtypes.
 
 `in_place=` names carry positions or input names that lowering must prove safe to update in
 place. Reverse mode needs the entering carries, so it refuses a strict in-place request on a
@@ -127,6 +129,9 @@ print(sc.gradient(absolute_root, "root", "x")(np.array(-4.0)))
 
 The branches take the same operands and return matching tuple structures, shapes, dtypes and
 sparse patterns. A branch written with `@sc.function()` takes each input's dtype from its operand.
+For those branches, a Python scalar operand becomes a float64 expression. To pass an int32 or bool,
+use a NumPy scalar or pass the dtype to `sc.const`.
+
 An integer selector can choose among more than two branches. Its value is
 clamped to the range of branch indices. The selector has no derivative. Derivatives follow the
 selected branch, and structural sparsity includes the dependencies of every branch.
