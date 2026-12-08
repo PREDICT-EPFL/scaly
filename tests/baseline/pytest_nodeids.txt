@@ -5178,6 +5178,8 @@ tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_
 tests/passes/range/test_bufferize.py::test_a_gather_index_two_stores_share_still_differs_across_lanes
 tests/passes/range/test_bufferize.py::test_a_mapped_stage_computes_what_its_stores_share_once[1]
 tests/passes/range/test_bufferize.py::test_a_mapped_stage_computes_what_its_stores_share_once[4]
+tests/passes/range/test_bufferize.py::test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab[1]
+tests/passes/range/test_bufferize.py::test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab[4]
 tests/passes/range/test_bufferize.py::test_a_ping_pong_carry_shares_its_cholesky_pivots
 tests/passes/range/test_bufferize.py::test_a_scatter_reading_its_carry_sees_the_values_before_it[earlier]
 tests/passes/range/test_bufferize.py::test_a_scatter_reading_its_carry_sees_the_values_before_it[indices]
