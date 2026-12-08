@@ -1136,7 +1136,7 @@ def _conflict(moved: RangeNode, other: RangeNode, ignore: frozenset[RangeNode] =
 
 def _stage(stmt: RangeNode, results: dict[RangeNode, int], length_: int) -> RangeNode | None:
   """The loop of ``stmt`` that reads each of ``results`` within one stage of its size, if there is one."""
-  if stmt.op != RangeOp.STORE or set(stmt.attrs) & {"outer_reduction", "output_batch"}:
+  if set(stmt.attrs) & {"outer_reduction", "output_batch"}:
     return None
   dest, at, value, *loops = stmt.args
   reads = [n for n in _tree(stmt) if n.op == RangeOp.INDEX and n.args[0] in results]
@@ -1206,10 +1206,7 @@ def _fuse(order: list[RangeNode], roots: set[RangeNode]) -> tuple[list[RangeNode
     sizes = {c: call.attrs["sizes"][c.attrs["output"]] for c in siblings if c not in barred and readers[c]}
     while True:
       group = {stmt for c in sizes for stmt in readers[c]}
-      stages = {
-        stmt: _stage(stmt, {c: sizes[c] for c in siblings if c in sizes}, call.attrs["length"]) if not lanes or _lane_fusible(stmt) else None
-        for stmt in group
-      }
+      stages = {stmt: _stage(stmt, sizes, call.attrs["length"]) if not lanes or _lane_fusible(stmt) else None for stmt in group}
       kept = {
         c: size
         for c, size in sizes.items()
