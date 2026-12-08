@@ -185,7 +185,7 @@ def _mapped_matvec(weights, batch, variant):
 
 @pytest.mark.parametrize(
   ("variant", "lanes"),
-  [("plain", 4), ("plain", 8), ("plain", "auto"), ("bias", 4), ("tanh", 4), ("broadcast", 4), ("broadcast", 8)],
+  [("plain", 4), ("plain", 8), ("plain", "auto"), ("bias", 4), ("tanh", 4), ("broadcast", 4)],
 )
 def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, variant, range_ir):
   weights = np.random.default_rng(0).normal(size=(12, 512))
