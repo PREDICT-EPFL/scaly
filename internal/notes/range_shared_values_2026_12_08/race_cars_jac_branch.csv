@@ -1,0 +1,4 @@
+N,range_ops,default_ops,ratio,range_frame_bytes,default_frame_bytes,lane_loops_reading_p,p_reads,dt_divisions_in_stage_loop
+5,476,465,1.024,5192,5480,0,6,0
+50,476,470,1.013,14552,16240,0,6,0
+400,476,470,1.013,23352,36240,0,6,0

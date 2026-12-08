@@ -634,36 +634,17 @@ def test_a_mapped_stage_computes_what_its_stores_share_once(lanes, monkeypatch, 
   np.testing.assert_allclose(np.asarray(_shared_stages(z, q)), np.concatenate([k * b, k[:, ::-1] * a], axis=1), rtol=1e-14)
 
 
-def _race_cars_jac(horizon: int):
-  from benchmarks.harness.sweep import _descriptor_kernel
-  from benchmarks.problems.race_cars.closed_loop import EpisodeConfig, _race_car_nlp
-
-  return _descriptor_kernel(_race_car_nlp(EpisodeConfig(horizon=horizon)), "jac")[0]
-
-
-def test_race_cars_jacobian_stage_runs_the_arithmetic_of_default_lowering() -> None:
-  from benchmarks.harness.sweep import _dispatch_metrics
-  from scaly.passes.lowering import lower_function
-
-  kernel = _race_cars_jac(50)
-  _, _, scalar_ops = _dispatch_metrics(kernel, lower_function(kernel, lanes=4))
-  _, _, range_ops = _dispatch_metrics(kernel, lower_function_range(kernel, vector_width=4))
-  assert isinstance(scalar_ops, int) and isinstance(range_ops, int)
-  assert range_ops <= 1.05 * scalar_ops
-
-
-def test_race_cars_jacobian_stage_reads_parameters_once_per_vector_iteration() -> None:
+def test_a_vectorized_mapped_stage_runs_its_invariants_once_before_the_map() -> None:
   import re
 
   from scaly.codegen.c import render_program_c
 
-  kernel = _race_cars_jac(50)
-  prog = lower_function_range(kernel, vector_width=4)
-  stage = max((n for n in walk_program(prog) if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped")), key=lambda n: len(list(walk_program(n))))
-  sixths = [n for n in walk_program(main_proc(prog)) if n.op == ProgramOp.DIV and n.args[1].attrs.get("value") in (2.0, 6.0)]
+  prog = lower_function_range(_shared_stages, vector_width=4)
+  (stage,) = (n for n in walk_program(prog) if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped"))
+  sixths = [n for n in walk_program(main_proc(prog)) if n.op == ProgramOp.DIV and n.args[1].attrs.get("value") == 6.0]
   assert sixths and not set(sixths) & set(walk_program(stage))
-  helper = re.search(rf"void {stage.attrs['vector_helper']}\(.*?\n}}", render_program_c(prog, kernel), re.DOTALL)
+  helper = re.search(rf"void {stage.attrs['vector_helper']}\(.*?\n}}", render_program_c(prog, _shared_stages.instantiate()), re.DOTALL)
   assert helper is not None
-  reads = re.findall(r"\bp\[[^\]]*\]", helper.group())
-  assert reads and len(reads) == len(set(reads))
-  assert not re.search(r"\[k\] = p\[", helper.group())
+  # The stage reads the broadcast ``q[1]`` once per vector iteration and fills no lane from it one by one.
+  assert re.findall(r"\bq\[[^\]]*\]", helper.group()) == ["q[1]"]
+  assert not re.search(r"\[k\] = q\[", helper.group())

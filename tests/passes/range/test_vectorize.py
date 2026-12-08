@@ -197,6 +197,11 @@ def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, varia
   assert len(mapped_chunks) == 1, "expected one vectorized mapped batch"
   (chunks,) = mapped_chunks
   assert chunks.attrs["vector_count"] == 64
+  reductions = [n for n in nodes if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
+  if variant == "broadcast":
+    # The stage reads only the broadcast input, so its product runs once before the map, which copies it into each row.
+    assert len(reductions) == 1 and not set(reductions) & set(walk_program(chunks))
+    return
   (batch,) = chunks.args[1:]
   assert batch.args[0].attrs["kind"] == RangeKind.VECTOR
   (reduction,) = (n for n in walk_program(batch) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
@@ -218,10 +223,7 @@ def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, varia
   def source_reads(stmt):
     return [n.args[0] for n in walk_program(stmt) if n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "X"]
 
-  if variant == "broadcast":
-    assert input_reads == source_reads(proc)
-    assert input_reads and all(view.attrs.get("lane_stride") == 0 for view in input_reads)
-  elif lanes != 8:
+  if lanes != 8:
     # Three row blocks of reuse do not pay for copying the batch into lanes at four lanes (#571).
     assert input_reads and input_reads == source_reads(proc)
     assert all(view.attrs.get("lane_stride") == 512 for view in input_reads)
