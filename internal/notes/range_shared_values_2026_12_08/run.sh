@@ -3,6 +3,7 @@
 # branch, and through Range IR on main, with the other benchmark kernels whose Range IR C the change
 # also touches.
 # Usage: run.sh MAIN_WORKTREE OUT_DIR [REPETITIONS [WORKLOAD:SIZES ...]]
+# HEADLINE=0 skips the governor and boost checks, for a provisional run when the CPU policy cannot be set.
 set -euo pipefail
 
 main=$(realpath "$1")
@@ -36,7 +37,7 @@ for cell in "${cells[@]}"; do
     (cd "$tree" && SCALY_STUDY_RANGE_IR=$([[ $route == default ]] && echo 0 || echo 1) \
       PYTHONPATH="$driver:$tree:$tree/src" SCALY_CACHE_DIR="$out/$route/jit" \
       taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads "$workload" --sizes "$sizes" --backends scaly \
-      --repetitions "$repeats" --headline --boost off --out "$out/$route/$workload.csv")
+      --repetitions "$repeats" $([[ ${HEADLINE:-1} == 1 ]] && echo --headline --boost off) --out "$out/$route/$workload.csv")
   done
 done
 date -Is
