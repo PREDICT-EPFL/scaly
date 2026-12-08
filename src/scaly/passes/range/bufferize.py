@@ -729,22 +729,27 @@ class _Bufferize:
   def unread(self, node: RangeNode, graph: RangeGraph) -> set[RangeNode]:
     """The stores of a mapped call's body that write only entries of its fused results that no fused store reads."""
     scratch, group = self.sharing.fused.get(node.attrs["invocation"], ((), ()))
+
+    def entries(at: RangeNode) -> set[int]:
+      return set(tabulate([at], *box_of([at]))[0].flat)
+
     read: dict[RangeNode, set[int]] = {}
     for c in scratch:
       positions = [n.args[1] for f in group for n in _tree(f.store) if n.op == RangeOp.INDEX and n.args[0] is c]
       if all(static(at) for at in positions):
-        read[graph.outputs[c.attrs["output"]]] = {int(i) for at in positions for i in np.unique(tabulate([at], *box_of([at]))[0])}
-    stores = [n for n in toposort(graph.roots) if n.op == RangeOp.STORE]
+        read[graph.outputs[c.attrs["output"]]] = set().union(*map(entries, positions))
+    body = toposort(graph.roots)
     # A body that reads its own result back needs all of it.
-    for n in toposort(graph.roots):
+    for n in body:
       if n.op == RangeOp.INDEX:
         read.pop(_root(n.args[0]), None)
     return {
       stmt
-      for stmt in stores
-      if (entries := read.get(_root(stmt.args[0]))) is not None
+      for stmt in body
+      if stmt.op == RangeOp.STORE
+      and (wanted := read.get(_root(stmt.args[0]))) is not None
       and static(stmt.args[1])
-      and entries.isdisjoint(np.unique(tabulate([stmt.args[1]], *box_of([stmt.args[1]]))[0]).tolist())
+      and wanted.isdisjoint(entries(stmt.args[1]))
     }
 
   def epilogue(self, node: RangeNode, stage: ProgramNode, outs: Sequence[ProgramNode]) -> list[ProgramNode]:
