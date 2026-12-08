@@ -1108,18 +1108,21 @@ def _terms(node: Expr) -> list[tuple[np.ndarray, Expr]] | None:
   """
   if node.op == ExprOp.RESHAPE:
     return None
-  terms = []
+  terms, operands = [], []
   while node.op == ExprOp.ADD and node.type.pattern is None and node.args[0].shape == node.args[1].shape == node.shape:
     if (term := _scatter_onto_zeros(node.args[1])) is None or len(np.unique(term[0])) < len(term[0]):
       return None
     terms.append(term)
+    operands.append(node.args[1])
     node = node.args[0]
   if (first := _scatter_onto_zeros(node)) is None:
     return None
   terms = [first, *reversed(terms)]
-  # Terms that land on the same entries, as dense ones all do, add best one after another, each in its own order.
-  places = np.concatenate([place for place, _ in terms])
-  return terms if len(places) < 2 * len(np.unique(places)) else None
+  # Reshaped scatters join one sum only where a source repeats, as a stage block placed once per stage does.
+  # Scatters of distinct sources add one after another, each read in its own order.
+  if any(n.op == ExprOp.RESHAPE for n in (node, *operands)) and len({source for _, source in terms}) == len(terms):
+    return None
+  return terms
 
 
 def _scatter_onto_zeros(node: Expr) -> tuple[np.ndarray, Expr] | None:
