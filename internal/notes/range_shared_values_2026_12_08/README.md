@@ -70,6 +70,30 @@ and ruled out:
   change the time.
 - GCC shows the same gap, so it does not come from one compiler.
 
-The cause is not verified. Profiling needs `perf`, which `perf_event_paranoid=4` blocks without sudo.
-Untested hypotheses: the stage body's dependency chains are longer, or more values stay live across
-the vector math calls, which clobber every vector register.
+## The gap comes from statement order
+
+The big-picture review pointed at the order of the stage's 20 output stores. Range IR writes the
+stage Jacobian as four strided pieces, last piece first (offsets 3, 7, …, 19, then 2, 6, …), and
+`share` declares each named value just before the first store that reads it, so the store order
+also decides when each value is computed. Default lowering writes offsets 0 to 19 in order.
+
+Four prototypes of `share` change only the statement order, with the same 478 operations per stage.
+Each is a patch on this branch in [`schedule_prototypes/`](schedule_prototypes). The timings
+alternate default, the branch and the prototype for seven rounds on CPU 3, with the provisional CPU
+policy; the machine ran slower than during the run above, so only the ratios compare.
+
+| Prototype | N=50 / default | N=400 / default |
+| --- | ---: | ---: |
+| Branch as committed | 1.14 | 1.16 |
+| 1. Sort a run's stores by buffer name, then offset, when nothing in the run reads what it writes | 0.94 | |
+| 2. Sort each buffer's stores by offset in place, under the same condition | 1.06 | 1.11 |
+| 3. Prototype 2, after dropping the private stores that nothing reads | 1.07 | 1.05 |
+| 4. Declare each value as early as it can run, after the last store whose write it reads | 2.22 | 2.23 |
+
+[`results.csv`](schedule_prototypes/results.csv) has the medians. Statement order alone moves the
+stage body from 0.94 to 2.2 times default at equal work, which verifies that the gap is an order
+effect. Prototype 1 is fast by accident: sorting by name happens to put the stores of the stage's
+private values first, so those values are computed in the order they were created. Prototype 4
+keeps every value of the stage live at once, across the vector math calls, which clobber every
+vector register. No simple rule tested here is reliably within 1.05; choosing how Range IR orders
+a stage's statements is a scheduling decision for the maintainer.
