@@ -90,7 +90,14 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
    entries the support proves zero, and reverse differentiation compacts cotangents to their known
    support. Separately, every node has a lazily computed, cached support, the
    entries that may be nonzero whatever the storage, used by simplification, derivative sparsity
-   and lowering. Derivative sparsity stays a third analysis, which consults the support of
+   and lowering. A support lets a pass skip or fold the entries it proves zero; it never obliges a
+   pass to make them zero. Only a stored pattern or an explicit `sc.where` guarantees that an
+   `inf * 0` or `0 / 0` the user wrote in an absent entry of a dense value is not computed, and
+   whether such an entry folds to zero or evaluates to NaN is unspecified. No pass emits run-time
+   masks to zero it, and code the compiler generates on its own, such as derivative code, guards
+   what it needs explicitly. *Added 2026-12-08 in [#594]: masking every partly supported value at
+   run time cost Range IR a select per reduction term and gave a called function and the same
+   code at the root different results.* Derivative sparsity stays a third analysis, which consults the support of
    coefficients, and bounds a node's derivative by the node's own support only when no custom
    derivative is upstream: a registered custom derivative may be nonzero where the value is
    identically zero. Inside the graph stored values
@@ -1939,3 +1946,4 @@ writing the guide).
 [#497]: https://github.com/PREDICT-EPFL/scaly/issues/497
 [#511]: https://github.com/PREDICT-EPFL/scaly/issues/511
 [#442]: https://github.com/PREDICT-EPFL/scaly/issues/442
+[#594]: https://github.com/PREDICT-EPFL/scaly/issues/594
