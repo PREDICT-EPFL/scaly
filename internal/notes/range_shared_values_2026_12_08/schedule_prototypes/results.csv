@@ -1,0 +1,8 @@
+prototype,N,default_median_ns,branch_median_ns,prototype_median_ns,prototype_over_default
+1_sort_by_buffer_name,50,2985,3409,2803,0.939
+2_sort_within_buffer,50,3010,3439,3191,1.060
+2_sort_within_buffer,400,23846,27661,26488,1.111
+3_sort_within_buffer_drop_unread,50,2981,3405,3191,1.071
+3_sort_within_buffer_drop_unread,400,23653,27449,24882,1.052
+4_declare_early,50,2971,3411,6602,2.222
+4_declare_early,400,23729,27404,52892,2.229

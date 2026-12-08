@@ -1,0 +1,52 @@
+diff --git a/src/scaly/passes/range/bufferize.py b/src/scaly/passes/range/bufferize.py
+index b75f887d..e03eed8e 100644
+--- a/src/scaly/passes/range/bufferize.py
++++ b/src/scaly/passes/range/bufferize.py
+@@ -121,6 +121,25 @@ class _Bufferize:
+         roots += [index, value]
+         writes[buffer := s.args[0].attrs["buffer"]] += 1
+         stored[buffer] = (ProgramNode(s.args[0].op, (index,), s.args[0].attrs, dtype=s.args[0].dtype), value)
++      if not any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] in writes for r in roots for n in p.walk_program(r)):
++        # Nothing in the run reads what it writes, so each buffer's stores may go in ascending order of offset when they
++        # all offset one base and so cannot overlap.
++        def split(index: ProgramNode) -> tuple[ProgramNode | None, int]:
++          if index.op == ProgramOp.CONST_INT:
++            return None, index.attrs["value"]
++          return (index.args[0], index.args[1].attrs["value"]) if index.op == ProgramOp.ADD and index.args[1].op == ProgramOp.CONST_INT else (index, 0)
++
++        slots: defaultdict[str, list[int]] = defaultdict(list)
++        for at, s in enumerate(stores):
++          slots[s.args[0].attrs["buffer"]].append(at)
++        order_ = list(range(len(stores)))
++        for ats in slots.values():
++          parts = [split(roots[2 * at]) for at in ats]
++          if len({base for base, _ in parts}) == 1:
++            for at, (_, source) in zip(ats, sorted(zip((c for _, c in parts), ats))):
++              order_[at] = source
++        stores[:] = [stores[at] for at in order_]
++        roots = [r for at in order_ for r in roots[2 * at : 2 * at + 2]]
+       declarations, values_ = schedule_values(roots, self.scalars)
+       untag, memo = [Pattern(ProgramOp.LOAD, lambda n: "version" in n.attrs, lambda n: _version(n, None))], {}
+ 
+@@ -341,6 +360,21 @@ class _Bufferize:
+       if buf.op == ProgramOp.BUFFER and "values" not in buf.attrs
+     }
+     shared = self.share([*local, *body])
++    everything = list(p.walk_program(p.block(*shared)))
++    declared = {n.attrs["name"] for n in everything if n.op == ProgramOp.BUFFER}
++    read = {a.attrs["buffer"] for n in everything if n.op != ProgramOp.STORE for a in n.args if a.op == ProgramOp.VIEW}
++    read |= {n.attrs.get("alias_of") for n in everything if n.op == ProgramOp.BUFFER}
++    if dead := declared - read:
++      def keep(stmts):
++        out = []
++        for s in stmts:
++          if s.op == ProgramOp.BUFFER and s.attrs["name"] in dead or s.op == ProgramOp.STORE and s.args[0].attrs.get("buffer") in dead:
++            continue
++          if s.op == ProgramOp.FOR:
++            s = ProgramNode(s.op, (s.args[0], *keep(s.args[1:])), s.attrs, dtype=s.dtype)
++          out.append(s)
++        return out
++      shared = self.share(keep([*local, *body]))
+     # A shared index names its value, so the lane layout must look through the name to see whether lanes differ.
+     indices = {n.attrs["target"]: n.args[0] for n in p.walk_program(p.block(*shared)) if n.op == ProgramOp.ASSIGN and n.dtype.is_integer}
+     named = [Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in indices, lambda n: indices[n.attrs["name"]])]

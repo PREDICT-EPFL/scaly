@@ -1,0 +1,181 @@
+2026-12-08T15:30:48+01:00
+0.92 1.07 1.56 1/975 1275706
+[repeat 1/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 1/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 1/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 2/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 2/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 2/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 3/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 3/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 3/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 4/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 4/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 4/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 5/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 5/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 5/5 race_cars_jac] size=400 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/default/race_cars_jac.csv
+2026-12-08T15:31:20+01:00
+2.54 1.47 1.68 2/1011 1276973
+[repeat 1/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 1/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 1/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 2/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 2/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 2/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 3/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 3/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 3/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 4/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 4/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 4/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 5/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 5/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 5/5 race_cars_jac] size=400 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/range/race_cars_jac.csv
+2026-12-08T15:31:53+01:00
+3.56 1.79 1.78 2/1010 1277979
+[repeat 1/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 1/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 1/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 2/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 2/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 2/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 3/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 3/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 3/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 4/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 4/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 4/5 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 5/5 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 5/5 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 5/5 race_cars_jac] size=400 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/main-range/race_cars_jac.csv
+2026-12-08T15:32:31+01:00
+2.35 1.71 1.75 2/985 1279090
+[repeat 1/5 race_cars] size=5 backend=scaly ... ok
+[repeat 2/5 race_cars] size=5 backend=scaly ... ok
+[repeat 3/5 race_cars] size=5 backend=scaly ... ok
+[repeat 4/5 race_cars] size=5 backend=scaly ... ok
+[repeat 5/5 race_cars] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/default/race_cars.csv
+2026-12-08T15:32:44+01:00
+2.23 1.70 1.75 1/975 1279602
+[repeat 1/5 race_cars] size=5 backend=scaly ... ok
+[repeat 2/5 race_cars] size=5 backend=scaly ... ok
+[repeat 3/5 race_cars] size=5 backend=scaly ... ok
+[repeat 4/5 race_cars] size=5 backend=scaly ... ok
+[repeat 5/5 race_cars] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/range/race_cars.csv
+2026-12-08T15:33:02+01:00
+2.02 1.69 1.74 1/974 1279896
+[repeat 1/5 race_cars] size=5 backend=scaly ... ok
+[repeat 2/5 race_cars] size=5 backend=scaly ... ok
+[repeat 3/5 race_cars] size=5 backend=scaly ... ok
+[repeat 4/5 race_cars] size=5 backend=scaly ... ok
+[repeat 5/5 race_cars] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/main-range/race_cars.csv
+2026-12-08T15:33:22+01:00
+1.81 1.66 1.73 2/1011 1280585
+[repeat 1/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/default/unbumpercars.csv
+2026-12-08T15:34:17+01:00
+3.10 2.05 1.86 1/974 1283478
+[repeat 1/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/range/unbumpercars.csv
+2026-12-08T15:35:39+01:00
+7.95 3.91 2.54 9/1350 1303053
+[repeat 1/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=2 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/main-range/unbumpercars.csv
+2026-12-08T15:36:44+01:00
+6.19 4.37 2.80 2/1362 1308732
+[repeat 1/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 1/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 2/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 2/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 3/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 3/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 4/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 4/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 5/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 5/5 npmpc_jac] size=200 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/default/npmpc_jac.csv
+2026-12-08T15:37:11+01:00
+4.54 4.14 2.78 2/1362 1309578
+[repeat 1/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 1/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 2/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 2/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 3/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 3/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 4/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 4/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 5/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 5/5 npmpc_jac] size=200 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/range/npmpc_jac.csv
+2026-12-08T15:37:35+01:00
+3.82 4.00 2.76 2/1373 1310304
+[repeat 1/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 1/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 2/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 2/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 3/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 3/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 4/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 4/5 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 5/5 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 5/5 npmpc_jac] size=200 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/main-range/npmpc_jac.csv
+2026-12-08T15:37:59+01:00
+3.25 3.86 2.74 2/1362 1310836
+[repeat 1/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 2/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 3/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 4/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 5/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/default/npmpc_decoder_jac.csv
+2026-12-08T15:38:18+01:00
+2.90 3.74 2.73 2/1362 1311502
+[repeat 1/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 2/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 3/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 4/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 5/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/range/npmpc_decoder_jac.csv
+2026-12-08T15:38:30+01:00
+2.70 3.65 2.71 2/1040 1311766
+[repeat 1/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 2/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 3/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 4/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 5/5 npmpc_decoder_jac] size=64 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-range-scalarize-sha-64b1b552749821de/internal/notes/range_shared_values_2026_12_08/raw/final/main-range/npmpc_decoder_jac.csv
+2026-12-08T15:38:46+01:00

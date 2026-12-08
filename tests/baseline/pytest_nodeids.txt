@@ -2423,6 +2423,7 @@ tests/benchmarks/test_kernel_gates.py::test_chain_m9_hessian_stage_reaches_the_o
 tests/benchmarks/test_kernel_gates.py::test_npmpc_jacobian_source_is_independent_of_horizon_and_width
 tests/benchmarks/test_kernel_gates.py::test_npmpc_lagrangian_hessian_source_is_independent_of_horizon_and_width
 tests/benchmarks/test_kernel_gates.py::test_race_cars_jacobian_preserves_the_horizon_loop
+tests/benchmarks/test_kernel_gates.py::test_race_cars_jacobian_range_stage_computes_its_shared_values_once
 tests/benchmarks/test_kernel_gates.py::test_race_cars_lagrangian_hessian_needs_no_workspace
 tests/benchmarks/test_protocol.py::test_closed_loop_cli_rotates_oracles_and_rejects_reused_caches
 tests/benchmarks/test_protocol.py::test_closed_loop_cli_runs_one_explicit_repetition_in_a_fresh_process
@@ -5174,6 +5175,9 @@ tests/passes/lowering/test_sparse_products.py::test_weighted_gram_tables_and_wor
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[add]
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[set]
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[static]
+tests/passes/range/test_bufferize.py::test_a_gather_index_two_stores_share_still_differs_across_lanes
+tests/passes/range/test_bufferize.py::test_a_mapped_stage_computes_what_its_stores_share_once[1]
+tests/passes/range/test_bufferize.py::test_a_mapped_stage_computes_what_its_stores_share_once[4]
 tests/passes/range/test_bufferize.py::test_a_ping_pong_carry_shares_its_cholesky_pivots
 tests/passes/range/test_bufferize.py::test_a_scatter_reading_its_carry_sees_the_values_before_it[earlier]
 tests/passes/range/test_bufferize.py::test_a_scatter_reading_its_carry_sees_the_values_before_it[indices]
@@ -5194,6 +5198,7 @@ tests/passes/range/test_bufferize.py::test_a_stored_result_is_written_into_its_o
 tests/passes/range/test_bufferize.py::test_a_stored_result_is_written_into_its_output_view[values-4]
 tests/passes/range/test_bufferize.py::test_a_stored_result_is_written_into_its_output_view[vmap-1]
 tests/passes/range/test_bufferize.py::test_a_stored_result_is_written_into_its_output_view[vmap-4]
+tests/passes/range/test_bufferize.py::test_a_vectorized_mapped_stage_runs_its_invariants_once_before_the_map
 tests/passes/range/test_bufferize.py::test_an_unprovable_in_place_carry_says_why
 tests/passes/range/test_bufferize.py::test_broadcast_argument_sharing_the_initial_carry
 tests/passes/range/test_bufferize.py::test_cond_keeps_a_dead_passthrough_buffer_without_copying
@@ -5619,7 +5624,6 @@ tests/passes/range/test_vectorize.py::test_mapped_matvec_matches_numpy_and_keeps
 tests/passes/range/test_vectorize.py::test_mapped_matvec_matches_numpy_and_keeps_each_rows_sum_order[gnu-65-auto-tanh]
 tests/passes/range/test_vectorize.py::test_mapped_matvec_widens_the_batch_under_the_ordered_reduction[bias-4]
 tests/passes/range/test_vectorize.py::test_mapped_matvec_widens_the_batch_under_the_ordered_reduction[broadcast-4]
-tests/passes/range/test_vectorize.py::test_mapped_matvec_widens_the_batch_under_the_ordered_reduction[broadcast-8]
 tests/passes/range/test_vectorize.py::test_mapped_matvec_widens_the_batch_under_the_ordered_reduction[plain-4]
 tests/passes/range/test_vectorize.py::test_mapped_matvec_widens_the_batch_under_the_ordered_reduction[plain-8]
 tests/passes/range/test_vectorize.py::test_mapped_matvec_widens_the_batch_under_the_ordered_reduction[plain-auto]

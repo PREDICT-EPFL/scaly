@@ -602,3 +602,76 @@ def test_a_ping_pong_carry_shares_its_cholesky_pivots(range_ir) -> None:
     L = np.linalg.cholesky(expected)
     expected = L @ L.T * 0.5 + np.eye(5)
   np.testing.assert_allclose(steps(a), expected, rtol=1e-14)
+
+
+@sc.function(sc.arg("x", 3), sc.arg("q", 2), outputs=sc.arg("y", 6), name="shared_stage")
+def _shared_stage(x: sc.Expr, q: sc.Expr) -> sc.Expr:
+  a = x[0].sin()
+  k = x * a + x[::-1] * x * (q[0] / 6.0)
+  b = (k[0] * k[1] + q[1]).cos()
+  return sc.concat([k * b, k[::-1] * a])
+
+
+@sc.function(sc.arg("z", (6, 3)), sc.arg("q", 2), name="shared_stages")
+def _shared_stages(z: sc.Expr, q: sc.Expr) -> sc.Expr:
+  return sc.vmap(_shared_stage, 6)(z, sc.broadcast(q))
+
+
+@needs_cc
+@pytest.mark.parametrize("lanes", [1, 4])
+def test_a_mapped_stage_computes_what_its_stores_share_once(lanes, monkeypatch, isolated_cache, range_ir) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  # Each of the stage's six output stores reads the three elements of ``k``, one addition apiece.
+  assert executed(lower_function_range(_shared_stages))[ProgramOp.ADD] == 6 * (3 + 1)
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  _shared_stages.recompile()
+  rng = np.random.default_rng(596)
+  z, q = rng.uniform(-1.0, 1.0, (6, 3)), rng.uniform(-1.0, 1.0, 2)
+  a = np.sin(z[:, :1])
+  k = z * a + z[:, ::-1] * z * (q[0] / 6.0)
+  b = np.cos(k[:, :1] * k[:, 1:2] + q[1])
+  np.testing.assert_allclose(np.asarray(_shared_stages(z, q)), np.concatenate([k * b, k[:, ::-1] * a], axis=1), rtol=1e-14)
+
+
+@sc.function(sc.arg("x", 2), sc.arg("w", 2), sc.arg("j", _I64), name="gather_stage")
+def _gather_stage(x: sc.Expr, w: sc.Expr, j: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  return sc.stack([sc.gather(x.sin(), j), x[0] + 1.0]), sc.stack([sc.gather(w.cos(), j), w[0] - 1.0])
+
+
+@sc.function(sc.arg("x", (6, 2)), sc.arg("w", (6, 2)), sc.arg("j", sc.TensorType((6,), sc.dtypes.int64)), name="shared_gathers")
+def _shared_gathers(x: sc.Expr, w: sc.Expr, j: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  return sc.vmap(_gather_stage, 6)(x, w, j)
+
+
+@needs_cc
+def test_a_gather_index_two_stores_share_still_differs_across_lanes(monkeypatch, isolated_cache, range_ir) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  x = np.arange(12.0).reshape(6, 2) / 8
+  w, j, rows = x + 2.0, np.array([0, 1, 0, 1, 1, 0]), np.arange(6)
+  first, second = _shared_gathers(x, w, j)
+  np.testing.assert_allclose(np.asarray(first), np.stack([np.sin(x[rows, j]), x[:, 0] + 1.0], axis=1), rtol=1e-14)
+  np.testing.assert_allclose(np.asarray(second), np.stack([np.cos(w[rows, j]), w[:, 0] - 1.0], axis=1), rtol=1e-14)
+
+
+def test_a_vectorized_mapped_stage_runs_its_invariants_once_before_the_map() -> None:
+  import re
+
+  from scaly.codegen.c import render_program_c
+
+  prog = lower_function_range(_shared_stages, vector_width=4)
+  (stage,) = (n for n in walk_program(prog) if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped"))
+  sixths = [n for n in walk_program(main_proc(prog)) if n.op == ProgramOp.DIV and n.args[1].attrs.get("value") == 6.0]
+  assert sixths and not set(sixths) & set(walk_program(stage))
+  helper = re.search(rf"void {stage.attrs['vector_helper']}\(.*?\n}}", render_program_c(prog, _shared_stages.instantiate()), re.DOTALL)
+  assert helper is not None
+  # The stage reads the broadcast ``q[1]`` once per vector iteration and fills no lane from it one by one.
+  assert re.findall(r"\bq\[[^\]]*\]", helper.group()) == ["q[1]"]
+  assert not re.search(r"\[k\] = q\[", helper.group())
+  # Once the stage forwards what it stores, no private buffer is left that nothing reads.
+  loaded = {n.args[0].attrs["buffer"] for n in walk_program(prog) if n.op == ProgramOp.LOAD}
+  assert all(buf.attrs["name"] in loaded for buf in _privates(prog))

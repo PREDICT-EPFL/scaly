@@ -1,0 +1,2 @@
+C2 {'main-range': 139.7, 'provisional': 139.5, 'final': 139.6, 'default': 155.5} final/main 1.0 max/min {'main-range': 1.013, 'provisional': 1.016, 'final': 1.005, 'default': 1.009}
+C8 {'main-range': 349.9, 'provisional': 347.5, 'final': 347.1, 'default': 402.3} final/main 0.992 max/min {'main-range': 1.003, 'provisional': 1.012, 'final': 1.009, 'default': 1.004}
