@@ -44,7 +44,7 @@ from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .scalarize import enters_loop
 from .schedule import lane_eligible
-from .symbolic import bounds, combine, is_table, linear, ranges, stride, substitute, values
+from .symbolic import bounds, box_of, combine, is_table, linear, ranges, static, stride, substitute, tabulate, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
@@ -568,6 +568,7 @@ class _Bufferize:
       self.mapped(node, [self.buffer(arg) for arg in node.args], outputs)
       return
     graph, cond = self.fresh(attrs["body"]), attrs["cond"]
+    self.done |= self.unread(node, graph)
     if cond is not None:
       cond = self.fresh(cond)
     nc, length_, indexed = attrs["n_carry"], attrs["length"], attrs["index"]
@@ -691,6 +692,7 @@ class _Bufferize:
     name = self.names.allocate("it")
     it = p.var(name)
     graph = self.fresh(attrs["body"])
+    self.done |= self.unread(node, graph)
 
     def argument(buf: ProgramNode, offset: ProgramNode, step: int) -> ProgramNode:
       view = _view(buf, offset)
@@ -723,6 +725,27 @@ class _Bufferize:
     rng = p.range_(name, 0, attrs["length"])
     rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
     self.vector(attrs["range"], rng, body, self.top.statements, local=local)
+
+  def unread(self, node: RangeNode, graph: RangeGraph) -> set[RangeNode]:
+    """The stores of a mapped call's body that write only entries of its fused results that no fused store reads."""
+    scratch, group = self.sharing.fused.get(node.attrs["invocation"], ((), ()))
+    read: dict[RangeNode, set[int]] = {}
+    for c in scratch:
+      positions = [n.args[1] for f in group for n in _tree(f.store) if n.op == RangeOp.INDEX and n.args[0] is c]
+      if all(static(at) for at in positions):
+        read[graph.outputs[c.attrs["output"]]] = {int(i) for at in positions for i in np.unique(tabulate([at], *box_of([at]))[0])}
+    stores = [n for n in toposort(graph.roots) if n.op == RangeOp.STORE]
+    # A body that reads its own result back needs all of it.
+    for n in toposort(graph.roots):
+      if n.op == RangeOp.INDEX:
+        read.pop(_root(n.args[0]), None)
+    return {
+      stmt
+      for stmt in stores
+      if (entries := read.get(_root(stmt.args[0]))) is not None
+      and static(stmt.args[1])
+      and entries.isdisjoint(np.unique(tabulate([stmt.args[1]], *box_of([stmt.args[1]]))[0]).tolist())
+    }
 
   def epilogue(self, node: RangeNode, stage: ProgramNode, outs: Sequence[ProgramNode]) -> list[ProgramNode]:
     """The fused stores of a mapped call at one stage, reading its results from their scratch ``outs``."""
