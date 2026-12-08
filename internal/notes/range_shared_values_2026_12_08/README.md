@@ -48,7 +48,8 @@ slower than main. Subtracting `(vec){}` folds to one broadcast instruction and r
 ## Where the race_cars_jac gap sits
 
 [`stage_split.py`](stage_split.py) rebuilds the N=50 benchmarks from the run above with parts
-removed and times them in turn, seven rounds each. Another thread ran tests during rounds four to
+removed and times them in turn, seven rounds each. It needs the build directories `run.sh` writes,
+which are not committed. Another thread ran tests during rounds four to
 seven, so the table uses each variant's fastest round. [`raw/stage_split.csv`](raw/stage_split.csv)
 has every round.
 
