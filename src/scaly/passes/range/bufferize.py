@@ -128,7 +128,7 @@ class _Bufferize:
         writes[buffer := s.args[0].attrs["buffer"]] += 1
         stored[buffer] = (ProgramNode(s.args[0].op, (index,), s.args[0].attrs, dtype=s.args[0].dtype), value)
       # A buffer declared here that only this run touches, and that no load reads once forwarded, needs no stores.
-      loaded = {n.args[0].attrs["buffer"] for r in roots for n in p.walk_program(r) if n.op == ProgramOp.LOAD}
+      loaded = _loaded(roots)
       ran = Counter(b for s in stores for b in _touched(s))
       unread.update(b for b in writes if b in local and b not in loaded and touches[b] == ran[b])
       kept = [at for at, s in enumerate(stores) if s.args[0].attrs["buffer"] not in unread]
@@ -141,6 +141,7 @@ class _Bufferize:
 
       declared = {d.attrs["target"]: untagged(d) for d in declarations}
       order = {name: at for at, name in enumerate(declared)}
+      paired, last = False, None
       for at, s in enumerate(stores):
         view = ProgramNode(s.args[0].op, (untagged(values_[2 * at]),), s.args[0].attrs, dtype=s.args[0].dtype)
         stmt = p.store(view, untagged(values_[2 * at + 1]))
@@ -150,8 +151,15 @@ class _Bufferize:
             if n.op == ProgramOp.VAR and (declaration := declared.pop(n.attrs["name"], None)) is not None:
               needed.append(declaration)
               pending.append(declaration)
-        result.extend(sorted(needed, key=lambda d: order[d.attrs["target"]]))
+        needed.sort(key=lambda d: order[d.attrs["target"]])
+        # Two stores to neighbouring elements stay next to each other, so that coalesce_stores can pair them.
+        paired = not paired and last is not None and _neighbours(last, view) and view.attrs["buffer"] not in _loaded(needed)
+        if paired:
+          result[-1:-1] = needed
+        else:
+          result.extend(needed)
         result.append(stmt)
+        last = view
       stores.clear()
 
     for stmt in statements:
@@ -1101,6 +1109,17 @@ def _disjoint(position: RangeNode, start: int, size: int) -> bool:
 
 def _integer(value: ProgramNode | int) -> ProgramNode:
   return p.const_int(value) if isinstance(value, int) else value
+
+
+def _neighbours(first: ProgramNode, second: ProgramNode) -> bool:
+  """Whether views ``first`` and ``second`` are consecutive constant elements of one buffer."""
+  a, b = first.args[0], second.args[0]
+  return first.attrs["buffer"] == second.attrs["buffer"] and a.op == b.op == ProgramOp.CONST_INT and b.attrs["value"] == a.attrs["value"] + 1
+
+
+def _loaded(statements: Sequence[ProgramNode]) -> set[str]:
+  """The buffers ``statements`` load."""
+  return {n.args[0].attrs["buffer"] for s in statements for n in p.walk_program(s) if n.op == ProgramOp.LOAD}
 
 
 def _touched(statement: ProgramNode) -> set[str]:
