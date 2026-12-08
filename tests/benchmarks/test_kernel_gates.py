@@ -9,9 +9,11 @@ import re
 
 import pytest
 
-from benchmarks.harness.sweep import build_kernel
+from benchmarks.harness.sweep import _dispatch_metrics, build_kernel
+from scaly.codegen.c import render_program_c
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.passes.lowering import lower_function, main_proc
+from scaly.passes.range import lower_function_range
 
 pytestmark = pytest.mark.slow
 
@@ -26,6 +28,19 @@ def test_race_cars_jacobian_preserves_the_horizon_loop(tmp_path: Path) -> None:
   small, large = (_build(tmp_path, "race_cars_jac", size) for size in (5, 50))
   assert large["source_lines"] < 1.2 * small["source_lines"]
   assert int(large["w_size"]) <= 3 * 2100
+
+
+def test_race_cars_jacobian_range_stage_computes_its_shared_values_once(tmp_path: Path) -> None:
+  # #596: Range IR names what the stage's stores share, runs the stage's invariants such as dt / 6
+  # before the stage loop, and broadcasts each parameter instead of filling lanes one by one.
+  kernel = _build(tmp_path, "race_cars_jac", 50)["callable"]
+  ranged = lower_function_range(kernel, vector_width=4)
+  ops = _dispatch_metrics(kernel, ranged)[2], _dispatch_metrics(kernel, lower_function(kernel, lanes=4))[2]
+  assert isinstance(ops[0], int) and isinstance(ops[1], int) and ops[0] <= 1.05 * ops[1]
+  stage = max((n for n in walk_program(ranged) if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped")), key=lambda n: len(list(walk_program(n))))
+  assert not [n for n in walk_program(stage) if n.op == ProgramOp.DIV and n.args[1].attrs.get("value") in (2.0, 6.0)]
+  helper = re.search(rf"void {stage.attrs['vector_helper']}\(.*?\n}}", render_program_c(ranged, kernel), re.DOTALL)
+  assert helper is not None and re.search(r"\bp\[", helper.group()) and not re.search(r"\[k\] = p\[", helper.group())
 
 
 def test_chain_jacobian_preserves_the_mass_loop(tmp_path: Path) -> None:

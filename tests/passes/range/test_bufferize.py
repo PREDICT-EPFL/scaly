@@ -626,6 +626,7 @@ def test_a_mapped_stage_computes_what_its_stores_share_once(lanes, monkeypatch, 
   # Each of the stage's six output stores reads the three elements of ``k``, one addition apiece.
   assert executed(lower_function_range(_shared_stages))[ProgramOp.ADD] == 6 * (3 + 1)
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  _shared_stages.recompile()
   rng = np.random.default_rng(596)
   z, q = rng.uniform(-1.0, 1.0, (6, 3)), rng.uniform(-1.0, 1.0, 2)
   a = np.sin(z[:, :1])

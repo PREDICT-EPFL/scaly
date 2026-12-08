@@ -60,14 +60,17 @@ has every round.
 | Compiled by GCC 13 | 2,441 | 2,696 | 1.10 |
 | Dead private stores removed | | 2,714 | 1.14 |
 
-The whole gap is in the stage body, which runs the same number of operations, the same sine,
-cosine and tanh calls and the same gathers and scatters in both lowerings. Three causes were tested
+The whole gap is in the stage body, which runs nearly the same number of operations (478 against
+470 per stage), the same sine, cosine and tanh calls and the same gathers and scatters in both lowerings. Three causes were tested
 and ruled out:
 
 - The stage body stored 43 values to lane scratch and read them straight back. Forwarding the stored
   value removed every reload and did not change the time.
-- The stores that remain go to one packed slot that nothing reads. Removing them by hand did not
-  change the time.
+- The stores that remain go to one packed slot that nothing reads. Removing them by hand gave no
+  measurable change: its fastest round was 2,714 ns against 2,656 ns, but its rounds spread from
+  2,714 to 3,571 ns while another thread ran tests. Prototype 3 below drops them too and moves
+  N=50 from 1.06 to 1.07, so their placement matters more than their cost. The branch now drops
+  them, which brings the stage's dispatch workspace from 1,000 doubles at N=50 back to 0.
 - GCC shows the same gap, so it does not come from one compiler.
 
 ## The gap comes from statement order

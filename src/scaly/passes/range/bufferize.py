@@ -452,6 +452,7 @@ class _Bufferize:
   ) -> list[ProgramNode]:
     bindings = {buf.attrs["name"]: actual for buf, actual in zip((*graph.inputs, *graph.outputs), (*inputs, *outputs), strict=True)}
     child = _Bufferize(self.names, {**self.buffers, **bindings}, lanes=self.lanes, lane_mode=self.lane_mode)
+    child.tables = self.tables
     child.done = set(self.done)
     child.called = set(self.called)
     statements = child.run(sharing if sharing is not None else _Sharing(graph.stores), hoist=hoist)
