@@ -8,7 +8,7 @@ it depends on, so a reduction that does not vary along an inner loop runs once o
 
 from __future__ import annotations
 
-from collections import ChainMap, defaultdict
+from collections import ChainMap, Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -98,28 +98,46 @@ class _Bufferize:
     return self.share(self.top.statements)
 
   def share(self, statements: Sequence[ProgramNode]) -> list[ProgramNode]:
-    """Name shared values in consecutive stores that do not read an earlier store's destination."""
+    """Name the values shared by each run of consecutive stores, each declared before the first statement that reads it."""
     result: list[ProgramNode] = []
     stores: list[ProgramNode] = []
-    written: set[str] = set()
 
     def flush() -> None:
-      if stores:
-        declarations, values_ = schedule_values([a for s in stores for a in (s.args[0].args[0], s.args[1])], self.scalars)
-        result.extend(declarations)
-        for at, s in enumerate(stores):
-          view = ProgramNode(s.args[0].op, (values_[2 * at],), s.args[0].attrs, dtype=s.args[0].dtype)
-          result.append(p.store(view, values_[2 * at + 1]))
-        stores.clear()
-        written.clear()
+      if not stores:
+        return
+      # A load records how many earlier stores of the run wrote its buffer, so reads on either side of a write stay apart.
+      writes: Counter[str] = Counter()
+      tag = [Pattern(ProgramOp.LOAD, lambda n: writes[n.args[0].attrs["buffer"]] > 0, lambda n: _version(n, writes[n.args[0].attrs["buffer"]]))]
+      roots = []
+      for s in stores:
+        roots += [rewrite(a, tag, rebuild=rebuild_program, fixpoint=False) for a in (s.args[0].args[0], s.args[1])]
+        writes[s.args[0].attrs["buffer"]] += 1
+      declarations, values_ = schedule_values(roots, self.scalars)
+      untag, memo = [Pattern(ProgramOp.LOAD, lambda n: "version" in n.attrs, lambda n: _version(n, None))], {}
+
+      def untagged(node: ProgramNode) -> ProgramNode:
+        return rewrite(node, untag, rebuild=rebuild_program, fixpoint=False, memo=memo)
+
+      declared = {d.attrs["target"]: untagged(d) for d in declarations}
+      order = {name: at for at, name in enumerate(declared)}
+      for at, s in enumerate(stores):
+        view = ProgramNode(s.args[0].op, (untagged(values_[2 * at]),), s.args[0].attrs, dtype=s.args[0].dtype)
+        stmt, needed, pending = p.store(view, untagged(values_[2 * at + 1])), [], []
+        pending.append(stmt)
+        while pending:
+          for n in p.walk_program(pending.pop()):
+            if n.op == ProgramOp.VAR and (declaration := declared.pop(n.attrs["name"], None)) is not None:
+              needed.append(declaration)
+              pending.append(declaration)
+        result.extend(sorted(needed, key=lambda d: order[d.attrs["target"]]))
+        result.append(stmt)
+      stores.clear()
 
     for stmt in statements:
       if stmt.op == ProgramOp.STORE:
-        reads = {n.args[0].attrs["buffer"] for n in p.walk_program(stmt) if n.op == ProgramOp.LOAD}
-        if reads & written:
-          flush()
         stores.append(stmt)
-        written.add(stmt.args[0].attrs["buffer"])
+      elif stmt.op == ProgramOp.BUFFER:
+        result.append(stmt)
       else:
         flush()
         if stmt.op == ProgramOp.FOR:
@@ -637,16 +655,25 @@ class _Bufferize:
       return ProgramNode(view.op, view.args, {**view.attrs, "lane_stride": step}, dtype=view.dtype)
 
     ins = [
-      argument(buf, p.add(p.const_int(offset), p.mul(it, p.const_int(step))), step)
+      argument(buf, p.add(p.const_int(offset), p.mul(it, p.const_int(step))) if step else p.const_int(offset), step)
       for buf, offset, step in zip(inputs, attrs["starts"], attrs["strides"], strict=True)
     ]
     outs = [
       argument(outputs[j], p.mul(it, p.const_int(size)), size) if j in outputs else self.scratch(buf.dtype, size)
       for j, (buf, size) in enumerate(zip(graph.outputs, attrs["sizes"], strict=True))
     ]
+    sharing = _Sharing(graph.stores, hoisted=graph.hoisted)
+    if graph.hoisted:
+      # The values that do not vary along the map run once before it, outside the lanes that own the scratch outputs.
+      scratch = self.top.statements[start:]
+      del self.top.statements[start:]
+      fixed = [_view(buf, p.const_int(offset)) for buf, offset in zip(inputs, attrs["starts"], strict=True)]
+      self.top.statements.extend(self.inline(graph, fixed, outs, sharing=sharing, hoist=True))
+      start = len(self.top.statements)
+      self.top.statements.extend(scratch)
     previous = self.lane_mode
     self.lane_mode = True
-    body = self.inline(graph, ins, outs)
+    body = self.inline(graph, ins, outs, sharing=sharing)
     self.lane_mode = previous
     local = self.top.statements[start:]
     del self.top.statements[start:]
@@ -1047,6 +1074,10 @@ def _disjoint(position: RangeNode, start: int, size: int) -> bool:
 
 def _integer(value: ProgramNode | int) -> ProgramNode:
   return p.const_int(value) if isinstance(value, int) else value
+
+
+def _version(load: ProgramNode, version: int | None) -> ProgramNode:
+  return ProgramNode(ProgramOp.LOAD, load.args, {} if version is None else {"version": version}, dtype=load.dtype)
 
 
 def _view(buf: ProgramNode, at: ProgramNode) -> ProgramNode:

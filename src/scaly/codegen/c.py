@@ -1052,6 +1052,8 @@ def _emit_vector_body(
             lines.append(f"  {vec} {name};")
             lines.append(f"  if ({valid_count} == {width}) {name} = *(const {vec}_mem*)(&{first});")
             lines.append(f"  else for (long long {lane} = 0; {lane} < {width}; ++{lane}) {name}[{lane}] = {_emit_view(view, {}, lane_vars)};")
+        elif not varies(view):
+          lines.append(f"  {vec} {name} = ({vec}){{}} + {_emit_view(view, {}, first_lane())};")
         else:
           lines.append(f"  {dtype.c_type} {name}s[{width}];")
           lines.append(f"  for (long long {lane} = 0; {lane} < {width}; ++{lane}) {name}s[{lane}] = {_emit_view(view, {}, lane_vars)};")
