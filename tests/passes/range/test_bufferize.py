@@ -675,3 +675,55 @@ def test_a_vectorized_mapped_stage_runs_its_invariants_once_before_the_map() -> 
   # Once the stage forwards what it stores, no private buffer is left that nothing reads.
   loaded = {n.args[0].attrs["buffer"] for n in walk_program(prog) if n.op == ProgramOp.LOAD}
   assert all(buf.attrs["name"] in loaded for buf in _privates(prog))
+
+
+@sc.function(sc.arg("x", 3), sc.arg("u", 1), sc.arg("y", 3), outputs=sc.arg("e", 3), name="shooting_stage")
+def _shooting_stage(x, u, y):
+  return y - x - 0.1 * sc.stack([x[1] * u[0], (x[0] * x[2]).sin(), x[1].cos() * u[0]])
+
+
+def _shooting_hessian(stages: int) -> sc.Function:
+  """The Lagrangian Hessian of a multiple-shooting problem whose stages overlap, as on ``chain``."""
+
+  @sc.function(sc.arg("z", 4 * stages + 3), outputs=sc.group(sc.arg("f"), sc.arg("g", 3 * stages)), name=f"shooting_{stages}")
+  def problem(z: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    cost = sc.const(0.0)
+    for k in range(stages):
+      cost = cost + sc.sumsqr(z[4 * k + 1 : 4 * k + 4])
+    return cost, sc.vmap(_shooting_stage, stages)(sc.window(z, 0, 4), sc.window(z, 3, 4), sc.window(z, 4, 4)).ravel()
+
+  return problem.factory(f"shooting_{stages}_hess", ["z", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z")], aux={"gamma": ["f", "g"]})
+
+
+def _np_shooting_hessian(z: np.ndarray, lam_f: float, lam_g: np.ndarray) -> np.ndarray:
+  stages = len(lam_g) // 3
+  hess = np.zeros((len(z), len(z)))
+  for k in range(stages):
+    at = 4 * k
+    hess[at + 1 : at + 4, at + 1 : at + 4] += 2.0 * lam_f * np.eye(3)
+    x, u, (l0, l1, l2) = z[at : at + 3], z[at + 3], -0.1 * lam_g[3 * k : 3 * k + 3]
+    t = x[0] * x[2]
+    block = np.zeros((4, 4))
+    block[1, 3] = block[3, 1] = l0 - l2 * np.sin(x[1])
+    block[0, 0], block[2, 2] = -l1 * np.sin(t) * x[2] ** 2, -l1 * np.sin(t) * x[0] ** 2
+    block[0, 2] = block[2, 0] = l1 * (np.cos(t) - np.sin(t) * t)
+    block[1, 1] = -l2 * np.cos(x[1]) * u
+    hess[at : at + 4, at : at + 4] += block
+  return hess
+
+
+@needs_cc
+@pytest.mark.parametrize("vector_width", [1, 4])
+def test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab(monkeypatch, isolated_cache, vector_width: Literal[1, 4], range_ir) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  scratch = [
+    sorted(int(np.prod(b.attrs["shape"])) for b in _privates(lower_function_range(_shooting_hessian(n), vector_width=vector_width))) for n in (8, 16)
+  ]
+  assert scratch[0] == scratch[1]
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=vector_width))
+  rng = np.random.default_rng(595)
+  z, lam_f, lam_g = rng.normal(size=4 * 9 + 3), 0.7, rng.normal(size=3 * 9)
+  result = _shooting_hessian(9)(z, lam_f, lam_g)
+  np.testing.assert_allclose(result.toarray(), _np_shooting_hessian(z, lam_f, lam_g), rtol=1e-13, atol=1e-14)
