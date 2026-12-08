@@ -729,6 +729,55 @@ def test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab(monkeypatch, i
   np.testing.assert_allclose(result.toarray(), _np_shooting_hessian(z, lam_f, lam_g), rtol=1e-13, atol=1e-14)
 
 
+def test_a_fused_stage_stores_only_the_entries_its_packing_reads() -> None:
+  # Eight stages, each a 21-entry result, packed into 64 entries: writing every result entry would take more.
+  assert executed(lower_function_range(_shooting_hessian(8)))[ProgramOp.STORE] < 8 * 21 + 64
+
+
+@sc.function(sc.arg("x", 4), outputs=sc.arg("y", 6), name="six_stage")
+def _six_stage(x: sc.Expr) -> sc.Expr:
+  return sc.concat([x.sin(), (x[:2] * x[2:]).cos()])
+
+
+def _np_six_stage(x: np.ndarray) -> np.ndarray:
+  return np.concatenate([np.sin(x), np.cos(x[..., :2] * x[..., 2:])], axis=-1)
+
+
+_PACK, _SECOND = np.array([5, 0, 3]), np.array([1, 1, 4])
+
+
+@sc.function(sc.arg("z", (8, 4)), sc.arg("w", (8, 4)), name="mapped_twice")
+def _mapped_twice(z: sc.Expr, w: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  return (sc.gather(sc.vmap(_six_stage, 8)(z), _PACK, axis=1) * 2.0).ravel(), sc.vmap(_six_stage, 8)(w)
+
+
+@sc.function(sc.arg("z", (8, 4)), sc.arg("w", 6), name="table_again")
+def _table_again(z: sc.Expr, w: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  r = sc.vmap(_six_stage, 8)(z)
+  return (sc.gather(r, _PACK, axis=1) + sc.gather(r, _SECOND, axis=1)).ravel(), sc.gather(w, _PACK).cos() + sc.gather(w, _SECOND)
+
+
+@needs_cc
+@pytest.mark.parametrize("lanes", [1, 4])
+def test_a_stage_function_mapped_twice_keeps_what_its_second_call_needs(lanes, monkeypatch, isolated_cache, range_ir) -> None:
+  from dataclasses import replace
+
+  from scaly.codegen import jit
+
+  native = jit.native_recipe
+  monkeypatch.setattr(jit, "native_recipe", lambda command: replace(native(command), lanes=lanes))
+  _mapped_twice.recompile()
+  _table_again.recompile()
+  z, w = np.random.default_rng(3).normal(size=(2, 8, 4))
+  packed, whole = _mapped_twice(z, w)
+  np.testing.assert_allclose(np.asarray(packed), 2.0 * _np_six_stage(z)[:, _PACK].ravel(), rtol=1e-14)
+  np.testing.assert_allclose(np.asarray(whole), _np_six_stage(w), rtol=1e-14)
+  r, w = _np_six_stage(z), w.ravel()[:6]
+  packed, picked = _table_again(z, w)
+  np.testing.assert_allclose(np.asarray(packed), (r[:, _PACK] + r[:, _SECOND]).ravel(), rtol=1e-14)
+  np.testing.assert_allclose(np.asarray(picked), np.cos(w[_PACK]) + w[_SECOND], rtol=1e-14)
+
+
 @sc.function(sc.arg("x"), name="square_stage")
 def _square_stage(x: sc.Expr) -> sc.Expr:
   return (x * x + 1).block()

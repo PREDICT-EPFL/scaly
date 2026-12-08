@@ -568,7 +568,9 @@ class _Bufferize:
       self.mapped(node, [self.buffer(arg) for arg in node.args], outputs)
       return
     graph, cond = self.fresh(attrs["body"]), attrs["cond"]
-    self.done |= self.unread(node, graph)
+    # Another call of the same body may need what this one skips.
+    skipped = self.unread(node, graph) - self.done
+    self.done |= skipped
     if cond is not None:
       cond = self.fresh(cond)
     nc, length_, indexed = attrs["n_carry"], attrs["length"], attrs["index"]
@@ -655,6 +657,7 @@ class _Bufferize:
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
     body += self.inline(graph, ins, outs, sharing=sharing)
     body += self.epilogue(node, k, outs)
+    self.done -= skipped
     if renames:
       real = Pattern(
         ProgramOp.VIEW,
@@ -692,7 +695,8 @@ class _Bufferize:
     name = self.names.allocate("it")
     it = p.var(name)
     graph = self.fresh(attrs["body"])
-    self.done |= self.unread(node, graph)
+    skipped = self.unread(node, graph) - self.done
+    self.done |= skipped
 
     def argument(buf: ProgramNode, offset: ProgramNode, step: int) -> ProgramNode:
       view = _view(buf, offset)
@@ -719,9 +723,13 @@ class _Bufferize:
     self.lane_mode = True
     body = self.inline(graph, ins, outs, sharing=sharing)
     body += self.epilogue(node, it, outs)
+    self.done -= skipped
     self.lane_mode = previous
     local = self.top.statements[start:]
     del self.top.statements[start:]
+    # A table declared in the helper is local to it, so a later store declares its own.
+    for key in [key for key, buf in self.tables.items() if any(buf is s for s in local)]:
+      del self.tables[key]
     rng = p.range_(name, 0, attrs["length"])
     rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
     self.vector(attrs["range"], rng, body, self.top.statements, local=local)
