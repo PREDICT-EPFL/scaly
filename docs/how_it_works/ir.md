@@ -72,6 +72,7 @@ n + 1                    # int64
 x * np.int64(2)          # TypeError: mixed dtypes float64 and int64
 sc.const(np.arange(3))   # an int64 constant
 sc.const([0, 1, 2])      # a float64 constant
+sc.const(False)          # a bool constant
 ```
 
 A numerical call converts each argument to its leaf's data type when NumPy's

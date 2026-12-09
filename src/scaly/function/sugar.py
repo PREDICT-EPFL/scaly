@@ -146,8 +146,13 @@ def _view_window(value: Expr, length: int, width: int, *, repeated: bool = False
   return value if len(value.shape) == 1 else value.ravel(), 0, 0 if repeated else width
 
 
-def _map_arguments(source: Function, length: int, name: str, args: tuple[Any, ...]) -> tuple[ConcreteFunction, list[Any], list[tuple[int, int]], Any]:
-  """Bind ``source`` to per-iteration slices of ``args`` and return each slice's flat outer, start and stride."""
+def _map_arguments(
+  source: Function, length: int, name: str, args: tuple[Any, ...], canonical: bool = False
+) -> tuple[ConcreteFunction, list[Any], list[tuple[int, int]], Any]:
+  """Bind ``source`` to per-iteration slices of ``args`` and return each slice's flat outer, start and stride.
+
+  ``canonical`` binds a bare ``source`` with its sparse leaves in canonical order, as a loop body.
+  """
   actuals = []
   layouts = []
   canonical_inputs: dict[int, np.ndarray] = {}
@@ -247,11 +252,11 @@ def _map_arguments(source: Function, length: int, name: str, args: tuple[Any, ..
     return TensorType(shape, dtype, True if decl is None else decl.diff, pattern)
 
   skeleton = resolve(source.inputs, args)
-  concrete = source._bind(skeleton, name)
-  for index, canonical in canonical_inputs.items():
+  concrete = source._bind(skeleton, name, canonical=canonical)
+  for index, stored in canonical_inputs.items():
     layout = concrete.input_tree.layouts[index]
     assert layout is not None
-    actuals[index] = canonical[..., layout.permutation].reshape(-1)
+    actuals[index] = stored[..., layout.permutation].reshape(-1)
   return concrete, actuals, layouts, skeleton
 
 
@@ -491,13 +496,13 @@ def _loop(
   step = (broadcast(Expr.const(np.int64(0))),) if index else ()
   if index:
     next(holes, False)
-  callee, actuals, layouts, _ = _map_arguments(source, length, what, (*_whole(inits), *step, *_symbolic(_hole_constants(xs, holes))))
+  callee, actuals, layouts, _ = _map_arguments(source, length, what, (*_whole(inits), *step, *_symbolic(_hole_constants(xs, holes))), canonical=True)
   n_carry, skip = len(leaves), len(leaves) + int(index)
   outers = tuple(actuals[skip:])
   trips = () if trip is None else (trip if isinstance(trip, Expr) else Expr.const(np.int64(trip)),)
   if cond is not None:
     cond = Function._from_instance(cond) if isinstance(cond, ConcreteFunction) else cond
-    cond = cond._bind(callee.input_tree.unflatten(callee.input_tree.types), what)
+    cond = cond._bind(callee.input_tree.unflatten(callee.input_tree.types), what, canonical=True)
   carry_names = {name: k for k, name in enumerate(callee.input_names[:n_carry])}
   for name in in_place:
     if isinstance(name, str) and name not in carry_names:

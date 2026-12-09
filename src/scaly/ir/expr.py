@@ -588,8 +588,8 @@ class Expr:
   ) -> Expr:
     """Wrap an array or scalar as a constant node.
 
-    A NumPy array or scalar keeps its dtype, and anything else becomes ``float64``, unless
-    ``dtype`` says otherwise. Constants are never differentiable: a derivative with respect to one
+    A NumPy array or scalar keeps its dtype, a Python ``bool`` becomes ``bool``, and anything else,
+    Python ``int`` and ``float`` included, becomes ``float64``, unless ``dtype`` says otherwise. Constants are never differentiable: a derivative with respect to one
     is structurally zero.
 
     A SciPy sparse array becomes a sparse constant with its pattern. Duplicate entries are summed
@@ -616,7 +616,7 @@ class Expr:
     if pattern is not None:
       return pack(Expr.const(value, dtype=dtype, lowering=lowering), pattern)
     if dtype is None:
-      dtype = value.dtype.name if isinstance(value, np.ndarray | np.generic) else dtypes.float64
+      dtype = value.dtype.name if isinstance(value, np.ndarray | np.generic) else dtypes.bool_ if isinstance(value, bool) else dtypes.float64
     dtype_eff = as_dtype(dtype)
     arr = _asarray(value, dtype=dtype_eff)
     return Expr(ExprOp.CONST, type=TensorType(tuple(arr.shape), dtype=dtype_eff, diff=False), value=arr, lowering=lowering)

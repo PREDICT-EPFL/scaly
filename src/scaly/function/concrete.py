@@ -180,13 +180,14 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     inputs: Tree[SymbolicInputs, NumericalInputs],
     outputs: Tree[SymbolicOutputs, NumericalOutputs] | None,
     output_name: str | None = None,
+    output_layout: Literal["csr"] | None = None,
   ) -> ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]:
     symbolic_inputs = inputs.symbols()
     input_exprs = inputs.flatten_symbolic(symbolic_inputs, f"{name} inputs")
     with recording_prints() as prints:
       symbolic_outputs = fn(*cast(tuple[Any, ...], symbolic_inputs))
     if outputs is None:
-      outputs = inferred_outputs(symbolic_outputs, output_name or name)
+      outputs = inferred_outputs(symbolic_outputs, output_name or name, output_layout)
     try:
       output_exprs = outputs.flatten_symbolic(symbolic_outputs, f"{name} outputs")
     except ValueError as exc:

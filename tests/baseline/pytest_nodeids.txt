@@ -3563,6 +3563,8 @@ tests/function/test_loop.py::test_a_loop_on_the_variables_is_a_decision_for_the_
 tests/function/test_loop.py::test_a_mapped_invariant_while_loop_keeps_its_exit_variable_with_its_reader
 tests/function/test_loop.py::test_a_scan_with_a_scalar_hint_unrolls
 tests/function/test_loop.py::test_an_inactive_loop_is_a_constant
+tests/function/test_loop.py::test_bare_loop_bodies_carry_sparse_matrices[scan]
+tests/function/test_loop.py::test_bare_loop_bodies_carry_sparse_matrices[while_loop]
 tests/function/test_loop.py::test_callees_and_the_verifier
 tests/function/test_loop.py::test_generated_c_is_constant_in_the_number_of_steps
 tests/function/test_loop.py::test_inactive_slices_and_grouped_params
@@ -4044,6 +4046,7 @@ tests/ir/test_expr.py::test_print_rejects_a_format_it_cannot_render[x=\x00{}-val
 tests/ir/test_expr.py::test_print_rejects_a_format_it_cannot_render[x={0}-values2-ValueError-only empty '{}' placeholders]
 tests/ir/test_expr.py::test_print_rejects_a_format_it_cannot_render[x={:.3f}-values3-ValueError-only empty '{}' placeholders]
 tests/ir/test_expr.py::test_print_rejects_a_format_it_cannot_render[x={} y={}-values1-ValueError-2 placeholders for 1 value]
+tests/ir/test_expr.py::test_python_bool_constants_are_bool
 tests/ir/test_expr.py::test_reduction_axes_are_normalized_and_interned
 tests/ir/test_expr.py::test_reduction_keepdims_is_keyword_only[mean]
 tests/ir/test_expr.py::test_reduction_keepdims_is_keyword_only[sum]

@@ -49,7 +49,7 @@ declaration. These are the same argument rules as [mapped calls](functions.md#re
 For several carries, pass a tuple as `init` and declare one body parameter for each entry. The body
 returns the next carries before its per-step outputs. Each carry keeps its shape, dtype and sparse
 pattern throughout the loop. Carries may contain nested tuples.
-For a body written with `@sc.function()`, carries and slices supply the input dtypes.
+For a body written with `@sc.function()`, carries and slices supply the input dtypes and sparse patterns.
 
 `in_place=` names carry positions or input names that lowering must prove safe to update in
 place. Reverse mode needs the entering carries, so it refuses a strict in-place request on a
@@ -70,8 +70,7 @@ stay fixed at the static `length`, regardless of the value of `trip`.
 fixed `max_iter`. The condition and body are Functions with the same inputs. Parameters in
 `params=` are passed whole to each step. A condition or body written with `@sc.function()`
 takes the dtype of each carry and parameter from the value passed to the loop. To start with an
-int32 counter and a bool flag, pass `np.int32(0)` and `False` as initial carries. Use
-`sc.const(False, dtype=sc.dtypes.bool_)` to build a bool expression before passing it to the loop.
+int32 counter and a bool flag, pass `np.int32(0)` and `False` as initial carries.
 
 For example, Newton iteration approximates $\sqrt{a}$:
 

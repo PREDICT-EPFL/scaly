@@ -688,4 +688,4 @@ def test_python_bool_constants_are_bool() -> None:
     (done, y), count = sc.while_loop(go, step, (sc.const(False), x), max_iter=10)
     return done, y, count
 
-  assert run(0.25) == (True, 2.0, 3)
+  assert run(np.array(0.25)) == (True, 4.0, 4)
