@@ -13,7 +13,7 @@ from scipy import sparse
 from ..ir.expr import Expr, ExprLike, ExprOp, as_expr, common_lowering, stop_gradient, pack, values
 from ..ir.expr_spec import loop_result_type
 from ..ir.layout import bind_sparse
-from ..ir.types import CanonicalPattern, TensorType
+from ..ir.types import CanonicalPattern, DType, TensorType
 from .model import Function, _Derived, _bound_dtype, _check_bare_leaf, _traced, as_concrete
 from .tree import Tree, _G, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
 from .concrete import ConcreteFunction
@@ -441,21 +441,31 @@ def _whole(item: Any) -> Any:
   return tuple(_whole(part) for part in item) if isinstance(item, tuple) else broadcast(item)
 
 
-def _dtype_holes(source: Function) -> Iterator[bool]:
-  """Whether each flat input leaf of ``source`` leaves its dtype to the call."""
-  return repeat(True) if source.inputs is None else (_dtype_hole(decl) for decl in source.inputs.decls)
+def _dtype_holes(source: Function) -> Iterator[DType | None]:
+  """The declared dtype of each flat input leaf of ``source``, or ``None`` where the call supplies it."""
+  if source.inputs is None:
+    return repeat(None)
+  return (None if _dtype_hole(decl) else TensorType(()).dtype if decl is None else decl.dtype for decl in source.inputs.decls)
 
 
-def _hole_constants(item: Any, holes: Iterator[bool]) -> Any:
-  """Make each leaf with an open dtype a constant of the dtype ``np.asarray`` gives it."""
+def _hole_constants(item: Any, holes: Iterator[DType | None]) -> Any:
+  """Make each leaf with an open dtype a constant of the dtype ``np.asarray`` gives it.
+
+  A Python ``bool`` at a declared leaf becomes a constant of the declared dtype, as a direct call
+  converts it, rather than a ``bool`` constant.
+  """
   if isinstance(item, tuple):
     return tuple(_hole_constants(part, holes) for part in item)
   if isinstance(item, _Broadcast):
     return _Broadcast(_hole_constants(item.value, holes))
   if isinstance(item, _Window):
     return _Window(_hole_constants(item.value, holes), item.start, item.stride)
-  hole = next(holes, False)
-  return Expr.const(np.asarray(item)) if hole and not isinstance(item, Expr) and not sparse.issparse(item) else item
+  dtype = next(holes, False)
+  if isinstance(item, Expr) or sparse.issparse(item):
+    return item
+  if dtype is None:
+    return Expr.const(np.asarray(item))
+  return Expr.const(item, dtype=dtype) if isinstance(item, bool) and isinstance(dtype, DType) else item
 
 
 def _symbolic(item: Any) -> Any:
@@ -495,7 +505,7 @@ def _loop(
   leaves = [as_expr(leaf) for leaf in _leaves(inits)]
   step = (broadcast(Expr.const(np.int64(0))),) if index else ()
   if index:
-    next(holes, False)
+    next(holes, None)
   callee, actuals, layouts, _ = _map_arguments(source, length, what, (*_whole(inits), *step, *_symbolic(_hole_constants(xs, holes))), canonical=True)
   n_carry, skip = len(leaves), len(leaves) + int(index)
   outers = tuple(actuals[skip:])

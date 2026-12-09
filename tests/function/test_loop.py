@@ -348,6 +348,26 @@ def test_bare_loop_bodies_carry_sparse_matrices(kind: str) -> None:
   np.testing.assert_allclose(direct.toarray(), a0 * p + 0.1 * a0 * a0, rtol=1e-15)
 
 
+def test_python_bool_takes_a_declared_float_leaf_dtype() -> None:
+  """A Python ``True`` passed to a declared float64 loop or branch input is ``1.0``, as in a direct call."""
+
+  @sc.function(sc.arg("c", ()), sc.arg("p", ()))
+  def step(c, p):
+    return c + p
+
+  @sc.function(sc.arg("c", ()), sc.arg("p", ()))
+  def go(c, p):
+    return c < 2.0
+
+  @sc.function()
+  def run():
+    carry, _ = sc.scan(step, True, (sc.broadcast(1.0),), length=2)
+    final, count = sc.while_loop(go, step, 0.0, params=(True,), max_iter=3)
+    return carry, final, count, sc.cond(False, (step, step), 0.5, True)
+
+  assert run() == (3.0, 2.0, 2, 1.5)
+
+
 def test_scan_infers_undeclared_carry_slice_and_index_dtypes() -> None:
   @sc.function()
   def step(total, k, x):

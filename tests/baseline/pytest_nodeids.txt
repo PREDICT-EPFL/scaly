@@ -3576,6 +3576,7 @@ tests/function/test_loop.py::test_mixed_dtype_carries
 tests/function/test_loop.py::test_nested_loops_and_two_while_loops_in_one_function
 tests/function/test_loop.py::test_parameters_windows_and_reverse[False]
 tests/function/test_loop.py::test_parameters_windows_and_reverse[True]
+tests/function/test_loop.py::test_python_bool_takes_a_declared_float_leaf_dtype
 tests/function/test_loop.py::test_rk4_forward_gradient_at_200_steps
 tests/function/test_loop.py::test_run_time_trip_count[-2-False]
 tests/function/test_loop.py::test_run_time_trip_count[-2-True]
