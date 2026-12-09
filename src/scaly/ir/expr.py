@@ -589,8 +589,8 @@ class Expr:
     """Wrap an array or scalar as a constant node.
 
     A NumPy array or scalar keeps its dtype, a Python ``bool`` becomes ``bool``, and anything else,
-    Python ``int`` and ``float`` included, becomes ``float64``, unless ``dtype`` says otherwise. Constants are never differentiable: a derivative with respect to one
-    is structurally zero.
+    Python ``int`` and ``float`` included, becomes ``float64``, unless ``dtype`` says otherwise.
+    Constants are never differentiable: a derivative with respect to one is structurally zero.
 
     A SciPy sparse array becomes a sparse constant with its pattern. Duplicate entries are summed
     and explicitly stored zeros stay stored. ``pattern`` instead makes ``value`` the stored values
