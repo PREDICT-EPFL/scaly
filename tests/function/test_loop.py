@@ -302,6 +302,47 @@ def test_while_loop_infers_undeclared_carry_dtypes() -> None:
     np.testing.assert_array_equal(y, ref)
 
 
+@pytest.mark.parametrize("kind", ["while_loop", "scan"])
+def test_bare_loop_bodies_carry_sparse_matrices(kind: str) -> None:
+  """An undeclared sparse carry of a bare body runs in canonical order, with values and a reverse derivative matching NumPy."""
+  from scipy import sparse
+
+  a0 = np.array([[1.0, 0.0, 2.0], [0.0, 3.0, 0.0], [4.0, 0.0, 5.0]])
+  weights = np.arange(9.0).reshape(3, 3)
+
+  @sc.function()
+  def go(it, a, p):
+    return it < 3
+
+  @sc.function()
+  def step(it, a, p):
+    return it + 1, a * p + 0.1 * a * a
+
+  @sc.function()
+  def run(a, p):
+    if kind == "while_loop":
+      (_, final), _ = sc.while_loop(go, step, (np.int32(0), a), max_iter=5, params=(p,))
+    else:
+      (_, final), _ = sc.scan(step, (np.int32(0), a), (sc.broadcast(p),), length=3)
+    value = (sc.to_dense(final) * weights).sum()
+    return sc.to_dense(final), sc.gradient(value, p)
+
+  def numpy_run(p: float) -> np.ndarray:
+    a = a0
+    for _ in range(3):
+      a = a * p + 0.1 * a * a
+    return a
+
+  p, eps = 0.7, 1e-6
+  final, grad = run(sparse.csr_array(a0), p)
+  np.testing.assert_allclose(final, numpy_run(p), rtol=1e-14)
+  want = ((numpy_run(p + eps) - numpy_run(p - eps)) * weights).sum() / (2 * eps)
+  np.testing.assert_allclose(grad, want, rtol=1e-7)
+  direct = step(np.int32(0), sparse.csr_array(a0), p)[1]
+  assert isinstance(direct, sparse.csc_array)
+  np.testing.assert_allclose(direct.toarray(), a0 * p + 0.1 * a0 * a0, rtol=1e-15)
+
+
 def test_scan_infers_undeclared_carry_slice_and_index_dtypes() -> None:
   @sc.function()
   def step(total, k, x):
