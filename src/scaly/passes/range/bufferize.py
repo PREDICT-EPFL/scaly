@@ -43,7 +43,8 @@ from ..program._common import rebuild_program
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .scalarize import enters_loop
-from .symbolic import bounds, is_table, linear, ranges, stride, substitute, values
+from .schedule import lane_eligible
+from .symbolic import bounds, box_of, combine, is_table, linear, ranges, static, stride, substitute, tabulate, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
@@ -86,7 +87,7 @@ class _Bufferize:
   def run(self, sharing: _Sharing, *, hoist: bool = False) -> list[ProgramNode]:
     self.sharing = sharing
     for node in sharing.hoisted if hoist else sharing.body:
-      if node in self.done or node in self.sharing.initial_fills or self.sharing.elides(node):
+      if node in self.done or node in self.sharing.initial_fills or self.sharing.elides(node) or node in sharing.fused_into:
         continue
       if node.op in _COMPOUND:
         self.compound(node)
@@ -476,7 +477,12 @@ class _Bufferize:
     if invocation in self.called:
       return
     self.called.add(invocation)
-    outputs = {i: self.buffer(buf) for i, buf in node.attrs["outputs"]}
+    scratch, group = self.sharing.fused.get(invocation, ((), ()))
+    slots = {c.attrs["output"] for c in scratch}
+    outputs = {i: self.buffer(buf) for i, buf in node.attrs["outputs"] if i not in slots}
+    # The fused stores' destinations outlive the call's loop, so they are declared outside it.
+    for fused in group:
+      self.buffer(fused.store.args[0])
     kind = node.attrs["kind"]
     if kind == "loop":
       self.loop(node, outputs)
@@ -562,6 +568,9 @@ class _Bufferize:
       self.mapped(node, [self.buffer(arg) for arg in node.args], outputs)
       return
     graph, cond = self.fresh(attrs["body"]), attrs["cond"]
+    # Another call of the same body may need what this one skips.
+    skipped = self.unread(node, graph) - self.done
+    self.done |= skipped
     if cond is not None:
       cond = self.fresh(cond)
     nc, length_, indexed = attrs["n_carry"], attrs["length"], attrs["index"]
@@ -647,6 +656,8 @@ class _Bufferize:
       body += self.inline(cond, ins, flags)
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
     body += self.inline(graph, ins, outs, sharing=sharing)
+    body += self.epilogue(node, k, outs)
+    self.done -= skipped
     if renames:
       real = Pattern(
         ProgramOp.VIEW,
@@ -684,6 +695,8 @@ class _Bufferize:
     name = self.names.allocate("it")
     it = p.var(name)
     graph = self.fresh(attrs["body"])
+    skipped = self.unread(node, graph) - self.done
+    self.done |= skipped
 
     def argument(buf: ProgramNode, offset: ProgramNode, step: int) -> ProgramNode:
       view = _view(buf, offset)
@@ -709,12 +722,57 @@ class _Bufferize:
     previous = self.lane_mode
     self.lane_mode = True
     body = self.inline(graph, ins, outs, sharing=sharing)
+    body += self.epilogue(node, it, outs)
+    self.done -= skipped
     self.lane_mode = previous
     local = self.top.statements[start:]
     del self.top.statements[start:]
+    # A table declared in the helper is local to it, so a later store declares its own.
+    for key in [key for key, buf in self.tables.items() if any(buf is s for s in local)]:
+      del self.tables[key]
     rng = p.range_(name, 0, attrs["length"])
     rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
     self.vector(attrs["range"], rng, body, self.top.statements, local=local)
+
+  def unread(self, node: RangeNode, graph: RangeGraph) -> set[RangeNode]:
+    """The stores of a mapped call's body that write only entries of its fused results that no fused store reads."""
+    scratch, group = self.sharing.fused.get(node.attrs["invocation"], ((), ()))
+
+    def entries(at: RangeNode) -> set[int]:
+      return set(tabulate([at], *box_of([at]))[0].flat)
+
+    read: dict[RangeNode, set[int]] = {}
+    for c in scratch:
+      positions = [n.args[1] for f in group for n in _tree(f.store) if n.op == RangeOp.INDEX and n.args[0] is c]
+      if all(static(at) for at in positions):
+        read[graph.outputs[c.attrs["output"]]] = set().union(*map(entries, positions))
+    body = toposort(graph.roots)
+    # A body that reads its own result back needs all of it.
+    for n in body:
+      if n.op == RangeOp.INDEX:
+        read.pop(_root(n.args[0]), None)
+    return {
+      stmt
+      for stmt in body
+      if stmt.op == RangeOp.STORE
+      and (wanted := read.get(_root(stmt.args[0]))) is not None
+      and static(stmt.args[1])
+      and wanted.isdisjoint(entries(stmt.args[1]))
+    }
+
+  def epilogue(self, node: RangeNode, stage: ProgramNode, outs: Sequence[ProgramNode]) -> list[ProgramNode]:
+    """The fused stores of a mapped call at one stage, reading its results from their scratch ``outs``."""
+    scratch, group = self.sharing.fused.get(node.attrs["invocation"], ((), ()))
+    for c in scratch:
+      self.buffers[_root(c).attrs["name"]] = outs[c.attrs["output"]]
+    statements: list[ProgramNode] = []
+    previous = self.active
+    for fused in group:
+      self.active = fused.stage if self.lane_mode else None
+      self.store(fused.store, [_Scope(frozenset({fused.stage}), statements, ChainMap({fused.stage: stage}))])
+      self.done.add(fused.original)
+    self.active = previous
+    return statements
 
   def partial_reduce(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
     start, body, r = node.args
@@ -839,7 +897,9 @@ class _Sharing:
     self.copies: dict[RangeNode, tuple[RangeNode, RangeNode, int]] = {}
 
     self.hoisted = toposort(hoisted)
-    self.body = toposort(stores, done=set(self.hoisted))
+    self.body, self.fused = _fuse(toposort(stores, done=set(self.hoisted)), set(stores))
+    # Each fused store and the call results it reads from per-stage scratch.
+    self.fused_into = {f.original: slots for slots, group in self.fused.values() for f in group}
     order = (*self.hoisted, *self.body)
     self.regions = {a for n in order if n.op in _COMPOUND for a in n.args}
     controls: set[RangeNode] = set()
@@ -848,7 +908,10 @@ class _Sharing:
       if node in self.regions:
         continue
       if node.op == RangeOp.STORE or node.op in _COMPOUND:
-        time += 1
+        # A fused store runs inside its call's loop, at the call's time.
+        scratch = self.fused_into.get(node, frozenset())
+        if node not in self.fused_into:
+          time += 1
         for stmt in node.args if node.op in _COMPOUND else (node,):
           # A contraction interleaves its regions inside the outer loop.
           if node.op == RangeOp.SCATTER_ADD and stmt is node.args[1]:
@@ -860,7 +923,7 @@ class _Sharing:
           root = _root(dest)
           self.writes[root].append(_Access(time, stmt, at))
           for n in toposort(stmt.args[1:], _operands_with_reductions):
-            if n.op == RangeOp.INDEX and not is_table(n.args[0]):
+            if n.op == RangeOp.INDEX and not is_table(n.args[0]) and n.args[0] not in scratch:
               source, position = n.args
               self.reads[_root(source)].append((source, _Access(time, stmt, position)))
           if value.op == RangeOp.INDEX and (node.op != RangeOp.SCATTER_ADD or stmt is node.args[0]):
@@ -1033,6 +1096,209 @@ class _Sharing:
           continue
         return False
     return True
+
+
+@dataclass(frozen=True, slots=True)
+class _Fused:
+  """A store run inside a mapped call's loop: ``store`` is ``original`` at stage ``stage`` of the loop,
+  without that range, reading the stage's own results at their offsets in the stage's scratch."""
+
+  original: RangeNode
+  store: RangeNode
+  stage: RangeNode
+
+
+_STATEMENTS = frozenset({RangeOp.STORE, RangeOp.CALL, RangeOp.CARRIED_LOOP, *_COMPOUND})
+
+
+def _tree(stmt: RangeNode) -> list[RangeNode]:
+  """The scalar nodes a store's position and value are made of, through its reductions."""
+  return toposort(stmt.args[1:3], lambda n: () if n.op in _STATEMENTS else n.args)
+
+
+def _accesses(stmt: RangeNode) -> tuple[set[RangeNode], set[RangeNode]]:
+  """The buffers a statement reads and the buffers it writes."""
+  if stmt.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+    return {_root(a) for a in stmt.args}, {buf for _, buf in stmt.attrs["outputs"]}
+  reads: set[RangeNode] = set()
+  writes: set[RangeNode] = set()
+  for store_ in stmt.args if stmt.op in _COMPOUND else (stmt,):
+    writes.add(_root(store_.args[0]))
+    reads |= {_root(n.args[0]) for n in _tree(store_) if n.op == RangeOp.INDEX and not is_table(n.args[0])}
+  return reads, writes
+
+
+def _conflict(moved: RangeNode, other: RangeNode, ignore: frozenset[RangeNode] = frozenset()) -> bool:
+  reads, writes = _accesses(moved)
+  others_read, others_write = _accesses(other)
+  return bool((writes & (others_read | others_write) | reads & others_write) - ignore)
+
+
+def _stage(stmt: RangeNode, results: dict[RangeNode, int], length_: int) -> RangeNode | None:
+  """The loop of ``stmt`` that reads each of ``results`` within one stage of its size, if there is one."""
+  if set(stmt.attrs) & {"outer_reduction", "output_batch"}:
+    return None
+  dest, at, value, *loops = stmt.args
+  reads = [n for n in _tree(stmt) if n.op == RangeOp.INDEX and n.args[0] in results]
+  if any("stage_read" in n.attrs for n in reads):
+    return None
+  # A copy at an affine offset is left to write the call's results in place.
+  if (
+    value.op == RangeOp.INDEX
+    and value.args[0] in results
+    and (at is value.args[1] or _offset(at, value.args[1], loops, _size(value.args[0])) is not None)
+  ):
+    return None
+  for k in loops:
+    if length(domain_of(k)) != length_:
+      continue
+    for n in reads:
+      terms, constant = linear(n.args[1])
+      if terms.pop(k, None) != results[n.args[0]] or any(k in ranges(t) for t in terms):
+        break
+      low, high = bounds(combine(terms, constant))
+      if low < 0 or high >= results[n.args[0]]:
+        break
+    else:
+      return k
+  return None
+
+
+def _fuse(order: list[RangeNode], roots: set[RangeNode]) -> tuple[list[RangeNode], dict[str, tuple[frozenset[RangeNode], list[_Fused]]]]:
+  """Run the stores that read a mapped call's results one stage at a time inside the call's loop.
+
+  A result read only by such stores then needs one stage of scratch, not a buffer over every stage,
+  as a stage Hessian packed into a sparse output does. The fused stores and the statements they
+  need are moved next to the call when no statement they pass reads or writes what they touch.
+  """
+  regions = {a for n in order if n.op in _COMPOUND for a in n.args}
+  statements: list[RangeNode] = []
+  results: dict[str, list[RangeNode]] = defaultdict(list)
+  for n in order:
+    if n in regions:
+      continue
+    if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+      if not results[n.attrs["invocation"]]:
+        statements.append(n)
+      results[n.attrs["invocation"]].append(n)
+    elif n.op in _STATEMENTS:
+      statements.append(n)
+  readers: dict[RangeNode, set[RangeNode]] = defaultdict(set)
+  barred = set(roots)
+  for stmt in statements:
+    if stmt.op == RangeOp.STORE:
+      barred.add(stmt.args[0])
+      for n in _tree(stmt):
+        if n.op == RangeOp.INDEX:
+          readers[n.args[0]].add(stmt)
+    else:
+      barred.update(stmt.args)
+      for region in stmt.args if stmt.op in _COMPOUND else ():
+        barred.update((region.args[0], *(n.args[0] for n in _tree(region) if n.op == RangeOp.INDEX)))
+  fused: dict[str, tuple[frozenset[RangeNode], list[_Fused]]] = {}
+  moved: set[RangeNode] = set()
+  for call in list(statements):
+    if call.op != RangeOp.CALL or call.attrs["kind"] != "loop" or not isinstance(domain_of(call.attrs["range"]), Mapped):
+      continue
+    siblings = results[call.attrs["invocation"]]
+    # A store run inside lanes must be one the lanes can compute.
+    lanes = call.attrs["range"].attrs["axis_type"] == AxisType.VECTOR
+    sizes = {c: call.attrs["sizes"][c.attrs["output"]] for c in siblings if c not in barred and readers[c]}
+    while True:
+      group = {stmt for c in sizes for stmt in readers[c]}
+      stages = {stmt: _stage(stmt, sizes, call.attrs["length"]) if not lanes or _lane_fusible(stmt) else None for stmt in group}
+      kept = {
+        c: size
+        for c, size in sizes.items()
+        if all(stages[stmt] is not None for stmt in readers[c])
+        and not any(n.op == RangeOp.INDEX and n.args[0] in siblings and n.args[0] not in sizes for stmt in readers[c] for n in _tree(stmt))
+      }
+      if kept == sizes:
+        break
+      sizes = kept
+    if not sizes or group & moved:
+      continue
+    scratch = frozenset(sizes)
+    position = {stmt: i for i, stmt in enumerate(statements)}
+    group_order = sorted(group, key=position.__getitem__)
+    needed = toposort(group_order, lambda n: () if n in siblings else n.args)
+    before = [n for n in statements[position[call] + 1 :] if n in set(needed) and n not in group]
+    if any(n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and n.attrs["invocation"] == call.attrs["invocation"] for n in toposort(before)):
+      continue
+    # Moving a call ahead of the mapped call would reorder their effects, such as prints.
+    if any(n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) for n in before):
+      continue
+    hoist = set(before)
+    if any(_conflict(n, other) for n in before for other in statements[position[call] : position[n]] if other not in hoist):
+      continue
+    if any(_conflict(stmt, call, frozenset(map(_root, scratch))) for stmt in group_order) or any(
+      _conflict(stmt, other) for stmt in group_order for other in statements[position[call] + 1 : position[stmt]] if other not in hoist | group
+    ):
+      continue
+    staged = [_Fused(stmt, _at_stage(stmt, k, sizes), k) for stmt in group_order if (k := stages[stmt]) is not None]
+    if not _stage_windows(staged):
+      continue
+    fused[call.attrs["invocation"]] = scratch, staged
+    moved |= hoist | group
+    at = order.index(call)
+    order = [n for n in order[:at] if n not in hoist | group] + before + [call] + group_order + [n for n in order[at + 1 :] if n not in hoist | group]
+    kept = set(statements)
+    statements = [n for n in order if n in kept]
+  return order, fused
+
+
+def _lane_fusible(stmt: RangeNode) -> bool:
+  """Whether lanes can run ``stmt`` together, as for a vector-mapped body: no lane-varying loop bounds."""
+  nodes = toposort(stmt.args[1:], lambda n: () if n.op in _STATEMENTS else n.args)
+  return lane_eligible(stmt.args[2], mapped_body=True) and not any(
+    n.op == RangeOp.RANGE and isinstance(domain_of(n), (Compressed, Carried)) for n in nodes
+  )
+
+
+def _stage_windows(group: Sequence[_Fused]) -> bool:
+  """Whether the fused stores read nothing they write and each stage writes its own part of each buffer.
+
+  Then running them one stage at a time, interleaved, writes the same entries as running each over
+  every stage in turn.
+  """
+  written: dict[RangeNode, list[tuple[int, int, int]]] = defaultdict(list)
+  for f in group:
+    terms, constant = linear(f.original.args[1])
+    step = terms.pop(f.stage, 0)
+    if step <= 0 or any(f.stage in ranges(t) for t in terms):
+      return False
+    low, high = bounds(combine(terms, constant))
+    written[_root(f.original.args[0])].append((step, int(low), int(high)))
+  if any(_accesses(f.original)[0] & written.keys() for f in group):
+    return False
+  return all(
+    len({step for step, _, _ in parts}) == 1 and max(high for _, _, high in parts) - min(low for _, low, _ in parts) < parts[0][0]
+    for parts in written.values()
+  )
+
+
+def _at_stage(stmt: RangeNode, k: RangeNode, sizes: dict[RangeNode, int]) -> RangeNode:
+  """``stmt`` inside the stage loop: without ``k``, reading the stage's results at their offset in the stage,
+  and with its other ranges scalar, since the stage loop already runs stages in lanes."""
+  scalar = {
+    r: _scalar_range(r, AxisType.REDUCE) for n in _tree(stmt) if n.op == RangeOp.REDUCE for r in n.args[2:] if r.attrs["axis_type"] == AxisType.VECTOR
+  }
+  loops = [
+    scalar.setdefault(r, _scalar_range(r, AxisType.LOOP)) if r.attrs["axis_type"] == AxisType.VECTOR else r for r in stmt.args[3:] if r is not k
+  ]
+  dest, position, value = stmt.args[:3]
+  position, value = substitute(position, scalar), substitute(value, scalar)
+  local = {
+    n: RangeNode(RangeOp.INDEX, (n.args[0], n.args[1] - sizes[n.args[0]] * k), n.attrs, dtype=n.dtype)
+    for n in toposort((value,), lambda n: () if n.op in _STATEMENTS else n.args)
+    if n.op == RangeOp.INDEX and n.args[0] in sizes
+  }
+  return range_store(dest, position, substitute(value, local), loops)
+
+
+def _scalar_range(r: RangeNode, axis_type: AxisType) -> RangeNode:
+  attrs = {key: value for key, value in r.attrs.items() if key != "vector_width"}
+  return RangeNode(r.op, r.args, {**attrs, "axis_type": axis_type}, dtype=r.dtype)
 
 
 def _elementwise(stmt: RangeNode, same_position: bool) -> bool:
