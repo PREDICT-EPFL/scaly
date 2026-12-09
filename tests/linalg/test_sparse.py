@@ -394,8 +394,8 @@ def test_every_loop_updates_its_carries_in_place(assume: str, kind: str, monkeyp
     "sparse_factor_store",
     f"sparse_{kind}_column",
     "sparse_solve_axpy",
-    f"sparse_{kind}_forward",
-    f"sparse_{kind}_backward",
+    f"sparse_{kind}_row_dot",
+    f"sparse_{kind}_row_axpy",
   }
   assert set(re.findall(r"static inline void (sparse_\w+?)_\d\w*?_inplace\w*_raw\(", render_c_source(solve))) == loops
   # Inside the procedures of those loops, no buffer holds more than one value: nothing is copied.
@@ -531,3 +531,54 @@ def test_triangular_solves_with_one_factor_share_one_kernel() -> None:
     bodies = re.findall(rf"^static inline void {name}\w*_raw\(.*?^}}$", source, re.M | re.S)
     assert len([body for body in bodies if not forwards.fullmatch(body)]) == 1, name
     assert len(re.findall(rf"^  {name}\w*_raw\(", source, re.M)) >= 3, name
+
+
+@pytest.mark.parametrize(("lower", "trans"), [(True, False), (True, True), (False, False), (False, True)])
+def test_triangular_solves_read_the_matrix_where_it_is_stored(lower: bool, trans: bool, monkeypatch) -> None:
+  """The row sweeps take ``T``'s values in Scaly's row-major order as they are: no step copies them into another order first."""
+  monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 0)
+  m = _values(PATTERNS["random"](), np.random.default_rng(26))
+  m = np.tril(m) if lower else np.triu(m)
+  n = m.shape[0]
+
+  @sc.function(sc.arg("T", _sparse_type(m)), sc.arg("b", n), outputs=sc.arg("x", n))
+  def run(T, b):
+    return linalg.solve_triangular(T, b, lower=lower, trans=trans, unit_diagonal=True)
+
+  source = render_c_source(run)
+  sweep = "row_axpy" if trans else "row_dot"
+  forwards = re.compile(r"static inline void \w+\([^)]*\) \{\n  \w+_raw\([^)]*\);\n\}")
+  bodies = re.findall(r"^static inline void sparse_solve_triangular_\w+_raw\(.*?^}$", source, re.M | re.S)
+  (body,) = [body for body in bodies if not forwards.fullmatch(body)]
+  assert re.search(rf"sparse_ldl_{sweep}_\w+_raw\(\w+, \w+, T,", body), "the sweep reads T itself"
+  assert "SCALY_W_f64" not in body and "T[" not in body, "no workspace and no read of T outside the sweep"
+
+
+@pytest.mark.parametrize("kind", ["cholesky", "ldl"])
+@pytest.mark.parametrize("storage", ["sparse", "dense"])
+def test_a_transposed_factor_is_the_transpose_and_solves_through_it(kind: str, storage: str) -> None:
+  """``transpose=True`` returns ``L^T``: the transpose of ``L`` entry by entry, and the solves with ``L`` then ``L^T`` take it with ``lower=False``."""
+  a = _values(PATTERNS["block-tridiagonal"](), np.random.default_rng(27))
+  n = a.shape[0]
+  b = np.random.default_rng(28).normal(size=n)
+  factor = getattr(linalg, kind)
+  options = {"ordering": "amd"} if storage == "sparse" else {}
+  perm = linalg.permutation(_pattern(a)) if storage == "sparse" else np.arange(n)
+  unit = kind == "ldl"
+
+  @sc.function(
+    sc.arg("K", _sparse_type(a) if storage == "sparse" else (n, n)), sc.arg("b", n), outputs=sc.group(sc.arg("L"), sc.arg("LT"), sc.arg("x", n))
+  )
+  def run(K, b):
+    L = factor(K, **options)[0]
+    LT, *rest = factor(K, **options, transpose=True)
+    index = lambda a: sc.const(np.asarray(a, dtype=np.int64), dtype=sc.dtypes.int64)  # noqa: E731
+    y = linalg.solve_triangular(LT, sc.gather(b, index(perm)), lower=False, trans=True, unit_diagonal=unit)
+    y = y / rest[0] if unit else y
+    x = linalg.solve_triangular(LT, y, lower=False, unit_diagonal=unit)
+    return L, LT, sc.gather(x, index(np.argsort(perm)))
+
+  L, LT, x = run(sparse.csc_array(a) if storage == "sparse" else _symmetric(a), b)
+  dense_of = lambda M: M.toarray() if sparse.issparse(M) else np.asarray(M)  # noqa: E731
+  np.testing.assert_array_equal(dense_of(LT), dense_of(L).T)
+  np.testing.assert_allclose(np.asarray(x), np.linalg.solve(_symmetric(a), b), rtol=1e-10, atol=1e-12)

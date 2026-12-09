@@ -1,0 +1,209 @@
+# PIQP's interior-point method in Scaly
+
+This example writes PIQP 0.7.0's proximal interior-point method in Scaly and generates it as C. It
+solves
+
+```
+minimize    1/2 x^T P x + c^T x
+subject to  A x = b,  h_l <= G x <= h_u,  x_l <= x <= x_u
+```
+
+with one of two backends, PIQP's two modes:
+
+- `SPARSE`, PIQP's `SparseSolver` with the KKT solver `sparse_ldlt_cond`: `P`, `A` and `G` are sparse,
+  and one solver is generated per sparsity pattern.
+- `DENSE`, PIQP's `DenseSolver` with the KKT solver `dense_cholesky`: the matrices are dense, and one
+  solver is generated per problem size.
+
+Both eliminate every constraint and factor one positive definite matrix over the variables,
+
+```
+Psi = P + diag(x_reg) + A^T A / delta + G^T diag(z_reg)^-1 G
+```
+
+with an LDLt factorization (sparse) or a Cholesky factorization (dense). On the problems the
+comparisons run, each backend ends with its PIQP mode's status after the same number of
+iterations, with the same `rho` and `delta` at every iteration.
+
+## Using it
+
+`setup`, `solve` and `update` are PIQP's `setup_impl`, `solve_impl` and `update_impl`, written on
+Scaly values. They run while a Scaly Function is traced, so they become the generated code:
+
+```python
+import numpy as np
+import scaly as sc
+
+from piqp_scaly import SPARSE, Settings, setup, solve, update
+
+settings = Settings()
+
+@sc.function(sc.arg("P_values", ...), sc.arg("c", ...), ..., name="my_qp")
+def my_qp(P_values, c, A_values, b, G_values):
+  problem, result, solver_vars, preconditioner, kkt_system, kkt = setup(
+    sc.pack(P_values, P_pattern), c, sc.pack(A_values, A_pattern), b, sc.pack(G_values, G_pattern), h_l, h_u, x_l, x_u,
+    h_l_idx=h_l_idx, h_u_idx=h_u_idx, x_l_idx=x_l_idx, x_u_idx=x_u_idx,
+    settings=settings, backend=SPARSE,
+  )
+  status = solve(problem, result, solver_vars, preconditioner, kkt_system, kkt, settings)
+  return status, result.x, result.info.iter
+```
+
+| Call | Takes | Returns |
+|---|---|---|
+| `setup` | `P` (n × n), `c` (n), and optionally `A` (p × n), `b` (p), `G` (m × n), `h_l`, `h_u` (m), `x_l`, `x_u` (n); the finite entries of each bound; `settings` and `backend` | the solver's objects: `Problem`, `Result`, `SolverVars`, `RuizEquilibration`, `KKTSystem`, `KKT` |
+| `solve` | those objects and `settings` | PIQP's `Status`, as an int32 value; `result` holds the solution and `result.info` PIQP's `Info` without its timings |
+| `update` | the objects, any of the nine inputs by keyword, and `settings` | a bool value, false when the update is invalid (see below) |
+
+`P`, `A` and `G` are sparse Scaly values for `SPARSE` and dense ones for `DENSE`. Only the upper
+triangle of `P` is read. The settings are constants of the generated code, so changing one
+generates another solver.
+
+### Which bounds are finite is fixed
+
+`h_l_idx`, `h_u_idx`, `x_l_idx` and `x_u_idx` list the finite entries of each bound, and are chosen
+when the solver is generated: a bound given without its list is finite everywhere. Only the
+values at those entries are read when the code runs. A row of `G` with neither bound finite is set
+to zero, as in PIQP.
+
+An update cannot change which bounds are finite:
+
+- a different list of finite entries raises `ValueError` while the solver is generated;
+- the bool `update` returns is false when, at run time, a bound that `setup` made finite is beyond
+  `1e30` in magnitude, or one it made infinite is not. The update is then invalid, and a new solver
+  must be generated for the new bounds.
+
+A sparse update must also keep the patterns of `P`, `A` and `G`, or it raises `ValueError` ("P
+nonzeros mismatch"). A dense update may change any entry. A new matrix runs the equilibration
+again, unless `preconditioner_reuse_on_update`; new vectors reuse the scaling.
+
+## Generating setup, solve and update
+
+`build_solver` generates the three calls as separate Functions, each its own C entry point. It
+reads only the problem's structure: the shapes, the patterns of `P` (its upper triangle), `A` and
+`G` for `SPARSE`, and which entries of each bound are finite. A bound left out is absent.
+
+```python
+from piqp_scaly import SPARSE, Settings, build_solver
+
+solver = build_solver(P, A, G, h_l, h_u, x_l, x_u, settings=Settings(), backend=SPARSE, name="my_qp")
+
+state = solver.setup(solver.values(P=P, c=c, A=A, b=b, G=G, h_l=h_l, h_u=h_u, x_l=x_l, x_u=x_u))
+status, solution, info = solver.solve(state)
+error, state = solver.update(state, solver.values(solver.update_inputs, P=P2, c=c2, ...))
+
+write_module(solver.solve, out_dir)  # my_qp_solve.c and my_qp_solve.h; the same for setup and update
+```
+
+The generated code keeps nothing between calls, so the caller holds the solver's state, as a C
+caller holds PIQP's workspace struct:
+
+| Function | Takes | Returns |
+|---|---|---|
+| `{name}_setup` | the problem's inputs, `solver.inputs` | the state |
+| `{name}_solve` | the state | a `ScalySolveStatus` code (int32), the solution (`SOLUTION_FIELDS`) and PIQP's `Info` without its timings (`INFO_FIELDS`) |
+| `{name}_update` | the state, then the inputs it replaces, `solver.update_inputs` | an error code, `ERROR` when the new bounds are not finite where setup's were and `OK` otherwise, and the new state |
+
+The state is what the iterations only read: the scaled data, the scaling, the diagonal of `P` and
+the KKT solver's `param_fields`, which `params_fields` in `solver.py` lists, plus the cost scaling `c`,
+which `update` reuses. `solve` and `update` rebuild the solver's objects from it.
+
+A matrix is passed as the backend stores it: for `SPARSE` its stored values row by row, on the
+pattern the solver was built for; for `DENSE` the whole matrix, row-major. `solver.values` does
+this from SciPy and NumPy data.
+
+`update_parts` names the parts `update` replaces, all nine by default. Which parts an update
+gives decides whether it runs the equilibration again, as in PIQP, so each choice is its own
+generated `update`: with `update_parts=("c", "b", "h_l", "h_u")` it takes only those vectors and
+reuses the scaling.
+
+## How the code is laid out
+
+PIQP shares `solver.tpp` and `kkt_system.tpp` between its modes. Its modes differ only in how the
+matrices are stored, scaled and factorized. This example does the same: the package level holds
+everything the solver always needs, and `sparse/` and `dense/` add the backend's methods to its
+parent classes.
+
+```
+piqp_scaly/
+  __init__.py        build_solver, setup, solve, update, Settings, Status, Info, Result, SPARSE, DENSE
+  settings.py        Settings
+  results.py         Status, Info, Result
+  variables.py       BasicVariables, Variables
+  utils.py           PIQP's infinity, C++-style extrema, norms, and named values for loops and branches
+  data.py            Problem (parent), SolverVars
+  preconditioner.py  RuizEquilibration (parent): the whole equilibration and every unscale_*
+  kkt.py             KKT (parent): the KKT solver's interface, eval_A_xn_and_AT_xt, eval_G_xn_and_GT_xt; KKTUpdateOptions
+  kkt_system.py      KKTSystem: x_reg and z_reg, iterative refinement, recovery of the eliminated duals
+  solver.py          solve: the iteration, the factorization loop, the residuals and the certificates
+  setup.py           setup
+  update.py          update
+  build.py           build_solver: setup, solve and update as three generated Functions
+  backend.py         Backend: the three classes setup builds the solver from
+  reference.py       PIQP itself, for comparison: solve (sparse interface) and solve_dense
+  sparse/            SPARSE: SparseProblem, SparseRuizEquilibration, SparseKKT
+  dense/             DENSE: DenseProblem, DenseRuizEquilibration, DenseKKT
+```
+
+A `Backend` names three subclasses, and `setup(..., backend=...)` builds the solver from them.
+`solve` and `update` only use the objects `setup` returned, so they need no backend argument.
+
+| Parent class | What a backend supplies | Sparse | Dense |
+|---|---|---|---|
+| `Problem` | `zero_matrix`, `upper_triangular`, `same_structure`, `set_G_row_zero`, `P_diagonal` | stored entries on a fixed pattern | whole arrays |
+| `RuizEquilibration` | `kkt_column_max`, `P_column_max`, `scale_P`, `scale_matrix`, `scale_values` | over the stored entries, with rows and columns read from the pattern | over whole rows and columns |
+| `KKT` | `__init__`, `update_scalings_and_factor`, `solve`, `eval_P_x`, `update_data`, and its field tables | the pattern and ordering of `Psi`, its symbolic and numeric LDLt factorization | `Psi`'s lower triangle and its Cholesky factorization |
+
+The loops of `solve` see only their arguments, so they pass the solver's state by name. A `KKT`
+names its own fields in three tables, the only part of the backend the loops need to know:
+
+| Table | What it lists | Sparse | Dense |
+|---|---|---|---|
+| `factor_fields` | written by the factorization and read after it, carried by the loops | `m_delta`, `m_z_reg_inv`, `GT_W_delta_inv_G`, `LT`, `D`, `D_inv` | `m_delta`, `m_z_reg_inv`, `L` |
+| `solve_fields` | read by `solve`, passed to the iterative refinement | `m_delta`, `m_z_reg_inv`, `LT`, `D_inv` | `m_delta`, `m_z_reg_inv`, `L` |
+| `param_fields(data)` | set at setup or update, only read by the iteration | `AT_A`, `P_strict_utri` | `AT_A`, when there are equalities |
+
+A matrix with no columns, `AT` without equalities or `GT` without inequalities, is left out of the
+loops in both backends.
+
+## Where PIQP's code went
+
+| PIQP 0.7.0 | Here |
+|---|---|
+| `settings.hpp`, `results.hpp`, `variables.hpp` | `settings.py`, `results.py`, `variables.py` |
+| `sparse/data.hpp`, `dense/data.hpp` | `data.py`, with `sparse/data.py` and `dense/data.py` |
+| `sparse/preconditioner.tpp`, `dense/preconditioner.tpp` | `preconditioner.py`, with `sparse/preconditioner.py` and `dense/preconditioner.py` |
+| `kkt_solver_base.hpp`, `kkt_fwd.hpp` | `kkt.py` |
+| `sparse/kkt.tpp`, `kkt_all_eliminated.hpp`, `ordering.hpp`, `ldlt.hpp` | `sparse/kkt.py`, with `scaly.linalg.ldl` and `solve_triangular` |
+| `dense/kkt.tpp` | `dense/kkt.py`, with `scaly.linalg.cholesky` and `solve_triangular` |
+| `kkt_system.tpp` | `kkt_system.py` |
+| `solver.tpp`: `setup_impl`, `solve_impl`, `update_impl` | `setup.py`, `solver.py`, `update.py` |
+
+Everything that depends only on the patterns, the sizes and which bounds are finite runs in NumPy
+when the solver is generated: the pattern of `Psi`, its fill-reducing ordering, the tables that
+place each product of entries, and the indices of the finite bounds. The generated code computes
+values only.
+
+## Checking it against PIQP
+
+`reference.py` calls the PIQP library vendored by the `scaly-piqp` plugin through its C interface:
+`solve` with `kkt_solver = sparse_ldlt_cond`, the reference of `SPARSE`, and `solve_dense` with
+`dense_cholesky`, the reference of `DENSE`. The dense C interface takes its matrices row-major.
+
+Some sparse problems are sensitive to rounding. Late in a solve, with `rho` and `delta` at
+`1e-10`, `Psi` holds entries near `1e10` beside a diagonal of `1e-10`, and a direct solve with it
+keeps few correct digits. Whether a step still makes progress then depends on the order of
+elimination, so on such problems this solver and PIQP can take different numbers of iterations,
+as PIQP's own KKT modes do with each other.
+
+## Differences from PIQP
+
+- The settings are constants of the generated code, and which bounds are finite is fixed with them.
+- PIQP's timings are not reported.
+- `scaly.linalg.ldl` and `cholesky` agree with PIQP's QDLDL and Eigen's `LLT` to rounding, not bit
+  for bit. Their status is stricter: a pivot no larger than machine epsilon times its diagonal
+  entry fails too, where PIQP fails only on a zero pivot (sparse) or one that is not positive
+  (dense).
+- PIQP stops refining a solution whose residual is not finite and then skips the recovery of the
+  eliminated duals, a failure its caller ignores. This solver keeps the last finite solution and
+  recovers the duals from it.
