@@ -89,8 +89,14 @@ def test_bare_structure_is_part_of_the_binding_and_name() -> None:
     first([1.0, 2.0])
   with pytest.raises(TypeError, match="call it instead"):
     first.instantiate((2,))
-  with pytest.raises(ValueError, match="float64"):
-    first.symbolic_call(sc.sym("integer", 2, dtype=sc.dtypes.int64, diff=False))
+  values = np.arange(2, dtype=np.int32)
+  result = first(values)
+  assert result.dtype == np.int32
+  np.testing.assert_array_equal(result, values)
+  symbolic = first.symbolic_call(sc.sym("integer", 2, dtype=sc.dtypes.int32, diff=False))
+  assert symbolic.type.dtype == sc.dtypes.int32
+  assert symbolic.attrs["callee"] is not flat and len(first.instances) == 3
+  assert first(False).dtype == np.bool_
 
 
 def test_specializations_generate_distinct_procedures() -> None:

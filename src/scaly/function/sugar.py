@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from collections.abc import Iterator
+from itertools import repeat
 from typing import Any, cast, overload
 
 import numpy as np
@@ -13,7 +14,7 @@ from ..ir.expr import Expr, ExprLike, ExprOp, as_expr, common_lowering, stop_gra
 from ..ir.expr_spec import loop_result_type
 from ..ir.layout import bind_sparse
 from ..ir.types import CanonicalPattern, TensorType
-from .model import Function, _Derived, _bound_dtype, _traced, as_concrete
+from .model import Function, _Derived, _bound_dtype, _check_bare_leaf, _traced, as_concrete
 from .tree import Tree, _G, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
 from .concrete import ConcreteFunction
 
@@ -160,13 +161,14 @@ def _map_arguments(source: Function, length: int, name: str, args: tuple[Any, ..
     decl = None if tree is None else tree.decls[0]
     marker = value if isinstance(value, (_Broadcast, _Window)) else None
     value = marker.value if marker is not None else value
-    if tree is None and not isinstance(value, (Expr, np.ndarray)) and not sparse.issparse(value):
-      raise TypeError("bare mapped function leaves must be Expr, ndarray or SciPy sparse")
+    if tree is None:
+      _check_bare_leaf(value, name)
     is_expr = isinstance(value, Expr)
     actual: Any = value if is_expr or sparse.issparse(value) else np.asarray(value)
     if tree is None and (sparse.issparse(actual) or is_expr and actual.type.pattern is not None):
       decl = _Hole(shape_hole=True, pattern_hole=True)
-    dtype = _bound_dtype(actual) if _dtype_hole(decl) else TensorType(()).dtype if decl is None else decl.dtype
+    infer_dtype = tree is None or _dtype_hole(decl)
+    dtype = _bound_dtype(actual) if infer_dtype else TensorType(()).dtype if decl is None else decl.dtype
     repeated = isinstance(marker, _Broadcast)
     canonical = None
     if isinstance(decl, _Hole) and not decl.pattern_hole:
@@ -317,6 +319,7 @@ def vmap[SI, NI, SO, NO](callee: Function[SI, NI, SO, NO] | ConcreteFunction[SI,
 
   Each output leaf has shape ``(length, *callee_shape)``. Use ``broadcast`` for a whole
   shared tensor and ``window`` for rank-1 overlapping slices of a declared width.
+  For a bare ``@sc.function()`` callee, the mapped arguments supply the input dtypes.
   Affine views are read from their base in place. Other views preserve their element order.
   """
   if not isinstance(callee, Function | ConcreteFunction):
@@ -381,6 +384,8 @@ def cond[SO](selector: ExprLike, branches: tuple[_Callee[SO], ...], *operands: A
   branches. Integer selectors clamp to ``[0, len(branches) - 1]``. Only the selected branch
   runs, including its prints. Branches must have matching input and output structures,
   shapes, dtypes and stored patterns. Results follow the first branch's output tree.
+  Branches written with ``@sc.function()`` take their input dtypes from ``operands``.
+  Python scalar operands bind the dtype that ``np.asarray`` gives them.
   The selector has no derivative. Derivatives follow the selected branch. Structural
   sparsity is the union of the branches.
   """
@@ -433,14 +438,11 @@ def _whole(item: Any) -> Any:
 
 def _dtype_holes(source: Function) -> Iterator[bool]:
   """Whether each flat input leaf of ``source`` leaves its dtype to the call."""
-  return iter(() if source.inputs is None else tuple(_dtype_hole(decl) for decl in source.inputs.decls))
+  return repeat(True) if source.inputs is None else (_dtype_hole(decl) for decl in source.inputs.decls)
 
 
 def _hole_constants(item: Any, holes: Iterator[bool]) -> Any:
-  """Make each Python or NumPy leaf bound to a dtype hole a constant of the dtype ``np.asarray`` gives it.
-
-  The loop and ``cond`` builders turn the remaining leaves into constants of the declared dtype.
-  """
+  """Make each leaf with an open dtype a constant of the dtype ``np.asarray`` gives it."""
   if isinstance(item, tuple):
     return tuple(_hole_constants(part, holes) for part in item)
   if isinstance(item, _Broadcast):
@@ -589,6 +591,7 @@ def scan(
   ``xs``. It returns the new carries first, each with its input's shape and dtype, followed by
   any per-step outputs. Each entry of ``xs`` is sliced per step as ``vmap`` slices its arguments:
   a leading axis of ``length``, ``broadcast`` for a value shared by every step, or ``window``.
+  For a bare ``@sc.function()`` body, carries and slices supply the input dtypes.
 
   Returns ``(carry, ys)``: the final carry, shaped like ``init``, and a tuple of the per-step
   outputs, each with a leading axis of ``length``. ``trip``, an int64 scalar, runs only the first
@@ -651,6 +654,10 @@ def while_loop(
   dtype. Returns ``(carry, count)``: the final carry, shaped like ``init``, and the number of
   steps taken as an int64 scalar. Forward derivatives take the same steps, with the condition
   evaluated on primal carries. Reverse derivatives traverse exactly the steps taken backwards.
+
+  A condition or body written with ``@sc.function()`` takes its input dtypes from the values
+  passed to the loop.
+
   ``max_trajectory`` limits stored carry elements using ``max_iter`` times the stored carry
   size, even when the loop exits early. Each nested loop has its own limit. ``None`` leaves
   storage unlimited. Exceeding the limit raises ``ValueError`` and suggests ``sc.custom_derivative``.

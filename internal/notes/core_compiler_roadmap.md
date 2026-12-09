@@ -169,7 +169,10 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
     may be left out, holes wherever a leaf has no shape, a bare mode, `lift` for derived functions,
     and `ConcreteFunction` instances held by the `Function`. The bound key grows from shapes to
     whole leaf types (dtype and pattern). Templates land before the sparse boundary, so sparse
-    leaves key on patterns from their first commit.
+    leaves key on patterns from their first commit. On 2026-12-08, [#579](https://github.com/PREDICT-EPFL/scaly/issues/579)
+    replaced the float64 default for bare `@sc.function()` inputs with the dtype-hole binding rule.
+    Python scalars take their dtype from `np.asarray`. Direct calls, maps, loops and branches use
+    the same rule so one helper binds the same operands consistently. Declared leaves keep their dtypes.
 13. **A reference schedule, not bits fixed by definition.** Each kernel has one reproducible
     reference schedule. Target schedules (lanes, blocking, unrolling) may round differently and are
     checked by numerical and solver-robustness tests against it. This replaces the earlier rule
@@ -1119,8 +1122,8 @@ the codemod. The playground's static tests move to `tests/typing/` under `ty che
 
 **[#11]. Instances, holes and names.** The registry in front of today's Function, which becomes the
 instance: holes on input leaves for shapes, dtypes and patterns; output shapes and patterns from the
-trace; `instantiate` for ahead-of-time export; the bare mode `@sc.function()` reading structure and
-shapes off each call, instantiated only by calling, except that a body with no parameters at all
+trace; `instantiate` for ahead-of-time export; the bare mode `@sc.function()` reading its parameter
+tree from each call, instantiated only by calling, except that a body with no parameters at all
 counts as fully declared, traced at the decorator, named after the function and typed with
 `tuple[()]` numerical inputs ([#115]); a fast argument cache keyed on the call
 skeleton and leaf types. Names follow the playground's rule (the declaration decides whether an

@@ -137,8 +137,9 @@ def test_dtype_and_pattern_holes_bind_together() -> None:
   assert instance.input_tree.types[0].dtype == f32 and "_f32_" in instance.name and "_p" in instance.name
 
 
-def test_dtype_holes_bind_through_vmap() -> None:
-  scale: Any = sc.function(sc.arg("x", dtype=...))(lambda x: x * 3)
+@pytest.mark.parametrize("inputs", [(), (sc.arg("x", dtype=...),)], ids=["bare", "declared"])
+def test_open_dtypes_bind_through_vmap(inputs: tuple[Any, ...]) -> None:
+  scale: Any = sc.function(*inputs)(lambda x: x * 3)
   mapped: Any = sc.vmap(scale, 4)
   values = np.arange(8, dtype=np.float32).reshape(4, 2)
   result = mapped(values)
@@ -225,3 +226,23 @@ def test_seeds_and_multipliers_take_the_bound_source_types() -> None:
   assert symbolic.type.dtype == f32
   with pytest.raises(ValueError, match="expected dtype float32"):
     sc.adjoint(square).symbolic_call(sc.sym("x", 2, dtype=f32), sc.sym("lam", 2))
+
+
+@pytest.mark.parametrize(("inputs", "dtype"), [((), np.float32), ((sc.arg("x"),), np.float64)], ids=["bare", "declared"])
+def test_inferred_derivative_signatures_use_source_dtypes(inputs: tuple[Any, ...], dtype: type) -> None:
+  @sc.function(*inputs)
+  def square(x: sc.Expr) -> sc.Expr:
+    return x * x
+
+  a = np.array([2.0, 3.0], np.float32)
+  seed = np.ones(2, np.float64)
+  for derivative, expected in (
+    (sc.forward(square), 2 * a),
+    (sc.adjoint(square), 2 * a),
+    (sc.lagrangian_hessian(square), 2 * np.eye(2)),
+  ):
+    result = derivative(a, seed)
+    assert result.dtype == dtype
+    np.testing.assert_array_equal(result, expected)
+    with pytest.raises(ValueError, match=f"expected dtype {dtype.__name__}"):
+      derivative.symbolic_call(sc.sym("x", 2, dtype=f32), sc.sym("seed", 2))

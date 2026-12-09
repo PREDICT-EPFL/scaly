@@ -3429,6 +3429,8 @@ tests/function/test_cond.py::test_builder_rejects_invalid_selectors_and_branches
 tests/function/test_cond.py::test_builder_rejects_invalid_selectors_and_branches[0-branches3-tuple]
 tests/function/test_cond.py::test_builder_rejects_invalid_selectors_and_branches[0.0-branches0-selector]
 tests/function/test_cond.py::test_builder_rejects_invalid_selectors_and_branches[True-branches1-two branches]
+tests/function/test_cond.py::test_cond_checks_declared_operand_dtypes
+tests/function/test_cond.py::test_cond_infers_undeclared_operand_dtypes
 tests/function/test_cond.py::test_cond_inside_scan_and_map
 tests/function/test_cond.py::test_csc_input_is_canonical_before_either_branch
 tests/function/test_cond.py::test_custom_branch_rules_preserve_derivatives_outside_primal_support
@@ -3494,11 +3496,14 @@ tests/function/test_dtype_holes.py::test_a_plain_arg_still_converts_to_float64
 tests/function/test_dtype_holes.py::test_an_integer_binding_matches_a_concrete_integer_leaf
 tests/function/test_dtype_holes.py::test_dtype_and_pattern_holes_bind_together
 tests/function/test_dtype_holes.py::test_dtype_holes_bind_through_scan
-tests/function/test_dtype_holes.py::test_dtype_holes_bind_through_vmap
 tests/function/test_dtype_holes.py::test_each_dtype_traces_once_and_shares_symbolic_and_numerical_instances
 tests/function/test_dtype_holes.py::test_float32_values_and_derivatives_follow_numpy
 tests/function/test_dtype_holes.py::test_float64_instances_keep_the_names_of_a_plain_shape_hole
+tests/function/test_dtype_holes.py::test_inferred_derivative_signatures_use_source_dtypes[bare]
+tests/function/test_dtype_holes.py::test_inferred_derivative_signatures_use_source_dtypes[declared]
 tests/function/test_dtype_holes.py::test_mixed_float_leaves_raise_unless_the_body_casts
+tests/function/test_dtype_holes.py::test_open_dtypes_bind_through_vmap[bare]
+tests/function/test_dtype_holes.py::test_open_dtypes_bind_through_vmap[declared]
 tests/function/test_dtype_holes.py::test_outputs_may_leave_their_dtype_to_the_trace
 tests/function/test_dtype_holes.py::test_python_loop_values_bind_like_np_asarray
 tests/function/test_dtype_holes.py::test_python_values_bind_like_np_asarray[2.5-float64]
@@ -3576,6 +3581,7 @@ tests/function/test_loop.py::test_run_time_trip_count[3-False]
 tests/function/test_loop.py::test_run_time_trip_count[3-True]
 tests/function/test_loop.py::test_run_time_trip_count[9-False]
 tests/function/test_loop.py::test_run_time_trip_count[9-True]
+tests/function/test_loop.py::test_scan_infers_undeclared_carry_slice_and_index_dtypes
 tests/function/test_loop.py::test_scan_matches_unrolled_calls_and_numpy[1]
 tests/function/test_loop.py::test_scan_matches_unrolled_calls_and_numpy[2]
 tests/function/test_loop.py::test_scan_matches_unrolled_calls_and_numpy[7]
@@ -3592,7 +3598,9 @@ tests/function/test_loop.py::test_trajectories_and_zero_fill[False-2-True]
 tests/function/test_loop.py::test_trajectories_and_zero_fill[False-None-False]
 tests/function/test_loop.py::test_trajectories_and_zero_fill[False-None-True]
 tests/function/test_loop.py::test_trajectories_and_zero_fill[True-None-False]
+tests/function/test_loop.py::test_while_loop_checks_declared_dtypes
 tests/function/test_loop.py::test_while_loop_edge_counts
+tests/function/test_loop.py::test_while_loop_infers_undeclared_carry_dtypes
 tests/function/test_loop.py::test_while_loop_newton_matches_a_python_loop
 tests/function/test_loop.py::test_while_step_counts_at_every_boundary
 tests/function/test_loop_forward.py::test_custom_jvp_with_nonfloating_stacked_output[dtype0]

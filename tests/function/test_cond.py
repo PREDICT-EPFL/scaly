@@ -56,6 +56,37 @@ def test_boolean_false_selects_first_branch(which):
     np.testing.assert_allclose(actual, ref, rtol=1e-14)
 
 
+def test_cond_infers_undeclared_operand_dtypes() -> None:
+  @sc.function()
+  def advance(it, done):
+    return it + 1, ~done
+
+  @sc.function()
+  def hold(it, done):
+    return it, done
+
+  @sc.function(sc.arg("select", BOOL))
+  def choose_counters(select):
+    results = []
+    for value, dtype in ((np.int32(3), sc.dtypes.int32), (3, sc.dtypes.int64)):
+      it, done = sc.cond(select, (hold, advance), value, False)
+      assert (it.type.dtype, done.type.dtype) == (dtype, sc.dtypes.bool_)
+      results.extend((it, done))
+    return tuple(results)
+
+  for select in (False, True):
+    assert choose_counters(np.asarray(select)) == (3 + select, select, 3 + select, select)
+
+
+def test_cond_checks_declared_operand_dtypes() -> None:
+  @sc.function(sc.arg("it"))
+  def advance_float(it):
+    return it + 1
+
+  with pytest.raises(ValueError, match="expected dtype float64 for 'it', got int32"):
+    sc.cond(False, (advance_float, advance_float), sc.const(np.int32(3)))
+
+
 @pytest.mark.parametrize("which", [0, 1, 2])
 def test_both_ad_modes_match_finite_differences(which):
   selector, x = sc.sym("selector"), sc.sym("x", 3)

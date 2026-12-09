@@ -277,6 +277,69 @@ def test_mixed_dtype_carries() -> None:
   assert (got[5], got[6]) == (n, float(b))
 
 
+def test_while_loop_infers_undeclared_carry_dtypes() -> None:
+  @sc.function()
+  def go(it, done, x):
+    return (it < 5) & ~done
+
+  @sc.function()
+  def step(it, done, x):
+    return it + 1, x[0] > 10.0, 2.0 * x
+
+  @sc.function(sc.arg("x", 2))
+  def run(x):
+    init = np.int32(0), False, x
+    (it, done, y), count = sc.while_loop(go, step, init, max_iter=10)
+    assert (it.type.dtype, done.type.dtype) == (sc.dtypes.int32, sc.dtypes.bool_)
+    return it, done, y, count
+
+  for x in (np.array([2.0, -1.0]), np.array([0.25, -1.0])):
+    n, stopped, ref = 0, False, x
+    while n < 5 and not stopped:
+      n, stopped, ref = n + 1, ref[0] > 10.0, 2.0 * ref
+    it, done, y, count = run(x)
+    assert (it, done, count) == (n, stopped, n)
+    np.testing.assert_array_equal(y, ref)
+
+
+def test_scan_infers_undeclared_carry_slice_and_index_dtypes() -> None:
+  @sc.function()
+  def step(total, k, x):
+    return total + k + x, k
+
+  @sc.function(sc.arg("xs", sc.TensorType((3,), sc.dtypes.int64)))
+  def run(xs):
+    total, (indices,) = sc.scan(step, 0, (xs,), length=3, index=True)
+    return total, indices
+
+  xs = np.array([1, 2, 3], dtype=np.int64)
+  total, indices = run(xs)
+  expected_indices = np.arange(3, dtype=np.int64)
+  np.testing.assert_array_equal(indices, expected_indices)
+  assert np.asarray(total).dtype == indices.dtype == np.int64
+  assert total == np.sum(xs + expected_indices)
+
+
+def test_while_loop_checks_declared_dtypes() -> None:
+  @sc.function(sc.arg("it", ()))
+  def below(it):
+    return it < 3
+
+  @sc.function(sc.arg("it"))
+  def advance(it):
+    return it + 1
+
+  @sc.function()
+  def bare_advance(it):
+    return it + 1
+
+  init = sc.const(np.int32(0))
+  with pytest.raises(ValueError, match="expected dtype float64, got int32"):
+    sc.while_loop(below, advance, init, max_iter=5)
+  with pytest.raises(TypeError, match="contradicts declaration"):
+    sc.while_loop(below, bare_advance, init, max_iter=5)
+
+
 def test_nested_loops_and_two_while_loops_in_one_function() -> None:
   """A while loop in a scan body takes a different count each step; two while loops sit side by side."""
 

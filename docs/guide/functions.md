@@ -169,8 +169,8 @@ declared with a shape is float64 unless it also says `dtype=...`.
 
 ### Bare helpers
 
-A decorator with no declarations at all reads the parameter structure and shapes
-from each call:
+A decorator with no declarations reads the parameter tree and each input's shape,
+dtype and stored pattern from the call:
 
 ```python
 @sc.function()
@@ -184,9 +184,11 @@ def doubled(x: sc.Expr) -> sc.Expr:
 print(doubled(np.ones(3)))  # [2. 2. 2.]
 ```
 
-Every array passed to a bare function must be an `Expr` or a NumPy array,
-because without a declaration nothing distinguishes a list from a group. Its
-inputs are named `in0`, `in1`, and so on.
+Pass array inputs as `Expr`, NumPy arrays or SciPy sparse arrays. Use `np.asarray`
+to pass a Python list as one array. Python scalars take the dtype `np.asarray`
+gives them, so `0` is int64 and `False` is bool. The same dtype rules apply to
+direct calls, mapped calls, loops and branches. Bare inputs are named `in0`,
+`in1`, and so on.
 
 A body without parameters has nothing to read from a call, so `@sc.function()`
 on it counts as fully declared. The decorator runs the body at once, and the

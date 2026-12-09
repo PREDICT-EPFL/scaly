@@ -32,6 +32,11 @@ def _types(skeleton: Any) -> tuple[TensorType, ...]:
   return tuple(_leaves(skeleton))
 
 
+def _check_bare_leaf(value: Any, what: str) -> None:
+  if not isinstance(value, (Expr, np.ndarray, np.generic, int, float)) and not sparse.issparse(value):
+    raise TypeError(f"{what}: bare function leaves must be Expr, ndarray, SciPy sparse or numeric scalars; use np.asarray or declare the input tree")
+
+
 # The instance-name token of a dtype bound to a dtype hole. When every dtype hole binds float64 the
 # name has no dtype token, as for a plain shape hole. Otherwise every dtype hole has one, float64
 # included, so the tokens say which leaf bound which dtype.
@@ -47,12 +52,13 @@ def _bound_dtype(value: Any) -> DType:
 
 def _mangle(name: str, skeleton: Any, types: tuple[TensorType, ...], decls: tuple[TensorType | None, ...] | None = None) -> str:
   tokens = []
+  bare = decls is None
   decls = decls if decls is not None else (None,) * len(types)
-  dtype_tokens = any(_dtype_hole(decl) and type_.dtype != dtypes.float64 for decl, type_ in zip(decls, types, strict=True))
+  dtype_tokens = any((bare or _dtype_hole(decl)) and type_.dtype != dtypes.float64 for decl, type_ in zip(decls, types, strict=True))
   for decl, type_ in zip(decls, types, strict=True):
     if _shape_hole(decl):
       tokens.append("x".join(map(str, type_.shape)) if type_.shape else "s")
-    if _dtype_hole(decl) and dtype_tokens:
+    if (bare or _dtype_hole(decl)) and dtype_tokens:
       tokens.append(_DTYPE_TOKENS[type_.dtype.name])
     if _pattern_hole(decl) or decl is None and type_.pattern is not None:
       tokens.append(f"p{type_.pattern.digest[:8]}" if type_.pattern is not None else "pdense")
@@ -173,15 +179,13 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
       if tree is None and isinstance(value, tuple):
         return tuple(bind(None, item) for item in value)
       if tree is None:
-        if not isinstance(value, (Expr, np.ndarray)) and not sparse.issparse(value):
-          raise TypeError(f"{what}: bare function leaves must be Expr, ndarray or SciPy sparse; use np.asarray or declare the input tree")
-        if isinstance(value, Expr) and value.type.dtype != TensorType(()).dtype:
-          raise ValueError(f"{what}: bare functions require float64 symbolic leaves, got {value.type.dtype}")
+        _check_bare_leaf(value, what)
       decl = None if tree is None else tree.decls[0]
       name = "input" if tree is None else tree.names[0]
-      if _dtype_hole(decl) and not isinstance(value, Expr) and not sparse.issparse(value):
+      infer_dtype = tree is None or _dtype_hole(decl)
+      if infer_dtype and not isinstance(value, Expr) and not sparse.issparse(value):
         value = np.asarray(value)
-      dtype = _bound_dtype(value) if _dtype_hole(decl) else TensorType(()).dtype if decl is None else decl.dtype
+      dtype = _bound_dtype(value) if infer_dtype else TensorType(()).dtype if decl is None else decl.dtype
       if isinstance(value, Expr):
         shape = value.shape
         if value.type.dtype != dtype:
@@ -200,7 +204,7 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
           pattern, value = bind_sparse(value, dtype.numpy())
           canonical.append(len(prepared))
         prepared.append(value)
-        return TensorType(shape, pattern=pattern) if decl is None else TensorType(shape, dtype, decl.diff, pattern)
+        return TensorType(shape, dtype, True if decl is None else decl.diff, pattern)
       if isinstance(decl, _Hole):
         prepared.append(value)
         return TensorType(shape, dtype, decl.diff, decl.pattern)
@@ -237,7 +241,7 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
   def __call__[*Ss](self: Function[tuple[*Ss], NumericalInputs, SymbolicOutputs, NumericalOutputs], *args: *Ss) -> SymbolicOutputs: ...
 
   def __call__(self, *args: Any) -> Any:
-    """Bind shapes and call the instance. An empty call evaluates numerically."""
+    """Bind open input types and call the instance. An empty call evaluates numerically."""
     instance, prepared = self._prepare_arguments(args, self.name)
     return instance(*prepared)
 
@@ -367,7 +371,16 @@ class _Derived(Function[Any, Any, Any, Any]):
   _transformed: dict[ConcreteFunction[Any, Any, Any, Any], ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
 
   def _transformed_instance(self, skeleton: Any) -> ConcreteFunction[Any, Any, Any, Any]:
-    source = self._source._bind(self._source_skeleton(skeleton), self.name)
+    source_skeleton = self._source_skeleton(skeleton)
+    declared = self._source.inputs
+    if self.inputs is None and declared is not None and _structure(declared.unflatten(declared.decls)) == _structure(source_skeleton):
+      source_skeleton = declared.unflatten(
+        tuple(
+          type_ if _dtype_hole(decl) else replace(type_, dtype=dtypes.float64 if decl is None else decl.dtype)
+          for decl, type_ in zip(declared.decls, _types(source_skeleton), strict=True)
+        )
+      )
+    source = self._source._bind(source_skeleton, self.name)
     if source not in self._transformed:
       self._transformed[source] = self._transform(source)
     return self._transformed[source]
@@ -379,19 +392,26 @@ class _Derived(Function[Any, Any, Any, Any]):
     of the leaf it seeds, as a declared one would. A numerical seed is then converted as for any
     declared leaf, and a symbolic seed of another dtype is rejected by the instance.
     """
-    if self.inputs is None or skeleton in self._argument_cache:
+    if skeleton in self._argument_cache:
       return super()._bind(skeleton, what)
-    if _structure(self.inputs.unflatten(self.inputs.decls)) != _structure(skeleton):
-      raise ValueError(f"{what}: value does not have the declared structure of {self.inputs.names}")
-    expected = self._transformed_instance(skeleton).input_tree.types
+    declared = self.inputs
+    structure = _structure(skeleton)
+    if declared is not None and _structure(declared.unflatten(declared.decls)) != structure:
+      raise ValueError(f"{what}: value does not have the declared structure of {declared.names}")
+    input_tree = self._transformed_instance(skeleton).input_tree
+    expected = input_tree.types
     types = _types(skeleton)
-    if len(expected) == len(types):
-      bound = self.inputs.unflatten(
+    if len(expected) == len(types) and types != expected:
+      if declared is None and _structure(input_tree.unflatten(expected)) != structure:
+        return super()._bind(skeleton, what)
+      tree = input_tree if declared is None else declared
+      decls = (None,) * len(types) if declared is None else declared.decls
+      bound = tree.unflatten(
         tuple(
           replace(type_, dtype=want.dtype)
           if (decl is None or _dtype_hole(decl)) and type_.shape == want.shape and type_.dtype != want.dtype
           else type_
-          for decl, type_, want in zip(self.inputs.decls, types, expected, strict=True)
+          for decl, type_, want in zip(decls, types, expected, strict=True)
         )
       )
       if bound != skeleton:
