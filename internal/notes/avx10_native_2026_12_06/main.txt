@@ -1,0 +1,226 @@
+== SCALY_CC=gcc; gcc: gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; clang: Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+6 failed, 51 passed, 1 deselected in 2.83s
+== SCALY_CC=clang; gcc: gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; clang: Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+7 failed, 50 passed, 1 deselected in 2.89s
+== SCALY_CC=zig cc; gcc: gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; clang: Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+6 failed, 51 passed, 1 deselected in 3.12s
+== SCALY_CC=gcc; gcc: gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; clang: clang version 21.1.8 (https://github.com/conda-forge/clangdev-feedstock 4bdd452b1191c8d699081e2f0b2c168c5a97407b)
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+6 failed, 51 passed, 1 deselected in 2.73s
+== SCALY_CC=clang; gcc: gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; clang: clang version 21.1.8 (https://github.com/conda-forge/clangdev-feedstock 4bdd452b1191c8d699081e2f0b2c168c5a97407b)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+7 failed, 50 passed, 1 deselected in 2.81s
+== SCALY_CC=zig cc; gcc: gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; clang: clang version 21.1.8 (https://github.com/conda-forge/clangdev-feedstock 4bdd452b1191c8d699081e2f0b2c168c5a97407b)
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+6 failed, 51 passed, 1 deselected in 3.12s
+== SCALY_CC=gcc; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 14.3.0-20) 14.3.0; clang: Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+13 failed, 44 passed, 1 deselected in 3.39s
+== SCALY_CC=clang; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 14.3.0-20) 14.3.0; clang: Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+13 failed, 44 passed, 1 deselected in 3.40s
+== SCALY_CC=zig cc; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 14.3.0-20) 14.3.0; clang: Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+12 failed, 45 passed, 1 deselected in 3.63s
+== SCALY_CC=gcc; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 14.3.0-20) 14.3.0; clang: clang version 21.1.8 (https://github.com/conda-forge/clangdev-feedstock 4bdd452b1191c8d699081e2f0b2c168c5a97407b)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+13 failed, 44 passed, 1 deselected in 3.28s
+== SCALY_CC=clang; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 14.3.0-20) 14.3.0; clang: clang version 21.1.8 (https://github.com/conda-forge/clangdev-feedstock 4bdd452b1191c8d699081e2f0b2c168c5a97407b)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+13 failed, 44 passed, 1 deselected in 3.31s
+== SCALY_CC=zig cc; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 14.3.0-20) 14.3.0; clang: clang version 21.1.8 (https://github.com/conda-forge/clangdev-feedstock 4bdd452b1191c8d699081e2f0b2c168c5a97407b)
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+12 failed, 45 passed, 1 deselected in 3.56s
+== SCALY_CC=gcc; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 15.2.0-20) 15.2.0; clang: Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+13 failed, 44 passed, 1 deselected in 3.39s
+== SCALY_CC=clang; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 15.2.0-20) 15.2.0; clang: Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+13 failed, 44 passed, 1 deselected in 3.47s
+== SCALY_CC=zig cc; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 15.2.0-20) 15.2.0; clang: Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+12 failed, 45 passed, 1 deselected in 3.77s
+== SCALY_CC=gcc; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 15.2.0-20) 15.2.0; clang: clang version 21.1.8 (https://github.com/conda-forge/clangdev-feedstock 4bdd452b1191c8d699081e2f0b2c168c5a97407b)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+13 failed, 44 passed, 1 deselected in 3.41s
+== SCALY_CC=clang; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 15.2.0-20) 15.2.0; clang: clang version 21.1.8 (https://github.com/conda-forge/clangdev-feedstock 4bdd452b1191c8d699081e2f0b2c168c5a97407b)
+FAILED tests/codegen/test_toolchain.py::test_the_compiler_sees_no_avx512_with_native_flags
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+13 failed, 44 passed, 1 deselected in 3.38s
+== SCALY_CC=zig cc; gcc: x86_64-conda-linux-gnu-gcc (conda-forge gcc 15.2.0-20) 15.2.0; clang: clang version 21.1.8 (https://github.com/conda-forge/clangdev-feedstock 4bdd452b1191c8d699081e2f0b2c168c5a97407b)
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[8192-auto-c-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-1-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-4-gnu-clang]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-gcc]
+FAILED tests/codegen/test_frame_budget.py::test_generated_frames_fit_and_match_numpy[0-auto-c-clang]
+12 failed, 45 passed, 1 deselected in 3.63s

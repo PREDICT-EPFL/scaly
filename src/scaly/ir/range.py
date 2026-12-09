@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import math
 import weakref
-from collections.abc import Callable, Container, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
@@ -41,12 +41,12 @@ class RangeOp(StrEnum):
 
 
 class AxisType(StrEnum):
-  """How a range runs, as ``schedule`` chooses it.
+  """How a range runs after scalarization and scheduling.
 
   ``LOOP``, ``REDUCE`` and ``CARRIED`` are scalar loops over output points, over the terms of their
   ``REDUCE`` and over sequential steps. ``VECTOR`` runs the range in SIMD lanes, kept through to C;
   on a reduction range it combines partial accumulators, one per lane. ``UNROLL`` writes each point
-  out as its own scalar expressions, which ``expand_unroll`` does before bufferization.
+  out as its own scalar expressions, which ``scalarize`` does before bufferization.
   """
 
   LOOP = "loop"
@@ -155,12 +155,35 @@ class RangeNode:
 
 @dataclass(frozen=True, slots=True)
 class RangeGraph:
-  """A nested graph's parameter buffers, output stores and loop-invariant prologue."""
+  """A procedure or nested graph's parameters, stores, invariant prologue and lowering hints."""
 
   inputs: tuple[RangeNode, ...]
   outputs: tuple[RangeNode, ...]
   stores: tuple[RangeNode, ...]
   hoisted: tuple[RangeNode, ...] = ()
+  lowering: str = "auto"
+  sparse: bool = False
+  auto_scalarize: bool = True
+  scalar_kernel: bool = False
+
+  @property
+  def roots(self) -> tuple[RangeNode, ...]:
+    """The prologue and result stores in execution order."""
+    return (*self.hoisted, *self.stores)
+
+  def with_roots(self, roots: Sequence[RangeNode]) -> RangeGraph:
+    """Replace the roots, preserving the split between prologue and result stores."""
+    split = len(self.hoisted)
+    return replace(self, hoisted=tuple(roots[:split]), stores=tuple(roots[split:]))
+
+
+def map_subgraphs(attrs: dict[str, Any], visit: Callable[[RangeGraph, str], RangeGraph]) -> None:
+  """Rewrite the body, condition and branches of a control node in place on an attribute copy."""
+  for key in ("body", "cond"):
+    if (graph := attrs.get(key)) is not None:
+      attrs[key] = visit(graph, key)
+  if "branches" in attrs:
+    attrs["branches"] = tuple(visit(g, "branches") for g in attrs["branches"])
 
 
 def const(value: int | float | bool, dtype: DType = dtypes.int64) -> RangeNode:
@@ -223,9 +246,14 @@ def sparse_contract(regions: Iterable[RangeNode], *, outer: int = 0, result: int
   return RangeNode(RangeOp.SPARSE_CONTRACT, regions, {"outer": outer, "result": result}, dtype=regions[result].dtype)
 
 
-def scatter_add(initial: RangeNode, updates: RangeNode, *, combine: str, mode: str) -> RangeNode:
-  """Initialize a buffer, then apply ``updates`` in source order, including repeated destinations."""
-  return RangeNode(RangeOp.SCATTER_ADD, (initial, updates), {"combine": combine, "mode": mode}, dtype=initial.dtype)
+def scatter_add(initial: RangeNode, updates: RangeNode, *, combine: str, mode: str, in_place: bool = False) -> RangeNode:
+  """Initialize a buffer, then apply ``updates`` in source order, including repeated destinations.
+
+  In ``fill`` mode an update at a negative position is dropped. ``in_place`` says nothing reads the
+  value ``initial`` copies after the updates, so they may run in that value's buffer.
+  """
+  attrs = {"combine": combine, "mode": mode, **({"in_place": True} if in_place else {})}
+  return RangeNode(RangeOp.SCATTER_ADD, (initial, updates), attrs, dtype=initial.dtype)
 
 
 _PREDICATES = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE, ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT, ProgramOp.ISFINITE})

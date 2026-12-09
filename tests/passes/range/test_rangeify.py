@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import numpy as np
 import pytest
@@ -12,6 +12,7 @@ import scaly as sc
 from scaly.codegen.toolchain import find_c_compiler
 from scaly.ir.expr import Expr
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.lowering import lower_function, main_proc
 from scaly.passes.range import lower_function_range
@@ -295,7 +296,9 @@ def test_a_matrix_read_in_overlapping_slices_stages_the_demand_box(start: int, r
     y = x.sin()
     return (y[start : start + 2, :] + y[start + 1 : start + 3, :]).block()
 
-  assert executed(lower_function_range(overlapping_rows))[ProgramOp.SIN] == 300
+  program = lower_function_range(overlapping_rows)
+  assert executed(program)[ProgramOp.SIN] == 300
+  assert [b.attrs["shape"] for b in _buffers(main_proc(program), "private")] == [(300,)]
   x = np.random.default_rng(559).normal(size=(100, 100))
   expected = np.sin(x[start : start + 2]) + np.sin(x[start + 1 : start + 3])
   np.testing.assert_allclose(overlapping_rows(x), expected, rtol=1e-14, atol=1e-14)
@@ -317,3 +320,232 @@ def test_disjoint_matrix_slices_keep_an_affine_box_on_both_axes(expensive: bool,
   x = np.random.default_rng(559).normal(size=(20, 30))
   y = np.sin(x) if expensive else x * x
   np.testing.assert_allclose(disjoint_boxes(x), y[7:9, 11:14] + y[10:12, 13:16], rtol=1e-14, atol=1e-14)
+
+
+_STAGED_PRODUCERS = {
+  "softplus_sqrt": (lambda z: 0.5 * (z + np.sqrt(z * z + 1e-4)), {ProgramOp.SQRT: 256}),
+  "reciprocal": (lambda z: 1.0 / z, {ProgramOp.DIV: 256}),
+  "polynomial": (lambda z: z * z + z, {ProgramOp.MUL: 128 * 256 + 256, ProgramOp.ADD: 128 * 256 + 256}),
+}
+
+
+@needs_cc
+@pytest.mark.parametrize("name", _STAGED_PRODUCERS)
+def test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain(name: str, range_ir) -> None:
+  producer, counts = _STAGED_PRODUCERS[name]
+
+  @sc.function(sc.arg("W", (128, 256)), sc.arg("z", 256), name=f"layer_{name}")
+  def layer(W, z):
+    return W @ producer(z)
+
+  ran = executed(lower_function_range(layer))
+  assert {op: ran[op] for op in counts} == counts
+  rng = np.random.default_rng(570)
+  w, z = rng.normal(size=(128, 256)), rng.uniform(0.5, 1.5, size=256)
+  np.testing.assert_allclose(layer(w, z), w @ producer(z), rtol=1e-12)
+
+
+@needs_cc
+def test_a_select_of_inputs_read_under_an_added_loop_axis_runs_on_its_own_domain(range_ir) -> None:
+  @sc.function(sc.arg("W", (128, 256)), sc.arg("m", TensorType((256,), dtypes.bool_)), sc.arg("z", 256), name="layer_select")
+  def layer(W, m, z):
+    return W @ sc.where(m, z, 0.0)
+
+  assert executed(lower_function_range(layer))[ProgramOp.SELECT] == 256
+  rng = np.random.default_rng(570)
+  w, m, z = rng.normal(size=(128, 256)), rng.random(256) < 0.5, rng.normal(size=256)
+  np.testing.assert_allclose(layer(w, m, z), w @ np.where(m, z, 0.0), rtol=1e-12, atol=1e-14)
+
+
+@needs_cc
+def test_a_concat_of_small_pieces_read_in_a_reduction_is_staged(range_ir) -> None:
+  @sc.function(sc.arg("W", (256, 6)), sc.arg("x", 2), sc.arg("y", 3), sc.arg("t", ()), name="layer_concat")
+  def layer(W, x, y, t):
+    return W @ sc.concat([x, y, t.reshape((1,))])
+
+  assert executed(lower_function_range(layer))[ProgramOp.SELECT] == 0
+  rng = np.random.default_rng(570)
+  w, x, y, t = rng.normal(size=(256, 6)), rng.normal(size=2), rng.normal(size=3), np.array(0.7)
+  np.testing.assert_allclose(layer(w, x, y, t), w @ np.concatenate([x, y, [t]]), rtol=1e-12, atol=1e-14)
+
+
+@needs_cc
+def test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work(range_ir) -> None:
+  @sc.function(sc.arg("x", 4), sc.arg("w", 12), sc.arg("p", ()), name="view_body")
+  def body(x, w, p):
+    return x * w[3:7] + (p * p).exp()
+
+  @sc.function(sc.arg("x", (8, 4)), sc.arg("w", 12), sc.arg("p", ()), name="view_map")
+  def mapped(x: sc.Expr, w: sc.Expr, p: sc.Expr):
+    return sc.vmap(body, 8)(x, sc.broadcast(w), sc.broadcast(p))
+
+  seen: dict[str, Sequence[RangeNode]] = {}
+  program = lower_function_range(mapped, observe_range=seen.__setitem__)
+  (call,) = [n for n in toposort(seen["rangeify"]) if n.op == RangeOp.CALL]
+  hoisted = call.attrs["body"].hoisted
+  assert [s.args[2].op for s in hoisted] == [ProgramOp.EXP]
+  assert executed(program)[ProgramOp.EXP] == 1
+  rng = np.random.default_rng(570)
+  x, w, p = rng.normal(size=(8, 4)), rng.normal(size=12), np.array(0.4)
+  np.testing.assert_allclose(mapped(x, w, p), x * w[3:7] + np.exp(p * p), rtol=1e-14)
+
+
+_STAGES, _HIDDEN = 4, 16
+
+
+def _stage_jacobian() -> sc.Function:
+  """The sparse Jacobian of a mapped two-layer stage. It has a state-seeded loop and a control-seeded loop, and x[1] never reaches the layers."""
+
+  @sc.function(
+    sc.arg("x", 3),
+    sc.arg("u", 1),
+    sc.arg("w", (_HIDDEN, 4)),
+    sc.arg("v", (_HIDDEN, _HIDDEN)),
+    outputs=sc.arg("eq", 3),
+    name="layer_stage",
+  )
+  def stage(x, u, w, v):
+    hidden = (v @ (w @ sc.stack([x[0].sin(), x[0].cos(), x[2], u[0]])).exp()).exp()
+    return x + 0.1 * sc.stack([x[1], x[2], hidden.sum()])
+
+  n = _STAGES
+
+  @sc.function(sc.arg("z", 4 * n), sc.arg("w", (_HIDDEN, 4)), sc.arg("v", (_HIDDEN, _HIDDEN)), outputs=sc.arg("eq", 3 * n), name="layer_dynamics")
+  def dynamics(z: sc.Expr, w: sc.Expr, v: sc.Expr) -> sc.Expr:
+    return sc.vmap(stage, n)(sc.window(z, 0, 3), sc.window(z, 3 * n, 1), sc.broadcast(w), sc.broadcast(v)).ravel()
+
+  return dynamics.factory("layer_dynamics_jac", ["z", "w", "v"], [sc.factory.SpJac("eq", "z")])
+
+
+@needs_cc
+def test_mapped_seed_loops_share_the_stage_forward_pass(range_ir) -> None:
+  n, h = _STAGES, _HIDDEN
+  jac = _stage_jacobian()
+  counts = executed(lower_function_range(jac))
+  assert (counts[ProgramOp.SIN], counts[ProgramOp.COS], counts[ProgramOp.EXP]) == (n, n, 2 * n * h)
+  rng = np.random.default_rng(594)
+  z, w, v = rng.normal(size=4 * n), rng.normal(size=(h, 4)), rng.normal(size=(h, h)) / h
+  expected = np.zeros((3 * n, 4 * n))
+  for k in range(n):
+    x, u = z[3 * k : 3 * k + 3], z[3 * n + k]
+    inner = np.exp(w @ [np.sin(x[0]), np.cos(x[0]), x[2], u])
+    outer = np.exp(v @ inner)
+
+    def tangent(seed):
+      return outer @ (v @ (inner * (w @ seed)))
+
+    rows = slice(3 * k, 3 * k + 3)
+    expected[rows, 3 * k : 3 * k + 3] = [
+      [1, 0.1, 0],
+      [0, 1, 0.1],
+      [0.1 * tangent([np.cos(x[0]), -np.sin(x[0]), 0, 0]), 0, 1 + 0.1 * tangent([0, 0, 1, 0])],
+    ]
+    expected[3 * k + 2, 3 * n + k] = 0.1 * tangent([0, 0, 0, 1])
+  np.testing.assert_allclose(jac(z, w, v).toarray(), expected, rtol=1e-12, atol=1e-14)
+
+
+def test_a_tangent_absent_for_one_seed_is_read_unmasked_in_a_reduction() -> None:
+  counts = executed(lower_function_range(_stage_jacobian()))
+  assert counts[ProgramOp.SELECT] < _STAGES * _HIDDEN * _HIDDEN
+
+
+def test_a_mapped_body_with_a_call_leaves_its_sibling_vectorized() -> None:
+  @sc.function(sc.arg("x", 2), name="pose")
+  def pose(x):
+    return (sc.stack([x[0].cos(), x[0].sin()]) * x[1]).block()
+
+  @sc.function(sc.arg("x", 2), name="plain_stage")
+  def plain(x):
+    return (x[0].sin() * x).block()
+
+  @sc.function(sc.arg("x", 2), name="calling_stage")
+  def calling(x):
+    return (x[0].sin() + pose(x)).block()
+
+  @sc.function(sc.arg("z", (8, 2)), name="two_maps")
+  def two(z: sc.Expr) -> sc.Expr:
+    return sc.vmap(plain, 8)(z) + sc.vmap(calling, 8)(z)
+
+  program = lower_function_range(two, vector_width=4)
+  assert [n.op for n in walk_program(program) if n.op == ProgramOp.CALL] == [ProgramOp.CALL]
+  assert sum(n.op == ProgramOp.FOR and bool(n.attrs.get("vector_mapped")) for n in walk_program(program)) == 1
+
+
+@sc.function(sc.arg("x"), name="sin_up")
+def _sin_up(x):
+  return x.sin() + 1
+
+
+@sc.function(sc.arg("x"), name="sin_down")
+def _sin_down(x):
+  return x.sin() - 1
+
+
+@needs_cc
+def test_merged_loops_over_a_print_run_it_once(capfd, isolated_cache, range_ir) -> None:
+  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("y", 2), sc.arg("z", 2)), name="printed_twice_over")
+  def host(x):
+    y = sc.print("ONCE {}", sc.vmap(_sin_up, 2)(x) + sc.vmap(_sin_down, 2)(x))
+    return y, sc.vmap(_sin_up, 2)(y) + sc.vmap(_sin_down, 2)(y)
+
+  x = np.array([0.3, -0.7])
+  y, z = host(x)
+  np.testing.assert_allclose(y, 2 * np.sin(x), rtol=1e-14)
+  np.testing.assert_allclose(z, 2 * np.sin(y), rtol=1e-14)
+  assert capfd.readouterr().out.count("ONCE") == 1
+
+
+def test_merged_loops_in_an_in_place_scan_keep_the_scatter_in_place() -> None:
+  size = 2**24 + 1
+
+  @sc.function(sc.arg("c", size), sc.arg("x", 2), outputs=sc.arg("c", size), name="bumped")
+  def step(c, x):
+    return sc.index_add(c, [0, 1], sc.vmap(_sin_up, 2)(x) + sc.vmap(_sin_down, 2)(x), mode="promise_in_bounds")
+
+  @sc.function(sc.arg("c", size), sc.arg("x", (2, 2)), outputs=sc.arg("c", size), name="bumps")
+  def host(c, x):
+    return sc.scan(step, c, (x,), length=2, in_place=(0,))[0]
+
+  lower_function_range(host)
+
+
+def test_a_merged_pair_reading_another_merged_pair_computes_it_once() -> None:
+  @sc.function(sc.arg("x", 2), name="sin_scaled")
+  def scaled(x):
+    return (x[0].sin() * x).block()
+
+  @sc.function(sc.arg("x", 2), name="sin_shifted")
+  def moved(x):
+    return (x[0].sin() + x).block()
+
+  @sc.function(sc.arg("y", 2), name="exp_scaled")
+  def grown(y):
+    return (y[0].exp() * y).block()
+
+  @sc.function(sc.arg("y", 2), name="exp_shifted")
+  def shifted(y):
+    return (y[0].exp() + y).block()
+
+  @sc.function(sc.arg("z", (8, 2)), name="chained_pairs")
+  def chain(z: sc.Expr) -> sc.Expr:
+    a = sc.vmap(scaled, 8)(z)
+    return sc.vmap(grown, 8)(a) + sc.vmap(shifted, 8)(a) + sc.vmap(moved, 8)(z)
+
+  counts = executed(lower_function_range(chain))
+  assert (counts[ProgramOp.SIN], counts[ProgramOp.EXP]) == (8, 8)
+
+
+@needs_cc
+def test_a_sum_split_by_term_count_leaves_a_maximum_over_the_same_rows_alone(range_ir) -> None:
+  counts = np.array([1, 2] * 4)
+  ids = np.repeat(np.arange(8), counts)
+
+  @sc.function(sc.arg("a", len(ids)), sc.arg("b", len(ids)), name="sum_or_max")
+  def fn(a, b):
+    added = sc.index_add(sc.const(np.zeros(8)), ids, a)
+    return sc.where(sc.const(counts == 1), added, sc.segment_max(b, ids, 8, fill_value=0.0)).block()
+
+  a = np.arange(1.0, len(ids) + 1)
+  maximum = np.full(8, -np.inf)
+  np.maximum.at(maximum, ids, 10 * a)
+  np.testing.assert_array_equal(fn(a, 10 * a), np.where(counts == 1, np.bincount(ids, a), maximum))

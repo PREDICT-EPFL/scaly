@@ -22,17 +22,17 @@ _LOOP_AXES = frozenset({AxisType.LOOP, AxisType.VECTOR, AxisType.UNROLL})
 _REDUCE_AXES = frozenset({AxisType.REDUCE, AxisType.VECTOR, AxisType.UNROLL})
 
 
-def verify_range(stores: Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
+def verify_range(stores: RangeGraph | Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
   """Topologically check ``stores`` against ``spec_range`` or ``spec``, then check roots and range scope.
 
-  After ``expand_unroll``, ``spec_expanded`` also checks that no ``UNROLL`` range is left.
+  After ``scalarize``, ``spec_expanded`` also checks that no ``UNROLL`` range is left.
 
   A nested graph is checked once, however many results of its call or loop read it.
   """
   if spec is None:
     spec = spec_range
   checked = set() if _checked is None else _checked
-  stores = tuple(stores)
+  stores = stores.roots if isinstance(stores, RangeGraph) else tuple(stores)
   order = toposort(stores)
   reduction_axes = {r for n in order if n.op == RangeOp.REDUCE for r in n.args[2:]}
   for node in order:
@@ -53,7 +53,7 @@ def verify_range(stores: Iterable[RangeNode], spec: Spec | None = None, *, _chec
       for graph in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
         if graph is not None and id(graph) not in checked:
           checked.add(id(graph))
-          verify_range((*graph.hoisted, *graph.stores), spec, _checked=checked)
+          verify_range(graph, spec, _checked=checked)
       if "range" in node.attrs:
         rng = node.attrs["range"]
         result = spec.check(rng)
@@ -244,6 +244,9 @@ def _control_operands(n: RangeNode) -> str | None:
       return "mapped loop must have independent, forward, static invocations"
     if isinstance(domain, Carried) and (domain.trip != (len(n.args) > nc + ns) or domain.cond != (cond is not None)):
       return "carried domain trip and condition flags must match its invocation"
+    in_place, taken = n.attrs.get("in_place", ()), n.attrs.get("takes_initial", ())
+    if list(in_place) != sorted(set(in_place)) or any(not 0 <= j < nc for j in in_place) or not set(taken) <= set(in_place):
+      return "in-place carries must be distinct carry slots, and a loop takes only in-place initial values"
     if cond is not None and (
       len(cond.inputs) != len(body.inputs) or not cond.outputs or not cond.outputs[0].dtype.is_bool or cond.outputs[0].attrs.get("size") != 1
     ):
@@ -374,6 +377,8 @@ def _scatter_add_operands(n: RangeNode) -> str | None:
     return "SCATTER_ADD updates must write the initialized buffer"
   if n.attrs.get("combine") not in {"add", "set", "max", "min"} or n.attrs.get("mode") not in {"promise_in_bounds", "fill"}:
     return "SCATTER_ADD requires combine add, set, max or min, and mode promise_in_bounds or fill"
+  if n.attrs.get("in_place", True) is not True:
+    return "SCATTER_ADD in_place is set only as True"
   return None
 
 
@@ -433,7 +438,7 @@ spec_range = Spec(
 
 def _expanded(n: RangeNode) -> str | None:
   if n.attrs["axis_type"] == AxisType.UNROLL:
-    return "no UNROLL range is left after expand_unroll"
+    return "no UNROLL range is left after scalarize"
   return None
 
 

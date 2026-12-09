@@ -1,0 +1,140 @@
+[
+  {
+    "horizon": 6,
+    "lanes": "auto",
+    "caller_workspace_doubles": 0,
+    "root_local_doubles": 637,
+    "root_double_arrays": [
+      4,
+      4,
+      8,
+      9,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      36,
+      96,
+      128,
+      128
+    ]
+  },
+  {
+    "horizon": 6,
+    "lanes": 2,
+    "caller_workspace_doubles": 0,
+    "root_local_doubles": 637,
+    "root_double_arrays": [
+      4,
+      4,
+      8,
+      9,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      36,
+      96,
+      128,
+      128
+    ]
+  },
+  {
+    "horizon": 6,
+    "lanes": 4,
+    "caller_workspace_doubles": 0,
+    "root_local_doubles": 637,
+    "root_double_arrays": [
+      4,
+      4,
+      8,
+      9,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      36,
+      96,
+      128,
+      128
+    ]
+  },
+  {
+    "horizon": 100,
+    "lanes": "auto",
+    "caller_workspace_doubles": 0,
+    "root_local_doubles": 2141,
+    "root_double_arrays": [
+      4,
+      4,
+      8,
+      9,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      36,
+      128,
+      128,
+      1600
+    ]
+  },
+  {
+    "horizon": 100,
+    "lanes": 2,
+    "caller_workspace_doubles": 0,
+    "root_local_doubles": 2141,
+    "root_double_arrays": [
+      4,
+      4,
+      8,
+      9,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      36,
+      128,
+      128,
+      1600
+    ]
+  },
+  {
+    "horizon": 100,
+    "lanes": 4,
+    "caller_workspace_doubles": 0,
+    "root_local_doubles": 2141,
+    "root_double_arrays": [
+      4,
+      4,
+      8,
+      9,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      36,
+      128,
+      128,
+      1600
+    ]
+  }
+]

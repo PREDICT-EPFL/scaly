@@ -15,6 +15,7 @@ import math
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from functools import reduce
+from typing import Any, overload
 
 import numpy as np
 
@@ -30,6 +31,7 @@ _BOUNDS: weakref.WeakKeyDictionary[RangeNode, tuple[Bound, Bound]] = weakref.Wea
 _RANGES: weakref.WeakKeyDictionary[RangeNode, frozenset[RangeNode]] = weakref.WeakKeyDictionary()
 _TABLES: weakref.WeakKeyDictionary[RangeNode, np.ndarray] = weakref.WeakKeyDictionary()
 _FACTS: weakref.WeakKeyDictionary[RangeNode, tuple[bool, int]] = weakref.WeakKeyDictionary()
+_BOXES: weakref.WeakKeyDictionary[RangeNode, dict[tuple, weakref.ref[RangeNode]]] = weakref.WeakKeyDictionary()
 _COMPARE: dict[ProgramOp, Callable[[Bound, Bound, Bound, Bound], bool | None]] = {
   ProgramOp.LT: lambda a0, a1, b0, b1: True if a1 < b0 else False if a0 >= b1 else None,
   ProgramOp.LE: lambda a0, a1, b0, b1: True if a1 <= b0 else False if a0 > b1 else None,
@@ -71,6 +73,18 @@ def is_const(node: RangeNode) -> bool:
   return node.op == RangeOp.CONST and "value" in node.attrs
 
 
+def scalar_args(node: RangeNode) -> tuple[RangeNode, ...]:
+  """Follow scalar operands without walking into the buffer an index reads."""
+  return node.args[1:] if node.op == RangeOp.INDEX else node.args
+
+
+def store_base(node: RangeNode) -> RangeNode:
+  """The destination at the start of a chain of stores."""
+  while node.op == RangeOp.STORE:
+    node = node.args[0]
+  return node
+
+
 def _bottom_up[T](node: RangeNode, cache: weakref.WeakKeyDictionary[RangeNode, T], compute: Callable[[RangeNode], T]) -> T:
   """``compute(node)``, cached, after every node below it; iterative, so a deep graph cannot overflow the stack."""
   if (hit := cache.get(node)) is None:
@@ -82,17 +96,22 @@ def _bottom_up[T](node: RangeNode, cache: weakref.WeakKeyDictionary[RangeNode, T
 
 def ranges(node: RangeNode) -> frozenset[RangeNode]:
   """The free ranges ``node`` depends on: those not bound by a ``REDUCE`` or ``STORE`` inside it."""
-  return _bottom_up(node, _RANGES, _free)
+  return frozenset({node}) if node.op == RangeOp.RANGE else _bottom_up(node, _RANGES, _free)
 
 
 def _free(node: RangeNode) -> frozenset[RangeNode]:
+  # A range's own entry stays empty: holding the range in its weak cache entry would keep it alive.
   # A compressed range's bounds depend on its outer range, which the REDUCE binding it depends on.
   if node.op in (RangeOp.RANGE, RangeOp.STORE):
-    return frozenset({node} if node.op == RangeOp.RANGE else ())
-  free = frozenset().union(*(_RANGES[a] for a in node.args))
+    return frozenset()
+  free = frozenset().union(*map(_own, node.args))
   if node.op != RangeOp.REDUCE:
     return free
-  return free - set(node.args[2:]) | frozenset().union(*(_RANGES[a] for r in node.args[2:] for a in r.args))
+  return free - set(node.args[2:]) | frozenset().union(*(_own(a) for r in node.args[2:] for a in r.args))
+
+
+def _own(node: RangeNode) -> frozenset[RangeNode]:
+  return frozenset({node}) if node.op == RangeOp.RANGE else _RANGES[node]
 
 
 def bounds(node: RangeNode) -> tuple[Bound, Bound]:
@@ -204,6 +223,75 @@ def evaluate(node: RangeNode, env: Mapping[RangeNode, np.ndarray]) -> np.ndarray
     else:
       memo[n] = np.asarray(_EVAL[ProgramOp(n.op)](*(memo[a] for a in n.args)))
   return memo[node]
+
+
+# --- boxes ------------------------------------------------------------------------------------
+
+type Box = tuple[int, tuple[tuple[RangeNode, int, int], ...]]
+"""An affine write box: the position of its first point, and each axis with its stride and size, largest stride first."""
+
+
+def box_of(nodes: Sequence[RangeNode]) -> tuple[tuple[RangeNode, ...], tuple[int, ...]]:
+  """The free ranges of ``nodes`` in creation order and the shape of the box their bounds span."""
+  free = tuple(sorted(frozenset().union(*map(ranges, nodes)), key=lambda r: r.attrs["id"]))
+  return free, tuple(int(bounds(r)[1]) + 1 - int(bounds(r)[0]) for r in free)
+
+
+def tabulate(nodes: Sequence[RangeNode], free: tuple[RangeNode, ...], shape: tuple[int, ...]) -> list[np.ndarray]:
+  """Static ``nodes`` evaluated at every point of the box ``box_of`` gives as ``free`` and ``shape``."""
+  grid = np.indices(shape, sparse=True) if shape else ()
+  env = {r: g + int(bounds(r)[0]) for r, g in zip(free, grid, strict=True)}
+  return [np.broadcast_to(evaluate(n, env), shape) for n in nodes]
+
+
+def box_position(free: Sequence[RangeNode]) -> RangeNode:
+  """A point's row-major position in the box of ``free``."""
+  out: RangeNode = const(0)
+  for r in free:
+    lo, hi = bounds(r)
+    out = out * int(hi - lo + 1) + (r - int(lo))
+  return out
+
+
+def affine_box(position: RangeNode, loops: Sequence[RangeNode]) -> Box | None:
+  """``position`` as an invertible affine box over ``loops``, possibly reversed or gapped between its axes."""
+  terms, offset = linear(position)
+  if set(terms) != set(loops):
+    return None
+  span = 0
+  for rng, stride in sorted(terms.items(), key=lambda pair: abs(pair[1])):
+    size = length(domain_of(rng))
+    if size is None or abs(stride) <= span:
+      return None
+    span += abs(stride) * max(size - 1, 0)
+    if stride < 0:
+      offset += stride * (size - 1)
+  return offset, tuple((rng, stride, length(domain_of(rng)) or 0) for rng, stride in sorted(terms.items(), key=lambda pair: -abs(pair[1])))
+
+
+@overload
+def box_coords(box: Box, at: int) -> dict[RangeNode, int] | None: ...
+@overload
+def box_coords(box: Box, at: RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> dict[RangeNode, RangeNode]: ...
+def box_coords(box: Box, at: int | RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> dict[RangeNode, Any] | None:
+  """The coordinates of the point ``box`` writes at position ``at``.
+
+  An integer ``at`` gives integers, or ``None`` when no point is written there. An expression
+  gives expressions, right wherever ``at`` is a written position.
+  """
+  offset, axes = box
+  exact = isinstance(at, int)
+  rest = at - offset if exact else simplify(alu(ProgramOp.MAXIMUM, at - offset, const(0)), memo)
+  coords = {}
+  for axis, stride, size in axes:
+    coord, rest = rest // abs(stride), rest % abs(stride)
+    if exact and not 0 <= coord < size:
+      return None
+    if not exact:
+      # A larger stride need not be a multiple of the smaller axes' extents.
+      coord = coord % size if size else const(0)
+    coords[axis] = size - 1 - coord if stride < 0 else coord
+  return coords if not exact or rest == 0 else None
 
 
 # --- simplification ---------------------------------------------------------------------------
@@ -358,6 +446,18 @@ def unflat(position: RangeNode, shape: Sequence[int]) -> tuple[RangeNode, ...]:
 
 def from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
   """An exact affine box, a tiled map with recursively compressed inner maps, or a compact table."""
+  if not free:
+    return _from_box(data, free)
+  known = _BOXES.setdefault(free[0], {})
+  key = (data.tobytes(), data.shape, data.dtype.str, free[1:])
+  if (ref := known.get(key)) is not None and (out := ref()) is not None:
+    return out
+  out = _from_box(data, free)
+  known[key] = weakref.ref(out)
+  return out
+
+
+def _from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
   if data.dtype == bool:
     if data.all() or not data.any():
       return const(bool(data.all()), dtypes.bool_)
@@ -400,10 +500,7 @@ def from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
           return mask
         value = from_box(base, (row,)) + (col - lo) * from_box(step, (row,))
         return alu(ProgramOp.SELECT, mask, value, const(0))
-  position = const(0)
-  for r, n in zip(free, data.shape, strict=True):
-    position = position * n + (r - int(bounds(r)[0]))
-  return index(table(np.ascontiguousarray(data).reshape(-1)), simplify(position))
+  return index(table(np.ascontiguousarray(data).reshape(-1)), simplify(box_position(free)))
 
 
 def _tiled(data: np.ndarray, at: RangeNode) -> RangeNode:
@@ -450,14 +547,11 @@ def fold_table(node: RangeNode) -> RangeNode | None:
     return None
   if not free:
     return const(evaluate(node, {}).item(), node.dtype)
-  ordered = tuple(sorted(free, key=lambda r: r.attrs["id"]))
-  lows = [int(bounds(r)[0]) for r in ordered]
-  shape = tuple(int(bounds(r)[1]) + 1 - lo for r, lo in zip(ordered, lows, strict=True))
+  ordered, shape = box_of((node,))
   n = math.prod(shape)
   if n > max(longest, 65536) or n > longest and node.dtype != dtypes.int64:
     return None
-  grid = np.indices(shape, sparse=True)
-  data = np.broadcast_to(evaluate(node, {r: g + lo for r, g, lo in zip(ordered, grid, lows, strict=True)}), shape)
+  (data,) = tabulate((node,), ordered, shape)
   if n > longest and affine(data) is None:
     return None
   if node.dtype not in (dtypes.int64, dtypes.bool_):
@@ -497,13 +591,38 @@ def rebuild(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
   return RangeNode(node.op, args, node.attrs, dtype=node.dtype)
 
 
-def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
-  """``node`` with each node in ``mapping`` replaced by its image, then simplified.
+def replace_ranges(
+  node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, simplify_changed: Callable[[RangeNode], RangeNode] | None = None
+) -> RangeNode:
+  """Replace nodes while leaving the ranges in producer stores bound to those stores.
 
-  A store below ``node`` binds its own ranges, which may be the same nodes, so it is left as is.
+  For piecewise index maps, simplify each change and drop branches made inactive by the mapping.
   """
-  closed = {n: n for n in toposort(node.args, lambda n: () if n.op == RangeOp.STORE else n.args) if n.op == RangeOp.STORE}
-  return simplify(rewrite(node, (), rebuild=rebuild, fixpoint=False, memo={**closed, **mapping}), memo)
+
+  def below(n: RangeNode) -> tuple[RangeNode, ...]:
+    if n.op == RangeOp.STORE and n is not node:
+      return ()
+    if simplify_changed is not None and n.op == ProgramOp.SELECT and (cond := mapping.get(n.args[0])) is not None and is_const(cond):
+      return (n.args[1 if cond.attrs["value"] else 2],)
+    return n.args
+
+  moved = dict(mapping)
+  for n in toposort((node,), below, done=moved):
+    children = below(n)
+    if n.op == ProgramOp.SELECT and len(children) == 1:
+      moved[n] = moved[children[0]]
+    elif n.op == RangeOp.STORE and n is not node:
+      moved[n] = n
+    else:
+      args = tuple(moved[a] for a in children)
+      result = n if args == n.args else rebuild(n, args)
+      moved[n] = simplify_changed(result) if simplify_changed is not None and result is not n else result
+  return moved[node]
+
+
+def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
+  """Replace nodes in a scalar expression, then simplify."""
+  return simplify(replace_ranges(node, mapping), memo)
 
 
 def simplify(node: RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:

@@ -5,36 +5,16 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import replace
+from functools import cache
 
 from ...ad.rules import ELEMENTWISE
 from ...ir.program import ProgramOp
-from ...ir.range import RangeGraph, RangeNode, RangeOp, alu, const, domain_of, length, toposort
-from .symbolic import linear, simplify, substitute
+from ...ir.range import RangeGraph, RangeNode, RangeOp, alu, domain_of, length, map_subgraphs, toposort
+from .symbolic import affine_box, box_coords, scalar_args, simplify, substitute
 
 _EXPENSIVE = frozenset(row.program for row in ELEMENTWISE.values() if row.expensive)
 _MEMORY_COST = 4
 _REGIONS = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
-
-
-def _scalar_args(node: RangeNode) -> tuple[RangeNode, ...]:
-  return node.args[1:] if node.op == RangeOp.INDEX else () if node.op in (RangeOp.STORE, RangeOp.PARAM) else node.args
-
-
-def _box(position: RangeNode, loops: Sequence[RangeNode]) -> tuple[dict[RangeNode, int], int] | None:
-  """An invertible affine box, possibly reversed or gapped between its axes."""
-  terms, offset = linear(position)
-  if set(terms) != set(loops):
-    return None
-  span = 0
-  for rng, stride in sorted(terms.items(), key=lambda pair: abs(pair[1])):
-    size = length(domain_of(rng))
-    if size is None or abs(stride) <= span:
-      return None
-    span += abs(stride) * max(size - 1, 0)
-    if stride < 0:
-      offset += stride * (size - 1)
-  return terms, offset
 
 
 def _pieces(node: RangeNode) -> tuple[RangeNode, list[RangeNode]]:
@@ -50,18 +30,9 @@ def _read(store: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode
   value = None
   for piece in pieces:
     _, written, body, *loops = piece.args
-    box = _box(written, loops)
+    box = affine_box(written, loops)
     assert box is not None
-    terms, offset = box
-    at = simplify(alu(ProgramOp.MAXIMUM, position - offset, const(0)), memo)
-    coords = {}
-    # A larger stride need not be a multiple of the smaller axes' extents.
-    for rng, stride in sorted(terms.items(), key=lambda pair: -abs(pair[1])):
-      size = length(domain_of(rng))
-      assert size is not None
-      coord = at // abs(stride) % size if size else const(0)
-      coords[rng] = size - 1 - coord if stride < 0 else coord
-      at = at % abs(stride)
+    coords = box_coords(box, position, memo)
     moved = substitute(body, coords, memo=memo)
     if value is None:
       value = moved
@@ -72,9 +43,9 @@ def _read(store: RangeNode, position: RangeNode, memo: dict[RangeNode, RangeNode
   return value
 
 
-def _cost(value: RangeNode) -> float:
+def _cost(value: RangeNode, position: RangeNode) -> float:
   cost = 0
-  for node in toposort((value,), lambda n: () if n.op == RangeOp.INDEX else _scalar_args(n)):
+  for node in toposort((value,), scalar_args, done=toposort((position,), scalar_args)):
     if node.op == RangeOp.REDUCE or node.op in _EXPENSIVE or node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
       return math.inf
     if isinstance(node.op, RangeOp):
@@ -90,15 +61,12 @@ def _trips(loops: Sequence[RangeNode]) -> float:
   return math.prod(math.inf if (size := length(domain_of(rng))) is None else size for rng in loops)
 
 
-def inline_stores(stores: Sequence[RangeNode]) -> list[RangeNode]:
+def inline_stores(stores: RangeGraph) -> RangeGraph:
   """Inline inexpensive private stores at their reads, including inside nested control graphs."""
-  graphs: dict[RangeGraph, RangeGraph] = {}
 
+  @cache
   def graph(g: RangeGraph) -> RangeGraph:
-    if g not in graphs:
-      rewritten = run((*g.hoisted, *g.stores))
-      graphs[g] = replace(g, hoisted=tuple(rewritten[: len(g.hoisted)]), stores=tuple(rewritten[len(g.hoisted) :]))
-    return graphs[g]
+    return g.with_roots(run(g.roots))
 
   def run(roots: Sequence[RangeNode]) -> list[RangeNode]:
     order = toposort(roots)
@@ -119,11 +87,11 @@ def inline_stores(stores: Sequence[RangeNode]) -> list[RangeNode]:
           stack.append((node.args[0], loops))
           stack.append((node.args[1], (*loops, *node.args[2:])))
         else:
-          stack.extend((arg, loops) for arg in _scalar_args(node))
+          stack.extend((arg, loops) for arg in scalar_args(node))
 
     memo: dict[RangeNode, RangeNode] = {}
     rewritten: dict[RangeNode, RangeNode] = {}
-    eligible: dict[RangeNode, bool] = {}
+    eligible: set[RangeNode] = set()
     for node in order:
       if node in frozen:
         rewritten[node] = node
@@ -132,29 +100,27 @@ def inline_stores(stores: Sequence[RangeNode]) -> list[RangeNode]:
       attrs = node.attrs
       if node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         attrs = dict(attrs)
-        for key in ("body", "cond"):
-          if attrs.get(key) is not None:
-            attrs[key] = graph(attrs[key])
-        if "branches" in attrs:
-          attrs["branches"] = tuple(graph(g) for g in attrs["branches"])
+        map_subgraphs(attrs, lambda g, _: graph(g))
       result = RangeNode(node.op, args, attrs, dtype=node.dtype)
-      if node.op == RangeOp.STORE:
+      if node.op == RangeOp.STORE and (reads := uses.get(node)) and node not in whole and node not in roots:
         dest, pieces = _pieces(result)
-        reads = uses[node]
-        can = dest.attrs["kind"] == "private" and node not in whole and node not in roots and bool(reads)
-        can = can and all(_box(piece.args[1], piece.args[3:]) is not None for piece in pieces)
+        can = dest.attrs["kind"] == "private" and all(affine_box(piece.args[1], piece.args[3:]) is not None for piece in pieces)
         if can:
-          bodies = [piece.args[2] for piece in pieces]
-          always = all(body.op in (RangeOp.CONST, RangeOp.INDEX) or body.dtype.is_bool for body in bodies)
-          once = len(reads) == 1 and _box(reads[0][1].args[1], reads[0][2]) is not None
-          cost = sum(_cost(body) for body in bodies) + len(pieces) - 1
-          count = sum(_trips(loops) for _, _, loops in reads)
-          stored = sum(_trips(piece.args[3:]) for piece in pieces)
-          can = once or cost < math.inf and (always or cost * max(count - stored, 0) < _MEMORY_COST * (stored + count))
-        eligible[node] = can
-      elif node.op == RangeOp.INDEX and eligible.get(node.args[0], False):
+          once = len(reads) == 1 and affine_box(reads[0][1].args[1], reads[0][2]) is not None
+          if not once:
+            body = pieces[0].args[2]
+            always = len(pieces) == 1 and (body.op in (RangeOp.CONST, RangeOp.INDEX) or body.dtype.is_bool)
+            stored = sum(_trips(piece.args[3:]) for piece in pieces)
+            extra = max(sum(_trips(loops) for _, _, loops in reads) - stored, 0)
+            can = all(
+              (cost := _cost(_read(result, read.args[1], memo), read.args[1])) < math.inf and (always or cost * extra < _MEMORY_COST * stored)
+              for _, read, _ in reads
+            )
+        if can:
+          eligible.add(node)
+      elif node.op == RangeOp.INDEX and node.args[0] in eligible:
         result = _read(args[0], args[1], memo)
       rewritten[node] = result
     return [rewritten[root] for root in roots]
 
-  return run(stores)
+  return graph(stores)

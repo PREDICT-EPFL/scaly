@@ -1,0 +1,17 @@
+diff --git a/src/scaly/passes/range/bufferize.py b/src/scaly/passes/range/bufferize.py
+index b75f887d..23560fab 100644
+--- a/src/scaly/passes/range/bufferize.py
++++ b/src/scaly/passes/range/bufferize.py
+@@ -121,6 +121,12 @@ class _Bufferize:
+         roots += [index, value]
+         writes[buffer := s.args[0].attrs["buffer"]] += 1
+         stored[buffer] = (ProgramNode(s.args[0].op, (index,), s.args[0].attrs, dtype=s.args[0].dtype), value)
++      if not any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] in writes for r in roots for n in p.walk_program(r)):
++        def offset(i):
++          return i.attrs["value"] if i.op == ProgramOp.CONST_INT else i.args[1].attrs["value"] if i.op == ProgramOp.ADD and i.args[1].op == ProgramOp.CONST_INT else -1
++        order_ = sorted(range(len(stores)), key=lambda at: (stores[at].args[0].attrs["buffer"], offset(roots[2 * at])))
++        stores[:] = [stores[at] for at in order_]
++        roots = [r for at in order_ for r in roots[2 * at : 2 * at + 2]]
+       declarations, values_ = schedule_values(roots, self.scalars)
+       untag, memo = [Pattern(ProgramOp.LOAD, lambda n: "version" in n.attrs, lambda n: _version(n, None))], {}
+ 

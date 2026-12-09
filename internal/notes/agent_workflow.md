@@ -210,8 +210,10 @@ model's review for the rest of the lines. Reading less per line is the accepted 
 workflow. It is acceptable for three reasons. Reviewing every small pull request did not stop
 weak tests. The examples were agreed before the code existed. And correctness in the IR,
 differentiation and code generation does not rest on a maintainer reading lines: each example is
-a differential test against NumPy or an unrolled reference, and every such change gets a second
-review that only hunts bugs.
+a differential test against NumPy or an unrolled reference, every such change gets a second
+review that only hunts bugs, and non-mechanical high-risk or multi-issue changes also get a
+big-picture review that checks the diff, emitted C and measurements against the roadmap and
+sibling issues.
 
 The maintainer who agreed the examples reviews the pull request. When the other one reviews, they
 read and agree the examples before the work starts. Either may read the draft pull request and
@@ -275,7 +277,7 @@ They are written for Scaly: they name its checks and its tracker directly, and t
 tools directly, since both maintainers use it. They never name models, because the maintainers use
 different ones.
 
-They name five roles, and each maintainer's private instructions say which model fills each and
+They name six roles, and each maintainer's private instructions say which model fills each and
 at which effort:
 
 | Role | What it does |
@@ -285,6 +287,7 @@ at which effort:
 | The second reviewer for taste | Reviews what the first one wrote |
 | The reviewer for prose | Reviews documentation |
 | The reviewer for bugs | Hunts bugs and edge cases, and adds a review to every high-risk change |
+| The big-picture reviewer | Audits non-mechanical high-risk and multi-issue changes against the roadmap, sibling issues, emitted C and complexity targets |
 
 Each skill still says to use it only when a maintainer or another skill asks for it by name, so
 that an outside contributor's agent never runs into them.

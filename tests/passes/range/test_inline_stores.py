@@ -138,7 +138,7 @@ def test_piecewise_stores_decode_gapped_strides_before_substitution() -> None:
   body = r.alu(ProgramOp.ADD, r.index(data, outer * 6 + inner), r.const(0.5, sc.dtypes.float64))
   filled = r.store(gaps, outer * 7 + inner + 1, body, (outer, inner))
   root = r.store(r.param("y", 21, sc.dtypes.float64, "output"), output, r.index(filled, output), (output,))
-  (rewritten,) = inline_stores((root,))
+  (rewritten,) = inline_stores(r.RangeGraph((), (), (root,))).stores
   assert [n for n in toposort((rewritten,)) if n.op == RangeOp.STORE] == [rewritten]
   expected = np.zeros((3, 7))
   expected[:, 1:] = np.arange(18).reshape(3, 6) * 0.25 + 0.5
@@ -152,7 +152,7 @@ def test_inlining_cost_keeps_repeated_expensive_work_and_fuses_cheap_work() -> N
   for value, kept in ((r.alu(ProgramOp.MUL, loaded, loaded), False), (r.alu(ProgramOp.SIN, loaded), True)):
     staged = r.store(r.param("t", 4, sc.dtypes.float64, "private"), source, value, (source,))
     root = r.store(r.param("y", 8, sc.dtypes.float64, "output"), repeated, r.index(staged, repeated % 4), (repeated,))
-    assert (staged in toposort(inline_stores((root,)))) is kept
+    assert (staged in toposort(inline_stores(r.RangeGraph((), (), (root,))).stores)) is kept
 
 
 def test_a_guarded_read_still_clamps_an_untrusted_position() -> None:
@@ -163,7 +163,7 @@ def test_a_guarded_read_still_clamps_an_untrusted_position() -> None:
   valid = r.alu(ProgramOp.AND, position >= 0, position < 3)
   value = r.alu(ProgramOp.SELECT, valid, r.index(staged, position), r.const(-7.0, sc.dtypes.float64))
   root = r.store(r.param("y", 4, sc.dtypes.float64, "output"), output, value, (output,))
-  (rewritten,) = inline_stores((root,))
+  (rewritten,) = inline_stores(r.RangeGraph((), (), (root,))).stores
   assert [n for n in toposort((rewritten,)) if n.op == RangeOp.STORE] == [rewritten]
   # Evaluation reads both sides of SELECT, just as hoisting the loads would.
   np.testing.assert_array_equal(evaluate(rewritten.args[2], {output: np.arange(4)}), [-7.0, 0.5, 2.5, -7.0])
@@ -224,3 +224,27 @@ def test_the_stage_hessian_matches_the_default_lowering(guard: bool, monkeypatch
   actual = _hessian.__wrapped__(guard)(*inputs)
   for a, e in zip(actual, expected, strict=True):
     np.testing.assert_allclose(a, e, rtol=1e-12, atol=1e-12)
+
+
+def _read_over_rows(staged: RangeNode, size: int, rows: int) -> RangeNode:
+  row, column = r.range_(8, r.Dense(rows)), r.range_(9, r.Dense(size))
+  value = r.alu(ProgramOp.MUL, r.index(staged, column), r.index(r.param("w", rows * size, sc.dtypes.float64, "input"), row * size + column))
+  return r.store(r.param("y", rows * size, sc.dtypes.float64, "output"), row * size + column, value, (row, column))
+
+
+def test_a_store_in_pieces_is_never_inlined_across_a_loop() -> None:
+  first, second = r.range_(1, r.Dense(4)), r.range_(2, r.Dense(4))
+  private = r.param("t", 8, sc.dtypes.float64, "private")
+  head = r.store(private, first, r.index(r.param("a", 4, sc.dtypes.float64, "input"), first), (first,))
+  pieces = r.store(head, second + 4, r.index(r.param("b", 4, sc.dtypes.float64, "input"), second), (second,))
+  (rewritten,) = inline_stores(r.RangeGraph((), (), (_read_over_rows(pieces, 8, 2),))).stores
+  assert pieces in toposort((rewritten,))
+
+
+def test_cheap_work_is_not_recomputed_across_a_large_loop() -> None:
+  source = r.range_(1, r.Dense(8))
+  loaded = r.index(r.param("x", 8, sc.dtypes.float64, "input"), source)
+  value = r.alu(ProgramOp.ADD, r.alu(ProgramOp.MUL, loaded, r.const(2.0, sc.dtypes.float64)), r.const(1.0, sc.dtypes.float64))
+  staged = r.store(r.param("t", 8, sc.dtypes.float64, "private"), source, value, (source,))
+  (rewritten,) = inline_stores(r.RangeGraph((), (), (_read_over_rows(staged, 8, 16),))).stores
+  assert staged in toposort((rewritten,))

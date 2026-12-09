@@ -1,0 +1,18 @@
+2026-12-05T14:08:32+01:00
+29.84 27.17 25.74 48/2798 3886920
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to main/sweep/unbumpercars/unbumpercars.csv
+26.44 26.94 25.79 26/2109 3890749
+2026-12-05T14:09:48+01:00
+26.44 26.94 25.79 24/2111 3890753
+[repeat 1/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 4/5 unbumpercars] size=8 backend=scaly ... ok
+[repeat 5/5 unbumpercars] size=8 backend=scaly ... ok
+Results written to branch/sweep/unbumpercars/unbumpercars.csv
+23.90 25.94 25.55 22/2349 3900782

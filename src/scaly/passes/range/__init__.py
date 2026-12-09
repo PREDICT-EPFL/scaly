@@ -2,14 +2,15 @@
 
 Internal: nothing public calls it, and tests reach it with ``pytest --range-ir``. A function's
 normalized expressions become Range IR stores (``rangeify``), inexpensive private stores are
-substituted at their reads (``inline_stores``), each range is vectorized, scalarized or looped
-(``schedule``), scalarized ranges are written out (``expand_unroll``), the stores become one program
-procedure (``bufferize``), and the program passes that prepare C finish it.
+substituted at their reads (``inline_stores``), small and sparse ranges are written out (``scalarize``),
+remaining ranges are scheduled (``schedule``), and the stores become a program procedure (``bufferize``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
+from functools import cache
 from typing import Literal
 
 from ...function.concrete import ConcreteFunction
@@ -18,7 +19,7 @@ from ...function.model import Function, as_concrete
 from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.program_spec import verify_program
-from ...ir.range import RangeNode
+from ...ir.range import RangeGraph, RangeNode
 from ...ir.support import Support
 from ...utils.names import c_ident
 from ...ir.range_spec import spec_expanded, verify_range
@@ -26,16 +27,16 @@ from ..lowering.ctx import ExprObserver, _function_names, _normalize_function, w
 from ..program import ProgramObserver
 from ..program._common import prune_procedures
 from ..program.coalesce_stores import coalesce_stores
+from ..program.fold_reorders import fold_reorders as fold_program_reorders
 from ..program.hoist_reciprocals import hoist_reciprocals
 from ..program.name_products import name_products
 from ..program.pack_masks import pack_masks
 from ..program.pack_workspace import pack_workspace
 from ..program.vector import LaneBuilder
 from ..program.prepare_scalar import prepare_scalar_expressions
-from ..program.scalarize import _fold_reorders
 from .bufferize import bufferize
-from .expand import expand_unroll
-from .rangeify import Unsupported, rangeify
+from .scalarize import scalarize
+from .rangeify import Graphs, Unsupported, rangeify
 from .inline_stores import inline_stores
 from .schedule import ScheduleTarget, schedule
 
@@ -55,9 +56,10 @@ def lower_function_range(
   """Lower ``fun`` into a verified ``PROGRAM`` through Range IR, as ``lower_function`` does by default.
 
   ``observe_range`` sees the stores after each Range IR pass, under the pass's name.
-  ``vector_width`` and ``frame_budget`` describe the target ``schedule`` chooses for. ``fold_reorders`` permits the renderer to fold callee boundary reorders.
+  ``vector_width`` guides scheduling and ``frame_budget`` caps stack storage.
+  ``fold_reorders`` folds callee boundary reorders into scalar accesses.
   """
-  target = ScheduleTarget(vector_width=vector_width, frame_budget=frame_budget)
+  target = ScheduleTarget(vector_width=vector_width)
   fun = as_concrete(fun)
   names, symbols, residuals, _ = _function_names(fun, reserved_names)
   procs = []
@@ -67,6 +69,13 @@ def lower_function_range(
   lowered: set[str] = set()
   functions = {symbol: (fn, None) for fn, symbol in symbols.items() if not isinstance(fn, _Extern)}
   variants: dict[ConcreteFunction, dict[tuple[Support, ...], str]] = {}
+  nested: Graphs = {}
+  templates: dict[str, RangeGraph] = {}
+  contexts = {}
+
+  @cache
+  def normalize(fn: ConcreteFunction) -> ConcreteFunction:
+    return _normalize_function(fn, residuals=fn in residuals)
 
   def specialize(callee: ConcreteFunction, arguments: tuple[Support, ...]) -> str:
     arguments = tuple(
@@ -82,12 +91,11 @@ def lower_function_range(
       functions[cache[arguments]] = callee, arguments
     return cache[arguments]
 
-  def lower(original: ConcreteFunction, arguments: tuple[Support, ...] | None = None, symbol: str | None = None) -> None:
-    symbol = symbols[original] if symbol is None else symbol
-    if symbol in lowered:
-      return
-    lowered.add(symbol)
-    normalized = _normalize_function(original, residuals=original in residuals)
+  def template(symbol: str) -> RangeGraph:
+    if symbol in templates:
+      return templates[symbol]
+    original, arguments = functions[symbol]
+    normalized = normalize(original)
     if observe_expr is not None:
       observe_expr("normalized", normalized)
     scope = names.child()
@@ -97,7 +105,7 @@ def lower_function_range(
       p.buffer(name, e.type.dtype, e.type.storage_shape or (1,))
       for name, e in zip((*inputs, *outputs), (*normalized.inputs, *normalized.outputs), strict=True)
     ]
-    stores = rangeify(
+    graph = rangeify(
       normalized,
       inputs,
       outputs,
@@ -107,28 +115,38 @@ def lower_function_range(
       scalarize=original is not fun or normalized._effective_lowering == "scalar",
       argument_support=arguments,
       specialize=specialize,
+      graphs=nested,
+      normalize=normalize,
     )
-    stores = [RangeNode(s.op, s.args, {**s.attrs, "auto_scalarize": original is not fun}, dtype=s.dtype) for s in stores]
+    graph = replace(graph, auto_scalarize=original is not fun)
+    for name, run in (
+      ("rangeify", lambda g: g),
+      ("inline_stores", inline_stores),
+      ("scalarize", lambda g: scalarize(g, target, templates=template)),
+    ):
+      graph = run(graph)
+      if observe_range is not None and original is fun:
+        observe_range(name, graph.stores)
+      verify_range(graph, spec_expanded if name == "scalarize" else None)
+    templates[symbol] = graph
+    contexts[symbol] = normalized, scope, params
+    return graph
+
+  def lower(symbol: str) -> None:
+    original, _ = functions[symbol]
+    if symbol in lowered:
+      return
+    lowered.add(symbol)
+    graph = template(symbol)
+    normalized, scope, params = contexts[symbol]
+    graph = schedule(graph, target, names=scope, templates=template)
     if observe_range is not None and original is fun:
-      observe_range("rangeify", stores)
-    verify_range(stores)
-    stores = inline_stores(stores)
-    if observe_range is not None and original is fun:
-      observe_range("inline_stores", stores)
-    verify_range(stores)
-    stores = schedule(stores, target, names=scope)
-    if observe_range is not None and original is fun:
-      observe_range("schedule", stores)
-    verify_range(stores)
-    stores = expand_unroll(stores)
-    if observe_range is not None and original is fun:
-      observe_range("expand_unroll", stores)
-    verify_range(stores, spec_expanded)
-    body = bufferize(stores, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes)
+      observe_range("schedule", graph.stores)
+    verify_range(graph, spec_expanded)
+    body = bufferize(graph.stores, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes)
     for stmt in walk_program(p.block(*body)):
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
-        callee, arguments = functions[stmt.attrs["callee"]]
-        lower(callee, arguments, stmt.attrs["callee"])
+        lower(stmt.attrs["callee"])
     proc = p.proc(symbol, params, body)
     procs.append(
       ProgramNode(
@@ -136,14 +154,10 @@ def lower_function_range(
         proc.args,
         {
           **proc.attrs,
-          "input_count": len(inputs),
+          "input_count": len(graph.inputs),
           "lowering": normalized._effective_lowering,
           "scalarize_mode": "disabled",
-          **(
-            {"scalarized": True}
-            if all(n.op in {ProgramOp.STORE, ProgramOp.ASSIGN} for n in body) and (normalized._effective_lowering == "scalar" or original is not fun)
-            else {}
-          ),
+          **({"scalarized": True} if graph.scalar_kernel and all(n.op in {ProgramOp.STORE, ProgramOp.ASSIGN} for n in body) else {}),
           **({"noinline": True} if original.role == "forward" else {}),
           **({"fold_reorders": True} if original is fun and fold_reorders else {}),
         },
@@ -151,17 +165,15 @@ def lower_function_range(
       )
     )
 
-  lower(fun)
+  lower(symbols[fun])
   prog = p.program(procs)
   if procs and procs[-1].attrs.get("fold_reorders"):
-    # Move this helper when https://github.com/PREDICT-EPFL/scaly/issues/562 retires scalarize.py.
-    root, specialized = _fold_reorders(
-      procs[-1], {pr.attrs["name"]: pr for pr in procs}, {pr.attrs["name"] for pr in procs if pr.attrs.get("scalarized")}, names
-    )
+    root, specialized = fold_program_reorders(procs, {pr.attrs["name"] for pr in procs if pr.attrs.get("scalarized")}, names)
     prog = p.program([*procs[:-1], *specialized, root])
     cleaned = []
     for pr in prog.args:
       referenced = {n.attrs["buffer"] for n in walk_program(pr) if n.op == ProgramOp.VIEW}
+      referenced |= {a.attrs["name"] for n in walk_program(pr) if n.op == ProgramOp.CALL for a in n.args if a.op == ProgramOp.BUFFER}
       args = tuple(n for n in pr.args if n.op != ProgramOp.BUFFER or "values" not in n.attrs or n.attrs["name"] in referenced)
       cleaned.append(ProgramNode(pr.op, args, pr.attrs, dtype=pr.dtype))
     prog = p.program(cleaned)

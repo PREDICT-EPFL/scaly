@@ -183,16 +183,40 @@ def carry_reuse(
   ``inner(loop, trajectories)`` gives the carries an inner loop proves in place, without it an inner
   loop ends a chain. Such a loop is a link when it threads the carry through one of those carries.
   """
+  chains = carry_chains(fun, n_carry, length, index, excluded, inner)
+  return {k: chain for k, chain in chains.items() if not isinstance(chain, str)}
+
+
+def carry_chains(
+  fun: ConcreteFunction,
+  n_carry: int,
+  length: int,
+  index: bool,
+  excluded: set[int],
+  inner: Callable[[Expr, set[int]], frozenset[int]] | None = None,
+  *,
+  fill: bool = False,
+  sparse: bool = False,
+) -> dict[int, tuple[Expr, ...] | str]:
+  """``carry_reuse``'s chains, with why each carry it cannot prove is not reused in their place.
+
+  ``fill`` lets a ``fill``-mode scatter be a link, for a lowering that drops its out-of-range updates in place.
+  ``sparse`` admits sparse carries for a lowering that uses the same stored order throughout a chain.
+  """
   nodes = tuple(fun.nodes)
   batches: dict[int, np.ndarray] | None = None
-  proved: dict[int, tuple[Expr, ...]] = {}
+  proved: dict[int, tuple[Expr, ...] | str] = {}
   for k in range(n_carry):
-    if k in excluded or fun.inputs[k].type.pattern is not None:
+    if k in excluded:
+      proved[k] = "its trajectory is used"
+      continue
+    if not sparse and fun.inputs[k].type.pattern is not None:
+      proved[k] = "it is sparse"
       continue
     chain: list[Expr] = []
     current = fun.outputs[k]
     while True:
-      if current.op == ExprOp.SCATTER and current.attrs["mode"] != "fill" and current.type.pattern is None:
+      if current.op == ExprOp.SCATTER and (fill or current.attrs["mode"] != "fill") and current.type.pattern is None:
         chain.append(current)
         current = current.args[0]
       elif (
@@ -206,14 +230,15 @@ def carry_reuse(
       else:
         break
     if current is not fun.inputs[k]:
+      proved[k] = "its update is not a chain of scatters and in-place loops on it"
       continue
     chain.reverse()
     versions = {current}
-    safe = True
+    proved[k] = tuple(chain)
     for link in chain:
       if link.op == ExprOp.LOOP:
         if not _safe_loop_link(nodes, link, versions, tuple(fun.outputs)):
-          safe = False
+          proved[k] = "a value it had before an inner loop is read after it"
           break
         versions.add(link)
         continue
@@ -222,11 +247,9 @@ def carry_reuse(
         if batches is None:
           batches = index_batches(nodes, length, fun.inputs[n_carry] if index else None)
       if not _safe_link(nodes, link, versions, tuple(fun.outputs), batches or {}, length):
-        safe = False
+        proved[k] = "a value it had before a scatter may be read after it"
         break
       versions.add(link)
-    if safe:
-      proved[k] = tuple(chain)
   return proved
 
 

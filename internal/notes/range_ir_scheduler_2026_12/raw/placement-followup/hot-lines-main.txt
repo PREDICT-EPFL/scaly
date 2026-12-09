@@ -1,0 +1,47 @@
+657   for (long long i_t24_block = 0; i_t24_block < 32; ++i_t24_block) {
+658     double acc_t24 = 0.0;
+659     double acc_t24_2 = 0.0;
+660     double acc_t24_3 = 0.0;
+661     double acc_t24_4 = 0.0;
+662     for (long long k_t24 = 0; k_t24 < 256; ++k_t24) {
+663       acc_t24 = (acc_t24 + (pw[(1796 + (((i_t24_block * 4) * 256) + k_t24))] * s2[k_t24]));
+664       acc_t24_2 = (acc_t24_2 + (pw[(1796 + ((((i_t24_block * 4) + 1) * 256) + k_t24))] * s2[k_t24]));
+665       acc_t24_3 = (acc_t24_3 + (pw[(1796 + ((((i_t24_block * 4) + 2) * 256) + k_t24))] * s2[k_t24]));
+666       acc_t24_4 = (acc_t24_4 + (pw[(1796 + ((((i_t24_block * 4) + 3) * 256) + k_t24))] * s2[k_t24]));
+1605   for (long long lane_i_t23 = 0; lane_i_t23 < 256; lane_i_t23 += 1) {
+1606     int64_t lane_v3_3 = (lane_i_t23 % 128);
+1607     lanes_8_8_8_8_vec l_63 = *(const lanes_8_8_8_8_vec_mem*)(&s19[((lane_i_t23 * SCALY_WIDTH_8_8_8_8) + 0)]);
+1608     lanes_8_8_8_8_vec lane_v4_3 = l_63;
+1609     lanes_8_8_8_8_vec l_64 = *(const lanes_8_8_8_8_vec_mem*)(&s14[((lane_v3_3 * SCALY_WIDTH_8_8_8_8) + 0)]);
+1610     lanes_8_8_8_8_vec lane_v5_3 = l_64;
+1611     lanes_8_8_8_8_vec b_24;
+1612     for (int k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) b_24[k] = 2.0;
+1613     lanes_8_8_8_8_vec l_65 = *(const lanes_8_8_8_8_vec_mem*)(&s15[((lane_v3_3 * SCALY_WIDTH_8_8_8_8) + 0)]);
+1614     lanes_8_8_8_8_vec l_66 = *(const lanes_8_8_8_8_vec_mem*)(&s9[((lane_v3_3 * SCALY_WIDTH_8_8_8_8) + 0)]);
+1615     lanes_8_8_8_8_vec l_67 = *(const lanes_8_8_8_8_vec_mem*)(&s17[((lane_v3_3 * SCALY_WIDTH_8_8_8_8) + 0)]);
+1616     lanes_8_8_8_8_vec l_68 = *(const lanes_8_8_8_8_vec_mem*)(&s13[((lane_v3_3 * SCALY_WIDTH_8_8_8_8) + 0)]);
+1617     lanes_8_8_8_8_vec l_69 = *(const lanes_8_8_8_8_vec_mem*)(&s12[((lane_v3_3 * SCALY_WIDTH_8_8_8_8) + 0)]);
+1618     *(lanes_8_8_8_8_vec_mem*)(&s20[(((lane_i_t23 * SCALY_WIDTH_8_8_8_8) + 0)) + 0]) = (b_24 * ((l_65 * lane_v4_3) - ((l_66 * ((lane_v5_3 * (lane_v5_3 * (l_67 * lane_v4_3))) / l_68)) * l_69)));
+1619   }
+1625   for (long long lane_i_t24_0 = 0; lane_i_t24_0 < 2; lane_i_t24_0 += 1) {
+1626     for (long long lane_k_t24 = 0; lane_k_t24 < 128; lane_k_t24 += 1) {
+1627       for (long long lane_i_t24 = 0; lane_i_t24 < 256; lane_i_t24 += 1) {
+1628         int64_t lane_v6_3 = ((lane_i_t24_0 * 256) + lane_i_t24);
+1629         lanes_8_8_8_8_vec l_70 = *(const lanes_8_8_8_8_vec_mem*)(&s13[((lane_v6_3 * SCALY_WIDTH_8_8_8_8) + 0)]);
+1630         lanes_8_8_8_8_vec l_71 = *(const lanes_8_8_8_8_vec_mem*)(&s20[((((lane_i_t24_0 * 128) + lane_k_t24) * SCALY_WIDTH_8_8_8_8) + 0)]);
+1631         double l_72s[SCALY_WIDTH_8_8_8_8];
+1632         for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) l_72s[k] = pw[(0 + (1796 + ((lane_k_t24 * 256) + lane_i_t24)))];
+1633         lanes_8_8_8_8_vec l_72 = *(const lanes_8_8_8_8_vec_mem*)l_72s;
+1634         *(lanes_8_8_8_8_vec_mem*)(&s13[(((lane_v6_3 * SCALY_WIDTH_8_8_8_8) + 0)) + 0]) = (l_70 + (l_71 * l_72));
+1635       }
+1636     }
+1637   }
+1650   for (long long lane_k_t26 = 0; lane_k_t26 < 128; lane_k_t26 += 1) {
+1651     for (long long lane_i_t26 = 0; lane_i_t26 < 256; lane_i_t26 += 1) {
+1652       lanes_8_8_8_8_vec l_76 = *(const lanes_8_8_8_8_vec_mem*)(&s9[((lane_i_t26 * SCALY_WIDTH_8_8_8_8) + 0)]);
+1653       lanes_8_8_8_8_vec l_77 = *(const lanes_8_8_8_8_vec_mem*)(&s17[((lane_k_t26 * SCALY_WIDTH_8_8_8_8) + 0)]);
+1654       double l_78s[SCALY_WIDTH_8_8_8_8];
+1655       for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) l_78s[k] = pw[(0 + (1796 + ((lane_k_t26 * 256) + lane_i_t26)))];
+1656       lanes_8_8_8_8_vec l_78 = *(const lanes_8_8_8_8_vec_mem*)l_78s;
+1657       *(lanes_8_8_8_8_vec_mem*)(&s9[(((lane_i_t26 * SCALY_WIDTH_8_8_8_8) + 0)) + 0]) = (l_76 + (l_77 * l_78));
+1658     }

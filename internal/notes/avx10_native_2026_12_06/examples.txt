@@ -1,0 +1,6 @@
+gcc (gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0): flags '-march=x86-64-v3 -mtune=native', 0 macros, exit 0, 4 lanes; SCALY_AVX512=1: flags and lanes '-march=native 8'
+clang (Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)): flags '-march=x86-64-v3 -mtune=native', 0 macros, exit 0, 4 lanes; SCALY_AVX512=1: flags and lanes '-march=native 8'
+gcc (x86_64-conda-linux-gnu-gcc (conda-forge gcc 14.3.0-20) 14.3.0): flags '-march=x86-64-v3 -mtune=native', 0 macros, exit 0, 4 lanes; SCALY_AVX512=1: flags and lanes '-march=native 8'
+clang (Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)): flags '-march=x86-64-v3 -mtune=native', 0 macros, exit 0, 4 lanes; SCALY_AVX512=1: flags and lanes '-march=native 8'
+gcc (x86_64-conda-linux-gnu-gcc (conda-forge gcc 15.2.0-20) 15.2.0): flags '-march=x86-64-v3 -mtune=native', 0 macros, exit 0, 4 lanes; SCALY_AVX512=1: flags and lanes '-march=native 8'
+clang (Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)): flags '-march=x86-64-v3 -mtune=native', 0 macros, exit 0, 4 lanes; SCALY_AVX512=1: flags and lanes '-march=native 8'

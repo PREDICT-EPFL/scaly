@@ -19,7 +19,7 @@ from scaly.ir.text import render_range_assembly
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.range import lower_function_range
 
-_PLACE = np.array([0, 4, 7, 4, 15, 19])
+_PLACE = np.array([4, 0, *[4] * 8, 19, 15])
 _READ = np.array([0, 4, 15])
 _PATTERN = CanonicalPattern((3, 3), (0, 0, 1, 2, 2), (0, 2, 1, 0, 2))
 _SPARSE = TensorType((3, 3), dtypes.float64, pattern=_PATTERN)
@@ -38,7 +38,7 @@ def _two_slices(x):
 _FUNCTIONS = {
   "slice_copy": lambda: sc.function(sc.arg("a", (7, 27)), name="slice_copy")(lambda a: a[:, 9:18].block()),
   "bcast_mul": lambda: sc.function(sc.arg("a", (7, 9)), sc.arg("b", (7, 1)), name="bcast_mul")(lambda a, b: (a * b).block()),
-  "gather_scatter_fused": lambda: sc.function(sc.arg("v", 6), name="gather_scatter_fused")(_fused),
+  "gather_scatter_fused": lambda: sc.function(sc.arg("v", 12), name="gather_scatter_fused")(_fused),
   "csr_to_csc": lambda: sc.function(sc.arg("x", _SPARSE, layout="csr"), outputs=sc.arg("y", _SPARSE, layout="csc"), name="csr_to_csc")(
     lambda x: (2.0 * x.sin().tanh()).block()
   ),
@@ -69,7 +69,7 @@ def test_a_slice_copy_is_one_store_over_two_ranges() -> None:
     ("bcast_mul", ("%a: param<63xfloat64, input>, %b: param<7xfloat64, input>", "range.mul(range.index %a[", "over (%r0, %r1) : float64")),
     (
       "gather_scatter_fused",
-      ("range.const dense<[", "range.range compressed<[0, 1, 3, 4]>(%r0) {axis=reduce}", "range.reduce add(0.0, ", "range.mul(2.0, %"),
+      ("range.const dense<[", "range.range compressed<[ 0,  1, 10, 11]>(%r0) {axis=reduce}", "range.reduce add(0.0, ", "range.mul(2.0, %"),
     ),
     ("csr_to_csc", ("range.range slot<csc, pattern<3x3 nnz=5 digest=", "range.tanh(range.sin(range.index %x[")),
     ("two_slices", ("%t = range.param : param<10xfloat64, private>", "= range.store %t[", "= range.store %0[", "range.index %1[")),

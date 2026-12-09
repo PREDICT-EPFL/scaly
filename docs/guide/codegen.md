@@ -135,6 +135,12 @@ it on Linux and macOS, as [Installation](installation.md#compiler-selection)
 explains. With the `zig-bin` package, `uv run zig cc` takes the place of `cc` in
 these commands.
 
+Clang 17 and 18, the Clang of Ubuntu 24.04 among them, miscompile some generated
+code when they vectorize straight-line code. Add `-fno-slp-vectorize` after the
+optimization level when compiling exported files with them, as Scaly does for its
+own builds: `clang-18 -O2 -fno-slp-vectorize` in place of `cc -O2` above. With
+`clang-cl`, write it as `/clang:-fno-slp-vectorize`.
+
 ### The pointer entry
 
 The typed entry expects pointers to the structs in the header. To pass
@@ -686,10 +692,15 @@ C compilation time. Partial groups use guarded stores, and input and output
 arrays need no extra padding. Workspace capacity supports up to eight lanes,
 so changing the lane selection does not change the header's workspace size.
 
-`cpu="native"` selects `-march=native -mno-avx512f` on x86 or `-mcpu=native` on AArch64.
-AVX-512 stays off because GCC's AVX-512 code computed wrong values on AMD Zen 4 processors.
-`SCALY_AVX512=1` turns it back on for `native`, and `x86-64-v4` always includes it. Use them only
-on a processor known to run AVX-512 correctly.
+`cpu="native"` selects `-mcpu=native` on AArch64. On x86-64, it enables
+AVX-512 by default only on allowlisted native 512-bit processors and keeps it
+off on AMD Zen 4 (where GCC's AVX-512 code computed wrong values), 256-bit-split
+and clock-throttling AVX-512 parts, and QEMU software emulation. `SCALY_AVX512=1`
+forces AVX-512 on and `SCALY_AVX512=0` forces it off for `native`, while
+`x86-64-v4` always includes it. Set `SCALY_AVX512=1` or choose `x86-64-v4` only
+on a processor known to run AVX-512 correctly. See
+[environment variables](env_vars.md#compiler-selection-and-optimization) for the
+allowlist and exact compiler flags, including the AVX10 handling.
 The other named targets are `x86-64-v3`, `x86-64-v4`, and `apple-m4`.
 `module.recipe.cpu_flags` gives their matching flags.
 

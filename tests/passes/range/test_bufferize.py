@@ -1,0 +1,818 @@
+"""Range IR bufferization of #561's examples: results written into their destinations and carries updated in place."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+import numpy as np
+import pytest
+
+import scaly as sc
+from scaly.ir.expr import _scatter_zero
+from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.types import CanonicalPattern
+from scaly.passes.lowering import LoweringError, main_proc
+from scaly.passes.range import lower_function_range
+from tests.passes.range.counting import executed
+from tests.passes.range.test_rangeify import needs_cc
+
+_I64 = sc.TensorType((), sc.dtypes.int64)
+_DIAGONAL = CanonicalPattern((32, 32), tuple(range(32)), tuple(range(32)))
+
+
+def _privates(prog: ProgramNode) -> list[ProgramNode]:
+  return [n for n in walk_program(main_proc(prog)) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"]
+
+
+@sc.function(sc.arg("x", 32), outputs=sc.arg("y", 32), name="stage")
+def stage(x):
+  return (x * x + 1.0).sin().block()
+
+
+@sc.function(sc.arg("x", 32), outputs=sc.arg("y", 32), name="other")
+def other(x):
+  return (x + 2.0).cos().block()
+
+
+@sc.function(sc.arg("x", 32), outputs=sc.arg("y", 32), name="third")
+def third(x):
+  return (x * 3.0).exp().block()
+
+
+@sc.function(sc.arg("x", 32), outputs=sc.arg("d", sc.TensorType((32, 32), pattern=_DIAGONAL)), name="diagonal")
+def diagonal(x):
+  return sc.pack(stage(x), _DIAGONAL)
+
+
+def _np_stage(x):
+  return np.sin(x * x + 1.0)
+
+
+def _np_other(x):
+  return np.cos(x + 2.0)
+
+
+@sc.function(sc.arg("z", (8, 32)), name="viewed_vmap")
+def viewed_vmap(z):
+  return sc.vmap(stage, 8)(z)
+
+
+@sc.function(sc.arg("x", 32), name="viewed_reshape")
+def viewed_reshape(x):
+  return stage(x).reshape((4, 8))
+
+
+@sc.function(sc.arg("x", 32), name="viewed_slice")
+def viewed_slice(x):
+  return sc.concat([stage(x), other(x), third(x)])[32:96]
+
+
+@sc.function(sc.arg("x", 32), name="viewed_concat")
+def viewed_concat(x):
+  return sc.concat([stage(x), other(x)])
+
+
+@sc.function(sc.arg("x", 32), name="viewed_stack")
+def viewed_stack(x):
+  return sc.stack([stage(x), other(x)])
+
+
+@sc.function(sc.arg("x", 32), name="viewed_pack")
+def viewed_pack(x):
+  return sc.pack(stage(x), _DIAGONAL)
+
+
+@sc.function(sc.arg("x", 32), name="viewed_values")
+def viewed_values(x):
+  return sc.concat([sc.values(diagonal(x)), other(x)])
+
+
+@sc.function(sc.arg("s", sc.TensorType((), sc.dtypes.bool_)), sc.arg("x", 32), name="viewed_cond")
+def viewed_cond(s, x):
+  return sc.concat([sc.cond(s, (other, stage), x), other(x)])
+
+
+_VIEWS = {
+  "vmap": (viewed_vmap, lambda z: _np_stage(z)),
+  "reshape": (viewed_reshape, lambda x: _np_stage(x).reshape(4, 8)),
+  "slice": (viewed_slice, lambda x: np.concatenate([_np_other(x), np.exp(x * 3.0)])),
+  "concat": (viewed_concat, lambda x: np.concatenate([_np_stage(x), _np_other(x)])),
+  "stack": (viewed_stack, lambda x: np.stack([_np_stage(x), _np_other(x)])),
+  "pack": (viewed_pack, lambda x: np.diag(_np_stage(x))),
+  "values": (viewed_values, lambda x: np.concatenate([_np_stage(x), _np_other(x)])),
+  "cond": (viewed_cond, lambda x: np.concatenate([_np_stage(x), _np_other(x)])),
+}
+
+
+@needs_cc
+@pytest.mark.parametrize("vector_width", [1, 4])
+@pytest.mark.parametrize("name", _VIEWS)
+def test_a_stored_result_is_written_into_its_output_view(name: str, vector_width: Literal[1, 4], range_ir) -> None:
+  fn, reference = _VIEWS[name]
+  prog = lower_function_range(fn, vector_width=vector_width)
+  assert _privates(prog) == []
+  # Vector helpers run a group of lanes per store, so only the scalar build counts stores.
+  if name != "cond" and vector_width == 1:
+    root = main_proc(prog)
+    outputs = [n for n in root.args if n.op == ProgramOp.BUFFER][root.attrs["input_count"] :]
+    assert executed(prog)[ProgramOp.STORE] == sum(int(np.prod(n.attrs["shape"])) for n in outputs)
+  rng = np.random.default_rng(561)
+  x = rng.normal(size=(8, 32) if name == "vmap" else 32)
+  args = (np.array(True), x) if name == "cond" else (x,)
+  result = fn(*args)
+  np.testing.assert_allclose(result.toarray() if hasattr(result, "toarray") else result, reference(x), rtol=1e-14)
+
+
+_SIZE = 100_000
+
+
+def _bump(update: str) -> sc.Function:
+  @sc.function(sc.arg("carry", _SIZE), sc.arg("k", _I64), name=f"bump_{update}")
+  def bump(carry, k):
+    at = sc.const(np.array([0, 7])) if update == "static" else sc.stack([k, k + 7])
+    return sc.index_set(carry, at, sc.const(np.full(2, 3.0))) if update == "set" else sc.index_add(carry, at, sc.const(np.ones(2)))
+
+  return bump
+
+
+def _scanned(update: str, calls: int = 1) -> sc.Function:
+  bump = _bump(update)
+
+  @sc.function(sc.arg("initial", _SIZE), sc.arg("ks", sc.TensorType((50,), sc.dtypes.int64)), name=f"scanned_{update}_{calls}")
+  def scanned(initial, ks):
+    carry = initial
+    for _ in range(calls):
+      carry = sc.scan(bump, carry, (ks,), length=50, in_place=(0,))[0]
+    return carry
+
+  return scanned
+
+
+def _np_scanned(update: str, initial: np.ndarray, ks: np.ndarray, calls: int = 1) -> np.ndarray:
+  carry = initial.copy()
+  for _ in range(calls):
+    for k in ks:
+      for at in (0, 7) if update == "static" else (k, k + 7):
+        if 0 <= at < _SIZE:
+          carry[at] = 3.0 if update == "set" else carry[at] + 1.0
+  return carry
+
+
+@needs_cc
+@pytest.mark.parametrize("update", ["add", "set", "static"])
+def test_a_fill_mode_update_runs_in_place_and_matches_numpy(update: str, range_ir) -> None:
+  fn = _scanned(update)
+  # One copy of the initial value into the result, then two writes per step.
+  assert executed(lower_function_range(fn))[ProgramOp.STORE] <= _SIZE + 50 * 4
+  rng = np.random.default_rng(376)
+  initial = rng.normal(size=_SIZE)
+  ks = np.concatenate([rng.integers(0, _SIZE - 7, size=44), [-7, -3, _SIZE - 7, _SIZE - 1, _SIZE, -100]]).astype(np.int64)
+  np.testing.assert_array_equal(fn(initial, ks), _np_scanned(update, initial, ks))
+
+
+_I3 = sc.TensorType((3,), sc.dtypes.int64)
+
+
+@sc.function(sc.arg("carry", 5), sc.arg("at", sc.TensorType((5,), sc.dtypes.int64)), name="read_values")
+def read_values(carry, at):
+  return sc.index_set(carry, at, carry + 1.0)
+
+
+@sc.function(sc.arg("carry", _I3), name="read_indices")
+def read_indices(carry):
+  return sc.index_set(carry, carry + 1, sc.const(np.array([1, 2, 2])))
+
+
+@sc.function(sc.arg("carry", 4), sc.arg("i", _I64), sc.arg("at", _I3), name="read_earlier")
+def read_earlier(carry, i, at):
+  first = sc.index_set(carry, i, 7.0)
+  return sc.index_set(first, at, sc.gather(carry, [1, 2, 3]))
+
+
+@sc.function(sc.arg("x", 5), sc.arg("at", sc.TensorType((5,), sc.dtypes.int64)), name="scan_read_values")
+def scan_read_values(x, at):
+  return sc.scan(read_values, x, (sc.broadcast(at),), length=2)[0]
+
+
+@sc.function(sc.arg("x", _I3), name="scan_read_indices")
+def scan_read_indices(x):
+  return sc.scan(read_indices, x, length=1)[0]
+
+
+@sc.function(sc.arg("x", 4), sc.arg("at", _I3), name="scan_read_earlier")
+def scan_read_earlier(x, at):
+  return sc.scan(read_earlier, x, (sc.broadcast(at),), length=1, index=True)[0]
+
+
+@needs_cc
+@pytest.mark.parametrize(
+  ("fn", "args", "expected"),
+  [
+    (scan_read_values, (np.arange(1.0, 6.0), np.array([1, 2, 3, 4, 0])), [6.0, 7.0, 3.0, 4.0, 5.0]),
+    (scan_read_indices, (np.array([0, 0, 1]),), [0, 2, 2]),
+    (scan_read_earlier, (np.arange(4.0), np.array([2, 3, 1])), [7.0, 3.0, 1.0, 2.0]),
+  ],
+  ids=["values", "indices", "earlier"],
+)
+def test_a_scatter_reading_its_carry_sees_the_values_before_it(fn: sc.Function, args: tuple, expected: list, range_ir) -> None:
+  np.testing.assert_array_equal(fn(*args), expected)
+
+
+@needs_cc
+@pytest.mark.parametrize("case", ["private_alias", "carry", "scatter_sum"])
+def test_deferred_reads_keep_the_value_before_an_indexed_write(case: str, range_ir) -> None:
+  def update(carry, alias=False):
+    old = sc.gather(carry, [0])
+    base = carry.reshape((2, 2)) if alias else carry
+    first = sc.scatter(base, [0], old + 1, combine="set")
+    return sc.scatter(first.reshape((4,)), [1], old + 2, combine="set")
+
+  @sc.function(sc.arg("carry", 4), name="shared_before_update")
+  def stage(carry):
+    return update(carry)
+
+  @sc.function(sc.arg("x", 4), name=f"read_before_update_{case}")
+  def fn(x):
+    if case == "carry":
+      return sc.scan(stage, x, length=1, in_place=(0,))[0].block()
+    if case == "scatter_sum":
+      base = x + 1
+      first = _scatter_zero(base, [1, 0, 3, 2], 4)
+      updated = sc.scatter(base, [0], sc.const([99.0]), combine="set")
+      return first + _scatter_zero(updated.sum().reshape((1,)), [0], 4)
+    return update(x + 1, alias=True)
+
+  x = np.arange(4.0)
+  before = x if case == "carry" else x + 1
+  expected = before.copy()
+  if case == "scatter_sum":
+    expected = before[[1, 0, 3, 2]]
+    expected[0] += 99 + before[1:].sum()
+  else:
+    expected[[0, 1]] = before[0] + np.array([1, 2])
+  np.testing.assert_array_equal(fn(x), expected)
+  np.testing.assert_array_equal(x, np.arange(4.0))
+
+
+@needs_cc
+@pytest.mark.parametrize("variant", ["static", "runtime", "index_add", "nested", "fill_control"])
+def test_shared_gather_from_earlier_carry_version(variant: str, range_ir) -> None:
+  def update(base, index, value):
+    if variant in ("index_add", "fill_control"):
+      method = sc.index_add if variant == "index_add" else sc.index_set
+      return method(base, index, value, mode="fill" if variant == "fill_control" else "promise_in_bounds")
+    return sc.scatter(base, index, value, combine="set")
+
+  def body(carry, j):
+    first = update(carry, [3], sc.const([10.0]))
+    second = update(first, [2], sc.const([20.0]))
+    old = sc.gather(first, [0])
+    third = update(second, j if variant == "runtime" else [0], old + 1)
+    return update(third, [1], old + 2)
+
+  @sc.function(sc.arg("carry", 4), sc.arg("j", _I64), name="integration_step_" + variant)
+  def step(carry, j):
+    return body(carry, j)
+
+  @sc.function(sc.arg("carry", 4), name="integration_nested_step_" + variant)
+  def nested_step(carry):
+    return sc.scan(step, carry, length=1, index=True, in_place=(0,))[0].block()
+
+  @sc.function(sc.arg("x", 4), name="integration_run_" + variant)
+  def run(x):
+    if variant == "nested":
+      return sc.scan(nested_step, x, length=2)[0].block()
+    return sc.scan(step, x, length=1, index=True, in_place=() if variant == "fill_control" else (0,))[0].block()
+
+  initial = np.arange(4.0)
+  expected = initial.copy()
+  for _ in range(2 if variant == "nested" else 1):
+    if variant == "index_add":
+      expected[3] += 10
+      expected[2] += 20
+      old = expected[0].copy()
+      expected[0] += old + 1
+      expected[1] += old + 2
+    else:
+      expected[3] = 10
+      expected[2] = 20
+      old = expected[0].copy()
+      expected[0] = old + 1
+      expected[1] = old + 2
+  actual = run(initial)
+  np.testing.assert_array_equal(initial, np.arange(4.0))
+  np.testing.assert_array_equal(actual, expected)
+
+
+@needs_cc
+def test_gather_before_an_inner_in_place_loop(range_ir) -> None:
+  @sc.function(sc.arg("carry", 8), sc.arg("j", _I64), sc.arg("g", ()), name="add_g")
+  def add_g(carry, j, g):
+    return sc.index_add(carry, sc.stack([j]), sc.stack([g]))
+
+  @sc.function(sc.arg("carry", 8), sc.arg("k", _I64), name="spread")
+  def spread(carry, k):
+    g = sc.gather(carry, k)
+    return sc.scan(add_g, carry, (sc.broadcast(g),), length=3, index=True)[0], g * 2.0
+
+  @sc.function(sc.arg("init", 8), sc.arg("ks", sc.TensorType((4,), sc.dtypes.int64)), name="spread_scan")
+  def run(init, ks):
+    return sc.scan(spread, init, (ks,), length=4)
+
+  init, ks = np.arange(1.0, 9.0), np.array([0, 2, 1, 5])
+  expected = init.copy()
+  for k in ks:
+    expected[:3] += expected[k]
+  carry, (ys,) = run(init, ks)
+  np.testing.assert_array_equal(carry, expected)
+  np.testing.assert_array_equal(ys, [2, 8, 14, 12])
+
+
+@needs_cc
+def test_broadcast_argument_sharing_the_initial_carry(range_ir) -> None:
+  @sc.function(sc.arg("carry", 4), sc.arg("p", 4), name="add_head")
+  def add_head(carry, p):
+    return sc.index_add(carry, [0, 1], p[0:2])
+
+  @sc.function(sc.arg("x", 4), name="add_head_scan")
+  def run(x):
+    s = (x * x + 1.0).block()
+    return sc.scan(add_head, s, (sc.broadcast(s),), length=3)[0]
+
+  x = np.arange(1.0, 5.0)
+  expected = x * x + 1.0
+  expected[:2] *= 4.0
+  np.testing.assert_array_equal(run(x), expected)
+
+
+@needs_cc
+def test_scatter_reads_old_carry_for_each_update(range_ir) -> None:
+  @sc.function(sc.arg("carry", 8), sc.arg("k", _I64), name="add_previous")
+  def add_previous(carry, k):
+    return sc.index_add(carry, sc.stack([k, k + 1]), carry[:2] * 2.0)
+
+  @sc.function(sc.arg("init", 8), sc.arg("ks", _I3), name="scan_add_previous")
+  def run(init, ks):
+    return sc.scan(add_previous, init, (ks,), length=3)[0]
+
+  init, ks = np.arange(1.0, 9.0), np.array([1, 0, 2])
+  expected = init.copy()
+  for k in ks:
+    expected[k : k + 2] += expected[:2] * 2.0
+  np.testing.assert_array_equal(run(init, ks), expected)
+
+
+@needs_cc
+def test_constant_passed_only_as_a_call_argument(range_ir) -> None:
+  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
+  def inner(x):
+    return x + 1.0
+
+  @sc.function(outputs=sc.arg("out", 2))
+  def outer():
+    return inner(sc.const([1.0, 2.0])).opaque()
+
+  np.testing.assert_array_equal(outer(), [2.0, 3.0])
+
+
+@needs_cc
+def test_two_in_place_scans_of_one_body_emit_no_helper_procedure(range_ir) -> None:
+  fn = _scanned("add", calls=2)
+  prog = lower_function_range(fn)
+  assert sum(proc.attrs["name"].startswith("bump") for proc in prog.args) == 0
+  rng = np.random.default_rng(376)
+  initial, ks = rng.normal(size=_SIZE), rng.integers(0, _SIZE - 7, size=50)
+  np.testing.assert_array_equal(fn(initial, ks), _np_scanned("add", initial, ks, calls=2))
+
+
+@sc.function(sc.arg("carry", 16), sc.arg("k", _I64), name="doubles")
+def doubles(carry, k):
+  return carry * 2.0
+
+
+@sc.function(sc.arg("initial", 16), sc.arg("ks", sc.TensorType((5,), sc.dtypes.int64)), name="doubling_scan")
+def doubling_scan(initial, ks):
+  return sc.scan(doubles, initial, (ks,), length=5, in_place=(0,))[0]
+
+
+def test_an_unprovable_in_place_carry_says_why() -> None:
+  with pytest.raises(LoweringError, match=r"cannot prove in_place carry 'carry' of '\w+' because \w+"):
+    lower_function_range(doubling_scan)
+
+
+def _bulk_stores(procedure: ProgramNode, value_op: ProgramOp, minimum: int) -> list[ProgramNode]:
+  return [
+    loop
+    for loop in walk_program(procedure)
+    if loop.op == ProgramOp.FOR
+    and len(loop.args) == 2
+    and loop.args[0].args[1].op == ProgramOp.CONST_INT
+    and loop.args[0].args[1].attrs["value"] >= minimum
+    and loop.args[1].op == ProgramOp.STORE
+    and loop.args[1].args[1].op == value_op
+  ]
+
+
+_LDL_N = 64
+_LDL_LOWER = np.eye(_LDL_N) * 6.0 + np.eye(_LDL_N, k=-1)
+_LDL_LOWER[-1, 0] = 1.0
+_LDL_PATTERN = CanonicalPattern((_LDL_N, _LDL_N), *(tuple(map(int, axis)) for axis in np.nonzero(_LDL_LOWER)))
+_LDL_TYPE = sc.TensorType(_LDL_PATTERN.shape, pattern=_LDL_PATTERN)
+
+
+@needs_cc
+@pytest.mark.parametrize("vector_width", [1, 4])
+def test_sparse_ldl_has_no_bulk_carry_copies(vector_width: Literal[1, 4], range_ir) -> None:
+  from scipy import sparse
+
+  @sc.function(sc.arg("A", _LDL_TYPE), name="factor")
+  def factor(A):
+    return sc.linalg.ldl(A, ordering="amd")
+
+  program = lower_function_range(factor, vector_width=vector_width)
+  proc = next(proc for proc in program.args if proc.attrs["name"].startswith("sparse_ldl_amd"))
+  assert not _bulk_stores(proc, ProgramOp.LOAD, _LDL_N)
+  perm = sc.linalg.permutation(_LDL_PATTERN, ordering="amd")
+  expected = (_LDL_LOWER + np.tril(_LDL_LOWER, -1).T)[np.ix_(perm, perm)]
+  L, d, status = factor(sparse.csr_array(_LDL_LOWER))
+  assert status == 0
+  np.testing.assert_allclose((L.toarray() * d) @ L.toarray().T, expected, atol=1e-14)
+
+
+@needs_cc
+def test_fully_overwritten_carry_needs_no_initial_fill(range_ir) -> None:
+  @sc.function(sc.arg("previous", 64), sc.arg("x", 64), name="overwrite")
+  def overwrite(previous, x):
+    return ((x + 2.0) * (x - 1.0)).block()
+
+  @sc.function(sc.arg("x", (3, 64)), name="overwrite_scan")
+  def overwrite_scan(x):
+    return sc.scan(overwrite, sc.const(np.zeros(64)), (x,), length=3)[0]
+
+  prog = lower_function_range(overwrite_scan)
+  assert not _bulk_stores(main_proc(prog), ProgramOp.CONST_FLOAT, 64)
+  assert not _bulk_stores(main_proc(prog), ProgramOp.LOAD, 64)
+  x = np.arange(192, dtype=float).reshape(3, 64)
+  np.testing.assert_array_equal(overwrite_scan(x), (x[-1] + 2.0) * (x[-1] - 1.0))
+
+
+@needs_cc
+@pytest.mark.parametrize("layout", ["csr", "csc"])
+def test_same_sparse_order_across_opaque_calls_needs_no_reorder(layout, range_ir) -> None:
+  from scipy import sparse
+
+  @sc.function(sc.arg("x", _LDL_TYPE, layout=layout), outputs=sc.arg("y", _LDL_TYPE, layout=layout), name="sparse_scale")
+  def scale(x):
+    return (x * 2.0).opaque()
+
+  @sc.function(sc.arg("x", _LDL_TYPE, layout=layout), outputs=sc.arg("z", _LDL_TYPE, layout=layout), name="sparse_double_call")
+  def double_call(x):
+    return scale(scale(x).opaque()).opaque()
+
+  proc = main_proc(lower_function_range(double_call))
+  assert not _bulk_stores(proc, ProgramOp.LOAD, _LDL_N)
+  x = sparse.csr_array((np.arange(_LDL_PATTERN.nnz, dtype=float), (_LDL_PATTERN.rows, _LDL_PATTERN.cols)), shape=_LDL_PATTERN.shape)
+  np.testing.assert_array_equal(double_call(x).toarray(), 4.0 * x.toarray())
+
+
+@needs_cc
+def test_cond_keeps_a_dead_passthrough_buffer_without_copying(range_ir) -> None:
+  @sc.function(sc.arg("value", 64), name="keep")
+  def keep(value):
+    return value
+
+  @sc.function(sc.arg("value", 64), name="change")
+  def change(value):
+    return (value + 1.0).block()
+
+  @sc.function(sc.arg("flag", sc.TensorType((), sc.dtypes.bool_)), sc.arg("x", 64), name="refine")
+  def refine(flag, x):
+    return sc.cond(flag, (keep, change), (x * x + 2.0).block())
+
+  prog = lower_function_range(refine)
+  branch = next(node for node in walk_program(main_proc(prog)) if node.op == ProgramOp.IF)
+  assert branch.args[1].op == ProgramOp.BLOCK
+  assert branch.args[1].args == ()
+  x = np.arange(64, dtype=float)
+  np.testing.assert_array_equal(refine(np.array(False), x), x * x + 2.0)
+  np.testing.assert_array_equal(refine(np.array(True), x), x * x + 3.0)
+
+
+@needs_cc
+def test_scatter_reuses_its_last_use_private_base(range_ir) -> None:
+  @sc.function(sc.arg("x", 64), sc.arg("at", sc.TensorType((4,), sc.dtypes.int64)), sc.arg("delta", 4), name="update_private")
+  def update_private(x, at, delta):
+    return sc.index_add((x * x + 1.0).block(), at, delta)
+
+  assert not _bulk_stores(main_proc(lower_function_range(update_private)), ProgramOp.LOAD, 64)
+  x = np.arange(64, dtype=float)
+  delta, at = np.array([1.0, 2.0, 4.0, 8.0]), np.array([2, 2, -1, 64])
+  expect = x * x + 1.0
+  np.add.at(expect, at[:2], delta[:2])
+  np.testing.assert_array_equal(update_private(x, at, delta), expect)
+
+
+@needs_cc
+def test_triangular_sweep_does_not_copy_its_carry_to_read_it(range_ir) -> None:
+  from scipy import sparse
+  from scipy.sparse.linalg import spsolve_triangular
+
+  size = 512
+  matrix = sparse.csr_array(np.eye(size) - 0.2 * np.eye(size, k=-1) + 0.3 * np.eye(size, k=-2))
+  rows, cols = matrix.nonzero()
+  pattern = CanonicalPattern(matrix.shape, tuple(map(int, rows)), tuple(map(int, cols)))
+
+  @sc.function(sc.arg("A", sc.TensorType(matrix.shape, pattern=pattern), layout="csr"), sc.arg("b", size), name="triangular")
+  def triangular(A, b):
+    return sc.linalg.solve_triangular(A, b, lower=True, trans=True, unit_diagonal=True)
+
+  program = lower_function_range(triangular, vector_width=4)
+  for proc in program.args:
+    for loop in walk_program(proc):
+      if loop.op == ProgramOp.FOR and loop.args[0].attrs.get("carried"):
+        assert not _bulk_stores(loop, ProgramOp.LOAD, size)
+  rhs = np.linspace(0.0, 1.0, size)
+  np.testing.assert_allclose(triangular(matrix, rhs), spsolve_triangular(matrix.T, rhs, lower=False, unit_diagonal=True), atol=1e-14)
+
+
+@needs_cc
+@pytest.mark.parametrize("known_first_step", [False, True])
+def test_replacement_carry_keeps_its_initial_value_only_if_it_can_take_zero_steps(known_first_step, range_ir) -> None:
+  flag = sc.TensorType((), sc.dtypes.bool_)
+
+  @sc.function(sc.arg("carry", 64), sc.arg("again", flag), sc.arg("x", 64), name="retry_cond")
+  def need_retry(carry, again, x):
+    return again
+
+  @sc.function(sc.arg("carry", 64), sc.arg("again", flag), sc.arg("x", 64), name="retry_body")
+  def retry_body(carry, again, x):
+    return (x * x + 1.0).block(), sc.const(False, dtype=sc.dtypes.bool_)
+
+  @sc.function(sc.arg("x", 64), sc.arg("again", flag), name="retry")
+  def retry(x, again):
+    init = sc.const(np.zeros(64)), sc.const(True, dtype=sc.dtypes.bool_) if known_first_step else again
+    (result, _), _ = sc.while_loop(need_retry, retry_body, init, max_iter=3, params=(x,))
+    return result
+
+  prog = lower_function_range(retry)
+  assert bool(_bulk_stores(main_proc(prog), ProgramOp.CONST_FLOAT, 64)) is (not known_first_step)
+  x = np.arange(64, dtype=float)
+  np.testing.assert_array_equal(retry(x, np.array(True)), x * x + 1.0)
+  np.testing.assert_array_equal(retry(x, np.array(False)), x * x + 1.0 if known_first_step else np.zeros(64))
+
+
+@needs_cc
+def test_overwritten_sparse_carry_needs_no_initial_fill(range_ir) -> None:
+  from scipy import sparse
+
+  @sc.function(sc.arg("previous", _LDL_TYPE), sc.arg("x", _LDL_TYPE), name="overwrite_sparse_step")
+  def step(previous, x):
+    return (x * x).block()
+
+  @sc.function(sc.arg("x", _LDL_TYPE, layout="csr"), outputs=sc.arg("out", _LDL_TYPE, layout="csr"), name="overwrite_sparse")
+  def overwrite_sparse(x):
+    initial = sc.pack(sc.const(np.zeros(_LDL_PATTERN.nnz)), _LDL_PATTERN)
+    return sc.scan(step, initial, (sc.broadcast(x),), length=3)[0]
+
+  assert not _bulk_stores(main_proc(lower_function_range(overwrite_sparse)), ProgramOp.CONST_FLOAT, _LDL_PATTERN.nnz)
+  result = overwrite_sparse(sparse.csr_array(_LDL_LOWER))
+  assert isinstance(result, sparse.csr_array)
+  np.testing.assert_array_equal(result.toarray(), _LDL_LOWER**2)
+
+
+@needs_cc
+def test_a_ping_pong_carry_shares_its_cholesky_pivots(range_ir) -> None:
+  @sc.function(sc.arg("a", (5, 5)), name="cholesky_step")
+  def step(a):
+    L, _ = sc.linalg.cholesky(a)
+    return L @ L.T * 0.5 + sc.const(np.eye(5))
+
+  @sc.function(sc.arg("a", (5, 5)), name="cholesky_steps")
+  def steps(a):
+    return sc.scan(step, a, length=4)[0].block()
+
+  from scaly.codegen import render_c_module
+
+  assert executed(lower_function_range(steps))[ProgramOp.SQRT] == 5 * 4
+  assert render_c_module(steps).body.count("sqrt(") == 5
+  a = np.eye(5) * 4.0 + np.random.default_rng(586).uniform(-0.5, 0.5, (5, 5))
+  a = (a + a.T) / 2
+  expected = a
+  for _ in range(4):
+    L = np.linalg.cholesky(expected)
+    expected = L @ L.T * 0.5 + np.eye(5)
+  np.testing.assert_allclose(steps(a), expected, rtol=1e-14)
+
+
+@sc.function(sc.arg("x", 3), sc.arg("q", 2), outputs=sc.arg("y", 6), name="shared_stage")
+def _shared_stage(x: sc.Expr, q: sc.Expr) -> sc.Expr:
+  a = x[0].sin()
+  k = x * a + x[::-1] * x * (q[0] / 6.0)
+  b = (k[0] * k[1] + q[1]).cos()
+  return sc.concat([k * b, k[::-1] * a])
+
+
+@sc.function(sc.arg("z", (6, 3)), sc.arg("q", 2), name="shared_stages")
+def _shared_stages(z: sc.Expr, q: sc.Expr) -> sc.Expr:
+  return sc.vmap(_shared_stage, 6)(z, sc.broadcast(q))
+
+
+@needs_cc
+@pytest.mark.parametrize("lanes", [1, 4])
+def test_a_mapped_stage_computes_what_its_stores_share_once(lanes, monkeypatch, isolated_cache, range_ir) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  # Each of the stage's six output stores reads the three elements of ``k``, one addition apiece.
+  assert executed(lower_function_range(_shared_stages))[ProgramOp.ADD] == 6 * (3 + 1)
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  _shared_stages.recompile()
+  rng = np.random.default_rng(596)
+  z, q = rng.uniform(-1.0, 1.0, (6, 3)), rng.uniform(-1.0, 1.0, 2)
+  a = np.sin(z[:, :1])
+  k = z * a + z[:, ::-1] * z * (q[0] / 6.0)
+  b = np.cos(k[:, :1] * k[:, 1:2] + q[1])
+  np.testing.assert_allclose(np.asarray(_shared_stages(z, q)), np.concatenate([k * b, k[:, ::-1] * a], axis=1), rtol=1e-14)
+
+
+@sc.function(sc.arg("x", 2), sc.arg("w", 2), sc.arg("j", _I64), name="gather_stage")
+def _gather_stage(x: sc.Expr, w: sc.Expr, j: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  return sc.stack([sc.gather(x.sin(), j), x[0] + 1.0]), sc.stack([sc.gather(w.cos(), j), w[0] - 1.0])
+
+
+@sc.function(sc.arg("x", (6, 2)), sc.arg("w", (6, 2)), sc.arg("j", sc.TensorType((6,), sc.dtypes.int64)), name="shared_gathers")
+def _shared_gathers(x: sc.Expr, w: sc.Expr, j: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  return sc.vmap(_gather_stage, 6)(x, w, j)
+
+
+@needs_cc
+def test_a_gather_index_two_stores_share_still_differs_across_lanes(monkeypatch, isolated_cache, range_ir) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  x = np.arange(12.0).reshape(6, 2) / 8
+  w, j, rows = x + 2.0, np.array([0, 1, 0, 1, 1, 0]), np.arange(6)
+  first, second = _shared_gathers(x, w, j)
+  np.testing.assert_allclose(np.asarray(first), np.stack([np.sin(x[rows, j]), x[:, 0] + 1.0], axis=1), rtol=1e-14)
+  np.testing.assert_allclose(np.asarray(second), np.stack([np.cos(w[rows, j]), w[:, 0] - 1.0], axis=1), rtol=1e-14)
+
+
+def test_a_vectorized_mapped_stage_runs_its_invariants_once_before_the_map() -> None:
+  import re
+
+  from scaly.codegen.c import render_program_c
+
+  prog = lower_function_range(_shared_stages, vector_width=4)
+  (stage,) = (n for n in walk_program(prog) if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped"))
+  sixths = [n for n in walk_program(main_proc(prog)) if n.op == ProgramOp.DIV and n.args[1].attrs.get("value") == 6.0]
+  assert sixths and not set(sixths) & set(walk_program(stage))
+  helper = re.search(rf"void {stage.attrs['vector_helper']}\(.*?\n}}", render_program_c(prog, _shared_stages.instantiate()), re.DOTALL)
+  assert helper is not None
+  # The stage reads the broadcast ``q[1]`` once per vector iteration and fills no lane from it one by one.
+  assert re.findall(r"\bq\[[^\]]*\]", helper.group()) == ["q[1]"]
+  assert not re.search(r"\[k\] = q\[", helper.group())
+  # Once the stage forwards what it stores, no private buffer is left that nothing reads.
+  loaded = {n.args[0].attrs["buffer"] for n in walk_program(prog) if n.op == ProgramOp.LOAD}
+  assert all(buf.attrs["name"] in loaded for buf in _privates(prog))
+
+
+@sc.function(sc.arg("x", 3), sc.arg("u", 1), sc.arg("y", 3), outputs=sc.arg("e", 3), name="shooting_stage")
+def _shooting_stage(x, u, y):
+  return y - x - 0.1 * sc.stack([x[1] * u[0], (x[0] * x[2]).sin(), x[1].cos() * u[0]])
+
+
+def _shooting_hessian(stages: int) -> sc.Function:
+  """The Lagrangian Hessian of a multiple-shooting problem whose stages overlap, as on ``chain``."""
+
+  @sc.function(sc.arg("z", 4 * stages + 3), outputs=sc.group(sc.arg("f"), sc.arg("g", 3 * stages)), name=f"shooting_{stages}")
+  def problem(z: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    cost = sc.const(0.0)
+    for k in range(stages):
+      cost = cost + sc.sumsqr(z[4 * k + 1 : 4 * k + 4])
+    return cost, sc.vmap(_shooting_stage, stages)(sc.window(z, 0, 4), sc.window(z, 3, 4), sc.window(z, 4, 4)).ravel()
+
+  return problem.factory(f"shooting_{stages}_hess", ["z", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z")], aux={"gamma": ["f", "g"]})
+
+
+def _np_shooting_hessian(z: np.ndarray, lam_f: float, lam_g: np.ndarray) -> np.ndarray:
+  stages = len(lam_g) // 3
+  hess = np.zeros((len(z), len(z)))
+  for k in range(stages):
+    at = 4 * k
+    hess[at + 1 : at + 4, at + 1 : at + 4] += 2.0 * lam_f * np.eye(3)
+    x, u, (l0, l1, l2) = z[at : at + 3], z[at + 3], -0.1 * lam_g[3 * k : 3 * k + 3]
+    t = x[0] * x[2]
+    block = np.zeros((4, 4))
+    block[1, 3] = block[3, 1] = l0 - l2 * np.sin(x[1])
+    block[0, 0], block[2, 2] = -l1 * np.sin(t) * x[2] ** 2, -l1 * np.sin(t) * x[0] ** 2
+    block[0, 2] = block[2, 0] = l1 * (np.cos(t) - np.sin(t) * t)
+    block[1, 1] = -l2 * np.cos(x[1]) * u
+    hess[at : at + 4, at : at + 4] += block
+  return hess
+
+
+@needs_cc
+@pytest.mark.parametrize("vector_width", [1, 4])
+def test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab(monkeypatch, isolated_cache, vector_width: Literal[1, 4], range_ir) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  scratch = [
+    sorted(int(np.prod(b.attrs["shape"])) for b in _privates(lower_function_range(_shooting_hessian(n), vector_width=vector_width))) for n in (8, 16)
+  ]
+  assert scratch[0] == scratch[1]
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=vector_width))
+  rng = np.random.default_rng(595)
+  z, lam_f, lam_g = rng.normal(size=4 * 9 + 3), 0.7, rng.normal(size=3 * 9)
+  result = _shooting_hessian(9)(z, lam_f, lam_g)
+  np.testing.assert_allclose(result.toarray(), _np_shooting_hessian(z, lam_f, lam_g), rtol=1e-13, atol=1e-14)
+
+
+def test_a_fused_stage_stores_only_the_entries_its_packing_reads() -> None:
+  # Eight stages, each a 21-entry result, packed into 64 entries: writing every result entry would take more.
+  assert executed(lower_function_range(_shooting_hessian(8)))[ProgramOp.STORE] < 8 * 21 + 64
+
+
+@sc.function(sc.arg("x", 4), outputs=sc.arg("y", 6), name="six_stage")
+def _six_stage(x: sc.Expr) -> sc.Expr:
+  return sc.concat([x.sin(), (x[:2] * x[2:]).cos()])
+
+
+def _np_six_stage(x: np.ndarray) -> np.ndarray:
+  return np.concatenate([np.sin(x), np.cos(x[..., :2] * x[..., 2:])], axis=-1)
+
+
+_PACK, _SECOND = np.array([5, 0, 3]), np.array([1, 1, 4])
+
+
+@sc.function(sc.arg("z", (8, 4)), sc.arg("w", (8, 4)), name="mapped_twice")
+def _mapped_twice(z: sc.Expr, w: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  return (sc.gather(sc.vmap(_six_stage, 8)(z), _PACK, axis=1) * 2.0).ravel(), sc.vmap(_six_stage, 8)(w)
+
+
+@sc.function(sc.arg("z", (8, 4)), sc.arg("w", 6), name="table_again")
+def _table_again(z: sc.Expr, w: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  r = sc.vmap(_six_stage, 8)(z)
+  return (sc.gather(r, _PACK, axis=1) + sc.gather(r, _SECOND, axis=1)).ravel(), sc.gather(w, _PACK).cos() + sc.gather(w, _SECOND)
+
+
+@needs_cc
+@pytest.mark.parametrize("lanes", [1, 4])
+def test_a_stage_function_mapped_twice_keeps_what_its_second_call_needs(lanes, monkeypatch, isolated_cache, range_ir) -> None:
+  from dataclasses import replace
+
+  from scaly.codegen import jit
+
+  native = jit.native_recipe
+  monkeypatch.setattr(jit, "native_recipe", lambda command: replace(native(command), lanes=lanes))
+  _mapped_twice.recompile()
+  _table_again.recompile()
+  z, w = np.random.default_rng(3).normal(size=(2, 8, 4))
+  packed, whole = _mapped_twice(z, w)
+  np.testing.assert_allclose(np.asarray(packed), 2.0 * _np_six_stage(z)[:, _PACK].ravel(), rtol=1e-14)
+  np.testing.assert_allclose(np.asarray(whole), _np_six_stage(w), rtol=1e-14)
+  r, w = _np_six_stage(z), w.ravel()[:6]
+  packed, picked = _table_again(z, w)
+  np.testing.assert_allclose(np.asarray(packed), (r[:, _PACK] + r[:, _SECOND]).ravel(), rtol=1e-14)
+  np.testing.assert_allclose(np.asarray(picked), np.cos(w[_PACK]) + w[_SECOND], rtol=1e-14)
+
+
+@sc.function(sc.arg("x"), name="square_stage")
+def _square_stage(x: sc.Expr) -> sc.Expr:
+  return (x * x + 1).block()
+
+
+_RAGGED = np.repeat(np.arange(8), [1, 2, 9, 3, 12, 2, 1, 9])
+
+
+@sc.function(sc.arg("x", 8), sc.arg("a", len(_RAGGED)), name="ragged_sums")
+def _ragged_sums(x: sc.Expr, a: sc.Expr) -> sc.Expr:
+  return (sc.vmap(_square_stage, 8)(x) + sc.index_add(sc.const(np.zeros(8)), _RAGGED, a)).block()
+
+
+@needs_cc
+def test_a_sum_whose_length_varies_by_stage_stays_out_of_the_lanes(monkeypatch, isolated_cache, range_ir) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  x, a = np.arange(8.0), np.arange(1.0, len(_RAGGED) + 1)
+  np.testing.assert_allclose(np.asarray(_ragged_sums(x, a)), x * x + 1 + np.bincount(_RAGGED, a), rtol=1e-14)
+
+
+@sc.function(sc.arg("x"), name="printing_stage")
+def _printing_stage(x: sc.Expr) -> sc.Expr:
+  return 2 * sc.print("stage={}", x)
+
+
+@sc.function(sc.arg("x", 4), sc.arg("y", 4), name="printing_stages")
+def _printing_stages(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+  return sc.vmap(_printing_stage, 4)(x) + sc.print("other={}", y)
+
+
+@needs_cc
+def test_a_fused_store_keeps_the_mapped_calls_prints_first(capfd, isolated_cache, range_ir) -> None:
+  x = np.arange(4.0)
+  np.testing.assert_array_equal(_printing_stages(x, x), 3 * x)
+  assert capfd.readouterr().out.splitlines()[0] == "stage=0"

@@ -75,7 +75,7 @@ class LaneBuilder:
       key = "_".join(map(str, caps)) + ("_f32" if dtype.bits == 32 else "")
       self.widths[caps, dtype] = (
         self.names.allocate(f"SCALY_WIDTH_{key}", generated=True),
-        self.names.allocate(f"lanes_{key}_vec", suffixes=("_mem", "_st", *(f"_{name}" for name in sorted(C_MATH)))),
+        self.names.allocate(f"lanes_{key}_vec", suffixes=("_mem", "_st", f"_i{dtype.bits}", *(f"_{name}" for name in sorted(C_MATH)))),
       )
     width_macro, vector = self.widths[caps, dtype]
     width = p.var(width_macro)

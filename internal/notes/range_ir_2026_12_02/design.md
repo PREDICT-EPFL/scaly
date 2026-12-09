@@ -246,6 +246,11 @@ Every `RANGE` node also carries an `axis_type: AxisType`:
     tangent with seed support, [#225](https://github.com/PREDICT-EPFL/scaly/issues/225)), its
     write domain can be restricted to the supported entries or compressed static index map rather
     than writing known zeros.
+  - A support allows folding; it never requires a run-time mask. An absent entry of a dense value
+    that is computed anyway may hold what the user's arithmetic gives there, such as NaN from
+    `inf * 0` ([Decision 4](../core_compiler_roadmap.md#decisions)). Range IR still emits
+    support-mask selects in `rangeify` so that `scalarize` can fold; moving that folding into
+    `scalarize` is [#613](https://github.com/PREDICT-EPFL/scaly/issues/613).
 
 ---
 
@@ -448,6 +453,9 @@ One width-independent pass decides `UNROLL` and expands it immediately, followed
 - **Small / sparse / explicit `.scalar()` axes:** expand ranges within `scalarize_budget` into
   hash-consed scalar expressions, immediately simplifying symbolic indices, folding structural zeros
   from `Support`/`Valid`, folding constant arithmetic, and collapsing common subexpressions (CSE).
+  A graph whose estimate fits the budget but whose expansion runs out of it partway is expanded
+  again as if it did not fit: expanded readers inline the stores that rolled readers load, so a
+  partly expanded graph computes those values twice ([#606](https://github.com/PREDICT-EPFL/scaly/issues/606)).
 - **Static carried-loop partial evaluation** ([#470](https://github.com/PREDICT-EPFL/scaly/issues/470),
   [#496](https://github.com/PREDICT-EPFL/scaly/issues/496)): when a `Carried` loop has a static
   bound and no runtime `trip`/`cond`, evaluate it lazily (reading only the input elements the loop

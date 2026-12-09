@@ -1,0 +1,38 @@
+map t_213 vector ['t_214', 't_215', 't_216', 't_217', 't_218'] (7, 2, 0, 0, 0)
+('t_213',) t_229 store add attrs {} loops [(17, 128, 'loop')] red False free [(17, 128, 'loop')] k [(18, 256, 'reduce')] term mul
+  param t_216 1796 strides [256, 1] free [(18, 256, 'reduce'), (17, 128, 'loop')]
+  store None 0 strides [0, 1] free [(18, 256, 'reduce')]
+('t_213',) t_232 store mul attrs {} loops [(13, 2, 'loop'), (14, 128, 'loop')] red False free [(13, 2, 'loop'), (14, 128, 'loop')] k [(20, 256, 'reduce')] term mul
+  param t_216 1796 strides [0, 256, 1] free [(14, 128, 'loop'), (20, 256, 'reduce')]
+  store None 0 strides [256, 0, 1] free [(13, 2, 'loop'), (20, 256, 'reduce')]
+map t_2 loop ['t_4', 't_5', 't_6', 't_7', 't_8'] (7, 2, 0, 0, 0)
+('t_2',) t_29 store mul attrs {} loops [(4, 128, 'vector')] red False free [(4, 128, 'vector')] k [(5, 256, 'reduce')] term mul
+  param t_6 1796 strides [256, 1] free [(4, 128, 'vector'), (5, 256, 'reduce')]
+  store None 0 strides [0, 1] free [(5, 256, 'reduce')]
+map t_237 vector ['t_238', 't_239', 't_240'] (7, 0, 4)
+map t_348 vector ['t_349', 't_350', 't_351', 't_352'] (7, 7, 0, 1)
+map t_35 vector ['t_38', 't_39', 't_40'] (7, 0, 4)
+map t_94 vector ['t_98', 't_99', 't_100', 't_101'] (7, 7, 0, 1)
+map t_179 vector ['t_181', 't_182', 't_183', 't_184', 't_185', 't_186'] (7, 2, 0, 7, 0, 0)
+('t_179',) t_197 store add attrs {} loops [(33, 128, 'loop')] red False free [(33, 128, 'loop')] k [(34, 256, 'reduce')] term mul
+  param t_183 1796 strides [256, 1] free [(34, 256, 'reduce'), (33, 128, 'loop')]
+  store None 0 strides [0, 1] free [(34, 256, 'reduce')]
+('t_179',) t_reduction store reduce attrs {'output_batch': 4} loops [(114, 4, 'loop'), (115, 256, 'loop')] red True free [(115, 256, 'loop'), (114, 4, 'loop')] k [(12, 128, 'reduce')] term mul
+  store None 0 strides [128, 0, 1] free [(12, 128, 'reduce'), (114, 4, 'loop')]
+  param t_183 1796 strides [0, 1, 256] free [(115, 256, 'loop'), (12, 128, 'reduce')]
+('t_179',) t_reduction_2 store reduce attrs {'output_batch': 4} loops [(118, 2, 'loop'), (119, 128, 'loop')] red True free [(118, 2, 'loop'), (119, 128, 'loop')] k [(23, 256, 'reduce')] term mul
+  param t_183 1796 strides [0, 256, 1] free [(23, 256, 'reduce'), (119, 128, 'loop')]
+  store None 0 strides [256, 0, 1] free [(23, 256, 'reduce'), (118, 2, 'loop')]
+('t_179',) t_reduction_3 store reduce attrs {} loops [(120, 2, 'loop'), (121, 256, 'loop')] red True free [(121, 256, 'loop'), (120, 2, 'loop')] k [(21, 128, 'reduce')] term mul
+  store None 0 strides [0, 0, 1] free [(21, 128, 'reduce')]
+  store None 0 strides [128, 0, 1] free [(21, 128, 'reduce'), (120, 2, 'loop')]
+  store None 0 strides [0, 0, 1] free [(21, 128, 'reduce')]
+  store None 0 strides [0, 0, 1] free [(21, 128, 'reduce')]
+  store None 0 strides [0, 0, 1] free [(21, 128, 'reduce')]
+  store None 0 strides [0, 0, 1] free [(21, 128, 'reduce')]
+  store None 0 strides [0, 0, 1] free [(21, 128, 'reduce')]
+  param t_183 1796 strides [0, 1, 256] free [(121, 256, 'loop'), (21, 128, 'reduce')]
+  div free [(21, 128, 'reduce'), (120, 2, 'loop')] parent [(<ProgramOp.MUL: 'mul'>, [(21, 128, 'reduce'), (120, 2, 'loop')])]
+('t_179',) t_207 store mul attrs {} loops [(18, 256, 'loop')] red False free [(18, 256, 'loop')] k [(19, 128, 'reduce')] term mul
+  store None 0 strides [0, 1] free [(19, 128, 'reduce')]
+  param t_183 1796 strides [1, 256] free [(19, 128, 'reduce'), (18, 256, 'loop')]
