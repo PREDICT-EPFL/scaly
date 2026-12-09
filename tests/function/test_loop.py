@@ -10,6 +10,7 @@ from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
 from scaly.function.sugar import _loop_node
 from scaly.ir.expr import callees_of
+from scaly.ir.layout import SparseLayout
 from scaly.ir.spec import VerifyError
 from scaly.passes.lowering import lower_function
 
@@ -338,8 +339,12 @@ def test_bare_loop_bodies_carry_sparse_matrices(kind: str) -> None:
   np.testing.assert_allclose(final, numpy_run(p), rtol=1e-14)
   want = ((numpy_run(p + eps) - numpy_run(p - eps)) * weights).sum() / (2 * eps)
   np.testing.assert_allclose(grad, want, rtol=1e-7)
-  direct = step(np.int32(0), sparse.csr_array(a0), p)[1]
+  direct_args = (np.int32(0), sparse.csr_array(a0), p)
+  direct = step(*direct_args)[1]
   assert isinstance(direct, sparse.csc_array)
+  instance = step._resolve(direct_args, "step")
+  layouts = (*instance.input_tree.layouts, *instance.output_tree.layouts)
+  assert [layout.format for layout in layouts if isinstance(layout, SparseLayout)] == ["csc", "csc"]
   np.testing.assert_allclose(direct.toarray(), a0 * p + 0.1 * a0 * a0, rtol=1e-15)
 
 

@@ -596,7 +596,8 @@ def scan(
   ``xs``. It returns the new carries first, each with its input's shape and dtype, followed by
   any per-step outputs. Each entry of ``xs`` is sliced per step as ``vmap`` slices its arguments:
   a leading axis of ``length``, ``broadcast`` for a value shared by every step, or ``window``.
-  For a bare ``@sc.function()`` body, carries and slices supply the input dtypes.
+  For a bare ``@sc.function()`` body, carries and slices supply the input dtypes and sparse
+  patterns.
 
   Returns ``(carry, ys)``: the final carry, shaped like ``init``, and a tuple of the per-step
   outputs, each with a leading axis of ``length``. ``trip``, an int64 scalar, runs only the first
@@ -660,8 +661,8 @@ def while_loop(
   steps taken as an int64 scalar. Forward derivatives take the same steps, with the condition
   evaluated on primal carries. Reverse derivatives traverse exactly the steps taken backwards.
 
-  A condition or body written with ``@sc.function()`` takes its input dtypes from the values
-  passed to the loop.
+  A condition or body written with ``@sc.function()`` takes its input dtypes and sparse patterns
+  from the values passed to the loop.
 
   ``max_trajectory`` limits stored carry elements using ``max_iter`` times the stored carry
   size, even when the loop exits early. Each nested loop has its own limit. ``None`` leaves

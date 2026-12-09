@@ -90,7 +90,7 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
     name = _mangle(self.name, _skeleton(inputs, types), types, self.inputs.decls) if self.inputs.has_holes else self.name
     return ConcreteFunction._trace(name, self._fn, inputs, self.outputs, output_name=self.name)
 
-  def _build_bare(self, skeleton: Any, canonical: bool = False) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _build_bare(self, skeleton: Any, canonical: bool) -> ConcreteFunction[Any, Any, Any, Any]:
     names = iter(f"in{i}" for i in range(len(_types(skeleton))))
     layout = "csr" if canonical else None
 
@@ -445,7 +445,7 @@ class _Derived(Function[Any, Any, Any, Any]):
     assert self.inputs is not None
     return self._derive(_skeleton(self.inputs, types))
 
-  def _build_bare(self, skeleton: Any, canonical: bool = False) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _build_bare(self, skeleton: Any, canonical: bool) -> ConcreteFunction[Any, Any, Any, Any]:
     return self._derive(skeleton)
 
 
