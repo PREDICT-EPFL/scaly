@@ -8,3 +8,4 @@ tests/passes/range/test_demand.py::test_a_stored_copy_computes_only_the_entries_
 tests/passes/range/test_demand.py::test_a_stored_copy_computes_only_the_entries_two_readers_use[stack]
 tests/passes/test_program.py::test_hoist_recognizes_generated_pure_callees_in_nested_maps
 tests/passes/range/test_reduce.py::test_reverse_broadcast_evaluates_only_the_known_support
+tests/passes/range/test_schedule_lowering.py::test_strided_product_keeps_automatic_scalarization_and_constant_folding
