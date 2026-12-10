@@ -192,6 +192,9 @@ class _Bufferize:
   def share_outputs(self, stores: Sequence[RangeNode], loops: Sequence[RangeNode]) -> bool:
     """Lower agreeing output stores in one nest when they share a calculation and write independent buffers."""
 
+    if any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops) and len({n.dtype for n in stores}) != 1:
+      return False
+
     def backing(node: RangeNode) -> str:
       return _view(self.buffer(node), p.const_int(0)).attrs["buffer"]
 
