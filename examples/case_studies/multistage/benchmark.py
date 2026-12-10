@@ -346,8 +346,10 @@ def main() -> None:
       w.mkdir(parents=True, exist_ok=True)
       b = _load(w / "build.json")
       if b is not None and (b.get("solver"), b.get("backend")) != (SOLVER, backend):
+        # a stale record must not survive a rebuild that fails before writing its own
         b = None
-        (w / "timing.json").unlink(missing_ok=True)
+        for stale in ("build.json", "timing.json"):
+          (w / stale).unlink(missing_ok=True)
       if b is None or (b.get("stage") != "built" and "failed" not in b.get("stage", "")):
         code = _child(["_build", str(M), str(N), backend, str(w)], GENERATE_S + 2 * COMPILE_S, w / "log.txt")
         b = _load(w / "build.json") or {"stage": "generate"}
