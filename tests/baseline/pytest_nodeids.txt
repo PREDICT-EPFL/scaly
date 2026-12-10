@@ -3136,6 +3136,10 @@ tests/codegen/test_vectors.py::test_tail_host_first_written_by_the_last_read_of_
 tests/codegen/test_vectors.py::test_tail_host_first_written_by_the_last_read_of_its_guest[gnu]
 tests/codegen/test_vectors.py::test_two_tail_guests_stack_in_one_host[c]
 tests/codegen/test_vectors.py::test_two_tail_guests_stack_in_one_host[gnu]
+tests/codegen/test_vectors.py::test_vector_gather_after_integer_reduction[2]
+tests/codegen/test_vectors.py::test_vector_gather_after_integer_reduction[4]
+tests/codegen/test_vectors.py::test_vector_gather_after_integer_reduction[8]
+tests/codegen/test_vectors.py::test_vector_gather_after_integer_reduction[auto]
 tests/codegen/test_vectors.py::test_vector_math_wrappers_do_not_capture_user_names[names0]
 tests/codegen/test_vectors.py::test_vector_math_wrappers_do_not_capture_user_names[names1]
 tests/codegen/test_vmap.py::test_callee_formal_named_w_avoids_workspace_collision
@@ -4519,6 +4523,7 @@ tests/passes/range/test_bufferize.py::test_a_sum_whose_length_varies_by_stage_st
 tests/passes/range/test_bufferize.py::test_a_vectorized_mapped_stage_runs_its_invariants_once_before_the_map
 tests/passes/range/test_bufferize.py::test_an_unprovable_in_place_carry_says_why
 tests/passes/range/test_bufferize.py::test_broadcast_argument_sharing_the_initial_carry
+tests/passes/range/test_bufferize.py::test_call_slice_survives_an_in_place_update_to_its_source
 tests/passes/range/test_bufferize.py::test_cond_keeps_a_dead_passthrough_buffer_without_copying
 tests/passes/range/test_bufferize.py::test_constant_passed_only_as_a_call_argument
 tests/passes/range/test_bufferize.py::test_deferred_reads_keep_the_value_before_an_indexed_write[carry]
@@ -4542,6 +4547,7 @@ tests/passes/range/test_bufferize.py::test_sparse_ldl_has_no_bulk_carry_copies[1
 tests/passes/range/test_bufferize.py::test_sparse_ldl_has_no_bulk_carry_copies[4]
 tests/passes/range/test_bufferize.py::test_triangular_sweep_does_not_copy_its_carry_to_read_it
 tests/passes/range/test_bufferize.py::test_two_in_place_scans_of_one_body_emit_no_helper_procedure
+tests/passes/range/test_bufferize.py::test_vector_map_copies_a_contiguous_window_of_an_entry_input
 tests/passes/range/test_call_support.py::test_call_support_variants_are_bounded_with_a_sound_fallback
 tests/passes/range/test_call_support.py::test_distinct_supports_keep_separate_variants_and_full_support_keeps_its_symbol[block]
 tests/passes/range/test_call_support.py::test_distinct_supports_keep_separate_variants_and_full_support_keeps_its_symbol[opaque]
@@ -5550,6 +5556,8 @@ tests/passes/test_arith.py::test_sparse_zero_matmul_preserves_product_pattern[dt
 tests/passes/test_arith.py::test_sparse_zero_matmul_preserves_product_pattern[dtype1-False-True]
 tests/passes/test_arith.py::test_sparse_zero_matmul_preserves_product_pattern[dtype1-True-False]
 tests/passes/test_arith.py::test_sparse_zero_matmul_preserves_product_pattern[dtype1-True-True]
+tests/passes/test_arith.py::test_strict_float_folding_preserves_signed_zero[dtype0]
+tests/passes/test_arith.py::test_strict_float_folding_preserves_signed_zero[dtype1]
 tests/passes/test_conditionals.py::test_each_pass_preserves_both_branches[coalesce_stores]
 tests/passes/test_conditionals.py::test_each_pass_preserves_both_branches[hoist_reciprocals]
 tests/passes/test_conditionals.py::test_each_pass_preserves_both_branches[name_products]
@@ -5623,16 +5631,7 @@ tests/passes/test_name_products.py::test_a_product_used_once_is_left_alone
 tests/passes/test_name_products.py::test_a_serial_loop_names_its_products_inside_the_loop
 tests/passes/test_name_products.py::test_an_operand_assigned_between_two_uses_ends_the_group
 tests/passes/test_name_products.py::test_the_code_widening_produces_keeps_its_products
-tests/passes/test_pack_masks.py::test_empty_mask_loops_are_unchanged[shape0]
 tests/passes/test_pack_masks.py::test_empty_reverse_matches_numpy
-tests/passes/test_pack_masks.py::test_ineligible_tables_and_loops_are_left_alone[index_not_periodic]
-tests/passes/test_pack_masks.py::test_ineligible_tables_and_loops_are_left_alone[negative_dividend]
-tests/passes/test_pack_masks.py::test_ineligible_tables_and_loops_are_left_alone[not_zero_one]
-tests/passes/test_pack_masks.py::test_ineligible_tables_and_loops_are_left_alone[read_by_another_loop]
-tests/passes/test_pack_masks.py::test_ineligible_tables_and_loops_are_left_alone[read_elsewhere]
-tests/passes/test_pack_masks.py::test_ineligible_tables_and_loops_are_left_alone[used_outside_product]
-tests/passes/test_pack_masks.py::test_mask_packing_keeps_carried_ranges
-tests/passes/test_pack_masks.py::test_masks_become_bytes_and_the_loop_splits_into_directions_and_lane_blocks
 tests/passes/test_pack_masks.py::test_masks_with_the_same_lane_bits_share_one_bit_vector
 tests/passes/test_pack_masks.py::test_packed_mask_products_match_ieee_for_nonfinite_and_negative_values[1]
 tests/passes/test_pack_masks.py::test_packed_mask_products_match_ieee_for_nonfinite_and_negative_values[2]

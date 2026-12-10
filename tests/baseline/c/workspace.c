@@ -100,7 +100,7 @@ static inline void SCALY_KERNEL_workspace(const double* x, double* sum, double* 
   double acc_3 = 0.0;
   double acc_4 = 0.0;
   double acc_5 = 0.0;
-  for (long long r = 0; r < (((16384 - 0) / 4) * 4); r += 4) {
+  for (long long r = 0; r < 16384; r += 4) {
     acc_2 = (acc_2 + s0[r]);
     acc_3 = (acc_3 + s0[(1 + r)]);
     acc_4 = (acc_4 + s0[(2 + r)]);
@@ -110,16 +110,13 @@ static inline void SCALY_KERNEL_workspace(const double* x, double* sum, double* 
   acc = (acc + acc_3);
   acc = (acc + acc_4);
   acc = (acc + acc_5);
-  for (long long r_2 = (((16384 - 0) / 4) * 4); r_2 < 16384; ++r_2) {
-    acc = (acc + s0[r_2]);
-  }
   sum[0] = acc;
   double acc_6 = 0.0;
   double acc_7 = 0.0;
   double acc_8 = 0.0;
   double acc_9 = 0.0;
   double acc_10 = 0.0;
-  for (long long r_3 = 0; r_3 < (((16384 - 0) / 4) * 4); r_3 += 4) {
+  for (long long r_3 = 0; r_3 < 16384; r_3 += 4) {
     double v1 = s0[r_3];
     acc_7 = (acc_7 + (v1 * v1));
     double v2 = s0[(1 + r_3)];
@@ -133,10 +130,6 @@ static inline void SCALY_KERNEL_workspace(const double* x, double* sum, double* 
   acc_6 = (acc_6 + acc_8);
   acc_6 = (acc_6 + acc_9);
   acc_6 = (acc_6 + acc_10);
-  for (long long r_4 = (((16384 - 0) / 4) * 4); r_4 < 16384; ++r_4) {
-    double v5 = s0[r_4];
-    acc_6 = (acc_6 + (v5 * v5));
-  }
   sumsqr[0] = acc_6;
 }
 
