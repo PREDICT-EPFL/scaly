@@ -36,6 +36,8 @@ Lists in `internal/notes/range_ir_cutover_2026_12_10/triage/fix_*.txt`, from the
 
 | cleanup | simplify, alias buffers, `scalarize_mode`, error classes, printer indent, `add(0, …)` indices | `src/` | running: sol, [Range IR cutover cleanup](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Aaa02ebc4-bf7f-469f-a208-b120e0bbb182%3Adelegate-task%3A62c63f79-4f5a-4d8d-9183-f0f03cbeddc0), from d2dc847f |
 
+| call views (added by the thread) | `test_a_call_reads_a_contiguous_slice_or_reshape_in_place`: main passed a contiguous slice or reshape to a call as a view; Range IR copies it | `passes/range/bufferize.py` | next, after cleanup |
+
 Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #613 (1), #605 (2), #435 (1).
 
 ## Decisions

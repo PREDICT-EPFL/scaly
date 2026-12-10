@@ -556,3 +556,21 @@ def test_a_value_stored_into_many_results_costs_each_store() -> None:
   for length, rolled in ((100, False), (300, True)):
     _, (ys,) = sc.scan(step, x, length=length, index=True)
     assert _has_carried_loop(ConcreteFunction._from_exprs("copies", [x], [ys], ["x"], ["ys"])) == rolled
+
+
+def test_a_call_reads_a_contiguous_slice_or_reshape_in_place() -> None:
+  @sc.function(sc.arg("x", 30), outputs=sc.arg("y"))
+  def stage(x):
+    return (x.sin() * x.cos().sum()).block()
+
+  @sc.function(sc.arg("xs", 90), outputs=sc.arg("y"))
+  def entry(xs):
+    return (stage(xs[30:60]) + stage(xs.reshape((3, 30))[2])).block()
+
+  main = _lowered_main(entry)
+  calls = [n for n in walk_program(main) if n.op == ProgramOp.CALL]
+  assert [arg.attrs.get("buffer", arg.attrs.get("name")) for call in calls for arg in call.args[:1]] == ["xs", "xs"]
+  assert not any(n.op == ProgramOp.STORE and n.args[1].attrs["buffer"] != "y" for n in walk_program(main))
+  xs = np.linspace(-1, 1, 90)
+  reference = sum(np.sin(x) * np.cos(x).sum() for x in (xs[30:60], xs[60:90]))
+  np.testing.assert_allclose(entry(xs), reference, rtol=1e-14)
