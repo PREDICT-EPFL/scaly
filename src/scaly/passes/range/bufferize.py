@@ -50,6 +50,7 @@ from .schedule import lane_eligible
 from .symbolic import bounds, box_of, combine, is_table, linear, ranges, simplify, static, stride, substitute, tabulate, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
+_INDEX_ZERO = p.const_int(0)
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 
 
@@ -365,9 +366,8 @@ class _Bufferize:
         continue
       name = self.names.allocate("i")
       statements: list[ProgramNode] = []
-      outputs = [
-        _Scope(scopes[-1].bound | {r}, statements, scopes[-1].lowered.new_child({r: p.add(p.var(name), p.const_int(j))})) for j in range(count)
-      ]
+      loop_index = p.var(name)
+      outputs = [_Scope(scopes[-1].bound | {r}, statements, scopes[-1].lowered.new_child({r: _strided_index(loop_index, j)})) for j in range(count)]
       accumulators = [self.names.allocate("acc") for _ in outputs]
       for acc, scope in zip(accumulators, outputs, strict=True):
         statements.append(p.assign(acc, self.lower(start, [*scopes, scope]), reduction.dtype, declare=True))
@@ -726,7 +726,7 @@ class _Bufferize:
       offset = p.sub(count, t) if attrs["reverse"] else t
       if j not in trajectories and t.op == ProgramOp.CONST_INT:
         return p.const_int((t.attrs["value"] % 2) * carry_sizes[j])
-      return p.mul(offset if j in trajectories else p.mod(t, p.const_int(2)), p.const_int(carry_sizes[j]))
+      return _strided_index(offset if j in trajectories else p.mod(t, p.const_int(2)), stride=carry_sizes[j])
 
     for j, buf in enumerate(slots):
       if enters and j in replaced and (cond is None or cond.inputs[j] not in cond_reads):
@@ -735,7 +735,7 @@ class _Bufferize:
       if node.args[j] in self.sharing.initial_fills:
         fill = node.args[j].args[2]
         axis = self.names.allocate("i")
-        position = p.add(start, p.var(axis))
+        position = _strided_index(p.var(axis), start)
         self.top.statements.append(
           p.for_(p.range_(axis, 0, carry_sizes[j]), [p.store(_view(buf, position), constant(fill.attrs["value"], fill.dtype))])
         )
@@ -755,7 +755,7 @@ class _Bufferize:
     outs = [
       _view(halves.get(j, slots[j]), at(j, p.add(it, p.const_int(1))))
       if j < nc
-      else _view(outputs[j], p.mul(k, p.const_int(sizes[j])))
+      else _view(outputs[j], _strided_index(k, stride=sizes[j]))
       if nc <= j and j in outputs
       else self.scratch(buf.dtype, size)
       for j, (buf, size) in enumerate(zip(graph.outputs, sizes, strict=True))
@@ -767,10 +767,7 @@ class _Bufferize:
     if step is not None:
       body.append(p.store(_view(step, p.const_int(0)), k))
       ins.append(step)
-    ins += [
-      _view(buf, p.add(p.const_int(start), p.mul(p.const_int(stride), k)))
-      for buf, start, stride in zip(tail[: len(starts)], starts, strides, strict=True)
-    ]
+    ins += [_view(buf, _strided_index(k, start, stride)) for buf, start, stride in zip(tail[: len(starts)], starts, strides, strict=True)]
     if cond is not None:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
       body += self.inline(cond, ins, flags)
@@ -815,7 +812,7 @@ class _Bufferize:
         zname = self.names.allocate("i")
         zi = p.var(zname)
         self.top.statements.append(
-          p.for_(p.range_(zname, p.mul(taken, p.const_int(size)), length_ * size), [p.store(_view(buf, zi), constant(0, buf.dtype))])
+          p.for_(p.range_(zname, _strided_index(taken, stride=size), length_ * size), [p.store(_view(buf, zi), constant(0, buf.dtype))])
         )
 
   def mapped(self, node: RangeNode, inputs: list[ProgramNode], outputs: dict[int, ProgramNode]) -> None:
@@ -830,12 +827,9 @@ class _Bufferize:
       view = _view(buf, offset)
       return ProgramNode(view.op, view.args, {**view.attrs, "lane_stride": step}, dtype=view.dtype)
 
-    ins = [
-      argument(buf, p.add(p.const_int(offset), p.mul(it, p.const_int(step))) if step else p.const_int(offset), step)
-      for buf, offset, step in zip(inputs, attrs["starts"], attrs["strides"], strict=True)
-    ]
+    ins = [argument(buf, _strided_index(it, offset, step), step) for buf, offset, step in zip(inputs, attrs["starts"], attrs["strides"], strict=True)]
     outs = [
-      argument(outputs[j], p.mul(it, p.const_int(size)), size) if j in outputs else self.scratch(buf.dtype, size)
+      argument(outputs[j], _strided_index(it, stride=size), size) if j in outputs else self.scratch(buf.dtype, size)
       for j, (buf, size) in enumerate(zip(graph.outputs, attrs["sizes"], strict=True))
     ]
     sharing = _Sharing(graph.stores, hoisted=graph.hoisted)
@@ -918,8 +912,8 @@ class _Bufferize:
       stop = self.lower(r.args[0], scopes) if r.args else p.const_int(n)
       if len(r.args) == 2:
         first = self.lower(r.args[1], scopes)
-        stop = p.add(first, stop)
-    end = p.add(first, p.mul(p.div(p.sub(stop, first), p.const_int(width)), p.const_int(width)))
+        stop = _strided_index(stop, first)
+    end = _strided_index(p.mul(p.div(p.sub(stop, first), p.const_int(width)), p.const_int(width)), first)
     block = self.names.allocate("r")
     name = self.names.allocate("acc")
     acc = p.var(name, node.dtype)
@@ -934,7 +928,7 @@ class _Bufferize:
       statements.extend(p.assign(n, p.const_int(-1), declare=True) for n in [best_index, *lane_indices])
     updates = []
     for lane, partial in enumerate(partials):
-      at = p.add(p.var(block), p.const_int(lane))
+      at = _strided_index(p.var(block), lane)
       inner = _Scope(
         scopes[-1].bound | {r},
         [],
@@ -1541,6 +1535,14 @@ def _disjoint(position: RangeNode, start: int, size: int) -> bool:
 
 def _integer(value: ProgramNode | int) -> ProgramNode:
   return p.const_int(value) if isinstance(value, int) else value
+
+
+def _strided_index(index: ProgramNode, start: ProgramNode | int = 0, stride: int = 1) -> ProgramNode:
+  if stride == 0 or index is _INDEX_ZERO:
+    return _integer(start)
+  if stride != 1:
+    index = p.mul(index, p.const_int(stride))
+  return index if start == 0 or start is _INDEX_ZERO else p.add(_integer(start), index)
 
 
 def _neighbours(first: ProgramNode, second: ProgramNode) -> bool:
