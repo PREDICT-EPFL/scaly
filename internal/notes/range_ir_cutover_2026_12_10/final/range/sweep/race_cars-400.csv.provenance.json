@@ -16,10 +16,10 @@
     "--boost",
     "off",
     "--out",
-    "/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars-400.csv"
+    "/home/ted/.t3/worktrees/scaly/ted-range-ir-cutover-80371cf04fb2376d/benchmarks/results/range-ir-final.WIpDK6/range/sweep/race_cars-400.csv"
   ],
   "compilation_caches": {
-    "SCALY_CACHE_DIR": "/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/jit",
+    "SCALY_CACHE_DIR": "/home/ted/.t3/worktrees/scaly/ted-range-ir-cutover-80371cf04fb2376d/benchmarks/results/range-ir-final.WIpDK6/range/jit",
     "SCALY_CASADI_IPOPT_CACHE": null
   },
   "compiler": "Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)",
@@ -178,7 +178,7 @@
       }
     }
   },
-  "git_commit": "97aa64966ea5038897c4c819022e72d4211ea964",
+  "git_commit": "3164001619c5fe81c3323e221c67936848ba6416",
   "git_dirty": false,
   "glibc": [
     "glibc",
@@ -223,14 +223,14 @@
           "version": "5.8.2"
         }
       },
-      "library": "/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-ipopt/src/scaly_ipopt/lib/libipopt.so.3",
-      "link_library": "/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-ipopt/src/scaly_ipopt/lib/libipopt.so"
+      "library": "/home/ted/.t3/worktrees/scaly/ted-range-ir-cutover-80371cf04fb2376d/benchmarks/results/range-ir-final.WIpDK6/range-checkout/plugins/scaly-ipopt/src/scaly_ipopt/lib/libipopt.so.3",
+      "link_library": "/home/ted/.t3/worktrees/scaly/ted-range-ir-cutover-80371cf04fb2376d/benchmarks/results/range-ir-final.WIpDK6/range-checkout/plugins/scaly-ipopt/src/scaly_ipopt/lib/libipopt.so"
     }
   },
   "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
   "python_version": "3.14.3",
   "scaly_vector_libm_override": "glibc",
   "scaly_version": "0.1.1",
-  "timestamp": "2026-12-10T13:59:03.473976+00:00",
+  "timestamp": "2026-12-10T15:39:49.084983+00:00",
   "vector_libm": "glibc"
 }

@@ -1,8 +1,8 @@
 {
- "setup_median_us": 427.35,
- "setup_min_us": 410.056,
+ "setup_median_us": 427.009,
+ "setup_min_us": 410.928,
  "setup_reps": 1000,
- "solve_median_us": 43115.99,
- "solve_min_us": 42960.321,
- "solve_reps": 44
+ "solve_median_us": 44447.968,
+ "solve_min_us": 44390.328,
+ "solve_reps": 43
 }

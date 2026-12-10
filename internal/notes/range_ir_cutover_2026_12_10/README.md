@@ -33,62 +33,67 @@ caller workspace that the default lowering does not (#619). Generation is slower
 
 ## Final measurements
 
-`final.sh` ran on la015 using detached checkouts of `origin/main` at `767838fc` and the cutover
-at `97aa6496`. Each had its own locked `uv` environment. The run used core 3, the performance
-governor, boost and AVX-512 off, four vector elements, glibc libmvec and single-threaded BLAS.
-Clang 20 built the sweep kernels. GCC 13 built the Fatrop and PIQP kernels. The first checkout
-alternated at each size and solver case. Each sweep cell used three fresh processes per checkout.
+`final.sh` ran on la015 using detached checkouts of `origin/main` at `767838fc` and of the
+finished cutover branch, after the review fixes. Each had its own locked `uv` environment. The run
+used core 3, the performance governor, boost and AVX-512 off, four vector elements, glibc libmvec
+and single-threaded BLAS. Clang 20 built the sweep kernels. GCC 13 built the Fatrop and PIQP
+kernels. The first checkout alternated at each size and solver case. Each sweep cell used three
+fresh processes per checkout.
 
 ```bash
 git fetch origin main
 bash internal/notes/range_ir_cutover_2026_12_10/final.sh benchmarks/results/range-ir-final-rerun
 ```
 
-[The run log](final/run.log) covers 28 min 51 s on 2026-12-10. The lock was free both times.
-Checkout and sync took 67 s, followed by 120 s waiting for the one-minute load average to fall to
-2. The sweep took 22 min 56 s. The first Fatrop launch selected the driver checkout's `uv`
-environment and stopped at the import check before timing. The solver cases began 27 s later
-with `--project` set to the measured checkout. They took 2 min 21 s under the lock. The
-one-minute load sampled during the measurements ranged from 0.83 to 2.11.
+[The run log](final/run.log) covers 25 min 6 s on 2026-12-10. The lock was free. Checkout and
+sync took 68 s, followed by 120 s waiting for the one-minute load average to fall to 2. The sweep
+took 21 min 45 s and the Fatrop and PIQP cases 2 min 21 s.
 
 | Gate | Main | Range IR |
 | --- | ---: | ---: |
-| Fatrop M = 6 Hessian (under 912 µs), median of 5 processes | 4,653 µs | 793 µs |
-| `CVXQP1_M` generation + C compile | 12.38 + 2.44 s | 9.35 + 3.99 s |
-| `CVXQP1_M` solve | 51.07 ms | 43.12 ms |
-| `YAO` generation + C compile | 10.35 + 3.74 s | 6.76 + 6.54 s |
-| `YAO` solve | 26.23 ms | 28.82 ms |
+| Fatrop M = 6 Hessian (under 912 µs), median of 5 processes | 4,650 µs | 789 µs |
+| `CVXQP1_M` generation + C compile | 12.26 + 2.44 s | 9.32 + 3.99 s |
+| `CVXQP1_M` solve | 50.22 ms | 44.45 ms |
+| `YAO` generation + C compile | 10.29 + 3.79 s | 6.74 + 6.34 s |
+| `YAO` solve | 26.22 ms | 28.85 ms |
 
 [The comparison](final/compare.md) gives the medians for all 27 cells. The sweep CSVs beside it
-retain the individual C compile, wrapper compile and link timings. The widest spread of the
-three timings was 13.2% of the median for Range IR's race-car Hessian at N = 5. The three main
-timings for Chain M = 5 spanned 11.5% of its median.
+retain the individual C compile, wrapper compile and link timings.
 
-Range IR ran more than 3% faster in 17 cells. These were all Chain and neural MPC Jacobians,
-all race-car Hessians, the race-car Jacobians at N = 5 and 400, the decoder Hessians at W = 64
-and 256, the decoder Jacobians at W = 16 and 64, and Unbumpercars at C = 2 and 8. Four cells
-were within 3% of main. The six slower cells use the ratio of Range IR time to main time.
+Range IR ran more than 3% faster in 21 cells: every neural MPC and decoder Hessian, the Chain and
+neural MPC Jacobians, the decoder Jacobians at W = 16 and 64, the race-car Hessians, the race-car
+Jacobians at N = 5 and 400, and Unbumpercars at C = 2 and 8. The decoder Jacobian at W = 256 and
+the race-car Jacobian at N = 50 were within 3% of main. The four slower cells use the ratio of
+Range IR time to main time.
 
 | Cell | Run time ratio | Follow-up |
 | --- | ---: | --- |
-| `chain` M = 3 | 1.116× | Stage loops [#619](https://github.com/PREDICT-EPFL/scaly/issues/619), with profiles in [#611](https://github.com/PREDICT-EPFL/scaly/issues/611) |
-| `chain` M = 5 | 1.037× | Stage loops [#619](https://github.com/PREDICT-EPFL/scaly/issues/619), with profiles in [#611](https://github.com/PREDICT-EPFL/scaly/issues/611) |
-| `npmpc` N = 6 | 1.147× | Invariant staging [#605](https://github.com/PREDICT-EPFL/scaly/issues/605) |
-| `npmpc` N = 200 | 1.301× | Cell-specific cause and owner pending. Release sweep [#481](https://github.com/PREDICT-EPFL/scaly/issues/481) |
-| `npmpc_decoder` W = 16 | 1.120× | Cell-specific cause and owner pending. Release sweep [#481](https://github.com/PREDICT-EPFL/scaly/issues/481) |
-| `unbumpercars` C = 32 | 1.108× | Narrower index tables [#623](https://github.com/PREDICT-EPFL/scaly/issues/623) |
+| `chain` M = 3 | 1.120× | Stage loops [#619](https://github.com/PREDICT-EPFL/scaly/issues/619), with profiles in [#611](https://github.com/PREDICT-EPFL/scaly/issues/611) |
+| `chain` M = 5 | 1.052× | Stage loops [#619](https://github.com/PREDICT-EPFL/scaly/issues/619), with profiles in [#611](https://github.com/PREDICT-EPFL/scaly/issues/611) |
+| `chain` M = 9 | 1.041× | Stage loops [#619](https://github.com/PREDICT-EPFL/scaly/issues/619), with profiles in [#611](https://github.com/PREDICT-EPFL/scaly/issues/611) |
+| `unbumpercars` C = 32 | 1.085× | Narrower index tables [#623](https://github.com/PREDICT-EPFL/scaly/issues/623) |
+
+An earlier run of this study found the neural MPC Hessians at N = 6 and 200 and the decoder
+Hessian at W = 16 12 to 30% slower than main. [The regression note](npmpc_regression/README.md)
+bisects that slowdown to the limit on cheap output pieces and the contiguous call views, and
+records the fix. Those cells are now 6 to 13% faster than main.
 
 The `race_cars` N = 400 Hessian still uses 307,456 bytes of caller workspace with Range IR. Main
 uses zero. The stage-loop work covers this case. [#619](https://github.com/PREDICT-EPFL/scaly/issues/619)
 
-The 27 median generation times add up to 64.3 s on main and 98.4 s on Range IR. Generation took
-more than 3% longer in 15 cells and more than 3% less time in 11. The Chain M = 9 Hessian had the
-biggest increase, from 19.29 s to 41.37 s. Its Jacobian went from 4.87 s to 10.26 s. The generation
+The 27 median generation times add up to 64.2 s on main and 98.7 s on Range IR. Generation took
+more than 3% longer in 16 cells and more than 3% less time in 11. The Chain M = 9 Hessian had the
+biggest increase, from 19.16 s to 41.92 s. Its Jacobian went from 4.84 s to 10.34 s. The generation
 work covers pass traversals and invariant staging. [#598](https://github.com/PREDICT-EPFL/scaly/issues/598), [#605](https://github.com/PREDICT-EPFL/scaly/issues/605)
+
+C compile time grew 1.9 to 2.7 times for the race-car Hessians, whose source roughly doubles, and
+3.1 times for Unbumpercars C = 32 (2.32 to 7.27 s), whose source grows from 379 to 1,161 kB, mostly
+constant index tables.
 
 ### C snapshot sizes
 
-The 21 files in `tests/baseline/c/` total 59,513 fewer bytes with Range IR, a 36.3% reduction.
+The 21 files in `tests/baseline/c/` total 59,797 fewer bytes with Range IR, a 36.5% reduction.
+Most of it is `wide.c`, whose 40 by 40 constant matrix is now read through index tables.
 
 | File | Main bytes | Range IR bytes |
 | --- | ---: | ---: |
@@ -103,7 +108,7 @@ The 21 files in `tests/baseline/c/` total 59,513 fewer bytes with Range IR, a 36
 | `solver.c` | 4518 | 4563 |
 | `solver.extern.c` | 9445 | 9445 |
 | `solver.h` | 3683 | 3690 |
-| `spjac.c` | 11134 | 8608 |
+| `spjac.c` | 11134 | 8593 |
 | `spjac.h` | 3093 | 3100 |
 | `vmap.c` | 7051 | 8270 |
 | `vmap.h` | 2030 | 2037 |
@@ -111,9 +116,9 @@ The 21 files in `tests/baseline/c/` total 59,513 fewer bytes with Range IR, a 36
 | `vmap_multi.h` | 2200 | 2207 |
 | `wide.c` | 74780 | 17631 |
 | `wide.h` | 2025 | 2032 |
-| `workspace.c` | 5364 | 5816 |
+| `workspace.c` | 5364 | 5547 |
 | `workspace.h` | 2109 | 2116 |
-| Total | 163768 | 104255 |
+| Total | 163768 | 103971 |
 
 ## Test triage
 

@@ -76,10 +76,10 @@ Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #6
 - A size and boundary target for `bufferize.py` (1,692 lines) and `passes/program`, ordering #619, #605, #598 and #623 under it. No issue (maintainer, 2026-12-10).
 - A cost rule measured on Range IR to replace the density cutoffs. No issue (maintainer, 2026-12-10).
 - A cost-based output-assembly rule to replace `_MAX_INDEXED_ARITHMETIC`, and a decision on `restrict`-qualified kernel pointers to replace the vector-map private copy. No issue (maintainer, 2026-12-10).
-- Chain and CUTEst generation is slower than on main (chain M = 9 19.4 s to about 55 s): #598 (linear pass traversals) and #605.
-- Chain M = 3 and 5 (1.12, 1.04) and Unbumpercars C = 32 (1.11) run slower than main: #611 and #619 for chain, #623 for Unbumpercars (`final/compare.md`).
-- Unbumpercars C = 32 C source grows from 379 to 1,162 kB and its compile time triples: #623, which does not say so yet. Race-car compile time grows 1.9 to 2.7 times: #93, which does not say so yet.
-- YAO solves about 10% slower and compiles 1.75 times longer than on main. No issue.
+- Chain and CUTEst generation is slower than on main (chain M = 9 19.2 s to 41.9 s): #598 (linear pass traversals) and #605.
+- Chain M = 3, 5 and 9 (1.12, 1.05, 1.04) and Unbumpercars C = 32 (1.09) run slower than main: #611 and #619 for chain, #623 for Unbumpercars (`final/compare.md`).
+- Unbumpercars C = 32 C source grows from 379 to 1,162 kB and its compile time triples (2.3 to 7.3 s): #623, which does not say so yet. Race-car compile time grows 1.9 to 2.7 times: #93, which does not say so yet.
+- YAO solves 10% slower (26.2 to 28.9 ms) and its C compiles 1.67 times longer than on main. No issue.
 - A solver call's support procedure routes the two discarded solver outputs into local scratch, and the caller fills the zero warm start with a loop instead of a constant table (`tests/baseline/c/solver.c`). No issue. It costs two doubles and a two-element loop. Fixing it needs output demand through solver calls, beyond the cutover.
 - Two different scalar callees that read the same contiguous slice keep one copy of it, since `fold_reorders` folds only one of them. No issue. Rare, and it costs one copy.
 - A gradient of overlapping slices still adds a floating-point zero (`prog.add(0, ...)` in *Sums of scattered pieces*, `docs/how_it_works/lowering.md`). No issue. Folding `0 + x` for floats changes `-0.0` results, so it needs a decision on signed zeros.

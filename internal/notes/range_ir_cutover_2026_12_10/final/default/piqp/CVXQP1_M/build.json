@@ -6,9 +6,9 @@
   "dialect": "gnu",
   "vector_libm": "glibc"
  },
- "generate_setup_s": 0.876,
+ "generate_setup_s": 0.873,
  "source_setup_bytes": 227356,
- "generate_solve_s": 11.5,
+ "generate_solve_s": 11.383,
  "source_solve_bytes": 3294365,
  "meta": {
   "inputs": [
@@ -278,8 +278,8 @@
   ]
  ],
  "compile_command": "/usr/bin/cc -O2 -march=native -mno-avx512f -fno-math-errno -c",
- "compile_setup_s": 0.216,
+ "compile_setup_s": 0.215,
  "object_setup_bytes": 290521,
- "compile_solve_s": 2.221,
+ "compile_solve_s": 2.22,
  "object_solve_bytes": 4408597
 }

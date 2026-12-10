@@ -1,3 +1,3 @@
 | Problem | n | nnz(Ψ) | nnz(L) scaly AMD | nnz(L) PIQP AMD | Status scaly | Status PIQP | Iter scaly | Iter PIQP | Primal res scaly | Primal res PIQP | Dual res scaly | Dual res PIQP | Gap scaly | Gap PIQP | Obj. rel. diff | Setup ms scaly | Setup ms PIQP | Solve ms scaly | Solve ms PIQP | Binary kB scaly | Binary kB PIQP | Build s scaly (gen + cc) |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| CVXQP1_M | 1000 | 5475 | 68787 | 66688 | solved | solved | 12 | 12 | 3.3e-13 | 3.3e-13 | 7.3e-06 | 7.3e-06 | 6.1e-06 | 5.9e-06 | 4.3e-16 | 0.427 | 1.36 | 43.1 | 43 | 4,312 | 1,752 | 9.4 + 4.0 |
+| CVXQP1_M | 1000 | 5475 | 68787 | 66688 | solved | solved | 12 | 12 | 3.3e-13 | 3.3e-13 | 7.3e-06 | 7.3e-06 | 6.1e-06 | 5.9e-06 | 4.3e-16 | 0.427 | 1.3 | 44.4 | 42.9 | 4,312 | 1,752 | 9.3 + 4.0 |

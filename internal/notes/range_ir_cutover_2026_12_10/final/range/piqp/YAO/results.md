@@ -1,3 +1,3 @@
 | Problem | n | nnz(Ψ) | nnz(L) scaly AMD | nnz(L) PIQP AMD | Status scaly | Status PIQP | Iter scaly | Iter PIQP | Primal res scaly | Primal res PIQP | Dual res scaly | Dual res PIQP | Gap scaly | Gap PIQP | Obj. rel. diff | Setup ms scaly | Setup ms PIQP | Solve ms scaly | Solve ms PIQP | Binary kB scaly | Binary kB PIQP | Build s scaly (gen + cc) |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
-| YAO | 2002 | 6003 | 4001 | 4001 | solved | solved | 57 | 57 | 1.7e-16 | 2.2e-16 | 9.3e-11 | 7.0e-11 | 6.9e-09 | 7.8e-09 | 2.5e-13 | 0.476 | 0.784 | 28.8 | 11 | 826 | 1,752 | 6.8 + 6.5 |
+| YAO | 2002 | 6003 | 4001 | 4001 | solved | solved | 57 | 57 | 1.7e-16 | 2.2e-16 | 9.3e-11 | 7.0e-11 | 6.9e-09 | 7.8e-09 | 2.5e-13 | 0.466 | 0.784 | 28.8 | 11 | 826 | 1,752 | 6.7 + 6.3 |
