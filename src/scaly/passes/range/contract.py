@@ -147,7 +147,8 @@ def runtime_scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads,
   base, indices, values = node.args
   axis, mode = node.attrs["axis"], node.attrs["mode"]
   initial = self.range(Dense(base.size))
-  source = self.range(Dense(values.size))
+  ordered = (self.range(Dense(values.size)),) if values.size != 1 else ()
+  source = ordered[0] if ordered else const(0)
   after = 1 if axis is None else math.prod(base.shape[axis + 1 :])
   which = source if axis is None else (source // after) % indices.size
   extent = base.size if axis is None else base.shape[axis]
@@ -163,7 +164,7 @@ def runtime_scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads,
     old = v[2] if base.size else const(0, node.type.dtype)
     dest = param(self.private(), max(base.size, 1), node.type.dtype, "private")
     initialized = store(dest, initial, old, (initial,))
-    updated = store(initialized, at, value, (source,))
+    updated = store(initialized, at, value, ordered)
     result = scatter_add(initialized, updated, combine=node.attrs["combine"], mode=mode, in_place=node in self.links)
     return index(result, self.position(node, coords))
 

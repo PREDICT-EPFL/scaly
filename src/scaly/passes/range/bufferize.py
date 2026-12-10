@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from collections import ChainMap, Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -168,7 +168,7 @@ class _Bufferize:
     result: list[ProgramNode] = []
     stores: list[ProgramNode] = []
     local = {s.attrs["name"] for s in statements if s.op == ProgramOp.BUFFER} if scoped else set()
-    touches = Counter(b for s in statements for b in _touched(s)) if scoped else Counter()
+    touches = Counter(b for s in statements for b in _touched(s)) if local else Counter()
     unread: set[str] = set()
 
     def flush() -> None:
@@ -191,9 +191,10 @@ class _Bufferize:
         writes[buffer := s.args[0].attrs["buffer"]] += 1
         stored[buffer] = (ProgramNode(s.args[0].op, (index,), s.args[0].attrs, dtype=s.args[0].dtype), value)
       # A buffer declared here that only this run touches, and that no load reads once forwarded, needs no stores.
-      loaded = _loaded(roots)
-      ran = Counter(b for s in stores for b in _touched(s))
-      unread.update(b for b in writes if b in local and b not in loaded and touches[b] == ran[b])
+      if local:
+        loaded = _loaded(roots)
+        ran = Counter(b for s in stores for b in _touched(s))
+        unread.update(b for b in writes if b in local and b not in loaded and touches[b] == ran[b])
       kept = [at for at, s in enumerate(stores) if s.args[0].attrs["buffer"] not in unread]
       stores[:] = [stores[at] for at in kept]
       declarations, values_ = schedule_values([r for at in kept for r in roots[2 * at : 2 * at + 2]], self.scalars)
@@ -236,7 +237,7 @@ class _Bufferize:
           stmt = ProgramNode(stmt.op, (stmt.args[0], *self.share(stmt.args[1:], scoped=scoped)), stmt.attrs, dtype=stmt.dtype)
         result.append(stmt)
     flush()
-    return [s for s in result if s.op != ProgramOp.BUFFER or s.attrs["name"] not in unread]
+    return [s for s in result if s.op != ProgramOp.BUFFER or not scoped or s.attrs["name"] not in unread and touches[s.attrs["name"]]]
 
   def buffer(self, node: RangeNode) -> ProgramNode:
     """The buffer a ``PARAM``, or a chain of stores writing one, refers to, declared at first use if private."""
@@ -496,7 +497,14 @@ class _Bufferize:
       self.nest((copy_axis,), scopes[: depth + 1], copy)
     return p.load(self.view(scope.staged[node], self.lower(k, scopes), k))
 
-  def fresh(self, graph: RangeGraph) -> RangeGraph:
+  def fresh(self, graph: RangeGraph, *, used: set[int] | None = None) -> RangeGraph:
+    if used is not None and len(used) < len(graph.outputs):
+      effectful: dict[RangeNode, bool] = {}
+      for n in toposort(graph.roots):
+        effectful[n] = n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and not n.attrs.get("pure") or any(effectful[a] for a in n.args)
+      stores = tuple(root if j in used or effectful[root] else graph.outputs[j] for j, root in enumerate(graph.stores))
+      live = set(toposort(stores))
+      graph = replace(graph, stores=stores, hoisted=tuple(root for root in graph.hoisted if root in live))
     formal = set((*graph.inputs, *graph.outputs))
     rewritten = {}
     invocations = {}
@@ -629,7 +637,8 @@ class _Bufferize:
     if attrs["range"].attrs["axis_type"] == AxisType.VECTOR:
       self.mapped(node, [self.buffer(arg) for arg in node.args], outputs)
       return
-    graph, cond = self.fresh(attrs["body"]), attrs["cond"]
+    mapped = isinstance(domain_of(attrs["range"]), Mapped)
+    graph, cond = self.fresh(attrs["body"], used={j for j, _ in attrs["outputs"]} if mapped else None), attrs["cond"]
     # Another call of the same body may need what this one skips.
     skipped = self.unread(node, graph) - self.done
     self.done |= skipped
@@ -699,6 +708,7 @@ class _Bufferize:
       if j not in in_place
     }
     renames = {half.attrs["name"]: slots[j].attrs["name"] for j, half in halves.items()}
+    local_start = len(self.top.statements)
     outs = [
       _view(halves.get(j, slots[j]), at(j, p.add(it, p.const_int(1))))
       if j < nc
@@ -724,6 +734,14 @@ class _Bufferize:
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
     body += self.inline(graph, ins, outs, sharing=sharing)
     body += self.epilogue(node, k, outs)
+    local = self.top.statements[local_start:]
+    outer_uses = {name for stmt in local if stmt.op != ProgramOp.BUFFER for name in _touched(stmt)}
+    scratch = [buf for buf in local if buf.op == ProgramOp.BUFFER and buf.attrs["address_space"] == "private" and buf.attrs["name"] not in outer_uses]
+    if scratch:
+      body = self.share([*scratch, *body], scoped=True)
+      discarded = set(scratch).difference(body)
+      self.top.statements[local_start:] = [s for s in local if s not in discarded]
+      body = [s for s in body if s.op != ProgramOp.BUFFER]
     self.done -= skipped
     if renames:
       real = Pattern(
@@ -734,7 +752,7 @@ class _Bufferize:
       memo: dict[ProgramNode, ProgramNode] = {}
       body = [rewrite(s, [real], rebuild=rebuild_program, fixpoint=False, memo=memo) for s in body]
     rng = p.range_(name, 0, count, carried=isinstance(domain_of(attrs["range"]), Carried))
-    if isinstance(domain_of(attrs["range"]), Mapped):
+    if mapped:
       rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
     loop = p.for_(rng, body, exit_var=cond is not None)
     self.top.statements.append(loop)
@@ -761,7 +779,7 @@ class _Bufferize:
     attrs, start = node.attrs, len(self.top.statements)
     name = self.names.allocate("it")
     it = p.var(name)
-    graph = self.fresh(attrs["body"])
+    graph = self.fresh(attrs["body"], used={j for j, _ in attrs["outputs"]})
     skipped = self.unread(node, graph) - self.done
     self.done |= skipped
 
@@ -1495,8 +1513,15 @@ def _loaded(statements: Sequence[ProgramNode]) -> set[str]:
 
 def _touched(statement: ProgramNode) -> set[str]:
   """The buffers ``statement`` reads, writes or aliases."""
-  nodes = p.walk_program(statement)
-  return {n.attrs["buffer"] if n.op == ProgramOp.VIEW else n.attrs["alias_of"] for n in nodes if n.op == ProgramOp.VIEW or "alias_of" in n.attrs}
+  names = set()
+  for n in p.walk_program(statement):
+    if n.op == ProgramOp.VIEW:
+      names.add(n.attrs["buffer"])
+    elif n.op == ProgramOp.CALL:
+      names.update(arg.attrs["name"] for arg in n.args if arg.op == ProgramOp.BUFFER)
+    elif "alias_of" in n.attrs:
+      names.add(n.attrs["alias_of"])
+  return names
 
 
 def _version(load: ProgramNode, version: int | None) -> ProgramNode:
