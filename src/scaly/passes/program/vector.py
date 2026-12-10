@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Literal
 
 from ...ir import program as p
@@ -57,13 +57,11 @@ class LaneBuilder:
     spellings: NameScope,
     stride_of: Callable[[ProgramNode], int | None],
     *,
-    local_owners: dict[str, tuple[str, int]] | None = None,
+    local_owners: Collection[str] = (),
     expand_index: Callable[[ProgramNode], ProgramNode] = lambda n: n,
     single_group: bool = False,
   ) -> tuple[ProgramNode, list[ProgramNode]]:
     """Wrap a scheduled scalar body in chunk and lane ranges, promoting its private buffers."""
-    local_owners = {} if local_owners is None else local_owners
-    local_names = set(local_owners)
     peak = _peak_live(inner)
     trip_cap = 1 << (count - 1).bit_length()
     fits = [w for w in (1, 2, 4, 8) if w <= trip_cap and (vector_width == "auto" or w <= vector_width)]
@@ -118,10 +116,9 @@ class LaneBuilder:
       return ProgramNode(node.op, node.args, attrs, dtype=node.dtype)
 
     def local_view(node: ProgramNode) -> ProgramNode:
-      owner, offset = local_owners[node.attrs["buffer"]]
-      scalar_index = p.add(node.args[0], p.const_int(offset)) if offset else node.args[0]
+      scalar_index = node.args[0]
       inner_index = p.add(p.mul(scalar_index, width), lane)
-      attrs = {key: value for key, value in node.attrs.items() if key != "lane_stride"} | {"buffer": owner, "lane_local": True}
+      attrs = {key: value for key, value in node.attrs.items() if key != "lane_stride"} | {"lane_local": True}
       # Each lane owns one element of a slot, so the lanes are contiguous only when they share the slot.
       expanded = expand_index(scalar_index)
       if not any(n.op == ProgramOp.VAR and n.attrs["name"] == rng.attrs["name"] for n in walk_program(expanded)):
@@ -132,17 +129,16 @@ class LaneBuilder:
     accesses = Pattern(ProgramOp.VIEW, lambda _n: True, access)
     inner = [rewrite(n, [accesses], rebuild=rebuild_program, fixpoint=False) for n in inner]
     storage = [
-      Pattern(ProgramOp.BUFFER, lambda n: n.attrs["name"] in local_names, local_buffer),
-      Pattern(ProgramOp.VIEW, lambda n: n.attrs["buffer"] in local_names, local_view),
+      Pattern(ProgramOp.BUFFER, lambda n: n.attrs["name"] in local_owners, local_buffer),
+      Pattern(ProgramOp.VIEW, lambda n: n.attrs["buffer"] in local_owners, local_view),
     ]
     inner = [rewrite(n, storage, rebuild=rebuild_program, fixpoint=False) for n in inner]
 
     def promote(statements: list[ProgramNode]) -> list[ProgramNode]:
       kept: list[ProgramNode] = []
       for node in statements:
-        if node.op == ProgramOp.BUFFER and node.attrs["name"] in local_names:
-          if "alias_of" not in node.attrs:
-            promoted.append(node)
+        if node.op == ProgramOp.BUFFER and node.attrs["name"] in local_owners:
+          promoted.append(node)
         elif node.op == ProgramOp.FOR:
           children = promote(list(node.args[1:]))
           kept.append(ProgramNode(node.op, (node.args[0], *children), {**node.attrs, "body_len": len(children)}, dtype=node.dtype))

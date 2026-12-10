@@ -498,7 +498,7 @@ def _store_cost(position: RangeNode, value: RangeNode, loops: Sequence[RangeNode
 def _foldable_product(value: RangeNode, loops: Sequence[RangeNode], budget: int, work: int) -> bool:
   if value.op != RangeOp.REDUCE or value.attrs["kind"] != "add" or value.args[1].op != ProgramOp.MUL:
     return False
-  axes = (*loops, *value.args[2:])
+  axes = {*loops, *value.args[2:]}
   if not all(isinstance(domain_of(r), Dense) for r in axes):
     return False
   writes = math.prod(_trips(r) for r in loops)
@@ -506,7 +506,7 @@ def _foldable_product(value: RangeNode, loops: Sequence[RangeNode], budget: int,
   if not 0 < terms <= work or writes > budget:
     return False
   for arg in value.args[1].args:
-    if arg.op != RangeOp.INDEX or not is_table(arg.args[0]) or not static(arg.args[1]) or not ranges(arg.args[1]) <= set(axes):
+    if arg.op != RangeOp.INDEX or not is_table(arg.args[0]) or not static(arg.args[1]) or not ranges(arg.args[1]) <= axes:
       continue
     free, shape = box_of((arg.args[1],))
     (positions,) = tabulate((arg.args[1],), free, shape)

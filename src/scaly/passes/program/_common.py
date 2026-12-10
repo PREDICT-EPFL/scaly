@@ -2,30 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
-
-import numpy as np
 
 from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...utils.names import c_ident, NameScope
-
-
-def _postorder(root: ProgramNode) -> Iterable[ProgramNode]:
-  """Yield every distinct node at/below ``root`` with each node after all of its args."""
-  seen: set[int] = set()
-  stack = [(root, False)]
-  while stack:
-    n, ready = stack.pop()
-    if id(n) in seen:
-      continue
-    if ready:
-      seen.add(id(n))
-      yield n
-      continue
-    stack.append((n, True))
-    stack.extend((a, False) for a in reversed(n.args) if id(a) not in seen)
 
 
 def rebuild_program(node: ProgramNode, args: tuple[ProgramNode, ...]) -> ProgramNode:
@@ -107,8 +89,8 @@ class BufferRefs:
     return self.call_inputs | self.call_outputs
 
 
-def buffer_refs(stmt: ProgramNode, aliases: dict[str, str] | None = None) -> BufferRefs:
-  """Return direct and call-mediated buffer references, optionally resolved to storage owners."""
+def buffer_refs(stmt: ProgramNode) -> BufferRefs:
+  """Return direct and call-mediated buffer references."""
   loads: set[str] = set()
   stores: set[str] = set()
   call_inputs: set[str] = set()
@@ -127,82 +109,7 @@ def buffer_refs(stmt: ProgramNode, aliases: dict[str, str] | None = None) -> Buf
             call_inputs.add(name)
           if k in n.attrs.get("inout", ()) or n_in is None or n_out is None or n_in <= k < n_in + n_out:
             call_outputs.add(name)
-  if aliases is not None:
-    alias_map = aliases
-
-    def resolve(names: set[str]) -> frozenset[str]:
-      return frozenset(_resolve_alias(name, alias_map) for name in names)
-
-    return BufferRefs(resolve(loads), resolve(stores), resolve(call_inputs), resolve(call_outputs))
   return BufferRefs(frozenset(loads), frozenset(stores), frozenset(call_inputs), frozenset(call_outputs))
-
-
-def _private_decls(body: list[ProgramNode]) -> dict[str, ProgramNode]:
-  """name -> BUFFER decl for every ``private`` buffer declared in ``body`` (skips constants)."""
-  return {s.attrs["name"]: s for s in body if s.op == ProgramOp.BUFFER and s.attrs.get("address_space") == "private"}
-
-
-def _alias_sources(body: Iterable[ProgramNode]) -> dict[str, str]:
-  """name -> aliased-source name for every alias BUFFER (zero-copy pointer) in ``body``."""
-  return {s.attrs["name"]: s.attrs["alias_of"] for s in body if s.op == ProgramOp.BUFFER and "alias_of" in s.attrs}
-
-
-_INT_BINOP = {
-  ProgramOp.ADD: np.add,
-  ProgramOp.SUB: np.subtract,
-  ProgramOp.MUL: np.multiply,
-  ProgramOp.DIV: np.floor_divide,
-  ProgramOp.MOD: np.mod,
-}
-
-
-def _index_values(idx: ProgramNode, rng: ProgramNode, decls: dict[str, ProgramNode]) -> np.ndarray | None:
-  """The values index expression ``idx`` takes over the trip of ``rng``, or None if it is not
-  statically known non-negative arithmetic over the range variable and constant tables.
-
-  The counterpart of ``LowerCtx.index_at``: a pass that needs the concrete indices of a gather or
-  scatter reads them back from the expression, whether or not a table was materialized. A negative
-  dividend is refused because C division truncates where numpy floors."""
-  start, stop, step = rng.args
-  if any(a.op != ProgramOp.CONST_INT for a in rng.args) or int(step.attrs["value"]) <= 0:
-    return None
-  trip = np.arange(int(start.attrs["value"]), int(stop.attrs["value"]), int(step.attrs["value"]), dtype=np.int64)
-  return _values(idx, rng.attrs["name"], trip, decls)
-
-
-def _values(idx: ProgramNode, var: str, trip: np.ndarray, decls: dict[str, ProgramNode]) -> np.ndarray | None:
-  if idx.op == ProgramOp.CONST_INT:
-    return np.full(len(trip), int(idx.attrs["value"]), dtype=np.int64)
-  if idx.op == ProgramOp.VAR:
-    return trip if idx.attrs["name"] == var else None
-  if idx.op == ProgramOp.LOAD:
-    view = idx.args[0]
-    decl = decls.get(view.attrs["buffer"])
-    values = decl.attrs.get("values") if decl is not None else None
-    if values is None or len(view.args) != 1:
-      return None
-    inner = _values(view.args[0], var, trip, decls)
-    if inner is None or inner.min() < 0 or inner.max() >= len(values):
-      return None
-    return np.asarray(values, dtype=np.int64)[inner]
-  binop = _INT_BINOP.get(idx.op)
-  if binop is None or len(idx.args) != 2:
-    return None
-  left, right = (_values(a, var, trip, decls) for a in idx.args)
-  if left is None or right is None:
-    return None
-  if idx.op in (ProgramOp.DIV, ProgramOp.MOD) and (left.min() < 0 or right.min() < 1):
-    return None
-  return binop(left, right)
-
-
-def _resolve_alias(name: str, alias_src: dict[str, str]) -> str:
-  """Follow an alias chain to the buffer that actually owns storage."""
-  seen: set[str] = set()
-  while name in alias_src and name not in seen:
-    seen.add(name)
-    name = alias_src[name]
-  return name
 
 
 def name_scope(prog: ProgramNode) -> NameScope:

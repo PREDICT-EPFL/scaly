@@ -61,7 +61,7 @@ class ScheduleTarget:
   @property
   def mapped_width(self) -> int:
     """Minimum mapped trip count eligible for vectorization."""
-    return 2 if self.vector_width == "auto" else self.width
+    return 2 if self.vector_width == "auto" else self.vector_width
 
 
 def _product(value: RangeNode) -> tuple[RangeNode, RangeNode] | None:

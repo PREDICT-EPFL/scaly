@@ -99,12 +99,9 @@ def test_store_pair_selection_is_explicit_and_respects_dependencies() -> None:
   at = lambda buf, i: p.view(buf, [p.const_int(i)])
   safe = p.proc("safe", [x, y], [p.store(at(y, 0), p.load(at(x, 0))), p.store(at(y, 1), p.load(at(x, 1)))])
   dependent = p.proc("dependent", [y], [p.store(at(y, 2), p.const_float(1)), p.store(at(y, 3), p.load(at(y, 2)))])
-  alias = ProgramNode(ProgramOp.BUFFER, (), {**y.attrs, "name": "alias", "alias_of": "y", "alias_offset": 0}, dtype=y.dtype)
-  late_alias = p.proc("late_alias", [y], [p.store(at(y, 0), p.const_float(1)), p.store(at(y, 1), p.load(at(alias, 0))), alias])
-  result = coalesce_stores(p.program([safe, dependent, late_alias]))
+  result = coalesce_stores(p.program([safe, dependent]))
   assert _body(result.args[0])[0].op == ProgramOp.STORE_PAIR
   assert [stmt.op for stmt in _body(result.args[1])] == [ProgramOp.STORE, ProgramOp.STORE]
-  assert [stmt.op for stmt in _body(result.args[2])] == [ProgramOp.STORE, ProgramOp.STORE, ProgramOp.BUFFER]
 
 
 @pytest.mark.parametrize("hint", ["auto", "scalar", "block"])
@@ -140,16 +137,6 @@ def test_explicit_scalar_root_and_block_precedence(monkeypatch) -> None:
   assert not main_proc(lower_function(blocked)).attrs.get("scalarized")
   data = np.arange(4, dtype=float) / 3
   np.testing.assert_array_equal(scalar(data), blocked(data))
-
-
-def _policy_proc(name: str, count: int, *, arithmetic: bool = True, lowering: Lowering = "auto") -> ProgramNode:
-  x, y = (p.buffer(label, dtypes.float64, (count,)) for label in (f"{name}_x", f"{name}_y"))
-  i = p.var(f"{name}_i", dtypes.int64)
-  source = p.load(p.view(x, [i]))
-  value = p.add(source, p.const_float(1.0)) if arithmetic else source
-  loop = p.for_(p.range_(i.attrs["name"], 0, count), [p.store(p.view(y, [i]), value)])
-  raw = p.proc(name, [x, y], [loop])
-  return ProgramNode(raw.op, raw.args, {**raw.attrs, "input_count": 1, "scalarize_mode": "procedure", "lowering": lowering}, dtype=raw.dtype)
 
 
 def test_views_broadcast_gather_and_scatter() -> None:

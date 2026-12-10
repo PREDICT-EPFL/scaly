@@ -10,9 +10,7 @@ from scipy import sparse
 
 import scaly as sc
 from scaly.codegen.aot import render_c_source
-from scaly.ir import program as p
 from scaly.ir.program import ProgramNode, ProgramOp
-from scaly.ir.types import dtypes
 from scaly.passes.range import lower_function, main_proc
 
 
@@ -95,73 +93,6 @@ def test_a_copy_indexed_by_a_value_known_only_at_run_time_stays() -> None:
   # The copy out of the loop reads the slot the exit step left, so it is not the same at every call.
   x = np.array([1.0, 2.0, 3.0])
   np.testing.assert_allclose(np.asarray(outer(x)), np.sin(2.0 * x) * 2.0, rtol=1e-14, atol=1e-14)
-
-
-def _reversal_program(case: str) -> ProgramNode:
-  """An entry that copies ``base`` into ``tmp`` and calls an expanded reversal on it, around a hazard named by ``case``."""
-
-  def tagged(node: ProgramNode, **extra) -> ProgramNode:
-    return ProgramNode(node.op, node.args, {**node.attrs, **extra}, dtype=node.dtype)
-
-  def at(buffer: ProgramNode, index: ProgramNode | int) -> ProgramNode:
-    return p.view(buffer, [p.const_int(index) if isinstance(index, int) else index])
-
-  def copy(source: ProgramNode, target: ProgramNode) -> ProgramNode:
-    return p.for_(p.range_("i", 0, 3), [p.store(at(target, p.var("i")), p.load(at(source, p.var("i"))))])
-
-  def call(name: str, ins: list[ProgramNode], outs: list[ProgramNode], **extra) -> ProgramNode:
-    return tagged(p.call(name, ins + outs), n_in=len(ins), n_out=len(outs), **extra)
-
-  x, y, out = (p.buffer(name, dtypes.float64, (3,)) for name in ("x", "y", "out"))
-  base, tmp = (p.buffer(name, dtypes.float64, (3,), address_space="private") for name in ("base", "tmp"))
-  arg = p.buffer("arg", dtypes.float64, (3,), intent="inout")
-  reverse = tagged(
-    p.proc("rev", [x, y], [p.store(at(y, i), p.load(at(x, 2 - i))) for i in range(3)]),
-    input_count=1,
-    lowering="auto",
-    scalarize_mode="procedure",
-  )
-  mutate = tagged(p.proc("mut", [arg], [p.store(at(arg, 0), p.const_float(9.0))]), input_count=1)
-  fill = [p.store(at(base, i), p.const_float(float(i + 1))) for i in range(3)]
-  body = {
-    "plain": [base, tmp, *fill, copy(base, tmp), call("rev", [tmp], [out])],
-    # The source is an alias of the buffer the call writes.
-    "alias": [
-      base,
-      alias := tagged(base, name="alias", alias_of="base", alias_offset=0),
-      tmp,
-      *fill,
-      copy(alias, tmp),
-      call("rev", [tmp], [base]),
-      copy(base, out),
-    ],
-    # A call between the copy and its reader updates the source in place.
-    "inout": [base, tmp, *fill, copy(base, tmp), call("mut", [at(base, 0)], [], inout=(0,)), call("rev", [tmp], [out])],
-    # The call also reads the temporary in another argument's index.
-    "index": [
-      base,
-      tmp,
-      *fill,
-      copy(base, tmp),
-      call("rev", [tmp], [at(out, p.sub(ProgramNode(ProgramOp.CAST, (p.load(at(tmp, 0)),), dtype=dtypes.int64), p.const_int(1)))]),
-    ],
-    # A nested range counting down, which runs no trip in C.
-    "descending": [
-      base,
-      tmp,
-      *fill,
-      p.for_(
-        p.range_("i", 0, 3),
-        [
-          p.store(at(tmp, p.var("i")), p.load(at(base, p.var("i")))),
-          p.for_(p.range_("j", 2, -1, step=-1), [p.store(at(tmp, p.var("j")), p.load(at(base, p.sub(p.const_int(2), p.var("j")))))]),
-        ],
-      ),
-      call("rev", [tmp], [out]),
-    ],
-  }[case]
-  entry = tagged(p.proc("entry", [out], body), input_count=0, fold_reorders=True)
-  return p.program([reverse, mutate, entry])
 
 
 def test_a_short_copy_into_a_large_buffer_takes_no_memory_of_its_size() -> None:

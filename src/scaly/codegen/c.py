@@ -387,7 +387,6 @@ def _render_raw_callee(
   ]
   nodes = list(walk_program(proc))
   referenced = {n.attrs["buffer"] for n in nodes if n.op == ProgramOp.VIEW}
-  referenced.update(n.attrs["alias_of"] for n in body if "alias_of" in n.attrs)
   referenced.update(a.attrs["name"] for n in nodes if n.op == ProgramOp.CALL for a in n.args if a.op == ProgramOp.BUFFER)
   out.extend(f"  (void){ptr_expr[pp.attrs['name']]};" for pp in params if pp.attrs["name"] not in referenced)
   if staging:
@@ -467,12 +466,6 @@ def _emit_local_buffers(body: list[ProgramNode], lines: list[str], ptr_expr: dic
       lines.append(f"{pad}static const {stmt.dtype.c_type} {name}[{size}] = {{{values}}};")
       if byte_workspace:
         ptr_expr[stmt.attrs["name"]] = f"((const unsigned char*){name})"
-    elif "alias_of" in stmt.attrs:
-      # Zero-copy alias: a pointer into another buffer (contiguous slice / reshape).
-      src = ptr_expr.get(stmt.attrs["alias_of"], c_ident(stmt.attrs["alias_of"]))
-      offset = int(stmt.attrs["alias_offset"])
-      rhs = _advance(src, offset, stmt.dtype, byte_workspace)
-      lines.append(f"{pad}const {kind}* {name} = {rhs};")
     elif "workspace_offset" in stmt.attrs:
       offset = int(stmt.attrs["workspace_offset"])
       window = _advance(_workspace_pointer(stmt.dtype), offset, stmt.dtype, byte_workspace)

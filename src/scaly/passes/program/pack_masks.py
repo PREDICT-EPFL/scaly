@@ -180,7 +180,7 @@ def _pack_palette_masks(proc: ProgramNode) -> ProgramNode:
 
   result = rewrite(proc, [], rebuild=rebuild_program, memo=replacements)
   refs = buffer_refs(result)
-  used = refs.reads | refs.writes | {n.attrs["alias_of"] for n in walk_program(result) if n.op == ProgramOp.BUFFER and "alias_of" in n.attrs}
+  used = refs.reads | refs.writes
   _, body = _proc_parts(result)
   unused = replaced - used
   added = [n for n in generated.values() if n.attrs["name"] in used]
@@ -310,17 +310,7 @@ def _packed(decl: ProgramNode, layout: _Layout) -> ProgramNode:
   return p.const_buffer(decl.attrs["name"], dtypes.uint8, (layout.directions * row,), [int(w) for w in words])
 
 
-def _owner(name: str, buffers: dict[str, ProgramNode]) -> tuple[str, int]:
-  """The buffer an alias chain ends at, and the alias's offset into it."""
-  offset, seen = 0, set()
-  while name in buffers and "alias_of" in buffers[name].attrs and name not in seen:
-    seen.add(name)
-    offset += int(buffers[name].attrs.get("alias_offset", 0))
-    name = buffers[name].attrs["alias_of"]
-  return name, offset
-
-
-def _rewrite(stmt: ProgramNode, layout: _Layout, masks: dict[str, ProgramNode], names: set[str], buffers: dict[str, ProgramNode]) -> ProgramNode:
+def _rewrite(stmt: ProgramNode, layout: _Layout, masks: dict[str, ProgramNode], names: set[str]) -> ProgramNode:
   rng, store = stmt.args
   target, value = store.args
   name = rng.attrs["name"]
@@ -345,14 +335,11 @@ def _rewrite(stmt: ProgramNode, layout: _Layout, masks: dict[str, ProgramNode], 
         word = p.load(ProgramNode(ProgramOp.VIEW, (word_index,), node.args[0].attrs, dtype=dtypes.uint8))
         return _multiplier(word, bit, node)
       if node.op == ProgramOp.LOAD and id(node) in layout.reads:
-        # Read the alias's owner directly: the vectorizer will not widen a loop that reads through an alias.
         view = node.args[0]
-        owner, offset = _owner(view.attrs["buffer"], buffers)
         start, stride = layout.reads[id(node)]
-        start += offset
         moving = position if stride == 1 else p.mul(p.const_int(stride), position)
         index = p.const_int(start) if not stride else moving if not start else p.add(p.const_int(start), moving)
-        return p.load(ProgramNode(ProgramOp.VIEW, (index,), {**view.attrs, "buffer": owner}, dtype=view.dtype))
+        return p.load(rebuild_program(view, (index,)))
       if not node.args:
         return node
       return rebuild_program(node, tuple(visit(a) for a in node.args))
@@ -381,7 +368,6 @@ def _pack_proc(proc: ProgramNode) -> ProgramNode:
     for s in body
     if s.op == ProgramOp.BUFFER
     and "values" in s.attrs
-    and "alias_of" not in s.attrs
     and s.dtype.is_floating
     and set(np.unique(np.asarray(s.attrs["values"], dtype=np.float64)).tolist()) <= {0.0, 1.0}
     and not np.signbit(s.attrs["values"]).any()
@@ -389,9 +375,8 @@ def _pack_proc(proc: ProgramNode) -> ProgramNode:
   if not masks:
     return proc
   candidates = {i: found for i, stmt in enumerate(body) if (found := _layout(stmt, masks)) is not None}
-  # A mask is packed only when no other statement or alias reads it and its loops share one layout.
+  # A mask is packed only when no other statement reads it and its loops share one layout.
   # Statements are compared as a whole: interned views make per-view counts merge identical reads.
-  aliased = {b.attrs["alias_of"] for b in walk_program(proc) if b.op == ProgramOp.BUFFER and "alias_of" in b.attrs}
   while True:
     elsewhere = {
       n.attrs["buffer"]
@@ -404,7 +389,7 @@ def _pack_proc(proc: ProgramNode) -> ProgramNode:
     for layout, used in candidates.values():
       for mask in used:
         layouts.setdefault(mask, set()).add((layout.directions, layout.positions))
-    packable = {m for m in layouts if m not in elsewhere and m not in aliased and len(layouts[m]) == 1}
+    packable = {m for m in layouts if m not in elsewhere and len(layouts[m]) == 1}
     dropped = [i for i, (_, used) in candidates.items() if not used <= packable]
     if not dropped:
       break
@@ -413,14 +398,13 @@ def _pack_proc(proc: ProgramNode) -> ProgramNode:
   if not candidates:
     return proc
   names = {n.attrs["name"] for n in walk_program(proc) if n.op in (ProgramOp.RANGE, ProgramOp.VAR) and "name" in n.attrs}
-  buffers = {n.attrs["name"]: n for n in walk_program(proc) if n.op == ProgramOp.BUFFER}
   packed_layout = {m: layout for layout, used in candidates.values() for m in used}
   out = []
   for i, stmt in enumerate(body):
     if stmt.op == ProgramOp.BUFFER and stmt.attrs.get("name") in packed_layout:
       out.append(_packed(stmt, packed_layout[stmt.attrs["name"]]))
     elif i in candidates:
-      out.append(_rewrite(stmt, candidates[i][0], masks, names, buffers))
+      out.append(_rewrite(stmt, candidates[i][0], masks, names))
     else:
       out.append(stmt)
   return _rebuild_proc(proc, params, out)

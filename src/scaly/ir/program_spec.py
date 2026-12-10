@@ -298,9 +298,6 @@ def _proc_params(n: ProgramNode) -> str | None:
       return f"PROC param {i} op={n.args[i].op} is not BUFFER"
     if n.args[i].attrs.get("intent") == "inout" and i >= n.attrs.get("input_count", 0):
       return "inout parameter must be among the PROC inputs"
-  mode = n.attrs.get("scalarize_mode")
-  if mode is not None and mode not in {"disabled", "inline", "procedure"}:
-    return f"PROC scalarize_mode {mode!r} is not disabled/inline/procedure"
   return None
 
 

@@ -55,12 +55,8 @@ def _main_body(fn: sc.Function) -> list:
   return list(proc.args[pc:])
 
 
-def _classify(body: list) -> tuple[list, list, list]:
-  """(compute_buffers, alias_buffers, for_loops) among the proc's top-level statements."""
-  compute = [s for s in body if s.op == ProgramOp.BUFFER and s.attrs.get("address_space") == "private" and "alias_of" not in s.attrs]
-  aliases = [s for s in body if s.op == ProgramOp.BUFFER and "alias_of" in s.attrs]
-  loops = [s for s in body if s.op == ProgramOp.FOR]
-  return compute, aliases, loops
+def _private_buffers(body: tuple[ProgramNode, ...]) -> list[ProgramNode]:
+  return [s for s in body if s.op == ProgramOp.BUFFER and s.attrs.get("address_space") == "private"]
 
 
 def _sz_w(fn: sc.Function, **options) -> int:
@@ -137,8 +133,7 @@ def test_unit_loop_unrolls_scalar_elementwise_output() -> None:
     x, y = inputs
     return x + y
 
-  _compute, _aliases, loops = _classify(_main_body(f))
-  assert loops == []
+  assert all(s.op != ProgramOp.FOR for s in _main_body(f))
 
 
 def test_procedure_pruning_keeps_entry_calls_in_order() -> None:
@@ -181,7 +176,7 @@ def test_generated_names_do_not_rescan_the_namespace(monkeypatch: pytest.MonkeyP
 
 
 def test_contiguous_slice_aliases_source() -> None:
-  """A contiguous slice that a call needs whole becomes a zero-copy pointer alias, not a copy loop."""
+  """The callee reads a contiguous slice directly from the source buffer."""
 
   @sc.function(sc.arg("v", 4), outputs=sc.arg("w"), name="slc_inner")
   def g(v: sc.Expr) -> sc.Expr:
@@ -199,15 +194,6 @@ def test_contiguous_slice_aliases_source() -> None:
   param = callee.args[0].attrs["name"]
   reads = [n.args[0] for n in walk_program(callee) if n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == param]
   assert sorted(view.args[0].attrs["value"] for view in reads) == [2, 3, 4, 5]
-
-
-def test_strided_slice_is_not_aliased() -> None:
-  @sc.function(sc.arg("x", 8), outputs=sc.arg("out0"), name="strided")
-  def f(x: sc.Expr) -> sc.Expr:
-    return x[::2] + x[1::2]  # strided -> no contiguous offset -> no alias
-
-  _compute, aliases, _loops = _classify(_main_body(f))
-  assert aliases == []
 
 
 # --- workspace packing / spilling -----------------------------------------------
@@ -375,7 +361,7 @@ def test_slice_gradient_combines_pads(count: int) -> None:
   final = lower_function(grad, observe=seen.__setitem__)
   for lowered in (seen["lowered"], final):
     proc = main_proc(lowered)
-    compute, _, _ = _classify(list(proc.args[proc.attrs["param_count"] :]))
+    compute = _private_buffers(proc.args[proc.attrs["param_count"] :])
     assert not [b for b in compute if b.attrs["shape"] == (4 * count,)]
     assert executed(lowered)[ProgramOp.STORE] == 4 * count
   data = np.linspace(-1.0, 2.0, 4 * count)
@@ -455,7 +441,7 @@ def test_scatter_sum_combines_accumulate_loops(shared: bool) -> None:
   if not shared:
     seen = {}
     lower_function(f, observe=seen.__setitem__)
-    assert not _classify(list(main_proc(seen["lowered"]).args))[0]
+    assert not _private_buffers(main_proc(seen["lowered"]).args)
     assert executed(seen["lowered"])[ProgramOp.STORE] == 8
 
   data = np.array([-1.5, 2.0, 0.25, 0.5, 3.0])
