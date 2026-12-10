@@ -7,6 +7,8 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 import math
 
+import numpy as np
+
 from ...ir.program import ProgramOp
 from ...ir.range import (
   AxisType,
@@ -32,6 +34,7 @@ from .schedule import ScheduleTarget
 from .symbolic import (
   affine_box,
   box_coords,
+  box_of,
   is_const,
   is_table,
   ranges,
@@ -42,6 +45,7 @@ from .symbolic import (
   static,
   store_base,
   substitute,
+  tabulate,
   values,
 )
 
@@ -487,6 +491,27 @@ def _store_cost(position: RangeNode, value: RangeNode, loops: Sequence[RangeNode
   return math.prod(_trips(r) for r in loops) * cost
 
 
+def _foldable_product(value: RangeNode, loops: Sequence[RangeNode], budget: int, work: int) -> bool:
+  if value.op != RangeOp.REDUCE or value.attrs["kind"] != "add" or value.args[1].op != ProgramOp.MUL:
+    return False
+  axes = (*loops, *value.args[2:])
+  if not all(isinstance(domain_of(r), Dense) for r in axes):
+    return False
+  writes = math.prod(_trips(r) for r in loops)
+  terms = writes * math.prod(_trips(r) for r in value.args[2:])
+  if not 0 < terms <= work or writes > budget:
+    return False
+  for arg in value.args[1].args:
+    if arg.op != RangeOp.INDEX or not is_table(arg.args[0]) or not static(arg.args[1]) or not ranges(arg.args[1]) <= set(axes):
+      continue
+    free, shape = box_of((arg.args[1],))
+    (positions,) = tabulate((arg.args[1],), free, shape)
+    nonzero = np.count_nonzero(values(arg.args[0])[positions]) * (terms // positions.size)
+    if nonzero < terms and writes + 2 * nonzero <= budget:
+      return True
+  return False
+
+
 def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
   """Expand small store nests and statically evaluable loops into shared scalar expressions."""
   growth, work_left = 16384, _WORK_LIMIT
@@ -715,13 +740,16 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         candidate = (
           enabled and (forced or sparse_axes or small and (g.sparse or indexed or small_carry)) or allowed and any(s in known for s in reads)
         )
+        # A product with constant zero factors can fit the budget after folding even when
+        # executing the original nest would exceed it.
+        foldable = enabled and not forced and not rolled and not in_branch and _foldable_product(value, loops, min(remaining, growth), work_left)
         passthrough = in_branch and value.op == RangeOp.INDEX and value.args[0] in g.inputs and value.args[1] is position
         # GCC 13 miscompiles unrolled stores masked by the scan index. See internal/notes/range_ir_merge_2026_12/.
         masked_scan = indexed_scan and any(
           n.op == RangeOp.INDEX and n.args[0] is g.inputs[0] for n in toposort((s.args[0] for s in scalar if s.op == ProgramOp.SELECT), scalar_args)
         )
         auto = (
-          candidate
+          (candidate or foldable)
           and not masked_scan
           and (forced or not passthrough)
           and node not in frozen
@@ -729,7 +757,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           and (bool(loops) or any(n.op == RangeOp.REDUCE for n in scalar))
         )
         auto = auto and (forced or not any(s.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP} for s in reads))
-        if auto and not forced and _store_cost(position, value, loops) > remaining:
+        if auto and not forced and not foldable and _store_cost(position, value, loops) > remaining:
           auto, exhausted = False, exhausted or not explicit
         if auto or explicit:
           if explicit:
