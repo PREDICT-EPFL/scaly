@@ -49,12 +49,23 @@ Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #6
 ## Decisions
 
 - Range IR's behaviour for a constant zero times NaN or Inf is kept (maintainer, 2026-12-10): NaN in looped code, as NumPy gives, and 0 in scalarized code, which folds known zeros as `docs/guide/sparse_matrices.md` documents. The question to the maintainer wrongly said Range IR was IEEE in both forms; the report corrects it.
-
 - `lower_function` lives in `scaly.passes.range`; `scaly.passes.program.optimize_program` keeps only the C-preparation pipeline. Alternative: keep a `passes/lowering` facade.
 - `tests/passes/lowering/` moved to `tests/passes/range/`; tests of deleted passes are deleted or re-observed through Range IR by the triage rules.
 - Tests override budgets by patching `ScheduleTarget` with `functools.partial`, the only knob Range IR has (public budgets stay #492).
 - The Program IR `RANGE` attribute is renamed `vector_width` along with the public option.
+- A call reads a contiguous slice or reshape through a view, except when its source is written before the call's last read, or when the callee is scalar code whose copy `fold_reorders` folds into the callee instead. Alternative: always pass the view and drop the fold for slices.
+- An output loop that only selects among cheap indexed values (the KKT assembly) splits into at most one piece per four points; anything with an expensive operation keeps splitting per predicate (`max_pieces` in `rangeify.py`). Alternative: never split cheap assemblies, which loses the affine runs the demand tests pin.
+- The race-car Jacobian stage gate compared Range IR with the legacy lowering; it now has a fixed ceiling, 493 operations per stage (the legacy 470 plus 5%). Range IR does 478.
+- The chain benchmark's hint check now asserts that the `.scalar()` stage Hessian is straight-line code inside the stage loop (no loop or call in it), since Range IR inlines the per-stage procedure the old check looked for.
 
 ## Left out
 
 - The historical `e7f80e1f` comparison: #481, after this merges (maintainer, scope comment on #562).
+- 13 gaps that open issues own, marked `xfail(strict=True)` with the issue: #619 (9: mapped stages that pack their output in place, align shifted ranges, keep only surviving stage stores, share scalars across chained maps), #613 (1: the seed contraction applies its activation before storing, which needs support folding in `scalarize`), #605 (2: a repeated gather computed once per entry, nested-map invariants), #435 (1: reverse mode treats a constant coefficient's exact zeros as absent).
+- `wide.c` stores its 40 by 40 constant matrix as two 1,600-entry `int64` index tables into seven values, one per orientation: #623 narrows index tables, #89 shares constant tables. Neither says so for this case yet.
+- Chain and CUTEst generation is slower than on main (chain M = 9 19.4 s to about 55 s): #598 (linear pass traversals) and #605.
+- Chain M = 3, 5, 9 and Unbumpercars C = 32 run slower than main: #611 and #623 (see the measurements).
+- A solver call's support procedure routes the two discarded solver outputs into local scratch, and the caller fills the zero warm start with a loop instead of a constant table (`tests/baseline/c/solver.c`). No issue. It costs two doubles and a two-element loop. Fixing it needs output demand through solver calls, beyond the cutover.
+- Two different scalar callees that read the same contiguous slice keep one copy of it, since `fold_reorders` folds only one of them. No issue. Rare, and it costs one copy.
+- A gradient of overlapping slices still adds a floating-point zero (`prog.add(0, ...)` in *Sums of scattered pieces*, `docs/how_it_works/lowering.md`). No issue. Folding `0 + x` for floats changes `-0.0` results, so it needs a decision on signed zeros.
+- `tests/codegen/test_jit_index.py` failed twice under the full suite on a loaded la015 (8 tests) and passed alone, within `tests/codegen`, and in the next full runs. Not reproduced. No issue.
