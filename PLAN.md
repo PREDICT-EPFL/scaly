@@ -46,6 +46,8 @@ Lists in `internal/notes/range_ir_cutover_2026_12_10/triage/fix_*.txt`, from the
 
 | npmpc regression | `npmpc` Hessian 25 to 50% slower than the pre-cutover Range IR (N = 200: 206 to 307 µs, main 236 µs) and `npmpc_decoder` W = 16; bisect and fix | `passes/range/`, `passes/program/` | done, merged: caused by 6c557d0b (cheap-assembly heuristic) and 4c7809e3 (call views for vectorized maps); all three npmpc horizons back to the pre-cutover speed; notes in `npmpc_regression/` |
 
+| review | at 4898f425: taste Opus (xhigh), bugs sol (xhigh), big picture Gemini 4 Neon (high) | none | running: [taste](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ac6536f47-f8d9-4715-bce7-37c8c3989b14%3Adelegate-task%3Af3b54163-0aaf-4d1e-a2c4-10d010d77d06), [bugs](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ac6536f47-f8d9-4715-bce7-37c8c3989b14%3Adelegate-task%3Ae39a6361-ac1b-464e-afe8-9a9285ecb7ec), [big picture](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ac6536f47-f8d9-4715-bce7-37c8c3989b14%3Adelegate-task%3A3882ba48-654f-4034-b955-3731be0ca176) |
+
 Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #613 (1), #605 (2), #435 (1).
 
 ## Decisions
