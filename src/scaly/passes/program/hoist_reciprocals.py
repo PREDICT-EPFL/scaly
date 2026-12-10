@@ -7,6 +7,7 @@ from collections import Counter
 from ...ir import program as p
 from ...ir.match import Pattern, rewrite
 from ...ir.program import walk_program, ProgramNode, ProgramOp
+from ..arith import fold_program
 from ._common import _map_procs, _proc_parts, _rebuild_proc, name_scope, buffer_refs, rebuild_program, trip_count
 
 
@@ -48,16 +49,15 @@ def _hoist_proc(proc: ProgramNode) -> ProgramNode:
     local_buffers = {n.attrs["name"] for n in walk_program(loop) if n.op == ProgramOp.BUFFER}
     reciprocals: dict[ProgramNode, ProgramNode] = {}
     prologue: list[ProgramNode] = []
+    normalize = [
+      Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in definitions, lambda n: definitions[n.attrs["name"]]),
+      Pattern(None, lambda n: n.dtype.is_integer and n.op in p.SCALAR_OPS, fold_program),
+    ]
 
     def invariant(value: ProgramNode) -> ProgramNode | None:
-      if any(n.op == ProgramOp.VAR and n.attrs["name"] in assigned - definitions.keys() for n in walk_program(value)):
+      expanded = rewrite(value, normalize, rebuild=rebuild_program, fixpoint=False)
+      if any(n.op == ProgramOp.VAR and n.attrs["name"] in assigned for n in walk_program(expanded)):
         return None
-      expanded = rewrite(
-        value,
-        [Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in definitions, lambda n: definitions[n.attrs["name"]])],
-        rebuild=rebuild_program,
-        fixpoint=False,
-      )
       if buffer_refs(expanded, aliases).reads & mutated or buffer_refs(expanded).reads & local_buffers:
         return None
       return expanded
