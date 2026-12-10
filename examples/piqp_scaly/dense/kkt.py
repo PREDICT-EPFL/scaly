@@ -112,6 +112,18 @@ class DenseKKT(KKT):
     alpha_x = alpha * x
     return alpha * (data.P_utri @ x) + (data.P_utri.T @ alpha_x - sc.diag(data.P_utri) * alpha_x)
 
+  def eval_A_xn_and_AT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """PIQP's ``eval_A_xn_and_AT_xt``: ``(alpha_n * A xn, alpha_t * AT xt)``."""
+    if data.p == 0:
+      return zeros(0), zeros(data.n)
+    return alpha_n * (data.AT.T @ xn), alpha_t * (data.AT @ xt)
+
+  def eval_G_xn_and_GT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """PIQP's ``eval_G_xn_and_GT_xt``: ``(alpha_n * G xn, alpha_t * GT xt)``."""
+    if data.m == 0:
+      return zeros(0), zeros(data.n)
+    return alpha_n * (data.GT.T @ xn), alpha_t * (data.GT @ xt)
+
   def update_kkt(self, data: Problem, x_reg: sc.Expr) -> None:
     """PIQP's ``update_kkt``: the lower triangle of ``P + diag(x_reg) + 1/delta * AT A + GT W^-1 G``.
 

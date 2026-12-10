@@ -7,7 +7,6 @@ import enum
 import scaly as sc
 
 from .data import Problem
-from .utils import zeros
 
 
 class KKTUpdateOptions(enum.IntFlag):
@@ -29,7 +28,7 @@ class KKT:
   tables, which the loops carry or read by name:
 
   - ``factor_fields``: what ``update_scalings_and_factor`` writes and the solves read after it,
-  - ``solve_fields``: what ``solve`` reads, which the iterative refinement passes on,
+  - ``solve_fields``: what ``solve`` and the ``eval_*`` products read, which the iterative refinement passes on,
   - ``param_fields(data)``: what the iteration only reads, set at setup or update.
   """
 
@@ -64,16 +63,10 @@ class KKT:
     """PIQP's ``eval_P_x``: ``alpha * P x``, from the upper triangle of ``P``."""
     raise NotImplementedError
 
-  # ------------------ shared ------------------
-
   def eval_A_xn_and_AT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
     """PIQP's ``eval_A_xn_and_AT_xt``: ``(alpha_n * A xn, alpha_t * AT xt)``."""
-    if data.p == 0:
-      return zeros(0), zeros(data.n)
-    return alpha_n * (data.AT.T @ xn), alpha_t * (data.AT @ xt)
+    raise NotImplementedError
 
   def eval_G_xn_and_GT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
     """PIQP's ``eval_G_xn_and_GT_xt``: ``(alpha_n * G xn, alpha_t * GT xt)``."""
-    if data.m == 0:
-      return zeros(0), zeros(data.n)
-    return alpha_n * (data.GT.T @ xn), alpha_t * (data.GT @ xt)
+    raise NotImplementedError

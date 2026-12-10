@@ -25,7 +25,8 @@ class SparseKKT(KKT):
   # the field tables of KKT: what the factorization writes, what solve reads, what only setup and
   # update write
   factor_fields = ("m_delta", "m_z_reg_inv", "GT_W_delta_inv_G", "LT", "D", "D_inv")
-  solve_fields = ("m_delta", "m_z_reg_inv", "LT", "D_inv")
+  # what solve reads, and P_strict_utri, which eval_P_x reads in the iterative refinement
+  solve_fields = ("m_delta", "m_z_reg_inv", "LT", "D_inv", "P_strict_utri")
 
   def param_fields(self, data: Problem) -> tuple[str, ...]:
     return ("AT_A", "P_strict_utri")
@@ -235,6 +236,18 @@ class SparseKKT(KKT):
   def eval_P_x(self, data: Problem, alpha: float, x: sc.Expr) -> sc.Expr:
     """PIQP's ``eval_P_x``: ``alpha * P x``, with ``P`` from its upper triangle and the transpose of its strictly upper one."""
     return alpha * (data.P_utri @ x) + alpha * (self.P_strict_utri.T @ x)
+
+  def eval_A_xn_and_AT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """PIQP's ``eval_A_xn_and_AT_xt``: ``(alpha_n * A xn, alpha_t * AT xt)``."""
+    if data.p == 0:
+      return zeros(0), zeros(data.n)
+    return alpha_n * (data.AT.T @ xn), alpha_t * (data.AT @ xt)
+
+  def eval_G_xn_and_GT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """PIQP's ``eval_G_xn_and_GT_xt``: ``(alpha_n * G xn, alpha_t * GT xt)``."""
+    if data.m == 0:
+      return zeros(0), zeros(data.n)
+    return alpha_n * (data.GT.T @ xn), alpha_t * (data.GT @ xt)
 
   def update_P_strict_utri(self, data: Problem) -> None:
     """``P_strict_utri``: the entries of ``P_utri`` above the diagonal, picked out by positions found at generation."""
