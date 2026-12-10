@@ -80,11 +80,12 @@ A numerical call converts each argument to its leaf's data type when NumPy's
 `same_kind` casting rule allows it, as from `int64` to `float64`,
 and raises `TypeError` for anything else, such as a complex array.
 
-Data types matter inside the graph and the generated procedures. Lowering and
-numerical evaluation require every `Function` input and output leaf to be
-`float64`. Boolean and integer values inside a function are allowed. The exported
-C entry reads and writes `double` buffers, as described in
-[the pointer ABI](generated_interface.md#the-pointer-abi).
+Data types matter inside the graph and the generated procedures. A `Function`
+input or output leaf may be `float64`, `float32`, `int32`, `int64` or `bool`,
+and the generated C stores each in the matching C type, as
+[Float32 and integer functions](../guide/codegen.md#float32-and-integer-functions)
+describes. Modules that call a solver, `sc.extern` functions and `casadi=True`
+exports still require `float64` leaves.
 
 The `diff` flag says whether a value can carry a derivative. Inputs have it
 unless created with `diff=False`. Constants and non-differentiable operations

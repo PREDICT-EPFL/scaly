@@ -1,4 +1,4 @@
-"""Mapped range fusion preserves scalar sharing, pointer offsets, and memory ordering."""
+"""Mapped stages share scalar values, align through input offsets, and keep memory ordering."""
 
 from scaly.ir.expr import _scatter_zero
 
