@@ -10,7 +10,7 @@ from ...ir import program as p
 from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.types import DType, DeviceSpec, dtypes
-from ._common import buffer_refs, _private_decls, _proc_parts, _rebuild_proc, _size_of, rebuild_program
+from ._common import buffer_refs, _proc_parts, _rebuild_proc, _size_of, rebuild_program
 
 SCALAR_SPILL_ALLOWANCE = 4096
 WORKSPACE_ALIGNMENT = 64  # bytes between the start of the workspace and every spilled slot
@@ -35,7 +35,7 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
   creation order, so first-write order is a valid schedule). Slots are dtype-homogeneous.
   """
   _params, body = _proc_parts(proc)
-  packable = _private_decls(body)
+  packable = {s.attrs["name"]: s for s in body if s.op == ProgramOp.BUFFER and s.attrs.get("address_space") == "private"}
   plan = _PackPlan()
   pending = list(body)
   while pending:

@@ -466,11 +466,7 @@ class _Bufferize:
     count = length(domain_of(r))
     assert count is not None
     dtype = next(n.dtype for n in p.walk_program(p.block(*body)) if n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating)
-    owners = {
-      buf.attrs["name"]: (buf.attrs["name"], 0)
-      for buf in (*local, *p.walk_program(p.block(*body)))
-      if buf.op == ProgramOp.BUFFER and "values" not in buf.attrs
-    }
+    owners = {buf.attrs["name"] for buf in (*local, *p.walk_program(p.block(*body))) if buf.op == ProgramOp.BUFFER and "values" not in buf.attrs}
     shared = self.share([*local, *body], scoped=True)
     # A shared index names its value, so the lane layout must look through the name to see whether lanes differ.
     indices = {n.attrs["target"]: n.args[0] for n in p.walk_program(p.block(*shared)) if n.op == ProgramOp.ASSIGN and n.dtype.is_integer}

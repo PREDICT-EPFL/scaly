@@ -444,7 +444,7 @@ def render_c_source(
   """Render a standalone C implementation of ``fun`` and its callees. ``casadi`` selects
   the CasADi 3.8 compatible symbols.
 
-  A ``LoweringError`` for a function that cannot be lowered propagates. There is no fallback.
+  Raises ``LoweringError`` if the function cannot be lowered or rendered as C.
   """
   fun = as_concrete(fun)
   recipe = BuildRecipe(cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget)

@@ -28,7 +28,7 @@ from ..program.scheduling import remove_empty_loops
 from ..program.vector import LaneBuilder
 from .bufferize import bufferize
 from .scalarize import scalarize
-from .rangeify import Graphs, Unsupported, rangeify
+from .rangeify import Graphs, rangeify
 from .inline_stores import inline_stores
 from .schedule import ScheduleTarget, schedule
 
@@ -53,7 +53,7 @@ def lower_function(
   """
   target = ScheduleTarget(vector_width=vector_width)
   fun = as_concrete(fun)
-  names, symbols, residuals, _ = _function_names(fun, reserved_names)
+  names, symbols, residuals = _function_names(fun, reserved_names)
   procs = []
   lanes = LaneBuilder(
     names.child(c_ident(name) for fn in symbols if isinstance(fn, ConcreteFunction) for name in (*fn.input_names, *fn.output_names))
@@ -148,7 +148,6 @@ def lower_function(
           **proc.attrs,
           "input_count": len(graph.inputs),
           "lowering": normalized._effective_lowering,
-          "scalarize_mode": "disabled",
           **({"scalarized": True} if graph.scalar_kernel and all(n.op in {ProgramOp.STORE, ProgramOp.ASSIGN} for n in body) else {}),
           **({"noinline": True} if original.role == "forward" else {}),
           **({"fold_reorders": True} if original is fun and fold_reorders else {}),
@@ -181,4 +180,4 @@ def lower_function(
   return optimize_program(prog, observe, reciprocal=reciprocal, frame_budget=frame_budget)
 
 
-__all__ = ["LoweringError", "ScheduleTarget", "Unsupported", "lower_function", "main_proc", "workspace_dtype"]
+__all__ = ["LoweringError", "ScheduleTarget", "lower_function", "main_proc", "workspace_dtype"]

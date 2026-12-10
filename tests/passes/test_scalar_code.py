@@ -139,16 +139,6 @@ def test_explicit_scalar_root_and_block_precedence(monkeypatch) -> None:
   np.testing.assert_array_equal(scalar(data), blocked(data))
 
 
-def _policy_proc(name: str, count: int, *, arithmetic: bool = True, lowering: Lowering = "auto") -> ProgramNode:
-  x, y = (p.buffer(label, dtypes.float64, (count,)) for label in (f"{name}_x", f"{name}_y"))
-  i = p.var(f"{name}_i", dtypes.int64)
-  source = p.load(p.view(x, [i]))
-  value = p.add(source, p.const_float(1.0)) if arithmetic else source
-  loop = p.for_(p.range_(i.attrs["name"], 0, count), [p.store(p.view(y, [i]), value)])
-  raw = p.proc(name, [x, y], [loop])
-  return ProgramNode(raw.op, raw.args, {**raw.attrs, "input_count": 1, "scalarize_mode": "procedure", "lowering": lowering}, dtype=raw.dtype)
-
-
 def test_views_broadcast_gather_and_scatter() -> None:
   @sc.function(sc.arg("x", (3, 4)), outputs=sc.group(sc.arg("out0"), sc.arg("out1")), name="views")
   def fn(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:

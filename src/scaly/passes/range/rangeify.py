@@ -102,10 +102,6 @@ _CONTROL = frozenset({ExprOp.CALL, ExprOp.EXTERN, ExprOp.COND, ExprOp.PRINT, Exp
 _ASSOCIATIVE = {ProgramOp.ADD: "add", ProgramOp.SUB: "sub", ProgramOp.MAXIMUM: "max", ProgramOp.MINIMUM: "min"}
 
 
-class Unsupported(NotImplementedError):
-  """An op or case Range IR does not lower; the message says which."""
-
-
 @dataclass(frozen=True, slots=True)
 class _Plan:
   reads: Reads
@@ -503,14 +499,15 @@ class _Rangeify:
         trajectories = {j for j in range(n_carry) if count_output + 1 + j in used}
         normalized = self.normalize(callee)
 
-        def chains(loop: Expr, n_carry: int, excluded: set[int]) -> dict[int, tuple[Expr, ...] | str]:
+        def chains(loop: Expr, excluded: set[int]) -> dict[int, tuple[Expr, ...] | str]:
           fn = self.normalize(loop.attrs["callee"])
-          inner = lambda loop, excluded: frozenset(  # noqa: E731
-            k for k, c in chains(loop, loop.attrs["n_carry"], excluded).items() if not isinstance(c, str)
-          )
-          return carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True, sparse=True)
 
-        proved = chains(node, n_carry, trajectories) if n_carry else {}
+          def inner(body_loop: Expr, excluded_carries: set[int]) -> frozenset[int]:
+            return frozenset(k for k, c in chains(body_loop, excluded_carries).items() if not isinstance(c, str))
+
+          return carry_chains(fn, loop, excluded, inner)
+
+        proved = chains(node, trajectories) if n_carry else {}
         for j in node.attrs["in_place"]:
           if isinstance(proved[j], str):
             raise LoweringError(f"cannot prove in_place carry {callee.input_names[j]!r} of {callee.name!r} because {proved[j]}")
@@ -695,7 +692,7 @@ class _Rangeify:
           continue
         if math.prod(bounds(r)[1] - bounds(r)[0] + 1 for r in ranges(q.args[0])) > _TABULATE_LIMIT:
           continue
-        free, (rows,) = self.tabulate((q.args[0],), "a compressed range")
+        free, rows = self.tabulate(q.args[0], "a compressed range")
         ptr = np.asarray(domain.ptr, dtype=np.int64)
         counts = ptr[rows + 1] - ptr[rows]
         if (counts == counts.flat[0]).all():
@@ -750,7 +747,7 @@ class _Rangeify:
         )
         if reduction is not None:
           start, body, inner = reduction.args
-          free, (rows,) = self.tabulate((inner.args[0],), "a compressed range")
+          free, rows = self.tabulate(inner.args[0], "a compressed range")
           first, total = from_box(ptr[rows], free), start
           for term in range(int(count)):
             total = alu(ProgramOp.ADD, total, self.substitute(body, {inner: first + term}))
@@ -928,8 +925,8 @@ class _Rangeify:
       held = None
       if not any(_fills_box(at, size) for at in positions):
         try:
-          held = np.unique(np.concatenate([self.tabulate((at,), "")[1][0].reshape(-1) for at in positions]))
-        except Unsupported:
+          held = np.unique(np.concatenate([self.tabulate(at, "a staged value")[1].reshape(-1) for at in positions]))
+        except LoweringError:
           pass
       if indirect and held is not None and ratio * len(held) > size and affine(held) is None:
         return self.fresh(node)
@@ -988,7 +985,7 @@ class _Rangeify:
     position = self.simplify(coords[-2] * pattern.shape[1] + coords[-1])
     key = pattern, position
     if key not in self.lookups:
-      free, (keys,) = self.tabulate((position,), "a sparse operand")
+      free, keys = self.tabulate(position, "a sparse operand")
       stored = np.asarray(pattern.rows, dtype=np.int64) * pattern.shape[1] + np.asarray(pattern.cols, dtype=np.int64)
       slots = np.minimum(np.searchsorted(stored, keys), max(pattern.nnz - 1, 0))
       found = stored[slots] == keys if pattern.nnz else np.zeros(keys.shape, dtype=bool)
@@ -997,15 +994,16 @@ class _Rangeify:
     slot, mask = self.lookups[key]
     return (*coords[:-2], slot), mask
 
-  def tabulate(self, nodes: Sequence[RangeNode], what: str) -> tuple[tuple[RangeNode, ...], list[np.ndarray]]:
-    """Static ``nodes`` evaluated at every point of the box of their free ranges."""
-    nodes = [self.simplify(n) for n in nodes]
-    if not all(map(static, nodes)):
-      raise Unsupported(f"{what} read at coordinates known only at run time")
-    free, shape = box_of(nodes)
-    if math.prod(shape) > _TABULATE_LIMIT:
-      raise Unsupported(f"a static index map over {math.prod(shape)} points is too large to tabulate")
-    return free, tabulate(nodes, free, shape)
+  def tabulate(self, position: RangeNode, what: str) -> tuple[tuple[RangeNode, ...], np.ndarray]:
+    """Evaluate a static address over its free ranges."""
+    position = self.simplify(position)
+    if not static(position):
+      raise LoweringError(f"{what} read at coordinates known only at run time")
+    free, shape = box_of((position,))
+    if (size := math.prod(shape)) > _TABULATE_LIMIT:
+      raise LoweringError(f"a static index map over {size} points is too large to tabulate")
+    (data,) = tabulate((position,), free, shape)
+    return free, data
 
   def pullback(self, target: RangeNode, place: np.ndarray, kind: str, *, ordered: bool = False) -> _Pullback:
     """Read the static scatter of sources landing at ``place`` at flat ``target``.
@@ -1013,7 +1011,7 @@ class _Rangeify:
     A target with at most one source reads it through a table, the last one for ``set``. Targets
     with several reduce over a compressed range of them, in source order.
     """
-    free, (flat,) = self.tabulate((target,), "a static scatter")
+    free, flat = self.tabulate(target, "a static scatter")
     ptr, src = fan_in(flat.reshape(-1), place)
     counts = np.diff(ptr)
     present = (counts > 0).reshape(flat.shape)
@@ -1056,7 +1054,7 @@ class _Rangeify:
     if (staged := self.staged.get(node)) is not None:
       position = self.layout_position(node, coords, self.call_layouts[node]) if node in self.call_layouts else self.staged_position(node, coords)
       if node in self.held:
-        free, (entries,) = self.tabulate((position,), "a staged value")
+        free, entries = self.tabulate(position, "a staged value")
         position = from_box(np.searchsorted(self.held[node][1], entries), free)
       return index(staged, position)
     return self.values[node, coords]
@@ -1082,7 +1080,7 @@ class _Rangeify:
     else:
       rule = _scatter_sum if _terms(node) else _RULES.get(op, _elementwise if op in ELEMENTWISE else None)
       if rule is None:
-        raise Unsupported(f"Range IR has no rule for {op.value}")
+        raise LoweringError(f"Range IR has no rule for {op.value}")
       reads, build = self.sparse_operands(*rule(self, node, self.densify(node, coords)))
     if self.scalarize and not _is_view(node) and (valid := self.support_mask(node, coords)) is not None:
       previous = build

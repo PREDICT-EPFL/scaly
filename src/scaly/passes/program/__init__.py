@@ -1,4 +1,7 @@
-"""The Program IR passes that prepare a bufferized program for C, in order, and their observer interface."""
+"""The Program IR passes that prepare a bufferized program for C, in order, and their observer interface.
+
+``passes.range.lower_function`` runs ``fold_reorders`` when enabled, before ``PASS_PIPELINE``.
+"""
 
 from __future__ import annotations
 

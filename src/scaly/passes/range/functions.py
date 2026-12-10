@@ -20,7 +20,7 @@ ExprObserver = Callable[[str, ConcreteFunction], None]
 
 
 class LoweringError(NotImplementedError):
-  """The lowerer (or Program-IR renderer) does not yet cover this op / case."""
+  """A function could not be lowered or rendered as C."""
 
 
 def main_proc(program_node: ProgramNode) -> ProgramNode:
@@ -58,18 +58,15 @@ def _normalize_function(fun: ConcreteFunction, *, residuals: bool = False) -> Co
 
 
 def _function_names(
-  root: ConcreteFunction, reserved_names: Iterable[str] = ()
-) -> tuple[NameScope, dict[ConcreteFunction, str], frozenset[ConcreteFunction], dict[ConcreteFunction, frozenset[frozenset[int]]]]:
-  """Name every reachable function, find those whose residuals some call reads, and the argument
-  positions each map or loop of a function holds the same at every trip."""
+  root: ConcreteFunction, reserved_names: Iterable[str]
+) -> tuple[NameScope, dict[ConcreteFunction, str], frozenset[ConcreteFunction]]:
+  """Name reachable functions and find those whose residuals a caller reads."""
 
   names = NameScope(reserved_names)
   symbols: dict[ConcreteFunction, str] = {}
   functions: list[ConcreteFunction] = []
   seen: set[ConcreteFunction] = set()
   residuals: set[ConcreteFunction] = set()
-  broadcasts: dict[ConcreteFunction, frozenset[frozenset[int]]] = {}
-
   external_symbols: dict[str, _Extern] = {}
 
   def visit(function: ConcreteFunction) -> None:
@@ -89,11 +86,6 @@ def _function_names(
       for callee in callees_of(node):
         if callee is node.attrs.get("callee") and len(callee.outputs) <= node.attrs["output"] < len(callee.results):
           residuals.add(callee)
-        if node.op == ExprOp.LOOP and 0 in node.attrs["strides"]:
-          # A loop's body takes its carries and its step number before the sliced arguments.
-          first = node.attrs["n_carry"] + node.attrs["index"]
-          fixed = frozenset(first + k for k, stride in enumerate(node.attrs["strides"]) if stride == 0)
-          broadcasts[callee] = broadcasts.get(callee, frozenset()) | {fixed}
         visit(callee)
 
   visit(root)
@@ -104,7 +96,7 @@ def _function_names(
   for function in functions:
     if function not in symbols:
       symbols[function] = names.procedure(function.name)
-  return names, symbols, frozenset(residuals), broadcasts
+  return names, symbols, frozenset(residuals)
 
 
 def workspace_dtype(fun: ConcreteFunction) -> DType:

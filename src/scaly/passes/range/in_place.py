@@ -232,21 +232,10 @@ def _loop_trajectories(nodes: tuple[Expr, ...], link: Expr) -> set[int]:
 
 
 def carry_chains(
-  fun: ConcreteFunction,
-  n_carry: int,
-  length: int,
-  index: bool,
-  excluded: set[int],
-  inner: Callable[[Expr, set[int]], frozenset[int]] | None = None,
-  *,
-  fill: bool = False,
-  sparse: bool = False,
+  fun: ConcreteFunction, loop: Expr, excluded: set[int], inner: Callable[[Expr, set[int]], frozenset[int]]
 ) -> dict[int, tuple[Expr, ...] | str]:
-  """The chain of in-place updates each loop carry can reuse its storage through, or why it cannot.
-
-  ``fill`` lets a ``fill``-mode scatter be a link, for a lowering that drops its out-of-range updates in place.
-  ``sparse`` admits sparse carries for a lowering that uses the same stored order throughout a chain.
-  """
+  """The chain of updates each loop carry can reuse its storage through, or why it cannot."""
+  n_carry, length, indexed = loop.attrs["n_carry"], loop.attrs["length"], loop.attrs["index"]
   nodes = tuple(fun.nodes)
   batches: dict[int, np.ndarray] | None = None
   proved: dict[int, tuple[Expr, ...] | str] = {}
@@ -254,18 +243,14 @@ def carry_chains(
     if k in excluded:
       proved[k] = "its trajectory is used"
       continue
-    if not sparse and fun.inputs[k].type.pattern is not None:
-      proved[k] = "it is sparse"
-      continue
     chain: list[Expr] = []
     current = fun.outputs[k]
     while True:
-      if current.op == ExprOp.SCATTER and (fill or current.attrs["mode"] != "fill") and current.type.pattern is None:
+      if current.op == ExprOp.SCATTER and current.type.pattern is None:
         chain.append(current)
         current = current.args[0]
       elif (
-        inner is not None
-        and current.op == ExprOp.LOOP
+        current.op == ExprOp.LOOP
         and (carry := int(current.attrs["output"])) < current.attrs["n_carry"]
         and carry in inner(current, _loop_trajectories(nodes, current))
       ):
@@ -289,7 +274,7 @@ def carry_chains(
       later = nodes[nodes.index(link) + 1 :]
       if any(any(arg in versions for arg in node.args) for node in later):
         if batches is None:
-          batches = index_batches(nodes, length, fun.inputs[n_carry] if index else None)
+          batches = index_batches(nodes, length, fun.inputs[n_carry] if indexed else None)
       if not _safe_link(nodes, link, versions, tuple(fun.outputs), batches or {}, length):
         proved[k] = "a value it had before a scatter may be read after it"
         break

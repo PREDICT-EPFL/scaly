@@ -70,8 +70,7 @@ def _gustavson(self: _Rangeify, node: Expr, read: list) -> RangeNode:
   a, b = node.args
   pa, pb, pc = a.type.pattern, b.type.pattern, node.type.pattern
   assert pa is not None and pb is not None and pc is not None
-  logical = np.asarray(pc.rows, dtype=np.int64) * pc.shape[1] + np.asarray(pc.cols, dtype=np.int64)
-  plan = SparseProductPlan.build(pa, pb, logical, np.arange(pc.nnz))
+  plan = SparseProductPlan.build(pa, pb, pc)
   batch = tuple(self.range(Dense(n)) for n in node.shape[:-2])
   column = self.range(Dense(len(plan.output_ptr) - 1))
   outer = (*batch, column)
@@ -113,7 +112,7 @@ def _dot_operands(self: _Rangeify, node: Expr, batch: Coords, row: RangeNode, co
     is_left = sparse is a
     major, minor = (pattern.rows, pattern.cols) if is_left else (pattern.cols, pattern.rows)
     order = np.lexsort((minor, major))
-    free, (positions,) = self.tabulate((row if is_left else col,), "a sparse contraction row")
+    free, positions = self.tabulate(row if is_left else col, "a sparse contraction row")
     ptr, group = _groups(np.asarray(major)[order], positions)
     k = self.range(Compressed(ptr), from_box(group, free), axis_type=AxisType.REDUCE)
     slot, inner = _at(order, k), _at(np.asarray(minor)[order], k)
@@ -209,8 +208,8 @@ class SparseProductPlan:
   output_rows: np.ndarray
 
   @staticmethod
-  def build(a: CanonicalPattern, b: CanonicalPattern, logical: np.ndarray, writes: np.ndarray) -> SparseProductPlan:
-    rows, cols = logical // b.shape[1], logical % b.shape[1]
+  def build(a: CanonicalPattern, b: CanonicalPattern, output: CanonicalPattern) -> SparseProductPlan:
+    rows, cols = np.asarray(output.rows, dtype=np.int64), np.asarray(output.cols, dtype=np.int64)
     order = np.lexsort((rows, cols))
     columns, counts = np.unique(cols[order], return_counts=True)
     output_ptr = np.concatenate(([0], np.cumsum(counts)))
@@ -226,6 +225,6 @@ class SparseProductPlan:
       right_slots,
       right_ptr,
       output_ptr,
-      writes[order],
+      order,
       rows[order],
     )
