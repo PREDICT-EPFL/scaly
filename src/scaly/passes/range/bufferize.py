@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import math
 from collections import ChainMap, Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 
 import numpy as np
 
@@ -148,17 +149,63 @@ class _Bufferize:
 
   def run(self, sharing: _Sharing, *, hoist: bool = False) -> list[ProgramNode]:
     self.sharing = sharing
-    for node in sharing.hoisted if hoist else sharing.body:
-      if node in self.done or node in self.sharing.initial_fills or self.sharing.elides(node) or node in sharing.fused_into:
-        continue
-      if node.op in _COMPOUND:
-        self.compound(node)
-      elif node.op == RangeOp.STORE and node not in sharing.regions:
-        self.store(node)
-      elif node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
-        self.control(node)
-      self.done.add(node)
+    statements = (node for node in (sharing.hoisted if hoist else sharing.body) if node.op in _STATEMENTS and node not in sharing.regions)
+
+    def axes(node: RangeNode) -> tuple[RangeNode, ...]:
+      if node.op == RangeOp.STORE and not node.attrs and node.args[0].op == RangeOp.PARAM and _kind(node.args[0]) == "output":
+        return node.args[3:]
+      return ()
+
+    def skipped(node: RangeNode) -> bool:
+      return node in self.done or node in sharing.initial_fills or sharing.elides(node) or node in sharing.fused_into
+
+    for loops, group in groupby(statements, axes):
+      pending: Iterable[RangeNode] = group
+      if loops:
+        writes = [node for node in group if not skipped(node)]
+        if len(writes) > 1 and self.share_outputs(writes, loops):
+          self.done.update(writes)
+          continue
+        pending = writes
+      for node in pending:
+        if skipped(node):
+          continue
+        if node.op in _COMPOUND:
+          self.compound(node)
+        elif node.op == RangeOp.STORE:
+          self.store(node)
+        else:
+          self.control(node)
+        self.done.add(node)
     return self.share(self.top.statements)
+
+  def share_outputs(self, stores: Sequence[RangeNode], loops: Sequence[RangeNode]) -> bool:
+    """Lower agreeing output stores in one nest when they share a calculation and write independent buffers."""
+
+    def backing(node: RangeNode) -> str:
+      return _view(self.buffer(node), p.const_int(0)).attrs["buffer"]
+
+    targets = {backing(n.args[0]) for n in stores}
+    if len(targets) != len(stores):
+      return False
+    seen: set[RangeNode] = set()
+    shared = False
+    for stmt in stores:
+      for n in _tree(stmt):
+        if n.op == RangeOp.INDEX and not is_table(n.args[0]) and backing(n.args[0]) in targets:
+          return False
+        if isinstance(n.op, ProgramOp) and n.dtype.is_floating or n.op == RangeOp.REDUCE:
+          shared |= n in seen
+          seen.add(n)
+    if not shared:
+      return False
+
+    def write(scopes: list[_Scope]) -> None:
+      for stmt in stores:
+        self.store(stmt, scopes, skip=len(loops))
+
+    self.nest(loops, [self.top], write)
+    return True
 
   def share(self, statements: Sequence[ProgramNode], *, scoped: bool = False) -> list[ProgramNode]:
     """Name the values shared by each run of consecutive stores, each declared before the first statement that reads it.

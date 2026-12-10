@@ -93,6 +93,7 @@ _MAX_COUNTS = 8
 """A sum splits by its term count only when at most this many counts occur, none above it."""
 _MIN_RUN = 4
 """A loop splits into affine pieces only when they average at least this many points."""
+_EXPENSIVE = frozenset(row.program for row in ELEMENTWISE.values() if row.expensive) | {RangeOp.REDUCE, ProgramOp.DIV}
 _VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.CONCAT, ExprOp.STACK, ExprOp.PACK, ExprOp.VALUES})
 _SELECTING = frozenset({ExprOp.CONCAT, ExprOp.STACK})
 """Views that choose a source at each coordinate, so each read costs a select."""
@@ -218,14 +219,20 @@ class _Rangeify:
     enclosing: dict[tuple[Expr, Coords | None], frozenset[RangeNode]] = {}
     gathered: set[Expr] = set()
     joined: set[Expr] = set()
+    outputs = set(exprs)
 
     def ask(node: Expr, coords: Coords | None, axes: frozenset[RangeNode]) -> None:
       requests.setdefault(node, []).append(coords)
       enclosing[node, coords] = enclosing.get((node, coords), frozenset()) | axes
 
     writes = []
+    previous = None
     for name, expr, layout in zip(names, exprs, layouts, strict=True):
-      ranges_, coords, position = self.output_domain(expr, layout)
+      domain = expr.shape, expr.type.pattern, layout
+      # Adjacent outputs with the same traversal can share a producer at identical coordinates.
+      if domain != previous:
+        ranges_, coords, position = self.output_domain(expr, layout)
+        previous = domain
       ask(expr, coords, frozenset(ranges_))
       writes.append((param(name, max(expr.type.storage_size, 1), expr.type.dtype, "output"), position, expr, coords, ranges_))
     order = topo(exprs)
@@ -245,7 +252,8 @@ class _Rangeify:
         any(length(domain_of(r)) not in (0, 1) for r in enclosing[node, c] - frozenset().union(*map(ranges, c))) for c in asked if c is not None
       )
       repeated = multiplied and not _reindexes(node) and not self.trivial(node)
-      stage = WHOLE in asked or (len(asked) > 1 or len(requests[node]) > 1 and not node.shape) and not _is_view(node) or repeated
+      shared_output = len(requests[node]) > 1 and (not node.shape or node in outputs)
+      stage = WHOLE in asked or (len(asked) > 1 or shared_output) and not _is_view(node) or repeated
       # The measured cutoffs for an indirect producer loop are 10% for matrix products and 5%
       # for stored elementwise vectors. A join can also stage a part to keep its loop contiguous.
       ratio = 0
@@ -803,6 +811,15 @@ class _Rangeify:
           for arg, selected in children:
             active[arg] = active.get(arg, np.zeros(n, dtype=bool)) | selected
         pieces = [(np.arange(n), {})]
+        full_output = (
+          position is r
+          and isinstance(domain_of(r), Dense)
+          and dest.op == RangeOp.PARAM
+          and dest.attrs["kind"] == "output"
+          and dest.attrs["size"] == n
+        )
+        cheap_output = full_output and all(a.op not in _EXPENSIVE or a.op == ProgramOp.DIV and not a.dtype.is_floating for a in scalar_nodes)
+        max_pieces = 1 if keep_box else max(1, n // _MIN_RUN) if cheap_output else n
         for cond, membership in predicates.items():
           if cond not in reached:
             continue
@@ -820,10 +837,12 @@ class _Rangeify:
             for choice in (False, True):
               partitioned.append((entries[selected == choice], {**mapping, cond: const(choice, dtypes.bool_)}))
           pieces = partitioned
+          if len(pieces) > max_pieces:
+            break
         if len(pieces) == 1:
           if pieces[0][1]:
             return self.split(self.substitute(node, pieces[0][1]))
-        elif not keep_box:
+        elif len(pieces) <= max_pieces:
           out = dest
           for entries, mapping in pieces:
             if len(entries) > 1:
