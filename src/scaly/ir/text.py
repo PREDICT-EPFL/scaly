@@ -261,8 +261,8 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeN
     literal = ("true" if value else "false") if n.dtype.is_bool else repr(value)
     return [literal if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{literal}:{n.dtype.name}"]
   if n.op == RangeOp.RANGE:
-    outer = f"({text[n.args[0]]})" if n.args else ""
-    return [f"range.range {_domain_asm(n.attrs['domain'])}{outer} {{axis={n.attrs['axis_type'].value}}}"]
+    outer = ["(", operand(n.args[0]), ")"] if n.args else []
+    return [f"range.range {_domain_asm(n.attrs['domain'])}", *outer, f" {{axis={n.attrs['axis_type'].value}}}"]
   if n.op == RangeOp.INDEX:
     return ["range.index ", operand(n.args[0]), "[", operand(n.args[1]), "]"]
   if n.op == RangeOp.REDUCE:
