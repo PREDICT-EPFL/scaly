@@ -29,8 +29,12 @@ Lists in `internal/notes/range_ir_cutover_2026_12_10/triage/fix_*.txt`, from the
 | --- | --- | --- | --- |
 | masks | 17 (`test_pack_masks`, overlapping-stage Hessian) | `passes/program/pack_masks.py` | done, merged (all 17 pass; overlapping-stage Hessian tables 466 B at 8 stages, 1,784 B at 30) |
 | schedule | 10 (`test_nest` empty extents, reciprocals, `fold_reorders` memory, `test_scalarize`, `test_schedule_lowering`) | `passes/range/{schedule,scalarize,rangeify,inline_stores,index_map,symbolic,__init__}.py`, `passes/program/{hoist_reciprocals,fold_reorders,prepare_scalar,scheduling}.py` | done, merged (9 of 10; the strided product moved to the demand group) |
-| demand | 10 (`test_demand`, `test_reduce`, `test_program`) | `passes/range/{rangeify,index_map,symbolic,inline_stores}.py` | running: sol, [Range IR demand gaps](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ab147109f-6a52-4841-b5e3-25d1578f68ce%3Adelegate-task%3A9c19277e-4fe6-45df-8d53-934c549f65e9), from f73b27c8 |
-| bufferize | 30 (`test_in_place`, `test_fusion`, `test_fuse_ranges`, `test_sparse_products`, `test_kkt_assembly`, `test_vmap`, `test_sparse_plans`) | `passes/range/{bufferize,in_place,contract}.py`, `passes/program/{pack_workspace,coalesce_stores,_common}.py` | running: sol, [Range IR bufferize scratch gaps](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Acf96f216-1f43-4023-954a-774fb49ebdf2%3Adelegate-task%3Aa3d33c14-3301-46a7-865c-447ec7f2cac9), from 5e019b12 |
+| demand | 10 (`test_demand`, `test_reduce`, `test_program`) | `passes/range/{rangeify,index_map,symbolic,inline_stores}.py` | done, merged (8 of 11; 2 to #605, reverse broadcast to #435) |
+| bufferize | 30 (`test_in_place`, `test_fusion`, `test_fuse_ranges`, `test_sparse_products`, `test_kkt_assembly`, `test_vmap`, `test_sparse_plans`) | `passes/range/{bufferize,in_place,contract}.py`, `passes/program/{pack_workspace,coalesce_stores,_common}.py` | done, merged (14 of 30; 9 to #619, 1 to #613, 6 to the rest group) |
+
+| rest | 6 (`fix_rest.txt`: index divisions, agreeing readers, KKT assembly, sparse mapped stage) and the `render_range_assembly` KeyError | `passes/range/{rangeify,schedule,scalarize}.py`, `ir/text.py` | next |
+
+Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #613 (1), #605 (2), #435 (1).
 
 ## Decisions
 

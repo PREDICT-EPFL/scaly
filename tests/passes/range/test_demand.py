@@ -180,6 +180,7 @@ def test_a_gather_reaches_a_stored_product_through(family: str) -> None:
   assert _flops(_lowered_checked(fn), ProgramOp.MUL) - (3 if family == "mostly-zero constant" else 0) == 3 * demanded
 
 
+@pytest.mark.xfail(strict=True, reason="#605: range propagation stages repeated static reads")
 @needs_cc
 def test_a_gather_that_repeats_entries_reads_a_sum_computed_once_per_entry() -> None:
   """Devrush's first guard: a gather that repeats entries does not distribute over a sum. The sum

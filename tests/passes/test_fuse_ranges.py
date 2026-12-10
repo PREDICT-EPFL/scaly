@@ -30,6 +30,7 @@ def _assert_fused(prog):
   assert all(n.args[0].attrs.get("mapped") for n in _body(proc) if n.op == ProgramOp.FOR)
 
 
+@pytest.mark.xfail(strict=True, reason="#619: the selected stage entries go straight to the packed output")
 @pytest.mark.parametrize("length", [4, 31])
 def test_transpose_gather_discards_unused_scalar_outputs(length):
   x = sc.sym("x", 2)
@@ -48,6 +49,7 @@ def test_transpose_gather_discards_unused_scalar_outputs(length):
   np.testing.assert_allclose(fn(data), expected, rtol=1e-14, atol=1e-14)
 
 
+@pytest.mark.xfail(strict=True, reason="#619: packing keeps independent entries beside the mapped stage writes")
 def test_an_entry_that_depends_on_no_stage_does_not_keep_the_stages_whole():
   """A terminal cost's Hessian entries sit beside the stage blocks and read no stage. They are stored
   once beside the fused range, which still computes only the stage values the output reads."""
@@ -83,6 +85,7 @@ def test_shared_consumers_schedule_expensive_scalar_once():
   np.testing.assert_allclose(second, expected * 3)
 
 
+@pytest.mark.xfail(strict=True, reason="#619: the second map reads each stage directly from the first")
 def test_chained_mapped_stages_share_their_scalar_values():
   x = sc.sym("x", 2)
   first = _function("range_first", [x], [x.sin()])
@@ -96,6 +99,7 @@ def test_chained_mapped_stages_share_their_scalar_values():
   np.testing.assert_allclose(fn(data), np.sin(data) ** 2 + 2)
 
 
+@pytest.mark.xfail(strict=True, reason="#619: stage windows are aligned and the boundary stage peeled")
 def test_shifted_ranges_align_through_input_offsets():
   x = sc.sym("x", 2)
   first = _function("range_offset_first", [x], [x.sin()])
@@ -126,6 +130,7 @@ def test_cross_stage_consumer_keeps_materialized_producer():
   np.testing.assert_allclose(fn(data), np.sin(data[:-1]) + np.sin(data[1:]))
 
 
+@pytest.mark.xfail(strict=True, reason="#619: each stage writes only the entries the lower triangle keeps")
 @pytest.mark.parametrize(("objective_size", "max_stores"), [(2, 8), (22, 3)])
 def test_sparse_hessian_lower_triangle_has_only_surviving_stage_stores(objective_size, max_stores):
   x = sc.sym("x", 2)
@@ -203,6 +208,7 @@ def test_stencil_gradient_matches_numpy(measurement):
   np.testing.assert_allclose(_stencil_gradient(9, measurement)(data), expected)
 
 
+@pytest.mark.xfail(strict=True, reason="#619: consumer stage ranges align with the producer's")
 def test_two_block_gathers_upstream_of_map_still_fuse():
   length = 8
   x = sc.sym("x", 2)

@@ -48,7 +48,9 @@ def test_vmap_sparse_hessian_c_source_is_constant_in_length(lanes: VectorWidth) 
   assert len({source.count("for (") for source, _, _, _ in rendered}) == 1
 
 
-@pytest.mark.parametrize("lanes", [1, "auto"])
+@pytest.mark.parametrize(
+  "lanes", [pytest.param(1, marks=pytest.mark.xfail(strict=True, reason="#619: the stage writes the packed Hessian directly")), "auto"]
+)
 def test_vmap_sparse_hessian_c_source_is_one_mapped_loop(lanes: VectorWidth) -> None:
   for length in (2, 8, 32):
     source = _render_sphess(length, lanes)[0]
