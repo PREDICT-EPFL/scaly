@@ -96,8 +96,8 @@ def test_mask_packing_keeps_carried_ranges():
 
 def _reference(masks: list[np.ndarray], x: np.ndarray) -> np.ndarray:
   positions = masks[0].shape[1]
-  # A cleared bit is a structural zero: +0.0, whatever the value it would have multiplied.
-  terms = [np.where(mask != 0, x[c * positions : (c + 1) * positions][None, :], 0.0) for c, mask in enumerate(masks)]
+  with np.errstate(invalid="ignore"):
+    terms = [mask * x[c * positions : (c + 1) * positions][None, :] for c, mask in enumerate(masks)]
   return sum(terms[1:], terms[0]).reshape(-1)  # starting from 0 would turn -0.0 into +0.0
 
 
@@ -170,7 +170,8 @@ def test_masks_with_the_same_lane_bits_share_one_bit_vector():
   prog = _lowered_masks(_masks(5), vector_width="auto")
   source = "\n".join(_render_raw_callee(prog.args[0], dialect="gnu"))
   # Both masks test the same lane bits, so each helper builds the bit vector once.
-  assert source.count("_vec_i64 kb;") == 2 and "kb_2" not in source
+  packed_helpers = [n for n in walk_program(prog) if "vector_helper" in n.attrs and any(a.op == ProgramOp.BIT_SELECT for a in walk_program(n))]
+  assert packed_helpers and source.count("_vec_i64 kb;") == len(packed_helpers) and "kb_2" not in source
 
 
 @pytest.mark.parametrize(
@@ -220,19 +221,17 @@ def test_small_tables_are_packed_and_match_numpy(tmp_path, stages, lanes):
 
 
 @pytest.mark.parametrize("lanes", ["scalar", 1, 2, 4, 8])
-def test_cleared_bits_are_structural_zeros_for_nonfinite_and_negative_values(tmp_path, lanes):
+def test_packed_mask_products_match_ieee_for_nonfinite_and_negative_values(tmp_path, lanes):
   masks = _masks(50)
   prog = _lowered_masks(masks, vector_width=1 if lanes == "scalar" else "auto")
   lanes = 1 if lanes == "scalar" else lanes
   x = -np.abs(np.random.default_rng(51).normal(size=2 * STAGES * ENTRIES))  # 0 * -x would be -0.0
   x[::7], x[3::11] = np.inf, np.nan
   expected = _reference(masks, x)
-  with np.errstate(invalid="ignore"):
-    product = sum(
-      (mask * x[c * STAGES * ENTRIES : (c + 1) * STAGES * ENTRIES][None, :] for c, mask in enumerate(masks)), np.zeros_like(masks[0])
-    ).reshape(-1)
-  # A NaN reaches the entries whose bit is set and no others, where 0 * NaN would have spread it.
-  assert np.isnan(expected).any() and np.isnan(product).sum() > np.isnan(expected).sum()
+  nonfinite = ~np.isfinite(x.reshape(len(masks), -1))
+  cleared = np.any((np.asarray(masks) == 0) & nonfinite[:, None, :], axis=0)
+  assert cleared.any() and np.isnan(expected.reshape(cleared.shape)[cleared]).all()
+  assert np.any((expected == 0) & np.signbit(expected))
   _assert_identical(_run(prog, tmp_path, lanes, x, expected.size), expected)
   assert any(n.op == ProgramOp.BIT_SELECT for n in walk_program(prog))
 
