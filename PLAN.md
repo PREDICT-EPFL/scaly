@@ -9,10 +9,10 @@ Branch `ted/range-ir-cutover`, from `origin/main` at `577b3a1b`.
 | 0 | Pre-cutover gate: 27-cell shadow sweep, Fatrop M = 6 Hessian, PIQP YAO / CVXQP1_M | 3 | `internal/notes/range_ir_cutover_2026_12_10/` | done: `internal/notes/range_ir_cutover_2026_12_10/pre_cutover/` |
 | 1 | Relocate the nine helpers out of `passes/lowering/` | 2 | `passes/range/`, new homes | done (2be75790) |
 | 2 | Switch the default to `passes/range/`, delete `passes/lowering/` and superseded `passes/program/` passes, remove `--range-ir` plumbing, port or delete their tests | 2 | `passes/`, `codegen/`, `conftest.py`, `tests/`, CI | switched (ced9caaf); 198 failing tests in triage, see below |
-| 3 | `test_sparse_unrolled.py` arrow, hub last LDL^T within budget | 2 | `tests/linalg/test_sparse_unrolled.py` | todo |
-| 4 | Rename `lanes` to `vector_width` | 1 | API, CLI, C macros, tests, docs | done in src and tests (ced9caaf), docs todo |
+| 3 | `test_sparse_unrolled.py` arrow, hub last LDL^T within budget | 2 | `tests/linalg/test_sparse_unrolled.py` | done: the four pass, straight-line assertions unchanged, from the cutover commit (ced9caaf) on |
+| 4 | Rename `lanes` to `vector_width` | 1 | API, CLI, C macros, tests, docs | done |
 | 5 | Docs: three dialects, `render_range_assembly` export, codebase map, freeze notice | 1, 2 | `docs/`, `AGENTS.md`, `scaly/__init__.py` | done (docs merged from Fable's branch, reviewed); regenerate the page listings after the gap fixes, since the C and programs change |
-| 6 | Snapshots, node-ID baseline, measurements, review | 3 | `tests/`, `internal/notes/range_ir_cutover_2026_12_10/` | todo |
+| 6 | Snapshots, node-ID baseline, measurements, review | 3 | `tests/`, `internal/notes/range_ir_cutover_2026_12_10/` | snapshots (97aa6496) and node-ID baseline (3719ca04) done; measurements running; review todo |
 
 ## Triage subagents (started 2026-12-10, from be316ca9)
 
