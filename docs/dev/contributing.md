@@ -197,8 +197,8 @@ and the run summary links to any earlier validation it reused.
 
 ## Where things live
 
-`tests/` mirrors `src/scaly/` directory for directory, so a change to `src/scaly/passes/lowering/`
-has its tests in `tests/passes/lowering/`. Outside the mirror:
+`tests/` mirrors `src/scaly/` directory for directory, so a change to `src/scaly/passes/range/`
+has its tests in `tests/passes/range/`. Outside the mirror:
 
 - `tests/integration/` holds workload-shaped end-to-end checks.
 - `tests/benchmarks/` tests the benchmark harness. The benchmark problems keep their own gates.
