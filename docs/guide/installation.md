@@ -119,7 +119,7 @@ Scaly native toolchain
   native build recipe:
 /* Scaly build recipe
  * CPU baseline: host-local native CPU
- * lanes=4, dialect=gnu, vector_libm=glibc, reciprocal=False
+ * vector_width=4, dialect=gnu, vector_libm=glibc, reciprocal=False, frame_budget=65536
  * Math library: glibc x86-64; tanh requires glibc >= 2.35
  * gcc -O3 -march=native -mno-avx512f -fno-math-errno -c module.c
  * clang -O3 -march=native -mno-avx512f -fno-math-errno -fveclib=libmvec -c module.c
@@ -140,7 +140,7 @@ Its `gcc` and `clang` lines are the suggested commands for building exported
 code. Numerical evaluation from Python uses the same CPU and math flags but
 compiles with `SCALY_CC_OPT`, `-O2` by default, as described in
 [environment variables](env_vars.md#compiler-selection-and-optimization).
-Lane width and library selection vary by machine. The
+Vector width and library selection vary by machine. The
 [code generation guide](codegen.md) explains these choices and how to select
 them for exported code.
 
