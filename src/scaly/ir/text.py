@@ -328,8 +328,6 @@ def _render_stmt(n: ProgramNode, indent: int, lines: list[str]) -> None:
     name = n.attrs["name"]
     if n.attrs.get("address_space") == "constant" and "values" in n.attrs:
       rhs = f" = dense<{_value_asm(n.attrs['values'])}>"
-    elif "alias_of" in n.attrs:
-      rhs = f" = prog.alias %{n.attrs['alias_of']} offset {n.attrs['alias_offset']}"
     elif "workspace_offset" in n.attrs:
       rhs = f" = prog.workspace offset {n.attrs['workspace_offset']}"
     else:

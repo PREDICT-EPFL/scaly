@@ -10,16 +10,7 @@ from ...ir import program as p
 from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.types import DType, DeviceSpec, dtypes
-from ._common import (
-  _alias_sources,
-  buffer_refs,
-  _private_decls,
-  _proc_parts,
-  _rebuild_proc,
-  _resolve_alias,
-  _size_of,
-  rebuild_program,
-)
+from ._common import buffer_refs, _private_decls, _proc_parts, _rebuild_proc, _size_of, rebuild_program
 
 SCALAR_SPILL_ALLOWANCE = 4096
 WORKSPACE_ALIGNMENT = 64  # bytes between the start of the workspace and every spilled slot
@@ -44,11 +35,7 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
   creation order, so first-write order is a valid schedule). Slots are dtype-homogeneous.
   """
   _params, body = _proc_parts(proc)
-  private = _private_decls(body)
-  alias_src = _alias_sources(body)
-  # Aliases own no storage (they're pointers into another buffer); pack only real buffers, but
-  # a read of an alias extends the lifetime of the buffer it points at.
-  packable = {name: decl for name, decl in private.items() if name not in alias_src}
+  packable = _private_decls(body)
   plan = _PackPlan()
   pending = list(body)
   while pending:
@@ -61,9 +48,6 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
       pending.extend(stmt.args[1:])
   if not packable:
     return plan
-
-  def owner(name: str) -> str:
-    return _resolve_alias(name, alias_src)
 
   # Lifetime of each packable buffer over statement positions: [first write, last read-or-write].
   # ``deps[b]`` is the transitive set of packable buffers that produced the current contents of
@@ -104,11 +88,9 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     if stmt.op == ProgramOp.BUFFER:
       continue
     refs = buffer_refs(stmt)
-    loads, stores = refs.loads, refs.stores
-    call_inputs = {owner(b) for b in refs.call_inputs} & packable.keys()
-    call_outputs = {owner(b) for b in refs.call_outputs} & packable.keys()
-    writes = {owner(b) for b in stores} & packable.keys() | call_outputs
-    reads = ({owner(b) for b in loads} & packable.keys()) | call_inputs
+    call_inputs = refs.call_inputs & packable.keys()
+    writes = {b for b in refs.writes if b in packable}
+    reads = {b for b in refs.reads if b in packable}
     references[i] = writes | reads
     for b in reads:
       first_read.setdefault(b, i)
@@ -160,7 +142,7 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     free_at[chosen] = last_use[buf] + 1
 
   if chunk_scopes:
-    _reuse_slot_tails(plan, packable, chunk_scopes.keys() - {owner(b) for b in alias_src}, first_write, last_use)
+    _reuse_slot_tails(plan, packable, set(chunk_scopes), first_write, last_use)
   return plan
 
 
@@ -307,8 +289,6 @@ def _apply_pack(proc: ProgramNode, plan: _PackPlan, layouts: dict[str, Workspace
     slot_bufs[slot] = ProgramNode(ProgramOp.BUFFER, (), attrs, dtype=plan.slot_dtype[slot])
 
   def fn(n: ProgramNode) -> ProgramNode:
-    if n.op == ProgramOp.BUFFER and "alias_of" in n.attrs and n.attrs["alias_of"] in plan.rename:
-      return ProgramNode(ProgramOp.BUFFER, n.args, {**n.attrs, "alias_of": plan.rename[n.attrs["alias_of"]]}, dtype=n.dtype)
     if n.op == ProgramOp.BUFFER and n.attrs.get("name") in plan.rename:
       return slot_bufs[plan.rename[n.attrs["name"]]]
     if n.op == ProgramOp.VIEW and n.attrs.get("buffer") in plan.rename:

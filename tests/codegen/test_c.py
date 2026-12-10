@@ -316,7 +316,7 @@ def test_scalarized_stores_coalesce_into_vector_accesses() -> None:
 def test_store_run_stays_scalar_when_not_contiguous_or_reading_its_own_target(tmp_path) -> None:
   from scaly.codegen.c import _render_raw_callee
   from scaly.ir import program as p
-  from scaly.ir.program import ProgramNode, ProgramOp
+  from scaly.ir.program import ProgramOp
   from scaly.ir.types import dtypes
   from scaly.passes.program.coalesce_stores import coalesce_stores
   from scaly.passes.program.prepare_scalar import prepare_scalar_expressions
@@ -327,13 +327,11 @@ def test_store_run_stays_scalar_when_not_contiguous_or_reading_its_own_target(tm
   def at(buf, i):
     return p.view(buf, [p.const_int(i)])
 
-  a = ProgramNode(ProgramOp.BUFFER, (), {**y.attrs, "name": "a", "alias_of": "y", "alias_offset": 0}, dtype=y.dtype)
   body = [
-    a,
     p.store(at(y, 0), p.load(at(x, 0))),
     p.store(at(y, 2), p.load(at(x, 2))),
     p.store(at(y, 3), p.load(at(y, 2))),
-    p.store(at(y, 4), p.load(at(a, 3))),
+    p.store(at(y, 4), p.load(at(y, 3))),
   ]
   proc = p.proc("gaps", [x, y], body)
   optimized = prepare_scalar_expressions(coalesce_stores(p.program([proc]))).args[0]
@@ -341,7 +339,7 @@ def test_store_run_stays_scalar_when_not_contiguous_or_reading_its_own_target(tm
   source = "\n".join(_render_raw_callee(optimized))
 
   assert "double2" not in source
-  assert "y[0] = x[0];" in source and "y[2] = x[2];" in source and "y[3] = y[2];" in source and "y[4] = a[3];" in source
+  assert "y[0] = x[0];" in source and "y[2] = x[2];" in source and "y[3] = y[2];" in source and "y[4] = y[3];" in source
 
   cc = c_compiler()
   src = tmp_path / "gaps.c"

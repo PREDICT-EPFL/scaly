@@ -141,8 +141,7 @@ class LaneBuilder:
       kept: list[ProgramNode] = []
       for node in statements:
         if node.op == ProgramOp.BUFFER and node.attrs["name"] in local_names:
-          if "alias_of" not in node.attrs:
-            promoted.append(node)
+          promoted.append(node)
         elif node.op == ProgramOp.FOR:
           children = promote(list(node.args[1:]))
           kept.append(ProgramNode(node.op, (node.args[0], *children), {**node.attrs, "body_len": len(children)}, dtype=node.dtype))

@@ -1559,15 +1559,13 @@ def _loaded(statements: Sequence[ProgramNode]) -> set[str]:
 
 
 def _touched(statement: ProgramNode) -> set[str]:
-  """The buffers ``statement`` reads, writes or aliases."""
+  """The buffers ``statement`` reads or writes."""
   names = set()
   for n in p.walk_program(statement):
     if n.op == ProgramOp.VIEW:
       names.add(n.attrs["buffer"])
     elif n.op == ProgramOp.CALL:
       names.update(arg.attrs["name"] for arg in n.args if arg.op == ProgramOp.BUFFER)
-    elif "alias_of" in n.attrs:
-      names.add(n.attrs["alias_of"])
   return names
 
 

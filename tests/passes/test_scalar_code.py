@@ -99,12 +99,9 @@ def test_store_pair_selection_is_explicit_and_respects_dependencies() -> None:
   at = lambda buf, i: p.view(buf, [p.const_int(i)])
   safe = p.proc("safe", [x, y], [p.store(at(y, 0), p.load(at(x, 0))), p.store(at(y, 1), p.load(at(x, 1)))])
   dependent = p.proc("dependent", [y], [p.store(at(y, 2), p.const_float(1)), p.store(at(y, 3), p.load(at(y, 2)))])
-  alias = ProgramNode(ProgramOp.BUFFER, (), {**y.attrs, "name": "alias", "alias_of": "y", "alias_offset": 0}, dtype=y.dtype)
-  late_alias = p.proc("late_alias", [y], [p.store(at(y, 0), p.const_float(1)), p.store(at(y, 1), p.load(at(alias, 0))), alias])
-  result = coalesce_stores(p.program([safe, dependent, late_alias]))
+  result = coalesce_stores(p.program([safe, dependent]))
   assert _body(result.args[0])[0].op == ProgramOp.STORE_PAIR
   assert [stmt.op for stmt in _body(result.args[1])] == [ProgramOp.STORE, ProgramOp.STORE]
-  assert [stmt.op for stmt in _body(result.args[2])] == [ProgramOp.STORE, ProgramOp.STORE, ProgramOp.BUFFER]
 
 
 @pytest.mark.parametrize("hint", ["auto", "scalar", "block"])

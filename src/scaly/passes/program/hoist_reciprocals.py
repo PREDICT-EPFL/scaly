@@ -18,9 +18,7 @@ def hoist_reciprocals(prog: ProgramNode) -> ProgramNode:
 
 def _hoist_proc(proc: ProgramNode) -> ProgramNode:
   params, body = _proc_parts(proc)
-  nodes = list(walk_program(proc))
   spellings = name_scope(proc)
-  aliases = {n.attrs["name"]: n.attrs["alias_of"] for n in nodes if n.op == ProgramOp.BUFFER and "alias_of" in n.attrs}
 
   def transform(stmt: ProgramNode) -> list[ProgramNode]:
     if stmt.op == ProgramOp.BLOCK:
@@ -44,9 +42,9 @@ def _hoist_proc(proc: ProgramNode) -> ProgramNode:
         pending.extend(current.args)
     assigned = set(assignments) | {n.attrs["name"] for n in walk_program(loop) if n.op == ProgramOp.RANGE}
     definitions: dict[str, ProgramNode] = {}
-    refs = buffer_refs(loop, aliases)
-    mutated = refs.writes | refs.call_inputs
     local_buffers = {n.attrs["name"] for n in walk_program(loop) if n.op == ProgramOp.BUFFER}
+    refs = buffer_refs(loop)
+    unavailable = refs.writes | refs.call_inputs | local_buffers
     reciprocals: dict[ProgramNode, ProgramNode] = {}
     prologue: list[ProgramNode] = []
     normalize = [
@@ -58,7 +56,7 @@ def _hoist_proc(proc: ProgramNode) -> ProgramNode:
       expanded = rewrite(value, normalize, rebuild=rebuild_program, fixpoint=False)
       if any(n.op == ProgramOp.VAR and n.attrs["name"] in assigned for n in walk_program(expanded)):
         return None
-      if buffer_refs(expanded, aliases).reads & mutated or buffer_refs(expanded).reads & local_buffers:
+      if buffer_refs(expanded).reads & unavailable:
         return None
       return expanded
 

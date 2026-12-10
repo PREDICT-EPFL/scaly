@@ -107,8 +107,8 @@ class BufferRefs:
     return self.call_inputs | self.call_outputs
 
 
-def buffer_refs(stmt: ProgramNode, aliases: dict[str, str] | None = None) -> BufferRefs:
-  """Return direct and call-mediated buffer references, optionally resolved to storage owners."""
+def buffer_refs(stmt: ProgramNode) -> BufferRefs:
+  """Return direct and call-mediated buffer references."""
   loads: set[str] = set()
   stores: set[str] = set()
   call_inputs: set[str] = set()
@@ -127,24 +127,12 @@ def buffer_refs(stmt: ProgramNode, aliases: dict[str, str] | None = None) -> Buf
             call_inputs.add(name)
           if k in n.attrs.get("inout", ()) or n_in is None or n_out is None or n_in <= k < n_in + n_out:
             call_outputs.add(name)
-  if aliases is not None:
-    alias_map = aliases
-
-    def resolve(names: set[str]) -> frozenset[str]:
-      return frozenset(_resolve_alias(name, alias_map) for name in names)
-
-    return BufferRefs(resolve(loads), resolve(stores), resolve(call_inputs), resolve(call_outputs))
   return BufferRefs(frozenset(loads), frozenset(stores), frozenset(call_inputs), frozenset(call_outputs))
 
 
 def _private_decls(body: list[ProgramNode]) -> dict[str, ProgramNode]:
   """name -> BUFFER decl for every ``private`` buffer declared in ``body`` (skips constants)."""
   return {s.attrs["name"]: s for s in body if s.op == ProgramOp.BUFFER and s.attrs.get("address_space") == "private"}
-
-
-def _alias_sources(body: Iterable[ProgramNode]) -> dict[str, str]:
-  """name -> aliased-source name for every alias BUFFER (zero-copy pointer) in ``body``."""
-  return {s.attrs["name"]: s.attrs["alias_of"] for s in body if s.op == ProgramOp.BUFFER and "alias_of" in s.attrs}
 
 
 _INT_BINOP = {
@@ -194,15 +182,6 @@ def _values(idx: ProgramNode, var: str, trip: np.ndarray, decls: dict[str, Progr
   if idx.op in (ProgramOp.DIV, ProgramOp.MOD) and (left.min() < 0 or right.min() < 1):
     return None
   return binop(left, right)
-
-
-def _resolve_alias(name: str, alias_src: dict[str, str]) -> str:
-  """Follow an alias chain to the buffer that actually owns storage."""
-  seen: set[str] = set()
-  while name in alias_src and name not in seen:
-    seen.add(name)
-    name = alias_src[name]
-  return name
 
 
 def name_scope(prog: ProgramNode) -> NameScope:
