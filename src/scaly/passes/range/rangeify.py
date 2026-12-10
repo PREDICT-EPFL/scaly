@@ -253,7 +253,7 @@ class _Rangeify:
       if gathered_read:
         if node.op == ExprOp.MATMUL and len(node.args) == 2 and all(len(a.shape) == 2 and a.type.pattern is None for a in node.args):
           ratio = 10
-        elif len(node.shape) == 1 and node.op in ELEMENTWISE and (stage or node in joined):
+        elif len(node.shape) == 1 and node.op in ELEMENTWISE and (stage or node in joined) and not _terms(node):
           ratio = 20
       if (stage or ratio) and (demand := self.demand(node, asked, stage, ratio, gathered_read)) is not None:
         asked, self.staged[node] = [demand], None
@@ -897,7 +897,11 @@ class _Rangeify:
           sizes = tuple(max(min(int(hi), n - 1) - low + 1, 0) for (_, hi), low, n in zip(spans, lows, node.type.storage_shape, strict=True))
           box = lows, sizes
     size = math.prod(box[1]) if box is not None else node.type.storage_size
-    if WHOLE not in asked and (box is None or gathered and sum(math.prod(box_of(c)[1]) for c in asked if c is not None) < size):
+    compact = gathered and box is not None and sum(math.prod(box_of(c)[1]) for c in asked if c is not None) < size
+    # Keep the axes when they let a known support mask pack by lane.
+    if compact and (support := self.support_of(node)) is not None:
+      compact = len(support) == node.type.storage_size
+    if WHOLE not in asked and (box is None or compact):
       positions = [self.simplify(self.position(node, c)) for c in asked if c is not None]
       indirect = ratio and any(map(reads_table, positions))
       if not stage and not indirect:
