@@ -1,6 +1,6 @@
 /* Scaly build recipe
  * CPU baseline: generic
- * lanes=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
+ * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
  * gcc -O3 -fno-math-errno -c dynamics.c
  * clang -O3 -fno-math-errno -c dynamics.c
@@ -54,7 +54,7 @@ typedef struct {
 #define dynamics_SZ_ARG 2
 #define dynamics_SZ_RES 1
 #define dynamics_WORKSPACE_BYTES 0
-#define dynamics_FRAME_BYTES 4112
+#define dynamics_FRAME_BYTES 4104
 
 #ifdef __cplusplus
 extern "C" {

@@ -1,6 +1,6 @@
 /* Scaly build recipe
  * CPU baseline: generic
- * lanes=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
+ * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
  * gcc -O3 -fno-math-errno -c multi_output.c
  * clang -O3 -fno-math-errno -c multi_output.c
@@ -10,19 +10,19 @@
 #include <stddef.h>
 #include <stdint.h>
 typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
-#ifndef SCALY_LANES
+#ifndef SCALY_VECTOR_WIDTH
 #if defined(__AVX512F__)
-#define SCALY_LANES 8
+#define SCALY_VECTOR_WIDTH 8
 #elif defined(__AVX__) || (defined(__ARM_FEATURE_SVE_BITS) && __ARM_FEATURE_SVE_BITS >= 256)
-#define SCALY_LANES 4
+#define SCALY_VECTOR_WIDTH 4
 #elif defined(__SSE2__) || defined(__aarch64__)
-#define SCALY_LANES 2
+#define SCALY_VECTOR_WIDTH 2
 #else
-#define SCALY_LANES 1
+#define SCALY_VECTOR_WIDTH 1
 #endif
 #endif
-#if SCALY_LANES != 1 && SCALY_LANES != 2 && SCALY_LANES != 4 && SCALY_LANES != 8
-#error "SCALY_LANES must be 1, 2, 4 or 8"
+#if SCALY_VECTOR_WIDTH != 1 && SCALY_VECTOR_WIDTH != 2 && SCALY_VECTOR_WIDTH != 4 && SCALY_VECTOR_WIDTH != 8
+#error "SCALY_VECTOR_WIDTH must be 1, 2, 4 or 8"
 #endif
 #if defined(__AVX512F__)
 #define SCALY_REGISTER_SLOTS 256
@@ -33,7 +33,7 @@ typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
 #else
 #define SCALY_REGISTER_SLOTS 16
 #endif
-#define SCALY_WIDTH_8_8_8_8 (SCALY_LANES < (SCALY_REGISTER_SLOTS == 256 ? 8 : SCALY_REGISTER_SLOTS == 64 ? 8 : SCALY_REGISTER_SLOTS == 32 ? 8 : 8) ? SCALY_LANES : (SCALY_REGISTER_SLOTS == 256 ? 8 : SCALY_REGISTER_SLOTS == 64 ? 8 : SCALY_REGISTER_SLOTS == 32 ? 8 : 8))
+#define SCALY_WIDTH_8_8_8_8 (SCALY_VECTOR_WIDTH < (SCALY_REGISTER_SLOTS == 256 ? 8 : SCALY_REGISTER_SLOTS == 64 ? 8 : SCALY_REGISTER_SLOTS == 32 ? 8 : 8) ? SCALY_VECTOR_WIDTH : (SCALY_REGISTER_SLOTS == 256 ? 8 : SCALY_REGISTER_SLOTS == 64 ? 8 : SCALY_REGISTER_SLOTS == 32 ? 8 : 8))
 typedef double lanes_8_8_8_8_vec __attribute__((vector_size(8 * SCALY_WIDTH_8_8_8_8)));
 typedef lanes_8_8_8_8_vec lanes_8_8_8_8_vec_mem __attribute__((aligned(8), may_alias));
 static inline __attribute__((always_inline, unused)) void lanes_8_8_8_8_vec_st(double* p, lanes_8_8_8_8_vec v, long long n) {
@@ -79,44 +79,33 @@ typedef struct {
 extern "C" {
 #endif
 
-static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* s0, double* totals, const double* xs) {
-  for (long long lane_i_vector = 0; lane_i_vector < 2; lane_i_vector += 1) {
+static inline __attribute__((always_inline)) void lanes_1(long long i_2, long long n, double* totals, double* vectors, const double* xs) {
+  for (long long i = 0; i < 2; i += 1) {
+    int64_t v0[SCALY_WIDTH_8_8_8_8];
+    for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) v0[k] = ((((i_2 + k) < 4 ? (i_2 + k) : 4) * 2) + i);
     double ls[SCALY_WIDTH_8_8_8_8];
-    for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) ls[k] = xs[((2 * ((i + k) < 4 ? (i + k) : 4)) + lane_i_vector)];
+    for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) ls[k] = xs[v0[k]];
     lanes_8_8_8_8_vec l = *(const lanes_8_8_8_8_vec_mem*)ls;
-    lanes_8_8_8_8_vec r = lanes_8_8_8_8_vec_sin(l);
-    for (long long k = 0; k < n; ++k) s0[(((((i + k) < 4 ? (i + k) : 4) * 2) + lane_i_vector)) + 0] = r[k];
+    lanes_8_8_8_8_vec r_2 = lanes_8_8_8_8_vec_sin(l);
+    for (long long k = 0; k < n; ++k) vectors[(v0[k]) + 0] = r_2[k];
   }
   lanes_8_8_8_8_vec b;
   for (int k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) b[k] = 0.0;
-  lanes_8_8_8_8_vec lane_acc_total = b;
-  for (long long lane_i_total = 0; lane_i_total < 2; lane_i_total += 1) {
+  lanes_8_8_8_8_vec acc = b;
+  for (long long r = 0; r < 2; r += 1) {
     double l_2s[SCALY_WIDTH_8_8_8_8];
-    for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) l_2s[k] = xs[((2 * ((i + k) < 4 ? (i + k) : 4)) + lane_i_total)];
+    for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) l_2s[k] = xs[((((i_2 + k) < 4 ? (i_2 + k) : 4) * 2) + r)];
     lanes_8_8_8_8_vec l_2 = *(const lanes_8_8_8_8_vec_mem*)l_2s;
-    lane_acc_total = (lane_acc_total + l_2);
+    acc = (acc + l_2);
   }
-  lanes_8_8_8_8_vec_st(&totals[((i + 0)) + 0], lane_acc_total, n);
-}
-static inline __attribute__((always_inline)) void lanes_3(long long i, long long n, const double* s0, double* vectors) {
-  lanes_8_8_8_8_vec l;
-  if (n == SCALY_WIDTH_8_8_8_8) l = *(const lanes_8_8_8_8_vec_mem*)(&s0[i]);
-  else for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) l[k] = s0[((i + k) < 9 ? (i + k) : 9)];
-  lanes_8_8_8_8_vec_st(&vectors[(i) + 0], l, n);
+  lanes_8_8_8_8_vec_st(&totals[(i_2) + 0], acc, n);
 }
 static inline void SCALY_KERNEL_multi_output(const double* xs, double* vectors, double* totals) {
-  double s0[10];
-  for (long long it_t0_start = 0; it_t0_start <= 5 - SCALY_WIDTH_8_8_8_8; it_t0_start += SCALY_WIDTH_8_8_8_8) {
-    lanes_2(it_t0_start, SCALY_WIDTH_8_8_8_8, s0, totals, xs);
+  for (long long it_start = 0; it_start <= 5 - SCALY_WIDTH_8_8_8_8; it_start += SCALY_WIDTH_8_8_8_8) {
+    lanes_1(it_start, SCALY_WIDTH_8_8_8_8, totals, vectors, xs);
   }
 #if (5 % SCALY_WIDTH_8_8_8_8) != 0
-  lanes_2(5 - 5 % SCALY_WIDTH_8_8_8_8, 5 % SCALY_WIDTH_8_8_8_8, s0, totals, xs);
-#endif
-  for (long long c_vectors_start = 0; c_vectors_start <= 10 - SCALY_WIDTH_8_8_8_8; c_vectors_start += SCALY_WIDTH_8_8_8_8) {
-    lanes_3(c_vectors_start, SCALY_WIDTH_8_8_8_8, s0, vectors);
-  }
-#if (10 % SCALY_WIDTH_8_8_8_8) != 0
-  lanes_3(10 - 10 % SCALY_WIDTH_8_8_8_8, 10 % SCALY_WIDTH_8_8_8_8, s0, vectors);
+  lanes_1(5 - 5 % SCALY_WIDTH_8_8_8_8, 5 % SCALY_WIDTH_8_8_8_8, totals, vectors, xs);
 #endif
 }
 

@@ -1,6 +1,6 @@
 /* Scaly build recipe
  * CPU baseline: generic
- * lanes=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
+ * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
  * gcc -O3 -fno-math-errno -c shooting.c
  * clang -O3 -fno-math-errno -c shooting.c
@@ -54,7 +54,7 @@ typedef struct {
 #define shooting_SZ_ARG 2
 #define shooting_SZ_RES 1
 #define shooting_WORKSPACE_BYTES 0
-#define shooting_FRAME_BYTES 4096
+#define shooting_FRAME_BYTES 4192
 
 #ifdef __cplusplus
 extern "C" {
