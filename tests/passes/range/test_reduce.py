@@ -179,7 +179,7 @@ def test_sparse_extrema_full_partial_and_absent_rows(lowering):
   np.testing.assert_array_equal(f(data), [-1, 0, 0, 0])
 
 
-@pytest.mark.xfail(strict=True, reason="#435: reverse mode treats a constant coefficient's exact zeros as absent")
+@pytest.mark.xfail(strict=True, reason="no issue yet: a rolled store does not narrow to its known support")
 def test_reverse_broadcast_evaluates_only_the_known_support():
   n = 40
   mask = np.eye(n)

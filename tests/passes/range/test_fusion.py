@@ -183,7 +183,7 @@ def test_seed_pointwise_maps_share_the_active_pairs():
   assert not any(s.attrs["name"] in writes and np.prod(s.attrs["shape"]) == 12 for s in _privates(root))
 
 
-@pytest.mark.xfail(strict=True, reason="#613: the stored tangent keeps only the active seed rows")
+@pytest.mark.xfail(strict=True, reason="no issue yet: a rolled store does not narrow to its known support")
 @needs_cc
 def test_seed_contraction_applies_the_activation_before_storing():
   mask = np.array([[1, 1, 1, 1], [0, 0, 0, 0], [1, 1, 1, 1]], dtype=float)

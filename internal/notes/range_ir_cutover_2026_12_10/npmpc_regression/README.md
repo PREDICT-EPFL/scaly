@@ -8,31 +8,26 @@ The Range IR cutover study for [#562](https://github.com/PREDICT-EPFL/scaly/issu
 
 ## Starting point
 
-The original cutover commit `ced9caaf` is outside the current branch's first-parent history. Its equivalent on that history is `5272401b`. The two revisions produced byte-identical N = 200 C and ran in 206,614 and 206,725 ns respectively. The current starting revision, `c78c4952`, generated the same C and object as the final cutover study and ran in 274,957 ns in this session. Each number is the median of three fresh processes.
+The branch's first cutover commit is outside its first-parent history. Its equivalent on that history produced byte-identical N = 200 C, and both ran in about 206,700 ns. The branch head when the investigation started generated the same C and object as the final cutover study and ran in 274,957 ns in this session. Each number is the median of three fresh processes.
 
 The pre-cutover table reported workspace in doubles and the final table reported bytes. The starting N = 200 workspace went from 12,600 doubles (100,800 bytes) to 7,200 doubles (57,600 bytes). The generated headers agree. Constant tables grew from 4,372 to 6,461 bytes.
 
 ## Bisect
 
-Run `bash bisect.sh 5272401b c78c4952 benchmarks/results` from the repository root. The script builds detached first-parent revisions using the shared environment and verifies the `scaly` import for each one. It uses one process for each midpoint. All sweeps passed the harness's numerical comparison against NumPy.
+Run `bash bisect.sh <good> <bad> benchmarks/results` from the repository root, with the first-parent revisions of the cutover and of the starting branch head. The script builds detached first-parent revisions using the shared environment and verifies the `scaly` import for each one. It uses one process for each midpoint. All sweeps passed the harness's numerical comparison against NumPy.
 
 | First-parent revision | N = 200 time (ns) | Constant bytes | Workspace bytes |
 | --- | ---: | ---: | ---: |
-| `81576b84` | 207,134 | 4,372 | 100,800 |
-| `7aa4a2bb` | 205,651 | 4,372 | 100,800 |
-| `6c557d0b` | 236,655 | 6,461 | 57,600 |
-| `66f90780` | 240,578 | 6,461 | 57,600 |
-| `f6e9a614` | 237,549 | 6,461 | 57,600 |
-| `35061cde` | 239,872 | 6,461 | 57,600 |
-| `b8bd47b5` | 253,239 | 6,461 | 57,600 |
-| `617c784f` | 245,442 | 6,461 | 57,600 |
-| `c78c4952` | 274,957 | 6,461 | 57,600 |
+| Two revisions before the limit on cheap output pieces | 207,134 and 205,651 | 4,372 | 100,800 |
+| The limit on cheap output pieces | 236,655 | 6,461 | 57,600 |
+| Five later revisions before the call views | 237,549 to 253,239 | 6,461 | 57,600 |
+| After the contiguous call views | 274,957 | 6,461 | 57,600 |
 
-The N = 200 kernel objects from `6c557d0b` through the sampled `617c784f` revisions are byte-identical. An initial 240,000 ns cutoff classified some of those builds differently. The final bisect used 225,000 ns, between the two groups of observations.
+The N = 200 kernel objects from the limit on cheap output pieces up to the call views are byte-identical. An initial 240,000 ns cutoff classified some of those builds differently. The final bisect used 225,000 ns, between the two groups of observations.
 
-`6c557d0b` introduced the partition limit for cheap outputs. The 36-entry stage output trips the limit, replacing affine stores in `lanes_1` with a loop that reads static index and predicate tables. The loop broadcasts 23 masks and evaluates both arms of each vector select. The helper adds 18 tables totaling 2,000 bytes. The good C writes the pieces directly, including zero fills and affine reads for individual groups of entries. Both kernels still use four-wide vector math.
+The limit on cheap output pieces (`max_pieces` in `rangeify.py`) splits an output assembly into at most one piece per four points. The 36-entry stage output trips the limit, replacing affine stores in `lanes_1` with a loop that reads static index and predicate tables. The loop broadcasts 23 masks and evaluates both arms of each vector select. The helper adds 18 tables totaling 2,000 bytes. The good C writes the pieces directly, including zero fills and affine reads for individual groups of entries. Both kernels still use four-wide vector math.
 
-The only compiler change between `617c784f` and the starting revision is the contiguous call-input view merge, `4c7809e3`. The merge removes the copy of the first 800 `lam_g` values and feeds the stage from the caller's pointer. The removal also changes scratch slot assignment. Restoring the split alone on HEAD shrinks its tables back to 4,372 bytes but the first trial still took 296,819 ns.
+The only compiler change between the last byte-identical revision and the starting branch head is the contiguous call views (`call_views` in `bufferize.py`). They remove the copy of the first 800 `lam_g` values and feed the stage from the caller's pointer. The removal also changes scratch slot assignment. Restoring the split alone on the branch head shrinks its tables back to 4,372 bytes but the first trial still took 296,819 ns.
 
 ## Fix
 

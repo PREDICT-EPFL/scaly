@@ -61,16 +61,25 @@ Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #6
 - An output assembly with at most two cheap floating-point operations (the KKT assembly: a sign change and a diagonal addition) splits into at most one piece per four points; anything with more arithmetic keeps splitting per predicate (`_MAX_INDEXED_ARITHMETIC` and `max_pieces` in `rangeify.py`). A wider rule (6c557d0b) slowed the `npmpc` Hessian by 25 to 50%. Alternative: never split cheap assemblies, which loses the affine runs the demand tests pin.
 - A vectorized map keeps a private copy of a caller input it reads instead of a view, so the C compiler can tell its reads from writes to caller storage (the view made `npmpc` slower).
 - The race-car Jacobian stage gate compared Range IR with the legacy lowering; it now has a fixed ceiling, 493 operations per stage (the legacy 470 plus 5%). Range IR does 478.
+- The big-picture review asked to escalate (stack size, `bufferize.py` doing mid-level optimization, revived density cutoffs, fitted assembly rules). The maintainer chose to merge, then shrink (2026-12-10): the cutover lands after the review fixes, and a follow-up sets a size and boundary target for `bufferize.py` and `passes/program`.
+- The 10% and 5% density cutoffs in `rangeify.py` stay as a measured exception, recorded in the design note's *Zero fitted thresholds* item (maintainer, 2026-12-10).
+- `_MAX_INDEXED_ARITHMETIC = 2` and the vector-map private copy stay, with their tests (maintainer, 2026-12-10).
 - The chain benchmark's hint check now asserts that the `.scalar()` stage Hessian is straight-line code inside the stage loop (no loop or call in it), since Range IR inlines the per-stage procedure the old check looked for.
 
 ## Left out
 
 - The historical `e7f80e1f` comparison: #481, after this merges (maintainer, scope comment on #562).
-- 13 gaps that open issues own, marked `xfail(strict=True)` with the issue: #619 (9: mapped stages that pack their output in place, align shifted ranges, keep only surviving stage stores, share scalars across chained maps), #613 (1: the seed contraction applies its activation before storing, which needs support folding in `scalarize`), #605 (2: a repeated gather computed once per entry, nested-map invariants), #435 (1: reverse mode treats a constant coefficient's exact zeros as absent).
-- `wide.c` stores its 40 by 40 constant matrix as two 1,600-entry `int64` index tables into seven values, one per orientation: #623 narrows index tables, #89 shares constant tables. Neither says so for this case yet.
+- 13 gaps marked `xfail(strict=True)` with their owner: #619 (9: mapped stages that pack their output in place, align shifted ranges, keep only surviving stage stores, share scalars across chained maps; chained map fusion and gather-consumer fusion, which #619 does not say yet), #605 (1: a repeated gather computed once per entry), no issue (2: a rolled store narrows to its known support, design note lines 245 to 248; the review showed #613 and #435 do not cover them), no issue (1: hoisting sees through nested pure callees; #605's examples do not cover it).
+- `wide.c` stores its 40 by 40 constant matrix as two 1,600-entry `int64` index tables into seven values, one per orientation, because `symbolic.fold_table` always builds the palette: #623, which does not say so yet, narrows index tables and gates the palette; #89 shares constant tables.
+- `wide.c` lost its SIMD loop to the four-row output batches in `schedule.py`. No issue.
+- `vmap.c` and the *Sums of scattered pieces* gradient keep private buffers and an extra loop that main did not: #619, which does not say so yet.
+- A size and boundary target for `bufferize.py` (1,692 lines) and `passes/program`, ordering #619, #605, #598 and #623 under it. No issue (maintainer, 2026-12-10).
+- A cost rule measured on Range IR to replace the density cutoffs. No issue (maintainer, 2026-12-10).
+- A cost-based output-assembly rule to replace `_MAX_INDEXED_ARITHMETIC`, and a decision on `restrict`-qualified kernel pointers to replace the vector-map private copy. No issue (maintainer, 2026-12-10).
 - Chain and CUTEst generation is slower than on main (chain M = 9 19.4 s to about 55 s): #598 (linear pass traversals) and #605.
 - Chain M = 3 and 5 (1.12, 1.04) and Unbumpercars C = 32 (1.11) run slower than main: #611 and #619 for chain, #623 for Unbumpercars (`final/compare.md`).
+- Unbumpercars C = 32 C source grows from 379 to 1,162 kB and its compile time triples: #623, which does not say so yet. Race-car compile time grows 1.9 to 2.7 times: #93, which does not say so yet.
+- YAO solves about 10% slower and compiles 1.75 times longer than on main. No issue.
 - A solver call's support procedure routes the two discarded solver outputs into local scratch, and the caller fills the zero warm start with a loop instead of a constant table (`tests/baseline/c/solver.c`). No issue. It costs two doubles and a two-element loop. Fixing it needs output demand through solver calls, beyond the cutover.
 - Two different scalar callees that read the same contiguous slice keep one copy of it, since `fold_reorders` folds only one of them. No issue. Rare, and it costs one copy.
 - A gradient of overlapping slices still adds a floating-point zero (`prog.add(0, ...)` in *Sums of scattered pieces*, `docs/how_it_works/lowering.md`). No issue. Folding `0 + x` for floats changes `-0.0` results, so it needs a decision on signed zeros.
-- `tests/codegen/test_jit_index.py` failed twice under the full suite on a loaded la015 (8 tests) and passed alone, within `tests/codegen`, and in the next full runs. Not reproduced. No issue.

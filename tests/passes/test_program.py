@@ -519,7 +519,7 @@ def test_hoist_names_each_invariant_position_set_of_one_callee() -> None:
   np.testing.assert_allclose(fn((zv, wv)), expected.reshape(-1), rtol=1e-14, atol=1e-14)
 
 
-@pytest.mark.xfail(strict=True, reason="#605: range propagation moves invariant work out of enclosing loops")
+@pytest.mark.xfail(strict=True, reason="no issue yet: hoisting does not see through nested pure callees")
 def test_hoist_recognizes_generated_pure_callees_in_nested_maps() -> None:
   @sc.function(sc.group(sc.arg("x", 1), sc.arg("w", 1)), outputs=sc.arg("y"), name="nested_inner")
   def inner(inputs):

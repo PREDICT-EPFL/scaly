@@ -328,6 +328,12 @@ buffer:
    [#551](https://github.com/PREDICT-EPFL/scaly/pull/551) and removes the 8 remaining `/3` scatter
    loops in Fatrop M = 6.
 
+   **Measured exception at the cutover (#562).** `rangeify.py` keeps two density cutoffs for a
+   producer read through a gather: it stages only the producer's demanded entries when they are
+   at most a tenth of a matrix product, or a twentieth of a stored elementwise vector, and
+   otherwise computes the whole producer in a dense loop. The maintainer accepted them for the
+   cutover; a follow-up replaces them with a cost rule measured on Range IR.
+
 ---
 
 ## 5. Unified range propagation and fusion (`rangeify` + `inline_stores`)
