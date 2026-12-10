@@ -32,7 +32,7 @@ Lists in `internal/notes/range_ir_cutover_2026_12_10/triage/fix_*.txt`, from the
 | demand | 10 (`test_demand`, `test_reduce`, `test_program`) | `passes/range/{rangeify,index_map,symbolic,inline_stores}.py` | done, merged (8 of 11; 2 to #605, reverse broadcast to #435) |
 | bufferize | 30 (`test_in_place`, `test_fusion`, `test_fuse_ranges`, `test_sparse_products`, `test_kkt_assembly`, `test_vmap`, `test_sparse_plans`) | `passes/range/{bufferize,in_place,contract}.py`, `passes/program/{pack_workspace,coalesce_stores,_common}.py` | done, merged (14 of 30; 9 to #619, 1 to #613, 6 to the rest group) |
 
-| rest | 6 (`fix_rest.txt`: index divisions, agreeing readers, KKT assembly, sparse mapped stage) and the `render_range_assembly` KeyError | `passes/range/{rangeify,schedule,scalarize}.py`, `ir/text.py` | next |
+| rest | 6 (`fix_rest.txt`: index divisions, agreeing readers, KKT assembly, sparse mapped stage) and the `render_range_assembly` KeyError | `passes/range/{rangeify,schedule,scalarize}.py`, `ir/text.py` | running: sol, [Range IR last six gaps](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A9fb04197-9b91-42fb-a58a-5b65371f4e19%3Adelegate-task%3A62d05e77-5b25-4d42-952b-8eba5162da00), from 077d04f7 |
 
 Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #613 (1), #605 (2), #435 (1).
 
