@@ -90,17 +90,18 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
     name = _mangle(self.name, _skeleton(inputs, types), types, self.inputs.decls) if self.inputs.has_holes else self.name
     return ConcreteFunction._trace(name, self._fn, inputs, self.outputs, output_name=self.name)
 
-  def _build_bare(self, skeleton: Any) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _build_bare(self, skeleton: Any, canonical: bool) -> ConcreteFunction[Any, Any, Any, Any]:
     names = iter(f"in{i}" for i in range(len(_types(skeleton))))
+    layout = "csr" if canonical else None
 
     def inferred(item: Any) -> Tree[Any, Any]:
       if isinstance(item, tuple):
         return parameter_list(tuple(inferred(part) for part in item))
-      return _Leaf(next(names), item)
+      return _Leaf(next(names), item, layout=layout if item.pattern is not None else None)
 
     inputs = inferred(skeleton)
-    name = _mangle(self.name, skeleton, _types(skeleton))
-    return ConcreteFunction._trace(name, self._fn, inputs, None, output_name=self.name)
+    name = _mangle(self.name, skeleton, _types(skeleton)) + ("_csr" if canonical else "")
+    return ConcreteFunction._trace(name, self._fn, inputs, None, output_name=self.name, output_layout=layout)
 
   def _cache(self, key: Any, build: Callable[[], ConcreteFunction[Any, Any, Any, Any]]) -> ConcreteFunction[Any, Any, Any, Any]:
     if key not in self.instances:
@@ -219,7 +220,13 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
       prepared[index] = prepared[index][..., layout.permutation]
     return instance, cast(tuple[Any, ...], instance.input_tree.unflatten(tuple(prepared)))
 
-  def _bind(self, skeleton: Any, what: str) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _bind(self, skeleton: Any, what: str, *, canonical: bool = False) -> ConcreteFunction[Any, Any, Any, Any]:
+    """Select the instance for ``skeleton``.
+
+    With ``canonical``, a bare instance stores its sparse leaves in canonical (CSR) order at both
+    boundaries. A loop body or condition takes it: the loop alternates the carry between buffers
+    without reordering it, and no outside caller reads the body's own order.
+    """
     if self.inputs is not None and _structure(self.inputs.unflatten(self.inputs.decls)) != _structure(skeleton):
       raise ValueError(f"{what}: value does not have the declared structure of {self.inputs.names}")
     if self.inputs is not None:
@@ -229,10 +236,12 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
           for decl, type_ in zip(self.inputs.decls, _types(skeleton), strict=True)
         )
       )
-    if skeleton not in self._argument_cache:
-      instance = self._cache(skeleton, lambda: self._build_bare(skeleton)) if self.inputs is None else self.instantiate(_types(skeleton))
-      self._argument_cache[skeleton] = instance
-    return self._argument_cache[skeleton]
+    canonical = canonical and self.inputs is None and any(type_.pattern is not None for type_ in _types(skeleton))
+    key = (skeleton, "csr") if canonical else skeleton
+    if key not in self._argument_cache:
+      instance = self._cache(key, lambda: self._build_bare(skeleton, canonical)) if self.inputs is None else self.instantiate(_types(skeleton))
+      self._argument_cache[key] = instance
+    return self._argument_cache[key]
 
   @overload
   def __call__[*Ns](self: Function[SymbolicInputs, tuple[*Ns], SymbolicOutputs, NumericalOutputs], *args: *Ns) -> NumericalOutputs: ...
@@ -385,12 +394,13 @@ class _Derived(Function[Any, Any, Any, Any]):
       self._transformed[source] = self._transform(source)
     return self._transformed[source]
 
-  def _bind(self, skeleton: Any, what: str) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _bind(self, skeleton: Any, what: str, *, canonical: bool = False) -> ConcreteFunction[Any, Any, Any, Any]:
     """Give each seed or multiplier whose dtype the declaration leaves open the bound source's dtype.
 
     The arguments of the source alone select its instance, so an open seed dtype takes the dtype
     of the leaf it seeds, as a declared one would. A numerical seed is then converted as for any
-    declared leaf, and a symbolic seed of another dtype is rejected by the instance.
+    declared leaf, and a symbolic seed of another dtype is rejected by the instance. The transform
+    fixes the layouts, so ``canonical`` is ignored.
     """
     if skeleton in self._argument_cache:
       return super()._bind(skeleton, what)
@@ -435,7 +445,7 @@ class _Derived(Function[Any, Any, Any, Any]):
     assert self.inputs is not None
     return self._derive(_skeleton(self.inputs, types))
 
-  def _build_bare(self, skeleton: Any) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _build_bare(self, skeleton: Any, canonical: bool) -> ConcreteFunction[Any, Any, Any, Any]:
     return self._derive(skeleton)
 
 

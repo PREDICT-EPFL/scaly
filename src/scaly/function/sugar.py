@@ -13,7 +13,7 @@ from scipy import sparse
 from ..ir.expr import Expr, ExprLike, ExprOp, as_expr, common_lowering, stop_gradient, pack, values
 from ..ir.expr_spec import loop_result_type
 from ..ir.layout import bind_sparse
-from ..ir.types import CanonicalPattern, TensorType
+from ..ir.types import CanonicalPattern, DType, TensorType
 from .model import Function, _Derived, _bound_dtype, _check_bare_leaf, _traced, as_concrete
 from .tree import Tree, _G, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
 from .concrete import ConcreteFunction
@@ -146,8 +146,13 @@ def _view_window(value: Expr, length: int, width: int, *, repeated: bool = False
   return value if len(value.shape) == 1 else value.ravel(), 0, 0 if repeated else width
 
 
-def _map_arguments(source: Function, length: int, name: str, args: tuple[Any, ...]) -> tuple[ConcreteFunction, list[Any], list[tuple[int, int]], Any]:
-  """Bind ``source`` to per-iteration slices of ``args`` and return each slice's flat outer, start and stride."""
+def _map_arguments(
+  source: Function, length: int, name: str, args: tuple[Any, ...], canonical: bool = False
+) -> tuple[ConcreteFunction, list[Any], list[tuple[int, int]], Any]:
+  """Bind ``source`` to per-iteration slices of ``args`` and return each slice's flat outer, start and stride.
+
+  ``canonical`` binds a bare ``source`` with its sparse leaves in canonical order, as a loop body.
+  """
   actuals = []
   layouts = []
   canonical_inputs: dict[int, np.ndarray] = {}
@@ -247,11 +252,11 @@ def _map_arguments(source: Function, length: int, name: str, args: tuple[Any, ..
     return TensorType(shape, dtype, True if decl is None else decl.diff, pattern)
 
   skeleton = resolve(source.inputs, args)
-  concrete = source._bind(skeleton, name)
-  for index, canonical in canonical_inputs.items():
+  concrete = source._bind(skeleton, name, canonical=canonical)
+  for index, stored in canonical_inputs.items():
     layout = concrete.input_tree.layouts[index]
     assert layout is not None
-    actuals[index] = canonical[..., layout.permutation].reshape(-1)
+    actuals[index] = stored[..., layout.permutation].reshape(-1)
   return concrete, actuals, layouts, skeleton
 
 
@@ -436,21 +441,31 @@ def _whole(item: Any) -> Any:
   return tuple(_whole(part) for part in item) if isinstance(item, tuple) else broadcast(item)
 
 
-def _dtype_holes(source: Function) -> Iterator[bool]:
-  """Whether each flat input leaf of ``source`` leaves its dtype to the call."""
-  return repeat(True) if source.inputs is None else (_dtype_hole(decl) for decl in source.inputs.decls)
+def _dtype_holes(source: Function) -> Iterator[DType | None]:
+  """The declared dtype of each flat input leaf of ``source``, or ``None`` where the call supplies it."""
+  if source.inputs is None:
+    return repeat(None)
+  return (None if _dtype_hole(decl) else TensorType(()).dtype if decl is None else decl.dtype for decl in source.inputs.decls)
 
 
-def _hole_constants(item: Any, holes: Iterator[bool]) -> Any:
-  """Make each leaf with an open dtype a constant of the dtype ``np.asarray`` gives it."""
+def _hole_constants(item: Any, holes: Iterator[DType | None]) -> Any:
+  """Make each leaf with an open dtype a constant of the dtype ``np.asarray`` gives it.
+
+  A Python ``bool`` at a declared leaf becomes a constant of the declared dtype, as a direct call
+  converts it, rather than a ``bool`` constant.
+  """
   if isinstance(item, tuple):
     return tuple(_hole_constants(part, holes) for part in item)
   if isinstance(item, _Broadcast):
     return _Broadcast(_hole_constants(item.value, holes))
   if isinstance(item, _Window):
     return _Window(_hole_constants(item.value, holes), item.start, item.stride)
-  hole = next(holes, False)
-  return Expr.const(np.asarray(item)) if hole and not isinstance(item, Expr) and not sparse.issparse(item) else item
+  dtype = next(holes, False)
+  if isinstance(item, Expr) or sparse.issparse(item):
+    return item
+  if dtype is None:
+    return Expr.const(np.asarray(item))
+  return Expr.const(item, dtype=dtype) if isinstance(item, bool) and isinstance(dtype, DType) else item
 
 
 def _symbolic(item: Any) -> Any:
@@ -490,14 +505,14 @@ def _loop(
   leaves = [as_expr(leaf) for leaf in _leaves(inits)]
   step = (broadcast(Expr.const(np.int64(0))),) if index else ()
   if index:
-    next(holes, False)
-  callee, actuals, layouts, _ = _map_arguments(source, length, what, (*_whole(inits), *step, *_symbolic(_hole_constants(xs, holes))))
+    next(holes, None)
+  callee, actuals, layouts, _ = _map_arguments(source, length, what, (*_whole(inits), *step, *_symbolic(_hole_constants(xs, holes))), canonical=True)
   n_carry, skip = len(leaves), len(leaves) + int(index)
   outers = tuple(actuals[skip:])
   trips = () if trip is None else (trip if isinstance(trip, Expr) else Expr.const(np.int64(trip)),)
   if cond is not None:
     cond = Function._from_instance(cond) if isinstance(cond, ConcreteFunction) else cond
-    cond = cond._bind(callee.input_tree.unflatten(callee.input_tree.types), what)
+    cond = cond._bind(callee.input_tree.unflatten(callee.input_tree.types), what, canonical=True)
   carry_names = {name: k for k, name in enumerate(callee.input_names[:n_carry])}
   for name in in_place:
     if isinstance(name, str) and name not in carry_names:
@@ -591,7 +606,8 @@ def scan(
   ``xs``. It returns the new carries first, each with its input's shape and dtype, followed by
   any per-step outputs. Each entry of ``xs`` is sliced per step as ``vmap`` slices its arguments:
   a leading axis of ``length``, ``broadcast`` for a value shared by every step, or ``window``.
-  For a bare ``@sc.function()`` body, carries and slices supply the input dtypes.
+  For a bare ``@sc.function()`` body, carries and slices supply the input dtypes and sparse
+  patterns.
 
   Returns ``(carry, ys)``: the final carry, shaped like ``init``, and a tuple of the per-step
   outputs, each with a leading axis of ``length``. ``trip``, an int64 scalar, runs only the first
@@ -655,8 +671,8 @@ def while_loop(
   steps taken as an int64 scalar. Forward derivatives take the same steps, with the condition
   evaluated on primal carries. Reverse derivatives traverse exactly the steps taken backwards.
 
-  A condition or body written with ``@sc.function()`` takes its input dtypes from the values
-  passed to the loop.
+  A condition or body written with ``@sc.function()`` takes its input dtypes and sparse patterns
+  from the values passed to the loop.
 
   ``max_trajectory`` limits stored carry elements using ``max_iter`` times the stored carry
   size, even when the loop exits early. Each nested loop has its own limit. ``None`` leaves

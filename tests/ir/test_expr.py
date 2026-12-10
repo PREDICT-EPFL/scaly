@@ -667,3 +667,25 @@ def test_sparse_batch_error():
 def test_invalid_shapes(shapes):
   with pytest.raises(ValueError):
     sc.matmul(sc.sym("a", shapes[0]), sc.sym("b", shapes[1]))
+
+
+def test_python_bool_constants_are_bool() -> None:
+  assert sc.const(True).type.dtype == sc.const(False).type.dtype == sc.dtypes.bool_
+  assert sc.const(False, dtype=sc.dtypes.float64).type.dtype == sc.dtypes.float64
+  for value in (0, 2, 1.5, [[1, 2], [3.0, 4]]):
+    assert sc.const(value).type.dtype == sc.dtypes.float64
+
+  @sc.function()
+  def go(done, x):
+    return ~done
+
+  @sc.function()
+  def step(done, x):
+    return x > 1.0, 2.0 * x
+
+  @sc.function(sc.arg("x", ()))
+  def run(x):
+    (done, y), count = sc.while_loop(go, step, (sc.const(False), x), max_iter=10)
+    return done, y, count
+
+  assert run(np.array(0.25)) == (True, 4.0, 4)

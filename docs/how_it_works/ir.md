@@ -61,7 +61,8 @@ An `int` may join an integer or floating expression, but it raises
 `OverflowError` outside an integer type's range, and a `float` beside an integer
 expression raises `TypeError`. NumPy arrays and scalars keep their own data
 type, so they must match the expression. `sc.const` follows the same rule: it
-keeps a NumPy value's data type and makes anything else `float64`.
+keeps a NumPy value's data type, makes a Python `bool` a `bool` and makes
+anything else `float64`.
 
 NumPy's unsigned byte dtype, `uint8`, is not supported for expressions.
 A cast, symbol, constant or `TensorType` requesting that dtype
@@ -72,6 +73,7 @@ n + 1                    # int64
 x * np.int64(2)          # TypeError: mixed dtypes float64 and int64
 sc.const(np.arange(3))   # an int64 constant
 sc.const([0, 1, 2])      # a float64 constant
+sc.const(False)          # a bool constant
 ```
 
 A numerical call converts each argument to its leaf's data type when NumPy's

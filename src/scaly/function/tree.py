@@ -451,8 +451,8 @@ def flat_tree(names: tuple[str, ...], types: tuple[LeafDecl, ...], *, layouts: t
   return leaves[0] if len(leaves) == 1 else _G(leaves, public=False)
 
 
-def inferred_outputs(value: Any, name: str) -> Tree[Any, Any]:
-  """Read output nesting and tensor types from a symbolic trace."""
+def inferred_outputs(value: Any, name: str, sparse_layout: Literal["csr"] | None = None) -> Tree[Any, Any]:
+  """Read output nesting and tensor types from a symbolic trace; sparse leaves take ``sparse_layout``, or ``"csc"``."""
   leaves = _leaves(value)
   if any(not isinstance(leaf, Expr) for leaf in leaves):
     raise TypeError("function body must return a pytree of Expr values")
@@ -461,7 +461,7 @@ def inferred_outputs(value: Any, name: str) -> Tree[Any, Any]:
   def build(item: Any) -> Tree[Any, Any]:
     if isinstance(item, tuple):
       return _G(tuple(build(part) for part in item), public=False)
-    return arg(next(names), item.type)
+    return arg(next(names), item.type, layout=sparse_layout if item.type.pattern is not None else None)
 
   return build(value)
 
