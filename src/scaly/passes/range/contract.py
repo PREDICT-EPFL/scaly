@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -11,8 +12,7 @@ import numpy as np
 from ...ir.expr import Expr
 from ...ir.program import ProgramOp
 from ...ir.range import AxisType, Compressed, Dense, RangeNode, alu, const, index, param, reduce, scatter_add, sparse_contract, store, table
-from ...ir.types import dtypes
-from ..lowering.plans import SparseProductPlan
+from ...ir.types import CanonicalPattern, dtypes
 from .symbolic import flat, from_box, unflat
 
 if TYPE_CHECKING:
@@ -168,3 +168,44 @@ def runtime_scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads,
     return index(result, self.position(node, coords))
 
   return reads, build
+
+
+@dataclass(frozen=True)
+class SparseProductPlan:
+  """Compressed column traversals, with no table of scalar multiplication pairs."""
+
+  left_slots: np.ndarray
+  left_rows: np.ndarray
+  left_starts: np.ndarray
+  left_stops: np.ndarray
+  right_slots: np.ndarray
+  right_ptr: np.ndarray
+  output_ptr: np.ndarray
+  output_writes: np.ndarray
+  output_rows: np.ndarray
+
+  @staticmethod
+  def build(a: CanonicalPattern, b: CanonicalPattern, logical: np.ndarray, writes: np.ndarray) -> SparseProductPlan:
+    rows, cols = logical // b.shape[1], logical % b.shape[1]
+    order = np.lexsort((rows, cols))
+    columns, counts = np.unique(cols[order], return_counts=True)
+    output_ptr = np.concatenate(([0], np.cumsum(counts)))
+    left_slots = np.lexsort((a.rows, a.cols))
+    left_columns, counts = np.unique(np.asarray(a.cols)[left_slots], return_counts=True)
+    left_ptr = np.concatenate(([0], np.cumsum(counts)))
+    right_slots = np.lexsort((b.rows, b.cols))
+    br, bc = np.asarray(b.rows, dtype=np.int64), np.asarray(b.cols, dtype=np.int64)
+    right_slots = right_slots[np.isin(br[right_slots], left_columns) & np.isin(bc[right_slots], columns)]
+    left_column = np.searchsorted(left_columns, br[right_slots])
+    right_ptr = np.concatenate((np.searchsorted(bc[right_slots], columns), [len(right_slots)]))
+    return SparseProductPlan(
+      left_slots,
+      np.asarray(a.rows, dtype=np.int64)[left_slots],
+      left_ptr[left_column],
+      left_ptr[left_column + 1],
+      right_slots,
+      right_ptr,
+      output_ptr,
+      writes[order],
+      rows[order],
+    )

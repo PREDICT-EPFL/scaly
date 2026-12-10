@@ -57,8 +57,8 @@ from ...ir.range import (
 )
 from ...ir.support import Support, index_entries, mapped_support_groups, reduce_entries, specialize_support, support_indices
 from ...ir.types import dtypes, stored_indices
-from ..lowering.ctx import LoweringError, _normalize_function
-from ..lowering.in_place import carry_chains
+from .functions import LoweringError, _normalize_function
+from .in_place import carry_chains
 from .index_map import fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
 from .symbolic import (

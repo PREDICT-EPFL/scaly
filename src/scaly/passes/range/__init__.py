@@ -23,7 +23,7 @@ from ...ir.range import RangeGraph, RangeNode
 from ...ir.support import Support
 from ...utils.names import c_ident
 from ...ir.range_spec import spec_expanded, verify_range
-from ..lowering.ctx import ExprObserver, _function_names, _normalize_function, workspace_dtype
+from .functions import ExprObserver, _function_names, _normalize_function, workspace_dtype
 from ..program import ProgramObserver
 from ..program._common import prune_procedures
 from ..program.coalesce_stores import coalesce_stores

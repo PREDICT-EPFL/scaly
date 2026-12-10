@@ -38,7 +38,6 @@ from ...ir.range import (
 from ...ir.types import dtypes
 from ...utils.names import NameScope
 from ..arith import constant
-from ..lowering.schedule import combine_reduction, extreme_keeps_left
 from ..program._common import rebuild_program
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
@@ -1404,3 +1403,19 @@ def _view(buf: ProgramNode, at: ProgramNode) -> ProgramNode:
       return buf
     return ProgramNode(ProgramOp.VIEW, (at if buf.args[0] == p.const_int(0) else p.add(buf.args[0], at),), buf.attrs, dtype=buf.dtype)
   return p.view(buf, [at])
+
+
+def combine_reduction(a: ProgramNode, b: ProgramNode, kind: str) -> ProgramNode:
+  """Combine two reduction operands, propagating NaNs for extrema."""
+  if kind == "add":
+    return p.add(a, b)
+  if kind == "sub":
+    return p.sub(a, b)
+  return ProgramNode(ProgramOp.SELECT, (extreme_keeps_left(a, b, kind), a, b), dtype=a.dtype)
+
+
+def extreme_keeps_left(a: ProgramNode, b: ProgramNode, kind: str) -> ProgramNode:
+  """Whether an extremum keeps the earlier operand, including the first NaN."""
+  chosen = ProgramNode(ProgramOp.LT, (b, a) if kind == "max" else (a, b), dtype=dtypes.bool_)
+  nan = ProgramNode(ProgramOp.NE, (a, a), dtype=dtypes.bool_)
+  return ProgramNode(ProgramOp.OR, (nan, chosen), dtype=dtypes.bool_)
