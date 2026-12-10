@@ -21,7 +21,20 @@ Branch `ted/range-ir-cutover`, from `origin/main` at `577b3a1b`.
 - Docs (part 5 except the export): Fable, [Docs for the Range IR cutover](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A0e82cf3a-fa55-4e2d-a1b1-6c3eca2c8d17%3Adelegate-task%3A46354b6e-dcc4-412c-a633-3d291fd45c0e), from the export commit
 - Kept here: `tests/test_c_snapshot.py`, `tests/viz/test_assembly.py`, `tests/integration/test_piqp_multistage.py`.
 
+## Gap fixes (maintainer, 2026-12-10: fix as many as possible here, leave to existing issues what they own)
+
+Lists in `internal/notes/range_ir_cutover_2026_12_10/triage/fix_*.txt`, from the full run after both triages merged (77 failures: 67 gaps and 10 snapshots).
+
+| Group | Tests | Owns | State |
+| --- | --- | --- | --- |
+| masks | 17 (`test_pack_masks`, overlapping-stage Hessian) | `passes/program/pack_masks.py`, mask rendering in `codegen/c.py` | round 1 |
+| schedule | 10 (`test_nest` empty extents, reciprocals, `fold_reorders` memory, `test_scalarize`, `test_schedule_lowering`) | `passes/range/{schedule,scalarize}.py`, `passes/program/{hoist_reciprocals,fold_reorders}.py` | round 1 |
+| demand | 10 (`test_demand`, `test_reduce`, `test_program`) | `passes/range/{rangeify,index_map,symbolic,inline_stores}.py` | round 2 |
+| bufferize | 30 (`test_in_place`, `test_fusion`, `test_fuse_ranges`, `test_sparse_products`, `test_kkt_assembly`, `test_vmap`, `test_sparse_plans`) | `passes/range/{bufferize,in_place,contract}.py` | round 2 |
+
 ## Decisions
+
+- A product with a constant zero follows IEEE, as NumPy does: `0 * nan` is NaN (maintainer, 2026-12-10).
 
 - `lower_function` lives in `scaly.passes.range`; `scaly.passes.program.optimize_program` keeps only the C-preparation pipeline. Alternative: keep a `passes/lowering` facade.
 - `tests/passes/lowering/` moved to `tests/passes/range/`; tests of deleted passes are deleted or re-observed through Range IR by the triage rules.

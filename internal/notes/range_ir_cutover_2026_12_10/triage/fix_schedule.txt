@@ -1,0 +1,10 @@
+tests/passes/range/test_nest.py::test_empty_extent_emits_no_store[shapes0-<lambda>]
+tests/passes/range/test_nest.py::test_empty_extent_emits_no_store[shapes1-<lambda>]
+tests/passes/range/test_nest.py::test_empty_extent_emits_no_store[shapes2-<lambda>]
+tests/passes/range/test_nest.py::test_empty_extent_emits_no_store[shapes3-<lambda>]
+tests/passes/range/test_schedule_lowering.py::test_strided_product_keeps_automatic_scalarization_and_constant_folding
+tests/passes/test_fold_reorders.py::test_a_short_copy_into_a_large_buffer_takes_no_memory_of_its_size
+tests/passes/test_hoist_reciprocals.py::test_compiled_reciprocal_policy[True-True]
+tests/passes/test_scalarize.py::test_reductions_keep_left_to_right_order_and_handle_empty_inputs
+tests/passes/test_scalarize.py::test_small_nested_maps_expand_inside_a_stage
+tests/passes/test_scalarize.py::test_forward_over_reverse_folds_constant_seeds_and_matches_analytic_hessian
