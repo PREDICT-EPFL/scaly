@@ -44,7 +44,7 @@ Lists in `internal/notes/range_ir_cutover_2026_12_10/triage/fix_*.txt`, from the
 
 | measurements | final 27 cells, Fatrop M = 6, YAO and CVXQP1_M against main; snapshot sizes | `internal/notes/range_ir_cutover_2026_12_10/` | done, merged (main 767838fc against 97aa6496; README *Final measurements*) |
 
-| npmpc regression | `npmpc` Hessian 25 to 50% slower than the pre-cutover Range IR (N = 200: 206 to 307 µs, main 236 µs) and `npmpc_decoder` W = 16; bisect and fix | `passes/range/`, `passes/program/` | running: sol, [Range IR npmpc Hessian regression](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A87a3d7ec-35b2-4c00-85f8-4c0ed42a9baf%3Adelegate-task%3Aa4f7a017-68c0-4e28-a916-274eb450cf9c) |
+| npmpc regression | `npmpc` Hessian 25 to 50% slower than the pre-cutover Range IR (N = 200: 206 to 307 µs, main 236 µs) and `npmpc_decoder` W = 16; bisect and fix | `passes/range/`, `passes/program/` | done, merged: caused by 6c557d0b (cheap-assembly heuristic) and 4c7809e3 (call views for vectorized maps); all three npmpc horizons back to the pre-cutover speed; notes in `npmpc_regression/` |
 
 Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #613 (1), #605 (2), #435 (1).
 
@@ -56,7 +56,8 @@ Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #6
 - Tests override budgets by patching `ScheduleTarget` with `functools.partial`, the only knob Range IR has (public budgets stay #492).
 - The Program IR `RANGE` attribute is renamed `vector_width` along with the public option.
 - A call reads a contiguous slice or reshape through a view, except when its source is written before the call's last read, or when the callee is scalar code whose copy `fold_reorders` folds into the callee instead. Alternative: always pass the view and drop the fold for slices.
-- An output loop that only selects among cheap indexed values (the KKT assembly) splits into at most one piece per four points; anything with an expensive operation keeps splitting per predicate (`max_pieces` in `rangeify.py`). Alternative: never split cheap assemblies, which loses the affine runs the demand tests pin.
+- An output assembly with at most two cheap floating-point operations (the KKT assembly: a sign change and a diagonal addition) splits into at most one piece per four points; anything with more arithmetic keeps splitting per predicate (`_MAX_INDEXED_ARITHMETIC` and `max_pieces` in `rangeify.py`). A wider rule (6c557d0b) slowed the `npmpc` Hessian by 25 to 50%. Alternative: never split cheap assemblies, which loses the affine runs the demand tests pin.
+- A vectorized map keeps a private copy of a caller input it reads instead of a view, so the C compiler can tell its reads from writes to caller storage (the view made `npmpc` slower).
 - The race-car Jacobian stage gate compared Range IR with the legacy lowering; it now has a fixed ceiling, 493 operations per stage (the legacy 470 plus 5%). Range IR does 478.
 - The chain benchmark's hint check now asserts that the `.scalar()` stage Hessian is straight-line code inside the stage loop (no loop or call in it), since Range IR inlines the per-stage procedure the old check looked for.
 
