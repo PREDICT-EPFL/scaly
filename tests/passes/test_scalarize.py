@@ -113,25 +113,23 @@ def test_hint_selects_callee_without_expanding_mapped_horizon(hint: Lowering) ->
   def stage(x: sc.Expr) -> sc.Expr:
     return (x.sin() + x * x).with_lowering(hint)
 
-  procs = []
+  bodies = []
   for length in (3, 41):
     fn = sc.function(sc.arg("z", 3 * length), outputs=sc.arg("out0", 3 * length), name="hint_map")(lambda z: _mapped_call(stage, length, [(z, 0, 3)]))
-    observed = {}
-    prog = lower_function(fn, observe=lambda name, program: observed.__setitem__(name, program))
-    callee = observed["pass:scalarize"].args[0]
-    if hint in {"auto", "scalar"}:
-      _assert_scalar(callee)
-    else:
-      assert not callee.attrs.get("scalarized")
-      assert any(n.op == ProgramOp.FOR for n in _body(callee))
-    root = main_proc(prog)
+    root = main_proc(lower_function(fn))
     assert not root.attrs.get("scalarized")
-    loops = [s for s in _body(root) if s.op == ProgramOp.FOR]
-    assert len(loops) == 1 and loops[0].args[0].args[1].attrs["value"] == length
+    (loop,) = [s for s in _body(root) if s.op == ProgramOp.FOR]
+    assert loop.args[0].attrs.get("mapped")
+    assert loop.args[0].args[1].attrs["value"] == length
+    ops = {n.op for stmt in loop.args[1:] for n in walk_program(stmt)}
+    assert (ProgramOp.FOR in ops) == (hint == "block")
+    if hint != "block":
+      assert not ops.intersection({ProgramOp.BUFFER, ProgramOp.CALL})
+      assert not any(n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private" for n in _body(root))
+    bodies.append(loop.args[1:])
     data = np.linspace(-0.7, 1.2, 3 * length)
     np.testing.assert_allclose(fn(data), np.sin(data) + data * data, rtol=1e-14, atol=1e-14)
-    procs.append(callee)
-  assert procs[0] is procs[1]
+  assert bodies[0] == bodies[1]
 
 
 def test_explicit_scalar_root_and_block_precedence(monkeypatch) -> None:
@@ -209,7 +207,7 @@ def test_known_zero_entries_skip_arithmetic_and_still_initialize_outputs(interme
 
   observed = {}
   lower_function(fn, observe=observed.__setitem__)
-  proc = main_proc(observed["pass:scalarize"])
+  proc = main_proc(observed["lowered"])
   _assert_scalar(proc)
   stores = [s for s in _body(proc) if s.op == ProgramOp.STORE]
   assert len(stores) == 6
@@ -258,10 +256,12 @@ def test_known_zero_entries_survive_loop_invariant_hoisting() -> None:
   def fn(x: sc.Expr, w: sc.Expr):
     return sc.vmap(stage, 2)(x, sc.broadcast(w)).scalar()
 
-  observed = {}
-  lower_function(fn, observe=observed.__setitem__)
-  assert any("hoisted_from" in pr.attrs for pr in observed["pass:hoist_invariant"].args)
-  _assert_scalar(main_proc(lower_function(fn)))
+  root = main_proc(lower_function(fn))
+  _assert_scalar(root)
+  weights_name = root.args[1].attrs["name"]
+  weights_reads = [n.args[0] for n in walk_program(root) if n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == weights_name]
+  assert sorted(view.args[0].attrs["value"] for view in weights_reads) == [0, 2]
+  assert sum(n.op == ProgramOp.MUL for n in walk_program(root)) == 2
   data, weights = np.arange(6.0).reshape(2, 3) / 7, np.array([0.3, 0.4, -0.7])
   expected = data + weights * [2, 0, 3]
   np.testing.assert_allclose(fn(data, weights), expected, rtol=1e-14, atol=1e-14)

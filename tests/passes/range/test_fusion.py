@@ -178,8 +178,10 @@ def test_seed_pointwise_maps_share_the_active_pairs():
   np.testing.assert_allclose(mapped(x, d), (d * mask) * (np.cos(x) * (2 + x) / (1 + x * x))[:, None, :], atol=1e-14)
   seen: dict[str, ProgramNode] = {}
   lower_function(mapped, observe=seen.__setitem__)
-  inner_proc = next(s for s in seen["lowered"].args if s.attrs.get("name", "").startswith("seed_layout_inner"))
-  assert not any(s.attrs["shape"] == (3, 4) for s in _privates(inner_proc))
+  root = main_proc(seen["lowered"])
+  (loop,) = [n for n in root.args if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped")]
+  writes = {n.args[0].attrs["buffer"] for n in walk_program(loop) if n.op == ProgramOp.STORE}
+  assert not any(s.attrs["name"] in writes and np.prod(s.attrs["shape"]) == 12 for s in _privates(root))
 
 
 @needs_cc
@@ -200,11 +202,12 @@ def test_seed_contraction_applies_the_activation_before_storing():
   np.testing.assert_allclose(mapped(x, d, w), (hidden @ w.T) * np.cos(x)[:, None, :], atol=1e-14)
   seen: dict[str, ProgramNode] = {}
   lower_function(mapped, observe=seen.__setitem__)
-  inner_proc = next(s for s in seen["lowered"].args if s.attrs.get("name", "").startswith("seed_activation_inner"))
-  shapes = [s.attrs["shape"] for s in _privates(inner_proc)]
-  assert (3, 4, 1) not in shapes
-  assert (3, 4) not in shapes
-  assert (2, 4) in shapes
+  root = main_proc(seen["lowered"])
+  (loop,) = [n for n in root.args if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped")]
+  writes = {n.args[0].attrs["buffer"] for n in walk_program(loop) if n.op == ProgramOp.STORE}
+  sizes = [np.prod(s.attrs["shape"]) for s in _privates(root) if s.attrs["name"] in writes]
+  assert 12 not in sizes
+  assert 8 in sizes
 
 
 @needs_cc
@@ -328,7 +331,7 @@ def _sparse_leaf(name: str, pattern: CanonicalPattern):
 
 @needs_cc
 @pytest.mark.parametrize("transpose", [False, True], ids=["same_traversal", "transposed"])
-def test_sparse_fusion_requires_the_same_stored_traversal(transpose: bool) -> None:
+def test_sparse_fusion_uses_the_output_stored_traversal(transpose: bool) -> None:
   pattern = _SPARSE_FUSION_PATTERN
 
   @sc.function(_sparse_leaf("x", pattern), outputs=_sparse_leaf("y", pattern), name=f"sparse_fusion_{transpose}")
@@ -346,8 +349,8 @@ def test_sparse_fusion_requires_the_same_stored_traversal(transpose: bool) -> No
   proc = _lowered(fn)
   assert _work(proc, ProgramOp.SIN) == pattern.nnz
   assert _work(proc, ProgramOp.TANH) == pattern.nnz
-  assert len(_privates(proc)) == int(transpose)
-  assert sum(stmt.op == ProgramOp.FOR for stmt in proc.args) == 1 + int(transpose)
+  assert not _privates(proc)
+  assert sum(stmt.op == ProgramOp.FOR for stmt in proc.args) == 1
 
 
 @needs_cc
@@ -619,14 +622,11 @@ def test_sparse_fusion_leaves_shared_work_hoistable_in_a_carried_body() -> None:
   def fn(c0, w):
     return sc.scan(step, c0, (sc.broadcast(w),), length=4)[0].block()
 
-  program = lower_function(fn)
-  root = main_proc(program)
-  calls = [stmt for stmt in root.args if stmt.op == ProgramOp.CALL]
-  assert len(calls) == 1, "the sine of the broadcast input needs a call outside the carried loop"
-  (shared,) = calls
-  shared_proc = next(proc for proc in program.args if proc.attrs["name"] == shared.attrs["callee"])
-  assert _work(shared_proc, ProgramOp.SIN) == pattern.nnz
-  assert root.args.index(shared) < root.args.index(_carried_loop(root))
+  root = _lowered(fn)
+  loop = _carried_loop(root)
+  assert _work(root, ProgramOp.SIN) == pattern.nnz
+  assert not any(node.op == ProgramOp.SIN for node in walk_program(loop))
+  assert any(node.op == ProgramOp.SIN for stmt in root.args[: root.args.index(loop)] for node in walk_program(stmt))
 
 
 @needs_cc
@@ -657,9 +657,7 @@ def test_loop_operands_are_computed_once_outside_the_carried_range() -> None:
 
 @needs_cc
 def test_loop_body_fuses_within_one_trip_and_keeps_shared_work_apart() -> None:
-  """A loop body is its own procedure, where every rule applies within one step. Work on an argument
-  every step shares stays a statement of its own, so ``hoist_invariant`` lifts it out of the loop,
-  while the per-step chain fuses into one loop."""
+  """Evaluate exp(w) once before the scan and fuse the per-step chain into the carry stores."""
 
   @sc.function(sc.arg("c", 3), sc.arg("w", 3), sc.arg("v", 3), outputs=sc.group(sc.arg("cn", 3), sc.arg("y", ())))
   def step(c, w, v):
@@ -670,20 +668,14 @@ def test_loop_body_fuses_within_one_trip_and_keeps_shared_work_apart() -> None:
     c, (ys,) = sc.scan(step, c0, (sc.broadcast(w), v), length=4)
     return c.block(), ys
 
-  seen: dict[str, ProgramNode] = {}
-  lower_function(fn, observe=seen.__setitem__)
-  lowered = seen["lowered"]
-  (body,) = [pr for pr in lowered.args[:-1] if any(n.op == ProgramOp.SIN for n in walk_program(pr))]
-  # exp(w) is stored apart from the per-step product, and the product, sin and scale are one loop.
-  assert len(_privates(body)) == 1
-  (fused,) = [s for s in body.args if s.op == ProgramOp.FOR and any(n.op == ProgramOp.SIN for n in walk_program(s))]
-  assert any(n.op == ProgramOp.MUL for n in walk_program(fused)) and not any(n.op == ProgramOp.EXP for n in walk_program(fused))
-  final = lower_function(fn)
-  root = final.args[-1]
-  (shared,) = [stmt for stmt in root.args if stmt.op == ProgramOp.CALL]
-  shared_proc = next(proc for proc in final.args if proc.attrs["name"] == shared.attrs["callee"])
-  assert any(node.op == ProgramOp.EXP for node in walk_program(shared_proc))
-  assert root.args.index(shared) < root.args.index(_carried_loop(root)), "the shared work runs once before the loop"
+  root = _lowered(fn)
+  loop = _carried_loop(root)
+  assert _work(root, ProgramOp.EXP) == 3
+  assert any(node.op == ProgramOp.EXP for stmt in root.args[: root.args.index(loop)] for node in walk_program(stmt))
+  assert not any(node.op == ProgramOp.EXP for node in walk_program(loop))
+  fused = [n for n in walk_program(loop) if n.op == ProgramOp.STORE and any(v.op == ProgramOp.SIN for v in walk_program(n))]
+  assert fused and all(n.args[1].op == ProgramOp.MUL for n in fused)
+  assert len(_privates(root)) == 2
   rng = np.random.default_rng(32)
   c0, w, v = rng.uniform(-1, 1, 3), rng.uniform(-1, 1, 3), rng.uniform(-1, 1, (4, 3))
   c, ys = c0, []

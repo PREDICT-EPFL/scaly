@@ -14,7 +14,7 @@ from scaly.ir import program as p
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import dtypes
 from scaly.codegen.c import _includes, _render_raw_callee
-from scaly.passes.program import optimize_program
+from scaly.passes.range import lower_function
 from scaly.passes.program.pack_masks import pack_masks
 from tests.compilers import c_compiler
 
@@ -56,6 +56,21 @@ def _program(masks: list[np.ndarray], *, index=None, extra_read=False, bare_use=
     body.append(p.for_(p.range_("i", 0, length), [p.store(p.view(z, [i]), p.load(p.view(tables[0], [i])))]))
     return p.program([p.proc("kernel", [x, y, z], body)])
   return p.program([p.proc("kernel", [x, y], body)])
+
+
+def _lowered_masks(masks, vector_width):
+  stages = masks[0].shape[1] // ENTRIES
+  positions = stages * ENTRIES
+
+  @sc.function(sc.arg("x", len(masks) * positions), name="kernel")
+  def kernel(x):
+    terms = [
+      sc.const(mask.reshape(DIRECTIONS, stages, ENTRIES)) * x[c * positions : (c + 1) * positions].reshape((stages, ENTRIES))
+      for c, mask in enumerate(masks)
+    ]
+    return sum(terms[1:], terms[0]).block()
+
+  return lower_function(kernel, vector_width=vector_width)
 
 
 def _assert_identical(result: np.ndarray, expected: np.ndarray) -> None:
@@ -140,7 +155,7 @@ def test_masks_become_bytes_and_the_loop_splits_into_directions_and_lane_blocks(
 @pytest.mark.parametrize("lanes", [1, 2, 4, 8])
 def test_split_loop_matches_numpy_at_every_lane_width(tmp_path, lanes):
   masks = _masks(lanes)
-  prog = optimize_program(_program(masks), vector_width="auto")
+  prog = _lowered_masks(masks, vector_width="auto")
   assert any(n.op == ProgramOp.BIT_SELECT for n in walk_program(prog))
   assert any(
     n.op == ProgramOp.FOR and "vector_helper" in n.attrs and any(m.op == ProgramOp.BIT_SELECT for m in walk_program(n)) for n in walk_program(prog)
@@ -152,7 +167,7 @@ def test_split_loop_matches_numpy_at_every_lane_width(tmp_path, lanes):
 
 
 def test_masks_with_the_same_lane_bits_share_one_bit_vector():
-  prog = optimize_program(_program(_masks(5)), vector_width="auto")
+  prog = _lowered_masks(_masks(5), vector_width="auto")
   source = "\n".join(_render_raw_callee(prog.args[0], dialect="gnu"))
   # Both masks test the same lane bits, so each helper builds the bit vector once.
   assert source.count("_vec_i64 kb;") == 2 and "kb_2" not in source
@@ -184,7 +199,7 @@ def test_ineligible_tables_and_loops_are_left_alone(case):
 
 def test_scalar_rendering_matches_numpy(tmp_path):
   masks = _masks(21)
-  prog = optimize_program(_program(masks), vector_width=1)
+  prog = _lowered_masks(masks, vector_width=1)
   assert any(n.op == ProgramOp.BIT_SELECT for n in walk_program(prog))
   assert not any(n.op == ProgramOp.FOR and "vector_helper" in n.attrs for n in walk_program(prog))
   x = np.random.default_rng(22).normal(size=2 * STAGES * ENTRIES)
@@ -197,7 +212,7 @@ def test_scalar_rendering_matches_numpy(tmp_path):
 def test_small_tables_are_packed_and_match_numpy(tmp_path, stages, lanes):
   # 5 positions leave no full block of eight; 40 positions leave no tail.
   masks = _masks(30 + stages, stages=stages)
-  prog = optimize_program(_program(masks), vector_width="auto")
+  prog = _lowered_masks(masks, vector_width="auto")
   assert any(n.op == ProgramOp.BIT_SELECT for n in walk_program(prog))
   x = np.random.default_rng(40 + stages).normal(size=2 * stages * ENTRIES)
   expected = _reference(masks, x)
@@ -207,9 +222,8 @@ def test_small_tables_are_packed_and_match_numpy(tmp_path, stages, lanes):
 @pytest.mark.parametrize("lanes", ["scalar", 1, 2, 4, 8])
 def test_cleared_bits_are_structural_zeros_for_nonfinite_and_negative_values(tmp_path, lanes):
   masks = _masks(50)
-  prog = optimize_program(_program(masks), vector_width=1 if lanes == "scalar" else "auto")
+  prog = _lowered_masks(masks, vector_width=1 if lanes == "scalar" else "auto")
   lanes = 1 if lanes == "scalar" else lanes
-  assert any(n.op == ProgramOp.BIT_SELECT for n in walk_program(prog))
   x = -np.abs(np.random.default_rng(51).normal(size=2 * STAGES * ENTRIES))  # 0 * -x would be -0.0
   x[::7], x[3::11] = np.inf, np.nan
   expected = _reference(masks, x)
@@ -220,6 +234,7 @@ def test_cleared_bits_are_structural_zeros_for_nonfinite_and_negative_values(tmp
   # A NaN reaches the entries whose bit is set and no others, where 0 * NaN would have spread it.
   assert np.isnan(expected).any() and np.isnan(product).sum() > np.isnan(expected).sum()
   _assert_identical(_run(prog, tmp_path, lanes, x, expected.size), expected)
+  assert any(n.op == ProgramOp.BIT_SELECT for n in walk_program(prog))
 
 
 @pytest.mark.parametrize("shape", [(2, 0)])

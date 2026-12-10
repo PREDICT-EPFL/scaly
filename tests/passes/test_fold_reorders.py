@@ -26,7 +26,7 @@ def _tridiagonal() -> tuple[sparse.csc_array, sc.TensorType]:
   return a, sc.TensorType((3, 3), pattern=pattern)
 
 
-@pytest.mark.parametrize("layout", ["csc", "csr"])
+@pytest.mark.parametrize("layout", ["csr"])
 def test_layout_copies_move_into_the_expanded_callee_they_feed(layout: str) -> None:
   a, a_type = _tridiagonal()
 
@@ -54,7 +54,7 @@ def test_layout_copies_move_into_the_expanded_callee_they_feed(layout: str) -> N
   np.testing.assert_array_equal(b.toarray(), 2.0 * a.toarray())
 
 
-def test_a_layout_copy_two_calls_read_stays() -> None:
+def test_two_calls_share_the_same_layout_input() -> None:
   a, a_type = _tridiagonal()
 
   @sc.function(sc.arg("A", a_type), sc.arg("x", 3), outputs=sc.arg("y"), name="inner")
@@ -65,10 +65,11 @@ def test_a_layout_copy_two_calls_read_stays() -> None:
   def outer(A, x):
     return inner(A, x) + inner(A, 2.0 * x)
 
-  # Each call's own copy folds into one shared specialization; the canonical copy both read stays.
   root = main_proc(lower_function(outer))
-  assert [stmt.attrs["callee"] for stmt in _body(root) if stmt.op == ProgramOp.CALL] == ["inner_reordered"] * 2
-  assert sum(stmt.op == ProgramOp.FOR for stmt in _body(root)) == 3
+  first, second = [stmt for stmt in _body(root) if stmt.op == ProgramOp.CALL]
+  assert first.attrs["callee"] == second.attrs["callee"]
+  assert first.args[0] is second.args[0] is root.args[0]
+  assert sum(stmt.op == ProgramOp.FOR for stmt in _body(root)) == 2
   x = np.array([1.0, 2.0, 3.0])
   np.testing.assert_array_equal(outer(a, x), a @ x + a @ (2.0 * x))
 

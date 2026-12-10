@@ -1,12 +1,14 @@
 """Buffer reuse preserves the functional values of indexed loop updates."""
 
+import math
+
 import numpy as np
 import pytest
 
 import scaly as sc
 from scaly.codegen import render_c_source
 from scaly.ir.program import ProgramOp, walk_program
-from scaly.passes.range import lower_function
+from scaly.passes.range import lower_function, main_proc
 
 
 def _loop(body, size, length=3, **kwargs):
@@ -18,9 +20,35 @@ def _loop(body, size, length=3, **kwargs):
   return run
 
 
+def _carried_loops(node):
+  return [loop for loop in walk_program(node) if loop.op == ProgramOp.FOR and loop.args[0].attrs.get("carried")]
+
+
+def _lowered_main(fn):
+  seen = {}
+  lower_function(fn, observe=seen.__setitem__)
+  return main_proc(seen["lowered"])
+
+
 def _inout(fn):
-  program = lower_function(fn)
-  return [n for n in walk_program(program) if n.op == ProgramOp.BUFFER and n.attrs.get("intent") == "inout"]
+  root = _lowered_main(fn)
+  output = root.args[root.attrs["input_count"]]
+  carry = output.attrs["name"]
+  copies = {
+    n.attrs["name"]
+    for n in walk_program(root)
+    if n.op == ProgramOp.BUFFER
+    and n.attrs["address_space"] == "private"
+    and n.dtype == output.dtype
+    and math.prod(n.attrs["shape"]) >= math.prod(output.attrs["shape"])
+  }
+  return [
+    loop
+    for loop in _carried_loops(root)
+    if any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == carry for n in walk_program(loop))
+    and any(n.op == ProgramOp.STORE and n.args[0].attrs["buffer"] == carry for n in walk_program(loop))
+    and not any(n.op == ProgramOp.VIEW and n.attrs["buffer"] in copies for n in walk_program(loop))
+  ]
 
 
 def test_last_use():
@@ -34,9 +62,8 @@ def test_last_use():
     expected[[2, 3]] = expected[[0, 1]] + 1
   np.testing.assert_array_equal(fn(np.arange(8.0)), expected)
   assert _inout(fn)
-  proc = next(proc for proc in lower_function(fn).args if proc.attrs.get("inout_carries"))
-  assert proc.attrs["param_count"] == proc.attrs["input_count"] == 1
-  assert "_inplace_raw(double* carry)" in render_c_source(fn)
+  root = main_proc(lower_function(fn))
+  assert not any(n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private" for n in walk_program(root))
 
 
 def test_same_runtime_index():
@@ -52,9 +79,9 @@ def test_same_runtime_index():
   expected = np.arange(8.0) + 0.5
   expected[4] = 7
   np.testing.assert_array_equal(run(np.arange(8.0) + 0.5, np.array(4.0)), expected)
-  assert _inout(run)
-  proc = next(proc for proc in lower_function(run).args if proc.attrs.get("inout_carries"))
-  assert not any(node.op == ProgramOp.BUFFER and node.attrs.get("address_space") == "private" for node in walk_program(proc))
+  (loop,) = _inout(run)
+  scratch = {n.attrs["name"] for n in walk_program(_lowered_main(run)) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"}
+  assert not any(n.op == ProgramOp.STORE and n.args[0].attrs["buffer"] in scratch for n in walk_program(loop))
 
 
 def test_disjoint_later_read():
@@ -251,9 +278,10 @@ def test_unchanged_carry_needs_no_step_copy():
 
   fn = _loop(step, 8)
   np.testing.assert_array_equal(fn(np.arange(8.0)), np.arange(8.0))
-  proc = next(proc for proc in lower_function(fn).args if proc.attrs.get("inout_carries"))
-  assert proc.attrs["param_count"] == 1
-  assert not any(node.op == ProgramOp.STORE for stmt in proc.args[1:] for node in walk_program(stmt))
+  root = main_proc(lower_function(fn))
+  (loop,) = _carried_loops(root)
+  assert not any(node.op == ProgramOp.STORE for node in walk_program(loop))
+  assert not any(node.op == ProgramOp.BUFFER and node.attrs["address_space"] == "private" for node in walk_program(root))
 
 
 def test_reused_buffer_drops_old_zero_support():
@@ -270,8 +298,6 @@ def test_reused_buffer_drops_old_zero_support():
 
 
 def test_float_index_cannot_prove_disjointness():
-  from unittest.mock import patch
-
   @sc.function(sc.arg("carry", 3), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
   def step(carry, j):
     first = sc.scatter(carry, [0], sc.gather(carry, [0]) + 1, combine="set")
@@ -282,13 +308,12 @@ def test_float_index_cannot_prove_disjointness():
   def automatic(initial):
     return sc.scan(step, initial, length=18, index=True)[0]
 
-  @sc.function(sc.arg("initial", 3), name="float_index_reference")
-  def reference(initial):
-    return sc.scan(step, initial, length=18, index=True)[0]
-
   initial = np.array([1.0, 2.0, 3.0])
-  with patch("scaly.passes.lowering.calls.carry_reuse", return_value={}):
-    expected = reference(initial)
+  expected = initial.copy()
+  for j in range(18):
+    value = expected[int(math.exp(j / 13) <= 3.6976308645666602)]
+    expected[0] += 1
+    expected[2] = value
   np.testing.assert_array_equal(automatic(initial), expected)
   assert not _inout(automatic)
   with pytest.raises(NotImplementedError, match="carry"):
@@ -311,8 +336,6 @@ def test_batched_integer_indices_remain_provable():
 
 
 def test_large_integer_index_constants_remain_exact():
-  from unittest.mock import patch
-
   @sc.function(sc.arg("carry", 3), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
   def step(carry, j):
     first = sc.scatter(carry, [0], sc.gather(carry, [0]) + 1, combine="set")
@@ -323,15 +346,8 @@ def test_large_integer_index_constants_remain_exact():
   def automatic(initial):
     return sc.scan(step, initial, length=1, index=True, in_place=("carry",))[0].with_lowering("block")
 
-  @sc.function(sc.arg("initial", 3), name="integer_constant_reference")
-  def reference(initial):
-    return sc.scan(step, initial, length=1, index=True)[0]
-
   initial = np.array([1.0, 2.0, 3.0])
-  with patch("scaly.passes.lowering.calls.carry_reuse", return_value={}):
-    expected = reference(initial)
-  np.testing.assert_array_equal(automatic(initial), expected)
-  np.testing.assert_array_equal(expected, [2, 2, 2])
+  np.testing.assert_array_equal(automatic(initial), [2, 2, 2])
   assert _inout(automatic)
 
 
@@ -519,14 +535,16 @@ def test_inner_loop_threads_the_carry_in_place():
 
   fn = _threaded(after)
   np.testing.assert_array_equal(fn(np.arange(8.0)), _threaded_reference(reference))
-  body = next(proc for proc in lower_function(fn).args if proc.op == ProgramOp.PROC and proc.attrs["name"].startswith("step_inplace"))
-  # Neither loop copies the carry: the body has no private vector, and the inner loop runs on its parameter.
+  root = main_proc(lower_function(fn))
+  outer, inner = _carried_loops(root)
+  assert inner in walk_program(outer)
   assert not any(
-    node.op == ProgramOp.BUFFER and node.attrs.get("address_space") == "private" and node.attrs["shape"] == (8,) for node in walk_program(body)
+    node.op == ProgramOp.BUFFER and node.attrs.get("address_space") == "private" and node.attrs["shape"] == (8,) for node in walk_program(root)
   )
-  calls = [node for node in walk_program(body) if node.op == ProgramOp.CALL]
-  assert [call.attrs["inout"] for call in calls] == [(0,)]
-  assert calls[0].args[0].attrs["buffer"] == body.args[0].attrs["name"]
+  carry = root.args[root.attrs["input_count"]].attrs["name"]
+  assert any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == carry for n in walk_program(inner))
+  (destination,) = [n.args[0] for n in walk_program(inner) if n.op == ProgramOp.STORE and n.args[0].attrs["buffer"] == carry]
+  assert destination.dtype.is_floating
 
 
 def test_old_carry_read_after_the_inner_loop_refuses():

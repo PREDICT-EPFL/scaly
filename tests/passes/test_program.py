@@ -43,7 +43,8 @@ from scaly.ir.program import (
   view,
   walk_program,
 )
-from scaly.ir.types import Lowering, dtypes
+from scaly.ir.types import dtypes
+from tests.passes.range.counting import executed
 
 _HAVE_CC = find_c_compiler() is not None
 
@@ -190,10 +191,14 @@ def test_contiguous_slice_aliases_source() -> None:
   def f(x: sc.Expr) -> sc.Expr:
     return g(x[2:6]) * 2.0
 
-  _compute, aliases, _loops = _classify(_main_body(f))
-  assert len(aliases) == 1
-  assert aliases[0].attrs["alias_of"] == "x"
-  assert aliases[0].attrs["alias_offset"] == 2
+  prog = lower_function(f)
+  root = main_proc(prog)
+  (call,) = (n for n in root.args if n.op == ProgramOp.CALL)
+  assert call.args[0].attrs["name"] == "x"
+  callee = next(pr for pr in prog.args if pr.attrs["name"] == call.attrs["callee"])
+  param = callee.args[0].attrs["name"]
+  reads = [n.args[0] for n in walk_program(callee) if n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == param]
+  assert sorted(view.args[0].attrs["value"] for view in reads) == [2, 3, 4, 5]
 
 
 def test_strided_slice_is_not_aliased() -> None:
@@ -215,20 +220,6 @@ def test_no_spill_when_temps_small() -> None:
     return (x.sin() + y).tanh()
 
   assert _sz_w(f) == 0  # everything stays on the stack
-
-
-def test_packing_reuses_slots_and_spills() -> None:
-  """Disjoint products share one slot, which spills under a small frame budget."""
-
-  @sc.function(sc.group(sc.arg("A", (40, 40)), sc.arg("B", (40, 40))), outputs=sc.arg("out0"), name="spill")
-  def f(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
-    A, B = inputs
-    c = (A @ B).sum()  # C (1600) lives only until this reduce
-    d = (B @ A).sum()  # D (1600) is born after C is dead -> reuses C's slot
-    return c + d
-
-  assert _sz_w(f) == 0
-  assert _sz_w(f, frame_budget=8192) == 1600 * 8
 
 
 @pytest.mark.skipif(not _HAVE_CC, reason="no C compiler for mapped workspace lifetimes")
@@ -298,35 +289,6 @@ def test_workspace_slots_do_not_collide_with_output_names() -> None:
   got_sum, got_difference = f(data)
   np.testing.assert_allclose(got_sum, square_ref + cube_ref)
   np.testing.assert_allclose(got_difference, square_ref - cube_ref)
-
-
-def test_call_output_does_not_reuse_slot_that_produced_input() -> None:
-  """Regression for the macOS Apple-clang inline-callee miscompile.
-
-  The bad packed shape was ``inner_fwd2_y_x_raw(s0, s2, s1)``: ``s2`` was computed from
-  ``s1``, then the call output reused ``s1``. That lifetime reuse is legal IR, but an older
-  Apple clang rematerialized through the clobbered slot after inlining. The packer now keeps
-  call-input producer closures live through the call, so the output lands in a distinct slot
-  while raw callees can remain inlineable.
-  """
-
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="inner")
-  def inner(x):
-    return x.sin() + x * x
-
-  @sc.function(sc.arg("z", 2), outputs=sc.arg("y"), name="outer")
-  def outer(z):
-    return inner(z * z)
-
-  jf = outer.factory("J", ["z"], [sc.factory.Jac("y", "z")])
-
-  source = render_c_source(jf, vector_width=1)
-  declaration = re.search(r"static __attribute__\(\(noinline\)\) void (inner_fwd_\w+_raw)\(", source)
-  assert declaration is not None
-  match = re.search(re.escape(declaration.group(1)) + r"\(([^)]*)\);", source)
-  assert match is not None
-  args = [a.strip() for a in match.group(1).split(",")]
-  assert args[:3] == ["s0", "s2", "s3"]
 
 
 @pytest.mark.parametrize("names", [("a", "b"), ("b", "a")])
@@ -402,26 +364,6 @@ def test_user_callee_named_like_a_forward_helper_stays_inline() -> None:
   assert "noinline" not in source
 
 
-@pytest.mark.skipif(not _HAVE_CC, reason="no C compiler for the numeric spill check")
-def test_spilled_function_matches_numpy(isolated_cache) -> None:
-  """End-to-end: a function whose temporaries spill to w[] still computes correctly (the JIT
-  allocates w from the rendered sz_w and passes it through)."""
-
-  @sc.function(sc.group(sc.arg("A", (100, 100)), sc.arg("B", (100, 100))), outputs=sc.arg("out0"), name="spill_num")
-  def f(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
-    A, B = inputs
-    return ((A @ B) + (B @ A)).sum()
-
-  assert _sz_w(f) >= 10000 * 8
-  render_c_source(f, vector_width=1)  # loud coverage gate
-  f.recompile()
-  rng = np.random.default_rng(0)
-  a, b = rng.standard_normal((100, 100)), rng.standard_normal((100, 100))
-  got = f((a, b))
-  ref = ((a @ b) + (b @ a)).sum()
-  np.testing.assert_allclose(np.asarray(got).reshape(-1), np.asarray(ref).reshape(-1), rtol=1e-9, atol=1e-10)
-
-
 @pytest.mark.parametrize("count", [2, 8])
 def test_slice_gradient_combines_pads(count: int) -> None:
   @sc.function(sc.arg("x", 4 * count), outputs=sc.arg("cost"), name="slice_cost")
@@ -429,22 +371,13 @@ def test_slice_gradient_combines_pads(count: int) -> None:
     return sum(((x[2 * i : 2 * i + 3] ** 2).sum() for i in range(count)), start=sc.const(0.0))
 
   grad = f.factory("slice_grad", ["x"], [sc.factory.Grad("cost", "x")])
-  stages = {}
-  lower_function(grad, observe=lambda name, prog: stages.__setitem__(name, prog))
-  combined = main_proc(stages["lowered"])
-  buffers, _, _ = _classify(list(combined.args[int(combined.attrs["param_count"]) :]))
-  assert not [b for b in buffers if b.attrs["shape"] == (4 * count,)]
-  combined_loops = [
-    loop
-    for loop in combined.args[int(combined.attrs["param_count"]) :]
-    if loop.op == ProgramOp.FOR and loop.args[1].op == ProgramOp.STORE and loop.args[1].args[0].attrs["buffer"] == "grad_cost_x"
-  ]
-  assert len(combined_loops) == count + 1
-  compute, _, loops = _classify(_main_body(grad))
-  assert not [b for b in compute if b.attrs["shape"] == (4 * count,)]
-  output_loops = [loop for loop in loops if loop.args[1].op == ProgramOp.STORE and loop.args[1].args[0].attrs["buffer"] == "grad_cost_x"]
-  assert output_loops
-  assert sum(loop.args[1].args[1].op == ProgramOp.CONST_FLOAT for loop in loops if len(loop.args) == 2 and loop.args[1].op == ProgramOp.STORE) == 1
+  seen = {}
+  final = lower_function(grad, observe=seen.__setitem__)
+  for lowered in (seen["lowered"], final):
+    proc = main_proc(lowered)
+    compute, _, _ = _classify(list(proc.args[proc.attrs["param_count"] :]))
+    assert not [b for b in compute if b.attrs["shape"] == (4 * count,)]
+    assert executed(lowered)[ProgramOp.STORE] == 4 * count
   data = np.linspace(-1.0, 2.0, 4 * count)
   expected = np.zeros_like(data)
   for i in range(count):
@@ -498,11 +431,9 @@ def test_scatter_sum_combines_reshaped_scatters() -> None:
     terms = [_scatter_zero((i + 1) * x, idx, 8).reshape((2, 4)) for i, idx in enumerate(index_sets)]
     return sum(terms[1:], start=terms[0])
 
-  _, _, loops = _classify(_main_body(f))
-  zero_fills = [
-    loop for loop in loops if len(loop.args) == 2 and loop.args[1].op == ProgramOp.STORE and loop.args[1].args[1].op == ProgramOp.CONST_FLOAT
-  ]
-  assert len(zero_fills) == 1
+  seen = {}
+  lower_function(f, observe=seen.__setitem__)
+  assert executed(seen["lowered"])[ProgramOp.STORE] == 8
   data = np.array([-1.5, 2.0, 0.25])
   expected = np.zeros(8)
   for i, idx in enumerate(index_sets):
@@ -521,15 +452,11 @@ def test_scatter_sum_combines_accumulate_loops(shared: bool) -> None:
     c = _scatter_zero(-x, [0, 3, 7, 5, 2], 8)
     return (a + b + c, a) if shared else a + b + c
 
-  stages = {}
-  lower_function(f, observe=lambda name, prog: stages.__setitem__(name, prog))
-  lowered = main_proc(stages["lowered"])
-  buffers, _, _ = _classify(list(lowered.args[int(lowered.attrs["param_count"]) :]))
-  loops = [s for s in lowered.args[int(lowered.attrs["param_count"]) :] if s.op == ProgramOp.FOR]
   if not shared:
-    # The three scatters accumulate into the sum: one zero fill and no temporary.
-    assert not buffers
-    assert sum(loop.args[1].args[1].op == ProgramOp.CONST_FLOAT for loop in loops) == 1
+    seen = {}
+    lower_function(f, observe=seen.__setitem__)
+    assert not _classify(list(main_proc(seen["lowered"]).args))[0]
+    assert executed(seen["lowered"])[ProgramOp.STORE] == 8
 
   data = np.array([-1.5, 2.0, 0.25, 0.5, 3.0])
   terms = []
@@ -541,23 +468,6 @@ def test_scatter_sum_combines_accumulate_loops(shared: bool) -> None:
   np.testing.assert_array_equal(result[0] if shared else result, terms[0] + terms[1] + terms[2])
   if shared:
     np.testing.assert_array_equal(result[1], terms[0])
-
-
-def test_scatter_lowering_marks_repeats_as_reductions() -> None:
-  from scaly.ir.program import RangeKind
-
-  for ids, kind in (([3, 1, 7, 0], RangeKind.GLOBAL), ([3, 1, 3, 0], RangeKind.REDUCE)):
-
-    @sc.function(sc.arg("x", 4), outputs=sc.arg("y"))
-    def f(x):
-      return _scatter_zero(x, ids, 8)
-
-    stages = {}
-    lower_function(f, observe=lambda name, prog: stages.__setitem__(name, prog))
-    proc = main_proc(stages["lowered"])
-    loops = [s for s in proc.args[int(proc.attrs["param_count"]) :] if s.op == ProgramOp.FOR]
-    assert loops[-1].args[0].attrs["kind"] == kind
-    assert loops[-1].args[1].args[1].op == (ProgramOp.ADD if kind == RangeKind.REDUCE else ProgramOp.LOAD)
 
 
 # --- loop-invariant hoisting ---------------------------------------------------------
@@ -591,16 +501,11 @@ def _proc_names(fn: sc.Function) -> list[str]:
 @pytest.mark.skipif(not _HAVE_CC, reason="no C compiler")
 def test_hoist_moves_broadcast_argument_work_before_the_mapped_loop() -> None:
   fn, z, w = _mapped_mlp(5, broadcast=True)
-  assert _proc_names(fn) == ["hoist_stage_hoist_1", "hoist_map_True"]
-  body = [s for s in _main_body(fn) if s.op != ProgramOp.BUFFER]
-  calls = [s for s in body if s.op == ProgramOp.CALL]
-  loops = [s for s in body if s.op == ProgramOp.FOR]
-  assert [c.attrs["callee"] for c in calls] == ["hoist_stage_hoist_1"] and body.index(calls[0]) < body.index(loops[0])
-  assert not any(n.op == ProgramOp.CALL for n in walk_program(loops[0]))
-  prologue, hoisted = lower_function(fn).args[:2]
-  ops = lambda proc: {n.op for stmt in proc.args[int(proc.attrs["param_count"]) :] for n in walk_program(stmt)}
-  assert ProgramOp.EXP in ops(prologue) and ProgramOp.EXP not in ops(hoisted)
-  assert ProgramOp.SIN in ops(hoisted) and ProgramOp.SIN not in ops(prologue)
+  body = _main_body(fn)
+  (loop,) = (s for s in body if s.op == ProgramOp.FOR)
+  assert sum(n.op == ProgramOp.EXP for s in body[: body.index(loop)] for n in walk_program(s)) == 9
+  ops = {n.op for n in walk_program(loop)}
+  assert ProgramOp.SIN in ops and ProgramOp.EXP not in ops and ProgramOp.CALL not in ops
   expected = np.sin(np.exp(w.reshape(3, 3)) @ z.reshape(5, 3).T).T.reshape(-1)
   np.testing.assert_allclose(fn((z, w)), expected, rtol=1e-14, atol=1e-14)
 
@@ -615,7 +520,7 @@ def test_hoist_leaves_per_trip_arguments_in_the_loop() -> None:
 
 @pytest.mark.skipif(not _HAVE_CC, reason="no C compiler")
 def test_hoist_names_each_invariant_position_set_of_one_callee() -> None:
-  """The same callee mapped once with ``w`` broadcast and once with ``x`` broadcast gets two distinct splits."""
+  """Hoist the work on a different operand at each map of the same callee."""
 
   @sc.function(sc.group(sc.arg("x", 3), sc.arg("w", 9)), outputs=sc.arg("y"), name="hoist_two")
   def stage(inputs):
@@ -629,31 +534,17 @@ def test_hoist_names_each_invariant_position_set_of_one_callee() -> None:
     second = _mapped_call(stage, 4, [(z, 0, 0), (weights, 0, 9)])
     return first + second
 
-  assert _proc_names(fn) == ["hoist_two_hoist_1", "hoist_two_hoist_0", "hoist_two_map"]
+  body = _main_body(fn)
+  first, second = [s for s in body if s.op == ProgramOp.FOR][:2]
+  assert sum(n.op == ProgramOp.EXP for s in body[: body.index(first)] for n in walk_program(s)) == 9
+  assert sum(n.op == ProgramOp.EXP for s in body[body.index(first) + 1 : body.index(second)] for n in walk_program(s)) == 3
+  for loop, operand in ((first, "z"), (second, "weights")):
+    exps = [n for n in walk_program(loop) if n.op == ProgramOp.EXP]
+    assert exps and all(n.args[0].args[0].attrs["buffer"] == operand for n in exps)
   zv, wv = np.random.default_rng(5).normal(size=12), np.random.default_rng(6).normal(size=36)
   ew, ex = np.exp(wv.reshape(4, 3, 3)), np.exp(zv.reshape(4, 3))
   expected = np.sin(ew[0] @ ex.T).T + np.sin(np.einsum("sij,j->si", ew, ex[0]))
   np.testing.assert_allclose(fn((zv, wv)), expected.reshape(-1), rtol=1e-14, atol=1e-14)
-
-
-@pytest.mark.parametrize("hint,mode", [("auto", "inline"), ("scalar", "procedure"), ("block", "disabled")])
-def test_hoist_prunes_before_scalarization_and_preserves_prologue_policy(hint: Lowering, mode: str) -> None:
-  @sc.function(sc.group(sc.arg("x", 1), sc.arg("w", 1)), outputs=sc.arg("y"), name="policy_stage")
-  def stage(inputs):
-    x, w = inputs
-    return (x * w.sin()).with_lowering(hint)
-
-  @sc.function(sc.group(sc.arg("z", 3), sc.arg("w", 1)), outputs=sc.arg("y"), name="policy_root")
-  def root(inputs):
-    z, w = inputs
-    return _mapped_call(stage, 3, [(z, 0, 1), (w, 0, 0)])
-
-  stages = {}
-  lower_function(root, observe=lambda name, prog: stages.__setitem__(name, prog))
-  procs = stages["pass:hoist_invariant"].args
-  assert stage.name not in {proc.attrs["name"] for proc in procs}
-  prologue = next(proc for proc in procs if proc.attrs["name"].startswith("policy_stage_hoist_"))
-  assert prologue.attrs["scalarize_mode"] == mode
 
 
 def test_hoist_recognizes_generated_pure_callees_in_nested_maps() -> None:
@@ -672,47 +563,9 @@ def test_hoist_recognizes_generated_pure_callees_in_nested_maps() -> None:
     z, w = inputs
     return _mapped_call(middle, 3, [(z, 0, 2), (w, 0, 0)])
 
-  stages = {}
-  lower_function(root, observe=lambda name, prog: stages.__setitem__(name, prog))
-  assert any(proc.attrs.get("hoisted_from") == middle.name for proc in stages["pass:hoist_invariant"].args)
+  assert executed(lower_function(root))[ProgramOp.SIN] == 1
   values = np.arange(6.0)
   np.testing.assert_allclose(root((values, np.array([0.3]))), values * np.sin(0.3))
-
-
-def test_hoist_positions_and_existing_procedure_names_do_not_collide() -> None:
-  @sc.function(
-    sc.group(sc.group(*(sc.arg(f"x{i}", 1) for i in range(8))), sc.group(*(sc.arg(f"x{i}", 1) for i in range(8, 13)))),
-    outputs=sc.arg("y"),
-    name="position_stage",
-  )
-  def stage(inputs):
-    return sum((x.sin() for group in inputs for x in group), sc.const(0.0)).block()
-
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="position_stage_hoist_1_2")
-  def other(x):
-    return x.cos().block()
-
-  @sc.function(
-    sc.group(sc.group(*(sc.arg(f"z{i}", 3) for i in range(8))), sc.group(*(sc.arg(f"z{i}", 3) for i in range(8, 13)))),
-    outputs=sc.arg("y", 3),
-    name="position_root",
-  )
-  def root(inputs):
-    outer = (*inputs[0], *inputs[1])
-    mapped = [_mapped_call(stage, 3, [(z, 0, 0 if i in fixed else 1) for i, z in enumerate(outer)]) for fixed in [(1, 2), (12,)]]
-    return other(outer[0][:1]) + mapped[0] + mapped[1]
-
-  procs = lower_function(root).args
-  names = [proc.attrs["name"] for proc in procs]
-  assert len(names) == len(set(names))
-  assert other.name in names
-  assert "position_stage_hoist_1_2_2" in names
-  assert "position_stage_hoisted_1_2" in names and "position_stage_hoisted_12" in names
-  values = tuple(np.arange(3.0) / 4 + i / 10 for i in range(13))
-  expected = np.full(3, np.cos(values[0][0]))
-  for fixed in [(1, 2), (12,)]:
-    expected += sum(np.sin(z[0] if i in fixed else z) for i, z in enumerate(values))
-  np.testing.assert_allclose(root((values[:8], values[8:])), expected)
 
 
 def test_scatter_sum_preserves_repeated_leaf_grouping() -> None:

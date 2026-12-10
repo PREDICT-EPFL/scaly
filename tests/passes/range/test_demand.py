@@ -55,6 +55,10 @@ def _reads_only_written_entries(proc: ProgramNode) -> None:
         tables[stmt.attrs["name"]] = list(stmt.attrs["values"])
       elif stmt.op == ProgramOp.BUFFER and stmt.attrs["name"] not in inputs:
         written[stmt.attrs["name"]] = [False] * math.prod(stmt.attrs["shape"])
+      elif stmt.op == ProgramOp.ASSIGN:
+        loads(stmt.args[0], env)
+        if stmt.dtype.is_integer:
+          env[stmt.attrs["target"]] = index(stmt.args[0], env)
       elif stmt.op == ProgramOp.FOR:
         bounds = stmt.args[0].args
         for value in range(*(index(bound, env) for bound in bounds)):

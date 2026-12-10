@@ -1,8 +1,5 @@
 """Mapped range fusion preserves scalar sharing, pointer offsets, and memory ordering."""
 
-from collections.abc import Callable
-import importlib
-
 from scaly.ir.expr import _scatter_zero
 
 import numpy as np
@@ -11,11 +8,10 @@ import pytest
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.sugar import _mapped_call
 import scaly as sc
-from scaly.ir import program as p
-from scaly.ir.program import ProgramNode, ProgramOp
-from scaly.ir.types import dtypes
-from scaly.passes.range import lower_function, main_proc
+from scaly.ir.program import ProgramOp
+from scaly.passes.range import lower_function, main_proc, symbolic
 from scaly.ir.program import walk_program
+from tests.passes.range.counting import executed
 
 
 def _function(name, inputs, outputs):
@@ -123,28 +119,11 @@ def test_cross_stage_consumer_keeps_materialized_producer():
   mapped = _mapped_call(stage, 9, [(z, 0, 1)])
   fn = _function("range_divergent", [z], [mapped[:-1] + mapped[1:]])
   prog = lower_function(fn)
-  assert any(n.op == ProgramOp.CALL for n in walk_program(main_proc(prog)))
+  (scratch,) = [n for n in _body(main_proc(prog)) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"]
+  assert scratch.attrs["shape"] == (9,)
+  assert executed(prog)[ProgramOp.SIN] == 9
   data = np.linspace(-0.5, 1.2, 9)
   np.testing.assert_allclose(fn(data), np.sin(data[:-1]) + np.sin(data[1:]))
-
-
-def _raw_program(extra: Callable[[ProgramNode, ProgramNode], list[ProgramNode]] = lambda _x, _tmp: []):
-  x = p.buffer("x", dtypes.float64, (5,))
-  y = p.buffer("y", dtypes.float64, (5,))
-  tmp = p.buffer("tmp", dtypes.float64, (5,), address_space="private")
-  a = p.buffer("a", dtypes.float64, (1,))
-  b = p.buffer("b", dtypes.float64, (1,))
-  callee = p.proc("stage", [a, b], [p.store(p.view(b, [p.const_int(0)]), p.load(p.view(a, [p.const_int(0)])))])
-  callee = ProgramNode(callee.op, callee.args, {**callee.attrs, "input_count": 1, "scalarized": True}, dtype=callee.dtype)
-  i = p.var("i")
-  call = ProgramNode(
-    ProgramOp.CALL, (p.view(x, [i]), p.view(tmp, [i])), {"callee": "stage", "n_in": 1, "n_out": 1, "returns": ()}, dtype=dtypes.float64
-  )
-  mapped = p.for_(p.range_("i", 0, 5), [call])
-  copied = p.for_(p.range_("i", 0, 5), [p.store(p.view(y, [i]), p.load(p.view(tmp, [i])))])
-  root = p.proc("root", [x, y], [tmp, mapped, *extra(x, tmp), copied])
-  root = ProgramNode(root.op, root.args, {**root.attrs, "input_count": 1}, dtype=root.dtype)
-  return p.program([callee, root])
 
 
 @pytest.mark.parametrize(("objective_size", "max_stores"), [(2, 8), (22, 3)])
@@ -158,12 +137,9 @@ def test_sparse_hessian_lower_triangle_has_only_surviving_stage_stores(objective
     return (z[:objective_size] * z[:objective_size]).sum(), sc.vmap(stage, length)(z).ravel()
 
   hess = base.factory("range_hess", ["z", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z", triangle="lower")], aux={"gamma": ["f", "g"]})
-  observed = {}
-  prog = lower_function(hess, observe=lambda name, program: observed.__setitem__(name, program))
+  prog = lower_function(hess)
   _assert_fused(prog)
   assert sum(n.op in {ProgramOp.STORE, ProgramOp.STORE_PAIR} for n in walk_program(main_proc(prog))) <= max_stores
-  with pytest.raises(AssertionError):
-    _assert_fused(observed["pass:scalarize"])
   data = np.linspace(-0.7, 1.1, 2 * length)
   multipliers = np.linspace(-0.3, 0.8, length)
   objective_weight = np.array(0.9)
@@ -187,72 +163,6 @@ def test_discarded_callee_outputs_do_not_materialize_reused_scratch():
   np.testing.assert_allclose(fn(data), np.sin(data))
 
 
-def test_assembly_rewrite_folds_shared_scalar_graph_once(monkeypatch):
-  import importlib
-
-  fusion = importlib.import_module("scaly.passes.program.fuse_ranges")
-  source = p.buffer("shared_input", dtypes.float64, (1,))
-  load = p.load(p.view(source, [p.const_int(0)]))
-  shared = load
-  for _ in range(40):
-    shared = p.add(p.mul(shared, shared), p.const_float(1.0))
-  original = fusion.fold_program
-  visits = []
-
-  def counted(node):
-    visits.append(node)
-    return original(node)
-
-  monkeypatch.setattr(fusion, "fold_program", counted)
-  folded = {}
-  for index in range(20):
-    result = fusion._rewrite(p.add(load, p.const_float(float(index))), {load: shared}, folded)
-    assert result is original(p.add(shared, p.const_float(float(index))))
-  assert len(visits) <= len(list(walk_program(shared))) + 20
-
-
-def test_shared_seed_outputs_substitute_their_common_graph_once(monkeypatch):
-  import importlib
-
-  fusion = importlib.import_module("scaly.passes.program.fuse_ranges")
-  depth, width, length = 40, 32, 5
-  a, b = (p.buffer(name, dtypes.float64, (size,)) for name, size in (("a", 1), ("b", width)))
-  value = p.load(p.view(a, [p.const_int(0)]))
-  body = []
-  for k in range(depth):
-    body.append(p.assign(f"v{k}", ProgramNode(ProgramOp.SIN, (value,), dtype=dtypes.float64), declare=True))
-    value = p.var(f"v{k}", dtypes.float64)
-  body.extend(p.store(p.view(b, [p.const_int(k)]), p.add(value, p.const_float(k))) for k in range(width))
-  callee = p.proc("shared_seed", [a, b], body)
-  callee = ProgramNode(callee.op, callee.args, {**callee.attrs, "input_count": 1, "scalarized": True}, dtype=callee.dtype)
-  x = p.buffer("x", dtypes.float64, (length,))
-  y = p.buffer("y", dtypes.float64, (length * width,))
-  tmp = p.buffer("tmp", dtypes.float64, (length * width,), address_space="private")
-  i = p.var("i", dtypes.int64)
-  call = ProgramNode(
-    ProgramOp.CALL,
-    (p.view(x, [i]), p.view(tmp, [p.mul(i, p.const_int(width))])),
-    {"callee": "shared_seed", "n_in": 1, "n_out": 1},
-    dtype=dtypes.float64,
-  )
-  mapped = p.for_(p.range_("i", 0, length), [call])
-  copied = p.for_(p.range_("i", 0, length * width), [p.store(p.view(y, [i]), p.load(p.view(tmp, [i])))])
-  root = p.proc("root", [x, y], [tmp, mapped, copied])
-  root = ProgramNode(root.op, root.args, {**root.attrs, "input_count": 1}, dtype=root.dtype)
-  original = fusion.rebuild_program
-  rebuilds = 0
-
-  def counted(node, args):
-    nonlocal rebuilds
-    rebuilds += 1
-    return original(node, args)
-
-  monkeypatch.setattr(fusion, "rebuild_program", counted)
-  result = fusion.fuse_ranges(p.program([callee, root]))
-  assert not any(node.op == ProgramOp.CALL for node in walk_program(result.args[-1]))
-  assert rebuilds < 8 * (depth + width)
-
-
 def _stencil_gradient(length, measurement):
   x = sc.sym("x", 2)
   step = _function("stencil_step", [x], [x.sin() + x * x])
@@ -265,8 +175,7 @@ def _stencil_gradient(length, measurement):
 
 
 def test_stencil_rewrite_work_is_independent_of_stage_count(monkeypatch):
-  fusion = importlib.import_module("scaly.passes.program.fuse_ranges")
-  original = fusion._rewrite
+  original = symbolic.SIMPLIFY.rewrite
   counts = []
   for length in (64, 4096):
     calls = []
@@ -275,7 +184,7 @@ def test_stencil_rewrite_work_is_independent_of_stage_count(monkeypatch):
       calls.append(None)
       return original(*args)
 
-    monkeypatch.setattr(fusion, "_rewrite", counted)
+    monkeypatch.setattr(symbolic.SIMPLIFY, "rewrite", counted)
     lower_function(_stencil_gradient(length, False))
     counts.append(len(calls))
   assert counts[0] > 0
@@ -310,60 +219,6 @@ def test_two_block_gathers_upstream_of_map_still_fuse():
   av, bv = np.linspace(0.2, 0.6, 2 * length), np.linspace(-0.8, -0.3, 2 * length)
   expected = np.sin(data) * (av[indices] + bv[indices]).reshape(length, 2)
   np.testing.assert_allclose(fn(data, av, bv), expected)
-
-
-def _position_dependent_program(case, length=12):
-  original = _raw_program()
-  callee, root = original.args
-  _x, _y, _tmp, mapped, copied = root.args
-  x, y = (p.buffer(name, dtypes.float64, (length,)) for name in ("x", "y"))
-  tmp = p.buffer("tmp", dtypes.float64, (length,), address_space="private")
-  mapped = p.for_(p.range_("i", 0, length), mapped.args[1:])
-  copied = p.for_(p.range_("i", 0, length), copied.args[1:])
-  extra = p.buffer("extra", dtypes.float64, (length,), address_space="private")
-  i = p.var("i")
-  read_x = p.load(p.view(x, [p.div(i, p.const_int(4)) if case in {"few_indices", "stage_indices"} else i]))
-  if case == "fold_trip_consumer":
-    read_x = p.load(p.view(x, [p.mod(i, p.const_int(3))]))
-  if case == "shared_trip_consumer":
-    read_x = p.load(p.view(x, [p.div(i, p.const_int(length // 2))]))
-  read_extra = p.load(p.view(extra, [i]))
-  declarations, upstream = [extra], []
-  rhs = read_x
-  if case == "fold_store":
-    zeros = p.const_buffer("zeros", dtypes.float64, (length,), [0.0] * length)
-    declarations.append(zeros)
-    rhs = p.mul(rhs, p.load(p.view(zeros, [i])))
-  if case == "signed_zero":
-    zeros = p.const_buffer("zeros", dtypes.float64, (length,), [0.0] * (length // 2) + [-0.0] * (length // 2))
-    declarations.append(zeros)
-    rhs = p.div(p.const_float(1), p.load(p.view(zeros, [i])))
-  if case == "fold_aliases":
-    for offset in range(length):
-      rhs = p.mul(rhs, p.sub(read_x, p.load(p.view(x, [p.const_int(offset)]))))
-  if case == "mixed_trips":
-    initialized = p.for_(p.range_("i", 0, length), [p.store(p.view(extra, [i]), p.const_float(0))])
-    partial = p.for_(p.range_("i", 0, length // 2), [p.store(p.view(extra, [i]), p.load(p.view(tmp, [i])))])
-    prepared = p.buffer("prepared", dtypes.float64, (length,), address_space="private")
-    declarations.append(prepared)
-    upstream = [initialized, mapped, partial, p.for_(p.range_("i", 0, length), [p.store(p.view(prepared, [i]), p.mul(read_extra, p.const_float(1)))])]
-    read_extra = p.load(p.view(prepared, [i]))
-  elif case == "fold_aliases":
-    # Lowering evaluates a single-use producer inside its consumer.
-    declarations, upstream, read_extra = [], [mapped], rhs
-  else:
-    upstream = [p.for_(p.range_("i", 0, length), [p.store(p.view(extra, [i]), rhs)]), mapped]
-  if case == "fold_consumer":
-    read_extra = p.mul(read_extra, p.const_float(0))
-  if case == "fold_trip_consumer":
-    read_extra = p.mul(p.sub(read_extra, read_x), p.load(p.view(x, [p.const_int(length - 1)])))
-  if case == "shared_trip_consumer":
-    read_extra = p.add(read_extra, read_x)
-  if case == "stage_indices":
-    read_extra = p.mul(read_extra, p.sub(p.load(p.view(tmp, [i])), p.load(p.view(x, [p.div(i, p.const_int(6))]))))
-  copied = p.for_(copied.args[0], [p.store(p.view(y, [i]), p.add(p.load(p.view(tmp, [i])), read_extra))])
-  root = ProgramNode(root.op, (x, y, tmp, *declarations, *upstream, copied), root.attrs, dtype=root.dtype)
-  return p.program([callee, root])
 
 
 def test_signed_zero_constants_preserve_atan2_quadrants():

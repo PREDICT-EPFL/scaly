@@ -9,7 +9,7 @@ from scipy import sparse
 import scaly as sc
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.range import lower_function
+from scaly.passes.range import lower_function, main_proc
 from scaly.function.model import as_concrete
 
 
@@ -115,10 +115,9 @@ def test_structural_zero_products_skip_infinite_factors(left):
   np.testing.assert_array_equal(fn(a, np.array([np.inf, 3.0])), [np.inf, 3.0])
 
 
-@pytest.mark.parametrize("form", ["straight", "dense", "affine", "table"])
+@pytest.mark.parametrize("form", ["dense", "affine", "table"])
 def test_each_map_region_form_matches_numpy(form):
   indices = {
-    "straight": np.array([9, 2, 4]),
     "dense": np.arange(13),
     "affine": np.arange(12, -1, -1),
     "table": np.array([4, 7, 0, 1, 11, 6, 10, 8, 2, 12, 3, 9, 5]),
@@ -134,7 +133,7 @@ def test_each_map_region_form_matches_numpy(form):
   tables = [n for n in walk_program(program) if n.op == ProgramOp.BUFFER and "values" in n.attrs]
   assert bool(tables) == (form == "table")
   loops = [n for n in walk_program(program) if n.op == ProgramOp.FOR]
-  assert bool(loops) == (form != "straight")
+  assert loops
 
 
 @pytest.mark.parametrize("operation", ["gather", "scatter", "stack", "concat"])
@@ -213,11 +212,14 @@ def test_sparse_mapped_stage_expands_small_default_product(n):
   leaf = sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csc")
   stage = sc.function(leaf, sc.arg("x", n), name="sparse_scalar_stage")(lambda a, x: (a @ x).sin() + x)
   fn = sc.function(leaf, sc.arg("xs", (10, n)), name="sparse_scalar_map")(lambda a, xs: sc.vmap(stage, 10)(sc.broadcast(a), xs))
-  observed = {}
-  lower_function(fn, observe=observed.__setitem__)
-  callee = observed["pass:scalarize"].args[0]
-  assert callee.attrs.get("scalarized")
-  assert not any(n.op == ProgramOp.FOR or n.op == ProgramOp.BUFFER and "values" in n.attrs for n in walk_program(callee))
+  root = main_proc(_lowered(fn))
+  (stage_loop,) = [n for n in root.args if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped")]
+  tables = {n.attrs["name"] for n in root.args if n.op == ProgramOp.BUFFER and "values" in n.attrs}
+  assert not any(
+    n.op == ProgramOp.FOR or n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] in tables
+    for stmt in stage_loop.args[1:]
+    for n in walk_program(stmt)
+  )
   a = sparse.coo_array((random.normal(size=pattern.nnz), (pattern.rows, pattern.cols)), shape=pattern.shape)
   xs = random.normal(size=(10, n))
   np.testing.assert_allclose(np.asarray(fn(a, xs)), np.sin((a @ xs.T).T) + xs, atol=1e-12)

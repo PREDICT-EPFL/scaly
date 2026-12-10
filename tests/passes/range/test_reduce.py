@@ -12,6 +12,7 @@ from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.range import lower_function
 from scaly.passes.program._common import trip_count
+from tests.passes.range.counting import executed
 
 
 def _subsets(rank):
@@ -137,7 +138,10 @@ def test_sparse_reductions_keep_loaded_bounds_and_linear_tables(kind):
   observed = {}
   lower_function(f, observe=observed.__setitem__)
   nodes = list(walk_program(observed["lowered"]))
-  assert any(node.op == ProgramOp.RANGE and any(bound.op == ProgramOp.LOAD for bound in node.args[:2]) for node in nodes)
+  if kind == "add":
+    assert executed(observed["lowered"])[ProgramOp.ADD] == pattern.nnz
+  else:
+    assert any(node.op == ProgramOp.RANGE and any(bound.op == ProgramOp.LOAD for bound in node.args[:2]) for node in nodes)
   tables = [node for node in nodes if node.op == ProgramOp.BUFFER and "values" in node.attrs]
   assert sum(np.prod(node.attrs["shape"]) for node in tables) <= 5 * (pattern.nnz + n)
   for sign in (-1, 1):

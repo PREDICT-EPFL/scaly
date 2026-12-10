@@ -111,7 +111,6 @@ def _product_store_loops(prog: ProgramNode) -> int:
 
 def test_the_stage_hessian_keeps_its_link_products_fused() -> None:
   fn = _hessian(guard=False)
-  assert _product_store_loops(lower_function(fn)) == 24
   assert _product_store_loops(lower_function(fn)) == 0
   copies = [chain for chain, whole in _private_stores(_after_inline_stores(fn)) if not whole and all(s.args[2].op == RangeOp.INDEX for s in chain)]
   assert copies == []

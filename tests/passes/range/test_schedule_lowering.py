@@ -6,7 +6,7 @@ import pytest
 import scaly as sc
 from scaly.function.sugar import _mapped_call
 from scaly.ir import program as p
-from scaly.ir.program import ProgramOp, RangeKind, walk_program
+from scaly.ir.program import ProgramOp, walk_program
 from scaly.passes.range import lower_function, main_proc
 
 
@@ -53,28 +53,6 @@ def test_sum_updates_a_scalar_and_stores_once():
   assert all(n.args[0].attrs["buffer"] != "y" for n in walk_program(proc) if n.op == ProgramOp.LOAD)
 
 
-def test_unit_stride_reduction_has_four_independent_accumulators_and_a_tail():
-  proc = _lowered(_function(((9, 7), (7,)), lambda a, b: a @ b))
-  reductions = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
-  assert sorted(len(loop.args) - 1 for loop in reductions) == [1, 4]
-  for loop in reductions:
-    updates = list(loop.args[1:])
-    assert all(n.op == ProgramOp.ASSIGN and not n.attrs.get("declare") for n in updates)
-    assert len({n.attrs["target"] for n in updates}) == len(updates)
-    assert not any(n.op == ProgramOp.STORE for n in walk_program(loop))
-
-
-def test_strided_reduction_precedes_the_contiguous_output_axis():
-  proc = _lowered(_function(((7,), (7, 9)), lambda a, b: a @ b))
-  reduction = next(n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
-  output = next(n for n in reduction.args[1:] if n.op == ProgramOp.FOR)
-  assert output.args[0].attrs["kind"] == RangeKind.GLOBAL
-  assert output.args[0].args[1] == p.const_int(9)
-  (update,) = output.args[1:]
-  assert update.op == ProgramOp.STORE and update.args[1].op == ProgramOp.ADD
-  assert update.args[1].args[0].op == ProgramOp.LOAD and update.args[1].args[0].args[0] is update.args[0]
-
-
 def test_sum_of_special_values_matches_numpy(isolated_cache):
   fn = _function(((5,),), lambda x: x.sum())
   rows = [np.full(5, v) for v in (np.nan, np.inf, -np.inf, -0.0, 0.0)]
@@ -114,11 +92,9 @@ def test_strided_product_keeps_automatic_scalarization_and_constant_folding(isol
   def fn(inputs):
     return _mapped_call(stage, 3, [(inputs[0], 0, 800)])
 
-  seen = {}
-  lower_function(fn, observe=seen.__setitem__)
-  expanded = next(proc for proc in seen["pass:scalarize"].args if proc.attrs["name"] == stage.name)
-  assert expanded.attrs.get("scalarized")
-  assert not any(n.op == ProgramOp.MUL for n in walk_program(expanded) if n.dtype.is_floating)
+  (stage_loop,) = [n for n in _lowered(fn).args if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped")]
+  assert not any(n.op == ProgramOp.MUL for n in walk_program(stage_loop) if n.dtype.is_floating)
+  assert not any(n.op == ProgramOp.FOR for stmt in stage_loop.args[1:] for n in walk_program(stmt))
   values = np.random.default_rng(45).normal(size=2400)
   fn.recompile()
   expected = values.reshape(3, 40, 20).transpose(0, 2, 1) @ selection

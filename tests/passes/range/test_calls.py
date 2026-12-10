@@ -11,14 +11,22 @@ from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
 from scaly.function.sugar import _loop_node, _mapped_call
 from scaly.ir.program import ProgramOp, walk_program
+from scaly.ir.range import RangeOp, toposort
 from scaly.ir.types import CanonicalPattern, SparsityPattern
 from scaly.passes.range import lower_function, main_proc
+from scaly.passes.range.scalarize import _Evaluator
 
 
 def _lowered_main(fun):
   stages = {}
   lower_function(fun, observe=lambda phase, program: stages.setdefault(phase, program))
   return main_proc(stages["lowered"])
+
+
+def _range_invocations(fun, op=RangeOp.CALL):
+  seen = {}
+  lower_function(fun, observe_range=seen.__setitem__)
+  return {node.attrs["invocation"]: node.attrs["outputs"] for node in toposort(seen["rangeify"]) if node.op == op}
 
 
 @pytest.mark.parametrize("length", [0, 5])
@@ -38,12 +46,14 @@ def test_multi_output_map_uses_one_loop_and_matches_numpy(length) -> None:
   np.testing.assert_allclose(a, np.sin(rows) + p)
   np.testing.assert_allclose(b, rows.sum(axis=1) * p)
   np.testing.assert_array_equal(again, b)
-  nodes = walk_program(_lowered_main(outer))
-  calls = [node for node in nodes if node.op == ProgramOp.CALL]
-  assert len(calls) == int(length > 0)
-  if calls:
-    assert calls[0].attrs["n_out"] == 3
-    assert [arg.op for arg in calls[0].args[2:]] == [ProgramOp.VIEW, ProgramOp.BUFFER, ProgramOp.VIEW]
+  proc = _lowered_main(outer)
+  if length:
+    (outputs,) = _range_invocations(outer).values()
+    assert {slot for slot, _ in outputs} == {0, 2}
+    (loop,) = [node for node in proc.args if node.op == ProgramOp.FOR and node.args[0].attrs.get("mapped")]
+    assert any(node.op == ProgramOp.SIN for node in walk_program(loop))
+  else:
+    assert not any(node.op == ProgramOp.CALL for node in walk_program(proc))
 
 
 @pytest.mark.parametrize("mapped", [False, True])
@@ -73,9 +83,8 @@ def test_custom_rule_residual_shares_its_primal_invocation(mapped) -> None:
   np.testing.assert_allclose(y, values * values)
   expected = np.stack([values, 2.0 * values], axis=-1)
   np.testing.assert_allclose(res, expected.reshape(res.shape))
-  calls = [node for node in walk_program(_lowered_main(fn)) if node.op == ProgramOp.CALL]
-  assert len(calls) == 1
-  assert calls[0].attrs["n_out"] == 2
+  (outputs,) = _range_invocations(fn).values()
+  assert {slot for slot, _ in outputs} == {0, 1}
 
 
 @pytest.mark.parametrize("carried", [False, True])
@@ -134,7 +143,8 @@ def test_loop_residuals_precede_the_count_and_trajectories(carried) -> None:
     np.testing.assert_array_equal(result[3], np.tile([1.0, 2.0], 3))
     np.testing.assert_array_equal(result[4], np.full(3, 3.0))
   assert sc.jacobian_sparsity(residual, x).nnz == 6
-  assert sum(node.op == ProgramOp.CALL and node.attrs["callee"] == callee.name for node in walk_program(_lowered_main(fn))) == 1
+  (outputs,) = _range_invocations(fn, RangeOp.CARRIED_LOOP).values()
+  assert {slot for slot, _ in outputs} == set(range(3 + int(carried)))
 
 
 def test_different_map_layouts_are_distinct_invocations() -> None:
@@ -156,7 +166,8 @@ def test_different_map_layouts_are_distinct_invocations() -> None:
     rows = np.stack([values[start + k * stride : start + k * stride + 2] for k in range(length)])
     np.testing.assert_allclose(got[2 * i], np.sin(rows))
     np.testing.assert_allclose(got[2 * i + 1], rows.sum(axis=1))
-  assert sum(node.op == ProgramOp.CALL for node in walk_program(_lowered_main(outer))) == 4
+  assert len(_range_invocations(outer)) == 4
+  assert sum(node.op == ProgramOp.FOR and node.args[0].attrs.get("mapped", False) for node in _lowered_main(outer).args) == 4
 
 
 _ROUND_TRIP_PATTERN = CanonicalPattern((2, 3), (0, 0, 1), (0, 2, 1))
@@ -217,10 +228,14 @@ def test_sparse_siblings_preserve_each_declared_layout(length) -> None:
   expected = source.toarray()
   np.testing.assert_allclose(a.toarray(), 2.0 * expected)
   np.testing.assert_allclose(b.toarray(), np.sin(expected[..., :2, :]))
-  calls = [node for node in walk_program(_lowered_main(outer)) if node.op == ProgramOp.CALL]
-  assert len(calls) == int(length != 0)
-  if calls:
-    assert calls[0].attrs["n_out"] == 3
+  if length == 5:
+    (outputs,) = _range_invocations(outer).values()
+    assert {slot for slot, _ in outputs} == {0, 2}
+  else:
+    calls = [node for node in walk_program(_lowered_main(outer)) if node.op == ProgramOp.CALL]
+    assert len(calls) == int(length != 0)
+    if calls:
+      assert calls[0].attrs["n_out"] == 3
 
 
 def _static_scan(step, length, hint="auto", *, reverse=False, trip=None):
@@ -309,15 +324,6 @@ def test_duplicate_loop_results_share_storage_and_hints(hints) -> None:
   assert _has_carried_loop(fn) == ("block" in hints)
   a, b = fn(np.array(0.3))
   assert a.tobytes() == b.tobytes()
-
-
-def test_static_loop_preserves_a_block_callee_boundary() -> None:
-  @sc.function(sc.arg("c", ()))
-  def blocked(c):
-    return (c + 1.0).block()
-
-  assert _has_carried_loop(_static_scan(blocked, 2))
-  assert _has_carried_loop(_static_scan(blocked, 2, "scalar"))
 
 
 def test_static_scan_keeps_cached_sparse_reorders_initialized(tmp_path, monkeypatch) -> None:
@@ -470,7 +476,7 @@ def test_table_driven_nest_goes_straight_line_and_keeps_the_taken_branch(tmp_pat
   np.testing.assert_allclose(rolled(x), _table_driven_reference(x, 2.0), rtol=1e-14)
 
 
-def test_step_dependent_expansion_charges_trips_and_constant_results() -> None:
+def test_step_dependent_expansion_charges_trips_and_constant_results(monkeypatch) -> None:
   @sc.function(sc.arg("empty", (0,)))
   def noop(empty):
     return empty
@@ -483,7 +489,18 @@ def test_step_dependent_expansion_charges_trips_and_constant_results() -> None:
   # Nothing it computes reaches the C, but its trips exceed the interpreter's work limit.
   x = sc.sym("x", (0,))
   y, _ = sc.scan(idle, x, length=2, index=True)
-  assert _has_carried_loop(ConcreteFunction._from_exprs("idle_trips", [x], [y], ["x"], ["y"]))
+  visits = 0
+  graph = _Evaluator.graph
+
+  def counted(self, *args):
+    nonlocal visits
+    visits += 1
+    return graph(self, *args)
+
+  with monkeypatch.context() as patch:
+    patch.setattr(_Evaluator, "graph", counted)
+    lower_function(ConcreteFunction._from_exprs("idle_trips", [x], [y], ["x"], ["y"]))
+  assert visits <= 65_536
 
   @sc.function(sc.arg("i", sc.TensorType((), sc.dtypes.int64)))
   def increment(i):

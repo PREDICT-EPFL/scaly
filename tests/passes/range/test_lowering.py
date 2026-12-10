@@ -225,7 +225,7 @@ def test_concat_seed_mass_component_axes_match_numpy_after_index_folding():
 
   observed = {}
   lower_function(joined, observe=lambda phase, program: observed.__setitem__(phase, program))
-  assert not any(node.op in (ProgramOp.DIV, ProgramOp.MOD) for node in walk_program(observed["pass:fold_arith"]))
+  assert not any(node.op in (ProgramOp.DIV, ProgramOp.MOD) for node in walk_program(observed["lowered"]))
   rng = np.random.default_rng(19)
   a, b = rng.normal(size=(5, 31, 3)), rng.normal(size=(5, 1, 3))
   np.testing.assert_allclose(

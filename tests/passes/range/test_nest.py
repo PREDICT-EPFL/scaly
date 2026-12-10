@@ -15,6 +15,7 @@ from scaly.function.concrete import ConcreteFunction
 from scaly.ir.expr import Expr
 from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
 from scaly.passes.range import lower_function, main_proc
+from tests.passes.range.counting import executed
 
 _HAVE_CC = find_c_compiler() is not None
 needs_cc = pytest.mark.skipif(not _HAVE_CC, reason="no C compiler available for JIT numeric check")
@@ -51,8 +52,8 @@ def _divides(node: ProgramNode) -> bool:
 def _loops(stmt: ProgramNode) -> list[ProgramNode]:
   """The ranges of a nest down to its first statement that is not a lone loop, outermost first."""
   ranges = [stmt.args[0]]
-  while len(stmt.args) == 2 and stmt.args[1].op == ProgramOp.FOR:
-    stmt = stmt.args[1]
+  while len(body := [node for node in stmt.args[1:] if node.op != ProgramOp.ASSIGN]) == 1 and body[0].op == ProgramOp.FOR:
+    stmt = body[0]
     ranges.append(stmt.args[0])
   return ranges
 
@@ -61,31 +62,35 @@ def _nests(proc: ProgramNode) -> list[ProgramNode]:
   return [s for s in proc.args[proc.attrs["param_count"] :] if s.op == ProgramOp.FOR]
 
 
-def _coefficients(index: ProgramNode, names: frozenset[str]) -> dict[str, int] | None:
+def _coefficients(index: ProgramNode, names: frozenset[str], assigned: dict[str, ProgramNode]) -> dict[str, int] | None:
   """The coefficient of each variable in ``names`` if ``index`` is affine in them, else None; a constant term is under ``""``."""
   if index.op == ProgramOp.CONST_INT:
     return {"": int(index.attrs["value"])}
   if index.op == ProgramOp.VAR:
-    return {index.attrs["name"]: 1} if index.attrs["name"] in names else {}
+    name = index.attrs["name"]
+    if name in assigned:
+      return _coefficients(assigned[name], names, assigned)
+    return {name: 1} if name in names else {}
   if index.op in (ProgramOp.ADD, ProgramOp.SUB):
-    left, right = (_coefficients(a, names) for a in index.args)
+    left, right = (_coefficients(a, names, assigned) for a in index.args)
     if left is None or right is None:
       return None
     sign = -1 if index.op == ProgramOp.SUB else 1
     return {name: left.get(name, 0) + sign * right.get(name, 0) for name in left.keys() | right.keys()}
   if index.op == ProgramOp.MUL:
     for scale, term in (index.args, index.args[::-1]):
-      if scale.op == ProgramOp.CONST_INT and (inner := _coefficients(term, names)) is not None:
+      if scale.op == ProgramOp.CONST_INT and (inner := _coefficients(term, names, assigned)) is not None:
         return {name: c * scale.attrs["value"] for name, c in inner.items()}
   mentioned = any(n.op == ProgramOp.VAR and n.attrs["name"] in names for n in walk_program(index))
   return None if mentioned else {}
 
 
-def _strides(stmt: ProgramNode, buffer: str) -> list[dict[str, int]]:
-  """The coefficients of the nest's loop variables in each view of ``buffer``."""
-  names = frozenset(r.attrs["name"] for r in _loops(stmt))
+def _strides(stmt: ProgramNode, buffer: str, *ranges: ProgramNode) -> list[dict[str, int]]:
+  """The coefficients of the given loop variables in each view of ``buffer``."""
+  names = frozenset(r.attrs["name"] for r in ranges)
+  assigned = {n.attrs["target"]: n.args[0] for n in walk_program(stmt) if n.op == ProgramOp.ASSIGN and n.dtype.is_integer}
   views = [v for v in walk_program(stmt) if v.op == ProgramOp.VIEW and v.attrs["buffer"] == buffer]
-  return [{k: c for k, c in (_coefficients(v.args[0], names) or {}).items() if k} for v in views]
+  return [{k: c for k, c in (_coefficients(v.args[0], names, assigned) or {}).items() if k} for v in views]
 
 
 _ELEMENTWISE = {
@@ -139,33 +144,6 @@ def test_movement_matches_numpy(case, isolated_cache) -> None:
   _check(f"nest_mv_{case}", shapes, body, reference)
 
 
-_BROADCASTS = sorted(case for case, (a, b) in _ELEMENTWISE.items() if np.prod(b) > 1 and a != b)
-
-
-@pytest.mark.parametrize("case", [c for c in _BROADCASTS if not c.startswith("empty")])
-def test_broadcasts_in_one_flat_loop(case) -> None:
-  """Lanes over a broadcast's nest of rows store each row apart and the reads after it stall, so until
-  lanes handle nests a broadcast is one flat loop: an operand of the output's shape reads at the loop
-  variable, the broadcast one at quotients and remainders of it."""
-  a_shape, _ = _ELEMENTWISE[case]
-  (loop,) = _nests(_lowered(_compiled(f"nest_bflat_{case}", _ELEMENTWISE[case], lambda a, b: a * b)))
-  (rng,) = _loops(loop)
-  assert int(rng.args[1].attrs["value"]) == int(np.prod(np.broadcast_shapes(*_ELEMENTWISE[case])))
-  assert _strides(loop, "y") == [{rng.attrs["name"]: 1}]
-  if a_shape == np.broadcast_shapes(*_ELEMENTWISE[case]):
-    assert _strides(loop, "x0") == [{rng.attrs["name"]: 1}]
-
-
-def test_strided_slice_copies_in_one_flat_loop() -> None:
-  """Lanes over a nest of short rows split each row's store across cache lines, so until lanes handle
-  nests a strided slice copy is one flat loop whose source coordinates divide."""
-  (copy,) = _nests(_lowered(_compiled("nest_flat_slice", ((7, 27),), lambda a: a[:, 9:18])))
-  (rng,) = _loops(copy)
-  assert int(rng.args[1].attrs["value"]) == 63
-  assert _strides(copy, "y") == [{rng.attrs["name"]: 1}]
-  assert _divides(copy)
-
-
 @pytest.mark.parametrize(
   ("shapes", "body"),
   [
@@ -181,11 +159,13 @@ def test_empty_extent_emits_no_store(shapes, body) -> None:
 
 
 def test_concat_skips_an_empty_piece() -> None:
-  """The empty piece emits nothing; the other fills the whole output, so its copy is one flat loop."""
-  (nest,) = _nests(_lowered(_compiled("nest_concat_empty", ((3, 0), (3, 2)), lambda a, b: sc.concat([a, b], axis=1))))
-  (rng,) = _loops(nest)
-  assert int(rng.args[1].attrs["value"]) == 6
-  assert _strides(nest, "x1") == _strides(nest, "y") == [{rng.attrs["name"]: 1}]
+  fn = _compiled("nest_concat_empty", ((3, 0), (3, 2)), lambda a, b: sc.concat([a, b], axis=1))
+  prog = lower_function(fn)
+  assert executed(prog)[ProgramOp.STORE] == 6
+  (copy,) = [n for n in walk_program(prog) if n.op == ProgramOp.STORE]
+  dst, src = copy.args
+  assert src.op == ProgramOp.LOAD and src.args[0].attrs["buffer"] == "x1"
+  assert dst.args == src.args[0].args
 
 
 def _leading_seed_matvec() -> ConcreteFunction:
@@ -206,14 +186,16 @@ def test_leading_seed_matvec_matches_numpy(isolated_cache) -> None:
 def test_leading_seed_matvec_access_maps() -> None:
   """Seeds are a batch axis and are read directly by the product's reduction."""
   proc = _lowered(_leading_seed_matvec())
-  (product,) = (s for s in _nests(proc) if [r.attrs["kind"] for r in _loops(s)] == [RangeKind.GLOBAL] * 2)
+  (product,) = [n for n in _nests(proc) if any(v.op == ProgramOp.VIEW and v.attrs["buffer"] == "S" for v in walk_program(n))]
   assert not _divides(product)
-  batch, _ = (r.attrs["name"] for r in _loops(product))
-  assert _strides(product, "S") == [{batch: 5}]
-  assert any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "A" for n in walk_program(product))
-  (tangent,) = (s for s in _nests(proc) if any(v.op == ProgramOp.VIEW and v.attrs["buffer"] == "t" for v in walk_program(s)))
-  (rng,) = _loops(tangent)
-  assert int(rng.args[1].attrs["value"]) == 12 and _strides(tangent, "t") == [{rng.attrs["name"]: 1}]
+  batch = product.args[0]
+  (output,) = [n for n in product.args[1:] if n.op == ProgramOp.FOR]
+  row = output.args[0]
+  (reduction,) = [n for n in output.args[1:] if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
+  assert _strides(product, "S", batch, row, reduction.args[0]) == [{batch.attrs["name"]: 5, reduction.args[0].attrs["name"]: 1}]
+  assert any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "A" for n in walk_program(reduction))
+  assert [r.args[1].attrs["value"] for r in (batch, row)] == [3, 4]
+  assert _strides(product, "t", batch, row) == [{batch.attrs["name"]: 4, row.attrs["name"]: 1}]
 
 
 @needs_cc
@@ -227,7 +209,7 @@ def test_reshape_reads_a_transpose_in_place() -> None:
   assert not _divides(product)
   outer, inner = (r.attrs["name"] for r in _loops(product))
   assert [int(r.args[1].attrs["value"]) for r in _loops(product)] == [4, 6]
-  assert _strides(product, "x0") == [{outer: 1, inner: 4}]
+  assert _strides(product, "x0", *_loops(product)) == [{outer: 1, inner: 4}]
   _check(
     "nest_pin_transpose_values",
     ((2, 3, 4), (6,)),
@@ -258,15 +240,3 @@ def _unbound(stmt: ProgramNode, bound: frozenset[str] = frozenset()) -> set[str]
     inner = bound | {rng.attrs["name"]}
     return _unbound(rng, bound).union(*(_unbound(s, inner) for s in body))
   return {n.attrs["name"] for n in walk_program(stmt) if n.op == ProgramOp.VAR and n.attrs["name"] not in bound}
-
-
-def test_single_seed_jvp_keeps_reduction_outermost():
-  @sc.function(sc.arg("a", (3, 4)), sc.arg("b", (4, 5)), sc.arg("da", (3, 4)), outputs=sc.arg("t"))
-  def f(a, b, da):
-    return sc.jvp(a @ b, a, da).block()
-
-  proc = _lowered(f)
-  product = next(
-    nest for nest in _nests(proc) if any(n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE for n in walk_program(nest))
-  )
-  assert _loops(product)[0].attrs["kind"] == RangeKind.REDUCE

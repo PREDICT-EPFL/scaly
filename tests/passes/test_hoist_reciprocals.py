@@ -103,9 +103,6 @@ def test_compiled_reciprocal_policy(tmp_path, reciprocal, mapped):
     return sc.vmap(stage, 3)(x, sc.broadcast(y)).ravel() if mapped else x / y
 
   program = lower_function(fun, reciprocal=reciprocal)
-  if mapped and reciprocal:
-    loops = [n for n in program.args[-1].args if n.op == ProgramOp.FOR]
-    assert loops and not any(n.op == ProgramOp.DIV for loop in loops for n in walk_program(loop))
   source = tmp_path / "policy.c"
   library = tmp_path / ("policy" + shared_lib_ext())
   source.write_text(render_program_c(program, fun.instantiate()))
@@ -128,6 +125,9 @@ def test_compiled_reciprocal_policy(tmp_path, reciprocal, mapped):
     with np.errstate(over="ignore"):
       expected = values * (1 / denominator) if reciprocal else values / denominator
     np.testing.assert_array_equal(out, expected)
+  if mapped and reciprocal:
+    loops = [n for n in program.args[-1].args if n.op == ProgramOp.FOR]
+    assert loops and not any(n.op == ProgramOp.DIV for loop in loops for n in walk_program(loop))
 
 
 def _scalar_program(definitions, after=(), *, before=(), stop=6):
