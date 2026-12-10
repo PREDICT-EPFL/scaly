@@ -1,0 +1,51 @@
+{
+  "paper_M6_N25_stages_terminal_hess": {
+    "vector_helpers": 1,
+    "vector_div": 0,
+    "vector_mod": 0,
+    "all_integer_div": 0,
+    "all_integer_mod": 0
+  },
+  "paper_M6_N25_stages_initial_hess": {
+    "vector_helpers": 2,
+    "vector_div": 0,
+    "vector_mod": 0,
+    "all_integer_div": 0,
+    "all_integer_mod": 0
+  },
+  "rhs_fwd_f247c795c0_support_2": {
+    "vector_helpers": 2,
+    "vector_div": 0,
+    "vector_mod": 0,
+    "all_integer_div": 0,
+    "all_integer_mod": 1
+  },
+  "rhs_fwd_f247c795c0_support": {
+    "vector_helpers": 2,
+    "vector_div": 0,
+    "vector_mod": 0,
+    "all_integer_div": 0,
+    "all_integer_mod": 1
+  },
+  "rhs_fwd_b2b27b3602": {
+    "vector_helpers": 2,
+    "vector_div": 0,
+    "vector_mod": 0,
+    "all_integer_div": 0,
+    "all_integer_mod": 0
+  },
+  "rhs": {
+    "vector_helpers": 2,
+    "vector_div": 0,
+    "vector_mod": 0,
+    "all_integer_div": 0,
+    "all_integer_mod": 0
+  },
+  "paper_M6_N25_stages_mapped_hess": {
+    "vector_helpers": 74,
+    "vector_div": 0,
+    "vector_mod": 0,
+    "all_integer_div": 1,
+    "all_integer_mod": 4
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "scaly_path": "/home/ted/.t3/worktrees/scaly/ted-range-ir-cutover-80371cf04fb2376d/benchmarks/results/cutover-main/src/scaly/__init__.py",
+  "symbol": "bench_entry",
+  "lanes": "auto",
+  "kernel": "hess",
+  "december": false,
+  "guard": false,
+  "box_bounds": false,
+  "historical_affine": false,
+  "omit_pass": null,
+  "input_shapes": [
+    [
+      1089
+    ],
+    [
+      39
+    ],
+    [],
+    [
+      1089
+    ]
+  ],
+  "output_shapes": [
+    [
+      25,
+      43,
+      42
+    ],
+    [
+      40,
+      39
+    ]
+  ],
+  "input_data_sha256": "6903c07d87ae8f96cb2ce0d9d4a1ec6e82b6cb139743535fed5f33f13a135fa9",
+  "source_bytes": 260609,
+  "source_sha256": "dd459ee8fd454496214c5950559dab935dc92e054802b716178469e421fda3ce",
+  "workspace": 491776,
+  "workspace_unit": "bytes"
+}
