@@ -34,6 +34,7 @@ caller workspace that the default lowering does not (#619). Generation is slower
 ## Test triage
 
 `triage/` lists the tests that failed once the legacy lowering was gone and the two triage reports
-that classified them. The maintainer chose, on 2026-12-10, IEEE semantics for a product with a
-constant zero (NaN stays NaN, as in NumPy) and to fix as many of the remaining gaps as possible in
-#562, leaving to their existing issues the ones those already own.
+that classified them. The maintainer kept, on 2026-12-10, Range IR's behaviour for a constant zero
+times NaN or Inf: NaN in looped code, as NumPy gives, and 0 in scalarized code, which folds known
+zeros. The maintainer also chose to fix as many of the remaining gaps as possible in #562, leaving
+to their existing issues the ones those already own.

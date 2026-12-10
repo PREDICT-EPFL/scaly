@@ -34,7 +34,7 @@ Lists in `internal/notes/range_ir_cutover_2026_12_10/triage/fix_*.txt`, from the
 
 ## Decisions
 
-- A product with a constant zero follows IEEE, as NumPy does: `0 * nan` is NaN (maintainer, 2026-12-10).
+- Range IR's behaviour for a constant zero times NaN or Inf is kept (maintainer, 2026-12-10): NaN in looped code, as NumPy gives, and 0 in scalarized code, which folds known zeros as `docs/guide/sparse_matrices.md` documents. The question to the maintainer wrongly said Range IR was IEEE in both forms; the report corrects it.
 
 - `lower_function` lives in `scaly.passes.range`; `scaly.passes.program.optimize_program` keeps only the C-preparation pipeline. Alternative: keep a `passes/lowering` facade.
 - `tests/passes/lowering/` moved to `tests/passes/range/`; tests of deleted passes are deleted or re-observed through Range IR by the triage rules.
