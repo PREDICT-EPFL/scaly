@@ -513,6 +513,43 @@ def test_scatter_reuses_its_last_use_private_base() -> None:
 
 
 @needs_cc
+def test_call_slice_survives_an_in_place_update_to_its_source() -> None:
+  @sc.function(sc.arg("before", 30), sc.arg("after", 32))
+  def combine(before, after):
+    return (before * 3.0 + after[1:-1]).block()
+
+  @sc.function(sc.arg("x", 32), sc.arg("at", sc.TensorType((30,), sc.dtypes.int64)), sc.arg("delta", 30))
+  def update(x, at, delta):
+    base = (x + 1.0).block()
+    window = base[1:-1]
+    return combine(window, sc.index_add(base, at, delta))
+
+  x = np.arange(32.0)
+  at = np.arange(1, 31)
+  delta = np.arange(30.0, 0.0, -1.0)
+  before = x[1:-1] + 1.0
+  np.testing.assert_array_equal(update(x, at, delta), before * 3.0 + (before + delta))
+
+
+def test_vector_map_copies_a_contiguous_window_of_an_entry_input() -> None:
+  @sc.function(sc.arg("a", 4))
+  def energy(a):
+    return sc.sumsqr(a).block()
+
+  @sc.function(sc.arg("x", 34))
+  def mapped(x):
+    window = sc.gather(x, np.arange(1, 33)).reshape((8, 4))
+    return sc.vmap(energy, 8)(window)
+
+  main = main_proc(lower_function(mapped, vector_width=4))
+  (loop,) = (n for n in main.args if n.attrs.get("vector_mapped"))
+  (scratch,) = (b for b in walk_program(main) if b.op == ProgramOp.BUFFER and b.attrs["address_space"] == "private")
+  (copy,) = (n for n in walk_program(main) if n.op == ProgramOp.STORE and n.args[0].attrs["buffer"] == scratch.attrs["name"])
+  assert copy.args[1].op == ProgramOp.LOAD and copy.args[1].args[0].attrs["buffer"] == "x"
+  assert {n.args[0].attrs["buffer"] for n in walk_program(loop) if n.op == ProgramOp.LOAD} == {scratch.attrs["name"]}
+
+
+@needs_cc
 def test_triangular_sweep_does_not_copy_its_carry_to_read_it() -> None:
   from scipy import sparse
   from scipy.sparse.linalg import spsolve_triangular
