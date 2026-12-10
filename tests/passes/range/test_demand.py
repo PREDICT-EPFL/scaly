@@ -9,10 +9,8 @@ import numpy as np
 import pytest
 
 import scaly as sc
-from scaly.ad.reverse import vjp
 from scaly.ir.expr import _scatter_zero
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
-from scaly.ir.types import CanonicalPattern
 from scaly.passes.program._common import trip_count
 from tests.passes.range.test_fusion import _function, _lowered, _privates, needs_cc
 
@@ -210,16 +208,6 @@ def test_a_computed_part_of_a_concatenation_stays_whole() -> None:
   loops = [stmt for stmt in proc.args if stmt.op == ProgramOp.FOR and any(n.op == ProgramOp.SIN for n in walk_program(stmt))]
   assert [trip_count(loop.args[0]) for loop in loops] == [6] and _flops(proc, ProgramOp.SIN) == 6
   assert not any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"].startswith("k") for n in walk_program(loops[0]))
-
-
-def _sampled_adjoint() -> tuple[sc.Function, CanonicalPattern]:
-  pattern = CanonicalPattern((6, 5), (0, 0, 2, 3, 5), (1, 4, 4, 0, 2))
-
-  @sc.function(sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern)), sc.arg("x", (5, 7)), sc.arg("ybar", (6, 7)), name="sampled_adjoint")
-  def fn(a, x, ybar):
-    return sc.values(vjp((a @ x,), (a,), (ybar,))[0]).block()
-
-  return fn, pattern
 
 
 def _copies(x: sc.Expr) -> dict[str, sc.Expr]:

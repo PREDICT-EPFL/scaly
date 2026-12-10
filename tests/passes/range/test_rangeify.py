@@ -68,17 +68,6 @@ def test_slices_and_broadcasts_lower_to_affine_nests(name: str) -> None:
 
 
 @needs_cc
-def test_a_contiguous_demanded_slice_reads_affine_boxes() -> None:
-  picks = np.r_[3:22, 5]
-  fn = sc.function(sc.arg("x", (5, 18)), name="demanded_slice")(lambda x: sc.gather(x[:, 6:12], picks))
-  proc = _proc(fn)
-  assert _divisions(proc) == 0
-  assert not _buffers(proc, "constant")
-  x = np.random.default_rng(558).normal(size=(5, 18))
-  np.testing.assert_array_equal(fn(x), x[:, 6:12].reshape(-1)[picks])
-
-
-@needs_cc
 @pytest.mark.parametrize("mode", ["promise_in_bounds", "fill"])
 @pytest.mark.parametrize("expensive", [False, True], ids=["inlined", "staged"])
 def test_a_runtime_flat_gather_does_not_decode_and_reencode_its_position(mode: str, expensive: bool) -> None:

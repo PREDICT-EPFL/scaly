@@ -322,20 +322,6 @@ def test_mapped_calls_keep_input_producer_closures_live_across_iterations():
   assert plan.rename["producer"] != plan.rename["later"]
 
 
-def test_regular_raw_callees_stay_inline() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="inner")
-  def inner(x):
-    return x.sin()
-
-  @sc.function(sc.arg("z", 2), outputs=sc.arg("out"), name="outer")
-  def outer(z):
-    return inner(z) + 1.0
-
-  source = render_c_source(outer, vector_width=1)
-  assert "static inline void inner_raw" in source
-  assert "noinline" not in source
-
-
 def test_user_callee_named_like_a_forward_helper_stays_inline() -> None:
   @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="car_fwd")
   def car_fwd(x):

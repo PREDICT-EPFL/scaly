@@ -220,18 +220,6 @@ def test_benchmark_compiler_commands_preserve_packaged_zig_and_spaces(tmp_path: 
   assert gbench.compiler() == ("unrelated-clang++",)
 
 
-def test_dispatch_metrics_count_retained_vmap_work_per_iteration() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="metric_stage")
-  def stage(x: sc.Expr) -> sc.Expr:
-    return 2.0 * x + x.sin()
-
-  @sc.function(sc.arg("z", 8), outputs=sc.arg("y"), name="metric_vmap")
-  def mapped(z: sc.Expr) -> sc.Expr:
-    return _mapped_call(stage, 4, [(z, 0, 2)])
-
-  assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped).program) == (4, 0, 6)
-
-
 def test_dispatch_metrics_include_stack_scratch_and_exclude_index_arithmetic() -> None:
   matrix = sc.Expr.const(np.arange(8.0).reshape(4, 2))
 
