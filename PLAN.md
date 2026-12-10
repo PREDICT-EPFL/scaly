@@ -42,7 +42,9 @@ Lists in `internal/notes/range_ir_cutover_2026_12_10/triage/fix_*.txt`, from the
 
 | docs refresh | listings and the prose describing them after the fixes | `docs/` | done, merged |
 
-| measurements | final 27 cells, Fatrop M = 6, YAO and CVXQP1_M against main; snapshot sizes | `internal/notes/range_ir_cutover_2026_12_10/` | running: sol, [Range IR cutover final measurements](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A948e11bd-af28-4b41-b03c-ea15863af3f2%3Adelegate-task%3Ad0a035b7-26d8-463d-8ed5-335002935b14), from 97aa6496 |
+| measurements | final 27 cells, Fatrop M = 6, YAO and CVXQP1_M against main; snapshot sizes | `internal/notes/range_ir_cutover_2026_12_10/` | done, merged (main 767838fc against 97aa6496; README *Final measurements*) |
+
+| npmpc regression | `npmpc` Hessian 25 to 50% slower than the pre-cutover Range IR (N = 200: 206 to 307 µs, main 236 µs) and `npmpc_decoder` W = 16; bisect and fix | `passes/range/`, `passes/program/` | running: sol, [Range IR npmpc Hessian regression](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A87a3d7ec-35b2-4c00-85f8-4c0ed42a9baf%3Adelegate-task%3Aa4f7a017-68c0-4e28-a916-274eb450cf9c) |
 
 Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #613 (1), #605 (2), #435 (1).
 
@@ -64,7 +66,7 @@ Tests left to an owning issue carry `xfail(strict=True)` naming it: #619 (9), #6
 - 13 gaps that open issues own, marked `xfail(strict=True)` with the issue: #619 (9: mapped stages that pack their output in place, align shifted ranges, keep only surviving stage stores, share scalars across chained maps), #613 (1: the seed contraction applies its activation before storing, which needs support folding in `scalarize`), #605 (2: a repeated gather computed once per entry, nested-map invariants), #435 (1: reverse mode treats a constant coefficient's exact zeros as absent).
 - `wide.c` stores its 40 by 40 constant matrix as two 1,600-entry `int64` index tables into seven values, one per orientation: #623 narrows index tables, #89 shares constant tables. Neither says so for this case yet.
 - Chain and CUTEst generation is slower than on main (chain M = 9 19.4 s to about 55 s): #598 (linear pass traversals) and #605.
-- Chain M = 3, 5, 9 and Unbumpercars C = 32 run slower than main: #611 and #623 (see the measurements).
+- Chain M = 3 and 5 (1.12, 1.04) and Unbumpercars C = 32 (1.11) run slower than main: #611 and #619 for chain, #623 for Unbumpercars (`final/compare.md`).
 - A solver call's support procedure routes the two discarded solver outputs into local scratch, and the caller fills the zero warm start with a loop instead of a constant table (`tests/baseline/c/solver.c`). No issue. It costs two doubles and a two-element loop. Fixing it needs output demand through solver calls, beyond the cutover.
 - Two different scalar callees that read the same contiguous slice keep one copy of it, since `fold_reorders` folds only one of them. No issue. Rare, and it costs one copy.
 - A gradient of overlapping slices still adds a floating-point zero (`prog.add(0, ...)` in *Sums of scattered pieces*, `docs/how_it_works/lowering.md`). No issue. Folding `0 + x` for floats changes `-0.0` results, so it needs a decision on signed zeros.
