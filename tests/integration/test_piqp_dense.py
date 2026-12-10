@@ -55,8 +55,9 @@ def test_update_follows_piqp():
   assert ours.info["iter"] == ref.info["iter"]
   assert_same_result(ours.result, ref)
 
+  # Only a vector: PIQP reuses the scaling, and so does an update generated for h_u alone.
   wider = changed | {"h_u": changed["h_u"] + 0.5}
-  ours = update(ours, wider)
+  ours = update(ours, wider, build_solver(problem, Settings(), DENSE, name="piqp_dense_update_h_u", update_parts=("h_u",)))
   ref = reference.solve_dense(**wider)
   assert ours.status == ref.status
   assert ours.info["iter"] == ref.info["iter"]

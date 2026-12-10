@@ -37,7 +37,6 @@ class MultistageKKT(KKT):
 
   m_delta: sc.Expr
   m_z_reg_inv: sc.Expr
-  work_x: sc.Expr
   work_z: sc.Expr
 
   # PIQP's block_info: the blocks of the condensed KKT matrix, the corner of the arrow last
@@ -50,7 +49,6 @@ class MultistageKKT(KKT):
   GT_placements: tuple[Placement, ...]
 
   P: BlockKKT
-  P_diag: BlockVec
   AT: BlockMat
   GT: BlockMat
   G_scaling: BlockVec
@@ -60,14 +58,6 @@ class MultistageKKT(KKT):
   # PIQP's kkt_fac: the blocks of P + 1/delta * AT A + GT W^-1 G + diag(x_reg), which the
   # factorization overwrites with its Cholesky factor
   kkt_fac: BlockKKT
-
-  # the workspace of the solves, cut into blocks: x by block_info, y and z by the row blocks of A and G
-  work_x_block_1: BlockVec
-  work_x_block_2: BlockVec
-  work_y_block_1: BlockVec
-  work_y_block_2: BlockVec
-  work_z_block_1: BlockVec
-  work_z_block_2: BlockVec
 
   # The solver's loops, branches and generated functions pass values as named fields, one sc.Expr
   # each, which they read with getattr and write back with setattr. A block container is not one
@@ -110,7 +100,6 @@ class MultistageKKT(KKT):
     self.m_delta = sc.const(1.0)
 
     self.m_z_reg_inv = zeros(data.m)
-    self.work_x = zeros(data.n)
     self.work_z = zeros(data.m)
 
     # prepare kkt factorization
@@ -122,8 +111,8 @@ class MultistageKKT(KKT):
     AT_pattern, self.AT_placements, AT_perm, AT_perm_inv, AT_block_row_sizes = self.transpose_pattern(data.AT)
     GT_pattern, self.GT_placements, GT_perm, GT_perm_inv, GT_block_row_sizes = self.transpose_pattern(data.GT)
     # block_syrk_ln_alloc(AT, AT, AtA) and block_syrk_ln_alloc(GT, GT_scaled, GtG): GT_scaled has GT's blocks
-    AtA_pattern = self.transpose_product_pattern(AT_pattern, AT_pattern)
-    GtG_pattern = self.transpose_product_pattern(GT_pattern, GT_pattern)
+    AtA_pattern = self.transpose_product_pattern(AT_pattern)
+    GtG_pattern = self.transpose_product_pattern(GT_pattern)
     # init_kkt_fac()
     kkt_fac_pattern = self.construct_kkt_factor(P_pattern, AtA_pattern, GtG_pattern)
     self.layout = BlockLayout.of(
@@ -134,27 +123,17 @@ class MultistageKKT(KKT):
 
     self.P = self.utri_to_kkt(data.P_utri, self.P_placements)
 
-    # P_diag <= diag(P)
-    self.P_diag = self.diagonal_of(self.P)
-
     self.AT = self.transpose_to_block_mat(data.AT, self.AT_placements, AT_perm, AT_perm_inv, AT_block_row_sizes)
     self.GT = self.transpose_to_block_mat(data.GT, self.GT_placements, GT_perm, GT_perm_inv, GT_block_row_sizes)
     self.G_scaling = BlockVec.of_rows(self.layout, self.GT.block_row_sizes)
     self.GT_scaled = self.GT
 
     # block_syrk_ln_calc(AT, AT, AtA): AtA is fixed until A changes
-    self.AtA = self.transpose_product(self.AT, self.AT)
+    self.AtA = self.transpose_product(self.AT)
     # GtG depends on z_reg, so update_scalings_and_factor computes it, here only its blocks
     self.GtG = BlockKKT.zeros(self.layout, GtG_pattern)
 
     self.kkt_fac = BlockKKT.zeros(self.layout, kkt_fac_pattern)
-
-    self.work_x_block_1 = BlockVec.of_variables(self.layout)
-    self.work_x_block_2 = BlockVec.of_variables(self.layout)
-    self.work_y_block_1 = BlockVec.of_rows(self.layout, self.AT.block_row_sizes)
-    self.work_y_block_2 = BlockVec.of_rows(self.layout, self.AT.block_row_sizes)
-    self.work_z_block_1 = BlockVec.of_rows(self.layout, self.GT.block_row_sizes)
-    self.work_z_block_2 = BlockVec.of_rows(self.layout, self.GT.block_row_sizes)
 
     # what update_scalings_and_factor writes and the solves read after it: the factor, whose blocks
     # are those of the matrix it overwrites
@@ -216,20 +195,6 @@ class MultistageKKT(KKT):
       E.append(scatter_blocks(values, placements, "E", stages, (arrow_width, d)))
     D_corner = scatter_blocks(values, placements, "D", range(N - 1, N), (arrow_width, arrow_width))
     return BlockKKT(tuple(D), tuple(B), tuple(E), None if D_corner is None else D_corner.reshape((arrow_width, arrow_width)))
-
-  def diagonal_of(self, A_kkt: BlockKKT) -> BlockVec:
-    """PIQP's ``blasfeo_ddiaex`` over the diagonal blocks of ``A_kkt``: its diagonal, cut by ``block_info``, zero where it has no diagonal block."""
-    x = []
-    for stages, D in zip(self.layout.runs, A_kkt.D, strict=True):
-      d = self.layout.sizes(stages)[0]
-      if D is None:
-        x.append(sc.const(np.zeros((len(stages), d))))
-      else:
-        # entry (r, r) of a row-major d x d block is at r * (d + 1)
-        x.append(sc.gather(D.reshape((len(stages), d * d)), index(np.arange(d) * (d + 1)), axis=1))
-    a = self.layout.arrow_width
-    corner = None if a == 0 else sc.const(np.zeros(a)) if A_kkt.D_corner is None else sc.diag(A_kkt.D_corner)
-    return BlockVec(tuple(x), corner)
 
   def transpose_pattern(self, sAT: sc.Expr) -> tuple[BlockPattern, tuple[Placement, ...], np.ndarray, np.ndarray, tuple[int, ...]]:
     """Where PIQP's ``transpose_to_block_mat`` writes each stored entry of ``sAT`` with ``store_transpose``, and the blocks, ``perm``, ``perm_inv`` and ``block_row_sizes`` of the `BlockMat`.
@@ -312,31 +277,32 @@ class MultistageKKT(KKT):
     return BlockMat(perm, perm_inv, block_row_sizes, tuple(D), tuple(B), tuple(E))
 
   @staticmethod
-  def transpose_product_pattern(A: BlockPattern, B: BlockPattern) -> BlockPattern:
-    """PIQP's ``block_syrk_ln_alloc``: which blocks of the lower triangle of ``Aᵀ B`` exist, from the patterns of the `BlockMat`s of ``A`` and ``B``.
+  def transpose_product_pattern(A: BlockPattern) -> BlockPattern:
+    """PIQP's ``block_syrk_ln_alloc``: which blocks of the lower triangle of ``Aᵀ A`` exist, from the pattern of the `BlockMat` of ``A``.
 
-    Row block ``i`` of ``A`` and ``B`` reaches stage ``i``'s variables (``D``), the first ones of
-    stage ``i+1`` (``B``) and the arrow (``E``). A block of ``Aᵀ B`` exists when one of the products
-    that land in it has both of its factors.
+    PIQP's routine takes two matrices; every call here passes the same one twice. Row block ``i`` of
+    ``A`` reaches stage ``i``'s variables (``D``), the first ones of stage ``i+1`` (``B``) and the
+    arrow (``E``). A block of ``Aᵀ A`` exists when one of the products that land in it has both of
+    its factors.
     """
     N = len(A.D) + 1
     # ----- DIAGONAL -----
     # D_i: stage i's rows, and the rows of stage i-1 that reach stage i; the corner: every arrow row
-    D = [(A.D[i] and B.D[i]) or (i > 0 and A.B[i - 1] and B.B[i - 1]) for i in range(N - 1)]
-    D.append(any(A.E[i] and B.E[i] for i in range(N - 1)))
+    D = [A.D[i] or (i > 0 and A.B[i - 1]) for i in range(N - 1)]
+    D.append(any(A.E[i] for i in range(N - 1)))
     # ----- OFF-DIAGONAL -----
     # B_i: stage i+1 against stage i, through stage i's rows
-    B_ = [A.B[i] and B.D[i] for i in range(N - 2)]
+    B_ = [A.B[i] and A.D[i] for i in range(N - 2)]
     # ----- ARROW -----
     # E_i: the arrow against stage i, through stage i's rows and those of stage i-1
-    E = [(A.E[i] and B.D[i]) or (i > 0 and A.E[i - 1] and B.B[i - 1]) for i in range(N - 1)]
+    E = [(A.E[i] and A.D[i]) or (i > 0 and A.E[i - 1] and A.B[i - 1]) for i in range(N - 1)]
     return BlockPattern(tuple(D), tuple(B_), tuple(E))
 
-  def transpose_product(self, sA: BlockMat, sB: BlockMat) -> BlockKKT:
-    """PIQP's ``block_syrk_ln_calc``: the lower triangle of ``Aᵀ B`` as a `BlockKKT`, from the `BlockMat`s of ``A`` and ``B``.
+  def transpose_product(self, sA: BlockMat) -> BlockKKT:
+    """PIQP's ``block_syrk_ln_calc`` with both operands ``A``: the lower triangle of ``Aᵀ A`` as a `BlockKKT`, from the `BlockMat` of ``A``.
 
     The blocks are those `transpose_product_pattern` finds, which the layout keeps along each run.
-    Every block is a sum of products of the two matrices' blocks, independent of the other blocks,
+    Every block is a sum of products of the matrix's blocks, independent of the other blocks,
     so each product runs at once over the stages of a run: ``X @ swapaxes(Y, 1, 2)`` is PIQP's
     ``X_i * Y_i^T`` for every stage ``i`` of the run. The rows of stage ``i`` also reach the first
     ``o`` variables of stage ``i+1``, so two products land one stage later: in the top-left of the
@@ -344,21 +310,21 @@ class MultistageKKT(KKT):
     """
     a = self.layout.arrow_width
     # the products that land in the next stage's D and E: stage i's rows that reach stage i+1
-    to_next_D = [product(AB, BB) for AB, BB in zip(sA.B, sB.B, strict=True)]
-    to_next_E = [product(AE, BB) for AE, BB in zip(sA.E, sB.B, strict=True)]
+    to_next_D = [product(AB, AB) for AB in sA.B]
+    to_next_E = [product(AE, AB) for AE, AB in zip(sA.E, sA.B, strict=True)]
 
     D, B, E = [], [], []
     corner = None
     for r, stages in enumerate(self.layout.runs):
       d, _ = self.layout.sizes(stages)
-      # D_{i,i} = lower triangular of A_{i,i} * B_{i,i}^T + A_{i-1,i} * B_{i-1,i}^T
-      D.append(lower(add_blocks(product(sA.D[r], sB.D[r]), from_previous_stage(to_next_D, r, stages, (d, d)))))
-      # D_{i+1,i} = A_{i,i+1} * B_{i,i}^T
-      B.append(product(sA.B[r], sB.D[r]))
-      # D_{N,i} = A_{i,N} * B_{i,i}^T + A_{i-1,N} * B_{i-1,i}^T
-      E.append(add_blocks(product(sA.E[r], sB.D[r]), from_previous_stage(to_next_E, r, stages, (a, d))))
-      # D_{N,N} += lower triangular of A_{i,N} * B_{i,N}^T, summed over the stages
-      arrow = product(sA.E[r], sB.E[r])
+      # D_{i,i} = lower triangular of A_{i,i} * A_{i,i}^T + A_{i-1,i} * A_{i-1,i}^T
+      D.append(lower(add_blocks(product(sA.D[r], sA.D[r]), from_previous_stage(to_next_D, r, stages, (d, d)))))
+      # D_{i+1,i} = A_{i,i+1} * A_{i,i}^T
+      B.append(product(sA.B[r], sA.D[r]))
+      # D_{N,i} = A_{i,N} * A_{i,i}^T + A_{i-1,N} * A_{i-1,i}^T
+      E.append(add_blocks(product(sA.E[r], sA.D[r]), from_previous_stage(to_next_E, r, stages, (a, d))))
+      # D_{N,N} += lower triangular of A_{i,N} * A_{i,N}^T, summed over the stages
+      arrow = product(sA.E[r], sA.E[r])
       corner = add_blocks(corner, None if arrow is None else arrow.sum(axis=0))
     return BlockKKT(tuple(D), tuple(B), tuple(E), lower(corner))
 
@@ -437,13 +403,10 @@ class MultistageKKT(KKT):
       assert data.P_utri is not None
       self.P = self.utri_to_kkt(data.P_utri, self.P_placements)
 
-      # P_diag <= diag(P)
-      self.P_diag = self.diagonal_of(self.P)
-
     if options & KKTUpdateOptions.KKT_UPDATE_A:
       assert data.AT is not None
       self.AT = self.transpose_to_block_mat(data.AT, self.AT_placements, self.AT.perm, self.AT.perm_inv, self.AT.block_row_sizes)
-      self.AtA = self.transpose_product(self.AT, self.AT)
+      self.AtA = self.transpose_product(self.AT)
 
     if options & KKTUpdateOptions.KKT_UPDATE_G:
       assert data.GT is not None
@@ -461,7 +424,7 @@ class MultistageKKT(KKT):
     self.G_scaling = self.row_blocks_of(self.GT, self.m_z_reg_inv.sqrt())
 
     self.GT_scaled = self.scale_columns(self.GT, self.G_scaling)
-    self.GtG = self.transpose_product(self.GT_scaled, self.GT_scaled)
+    self.GtG = self.transpose_product(self.GT_scaled)
     self.assemble_kkt_factor(x_reg)
 
     return self.factor_kkt()

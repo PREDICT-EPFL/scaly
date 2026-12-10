@@ -27,7 +27,7 @@ Psi = P + diag(x_reg) + A^T A / delta + G^T diag(z_reg)^-1 G
 with an LDLt factorization (sparse), a Cholesky factorization (dense), or a block Cholesky
 factorization of its block-tridiagonal and arrow structure (multistage). On the problems the
 comparisons run, each backend ends with its PIQP mode's status after the same number of
-iterations, with the same `rho` and `delta` at every iteration.
+iterations, with the same solution.
 
 ## Using it
 

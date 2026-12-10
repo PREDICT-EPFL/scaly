@@ -10,7 +10,7 @@ import pytest
 import scaly as sc
 from scipy import sparse
 
-from tests.integration.test_piqp_sparse import EXAMPLES, assert_same_result, check_functions, piqp_scaly, reference, solve, update
+from tests.integration.test_piqp_sparse import EXAMPLES, assert_same_result, build_solver, check_functions, piqp_scaly, reference, solve, update
 
 multistage = importlib.import_module("piqp_scaly.multistage")
 benchmark_problems = importlib.import_module("piqp_scaly.benchmark_problems")
@@ -122,6 +122,13 @@ BLOCK_PROBLEMS = {
 }
 
 
+def test_stages_alike_share_one_run():
+  """Chain mass: the first two stages and the last differ from the others, and the eleven alike between them are one run, one ``sc.scan`` in each pass."""
+  patterns = _patterns(*_chain_mass(2, 15))
+  data = _data(patterns, tuple(sc.const(np.ones(p.nnz)) for p in patterns))
+  assert MultistageKKT(data).layout.runs == (range(0, 1), range(1, 2), range(2, 13), range(13, 14))
+
+
 @pytest.mark.parametrize("name", BLOCK_PROBLEMS)
 def test_blocks_follow_numpy(name):
   _blocks_against_numpy(name, *BLOCK_PROBLEMS[name]())
@@ -165,11 +172,11 @@ PROBLEMS = {
 @pytest.mark.solver("piqp")
 @pytest.mark.parametrize("name", PROBLEMS)
 def test_solve_follows_piqp(name):
-  """PIQP's status and iterations, both its ``sparse_multistage`` solver's and its default sparse one's, and the solution of ``sparse_multistage``."""
+  """The status and iterations of PIQP's ``sparse_multistage`` solver and of the generated sparse backend, and the solution of ``sparse_multistage``."""
   problem, settings = PROBLEMS[name](), Settings(eps_abs=1e-6, eps_rel=1e-6)
   ours = solve(problem, settings, SPARSE_MULTISTAGE, name=f"piqp_multistage_{name}")
   ref = reference.solve(**problem, settings=settings, kkt_solver=reference.SPARSE_MULTISTAGE)
-  plain = reference.solve(**problem, settings=settings)
+  plain = solve(problem, settings, piqp_scaly.SPARSE, name=f"piqp_sparse_{name}")
   assert ours.status == ref.status == plain.status == Status.SOLVED
   assert ours.info["iter"] == ref.info["iter"] == plain.info["iter"]
   assert_same_result(ours.result, ref, rtol=1e-6)
@@ -193,8 +200,9 @@ def test_update_follows_piqp():
   assert ours.info["iter"] == ref.info["iter"]
   assert_same_result(ours.result, ref, rtol=1e-6)
 
+  # Only a vector: PIQP reuses the scaling, and so does an update generated for h_u alone.
   wider = changed | {"h_u": changed["h_u"] + 0.5}
-  ours = update(ours, wider)
+  ours = update(ours, wider, build_solver(problem, settings, SPARSE_MULTISTAGE, name="piqp_multistage_update_h_u", update_parts=("h_u",)))
   ref = solve_ref(wider)
   assert ours.status == ref.status
   assert ours.info["iter"] == ref.info["iter"]

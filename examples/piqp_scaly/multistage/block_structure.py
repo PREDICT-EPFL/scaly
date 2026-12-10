@@ -186,20 +186,6 @@ class BlockMat:
   B: tuple[sc.Expr | None, ...]
   E: tuple[sc.Expr | None, ...]
 
-  @classmethod
-  def zeros(cls, layout: BlockLayout, pattern: BlockPattern, perm: np.ndarray, perm_inv: np.ndarray, block_row_sizes: tuple[int, ...]) -> BlockMat:
-    """Zero blocks where ``pattern`` has them."""
-    a = layout.arrow_width
-    D, B, E = [], [], []
-    for stages in layout.runs:
-      d, o = layout.sizes(stages)
-      r = block_row_sizes[stages[0]]
-      has_D, has_B, has_E = pattern.stage_signature(stages[0])
-      D.append(stacked_zeros(stages, d, r) if has_D else None)
-      B.append(stacked_zeros(stages, o, r) if has_B else None)
-      E.append(stacked_zeros(stages, a, r) if has_E else None)
-    return cls(perm, perm_inv, block_row_sizes, tuple(D), tuple(B), tuple(E))
-
   def fields(self, prefix: str) -> dict[str, sc.Expr]:
     """The blocks that exist, each named ``{prefix}_{kind}{run}``, as `BlockKKT.fields`."""
     return blocks_by_name(prefix, self.D, self.B, self.E)

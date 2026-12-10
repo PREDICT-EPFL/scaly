@@ -125,9 +125,12 @@ class Run(NamedTuple):
   state: Any
 
 
-def build_solver(problem: Mapping[str, Any], settings: Any, backend: Any = SPARSE, name: str | None = None) -> Any:
-  """``build_solver`` for the structure of ``problem``: its matrices, and the bounds it gives."""
-  return piqp_scaly.build_solver(*(problem.get(key) for key in MATRICES + BOUNDS), settings=settings, backend=backend, name=name)
+def build_solver(
+  problem: Mapping[str, Any], settings: Any, backend: Any = SPARSE, name: str | None = None, update_parts: tuple[str, ...] | None = None
+) -> Any:
+  """``build_solver`` for the structure of ``problem``: its matrices, and the bounds it gives. ``update`` takes ``update_parts``, every input by default."""
+  parts = {} if update_parts is None else {"update_parts": update_parts}
+  return piqp_scaly.build_solver(*(problem.get(key) for key in MATRICES + BOUNDS), settings=settings, backend=backend, name=name, **parts)
 
 
 def run(solver: Any, state: Any) -> Run:
@@ -144,9 +147,13 @@ def solve(problem: Mapping[str, Any], settings: Any, backend: Any = SPARSE, name
   return run(solver, solver.setup(solver.values(**problem)))
 
 
-def update(previous: Run, problem: Mapping[str, Any]) -> Run:
-  """``update`` with every part of ``problem``, then ``solve``."""
-  solver = previous.solver
+def update(previous: Run, problem: Mapping[str, Any], solver: Any = None) -> Run:
+  """``update`` with the parts of ``problem`` that ``solver`` updates, then ``solve``.
+
+  ``solver`` is ``previous``'s by default. Another one built for the same problem with fewer
+  ``update_parts`` takes the same state and updates only those parts.
+  """
+  solver = solver or previous.solver
   error, state = solver.update(previous.state, solver.values(solver.update_inputs, **problem))
   assert int(error) == sc.ScalySolveStatus.OK
   return run(solver, state)
@@ -188,8 +195,9 @@ def test_update_follows_piqp():
   assert ours.info["iter"] == ref.info["iter"]
   assert_same_result(ours.result, ref)
 
+  # Only a vector: PIQP reuses the scaling, and so does an update generated for h_u alone.
   wider = changed | {"h_u": changed["h_u"] + 0.5}
-  ours = update(ours, wider)
+  ours = update(ours, wider, build_solver(problem, Settings(), name="piqp_sparse_update_h_u", update_parts=("h_u",)))
   ref = reference.solve(**wider)
   assert ours.status == ref.status
   assert ours.info["iter"] == ref.info["iter"]

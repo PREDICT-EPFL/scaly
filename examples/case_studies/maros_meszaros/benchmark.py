@@ -52,6 +52,8 @@ MEMORY = 12 << 30  # address space per build; one build at a time (--jobs 1) on 
 SOURCE_BYTES = 256 << 20
 PIQP_S = 600
 BUDGET_S = 2.0
+# written into each build.json: a build without it came from an earlier version of this benchmark and is redone
+SOLVER = "piqp_scaly"
 
 
 def _limit_memory() -> None:
@@ -162,7 +164,7 @@ def build(name: str, work: Path) -> None:
   from scaly.function.model import as_concrete
 
   q = mm.load(name)
-  record: dict[str, Any] = {"stage": "generate"}
+  record: dict[str, Any] = {"stage": "generate", "solver": SOLVER}
   _write(work / "build.json", record)
   bounds = {k: q[k] for k in ("h_l", "h_u", "x_l", "x_u")}
   solver = build_solver(q["P"], q["A"], q["G"], **bounds, settings=Settings(), backend=SPARSE, name=f"piqp_sparse_{name}")
@@ -399,6 +401,9 @@ def main(argv: list[str]) -> None:
         o = _load(d / "order.json") or {}
         _write(d / "order.json", o | {"failure": f"ordering: {'out of memory or error' if code != 'timeout' else 'timeout'}", "same_ordering": None})
     b = _load(d / "build.json")
+    if b is not None and b.get("solver") != SOLVER:
+      b = None
+      (d / "timing.json").unlink(missing_ok=True)
     if b is None or b.get("stage") not in ("built", "source too large") and "failed" not in b.get("stage", ""):
       code = _child(["_build", name, str(d)], GENERATE_S + 2 * COMPILE_S, d / "log.txt")
       b = _load(d / "build.json") or {"stage": "generate"}

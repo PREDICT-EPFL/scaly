@@ -45,6 +45,9 @@ COMPILE_S = 3600
 MEMORY = 12 << 30  # address space per build, one build at a time on a 16 GB machine
 BUDGET_S = 2.0
 BACKENDS = ("sparse_multistage", "sparse")
+# written into each build.json: a build without it, or with another backend, came from an earlier
+# version of this benchmark (the old piqp_multistage solvers also used a "sparse" directory) and is redone
+SOLVER = "piqp_scaly"
 
 
 def _limit_memory() -> None:
@@ -103,7 +106,7 @@ def build(M: int, N: int, backend: str, work: Path) -> None:
   from scaly.function.model import as_concrete
 
   q = problem(M, N)
-  record: dict[str, Any] = {"stage": "generate"}
+  record: dict[str, Any] = {"stage": "generate", "solver": SOLVER, "backend": backend}
   _write(work / "build.json", record)
   kind = {"sparse": SPARSE, "sparse_multistage": SPARSE_MULTISTAGE}[backend]
   bounds = {k: q[k] for k in ("h_l", "h_u", "x_l", "x_u")}
@@ -342,6 +345,9 @@ def main() -> None:
       w = d / backend
       w.mkdir(parents=True, exist_ok=True)
       b = _load(w / "build.json")
+      if b is not None and (b.get("solver"), b.get("backend")) != (SOLVER, backend):
+        b = None
+        (w / "timing.json").unlink(missing_ok=True)
       if b is None or (b.get("stage") != "built" and "failed" not in b.get("stage", "")):
         code = _child(["_build", str(M), str(N), backend, str(w)], GENERATE_S + 2 * COMPILE_S, w / "log.txt")
         b = _load(w / "build.json") or {"stage": "generate"}
