@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ...ir.expr import Expr
+from ...ir.expr import Expr, ExprOp
 from ...ir.program import ProgramOp
 from ...ir.range import AxisType, Compressed, Dense, RangeNode, alu, const, index, param, reduce, scatter_add, sparse_contract, store, table
 from ...ir.types import CanonicalPattern, dtypes
-from .symbolic import flat, from_box, unflat
+from .symbolic import box_of, flat, from_box, static, unflat
 
 if TYPE_CHECKING:
   from .rangeify import Build, Coords, Reads, _Rangeify
@@ -36,8 +36,24 @@ def _groups(major: np.ndarray, queries: np.ndarray) -> tuple[tuple[int, ...], np
 
 
 def sparse_product(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
-  """Materialize a product once, with tables shared by every batch."""
+  """Plan a product, with tables shared by every batch."""
   x, y = node.args[:2]
+  x_sparse, y_sparse = x.type.pattern is not None, y.type.pattern is not None
+  if len(node.args) == 2 and x_sparse != y_sparse:
+    dense = y if x_sparse else x
+    if dense.op in (ExprOp.TRANSPOSE, ExprOp.RESHAPE, ExprOp.SLICE):
+      batch, row, col = _dot_coordinates(node, coords)
+      major = row if x_sparse else col
+      limit = node.type.pattern.nnz if node.type.pattern is not None else x.shape[-2] if x_sparse else y.shape[-1]
+      if static(major) and math.prod(box_of((major,))[1]) <= limit:
+        ac, bc, k = _dot_operands(self, node, batch, row, col)
+
+        def dot(v: list) -> RangeNode:
+          a = v[0](ac) if x_sparse else v[0]
+          b = v[1](bc) if y_sparse else v[1]
+          return reduce("add", alu(ProgramOp.MUL, a, b), (k,))
+
+        return [(x, None if x_sparse else ac), (y, None if y_sparse else bc)], dot
 
   def build(readers: list) -> RangeNode:
     if x.type.pattern is not None and y.type.pattern is not None:
@@ -75,14 +91,17 @@ def _gustavson(self: _Rangeify, node: Expr, read: list) -> RangeNode:
   return sparse_contract((clear, update, write), outer=len(outer), result=2)
 
 
-def _dot(self: _Rangeify, node: Expr, read: list) -> RangeNode:
+def _dot_coordinates(node: Expr, coords: Coords) -> tuple[Coords, RangeNode, RangeNode]:
   a, b = node.args[:2]
-  loops = self.fresh(node)
-  coords = self.densify(node, loops)
   rank = len(node.shape) - (len(a.shape) > 1) - (len(b.shape) > 1)
   batch, rest = coords[:rank], iter(coords[rank:])
   row = next(rest) if len(a.shape) > 1 else const(0)
   col = next(rest) if len(b.shape) > 1 else const(0)
+  return batch, row, col
+
+
+def _dot_operands(self: _Rangeify, node: Expr, batch: Coords, row: RangeNode, col: RangeNode) -> tuple[Coords, Coords, RangeNode]:
+  a, b = node.args[:2]
   sparse = a if a.type.pattern is not None else b if b.type.pattern is not None else None
   if sparse is None:
     k = self.range(Dense(a.shape[-1]), axis_type=AxisType.REDUCE)
@@ -100,6 +119,12 @@ def _dot(self: _Rangeify, node: Expr, read: list) -> RangeNode:
     slot, inner = _at(order, k), _at(np.asarray(minor)[order], k)
     ac = (*_batch(batch, a.shape[:-2]), slot) if is_left else (*_batch(batch, a.shape[:-2]), *((row,) if len(a.shape) > 1 else ()), inner)
     bc = (*_batch(batch, b.shape[:-2]), inner, *((col,) if len(b.shape) > 1 else ())) if is_left else (*_batch(batch, b.shape[:-2]), slot)
+  return ac, bc, k
+
+
+def _dot(self: _Rangeify, node: Expr, read: list) -> RangeNode:
+  loops = self.fresh(node)
+  ac, bc, k = _dot_operands(self, node, *_dot_coordinates(node, self.densify(node, loops)))
   value = alu(ProgramOp.MUL, read[0](ac), read[1](bc))
   if len(read) > 2:
     keep = alu(ProgramOp.AND, read[2](ac), read[3](bc))
