@@ -1,7 +1,8 @@
 """PIQP 0.7.0 itself, through the C interface of the library the ``scaly-piqp`` plugin vendors: the reference the generated solver is compared with.
 
-``solve`` runs PIQP's sparse interface, the reference of the ``SPARSE`` backend, and ``solve_dense``
-its dense interface, the reference of ``DENSE``.
+``solve`` runs PIQP's sparse interface, the reference of the ``SPARSE`` backend, or of
+``SPARSE_MULTISTAGE`` with ``kkt_solver = SPARSE_MULTISTAGE``, and ``solve_dense`` its dense
+interface, the reference of ``DENSE``.
 """
 
 from __future__ import annotations
