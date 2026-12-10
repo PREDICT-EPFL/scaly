@@ -6,7 +6,7 @@ Branch `ted/range-ir-cutover`, from `origin/main` at `577b3a1b`.
 
 | # | Part | Examples | Files | State |
 | --- | --- | --- | --- | --- |
-| 0 | Pre-cutover gate: 27-cell shadow sweep, Fatrop M = 6 Hessian, PIQP YAO / CVXQP1_M | 3 | `internal/notes/range_ir_cutover_2026_12_10/` | todo: run against `benchmarks/results/cutover-main` (577b3a1b) while docs are written |
+| 0 | Pre-cutover gate: 27-cell shadow sweep, Fatrop M = 6 Hessian, PIQP YAO / CVXQP1_M | 3 | `internal/notes/range_ir_cutover_2026_12_10/` | done: `internal/notes/range_ir_cutover_2026_12_10/pre_cutover/` |
 | 1 | Relocate the nine helpers out of `passes/lowering/` | 2 | `passes/range/`, new homes | done (2be75790) |
 | 2 | Switch the default to `passes/range/`, delete `passes/lowering/` and superseded `passes/program/` passes, remove `--range-ir` plumbing, port or delete their tests | 2 | `passes/`, `codegen/`, `conftest.py`, `tests/`, CI | switched (ced9caaf); 198 failing tests in triage, see below |
 | 3 | `test_sparse_unrolled.py` arrow, hub last LDL^T within budget | 2 | `tests/linalg/test_sparse_unrolled.py` | todo |
@@ -27,8 +27,8 @@ Lists in `internal/notes/range_ir_cutover_2026_12_10/triage/fix_*.txt`, from the
 
 | Group | Tests | Owns | State |
 | --- | --- | --- | --- |
-| masks | 17 (`test_pack_masks`, overlapping-stage Hessian) | `passes/program/pack_masks.py`, mask rendering in `codegen/c.py` | round 1 |
-| schedule | 10 (`test_nest` empty extents, reciprocals, `fold_reorders` memory, `test_scalarize`, `test_schedule_lowering`) | `passes/range/{schedule,scalarize}.py`, `passes/program/{hoist_reciprocals,fold_reorders}.py` | round 1 |
+| masks | 17 (`test_pack_masks`, overlapping-stage Hessian) | `passes/program/pack_masks.py`, mask rendering in `codegen/c.py`, `passes/range/bufferize.py` | running: sol, [Packed masks under Range IR](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ab17a595b-14c3-48f1-99a4-26d6d7f6ff13%3Adelegate-task%3A9a257777-f825-4edb-8921-aa81af33483e), from b18faf33 |
+| schedule | 10 (`test_nest` empty extents, reciprocals, `fold_reorders` memory, `test_scalarize`, `test_schedule_lowering`) | `passes/range/{schedule,scalarize,rangeify,inline_stores,index_map,symbolic,__init__}.py`, `passes/program/{hoist_reciprocals,fold_reorders,prepare_scalar,scheduling}.py` | running: sol, [Range IR scheduling gaps](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3Ab17a595b-14c3-48f1-99a4-26d6d7f6ff13%3Adelegate-task%3Ae6d58739-a9ab-4dbd-b968-b9618f5dddf6), from b18faf33 |
 | demand | 10 (`test_demand`, `test_reduce`, `test_program`) | `passes/range/{rangeify,index_map,symbolic,inline_stores}.py` | round 2 |
 | bufferize | 30 (`test_in_place`, `test_fusion`, `test_fuse_ranges`, `test_sparse_products`, `test_kkt_assembly`, `test_vmap`, `test_sparse_plans`) | `passes/range/{bufferize,in_place,contract}.py` | round 2 |
 
