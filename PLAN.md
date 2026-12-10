@@ -11,7 +11,7 @@ Branch `ted/range-ir-cutover`, from `origin/main` at `577b3a1b`.
 | 2 | Switch the default to `passes/range/`, delete `passes/lowering/` and superseded `passes/program/` passes, remove `--range-ir` plumbing, port or delete their tests | 2 | `passes/`, `codegen/`, `conftest.py`, `tests/`, CI | switched (ced9caaf); 198 failing tests in triage, see below |
 | 3 | `test_sparse_unrolled.py` arrow, hub last LDL^T within budget | 2 | `tests/linalg/test_sparse_unrolled.py` | todo |
 | 4 | Rename `lanes` to `vector_width` | 1 | API, CLI, C macros, tests, docs | done in src and tests (ced9caaf), docs todo |
-| 5 | Docs: three dialects, `render_range_assembly` export, codebase map, freeze notice | 1, 2 | `docs/`, `AGENTS.md`, `scaly/__init__.py` | export, pin and CI done; pages delegated |
+| 5 | Docs: three dialects, `render_range_assembly` export, codebase map, freeze notice | 1, 2 | `docs/`, `AGENTS.md`, `scaly/__init__.py` | done (docs merged from Fable's branch, reviewed); regenerate the page listings after the gap fixes, since the C and programs change |
 | 6 | Snapshots, node-ID baseline, measurements, review | 3 | `tests/`, `internal/notes/range_ir_cutover_2026_12_10/` | todo |
 
 ## Triage subagents (started 2026-12-10, from be316ca9)
