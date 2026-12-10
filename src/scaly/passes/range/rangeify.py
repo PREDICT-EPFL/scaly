@@ -93,6 +93,8 @@ _MAX_COUNTS = 8
 """A sum splits by its term count only when at most this many counts occur, none above it."""
 _MIN_RUN = 4
 """A loop splits into affine pieces only when they average at least this many points."""
+_MAX_INDEXED_ARITHMETIC = 2
+"""A table-driven output assembly can afford a sign change and a diagonal addition."""
 _EXPENSIVE = frozenset(row.program for row in ELEMENTWISE.values() if row.expensive) | {RangeOp.REDUCE, ProgramOp.DIV}
 _VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.CONCAT, ExprOp.STACK, ExprOp.PACK, ExprOp.VALUES})
 _SELECTING = frozenset({ExprOp.CONCAT, ExprOp.STACK})
@@ -815,8 +817,13 @@ class _Rangeify:
           and dest.attrs["kind"] == "output"
           and dest.attrs["size"] == n
         )
-        cheap_output = full_output and all(a.op not in _EXPENSIVE or a.op == ProgramOp.DIV and not a.dtype.is_floating for a in scalar_nodes)
-        max_pieces = 1 if keep_box else max(1, n // _MIN_RUN) if cheap_output else n
+        max_pieces = 1 if keep_box else n
+        if full_output:
+          arithmetic = [
+            a.op for a in scalar_nodes if a.op == RangeOp.REDUCE or a.dtype.is_floating and isinstance(a.op, ProgramOp) and a.op != ProgramOp.SELECT
+          ]
+          if len(arithmetic) <= _MAX_INDEXED_ARITHMETIC and _EXPENSIVE.isdisjoint(arithmetic):
+            max_pieces = max(1, n // _MIN_RUN)
         for cond, membership in predicates.items():
           if cond not in reached:
             continue

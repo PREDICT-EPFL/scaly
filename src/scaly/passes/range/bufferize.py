@@ -1179,9 +1179,14 @@ class _Sharing:
         for version, read in reads
       ):
         continue
+      source = _root(source)
+      # A private copy lets C distinguish the input reads of a vectorized map from writes to caller-owned storage.
+      if _kind(source) == "input" and any(
+        read.statement.attrs["kind"] == "loop" and read.statement.attrs["range"].attrs["axis_type"] == AxisType.VECTOR for _, read in reads
+      ):
+        continue
       if times is None:
         times = write_times()
-      source = _root(source)
       mutations = times.get(backing(source), [])
       next_write = bisect_right(mutations, writes[0].time)
       if next_write == len(mutations) or mutations[next_write] > max(read.time for _, read in reads):
