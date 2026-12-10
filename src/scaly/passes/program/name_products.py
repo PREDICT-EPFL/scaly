@@ -16,9 +16,9 @@ _STATEMENTS = {ProgramOp.ASSIGN, ProgramOp.STORE, ProgramOp.STORE_PAIR}
 def name_products(prog: ProgramNode) -> ProgramNode:
   """Write once, in a local, each product of two locals or constants that a block repeats.
 
-  ``schedule_values`` leaves a floating product with two uses at both uses, so that the register
-  estimate of ``widen_ranges`` sees no extra local (#166). Once widening has run, that estimate is
-  done: outside a widened range the product is named before the first statement that repeats it.
+  ``schedule_values`` leaves a floating product with two uses at both uses, so that Range IR's
+  register estimate sees no extra local (#166). Once vectorization is chosen, that estimate is
+  done: outside a vector range the product is named before the first statement that repeats it.
   A group ends where a statement assigns one of its operands, so every use reads the same value.
   """
   # One scope for the whole program: a local must not shadow a procedure or an external function.
