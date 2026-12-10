@@ -8,6 +8,7 @@ it depends on, so a reduction that does not vary along an inner loop runs once o
 
 from __future__ import annotations
 
+import math
 from collections import ChainMap, Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from ...ir.range import (
   SparseSlot,
   const,
   domain_of,
+  index,
   length,
   store as range_store,
   table,
@@ -44,7 +46,7 @@ from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .in_place import range_index_batches
 from .scalarize import enters_loop
 from .schedule import lane_eligible
-from .symbolic import bounds, box_of, combine, is_table, linear, ranges, static, stride, substitute, tabulate, values
+from .symbolic import bounds, box_of, combine, is_table, linear, ranges, simplify, static, stride, substitute, tabulate, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
@@ -62,7 +64,67 @@ class _Scope:
 
 def bufferize(stores: Sequence[RangeNode], names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder) -> list[ProgramNode]:
   """The statements that run ``stores`` and every store they read, given the parameter ``buffers`` by name."""
-  return _Bufferize(names, buffers, lanes=lanes).run(_Sharing(stores))
+  return _Bufferize(names, buffers, lanes=lanes).run(_Sharing(_forward_product_outputs(stores)))
+
+
+def _forward_product_outputs(stores: Sequence[RangeNode]) -> Sequence[RangeNode]:
+  """Send a contraction's export directly to the destination of its sole layout copy."""
+  if not any(s.op == RangeOp.STORE and s.args[2].op == RangeOp.INDEX and s.args[2].args[0].op == RangeOp.SPARSE_CONTRACT for s in stores):
+    return stores
+  uses = Counter(a for n in toposort(stores) for a in n.args)
+  uses.update(stores)
+  result = []
+  for root in stores:
+    writes: list[tuple[RangeNode, RangeNode, Sequence[RangeNode]]] = []
+    dest, product = root, None
+    while dest.op == RangeOp.STORE and uses[dest] == 1:
+      previous, at, value, *loops = dest.args
+      if value.op != RangeOp.INDEX or uses[value] != 1 or value.args[0].op != RangeOp.SPARSE_CONTRACT:
+        break
+      source, old = value.args
+      if product is not None and source is not product:
+        break
+      product = source
+      writes.append((old, at, loops))
+      dest = previous
+    if product is None or uses[product] != len(writes) or dest.op != RangeOp.PARAM or _kind(dest) != "output" or uses[dest] != 1:
+      result.append(root)
+      continue
+    slot = product.attrs["result"]
+    export = product.args[slot]
+    if uses[export] != 1 or export.args[0].op != RangeOp.PARAM or uses[export.args[0]] != 1 or _size(dest) != _size(export):
+      result.append(root)
+      continue
+    permutation = _copy_permutation(writes, _size(dest))
+    if permutation is None:
+      result.append(root)
+      continue
+    at = simplify(index(table(permutation), export.args[1]))
+    export = RangeNode(export.op, (dest, at, *export.args[2:]), export.attrs, dtype=export.dtype)
+    result.append(RangeNode(product.op, (*product.args[:slot], export, *product.args[slot + 1 :]), product.attrs, dtype=product.dtype))
+  return result
+
+
+def _copy_permutation(writes: Sequence[tuple[RangeNode, RangeNode, Sequence[RangeNode]]], size: int) -> np.ndarray | None:
+  copies = []
+  total = 0
+  for old, new, loops in writes:
+    if not all(isinstance(domain_of(r), (Dense, SparseSlot)) for r in loops) or not all(static(n) and ranges(n) <= set(loops) for n in (old, new)):
+      return None
+    shape = tuple(int(bounds(r)[1]) + 1 for r in loops)
+    total += math.prod(shape)
+    if total > size:
+      return None
+    copies.append(tabulate((old, new), tuple(loops), shape))
+  if total != size:
+    return None
+  old, new = (np.concatenate([pair[k].ravel() for pair in copies]) for k in (0, 1))
+  points = np.arange(size)
+  if not np.array_equal(np.sort(old), points) or not np.array_equal(np.sort(new), points):
+    return None
+  permutation = np.empty(size, dtype=np.int64)
+  permutation[old] = new
+  return permutation
 
 
 def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
