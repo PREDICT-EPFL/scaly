@@ -41,6 +41,7 @@ from ..arith import constant
 from ..program._common import rebuild_program
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
+from .in_place import range_index_batches
 from .scalarize import enters_loop
 from .schedule import lane_eligible
 from .symbolic import bounds, box_of, combine, is_table, linear, ranges, static, stride, substitute, tabulate, values
@@ -586,7 +587,12 @@ class _Bufferize:
     it = p.var(name)
     k = p.sub(p.sub(count, p.const_int(1)), it) if attrs["reverse"] else it
     candidates = set(attrs.get("in_place", ()))
-    sharing = _Sharing(graph.stores, hoisted=graph.hoisted, writable={graph.inputs[j] for j in candidates})
+    sharing = _Sharing(
+      graph.stores,
+      hoisted=graph.hoisted,
+      writable={graph.inputs[j] for j in candidates},
+      step=(graph.inputs[nc], length_) if candidates and indexed and length_ else None,
+    )
     used = set((*sharing.hoisted, *sharing.body))
     replaced = {j for j in range(nc) if j not in trajectories and graph.inputs[j] not in used}
     in_place = {j for j in sorted(candidates) if sharing.bind(graph.inputs[j], graph.outputs[j], fixed=True)} | replaced
@@ -883,8 +889,17 @@ class _Access:
 class _Sharing:
   """Validate proposed bindings against the reads and writes of this scope in emission order."""
 
-  def __init__(self, stores: Sequence[RangeNode], *, hoisted: Sequence[RangeNode] = (), writable: set[RangeNode] | None = None) -> None:
+  def __init__(
+    self,
+    stores: Sequence[RangeNode],
+    *,
+    hoisted: Sequence[RangeNode] = (),
+    writable: set[RangeNode] | None = None,
+    step: tuple[RangeNode, int] | None = None,
+  ) -> None:
     self.writable = writable or set()
+    self.step = step
+    self.positions: dict[RangeNode, np.ndarray | None] = {}
     self.bindings: dict[RangeNode, tuple[RangeNode, int]] = {}
     self.groups: dict[RangeNode, set[RangeNode]] = {}
     self.cond_aliases: dict[str, dict[int, int]] = {}
@@ -964,8 +979,8 @@ class _Sharing:
           and _kind(source) != "output"
           and offset == 0
           and _size(dest) == _size(source)
-          and len(self.writes[dest]) == 1
-          and _offset(at, at, loops, _size(dest)) == 0
+          and self.writes[dest][-1].statement is node
+          and self.full_copy(source, dest, at, loops)
         ):
           self.bind(dest, source)
       elif node.op == RangeOp.SCATTER_ADD and node.args[0] in self.copies:
@@ -991,6 +1006,14 @@ class _Sharing:
                 if self.bind(source, output):
                   break
                 del aliases[j]
+
+  def full_copy(self, source: RangeNode, dest: RangeNode, at: RangeNode, loops: Sequence[RangeNode]) -> bool:
+    writes = self.writes[dest]
+    if len(writes) == 1:
+      return _offset(at, at, loops, _size(dest)) == 0
+    return len(writes) == _size(dest) and all(
+      self.copies.get(w.statement) == (source, dest, 0) and not w.statement.args[3:] and w.position is const(i) for i, w in enumerate(writes)
+    )
 
   def loop(self, node: RangeNode, roots: set[RangeNode]) -> None:
     attrs = node.attrs
@@ -1084,6 +1107,13 @@ class _Sharing:
         first, last = bounds(read.position) if read.position is not None else (0, _size(reader) - 1)
         if high + end < first + start or last + start < low + end:
           continue
+        if (
+          self.step is not None
+          and read.position is not None
+          and write.position is not None
+          and self.disjoint_steps(read.position, write.position, start, end, _size(self.location(reader)[0]))
+        ):
+          continue
         if read.time != write.time:
           return False
         if stmt.op == RangeOp.STORE:
@@ -1095,6 +1125,20 @@ class _Sharing:
           continue
         return False
     return True
+
+  def disjoint_steps(self, read: RangeNode, write: RangeNode, start: int, end: int, size: int) -> bool:
+    assert self.step is not None
+    for at in (read, write):
+      if at not in self.positions:
+        self.positions[at] = range_index_batches(at, *self.step)
+    reads, writes = self.positions[read], self.positions[write]
+    steps = self.step[1]
+    if reads is None or writes is None or steps > np.iinfo(np.int64).max // size:
+      return False
+    if np.any(reads < -start) or np.any(reads >= size - start) or np.any(writes < -end) or np.any(writes >= size - end):
+      return False
+    offsets = np.arange(steps, dtype=np.int64)[:, None] * size
+    return not np.isin(reads + (offsets + start), writes + (offsets + end)).any()
 
 
 @dataclass(frozen=True, slots=True)

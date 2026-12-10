@@ -9,7 +9,10 @@ import numpy as np
 from ...ad.rules import ELEMENTWISE
 from ...ir.expr import Expr, ExprOp, _index_values, callees_of, invocation_key, topo
 from ...ir.program import ProgramOp
+from ...ir.range import Dense, RangeNode, RangeOp, SparseSlot, domain_of, length as extent, toposort
+from ...ir.types import DType
 from ...function.concrete import ConcreteFunction
+from .symbolic import is_const, is_table, values as table_values
 
 
 _EXACT_INDEX_OPS = {
@@ -31,23 +34,78 @@ _EXACT_INDEX_OPS = {
   ProgramOp.SELECT,
   ProgramOp.CAST,
 }
+_INDEX_RULES = {row.program: row.numpy for row in ELEMENTWISE.values() if row.program in _EXACT_INDEX_OPS}
 
 
-def _exact_index(node: Expr, values: dict[int, np.ndarray], length: int) -> np.ndarray | None:
-  row = ELEMENTWISE[node.op]
-  if row.program not in _EXACT_INDEX_OPS or any(arg.type.dtype.is_floating for arg in (*node.args, node)):
-    return None
-  rank = len(node.shape)
-  args = [values[arg.id].reshape((length, *(1,) * (rank - len(arg.shape)), *arg.shape)).astype(object) for arg in node.args]
+def _integer_values(op: ProgramOp, args: list[np.ndarray], dtype: DType) -> np.ndarray | None:
   try:
-    result = np.asarray(row.numpy(*args))
+    result = np.asarray(_INDEX_RULES[op](*(arg.astype(object) for arg in args)))
   except ArithmeticError:
     return None
   # Python integers expose overflow before a C integer conversion or arithmetic operation.
-  low, high = (0, 1) if node.type.dtype.is_bool else (np.iinfo(node.type.dtype.numpy()).min, np.iinfo(node.type.dtype.numpy()).max)
+  low, high = (0, 1) if dtype.is_bool else (np.iinfo(dtype.numpy()).min, np.iinfo(dtype.numpy()).max)
   if np.any(result < low) or np.any(result > high):
     return None
-  return result.astype(node.type.dtype.numpy())
+  return result.astype(dtype.numpy())
+
+
+def _exact_index(node: Expr, values: dict[int, np.ndarray], length: int) -> np.ndarray | None:
+  op = ELEMENTWISE[node.op].program
+  if op not in _INDEX_RULES or any(arg.type.dtype.is_floating for arg in (*node.args, node)):
+    return None
+  rank = len(node.shape)
+  args = [values[arg.id].reshape((length, *(1,) * (rank - len(arg.shape)), *arg.shape)) for arg in node.args]
+  return _integer_values(op, args, node.type.dtype)
+
+
+def range_index_batches(position: RangeNode, step: RangeNode, steps: int) -> np.ndarray | None:
+  """Evaluate a buffer address at every step and over its own local ranges, where known."""
+
+  def inputs(node: RangeNode) -> tuple[RangeNode, ...]:
+    if node.op == RangeOp.INDEX:
+      src, at = node.args
+      if is_table(src):
+        return (at,)
+      if is_const(at) and at.attrs["value"] == 0 and src.op == RangeOp.STORE and len(src.args) == 3 and src.args[1] is at:
+        return (src.args[2],)
+      return ()
+    return node.args if node.op in _INDEX_RULES else ()
+
+  order = toposort((position,), inputs)
+  axes = [n for n in order if n.op == RangeOp.RANGE]
+  if any(not isinstance(domain_of(r), (Dense, SparseSlot)) for r in axes):
+    return None
+  shape = (steps, *(extent(domain_of(r)) or 0 for r in axes))
+  if np.prod(shape, dtype=object) > 65536:
+    return None
+  step_grid, *grid = np.ogrid[tuple(slice(n) for n in shape)]
+  known = dict(zip(axes, grid, strict=True))
+  for node in order:
+    if node.dtype.is_floating:
+      return None
+    if node.op == RangeOp.RANGE:
+      continue
+    if is_const(node):
+      known[node] = np.asarray(node.attrs["value"], dtype=node.dtype.numpy())
+    elif node.op == RangeOp.INDEX:
+      src, at = node.args
+      args = inputs(node)
+      if src is step and is_const(at) and at.attrs["value"] == 0:
+        known[node] = step_grid
+      elif args and is_table(src):
+        data, ix = table_values(src), known[at]
+        if np.any(ix < 0) or np.any(ix >= len(data)):
+          return None
+        known[node] = data[ix]
+      elif args:
+        known[node] = known[args[0]]
+      else:
+        return None
+    elif node.op in _INDEX_RULES and (evaluated := _integer_values(ProgramOp(node.op), [known[a] for a in node.args], node.dtype)) is not None:
+      known[node] = evaluated
+    else:
+      return None
+  return np.broadcast_to(known[position], shape).reshape(steps, -1)
 
 
 def index_batches(nodes: tuple[Expr, ...], length: int, step: Expr | None) -> dict[int, np.ndarray]:
