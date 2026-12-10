@@ -321,7 +321,7 @@ class _Evaluator:
       self.budget.spend(value)
       buffer[at] = value
 
-  def graph(self, graph: RangeGraph, inputs: Sequence[_Buffer]) -> list[_Buffer]:
+  def graph(self, graph: RangeGraph, inputs: Sequence[_Buffer], slots: Sequence[int] | None = None) -> list[_Buffer]:
     if graph not in self.checked:
       if graph.lowering in {"block", "opaque"} or self.strict and any(n.dtype.is_floating and n.dtype.bits != 64 for n in toposort(graph.stores)):
         raise _Dynamic
@@ -333,7 +333,7 @@ class _Evaluator:
       bindings=dict(zip(graph.inputs, inputs, strict=True)),
     )
     child.checked = self.checked
-    return [child.array(s) for s in graph.stores]
+    return [child.array(graph.stores[j]) for j in (range(len(graph.stores)) if slots is None else slots)]
 
   def control(self, node: RangeNode) -> dict[int, _Buffer]:
     attrs = node.attrs
@@ -369,6 +369,7 @@ class _Evaluator:
     self.budget.charge(count)
     carry = inputs[:nc]
     results = {i: _Buffer() for i, _ in attrs["outputs"]}
+    slots = (*range(nc), *(j for j in range(nc, len(body.stores)) if j in results))
     count_slot = attrs["count_output"]
     taken = 0
     for it in range(count):
@@ -390,12 +391,11 @@ class _Evaluator:
         size = attrs["carry_sizes"][j]
         for at in range(size):
           results[count_slot + 1 + j][k * size + at] = carry[j][at]
-      outputs = self.graph(body, args)
+      outputs = self.graph(body, args, slots)
       carry = outputs[:nc]
-      for j in range(nc, len(outputs)):
-        if j in results:
-          for at in range(attrs["sizes"][j]):
-            results[j][k * attrs["sizes"][j] + at] = outputs[j][at]
+      for j, output in zip(slots[nc:], outputs[nc:], strict=True):
+        for at in range(attrs["sizes"][j]):
+          results[j][k * attrs["sizes"][j] + at] = output[at]
       taken += 1
     for j in range(nc):
       if j in results:
@@ -585,6 +585,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         if (layout := box(source)) is None:
           break
         if (coords := box_coords(layout, at)) is not None:
+          if forced and not coords:
+            return body
           if body.op == RangeOp.INDEX:
             position = substitute(body.args[1], {axis: const(c, axis.dtype) for axis, c in coords.items()}, memo=simplify_memo)
             if is_const(position):
@@ -667,11 +669,9 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           domain = domain_of(attrs["range"]) if attrs["kind"] == "loop" else None
           static_loop = allowed and carried and isinstance(domain, Carried) and not (domain.trip or domain.cond)
           small_call = available > 0 if in_branch else small
-          if (
-            static_loop
-            or enabled
-            and ((forced or small_call) and attrs.get("pure") and templates is not None or forced and isinstance(domain, Mapped))
-          ) and not effectful(result):
+          unroll_map = isinstance(domain, Mapped) and (forced or target.vector_width == 1 or domain.length < target.mapped_width)
+          can_expand = unroll_map or attrs.get("pure") and templates is not None
+          if (static_loop or enabled and (forced or small_call) and can_expand) and not effectful(result):
             cap = available if in_branch else target.scalarize_budget
             budget = _Budget(None if attrs.get("lowering") == "scalar" else target.unroll_budget - 1) if static_loop else new_budget(cap)
             sizes = {slot: attrs["carry_sizes"][slot] if carried and slot < attrs["n_carry"] else buf.attrs["size"] for slot, buf in attrs["outputs"]}

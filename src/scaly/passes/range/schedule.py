@@ -58,6 +58,11 @@ class ScheduleTarget:
     """Width for static scheduling decisions. Auto vector loops use the C target's lane count."""
     return 4 if self.vector_width == "auto" else self.vector_width
 
+  @property
+  def mapped_width(self) -> int:
+    """Minimum mapped trip count eligible for vectorization."""
+    return 2 if self.vector_width == "auto" else self.width
+
 
 def _product(value: RangeNode) -> tuple[RangeNode, RangeNode] | None:
   if (
@@ -416,7 +421,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
   if target.vector_width == 1:
     return stores
   width = target.width
-  mapped_width = 2 if target.vector_width == "auto" else width
+  mapped_width = target.mapped_width
 
   @cache
   def graph(g: RangeGraph, active: bool = False) -> RangeGraph:

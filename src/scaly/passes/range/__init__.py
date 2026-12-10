@@ -24,6 +24,7 @@ from ...ir.range_spec import spec_expanded, verify_range
 from .functions import ExprObserver, LoweringError, _function_names, _normalize_function, main_proc, workspace_dtype
 from ..program import ProgramObserver, optimize_program
 from ..program.fold_reorders import fold_reorders as fold_program_reorders
+from ..program.scheduling import remove_empty_loops
 from ..program.vector import LaneBuilder
 from .bufferize import bufferize
 from .scalarize import scalarize
@@ -134,7 +135,7 @@ def lower_function(
     if observe_range is not None and original is fun:
       observe_range("schedule", graph.stores)
     verify_range(graph, spec_expanded)
-    body = bufferize(graph.stores, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes)
+    body = remove_empty_loops(bufferize(graph.stores, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes))
     for stmt in walk_program(p.block(*body)):
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
         lower(stmt.attrs["callee"])
