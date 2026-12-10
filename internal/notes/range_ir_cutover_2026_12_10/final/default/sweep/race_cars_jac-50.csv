@@ -1,0 +1,4 @@
+process_id,repetition,backend_order,workload,size,backend,layout,codegen_ms,source_bytes,source_constant_bytes,executable_bytes,executable_constant_bytes,source_lines,workspace,integer_workspace,argument_pointers,result_pointers,dispatch_trip_count,dispatch_workspace,dispatch_arithmetic,coloring_width,nnz,compile_ms,kernel_compile_ms,wrapper_compile_ms,link_ms,compile_status,runtime_ns,runtime_status,note,build_ms,render_ms
+756157,1,1,race_cars_jac,50,scaly,full,387.3,38436,137,12212,168,712,0,0,2,1,50,0,470,10,1354,736.4,156.2,516.5,63.6,ok,2989.5,ok,,212.0,175.3
+756181,2,1,race_cars_jac,50,scaly,full,388.9,38436,137,12212,168,712,0,0,2,1,50,0,470,10,1354,734.0,154.8,515.1,64.0,ok,3007.4,ok,,212.2,176.7
+756204,3,1,race_cars_jac,50,scaly,full,390.2,38436,137,12212,168,712,0,0,2,1,50,0,470,10,1354,736.0,155.8,516.2,63.9,ok,2973.4,ok,,212.6,177.6
