@@ -67,6 +67,7 @@ from .symbolic import (
   box_position,
   flat,
   from_box,
+  is_const,
   is_table,
   ranges,
   replace_ranges,
@@ -741,10 +742,21 @@ class _Rangeify:
       ]
       if not atoms or n is None or n > _TABULATE_LIMIT:
         continue
-      grid = np.arange(n)
       conditions = list(
         dict.fromkeys(a.args[0] for a in reversed(scalar_nodes) if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0]))
       )
+      if conditions and not keep_box and all(c.op == ProgramOp.LT and c.args[0] is r and is_const(c.args[1]) for c in conditions):
+        thresholds = {c: int(c.args[1].attrs["value"]) for c in conditions}
+        cuts = sorted({0, n, *(cut for cut in thresholds.values() if 0 < cut < n)})
+        out = dest
+        for stop, start in itertools.pairwise(reversed(cuts)):
+          predicates = {c: const(start < cut, dtypes.bool_) for c, cut in thresholds.items()}
+          if stop - start == 1:
+            out = write_piece(out, r, const(start), (), predicates)
+          else:
+            piece = self.range(Dense(stop - start))
+            out = write_piece(out, r, piece + start, (piece,), predicates)
+        return out
       predicates = dict(zip(conditions, tabulate(conditions, (r,), (n,)), strict=True))
       if predicates:
         active = {a: np.ones(n, dtype=bool) for a in (position, value, *pointers)}
@@ -772,7 +784,7 @@ class _Rangeify:
             children = ((arg, mask) for arg in (() if a.op == RangeOp.STORE else a.args[:1] if a.op == RangeOp.REDUCE else a.args))
           for arg, selected in children:
             active[arg] = active.get(arg, np.zeros(n, dtype=bool)) | selected
-        pieces = [(grid, {})]
+        pieces = [(np.arange(n), {})]
         for cond, membership in predicates.items():
           if cond not in reached:
             continue
@@ -802,9 +814,9 @@ class _Rangeify:
             else:
               out = write_piece(out, r, const(int(entries[0])), (), mapping)
           return out
-      data = [a.astype(np.int64) for a in tabulate(atoms, (r,), (n,))]
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
         continue
+      data = [a.astype(np.int64) for a in tabulate(atoms, (r,), (n,))]
       if (tile := periodic(np.stack(data))) is not None and tile[2] > 1 and tile[1] - tile[0] >= n * 0.75:
         start, stop, width = tile
         out = dest
