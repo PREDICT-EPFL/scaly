@@ -570,7 +570,7 @@ def test_a_call_reads_a_contiguous_slice_or_reshape_in_place() -> None:
   main = _lowered_main(entry)
   calls = [n for n in walk_program(main) if n.op == ProgramOp.CALL]
   assert [arg.attrs.get("buffer", arg.attrs.get("name")) for call in calls for arg in call.args[:1]] == ["xs", "xs"]
-  assert not any(n.op == ProgramOp.STORE and n.args[1].attrs["buffer"] != "y" for n in walk_program(main))
+  assert not any(n.op == ProgramOp.STORE and n.args[0].attrs["buffer"] != "y" for n in walk_program(main))
   xs = np.linspace(-1, 1, 90)
   reference = sum(np.sin(x) * np.cos(x).sum() for x in (xs[30:60], xs[60:90]))
-  np.testing.assert_allclose(entry(xs), reference, rtol=1e-14)
+  np.testing.assert_allclose(np.asarray(entry(xs)), reference, rtol=1e-14)

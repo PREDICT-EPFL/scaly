@@ -135,7 +135,15 @@ def lower_function(
     if observe_range is not None and original is fun:
       observe_range("schedule", graph.stores)
     verify_range(graph, spec_expanded)
-    body = remove_empty_loops(bufferize(graph.stores, scope, {buf.attrs["name"]: buf for buf in params}, lanes=lanes))
+    body = remove_empty_loops(
+      bufferize(
+        graph.stores,
+        scope,
+        {buf.attrs["name"]: buf for buf in params},
+        lanes=lanes,
+        fold_reorders=folds_into_callee if original is fun and fold_reorders else None,
+      )
+    )
     for stmt in walk_program(p.block(*body)):
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
         lower(stmt.attrs["callee"])
@@ -155,6 +163,9 @@ def lower_function(
         dtype=proc.dtype,
       )
     )
+
+  def folds_into_callee(symbol: str) -> bool:
+    return functions[symbol][0].role != "forward" and template(symbol).scalar_kernel
 
   lower(symbols[fun])
   prog = p.program(procs)
