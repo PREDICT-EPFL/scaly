@@ -209,12 +209,6 @@ def _static_trip_count(rng: ProgramNode) -> int | None:
   return max(0, -(-span // int(step.attrs["value"])))
 
 
-def _storage_owner(name: str, aliases: dict[str, str]) -> str:
-  while name in aliases:
-    name = aliases[name]
-  return name
-
-
 def _dispatch_metrics(fun: ConcreteFunction, prog: ProgramNode) -> tuple[int | str, int | str, int | str]:
   """Return the retained mapped range trip count, workspace, and arithmetic per iteration.
 
@@ -271,7 +265,7 @@ def _dispatch_metrics(fun: ConcreteFunction, prog: ProgramNode) -> tuple[int | s
       callees: set[str] = set()
       for stmt in body:
         callees.update(calls(stmt))
-        if stmt.op != ProgramOp.BUFFER or stmt.attrs.get("address_space") != "private" or "alias_of" in stmt.attrs:
+        if stmt.op != ProgramOp.BUFFER or stmt.attrs.get("address_space") != "private":
           continue
         if stmt.dtype.is_floating:
           size = 1
@@ -288,7 +282,6 @@ def _dispatch_metrics(fun: ConcreteFunction, prog: ProgramNode) -> tuple[int | s
   fused: dict[int, int] = {}
   root = procs[fun.name]
   declarations = {node.attrs["name"]: node for node in walk_program(root) if node.op == ProgramOp.BUFFER}
-  aliases = {name: node.attrs["alias_of"] for name, node in declarations.items() if "alias_of" in node.attrs}
   fused_workspace = 0
   for stmt in root.args[int(root.attrs["param_count"]) :]:
     retained_call = stmt.op == ProgramOp.FOR and stmt.args[-1].op == ProgramOp.CALL
@@ -298,7 +291,7 @@ def _dispatch_metrics(fun: ConcreteFunction, prog: ProgramNode) -> tuple[int | s
       if count is not None:
         try:
           fused[count] = fused.get(count, 0) + sum(arithmetic(child) for child in body)
-          owners = {_storage_owner(node.attrs["buffer"], aliases) for node in walk_program(stmt) if node.op == ProgramOp.VIEW}
+          owners = {node.attrs["buffer"] for node in walk_program(stmt) if node.op == ProgramOp.VIEW}
           scratch = sum(
             int(np.prod(declarations[name].attrs["shape"]))
             for name in owners
