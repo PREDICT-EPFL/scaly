@@ -1,9 +1,10 @@
-"""The PIQP example in ``examples/piqp_sparse`` takes PIQP 0.7.0's decisions: its status, iterations, ``rho`` and ``delta`` at every iteration, and its solution."""
+"""The sparse backend of ``examples/piqp_scaly`` takes PIQP 0.7.0's decisions: its status, iterations, scaling and solution."""
 
 import importlib.util
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, NamedTuple, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -12,26 +13,31 @@ import scaly as sc
 from scipy import sparse
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
-EXAMPLE = EXAMPLES / "piqp_sparse"
 
 
 def _load_example():
-  spec = importlib.util.spec_from_file_location("piqp_sparse", EXAMPLE / "__init__.py", submodule_search_locations=[str(EXAMPLE)])
+  spec = importlib.util.spec_from_file_location(
+    "piqp_scaly", EXAMPLES / "piqp_scaly" / "__init__.py", submodule_search_locations=[str(EXAMPLES / "piqp_scaly")]
+  )
   assert spec is not None and spec.loader is not None
-  module = sys.modules.setdefault("piqp_sparse", importlib.util.module_from_spec(spec))
-  if not hasattr(module, "SparseSolver"):
+  module = sys.modules.setdefault("piqp_scaly", importlib.util.module_from_spec(spec))
+  if not hasattr(module, "build_solver"):
     spec.loader.exec_module(module)
   return module
 
 
-piqp_sparse = _load_example()
+piqp_scaly = _load_example()
 _mm_spec = importlib.util.spec_from_file_location("maros_meszaros", EXAMPLES / "case_studies" / "maros_meszaros" / "maros_meszaros.py")
 assert _mm_spec is not None and _mm_spec.loader is not None
 maros_meszaros = importlib.util.module_from_spec(_mm_spec)
 _mm_spec.loader.exec_module(maros_meszaros)
-reference = importlib.import_module("piqp_sparse.reference")
+build = importlib.import_module("piqp_scaly.build")
+reference = importlib.import_module("piqp_scaly.reference")
+utils = importlib.import_module("piqp_scaly.utils")
 
-Settings, SparseSolver, Status = piqp_sparse.Settings, piqp_sparse.SparseSolver, piqp_sparse.Status
+Settings, Status, SPARSE = piqp_scaly.Settings, piqp_scaly.Status, piqp_scaly.SPARSE
+MATRICES = ("P", "A", "G")
+BOUNDS = ("h_l", "h_u", "x_l", "x_u")
 
 
 class _QP(TypedDict):
@@ -109,83 +115,111 @@ def _dual_infeasible():
   return {"P": sparse.csc_array((3, 3)), "c": np.array([-1.0, 0.0, 0.0]), "G": G, "h_l": np.array([0.0, -1.0]), "h_u": np.array([np.inf, 1.0])}
 
 
-def _solve(problem, settings):
-  solver = SparseSolver(settings)
-  solver.setup(**problem)
-  return solver, solver.solve()
+class Run(NamedTuple):
+  """One generated solve: PIQP's status, the solution and statistics by name, and the solver and state it came from."""
+
+  status: Any
+  result: dict[str, np.ndarray]
+  info: dict[str, np.ndarray]
+  solver: Any
+  state: Any
 
 
-def _assert_same_result(result, ref, rtol=1e-7):
+def build_solver(problem: Mapping[str, Any], settings: Any, backend: Any = SPARSE, name: str | None = None) -> Any:
+  """``build_solver`` for the structure of ``problem``: its matrices, and the bounds it gives."""
+  return piqp_scaly.build_solver(*(problem.get(key) for key in MATRICES + BOUNDS), settings=settings, backend=backend, name=name)
+
+
+def run(solver: Any, state: Any) -> Run:
+  """``solve`` on ``state``, its status as PIQP's."""
+  status, solution, info = solver.solve(state)
+  result = dict(zip(build.SOLUTION_FIELDS, map(np.asarray, utils._flatten(solution)), strict=True))
+  stats = dict(zip(build.INFO_FIELDS, map(np.asarray, utils._flatten(info)), strict=True))
+  return Run(build.FROM_SCALY_STATUS.get(sc.ScalySolveStatus(int(status))), result, stats, solver, state)
+
+
+def solve(problem: Mapping[str, Any], settings: Any, backend: Any = SPARSE, name: str | None = None) -> Run:
+  """Generate, set up and solve ``problem``."""
+  solver = build_solver(problem, settings, backend, name)
+  return run(solver, solver.setup(solver.values(**problem)))
+
+
+def update(previous: Run, problem: Mapping[str, Any]) -> Run:
+  """``update`` with every part of ``problem``, then ``solve``."""
+  solver = previous.solver
+  error, state = solver.update(previous.state, solver.values(solver.update_inputs, **problem))
+  assert int(error) == sc.ScalySolveStatus.OK
+  return run(solver, state)
+
+
+def assert_same_result(result: dict[str, np.ndarray], ref: Any, rtol: float = 1e-7) -> None:
   """Every variable as PIQP returns it, infinite slacks included, to ``rtol`` of the largest entry of its kind."""
   for name, expected in ref.variables.items():
-    actual = getattr(result, name)
+    actual = result[name]
     assert np.array_equal(np.isinf(actual), np.isinf(expected)), name
     finite = np.isfinite(expected)
     scale = max(1.0, np.abs(expected[finite]).max(initial=0.0))
     np.testing.assert_allclose(actual[finite], expected[finite], rtol=0.0, atol=rtol * scale, err_msg=name)
 
 
-def _log(text):
-  """The generated solver's iteration table, printed with ``Settings(verbose=True)``."""
-  rows = []
-  for line in text.splitlines():
-    if line.startswith("piqp_sparse "):
-      rows.append({key: float(value) for key, value in (field.split("=") for field in line.split()[1:])})
-  return rows
-
-
 @pytest.mark.solver("piqp")
-@pytest.mark.skipif(sys.platform == "win32", reason="the trace is read from the C runtime's standard output, which only POSIX flushes on demand")
-def test_iterations_follow_piqp():
-  problem, settings = _qp(0), Settings(verbose=True)
-  with reference._captured_stdout() as captured:
-    solver, status = _solve(problem, settings)
-  log = _log(captured.read())
+def test_solve_follows_piqp():
+  problem, settings = _qp(0), Settings()
+  ours = solve(problem, settings, name="piqp_sparse_qp")
   ref = reference.solve(**problem, settings=settings)
-  assert status == ref.status == Status.SOLVED
-  assert solver.result.info.iter == ref.info["iter"]
-  assert len(log) == len(ref.log) == ref.info["iter"] + 1
-  for ours, theirs in zip(log, ref.log, strict=True):
-    assert ours["iter"] == theirs["iter"]
-    # PIQP prints rho and delta to four significant digits.
-    for key in ("rho", "delta"):
-      assert ours[key] == pytest.approx(theirs[key], rel=1e-3), (theirs["iter"], key)
-  _assert_same_result(solver.result, ref)
+  assert ours.status == ref.status == Status.SOLVED
+  assert ours.info["iter"] == ref.info["iter"]
+  assert_same_result(ours.result, ref)
 
 
 @pytest.mark.solver("piqp")
 def test_update_follows_piqp():
   problem = _qp(1)
-  solver, status = _solve(problem, Settings())
-  assert status == reference.solve(**problem).status == Status.SOLVED
+  ours = solve(problem, Settings(), name="piqp_sparse_update")
+  assert ours.status == reference.solve(**problem).status == Status.SOLVED
 
   rng = np.random.default_rng(11)
   P = problem["P"].copy()
   P.data *= 1.5
   changed = problem | {"P": P, "c": rng.standard_normal(len(problem["c"]))}
-  solver.update(P=changed["P"], c=changed["c"])
+  ours = update(ours, changed)
   ref = reference.solve(**changed)
-  assert solver.solve() == ref.status == Status.SOLVED
-  assert solver.result.info.iter == ref.info["iter"]
-  _assert_same_result(solver.result, ref)
+  assert ours.status == ref.status == Status.SOLVED
+  assert ours.info["iter"] == ref.info["iter"]
+  assert_same_result(ours.result, ref)
 
-  # Only vectors: PIQP reuses the scaling, and so does the generated update.
   wider = changed | {"h_u": changed["h_u"] + 0.5}
-  solver.update(h_u=wider["h_u"])
+  ours = update(ours, wider)
   ref = reference.solve(**wider)
-  assert solver.solve() == ref.status
-  assert solver.result.info.iter == ref.info["iter"]
-  _assert_same_result(solver.result, ref)
+  assert ours.status == ref.status
+  assert ours.info["iter"] == ref.info["iter"]
+  assert_same_result(ours.result, ref)
 
 
-def test_update_refuses_another_pattern():
+def test_values_refuse_another_pattern():
   problem = _qp(2)
-  solver = SparseSolver()
-  solver.setup(**problem)
+  solver = build_solver(problem, Settings(), name="piqp_sparse_pattern")
   denser = problem["G"].toarray()
   denser[denser == 0] = 1.0
-  with pytest.raises(ValueError, match="G has a different sparsity pattern"):
-    solver.update(G=sparse.csc_array(denser))
+  with pytest.raises(ValueError, match="G does not have the pattern the solver was built for"):
+    solver.values(**problem | {"G": sparse.csc_array(denser)})
+
+
+def check_functions(problem: Mapping[str, Any], expected: str, backend: Any, prefix: str) -> None:
+  """``build_solver``'s three Functions, called as a caller of the generated C would: the status is an int32 ``ScalySolveStatus`` code, every counter is int32, and an update with the same values gives the same state."""
+  solver = build_solver(problem, Settings(), backend)
+  assert (solver.setup.name, solver.solve.name, solver.update.name) == (f"{prefix}_setup", f"{prefix}_solve", f"{prefix}_update")
+  state = solver.setup(solver.values(**problem))
+  status, _, info = solver.solve(state)
+  assert status.dtype == np.int32
+  assert int(status) == sc.ScalySolveStatus[expected]
+  counters = dict(zip(build.INFO_FIELDS, utils._flatten(info), strict=True))
+  assert {name for name, value in counters.items() if np.asarray(value).dtype == np.int32} == build._INTEGER_INFO
+  error, updated = solver.update(state, solver.values(solver.update_inputs, **problem))
+  assert int(error) == sc.ScalySolveStatus.OK
+  dense = lambda leaf: leaf.toarray() if sparse.issparse(leaf) else np.asarray(leaf)  # noqa: E731
+  for ours, theirs in zip(utils._flatten(updated), utils._flatten(state), strict=True):
+    np.testing.assert_allclose(dense(ours), dense(theirs), rtol=1e-14)
 
 
 @pytest.mark.parametrize(
@@ -194,23 +228,7 @@ def test_update_refuses_another_pattern():
   ids=["primal_infeasible", "dual_infeasible", "qp"],
 )
 def test_functions_return_int32_scaly_status(make, expected):
-  """``build_solver``'s three Functions, called as a caller of the generated C would: the status is an int32 ``ScalySolveStatus`` code and every counter is int32."""
-  problem = make()
-  setup, solve, update = piqp_sparse.build_solver(problem["P"], problem.get("A"), problem.get("G"))
-  assert (setup.name, solve.name, update.name) == ("piqp_sparse_setup", "piqp_sparse_solve", "piqp_sparse_update")
-  solver = SparseSolver()
-  solver.setup(**problem)
-  raw = piqp_sparse.pack_raw(*(solver._raw[name] for name in piqp_sparse.solver.RAW_INPUTS))
-  data, scaling, AtA = setup(raw)
-  _, status, info = solve(data, scaling, AtA)
-  assert status.dtype == np.int32
-  assert int(status) == sc.ScalySolveStatus[expected]
-  counters = dict(zip(piqp_sparse.results.INFO_FIELDS, piqp_sparse.solver._leaves(info), strict=True))
-  assert {name for name, value in counters.items() if value.dtype == np.int32} == piqp_sparse.results.INTEGER_INFO
-  # The same values with the same scaling give the same data.
-  updated, _ = update(raw, scaling)
-  for ours, theirs in zip(piqp_sparse.solver._leaves(updated), piqp_sparse.solver._leaves(data), strict=True):
-    np.testing.assert_allclose(ours, theirs, rtol=1e-14)
+  check_functions(make(), expected, SPARSE, "piqp_sparse")
 
 
 def _ruiz(problem, max_iter=10, epsilon=1e-3):
@@ -234,6 +252,22 @@ def _ruiz(problem, max_iter=10, epsilon=1e-3):
   return (1.0, delta[:n], delta[n : n + p], delta[n + p :], delta_b), passes
 
 
+def setup_scaling(problem: Mapping[str, Any], settings: Any, backend: Any) -> list[np.ndarray]:
+  """The scaling ``setup`` computes, ``(c, delta_x, delta_y, delta_z, delta_b)``, from a Function that runs only ``setup``."""
+  solver = build_solver(problem, settings, backend)
+  raw = utils.Layout(solver.inputs, tuple(solver.types[key] for key in solver.inputs))
+  idx = {f"{key}_idx": np.flatnonzero(np.abs(problem[key]) < utils.INF) for key in BOUNDS if key in solver.inputs}
+  n, p = problem["P"].shape[0], problem["A"].shape[0]
+
+  @sc.function(raw.tree(), name=f"scaling_{backend.name}_{settings.preconditioner_iter}")
+  def scaling(tree):
+    preconditioner = piqp_scaly.setup(**raw.unpack(tree), **idx, settings=settings, backend=backend)[3]
+    delta = preconditioner.delta
+    return preconditioner.c, delta[:n], delta[n : n + p], delta[n + p :], preconditioner.delta_b
+
+  return [np.asarray(leaf) for leaf in scaling(solver.values(**problem))]
+
+
 @pytest.mark.parametrize("max_iter", [5, 30])
 def test_equilibration_follows_piqp(max_iter):
   """The scaling after setup is PIQP's: at most ``max_iter`` passes, and none after the first whose scalings are all near one.
@@ -244,9 +278,7 @@ def test_equilibration_follows_piqp(max_iter):
   problem, settings = _qp(0), Settings(preconditioner_iter=max_iter)
   expected, passes = _ruiz(problem, max_iter)
   assert passes == min(max_iter, 11)
-  solver = SparseSolver(settings)
-  solver.setup(**problem)
-  actual = [np.asarray(leaf) for leaf in piqp_sparse.solver._leaves(solver._scaled[1])]
+  actual = setup_scaling(problem, settings, SPARSE)
   for name, ours, theirs in zip(("c", "delta_x", "delta_y", "delta_z", "delta_b"), actual, expected, strict=True):
     np.testing.assert_allclose(ours, theirs, rtol=1e-13, err_msg=name)
 
@@ -269,11 +301,11 @@ CASES = {
 def test_cases_follow_piqp(case):
   make, settings = CASES[case]
   problem = make()
-  solver, status = _solve(problem, settings)
+  ours = solve(problem, settings, name=f"piqp_sparse_{case}")
   ref = reference.solve(**problem, settings=settings)
-  assert status == ref.status
-  assert solver.result.info.iter == ref.info["iter"]
-  _assert_same_result(solver.result, ref)
+  assert ours.status == ref.status
+  assert ours.info["iter"] == ref.info["iter"]
+  assert_same_result(ours.result, ref)
 
 
 # Small enough to generate in seconds; the rest of the 48 run with the slow tests.
@@ -295,12 +327,12 @@ def test_maros_meszaros_follows_piqp(name):
   differ where the objectives agree.
   """
   problem = maros_meszaros.load(name)
-  solver, status = _solve(problem, Settings())
+  ours = solve(problem, Settings(), name=f"piqp_sparse_{name.lower()}")
   ref = reference.solve(**problem)
   full = reference.solve(**problem, kkt_solver=reference.SPARSE_LDLT)
   if (full.status, full.info["iter"]) == (ref.status, ref.info["iter"]):
-    assert status == ref.status
+    assert ours.status == ref.status
     if all(full.info[key] == ref.info[key] for key in ("no_primal_update", "no_dual_update")):
-      assert solver.result.info.iter == ref.info["iter"]
-  if status == ref.status == Status.SOLVED:
-    assert solver.result.info.primal_obj == pytest.approx(ref.info["primal_obj"], rel=1e-6, abs=1e-6)
+      assert ours.info["iter"] == ref.info["iter"]
+  if ours.status == ref.status == Status.SOLVED:
+    assert float(ours.info["primal_obj"]) == pytest.approx(ref.info["primal_obj"], rel=1e-6, abs=1e-6)

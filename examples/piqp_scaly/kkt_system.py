@@ -11,7 +11,7 @@ import scaly as sc
 from .data import Problem
 from .kkt import KKT, KKTUpdateOptions
 from .settings import Settings
-from .utils import BOOL, all_finite, const_bool, declare, index, inf_norm, named, nested, set_head, with_values, zeros
+from .utils import BOOL, all_finite, const_bool, declare, index, inf_norm, named, nested, set_head, unset, with_values, zeros
 from .variables import Variables
 
 
@@ -19,27 +19,27 @@ from .variables import Variables
 class KKTSystem:
   """PIQP's ``KKTSystem``."""
 
-  m_delta: sc.Expr | None = None
+  m_delta: sc.Expr = unset()
 
-  P_diag: sc.Expr | None = None
+  P_diag: sc.Expr = unset()
 
-  m_s_l: sc.Expr | None = None
-  m_s_u: sc.Expr | None = None
-  m_s_bl: sc.Expr | None = None
-  m_s_bu: sc.Expr | None = None
-  m_z_l_inv: sc.Expr | None = None
-  m_z_u_inv: sc.Expr | None = None
-  m_z_bl_inv: sc.Expr | None = None
-  m_z_bu_inv: sc.Expr | None = None
+  m_s_l: sc.Expr = unset()
+  m_s_u: sc.Expr = unset()
+  m_s_bl: sc.Expr = unset()
+  m_s_bu: sc.Expr = unset()
+  m_z_l_inv: sc.Expr = unset()
+  m_z_u_inv: sc.Expr = unset()
+  m_z_bl_inv: sc.Expr = unset()
+  m_z_bu_inv: sc.Expr = unset()
 
-  m_x_reg: sc.Expr | None = None
-  m_z_reg: sc.Expr | None = None
+  m_x_reg: sc.Expr = unset()
+  m_z_reg: sc.Expr = unset()
 
-  rhs_x_bar: sc.Expr | None = None
-  rhs_z_bar: sc.Expr | None = None
+  rhs_x_bar: sc.Expr = unset()
+  rhs_z_bar: sc.Expr = unset()
 
   # working variables
-  work_z: sc.Expr | None = None
+  work_z: sc.Expr = unset()
 
   use_iterative_refinement: sc.Expr | bool = False  # a value of the generated code once a factorization ran
 

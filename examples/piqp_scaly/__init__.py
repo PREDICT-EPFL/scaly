@@ -6,6 +6,7 @@ equilibration), ``kkt`` (the KKT solver's interface), ``kkt_system``, ``setup``,
 ``update``, and ``build``, which generates ``setup``, ``solve`` and ``update`` as three Functions. ``sparse`` and ``dense`` supply the matrix storage and the KKT solver of each backend, and
 ``multistage`` the KKT solver that factors by stages on the sparse backend's data.
 ``reference`` runs the PIQP library the ``scaly-piqp`` plugin vendors, for comparison.
+``benchmark_problems`` builds random multistage QPs for the tests and checks.
 """
 
 from .backend import Backend

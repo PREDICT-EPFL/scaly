@@ -295,7 +295,7 @@ class _SolverState(NamedTuple):
 
 def _copy_with(state: _SolverState, values: dict[str, sc.Expr]) -> _SolverState:
   """Copies of the state's members with ``values`` set on them: how the loop's body and each branch hold their arguments."""
-  copies = _SolverState(*(copy.copy(member) for member in state))
+  copies = _SolverState._make(copy.copy(member) for member in state)
   copies.result.info = copies.info
   copies.solver_vars.res_nr = copies.res_nr
   copies.solver_vars.res = copies.res

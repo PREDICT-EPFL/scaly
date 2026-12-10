@@ -8,7 +8,7 @@ import scaly as sc
 
 from ..data import Problem
 from ..utils import index, zeros
-from .utils import empty_sparse, rows_cols, upper_triangular
+from .utils import empty_sparse, pattern_of, rows_cols, upper_triangular
 
 
 class SparseProblem(Problem):
@@ -29,9 +29,9 @@ class SparseProblem(Problem):
 
   def set_G_row_zero(self, row: int) -> None:
     """Zero the stored entries of ``G``'s row ``row``, which is column ``row`` of ``GT``."""
-    in_row = np.flatnonzero(np.asarray(self.GT.type.pattern.cols) == row)
+    in_row = np.flatnonzero(np.asarray(pattern_of(self.GT).cols) == row)
     if len(in_row) > 0:
-      self.GT = sc.pack(sc.index_set(self.GT.values(), index(in_row), zeros(len(in_row))), self.GT.type.pattern)
+      self.GT = sc.pack(sc.index_set(self.GT.values(), index(in_row), zeros(len(in_row))), pattern_of(self.GT))
 
   def P_diagonal(self) -> sc.Expr:
     """PIQP's sparse ``extract_P_diag``: the stored diagonal entries of ``P_utri``.

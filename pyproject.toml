@@ -130,8 +130,6 @@ exclude = [
   "plugins/*/third_party/**",
   ".venv/**",
   "internal/**",
-  # not typed for ty yet; #581 types it and removes this line before its PR
-  "examples/piqp_scaly/**",
 ]
 
 [tool.ty.rules]

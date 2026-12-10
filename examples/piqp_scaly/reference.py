@@ -26,7 +26,7 @@ _int = ctypes.c_int
 _float = ctypes.c_double
 _ptr = ctypes.POINTER(_float)
 # piqp_kkt_solver in piqp_typedef.h: the full KKT system, the one with every constraint eliminated,
-# the block factorization by stages of examples/piqp_multistage, and the dense Cholesky factorization.
+# the block factorization by stages, and the dense Cholesky factorization.
 DENSE_CHOLESKY = 0
 SPARSE_LDLT = 1
 SPARSE_LDLT_COND = 4
@@ -249,6 +249,7 @@ def solve_dense(
   keep: list[Any] = []
   dense = lambda M: None if M is None else (M.toarray() if hasattr(M, "toarray") else np.asarray(M, dtype=np.float64))  # noqa: E731
   P, A, G = dense(P), dense(A), dense(G)
+  assert P is not None
   # an empty array is passed as a null pointer
   array = lambda M: None if M is None or np.size(M) == 0 else _vector(np.ascontiguousarray(M).ravel(), keep)  # noqa: E731
   n = P.shape[0]

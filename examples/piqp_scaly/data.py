@@ -17,7 +17,7 @@ import numpy as np
 
 import scaly as sc
 
-from .utils import INF, index, zeros
+from .utils import INF, index, unset, zeros
 from .variables import BasicVariables, Variables
 
 
@@ -33,16 +33,16 @@ class Problem:
   p: int = 0  # number of equality constraints
   m: int = 0  # number of inequality constraints
 
-  P_utri: sc.Expr | None = None  # upper triangular part of P
-  AT: sc.Expr | None = None  # A transpose
-  GT: sc.Expr | None = None  # G transpose
+  P_utri: sc.Expr = unset()  # upper triangular part of P
+  AT: sc.Expr = unset()  # A transpose
+  GT: sc.Expr = unset()  # G transpose
 
-  c: sc.Expr | None = None
-  b: sc.Expr | None = None
-  h_l: sc.Expr | None = None
-  h_u: sc.Expr | None = None
-  x_l: sc.Expr | None = None  # stores finite lower bounds in the first n_x_l fields
-  x_u: sc.Expr | None = None  # stores finite upper bounds in the first n_x_u fields
+  c: sc.Expr = unset()
+  b: sc.Expr = unset()
+  h_l: sc.Expr = unset()
+  h_u: sc.Expr = unset()
+  x_l: sc.Expr = unset()  # stores finite lower bounds in the first n_x_l fields
+  x_u: sc.Expr = unset()  # stores finite upper bounds in the first n_x_u fields
 
   # which bounds are finite is chosen when the solver is generated, so these are plain numbers
   n_h_l: int = 0
@@ -51,19 +51,19 @@ class Problem:
   n_x_u: int = 0
 
   # stores the indexes of the finite bounds, in the first n_* fields
-  h_l_idx: np.ndarray | None = None
-  h_u_idx: np.ndarray | None = None
-  x_l_idx: np.ndarray | None = None
-  x_u_idx: np.ndarray | None = None
+  h_l_idx: np.ndarray = unset()
+  h_u_idx: np.ndarray = unset()
+  x_l_idx: np.ndarray = unset()
+  x_u_idx: np.ndarray = unset()
 
   # the finite entries of each bound as setup was given them, before disable_inf_constraints. They
   # are fixed for the generated solver, so an update must keep them.
-  h_l_finite: np.ndarray | None = None
-  h_u_finite: np.ndarray | None = None
-  x_l_finite: np.ndarray | None = None
-  x_u_finite: np.ndarray | None = None
+  h_l_finite: np.ndarray = unset()
+  h_u_finite: np.ndarray = unset()
+  x_l_finite: np.ndarray = unset()
+  x_u_finite: np.ndarray = unset()
 
-  x_b_scaling: sc.Expr | None = None  # scaling of x_l and x_u, i.e. x_l <= x_b_scaling .* x <= x_u
+  x_b_scaling: sc.Expr = unset()  # scaling of x_l and x_u, i.e. x_l <= x_b_scaling .* x <= x_u
 
   # ------------------ supplied by the backend ------------------
 
@@ -188,23 +188,23 @@ class SolverVars:
   )  # displacement from the proximal variables (infeasibility certificate candidates)
 
   # work vectors of the infeasibility certificates
-  cert_work_n_1: sc.Expr | None = None
-  cert_work_n_2: sc.Expr | None = None
-  cert_work_p: sc.Expr | None = None
-  cert_work_m_1: sc.Expr | None = None
-  cert_work_m_2: sc.Expr | None = None
+  cert_work_n_1: sc.Expr = unset()
+  cert_work_n_2: sc.Expr = unset()
+  cert_work_p: sc.Expr = unset()
+  cert_work_m_1: sc.Expr = unset()
+  cert_work_m_2: sc.Expr = unset()
 
   # c^T x and b^T y - h_l^T z_l + h_u^T z_u - x_l^T z_bl + x_u^T z_bu, at the iterate (cert_*), at the
   # proximal centers (prox_*) and their difference (delta_*), which the certificates read
-  cert_c_x: sc.Expr | None = None
-  cert_dual_lin: sc.Expr | None = None
-  prox_c_x: sc.Expr | None = None
-  prox_dual_lin: sc.Expr | None = None
-  delta_c_x: sc.Expr | None = None
-  delta_dual_lin: sc.Expr | None = None
+  cert_c_x: sc.Expr = unset()
+  cert_dual_lin: sc.Expr = unset()
+  prox_c_x: sc.Expr = unset()
+  prox_dual_lin: sc.Expr = unset()
+  delta_c_x: sc.Expr = unset()
+  delta_dual_lin: sc.Expr = unset()
 
   # switched on when a factorization fails
-  enable_iterative_refinement: sc.Expr | None = None
+  enable_iterative_refinement: sc.Expr = unset()
 
   def resize(self, n: int, p: int, m: int) -> None:
     self.res_nr.resize(n, p, m)

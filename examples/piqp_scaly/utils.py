@@ -22,6 +22,14 @@ I32 = sc.dtypes.int32
 I64 = sc.dtypes.int64
 
 
+def unset() -> Any:
+  """The default of a member that ``resize``, ``init`` or the solve sets before it is read, as PIQP sizes its members there.
+
+  It is ``None`` until then, typed as what the member will hold, so that no use needs a check for ``None``.
+  """
+  return None
+
+
 def const_bool(value: bool) -> sc.Expr:
   return sc.const(np.array(value), dtype=BOOL)
 

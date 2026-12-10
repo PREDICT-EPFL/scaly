@@ -7,7 +7,8 @@ import numpy as np
 import scaly as sc
 
 from ..data import Problem
-from .utils import row, upper_triangular
+from .utils import row as row_vector
+from .utils import upper_triangular
 
 
 class DenseProblem(Problem):
@@ -25,10 +26,10 @@ class DenseProblem(Problem):
     # a dense matrix of the checked shape fits, whatever its zeros
     return True
 
-  def set_G_row_zero(self, row_index: int) -> None:
+  def set_G_row_zero(self, row: int) -> None:
     keep = np.ones(self.m)
-    keep[row_index] = 0.0
-    self.GT = self.GT * row(sc.const(keep))
+    keep[row] = 0.0
+    self.GT = self.GT * row_vector(sc.const(keep))
 
   def P_diagonal(self) -> sc.Expr:
     """PIQP's dense ``extract_P_diag``: ``P_utri.diagonal()``."""

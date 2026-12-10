@@ -8,7 +8,7 @@ import scaly as sc
 
 from ..data import Problem
 from ..kkt import KKT, KKTUpdateOptions
-from ..utils import zeros
+from ..utils import unset, zeros
 from .utils import column, lower_triangular_product
 
 
@@ -38,7 +38,7 @@ class DenseKKT(KKT):
   # since every entry is stored: scaly.linalg.cholesky computes L from kkt_mat in one call.
   L: sc.Expr
 
-  AT_A: sc.Expr | None  # lower triangle of AT A
+  AT_A: sc.Expr  # lower triangle of AT A
   W_delta_inv_G: sc.Expr
   work_z: sc.Expr  # working variable
 
@@ -60,7 +60,7 @@ class DenseKKT(KKT):
     self.L = sc.const(np.zeros((n, n)))
 
     # only the lower triangle, the part the factorization reads. Without equalities PIQP leaves it unallocated.
-    self.AT_A = lower_triangular_product(data.AT, data.AT.T) if p > 0 else None
+    self.AT_A = lower_triangular_product(data.AT, data.AT.T) if p > 0 else unset()
 
   def update_data(self, data: Problem, options: KKTUpdateOptions) -> None:
     """PIQP's ``update_data``: ``AT_A`` again when ``A`` changed. The other matrices are read from ``data`` when the KKT matrix is built."""

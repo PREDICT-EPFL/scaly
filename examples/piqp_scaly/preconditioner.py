@@ -15,7 +15,7 @@ import scaly as sc
 
 from .data import Problem
 from .results import Result
-from .utils import F64, index, inf_norm, loop, set_head
+from .utils import F64, index, inf_norm, loop, set_head, unset
 
 # PIQP's bounds on a scaling factor, MIN_SCALING and MAX_SCALING.
 _MIN_SCALING = 1e-4
@@ -30,13 +30,13 @@ class RuizEquilibration:
   p: int = 0
   m: int = 0
 
-  c: sc.Expr | None = None
-  delta: sc.Expr | None = None
-  delta_b: sc.Expr | None = None
+  c: sc.Expr = unset()
+  delta: sc.Expr = unset()
+  delta_b: sc.Expr = unset()
 
-  c_inv: sc.Expr | None = None
-  delta_inv: sc.Expr | None = None
-  delta_b_inv: sc.Expr | None = None
+  c_inv: sc.Expr = unset()
+  delta_inv: sc.Expr = unset()
+  delta_b_inv: sc.Expr = unset()
 
   # ------------------ supplied by the backend ------------------
 

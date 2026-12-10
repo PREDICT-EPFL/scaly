@@ -145,6 +145,7 @@ piqp_scaly/
   build.py           build_solver: setup, solve and update as three generated Functions
   backend.py         Backend: the three classes setup builds the solver from
   reference.py       PIQP itself, for comparison: solve (sparse interface) and solve_dense
+  benchmark_problems.py  random multistage QPs (mpc_qp, banded_qp) for the tests and checks
   sparse/            SPARSE: SparseProblem, SparseRuizEquilibration, SparseKKT
   dense/             DENSE: DenseProblem, DenseRuizEquilibration, DenseKKT
   multistage/        SPARSE_MULTISTAGE: SparseProblem, SparseRuizEquilibration, MultistageKKT

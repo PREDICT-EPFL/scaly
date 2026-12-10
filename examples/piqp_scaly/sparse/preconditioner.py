@@ -8,7 +8,7 @@ import scaly as sc
 
 from ..preconditioner import RuizEquilibration
 from ..utils import index
-from .utils import rows_cols
+from .utils import pattern_of, rows_cols
 
 
 class SparseRuizEquilibration(RuizEquilibration):
@@ -54,14 +54,14 @@ class SparseRuizEquilibration(RuizEquilibration):
   @staticmethod
   def scale_matrix(M: sc.Expr, pre: sc.Expr, post: sc.Expr) -> sc.Expr:
     """Entry ``(i, j)`` times ``pre[i] * post[j]``."""
-    if M.type.pattern.nnz == 0:
+    if pattern_of(M).nnz == 0:
       return M
     rows, cols = rows_cols(M)
-    return sc.pack(M.values() * sc.gather(pre, index(rows)) * sc.gather(post, index(cols)), M.type.pattern)
+    return sc.pack(M.values() * sc.gather(pre, index(rows)) * sc.gather(post, index(cols)), pattern_of(M))
 
   @staticmethod
   def scale_values(M: sc.Expr, s: sc.Expr) -> sc.Expr:
     """Over the stored entries only."""
-    if M.type.pattern.nnz == 0:
+    if pattern_of(M).nnz == 0:
       return M
-    return sc.pack(M.values() * s, M.type.pattern)
+    return sc.pack(M.values() * s, pattern_of(M))
