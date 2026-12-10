@@ -196,13 +196,21 @@ def _spilling(n: int = 1100) -> sc.Function:
   """Large float32, int64 and bool temporaries, each read twice in different orders so each owns a slot."""
   perm = np.arange(n)[::-1].copy()
 
+  @sc.function(leaf("a", n, "float32"))
+  def above_threshold(a: sc.Expr) -> sc.Expr:
+    return (a > 0.25).block()
+
+  @sc.function(leaf("a", n, "float32"))
+  def total(a: sc.Expr) -> sc.Expr:
+    return a.sum().block()
+
   @sc.function(sc.group(leaf("x", n, "float32"), leaf("i", n, "int64")), outputs=sc.group(sc.arg("y"), sc.arg("k"), sc.arg("c")), name="typed_spill")
   def fn(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
     x, i = inputs
     a, j = x.sin(), (i * 3) // 7
-    m = a > 0.25
+    m = above_threshold(a)
     count = sc.cast(m, "int32")
-    return a.sum() + a.gather(perm).sum(), j.sum() + j.gather(perm).sum(), count.sum() + sc.cast(m.gather(perm), "int32").sum()
+    return total(a) + a.gather(perm).sum(), j.sum() + j.gather(perm).sum(), count.sum() + sc.cast(m.gather(perm), "int32").sum()
 
   return fn
 
@@ -260,9 +268,13 @@ def _siblings() -> sc.Function:
     a = x.cos().block()
     return (a * a + a[::-1]).block()
 
+  @sc.function(leaf("i", n, "int64"))
+  def scale(i: sc.Expr) -> sc.Expr:
+    return (i * 5).block()
+
   @sc.function(leaf("i", n, "int64"), outputs=sc.arg("j"), name="int_stage")
   def int_stage(i: sc.Expr) -> sc.Expr:
-    a = (i * 5).block()
+    a = scale(i)
     return (a // 3 + a[::-1]).block()
 
   @sc.function(sc.group(leaf("x", n, "float32"), leaf("i", n, "int64")), outputs=sc.group(sc.arg("y"), sc.arg("j")), name="typed_siblings")

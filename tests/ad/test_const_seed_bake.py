@@ -9,8 +9,6 @@ from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
 import scaly as sc
 from scaly.ir.expr import is_map, ExprOp, topo
-from scaly.ir.program import ProgramNode
-from scaly.passes.range import lower_function
 
 TILES = [
   np.eye(3),
@@ -38,10 +36,6 @@ def _seeds(pattern: list[int]) -> np.ndarray:
   for it, tile in enumerate(pattern):
     seeds[:, 3 * it : 3 * it + 3] = TILES[tile]
   return seeds
-
-
-def _callee_params(prog: ProgramNode) -> list[str]:
-  return [str(a.attrs["name"]) for proc in prog.args[:-1] for a in proc.args[: proc.attrs["param_count"]]]
 
 
 @pytest.mark.parametrize(
@@ -89,11 +83,9 @@ def test_constant_seed_tiles(pattern: list[int], baked: bool) -> None:
   permutation = [2, 0, 1]
   np.testing.assert_allclose(runtime((zv, seeds[permutation])), expected[permutation], rtol=1e-12, atol=1e-12)
 
-  observed = {}
-  lower_function(fn, observe=lambda name, program: observed.__setitem__(name, program))
-  params = _callee_params(observed["pass:scalarize"])
-  has_seed_input = any(name.startswith("fwd_") and "_" not in name[4:] for name in params)
-  has_gather = any(n.op == ExprOp.GATHER for n in topo([structural]))
+  nodes = topo([structural])
+  has_seed_input = any(name.startswith("fwd:") for n in nodes if is_map(n) for name in n.attrs["callee"].input_names)
+  has_gather = any(n.op == ExprOp.GATHER for n in nodes)
   assert has_seed_input is (not baked)
   assert has_gather is (not baked)
 

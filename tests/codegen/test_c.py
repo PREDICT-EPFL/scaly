@@ -89,10 +89,14 @@ def test_c_source_executes_scalar_subset_through_universal_abi(tmp_path) -> None
 def test_entry_refuses_a_null_workspace_it_needs(tmp_path) -> None:
   cc = c_compiler()
 
+  @sc.function(sc.arg("A", (40, 40)), sc.arg("B", (40, 40)))
+  def product(A: sc.Expr, B: sc.Expr) -> sc.Expr:
+    return (A @ B).block()
+
   @sc.function(sc.group(sc.arg("A", (40, 40)), sc.arg("B", (40, 40))), outputs=sc.arg("out0"), name="spilled")
   def f(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
     A, B = inputs
-    return ((A @ B) + (B @ A)).sum()
+    return (product(A, B) + product(B, A)).sum()
 
   from scaly.codegen import render_c_module
 

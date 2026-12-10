@@ -205,7 +205,7 @@ def test_sparse_binary_regions_match_numpy_differences(operation):
   np.testing.assert_allclose(sc.gradient(loss)(v), reference.sum(axis=0), rtol=1e-7, atol=1e-7)
 
 
-def test_sparse_multiseeds_keep_one_pattern_and_one_index_table():
+def test_sparse_multiseeds_keep_one_pattern_and_no_index_table():
   pattern = CanonicalPattern((4, 5), (0, 0, 1, 2, 2, 2, 3, 3, 3), (0, 3, 1, 0, 2, 4, 1, 2, 4))
   nseed = 5
   leaf = sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csr")
@@ -221,10 +221,7 @@ def test_sparse_multiseeds_keep_one_pattern_and_one_index_table():
   b = np.arange(1.0, 6.0)
   expected = np.stack([sparse.coo_array((values, (pattern.rows, pattern.cols)), shape=pattern.shape) @ b for values in seed_values])
   np.testing.assert_allclose(fn(np.ones(pattern.nnz), seed_values, b), expected, atol=1e-12)
-  seen = {}
-  lower_function(fn, observe=seen.__setitem__)
-  tables = [n for n in walk_program(seen["lowered"]) if n.op == ProgramOp.BUFFER and np.array_equal(n.attrs.get("values", ()), pattern.cols)]
-  assert len(tables) == 1
+  assert not any(n.op == ProgramOp.BUFFER and n.attrs.get("index_table") for n in walk_program(lower_function(fn)))
 
 
 @pytest.mark.parametrize("operation", ["matmul", "gather", "scatter"])

@@ -7,17 +7,15 @@ import re
 import numpy as np
 import pytest
 
+from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
 import scaly as sc
 from scaly.ad.forward import jvp, jvp_many
 from scaly.ad.reverse import vjp
-from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.expr import is_map, topo
+from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import Lowering
-from scaly.passes.range import lower_function
-
-
-def _callees(prog: ProgramNode) -> list[ProgramNode]:
-  return list(prog.args[:-1])
+from scaly.passes.range import lower_function, main_proc
 
 
 @pytest.mark.parametrize("hint", ["scalar", "block"])
@@ -42,18 +40,13 @@ def test_derived_procs_inherit_stage_hint(hint: Lowering) -> None:
       jvp(mapped, z, seed),
     )
 
-  # Read before ``fuse_ranges``, which inlines scalarized callees into their mapped ranges.
-  seen: dict[str, ProgramNode] = {}
-  lower_function(fn, observe=seen.__setitem__)
-  callees = _callees(seen["pass:scalarize"])
-  names = [str(proc.attrs["name"]) for proc in callees]
+  callees = {node.attrs["callee"] for node in topo(as_concrete(fn).outputs) if is_map(node)}
+  names = [callee.name for callee in callees]
   helper = "[0-9a-f]{10}"
   assert sorted(re.sub(helper, "#", n) for n in names) == ["hint_stage_adj_#", "hint_stage_adj_#_fwd_#", "hint_stage_fwd_#", "hint_stage_fwd_#"]
-  assert all(proc.attrs["lowering"] == hint for proc in callees)
-  assert all(bool(proc.attrs.get("scalarized")) is (hint == "scalar") for proc in callees)
+  assert all(callee._effective_lowering == hint for callee in callees)
+  procs = [main_proc(lower_function(callee)) for callee in callees]
+  assert all(any(node.op == ProgramOp.FOR for node in walk_program(proc)) is (hint == "block") for proc in procs)
   assert not [
-    (proc.attrs["name"], node)
-    for proc in callees
-    for node in walk_program(proc)
-    if node.op == ProgramOp.RANGE and node.attrs["name"].startswith("c_")
+    (proc.attrs["name"], node) for proc in procs for node in walk_program(proc) if node.op == ProgramOp.RANGE and node.attrs["name"].startswith("c_")
   ]

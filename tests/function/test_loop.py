@@ -770,7 +770,6 @@ def test_sparse_carries_and_outputs(layout: str) -> None:
   from scipy import sparse
 
   from scaly.ir.types import CanonicalPattern
-  from scaly.codegen.jit import JitUnavailable
 
   pattern = CanonicalPattern((3, 3), (0, 1, 2, 2), (0, 1, 0, 2))
   t = sc.TensorType((3, 3), pattern=pattern)
@@ -807,8 +806,7 @@ def test_sparse_carries_and_outputs(layout: str) -> None:
   def csc_roll(a0):
     return sc.to_dense(sc.scan(csc_step, a0, length=2)[0])
 
-  with pytest.raises(JitUnavailable, match="canonical sparse layout"):
-    csc_roll(sparse.csr_array(a0))
+  np.testing.assert_array_equal(csc_roll(sparse.csr_array(a0)), a0 * 0.25)
 
 
 def test_sparse_layouts_at_every_boundary() -> None:

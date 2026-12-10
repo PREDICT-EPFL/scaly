@@ -30,9 +30,13 @@ def test_zero_frame_budget_spills_bool_mask_with_float32_leaves(tmp_path) -> Non
   n = 4096
   x_type = sc.TensorType((n,), dtype=sc.dtypes.float32)
 
+  @sc.function(sc.arg("x", x_type))
+  def positive(x: sc.Expr) -> sc.Expr:
+    return (x > 0).block()
+
   @sc.function(sc.arg("x", x_type), outputs=sc.arg("y"))
   def masked(x: sc.Expr) -> sc.Expr:
-    mask = (x > 0).block()
+    mask = positive(x)
     return sc.where(mask, x, -x) + sc.where(mask[::-1], x, -x)
 
   module = write_module(masked, tmp_path, frame_budget=0)

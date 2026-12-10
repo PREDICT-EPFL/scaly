@@ -15,6 +15,9 @@ import numpy as np
 import pytest
 from scaly.codegen import render_c_module
 from scaly.codegen.toolchain import find_c_compiler
+from scaly.ir import program as p
+from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.passes.range import lower_function
 
 from benchmarks.harness import constant_tables, gbench, object_bytes, object_constant_symbols, vector_symbols
 from benchmarks.harness.correctness import check_dense_reference, write_samples
@@ -262,14 +265,24 @@ def test_dispatch_metrics_follow_hoisted_callees_and_exclude_the_prologue(stages
     z, weights = inputs
     return _mapped_call(stage, stages, [(z, 0, 3), (weights, 0, 0)])
 
-  assert any(proc.attrs.get("hoisted_from") == stage.name for proc in render_c_module(mapped, vector_width=1).program.args)
-  program = render_c_module(mapped).program
-  assert _dispatch_metrics(mapped.instantiate(), program) == (stages, 3 if stages == 1 else 24, 21)
+  program = render_c_module(mapped, vector_width=1).program
+  (dispatch,) = [node for node in walk_program(program) if node.op == ProgramOp.FOR and node.args[0].attrs.get("mapped")]
+  assert any(node.op == ProgramOp.EXP for node in walk_program(program))
+  assert not any(node.op == ProgramOp.EXP for node in walk_program(dispatch))
+  assert _dispatch_metrics(mapped.instantiate(), program) == (stages, 0, 21)
+
+
+def _retained_dispatch(mapped: sc.Function, stage: ProgramNode, width: int, *indices: ProgramNode) -> ProgramNode:
+  z = p.buffer("z", sc.dtypes.float64, (4 * width,))
+  y = p.buffer("y", sc.dtypes.float64, (4 * width,))
+  offset = p.mul(p.var("i"), p.const_int(width))
+  call = p.call(stage.attrs["name"], [p.view(z, [offset]), p.view(y, [offset])])
+  call = ProgramNode(call.op, call.args, {**call.attrs, "n_in": 1, "n_out": 1}, dtype=call.dtype)
+  dispatch = p.for_(p.range_("i", 0, 4), [*indices, call])
+  return p.program([stage, p.proc(mapped.name, [z, y], [dispatch])])
 
 
 def test_dispatch_metrics_allow_scheduled_indices_before_a_mapped_call() -> None:
-  from scaly.ir.program import ProgramNode, ProgramOp, const_int
-
   @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="metric_scheduled_stage")
   def stage(x: sc.Expr) -> sc.Expr:
     return (2.0 * x + x.sin()).block()
@@ -278,18 +291,9 @@ def test_dispatch_metrics_allow_scheduled_indices_before_a_mapped_call() -> None
   def mapped(z: sc.Expr) -> sc.Expr:
     return _mapped_call(stage, 4, [(z, 0, 2)])
 
-  program = render_c_module(mapped, vector_width=1).program
-  proc_count = int(program.attrs["proc_count"])
-  procs = list(program.args[:proc_count])
-  root = procs[-1]
-  param_count = int(root.attrs["param_count"])
-  body = list(root.args[param_count:])
-  loop_index = next(i for i, stmt in enumerate(body) if stmt.op == ProgramOp.FOR and stmt.args[-1].op == ProgramOp.CALL)
-  loop = body[loop_index]
-  scheduled = ProgramNode(ProgramOp.ASSIGN, (const_int(0),), {"target": "v0", "declare": True}, dtype=const_int(0).dtype)
-  body[loop_index] = ProgramNode(loop.op, (loop.args[0], scheduled, *loop.args[1:]), {**loop.attrs, "body_len": 2}, dtype=loop.dtype)
-  changed_root = ProgramNode(root.op, (*root.args[:param_count], *body), root.attrs, dtype=root.dtype)
-  changed = ProgramNode(program.op, (*procs[:-1], changed_root, *program.args[proc_count:]), program.attrs, dtype=program.dtype)
+  proc = lower_function(stage).args[-1]
+  scheduled = p.assign("v0", p.const_int(0), declare=True)
+  changed = _retained_dispatch(mapped, proc, 2, scheduled)
   assert _dispatch_metrics(mapped.instantiate(), changed) == (4, 0, 6)
 
 
@@ -325,23 +329,22 @@ def test_dispatch_metrics_count_shared_scalar_arithmetic_once() -> None:
 
 
 def test_store_pairs_preserve_dispatch_arithmetic() -> None:
-  from scaly.ir.program import ProgramOp, walk_program
-  from scaly.passes.range import lower_function
-
   @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="metric_pair_stage")
   def stage(x: sc.Expr) -> sc.Expr:
     return (x * x).scalar()
 
   @sc.function(sc.arg("z", 12), outputs=sc.arg("y"), name="metric_pair_map")
   def mapped(z: sc.Expr) -> sc.Expr:
-    return _mapped_call(stage, 4, [(z, 0, 3)]).sum()
+    return _mapped_call(stage, 4, [(z, 0, 3)])
 
   stages = {}
-  lower_function(mapped, observe=lambda name, program: stages.__setitem__(name, program))
+  lower_function(stage, observe=stages.__setitem__, vector_width=1)
   before, paired, prepared = (stages[name] for name in ("pass:pack_workspace", "pass:coalesce_stores", "pass:prepare_scalar"))
   assert not any(node.op == ProgramOp.STORE_PAIR for node in walk_program(before))
   assert any(node.op == ProgramOp.STORE_PAIR for node in walk_program(paired))
-  assert [_dispatch_metrics(mapped.instantiate(), program) for program in (before, paired, prepared)] == [(4, 0, 3)] * 3
+  assert [_dispatch_metrics(mapped.instantiate(), _retained_dispatch(mapped, program.args[-1], 3)) for program in (before, paired, prepared)] == [
+    (4, 0, 3)
+  ] * 3
 
 
 def test_dispatch_metrics_handle_unit_and_mixed_trip_counts() -> None:
@@ -358,9 +361,7 @@ def test_dispatch_metrics_handle_unit_and_mixed_trip_counts() -> None:
     return sc.concat([_mapped_call(stage, 2, [(z, 0, 1)]), _mapped_call(stage, 3, [(z, 2, 1)])])
 
   assert _dispatch_metrics(unit.instantiate(), render_c_module(unit).program) == (1, 0, 1)
-  # Fusion shares the first two trips, then peels the third square. The repeated
-  # range therefore contains two squares, or the heavy expression and one square.
-  assert _dispatch_metrics(mixed.instantiate(), render_c_module(mixed).program) == (2, 0, 2)
+  assert _dispatch_metrics(mixed.instantiate(), render_c_module(mixed).program) == (3, 0, 1)
 
   @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="metric_heavy_stage")
   def heavy(x: sc.Expr) -> sc.Expr:
@@ -370,7 +371,7 @@ def test_dispatch_metrics_handle_unit_and_mixed_trip_counts() -> None:
   def weighted(z: sc.Expr) -> sc.Expr:
     return sc.concat([_mapped_call(heavy, 2, [(z, 0, 1)]), _mapped_call(stage, 3, [(z, 2, 1)])])
 
-  assert _dispatch_metrics(weighted.instantiate(), render_c_module(weighted).program) == (2, 0, 5)
+  assert _dispatch_metrics(weighted.instantiate(), render_c_module(weighted).program) == (2, 0, 4)
 
 
 def test_unit_dispatch_excludes_an_unmapped_top_level_call() -> None:
@@ -833,5 +834,5 @@ def test_dispatch_workspace_counts_promoted_lane_scratch():
   def mapped(z: sc.Expr) -> sc.Expr:
     return sc.vmap(stage, 5)(z).ravel()
 
-  assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped, vector_width=1).program) == (5, 21, 81)
-  assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped, vector_width=2).program) == (5, 42, 81)
+  assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped, vector_width=1).program) == (5, 0, 81)
+  assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped, vector_width=2).program) == (5, 18, 81)

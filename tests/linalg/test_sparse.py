@@ -29,6 +29,7 @@ from scaly.linalg.sparse import _factorization
 from scaly.linalg.symbolic import ORDERINGS, Ordering
 from scaly.passes.range import lower_function
 
+from .test_dense import _in_place_loop_counts
 from .test_entry import _runs
 from .test_symbolic import _arrow, _banded, _multistage, _random
 
@@ -379,8 +380,6 @@ def test_ordering_applies_to_sparse_matrices_only() -> None:
 def test_every_loop_updates_its_carries_in_place(assume: str, kind: str, monkeypatch) -> None:
   """The loop structure of a left-looking factorization: one step per column that loads the column,
   updates it from the earlier ones and stores it, every carry in place, so no step copies a vector."""
-  # The table-driven solve loops of a small pattern unroll; a zero budget keeps the loops this checks.
-  monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=0))
   a = _values(PATTERNS["block-tridiagonal"](), np.random.default_rng(11))
   n = a.shape[0]
 
@@ -388,22 +387,8 @@ def test_every_loop_updates_its_carries_in_place(assume: str, kind: str, monkeyp
   def solve(K, b):
     return linalg.solve(K, b, assume=assume)[0]
 
-  loops = {
-    "sparse_factor_load",
-    f"sparse_{kind}_update",
-    "sparse_factor_axpy",
-    "sparse_factor_store",
-    f"sparse_{kind}_column",
-    "sparse_solve_axpy",
-    f"sparse_{kind}_row_dot",
-    f"sparse_{kind}_row_axpy",
-  }
-  assert set(re.findall(r"static inline void (sparse_\w+?)_\d\w*?_inplace\w*_raw\(", render_c_source(solve))) == loops
-  # Inside the procedures of those loops, no buffer holds more than one value: nothing is copied.
-  for proc in lower_function(solve).args:
-    if proc.op == ProgramOp.PROC and proc.attrs["name"].startswith(tuple(loops)):
-      private = [node for node in walk_program(proc) if node.op == ProgramOp.BUFFER and node.attrs.get("address_space") == "private"]
-      assert all(int(np.prod(node.attrs["shape"])) <= 2 for node in private), proc.attrs["name"]
+  loops = {f"solve_{assume}_sparse": 8}
+  assert _in_place_loop_counts(solve, monkeypatch, loops, scratch_limit=2) == loops, kind
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
@@ -537,22 +522,30 @@ def test_triangular_solves_with_one_factor_share_one_kernel() -> None:
 @pytest.mark.parametrize(("lower", "trans"), [(True, False), (True, True), (False, False), (False, True)])
 def test_triangular_solves_read_the_matrix_where_it_is_stored(lower: bool, trans: bool, monkeypatch) -> None:
   """The row sweeps take ``T``'s values in Scaly's row-major order as they are: no step copies them into another order first."""
-  monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=0))
+  monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=0, scalarize_budget=0))
   m = _values(PATTERNS["random"](), np.random.default_rng(26))
-  m = np.tril(m) if lower else np.triu(m)
+  if not lower:
+    m = m.T
   n = m.shape[0]
 
-  @sc.function(sc.arg("T", _sparse_type(m)), sc.arg("b", n), outputs=sc.arg("x", n))
+  @sc.function(sc.arg("T", _sparse_type(m), layout="csr"), sc.arg("b", n), outputs=sc.arg("x", n))
   def run(T, b):
     return linalg.solve_triangular(T, b, lower=lower, trans=trans, unit_diagonal=True)
 
-  source = render_c_source(run)
-  sweep = "row_axpy" if trans else "row_dot"
-  forwards = re.compile(r"static inline void \w+\([^)]*\) \{\n  \w+_raw\([^)]*\);\n\}")
-  bodies = re.findall(r"^static inline void sparse_solve_triangular_\w+_raw\(.*?^}$", source, re.M | re.S)
-  (body,) = [body for body in bodies if not forwards.fullmatch(body)]
-  assert re.search(rf"sparse_ldl_{sweep}_\w+_raw\(\w+, \w+, T,", body), "the sweep reads T itself"
-  assert "SCALY_W_f64" not in body and "T[" not in body, "no workspace and no read of T outside the sweep"
+  def reads_T(node):
+    return {n for n in walk_program(node) if n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "T"}
+
+  program = lower_function(run, vector_width=1)
+  sweep = next(
+    stmt
+    for proc in program.args
+    if proc.attrs["name"].startswith("sparse_solve_triangular_")
+    for stmt in proc.args[proc.attrs["param_count"] :]
+    if stmt.op == ProgramOp.FOR and stmt.args[0].attrs.get("carried")
+  )
+  loads = reads_T(sweep)
+  assert loads and loads == reads_T(program), "the sweep reads T directly and no step reorders its values"
+  assert program.args[-1].attrs["sz_w"] == 0
 
 
 @pytest.mark.parametrize("kind", ["cholesky", "ldl"])

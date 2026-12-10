@@ -448,8 +448,11 @@ def test_hoisted_solver_oracles_compile_and_run(isolated_cache: Path, nested: bo
     fun = cast(sc.Function, solver.function)
   module = render_c_module(fun, vector_width=1)
   source = "\n".join(text for library in module._libraries for _, text in library.sources)
-  assert "_hoisted" in source
-  assert "oracle_stage" in source
+  for oracle in ("base", "grad"):
+    body = source.split(f"void hoisted_oracle_solver_{oracle}_raw(", 1)[1].split("\n}", 1)[0]
+    prologue, dispatch = body.split("for (long long ", 1)
+    assert prologue.count("exp(param[0])") == 1
+    assert "exp(" not in dispatch
   pv = np.array([0.2])
   result = fun(pv) if nested else solver(pv)[0]
   np.testing.assert_allclose(result, np.full(3, np.exp(pv[0])), atol=1e-7)

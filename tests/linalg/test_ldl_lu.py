@@ -4,22 +4,16 @@ expressions."""
 
 from __future__ import annotations
 
-import re
-
-from functools import partial
-
 import numpy as np
 import pytest
 import scipy.linalg
 
 import scaly as sc
 from scaly import linalg
-from scaly.codegen import render_c_source
-import scaly.passes.range as range_ir
 from scaly.function.model import as_concrete
 from scaly.ir.expr import ExprOp, topo
 
-from .test_dense import EPS, N, STATUS, _check_derivatives, _cost
+from .test_dense import EPS, N, STATUS, _check_derivatives, _cost, _in_place_loop_counts
 
 
 def _quasi_definite(rng: np.random.Generator) -> np.ndarray:
@@ -296,16 +290,13 @@ def test_a_value_and_its_gradient_share_one_factorization(assume, factor) -> Non
 @pytest.mark.parametrize(
   ("assume", "loops"),
   [
-    ("sym", {"ldl_column", "solve_triangular_lnu_row", "solve_triangular_ltu_row"}),
-    ("gen", {"lu_column", "lu_row", "solve_triangular_lnu_row", "solve_triangular_unn_row"}),
+    ("sym", {"ldl": 2, "solve_triangular_lnu": 1, "solve_triangular_ltu": 1}),
+    ("gen", {"lu": 2, "solve_triangular_lnu": 1, "solve_triangular_unn": 1}),
   ],
 )
 def test_the_primal_loops_update_their_carries_in_place(assume, loops, monkeypatch) -> None:
-  # Small factorizations unroll; a zero budget keeps the loops whose carries this checks.
-  monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=0))
-
   @sc.function(sc.arg("K", (N, N)), sc.arg("b", N), outputs=sc.arg("x", N))
   def solve(K, b):
     return linalg.solve(K, b, assume=assume)[0]
 
-  assert set(re.findall(r"(\w+?)_\d+x?\d*\w*?_inplace\w*_raw\(", render_c_source(solve))) == loops
+  assert _in_place_loop_counts(solve, monkeypatch, loops) == loops

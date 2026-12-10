@@ -219,7 +219,7 @@ def test_solver_bridge_compiles_with_typed_where_scratch(tmp_path: Path) -> None
 
   @sc.problem(vars=sc.arg("x", ()), params=sc.arg("p", 1030))
   def tracking(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
-    mask = (p > 0).block()
+    mask = (p.sin() > 0).block()
     target = (sc.where(mask, p, -p) + sc.where(mask[::-1], p, -p)).sum()
     return sc.ProblemSpec(minimize=0.5 * x * x - x * target)
 

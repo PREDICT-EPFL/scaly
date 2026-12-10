@@ -1,17 +1,20 @@
 """Carried recurrences and early-exit trip counts agree with a NumPy loop after every pass."""
 
 import ctypes
+import re
 import subprocess
 
 import numpy as np
 import pytest
 
+import scaly as sc
 from scaly.codegen.c import _includes, _render_raw_callee
 from scaly.ir import program as p
-from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.program_spec import verify_program
 from scaly.ir.types import dtypes
-from scaly.passes.program import optimize_program
+from scaly.function.sugar import _loop
+from scaly.passes.range import lower_function
 from tests.compilers import c_compiler
 
 
@@ -50,18 +53,21 @@ def test_nested_exit_variable_shadows_the_outer_loop_index(tmp_path, outer_exit)
 @pytest.mark.parametrize("dynamic", [False, True])
 @pytest.mark.parametrize("length,stop_at", [(0, 0), (1, 1), (6, 3), (6, 6)])
 def test_carried_recurrence_and_trip_count_match_numpy(tmp_path, dialect, lanes, reciprocal, dynamic, length, stop_at):
-  flags = p.buffer("flags", dtypes.bool_, (max(1, length),))
-  trip = p.buffer("trip", dtypes.int64, (1,))
-  out = p.buffer("out", dtypes.float64, (1,))
-  count = p.buffer("count", dtypes.int64, (1,))
-  at = lambda buf: p.view(buf, [p.const_int(0)])
-  loop = p.for_(
-    p.range_("i", 0, p.load(at(trip)) if dynamic else length, carried=True),
-    [p.block(p.break_if(p.load(p.view(flags, [p.var("i")])))), p.store(at(out), p.add(p.div(p.load(at(out)), p.const_float(2)), p.const_float(1)))],
-    exit_var=True,
-  )
-  raw = p.proc("recurrence", [flags, trip, out, count], [p.store(at(out), p.const_float(0)), loop, p.store(at(count), p.var("i"))])
-  raw = ProgramNode(raw.op, raw.args, {**raw.attrs, "input_count": 2, "lowering": "scalar", "scalarize_mode": "procedure"}, dtype=raw.dtype)
+  flags_type = sc.TensorType((max(1, length),), dtypes.bool_)
+  index_type = sc.TensorType((), dtypes.int64)
+
+  @sc.function(sc.arg("c", ()), sc.arg("i", index_type), sc.arg("flags", flags_type))
+  def step(c, i, flags):
+    return c / 2 + 1
+
+  @sc.function(sc.arg("c", ()), sc.arg("i", index_type), sc.arg("flags", flags_type))
+  def more(c, i, flags):
+    return ~sc.gather(flags, i)
+
+  @sc.function(sc.arg("flags", flags_type), sc.arg("trip", index_type), outputs=sc.group(sc.arg("out"), sc.arg("count")))
+  def recurrence(flags, trip):
+    out, _, count = _loop(step, more, sc.const(0.0), (sc.broadcast(flags),), length, trip if dynamic else None, True, False, "scan", ())
+    return out, count
 
   def observe(_name, stage):
     verify_program(stage)
@@ -69,10 +75,10 @@ def test_carried_recurrence_and_trip_count_match_numpy(tmp_path, dialect, lanes,
     assert len(kept) == 1 and kept[0].attrs["exit_var"] is True
     assert any(n.op == ProgramOp.BREAK_IF for n in walk_program(kept[0]))
 
-  prog = optimize_program(p.program([raw]), observe=observe, vector_width=lanes, reciprocal=reciprocal)
+  prog = lower_function(recurrence, observe=observe, vector_width=lanes, reciprocal=reciprocal)
   source = "\n".join([*_includes(dialect=dialect, prog=prog), *_render_raw_callee(prog.args[0], dialect=dialect)])
-  assert "long long i = 0;\n  for (i = 0;" in source
-  assert "if (flags[i]) break;" in source
+  assert re.search(r"long long (\w+) = 0;\n  for \(\1 = 0;", source)
+  assert re.search(r"if \(.*\) break;", source)
   path, library = tmp_path / "recurrence.c", tmp_path / "recurrence.so"
   path.write_text(source + "\nvoid run(uint8_t *flags, int64_t *trip, double *out, int64_t *count) { recurrence_raw(flags, trip, out, count); }\n")
   subprocess.run(
