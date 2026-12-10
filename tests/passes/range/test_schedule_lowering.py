@@ -7,7 +7,7 @@ import scaly as sc
 from scaly.function.sugar import _mapped_call
 from scaly.ir import program as p
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
-from scaly.passes.lowering import lower_function, main_proc
+from scaly.passes.range import lower_function, main_proc
 
 
 def _function(shapes, body, lowering="block"):

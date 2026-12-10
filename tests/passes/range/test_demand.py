@@ -7,17 +7,14 @@ from collections.abc import Callable
 
 import numpy as np
 import pytest
-from scipy import sparse
 
 import scaly as sc
 from scaly.ad.reverse import vjp
 from scaly.ir.expr import _scatter_zero
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
-from scaly.ir.text import format_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.lowering import ctx, lower_function
 from scaly.passes.program._common import trip_count
-from tests.passes.lowering.test_fusion import _function, _lowered, _privates, needs_cc
+from tests.passes.range.test_fusion import _function, _lowered, _privates, needs_cc
 
 _INDEX = {
   ProgramOp.ADD: lambda a, b: a + b,
@@ -218,34 +215,6 @@ def _sampled_adjoint() -> tuple[sc.Function, CanonicalPattern]:
     return sc.values(vjp((a @ x,), (a,), (ybar,))[0]).block()
 
   return fn, pattern
-
-
-@needs_cc
-def test_the_sampled_adjoint_is_the_product_at_its_demanded_entries(monkeypatch) -> None:
-  """#46's sampled adjoint computes a product only at a pattern's entries, which demand now does for
-  any product: a dense product gathered along one column computes that column, and of its stored
-  right operand only that column. The sampled kernel is lowered as before, demand or not."""
-  shapes = ((4, 3), (3, 5))
-  column = _function("column", shapes, lambda a, b: sc.gather(a.sin() @ b.cos(), np.array([2, 7, 12, 17])))
-  _check(column, shapes, lambda a, b: (np.sin(a) @ np.cos(b))[:, 2])
-  proc = _lowered_checked(column)
-  assert (_flops(proc, ProgramOp.MUL), _flops(proc, ProgramOp.SIN), _flops(proc, ProgramOp.COS)) == (4 * 3, 12, 3)
-  fn, pattern = _sampled_adjoint()
-  rng = np.random.default_rng(46)
-  a, x, ybar = (
-    sparse.coo_array((rng.normal(size=pattern.nnz), (pattern.rows, pattern.cols)), shape=pattern.shape),
-    rng.normal(size=(5, 7)),
-    rng.normal(size=(6, 7)),
-  )
-  np.testing.assert_allclose(fn(a, x, ybar), np.einsum("pk,pk->p", ybar[list(pattern.rows)], x[list(pattern.cols)]), rtol=1e-13)
-  programs = []
-  for demand in (True, False):
-    if not demand:
-      monkeypatch.setattr(ctx, "plan_demand", lambda *args, **kwargs: {})
-    seen: dict[str, ProgramNode] = {}
-    lower_function(fn, observe=seen.__setitem__)
-    programs.append(format_program(seen["lowered"]))
-  assert programs[0] == programs[1]
 
 
 def _copies(x: sc.Expr) -> dict[str, sc.Expr]:

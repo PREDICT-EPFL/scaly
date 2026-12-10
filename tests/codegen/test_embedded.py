@@ -80,7 +80,7 @@ def test_embedded_values_and_jacobian_match_numpy() -> None:
 def test_cortex_m_oracle_has_only_libm_symbols(tmp_path, cpu) -> None:
   if sys.platform != "linux" or not all(shutil.which(tool) for tool in ("zig", "nm", "size", "readelf")):
     pytest.skip("the Cortex-M check needs Linux, Zig and GNU binutils")
-  module = write_module(oracle, tmp_path, dialect="c", lanes=1, frame_budget=0)
+  module = write_module(oracle, tmp_path, dialect="c", vector_width=1, frame_budget=0)
   assert module.workspace_size > 0
   assert "void embedded_oracle(const embedded_oracle_zs_t* zs, embedded_oracle_residuals_t* residuals," in module.header
   assert "embedded_oracle_workspace_t* w);" in module.header
@@ -104,7 +104,7 @@ def test_cortex_m_oracle_has_only_libm_symbols(tmp_path, cpu) -> None:
   def diagnostic(x: sc.Expr) -> sc.Expr:
     return sc.where(sc.print("positive={}", x > 0.0), x, -x)
 
-  printed = write_module(diagnostic, tmp_path, dialect="c", lanes=1, frame_budget=0)
+  printed = write_module(diagnostic, tmp_path, dialect="c", vector_width=1, frame_budget=0)
   assert "SCALY_PRINTF(" in printed.source
   print_obj = tmp_path / "diagnostic.o"
   _compile(tmp_path / printed.source_name, print_obj, cpu)
@@ -169,7 +169,7 @@ def test_cortex_m_float32_solve_links_no_double_precision_helper(tmp_path, cpu, 
   if sys.platform != "linux" or not all(shutil.which(tool) for tool in ("zig", "nm")):
     pytest.skip("the Cortex-M check needs Linux, Zig and GNU binutils")
   function = embedded_solve if solve == "dense" else _embedded_sparse_solve(solve.split()[1])
-  module = write_module(function, tmp_path, dialect="c", lanes=1, frame_budget=0)
+  module = write_module(function, tmp_path, dialect="c", vector_width=1, frame_budget=0)
   assert "double" not in module.source
   obj = tmp_path / "solve.o"
   _compile(tmp_path / module.source_name, obj, cpu)

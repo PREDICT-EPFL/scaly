@@ -4,7 +4,7 @@ import numpy as np
 
 import scaly as sc
 from scaly.ir.program import ProgramOp, walk_program
-from tests.passes.lowering.test_fusion import _lowered, _privates, needs_cc
+from tests.passes.range.test_fusion import _lowered, _privates, needs_cc
 
 
 def kkt_assembly():

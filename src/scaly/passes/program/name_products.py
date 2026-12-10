@@ -54,7 +54,7 @@ def _assigned(stmt: ProgramNode) -> set[str]:
 
 
 def _widened(stmt: ProgramNode) -> bool:
-  return any(node.op == ProgramOp.RANGE and "lanes" in node.attrs for node in walk_program(stmt))
+  return any(node.op == ProgramOp.RANGE and "vector_width" in node.attrs for node in walk_program(stmt))
 
 
 def _rewrite(body: tuple[ProgramNode, ...], names: ScalarNameAllocator) -> tuple[ProgramNode, ...]:

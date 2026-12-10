@@ -4,7 +4,7 @@ import scaly as sc
 from scaly.ir import program as p
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import dtypes
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 from scaly.passes.program.name_products import name_products
 
 F64 = dtypes.float64
@@ -82,6 +82,6 @@ def test_the_code_widening_produces_keeps_its_products():
     return sc.vmap(stage, 16)(xs.reshape((16, 2))).ravel()
 
   # lower_function verifies the program the pass returns.
-  prog = lower_function(horizon, lanes=4)
-  widened = [node for node in walk_program(prog) if node.op == ProgramOp.FOR and node.args[0].attrs.get("lanes")]
+  prog = lower_function(horizon, vector_width=4)
+  widened = [node for node in walk_program(prog) if node.op == ProgramOp.FOR and node.args[0].attrs.get("vector_width")]
   assert widened and all(_products(loop) == 2 for loop in widened)

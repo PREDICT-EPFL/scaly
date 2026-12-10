@@ -18,7 +18,7 @@ def _arithmetic(node):
 
 
 @pytest.mark.parametrize("distinct_windows", [False, True])
-def test_mapped_nested_calls_share_a_support_variant(range_ir, distinct_windows):
+def test_mapped_nested_calls_share_a_support_variant(distinct_windows):
   mask = np.zeros((3, 12, 4))
   mask[:, np.arange(12), np.arange(12) % 4] = 1
   if distinct_windows:
@@ -44,7 +44,7 @@ def test_mapped_nested_calls_share_a_support_variant(range_ir, distinct_windows)
   x, d, e = rng.normal(size=(3, 4)), rng.normal(size=(3, 12, 4)), rng.normal(size=(3, 12, 4))
   expected = ((d + e) * mask * (np.cos(x) + x)[:, None, :]).sum(axis=2)
   np.testing.assert_allclose(host(x, d, e), expected, atol=1e-14)
-  program = render_c_module(host, lanes=1).program
+  program = render_c_module(host, vector_width=1).program
   for name in ("support_middle", "support_inner"):
     variants = [proc for proc in program.args if proc.attrs["name"].startswith(name)]
     assert len(variants) == 1
@@ -56,7 +56,7 @@ def test_mapped_nested_calls_share_a_support_variant(range_ir, distinct_windows)
 
 
 @pytest.mark.parametrize("lowering", ["block", "opaque"])
-def test_distinct_supports_keep_separate_variants_and_full_support_keeps_its_symbol(range_ir, lowering):
+def test_distinct_supports_keep_separate_variants_and_full_support_keeps_its_symbol(lowering):
   masks = np.array([[1.0, 0, 0, 0], [0.0, 1, 0, 0]])
 
   @sc.function(sc.arg("x", 4), name="distinct_support_inner")
@@ -69,7 +69,7 @@ def test_distinct_supports_keep_separate_variants_and_full_support_keeps_its_sym
 
   x = np.random.default_rng(225).normal(size=(4, 4))
   np.testing.assert_allclose(host(x), np.sin(x * np.vstack((masks[0], masks[0], masks[1], np.ones(4)))))
-  program = render_c_module(host, lanes=1).program
+  program = render_c_module(host, vector_width=1).program
   procs = [proc for proc in program.args if proc.attrs["name"].startswith("distinct_support_inner")]
   assert len(procs) == 3
   assert sum(proc.attrs["name"] == "distinct_support_inner" for proc in procs) == 1
@@ -79,7 +79,7 @@ def test_distinct_supports_keep_separate_variants_and_full_support_keeps_its_sym
   assert len(set(calls)) == 3
 
 
-def test_call_support_variants_are_bounded_with_a_sound_fallback(range_ir):
+def test_call_support_variants_are_bounded_with_a_sound_fallback():
   masks = ((np.arange(1, 35)[:, None] >> np.arange(6)) & 1).astype(float)
 
   @sc.function(sc.arg("x", 6), name="bounded_support_inner")
@@ -92,13 +92,13 @@ def test_call_support_variants_are_bounded_with_a_sound_fallback(range_ir):
 
   x = np.random.default_rng(225).normal(size=(34, 6))
   np.testing.assert_allclose(host(x), np.sin(x * masks))
-  procs = [proc for proc in render_c_module(host, lanes=1).program.args if proc.attrs["name"].startswith("bounded_support_inner")]
+  procs = [proc for proc in render_c_module(host, vector_width=1).program.args if proc.attrs["name"].startswith("bounded_support_inner")]
   assert len(procs) == 33
   assert sum(proc.attrs["name"].startswith("bounded_support_inner_support") for proc in procs) == 32
 
 
 @pytest.mark.parametrize("kind", ["sum", "max", "min"])
-def test_supported_reductions_include_absent_zeros(range_ir, kind):
+def test_supported_reductions_include_absent_zeros(kind):
   mask = np.array([[0.0, 0, 0, 0], [1.0, 0, 0, 0], [1.0, 1, 1, 1]])
 
   @sc.function(sc.arg("x", (3, 4)), name="reduce_support_inner")
@@ -114,7 +114,7 @@ def test_supported_reductions_include_absent_zeros(range_ir, kind):
 
 
 @pytest.mark.parametrize("kind", ["max", "min"])
-def test_specialized_scalar_sparse_extrema_keep_outer_coordinates(range_ir, kind):
+def test_specialized_scalar_sparse_extrema_keep_outer_coordinates(kind):
   pattern = CanonicalPattern((3, 4), (0, 0, 1, 2), (0, 2, 1, 3))
   mask = np.array([1.0, 0, 1, 1])
   axes = (None, 0, -1, ())

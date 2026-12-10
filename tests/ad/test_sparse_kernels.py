@@ -10,7 +10,7 @@ import scaly as sc
 from scaly.ad.derivatives import finite_difference
 from scaly.ir.types import CanonicalPattern
 from scaly.ir.program import ProgramOp, walk_program
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 from scaly.ad.forward import jvp_many
 from scaly.ad.reverse import vjp
 from scaly.ad.rules import ELEMENTWISE
@@ -248,7 +248,7 @@ def test_sparse_data_jacobian_has_bounded_loop_and_source_growth(operation):
 
     jac = as_concrete(sc.jacobian(fn, wrt="data"))
     jac = jac._replace(outputs=tuple(out.block() for out in jac.outputs))
-    module = render_c_module(jac, lanes=1)
+    module = render_c_module(jac, vector_width=1)
     loop_counts.append(sum(node.op == ProgramOp.FOR for node in walk_program(module.program)))
     assert loop_counts[-1] <= 12
     assert len(module.body.encode()) < 16_000

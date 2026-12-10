@@ -10,7 +10,7 @@ import scaly as sc
 from scaly.ir.range import RangeNode
 from scaly.ir.text import render_range_assembly
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 
 _DIAG = CanonicalPattern((4, 4), (0, 1, 2, 3), (0, 1, 2, 3))
 
@@ -43,7 +43,7 @@ _FUNCTIONS = {
 @pytest.mark.parametrize("word", _FUNCTIONS)
 def test_each_op_and_domain_prints_after_every_verified_pass(word: str) -> None:
   seen: dict[str, Sequence[RangeNode]] = {}
-  lower_function_range(_FUNCTIONS[word](), observe_range=seen.__setitem__)
+  lower_function(_FUNCTIONS[word](), observe_range=seen.__setitem__)
   assert list(seen) == ["rangeify", "inline_stores", "scalarize", "schedule"]
   text = render_range_assembly(seen["rangeify"])
   assert all(w in text for w in word.split())

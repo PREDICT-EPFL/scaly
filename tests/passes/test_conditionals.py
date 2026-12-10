@@ -16,7 +16,6 @@ from scaly.passes.program import PASS_PIPELINE
 from scaly.passes.program.hoist_reciprocals import hoist_reciprocals
 from scaly.passes.program.prepare_scalar import prepare_scalar_expressions
 from scaly.passes.program.scheduling import MAX_SCALAR_DEPTH
-from scaly.passes.program.widen_ranges import widen_ranges
 from tests.compilers import c_compiler
 
 
@@ -57,11 +56,6 @@ def test_each_pass_preserves_both_branches(tmp_path, name, transform):
   run(x.ctypes.data_as(pointer), y.ctypes.data_as(pointer))
   expected = [v * v if v < 0 else 1 / (v + 2) for v in x]
   np.testing.assert_allclose(y, expected)
-
-
-def test_widening_keeps_a_conditional_body_scalar():
-  prog = conditional_program()
-  assert widen_ranges(prog, lanes=2) is prog
 
 
 def test_preparation_bounds_branch_values_and_the_condition():

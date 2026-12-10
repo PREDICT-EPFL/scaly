@@ -108,7 +108,7 @@ def test_specializations_generate_distinct_procedures() -> None:
   def host(x: sc.Expr) -> sc.Expr:
     return square(x[:2]).sum() + square(x[2:]).sum()
 
-  source = render_c_source(host, lanes=1)
+  source = render_c_source(host, vector_width=1)
   assert all(instance.name in source for instance in square.instances.values())
   np.testing.assert_array_equal(host(np.arange(5.0)), 30.0)
   with pytest.raises(TypeError, match="shape holes"):

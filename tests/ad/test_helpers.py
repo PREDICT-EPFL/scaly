@@ -8,7 +8,7 @@ import numpy as np
 
 import scaly as sc
 from scaly.codegen.aot import render_c_source
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 
 def _stage(name: str, scale: float) -> sc.Function:
@@ -29,7 +29,7 @@ def test_helper_names_are_stable_across_fresh_builds() -> None:
       x, y = inputs
       return sc.jacobian(stage((x, y)), x)
 
-    return render_c_source(jacobian, lanes=1)
+    return render_c_source(jacobian, vector_width=1)
 
   first = render()
   assert re.search(r"\bnamed_stage_fwd_[0-9a-f]{10}", first)

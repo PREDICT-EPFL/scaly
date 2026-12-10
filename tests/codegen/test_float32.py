@@ -21,11 +21,9 @@ from scaly.ir.program_spec import verify_program
 from scaly.ir.spec import VerifyError
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.arith import constant, fold_program
-from scaly.passes.lowering import lower_function, main_proc
+from scaly.passes.range import lower_function, main_proc
 from scaly.passes.program.coalesce_stores import coalesce_stores
-from scaly.passes.program.fold_arith import fold_arith
 from scaly.passes.program.pack_workspace import pack_workspace
-from scaly.passes.program.widen_ranges import widen_ranges
 from tests.compilers import c_compiler
 
 
@@ -223,51 +221,6 @@ def test_integer_abs_is_available_through_the_expression_api(mode):
   np.testing.assert_array_equal(fn(values.astype(float)), np.abs(values))
 
 
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("layout", ["contiguous", "strided", "gather"])
-def test_float32_lanes_and_tails_match_numpy(tmp_path, dialect, layout):
-  x = p.buffer("x", dtypes.float32, (38,))
-  y = p.buffer("y", dtypes.float32, (19,))
-  i = p.var("i")
-  index = i if layout == "contiguous" else p.mul(i, p.const_int(2)) if layout == "strided" else p.mod(p.mul(i, i), p.const_int(38))
-  a = p.load(p.view(x, [index]))
-  value = p.add(ProgramNode(ProgramOp.SIN, (a,), dtype=dtypes.float32), constant(0.25, dtypes.float32))
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(p.range_("i", 0, 19), [p.store(p.view(y, [i]), value)])])])
-  widened = widen_ranges(prog, lanes=4)
-  assert any(n.op == ProgramOp.RANGE and "lanes" in n.attrs for n in walk_program(widened))
-  values = np.linspace(-2, 2, 38, dtype=np.float32)
-  got = np.full(23, np.float32(8765))
-  _run_raw(widened, tmp_path, [values], [got], dialect=dialect)
-  indices = np.arange(19) if layout == "contiguous" else np.arange(19) * 2 if layout == "strided" else np.arange(19) ** 2 % 38
-  np.testing.assert_array_max_ulp(got[:19], np.sin(values[indices]) + np.float32(0.25), maxulp=4)
-  np.testing.assert_array_equal(got[19:], np.full(4, np.float32(8765)))
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("form", ["store", "assign"])
-def test_float32_lane_reduction_keeps_sequential_rounding(tmp_path, dialect, form):
-  x = p.buffer("x", dtypes.float32, (19,))
-  y = p.buffer("y", dtypes.float32, (1,))
-  i, z = p.var("i"), p.const_int(0)
-  target = p.view(y, [z])
-  acc = p.var("acc", dtypes.float32)
-  value = p.add(p.load(target) if form == "store" else acc, p.load(p.view(x, [i])))
-  update = p.store(target, value) if form == "store" else p.assign("acc", value)
-  loop = p.for_(p.range_("i", 0, 19, kind=p.RangeKind.REDUCE), [update])
-  body = (
-    [p.store(target, constant(0, dtypes.float32)), loop]
-    if form == "store"
-    else [p.assign("acc", constant(0, dtypes.float32), declare=True), loop, p.store(target, acc)]
-  )
-  prog = p.program([p.proc("kernel", [x, y], body)])
-  widened = widen_ranges(prog, lanes=4)
-  assert any(n.attrs.get("ordered_reduction") for n in walk_program(widened))
-  values = np.resize(np.array([16777216, 1, -16777216], dtype=np.float32), 19)
-  got = np.empty(1, dtype=np.float32)
-  _run_raw(widened, tmp_path, [values], [got], dialect=dialect)
-  assert got[0] == np.add.accumulate(values)[-1]
-
-
 @pytest.mark.parametrize("dtype", ["float32", "int64"])
 @pytest.mark.parametrize("mode", ["block", "scalar"])
 def test_sparse_plans_use_zeros_of_the_value_dtype(dtype, mode):
@@ -325,15 +278,6 @@ def test_verifier_rejects_buffer_dtype_mismatches(operation):
     bad = p.store(target, constant(0, dtypes.float64))
   with pytest.raises(VerifyError, match="dtype"):
     verify_program(p.program([p.proc("kernel", [out], [bad])]))
-
-
-def test_float32_constant_reads_round_to_the_buffer_dtype():
-  table = p.const_buffer("table", dtypes.float32, (1,), [16777217.0])
-  out = p.buffer("out", dtypes.float32, (1,))
-  prog = p.program([p.proc("kernel", [out], [table, p.store(p.view(out, [p.const_int(0)]), p.load(p.view(table, [p.const_int(0)])))])])
-  folded = fold_arith(prog)
-  value = next(n for n in walk_program(folded) if n.op == ProgramOp.STORE).args[1]
-  assert value.attrs["value"] == 16777216.0
 
 
 @pytest.mark.parametrize("value", [1.0 + 2**-24, (1 << 62) + (1 << 38) + 1])
@@ -408,21 +352,6 @@ def test_extreme_int64_table_literals_compile_exactly(tmp_path):
   got = np.empty_like(values)
   _run_raw(prog, tmp_path, [], [got])
   np.testing.assert_array_equal(got, values)
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-def test_float32_bit_select_lanes_keep_high_mask_bits(tmp_path, dialect):
-  x, y = (p.buffer(n, dtypes.float32, (67,)) for n in ("x", "y"))
-  i = p.var("i")
-  value = p.bit_select(p.const_int(-(1 << 63)), p.mod(i, p.const_int(64)), p.load(p.view(x, [i])))
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(p.range_("i", 0, 67), [p.store(p.view(y, [i]), value)])])])
-  widened = widen_ranges(prog, lanes=4)
-  values = np.full(67, np.float32(-3))
-  expected = np.zeros(67, dtype=np.float32)
-  expected[63] = -3
-  got = np.empty_like(values)
-  _run_raw(widened, tmp_path, [values], [got], dialect=dialect)
-  np.testing.assert_array_equal(got, expected)
 
 
 @pytest.mark.parametrize("mode", ["block", "scalar"])

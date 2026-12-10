@@ -48,7 +48,7 @@ def test_extremum_operands_appear_once_in_scalar_source(dtype):
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("dtype", [sc.dtypes.float32, sc.dtypes.float64])
-def test_vector_select_preserves_operand_bits(tmp_path, dialect, dtype, range_ir):
+def test_vector_select_preserves_operand_bits(tmp_path, dialect, dtype):
   shape = sc.TensorType((19,), dtype)
   suffix = "_f32" if dtype == sc.dtypes.float32 else ""
   mask_type = f"lanes_4_4_4_4{suffix}_vec_i{dtype.bits}"
@@ -65,7 +65,7 @@ def test_vector_select_preserves_operand_bits(tmp_path, dialect, dtype, range_ir
 
   scalar, vector = np.empty_like(x), np.empty_like(x)
   for lanes, out in ((1, scalar), (4, vector)):
-    program = aot.lower_function(select, lanes=lanes)
+    program = aot.lower_function(select, vector_width=lanes)
     assert any(n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.VECTOR for n in walk_program(program)) == (lanes > 1)
     directory = tmp_path / str(lanes)
     directory.mkdir()

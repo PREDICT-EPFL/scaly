@@ -69,7 +69,7 @@ def test_carried_recurrence_and_trip_count_match_numpy(tmp_path, dialect, lanes,
     assert len(kept) == 1 and kept[0].attrs["exit_var"] is True
     assert any(n.op == ProgramOp.BREAK_IF for n in walk_program(kept[0]))
 
-  prog = optimize_program(p.program([raw]), observe=observe, lanes=lanes, reciprocal=reciprocal)
+  prog = optimize_program(p.program([raw]), observe=observe, vector_width=lanes, reciprocal=reciprocal)
   source = "\n".join([*_includes(dialect=dialect, prog=prog), *_render_raw_callee(prog.args[0], dialect=dialect)])
   assert "long long i = 0;\n  for (i = 0;" in source
   assert "if (flags[i]) break;" in source

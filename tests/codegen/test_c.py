@@ -6,7 +6,6 @@ import subprocess
 import sys
 
 import numpy as np
-import pytest
 
 import scaly as sc
 from tests.compilers import c_compiler, cxx_compiler
@@ -87,7 +86,6 @@ def test_c_source_executes_scalar_subset_through_universal_abi(tmp_path) -> None
   assert lib.f_abi(bad_args, res, None) == 4
 
 
-@pytest.mark.default_lowering("Range IR packs large buffers into the workspace with #561")
 def test_entry_refuses_a_null_workspace_it_needs(tmp_path) -> None:
   cc = c_compiler()
 
@@ -302,7 +300,7 @@ def test_scalarized_stores_coalesce_into_vector_accesses() -> None:
   def f(x: sc.Expr) -> sc.Expr:
     return (x * 2.0 + 1.0).scalar()
 
-  source = render_c_source(f, lanes=1)
+  source = render_c_source(f, vector_width=1)
   assert "*(double2*)(y) = (double2){" in source
   assert "*(double2*)(y + 4) = (double2){" in source
   assert "y[6] = " in source

@@ -395,7 +395,7 @@ def test_sparsity_of_two_conditional_calls_keeps_temporary_nodes_alive(nested):
 
 
 def test_both_dialects_render_conditional_calls():
-  from scaly.passes.lowering.ctx import lower_function
+  from scaly.passes.range import lower_function
   from scaly.ir.text import format_program
 
   f = choose().instantiate()

@@ -1,5 +1,4 @@
 from collections.abc import Iterator
-from typing import Any
 import os
 import sys
 from pathlib import Path
@@ -93,56 +92,25 @@ def pytest_collection_modifyitems(items) -> None:
 
 
 def pytest_addoption(parser) -> None:
-  parser.addoption("--range-ir", action="store_true", help="compile every function through the Range IR lowering in passes/range")
-  parser.addoption("--vector-width", choices=("1", "2", "4", "8", "auto"), help="with --range-ir, the vector width of JIT builds a test does not set")
-
-
-def _route_range_ir(monkeypatch: pytest.MonkeyPatch, width: str | None = None) -> None:
-  """Lower JIT and module renders through ``lower_function_range``, with JIT builds at ``width`` lanes when given."""
-  from dataclasses import replace
-
-  import scaly.codegen.aot as aot
-  import scaly.codegen.jit as jit
-  import scaly.passes.range as range_ir
-  from scaly.passes.lowering import calls
-
-  def lower(fun, *, lanes=1, **kwargs):
-    return range_ir.lower_function_range(fun, vector_width=lanes, **kwargs)
-
-  monkeypatch.setattr(aot, "lower_function", lower)
-  # A test that lowers the default lowering's static-loop budget lowers Range IR's with it.
-  target = range_ir.ScheduleTarget
-
-  def budgeted(**kwargs: Any) -> Any:
-    kwargs.setdefault("unroll_budget", calls.STATIC_LOOP_BUDGET)
-    return target(**kwargs)
-
-  monkeypatch.setattr(range_ir, "ScheduleTarget", budgeted)
-  if width is not None:
-    native = jit.native_recipe
-
-    def recipe(command):
-      host = native(command)
-      # glibc's eight-lane vector math needs AVX-512, which the host recipe may not enable.
-      return replace(host, lanes=width if width == "auto" else int(width), vector_libm="none" if width == "8" else host.vector_libm)
-
-    monkeypatch.setattr(jit, "native_recipe", recipe)
-  # The index keys on the source and graph, not the lowering, so Range IR builds get keys of their own.
-  index_key = jit._index_key
-  monkeypatch.setattr(jit, "_index_key", lambda fun, compiler: None if (key := index_key(fun, compiler)) is None else f"{key}-range")
-
-
-@pytest.fixture
-def range_ir(monkeypatch: pytest.MonkeyPatch) -> None:
-  _route_range_ir(monkeypatch)
+  parser.addoption("--vector-width", choices=("1", "2", "4", "8", "auto"), help="the vector width of JIT builds a test does not set")
 
 
 @pytest.fixture(autouse=True)
-def _range_ir_option(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-  if request.config.getoption("range_ir"):
-    if (mark := request.node.get_closest_marker("default_lowering")) is not None:
-      pytest.skip(f"default lowering only: {mark.args[0]}")
-    _route_range_ir(monkeypatch, request.config.getoption("vector_width"))
+def _vector_width_option(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+  if (width := request.config.getoption("vector_width")) is None:
+    return
+  from dataclasses import replace
+
+  import scaly.codegen.jit as jit
+
+  native = jit.native_recipe
+
+  def recipe(command):
+    host = native(command)
+    # glibc's eight-lane vector math needs AVX-512, which the host recipe may not enable.
+    return replace(host, vector_width=width if width == "auto" else int(width), vector_libm="none" if width == "8" else host.vector_libm)
+
+  monkeypatch.setattr(jit, "native_recipe", recipe)
 
 
 @pytest.fixture

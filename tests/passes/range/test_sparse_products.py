@@ -8,7 +8,7 @@ import scaly as sc
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.expr import matmul
 from scaly.ir.types import CanonicalPattern, dtypes
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 
 def _pattern(a):

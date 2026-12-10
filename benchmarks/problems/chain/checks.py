@@ -21,7 +21,7 @@ import numpy as np
 from scaly.function.model import as_concrete
 from scaly.function.concrete import ConcreteFunction
 import scaly as sc
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 from scaly.solvers.graph import solver_descriptor
 from benchmarks.harness import check_fastest_casadi_encoding, problem_stats, solve_problem
 from benchmarks.problems.chain import (

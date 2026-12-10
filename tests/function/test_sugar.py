@@ -101,7 +101,7 @@ def test_a_map_and_its_trip_count_share_one_invocation() -> None:
   np.testing.assert_array_equal(y, [0.0, 1.0, 4.0])
   assert count == 3
   from scaly.ir.program import ProgramOp, walk_program
-  from scaly.passes.lowering import lower_function
+  from scaly.passes.range import lower_function
 
   assert sum(node.op == ProgramOp.FOR for node in walk_program(lower_function(host))) == 1
 

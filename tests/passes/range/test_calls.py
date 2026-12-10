@@ -1,5 +1,7 @@
 """Call invocations keep sibling outputs and custom-rule residuals together."""
 
+from functools import partial
+
 import numpy as np
 import pytest
 from scipy import sparse
@@ -10,7 +12,7 @@ from scaly.function.model import as_concrete
 from scaly.function.sugar import _loop_node, _mapped_call
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern, SparsityPattern
-from scaly.passes.lowering import lower_function, main_proc
+from scaly.passes.range import lower_function, main_proc
 
 
 def _lowered_main(fun):
@@ -231,41 +233,6 @@ def _has_carried_loop(fun):
   return any(n.op == ProgramOp.FOR and n.args[0].attrs.get("carried") for n in walk_program(_lowered_main(fun)))
 
 
-def test_static_loop_budget_boundary_and_scalar_override(monkeypatch) -> None:
-  from scaly.passes.lowering import calls
-
-  @sc.function(sc.arg("c", ()))
-  def step(c):
-    return c * 1.25 + 0.1
-
-  raw = _lowered_main(step)
-  work = calls._loop_cost(raw, {})
-  assert work is not None and work[0] > 0 and not work[1]
-  cost = work[0]
-  monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 3 * cost)
-  assert not _has_carried_loop(_static_scan(step, 3))
-  assert _has_carried_loop(_static_scan(step, 4))
-  assert not _has_carried_loop(_static_scan(step, 4, "scalar"))
-  assert _has_carried_loop(_static_scan(step, 1, "block"))
-  assert _has_carried_loop(_static_scan(step, 1, "opaque"))
-  assert _has_carried_loop(_static_scan(step, 1, "scalar", trip=sc.const(np.int64(1))))
-
-
-def test_budget_counts_all_solve_rhs_and_nested_loop_iterations() -> None:
-  from scaly.ir import program as p
-  from scaly.passes.lowering.calls import _loop_cost
-
-  rhs = p.buffer("rhs", sc.dtypes.float64, (100, 8))
-  solve = p.proc("solve", [rhs], [p.for_(p.range_("row", 0, 8), [p.store(p.view(rhs, [p.var("row")]), p.const_float(1.0))])])
-  many_rhs = p.proc(
-    "many_rhs",
-    [rhs],
-    [p.for_(p.range_("seed", 0, 100), [p.call("solve", [rhs])])],
-  )
-  assert _loop_cost(solve, {}) == (8, False)
-  assert _loop_cost(many_rhs, {"solve": solve}) == (800, False)
-
-
 @pytest.mark.parametrize("reverse", [False, True])
 def test_unrolling_preserves_reduction_order_bitwise(reverse) -> None:
   @sc.function(sc.arg("c", 3))
@@ -406,23 +373,6 @@ def test_unrolled_index_arithmetic_preserves_nan_and_zero_bits(tmp_path, monkeyp
   assert expanded(v).tobytes() == rolled(v).tobytes()
 
 
-def test_static_loop_budget_includes_the_step_index_store(monkeypatch) -> None:
-  from scaly.passes.lowering import calls
-
-  @sc.function(sc.arg("c", ()), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(c, j):
-    return c + j.cast(sc.dtypes.float64)
-
-  work = calls._loop_cost(_lowered_main(step), {})
-  assert work is not None
-  cost = work[0]
-  monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 2 * cost)
-  x = sc.sym("x")
-  y, _ = sc.scan(step, x, length=2, index=True)
-  fn = ConcreteFunction._from_exprs("wrapper_budget", [x], [y], ["x"], ["y"])
-  assert _has_carried_loop(fn)
-
-
 def _generated_code(fn) -> str:
   """The generated functions of ``fn``'s C source, without the preamble's lane helpers."""
   from scaly.codegen import render_c_source
@@ -502,7 +452,7 @@ def _table_driven_reference(x, scale=1.0, flips=_FLIP):
 
 
 def test_table_driven_nest_goes_straight_line_and_keeps_the_taken_branch(tmp_path, monkeypatch) -> None:
-  from scaly.passes.lowering import calls
+  import scaly.passes.range as range_ir
 
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
   x = np.array([0.3, -0.7, 1.1, 0.2])
@@ -514,7 +464,7 @@ def test_table_driven_nest_goes_straight_line_and_keeps_the_taken_branch(tmp_pat
   kept = _table_driven(flips=np.zeros(4, dtype=bool))
   np.testing.assert_allclose(kept(x), _table_driven_reference(x, flips=np.zeros(4, dtype=bool)), rtol=1e-14)
   assert "cos(" not in _generated_code(kept)
-  monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 8)
+  monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=8))
   rolled = _table_driven(scale=2.0)
   assert "for (" in _generated_code(rolled)
   np.testing.assert_allclose(rolled(x), _table_driven_reference(x, 2.0), rtol=1e-14)

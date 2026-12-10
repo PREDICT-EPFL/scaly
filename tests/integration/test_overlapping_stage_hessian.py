@@ -7,7 +7,7 @@ import pytest
 
 import scaly as sc
 from scaly.ir.program import ProgramOp, walk_program
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 NX = 3
 

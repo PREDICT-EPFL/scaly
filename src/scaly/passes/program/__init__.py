@@ -1,8 +1,6 @@
-"""Ordered Program IR optimization pipeline and its observer interface."""
+"""The Program IR passes that prepare a bufferized program for C, in order, and their observer interface."""
 
 from __future__ import annotations
-
-from typing import Literal
 
 from collections.abc import Callable
 
@@ -10,32 +8,18 @@ from ...ir.program import ProgramNode
 from ...ir.program_spec import verify_program
 from ._common import prune_procedures
 from .coalesce_stores import coalesce_stores
-from .fold_arith import fold_arith
-from .fold_tiles import fold_tiles
-from .pack_masks import pack_masks
-from .fuse_ranges import fuse_ranges
-from .hoist_invariant import hoist_invariant
 from .hoist_reciprocals import hoist_reciprocals
 from .name_products import name_products
+from .pack_masks import pack_masks
 from .pack_workspace import pack_workspace
 from .prepare_scalar import prepare_scalar_expressions
-from .scalarize import scalarize_program
-from .unroll_unit_loops import unroll_unit_loops
-from .widen_ranges import widen_ranges
 
 PassFn = Callable[[ProgramNode], ProgramNode]
 ProgramObserver = Callable[[str, ProgramNode], None]
 PASS_PIPELINE: tuple[tuple[str, PassFn], ...] = (
-  ("hoist_invariant", hoist_invariant),
-  ("scalarize", scalarize_program),
-  ("hoist_scalar_invariant", hoist_invariant),
-  ("fold_tiles", fold_tiles),
-  ("fuse_ranges", fuse_ranges),
   ("prune_procedures", prune_procedures),
-  ("fold_arith", fold_arith),
   ("pack_masks", pack_masks),
-  ("unroll_unit_loops", unroll_unit_loops),
-  ("fold_arith_after_unroll", fold_arith),
+  ("hoist_reciprocals", hoist_reciprocals),
   ("pack_workspace", pack_workspace),
   ("name_products", name_products),
   ("coalesce_stores", coalesce_stores),
@@ -46,33 +30,17 @@ SHIPPED_PIPELINE = PASS_PIPELINE
 
 
 def optimize_program(
-  prog: ProgramNode,
-  observe: ProgramObserver | None = None,
-  *,
-  reciprocal: bool = False,
-  lanes: Literal["auto"] | Literal[1, 2, 4, 8] = 1,
-  frame_budget: int = 65536,
+  prog: ProgramNode, observe: ProgramObserver | None = None, *, reciprocal: bool = False, frame_budget: int = 65536
 ) -> ProgramNode:
-  """Run the Program IR optimization pipeline in its declared order."""
+  """Run the C-preparation passes in their declared order; ``hoist_reciprocals`` only when ``reciprocal``."""
   verify_program(prog)
   for name, fn in PASS_PIPELINE:
-    if name == "prepare_scalar" and lanes != 1:
+    if name == "hoist_reciprocals" and not reciprocal:
       continue
-    if name == "pack_workspace":
-      if reciprocal:
-        prog = hoist_reciprocals(prog)
-        if observe is not None:
-          observe("pass:hoist_reciprocals", prog)
-      if lanes != 1:
-        prog = prepare_scalar_expressions(prog)
-        prog = widen_ranges(prog, lanes=lanes)
-        if observe is not None:
-          observe("pass:widen_ranges", prog)
-      prog = pack_workspace(prog, frame_budget=frame_budget)
-    else:
-      prog = fn(prog)
+    prog = pack_workspace(prog, frame_budget=frame_budget) if name == "pack_workspace" else fn(prog)
     if observe is not None:
       observe(f"pass:{name}", prog)
+  verify_program(prog)
   return prog
 
 

@@ -1,11 +1,10 @@
 from scaly.function.model import as_concrete
 import json
 
-import pytest
 
 from scaly import group, Function, arg, function, render_expr_assembly, render_program_assembly
 from scaly.codegen.aot import render_c_source
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 from scaly.viz import clear_recordings, recordings, unvisualize_function, visualize_function
 
 
@@ -34,7 +33,6 @@ def test_expr_and_program_assembly():
   assert "prog.store" in prog_asm
 
 
-@pytest.mark.default_lowering("the observed pass names change when Range IR becomes the default in #562")
 def test_render_c_source_tracing_is_opt_in(tmp_path, monkeypatch):
   monkeypatch.setenv("SCALY_VIZ_DIR", str(tmp_path))
   f = _fun()

@@ -63,7 +63,7 @@ def test_manifest_consumer_compiles_each_translation_unit_and_links(tmp_path):
     link=("m",) if sys.platform != "win32" else (),
     versions={"m": "system"},
   )
-  module = write_module(library_host(library), tmp_path, lanes=1)
+  module = write_module(library_host(library), tmp_path, vector_width=1)
   manifest = json.loads((tmp_path / "external_build_host.build.json").read_text())
   compiler = find_c_compiler()
   assert compiler is not None
@@ -373,7 +373,7 @@ def test_aot_cli_exports_without_a_compiler_or_jit_cache(tmp_path, monkeypatch, 
   monkeypatch.setattr(aot, "find_c_compiler", lambda: None)
   cache = tmp_path / "cache"
   monkeypatch.setenv("SCALY_CACHE_DIR", str(cache))
-  aot.main(["model:kernel", "--out-dir", str(tmp_path / "export"), "--lanes", "1"])
+  aot.main(["model:kernel", "--out-dir", str(tmp_path / "export"), "--vector-width", "1"])
   output = capsys.readouterr().out
   assert "build manifest: " in output
   assert not cache.exists()

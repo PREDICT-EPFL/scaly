@@ -10,7 +10,7 @@ from scaly.function.concrete import ConcreteFunction
 import scaly as sc
 from scaly.codegen.aot import render_c_source
 from scaly.codegen.toolchain import find_c_compiler
-from scaly.passes.lowering import lower_function, main_proc
+from scaly.passes.range import lower_function, main_proc
 from scaly.ir.expr import topo
 from scaly.ir.program import ProgramOp
 
@@ -146,7 +146,7 @@ def test_normalization_preserves_shared_work_across_hinted_outputs(identity: str
     outputs = [a.cos().block(), a] if identity == "none" else [a.cos(), (a * 1.0).block()]
     return tuple(sc.simplify(output) for output in outputs) if identity == "simplify" else tuple(outputs)
 
-  assert render_c_source(fn, lanes=1).count("sin(") == 1
+  assert render_c_source(fn, vector_width=1).count("sin(") == 1
   values = np.linspace(-2.0, 2.0, 64)
   cosine, sine = fn(values)
   np.testing.assert_allclose(cosine, np.cos(np.sin(values)))

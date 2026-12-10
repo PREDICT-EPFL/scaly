@@ -10,7 +10,7 @@ import scaly as sc
 from scaly.ir.expr import _reduce
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 from scaly.passes.program._common import trip_count
 
 

@@ -53,7 +53,7 @@ class LaneBuilder:
     inner: list[ProgramNode],
     count: int,
     dtype: DType,
-    lanes: Literal["auto", 1, 2, 4, 8],
+    vector_width: Literal["auto", 1, 2, 4, 8],
     spellings: NameScope,
     stride_of: Callable[[ProgramNode], int | None],
     *,
@@ -66,7 +66,7 @@ class LaneBuilder:
     local_names = set(local_owners)
     peak = _peak_live(inner)
     trip_cap = 1 << (count - 1).bit_length()
-    fits = [w for w in (1, 2, 4, 8) if w <= trip_cap and (lanes == "auto" or w <= lanes)]
+    fits = [w for w in (1, 2, 4, 8) if w <= trip_cap and (vector_width == "auto" or w <= vector_width)]
     caps = tuple(max(w for w in fits if peak * w <= 4 * slots or w == 1) for slots in (16, 32, 64, 256))
     cap = caps[-1]
     self.helpers += 1
@@ -92,7 +92,7 @@ class LaneBuilder:
       lane_range.args,
       {
         **lane_range.attrs,
-        "lanes": lanes,
+        "vector_width": vector_width,
         "lane_cap": cap,
         "lane_caps": caps,
         "lane_width": width_macro,
@@ -163,7 +163,7 @@ class LaneBuilder:
         "vector_helper": helper,
         "vector_count": count,
         "vector_mapped": bool(rng.attrs.get("mapped")),
-        **({"vector_single": True} if single_group and lanes != "auto" and count == lanes and min(caps) == count else {}),
+        **({"vector_single": True} if single_group and vector_width != "auto" and count == vector_width and min(caps) == count else {}),
       },
       dtype=result.dtype,
     ), promoted

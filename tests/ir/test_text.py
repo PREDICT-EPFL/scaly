@@ -17,7 +17,7 @@ from scaly.ir.program import ProgramOp
 from scaly.ir.range import Dense, RangeNode, alu, const, index, param, range_, store, table
 from scaly.ir.text import render_range_assembly
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 
 _PLACE = np.array([4, 0, *[4] * 8, 19, 15])
 _READ = np.array([0, 4, 15])
@@ -48,7 +48,7 @@ _FUNCTIONS = {
 
 def _listing(name: str) -> str:
   seen: list[Sequence[RangeNode]] = []
-  lower_function_range(_FUNCTIONS[name](), observe_range=lambda phase, stages: seen.append(stages))
+  lower_function(_FUNCTIONS[name](), observe_range=lambda phase, stages: seen.append(stages))
   return render_range_assembly(seen[0], name=name)
 
 

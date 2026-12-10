@@ -176,8 +176,6 @@ class SparseProductPlan:
 
   left_slots: np.ndarray
   left_rows: np.ndarray
-  left_starts: np.ndarray
-  left_stops: np.ndarray
   right_slots: np.ndarray
   right_ptr: np.ndarray
   output_ptr: np.ndarray
@@ -191,18 +189,14 @@ class SparseProductPlan:
     columns, counts = np.unique(cols[order], return_counts=True)
     output_ptr = np.concatenate(([0], np.cumsum(counts)))
     left_slots = np.lexsort((a.rows, a.cols))
-    left_columns, counts = np.unique(np.asarray(a.cols)[left_slots], return_counts=True)
-    left_ptr = np.concatenate(([0], np.cumsum(counts)))
+    left_columns = np.unique(np.asarray(a.cols)[left_slots])
     right_slots = np.lexsort((b.rows, b.cols))
     br, bc = np.asarray(b.rows, dtype=np.int64), np.asarray(b.cols, dtype=np.int64)
     right_slots = right_slots[np.isin(br[right_slots], left_columns) & np.isin(bc[right_slots], columns)]
-    left_column = np.searchsorted(left_columns, br[right_slots])
     right_ptr = np.concatenate((np.searchsorted(bc[right_slots], columns), [len(right_slots)]))
     return SparseProductPlan(
       left_slots,
       np.asarray(a.rows, dtype=np.int64)[left_slots],
-      left_ptr[left_column],
-      left_ptr[left_column + 1],
       right_slots,
       right_ptr,
       output_ptr,

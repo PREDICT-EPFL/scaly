@@ -21,5 +21,5 @@ oracle = stages.factory("embedded_oracle", ["zs"], ["residuals", sc.factory.SpJa
 
 
 if __name__ == "__main__":
-  module = write_module(oracle, Path(__file__).parent / "generated" / "embedded", dialect="c", lanes=1, frame_budget=0)
+  module = write_module(oracle, Path(__file__).parent / "generated" / "embedded", dialect="c", vector_width=1, frame_budget=0)
   print(f"Caller workspace: {module.workspace_size} bytes")

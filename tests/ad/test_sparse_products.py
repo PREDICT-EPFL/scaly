@@ -12,8 +12,7 @@ from scaly.function.model import as_concrete
 from scaly.ir.expr import ExprOp, matmul, substitute, topo
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.lowering import lower_function
-from scaly.passes.lowering.plans import SampledProductPlan
+from scaly.passes.range import lower_function
 
 
 @pytest.mark.parametrize(("left", "coordinate_mask"), [(True, False), (False, False), (False, True)])
@@ -237,71 +236,6 @@ def test_sampled_sparse_adjoint_does_not_materialize_the_unsampled_product(monke
   if masked:
     expected_cot.data *= condition > 0
   np.testing.assert_allclose(fn(a, b, cot, condition), (expected_cot @ b.T).diagonal())
-
-
-@pytest.mark.parametrize("masked", [False, True])
-def test_weighted_gram_with_a_dense_column_has_stored_size_reverse_and_second_order_work(masked, monkeypatch):
-  n = 64
-  rows = np.tile(np.arange(2 * n), 3)
-  cols = np.concatenate((np.arange(2 * n) // 2, np.minimum(np.arange(2 * n) // 2 + 1, n - 1), np.full(2 * n, n - 1)))
-  g = sparse.coo_array((np.ones(len(rows)), (rows, cols)), shape=(2 * n, n))
-  g.sum_duplicates()
-  pg = CanonicalPattern(g.shape, tuple(map(int, g.row)), tuple(map(int, g.col)))
-  pw = CanonicalPattern((2 * n, 2 * n), tuple(range(2 * n)), tuple(range(2 * n)))
-  pc = CanonicalPattern((n, 2 * n), pg.cols, pg.rows).matmul(pw).matmul(pg)
-  matmul = CanonicalPattern.matmul
-
-  def guarded(a, b):
-    result = matmul(a, b)
-    assert result.nnz <= 12 * n, "an adjoint built the unsampled Boolean product"
-    return result
-
-  monkeypatch.setattr(CanonicalPattern, "matmul", guarded)
-
-  @sc.function(sc.arg("v", pg.nnz), sc.arg("w", 2 * n), sc.arg("seeds", (3, 2 * n)), sc.arg("condition", pc.nnz), name="sparse_dense_column_ad_64")
-  def fn(v, w, seeds, condition):
-    matrix = sc.pack(v, pg)
-    c = matrix.T @ sc.pack(w, pw) @ matrix
-    selected = sc.where(sc.pack(condition > 0, pc), c.sin(), sc.pack(sc.const(np.zeros(pc.nnz)), pc)) if masked else c.sin()
-    loss = sc.values(selected).sum()
-    grad = vjp((loss,), (w,), (sc.const(1.0),))[0]
-    return grad, jvp_many(grad, w, seeds)
-
-  concrete = as_concrete(fn)
-  sampled_work = 0
-  for node in concrete.nodes:
-    if node.op == ExprOp.MATMUL:
-      assert node.type.storage_size <= 12 * n
-      if node.attrs.get("sampled") is not None:
-        a, b = node.args[0].type.pattern, node.args[1].type.pattern
-        assert a is not None and b is not None and node.type.pattern is not None
-        plan = SampledProductPlan.build(a, b, node.type.pattern)
-        sampled_work += (plan.right_stops - plan.right_starts).sum()
-        assert sum(v.size for v in vars(plan).values()) <= 6 * (a.nnz + b.nnz + node.type.pattern.nnz)
-  assert sampled_work <= (320 if masked else 160) * n
-  observed = {}
-  lower_function(fn, observe=observed.__setitem__)
-  for program in (observed["lowered"], observed["pass:pack_workspace"]):
-    sizes = [np.prod(b.attrs["shape"]) for b in walk_program(program) if b.op == ProgramOp.BUFFER and b.attrs["address_space"] == "private"]
-    assert max(sizes, default=0) <= 36 * n
-  v, w = np.linspace(0.2, 0.7, pg.nnz), np.linspace(0.4, 1.2, 2 * n)
-  seeds = np.random.default_rng(47).normal(size=(3, 2 * n))
-  condition = np.where(np.arange(pc.nnz) % 3 == 0, -1.0, 1.0)
-  selected = np.ones(pc.shape)
-  if masked:
-    selected[pc.rows, pc.cols] = condition > 0
-  matrix = sparse.coo_array((v, (pg.rows, pg.cols)), shape=pg.shape).toarray()
-
-  def reference(w):
-    c = matrix.T @ (w[:, None] * matrix)
-    return np.einsum("ij,jk,ik->i", matrix, np.cos(c) * selected, matrix)
-
-  grad, tangent = fn(v, w, seeds, condition)
-  np.testing.assert_allclose(grad, reference(w), atol=1e-11)
-  eps = 1e-5
-  for direction, actual in zip(seeds, tangent, strict=True):
-    expected = (reference(w + eps * direction) - reference(w - eps * direction)) / (2 * eps)
-    np.testing.assert_allclose(actual, expected, atol=1e-6)
 
 
 def test_sparse_product_hessian_keeps_sampled_patterns():

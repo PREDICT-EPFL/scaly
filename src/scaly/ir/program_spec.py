@@ -191,9 +191,9 @@ def _range_kind(n: ProgramNode) -> str | None:
     return "RANGE 'carried' must be boolean"
   if n.attrs.get("carried") and n.attrs["kind"] == RangeKind.VECTOR:
     return "a carried range cannot be VECTOR"
-  if "lanes" in n.attrs:
-    if n.attrs["kind"] != RangeKind.VECTOR or n.attrs["lanes"] not in ("auto", 1, 2, 4, 8):
-      return "lane width requires a VECTOR range and auto or 1, 2, 4, 8 lanes"
+  if "vector_width" in n.attrs:
+    if n.attrs["kind"] != RangeKind.VECTOR or n.attrs["vector_width"] not in ("auto", 1, 2, 4, 8):
+      return "a vector width requires a VECTOR range and auto, 1, 2, 4 or 8"
     if n.attrs.get("lane_cap") not in (1, 2, 4, 8):
       return "lane cap must be 1, 2, 4 or 8"
   if len(n.args) != 3:

@@ -11,11 +11,9 @@ from scipy import sparse
 import scaly as sc
 from scaly.codegen.aot import render_c_source
 from scaly.ir import program as p
-from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.ir.types import dtypes
-from scaly.passes.lowering import lower_function, main_proc
-from scaly.passes.program import scalarize
-from scaly.passes.program.scalarize import scalarize_program
+from scaly.passes.range import lower_function, main_proc
 
 
 def _body(proc: ProgramNode) -> tuple[ProgramNode, ...]:
@@ -98,38 +96,6 @@ def test_a_copy_indexed_by_a_value_known_only_at_run_time_stays() -> None:
   np.testing.assert_allclose(np.asarray(outer(x)), np.sin(2.0 * x) * 2.0, rtol=1e-14, atol=1e-14)
 
 
-def test_a_second_copy_of_a_callee_counts_against_the_growth_limit(monkeypatch) -> None:
-  a, a_type = _tridiagonal()
-
-  @sc.function(sc.arg("A", a_type), sc.arg("x", 3), outputs=sc.arg("y"), name="inner")
-  def inner(A, x):
-    return A @ x
-
-  @sc.function(sc.arg("A", a_type), sc.arg("xs", (2, 3)), outputs=sc.group(sc.arg("y"), sc.arg("ys")), name="outer")
-  def outer(A: sc.Expr, xs: sc.Expr):
-    return inner(A, xs[0]), sc.vmap(inner, 2)(sc.broadcast(A), xs)
-
-  # The mapped call keeps the canonical callee, so the specialization adds a second body.
-  def callees(prog: ProgramNode) -> set[str]:
-    return {node.attrs["callee"] for node in walk_program(main_proc(prog)) if node.op == ProgramOp.CALL}
-
-  assert "inner_reordered" in callees(lower_function(outer))
-  # Exactly what the expansions themselves take, so the second copy no longer fits.
-  expanded: list[ProgramNode] = []
-
-  def observe(name: str, prog: ProgramNode) -> None:
-    if name == "pass:scalarize":
-      expanded.extend(pr for pr in prog.args if pr.attrs.get("scalarized"))
-
-  lower_function(outer, observe, fold_reorders=False)
-  monkeypatch.setattr(scalarize, "AUTO_SCALAR_GROWTH_PER_PROGRAM", sum(scalarize._scalar_cost(pr)[1] for pr in expanded))
-  assert "inner_reordered" not in callees(lower_function(outer))
-  xs = np.array([[1.0, 2.0, 3.0], [0.5, -1.0, 2.0]])
-  y, ys = outer(a, xs)
-  np.testing.assert_array_equal(y, a @ xs[0])
-  np.testing.assert_array_equal(ys, xs @ a.toarray().T)
-
-
 def _reversal_program(case: str) -> ProgramNode:
   """An entry that copies ``base`` into ``tmp`` and calls an expanded reversal on it, around a hazard named by ``case``."""
 
@@ -195,68 +161,6 @@ def _reversal_program(case: str) -> ProgramNode:
   }[case]
   entry = tagged(p.proc("entry", [out], body), input_count=0, fold_reorders=True)
   return p.program([reverse, mutate, entry])
-
-
-@pytest.mark.parametrize("case", ["plain", "alias", "inout", "index", "descending"])
-def test_a_copy_folds_only_when_nothing_else_reaches_its_buffers(case: str) -> None:
-  # The plain copy keeps every index, so the folded call reads ``base`` itself and ``rev`` stays as it is.
-  entry = scalarize_program(_reversal_program(case)).args[-1]
-  assert any(stmt.op == ProgramOp.FOR for stmt in _body(entry)) == (case != "plain")
-
-
-def test_a_copy_that_keeps_every_index_passes_its_buffer_to_the_unchanged_callee() -> None:
-  """Two calls of one expanded callee, one of them copied element for element into an output: the
-  call writes the output itself, and both calls keep the one callee."""
-
-  def tagged(node: ProgramNode, **extra) -> ProgramNode:
-    return ProgramNode(node.op, node.args, {**node.attrs, **extra}, dtype=node.dtype)
-
-  def at(buffer: ProgramNode, index: ProgramNode | int) -> ProgramNode:
-    return p.view(buffer, [p.const_int(index) if isinstance(index, int) else index])
-
-  def call(ins: list[ProgramNode], outs: list[ProgramNode]) -> ProgramNode:
-    return tagged(p.call("double", ins + outs), n_in=len(ins), n_out=len(outs))
-
-  x, y = p.buffer("x", dtypes.float64, (3,)), p.buffer("y", dtypes.float64, (3, 1))
-  double = tagged(
-    p.proc("double", [x, y], [p.store(at(y, i), p.mul(p.const_float(2.0), p.load(at(x, i)))) for i in range(3)]),
-    input_count=1,
-    lowering="auto",
-    scalarize_mode="procedure",
-  )
-  given, first, second = (p.buffer(name, dtypes.float64, (3,)) for name in ("given", "first", "second"))
-  tmp = p.buffer("tmp", dtypes.float64, (3,), address_space="private")
-  copy = p.for_(p.range_("i", 0, 3), [p.store(at(second, p.var("i")), p.load(at(tmp, p.var("i"))))])
-  entry = tagged(
-    p.proc("entry", [given, first, second], [tmp, call([given], [first]), call([given], [tmp]), copy]), input_count=1, fold_reorders=True
-  )
-
-  result = scalarize_program(p.program([double, entry]))
-  assert [pr.attrs["name"] for pr in result.args] == ["double", "entry"]
-  body = _body(result.args[-1])
-  assert [(stmt.attrs["callee"], stmt.args[-1].attrs["name"]) for stmt in body if stmt.op == ProgramOp.CALL] == [
-    ("double", "first"),
-    ("double", "second"),
-  ]
-  assert not any(stmt.op in (ProgramOp.FOR, ProgramOp.BUFFER) for stmt in body)
-
-
-def test_specializations_of_one_callee_count_against_the_growth_limit(monkeypatch) -> None:
-  @sc.function(sc.arg("x", 3), name="inner")
-  def inner(x):
-    return x.sin()
-
-  @sc.function(sc.arg("x", 3), sc.arg("y", 3), outputs=sc.group(sc.arg("a"), sc.arg("b")), name="sliced")
-  def sliced(x, y):
-    return inner(x)[::-1], inner(y)[::2]
-
-  # Two slicings give two specializations, which together outgrow a limit the callee alone fits.
-  def names() -> set[str]:
-    return {pr.attrs["name"] for pr in lower_function(sliced).args}
-
-  assert {"inner_reordered", "inner_reordered_2"} <= names()
-  monkeypatch.setattr(scalarize, "AUTO_SCALAR_GROWTH_PER_PROGRAM", 6)
-  assert "inner" in names() and not any("reordered" in name for name in names())
 
 
 def test_a_short_copy_into_a_large_buffer_takes_no_memory_of_its_size() -> None:

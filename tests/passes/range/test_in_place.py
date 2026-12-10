@@ -6,7 +6,7 @@ import pytest
 import scaly as sc
 from scaly.codegen import render_c_source
 from scaly.ir.program import ProgramOp, walk_program
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 
 def _loop(body, size, length=3, **kwargs):
@@ -23,7 +23,6 @@ def _inout(fn):
   return [n for n in walk_program(program) if n.op == ProgramOp.BUFFER and n.attrs.get("intent") == "inout"]
 
 
-@pytest.mark.default_lowering("Range IR reuses buffers in place with #561")
 def test_last_use():
   @sc.function(sc.arg("carry", 8))
   def step(carry):
@@ -177,32 +176,6 @@ def test_scatter_keeps_a_live_private_base():
   got = run(np.arange(4.0))
   np.testing.assert_array_equal(got[0], [20, 2, 3, 4])
   np.testing.assert_array_equal(got[1], [1, 2, 3, 4])
-
-
-def test_inout_parameter_and_call_contract():
-  from scaly.ir import program as p
-  from scaly.ir.program import ProgramNode
-  from scaly.ir.program_spec import verify_program
-  from scaly.ir.spec import VerifyError
-  from scaly.passes.program._common import buffer_refs
-  from scaly.passes.program.scalarize import _scalarize_proc, scalarize_program
-
-  carry = p.buffer("carry", sc.dtypes.float64, (4,), intent="inout")
-  proc = p.proc("update", [carry], [p.store(p.view(carry, [p.const_int(0)]), p.const_float(2))])
-  proc = ProgramNode(proc.op, proc.args, {**proc.attrs, "input_count": 1, "scalarize_mode": "procedure", "lowering": "scalar"}, dtype=proc.dtype)
-  actual = p.buffer("actual", sc.dtypes.float64, (4,))
-  call = ProgramNode(ProgramOp.CALL, (actual,), {"callee": "update", "n_in": 1, "n_out": 0, "inout": (0,), "returns": ()}, dtype=sc.dtypes.float64)
-  caller = p.proc("caller", [actual], [call])
-  program = p.program([proc, caller])
-  verify_program(program)
-  refs = buffer_refs(call)
-  assert refs.call_inputs == refs.call_outputs == frozenset({"actual"})
-  assert scalarize_program(program).args[0] is proc
-  with pytest.raises(NotImplementedError, match="inout"):
-    _scalarize_proc(proc, {"update": proc})
-  wrong = ProgramNode(call.op, call.args, {**call.attrs, "inout": ()}, dtype=call.dtype)
-  with pytest.raises(VerifyError, match="inout"):
-    verify_program(p.program([proc, p.proc("caller", [actual], [wrong])]))
 
 
 def test_inplace_helper_name_does_not_collide_with_user_function():

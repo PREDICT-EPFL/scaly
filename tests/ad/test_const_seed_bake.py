@@ -10,7 +10,7 @@ from scaly.function.sugar import _mapped_call
 import scaly as sc
 from scaly.ir.expr import is_map, ExprOp, topo
 from scaly.ir.program import ProgramNode
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 TILES = [
   np.eye(3),

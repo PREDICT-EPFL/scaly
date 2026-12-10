@@ -11,8 +11,8 @@ import scaly as sc
 from scaly.ir.expr import _scatter_zero
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.lowering import LoweringError, main_proc
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import LoweringError, main_proc
+from scaly.passes.range import lower_function
 from tests.passes.range.counting import executed
 from tests.passes.range.test_rangeify import needs_cc
 
@@ -107,9 +107,9 @@ _VIEWS = {
 @needs_cc
 @pytest.mark.parametrize("vector_width", [1, 4])
 @pytest.mark.parametrize("name", _VIEWS)
-def test_a_stored_result_is_written_into_its_output_view(name: str, vector_width: Literal[1, 4], range_ir) -> None:
+def test_a_stored_result_is_written_into_its_output_view(name: str, vector_width: Literal[1, 4]) -> None:
   fn, reference = _VIEWS[name]
-  prog = lower_function_range(fn, vector_width=vector_width)
+  prog = lower_function(fn, vector_width=vector_width)
   assert _privates(prog) == []
   # Vector helpers run a group of lanes per store, so only the scalar build counts stores.
   if name != "cond" and vector_width == 1:
@@ -160,10 +160,10 @@ def _np_scanned(update: str, initial: np.ndarray, ks: np.ndarray, calls: int = 1
 
 @needs_cc
 @pytest.mark.parametrize("update", ["add", "set", "static"])
-def test_a_fill_mode_update_runs_in_place_and_matches_numpy(update: str, range_ir) -> None:
+def test_a_fill_mode_update_runs_in_place_and_matches_numpy(update: str) -> None:
   fn = _scanned(update)
   # One copy of the initial value into the result, then two writes per step.
-  assert executed(lower_function_range(fn))[ProgramOp.STORE] <= _SIZE + 50 * 4
+  assert executed(lower_function(fn))[ProgramOp.STORE] <= _SIZE + 50 * 4
   rng = np.random.default_rng(376)
   initial = rng.normal(size=_SIZE)
   ks = np.concatenate([rng.integers(0, _SIZE - 7, size=44), [-7, -3, _SIZE - 7, _SIZE - 1, _SIZE, -100]]).astype(np.int64)
@@ -214,13 +214,13 @@ def scan_read_earlier(x, at):
   ],
   ids=["values", "indices", "earlier"],
 )
-def test_a_scatter_reading_its_carry_sees_the_values_before_it(fn: sc.Function, args: tuple, expected: list, range_ir) -> None:
+def test_a_scatter_reading_its_carry_sees_the_values_before_it(fn: sc.Function, args: tuple, expected: list) -> None:
   np.testing.assert_array_equal(fn(*args), expected)
 
 
 @needs_cc
 @pytest.mark.parametrize("case", ["private_alias", "carry", "scatter_sum"])
-def test_deferred_reads_keep_the_value_before_an_indexed_write(case: str, range_ir) -> None:
+def test_deferred_reads_keep_the_value_before_an_indexed_write(case: str) -> None:
   def update(carry, alias=False):
     old = sc.gather(carry, [0])
     base = carry.reshape((2, 2)) if alias else carry
@@ -256,7 +256,7 @@ def test_deferred_reads_keep_the_value_before_an_indexed_write(case: str, range_
 
 @needs_cc
 @pytest.mark.parametrize("variant", ["static", "runtime", "index_add", "nested", "fill_control"])
-def test_shared_gather_from_earlier_carry_version(variant: str, range_ir) -> None:
+def test_shared_gather_from_earlier_carry_version(variant: str) -> None:
   def update(base, index, value):
     if variant in ("index_add", "fill_control"):
       method = sc.index_add if variant == "index_add" else sc.index_set
@@ -305,7 +305,7 @@ def test_shared_gather_from_earlier_carry_version(variant: str, range_ir) -> Non
 
 
 @needs_cc
-def test_gather_before_an_inner_in_place_loop(range_ir) -> None:
+def test_gather_before_an_inner_in_place_loop() -> None:
   @sc.function(sc.arg("carry", 8), sc.arg("j", _I64), sc.arg("g", ()), name="add_g")
   def add_g(carry, j, g):
     return sc.index_add(carry, sc.stack([j]), sc.stack([g]))
@@ -329,7 +329,7 @@ def test_gather_before_an_inner_in_place_loop(range_ir) -> None:
 
 
 @needs_cc
-def test_broadcast_argument_sharing_the_initial_carry(range_ir) -> None:
+def test_broadcast_argument_sharing_the_initial_carry() -> None:
   @sc.function(sc.arg("carry", 4), sc.arg("p", 4), name="add_head")
   def add_head(carry, p):
     return sc.index_add(carry, [0, 1], p[0:2])
@@ -346,7 +346,7 @@ def test_broadcast_argument_sharing_the_initial_carry(range_ir) -> None:
 
 
 @needs_cc
-def test_scatter_reads_old_carry_for_each_update(range_ir) -> None:
+def test_scatter_reads_old_carry_for_each_update() -> None:
   @sc.function(sc.arg("carry", 8), sc.arg("k", _I64), name="add_previous")
   def add_previous(carry, k):
     return sc.index_add(carry, sc.stack([k, k + 1]), carry[:2] * 2.0)
@@ -363,7 +363,7 @@ def test_scatter_reads_old_carry_for_each_update(range_ir) -> None:
 
 
 @needs_cc
-def test_constant_passed_only_as_a_call_argument(range_ir) -> None:
+def test_constant_passed_only_as_a_call_argument() -> None:
   @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
   def inner(x):
     return x + 1.0
@@ -376,9 +376,9 @@ def test_constant_passed_only_as_a_call_argument(range_ir) -> None:
 
 
 @needs_cc
-def test_two_in_place_scans_of_one_body_emit_no_helper_procedure(range_ir) -> None:
+def test_two_in_place_scans_of_one_body_emit_no_helper_procedure() -> None:
   fn = _scanned("add", calls=2)
-  prog = lower_function_range(fn)
+  prog = lower_function(fn)
   assert sum(proc.attrs["name"].startswith("bump") for proc in prog.args) == 0
   rng = np.random.default_rng(376)
   initial, ks = rng.normal(size=_SIZE), rng.integers(0, _SIZE - 7, size=50)
@@ -397,7 +397,7 @@ def doubling_scan(initial, ks):
 
 def test_an_unprovable_in_place_carry_says_why() -> None:
   with pytest.raises(LoweringError, match=r"cannot prove in_place carry 'carry' of '\w+' because \w+"):
-    lower_function_range(doubling_scan)
+    lower_function(doubling_scan)
 
 
 def _bulk_stores(procedure: ProgramNode, value_op: ProgramOp, minimum: int) -> list[ProgramNode]:
@@ -422,14 +422,14 @@ _LDL_TYPE = sc.TensorType(_LDL_PATTERN.shape, pattern=_LDL_PATTERN)
 
 @needs_cc
 @pytest.mark.parametrize("vector_width", [1, 4])
-def test_sparse_ldl_has_no_bulk_carry_copies(vector_width: Literal[1, 4], range_ir) -> None:
+def test_sparse_ldl_has_no_bulk_carry_copies(vector_width: Literal[1, 4]) -> None:
   from scipy import sparse
 
   @sc.function(sc.arg("A", _LDL_TYPE), name="factor")
   def factor(A):
     return sc.linalg.ldl(A, ordering="amd")
 
-  program = lower_function_range(factor, vector_width=vector_width)
+  program = lower_function(factor, vector_width=vector_width)
   proc = next(proc for proc in program.args if proc.attrs["name"].startswith("sparse_ldl_amd"))
   assert not _bulk_stores(proc, ProgramOp.LOAD, _LDL_N)
   perm = sc.linalg.permutation(_LDL_PATTERN, ordering="amd")
@@ -440,7 +440,7 @@ def test_sparse_ldl_has_no_bulk_carry_copies(vector_width: Literal[1, 4], range_
 
 
 @needs_cc
-def test_fully_overwritten_carry_needs_no_initial_fill(range_ir) -> None:
+def test_fully_overwritten_carry_needs_no_initial_fill() -> None:
   @sc.function(sc.arg("previous", 64), sc.arg("x", 64), name="overwrite")
   def overwrite(previous, x):
     return ((x + 2.0) * (x - 1.0)).block()
@@ -449,7 +449,7 @@ def test_fully_overwritten_carry_needs_no_initial_fill(range_ir) -> None:
   def overwrite_scan(x):
     return sc.scan(overwrite, sc.const(np.zeros(64)), (x,), length=3)[0]
 
-  prog = lower_function_range(overwrite_scan)
+  prog = lower_function(overwrite_scan)
   assert not _bulk_stores(main_proc(prog), ProgramOp.CONST_FLOAT, 64)
   assert not _bulk_stores(main_proc(prog), ProgramOp.LOAD, 64)
   x = np.arange(192, dtype=float).reshape(3, 64)
@@ -458,7 +458,7 @@ def test_fully_overwritten_carry_needs_no_initial_fill(range_ir) -> None:
 
 @needs_cc
 @pytest.mark.parametrize("layout", ["csr", "csc"])
-def test_same_sparse_order_across_opaque_calls_needs_no_reorder(layout, range_ir) -> None:
+def test_same_sparse_order_across_opaque_calls_needs_no_reorder(layout) -> None:
   from scipy import sparse
 
   @sc.function(sc.arg("x", _LDL_TYPE, layout=layout), outputs=sc.arg("y", _LDL_TYPE, layout=layout), name="sparse_scale")
@@ -469,14 +469,14 @@ def test_same_sparse_order_across_opaque_calls_needs_no_reorder(layout, range_ir
   def double_call(x):
     return scale(scale(x).opaque()).opaque()
 
-  proc = main_proc(lower_function_range(double_call))
+  proc = main_proc(lower_function(double_call))
   assert not _bulk_stores(proc, ProgramOp.LOAD, _LDL_N)
   x = sparse.csr_array((np.arange(_LDL_PATTERN.nnz, dtype=float), (_LDL_PATTERN.rows, _LDL_PATTERN.cols)), shape=_LDL_PATTERN.shape)
   np.testing.assert_array_equal(double_call(x).toarray(), 4.0 * x.toarray())
 
 
 @needs_cc
-def test_cond_keeps_a_dead_passthrough_buffer_without_copying(range_ir) -> None:
+def test_cond_keeps_a_dead_passthrough_buffer_without_copying() -> None:
   @sc.function(sc.arg("value", 64), name="keep")
   def keep(value):
     return value
@@ -489,7 +489,7 @@ def test_cond_keeps_a_dead_passthrough_buffer_without_copying(range_ir) -> None:
   def refine(flag, x):
     return sc.cond(flag, (keep, change), (x * x + 2.0).block())
 
-  prog = lower_function_range(refine)
+  prog = lower_function(refine)
   branch = next(node for node in walk_program(main_proc(prog)) if node.op == ProgramOp.IF)
   assert branch.args[1].op == ProgramOp.BLOCK
   assert branch.args[1].args == ()
@@ -499,12 +499,12 @@ def test_cond_keeps_a_dead_passthrough_buffer_without_copying(range_ir) -> None:
 
 
 @needs_cc
-def test_scatter_reuses_its_last_use_private_base(range_ir) -> None:
+def test_scatter_reuses_its_last_use_private_base() -> None:
   @sc.function(sc.arg("x", 64), sc.arg("at", sc.TensorType((4,), sc.dtypes.int64)), sc.arg("delta", 4), name="update_private")
   def update_private(x, at, delta):
     return sc.index_add((x * x + 1.0).block(), at, delta)
 
-  assert not _bulk_stores(main_proc(lower_function_range(update_private)), ProgramOp.LOAD, 64)
+  assert not _bulk_stores(main_proc(lower_function(update_private)), ProgramOp.LOAD, 64)
   x = np.arange(64, dtype=float)
   delta, at = np.array([1.0, 2.0, 4.0, 8.0]), np.array([2, 2, -1, 64])
   expect = x * x + 1.0
@@ -513,7 +513,7 @@ def test_scatter_reuses_its_last_use_private_base(range_ir) -> None:
 
 
 @needs_cc
-def test_triangular_sweep_does_not_copy_its_carry_to_read_it(range_ir) -> None:
+def test_triangular_sweep_does_not_copy_its_carry_to_read_it() -> None:
   from scipy import sparse
   from scipy.sparse.linalg import spsolve_triangular
 
@@ -526,7 +526,7 @@ def test_triangular_sweep_does_not_copy_its_carry_to_read_it(range_ir) -> None:
   def triangular(A, b):
     return sc.linalg.solve_triangular(A, b, lower=True, trans=True, unit_diagonal=True)
 
-  program = lower_function_range(triangular, vector_width=4)
+  program = lower_function(triangular, vector_width=4)
   for proc in program.args:
     for loop in walk_program(proc):
       if loop.op == ProgramOp.FOR and loop.args[0].attrs.get("carried"):
@@ -537,7 +537,7 @@ def test_triangular_sweep_does_not_copy_its_carry_to_read_it(range_ir) -> None:
 
 @needs_cc
 @pytest.mark.parametrize("known_first_step", [False, True])
-def test_replacement_carry_keeps_its_initial_value_only_if_it_can_take_zero_steps(known_first_step, range_ir) -> None:
+def test_replacement_carry_keeps_its_initial_value_only_if_it_can_take_zero_steps(known_first_step) -> None:
   flag = sc.TensorType((), sc.dtypes.bool_)
 
   @sc.function(sc.arg("carry", 64), sc.arg("again", flag), sc.arg("x", 64), name="retry_cond")
@@ -554,7 +554,7 @@ def test_replacement_carry_keeps_its_initial_value_only_if_it_can_take_zero_step
     (result, _), _ = sc.while_loop(need_retry, retry_body, init, max_iter=3, params=(x,))
     return result
 
-  prog = lower_function_range(retry)
+  prog = lower_function(retry)
   assert bool(_bulk_stores(main_proc(prog), ProgramOp.CONST_FLOAT, 64)) is (not known_first_step)
   x = np.arange(64, dtype=float)
   np.testing.assert_array_equal(retry(x, np.array(True)), x * x + 1.0)
@@ -562,7 +562,7 @@ def test_replacement_carry_keeps_its_initial_value_only_if_it_can_take_zero_step
 
 
 @needs_cc
-def test_overwritten_sparse_carry_needs_no_initial_fill(range_ir) -> None:
+def test_overwritten_sparse_carry_needs_no_initial_fill() -> None:
   from scipy import sparse
 
   @sc.function(sc.arg("previous", _LDL_TYPE), sc.arg("x", _LDL_TYPE), name="overwrite_sparse_step")
@@ -574,14 +574,14 @@ def test_overwritten_sparse_carry_needs_no_initial_fill(range_ir) -> None:
     initial = sc.pack(sc.const(np.zeros(_LDL_PATTERN.nnz)), _LDL_PATTERN)
     return sc.scan(step, initial, (sc.broadcast(x),), length=3)[0]
 
-  assert not _bulk_stores(main_proc(lower_function_range(overwrite_sparse)), ProgramOp.CONST_FLOAT, _LDL_PATTERN.nnz)
+  assert not _bulk_stores(main_proc(lower_function(overwrite_sparse)), ProgramOp.CONST_FLOAT, _LDL_PATTERN.nnz)
   result = overwrite_sparse(sparse.csr_array(_LDL_LOWER))
   assert isinstance(result, sparse.csr_array)
   np.testing.assert_array_equal(result.toarray(), _LDL_LOWER**2)
 
 
 @needs_cc
-def test_a_ping_pong_carry_shares_its_cholesky_pivots(range_ir) -> None:
+def test_a_ping_pong_carry_shares_its_cholesky_pivots() -> None:
   @sc.function(sc.arg("a", (5, 5)), name="cholesky_step")
   def step(a):
     L, _ = sc.linalg.cholesky(a)
@@ -593,7 +593,7 @@ def test_a_ping_pong_carry_shares_its_cholesky_pivots(range_ir) -> None:
 
   from scaly.codegen import render_c_module
 
-  assert executed(lower_function_range(steps))[ProgramOp.SQRT] == 5 * 4
+  assert executed(lower_function(steps))[ProgramOp.SQRT] == 5 * 4
   assert render_c_module(steps).body.count("sqrt(") == 5
   a = np.eye(5) * 4.0 + np.random.default_rng(586).uniform(-0.5, 0.5, (5, 5))
   a = (a + a.T) / 2
@@ -619,13 +619,13 @@ def _shared_stages(z: sc.Expr, q: sc.Expr) -> sc.Expr:
 
 @needs_cc
 @pytest.mark.parametrize("lanes", [1, 4])
-def test_a_mapped_stage_computes_what_its_stores_share_once(lanes, monkeypatch, isolated_cache, range_ir) -> None:
+def test_a_mapped_stage_computes_what_its_stores_share_once(lanes, monkeypatch, isolated_cache) -> None:
   from scaly.codegen import jit
   from scaly.codegen.toolchain import BuildRecipe
 
   # Each of the stage's six output stores reads the three elements of ``k``, one addition apiece.
-  assert executed(lower_function_range(_shared_stages))[ProgramOp.ADD] == 6 * (3 + 1)
-  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=lanes))
+  assert executed(lower_function(_shared_stages))[ProgramOp.ADD] == 6 * (3 + 1)
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=lanes))
   _shared_stages.recompile()
   rng = np.random.default_rng(596)
   z, q = rng.uniform(-1.0, 1.0, (6, 3)), rng.uniform(-1.0, 1.0, 2)
@@ -646,11 +646,11 @@ def _shared_gathers(x: sc.Expr, w: sc.Expr, j: sc.Expr) -> tuple[sc.Expr, sc.Exp
 
 
 @needs_cc
-def test_a_gather_index_two_stores_share_still_differs_across_lanes(monkeypatch, isolated_cache, range_ir) -> None:
+def test_a_gather_index_two_stores_share_still_differs_across_lanes(monkeypatch, isolated_cache) -> None:
   from scaly.codegen import jit
   from scaly.codegen.toolchain import BuildRecipe
 
-  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=4))
   x = np.arange(12.0).reshape(6, 2) / 8
   w, j, rows = x + 2.0, np.array([0, 1, 0, 1, 1, 0]), np.arange(6)
   first, second = _shared_gathers(x, w, j)
@@ -663,7 +663,7 @@ def test_a_vectorized_mapped_stage_runs_its_invariants_once_before_the_map() -> 
 
   from scaly.codegen.c import render_program_c
 
-  prog = lower_function_range(_shared_stages, vector_width=4)
+  prog = lower_function(_shared_stages, vector_width=4)
   (stage,) = (n for n in walk_program(prog) if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped"))
   sixths = [n for n in walk_program(main_proc(prog)) if n.op == ProgramOp.DIV and n.args[1].attrs.get("value") == 6.0]
   assert sixths and not set(sixths) & set(walk_program(stage))
@@ -714,15 +714,15 @@ def _np_shooting_hessian(z: np.ndarray, lam_f: float, lam_g: np.ndarray) -> np.n
 
 @needs_cc
 @pytest.mark.parametrize("vector_width", [1, 4])
-def test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab(monkeypatch, isolated_cache, vector_width: Literal[1, 4], range_ir) -> None:
+def test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab(monkeypatch, isolated_cache, vector_width: Literal[1, 4]) -> None:
   from scaly.codegen import jit
   from scaly.codegen.toolchain import BuildRecipe
 
   scratch = [
-    sorted(int(np.prod(b.attrs["shape"])) for b in _privates(lower_function_range(_shooting_hessian(n), vector_width=vector_width))) for n in (8, 16)
+    sorted(int(np.prod(b.attrs["shape"])) for b in _privates(lower_function(_shooting_hessian(n), vector_width=vector_width))) for n in (8, 16)
   ]
   assert scratch[0] == scratch[1]
-  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=vector_width))
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=vector_width))
   rng = np.random.default_rng(595)
   z, lam_f, lam_g = rng.normal(size=4 * 9 + 3), 0.7, rng.normal(size=3 * 9)
   result = _shooting_hessian(9)(z, lam_f, lam_g)
@@ -731,7 +731,7 @@ def test_a_mapped_hessian_packs_each_stage_without_a_horizon_slab(monkeypatch, i
 
 def test_a_fused_stage_stores_only_the_entries_its_packing_reads() -> None:
   # Eight stages, each a 21-entry result, packed into 64 entries: writing every result entry would take more.
-  assert executed(lower_function_range(_shooting_hessian(8)))[ProgramOp.STORE] < 8 * 21 + 64
+  assert executed(lower_function(_shooting_hessian(8)))[ProgramOp.STORE] < 8 * 21 + 64
 
 
 @sc.function(sc.arg("x", 4), outputs=sc.arg("y", 6), name="six_stage")
@@ -759,13 +759,13 @@ def _table_again(z: sc.Expr, w: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
 
 @needs_cc
 @pytest.mark.parametrize("lanes", [1, 4])
-def test_a_stage_function_mapped_twice_keeps_what_its_second_call_needs(lanes, monkeypatch, isolated_cache, range_ir) -> None:
+def test_a_stage_function_mapped_twice_keeps_what_its_second_call_needs(lanes, monkeypatch, isolated_cache) -> None:
   from dataclasses import replace
 
   from scaly.codegen import jit
 
   native = jit.native_recipe
-  monkeypatch.setattr(jit, "native_recipe", lambda command: replace(native(command), lanes=lanes))
+  monkeypatch.setattr(jit, "native_recipe", lambda command: replace(native(command), vector_width=lanes))
   _mapped_twice.recompile()
   _table_again.recompile()
   z, w = np.random.default_rng(3).normal(size=(2, 8, 4))
@@ -792,11 +792,11 @@ def _ragged_sums(x: sc.Expr, a: sc.Expr) -> sc.Expr:
 
 
 @needs_cc
-def test_a_sum_whose_length_varies_by_stage_stays_out_of_the_lanes(monkeypatch, isolated_cache, range_ir) -> None:
+def test_a_sum_whose_length_varies_by_stage_stays_out_of_the_lanes(monkeypatch, isolated_cache) -> None:
   from scaly.codegen import jit
   from scaly.codegen.toolchain import BuildRecipe
 
-  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=4))
   x, a = np.arange(8.0), np.arange(1.0, len(_RAGGED) + 1)
   np.testing.assert_allclose(np.asarray(_ragged_sums(x, a)), x * x + 1 + np.bincount(_RAGGED, a), rtol=1e-14)
 
@@ -812,7 +812,7 @@ def _printing_stages(x: sc.Expr, y: sc.Expr) -> sc.Expr:
 
 
 @needs_cc
-def test_a_fused_store_keeps_the_mapped_calls_prints_first(capfd, isolated_cache, range_ir) -> None:
+def test_a_fused_store_keeps_the_mapped_calls_prints_first(capfd, isolated_cache) -> None:
   x = np.arange(4.0)
   np.testing.assert_array_equal(_printing_stages(x, x), 3 * x)
   assert capfd.readouterr().out.splitlines()[0] == "stage=0"

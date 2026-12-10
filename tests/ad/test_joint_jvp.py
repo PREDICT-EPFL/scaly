@@ -13,7 +13,7 @@ from scaly.ad.forward import _pushforward
 from scaly.ad.reverse import vjp
 from scaly.ir.expr import is_map, ExprOp, topo
 from scaly.ir.program import ProgramOp, walk_program
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 
 @pytest.mark.parametrize("mapped", [False, True])

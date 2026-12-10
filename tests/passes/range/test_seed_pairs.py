@@ -36,7 +36,7 @@ def test_mapped_partly_zero_tangents_match_numpy_and_skip_zero_pairs():
   actual = fun(x, d)
   assert isinstance(actual, np.ndarray)
   np.testing.assert_allclose(actual, expected)
-  module = render_c_module(fun, lanes=1)
+  module = render_c_module(fun, vector_width=1)
   inner = next(proc for proc in module.program.args if proc.attrs.get("name", "").startswith("seed_pair_inner"))
 
   def arithmetic(node):
@@ -124,7 +124,7 @@ def test_callee_support_variants_are_bounded_and_fallback_remains_sound():
 
   x = np.random.default_rng(225).normal(size=(34, 6))
   np.testing.assert_allclose(np.asarray(host(x)), np.sin(x * masks))
-  module = render_c_module(host, lanes=1)
+  module = render_c_module(host, vector_width=1)
   variants = [proc for proc in module.program.args if proc.attrs.get("name", "").startswith("seed_pair_bounded_inner_support")]
   assert len(variants) <= 32
 
@@ -163,7 +163,7 @@ def test_supported_matmul_source_scales_with_operand_entries(density):
   def host(x):
     return tangent(x, sc.const(seeds)).block()
 
-  module = render_c_module(host, lanes=1)
+  module = render_c_module(host, vector_width=1)
   assert len(module.body.encode()) < 400_000
   x = rng.normal(size=n)
   h = np.tanh(w1 @ x)

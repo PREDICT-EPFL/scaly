@@ -13,7 +13,7 @@ from scaly.ad.forward import jvp, jvp_many
 from scaly.ad.reverse import vjp
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import Lowering
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 
 def _callees(prog: ProgramNode) -> list[ProgramNode]:

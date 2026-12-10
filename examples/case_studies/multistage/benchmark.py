@@ -119,7 +119,7 @@ def build(M: int, N: int, backend: str, work: Path) -> None:
   modules = {}
   for part, fun in (("setup", solver.setup), ("solve", solver.solve)):
     t = time.perf_counter()
-    modules[part] = write_module(fun, work / part, cpu=recipe.cpu, lanes=recipe.lanes, dialect=recipe.dialect, vector_libm=recipe.vector_libm)
+    modules[part] = write_module(fun, work / part, cpu=recipe.cpu, vector_width=recipe.vector_width, dialect=recipe.dialect, vector_libm=recipe.vector_libm)
     record[f"generate_{part}_s"] = round(time.perf_counter() - t, 3)
     record[f"source_{part}_bytes"] = (work / part / modules[part].source_name).stat().st_size
     _write(work / "build.json", record)

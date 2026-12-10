@@ -7,7 +7,7 @@ from scipy import sparse
 import scaly as sc
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.lowering.ctx import lower_function
+from scaly.passes.range import lower_function
 
 
 @pytest.mark.parametrize("lowering", ["scalar", "block"])

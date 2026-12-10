@@ -1,7 +1,6 @@
-"""The Range IR loop compiler, built beside the default lowering, and its entry point ``lower_function_range``.
+"""The loop compiler: lower a function through Range IR into a verified, C-ready program with ``lower_function``.
 
-Internal: nothing public calls it, and tests reach it with ``pytest --range-ir``. A function's
-normalized expressions become Range IR stores (``rangeify``), inexpensive private stores are
+A function's normalized expressions become Range IR stores (``rangeify``), inexpensive private stores are
 substituted at their reads (``inline_stores``), small and sparse ranges are written out (``scalarize``),
 remaining ranges are scheduled (``schedule``), and the stores become a program procedure (``bufferize``).
 """
@@ -18,22 +17,14 @@ from ...function.extern import _Extern
 from ...function.model import Function, as_concrete
 from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
-from ...ir.program_spec import verify_program
 from ...ir.range import RangeGraph, RangeNode
 from ...ir.support import Support
 from ...utils.names import c_ident
 from ...ir.range_spec import spec_expanded, verify_range
-from .functions import ExprObserver, _function_names, _normalize_function, workspace_dtype
-from ..program import ProgramObserver
-from ..program._common import prune_procedures
-from ..program.coalesce_stores import coalesce_stores
+from .functions import ExprObserver, LoweringError, _function_names, _normalize_function, main_proc, workspace_dtype
+from ..program import ProgramObserver, optimize_program
 from ..program.fold_reorders import fold_reorders as fold_program_reorders
-from ..program.hoist_reciprocals import hoist_reciprocals
-from ..program.name_products import name_products
-from ..program.pack_masks import pack_masks
-from ..program.pack_workspace import pack_workspace
 from ..program.vector import LaneBuilder
-from ..program.prepare_scalar import prepare_scalar_expressions
 from .bufferize import bufferize
 from .scalarize import scalarize
 from .rangeify import Graphs, Unsupported, rangeify
@@ -41,7 +32,7 @@ from .inline_stores import inline_stores
 from .schedule import ScheduleTarget, schedule
 
 
-def lower_function_range(
+def lower_function(
   fun: Function | ConcreteFunction,
   observe: ProgramObserver | None = None,
   observe_expr: ExprObserver | None = None,
@@ -53,7 +44,7 @@ def lower_function_range(
   reserved_names: Iterable[str] = (),
   fold_reorders: bool = True,
 ) -> ProgramNode:
-  """Lower ``fun`` into a verified ``PROGRAM`` through Range IR, as ``lower_function`` does by default.
+  """Lower ``fun`` into a verified ``PROGRAM``: every lowered callee ``PROC``, then ``fun``'s main ``PROC`` last.
 
   ``observe_range`` sees the stores after each Range IR pass, under the pass's name.
   ``vector_width`` guides scheduling and ``frame_budget`` caps stack storage.
@@ -184,24 +175,9 @@ def lower_function_range(
     {**prog.attrs, "function_symbols": tuple(symbols.items()), "workspace_dtype": workspace_dtype(fun), **({"externs": externs} if externs else {})},
     dtype=prog.dtype,
   )
-  passes: list[tuple[str, Callable[[ProgramNode], ProgramNode]]] = [
-    ("prune_procedures", prune_procedures),
-    ("pack_masks", pack_masks),
-    *([("hoist_reciprocals", hoist_reciprocals)] if reciprocal else []),
-    ("pack_workspace", lambda prog: pack_workspace(prog, frame_budget=frame_budget)),
-    ("name_products", name_products),
-    ("coalesce_stores", coalesce_stores),
-    ("prepare_scalar", prepare_scalar_expressions),
-  ]
   if observe is not None:
     observe("lowered", prog)
-  verify_program(prog)
-  for name, run in passes:
-    prog = run(prog)
-    if observe is not None:
-      observe(f"pass:{name}", prog)
-  verify_program(prog)
-  return prog
+  return optimize_program(prog, observe, reciprocal=reciprocal, frame_budget=frame_budget)
 
 
-__all__ = ["ScheduleTarget", "Unsupported", "lower_function_range"]
+__all__ = ["LoweringError", "ScheduleTarget", "Unsupported", "lower_function", "main_proc", "workspace_dtype"]

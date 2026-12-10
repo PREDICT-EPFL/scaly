@@ -12,11 +12,9 @@ import scaly as sc
 from scaly.ad.forward import jvp_many
 from scaly.codegen.toolchain import find_c_compiler
 from scaly.function.concrete import ConcreteFunction
-from scaly.ir import program as p
 from scaly.ir.expr import Expr
 from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
-from scaly.passes.lowering import ctx, lower_function, main_proc
-from scaly.utils.names import NameScope
+from scaly.passes.range import lower_function, main_proc
 
 _HAVE_CC = find_c_compiler() is not None
 needs_cc = pytest.mark.skipif(not _HAVE_CC, reason="no C compiler available for JIT numeric check")
@@ -63,11 +61,31 @@ def _nests(proc: ProgramNode) -> list[ProgramNode]:
   return [s for s in proc.args[proc.attrs["param_count"] :] if s.op == ProgramOp.FOR]
 
 
+def _coefficients(index: ProgramNode, names: frozenset[str]) -> dict[str, int] | None:
+  """The coefficient of each variable in ``names`` if ``index`` is affine in them, else None; a constant term is under ``""``."""
+  if index.op == ProgramOp.CONST_INT:
+    return {"": int(index.attrs["value"])}
+  if index.op == ProgramOp.VAR:
+    return {index.attrs["name"]: 1} if index.attrs["name"] in names else {}
+  if index.op in (ProgramOp.ADD, ProgramOp.SUB):
+    left, right = (_coefficients(a, names) for a in index.args)
+    if left is None or right is None:
+      return None
+    sign = -1 if index.op == ProgramOp.SUB else 1
+    return {name: left.get(name, 0) + sign * right.get(name, 0) for name in left.keys() | right.keys()}
+  if index.op == ProgramOp.MUL:
+    for scale, term in (index.args, index.args[::-1]):
+      if scale.op == ProgramOp.CONST_INT and (inner := _coefficients(term, names)) is not None:
+        return {name: c * scale.attrs["value"] for name, c in inner.items()}
+  mentioned = any(n.op == ProgramOp.VAR and n.attrs["name"] in names for n in walk_program(index))
+  return None if mentioned else {}
+
+
 def _strides(stmt: ProgramNode, buffer: str) -> list[dict[str, int]]:
   """The coefficients of the nest's loop variables in each view of ``buffer``."""
   names = frozenset(r.attrs["name"] for r in _loops(stmt))
   views = [v for v in walk_program(stmt) if v.op == ProgramOp.VIEW and v.attrs["buffer"] == buffer]
-  return [{k: c for k, c in (ctx._coefficients(v.args[0], names) or {}).items() if k} for v in views]
+  return [{k: c for k, c in (_coefficients(v.args[0], names) or {}).items() if k} for v in views]
 
 
 _ELEMENTWISE = {
@@ -225,20 +243,12 @@ def test_fusion_reads_a_transpose_and_a_broadcast_in_place() -> None:
   def privates(fn: sc.Function) -> int:
     from scaly.codegen import render_c_module
 
-    proc = main_proc(render_c_module(fn, lanes=1).program)
+    proc = main_proc(render_c_module(fn, vector_width=1).program)
     return sum(s.op == ProgramOp.BUFFER and s.attrs["address_space"] == "private" and "alias_of" not in s.attrs for s in proc.args)
 
   assert privates(_compiled("nest_keep_transpose", ((3, 4),), lambda a: a.T.sin())) == 0
   assert privates(_compiled("nest_inline_broadcast", ((3, 4), (4,)), lambda a, b: (a * b).sin())) == 0
   assert privates(_compiled("nest_inline_scalar", ((), ()), lambda a, b: (a * b).sin() * a)) == 0
-
-
-def _bare_ctx() -> ctx.LowerCtx:
-  """A lowering context with only the state ``nest`` and ``emit`` use."""
-  lctx = object.__new__(ctx.LowerCtx)
-  lctx.names = NameScope()
-  lctx.statements = []
-  return lctx
 
 
 def _unbound(stmt: ProgramNode, bound: frozenset[str] = frozenset()) -> set[str]:
@@ -248,46 +258,6 @@ def _unbound(stmt: ProgramNode, bound: frozenset[str] = frozenset()) -> set[str]
     inner = bound | {rng.attrs["name"]}
     return _unbound(rng, bound).union(*(_unbound(s, inner) for s in body))
   return {n.attrs["name"] for n in walk_program(stmt) if n.op == ProgramOp.VAR and n.attrs["name"] not in bound}
-
-
-def test_unit_loop_not_from_zero_keeps_constant_indices() -> None:
-  lctx = _bare_ctx()
-  x, y = (p.buffer(n, sc.dtypes.float64, (5,)) for n in ("x", "y"))
-  ranges, (q,) = lctx.reduce([(p.const_int(2), p.const_int(3))], "q")
-  lctx.emit(ranges, [p.store(p.view(y, [p.const_int(0)]), p.load(p.view(x, [q])))])
-  (stmt,) = lctx.statements
-  assert [v.args[0] for v in walk_program(stmt) if v.op == ProgramOp.VIEW and v.attrs["buffer"] == "y"] == [p.const_int(0)]
-
-
-def test_merge_rewrites_the_bounds_of_inner_loops() -> None:
-  """Rows ``3 i + j`` of a 2 x 3 nest merge into one row loop, inner bounds included."""
-  lctx = _bare_ctx()
-  x, y = p.buffer("x", sc.dtypes.float64, (7,)), p.buffer("y", sc.dtypes.float64, (6,))
-  rowptr = p.const_buffer("rowptr", sc.dtypes.int64, (7,), [0, 1, 3, 4, 4, 5, 7])
-  ranges, (i, j) = lctx.nest((2, 3), "row")
-  r = p.add(p.mul(i, p.const_int(3)), j)
-  row, (q,) = lctx.reduce([(p.load(p.view(rowptr, [r])), p.load(p.view(rowptr, [p.add(r, p.const_int(1))])))], "q")
-  target = p.view(y, [r])
-  lctx.emit([*ranges, *row], [p.store(target, p.add(p.load(target), p.load(p.view(x, [q]))))])
-  (stmt,) = lctx.statements
-  assert not _unbound(stmt)
-  (outer, _) = _loops(stmt)
-  assert int(outer.args[1].attrs["value"]) == 6
-  assert _strides(stmt, "rowptr") == [{outer.attrs["name"]: 1}] * 2
-
-
-def test_inner_bounds_can_forbid_a_merge() -> None:
-  """The body is contiguous across ``i`` and ``j``, but a bound read at ``rowptr[i]`` is not."""
-  lctx = _bare_ctx()
-  x, y = p.buffer("x", sc.dtypes.float64, (7,)), p.buffer("y", sc.dtypes.float64, (6,))
-  rowptr = p.const_buffer("rowptr", sc.dtypes.int64, (3,), [0, 3, 7])
-  ranges, (i, j) = lctx.nest((2, 3), "row")
-  row, (q,) = lctx.reduce([(p.load(p.view(rowptr, [i])), p.load(p.view(rowptr, [p.add(i, p.const_int(1))])))], "q")
-  target = p.view(y, [p.add(p.mul(i, p.const_int(3)), j)])
-  lctx.emit([*ranges, *row], [p.store(target, p.add(p.load(target), p.load(p.view(x, [q]))))])
-  (stmt,) = lctx.statements
-  assert not _unbound(stmt)
-  assert [int(r.args[1].attrs["value"]) for r in _loops(stmt)[:2]] == [2, 3]
 
 
 def test_single_seed_jvp_keeps_reduction_outermost():

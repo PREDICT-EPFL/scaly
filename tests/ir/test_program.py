@@ -98,7 +98,7 @@ def test_program_rejects_duplicate_procedure_names() -> None:
 
 def test_every_observed_program_stage_verifies() -> None:
   import scaly as sc
-  from scaly.passes.lowering import lower_function
+  from scaly.passes.range import lower_function
 
   @sc.function(sc.arg("x", 5), outputs=sc.arg("y"), name="observed")
   def fun(x: sc.Expr) -> sc.Expr:

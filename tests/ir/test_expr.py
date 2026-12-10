@@ -650,7 +650,7 @@ def test_reduction_keepdims_is_keyword_only(method) -> None:
 
 def test_sparse_batch_error():
   from scaly.ir.types import CanonicalPattern, TensorType
-  from scaly.passes.lowering import LoweringError, lower_function
+  from scaly.passes.range import LoweringError, lower_function
 
   pattern = CanonicalPattern((2, 3), (0, 1), (1, 2))
   x = sc.Expr(sc.ExprOp.INPUT, type=TensorType((4, 2, 3), pattern=pattern), name="x")

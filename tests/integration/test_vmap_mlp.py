@@ -17,7 +17,7 @@ import pytest
 from scaly.function.model import as_concrete
 import scaly as sc
 from scaly.codegen import render_c_source
-from scaly.codegen.toolchain import LaneCount
+from scaly.codegen.toolchain import VectorWidth
 from scaly.function import Tree
 from scaly.function.tree import NumericalArray
 
@@ -226,7 +226,7 @@ def test_lagrangian_hessian_through_the_vmap_matches_finite_differences() -> Non
 
 
 @pytest.mark.parametrize("lanes", [1, "auto"])
-def test_vmapped_source_is_constant_in_the_horizon_where_the_unrolled_twin_grows(lanes: LaneCount) -> None:
+def test_vmapped_source_is_constant_in_the_horizon_where_the_unrolled_twin_grows(lanes: VectorWidth) -> None:
   """Both kernels stay one loop nest however many stages there are, and the twin shows it matters.
 
   The Hessian is the one that pins the *cost* to its VMAP form: written as a Python reduction over
@@ -234,7 +234,7 @@ def test_vmapped_source_is_constant_in_the_horizon_where_the_unrolled_twin_grows
   measuring those calls together with the fixed helper bodies.
   """
   from scaly.ir.program import ProgramOp
-  from scaly.passes.lowering import lower_function, main_proc
+  from scaly.passes.range import lower_function, main_proc
 
   # Auto widening starts once the horizon supplies a full vector chunk, and the compressed-column
   # Jacobian hoists its invariant callee work out of the map from three stages on.
@@ -245,7 +245,7 @@ def test_vmapped_source_is_constant_in_the_horizon_where_the_unrolled_twin_grows
       names = ["z", "p"] if kernel == "spjac" else ["z", "lam:cost", "lam:eq", "p"]
       aux = None if kernel == "spjac" else {"gamma": ["cost", "eq"]}
       built = vmapped(stages).factory(f"vmap_mlp_{kernel}_N{stages}", names, [request], aux=aux)
-      lines.append(len(render_c_source(built, lanes=lanes).splitlines()))
+      lines.append(len(render_c_source(built, vector_width=lanes).splitlines()))
     assert max(lines) < 1.2 * min(lines), f"{kernel} source grew with the horizon: {dict(zip(sizes, lines, strict=True))}"
 
   unrolled_calls = []

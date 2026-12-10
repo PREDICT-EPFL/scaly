@@ -22,7 +22,7 @@ from .abi import (
 from .casadi import casadi_defines, render_casadi_queries
 from ..ad.rules import ELEMENTWISE
 from ..function.concrete import ConcreteFunction
-from ..passes.lowering import LoweringError, main_proc
+from ..passes.range import LoweringError, main_proc
 from ..passes.arith import SIGNED_WRAP_OPS
 from ..ir import program as p
 from ..ir.expr import OP_INFO
@@ -763,27 +763,27 @@ def _emit_scalar(n: ProgramNode, ptr_expr: dict[str, str], var_expr: dict[str, s
 def _lane_defines(prog: ProgramNode | None, *, dialect: CDialect, vector_libm: VectorLibm = "none") -> list[str]:
   if prog is None:
     return []
-  ranges = [n for n in walk_program(prog) if n.op == ProgramOp.RANGE and "lanes" in n.attrs]
+  ranges = [n for n in walk_program(prog) if n.op == ProgramOp.RANGE and "vector_width" in n.attrs]
   if not ranges:
     return []
-  lanes = ranges[0].attrs["lanes"]
+  vector_width = ranges[0].attrs["vector_width"]
   lines = (
-    [f"#define SCALY_LANES {lanes}"]
-    if lanes != "auto"
+    [f"#define SCALY_VECTOR_WIDTH {vector_width}"]
+    if vector_width != "auto"
     else [
-      "#ifndef SCALY_LANES",
+      "#ifndef SCALY_VECTOR_WIDTH",
       "#if defined(__AVX512F__)",
-      "#define SCALY_LANES 8",
+      "#define SCALY_VECTOR_WIDTH 8",
       "#elif defined(__AVX__) || (defined(__ARM_FEATURE_SVE_BITS) && __ARM_FEATURE_SVE_BITS >= 256)",
-      "#define SCALY_LANES 4",
+      "#define SCALY_VECTOR_WIDTH 4",
       "#elif defined(__SSE2__) || defined(__aarch64__)",
-      "#define SCALY_LANES 2",
+      "#define SCALY_VECTOR_WIDTH 2",
       "#else",
-      "#define SCALY_LANES 1",
+      "#define SCALY_VECTOR_WIDTH 1",
       "#endif",
       "#endif",
-      "#if SCALY_LANES != 1 && SCALY_LANES != 2 && SCALY_LANES != 4 && SCALY_LANES != 8",
-      '#error "SCALY_LANES must be 1, 2, 4 or 8"',
+      "#if SCALY_VECTOR_WIDTH != 1 && SCALY_VECTOR_WIDTH != 2 && SCALY_VECTOR_WIDTH != 4 && SCALY_VECTOR_WIDTH != 8",
+      '#error "SCALY_VECTOR_WIDTH must be 1, 2, 4 or 8"',
       "#endif",
     ]
   )
@@ -801,7 +801,7 @@ def _lane_defines(prog: ProgramNode | None, *, dialect: CDialect, vector_libm: V
   for width, rng in {rng.attrs["lane_width"]: rng for rng in ranges}.items():
     caps = rng.attrs["lane_caps"]
     cap = f"(SCALY_REGISTER_SLOTS == 256 ? {caps[3]} : SCALY_REGISTER_SLOTS == 64 ? {caps[2]} : SCALY_REGISTER_SLOTS == 32 ? {caps[1]} : {caps[0]})"
-    lines.append(f"#define {width} (SCALY_LANES < {cap} ? SCALY_LANES : {cap})")
+    lines.append(f"#define {width} (SCALY_VECTOR_WIDTH < {cap} ? SCALY_VECTOR_WIDTH : {cap})")
     if dialect == "gnu":
       # Values and parameters use the natural type: aarch64 GCC 13.1 and 14 to 16.1 crash on a by-value
       # parameter whose vector type carries both ``aligned`` and ``may_alias``. ``_mem`` is the
@@ -848,7 +848,7 @@ def _vector_captures(stmt: ProgramNode) -> tuple[list[ProgramNode], list[Program
   buffers.update(_ordered_accumulators(stmt))
   local = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN}
   local.update(n.attrs["name"] for n in nodes if n.op == ProgramOp.RANGE)
-  local.add("SCALY_LANES")
+  local.add("SCALY_VECTOR_WIDTH")
   local.update(n.attrs["lane_width"] for n in nodes if n.op == ProgramOp.RANGE and "lane_width" in n.attrs)
   variables = {n.attrs["name"]: n for n in nodes if n.op == ProgramOp.VAR and n.attrs["name"] not in local}
   return [buffers[name] for name in sorted(buffers)], [variables[name] for name in sorted(variables)]

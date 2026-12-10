@@ -15,7 +15,7 @@ from scaly.ad import finite_difference
 from scaly.codegen import render_c_source
 from scaly.function.model import as_concrete
 from scaly.ir.expr import is_map, ExprOp, topo
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 from scaly.solvers.graph import solver_descriptor
 
 

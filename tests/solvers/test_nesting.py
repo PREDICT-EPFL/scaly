@@ -26,7 +26,7 @@ def test_solver_outputs_share_one_program_ir_call() -> None:
     out = qp(mu)
     return (out[0], out[1], out[2])
 
-  from scaly.passes.lowering import lower_function, main_proc
+  from scaly.passes.range import lower_function, main_proc
   from scaly.ir.program import ProgramOp
 
   program = lower_function(multi_out)

@@ -14,15 +14,14 @@ from scaly.ir.expr import Expr
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
-from scaly.passes.lowering import lower_function, main_proc
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function, main_proc
 from tests.passes.range.counting import executed
 
 needs_cc = pytest.mark.skipif(find_c_compiler() is None, reason="no C compiler available for JIT numeric check")
 
 
 def _proc(fn: sc.Function) -> ProgramNode:
-  return main_proc(lower_function_range(fn))
+  return main_proc(lower_function(fn))
 
 
 def _divisions(proc: ProgramNode) -> int:
@@ -52,7 +51,7 @@ _NESTS: dict[str, tuple[tuple[tuple[int, ...], ...], Callable[..., Expr], Callab
 
 @needs_cc
 @pytest.mark.parametrize("name", _NESTS)
-def test_slices_and_broadcasts_lower_to_affine_nests(name: str, range_ir) -> None:
+def test_slices_and_broadcasts_lower_to_affine_nests(name: str) -> None:
   shapes, body, reference = _NESTS[name]
   fn = sc.function(*(sc.arg(f"x{k}", s) for k, s in enumerate(shapes)), name=name)(body)
   proc = _proc(fn)
@@ -69,7 +68,7 @@ def test_slices_and_broadcasts_lower_to_affine_nests(name: str, range_ir) -> Non
 
 
 @needs_cc
-def test_a_contiguous_demanded_slice_reads_affine_boxes(range_ir) -> None:
+def test_a_contiguous_demanded_slice_reads_affine_boxes() -> None:
   picks = np.r_[3:22, 5]
   fn = sc.function(sc.arg("x", (5, 18)), name="demanded_slice")(lambda x: sc.gather(x[:, 6:12], picks))
   proc = _proc(fn)
@@ -82,7 +81,7 @@ def test_a_contiguous_demanded_slice_reads_affine_boxes(range_ir) -> None:
 @needs_cc
 @pytest.mark.parametrize("mode", ["promise_in_bounds", "fill"])
 @pytest.mark.parametrize("expensive", [False, True], ids=["inlined", "staged"])
-def test_a_runtime_flat_gather_does_not_decode_and_reencode_its_position(mode: str, expensive: bool, range_ir) -> None:
+def test_a_runtime_flat_gather_does_not_decode_and_reencode_its_position(mode: str, expensive: bool) -> None:
   @sc.function(sc.arg("x", (3, 3)), sc.arg("indices", sc.TensorType((4,), dtypes.int64)))
   def gathered(x, indices):
     return sc.gather(x.sin() if expensive else x * x, indices, mode=mode, fill_value=-7.0)
@@ -100,7 +99,7 @@ def test_a_runtime_flat_gather_does_not_decode_and_reencode_its_position(mode: s
 @needs_cc
 @pytest.mark.parametrize("axis", [None, 0, 1])
 @pytest.mark.parametrize("source", ["input", "inlined", "staged"])
-def test_a_promised_runtime_gather_adds_no_comparisons(axis: int | None, source: str, range_ir) -> None:
+def test_a_promised_runtime_gather_adds_no_comparisons(axis: int | None, source: str) -> None:
   @sc.function(sc.arg("x", (3, 3)), sc.arg("indices", sc.TensorType((4,), dtypes.int64)))
   def gathered(x, indices):
     value = x.sin() if source == "staged" else x * x if source == "inlined" else x
@@ -115,7 +114,7 @@ def test_a_promised_runtime_gather_adds_no_comparisons(axis: int | None, source:
 
 
 @needs_cc
-def test_a_gather_promise_does_not_bound_other_uses_of_the_index(range_ir) -> None:
+def test_a_gather_promise_does_not_bound_other_uses_of_the_index() -> None:
   @sc.function(sc.arg("x", 9), sc.arg("indices", sc.TensorType((4,), dtypes.int64)))
   def gathered(x, indices):
     return sc.gather(x, indices), sc.gather(x[:3], indices, mode="fill", fill_value=-7.0)
@@ -132,7 +131,7 @@ _READ = np.array([0, 4, 15])
 
 
 @needs_cc
-def test_a_scaled_gather_of_a_scatter_allocates_no_target(range_ir) -> None:
+def test_a_scaled_gather_of_a_scatter_allocates_no_target() -> None:
   @sc.function(sc.arg("v", 6), name="gather_scatter_fused")
   def fused(v):
     s = sc.scatter(sc.const(np.zeros(20)), _PLACE, v, combine="add")
@@ -183,7 +182,7 @@ _CHAINS: dict[str, Callable[[Expr], Expr]] = {
 
 @needs_cc
 @pytest.mark.parametrize("name", _CHAINS)
-def test_overlapping_stage_hessians_assemble_without_a_dense_buffer(name: str, range_ir) -> None:
+def test_overlapping_stage_hessians_assemble_without_a_dense_buffer(name: str) -> None:
   @sc.function(sc.arg("h", (_M, 2 * _NX, 2 * _NX)), name=f"chain_{name}")
   def fn(h):
     return 2.0 * _CHAINS[name](h)
@@ -207,7 +206,7 @@ def _scipy(values: np.ndarray, layout: str) -> sparse.csr_array | sparse.csc_arr
 
 @needs_cc
 @pytest.mark.parametrize("source", ["csr", "csc"])
-def test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop(source: str, range_ir) -> None:
+def test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop(source: str) -> None:
   fn = sc.function(sc.arg("x", _SPARSE, layout=source), outputs=sc.arg("y", _SPARSE, layout="csc"), name=f"{source}_to_csc")(
     lambda x: (2.0 * x.sin().tanh()).block()
   )
@@ -224,7 +223,7 @@ def test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop(source: str, rang
 
 
 @needs_cc
-def test_consumers_in_two_stored_orders_share_one_staged_buffer(range_ir) -> None:
+def test_consumers_in_two_stored_orders_share_one_staged_buffer() -> None:
   outputs = sc.group(sc.arg("y", _SPARSE, layout="csr"), sc.arg("z", _SPARSE, layout="csc"))
 
   @sc.function(sc.arg("x", _SPARSE, layout="csr"), outputs=outputs, name="two_orders")
@@ -243,21 +242,21 @@ def test_consumers_in_two_stored_orders_share_one_staged_buffer(range_ir) -> Non
 
 
 @needs_cc
-def test_a_scatter_adds_into_its_base_in_index_order(range_ir) -> None:
+def test_a_scatter_adds_into_its_base_in_index_order() -> None:
   """The sources used to be summed before the base, which lost the 1 below to rounding against 1e16."""
   fn = sc.function(sc.arg("b", 3), sc.arg("u", 2), name="based")(lambda b, u: sc.scatter(b, np.array([1, 1]), u, combine="add"))
   np.testing.assert_array_equal(fn(np.array([0.0, 1e16, 0.0]), np.array([-1e16, 1.0])), [0.0, 1.0, 0.0])
 
 
 @needs_cc
-def test_a_table_of_signed_zeros_keeps_each_sign(range_ir) -> None:
+def test_a_table_of_signed_zeros_keeps_each_sign() -> None:
   """Bounds compare -0.0 equal to 0.0, which used to fold the table to one zero."""
   fn = sc.function(sc.arg("x", 3), name="signed_zeros")(lambda x: x / sc.const(np.array([0.0, -0.0, 0.0])))
   np.testing.assert_array_equal(fn(np.ones(3)), [np.inf, -np.inf, np.inf])
 
 
 @needs_cc
-def test_a_written_zero_adds_its_sign(range_ir) -> None:
+def test_a_written_zero_adds_its_sign() -> None:
   """Only an absent sparse entry may drop out of a sum; this zero used to vanish and leave -0.0."""
   mask = sc.const(np.array([True, False]))
   fn = sc.function(sc.arg("x", 2), sc.arg("y", 2), name="written_zero")(lambda x, y: 1.0 / (sc.where(mask, x, 0.0) + y))
@@ -265,7 +264,7 @@ def test_a_written_zero_adds_its_sign(range_ir) -> None:
 
 
 @needs_cc
-def test_an_empty_pattern_under_a_transpose_reads_as_zero(range_ir) -> None:
+def test_an_empty_pattern_under_a_transpose_reads_as_zero() -> None:
   """A slot over no stored entries used to be read from an empty row table."""
   empty = TensorType((3, 5), dtypes.float64, pattern=CanonicalPattern((3, 5), (), ()))
   fn = sc.function(sc.arg("a", empty, layout="csr"), name="empty_twice")(lambda a: a + a.T.T)
@@ -273,7 +272,7 @@ def test_an_empty_pattern_under_a_transpose_reads_as_zero(range_ir) -> None:
 
 
 @needs_cc
-def test_a_value_read_in_two_slices_stages_only_what_they_read(range_ir) -> None:
+def test_a_value_read_in_two_slices_stages_only_what_they_read() -> None:
   @sc.function(sc.arg("x", 30), outputs=sc.group(sc.arg("y", 5), sc.arg("z", 5)), name="two_slices")
   def two_slices(x):
     s = x.sin()
@@ -290,13 +289,13 @@ def test_a_value_read_in_two_slices_stages_only_what_they_read(range_ir) -> None
 
 @needs_cc
 @pytest.mark.parametrize("start", [0, 7])
-def test_a_matrix_read_in_overlapping_slices_stages_the_demand_box(start: int, range_ir) -> None:
+def test_a_matrix_read_in_overlapping_slices_stages_the_demand_box(start: int) -> None:
   @sc.function(sc.arg("x", (100, 100)), name=f"overlapping_rows_{start}")
   def overlapping_rows(x):
     y = x.sin()
     return (y[start : start + 2, :] + y[start + 1 : start + 3, :]).block()
 
-  program = lower_function_range(overlapping_rows)
+  program = lower_function(overlapping_rows)
   assert executed(program)[ProgramOp.SIN] == 300
   assert [b.attrs["shape"] for b in _buffers(main_proc(program), "private")] == [(300,)]
   x = np.random.default_rng(559).normal(size=(100, 100))
@@ -306,13 +305,13 @@ def test_a_matrix_read_in_overlapping_slices_stages_the_demand_box(start: int, r
 
 @needs_cc
 @pytest.mark.parametrize("expensive", [False, True], ids=["inlined", "staged"])
-def test_disjoint_matrix_slices_keep_an_affine_box_on_both_axes(expensive: bool, range_ir) -> None:
+def test_disjoint_matrix_slices_keep_an_affine_box_on_both_axes(expensive: bool) -> None:
   @sc.function(sc.arg("x", (20, 30)), name=f"disjoint_boxes_{expensive}")
   def disjoint_boxes(x):
     y = x.sin() if expensive else x * x
     return (y[7:9, 11:14] + y[10:12, 13:16]).block()
 
-  program = lower_function_range(disjoint_boxes)
+  program = lower_function(disjoint_boxes)
   assert executed(program)[ProgramOp.SIN] == (25 if expensive else 0)
   proc = main_proc(program)
   assert bool(_buffers(proc, "private")) is expensive
@@ -331,14 +330,14 @@ _STAGED_PRODUCERS = {
 
 @needs_cc
 @pytest.mark.parametrize("name", _STAGED_PRODUCERS)
-def test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain(name: str, range_ir) -> None:
+def test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain(name: str) -> None:
   producer, counts = _STAGED_PRODUCERS[name]
 
   @sc.function(sc.arg("W", (128, 256)), sc.arg("z", 256), name=f"layer_{name}")
   def layer(W, z):
     return W @ producer(z)
 
-  ran = executed(lower_function_range(layer))
+  ran = executed(lower_function(layer))
   assert {op: ran[op] for op in counts} == counts
   rng = np.random.default_rng(570)
   w, z = rng.normal(size=(128, 256)), rng.uniform(0.5, 1.5, size=256)
@@ -346,31 +345,31 @@ def test_a_producer_read_under_an_added_loop_axis_runs_on_its_own_domain(name: s
 
 
 @needs_cc
-def test_a_select_of_inputs_read_under_an_added_loop_axis_runs_on_its_own_domain(range_ir) -> None:
+def test_a_select_of_inputs_read_under_an_added_loop_axis_runs_on_its_own_domain() -> None:
   @sc.function(sc.arg("W", (128, 256)), sc.arg("m", TensorType((256,), dtypes.bool_)), sc.arg("z", 256), name="layer_select")
   def layer(W, m, z):
     return W @ sc.where(m, z, 0.0)
 
-  assert executed(lower_function_range(layer))[ProgramOp.SELECT] == 256
+  assert executed(lower_function(layer))[ProgramOp.SELECT] == 256
   rng = np.random.default_rng(570)
   w, m, z = rng.normal(size=(128, 256)), rng.random(256) < 0.5, rng.normal(size=256)
   np.testing.assert_allclose(layer(w, m, z), w @ np.where(m, z, 0.0), rtol=1e-12, atol=1e-14)
 
 
 @needs_cc
-def test_a_concat_of_small_pieces_read_in_a_reduction_is_staged(range_ir) -> None:
+def test_a_concat_of_small_pieces_read_in_a_reduction_is_staged() -> None:
   @sc.function(sc.arg("W", (256, 6)), sc.arg("x", 2), sc.arg("y", 3), sc.arg("t", ()), name="layer_concat")
   def layer(W, x, y, t):
     return W @ sc.concat([x, y, t.reshape((1,))])
 
-  assert executed(lower_function_range(layer))[ProgramOp.SELECT] == 0
+  assert executed(lower_function(layer))[ProgramOp.SELECT] == 0
   rng = np.random.default_rng(570)
   w, x, y, t = rng.normal(size=(256, 6)), rng.normal(size=2), rng.normal(size=3), np.array(0.7)
   np.testing.assert_allclose(layer(w, x, y, t), w @ np.concatenate([x, y, [t]]), rtol=1e-12, atol=1e-14)
 
 
 @needs_cc
-def test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work(range_ir) -> None:
+def test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work() -> None:
   @sc.function(sc.arg("x", 4), sc.arg("w", 12), sc.arg("p", ()), name="view_body")
   def body(x, w, p):
     return x * w[3:7] + (p * p).exp()
@@ -380,7 +379,7 @@ def test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work(
     return sc.vmap(body, 8)(x, sc.broadcast(w), sc.broadcast(p))
 
   seen: dict[str, Sequence[RangeNode]] = {}
-  program = lower_function_range(mapped, observe_range=seen.__setitem__)
+  program = lower_function(mapped, observe_range=seen.__setitem__)
   (call,) = [n for n in toposort(seen["rangeify"]) if n.op == RangeOp.CALL]
   hoisted = call.attrs["body"].hoisted
   assert [s.args[2].op for s in hoisted] == [ProgramOp.EXP]
@@ -418,10 +417,10 @@ def _stage_jacobian() -> sc.Function:
 
 
 @needs_cc
-def test_mapped_seed_loops_share_the_stage_forward_pass(range_ir) -> None:
+def test_mapped_seed_loops_share_the_stage_forward_pass() -> None:
   n, h = _STAGES, _HIDDEN
   jac = _stage_jacobian()
-  counts = executed(lower_function_range(jac))
+  counts = executed(lower_function(jac))
   assert (counts[ProgramOp.SIN], counts[ProgramOp.COS], counts[ProgramOp.EXP]) == (n, n, 2 * n * h)
   rng = np.random.default_rng(594)
   z, w, v = rng.normal(size=4 * n), rng.normal(size=(h, 4)), rng.normal(size=(h, h)) / h
@@ -445,7 +444,7 @@ def test_mapped_seed_loops_share_the_stage_forward_pass(range_ir) -> None:
 
 
 def test_a_tangent_absent_for_one_seed_is_read_unmasked_in_a_reduction() -> None:
-  counts = executed(lower_function_range(_stage_jacobian()))
+  counts = executed(lower_function(_stage_jacobian()))
   assert counts[ProgramOp.SELECT] < _STAGES * _HIDDEN * _HIDDEN
 
 
@@ -466,7 +465,7 @@ def test_a_mapped_body_with_a_call_leaves_its_sibling_vectorized() -> None:
   def two(z: sc.Expr) -> sc.Expr:
     return sc.vmap(plain, 8)(z) + sc.vmap(calling, 8)(z)
 
-  program = lower_function_range(two, vector_width=4)
+  program = lower_function(two, vector_width=4)
   assert [n.op for n in walk_program(program) if n.op == ProgramOp.CALL] == [ProgramOp.CALL]
   assert sum(n.op == ProgramOp.FOR and bool(n.attrs.get("vector_mapped")) for n in walk_program(program)) == 1
 
@@ -482,7 +481,7 @@ def _sin_down(x):
 
 
 @needs_cc
-def test_merged_loops_over_a_print_run_it_once(capfd, isolated_cache, range_ir) -> None:
+def test_merged_loops_over_a_print_run_it_once(capfd, isolated_cache) -> None:
   @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("y", 2), sc.arg("z", 2)), name="printed_twice_over")
   def host(x):
     y = sc.print("ONCE {}", sc.vmap(_sin_up, 2)(x) + sc.vmap(_sin_down, 2)(x))
@@ -506,7 +505,7 @@ def test_merged_loops_in_an_in_place_scan_keep_the_scatter_in_place() -> None:
   def host(c, x):
     return sc.scan(step, c, (x,), length=2, in_place=(0,))[0]
 
-  lower_function_range(host)
+  lower_function(host)
 
 
 def test_a_merged_pair_reading_another_merged_pair_computes_it_once() -> None:
@@ -531,12 +530,12 @@ def test_a_merged_pair_reading_another_merged_pair_computes_it_once() -> None:
     a = sc.vmap(scaled, 8)(z)
     return sc.vmap(grown, 8)(a) + sc.vmap(shifted, 8)(a) + sc.vmap(moved, 8)(z)
 
-  counts = executed(lower_function_range(chain))
+  counts = executed(lower_function(chain))
   assert (counts[ProgramOp.SIN], counts[ProgramOp.EXP]) == (8, 8)
 
 
 @needs_cc
-def test_a_sum_split_by_term_count_leaves_a_maximum_over_the_same_rows_alone(range_ir) -> None:
+def test_a_sum_split_by_term_count_leaves_a_maximum_over_the_same_rows_alone() -> None:
   counts = np.array([1, 2] * 4)
   ids = np.repeat(np.arange(8), counts)
 

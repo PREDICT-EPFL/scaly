@@ -27,7 +27,7 @@ def test_lane_varying_word_matches_numpy(tmp_path, dialect, lanes):
   table = p.const_buffer("words", dtypes.uint8, (COUNT,), [int(w) for w in words])
   value = p.bit_select(p.load(p.view(table, [i])), p.mod(i, p.const_int(5)), p.load(p.view(x, [i])))
   prog = p.program([p.proc("kernel", [x, y], [table, p.for_(p.range_("i", 0, COUNT), [p.store(p.view(y, [i]), value)])])])
-  prog = optimize_program(prog, lanes="auto")
+  prog = optimize_program(prog, vector_width="auto")
   assert any(
     n.op == ProgramOp.FOR and "vector_helper" in n.attrs and any(m.op == ProgramOp.BIT_SELECT for m in walk_program(n)) for n in walk_program(prog)
   )
@@ -46,7 +46,7 @@ def test_lane_varying_word_matches_numpy(tmp_path, dialect, lanes):
       "-march=native",
       "-fno-math-errno",
       "-std=c99",
-      f"-DSCALY_LANES={lanes}",
+      f"-DSCALY_VECTOR_WIDTH={lanes}",
       str(path),
       "-lm",
       "-o",

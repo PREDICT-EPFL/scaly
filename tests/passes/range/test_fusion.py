@@ -14,11 +14,9 @@ from scaly.function.sugar import _mapped_call
 from scaly.ir import program as p
 from scaly.ir.expr import Expr, _scatter_zero
 from scaly.ir.types import CanonicalPattern
-from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
-from scaly.passes.lowering import ctx, lower_function, main_proc
-from scaly.passes.lowering.schedule import emit_reduction
+from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.passes.range import lower_function, main_proc
 from scaly.passes.program._common import trip_count
-from scaly.utils.names import NameScope
 
 needs_cc = pytest.mark.skipif(find_c_compiler() is None, reason="no C compiler available for JIT numeric check")
 
@@ -600,43 +598,9 @@ def test_scatter_of_a_mapped_transpose_reads_by_affine_indices() -> None:
   np.testing.assert_allclose(np.asarray(fn(z)), expected, rtol=1e-14)
 
 
-def _bare_ctx() -> ctx.LowerCtx:
-  lctx = object.__new__(ctx.LowerCtx)
-  lctx.names = NameScope()
-  lctx.statements = []
-  return lctx
-
-
 def _carried(name: str, stop: int) -> ProgramNode:
   rng = p.range_(name, 0, stop)
   return ProgramNode(rng.op, rng.args, {**rng.attrs, "carried": True}, dtype=rng.dtype)
-
-
-def test_a_carried_range_is_never_merged_split_or_reordered() -> None:
-  """Lowering never merges, delinearizes, splits into lanes or moves a reduction across a carried
-  range, which runs its trips in order."""
-  out = p.buffer("out", p.dtypes.float64, (8, 4))
-  x = p.buffer("x", p.dtypes.float64, (32,))
-  i, j = p.var("i"), p.var("j")
-  lctx = _bare_ctx()
-  # Contiguous across both loops, which would merge if neither were carried.
-  (loop,) = lctx.nest_body(
-    [_carried("i", 8), p.range_("j", 0, 4)],
-    [p.store(p.view(out, [p.add(p.mul(i, p.const_int(4)), j)]), p.load(p.view(x, [p.add(p.mul(i, p.const_int(4)), j)])))],
-  )
-  assert loop.args[0].attrs.get("carried") and loop.args[1].op == ProgramOp.FOR
-  ranges, _ = lctx.delinearize(
-    [_carried("i", 8)],
-    [p.store(p.view(out, [i]), p.load(p.view(x, [p.add(p.mul(p.div(i, p.const_int(2)), p.const_int(4)), p.mod(i, p.const_int(2)))])))],
-  )
-  assert [r.attrs["name"] for r in ranges] == ["i"]
-  lctx = _bare_ctx()
-  k = p.var("k")
-  emit_reduction(
-    lctx, [_carried("i", 8)], [p.range_("k", 0, 4, kind=RangeKind.REDUCE)], p.view(out, [i]), p.load(p.view(x, [p.add(p.mul(k, p.const_int(8)), i)]))
-  )
-  (stmt,) = lctx.statements
-  assert stmt.args[0].attrs.get("carried") and trip_count(stmt.args[0]) == 8
 
 
 def _carried_loop(proc: ProgramNode) -> ProgramNode:

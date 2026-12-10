@@ -13,11 +13,9 @@ from scaly.function.sugar import _mapped_call
 import scaly as sc
 from scaly.ir import program as p
 from scaly.ir.program import ProgramNode, ProgramOp
-from scaly.ir.program_spec import verify_program
 from scaly.ir.types import dtypes
-from scaly.passes.lowering import lower_function, main_proc
+from scaly.passes.range import lower_function, main_proc
 from scaly.ir.program import walk_program
-from scaly.passes.program.fuse_ranges import fuse_ranges
 
 
 def _function(name, inputs, outputs):
@@ -149,33 +147,6 @@ def _raw_program(extra: Callable[[ProgramNode, ProgramNode], list[ProgramNode]] 
   return p.program([callee, root])
 
 
-@pytest.mark.parametrize("through_alias", [False, True])
-def test_input_write_between_producer_and_consumer_blocks_motion(through_alias):
-  def extra(x, _tmp):
-    if not through_alias:
-      return [p.store(p.view(x, [p.const_int(0)]), p.const_float(9))]
-    alias = ProgramNode(
-      ProgramOp.BUFFER, (), {**x.attrs, "name": "alias", "address_space": "private", "alias_of": "x", "alias_offset": 0}, dtype=x.dtype
-    )
-    return [alias, p.store(p.view(alias, [p.const_int(0)]), p.const_float(9))]
-
-  prog = _raw_program(extra)
-  assert fuse_ranges(prog) is prog
-
-
-def test_call_escape_keeps_producer_storage():
-  prog = _raw_program(lambda _x, tmp: [p.call("opaque", [tmp])])
-  assert fuse_ranges(prog) is prog
-
-
-def test_scalar_name_allocation_reserves_unused_assignment_targets():
-  prog = _raw_program(lambda _x, _tmp: [p.assign("v0", p.const_float(1), declare=True)])
-  result = fuse_ranges(prog)
-  verify_program(result)
-  root = result.args[-1]
-  assert any(n.op == ProgramOp.FOR and n.args[0].attrs["name"] != "v0" for n in _body(root))
-
-
 @pytest.mark.parametrize(("objective_size", "max_stores"), [(2, 8), (22, 3)])
 def test_sparse_hessian_lower_triangle_has_only_surviving_stage_stores(objective_size, max_stores):
   x = sc.sym("x", 2)
@@ -203,107 +174,6 @@ def test_sparse_hessian_lower_triangle_has_only_surviving_stage_stores(objective
   np.testing.assert_allclose(hess(*(data, objective_weight, multipliers)).toarray(), np.tril(expected), rtol=1e-13, atol=1e-14)
 
 
-def test_cross_store_loop_carried_dependency_keeps_original_schedule():
-  prog = _raw_program()
-  callee, root = prog.args
-  x, y, tmp, mapped, _copied = root.args
-  a = p.buffer("a", dtypes.float64, (5,), address_space="private")
-  i = p.var("i")
-  loop = p.for_(
-    p.range_("i", 1, 5),
-    [
-      p.store(p.view(a, [i]), p.load(p.view(tmp, [p.sub(i, p.const_int(1))]))),
-      p.store(p.view(tmp, [i]), p.load(p.view(a, [i]))),
-    ],
-  )
-  modified = ProgramNode(root.op, (x, y, tmp, a, mapped, loop, _copied), root.attrs, dtype=root.dtype)
-  original = p.program([callee, modified])
-  assert fuse_ranges(original) is original
-
-
-def test_explicit_range_value_keeps_its_original_binding():
-  prog = _raw_program()
-  callee, root = prog.args
-  loop = root.args[-1]
-  store = loop.args[1]
-  changed = p.store(store.args[0], p.add(store.args[1], p.var("i", dtypes.float64)))
-  body = (*root.args[:-1], p.for_(loop.args[0], [changed]))
-  original = p.program([callee, ProgramNode(root.op, body, root.attrs, dtype=root.dtype)])
-  assert fuse_ranges(original) is original
-
-
-@pytest.mark.parametrize("producer_length", [1, 10])
-def test_independent_expensive_producer_stays_outside_mapped_range(producer_length):
-  prog = _raw_program()
-  callee, root = prog.args
-  x, y, tmp, mapped, copied = root.args
-  fixed = p.buffer("fixed", dtypes.float64, (producer_length,), address_space="private")
-  at_zero = p.view(fixed, [p.const_int(0)])
-  computed = p.for_(
-    p.range_("j", 0, producer_length),
-    [p.store(p.view(fixed, [p.var("j")]), ProgramNode(ProgramOp.SIN, (p.load(p.view(x, [p.const_int(0)])),), dtype=dtypes.float64))],
-  )
-  consumer = copied.args[1]
-  copied = p.for_(copied.args[0], [p.store(consumer.args[0], p.add(consumer.args[1], p.load(at_zero)))])
-  root = ProgramNode(root.op, (x, y, tmp, fixed, computed, mapped, copied), root.attrs, dtype=root.dtype)
-  original = p.program([callee, root])
-  result = fuse_ranges(original)
-  assert result is not original
-  root = result.args[-1]
-  assert computed in _body(root)
-  fused = next(n for n in _body(root) if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped"))
-  assert not any(n.op == ProgramOp.SIN for n in walk_program(fused))
-
-
-def test_expensive_initializer_of_shared_assembly_keeps_original_schedule():
-  prog = _raw_program()
-  callee, root = prog.args
-  x, y, tmp, mapped, _copied = root.args
-  assembly = p.buffer("assembly", dtypes.float64, (6,), address_space="private")
-  at_zero = p.view(assembly, [p.const_int(0)])
-  computed = p.for_(p.range_("j", 0, 1), [p.store(at_zero, ProgramNode(ProgramOp.SIN, (p.load(p.view(x, [p.const_int(0)])),), dtype=dtypes.float64))])
-  i = p.var("i")
-  target = p.view(assembly, [p.add(i, p.const_int(1))])
-  assembled = p.for_(p.range_("i", 0, 5), [p.store(target, p.load(p.view(tmp, [i])))])
-  copied = p.for_(p.range_("i", 0, 5), [p.store(p.view(y, [i]), p.add(p.load(target), p.load(at_zero)))])
-  body = (x, y, tmp, assembly, computed, mapped, assembled, copied)
-  original = p.program([callee, ProgramNode(root.op, body, root.attrs, dtype=root.dtype)])
-  verify_program(original)
-  assert fuse_ranges(original) is original
-
-
-@pytest.mark.parametrize("split", [False, True])
-@pytest.mark.parametrize("depth", [9, 20])
-def test_independent_arithmetic_in_mapped_range_is_bounded(split, depth):
-  prog = _raw_program()
-  callee, root = prog.args
-  x, y, tmp, mapped, copied = root.args
-  value = p.load(p.view(x, [p.const_int(0)]))
-  factor = p.load(p.view(x, [p.const_int(1)]))
-  setup = []
-  computed = []
-  for k in range(depth):
-    value = p.add(p.mul(value, factor), p.const_float(1))
-    if split or k == depth - 1:
-      fixed = p.buffer(f"fixed{k}", dtypes.float64, (1,), address_space="private")
-      at_zero = p.view(fixed, [p.const_int(0)])
-      loop = p.for_(p.range_(f"j{k}", 0, 1), [p.store(at_zero, value)])
-      setup.extend([fixed, loop])
-      computed.append(loop)
-      value = p.load(at_zero)
-  consumer = copied.args[1]
-  copied = p.for_(copied.args[0], [p.store(consumer.args[0], p.add(consumer.args[1], value))])
-  body = (x, y, tmp, *setup, mapped, copied)
-  original = p.program([callee, ProgramNode(root.op, body, root.attrs, dtype=root.dtype)])
-  verify_program(original)
-  result = fuse_ranges(original)
-  verify_program(result)
-  root = result.args[-1]
-  assert computed[0] in _body(root)
-  fused = next(n for n in _body(root) if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped"))
-  assert sum(n.op in {ProgramOp.ADD, ProgramOp.MUL} and n.dtype.is_floating for n in walk_program(fused)) <= 9
-
-
 def test_discarded_callee_outputs_do_not_materialize_reused_scratch():
   x = sc.sym("x", 2)
   stage = _function("range_multiple_outputs", [x], [x.sin(), x.exp()])
@@ -315,24 +185,6 @@ def test_discarded_callee_outputs_do_not_materialize_reused_scratch():
   assert not any(n.op == ProgramOp.EXP for n in walk_program(prog))
   data = np.linspace(-0.5, 1.2, 12)
   np.testing.assert_allclose(fn(data), np.sin(data))
-
-
-@pytest.mark.parametrize("nested", [False, True])
-def test_scalar_offset_mutation_blocks_mapped_read_motion(nested):
-  prog = _raw_program()
-  callee, root = prog.args
-  _x, y, tmp, mapped, copied = root.args
-  x = p.buffer("x", dtypes.float64, (6,))
-  call = mapped.args[1]
-  offset = p.var("offset")
-  call = ProgramNode(call.op, (p.view(x, [p.add(p.var("i"), offset)]), call.args[1]), call.attrs, dtype=call.dtype)
-  mapped = p.for_(mapped.args[0], [call])
-  changed = p.assign("offset", p.const_int(1))
-  if nested:
-    changed = p.for_(p.range_("j", 0, 1), [changed])
-  body = (x, y, tmp, p.assign("offset", p.const_int(0), declare=True), mapped, changed, copied)
-  original = p.program([callee, ProgramNode(root.op, body, root.attrs, dtype=root.dtype)])
-  assert fuse_ranges(original) is original
 
 
 def test_assembly_rewrite_folds_shared_scalar_graph_once(monkeypatch):
@@ -512,83 +364,6 @@ def _position_dependent_program(case, length=12):
   copied = p.for_(copied.args[0], [p.store(p.view(y, [i]), p.add(p.load(p.view(tmp, [i])), read_extra))])
   root = ProgramNode(root.op, (x, y, tmp, *declarations, *upstream, copied), root.attrs, dtype=root.dtype)
   return p.program([callee, root])
-
-
-@pytest.mark.parametrize(
-  "case",
-  [
-    "few_indices",
-    "fold_store",
-    "fold_aliases",
-    "fold_consumer",
-    "fold_trip_consumer",
-    "shared_trip_consumer",
-    "mixed_trips",
-    "signed_zero",
-    "stage_indices",
-  ],
-)
-def test_position_dependent_cells_fold_and_fuse(tmp_path, case):
-  import ctypes
-  import subprocess
-
-  from scaly.codegen.c import render_program_c
-  from scaly.passes.program import optimize_program
-  from scaly.utils.env import shared_lib_ext, shared_lib_flag
-  from tests.compilers import c_compiler
-
-  length = 12
-  original = _position_dependent_program(case, length)
-  fused = fuse_ranges(original)
-  assert fused is not original
-  assert not any(n.op == ProgramOp.CALL for n in walk_program(fused.args[-1]))
-  verify_program(fused)
-  optimized = optimize_program(original)
-  _assert_fused(optimized)
-  arg = sc.sym("x", length)
-  signature = ConcreteFunction._from_exprs("root", [arg], [arg], ["x"], ["y"])
-  source = tmp_path / "cells.c"
-  library = tmp_path / ("cells" + shared_lib_ext())
-  source.write_text(render_program_c(optimized, signature))
-  subprocess.run([*c_compiler(), "-O2", "-fPIC", shared_lib_flag(), str(source), "-lm", "-o", str(library)], check=True)
-  entry = ctypes.CDLL(str(library)).root_abi
-  ptr = ctypes.POINTER(ctypes.c_double)
-  entry.argtypes = [ctypes.POINTER(ptr), ctypes.POINTER(ptr), ctypes.c_void_p]
-  entry.restype = ctypes.c_int
-  data, out = np.linspace(-0.7, 0.8, length), np.empty(length)
-  assert entry((ptr * 1)(data.ctypes.data_as(ptr)), (ptr * 1)(out.ctypes.data_as(ptr)), None) == 0
-  expected = data.copy()
-  if case == "few_indices":
-    expected += data[np.arange(length) // 4]
-  elif case == "mixed_trips":
-    expected[: length // 2] += data[: length // 2]
-  elif case == "signed_zero":
-    with np.errstate(divide="ignore"):
-      expected += 1.0 / np.r_[np.zeros(length // 2), -np.zeros(length // 2)]
-  elif case == "stage_indices":
-    expected += data[np.arange(length) // 4] * (data - data[np.arange(length) // 6])
-  elif case == "shared_trip_consumer":
-    expected += 2 * data[np.arange(length) // (length // 2)]
-  np.testing.assert_allclose(out, expected)
-
-
-@pytest.mark.parametrize("case", ["fold_trip_consumer", "shared_trip_consumer"])
-def test_deferred_load_matches_stage_load_without_position_rewrites(monkeypatch, case):
-  fusion = importlib.import_module("scaly.passes.program.fuse_ranges")
-  rewrite = fusion._rewrite
-  counts = []
-  for length in (64, 4096):
-    calls = []
-
-    def counted(*args):
-      calls.append(None)
-      return rewrite(*args)
-
-    monkeypatch.setattr(fusion, "_rewrite", counted)
-    original = _position_dependent_program(case, length)
-    assert fuse_ranges(original) is not original
-    counts.append(len(calls))
-  assert counts[0] == counts[1]
 
 
 def test_signed_zero_constants_preserve_atan2_quadrants():

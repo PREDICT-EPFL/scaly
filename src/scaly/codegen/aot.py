@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from scaly.codegen.external import LibraryBuild, export_libraries, libraries_of, link_flags, prepare_library
 from scaly.function.extern import CLibrary
-from scaly.codegen.toolchain import find_c_compiler, BuildRecipe, CPU_LEVELS, CDialect, CpuLevel, LaneCount, VectorLibm
+from scaly.codegen.toolchain import find_c_compiler, BuildRecipe, CPU_LEVELS, CDialect, CpuLevel, VectorLibm, VectorWidth
 from scaly.codegen.abi import (
   ALIGNAS,
   abi_status_defines,
@@ -53,7 +53,7 @@ from scaly.codegen.solver import (
 from scaly.ir.layout import DenseLayout, SparseLayout
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import Function, as_concrete
-from scaly.passes.lowering import lower_function, main_proc
+from scaly.passes.range import lower_function, main_proc
 from scaly.passes.program import ProgramObserver
 from scaly.passes.program.pack_workspace import WorkspaceLayout
 from scaly.solvers.graph import solver_backends_used
@@ -193,7 +193,7 @@ def _lower(
     observe=observe,
     observe_expr=observe_expr,
     reciprocal=recipe.reciprocal,
-    lanes=recipe.lanes,
+    vector_width=recipe.vector_width,
     frame_budget=recipe.frame_budget,
   )
   return _RenderCtx(fun, prog, backends, int(main_proc(prog).attrs.get("sz_w", 0)), recipe, libraries)
@@ -434,7 +434,7 @@ def render_c_source(
   fun: Function | ConcreteFunction,
   *,
   casadi: bool = False,
-  lanes: LaneCount = "auto",
+  vector_width: VectorWidth = "auto",
   dialect: CDialect = "gnu",
   vector_libm: VectorLibm = "none",
   reciprocal: bool = False,
@@ -447,7 +447,7 @@ def render_c_source(
   A ``LoweringError`` for a function that cannot be lowered propagates. There is no fallback.
   """
   fun = as_concrete(fun)
-  recipe = BuildRecipe(cpu=cpu, lanes=lanes, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget)
+  recipe = BuildRecipe(cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget)
   return _render_observed(fun, casadi=casadi, recipe=recipe)[1]
 
 
@@ -461,7 +461,7 @@ def render_c_api_header(
   *,
   lang: str = "c",
   casadi: bool = False,
-  lanes: LaneCount = "auto",
+  vector_width: VectorWidth = "auto",
   dialect: CDialect = "gnu",
   vector_libm: VectorLibm = "none",
   reciprocal: bool = False,
@@ -476,7 +476,10 @@ def render_c_api_header(
   if casadi:
     fun = casadi_layout(fun)
   ctx = _lower(
-    fun, recipe=BuildRecipe(cpu=cpu, lanes=lanes, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget)
+    fun,
+    recipe=BuildRecipe(
+      cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget
+    ),
   )
   return ctx.recipe.comment(f"{c_ident(fun.name)}.c") + _render_header(
     ctx.fun, ctx.backends, main_proc(ctx.prog).attrs["workspace_layout"], ctx.workspace_size, _frame_bytes(ctx.prog), lang=lang, casadi=casadi
@@ -490,7 +493,7 @@ def render_c_module(
   source_name: str | None = None,
   lang: str = "c",
   casadi: bool = False,
-  lanes: LaneCount = "auto",
+  vector_width: VectorWidth = "auto",
   dialect: CDialect = "gnu",
   vector_libm: VectorLibm = "none",
   reciprocal: bool = False,
@@ -505,7 +508,9 @@ def render_c_module(
   ctx, body = _render_observed(
     fun,
     casadi=casadi,
-    recipe=BuildRecipe(cpu=cpu, lanes=lanes, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget),
+    recipe=BuildRecipe(
+      cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget
+    ),
     source_name=source_name,
   )
   symbol = c_ident(fun.name)
@@ -528,7 +533,7 @@ def workspace_size(
   fun: Function | ConcreteFunction,
   *,
   casadi: bool = False,
-  lanes: LaneCount = "auto",
+  vector_width: VectorWidth = "auto",
   dialect: CDialect = "gnu",
   vector_libm: VectorLibm = "none",
   reciprocal: bool = False,
@@ -542,7 +547,10 @@ def workspace_size(
   if casadi:
     fun = casadi_layout(fun)
   return _lower(
-    fun, recipe=BuildRecipe(cpu=cpu, lanes=lanes, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget)
+    fun,
+    recipe=BuildRecipe(
+      cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget
+    ),
   ).workspace_size
 
 
@@ -552,7 +560,7 @@ def write_module(
   *,
   lang: str = "c",
   casadi: bool = False,
-  lanes: LaneCount = "auto",
+  vector_width: VectorWidth = "auto",
   dialect: CDialect = "gnu",
   vector_libm: VectorLibm = "none",
   reciprocal: bool = False,
@@ -563,7 +571,15 @@ def write_module(
   if isinstance(fun, Solver):
     fun = fun.function
   module = render_c_module(
-    fun, lang=lang, casadi=casadi, lanes=lanes, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, cpu=cpu, frame_budget=frame_budget
+    fun,
+    lang=lang,
+    casadi=casadi,
+    vector_width=vector_width,
+    dialect=dialect,
+    vector_libm=vector_libm,
+    reciprocal=reciprocal,
+    cpu=cpu,
+    frame_budget=frame_budget,
   )
   out_dir.mkdir(parents=True, exist_ok=True)
   (out_dir / module.header_name).write_text(module.header)
@@ -594,7 +610,7 @@ def main(argv: list[str] | None = None) -> None:
     help="also export the CasADi 3.8 compatible symbols (f_n_in, f_sparsity_out, f_work, ...) and hand sparse outputs over in compressed-column order",
   )
   parser.add_argument("--cpu", choices=CPU_LEVELS, default="generic", help="CPU baseline; native is host-local")
-  parser.add_argument("--lanes", choices=("auto", "1", "2", "4", "8"), default="auto")
+  parser.add_argument("--vector-width", choices=("auto", "1", "2", "4", "8"), default="auto")
   parser.add_argument("--dialect", choices=("gnu", "c"), default="gnu")
   parser.add_argument("--vector-libm", choices=("none", "glibc"), default="none")
   parser.add_argument("--reciprocal", action="store_true", help="allow reciprocal multiplication, including changed rounding and overflow")
@@ -612,7 +628,7 @@ def main(argv: list[str] | None = None) -> None:
     lang=args.lang,
     casadi=args.casadi,
     cpu=args.cpu,
-    lanes="auto" if args.lanes == "auto" else int(args.lanes),  # ty: ignore[invalid-argument-type]
+    vector_width="auto" if args.vector_width == "auto" else int(args.vector_width),  # ty: ignore[invalid-argument-type]
     dialect=args.dialect,
     vector_libm=args.vector_libm,
     reciprocal=args.reciprocal,

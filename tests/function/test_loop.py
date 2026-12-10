@@ -12,7 +12,7 @@ from scaly.function.sugar import _loop_node
 from scaly.ir.expr import callees_of
 from scaly.ir.layout import SparseLayout
 from scaly.ir.spec import VerifyError
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 DT = 0.1
 from_exprs = ConcreteFunction._from_exprs
@@ -764,7 +764,6 @@ def test_a_body_that_ignores_or_keeps_its_carry() -> None:
   np.testing.assert_allclose(got[8], np.sin(uv * 2.0), rtol=8e-16, atol=0.0)
 
 
-@pytest.mark.default_lowering("pins the default lowering refusing a non-canonical carry, which Range IR accepts")
 @pytest.mark.parametrize("layout", ["csr", "csc"])
 def test_sparse_carries_and_outputs(layout: str) -> None:
   """A carry with a stored pattern keeps it through every step; a sparse per-step output is stacked in its declared layout."""

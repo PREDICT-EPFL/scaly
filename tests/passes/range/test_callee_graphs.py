@@ -8,7 +8,7 @@ from scipy import sparse
 
 import scaly as sc
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 from scaly.passes.range.rangeify import _Rangeify
 from tests.codegen.test_float32 import _run_raw
 from tests.passes.range.test_rangeify import needs_cc
@@ -65,7 +65,7 @@ def _gram_hessian() -> sc.Function:
 
 def test_the_forward_helper_is_rangeified_once(monkeypatch: pytest.MonkeyPatch) -> None:
   builds = _graph_builds(monkeypatch)
-  lower_function_range(_gram_hessian(), vector_width=4)
+  lower_function(_gram_hessian(), vector_width=4)
   assert len([build for build in builds if build[1] == "forward"]) == 1
 
 
@@ -85,5 +85,5 @@ def test_inlined_calls_of_one_graph_hoist_their_own_invariants(tmp_path, dialect
     out = np.full(16, np.nan)
     directory = tmp_path / str(lanes)
     directory.mkdir()
-    _run_raw(lower_function_range(twice, vector_width=lanes), directory, [x, p, q], [out], dialect=dialect)
+    _run_raw(lower_function(twice, vector_width=lanes), directory, [x, p, q], [out], dialect=dialect)
     np.testing.assert_allclose(out, np.concatenate([x * np.exp(p * p), x * np.exp(q * q)]), rtol=1e-15)

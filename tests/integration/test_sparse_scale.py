@@ -24,7 +24,7 @@ from scaly.function.concrete import ConcreteFunction
 from scaly.ir.expr import zeros_like
 from scaly.ir.expr_spec import verify_expr
 from scaly.passes.expr import simplify_cse_fixpoint
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 _TIME_LIMIT = 180
 _MEMORY_LIMIT = 2 * 1024**3

@@ -58,7 +58,6 @@ def _build(tmp_path, fun: sc.Function, **kwargs):
   return module, lib_path
 
 
-@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_casadi_byte_workspace_under_strict_aliasing(tmp_path) -> None:
   n = 1030
 

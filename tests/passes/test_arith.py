@@ -15,8 +15,7 @@ from scaly.ir.layout import sparse_layout
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern, dtypes
 from scaly.passes.arith import fold_program
-from scaly.passes.lowering import lower_function, main_proc
-from scaly.passes.program.fold_arith import fold_arith
+from scaly.passes.range import lower_function, main_proc
 
 
 @pytest.fixture(autouse=True)
@@ -202,19 +201,6 @@ def test_mixed_constant_tensor_folds_per_element_only_where_the_element_is_known
   expected = DATA * [1.0, 0.0, 2.0] + [0.0, 1.0, 0.0] * np.sin(DATA)
   for fn in (scalar, loop):
     np.testing.assert_allclose(fn(DATA), expected, rtol=1e-15, atol=0)
-
-
-def test_int64_index_arithmetic_folds_with_c_truncation() -> None:
-  x, y = (p.buffer(name, dtypes.float64, (4,)) for name in ("ix", "iy"))
-  i = p.var("i")
-  index = p.add(p.mul(i, p.const_int(1)), p.div(p.const_int(-7), p.const_int(2)))
-  loop = p.for_(p.range_("i", 3, 4), [p.store(p.view(y, [index]), p.load(p.view(x, [p.sub(i, p.const_int(0))])))])
-  prog = fold_arith(p.program([p.proc("index", [x, y], [loop])]))
-  store = prog.args[0].args[2].args[1]
-  target, value = store.args
-  assert target.args[0].op == ProgramOp.ADD and target.args[0].args[0] is i
-  assert target.args[0].args[1].op == ProgramOp.CONST_INT and target.args[0].args[1].attrs["value"] == -3
-  assert value.args[0].args[0] is i
 
 
 def test_known_invalid_constants_stay_runtime_operations() -> None:

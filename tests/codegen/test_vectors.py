@@ -13,12 +13,9 @@ from scaly.ir import program as p
 from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.ir.types import dtypes
 from scaly.utils.names import NameScope
-from scaly.passes.program.fold_tiles import fold_tiles
 from scaly.passes.program.pack_workspace import pack_workspace
-from scaly.passes.program.coalesce_stores import coalesce_stores
 from scaly.passes.program.vector import LaneBuilder
-from scaly.passes.program.widen_ranges import widen_ranges
-from tests.compilers import c_compiler, named_compiler
+from tests.compilers import c_compiler
 
 _NATIVE = "-mcpu=native" if platform.machine().lower() in ("arm64", "aarch64") else "-march=native"
 _GLIBC_X86 = platform.libc_ver()[0] == "glibc" and platform.machine().lower() in ("x86_64", "amd64")
@@ -82,70 +79,6 @@ def _evaluate(function, x, count):
   return y
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("compiler", ["gcc", "clang", "zig"])
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("lanes", [1, 2, 4, 8])
-@pytest.mark.parametrize("count", [2, 3, 5, 11, 17])
-def test_widths_match_scalar_bytes(tmp_path, compiler, dialect, lanes, count):
-  command = named_compiler(compiler)
-  baseline = tmp_path / "baseline"
-  baseline.mkdir()
-  scalar, _ = _compile(_program(count), baseline, compiler=command)
-  vector, source = _compile(widen_ranges(_program(count), lanes=lanes), tmp_path, dialect=dialect, compiler=command)
-  x = np.linspace(-2, 3, count * 2)
-  assert _evaluate(vector, x, count).tobytes() == _evaluate(scalar, x, count).tobytes()
-  assert source.count("void lanes_1(") == (count >= 2 * lanes)
-  if dialect == "c":
-    assert "__attribute__" not in source
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("lanes", [2, 4, 8])
-def test_fixed_lanes_keep_short_loops_scalar_and_share_one_vector_type(tmp_path, dialect, lanes):
-  counts = (3, 2 * lanes - 1, 2 * lanes, 2 * lanes + 5)
-  x, y = p.buffer("x", dtypes.float64, (sum(counts),)), p.buffer("y", dtypes.float64, (sum(counts),))
-  loops = []
-  for part, count in enumerate(counts):
-    i, start = p.var(f"i{part}"), p.const_int(sum(counts[:part]))
-    value = p.load(p.view(x, [p.add(start, i)]))
-    rng = p.range_(f"i{part}", 0, count)
-    rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-    rhs = p.add(p.mul(ProgramNode(ProgramOp.SIN, (value,), dtype=dtypes.float64), value), p.const_float(0.125))
-    loops.append(p.for_(rng, [p.store(p.view(y, [p.add(start, i)]), rhs)]))
-  prog = p.program([p.proc("kernel", [x, y], loops)])
-  baseline = tmp_path / "baseline"
-  baseline.mkdir()
-  scalar, _ = _compile(prog, baseline)
-  vector, source = _compile(widen_ranges(prog, lanes=lanes), tmp_path, dialect=dialect)
-  assert len(re.findall(r"void lanes_\d+\(", source)) == sum(count >= 2 * lanes for count in counts)
-  assert source.count("#define SCALY_WIDTH_") == 1
-  assert len(re.findall(r"^typedef double \w+ __attribute__\(\(vector_size\(8 \*", source, re.M)) == (dialect == "gnu")
-  values = np.linspace(-2, 3, sum(counts))
-  assert _evaluate(vector, values, sum(counts)).tobytes() == _evaluate(scalar, values, sum(counts)).tobytes()
-
-
-@pytest.mark.parametrize("lanes", [1, 2, 4, 8])
-def test_auto_width_override_and_tail(tmp_path, lanes):
-  function, _ = _compile(widen_ranges(_program(), lanes="auto"), tmp_path, defines=[f"-DSCALY_LANES={lanes}"])
-  x = np.linspace(-2, 3, 22)
-  result = _evaluate(function, x, 11)
-  np.testing.assert_allclose(result[:33:3], np.sin(x[::2]) * x[::2] + 0.125, atol=1e-15)
-  assert np.all(result[33:] == 8765)
-
-
-@pytest.mark.parametrize("values", [[2.0, 3.0] * 4, [0.0, -0.0] * 4])
-def test_compiled_tiles_preserve_dynamic_values_and_zero_sign(tmp_path, values):
-  x = p.buffer("x", dtypes.float64, (8,))
-  y = p.buffer("y", dtypes.float64, (8,))
-  table = p.const_buffer("tile", dtypes.float64, (8,), values)
-  i = p.var("i")
-  prog = p.program([p.proc("kernel", [x, y], [table, p.for_(p.range_("i", 0, 8), [p.store(p.view(y, [i]), p.load(p.view(table, [i])))])])])
-  function, _ = _compile(fold_tiles(prog), tmp_path)
-  output = _evaluate(function, np.zeros(8), 8)[:8]
-  assert output.tobytes() == np.asarray(values, dtype=np.float64).tobytes()
-
-
 def _nested_program(count=7, size=3):
   x = p.buffer("x", dtypes.float64, (count * size,))
   y = p.buffer("y", dtypes.float64, (count,))
@@ -171,164 +104,6 @@ def _nested_program(count=7, size=3):
 
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("lanes", [2, 4, 8])
-def test_mapped_nested_reduction_keeps_each_lane_order(tmp_path, dialect, lanes):
-  widened = widen_ranges(_nested_program(count=17), lanes=lanes)
-  function, source = _compile(p.program([widened.args[-1]]), tmp_path, dialect=dialect)
-  x = np.linspace(-1, 2, 51)
-  actual = _evaluate(function, x, 17)[:17]
-  expected = np.asarray([sum(row * 2) for row in x.reshape(17, 3)])
-  assert actual.tobytes() == expected.tobytes()
-  assert f"scratch[{3 * lanes}]" in source
-
-
-@pytest.mark.parametrize("compiler", ["gcc", "clang", "zig"])
-@pytest.mark.parametrize("lanes", [1, 2, 4, 8])
-def test_glibc_vector_symbols_are_opt_in(tmp_path, lanes, compiler):
-  if not _GLIBC_X86:
-    pytest.skip("requires x86-64 glibc")
-  command = named_compiler(compiler)
-  macros = subprocess.run([*command, _NATIVE, "-dM", "-E", "-x", "c", "-"], input="", capture_output=True, text=True, check=True).stdout
-  if lanes > 1 and {2: "__SSE2__", 4: "__AVX__", 8: "__AVX512F__"}[lanes] not in macros:
-    pytest.skip("host does not support the selected libmvec width")
-  off = tmp_path / "off"
-  off.mkdir()
-  _, _ = _compile(widen_ranges(_program(17), lanes=lanes), off, compiler=command)
-  function, _ = _compile(widen_ranges(_program(17), lanes=lanes), tmp_path, vector_libm="glibc", compiler=command)
-  off_symbols = subprocess.run(["nm", "-D", str(off / "kernel.so")], check=True, capture_output=True, text=True).stdout
-  on_symbols = subprocess.run(["nm", "-D", str(tmp_path / "kernel.so")], check=True, capture_output=True, text=True).stdout
-  assert "_ZGV" not in off_symbols
-  assert ("_ZGV" in on_symbols) == (lanes > 1)
-  x = np.linspace(-2, 3, 34)
-  np.testing.assert_allclose(_evaluate(function, x, 17)[:51:3], np.sin(x[::2]) * x[::2] + 0.125, atol=1e-14)
-
-
-@pytest.mark.parametrize("compiler", ["gcc", "clang", "zig"])
-@pytest.mark.parametrize("lanes", [2, 4, 8])
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-def test_reduction_stages_loads_but_keeps_original_sum_order(tmp_path, compiler, lanes, dialect):
-  command = named_compiler(compiler)
-  x, y = p.buffer("x", dtypes.float64, (19,)), p.buffer("y", dtypes.float64, (1,))
-  i = p.var("i")
-  target = p.view(y, [p.const_int(0)])
-  value = p.load(p.view(x, [i]))
-  acc = p.var("acc", dtypes.float64)
-  update = p.assign("acc", p.add(acc, p.mul(value, value)))
-  loop = p.for_(p.range_("i", 0, 19, kind=p.RangeKind.REDUCE), [update])
-  prog = p.program([p.proc("kernel", [x, y], [p.assign("acc", p.const_float(0), declare=True), loop, p.store(target, acc)])])
-  baseline = tmp_path / "baseline"
-  baseline.mkdir()
-  scalar, _ = _compile(prog, baseline, compiler=command)
-  vector, source = _compile(widen_ranges(prog, lanes=lanes), tmp_path, compiler=command, dialect=dialect)
-  assert "lanes_1(" in source
-  values = np.random.default_rng(17).normal(size=19)
-  assert _evaluate(vector, values, 1).tobytes() == _evaluate(scalar, values, 1).tobytes()
-
-
-@pytest.mark.parametrize("lanes", [1, 2, 4, 8])
-def test_by_value_vector_types_are_not_under_aligned_aliases(lanes):
-  # aarch64 GCC 13.1 and 14 to 16.1 crash on a by-value parameter whose type has both attributes.
-  prog = widen_ranges(_program(17), lanes=lanes)
-  source = "\n".join([*_includes(prog=prog), *_render_raw_callee(prog.args[0], dialect="gnu", vector_libm="glibc")])
-  aliases = set(re.findall(r"typedef \w+ (\w+) __attribute__\(\(.*aligned.*may_alias", source))
-  parameters = set(re.findall(r"[(,]\s*(?:const\s+)?(\w+)(?:\s+\w+)?\s*(?=[,)])", source))
-  assert aliases - {"double2"}
-  assert set(re.findall(r"typedef double (\w+) __attribute__\(\(vector_size\(8 \*", source)) & parameters
-  assert not aliases & parameters
-
-
-def test_helper_names_do_not_capture_user_names(tmp_path):
-  x = p.buffer("n", dtypes.float64, (9,))
-  y = p.buffer("l", dtypes.float64, (9,))
-  i = p.var("i")
-  rng = p.range_("i", 0, 9)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  scalar = p.var("l_2", dtypes.float64)
-  body = [
-    p.assign("l_2", p.const_float(2), declare=True),
-    p.for_(rng, [p.store(p.view(y, [i]), p.mul(p.load(p.view(x, [i])), scalar))]),
-  ]
-  prog = p.program([p.proc("kernel", [x, y], body)])
-  function, _ = _compile(widen_ranges(prog, lanes=4), tmp_path)
-  values = np.arange(9, dtype=float)
-  np.testing.assert_array_equal(_evaluate(function, values, 9)[:9], values * 2)
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-def test_minimum_maximum_and_negative_zero_broadcast(tmp_path, dialect):
-  x, y = p.buffer("x", dtypes.float64, (9,)), p.buffer("y", dtypes.float64, (9,))
-  i = p.var("i")
-  rng = p.range_("i", 0, 9)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  zero = p.var("negative_zero", dtypes.float64)
-  value = p.load(p.view(x, [i]))
-  minimum = ProgramNode(ProgramOp.MINIMUM, (value, zero), dtype=dtypes.float64)
-  maximum = ProgramNode(ProgramOp.MAXIMUM, (minimum, value), dtype=dtypes.float64)
-  body = [p.assign("negative_zero", p.load(p.view(x, [p.const_int(0)])), declare=True), p.for_(rng, [p.store(p.view(y, [i]), maximum)])]
-  prog = p.program([p.proc("kernel", [x, y], body)])
-  baseline = tmp_path / "baseline"
-  baseline.mkdir()
-  scalar, _ = _compile(prog, baseline)
-  vector, _ = _compile(widen_ranges(prog, lanes=4), tmp_path, dialect=dialect)
-  values = np.asarray([-0.0, 0.0, 1.0, -1.0, np.inf, -np.inf, np.nan, 2.0, -2.0])
-  assert _evaluate(vector, values, 9).tobytes() == _evaluate(scalar, values, 9).tobytes()
-
-
-def test_glibc_wrong_instruction_set_fails_at_compile_time(tmp_path):
-  if not _GLIBC_X86:
-    pytest.skip("requires x86-64 glibc")
-  # Haswell works with GCC, Clang and Zig; on AVX10 hosts GCC ignores -mno-avx512f after -march=native.
-  with pytest.raises(subprocess.CalledProcessError) as error:
-    _compile(widen_ranges(_program(17), lanes=8), tmp_path, vector_libm="glibc", defines=["-march=haswell"])
-  assert b"requires __AVX512F__ and -lmvec" in error.value.stderr
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-def test_contiguous_output_axis_retains_inner_reduction(tmp_path, dialect):
-  x, y = p.buffer("x", dtypes.float64, (27,)), p.buffer("y", dtypes.float64, (9,))
-  i, j = p.var("i"), p.var("j")
-  target = p.view(y, [i])
-  value = p.load(p.view(x, [p.add(p.mul(j, p.const_int(9)), i)]))
-  inner = p.for_(p.range_("j", 0, 3, kind=p.RangeKind.REDUCE), [p.store(target, p.add(p.load(target), value))])
-  outer = p.for_(p.range_("i", 0, 9), [p.store(target, p.const_float(0)), inner])
-  prog = p.program([p.proc("kernel", [x, y], [outer])])
-  widened = widen_ranges(prog, lanes=4)
-  function, source = _compile(widened, tmp_path, dialect=dialect)
-  values = np.arange(27, dtype=float)
-  np.testing.assert_array_equal(_evaluate(function, values, 9)[:9], values.reshape(3, 9).sum(axis=0))
-  if dialect == "gnu":
-    assert re.search(r"\*\(const \w+_vec_mem\*\)", source)
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("lanes", [2, 4, 8])
-def test_lane_scratch_is_packed_for_selected_capacity(tmp_path, dialect, lanes):
-  prog = pack_workspace(widen_ranges(_nested_program(count=17, size=1100), lanes=lanes), frame_budget=0)
-  main = prog.args[-1]
-  assert main.attrs["workspace_layout"] == ((dtypes.float64, 1100 * lanes),)
-  function, source = _compile(p.program([main]), tmp_path, dialect=dialect)
-  values = np.arange(17 * 1100, dtype=np.float64)
-  np.testing.assert_array_equal(_evaluate(function, values, 17)[:17], values.reshape(17, 1100).sum(axis=1) * 2)
-  assert "double* s0 = SCALY_W_f64;" in source
-  if dialect == "gnu":
-    assert re.search(r"double \w+\[SCALY_WIDTH_\w+\];", source)
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-def test_paired_local_stores_keep_variable_major_layout(tmp_path, dialect):
-  original = _nested_program(count=9)
-  callee, main = original.args
-  a, b, scratch, _stores, *rest = callee.args
-  pair = p.store_pair(p.view(scratch, [p.const_int(0)]), *(p.mul(p.load(p.view(a, [p.const_int(i)])), p.const_float(2)) for i in (0, 1)))
-  last = p.store(p.view(scratch, [p.const_int(2)]), p.mul(p.load(p.view(a, [p.const_int(2)])), p.const_float(2)))
-  prog = p.program([p.proc("inner", [a, b], [scratch, pair, last, *rest]), main])
-  widened = coalesce_stores(pack_workspace(widen_ranges(prog, lanes=4)))
-  function, _ = _compile(p.program([widened.args[-1]]), tmp_path, dialect=dialect)
-  values = np.arange(27, dtype=np.float64)
-  np.testing.assert_array_equal(_evaluate(function, values, 9)[:9], values.reshape(9, 3).sum(axis=1) * 2)
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("lanes", [2, 8])
 def test_public_render_pipeline_keeps_ordered_reduction(tmp_path, dialect, lanes):
   import scaly as sc
@@ -338,49 +113,14 @@ def test_public_render_pipeline_keeps_ordered_reduction(tmp_path, dialect, lanes
   def fun(x: sc.Expr) -> sc.Expr:
     return ((x + 1) ** 2).sum()
 
-  module = render_c_module(fun, lanes=lanes, dialect=dialect, vector_libm="none")
+  module = render_c_module(fun, vector_width=lanes, dialect=dialect, vector_libm="none")
   scalar_dir = tmp_path / "scalar"
   scalar_dir.mkdir()
-  scalar_module = render_c_module(fun, lanes=1, vector_libm="none")
+  scalar_module = render_c_module(fun, vector_width=1, vector_libm="none")
   scalar, _ = _compile(scalar_module.program, scalar_dir)
   vector, _ = _compile(module.program, tmp_path, dialect=dialect)
   values = np.asarray([1.0, -0.5, -0.25, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
   assert _evaluate(vector, values, 1).tobytes() == _evaluate(scalar, values, 1).tobytes()
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-def test_store_schedule_preserves_compiled_values(tmp_path, dialect):
-  x, y = p.buffer("x", dtypes.float64, (17,)), p.buffer("y", dtypes.float64, (340,))
-  i = p.var("i")
-  base = p.var("base", dtypes.float64)
-  body = [p.assign("base", p.load(p.view(x, [i])), declare=True)]
-  body += [p.assign(f"value{j}", p.add(p.mul(base, p.const_float(j)), p.const_float(0.25)), declare=True) for j in range(20)]
-  body += [p.store(p.view(y, [p.add(p.mul(i, p.const_int(20)), p.const_int(j))]), p.var(f"value{j}", dtypes.float64)) for j in range(20)]
-  rng = p.range_("i", 0, 17)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(rng, body)])])
-  baseline = tmp_path / "baseline"
-  baseline.mkdir()
-  scalar, _ = _compile(prog, baseline)
-  vector, source = _compile(widen_ranges(prog, lanes=8), tmp_path, dialect=dialect)
-  assert "void lanes_1(" in source
-  values = np.random.default_rng(194).normal(size=17)
-  assert _evaluate(vector, values, 114).tobytes() == _evaluate(scalar, values, 114).tobytes()
-
-
-@pytest.mark.parametrize("lanes", [2, 4, 8])
-def test_scheduled_nonaffine_index_uses_gather(tmp_path, lanes):
-  x, y = p.buffer("x", dtypes.float64, (41,)), p.buffer("y", dtypes.float64, (17,))
-  i = p.var("i")
-  offset = p.assign("offset", p.mul(p.div(i, p.const_int(2)), p.const_int(3)), declare=True)
-  index = p.add(p.var("offset"), i)
-  store = p.store(p.view(y, [i]), p.load(p.view(x, [index])))
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(p.range_("i", 0, 17), [offset, store])])])
-  function, source = _compile(widen_ranges(prog, lanes=lanes), tmp_path)
-  assert "void lanes_1(" in source
-  values = np.arange(41, dtype=np.float64)
-  expected = values[(np.arange(17) // 2) * 3 + np.arange(17)]
-  np.testing.assert_array_equal(_evaluate(function, values, 17)[:17], expected)
 
 
 def _compile_module(module, tmp_path, dialect, *, defines=()):
@@ -406,7 +146,7 @@ def test_call_jacobian_keeps_noinline_frame_in_c99(tmp_path, dialect):
     return inner(z * z)
 
   jac = outer.factory("kernel", ["z"], [sc.factory.Jac("y", "z")])
-  module = render_c_module(jac, lanes=1, dialect=dialect)
+  module = render_c_module(jac, vector_width=1, dialect=dialect)
   function, source = _compile_module(module, tmp_path, dialect)
   values = np.asarray([0.3, -0.8])
   actual = _evaluate(function, values, 2)[:4].reshape(2, 2)
@@ -445,7 +185,7 @@ def test_public_mapped_block_matrix_promotes_lane_scratch(tmp_path, dialect):
   def fn(z: sc.Expr) -> sc.Expr:
     return sc.vmap(stage, stages)(z).ravel()
 
-  module = render_c_module(fn, lanes=4, dialect=dialect, frame_budget=16384)
+  module = render_c_module(fn, vector_width=4, dialect=dialect, frame_budget=16384)
   main = module.program.args[-1]
   assert any(n.attrs.get("vector_mapped") for n in walk_program(main))
   assert module.workspace_size == 0
@@ -458,7 +198,7 @@ def test_public_mapped_block_matrix_promotes_lane_scratch(tmp_path, dialect):
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize(("lanes", "capacity"), [(4, 4), ("auto", 8)])
 @pytest.mark.parametrize("stages", [16, 17])
-def test_mapped_pipeline_reuses_temporaries_inside_each_chunk(range_ir, tmp_path, dialect, lanes, capacity, stages):
+def test_mapped_pipeline_reuses_temporaries_inside_each_chunk(tmp_path, dialect, lanes, capacity, stages):
   import scaly as sc
   from scaly.codegen.aot import render_c_module
 
@@ -477,9 +217,9 @@ def test_mapped_pipeline_reuses_temporaries_inside_each_chunk(range_ir, tmp_path
   def mapped_pipeline(X):
     return sc.vmap(pipeline, stages)(X)
 
-  module = render_c_module(mapped_pipeline, lanes=lanes, dialect=dialect)
+  module = render_c_module(mapped_pipeline, vector_width=lanes, dialect=dialect)
   assert module.workspace_size == 0
-  function, source = _compile_module(module, tmp_path, dialect, defines=("-DSCALY_LANES=8",) if lanes == "auto" else ())
+  function, source = _compile_module(module, tmp_path, dialect, defines=("-DSCALY_VECTOR_WIDTH=8",) if lanes == "auto" else ())
   ptr = ctypes.POINTER(ctypes.c_double)
   for aliased in (False, True):
     values = rng.normal(size=(stages + 1, size))
@@ -666,7 +406,7 @@ def test_two_tail_guests_stack_in_one_host(tmp_path, dialect):
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("lanes", [2, 4])
-def test_mapped_scatter_zeros_interleaved_lanes(range_ir, monkeypatch, tmp_path, dialect, lanes):
+def test_mapped_scatter_zeros_interleaved_lanes(monkeypatch, tmp_path, dialect, lanes):
   from dataclasses import replace
 
   import scaly as sc
@@ -701,7 +441,7 @@ def test_mapped_scatter_zeros_interleaved_lanes(range_ir, monkeypatch, tmp_path,
   def mapped_scatter(x):
     return sc.vmap(scatter, stages)(x)
 
-  module = render_c_module(mapped_scatter, lanes=lanes, dialect=dialect)
+  module = render_c_module(mapped_scatter, vector_width=lanes, dialect=dialect)
   function, source = _compile_module(module, tmp_path, dialect)
   indices = np.broadcast_to([4, 6, 6], (stages, 3))
   values = np.stack((indices, np.arange(1.0, 1 + stages * 3).reshape(stages, 3)), axis=1)
@@ -719,142 +459,6 @@ def test_mapped_scatter_zeros_interleaved_lanes(range_ir, monkeypatch, tmp_path,
   assert "memset(" not in source
 
 
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-def test_mutable_integer_indices_stay_scalar(tmp_path, dialect):
-  x, y = p.buffer("x", dtypes.float64, (20,)), p.buffer("y", dtypes.float64, (9,))
-  i, j = p.var("i"), p.var("j")
-  offset = p.assign("offset", i, declare=True)
-  update = p.assign("offset", p.add(p.mul(p.div(i, p.const_int(2)), p.const_int(3)), j))
-  inner = p.for_(p.range_("j", 0, 3), [update])
-  store = p.store(p.view(y, [i]), p.load(p.view(x, [p.var("offset")])))
-  rng = p.range_("i", 0, 9)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(rng, [offset, inner, store])])])
-  widened = widen_ranges(prog, lanes=4)
-  assert widened is prog
-  function, _ = _compile(widened, tmp_path, dialect=dialect)
-  values = np.arange(20, dtype=np.float64)
-  np.testing.assert_array_equal(_evaluate(function, values, 9)[:9], values[(np.arange(9) // 2) * 3 + 2])
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("lanes", [2, 4, 8])
-def test_contiguous_access_with_sanitized_range_name(tmp_path, dialect, lanes):
-  x, y = p.buffer("x", dtypes.float64, (17,)), p.buffer("y", dtypes.float64, (17,))
-  i = p.var("stage.part")
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(p.range_("stage.part", 0, 17), [p.store(p.view(y, [i]), p.load(p.view(x, [i])))])])])
-  function, source = _compile(widen_ranges(prog, lanes=lanes), tmp_path, dialect=dialect)
-  values = np.linspace(-2, 3, 17)
-  result = _evaluate(function, values, 17)
-  np.testing.assert_array_equal(result[:17], values)
-  np.testing.assert_array_equal(result[17:], 8765.0)
-  if dialect == "gnu":
-    assert re.search(r"\*\(const \w+_vec_mem\*\)", source)
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
-def test_private_aliases_pack_active_lanes_with_tail(tmp_path, dialect, lanes):
-  from scaly.ir.program import walk_program
-
-  x, y = p.buffer("x", dtypes.float64, (51,)), p.buffer("y", dtypes.float64, (17,))
-  scratch = p.buffer("scratch", dtypes.float64, (1100,), address_space="private")
-  alias = ProgramNode(
-    ProgramOp.BUFFER, (), {**scratch.attrs, "name": "alias", "shape": (10,), "alias_of": "scratch", "alias_offset": 3}, dtype=scratch.dtype
-  )
-  tail = ProgramNode(
-    ProgramOp.BUFFER, (), {**alias.attrs, "name": "tail", "shape": (3,), "alias_of": "alias", "alias_offset": 2}, dtype=scratch.dtype
-  )
-  i, j = p.var("i"), p.var("j")
-  rng = p.range_("i", 0, 17)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  fill = p.for_(p.range_("j", 0, 3), [p.store(p.view(tail, [j]), p.load(p.view(x, [p.add(p.mul(i, p.const_int(3)), j)])))])
-  value = p.add(p.load(p.view(scratch, [p.const_int(5)])), p.add(p.load(p.view(alias, [p.const_int(3)])), p.load(p.view(tail, [p.const_int(2)]))))
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(rng, [scratch, alias, tail, fill, p.store(p.view(y, [i]), value)])])])
-  widened = widen_ranges(prog, lanes=lanes)
-  if lanes == "auto":
-    from scaly.ir.match import Pattern, rewrite
-    from scaly.passes.program._common import rebuild_program
-
-    def cap(node):
-      return ProgramNode(node.op, node.args, {**node.attrs, "lane_cap": 4, "lane_caps": (4, 4, 4, 4)}, dtype=node.dtype)
-
-    widened = rewrite(widened, [Pattern(ProgramOp.RANGE, lambda n: "lane_caps" in n.attrs, cap)], rebuild=rebuild_program, fixpoint=False)
-  nodes = list(walk_program(widened))
-  width = next(n.attrs["lane_width"] for n in nodes if n.op == ProgramOp.RANGE and "lane_width" in n.attrs)
-  assert not any(n.op == ProgramOp.BUFFER and "alias_of" in n.attrs for n in nodes)
-  views = [n for n in nodes if n.op == ProgramOp.VIEW and n.attrs.get("lane_local")]
-  assert views and all(any(v.op == ProgramOp.VAR and v.attrs["name"] == width for v in walk_program(n.args[0])) for n in views)
-  packed = pack_workspace(widened, frame_budget=0)
-  assert packed.args[0].attrs["workspace_layout"] == ((dtypes.float64, 1100 * (8 if lanes == "auto" else lanes)),)
-  function, _ = _compile(packed, tmp_path, dialect=dialect, defines=("-DSCALY_LANES=8",) if lanes == "auto" else ())
-  values = np.linspace(-2, 3, 51)
-  expected = np.asarray([row[0] + (row[1] + row[2]) for row in values.reshape(17, 3)])
-  actual = _evaluate(function, values, 17)
-  assert actual[:17].tobytes() == expected.tobytes()
-  np.testing.assert_array_equal(actual[17:], 8765.0)
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-def test_private_slots_reused_by_helpers_with_different_widths(tmp_path, dialect):
-  from scaly.ir.program import walk_program
-
-  counts = (2, 4)
-  x, y = p.buffer("x", dtypes.float64, (4,)), p.buffer("y", dtypes.float64, (6,))
-  loops = []
-  for part, count in enumerate(counts):
-    scratch = p.buffer(f"scratch{part}", dtypes.float64, (1100,), address_space="private")
-    i = p.var(f"i{part}")
-    rng = p.range_(f"i{part}", 0, count)
-    rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-    value = p.mul(p.load(p.view(x, [i])), p.const_float(part + 2))
-    loops.append(
-      p.for_(
-        rng,
-        [
-          scratch,
-          p.store(p.view(scratch, [p.const_int(1)]), value),
-          p.store(p.view(y, [p.add(i, p.const_int(sum(counts[:part])))]), p.load(p.view(scratch, [p.const_int(1)]))),
-        ],
-      )
-    )
-  widened = widen_ranges(p.program([p.proc("kernel", [x, y], loops)]), lanes="auto")
-  caps = {n.attrs["lane_width"]: n.attrs["lane_caps"] for n in walk_program(widened) if n.op == ProgramOp.RANGE and "lane_caps" in n.attrs}
-  assert sorted(caps.values()) == [(2,) * 4, (4,) * 4]
-  packed = pack_workspace(widened, frame_budget=0)
-  assert packed.args[0].attrs["workspace_layout"] == ((dtypes.float64, 1100 * 4),)
-  function, _ = _compile(packed, tmp_path, dialect=dialect, defines=("-DSCALY_LANES=8",))
-  values = np.linspace(-2, 3, 4)
-  actual = _evaluate(function, values, 6)
-  assert actual[:6].tobytes() == np.concatenate([values[:2] * 2, values * 3]).tobytes()
-  np.testing.assert_array_equal(actual[6:], 8765.0)
-
-
-def test_glibc_vector_declarations_have_c_linkage():
-  lines = _includes(prog=widen_ranges(_program(17), lanes=4), vector_libm="glibc")
-  depth, declared = 0, 0
-  for previous, line in zip(["", *lines], lines):
-    depth += (line == 'extern "C" {') - (line == "}" and previous == "#ifdef __cplusplus")
-    if "extern" in line and "_ZGV" in line:
-      declared += 1
-      assert depth == 1, line
-  assert declared
-
-
-@pytest.mark.parametrize("value", [p.const_int(2), p.const_int(2**53 + 1), p.var("count", dtypes.int64)])
-def test_integer_broadcasts_convert_to_double(tmp_path, value):
-  x, y = (p.buffer(name, dtypes.float64, (17,)) for name in ("x", "y"))
-  i = p.var("i")
-  body = [
-    p.for_(p.range_("i", 0, 17), [p.assign("v", value, dtype=dtypes.float64, declare=True), p.store(p.view(y, [i]), p.var("v", dtypes.float64))])
-  ]
-  if value.op == ProgramOp.VAR:
-    body.insert(0, p.assign("count", p.const_int(3), declare=True))
-  function, _ = _compile(widen_ranges(p.program([p.proc("kernel", [x, y], body)]), lanes=4), tmp_path)
-  expected = 3.0 if value.op == ProgramOp.VAR else float(value.attrs["value"])
-  np.testing.assert_array_equal(_evaluate(function, np.zeros(34), 17)[:17], np.full(17, expected))
-
-
 @pytest.mark.parametrize("names", [("lanes_4_4_4_4_vec_sin", "x"), ("kernel", "lanes_4_4_4_4_vec_sin")])
 def test_vector_math_wrappers_do_not_capture_user_names(tmp_path, names):
   import scaly as sc
@@ -865,115 +469,5 @@ def test_vector_math_wrappers_do_not_capture_user_names(tmp_path, names):
     return x.sin()
 
   path = tmp_path / "kernel.c"
-  path.write_text(render_c_module(fun, lanes=4).body)
+  path.write_text(render_c_module(fun, vector_width=4).body)
   subprocess.run([*c_compiler(), "-O1", "-std=c99", "-c", str(path), "-o", str(tmp_path / "kernel.o")], check=True, capture_output=True)
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("lanes", [1, 2, 4, 8])
-def test_lane_local_loads_are_one_vector_load(tmp_path, dialect, lanes):
-  count = 2 * lanes + 3
-  x, y = p.buffer("x", dtypes.float64, (3 * count,)), p.buffer("y", dtypes.float64, (count,))
-  scratch = p.buffer("scratch", dtypes.float64, (3,), address_space="private")
-  i, j = p.var("i"), p.var("j")
-  rng = p.range_("i", 0, count)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  fill = p.for_(p.range_("j", 0, 3), [p.store(p.view(scratch, [j]), p.load(p.view(x, [p.add(p.mul(i, p.const_int(3)), j)])))])
-  loads = [p.load(p.view(scratch, [p.const_int(k)])) for k in range(3)]
-  value = p.add(p.mul(ProgramNode(ProgramOp.SIN, (loads[0],), dtype=dtypes.float64), loads[1]), loads[2])
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(rng, [scratch, fill, p.store(p.view(y, [i]), value)])])])
-  function, source = _compile(pack_workspace(widen_ranges(prog, lanes=lanes)), tmp_path, dialect=dialect)
-  values = np.linspace(-2, 3, 3 * count)
-  rows = values.reshape(count, 3)
-  expected = np.sin(rows[:, 0]) * rows[:, 1] + rows[:, 2]
-  actual = _evaluate(function, values, count)
-  np.testing.assert_allclose(actual[:count], expected, rtol=1e-15, atol=1e-15)
-  np.testing.assert_array_equal(actual[count:], 8765.0)
-  if dialect == "gnu" and lanes > 1:
-    helper = source[source.index("void lanes_1(") :]
-    helper = helper[: helper.index("\n}")]
-    assert len(re.findall(r"= \*\(const \w+_mem\*\)\(&", helper)) == 3
-    assert "if (n == " not in helper
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("lanes", [2, 4, 8])
-def test_only_tail_lanes_clamp_their_index(tmp_path, dialect, lanes):
-  count = 2 * lanes + 3
-  x, y = p.buffer("i", dtypes.float64, (count + 5,)), p.buffer("k", dtypes.float64, (count + 5,))
-  j = p.var("j")
-  rng = p.range_("j", 5, count + 5)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  value = p.load(p.view(x, [j]))
-  rhs = p.add(p.mul(ProgramNode(ProgramOp.SIN, (value,), dtype=dtypes.float64), value), p.const_float(0.125))
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(rng, [p.store(p.view(y, [j]), rhs)])])])
-  baseline = tmp_path / "baseline"
-  baseline.mkdir()
-  scalar, _ = _compile(prog, baseline)
-  vector, source = _compile(widen_ranges(prog, lanes=lanes), tmp_path, dialect=dialect)
-  values = np.linspace(-2, 3, count + 5)
-  assert _evaluate(vector, values, count).tobytes() == _evaluate(scalar, values, count).tobytes()
-  if dialect == "gnu":
-    helper = source[source.index("void lanes_1(") :]
-    assert helper[: helper.index("\n}")].count("?") == 1
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("lanes", [2, 4, 8])
-def test_lane_uniform_integer_index_is_one_scalar(tmp_path, dialect, lanes):
-  count = 2 * lanes + 3
-  x, y = p.buffer("x", dtypes.float64, (3 * count,)), p.buffer("y", dtypes.float64, (count,))
-  i, offset = p.var("i"), p.var("offset")
-  rng = p.range_("i", 0, count)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  value = p.load(p.view(x, [p.add(p.mul(i, p.const_int(3)), offset)]))
-  body = [p.assign("offset", p.const_int(2), dtypes.int64, declare=True), p.store(p.view(y, [i]), p.mul(value, value))]
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(rng, body)])])
-  function, source = _compile(widen_ranges(prog, lanes=lanes), tmp_path, dialect=dialect)
-  values = np.linspace(-2, 3, 3 * count)
-  actual = _evaluate(function, values, count)
-  np.testing.assert_array_equal(actual[:count], values[2::3] ** 2)
-  np.testing.assert_array_equal(actual[count:], 8765.0)
-  if dialect == "gnu":
-    assert "int64_t offset = 2;" in source
-    assert "offset[" not in source
-
-
-@pytest.mark.parametrize("lanes", [2, 4, 8])
-def test_lane_uniform_bit_select_word_reads_a_scalar_index(tmp_path, lanes):
-  count = 2 * lanes + 3
-  words = [0b10110, 0b01101]
-  x, y = p.buffer("x", dtypes.float64, (count,)), p.buffer("y", dtypes.float64, (count,))
-  table = p.const_buffer("words", dtypes.uint8, (2,), words)
-  i, word_index = p.var("i"), p.var("word_index")
-  rng = p.range_("i", 0, count)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  value = p.bit_select(p.load(p.view(table, [word_index])), p.mod(i, p.const_int(5)), p.load(p.view(x, [i])))
-  body = [p.assign("word_index", p.const_int(1), dtypes.int64, declare=True), p.store(p.view(y, [i]), value)]
-  prog = p.program([p.proc("kernel", [x, y], [table, p.for_(rng, body)])])
-  function, source = _compile(widen_ranges(prog, lanes=lanes), tmp_path)
-  values = np.linspace(-2, 3, count)
-  actual = _evaluate(function, values, count)
-  np.testing.assert_array_equal(actual[:count], np.where((words[1] >> (np.arange(count) % 5)) & 1, values, 0.0))
-  assert "words[word_index]" in source
-
-
-@pytest.mark.parametrize("dialect", ["gnu", "c"])
-@pytest.mark.parametrize("lanes", [2, 4, 8])
-def test_lane_varying_local_slots_are_read_per_lane(tmp_path, dialect, lanes):
-  count = 2 * lanes + 3
-  x, y = p.buffer("x", dtypes.float64, (count,)), p.buffer("y", dtypes.float64, (count,))
-  table = p.buffer("table", dtypes.float64, (count,), address_space="private")
-  doubled = p.buffer("doubled", dtypes.float64, (count,), address_space="private")
-  i, j = p.var("i"), p.var("j")
-  rng = p.range_("i", 0, count)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  fill = p.for_(p.range_("j", 0, count), [p.store(p.view(table, [j]), p.load(p.view(x, [j])))])
-  double = p.store(p.view(doubled, [i]), p.mul(p.load(p.view(x, [i])), p.const_float(2)))
-  value = p.add(p.load(p.view(table, [i])), p.load(p.view(doubled, [i])))
-  prog = p.program([p.proc("kernel", [x, y], [p.for_(rng, [table, doubled, fill, double, p.store(p.view(y, [i]), value)])])])
-  function, _ = _compile(coalesce_stores(pack_workspace(widen_ranges(prog, lanes=lanes))), tmp_path, dialect=dialect)
-  values = np.arange(1, count + 1, dtype=np.float64)
-  actual = _evaluate(function, values, count)
-  np.testing.assert_array_equal(actual[:count], 3 * values)
-  np.testing.assert_array_equal(actual[count:], 8765.0)

@@ -8,6 +8,8 @@ from typing import Any, cast
 
 import re
 
+from functools import partial
+
 import numpy as np
 import pytest
 import scipy.linalg
@@ -17,7 +19,7 @@ from scipy.sparse.linalg import spsolve
 import scaly as sc
 from scaly import linalg
 from scaly.codegen import render_c_source
-from scaly.passes.lowering import calls
+import scaly.passes.range as range_ir
 from scaly.function.model import as_concrete
 from scaly.ir.expr import ExprOp, topo
 from scaly.ir.program import ProgramOp, walk_program
@@ -25,7 +27,7 @@ from scaly.ir.types import CanonicalPattern
 from scaly.linalg import symbolic
 from scaly.linalg.sparse import _factorization
 from scaly.linalg.symbolic import ORDERINGS, Ordering
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 from .test_entry import _runs
 from .test_symbolic import _arrow, _banded, _multistage, _random
@@ -373,13 +375,12 @@ def test_ordering_applies_to_sparse_matrices_only() -> None:
       as_concrete(sc.function(sc.arg("A", type_))(body))
 
 
-@pytest.mark.default_lowering("Range IR reuses buffers in place with #561")
 @pytest.mark.parametrize(("assume", "kind"), [("pos", "cholesky"), ("sym", "ldl")])
 def test_every_loop_updates_its_carries_in_place(assume: str, kind: str, monkeypatch) -> None:
   """The loop structure of a left-looking factorization: one step per column that loads the column,
   updates it from the earlier ones and stores it, every carry in place, so no step copies a vector."""
   # The table-driven solve loops of a small pattern unroll; a zero budget keeps the loops this checks.
-  monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 0)
+  monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=0))
   a = _values(PATTERNS["block-tridiagonal"](), np.random.default_rng(11))
   n = a.shape[0]
 
@@ -536,7 +537,7 @@ def test_triangular_solves_with_one_factor_share_one_kernel() -> None:
 @pytest.mark.parametrize(("lower", "trans"), [(True, False), (True, True), (False, False), (False, True)])
 def test_triangular_solves_read_the_matrix_where_it_is_stored(lower: bool, trans: bool, monkeypatch) -> None:
   """The row sweeps take ``T``'s values in Scaly's row-major order as they are: no step copies them into another order first."""
-  monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 0)
+  monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=0))
   m = _values(PATTERNS["random"](), np.random.default_rng(26))
   m = np.tril(m) if lower else np.triu(m)
   n = m.shape[0]

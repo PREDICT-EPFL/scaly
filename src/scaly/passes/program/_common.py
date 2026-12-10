@@ -217,25 +217,6 @@ def name_scope(prog: ProgramNode) -> NameScope:
   return NameScope(names)
 
 
-def prune_dead_buffers(proc: ProgramNode) -> ProgramNode:
-  """Drop buffer declarations no remaining statement or live alias references."""
-  params, body = _proc_parts(proc)
-  referenced: set[str] = set()
-  for stmt in body:
-    if stmt.op != ProgramOp.BUFFER:
-      refs = buffer_refs(stmt)
-      referenced.update(refs.reads | refs.writes)
-  alias_src = _alias_sources(body)
-  while True:
-    sources = {src for name, src in alias_src.items() if name in referenced and src not in referenced}
-    if not sources:
-      break
-    referenced.update(sources)
-  param_names = {param.attrs["name"] for param in params}
-  kept = [stmt for stmt in body if stmt.op != ProgramOp.BUFFER or stmt.attrs["name"] in referenced or stmt.attrs["name"] in param_names]
-  return proc if len(kept) == len(body) else _rebuild_proc(proc, params, kept)
-
-
 def prune_procedures(prog: ProgramNode) -> ProgramNode:
   """Keep procedures reachable from the entry procedure."""
   procs = prog.args

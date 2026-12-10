@@ -89,7 +89,7 @@ def test_compiled_reciprocal_policy(tmp_path, reciprocal, mapped):
   import numpy as np
   import scaly as sc
   from scaly.codegen.c import render_program_c
-  from scaly.passes.lowering import lower_function
+  from scaly.passes.range import lower_function
   from scaly.utils.env import shared_lib_ext, shared_lib_flag
 
   compiler = c_compiler()

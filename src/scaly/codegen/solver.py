@@ -149,7 +149,7 @@ def render_solver_raw(
 def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callable[[ConcreteFunction], ConcreteFunction]) -> _Extern:
   """Declare an external bridge with its wrapper and oracle C source."""
   from scaly.function.tree import arg
-  from scaly.passes.lowering import lower_function
+  from scaly.passes.range import lower_function
   from scaly.codegen.c import _includes, _render_raw_callee, extern_declarations
   from scaly.solvers.registry import get_backend
   from scaly.solvers.stats import stats_c_defs, stats_c_timing_defs
@@ -182,7 +182,7 @@ def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callabl
   prog = lower_function(
     bundle,
     reserved_names=(f"{c_ident(fun.name)}_raw", *(oracle.raw_symbol for oracle in external_oracles(fun))),
-    lanes=recipe.lanes,
+    vector_width=recipe.vector_width,
     reciprocal=recipe.reciprocal,
     frame_budget=recipe.frame_budget,
     fold_reorders=False,
@@ -248,7 +248,7 @@ def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callabl
 
 def prepare_solver_calls(fun: ConcreteFunction, recipe: BuildRecipe) -> tuple[ConcreteFunction, tuple[CLibrary, ...]]:
   """Bind solver bridge declarations to the selected recipe before ordinary lowering."""
-  from scaly.passes.lowering.ctx import _check_float64_leaves
+  from scaly.passes.range.functions import _check_float64_leaves
 
   functions: dict[ConcreteFunction, ConcreteFunction] = {}
   externs: dict[_Extern, _Extern] = {}

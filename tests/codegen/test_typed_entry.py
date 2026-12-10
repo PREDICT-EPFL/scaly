@@ -18,7 +18,7 @@ from scaly.function.model import as_concrete
 from scaly.ir.expr import OP_INFO
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.lowering import LoweringError, lower_function
+from scaly.passes.range import LoweringError, lower_function
 from tests.codegen.test_float32 import _elementwise, _reference
 from tests.compilers import c_compiler, cxx_compiler
 
@@ -212,7 +212,7 @@ def _slots(prog) -> list:
 
 
 def test_spilled_slots_of_mixed_dtypes_start_at_64_byte_offsets():
-  prog = lower_function(_spilling(), lanes=1, frame_budget=SPILL_BUDGET)
+  prog = lower_function(_spilling(), vector_width=1, frame_budget=SPILL_BUDGET)
   slots = {(n.attrs["name"], n.attrs["workspace_offset"], n.dtype.name, n.attrs["shape"][0]) for n in _slots(prog)}
   assert {dtype for _, _, dtype, _ in slots} >= {"float32", "int64", "bool"}
   for _, offset, dtype, _ in slots:
@@ -239,7 +239,7 @@ def test_float32_workspace_counts_floats_at_64_byte_offsets():
     b = x[:1025].cos().block()
     return a.sum() + b.sum(), (a[:1025] * b).sum()
 
-  prog = lower_function(fn, lanes=1, frame_budget=SPILL_BUDGET)
+  prog = lower_function(fn, vector_width=1, frame_budget=SPILL_BUDGET)
   slots = _slots(prog)
   assert len(slots) == 2 and all(n.dtype == sc.dtypes.float32 for n in slots)
   assert sorted(n.attrs["workspace_offset"] for n in slots) == [0, 1040]
@@ -289,7 +289,7 @@ def _siblings_reference(x: np.ndarray, i: np.ndarray) -> list[np.ndarray]:
 
 
 def test_sibling_callees_share_their_caller_array_by_dtype():
-  prog = lower_function(_siblings(), lanes=1, frame_budget=SPILL_BUDGET)
+  prog = lower_function(_siblings(), vector_width=1, frame_budget=SPILL_BUDGET)
   calls = [n for n in walk_program(prog.args[-1]) if n.op == ProgramOp.CALL and n.attrs["workspace_offsets"]]
   layouts = {pr.attrs["name"]: dict(pr.attrs["workspace_layout"]) for pr in prog.args}
   root = layouts[prog.args[-1].attrs["name"]]

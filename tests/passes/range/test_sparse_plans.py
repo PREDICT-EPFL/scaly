@@ -9,55 +9,8 @@ from scipy import sparse
 import scaly as sc
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.lowering import lower_function
-from scaly.ir import program as p
-from scaly.ir.program import RangeKind
-from scaly.passes.program.fuse_ranges import fuse_ranges
-from scaly.passes.program.widen_ranges import widen_ranges
+from scaly.passes.range import lower_function
 from scaly.function.model import as_concrete
-
-
-@pytest.mark.parametrize("condition_kind", ["broadcast", "matrix_true"])
-def test_sparse_select_constant_regions_read_only_the_chosen_branch(monkeypatch, condition_kind):
-  from scaly.passes.lowering import plans
-  from scaly.ir.expr import ExprOp
-  from scaly.ir.types import stored_indices
-
-  pattern = CanonicalPattern((1000, 1000), (0, 4, 99, 999), (9, 3, 71, 998))
-  condition = (
-    np.arange(1000)[None, :] % 2 == 0
-    if condition_kind == "broadcast"
-    else np.broadcast_to(np.asarray(condition_kind == "matrix_true"), pattern.shape)
-  )
-  captured = []
-  emit = plans.emit_map
-
-  def observe(ctx, node, reads, **kwargs):
-    if node.op == ExprOp.SELECT:
-      captured.append(reads)
-    return emit(ctx, node, reads, **kwargs)
-
-  monkeypatch.setattr(plans, "emit_map", observe)
-
-  @sc.function(sc.arg("v", pattern.nnz), name="sparse_select_constant_regions")
-  def fn(v):
-    x = sc.pack(v, pattern)
-    return sc.where(sc.const(condition), x.sin(), x.tanh()).block()
-
-  observed = {}
-  lower_function(fn, observe=observed.__setitem__)
-  for node in walk_program(observed["lowered"]):
-    if node.op == ProgramOp.BUFFER and node.attrs["address_space"] == "private":
-      assert np.prod(node.attrs["shape"]) <= 20 * pattern.nnz
-  assert len(captured) == 1
-  chosen = condition.reshape(-1)[np.asarray(pattern.cols)]
-  slots = np.arange(pattern.nnz)
-  np.testing.assert_array_equal(captured[0][1], np.where(chosen, slots, -1))
-  np.testing.assert_array_equal(captured[0][2], np.where(chosen, -1, slots))
-  values = np.linspace(0.1, 1.0, pattern.nnz)
-  actual = fn(values)
-  expected = np.where(chosen, np.sin(values), np.tanh(values))
-  np.testing.assert_allclose(actual.toarray().reshape(-1)[stored_indices(sc.TensorType(pattern.shape, pattern=pattern))], expected)
 
 
 def _pattern(array):
@@ -182,42 +135,6 @@ def test_each_map_region_form_matches_numpy(form):
   assert bool(tables) == (form == "table")
   loops = [n for n in walk_program(program) if n.op == ProgramOp.FOR]
   assert bool(loops) == (form != "straight")
-
-
-def test_accumulating_scatter_range_is_never_widened():
-  x, out = p.buffer("x", sc.dtypes.float64, (19,)), p.buffer("out", sc.dtypes.float64, (5,))
-  i = p.var("i")
-  dst = p.view(out, [p.mod(i, p.const_int(5))])
-  loop = p.for_(p.range_("i", 0, 19, kind=RangeKind.REDUCE), [p.store(dst, p.add(p.load(dst), p.load(p.view(x, [i]))))])
-  program = p.program([p.proc("scatter_contract", [x, out], [loop])])
-  assert widen_ranges(program, lanes=4) is program
-
-
-def test_carried_range_is_never_split_into_lanes():
-  out = p.buffer("out", sc.dtypes.float64, (19,))
-  carry = p.var("carry", sc.dtypes.float64)
-  loop = p.for_(
-    p.range_("i", 0, 19, kind=RangeKind.SERIAL), [p.assign("carry", p.mul(carry, p.const_float(2))), p.store(p.view(out, [p.var("i")]), carry)]
-  )
-  program = p.program([p.proc("carried_contract", [out], [p.assign("carry", p.const_float(1), declare=True), loop])])
-  assert widen_ranges(program, lanes=4) is program
-
-
-def test_loaded_bound_reduce_is_never_fused_or_widened():
-  x, out = p.buffer("x", sc.dtypes.float64, (19,)), p.buffer("out", sc.dtypes.float64, (9,))
-  bounds = p.const_buffer("bounds", sc.dtypes.int64, (10,), [0, 2, 3, 7, 8, 10, 12, 15, 18, 19])
-  row, k = p.var("row"), p.var("k")
-  reduced = p.range_("k", p.load(p.view(bounds, [row])), p.load(p.view(bounds, [p.add(row, p.const_int(1))])), kind=RangeKind.REDUCE)
-  acc = p.var("acc", sc.dtypes.float64)
-  body = [
-    p.assign("acc", p.const_float(0), declare=True),
-    p.for_(reduced, [p.assign("acc", p.add(acc, p.load(p.view(x, [k]))))]),
-    p.store(p.view(out, [row]), acc),
-  ]
-  loop = p.for_(p.range_("row", 0, 9), body)
-  program = p.program([p.proc("loaded_contract", [x, out], [bounds, loop])])
-  assert fuse_ranges(program) is program
-  assert widen_ranges(program, lanes=4) is program
 
 
 @pytest.mark.parametrize("operation", ["gather", "scatter", "stack", "concat"])

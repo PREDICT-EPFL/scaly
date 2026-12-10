@@ -618,7 +618,7 @@ def check_typed_problem_keeps_hessian_in_place() -> None:
 
   hessian = solver_descriptor(as_concrete(build_scaly_nlp(ClosedLoopConfig(ncars=2), FilterConfig(model="dt")).function)).hess
   assert isinstance(hessian, ConcreteFunction)
-  module = render_c_module(hessian, lanes=1)
+  module = render_c_module(hessian, vector_width=1)
 
   # Scalar lowering isolates CALL boundaries from vector helper code and lane staging.
   # These budgets catch a CALL boundary materializing batched-JVP seed tables.

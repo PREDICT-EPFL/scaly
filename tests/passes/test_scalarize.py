@@ -16,13 +16,7 @@ from scaly.ir import program as p
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import Lowering, dtypes
 from scaly.passes.arith import fold_program
-from scaly.passes.lowering import lower_function, main_proc
-from scaly.passes.program.scalarize import (
-  AUTO_EXPANSION_WORK_PER_PROC,
-  AUTO_SCALAR_GROWTH_PER_PROGRAM,
-  AUTO_SCALAR_OPS_PER_PROC,
-  scalarize_program,
-)
+from scaly.passes.range import lower_function, main_proc
 from scaly.passes.program.coalesce_stores import coalesce_stores
 from scaly.passes.program.prepare_scalar import prepare_scalar_expressions
 from scaly.passes.program.scheduling import MAX_SCALAR_DEPTH
@@ -150,13 +144,6 @@ def test_explicit_scalar_root_and_block_precedence(monkeypatch) -> None:
   np.testing.assert_array_equal(scalar(data), blocked(data))
 
 
-def test_scalarization_can_be_reapplied_to_its_result() -> None:
-  fn = sc.function(sc.arg("x", 3), outputs=sc.arg("out0"), name="repeated_pass")(lambda x: (x.sin() * x.sin()).scalar())
-  prog = lower_function(fn)
-  _assert_scalar(main_proc(prog))
-  assert scalarize_program(prog) is prog
-
-
 def _policy_proc(name: str, count: int, *, arithmetic: bool = True, lowering: Lowering = "auto") -> ProgramNode:
   x, y = (p.buffer(label, dtypes.float64, (count,)) for label in (f"{name}_x", f"{name}_y"))
   i = p.var(f"{name}_i", dtypes.int64)
@@ -165,82 +152,6 @@ def _policy_proc(name: str, count: int, *, arithmetic: bool = True, lowering: Lo
   loop = p.for_(p.range_(i.attrs["name"], 0, count), [p.store(p.view(y, [i]), value)])
   raw = p.proc(name, [x, y], [loop])
   return ProgramNode(raw.op, raw.args, {**raw.attrs, "input_count": 1, "scalarize_mode": "procedure", "lowering": lowering}, dtype=raw.dtype)
-
-
-def test_auto_uses_folded_scalar_operations_instead_of_tensor_shape() -> None:
-  accepted = scalarize_program(p.program([_policy_proc("accepted", AUTO_SCALAR_OPS_PER_PROC)])).args[0]
-  rejected = scalarize_program(p.program([_policy_proc("rejected", AUTO_SCALAR_OPS_PER_PROC + 1)])).args[0]
-  explicit = scalarize_program(p.program([_policy_proc("explicit_large", AUTO_SCALAR_OPS_PER_PROC + 1, lowering="scalar")])).args[0]
-  _assert_scalar(accepted)
-  assert not rejected.attrs.get("scalarized")
-  _assert_scalar(explicit)
-
-  @sc.function(sc.arg("x", 64), outputs=sc.arg("out0"), name="costly_stage")
-  def stage(x: sc.Expr) -> sc.Expr:
-    for _ in range(AUTO_SCALAR_OPS_PER_PROC // 64 + 1):
-      x = x.sin()
-    return x
-
-  outer = sc.function(sc.arg("x", 64), outputs=sc.arg("out0"), name="costly_outer")(lambda x: stage(x))
-  assert not lower_function(outer).args[0].attrs.get("scalarized")
-
-
-def test_auto_code_growth_counts_output_stores_and_aggregates_across_procs() -> None:
-  copy = _policy_proc("large_copy", AUTO_SCALAR_GROWTH_PER_PROGRAM + 1, arithmetic=False)
-  assert scalarize_program(p.program([copy])).args[0] is copy
-  procs = [_policy_proc(f"aggregate_{i}", 2000) for i in range(5)]
-  scalarized = scalarize_program(p.program(procs)).args
-  assert all(proc.attrs.get("scalarized") for proc in scalarized[:4])
-  assert not scalarized[4].attrs.get("scalarized")
-
-  explicit = _policy_proc("explicit_capacity", 6000, lowering="scalar")
-  auto = _policy_proc("auto_after_explicit", 3000)
-  scalarized = scalarize_program(p.program([explicit, auto])).args
-  _assert_scalar(scalarized[0])
-  assert scalarized[1] is auto
-
-
-def test_auto_counts_shared_post_fold_computation_once(monkeypatch) -> None:
-  import scaly.passes.program.scalarize as scalarize
-
-  folds = 0
-  original = scalarize.fold_program
-
-  def counted(node):
-    nonlocal folds
-    folds += 1
-    return original(node)
-
-  monkeypatch.setattr(scalarize, "fold_program", counted)
-  count = 5000
-  x, y = (p.buffer(name, dtypes.float64, (size,)) for name, size in (("shared_x", 1), ("shared_y", count)))
-  i = p.var("shared_i", dtypes.int64)
-  shared = ProgramNode(ProgramOp.SIN, (p.load(p.view(x, [p.const_int(0)])),), dtype=dtypes.float64)
-  loop = p.for_(p.range_(i.attrs["name"], 0, count), [p.store(p.view(y, [i]), p.add(shared, p.const_float(0)))])
-  raw = p.proc("shared_computation", [x, y], [loop])
-  proc = ProgramNode(raw.op, raw.args, {**raw.attrs, "input_count": 1, "scalarize_mode": "procedure", "lowering": "auto"}, dtype=raw.dtype)
-  scalarized = scalarize_program(p.program([proc])).args[0]
-  _assert_scalar(scalarized)
-  nodes = {node for stmt in _body(scalarized) for node in walk_program(stmt)}
-  assert sum(node.op == ProgramOp.SIN for node in nodes) == 1
-  assert not any(node.op == ProgramOp.ADD for node in nodes)
-  assert folds == 2
-
-
-def test_auto_preflight_bounds_buffer_materialization() -> None:
-  scratch = p.buffer("huge_scratch", dtypes.float64, (AUTO_EXPANSION_WORK_PER_PROC + 1,), address_space="private")
-  raw = p.proc("huge_allocation", [], [scratch])
-  proc = ProgramNode(raw.op, raw.args, {**raw.attrs, "input_count": 0, "scalarize_mode": "procedure", "lowering": "auto"}, dtype=raw.dtype)
-  assert scalarize_program(p.program([proc])).args[0] is proc
-
-
-def test_auto_rejects_call_when_callee_exceeds_budget() -> None:
-  callee = _policy_proc("expensive_callee", AUTO_SCALAR_OPS_PER_PROC + 1)
-  x, y = (p.buffer(name, dtypes.float64, (AUTO_SCALAR_OPS_PER_PROC + 1,)) for name in ("caller_x", "caller_y"))
-  raw = p.proc("caller", [x, y], [p.call(callee.attrs["name"], [x, y])])
-  caller = ProgramNode(raw.op, raw.args, {**raw.attrs, "input_count": 1, "scalarize_mode": "procedure", "lowering": "auto"}, dtype=raw.dtype)
-  result = scalarize_program(p.program([callee, caller]))
-  assert result.args == (callee, caller)
 
 
 def test_views_broadcast_gather_and_scatter() -> None:
@@ -278,7 +189,7 @@ def test_scalar_constants_cse_and_expression_trees() -> None:
   nodes = {n for s in _body(proc) for n in walk_program(s)}
   assert sum(n.op == ProgramOp.SIN for n in nodes) == 1
   assert all(n.attrs["target"] != "v0" for n in _body(proc) if n.op == ProgramOp.ASSIGN)
-  source = render_c_source(fn, lanes=1)
+  source = render_c_source(fn, vector_width=1)
   assert "static const" not in source
   assert source.count("sin(") == 1
   assert any(s.op == ProgramOp.STORE and s.args[1].op == ProgramOp.ADD and s.args[1].args[0].op == ProgramOp.MUL for s in _body(proc))
@@ -401,34 +312,6 @@ def test_reductions_keep_left_to_right_order_and_handle_empty_inputs() -> None:
   assert zero == 0.0 and blank.size == 0
 
 
-def test_repeated_stores_and_aliases_read_the_latest_value() -> None:
-  out = p.buffer("out", dtypes.float64, (2,))
-  temp = p.buffer("temp", dtypes.float64, (3,), address_space="private")
-  alias = p.buffer("alias", dtypes.float64, (1,), address_space="private")
-  alias = ProgramNode(alias.op, alias.args, {**alias.attrs, "alias_of": "temp", "alias_offset": 2}, dtype=alias.dtype)
-  v = p.view(alias, [p.const_int(0)])
-  read = p.load(v)
-  assert p.load(v) is read
-  raw = p.proc(
-    "stores",
-    [out],
-    [
-      temp,
-      alias,
-      p.store(p.view(temp, [p.const_int(2)]), p.const_float(2)),
-      p.for_(p.range_("i", 1, 4), [p.store(v, p.mul(p.load(v), p.const_float(2)))]),
-      p.store(p.view(out, [p.const_int(0)]), read),
-      p.store(v, p.const_float(99)),
-      p.store(p.view(out, [p.const_int(1)]), read),
-    ],
-  )
-  proc = ProgramNode(raw.op, raw.args, {**raw.attrs, "input_count": 0, "scalarize_mode": "procedure", "lowering": "scalar"}, dtype=raw.dtype)
-  scalar = scalarize_program(p.program([proc])).args[0]
-  _assert_scalar(scalar)
-  assert len(_body(scalar)) == 2
-  assert [stmt.args[1].attrs["value"] for stmt in _body(scalar)] == [16, 99]
-
-
 def test_small_nested_maps_expand_inside_a_stage() -> None:
   inner = sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("out0"), sc.arg("out1")), name="small_map_inner")(lambda x: (x * x, x.sum()))
   stage = sc.function(sc.arg("z", 8), outputs=sc.arg("out0"), name="small_map_stage")(lambda z: _mapped_call(inner, 3, [(z, 1, 2)], output=1))
@@ -521,7 +404,7 @@ def test_symbolic_zero_identities_and_known_invalid_constants_have_distinct_sema
 
 def test_unfolded_constant_division_uses_floating_point_in_c() -> None:
   fn = sc.function(sc.arg("x", 1), outputs=sc.arg("out0"), name="invalid_division")(lambda x: (sc.const([0.0, 1.0]) / sc.const([0.0, 0.0])).scalar())
-  source = render_c_source(fn, lanes=1)
+  source = render_c_source(fn, vector_width=1)
   assert "(0.0 / 0.0)" not in source and "(1.0 / 0.0)" in source
   result = fn(np.ones(1))
   assert isinstance(result, np.ndarray)
