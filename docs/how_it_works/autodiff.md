@@ -412,8 +412,8 @@ print(sc.render_expr_assembly(value_and_jacobian))
 ```
 
 ```
-  expr.func @cubic_root_3_t772c30_fwd_ef49c06a3c(%fwd:res:0: tensor<3xfloat64 diff>) -> (%fwd:cubic_root:p: tensor<3x3xfloat64 diff>) {
-    %0 = expr.input {lowering="auto", name="fwd:res:0"} : tensor<3xfloat64 diff>
+  expr.func @cubic_root_3_t772c30_fwd_ef49c06a3c(%res:res:0: tensor<3xfloat64 diff>) -> (%fwd:cubic_root:p: tensor<3x3xfloat64 diff>) {
+    %0 = expr.input {lowering="auto", name="res:res:0"} : tensor<3xfloat64 diff>
     %1 = expr.const {lowering="auto", value=[1., 0., 0., ..., 0., 0., 1.]} : tensor<9xfloat64>
     %2 = expr.loop(%0, %1) {callee="cubic_root_tangent_3_3_t9e26d8", cond=None, in_place=[], index=False, length=3, n_carry=0, output=0, reverse=False, starts=[0, 0], strides=[0, 3]} : tensor<9xfloat64 diff>
     %3 = expr.reshape(%2) {shape=[3, 3]} : tensor<3x3xfloat64 diff>

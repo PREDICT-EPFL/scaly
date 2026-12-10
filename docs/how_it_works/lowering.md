@@ -73,7 +73,7 @@ The last operation writes straight into the output buffer. The read of `y` is
 used twice, so it has a name in both listings.
 
 A value gets a buffer of its own in three cases. A call or a carried loop reads
-it, since a procedure takes its arguments as whole buffers. Two readers ask for
+it, since a procedure reads its arguments from memory. Two readers ask for
 it at different places. Or a reader asks for it again and again under a range
 its own place does not depend on. Storing it then trades memory traffic for
 recomputation[^halide]. Broadcasting is the common case of the third. Here
@@ -215,20 +215,21 @@ prog.module {
   prog.proc @horizon(%xs: memref<15xfloat64>, %ys: memref<15xfloat64>) {
     prog.for %it = 0 to 5 step 1 {kind=serial} {
       %v0 = prog.assign prog.mul(%it, 3) : int64 {declare=True}
-      %v1 = prog.assign prog.add(0, prog.mul(3, %it)) : int64 {declare=True}
-      %v2 = prog.assign prog.load %xs[%v1] : float64 {declare=True}
-      prog.store prog.mul(prog.sin(%v2), %v2), %ys[%v0] : float64
-      %v3 = prog.assign prog.load %xs[prog.add(%v1, 1)] : float64 {declare=True}
-      prog.store prog.mul(prog.sin(%v3), %v3), %ys[prog.add(%v0, 1)] : float64
-      %v4 = prog.assign prog.load %xs[prog.add(%v1, 2)] : float64 {declare=True}
-      prog.store prog.mul(prog.sin(%v4), %v4), %ys[prog.add(%v0, 2)] : float64
+      %v1 = prog.assign prog.load %xs[%v0] : float64 {declare=True}
+      prog.store prog.mul(prog.sin(%v1), %v1), %ys[%v0] : float64
+      %v2 = prog.assign prog.add(%v0, 1) : int64 {declare=True}
+      %v3 = prog.assign prog.load %xs[%v2] : float64 {declare=True}
+      prog.store prog.mul(prog.sin(%v3), %v3), %ys[%v2] : float64
+      %v4 = prog.assign prog.add(%v0, 2) : int64 {declare=True}
+      %v5 = prog.assign prog.load %xs[%v4] : float64 {declare=True}
+      prog.store prog.mul(prog.sin(%v5), %v5), %ys[%v4] : float64
     }
   }
 }
 ```
 
 The horizon loop survives, and the stage body inside it is three scalar
-statements. Ending the stage with `return (x.sin() * x).block()` keeps the
+stores. Ending the stage with `return (x.sin() * x).block()` keeps the
 stage's own loop inside the horizon loop:
 
 ```
@@ -236,8 +237,9 @@ prog.module {
   prog.proc @horizon(%xs: memref<15xfloat64>, %ys: memref<15xfloat64>) {
     prog.for %it = 0 to 5 step 1 {kind=serial} {
       prog.for %i = 0 to 3 step 1 {kind=global} {
-        %v0 = prog.assign prog.load %xs[prog.add(prog.add(0, prog.mul(3, %it)), %i)] : float64 {declare=True}
-        prog.store prog.mul(prog.sin(%v0), %v0), %ys[prog.add(prog.mul(%it, 3), %i)] : float64
+        %v0 = prog.assign prog.add(prog.mul(%it, 3), %i) : int64 {declare=True}
+        %v1 = prog.assign prog.load %xs[%v0] : float64 {declare=True}
+        prog.store prog.mul(prog.sin(%v1), %v1), %ys[%v0] : float64
       }
     }
   }
@@ -288,13 +290,20 @@ A hint only chooses between loops and scalar code. Every other step still runs
 on a `.block()` function.
 
 The copies around the entry point's calls are the exception to keeping those
-calls as written. A call passes whole buffers, so the entry point copies an
-argument that is a part of a larger value, or a sparse value declared in
-another layout than the row-major order procedures use, into a temporary
-before the call. It copies a result out the same way. When the callee is scalar
+calls as written. A procedure reads each argument as adjacent elements in
+row-major order. A contiguous slice or a reshape of a buffer already is that,
+so the call takes a pointer into the caller's buffer and nothing is copied. A
+slice of `xs` that starts at element 30 is passed as `xs + 30` in C. The caller
+still copies an argument into a temporary before the call when it writes that
+buffer again before the last call that reads the argument, or when the
+argument's elements are not adjacent in that order, as in a strided or
+transposed slice or a sparse value declared in another layout. A result that
+lands on such elements is copied out the same way. When the callee is scalar
 code, its loads and stores have constant indices. `fold_reorders` then gives a
 copy of the callee the caller's indices instead, and the copy loop, its index
-table and its temporary disappear. The procedure `@terminal_reordered` in
+table and its temporary disappear. A scalar callee reads a contiguous slice
+this way too, in place of taking a pointer. The procedure
+`@terminal_reordered` in
 [Calls and loops after lowering](ir.md#calls-and-loops-after-lowering) is such
 a copy. A temporary that two calls read stays.
 
@@ -329,13 +338,14 @@ prog.module {
     prog.store prog.exp(prog.load %weights[8]), %s0[8] : float64
     prog.for %it = 0 to 5 step 1 {kind=serial} {
       %v0 = prog.assign prog.mul(%it, 3) : int64 {declare=True}
-      %v1 = prog.assign prog.add(0, prog.mul(3, %it)) : int64 {declare=True}
-      %v2 = prog.assign prog.load %xs[%v1] : float64 {declare=True}
-      %v3 = prog.assign prog.load %xs[prog.add(%v1, 1)] : float64 {declare=True}
-      %v4 = prog.assign prog.load %xs[prog.add(%v1, 2)] : float64 {declare=True}
-      prog.store prog.sin(prog.add(prog.add(prog.mul(prog.load %s0[0], %v2), prog.mul(prog.load %s0[1], %v3)), prog.mul(prog.load %s0[2], %v4))), %ys[%v0] : float64
-      prog.store prog.sin(prog.add(prog.add(prog.mul(prog.load %s0[3], %v2), prog.mul(prog.load %s0[4], %v3)), prog.mul(prog.load %s0[5], %v4))), %ys[prog.add(%v0, 1)] : float64
-      prog.store prog.sin(prog.add(prog.add(prog.mul(prog.load %s0[6], %v2), prog.mul(prog.load %s0[7], %v3)), prog.mul(prog.load %s0[8], %v4))), %ys[prog.add(%v0, 2)] : float64
+      %v1 = prog.assign prog.load %xs[%v0] : float64 {declare=True}
+      %v2 = prog.assign prog.add(%v0, 1) : int64 {declare=True}
+      %v3 = prog.assign prog.load %xs[%v2] : float64 {declare=True}
+      %v4 = prog.assign prog.add(%v0, 2) : int64 {declare=True}
+      %v5 = prog.assign prog.load %xs[%v4] : float64 {declare=True}
+      prog.store prog.sin(prog.add(prog.add(prog.mul(prog.load %s0[0], %v1), prog.mul(prog.load %s0[1], %v3)), prog.mul(prog.load %s0[2], %v5))), %ys[%v0] : float64
+      prog.store prog.sin(prog.add(prog.add(prog.mul(prog.load %s0[3], %v1), prog.mul(prog.load %s0[4], %v3)), prog.mul(prog.load %s0[5], %v5))), %ys[%v2] : float64
+      prog.store prog.sin(prog.add(prog.add(prog.mul(prog.load %s0[6], %v1), prog.mul(prog.load %s0[7], %v3)), prog.mul(prog.load %s0[8], %v5))), %ys[%v4] : float64
     }
   }
 }
@@ -365,21 +375,17 @@ def firsts(xs):
 ```
 prog.module {
   prog.proc @firsts(%xs: memref<15xfloat64>, %first: memref<5xfloat64>) {
-    %s0 = prog.buffer : memref<3xfloat64, private>
     prog.for %it = 0 to 5 step 1 {kind=serial} {
-      %v0 = prog.assign prog.load %xs[prog.add(0, prog.mul(3, %it))] : float64 {declare=True}
-      %v1 = prog.assign prog.mul(prog.sin(%v0), %v0) : float64 {declare=True}
-      prog.store %v1, %s0[0] : float64
-      prog.store %v1, %first[%it] : float64
+      %v0 = prog.assign prog.load %xs[prog.mul(%it, 3)] : float64 {declare=True}
+      prog.store prog.mul(prog.sin(%v0), %v0), %first[%it] : float64
     }
   }
 }
 ```
 
 The 15-element intermediate result is gone, and so is the work for the two
-outputs per stage that nothing reads. The loop writes straight into `first`.
-The stage's own three-element result buffer, `%s0`, remains, and the loop also
-stores the value there.
+outputs per stage that nothing reads. The loop writes straight into `first`,
+and the procedure declares no buffer of its own.
 
 ## Sums of scattered pieces
 

@@ -45,10 +45,10 @@ static inline void terminal_reordered_raw(const double* z, double* cost) {
 static inline void SCALY_KERNEL_rollout(const double* zs, const double* us, double* zn, double* cost) {
   for (long long it = 0; it < 10; ++it) {
     int64_t v0 = (it * 2);
-    int64_t v1 = (0 + (2 * it));
-    double v2 = zs[(v1 + 1)];
-    zn[(v0 + 1)] = (v2 + (0.10000000000000001 * sin(us[(0 + (1 * it))])));
-    zn[v0] = (zs[v1] + (0.10000000000000001 * v2));
+    int64_t v1 = (v0 + 1);
+    double v2 = zs[v1];
+    zn[v1] = (v2 + (0.10000000000000001 * sin(us[it])));
+    zn[v0] = (zs[v0] + (0.10000000000000001 * v2));
   }
   terminal_reordered_raw(zn, cost);
 }
@@ -73,8 +73,8 @@ void rollout(const rollout_zs_t* zs, const rollout_us_t* us, rollout_zn_t* zn, r
 `euler` has no procedure of its own. A mapped function is lowered inside its
 loop, here as two scalar statements. `terminal` is an ordinary call and keeps a
 procedure. Its name and the indices 18 and 19 show that it reads the last state
-from `zn` directly, where the entry point would otherwise copy the two values
-out for it (see [lowering](lowering.md#loops-or-scalar-code)).
+from `zn` directly, so the entry point passes `zn` itself and copies nothing
+(see [lowering](lowering.md#loops-or-scalar-code)).
 
 ## Build recipe
 
