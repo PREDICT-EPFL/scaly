@@ -248,9 +248,9 @@ def test_dispatch_metrics_include_stack_scratch_and_exclude_index_arithmetic() -
   def mapped(z: sc.Expr) -> sc.Expr:
     return _mapped_call(outer, 4, [(z, 0, 2)])
 
-  # Five buffer slots in the inner callee and its caller's one call-output slot coexist. The 25 operations
-  # are floating point only: integer multiply/add nodes used in generated subscripts do not count.
-  assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped).program) == (4, 6, 25)
+  # The inner callee keeps its values in scalars, so the call-output slot is the only scratch. The 25
+  # operations are floating point only: integer multiply/add nodes used in generated subscripts do not count.
+  assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped).program) == (4, 1, 25)
 
 
 @pytest.mark.parametrize("stages", [1, 5])
@@ -269,7 +269,8 @@ def test_dispatch_metrics_follow_hoisted_callees_and_exclude_the_prologue(stages
   (dispatch,) = [node for node in walk_program(program) if node.op == ProgramOp.FOR and node.args[0].attrs.get("mapped")]
   assert any(node.op == ProgramOp.EXP for node in walk_program(program))
   assert not any(node.op == ProgramOp.EXP for node in walk_program(dispatch))
-  assert _dispatch_metrics(mapped.instantiate(), program) == (stages, 0, 21)
+  # The nine exponentials computed before the loop stay live through every trip.
+  assert _dispatch_metrics(mapped.instantiate(), program) == (stages, 9, 21)
 
 
 def _retained_dispatch(mapped: sc.Function, stage: ProgramNode, width: int, *indices: ProgramNode) -> ProgramNode:
@@ -387,7 +388,7 @@ def test_unit_dispatch_excludes_an_unmapped_top_level_call() -> None:
   def root(z: sc.Expr) -> sc.Expr:
     return _mapped_call(stage, 1, [(z, 0, 1)]) + other(z)
 
-  assert _dispatch_metrics(root.instantiate(), render_c_module(root).program) == (1, 0, 1)
+  assert _dispatch_metrics(root.instantiate(), render_c_module(root).program) == (1, 1, 1)
 
 
 def test_a_generated_cell_fills_every_code_generation_column(tmp_path: Path) -> None:

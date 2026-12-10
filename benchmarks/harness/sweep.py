@@ -298,9 +298,7 @@ def _dispatch_metrics(fun: ConcreteFunction, prog: ProgramNode) -> tuple[int | s
       if count is not None:
         try:
           fused[count] = fused.get(count, 0) + sum(arithmetic(child) for child in body)
-          owners = {
-            _storage_owner(node.attrs["buffer"], aliases) for node in walk_program(stmt) if node.op == ProgramOp.VIEW and node.attrs.get("lane_local")
-          }
+          owners = {_storage_owner(node.attrs["buffer"], aliases) for node in walk_program(stmt) if node.op == ProgramOp.VIEW}
           scratch = sum(
             int(np.prod(declarations[name].attrs["shape"]))
             for name in owners
