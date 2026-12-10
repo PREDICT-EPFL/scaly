@@ -73,7 +73,11 @@ class _OverBudget(_Dynamic):
 class _Budget:
   remaining: int | None
   work: int | None = _WORK_LIMIT
+  paid: set[RangeNode] = field(default_factory=set)
   seen: set[RangeNode] = field(default_factory=set)
+
+  def __contains__(self, value: RangeNode) -> bool:
+    return value in self.seen or value in self.paid
 
   def charge(self, amount: int) -> None:
     if self.work is not None:
@@ -90,7 +94,7 @@ class _Budget:
   def spend(self, value: RangeNode) -> None:
     if self.remaining is None:
       return
-    for n in toposort((value,), lambda n: () if n.op == RangeOp.INDEX else n.args, self.seen):
+    for n in toposort((value,), lambda n: () if n.op == RangeOp.INDEX else n.args, self):
       self.seen.add(n)
       self.use(isinstance(n.op, ProgramOp) or n.op == RangeOp.REDUCE)
 
@@ -596,6 +600,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     known: dict[RangeNode, _Buffer] = {}
     scalar_stores: dict[RangeNode, _Buffer] = {}
     simplify_memo: dict[RangeNode, RangeNode] = {}
+    contraction_values: set[RangeNode] = set()
     explicit_axes = any(n.op == RangeOp.RANGE and n.attrs["axis_type"] == AxisType.UNROLL for n in nodes)
 
     def has_unroll(value: RangeNode) -> bool:
@@ -653,7 +658,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       return used
 
     def new_budget(cap: int = target.scalarize_budget) -> _Budget:
-      return _Budget(None if forced else min(remaining, growth, cap), work=work_left)
+      return _Budget(None if forced else min(remaining, growth, cap), work=work_left, paid=contraction_values)
 
     def emit(dest: RangeNode, array: _Buffer, size: int) -> RangeNode:
       for at in range(size):
@@ -793,6 +798,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           for at in range(size):
             budget.spend(array[at])
           commit(budget)
+          if node.op == RangeOp.SPARSE_CONTRACT:
+            contraction_values.update(budget.seen)
           result = emit(dest, array, size)
         except _Dynamic:
           pass
