@@ -173,6 +173,12 @@ def test_obsolete_module_paths_and_vocabulary_are_absent() -> None:
     "scaly.jit",
     "scaly.lowering",
     "scaly.ops",
+    "scaly.passes.affine",
+    "scaly.passes.lowering",
+    *(
+      f"scaly.passes.program.{name}"
+      for name in ("fold_arith", "fold_tiles", "fuse_ranges", "hoist_invariant", "scalarize", "unroll_unit_loops", "widen_ranges")
+    ),
     "scaly.passes.range.remove_stage",
     "scaly.program",
     "scaly.rewrite",
