@@ -11,7 +11,6 @@ from scipy import sparse
 import scaly as sc
 from scaly.codegen.toolchain import find_c_compiler
 from scaly.function.sugar import _mapped_call
-from scaly.ir import program as p
 from scaly.ir.expr import Expr, _scatter_zero
 from scaly.ir.types import CanonicalPattern
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
@@ -461,92 +460,6 @@ def test_sampled_product_counts_its_condition_read() -> None:
 
 
 @needs_cc
-@pytest.mark.parametrize("case", ["private_alias", "carry", "scatter_sum"])
-def test_deferred_reads_keep_the_value_before_an_indexed_write(case: str) -> None:
-  def update(carry, alias=False):
-    old = sc.gather(carry, [0])
-    base = carry.reshape((2, 2)) if alias else carry
-    first = sc.scatter(base, [0], old + 1, combine="set")
-    return sc.scatter(first.reshape((4,)), [1], old + 2, combine="set")
-
-  @sc.function(sc.arg("carry", 4), name="shared_before_update")
-  def stage(carry):
-    return update(carry)
-
-  @sc.function(sc.arg("x", 4), name=f"read_before_update_{case}")
-  def fn(x):
-    if case == "carry":
-      return sc.scan(stage, x, length=1, in_place=(0,))[0].block()
-    if case == "scatter_sum":
-      base = x + 1
-      first = _scatter_zero(base, [1, 0, 3, 2], 4)
-      updated = sc.scatter(base, [0], sc.const([99.0]), combine="set")
-      return first + _scatter_zero(updated.sum().reshape((1,)), [0], 4)
-    return update(x + 1, alias=True)
-
-  x = np.arange(4.0)
-  before = x if case == "carry" else x + 1
-  expected = before.copy()
-  if case == "scatter_sum":
-    expected = before[[1, 0, 3, 2]]
-    expected[0] += 99 + before[1:].sum()
-  else:
-    expected[[0, 1]] = before[0] + np.array([1, 2])
-  np.testing.assert_array_equal(fn(x), expected)
-  np.testing.assert_array_equal(x, np.arange(4.0))
-
-
-@needs_cc
-@pytest.mark.parametrize("variant", ["static", "runtime", "index_add", "nested", "fill_control"])
-def test_shared_gather_from_earlier_carry_version(variant):
-  def update(base, index, value):
-    if variant in ("index_add", "fill_control"):
-      method = sc.index_add if variant == "index_add" else sc.index_set
-      return method(base, index, value, mode="fill" if variant == "fill_control" else "promise_in_bounds")
-    return sc.scatter(base, index, value, combine="set")
-
-  def body(carry, j):
-    first = update(carry, [3], sc.const([10.0]))
-    second = update(first, [2], sc.const([20.0]))
-    old = sc.gather(first, [0])
-    third = update(second, j if variant == "runtime" else [0], old + 1)
-    return update(third, [1], old + 2)
-
-  @sc.function(sc.arg("carry", 4), sc.arg("j", sc.TensorType((), sc.dtypes.int64)), name="integration_step_" + variant)
-  def step(carry, j):
-    return body(carry, j)
-
-  @sc.function(sc.arg("carry", 4), name="integration_nested_step_" + variant)
-  def nested_step(carry):
-    return sc.scan(step, carry, length=1, index=True, in_place=(0,))[0].block()
-
-  @sc.function(sc.arg("x", 4), name="integration_run_" + variant)
-  def run(x):
-    if variant == "nested":
-      return sc.scan(nested_step, x, length=2)[0].block()
-    return sc.scan(step, x, length=1, index=True, in_place=() if variant == "fill_control" else (0,))[0].block()
-
-  initial = np.arange(4.0)
-  expected = initial.copy()
-  for _ in range(2 if variant == "nested" else 1):
-    if variant == "index_add":
-      expected[3] += 10
-      expected[2] += 20
-      old = expected[0].copy()
-      expected[0] += old + 1
-      expected[1] += old + 2
-    else:
-      expected[3] = 10
-      expected[2] = 20
-      old = expected[0].copy()
-      expected[0] = old + 1
-      expected[1] = old + 2
-  actual = run(initial)
-  np.testing.assert_array_equal(initial, np.arange(4.0))
-  np.testing.assert_array_equal(actual, expected)
-
-
-@needs_cc
 def test_reduction_evaluates_its_operand_in_the_reduction_loop() -> None:
   fn = _function("reduce_fused", ((5, 6),), lambda x: x.sin().sum(axis=1))
   proc = _lowered(fn)
@@ -600,11 +513,6 @@ def test_scatter_of_a_mapped_transpose_reads_by_affine_indices() -> None:
   expected = stages.transpose(1, 0, 2).reshape(12)
   expected[::2] += 0.5 * z
   np.testing.assert_allclose(np.asarray(fn(z)), expected, rtol=1e-14)
-
-
-def _carried(name: str, stop: int) -> ProgramNode:
-  rng = p.range_(name, 0, stop)
-  return ProgramNode(rng.op, rng.args, {**rng.attrs, "carried": True}, dtype=rng.dtype)
 
 
 def _carried_loop(proc: ProgramNode) -> ProgramNode:

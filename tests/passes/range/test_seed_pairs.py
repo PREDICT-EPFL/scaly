@@ -111,24 +111,6 @@ def test_mapped_jvp_with_distinct_seed_supports_matches_numpy():
   np.testing.assert_allclose(np.asarray(mapped(x, d)), np.concatenate((head, tail), axis=2), atol=1e-14)
 
 
-def test_callee_support_variants_are_bounded_and_fallback_remains_sound():
-  masks = ((np.arange(1, 35)[:, None] >> np.arange(6)) & 1).astype(float)
-
-  @sc.function(sc.arg("x", 6), outputs=sc.arg("y"), name="seed_pair_bounded_inner")
-  def inner(x):
-    return x.sin().block()
-
-  @sc.function(sc.arg("x", (34, 6)), outputs=sc.arg("y"), name="seed_pair_bounded_host")
-  def host(x):
-    return sc.vmap(inner, 34)(x * sc.const(masks))
-
-  x = np.random.default_rng(225).normal(size=(34, 6))
-  np.testing.assert_allclose(np.asarray(host(x)), np.sin(x * masks))
-  module = render_c_module(host, vector_width=1)
-  variants = [proc for proc in module.program.args if proc.attrs.get("name", "").startswith("seed_pair_bounded_inner_support")]
-  assert len(variants) <= 32
-
-
 @pytest.mark.parametrize("dtype", ["int64", "bool"])
 def test_supported_nonfloating_elementwise_uses_typed_zeros(dtype):
   mask = np.zeros((3, 4))

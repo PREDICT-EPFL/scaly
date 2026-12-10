@@ -79,30 +79,6 @@ def _evaluate(function, x, count):
   return y
 
 
-def _nested_program(count=7, size=3):
-  x = p.buffer("x", dtypes.float64, (count * size,))
-  y = p.buffer("y", dtypes.float64, (count,))
-  a, b = p.buffer("a", dtypes.float64, (size,)), p.buffer("b", dtypes.float64, (1,))
-  scratch = p.buffer("scratch", dtypes.float64, (size,), address_space="private")
-  j = p.var("j")
-  acc = p.var("acc", dtypes.float64)
-  stores = p.for_(p.range_("j", 0, size), [p.store(p.view(scratch, [j]), p.mul(p.load(p.view(a, [j])), p.const_float(2)))])
-  reduction = p.for_(p.range_("j", 0, size), [p.assign("acc", p.add(acc, p.load(p.view(scratch, [j]))))])
-  callee = p.proc(
-    "inner", [a, b], [scratch, stores, p.assign("acc", p.const_float(0), declare=True), reduction, p.store(p.view(b, [p.const_int(0)]), acc)]
-  )
-  rng = p.range_("stage", 0, count)
-  rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
-  stage = p.var("stage")
-  call = ProgramNode(
-    ProgramOp.CALL,
-    (p.view(x, [p.mul(stage, p.const_int(size))]), p.view(y, [stage])),
-    {"callee": "inner", "n_in": 1, "n_out": 1},
-    dtype=dtypes.float64,
-  )
-  return p.program([callee, p.proc("kernel", [x, y], [p.for_(rng, [call])])])
-
-
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("lanes", [2, 8])
 def test_public_render_pipeline_keeps_ordered_reduction(tmp_path, dialect, lanes):
