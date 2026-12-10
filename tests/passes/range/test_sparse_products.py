@@ -80,7 +80,7 @@ def test_weighted_gram_tables_and_workspace_follow_fill(n, degree):
     buffers = [b for b in walk_program(program) if b.op == ProgramOp.BUFFER]
     tables = sum(np.prod(b.attrs["shape"]) for b in buffers if "values" in b.attrs)
     assert tables <= 6 * (2 * pg.nnz + 2 * n + fill)
-    private = [b for b in buffers if b.attrs["address_space"] == "private" and "alias_of" not in b.attrs]
+    private = [b for b in buffers if b.attrs["address_space"] == "private"]
     assert max((np.prod(b.attrs["shape"]) for b in private), default=0) <= max(pg.nnz, n)
     assert sum(np.prod(b.attrs["shape"]) for b in private) <= 2 * pg.nnz + 2 * n
   w = np.linspace(0.5, 1.5, 2 * n)

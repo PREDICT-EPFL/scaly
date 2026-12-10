@@ -125,9 +125,7 @@ def test_generated_frames_fit_and_match_numpy(tmp_path, compiler, lanes, dialect
   assert f"#define kernel_FRAME_BYTES {module.frame_bytes}" in module.header
   if budget == 0:
     assert all(
-      "workspace_offset" in n.attrs
-      for n in walk_program(module.program)
-      if n.op == ProgramOp.BUFFER and n.attrs.get("address_space") == "private" and "alias_of" not in n.attrs
+      "workspace_offset" in n.attrs for n in walk_program(module.program) if n.op == ProgramOp.BUFFER and n.attrs.get("address_space") == "private"
     )
   library = tmp_path / "kernel.so"
   subprocess.run(

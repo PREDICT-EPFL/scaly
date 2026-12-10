@@ -41,7 +41,7 @@ from ...ir.range import (
 )
 from ...ir.types import dtypes
 from ...utils.names import NameScope
-from ..arith import constant
+from ..arith import constant, fold_program
 from ..program._common import rebuild_program
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
@@ -525,7 +525,8 @@ class _Bufferize:
           source, position = n.args
           lowered[n] = p.load(self.view(self.table(source) if is_table(source) else self.buffer(source), lowered[position], position))
       else:
-        lowered[n] = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
+        scalar = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
+        lowered[n] = fold_program(scalar, strict=True) if scalar.dtype.is_floating else scalar
       if depth < len(scopes) - 1 and n.op not in (RangeOp.RANGE, RangeOp.CONST, RangeOp.REDUCE):
         name = self.names.allocate("v")
         scopes[depth].statements.append(p.assign(name, lowered[n], n.dtype, declare=True))
@@ -684,9 +685,9 @@ class _Bufferize:
       return []
     name = self.names.allocate("i")
     i = p.var(name)
-    return [
-      p.for_(p.range_(name, 0, size), [p.store(_view(dest, p.add(_integer(dest_at), i)), p.load(_view(source, p.add(_integer(source_at), i))))])
-    ]
+    target = _view(dest, _strided_index(i, dest_at))
+    value = p.load(_view(source, _strided_index(i, source_at)))
+    return [p.for_(p.range_(name, 0, size), [p.store(target, value)])]
 
   def loop(self, node: RangeNode, outputs: dict[int, ProgramNode]) -> None:
     attrs = node.attrs
@@ -926,7 +927,10 @@ class _Bufferize:
       if len(r.args) == 2:
         first = self.lower(r.args[1], scopes)
         stop = _strided_index(stop, first)
-    end = _strided_index(p.mul(p.div(p.sub(stop, first), p.const_int(width)), p.const_int(width)), first)
+    step = p.const_int(width)
+    count = fold_program(p.sub(stop, first))
+    blocks = fold_program(p.div(count, step))
+    end = fold_program(_strided_index(fold_program(p.mul(blocks, step)), first))
     block = self.names.allocate("r")
     name = self.names.allocate("acc")
     acc = p.var(name, node.dtype)
@@ -1207,19 +1211,33 @@ class _Sharing:
 
   def loop(self, node: RangeNode, roots: set[RangeNode]) -> None:
     attrs = node.attrs
-    for arg in node.args[: attrs["n_carry"]]:
+    for arg in dict.fromkeys(node.args[: attrs["n_carry"]]):
       dest = _root(arg)
       if _kind(dest) != "private" or self.location(dest)[0] is not dest:
         continue
-      if arg.op == RangeOp.STORE and arg not in roots and len(self.writes[dest]) == 1:
-        _, at, value, *loops = arg.args
-        if (
-          value.op == RangeOp.CONST
-          and "value" in value.attrs
-          and _offset(at, at, loops, _size(dest)) == 0
-          and all(read.statement is node and 0 <= read.slot < attrs["n_carry"] for _, read in self.reads[dest])
-        ):
+      if arg.op != RangeOp.STORE or arg in roots:
+        continue
+      _, at, value, *loops = arg.args
+      if (
+        value.op != RangeOp.CONST
+        or "value" not in value.attrs
+        or any(version is not arg or read.statement is not node or not 0 <= read.slot < attrs["n_carry"] for version, read in self.reads[dest])
+      ):
+        continue
+      writes = self.writes[dest]
+      if not writes or writes[-1].statement is not arg:
+        continue
+      size = _size(dest)
+      if len(writes) == 1:
+        if _offset(at, at, loops, size) == 0:
           self.initial_fills.add(arg)
+      elif len(writes) == size and all(
+        w.statement.op == RangeOp.STORE
+        and w.statement not in self.regions
+        and w.statement.args == (dest if i == 0 else writes[i - 1].statement, const(i), value)
+        for i, w in enumerate(writes)
+      ):
+        self.initial_fills.update(w.statement for w in writes)
 
     for j, output in attrs["outputs"]:
       if j not in attrs.get("in_place", ()):
