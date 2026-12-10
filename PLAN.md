@@ -6,15 +6,26 @@ Branch `ted/range-ir-cutover`, from `origin/main` at `577b3a1b`.
 
 | # | Part | Examples | Files | State |
 | --- | --- | --- | --- | --- |
-| 0 | Pre-cutover gate: 27-cell shadow sweep, Fatrop M = 6 Hessian, PIQP YAO / CVXQP1_M | 3 | `internal/notes/range_ir_cutover_2026_12_10/` | running (tmux `study-range-ir-cutover-562`, out `benchmarks/results/range-ir-cutover-562`) |
-| 1 | Relocate the nine helpers out of `passes/lowering/` | 2 | `passes/range/`, new homes | todo |
-| 2 | Switch the default to `passes/range/`, delete `passes/lowering/` and superseded `passes/program/` passes, remove `--range-ir` plumbing, port or delete their tests | 2 | `passes/`, `codegen/`, `conftest.py`, `tests/`, CI | todo |
+| 0 | Pre-cutover gate: 27-cell shadow sweep, Fatrop M = 6 Hessian, PIQP YAO / CVXQP1_M | 3 | `internal/notes/range_ir_cutover_2026_12_10/` | todo: run against `benchmarks/results/cutover-main` (577b3a1b) while docs are written |
+| 1 | Relocate the nine helpers out of `passes/lowering/` | 2 | `passes/range/`, new homes | done (2be75790) |
+| 2 | Switch the default to `passes/range/`, delete `passes/lowering/` and superseded `passes/program/` passes, remove `--range-ir` plumbing, port or delete their tests | 2 | `passes/`, `codegen/`, `conftest.py`, `tests/`, CI | switched (ced9caaf); 198 failing tests in triage, see below |
 | 3 | `test_sparse_unrolled.py` arrow, hub last LDL^T within budget | 2 | `tests/linalg/test_sparse_unrolled.py` | todo |
-| 4 | Rename `lanes` to `vector_width` | 1 | API, CLI, C macros, tests, docs | todo |
+| 4 | Rename `lanes` to `vector_width` | 1 | API, CLI, C macros, tests, docs | done in src and tests (ced9caaf), docs todo |
 | 5 | Docs: three dialects, `render_range_assembly` export, codebase map, freeze notice | 1, 2 | `docs/`, `AGENTS.md`, `scaly/__init__.py` | todo |
 | 6 | Snapshots, node-ID baseline, measurements, review | 3 | `tests/`, `internal/notes/range_ir_cutover_2026_12_10/` | todo |
 
+## Triage subagents (started 2026-12-10, from be316ca9)
+
+- A, `tests/passes/` (129 tests): sol, [Triage pass tests after cutover](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A0e82cf3a-fa55-4e2d-a1b1-6c3eca2c8d17%3Adelegate-task%3A0a1c6d39-a49e-405f-822d-0b44024d1f54)
+- B, other tests (69): sol, [Triage non-pass tests after cutover](t3-thread://v2/7075bcae-2339-46b8-a255-d2b542f6a20d/thread:delegated-task:command%3Amcp%3A0e82cf3a-fa55-4e2d-a1b1-6c3eca2c8d17%3Adelegate-task%3A76e76d84-6244-4109-b2af-6f0107551c13)
+- Kept here: `tests/test_c_snapshot.py`, `tests/viz/test_assembly.py`, `tests/integration/test_piqp_multistage.py`.
+
 ## Decisions
+
+- `lower_function` lives in `scaly.passes.range`; `scaly.passes.program.optimize_program` keeps only the C-preparation pipeline. Alternative: keep a `passes/lowering` facade.
+- `tests/passes/lowering/` moved to `tests/passes/range/`; tests of deleted passes are deleted or re-observed through Range IR by the triage rules.
+- Tests override budgets by patching `ScheduleTarget` with `functools.partial`, the only knob Range IR has (public budgets stay #492).
+- The Program IR `RANGE` attribute is renamed `vector_width` along with the public option.
 
 ## Left out
 
