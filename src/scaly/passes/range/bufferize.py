@@ -9,8 +9,9 @@ it depends on, so a reduction that does not vary along an inner loop runs once o
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections import ChainMap, Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import groupby
 
@@ -64,9 +65,16 @@ class _Scope:
   staged: dict[RangeNode, ProgramNode] = field(default_factory=dict)
 
 
-def bufferize(stores: Sequence[RangeNode], names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder) -> list[ProgramNode]:
+def bufferize(
+  stores: Sequence[RangeNode],
+  names: NameScope,
+  buffers: dict[str, ProgramNode],
+  *,
+  lanes: LaneBuilder,
+  fold_reorders: Callable[[str], bool] | None = None,
+) -> list[ProgramNode]:
   """The statements that run ``stores`` and every store they read, given the parameter ``buffers`` by name."""
-  return _Bufferize(names, buffers, lanes=lanes).run(_Sharing(_forward_product_outputs(stores)))
+  return _Bufferize(names, buffers, lanes=lanes).run(_Sharing(_forward_product_outputs(stores)), fold_reorders=fold_reorders)
 
 
 def _forward_product_outputs(stores: Sequence[RangeNode]) -> Sequence[RangeNode]:
@@ -148,8 +156,9 @@ class _Bufferize:
     self.called: set[str] = set()
     self.sharing: _Sharing
 
-  def run(self, sharing: _Sharing, *, hoist: bool = False) -> list[ProgramNode]:
+  def run(self, sharing: _Sharing, *, hoist: bool = False, fold_reorders: Callable[[str], bool] | None = None) -> list[ProgramNode]:
     self.sharing = sharing
+    self.views = sharing.call_views(self.buffers, fold_reorders)
     statements = (node for node in (sharing.hoisted if hoist else sharing.body) if node.op in _STATEMENTS and node not in sharing.regions)
 
     def axes(node: RangeNode) -> tuple[RangeNode, ...]:
@@ -158,7 +167,7 @@ class _Bufferize:
       return ()
 
     def skipped(node: RangeNode) -> bool:
-      return node in self.done or node in sharing.initial_fills or sharing.elides(node) or node in sharing.fused_into
+      return node in self.done or node in sharing.initial_fills or sharing.elides(node) or node in sharing.fused_into or node in self.views
 
     for loops, group in groupby(statements, axes):
       pending: Iterable[RangeNode] = group
@@ -289,10 +298,11 @@ class _Bufferize:
 
   def buffer(self, node: RangeNode) -> ProgramNode:
     """The buffer a ``PARAM``, or a chain of stores writing one, refers to, declared at first use if private."""
+    view = self.views.get(node)
     node = _root(node)
     name = node.attrs["name"]
     if name not in self.buffers:
-      root, offset = self.sharing.location(node)
+      root, offset = view or self.sharing.location(node)
       if root is node:
         self.buffers[name] = p.buffer(name, node.dtype, (node.attrs["size"],), address_space="private")
         self.top.statements.append(self.buffers[name])
@@ -1026,6 +1036,7 @@ class _Sharing:
     self.reads: dict[RangeNode, list[tuple[RangeNode, _Access]]] = defaultdict(list)
     self.writes: dict[RangeNode, list[_Access]] = defaultdict(list)
     self.copies: dict[RangeNode, tuple[RangeNode, RangeNode, int]] = {}
+    self.call_inputs: dict[RangeNode, RangeNode] = {}
 
     self.hoisted = toposort(hoisted)
     self.body, self.fused = _fuse(toposort(stores, done=set(self.hoisted)), set(stores))
@@ -1067,8 +1078,12 @@ class _Sharing:
         time += 1
         self.invocations[node.attrs["invocation"]] = time
         controls.add(node)
+        viewable = node.op == RangeOp.CALL and node.attrs["kind"] in {"call", "extern", "loop"}
         for j, arg in enumerate(node.args):
-          self.reads[_root(arg)].append((arg, _Access(time, node, slot=j)))
+          root = _root(arg)
+          self.reads[root].append((arg, _Access(time, node, slot=j)))
+          if viewable and arg.op == RangeOp.STORE:
+            self.call_inputs[arg] = root
         for j, buf in node.attrs["outputs"]:
           self.writes[buf].append(_Access(time, node, slot=j))
     for node in (*hoisted, *stores):
@@ -1123,6 +1138,56 @@ class _Sharing:
                 if self.bind(source, output):
                   break
                 del aliases[j]
+
+  def call_views(self, buffers: dict[str, ProgramNode], fold_reorders: Callable[[str], bool] | None) -> dict[RangeNode, tuple[RangeNode, int]]:
+    """Replace an argument copy if its backing buffer survives through its last call."""
+
+    def backing(buf: RangeNode) -> RangeNode | str:
+      root, _ = self.location(buf)
+      actual = buffers.get(root.attrs.get("name"))
+      return root if actual is None else _view(actual, _INDEX_ZERO).attrs["buffer"]
+
+    def write_times() -> dict[RangeNode | str, list[int]]:
+      times: dict[RangeNode | str, list[int]] = defaultdict(list)
+      for root, writes in self.writes.items():
+        times[backing(root)].extend(w.time for w in writes if not self.elides(w.statement))
+      for writes in times.values():
+        writes.sort()
+      return times
+
+    times = None
+    hoisted = set(self.hoisted) if self.call_inputs else set()
+    views = {}
+    for copy, dest in self.call_inputs.items():
+      if _kind(dest) != "private" or self.location(dest)[0] is not dest or dest in self.groups:
+        continue
+      writes = self.writes[dest]
+      if not writes or writes[-1].statement is not copy or (window := _copy_window(writes, dest)) is None:
+        continue
+      if any(w.statement in hoisted or w.statement in self.fused_into or w.statement in self.regions for w in writes):
+        continue
+      source, offset = window
+      reads = self.reads[dest]
+      if any(
+        version is not copy
+        or read.slot < 0
+        or read.statement.op != RangeOp.CALL
+        or fold_reorders is not None
+        and len(copy.args) > 3
+        and read.statement.attrs["kind"] == "call"
+        and fold_reorders(read.statement.attrs["callee"])
+        for version, read in reads
+      ):
+        continue
+      if times is None:
+        times = write_times()
+      source = _root(source)
+      mutations = times.get(backing(source), [])
+      next_write = bisect_right(mutations, writes[0].time)
+      if next_write == len(mutations) or mutations[next_write] > max(read.time for _, read in reads):
+        root, start = self.location(source)
+        views.update((w.statement, (root, start + offset)) for w in writes)
+    return views
 
   def full_copy(self, source: RangeNode, dest: RangeNode, at: RangeNode, loops: Sequence[RangeNode]) -> bool:
     writes = self.writes[dest]
@@ -1510,6 +1575,33 @@ def _passthrough(graph: RangeGraph, slot: int) -> int | None:
     source = value.args[0]
     node = dest
   return graph.inputs.index(source) if source is not None and source.attrs["size"] == graph.outputs[slot].attrs["size"] else None
+
+
+def _copy_window(writes: Sequence[_Access], dest: RangeNode) -> tuple[RangeNode, int] | None:
+  first = writes[0].statement
+  if first.op != RangeOp.STORE or first.args[0] is not dest or first.args[2].op != RangeOp.INDEX:
+    return None
+  _, at, value, *loops = first.args
+  source, position = value.args
+  size = _size(dest)
+  if is_table(source):
+    return None
+  if len(writes) == 1:
+    offset = _offset(position, at, loops, size)
+  elif len(writes) == size and position.op == RangeOp.CONST:
+    offset = position.attrs["value"]
+    previous = dest
+    for i, write in enumerate(writes):
+      stmt = write.statement
+      if stmt.op != RangeOp.STORE or len(stmt.args) != 3 or stmt.args[:2] != (previous, const(i)):
+        return None
+      value = stmt.args[2]
+      if value.op != RangeOp.INDEX or value.args != (source, const(offset + i)):
+        return None
+      previous = stmt
+  else:
+    return None
+  return (source, offset) if offset is not None and 0 <= offset <= _size(source) - size else None
 
 
 def _offset(position: RangeNode, at: RangeNode, loops: Sequence[RangeNode], size: int) -> int | None:
