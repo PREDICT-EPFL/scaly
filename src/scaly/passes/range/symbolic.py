@@ -190,6 +190,11 @@ def static(node: RangeNode) -> bool:
   return _facts(node)[0]
 
 
+def reads_table(node: RangeNode) -> bool:
+  """Whether the index expression reads a constant table."""
+  return _facts(node)[1] > 0
+
+
 def _facts(node: RangeNode) -> tuple[bool, int]:
   """Whether ``node`` is static, and the length of the longest constant table it reads (0 for none)."""
   return _bottom_up(node, _FACTS, _fact)

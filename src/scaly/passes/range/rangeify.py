@@ -59,9 +59,10 @@ from ...ir.support import Support, index_entries, mapped_support_groups, reduce_
 from ...ir.types import dtypes, stored_indices
 from .functions import LoweringError, _normalize_function
 from .in_place import carry_chains
-from .index_map import fan_in, periodic, runs
+from .index_map import affine, fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
 from .symbolic import (
+  affine_box,
   bounds,
   box_of,
   box_position,
@@ -70,6 +71,7 @@ from .symbolic import (
   is_const,
   is_table,
   ranges,
+  reads_table,
   replace_ranges,
   simplify,
   static,
@@ -214,6 +216,8 @@ class _Rangeify:
     layouts = self.fun.output_tree.layouts if layouts is None else layouts
     requests: dict[Expr, list[Coords | None]] = {}
     enclosing: dict[tuple[Expr, Coords | None], frozenset[RangeNode]] = {}
+    gathered: set[Expr] = set()
+    joined: set[Expr] = set()
 
     def ask(node: Expr, coords: Coords | None, axes: frozenset[RangeNode]) -> None:
       requests.setdefault(node, []).append(coords)
@@ -241,11 +245,25 @@ class _Rangeify:
         any(length(domain_of(r)) not in (0, 1) for r in enclosing[node, c] - frozenset().union(*map(ranges, c))) for c in asked if c is not None
       )
       repeated = multiplied and not _reindexes(node) and not self.trivial(node)
-      if WHOLE in asked or (len(asked) > 1 or len(requests[node]) > 1 and not node.shape) and not _is_view(node) or repeated:
-        asked, self.staged[node] = [self.demand(node, asked)], None
+      stage = WHOLE in asked or (len(asked) > 1 or len(requests[node]) > 1 and not node.shape) and not _is_view(node) or repeated
+      # The measured cutoffs for an indirect producer loop are 10% for matrix products and 5%
+      # for stored elementwise vectors. A join can also stage a part to keep its loop contiguous.
+      ratio = 0
+      gathered_read = node in gathered
+      if gathered_read:
+        if node.op == ExprOp.MATMUL and len(node.args) == 2 and all(len(a.shape) == 2 and a.type.pattern is None for a in node.args):
+          ratio = 10
+        elif len(node.shape) == 1 and node.op in ELEMENTWISE and (stage or node in joined):
+          ratio = 20
+      if (stage or ratio) and (demand := self.demand(node, asked, stage, ratio, gathered_read)) is not None:
+        asked, self.staged[node] = [demand], None
       self.plans[node] = {coords: self.plan(node, coords) for coords in asked if coords is not None}
       for coords, plan in self.plans[node].items():
         axes = frozenset().union(*map(ranges, coords)) if node in self.staged else enclosing[node, coords]
+        if node.op in _SELECTING:
+          joined.update(arg for arg, _ in plan.reads)
+        if _is_view(node) and (node.op == ExprOp.GATHER or node in gathered):
+          gathered.update(arg for arg, _ in plan.reads)
         for arg, c in plan.reads:
           ask(arg, c, axes | (frozenset().union(*map(ranges, c)) if c is not None else frozenset()))
     for node in order:
@@ -860,38 +878,49 @@ class _Rangeify:
       return tuple(self.range(Dense(n)) for n in shape)
     return (*(self.range(Dense(n)) for n in shape[:-2]), self.range(SparseSlot(sparse_layout(node.type.pattern, "csr"))))
 
-  def demand(self, node: Expr, asked: list[Coords | None]) -> Coords:
-    """The coordinates a staged value is computed at: the entries its readers read, when they are
-    known statically and are not all of them, else its whole domain.
+  def demand(self, node: Expr, asked: list[Coords | None], stage: bool, ratio: int, gathered: bool) -> Coords | None:
+    """The coordinates a staged value is computed at, or ``None`` if it stays inline.
 
-    Pointwise tensors keep an affine bounding box so store inlining can substitute their reads.
+    Keep the producer's axes when the requests fill a box or a table would cost more than it saves.
     A whole flattened dense tensor keeps its producer's axes.
     """
     if WHOLE in asked and node.op == ExprOp.RESHAPE and len(node.shape) == 1 and node.size and node.type.pattern is None:
       source = node.args[0]
       if len(source.shape) > 1 and source.type.pattern is None:
         return (self.simplify(flat(self.fresh(source), source.shape)),)
+    box: tuple[tuple[int, ...], tuple[int, ...]] | None = None
     if node.op in ELEMENTWISE and len(node.type.storage_shape) > 1:
       if WHOLE not in asked:
-        box = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*asked, strict=True)]
-        if all(math.isfinite(lo) and math.isfinite(hi) for lo, hi in box):
-          lows = tuple(max(int(lo), 0) for lo, _ in box)
-          sizes = tuple(max(min(int(hi), n - 1) - low + 1, 0) for (_, hi), low, n in zip(box, lows, node.type.storage_shape, strict=True))
-          if sizes != node.type.storage_shape:
-            self.boxes[node] = (lows, sizes)
-          return tuple(self.range(Dense(n)) + low for n, low in zip(sizes, lows, strict=True))
-      return self.fresh(node)
-    if WHOLE not in asked:
-      try:
-        held = np.unique(np.concatenate([self.tabulate((self.position(node, c),), "")[1][0].reshape(-1) for c in asked if c is not None]))
-      except Unsupported:
-        held = None
-      if held is not None and len(held) < node.type.storage_size:
+        spans = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*asked, strict=True)]
+        if all(math.isfinite(lo) and math.isfinite(hi) for lo, hi in spans):
+          lows = tuple(max(int(lo), 0) for lo, _ in spans)
+          sizes = tuple(max(min(int(hi), n - 1) - low + 1, 0) for (_, hi), low, n in zip(spans, lows, node.type.storage_shape, strict=True))
+          box = lows, sizes
+    size = math.prod(box[1]) if box is not None else node.type.storage_size
+    if WHOLE not in asked and (box is None or gathered and sum(math.prod(box_of(c)[1]) for c in asked if c is not None) < size):
+      positions = [self.simplify(self.position(node, c)) for c in asked if c is not None]
+      indirect = ratio and any(map(reads_table, positions))
+      if not stage and not indirect:
+        return None
+      held = None
+      if not any(_fills_box(at, size) for at in positions):
+        try:
+          held = np.unique(np.concatenate([self.tabulate((at,), "")[1][0].reshape(-1) for at in positions]))
+        except Unsupported:
+          pass
+      if indirect and held is not None and ratio * len(held) > size and affine(held) is None:
+        return self.fresh(node)
+      if not stage:
+        return None
+      if held is not None and len(held) < size:
         q = self.range(Dense(len(held)))
         self.held[node] = (q, held)
-        pattern = node.type.pattern
-        shape = node.type.shape if pattern is None else (*node.type.shape[:-2], pattern.nnz)
-        return tuple(map(self.simplify, unflat(index(table(held), q), shape)))
+        return tuple(map(self.simplify, unflat(index(table(held), q), node.type.storage_shape)))
+    if box is not None:
+      lows, sizes = box
+      if sizes != node.type.storage_shape:
+        self.boxes[node] = box
+      return tuple(self.range(Dense(n)) + low for n, low in zip(sizes, lows, strict=True))
     return self.fresh(node)
 
   def output_domain(self, expr: Expr, layout: object) -> tuple[Coords, Coords, RangeNode]:
@@ -1066,6 +1095,11 @@ def _count_axis(free: tuple[RangeNode, ...], counts: np.ndarray) -> tuple[RangeN
 
 def _is_view(node: Expr) -> bool:
   return node.op in _VIEWS or node.op == ExprOp.GATHER and node.args[1].value is not None
+
+
+def _fills_box(at: RangeNode, size: int) -> bool:
+  axes = tuple(ranges(at))
+  return math.prod(length(domain_of(r)) or 0 for r in axes) == size and affine_box(at, axes) is not None
 
 
 def _reindexes(node: Expr) -> bool:
