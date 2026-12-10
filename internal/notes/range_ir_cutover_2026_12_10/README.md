@@ -31,6 +31,90 @@ tables) and on `race_cars_jac` N = 50 (1.01, noise). `race_cars` N = 400 keeps 3
 caller workspace that the default lowering does not (#619). Generation is slower on `chain`
 (19.4 s to 45.8 s at M = 9; #598 and #605).
 
+## Final measurements
+
+`final.sh` ran on la015 using detached checkouts of `origin/main` at `767838fc` and the cutover
+at `97aa6496`. Each had its own locked `uv` environment. The run used core 3, the performance
+governor, boost and AVX-512 off, four vector elements, glibc libmvec and single-threaded BLAS.
+Clang 20 built the sweep kernels. GCC 13 built the Fatrop and PIQP kernels. The first checkout
+alternated at each size and solver case. Each sweep cell used three fresh processes per checkout.
+
+```bash
+git fetch origin main
+bash internal/notes/range_ir_cutover_2026_12_10/final.sh benchmarks/results/range-ir-final-rerun
+```
+
+[The run log](final/run.log) covers 28 min 51 s on 2026-12-10. The lock was free both times.
+Checkout and sync took 67 s, followed by 120 s waiting for the one-minute load average to fall to
+2. The sweep took 22 min 56 s. The first Fatrop launch selected the driver checkout's `uv`
+environment and stopped at the import check before timing. The solver cases began 27 s later
+with `--project` set to the measured checkout. They took 2 min 21 s under the lock. The
+one-minute load sampled during the measurements ranged from 0.83 to 2.11.
+
+| Gate | Main | Range IR |
+| --- | ---: | ---: |
+| Fatrop M = 6 Hessian (under 912 µs), median of 5 processes | 4,653 µs | 793 µs |
+| `CVXQP1_M` generation + C compile | 12.38 + 2.44 s | 9.35 + 3.99 s |
+| `CVXQP1_M` solve | 51.07 ms | 43.12 ms |
+| `YAO` generation + C compile | 10.35 + 3.74 s | 6.76 + 6.54 s |
+| `YAO` solve | 26.23 ms | 28.82 ms |
+
+[The comparison](final/compare.md) gives the medians for all 27 cells. The sweep CSVs beside it
+retain the individual C compile, wrapper compile and link timings. The widest spread of the
+three timings was 13.2% of the median for Range IR's race-car Hessian at N = 5. The three main
+timings for Chain M = 5 spanned 11.5% of its median.
+
+Range IR ran more than 3% faster in 17 cells. These were all Chain and neural MPC Jacobians,
+all race-car Hessians, the race-car Jacobians at N = 5 and 400, the decoder Hessians at W = 64
+and 256, the decoder Jacobians at W = 16 and 64, and Unbumpercars at C = 2 and 8. Four cells
+were within 3% of main. The six slower cells use the ratio of Range IR time to main time.
+
+| Cell | Run time ratio | Follow-up |
+| --- | ---: | --- |
+| `chain` M = 3 | 1.116× | Stage loops [#619](https://github.com/PREDICT-EPFL/scaly/issues/619), with profiles in [#611](https://github.com/PREDICT-EPFL/scaly/issues/611) |
+| `chain` M = 5 | 1.037× | Stage loops [#619](https://github.com/PREDICT-EPFL/scaly/issues/619), with profiles in [#611](https://github.com/PREDICT-EPFL/scaly/issues/611) |
+| `npmpc` N = 6 | 1.147× | Invariant staging [#605](https://github.com/PREDICT-EPFL/scaly/issues/605) |
+| `npmpc` N = 200 | 1.301× | Cell-specific cause and owner pending. Release sweep [#481](https://github.com/PREDICT-EPFL/scaly/issues/481) |
+| `npmpc_decoder` W = 16 | 1.120× | Cell-specific cause and owner pending. Release sweep [#481](https://github.com/PREDICT-EPFL/scaly/issues/481) |
+| `unbumpercars` C = 32 | 1.108× | Narrower index tables [#623](https://github.com/PREDICT-EPFL/scaly/issues/623) |
+
+The `race_cars` N = 400 Hessian still uses 307,456 bytes of caller workspace with Range IR. Main
+uses zero. The stage-loop work covers this case. [#619](https://github.com/PREDICT-EPFL/scaly/issues/619)
+
+The 27 median generation times add up to 64.3 s on main and 98.4 s on Range IR. Generation took
+more than 3% longer in 15 cells and more than 3% less time in 11. The Chain M = 9 Hessian had the
+biggest increase, from 19.29 s to 41.37 s. Its Jacobian went from 4.87 s to 10.26 s. The generation
+work covers pass traversals and invariant staging. [#598](https://github.com/PREDICT-EPFL/scaly/issues/598), [#605](https://github.com/PREDICT-EPFL/scaly/issues/605)
+
+### C snapshot sizes
+
+The 21 files in `tests/baseline/c/` total 59,513 fewer bytes with Range IR, a 36.3% reduction.
+
+| File | Main bytes | Range IR bytes |
+| --- | ---: | ---: |
+| `float32.c` | 2705 | 2595 |
+| `float32.h` | 2275 | 2282 |
+| `forward.c` | 2598 | 2488 |
+| `forward.h` | 2046 | 2053 |
+| `jac.c` | 6995 | 8576 |
+| `jac.h` | 2431 | 2438 |
+| `seed_pairs.c` | 9294 | 6979 |
+| `seed_pairs.h` | 2171 | 2178 |
+| `solver.c` | 4518 | 4563 |
+| `solver.extern.c` | 9445 | 9445 |
+| `solver.h` | 3683 | 3690 |
+| `spjac.c` | 11134 | 8608 |
+| `spjac.h` | 3093 | 3100 |
+| `vmap.c` | 7051 | 8270 |
+| `vmap.h` | 2030 | 2037 |
+| `vmap_multi.c` | 5821 | 5151 |
+| `vmap_multi.h` | 2200 | 2207 |
+| `wide.c` | 74780 | 17631 |
+| `wide.h` | 2025 | 2032 |
+| `workspace.c` | 5364 | 5816 |
+| `workspace.h` | 2109 | 2116 |
+| Total | 163768 | 104255 |
+
 ## Test triage
 
 `triage/` lists the tests that failed once the legacy lowering was gone and the two triage reports

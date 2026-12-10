@@ -1,0 +1,31 @@
+{
+  "scaly_path": "/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/src/scaly/__init__.py",
+  "width_option": "lanes",
+  "input_shapes": [
+    [
+      1089
+    ],
+    [
+      39
+    ],
+    [],
+    [
+      1089
+    ]
+  ],
+  "output_shapes": [
+    [
+      25,
+      43,
+      42
+    ],
+    [
+      40,
+      39
+    ]
+  ],
+  "input_data_sha256": "6903c07d87ae8f96cb2ce0d9d4a1ec6e82b6cb139743535fed5f33f13a135fa9",
+  "source_bytes": 517825,
+  "source_sha256": "e16307d4385454b79634aaadd67ee8a90cfcdb86a21015baf014941943746cf8",
+  "workspace_bytes": 624448
+}

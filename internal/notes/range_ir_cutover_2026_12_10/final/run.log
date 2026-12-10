@@ -1,0 +1,644 @@
+2026-12-10T14:45:38+01:00
+Scratch directory: /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN
+Lock wait: 0s
+Preparing worktree (detached HEAD 767838fc)
+HEAD is now at 767838fc Let bare loop bodies carry sparse matrices, and make sc.const(False) a bool (#622)
+Using CPython 3.14.3
+Creating virtual environment at: .venv
+Resolved 64 packages in 1ms
+   Building scaly-fatrop @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-fatrop
+   Building scaly-ipopt @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-ipopt
+   Building scaly-piqp @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-piqp
+   Building scaly-sqp @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-sqp
+   Building scaly @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout
+Downloading kiwisolver (1.4MiB)
+Downloading matplotlib (10.6MiB)
+Downloading ruff (9.9MiB)
+Downloading pygments (1.2MiB)
+Downloading pillow (6.8MiB)
+Downloading scipy (33.6MiB)
+Downloading cmake (28.8MiB)
+Downloading numpy (15.9MiB)
+Downloading mkdocs (3.7MiB)
+Downloading ty (17.2MiB)
+Downloading fonttools (4.7MiB)
+Downloading pydantic-core (2.0MiB)
+Downloading foxglove-sdk (18.3MiB)
+Downloading casadi (85.9MiB)
+Downloading zensical (12.4MiB)
+ Downloaded pygments
+ Downloaded kiwisolver
+ Downloaded pydantic-core
+      Built scaly @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout
+      Built scaly-sqp @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-sqp
+ Downloaded mkdocs
+ Downloaded fonttools
+ Downloaded pillow
+ Downloaded ruff
+ Downloaded matplotlib
+ Downloaded numpy
+ Downloaded ty
+ Downloaded cmake
+ Downloaded scipy
+ Downloaded zensical
+      Built scaly-ipopt @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-ipopt
+ Downloaded foxglove-sdk
+ Downloaded casadi
+      Built scaly-fatrop @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-fatrop
+      Built scaly-piqp @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-piqp
+Prepared 62 packages in 1m 04s
+Installed 62 packages in 277ms
+ + annotated-types==0.7.0
+ + casadi==3.8.0
+ + click==8.4.0
+ + cmake==4.4.4
+ + contourpy==1.3.3
+ + cycler==0.12.1
+ + deepmerge==2.0
+ + execnet==2.1.2
+ + fonttools==4.63.0
+ + foxglove-sdk==0.25.3
+ + ghp-import==2.1.0
+ + griffelib==2.0.2
+ + hatchling==1.32.4
+ + iniconfig==2.3.0
+ + jinja2==3.1.6
+ + kiwisolver==1.5.0
+ + markdown==3.10.2
+ + markupsafe==3.0.3
+ + matplotlib==3.11.0
+ + mergedeep==1.3.4
+ + mkdocs==1.6.1
+ + mkdocs-autorefs==1.4.4
+ + mkdocs-get-deps==0.2.2
+ + mkdocstrings==1.0.4
+ + mkdocstrings-python==2.0.3
+ + ninja==1.13.2
+ + numpy==2.4.6
+ + numpy-typing-compat==20260602.2.4
+ + optype==0.19.0
+ + packaging==26.2
+ + pathspec==1.1.1
+ + pefile==2024.8.26
+ + pillow==12.2.0
+ + platformdirs==4.9.6
+ + pluggy==1.6.0
+ + pydantic==2.13.4
+ + pydantic-core==2.46.4
+ + pygments==2.20.0
+ + pymdown-extensions==10.21.3
+ + pyparsing==3.3.2
+ + pytest==9.0.3
+ + pytest-xdist==3.8.0
+ + python-dateutil==2.9.0.post0
+ + pyyaml==6.0.3
+ + pyyaml-env-tag==1.1
+ + ruff==0.17.1
+ + scaly==0.1.1 (from file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout)
+ + scaly-fatrop==0.1.0 (from file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-fatrop)
+ + scaly-ipopt==0.1.1 (from file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-ipopt)
+ + scaly-piqp==0.1.1 (from file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-piqp)
+ + scaly-sqp==0.1.0 (from file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout/plugins/scaly-sqp)
+ + scipy==1.18.0
+ + scipy-stubs==1.18.1.1
+ + six==1.17.0
+ + tomli==2.4.1
+ + tomlkit==0.15.2
+ + trove-classifiers==2026.9.21.13
+ + ty==1.0.0
+ + typing-extensions==4.16.0
+ + typing-inspection==0.4.2
+ + watchdog==6.0.0
+ + zensical==0.0.42
+Preparing worktree (detached HEAD 97aa6496)
+HEAD is now at 97aa6496 Regenerate the C snapshots for the Range IR lowering
+Using CPython 3.14.3
+Creating virtual environment at: .venv
+Resolved 64 packages in 1ms
+   Building scaly @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout
+   Building scaly-fatrop @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-fatrop
+   Building scaly-ipopt @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-ipopt
+   Building scaly-piqp @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-piqp
+   Building scaly-sqp @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-sqp
+      Built scaly-sqp @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-sqp
+      Built scaly @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout
+      Built scaly-piqp @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-piqp
+      Built scaly-fatrop @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-fatrop
+      Built scaly-ipopt @ file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-ipopt
+Prepared 5 packages in 454ms
+Installed 62 packages in 278ms
+ + annotated-types==0.7.0
+ + casadi==3.8.0
+ + click==8.4.0
+ + cmake==4.4.4
+ + contourpy==1.3.3
+ + cycler==0.12.1
+ + deepmerge==2.0
+ + execnet==2.1.2
+ + fonttools==4.63.0
+ + foxglove-sdk==0.25.3
+ + ghp-import==2.1.0
+ + griffelib==2.0.2
+ + hatchling==1.32.4
+ + iniconfig==2.3.0
+ + jinja2==3.1.6
+ + kiwisolver==1.5.0
+ + markdown==3.10.2
+ + markupsafe==3.0.3
+ + matplotlib==3.11.0
+ + mergedeep==1.3.4
+ + mkdocs==1.6.1
+ + mkdocs-autorefs==1.4.4
+ + mkdocs-get-deps==0.2.2
+ + mkdocstrings==1.0.4
+ + mkdocstrings-python==2.0.3
+ + ninja==1.13.2
+ + numpy==2.4.6
+ + numpy-typing-compat==20260602.2.4
+ + optype==0.19.0
+ + packaging==26.2
+ + pathspec==1.1.1
+ + pefile==2024.8.26
+ + pillow==12.2.0
+ + platformdirs==4.9.6
+ + pluggy==1.6.0
+ + pydantic==2.13.4
+ + pydantic-core==2.46.4
+ + pygments==2.20.0
+ + pymdown-extensions==10.21.3
+ + pyparsing==3.3.2
+ + pytest==9.0.3
+ + pytest-xdist==3.8.0
+ + python-dateutil==2.9.0.post0
+ + pyyaml==6.0.3
+ + pyyaml-env-tag==1.1
+ + ruff==0.17.1
+ + scaly==0.1.1 (from file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout)
+ + scaly-fatrop==0.1.0 (from file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-fatrop)
+ + scaly-ipopt==0.1.1 (from file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-ipopt)
+ + scaly-piqp==0.1.1 (from file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-piqp)
+ + scaly-sqp==0.1.0 (from file:///home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout/plugins/scaly-sqp)
+ + scipy==1.18.0
+ + scipy-stubs==1.18.1.1
+ + six==1.17.0
+ + tomli==2.4.1
+ + tomlkit==0.15.2
+ + trove-classifiers==2026.9.21.13
+ + ty==1.0.0
+ + typing-extensions==4.16.0
+ + typing-inspection==0.4.2
+ + watchdog==6.0.0
+ + zensical==0.0.42
+Checkout and sync: 67s
+Waiting for load at 2026-12-10T14:46:45+01:00: 6.49 4.91 5.55 1/1035 741159
+Waiting for load at 2026-12-10T14:47:15+01:00: 4.18 4.51 5.39 1/1038 742001
+Waiting for load at 2026-12-10T14:47:45+01:00: 2.84 4.15 5.24 1/1037 743045
+Waiting for load at 2026-12-10T14:48:15+01:00: 2.37 3.90 5.12 2/1074 743647
+Load wait: 120s
+2026-12-10T14:48:45+01:00
+1.75 3.61 4.99 1/1034 744077
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+2026-12-10T14:48:45+01:00
+1.75 3.61 4.99 1/1035 744084
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain --sizes 3 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain-3.csv
+[repeat 1/3 chain] size=3 backend=scaly ... ok
+[repeat 2/3 chain] size=3 backend=scaly ... ok
+[repeat 3/3 chain] size=3 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain-3.csv
+2026-12-10T14:48:58+01:00
+2.11 3.62 4.98 1/1034 744282
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain --sizes 3 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain-3.csv
+[repeat 1/3 chain] size=3 backend=scaly ... ok
+[repeat 2/3 chain] size=3 backend=scaly ... ok
+[repeat 3/3 chain] size=3 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain-3.csv
+2026-12-10T14:49:16+01:00
+1.94 3.48 4.90 1/1033 744972
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain --sizes 5 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain-5.csv
+[repeat 1/3 chain] size=5 backend=scaly ... ok
+[repeat 2/3 chain] size=5 backend=scaly ... ok
+[repeat 3/3 chain] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain-5.csv
+2026-12-10T14:50:14+01:00
+1.54 3.12 4.69 1/1037 746071
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain --sizes 5 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain-5.csv
+[repeat 1/3 chain] size=5 backend=scaly ... ok
+[repeat 2/3 chain] size=5 backend=scaly ... ok
+[repeat 3/3 chain] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain-5.csv
+2026-12-10T14:50:54+01:00
+1.42 2.88 4.55 1/1033 747296
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain --sizes 9 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain-9.csv
+[repeat 1/3 chain] size=9 backend=scaly ... ok
+[repeat 2/3 chain] size=9 backend=scaly ... ok
+[repeat 3/3 chain] size=9 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain-9.csv
+2026-12-10T14:52:50+01:00
+1.13 2.31 4.13 1/1003 749003
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain --sizes 9 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain-9.csv
+[repeat 1/3 chain] size=9 backend=scaly ... ok
+[repeat 2/3 chain] size=9 backend=scaly ... ok
+[repeat 3/3 chain] size=9 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain-9.csv
+2026-12-10T14:55:45+01:00
+1.10 1.78 3.61 1/976 751422
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain_jac --sizes 3 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain_jac-3.csv
+[repeat 1/3 chain_jac] size=3 backend=scaly ... ok
+[repeat 2/3 chain_jac] size=3 backend=scaly ... ok
+[repeat 3/3 chain_jac] size=3 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain_jac-3.csv
+2026-12-10T14:55:56+01:00
+1.08 1.75 3.58 1/975 751937
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain_jac --sizes 3 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain_jac-3.csv
+[repeat 1/3 chain_jac] size=3 backend=scaly ... ok
+[repeat 2/3 chain_jac] size=3 backend=scaly ... ok
+[repeat 3/3 chain_jac] size=3 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain_jac-3.csv
+2026-12-10T14:56:05+01:00
+1.07 1.73 3.55 2/975 752074
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain_jac --sizes 5 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain_jac-5.csv
+[repeat 1/3 chain_jac] size=5 backend=scaly ... ok
+[repeat 2/3 chain_jac] size=5 backend=scaly ... ok
+[repeat 3/3 chain_jac] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain_jac-5.csv
+2026-12-10T14:56:25+01:00
+1.36 1.74 3.52 1/985 752618
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain_jac --sizes 5 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain_jac-5.csv
+[repeat 1/3 chain_jac] size=5 backend=scaly ... ok
+[repeat 2/3 chain_jac] size=5 backend=scaly ... ok
+[repeat 3/3 chain_jac] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain_jac-5.csv
+2026-12-10T14:56:46+01:00
+1.26 1.70 3.46 1/976 752768
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain_jac --sizes 9 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain_jac-9.csv
+[repeat 1/3 chain_jac] size=9 backend=scaly ... ok
+[repeat 2/3 chain_jac] size=9 backend=scaly ... ok
+[repeat 3/3 chain_jac] size=9 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/chain_jac-9.csv
+2026-12-10T14:57:32+01:00
+1.12 1.60 3.35 1/979 753784
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads chain_jac --sizes 9 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain_jac-9.csv
+[repeat 1/3 chain_jac] size=9 backend=scaly ... ok
+[repeat 2/3 chain_jac] size=9 backend=scaly ... ok
+[repeat 3/3 chain_jac] size=9 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/chain_jac-9.csv
+2026-12-10T14:58:09+01:00
+1.16 1.55 3.26 1/974 754391
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars --sizes 5 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars-5.csv
+[repeat 1/3 race_cars] size=5 backend=scaly ... ok
+[repeat 2/3 race_cars] size=5 backend=scaly ... ok
+[repeat 3/3 race_cars] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars-5.csv
+2026-12-10T14:58:17+01:00
+1.15 1.54 3.24 1/974 754494
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars --sizes 5 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars-5.csv
+[repeat 1/3 race_cars] size=5 backend=scaly ... ok
+[repeat 2/3 race_cars] size=5 backend=scaly ... ok
+[repeat 3/3 race_cars] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars-5.csv
+2026-12-10T14:58:28+01:00
+1.12 1.52 3.22 1/973 754596
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars --sizes 50 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars-50.csv
+[repeat 1/3 race_cars] size=50 backend=scaly ... ok
+[repeat 2/3 race_cars] size=50 backend=scaly ... ok
+[repeat 3/3 race_cars] size=50 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars-50.csv
+2026-12-10T14:58:41+01:00
+1.10 1.50 3.18 1/980 755085
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars --sizes 50 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars-50.csv
+[repeat 1/3 race_cars] size=50 backend=scaly ... ok
+[repeat 2/3 race_cars] size=50 backend=scaly ... ok
+[repeat 3/3 race_cars] size=50 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars-50.csv
+2026-12-10T14:58:49+01:00
+1.09 1.49 3.17 1/974 755187
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars --sizes 400 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars-400.csv
+[repeat 1/3 race_cars] size=400 backend=scaly ... ok
+[repeat 2/3 race_cars] size=400 backend=scaly ... ok
+[repeat 3/3 race_cars] size=400 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars-400.csv
+2026-12-10T14:59:03+01:00
+1.07 1.46 3.14 1/976 755297
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars --sizes 400 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars-400.csv
+[repeat 1/3 race_cars] size=400 backend=scaly ... ok
+[repeat 2/3 race_cars] size=400 backend=scaly ... ok
+[repeat 3/3 race_cars] size=400 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars-400.csv
+2026-12-10T14:59:18+01:00
+1.05 1.44 3.10 1/973 755931
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars_jac --sizes 5 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars_jac-5.csv
+[repeat 1/3 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 2/3 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 3/3 race_cars_jac] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars_jac-5.csv
+2026-12-10T14:59:24+01:00
+1.04 1.42 3.08 1/974 756030
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars_jac --sizes 5 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars_jac-5.csv
+[repeat 1/3 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 2/3 race_cars_jac] size=5 backend=scaly ... ok
+[repeat 3/3 race_cars_jac] size=5 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars_jac-5.csv
+2026-12-10T14:59:30+01:00
+1.12 1.43 3.07 2/973 756130
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars_jac --sizes 50 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars_jac-50.csv
+[repeat 1/3 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 2/3 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 3/3 race_cars_jac] size=50 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars_jac-50.csv
+2026-12-10T14:59:36+01:00
+1.11 1.43 3.06 2/974 756231
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars_jac --sizes 50 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars_jac-50.csv
+[repeat 1/3 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 2/3 race_cars_jac] size=50 backend=scaly ... ok
+[repeat 3/3 race_cars_jac] size=50 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars_jac-50.csv
+2026-12-10T14:59:43+01:00
+1.10 1.42 3.05 1/975 756331
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars_jac --sizes 400 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars_jac-400.csv
+[repeat 1/3 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 2/3 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 3/3 race_cars_jac] size=400 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/race_cars_jac-400.csv
+2026-12-10T14:59:50+01:00
+1.16 1.42 3.03 1/980 756817
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads race_cars_jac --sizes 400 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars_jac-400.csv
+[repeat 1/3 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 2/3 race_cars_jac] size=400 backend=scaly ... ok
+[repeat 3/3 race_cars_jac] size=400 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/race_cars_jac-400.csv
+2026-12-10T14:59:57+01:00
+1.15 1.41 3.02 1/981 756918
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc --sizes 6 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc-6.csv
+[repeat 1/3 npmpc] size=6 backend=scaly ... ok
+[repeat 2/3 npmpc] size=6 backend=scaly ... ok
+[repeat 3/3 npmpc] size=6 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc-6.csv
+2026-12-10T15:00:09+01:00
+1.12 1.40 3.00 1/978 757377
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc --sizes 6 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc-6.csv
+[repeat 1/3 npmpc] size=6 backend=scaly ... ok
+[repeat 2/3 npmpc] size=6 backend=scaly ... ok
+[repeat 3/3 npmpc] size=6 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc-6.csv
+2026-12-10T15:00:19+01:00
+1.10 1.39 2.98 2/977 758025
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc --sizes 12 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc-12.csv
+[repeat 1/3 npmpc] size=12 backend=scaly ... ok
+[repeat 2/3 npmpc] size=12 backend=scaly ... ok
+[repeat 3/3 npmpc] size=12 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc-12.csv
+2026-12-10T15:00:29+01:00
+1.15 1.38 2.95 1/977 758162
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc --sizes 12 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc-12.csv
+[repeat 1/3 npmpc] size=12 backend=scaly ... ok
+[repeat 2/3 npmpc] size=12 backend=scaly ... ok
+[repeat 3/3 npmpc] size=12 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc-12.csv
+2026-12-10T15:00:41+01:00
+1.12 1.37 2.93 2/978 758305
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc --sizes 200 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc-200.csv
+[repeat 1/3 npmpc] size=200 backend=scaly ... ok
+[repeat 2/3 npmpc] size=200 backend=scaly ... ok
+[repeat 3/3 npmpc] size=200 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc-200.csv
+2026-12-10T15:01:34+01:00
+1.20 1.34 2.84 2/978 759238
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc --sizes 200 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc-200.csv
+[repeat 1/3 npmpc] size=200 backend=scaly ... ok
+[repeat 2/3 npmpc] size=200 backend=scaly ... ok
+[repeat 3/3 npmpc] size=200 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc-200.csv
+2026-12-10T15:02:25+01:00
+1.08 1.28 2.73 1/986 759812
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_jac --sizes 6 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_jac-6.csv
+[repeat 1/3 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 2/3 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 3/3 npmpc_jac] size=6 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_jac-6.csv
+2026-12-10T15:02:32+01:00
+1.07 1.28 2.72 1/978 760350
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_jac --sizes 6 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_jac-6.csv
+[repeat 1/3 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 2/3 npmpc_jac] size=6 backend=scaly ... ok
+[repeat 3/3 npmpc_jac] size=6 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_jac-6.csv
+2026-12-10T15:02:40+01:00
+1.06 1.27 2.70 2/978 760488
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_jac --sizes 12 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_jac-12.csv
+[repeat 1/3 npmpc_jac] size=12 backend=scaly ... ok
+[repeat 2/3 npmpc_jac] size=12 backend=scaly ... ok
+[repeat 3/3 npmpc_jac] size=12 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_jac-12.csv
+2026-12-10T15:02:48+01:00
+1.06 1.26 2.69 1/979 760623
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_jac --sizes 12 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_jac-12.csv
+[repeat 1/3 npmpc_jac] size=12 backend=scaly ... ok
+[repeat 2/3 npmpc_jac] size=12 backend=scaly ... ok
+[repeat 3/3 npmpc_jac] size=12 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_jac-12.csv
+2026-12-10T15:02:55+01:00
+1.05 1.26 2.67 1/978 760759
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_jac --sizes 200 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_jac-200.csv
+[repeat 1/3 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 2/3 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 3/3 npmpc_jac] size=200 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_jac-200.csv
+2026-12-10T15:03:02+01:00
+1.04 1.25 2.66 2/988 760970
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_jac --sizes 200 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_jac-200.csv
+[repeat 1/3 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 2/3 npmpc_jac] size=200 backend=scaly ... ok
+[repeat 3/3 npmpc_jac] size=200 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_jac-200.csv
+2026-12-10T15:03:10+01:00
+1.18 1.28 2.65 1/977 761538
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder --sizes 16 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder-16.csv
+[repeat 1/3 npmpc_decoder] size=16 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder] size=16 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder] size=16 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder-16.csv
+2026-12-10T15:03:19+01:00
+1.17 1.27 2.65 1/982 761647
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder --sizes 16 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder-16.csv
+[repeat 1/3 npmpc_decoder] size=16 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder] size=16 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder] size=16 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder-16.csv
+2026-12-10T15:03:27+01:00
+1.14 1.26 2.63 1/983 761749
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder --sizes 64 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder-64.csv
+[repeat 1/3 npmpc_decoder] size=64 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder] size=64 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder] size=64 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder-64.csv
+2026-12-10T15:03:43+01:00
+1.11 1.25 2.60 5/978 762235
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder --sizes 64 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder-64.csv
+[repeat 1/3 npmpc_decoder] size=64 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder] size=64 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder] size=64 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder-64.csv
+2026-12-10T15:04:06+01:00
+1.07 1.23 2.56 1/978 762354
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder --sizes 256 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder-256.csv
+[repeat 1/3 npmpc_decoder] size=256 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder] size=256 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder] size=256 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder-256.csv
+2026-12-10T15:06:08+01:00
+1.25 1.22 2.39 2/976 764338
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder --sizes 256 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder-256.csv
+[repeat 1/3 npmpc_decoder] size=256 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder] size=256 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder] size=256 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder-256.csv
+2026-12-10T15:08:09+01:00
+1.11 1.16 2.22 2/980 766992
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder_jac --sizes 16 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder_jac-16.csv
+[repeat 1/3 npmpc_decoder_jac] size=16 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder_jac] size=16 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder_jac] size=16 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder_jac-16.csv
+2026-12-10T15:08:15+01:00
+1.09 1.15 2.21 1/978 767160
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder_jac --sizes 16 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder_jac-16.csv
+[repeat 1/3 npmpc_decoder_jac] size=16 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder_jac] size=16 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder_jac] size=16 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder_jac-16.csv
+2026-12-10T15:08:24+01:00
+1.08 1.15 2.20 2/979 767300
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder_jac --sizes 64 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder_jac-64.csv
+[repeat 1/3 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder_jac] size=64 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder_jac-64.csv
+2026-12-10T15:08:36+01:00
+1.20 1.17 2.19 1/973 767446
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder_jac --sizes 64 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder_jac-64.csv
+[repeat 1/3 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder_jac] size=64 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder_jac] size=64 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder_jac-64.csv
+2026-12-10T15:08:42+01:00
+1.18 1.17 2.18 1/974 767968
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder_jac --sizes 256 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder_jac-256.csv
+[repeat 1/3 npmpc_decoder_jac] size=256 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder_jac] size=256 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder_jac] size=256 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/npmpc_decoder_jac-256.csv
+2026-12-10T15:08:49+01:00
+1.17 1.17 2.18 1/975 768110
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads npmpc_decoder_jac --sizes 256 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder_jac-256.csv
+[repeat 1/3 npmpc_decoder_jac] size=256 backend=scaly ... ok
+[repeat 2/3 npmpc_decoder_jac] size=256 backend=scaly ... ok
+[repeat 3/3 npmpc_decoder_jac] size=256 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/npmpc_decoder_jac-256.csv
+2026-12-10T15:08:56+01:00
+1.14 1.16 2.16 1/974 768251
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads unbumpercars --sizes 2 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/unbumpercars-2.csv
+[repeat 1/3 unbumpercars] size=2 backend=scaly ... ok
+[repeat 2/3 unbumpercars] size=2 backend=scaly ... ok
+[repeat 3/3 unbumpercars] size=2 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/unbumpercars-2.csv
+2026-12-10T15:09:07+01:00
+1.12 1.16 2.15 1/972 768359
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads unbumpercars --sizes 2 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/unbumpercars-2.csv
+[repeat 1/3 unbumpercars] size=2 backend=scaly ... ok
+[repeat 2/3 unbumpercars] size=2 backend=scaly ... ok
+[repeat 3/3 unbumpercars] size=2 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/unbumpercars-2.csv
+2026-12-10T15:09:23+01:00
+1.23 1.18 2.14 1/980 768866
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads unbumpercars --sizes 8 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/unbumpercars-8.csv
+[repeat 1/3 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/3 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/3 unbumpercars] size=8 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/unbumpercars-8.csv
+2026-12-10T15:09:47+01:00
+1.15 1.17 2.11 1/974 769513
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads unbumpercars --sizes 8 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/unbumpercars-8.csv
+[repeat 1/3 unbumpercars] size=8 backend=scaly ... ok
+[repeat 2/3 unbumpercars] size=8 backend=scaly ... ok
+[repeat 3/3 unbumpercars] size=8 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/unbumpercars-8.csv
+2026-12-10T15:10:02+01:00
+1.12 1.16 2.09 2/973 769629
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads unbumpercars --sizes 32 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/unbumpercars-32.csv
+[repeat 1/3 unbumpercars] size=32 backend=scaly ... ok
+[repeat 2/3 unbumpercars] size=32 backend=scaly ... ok
+[repeat 3/3 unbumpercars] size=32 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/sweep/unbumpercars-32.csv
+2026-12-10T15:10:41+01:00
+1.06 1.14 2.05 1/974 770150
++ taskset -c 3 uv run --no-sync benchmarks/run.py sweep --workloads unbumpercars --sizes 32 --backends scaly --repetitions 3 --compile-timeout 900 --headline --boost off --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/unbumpercars-32.csv
+[repeat 1/3 unbumpercars] size=32 backend=scaly ... ok
+[repeat 2/3 unbumpercars] size=32 backend=scaly ... ok
+[repeat 3/3 unbumpercars] size=32 backend=scaly ... ok
+Results written to /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/sweep/unbumpercars-32.csv
+2026-12-10T15:11:41+01:00
+1.27 1.17 2.00 1/1004 771921
++ taskset -c 3 uv run --no-sync /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/internal/notes/range_ir_cutover_2026_12_10/fatrop.py /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/fatrop --repetitions 5
+Traceback (most recent call last):
+  File "/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/internal/notes/range_ir_cutover_2026_12_10/fatrop.py", line 117, in <module>
+    measure(args.out, args.repetitions)
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/internal/notes/range_ir_cutover_2026_12_10/fatrop.py", line 37, in measure
+    assert Path(scaly.__file__).resolve().is_relative_to(root / "src"), scaly.__file__
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+AssertionError: /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/src/scaly/__init__.py
+2026-12-10T15:12:08+01:00
+Resuming with explicit uv project selection after the sweep completed.
+Lock wait: 0s
+Load wait: 0s
+2026-12-10T15:12:08+01:00
+0.83 1.08 1.94 1/980 772404
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)
+2026-12-10T15:12:08+01:00
+0.83 1.08 1.94 1/981 772411
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout --no-sync /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/internal/notes/range_ir_cutover_2026_12_10/fatrop.py /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/fatrop --repetitions 5
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/fatrop CasADi max absolute error 1.02e-14
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/fatrop process 1: 797.575 us
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/fatrop process 2: 791.754 us
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/fatrop process 3: 788.293 us
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/fatrop process 4: 793.082 us
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/fatrop process 5: 798.167 us
+2026-12-10T15:12:45+01:00
+1.03 1.10 1.91 1/973 772880
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout --no-sync /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/internal/notes/range_ir_cutover_2026_12_10/fatrop.py /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/fatrop --repetitions 5
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/fatrop CasADi max absolute error 1.07e-14
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/fatrop process 1: 4648.298 us
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/fatrop process 2: 4652.947 us
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/fatrop process 3: 4648.930 us
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/fatrop process 4: 4655.602 us
+/home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/fatrop process 5: 4669.398 us
+2026-12-10T15:13:05+01:00
+1.10 1.11 1.90 3/987 773317
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout --no-sync examples/case_studies/maros_meszaros/benchmark.py --core 3 --work /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/piqp --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/piqp/YAO/results.md YAO
+YAO: built
+YAO: timed
+wrote /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/piqp/YAO/results.md
+2026-12-10T15:13:27+01:00
+1.07 1.10 1.88 2/972 773516
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout --no-sync examples/case_studies/maros_meszaros/benchmark.py --core 3 --work /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/piqp --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/piqp/YAO/results.md YAO
+YAO: built
+YAO: timed
+wrote /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/piqp/YAO/results.md
+2026-12-10T15:13:48+01:00
+1.49 1.19 1.89 1/974 773967
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range-checkout --no-sync examples/case_studies/maros_meszaros/benchmark.py --core 3 --work /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/piqp --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/piqp/CVXQP1_M/results.md CVXQP1_M
+CVXQP1_M: built
+CVXQP1_M: timed
+wrote /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/range/piqp/CVXQP1_M/results.md
+2026-12-10T15:14:07+01:00
+1.35 1.17 1.87 2/977 774031
++ taskset -c 3 uv run --project /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default-checkout --no-sync examples/case_studies/maros_meszaros/benchmark.py --core 3 --work /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/piqp --out /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/piqp/CVXQP1_M/results.md CVXQP1_M
+CVXQP1_M: built
+CVXQP1_M: timed
+wrote /home/ted/.t3/worktrees/scaly/ted-32e4f920-14ef4c2045d8e0bf/benchmarks/results/range-ir-final.7H8kpN/default/piqp/CVXQP1_M/results.md
+1.25 1.16 1.85 1/980 774468
+2026-12-10T15:14:29+01:00
+Solver wall time: 141s
+Solver continuation time: 141s

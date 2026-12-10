@@ -1,0 +1,8 @@
+{
+ "setup_median_us": 462.176,
+ "setup_min_us": 460.614,
+ "setup_reps": 1000,
+ "solve_median_us": 51066.813,
+ "solve_min_us": 50990.187,
+ "solve_reps": 36
+}

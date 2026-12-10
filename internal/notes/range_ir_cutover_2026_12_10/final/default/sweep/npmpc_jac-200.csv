@@ -1,0 +1,4 @@
+process_id,repetition,backend_order,workload,size,backend,layout,codegen_ms,source_bytes,source_constant_bytes,executable_bytes,executable_constant_bytes,source_lines,workspace,integer_workspace,argument_pointers,result_pointers,dispatch_trip_count,dispatch_workspace,dispatch_arithmetic,coloring_width,nnz,compile_ms,kernel_compile_ms,wrapper_compile_ms,link_ms,compile_status,runtime_ns,runtime_status,note,build_ms,render_ms
+761078,1,1,npmpc_jac,200,scaly,full,919.0,59333,600,19018,232,975,0,0,2,1,200,3680,17026,11,5008,886.7,274.7,547.4,64.4,ok,134615.4,ok,,251.9,667.1
+761422,2,1,npmpc_jac,200,scaly,full,888.0,59333,600,19018,232,975,0,0,2,1,200,3680,17026,11,5008,850.9,262.7,524.0,64.0,ok,129171.3,ok,,248.0,640.0
+761500,3,1,npmpc_jac,200,scaly,full,889.8,59333,600,19018,232,975,0,0,2,1,200,3680,17026,11,5008,847.7,259.4,524.1,64.0,ok,129396.8,ok,,246.4,643.4
