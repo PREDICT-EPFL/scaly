@@ -104,6 +104,10 @@ _CONTROL = frozenset({ExprOp.CALL, ExprOp.EXTERN, ExprOp.COND, ExprOp.PRINT, Exp
 _ASSOCIATIVE = {ProgramOp.ADD: "add", ProgramOp.SUB: "sub", ProgramOp.MAXIMUM: "max", ProgramOp.MINIMUM: "min"}
 
 
+class _CannotTabulate(LoweringError):
+  pass
+
+
 @dataclass(frozen=True, slots=True)
 class _Plan:
   reads: Reads
@@ -933,7 +937,7 @@ class _Rangeify:
       if not any(_fills_box(at, size) for at in positions):
         try:
           held = np.unique(np.concatenate([self.tabulate(at, "a staged value")[1].reshape(-1) for at in positions]))
-        except LoweringError:
+        except _CannotTabulate:
           pass
       if indirect and held is not None and ratio * len(held) > size and affine(held) is None:
         return self.fresh(node)
@@ -1005,10 +1009,10 @@ class _Rangeify:
     """Evaluate a static address over its free ranges."""
     position = self.simplify(position)
     if not static(position):
-      raise LoweringError(f"{what} read at coordinates known only at run time")
+      raise _CannotTabulate(f"{what} read at coordinates known only at run time")
     free, shape = box_of((position,))
     if (size := math.prod(shape)) > _TABULATE_LIMIT:
-      raise LoweringError(f"a static index map over {size} points is too large to tabulate")
+      raise _CannotTabulate(f"a static index map over {size} points is too large to tabulate")
     (data,) = tabulate((position,), free, shape)
     return free, data
 

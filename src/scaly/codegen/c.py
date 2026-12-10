@@ -900,7 +900,7 @@ def _render_vector_helpers(proc: ProgramNode, *, dialect: CDialect, vector_libm:
         Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in accumulators, lambda n: p.load(accumulators[n.attrs["name"]])),
         Pattern(
           ProgramOp.ASSIGN,
-          lambda n: bool(n.attrs.get("ordered_reduction")),
+          lambda n: bool(n.attrs.get("ordered_reduction")) and n.attrs["target"] in accumulators,
           lambda n: ProgramNode(ProgramOp.STORE, (accumulators[n.attrs["target"]], n.args[0]), {"ordered_reduction": True}, dtype=n.dtype),
         ),
       ]
@@ -971,6 +971,10 @@ def _emit_vector_body(
 ) -> None:
   vector_vars: set[str] = set()
   integer_data = _has_integer_data(body)
+  # A loop can update each lane differently even when the initial value is uniform.
+  lane_updates = {
+    n.attrs["target"] for n in walk_program(p.block(*body)) if n.op == ProgramOp.ASSIGN and not n.dtype.is_floating and not n.attrs.get("declare")
+  }
   lane_vars: dict[str, str] = {}
   per_lane = {lane}
   clamp = p.add(p.var(start), p.var(lane))
@@ -1102,8 +1106,9 @@ def _emit_vector_body(
           vector_vars.add(stmt.attrs["target"])
           lane_vars[stmt.attrs["target"]] = f"{name}[{lane}]"
           per_lane.add(stmt.attrs["target"])
-        elif varies(stmt.args[0]):
-          lines.append(f"  {stmt.dtype.c_type} {name}[{width}];")
+        elif stmt.attrs["target"] in lane_updates or varies(stmt.args[0]):
+          if stmt.attrs.get("declare"):
+            lines.append(f"  {stmt.dtype.c_type} {name}[{width}];")
           value = _emit_scalar(stmt.args[0], {}, lane_vars, index=not integer_data)
           lines.append(f"  for (long long {lane} = 0; {lane} < {width}; ++{lane}) {name}[{lane}] = {value};")
           lane_vars[stmt.attrs["target"]] = f"{name}[{lane}]"

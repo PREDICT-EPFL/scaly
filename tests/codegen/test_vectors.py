@@ -99,6 +99,38 @@ def test_public_render_pipeline_keeps_ordered_reduction(tmp_path, dialect, lanes
   assert _evaluate(vector, values, 1).tobytes() == _evaluate(scalar, values, 1).tobytes()
 
 
+@pytest.mark.parametrize("vector_width", [2, 4, 8, "auto"])
+def test_vector_gather_after_integer_reduction(tmp_path, monkeypatch, vector_width):
+  import scaly as sc
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  indices = sc.TensorType((9, 2), sc.dtypes.int64)
+  floats = sc.TensorType((9,), sc.dtypes.float32)
+
+  @sc.function(sc.arg("x", 9), sc.arg("i", indices))
+  def single(x, i):
+    return sc.gather(x, i.sum(axis=1)).block()
+
+  @sc.function(sc.arg("x", floats), sc.arg("y", 9), sc.arg("i", indices))
+  def mixed(x, y, i):
+    at = i.sum(axis=1)
+    return sc.gather(x, at).block(), sc.gather(y, at).block()
+
+  monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
+  monkeypatch.setenv("SCALY_CC_OPT", "-Werror=incompatible-pointer-types")
+  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", vector_width=vector_width))
+  c_compiler()
+  i = np.column_stack((np.arange(9, dtype=np.int64), [7, 4, 1, -2, 0, -3, 2, -7, -2]))
+  at = i.sum(axis=1)
+  x = np.linspace(-1, 1, 9, dtype=np.float32)
+  y = np.linspace(1, 3, 9, dtype=np.float64)
+  np.testing.assert_array_equal(single(y, i), y[at])
+  got_x, got_y = mixed(x, y, i)
+  np.testing.assert_array_equal(got_x, x[at], strict=True)
+  np.testing.assert_array_equal(got_y, y[at], strict=True)
+
+
 def _compile_module(module, tmp_path, dialect, *, defines=()):
   source = (
     module.body

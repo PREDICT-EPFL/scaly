@@ -228,18 +228,26 @@ ARITH_PROGRAM: Arith[ProgramNode] = Arith(
 )
 
 
-def fold_program(node: ProgramNode) -> ProgramNode:
+def fold_program(node: ProgramNode, *, strict: bool = False) -> ProgramNode:
   """Constant-evaluate ``node`` when every operand is a constant, else apply the shared identities.
 
-  Strict floating nodes retain arithmetic, including identities involving zero; constant selections still fold.
+  Strict floating nodes fold constant arithmetic and subtraction of positive zero.
   An all-constant node that evaluation refuses stays as it is: ``0 / 0`` is a known invalid
   operation, not a case of ``0 / x``.
   """
-  if node.attrs.get("strict") and node.dtype.is_floating and node.op != ProgramOp.SELECT:
-    return node
+  strict = (strict or node.attrs.get("strict", False)) and node.dtype.is_floating and node.op != ProgramOp.SELECT
+  if strict:
+    if node.op == ProgramOp.SUB:
+      x, y = node.args
+      if y.op == ProgramOp.CONST_FLOAT and y.attrs["value"] == 0.0 and math.copysign(1.0, y.attrs["value"]) > 0 and x.dtype == node.dtype:
+        return x
+    if node.op not in _ARITHMETIC and node.op != ProgramOp.NEG:
+      return node
   if node.args and all(a.op in CONSTANTS for a in node.args):
     value = evaluate(node.op, [a.attrs["value"] for a in node.args], node.dtype)
     return node if value is None else constant(value, node.dtype)
+  if strict:
+    return node
   if node.op == ProgramOp.SELECT and node.args[0].op in CONSTANTS:
     return node.args[1] if node.args[0].attrs["value"] else node.args[2]
   return fold(ARITH_PROGRAM, node)

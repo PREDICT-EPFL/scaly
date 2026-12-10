@@ -217,6 +217,17 @@ def test_known_invalid_constants_stay_runtime_operations() -> None:
   assert np.isnan(fn(np.ones(2))).all()
 
 
+@pytest.mark.parametrize("dtype", [dtypes.float32, dtypes.float64])
+def test_strict_float_folding_preserves_signed_zero(dtype) -> None:
+  x = p.var("x", dtype)
+  zero, negative_zero, one = (p.const_float(v, dtype) for v in (0.0, -0.0, 1.0))
+  assert fold_program(p.sub(zero, one), strict=True) is p.const_float(-1.0, dtype)
+  assert fold_program(p.sub(x, zero), strict=True) is x
+  assert fold_program(p.sub(negative_zero, zero), strict=True) is negative_zero
+  for expr in (p.add(zero, x), p.add(x, zero), p.sub(x, negative_zero)):
+    assert fold_program(expr, strict=True) is expr
+
+
 @pytest.mark.parametrize("dtype", [dtypes.int64, dtypes.int32])
 def test_integer_constant_arithmetic_wraps_like_numpy(dtype) -> None:
   from scaly.passes.arith import constant

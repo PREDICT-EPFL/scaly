@@ -1,4 +1,4 @@
-"""Check lowering-rule registration at the compiler boundary."""
+"""Typed parameters survive lowering through a function call."""
 
 import numpy as np
 

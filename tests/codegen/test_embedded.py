@@ -88,7 +88,7 @@ def test_cortex_m_oracle_has_only_libm_symbols(tmp_path, cpu) -> None:
   local = [
     n
     for n in walk_program(module.program)
-    if n.op == ProgramOp.BUFFER and n.attrs.get("address_space") == "private" and "workspace_offset" not in n.attrs and "alias_of" not in n.attrs
+    if n.op == ProgramOp.BUFFER and n.attrs.get("address_space") == "private" and "workspace_offset" not in n.attrs
   ]
   assert not local, "zero frame budget must spill this oracle's float32 arrays"
   obj = tmp_path / "oracle.o"

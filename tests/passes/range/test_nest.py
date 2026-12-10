@@ -226,7 +226,7 @@ def test_fusion_reads_a_transpose_and_a_broadcast_in_place() -> None:
     from scaly.codegen import render_c_module
 
     proc = main_proc(render_c_module(fn, vector_width=1).program)
-    return sum(s.op == ProgramOp.BUFFER and s.attrs["address_space"] == "private" and "alias_of" not in s.attrs for s in proc.args)
+    return sum(s.op == ProgramOp.BUFFER and s.attrs["address_space"] == "private" for s in proc.args)
 
   assert privates(_compiled("nest_keep_transpose", ((3, 4),), lambda a: a.T.sin())) == 0
   assert privates(_compiled("nest_inline_broadcast", ((3, 4), (4,)), lambda a, b: (a * b).sin())) == 0
