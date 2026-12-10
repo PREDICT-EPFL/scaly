@@ -100,10 +100,10 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
 
   uid = max((n.attrs["id"] for n in toposort(stores.roots, children) if n.op == RangeOp.RANGE), default=-1)
 
-  def fresh(size: int) -> RangeNode:
+  def fresh(size: int, axis_type: AxisType = AxisType.LOOP) -> RangeNode:
     nonlocal uid
     uid += 1
-    return range_(uid, Dense(size))
+    return range_(uid, Dense(size), axis_type=axis_type)
 
   def materialize(
     value: RangeNode, axes: Sequence[RangeNode], coords: Sequence[RangeNode], name: str, attrs: dict[str, object] | None = None
@@ -137,34 +137,47 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     return RangeNode(a.op, tuple(moved), a.attrs, dtype=a.dtype)
 
   def split(n: RangeNode, *, short_only: bool = False) -> RangeNode:
-    dest, position, value, *loops = n.args
+    store = n.op == RangeOp.STORE
+    head = 3 if store else 2
+    value, loops = n.args[head - 1], n.args[head:]
+    if not loops:
+      return n
     if short_only and (target.width == 1 or value.op == RangeOp.INDEX):
       return n
-    scalar = toposort((position, value), lambda a: () if a.op == RangeOp.STORE else a.args)
+    operands = n.args[head - 2 : head]
+    bound = set(loops)
+    divisors: dict[RangeNode, int] = {}
+    for a in toposort(operands, lambda a: () if a.op == RangeOp.STORE else a.args):
+      if a.op in (ProgramOp.DIV, ProgramOp.MOD) and a.args[0] in bound and is_const(a.args[1]):
+        r, divisor = a.args[0], int(a.args[1].attrs["value"])
+        if isinstance(domain := domain_of(r), Dense) and 1 < divisor < domain.length:
+          divisors[r] = math.lcm(divisors.get(r, 1), divisor)
     for r in loops:
-      size = length(domain_of(r))
-      if not isinstance(domain_of(r), Dense) or not size:
-        continue
-      divisors = [
-        a.args[1].attrs["value"]
-        for a in scalar
-        if a.op in (ProgramOp.DIV, ProgramOp.MOD) and a.args[0] is r and is_const(a.args[1]) and 1 < a.args[1].attrs["value"] < size
-      ]
-      width = math.lcm(*divisors)
-      if not divisors or width >= size or size % width:
+      size, width = length(domain_of(r)), divisors.get(r)
+      if size is None or width is None or width >= size or size % width:
         continue
       if short_only and (width >= target.width or size // width < target.width):
         continue
       vector = r.attrs["axis_type"] == AxisType.VECTOR
       if vector and width < target.width and value.op == RangeOp.INDEX:
         continue
-      outer, inner = fresh(size // width), fresh(width)
+      axis_type = AxisType.LOOP if store else AxisType.REDUCE
+      outer, inner = fresh(size // width, axis_type), fresh(width, axis_type)
       if vector and (width >= target.width or target.vector_width == "auto"):
         inner = RangeNode(inner.op, inner.args, {**r.attrs, "id": inner.attrs["id"], "domain": domain_of(inner)}, dtype=inner.dtype)
       mapping = {r: outer * width + inner}
+      axes = []
+      for q in loops:
+        if q is r:
+          axes.extend((outer, inner))
+        else:
+          moved_axis = substitute(q, mapping) if q.args else q
+          if moved_axis is not q:
+            mapping[q] = moved_axis
+          axes.append(moved_axis)
       moved = RangeNode(
         n.op,
-        (dest, substitute(position, mapping), substitute(value, mapping), *(a for q in loops for a in ((outer, inner) if q is r else (q,)))),
+        (*n.args[: head - 2], *(substitute(a, mapping) for a in operands), *axes),
         n.attrs,
         dtype=n.dtype,
       )
@@ -224,6 +237,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     regions = {a for n in order if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD) for a in n.args}
     names.occupied.update(n.attrs["name"] for n in order if n.op == RangeOp.PARAM)
     rewritten = {}
+    divided = set()
     for n in order:
       args, attrs = tuple(rewritten[a] for a in n.args), dict(n.attrs)
       if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
@@ -231,6 +245,10 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
         _nested(attrs, lambda g, vector, steps: graph(g, vector, steps, prepare=prepare), active, strides)
       result = RangeNode(n.op, args, attrs, dtype=n.dtype)
       if prepare:
+        if n.op in (ProgramOp.DIV, ProgramOp.MOD) and args[0].op == RangeOp.RANGE and is_const(args[1]):
+          divided.add(args[0])
+        if n.op == RangeOp.REDUCE and any(axis in divided for axis in args[2:]):
+          result = split(result)
         rewritten[n] = split(place_invariants(result), short_only=True) if n.op == RangeOp.STORE and n not in regions else result
         continue
       if n.op == RangeOp.STORE:
