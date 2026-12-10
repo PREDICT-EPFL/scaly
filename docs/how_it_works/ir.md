@@ -343,19 +343,19 @@ the mapped `loop` into a program loop and keeps the `call`:
 
 ```
 prog.module {function_symbols=[[@stages, "stages"], [@model, "model"], [@terminal, "terminal"]], workspace_dtype=float64} {
-  prog.proc @terminal_reordered(%z: memref<20xfloat64>, %cost: memref<1xfloat64>) {device=host, frame_bytes=4096, input_count=1, lowering="auto", reordered_from="terminal", scalarize_mode="disabled", scalarized=True, sz_w=0, workspace_layout=[]} {
+  prog.proc @terminal_reordered(%z: memref<20xfloat64>, %cost: memref<1xfloat64>) {device=host, frame_bytes=4096, input_count=1, lowering="auto", reordered_from="terminal", scalarized=True, sz_w=0, workspace_layout=[]} {
     %v0 = prog.assign prog.load %z[18] : float64 {declare=True}
     %v1 = prog.assign prog.load %z[19] : float64 {declare=True}
     prog.store prog.add(prog.mul(%v0, %v0), prog.mul(%v1, %v1)), %cost[0] : float64
   }
-  prog.proc @stages(%zs: memref<20xfloat64>, %us: memref<10xfloat64>, %J: memref<1xfloat64>) {device=host, fold_reorders=True, frame_bytes=4256, input_count=2, lowering="auto", scalarize_mode="disabled", sz_w=0, workspace_layout=[]} {
+  prog.proc @stages(%zs: memref<20xfloat64>, %us: memref<10xfloat64>, %J: memref<1xfloat64>) {device=host, fold_reorders=True, frame_bytes=4256, input_count=2, lowering="auto", sz_w=0, workspace_layout=[]} {
     %s0 = prog.buffer : memref<20xfloat64, private>
     prog.for %it = 0 to 10 step 1 {kind=serial} {
       %v0 = prog.assign prog.mul(%it, 2) : int64 {declare=True}
-      %v1 = prog.assign prog.add(0, prog.mul(2, %it)) : int64 {declare=True}
-      %v2 = prog.assign prog.load %zs[prog.add(%v1, 1)] : float64 {declare=True}
-      prog.store prog.add(%v2, prog.mul(0.1, prog.load %us[prog.add(0, prog.mul(1, %it))])), %s0[prog.add(%v0, 1)] : float64
-      prog.store prog.add(prog.load %zs[%v1], prog.mul(0.1, %v2)), %s0[%v0] : float64
+      %v1 = prog.assign prog.add(%v0, 1) : int64 {declare=True}
+      %v2 = prog.assign prog.load %zs[%v1] : float64 {declare=True}
+      prog.store prog.add(%v2, prog.mul(0.1, prog.load %us[%it])), %s0[%v1] : float64
+      prog.store prog.add(prog.load %zs[%v0], prog.mul(0.1, %v2)), %s0[%v0] : float64
     }
     prog.call @terminal_reordered(%s0, %J) {n_in=1, n_out=1, workspace_offsets=[]}
   }
@@ -365,22 +365,22 @@ prog.module {function_symbols=[[@stages, "stages"], [@model, "model"], [@termina
 A mapped function has no procedure of its own. Its body is lowered inside the
 loop that maps it, where the `starts` and `strides` of the `loop` node became
 the index arithmetic on `%it`. An ordinary `call` keeps a procedure and passes
-whole buffers. Here the procedure is `@terminal_reordered`, which is `terminal`
-reading entries 18 and 19 of its argument. `terminal` takes two values, and
-`stages` would have to copy the end of `%s0` into a two-element buffer for it.
-Because `terminal` was written out as scalar statements, which the
+it buffers. Here the procedure is `@terminal_reordered`, which is `terminal`
+reading entries 18 and 19 of its argument. `terminal` takes two values, the end
+of `%s0`. Because `terminal` was written out as scalar statements, which the
 `scalarized=True` attribute records, lowering gave a copy of it the indices of
-the slice and dropped the copy loop. The C for `stages`, rendered with
-`vector_width=1`, follows the program line by line:
+the slice, and `stages` passes `%s0` whole. A callee kept in loop form would
+take a view of the two entries instead, printed as `%s0[18]`. The C for
+`stages`, rendered with `vector_width=1`, follows the program line by line:
 
 ```c
   double s0[20];
   for (long long it = 0; it < 10; ++it) {
     int64_t v0 = (it * 2);
-    int64_t v1 = (0 + (2 * it));
-    double v2 = zs[(v1 + 1)];
-    s0[(v0 + 1)] = (v2 + (0.10000000000000001 * us[(0 + (1 * it))]));
-    s0[v0] = (zs[v1] + (0.10000000000000001 * v2));
+    int64_t v1 = (v0 + 1);
+    double v2 = zs[v1];
+    s0[v1] = (v2 + (0.10000000000000001 * us[it]));
+    s0[v0] = (zs[v0] + (0.10000000000000001 * v2));
   }
   terminal_reordered_raw(s0, J);
 ```
