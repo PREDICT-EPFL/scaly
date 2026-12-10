@@ -1,36 +1,36 @@
-"""Measure the solvers that factor ``Psi`` by stages against PIQP's multistage solver on the chain-mass problem.
+"""Measure ``piqp_scaly``'s multistage backend, and its sparse backend beside it, against PIQP's multistage solver on the chain-mass problem.
 
     uv run examples/case_studies/multistage/benchmark.py [--work DIR] [--core C] [--M 2,5,10] [--N 10,50,100]
 
 For each chain-mass problem, one scenario, ``M`` masses and horizon ``N``, three solvers:
 
-- ``piqp_sparse`` and ``piqp_dense`` with the stage factorization (``piqp_multistage.backends``).
-  Their setup and solve Functions are exported with ``scaly.codegen.write_module`` with the recipe
-  the JIT uses on this machine, compiled to objects with the JIT's flags and linked with
-  ``../maros_meszaros/driver.c``, which times the generated C with no Python in the process.
-  Generation is ``write_module``'s time, compilation the C compiler's, size the C source's bytes
-  and the objects' (text + data).
+- ``piqp_scaly``'s ``SPARSE_MULTISTAGE``, which factors ``Psi`` by stages, and ``SPARSE``, which
+  factors it with a sparse LDL^T in AMD order. Their setup and solve Functions are exported with
+  ``scaly.codegen.write_module`` with the recipe the JIT uses on this machine, compiled to objects
+  with the JIT's flags and linked with ``../maros_meszaros/driver.c``, which times the generated C
+  with no Python in the process. Generation is ``write_module``'s time, compilation the C
+  compiler's, size the C source's bytes and the objects' (text + data).
 - PIQP 0.7.0, the ``scaly-piqp`` plugin's ``libpiqpc``, with ``kkt_solver = sparse_multistage``,
   timed by its own timers (``compute_timings``).
 
 Each timing is the median over repeated calls, at least 3 and up to ``BUDGET_S`` seconds, pinned to
 ``--core``. Builds run one at a time, each in its own memory-limited process. A problem whose result
 file exists is not run again. The table compares each generated solver's status, iterations and
-solution with PIQP's. The timings are of this machine; ``internal/notes/benchmark_protocol.md``
-governs any published comparison.
+solution with PIQP's, and ``record.md`` the multistage backend's blocks and runs of stages. The
+timings are of this machine; ``internal/notes/benchmark_protocol.md`` governs any published
+comparison.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import re
 import shlex
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -44,7 +44,7 @@ GENERATE_S = 3600
 COMPILE_S = 3600
 MEMORY = 12 << 30  # address space per build, one build at a time on a 16 GB machine
 BUDGET_S = 2.0
-BACKENDS = ("sparse", "dense")
+BACKENDS = ("sparse_multistage", "sparse")
 
 
 def _limit_memory() -> None:
@@ -87,42 +87,34 @@ def problem(M: int, N: int) -> dict[str, Any]:
 
 
 def _settings() -> Any:
-  from piqp_sparse import Settings
+  from piqp_scaly import Settings
 
   return Settings(eps_abs=EPS, eps_rel=EPS)
 
 
 def build(M: int, N: int, backend: str, work: Path) -> None:
   """Export, compile and link one solver's setup and solve; writes ``build.json``."""
-  from piqp_multistage.backends import DenseMultistageSolver, SparseMultistageSolver
-  from piqp_sparse import solver as solver_mod
-  from piqp_sparse.results import INFO_FIELDS
-  from piqp_sparse.variables import Variables
+  from piqp_scaly import SPARSE, build_solver
+  from piqp_scaly.build import INFO_FIELDS, SOLUTION_FIELDS
+  from piqp_scaly.multistage import SPARSE_MULTISTAGE
   from scaly.codegen import write_module
   from scaly.codegen.abi import c_ident
   from scaly.codegen.toolchain import find_c_compiler, native_recipe, no_gather_flags, vector_libm_flags
   from scaly.function.model import as_concrete
 
   q = problem(M, N)
-  if backend == "dense":
-    q = {k: v.toarray() if hasattr(v, "toarray") else v for k, v in q.items()}
-  kind = SparseMultistageSolver if backend == "sparse" else DenseMultistageSolver
   record: dict[str, Any] = {"stage": "generate"}
   _write(work / "build.json", record)
-  P, A, G = kind._matrices(q["P"], q["A"], q["G"])
-  structure, P_values, A_values, G_values = kind._structure_of(P, A, G)
-  n, vector = P.shape[0], solver_mod._vector
-  raw = [P_values, vector(q["c"], n, 0.0, "c"), A_values, vector(q["b"], structure.p, 0.0, "b"), G_values]
-  raw += [vector(q["h_l"], structure.m, -np.inf, "h_l"), vector(q["h_u"], structure.m, np.inf, "h_u")]
-  raw += [vector(q["x_l"], n, -np.inf, "x_l"), vector(q["x_u"], n, np.inf, "x_u")]
-  method = solver_mod._method(structure, _settings(), kind.backend.name, kind.backend)
-
+  kind = {"sparse": SPARSE, "sparse_multistage": SPARSE_MULTISTAGE}[backend]
+  bounds = {k: q[k] for k in ("h_l", "h_u", "x_l", "x_u")}
+  solver = build_solver(q["P"], q["A"], q["G"], **bounds, settings=_settings(), backend=kind, name=f"chain_mass_{backend}_M{M}_N{N}")
+  raw = _leaves(solver.values(**{k: q[k] for k in solver.inputs}))
   compiler = find_c_compiler()
   assert compiler is not None, "no C compiler"
   cc = compiler.command
   recipe = native_recipe(cc)
   modules = {}
-  for part, fun in (("setup", method.setup_function), ("solve", method.solve_function)):
+  for part, fun in (("setup", solver.setup), ("solve", solver.solve)):
     t = time.perf_counter()
     modules[part] = write_module(fun, work / part, cpu=recipe.cpu, lanes=recipe.lanes, dialect=recipe.dialect, vector_libm=recipe.vector_libm)
     record[f"generate_{part}_s"] = round(time.perf_counter() - t, 3)
@@ -131,7 +123,7 @@ def build(M: int, N: int, backend: str, work: Path) -> None:
 
   setup, solve = (as_concrete(modules[p].fun) for p in ("setup", "solve"))
   leaf_bytes = lambda leaves: [int(e.type.storage_size) * e.type.dtype.numpy().itemsize for e in leaves]  # noqa: E731
-  names = [*Variables._fields, "status", *INFO_FIELDS]
+  names = ["status", *SOLUTION_FIELDS, *INFO_FIELDS]
   record["outputs"] = [[name, e.type.dtype.numpy().str, int(e.type.storage_size)] for name, e in zip(names, solve.outputs, strict=True)]
   meta = [
     len(setup.inputs),
@@ -169,7 +161,7 @@ def build(M: int, N: int, backend: str, work: Path) -> None:
 
 def piqp(M: int, N: int, work: Path) -> None:
   """PIQP's multistage solver, timed by its own timers; writes ``piqp.json`` and ``piqp.npz``."""
-  from piqp_sparse import reference
+  from piqp_scaly import reference
 
   q = problem(M, N)
   runs, start = [], time.perf_counter()
@@ -193,7 +185,7 @@ def _outputs(work: Path) -> dict[str, np.ndarray]:
 
 
 def _status(code: int) -> str:
-  from piqp_sparse.results import FROM_SCALY_STATUS
+  from piqp_scaly.build import FROM_SCALY_STATUS
 
   import scaly as sc
 
@@ -222,7 +214,7 @@ def report(cases: list[tuple[int, int]], work: Path, out: Path) -> None:
       b, t = _load(d / backend / "build.json"), _load(d / backend / "timing.json")
       row: dict[str, Any] = {"M": M, "N": N, "solver": backend, "build": b, "timing": t, "piqp": p}
       if not b or b.get("stage") != "built":
-        lines.append(f"| {M} | {N} | {n} | piqp_{backend} + stages | not built: {(b or {}).get('stage')} | | | | | | | | |")
+        lines.append(f"| {M} | {N} | {n} | piqp_scaly {backend} | not built: {(b or {}).get('stage')} | | | | | | | | |")
         rows.append(row)
         continue
       status = it = dx = "–"
@@ -239,100 +231,98 @@ def report(cases: list[tuple[int, int]], work: Path, out: Path) -> None:
       setup = f"{t['setup_median_us'] / 1e3:.3g}" if t and "failure" not in t else "–"
       solve = f"{t['solve_median_us'] / 1e3:.3g}" if t and "failure" not in t else "–"
       lines.append(
-        f"| {M} | {N} | {n} | piqp_{backend} + stages | {status} | {it} | {dx} | {gen} | {cc:.1f} | {setup} | {solve} | {src:,.0f} | {obj:,.0f} |"
+        f"| {M} | {N} | {n} | piqp_scaly {backend} | {status} | {it} | {dx} | {gen} | {cc:.1f} | {setup} | {solve} | {src:,.0f} | {obj:,.0f} |"
       )
       rows.append(row)
   out.write_text("\n".join(lines) + "\n")
   _write(out.with_suffix(".json"), rows)
 
 
-# The record of each problem's stages: pattern, ordering, operation counts and source size.
+# The record of each problem's stages: the blocks, the runs and the operation counts.
 
 ORDERING = "the given order of the variables, unpermuted, as PIQP's sparse_multistage"
-_DEFINITION = re.compile(r"^(?:static )?(?:inline )?(?:void|int|double|int64_t|bool)\s+(\w+)\s*\([^;{]*\)\s*\{", re.MULTILINE)
-# the stage kernels, the loop bodies that call them, and the dense linalg they call
-_KERNEL = re.compile(r"^(ms_|cholesky_|solve_triangular_)")
+
+
+def _leaves(tree: Any) -> list[Any]:
+  return [leaf for part in tree for leaf in _leaves(part)] if isinstance(tree, tuple) else [tree]
+
+
+def _analysis(q: dict[str, Any]) -> Any:
+  """The multistage backend's ``MultistageKKT`` for the patterns of ``q``, built outside any Function: only its blocks and runs are read."""
+  from types import SimpleNamespace
+
+  from scipy import sparse
+
+  import scaly as sc
+  from piqp_scaly.multistage import MultistageKKT
+
+  def packed(M: Any) -> sc.Expr:
+    M = sparse.coo_array(M)
+    pattern, _ = sc.SparsityPattern(M.shape, rows=tuple(M.row.tolist()), cols=tuple(M.col.tolist())).canonicalize()
+    return sc.pack(sc.const(np.ones(pattern.nnz)), pattern)
+
+  A, G = sparse.csr_array(q["A"]), sparse.csr_array(q["G"])
+  data = SimpleNamespace(n=q["P"].shape[0], p=A.shape[0], m=G.shape[0], P_utri=packed(sparse.triu(q["P"])), AT=packed(A.T), GT=packed(G.T))
+  return MultistageKKT(cast(Any, data))  # only the patterns of the data are read
 
 
 def stage_flops(d: int, o: int, a: int) -> dict[str, int]:
-  """Flops of one regular stage as ``stages.py``'s kernels compute it, every entry of each block, in PIQP's counts (``flops_*``)."""
-  from piqp_multistage.multistage_kkt import flops_gemm, flops_potrf, flops_trsm
+  """Flops of one stage with a ``d x d`` diagonal block, ``o`` coupling rows and an arrow ``a`` wide, every entry of each block, in PIQP's counts (``flops_*``)."""
+  from piqp_scaly.multistage.multistage_kkt import flops_gemm, flops_potrf, flops_trsm
 
   return {
-    # factor_D: C C^T, chol; factor_B: L^-1 B^T; factor_E: F C^T, L^-1 (E - F C^T)^T, F F^T
+    # L = chol(D - C C^T); C = B L^-T; F = (E - F C^T) L^-T and the corner's F F^T
     "factor": flops_gemm(o, o, d) + flops_potrf(d) + flops_trsm(d, o) + flops_gemm(a, o, d) + flops_trsm(d, a) + flops_gemm(a, a, d),
-    # forward_D, forward_B, forward_E
     "forward": flops_trsm(d, 1) + flops_gemm(o, 1, d) + flops_gemm(a, 1, d),
-    # backward_E, backward_B, backward_D
     "backward": flops_gemm(d, 1, a) + flops_gemm(d, 1, o) + flops_trsm(d, 1),
   }
 
 
-def kernel_bytes(source: Path) -> dict[str, int]:
-  """The bytes of each stage-kernel function in a generated C file, by name."""
-  text = source.read_text()
-  starts = [(m.start(), m.group(1)) for m in _DEFINITION.finditer(text)]
-  sizes: dict[str, int] = {}
-  for (start, name), (end, _) in zip(starts, [*starts[1:], (len(text), "")], strict=True):
-    if _KERNEL.match(name):
-      sizes[name] = sizes.get(name, 0) + end - start
-  return sizes
-
-
 def stage_record(M: int, N: int, work: Path) -> dict[str, Any]:
-  """The stage pattern, ordering and horizon of one problem, its operation counts per stage and the size of its generated C."""
-  from piqp_multistage import MultistageKKT
-  from piqp_multistage.stages import StageLayout
-
+  """The blocks and runs of stages of one problem, the operation counts of its longest run's stage and the size of its generated C."""
   q = problem(M, N)
-  analysis = MultistageKKT.from_matrices(q["P"], q["A"], q["G"])
-  g = StageLayout.of(analysis)
-  kernels = analysis.stage_kernels()
-  regular = {kind: getattr(kernels, kind)[kernels.kernel_of(kind, 1) or 0] for kind in ("D", "B", "E")}
+  kkt = _analysis(q)
+  *stages, corner = kkt.block_info
+  runs = kkt.layout.runs
+  longest = runs[max(range(len(runs)), key=lambda i: len(runs[i]))]
+  d, o = stages[longest[0]].diag_size, stages[longest[0]].off_diag_size
   out: dict[str, Any] = {
     "M": M,
     "N": N,
-    "n": g.n,
+    "n": q["P"].shape[0],
     "ordering": ORDERING,
-    "layout": {"regular_stages": g.R, "stage": g.d, "coupling_rows": g.o, "last_stage": g.t, "arrow": g.a},
-    # the regular stage's pattern in L: entries the kernel computes against the dense block's
-    "pattern": {kind: {"shape": list(k.shape), "entries": len(k.entries), "dense": k.shape[0] * k.shape[1]} for kind, k in regular.items()},
-    "kernels": {kind: len(getattr(kernels, kind)) for kind in ("D", "B", "E")},
-    "flops_per_stage": stage_flops(g.d, g.o, g.a),
+    "blocks": [list(b) for b in kkt.block_info],
+    "arrow": corner.diag_size,
+    "runs": [[r.start, r.stop] for r in runs],
+    "longest_run": {"stages": len(longest), "stage": d, "coupling_rows": o},
+    "flops_per_stage": stage_flops(d, o, corner.diag_size),
   }
   for backend in BACKENDS:
     b = _load(work / backend / "build.json")
-    if not b or b.get("stage") != "built":
-      continue
-    solve_c = next((work / backend / "solve").glob("*.c"))
-    out[backend] = {
-      "source_bytes": b["source_setup_bytes"] + b["source_solve_bytes"],
-      "kernel_bytes": sum(kernel_bytes(solve_c).values()),
-      "kernels": kernel_bytes(solve_c),
-    }
+    if b and b.get("stage") == "built":
+      out[backend] = {"source_bytes": b["source_setup_bytes"] + b["source_solve_bytes"]}
   return out
 
 
 def write_record(cases: list[tuple[int, int]], work: Path, out: Path) -> None:
   """``record.md`` and ``record.json``: one row per problem."""
   head = (
-    "| M | N | n | Stages: R x d + t, arrow a | Pattern of L, regular stage: D / B / E entries of dense | Kernels D / B / E "
-    "| Flops per stage: factor / forward / backward | Stage kernels C bytes, sparse / dense | Whole C kB, sparse / dense |\n"
-    "|---|---|--:|---|---|---|---|--:|--:|"
+    "| M | N | n | Blocks + arrow | Runs of stages | Longest run: stages x d, o | Flops per stage: factor / forward / backward "
+    "| Whole C kB, " + " / ".join(BACKENDS) + " |\n|---|---|--:|---|---|---|---|--:|"
   )
-  lines, records = [head], []
+  lines: list[str] = [head]
+  records = []
   for M, N in cases:
     r = stage_record(M, N, work / f"M{M}_N{N}")
     records.append(r)
-    g, p, f, k = r["layout"], r["pattern"], r["flops_per_stage"], r["kernels"]
-    pattern = " / ".join(f"{p[kind]['entries']} of {p[kind]['dense']}" for kind in ("D", "B", "E"))
-    kernel_c = " / ".join(f"{r[b]['kernel_bytes']:,}" if b in r else "–" for b in BACKENDS)
+    f, run = r["flops_per_stage"], r["longest_run"]
+    runs = ", ".join(f"{a}" if b - a == 1 else f"{a}-{b - 1}" for a, b in r["runs"])
     whole = " / ".join(f"{r[b]['source_bytes'] / 1e3:,.0f}" if b in r else "–" for b in BACKENDS)
     lines.append(
-      f"| {M} | {N} | {r['n']} | {g['regular_stages']} x {g['stage']} + {g['last_stage']}, arrow {g['arrow']} | {pattern} "
-      f"| {k['D']} / {k['B']} / {k['E']} | {f['factor']:,} / {f['forward']:,} / {f['backward']:,} | {kernel_c} | {whole} |"
+      f"| {M} | {N} | {r['n']} | {len(r['blocks']) - 1} + {r['arrow']} | {runs} | {run['stages']} x {run['stage']}, {run['coupling_rows']} "
+      f"| {f['factor']:,} / {f['forward']:,} / {f['backward']:,} | {whole} |"
     )
-  lines += ["", f"Ordering: {ORDERING}. Flops count every entry of each block, as the kernels compute them, in PIQP's `flops_*` counts."]
+  lines += ["", f"Ordering: {ORDERING}. Flops count every entry of each block, in PIQP's `flops_*` counts."]
   out.write_text("\n".join(lines) + "\n")
   _write(out.with_suffix(".json"), records)
 

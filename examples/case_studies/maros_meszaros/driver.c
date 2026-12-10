@@ -1,8 +1,8 @@
-/* Times the generated PIQP example on one problem, with no Python in the process.
+/* Times a solver of piqp_scaly.build_solver on one problem, with no Python in the process.
  *
  * benchmark.py exports the setup and solve Functions with scaly.codegen.write_module and builds
  * this file with them, defining SETUP and SOLVE as their pointer-array entries (<symbol>_abi).
- * The setup's outputs, the equilibrated data, its scaling and A^T A, are the solve's inputs.
+ * The setup's outputs, the solver's state, are the solve's inputs.
  *
  * DIR/meta.txt holds the byte sizes of the setup's inputs, of its outputs (the solve's inputs)
  * and of the solve's outputs, then the two workspace sizes. DIR/inputs.bin holds the setup's
