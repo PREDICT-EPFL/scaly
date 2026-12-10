@@ -36,6 +36,11 @@ def test_public_exports_are_canonical() -> None:
   assert "matmul" in sc.__all__
   assert sc.stop_gradient is stop_gradient
   assert "stop_gradient" in sc.__all__
+  from scaly.ir import text
+
+  for name in ("render_expr_assembly", "render_range_assembly", "render_program_assembly"):
+    assert getattr(sc, name) is getattr(text, name)
+    assert name in sc.__all__
 
   assert sc.segment_sum is segment_sum
   assert "segment_sum" in sc.__all__
