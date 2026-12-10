@@ -9,10 +9,8 @@ the way they are.
 
 ## An annotated module
 
-Here is a stage function mapped over a ten-step horizon. The `.block()` hint
-keeps `euler` in loop form, so it survives lowering as its own procedure
-instead of being expanded into its caller (see
-[lowering](lowering.md) for the hints):
+Here is a stage function mapped over a ten-step horizon, followed by a call
+that takes a terminal cost on the last state:
 
 ```python
 import scaly as sc
@@ -20,32 +18,39 @@ from scaly.codegen import render_c_module
 
 @sc.function(sc.arg("z", 2), sc.arg("u", ()), outputs=sc.arg("znext"))
 def euler(z: sc.Expr, u: sc.Expr) -> sc.Expr:
-    return sc.stack([z[0] + 0.1 * z[1], z[1] + 0.1 * u.sin()]).block()
+    return sc.stack([z[0] + 0.1 * z[1], z[1] + 0.1 * u.sin()])
 
-@sc.function(sc.arg("zs", 20), sc.arg("us", 10), outputs=sc.arg("zn"))
-def rollout(zs: sc.Expr, us: sc.Expr) -> sc.Expr:
-    return sc.vmap(euler, 10)(zs.reshape((10, 2)), us).ravel()
+@sc.function(sc.arg("z", 2), outputs=sc.arg("cost"))
+def terminal(z: sc.Expr) -> sc.Expr:
+    return (z * z).sum()
 
-print(render_c_module(rollout, lanes=1).source)
+@sc.function(sc.arg("zs", 20), sc.arg("us", 10), outputs=sc.group(sc.arg("zn"), sc.arg("cost")))
+def rollout(zs: sc.Expr, us: sc.Expr):
+    zn = sc.vmap(euler, 10)(zs.reshape((10, 2)), us)
+    return zn.ravel(), terminal(zn[9])
+
+print(render_c_module(rollout, vector_width=1).source)
 ```
 
-`lanes=1` turns off vector widening so the listing stays short. This is the
-part of the printed `rollout.c` that evaluates the function:
+`vector_width=1` turns off vectorization so the listing stays short. This is
+the part of the printed `rollout.c` that evaluates the function:
 
 ```c
-static inline void euler_raw(const double* z, const double* u, double* znext) {
-  double v0 = z[1];
-  *(double2*)(znext) = (double2){(z[0] + (0.10000000000000001 * v0)), (v0 + (0.10000000000000001 * sin(u[0])))};
+static inline void terminal_reordered_raw(const double* z, double* cost) {
+  double v0 = z[18];
+  double v1 = z[19];
+  cost[0] = ((v0 * v0) + (v1 * v1));
 }
 
-static inline void SCALY_KERNEL_rollout(const double* zs, const double* us, double* zn) {
-  double s0[20];
-  for (long long it_t0 = 0; it_t0 < 10; ++it_t0) {
-    euler_raw((zs + (2 * it_t0)), (us + it_t0), (s0 + (it_t0 * 2)));
+static inline void SCALY_KERNEL_rollout(const double* zs, const double* us, double* zn, double* cost) {
+  for (long long it = 0; it < 10; ++it) {
+    int64_t v0 = (it * 2);
+    int64_t v1 = (0 + (2 * it));
+    double v2 = zs[(v1 + 1)];
+    zn[(v0 + 1)] = (v2 + (0.10000000000000001 * sin(us[(0 + (1 * it))])));
+    zn[v0] = (zs[v1] + (0.10000000000000001 * v2));
   }
-  for (long long i_zn = 0; i_zn < 20; ++i_zn) {
-    zn[i_zn] = s0[i_zn];
-  }
+  terminal_reordered_raw(zn, cost);
 }
 
 int rollout_abi(const void* const* arg, void* const* res, rollout_workspace_t* w) {
@@ -54,40 +59,47 @@ int rollout_abi(const void* const* arg, void* const* res, rollout_workspace_t* w
   if (!arg[0]) return SCALY_ERR_NULL_INPUT;
   if (!arg[1]) return SCALY_ERR_NULL_INPUT;
   if (!res[0]) return SCALY_ERR_NULL_RESULT;
-  SCALY_KERNEL_rollout((const double*)arg[0], (const double*)arg[1], (double*)res[0]);
+  if (!res[1]) return SCALY_ERR_NULL_RESULT;
+  SCALY_KERNEL_rollout((const double*)arg[0], (const double*)arg[1], (double*)res[0], (double*)res[1]);
   return SCALY_SUCCESS;
 }
 
-void rollout(const rollout_zs_t* zs, const rollout_us_t* us, rollout_zn_t* zn, rollout_workspace_t* w) {
+void rollout(const rollout_zs_t* zs, const rollout_us_t* us, rollout_zn_t* zn, rollout_cost_t* cost, rollout_workspace_t* w) {
   (void)w;
-  SCALY_KERNEL_rollout((const double*)zs->data, (const double*)us->data, (double*)zn->data);
+  SCALY_KERNEL_rollout((const double*)zs->data, (const double*)us->data, (double*)zn->data, (double*)cost->data);
 }
 ```
+
+`euler` has no procedure of its own. A mapped function is lowered inside its
+loop, here as two scalar statements. `terminal` is an ordinary call and keeps a
+procedure. Its name and the indices 18 and 19 show that it reads the last state
+from `zn` directly, where the entry point would otherwise copy the two values
+out for it (see [lowering](lowering.md#loops-or-scalar-code)).
 
 ## Build recipe
 
 The full generated source starts with a comment that records its `BuildRecipe`. It
-names the CPU baseline, the lane width, the C dialect, the math library and the
-reciprocal policy, and it gives a GCC and a Clang command that build the file
+names the CPU baseline, the vector width, the C dialect, the math library, the
+reciprocal policy and the frame budget, and it gives a GCC and a Clang command that build the file
 the way Scaly expects. The same comment opens the header.
 
 The recipe is not advice. Rendering made decisions that only hold under its
-flags. With `lanes="auto"`, the lane width is chosen by the preprocessor from
+flags. With `vector_width="auto"`, the width is chosen by the preprocessor from
 the target macros the compiler defines, so building without the recipe's
 `-march` flag silently gives narrower vectors. With glibc vector math the
 generated guards refuse to build at all. For a 64-element `sin` rendered with
-`cpu="x86-64-v4", lanes=8, vector_libm="glibc"`:
+`cpu="x86-64-v4", vector_width=8, vector_libm="glibc"`:
 
 ```console
 $ cc -O3 -fno-math-errno -c waves.c
-waves.c:45:2: error: #error "vector_libm=glibc width 8 requires __AVX512F__ and -lmvec"
+waves.c:40:2: error: #error "vector_libm=glibc width 8 requires __AVX512F__ and -lmvec"
 $ cc -O3 -march=x86-64-v4 -fno-math-errno -c waves.c
 ```
 
 The second command, with the recipe's flags, compiles. `-fno-math-errno` lets
 the compiler inline and vectorize calls such as `sqrt`, because they no longer
 have to set `errno`. Scaly never enables general fast-math flags. The
-[guide](../guide/codegen.md#cpu-targets-vector-lanes-and-math-libraries)
+[guide](../guide/codegen.md#cpu-targets-vector-width-and-math-libraries)
 lists the recipe options and their values.
 
 ## Module layout
@@ -95,7 +107,7 @@ lists the recipe options and their values.
 Every module has a main C source and one header. The source contains, in order:
 
 1. The recipe comment and, for a C header, `#include` of that header.
-2. System includes, vector typedefs and lane macros, and the status codes.
+2. System includes, vector typedefs and width macros, and the status codes.
 3. The input, output, and workspace type definitions.
 4. One `static inline void <callee>_raw(...)` per retained callee, followed by the root kernel.
 5. The typed entry and the pointer-array entry.
@@ -109,8 +121,7 @@ are renamed when needed, including C++ keywords in typed headers.
 A `_raw` procedure takes a const pointer per input, a writable pointer per
 output, and one pointer per workspace array it needs. A caller passes the
 slice after its own spills for each dtype. Sibling calls share those slices.
-`euler_raw` needs no workspace array. Without `.block()`, lowering would
-expand `euler` into `rollout` and omit the separate procedure.
+`terminal_reordered_raw` needs no workspace array.
 
 A module that reaches a solver also exports a build manifest and external
 wrapper sources. Each wrapper compiles with its oracles as a separate C
@@ -152,9 +163,9 @@ statistics described [below](#solver-statistics).
 ### Alignment
 
 The pointer-array entry needs the natural alignment of each input and output
-element type. Vector stores like the `double2` store in `euler_raw` use
-`aligned(8)` and `may_alias`, so they work on naturally aligned double
-arrays. The typed input and output structs request 16-byte alignment.
+element type. Vector stores, such as a `double2` store that writes two
+adjacent elements at once, use `aligned(8)` and `may_alias`, so they work on
+naturally aligned double arrays. The typed input and output structs request 16-byte alignment.
 Workspace members request 64-byte alignment, and each spilled slot starts at
 a 64-byte offset within its dtype's member.
 
@@ -278,14 +289,14 @@ to read the processor model, AVX-512 and AVX10 support, operating-system
 register state and QEMU software-emulation signature, then probes the compiler
 with `-dM -E` under the resulting
 [native flags](../guide/env_vars.md#compiler-selection-and-optimization). The
-widest supported vector width becomes a fixed lane count, 8 with AVX-512 or 4
-with AVX2, and glibc vector math is selected on x86-64 with glibc 2.35 or newer.
+widest supported vector register sets a fixed vector width, 8 with AVX-512 or
+4 with AVX2, and glibc vector math is selected on x86-64 with glibc 2.35 or newer.
 On an AVX2 host the rendered recipe reads:
 
 ```c
 /* Scaly build recipe
  * CPU baseline: host-local native CPU
- * lanes=4, dialect=gnu, vector_libm=glibc, reciprocal=False
+ * vector_width=4, dialect=gnu, vector_libm=glibc, reciprocal=False, frame_budget=65536
  * Math library: glibc x86-64; tanh requires glibc >= 2.35
  * gcc -O3 -march=native -mno-avx512f -fno-math-errno -c energy.c
  * clang -O3 -march=native -mno-avx512f -fno-math-errno -fveclib=libmvec -c energy.c

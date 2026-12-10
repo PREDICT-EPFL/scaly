@@ -1,10 +1,10 @@
 # Intermediate representations
 
-This page is the reference for Scaly's two intermediate representations (IRs),
-the expression dialect and the program dialect. The
-[architecture overview](architecture.md#why-two-dialects) explains why there are
-two and what an IR node is. Each section below lists what a dialect contains
-and shows how its constructs look when printed.
+This page is the reference for Scaly's three intermediate representations
+(IRs), the expression dialect, the range dialect and the program dialect. The
+[architecture overview](architecture.md#why-three-dialects) explains why there
+are three and what an IR node is. Each section below lists what a dialect
+contains and shows how its constructs look when printed.
 
 ## The expression dialect
 
@@ -208,11 +208,111 @@ node is labelled with its Python object id, which changes from run to run.
 Rules that apply to every node, such as the arity check, are in
 `spec_expr_shared`. `spec_expr` adds the rules for each operation.
 
+## The range dialect
+
+A `RangeNode` is a scalar value that depends on the ranges below it, or a
+store that writes such a value into a buffer. Where an expression node is a
+whole array, a range node is one entry of it, at the position its ranges point
+at. It has the fields `op`, `args`, `attrs` and `dtype`. You do not build range
+graphs yourself. Lowering produces them, and `lower_function` in
+`scaly.passes.range` hands the stores to an `observe_range` callback after each
+of its range passes. `sc.render_range_assembly` prints them:
+
+```python
+from scaly.passes.range import lower_function
+
+
+@sc.function(sc.arg("x", 3), sc.arg("y", (4, 3)), outputs=sc.arg("out"))
+def scale(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+    return x.sin() * y
+
+
+def show(name, stores):
+    if name == "schedule":
+        print(sc.render_range_assembly(stores))
+
+
+lower_function(scale, observe_range=show)
+```
+
+```
+range.func(%x: param<3xfloat64, input>, %y: param<12xfloat64, input>, %out: param<12xfloat64, output>) {
+  %r0 = range.range dense<4> {axis=loop} : int64
+  %r1 = range.range dense<3> {axis=loop} : int64
+  %0 = range.add(range.mul(%r0, 3), %r1) : int64
+  %t = range.param : param<3xfloat64, private>
+  %r2 = range.range dense<3> {axis=loop} : int64
+  %1 = range.store %t[%r2] = range.sin(range.index %x[%r2]) over (%r2) : float64
+  %2 = range.store %out[%0] = range.mul(range.index %1[%r1], range.index %y[%0]) over (%r0, %r1) : float64
+}
+```
+
+Buffers are flat, so `%y` has 12 entries and `%0` is the position of row `%r0`
+and column `%r1`. The second store writes `%out` at every point of the two
+ranges after `over`. It reads the three sines through `%1`, the first store,
+at the column index alone. A store is the value of its buffer after the write,
+which is why a read names a store and not a buffer. The callback's `name` is
+`rangeify`, `inline_stores`, `scalarize` or `schedule`, the pass that has just
+run. [Lowering and optimization](lowering.md) describes the four.
+
+### Range operations
+
+| Operation                        | Meaning                                                              |
+| -------------------------------- | -------------------------------------------------------------------- |
+| `param`                          | A flat buffer: a function input, an output or private storage        |
+| `const`                          | A scalar constant or a read-only table                               |
+| `range`                          | An index variable over a domain                                      |
+| `index`                          | Read a buffer, a table or a store at one flat position               |
+| `reduce`                         | Combine a value over ranges of its own, by sum, maximum or minimum   |
+| `store`                          | Write a value at a position of a buffer, at every point of its ranges |
+| `call`                           | A call, a mapped call, a branch, a print or external C               |
+| `carried_loop`                   | A loop that carries values from one step to the next                 |
+| `sparse_contract`, `scatter_add` | A product over stored sparse entries, and a scatter whose places are known only at run time |
+
+Scalar arithmetic reuses the program dialect's scalar operations and prints
+with the `range.` prefix. A mapped call, a carried loop and a branch hold their
+bodies as nested range graphs, which the listing prints as `range.func` blocks
+of their own.
+
+### Range domains and axis types
+
+Each `range` has a domain, which says what it iterates over:
+
+| Domain       | Iteration space                                         | Comes from                              |
+| ------------ | ------------------------------------------------------- | --------------------------------------- |
+| `dense`      | `0 <= r < n`                                            | Array axes and reductions               |
+| `mapped`     | `n` independent calls                                   | `sc.vmap`                               |
+| `carried`    | At most `n` steps in order, with an optional condition  | `sc.scan` and `sc.while_loop`           |
+| `compressed` | `ptr[outer] <= r < ptr[outer + 1]` for an outer range   | The rows or columns of a sparse matrix  |
+| `slot`       | The stored entries of a sparse pattern in a given order | Sparse inputs and outputs               |
+
+Each `range` also has an axis type, printed as `axis=`, which says how it
+runs. The set is modelled on tinygrad's `AxisType`[^tinygrad-axis].
+
+| Axis type | Meaning                                                              |
+| --------- | -------------------------------------------------------------------- |
+| `loop`    | A scalar loop over the points of a store                             |
+| `reduce`  | A scalar loop over the terms of a `reduce`                           |
+| `carried` | A loop over sequential steps                                         |
+| `vector`  | Groups of iterations run together in vector lanes, kept through to C |
+| `unroll`  | Every point written out as its own scalar expressions                |
+
+Range propagation gives every range one of the first three. Scheduling changes
+a range to `vector` when it vectorizes it. Scalarization removes the ranges it
+writes out, so no `unroll` range is left when the stores become a program.
+
+### Range verification
+
+`verify_range` checks a range graph against the rule table in
+`ir/range_spec.py`: the attributes of buffers and ranges, the operands of each
+operation, and that every range a value uses is bound by the store or the
+reduction around it. Lowering runs it after each range pass.
+
 ## The program dialect
 
 A `ProgramNode` is a statement, a declaration or a scalar calculation. You do
 not build programs yourself. Lowering produces them when Scaly generates C, and
-the listings below show the optimized program for each example.
+the listings below show the final program for each example.
 
 ### Program operations
 
@@ -238,56 +338,56 @@ as C does, and serve index arithmetic, whose operands are never negative.
 ### Calls and loops after lowering
 
 Lowering `stages` from the [expression example](#calls-and-mapped-calls) turns
-the mapped `loop` into a program loop around one call and keeps the `call`:
+the mapped `loop` into a program loop and keeps the `call`:
 
 ```
-prog.module {
-  prog.proc @model(%z: memref<2xfloat64>, %u: memref<1xfloat64>, %znext: memref<2xfloat64>) {device=host, frame_bytes=4096, input_count=2, lowering="auto", scalarize_mode="procedure", scalarized=True, sz_w=0, workspace_layout=[]} {
-    %v0 = prog.assign prog.load %z[1] : float64 {declare=True}
-    prog.store_pair prog.add(prog.load %z[0], prog.mul(0.1, %v0)), prog.add(%v0, prog.mul(0.1, prog.load %u[0])), %znext[0] : float64
-  }
-  prog.proc @terminal(%z: memref<2xfloat64>, %cost: memref<1xfloat64>) {device=host, frame_bytes=4096, input_count=1, lowering="auto", scalarize_mode="procedure", scalarized=True, sz_w=0, workspace_layout=[]} {
-    %v0 = prog.assign prog.load %z[0] : float64 {declare=True}
-    %v1 = prog.assign prog.load %z[1] : float64 {declare=True}
+prog.module {function_symbols=[[@stages, "stages"], [@model, "model"], [@terminal, "terminal"]], workspace_dtype=float64} {
+  prog.proc @terminal_reordered(%z: memref<20xfloat64>, %cost: memref<1xfloat64>) {device=host, frame_bytes=4096, input_count=1, lowering="auto", reordered_from="terminal", scalarize_mode="disabled", scalarized=True, sz_w=0, workspace_layout=[]} {
+    %v0 = prog.assign prog.load %z[18] : float64 {declare=True}
+    %v1 = prog.assign prog.load %z[19] : float64 {declare=True}
     prog.store prog.add(prog.mul(%v0, %v0), prog.mul(%v1, %v1)), %cost[0] : float64
   }
-  prog.proc @stages(%zs: memref<20xfloat64>, %us: memref<10xfloat64>, %J: memref<1xfloat64>) {device=host, frame_bytes=4272, input_count=2, lowering="auto", scalarize_mode="disabled", sz_w=0, workspace_layout=[]} {
+  prog.proc @stages(%zs: memref<20xfloat64>, %us: memref<10xfloat64>, %J: memref<1xfloat64>) {device=host, fold_reorders=True, frame_bytes=4256, input_count=2, lowering="auto", scalarize_mode="disabled", sz_w=0, workspace_layout=[]} {
     %s0 = prog.buffer : memref<20xfloat64, private>
-    prog.for %it_t0 = 0 to 10 step 1 {kind=global} {
-      prog.call @model(%zs[prog.mul(2, %it_t0)], %us[%it_t0], %s0[prog.mul(%it_t0, 2)]) {n_in=2, n_out=1, workspace_offsets=[]}
+    prog.for %it = 0 to 10 step 1 {kind=serial} {
+      %v0 = prog.assign prog.mul(%it, 2) : int64 {declare=True}
+      %v1 = prog.assign prog.add(0, prog.mul(2, %it)) : int64 {declare=True}
+      %v2 = prog.assign prog.load %zs[prog.add(%v1, 1)] : float64 {declare=True}
+      prog.store prog.add(%v2, prog.mul(0.1, prog.load %us[prog.add(0, prog.mul(1, %it))])), %s0[prog.add(%v0, 1)] : float64
+      prog.store prog.add(prog.load %zs[%v1], prog.mul(0.1, %v2)), %s0[%v0] : float64
     }
-    %s1 = prog.buffer : memref<2xfloat64, private>
-    prog.for %i_t1 = 0 to 2 step 1 {kind=global} {
-      prog.store prog.load %s0[prog.add(18, %i_t1)], %s1[%i_t1] : float64
-    }
-    prog.call @terminal(%s1, %J) {n_in=1, n_out=1, workspace_offsets=[]}
+    prog.call @terminal_reordered(%s0, %J) {n_in=1, n_out=1, workspace_offsets=[]}
   }
 }
 ```
 
-The `starts` and `strides` of the `loop` node became the views
-`%zs[2 * it]` and `%us[it]`. A view passed to a call is an address, not a load,
-and the C for `stages` shows it as pointer arithmetic. The body below also
-copies the final two entries into the terminal call's input buffer.
+A mapped function has no procedure of its own. Its body is lowered inside the
+loop that maps it, where the `starts` and `strides` of the `loop` node became
+the index arithmetic on `%it`. An ordinary `call` keeps a procedure and passes
+whole buffers. Here the procedure is `@terminal_reordered`, which is `terminal`
+reading entries 18 and 19 of its argument. `terminal` takes two values, and
+`stages` would have to copy the end of `%s0` into a two-element buffer for it.
+Because `terminal` was written out as scalar statements, which the
+`scalarized=True` attribute records, lowering gave a copy of it the indices of
+the slice and dropped the copy loop. The C for `stages`, rendered with
+`vector_width=1`, follows the program line by line:
 
 ```c
   double s0[20];
-  double s1[2];
-  for (long long it_t0 = 0; it_t0 < 10; ++it_t0) {
-    model_raw((zs + (2 * it_t0)), (us + it_t0), (s0 + (it_t0 * 2)));
+  for (long long it = 0; it < 10; ++it) {
+    int64_t v0 = (it * 2);
+    int64_t v1 = (0 + (2 * it));
+    double v2 = zs[(v1 + 1)];
+    s0[(v0 + 1)] = (v2 + (0.10000000000000001 * us[(0 + (1 * it))]));
+    s0[v0] = (zs[v1] + (0.10000000000000001 * v2));
   }
-  for (long long i_t1 = 0; i_t1 < 2; ++i_t1) {
-    s1[i_t1] = s0[(18 + i_t1)];
-  }
-  terminal_raw(s1, J);
+  terminal_reordered_raw(s0, J);
 ```
 
-The two small callees were expanded into scalar statements, which the
-`scalarized=True` attribute records. The optimizer may also expand a callee into
-its caller. If `stages` returns `znexts` directly, the loop body contains the
-arithmetic of `model` and no call remains. A `call` node therefore does not
-promise a separate C function. [Lowering and optimization](lowering.md) says
-when each happens.
+A function called from anywhere but the entry point can also be written out
+into its caller, and then no procedure remains for it. A `call` node therefore
+does not promise a separate C function.
+[Lowering and optimization](lowering.md) says when each happens.
 
 ### Reading a lowered program
 
@@ -297,8 +397,9 @@ The attributes on a `prog.proc` line are these:
 | ------------------ | -------------------------------------------------------------------- |
 | `input_count`      | How many leading parameters are inputs, rendered as `const` pointers |
 | `lowering`         | The combined hint of the function's nodes                            |
-| `scalarize_mode`   | Whether the procedure may be expanded into scalar statements         |
-| `scalarized`       | Present once it has been                                             |
+| `scalarized`       | Present when the procedure was written out as scalar statements      |
+| `fold_reorders`    | Present on the entry point, whose copies around calls may be folded into the callees |
+| `reordered_from`   | The procedure this one copies with other indices                     |
 | `workspace_layout` | Element count per dtype, including scratch for callees               |
 | `sz_w`             | Workspace capacity in bytes, including padding                      |
 | `frame_bytes`      | Estimated stack bytes for this procedure                             |
@@ -306,94 +407,37 @@ The attributes on a `prog.proc` line are these:
 A `prog.call` records its callee's starting offset in each dtype array as
 `workspace_offsets`. Each offset counts elements of that dtype.
 
-### Views and aliases
-
-A `view` names a location without reading it, and a `buffer` can alias another
-buffer at an offset. Together they let a slice or a reshape of a computed value
-reuse its storage. Here a slice and a reshape feed a callee that takes a matrix:
-
-```python
-@sc.function(sc.arg("M", (2, 3)), outputs=sc.arg("s"))
-def trace2(M: sc.Expr) -> sc.Expr:
-    return M[0, 0] + M[1, 1]
-
-
-@sc.function(sc.arg("x", 8), outputs=sc.arg("t"))
-def f(x: sc.Expr) -> sc.Expr:
-    y = x.sin().block()
-    return trace2(y[2:].reshape((2, 3))) + y.sum()
-```
-
-```
-prog.module {
-  prog.proc @trace2(%M: memref<2x3xfloat64>, %s: memref<1xfloat64>) {device=host, frame_bytes=4096, input_count=1, lowering="auto", scalarize_mode="procedure", scalarized=True, sz_w=0, workspace_layout=[]} {
-    prog.store prog.add(prog.load %M[0], prog.load %M[4]), %s[0] : float64
-  }
-  prog.proc @f(%x: memref<8xfloat64>, %t: memref<1xfloat64>) {device=host, frame_bytes=4176, input_count=1, lowering="block", scalarize_mode="disabled", sz_w=0, workspace_layout=[]} {
-    %s0 = prog.buffer : memref<8xfloat64, private>
-    prog.for %i_t0 = 0 to 8 step 1 {kind=global} {
-      prog.store prog.sin(prog.load %x[%i_t0]), %s0[%i_t0] : float64
-    }
-    %t1 = prog.buffer : memref<6xfloat64, private> = prog.alias %s0 offset 2
-    %s1 = prog.buffer : memref<1xfloat64, private>
-    prog.call @trace2(%t1, %s1) {n_in=1, n_out=1, workspace_offsets=[]}
-    %s2 = prog.buffer : memref<1xfloat64, private>
-    %acc_t3 = prog.assign 0 : float64 {declare=True}
-    prog.for %i_t3 = 0 to 8 step 1 {kind=reduce} {
-      %acc_t3 = prog.assign prog.add(%acc_t3, prog.load %s0[%i_t3]) : float64
-    }
-    prog.store %acc_t3, %s2[0] : float64
-    prog.store prog.add(prog.load %s1[0], prog.load %s2[0]), %t[0] : float64
-  }
-}
-```
-
-`%t1` owns no storage. It is `%s0` from element 2, and the C is a single pointer
-(trimmed):
-
-```c
-double s0[8];
-const double* t1 = (s0 + 2);
-```
-
-The reshape costs nothing at all. Buffers are flat and row-major, so the
-six-element alias is passed as the `2x3` parameter unchanged, and `M[1, 1]`
-becomes the flat index 4 inside `trace2`. Because an alias reads its source's
-storage, the [workspace packer](lowering.md#temporary-storage) treats a read of `%t1` as a read of `%s0` when it
-decides which temporaries can share memory.
-
-Every buffer also has an address space. Parameters are `global`, which the
-listing leaves out, temporaries are `private`, and constant tables are
-`constant`.
+Every buffer has an address space. Parameters are `global`, which the listing
+leaves out, temporaries are `private`, and constant tables are `constant`.
+Buffers are flat and row-major, so a reshape costs nothing: the callee indexes
+the same storage with its own shape.
 
 ### Loop kinds
 
-Each `range` carries a `RangeKind`, printed as `kind=` on a `prog.for`. The set
-is modelled on tinygrad's `AxisType`[^tinygrad-axis]. Lowering and lane
-widening produce these kinds:
+Each `range` carries a `RangeKind`, printed as `kind=` on a `prog.for`.
+Bufferization sets it from the axis type of the range it lowers:
 
-| Kind                  | Produced by                  | Meaning                                                |
-| --------------------- | ---------------------------- | ------------------------------------------------------ |
-| `global`              | Lowering                     | Independent iterations, as in elementwise loops and `vmap` |
-| `reduce`              | Lowering                     | Iterations accumulating into one location, as in `sum` and `matmul` |
-| `serial`, `vector`    | Lane widening                | An outer loop over chunks and an inner loop over vector lanes |
+| Kind     | Lowered from                                               | Meaning                                              |
+| -------- | ---------------------------------------------------------- | ---------------------------------------------------- |
+| `global` | A `loop` range of a store                                  | Independent iterations, as in elementwise loops      |
+| `reduce` | A `reduce` range                                           | Iterations accumulating into one variable, as in `sum` and `matmul` |
+| `serial` | A mapped or carried loop, and the groups of a `vector` range | Iterations in order                                |
+| `vector` | A `vector` range                                           | The lanes of one group                               |
 
-The C renderer emits a `global` or `reduce` loop as a plain `for`. The kind
-matters to the passes. Loop fusion leaves `reduce` loops alone, and lane
-widening splits an independent loop, or a reduction whose order it can keep,
-into `serial` chunks of `vector` lanes. With
-`lanes=4`, the loop of `x.sin() * x` over 64 elements becomes this (trimmed to
-the loop headers):
+The C renderer emits a `global`, `reduce` or `serial` loop as a plain `for`. A
+`vector` range becomes a `serial` loop over groups around a `vector` loop over
+the lanes of one group. With `vector_width=4`, the loop of `x.sin() * x` over 64
+elements becomes this (trimmed to the loop headers):
 
 ```
-prog.for %i_y_start = 0 to 64 step %SCALY_WIDTH_4_4_4_4 {kind=serial} {
-  prog.for %i_y_lane = 0 to prog.minimum(%SCALY_WIDTH_4_4_4_4, prog.sub(64, %i_y_start)) step 1 {kind=vector} {
+prog.for %i_start = 0 to 64 step %SCALY_WIDTH_4_4_4_4 {kind=serial} {
+  prog.for %i_lane = 0 to prog.minimum(%SCALY_WIDTH_4_4_4_4, prog.sub(64, %i_start)) step 1 {kind=vector} {
 ```
 
 The width is a C macro rather than a number. It is the smaller of the requested
-lanes and a cap derived from the target's vector registers, so the C
+vector width and a cap derived from the target's vector registers, so the C
 preprocessor settles it for each target.
-[Lowering and optimization](lowering.md) describes lane widening.
+[Lowering and optimization](lowering.md#vectorization) describes vectorization.
 
 ### Program verification
 
@@ -401,8 +445,8 @@ preprocessor settles it for each target.
 `ir/program_spec.py`. It checks buffer attributes, that views index with
 scalars, that loads and stores take views, and that loop kinds are valid. A
 whole module must also have unique procedure names. Lowering verifies the
-program before and after optimization, so a malformed program fails before any
-C exists.
+program before and after its C-preparation passes, so a malformed program fails
+before any C exists.
 
 [^tinygrad-axis]: tinygrad, `AxisType` in `tinygrad/uop/ops.py`,
     <https://github.com/tinygrad/tinygrad>. The two sets have since diverged.
