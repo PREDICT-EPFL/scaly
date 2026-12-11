@@ -12,7 +12,7 @@ from .periodic import EntryLoop, Read
 
 
 class MultistageRuizEquilibration(SparseRuizEquilibration):
-  """``SparseRuizEquilibration`` whose column maxima and scalings run each stretch of entries that repeats stage after stage as a loop over the stages, with `EntryLoop`."""
+  """``SparseRuizEquilibration`` whose column maxima and scalings run the entries that repeat stage after stage as a loop over the stages, with `EntryLoop`."""
 
   @staticmethod
   def kkt_column_max(P_utri: sc.Expr, AT: sc.Expr | None, GT: sc.Expr | None, x_b_scaling: sc.Expr, n: int, p: int, m: int) -> sc.Expr:

@@ -3,7 +3,7 @@
 A multistage problem stores the same entries at every stage, shifted: the entries of stage ``k + 1``
 follow those of stage ``k`` ``w`` positions later, and each index table moves by the same amount at
 every stage, the stage size for a variable or a block's size for a place in the blocks. `find_run`
-finds that stretch of a loop's tables:
+finds that part of a loop's tables:
 
     table[start + k w + j] = base[j] + k stride[j],   0 <= k < count, 0 <= j < w,
 
@@ -80,7 +80,7 @@ def _candidates(T: np.ndarray, at: int, window: int) -> list[int]:
 
 
 def find_run(tables: Sequence[np.ndarray], size: int, *, min_count: int = 3) -> Run | None:
-  """The longest stretch of ``size`` entries over which every table repeats with a shift, the shortest period on a tie, or ``None``.
+  """The longest span of ``size`` entries over which every table repeats with a shift, the shortest period on a tie, or ``None``.
 
   Periods are tried on a few entries from an eighth to half of the way into the loop, where the
   regular stages are; those that pass are then extended as far as they hold, shortest first, until
