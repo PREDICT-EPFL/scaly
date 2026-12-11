@@ -231,11 +231,6 @@ class StageKernels:
 
 
 def _merged(loops: Sequence[tuple[range, tuple]]) -> list[tuple[range, tuple]]:
-  """``loops`` with neighbouring ranges of the same kernel joined into one range."""
-  out: list[tuple[range, tuple]] = []
-  for group, key in loops:
-    if out and out[-1][1] == key:
-      out[-1] = (range(out[-1][0].start, group.stop), key)
-    else:
-      out.append((group, key))
-  return out
+  """``loops``, consecutive ranges covering the stages in order, with neighbouring ranges of the same kernel joined into one range."""
+  per_stage = [key for group, key in loops for _ in group]
+  return [(group, per_stage[group[0]]) for group in cut_where_changed(per_stage)]

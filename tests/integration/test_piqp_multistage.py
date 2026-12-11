@@ -125,7 +125,7 @@ BLOCK_PROBLEMS = {
 }
 
 
-def _layout_of(P, A, G):
+def _kkt_of(P, A, G):
   patterns = _patterns(P, A, G)
   data = _data(patterns, tuple(sc.const(np.ones(p.nnz)) for p in patterns))
   return MultistageKKT(data)
@@ -133,7 +133,7 @@ def _layout_of(P, A, G):
 
 def test_stages_alike_share_one_segment():
   """Chain mass: the first two stages and the last differ from the others, and the eleven alike between them are one segment, stored as one array."""
-  assert _layout_of(*_chain_mass(2, 15)).layout.segments == (range(0, 1), range(1, 2), range(2, 13), range(13, 14))
+  assert _kkt_of(*_chain_mass(2, 15)).layout.segments == (range(0, 1), range(1, 2), range(2, 13), range(13, 14))
 
 
 def _covered(kernels) -> list[tuple[range, ...]]:
@@ -142,7 +142,7 @@ def _covered(kernels) -> list[tuple[range, ...]]:
 
 def test_a_stage_that_couples_to_fewer_rows_shares_the_kernel_of_the_others_padded():
   """Chain mass: stage 0 couples to 4 rows of stage 1, the others to 5. With ``B_0`` padded by a zero row, one kernel covers stages 0 to 12."""
-  kkt = _layout_of(*_chain_mass(2, 15))
+  kkt = _kkt_of(*_chain_mass(2, 15))
   assert [b.off_diag_size for b in kkt.block_info[:3]] == [4, 5, 5]
   kernels = kkt.stage_kernels
   assert _covered(kernels) == [(range(0, 13),), (range(13, 14),)]
@@ -152,7 +152,7 @@ def test_a_stage_that_couples_to_fewer_rows_shares_the_kernel_of_the_others_padd
 def test_stages_apart_share_one_kernel():
   """Irregular blocks: stage 0 and stages 3 and 4 have the same blocks with stages of other sizes between them, and one kernel covers both, its steps called from both loops."""
   qp = banded_qp(16, 2, 0.3, 0, seed=2)
-  kernels = _layout_of(qp.P, qp.A, qp.G).stage_kernels
+  kernels = _kkt_of(qp.P, qp.A, qp.G).stage_kernels
   assert (range(0, 1), range(3, 5)) in _covered(kernels)
   assert len(kernels.kernels) < len(kernels.loops)
 

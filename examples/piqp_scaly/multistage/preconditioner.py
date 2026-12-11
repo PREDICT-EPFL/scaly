@@ -19,14 +19,7 @@ class MultistageRuizEquilibration(SparseRuizEquilibration):
     """As ``SparseRuizEquilibration.kkt_column_max``: the maximum of the column's entries, zero for an empty column, entry by entry into the columns."""
     target = sc.const(np.zeros(n + p + m))
     target = EntryLoop([Read(x_b_scaling)], n, np.arange(n)).scatter(target, lambda x: x, "max")
-    P_rows, P_cols = rows_cols(P_utri)
-    if len(P_rows):
-      # P_utri and its mirror below the diagonal
-      P = P_utri.values()
-      target = EntryLoop([Read(P)], len(P_rows), P_cols).scatter(target, lambda v: v.abs(), "max")
-      above = np.flatnonzero(P_rows != P_cols)
-      if len(above):
-        target = EntryLoop([Read(P, above)], len(above), P_rows[above]).scatter(target, lambda v: v.abs(), "max")
+    target = _P_column_max_into(target, P_utri)
     for M, offset in ((AT, n), (GT, n + p)):
       if M is None:
         continue
@@ -39,17 +32,7 @@ class MultistageRuizEquilibration(SparseRuizEquilibration):
   @staticmethod
   def P_column_max(P_utri: sc.Expr) -> sc.Expr:
     """``P_utri`` is an upper triangle, so its mirror below the diagonal counts too."""
-    n = P_utri.shape[0]
-    target = sc.const(np.zeros(n))
-    rows, cols = rows_cols(P_utri)
-    if len(rows) == 0:
-      return target
-    P = P_utri.values()
-    target = EntryLoop([Read(P)], len(rows), cols).scatter(target, lambda v: v.abs(), "max")
-    above = np.flatnonzero(rows != cols)
-    if len(above):
-      target = EntryLoop([Read(P, above)], len(above), rows[above]).scatter(target, lambda v: v.abs(), "max")
-    return target
+    return _P_column_max_into(sc.const(np.zeros(P_utri.shape[0])), P_utri)
 
   @staticmethod
   def scale_P(P_utri: sc.Expr, d: sc.Expr) -> sc.Expr:
@@ -63,3 +46,16 @@ class MultistageRuizEquilibration(SparseRuizEquilibration):
     rows, cols = rows_cols(M)
     values = EntryLoop([Read(M.values()), Read(pre, rows), Read(post, cols)], len(rows)).map(lambda v, a, b: v * a * b)
     return sc.pack(values, pattern_of(M))
+
+
+def _P_column_max_into(target: sc.Expr, P_utri: sc.Expr) -> sc.Expr:
+  """``target`` with the maximum magnitude of each column of ``P``: ``P_utri`` and its mirror below the diagonal."""
+  rows, cols = rows_cols(P_utri)
+  if len(rows) == 0:
+    return target
+  P = P_utri.values()
+  target = EntryLoop([Read(P)], len(rows), cols).scatter(target, lambda v: v.abs(), "max")
+  above = np.flatnonzero(rows != cols)
+  if len(above):
+    target = EntryLoop([Read(P, above)], len(above), rows[above]).scatter(target, lambda v: v.abs(), "max")
+  return target
