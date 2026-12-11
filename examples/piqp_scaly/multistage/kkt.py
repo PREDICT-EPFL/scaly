@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Callable
 import re
 from dataclasses import replace
@@ -14,7 +13,7 @@ import scaly as sc
 from ..data import Problem
 from ..kkt import KKT, KKTUpdateOptions
 from ..sparse.utils import rows_cols
-from ..utils import Outlined, const_bool, index, zeros
+from ..utils import Outlined, const_bool, index, with_values, zeros
 from .block_structure import BlockInfo, BlockKKT, BlockLayout, BlockMat, BlockPattern, BlockVec, Placement
 from .multistage_kkt import extract_arrow_structure
 from .stage_kernels import StageKernels
@@ -175,10 +174,7 @@ class MultistageKKT(KKT):
     if name not in self._outlined_functions:
 
       def run(values: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
-        kkt = copy.copy(self)
-        for field in fields:
-          setattr(kkt, field, values[field])
-        return body(kkt, values)
+        return body(with_values(self, **{field: values[field] for field in fields}), values)
 
       self._outlined_functions[name] = Outlined(run, name)
     return self._outlined_functions[name]({**{field: getattr(self, field) for field in fields}, **vectors})
@@ -651,24 +647,22 @@ class MultistageKKT(KKT):
     """
     if data.p == 0:
       return zeros(0), zeros(data.n)
-
-    def body(kkt: MultistageKKT, v: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
-      zn, zt = kkt.eval_xn_and_transpose_xt(kkt.AT, kkt._p, v["xn"], v["xt"])
-      return {"zn": zn, "zt": zt}
-
-    out = self._outlined("eval_A_xn_and_AT_xt", tuple(self.AT.fields("AT")), body, xn=xn, xt=xt)
-    return alpha_n * out["zn"], alpha_t * out["zt"]
+    return self._outlined_xn_and_transpose_xt("AT", "_p", alpha_n, alpha_t, xn, xt)
 
   def eval_G_xn_and_GT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
     """PIQP's ``eval_G_xn_and_GT_xt``: ``(alpha_n * G xn, alpha_t * GT xt)``, by blocks, as `eval_A_xn_and_AT_xt`, the products as the named Function ``eval_G_xn_and_GT_xt``."""
     if data.m == 0:
       return zeros(0), zeros(data.n)
+    return self._outlined_xn_and_transpose_xt("GT", "_m", alpha_n, alpha_t, xn, xt)
+
+  def _outlined_xn_and_transpose_xt(self, matrix: str, rows: str, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """``(alpha_n * M xn, alpha_t * M^T xt)`` for ``M`` stored transposed in the field ``matrix``, the products as the named Function ``eval_{A|G}_xn_and_{matrix}_xt``."""
 
     def body(kkt: MultistageKKT, v: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
-      zn, zt = kkt.eval_xn_and_transpose_xt(kkt.GT, kkt._m, v["xn"], v["xt"])
+      zn, zt = kkt.eval_xn_and_transpose_xt(getattr(kkt, matrix), getattr(kkt, rows), v["xn"], v["xt"])
       return {"zn": zn, "zt": zt}
 
-    out = self._outlined("eval_G_xn_and_GT_xt", tuple(self.GT.fields("GT")), body, xn=xn, xt=xt)
+    out = self._outlined(f"eval_{matrix[0]}_xn_and_{matrix}_xt", tuple(getattr(self, matrix).fields(matrix)), body, xn=xn, xt=xt)
     return alpha_n * out["zn"], alpha_t * out["zt"]
 
   def eval_xn_and_transpose_xt(self, sAT: BlockMat, rows: int, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:

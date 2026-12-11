@@ -45,7 +45,7 @@ def index(values: Any) -> sc.Expr:
 
 
 def transpose(M: sc.Expr) -> sc.Expr:
-  """``M^T``, as ``AT`` and ``GT`` store ``A`` and ``G``: `Problem.transpose` for every backend but the multistage one."""
+  """``M^T``, as ``AT`` and ``GT`` store ``A`` and ``G``: the default `Problem.transpose`."""
   return M.T
 
 
