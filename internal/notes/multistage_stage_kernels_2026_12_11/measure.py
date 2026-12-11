@@ -9,6 +9,10 @@ that let it take a problem without an arrow. ``--range`` lowers through Range IR
 #624 lands; to measure on #624's compiler, put its ``src`` first on ``PYTHONPATH`` and run with
 ``uv run --no-sync``. One build per process: run each package and horizon in its own process.
 
+``measurements.jsonl`` holds the runs on main's compiler and on #624's, one process each, run one
+after another; ``branch`` is this checkout and ``port`` main's ``piqp_scaly``, measured from a
+checkout of main with this script and ``oscillating_masses`` copied in.
+
 C is the source bytes ``write_module`` writes with the native recipe. Generation is tracing
 (``build_solver``) plus ``write_module`` for setup, solve and update.
 """
