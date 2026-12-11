@@ -134,7 +134,7 @@ piqp_scaly/
   settings.py        Settings
   results.py         Status, Info, Result
   variables.py       BasicVariables, Variables
-  utils.py           PIQP's infinity, C++-style extrema, norms, and named values for loops and branches
+  utils.py           PIQP's infinity, C++-style extrema, norms, transpose, and named values for loops and branches
   data.py            Problem (parent), SolverVars
   preconditioner.py  RuizEquilibration (parent): the whole equilibration and every unscale_*
   kkt.py             KKT (parent): the KKT solver's interface; KKTUpdateOptions
@@ -150,10 +150,11 @@ piqp_scaly/
   dense/             DENSE: DenseProblem, DenseRuizEquilibration, DenseKKT
   multistage/        SPARSE_MULTISTAGE: MultistageProblem, MultistageRuizEquilibration, MultistageKKT
     multistage_kkt.py    extract_arrow_structure: the stage blocks, from the pattern of Psi
-    block_structure.py   the block containers (BlockKKT, BlockMat, BlockVec) and the runs of stages
+    block_structure.py   the block containers (BlockKKT, BlockMat, BlockVec) and the segments of stages
+    stage_kernels.py     StageKernels: the kernels of the factorization and solves, and the stages each covers
     kkt.py               MultistageKKT: the blocks, their factorization by stages, the solve and products
-    periodic.py          EntryLoop: a loop over stored entries run by stages, with one stage's tables
     data.py, preconditioner.py  the sparse data and equilibration, their loops over entries by stages
+    periodic.py          EntryLoop: a loop over stored entries run by stages, with one stage's tables
 ```
 
 A `Backend` names three subclasses, and `setup(..., backend=...)` builds the solver from them.
@@ -167,19 +168,33 @@ A `Backend` names three subclasses, and `setup(..., backend=...)` builds the sol
 
 `SPARSE_MULTISTAGE` computes what `SPARSE` does, as PIQP's `SparseSolver` does whatever its KKT
 solver, with `MultistageKKT` as its KKT solver. Which blocks exist and where each stored entry goes
-are found when the solver is generated. Consecutive stages with the same blocks form a run, whose
-products run at once over its stages. The factorization and the substitutions run on coarser runs:
-consecutive stages of one size and the same arrow block, each `B_i` padded with zero rows to the
-largest coupling of its run, one `sc.scan` per run. A run's step depends only on its sizes and
-blocks, so runs alike share one Function, also when other stages lie between them. The
-factorization, the solve and the products are each one named Function that every call site calls,
-as PIQP calls its KKT solver.
+are found when the solver is generated, in three steps that `MultistageKKT.__init__` lays out:
 
-A multistage problem stores the same entries at every stage, shifted. `MultistageProblem` and
-`MultistageRuizEquilibration` run the loops over stored entries of `SPARSE`'s transposes and
-equilibration, and `MultistageKKT` its block assembly, with `periodic.EntryLoop`: the stretch of
-entries that repeats stage after stage becomes a loop over the stages that reads one stage's index
-tables. The tables of the generated C then keep their size as the horizon grows.
+1. the multistage structure: each stage's blocks `D_i` (`d x d`), `B_i` (`o x d`) and `E_i`
+   (`a x d`), from the pattern of the condensed KKT matrix;
+2. the stage kernels (`stage_kernels.py`): stages whose blocks have the same shapes, or fit the
+   shapes of others once `B_i` is padded with zero rows, share one kernel, a factorization step
+   and two substitution steps generated once. Each kernel lists the ranges of stages it covers,
+   wherever they lie in the horizon, and each range is one `sc.scan` calling it once per stage on
+   that stage's blocks. `print(kkt.stage_kernels)` shows them:
+
+   ```text
+   2 stage kernels for 14 stages:
+     kernel 0: D 5x5, B 5x5, E 5x5, on stages 0-12
+     kernel 1: D 9x9, B none, E 5x9, on stage 13
+   ```
+
+3. the storage: the factor by the kernels' ranges of stages, the other containers by segments
+   within them, stages with the same blocks in every container, whose products run at once.
+
+The factorization, the solve and the products are each also one named Function that every call
+site calls, as PIQP calls its KKT solver.
+
+A multistage problem stores the same entries at every stage, shifted. `multistage/periodic.EntryLoop` runs a
+loop over stored entries as a loop over the stages wherever its index tables repeat stage after
+stage, reading one stage's tables: `MultistageProblem.transpose`, `MultistageRuizEquilibration` and
+`MultistageKKT`'s block assembly use it. The tables of
+the generated C then keep their size as the horizon grows.
 
 The loops of `solve` see only their arguments, so they pass the solver's state by name. A `KKT`
 names its own fields in three tables, the only part of the backend the loops need to know:
@@ -191,7 +206,7 @@ names its own fields in three tables, the only part of the backend the loops nee
 | `param_fields(data)` | set at setup or update, only read by the iteration | `AT_A`, `P_strict_utri` | `AT_A`, when there are equalities | the blocks of `P`, `AT`, `GT` and `AtA` |
 
 A multistage block container is not one value, so each block that exists is its own field, named
-`{container}_{kind}{run}` (`kkt_fac_D0`, `AT_B1`, `kkt_fac_corner`); `MultistageKKT` routes those
+`{container}_{kind}{segment}` (`kkt_fac_D0`, `AT_B1`, `kkt_fac_corner`); `MultistageKKT` routes those
 names to its blocks.
 
 A matrix with no columns, `AT` without equalities or `GT` without inequalities, is left out of the

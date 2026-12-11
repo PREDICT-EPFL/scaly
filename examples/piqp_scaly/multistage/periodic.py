@@ -164,7 +164,8 @@ class EntryLoop:
     assert self.run is not None
     run = self.run
     return tuple(
-      r.x[run.start : run.stop].reshape((run.count, run.width)) if k is None else sc.broadcast(r.x) for r, k in zip(self.reads, self.slots, strict=True)
+      r.x[run.start : run.stop].reshape((run.count, run.width)) if k is None else sc.broadcast(r.x)
+      for r, k in zip(self.reads, self.slots, strict=True)
     )
 
   def _stage(self, xs: Sequence[sc.Expr], i: sc.Expr) -> list[sc.Expr]:

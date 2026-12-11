@@ -44,6 +44,11 @@ def index(values: Any) -> sc.Expr:
   return sc.const(np.asarray(values, dtype=np.int64), dtype=I64)
 
 
+def transpose(M: sc.Expr) -> sc.Expr:
+  """``M^T``, as ``AT`` and ``GT`` store ``A`` and ``G``: `Problem.transpose` for every backend but the multistage one."""
+  return M.T
+
+
 def zeros(size: int) -> sc.Expr:
   return sc.const(np.zeros(size))
 
@@ -176,7 +181,7 @@ class Layout:
     return dict(zip(self.names, _flatten(tree), strict=True))
 
 
-class Kernel:
+class Outlined:
   """A function generated once and called from every place that uses it, as a C function is, rather than traced into each caller.
 
   ``fn`` maps named inputs to named outputs. The first call traces it; every later call passes
