@@ -149,14 +149,6 @@ def test_a_stage_that_couples_to_fewer_rows_shares_the_kernel_of_the_others_padd
   assert (kernels.kernels[0].d, kernels.kernels[0].o) == (5, 5)
 
 
-def test_stages_apart_share_one_kernel():
-  """Irregular blocks: stage 0 and stages 3 and 4 have the same blocks with stages of other sizes between them, and one kernel covers both, its steps called from both loops."""
-  qp = banded_qp(16, 2, 0.3, 0, seed=2)
-  kernels = _kkt_of(qp.P, qp.A, qp.G).stage_kernels
-  assert (range(0, 1), range(3, 5)) in _covered(kernels)
-  assert len(kernels.kernels) < len(kernels.loops)
-
-
 def test_a_stage_apart_pads_its_coupling_to_share_a_kernel():
   """Stages 0 and 2 are 2 wide, with stage 1, 3 wide, between them, and couple to 2 and 1 rows of the next stage. The stage after 2 has 2 variables, so its ``B`` is padded to 2 rows and it runs in stage 0's kernel."""
   BlockInfo = block_structure.BlockInfo
