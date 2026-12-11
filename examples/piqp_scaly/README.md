@@ -145,13 +145,15 @@ piqp_scaly/
   build.py           build_solver: setup, solve and update as three generated Functions
   backend.py         Backend: the three classes setup builds the solver from
   reference.py       PIQP itself, for comparison: solve (sparse interface) and solve_dense
-  benchmark_problems.py  random multistage QPs (mpc_qp, banded_qp) for the tests and checks
+  benchmark_problems.py  multistage QPs (mpc_qp, banded_qp, oscillating_masses) for the tests and checks
   sparse/            SPARSE: SparseProblem, SparseRuizEquilibration, SparseKKT
   dense/             DENSE: DenseProblem, DenseRuizEquilibration, DenseKKT
-  multistage/        SPARSE_MULTISTAGE: SparseProblem, SparseRuizEquilibration, MultistageKKT
+  multistage/        SPARSE_MULTISTAGE: MultistageProblem, MultistageRuizEquilibration, MultistageKKT
     multistage_kkt.py    extract_arrow_structure: the stage blocks, from the pattern of Psi
     block_structure.py   the block containers (BlockKKT, BlockMat, BlockVec) and the runs of stages
     kkt.py               MultistageKKT: the blocks, their factorization by stages, the solve and products
+    periodic.py          EntryLoop: a loop over stored entries run by stages, with one stage's tables
+    data.py, preconditioner.py  the sparse data and equilibration, their loops over entries by stages
 ```
 
 A `Backend` names three subclasses, and `setup(..., backend=...)` builds the solver from them.
@@ -159,14 +161,25 @@ A `Backend` names three subclasses, and `setup(..., backend=...)` builds the sol
 
 | Parent class | What a backend supplies | Sparse | Dense |
 |---|---|---|---|
-| `Problem` | `zero_matrix`, `upper_triangular`, `same_structure`, `set_G_row_zero`, `P_diagonal` | stored entries on a fixed pattern | whole arrays |
+| `Problem` | `zero_matrix`, `upper_triangular`, `transpose`, `same_structure`, `set_G_row_zero`, `P_diagonal` | stored entries on a fixed pattern | whole arrays |
 | `RuizEquilibration` | `kkt_column_max`, `P_column_max`, `scale_P`, `scale_matrix`, `scale_values` | over the stored entries, with rows and columns read from the pattern | over whole rows and columns |
 | `KKT` | `__init__`, `update_scalings_and_factor`, `solve`, `eval_P_x`, `eval_A_xn_and_AT_xt`, `eval_G_xn_and_GT_xt`, `update_data`, and its field tables | the pattern and ordering of `Psi`, its symbolic and numeric LDLt factorization | `Psi`'s lower triangle and its Cholesky factorization |
 
-`SPARSE_MULTISTAGE` takes `Problem` and `RuizEquilibration` from `SPARSE`, as PIQP's `SparseSolver`
-does whatever its KKT solver, and supplies only `MultistageKKT`. Which blocks exist and where each
-stored entry goes are found when the solver is generated; consecutive stages with the same blocks
-form a run, factored and solved in one `sc.scan` over its stages.
+`SPARSE_MULTISTAGE` computes what `SPARSE` does, as PIQP's `SparseSolver` does whatever its KKT
+solver, with `MultistageKKT` as its KKT solver. Which blocks exist and where each stored entry goes
+are found when the solver is generated. Consecutive stages with the same blocks form a run, whose
+products run at once over its stages. The factorization and the substitutions run on coarser runs:
+consecutive stages of one size and the same arrow block, each `B_i` padded with zero rows to the
+largest coupling of its run, one `sc.scan` per run. A run's step depends only on its sizes and
+blocks, so runs alike share one Function, also when other stages lie between them. The
+factorization, the solve and the products are each one named Function that every call site calls,
+as PIQP calls its KKT solver.
+
+A multistage problem stores the same entries at every stage, shifted. `MultistageProblem` and
+`MultistageRuizEquilibration` run the loops over stored entries of `SPARSE`'s transposes and
+equilibration, and `MultistageKKT` its block assembly, with `periodic.EntryLoop`: the stretch of
+entries that repeats stage after stage becomes a loop over the stages that reads one stage's index
+tables. The tables of the generated C then keep their size as the horizon grows.
 
 The loops of `solve` see only their arguments, so they pass the solver's state by name. A `KKT`
 names its own fields in three tables, the only part of the backend the loops need to know:

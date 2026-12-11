@@ -75,15 +75,15 @@ def update(
     update_options |= KKTUpdateOptions.KKT_UPDATE_P
 
   if A is not None:
-    if not problem.same_structure(A.T, problem.AT):
+    if not problem.same_structure(problem.transpose(A), problem.AT):
       raise ValueError("A nonzeros mismatch")
-    problem.AT = A.T
+    problem.AT = problem.transpose(A)
     update_options |= KKTUpdateOptions.KKT_UPDATE_A
 
   if G is not None:
-    if not problem.same_structure(G.T, problem.GT):
+    if not problem.same_structure(problem.transpose(G), problem.GT):
       raise ValueError("G nonzeros mismatch")
-    problem.GT = G.T
+    problem.GT = problem.transpose(G)
     update_options |= KKTUpdateOptions.KKT_UPDATE_G
 
   if c is not None:

@@ -8,9 +8,10 @@ and ``build_solver`` are the package's own.
 """
 
 from ..backend import Backend
-from ..sparse import SparseProblem, SparseRuizEquilibration
+from .data import MultistageProblem
 from .kkt import MultistageKKT
+from .preconditioner import MultistageRuizEquilibration
 
-SPARSE_MULTISTAGE = Backend("sparse_multistage", SparseProblem, SparseRuizEquilibration, MultistageKKT)
+SPARSE_MULTISTAGE = Backend("sparse_multistage", MultistageProblem, MultistageRuizEquilibration, MultistageKKT)
 
-__all__ = ["SPARSE_MULTISTAGE", "MultistageKKT"]
+__all__ = ["SPARSE_MULTISTAGE", "MultistageKKT", "MultistageProblem", "MultistageRuizEquilibration"]

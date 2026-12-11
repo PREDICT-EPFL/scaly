@@ -80,6 +80,11 @@ class Problem:
     """PIQP's ``P.triangularView<Upper>()``, as the backend stores it."""
     raise NotImplementedError
 
+  @staticmethod
+  def transpose(M: sc.Expr) -> sc.Expr:
+    """``M`` transposed, as ``AT`` and ``GT`` store it."""
+    return M.T
+
   def same_structure(self, new: sc.Expr, old: sc.Expr) -> bool:
     """Whether an update's matrix ``new`` fits where ``old`` is stored: PIQP's sparse update refuses a different pattern."""
     raise NotImplementedError
