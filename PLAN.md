@@ -21,8 +21,40 @@ on #624's compiler (Range IR, the default once it lands) by putting its `src` fi
    "index tables that do not grow with the horizon"): `multistage/periodic.py` (the old
    `EntryLoop`), `multistage/preconditioner.py`, `multistage/data.py`, `scatter_blocks` and
    `transpose_by_stages` in `multistage/utils.py`, and the `Problem.transpose` hook.
-5. **Measure** (to do): old package, port on main, branch, at N = 20 and 76, sequentially. Then the
-   padding cost, and state forwarding and branch duplication apart from outlining.
+5. **Measure** (done): `measurements.jsonl` (C and generation of setup + solve + update),
+   `padding.txt` and `padding_c.jsonl` (padding), `branches.txt` (forwarding and duplicated
+   branches), one build per process, run one after another.
+
+## Results
+
+C of setup + solve + update on the oscillating masses (2 masses), generation in parentheses:
+
+| compiler | N | branch | port | old package |
+|---|---|---|---|---|
+| #624 | 20 | 877 kB (18.5 s) | 1,461 kB (33.2 s) | 801 kB (17.7 s) |
+| #624 | 76 | 787 kB (17.5 s) | 1,637 kB (34.8 s) | 769 kB (14.9 s) |
+| main | 20 | 1,484 kB (19.6 s) | 2,468 kB (29.6 s) | 699 kB (12.7 s) |
+| main | 76 | 1,243 kB (26.3 s) | 2,086 kB (38.4 s) | 684 kB (15.4 s) |
+
+- The branch beats the port at both horizons on both compilers, by 40 to 52% of C on #624 and
+  about half the generation time. Against the old package on #624 it is 9% larger at N = 20 and 2%
+  at N = 76.
+- Largest index table: 60 / 100 / 60 (setup / solve / update) at both horizons; the port's setup
+  and update reach 1,616 at N = 20 and 6,096 at N = 76.
+- **Padding.** It pads two of the four problems checked. On the chain mass (N = 15), stage 0's
+  `B` grows from 4 to 5 rows, +70 multiply-adds on that stage's 338 (21% of one stage of 14), for
+  2 kernels instead of 3. That saves 45 kB of C (1,589 to 1,544 kB). The irregular banded problem
+  pads one 1-row `B` (+7 multiply-adds) for 4 kernels instead of 5. The oscillating masses and
+  `mpc_qp` pad nothing.
+- **State forwarding.** Each early return's `_yes` arm only forwards the carry. On main's compiler
+  the port's `first_factorization_yes` is 394 kB because the compiler unrolls each forwarded field
+  entry by entry, 4,170 copies, the inlined factor's blocks first; the branch's is 35 kB of
+  loops, like the port's other two `_yes` arms. On #624 the forwarding arms total 50 kB on both:
+  the unrolling is gone, and the gap is in the computing arms (235 kB on the branch, 700 kB on
+  the port).
+- **Duplicated branches.** Main's compiler emits one copy of a function per call site. The copies
+  beyond the first are 350 kB on the port (`refine_step` x3 alone 175 kB) and 57 kB on the branch.
+  On #624 the arms are inlined, so the duplication shows only in the computing arms' sizes.
 
 ## Decisions
 

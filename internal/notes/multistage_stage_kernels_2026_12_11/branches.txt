@@ -1,0 +1,40 @@
+### branch, main's compiler, oscillating masses N = 20
+C: 1176170 bytes
+forwarding functions: 106277 bytes {'first_factorization_yes_44_raw': 35433, 'numerics_yes_47_raw': 35422, 'returned_yes_48_raw': 35422}
+copies beyond the first: 56823 bytes
+     22128 solve_refine x3
+     12096 refine_step x3
+     10604 factor_inplace x2
+      5986 solve_check_finite x3
+      3110 not_refined x3
+      2899 not_factorized x2
+
+### port, main's compiler, oscillating masses N = 20
+C: 2630638 bytes
+forwarding functions: 466791 bytes {'first_factorization_yes_5_raw': 393777, 'numerics_yes_8_raw': 36507, 'returned_yes_9_raw': 36507}
+copies beyond the first: 349722 bytes
+    174774 refine_step x3
+    104841 solve_refine x3
+     28447 factor_inplace x2
+      8392 solve_backward_run_1_6_6x6_6_4x6_tbe502e x6
+      8048 factor_kkt_run_0_s_b_6x6_f64_6x6_f64_4x6_f64_t622494 x2
+      8020 solve_forward_run_1_6_6x6_6_4x6_tbe502e x6
+      6208 solve_check_finite x3
+      3765 factor_kkt_run_1_s_b_6x6_f64_6x6_f64_4x6_f64_t622494 x2
+
+### branch, #624's compiler, oscillating masses N = 20
+C: 697632 bytes
+copies beyond the first: 0 bytes
+inlined arms: computing 235241 bytes (an arm inside another counted once), forwarding 50006 bytes
+  line 617: if 70767, else 15933
+  line 2610: if 164474, else 20393
+  line 3025: if 124707, else 13680
+
+### port, #624's compiler, oscillating masses N = 20
+C: 1213795 bytes
+copies beyond the first: 0 bytes
+inlined arms: computing 700368 bytes (an arm inside another counted once), forwarding 51220 bytes
+  line 1447: if 210378, else 15931
+  line 5768: if 489990, else 21531
+  line 6744: if 412458, else 13758
+

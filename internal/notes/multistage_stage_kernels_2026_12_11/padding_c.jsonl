@@ -1,0 +1,2 @@
+{"mode": "pad", "setup_bytes": 172164, "solve_bytes": 1174862, "update_bytes": 196873, "total_bytes": 1543899, "seconds": 16.1}
+{"mode": "nopad", "setup_bytes": 172392, "solve_bytes": 1219509, "update_bytes": 197273, "total_bytes": 1589174, "seconds": 17.1}
