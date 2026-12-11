@@ -93,8 +93,7 @@ C of setup + solve + update on the oscillating masses (2 masses), generation in 
   could share a larger kernel, at the flops of the larger block.
 - **Setup and update tables on the chain mass.** `solve` carries no index table at any horizon,
   which is what the issue pins. `setup` and `update` keep two tables of `n + p + m + 1` entries
-  (140 at N = 15, 365 at N = 40): Range IR lowers each short scatter-max of the Ruiz column
-  maxima, the stages before and after the loop, as a segment reduction whose row pointers span
-  the whole target. Writing each cluster into its own slice broke the fusion of the loop's
-  scatter and made the tables larger (1,820 at N = 40). The fix belongs to the scatter's
-  lowering in `passes/range`; a follow-up issue. `tables.py` in the notes reproduces it.
+  (140 at N = 15, 365 at N = 40), traced to the Ruiz column maxima. The cause is not confirmed:
+  a short scatter-max alone, or two chained, emit no table larger than the scatter. Writing each
+  cluster into its own slice broke the fusion of the loop's scatter and made the tables larger
+  (1,820 at N = 40). Follow-up issue drafted in `followup_issue.md`; `tables.py` reproduces it.

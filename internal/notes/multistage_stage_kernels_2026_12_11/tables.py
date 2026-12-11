@@ -3,9 +3,8 @@
     uv run internal/notes/multistage_stage_kernels_2026_12_11/tables.py 15 40 80
 
 ``solve`` carries no index table at any horizon. ``setup`` and ``update`` keep two tables of
-``n + p + m + 1`` entries: Range IR lowers each short scatter-max of the Ruiz column maxima (the
-first and last stages, outside the loop over the stages) as a segment reduction over the whole
-target, whose row pointers span every column.
+``n + p + m + 1`` entries, traced to the Ruiz column maxima; ``followup_issue.md`` says what is known
+of the cause.
 """
 
 import importlib.util
