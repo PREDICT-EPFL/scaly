@@ -93,33 +93,62 @@ class Placement(NamedTuple):
 
 @dataclass(frozen=True)
 class BlockLayout:
-  """The blocks of the condensed KKT matrix and the runs of its stages, shared by every container of one `MultistageKKT`.
+  """Runs of the stages of the condensed KKT matrix, and the coupling ``o`` each run's blocks are stored with.
 
   ``runs`` covers the stages ``0 … N-2`` in order, each run the ``range`` of its stages. For T5,
-  ``(range(0, 1), range(1, 4), range(4, 5))``.
+  ``(range(0, 1), range(1, 4), range(4, 5))``. A `MultistageKKT` has two: the runs every
+  container shares, from `of`, and the coarser runs of the factorization, from `of_factor`.
   """
 
   block_info: tuple[BlockInfo, ...]
   runs: tuple[range, ...]
+  # the rows of each run's B blocks: the stages' own off_diag_size, or the padded one of `of_factor`
+  couplings: tuple[int, ...]
 
   @classmethod
-  def of(cls, block_info: tuple[BlockInfo, ...], patterns: Sequence[BlockPattern], block_row_sizes: Sequence[tuple[int, ...]]) -> BlockLayout:
-    """The layout whose runs keep every stage's sizes, every container's blocks and every `BlockMat`'s rows equal along each run."""
+  def of(cls, block_info: tuple[BlockInfo, ...], patterns: Sequence[BlockPattern], block_row_sizes: Sequence[tuple[int, ...]], factor: BlockLayout) -> BlockLayout:
+    """The layout whose runs keep every stage's sizes, every container's blocks and every `BlockMat`'s rows equal along each run, each run within one run of ``factor``."""
     stages = block_info[:-1]
+    factor_run = [r for r, run in enumerate(factor.runs) for _ in run]
     signatures = [
-      (b.diag_size, b.off_diag_size, *(p.stage_signature(i) for p in patterns), *(sizes[i] for sizes in block_row_sizes))
+      (b.diag_size, b.off_diag_size, factor_run[i], *(p.stage_signature(i) for p in patterns), *(sizes[i] for sizes in block_row_sizes))
       for i, b in enumerate(stages)
     ]
-    return cls(block_info, cut_runs(signatures))
+    runs = cut_runs(signatures)
+    return cls(block_info, runs, tuple(block_info[run[0]].off_diag_size for run in runs))
+
+  @classmethod
+  def of_factor(cls, block_info: tuple[BlockInfo, ...], kkt_fac: BlockPattern) -> BlockLayout:
+    """The runs of the factorization: stretches of consecutive stages with the same ``diag_size`` and the same arrow block in ``kkt_fac``, ``B`` padded to the run's largest coupling.
+
+    A stage whose ``B_i`` couples to fewer rows than the others of its run holds zero rows in the
+    rest, which factor to zero. The padding reaches into the next stage, so a run's last stage
+    keeps its own coupling, as a run of its own, when the next stage has fewer variables than the
+    padded coupling. A stage without ``B_i`` counts as coupling to no rows.
+    """
+    stages = block_info[:-1]
+    coupling = [b.off_diag_size if i < len(kkt_fac.B) and kkt_fac.B[i] else 0 for i, b in enumerate(stages)]
+    runs: list[range] = []
+    couplings: list[int] = []
+    for run in cut_runs([(b.diag_size, kkt_fac.E[i]) for i, b in enumerate(stages)]):
+      o = max(coupling[i] for i in run)
+      last = run[-1]
+      next_size = stages[last + 1].diag_size if last + 1 < len(stages) else 0
+      if len(run) > 1 and o > next_size:
+        runs += [run[:-1], run[-1:]]
+        couplings += [max(coupling[i] for i in run[:-1]), coupling[last]]
+      else:
+        runs.append(run)
+        couplings.append(o)
+    return cls(block_info, tuple(runs), tuple(couplings))
 
   @property
   def arrow_width(self) -> int:
     return self.block_info[-1].diag_size
 
   def sizes(self, stages: range) -> tuple[int, int]:
-    """The ``diag_size`` and ``off_diag_size`` every stage of the run ``stages`` shares."""
-    block = self.block_info[stages[0]]
-    return block.diag_size, block.off_diag_size
+    """The ``diag_size`` every stage of the run ``stages`` shares, and the coupling its ``B`` blocks are stored with."""
+    return self.block_info[stages[0]].diag_size, self.couplings[self.runs.index(stages)]
 
 
 # The containers. Each field holds one array per run, ``array[t]`` the block of the run's stage

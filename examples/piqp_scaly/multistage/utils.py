@@ -8,7 +8,7 @@ import numpy as np
 
 import scaly as sc
 
-from ..utils import index
+from .periodic import EntryLoop, Read
 
 if TYPE_CHECKING:
   from .block_structure import Placement
@@ -39,9 +39,11 @@ def scatter_blocks(values: sc.Expr, placements: tuple[Placement, ...], kind: str
   if not all(present):
     raise ValueError(f"the layout's run {stages} holds {kind} blocks both with and without entries")
   # array[t] is the block of stage stages[t], so entry (row, col) of it is at t * rows * cols + row * cols + col
-  positions = [t * rows * cols + row * cols + col for t, entries in enumerate(blocks) for _, row, col in entries]
-  ks = [k for entries in blocks for k, _, _ in entries]
-  return sc.scatter(sc.const(np.zeros((len(stages), rows, cols))), index(positions), sc.gather(values, index(ks)), combine="set")
+  positions = np.array([t * rows * cols + row * cols + col for t, entries in enumerate(blocks) for _, row, col in entries], dtype=np.int64)
+  ks = np.array([k for entries in blocks for k, _, _ in entries], dtype=np.int64)
+  # the entries repeat stage after stage, so the scatter runs by stages with `EntryLoop`
+  flat = EntryLoop([Read(values, ks)], len(ks), positions).scatter(sc.const(np.zeros(len(stages) * rows * cols)), lambda v: v, "set")
+  return flat.reshape((len(stages), rows, cols))
 
 
 def product(X: sc.Expr | None, Y: sc.Expr | None) -> sc.Expr | None:

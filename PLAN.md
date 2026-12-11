@@ -11,16 +11,19 @@ on #624's compiler (Range IR, the default once it lands) by putting its `src` fi
 1. **Tests** (done): oscillating masses in `benchmark_problems.py`; padding, sharing,
    oscillating-masses solve and update tests in `tests/integration/test_piqp_multistage.py`; the
    restored horizon test in `tests/passes/range/test_index_map.py`.
-2. **Outline the factorization, the solve and the products** (in progress): `Kernel` in
+2. **Outline the factorization, the solve and the products** (done): `Kernel` in
    `piqp_scaly/utils.py`. `MultistageKKT.update_scalings_and_factor`, `solve`, `eval_P_x`,
    `eval_A_xn_and_AT_xt` and `eval_G_xn_and_GT_xt` each become one named Function that every call
    site calls. Serves: the C and generation examples.
-3. **Factorization runs with padding, steps shared by signature** (to do): `block_structure.py`,
+3. **Factorization runs with padding, steps shared by signature** (done): `block_structure.py`,
    `multistage/kkt.py`, `multistage/utils.py`. `kkt_fac` lives on its own runs, cut only on what the
    factorization reads. Serves: Pin 2 and the C example.
-4. **Index tables of setup and update** (to decide after part 3): the Ruiz equilibration, the
-   transposes and the block assembly read tables as long as the matrices.
-5. **Measure**: old package, port on main, branch, at N = 20 and 76, sequentially. Then report the
+4. **Index tables of setup and update** (done; added by the thread, it serves the goal's
+   "index tables that do not grow with the horizon"): `multistage/periodic.py` (the old
+   `EntryLoop`), `multistage/preconditioner.py`, `multistage/data.py`, a `Problem.transpose` hook
+   in `data.py`, `setup.py` and `update.py`, and `scatter_blocks` in `multistage/utils.py`. The
+   horizon test checks setup and update too.
+5. **Measure** (to do): old package, port on main, branch, at N = 20 and 76, sequentially. Then report the
    padding cost and the breakdown of `solve`.
 
 ## Decisions
@@ -49,4 +52,18 @@ on #624's compiler (Range IR, the default once it lands) by putting its `src` fi
 
 ## Left out
 
-(none yet)
+- **Setup and update tables on the chain mass.** `solve` carries no index table at any horizon,
+  which is what the issue pins. `setup` and `update` keep two tables of `n + p + m + 1` entries
+  (140 at N = 15, 365 at N = 40): Range IR lowers each short scatter-max of the Ruiz column
+  maxima, the stages before and after the loop, as a segment reduction whose row pointers span
+  the whole target. Writing each cluster into its own slice broke the fusion of the loop's
+  scatter and made the tables larger (1,820 at N = 40). The fix belongs to the scatter's
+  lowering in `passes/range`, part of the Range IR sequence; to raise as a follow-up issue.
+  `internal/notes/multistage_stage_kernels_2026_12_11/tables.py` reproduces it.
+
+## Decisions, continued
+
+- **Periodic loops attach by subclasses and one hook.** `MultistageProblem` and
+  `MultistageRuizEquilibration` subclass the sparse ones. `Problem.transpose` is a new hook, `M.T`
+  by default, because setup and update transposed inline. The alternative was hooks inside
+  `SparseRuizEquilibration`, which would put the stage logic into the sparse backend.

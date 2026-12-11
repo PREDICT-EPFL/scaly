@@ -124,7 +124,7 @@ def oscillating_masses(horizon: int, masses: int = 2, seed: int = 0) -> QP:
   R = np.diag(rng.uniform(0, 10, nu))
   band = -2 * np.eye(nu) + np.eye(nu, k=1) + np.eye(nu, k=-1)
   Ac = np.block([[np.zeros((nu, nu)), np.eye(nu)], [band, np.zeros((nu, nu))]])
-  Ad = linalg.expm(Ac * dt)
+  Ad: np.ndarray = linalg.expm(np.asarray(Ac * dt, dtype=np.float64))
   Bd = np.linalg.solve(Ac, Ad - np.eye(nx)) @ np.vstack([np.zeros((nu, nu)), np.eye(nu)])
   x_max, u_max = 2.0, 5.0
   x0 = np.clip(rng.standard_normal(nx), -0.9 * x_max, 0.9 * x_max)
