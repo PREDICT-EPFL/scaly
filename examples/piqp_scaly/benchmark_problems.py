@@ -1,11 +1,11 @@
-"""Random multistage QPs: a linear MPC problem written stage after stage, with optional parameters shared by every stage."""
+"""Random multistage QPs: a linear MPC problem written stage after stage, with optional parameters shared by every stage, and the oscillating masses of the QOCO paper."""
 
 from __future__ import annotations
 
 from typing import NamedTuple
 
 import numpy as np
-from scipy import sparse
+from scipy import linalg, sparse
 
 
 class QP(NamedTuple):
@@ -104,6 +104,51 @@ def banded_qp(n: int, bandwidth: int, density: float, n_global: int = 0, seed: i
     G=sparse.csc_array((0, n)),
     h_l=np.zeros(0),
     h_u=np.zeros(0),
+    x_l=np.full(n, -np.inf),
+    x_u=np.full(n, np.inf),
+  )
+
+
+def oscillating_masses(horizon: int, masses: int = 2, seed: int = 0) -> QP:
+  """The oscillating masses of the QOCO paper (``qoco-benchmarks/problems/oscillating_masses.py``) as a QP: ``masses`` masses on springs, driven by one force each.
+
+  The variables are ordered ``x_0, u_0, x_1, ..., x_N``, with ``2 masses`` states and ``masses``
+  inputs per stage. The cost is ``sum_k x_k^T Q x_k + u_k^T R u_k + x_N^T Q x_N``, so
+  ``P = 2 blkdiag(Q, R, ..., Q)``, with ``Q`` and ``R`` diagonal and random in ``[0, 10)``. The
+  equalities fix ``x_0`` and step the dynamics, discretized exactly over ``dt = 0.25``, and the
+  inequalities are the two-sided rows ``|x_k| <= 2`` and ``|u_k| <= 5`` for ``k < N``.
+  """
+  rng = np.random.default_rng(seed)
+  nx, nu, dt = 2 * masses, masses, 0.25
+  Q = np.diag(rng.uniform(0, 10, nx))
+  R = np.diag(rng.uniform(0, 10, nu))
+  band = -2 * np.eye(nu) + np.eye(nu, k=1) + np.eye(nu, k=-1)
+  Ac = np.block([[np.zeros((nu, nu)), np.eye(nu)], [band, np.zeros((nu, nu))]])
+  Ad = linalg.expm(Ac * dt)
+  Bd = np.linalg.solve(Ac, Ad - np.eye(nx)) @ np.vstack([np.zeros((nu, nu)), np.eye(nu)])
+  x_max, u_max = 2.0, 5.0
+  x0 = np.clip(rng.standard_normal(nx), -0.9 * x_max, 0.9 * x_max)
+
+  nz = nx + nu
+  n = horizon * nz + nx
+  P = 2 * sparse.block_diag([sparse.coo_array(B) for B in [*([Q, R] * horizon), Q]], format="csc")
+  A = sparse.lil_array((nx * (horizon + 1), n))
+  A[:nx, :nx] = np.eye(nx)
+  for k in range(horizon):
+    rows = slice(nx * (k + 1), nx * (k + 2))
+    A[rows, k * nz : k * nz + nx] = Ad
+    A[rows, k * nz + nx : (k + 1) * nz] = Bd
+    A[rows, (k + 1) * nz : (k + 1) * nz + nx] = -np.eye(nx)
+  G = sparse.eye_array(horizon * nz, n, format="csc")
+  limits = np.tile(np.concatenate([np.full(nx, x_max), np.full(nu, u_max)]), horizon)
+  return QP(
+    P=sparse.csc_array(P),
+    c=np.zeros(n),
+    A=sparse.csc_array(A),
+    b=np.concatenate([x0, np.zeros(nx * horizon)]),
+    G=G,
+    h_l=-limits,
+    h_u=limits,
     x_l=np.full(n, -np.inf),
     x_u=np.full(n, np.inf),
   )
