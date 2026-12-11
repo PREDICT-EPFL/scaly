@@ -17,7 +17,7 @@ import numpy as np
 
 import scaly as sc
 
-from .utils import INF, index, unset, zeros
+from .utils import INF, index, transpose, unset, zeros
 from .variables import BasicVariables, Variables
 
 
@@ -75,15 +75,13 @@ class Problem:
     """A ``rows x cols`` matrix, as ``resize`` leaves it."""
     raise NotImplementedError
 
+  # how setup and update store A and G transposed in AT and GT
+  transpose = staticmethod(transpose)
+
   @staticmethod
   def upper_triangular(P: sc.Expr) -> sc.Expr:
     """PIQP's ``P.triangularView<Upper>()``, as the backend stores it."""
     raise NotImplementedError
-
-  @staticmethod
-  def transpose(M: sc.Expr) -> sc.Expr:
-    """``M`` transposed, as ``AT`` and ``GT`` store it."""
-    return M.T
 
   def same_structure(self, new: sc.Expr, old: sc.Expr) -> bool:
     """Whether an update's matrix ``new`` fits where ``old`` is stored: PIQP's sparse update refuses a different pattern."""

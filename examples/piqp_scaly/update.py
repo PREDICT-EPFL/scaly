@@ -74,16 +74,20 @@ def update(
     problem.P_utri = P_utri
     update_options |= KKTUpdateOptions.KKT_UPDATE_P
 
+  # AT and GT keep the pattern setup gave them: the new values of A and G are written into it, in
+  # the order of AT's entries, as PIQP's transpose_no_allocation does
   if A is not None:
-    if not problem.same_structure(problem.transpose(A), problem.AT):
+    AT = problem.transpose(A)
+    if not problem.same_structure(AT, problem.AT):
       raise ValueError("A nonzeros mismatch")
-    problem.AT = problem.transpose(A)
+    problem.AT = AT
     update_options |= KKTUpdateOptions.KKT_UPDATE_A
 
   if G is not None:
-    if not problem.same_structure(problem.transpose(G), problem.GT):
+    GT = problem.transpose(G)
+    if not problem.same_structure(GT, problem.GT):
       raise ValueError("G nonzeros mismatch")
-    problem.GT = problem.transpose(G)
+    problem.GT = GT
     update_options |= KKTUpdateOptions.KKT_UPDATE_G
 
   if c is not None:

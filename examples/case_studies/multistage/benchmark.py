@@ -286,7 +286,7 @@ def stage_record(M: int, N: int, work: Path) -> dict[str, Any]:
   q = problem(M, N)
   kkt = _analysis(q)
   *stages, corner = kkt.block_info
-  runs = kkt.layout.runs
+  runs = kkt.layout.segments
   longest = runs[max(range(len(runs)), key=lambda i: len(runs[i]))]
   d, o = stages[longest[0]].diag_size, stages[longest[0]].off_diag_size
   out: dict[str, Any] = {

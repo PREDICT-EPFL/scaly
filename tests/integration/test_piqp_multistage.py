@@ -15,6 +15,8 @@ from tests.integration.test_piqp_sparse import EXAMPLES, assert_same_result, bui
 multistage = importlib.import_module("piqp_scaly.multistage")
 benchmark_problems = importlib.import_module("piqp_scaly.benchmark_problems")
 extract_arrow_structure = importlib.import_module("piqp_scaly.multistage.multistage_kkt").extract_arrow_structure
+block_structure = importlib.import_module("piqp_scaly.multistage.block_structure")
+StageKernels = importlib.import_module("piqp_scaly.multistage.stage_kernels").StageKernels
 mpc_qp, banded_qp, oscillating_masses = benchmark_problems.mpc_qp, benchmark_problems.banded_qp, benchmark_problems.oscillating_masses
 MultistageKKT, SPARSE_MULTISTAGE = multistage.MultistageKKT, multistage.SPARSE_MULTISTAGE
 Settings, Status = piqp_scaly.Settings, piqp_scaly.Status
@@ -129,31 +131,39 @@ def _layout_of(P, A, G):
   return MultistageKKT(data)
 
 
-def test_stages_alike_share_one_run():
-  """Chain mass: the first two stages and the last differ from the others, and the eleven alike between them are one run, one ``sc.scan`` in each pass."""
-  assert _layout_of(*_chain_mass(2, 15)).layout.runs == (range(0, 1), range(1, 2), range(2, 13), range(13, 14))
+def test_stages_alike_share_one_segment():
+  """Chain mass: the first two stages and the last differ from the others, and the eleven alike between them are one segment, stored as one array."""
+  assert _layout_of(*_chain_mass(2, 15)).layout.segments == (range(0, 1), range(1, 2), range(2, 13), range(13, 14))
 
 
-def test_a_stage_that_couples_to_fewer_rows_joins_the_factorization_run_padded():
-  """Chain mass: stage 0 couples to 4 rows of stage 1, the others to 5. Its ``B_0`` padded with a zero row, it factors in the run of the others."""
+def _covered(kernels) -> list[tuple[range, ...]]:
+  return [kernel.stages for kernel in kernels.kernels]
+
+
+def test_a_stage_that_couples_to_fewer_rows_shares_the_kernel_of_the_others_padded():
+  """Chain mass: stage 0 couples to 4 rows of stage 1, the others to 5. With ``B_0`` padded by a zero row, one kernel covers stages 0 to 12."""
   kkt = _layout_of(*_chain_mass(2, 15))
   assert [b.off_diag_size for b in kkt.block_info[:3]] == [4, 5, 5]
-  factor = kkt.factor_layout
-  assert factor.runs == (range(0, 13), range(13, 14))
-  assert factor.sizes(range(0, 13)) == (5, 5)
+  kernels = kkt.stage_kernels
+  assert _covered(kernels) == [(range(0, 13),), (range(13, 14),)]
+  assert (kernels.kernels[0].d, kernels.kernels[0].o) == (5, 5)
 
 
 def test_stages_apart_share_one_kernel():
-  """Irregular blocks: stage 0 and stages 3 and 4 have the same blocks with stages of other sizes between them, and their loops call one step of the factorization and of each substitution."""
+  """Irregular blocks: stage 0 and stages 3 and 4 have the same blocks with stages of other sizes between them, and one kernel covers both, its steps called from both loops."""
   qp = banded_qp(16, 2, 0.3, 0, seed=2)
-  kkt = _layout_of(qp.P, qp.A, qp.G)
-  runs = kkt.factor_layout.runs
-  first, apart = runs.index(range(0, 1)), runs.index(range(3, 5))
-  assert first + 1 < apart
-  steps = kkt.stage_kernels()
-  for kind in ("factor", "forward", "backward"):
-    assert steps[kind][first] is steps[kind][apart], kind
-  assert len({id(step) for step in steps["factor"]}) < len(runs)
+  kernels = _layout_of(qp.P, qp.A, qp.G).stage_kernels
+  assert (range(0, 1), range(3, 5)) in _covered(kernels)
+  assert len(kernels.kernels) < len(kernels.loops)
+
+
+def test_a_stage_apart_pads_its_coupling_to_share_a_kernel():
+  """Stages 0 and 2 are 2 wide, with stage 1, 3 wide, between them, and couple to 2 and 1 rows of the next stage. The stage after 2 has 2 variables, so its ``B`` is padded to 2 rows and it runs in stage 0's kernel."""
+  BlockInfo = block_structure.BlockInfo
+  block_info = (BlockInfo(0, 2, 2), BlockInfo(2, 3, 2), BlockInfo(5, 2, 1), BlockInfo(7, 2, 0), BlockInfo(9, 0, 0))
+  pattern = block_structure.BlockPattern(D=(True,) * 5, B=(True,) * 3, E=(False,) * 4)
+  kernels = StageKernels.of(block_info, pattern)
+  assert [(k.d, k.o, k.stages) for k in kernels.kernels] == [(2, 2, (range(0, 1), range(2, 3))), (3, 2, (range(1, 2),)), (2, 0, (range(3, 4),))]
 
 
 @pytest.mark.parametrize("name", BLOCK_PROBLEMS)
