@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import scaly as sc
 
+from .utils import unset
 from .variables import Variables
 
 
@@ -30,38 +31,38 @@ class Info:
   starts; before that it is ``None``.
   """
 
-  status: sc.Expr | None = None
-  iter: sc.Expr | None = None
-  rho: sc.Expr | None = None
-  delta: sc.Expr | None = None
-  mu: sc.Expr | None = None
-  sigma: sc.Expr | None = None
-  primal_step: sc.Expr | None = None
-  dual_step: sc.Expr | None = None
-  primal_res: sc.Expr | None = None
-  primal_res_rel: sc.Expr | None = None
-  dual_res: sc.Expr | None = None
-  dual_res_rel: sc.Expr | None = None
-  primal_res_reg: sc.Expr | None = None
-  primal_res_reg_rel: sc.Expr | None = None
-  dual_res_reg: sc.Expr | None = None
-  dual_res_reg_rel: sc.Expr | None = None
-  primal_prox_inf: sc.Expr | None = None
-  dual_prox_inf: sc.Expr | None = None
-  prev_primal_res: sc.Expr | None = None
-  prev_dual_res: sc.Expr | None = None
-  primal_obj: sc.Expr | None = None
-  dual_obj: sc.Expr | None = None
-  duality_gap: sc.Expr | None = None
-  duality_gap_rel: sc.Expr | None = None
-  factor_retries: sc.Expr | None = None
-  reg_limit: sc.Expr | None = None
-  no_primal_update: sc.Expr | None = None
-  no_dual_update: sc.Expr | None = None
+  status: sc.Expr = unset()
+  iter: sc.Expr = unset()
+  rho: sc.Expr = unset()
+  delta: sc.Expr = unset()
+  mu: sc.Expr = unset()
+  sigma: sc.Expr = unset()
+  primal_step: sc.Expr = unset()
+  dual_step: sc.Expr = unset()
+  primal_res: sc.Expr = unset()
+  primal_res_rel: sc.Expr = unset()
+  dual_res: sc.Expr = unset()
+  dual_res_rel: sc.Expr = unset()
+  primal_res_reg: sc.Expr = unset()
+  primal_res_reg_rel: sc.Expr = unset()
+  dual_res_reg: sc.Expr = unset()
+  dual_res_reg_rel: sc.Expr = unset()
+  primal_prox_inf: sc.Expr = unset()
+  dual_prox_inf: sc.Expr = unset()
+  prev_primal_res: sc.Expr = unset()
+  prev_dual_res: sc.Expr = unset()
+  primal_obj: sc.Expr = unset()
+  dual_obj: sc.Expr = unset()
+  duality_gap: sc.Expr = unset()
+  duality_gap_rel: sc.Expr = unset()
+  factor_retries: sc.Expr = unset()
+  reg_limit: sc.Expr = unset()
+  no_primal_update: sc.Expr = unset()
+  no_dual_update: sc.Expr = unset()
 
 
 @dataclass
 class Result(Variables):
   """PIQP's ``Result``: the primal and dual solution and the slacks (``Variables``), and the statistics."""
 
-  info: Info | None = None
+  info: Info = unset()

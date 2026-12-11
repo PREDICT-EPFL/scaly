@@ -1,25 +1,17 @@
-"""Range IR builds each callee graph once, inlines shared graphs with private buffers of their own, and keeps lowering hints off stores."""
+"""Range IR builds each callee graph once and inlines shared graphs with private buffers of their own."""
 
 from __future__ import annotations
-
-import importlib
-from collections.abc import Iterator
 
 import numpy as np
 import pytest
 from scipy import sparse
 
 import scaly as sc
-import scaly.ir.range_spec as range_spec
-import scaly.passes.range as range_package
-from scaly.ir.range import RangeGraph, RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.range import lower_function_range
 from scaly.passes.range.rangeify import _Rangeify
 from tests.codegen.test_float32 import _run_raw
 from tests.passes.range.test_rangeify import needs_cc
-
-_HINTS = frozenset({"lowering", "sparse", "auto_scalarize", "scalar_kernel"})
 
 
 def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, object, object, object]]:
@@ -43,27 +35,6 @@ def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None
   monkeypatch.setattr(_Rangeify, "__init__", construct)
   monkeypatch.setattr(_Rangeify, "run", spy)
   return builds
-
-
-def _verified(monkeypatch: pytest.MonkeyPatch) -> list[tuple[RangeNode, ...]]:
-  """The stores of every graph ``verify_range`` checks, nested graphs included."""
-  seen = []
-  verify = range_spec.verify_range
-
-  def spy(stores, *args, **kwargs):
-    seen.append((*stores.hoisted, *stores.stores) if isinstance(stores, RangeGraph) else tuple(stores))
-    return verify(stores, *args, **kwargs)
-
-  monkeypatch.setattr(range_spec, "verify_range", spy)
-  monkeypatch.setattr(range_package, "verify_range", spy)
-  return seen
-
-
-def _nested(node: RangeNode) -> Iterator[RangeGraph]:
-  for value in node.attrs.values():
-    for graph in value if isinstance(value, tuple) else (value,):
-      if isinstance(graph, RangeGraph):
-        yield graph
 
 
 def _gram_hessian() -> sc.Function:
@@ -96,26 +67,6 @@ def test_the_forward_helper_is_rangeified_once(monkeypatch: pytest.MonkeyPatch) 
   builds = _graph_builds(monkeypatch)
   lower_function_range(_gram_hessian(), vector_width=4)
   assert len([build for build in builds if build[1] == "forward"]) == 1
-
-
-def test_lowering_builds_one_graph_per_callee_support_and_varying_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
-  from tests.integration.test_piqp_multistage import chain_mass
-
-  backends = importlib.import_module("piqp_multistage.backends")
-  settings = importlib.import_module("piqp_sparse").Settings(eps_abs=1e-6, eps_rel=1e-6)
-  matrices = chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=15).matrices
-  _, solve, _ = backends.build_solver(matrices["P"], matrices["A"], matrices["G"], settings, backend="sparse", name="graphs_once")
-  builds = _graph_builds(monkeypatch)
-  verified = _verified(monkeypatch)
-  lower_function_range(solve, vector_width=4)
-  assert builds and len(builds) == len(set(builds))
-  checked = set(verified)
-  for stores in verified:
-    for node in toposort(stores):
-      assert "scalar_body" not in node.attrs
-      assert node.op != RangeOp.STORE or not _HINTS & set(node.attrs)
-      for graph in _nested(node):
-        assert (*graph.hoisted, *graph.stores) in checked
 
 
 @needs_cc

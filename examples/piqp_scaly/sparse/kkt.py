@@ -11,8 +11,8 @@ from scaly.linalg.symbolic import LDLSymbolic, Ordering
 
 from ..data import Problem
 from ..kkt import KKT, KKTUpdateOptions
-from ..utils import index, zeros
-from .utils import empty_sparse, upper_triangular
+from ..utils import index, unset, zeros
+from .utils import empty_sparse, pattern_of, upper_triangular
 
 
 class SparseKKT(KKT):
@@ -25,7 +25,8 @@ class SparseKKT(KKT):
   # the field tables of KKT: what the factorization writes, what solve reads, what only setup and
   # update write
   factor_fields = ("m_delta", "m_z_reg_inv", "GT_W_delta_inv_G", "LT", "D", "D_inv")
-  solve_fields = ("m_delta", "m_z_reg_inv", "LT", "D_inv")
+  # what solve reads, and P_strict_utri, which eval_P_x reads in the iterative refinement
+  solve_fields = ("m_delta", "m_z_reg_inv", "LT", "D_inv", "P_strict_utri")
 
   def param_fields(self, data: Problem) -> tuple[str, ...]:
     return ("AT_A", "P_strict_utri")
@@ -45,14 +46,14 @@ class SparseKKT(KKT):
   # - PKi: a_source[t] is the KKT entry that entry t of PKPt reads, the inverse of PIQP's PKi
   # - the symbolic factorization of PKPt: the elimination tree (parent) and the pattern of L
   #   (l_ptr, l_rows)
-  ldlt: LDLSymbolic | None
+  ldlt: LDLSymbolic
 
   # the numeric factorization of PKPt = L D L^T, in the permuted numbering: LT = L^T, unit upper
   # triangular, stored row by row, which is L column by column (PIQP's L_vals), and the diagonal
   # of D (PIQP's D)
-  LT: sc.Expr | None
-  D: sc.Expr | None
-  D_inv: sc.Expr | None  # 1 / D, so that each solve multiplies
+  LT: sc.Expr
+  D: sc.Expr
+  D_inv: sc.Expr  # 1 / D, so that each solve multiplies
 
   work_z: sc.Expr  # working variable
   rhs: sc.Expr  # stores the rhs and the solution
@@ -89,10 +90,10 @@ class SparseKKT(KKT):
     self.rhs = zeros(n_kkt)
     self.rhs_perm = zeros(n_kkt)
 
-    self.ldlt = None
-    self.LT = None
-    self.D = None
-    self.D_inv = None
+    self.ldlt = unset()
+    self.LT = unset()
+    self.D = unset()
+    self.D_inv = unset()
 
     self.init_workspace(data)
     self.KKT_pattern = self.create_kkt_matrix(data)
@@ -118,7 +119,7 @@ class SparseKKT(KKT):
     if data.m > 0:
       GT_G = upper_triangular(data.GT @ data.GT.T)
       W_delta_inv = 1.0 / (1.0 + self.m_delta)
-      self.GT_W_delta_inv_G = sc.pack(GT_G.values() * W_delta_inv, GT_G.type.pattern)
+      self.GT_W_delta_inv_G = sc.pack(GT_G.values() * W_delta_inv, pattern_of(GT_G))
     else:
       self.GT_W_delta_inv_G = empty_sparse(data.n, data.n)
 
@@ -133,7 +134,7 @@ class SparseKKT(KKT):
     n = data.n
     sources = (data.P_utri, self.AT_A, self.GT_W_delta_inv_G)
     patterns = [(np.arange(n), np.arange(n))]  # diagonal_rho
-    patterns += [(np.asarray(M.type.pattern.rows, dtype=np.int64), np.asarray(M.type.pattern.cols, dtype=np.int64)) for M in sources]
+    patterns += [(np.asarray(pattern_of(M).rows, dtype=np.int64), np.asarray(pattern_of(M).cols, dtype=np.int64)) for M in sources]
     assert all(np.all(rows <= cols) for rows, cols in patterns), "the KKT matrix is stored upper triangular"
 
     # one key per entry, row by row: Scaly's order for a sparse value
@@ -177,10 +178,10 @@ class SparseKKT(KKT):
 
     # update_GT_W_delta_inv_G: GT (W + delta)^-1 G, with (W + delta)^-1 = 1 / z_reg on each row of G
     if data.m > 0:
-      G_rows = np.asarray(data.GT.type.pattern.cols, dtype=np.int64)  # a column of GT is a row of G
-      GT_W = sc.pack(data.GT.values() * sc.gather(self.m_z_reg_inv, index(G_rows)), data.GT.type.pattern)
+      G_rows = np.asarray(pattern_of(data.GT).cols, dtype=np.int64)  # a column of GT is a row of G
+      GT_W = sc.pack(data.GT.values() * sc.gather(self.m_z_reg_inv, index(G_rows)), pattern_of(data.GT))
       GT_W_G = upper_triangular(GT_W @ data.GT.T)
-      assert GT_W_G.type.pattern.digest == self.GT_W_delta_inv_G.type.pattern.digest
+      assert pattern_of(GT_W_G).digest == pattern_of(self.GT_W_delta_inv_G).digest
       self.GT_W_delta_inv_G = GT_W_G
 
     # update_kkt_cost_scalings, update_kkt_equality_scalings and update_kkt_inequality_scaling:
@@ -236,11 +237,24 @@ class SparseKKT(KKT):
     """PIQP's ``eval_P_x``: ``alpha * P x``, with ``P`` from its upper triangle and the transpose of its strictly upper one."""
     return alpha * (data.P_utri @ x) + alpha * (self.P_strict_utri.T @ x)
 
+  def eval_A_xn_and_AT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """PIQP's ``eval_A_xn_and_AT_xt``: ``(alpha_n * A xn, alpha_t * AT xt)``."""
+    if data.p == 0:
+      return zeros(0), zeros(data.n)
+    return alpha_n * (data.AT.T @ xn), alpha_t * (data.AT @ xt)
+
+  def eval_G_xn_and_GT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """PIQP's ``eval_G_xn_and_GT_xt``: ``(alpha_n * G xn, alpha_t * GT xt)``."""
+    if data.m == 0:
+      return zeros(0), zeros(data.n)
+    return alpha_n * (data.GT.T @ xn), alpha_t * (data.GT @ xt)
+
   def update_P_strict_utri(self, data: Problem) -> None:
     """``P_strict_utri``: the entries of ``P_utri`` above the diagonal, picked out by positions found at generation."""
-    rows, cols = np.asarray(data.P_utri.type.pattern.rows), np.asarray(data.P_utri.type.pattern.cols)
+    P_pattern = pattern_of(data.P_utri)
+    rows, cols = np.asarray(P_pattern.rows), np.asarray(P_pattern.cols)
     strict = np.flatnonzero(rows < cols)
-    pattern, _ = sc.SparsityPattern(data.P_utri.shape, rows=tuple(rows[strict].tolist()), cols=tuple(cols[strict].tolist())).canonicalize()
+    pattern, _ = sc.SparsityPattern(P_pattern.shape, rows=tuple(rows[strict].tolist()), cols=tuple(cols[strict].tolist())).canonicalize()
     self.P_strict_utri = sc.pack(sc.gather(data.P_utri.values(), index(strict)), pattern)
 
   def update_data(self, data: Problem, options: KKTUpdateOptions) -> None:
@@ -270,7 +284,7 @@ class SparseKKT(KKT):
     if data.p == 0:
       return
     n = data.n
-    rows, cols = np.asarray(data.AT.type.pattern.rows), np.asarray(data.AT.type.pattern.cols)
+    rows, cols = np.asarray(pattern_of(data.AT).rows), np.asarray(pattern_of(data.AT).cols)
     left, right = [], []
     for k in range(data.p):
       in_col = np.flatnonzero(cols == k)  # the stored entries of column k of AT, row k of A
@@ -280,7 +294,7 @@ class SparseKKT(KKT):
       right.append(t[upper])
     left, right = np.concatenate(left), np.concatenate(right)
     # AT_A's pattern is row-major, so an entry's position is found from row * n + col
-    pattern = self.AT_A.type.pattern
+    pattern = pattern_of(self.AT_A)
     keys = np.asarray(pattern.rows, dtype=np.int64) * n + np.asarray(pattern.cols, dtype=np.int64)
     target = rows[left].astype(np.int64) * n + rows[right]
     position = np.searchsorted(keys, target)

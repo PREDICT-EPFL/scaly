@@ -75,7 +75,7 @@ class ChainMassScenarioProblem:
 
   @property
   def matrices(self) -> dict[str, Any]:
-    """The keyword arguments of ``piqp_sparse.SparseSolver.setup`` and ``piqp_dense.DenseSolver.setup``."""
+    """The matrices and vectors that ``piqp_scaly.build_solver`` and ``Solver.values`` take, by keyword."""
     n = self.P.shape[0]
     return {
       "P": sparse.csc_array(self.P),

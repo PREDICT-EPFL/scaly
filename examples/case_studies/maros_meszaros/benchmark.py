@@ -1,4 +1,4 @@
-"""Measure the generated PIQP example against PIQP on Maros–Mészáros problems and tabulate both in Markdown.
+"""Measure the sparse backend of ``examples/piqp_scaly`` against PIQP on Maros–Mészáros problems and tabulate both in Markdown.
 
     uv run examples/case_studies/maros_meszaros/benchmark.py [--sparse] [--jobs N] [--work DIR] [--core C] [--out FILE] [NAME ...]
 
@@ -9,15 +9,15 @@ three passes, each resumable: a problem whose result file exists is not run agai
    - The pattern of ``Psi = P + A^T A + G^T G`` (upper triangle), its AMD ordering as scaly's
      ``linalg.ldl`` computes it, PIQP's ``Eigen::AMDOrdering`` (``piqp_amd.cpp``, built against
      Eigen 3.4), and the nonzeros of ``L`` under each.
-   - The example's setup and solve Functions, exported with ``scaly.codegen.write_module`` with the
+   - The generated setup and solve Functions of ``piqp_scaly.build_solver``, exported with ``scaly.codegen.write_module`` with the
      recipe the JIT uses on this machine, compiled to objects with the JIT's flags and linked with
      ``driver.c``. Generation is ``write_module``'s time; the build is generation plus compilation.
      A build stops at ``GENERATE_S`` or ``COMPILE_S`` seconds, at ``MEMORY`` bytes, or when the C
      exceeds ``SOURCE_BYTES``; the table records why.
 2. Timing, one process at a time pinned to ``--core``: ``driver.c`` calls the generated setup and
    solve, with nothing but the generated C timed. PIQP, the ``scaly-piqp`` plugin's ``libpiqpc``
-   with ``kkt_solver = sparse_ldlt_cond`` (every constraint eliminated, as the example), runs
-   through ``piqp_sparse.reference`` and is timed by its own timers (``compute_timings``). Each
+   with ``kkt_solver = sparse_ldlt_cond`` (every constraint eliminated, as the sparse backend), runs
+   through ``piqp_scaly.reference`` and is timed by its own timers (``compute_timings``). Each
    takes the median over repeated calls, at least 3 and up to ``BUDGET_S`` seconds.
 3. Report: statuses, iterations, the residuals of both solutions computed here from the problem
    (primal, dual, duality gap, in the infinity norm), the objectives' relative difference, times,
@@ -52,6 +52,8 @@ MEMORY = 12 << 30  # address space per build; one build at a time (--jobs 1) on 
 SOURCE_BYTES = 256 << 20
 PIQP_S = 600
 BUDGET_S = 2.0
+# written into each build.json: a build without it came from an earlier version of this benchmark and is redone
+SOLVER = "piqp_scaly"
 
 
 def _limit_memory() -> None:
@@ -81,13 +83,18 @@ def _write(path: Path, value: Any) -> None:
 # Pass 1: ordering and build.
 
 
-def _psi(name: str) -> tuple[Any, Any, Any]:
-  from piqp_sparse.data import Structure
-  from piqp_sparse.kkt import KKT
+def _psi(name: str) -> tuple[dict[str, Any], dict[str, int], np.ndarray, np.ndarray]:
+  """The problem, its sizes, and the pattern of ``Psi = P + I + A^T A + G^T G``, upper triangle, as the sparse backend's KKT matrix."""
+  from scipy import sparse
 
   q = mm.load(name)
-  structure, *_ = Structure.from_matrices(q["P"], q["A"], q["G"])
-  return q, structure, KKT(structure)
+  n = q["P"].shape[0]
+  ones = lambda M: sparse.csc_array((np.ones(M.nnz), M.indices, M.indptr), shape=M.shape)  # noqa: E731
+  P, A, G = (ones(sparse.csc_array(q[k])) for k in ("P", "A", "G"))
+  upper = sparse.triu(P + P.T + sparse.eye_array(n) + A.T @ A + G.T @ G, format="coo")
+  order = np.lexsort((upper.row, upper.col))
+  sizes = {"n": n, "p": A.shape[0], "m": G.shape[0], "nnz_P": int(sparse.triu(q["P"]).nnz), "nnz_A": A.nnz, "nnz_G": G.nnz}
+  return q, sizes, upper.row[order].astype(np.int64), upper.col[order].astype(np.int64)
 
 
 def _nnz_l(n: int, rows: np.ndarray, cols: np.ndarray, perm: np.ndarray) -> int:
@@ -107,23 +114,26 @@ def order(name: str, out: Path) -> None:
   """nnz(Psi), and nnz(L) under scaly's AMD and under PIQP's."""
   from scaly import linalg
 
-  _, s, k = _psi(name)
-  rows, cols = k._upper
-  row: dict[str, Any] = {"n": s.n, "p": s.p, "m": s.m, "nnz_P": s.P.nnz, "nnz_A": s.A.nnz, "nnz_G": s.G.nnz, "nnz_psi": len(rows)}
+  import scaly as sc
+
+  _, sizes, rows, cols = _psi(name)
+  n = sizes["n"]
+  row: dict[str, Any] = sizes | {"nnz_psi": len(rows)}
   _write(out, row)
   # PIQP's ordering, from the upper triangle in CSC
   csc = np.lexsort((rows, cols))
-  colptr = np.searchsorted(cols[csc], np.arange(s.n + 1)).astype(np.int32)
-  payload = np.array([s.n, len(rows)], dtype=np.int32).tobytes() + colptr.tobytes() + rows[csc].astype(np.int32).tobytes()
+  colptr = np.searchsorted(cols[csc], np.arange(n + 1)).astype(np.int32)
+  payload = np.array([n, len(rows)], dtype=np.int32).tobytes() + colptr.tobytes() + rows[csc].astype(np.int32).tobytes()
   t = time.perf_counter()
   piqp_perm = np.frombuffer(subprocess.run([str(_piqp_amd())], input=payload, capture_output=True, check=True).stdout, dtype=np.int32)
   row["piqp_amd_s"] = round(time.perf_counter() - t, 3)
-  row["nnz_L_piqp_amd"] = _nnz_l(s.n, rows, cols, piqp_perm.astype(np.int64))
+  row["nnz_L_piqp_amd"] = _nnz_l(n, rows, cols, piqp_perm.astype(np.int64))
   _write(out, row)
   t = time.perf_counter()
-  perm = linalg.permutation(k.pattern, ordering="amd")
+  pattern, _ = sc.SparsityPattern((n, n), rows=tuple(rows.tolist()), cols=tuple(cols.tolist())).canonicalize()
+  perm = linalg.permutation(pattern, ordering="amd")
   row["scaly_amd_s"] = round(time.perf_counter() - t, 3)
-  row["nnz_L_scaly_amd"] = _nnz_l(s.n, rows, cols, np.asarray(perm, dtype=np.int64))
+  row["nnz_L_scaly_amd"] = _nnz_l(n, rows, cols, np.asarray(perm, dtype=np.int64))
   row["same_ordering"] = bool(np.array_equal(perm, piqp_perm))
   _write(out, row)
 
@@ -146,26 +156,20 @@ def _leaf_bytes(leaves: Any) -> list[int]:
 
 def build(name: str, work: Path) -> None:
   """Export, compile and link one problem's generated setup and solve; writes ``build.json``."""
-  from scipy import sparse
-
-  from piqp_sparse import Settings
-  from piqp_sparse import solver as solver_mod
-  from piqp_sparse.results import INFO_FIELDS
-  from piqp_sparse.variables import Variables
+  from piqp_scaly import SPARSE, Settings, build_solver
+  from piqp_scaly.build import INFO_FIELDS, SOLUTION_FIELDS
   from scaly.codegen import write_module
   from scaly.codegen.abi import c_ident
   from scaly.codegen.toolchain import find_c_compiler, native_recipe, no_gather_flags, vector_libm_flags
   from scaly.function.model import as_concrete
 
-  q, s, _ = _psi(name)
-  record: dict[str, Any] = {"stage": "generate"}
+  q = mm.load(name)
+  record: dict[str, Any] = {"stage": "generate", "solver": SOLVER}
   _write(work / "build.json", record)
-  n = s.n
-  _, P_values, A_values, G_values = type(s).from_matrices(q["P"], sparse.csc_array(q["A"]), sparse.csc_array(q["G"]))
-  vector = solver_mod._vector
-  raw = [P_values, vector(q["c"], n, 0.0, "c"), A_values, vector(q["b"], s.p, 0.0, "b"), G_values]
-  raw += [vector(q["h_l"], s.m, -np.inf, "h_l"), vector(q["h_u"], s.m, np.inf, "h_u"), vector(q["x_l"], n, -np.inf, "x_l"), vector(q["x_u"], n, np.inf, "x_u")]
-  setup_function, solve_function, _ = solver_mod.build_solver(q["P"], q["A"], q["G"], Settings())
+  bounds = {k: q[k] for k in ("h_l", "h_u", "x_l", "x_u")}
+  solver = build_solver(q["P"], q["A"], q["G"], **bounds, settings=Settings(), backend=SPARSE, name=f"piqp_sparse_{name}")
+  raw = mm._leaves(solver.values(**{k: q[k] for k in solver.inputs}))
+  setup_function, solve_function = solver.setup, solver.solve
   compiler = find_c_compiler()
   assert compiler is not None, "no C compiler"
   cc = compiler.command
@@ -188,7 +192,7 @@ def build(name: str, work: Path) -> None:
   setup, solve = (as_concrete(modules[p].fun) for p in ("setup", "solve"))
   assert _leaf_bytes(setup.outputs) == _leaf_bytes(solve.inputs), "the setup's outputs are not the solve's inputs"
   record["meta"] = {"inputs": _leaf_bytes(setup.inputs), "middle": _leaf_bytes(setup.outputs), "outputs": _leaf_bytes(solve.outputs)}
-  names = [*Variables._fields, "status", *INFO_FIELDS]
+  names = ["status", *SOLUTION_FIELDS, *INFO_FIELDS]
   assert len(names) == len(solve.outputs)
   record["outputs"] = [[name, e.type.dtype.numpy().str, int(e.type.storage_size)] for name, e in zip(names, solve.outputs, strict=True)]
   meta = [len(setup.inputs), *record["meta"]["inputs"], len(setup.outputs), *record["meta"]["middle"], len(solve.outputs), *record["meta"]["outputs"]]
@@ -223,7 +227,7 @@ def build(name: str, work: Path) -> None:
 
 def piqp(name: str, work: Path) -> None:
   """PIQP on one problem, timed by its own timers; writes ``piqp.json`` and ``piqp.npz``."""
-  from piqp_sparse import reference
+  from piqp_scaly import reference
 
   problem = mm.load(name)
   runs, start = [], time.perf_counter()
@@ -234,7 +238,14 @@ def piqp(name: str, work: Path) -> None:
   info = result.info
   _write(
     work / "piqp.json",
-    {"status": int(result.status), "iter": int(info["iter"]), "setup_us": setup_s * 1e6, "solve_us": solve_s * 1e6, "run_us": run_s * 1e6, "reps": len(runs)},
+    {
+      "status": int(result.status),
+      "iter": int(info["iter"]),
+      "setup_us": setup_s * 1e6,
+      "solve_us": solve_s * 1e6,
+      "run_us": run_s * 1e6,
+      "reps": len(runs),
+    },
   )
   np.savez(work / "piqp.npz", allow_pickle=False, **result.variables)
 
@@ -287,7 +298,8 @@ def _fmt(value: Any, kind: str = "g") -> str:
 
 def _status(code: int, scaly: bool = False) -> str:
   """The PIQP status name of a code, which the generated solver gives as a ``ScalySolveStatus`` code."""
-  from piqp_sparse.results import FROM_SCALY_STATUS, Status
+  from piqp_scaly.build import FROM_SCALY_STATUS
+  from piqp_scaly.results import Status
 
   from scaly import ScalySolveStatus
 
@@ -389,6 +401,11 @@ def main(argv: list[str]) -> None:
         o = _load(d / "order.json") or {}
         _write(d / "order.json", o | {"failure": f"ordering: {'out of memory or error' if code != 'timeout' else 'timeout'}", "same_ordering": None})
     b = _load(d / "build.json")
+    if b is not None and b.get("solver") != SOLVER:
+      # a stale record must not survive a rebuild that fails before writing its own
+      b = None
+      for stale in ("build.json", "timing.json"):
+        (d / stale).unlink(missing_ok=True)
     if b is None or b.get("stage") not in ("built", "source too large") and "failed" not in b.get("stage", ""):
       code = _child(["_build", name, str(d)], GENERATE_S + 2 * COMPILE_S, d / "log.txt")
       b = _load(d / "build.json") or {"stage": "generate"}
@@ -405,7 +422,9 @@ def main(argv: list[str]) -> None:
     b = _load(d / "build.json")
     if b and b.get("stage") == "built" and not (d / "timing.json").exists():
       try:
-        run = subprocess.run(["taskset", "-c", str(core), str(d / "run"), str(d), str(BUDGET_S)], capture_output=True, text=True, timeout=PIQP_S, check=True)
+        run = subprocess.run(
+          ["taskset", "-c", str(core), str(d / "run"), str(d), str(BUDGET_S)], capture_output=True, text=True, timeout=PIQP_S, check=True
+        )
         _write(d / "timing.json", json.loads(run.stdout))
       except (subprocess.SubprocessError, json.JSONDecodeError) as error:
         _write(d / "timing.json", {"failure": str(error)[:200]})

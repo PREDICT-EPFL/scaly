@@ -22,6 +22,14 @@ I32 = sc.dtypes.int32
 I64 = sc.dtypes.int64
 
 
+def unset() -> Any:
+  """The default of a member that ``resize``, ``init`` or the solve sets before it is read, as PIQP sizes its members there.
+
+  It is ``None`` until then, typed as what the member will hold, so that no use needs a check for ``None``.
+  """
+  return None
+
+
 def const_bool(value: bool) -> sc.Expr:
   return sc.const(np.array(value), dtype=BOOL)
 
@@ -239,29 +247,30 @@ def loop(
   return carry.unpack(final)
 
 
-def declare(groups: tuple[dict[str, sc.Expr], ...]) -> tuple[Any, tuple[tuple[sc.Expr, ...], ...]]:
+def declare(groups: tuple[dict[str, sc.Expr], ...]) -> tuple[Any, tuple[Any, ...]]:
   """The ``sc.arg`` declarations of named values, one ``sc.group`` per dict, and the values in the same nesting.
 
   Each value is declared with its name and its own type. A sparse value crosses a loop or a
-  branch in row-major order, the order its values are stored in.
+  branch in row-major order, the order its values are stored in. A dict of more than eight values
+  nests, as `Layout` does, since ``sc.group`` takes at most eight parts.
   """
   args = sc.group(
     *(
-      sc.group(*(sc.arg(name, value.type, layout="csr" if value.type.pattern is not None else None) for name, value in group.items()))
+      _nest([sc.arg(name, value.type, layout="csr" if value.type.pattern is not None else None) for name, value in group.items()], sc.group)
       for group in groups
     )
   )
-  return args, tuple(tuple(group.values()) for group in groups)
+  return args, tuple(_nest(list(group.values()), lambda *parts: parts) for group in groups)
 
 
 def named(groups: list[list[str]], tree: Any) -> dict[str, sc.Expr]:
   """The values of a loop's or a branch's nested argument, by name: ``groups`` lists the names of each group."""
-  return {name: value for names, values in zip(groups, tree) for name, value in zip(names, values)}
+  return {name: value for names, values in zip(groups, tree) for name, value in zip(names, _flatten(values), strict=True)}
 
 
-def nested(groups: list[list[str]], values: dict[str, sc.Expr]) -> tuple[tuple[sc.Expr, ...], ...]:
+def nested(groups: list[list[str]], values: dict[str, sc.Expr]) -> tuple[Any, ...]:
   """Named values in the nesting of a loop's or a branch's argument: the inverse of ``named``."""
-  return tuple(tuple(values[name] for name in names) for names in groups)
+  return tuple(_nest([values[name] for name in names], lambda *parts: parts) for names in groups)
 
 
 def with_values(obj: Any, **values: sc.Expr) -> Any:

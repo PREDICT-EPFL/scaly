@@ -8,7 +8,7 @@ import scaly as sc
 
 from ..data import Problem
 from ..kkt import KKT, KKTUpdateOptions
-from ..utils import zeros
+from ..utils import unset, zeros
 from .utils import column, lower_triangular_product
 
 
@@ -38,7 +38,7 @@ class DenseKKT(KKT):
   # since every entry is stored: scaly.linalg.cholesky computes L from kkt_mat in one call.
   L: sc.Expr
 
-  AT_A: sc.Expr | None  # lower triangle of AT A
+  AT_A: sc.Expr  # lower triangle of AT A
   W_delta_inv_G: sc.Expr
   work_z: sc.Expr  # working variable
 
@@ -60,7 +60,7 @@ class DenseKKT(KKT):
     self.L = sc.const(np.zeros((n, n)))
 
     # only the lower triangle, the part the factorization reads. Without equalities PIQP leaves it unallocated.
-    self.AT_A = lower_triangular_product(data.AT, data.AT.T) if p > 0 else None
+    self.AT_A = lower_triangular_product(data.AT, data.AT.T) if p > 0 else unset()
 
   def update_data(self, data: Problem, options: KKTUpdateOptions) -> None:
     """PIQP's ``update_data``: ``AT_A`` again when ``A`` changed. The other matrices are read from ``data`` when the KKT matrix is built."""
@@ -111,6 +111,18 @@ class DenseKKT(KKT):
     """
     alpha_x = alpha * x
     return alpha * (data.P_utri @ x) + (data.P_utri.T @ alpha_x - sc.diag(data.P_utri) * alpha_x)
+
+  def eval_A_xn_and_AT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """PIQP's ``eval_A_xn_and_AT_xt``: ``(alpha_n * A xn, alpha_t * AT xt)``."""
+    if data.p == 0:
+      return zeros(0), zeros(data.n)
+    return alpha_n * (data.AT.T @ xn), alpha_t * (data.AT @ xt)
+
+  def eval_G_xn_and_GT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """PIQP's ``eval_G_xn_and_GT_xt``: ``(alpha_n * G xn, alpha_t * GT xt)``."""
+    if data.m == 0:
+      return zeros(0), zeros(data.n)
+    return alpha_n * (data.GT.T @ xn), alpha_t * (data.GT @ xt)
 
   def update_kkt(self, data: Problem, x_reg: sc.Expr) -> None:
     """PIQP's ``update_kkt``: the lower triangle of ``P + diag(x_reg) + 1/delta * AT A + GT W^-1 G``.

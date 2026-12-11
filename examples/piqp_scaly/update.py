@@ -97,6 +97,13 @@ def update(
   if h_u is not None:
     problem.set_h_u(h_u, np.arange(problem.m) if h_u_idx is None else h_u_idx)
   if h_l is not None or h_u is not None:
+    # The rows setup disabled hold the finite bounds -1 and 1. The bound not given goes back to the
+    # finite entries setup was given, so that disable_inf_constraints disables the same rows again
+    # and the bounds keep the finite entries the generated solve was built for.
+    if h_l is None:
+      problem.set_h_l(problem.h_l, problem.h_l_finite)
+    if h_u is None:
+      problem.set_h_u(problem.h_u, problem.h_u_finite)
     problem.disable_inf_constraints()
 
   if x_l is not None:

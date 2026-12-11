@@ -112,7 +112,9 @@ def build_solver(
     types |= {"A": matrix(A), "b": vector(A.shape[0])}
   if G is not None:
     types["G"] = matrix(G)
-  types |= {key: vector(G.shape[0] if key.startswith("h") else n) for key, bound in bounds.items() if bound is not None and (G is not None or key.startswith("x"))}
+  m = 0 if G is None else G.shape[0]
+  given = [key for key, bound in bounds.items() if bound is not None and (G is not None or key.startswith("x"))]
+  types |= {key: vector(m if key.startswith("h") else n) for key in given}
   inputs = tuple(key for key in RAW_INPUTS if key in types)
   update_inputs = tuple(key for key in inputs if key in update_parts)
   raw = Layout(inputs, tuple(types[key] for key in inputs))
@@ -125,7 +127,8 @@ def build_solver(
   traced: dict[str, Any] = {}
 
   def setup_body(tree: Any) -> Any:
-    objects = _objects(*setup_impl(**raw.unpack(tree), **idx, settings=settings, backend=backend))
+    given: dict[str, Any] = {**raw.unpack(tree), **idx}  # the values and the indexes of the finite bounds
+    objects = _objects(*setup_impl(**given, settings=settings, backend=backend))
     values = get_fields(objects, _state_fields(objects.problem, objects.kkt))
     traced.setdefault("state", Layout.of(values))
     traced.setdefault("problem", objects.problem)
@@ -153,9 +156,9 @@ def build_solver(
   @sc.function(state.tree(), raw_update.tree(), outputs=sc.group(sc.arg("error", sc.TensorType((), I32)), updated.tree()), name=f"{name}_update")
   def update(state_tree: Any, raw_tree: Any) -> Any:
     objects = _restore(backend, template, state.unpack(state_tree))
-    given = raw_update.unpack(raw_tree)
-    update_idx = {key: value for key, value in idx.items() if key[:-4] in given}
-    kept = update_impl(objects.problem, objects.preconditioner, objects.kkt_system, objects.kkt, **given, **update_idx, settings=settings)
+    given: dict[str, Any] = raw_update.unpack(raw_tree)
+    given |= {key: value for key, value in idx.items() if key[:-4] in given}
+    kept = update_impl(objects.problem, objects.preconditioner, objects.kkt_system, objects.kkt, **given, settings=settings)
     error = sc.where(kept, const_int(int(sc.ScalySolveStatus.OK)), const_int(int(sc.ScalySolveStatus.ERROR)))
     return error, updated.pack(get_fields(objects, _state_fields(objects.problem, objects.kkt)))
 

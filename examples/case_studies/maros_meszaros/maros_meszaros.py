@@ -1,4 +1,4 @@
-"""Solve Maros–Mészáros problems with the PIQP example in ``examples/piqp_sparse`` and with PIQP, and compare them.
+"""Solve Maros–Mészáros problems with the sparse backend of ``examples/piqp_scaly`` and with PIQP, and compare them.
 
 Two sets of problems:
 
@@ -83,7 +83,13 @@ def _raw(name: str) -> dict[str, Any]:
 
   mat = io.loadmat(str(fetch(name)), spmatrix=False)
   vector = lambda key: np.asarray(mat[key], dtype=float).ravel()  # noqa: E731
-  return {"P": sparse.csc_array(mat["P"], dtype=np.float64), "A": sparse.csc_array(mat["A"], dtype=np.float64), "q": vector("q"), "l": vector("l"), "u": vector("u")}
+  return {
+    "P": sparse.csc_array(mat["P"], dtype=np.float64),
+    "A": sparse.csc_array(mat["A"], dtype=np.float64),
+    "q": vector("q"),
+    "l": vector("l"),
+    "u": vector("u"),
+  }
 
 
 def load(name: str) -> dict[str, Any]:
@@ -119,21 +125,48 @@ def load(name: str) -> dict[str, Any]:
   }
 
 
+def _leaves(tree: Any) -> list[Any]:
+  return [leaf for part in tree for leaf in _leaves(part)] if isinstance(tree, tuple) else [tree]
+
+
+def solve(
+  problem: dict[str, Any], backend: Any = None, settings: Any = None, name: str = "maros_meszaros"
+) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+  """``problem`` solved by the generated solver of ``backend`` (``SPARSE`` by default): PIQP's status, the solution and the info."""
+  from piqp_scaly import SPARSE, Settings, build_solver
+  from piqp_scaly.build import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS
+
+  import scaly as sc
+
+  solver = build_solver(
+    problem["P"],
+    problem.get("A"),
+    problem.get("G"),
+    problem.get("h_l"),
+    problem.get("h_u"),
+    problem.get("x_l"),
+    problem.get("x_u"),
+    settings=settings or Settings(), backend=backend or SPARSE, name=name
+  )
+  status, solution, info = solver.solve(solver.setup(solver.values(**{k: problem[k] for k in solver.inputs})))
+  solution = dict(zip(SOLUTION_FIELDS, map(np.asarray, _leaves(solution)), strict=True))
+  info = {k: v.item() for k, v in zip(INFO_FIELDS, map(np.asarray, _leaves(info)), strict=True)}
+  return FROM_SCALY_STATUS.get(sc.ScalySolveStatus(int(status))), solution, info
+
+
 def compare(name: str) -> dict[str, Any]:
   """Solve one problem both ways: the statuses, the iteration counts, and the objectives' relative difference."""
-  from piqp_sparse import SparseSolver, reference
+  from piqp_scaly import reference
 
   problem = load(name)
-  solver = SparseSolver()
-  solver.setup(**problem)
-  status = solver.solve()
+  status, _, info = solve(problem)
   ref = reference.solve(**problem)
-  objective, objective_ref = solver.result.info.primal_obj, ref.info["primal_obj"]
+  objective, objective_ref = info["primal_obj"], ref.info["primal_obj"]
   return {
     "name": name,
     "status": status,
     "piqp_status": ref.status,
-    "iter": solver.result.info.iter,
+    "iter": info["iter"],
     "piqp_iter": int(ref.info["iter"]),
     "objective_error": abs(objective - objective_ref) / max(1.0, abs(objective_ref)),
   }
@@ -146,10 +179,13 @@ def main(args: list[str]) -> None:
   for name in names or problems(sparse_subset):
     row = compare(name)
     iterations = f"{row['iter']}/{row['piqp_iter']}"
-    print(f"{name:10s} {row['status'].name:18s} {row['piqp_status'].name:18s} {iterations:>10s}  {row['objective_error']:15.1e}", flush=True)
+    print(
+      f"{name:10s} {getattr(row['status'], 'name', 'ERROR'):18s} {row['piqp_status'].name:18s} {iterations:>10s}  {row['objective_error']:15.1e}",
+      flush=True,
+    )
 
 
 if __name__ == "__main__":
-  # piqp_sparse is a package in examples/, two levels up.
+  # piqp_scaly is a package in examples/, two levels up.
   sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
   main(sys.argv[1:])

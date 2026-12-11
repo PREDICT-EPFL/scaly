@@ -15,8 +15,9 @@ class Settings:
 
   PIQP's ``kkt_solver``, ``num_threads`` and ``compute_timings`` have no counterpart: the backend
   given to ``setup`` chooses the KKT solver (PIQP's ``sparse_ldlt_cond`` for ``SPARSE``,
-  ``dense_cholesky`` for ``DENSE``), and the solver runs on one thread.
-  ``verbose`` prints PIQP's iteration table from the generated code.
+  ``dense_cholesky`` for ``DENSE``, ``sparse_multistage`` for ``SPARSE_MULTISTAGE``), and the solver
+  runs on one thread. ``verbose`` only reaches ``reference``, where PIQP prints its iteration table:
+  the generated code prints nothing.
   """
 
   rho_init: float = 1e-6
