@@ -55,7 +55,7 @@ def _loop(mapped: bool) -> RangeNode:
 
 def test_a_conditional_verifies_each_branch_graph() -> None:
   selector = param("flag", 1, dtypes.bool_, "input")
-  attrs = {**_call().attrs, "kind": "cond", "branches": (G, G)}
+  attrs = {**_call().attrs, "kind": "cond", "branches": (G, G), "branch_symbols": ("left", "right")}
   call = RangeNode(RangeOp.CALL, (selector, X), attrs, dtype=F64)
   verify_range((_write(call),))
   invalid = replace(G, stores=(store(Y, AXIS, index(X, AXIS), ()),))
@@ -67,7 +67,12 @@ def test_a_conditional_verifies_each_branch_graph() -> None:
 @pytest.mark.parametrize("formal", [param("x", 8, F64, "input"), param("x", 4, dtypes.float32, "input")], ids=["size", "dtype"])
 def test_a_conditional_branch_takes_its_operands_size_and_dtype(formal: RangeNode) -> None:
   branch = RangeGraph((formal,), (Y,), (store(Y, AXIS, index(formal, AXIS), (AXIS,)),))
-  call = RangeNode(RangeOp.CALL, (param("flag", 1, dtypes.bool_, "input"), X), {**_call().attrs, "kind": "cond", "branches": (branch,)}, dtype=F64)
+  call = RangeNode(
+    RangeOp.CALL,
+    (param("flag", 1, dtypes.bool_, "input"), X),
+    {**_call().attrs, "kind": "cond", "branches": (branch,), "branch_symbols": ("only",)},
+    dtype=F64,
+  )
   with pytest.raises(VerifyError, match="must match its operands in number, dtype and size"):
     verify_range((_write(call),))
 

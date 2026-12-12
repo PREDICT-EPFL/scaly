@@ -77,7 +77,8 @@ def bufferize(
 ) -> list[ProgramNode]:
   """The statements that run ``stores`` and every store they read, given the parameter ``buffers`` by name.
 
-  ``procedure(name, params, body, input_count)`` adds a ``cond`` branch's procedure to the program and returns its name.
+  ``procedure(symbol, params, body, input_count)`` adds a procedure for a branch of a ``cond`` to the program and returns its
+  name, given the branch function's symbol.
   """
   return _Bufferize(names, buffers, lanes=lanes, scheduled=scheduled, procedure=procedure).run(
     _Sharing(_forward_product_outputs(stores)), fold_reorders=fold_reorders
@@ -706,7 +707,7 @@ class _Bufferize:
       selector = p.load(_view(inputs[0], p.const_int(0)))
       bodies = []
       aliases = self.sharing.cond_aliases.get(invocation, {})
-      for name, graph in zip(node.attrs["branch_names"], node.attrs["branches"], strict=True):
+      for name, graph in zip(node.attrs["branch_symbols"], node.attrs["branches"], strict=True):
         graph = self.fresh(graph)
         scratch = {i for i in aliases if _passthrough(graph, i) != aliases[i]}
         outs = [
@@ -741,15 +742,18 @@ class _Bufferize:
         )
       )
 
-  def branch(self, name: str, graph: RangeGraph, inputs: list[ProgramNode], outputs: list[ProgramNode], aliases: dict[int, int]) -> list[ProgramNode]:
+  def branch(
+    self, symbol: str, graph: RangeGraph, inputs: list[ProgramNode], outputs: list[ProgramNode], aliases: dict[int, int]
+  ) -> list[ProgramNode]:
     """Call a procedure that runs one branch, if it has work, so that the C compiler optimizes each branch as its own function.
 
     An output in ``aliases`` returns the input it maps to, which already holds its value.
     """
     assert self.procedure is not None
-    params = [p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"],)) for n in graph.inputs]
-    params += [p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"],)) for i, n in enumerate(graph.outputs) if i not in aliases]
-    bindings = {param.attrs["name"]: param for param in params}
+    # A cached branch graph's parameters are named in the scope of the function that built it.
+    formals = [*graph.inputs, *(n for i, n in enumerate(graph.outputs) if i not in aliases)]
+    params = [p.buffer(self.names.allocate(n.attrs["name"]), n.dtype, (n.attrs["size"],)) for n in formals]
+    bindings = {n.attrs["name"]: param for n, param in zip(formals, params, strict=True)}
     bindings.update((graph.outputs[i].attrs["name"], params[j]) for i, j in aliases.items())
     body = _Bufferize(self.names, bindings, lanes=self.lanes, scheduled=self.scheduled, in_lanes=self.in_lanes, procedure=self.procedure).run(
       _Sharing(graph.stores)
@@ -757,7 +761,7 @@ class _Bufferize:
     if all(s.op == ProgramOp.BUFFER for s in body):
       return []
     args = [*inputs, *(out for i, out in enumerate(outputs) if i not in aliases)]
-    callee = self.procedure(name, params, body, len(inputs))
+    callee = self.procedure(symbol, params, body, len(inputs))
     return [
       ProgramNode(
         ProgramOp.CALL, tuple(args), {"callee": callee, "n_in": len(inputs), "n_out": len(args) - len(inputs), "returns": ()}, dtype=dtypes.float64

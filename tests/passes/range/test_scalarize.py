@@ -344,6 +344,7 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
       "invocation": "invoke",
       "kind": "cond",
       "branches": tuple(branches),
+      "branch_symbols": tuple(f"branch_{i}" for i in range(5)),
       "outputs": ((0, r.param("t", 2048, dtypes.float64, "private")),),
       "output": 0,
       "size": 2048,

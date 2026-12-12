@@ -22,16 +22,19 @@ in `bufferize.py` and `passes/range/__init__.py`. Expect small textual conflicts
 - [x] Test: `tests/passes/range/test_bufferize.py::test_each_cond_branch_runs_in_its_own_procedure`
   fails on main (inline `FOR`), passes on the branch.
 - [x] Full suite (not slow): 5,960 passed; C snapshots byte-identical. Draft PR #639.
-- [x] Controlled study (`internal/notes/multistage_native_compile_2026_12_12/`): GCC 48.5 → 17.9 s
+- [x] Controlled study (local `benchmarks/results/issue-632/`, README in `notes/`): GCC 48.5 → 17.9 s
   and 13.3 → 5.6 s, solve 228 → 217 µs and 16.4 → 16.1 µs, PIQP agreement on every build.
   la015 handed to the #598 owner at 15:56; no heavy local job until they release it.
 - [x] Rebased on main, node-ID baseline.
 - [x] prune-tests: Test Sicko (gpt-6.2-sol) kept the one test, which alone fails with branches inlined.
 - [x] Light pre-merge steps (ty, format, lint, docs, private names) at `e0ba9900`.
-- [ ] Cross-review at `e0ba9900`: big picture (gpt-6.3-astra high) `fix-here`: workspace growth
-  and README corrections fixed; `update-downstream`: #587 duplication, #635 `scheduled` handoff
-  (told the #598 owner). Taste review (Fable 5.2 xhigh) running. The bug review (gpt-6.2-sol xhigh) is missing:
-  both attempts failed on the provider's content filter before reading any code.
+- [x] Cross-review at `e0ba9900`. Big picture (gpt-6.3-astra high), `fix-here`: workspace growth
+  reported, diagnostic claims corrected; `update-downstream`: #587 duplication, #635 `scheduled`
+  handoff (told the #598 owner). Taste (Fable 5.2 xhigh), changes needed: branch parameters
+  renamed in the caller's scope, forward branches keep `noinline`, `branch_symbols` verified, a
+  test for an aliased output, study data moved out of `internal/notes/` (skill after #638). Bug
+  review (gpt-6.2-sol xhigh) missing: both attempts failed on the provider's content filter.
+- [ ] Delta check of the fixes (Fable, low).
 - [ ] Heavy pre-merge steps (pytest -n=auto, benchmark smoke) and the slow reproduction test once
   la015's lock is free (held by #634, then #598 measures).
 - [ ] Description, ready, watch.
@@ -45,8 +48,9 @@ in `bufferize.py` and `passes/range/__init__.py`. Expect small textual conflicts
   and re-scalarize branches under the callee policy and change the code inside them.
 - A passthrough output aliased to its input binds to the input parameter inside the procedure, so
   no self-copy is emitted. A branch with no statements emits no call.
-- Branch procedures are named after the branch function through the global name scope, and stay
-  `static inline`, so GCC keeps small ones inlined.
+- Branch procedures are named after the branch function's symbol through the global name scope,
+  and stay `static inline`, so GCC keeps small ones inlined. A forward-mode branch is `noinline`,
+  as every forward-role procedure is (the macOS clang workaround).
 
 ## Left out
 

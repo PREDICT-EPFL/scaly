@@ -4493,6 +4493,7 @@ tests/passes/range/test_batched_matmul.py::test_numpy[shapes7]
 tests/passes/range/test_batched_matmul.py::test_numpy[shapes8]
 tests/passes/range/test_batched_matmul.py::test_numpy[shapes9]
 tests/passes/range/test_batched_matmul.py::test_reference_summation_order
+tests/passes/range/test_bufferize.py::test_a_branch_procedure_reads_the_input_its_output_returns
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[add]
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[set]
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[static]

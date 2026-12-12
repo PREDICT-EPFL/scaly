@@ -581,6 +581,30 @@ def test_each_cond_branch_runs_in_its_own_procedure() -> None:
 
 
 @needs_cc
+def test_a_branch_procedure_reads_the_input_its_output_returns() -> None:
+  @sc.function(sc.arg("value", 64), name="hold")
+  def hold(value):
+    return value, value.sin().block()
+
+  @sc.function(sc.arg("value", 64), name="shift")
+  def shift(value):
+    return (value + 1.0).block(), value.cos().block()
+
+  @sc.function(sc.arg("flag", sc.TensorType((), sc.dtypes.bool_)), sc.arg("x", 64), name="pick")
+  def pick(flag, x):
+    return sc.cond(flag, (hold, shift), (x * x + 2.0).block())
+
+  chain = next(n for n in walk_program(main_proc(lower_function(pick))) if n.op == ProgramOp.IF)
+  (call,) = chain.args[1].args
+  assert call.op == ProgramOp.CALL and (call.attrs["n_in"], call.attrs["n_out"]) == (1, 1)
+  x = np.linspace(-1.0, 1.0, 64)
+  v = x * x + 2.0
+  for flag, expected in ((False, (v, np.sin(v))), (True, (v + 1.0, np.cos(v)))):
+    for got, want in zip(pick(np.array(flag), x), expected, strict=True):
+      np.testing.assert_allclose(got, want, rtol=1e-14)
+
+
+@needs_cc
 def test_scatter_reuses_its_last_use_private_base() -> None:
   @sc.function(sc.arg("x", 64), sc.arg("at", sc.TensorType((4,), sc.dtypes.int64)), sc.arg("delta", 4), name="update_private")
   def update_private(x, at, delta):
