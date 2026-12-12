@@ -2543,6 +2543,7 @@ tests/codegen/test_carried_ranges.py::test_carried_recurrence_and_trip_count_mat
 tests/codegen/test_carried_ranges.py::test_nested_exit_variable_shadows_the_outer_loop_index[False]
 tests/codegen/test_carried_ranges.py::test_nested_exit_variable_shadows_the_outer_loop_index[True]
 tests/codegen/test_casadi.py::test_casadi_byte_workspace_under_strict_aliasing
+tests/codegen/test_casadi.py::test_casadi_callee_passes_an_extern_its_staging_and_workspace
 tests/codegen/test_casadi.py::test_casadi_column_major_cpp_buffer_indexing
 tests/codegen/test_casadi.py::test_casadi_cpp_rejects_a_function_named_like_the_column_major_template
 tests/codegen/test_casadi.py::test_casadi_dense_matrices_match_numpy[shape0-c]
@@ -4494,6 +4495,7 @@ tests/passes/range/test_batched_matmul.py::test_numpy[shapes8]
 tests/passes/range/test_batched_matmul.py::test_numpy[shapes9]
 tests/passes/range/test_batched_matmul.py::test_reference_summation_order
 tests/passes/range/test_bufferize.py::test_a_branch_procedure_reads_the_input_its_output_returns
+tests/passes/range/test_bufferize.py::test_a_caller_parameter_does_not_shadow_a_branch_procedure
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[add]
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[set]
 tests/passes/range/test_bufferize.py::test_a_fill_mode_update_runs_in_place_and_matches_numpy[static]
