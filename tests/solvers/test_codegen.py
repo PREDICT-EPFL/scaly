@@ -219,12 +219,12 @@ def test_solver_bridge_compiles_with_typed_where_scratch(tmp_path: Path) -> None
 
   @sc.problem(vars=sc.arg("x", ()), params=sc.arg("p", 1030))
   def tracking(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
-    mask = (p > 0).block()
+    mask = (p.sin() > 0).block()
     target = (sc.where(mask, p, -p) + sc.where(mask[::-1], p, -p)).sum()
     return sc.ProblemSpec(minimize=0.5 * x * x - x * target)
 
   solve = sc.solver(tracking, "piqp")
-  module = render_c_module(solve.function, lanes=1, frame_budget=0)
+  module = render_c_module(solve.function, vector_width=1, frame_budget=0)
   assert "bool b[" in module.header
   (library,) = module._libraries
   ((name, generated),) = library.sources
@@ -329,7 +329,7 @@ def test_typed_wrapper_parameters_do_not_hide_solver_option_type(lang: str, inpu
     qp = build_qp(P=sc.const(np.eye(2)), c=-target, name="typed_option_qp")
     return qp(target)[0]
 
-  module = render_c_module(host, lang=lang, lanes=1)
+  module = render_c_module(host, lang=lang, vector_width=1)
   (tmp_path / module.header_name).write_text(module.header)
   source = tmp_path / module.source_name
   source.write_text(module.source)
@@ -477,19 +477,19 @@ def test_solver_oracles_follow_the_module_recipe(monkeypatch: pytest.MonkeyPatch
     return sc.ProblemSpec(minimize=(x.sin() * target + x * x).sum() + sc.sumsqr(x.exp() / x.exp().sum()))
 
   solve = sc.solver(tracking, "ipopt")
-  portable = render_c_module(solve.function, lanes=1, dialect="c", frame_budget=0)
+  portable = render_c_module(solve.function, vector_width=1, dialect="c", frame_budget=0)
   source = next(iter(dict(portable._libraries[0].sources).values()))
   assert "__attribute__((vector_size" not in source
   assert portable.workspace_size > 0
   monkeypatch.setenv("SCALY_CC_OPT", "-O0")
   vector_libm = "glibc" if platform.machine().lower() == "x86_64" and platform.libc_ver()[0] == "glibc" else "none"
-  module = render_c_module(solve.function, cpu="native", lanes=4, vector_libm=vector_libm, reciprocal=True)
+  module = render_c_module(solve.function, cpu="native", vector_width=4, vector_libm=vector_libm, reciprocal=True)
   library = module._libraries[0]
   assert library.sources != portable._libraries[0].sources
   if vector_libm == "glibc":
     assert "_ZGV" in next(iter(dict(library.sources).values()))
     assert "mvec" in library.link
-  generic = render_c_module(module.fun, lanes=1, dialect="c")
+  generic = render_c_module(module.fun, vector_width=1, dialect="c")
   assert not set(module.recipe.cpu_flags) & set(generic._libraries[0].compile_flags)
   assert "mvec" not in generic._libraries[0].link
   compiler = find_c_compiler()
@@ -503,6 +503,6 @@ def test_solver_oracles_follow_the_module_recipe(monkeypatch: pytest.MonkeyPatch
     *vector_libm_flags(compiler.command, vector_libm),
   ):
     assert flag in flags
-  write_module(solve.function, tmp_path, cpu="native", lanes=4, vector_libm=vector_libm)
+  write_module(solve.function, tmp_path, cpu="native", vector_width=4, vector_libm=vector_libm)
   manifest = json.loads((tmp_path / "recipe_solver_ipopt.build.json").read_text())
   assert "-O0" in manifest["libraries"][0]["compile_flags"]

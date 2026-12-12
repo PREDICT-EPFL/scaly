@@ -1,6 +1,6 @@
 /* Scaly build recipe
  * CPU baseline: generic
- * lanes=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
+ * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
  * gcc -O3 -fno-math-errno -c qp_host.c
  * clang -O3 -fno-math-errno -c qp_host.c
@@ -90,23 +90,30 @@ void corpus_qp_solve(const double*, const double*, const double*, const double*,
 void corpus_qp_set_options(const scaly_solver_option* options);
 int corpus_qp_stats(scaly_solver_stats* out);
 static inline void corpus_qp_support_raw(const double* decision, const double* lam_decision, const double* lam_eq, const double* lam_ineq, const double* mu, double* decision_2, double* lam_decision_2, double* lam_eq_2, double* lam_ineq_2) {
-  corpus_qp_solve(decision, lam_decision, lam_eq, lam_ineq, mu, decision_2, lam_decision_2, lam_eq_2, lam_ineq_2);
+  (void)lam_eq_2;
+  (void)lam_ineq_2;
+  double s0[1];
+  double s1[1];
+  corpus_qp_solve(decision, lam_decision, lam_eq, lam_ineq, mu, decision_2, lam_decision_2, s0, s1);
 }
 
 static inline void SCALY_KERNEL_qp_host(const double* mu, double* cost) {
-  static const double k0[2] = {0, 0};
-  static const double k1[1] = {};
   double s0[2];
+  double t_3[1];
   double s1[2];
-  double s2[1];
+  double s2[2];
   double s3[1];
-  corpus_qp_support_raw(k0, k0, k1, k1, mu, s0, s1, s2, s3);
-  double acc_cost = 0.0;
-  for (long long i_cost = 0; i_cost < 2; ++i_cost) {
-    double v0 = s0[i_cost];
-    acc_cost = (acc_cost + (v0 * v0));
+  double s4[1];
+  for (long long i = 0; i < 2; ++i) {
+    s0[i] = 0.0;
   }
-  cost[0] = acc_cost;
+  corpus_qp_support_raw(s0, s0, t_3, t_3, mu, s1, s2, s3, s4);
+  double acc = 0.0;
+  for (long long r = 0; r < 2; ++r) {
+    double v0 = s1[r];
+    acc = (acc + (v0 * v0));
+  }
+  cost[0] = acc;
 }
 
 int qp_host_abi_with_options(const void* const* arg, void* const* res, qp_host_workspace_t* w, const scaly_solver_option* const* solver_options) {

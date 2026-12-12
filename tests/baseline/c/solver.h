@@ -1,6 +1,6 @@
 /* Scaly build recipe
  * CPU baseline: generic
- * lanes=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
+ * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
  * gcc -O3 -fno-math-errno -c qp_host.c
  * clang -O3 -fno-math-errno -c qp_host.c
@@ -96,7 +96,7 @@ typedef struct {
 #define qp_host_SZ_ARG 1
 #define qp_host_SZ_RES 1
 #define qp_host_WORKSPACE_BYTES 0
-#define qp_host_FRAME_BYTES 4144
+#define qp_host_FRAME_BYTES 4176
 
 #ifdef __cplusplus
 extern "C" {

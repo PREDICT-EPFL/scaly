@@ -280,4 +280,6 @@ These builders convert between sparse and dense tensors. The
 
 ::: scaly.ir.text.render_expr_assembly
 
+::: scaly.ir.text.render_range_assembly
+
 ::: scaly.ir.text.render_program_assembly

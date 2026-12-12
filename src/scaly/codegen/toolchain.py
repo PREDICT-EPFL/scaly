@@ -58,7 +58,7 @@ _ZIG_AVX512 = (
 
 CPU_LEVELS = ("generic", "native", "x86-64-v3", "x86-64-v4", "apple-m4")
 type CpuLevel = Literal["generic", "native", "x86-64-v3", "x86-64-v4", "apple-m4"]
-type LaneCount = Literal["auto"] | Literal[1, 2, 4, 8]
+type VectorWidth = Literal["auto"] | Literal[1, 2, 4, 8]
 type CDialect = Literal["gnu", "c"]
 type VectorLibm = Literal["none", "glibc"]
 
@@ -72,7 +72,7 @@ class BuildRecipe:
   """CPU baseline, render policy, and compiler flags for one generated module."""
 
   cpu: CpuLevel = "generic"
-  lanes: LaneCount = "auto"
+  vector_width: VectorWidth = "auto"
   dialect: CDialect = "gnu"
   vector_libm: VectorLibm = "none"
   reciprocal: bool = False
@@ -83,8 +83,8 @@ class BuildRecipe:
       raise ValueError("frame_budget must be a nonnegative integer of bytes")
     if self.cpu not in CPU_LEVELS:
       raise ValueError(f"cpu must be one of {CPU_LEVELS}, got {self.cpu!r}")
-    if self.lanes != "auto" and (type(self.lanes) is not int or self.lanes not in (1, 2, 4, 8)):
-      raise ValueError("lanes must be 'auto', 1, 2, 4, or 8")
+    if self.vector_width != "auto" and (type(self.vector_width) is not int or self.vector_width not in (1, 2, 4, 8)):
+      raise ValueError("vector_width must be 'auto', 1, 2, 4, or 8")
     if self.dialect not in ("gnu", "c"):
       raise ValueError("dialect must be 'gnu' or 'c'")
     if self.vector_libm not in ("none", "glibc"):
@@ -128,7 +128,7 @@ class BuildRecipe:
       (
         "/* Scaly build recipe",
         f" * CPU baseline: {baseline}",
-        f" * lanes={self.lanes}, dialect={self.dialect}, vector_libm={self.vector_libm}, reciprocal={self.reciprocal}, frame_budget={self.frame_budget}",
+        f" * vector_width={self.vector_width}, dialect={self.dialect}, vector_libm={self.vector_libm}, reciprocal={self.reciprocal}, frame_budget={self.frame_budget}",
         f" * Math library: {libc}",
         *(f" * {command}" for command in commands),
         " * Link with: " + " ".join((*self.link_flags, "-lm")),
@@ -279,14 +279,14 @@ def _macro_values(command: tuple[str, ...]) -> dict[str, str]:
 
 @lru_cache(maxsize=8)
 def native_recipe(command: tuple[str, ...]) -> BuildRecipe:
-  """Resolve fixed host lanes and the available native math library for JIT compilation."""
+  """Resolve the fixed host vector width and the available native math library for JIT compilation."""
   macros = _macro_values(command)
   sve256 = macros.get("__ARM_FEATURE_SVE_BITS", "0").isdigit() and int(macros.get("__ARM_FEATURE_SVE_BITS", "0")) >= 256
-  lanes = 8 if "__AVX512F__" in macros else 4 if "__AVX__" in macros or sve256 else 2 if {"__SSE2__", "__aarch64__"} & macros.keys() else 1
+  vector_width = 8 if "__AVX512F__" in macros else 4 if "__AVX__" in macros or sve256 else 2 if {"__SSE2__", "__aarch64__"} & macros.keys() else 1
   libc, version = platform.libc_ver()
   version_parts = tuple(int(part) for part in version.split(".")[:2]) if version and all(p.isdigit() for p in version.split(".")[:2]) else ()
-  vector_libm = "glibc" if "__x86_64__" in macros and libc == "glibc" and version_parts >= (2, 35) and lanes > 1 else "none"
-  return BuildRecipe(cpu="native", lanes=lanes, vector_libm=vector_libm)
+  vector_libm = "glibc" if "__x86_64__" in macros and libc == "glibc" and version_parts >= (2, 35) and vector_width > 1 else "none"
+  return BuildRecipe(cpu="native", vector_width=vector_width, vector_libm=vector_libm)
 
 
 def _is_zig(command: tuple[str, ...]) -> bool:

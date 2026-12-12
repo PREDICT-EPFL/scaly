@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import re
 
+from functools import partial
+
 import numpy as np
 import pytest
 import scipy.linalg
@@ -20,7 +22,8 @@ from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
 from scaly.linalg import symbolic
 from scaly.linalg.symbolic import ORDERINGS, LDLSymbolic, Ordering
-from scaly.passes.lowering import calls, lower_function
+import scaly.passes.range as range_ir
+from scaly.passes.range import lower_function
 
 from .test_sparse import STATUS, _pattern, _sparse_type, _symmetric, _values
 from .test_symbolic import _arrow, _banded, _multistage, _random
@@ -172,7 +175,7 @@ def test_a_pattern_within_the_budget_factors_in_straight_line_code(name: str, ro
     assert operations[ProgramOp.DIV] == analysis.nnz_l
 
   unrolled = _results(fn, a, routine, b)
-  monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 0)
+  monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=0))
   looped_fn = _routine(a, routine, ordering, name="looped")
   assert "for (" in _procedure(looped_fn, _symbol(routine, ordering))[1]
   for value, looped in zip(unrolled, _results(looped_fn, a, routine, b), strict=True):
@@ -241,7 +244,7 @@ def test_an_unusable_pivot_sets_the_status_without_an_early_return(routine: str)
   assert int(_results(fn, negative, routine, b)[-1]) == (iperm[3] + 1 if _KIND[routine] == "cholesky" else 0)
 
 
-@pytest.mark.parametrize("budget", [calls.STATIC_LOOP_BUDGET, 0], ids=["straight-line", "looped"])
+@pytest.mark.parametrize("budget", [range_ir.ScheduleTarget().unroll_budget, 0], ids=["straight-line", "looped"])
 def test_back_substitution_subtracts_each_term_from_the_row_in_turn(budget: int, monkeypatch) -> None:
   """``x[0] = (z[0] - L[1, 0] x[1]) - L[2, 0] x[2]``, QDLDL's order, not ``z[0] - (L[1, 0] x[1] + L[2, 0] x[2])``.
 
@@ -249,7 +252,7 @@ def test_back_substitution_subtracts_each_term_from_the_row_in_turn(budget: int,
   not: here ``z[0] = 1e308`` and both terms ``1e308`` stay finite, and ``z[0] = -1e308`` with terms
   ``1e308`` then ``-1e308`` overflows.
   """
-  monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", budget)
+  monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=budget))
   # K = L D L^T with L[1, 0] = L[2, 0] = 1, L[2, 1] = 0 and D = diag(1e-300, 1, 1), so z[0] = b[0] / 1e-300.
   d0 = 1e-300
   a = np.array([[d0, 0.0, 0.0], [d0, d0 + 1.0, 0.0], [d0, d0, d0 + 1.0]])
@@ -262,22 +265,16 @@ def test_back_substitution_subtracts_each_term_from_the_row_in_turn(budget: int,
 
 
 @pytest.mark.parametrize("routine", ROUTINES)
-@pytest.mark.default_lowering(
-  "finds procedures by their default-lowering names; tests/passes/range/test_expand.py checks the same shapes under Range IR"
-)
 def test_one_size_over_the_budget_keeps_the_loops(routine: str) -> None:
-  """Banded LDL^T of order 12 fits the budget in natural order and order 13 does not; Cholesky, with
-  no products ``d[k] L[j, k]`` and no finiteness check of its pivots, switches two orders later.
-  Charging every store again instead of each operation once would switch at 8 and 9."""
+  """Banded LDL^T of order 11 and Cholesky of order 14 are the last to fit the budget in natural order."""
   kind = _KIND[routine]
-  last = 12 if kind == "ldl" else 14
+  last = 11 if kind == "ldl" else 14
   for n in (last, last + 1):
     a = _values(_banded(n, 2), np.random.default_rng(22), negative=1 if routine == "sym" else 0)
     fn = _routine(a, routine, "natural")
-    source = render_c_source(fn)
-    looped = re.search(rf"static inline void sparse_{kind}_column_\w*_raw\(", source) is not None
-    assert looped == (n > last)
-    assert ("for (" in _procedure(fn, _symbol(routine, "natural"))[1]) == (n > last)
+    proc, body = _procedure(fn, _symbol(routine, "natural"))
+    assert any(node.op == ProgramOp.FOR and node.args[0].attrs.get("carried") for node in walk_program(proc)) == (n > last)
+    assert ("for (" in body) == (n > last)
     if routine in ("pos", "sym"):
       b = np.linspace(-1.0, 1.0, n)
       np.testing.assert_allclose(_results(fn, a, routine, b)[0], np.linalg.solve(_symmetric(a), b), rtol=1e-12, atol=1e-13)
@@ -295,9 +292,6 @@ def _stage_matrix() -> np.ndarray:
   return np.tril(m)
 
 
-@pytest.mark.default_lowering(
-  "finds procedures by their default-lowering names; tests/passes/range/test_expand.py checks the same shapes under Range IR"
-)
 def test_a_stage_solve_inside_a_scan_gives_the_same_code_at_every_horizon() -> None:
   mask = _stage_matrix()
   pattern = _pattern(mask)
@@ -317,11 +311,13 @@ def test_a_stage_solve_inside_a_scan_gives_the_same_code_at_every_horizon() -> N
       _, (xs, statuses) = sc.scan(stage, sc.const(np.zeros(n)), (ks, bs), length=horizon)
       return xs, statuses
 
-    # The solve expands into the stage, which keeps no loop or table of its own.
-    _, body = _procedure(run, "stage")
-    assert "for (" not in body and "static const" not in body
+    source = render_c_source(run)
+    match = re.search(rf"^  for \(long long (\w+) = 0; \1 < {horizon}; \+\+\1\) \{{\n(.*?)^  \}}", source, re.M | re.S)
+    assert match is not None
+    body = match[2]
+    assert "for (" not in body and "static const" not in source[source.index('extern "C"') :]
     stages.add(body)
-    sizes.append(len(render_c_source(run)))
+    sizes.append(len(source))
     if horizon == 10:
       matrices = [_values(mask, rng, negative=6) for _ in range(horizon)]
       ks = np.stack([m[np.asarray(pattern.rows), np.asarray(pattern.cols)] for m in matrices])

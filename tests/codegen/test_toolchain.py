@@ -406,7 +406,7 @@ def test_the_compiler_matches_native_avx512_policy(monkeypatch, override: bool |
   macros = subprocess.run(
     [*compiler.command, *flags, "-Werror", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True
   ).stdout
-  lanes = toolchain.native_recipe(compiler.command).lanes
+  lanes = toolchain.native_recipe(compiler.command).vector_width
   cpu = toolchain._host_cpu()
   if override is None:
     assert cpu is not None and cpu.vendor and cpu.family > 0
@@ -445,15 +445,15 @@ def test_build_recipe_validates_render_controls() -> None:
 
   for build in (
     lambda: BuildRecipe(cpu="avx"),  # ty: ignore[invalid-argument-type]
-    lambda: BuildRecipe(lanes=3),  # ty: ignore[invalid-argument-type]
-    lambda: BuildRecipe(lanes=True),  # ty: ignore[invalid-argument-type]
+    lambda: BuildRecipe(vector_width=3),  # ty: ignore[invalid-argument-type]
+    lambda: BuildRecipe(vector_width=True),  # ty: ignore[invalid-argument-type]
     lambda: BuildRecipe(dialect="cpp"),  # ty: ignore[invalid-argument-type]
     lambda: BuildRecipe(vector_libm="sleef"),  # ty: ignore[invalid-argument-type]
     lambda: BuildRecipe(dialect="c", vector_libm="glibc"),
   ):
     with pytest.raises(ValueError):
       build()
-  recipe = BuildRecipe(cpu="x86-64-v3", lanes=4, vector_libm="glibc")
+  recipe = BuildRecipe(cpu="x86-64-v3", vector_width=4, vector_libm="glibc")
   assert recipe.cpu_flags == ("-march=x86-64-v3",)
   assert recipe.link_flags == ("-lmvec",)
   assert "gcc -O3 -march=x86-64-v3 -fno-math-errno -c kernel.c" in recipe.comment("kernel.c")
@@ -477,7 +477,7 @@ def test_native_recipe_uses_compiler_target_macros(monkeypatch, macros: str, exp
   monkeypatch.setattr(toolchain.subprocess, "run", preprocess)
   monkeypatch.setattr(toolchain.platform, "libc_ver", lambda: ("", ""))
   recipe = toolchain.native_recipe(("cc",))
-  assert recipe.lanes == expected
+  assert recipe.vector_width == expected
   assert recipe.vector_libm == "none"
   assert commands[0][-5:] == ["-dM", "-E", "-x", "c", "-"]
   toolchain.native_recipe.cache_clear()
@@ -508,7 +508,7 @@ def test_native_recipe_uses_fixed_sve_width(monkeypatch):
     lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "#define __ARM_FEATURE_SVE_BITS 256\n#define __aarch64__ 1\n", ""),
   )
   monkeypatch.setattr(toolchain.platform, "libc_ver", lambda: ("", ""))
-  assert toolchain.native_recipe(("cc",)).lanes == 4
+  assert toolchain.native_recipe(("cc",)).vector_width == 4
   toolchain.native_recipe.cache_clear()
 
 

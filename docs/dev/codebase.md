@@ -23,56 +23,42 @@ src/scaly/
     expr_spec.py         expression-dialect verify rules, verify_expr
     program.py           ProgramOp, RangeKind, ProgramNode, interning, builders
     program_spec.py      program-dialect verify rules, verify_program
-    range.py             RangeOp, AxisType, range domains, RangeNode, interning, builders (internal)
+    range.py             RangeOp, AxisType, range domains, RangeNode, interning, builders
     range_spec.py        range-dialect verify rules, verify_range
     spec.py              the shared Rule/Spec table machinery and the one VerifyError
     match.py             Pattern, PatternMatcher, rewrite: how a pass is defined and applied
     text.py              the stable assembly listings for each dialect, plus format_program
 
   passes/                every concrete IR-to-IR transformation
-    affine.py            the affine structure of a concrete index array, for table-free gathers
-    arith.py             shared arithmetic identities (simplify_arith, fold_program)
+    arith.py             shared arithmetic identities and scalar constant evaluation (simplify_arith, fold_program)
     expr.py              simplify, constant folding, CSE            (Expr -> Expr)
-    lowering/           expression-to-program lowering
-      ctx.py            lowering state, rule registry, loop nests and access maps, lower_function
-      elementwise.py    unary and binary arithmetic with broadcasting
-      movement.py       constants, reshapes, slices, transposes, stacks, concatenations
-      reduce.py         axis reductions over dense and stored coordinates
-      contraction.py    vector and matrix products
-      schedule.py       ordered reduction schedules and scalar accumulators
-      plans.py          stored-coordinate maps and their kernel regions
-      calls.py          Function calls, mapped calls and external calls
-      gather.py         gathers and scatters
-      fusion.py         which values are evaluated in their readers' loops, and sums of scatters
-      demand.py         which entries of each value its readers use, and where it is computed
-      effects.py        prints
-    range/               the Range IR loop compiler, beside lowering/ until it replaces it (internal)
-      __init__.py        lower_function_range, reached from tests with pytest --range-ir
-      index_map.py       affine structure, affine runs and scatter fan-in of static integer maps
-      symbolic.py        exact bounds, evaluation, affine boxes, and the divandmod and table-folding rules
+    range/               the loop compiler: expressions to range stores to one program
+      __init__.py        lower_function, which runs the passes below and then the program passes
+      functions.py       names, normalization and types of the functions one lowering reaches, and LoweringError
+      index_map.py       affine boxes, tiled regions, affine runs and scatter fan-in of static integer maps
+      symbolic.py        exact bounds, evaluation, and the divandmod and table-folding rules
+      in_place.py        proofs that an operation may reuse a buffer, from the entries each operation reads
       rangeify.py        expressions to stores: coordinate rules, scatter pullback, sparse layouts
       inline_stores.py   cost-based substitution of private stores at indexed reads
-      scalarize.py       small ranges and static loops written out with known zeros folded and shared values
+      scalarize.py       small ranges and static carried loops written out, with known zeros folded
       schedule.py        each remaining range vectorized or looped for a ScheduleTarget
       contract.py        stored-entry contraction regions and ordered runtime scatters
       bufferize.py       stores to the loop nests, buffers and accumulators of one procedure
-    program/             program optimizations                    (ProgramNode -> ProgramNode)
+    program/             C preparation of a bufferized program     (ProgramNode -> ProgramNode)
       __init__.py        explicit PASS_PIPELINE and optimize_program
-      _common.py         shared buffer references, loop helpers, names, and reachability
-      fold_reorders.py   multistage C prep, folding boundary copies into scalarized callees
-      pack_masks.py      colored Hessian C prep, packing multiplier tables into bits
-      hoist_invariant.py loop-invariant callee work moved before a mapped loop
-      scalarize.py       bounded scalar expansion, folding, and scheduling
-      fold_tiles.py      exact periodic constant-table compression
-      fuse_ranges.py     mapped scalar bodies and their derivative assembly in one range
-      fold_arith.py           constant reads and shared arithmetic identities in loop bodies
-      hoist_reciprocals.py     optional invariant divisor reciprocals with scalar-definition checks
-      widen_ranges.py         explicit lanes, access layouts, and ordered reductions
-      unroll_unit_loops.py    empty- and single-iteration loop removal
-      pack_workspace.py      buffer lifetime packing
-      coalesce_stores.py     alias-safe adjacent store pairing
-      scheduling.py          shared scalar value scheduling
-      prepare_scalar.py      statement-local depth bounds before rendering
+      _common.py         shared buffer references, loop helpers and names
+      scheduling.py      shared scalar value scheduling
+      vector.py          the chunk, lane and local-storage form of a vectorized loop, built by bufferize
+      general C preparation
+        _common.py            prune_procedures, which drops procedures nothing calls
+        hoist_reciprocals.py  optional invariant divisor reciprocals with scalar-definition checks
+        pack_workspace.py     buffer lifetime packing and spills to the caller's workspace
+        name_products.py      names for a product that several statements of a block repeat
+        coalesce_stores.py    adjacent store pairing
+        prepare_scalar.py     statement-local depth bounds before rendering
+      multistage and colored-Hessian C preparation
+        fold_reorders.py      boundary copies folded into scalarized callees
+        pack_masks.py         multiplier tables of zeros and ones packed into bits
 
   function/              the frontend
     model.py             Function declarations, instance registry, lifted transforms
@@ -96,7 +82,7 @@ src/scaly/
 
   codegen/
     abi.py               the pointer ABI: signature, status codes, mangling
-    c.py                 ProgramNode -> GNU vector C or C99 lane loops; no lowering policy of its own
+    c.py                 ProgramNode -> GNU vector C or scalar C99 loops; no lowering policy of its own
     cpp.py               the C++ header: the Buffer template and a namespace per function
     casadi.py            the CasADi 3.8 layer: query functions, CSC encoding, layout checks
     __main__.py          compatibility shim for `python -m scaly.codegen`
@@ -150,11 +136,11 @@ one, never a higher one.
 | --- | --- | --- |
 | 0 | `utils/*` | Leaves. Environment, identifier spelling and file parsing; no scaly concepts. |
 | 1 | `ir/*` | The vocabulary. The three dialects, their verifiers, their text, and the machinery for defining passes. |
-| 2 | `passes/affine`, `passes/arith`, `passes/expr`, `ad/rules`, `ad/sparsity`, `solvers/{stats,stages}`, `linalg/symbolic` | Above import layer 1 but below the frontend: index-map recovery, shared arithmetic identities, expression rewrites, the elementwise table, structural sparsity, solver statistics, stage layouts and the symbolic analysis of sparse factorizations. Nothing here imports `Function` at run time. |
+| 2 | `passes/arith`, `passes/expr`, `ad/rules`, `ad/sparsity`, `solvers/{stats,stages}`, `linalg/symbolic` | Above import layer 1 but below the frontend: shared arithmetic identities, expression rewrites, the elementwise table, structural sparsity, solver statistics, stage layouts and the symbolic analysis of sparse factorizations. Nothing here imports `Function` at run time. |
 | 3 | `function/{model,concrete,tree,digest,extern}` | Function declarations, concrete graph instances, typed trees over import layer 1, external declarations, and the digest of a graph. |
 | 4 | `ad/{forward,reverse,calls,helpers,derivatives,sparse}`, `function/sugar` | Differentiation, which has to look inside a callee, and the one builder that does too (`vmap`). |
 | 5 | `function/{factory,api}`, the rest of `solvers/`, the rest of `linalg/` | The user-facing request layer: typed derivative specs, the decorator, the solver builders, and the library Functions built with them. |
-| 6 | `passes/lowering/*`, `passes/program/*`, `passes/range/*` | Lower whole Functions, including their solver callees, and optimize the program dialect. |
+| 6 | `passes/range/*`, `passes/program/*` | Lower whole Functions, including their solver callees, through the range dialect, and prepare the program for C. |
 | 7 | `codegen/*` | The backend: render, compile, load, dispatch. |
 | 8 | `viz/*` | Observes the backend. Nothing in the compiler depends on it. |
 | 9 | `scaly/__init__` | The public names sit above everything they re-export. |
@@ -212,18 +198,19 @@ Every expression op also needs a support classification in `OP_INFO`: reuse its 
 or set `support_rule`. For deliberately unknown support, add the op to the unknown set in
 `tests/test_op_coverage.py`.
 
-A lowering rule may load from an operand only the entries `operand_entries` in
-`passes/lowering/demand.py` gives for it, since an operand can be computed only at those. A rule
-that reads more widens what `operand_entries` returns for its op. An op it does not name is read
-whole.
+A `rangeify` rule in `passes/range/rangeify.py` takes a node and the coordinates its reader asks
+for. It returns the operands it reads, each with the coordinates it reads them at, and a function
+that builds the value from those reads. An operand is computed only at the coordinates some rule
+asked for, so a rule must list every read it makes.
 
 | To add | Touch |
 | --- | --- |
 | A scalar math op | `ExprOp`, `OP_INFO` and the `COMMON_ELEMENTWISE_UNARY` or `_BINARY` set in `ir/expr.py`; a matching `ProgramOp` in `ir/program.py` and its category set; a row in `ELEMENTWISE` in `ad/rules.py` giving its partials, NumPy fold, program op, C spelling and whether it is an expensive libm call. Verification, both AD modes, constant folding, lowering, C rendering and fusion read these |
-| A structural expression op | `ExprOp` and `OP_INFO` in `ir/expr.py`; a verify rule in `ir/expr_spec.py`; its pushforward in `ad/forward.py` and its transpose in `ad/reverse.py`; its own `@lowers` rule in `passes/lowering/`; and a structural rule in `ad/sparsity.py` |
+| A structural expression op | `ExprOp` and `OP_INFO` in `ir/expr.py`; a verify rule in `ir/expr_spec.py`; its pushforward in `ad/forward.py` and its transpose in `ad/reverse.py`; its own rule in `_RULES` in `passes/range/rangeify.py`; and a structural rule in `ad/sparsity.py` |
 | An expression rewrite | a pattern in `passes/expr.py` |
-| An arithmetic identity | a rule in `simplify_arith` in `passes/arith.py`; it reaches expression graphs, scalarized code and loop bodies through their adapters |
-| A program-dialect optimization | a module in `passes/program/` and an explicit entry in its `__init__.py` pipeline |
+| An arithmetic identity | a rule in `simplify_arith` in `passes/arith.py`; it reaches expression graphs, written-out ranges and program statements through their adapters |
+| A range pass | a module in `passes/range/` and its call in `lower_function` in the package's `__init__.py`, followed by `verify_range` |
+| A C-preparation pass | a module in `passes/program/` and an explicit entry in its `__init__.py` pipeline |
 | A range op | `RangeOp` and its builder in `ir/range.py`; a rule in `ir/range_spec.py`; a branch in `render_range_assembly` in `ir/text.py`; its handling in the `passes/range/` passes that meet it. Scalar math reuses `ProgramOp` and needs none of these |
 | A program op | `ProgramOp`, its builder, and the right op-category set (`SCALAR_OPS`, `UNARY_FN_OPS`, ...) in `ir/program.py`; a rule in `ir/program_spec.py`; a branch in `ir/text.py` for a statement op (scalars need none); the C spelling in `codegen/c.py` |
 | A derivative kind | a frozen `DerivSpec` subclass in `function/factory.py`, plus a wrapper in `function/api.py` |
@@ -239,7 +226,7 @@ whole.
 3. Do not load an intermediate-representation class under two module paths. Each node class shares
    structurally identical nodes through its own intern table. Loading a second copy creates a second
    table and breaks the identity assumptions used by differentiation and expression reuse.
-4. Choose implementations in `passes/lowering/`. `codegen/c.py` renders those choices as C.
+4. Choose implementations in `passes/range/`. `codegen/c.py` renders those choices as C.
    An optimization implemented only in the renderer cannot be inspected or reused by compiler passes.
 5. Lower once per render. The header, source, workspace size, and link flags must come from the
    same `_RenderCtx` so that all generated artifacts agree.

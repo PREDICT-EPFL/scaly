@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import inspect
 from pathlib import Path
 from collections.abc import Sequence
 from typing import get_type_hints
 
+import pytest
+
 import scaly as sc
 import scaly.codegen as codegen
 from scaly.codegen import aot
+from scaly.codegen.toolchain import BuildRecipe
 from scaly.function.factory import Adj, DerivSpec, Fwd, Grad, Hess, Jac, SpHess, SpJac
 from scaly.function.model import Function
 from scaly.function.tree import group, arg, Tree
@@ -20,6 +24,7 @@ from scaly.ir.program_spec import spec_program_full
 from scaly.ir.range_spec import spec_range
 from scaly.ir.spec import Rule, Spec, VerifyError
 from scaly.linalg.dense import lu_factor
+from scaly.passes.range import lower_function
 from scaly.linalg.entry import cholesky, ldl, permutation, solve, solve_triangular
 from scaly.solvers.paths import SolverLibraryError
 from scaly.solvers.ocp import DiscreteOCP, StageConstraint
@@ -36,6 +41,11 @@ def test_public_exports_are_canonical() -> None:
   assert "matmul" in sc.__all__
   assert sc.stop_gradient is stop_gradient
   assert "stop_gradient" in sc.__all__
+  from scaly.ir import text
+
+  for name in ("render_expr_assembly", "render_range_assembly", "render_program_assembly"):
+    assert getattr(sc, name) is getattr(text, name)
+    assert name in sc.__all__
 
   assert sc.segment_sum is segment_sum
   assert "segment_sum" in sc.__all__
@@ -163,6 +173,12 @@ def test_obsolete_module_paths_and_vocabulary_are_absent() -> None:
     "scaly.jit",
     "scaly.lowering",
     "scaly.ops",
+    "scaly.passes.affine",
+    "scaly.passes.lowering",
+    *(
+      f"scaly.passes.program.{name}"
+      for name in ("fold_arith", "fold_tiles", "fuse_ranges", "hoist_invariant", "scalarize", "unroll_unit_loops", "widen_ranges")
+    ),
     "scaly.passes.range.remove_stage",
     "scaly.program",
     "scaly.rewrite",
@@ -182,6 +198,10 @@ def test_obsolete_module_paths_and_vocabulary_are_absent() -> None:
   assert not hasattr(range_ir.RangeOp, "STAGE")
   assert not hasattr(range_ir, "stage")
   assert not hasattr(range_ir.RangeGraph, "stages")
+  for entry in (BuildRecipe, codegen.render_c_module, codegen.render_c_source, lower_function):
+    assert "vector_width" in inspect.signature(entry).parameters and "lanes" not in inspect.signature(entry).parameters
+  with pytest.raises(SystemExit):
+    aot.main(["model:kernel", "--lanes", "4"])
 
 
 def test_tests_do_not_import_benchmark_problems() -> None:

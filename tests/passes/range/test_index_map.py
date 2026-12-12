@@ -32,8 +32,7 @@ from scaly.ir.range import (
   toposort,
 )
 from scaly.ir.types import dtypes
-from scaly.passes.lowering import lower_function
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 from scaly.passes.range.index_map import runs
 from scaly.passes.range.rangeify import _Rangeify
 from scaly.passes.range.inline_stores import inline_stores
@@ -166,7 +165,7 @@ def _kkt(name: str, upper: bool) -> tuple[sc.Function, np.ndarray, np.ndarray]:
 
 def test_primalc5_assembly_needs_no_index_table() -> None:
   fn, _, _ = _kkt("PRIMALC5", upper=False)
-  prog = lower_function_range(fn)
+  prog = lower_function(fn)
   assert _table_entries(prog) == []
   counts = executed(prog)
   assert (counts[ProgramOp.ADD], counts[ProgramOp.NEG]) == (286, 8)
@@ -175,12 +174,12 @@ def test_primalc5_assembly_needs_no_index_table() -> None:
 @needs_cc
 @pytest.mark.parametrize("upper", [False, True], ids=["kkt", "upper"])
 @pytest.mark.parametrize("name", [pytest.param(name, marks=() if name in FAST_PROBLEMS else pytest.mark.slow) for name in PROBLEMS])
-def test_assemblies_match_scipy_without_growing_the_source(name: str, upper: bool, range_ir, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_assemblies_match_scipy_without_growing_the_source(name: str, upper: bool, monkeypatch: pytest.MonkeyPatch) -> None:
   fn, v, reference = _kkt(name, upper)
   with monkeypatch.context() as default:
     default.setattr(aot, "lower_function", lower_function)
-    before = len(render_c_source(fn, lanes=1))
-  assert len(render_c_source(fn, lanes=1)) <= before
+    before = len(render_c_source(fn, vector_width=1))
+  assert len(render_c_source(fn, vector_width=1)) <= before
   np.testing.assert_allclose(sparse.coo_array(fn(v)).toarray(), reference, atol=1e-11)
 
 
@@ -200,20 +199,20 @@ def _gather(stages: int) -> sc.Function:
 
 @pytest.mark.parametrize("stages", [12, 48])
 def test_a_periodic_multistage_map_loops_over_stages(stages: int) -> None:
-  tables = _table_entries(lower_function_range(_gather(stages)))
+  tables = _table_entries(lower_function(_gather(stages)))
   assert max(tables, default=0) <= 7
-  assert tables == _table_entries(lower_function_range(_gather(5)))
+  assert tables == _table_entries(lower_function(_gather(5)))
 
 
 @needs_cc
-def test_a_periodic_multistage_map_reads_the_right_entries(range_ir) -> None:
+def test_a_periodic_multistage_map_reads_the_right_entries() -> None:
   table, size = _periodic(12)
   x = np.random.default_rng(446).normal(size=size)
   np.testing.assert_array_equal(_gather(12)(x), x[table] * 2.0)
 
 
 @needs_cc
-def test_a_long_affine_gather_tables_only_its_short_tail(range_ir) -> None:
+def test_a_long_affine_gather_tables_only_its_short_tail() -> None:
   sizes = []
   for stages in (15, 40, 80):
     interior = np.arange(75 * stages)
@@ -221,7 +220,7 @@ def test_a_long_affine_gather_tables_only_its_short_tail(range_ir) -> None:
     entries = np.concatenate((interior, tail))
     size = int(entries.max()) + 2
     fn = sc.function(sc.arg("x", size))(lambda x: (sc.gather(x, entries) * 2.0).block())
-    sizes.append(max(_table_entries(lower_function_range(fn)), default=0))
+    sizes.append(max(_table_entries(lower_function(fn)), default=0))
     x = np.random.default_rng(559).normal(size=size)
     np.testing.assert_array_equal(fn(x), x[entries] * 2.0)
   assert sizes[0] == sizes[1] == sizes[2] <= len(tail)

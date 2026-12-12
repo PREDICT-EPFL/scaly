@@ -191,9 +191,9 @@ def _range_kind(n: ProgramNode) -> str | None:
     return "RANGE 'carried' must be boolean"
   if n.attrs.get("carried") and n.attrs["kind"] == RangeKind.VECTOR:
     return "a carried range cannot be VECTOR"
-  if "lanes" in n.attrs:
-    if n.attrs["kind"] != RangeKind.VECTOR or n.attrs["lanes"] not in ("auto", 1, 2, 4, 8):
-      return "lane width requires a VECTOR range and auto or 1, 2, 4, 8 lanes"
+  if "vector_width" in n.attrs:
+    if n.attrs["kind"] != RangeKind.VECTOR or n.attrs["vector_width"] not in ("auto", 1, 2, 4, 8):
+      return "a vector width requires a VECTOR range and auto, 1, 2, 4 or 8"
     if n.attrs.get("lane_cap") not in (1, 2, 4, 8):
       return "lane cap must be 1, 2, 4 or 8"
   if len(n.args) != 3:
@@ -298,9 +298,6 @@ def _proc_params(n: ProgramNode) -> str | None:
       return f"PROC param {i} op={n.args[i].op} is not BUFFER"
     if n.args[i].attrs.get("intent") == "inout" and i >= n.attrs.get("input_count", 0):
       return "inout parameter must be among the PROC inputs"
-  mode = n.attrs.get("scalarize_mode")
-  if mode is not None and mode not in {"disabled", "inline", "procedure"}:
-    return f"PROC scalarize_mode {mode!r} is not disabled/inline/procedure"
   return None
 
 

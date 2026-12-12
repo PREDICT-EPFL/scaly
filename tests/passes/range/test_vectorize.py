@@ -13,12 +13,12 @@ from scaly.codegen import jit, render_c_module
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.ir import program as p
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
-from scaly.passes.lowering import main_proc
+from scaly.passes.range import main_proc
 from scaly.ad.forward import jvp_many
 from scaly.function.sugar import _loop
 from scaly.ir.types import dtypes
 from tests.codegen.test_vectors import _compile_source, _evaluate
-from tests.passes.lowering.test_nest import _compiled, _divides, _nests
+from tests.passes.range.test_nest import _compiled, _divides, _nests
 
 
 def _check(name, shapes, body, reference):
@@ -46,7 +46,7 @@ def _compile_module(module, tmp_path, dialect, *, defines=()):
 @pytest.mark.parametrize("lanes", [2, 4])
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("kind", ["cast", "compare", "isfinite"])
-def test_float_values_in_integer_indices_stay_scalar(tmp_path, lanes, dialect, kind, range_ir):
+def test_float_values_in_integer_indices_stay_scalar(tmp_path, lanes, dialect, kind):
   from tests.codegen.test_float32 import _run_raw
 
   @sc.function(sc.arg("x", 17), sc.arg("a", 16))
@@ -60,7 +60,7 @@ def test_float_values_in_integer_indices_stay_scalar(tmp_path, lanes, dialect, k
     x[-2:] = np.nan, np.inf
   value = x * x
   integer = value.astype(np.int64) if kind == "cast" else (value > 1).astype(np.int64) if kind == "compare" else np.isfinite(value).astype(np.int64)
-  program = aot.lower_function(indexed, lanes=lanes)
+  program = aot.lower_function(indexed, vector_width=lanes)
   actual = np.empty(17)
   _run_raw(program, tmp_path, [x, a], [actual], dialect=dialect)
   np.testing.assert_array_equal(actual, a[integer + 1] + value)
@@ -68,7 +68,7 @@ def test_float_values_in_integer_indices_stay_scalar(tmp_path, lanes, dialect, k
 
 @pytest.mark.parametrize("lanes", [2, 4])
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
-def test_a_mapped_integer_stage_stays_scalar(tmp_path, lanes, dialect, range_ir):
+def test_a_mapped_integer_stage_stays_scalar(tmp_path, lanes, dialect):
   from tests.codegen.test_float32 import _run_raw
 
   @sc.function(sc.arg("x", 8), sc.arg("i", sc.TensorType((3,), dtypes.int64)))
@@ -87,7 +87,7 @@ def test_a_mapped_integer_stage_stays_scalar(tmp_path, lanes, dialect, range_ir)
   index = indices.copy()
   for divisor in (7, 6, 5, 4, 3):
     index = (index + 1) % divisor
-  program = aot.lower_function(mapped, lanes=lanes)
+  program = aot.lower_function(mapped, vector_width=lanes)
   actual = np.empty((9, 3))
   _run_raw(program, tmp_path, [x, indices], [actual], dialect=dialect)
   np.testing.assert_array_equal(actual, x[np.arange(9)[:, None], index] + x[np.arange(9)[:, None], index[:, ::-1]])
@@ -100,7 +100,7 @@ def test_a_mapped_integer_stage_stays_scalar(tmp_path, lanes, dialect, range_ir)
     pytest.param(((7, 9), (7, 1)), lambda a, b: (a * b) * 2, lambda a, b: (a * b) * 2, id="broadcast_scale"),
   ],
 )
-def test_fused_reads_lower_to_affine_nests(shapes, body, reference, isolated_cache, range_ir) -> None:
+def test_fused_reads_lower_to_affine_nests(shapes, body, reference, isolated_cache) -> None:
   fn = _compiled("nest_fused", shapes, body)
   (loop,) = _nests(_lowered(fn))
   assert not _divides(loop)
@@ -112,48 +112,48 @@ def test_fused_reads_lower_to_affine_nests(shapes, body, reference, isolated_cac
 @pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("delta", [-1, 0, 1], ids=["short", "equal", "long"])
-def test_nested_slice_and_broadcast_with_lanes_match_numpy(lanes, dialect, delta, isolated_cache, monkeypatch, range_ir) -> None:
+def test_nested_slice_and_broadcast_with_lanes_match_numpy(lanes, dialect, delta, isolated_cache, monkeypatch) -> None:
   """Test around the widening threshold of two groups, using four lanes for auto."""
   width = 2 * (4 if lanes == "auto" else lanes) + delta
-  recipe = BuildRecipe(cpu="native", lanes=lanes, dialect=dialect)
+  recipe = BuildRecipe(cpu="native", vector_width=lanes, dialect=dialect)
   monkeypatch.setattr(jit, "native_recipe", lambda _compiler: recipe)
   sliced = _check("lane_slice", ((7, 3 * width),), lambda a: a[:, width : 2 * width], lambda a: a[:, width : 2 * width])
   broadcast = _check("lane_broadcast", ((7, width), (7, 1)), lambda a, b: a * b, lambda a, b: a * b)
   for fn in (sliced, broadcast):
-    module = render_c_module(fn, cpu=recipe.cpu, lanes=lanes, dialect=dialect)
+    module = render_c_module(fn, cpu=recipe.cpu, vector_width=lanes, dialect=dialect)
     if delta >= 0:
       assert "void lanes_1(" in module.body
     assert not _divides(module.program)
 
 
-def test_widened_derivative_slice_keeps_affine_indices(monkeypatch, isolated_cache, range_ir) -> None:
+def test_widened_derivative_slice_keeps_affine_indices(monkeypatch, isolated_cache) -> None:
   @sc.function(sc.arg("x", (4, 18)), sc.arg("seeds", (24, 4, 18)), outputs=sc.arg("tangent"))
   def derivative(x, seeds):
     return jvp_many(2.5 * x[:, 6:12], x, seeds).block()
 
-  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=2))
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=2))
   rng = np.random.default_rng(71)
   x, seeds = rng.normal(size=(4, 18)), rng.normal(size=(24, 4, 18))
   np.testing.assert_array_equal(derivative(x, seeds), 2.5 * seeds[:, :, 6:12])
 
-  proc = main_proc(aot.lower_function(derivative, lanes=2))
+  proc = main_proc(aot.lower_function(derivative, vector_width=2))
   widened = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs]
   assert widened
   assert not any(n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD) for loop in widened for n in walk_program(loop))
 
 
 @pytest.mark.parametrize("rows", [1, 2, 3, 4, 5, 8])
-def test_forward_matvec_widens_seed_axis(rows, monkeypatch, isolated_cache, range_ir) -> None:
+def test_forward_matvec_widens_seed_axis(rows, monkeypatch, isolated_cache) -> None:
   @sc.function(sc.arg("A", (rows, 5)), sc.arg("x", 5), sc.arg("seeds", (17, 5)), outputs=sc.arg("tangent"))
   def derivative(A, x, seeds):
     return jvp_many((A @ x).sin(), x, seeds).block()
 
-  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=4))
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=4))
   rng = np.random.default_rng(71)
   matrix, x, seeds = rng.normal(size=(rows, 5)), rng.normal(size=5), rng.normal(size=(17, 5))
   np.testing.assert_allclose(np.asarray(derivative(matrix, x, seeds)), (seeds @ matrix.T) * np.cos(matrix @ x), rtol=1e-14, atol=1e-14)
 
-  proc = main_proc(aot.lower_function(derivative, lanes=4))
+  proc = main_proc(aot.lower_function(derivative, vector_width=4))
   assert any(
     node.op == ProgramOp.FOR
     and node.attrs.get("vector_count") == len(seeds)
@@ -187,9 +187,9 @@ def _mapped_matvec(weights, batch, variant):
   ("variant", "lanes"),
   [("plain", 4), ("plain", 8), ("plain", "auto"), ("bias", 4), ("tanh", 4), ("broadcast", 4)],
 )
-def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, variant, range_ir):
+def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, variant):
   weights = np.random.default_rng(0).normal(size=(12, 512))
-  module = render_c_module(_mapped_matvec(weights, 64, variant), lanes=lanes)
+  module = render_c_module(_mapped_matvec(weights, 64, variant), vector_width=lanes)
   proc = module.program.args[-1]
   nodes = list(walk_program(proc))
   assert not any(n.op == ProgramOp.CALL for n in nodes)
@@ -231,7 +231,7 @@ def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, varia
     assert input_reads and all(view.attrs.get("lane_stride") == 1 for view in input_reads)
 
   if lanes == 8 and variant == "plain":
-    short = render_c_module(_mapped_matvec(weights[:, :4], 8, variant), lanes=lanes)
+    short = render_c_module(_mapped_matvec(weights[:, :4], 8, variant), vector_width=lanes)
     (reduction,) = (n for n in walk_program(short.program) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
     reads = [n.args[0].attrs["lane_stride"] for n in walk_program(reduction) if n.op == ProgramOp.LOAD and n.args[0].attrs.get("lane_stride", 0)]
     assert reads and set(reads) == {4}
@@ -255,12 +255,12 @@ def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, varia
     ("gnu", 65, "auto", "broadcast"),
   ],
 )
-def test_mapped_matvec_matches_numpy_and_keeps_each_rows_sum_order(tmp_path, dialect, batch, lanes, variant, range_ir):
+def test_mapped_matvec_matches_numpy_and_keeps_each_rows_sum_order(tmp_path, dialect, batch, lanes, variant):
   rng = np.random.default_rng(0)
   weights = rng.normal(size=(12, 512))
   values = rng.normal(size=512 if variant == "broadcast" else (batch, 512))
-  module = render_c_module(_mapped_matvec(weights, batch, variant), lanes=lanes, dialect=dialect)
-  defines = ("-DSCALY_LANES=8",) if lanes == "auto" else ()
+  module = render_c_module(_mapped_matvec(weights, batch, variant), vector_width=lanes, dialect=dialect)
+  defines = ("-DSCALY_VECTOR_WIDTH=8",) if lanes == "auto" else ()
   function, _ = _compile_module(module, tmp_path, dialect, defines=("-ffp-contract=off", *defines))
   actual = _evaluate(function, values, batch * 12)[: batch * 12].reshape(batch, 12)
   values = np.broadcast_to(values, (batch, 512))
@@ -292,7 +292,7 @@ def _carried_loop(program):
   root = main_proc(program)
   (loop,) = [n for n in walk_program(root) if n.op == ProgramOp.FOR and n.args[0].attrs.get("carried")]
   assert loop in root.args
-  assert "lanes" not in loop.args[0].attrs
+  assert "vector_width" not in loop.args[0].attrs
   return loop
 
 
@@ -302,19 +302,19 @@ def _loop_body(program, loop):
 
 def _assert_body_lanes(run):
   stages = {}
-  program = aot.lower_function(run, observe=stages.__setitem__, lanes=4)
+  program = aot.lower_function(run, observe=stages.__setitem__, vector_width=4)
   loop, original = _carried_loop(program), _carried_loop(stages["lowered"])
   assert loop.args[0] is original.args[0]
   assert [n.op for n in loop.args[1:]] == [n.op for n in original.args[1:]]
   body = _loop_body(program, loop)
   assert any(
-    n.op == ProgramOp.FOR and n.args[0].attrs.get("lanes") == 4 and any(value.op == ProgramOp.SIN for value in walk_program(n))
+    n.op == ProgramOp.FOR and n.args[0].attrs.get("vector_width") == 4 and any(value.op == ProgramOp.SIN for value in walk_program(n))
     for n in walk_program(body)
   ), "the per-trip sine has no four-lane range"
   return loop
 
 
-def test_scan_vectorizes_inside_one_trip(isolated_cache, range_ir):
+def test_scan_vectorizes_inside_one_trip(isolated_cache):
   @sc.function(sc.arg("h", 64), sc.arg("x", 64), outputs=sc.group(sc.arg("h_next", 64), sc.arg("y", 64)))
   def step(h, x):
     h_next = (h * x).sin() + h
@@ -343,7 +343,7 @@ def test_scan_vectorizes_inside_one_trip(isolated_cache, range_ir):
   assert loop.args[0].args == (p.const_int(0), p.const_int(20), p.const_int(1))
 
 
-def test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip(isolated_cache, range_ir):
+def test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip(isolated_cache):
   step = _step(64)
 
   @sc.function(sc.arg("h", 64), sc.arg("x", 64))
@@ -373,7 +373,7 @@ def test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip(iso
   assert any(n.op == ProgramOp.LOAD for n in walk_program(loop.args[0].args[1]))
 
 
-def test_scan_whose_body_is_a_map_vectorizes_inside_one_trip(isolated_cache, range_ir):
+def test_scan_whose_body_is_a_map_vectorizes_inside_one_trip(isolated_cache):
   @sc.function(sc.arg("h"), sc.arg("x"), outputs=sc.arg("h_next"))
   def entry(h, x):
     return (h * x).sin() + h
@@ -396,14 +396,14 @@ def test_scan_whose_body_is_a_map_vectorizes_inside_one_trip(isolated_cache, ran
 
 
 @pytest.mark.parametrize("size,scalar,lanes", [(3, False, 4), (64, True, 4)])
-def test_scan_keeps_scalar_body_when_vectorization_is_unwanted(size, scalar, lanes, range_ir):
+def test_scan_keeps_scalar_body_when_vectorization_is_unwanted(size, scalar, lanes):
   step = _step(size, scalar=scalar)
 
   @sc.function(sc.arg("h0", size), sc.arg("xs", (40, size)))
   def run(h0, xs):
     return sc.scan(step, h0, (xs,), length=40)[0]
 
-  program = aot.lower_function(run, lanes=lanes)
+  program = aot.lower_function(run, vector_width=lanes)
   body = _loop_body(program, _carried_loop(program))
   assert not any(n.op == ProgramOp.FOR and any(value.op == ProgramOp.SIN for value in walk_program(n)) for n in walk_program(body))
 
@@ -411,7 +411,7 @@ def test_scan_keeps_scalar_body_when_vectorization_is_unwanted(size, scalar, lan
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("lanes", [2, 4])
 @pytest.mark.parametrize("inout", [False, True], ids=["output", "inout_alias"])
-def test_mapped_call_reads_writes_through_aliased_argument(tmp_path, dialect, lanes, inout, range_ir):
+def test_mapped_call_reads_writes_through_aliased_argument(tmp_path, dialect, lanes, inout):
   @sc.function(sc.arg("read", 2), sc.arg("updated", 2), outputs=sc.arg("result", 2))
   def inner(read, updated):
     value = read[0] + updated[0] + 7.0
@@ -421,7 +421,7 @@ def test_mapped_call_reads_writes_through_aliased_argument(tmp_path, dialect, la
   def mapped(x):
     return sc.vmap(inner, 9)(x, x if inout else sc.const(np.zeros((9, 2))))
 
-  module = render_c_module(mapped, lanes=lanes, dialect=dialect)
+  module = render_c_module(mapped, vector_width=lanes, dialect=dialect)
   source = module.body + (
     f"\nvoid run(double *x, double *y) {{ const void *arg[] = {{x}}; void *res[] = {{x}}; "
     f"static {module.fun.name}_workspace_t w; {module.fun.name}_abi(arg, res, &w); "
@@ -437,7 +437,7 @@ def test_mapped_call_reads_writes_through_aliased_argument(tmp_path, dialect, la
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("lanes", [2, 4])
-def test_mapped_call_stages_input_with_int32_view_index(tmp_path, dialect, lanes, range_ir):
+def test_mapped_call_stages_input_with_int32_view_index(tmp_path, dialect, lanes):
   from tests.codegen.test_float32 import _run_raw
 
   @sc.function(sc.arg("a", 2), outputs=sc.arg("b", 2))
@@ -448,7 +448,7 @@ def test_mapped_call_stages_input_with_int32_view_index(tmp_path, dialect, lanes
   def mapped(x, indices):
     return sc.vmap(inner, 9)(sc.gather(x, sc.cast(indices, "int64")))
 
-  program = aot.lower_function(mapped, lanes=lanes)
+  program = aot.lower_function(mapped, vector_width=lanes)
   values, indices = np.arange(18, dtype=np.float64), np.arange(18, dtype=np.int32).reshape(9, 2)
   out = np.full((9, 2), np.nan)
   _run_raw(program, tmp_path, [values, indices], [out], dialect=dialect)
@@ -459,7 +459,7 @@ def test_mapped_call_stages_input_with_int32_view_index(tmp_path, dialect, lanes
   assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") for n in walk_program(program))
 
 
-def test_nested_stores_overlap_between_iterations(tmp_path, range_ir):
+def test_nested_stores_overlap_between_iterations(tmp_path):
   from tests.codegen.test_float32 import _run_raw
 
   @sc.function(sc.arg("x", 16), sc.arg("indices", sc.TensorType((16, 2), dtypes.int64)), outputs=sc.arg("y", 17))
@@ -467,7 +467,7 @@ def test_nested_stores_overlap_between_iterations(tmp_path, range_ir):
     return sc.scatter(sc.const(np.zeros(17)), indices, sc.stack([x, x], axis=1), combine="set").block()
 
   seen = {}
-  result = aot.lower_function(overlap, lanes=4, observe=seen.__setitem__)
+  result = aot.lower_function(overlap, vector_width=4, observe=seen.__setitem__)
   values, out = np.arange(16, dtype=float), np.full(17, np.nan)
   indices = np.arange(16, dtype=np.int64)[:, None] + np.arange(2, dtype=np.int64)
   _run_raw(result, tmp_path, [values, indices], [out])
@@ -486,7 +486,7 @@ def test_nested_stores_overlap_between_iterations(tmp_path, range_ir):
   assert not any("vector_helper" in n.attrs or n.args[0].attrs["kind"] == RangeKind.VECTOR for n in original)
 
 
-def test_strided_batch_leaves_lanes_on_the_inner_loop(tmp_path, range_ir):
+def test_strided_batch_leaves_lanes_on_the_inner_loop(tmp_path):
   @sc.function(sc.arg("x", 12), outputs=sc.arg("y", 12))
   def copy(x):
     return (x + 0.0).block()
@@ -495,19 +495,19 @@ def test_strided_batch_leaves_lanes_on_the_inner_loop(tmp_path, range_ir):
   def batch_copy(x):
     return sc.vmap(copy, 16)(x)
 
-  module = render_c_module(batch_copy, lanes=4)
+  module = render_c_module(batch_copy, vector_width=4)
   function, _ = _compile_module(module, tmp_path, "gnu")
   values = np.arange(16 * 12, dtype=float).reshape(16, 12)
   np.testing.assert_array_equal(_evaluate(function, values, values.size)[: values.size].reshape(values.shape), values)
   assert [node.attrs["vector_count"] for node in walk_program(module.program) if "vector_helper" in node.attrs] == [12]
 
 
-def test_flat_copy_with_two_columns_keeps_its_lanes(tmp_path, range_ir):
+def test_flat_copy_with_two_columns_keeps_its_lanes(tmp_path):
   @sc.function(sc.arg("x", 2000), outputs=sc.arg("y", 1000))
   def copy(x):
     return x.reshape((500, 4))[:, :2].ravel().block()
 
-  module = render_c_module(copy, lanes=4)
+  module = render_c_module(copy, vector_width=4)
   function, _ = _compile_module(module, tmp_path, "gnu")
   values = np.arange(2000, dtype=float)
   np.testing.assert_array_equal(_evaluate(function, values, 1000)[:1000], values.reshape(500, 4)[:, :2].reshape(-1))
@@ -515,7 +515,7 @@ def test_flat_copy_with_two_columns_keeps_its_lanes(tmp_path, range_ir):
 
 
 @pytest.mark.parametrize(("size", "period", "lanes", "chunks"), [(64, 2, 4, 32), (64, 8, 4, 8), (6, 2, "auto", 2)])
-def test_periodic_arithmetic_uses_affine_vector_chunks(tmp_path, range_ir, size, period, lanes, chunks):
+def test_periodic_arithmetic_uses_affine_vector_chunks(tmp_path, size, period, lanes, chunks):
   from tests.codegen.test_float32 import _run_raw
 
   slots = np.arange(size) % period
@@ -524,7 +524,7 @@ def test_periodic_arithmetic_uses_affine_vector_chunks(tmp_path, range_ir, size,
   def scaled(x, c):
     return (x * sc.gather(c, slots)).block()
 
-  program = aot.lower_function(scaled, lanes=lanes)
+  program = aot.lower_function(scaled, vector_width=lanes)
   helpers = [n for n in walk_program(program) if "vector_helper" in n.attrs]
   assert [n.attrs["vector_count"] for n in helpers] == [chunks]
   assert not any(n.dtype.is_integer and n.op in (ProgramOp.DIV, ProgramOp.MOD) for h in helpers for n in walk_program(h))
@@ -543,14 +543,14 @@ _SELECTS = {
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("kind", _SELECTS)
-def test_float_selects_blend_lanes(tmp_path, dialect, kind, range_ir):
+def test_float_selects_blend_lanes(tmp_path, dialect, kind):
   body, reference = _SELECTS[kind]
 
   @sc.function(sc.arg("x", 2 * 66), outputs=sc.arg("y", 66), name=f"select_{kind}")
   def select(x):
     return body(x[:66], x[66:]).block()
 
-  module = render_c_module(select, lanes=4, dialect=dialect)
+  module = render_c_module(select, vector_width=4, dialect=dialect)
   helpers = [n for n in walk_program(module.program) if "vector_helper" in n.attrs]
   assert any(n.op == ProgramOp.SELECT and n.dtype.is_floating for helper in helpers for n in walk_program(helper))
   if dialect == "gnu":
@@ -566,17 +566,17 @@ def test_float_selects_blend_lanes(tmp_path, dialect, kind, range_ir):
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("join", ["concat", "stack"])
-def test_mapped_join_with_inner_index_predicate_vectorizes(tmp_path, dialect, join, range_ir):
+def test_mapped_join_with_inner_index_predicate_vectorizes(tmp_path, dialect, join):
   @sc.function(sc.arg("x", 3))
   def stage(x):
     joined = sc.concat([x[:1], x[1:] * 2.0]) if join == "concat" else sc.stack([x, x * 2.0], axis=1)
     return (joined * joined).sum(axis=-1).block()
 
   batch = sc.vmap(stage, 9)
-  module = render_c_module(batch, lanes=4, dialect=dialect)
+  module = render_c_module(batch, vector_width=4, dialect=dialect)
   (chunks,) = [n for n in walk_program(module.program) if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped")]
   (lanes,) = chunks.args[1:]
-  assert lanes.args[0].attrs["lanes"] == 4
+  assert lanes.args[0].attrs["vector_width"] == 4
   assert any(n.op == ProgramOp.SELECT and n.dtype.is_floating for n in walk_program(chunks))
 
   x = np.arange(-13.0, 14.0).reshape(9, 3)
@@ -586,7 +586,7 @@ def test_mapped_join_with_inner_index_predicate_vectorizes(tmp_path, dialect, jo
   np.testing.assert_array_equal(_evaluate(function, x, expected.size)[: expected.size].reshape(expected.shape), expected)
 
 
-def test_mapped_select_with_stage_index_predicate_stays_scalar(tmp_path, range_ir):
+def test_mapped_select_with_stage_index_predicate_stays_scalar(tmp_path):
   @sc.function(sc.arg("x", 3), sc.arg("i", sc.TensorType((), dtypes.int64)))
   def stage(x, i):
     index = i.cast("int32") + sc.const(1, dtype="int32")
@@ -598,7 +598,7 @@ def test_mapped_select_with_stage_index_predicate_stays_scalar(tmp_path, range_i
   def batch(x):
     return sc.vmap(stage, 9)(x, sc.const(indices))
 
-  module = render_c_module(batch, lanes=4, dialect="gnu")
+  module = render_c_module(batch, vector_width=4, dialect="gnu")
   assert not any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") for n in walk_program(module.program))
   x = np.arange(1.0, 28.0).reshape(9, 3)
   expected = np.where((indices[:, None] + 1) % 3 < 2, x, -x)
@@ -606,27 +606,27 @@ def test_mapped_select_with_stage_index_predicate_stays_scalar(tmp_path, range_i
   np.testing.assert_array_equal(_evaluate(function, x, x.size)[: x.size].reshape(x.shape), expected)
 
 
-def test_a_floating_comparison_and_table_mask_stay_scalar(tmp_path, range_ir):
+def test_a_floating_comparison_and_table_mask_stay_scalar(tmp_path):
   mask = np.random.default_rng(8).integers(2, size=66).astype(bool)
 
   @sc.function(sc.arg("x", 66), outputs=sc.arg("y", 66))
   def select(x):
     return sc.where((x > 0.5) & sc.const(mask), x, -x).block()
 
-  module = render_c_module(select, lanes=4)
+  module = render_c_module(select, vector_width=4)
   assert not any("vector_helper" in n.attrs for n in walk_program(module.program))
   function, _ = _compile_module(module, tmp_path, "gnu")
   x = np.linspace(-1.0, 2.0, 66)
   np.testing.assert_array_equal(_evaluate(function, x, 66)[:66], np.where((x > 0.5) & mask, x, -x))
 
 
-def test_a_scalar_store_does_not_keep_its_readers_scalar(range_ir):
+def test_a_scalar_store_does_not_keep_its_readers_scalar():
   @sc.function(sc.arg("x", 64), outputs=sc.group(sc.arg("y", 64), sc.arg("z", 64)))
   def rounded(x):
     y = (x.cast("float32") * 2.0).cast("float64").block()
     return y, (y * 3.0 + 1.0).block()
 
-  loops = [n for n in walk_program(render_c_module(rounded, lanes=4).program) if n.op == ProgramOp.FOR]
+  loops = [n for n in walk_program(render_c_module(rounded, vector_width=4).program) if n.op == ProgramOp.FOR]
   assert any(n.args[0].attrs["kind"] == RangeKind.VECTOR for n in loops)
   x = np.linspace(-3.0, 3.0, 64)
   y = (x.astype(np.float32) * np.float32(2.0)).astype(np.float64)
@@ -635,7 +635,7 @@ def test_a_scalar_store_does_not_keep_its_readers_scalar(range_ir):
   np.testing.assert_array_equal(actual_z, y * 3.0 + 1.0)
 
 
-def test_a_mapped_body_with_a_contraction_vectorizes_its_batch(range_ir):
+def test_a_mapped_body_with_a_contraction_vectorizes_its_batch():
   @sc.function(sc.arg("x", 256), sc.arg("w", (4, 256)), outputs=sc.arg("y", 4))
   def layer(x, w):
     hidden = ((x.exp() + 1.0).log()).block()
@@ -645,19 +645,19 @@ def test_a_mapped_body_with_a_contraction_vectorizes_its_batch(range_ir):
   def cars(X: sc.Expr, w: sc.Expr) -> sc.Expr:
     return sc.vmap(layer, 8)(X, sc.broadcast(w))
 
-  nodes = walk_program(render_c_module(cars, lanes=4).program)
+  nodes = walk_program(render_c_module(cars, vector_width=4).program)
   assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") for n in nodes)
   rng = np.random.default_rng(4)
   X, w = rng.normal(size=(8, 256)), rng.normal(size=(4, 256))
   np.testing.assert_allclose(cars(X, w), np.log(np.exp(X) + 1.0) @ w.T, rtol=1e-13, atol=1e-12)
 
 
-def test_a_column_major_store_vectorizes_its_unit_stride_axis(tmp_path, range_ir):
+def test_a_column_major_store_vectorizes_its_unit_stride_axis(tmp_path):
   @sc.function(sc.arg("x", (8, 64), layout="column-major"), outputs=sc.arg("y", (8, 64), layout="column-major"))
   def scaled(x):
     return (x * 2.0 + 1.0).block()
 
-  module = render_c_module(scaled, lanes=4)
+  module = render_c_module(scaled, vector_width=4)
   assert [node.attrs["vector_count"] for node in walk_program(module.program) if "vector_helper" in node.attrs] == [8]
   function, _ = _compile_module(module, tmp_path, "gnu")
   values = np.arange(512, dtype=float)

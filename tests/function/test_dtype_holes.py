@@ -120,7 +120,7 @@ def test_float32_values_and_derivatives_follow_numpy() -> None:
 def test_the_generated_entry_takes_the_bound_c_type() -> None:
   scale: Any = sc.function(sc.arg("x", dtype=...))(lambda x: x * 2)
   instance = scale.instantiate((sc.TensorType((4,), f32),))
-  source = render_c_source(instance, lanes=1)
+  source = render_c_source(instance, vector_width=1)
   assert "(const float* x, float* " in source and "const double*" not in source
   with pytest.raises(TypeError, match="a dtype hole needs a TensorType binding"):
     scale.instantiate(((4,),))

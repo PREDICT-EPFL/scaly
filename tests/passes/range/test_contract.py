@@ -10,7 +10,7 @@ import scaly as sc
 from scaly.ir.expr import matmul
 from scaly.ir.program import ProgramOp
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 from tests.passes.range.counting import executed
 from tests.passes.range.test_rangeify import needs_cc
 
@@ -72,7 +72,7 @@ def _operands(types: tuple[sc.TensorType | tuple[int, ...], ...]) -> tuple[list[
 
 @needs_cc
 @pytest.mark.parametrize("name", _CASES)
-def test_batched_sparse_products_match_numpy(name: str, range_ir) -> None:
+def test_batched_sparse_products_match_numpy(name: str) -> None:
   fn, types = _function(name)
   given, dense = _operands(types)
   np.testing.assert_allclose(_array(fn(*given)).reshape(-1), (dense[0] @ dense[1]).reshape(-1) if dense[0].size else [], atol=1e-12)
@@ -81,12 +81,12 @@ def test_batched_sparse_products_match_numpy(name: str, range_ir) -> None:
 @pytest.mark.parametrize("name", _CASES)
 def test_batched_sparse_products_multiply_only_stored_entries(name: str) -> None:
   fn, _ = _function(name)
-  assert executed(lower_function_range(fn))[ProgramOp.MUL] == _CASES[name][2]
+  assert executed(lower_function(fn))[ProgramOp.MUL] == _CASES[name][2]
 
 
 @needs_cc
 @pytest.mark.parametrize("mode", ["forward", "reverse"])
-def test_batched_sparse_product_derivatives_match_numpy(mode: str, range_ir) -> None:
+def test_batched_sparse_product_derivatives_match_numpy(mode: str) -> None:
   a_type = _sparse((5,))
 
   @sc.function(sc.arg("a", a_type), sc.arg("b", (5, 4, 3)), sc.arg("da", a_type), sc.arg("db", (5, 4, 3)), sc.arg("w", (5, 4, 3)))
@@ -108,7 +108,7 @@ def test_batched_sparse_product_derivatives_match_numpy(mode: str, range_ir) -> 
 
 
 @needs_cc
-def test_a_masked_out_batch_adds_nothing_to_the_dense_operands_derivative(range_ir) -> None:
+def test_a_masked_out_batch_adds_nothing_to_the_dense_operands_derivative() -> None:
   """The mask used to be lost, so the infinite entry in the dropped batch made the derivative nan."""
 
   @sc.function(sc.arg("a", _sparse((2,)), layout="csr"), sc.arg("b", (2, 4, 3)), sc.arg("keep", (2, 1, 1)), name="masked_batch")
@@ -124,7 +124,7 @@ def test_a_masked_out_batch_adds_nothing_to_the_dense_operands_derivative(range_
 
 
 @needs_cc
-def test_a_sampled_batched_product_keeps_the_dense_operands_condition(range_ir) -> None:
+def test_a_sampled_batched_product_keeps_the_dense_operands_condition() -> None:
   """Both derivatives used to ignore a condition on the dense operand."""
 
   @sc.function(sc.arg("a", _sparse((1,)), layout="csr"), sc.arg("b", (1, 4, 4)), name="sampled_condition")

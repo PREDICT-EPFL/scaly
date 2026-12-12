@@ -151,7 +151,7 @@ def _check(results: dict[str, np.ndarray], case: Case) -> None:
 
 
 def _write(case: Case, tmp_path: Path):
-  return write_module(case.function, tmp_path, dialect="c", lanes=1, frame_budget=0)
+  return write_module(case.function, tmp_path, dialect="c", vector_width=1, frame_budget=0)
 
 
 @pytest.mark.parametrize("name", CASES)

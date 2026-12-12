@@ -106,17 +106,13 @@ class ProgramOp(StrEnum):
 
 
 class RangeKind(StrEnum):
-  """Loop binding kinds borrowed from tinygrad's ``AxisType``.
-
-  Backends use these to choose between vectorized or unrolled emission
-  (``VECTOR``/``UNROLL``) or to lower reductions (``REDUCE``).
-  """
+  """How a loop runs: ``VECTOR`` in SIMD vectors, ``REDUCE`` over the terms of a reduction, and
+  ``GLOBAL`` or ``SERIAL`` as a plain scalar loop."""
 
   SERIAL = "serial"
   VECTOR = "vector"
   GLOBAL = "global"
   REDUCE = "reduce"
-  UNROLL = "unroll"
 
 
 ADDRESS_SPACES = frozenset({"global", "local", "private", "constant"})

@@ -1,0 +1,237 @@
+{
+  "casadi_version": "3.8.0",
+  "cli_args": [
+    "sweep",
+    "--workloads",
+    "npmpc_jac",
+    "--sizes",
+    "6,12,200",
+    "--backends",
+    "scaly",
+    "--repetitions",
+    "3",
+    "--compile-timeout",
+    "900",
+    "--headline",
+    "--boost",
+    "off",
+    "--out",
+    "/home/ted/.t3/worktrees/scaly/ted-range-ir-cutover-80371cf04fb2376d/benchmarks/results/range-ir-cutover-562/range/sweep/npmpc_jac.csv"
+  ],
+  "compilation_caches": {
+    "SCALY_CACHE_DIR": "/home/ted/.t3/worktrees/scaly/ted-range-ir-cutover-80371cf04fb2376d/benchmarks/results/range-ir-cutover-562/range/jit",
+    "SCALY_CASADI_IPOPT_CACHE": null
+  },
+  "compiler": "Ubuntu clang version 20.1.8 (++20250804090239+87f0227cb601-1~exp1~20250804210352.139)",
+  "compiler_commands": {
+    "closed_loop": {
+      "cflags": [
+        "-O2",
+        "-march=native",
+        "-mno-avx512f",
+        "-fno-math-errno"
+      ],
+      "compiler": [
+        "/usr/bin/cc"
+      ],
+      "math_libs": [
+        "-lmvec",
+        "-lm"
+      ],
+      "version": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
+    },
+    "sweep": {
+      "cflags": [
+        "-O3",
+        "-march=native",
+        "-mno-avx512f",
+        "-fno-math-errno",
+        "-fveclib=libmvec",
+        "-std=c++17"
+      ],
+      "compiler": [
+        "/usr/bin/clang++"
+      ],
+      "math_libs": [
+        "-lmvec",
+        "-lm"
+      ]
+    }
+  },
+  "cpu_settings": {
+    "affinity": [
+      3
+    ],
+    "boost_enabled": false,
+    "policies": {
+      "policy0": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy1": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy10": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy11": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy12": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy13": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy14": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy15": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy2": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy3": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy4": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy5": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy6": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy7": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy8": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      },
+      "policy9": {
+        "energy_performance_preference": "performance",
+        "scaling_driver": "amd-pstate-epp",
+        "scaling_governor": "performance",
+        "scaling_max_freq": "4001000",
+        "scaling_min_freq": "1100947"
+      }
+    }
+  },
+  "git_commit": "577b3a1bea6a618a5c13bdaf61b12d59ba3c3002",
+  "git_dirty": false,
+  "glibc": [
+    "glibc",
+    "2.39"
+  ],
+  "jit_vector_symbols": {
+    "2936fa35da1638f747fc34bfaeca25e56fb71f91c8626a7e063aae662aedaba3/libnpmpc_stage_jac_h32x32.so": [],
+    "2c494f381328edf753c01e361ed3a1dcb5f7b41f8bd91aa483b72fded21321cb/libchain_stage_dense_ref_M9.so": [],
+    "2fd56a09fdcc004e24b2ba7fab5c440ec9ae813d5e03d26a153f6def404c6e79/libchain_stage_dense_ref_M3.so": [],
+    "5e16f8ff7baac95396ddb4fdba8e9b4661cd64e281f471eef0fe2ab0c05eb8be/libchain_stage_dense_ref_M5.so": []
+  },
+  "native_cflags": [
+    "-march=native",
+    "-mno-avx512f",
+    "-fno-math-errno"
+  ],
+  "native_solvers": {
+    "ipopt": {
+      "build": {
+        "blas": {
+          "branch": "v0.3.28",
+          "dynamic_arch": true,
+          "implementation": "OpenBLAS",
+          "linkage": "static",
+          "openmp": false,
+          "version": "0.3.28"
+        },
+        "ipopt": {
+          "branch": "releases/3.14.19",
+          "linkage": "shared",
+          "version": "3.14.19"
+        },
+        "metis": {
+          "gklib_commit": "3b7d61b9f885063c89901f3901fb4426f9cfb58f",
+          "linkage": "static",
+          "tag": "v5.2.1",
+          "version": "5.2.1"
+        },
+        "mumps": {
+          "coinor_branch": "releases/3.0.12",
+          "coinor_version": "3.0.12",
+          "linkage": "static",
+          "version": "5.8.2"
+        }
+      },
+      "library": "/home/ted/.t3/worktrees/scaly/ted-range-ir-cutover-80371cf04fb2376d/benchmarks/results/cutover-main/plugins/scaly-ipopt/src/scaly_ipopt/lib/libipopt.so.3",
+      "link_library": "/home/ted/.t3/worktrees/scaly/ted-range-ir-cutover-80371cf04fb2376d/benchmarks/results/cutover-main/plugins/scaly-ipopt/src/scaly_ipopt/lib/libipopt.so"
+    }
+  },
+  "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+  "python_version": "3.14.3",
+  "scaly_vector_libm_override": "glibc",
+  "scaly_version": "0.1.1",
+  "timestamp": "2026-12-10T10:39:34.217177+00:00",
+  "vector_libm": "glibc"
+}

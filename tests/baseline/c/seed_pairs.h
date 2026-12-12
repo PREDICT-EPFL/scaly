@@ -1,6 +1,6 @@
 /* Scaly build recipe
  * CPU baseline: generic
- * lanes=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
+ * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
  * gcc -O3 -fno-math-errno -c seed_pair_map.c
  * clang -O3 -fno-math-errno -c seed_pair_map.c
@@ -54,7 +54,7 @@ typedef struct {
 #define seed_pair_map_SZ_ARG 2
 #define seed_pair_map_SZ_RES 1
 #define seed_pair_map_WORKSPACE_BYTES 0
-#define seed_pair_map_FRAME_BYTES 5952
+#define seed_pair_map_FRAME_BYTES 5376
 
 #ifdef __cplusplus
 extern "C" {

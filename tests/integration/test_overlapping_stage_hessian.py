@@ -7,7 +7,7 @@ import pytest
 
 import scaly as sc
 from scaly.ir.program import ProgramOp, walk_program
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 NX = 3
 
@@ -53,6 +53,10 @@ def test_overlapping_stage_hessian_matches_numpy_through_packed_masks(stages):
   observed = {}
   lower_function(hess, observe=lambda name, prog: observed.__setitem__(name, prog))
   assert any(n.op == ProgramOp.BIT_SELECT for n in walk_program(observed["pass:pack_masks"])), "the assembly should take the packed path"
+  table_bytes = sum(
+    len(n.attrs["values"]) * n.dtype.itemsize for n in walk_program(observed["pass:pack_masks"]) if n.op == ProgramOp.BUFFER and "values" in n.attrs
+  )
+  assert table_bytes <= {8: 1216, 30: 4508}[stages]
 
   pattern = hess.sparsity()
   assert pattern is not None

@@ -15,7 +15,7 @@ from scaly.function.tree import Layout
 from scaly.ir.program import ProgramOp
 from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 from tests.passes.range.counting import executed
 from tests.passes.range.test_rangeify import needs_cc
 
@@ -36,12 +36,12 @@ def roll_while(c0, p):
 
 
 def test_a_while_loop_computes_its_invariant_once() -> None:
-  assert executed(lower_function_range(roll_while))[ProgramOp.EXP] == 8
+  assert executed(lower_function(roll_while))[ProgramOp.EXP] == 8
 
 
 @needs_cc
 @pytest.mark.parametrize(("start", "steps"), [(1.0, 200), (0.0, 0)], ids=["runs", "stops_at_once"])
-def test_a_while_loop_with_an_invariant_matches_numpy(start: float, steps: int, range_ir) -> None:
+def test_a_while_loop_with_an_invariant_matches_numpy(start: float, steps: int) -> None:
   rng = np.random.default_rng(559)
   c0, p = start + rng.normal(size=8) * 1e-3, rng.normal(size=8) * 0.1
   c, taken = c0.copy(), 0
@@ -61,7 +61,7 @@ def _layout(name: str) -> Layout:
 @needs_cc
 @pytest.mark.parametrize("loop", ["scan", "while_loop"])
 @pytest.mark.parametrize("layout", ["csc", "csr", "custom"])
-def test_a_loop_carries_a_matrix_in_any_declared_layout(loop: str, layout: str, range_ir) -> None:
+def test_a_loop_carries_a_matrix_in_any_declared_layout(loop: str, layout: str) -> None:
   t = sc.TensorType(_PATTERN.shape, pattern=_PATTERN)
 
   @sc.function(sc.arg("a", t, layout=_layout(layout)), sc.arg("x", ()), outputs=sc.arg("an", t, layout=_layout(layout)), name=f"step_{loop}_{layout}")
@@ -114,7 +114,7 @@ def _running(kind: str) -> sc.Function:
 
 def _stages(fn: sc.Function) -> Sequence[RangeNode]:
   seen: dict[str, Sequence[RangeNode]] = {}
-  lower_function_range(fn, observe_range=seen.__setitem__)
+  lower_function(fn, observe_range=seen.__setitem__)
   return seen["rangeify"]
 
 
@@ -127,9 +127,9 @@ def test_a_carried_running_sum_becomes_a_reduction(kind: str) -> None:
 
 @needs_cc
 @pytest.mark.parametrize("kind", _CARRIES)
-def test_a_carried_running_sum_keeps_its_order(kind: str, isolated_cache, monkeypatch, range_ir) -> None:
+def test_a_carried_running_sum_keeps_its_order(kind: str, isolated_cache, monkeypatch) -> None:
   # One lane keeps the promoted sum in order; wider lanes may split it into partial sums (#560 example 4).
-  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", lanes=1))
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=1))
   # Exact products, so a fused multiply-add rounds like the loop; the sums round differently in any other order.
   a, b = np.array([1e16, 1.0, -1e16, 1.0, 3.0, -2.0, 0.5, 1e16, -1e16]), np.ones(9)
   c = 0.75
@@ -140,7 +140,7 @@ def test_a_carried_running_sum_keeps_its_order(kind: str, isolated_cache, monkey
 
 @needs_cc
 @pytest.mark.parametrize("sparse_carry", [False, True], ids=["dense", "sparse"])
-def test_a_carried_tensor_sum_reads_the_terms_pattern(sparse_carry: bool, range_ir) -> None:
+def test_a_carried_tensor_sum_reads_the_terms_pattern(sparse_carry: bool) -> None:
   subset = CanonicalPattern(_PATTERN.shape, (0, 2), (3, 1))
   carry_type = sc.TensorType(_PATTERN.shape, pattern=_PATTERN if sparse_carry else None)
   term_type = sc.TensorType(subset.shape, pattern=subset)
@@ -167,7 +167,7 @@ def test_a_carried_tensor_sum_reads_the_terms_pattern(sparse_carry: bool, range_
 
 
 @needs_cc
-def test_a_carried_sum_of_sparse_products_matches_numpy(range_ir) -> None:
+def test_a_carried_sum_of_sparse_products_matches_numpy() -> None:
   diagonal = CanonicalPattern((4, 4), (0, 1, 2, 3), (0, 1, 2, 3))
   matrix_type = sc.TensorType(diagonal.shape, pattern=diagonal)
 
@@ -188,7 +188,7 @@ def test_a_carried_sum_of_sparse_products_matches_numpy(range_ir) -> None:
 
 @needs_cc
 @pytest.mark.parametrize("kind", ["gather", "scatter"])
-def test_a_carried_sum_of_runtime_indexing_matches_numpy(kind: str, range_ir) -> None:
+def test_a_carried_sum_of_runtime_indexing_matches_numpy(kind: str) -> None:
   size = 2 if kind == "gather" else 5
   values_size = 6 if kind == "gather" else 2
   index_type = sc.TensorType((2,), sc.dtypes.int64)

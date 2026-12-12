@@ -14,7 +14,7 @@ from scaly.codegen.c import _includes, _render_raw_callee
 from scaly.ir import program as p
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.arith import constant
-from scaly.passes.lowering import ctx, lower_function, main_proc
+from scaly.passes.range import lower_function, main_proc
 from tests.compilers import named_compiler
 
 
@@ -36,9 +36,6 @@ def test_hoisted_sparse_indices_keep_float64_c_spelling(dialect) -> None:
 @pytest.mark.parametrize("dtype", ["int64", "int32"])
 @pytest.mark.parametrize("variant", ["block", "scalar"])
 def test_signed_arithmetic_matches_numpy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dtype: str, variant: Literal["block", "scalar"]) -> None:
-  # #55 owns enabling narrower scalar stores generally. Exercise this renderer path now.
-  if dtype == "int32" and variant == "scalar":
-    monkeypatch.setattr(ctx, "_EXACT_STORES", (*ctx._EXACT_STORES, sc.dtypes.int32))
   info = np.iinfo(dtype)
   edge = np.array([info.min, info.min + 1, -(1 << (info.bits // 2)), -2, -1, 0, 1, 2, 1 << (info.bits // 2), info.max - 1, info.max], dtype=dtype)
   a, b = (v.reshape(-1) for v in np.meshgrid(edge, edge, indexing="ij"))

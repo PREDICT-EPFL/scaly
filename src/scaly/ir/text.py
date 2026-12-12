@@ -14,6 +14,7 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Iterable, Mapping, Set
+from textwrap import indent
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -204,6 +205,9 @@ def render_range_assembly(stores: Iterable[RangeNode], *, name: str | None = Non
       counts[prefix] += 1
       body.append(f"  {ref} = {_join(n, parts)} : {n.dtype.name}")
       text[n] = ref
+      if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+        graphs = (*n.attrs.get("branches", ()), n.attrs.get("body"), n.attrs.get("cond"))
+        body.extend(indent(render_range_assembly(g.roots), "    ") for g in graphs if g is not None)
   signature = ", ".join(f"{text[n]}: {_param_asm(n)}" for n in sorted(params, key=lambda n: n.attrs["kind"] != "input"))
   return "\n".join([f"range.func{f' @{name}' if name else ''}({signature}) {{", *body, "}"])
 
@@ -261,8 +265,8 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeN
     literal = ("true" if value else "false") if n.dtype.is_bool else repr(value)
     return [literal if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{literal}:{n.dtype.name}"]
   if n.op == RangeOp.RANGE:
-    outer = f"({text[n.args[0]]})" if n.args else ""
-    return [f"range.range {_domain_asm(n.attrs['domain'])}{outer} {{axis={n.attrs['axis_type'].value}}}"]
+    outer = ["(", operand(n.args[0]), ")"] if n.args else []
+    return [f"range.range {_domain_asm(n.attrs['domain'])}", *outer, f" {{axis={n.attrs['axis_type'].value}}}"]
   if n.op == RangeOp.INDEX:
     return ["range.index ", operand(n.args[0]), "[", operand(n.args[1]), "]"]
   if n.op == RangeOp.REDUCE:
@@ -275,11 +279,9 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeN
     rng = n.attrs.get("range")
     domain = f" over {_domain_asm(rng.attrs['domain'])} {{axis={rng.attrs['axis_type'].value}}}" if rng is not None else ""
     target = n.attrs.get("callee", n.attrs["kind"])
-    graphs = (*n.attrs.get("branches", ()), n.attrs.get("body"), n.attrs.get("cond"))
-    nested = "".join("\n" + render_range_assembly((*g.hoisted, *g.stores)) for g in graphs if g is not None)
     args = [part for arg in n.args for part in (", ", operand(arg))][1:]
     in_place = "".join(f" {key}={n.attrs[key]}" for key in ("in_place", "takes_initial") if key in n.attrs)
-    return [f"range.{n.op.value} @{target}(", *args, f") result={n.attrs['output']}{in_place}{domain}{nested}"]
+    return [f"range.{n.op.value} @{target}(", *args, f") result={n.attrs['output']}{in_place}{domain}"]
   if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
     keys = ("outer", "result") if n.op == RangeOp.SPARSE_CONTRACT else ("combine", "mode", *(("in_place",) if "in_place" in n.attrs else ()))
     args = [part for arg in n.args for part in (", ", operand(arg))][1:]
@@ -328,8 +330,6 @@ def _render_stmt(n: ProgramNode, indent: int, lines: list[str]) -> None:
     name = n.attrs["name"]
     if n.attrs.get("address_space") == "constant" and "values" in n.attrs:
       rhs = f" = dense<{_value_asm(n.attrs['values'])}>"
-    elif "alias_of" in n.attrs:
-      rhs = f" = prog.alias %{n.attrs['alias_of']} offset {n.attrs['alias_offset']}"
     elif "workspace_offset" in n.attrs:
       rhs = f" = prog.workspace offset {n.attrs['workspace_offset']}"
     else:

@@ -108,7 +108,7 @@ def test_two_bound_patterns_generate_distinct_procedures_and_match_numpy() -> No
   a, b = (sparse.coo_array((np.arange(pattern.nnz, dtype=float), (pattern.rows, pattern.cols)), shape=SHAPE) for pattern in PATTERNS[:2])
   evaluate: Any = host
   np.testing.assert_array_equal(evaluate(a, b), -a.toarray() - b.toarray())
-  source = render_c_source(host, lanes=1)
+  source = render_c_source(host, vector_width=1)
   assert len(negate.instances) == 2
   assert all(instance.name in source for instance in negate.instances.values())
 

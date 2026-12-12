@@ -107,8 +107,8 @@ def test_race_car_eq_primal_source_is_constant_in_horizon() -> None:
 
   # Ignore changing numeric literals and generated identifiers, but require the same C structure.
   for lanes in (1, "auto"):
-    src_a = render_c_source(fn_a, lanes=lanes)
-    src_b = render_c_source(fn_b, lanes=lanes)
+    src_a = render_c_source(fn_a, vector_width=lanes)
+    src_b = render_c_source(fn_b, vector_width=lanes)
     assert re.sub(r"\d+", "N", src_a) == re.sub(r"\d+", "N", src_b)
 
 

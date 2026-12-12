@@ -21,7 +21,8 @@ import numpy as np
 from scaly.function.model import as_concrete
 from scaly.function.concrete import ConcreteFunction
 import scaly as sc
-from scaly.passes.lowering import lower_function
+from scaly.ir.program import ProgramOp, walk_program
+from scaly.passes.range import lower_function, main_proc
 from scaly.solvers.graph import solver_descriptor
 from benchmarks.harness import check_fastest_casadi_encoding, problem_stats, solve_problem
 from benchmarks.problems.chain import (
@@ -367,7 +368,7 @@ def check_casadi_sweep_transforms_by_default() -> None:
 
 
 def check_hinted_stage_selects_hessian_procedure() -> None:
-  """A ``.scalar()`` hint on the stage output reaches the Lagrangian Hessian's adjoint-tangent procedure at M=3."""
+  """A ``.scalar()`` hint on the stage output makes the Lagrangian Hessian's stage straight-line code at M=3."""
   n_masses = 3
   nx, nz = n_state(n_masses), n_state(n_masses) + NU
   stage = _eq_stage_fn(n_masses)
@@ -394,16 +395,11 @@ def check_hinted_stage_selects_hessian_procedure() -> None:
     eq = sc.concat([z[:nx] - p[:nx], mapped])
     return sc.values(sc.sparse_hessian(lam @ eq, z, triangle="lower"))
 
-  observed = {}
-  lower_function(hessian_values, observe=lambda name, program: observed.__setitem__(name, program))
-  procs = observed["pass:scalarize"].args[:-1]
-  # Inspect the per-stage procedure before range fusion inlines it into the caller.
-  selected = [
-    proc for proc in procs if str(proc.attrs.get("hoisted_from", "")).startswith(f"{hinted.name}_adj_") and "_fwd_" in str(proc.attrs["hoisted_from"])
-  ]
-  assert len(selected) == 1, [proc.attrs["name"] for proc in procs]
-  assert selected[0].attrs["lowering"] == "scalar" and selected[0].attrs["scalarize_mode"] == "procedure" and selected[0].attrs["scalarized"], (
-    selected[0].attrs
+  proc = main_proc(lower_function(hessian_values))
+  stages = [n for n in proc.args if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped")]
+  assert len(stages) == 1, [n.args[0].attrs for n in proc.args if n.op == ProgramOp.FOR]
+  assert not any(n.op in (ProgramOp.FOR, ProgramOp.CALL) for stmt in stages[0].args[1:] for n in walk_program(stmt)), (
+    "the hinted stage Hessian keeps a loop"
   )
 
 

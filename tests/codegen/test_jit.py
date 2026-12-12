@@ -338,7 +338,6 @@ np.testing.assert_allclose(fn(xv), (np.sin(xv) + xv * xv).sum())
 """
 
 
-@pytest.mark.default_lowering("the child process it shares a cache with builds through the default lowering")
 @pytest.mark.parametrize("phase", ["link", "publish", "load"])
 def test_invalidation_preserves_another_process_artifact(isolated_cache: Path, monkeypatch: pytest.MonkeyPatch, phase: str) -> None:
   monkeypatch.setenv("SCALY_CACHE_DIR", str(isolated_cache / "shared"))
@@ -447,10 +446,13 @@ def test_hoisted_solver_oracles_compile_and_run(isolated_cache: Path, nested: bo
 
   else:
     fun = cast(sc.Function, solver.function)
-  module = render_c_module(fun, lanes=1)
+  module = render_c_module(fun, vector_width=1)
   source = "\n".join(text for library in module._libraries for _, text in library.sources)
-  assert "_hoisted" in source
-  assert "oracle_stage" in source
+  for oracle in ("base", "grad"):
+    body = source.split(f"void hoisted_oracle_solver_{oracle}_raw(", 1)[1].split("\n}", 1)[0]
+    prologue, dispatch = body.split("for (long long ", 1)
+    assert prologue.count("exp(param[0])") == 1
+    assert "exp(" not in dispatch
   pv = np.array([0.2])
   result = fun(pv) if nested else solver(pv)[0]
   np.testing.assert_allclose(result, np.full(3, np.exp(pv[0])), atol=1e-7)
@@ -484,7 +486,7 @@ def test_native_render_recipe_and_math_override(monkeypatch, override, expected)
     monkeypatch.setenv("SCALY_VECTOR_LIBM", override)
   compilers = []
   options = {}
-  recipe = BuildRecipe(cpu="native", lanes=4, vector_libm="glibc")
+  recipe = BuildRecipe(cpu="native", vector_width=4, vector_libm="glibc")
   monkeypatch.setattr(jit, "native_recipe", lambda compiler: compilers.append(compiler) or recipe)
   sentinel = object()
 
@@ -495,7 +497,7 @@ def test_native_render_recipe_and_math_override(monkeypatch, override, expected)
   monkeypatch.setattr(jit, "render_c_module", render)
   assert jit._render_native(as_concrete(_simple_fn()), ("chosen-compiler",)) is sentinel
   assert compilers == [("chosen-compiler",)]
-  assert options == {"cpu": "native", "lanes": 4, "dialect": "gnu", "vector_libm": expected, "reciprocal": False, "frame_budget": 65536}
+  assert options == {"cpu": "native", "vector_width": 4, "dialect": "gnu", "vector_libm": expected, "reciprocal": False, "frame_budget": 65536}
 
 
 @pytest.mark.parametrize("value", ["sleef"])
@@ -504,7 +506,7 @@ def test_vector_math_override_rejects_invalid_values(monkeypatch, value):
   from scaly.utils.env import ToolchainError
 
   monkeypatch.setenv("SCALY_VECTOR_LIBM", value)
-  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", lanes=1))
+  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", vector_width=1))
   with pytest.raises(ToolchainError, match="SCALY_VECTOR_LIBM"):
     jit._render_native(as_concrete(_simple_fn()), ("unused",))
 
@@ -517,7 +519,7 @@ def test_native_recipe_render_policies_separate_cache_entries(monkeypatch):
   fun = as_concrete(_simple_fn())
   keys = []
   for lanes, vector_libm in ((1, "none"), (4, "none"), (4, "glibc")):
-    recipe = BuildRecipe(cpu="native", lanes=lanes, vector_libm=vector_libm)
+    recipe = BuildRecipe(cpu="native", vector_width=lanes, vector_libm=vector_libm)
     monkeypatch.setattr(jit, "native_recipe", lambda _compiler: recipe)
     module = jit._render_native(fun, ("unused",))
     assert module.recipe == recipe
@@ -534,11 +536,11 @@ def test_scalar_math_override_reaches_compilation(isolated_cache: Path, monkeypa
   from scaly.codegen.toolchain import BuildRecipe
 
   monkeypatch.setenv("SCALY_VECTOR_LIBM", "none")
-  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", lanes=4, vector_libm="glibc"))
+  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", vector_width=4, vector_libm="glibc"))
   fun = as_concrete(_simple_fn())
   artifact = jit._build_artifact(fun)
   source = next(artifact.lib_path.parent.glob("*.c")).read_text()
-  assert "lanes=4, dialect=gnu, vector_libm=none" in source
+  assert "vector_width=4, dialect=gnu, vector_libm=none" in source
   assert "-lmvec" not in artifact.flags
 
 
@@ -546,7 +548,7 @@ def test_scalar_math_override_reaches_compilation(isolated_cache: Path, monkeypa
 def test_math_library_does_not_use_solver_namespace(isolated_cache: Path, monkeypatch: pytest.MonkeyPatch):
   from scaly.codegen.toolchain import BuildRecipe
 
-  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", lanes=1, vector_libm="glibc"))
+  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", vector_width=1, vector_libm="glibc"))
   monkeypatch.delenv("SCALY_VECTOR_LIBM", raising=False)
   loaded = []
   original = jit.load_library
@@ -571,7 +573,7 @@ def test_clang_vectorizes_scalar_math_loops_with_libmvec(isolated_cache: Path, m
   monkeypatch.setenv("SCALY_CC", compiler)
   monkeypatch.delenv("SCALY_VECTOR_LIBM", raising=False)
   monkeypatch.setenv("SCALY_CC_OPT", "-O2")
-  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", lanes=1, vector_libm="glibc"))
+  monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", vector_width=1, vector_libm="glibc"))
 
   @sc.function(sc.arg("x", 64), outputs=sc.arg("y", 64), name="scalar_sin_loop")
   def fn(x: sc.Expr) -> sc.Expr:
@@ -652,7 +654,7 @@ def test_exported_symbol_clash_is_a_plain_user_error(isolated_cache: Path, name:
 
 
 def test_unsupported_lowering_still_raises_jit_unavailable(isolated_cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-  from scaly.passes.lowering import LoweringError
+  from scaly.passes.range import LoweringError
 
   def unsupported(*args, **kwargs):
     raise LoweringError("unsupported construct")

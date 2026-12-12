@@ -8,9 +8,12 @@ it depends on, so a reduction that does not vary along an inner loop runs once o
 
 from __future__ import annotations
 
+import math
+from bisect import bisect_right
 from collections import ChainMap, Counter, defaultdict
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field, replace
+from itertools import groupby
 
 import numpy as np
 
@@ -30,6 +33,7 @@ from ...ir.range import (
   SparseSlot,
   const,
   domain_of,
+  index,
   length,
   store as range_store,
   table,
@@ -37,16 +41,17 @@ from ...ir.range import (
 )
 from ...ir.types import dtypes
 from ...utils.names import NameScope
-from ..arith import constant
-from ..lowering.schedule import combine_reduction, extreme_keeps_left
+from ..arith import constant, fold_program
 from ..program._common import rebuild_program
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
+from .in_place import range_index_batches
 from .scalarize import enters_loop
 from .schedule import lane_eligible
-from .symbolic import bounds, box_of, combine, is_table, linear, ranges, static, stride, substitute, tabulate, values
+from .symbolic import bounds, box_of, combine, is_table, linear, ranges, simplify, static, stride, substitute, tabulate, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
+_INDEX_ZERO = p.const_int(0)
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 
 
@@ -60,9 +65,76 @@ class _Scope:
   staged: dict[RangeNode, ProgramNode] = field(default_factory=dict)
 
 
-def bufferize(stores: Sequence[RangeNode], names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder) -> list[ProgramNode]:
+def bufferize(
+  stores: Sequence[RangeNode],
+  names: NameScope,
+  buffers: dict[str, ProgramNode],
+  *,
+  lanes: LaneBuilder,
+  fold_reorders: Callable[[str], bool] | None = None,
+) -> list[ProgramNode]:
   """The statements that run ``stores`` and every store they read, given the parameter ``buffers`` by name."""
-  return _Bufferize(names, buffers, lanes=lanes).run(_Sharing(stores))
+  return _Bufferize(names, buffers, lanes=lanes).run(_Sharing(_forward_product_outputs(stores)), fold_reorders=fold_reorders)
+
+
+def _forward_product_outputs(stores: Sequence[RangeNode]) -> Sequence[RangeNode]:
+  """Send a contraction's export directly to the destination of its sole layout copy."""
+  if not any(s.op == RangeOp.STORE and s.args[2].op == RangeOp.INDEX and s.args[2].args[0].op == RangeOp.SPARSE_CONTRACT for s in stores):
+    return stores
+  uses = Counter(a for n in toposort(stores) for a in n.args)
+  uses.update(stores)
+  result = []
+  for root in stores:
+    writes: list[tuple[RangeNode, RangeNode, Sequence[RangeNode]]] = []
+    dest, product = root, None
+    while dest.op == RangeOp.STORE and uses[dest] == 1:
+      previous, at, value, *loops = dest.args
+      if value.op != RangeOp.INDEX or uses[value] != 1 or value.args[0].op != RangeOp.SPARSE_CONTRACT:
+        break
+      source, old = value.args
+      if product is not None and source is not product:
+        break
+      product = source
+      writes.append((old, at, loops))
+      dest = previous
+    if product is None or uses[product] != len(writes) or dest.op != RangeOp.PARAM or _kind(dest) != "output" or uses[dest] != 1:
+      result.append(root)
+      continue
+    slot = product.attrs["result"]
+    export = product.args[slot]
+    if uses[export] != 1 or export.args[0].op != RangeOp.PARAM or uses[export.args[0]] != 1 or _size(dest) != _size(export):
+      result.append(root)
+      continue
+    permutation = _copy_permutation(writes, _size(dest))
+    if permutation is None:
+      result.append(root)
+      continue
+    at = simplify(index(table(permutation), export.args[1]))
+    export = RangeNode(export.op, (dest, at, *export.args[2:]), export.attrs, dtype=export.dtype)
+    result.append(RangeNode(product.op, (*product.args[:slot], export, *product.args[slot + 1 :]), product.attrs, dtype=product.dtype))
+  return result
+
+
+def _copy_permutation(writes: Sequence[tuple[RangeNode, RangeNode, Sequence[RangeNode]]], size: int) -> np.ndarray | None:
+  copies = []
+  total = 0
+  for old, new, loops in writes:
+    if not all(isinstance(domain_of(r), (Dense, SparseSlot)) for r in loops) or not all(static(n) and ranges(n) <= set(loops) for n in (old, new)):
+      return None
+    shape = tuple(int(bounds(r)[1]) + 1 for r in loops)
+    total += math.prod(shape)
+    if total > size:
+      return None
+    copies.append(tabulate((old, new), tuple(loops), shape))
+  if total != size:
+    return None
+  old, new = (np.concatenate([pair[k].ravel() for pair in copies]) for k in (0, 1))
+  points = np.arange(size)
+  if not np.array_equal(np.sort(old), points) or not np.array_equal(np.sort(new), points):
+    return None
+  permutation = np.empty(size, dtype=np.int64)
+  permutation[old] = new
+  return permutation
 
 
 def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
@@ -84,19 +156,69 @@ class _Bufferize:
     self.called: set[str] = set()
     self.sharing: _Sharing
 
-  def run(self, sharing: _Sharing, *, hoist: bool = False) -> list[ProgramNode]:
+  def run(self, sharing: _Sharing, *, hoist: bool = False, fold_reorders: Callable[[str], bool] | None = None) -> list[ProgramNode]:
     self.sharing = sharing
-    for node in sharing.hoisted if hoist else sharing.body:
-      if node in self.done or node in self.sharing.initial_fills or self.sharing.elides(node) or node in sharing.fused_into:
-        continue
-      if node.op in _COMPOUND:
-        self.compound(node)
-      elif node.op == RangeOp.STORE and node not in sharing.regions:
-        self.store(node)
-      elif node.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
-        self.control(node)
-      self.done.add(node)
+    self.views = sharing.call_views(self.buffers, fold_reorders)
+    statements = (node for node in (sharing.hoisted if hoist else sharing.body) if node.op in _STATEMENTS and node not in sharing.regions)
+
+    def axes(node: RangeNode) -> tuple[RangeNode, ...]:
+      if node.op == RangeOp.STORE and not node.attrs and node.args[0].op == RangeOp.PARAM and _kind(node.args[0]) == "output":
+        return node.args[3:]
+      return ()
+
+    def skipped(node: RangeNode) -> bool:
+      return node in self.done or node in sharing.initial_fills or sharing.elides(node) or node in sharing.fused_into or node in self.views
+
+    for loops, group in groupby(statements, axes):
+      pending: Iterable[RangeNode] = group
+      if loops:
+        writes = [node for node in group if not skipped(node)]
+        if len(writes) > 1 and self.share_outputs(writes, loops):
+          self.done.update(writes)
+          continue
+        pending = writes
+      for node in pending:
+        if skipped(node):
+          continue
+        if node.op in _COMPOUND:
+          self.compound(node)
+        elif node.op == RangeOp.STORE:
+          self.store(node)
+        else:
+          self.control(node)
+        self.done.add(node)
     return self.share(self.top.statements)
+
+  def share_outputs(self, stores: Sequence[RangeNode], loops: Sequence[RangeNode]) -> bool:
+    """Lower agreeing output stores in one nest when they share a calculation and write independent buffers."""
+
+    if any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops) and len({n.dtype for n in stores}) != 1:
+      return False
+
+    def backing(node: RangeNode) -> str:
+      return _view(self.buffer(node), p.const_int(0)).attrs["buffer"]
+
+    targets = {backing(n.args[0]) for n in stores}
+    if len(targets) != len(stores):
+      return False
+    seen: set[RangeNode] = set()
+    shared = False
+    for stmt in stores:
+      for n in _tree(stmt):
+        if n.op == RangeOp.INDEX and not is_table(n.args[0]) and backing(n.args[0]) in targets:
+          return False
+        if isinstance(n.op, ProgramOp) and n.dtype.is_floating or n.op == RangeOp.REDUCE:
+          shared |= n in seen
+          seen.add(n)
+    if not shared:
+      return False
+
+    def write(scopes: list[_Scope]) -> None:
+      for stmt in stores:
+        self.store(stmt, scopes, skip=len(loops))
+
+    self.nest(loops, [self.top], write)
+    return True
 
   def share(self, statements: Sequence[ProgramNode], *, scoped: bool = False) -> list[ProgramNode]:
     """Name the values shared by each run of consecutive stores, each declared before the first statement that reads it.
@@ -106,7 +228,7 @@ class _Bufferize:
     result: list[ProgramNode] = []
     stores: list[ProgramNode] = []
     local = {s.attrs["name"] for s in statements if s.op == ProgramOp.BUFFER} if scoped else set()
-    touches = Counter(b for s in statements for b in _touched(s)) if scoped else Counter()
+    touches = Counter(b for s in statements for b in _touched(s)) if local else Counter()
     unread: set[str] = set()
 
     def flush() -> None:
@@ -129,9 +251,10 @@ class _Bufferize:
         writes[buffer := s.args[0].attrs["buffer"]] += 1
         stored[buffer] = (ProgramNode(s.args[0].op, (index,), s.args[0].attrs, dtype=s.args[0].dtype), value)
       # A buffer declared here that only this run touches, and that no load reads once forwarded, needs no stores.
-      loaded = _loaded(roots)
-      ran = Counter(b for s in stores for b in _touched(s))
-      unread.update(b for b in writes if b in local and b not in loaded and touches[b] == ran[b])
+      if local:
+        loaded = _loaded(roots)
+        ran = Counter(b for s in stores for b in _touched(s))
+        unread.update(b for b in writes if b in local and b not in loaded and touches[b] == ran[b])
       kept = [at for at, s in enumerate(stores) if s.args[0].attrs["buffer"] not in unread]
       stores[:] = [stores[at] for at in kept]
       declarations, values_ = schedule_values([r for at in kept for r in roots[2 * at : 2 * at + 2]], self.scalars)
@@ -174,14 +297,15 @@ class _Bufferize:
           stmt = ProgramNode(stmt.op, (stmt.args[0], *self.share(stmt.args[1:], scoped=scoped)), stmt.attrs, dtype=stmt.dtype)
         result.append(stmt)
     flush()
-    return [s for s in result if s.op != ProgramOp.BUFFER or s.attrs["name"] not in unread]
+    return [s for s in result if s.op != ProgramOp.BUFFER or not scoped or s.attrs["name"] not in unread and touches[s.attrs["name"]]]
 
   def buffer(self, node: RangeNode) -> ProgramNode:
     """The buffer a ``PARAM``, or a chain of stores writing one, refers to, declared at first use if private."""
+    view = self.views.get(node)
     node = _root(node)
     name = node.attrs["name"]
     if name not in self.buffers:
-      root, offset = self.sharing.location(node)
+      root, offset = view or self.sharing.location(node)
       if root is node:
         self.buffers[name] = p.buffer(name, node.dtype, (node.attrs["size"],), address_space="private")
         self.top.statements.append(self.buffers[name])
@@ -255,9 +379,8 @@ class _Bufferize:
         continue
       name = self.names.allocate("i")
       statements: list[ProgramNode] = []
-      outputs = [
-        _Scope(scopes[-1].bound | {r}, statements, scopes[-1].lowered.new_child({r: p.add(p.var(name), p.const_int(j))})) for j in range(count)
-      ]
+      loop_index = p.var(name)
+      outputs = [_Scope(scopes[-1].bound | {r}, statements, scopes[-1].lowered.new_child({r: _strided_index(loop_index, j)})) for j in range(count)]
       accumulators = [self.names.allocate("acc") for _ in outputs]
       for acc, scope in zip(accumulators, outputs, strict=True):
         statements.append(p.assign(acc, self.lower(start, [*scopes, scope]), reduction.dtype, declare=True))
@@ -356,11 +479,7 @@ class _Bufferize:
     count = length(domain_of(r))
     assert count is not None
     dtype = next(n.dtype for n in p.walk_program(p.block(*body)) if n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating)
-    owners = {
-      buf.attrs["name"]: (buf.attrs["name"], 0)
-      for buf in (*local, *p.walk_program(p.block(*body)))
-      if buf.op == ProgramOp.BUFFER and "values" not in buf.attrs
-    }
+    owners = {buf.attrs["name"] for buf in (*local, *p.walk_program(p.block(*body))) if buf.op == ProgramOp.BUFFER and "values" not in buf.attrs}
     shared = self.share([*local, *body], scoped=True)
     # A shared index names its value, so the lane layout must look through the name to see whether lanes differ.
     indices = {n.attrs["target"]: n.args[0] for n in p.walk_program(p.block(*shared)) if n.op == ProgramOp.ASSIGN and n.dtype.is_integer}
@@ -406,7 +525,8 @@ class _Bufferize:
           source, position = n.args
           lowered[n] = p.load(self.view(self.table(source) if is_table(source) else self.buffer(source), lowered[position], position))
       else:
-        lowered[n] = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
+        scalar = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
+        lowered[n] = fold_program(scalar, strict=True) if scalar.dtype.is_floating else scalar
       if depth < len(scopes) - 1 and n.op not in (RangeOp.RANGE, RangeOp.CONST, RangeOp.REDUCE):
         name = self.names.allocate("v")
         scopes[depth].statements.append(p.assign(name, lowered[n], n.dtype, declare=True))
@@ -434,7 +554,14 @@ class _Bufferize:
       self.nest((copy_axis,), scopes[: depth + 1], copy)
     return p.load(self.view(scope.staged[node], self.lower(k, scopes), k))
 
-  def fresh(self, graph: RangeGraph) -> RangeGraph:
+  def fresh(self, graph: RangeGraph, *, used: set[int] | None = None) -> RangeGraph:
+    if used is not None and len(used) < len(graph.outputs):
+      effectful: dict[RangeNode, bool] = {}
+      for n in toposort(graph.roots):
+        effectful[n] = n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) and not n.attrs.get("pure") or any(effectful[a] for a in n.args)
+      stores = tuple(root if j in used or effectful[root] else graph.outputs[j] for j, root in enumerate(graph.stores))
+      live = set(toposort(stores))
+      graph = replace(graph, stores=stores, hoisted=tuple(root for root in graph.hoisted if root in live))
     formal = set((*graph.inputs, *graph.outputs))
     rewritten = {}
     invocations = {}
@@ -558,16 +685,17 @@ class _Bufferize:
       return []
     name = self.names.allocate("i")
     i = p.var(name)
-    return [
-      p.for_(p.range_(name, 0, size), [p.store(_view(dest, p.add(_integer(dest_at), i)), p.load(_view(source, p.add(_integer(source_at), i))))])
-    ]
+    target = _view(dest, _strided_index(i, dest_at))
+    value = p.load(_view(source, _strided_index(i, source_at)))
+    return [p.for_(p.range_(name, 0, size), [p.store(target, value)])]
 
   def loop(self, node: RangeNode, outputs: dict[int, ProgramNode]) -> None:
     attrs = node.attrs
     if attrs["range"].attrs["axis_type"] == AxisType.VECTOR:
       self.mapped(node, [self.buffer(arg) for arg in node.args], outputs)
       return
-    graph, cond = self.fresh(attrs["body"]), attrs["cond"]
+    mapped = isinstance(domain_of(attrs["range"]), Mapped)
+    graph, cond = self.fresh(attrs["body"], used={j for j, _ in attrs["outputs"]} if mapped else None), attrs["cond"]
     # Another call of the same body may need what this one skips.
     skipped = self.unread(node, graph) - self.done
     self.done |= skipped
@@ -587,7 +715,12 @@ class _Bufferize:
     it = p.var(name)
     k = p.sub(p.sub(count, p.const_int(1)), it) if attrs["reverse"] else it
     candidates = set(attrs.get("in_place", ()))
-    sharing = _Sharing(graph.stores, hoisted=graph.hoisted, writable={graph.inputs[j] for j in candidates})
+    sharing = _Sharing(
+      graph.stores,
+      hoisted=graph.hoisted,
+      writable={graph.inputs[j] for j in candidates},
+      step=(graph.inputs[nc], length_) if candidates and indexed and length_ else None,
+    )
     used = set((*sharing.hoisted, *sharing.body))
     replaced = {j for j in range(nc) if j not in trajectories and graph.inputs[j] not in used}
     in_place = {j for j in sorted(candidates) if sharing.bind(graph.inputs[j], graph.outputs[j], fixed=True)} | replaced
@@ -607,7 +740,7 @@ class _Bufferize:
       offset = p.sub(count, t) if attrs["reverse"] else t
       if j not in trajectories and t.op == ProgramOp.CONST_INT:
         return p.const_int((t.attrs["value"] % 2) * carry_sizes[j])
-      return p.mul(offset if j in trajectories else p.mod(t, p.const_int(2)), p.const_int(carry_sizes[j]))
+      return _strided_index(offset if j in trajectories else p.mod(t, p.const_int(2)), stride=carry_sizes[j])
 
     for j, buf in enumerate(slots):
       if enters and j in replaced and (cond is None or cond.inputs[j] not in cond_reads):
@@ -616,7 +749,7 @@ class _Bufferize:
       if node.args[j] in self.sharing.initial_fills:
         fill = node.args[j].args[2]
         axis = self.names.allocate("i")
-        position = p.add(start, p.var(axis))
+        position = _strided_index(p.var(axis), start)
         self.top.statements.append(
           p.for_(p.range_(axis, 0, carry_sizes[j]), [p.store(_view(buf, position), constant(fill.attrs["value"], fill.dtype))])
         )
@@ -632,10 +765,11 @@ class _Bufferize:
       if j not in in_place
     }
     renames = {half.attrs["name"]: slots[j].attrs["name"] for j, half in halves.items()}
+    local_start = len(self.top.statements)
     outs = [
       _view(halves.get(j, slots[j]), at(j, p.add(it, p.const_int(1))))
       if j < nc
-      else _view(outputs[j], p.mul(k, p.const_int(sizes[j])))
+      else _view(outputs[j], _strided_index(k, stride=sizes[j]))
       if nc <= j and j in outputs
       else self.scratch(buf.dtype, size)
       for j, (buf, size) in enumerate(zip(graph.outputs, sizes, strict=True))
@@ -647,16 +781,21 @@ class _Bufferize:
     if step is not None:
       body.append(p.store(_view(step, p.const_int(0)), k))
       ins.append(step)
-    ins += [
-      _view(buf, p.add(p.const_int(start), p.mul(p.const_int(stride), k)))
-      for buf, start, stride in zip(tail[: len(starts)], starts, strides, strict=True)
-    ]
+    ins += [_view(buf, _strided_index(k, start, stride)) for buf, start, stride in zip(tail[: len(starts)], starts, strides, strict=True)]
     if cond is not None:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
       body += self.inline(cond, ins, flags)
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
     body += self.inline(graph, ins, outs, sharing=sharing)
     body += self.epilogue(node, k, outs)
+    local = self.top.statements[local_start:]
+    outer_uses = {name for stmt in local if stmt.op != ProgramOp.BUFFER for name in _touched(stmt)}
+    scratch = [buf for buf in local if buf.op == ProgramOp.BUFFER and buf.attrs["address_space"] == "private" and buf.attrs["name"] not in outer_uses]
+    if scratch:
+      body = self.share([*scratch, *body], scoped=True)
+      discarded = set(scratch).difference(body)
+      self.top.statements[local_start:] = [s for s in local if s not in discarded]
+      body = [s for s in body if s.op != ProgramOp.BUFFER]
     self.done -= skipped
     if renames:
       real = Pattern(
@@ -667,7 +806,7 @@ class _Bufferize:
       memo: dict[ProgramNode, ProgramNode] = {}
       body = [rewrite(s, [real], rebuild=rebuild_program, fixpoint=False, memo=memo) for s in body]
     rng = p.range_(name, 0, count, carried=isinstance(domain_of(attrs["range"]), Carried))
-    if isinstance(domain_of(attrs["range"]), Mapped):
+    if mapped:
       rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
     loop = p.for_(rng, body, exit_var=cond is not None)
     self.top.statements.append(loop)
@@ -687,14 +826,14 @@ class _Bufferize:
         zname = self.names.allocate("i")
         zi = p.var(zname)
         self.top.statements.append(
-          p.for_(p.range_(zname, p.mul(taken, p.const_int(size)), length_ * size), [p.store(_view(buf, zi), constant(0, buf.dtype))])
+          p.for_(p.range_(zname, _strided_index(taken, stride=size), length_ * size), [p.store(_view(buf, zi), constant(0, buf.dtype))])
         )
 
   def mapped(self, node: RangeNode, inputs: list[ProgramNode], outputs: dict[int, ProgramNode]) -> None:
     attrs, start = node.attrs, len(self.top.statements)
     name = self.names.allocate("it")
     it = p.var(name)
-    graph = self.fresh(attrs["body"])
+    graph = self.fresh(attrs["body"], used={j for j, _ in attrs["outputs"]})
     skipped = self.unread(node, graph) - self.done
     self.done |= skipped
 
@@ -702,12 +841,9 @@ class _Bufferize:
       view = _view(buf, offset)
       return ProgramNode(view.op, view.args, {**view.attrs, "lane_stride": step}, dtype=view.dtype)
 
-    ins = [
-      argument(buf, p.add(p.const_int(offset), p.mul(it, p.const_int(step))) if step else p.const_int(offset), step)
-      for buf, offset, step in zip(inputs, attrs["starts"], attrs["strides"], strict=True)
-    ]
+    ins = [argument(buf, _strided_index(it, offset, step), step) for buf, offset, step in zip(inputs, attrs["starts"], attrs["strides"], strict=True)]
     outs = [
-      argument(outputs[j], p.mul(it, p.const_int(size)), size) if j in outputs else self.scratch(buf.dtype, size)
+      argument(outputs[j], _strided_index(it, stride=size), size) if j in outputs else self.scratch(buf.dtype, size)
       for j, (buf, size) in enumerate(zip(graph.outputs, attrs["sizes"], strict=True))
     ]
     sharing = _Sharing(graph.stores, hoisted=graph.hoisted)
@@ -790,8 +926,11 @@ class _Bufferize:
       stop = self.lower(r.args[0], scopes) if r.args else p.const_int(n)
       if len(r.args) == 2:
         first = self.lower(r.args[1], scopes)
-        stop = p.add(first, stop)
-    end = p.add(first, p.mul(p.div(p.sub(stop, first), p.const_int(width)), p.const_int(width)))
+        stop = _strided_index(stop, first)
+    step = p.const_int(width)
+    count = fold_program(p.sub(stop, first))
+    blocks = fold_program(p.div(count, step))
+    end = fold_program(_strided_index(fold_program(p.mul(blocks, step)), first))
     block = self.names.allocate("r")
     name = self.names.allocate("acc")
     acc = p.var(name, node.dtype)
@@ -806,7 +945,7 @@ class _Bufferize:
       statements.extend(p.assign(n, p.const_int(-1), declare=True) for n in [best_index, *lane_indices])
     updates = []
     for lane, partial in enumerate(partials):
-      at = p.add(p.var(block), p.const_int(lane))
+      at = _strided_index(p.var(block), lane)
       inner = _Scope(
         scopes[-1].bound | {r},
         [],
@@ -884,8 +1023,17 @@ class _Access:
 class _Sharing:
   """Validate proposed bindings against the reads and writes of this scope in emission order."""
 
-  def __init__(self, stores: Sequence[RangeNode], *, hoisted: Sequence[RangeNode] = (), writable: set[RangeNode] | None = None) -> None:
+  def __init__(
+    self,
+    stores: Sequence[RangeNode],
+    *,
+    hoisted: Sequence[RangeNode] = (),
+    writable: set[RangeNode] | None = None,
+    step: tuple[RangeNode, int] | None = None,
+  ) -> None:
     self.writable = writable or set()
+    self.step = step
+    self.positions: dict[RangeNode, np.ndarray | None] = {}
     self.bindings: dict[RangeNode, tuple[RangeNode, int]] = {}
     self.groups: dict[RangeNode, set[RangeNode]] = {}
     self.cond_aliases: dict[str, dict[int, int]] = {}
@@ -895,6 +1043,7 @@ class _Sharing:
     self.reads: dict[RangeNode, list[tuple[RangeNode, _Access]]] = defaultdict(list)
     self.writes: dict[RangeNode, list[_Access]] = defaultdict(list)
     self.copies: dict[RangeNode, tuple[RangeNode, RangeNode, int]] = {}
+    self.call_inputs: dict[RangeNode, RangeNode] = {}
 
     self.hoisted = toposort(hoisted)
     self.body, self.fused = _fuse(toposort(stores, done=set(self.hoisted)), set(stores))
@@ -936,8 +1085,12 @@ class _Sharing:
         time += 1
         self.invocations[node.attrs["invocation"]] = time
         controls.add(node)
+        viewable = node.op == RangeOp.CALL and node.attrs["kind"] in {"call", "extern", "loop"}
         for j, arg in enumerate(node.args):
-          self.reads[_root(arg)].append((arg, _Access(time, node, slot=j)))
+          root = _root(arg)
+          self.reads[root].append((arg, _Access(time, node, slot=j)))
+          if viewable and arg.op == RangeOp.STORE:
+            self.call_inputs[arg] = root
         for j, buf in node.attrs["outputs"]:
           self.writes[buf].append(_Access(time, node, slot=j))
     for node in (*hoisted, *stores):
@@ -965,8 +1118,8 @@ class _Sharing:
           and _kind(source) != "output"
           and offset == 0
           and _size(dest) == _size(source)
-          and len(self.writes[dest]) == 1
-          and _offset(at, at, loops, _size(dest)) == 0
+          and self.writes[dest][-1].statement is node
+          and self.full_copy(source, dest, at, loops)
         ):
           self.bind(dest, source)
       elif node.op == RangeOp.SCATTER_ADD and node.args[0] in self.copies:
@@ -993,21 +1146,98 @@ class _Sharing:
                   break
                 del aliases[j]
 
+  def call_views(self, buffers: dict[str, ProgramNode], fold_reorders: Callable[[str], bool] | None) -> dict[RangeNode, tuple[RangeNode, int]]:
+    """Replace an argument copy if its backing buffer survives through its last call."""
+
+    def backing(buf: RangeNode) -> RangeNode | str:
+      root, _ = self.location(buf)
+      actual = buffers.get(root.attrs.get("name"))
+      return root if actual is None else _view(actual, _INDEX_ZERO).attrs["buffer"]
+
+    def write_times() -> dict[RangeNode | str, list[int]]:
+      times: dict[RangeNode | str, list[int]] = defaultdict(list)
+      for root, writes in self.writes.items():
+        times[backing(root)].extend(w.time for w in writes if not self.elides(w.statement))
+      for writes in times.values():
+        writes.sort()
+      return times
+
+    times = None
+    hoisted = set(self.hoisted) if self.call_inputs else set()
+    views = {}
+    for copy, dest in self.call_inputs.items():
+      if _kind(dest) != "private" or self.location(dest)[0] is not dest or dest in self.groups:
+        continue
+      writes = self.writes[dest]
+      if not writes or writes[-1].statement is not copy or (window := _copy_window(writes, dest)) is None:
+        continue
+      if any(w.statement in hoisted or w.statement in self.fused_into or w.statement in self.regions for w in writes):
+        continue
+      source, offset = window
+      reads = self.reads[dest]
+      if any(
+        version is not copy
+        or read.slot < 0
+        or read.statement.op != RangeOp.CALL
+        or fold_reorders is not None
+        and len(copy.args) > 3
+        and read.statement.attrs["kind"] == "call"
+        and fold_reorders(read.statement.attrs["callee"])
+        for version, read in reads
+      ):
+        continue
+      source = _root(source)
+      # A private copy lets C distinguish the input reads of a vectorized map from writes to caller-owned storage.
+      if _kind(source) == "input" and any(
+        read.statement.attrs["kind"] == "loop" and read.statement.attrs["range"].attrs["axis_type"] == AxisType.VECTOR for _, read in reads
+      ):
+        continue
+      if times is None:
+        times = write_times()
+      mutations = times.get(backing(source), [])
+      next_write = bisect_right(mutations, writes[0].time)
+      if next_write == len(mutations) or mutations[next_write] > max(read.time for _, read in reads):
+        root, start = self.location(source)
+        views.update((w.statement, (root, start + offset)) for w in writes)
+    return views
+
+  def full_copy(self, source: RangeNode, dest: RangeNode, at: RangeNode, loops: Sequence[RangeNode]) -> bool:
+    writes = self.writes[dest]
+    if len(writes) == 1:
+      return _offset(at, at, loops, _size(dest)) == 0
+    return len(writes) == _size(dest) and all(
+      self.copies.get(w.statement) == (source, dest, 0) and not w.statement.args[3:] and w.position is const(i) for i, w in enumerate(writes)
+    )
+
   def loop(self, node: RangeNode, roots: set[RangeNode]) -> None:
     attrs = node.attrs
-    for arg in node.args[: attrs["n_carry"]]:
+    for arg in dict.fromkeys(node.args[: attrs["n_carry"]]):
       dest = _root(arg)
       if _kind(dest) != "private" or self.location(dest)[0] is not dest:
         continue
-      if arg.op == RangeOp.STORE and arg not in roots and len(self.writes[dest]) == 1:
-        _, at, value, *loops = arg.args
-        if (
-          value.op == RangeOp.CONST
-          and "value" in value.attrs
-          and _offset(at, at, loops, _size(dest)) == 0
-          and all(read.statement is node and 0 <= read.slot < attrs["n_carry"] for _, read in self.reads[dest])
-        ):
+      if arg.op != RangeOp.STORE or arg in roots:
+        continue
+      _, at, value, *loops = arg.args
+      if (
+        value.op != RangeOp.CONST
+        or "value" not in value.attrs
+        or any(version is not arg or read.statement is not node or not 0 <= read.slot < attrs["n_carry"] for version, read in self.reads[dest])
+      ):
+        continue
+      writes = self.writes[dest]
+      if not writes or writes[-1].statement is not arg:
+        continue
+      size = _size(dest)
+      if len(writes) == 1:
+        if _offset(at, at, loops, size) == 0:
           self.initial_fills.add(arg)
+      elif len(writes) == size and all(
+        w.statement.op == RangeOp.STORE
+        and w.statement not in self.regions
+        and w.statement.args == (dest if i == 0 else writes[i - 1].statement, const(i), value)
+        for i, w in enumerate(writes)
+      ):
+        self.initial_fills.update(w.statement for w in writes)
 
     for j, output in attrs["outputs"]:
       if j not in attrs.get("in_place", ()):
@@ -1085,6 +1315,13 @@ class _Sharing:
         first, last = bounds(read.position) if read.position is not None else (0, _size(reader) - 1)
         if high + end < first + start or last + start < low + end:
           continue
+        if (
+          self.step is not None
+          and read.position is not None
+          and write.position is not None
+          and self.disjoint_steps(read.position, write.position, start, end, _size(self.location(reader)[0]))
+        ):
+          continue
         if read.time != write.time:
           return False
         if stmt.op == RangeOp.STORE:
@@ -1096,6 +1333,20 @@ class _Sharing:
           continue
         return False
     return True
+
+  def disjoint_steps(self, read: RangeNode, write: RangeNode, start: int, end: int, size: int) -> bool:
+    assert self.step is not None
+    for at in (read, write):
+      if at not in self.positions:
+        self.positions[at] = range_index_batches(at, *self.step)
+    reads, writes = self.positions[read], self.positions[write]
+    steps = self.step[1]
+    if reads is None or writes is None or steps > np.iinfo(np.int64).max // size:
+      return False
+    if np.any(reads < -start) or np.any(reads >= size - start) or np.any(writes < -end) or np.any(writes >= size - end):
+      return False
+    offsets = np.arange(steps, dtype=np.int64)[:, None] * size
+    return not np.isin(reads + (offsets + start), writes + (offsets + end)).any()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1352,6 +1603,33 @@ def _passthrough(graph: RangeGraph, slot: int) -> int | None:
   return graph.inputs.index(source) if source is not None and source.attrs["size"] == graph.outputs[slot].attrs["size"] else None
 
 
+def _copy_window(writes: Sequence[_Access], dest: RangeNode) -> tuple[RangeNode, int] | None:
+  first = writes[0].statement
+  if first.op != RangeOp.STORE or first.args[0] is not dest or first.args[2].op != RangeOp.INDEX:
+    return None
+  _, at, value, *loops = first.args
+  source, position = value.args
+  size = _size(dest)
+  if is_table(source):
+    return None
+  if len(writes) == 1:
+    offset = _offset(position, at, loops, size)
+  elif len(writes) == size and position.op == RangeOp.CONST:
+    offset = position.attrs["value"]
+    previous = dest
+    for i, write in enumerate(writes):
+      stmt = write.statement
+      if stmt.op != RangeOp.STORE or len(stmt.args) != 3 or stmt.args[:2] != (previous, const(i)):
+        return None
+      value = stmt.args[2]
+      if value.op != RangeOp.INDEX or value.args != (source, const(offset + i)):
+        return None
+      previous = stmt
+  else:
+    return None
+  return (source, offset) if offset is not None and 0 <= offset <= _size(source) - size else None
+
+
 def _offset(position: RangeNode, at: RangeNode, loops: Sequence[RangeNode], size: int) -> int | None:
   """The constant ``c`` with ``position == at + c``, when ``at`` runs over ``0..size-1`` once in row-major order of ``loops``."""
   if not all(isinstance(domain_of(r), (Dense, SparseSlot)) for r in loops):
@@ -1377,6 +1655,14 @@ def _integer(value: ProgramNode | int) -> ProgramNode:
   return p.const_int(value) if isinstance(value, int) else value
 
 
+def _strided_index(index: ProgramNode, start: ProgramNode | int = 0, stride: int = 1) -> ProgramNode:
+  if stride == 0 or index is _INDEX_ZERO:
+    return _integer(start)
+  if stride != 1:
+    index = p.mul(index, p.const_int(stride))
+  return index if start == 0 or start is _INDEX_ZERO else p.add(_integer(start), index)
+
+
 def _neighbours(first: ProgramNode, second: ProgramNode) -> bool:
   """Whether views ``first`` and ``second`` are consecutive constant elements of one buffer."""
   a, b = first.args[0], second.args[0]
@@ -1389,9 +1675,14 @@ def _loaded(statements: Sequence[ProgramNode]) -> set[str]:
 
 
 def _touched(statement: ProgramNode) -> set[str]:
-  """The buffers ``statement`` reads, writes or aliases."""
-  nodes = p.walk_program(statement)
-  return {n.attrs["buffer"] if n.op == ProgramOp.VIEW else n.attrs["alias_of"] for n in nodes if n.op == ProgramOp.VIEW or "alias_of" in n.attrs}
+  """The buffers ``statement`` reads or writes."""
+  names = set()
+  for n in p.walk_program(statement):
+    if n.op == ProgramOp.VIEW:
+      names.add(n.attrs["buffer"])
+    elif n.op == ProgramOp.CALL:
+      names.update(arg.attrs["name"] for arg in n.args if arg.op == ProgramOp.BUFFER)
+  return names
 
 
 def _version(load: ProgramNode, version: int | None) -> ProgramNode:
@@ -1404,3 +1695,19 @@ def _view(buf: ProgramNode, at: ProgramNode) -> ProgramNode:
       return buf
     return ProgramNode(ProgramOp.VIEW, (at if buf.args[0] == p.const_int(0) else p.add(buf.args[0], at),), buf.attrs, dtype=buf.dtype)
   return p.view(buf, [at])
+
+
+def combine_reduction(a: ProgramNode, b: ProgramNode, kind: str) -> ProgramNode:
+  """Combine two reduction operands, propagating NaNs for extrema."""
+  if kind == "add":
+    return p.add(a, b)
+  if kind == "sub":
+    return p.sub(a, b)
+  return ProgramNode(ProgramOp.SELECT, (extreme_keeps_left(a, b, kind), a, b), dtype=a.dtype)
+
+
+def extreme_keeps_left(a: ProgramNode, b: ProgramNode, kind: str) -> ProgramNode:
+  """Whether an extremum keeps the earlier operand, including the first NaN."""
+  chosen = ProgramNode(ProgramOp.LT, (b, a) if kind == "max" else (a, b), dtype=dtypes.bool_)
+  nan = ProgramNode(ProgramOp.NE, (a, a), dtype=dtypes.bool_)
+  return ProgramNode(ProgramOp.OR, (nan, chosen), dtype=dtypes.bool_)

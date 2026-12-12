@@ -1,6 +1,6 @@
 /* Scaly build recipe
  * CPU baseline: generic
- * lanes=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
+ * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
  * gcc -O3 -fno-math-errno -c dynamics.c
  * clang -O3 -fno-math-errno -c dynamics.c
@@ -46,21 +46,20 @@ extern "C" {
 
 static inline void SCALY_KERNEL_dynamics(const double* z, const double* u, double* znext) {
   double s0[1];
-  double s1[1];
-  double acc_t0 = 0.0;
-  for (long long i_t0 = 0; i_t0 < 2; ++i_t0) {
-    double v0 = z[(2 + i_t0)];
-    acc_t0 = (acc_t0 + (v0 * v0));
+  double acc = 0.0;
+  for (long long r = 0; r < 2; ++r) {
+    double v0 = z[(r + 2)];
+    acc = (acc + (v0 * v0));
   }
-  s0[0] = acc_t0;
-  s1[0] = (0.10000000000000001 * s0[0]);
-  for (long long j_znext_0 = 0; j_znext_0 < 2; ++j_znext_0) {
-    znext[j_znext_0] = (z[j_znext_0] + (0.050000000000000003 * z[(2 + j_znext_0)]));
-  }
-  for (long long j_znext_1 = 0; j_znext_1 < 2; ++j_znext_1) {
-    int64_t v1 = (2 + j_znext_1);
+  s0[0] = (0.10000000000000001 * acc);
+  double v = s0[0];
+  for (long long i = 0; i < 2; ++i) {
+    int64_t v1 = (i + 2);
     double v2 = z[v1];
-    znext[v1] = (v2 + (0.050000000000000003 * (u[j_znext_1] - (s1[0] * v2))));
+    znext[v1] = (v2 + (0.050000000000000003 * (u[i] - (v * v2))));
+  }
+  for (long long i_2 = 0; i_2 < 2; ++i_2) {
+    znext[i_2] = (z[i_2] + (0.050000000000000003 * z[(i_2 + 2)]));
   }
 }
 

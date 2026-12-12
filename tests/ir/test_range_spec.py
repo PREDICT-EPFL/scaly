@@ -187,7 +187,7 @@ def test_lowering_verifies_the_stores_before_bufferizing(monkeypatch: pytest.Mon
   monkeypatch.setattr(range_passes, "bufferize", bufferize)
   fn = sc.function(sc.arg("x", 4), name="unverified")(lambda x: x.sin())
   with pytest.raises(VerifyError, match="'range-scope'"):
-    range_passes.lower_function_range(fn)
+    range_passes.lower_function(fn)
 
 
 def test_promoted_runtime_sum_accepts_vector_lanes() -> None:

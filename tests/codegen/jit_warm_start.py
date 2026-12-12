@@ -18,7 +18,7 @@ import numpy as np
 import scaly as sc
 import scaly.codegen.aot as aot
 import scaly.codegen.jit as jit
-import scaly.passes.lowering as lowering
+import scaly.passes.range as lowering
 
 lowered = []
 lower = aot.lower_function

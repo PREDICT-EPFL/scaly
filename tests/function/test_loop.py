@@ -12,7 +12,7 @@ from scaly.function.sugar import _loop_node
 from scaly.ir.expr import callees_of
 from scaly.ir.layout import SparseLayout
 from scaly.ir.spec import VerifyError
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 DT = 0.1
 from_exprs = ConcreteFunction._from_exprs
@@ -764,14 +764,12 @@ def test_a_body_that_ignores_or_keeps_its_carry() -> None:
   np.testing.assert_allclose(got[8], np.sin(uv * 2.0), rtol=8e-16, atol=0.0)
 
 
-@pytest.mark.default_lowering("pins the default lowering refusing a non-canonical carry, which Range IR accepts")
 @pytest.mark.parametrize("layout", ["csr", "csc"])
 def test_sparse_carries_and_outputs(layout: str) -> None:
   """A carry with a stored pattern keeps it through every step; a sparse per-step output is stacked in its declared layout."""
   from scipy import sparse
 
   from scaly.ir.types import CanonicalPattern
-  from scaly.codegen.jit import JitUnavailable
 
   pattern = CanonicalPattern((3, 3), (0, 1, 2, 2), (0, 1, 0, 2))
   t = sc.TensorType((3, 3), pattern=pattern)
@@ -808,8 +806,7 @@ def test_sparse_carries_and_outputs(layout: str) -> None:
   def csc_roll(a0):
     return sc.to_dense(sc.scan(csc_step, a0, length=2)[0])
 
-  with pytest.raises(JitUnavailable, match="canonical sparse layout"):
-    csc_roll(sparse.csr_array(a0))
+  np.testing.assert_array_equal(csc_roll(sparse.csr_array(a0)), a0 * 0.25)
 
 
 def test_sparse_layouts_at_every_boundary() -> None:

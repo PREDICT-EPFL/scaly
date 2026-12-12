@@ -10,7 +10,7 @@ import scaly as sc
 from scaly.ad.sparsity import jacobian_sparsity
 from scaly.function.model import as_concrete
 from scaly.ir.program import ProgramOp, walk_program
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 DATA = Path(__file__).with_name("data") / "maros_meszaros"
 PROBLEMS = sorted(p.stem for p in DATA.glob("*.npz") if not p.stem.endswith("_patterns"))

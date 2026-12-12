@@ -3,7 +3,7 @@
 import pytest
 
 from scaly.ir import program as p
-from scaly.ir.program import ProgramNode, ProgramOp
+from scaly.ir.program import ProgramOp
 from scaly.ir.types import dtypes
 from scaly.ir.program import walk_program
 from scaly.passes.program.hoist_reciprocals import hoist_reciprocals
@@ -51,15 +51,6 @@ def test_integer_division_is_unchanged():
   assert hoist_reciprocals(prog) is prog
 
 
-def test_alias_store_blocks_hoisting():
-  proc = _program().args[0]
-  x, y, out, loop = proc.args
-  alias = ProgramNode(ProgramOp.BUFFER, (), {**y.attrs, "name": "alias", "alias_of": "y"}, dtype=y.dtype)
-  write = p.store(p.view(alias, [p.const_int(0)]), p.const_float(2))
-  prog = p.program([p.proc("alias_write", [x, y, out], [alias, p.for_(loop.args[0], [*loop.args[1:], write])])])
-  assert hoist_reciprocals(prog) is prog
-
-
 def test_immutable_scalar_divisor_is_resolved_before_loop():
   proc = _program().args[0]
   x, y, out, loop = proc.args
@@ -89,7 +80,7 @@ def test_compiled_reciprocal_policy(tmp_path, reciprocal, mapped):
   import numpy as np
   import scaly as sc
   from scaly.codegen.c import render_program_c
-  from scaly.passes.lowering import lower_function
+  from scaly.passes.range import lower_function
   from scaly.utils.env import shared_lib_ext, shared_lib_flag
 
   compiler = c_compiler()
@@ -103,9 +94,6 @@ def test_compiled_reciprocal_policy(tmp_path, reciprocal, mapped):
     return sc.vmap(stage, 3)(x, sc.broadcast(y)).ravel() if mapped else x / y
 
   program = lower_function(fun, reciprocal=reciprocal)
-  if mapped and reciprocal:
-    loops = [n for n in program.args[-1].args if n.op == ProgramOp.FOR]
-    assert loops and not any(n.op == ProgramOp.DIV for loop in loops for n in walk_program(loop))
   source = tmp_path / "policy.c"
   library = tmp_path / ("policy" + shared_lib_ext())
   source.write_text(render_program_c(program, fun.instantiate()))
@@ -128,6 +116,9 @@ def test_compiled_reciprocal_policy(tmp_path, reciprocal, mapped):
     with np.errstate(over="ignore"):
       expected = values * (1 / denominator) if reciprocal else values / denominator
     np.testing.assert_array_equal(out, expected)
+  if mapped and reciprocal:
+    loops = [n for n in program.args[-1].args if n.op == ProgramOp.FOR]
+    assert loops and not any(n.op == ProgramOp.DIV for loop in loops for n in walk_program(loop))
 
 
 def _scalar_program(definitions, after=(), *, before=(), stop=6):

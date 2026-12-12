@@ -1,17 +1,26 @@
-"""Range IR builds each callee graph once and inlines shared graphs with private buffers of their own."""
+"""Range IR builds each callee graph once, inlines shared graphs with private buffers of their own, and keeps lowering hints off stores."""
 
 from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 
 import numpy as np
 import pytest
 from scipy import sparse
 
 import scaly as sc
+import scaly.ir.range_spec as range_spec
+import scaly.passes.range as range_package
+from scaly.ir.range import RangeGraph, RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 from scaly.passes.range.rangeify import _Rangeify
 from tests.codegen.test_float32 import _run_raw
 from tests.passes.range.test_rangeify import needs_cc
+
+_HINTS = frozenset({"lowering", "sparse", "auto_scalarize", "scalar_kernel"})
 
 
 def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, object, object, object]]:
@@ -35,6 +44,27 @@ def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None
   monkeypatch.setattr(_Rangeify, "__init__", construct)
   monkeypatch.setattr(_Rangeify, "run", spy)
   return builds
+
+
+def _verified(monkeypatch: pytest.MonkeyPatch) -> list[tuple[RangeNode, ...]]:
+  """The stores of every graph ``verify_range`` checks, nested graphs included."""
+  seen = []
+  verify = range_spec.verify_range
+
+  def spy(stores, *args, **kwargs):
+    seen.append((*stores.hoisted, *stores.stores) if isinstance(stores, RangeGraph) else tuple(stores))
+    return verify(stores, *args, **kwargs)
+
+  monkeypatch.setattr(range_spec, "verify_range", spy)
+  monkeypatch.setattr(range_package, "verify_range", spy)
+  return seen
+
+
+def _nested(node: RangeNode) -> Iterator[RangeGraph]:
+  for value in node.attrs.values():
+    for graph in value if isinstance(value, tuple) else (value,):
+      if isinstance(graph, RangeGraph):
+        yield graph
 
 
 def _gram_hessian() -> sc.Function:
@@ -65,8 +95,47 @@ def _gram_hessian() -> sc.Function:
 
 def test_the_forward_helper_is_rangeified_once(monkeypatch: pytest.MonkeyPatch) -> None:
   builds = _graph_builds(monkeypatch)
-  lower_function_range(_gram_hessian(), vector_width=4)
+  lower_function(_gram_hessian(), vector_width=4)
   assert len([build for build in builds if build[1] == "forward"]) == 1
+
+
+@dataclass(frozen=True)
+class _Lowering:
+  builds: list = field(repr=False)
+  verified: list = field(repr=False)
+
+
+@pytest.fixture(scope="module")
+def solver_lowering() -> _Lowering:
+  """The graphs built and verified while lowering the chain-mass solve of ``piqp_scaly``'s sparse backend."""
+  from tests.integration.test_piqp_multistage import Settings, build_solver, chain_mass
+  from tests.integration.test_piqp_sparse import SPARSE
+
+  problem = dict(chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=15).matrices)
+  solve = build_solver(problem, Settings(eps_abs=1e-6, eps_rel=1e-6), SPARSE, "graphs_once").solve
+  with pytest.MonkeyPatch.context() as monkeypatch:
+    builds, verified = _graph_builds(monkeypatch), _verified(monkeypatch)
+    lower_function(solve, vector_width=4)
+  return _Lowering(builds, verified)
+
+
+@pytest.mark.xfail(strict=True, reason="no issue yet: identical callees built at separate call sites are rangeified once each")
+def test_lowering_builds_one_graph_per_callee_support_and_varying_inputs(solver_lowering) -> None:
+  builds = solver_lowering.builds
+  rebuilt = [build[0] for build, count in Counter(builds).items() if count > 1]
+  assert builds
+  assert not rebuilt
+
+
+def test_lowering_verifies_every_graph_and_keeps_hints_off_stores(solver_lowering) -> None:
+  verified = solver_lowering.verified
+  checked = set(verified)
+  for stores in verified:
+    for node in toposort(stores):
+      assert "scalar_body" not in node.attrs
+      assert node.op != RangeOp.STORE or not _HINTS & set(node.attrs)
+      for graph in _nested(node):
+        assert (*graph.hoisted, *graph.stores) in checked
 
 
 @needs_cc
@@ -85,5 +154,5 @@ def test_inlined_calls_of_one_graph_hoist_their_own_invariants(tmp_path, dialect
     out = np.full(16, np.nan)
     directory = tmp_path / str(lanes)
     directory.mkdir()
-    _run_raw(lower_function_range(twice, vector_width=lanes), directory, [x, p, q], [out], dialect=dialect)
+    _run_raw(lower_function(twice, vector_width=lanes), directory, [x, p, q], [out], dialect=dialect)
     np.testing.assert_allclose(out, np.concatenate([x * np.exp(p * p), x * np.exp(q * q)]), rtol=1e-15)

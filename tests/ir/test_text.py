@@ -14,10 +14,10 @@ import pytest
 
 import scaly as sc
 from scaly.ir.program import ProgramOp
-from scaly.ir.range import Dense, RangeNode, alu, const, index, param, range_, store, table
+from scaly.ir.range import Compressed, Dense, RangeNode, alu, const, index, param, range_, store, table
 from scaly.ir.text import render_range_assembly
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 
 _PLACE = np.array([4, 0, *[4] * 8, 19, 15])
 _READ = np.array([0, 4, 15])
@@ -48,7 +48,7 @@ _FUNCTIONS = {
 
 def _listing(name: str) -> str:
   seen: list[Sequence[RangeNode]] = []
-  lower_function_range(_FUNCTIONS[name](), observe_range=lambda phase, stages: seen.append(stages))
+  lower_function(_FUNCTIONS[name](), observe_range=lambda phase, stages: seen.append(stages))
   return render_range_assembly(seen[0], name=name)
 
 
@@ -86,6 +86,14 @@ def test_a_value_is_never_named_like_a_buffer() -> None:
   r = range_(1, Dense(4))
   listing = render_range_assembly((store(param("y", 4, dtypes.float64, "output"), r, index(param("r0", 4, dtypes.float64, "input"), r), (r,)),))
   assert listing.splitlines()[1] == "  %r1 = range.range dense<4> {axis=loop} : int64"
+
+
+def test_a_compressed_range_prints_its_inline_outer_position() -> None:
+  row = range_(1, Dense(2))
+  slot = range_(2, Compressed((0, 1, 3, 4)), row + 1)
+  y = param("y", 4, dtypes.int64, "output")
+  listing = render_range_assembly((store(y, slot, row, (row, slot)),))
+  assert "range.range compressed<[0, 1, 3, 4]>(range.add(%r0, 1)) {axis=loop}" in listing
 
 
 def _chain(depth: int) -> tuple[RangeNode]:

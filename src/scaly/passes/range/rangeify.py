@@ -57,18 +57,21 @@ from ...ir.range import (
 )
 from ...ir.support import Support, index_entries, mapped_support_groups, reduce_entries, specialize_support, support_indices
 from ...ir.types import dtypes, stored_indices
-from ..lowering.ctx import LoweringError, _normalize_function
-from ..lowering.in_place import carry_chains
-from .index_map import fan_in, periodic, runs
+from .functions import LoweringError, _normalize_function
+from .in_place import carry_chains
+from .index_map import affine, fan_in, periodic, runs
 from .contract import sparse_product, runtime_scatter
 from .symbolic import (
+  affine_box,
   bounds,
   box_of,
   box_position,
   flat,
   from_box,
+  is_const,
   is_table,
   ranges,
+  reads_table,
   replace_ranges,
   simplify,
   static,
@@ -90,6 +93,9 @@ _MAX_COUNTS = 8
 """A sum splits by its term count only when at most this many counts occur, none above it."""
 _MIN_RUN = 4
 """A loop splits into affine pieces only when they average at least this many points."""
+_MAX_INDEXED_ARITHMETIC = 2
+"""A table-driven output assembly can afford a sign change and a diagonal addition."""
+_EXPENSIVE = frozenset(row.program for row in ELEMENTWISE.values() if row.expensive) | {RangeOp.REDUCE, ProgramOp.DIV}
 _VIEWS = frozenset({ExprOp.RESHAPE, ExprOp.TRANSPOSE, ExprOp.SLICE, ExprOp.CONCAT, ExprOp.STACK, ExprOp.PACK, ExprOp.VALUES})
 _SELECTING = frozenset({ExprOp.CONCAT, ExprOp.STACK})
 """Views that choose a source at each coordinate, so each read costs a select."""
@@ -98,8 +104,8 @@ _CONTROL = frozenset({ExprOp.CALL, ExprOp.EXTERN, ExprOp.COND, ExprOp.PRINT, Exp
 _ASSOCIATIVE = {ProgramOp.ADD: "add", ProgramOp.SUB: "sub", ProgramOp.MAXIMUM: "max", ProgramOp.MINIMUM: "min"}
 
 
-class Unsupported(NotImplementedError):
-  """An op or case Range IR does not lower; the message says which."""
+class _CannotTabulate(LoweringError):
+  pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,14 +219,22 @@ class _Rangeify:
     layouts = self.fun.output_tree.layouts if layouts is None else layouts
     requests: dict[Expr, list[Coords | None]] = {}
     enclosing: dict[tuple[Expr, Coords | None], frozenset[RangeNode]] = {}
+    gathered: set[Expr] = set()
+    joined: set[Expr] = set()
+    outputs = set(exprs)
 
     def ask(node: Expr, coords: Coords | None, axes: frozenset[RangeNode]) -> None:
       requests.setdefault(node, []).append(coords)
       enclosing[node, coords] = enclosing.get((node, coords), frozenset()) | axes
 
     writes = []
+    previous = None
     for name, expr, layout in zip(names, exprs, layouts, strict=True):
-      ranges_, coords, position = self.output_domain(expr, layout)
+      domain = expr.shape, expr.type.pattern, layout
+      # Adjacent outputs with the same traversal can share a producer at identical coordinates.
+      if domain != previous:
+        ranges_, coords, position = self.output_domain(expr, layout)
+        previous = domain
       ask(expr, coords, frozenset(ranges_))
       writes.append((param(name, max(expr.type.storage_size, 1), expr.type.dtype, "output"), position, expr, coords, ranges_))
     order = topo(exprs)
@@ -240,11 +254,26 @@ class _Rangeify:
         any(length(domain_of(r)) not in (0, 1) for r in enclosing[node, c] - frozenset().union(*map(ranges, c))) for c in asked if c is not None
       )
       repeated = multiplied and not _reindexes(node) and not self.trivial(node)
-      if WHOLE in asked or (len(asked) > 1 or len(requests[node]) > 1 and not node.shape) and not _is_view(node) or repeated:
-        asked, self.staged[node] = [self.demand(node, asked)], None
+      shared_output = len(requests[node]) > 1 and (not node.shape or node in outputs)
+      stage = WHOLE in asked or (len(asked) > 1 or shared_output) and not _is_view(node) or repeated
+      # The measured cutoffs for an indirect producer loop are 10% for matrix products and 5%
+      # for stored elementwise vectors. A join can also stage a part to keep its loop contiguous.
+      ratio = 0
+      gathered_read = node in gathered
+      if gathered_read:
+        if node.op == ExprOp.MATMUL and len(node.args) == 2 and all(len(a.shape) == 2 and a.type.pattern is None for a in node.args):
+          ratio = 10
+        elif len(node.shape) == 1 and node.op in ELEMENTWISE and (stage or node in joined) and not _terms(node):
+          ratio = 20
+      if (stage or ratio) and (demand := self.demand(node, asked, stage, ratio, gathered_read)) is not None:
+        asked, self.staged[node] = [demand], None
       self.plans[node] = {coords: self.plan(node, coords) for coords in asked if coords is not None}
       for coords, plan in self.plans[node].items():
         axes = frozenset().union(*map(ranges, coords)) if node in self.staged else enclosing[node, coords]
+        if node.op in _SELECTING:
+          joined.update(arg for arg, _ in plan.reads)
+        if _is_view(node) and (node.op == ExprOp.GATHER or node in gathered):
+          gathered.update(arg for arg, _ in plan.reads)
         for arg, c in plan.reads:
           ask(arg, c, axes | (frozenset().union(*map(ranges, c)) if c is not None else frozenset()))
     for node in order:
@@ -476,14 +505,15 @@ class _Rangeify:
         trajectories = {j for j in range(n_carry) if count_output + 1 + j in used}
         normalized = self.normalize(callee)
 
-        def chains(loop: Expr, n_carry: int, excluded: set[int]) -> dict[int, tuple[Expr, ...] | str]:
+        def chains(loop: Expr, excluded: set[int]) -> dict[int, tuple[Expr, ...] | str]:
           fn = self.normalize(loop.attrs["callee"])
-          inner = lambda loop, excluded: frozenset(  # noqa: E731
-            k for k, c in chains(loop, loop.attrs["n_carry"], excluded).items() if not isinstance(c, str)
-          )
-          return carry_chains(fn, n_carry, loop.attrs["length"], loop.attrs["index"], excluded, inner, fill=True, sparse=True)
 
-        proved = chains(node, n_carry, trajectories) if n_carry else {}
+          def inner(body_loop: Expr, excluded_carries: set[int]) -> frozenset[int]:
+            return frozenset(k for k, c in chains(body_loop, excluded_carries).items() if not isinstance(c, str))
+
+          return carry_chains(fn, loop, excluded, inner)
+
+        proved = chains(node, trajectories) if n_carry else {}
         for j in node.attrs["in_place"]:
           if isinstance(proved[j], str):
             raise LoweringError(f"cannot prove in_place carry {callee.input_names[j]!r} of {callee.name!r} because {proved[j]}")
@@ -668,7 +698,7 @@ class _Rangeify:
           continue
         if math.prod(bounds(r)[1] - bounds(r)[0] + 1 for r in ranges(q.args[0])) > _TABULATE_LIMIT:
           continue
-        free, (rows,) = self.tabulate((q.args[0],), "a compressed range")
+        free, rows = self.tabulate(q.args[0], "a compressed range")
         ptr = np.asarray(domain.ptr, dtype=np.int64)
         counts = ptr[rows + 1] - ptr[rows]
         if (counts == counts.flat[0]).all():
@@ -723,7 +753,7 @@ class _Rangeify:
         )
         if reduction is not None:
           start, body, inner = reduction.args
-          free, (rows,) = self.tabulate((inner.args[0],), "a compressed range")
+          free, rows = self.tabulate(inner.args[0], "a compressed range")
           first, total = from_box(ptr[rows], free), start
           for term in range(int(count)):
             total = alu(ProgramOp.ADD, total, self.substitute(body, {inner: first + term}))
@@ -741,10 +771,21 @@ class _Rangeify:
       ]
       if not atoms or n is None or n > _TABULATE_LIMIT:
         continue
-      grid = np.arange(n)
       conditions = list(
         dict.fromkeys(a.args[0] for a in reversed(scalar_nodes) if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0]))
       )
+      if conditions and not keep_box and all(c.op == ProgramOp.LT and c.args[0] is r and is_const(c.args[1]) for c in conditions):
+        thresholds = {c: int(c.args[1].attrs["value"]) for c in conditions}
+        cuts = sorted({0, n, *(cut for cut in thresholds.values() if 0 < cut < n)})
+        out = dest
+        for stop, start in itertools.pairwise(reversed(cuts)):
+          predicates = {c: const(start < cut, dtypes.bool_) for c, cut in thresholds.items()}
+          if stop - start == 1:
+            out = write_piece(out, r, const(start), (), predicates)
+          else:
+            piece = self.range(Dense(stop - start))
+            out = write_piece(out, r, piece + start, (piece,), predicates)
+        return out
       predicates = dict(zip(conditions, tabulate(conditions, (r,), (n,)), strict=True))
       if predicates:
         active = {a: np.ones(n, dtype=bool) for a in (position, value, *pointers)}
@@ -772,7 +813,21 @@ class _Rangeify:
             children = ((arg, mask) for arg in (() if a.op == RangeOp.STORE else a.args[:1] if a.op == RangeOp.REDUCE else a.args))
           for arg, selected in children:
             active[arg] = active.get(arg, np.zeros(n, dtype=bool)) | selected
-        pieces = [(grid, {})]
+        pieces = [(np.arange(n), {})]
+        full_output = (
+          position is r
+          and isinstance(domain_of(r), Dense)
+          and dest.op == RangeOp.PARAM
+          and dest.attrs["kind"] == "output"
+          and dest.attrs["size"] == n
+        )
+        max_pieces = 1 if keep_box else n
+        if full_output:
+          arithmetic = [
+            a.op for a in scalar_nodes if a.op == RangeOp.REDUCE or a.dtype.is_floating and isinstance(a.op, ProgramOp) and a.op != ProgramOp.SELECT
+          ]
+          if len(arithmetic) <= _MAX_INDEXED_ARITHMETIC and _EXPENSIVE.isdisjoint(arithmetic):
+            max_pieces = max(1, n // _MIN_RUN)
         for cond, membership in predicates.items():
           if cond not in reached:
             continue
@@ -790,10 +845,12 @@ class _Rangeify:
             for choice in (False, True):
               partitioned.append((entries[selected == choice], {**mapping, cond: const(choice, dtypes.bool_)}))
           pieces = partitioned
+          if len(pieces) > max_pieces:
+            break
         if len(pieces) == 1:
           if pieces[0][1]:
             return self.split(self.substitute(node, pieces[0][1]))
-        elif not keep_box:
+        elif len(pieces) <= max_pieces:
           out = dest
           for entries, mapping in pieces:
             if len(entries) > 1:
@@ -802,9 +859,9 @@ class _Rangeify:
             else:
               out = write_piece(out, r, const(int(entries[0])), (), mapping)
           return out
-      data = [a.astype(np.int64) for a in tabulate(atoms, (r,), (n,))]
       if not any(a.op == RangeOp.INDEX and is_table(a.args[0]) and len(values(a.args[0])) >= n for a in atoms):
         continue
+      data = [a.astype(np.int64) for a in tabulate(atoms, (r,), (n,))]
       if (tile := periodic(np.stack(data))) is not None and tile[2] > 1 and tile[1] - tile[0] >= n * 0.75:
         start, stop, width = tile
         out = dest
@@ -848,38 +905,53 @@ class _Rangeify:
       return tuple(self.range(Dense(n)) for n in shape)
     return (*(self.range(Dense(n)) for n in shape[:-2]), self.range(SparseSlot(sparse_layout(node.type.pattern, "csr"))))
 
-  def demand(self, node: Expr, asked: list[Coords | None]) -> Coords:
-    """The coordinates a staged value is computed at: the entries its readers read, when they are
-    known statically and are not all of them, else its whole domain.
+  def demand(self, node: Expr, asked: list[Coords | None], stage: bool, ratio: int, gathered: bool) -> Coords | None:
+    """The coordinates a staged value is computed at, or ``None`` if it stays inline.
 
-    Pointwise tensors keep an affine bounding box so store inlining can substitute their reads.
+    Keep the producer's axes when the requests fill a box or a table would cost more than it saves.
     A whole flattened dense tensor keeps its producer's axes.
     """
     if WHOLE in asked and node.op == ExprOp.RESHAPE and len(node.shape) == 1 and node.size and node.type.pattern is None:
       source = node.args[0]
       if len(source.shape) > 1 and source.type.pattern is None:
         return (self.simplify(flat(self.fresh(source), source.shape)),)
+    box: tuple[tuple[int, ...], tuple[int, ...]] | None = None
     if node.op in ELEMENTWISE and len(node.type.storage_shape) > 1:
       if WHOLE not in asked:
-        box = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*asked, strict=True)]
-        if all(math.isfinite(lo) and math.isfinite(hi) for lo, hi in box):
-          lows = tuple(max(int(lo), 0) for lo, _ in box)
-          sizes = tuple(max(min(int(hi), n - 1) - low + 1, 0) for (_, hi), low, n in zip(box, lows, node.type.storage_shape, strict=True))
-          if sizes != node.type.storage_shape:
-            self.boxes[node] = (lows, sizes)
-          return tuple(self.range(Dense(n)) + low for n, low in zip(sizes, lows, strict=True))
-      return self.fresh(node)
-    if WHOLE not in asked:
-      try:
-        held = np.unique(np.concatenate([self.tabulate((self.position(node, c),), "")[1][0].reshape(-1) for c in asked if c is not None]))
-      except Unsupported:
-        held = None
-      if held is not None and len(held) < node.type.storage_size:
+        spans = [(min(bounds(c)[0] for c in axis), max(bounds(c)[1] for c in axis)) for axis in zip(*asked, strict=True)]
+        if all(math.isfinite(lo) and math.isfinite(hi) for lo, hi in spans):
+          lows = tuple(max(int(lo), 0) for lo, _ in spans)
+          sizes = tuple(max(min(int(hi), n - 1) - low + 1, 0) for (_, hi), low, n in zip(spans, lows, node.type.storage_shape, strict=True))
+          box = lows, sizes
+    size = math.prod(box[1]) if box is not None else node.type.storage_size
+    compact = gathered and box is not None and sum(math.prod(box_of(c)[1]) for c in asked if c is not None) < size
+    # Keep the axes when they let a known support mask pack by lane.
+    if compact and (support := self.support_of(node)) is not None:
+      compact = len(support) == node.type.storage_size
+    if WHOLE not in asked and (box is None or compact):
+      positions = [self.simplify(self.position(node, c)) for c in asked if c is not None]
+      indirect = ratio and any(map(reads_table, positions))
+      if not stage and not indirect:
+        return None
+      held = None
+      if not any(_fills_box(at, size) for at in positions):
+        try:
+          held = np.unique(np.concatenate([self.tabulate(at, "a staged value")[1].reshape(-1) for at in positions]))
+        except _CannotTabulate:
+          pass
+      if indirect and held is not None and ratio * len(held) > size and affine(held) is None:
+        return self.fresh(node)
+      if not stage:
+        return None
+      if held is not None and len(held) < size:
         q = self.range(Dense(len(held)))
         self.held[node] = (q, held)
-        pattern = node.type.pattern
-        shape = node.type.shape if pattern is None else (*node.type.shape[:-2], pattern.nnz)
-        return tuple(map(self.simplify, unflat(index(table(held), q), shape)))
+        return tuple(map(self.simplify, unflat(index(table(held), q), node.type.storage_shape)))
+    if box is not None:
+      lows, sizes = box
+      if sizes != node.type.storage_shape:
+        self.boxes[node] = box
+      return tuple(self.range(Dense(n)) + low for n, low in zip(sizes, lows, strict=True))
     return self.fresh(node)
 
   def output_domain(self, expr: Expr, layout: object) -> tuple[Coords, Coords, RangeNode]:
@@ -924,7 +996,7 @@ class _Rangeify:
     position = self.simplify(coords[-2] * pattern.shape[1] + coords[-1])
     key = pattern, position
     if key not in self.lookups:
-      free, (keys,) = self.tabulate((position,), "a sparse operand")
+      free, keys = self.tabulate(position, "a sparse operand")
       stored = np.asarray(pattern.rows, dtype=np.int64) * pattern.shape[1] + np.asarray(pattern.cols, dtype=np.int64)
       slots = np.minimum(np.searchsorted(stored, keys), max(pattern.nnz - 1, 0))
       found = stored[slots] == keys if pattern.nnz else np.zeros(keys.shape, dtype=bool)
@@ -933,15 +1005,16 @@ class _Rangeify:
     slot, mask = self.lookups[key]
     return (*coords[:-2], slot), mask
 
-  def tabulate(self, nodes: Sequence[RangeNode], what: str) -> tuple[tuple[RangeNode, ...], list[np.ndarray]]:
-    """Static ``nodes`` evaluated at every point of the box of their free ranges."""
-    nodes = [self.simplify(n) for n in nodes]
-    if not all(map(static, nodes)):
-      raise Unsupported(f"{what} read at coordinates known only at run time")
-    free, shape = box_of(nodes)
-    if math.prod(shape) > _TABULATE_LIMIT:
-      raise Unsupported(f"a static index map over {math.prod(shape)} points is too large to tabulate")
-    return free, tabulate(nodes, free, shape)
+  def tabulate(self, position: RangeNode, what: str) -> tuple[tuple[RangeNode, ...], np.ndarray]:
+    """Evaluate a static address over its free ranges."""
+    position = self.simplify(position)
+    if not static(position):
+      raise _CannotTabulate(f"{what} read at coordinates known only at run time")
+    free, shape = box_of((position,))
+    if (size := math.prod(shape)) > _TABULATE_LIMIT:
+      raise _CannotTabulate(f"a static index map over {size} points is too large to tabulate")
+    (data,) = tabulate((position,), free, shape)
+    return free, data
 
   def pullback(self, target: RangeNode, place: np.ndarray, kind: str, *, ordered: bool = False) -> _Pullback:
     """Read the static scatter of sources landing at ``place`` at flat ``target``.
@@ -949,7 +1022,7 @@ class _Rangeify:
     A target with at most one source reads it through a table, the last one for ``set``. Targets
     with several reduce over a compressed range of them, in source order.
     """
-    free, (flat,) = self.tabulate((target,), "a static scatter")
+    free, flat = self.tabulate(target, "a static scatter")
     ptr, src = fan_in(flat.reshape(-1), place)
     counts = np.diff(ptr)
     present = (counts > 0).reshape(flat.shape)
@@ -992,7 +1065,7 @@ class _Rangeify:
     if (staged := self.staged.get(node)) is not None:
       position = self.layout_position(node, coords, self.call_layouts[node]) if node in self.call_layouts else self.staged_position(node, coords)
       if node in self.held:
-        free, (entries,) = self.tabulate((position,), "a staged value")
+        free, entries = self.tabulate(position, "a staged value")
         position = from_box(np.searchsorted(self.held[node][1], entries), free)
       return index(staged, position)
     return self.values[node, coords]
@@ -1018,7 +1091,7 @@ class _Rangeify:
     else:
       rule = _scatter_sum if _terms(node) else _RULES.get(op, _elementwise if op in ELEMENTWISE else None)
       if rule is None:
-        raise Unsupported(f"Range IR has no rule for {op.value}")
+        raise LoweringError(f"Range IR has no rule for {op.value}")
       reads, build = self.sparse_operands(*rule(self, node, self.densify(node, coords)))
     if self.scalarize and not _is_view(node) and (valid := self.support_mask(node, coords)) is not None:
       previous = build
@@ -1054,6 +1127,11 @@ def _count_axis(free: tuple[RangeNode, ...], counts: np.ndarray) -> tuple[RangeN
 
 def _is_view(node: Expr) -> bool:
   return node.op in _VIEWS or node.op == ExprOp.GATHER and node.args[1].value is not None
+
+
+def _fills_box(at: RangeNode, size: int) -> bool:
+  axes = tuple(ranges(at))
+  return math.prod(length(domain_of(r)) or 0 for r in axes) == size and affine_box(at, axes) is not None
 
 
 def _reindexes(node: Expr) -> bool:

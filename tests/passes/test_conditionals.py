@@ -13,10 +13,8 @@ from scaly.ir.program_spec import verify_program
 from scaly.ir.spec import VerifyError
 from scaly.ir.types import dtypes
 from scaly.passes.program import PASS_PIPELINE
-from scaly.passes.program.hoist_reciprocals import hoist_reciprocals
 from scaly.passes.program.prepare_scalar import prepare_scalar_expressions
 from scaly.passes.program.scheduling import MAX_SCALAR_DEPTH
-from scaly.passes.program.widen_ranges import widen_ranges
 from tests.compilers import c_compiler
 
 
@@ -30,17 +28,11 @@ def conditional_program():
   otherwise = [p.store(p.view(tmp, [i]), p.div(p.const_float(1), p.add(value, p.const_float(2))))]
   loop = p.for_(p.range_("i", 0, 8), [p.if_(flag, then, otherwise), p.store(p.view(y, [i]), p.load(p.view(tmp, [i])))])
   raw = p.proc("branch", [x, y], [tmp, loop])
-  proc = ProgramNode(raw.op, raw.args, {**raw.attrs, "input_count": 1, "scalarize_mode": "procedure", "lowering": "scalar"}, dtype=raw.dtype)
+  proc = ProgramNode(raw.op, raw.args, {**raw.attrs, "input_count": 1, "lowering": "scalar"}, dtype=raw.dtype)
   return p.program([proc])
 
 
-PASSES = (
-  *(entry for entry in PASS_PIPELINE if entry[0] not in ("hoist_scalar_invariant", "fold_arith_after_unroll")),
-  ("hoist_reciprocals", hoist_reciprocals),
-)
-
-
-@pytest.mark.parametrize("name,transform", PASSES, ids=[name for name, _ in PASSES])
+@pytest.mark.parametrize("name,transform", PASS_PIPELINE, ids=[name for name, _ in PASS_PIPELINE])
 def test_each_pass_preserves_both_branches(tmp_path, name, transform):
   prog = transform(conditional_program())
   verify_program(prog)
@@ -57,11 +49,6 @@ def test_each_pass_preserves_both_branches(tmp_path, name, transform):
   run(x.ctypes.data_as(pointer), y.ctypes.data_as(pointer))
   expected = [v * v if v < 0 else 1 / (v + 2) for v in x]
   np.testing.assert_allclose(y, expected)
-
-
-def test_widening_keeps_a_conditional_body_scalar():
-  prog = conditional_program()
-  assert widen_ranges(prog, lanes=2) is prog
 
 
 def test_preparation_bounds_branch_values_and_the_condition():

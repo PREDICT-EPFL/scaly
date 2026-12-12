@@ -22,7 +22,7 @@ from .abi import (
 from .casadi import casadi_defines, render_casadi_queries
 from ..ad.rules import ELEMENTWISE
 from ..function.concrete import ConcreteFunction
-from ..passes.lowering import LoweringError, main_proc
+from ..passes.range import LoweringError, main_proc
 from ..passes.arith import SIGNED_WRAP_OPS
 from ..ir import program as p
 from ..ir.expr import OP_INFO
@@ -387,7 +387,6 @@ def _render_raw_callee(
   ]
   nodes = list(walk_program(proc))
   referenced = {n.attrs["buffer"] for n in nodes if n.op == ProgramOp.VIEW}
-  referenced.update(n.attrs["alias_of"] for n in body if "alias_of" in n.attrs)
   referenced.update(a.attrs["name"] for n in nodes if n.op == ProgramOp.CALL for a in n.args if a.op == ProgramOp.BUFFER)
   out.extend(f"  (void){ptr_expr[pp.attrs['name']]};" for pp in params if pp.attrs["name"] not in referenced)
   if staging:
@@ -467,12 +466,6 @@ def _emit_local_buffers(body: list[ProgramNode], lines: list[str], ptr_expr: dic
       lines.append(f"{pad}static const {stmt.dtype.c_type} {name}[{size}] = {{{values}}};")
       if byte_workspace:
         ptr_expr[stmt.attrs["name"]] = f"((const unsigned char*){name})"
-    elif "alias_of" in stmt.attrs:
-      # Zero-copy alias: a pointer into another buffer (contiguous slice / reshape).
-      src = ptr_expr.get(stmt.attrs["alias_of"], c_ident(stmt.attrs["alias_of"]))
-      offset = int(stmt.attrs["alias_offset"])
-      rhs = _advance(src, offset, stmt.dtype, byte_workspace)
-      lines.append(f"{pad}const {kind}* {name} = {rhs};")
     elif "workspace_offset" in stmt.attrs:
       offset = int(stmt.attrs["workspace_offset"])
       window = _advance(_workspace_pointer(stmt.dtype), offset, stmt.dtype, byte_workspace)
@@ -763,27 +756,27 @@ def _emit_scalar(n: ProgramNode, ptr_expr: dict[str, str], var_expr: dict[str, s
 def _lane_defines(prog: ProgramNode | None, *, dialect: CDialect, vector_libm: VectorLibm = "none") -> list[str]:
   if prog is None:
     return []
-  ranges = [n for n in walk_program(prog) if n.op == ProgramOp.RANGE and "lanes" in n.attrs]
+  ranges = [n for n in walk_program(prog) if n.op == ProgramOp.RANGE and "vector_width" in n.attrs]
   if not ranges:
     return []
-  lanes = ranges[0].attrs["lanes"]
+  vector_width = ranges[0].attrs["vector_width"]
   lines = (
-    [f"#define SCALY_LANES {lanes}"]
-    if lanes != "auto"
+    [f"#define SCALY_VECTOR_WIDTH {vector_width}"]
+    if vector_width != "auto"
     else [
-      "#ifndef SCALY_LANES",
+      "#ifndef SCALY_VECTOR_WIDTH",
       "#if defined(__AVX512F__)",
-      "#define SCALY_LANES 8",
+      "#define SCALY_VECTOR_WIDTH 8",
       "#elif defined(__AVX__) || (defined(__ARM_FEATURE_SVE_BITS) && __ARM_FEATURE_SVE_BITS >= 256)",
-      "#define SCALY_LANES 4",
+      "#define SCALY_VECTOR_WIDTH 4",
       "#elif defined(__SSE2__) || defined(__aarch64__)",
-      "#define SCALY_LANES 2",
+      "#define SCALY_VECTOR_WIDTH 2",
       "#else",
-      "#define SCALY_LANES 1",
+      "#define SCALY_VECTOR_WIDTH 1",
       "#endif",
       "#endif",
-      "#if SCALY_LANES != 1 && SCALY_LANES != 2 && SCALY_LANES != 4 && SCALY_LANES != 8",
-      '#error "SCALY_LANES must be 1, 2, 4 or 8"',
+      "#if SCALY_VECTOR_WIDTH != 1 && SCALY_VECTOR_WIDTH != 2 && SCALY_VECTOR_WIDTH != 4 && SCALY_VECTOR_WIDTH != 8",
+      '#error "SCALY_VECTOR_WIDTH must be 1, 2, 4 or 8"',
       "#endif",
     ]
   )
@@ -801,7 +794,7 @@ def _lane_defines(prog: ProgramNode | None, *, dialect: CDialect, vector_libm: V
   for width, rng in {rng.attrs["lane_width"]: rng for rng in ranges}.items():
     caps = rng.attrs["lane_caps"]
     cap = f"(SCALY_REGISTER_SLOTS == 256 ? {caps[3]} : SCALY_REGISTER_SLOTS == 64 ? {caps[2]} : SCALY_REGISTER_SLOTS == 32 ? {caps[1]} : {caps[0]})"
-    lines.append(f"#define {width} (SCALY_LANES < {cap} ? SCALY_LANES : {cap})")
+    lines.append(f"#define {width} (SCALY_VECTOR_WIDTH < {cap} ? SCALY_VECTOR_WIDTH : {cap})")
     if dialect == "gnu":
       # Values and parameters use the natural type: aarch64 GCC 13.1 and 14 to 16.1 crash on a by-value
       # parameter whose vector type carries both ``aligned`` and ``may_alias``. ``_mem`` is the
@@ -848,7 +841,7 @@ def _vector_captures(stmt: ProgramNode) -> tuple[list[ProgramNode], list[Program
   buffers.update(_ordered_accumulators(stmt))
   local = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN}
   local.update(n.attrs["name"] for n in nodes if n.op == ProgramOp.RANGE)
-  local.add("SCALY_LANES")
+  local.add("SCALY_VECTOR_WIDTH")
   local.update(n.attrs["lane_width"] for n in nodes if n.op == ProgramOp.RANGE and "lane_width" in n.attrs)
   variables = {n.attrs["name"]: n for n in nodes if n.op == ProgramOp.VAR and n.attrs["name"] not in local}
   return [buffers[name] for name in sorted(buffers)], [variables[name] for name in sorted(variables)]
@@ -907,7 +900,7 @@ def _render_vector_helpers(proc: ProgramNode, *, dialect: CDialect, vector_libm:
         Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in accumulators, lambda n: p.load(accumulators[n.attrs["name"]])),
         Pattern(
           ProgramOp.ASSIGN,
-          lambda n: bool(n.attrs.get("ordered_reduction")),
+          lambda n: bool(n.attrs.get("ordered_reduction")) and n.attrs["target"] in accumulators,
           lambda n: ProgramNode(ProgramOp.STORE, (accumulators[n.attrs["target"]], n.args[0]), {"ordered_reduction": True}, dtype=n.dtype),
         ),
       ]
@@ -978,6 +971,10 @@ def _emit_vector_body(
 ) -> None:
   vector_vars: set[str] = set()
   integer_data = _has_integer_data(body)
+  # A loop can update each lane differently even when the initial value is uniform.
+  lane_updates = {
+    n.attrs["target"] for n in walk_program(p.block(*body)) if n.op == ProgramOp.ASSIGN and not n.dtype.is_floating and not n.attrs.get("declare")
+  }
   lane_vars: dict[str, str] = {}
   per_lane = {lane}
   clamp = p.add(p.var(start), p.var(lane))
@@ -1109,8 +1106,9 @@ def _emit_vector_body(
           vector_vars.add(stmt.attrs["target"])
           lane_vars[stmt.attrs["target"]] = f"{name}[{lane}]"
           per_lane.add(stmt.attrs["target"])
-        elif varies(stmt.args[0]):
-          lines.append(f"  {stmt.dtype.c_type} {name}[{width}];")
+        elif stmt.attrs["target"] in lane_updates or varies(stmt.args[0]):
+          if stmt.attrs.get("declare"):
+            lines.append(f"  {stmt.dtype.c_type} {name}[{width}];")
           value = _emit_scalar(stmt.args[0], {}, lane_vars, index=not integer_data)
           lines.append(f"  for (long long {lane} = 0; {lane} < {width}; ++{lane}) {name}[{lane}] = {value};")
           lane_vars[stmt.attrs["target"]] = f"{name}[{lane}]"

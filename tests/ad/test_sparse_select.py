@@ -10,7 +10,7 @@ import scaly as sc
 from scaly.ad.derivatives import finite_difference
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 
 
 @pytest.mark.parametrize("branches", ["equal", "different", "dense"])

@@ -438,7 +438,7 @@ pointer-array sizes and the scratch capacity rounded up to a number of doubles.
 `energy_work_bytes` reports these sizes in bytes. The implementation reads and
 writes `w` as byte storage, so a caller can supply CasADi's double array or its
 own byte array. If the function calls separately compiled C, the adapter uses
-`malloc` to allocate typed buffers on each evaluation. Scaly renders the lane
+`malloc` to allocate typed buffers on each evaluation. Scaly renders vectorized
 loops with scalar C in this mode. The entry ignores `iw` and `mem`,
 `energy_checkout()` returns zero, and `energy_release` does nothing.
 
@@ -615,7 +615,7 @@ budget and compile it with Zig:
 
 ```bash
 PYTHONPATH=. uv run scaly_codegen examples.embedded_oracle:oracle -o examples/generated/embedded \
-    --dialect c --lanes 1 --frame-budget 0
+    --dialect c --vector-width 1 --frame-budget 0
 uv run --extra toolchain zig cc -target thumb-freestanding-eabihf \
     -mcpu=cortex_m4+vfp4d16sp -ffreestanding -Os \
     -fno-unwind-tables -fno-asynchronous-unwind-tables \
@@ -650,47 +650,49 @@ startup code and application stack, and do not measure a complete firmware
 image. The continuous integration build records the object sizes and caller
 buffer requirements for both targets without executing on hardware.
 
-## CPU targets, vector lanes, and math libraries
+## CPU targets, vector width, and math libraries
 
 A generated module carries a `BuildRecipe` in `module.recipe`. It records the
-CPU target, lane width, C dialect, and numerical options used to generate the
+CPU target, vector width, C dialect, and numerical options used to generate the
 source. The header and source begin with a comment showing matching GCC and
 Clang compilation commands and required math libraries.
 
-A lane is one element processed alongside other elements in a vector
-operation. Scaly can group independent loop iterations into lanes without
-changing the function's input and output layout. For example:
+The vector width is the number of loop iterations that one vector operation
+processes together. Scaly can vectorize a loop whose iterations are
+independent without changing the function's input and output layout. For
+example:
 
 ```python
 vector_module = render_c_module(
-    energy, cpu="x86-64-v3", lanes=4, dialect="gnu", vector_libm="glibc",
+    energy, cpu="x86-64-v3", vector_width=4, dialect="gnu", vector_libm="glibc",
 )
 print(vector_module.recipe.cpu_flags)  # ('-march=x86-64-v3',)
 print(vector_module.link_flags)        # ('-lmvec',)
 ```
 
 These options request a target configuration. They do not guarantee that a
-particular small model uses vector instructions. The compiler widens eligible
-loops and can reduce their width to limit register pressure.
+particular small model uses vector instructions. Scaly vectorizes the loops
+that qualify and can reduce their width to limit register pressure.
 
-### CPU baseline and lane width
+### CPU baseline and vector width
 
 Export defaults to `cpu="generic"`, which adds no target-specific compiler
-flags, and `lanes="auto"`. Automatic widths follow the target macros set by
-the C compiler:
+flags, and `vector_width="auto"`. Automatic widths follow the target macros
+set by the C compiler:
 
-| Target features | Requested lanes |
+| Target features | Vector width |
 | --- | --- |
 | AVX-512 | 8 |
 | AVX or fixed Arm SVE width of at least 256 bits | 4 |
 | SSE2 or AArch64 | 2 |
 | Other targets | 1 |
 
-A fixed `lanes=1`, `2`, `4`, or `8` bypasses this detection. One lane disables
-widening. With automatic selection, `-DSCALY_LANES=4` can select the width at
-C compilation time. Partial groups use guarded stores, and input and output
-arrays need no extra padding. Workspace capacity supports up to eight lanes,
-so changing the lane selection does not change the header's workspace size.
+A fixed `vector_width=1`, `2`, `4`, or `8` bypasses this detection. A width of
+one disables vectorization. With automatic selection,
+`-DSCALY_VECTOR_WIDTH=4` can select the width at C compilation time. Partial
+groups use guarded stores, and input and output arrays need no extra padding.
+Workspace capacity supports a width of up to eight, so selecting the width at
+C compilation time does not change the header's workspace size.
 
 `cpu="native"` selects `-mcpu=native` on AArch64. On x86-64, it enables
 AVX-512 by default only on allowlisted native 512-bit processors and keeps it
@@ -713,11 +715,12 @@ The other named targets are `x86-64-v3`, `x86-64-v4`, and `apple-m4`.
 ### C dialect and vector math
 
 `dialect="gnu"` is the default and uses GNU vector extensions supported by
-GCC and Clang. `dialect="c"` emits scalar lane loops in C99 syntax for
+GCC and Clang. `dialect="c"` emits vectorized loops as scalar C99 loops for
 compilers without those extensions. This option is separate from `lang`,
 which chooses the language of the caller's header.
 
-Export defaults to `vector_libm="none"`, so each lane uses scalar math calls.
+Export defaults to `vector_libm="none"`, so each element uses a scalar math
+call.
 `vector_libm="glibc"` selects supported libmvec implementations of `sin`,
 `cos`, `tan`, `exp`, `log`, `pow`, and `tanh`. It requires the GNU dialect,
 x86-64 with compatible target features, and glibc. `tanh` additionally
@@ -748,15 +751,15 @@ print(zero_product(np.ones(2)))  # [0. 0.]
 
 NumPy evaluates `(np.ones(2) * [1, 0]) * [0, np.nan]` as `[0, nan]`.
 
-The same choices are available to `scaly_codegen` as `--cpu`, `--lanes`,
-`--dialect`, `--vector-libm`, and `--reciprocal`. The
+The same choices are available to `scaly_codegen` as `--cpu`,
+`--vector-width`, `--dialect`, `--vector-libm`, and `--reciprocal`. The
 [render-options reference](../api/codegen.md#render-options) lists their values.
 
 ## Compilation and caching in Python
 
 A numerical call compiles on first use unless a matching artifact already
 exists in the disk cache. Scaly then keeps the loaded library in memory.
-The Python compiler detects a native CPU recipe with a fixed lane width.
+The Python compiler detects a native CPU recipe with a fixed vector width.
 On supported glibc x86-64 hosts it also selects vector math automatically.
 `SCALY_VECTOR_LIBM=none` forces scalar math calls, as described in
 [environment settings](env_vars.md#compiler-selection-and-optimization).

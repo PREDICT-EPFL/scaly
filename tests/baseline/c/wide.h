@@ -1,6 +1,6 @@
 /* Scaly build recipe
  * CPU baseline: generic
- * lanes=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
+ * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
  * gcc -O3 -fno-math-errno -c wide.c
  * clang -O3 -fno-math-errno -c wide.c
@@ -55,7 +55,7 @@ typedef struct {
 #define wide_SZ_ARG 2
 #define wide_SZ_RES 2
 #define wide_WORKSPACE_BYTES 0
-#define wide_FRAME_BYTES 4736
+#define wide_FRAME_BYTES 4416
 
 #ifdef __cplusplus
 extern "C" {

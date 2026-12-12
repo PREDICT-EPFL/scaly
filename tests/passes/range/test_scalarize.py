@@ -16,7 +16,7 @@ from scaly.passes.range.scalarize import scalarize
 from scaly.passes.range.schedule import ScheduleTarget, schedule
 from scaly.passes.range import symbolic
 from scaly.passes.program.vector import LaneBuilder
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 from scaly.utils.names import NameScope
 from tests.linalg.test_sparse import _pattern, _symmetric, _values
 from tests.linalg.test_sparse_unrolled import _results, _routine, _stage_matrix
@@ -134,12 +134,12 @@ def test_a_fixed_dense_body_keeps_its_loop_above_the_budget() -> None:
     return sc.scan(step, x, length=3)[0]
 
   seen = {}
-  lower_function_range(scan, vector_width=4, observe_range=seen.__setitem__)
+  lower_function(scan, vector_width=4, observe_range=seen.__setitem__)
   (loop,) = [n for n in r.toposort(seen["schedule"]) if n.op == r.RangeOp.CARRIED_LOOP]
   assert loop.attrs["range"].attrs["axis_type"] == r.AxisType.CARRIED
 
 
-def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache, range_ir) -> None:
+def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache) -> None:
   @sc.function(sc.arg("c"))
   def step(c):
     return c * 1.01
@@ -149,13 +149,13 @@ def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache, range_ir) -
     return sc.scan(step, x.sin().sum(), length=3)[0]
 
   seen = {}
-  lower_function_range(run, observe_range=seen.__setitem__)
+  lower_function(run, observe_range=seen.__setitem__)
   assert not any(n.op == r.RangeOp.CARRIED_LOOP for n in r.toposort(seen["scalarize"]))
   x = np.linspace(-1.0, 2.0, 600)
   np.testing.assert_allclose(run(x), np.sin(x).sum() * 1.01**3, rtol=1e-14, atol=1e-14)
 
 
-def test_a_static_loop_keeps_effects_in_unread_arguments(capfd, isolated_cache, range_ir) -> None:
+def test_a_static_loop_keeps_effects_in_unread_arguments(capfd, isolated_cache) -> None:
   @sc.function(sc.arg("carry"), sc.arg("unused"))
   def step(carry, unused):
     return carry * 2
@@ -168,7 +168,7 @@ def test_a_static_loop_keeps_effects_in_unread_arguments(capfd, isolated_cache, 
   assert capfd.readouterr().out == "LAZY_EFFECT 17\n"
 
 
-def test_a_flattened_loop_input_keeps_its_producers_axes(range_ir) -> None:
+def test_a_flattened_loop_input_keeps_its_producers_axes() -> None:
   size = 24
 
   @sc.function(sc.arg("carry"), sc.arg("step", sc.TensorType((), sc.dtypes.int64)), sc.arg("entries", size * size))
@@ -182,7 +182,7 @@ def test_a_flattened_loop_input_keeps_its_producers_axes(range_ir) -> None:
     return sc.scan(step, sc.const(0.0), (sc.broadcast(flat),), length=size, index=True)[0]
 
   seen = {}
-  lower_function_range(run, observe_range=seen.__setitem__)
+  lower_function(run, observe_range=seen.__setitem__)
   (loop,) = [n for n in r.toposort(seen["rangeify"]) if n.op == r.RangeOp.CARRIED_LOOP]
   producer = r.toposort((loop.args[1],))
   assert any(len(n.args[3:]) == 2 and all(r.domain_of(axis) == r.Dense(size) for axis in n.args[3:]) for n in producer if n.op == r.RangeOp.STORE)
@@ -205,13 +205,13 @@ def test_scalarize_leaves_only_rolled_ranges_for_schedule() -> None:
     return sc.scan(step, x, length=4)[0].sum() * y
 
   seen = {}
-  lower_function_range(run, vector_width=4, observe_range=seen.__setitem__)
+  lower_function(run, vector_width=4, observe_range=seen.__setitem__)
   assert list(seen) == ["rangeify", "inline_stores", "scalarize", "schedule"]
   for name in ("scalarize", "schedule"):
     verify_range(r.RangeGraph((), (), tuple(seen[name])), spec_expanded)
     assert not any(n.op == r.RangeOp.CARRIED_LOOP for n in r.toposort(seen[name]))
   scalar = seen["scalarize"]
-  lower_function_range(run, vector_width=1, observe_range=seen.__setitem__)
+  lower_function(run, vector_width=1, observe_range=seen.__setitem__)
   assert seen["scalarize"] == scalar
 
 
@@ -311,7 +311,7 @@ def test_a_stage_that_runs_out_of_budget_stays_rolled(tmp_path, monkeypatch, cal
 
   def multiplies(budget: int) -> int:
     monkeypatch.setattr(pr, "ScheduleTarget", lambda **kw: ScheduleTarget(**kw, scalarize_budget=budget))
-    program = lower_function_range(kernel, vector_width=1)
+    program = lower_function(kernel, vector_width=1)
     (directory := tmp_path / str(budget)).mkdir()
     _run_raw(program, directory, [x, y], [actual := np.full((4, 8), np.nan)])
     np.testing.assert_allclose(actual, expected, rtol=1e-13)
@@ -359,7 +359,7 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
 
 
 @pytest.mark.parametrize("work", ["small", "arithmetic", "carried"])
-def test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled(isolated_cache, range_ir, work) -> None:
+def test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled(isolated_cache, work) -> None:
   size = {"small": 8, "arithmetic": 2050, "carried": 800}[work]
 
   @sc.function(sc.arg("x", 8))
@@ -384,7 +384,7 @@ def test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled(isolated_cach
     return sc.cond(choose > 0, (copy, update), x), result.block()
 
   seen = {}
-  lower_function_range(kernel, vector_width=4, observe_range=seen.__setitem__)
+  lower_function(kernel, vector_width=4, observe_range=seen.__setitem__)
   (conditional,) = [n for n in r.toposort(seen["scalarize"]) if n.op == r.RangeOp.CALL and n.attrs["kind"] == "cond"]
   unchanged, changed = conditional.attrs["branches"]
   assert any(n.op == r.RangeOp.CALL and n.attrs.get("pure") for n in r.toposort(changed.roots)) == (work != "small")
@@ -534,11 +534,11 @@ def _assert_no_index_tables(proc) -> None:
 
 # Sanity ranges on the one static-loop budget: straight-line code at the first order, loops at the second.
 @pytest.mark.parametrize("routine,straight,looped", [("cholesky", 12, 18), ("ldl", 10, 15), ("pos", 12, 18), ("sym", 10, 15)])
-def test_sparse_factors_and_substitutions_share_the_budget_boundary(routine, straight, looped, isolated_cache, range_ir) -> None:
+def test_sparse_factors_and_substitutions_share_the_budget_boundary(routine, straight, looped, isolated_cache) -> None:
   for n in (straight, looped):
     a = _values(_banded(n, 2), np.random.default_rng(22), negative=1 if routine == "sym" else 0)
     fn = _routine(a, routine, "natural")
-    module = render_c_module(fn, lanes=1)
+    module = render_c_module(fn, vector_width=1)
     procedures = module.program.args[:-1]
     assert procedures
     any_loop = any(node.op == ProgramOp.FOR for proc in procedures for node in walk_program(proc))
@@ -561,7 +561,7 @@ def test_sparse_factors_and_substitutions_share_the_budget_boundary(routine, str
     assert not values[-1].any()
 
 
-def test_sparse_stage_substitutions_stay_straight_line_at_every_horizon(isolated_cache, range_ir) -> None:
+def test_sparse_stage_substitutions_stay_straight_line_at_every_horizon(isolated_cache) -> None:
   mask = _stage_matrix()
   pattern = _pattern(mask)
   n = mask.shape[0]
@@ -580,7 +580,7 @@ def test_sparse_stage_substitutions_stay_straight_line_at_every_horizon(isolated
       _, (xs, statuses) = sc.scan(stage, sc.const(np.zeros(n)), (ks, bs), length=horizon)
       return xs, statuses
 
-    module = render_c_module(run, lanes=1)
+    module = render_c_module(run, vector_width=1)
     (scan,) = [node for node in walk_program(module.program) if node.op == ProgramOp.FOR and node.args[0].attrs.get("carried")]
     for copy in (node for stmt in scan.args[1:] for node in walk_program(stmt) if node.op == ProgramOp.FOR):
       assert all(stmt.op == ProgramOp.STORE and stmt.args[1].op == ProgramOp.LOAD for stmt in copy.args[1:])

@@ -26,14 +26,17 @@ def _function():
   return kernel
 
 
-@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_zero_frame_budget_spills_bool_mask_with_float32_leaves(tmp_path) -> None:
   n = 4096
   x_type = sc.TensorType((n,), dtype=sc.dtypes.float32)
 
+  @sc.function(sc.arg("x", x_type))
+  def positive(x: sc.Expr) -> sc.Expr:
+    return (x > 0).block()
+
   @sc.function(sc.arg("x", x_type), outputs=sc.arg("y"))
   def masked(x: sc.Expr) -> sc.Expr:
-    mask = (x > 0).block()
+    mask = positive(x)
     return sc.where(mask, x, -x) + sc.where(mask[::-1], x, -x)
 
   module = write_module(masked, tmp_path, frame_budget=0)
@@ -116,15 +119,13 @@ def test_cond_callee_gets_workspace_at_zero_frame_budget(tmp_path) -> None:
 @pytest.mark.parametrize("budget", [8192, 0])
 def test_generated_frames_fit_and_match_numpy(tmp_path, compiler, lanes, dialect, budget):
   command = named_compiler(compiler)
-  module = write_module(_function(), tmp_path, frame_budget=budget, lanes=lanes, dialect=dialect, cpu="native")
+  module = write_module(_function(), tmp_path, frame_budget=budget, vector_width=lanes, dialect=dialect, cpu="native")
   assert module.workspace_size > 0
   assert module.frame_bytes <= max(budget, 4096)
   assert f"#define kernel_FRAME_BYTES {module.frame_bytes}" in module.header
   if budget == 0:
     assert all(
-      "workspace_offset" in n.attrs
-      for n in walk_program(module.program)
-      if n.op == ProgramOp.BUFFER and n.attrs.get("address_space") == "private" and "alias_of" not in n.attrs
+      "workspace_offset" in n.attrs for n in walk_program(module.program) if n.op == ProgramOp.BUFFER and n.attrs.get("address_space") == "private"
     )
   library = tmp_path / "kernel.so"
   subprocess.run(
@@ -162,7 +163,7 @@ def test_generated_frames_fit_and_match_numpy(tmp_path, compiler, lanes, dialect
 @pytest.mark.parametrize("compiler", ["gcc", "clang"])
 def test_compiler_gate_rejects_unspilled_frame(tmp_path, compiler):
   source = tmp_path / "unspilled.c"
-  source.write_text(render_c_source(_function(), frame_budget=1000000, lanes=1))
+  source.write_text(render_c_source(_function(), frame_budget=1000000, vector_width=1))
   result = subprocess.run(
     [
       *named_compiler(compiler),
@@ -201,14 +202,14 @@ def test_frame_macro_does_not_shadow_buffer_names(tmp_path):
   def kernel(x):
     return inner(x)
 
-  module = write_module(kernel, tmp_path, lanes=1)
+  module = write_module(kernel, tmp_path, vector_width=1)
   subprocess.run(
     [*named_compiler("gcc"), "-Werror", "-c", str(tmp_path / module.source_name), "-o", str(tmp_path / "kernel.o")],
     capture_output=True,
     text=True,
     check=True,
   )
-  cpp = render_c_api_header(kernel, lang="cpp", lanes=1)
+  cpp = render_c_api_header(kernel, lang="cpp", vector_width=1)
   (tmp_path / "kernel.hpp").write_text(cpp)
   cpp_path = tmp_path / "use.cpp"
   cpp_path.write_text('#include "kernel.hpp"\n')
@@ -228,7 +229,7 @@ def test_frame_macro_does_not_shadow_sparse_namespace(tmp_path):
     return x * x
 
   fun = base.factory("spjac_y", ["FRAME_BYTES"], [sc.factory.SpJac("y", "FRAME_BYTES")])
-  module = write_module(fun, tmp_path, lang="cpp", lanes=1)
+  module = write_module(fun, tmp_path, lang="cpp", vector_width=1)
   path = tmp_path / "use.cpp"
   path.write_text(f'#include "{module.header_name}"\n')
   result = subprocess.run(

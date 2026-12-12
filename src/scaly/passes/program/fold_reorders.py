@@ -175,12 +175,8 @@ class _Scope:
 
   def __init__(self, params: tuple[ProgramNode, ...], body: list[ProgramNode]) -> None:
     self.buffers = {b.attrs["name"]: b for b in (*params, *body) if b.op == ProgramOp.BUFFER}
-    self.declared = {
-      s.attrs["name"]: i for i, s in enumerate(body) if s.op == ProgramOp.BUFFER and s.attrs.get("values") is None and "alias_of" not in s.attrs
-    }
+    self.declared = {s.attrs["name"]: i for i, s in enumerate(body) if s.op == ProgramOp.BUFFER and s.attrs.get("values") is None}
     self.tables = {name for name, b in self.buffers.items() if b.attrs.get("values") is not None}
-    # A buffer another one aliases is reached under two names, so it keeps its copies.
-    self.aliased = {name for b in self.buffers.values() if "alias_of" in b.attrs for name in (b.attrs["name"], b.attrs["alias_of"])}
     self.refs = [_references(s) for s in body]
     self.users: dict[str, list[int]] = {}
     for i, (reads, writes) in enumerate(self.refs):
@@ -196,14 +192,14 @@ def _fold_call(
   callee = procs[call.attrs["callee"]]
   n_params, n_in = callee.attrs["param_count"], callee.attrs["input_count"]
   formals = list(callee.args[:n_params])
-  buffers, declared, tables, aliased, refs = scope.buffers, scope.declared, scope.tables, scope.aliased, scope.refs
+  buffers, declared, tables, refs = scope.buffers, scope.declared, scope.tables, scope.refs
   args = list(call.args)
   loads: dict[str, tuple[ProgramNode, dict[int, int]]] = {}
   stores: dict[str, tuple[ProgramNode, dict[int, list[int]]]] = {}
   removed: set[int] = set()
   for k, arg in enumerate(call.args):
     temp = _buffer_name(arg)
-    if arg.op != ProgramOp.BUFFER or temp not in declared or temp in aliased or _mentions(call, temp) != 1:
+    if arg.op != ProgramOp.BUFFER or temp not in declared or _mentions(call, temp) != 1:
       continue
     users = scope.users.get(temp, [])
     writers = [i for i in users if temp in refs[i][1]]
@@ -217,7 +213,7 @@ def _fold_call(
       if not _copy_loop(body[loop]) or refs[loop][1] != {temp} or len(sources) != 1:
         continue
       (source,) = sources
-      if source in aliased or buffers[source].dtype != formal.dtype or any(loop < i <= at and source in refs[i][1] for i in scope.users[source]):
+      if buffers[source].dtype != formal.dtype or any(loop < i <= at and source in refs[i][1] for i in scope.users[source]):
         continue
       copied = _copied(body[loop], buffers[temp], source, buffers)
       if copied is None or len(copied) != math.prod(buffers[temp].attrs["shape"]):
@@ -236,7 +232,7 @@ def _fold_call(
       if not _copy_loop(body[loop]) or len(refs[loop][1]) != 1 or refs[loop][0] - tables != {temp}:
         continue
       (target,) = refs[loop][1]
-      if target in aliased or buffers[target].dtype != formal.dtype or any(_buffer_name(a) == target for a in args):
+      if buffers[target].dtype != formal.dtype or any(_buffer_name(a) == target for a in args):
         continue
       if any(at <= i < loop for i in scope.users[target]):
         continue

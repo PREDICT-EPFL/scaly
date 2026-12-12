@@ -31,12 +31,8 @@ scatters and addition. Sparse Hessians instead use global star coloring and a re
 
 ## Program optimization
 
-Hoisted procedure names encode the invariant formal positions. An accumulator written by both
-invariant and per-iteration statements cannot move wholly into the invariant prologue.
-
-Automatic scalarization currently uses separate limits for procedure arithmetic, total program
-size, and attempted expansion work. Explicit scalar requests bypass automatic limits. The
-implementation in `passes/program/scalarize.py` owns those values.
+Automatic scalarization and static-loop unrolling use the budgets of `ScheduleTarget` in
+`passes/range/schedule.py`. Explicit scalar requests bypass them.
 
 Expression rewrites use the iterative driver in `ir/match.py`. Statement nesting and callee
 recursion are separate from expression depth. `prepare_scalar` bounds emitted scalar expression

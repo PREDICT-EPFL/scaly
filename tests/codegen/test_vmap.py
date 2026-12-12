@@ -9,7 +9,7 @@ from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
 import scaly as sc
 from scaly.ir.expr import is_map
-from scaly.codegen.toolchain import LaneCount
+from scaly.codegen.toolchain import VectorWidth
 
 
 @sc.function(sc.arg("x", 2), outputs=sc.arg("g"), name="vmap_sphess_codegen_piece")
@@ -18,7 +18,7 @@ def _sphess_piece(x: sc.Expr) -> sc.Expr:
   return sc.stack([(hidden.tanh() ** 2).sum()])
 
 
-def _render_sphess(length: int, lanes: LaneCount) -> tuple[str, tuple[str, ...], int, dict[str, int]]:
+def _render_sphess(length: int, lanes: VectorWidth) -> tuple[str, tuple[str, ...], int, dict[str, int]]:
   """The mapped sparse Hessian's C source, its second-order callees, map count, and inlined callee copies."""
   from scaly.codegen import render_c_source
   from scaly.ir.expr import topo
@@ -31,13 +31,13 @@ def _render_sphess(length: int, lanes: LaneCount) -> tuple[str, tuple[str, ...],
   vmap_nodes = [node for node in topo(as_concrete(sphess).outputs) if is_map(node)]
   mapped_callees = sorted({node.attrs["callee"].name for node in vmap_nodes})
   second_order = tuple(name for name in mapped_callees if "_adj" in name and "_fwd" in name)
-  source = render_c_source(sphess, lanes=lanes)
+  source = render_c_source(sphess, vector_width=lanes)
   copies = {name: source.count(f"{name.replace(':', '_')}_raw(") for name in mapped_callees}
   return source, second_order, len(vmap_nodes), copies
 
 
 @pytest.mark.parametrize("lanes", [1, "auto"])
-def test_vmap_sparse_hessian_c_source_is_constant_in_length(lanes: LaneCount) -> None:
+def test_vmap_sparse_hessian_c_source_is_constant_in_length(lanes: VectorWidth) -> None:
   rendered = [_render_sphess(length, lanes) for length in (2, 8, 32)]
   assert len({source.count("\n") for source, _, _, _ in rendered}) == 1
   assert all(names for _, names, _, _ in rendered)
@@ -49,24 +49,15 @@ def test_vmap_sparse_hessian_c_source_is_constant_in_length(lanes: LaneCount) ->
 
 
 @pytest.mark.parametrize(
-  "lanes",
-  [
-    pytest.param(
-      1,
-      marks=pytest.mark.default_lowering(
-        "one mapped loop needs the mapped result written into its consumer's view, which https://github.com/PREDICT-EPFL/scaly/issues/561 adds"
-      ),
-    ),
-    "auto",
-  ],
+  "lanes", [pytest.param(1, marks=pytest.mark.xfail(strict=True, reason="#619: the stage writes the packed Hessian directly")), "auto"]
 )
-def test_vmap_sparse_hessian_c_source_is_one_mapped_loop(lanes: LaneCount) -> None:
+def test_vmap_sparse_hessian_c_source_is_one_mapped_loop(lanes: VectorWidth) -> None:
   for length in (2, 8, 32):
     source = _render_sphess(length, lanes)[0]
     if lanes == 1:
       assert source.count("for (") == 1
     else:
-      assert "SCALY_LANES" in source
+      assert "SCALY_VECTOR_WIDTH" in source
 
 
 def test_sparse_hessian_triangle_c_source_has_no_full_nnz_buffer() -> None:

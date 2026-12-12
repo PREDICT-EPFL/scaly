@@ -51,8 +51,7 @@ from .aot import _RENDER_OBSERVERS, CModule, render_c_module
 from .solver import solver_stats_symbols, solver_functions
 from ..ir.layout import DenseLayout, SparseLayout
 from ..passes import program
-from ..passes.lowering import calls
-from ..passes.program import scalarize
+from ..passes import range as range_ir
 from ..passes.program.pack_workspace import WORKSPACE_ALIGNMENT
 from ..passes.program._common import prints
 from ..solvers.graph import solver_descriptor
@@ -294,7 +293,7 @@ def _render_native(fun: ConcreteFunction, compiler: tuple[str, ...]) -> CModule:
   return render_c_module(
     fun,
     cpu=recipe.cpu,
-    lanes=recipe.lanes,
+    vector_width=recipe.vector_width,
     dialect=recipe.dialect,
     vector_libm=recipe.vector_libm,
     reciprocal=recipe.reciprocal,
@@ -407,7 +406,7 @@ def _index_key(fun: ConcreteFunction, compiler: Compiler) -> str | None:
   command = _compile_command(compiler.command, recipe, flags, "module.c", "module" + shared_lib_ext(), external=bool(libraries))
   libc = platform.libc_ver() if recipe.vector_libm == "glibc" else ()
   toolchain = _toolchain(fun, compiler, libraries)
-  budgets = f"{calls.STATIC_LOOP_BUDGET} {scalarize.AUTO_SCALAR_GROWTH_PER_PROGRAM}"
+  budgets = repr(range_ir.ScheduleTarget())
   return _hash_parts(_JIT_CACHE_VERSION, _scaly_version(), source, graph, repr(recipe), toolchain, budgets, *libc, *command)
 
 

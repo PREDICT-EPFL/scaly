@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ...ir.expr import Expr
+from ...ir.expr import Expr, ExprOp
 from ...ir.program import ProgramOp
 from ...ir.range import AxisType, Compressed, Dense, RangeNode, alu, const, index, param, reduce, scatter_add, sparse_contract, store, table
-from ...ir.types import dtypes
-from ..lowering.plans import SparseProductPlan
-from .symbolic import flat, from_box, unflat
+from ...ir.types import CanonicalPattern, dtypes
+from .symbolic import box_of, flat, from_box, static, unflat
 
 if TYPE_CHECKING:
   from .rangeify import Build, Coords, Reads, _Rangeify
@@ -36,8 +36,24 @@ def _groups(major: np.ndarray, queries: np.ndarray) -> tuple[tuple[int, ...], np
 
 
 def sparse_product(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]:
-  """Materialize a product once, with tables shared by every batch."""
+  """Plan a product, with tables shared by every batch."""
   x, y = node.args[:2]
+  x_sparse, y_sparse = x.type.pattern is not None, y.type.pattern is not None
+  if len(node.args) == 2 and x_sparse != y_sparse:
+    dense = y if x_sparse else x
+    if dense.op in (ExprOp.TRANSPOSE, ExprOp.RESHAPE, ExprOp.SLICE):
+      batch, row, col = _dot_coordinates(node, coords)
+      major = row if x_sparse else col
+      limit = node.type.pattern.nnz if node.type.pattern is not None else x.shape[-2] if x_sparse else y.shape[-1]
+      if static(major) and math.prod(box_of((major,))[1]) <= limit:
+        ac, bc, k = _dot_operands(self, node, batch, row, col)
+
+        def dot(v: list) -> RangeNode:
+          a = v[0](ac) if x_sparse else v[0]
+          b = v[1](bc) if y_sparse else v[1]
+          return reduce("add", alu(ProgramOp.MUL, a, b), (k,))
+
+        return [(x, None if x_sparse else ac), (y, None if y_sparse else bc)], dot
 
   def build(readers: list) -> RangeNode:
     if x.type.pattern is not None and y.type.pattern is not None:
@@ -54,8 +70,7 @@ def _gustavson(self: _Rangeify, node: Expr, read: list) -> RangeNode:
   a, b = node.args
   pa, pb, pc = a.type.pattern, b.type.pattern, node.type.pattern
   assert pa is not None and pb is not None and pc is not None
-  logical = np.asarray(pc.rows, dtype=np.int64) * pc.shape[1] + np.asarray(pc.cols, dtype=np.int64)
-  plan = SparseProductPlan.build(pa, pb, logical, np.arange(pc.nnz))
+  plan = SparseProductPlan.build(pa, pb, pc)
   batch = tuple(self.range(Dense(n)) for n in node.shape[:-2])
   column = self.range(Dense(len(plan.output_ptr) - 1))
   outer = (*batch, column)
@@ -75,14 +90,17 @@ def _gustavson(self: _Rangeify, node: Expr, read: list) -> RangeNode:
   return sparse_contract((clear, update, write), outer=len(outer), result=2)
 
 
-def _dot(self: _Rangeify, node: Expr, read: list) -> RangeNode:
+def _dot_coordinates(node: Expr, coords: Coords) -> tuple[Coords, RangeNode, RangeNode]:
   a, b = node.args[:2]
-  loops = self.fresh(node)
-  coords = self.densify(node, loops)
   rank = len(node.shape) - (len(a.shape) > 1) - (len(b.shape) > 1)
   batch, rest = coords[:rank], iter(coords[rank:])
   row = next(rest) if len(a.shape) > 1 else const(0)
   col = next(rest) if len(b.shape) > 1 else const(0)
+  return batch, row, col
+
+
+def _dot_operands(self: _Rangeify, node: Expr, batch: Coords, row: RangeNode, col: RangeNode) -> tuple[Coords, Coords, RangeNode]:
+  a, b = node.args[:2]
   sparse = a if a.type.pattern is not None else b if b.type.pattern is not None else None
   if sparse is None:
     k = self.range(Dense(a.shape[-1]), axis_type=AxisType.REDUCE)
@@ -94,12 +112,18 @@ def _dot(self: _Rangeify, node: Expr, read: list) -> RangeNode:
     is_left = sparse is a
     major, minor = (pattern.rows, pattern.cols) if is_left else (pattern.cols, pattern.rows)
     order = np.lexsort((minor, major))
-    free, (positions,) = self.tabulate((row if is_left else col,), "a sparse contraction row")
+    free, positions = self.tabulate(row if is_left else col, "a sparse contraction row")
     ptr, group = _groups(np.asarray(major)[order], positions)
     k = self.range(Compressed(ptr), from_box(group, free), axis_type=AxisType.REDUCE)
     slot, inner = _at(order, k), _at(np.asarray(minor)[order], k)
     ac = (*_batch(batch, a.shape[:-2]), slot) if is_left else (*_batch(batch, a.shape[:-2]), *((row,) if len(a.shape) > 1 else ()), inner)
     bc = (*_batch(batch, b.shape[:-2]), inner, *((col,) if len(b.shape) > 1 else ())) if is_left else (*_batch(batch, b.shape[:-2]), slot)
+  return ac, bc, k
+
+
+def _dot(self: _Rangeify, node: Expr, read: list) -> RangeNode:
+  loops = self.fresh(node)
+  ac, bc, k = _dot_operands(self, node, *_dot_coordinates(node, self.densify(node, loops)))
   value = alu(ProgramOp.MUL, read[0](ac), read[1](bc))
   if len(read) > 2:
     keep = alu(ProgramOp.AND, read[2](ac), read[3](bc))
@@ -147,7 +171,8 @@ def runtime_scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads,
   base, indices, values = node.args
   axis, mode = node.attrs["axis"], node.attrs["mode"]
   initial = self.range(Dense(base.size))
-  source = self.range(Dense(values.size))
+  ordered = (self.range(Dense(values.size)),) if values.size != 1 else ()
+  source = ordered[0] if ordered else const(0)
   after = 1 if axis is None else math.prod(base.shape[axis + 1 :])
   which = source if axis is None else (source // after) % indices.size
   extent = base.size if axis is None else base.shape[axis]
@@ -163,8 +188,43 @@ def runtime_scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads,
     old = v[2] if base.size else const(0, node.type.dtype)
     dest = param(self.private(), max(base.size, 1), node.type.dtype, "private")
     initialized = store(dest, initial, old, (initial,))
-    updated = store(initialized, at, value, (source,))
+    updated = store(initialized, at, value, ordered)
     result = scatter_add(initialized, updated, combine=node.attrs["combine"], mode=mode, in_place=node in self.links)
     return index(result, self.position(node, coords))
 
   return reads, build
+
+
+@dataclass(frozen=True)
+class SparseProductPlan:
+  """Compressed column traversals, with no table of scalar multiplication pairs."""
+
+  left_slots: np.ndarray
+  left_rows: np.ndarray
+  right_slots: np.ndarray
+  right_ptr: np.ndarray
+  output_ptr: np.ndarray
+  output_writes: np.ndarray
+  output_rows: np.ndarray
+
+  @staticmethod
+  def build(a: CanonicalPattern, b: CanonicalPattern, output: CanonicalPattern) -> SparseProductPlan:
+    rows, cols = np.asarray(output.rows, dtype=np.int64), np.asarray(output.cols, dtype=np.int64)
+    order = np.lexsort((rows, cols))
+    columns, counts = np.unique(cols[order], return_counts=True)
+    output_ptr = np.concatenate(([0], np.cumsum(counts)))
+    left_slots = np.lexsort((a.rows, a.cols))
+    left_columns = np.unique(np.asarray(a.cols)[left_slots])
+    right_slots = np.lexsort((b.rows, b.cols))
+    br, bc = np.asarray(b.rows, dtype=np.int64), np.asarray(b.cols, dtype=np.int64)
+    right_slots = right_slots[np.isin(br[right_slots], left_columns) & np.isin(bc[right_slots], columns)]
+    right_ptr = np.concatenate((np.searchsorted(bc[right_slots], columns), [len(right_slots)]))
+    return SparseProductPlan(
+      left_slots,
+      np.asarray(a.rows, dtype=np.int64)[left_slots],
+      right_slots,
+      right_ptr,
+      output_ptr,
+      order,
+      rows[order],
+    )

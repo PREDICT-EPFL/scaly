@@ -7,7 +7,7 @@ triangle, or of a unit diagonal, changes the result.
 
 from __future__ import annotations
 
-import re
+from functools import partial
 
 import numpy as np
 import pytest
@@ -15,8 +15,8 @@ import scipy.linalg
 
 import scaly as sc
 from scaly import linalg
-from scaly.codegen import render_c_source
-from scaly.passes.lowering import calls
+import scaly.passes.range as range_ir
+from scaly.ir.program import ProgramOp, walk_program
 
 N = 4
 STATUS = sc.TensorType((), sc.dtypes.int32)
@@ -189,14 +189,49 @@ def test_reverse_over_reverse_matches_forward_over_reverse(routine) -> None:
   np.testing.assert_allclose(twice(p), sc.hessian(cost, "c", "p")(p) @ np.ones(N * N + N), rtol=1e-10, atol=1e-12)
 
 
-@pytest.mark.default_lowering("Range IR reuses buffers in place with #561")
-def test_the_primal_loops_update_their_carries_in_place(monkeypatch) -> None:
-  # Small factorizations unroll; a zero budget keeps the loops whose carries this checks.
-  monkeypatch.setattr(calls, "STATIC_LOOP_BUDGET", 0)
+def _in_place_loop_counts(fun, monkeypatch, prefixes, *, scratch_limit=None):
+  """Check the rolled Program IR before workspace packing and scalar scheduling rename its buffers."""
+  monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=0, scalarize_budget=0))
+  observed = {}
+  range_ir.lower_function(fun, observe=observed.__setitem__, vector_width=1)
+  counts = {}
+  for proc in observed["lowered"].args:
+    carried = [node for node in walk_program(proc) if node.op == ProgramOp.FOR and node.args[0].attrs.get("carried")]
+    if not carried:
+      continue
+    (prefix,) = [prefix for prefix in prefixes if proc.attrs["name"].startswith(prefix + "_")]
+    counts[prefix] = counts.get(prefix, 0) + len(carried)
+    indices = {loop.args[0].attrs["name"] for loop in carried}
+    buffers = {buf.attrs["name"]: buf for buf in walk_program(proc) if buf.op == ProgramOp.BUFFER}
+    sizes = {name: int(np.prod(buf.attrs["shape"])) for name, buf in buffers.items()}
+    for loop in carried:
+      nodes = list(walk_program(loop))
+      assert any(node.op == ProgramOp.STORE and node.dtype.is_floating and sizes[node.args[0].attrs["buffer"]] > 1 for node in nodes)
+      for view in (node for node in nodes if node.op == ProgramOp.VIEW and node.dtype.is_floating and sizes[node.attrs["buffer"]] > 1):
+        assert not any(
+          node.op == ProgramOp.MOD
+          and node.args[1].attrs.get("value") == 2
+          and any(var.op == ProgramOp.VAR and var.attrs["name"] in indices for var in walk_program(node.args[0]))
+          for node in walk_program(view)
+        ), "a floating-point carry alternates between two slots"
+      for copy in (node for node in nodes if node.op == ProgramOp.FOR and not node.args[0].attrs.get("carried")):
+        for store in copy.args[1:]:
+          if store.op == ProgramOp.STORE and store.dtype.is_floating and store.args[1].op == ProgramOp.LOAD:
+            src = store.args[1].args[0].attrs["buffer"]
+            dest = store.args[0].attrs["buffer"]
+            assert sizes[src] != sizes[dest] or sizes[dest] <= 2, "a loop copies an entire vector"
+      if scratch_limit is not None and loop in proc.args:
+        inside = {node.attrs["buffer"] for node in nodes if node.op == ProgramOp.VIEW}
+        outside = {node.attrs["buffer"] for stmt in proc.args if stmt is not loop for node in walk_program(stmt) if node.op == ProgramOp.VIEW}
+        private = {name for name in inside - outside if buffers[name].attrs["address_space"] == "private"}
+        assert all(sizes[name] <= scratch_limit for name in private)
+  return counts
 
+
+def test_the_primal_loops_update_their_carries_in_place(monkeypatch) -> None:
   @sc.function(sc.arg("K", (N, N)), sc.arg("b", N), outputs=sc.arg("x", N))
   def solve(K, b):
     return linalg.solve(K, b, assume="pos")[0]
 
-  procedures = set(re.findall(r"(\w+?)_\d+x\d+\w*?_inplace\w*_raw\(", render_c_source(solve)))
-  assert procedures == {"cholesky_column", "solve_triangular_lnn_row", "solve_triangular_ltn_row"}
+  loops = {"cholesky": 2, "solve_triangular_lnn": 1, "solve_triangular_ltn": 1}
+  assert _in_place_loop_counts(solve, monkeypatch, loops) == loops

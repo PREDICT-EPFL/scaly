@@ -58,14 +58,17 @@ def _build(tmp_path, fun: sc.Function, **kwargs):
   return module, lib_path
 
 
-@pytest.mark.default_lowering("Range IR packs the workspace and lane scratch with #561")
 def test_casadi_byte_workspace_under_strict_aliasing(tmp_path) -> None:
   n = 1030
+
+  @sc.function(sc.arg("x", n))
+  def quantize(x: sc.Expr) -> sc.Expr:
+    return sc.cast(x * 8, "int64").block()
 
   @sc.function(sc.arg("x", n), outputs=sc.arg("y"))
   def stage(x: sc.Expr) -> sc.Expr:
     values = x.sin().block()
-    ints = sc.cast(x * 8, "int64").block()
+    ints = quantize(x)
     return values + values[::-1] + sc.cast(ints + ints[::-1], "float64")
 
   @sc.function(sc.arg("x", n), outputs=sc.arg("y"))

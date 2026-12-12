@@ -6,7 +6,7 @@ import pytest
 import scaly as sc
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
 from scaly.passes.program.vector import LaneBuilder
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 from scaly.utils.names import NameScope
 from tests.codegen.test_float32 import _run_raw
 
@@ -18,7 +18,7 @@ def test_dense_vectors_keep_their_dtype_and_tail(tmp_path, dtype, dialect):
   def fn(x):
     return (x * 2 + x).block()
 
-  program = lower_function_range(fn, vector_width=4)
+  program = lower_function(fn, vector_width=4)
   lanes = [n for n in walk_program(program) if n.op == ProgramOp.RANGE and n.attrs["kind"] == RangeKind.VECTOR]
   assert lanes and all(n.attrs["lane_dtype"] == dtype for n in lanes)
   x = np.arange(-9, 10, dtype=dtype.numpy()) * 0.25
@@ -33,7 +33,7 @@ def test_dense_sum_splits_typed_accumulators_and_remainder(tmp_path, dtype):
   def fn(x):
     return x.sum().block()
 
-  program = lower_function_range(fn, vector_width=4)
+  program = lower_function(fn, vector_width=4)
   reductions = [n for n in walk_program(program) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
   reductions.sort(key=lambda n: n.args[0].args[2].attrs["value"], reverse=True)
   assert [n.args[0].args[2].attrs["value"] for n in reductions] == [4, 1]
@@ -58,13 +58,13 @@ def test_mapped_scatter_uses_each_items_runtime_index(tmp_path, dialect):
   x = np.arange(1.0, 5.0).reshape(4, 1)
   i = np.arange(4, dtype=np.int64).reshape(4, 1)
   actual = np.full((4, 5), np.nan)
-  _run_raw(lower_function_range(mapped, vector_width=4), tmp_path, [x, i], [actual], dialect=dialect)
+  _run_raw(lower_function(mapped, vector_width=4), tmp_path, [x, i], [actual], dialect=dialect)
   expected = np.zeros_like(actual)
   np.put_along_axis(expected, i, x, axis=1)
   np.testing.assert_array_equal(actual, expected)
 
 
-def test_runtime_index_reverse_keeps_inlined_casts_scalar(tmp_path, range_ir):
+def test_runtime_index_reverse_keeps_inlined_casts_scalar(tmp_path):
   from scaly.codegen import render_c_module
   from scaly.function.concrete import ConcreteFunction
 
@@ -78,7 +78,7 @@ def test_runtime_index_reverse_keeps_inlined_casts_scalar(tmp_path, range_ir):
   fn = ConcreteFunction._from_exprs(
     "index_reverse", [initial, pivot, scale], [final, *derivatives], ["initial", "pivot", "scale"], ["final", "di", "ds"]
   )
-  module = render_c_module(fn, lanes="auto")
+  module = render_c_module(fn, vector_width="auto")
   x = np.array([0.2, 0.4, 0.6, 0.8])
   actual = [np.empty(4), np.empty(4), np.empty(1)]
   _run_raw(module.program, tmp_path, [x, np.array(1.25), np.array(0.7)], actual)
@@ -129,7 +129,7 @@ def test_mapped_mixed_float_outputs_keep_their_precision(tmp_path, dialect):
   def mapped(x):
     return sc.vmap(piece, 9)(x)
 
-  program = lower_function_range(mapped, vector_width=4)
+  program = lower_function(mapped, vector_width=4)
   for chunk in (n for n in walk_program(program) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs):
     assert len({n.dtype for n in walk_program(chunk) if n.op == ProgramOp.STORE and n.dtype.is_floating}) == 1
   values = np.arange(27, dtype=np.float32).reshape(9, 3) * 0.25

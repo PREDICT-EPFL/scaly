@@ -10,7 +10,7 @@ from pathlib import Path
 from scaly.ad import forward, reverse, sparsity
 from scaly.ir.expr import CALLEE_OPS, COMMON_ELEMENTWISE_BINARY, COMMON_ELEMENTWISE_TERNARY, COMMON_ELEMENTWISE_UNARY, OP_INFO, ExprOp
 from scaly.ir.expr_spec import spec_expr
-from scaly.passes.lowering.ctx import _RULES
+from scaly.passes.range.rangeify import _CONTROL, _RULES
 
 ROOT = Path(__file__).resolve().parents[1] / "src" / "scaly"
 ELEMENTWISE = COMMON_ELEMENTWISE_UNARY | COMMON_ELEMENTWISE_BINARY | COMMON_ELEMENTWISE_TERNARY
@@ -25,7 +25,6 @@ EXISTING_ELEMENTWISE_REFERENCES = {
   ("ad/rules.py", "_extremum_partial"): "MAXIMUM",
   ("ir/expr_spec.py", "_elementwise_shape_dtype"): "CAST",
   # A sum of scatters accumulates into one buffer at lowering.
-  ("passes/lowering/fusion.py", "plan_fusion"): "ADD",
   ("passes/range/rangeify.py", "_terms"): "ADD",
 }
 
@@ -89,8 +88,8 @@ def test_every_expr_op_is_classified_in_every_pass() -> None:
     "forward AD": _dispatch_ops(forward._pushforward, forward._pushforward_rule),
     "reverse AD": _dispatch_ops(reverse.vjp, reverse._local_vjp),
     "sparsity": _dispatch_ops(sparsity._jac_mask_uncached),
-    # INPUT is bound by emit_inputs.
-    "lowering": set(_RULES) | {ExprOp.INPUT},
+    # Inputs and constants are read in place, PACK and VALUES reindex, and normalization drops STOP_GRADIENT.
+    "lowering": set(_RULES) | ELEMENTWISE | _CONTROL | {ExprOp.INPUT, ExprOp.CONST, ExprOp.PACK, ExprOp.VALUES, ExprOp.STOP_GRADIENT},
     "support": {op for op, info in OP_INFO.items() if info.pattern_rule or info.support_rule}
     | {ExprOp.INPUT, ExprOp.COS, ExprOp.ACOS, ExprOp.COSH, ExprOp.EXP, ExprOp.LOG, ExprOp.POW, ExprOp.ATAN2, ExprOp.EXTERN}
     | {ExprOp.LE, ExprOp.EQ, ExprOp.NOT, ExprOp.ISFINITE},

@@ -55,7 +55,7 @@ def test_external_source_two_results_share_one_invocation_and_match_numpy():
   assert squared.op == total.op == sc.ExprOp.EXTERN
   assert callees_of(squared) == callees_of(total) == (external,)
   assert invocation_key(squared) == invocation_key(total)
-  module = render_c_module(host(), lanes=1)
+  module = render_c_module(host(), vector_width=1)
   calls = [n for n in walk_program(module.program) if n.op == ProgramOp.CALL and n.attrs.get("external")]
   assert len(calls) == 1
   assert module.workspace_size >= 3
@@ -154,7 +154,7 @@ def test_wrapper_custom_derivative_matches_finite_differences():
 
 
 def test_aot_exports_library_source_headers_and_build_manifest(tmp_path):
-  module = write_module(host(pair_library(compile_flags=("-DSCALE=2",), defines={"EXTRA": "1"})), tmp_path, lanes=1)
+  module = write_module(host(pair_library(compile_flags=("-DSCALE=2",), defines={"EXTRA": "1"})), tmp_path, vector_width=1)
   manifest = json.loads((tmp_path / "external_host.build.json").read_text())
   assert manifest["source"] == module.source_name
   assert len(manifest["libraries"]) == 1

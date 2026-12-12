@@ -10,7 +10,7 @@ import scaly as sc
 from scaly.ad.derivatives import finite_difference
 from scaly.ir.types import CanonicalPattern
 from scaly.ir.program import ProgramOp, walk_program
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 from scaly.ad.forward import jvp_many
 from scaly.ad.reverse import vjp
 from scaly.ad.rules import ELEMENTWISE
@@ -205,7 +205,7 @@ def test_sparse_binary_regions_match_numpy_differences(operation):
   np.testing.assert_allclose(sc.gradient(loss)(v), reference.sum(axis=0), rtol=1e-7, atol=1e-7)
 
 
-def test_sparse_multiseeds_keep_one_pattern_and_one_index_table():
+def test_sparse_multiseeds_keep_one_pattern_and_no_index_table():
   pattern = CanonicalPattern((4, 5), (0, 0, 1, 2, 2, 2, 3, 3, 3), (0, 3, 1, 0, 2, 4, 1, 2, 4))
   nseed = 5
   leaf = sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csr")
@@ -221,10 +221,7 @@ def test_sparse_multiseeds_keep_one_pattern_and_one_index_table():
   b = np.arange(1.0, 6.0)
   expected = np.stack([sparse.coo_array((values, (pattern.rows, pattern.cols)), shape=pattern.shape) @ b for values in seed_values])
   np.testing.assert_allclose(fn(np.ones(pattern.nnz), seed_values, b), expected, atol=1e-12)
-  seen = {}
-  lower_function(fn, observe=seen.__setitem__)
-  tables = [n for n in walk_program(seen["lowered"]) if n.op == ProgramOp.BUFFER and np.array_equal(n.attrs.get("values", ()), pattern.cols)]
-  assert len(tables) == 1
+  assert not any(n.op == ProgramOp.BUFFER and n.attrs.get("index_table") for n in walk_program(lower_function(fn)))
 
 
 @pytest.mark.parametrize("operation", ["matmul", "gather", "scatter"])
@@ -248,7 +245,7 @@ def test_sparse_data_jacobian_has_bounded_loop_and_source_growth(operation):
 
     jac = as_concrete(sc.jacobian(fn, wrt="data"))
     jac = jac._replace(outputs=tuple(out.block() for out in jac.outputs))
-    module = render_c_module(jac, lanes=1)
+    module = render_c_module(jac, vector_width=1)
     loop_counts.append(sum(node.op == ProgramOp.FOR for node in walk_program(module.program)))
     assert loop_counts[-1] <= 12
     assert len(module.body.encode()) < 16_000

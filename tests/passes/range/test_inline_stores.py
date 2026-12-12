@@ -9,21 +9,16 @@ import numpy as np
 import pytest
 
 import scaly as sc
-import scaly.codegen.aot as aot
-import scaly.codegen.jit as jit
 from scaly.ir import range as r
 from scaly.function.concrete import ConcreteFunction
-from scaly.function.model import as_concrete
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.range import RangeNode, RangeOp, toposort
-from scaly.passes.lowering import lower_function
+from scaly.passes.range import lower_function
 from scaly.passes.program._common import trip_count
-from scaly.passes.range import lower_function_range
 from scaly.passes.range import symbolic
 from scaly.passes.range.inline_stores import inline_stores
 from scaly.passes.range.symbolic import evaluate
 from scaly.solvers._stage import stage_oracles
-from tests.passes.range.test_rangeify import needs_cc
 
 DIRECTIONS = 42
 STATES = 39
@@ -99,7 +94,7 @@ def _private_stores(stages: Sequence[RangeNode]) -> Iterator[tuple[list[RangeNod
 
 def _after_inline_stores(fn: ConcreteFunction) -> Sequence[RangeNode]:
   seen: dict[str, Sequence[RangeNode]] = {}
-  lower_function_range(fn, observe_range=seen.__setitem__)
+  lower_function(fn, observe_range=seen.__setitem__)
   return seen["inline_stores"]
 
 
@@ -116,8 +111,7 @@ def _product_store_loops(prog: ProgramNode) -> int:
 
 def test_the_stage_hessian_keeps_its_link_products_fused() -> None:
   fn = _hessian(guard=False)
-  assert _product_store_loops(lower_function(fn)) == 24
-  assert _product_store_loops(lower_function_range(fn)) == 0
+  assert _product_store_loops(lower_function(fn)) == 0
   copies = [chain for chain, whole in _private_stores(_after_inline_stores(fn)) if not whole and all(s.args[2].op == RangeOp.INDEX for s in chain)]
   assert copies == []
 
@@ -180,7 +174,7 @@ def _tree_before_naming(depth: int, different_coords: bool) -> int:
     return x
 
   seen: dict[str, ProgramNode] = {}
-  lower_function_range(chain, observe=seen.__setitem__)
+  lower_function(chain, observe=seen.__setitem__)
   sizes: dict[ProgramNode, int] = {}
 
   def size(node: ProgramNode) -> int:
@@ -209,21 +203,6 @@ def test_a_chain_reading_each_value_twice_lowers_in_linear_time(monkeypatch: pyt
     visits = 0
     assert _tree_before_naming(2000, different_coords) <= 11 * small
     assert visits <= 11 * small_visits
-
-
-@needs_cc
-@pytest.mark.parametrize("guard", [False, True], ids=["plain", "guarded"])
-def test_the_stage_hessian_matches_the_default_lowering(guard: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-  rng = np.random.default_rng(452)
-  inputs = [rng.normal(size=x.type.shape) * 0.1 + 0.3 for x in as_concrete(_hessian(guard)).inputs]
-  monkeypatch.setattr(jit, "_index_key", lambda fun, compiler: None)
-  with monkeypatch.context() as default:
-    default.setattr(aot, "lower_function", lower_function)
-    expected = _hessian.__wrapped__(guard)(*inputs)
-  monkeypatch.setattr(aot, "lower_function", lambda fun, *, lanes=1, **kwargs: lower_function_range(fun, vector_width=lanes, **kwargs))
-  actual = _hessian.__wrapped__(guard)(*inputs)
-  for a, e in zip(actual, expected, strict=True):
-    np.testing.assert_allclose(a, e, rtol=1e-12, atol=1e-12)
 
 
 def _read_over_rows(staged: RangeNode, size: int, rows: int) -> RangeNode:

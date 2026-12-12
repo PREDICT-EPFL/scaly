@@ -119,7 +119,7 @@ def test_same_named_callees_on_same_arguments() -> None:
 
   x = np.array([1.0, 3.0, -2.0])
   np.testing.assert_array_equal(host(x), x * x + x + 2)
-  source = render_c_module(host, lanes=1).body
+  source = render_c_module(host, vector_width=1).body
   assert "same_raw(" in source
   assert "same_2_raw(" in source
 
@@ -169,7 +169,7 @@ def test_cpp_keyword_inputs_and_self_named_sparse_output(tmp_path) -> None:
     return x * y
 
   sparse = sc.sparse_jacobian(fun, "y", "new", name="spjac_y_new")
-  module = render_c_module(sparse, lang="cpp", lanes=1)
+  module = render_c_module(sparse, lang="cpp", vector_width=1)
   assert "namespace spjac_y_new_ {" in module.header
   cc, cxx = c_compiler(), cxx_compiler()
   (tmp_path / module.header_name).write_text(module.header)
@@ -233,7 +233,7 @@ def test_solver_oracles_with_same_name_keep_their_identity() -> None:
     return left(zero, zero, empty, empty)[0] + right(zero, zero, empty, empty)[0]
 
   np.testing.assert_allclose(host(), [-4.0, -6.0], atol=1e-7)
-  module = render_c_module(host, lanes=1)
+  module = render_c_module(host, vector_width=1)
   assert len(module._libraries) == 2
   sources = ["\n".join(text for _, text in library.sources) for library in module._libraries]
   assert all(f"void {left_desc.oracle.name}_entry_raw(" in source for source in sources)
@@ -267,7 +267,7 @@ def test_header_scope_preserves_library_and_table_names() -> None:
 
   assert buffer_idents(as_concrete(fun)) == (["new_2", "time", "k1"], ["log"])
   for lang in ("c", "cpp"):
-    header = render_c_module(fun, lang=lang, lanes=1).header
+    header = render_c_module(fun, lang=lang, vector_width=1).header
     for name in ("time", "k1", "log", "new_2"):
       assert f"{name}_t" in header
     assert "new__t" not in header
@@ -276,7 +276,7 @@ def test_header_scope_preserves_library_and_table_names() -> None:
   named = ConcreteFunction._from_exprs(
     "header_sparse", sparse.inputs, sparse.outputs, sparse.input_names, ["log"], output_layouts=sparse.output_tree.layouts
   )
-  assert "namespace log {" in render_c_module(named, lang="cpp", lanes=1).header
+  assert "namespace log {" in render_c_module(named, lang="cpp", vector_width=1).header
 
 
 def test_header_parameters_do_not_shadow_buffer_aliases() -> None:
@@ -298,7 +298,7 @@ def test_workspace_parameter_does_not_shadow_exported_entry(tmp_path) -> None:
     value = x.sin()
     return value.sum(), (value * value).sum()
 
-  module = render_c_module(fun, lanes=1, frame_budget=0)
+  module = render_c_module(fun, vector_width=1, frame_budget=0)
   assert module.workspace_size > 0
   (tmp_path / module.header_name).write_text(module.header)
   source = tmp_path / module.source_name
@@ -334,7 +334,7 @@ def test_c_wrapper_parameters_do_not_hide_later_typedefs(tmp_path, input_name) -
   def fun(x):
     return x * 2, x + 1
 
-  module = render_c_module(fun, lanes=1)
+  module = render_c_module(fun, vector_width=1)
   assert module.workspace_size == 0
   (tmp_path / module.header_name).write_text(module.header)
   source = tmp_path / module.source_name

@@ -17,7 +17,7 @@ from .function.api import (
   sparse_lagrangian_hessian,
 )
 from .ir.einsum import einsum
-from .ir.text import render_expr_assembly, render_program_assembly
+from .ir.text import render_expr_assembly, render_program_assembly, render_range_assembly
 from .ir.expr import (
   COMMON_OPS,
   Expr,
@@ -209,6 +209,7 @@ __all__ = [
   "solver",
   "render_expr_assembly",
   "render_program_assembly",
+  "render_range_assembly",
   "rewrite",
   "scatter",
   "segment_sum",

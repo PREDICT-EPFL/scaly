@@ -43,7 +43,7 @@ slower than scalar code. With Clang 17 or 18, other than Apple Clang, it also ad
 code.
 
 On x86-64, Scaly probes CPUID once to choose whether native builds enable
-AVX-512 and 8 lanes:
+AVX-512 and a vector width of 8:
 
 | AVX-512 | Host without AVX10 | Host with AVX10 (and OS register state active) |
 | --- | --- | --- |
@@ -67,7 +67,7 @@ does not leave AVX-512 enabled. `SCALY_AVX512=1` forces AVX-512 on, and
 imported. Set `SCALY_AVX512=1` only on a processor known to run AVX-512
 correctly.
 
-The Python compiler detects a fixed lane width for the native CPU. On supported x86-64 hosts
+The Python compiler detects a fixed vector width for the native CPU. On supported x86-64 hosts
 with glibc 2.35 or newer, it also selects the libmvec vector math library. `SCALY_VECTOR_LIBM=none`
 forces scalar math calls. `SCALY_VECTOR_LIBM=glibc` requests libmvec explicitly and requires a
 compatible target. With libmvec selected, Clang and `zig cc` also get `-fveclib=libmvec`, so

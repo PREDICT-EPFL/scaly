@@ -146,14 +146,12 @@ def _rendered(fun: sc.Function) -> dict[str, str]:
   return result
 
 
-@pytest.mark.default_lowering("the snapshots are regenerated from Range IR in #562")
 @pytest.mark.parametrize("name", sorted(CORPUS))
 def test_generated_c_matches_snapshot(name: str) -> None:
   for suffix, text in _rendered(CORPUS[name]()).items():
     assert text == (BASELINE / f"{name}{suffix}").read_text(), f"{name}{suffix} moved"
 
 
-@pytest.mark.default_lowering("the snapshots are regenerated from Range IR in #562")
 @pytest.mark.solver("piqp")
 @pytest.mark.parametrize("name", sorted(SOLVER_CORPUS))
 def test_generated_solver_c_matches_snapshot(name: str) -> None:
