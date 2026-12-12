@@ -34,7 +34,8 @@ in `bufferize.py` and `passes/range/__init__.py`. Expect small textual conflicts
   renamed in the caller's scope, forward branches keep `noinline`, `branch_symbols` verified, a
   test for an aliased output, study data moved out of `internal/notes/` (skill after #638). Bug
   review (gpt-6.2-sol xhigh) missing: both attempts failed on the provider's content filter.
-- [ ] Delta check of the fixes (Fable, low).
+- [x] Delta check (Fable 5.2 low) at `f0e03884`: approve. Fixes 1 and 2 have no regression test; fix 1
+  could not be reproduced on the old head either.
 - [ ] Heavy pre-merge steps (pytest -n=auto, benchmark smoke) and the slow reproduction test once
   la015's lock is free (held by #634, then #598 measures).
 - [ ] Description, ready, watch.
