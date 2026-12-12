@@ -98,13 +98,15 @@ def check_oracle_matches_casadi() -> None:
 def check_pair_jac_codegen_growth() -> None:
   """Mapped pair and wall rows stay retained in the Jacobian and exact Hessian."""
   from scaly.codegen.aot import render_c_module, render_c_source
-  from scaly.ir.program import ProgramOp
+  from scaly.ir.program import ProgramOp, walk_program
+  from scaly.passes.range import main_proc
   from benchmarks.problems.unbumpercars.filters import build_scaly_oracle
 
   lines = []
   hess_families = []
   for ncars in (2, 4, 8):
-    oracle = build_scaly_oracle(ClosedLoopConfig(ncars=ncars), FilterConfig())
+    loop_cfg = ClosedLoopConfig(ncars=ncars)
+    oracle = build_scaly_oracle(loop_cfg, FilterConfig())
     assert oracle.inputs is not None
     jac = oracle.factory("pair_jac", list(oracle.inputs.names), [sc.factory.SpJac("g", "z")])
     lines.append(len(render_c_source(jac).splitlines()))
@@ -116,41 +118,27 @@ def check_pair_jac_codegen_growth() -> None:
       [sc.factory.SpHess("gamma", "z")],
       aux={"gamma": ["cost", "g"]},
     )
-    program = render_c_module(hess).program
-    procs = {proc.attrs["name"]: proc for proc in program.args[: int(program.attrs["proc_count"])]}
-
-    def walk(nodes):
-      stack = list(nodes)
-      while stack:
-        node = stack.pop()
-        yield node
-        stack.extend(node.args)
-
-    root = procs[hess.name]
-    families: dict[str, list[tuple[tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...], int, int]]] = {"pair": [], "wall": []}
-    for node in walk(root.args[int(root.attrs["param_count"]) :]):
-      if node.op != ProgramOp.CALL or node.attrs["callee"] not in procs:
+    # Range IR inlines the row helpers, so each family is a loop over the cars or the pairs.
+    family_of = {ncars: "wall", loop_cfg.n_pairs: "pair"}
+    families = []
+    for node in walk_program(main_proc(render_c_module(hess).program)):
+      if node.op != ProgramOp.FOR:
         continue
-      helper = procs[node.attrs["callee"]]
-      origin = str(helper.attrs.get("hoisted_from", helper.attrs["name"]))
-      family = next((name for name in families if origin.startswith(f"{name}_hcbf")), None)
-      if family is None:
+      if node.attrs.get("vector_mapped"):
+        trips = int(node.attrs["vector_count"])
+      elif node.args[0].attrs.get("mapped"):
+        trips = int(node.args[0].args[1].attrs["value"])
+      else:
         continue
-      params = helper.args[: int(helper.attrs["param_count"])]
-      body = helper.args[len(params) :]
-      body_nodes = list(walk(body))
-      families[family].append(
-        (
-          tuple(tuple(param.attrs["shape"]) for param in params),
-          tuple(tuple(item.attrs["shape"]) for item in body_nodes if item.op == ProgramOp.BUFFER),
-          len(body),
-          sum(item.op == ProgramOp.FOR for item in body_nodes),
-        )
+      # Storage for every car scales with C, so compare the loop and buffer counts, not the shapes.
+      body = list(walk_program(node))[1:]
+      families.append(
+        (family_of.get(trips, str(trips)), sum(item.op == ProgramOp.FOR for item in body), sum(item.op == ProgramOp.BUFFER for item in body))
       )
-    assert all(families.values()), f"exact Hessian lost a mapped row family at C={ncars}: {families}"
-    hess_families.append({name: sorted(signatures) for name, signatures in families.items()})
+    assert {"pair", "wall"} <= {family for family, _, _ in families}, f"exact Hessian lost a mapped row family at C={ncars}: {families}"
+    hess_families.append(sorted(families))
   assert lines[-1] - lines[-2] < 100, f"Jacobian source lines grew with a row family for C=2,4,8: {lines}"
-  assert hess_families[0] == hess_families[1], "exact Hessian pair/wall call families changed between C=4 and C=8"
+  assert hess_families[0] == hess_families[1], f"exact Hessian pair/wall row loops changed between C=4 and C=8: {hess_families}"
 
 
 def check_parameter_tail_order() -> None:
