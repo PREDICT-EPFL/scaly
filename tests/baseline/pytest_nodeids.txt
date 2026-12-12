@@ -4535,6 +4535,7 @@ tests/passes/range/test_bufferize.py::test_constant_passed_only_as_a_call_argume
 tests/passes/range/test_bufferize.py::test_deferred_reads_keep_the_value_before_an_indexed_write[carry]
 tests/passes/range/test_bufferize.py::test_deferred_reads_keep_the_value_before_an_indexed_write[private_alias]
 tests/passes/range/test_bufferize.py::test_deferred_reads_keep_the_value_before_an_indexed_write[scatter_sum]
+tests/passes/range/test_bufferize.py::test_each_cond_branch_runs_in_its_own_procedure
 tests/passes/range/test_bufferize.py::test_fully_overwritten_carry_needs_no_initial_fill
 tests/passes/range/test_bufferize.py::test_gather_before_an_inner_in_place_loop
 tests/passes/range/test_bufferize.py::test_overwritten_sparse_carry_needs_no_initial_fill
