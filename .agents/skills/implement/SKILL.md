@@ -193,10 +193,11 @@ Once all parts are merged, the pre-merge hook in step 6 runs the whole suite.
    context.
 4. **Regenerate the C snapshots, once**, and regenerate the node-ID baseline with the recipe in
    `docs/dev/contributing.md`. Read the snapshot diff line by line.
-5. **Prove it.** Move decisions and left-out items to the draft description. Remove `PLAN.md`
-   and temporary review notes with the last substantive changes before review. Commit and
-   push them together, including any snapshot and baseline updates. Run the
-   [pre-merge command](../../../AGENTS.md#commands), then add what the change type needs:
+5. **Prove it.** Finish the local work in the table below. Move decisions and left-out items
+   to the draft description. Commit the last changes, including any snapshot and baseline
+   updates, with the removal of `PLAN.md` and temporary review notes. Run the
+   [pre-merge command](../../../AGENTS.md#commands) and fix any failures before pushing once
+   for review. Run measurements that require a pushed revision on that head.
 
    | Change | Also needed |
    |---|---|
@@ -216,8 +217,9 @@ Once all parts are merged, the pre-merge hook in step 6 runs the whole suite.
    `benchmarks/results/<topic>_<date>/` or `internal/scratch/<topic>_<date>/` in the shared
    checkout. Run `cross-review`, giving it the issue, the diff, your decisions and left-out
    items (plus the milestone name, active design document path and local measurement/emitted-C
-   paths when a big-picture review applies). Batch review fixes in one push before their
-   delta check. If the big-picture review returns `escalate`, keep the pull request in draft
+   paths when a big-picture review applies). Record the verdict in the draft description
+   as soon as it arrives. Batch review fixes in one push before their delta check.
+   If the big-picture review returns `escalate`, keep the pull request in draft
    and surface the evidence to the maintainer instead of redesigning autonomously.
 7. **Hand over.** Check once more that no other pull request that regenerates the snapshots has
    become ready in the meantime. Update the description below and mark the pull request

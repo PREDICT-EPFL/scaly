@@ -94,14 +94,16 @@ and each maintainer's private instructions say which model fills each role.
 
 On la015, run every full suite through the shared runner. Use `~/.scaly-suite/run` for
 pre-merge or `~/.scaly-suite/run uv run pytest -n=auto` for the suite alone. It runs up to
-two suites at a time with six workers each. Elsewhere use `wt hook pre-merge --yes` or the
-pytest command below directly.
+two suites at a time with six workers each. Run it as a background task and wait for its
+result so a long queue does not time out the shell. Elsewhere use `wt hook pre-merge --yes`
+or the pytest command below directly.
 
 Only controlled timings reserve la015 with `~/.scaly-measuring`. Leave ordinary builds,
 counts, smoke tests and pre-merge checks outside the reservation. The runner waits for
 timings to finish. Defer other tests and builds while the reservation exists. Let running
-suites finish before timing. Follow the [study locking instructions](.agents/skills/benchmark-study/SKILL.md#run-as-a-persistent-job)
-and never remove another job's reservation.
+suites finish before timing. Follow the [study locking instructions](.agents/skills/benchmark-study/SKILL.md#run-as-a-persistent-job).
+If the recorded process has exited, report the process ID and output directory to the
+maintainer for cleanup. Never remove another job's reservation.
 
 - `uv run pytest -n=auto` — the suite; it collects `tests/`, `plugins/` and the interface sketches in
   `typing_playground/`
