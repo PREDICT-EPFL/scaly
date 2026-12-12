@@ -39,7 +39,7 @@ still ran on one worker. With all four workers busy, each test takes longer, bec
 share cores. On the EPYC 9V74, time inside tests rises from 4,020 s to 5,058 s, but the elapsed
 time still falls.
 
-The same effect explains the banded outliers. Each banded compile in the full suite took:
+The same effect explains the banded outliers. Banded compiles that ran at one level of load took:
 
 | CPU | Alone | Two workers busy | Four workers busy |
 | --- | ---: | ---: | ---: |
@@ -54,8 +54,9 @@ waiting.
 worker timelines. A temporary pytest plugin recorded those timelines on the diagnostic commits
 `e04d3a6e` and `53147f2f` of [#636](https://github.com/PREDICT-EPFL/scaly/pull/636). The plugin
 appended one JSON line per test and per banded compile. The timelines, the plugin and the script
-are kept in the gitignored `internal/scratch/ci_scheduling_2026_12_12/` of that worktree, and as
-the runs' `pytest-*` and `banded-*` artifacts until those expire.
+were kept in the gitignored `internal/scratch/ci_scheduling_2026_12_12/` of the #636 worktree on
+la015. They are also the `pytest-*` artifacts of both runs and the `banded-*` artifacts of the
+first, until those expire. The second run's compiler output is in its `gcc-repro` job log.
 
 ## GCC 14 and 15 compile time
 
