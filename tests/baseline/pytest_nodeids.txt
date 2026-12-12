@@ -4081,9 +4081,11 @@ tests/ir/test_support.py::test_support_combines_many_parts_in_one_coordinate_bat
 tests/ir/test_support.py::test_support_is_lazy_cached_immutable_and_outside_identity
 tests/ir/test_support.py::test_support_walk_is_iterative_through_shared_graphs_and_callees
 tests/ir/test_support.py::test_zero_folding_preserves_dtype_and_lowering_hint
+tests/ir/test_text.py::test_a_carried_loop_body_prints_indented_under_it
 tests/ir/test_text.py::test_a_chain_deeper_than_the_recursion_limit_prints_in_memory_linear_in_its_length
 tests/ir/test_text.py::test_a_chain_prints_in_time_linear_in_its_depth
 tests/ir/test_text.py::test_a_compressed_range_prints_its_inline_outer_position
+tests/ir/test_text.py::test_a_graph_signature_is_its_declared_buffers_in_order
 tests/ir/test_text.py::test_a_slice_copy_is_one_store_over_two_ranges
 tests/ir/test_text.py::test_a_value_is_never_named_like_a_buffer
 tests/ir/test_text.py::test_casts_constants_and_long_tables_print_whole
@@ -4091,6 +4093,7 @@ tests/ir/test_text.py::test_each_op_and_domain_prints[bcast_mul-fragments0]
 tests/ir/test_text.py::test_each_op_and_domain_prints[csr_to_csc-fragments2]
 tests/ir/test_text.py::test_each_op_and_domain_prints[gather_scatter_fused-fragments1]
 tests/ir/test_text.py::test_each_op_and_domain_prints[two_slices-fragments3]
+tests/ir/test_text.py::test_every_scheduling_attribute_prints
 tests/ir/test_text.py::test_the_listing_is_the_same_in_every_process
 tests/ir/test_types.py::test_an_expression_has_no_truth_value
 tests/ir/test_types.py::test_const_keeps_numpy_dtypes_and_defaults_to_float64
@@ -6097,6 +6100,7 @@ tests/test_import_layering.py::test_module_imports_standalone[scaly.function.mod
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function.sugar]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function.tree]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function]
+tests/test_import_layering.py::test_module_imports_standalone[scaly.inspect]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.ir.einsum]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.ir.expr]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.ir.expr_spec]
@@ -6167,6 +6171,15 @@ tests/test_import_layering.py::test_no_import_cycles
 tests/test_import_layering.py::test_no_upward_imports
 tests/test_import_layering.py::test_recorded_exceptions_still_exist
 tests/test_import_layering.py::test_tolerated_violations_are_still_violations
+tests/test_inspect.py::test_a_diff_shows_what_a_pass_changed
+tests/test_inspect.py::test_a_procedure_c_size_covers_its_definition_and_its_vector_helpers
+tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun0-1-counts0]
+tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun1-4-counts1]
+tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun2-1-counts2]
+tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun3-1-counts3]
+tests/test_inspect.py::test_every_pass_that_runs_is_timed_and_leaves_a_stage
+tests/test_inspect.py::test_the_call_tree_shows_each_callee_and_the_workspace_it_adds
+tests/test_inspect.py::test_the_command_line_prints_a_summary_a_listing_or_a_diff
 tests/test_nightly.py::test_failure_labels_follow_the_benchmark_group[benchmarks / linux-arm64\npython / 3.12\n-True]
 tests/test_nightly.py::test_failure_labels_follow_the_benchmark_group[toolchain / ubuntu-24.04 clang-18\npython / 3.14\n-False]
 tests/test_nightly.py::test_python_matrix_follows_classifiers
