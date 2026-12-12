@@ -28,8 +28,9 @@ in `bufferize.py` and `passes/range/__init__.py`. Expect small textual conflicts
 - [x] Rebased on main, node-ID baseline.
 - [x] prune-tests: Test Sicko (gpt-6.2-sol) kept the one test, which alone fails with branches inlined.
 - [x] Light pre-merge steps (ty, format, lint, docs, private names) at `e0ba9900`.
-- [ ] Cross-review at `e0ba9900`, running: "Taste review of #639" (Fable 5.2 xhigh) and
-  "Big-picture review of #639" (gpt-6.3-astra high). The bug review (gpt-6.2-sol xhigh) is missing:
+- [ ] Cross-review at `e0ba9900`: big picture (gpt-6.3-astra high) `fix-here`: workspace growth
+  and README corrections fixed; `update-downstream`: #587 duplication, #635 `scheduled` handoff
+  (told the #598 owner). Taste review (Fable 5.2 xhigh) running. The bug review (gpt-6.2-sol xhigh) is missing:
   both attempts failed on the provider's content filter before reading any code.
 - [ ] Heavy pre-merge steps (pytest -n=auto, benchmark smoke) and the slow reproduction test once
   la015's lock is free (held by #634, then #598 measures).
@@ -49,4 +50,9 @@ in `bufferize.py` and `passes/range/__init__.py`. Expect small textual conflicts
 
 ## Left out
 
-- None yet.
+- Sharing the private buffers of branch procedures across calls in `pack_workspace`. The banded
+  workspace grows from 11,328 to 24,128 B (the arrow one shrinks, 150,528 to 148,736 B). A packing
+  redesign widens the issue beyond compile time. Owner: #587, its option (b).
+- Emitting one procedure for identical branch bodies within one caller: `solve_refine_5_raw` and
+  `solve_refine_6_raw` match after renaming. Deduplication is code size, not this issue's
+  compile-time goal. Owner: #587, which does not say so yet (it covers `_support` variants).
