@@ -1,0 +1,21 @@
+# branch: helper blob af10b02c (solve with the first solver), run on 95cbe399 before the rebase onto 22db2455
+...                                                                      [100%]
+============================= slowest 3 durations ==============================
+98.56s call     tests/integration/test_piqp_multistage.py::test_update_follows_piqp
+40.49s call     tests/integration/test_piqp_sparse.py::test_update_follows_piqp
+28.81s call     tests/integration/test_piqp_dense.py::test_update_follows_piqp
+3 passed in 168.46s (0:02:48)
+## generated sources
+piqp_dense_update_h_u_update.c
+piqp_dense_update_setup.c
+piqp_dense_update_solve.c
+piqp_dense_update_update.c
+piqp_multistage_update_h_u_update.c
+piqp_multistage_update_setup.c
+piqp_multistage_update_solve.c
+piqp_multistage_update_update.c
+piqp_sparse_update_h_u_update.c
+piqp_sparse_update_setup.c
+piqp_sparse_update_solve.c
+piqp_sparse_update_update.c
+## solve sources: 3
