@@ -49,15 +49,16 @@ _RESERVED = (
 )
 
 
-def header_macros(symbol: str, leaves: Iterable[str] = (), solvers: Iterable[str] = ()) -> set[str]:
+def header_macros(symbol: str, leaves: Iterable[str] = (), solvers: Iterable[str] = (), *, casadi: bool = False) -> set[str]:
   """The object-like macros a generated header for ``symbol`` defines or includes, given its leaf and
   solver identifiers. No identifier in the header or its source may spell one. ``SCALY_`` macros are
   reserved by prefix."""
+  solvers = tuple(solvers)
   return {
     "NULL",
-    "casadi_int",
-    "casadi_real",
-    *(f"{symbol}_{macro}" for macro in ("SZ_ARG", "SZ_RES", "SZ_IW", "WORKSPACE_BYTES", "FRAME_BYTES", "N_SOLVERS")),
+    *(f"{symbol}_{macro}" for macro in ("SZ_ARG", "SZ_RES", "WORKSPACE_BYTES", "FRAME_BYTES")),
+    *(("casadi_int", "casadi_real", f"{symbol}_SZ_IW") if casadi else ()),
+    *((f"{symbol}_N_SOLVERS",) if solvers else ()),
     *(f"{symbol}_OPTIONS_{solver}" for solver in solvers),
     *(f"{symbol}_{leaf}_{macro}" for leaf in leaves for macro in ("COLUMN_MAJOR", "NROW", "NCOL", "NNZ", "NDIM", "STORAGE_SIZE")),
   }

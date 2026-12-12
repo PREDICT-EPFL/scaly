@@ -385,21 +385,22 @@ def _macro_named(case: str):
   if case == "solver":
     from tests.solvers.problem_helpers import build_qp
 
-    solve = build_qp(P=np.eye(2), c=np.array([1.0, 2.0]), name="qp")
+    solve = build_qp(P=np.eye(2), c=np.array([1.0, 2.0]), name="q_t_2")
 
-    @sc.function(sc.arg("f_OPTIONS_qp", 2), outputs=sc.arg("x", 2), name="f")
-    def host(c):
-      return solve.function(sc.const(np.zeros(2)), c, sc.const(np.zeros(0)), sc.const(np.zeros(0)), ())[0]
+    # The second and third inputs make the wrapper rename a parameter to the option macro f_OPTIONS_q_t_2.
+    @sc.function(sc.arg("f_OPTIONS_q_t_2", 2), sc.arg("OPTIONS_q", 2), sc.arg("f_OPTIONS_q_t", 2), outputs=sc.arg("x", 2), name="f")
+    def host(c, a, b):
+      return solve.function(sc.const(np.zeros(2)), c, sc.const(np.zeros(0)), sc.const(np.zeros(0)), ())[0] + a + b
 
     return host
-  if case in ("sparse_output", "leaf_macro"):
+  if case.startswith("sparse:") or case == "leaf_macro":
 
     @sc.function(sc.arg("x", 2), sc.arg("z", 2), outputs=sc.arg("y", 2), name="g")
     def g(x, z):
       return x * z
 
     sparse = as_concrete(sc.sparse_jacobian(g, "y", "x"))
-    inputs, outputs = (["x", "z"], ["f_SZ_ARG"]) if case == "sparse_output" else (["x", "f_j_NNZ"], ["j"])
+    inputs, outputs = (["x", "f_j_NNZ"], ["j"]) if case == "leaf_macro" else (["x", "z"], [case.removeprefix("sparse:")])
     return ConcreteFunction._from_exprs("f", sparse.inputs, sparse.outputs, inputs, outputs, output_layouts=sparse.output_tree.layouts)
 
   @sc.function(sc.arg(case, 2), outputs=sc.arg("y", 2), name="f")
@@ -418,8 +419,9 @@ def _macro_named(case: str):
     ("NULL", False, "cpp"),
     ("casadi_int", True, "c"),
     ("casadi_int", True, "cpp"),
-    ("sparse_output", False, "c"),
-    ("sparse_output", False, "cpp"),
+    ("sparse:f_SZ_ARG", False, "c"),
+    ("sparse:f_SZ_ARG", False, "cpp"),
+    ("sparse:casadi_int", True, "cpp"),
     ("leaf_macro", False, "c"),
     pytest.param("solver", False, "c", marks=pytest.mark.solver("piqp")),
   ],
@@ -433,7 +435,7 @@ def test_leaf_names_matching_header_macros_compile(tmp_path, lang, case, casadi)
   fun = _macro_named(case)
   module = render_c_module(fun, lang=lang, casadi=casadi, vector_width=1)
   defined = set(re.findall(r"#define (\w+)", module.header)) - {"SCALY_ALIGNAS"}
-  assert {name for name in defined if not name.startswith("SCALY_")} <= header_macros_of(as_concrete(fun))
+  assert {name for name in defined if not name.startswith("SCALY_")} <= header_macros_of(as_concrete(fun), casadi=casadi)
   (tmp_path / module.header_name).write_text(module.header)
   (tmp_path / module.source_name).write_text(module.source)
   subprocess.run([*c_compiler(), "-std=c11", "-c", str(tmp_path / module.source_name), "-o", str(tmp_path / "kernel.o")], check=True)
@@ -443,3 +445,27 @@ def test_leaf_names_matching_header_macros_compile(tmp_path, lang, case, casadi)
   else:
     (tmp_path / "use.cpp").write_text(f'#include "{module.header_name}"\nint main() {{ return 0; }}\n')
     subprocess.run([*cxx_compiler(), "-std=c++17", "-pedantic-errors", "-c", str(tmp_path / "use.cpp"), "-o", str(tmp_path / "use.o")], check=True)
+
+
+def test_macros_a_header_does_not_define_leave_names_alone() -> None:
+  from scaly.codegen.abi import buffer_idents
+  from scaly.function.model import as_concrete
+
+  @sc.function(sc.arg("casadi_real_SZ_IW", 2), outputs=sc.arg("casadi_real_N_SOLVERS", 2), name="casadi_real")
+  def fun(x):
+    return x * 2
+
+  np.testing.assert_array_equal(fun(np.array([2.0, 3.0])), [4.0, 6.0])
+  assert buffer_idents(as_concrete(fun)) == (["casadi_real_SZ_IW"], ["casadi_real_N_SOLVERS"])
+
+
+def test_external_symbol_spelling_a_header_macro_is_a_user_error() -> None:
+  library = sc.CLibrary("macro_extern", sources={"macro_extern.c": "void f_SZ_ARG(const double* a, double* b, double* w) { (void)w; *b = 2 * *a; }"})
+  twice = sc.extern(library, "f_SZ_ARG", inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
+
+  @sc.function(sc.arg("x", ()), outputs=sc.arg("y", ()), name="f")
+  def fun(x):
+    return twice(x)
+
+  with pytest.raises(ValueError, match="external C symbol 'f_SZ_ARG' clashes with a macro"):
+    render_c_module(fun)

@@ -66,16 +66,19 @@ def buffer_idents(fun: ConcreteFunction) -> tuple[list[str], list[str]]:
   return [ident(n, "_in") for n in fun.input_names], [ident(n, "_out") for n in fun.output_names]
 
 
-def header_macros_of(fun: ConcreteFunction) -> set[str]:
+def header_macros_of(fun: ConcreteFunction, *, casadi: bool = False) -> set[str]:
   """``header_macros`` of ``fun``'s generated header."""
-  return header_macros(c_ident(fun.name), sum(buffer_idents(fun), []), solver_stats_symbols(fun))
+  return header_macros(c_ident(fun.name), sum(buffer_idents(fun), []), solver_stats_symbols(fun), casadi=casadi)
 
 
-def wrapper_param_idents(symbol: str, inputs: list[str], outputs: list[str], *, type_prefix: str) -> tuple[list[str], list[str], str]:
-  """Allocate typed-wrapper parameters without hiding entry points, local arrays, typedefs or leaf macros."""
+def wrapper_param_idents(
+  fun: ConcreteFunction, inputs: list[str], outputs: list[str], *, type_prefix: str, casadi: bool = False
+) -> tuple[list[str], list[str], str]:
+  """Allocate typed-wrapper parameters without hiding entry points, local arrays, typedefs or macros."""
+  symbol = c_ident(fun.name)
   names = NameScope(
     (
-      *header_macros(symbol, (*inputs, *outputs)),
+      *header_macros(symbol, (*inputs, *outputs), solver_stats_symbols(fun), casadi=casadi),
       symbol,
       f"{symbol}_with_options",
       "arg",
@@ -97,7 +100,7 @@ def c_api_signature(fun: Function | ConcreteFunction, symbol: str | None = None)
   fun = as_concrete(fun)
   symbol = symbol or c_ident(fun.name)
   inputs, outputs = buffer_idents(fun)
-  ins, outs, _ = wrapper_param_idents(symbol, inputs, outputs, type_prefix=f"{symbol}_")
+  ins, outs, _ = wrapper_param_idents(fun, inputs, outputs, type_prefix=f"{symbol}_")
   params = [
     *(f"const {symbol}_{ident}_t* {name}" for ident, name in zip(inputs, ins, strict=True)),
     *(f"{symbol}_{ident}_t* {name}" for ident, name in zip(outputs, outs, strict=True)),

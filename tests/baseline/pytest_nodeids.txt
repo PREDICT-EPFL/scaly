@@ -2814,6 +2814,7 @@ tests/codegen/test_name_clash.py::test_exported_reserved_symbol_is_a_user_error[
 tests/codegen/test_name_clash.py::test_exported_reserved_symbol_is_a_user_error[k0]
 tests/codegen/test_name_clash.py::test_exported_reserved_symbol_is_a_user_error[logf]
 tests/codegen/test_name_clash.py::test_exported_reserved_symbol_is_a_user_error[new]
+tests/codegen/test_name_clash.py::test_external_symbol_spelling_a_header_macro_is_a_user_error
 tests/codegen/test_name_clash.py::test_header_parameters_do_not_shadow_buffer_aliases
 tests/codegen/test_name_clash.py::test_header_scope_preserves_library_and_table_names
 tests/codegen/test_name_clash.py::test_host_cannot_use_a_solver_bridge_export_name
@@ -2833,11 +2834,13 @@ tests/codegen/test_name_clash.py::test_leaf_names_matching_header_macros_compile
 tests/codegen/test_name_clash.py::test_leaf_names_matching_header_macros_compile[f_SZ_ARG-False-cpp]
 tests/codegen/test_name_clash.py::test_leaf_names_matching_header_macros_compile[leaf_macro-False-c]
 tests/codegen/test_name_clash.py::test_leaf_names_matching_header_macros_compile[solver-False-c]
-tests/codegen/test_name_clash.py::test_leaf_names_matching_header_macros_compile[sparse_output-False-c]
-tests/codegen/test_name_clash.py::test_leaf_names_matching_header_macros_compile[sparse_output-False-cpp]
+tests/codegen/test_name_clash.py::test_leaf_names_matching_header_macros_compile[sparse:casadi_int-True-cpp]
+tests/codegen/test_name_clash.py::test_leaf_names_matching_header_macros_compile[sparse:f_SZ_ARG-False-c]
+tests/codegen/test_name_clash.py::test_leaf_names_matching_header_macros_compile[sparse:f_SZ_ARG-False-cpp]
 tests/codegen/test_name_clash.py::test_local_declarations_cannot_redefine_a_buffer_parameter[assign]
 tests/codegen/test_name_clash.py::test_local_declarations_cannot_redefine_a_buffer_parameter[buffer]
 tests/codegen/test_name_clash.py::test_local_declarations_cannot_redefine_a_buffer_parameter[exit]
+tests/codegen/test_name_clash.py::test_macros_a_header_does_not_define_leave_names_alone
 tests/codegen/test_name_clash.py::test_program_declaration_collisions_match_c99[names0-True-assign-assign]
 tests/codegen/test_name_clash.py::test_program_declaration_collisions_match_c99[names0-True-assign-param]
 tests/codegen/test_name_clash.py::test_program_declaration_collisions_match_c99[names0-True-buffer-assign]
