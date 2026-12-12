@@ -21,12 +21,14 @@ in `bufferize.py` and `passes/range/__init__.py`. Expect small textual conflicts
   solve 16.5 → 16.0 µs.
 - [x] Test: `tests/passes/range/test_bufferize.py::test_each_cond_branch_runs_in_its_own_procedure`
   fails on main (inline `FOR`), passes on the branch.
-- [ ] Full suite; commit; draft pull request.
-- [ ] Controlled study on la015 under `~/.scaly-measuring` (`study.sh`, three fresh builds per
-  revision and shape, alternating order), then hand la015 to the #598 owner.
-- [ ] Finish: rebase, simplify, prune-tests, regenerate C snapshots and node-ID baseline, pre-merge
-  hook, commit measurements under `internal/notes/multistage_native_compile_2026_12_12/`,
-  cross-review, ready.
+- [x] Full suite (not slow): 5,960 passed; C snapshots byte-identical. Draft PR #639.
+- [x] Controlled study (`internal/notes/multistage_native_compile_2026_12_12/`): GCC 48.5 → 17.9 s
+  and 13.3 → 5.6 s, solve 228 → 217 µs and 16.4 → 16.1 µs, PIQP agreement on every build.
+  la015 handed to the #598 owner at 15:56; no heavy local job until they release it.
+- [x] Rebased on main, node-ID baseline.
+- [ ] prune-tests (Test Sicko on gpt-6.2-sol, task "Prune tests for #632").
+- [ ] Pre-merge hook and the slow reproduction test after the #598 study; cross-review (Fable
+  xhigh for taste, sol for bugs, astra big picture); description; ready.
 
 ## Decisions
 
