@@ -7,6 +7,7 @@ from ..function.model import Function, as_concrete
 from ..ir.layout import SparseLayout
 from ..ir.types import DType, dtypes
 from ..passes.program.pack_workspace import WORKSPACE_ALIGNMENT, WorkspaceLayout
+from ..solvers.graph import solver_stats_symbols
 from ..utils.names import c_ident as c_ident, header_macros, NameScope
 
 WORKSPACE_MEMBERS = {dtypes.float64: "f64", dtypes.float32: "f32", dtypes.int64: "i64", dtypes.int32: "i32", dtypes.bool_: "b", dtypes.uint8: "u8"}
@@ -48,8 +49,6 @@ def buffer_idents(fun: ConcreteFunction) -> tuple[list[str], list[str]]:
   of itself, with ``_in``/``_out`` appended when the same name is both an input and an output (a
   solver ConcreteFunction's warm start and solution), and a trailing underscore when it would shadow the
   entry the wrapper calls, its workspace, its option context or a macro of its header."""
-  from .solver import solver_stats_symbols  # solver imports this module
-
   symbol = c_ident(fun.name)
   shared = set(fun.input_names) & set(fun.output_names)
   names = NameScope(
@@ -69,8 +68,6 @@ def buffer_idents(fun: ConcreteFunction) -> tuple[list[str], list[str]]:
 
 def header_macros_of(fun: ConcreteFunction) -> set[str]:
   """``header_macros`` of ``fun``'s generated header."""
-  from .solver import solver_stats_symbols  # solver imports this module
-
   return header_macros(c_ident(fun.name), sum(buffer_idents(fun), []), solver_stats_symbols(fun))
 
 

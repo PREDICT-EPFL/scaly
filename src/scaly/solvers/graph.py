@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from ..ir.expr import callees_of
 from ..function.concrete import ConcreteFunction
 from .model import ExternalOracle
+from ..utils.names import c_ident
 
 if TYPE_CHECKING:
   from .model import SolverDescriptor
@@ -75,3 +76,33 @@ def external_oracles(fun: ConcreteFunction) -> tuple[ExternalOracle, ...]:
     if isinstance(oracle, ExternalOracle) and oracle not in out:
       out.append(oracle)
   return tuple(out)
+
+
+def solver_functions(fun: ConcreteFunction) -> tuple[ConcreteFunction, ...]:
+  """Every reachable solver, in the call-time options order."""
+  found: dict[str, ConcreteFunction] = {}
+  seen: set[int] = set()
+
+  def visit(fn: ConcreteFunction) -> None:
+    if id(fn) in seen:
+      return
+    seen.add(id(fn))
+    if is_solver_function(fn):
+      symbol = c_ident(fn.name)
+      if symbol in found and found[symbol] is not fn:
+        raise ValueError(f"duplicate solver symbol {symbol!r} in one generated translation unit")
+      found[symbol] = fn
+      for callee in solver_callees(fn):
+        visit(callee)
+      return
+    for node in fn.nodes:
+      for callee in callees_of(node):
+        visit(callee)
+
+  visit(fun)
+  return tuple(found.values())
+
+
+def solver_stats_symbols(fun: ConcreteFunction) -> tuple[str, ...]:
+  """C identifiers for every solver wrapper reachable from ``fun``."""
+  return tuple(c_ident(fn.name) for fn in solver_functions(fun))

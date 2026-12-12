@@ -45,13 +45,12 @@ from scaly.codegen.casadi import (
 from scaly.codegen.cpp import render_cpp_header
 from scaly.codegen.solver import (
   prepare_solver_calls,
-  solver_stats_symbols,
-  solver_functions,
   solver_options_c_defs,
   render_solver_defaults,
   solver_options_declarations,
 )
 from scaly.ir.layout import DenseLayout, SparseLayout
+from scaly.solvers.graph import solver_functions, solver_stats_symbols
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import Function, as_concrete
 from scaly.passes.range import lower_function, main_proc

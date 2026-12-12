@@ -19,11 +19,12 @@ from .abi import (
   wrapper_param_idents,
 )
 from .casadi import CASADI_QUERIES, casadi_declarations, casadi_defines
-from .solver import solver_stats_symbols, solver_options_c_defs, solver_options_declarations
+from .solver import solver_options_c_defs, solver_options_declarations
 from ..function.concrete import ConcreteFunction
 from ..ir.layout import DenseLayout, LeafLayout, SparseLayout
 from ..ir.types import DType
 from ..passes.program.pack_workspace import WorkspaceLayout
+from ..solvers.graph import solver_stats_symbols
 from ..solvers.stats import stats_c_defs
 from ..utils.names import NameScope
 
