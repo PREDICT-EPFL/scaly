@@ -111,7 +111,52 @@ jobs:
   platforms:
     uses: ./.github/workflows/ci-platform.yml
     with:
-      environments: '[{"platform":"linux-x86_64","runner":"ubuntu-latest"}]'
+      environments: '[{"platform":"linux-x86_64","runner":"ubuntu-latest","pytest-schedule":"load"}]'
+
+  scheduling:
+    uses: ./.github/workflows/ci-platform.yml
+    with:
+      environments: >-
+        [{"platform":"linux-x86_64","runner":"ubuntu-latest","label":"load, two-test batches","pytest-schedule":"small-chunks"},
+         {"platform":"linux-x86_64","runner":"ubuntu-latest","label":"worksteal","pytest-schedule":"worksteal"}]
+
+  sparse-isolation:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            cc: gcc-15
+          - runner: ubuntu-24.04
+            cc: gcc-13
+    env:
+      CC: ${{ matrix.cc }}
+      SCALY_BUILD_SOLVERS: skip
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+      - run: uv sync --frozen
+      - name: Run the three banded cases with an empty cache
+        run: |
+          lscpu | awk '/^(CPU\(s\):|Model name:|Hypervisor vendor:)/'
+          "$CC" --version
+          uv run python --version
+          uv run scaly_toolchain
+          export SCALY_CACHE_DIR="$(mktemp -d "$RUNNER_TEMP/scaly-cold-XXXXXX")"
+          export SCALY_CI_TIMING="$RUNNER_TEMP/scaly-pytest-profile"
+          mkdir -p "$SCALY_CI_TIMING"
+          export PYTHONPATH="$GITHUB_WORKSPACE/.github/scripts"
+          uv run pytest -q -p ci_worker_timing --durations=3 --vector-width=4 tests/linalg/test_sparse.py::test_factors_and_solves_match_scipy -k banded
+      - name: Report worker timings
+        if: ${{ !cancelled() }}
+        run: uv run python .github/scripts/ci_worker_timing.py "$RUNNER_TEMP/scaly-pytest-profile" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: banded-${{ matrix.cc }}
+          path: ${{ runner.temp }}/scaly-pytest-profile
+          retention-days: 7
 
   smoke:
     uses: ./.github/workflows/ci-platform.yml
