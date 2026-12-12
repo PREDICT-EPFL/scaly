@@ -43,7 +43,10 @@ def test_static_scatters_too_large_to_tabulate_push_their_sources(monkeypatch, i
   """Targets too many to tabulate take each source to its place in order, as NumPy does."""
   import sys
 
+  from scipy import sparse
+
   from scaly.ir.expr import _scatter_zero
+  from scaly.ir.types import CanonicalPattern
 
   monkeypatch.setattr(sys.modules["scaly.passes.range.rangeify"], "_TABULATE_LIMIT", 4)
   x, base = sc.sym("push_x", 4), sc.sym("push_base", (3, 4))
@@ -61,6 +64,10 @@ def test_static_scatters_too_large_to_tabulate_push_their_sources(monkeypatch, i
   got = fn(values, initial)
   np.testing.assert_array_equal(got[0], (expected + other).reshape(3, 4))
   np.testing.assert_array_equal(got[1], replaced.reshape(3, 4))
+
+  pattern = CanonicalPattern((1, 3), (0, 0, 0), (0, 1, 2))
+  spread = sc.function(sc.arg("x", sc.TensorType((1, 3), pattern=pattern)), name="push_sparse")(lambda x: _scatter_zero(x, [0, 4, 8], (3, 1, 3)))
+  np.testing.assert_array_equal(sparse.coo_array(spread(sparse.csc_array([[1.5, -2.0, 3.0]]))).toarray(), np.diag([1.5, -2.0, 3.0]).reshape(3, 1, 3))
 
 
 # One entry per matmul loop shape: the serial dot, a blocked mat@vec (two four-row blocks, a block plus

@@ -768,8 +768,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         explicit = explicit_store or has_unroll(value) or has_unroll(position)
         budget = new_budget()
         sparse_axes = any(isinstance(domain_of(r), (Compressed, SparseSlot)) for r in loops)
-        # Writing out a table known at compile time computes nothing, so it need not wait for a small graph.
-        constants = static(value) and static(position) and not is_const(value)
+        # Writing out a small table known at compile time computes nothing, so it need not wait for a small graph.
+        constants = static(value) and static(position) and not is_const(value) and _store_cost(position, value, loops) <= target.unroll_budget
         candidate = (
           enabled
           and (forced or sparse_axes or constants or small and (g.sparse or scalar.indexed or small_carry))

@@ -139,7 +139,7 @@ def test_sparse_reductions_keep_loaded_bounds_and_linear_tables(kind):
   lower_function(f, observe=observed.__setitem__)
   nodes = list(walk_program(observed["lowered"]))
   if kind == "add":
-    assert executed(observed["lowered"])[ProgramOp.ADD] == pattern.nnz
+    assert executed(observed["lowered"])[ProgramOp.ADD] == pattern.nnz - len(set(rows))
   else:
     assert any(node.op == ProgramOp.RANGE and any(bound.op == ProgramOp.LOAD for bound in node.args[:2]) for node in nodes)
   tables = [node for node in nodes if node.op == ProgramOp.BUFFER and "values" in node.attrs]

@@ -94,8 +94,8 @@ def test_chain_hessian_assembly_forms_no_dense_buffer(tmp_path: Path) -> None:
 def test_chain_m9_hessian_stage_reaches_the_october_operation_count(tmp_path: Path) -> None:
   # #427's gate: at most about 47,000 operations per stage and 1.65 MB of C with default budgets,
   # where 58,541 and 2.32 MB came from stage-independent terminal entries keeping the stage whole.
-  # Range IR does 47,833: 816 of them start a Hessian entry's sum at +0.0, so that a negative zero
-  # comes out positive where the stage's scatters repeat a place.
+  # Range IR does 47,017, against 46,736 for the October lowering: 540 more additions, 226 fewer
+  # multiplications and 33 fewer divisions.
   built = _build(tmp_path, "chain", 9)
-  assert built["dispatch_arithmetic"] <= 48_000
+  assert built["dispatch_arithmetic"] <= 47_100
   assert built["source_bytes"] <= 1_650_000

@@ -190,7 +190,7 @@ def runtime_scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads,
     initialized = store(dest, initial, old, (initial,))
     updated = store(initialized, at, value, ordered)
     result = scatter_add(initialized, updated, combine=node.attrs["combine"], mode=mode, in_place=node in self.links)
-    return index(result, self.position(node, coords))
+    return index(result, flat(coords, node.shape))
 
   return reads, build
 

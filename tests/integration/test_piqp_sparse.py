@@ -331,8 +331,9 @@ def test_maros_meszaros_follows_piqp(name):
   that agree there but stall on a different number of steps share the status only: QRECIPE takes 19
   iterations in both on x86-64, four and two of them without progress, and the generated solver takes
   19 there and 20 on linux-arm64. A reference that reaches the iteration limit marks the problem
-  sensitive too: on linux-arm64, where GCC fuses multiplies and adds, both systems stall on QBEACONF
-  at 250 iterations, and its full system solves in 17 once that fusion is off. On sensitive problems
+  sensitive too, and the generated solver must then solve it or reach the limit as well: on
+  linux-arm64, where GCC fuses multiplies and adds, both systems stall on QBEACONF at 250
+  iterations, and its full system solves in 17 once that fusion is off. On sensitive problems
   the objectives must agree when both solvers solve. Several problems are linear programs whose
   optimum is not unique, so the solutions may differ where the objectives agree.
   """
@@ -340,7 +341,9 @@ def test_maros_meszaros_follows_piqp(name):
   ours = solve(problem, Settings(), name=f"piqp_sparse_{name.lower()}")
   ref = reference.solve(**problem)
   full = reference.solve(**problem, kkt_solver=reference.SPARSE_LDLT)
-  if (full.status, full.info["iter"]) == (ref.status, ref.info["iter"]) and ref.status != Status.MAX_ITER_REACHED:
+  if ref.status == Status.MAX_ITER_REACHED:
+    assert ours.status in (Status.SOLVED, Status.MAX_ITER_REACHED)
+  elif (full.status, full.info["iter"]) == (ref.status, ref.info["iter"]):
     assert ours.status == ref.status
     if all(full.info[key] == ref.info[key] for key in ("no_primal_update", "no_dual_update")):
       assert ours.info["iter"] == ref.info["iter"]
