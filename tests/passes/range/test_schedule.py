@@ -29,6 +29,32 @@ def _lowered(fn, *, vector_width=1):
   return main_proc(seen["lowered"])
 
 
+def test_scheduling_reads_a_value_once_across_the_stores_that_share_it(monkeypatch: pytest.MonkeyPatch) -> None:
+  from importlib import import_module
+
+  from scaly.ir import range as r
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+
+  schedule_pass = import_module("scaly.passes.range.schedule")
+  visits = 0
+  sort = schedule_pass.toposort
+
+  def counted(*args, **kwargs):
+    nonlocal visits
+    nodes = sort(*args, **kwargs)
+    visits += len(nodes)
+    return nodes
+
+  monkeypatch.setattr(schedule_pass, "toposort", counted)
+  source, result = r.param("x", 1, dtypes.float64, "input"), r.param("y", 40, dtypes.float64, "output")
+  value = r.index(source, r.const(0))
+  for _ in range(200):
+    value = r.alu(ProgramOp.SIN, value)
+  stores = tuple(r.store(result, r.const(i), value, ()) for i in range(40))
+  schedule(r.RangeGraph((source,), (result,), stores), ScheduleTarget(vector_width=4), names=NameScope(("x", "y")))
+  assert visits <= 8 * len(sort(stores))
+
+
 def test_a_dot_inside_a_reduction_runs_once_per_point(isolated_cache):
   rows, cols, inner, terms = 3, 7, 11, 17
 
@@ -407,6 +433,22 @@ def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes)
   values, actual = np.arange(35.0).reshape(5, 7), np.empty((5, 7))
   _run_raw(program, tmp_path, [values], [actual])
   np.testing.assert_allclose(actual, np.sin(data)[:, None] * values, rtol=1e-14, atol=1e-14)
+
+
+def test_a_store_without_loops_computes_outer_invariant_work_once():
+  from scaly.ir import range as r
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+
+  dtype = sc.dtypes.float64
+  x, v, y = r.param("x", 30, dtype, "input"), r.param("v", 6, dtype, "input"), r.param("y", 1, dtype, "output")
+  i, j = r.range_(0, r.Dense(5)), r.range_(1, r.Dense(6))
+  term = r.alu(ProgramOp.MUL, r.index(x, i * 6 + j), r.alu(ProgramOp.SIN, r.index(v, j)))
+  root = r.store(y, r.const(0), r.reduce("add", term, (i, j)), ())
+  graph = r.RangeGraph((x, v), (y,), (root,), auto_scalarize=False)
+  nodes = r.toposort(schedule(graph, ScheduleTarget(vector_width=1), names=NameScope(("x", "v", "y"))).stores)
+  # sin(v[j]) fills a buffer once per j before the sum instead of running once per (i, j) inside it.
+  (sin,) = [n for n in nodes if n.op == ProgramOp.SIN]
+  assert [n.op for n in nodes if sin in n.args] == [r.RangeOp.STORE]
 
 
 def test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body(tmp_path):

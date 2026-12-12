@@ -48,7 +48,7 @@ from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .in_place import range_index_batches
 from .scalarize import enters_loop
 from .schedule import lane_eligible
-from .symbolic import bounds, box_of, combine, is_table, linear, ranges, simplify, static, stride, substitute, tabulate, values
+from .symbolic import bounds, box_of, combine, is_table, linear, ranges, scalar_args, simplify, static, stride, substitute, tabulate, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _INDEX_ZERO = p.const_int(0)
@@ -72,9 +72,10 @@ def bufferize(
   *,
   lanes: LaneBuilder,
   fold_reorders: Callable[[str], bool] | None = None,
+  scheduled: set[ProgramNode] | None = None,
 ) -> list[ProgramNode]:
   """The statements that run ``stores`` and every store they read, given the parameter ``buffers`` by name."""
-  return _Bufferize(names, buffers, lanes=lanes).run(_Sharing(_forward_product_outputs(stores)), fold_reorders=fold_reorders)
+  return _Bufferize(names, buffers, lanes=lanes, scheduled=scheduled).run(_Sharing(_forward_product_outputs(stores)), fold_reorders=fold_reorders)
 
 
 def _forward_product_outputs(stores: Sequence[RangeNode]) -> Sequence[RangeNode]:
@@ -143,12 +144,24 @@ def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
 
 
 class _Bufferize:
-  def __init__(self, names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder, lane_mode: bool = False) -> None:
+  def __init__(
+    self,
+    names: NameScope,
+    buffers: dict[str, ProgramNode],
+    *,
+    lanes: LaneBuilder,
+    lane_mode: bool = False,
+    scheduled: set[ProgramNode] | None = None,
+    in_lanes: bool = False,
+  ) -> None:
     self.names, self.buffers = names, dict(buffers)
     self.lanes = lanes
     self.active: RangeNode | None = None
     self.lane_mode = lane_mode
     self.scalars = ScalarNameAllocator(names)
+    self.scheduled = set() if scheduled is None else scheduled
+    self.widened: dict[ProgramNode, bool] = {}
+    self.in_lanes = in_lanes  # everything lowered here runs inside a loop with SIMD lanes
     self.top = _Scope(frozenset(), [], ChainMap())
     self.tables: dict[RangeNode, ProgramNode] = {}
     self.vars: dict[RangeNode, str] = {}
@@ -187,7 +200,13 @@ class _Bufferize:
         else:
           self.control(node)
         self.done.add(node)
-    return self.share(self.top.statements)
+    return self.share(self.top.statements, lanes=self.in_lanes)
+
+  def contains_lanes(self, stmt: ProgramNode) -> bool:
+    """Whether ``stmt`` runs a widened range anywhere inside it."""
+    for node in toposort((stmt,), done=self.widened):
+      self.widened[node] = node.op == ProgramOp.RANGE and "vector_width" in node.attrs or any(self.widened[a] for a in node.args)
+    return self.widened[stmt]
 
   def share_outputs(self, stores: Sequence[RangeNode], loops: Sequence[RangeNode]) -> bool:
     """Lower agreeing output stores in one nest when they share a calculation and write independent buffers."""
@@ -220,15 +239,19 @@ class _Bufferize:
     self.nest(loops, [self.top], write)
     return True
 
-  def share(self, statements: Sequence[ProgramNode], *, scoped: bool = False) -> list[ProgramNode]:
+  def share(self, statements: Sequence[ProgramNode], *, scoped: bool = False, lanes: bool = False) -> list[ProgramNode]:
     """Name the values shared by each run of consecutive stores, each declared before the first statement that reads it.
 
-    ``scoped`` says that no statement outside ``statements`` touches the buffers they declare.
+    ``scoped`` says that no statement outside ``statements`` touches the buffers they declare, and ``lanes`` that they run in SIMD lanes or in a loop around them.
     """
     result: list[ProgramNode] = []
     stores: list[ProgramNode] = []
     local = {s.attrs["name"] for s in statements if s.op == ProgramOp.BUFFER} if scoped else set()
-    touches = Counter(b for s in statements for b in _touched(s)) if local else Counter()
+    touched: dict[ProgramNode, frozenset[str]] = {}
+    loads: dict[ProgramNode, frozenset[str]] = {}
+    if local:
+      _collect_program_buffers(statements, touched)
+    touches = Counter(b for s in statements for b in touched.get(s, ()))
     unread: set[str] = set()
 
     def flush() -> None:
@@ -238,32 +261,50 @@ class _Bufferize:
       # earlier stores of the run wrote its buffer, so reads on either side of a write stay apart.
       writes: Counter[str] = Counter()
       stored: dict[str, tuple[ProgramNode, ProgramNode]] = {}
+      versioned = False
+
+      def version(node: ProgramNode) -> ProgramNode:
+        nonlocal versioned
+        versioned = True
+        return _version(node, writes[node.args[0].attrs["buffer"]])
+
       tag = [
         Pattern(
           ProgramOp.LOAD, lambda n: stored.get(n.args[0].attrs["buffer"], (None,))[0] == n.args[0], lambda n: stored[n.args[0].attrs["buffer"]][1]
         ),
-        Pattern(ProgramOp.LOAD, lambda n: writes[n.args[0].attrs["buffer"]] > 0, lambda n: _version(n, writes[n.args[0].attrs["buffer"]])),
+        Pattern(ProgramOp.LOAD, lambda n: writes[n.args[0].attrs["buffer"]] > 0, version),
       ]
+
+      def tagged(root: ProgramNode) -> ProgramNode:
+        if writes and not writes.keys().isdisjoint(loads[root]):
+          return rewrite(root, tag, rebuild=rebuild_program, fixpoint=False)
+        return root
+
+      if len(stores) > 1:
+        _collect_program_buffers((a for s in stores for a in (s.args[0].args[0], s.args[1])), loads, loads_only=True)
       roots = []
       for s in stores:
-        index, value = (rewrite(a, tag, rebuild=rebuild_program, fixpoint=False) for a in (s.args[0].args[0], s.args[1]))
+        index, value = tagged(s.args[0].args[0]), tagged(s.args[1])
         roots += [index, value]
         writes[buffer := s.args[0].attrs["buffer"]] += 1
         stored[buffer] = (ProgramNode(s.args[0].op, (index,), s.args[0].attrs, dtype=s.args[0].dtype), value)
       # A buffer declared here that only this run touches, and that no load reads once forwarded, needs no stores.
       if local:
-        loaded = _loaded(roots)
-        ran = Counter(b for s in stores for b in _touched(s))
+        _collect_program_buffers(roots, loads, loads_only=True)
+        loaded = set().union(*(loads[root] for root in roots))
+        ran = Counter(b for s in stores for b in touched[s])
         unread.update(b for b in writes if b in local and b not in loaded and touches[b] == ran[b])
       kept = [at for at, s in enumerate(stores) if s.args[0].attrs["buffer"] not in unread]
       stores[:] = [stores[at] for at in kept]
-      declarations, values_ = schedule_values([r for at in kept for r in roots[2 * at : 2 * at + 2]], self.scalars)
+      declarations, values_ = schedule_values([r for at in kept for r in roots[2 * at : 2 * at + 2]], self.scalars, lanes=lanes or self.lane_mode)
       untag, memo = [Pattern(ProgramOp.LOAD, lambda n: "version" in n.attrs, lambda n: _version(n, None))], {}
 
       def untagged(node: ProgramNode) -> ProgramNode:
-        return rewrite(node, untag, rebuild=rebuild_program, fixpoint=False, memo=memo)
+        return rewrite(node, untag, rebuild=rebuild_program, fixpoint=False, memo=memo) if versioned else node
 
       declared = {d.attrs["target"]: untagged(d) for d in declarations}
+      if len(stores) > 1 and declared:
+        _collect_program_buffers(declared.values(), loads, loads_only=True)
       order = {name: at for at, name in enumerate(declared)}
       paired, last = False, None
       for at, s in enumerate(stores):
@@ -277,12 +318,14 @@ class _Bufferize:
               pending.append(declaration)
         needed.sort(key=lambda d: order[d.attrs["target"]])
         # Two stores to neighbouring elements stay next to each other, so that coalesce_stores can pair them.
-        paired = not paired and last is not None and _neighbours(last, view) and view.attrs["buffer"] not in _loaded(needed)
+        paired = not paired and last is not None and _neighbours(last, view) and not any(view.attrs["buffer"] in loads[d] for d in needed)
         if paired:
           result[-1:-1] = needed
         else:
           result.extend(needed)
         result.append(stmt)
+        self.scheduled.update(needed)
+        self.scheduled.add(stmt)
         last = view
       stores.clear()
 
@@ -294,7 +337,12 @@ class _Bufferize:
       else:
         flush()
         if stmt.op == ProgramOp.FOR:
-          stmt = ProgramNode(stmt.op, (stmt.args[0], *self.share(stmt.args[1:], scoped=scoped)), stmt.attrs, dtype=stmt.dtype)
+          stmt = ProgramNode(
+            stmt.op,
+            (stmt.args[0], *self.share(stmt.args[1:], scoped=scoped, lanes=lanes or self.contains_lanes(stmt))),
+            stmt.attrs,
+            dtype=stmt.dtype,
+          )
         result.append(stmt)
     flush()
     return [s for s in result if s.op != ProgramOp.BUFFER or not scoped or s.attrs["name"] not in unread and touches[s.attrs["name"]]]
@@ -480,7 +528,7 @@ class _Bufferize:
     assert count is not None
     dtype = next(n.dtype for n in p.walk_program(p.block(*body)) if n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating)
     owners = {buf.attrs["name"] for buf in (*local, *p.walk_program(p.block(*body))) if buf.op == ProgramOp.BUFFER and "values" not in buf.attrs}
-    shared = self.share([*local, *body], scoped=True)
+    shared = self.share([*local, *body], scoped=True, lanes=True)
     # A shared index names its value, so the lane layout must look through the name to see whether lanes differ.
     indices = {n.attrs["target"]: n.args[0] for n in p.walk_program(p.block(*shared)) if n.op == ProgramOp.ASSIGN and n.dtype.is_integer}
     named = [Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in indices, lambda n: indices[n.attrs["name"]])]
@@ -584,10 +632,24 @@ class _Bufferize:
     return graph.with_roots([rewritten[s] for s in graph.roots])
 
   def inline(
-    self, graph: RangeGraph, inputs: Sequence[ProgramNode], outputs: Sequence[ProgramNode], *, sharing: _Sharing | None = None, hoist: bool = False
+    self,
+    graph: RangeGraph,
+    inputs: Sequence[ProgramNode],
+    outputs: Sequence[ProgramNode],
+    *,
+    sharing: _Sharing | None = None,
+    hoist: bool = False,
+    in_lanes: bool = False,
   ) -> list[ProgramNode]:
     bindings = {buf.attrs["name"]: actual for buf, actual in zip((*graph.inputs, *graph.outputs), (*inputs, *outputs), strict=True)}
-    child = _Bufferize(self.names, {**self.buffers, **bindings}, lanes=self.lanes, lane_mode=self.lane_mode)
+    child = _Bufferize(
+      self.names,
+      {**self.buffers, **bindings},
+      lanes=self.lanes,
+      lane_mode=self.lane_mode,
+      scheduled=self.scheduled,
+      in_lanes=self.in_lanes or in_lanes,
+    )
     child.tables = self.tables
     child.done = set(self.done)
     child.called = set(self.called)
@@ -782,17 +844,18 @@ class _Bufferize:
       body.append(p.store(_view(step, p.const_int(0)), k))
       ins.append(step)
     ins += [_view(buf, _strided_index(k, start, stride)) for buf, start, stride in zip(tail[: len(starts)], starts, strides, strict=True)]
+    in_lanes = _has_lanes(graph) or cond is not None and _has_lanes(cond)
     if cond is not None:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
-      body += self.inline(cond, ins, flags)
+      body += self.inline(cond, ins, flags, in_lanes=in_lanes)
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
-    body += self.inline(graph, ins, outs, sharing=sharing)
+    body += self.inline(graph, ins, outs, sharing=sharing, in_lanes=in_lanes)
     body += self.epilogue(node, k, outs)
     local = self.top.statements[local_start:]
     outer_uses = {name for stmt in local if stmt.op != ProgramOp.BUFFER for name in _touched(stmt)}
     scratch = [buf for buf in local if buf.op == ProgramOp.BUFFER and buf.attrs["address_space"] == "private" and buf.attrs["name"] not in outer_uses]
     if scratch:
-      body = self.share([*scratch, *body], scoped=True)
+      body = self.share([*scratch, *body], scoped=True, lanes=self.in_lanes or in_lanes)
       discarded = set(scratch).difference(body)
       self.top.statements[local_start:] = [s for s in local if s not in discarded]
       body = [s for s in body if s.op != ProgramOp.BUFFER]
@@ -993,14 +1056,27 @@ class _Bufferize:
     scopes[-1].statements.append(p.assign(name, self.lower(start, scopes), node.dtype, declare=True))
 
     def update(inner: list[_Scope]) -> None:
-      declarations, (term,) = schedule_values([self.lower(body, inner)], self.scalars)
-      assignment = p.assign(name, combine_reduction(acc, term, kind))
-      if self.active is not None or self.lane_mode:
+      lanes = self.active is not None or self.lane_mode
+      declarations, (value,) = schedule_values([combine_reduction(acc, self.lower(body, inner), kind)], self.scalars, lanes=lanes)
+      assignment = p.assign(name, value)
+      if lanes:
         assignment = ProgramNode(assignment.op, assignment.args, {**assignment.attrs, "ordered_reduction": True}, dtype=assignment.dtype)
       inner[-1].statements.extend([*declarations, assignment])
+      self.scheduled.update((*declarations, assignment))
 
     self.nest(loops, scopes, update)
     return acc
+
+
+def _has_lanes(graph: RangeGraph) -> bool:
+  """Whether lowering ``graph`` runs SIMD lanes anywhere, nested control bodies included."""
+  for node in toposort(graph.roots):
+    rng = node.attrs.get("range", node)  # a control node runs over its own range
+    if rng.op == RangeOp.RANGE and rng.attrs["axis_type"] == AxisType.VECTOR:
+      return True
+    if any(map(_has_lanes, (*(node.attrs[k] for k in ("body", "cond") if node.attrs.get(k) is not None), *node.attrs.get("branches", ())))):
+      return True
+  return False
 
 
 def _root(node: RangeNode) -> RangeNode:
@@ -1046,7 +1122,9 @@ class _Sharing:
     self.call_inputs: dict[RangeNode, RangeNode] = {}
 
     self.hoisted = toposort(hoisted)
-    self.body, self.fused = _fuse(toposort(stores, done=set(self.hoisted)), set(stores))
+    body = toposort(stores, done=set(self.hoisted))
+    reads = _Reads((*self.hoisted, *body))
+    self.body, self.fused = _fuse(body, set(stores), reads)
     # Each fused store and the call results it reads from per-stage scratch.
     self.fused_into = {f.original: slots for slots, group in self.fused.values() for f in group}
     order = (*self.hoisted, *self.body)
@@ -1071,9 +1149,9 @@ class _Sharing:
           self.birth[stmt] = time
           root = _root(dest)
           self.writes[root].append(_Access(time, stmt, at))
-          for n in toposort(stmt.args[1:], _operands_with_reductions):
-            if n.op == RangeOp.INDEX and not is_table(n.args[0]) and n.args[0] not in scratch:
-              source, position = n.args
+          for read in reads(stmt.args[1:]):
+            source, position = read.args
+            if source not in scratch:
               self.reads[_root(source)].append((source, _Access(time, stmt, position)))
           if value.op == RangeOp.INDEX and (node.op != RangeOp.SCATTER_ADD or stmt is node.args[0]):
             source, position = value.args
@@ -1415,7 +1493,9 @@ def _stage(stmt: RangeNode, results: dict[RangeNode, int], length_: int) -> Rang
   return None
 
 
-def _fuse(order: list[RangeNode], roots: set[RangeNode]) -> tuple[list[RangeNode], dict[str, tuple[frozenset[RangeNode], list[_Fused]]]]:
+def _fuse(
+  order: list[RangeNode], roots: set[RangeNode], reads: _Reads
+) -> tuple[list[RangeNode], dict[str, tuple[frozenset[RangeNode], list[_Fused]]]]:
   """Run the stores that read a mapped call's results one stage at a time inside the call's loop.
 
   A result read only by such stores then needs one stage of scratch, not a buffer over every stage,
@@ -1434,18 +1514,20 @@ def _fuse(order: list[RangeNode], roots: set[RangeNode]) -> tuple[list[RangeNode
       results[n.attrs["invocation"]].append(n)
     elif n.op in _STATEMENTS:
       statements.append(n)
+  if not any(node.op == RangeOp.CALL and node.attrs["kind"] == "loop" for node in statements):
+    return order, {}
   readers: dict[RangeNode, set[RangeNode]] = defaultdict(set)
   barred = set(roots)
   for stmt in statements:
     if stmt.op == RangeOp.STORE:
       barred.add(stmt.args[0])
-      for n in _tree(stmt):
-        if n.op == RangeOp.INDEX:
-          readers[n.args[0]].add(stmt)
+      for n in reads(stmt.args[1:3]):
+        readers[n.args[0]].add(stmt)
     else:
       barred.update(stmt.args)
       for region in stmt.args if stmt.op in _COMPOUND else ():
-        barred.update((region.args[0], *(n.args[0] for n in _tree(region) if n.op == RangeOp.INDEX)))
+        barred.add(region.args[0])
+        barred.update(n.args[0] for n in reads(region.args[1:3]))
   fused: dict[str, tuple[frozenset[RangeNode], list[_Fused]]] = {}
   moved: set[RangeNode] = set()
   for call in list(statements):
@@ -1574,8 +1656,41 @@ def _elementwise(stmt: RangeNode, same_position: bool) -> bool:
   return True
 
 
-def _operands_with_reductions(node: RangeNode) -> tuple[RangeNode, ...]:
-  return node.args[1:] if node.op == RangeOp.INDEX else node.args
+class _Reads:
+  """The buffer reads below scalar values.
+
+  A value with one reading operand stands for that operand, so a statement's reads take one walk of
+  the reads and the values that combine several, however many statements share them.
+  """
+
+  def __init__(self, order: Sequence[RangeNode]) -> None:
+    self.stand_in: dict[RangeNode, RangeNode] = {}
+    self.below: dict[RangeNode, tuple[RangeNode, ...]] = {}
+    for node in order:
+      if node.op in _STATEMENTS or not node.args:
+        continue
+      below = tuple(dict.fromkeys(self.stand_in[a] for a in scalar_args(node) if a in self.stand_in))
+      if _is_read(node) or len(below) > 1:
+        self.stand_in[node], self.below[node] = node, below
+      elif below:
+        self.stand_in[node] = below[0]
+
+  def __call__(self, values: Iterable[RangeNode]) -> list[RangeNode]:
+    """The distinct reads below ``values``."""
+    found, seen = [], set()
+    pending = [self.stand_in[v] for v in values if v in self.stand_in]
+    while pending:
+      node = pending.pop()
+      if node not in seen:
+        seen.add(node)
+        if _is_read(node):
+          found.append(node)
+        pending.extend(self.below[node])
+    return found
+
+
+def _is_read(node: RangeNode) -> bool:
+  return node.op == RangeOp.INDEX and not is_table(node.args[0])
 
 
 def _kind(root: RangeNode) -> str:
@@ -1669,9 +1784,18 @@ def _neighbours(first: ProgramNode, second: ProgramNode) -> bool:
   return first.attrs["buffer"] == second.attrs["buffer"] and a.op == b.op == ProgramOp.CONST_INT and b.attrs["value"] == a.attrs["value"] + 1
 
 
-def _loaded(statements: Sequence[ProgramNode]) -> set[str]:
-  """The buffers ``statements`` load."""
-  return {n.args[0].attrs["buffer"] for s in statements for n in p.walk_program(s) if n.op == ProgramOp.LOAD}
+def _collect_program_buffers(roots: Iterable[ProgramNode], found: dict[ProgramNode, frozenset[str]], *, loads_only: bool = False) -> None:
+  """Remember the buffers used by each shared subexpression."""
+  for node in toposort(roots, done=found):
+    names = frozenset().union(*(found[arg] for arg in node.args))
+    if loads_only:
+      if node.op == ProgramOp.LOAD:
+        names |= {node.args[0].attrs["buffer"]}
+    elif node.op == ProgramOp.VIEW:
+      names |= {node.attrs["buffer"]}
+    elif node.op == ProgramOp.CALL:
+      names = names.union(arg.attrs["name"] for arg in node.args if arg.op == ProgramOp.BUFFER)
+    found[node] = names
 
 
 def _touched(statement: ProgramNode) -> set[str]:

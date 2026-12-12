@@ -52,8 +52,10 @@ class ScalarNameAllocator:
 def schedule_values(
   roots: Sequence[ProgramNode],
   names: ScalarNameAllocator,
+  *,
+  lanes: bool = True,
 ) -> tuple[list[ProgramNode], tuple[ProgramNode, ...]]:
-  """Name shared and deep work, leaving cheap two-use products at their uses."""
+  """Name shared and deep work. In ``lanes`` code a product of two locals or constants used twice stays at both uses."""
   order: list[ProgramNode] = []
   seen: set[ProgramNode] = set()
   pending = [(root, False) for root in reversed(roots)]
@@ -79,7 +81,7 @@ def schedule_values(
     d = 1 + max((depth[arg] for arg in node.args), default=0)
     can_name = node.op in p.SCALAR_OPS - {*CONSTANTS, ProgramOp.VAR}
     local_product = (
-      node.op == ProgramOp.MUL and node.dtype.is_floating and uses[node] == 2 and all(arg.op in {*CONSTANTS, ProgramOp.VAR} for arg in args)
+      lanes and node.op == ProgramOp.MUL and node.dtype.is_floating and uses[node] == 2 and all(arg.op in {*CONSTANTS, ProgramOp.VAR} for arg in args)
     )
     if can_name and ((uses[node] > 1 and not local_product) or d >= MAX_SCALAR_DEPTH):
       name = names.fresh()

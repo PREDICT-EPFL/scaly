@@ -96,6 +96,24 @@ def test_program_rejects_duplicate_procedure_names() -> None:
     verify_program(p.program([p.proc("same", [], []), p.proc("same", [], [])]))
 
 
+@pytest.mark.parametrize("where", ["param", "body", "exit"])
+def test_malformed_nodes_fail_their_rule_before_any_structural_check(where) -> None:
+  bare = ProgramNode(ProgramOp.BUFFER, dtype=dtypes.float64)
+  if where == "exit":
+    carried = p.range_("i", 0, 3, carried=True)
+    nameless = ProgramNode(ProgramOp.RANGE, carried.args, {"kind": RangeKind.SERIAL, "carried": True}, dtype=dtypes.int64)
+    root = p.program([p.proc("f", [], [p.for_(nameless, [], exit_var=True)])])
+  else:
+    root = p.program([p.proc("f", [bare] if where == "param" else [], [] if where == "param" else [bare])])
+  with pytest.raises(VerifyError, match="failed rule"):
+    verify_program(root)
+
+
+def test_a_program_holds_only_procedures() -> None:
+  with pytest.raises(VerifyError, match="failed rule"):
+    verify_program(ProgramNode(ProgramOp.PROGRAM, (p.const_int(1),), dtype=dtypes.float64))
+
+
 def test_every_observed_program_stage_verifies() -> None:
   import scaly as sc
   from scaly.passes.range import lower_function

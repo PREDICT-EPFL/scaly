@@ -69,6 +69,15 @@ class _OverBudget(_Dynamic):
   pass
 
 
+@dataclass(frozen=True, slots=True)
+class _ScalarFacts:
+  reads: frozenset[RangeNode]
+  indexed: bool
+  reduces: bool
+  unroll: bool
+  masked: bool
+
+
 @dataclass
 class _Budget:
   remaining: int | None
@@ -92,7 +101,7 @@ class _Budget:
         raise _OverBudget
 
   def spend(self, value: RangeNode) -> None:
-    if self.remaining is None:
+    if self.remaining is None or value in self:
       return
     for n in toposort((value,), lambda n: () if n.op == RangeOp.INDEX else n.args, self):
       self.seen.add(n)
@@ -163,7 +172,7 @@ class _Evaluator:
     self.controls: dict[str, dict[int, _Buffer]] = {}
     self.store_buffer, self.has_unroll = store_buffer, has_unroll
     self.simplified = {} if simplified is None else simplified
-    self.scalars: dict[RangeNode, RangeNode] = {}
+    self.scalars: dict[bool | None, dict[RangeNode, RangeNode]] = {None: {}, False: {}, True: {}}
     self.checked: set[RangeGraph] = set()
 
   def integer(self, node: RangeNode, env: dict[RangeNode, RangeNode]) -> int:
@@ -230,7 +239,7 @@ class _Evaluator:
   def value(self, node: RangeNode, env: dict[RangeNode, RangeNode], auto: bool | None = None) -> RangeNode:
     # None requires static axes. A Boolean permits rolled axes and controls automatic expansion.
     keep_ranges = auto is not None
-    memo = dict(env) if env or keep_ranges else self.scalars
+    memo = dict(env) if env else self.scalars[auto]
     pending = [node]
     while pending:
       n = pending[-1]
@@ -602,9 +611,28 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     simplify_memo: dict[RangeNode, RangeNode] = {}
     contraction_values: set[RangeNode] = set()
     explicit_axes = any(n.op == RangeOp.RANGE and n.attrs["axis_type"] == AxisType.UNROLL for n in nodes)
+    scan_index = g.inputs[0] if indexed_scan else None
+    scalars: dict[RangeNode, _ScalarFacts] = {}
+
+    def facts(value: RangeNode) -> _ScalarFacts:
+      if value not in scalars:
+        for node in toposort((value,), scalar_args, done=scalars):
+          children = [scalars[arg] for arg in scalar_args(node)]
+          reads = frozenset().union(*(a.reads for a in children))
+          if node.op == RangeOp.INDEX:
+            reads |= {node.args[0]}
+          scalars[node] = _ScalarFacts(
+            reads,
+            (node.op == ProgramOp.SELECT and static(node.args[0]) or node.op == RangeOp.INDEX and is_table(node.args[0]))
+            or any(a.indexed for a in children),
+            node.op == RangeOp.REDUCE or any(a.reduces for a in children),
+            (node.op == RangeOp.RANGE and node.attrs["axis_type"] == AxisType.UNROLL) or any(a.unroll for a in children),
+            (scan_index is not None and node.op == ProgramOp.SELECT and scan_index in children[0].reads) or any(a.masked for a in children),
+          )
+      return scalars[value]
 
     def has_unroll(value: RangeNode) -> bool:
-      return explicit_axes and any(n.op == RangeOp.RANGE and n.attrs["axis_type"] == AxisType.UNROLL for n in toposort((value,), scalar_args))
+      return explicit_axes and facts(value).unroll
 
     def read(source: RangeNode, at: int) -> RangeNode:
       original = source
@@ -733,35 +761,33 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
             ),
           )
           result = RangeNode(node.op, args, attrs, dtype=node.dtype)
-      elif node.op == RangeOp.STORE:
+      elif node.op == RangeOp.STORE and (explicit_axes or enabled or allowed and known):
         dest, position, value, *loops = result.args
-        scalar = toposort((value,), scalar_args)
-        reads = [n.args[0] for n in scalar if n.op == RangeOp.INDEX]
+        scalar = facts(value)
         explicit_store = any(r.attrs["axis_type"] == AxisType.UNROLL for r in loops)
         explicit = explicit_store or has_unroll(value) or has_unroll(position)
         budget = new_budget()
-        indexed = any(n.op == ProgramOp.SELECT and static(n.args[0]) or n.op == RangeOp.INDEX and is_table(n.args[0]) for n in scalar)
         sparse_axes = any(isinstance(domain_of(r), (Compressed, SparseSlot)) for r in loops)
         candidate = (
-          enabled and (forced or sparse_axes or small and (g.sparse or indexed or small_carry)) or allowed and any(s in known for s in reads)
+          enabled
+          and (forced or sparse_axes or small and (g.sparse or scalar.indexed or small_carry))
+          or allowed
+          and not known.keys().isdisjoint(scalar.reads)
         )
         # A product with constant zero factors can fit the budget after folding even when
         # executing the original nest would exceed it.
         foldable = enabled and not forced and not rolled and not in_branch and _foldable_product(value, loops, min(remaining, growth), work_left)
         passthrough = in_branch and value.op == RangeOp.INDEX and value.args[0] in g.inputs and value.args[1] is position
         # GCC 13 miscompiles unrolled stores masked by the scan index. See internal/notes/range_ir_merge_2026_12/.
-        masked_scan = indexed_scan and any(
-          n.op == RangeOp.INDEX and n.args[0] is g.inputs[0] for n in toposort((s.args[0] for s in scalar if s.op == ProgramOp.SELECT), scalar_args)
-        )
         auto = (
           (candidate or foldable)
-          and not masked_scan
+          and not scalar.masked
           and (forced or not passthrough)
           and node not in frozen
           and all(map(_can_expand, loops))
-          and (bool(loops) or any(n.op == RangeOp.REDUCE for n in scalar))
+          and (bool(loops) or scalar.reduces)
         )
-        auto = auto and (forced or not any(s.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP} for s in reads))
+        auto = auto and (forced or not any(s.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP} for s in scalar.reads))
         if auto and not forced and not foldable and _store_cost(position, value, loops) > remaining:
           auto, exhausted = False, exhausted or not explicit
         if auto or explicit:

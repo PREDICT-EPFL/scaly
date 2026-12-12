@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import weakref
-from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from .layout import SparseLayout
+from .match import toposort as toposort
 from .program import SCALAR_OPS, ProgramOp, _attrs_key
 from .types import DType, as_dtype, dtypes, frozen
 
@@ -172,7 +173,9 @@ class RangeGraph:
     return (*self.hoisted, *self.stores)
 
   def with_roots(self, roots: Sequence[RangeNode]) -> RangeGraph:
-    """Replace the roots, preserving the split between prologue and result stores."""
+    """Replace the roots, preserving the split between prologue and result stores; ``self`` when none changes."""
+    if len(roots) == len(self.roots) and all(a is b for a, b in zip(roots, self.roots)):
+      return self
     split = len(self.hoisted)
     return replace(self, hoisted=tuple(roots[:split]), stores=tuple(roots[split:]))
 
@@ -274,23 +277,3 @@ def domain_of(rng: RangeNode) -> RangeDomain:
 def length(domain: RangeDomain) -> int | None:
   """The static trip count, ``None`` for a ``Compressed`` range."""
   return domain.length if isinstance(domain, (Dense, Mapped, Carried)) else domain.layout.pattern.nnz if isinstance(domain, SparseSlot) else None
-
-
-def toposort(
-  roots: Iterable[RangeNode], below: Callable[[RangeNode], Iterable[RangeNode]] = lambda n: n.args, done: Container[RangeNode] = ()
-) -> list[RangeNode]:
-  """Every node reachable from ``roots`` through ``below`` and not in ``done``, each after the nodes below it."""
-  order: list[RangeNode] = []
-  seen: set[RangeNode] = set()
-  stack = [(root, False) for root in reversed(tuple(roots))]
-  while stack:
-    node, ready = stack.pop()
-    if node in seen or node in done:
-      continue
-    if ready:
-      seen.add(node)
-      order.append(node)
-      continue
-    stack.append((node, True))
-    stack.extend((arg, False) for arg in reversed(tuple(below(node))) if arg not in seen)
-  return order

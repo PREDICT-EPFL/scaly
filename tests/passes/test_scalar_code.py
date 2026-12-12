@@ -55,6 +55,22 @@ def test_final_preparation_bounds_values_indices_and_call_offsets() -> None:
   assert all(_depth(arg) <= MAX_SCALAR_DEPTH + 1 for stmt in _body(prepared) for arg in stmt.args)
 
 
+def test_final_preparation_reuses_bufferize_scheduling(monkeypatch: pytest.MonkeyPatch) -> None:
+  import scaly.passes.program.prepare_scalar as prepare_module
+
+  def unexpected(*args, **kwargs):
+    pytest.fail("final preparation rescheduled a bufferized statement")
+
+  monkeypatch.setattr(prepare_module, "schedule_values", unexpected)
+
+  @sc.function(sc.arg("x", sc.TensorType((5,), dtypes.float32)), name="scheduled_scalar")
+  def scheduled(x):
+    return (x.sin() + x).scalar()
+
+  body = _body(main_proc(lower_function(scheduled)))
+  assert sum(stmt.op == ProgramOp.STORE for stmt in body) == 5
+
+
 def test_final_preparation_preserves_range_frequency_and_loop_scope() -> None:
   x = p.buffer("x", dtypes.float64, (1,))
   n = p.buffer("n", dtypes.int64, (1,))

@@ -97,7 +97,6 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.passes.program.pack_masks": 6,
   "scaly.passes.program.hoist_reciprocals": 6,
   "scaly.passes.program.pack_workspace": 6,
-  "scaly.passes.program.name_products": 6,
   "scaly.passes.program.vector": 6,
   "scaly.passes.program.coalesce_stores": 6,
   "scaly.passes.program.prepare_scalar": 6,

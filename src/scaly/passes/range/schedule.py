@@ -184,8 +184,16 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       return split(moved, short_only=short_only)
     return n
 
+  below: dict[RangeNode, int] = {}  # bit 1: costly work below, bit 2: a reduction below
+
   def place_invariants(n: RangeNode) -> RangeNode:
-    if not any(map(_expensive, toposort(n.args[1:3], scalar_args))):
+    for a in toposort(n.args[1:3], scalar_args, done=below):
+      flags = (a.op == RangeOp.REDUCE) << 1 | _expensive(a)
+      for b in scalar_args(a):
+        flags |= below[b]
+      below[a] = flags
+    # Work moves out of a loop of the store or, in a store without loops, out of a reduction.
+    if not (below[n.args[1]] | below[n.args[2]]) & (1 if len(n.args) > 3 else 2):
       return n
     # Splitting a flat coordinate can expose invariance that range propagation could not see.
     dest, position, value, *loops = split(n).args
@@ -285,8 +293,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
 
   def contraction(n: RangeNode, active: bool) -> RangeNode:
     dest, position, value, *loops = n.args
-    product = _store_product(value)
-    if product is None or not loops or any(not isinstance(domain_of(r), Dense) for r in loops):
+    if not loops or any(not isinstance(domain_of(r), Dense) for r in loops) or (product := _store_product(value)) is None:
       return n
     reduction, operands = product
     k = reduction.args[2]
@@ -322,13 +329,22 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       value = substitute(value, {reduction: term})
     return RangeNode(n.op, (dest, position, value, *loops), attrs, dtype=n.dtype)
 
+  products: dict[RangeNode, tuple[RangeNode, ...]] = {}
+
+  def products_below(value: RangeNode) -> tuple[RangeNode, ...]:
+    """The reductions of a product below ``value``, in dependency order."""
+    for node in toposort((value,), scalar_args, done=products):
+      found = tuple(dict.fromkeys(p for a in scalar_args(node) for p in products[a]))
+      products[node] = (*found, node) if _product(node) is not None else found
+    return products[value]
+
   def stage_reads(n: RangeNode, input_strides: dict[RangeNode, int]) -> RangeNode:
     dest, position, body, *loops = n.args
     vectors = {r for r in loops if r.attrs["axis_type"] == AxisType.VECTOR}
     if target.vector_width == 1 or not (vectors or input_strides):
       return n
     staged = {}
-    for value in toposort((body,), scalar_args):
+    for value in products_below(body):
       operands = _product(value)
       if operands is None:
         continue
@@ -532,6 +548,8 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
     conflicts: dict[RangeNode, set[RangeNode]] = {}
     for n in stores:
       loops = set(n.args[3:])
+      if not loops:
+        continue
       for r in loops:
         conflicts.setdefault(r, set()).update(loops - {r})
       if not eligible(n.args[2]):

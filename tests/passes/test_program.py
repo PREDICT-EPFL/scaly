@@ -572,17 +572,84 @@ def test_joint_mapped_products_reuse_scalar_invariants_against_numpy():
   np.testing.assert_allclose(products((z, params)), expected, rtol=1e-13, atol=1e-13)
 
 
-def test_scalar_schedule_keeps_cheap_products_local_without_duplicating_loads():
+def test_scalar_schedule_names_a_product_used_twice_outside_lanes():
   from scaly.passes.program.scheduling import ScalarNameAllocator, schedule_values
 
   a, b = p.var("a", dtypes.float64), p.var("b", dtypes.float64)
   product = p.mul(a, b)
-  declarations, _ = schedule_values([p.add(product, a), p.sub(product, b)], ScalarNameAllocator({"a", "b"}))
+  roots = [p.add(product, a), p.sub(product, b)]
+  declarations, _ = schedule_values(roots, ScalarNameAllocator({"a", "b"}))
   assert not declarations
+  declarations, scheduled = schedule_values(roots, ScalarNameAllocator({"a", "b"}), lanes=False)
+  assert [d.args[0] for d in declarations] == [product]
+  assert product not in {n for root in scheduled for n in walk_program(root)}
   source = p.buffer("source", dtypes.float64, (2,))
   loaded_product = p.mul(p.load(p.view(source, [p.const_int(0)])), b)
   declarations, _ = schedule_values([p.add(loaded_product, a), p.sub(loaded_product, b)], ScalarNameAllocator({"a", "b", "source"}))
   assert declarations
+
+
+def _written(root, counted):
+  """How often the C writes a matching node: interned nodes repeat in the tree."""
+  count, stack = 0, [root]
+  while stack:
+    node = stack.pop()
+    count += counted(node)
+    stack.extend(node.args)
+  return count
+
+
+@pytest.mark.parametrize(("width", "products"), [(4, 2), (1, 1)])
+def test_lanes_keep_a_product_used_twice_and_scalar_loops_name_it(width, products):
+  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
+  def stage(x):
+    product = x[0] * x[1]
+    return sc.stack([product - x[0], product + x[1]])
+
+  @sc.function(sc.arg("xs", 32), outputs=sc.arg("ys"))
+  def horizon(xs):
+    return sc.vmap(stage, 16)(xs.reshape((16, 2))).ravel()
+
+  def written(node):
+    return _written(node, lambda n: n.op == ProgramOp.MUL and n.dtype.is_floating)
+
+  loops = [n for n in walk_program(lower_function(horizon, vector_width=width)) if n.op == ProgramOp.FOR]
+  assert loops and all(written(loop) == products for loop in loops if any(written(a) for a in loop.args[1:]))
+
+
+@pytest.mark.parametrize(("width", "products"), [(4, 2), (1, 1)])
+def test_a_loop_body_with_lanes_keeps_a_product_used_twice(width, products):
+  @sc.function(sc.group(sc.arg("x", 1000), sc.arg("s", 1)), outputs=sc.group(sc.arg("y", 1000), sc.arg("a", 1), sc.arg("b", 1)))
+  def scaled(inputs):
+    x, s = inputs
+
+    @sc.function()
+    def step(v, a, b):
+      tenfold = a * 10.0
+      return v * a, tenfold - b, tenfold + b
+
+    (v, a, b), _ = sc.scan(step, (x, s, s), length=5)
+    return v, a, b
+
+  def tenfold(n):
+    return n.op == ProgramOp.MUL and any(a.op == ProgramOp.CONST_FLOAT and a.attrs["value"] == 10.0 for a in n.args)
+
+  # The scalar update shares its loop with the lanes of ``v * a``, so the product stays at both uses there.
+  assert _written(lower_function(scaled, vector_width=width), tenfold) == products
+
+
+def test_a_scalar_reduction_names_a_term_it_writes_twice():
+  @sc.function(sc.arg("x", 40), outputs=sc.arg("y"))
+  def largest(x):
+    return x.abs().max()
+
+  @sc.function(sc.group(sc.arg("x", 6), sc.arg("y", 6)), outputs=sc.arg("z"))
+  def ratio(inputs):
+    x, y = inputs
+    return ((x * y - x) / (x * y + y)).sum().block()
+
+  assert _written(lower_function(largest, vector_width=1), lambda n: n.op == ProgramOp.ABS) == 1
+  assert _written(lower_function(ratio, vector_width=1), lambda n: n.op == ProgramOp.MUL and n.dtype.is_floating) == 1
 
 
 def test_auto_lanes_leave_tiny_structural_rows_to_the_c_compiler():

@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Set
+
 from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...utils.names import c_ident
 from .scheduling import ScalarNameAllocator, schedule_values
 
 
-def prepare_scalar_expressions(prog: ProgramNode) -> ProgramNode:
+def prepare_scalar_expressions(prog: ProgramNode, *, scheduled: Set[ProgramNode] = frozenset()) -> ProgramNode:
   """Insert local assignments that bound scalar depth without moving loads across statements."""
 
   def rewrite_body(body: tuple[ProgramNode, ...], names: ScalarNameAllocator) -> tuple[ProgramNode, ...]:
     out: list[ProgramNode] = []
     for stmt in body:
-      if stmt.op == ProgramOp.BUFFER:
+      if stmt in scheduled or stmt.op == ProgramOp.BUFFER:
         out.append(stmt)
         continue
       if stmt.op == ProgramOp.FOR:

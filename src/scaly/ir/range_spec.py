@@ -22,18 +22,25 @@ _LOOP_AXES = frozenset({AxisType.LOOP, AxisType.VECTOR, AxisType.UNROLL})
 _REDUCE_AXES = frozenset({AxisType.REDUCE, AxisType.VECTOR, AxisType.UNROLL})
 
 
-def verify_range(stores: RangeGraph | Iterable[RangeNode], spec: Spec | None = None, *, _checked: set[int] | None = None) -> None:
+def verify_range(
+  stores: RangeGraph | Iterable[RangeNode], spec: Spec | None = None, *, _checked: dict[tuple[int, Spec], RangeGraph] | None = None
+) -> None:
   """Topologically check ``stores`` against ``spec_range`` or ``spec``, then check roots and range scope.
 
   After ``scalarize``, ``spec_expanded`` also checks that no ``UNROLL`` range is left.
 
-  A nested graph is checked once, however many results of its call or loop read it.
+  A graph is checked once per spec in a lowering, however many passes or control results share it.
   """
   if spec is None:
     spec = spec_range
-  checked = set() if _checked is None else _checked
-  stores = stores.roots if isinstance(stores, RangeGraph) else tuple(stores)
-  order = toposort(stores)
+  checked = {} if _checked is None else _checked
+  if isinstance(stores, RangeGraph):
+    if (id(stores), spec) in checked:
+      return
+    graph, roots = stores, stores.roots
+  else:
+    graph, roots = None, tuple(stores)
+  order = toposort(roots)
   reduction_axes = {r for n in order if n.op == RangeOp.REDUCE for r in n.args[2:]}
   for node in order:
     if (
@@ -50,17 +57,16 @@ def verify_range(stores: RangeGraph | Iterable[RangeNode], spec: Spec | None = N
       rule, diag = result
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule {rule.description!r}: {diag}")
     if node.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP}:
-      for graph in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
-        if graph is not None and id(graph) not in checked:
-          checked.add(id(graph))
-          verify_range(graph, spec, _checked=checked)
+      for nested in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
+        if nested is not None and (id(nested), spec) not in checked:
+          verify_range(nested, spec, _checked=checked)
       if "range" in node.attrs:
         rng = node.attrs["range"]
         result = spec.check(rng)
         if result is not None:
           rule, diag = result
           raise VerifyError(f"verify_range: node op=range failed rule {rule.description!r}: {diag}")
-  for node in stores:
+  for node in roots:
     if node.op != RangeOp.STORE:
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'store-roots': root must be a STORE")
   buffers: dict[str, RangeNode] = {}
@@ -68,6 +74,9 @@ def verify_range(stores: RangeGraph | Iterable[RangeNode], spec: Spec | None = N
     if node.op == RangeOp.PARAM and buffers.setdefault(node.attrs["name"], node) is not node:
       raise VerifyError(f"verify_range: node op=param failed rule 'buffer-names': two buffers are named {node.attrs['name']!r}")
   _verify_scope(order)
+  if graph is not None:
+    # Keep the graph alive so a later pass cannot reuse its identity.
+    checked[id(graph), spec] = graph
 
 
 def _is_value(n: RangeNode) -> bool:

@@ -3823,6 +3823,7 @@ tests/ir/test_match.py::test_revisit_rejects_a_replacement_that_contains_the_rep
 tests/ir/test_match.py::test_revisit_walks_into_replacements_in_the_program_dialect
 tests/ir/test_match.py::test_shared_subgraph_is_rewritten_once_and_stays_shared
 tests/ir/test_program.py::test_a_constant_table_is_copied_all_the_way_down
+tests/ir/test_program.py::test_a_program_holds_only_procedures
 tests/ir/test_program.py::test_bit_select_builds_verifies_and_prints
 tests/ir/test_program.py::test_break_if_requires_a_boolean_scalar[value0]
 tests/ir/test_program.py::test_break_if_requires_a_boolean_scalar[value1]
@@ -3856,6 +3857,9 @@ tests/ir/test_program.py::test_interning_tells_attributes_apart_by_kind_and_bits
 tests/ir/test_program.py::test_invalid_scalar_assignment_rejected[attrs0-args0]
 tests/ir/test_program.py::test_invalid_scalar_assignment_rejected[attrs1-args1]
 tests/ir/test_program.py::test_invalid_scalar_assignment_rejected[attrs2-args2]
+tests/ir/test_program.py::test_malformed_nodes_fail_their_rule_before_any_structural_check[body]
+tests/ir/test_program.py::test_malformed_nodes_fail_their_rule_before_any_structural_check[exit]
+tests/ir/test_program.py::test_malformed_nodes_fail_their_rule_before_any_structural_check[param]
 tests/ir/test_program.py::test_nested_carried_breaks_and_blocks_verify
 tests/ir/test_program.py::test_node_holds_a_frozen_copy_of_its_attributes
 tests/ir/test_program.py::test_paired_store_rejects_non_double_values
@@ -3935,6 +3939,7 @@ tests/ir/test_range_spec.py::test_a_phase_spec_adds_its_own_rules
 tests/ir/test_range_spec.py::test_a_program_store_is_rejected_even_when_its_operands_match_a_range_store
 tests/ir/test_range_spec.py::test_carried_loop_rejects_vector_lanes[carried]
 tests/ir/test_range_spec.py::test_carried_loop_rejects_vector_lanes[vector]
+tests/ir/test_range_spec.py::test_lowering_checks_an_unchanged_graph_once_per_spec
 tests/ir/test_range_spec.py::test_lowering_verifies_the_stores_before_bufferizing
 tests/ir/test_range_spec.py::test_ordered_runtime_sum_rejects_vector_lanes
 tests/ir/test_range_spec.py::test_promoted_runtime_sum_accepts_vector_lanes
@@ -4544,6 +4549,8 @@ tests/passes/range/test_bufferize.py::test_shared_gather_from_earlier_carry_vers
 tests/passes/range/test_bufferize.py::test_shared_gather_from_earlier_carry_version[nested]
 tests/passes/range/test_bufferize.py::test_shared_gather_from_earlier_carry_version[runtime]
 tests/passes/range/test_bufferize.py::test_shared_gather_from_earlier_carry_version[static]
+tests/passes/range/test_bufferize.py::test_sharing_names_values_without_walking_each_store
+tests/passes/range/test_bufferize.py::test_sharing_reuses_read_discovery_across_stores
 tests/passes/range/test_bufferize.py::test_sparse_ldl_has_no_bulk_carry_copies[1]
 tests/passes/range/test_bufferize.py::test_sparse_ldl_has_no_bulk_carry_copies[4]
 tests/passes/range/test_bufferize.py::test_triangular_sweep_does_not_copy_its_carry_to_read_it
@@ -5118,6 +5125,7 @@ tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_b
 tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[dot-4]
 tests/passes/range/test_schedule.py::test_a_mapped_transposed_matvec_walks_contiguous_weight_rows
 tests/passes/range/test_schedule.py::test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body
+tests/passes/range/test_schedule.py::test_a_store_without_loops_computes_outer_invariant_work_once
 tests/passes/range/test_schedule.py::test_a_transposed_runtime_matvec_reduces_outside_its_lanes
 tests/passes/range/test_schedule.py::test_an_outer_table_read_is_computed_before_the_inner_range[1]
 tests/passes/range/test_schedule.py::test_an_outer_table_read_is_computed_before_the_inner_range[4]
@@ -5165,6 +5173,7 @@ tests/passes/range/test_schedule.py::test_matmul_defers_a_transpose_when_copying
 tests/passes/range/test_schedule.py::test_matmul_defers_a_transpose_when_copying_preserves_the_schedule[right]
 tests/passes/range/test_schedule.py::test_output_batch_selects_the_dot_when_reductions_share_an_axis
 tests/passes/range/test_schedule.py::test_reused_left_transpose_is_copied_to_make_the_reduction_contiguous
+tests/passes/range/test_schedule.py::test_scheduling_reads_a_value_once_across_the_stores_that_share_it
 tests/passes/range/test_schedule.py::test_stage_hessian_has_affine_vector_chunks[guarded]
 tests/passes/range/test_schedule.py::test_stage_hessian_has_affine_vector_chunks[plain]
 tests/passes/range/test_schedule.py::test_static_scatter_keeps_source_order[False-2]
@@ -5563,7 +5572,6 @@ tests/passes/test_arith.py::test_strict_float_folding_preserves_signed_zero[dtyp
 tests/passes/test_arith.py::test_strict_float_folding_preserves_signed_zero[dtype1]
 tests/passes/test_conditionals.py::test_each_pass_preserves_both_branches[coalesce_stores]
 tests/passes/test_conditionals.py::test_each_pass_preserves_both_branches[hoist_reciprocals]
-tests/passes/test_conditionals.py::test_each_pass_preserves_both_branches[name_products]
 tests/passes/test_conditionals.py::test_each_pass_preserves_both_branches[pack_masks]
 tests/passes/test_conditionals.py::test_each_pass_preserves_both_branches[pack_workspace]
 tests/passes/test_conditionals.py::test_each_pass_preserves_both_branches[prepare_scalar]
@@ -5627,13 +5635,6 @@ tests/passes/test_hoist_reciprocals.py::test_reassignment_anywhere_in_loop_block
 tests/passes/test_hoist_reciprocals.py::test_shared_reciprocal_precedes_loop
 tests/passes/test_hoist_reciprocals.py::test_transitive_definitions_and_index_offsets_are_resolved
 tests/passes/test_hoist_reciprocals.py::test_transitive_loop_varying_definition_is_not_invariant
-tests/passes/test_name_products.py::test_a_name_never_shadows_a_procedure_or_external_function
-tests/passes/test_name_products.py::test_a_product_a_statement_repeats_is_named
-tests/passes/test_name_products.py::test_a_product_two_statements_repeat_is_named_before_the_first
-tests/passes/test_name_products.py::test_a_product_used_once_is_left_alone
-tests/passes/test_name_products.py::test_a_serial_loop_names_its_products_inside_the_loop
-tests/passes/test_name_products.py::test_an_operand_assigned_between_two_uses_ends_the_group
-tests/passes/test_name_products.py::test_the_code_widening_produces_keeps_its_products
 tests/passes/test_pack_masks.py::test_empty_reverse_matches_numpy
 tests/passes/test_pack_masks.py::test_masks_with_the_same_lane_bits_share_one_bit_vector
 tests/passes/test_pack_masks.py::test_packed_mask_products_match_ieee_for_nonfinite_and_negative_values[1]
@@ -5650,6 +5651,9 @@ tests/passes/test_pack_masks.py::test_split_loop_matches_numpy_at_every_lane_wid
 tests/passes/test_pack_masks.py::test_split_loop_matches_numpy_at_every_lane_width[2]
 tests/passes/test_pack_masks.py::test_split_loop_matches_numpy_at_every_lane_width[4]
 tests/passes/test_pack_masks.py::test_split_loop_matches_numpy_at_every_lane_width[8]
+tests/passes/test_program.py::test_a_loop_body_with_lanes_keeps_a_product_used_twice[1-1]
+tests/passes/test_program.py::test_a_loop_body_with_lanes_keeps_a_product_used_twice[4-2]
+tests/passes/test_program.py::test_a_scalar_reduction_names_a_term_it_writes_twice
 tests/passes/test_program.py::test_auto_lanes_leave_tiny_structural_rows_to_the_c_compiler
 tests/passes/test_program.py::test_contiguous_slice_aliases_source
 tests/passes/test_program.py::test_deep_scalar_fold_lowers_renders_and_runs[3000]
@@ -5663,6 +5667,8 @@ tests/passes/test_program.py::test_hoist_moves_broadcast_argument_work_before_th
 tests/passes/test_program.py::test_hoist_names_each_invariant_position_set_of_one_callee
 tests/passes/test_program.py::test_hoist_recognizes_generated_pure_callees_in_nested_maps
 tests/passes/test_program.py::test_joint_mapped_products_reuse_scalar_invariants_against_numpy
+tests/passes/test_program.py::test_lanes_keep_a_product_used_twice_and_scalar_loops_name_it[1-1]
+tests/passes/test_program.py::test_lanes_keep_a_product_used_twice_and_scalar_loops_name_it[4-2]
 tests/passes/test_program.py::test_mapped_calls_keep_input_producer_closures_live_across_iterations
 tests/passes/test_program.py::test_mapped_workspace_reuses_temporaries_but_preserves_inputs_and_live_outputs[False]
 tests/passes/test_program.py::test_mapped_workspace_reuses_temporaries_but_preserves_inputs_and_live_outputs[True]
@@ -5670,7 +5676,7 @@ tests/passes/test_program.py::test_multi_buffer_write_keeps_previous_call_input_
 tests/passes/test_program.py::test_multi_buffer_write_keeps_previous_call_input_dependencies[names1]
 tests/passes/test_program.py::test_no_spill_when_temps_small
 tests/passes/test_program.py::test_procedure_pruning_keeps_entry_calls_in_order
-tests/passes/test_program.py::test_scalar_schedule_keeps_cheap_products_local_without_duplicating_loads
+tests/passes/test_program.py::test_scalar_schedule_names_a_product_used_twice_outside_lanes
 tests/passes/test_program.py::test_scatter_sum_combines_accumulate_loops[False]
 tests/passes/test_program.py::test_scatter_sum_combines_accumulate_loops[True]
 tests/passes/test_program.py::test_scatter_sum_combines_reshaped_scatters
@@ -5692,6 +5698,7 @@ tests/passes/test_scalar_code.py::test_final_preparation_bounds_values_indices_a
 tests/passes/test_scalar_code.py::test_final_preparation_normalizes_names_once_per_procedure
 tests/passes/test_scalar_code.py::test_final_preparation_preserves_range_frequency_and_loop_scope
 tests/passes/test_scalar_code.py::test_final_preparation_reserves_later_scalar_declarations
+tests/passes/test_scalar_code.py::test_final_preparation_reuses_bufferize_scheduling
 tests/passes/test_scalar_code.py::test_forward_over_reverse_folds_constant_seeds_and_matches_analytic_hessian
 tests/passes/test_scalar_code.py::test_hint_selects_callee_without_expanding_mapped_horizon[auto]
 tests/passes/test_scalar_code.py::test_hint_selects_callee_without_expanding_mapped_horizon[block]
@@ -6108,7 +6115,6 @@ tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.progr
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.coalesce_stores]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.fold_reorders]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.hoist_reciprocals]
-tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.name_products]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.pack_masks]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.pack_workspace]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.prepare_scalar]

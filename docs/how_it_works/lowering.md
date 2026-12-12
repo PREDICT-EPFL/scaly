@@ -553,9 +553,8 @@ what it computes. They run in the order of `PASS_PIPELINE` in
 | `pack_masks` | Stores the constant tables of zeros and ones that assemble a compressed Hessian as bits, and splits their loop so that it vectorizes |
 | `hoist_reciprocals` | With `reciprocal=True`, turns a division by a value that a loop does not change into a multiplication |
 | `pack_workspace` | Shares storage between temporaries whose lifetimes do not overlap |
-| `name_products` | Names a product of two locals or constants that several statements repeat |
 | `coalesce_stores` | Pairs stores to adjacent `float64` elements, the `prog.store_pair` lines above |
-| `prepare_scalar` | Splits deeply nested scalar expressions into bounded statements |
+| `prepare_scalar` | Bounds scalar expression depth in statements that still need scalar scheduling |
 
 Each pass returns a new program, and lowering verifies the result before
 rendering C.
