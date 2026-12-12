@@ -20,6 +20,7 @@ from scaly.codegen.abi import (
   buffer_structs,
   c_api_signature,
   c_ident,
+  header_macros_of,
   pointer_signature,
   sparse_layout_tables,
   wrapper_param_idents,
@@ -186,7 +187,8 @@ def _lower(
   backends = solver_backends_used(fun)
   symbol = c_ident(fun.name)
   reserved = (
-    *(f"{symbol}_{suffix}" for suffix in ("abi", "abi_with_options", "WORKSPACE_BYTES")),
+    *(f"{symbol}_{suffix}" for suffix in ("abi", "abi_with_options")),
+    *header_macros_of(fun),
     *(f"{c_ident(fn.name)}_{suffix}" for fn in solver_functions(fun) for suffix in ("solve", "stats", "set_options", "default_options")),
   )
   prepared, libraries = (timer or PassTimer()).run("solver_oracles", prepare_solver_calls, fun, recipe) if backends else (fun, libraries_of(fun))

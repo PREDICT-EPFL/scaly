@@ -187,7 +187,6 @@ def render_cpp_header(fun: ConcreteFunction, backends: tuple[str, ...], layout: 
     ),
     header=True,
   )
-  names.occupied.update((f"{symbol}_FRAME_BYTES", f"{symbol}_WORKSPACE_BYTES"))
   for ident, type_, leaf_layout in zip(
     (*inputs, *outputs), (*fun.input_tree.types, *fun.output_tree.types), (*fun.input_tree.layouts, *fun.output_tree.layouts), strict=True
   ):
