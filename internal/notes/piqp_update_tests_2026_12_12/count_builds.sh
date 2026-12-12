@@ -6,7 +6,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 cache="$(mktemp -d)"
 out="$here/$1.txt"
 {
-  echo "# $1 at $(git rev-parse --short HEAD), helper diff vs HEAD: $(git diff --stat HEAD -- tests/integration/test_piqp_sparse.py | tail -1)"
+  echo "# $1 at $(git rev-parse --short HEAD), helper blob $(git hash-object tests/integration/test_piqp_sparse.py | cut -c1-8)"
   SCALY_CACHE_DIR="$cache" SCALY_REQUIRE_SOLVERS=piqp uv run pytest -q --durations=3 \
     tests/integration/test_piqp_{dense,sparse,multistage}.py::test_update_follows_piqp 2>&1 | tail -8
   echo "## generated sources"

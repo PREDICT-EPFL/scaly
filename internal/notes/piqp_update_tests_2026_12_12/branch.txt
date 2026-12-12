@@ -1,4 +1,4 @@
-# branch at 5abb91ab, helper diff vs HEAD: 
+# branch: helper blob af10b02c (solve with the first solver), run on 95cbe399 before the rebase onto 22db2455
 ...                                                                      [100%]
 ============================= slowest 3 durations ==============================
 98.56s call     tests/integration/test_piqp_multistage.py::test_update_follows_piqp
