@@ -65,11 +65,13 @@ class Procedure:
 
 @dataclass(frozen=True)
 class Report:
-  """What ``inspect_function`` found for ``function`` at ``vector_width``. ``seconds`` holds each pass's time summed over every function lowered, then the
-  C rendering and the whole compilation. ``stages`` holds the IR after each stage, in order: the normalized function,
-  the stores of the function itself after each range pass, the program after bufferization and after each program
-  pass, and the C. ``procedures`` follow the program's order, the function's own procedure last. ``externs`` gives the
-  workspace bytes of each external function the program calls, a solver included."""
+  """What ``inspect_function`` found for ``function`` at ``vector_width``.
+
+  ``seconds`` holds each pass's time summed over every function lowered, then the C rendering and the whole
+  compilation. ``stages`` holds the IR after each stage, in order: the normalized function, the stores of the function
+  itself after each range pass, the program after bufferization and after each program pass, and the C.
+  ``procedures`` follow the program's order, the function's own procedure last. ``externs`` gives the workspace bytes
+  of each external function the program calls, including solvers."""
 
   function: str
   vector_width: VectorWidth
@@ -212,13 +214,13 @@ def _procedure(proc: ProgramNode, c_bytes: int, callees: Container[str]) -> Proc
         visit(stmt.args[1:], trips)
       else:
         counts["ops"] += count_ops(stmt)
-        values = stmt.args[1:] if stmt.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR) else ()
-        if values and all(v.op == ProgramOp.LOAD for v in values):
-          counts["copies"] += 1
-          counts["copied"] += trips * len(values)
-        elif values and all(v.op in (ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT) and v.attrs["value"] == 0 for v in values):
-          counts["zero_fills"] += 1
-          counts["zeroed"] += trips * len(values)
+        if stmt.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR):
+          copied = sum(v.op == ProgramOp.LOAD for v in stmt.args[1:])
+          zeroed = sum(v.op in (ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT) and v.attrs["value"] == 0 for v in stmt.args[1:])
+          counts["copies"] += copied > 0
+          counts["copied"] += trips * copied
+          counts["zero_fills"] += zeroed > 0
+          counts["zeroed"] += trips * zeroed
         elif stmt.op == ProgramOp.BUFFER and "workspace_offset" in stmt.attrs:
           step = WORKSPACE_ALIGNMENT // stmt.dtype.itemsize
           end = -(-(stmt.attrs["workspace_offset"] + prod(stmt.attrs["shape"])) // step) * step

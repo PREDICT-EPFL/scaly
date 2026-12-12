@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 import scaly as sc
@@ -13,6 +14,7 @@ _copied = sc.function(sc.arg("a", (7, 27)), name="copied")(lambda a: a[:, 9:18].
 _padded = sc.function(sc.arg("x", 4), name="padded")(lambda x: sc.pad(x.sin(), (0, 12)).block())
 _square = sc.function(sc.arg("x", (8, 8)), name="square")(lambda x: (lambda t: (t @ t).block())((x @ x).sin()))
 _paired = sc.function(sc.arg("x", 4), name="paired")(lambda x: sc.pad(x[1:3], (0, 2)).scalar())
+_masked = sc.function(sc.arg("x", 4), name="masked")(lambda x: (x * sc.const(np.array([1.0, 0.0, 1.0, 0.0]))).scalar())
 _spilled = sc.function(sc.arg("x", (3, 3)), name="spilled")(lambda x: ((x @ x).sin() @ (x @ x).sin()).block())
 _scratch = sc.extern(sc.CLibrary("scratch"), "scratch", inputs=(sc.arg("x", 2),), outputs=sc.arg("y", 2), workspace=9)
 _host = sc.function(sc.arg("x", 2), name="host")(lambda x: _scratch(x))
@@ -46,6 +48,7 @@ def test_a_diff_shows_what_a_pass_changed() -> None:
     (_copied, 1, {"ops": 0, "copies": 1, "copied": 63}),
     (_padded, 1, {"ops": 1, "zero_fills": 1, "zeroed": 12}),
     (_paired, 1, {"copies": 1, "copied": 2, "zero_fills": 1, "zeroed": 2}),
+    (_masked, 1, {"copies": 2, "copied": 2, "zero_fills": 2, "zeroed": 2}),
   ],
 )
 def test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops(fun, vector_width: VectorWidth, counts: dict[str, int]) -> None:
