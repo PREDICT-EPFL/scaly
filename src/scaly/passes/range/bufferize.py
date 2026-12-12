@@ -145,7 +145,14 @@ def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
 
 class _Bufferize:
   def __init__(
-    self, names: NameScope, buffers: dict[str, ProgramNode], *, lanes: LaneBuilder, lane_mode: bool = False, scheduled: set[ProgramNode] | None = None
+    self,
+    names: NameScope,
+    buffers: dict[str, ProgramNode],
+    *,
+    lanes: LaneBuilder,
+    lane_mode: bool = False,
+    scheduled: set[ProgramNode] | None = None,
+    in_lanes: bool = False,
   ) -> None:
     self.names, self.buffers = names, dict(buffers)
     self.lanes = lanes
@@ -153,6 +160,8 @@ class _Bufferize:
     self.lane_mode = lane_mode
     self.scalars = ScalarNameAllocator(names)
     self.scheduled = set() if scheduled is None else scheduled
+    self.widened: dict[ProgramNode, bool] = {}
+    self.in_lanes = in_lanes  # everything lowered here runs inside a loop with SIMD lanes
     self.top = _Scope(frozenset(), [], ChainMap())
     self.tables: dict[RangeNode, ProgramNode] = {}
     self.vars: dict[RangeNode, str] = {}
@@ -191,7 +200,13 @@ class _Bufferize:
         else:
           self.control(node)
         self.done.add(node)
-    return self.share(self.top.statements)
+    return self.share(self.top.statements, lanes=self.in_lanes)
+
+  def contains_lanes(self, stmt: ProgramNode) -> bool:
+    """Whether ``stmt`` runs a widened range anywhere inside it."""
+    for node in toposort((stmt,), done=self.widened):
+      self.widened[node] = node.op == ProgramOp.RANGE and "vector_width" in node.attrs or any(self.widened[a] for a in node.args)
+    return self.widened[stmt]
 
   def share_outputs(self, stores: Sequence[RangeNode], loops: Sequence[RangeNode]) -> bool:
     """Lower agreeing output stores in one nest when they share a calculation and write independent buffers."""
@@ -227,7 +242,7 @@ class _Bufferize:
   def share(self, statements: Sequence[ProgramNode], *, scoped: bool = False, lanes: bool = False) -> list[ProgramNode]:
     """Name the values shared by each run of consecutive stores, each declared before the first statement that reads it.
 
-    ``scoped`` says that no statement outside ``statements`` touches the buffers they declare, and ``lanes`` that they run in SIMD lanes.
+    ``scoped`` says that no statement outside ``statements`` touches the buffers they declare, and ``lanes`` that they run in SIMD lanes or in a loop around them.
     """
     result: list[ProgramNode] = []
     stores: list[ProgramNode] = []
@@ -324,7 +339,7 @@ class _Bufferize:
         if stmt.op == ProgramOp.FOR:
           stmt = ProgramNode(
             stmt.op,
-            (stmt.args[0], *self.share(stmt.args[1:], scoped=scoped, lanes=lanes or "vector_width" in stmt.args[0].attrs)),
+            (stmt.args[0], *self.share(stmt.args[1:], scoped=scoped, lanes=lanes or self.contains_lanes(stmt))),
             stmt.attrs,
             dtype=stmt.dtype,
           )
@@ -617,10 +632,24 @@ class _Bufferize:
     return graph.with_roots([rewritten[s] for s in graph.roots])
 
   def inline(
-    self, graph: RangeGraph, inputs: Sequence[ProgramNode], outputs: Sequence[ProgramNode], *, sharing: _Sharing | None = None, hoist: bool = False
+    self,
+    graph: RangeGraph,
+    inputs: Sequence[ProgramNode],
+    outputs: Sequence[ProgramNode],
+    *,
+    sharing: _Sharing | None = None,
+    hoist: bool = False,
+    in_lanes: bool = False,
   ) -> list[ProgramNode]:
     bindings = {buf.attrs["name"]: actual for buf, actual in zip((*graph.inputs, *graph.outputs), (*inputs, *outputs), strict=True)}
-    child = _Bufferize(self.names, {**self.buffers, **bindings}, lanes=self.lanes, lane_mode=self.lane_mode, scheduled=self.scheduled)
+    child = _Bufferize(
+      self.names,
+      {**self.buffers, **bindings},
+      lanes=self.lanes,
+      lane_mode=self.lane_mode,
+      scheduled=self.scheduled,
+      in_lanes=self.in_lanes or in_lanes,
+    )
     child.tables = self.tables
     child.done = set(self.done)
     child.called = set(self.called)
@@ -815,17 +844,18 @@ class _Bufferize:
       body.append(p.store(_view(step, p.const_int(0)), k))
       ins.append(step)
     ins += [_view(buf, _strided_index(k, start, stride)) for buf, start, stride in zip(tail[: len(starts)], starts, strides, strict=True)]
+    in_lanes = any(map(_has_lanes, (graph, *(() if cond is None else (cond,)))))
     if cond is not None:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
-      body += self.inline(cond, ins, flags)
+      body += self.inline(cond, ins, flags, in_lanes=in_lanes)
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
-    body += self.inline(graph, ins, outs, sharing=sharing)
+    body += self.inline(graph, ins, outs, sharing=sharing, in_lanes=in_lanes)
     body += self.epilogue(node, k, outs)
     local = self.top.statements[local_start:]
     outer_uses = {name for stmt in local if stmt.op != ProgramOp.BUFFER for name in _touched(stmt)}
     scratch = [buf for buf in local if buf.op == ProgramOp.BUFFER and buf.attrs["address_space"] == "private" and buf.attrs["name"] not in outer_uses]
     if scratch:
-      body = self.share([*scratch, *body], scoped=True)
+      body = self.share([*scratch, *body], scoped=True, lanes=self.in_lanes or in_lanes)
       discarded = set(scratch).difference(body)
       self.top.statements[local_start:] = [s for s in local if s not in discarded]
       body = [s for s in body if s.op != ProgramOp.BUFFER]
@@ -1036,6 +1066,17 @@ class _Bufferize:
 
     self.nest(loops, scopes, update)
     return acc
+
+
+def _has_lanes(graph: RangeGraph) -> bool:
+  """Whether lowering ``graph`` runs SIMD lanes anywhere, nested control bodies included."""
+  for node in toposort(graph.roots):
+    rng = node.attrs.get("range", node)  # a control node runs over its own range
+    if rng.op == RangeOp.RANGE and rng.attrs["axis_type"] == AxisType.VECTOR:
+      return True
+    if any(map(_has_lanes, (*(node.attrs[k] for k in ("body", "cond") if node.attrs.get(k) is not None), *node.attrs.get("branches", ())))):
+      return True
+  return False
 
 
 def _root(node: RangeNode) -> RangeNode:

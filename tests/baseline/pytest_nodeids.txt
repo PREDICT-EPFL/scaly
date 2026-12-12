@@ -5651,6 +5651,8 @@ tests/passes/test_pack_masks.py::test_split_loop_matches_numpy_at_every_lane_wid
 tests/passes/test_pack_masks.py::test_split_loop_matches_numpy_at_every_lane_width[2]
 tests/passes/test_pack_masks.py::test_split_loop_matches_numpy_at_every_lane_width[4]
 tests/passes/test_pack_masks.py::test_split_loop_matches_numpy_at_every_lane_width[8]
+tests/passes/test_program.py::test_a_loop_body_with_lanes_keeps_a_product_used_twice[1-1]
+tests/passes/test_program.py::test_a_loop_body_with_lanes_keeps_a_product_used_twice[4-2]
 tests/passes/test_program.py::test_a_scalar_reduction_names_a_term_it_writes_twice
 tests/passes/test_program.py::test_auto_lanes_leave_tiny_structural_rows_to_the_c_compiler
 tests/passes/test_program.py::test_contiguous_slice_aliases_source

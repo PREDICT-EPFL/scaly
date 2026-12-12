@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run from the repository root. `study.sh counts` records traversal counts and C hashes without
-# the measurement lock; `study.sh` alone runs the controlled timing study.
+# the measurement lock; `study.sh` alone runs the controlled timing study. CASES="cvx first" limits
+# or resumes it.
 set -euo pipefail
 root=$PWD
 notes="$root/internal/notes/generation_passes_2026_12_12"
@@ -34,6 +35,7 @@ gcc --version | head -1
 clang --version | head -1
 "$python" -V
 for variant in before after; do
+  [ -d "$out/$variant" ] && continue  # a resumed study keeps its trees
   mkdir "$out/$variant"
   git archive "${!variant}" src tests benchmarks examples | tar -x -C "$out/$variant"
 done
@@ -49,7 +51,7 @@ run_one() {
     "${run[@]}" "$python" "$notes/measure.py" "$2" "$result" "${@:4}"
   )
 }
-for case in chain multi15 multi40 cvx first; do
+for case in ${CASES:-chain multi15 multi40 cvx first}; do
   if [ "$mode" = counts ]; then
     run_one before "$case" counts --counts
     run_one after "$case" counts --counts

@@ -135,7 +135,7 @@ else:
         expected = reference.solve(**q, settings=setting, kkt_solver=ref_backend)
         actual = unpack(out)
         status = bench._status(int(actual["status"][0]), scaly=True) if args.case == "cvx" else bench._status(int(actual["status"][0]))
-        assert status == expected.status.name == "SOLVED", (status, expected.status.name)
+        assert status.upper() == expected.status.name == "SOLVED", (status, expected.status.name)
         assert int(actual["iter"][0]) == int(expected.info["iter"])
         np.testing.assert_allclose(actual["x"], expected.variables["x"], atol=1e-6, rtol=1e-6)
         build = json.loads((out / "build.json").read_text())

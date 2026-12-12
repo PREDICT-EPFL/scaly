@@ -617,6 +617,27 @@ def test_lanes_keep_a_product_used_twice_and_scalar_loops_name_it(width, product
   assert loops and all(written(loop) == products for loop in loops if any(written(a) for a in loop.args[1:]))
 
 
+@pytest.mark.parametrize(("width", "products"), [(4, 2), (1, 1)])
+def test_a_loop_body_with_lanes_keeps_a_product_used_twice(width, products):
+  @sc.function(sc.group(sc.arg("x", 1000), sc.arg("s", 1)), outputs=sc.group(sc.arg("y", 1000), sc.arg("a", 1), sc.arg("b", 1)))
+  def scaled(inputs):
+    x, s = inputs
+
+    @sc.function()
+    def step(v, a, b):
+      tenfold = a * 10.0
+      return v * a, tenfold - b, tenfold + b
+
+    (v, a, b), _ = sc.scan(step, (x, s, s), length=5)
+    return v, a, b
+
+  def tenfold(n):
+    return n.op == ProgramOp.MUL and any(a.op == ProgramOp.CONST_FLOAT and a.attrs["value"] == 10.0 for a in n.args)
+
+  # The scalar update shares its loop with the lanes of ``v * a``, so the product stays at both uses there.
+  assert _written(lower_function(scaled, vector_width=width), tenfold) == products
+
+
 def test_a_scalar_reduction_names_a_term_it_writes_twice():
   @sc.function(sc.arg("x", 40), outputs=sc.arg("y"))
   def largest(x):
