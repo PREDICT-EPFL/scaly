@@ -607,12 +607,12 @@ def _emit_statement(
       ptrs.append("SCALY_EXTERN_STORAGE")
       lines.append(f"{pad}SCALY_EXTERN_{stmt.attrs['callee']}({', '.join(ptrs)});")
       return
+    if isinstance(ptr_expr, _BytePointers) and ptr_expr.staging:
+      ptrs.append("SCALY_EXTERN_STORAGE")
     offsets = stmt.attrs.get("workspace_offsets", ())
     ptrs.extend(_advance(_workspace_pointer(dtype), offset, dtype, byte_workspace) for dtype, offset in offsets)
     if stmt.attrs.get("external") and not offsets and not stmt.attrs.get("typed_extern_workspace"):
       ptrs.append("NULL")
-    if isinstance(ptr_expr, _BytePointers) and ptr_expr.staging:
-      ptrs.append("SCALY_EXTERN_STORAGE")
     symbol = stmt.attrs["callee"] if stmt.attrs.get("external") else f"{c_ident(stmt.attrs['callee'])}_raw"
     lines.append(f"{pad}{symbol}({', '.join(ptrs)});")
   elif stmt.op == ProgramOp.PRINT:

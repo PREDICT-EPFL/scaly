@@ -406,3 +406,29 @@ def test_casadi_rejects_sparse_leaves_it_cannot_describe(side, layout):
   reason = "batch axes" if layout == "batch" else f"must declare CSC layout; got {layout!r}"
   with pytest.raises(ValueError, match=f"{side} 'a'.*{reason}"):
     render_c_module(fun, casadi=True)
+
+
+def test_casadi_callee_passes_an_extern_its_staging_and_workspace(tmp_path):
+  from tests.function.test_extern import pair
+
+  external = pair()
+
+  @sc.function(sc.arg("x", 3), outputs=sc.arg("total"), name="staged_inner")
+  def inner(x):
+    return external(x)[1]
+
+  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="staged_outer")
+  def outer(x):
+    return inner(x) * 2.0
+
+  module, lib_path = _build(tmp_path, outer)
+  lib = ctypes.CDLL(str(lib_path))
+  ptr = ctypes.POINTER(ctypes.c_double)
+  lib.staged_outer.argtypes = [ctypes.POINTER(ptr), ctypes.POINTER(ptr), ctypes.POINTER(ctypes.c_int), ptr, ctypes.c_int]
+  x = np.array([1.0, -2.0, 0.5])
+  y = (ctypes.c_double * 1)()
+  size = module.workspace_size // 8
+  work = (ctypes.c_double * (size + 64))(*([0.0] * size + [7.0] * 64))
+  assert lib.staged_outer((ptr * 1)(x.ctypes.data_as(ptr)), (ptr * 1)(ctypes.cast(y, ptr)), None, work, 0) == 0
+  np.testing.assert_allclose(y[0], 2 * (x + 0.25).sum())
+  assert list(work[size:]) == [7.0] * 64
