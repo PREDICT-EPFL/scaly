@@ -40,8 +40,8 @@ other than the maintainer who started you.
    which step the work is at and lists the subagents that were running. Read each one's thread
    and branch, and merge or discard its work before giving its files to anyone else. Without a
    `PLAN.md`, the pull request tells you where the work is: one that is ready for review is at
-   step 8, and a draft belongs to a small issue that never had a plan, whose commits and
-   description show what is done. Do not open a second pull request.
+   step 8. For a draft, read its commits and description for progress and review status.
+   Do not open a second pull request.
 4. Otherwise, stop and report if any of these holds:
    - a blocker is open. An issue depends on what is on main, never on another branch.
    - the issue is assigned to someone else
@@ -87,8 +87,8 @@ Commit, push the branch and open a draft pull request at once with `pull_request
 description starts as the issue's examples in a checklist and `Closes #N`. Link it with
 `link_pull_request` if creation did not. From here on:
 
-- push after every change you integrate, so that the draft always shows which files the work
-  touches
+- push when the set of files changes or another thread needs the commit. Batch related
+  edits to those files so each small fix does not cancel CI on the previous push
 - tick an example in the description when its test passes on the branch
 
 ## 4. Turn the examples into tests
@@ -143,7 +143,7 @@ request on to the maintainer. Then, for each part:
 
 1. Read the diff before merging it. If it weakened an assertion, restore the assertion first.
 2. Merge its branch into yours and resolve conflicts yourself.
-3. Run the tests of the parts merged so far, and push.
+3. Run the tests of the parts merged so far. Follow the draft push rules in section 3.
 
 Parts that own different files can still disagree, for instance on a layout, a signature or a
 generated symbol. State such a shared contract in both briefs, and after merging both parts run an
@@ -173,13 +173,13 @@ What you or a subagent finds on the way goes one of two ways:
 If the issue turns out much larger than its one to three days, say so on the issue with what is
 done and what remains. The maintainer decides whether a part lands early or the issue is split.
 
-Run the whole suite once all parts are merged. The snapshot tests may fail until step 6
-regenerates them. No other failure is acceptable there.
+Once all parts are merged, the pre-merge hook in step 6 runs the whole suite.
 
 ## 6. Finish
 
-1. **Catch up with main.** Run `git fetch`, rebase onto `origin/main` and push with
-   `--force-with-lease`, as you also do earlier whenever the draft shows a conflict. If the branch
+1. **Catch up with main.** Run `git fetch` and rebase onto `origin/main`. Use
+   `--force-with-lease` on the next push if the rebase rewrote published commits.
+   Resolve and push conflicts earlier whenever the draft shows one. If the branch
    changes generated C, keep your pull request in draft while another one that regenerates the
    snapshots is ready for review or queued, or is the one your start message says lands first.
    Once that one has merged, fetch and rebase again.
@@ -193,7 +193,10 @@ regenerates them. No other failure is acceptable there.
    context.
 4. **Regenerate the C snapshots, once**, and regenerate the node-ID baseline with the recipe in
    `docs/dev/contributing.md`. Read the snapshot diff line by line.
-5. **Prove it.** Run `wt hook pre-merge --yes`, then add what the change type needs:
+5. **Prove it.** Move decisions and left-out items to the draft description. Remove `PLAN.md`
+   and temporary review notes with the last substantive changes before review. Commit and
+   push them together, including any snapshot and baseline updates. Run the
+   [pre-merge command](../../../AGENTS.md#commands), then add what the change type needs:
 
    | Change | Also needed |
    |---|---|
@@ -209,18 +212,16 @@ regenerates them. No other failure is acceptable there.
    request description. Commit a concise README or reusable driver script under
    `internal/notes/<topic>_<date>/` only when an open downstream issue depends on it (and never its
    raw CSV, provenance JSON, log or generated C dumps).
-6. **Review.** Commit and push all code and test changes first: a reviewer reads the committed diff
-   for the change itself, and can read local review evidence from
+6. **Review.** A reviewer reads the committed diff and can read local evidence from
    `benchmarks/results/<topic>_<date>/` or `internal/scratch/<topic>_<date>/` in the shared
-   checkout. Then run `cross-review`, giving it the issue, the diff, and `PLAN.md` or, without
-   one, your decisions and left-out items (plus the milestone name, active design document path
-   and local measurement/emitted-C paths when a big-picture review applies). If the big-picture review
-   returns `escalate`, keep the pull request in draft and surface the evidence to the maintainer
-   instead of redesigning autonomously.
+   checkout. Run `cross-review`, giving it the issue, the diff, your decisions and left-out
+   items (plus the milestone name, active design document path and local measurement/emitted-C
+   paths when a big-picture review applies). Batch review fixes in one push before their
+   delta check. If the big-picture review returns `escalate`, keep the pull request in draft
+   and surface the evidence to the maintainer instead of redesigning autonomously.
 7. **Hand over.** Check once more that no other pull request that regenerates the snapshots has
-   become ready in the meantime. Delete `PLAN.md` (and any temporary branch-only review notes) in
-   the last commit, write the description below,
-   and mark the pull request ready (unless an `escalate` verdict holds it in draft). Check that
+   become ready in the meantime. Update the description below and mark the pull request
+   ready without another push, unless an `escalate` verdict holds it in draft. Check that
    the issue's status is now In review.
 
 ## 7. The description

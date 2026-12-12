@@ -84,7 +84,8 @@ A bug or a small task skips step 1. It is one issue, one thread and one pull req
 request. An issue's thread adds two things that stay out of the tracker:
 
 - **`PLAN.md` on the branch.** The thread's steps and their state. It lets a new thread resume the
-  work, and it is deleted in the last pull request. Steps never go into the issue.
+  work until the thread moves decisions and remaining items to the draft before review.
+  Steps never go into the issue.
 - **Delegated task.** One part of an issue given to a subagent in its own worktree. It leaves no
   public record: no pull request, no issue, no tracker update.
 
@@ -152,13 +153,14 @@ one covers are closed as merged into it, with their content carried in its examp
 - **One thread owns the issue.** It owns the branch, the pull request and its CI, and every
   decision inside the agreed design. A question reaches the maintainer only when it would change
   that design.
-- **A draft pull request is open from the first commit**, and the branch is always pushed. Other
-  threads and the other maintainer can then see which files the work touches, read `PLAN.md`, and
-  see in the description which examples already hold.
+- **A draft pull request is open from the first commit.** Push when the files in scope change
+  so other threads can spot overlaps. Batch edits within those files because each push cancels
+  the previous CI run. Include plan cleanup in the push for review so approval alone costs no
+  further CI run.
 - **Each example becomes a test first**, of the kind the area prescribes, and fails on main for
   the reason the issue gives.
 - **Large issues are delegated in parts.** The thread gives each subagent a part, a worktree and
-  the files it owns, then merges the result into its branch and runs the suite. Whether to delegate
+  the files it owns, then merges the result into its branch and tests the affected parts. Whether to delegate
   is the thread's judgement. A small issue is written by the thread itself.
 - **The thread may edit code.** It resolves conflicts, fixes CI failures and applies review
   remarks itself. When a fix made after the review changes logic in the intermediate
@@ -218,7 +220,7 @@ sibling issues.
 
 The maintainer who agreed the examples reviews the pull request. When the other one reviews, they
 read and agree the examples before the work starts. Either may read the draft pull request and
-`PLAN.md` at any time and object early.
+the plan during implementation and object early.
 
 Main takes squash merges, and GitHub's default commit message for them is the pull request's
 title and description. With the review written in the description, that setting should become

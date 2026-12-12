@@ -15,7 +15,8 @@ changes are those to the IR, differentiation and code generation.
 
 ## Review a change
 
-1. **Run the checks first.** `wt hook pre-merge --yes` passes before a reviewer is asked. A review
+1. **Run the checks first.** The [pre-merge command](../../../AGENTS.md#commands) must pass
+   before a reviewer is asked. Reuse that result for the same revision. A review
    is never spent on lint, formatting or types. Commit and push all code and test changes, and note
    the head commit: the reviewer reads the committed diff for the change (plus any local review
    evidence paths the brief names).
@@ -37,7 +38,7 @@ changes are those to the IR, differentiation and code generation.
 3. **Write the brief:**
    - the issue: its goal and its examples with their **Pin** and **Leave free** lists, and where
      the decided design lives
-   - the diff to read, `git diff origin/main...HEAD`. For a large change, the parts from `PLAN.md`
+   - the diff to read, `git diff origin/main...HEAD`. For a large change, the parts of the change
      and the files of each, so that it can be read part by part.
    - the questions to answer:
      1. Does the code meet every Pin item, and does a test assert it? Nothing under Leave free is
@@ -55,7 +56,7 @@ changes are those to the IR, differentiation and code generation.
         owner that later stages consume instead of rediscovering stage structure, demand,
         invariants or other analysis? Cohesion matters more than line count.
 
-     *Decisions* and *Left out* are in `PLAN.md`. Put them in the brief when the change has none.
+     Include *Decisions* and *Left out* from the draft description in the brief.
    - the standards: `AGENTS.md`, `docs/dev/conventions.md` and `docs/dev/codebase.md`, and
      `.agents/skills/write-docs/brief.md` for prose
    - for a mechanical migration, whether the change serves each caller and does not merely
@@ -82,7 +83,7 @@ misattributed *Left out* diagnoses and whole-subsystem complexity growth.
 1. **Give entry points, not a curated issue list.** Put only these pointers in the brief so the
    implementer's own blind spots do not filter what the reviewer sees:
    - the issue number and its milestone name
-   - the diff, `git diff origin/main...HEAD`, and `PLAN.md` (*Decisions*, *Left out* with claimed
+   - the diff, `git diff origin/main...HEAD`, and the draft description (*Decisions*, *Left out* with claimed
      owners and reasons, and any follow-up issues it intends to file)
    - the active design document path and paths to any local measurements, emitted C or
      snapshot audits under `benchmarks/results/<topic>_<date>/` or

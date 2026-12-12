@@ -29,21 +29,25 @@ to paste and stop there.
    changes. Sync with `uv sync`, which restores the solver builds from the shared cache.
 2. Headline numbers come only from la015. Check the `performance` governor and the boost state the
    plan names. `--headline` verifies them but does not set them.
-3. Check that nothing else is measuring or compiling: `tmux ls`, `pgrep -af benchmarks/run.py` and
-   the load average. If `~/.scaly-measuring` exists, another study owns the machine. Stop and report.
+3. Check for other studies, builds and tests with `tmux ls`, `pgrep -af 'benchmarks/run.py|pytest'`
+   and the load average. If `~/.scaly-measuring` exists, another study owns the machine. Stop and report.
 4. Run `uv run benchmarks/run.py smoke`, then check the toolchain with one repetition of the
    smallest size, written outside the study directory:
    `uv run benchmarks/run.py sweep --workloads <problem> --sizes <smallest> --repetitions 1 --out benchmarks/results/<study-name>-check.csv`.
 
 ## Run as a persistent job
 
-A study outlives the thread that starts it. Start it in a named tmux session, never as a child of
-the agent's shell:
+Reserve la015 only for the timed study. Finish preparation and smoke checks first. Take both
+[suite slots](../../../AGENTS.md#commands) inside the tmux session so a suite cannot start
+between the idle check and the reservation. If either slot is busy, `flock -n` exits without
+starting the study. Check the log for lock failures, let the suite finish and repeat the
+idle check. Use the same two locks for custom timing commands.
 
 ```bash
 tmux new-session -d -s study-<study-name> \
-  '<environment> uv run benchmarks/run.py study --out-dir benchmarks/results/<study-name> <options> \
-   2>&1 | tee benchmarks/results/<study-name>.log'
+  '<environment> flock -n --verbose ~/.scaly-suite.lock flock -n --verbose ~/.scaly-suite/slot.1.lock \
+   uv run benchmarks/run.py study --out-dir benchmarks/results/<study-name> <options> \
+   > benchmarks/results/<study-name>.log 2>&1'
 ```
 
 `study` holds `~/.scaly-measuring` while it runs and removes it when it exits. The log sits beside
