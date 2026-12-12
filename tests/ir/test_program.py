@@ -18,7 +18,7 @@ import pytest
 
 from scaly.ir import program as p
 from scaly.ir.program import ProgramNode, ProgramOp, RangeKind
-from scaly.ir.text import format_program
+from scaly.ir.text import render_program_assembly
 from scaly.ir.program_spec import verify_program
 from scaly.ir.spec import VerifyError
 from scaly.ir.types import dtypes, frozen
@@ -47,10 +47,10 @@ def _elementwise_neg_proc() -> ProgramNode:
 def test_elementwise_proc_verifies_and_prints() -> None:
   k = _elementwise_neg_proc()
   verify_program(k)
-  dump = format_program(k)
-  assert "proc k_neg" in dump
-  assert "for i in [0, 16) step 1 kind=global" in dump
-  assert "out_[i] <- (-in_[i])" in dump
+  dump = render_program_assembly(k)
+  assert "prog.proc @k_neg(" in dump
+  assert "prog.for %i = 0 to 16 step 1 {kind=global}" in dump
+  assert "prog.store prog.neg(prog.load %in_[%i]), %out_[%i] : float64" in dump
 
 
 def test_for_first_arg_must_be_range() -> None:
@@ -74,7 +74,7 @@ def test_scalar_declaration_verifies_and_prints() -> None:
   stmt = p.assign("shared", p.const_float(2), declare=True)
   proc = p.proc("scalar", [], [stmt])
   verify_program(proc)
-  assert "float64 shared = 2" in format_program(proc)
+  assert "%shared = prog.assign 2 : float64 {declare=True}" in render_program_assembly(proc)
 
 
 def test_paired_store_verifies_and_prints() -> None:
@@ -82,7 +82,7 @@ def test_paired_store_verifies_and_prints() -> None:
   stmt = p.store_pair(p.view(out, [p.const_int(0)]), p.const_float(1), p.const_float(2))
   proc = p.proc("paired", [out], [stmt])
   verify_program(proc)
-  assert "out[0] <- pair(1, 2)" in format_program(proc)
+  assert "prog.store_pair 1, 2, %out[0] : float64" in render_program_assembly(proc)
 
 
 def test_paired_store_rejects_non_double_values() -> None:
@@ -243,8 +243,6 @@ def test_interning_shares_numpy_scalars_with_their_python_kind() -> None:
 
 
 def test_bit_select_builds_verifies_and_prints():
-  from scaly.ir.text import render_program_assembly
-
   mask = p.const_buffer("mask", dtypes.uint8, (2,), [5, 0])
   x = p.buffer("x", dtypes.float64, (16,))
   y = p.buffer("y", dtypes.float64, (16,))
@@ -253,23 +251,18 @@ def test_bit_select_builds_verifies_and_prints():
   value = p.bit_select(word, p.mod(i, p.const_int(8)), p.load(p.view(x, [i])))
   prog = p.program([p.proc("kernel", [x, y], [mask, p.for_(p.range_("i", 0, 16), [p.store(p.view(y, [i]), value)])])])
   verify_program(prog)
-  assert "y[i] <- bit_select(mask[(i / 8)], (i % 8), x[i])" in format_program(prog)
   assert "prog.bit_select(prog.load %mask[prog.div(%i, 8)], prog.mod(%i, 8), prog.load %x[%i])" in render_program_assembly(prog)
   with pytest.raises(TypeError, match="integer word and bit"):
     p.bit_select(p.load(p.view(x, [i])), i, p.load(p.view(x, [i])))
 
 
 def test_carried_loop_builds_verifies_and_prints():
-  from scaly.ir.text import render_program_assembly
-
   flag = p.buffer("flag", dtypes.bool_, (1,))
   loop = p.for_(p.range_("i", 0, 3, carried=True), [p.break_if(p.load(p.view(flag, [p.const_int(0)])))], exit_var=True)
   prog = p.program([p.proc("carried", [flag], [loop])])
   verify_program(prog)
   assert loop.args[0].attrs["kind"] == RangeKind.SERIAL
   assert loop.args[0].attrs["carried"] is True
-  assert "carried, exit_var" in format_program(prog)
-  assert "break_if flag[0]" in format_program(prog)
   assert "carried, exit_var" in render_program_assembly(prog)
   assert "prog.break_if prog.load %flag[0]" in render_program_assembly(prog)
   assert "carried" not in p.range_("chunk", 0, 3).attrs

@@ -1,0 +1,83 @@
+"""``scaly.inspect``: the compiler report's pass times, stage listings and per-procedure counts on small functions."""
+
+from __future__ import annotations
+
+import pytest
+
+import scaly as sc
+from scaly.codegen.toolchain import VectorWidth
+from scaly.inspect import inspect_function, main
+
+_scaled = sc.function(sc.arg("x", 16), name="scaled")(lambda x: (x.sin() * 2.0 + 1.0).block())
+_copied = sc.function(sc.arg("a", (7, 27)), name="copied")(lambda a: a[:, 9:18].block())
+_padded = sc.function(sc.arg("x", 4), name="padded")(lambda x: sc.pad(x.sin(), (0, 12)).block())
+_square = sc.function(sc.arg("x", (8, 8)), name="square")(lambda x: (lambda t: (t @ t).block())((x @ x).sin()))
+_twice = sc.function(sc.arg("x", (8, 8)), name="twice")(lambda x: (_square(x) + _square(x.cos())).block())
+
+_RANGE_PASSES = ["rangeify", "inline_stores", "scalarize", "schedule"]
+_PROGRAM_PASSES = ["prune_procedures", "pack_masks", "pack_workspace", "coalesce_stores", "prepare_scalar"]
+
+
+def test_every_pass_that_runs_is_timed_and_leaves_a_stage() -> None:
+  report = inspect_function(_scaled, vector_width=4)
+  passes = ["normalize", *_RANGE_PASSES, "verify_range", "bufferize", "fold_reorders", "verify_program", *_PROGRAM_PASSES, "render_c"]
+  assert set(passes) <= set(report.seconds)
+  assert all(seconds >= 0 for seconds in report.seconds.values())
+  assert report.seconds["total"] >= sum(report.seconds[name] for name in passes)
+  summary = report.summary()
+  assert all(name in summary for name in passes)
+  assert list(report.stages) == ["normalized", *_RANGE_PASSES, "lowered", *_PROGRAM_PASSES, "c"]
+
+
+def test_a_diff_shows_what_a_pass_changed() -> None:
+  diff = inspect_function(_scaled, vector_width=4).diff("scalarize", "schedule").splitlines()
+  assert diff[:2] == ["--- scalarize", "+++ schedule"]
+  assert "-  %r0 = range.range dense<16> {axis=loop} : int64" in diff
+  assert "+  %r0 = range.range dense<16> {axis=vector, vector_width=4} : int64" in diff
+
+
+@pytest.mark.parametrize(
+  ("fun", "vector_width", "counts"),
+  [
+    (_scaled, 1, {"ops": 3, "copies": 0, "zero_fills": 0, "vector_loops": 0}),
+    (_scaled, 4, {"ops": 3, "vector_loops": 1, "vector_entries": 16}),
+    (_copied, 1, {"ops": 0, "copies": 1, "copied": 63}),
+    (_padded, 1, {"ops": 1, "zero_fills": 1, "zeroed": 12}),
+  ],
+)
+def test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops(fun, vector_width: VectorWidth, counts: dict[str, int]) -> None:
+  (procedure,) = inspect_function(fun, vector_width=vector_width).procedures
+  assert {key: getattr(procedure, key) for key in counts} == counts
+
+
+def test_a_procedure_c_size_covers_its_definition_and_its_vector_helpers() -> None:
+  report = inspect_function(_scaled, vector_width=4)
+  source = report.source
+  start = source.index("static inline __attribute__((always_inline)) void ")
+  end = source.index("\n}\n", source.index("void SCALY_KERNEL_scaled(")) + 3
+  assert "\n\n" not in source[start:end]
+  assert report.procedures[-1].c_bytes == end - start
+
+
+def test_the_call_tree_shows_each_callee_and_the_workspace_it_adds() -> None:
+  report = inspect_function(_twice, vector_width=1, frame_budget=0)
+  square, twice = report.procedures
+  assert twice.calls == (("square", 2),)
+  assert square.workspace == square.own_workspace > 0
+  assert twice.workspace == twice.own_workspace + square.workspace
+  lines = report.summary().splitlines()
+  caller = max(i for i, line in enumerate(lines) if line.startswith("twice "))
+  assert lines[caller + 1].startswith(" ") and "square" in lines[caller + 1]
+
+
+def test_the_command_line_prints_a_summary_a_listing_or_a_diff(capsys: pytest.CaptureFixture[str]) -> None:
+  target = ["tests.test_inspect:_scaled", "--vector-width", "4"]
+  main(target)
+  assert capsys.readouterr().out.startswith("scaled: vector_width=4\n")
+  main([*target, "--listing", "schedule"])
+  assert capsys.readouterr().out.startswith("range.func @scaled(")
+  main([*target, "--diff", "scalarize", "schedule"])
+  assert "+  %r0 = range.range dense<16> {axis=vector, vector_width=4} : int64" in capsys.readouterr().out
+  with pytest.raises(SystemExit):
+    main([*target, "--listing", "vectorize"])
+  assert "the stages are normalized, rangeify" in capsys.readouterr().err

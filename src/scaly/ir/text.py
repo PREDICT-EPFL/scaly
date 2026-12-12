@@ -1,6 +1,6 @@
-"""Stable textual forms of the three IR dialects: an assembly listing for each, plus the program
-debug dump. The expression dialect's debug dump — ``format_expr`` — stays in ``ir/expr.py``,
-where ``Expr.debug`` can reach it without this module's imports.
+"""Stable textual forms of the three IR dialects: an assembly listing for each. The expression
+dialect's debug dump — ``format_expr`` — stays in ``ir/expr.py``, where ``Expr.debug`` can reach
+it without this module's imports.
 
 This is deliberately a printer, not a parser.  The goal is an MLIR/LLVM-like
 stable textual form that can be diffed, copied out of the visualizer, and used
@@ -21,7 +21,7 @@ import numpy as np
 
 from .expr import Expr, ExprOp, _pattern_text, callees_of, topo
 from .program import BINARY_FN_OPS, SCALAR_OPS, UNARY_FN_OPS, ProgramNode, ProgramOp
-from .range import Carried, Compressed, Dense, Mapped, RangeDomain, RangeNode, RangeOp, toposort
+from .range import Carried, Compressed, Dense, Mapped, RangeDomain, RangeGraph, RangeNode, RangeOp, toposort
 from .types import CanonicalPattern, TensorType, dtypes
 
 if TYPE_CHECKING:
@@ -170,31 +170,36 @@ _LINES = frozenset(
 )
 
 
-def render_range_assembly(stores: Iterable[RangeNode], *, name: str | None = None) -> str:
-  """Render Range IR stores as a ``range.func`` listing whose signature is their input and output buffers.
+def render_range_assembly(graph: RangeGraph | Iterable[RangeNode], *, name: str | None = None) -> str:
+  """Render a ``RangeGraph``, or Range IR stores, as a ``range.func`` listing.
 
-  Every other buffer, each table, range, reduction and store, and each scalar read by two or more
-  nodes gets a line; the other scalars print where they are read. Values are numbered in order of
-  first appearance, skipping the names of buffers, so the listing does not depend on range ids or
-  object identity.
+  The signature of a graph is its input and output buffers in order; that of bare stores is the
+  input and output buffers they reach. Every other buffer, each table, range, reduction and store,
+  and each scalar read by two or more nodes gets a line; the other scalars print where they are
+  read. Each attribute the syntax does not already show prints in braces, a true flag by its name
+  alone. The body, condition and branches of a ``CALL`` or ``CARRIED_LOOP`` print as nested
+  listings, indented under it. Values are numbered in order of first appearance, skipping the names
+  of buffers, so the listing does not depend on range ids or object identity.
   """
-  nodes = toposort(tuple(stores))
+  declared = (*graph.inputs, *graph.outputs) if isinstance(graph, RangeGraph) else None
+  nodes = toposort(graph.roots if isinstance(graph, RangeGraph) else tuple(graph))
   uses = Counter(arg for node in nodes for arg in node.args)
-  buffers = {f"%{n.attrs['name']}" for n in nodes if n.op == RangeOp.PARAM}
-  text: dict[RangeNode, str] = {}
+  buffers = {f"%{n.attrs['name']}" for n in (*(declared or ()), *nodes) if n.op == RangeOp.PARAM}
+  text: dict[RangeNode, str] = {n: f"%{n.attrs['name']}" for n in declared or ()}
+  found: list[RangeNode] = []
+  ranges: dict[int, str] = {}
   parts: dict[RangeNode, list[str | RangeNode]] = {}
   counts: Counter[str] = Counter()
-  params: list[RangeNode] = []
   body: list[str] = []
   for n in nodes:
     if n.op == RangeOp.PARAM:
       text[n] = f"%{n.attrs['name']}"
       if n.attrs["kind"] == "private":
         body.append(f"  {text[n]} = range.param : {_param_asm(n)}")
-      else:
-        params.append(n)
+      elif declared is None:
+        found.append(n)
       continue
-    parts[n] = _range_asm(n, text)
+    parts[n] = _range_asm(n, text, ranges)
     if n.op == RangeOp.CONST and "values" not in n.attrs:
       text[n] = _join(n, parts)
       continue
@@ -205,10 +210,13 @@ def render_range_assembly(stores: Iterable[RangeNode], *, name: str | None = Non
       counts[prefix] += 1
       body.append(f"  {ref} = {_join(n, parts)} : {n.dtype.name}")
       text[n] = ref
+      if n.op == RangeOp.RANGE:
+        ranges[n.attrs["id"]] = ref
       if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
         graphs = (*n.attrs.get("branches", ()), n.attrs.get("body"), n.attrs.get("cond"))
-        body.extend(indent(render_range_assembly(g.roots), "    ") for g in graphs if g is not None)
-  signature = ", ".join(f"{text[n]}: {_param_asm(n)}" for n in sorted(params, key=lambda n: n.attrs["kind"] != "input"))
+        body.extend(indent(render_range_assembly(g), "    ") for g in graphs if g is not None)
+  params = declared if declared is not None else sorted(found, key=lambda n: n.attrs["kind"] != "input")
+  signature = ", ".join(f"{text[n]}: {_param_asm(n)}" for n in params)
   return "\n".join([f"range.func{f' @{name}' if name else ''}({signature}) {{", *body, "}"])
 
 
@@ -249,14 +257,18 @@ def _domain_asm(domain: RangeDomain) -> str:
   return f"slot<{layout.format}, {_value_asm(layout.pattern)}{order}>"
 
 
-def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeNode]:
-  """``n`` written out in pieces, given the ``text`` of its operands that have one; each other operand is a piece, written out in its place later."""
+def _range_asm(n: RangeNode, text: Mapping[RangeNode, str], ranges: Mapping[int, str]) -> list[str | RangeNode]:
+  """``n`` written out in pieces, given the ``text`` of its operands that have one and of each range by id; each other operand is a piece, written out in its place later."""
 
   def operand(arg: RangeNode) -> str | RangeNode:
     return text.get(arg, arg)
 
-  def over(ranges: Iterable[RangeNode]) -> str:
-    return f"over ({', '.join(text[r] for r in ranges)})"
+  def over(loops: Iterable[RangeNode]) -> str:
+    return f"over ({', '.join(text[r] for r in loops)})"
+
+  def extra(*shown: str) -> list[str]:
+    items = [f"{k}={ranges[v]}" if k == "stage_read" else _flag_asm(k, v) for k, v in sorted(n.attrs.items()) if k not in shown]
+    return [" {" + ", ".join(items) + "}"] if items else []
 
   if n.op == RangeOp.CONST:
     if "values" in n.attrs:
@@ -266,15 +278,16 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeN
     return [literal if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{literal}:{n.dtype.name}"]
   if n.op == RangeOp.RANGE:
     outer = ["(", operand(n.args[0]), ")"] if n.args else []
-    return [f"range.range {_domain_asm(n.attrs['domain'])}", *outer, f" {{axis={n.attrs['axis_type'].value}}}"]
+    attrs = ", ".join(_flag_asm(k, v) for k, v in sorted(n.attrs.items()) if k not in ("id", "domain", "axis_type"))
+    return [f"range.range {_domain_asm(n.attrs['domain'])}", *outer, f" {{axis={n.attrs['axis_type'].value}{', ' + attrs if attrs else ''}}}"]
   if n.op == RangeOp.INDEX:
-    return ["range.index ", operand(n.args[0]), "[", operand(n.args[1]), "]"]
+    return ["range.index ", operand(n.args[0]), "[", operand(n.args[1]), "]", *extra()]
   if n.op == RangeOp.REDUCE:
-    start, value, *ranges = n.args
-    return [f"range.reduce {n.attrs['kind']}(", operand(start), ", ", operand(value), f") {over(ranges)}"]
+    start, value, *loops = n.args
+    return [f"range.reduce {n.attrs['kind']}(", operand(start), ", ", operand(value), f") {over(loops)}", *extra("kind")]
   if n.op == RangeOp.STORE:
-    dest, position, value, *ranges = n.args
-    return ["range.store ", operand(dest), "[", operand(position), "] = ", operand(value), f" {over(ranges)}" if ranges else ""]
+    dest, position, value, *loops = n.args
+    return ["range.store ", operand(dest), "[", operand(position), "] = ", operand(value), f" {over(loops)}" if loops else "", *extra()]
   if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
     rng = n.attrs.get("range")
     domain = f" over {_domain_asm(rng.attrs['domain'])} {{axis={rng.attrs['axis_type'].value}}}" if rng is not None else ""
@@ -287,8 +300,15 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str]) -> list[str | RangeN
     args = [part for arg in n.args for part in (", ", operand(arg))][1:]
     return [f"range.{n.op.value} (", *args, ") {" + ", ".join(f"{k}={n.attrs[k]}" for k in keys) + "}"]
   if n.op == ProgramOp.CAST:
-    return [f"range.cast<{n.dtype.name}>(", operand(n.args[0]), ")"]
-  return [f"range.{n.op.value}(", *[part for arg in n.args for part in (", ", operand(arg))][1:], ")"]
+    return [f"range.cast<{n.dtype.name}>(", operand(n.args[0]), ")", *extra()]
+  return [f"range.{n.op.value}(", *[part for arg in n.args for part in (", ", operand(arg))][1:], ")", *extra()]
+
+
+def _flag_asm(key: str, value: Any) -> str:
+  """``key=value``, a true flag as ``key`` alone and a false one as ``key=false``."""
+  if isinstance(value, bool):
+    return key if value else f"{key}=false"
+  return f"{key}={_value_asm(value)}"
 
 
 # ---------------------------------------------------------------------------
@@ -411,107 +431,3 @@ def _render_scalar(n: ProgramNode) -> str:
   if n.op in SCALAR_OPS:
     return f"prog.{n.op.value}({', '.join(_render_scalar(a) for a in n.args)})"
   return f"<prog.{n.op.value}>"
-
-
-# ---------------------------------------------------------------------------
-# Program dialect pretty printer: backend-neutral debug dump, decoupled from C syntax.
-# ---------------------------------------------------------------------------
-
-
-def format_program(root: ProgramNode, indent: int = 0) -> str:
-  lines: list[str] = []
-  _format_node(root, indent, lines)
-  return "\n".join(lines)
-
-
-def _format_node(n: ProgramNode, indent: int, lines: list[str]) -> None:
-  pad = "  " * indent
-  if n.op == ProgramOp.PROGRAM:
-    lines.append(f"{pad}program")
-    for sub in n.args:
-      _format_node(sub, indent + 1, lines)
-  elif n.op == ProgramOp.PROC:
-    params = ", ".join(f"{p.attrs['name']}:{p.dtype.name}{p.attrs['shape']}" for p in n.args[: n.attrs["param_count"]])
-    lines.append(f"{pad}proc {n.attrs['name']}({params}):")
-    for sub in n.args[n.attrs["param_count"] :]:
-      _format_node(sub, indent + 1, lines)
-  elif n.op == ProgramOp.BLOCK:
-    for sub in n.args:
-      _format_node(sub, indent, lines)
-  elif n.op == ProgramOp.FOR:
-    rng = n.args[0]
-    kind = rng.attrs["kind"].value
-    start = _format_scalar(rng.args[0])
-    stop = _format_scalar(rng.args[1])
-    step = _format_scalar(rng.args[2])
-    markers = (", carried" if rng.attrs.get("carried") else "") + (", exit_var" if n.attrs.get("exit_var") else "")
-    lines.append(f"{pad}for {rng.attrs['name']} in [{start}, {stop}) step {step} kind={kind}{markers}:")
-    for sub in n.args[1:]:
-      _format_node(sub, indent + 1, lines)
-  elif n.op == ProgramOp.STORE:
-    target = _format_view(n.args[0])
-    value = _format_scalar(n.args[1])
-    lines.append(f"{pad}{target} <- {value}")
-  elif n.op == ProgramOp.STORE_PAIR:
-    target = _format_view(n.args[0])
-    lines.append(f"{pad}{target} <- pair({_format_scalar(n.args[1])}, {_format_scalar(n.args[2])})")
-  elif n.op == ProgramOp.ASSIGN:
-    declaration = f"{n.dtype.name} " if n.attrs.get("declare") else ""
-    lines.append(f"{pad}{declaration}{n.attrs['target']} = {_format_scalar(n.args[0])}")
-  elif n.op == ProgramOp.CALL:
-    args = ", ".join(_format_scalar_or_view(a) for a in n.args)
-    rets = n.attrs.get("returns", ())
-    ret_prefix = f"{', '.join(rets)} = " if rets else ""
-    lines.append(f"{pad}{ret_prefix}call {n.attrs['callee']}({args})")
-  elif n.op == ProgramOp.PRINT:
-    pieces = n.attrs["pieces"]
-    parts = [json.dumps(pieces[0]), *(f"{_format_scalar(a)} {json.dumps(piece)}" for a, piece in zip(n.args, pieces[1:], strict=True))]
-    lines.append(f"{pad}print {' '.join(parts)}")
-  elif n.op == ProgramOp.IF:
-    lines.append(f"{pad}if {_format_scalar(n.args[0])}:")
-    _format_node(n.args[1], indent + 1, lines)
-    lines.append(f"{pad}else:")
-    _format_node(n.args[2], indent + 1, lines)
-  elif n.op == ProgramOp.BREAK_IF:
-    lines.append(f"{pad}break_if {_format_scalar(n.args[0])}")
-  else:
-    # fallback for unknown / scalar at statement scope
-    lines.append(f"{pad}{n.op.value}")
-
-
-def _format_view(v: ProgramNode) -> str:
-  if v.op != ProgramOp.VIEW:
-    return v.op.value
-  idx = ", ".join(_format_scalar(a) for a in v.args)
-  return f"{v.attrs['buffer']}[{idx}]"
-
-
-def _format_scalar(n: ProgramNode) -> str:
-  if n.op == ProgramOp.CONST_INT:
-    return str(n.attrs["value"])
-  if n.op == ProgramOp.CONST_FLOAT:
-    return f"{n.attrs['value']:g}"
-  if n.op == ProgramOp.VAR:
-    return str(n.attrs["name"])
-  if n.op == ProgramOp.LOAD:
-    return _format_view(n.args[0])
-  if n.op in (ProgramOp.ADD, ProgramOp.SUB, ProgramOp.MUL, ProgramOp.DIV, ProgramOp.MOD):
-    sym = {ProgramOp.ADD: "+", ProgramOp.SUB: "-", ProgramOp.MUL: "*", ProgramOp.DIV: "/", ProgramOp.MOD: "%"}[n.op]
-    return f"({_format_scalar(n.args[0])} {sym} {_format_scalar(n.args[1])})"
-  if n.op == ProgramOp.NEG:
-    return f"(-{_format_scalar(n.args[0])})"
-  if n.op in UNARY_FN_OPS:
-    return f"{n.op.value}({_format_scalar(n.args[0])})"
-  if n.op in BINARY_FN_OPS:
-    return f"{n.op.value}({_format_scalar(n.args[0])}, {_format_scalar(n.args[1])})"
-  if n.op == ProgramOp.CAST:
-    return f"cast<{n.dtype}>({_format_scalar(n.args[0])})"
-  if n.op in SCALAR_OPS:
-    return f"{n.op.value}({', '.join(_format_scalar(a) for a in n.args)})"
-  return f"<{n.op.value}>"
-
-
-def _format_scalar_or_view(n: ProgramNode) -> str:
-  if n.op == ProgramOp.VIEW:
-    return _format_view(n)
-  return _format_scalar(n)

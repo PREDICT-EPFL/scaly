@@ -123,6 +123,7 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.codegen.casadi": 7,
   "scaly.codegen.cpp": 7,
   "scaly.codegen.solver": 7,
+  "scaly.inspect": 8,
   "scaly.viz": 8,
   "scaly.viz.graph": 8,
   "scaly.viz.recording": 8,

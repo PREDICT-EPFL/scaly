@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Generator
 from weakref import WeakKeyDictionary
 
-from scaly.ir.text import format_program, render_expr_assembly, render_program_assembly
+from scaly.ir.text import render_expr_assembly, render_program_assembly
 from scaly.function.model import Function
 from scaly.function.concrete import ConcreteFunction
 from scaly.codegen.aot import register_render_observer
@@ -155,7 +155,6 @@ class VisualizationRecording:
         "phase": "program dialect",
         "dialect": "prog",
         "assembly": render_program_assembly(root),
-        "listing": format_program(root),
         "graph": program_graph(root),
       }
     )

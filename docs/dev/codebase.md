@@ -27,7 +27,7 @@ src/scaly/
     range_spec.py        range-dialect verify rules, verify_range
     spec.py              the shared Rule/Spec table machinery and the one VerifyError
     match.py             Pattern, PatternMatcher, rewrite: how a pass is defined and applied
-    text.py              the stable assembly listings for each dialect, plus format_program
+    text.py              the stable assembly listing of each dialect
 
   passes/                every concrete IR-to-IR transformation
     arith.py             shared arithmetic identities and scalar constant evaluation (simplify_arith, fold_program)
@@ -111,6 +111,8 @@ src/scaly/
     sparse.py            sparse Cholesky and LDL^T and their solves, loops over the symbolic analysis' tables
     symbolic.py          orderings, elimination tree and the pattern of L for sparse factorizations, from a pattern alone
 
+  inspect.py             the text compiler report: pass times, the IR after each pass, per-procedure counts
+
   viz/
     graph.py             graph JSON, colors and labels; presentation, not compiler text
     recording.py         records a render by registering into codegen's observer hook
@@ -141,7 +143,7 @@ one, never a higher one.
 | 5 | `function/{factory,api}`, the rest of `solvers/`, the rest of `linalg/` | The user-facing request layer: typed derivative specs, the decorator, the solver builders, and the library Functions built with them. |
 | 6 | `passes/range/*`, `passes/program/*` | Lower whole Functions, including their solver callees, through the range dialect, and prepare the program for C. |
 | 7 | `codegen/*` | The backend: render, compile, load, dispatch. |
-| 8 | `viz/*` | Observes the backend. Nothing in the compiler depends on it. |
+| 8 | `inspect`, `viz/*` | Observe the backend. Nothing in the compiler depends on them. |
 | 9 | `scaly/__init__` | The public names sit above everything they re-export. |
 
 `passes/` straddles the frontend: its expression rewrites are below `Function` (import layer 2)

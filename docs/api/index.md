@@ -18,6 +18,7 @@ the module where each object is defined. `sc.sym` and `sc.const` are the same me
 | [Linear algebra](linalg.md) | Triangular solves, Cholesky, LDLᵀ, LU, `solve` and the sparse ordering |
 | [Solvers](solvers.md) | Optimization problems, solver selection, solve statistics, and plugin interfaces |
 | [Visualization](viz.md) | Recording what the compiler does to a function and browsing the recordings |
+| [Compiler report](inspect.md) | Pass times, the IR after each pass and per-procedure counts for one function |
 
 These pages are generated from source docstrings. They also include lower-level interfaces for
 compiler extensions and integrations, which most models do not need. Names outside these pages

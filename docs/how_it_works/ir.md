@@ -302,6 +302,13 @@ Range propagation gives every range one of the first three. Scheduling changes
 a range to `vector` when it vectorizes it. Scalarization removes the ranges it
 writes out, so no `unroll` range is left when the stores become a program.
 
+The listing prints every other attribute in braces after its node, a true flag
+by its name alone. Scheduling leaves most of them. A vector range shows its
+`vector_width`. A reduction can be `ordered`, `promoted` or `batched`, and a
+store can carry `outer_reduction` or `output_batch`. An `index` marked
+`stage_read=%r1` is copied into local storage along `%r1` before the loop that
+reads it. An arithmetic operation marked `strict` must be evaluated as written.
+
 ### Range verification
 
 `verify_range` checks a range graph against the rule table in
