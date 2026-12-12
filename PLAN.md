@@ -26,9 +26,13 @@ in `bufferize.py` and `passes/range/__init__.py`. Expect small textual conflicts
   and 13.3 → 5.6 s, solve 228 → 217 µs and 16.4 → 16.1 µs, PIQP agreement on every build.
   la015 handed to the #598 owner at 15:56; no heavy local job until they release it.
 - [x] Rebased on main, node-ID baseline.
-- [ ] prune-tests (Test Sicko on gpt-6.2-sol, task "Prune tests for #632").
-- [ ] Pre-merge hook and the slow reproduction test after the #598 study; cross-review (Fable
-  xhigh for taste, sol for bugs, astra big picture); description; ready.
+- [x] prune-tests: Test Sicko (gpt-6.2-sol) kept the one test, which alone fails with branches inlined.
+- [x] Light pre-merge steps (ty, format, lint, docs, private names) at `e0ba9900`.
+- [ ] Cross-review at `e0ba9900`, running: "Taste review of #639" (Fable 5.2 xhigh), "Bug review of
+  #639" (gpt-6.2-sol xhigh), "Big-picture review of #639" (gpt-6.3-astra high).
+- [ ] Heavy pre-merge steps (pytest -n=auto, benchmark smoke) and the slow reproduction test once
+  la015's lock is free (held by #634, then #598 measures).
+- [ ] Description, ready, watch.
 
 ## Decisions
 
