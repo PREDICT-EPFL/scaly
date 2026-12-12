@@ -431,12 +431,15 @@ def test_leaf_names_matching_header_macros_compile(tmp_path, lang, case, casadi)
   import re
 
   from scaly.codegen.abi import header_macros_of
+  from scaly.codegen.casadi import casadi_layout
   from scaly.function.model import as_concrete
 
   fun = _macro_named(case)
   module = render_c_module(fun, lang=lang, casadi=casadi, vector_width=1)
   defined = set(re.findall(r"#define (\w+)", module.header))
-  assert {name for name in defined if not name.startswith("SCALY_")} <= header_macros_of(as_concrete(fun), casadi=casadi)
+  assert {name for name in defined if not name.startswith("SCALY_")} <= header_macros_of(
+    casadi_layout(as_concrete(fun)) if casadi else as_concrete(fun), casadi=casadi
+  )
   (tmp_path / module.header_name).write_text(module.header)
   (tmp_path / module.source_name).write_text(module.source)
   subprocess.run([*c_compiler(), "-std=c11", "-c", str(tmp_path / module.source_name), "-o", str(tmp_path / "kernel.o")], check=True)
@@ -460,13 +463,18 @@ def test_macros_a_header_does_not_define_leave_names_alone() -> None:
   assert buffer_idents(as_concrete(fun)) == (["casadi_real_SZ_IW"], ["casadi_real_N_SOLVERS"])
 
 
-def test_external_symbol_spelling_a_header_macro_is_a_user_error() -> None:
-  library = sc.CLibrary("macro_extern", sources={"macro_extern.c": "void f_SZ_ARG(const double* a, double* b, double* w) { (void)w; *b = 2 * *a; }"})
-  twice = sc.extern(library, "f_SZ_ARG", inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
+@pytest.mark.parametrize("symbol,clash", [("f_SZ_ARG", True), ("f_x_COLUMN_MAJOR", False)])
+def test_external_symbol_spelling_a_header_macro_is_a_user_error(symbol, clash) -> None:
+  source = f"void {symbol}(const double* a, double* b, double* w) {{ (void)w; *b = 2 * *a; }}"
+  library = sc.CLibrary(f"macro_extern_{symbol}", sources={f"macro_extern_{symbol}.c": source})
+  twice = sc.extern(library, symbol, inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
 
   @sc.function(sc.arg("x", ()), outputs=sc.arg("y", ()), name="f")
   def fun(x):
     return twice(x)
 
-  with pytest.raises(ValueError, match="external C symbol 'f_SZ_ARG' clashes with a macro"):
-    render_c_module(fun)
+  if clash:
+    with pytest.raises(ValueError, match=f"external C symbol '{symbol}' clashes with a macro"):
+      render_c_module(fun)
+  else:
+    assert fun(np.float64(1.5)) == 3.0

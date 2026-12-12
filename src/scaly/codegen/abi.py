@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..function.concrete import ConcreteFunction
 from ..function.model import Function, as_concrete
-from ..ir.layout import SparseLayout
+from ..ir.layout import DenseLayout, SparseLayout
 from ..ir.types import DType, dtypes
 from ..passes.program.pack_workspace import WORKSPACE_ALIGNMENT, WorkspaceLayout
 from ..solvers.graph import solver_stats_symbols
@@ -68,7 +68,14 @@ def buffer_idents(fun: ConcreteFunction) -> tuple[list[str], list[str]]:
 
 def header_macros_of(fun: ConcreteFunction, *, casadi: bool = False) -> set[str]:
   """``header_macros`` of ``fun``'s generated header."""
-  return header_macros(c_ident(fun.name), sum(buffer_idents(fun), []), solver_stats_symbols(fun), casadi=casadi)
+  leaves = tuple(zip(sum(buffer_idents(fun), []), (*fun.input_tree.layouts, *fun.output_tree.layouts), strict=True))
+  return header_macros(
+    c_ident(fun.name),
+    sparse=(ident for ident, layout in leaves if isinstance(layout, SparseLayout)),
+    column_major=(ident for ident, layout in leaves if isinstance(layout, DenseLayout)),
+    solvers=solver_stats_symbols(fun),
+    casadi=casadi,
+  )
 
 
 def wrapper_param_idents(
@@ -78,7 +85,7 @@ def wrapper_param_idents(
   symbol = c_ident(fun.name)
   names = NameScope(
     (
-      *header_macros(symbol, (*inputs, *outputs), solver_stats_symbols(fun), casadi=casadi),
+      *header_macros_of(fun, casadi=casadi),
       symbol,
       f"{symbol}_with_options",
       "arg",

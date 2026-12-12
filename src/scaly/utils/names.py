@@ -49,10 +49,12 @@ _RESERVED = (
 )
 
 
-def header_macros(symbol: str, leaves: Iterable[str] = (), solvers: Iterable[str] = (), *, casadi: bool = False) -> set[str]:
-  """The object-like macros a generated header for ``symbol`` defines, given its leaf and solver
-  identifiers, and ``NULL``. No identifier in the header or its source may spell one. ``SCALY_``
-  macros are reserved by prefix."""
+def header_macros(
+  symbol: str, *, sparse: Iterable[str] = (), column_major: Iterable[str] = (), solvers: Iterable[str] = (), casadi: bool = False
+) -> set[str]:
+  """The object-like macros a generated header for ``symbol`` defines, given the identifiers of its
+  sparse and column-major leaves and of its solvers, and ``NULL``. No identifier in the header or its
+  source may spell one. ``SCALY_`` macros are reserved by prefix."""
   solvers = tuple(solvers)
   return {
     "NULL",
@@ -60,7 +62,8 @@ def header_macros(symbol: str, leaves: Iterable[str] = (), solvers: Iterable[str
     *(("casadi_int", "casadi_real", f"{symbol}_SZ_IW") if casadi else ()),
     *((f"{symbol}_N_SOLVERS",) if solvers else ()),
     *(f"{symbol}_OPTIONS_{solver}" for solver in solvers),
-    *(f"{symbol}_{leaf}_{macro}" for leaf in leaves for macro in ("COLUMN_MAJOR", "NROW", "NCOL", "NNZ", "NDIM", "STORAGE_SIZE")),
+    *(f"{symbol}_{leaf}_COLUMN_MAJOR" for leaf in column_major),
+    *(f"{symbol}_{leaf}_{macro}" for leaf in sparse for macro in ("NROW", "NCOL", "NNZ", "NDIM", "STORAGE_SIZE")),
   }
 
 
