@@ -559,6 +559,28 @@ def test_cond_keeps_a_dead_passthrough_buffer_without_copying() -> None:
 
 
 @needs_cc
+def test_each_cond_branch_runs_in_its_own_procedure() -> None:
+  """A conditional calls one procedure per branch, so a C compiler optimizes each branch as its own function."""
+
+  @sc.function(sc.arg("s", _I64), sc.arg("x", 32), name="choose")
+  def choose(s, x):
+    return sc.cond(s, (stage, other, third), x)
+
+  prog = lower_function(choose)
+
+  def branches(chain: ProgramNode) -> list[tuple[ProgramNode, ...]]:
+    then, rest = chain.args[1].args, chain.args[2].args
+    return [then, *(branches(rest[0]) if len(rest) == 1 and rest[0].op == ProgramOp.IF else [rest])]
+
+  bodies = branches(next(n for n in walk_program(main_proc(prog)) if n.op == ProgramOp.IF))
+  assert [[s.op for s in body] for body in bodies] == [[ProgramOp.CALL]] * 3
+  assert len({body[0].attrs["callee"] for body in bodies} & {pr.attrs["name"] for pr in prog.args}) == 3
+  x = np.linspace(-1.0, 1.0, 32)
+  for s, expected in enumerate((np.sin(x * x + 1.0), np.cos(x + 2.0), np.exp(3.0 * x))):
+    np.testing.assert_allclose(choose(np.int64(s), x), expected, rtol=1e-14)
+
+
+@needs_cc
 def test_scatter_reuses_its_last_use_private_base() -> None:
   @sc.function(sc.arg("x", 64), sc.arg("at", sc.TensorType((4,), sc.dtypes.int64)), sc.arg("delta", 4), name="update_private")
   def update_private(x, at, delta):
