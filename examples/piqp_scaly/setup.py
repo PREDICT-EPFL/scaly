@@ -49,9 +49,9 @@ def setup(
 
   problem.P_utri = problem.upper_triangular(P)
   if A is not None:
-    problem.AT = A.T
+    problem.AT = problem.transpose(A)
   if G is not None:
-    problem.GT = G.T
+    problem.GT = problem.transpose(G)
 
   h_l_idx = np.arange(problem.m) if h_l_idx is None else h_l_idx
   h_u_idx = np.arange(problem.m) if h_u_idx is None else h_u_idx

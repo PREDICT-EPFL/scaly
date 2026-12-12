@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import re
 from dataclasses import replace
 
@@ -12,13 +13,14 @@ import scaly as sc
 from ..data import Problem
 from ..kkt import KKT, KKTUpdateOptions
 from ..sparse.utils import rows_cols
-from ..utils import const_bool, index, zeros
+from ..utils import Outlined, const_bool, index, with_values, zeros
 from .block_structure import BlockInfo, BlockKKT, BlockLayout, BlockMat, BlockPattern, BlockVec, Placement
 from .multistage_kkt import extract_arrow_structure
+from .stage_kernels import StageKernels
 from .utils import add_blocks, block_of, from_next_stage, from_previous_stage, lower, product, scatter_blocks, stacked_zeros, strictly_lower
 
 
-# A block of P, AT, GT, AtA or kkt_fac as one field: {container}_{kind}{run}, or {container}_corner
+# A block of P, AT, GT, AtA or kkt_fac as one field: {container}_{kind}{segment}, or {container}_corner
 _BLOCK_FIELD = re.compile(r"(P|AT|GT|AtA|kkt_fac)_(?:([DBE])(\d+)|corner)")
 
 
@@ -29,7 +31,7 @@ class MultistageKKT(KKT):
   matrix it factorizes is ``n x n``: ``P + diag(x_reg) + 1/delta * AT A + GT W^-1 G``. It keeps the
   given order of the variables and factors that matrix by the stage blocks its constructor finds.
 
-  PIQP allocates each block when an entry first lands in it. Here the blocks of a run are stacked,
+  PIQP allocates each block when an entry first lands in it. Here the blocks are stacked by stage,
   so each of PIQP's functions that fills blocks is split in two: a ``*_pattern`` half, run when the
   solver is generated, finds which blocks exist and where each entry goes, and the other half
   writes the values.
@@ -41,8 +43,12 @@ class MultistageKKT(KKT):
 
   # PIQP's block_info: the blocks of the condensed KKT matrix, the corner of the arrow last
   block_info: tuple[BlockInfo, ...]
-  # the runs of stages every block container shares, and where each stored entry of P_utri, AT and
-  # GT goes in its blocks, which update_data reads again
+  # the kernels of the factorization and the triangular solves, and their kernel ranges
+  stage_kernels: StageKernels
+  # kkt_fac and the triangular solves' vectors, by kernel range
+  factor_layout: BlockLayout
+  # P, AT, GT, AtA and GtG, by segment; where each stored entry of P_utri, AT and GT goes in its
+  # blocks, which update_data reads again
   layout: BlockLayout
   P_placements: tuple[Placement, ...]
   AT_placements: tuple[Placement, ...]
@@ -102,10 +108,9 @@ class MultistageKKT(KKT):
     self.m_z_reg_inv = zeros(data.m)
     self.work_z = zeros(data.m)
 
-    # prepare kkt factorization
+    # ----- 1. The multistage structure, found from the patterns when the solver is generated -----
+    # the stages' blocks D_i, B_i and E_i, and which of them each matrix fills
     self.block_info = extract_arrow_structure(data)
-
-    # Which blocks exist is found first, from the patterns, and the runs are cut from it.
     assert data.P_utri is not None and data.AT is not None and data.GT is not None
     P_pattern, self.P_placements = self.utri_pattern(data.P_utri)
     AT_pattern, self.AT_placements, AT_perm, AT_perm_inv, AT_block_row_sizes = self.transpose_pattern(data.AT)
@@ -115,10 +120,22 @@ class MultistageKKT(KKT):
     GtG_pattern = self.transpose_product_pattern(GT_pattern)
     # init_kkt_fac()
     kkt_fac_pattern = self.construct_kkt_factor(P_pattern, AtA_pattern, GtG_pattern)
+
+    # ----- 2. Kernels and kernel ranges: the factorization and the triangular solves -----
+    # Stages with the same D, B and E shapes (B may be padded with zero rows) share one kernel.
+    # A kernel range is consecutive stages run by one loop of one kernel.
+    self.stage_kernels = StageKernels.of(self.block_info, kkt_fac_pattern)
+
+    # ----- 3. Storage -----
+    # kkt_fac: by kernel range (padded B), read by the kernels.
+    # P, AT, GT, AtA, GtG: by segment, consecutive stages whose blocks of these matrices have the same sizes
+    # (no padding), used by the products. Each segment lies inside one kernel range.
+    self.factor_layout = self.stage_kernels.layout
     self.layout = BlockLayout.of(
       self.block_info,
       [P_pattern, AT_pattern, GT_pattern, AtA_pattern, GtG_pattern, kkt_fac_pattern],
       [AT_block_row_sizes, GT_block_row_sizes],
+      self.factor_layout,
     )
 
     self.P = self.utri_to_kkt(data.P_utri, self.P_placements)
@@ -133,7 +150,7 @@ class MultistageKKT(KKT):
     # GtG depends on z_reg, so update_scalings_and_factor computes it, here only its blocks
     self.GtG = BlockKKT.zeros(self.layout, GtG_pattern)
 
-    self.kkt_fac = BlockKKT.zeros(self.layout, kkt_fac_pattern)
+    self.kkt_fac = self.factor_zeros()
 
     # what update_scalings_and_factor writes and the solves read after it: the factor, whose blocks
     # are those of the matrix it overwrites
@@ -141,6 +158,26 @@ class MultistageKKT(KKT):
     self.factor_fields = ("m_delta", "m_z_reg_inv", *kkt_fac_fields)
     # what solve reads, and P, which eval_P_x reads in the iterative refinement
     self.solve_fields = ("m_delta", "m_z_reg_inv", *kkt_fac_fields, *self.P.fields("P"), *self.AT.fields("AT"), *self.GT.fields("GT"))
+    # the rows of A and G, which solve reads where PIQP reads data
+    self._p, self._m = data.p, data.m
+    # the named Functions of `_outlined`, by name, shared with every copy
+    self._outlined_functions: dict[str, Outlined] = {}
+
+  def _outlined(
+    self, name: str, fields: tuple[str, ...], body: Callable[[MultistageKKT, dict[str, sc.Expr]], dict[str, sc.Expr]], **vectors: sc.Expr
+  ) -> dict[str, sc.Expr]:
+    """``body`` as the named Function ``name``, generated once and called from every site, as PIQP calls its KKT solver's methods.
+
+    The Function reads ``fields`` of this object and ``vectors``; ``body`` runs on a copy holding
+    them, and returns the outputs by name.
+    """
+    if name not in self._outlined_functions:
+
+      def run(values: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
+        return body(with_values(self, **{field: values[field] for field in fields}), values)
+
+      self._outlined_functions[name] = Outlined(run, name)
+    return self._outlined_functions[name]({**{field: getattr(self, field) for field in fields}, **vectors})
 
   def utri_pattern(self, A_utri: sc.Expr) -> tuple[BlockPattern, tuple[Placement, ...]]:
     """Where PIQP's ``utri_to_kkt`` writes each stored entry of the upper triangle ``A_utri``, and so which blocks it allocates.
@@ -181,14 +218,14 @@ class MultistageKKT(KKT):
 
     Where each entry goes is PIQP's walk over ``A_utri``, which only reads its pattern: `utri_pattern`
     makes it when the solver is generated and returns it as ``placements``. Here PIQP's
-    ``BLASFEO_DMATEL`` becomes, for each run, one scatter of the values into the stacked blocks.
+    ``BLASFEO_DMATEL`` becomes, for each segment, one scatter of the values into the stacked blocks.
     """
     N = len(self.block_info)
     arrow_width = self.layout.arrow_width
     values = A_utri.values()
 
     D, B, E = [], [], []
-    for stages in self.layout.runs:
+    for stages in self.layout.segments:
       d, o = self.layout.sizes(stages)
       D.append(scatter_blocks(values, placements, "D", stages, (d, d)))
       B.append(scatter_blocks(values, placements, "B", stages, (o, d)))
@@ -262,13 +299,13 @@ class MultistageKKT(KKT):
     As for `utri_to_kkt`, where each entry goes is PIQP's walk over the pattern, which
     `transpose_pattern` makes when the solver is generated and returns as ``placements``, with the
     row permutation and the rows of each row block. Here PIQP's ``BLASFEO_DMATEL`` becomes, for each
-    run, one scatter of the values into the stacked blocks.
+    segment, one scatter of the values into the stacked blocks.
     """
     arrow_width = self.layout.arrow_width
     values = sAT.values()
 
     D, B, E = [], [], []
-    for stages in self.layout.runs:
+    for stages in self.layout.segments:
       d, o = self.layout.sizes(stages)
       r = block_row_sizes[stages[0]]
       D.append(scatter_blocks(values, placements, "D", stages, (d, r)))
@@ -301,10 +338,10 @@ class MultistageKKT(KKT):
   def transpose_product(self, sA: BlockMat) -> BlockKKT:
     """PIQP's ``block_syrk_ln_calc`` with both operands ``A``: the lower triangle of ``Aᵀ A`` as a `BlockKKT`, from the `BlockMat` of ``A``.
 
-    The blocks are those `transpose_product_pattern` finds, which the layout keeps along each run.
+    The blocks are those `transpose_product_pattern` finds, which the layout keeps along each segment.
     Every block is a sum of products of the matrix's blocks, independent of the other blocks,
-    so each product runs at once over the stages of a run: ``X @ swapaxes(Y, 1, 2)`` is PIQP's
-    ``X_i * Y_i^T`` for every stage ``i`` of the run. The rows of stage ``i`` also reach the first
+    so each product runs at once over the stages of a segment: ``X @ swapaxes(Y, 1, 2)`` is PIQP's
+    ``X_i * Y_i^T`` for every stage ``i`` of the segment. The rows of stage ``i`` also reach the first
     ``o`` variables of stage ``i+1``, so two products land one stage later: in the top-left of the
     next stage's ``D`` and in the first columns of its ``E``.
     """
@@ -315,7 +352,7 @@ class MultistageKKT(KKT):
 
     D, B, E = [], [], []
     corner = None
-    for r, stages in enumerate(self.layout.runs):
+    for r, stages in enumerate(self.layout.segments):
       d, _ = self.layout.sizes(stages)
       # D_{i,i} = lower triangular of A_{i,i} * A_{i,i}^T + A_{i-1,i} * A_{i-1,i}^T
       D.append(lower(add_blocks(product(sA.D[r], sA.D[r]), from_previous_stage(to_next_D, r, stages, (d, d)))))
@@ -351,43 +388,62 @@ class MultistageKKT(KKT):
       E.append(P.E[i] or AtA.E[i] or GtG.E[i] or (i > 0 and E[i - 1] and B[i - 1]))
     return BlockPattern(tuple(D), tuple(B), tuple(E))
 
+  def factor_zeros(self) -> BlockKKT:
+    """``kkt_fac`` before its first assembly: for each range of stages of a kernel, zero blocks of the kernel's shapes."""
+    a = self.factor_layout.arrow_width
+    D, B, E = [], [], []
+    for stages, kernel in self.stage_kernels.loops:
+      D.append(stacked_zeros(stages, kernel.d, kernel.d))
+      B.append(stacked_zeros(stages, kernel.o, kernel.d) if kernel.has_B else None)
+      E.append(stacked_zeros(stages, a, kernel.d) if kernel.has_E else None)
+    return BlockKKT(tuple(D), tuple(B), tuple(E), sc.const(np.zeros((a, a))) if a > 0 else None)
+
   def assemble_kkt_factor(self, x_reg: sc.Expr) -> None:
     """PIQP's ``construct_kkt_fac<false>``: ``kkt_fac`` filled with the lower triangle of ``P + 1/delta * AT A + GT W^-1 G + diag(x_reg)``.
 
     Each block is the sum of the blocks of ``P``, ``AtA`` and ``GtG`` that exist, ``diag(x_reg)``
-    added on the diagonal. An arrow block that only the factorization fills starts at zero.
+    added on the diagonal. An arrow block that only the factorization fills starts at zero. Each
+    kernel range of ``kkt_fac`` joins the segments it holds, ``B`` padded with zero rows to the
+    kernel's coupling.
     """
-    x_reg_block = BlockVec.of_vector(self.layout, x_reg)
+    layout, factor = self.layout, self.factor_layout
+    a = layout.arrow_width
     delta_inv = 1.0 / self.m_delta
 
     def scaled(X: sc.Expr | None) -> sc.Expr | None:
       return None if X is None else delta_inv * X
 
+    def joined(kind: str, parts: list[int], rows: int, cols: int) -> sc.Expr:
+      """The ``kind`` blocks of the containers' segments ``parts``, each ``rows x cols``, zero where none exists."""
+      blocks = []
+      for r in parts:
+        stages = layout.segments[r]
+        X = add_blocks(*(getattr(M, kind)[r] for M in (self.P, scaled_AtA, self.GtG)))
+        if X is None:
+          X = stacked_zeros(stages, rows, cols)
+        elif X.shape[1] < rows:
+          X = sc.pad(X, ((0, 0), (0, rows - X.shape[1]), (0, 0)))
+        blocks.append(X)
+      return blocks[0] if len(blocks) == 1 else sc.concat(blocks, axis=0)
+
+    scaled_AtA = BlockKKT(*(tuple(scaled(X) for X in getattr(self.AtA, kind)) for kind in "DBE"), scaled(self.AtA.D_corner))
+    x_reg_block = BlockVec.of_vector(factor, x_reg)
     D, B, E = [], [], []
-    for r, stages in enumerate(self.layout.runs):
-      d = self.layout.sizes(stages)[0]
-
-      # ----- DIAGONAL -----
+    for f, (stages, kernel) in enumerate(self.stage_kernels.loops):
+      d, o = kernel.d, kernel.o
+      parts = [r for r, segment in enumerate(layout.segments) if segment[0] in stages]
       # D_i = P.D_i + delta^{-1} * AtA.D_i + GtG.D_i, diag(D_i) += x_reg
-      terms = add_blocks(self.P.D[r], scaled(self.AtA.D[r]), self.GtG.D[r])
-      x_reg_r = x_reg_block.x[r]
-      assert x_reg_r is not None
-      diagonal = x_reg_r.reshape((len(stages), d, 1)) * sc.const(np.eye(d))
-      D.append(diagonal if terms is None else terms + diagonal)
-
-      # ----- OFF-DIAGONAL -----
-      # B_i = P.B_i + delta^{-1} * AtA.B_i + GtG.B_i
-      B.append(add_blocks(self.P.B[r], scaled(self.AtA.B[r]), self.GtG.B[r]))
-
-      # ----- ARROW -----
+      x_reg_f = x_reg_block.x[f]
+      assert x_reg_f is not None
+      D.append(joined("D", parts, d, d) + x_reg_f.reshape((len(stages), d, 1)) * sc.const(np.eye(d)))
+      # B_i = P.B_i + delta^{-1} * AtA.B_i + GtG.B_i, padded to the kernel's coupling
+      B.append(joined("B", parts, o, d) if kernel.has_B else None)
       # E_i = P.E_i + delta^{-1} * AtA.E_i + GtG.E_i, zero where only the factorization fills it
-      arrow = add_blocks(self.P.E[r], scaled(self.AtA.E[r]), self.GtG.E[r])
-      # the fill starts at zero, not at the F_i the last factorization left in kkt_fac
-      E.append((stacked_zeros(stages, self.layout.arrow_width, d) if self.kkt_fac.E[r] is not None else None) if arrow is None else arrow)
+      E.append(joined("E", parts, a, d) if kernel.has_E else None)
 
     D_corner = None
     if x_reg_block.corner is not None:
-      terms = add_blocks(self.P.D_corner, scaled(self.AtA.D_corner), self.GtG.D_corner)
+      terms = add_blocks(self.P.D_corner, scaled_AtA.D_corner, self.GtG.D_corner)
       diagonal = sc.diag(x_reg_block.corner)
       D_corner = diagonal if terms is None else terms + diagonal
     self.kkt_fac = BlockKKT(tuple(D), tuple(B), tuple(E), D_corner)
@@ -413,6 +469,29 @@ class MultistageKKT(KKT):
       self.GT = self.transpose_to_block_mat(data.GT, self.GT_placements, self.GT.perm, self.GT.perm_inv, self.GT.block_row_sizes)
 
   def update_scalings_and_factor(self, data: Problem, delta: sc.Expr, x_reg: sc.Expr, z_reg: sc.Expr) -> sc.Expr:
+    """PIQP's ``update_scalings_and_factor``, as the named Function ``factor_kkt``: `_update_scalings_and_factor` on the matrices the iteration only reads."""
+
+    def body(kkt: MultistageKKT, v: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
+      ok = kkt._update_scalings_and_factor(v["delta"], v["x_reg"], v["z_reg"])
+      return {"ok": ok, **{field: getattr(kkt, field) for field in kkt.factor_fields}}
+
+    out = self._outlined("factor_kkt", self.param_fields(data), body, delta=delta, x_reg=x_reg, z_reg=z_reg)
+    for field in self.factor_fields:
+      setattr(self, field, out[field])
+    return out["ok"]
+
+  def solve(self, data: Problem, rhs_x: sc.Expr, rhs_y: sc.Expr, rhs_z: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+    """PIQP's ``solve``, as the named Function ``kkt_solve``: `_solve` on the factor and the matrices it reads."""
+
+    def body(kkt: MultistageKKT, v: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
+      x, y, z = kkt._solve(v["rhs_x"], v["rhs_y"], v["rhs_z"])
+      return {"lhs_x": x, "lhs_y": y, "lhs_z": z, "work_z": kkt.work_z}
+
+    out = self._outlined("kkt_solve", self.solve_fields, body, rhs_x=rhs_x, rhs_y=rhs_y, rhs_z=rhs_z)
+    self.work_z = out["work_z"]
+    return out["lhs_x"], out["lhs_y"], out["lhs_z"]
+
+  def _update_scalings_and_factor(self, delta: sc.Expr, x_reg: sc.Expr, z_reg: sc.Expr) -> sc.Expr:
     """PIQP's ``update_scalings_and_factor``: ``GtG`` for the new ``z_reg``, ``kkt_fac`` for ``delta`` and ``x_reg``, then its factorization.
 
     Returns whether every pivot is usable, as `factor_kkt` does.
@@ -432,12 +511,12 @@ class MultistageKKT(KKT):
   def row_blocks_of(self, sAT: BlockMat, z: sc.Expr) -> BlockVec:
     """The vector ``z`` of the rows of ``A``, cut into ``sAT``'s row blocks: PIQP's loop that fills ``G_scaling``.
 
-    The row blocks follow one another in block order, so the rows of a run are one slice of
+    The row blocks follow one another in block order, so the rows of a segment are one slice of
     ``perm_inv``, reshaped to ``(len(stages), r)``.
     """
     offsets = np.concatenate(([0], np.cumsum(sAT.block_row_sizes)))
     x = []
-    for stages in self.layout.runs:
+    for stages in self.layout.segments:
       r = sAT.block_row_sizes[stages[0]]
       rows = sAT.perm_inv[offsets[stages[0]] : offsets[stages[-1] + 1]]
       x.append(sc.gather(z, index(rows)).reshape((len(stages), r)) if r > 0 else None)
@@ -447,144 +526,79 @@ class MultistageKKT(KKT):
     """PIQP's ``block_gemm_nd``: every block of ``sA`` times ``diag(v)`` of its row block, ``blasfeo_dgemm_nd``.
 
     The blocks are stored transposed, so a row of ``A`` is a column of each block, and the scaling
-    multiplies each block's columns: ``X * v.reshape((len(stages), 1, r))`` for every stage of a run.
+    multiplies each block's columns: ``X * v.reshape((len(stages), 1, r))`` for every stage of a segment.
     """
 
     def scaled(blocks: tuple[sc.Expr | None, ...]) -> tuple[sc.Expr | None, ...]:
       out = []
-      for stages, X, x in zip(self.layout.runs, blocks, v.x, strict=True):
+      for stages, X, x in zip(self.layout.segments, blocks, v.x, strict=True):
         out.append(None if X is None or x is None else X * x.reshape((len(stages), 1, x.shape[1])))
       return tuple(out)
 
     return replace(sA, D=scaled(sA.D), B=scaled(sA.B), E=scaled(sA.E))
 
   def factor_kkt(self) -> sc.Expr:
-    """PIQP's ``factor_kkt``: ``kkt_fac`` overwritten with its Cholesky factor, block by block.
+    """PIQP's ``factor_kkt``: ``kkt_fac`` overwritten with its Cholesky factor, stage by stage, then ``L_N = chol(D_N)``.
 
-    For stage ``i``, with ``C_{i-1}`` and ``F_{i-1}`` from the stage before:
-
-    - ``L_i = chol(D_i - C_{i-1} C_{i-1}^T)``, ``blasfeo_dsyrk_ln`` then ``blasfeo_dpotrf_l``
-    - ``C_i = B_i L_i^{-T}``, ``blasfeo_dtrsm_rltn``
-    - ``F_i = (E_i - F_{i-1} C_{i-1}^T) L_i^{-T}``, ``blasfeo_dgemm_nt`` then ``blasfeo_dtrsm_rltn``
-    - ``D_N -= F_i F_i^T``, ``blasfeo_dsyrk_ln``
-
-    then ``L_N = chol(D_N)``. Each run is one ``sc.scan`` over its stages, whose step is
-    `factor_step`. What a stage sends to the next, ``C_i C_i^T`` and ``F_i C_i^T``, is carried
-    padded to ``m = max(d, o)`` columns, so the carry keeps one shape whether the next stage is in
-    the same run or begins the next one. Only the blocks that exist are carried and computed.
+    Each kernel range is one ``sc.scan`` calling its kernel's ``factor`` step once per stage
+    (`StageKernel.factor` gives the recurrence). What the previous range sends to its first stage,
+    ``C C^T`` and ``F C^T``, is subtracted from that stage's ``D`` and ``E`` before the loop, so a
+    kernel reads only its own stages' blocks.
 
     Returns whether every pivot is usable. PIQP's ``blasfeo_dpotrf_l`` fails on a pivot that is
     not positive; Scaly's test is stricter: a pivot no larger than machine epsilon times its
     diagonal entry fails too.
     """
-    a = self.layout.arrow_width
+    a = self.factor_layout.arrow_width
     fac = self.kkt_fac
 
     ok = const_bool(True)
     corner = fac.D_corner
-    # what the last stage of the previous run sends on, padded to that run's m; None when it sends nothing
+    # what the last stage of the previous kernel range sends on, o_prev x o_prev and a x o_prev; None when it sends nothing
     S_last: sc.Expr | None = None
     T_last: sc.Expr | None = None
-    o_prev = 0
-    L_runs, C_runs, F_runs = [], [], []
-    for r, stages in enumerate(self.layout.runs):
-      d, o = self.layout.sizes(stages)
-      m = max(d, o)
-      has_B, has_E = fac.B[r] is not None, fac.E[r] is not None
-      # S enters every stage whose stage before has B, T every one that has E with E and B the stage before
-      carry_S = S_last is not None or has_B
-      carry_T = has_E and (T_last is not None or has_B)
-      carry_corner = has_E
+    L, C, F = [], [], []
+    for f, (stages, kernel) in enumerate(self.stage_kernels.loops):
+      d, o, m = kernel.d, kernel.o, kernel.m
+      D, B, E = fac.D[f], fac.B[f], fac.E[f]
+      assert D is not None
+      # the update from the previous kernel range, on this range's first stage
+      if S_last is not None:
+        D = D - _on_first(sc.pad(S_last, ((0, d - S_last.shape[0]), (0, d - S_last.shape[1]))), len(stages))
+      if T_last is not None and E is not None:
+        E = E - _on_first(sc.pad(T_last, ((0, 0), (0, d - T_last.shape[1]))), len(stages))
 
       init: list[sc.Expr] = [ok]
-      if carry_S:
-        S = sc.const(np.zeros((m, m))) if S_last is None else sc.pad(S_last[:o_prev, :o_prev], ((0, m - o_prev), (0, m - o_prev)))
-        init.append(S)
-      if carry_T:
-        T = sc.const(np.zeros((a, m))) if T_last is None else sc.pad(T_last[:, :o_prev], ((0, 0), (0, m - o_prev)))
-        init.append(T)
-      if carry_corner:
+      if kernel.has_B:
+        init.append(sc.const(np.zeros((m, m))))
+        if kernel.has_E:
+          init.append(sc.const(np.zeros((a, m))))
+      if kernel.has_E:
         assert corner is not None
         init.append(corner)
-      blocks = tuple(X for X in (fac.D[r], fac.B[r], fac.E[r]) if X is not None)
-
-      step = self.factor_step(r, d, o, has_B, has_E, carry_S, carry_T, carry_corner)
-      # one carry and one input, each a tuple of the blocks that exist
-      (carry,), (ys,) = sc.scan(step, (tuple(init),), (blocks,), length=len(stages))
+      blocks = tuple(X for X in (D, B, E) if X is not None)
+      # the kernel once per stage of the range; carry and input are tuples of the blocks that exist
+      (carry,), (ys,) = sc.scan(kernel.factor, (tuple(init),), (blocks,), length=len(stages))
 
       c, y = iter(carry), iter(ys)
       ok = next(c)
-      # a stage without B sends nothing on
-      S_last = next(c) if carry_S else None
-      S_last = S_last if has_B else None
-      T_last = next(c) if carry_T else None
-      T_last = T_last if has_B else None
-      if carry_corner:
+      S_last = next(c)[:o, :o] if kernel.has_B else None
+      T_last = next(c)[:, :o] if kernel.has_B and kernel.has_E else None
+      if kernel.has_E:
         corner = next(c)
-      o_prev = o
-      L_runs.append(next(y))
-      C_runs.append(next(y) if has_B else None)
-      F_runs.append(next(y) if has_E else None)
+      L.append(next(y))
+      C.append(next(y) if kernel.has_B else None)
+      F.append(next(y) if kernel.has_E else None)
 
     # L_N = chol(D_N - sum F_i * F_i^T)
     L_corner = None
     if corner is not None:
       L_corner, status = sc.linalg.cholesky(corner)
       ok = ok & sc.equal(status, 0)
-    self.kkt_fac = BlockKKT(tuple(L_runs), tuple(C_runs), tuple(F_runs), L_corner)
+    self.kkt_fac = BlockKKT(tuple(L), tuple(C), tuple(F), L_corner)
     return ok
 
-  def factor_step(self, r: int, d: int, o: int, has_B: bool, has_E: bool, carry_S: bool, carry_T: bool, carry_corner: bool) -> sc.Function:
-    """The step of `factor_kkt`'s loop over run ``r``: one stage's ``L_i``, ``C_i`` and ``F_i``.
-
-    The carry is ``ok``, then where they are carried ``S = C_{i-1} C_{i-1}^T``,
-    ``T = F_{i-1} C_{i-1}^T`` and the corner; the blocks are ``D_i``, then ``B_i`` and ``E_i``
-    where they exist. It returns the carry for the next stage and ``L_i``, then ``C_i`` and ``F_i``.
-    """
-    a = self.layout.arrow_width
-    m = max(d, o)
-
-    @sc.function(name=f"factor_kkt_run_{r}")
-    def step(carry: tuple[sc.Expr, ...], blocks: tuple[sc.Expr, ...]) -> tuple[tuple[sc.Expr, ...], tuple[sc.Expr, ...]]:
-      c, x = iter(carry), iter(blocks)
-      ok = next(c)
-      S = next(c) if carry_S else None
-      T = next(c) if carry_T else None
-      corner = next(c) if carry_corner else None
-      D = next(x)
-      B = next(x) if has_B else None
-      E = next(x) if has_E else None
-
-      # L_i = chol(D_i - C_{i-1} * C_{i-1}^T)
-      L, status = sc.linalg.cholesky(D if S is None else D - S[:d, :d])
-      out_carry: list[sc.Expr] = [ok & sc.equal(status, 0)]
-      out: list[sc.Expr] = [L]
-
-      C = None
-      if B is not None:
-        # C_i = B_i * L_i^{-T}
-        C = sc.linalg.solve_triangular(L, B.T, lower=True).T
-        out.append(C)
-      if carry_S:
-        out_carry.append(sc.const(np.zeros((m, m))) if C is None else sc.pad(C @ C.T, ((0, m - o), (0, m - o))))
-
-      F = None
-      if E is not None:
-        # F_i = (E_i - F_{i-1} * C_{i-1}^T) * L_i^{-T}
-        F = sc.linalg.solve_triangular(L, (E if T is None else E - T[:, :d]).T, lower=True).T
-        out.append(F)
-      if carry_T:
-        out_carry.append(sc.const(np.zeros((a, m))) if C is None or F is None else sc.pad(F @ C.T, ((0, 0), (0, m - o))))
-
-      if corner is not None:
-        assert F is not None
-        # L_N -= F_i * F_i^T, of which the factorization reads the lower triangle
-        out_carry.append(corner - F @ F.T)
-      return tuple(out_carry), tuple(out)
-
-    return step
-
-  def solve(self, data: Problem, rhs_x: sc.Expr, rhs_y: sc.Expr, rhs_z: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  def _solve(self, rhs_x: sc.Expr, rhs_y: sc.Expr, rhs_z: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
     """PIQP's ``solve``: the condensed right-hand side by blocks, its solve with `solve_llt_in_place`, then ``lhs_y`` and ``lhs_z`` from ``lhs_x``.
 
     Returns ``(lhs_x, lhs_y, lhs_z)``.
@@ -603,50 +617,63 @@ class MultistageKKT(KKT):
     # block_rhs += delta_inv * AT * block_rhs_y
     block_rhs = self.add_transpose_times(delta_inv, self.AT, block_rhs_y, block_rhs)
 
-    block_lhs_x = self.solve_llt_in_place(block_rhs)
+    # from segments to kernel ranges for the triangular solves, and back
+    lhs_x = self.solve_llt_in_place(BlockVec.of_vector(self.factor_layout, block_rhs.load(self.layout))).load(self.factor_layout)
+    block_lhs_x = BlockVec.of_vector(self.layout, lhs_x)
 
     # block_lhs_y = delta_inv * A * block_lhs_x
     block_lhs_y = self.times(delta_inv, self.AT, block_lhs_x)
     # block_lhs_z = G * block_lhs_x
     block_lhs_z = self.times(1.0, self.GT, block_lhs_x)
 
-    lhs_x = block_lhs_x.load(self.layout)
-    lhs_y = self.rows_of(self.AT, block_lhs_y, data.p) - delta_inv * rhs_y
-    lhs_z = (self.rows_of(self.GT, block_lhs_z, data.m) - rhs_z) * self.m_z_reg_inv
+    lhs_y = self.rows_of(self.AT, block_lhs_y, self._p) - delta_inv * rhs_y
+    lhs_z = (self.rows_of(self.GT, block_lhs_z, self._m) - rhs_z) * self.m_z_reg_inv
     return lhs_x, lhs_y, lhs_z
 
   def eval_P_x(self, data: Problem, alpha: float, x: sc.Expr) -> sc.Expr:
-    """PIQP's ``eval_P_x``: ``alpha * P x``, by blocks, from the lower triangle of ``P`` with `symmetric_times`."""
-    block_x = BlockVec.of_vector(self.layout, x)
-    # block_z = alpha * P * block_x, P is symmetric and only the lower triangular part of P is accessed
-    block_z = self.symmetric_times(alpha, self.P, block_x)
-    return block_z.load(self.layout)
+    """PIQP's ``eval_P_x``: ``alpha * P x``, by blocks, from the lower triangle of ``P`` with `symmetric_times`, ``P x`` as the named Function ``eval_P_x``."""
+
+    def body(kkt: MultistageKKT, v: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
+      # block_z = P * block_x, P is symmetric and only the lower triangular part of P is accessed
+      return {"z": kkt.symmetric_times(1.0, kkt.P, BlockVec.of_vector(kkt.layout, v["x"])).load(kkt.layout)}
+
+    return alpha * self._outlined("eval_P_x", tuple(self.P.fields("P")), body, x=x)["z"]
 
   def eval_A_xn_and_AT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    """PIQP's ``eval_A_xn_and_AT_xt``: ``(alpha_n * A xn, alpha_t * AT xt)``, by blocks.
+    """PIQP's ``eval_A_xn_and_AT_xt``: ``(alpha_n * A xn, alpha_t * AT xt)``, by blocks, the products as the named Function ``eval_A_xn_and_AT_xt``.
 
     PIQP fuses the two products in ``block_t_gemv_nt`` when it runs on one thread; here they are
     `times` and `add_transpose_times`, as its OpenMP branch runs them.
     """
     if data.p == 0:
       return zeros(0), zeros(data.n)
-    return self.eval_xn_and_transpose_xt(self.AT, data.p, alpha_n, alpha_t, xn, xt)
+    return self._outlined_xn_and_transpose_xt("AT", "_p", alpha_n, alpha_t, xn, xt)
 
   def eval_G_xn_and_GT_xt(self, data: Problem, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    """PIQP's ``eval_G_xn_and_GT_xt``: ``(alpha_n * G xn, alpha_t * GT xt)``, by blocks, as `eval_A_xn_and_AT_xt`."""
+    """PIQP's ``eval_G_xn_and_GT_xt``: ``(alpha_n * G xn, alpha_t * GT xt)``, by blocks, as `eval_A_xn_and_AT_xt`, the products as the named Function ``eval_G_xn_and_GT_xt``."""
     if data.m == 0:
       return zeros(0), zeros(data.n)
-    return self.eval_xn_and_transpose_xt(self.GT, data.m, alpha_n, alpha_t, xn, xt)
+    return self._outlined_xn_and_transpose_xt("GT", "_m", alpha_n, alpha_t, xn, xt)
 
-  def eval_xn_and_transpose_xt(self, sAT: BlockMat, rows: int, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    """The body PIQP's ``eval_A_xn_and_AT_xt`` and ``eval_G_xn_and_GT_xt`` share: ``(alpha_n * M xn, alpha_t * M^T xt)`` for ``sAT``, the `BlockMat` of ``M``."""
+  def _outlined_xn_and_transpose_xt(self, matrix: str, rows: str, alpha_n: float, alpha_t: float, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """``(alpha_n * M xn, alpha_t * M^T xt)`` for ``M`` stored transposed in the field ``matrix``, the products as the named Function ``eval_{A|G}_xn_and_{matrix}_xt``."""
+
+    def body(kkt: MultistageKKT, v: dict[str, sc.Expr]) -> dict[str, sc.Expr]:
+      zn, zt = kkt.eval_xn_and_transpose_xt(getattr(kkt, matrix), getattr(kkt, rows), v["xn"], v["xt"])
+      return {"zn": zn, "zt": zt}
+
+    out = self._outlined(f"eval_{matrix[0]}_xn_and_{matrix}_xt", tuple(getattr(self, matrix).fields(matrix)), body, xn=xn, xt=xt)
+    return alpha_n * out["zn"], alpha_t * out["zt"]
+
+  def eval_xn_and_transpose_xt(self, sAT: BlockMat, rows: int, xn: sc.Expr, xt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    """The body PIQP's ``eval_A_xn_and_AT_xt`` and ``eval_G_xn_and_GT_xt`` share: ``(M xn, M^T xt)`` for ``sAT``, the `BlockMat` of ``M``."""
     block_xn = BlockVec.of_vector(self.layout, xn)
     block_xt = self.row_blocks_of(sAT, xt)
 
-    # block_zt = alpha_t * MT * block_xt, block_zt starting at zero (beta = 0)
-    block_zt = self.add_transpose_times(alpha_t, sAT, block_xt, BlockVec.of_variables(self.layout))
-    # block_zn = alpha_n * M * block_xn
-    block_zn = self.times(alpha_n, sAT, block_xn)
+    # block_zt = MT * block_xt, block_zt starting at zero (beta = 0)
+    block_zt = self.add_transpose_times(1.0, sAT, block_xt, BlockVec.of_variables(self.layout))
+    # block_zn = M * block_xn
+    block_zn = self.times(1.0, sAT, block_xn)
 
     return self.rows_of(sAT, block_zn, rows), block_zt.load(self.layout)
 
@@ -658,12 +685,12 @@ class MultistageKKT(KKT):
     - ``z_{i+1} += alpha * B_i x_i`` and ``z_i += alpha * B_i^T x_{i+1}``, ``blasfeo_dgemv_nt``
     - ``z_N += alpha * E_i x_i`` and ``z_i += alpha * E_i^T x_N``, ``blasfeo_dgemv_nt``
 
-    Every product runs at once over the stages of a run; those of ``B`` land one stage later or
+    Every product runs at once over the stages of a segment; those of ``B`` land one stage later or
     read one stage ahead, at the top of the block.
     """
 
     def column(X: sc.Expr | None, v: sc.Expr | None) -> sc.Expr | None:
-      """``X_i v_i`` for every stage of a run, as ``(len(stages), rows, 1)``."""
+      """``X_i v_i`` for every stage of a segment, as ``(len(stages), rows, 1)``."""
       return None if X is None or v is None else X @ v.reshape((v.shape[0], v.shape[1], 1))
 
     def transposed(X: sc.Expr | None) -> sc.Expr | None:
@@ -673,7 +700,7 @@ class MultistageKKT(KKT):
     to_next = [column(B, xr) for B, xr in zip(sA.B, x.x, strict=True)]
     out = []
     z_N = None if x_N is None else zeros(x_N.shape[0])
-    for r, stages in enumerate(self.layout.runs):
+    for r, stages in enumerate(self.layout.segments):
       d, o = self.layout.sizes(stages)
       D, B, E, xr = sA.D[r], sA.B[r], sA.E[r], x.x[r]
       assert xr is not None
@@ -706,14 +733,14 @@ class MultistageKKT(KKT):
   def rows_of(self, sAT: BlockMat, v: BlockVec, rows: int) -> sc.Expr:
     """PIQP's ``BlockVec::load`` with ``perm_inv``: the vector of the ``rows`` rows of ``A`` from its row blocks ``v``, the inverse of `row_blocks_of`.
 
-    Each run's blocks are padded into place in block order, and row ``i`` reads entry ``perm[i]``.
+    Each segment's blocks are padded into place in block order, and row ``i`` reads entry ``perm[i]``.
     A row in no block, an empty row of ``A``, reads zero.
     """
     if rows == 0:
       return zeros(0)
     offsets = np.concatenate(([0], np.cumsum(sAT.block_row_sizes)))
     parts = []
-    for stages, x in zip(self.layout.runs, v.x, strict=True):
+    for stages, x in zip(self.layout.segments, v.x, strict=True):
       if x is not None:
         start, size = int(offsets[stages[0]]), x.shape[0] * x.shape[1]
         parts.append(sc.pad(x.reshape((size,)), ((start, rows - start - size),)))
@@ -725,18 +752,18 @@ class MultistageKKT(KKT):
 
     Row block ``i`` reaches stage ``i``'s variables through ``D_i``, the first ``o`` of stage
     ``i+1`` through ``B_i`` and the arrow through ``E_i``, each ``blasfeo_dgemv_n`` on the stored
-    transposed block. Every product runs at once over the stages of a run; those of ``B`` land one
+    transposed block. Every product runs at once over the stages of a segment; those of ``B`` land one
     stage later, at the top of the next stage's block.
     """
 
     def column(X: sc.Expr | None, x: sc.Expr | None) -> sc.Expr | None:
-      """``X_i x_i`` for every stage of a run, as ``(len(stages), rows, 1)``."""
+      """``X_i x_i`` for every stage of a segment, as ``(len(stages), rows, 1)``."""
       return None if X is None or x is None else X @ x.reshape((x.shape[0], x.shape[1], 1))
 
     to_next = [column(B, xr) for B, xr in zip(sA.B, x.x, strict=True)]
     out = []
     corner = y.corner
-    for r, stages in enumerate(self.layout.runs):
+    for r, stages in enumerate(self.layout.segments):
       d = self.layout.sizes(stages)[0]
       yr = y.x[r]
       assert yr is not None
@@ -752,10 +779,10 @@ class MultistageKKT(KKT):
     """PIQP's ``block_t_gemv_t`` with ``beta = 0``: ``alpha * A x``, for ``x`` cut into ``block_info``, cut into ``A``'s row blocks.
 
     Row block ``i`` is ``D_i^T x_i + B_i^T x_{i+1}[:o] + E_i^T x_N``, each ``blasfeo_dgemv_t`` on the
-    stored transposed block, at once over the stages of a run.
+    stored transposed block, at once over the stages of a segment.
     """
     out: list[sc.Expr | None] = []
-    for r, stages in enumerate(self.layout.runs):
+    for r, stages in enumerate(self.layout.segments):
       rows = sA.block_row_sizes[stages[0]]
       if rows == 0:
         out.append(None)
@@ -764,7 +791,7 @@ class MultistageKKT(KKT):
       D, B, E = sA.D[r], sA.B[r], sA.E[r]
 
       def transposed_times(X: sc.Expr | None, v: sc.Expr | None, stages: range = stages, rows: int = rows) -> sc.Expr | None:
-        """``X_i^T v_i`` for every stage of a run, as ``(len(stages), rows)``."""
+        """``X_i^T v_i`` for every stage of a segment, as ``(len(stages), rows)``."""
         if X is None or v is None:
           return None
         return (sc.swapaxes(X, 1, 2) @ v.reshape((len(stages), v.shape[1], 1))).reshape((len(stages), rows))
@@ -780,38 +807,36 @@ class MultistageKKT(KKT):
   def solve_llt_in_place(self, b: BlockVec) -> BlockVec:
     """PIQP's ``solve_llt_in_place``: ``x`` with ``L L^T x = b``, ``L`` the factor `factor_kkt` leaves in ``kkt_fac``.
 
-    The forward substitution, stage by stage, is ``y_i = L_i^{-1} (b_i - C_{i-1} y_{i-1})``
-    (``blasfeo_dgemv_n``, ``blasfeo_dtrsv_lnn``), then ``y_N = L_N^{-1} (b_N - sum_i F_i y_i)``. The
-    backward one is ``x_N = L_N^{-T} y_N`` and, from the last stage to the first,
+    ``b`` and ``x`` are cut by kernel range. The forward substitution, stage by
+    stage, is ``y_i = L_i^{-1} (b_i - C_{i-1} y_{i-1})`` (``blasfeo_dgemv_n``,
+    ``blasfeo_dtrsv_lnn``), then ``y_N = L_N^{-1} (b_N - sum_i F_i y_i)``. The backward one is
+    ``x_N = L_N^{-T} y_N`` and, from the last stage to the first,
     ``x_i = L_i^{-T} (y_i - C_i^T x_{i+1} - F_i^T x_N)`` (``blasfeo_dgemv_t``, ``blasfeo_dtrsv_ltn``).
 
-    Each run is one ``sc.scan`` over its stages, `forward_step` and then, in reverse,
-    `backward_step`. As in `factor_kkt`, the vector a stage passes to the next is carried padded to
-    ``m = max(d, o)``. The products with the arrow, ``F_i y_i`` and ``F_i^T x_N``, depend on no other
-    stage, so they run outside the loops, at once over each run.
+    As in `factor_kkt`, each kernel range is one ``sc.scan`` calling its kernel's ``forward``, then
+    ``backward``, step once per stage. The arrow products ``F_i y_i`` and ``F_i^T x_N`` depend on no
+    other stage, so they run outside the loops, at once over a range.
     """
-    runs = self.layout.runs
+    loops = self.stage_kernels.loops
     fac = self.kkt_fac
 
     # ----- FORWARD SUBSTITUTION -----
-    y_runs: list[sc.Expr] = []
-    # C y of the last stage of the previous run, None when that stage has no B
+    ys: list[sc.Expr] = []
+    # C y of the last stage of the previous kernel range, None when that stage has no B
     u_last: sc.Expr | None = None
-    for r, stages in enumerate(runs):
-      d, o = self.layout.sizes(stages)
-      m = max(d, o)
-      D, B = fac.D[r], fac.B[r]
-      b_r = b.x[r]
-      assert D is not None and b_r is not None
-      u = zeros(m) if u_last is None else sc.pad(u_last, ((0, m - u_last.shape[0]),))
-      blocks = (D, b_r) if B is None else (D, b_r, B)
-      (u,), (y,) = sc.scan(self.forward_step(r, d, o), (u,), (blocks,), length=len(stages))
-      y_runs.append(y)
-      u_last = None if B is None else u[:o]
+    for f, (stages, kernel) in enumerate(loops):
+      D, B = fac.D[f], fac.B[f]
+      b_f = b.x[f]
+      assert D is not None and b_f is not None
+      u = zeros(kernel.m) if u_last is None else sc.pad(u_last, ((0, kernel.m - u_last.shape[0]),))
+      blocks = (D, b_f) if B is None else (D, b_f, B)
+      (u,), (y,) = sc.scan(kernel.forward, (u,), (blocks,), length=len(stages))
+      ys.append(y)
+      u_last = u[: kernel.o] if kernel.has_B else None
 
     y_N = b.corner
     if y_N is not None:
-      for F, y in zip(fac.E, y_runs, strict=True):
+      for F, y in zip(fac.E, ys, strict=True):
         if F is not None:
           # y_N -= F_i * y_i
           y_N = y_N - (F @ y.reshape((y.shape[0], y.shape[1], 1))).sum(axis=0).reshape((y_N.shape[0],))
@@ -826,63 +851,26 @@ class MultistageKKT(KKT):
       # x_N = L_N^{-T} * y_N
       x_N = sc.linalg.solve_triangular(fac.D_corner, y_N, lower=True, trans=True)
 
-    x_runs: list[sc.Expr] = [zeros(0)] * len(runs)
-    for r in reversed(range(len(runs))):
-      stages = runs[r]
-      d, o = self.layout.sizes(stages)
-      m = max(d, o)
-      D, B, F = fac.D[r], fac.B[r], fac.E[r]
+    xs: list[sc.Expr] = [zeros(0)] * len(loops)
+    for f in reversed(range(len(loops))):
+      stages, kernel = loops[f]
+      D, B, F = fac.D[f], fac.B[f], fac.E[f]
       assert D is not None
-      z = y_runs[r]
+      z = ys[f]
       if F is not None and x_N is not None:
         # x_i = y_i - F_i^T * x_N
         z = z - sc.swapaxes(F, 1, 2) @ x_N
-      # x_{i+1} of the first stage of the next run, for the last stage of this one
-      w = zeros(m)
-      if B is not None:
-        x_next = x_runs[r + 1][0, :o]
-        w = sc.pad(x_next, ((0, m - o),))
+      # x_{i+1} of the next kernel range's first stage, for this range's last stage
+      w = zeros(kernel.m)
+      if kernel.has_B:
+        w = sc.pad(xs[f + 1][0, : kernel.o], ((0, kernel.m - kernel.o),))
       blocks = (D, z) if B is None else (D, z, B)
-      _, (x,) = sc.scan(self.backward_step(r, d, o), (w,), (blocks,), length=len(stages), reverse=True)
-      x_runs[r] = x
+      _, (x,) = sc.scan(kernel.backward, (w,), (blocks,), length=len(stages), reverse=True)
+      xs[f] = x
 
-    return BlockVec(tuple(x_runs), x_N)
+    return BlockVec(tuple(xs), x_N)
 
-  def forward_step(self, r: int, d: int, o: int) -> sc.Function:
-    """The step of the forward substitution over run ``r``: ``y_i = L_i^{-1} (b_i - u)``, ``u = C_{i-1} y_{i-1}`` padded to ``m``.
 
-    It returns ``C_i y_i`` padded to ``m``, zero when the stage has no ``B``, and ``y_i``.
-    """
-    m = max(d, o)
-
-    @sc.function(name=f"solve_forward_run_{r}")
-    def step(u: sc.Expr, blocks: tuple[sc.Expr, ...]) -> tuple[sc.Expr, sc.Expr]:
-      L, b_i = blocks[0], blocks[1]
-      # y_i = L_i^{-1} * (b_i - C_{i-1} * y_{i-1})
-      y = sc.linalg.solve_triangular(L, b_i - u[:d], lower=True)
-      if len(blocks) == 2:
-        return zeros(m), y
-      C = blocks[2]
-      return sc.pad(C @ y, ((0, m - o),)), y
-
-    return step
-
-  def backward_step(self, r: int, d: int, o: int) -> sc.Function:
-    """The step of the backward substitution over run ``r``: ``x_i = L_i^{-T} (z_i - C_i^T w[:o])``, ``w = x_{i+1}`` padded to ``m``.
-
-    ``z_i`` is ``y_i`` less the arrow's ``F_i^T x_N``. It returns ``x_i`` padded to ``m`` and ``x_i``.
-    """
-    m = max(d, o)
-
-    @sc.function(name=f"solve_backward_run_{r}")
-    def step(w: sc.Expr, blocks: tuple[sc.Expr, ...]) -> tuple[sc.Expr, sc.Expr]:
-      L, z = blocks[0], blocks[1]
-      if len(blocks) == 3:
-        C = blocks[2]
-        # x_i = y_i - C_i^T * x_{i+1}
-        z = z - C.T @ w[:o]
-      # x_i = L_i^{-T} * x_i
-      x = sc.linalg.solve_triangular(L, z, lower=True, trans=True)
-      return sc.pad(x, ((0, m - d),)), x
-
-    return step
+def _on_first(X: sc.Expr, stages: int) -> sc.Expr:
+  """``X`` as the first of ``stages`` stacked blocks, the others zero."""
+  return sc.pad(X.reshape((1, *X.shape)), ((0, stages - 1), (0, 0), (0, 0)))

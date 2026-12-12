@@ -17,7 +17,7 @@ import numpy as np
 
 import scaly as sc
 
-from .utils import INF, index, unset, zeros
+from .utils import INF, index, transpose, unset, zeros
 from .variables import BasicVariables, Variables
 
 
@@ -74,6 +74,9 @@ class Problem:
   def zero_matrix(rows: int, cols: int) -> sc.Expr:
     """A ``rows x cols`` matrix, as ``resize`` leaves it."""
     raise NotImplementedError
+
+  # how setup and update store A and G transposed in AT and GT
+  transpose = staticmethod(transpose)
 
   @staticmethod
   def upper_triangular(P: sc.Expr) -> sc.Expr:

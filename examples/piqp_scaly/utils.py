@@ -44,6 +44,11 @@ def index(values: Any) -> sc.Expr:
   return sc.const(np.asarray(values, dtype=np.int64), dtype=I64)
 
 
+def transpose(M: sc.Expr) -> sc.Expr:
+  """``M^T``, as ``AT`` and ``GT`` store ``A`` and ``G``: the default `Problem.transpose`."""
+  return M.T
+
+
 def zeros(size: int) -> sc.Expr:
   return sc.const(np.zeros(size))
 
@@ -174,6 +179,38 @@ class Layout:
 
   def unpack(self, tree: Any) -> dict[str, sc.Expr]:
     return dict(zip(self.names, _flatten(tree), strict=True))
+
+
+class Outlined:
+  """A function generated once and called from every place that uses it, as a C function is, rather than traced into each caller.
+
+  ``fn`` maps named inputs to named outputs. The first call traces it; every later call passes
+  inputs of the same names and types and calls the same Function, which the generated C defines
+  once.
+  """
+
+  def __init__(self, fn: Callable[[dict[str, sc.Expr]], Mapping[str, sc.Expr]], name: str) -> None:
+    self._fn, self._name = fn, name
+    self._function: sc.Function | None = None
+    self._inputs: Layout | None = None
+    self._outputs: list[str] = []
+
+  def __call__(self, inputs: Mapping[str, sc.Expr]) -> dict[str, sc.Expr]:
+    # a constant and a computed value of one type call the same Function
+    layout = Layout(tuple(inputs), tuple(sc.TensorType(v.type.shape, v.type.dtype, pattern=v.type.pattern) for v in inputs.values()), "in_")
+    if self._function is None:
+      self._inputs = layout
+      names = self._outputs
+
+      def body(tree: Any) -> Any:
+        out = self._fn(layout.unpack(tree))
+        names.extend(out)
+        return _nest([out[name] for name in names], lambda *parts: parts)
+
+      self._function = sc.function(layout.tree(), name=unique_name(self._name))(body)
+    elif layout != self._inputs:
+      raise ValueError(f"{self._name}: called with other inputs than at its first call")
+    return dict(zip(self._outputs, _flatten(self._function(layout.pack(inputs))), strict=True))
 
 
 def _nest(parts: list[Any], group: Callable[..., Any]) -> Any:

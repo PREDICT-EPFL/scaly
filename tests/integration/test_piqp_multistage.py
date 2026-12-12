@@ -15,7 +15,9 @@ from tests.integration.test_piqp_sparse import EXAMPLES, assert_same_result, bui
 multistage = importlib.import_module("piqp_scaly.multistage")
 benchmark_problems = importlib.import_module("piqp_scaly.benchmark_problems")
 extract_arrow_structure = importlib.import_module("piqp_scaly.multistage.multistage_kkt").extract_arrow_structure
-mpc_qp, banded_qp = benchmark_problems.mpc_qp, benchmark_problems.banded_qp
+block_structure = importlib.import_module("piqp_scaly.multistage.block_structure")
+StageKernels = importlib.import_module("piqp_scaly.multistage.stage_kernels").StageKernels
+mpc_qp, banded_qp, oscillating_masses = benchmark_problems.mpc_qp, benchmark_problems.banded_qp, benchmark_problems.oscillating_masses
 MultistageKKT, SPARSE_MULTISTAGE = multistage.MultistageKKT, multistage.SPARSE_MULTISTAGE
 Settings, Status = piqp_scaly.Settings, piqp_scaly.Status
 
@@ -119,14 +121,41 @@ BLOCK_PROBLEMS = {
   "mpc_no_arrow": lambda: (lambda q: (q.P, q.A, q.G))(mpc_qp(5, 4, 2, 0, seed=0)),
   "banded": lambda: (lambda q: (q.P, q.A, q.G))(banded_qp(40, 3, 0.3, 0, seed=0)),
   "chain_mass": lambda: _chain_mass(2, 15),
+  "banded_irregular": lambda: (lambda q: (q.P, q.A, q.G))(banded_qp(16, 2, 0.3, 0, seed=2)),
 }
 
 
-def test_stages_alike_share_one_run():
-  """Chain mass: the first two stages and the last differ from the others, and the eleven alike between them are one run, one ``sc.scan`` in each pass."""
-  patterns = _patterns(*_chain_mass(2, 15))
+def _kkt_of(P, A, G):
+  patterns = _patterns(P, A, G)
   data = _data(patterns, tuple(sc.const(np.ones(p.nnz)) for p in patterns))
-  assert MultistageKKT(data).layout.runs == (range(0, 1), range(1, 2), range(2, 13), range(13, 14))
+  return MultistageKKT(data)
+
+
+def test_stages_alike_share_one_segment():
+  """Chain mass: the first two stages and the last differ from the others, and the eleven alike between them are one segment, stored as one array."""
+  assert _kkt_of(*_chain_mass(2, 15)).layout.segments == (range(0, 1), range(1, 2), range(2, 13), range(13, 14))
+
+
+def _covered(kernels) -> list[tuple[range, ...]]:
+  return [kernel.stages for kernel in kernels.kernels]
+
+
+def test_a_stage_that_couples_to_fewer_rows_shares_the_kernel_of_the_others_padded():
+  """Chain mass: stage 0 couples to 4 rows of stage 1, the others to 5. With ``B_0`` padded by a zero row, one kernel covers stages 0 to 12."""
+  kkt = _kkt_of(*_chain_mass(2, 15))
+  assert [b.off_diag_size for b in kkt.block_info[:3]] == [4, 5, 5]
+  kernels = kkt.stage_kernels
+  assert _covered(kernels) == [(range(0, 13),), (range(13, 14),)]
+  assert (kernels.kernels[0].d, kernels.kernels[0].o) == (5, 5)
+
+
+def test_a_stage_apart_pads_its_coupling_to_share_a_kernel():
+  """Stages 0 and 2 are 2 wide, with stage 1, 3 wide, between them, and couple to 2 and 1 rows of the next stage. The stage after 2 has 2 variables, so its ``B`` is padded to 2 rows and it runs in stage 0's kernel."""
+  BlockInfo = block_structure.BlockInfo
+  block_info = (BlockInfo(0, 2, 2), BlockInfo(2, 3, 2), BlockInfo(5, 2, 1), BlockInfo(7, 2, 0), BlockInfo(9, 0, 0))
+  pattern = block_structure.BlockPattern(D=(True,) * 5, B=(True,) * 3, E=(False,) * 4)
+  kernels = StageKernels.of(block_info, pattern)
+  assert [(k.d, k.o, k.stages) for k in kernels.kernels] == [(2, 2, (range(0, 1), range(2, 3))), (3, 2, (range(1, 2),)), (2, 0, (range(3, 4),))]
 
 
 @pytest.mark.parametrize("name", BLOCK_PROBLEMS)
@@ -166,6 +195,7 @@ PROBLEMS = {
   "mpc_arrow": lambda: _qp_dict(mpc_qp(10, 4, 2, 3, seed=0)),
   "mpc_no_inequalities": lambda: {k: v for k, v in _qp_dict(mpc_qp(10, 4, 2, 0, seed=1)).items() if k not in ("G", "h_l", "h_u")},
   "banded_no_equalities": lambda: {k: v for k, v in _qp_dict(banded_qp(40, 3, 0.3, 2, seed=0)).items() if k not in ("A", "b")},
+  "oscillating_masses_20": lambda: _qp_dict(oscillating_masses(20)),
 }
 
 
@@ -183,10 +213,11 @@ def test_solve_follows_piqp(name):
 
 
 @pytest.mark.solver("piqp")
-def test_update_follows_piqp():
+@pytest.mark.parametrize("name", ["mpc_arrow", "oscillating_masses_20"])
+def test_update_follows_piqp(name):
   """New ``P`` and ``c``, then new bounds, against PIQP solving each problem afresh."""
-  problem, settings = _qp_dict(mpc_qp(10, 4, 2, 3, seed=0)), Settings()
-  ours = solve(problem, settings, SPARSE_MULTISTAGE, name="piqp_multistage_update")
+  problem, settings = PROBLEMS[name](), Settings()
+  ours = solve(problem, settings, SPARSE_MULTISTAGE, name=f"piqp_multistage_update_{name}")
   solve_ref = lambda p: reference.solve(**p, settings=settings, kkt_solver=reference.SPARSE_MULTISTAGE)  # noqa: E731
   assert ours.status == solve_ref(problem).status == Status.SOLVED
 
@@ -202,7 +233,7 @@ def test_update_follows_piqp():
 
   # Only a vector: PIQP reuses the scaling, and so does an update generated for h_u alone.
   wider = changed | {"h_u": changed["h_u"] + 0.5}
-  ours = update(ours, wider, build_solver(problem, settings, SPARSE_MULTISTAGE, name="piqp_multistage_update_h_u", update_parts=("h_u",)))
+  ours = update(ours, wider, build_solver(problem, settings, SPARSE_MULTISTAGE, name=f"piqp_multistage_update_h_u_{name}", update_parts=("h_u",)))
   ref = solve_ref(wider)
   assert ours.status == ref.status
   assert ours.info["iter"] == ref.info["iter"]

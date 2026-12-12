@@ -1,0 +1,20 @@
+oscillating masses, N = 20: 2 stage kernels for 20 stages:
+    kernel 0: D 6x6, B 4x6, E none, on stages 0-18
+    kernel 1: D 10x10, B none, E none, on stage 19
+  kernels: 2 with padding, 2 without
+chain mass, M = 2, N = 15: 2 stage kernels for 14 stages:
+    kernel 0: D 5x5, B 5x5, E 5x5, on stages 0-12
+    kernel 1: D 9x9, B none, E 5x9, on stage 13
+  stage 0: B 4 -> 5 rows, 1 zero rows, +70 multiply-adds on 338 (21%)
+  kernels: 2 with padding, 3 without
+mpc_qp(10, 4, 2, 3): 2 stage kernels for 10 stages:
+    kernel 0: D 6x6, B 4x6, E 3x6, on stages 0-8
+    kernel 1: D 10x10, B none, E 3x10, on stage 9
+  kernels: 2 with padding, 2 without
+banded_qp(16, 2, 0.3, 0, seed=2): 4 stage kernels for 7 stages:
+    kernel 0: D 1x1, B none, E none, on stages 0, 3-4
+    kernel 1: D 2x2, B 1x2, E none, on stages 1-2
+    kernel 2: D 5x5, B none, E none, on stage 5
+    kernel 3: D 4x4, B none, E none, on stage 6
+  stage 2: B 0 -> 1 rows, 1 zero rows, +7 multiply-adds on 5 (131%)
+  kernels: 4 with padding, 5 without

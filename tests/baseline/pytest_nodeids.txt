@@ -3801,6 +3801,8 @@ tests/integration/test_piqp_dense.py::test_reads_the_upper_triangle_of_P
 tests/integration/test_piqp_dense.py::test_solve_follows_piqp
 tests/integration/test_piqp_dense.py::test_update_follows_piqp
 tests/integration/test_piqp_dense.py::test_values_refuse_another_shape
+tests/integration/test_piqp_multistage.py::test_a_stage_apart_pads_its_coupling_to_share_a_kernel
+tests/integration/test_piqp_multistage.py::test_a_stage_that_couples_to_fewer_rows_shares_the_kernel_of_the_others_padded
 tests/integration/test_piqp_multistage.py::test_an_empty_row_of_G_is_an_empty_block
 tests/integration/test_piqp_multistage.py::test_an_indefinite_matrix_fails_to_factor
 tests/integration/test_piqp_multistage.py::test_block_info_is_piqps[banded_qp(16, 2, 0.3, 0, 2)]
@@ -3810,6 +3812,7 @@ tests/integration/test_piqp_multistage.py::test_block_info_is_piqps[mpc_qp(20, 6
 tests/integration/test_piqp_multistage.py::test_block_info_is_piqps[mpc_qp(5, 3, 2, 0, 0)]
 tests/integration/test_piqp_multistage.py::test_block_info_is_piqps[mpc_qp(8, 4, 2, 2, 1)]
 tests/integration/test_piqp_multistage.py::test_blocks_follow_numpy[banded]
+tests/integration/test_piqp_multistage.py::test_blocks_follow_numpy[banded_irregular]
 tests/integration/test_piqp_multistage.py::test_blocks_follow_numpy[chain_mass]
 tests/integration/test_piqp_multistage.py::test_blocks_follow_numpy[mpc_arrow]
 tests/integration/test_piqp_multistage.py::test_blocks_follow_numpy[mpc_no_arrow]
@@ -3820,8 +3823,10 @@ tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[chain_mass_2_
 tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[chain_mass_3_15]
 tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[mpc_arrow]
 tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[mpc_no_inequalities]
-tests/integration/test_piqp_multistage.py::test_stages_alike_share_one_run
-tests/integration/test_piqp_multistage.py::test_update_follows_piqp
+tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[oscillating_masses_20]
+tests/integration/test_piqp_multistage.py::test_stages_alike_share_one_segment
+tests/integration/test_piqp_multistage.py::test_update_follows_piqp[mpc_arrow]
+tests/integration/test_piqp_multistage.py::test_update_follows_piqp[oscillating_masses_20]
 tests/integration/test_piqp_sparse.py::test_cases_follow_piqp[bounds_only]
 tests/integration/test_piqp_sparse.py::test_cases_follow_piqp[cost_scaling]
 tests/integration/test_piqp_sparse.py::test_cases_follow_piqp[dual_infeasible]
@@ -5402,6 +5407,7 @@ tests/passes/range/test_index_map.py::test_assemblies_match_scipy_without_growin
 tests/passes/range/test_index_map.py::test_composing_seed_tables_preserves_float_bits
 tests/passes/range/test_index_map.py::test_diagonal_blocks_compress_without_a_table_over_both_axes[False]
 tests/passes/range/test_index_map.py::test_diagonal_blocks_compress_without_a_table_over_both_axes[True]
+tests/passes/range/test_index_map.py::test_multistage_solver_keeps_index_tables_independent_of_the_horizon
 tests/passes/range/test_index_map.py::test_primalc5_assembly_needs_no_index_table
 tests/passes/range/test_index_map.py::test_splitting_a_consumer_leaves_its_producers_ranges_bound
 tests/passes/range/test_index_map.py::test_splitting_fixes_a_condition_only_where_a_reduction_body_agrees
