@@ -36,9 +36,10 @@ for case in cases:
   ]
   print(f"| {labels[case]} | " + " | ".join(cells) + " |")
 
-print("\nLargest changes in node visits by caller, chain M=9:\n")
-b, a = load("before", "chain")["counts"], load("after", "chain")["counts"]
-keys = sorted(set(a) | set(b), key=lambda k: -abs(b.get(k, [0, 0])[1] - a.get(k, [0, 0])[1]))
-print("| Caller | before | after |\n| --- | ---: | ---: |")
-for key in keys[:12]:
-  print(f"| `{key}` | {b.get(key, [0, 0])[1]:,} | {a.get(key, [0, 0])[1]:,} |")
+for case in ("chain", "multi15"):
+  print(f"\nLargest changes in node visits by caller, {labels[case]}:\n")
+  b, a = load("before", case)["counts"], load("after", case)["counts"]
+  keys = sorted(set(a) | set(b), key=lambda k: -abs(b.get(k, [0, 0])[1] - a.get(k, [0, 0])[1]))
+  print("| Caller | before | after |\n| --- | ---: | ---: |")
+  for key in keys[:12]:
+    print(f"| `{key}` | {b.get(key, [0, 0])[1]:,} | {a.get(key, [0, 0])[1]:,} |")
