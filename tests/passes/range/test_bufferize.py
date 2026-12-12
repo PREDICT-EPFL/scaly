@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from typing import Literal
 
 import numpy as np
 import pytest
 
 import scaly as sc
+from scaly.ir import range as r
 from scaly.ir.expr import _scatter_zero
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
@@ -18,6 +20,29 @@ from tests.passes.range.test_rangeify import needs_cc
 
 _I64 = sc.TensorType((), sc.dtypes.int64)
 _DIAGONAL = CanonicalPattern((32, 32), tuple(range(32)), tuple(range(32)))
+
+
+def test_sharing_reuses_read_discovery_across_stores(monkeypatch: pytest.MonkeyPatch) -> None:
+  bufferize_pass = import_module("scaly.passes.range.bufferize")
+  visits = 0
+  sort = bufferize_pass.toposort
+
+  def counted(*args, **kwargs):
+    nonlocal visits
+    nodes = sort(*args, **kwargs)
+    visits += len(nodes)
+    return nodes
+
+  monkeypatch.setattr(bufferize_pass, "toposort", counted)
+  dtype = sc.dtypes.float64
+  source, result = r.param("x", 1, dtype, "input"), r.param("y", 40, dtype, "output")
+  value = r.index(source, 0)
+  for _ in range(40):
+    value = r.alu(ProgramOp.SIN, value)
+  stores = tuple(r.store(result, r.const(i), value, ()) for i in range(40))
+  sharing = bufferize_pass._Sharing(stores)
+  assert [access.statement for _, access in sharing.reads[source]] == list(stores)
+  assert visits <= 2 * len(sort(stores))
 
 
 def _privates(prog: ProgramNode) -> list[ProgramNode]:

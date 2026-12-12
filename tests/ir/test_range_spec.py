@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import scaly as sc
+import scaly.ir.range_spec as range_spec
 import scaly.passes.range as range_passes
 from scaly.ir.layout import sparse_layout
 from scaly.ir.program import ProgramOp
@@ -188,6 +189,23 @@ def test_lowering_verifies_the_stores_before_bufferizing(monkeypatch: pytest.Mon
   fn = sc.function(sc.arg("x", 4), name="unverified")(lambda x: x.sin())
   with pytest.raises(VerifyError, match="'range-scope'"):
     range_passes.lower_function(fn)
+
+
+def test_lowering_checks_an_unchanged_graph_once_per_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+  checks = []
+  sort = range_spec.toposort
+
+  def counted(roots):
+    checks.append(tuple(roots))
+    return sort(roots)
+
+  monkeypatch.setattr(range_spec, "toposort", counted)
+  monkeypatch.setattr(range_passes, "inline_stores", lambda graph: graph)
+  monkeypatch.setattr(range_passes, "scalarize", lambda graph, *args, **kwargs: graph)
+  monkeypatch.setattr(range_passes, "schedule", lambda graph, *args, **kwargs: graph)
+  fn = sc.function(sc.arg("x", ()), name="verify_unchanged")(lambda x: x.sin())
+  range_passes.lower_function(fn)
+  assert len(checks) == 2
 
 
 def test_promoted_runtime_sum_accepts_vector_lanes() -> None:
