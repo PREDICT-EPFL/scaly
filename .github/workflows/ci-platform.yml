@@ -60,7 +60,7 @@ jobs:
           key: native-${{ matrix.platform }}-${{ hashFiles('plugins/*/native_build.py', 'plugins/*/src/*/build_config.json', 'plugins/*/licenses/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - uses: actions/upload-artifact@v7
-        if: inputs.suite == 'ci'
+        if: inputs.suite == 'ci' && (!matrix.pytest-schedule || matrix.pytest-schedule == 'load')
         with:
           name: dist-${{ matrix.platform }}
           path: |
@@ -69,7 +69,7 @@ jobs:
           retention-days: 90
 
       - uses: actions/upload-artifact@v7
-        if: inputs.suite == 'ci' && matrix.platform == 'linux-x86_64'
+        if: inputs.suite == 'ci' && matrix.platform == 'linux-x86_64' && (!matrix.pytest-schedule || matrix.pytest-schedule == 'load')
         with:
           name: dist-pure
           path: |
@@ -94,3 +94,4 @@ jobs:
           toolchain: ${{ matrix.toolchain || false }}
           save-cache: ${{ matrix.save-cache || false }}
           download: 'false'
+          pytest-schedule: ${{ matrix.pytest-schedule }}

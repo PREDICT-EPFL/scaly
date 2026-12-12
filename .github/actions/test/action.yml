@@ -34,6 +34,9 @@ inputs:
   download:
     description: Download the platform and pure distributions from this run
     default: 'true'
+  pytest-schedule:
+    description: Temporary experiment on Ubuntu x86-64
+    default: ''
 runs:
   using: composite
   steps:
@@ -141,10 +144,37 @@ runs:
       env:
         INCLUDE_SLOW: ${{ inputs.include-slow }}
         SCALY_JIT_KEY: ${{ inputs.suite == 'verify' && 'verify' || '' }}
+        PYTEST_SCHEDULE: ${{ inputs.pytest-schedule }}
       run: |
         flags=()
         if [ "$INCLUDE_SLOW" = true ]; then flags+=(-m=); fi
-        uv run pytest -n=auto --durations=25 "${flags[@]}"
+        workers=auto
+        if [ -n "$PYTEST_SCHEDULE" ]; then
+          workers=4
+          export SCALY_CACHE_DIR="$(mktemp -d "$RUNNER_TEMP/scaly-cold-XXXXXX")"
+          export SCALY_CI_TIMING="$RUNNER_TEMP/scaly-pytest-profile"
+          mkdir -p "$SCALY_CI_TIMING"
+          export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$GITHUB_WORKSPACE/.github/scripts"
+          flags+=(-p ci_worker_timing)
+          case "$PYTEST_SCHEDULE" in
+            small-chunks) flags+=(--maxschedchunk=2) ;;
+            worksteal) flags+=(--dist=worksteal) ;;
+          esac
+          lscpu | awk '/^(CPU\(s\):|Model name:|Hypervisor vendor:)/'
+        fi
+        uv run pytest -n="$workers" --durations=25 "${flags[@]}"
+
+    - name: Report worker timings
+      if: ${{ !cancelled() && inputs.pytest-schedule != '' }}
+      shell: bash
+      run: uv run python .github/scripts/ci_worker_timing.py "$RUNNER_TEMP/scaly-pytest-profile" | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - uses: actions/upload-artifact@v7
+      if: ${{ !cancelled() && inputs.pytest-schedule != '' }}
+      with:
+        name: pytest-${{ inputs.pytest-schedule }}
+        path: ${{ runner.temp }}/scaly-pytest-profile
+        retention-days: 7
 
     - name: Benchmark smoke
       if: ${{ !cancelled() && (inputs.suite == 'toolchain' || inputs.suite == 'benchmarks' || inputs.suite == 'smoke') }}
