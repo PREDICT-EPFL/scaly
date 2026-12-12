@@ -1,0 +1,51 @@
+{
+  "shape": "mpc_arrow",
+  "symbol": "piqp_multistage_update_solve",
+  "profile": true,
+  "rewrite": null,
+  "generation_s": 23.246172520041,
+  "recipe": "BuildRecipe(cpu='native', vector_width=4, dialect='gnu', vector_libm='glibc', reciprocal=False, frame_budget=65536)",
+  "source_bytes": 1990605,
+  "command": [
+    "/usr/bin/gcc",
+    "-O2",
+    "-march=native",
+    "-mno-avx512f",
+    "-fno-math-errno",
+    "-fPIC",
+    "-shared",
+    "<worktree>/benchmarks/results/issue-632/diagnostic/baseline/cache/487c16e19f6f3ec90cfe36f37fdc6a1c7491eb874d89eef31fef6bb7558c1954/piqp_multistage_update_solve.c",
+    "-lmvec",
+    "-lm",
+    "-o",
+    "<worktree>/benchmarks/results/issue-632/diagnostic/baseline/cache/487c16e19f6f3ec90cfe36f37fdc6a1c7491eb874d89eef31fef6bb7558c1954/libpiqp_multistage_update_solve.so.3412898.125434730739520.tmp"
+  ],
+  "compile_s": 54.058882975019515,
+  "shared_bytes": 475512,
+  "object_bytes": 481216,
+  "object_sections": "   text\t   data\t    bss\t    dec\t    hex\tfilename\n 458715\t      0\t      0\t 458715\t  6ffdb\t<worktree>/benchmarks/results/issue-632/diagnostic/baseline/cache/487c16e19f6f3ec90cfe36f37fdc6a1c7491eb874d89eef31fef6bb7558c1954/libpiqp_multistage_update_solve.so.3412898.125434730739520.tmp-piqp_multistage_update_solve.o\n",
+  "status": "1",
+  "iterations": 9,
+  "max_abs_delta": {
+    "x": 1.0436096431476471e-13,
+    "y": 9.521272659185342e-13,
+    "z_l": 4.973799150320701e-13,
+    "z_u": 9.114931032172535e-14,
+    "z_bl": 0.0,
+    "z_bu": 0.0,
+    "s_l": 1.450506381672767e-13,
+    "s_u": 1.4588330543574557e-13,
+    "s_bl": 0.0,
+    "s_bu": 0.0
+  },
+  "solve_ns": 226885.55,
+  "native_batches_ns": [
+    227136.46,
+    226885.55,
+    227028.718,
+    226464.46,
+    226036.527,
+    226736.76,
+    227041.933
+  ]
+}

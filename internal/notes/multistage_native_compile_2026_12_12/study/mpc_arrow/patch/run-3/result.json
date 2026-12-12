@@ -1,0 +1,49 @@
+{
+  "shape": "mpc_arrow",
+  "symbol": "piqp_multistage_update_solve",
+  "profile": false,
+  "rewrite": null,
+  "generation_s": 22.63593143800972,
+  "recipe": "BuildRecipe(cpu='native', vector_width=4, dialect='gnu', vector_libm='glibc', reciprocal=False, frame_budget=65536)",
+  "source_bytes": 1775062,
+  "command": [
+    "/usr/bin/gcc",
+    "-O2",
+    "-march=native",
+    "-mno-avx512f",
+    "-fno-math-errno",
+    "-fPIC",
+    "-shared",
+    "<worktree>/benchmarks/results/issue-632/comparison/mpc_arrow/patch/run-3/cache/f97d62d5fd135e63fab8ea4d3edceb51f1e3208e1cb3abc8e784c56e46b3bab7/piqp_multistage_update_solve.c",
+    "-lmvec",
+    "-lm",
+    "-o",
+    "<worktree>/benchmarks/results/issue-632/comparison/mpc_arrow/patch/run-3/cache/f97d62d5fd135e63fab8ea4d3edceb51f1e3208e1cb3abc8e784c56e46b3bab7/libpiqp_multistage_update_solve.so.3554896.127848933029696.tmp"
+  ],
+  "compile_s": 17.858524708019104,
+  "shared_bytes": 457136,
+  "status": "1",
+  "iterations": 9,
+  "max_abs_delta": {
+    "x": 8.859579736508749e-14,
+    "y": 7.220890552162018e-13,
+    "z_l": 9.513501098012966e-13,
+    "z_u": 1.0791367799356522e-13,
+    "z_bl": 0.0,
+    "z_bu": 0.0,
+    "s_l": 1.4566126083082054e-13,
+    "s_u": 1.4588330543574557e-13,
+    "s_bl": 0.0,
+    "s_bu": 0.0
+  },
+  "solve_ns": 216562.511,
+  "native_batches_ns": [
+    216030.113,
+    216439.02,
+    216562.511,
+    216481.941,
+    216802.472,
+    217448.673,
+    216792.101
+  ]
+}
