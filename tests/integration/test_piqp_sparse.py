@@ -147,16 +147,16 @@ def solve(problem: Mapping[str, Any], settings: Any, backend: Any = SPARSE, name
   return run(solver, solver.setup(solver.values(**problem)))
 
 
-def update(previous: Run, problem: Mapping[str, Any], solver: Any = None) -> Run:
-  """``update`` with the parts of ``problem`` that ``solver`` updates, then ``solve``.
+def update(previous: Run, problem: Mapping[str, Any], updater: Any = None) -> Run:
+  """``update`` with the parts of ``problem`` that ``updater`` updates, then ``previous``'s ``solve``.
 
-  ``solver`` is ``previous``'s by default. Another one built for the same problem with fewer
-  ``update_parts`` takes the same state and updates only those parts.
+  ``updater`` is ``previous``'s solver by default. Another one built for the same problem with
+  fewer ``update_parts`` takes the same state, and only its ``update`` is compiled.
   """
-  solver = solver or previous.solver
-  error, state = solver.update(previous.state, solver.values(solver.update_inputs, **problem))
+  updater = updater or previous.solver
+  error, state = updater.update(previous.state, updater.values(updater.update_inputs, **problem))
   assert int(error) == sc.ScalySolveStatus.OK
-  return run(solver, state)
+  return run(previous.solver, state)
 
 
 def assert_same_result(result: dict[str, np.ndarray], ref: Any, rtol: float = 1e-7) -> None:
