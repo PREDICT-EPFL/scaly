@@ -3131,6 +3131,7 @@ tests/codegen/test_vectors.py::test_public_render_pipeline_keeps_ordered_reducti
 tests/codegen/test_vectors.py::test_public_render_pipeline_keeps_ordered_reduction[2-gnu]
 tests/codegen/test_vectors.py::test_public_render_pipeline_keeps_ordered_reduction[8-c]
 tests/codegen/test_vectors.py::test_public_render_pipeline_keeps_ordered_reduction[8-gnu]
+tests/codegen/test_vectors.py::test_rendering_walks_the_program_and_each_lane_helper_once
 tests/codegen/test_vectors.py::test_tail_guest_first_written_by_the_last_read_of_its_host[c]
 tests/codegen/test_vectors.py::test_tail_guest_first_written_by_the_last_read_of_its_host[gnu]
 tests/codegen/test_vectors.py::test_tail_host_first_written_by_the_last_read_of_its_guest[c]

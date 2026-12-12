@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 
 import math
 
@@ -102,7 +103,7 @@ def _includes(
     "#include <math.h>",
     "#include <stddef.h>",
     "#include <stdint.h>",
-    *(["#include <string.h>"] if prog is not None and any(n.attrs.get("zero_fill") for n in walk_program(prog)) else []),
+    *(["#include <string.h>"] if any(n.attrs.get("zero_fill") for n in nodes) else []),
     *extra,
     *(_FAST_MATH_GUARD if nonfinite else []),
     *(_PRINTF_DEFINES if prog is not None and prints(prog) else []),
@@ -118,7 +119,7 @@ def _includes(
       ]
     ),
     *([_VECTOR_TYPEDEF] if dialect == "gnu" else []),
-    *_lane_defines(prog, dialect=dialect, vector_libm=vector_libm),
+    *_lane_defines(nodes, dialect=dialect, vector_libm=vector_libm),
   ]
 
 
@@ -311,8 +312,9 @@ def _render_entry(
       "}",
     ]
   ptr_expr = _BytePointers(staging=bool(external_staging))
+  helpers, captures = _render_vector_helpers(proc, dialect=dialect, vector_libm=vector_libm, byte_workspace=True)
   lines = [
-    *_render_vector_helpers(proc, dialect=dialect, vector_libm=vector_libm, byte_workspace=True),
+    *helpers,
     *prologue,
     *_staging_allocation(external_staging),
     *entry_setup,
@@ -328,7 +330,7 @@ def _render_entry(
       lines.append(f"  (void){_workspace_pointer(dtype)};")
     offset += count * dtype.itemsize
   _emit_local_buffers(body, lines, ptr_expr, indent=2)
-  _emit_body(body, ptr_expr, lines, indent=2, dialect=dialect)
+  _emit_body(body, ptr_expr, lines, indent=2, dialect=dialect, captures=captures)
   lines += [*(["  free(SCALY_EXTERN_ALLOCATION);"] if external_staging else []), "  return SCALY_SUCCESS;", "}"]
   return lines
 
@@ -381,8 +383,8 @@ def _render_raw_callee(
     if noinline and dialect == "c"
     else raw_name
   )
-  out = [
-    *_render_vector_helpers(proc, dialect=dialect, vector_libm=vector_libm, byte_workspace=byte_workspace),
+  out, captures = _render_vector_helpers(proc, dialect=dialect, vector_libm=vector_libm, byte_workspace=byte_workspace)
+  out += [
     f"{qualifier} void {implementation}({param_decls or 'void'}) {{",
   ]
   nodes = list(walk_program(proc))
@@ -393,7 +395,7 @@ def _render_raw_callee(
     out.append("  (void)SCALY_EXTERN_STORAGE;")
     out.extend(f"  (void){_workspace_pointer(dtype)};" for dtype, _ in proc.attrs.get("workspace_layout", ()))
   _emit_local_buffers(body, out, ptr_expr, indent=2)
-  _emit_body(body, ptr_expr, out, indent=2, dialect=dialect)
+  _emit_body(body, ptr_expr, out, indent=2, dialect=dialect, captures=captures)
   out.append("}")
   if implementation != raw_name:
     out.append(f"static void (*volatile {raw_name})({param_decls}) = {implementation};")
@@ -501,8 +503,9 @@ def _emit_body(
   *,
   dialect: CDialect = "gnu",
   integer_data: bool | None = None,
+  captures: Mapping[ProgramNode, _Captures],
 ) -> None:
-  """Render Program statements in order."""
+  """Render Program statements in order. ``captures`` holds each lane helper call's arguments."""
   if integer_data is None:
     integer_data = _has_integer_data(body)
   for stmt in body:
@@ -515,6 +518,7 @@ def _emit_body(
       indent,
       dialect=dialect,
       integer_data=integer_data,
+      captures=captures,
     )
 
 
@@ -526,6 +530,7 @@ def _emit_statement(
   *,
   dialect: CDialect = "gnu",
   integer_data: bool,
+  captures: Mapping[ProgramNode, _Captures],
 ) -> None:
   pad = " " * indent
   byte_workspace = isinstance(ptr_expr, _BytePointers)
@@ -537,9 +542,10 @@ def _emit_statement(
       indent,
       dialect=dialect,
       integer_data=integer_data,
+      captures=captures,
     )
   elif stmt.op == ProgramOp.FOR and "vector_helper" in stmt.attrs:
-    _emit_vector_calls(stmt, ptr_expr, lines, indent)
+    _emit_vector_calls(stmt, captures[stmt], ptr_expr, lines, indent)
   elif stmt.op == ProgramOp.FOR:
     rng = stmt.args[0]
     if stmt.attrs.get("zero_fill"):
@@ -565,14 +571,15 @@ def _emit_statement(
       indent + 2,
       dialect=dialect,
       integer_data=integer_data,
+      captures=captures,
     )
     lines.append(f"{pad}}}")
   elif stmt.op == ProgramOp.IF:
     lines.append(f"{pad}if ({_emit_scalar(stmt.args[0], ptr_expr)}) {{")
-    _emit_body(list(stmt.args[1].args), ptr_expr, lines, indent + 2, dialect=dialect, integer_data=integer_data)
+    _emit_body(list(stmt.args[1].args), ptr_expr, lines, indent + 2, dialect=dialect, integer_data=integer_data, captures=captures)
     if stmt.args[2].args:
       lines.append(f"{pad}}} else {{")
-      _emit_body(list(stmt.args[2].args), ptr_expr, lines, indent + 2, dialect=dialect, integer_data=integer_data)
+      _emit_body(list(stmt.args[2].args), ptr_expr, lines, indent + 2, dialect=dialect, integer_data=integer_data, captures=captures)
     lines.append(f"{pad}}}")
   elif stmt.op == ProgramOp.BREAK_IF:
     lines.append(f"{pad}if ({_emit_scalar(stmt.args[0], ptr_expr)}) break;")
@@ -753,10 +760,8 @@ def _emit_scalar(n: ProgramNode, ptr_expr: dict[str, str], var_expr: dict[str, s
   return text[id(n)]
 
 
-def _lane_defines(prog: ProgramNode | None, *, dialect: CDialect, vector_libm: VectorLibm = "none") -> list[str]:
-  if prog is None:
-    return []
-  ranges = [n for n in walk_program(prog) if n.op == ProgramOp.RANGE and "vector_width" in n.attrs]
+def _lane_defines(nodes: list[ProgramNode], *, dialect: CDialect, vector_libm: VectorLibm = "none") -> list[str]:
+  ranges = [n for n in nodes if n.op == ProgramOp.RANGE and "vector_width" in n.attrs]
   if not ranges:
     return []
   vector_width = ranges[0].attrs["vector_width"]
@@ -791,6 +796,12 @@ def _lane_defines(prog: ProgramNode | None, *, dialect: CDialect, vector_libm: V
     "#define SCALY_REGISTER_SLOTS 16",
     "#endif",
   ]
+  # The operations in each lane vector type's helper bodies, with whether each is floating.
+  helper_ops: dict[str, set[tuple[ProgramOp, bool]]] = defaultdict(set)
+  if dialect == "gnu":
+    for n in nodes:
+      if n.op == ProgramOp.FOR and "vector_helper" in n.attrs:
+        helper_ops[n.args[1].args[0].attrs["lane_vector"]].update((m.op, m.dtype.is_floating) for m in walk_program(n.args[1]))
   for width, rng in {rng.attrs["lane_width"]: rng for rng in ranges}.items():
     caps = rng.attrs["lane_caps"]
     cap = f"(SCALY_REGISTER_SLOTS == 256 ? {caps[3]} : SCALY_REGISTER_SLOTS == 64 ? {caps[2]} : SCALY_REGISTER_SLOTS == 32 ? {caps[1]} : {caps[0]})"
@@ -811,12 +822,10 @@ def _lane_defines(prog: ProgramNode | None, *, dialect: CDialect, vector_libm: V
         "  else for (long long i = 0; i < n; ++i) p[i] = v[i];",
         "}",
       ]
-      helpers = [
-        n for n in walk_program(prog) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs and n.args[1].args[0].attrs["lane_vector"] == vec
-      ]
-      if any(n.op == ProgramOp.BIT_SELECT or n.op == ProgramOp.SELECT and n.dtype.is_floating for h in helpers for n in walk_program(h.args[1])):
+      ops = helper_ops[vec]
+      if any(op == ProgramOp.BIT_SELECT or op == ProgramOp.SELECT and floating for op, floating in ops):
         lines.append(f"typedef int{dtype.bits}_t {vec}_i{dtype.bits} __attribute__((vector_size({size} * {width})));")
-      operations = {n.op for h in helpers for n in walk_program(h.args[1]) if n.op in _UNARY_C or n.op in _VECTOR_BINARY and n.dtype.is_floating}
+      operations = {op for op, floating in ops if op in _UNARY_C or op in _VECTOR_BINARY and floating}
       math = [line for op in sorted(operations) for line in _vector_math(vec, vec, width, op, vector_libm, dtype)]
       if math and vector_libm == "glibc":
         # The wrappers declare the libmvec symbols; a C++ build must see them with C linkage.
@@ -825,47 +834,47 @@ def _lane_defines(prog: ProgramNode | None, *, dialect: CDialect, vector_libm: V
   return lines
 
 
-def _ordered_accumulators(stmt: ProgramNode) -> dict[str, ProgramNode]:
-  declared = {n.attrs["target"] for n in walk_program(stmt) if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
-  return {
-    n.attrs["target"]: p.view(p.buffer(n.attrs["target"], n.dtype, (1,)), [p.const_int(0)])
-    for n in walk_program(stmt)
-    if n.op == ProgramOp.ASSIGN and n.attrs.get("ordered_reduction") and n.attrs["target"] not in declared
-  }
+# A lane helper's captured buffer views and variables, and its ordered-reduction accumulators by name.
+_Captures = tuple[list[ProgramNode], list[ProgramNode], dict[str, ProgramNode]]
 
 
-def _vector_captures(stmt: ProgramNode) -> tuple[list[ProgramNode], list[ProgramNode]]:
-  nodes = list(walk_program(stmt))
+def _vector_captures(nodes: list[ProgramNode]) -> _Captures:
+  """Read a lane helper statement's captures from its nodes."""
   declared = {n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER}
   buffers = {n.attrs["buffer"]: n for n in nodes if n.op == ProgramOp.VIEW and n.attrs["buffer"] not in declared}
-  buffers.update(_ordered_accumulators(stmt))
+  assigned = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
+  accumulators = {
+    n.attrs["target"]: p.view(p.buffer(n.attrs["target"], n.dtype, (1,)), [p.const_int(0)])
+    for n in nodes
+    if n.op == ProgramOp.ASSIGN and n.attrs.get("ordered_reduction") and n.attrs["target"] not in assigned
+  }
+  buffers.update(accumulators)
   local = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN}
   local.update(n.attrs["name"] for n in nodes if n.op == ProgramOp.RANGE)
   local.add("SCALY_VECTOR_WIDTH")
   local.update(n.attrs["lane_width"] for n in nodes if n.op == ProgramOp.RANGE and "lane_width" in n.attrs)
   variables = {n.attrs["name"]: n for n in nodes if n.op == ProgramOp.VAR and n.attrs["name"] not in local}
-  return [buffers[name] for name in sorted(buffers)], [variables[name] for name in sorted(variables)]
+  return [buffers[name] for name in sorted(buffers)], [variables[name] for name in sorted(variables)], accumulators
 
 
 def _vector_width(stmt: ProgramNode) -> str:
   return stmt.args[1].args[0].attrs["lane_width"]
 
 
-def _emit_vector_calls(stmt: ProgramNode, ptr_expr: dict[str, str], lines: list[str], indent: int) -> None:
+def _emit_vector_calls(stmt: ProgramNode, captures: _Captures, ptr_expr: dict[str, str], lines: list[str], indent: int) -> None:
   pad = " " * indent
   helper = stmt.attrs["vector_helper"]
   outer = c_ident(stmt.args[0].attrs["name"])
   count, width = stmt.attrs["vector_count"], _vector_width(stmt)
-  buffers, variables = _vector_captures(stmt)
-  accumulators = _ordered_accumulators(stmt)
-  captures = [
+  buffers, variables, accumulators = captures
+  args = [
     f"{'(unsigned char*)' if isinstance(ptr_expr, _BytePointers) else ''}&{c_ident(n.attrs['buffer'])}"
     if n.attrs["buffer"] in accumulators
     else ptr_expr.get(n.attrs["buffer"], c_ident(n.attrs["buffer"]))
     for n in buffers
   ]
-  captures += [c_ident(n.attrs["name"]) for n in variables]
-  suffix = ", " + ", ".join(captures) if captures else ""
+  args += [c_ident(n.attrs["name"]) for n in variables]
+  suffix = ", " + ", ".join(args) if args else ""
   if stmt.attrs.get("vector_single"):
     lines.append(f"{pad}{helper}(0, {count}{suffix});")
     return
@@ -879,21 +888,25 @@ def _emit_vector_calls(stmt: ProgramNode, ptr_expr: dict[str, str], lines: list[
   ]
 
 
-def _render_vector_helpers(proc: ProgramNode, *, dialect: CDialect, vector_libm: VectorLibm, byte_workspace: bool = False) -> list[str]:
+def _render_vector_helpers(
+  proc: ProgramNode, *, dialect: CDialect, vector_libm: VectorLibm, byte_workspace: bool = False
+) -> tuple[list[str], dict[ProgramNode, _Captures]]:
+  """Render ``proc``'s lane helpers, and return each helper call's captures for ``_emit_body``."""
   lines: list[str] = []
+  captures: dict[ProgramNode, _Captures] = {}
   for stmt in reversed(list(walk_program(proc))):
     if stmt.op != ProgramOp.FOR or "vector_helper" not in stmt.attrs:
       continue
     helper = stmt.attrs["vector_helper"]
     vector = stmt.args[1]
-    scope = NameScope(c_ident(n.attrs[key]) for n in walk_program(stmt) for key in ("name", "buffer", "target") if key in n.attrs)
+    nodes = list(walk_program(stmt))
+    scope = NameScope(c_ident(n.attrs[key]) for n in nodes for key in ("name", "buffer", "target") if key in n.attrs)
     valid, start, lane = scope.allocate("n"), scope.allocate("i"), scope.allocate("k")
     body = list(vector.args[1:])
     for name, short in ((stmt.args[0].attrs["name"], start), (vector.args[0].attrs["name"], lane)):
       body = [substitute_var(n, name, p.var(short)) for n in body]
     width, vec = _vector_width(stmt), vector.args[0].attrs["lane_vector"]
-    buffers, variables = _vector_captures(stmt)
-    accumulators = _ordered_accumulators(stmt)
+    captures[stmt] = buffers, variables, accumulators = _vector_captures(nodes)
     writes = buffer_refs(stmt).writes | accumulators.keys()
     if accumulators:
       patterns = [
@@ -913,17 +926,18 @@ def _render_vector_helpers(proc: ProgramNode, *, dialect: CDialect, vector_libm:
     params += [f"{n.dtype.c_type} {c_ident(n.attrs['name'])}" for n in variables]
     qualifier = "static inline __attribute__((always_inline))" if dialect == "gnu" else "static inline"
     lines.append(f"{qualifier} void {helper}({', '.join(params)}) {{")
-    local_buffers = [n for n in reversed(list(walk_program(vector))) if n.op == ProgramOp.BUFFER]
+    # Range bounds hold no BUFFER, so these are the vector body's declarations in walk order.
+    local_buffers = [n for n in reversed(nodes) if n.op == ProgramOp.BUFFER]
     ptr_expr = _BytePointers() if byte_workspace else {}
     _emit_local_buffers(local_buffers, lines, ptr_expr, 2)
     if dialect == "c" or byte_workspace:
       lines.append(f"  for (long long {lane} = 0; {lane} < {valid}; ++{lane}) {{")
-      _emit_body(body, ptr_expr, lines, 4, dialect="c")
+      _emit_body(body, ptr_expr, lines, 4, dialect="c", captures={})
       lines.append("  }")
     else:
       _emit_vector_body(body, vec, start, lane, width, lines, scope, valid, vector.args[0].attrs["lane_dtype"])
     lines.append("}")
-  return lines
+  return lines, captures
 
 
 def _vector_math(helper: str, vec: str, width: str, op: ProgramOp, vector_libm: VectorLibm, dtype: DType) -> list[str]:

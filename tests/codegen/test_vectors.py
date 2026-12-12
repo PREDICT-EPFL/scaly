@@ -1,5 +1,6 @@
 """Generated lane helpers compile in GNU and scalar C and preserve numerical results."""
 
+from collections import Counter
 import ctypes
 import platform
 import re
@@ -97,6 +98,33 @@ def test_public_render_pipeline_keeps_ordered_reduction(tmp_path, dialect, lanes
   vector, _ = _compile(module.program, tmp_path, dialect=dialect)
   values = np.asarray([1.0, -0.5, -0.25, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
   assert _evaluate(vector, values, 1).tobytes() == _evaluate(scalar, values, 1).tobytes()
+
+
+def test_rendering_walks_the_program_and_each_lane_helper_once(monkeypatch):
+  """Lane defines read one walk of the program, and a helper's captures one walk of the helper."""
+  import scaly as sc
+  from scaly.codegen import c
+  from scaly.codegen.aot import render_c_module
+
+  @sc.function(sc.arg("stage_x", 3), outputs=sc.arg("stage_y"), name="stage")
+  def stage(x: sc.Expr) -> sc.Expr:
+    return x.sin() * x[0] + x.sum()
+
+  @sc.function(sc.arg("x", 3 * 16), outputs=sc.arg("y"), name="kernel")
+  def fun(x: sc.Expr) -> sc.Expr:
+    return sc.vmap(stage, 16)(sc.window(x, 0, 3)).ravel()
+
+  walk, roots = c.walk_program, Counter()
+
+  def counted(root):
+    roots[root] += 1
+    return walk(root)
+
+  monkeypatch.setattr(c, "walk_program", counted)
+  prog = render_c_module(fun, vector_width=2, vector_libm="none").program
+  helpers = [n for n in walk(prog) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs]
+  assert helpers and roots[prog] == 1
+  assert all(roots[helper] == 1 and roots[helper.args[1]] == 1 for helper in helpers)
 
 
 @pytest.mark.parametrize("vector_width", [2, 4, 8, "auto"])
