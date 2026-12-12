@@ -949,24 +949,23 @@ def test_sparsity_finite_difference(shapes, left):
 
 
 @pytest.mark.parametrize("shapes,left", [(((32, 40, 40), (32, 40, 40)), True), (((40, 40), (2, 16, 40, 40)), False), (((32, 40, 40), (40,)), True)])
-def test_batched_matmul_sparsity_work_follows_active_entries(shapes, left, monkeypatch) -> None:
-  import scaly.ad.sparsity as analysis
+def test_batched_matmul_sparsity_memory_follows_active_entries(shapes, left) -> None:
+  import tracemalloc
 
-  original, work = analysis._incidence, 0
-
-  def incidence(shape, rows, cols):
-    nonlocal work
-    work += len(rows)
-    return original(shape, rows, cols)
-
-  monkeypatch.setattr(analysis, "_incidence", incidence)
   a, b = shapes
   s = sc.sym("one_active_entry")
   seed = np.zeros(a if left else b)
   seed[(0,) * seed.ndim] = 1
   other = sc.const(np.ones(b if left else a))
   operand = sc.sym("batched_operand", a if left else b) + s * sc.const(seed)
-  pattern = sc.jacobian_sparsity(operand @ other if left else other @ operand, s)
+  product = operand @ other if left else other @ operand
+  tracemalloc.start()
+  try:
+    pattern = sc.jacobian_sparsity(product, s)
+    peak = tracemalloc.get_traced_memory()[1]
+  finally:
+    tracemalloc.stop()
   expected = (np.matmul(seed, np.ones(b)) if left else np.matmul(np.ones(a), seed)).reshape(-1, 1) != 0
   np.testing.assert_array_equal(pattern.to_mask(), expected)
-  assert work <= 8 * pattern.nnz + 64
+  # Building the full list of product terms peaks above 5 MB in each case.
+  assert peak < 2_000_000
