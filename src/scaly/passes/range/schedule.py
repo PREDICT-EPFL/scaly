@@ -47,7 +47,7 @@ class ScheduleTarget:
   ``vector_width`` is the SIMD width in lanes, ``"auto"`` to let the C compiler's target choose it.
   ``scalarize_budget`` caps the scalar operations a scalarized nest
   and stores a graph may write out, ``unroll_budget`` the arithmetic and result stores of a static carried loop,
-  and ``copy_budget`` the entries of a strided product operand copied to make its reads contiguous.
+  and ``copy_budget`` the entries of a strided operand a scalar sum copies to make its reads contiguous.
   """
 
   vector_width: Literal["auto", 1, 2, 4, 8] = 1
@@ -286,10 +286,8 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       rewritten[n] = result
     return [rewritten[n] for n in roots]
 
-  def copy(read: RangeNode, loops: Sequence[RangeNode], contiguous: RangeNode) -> RangeNode | None:
+  def copy(read: RangeNode, loops: Sequence[RangeNode], contiguous: RangeNode) -> RangeNode:
     axes = [r for r in loops if r in ranges(read.args[1]) and r is not contiguous] + [contiguous]
-    if math.prod(length(domain_of(r)) or 0 for r in axes) > target.copy_budget:
-      return None
     mapping = {
       r: RangeNode(r.op, r.args, {**r.attrs, "axis_type": AxisType.LOOP}, dtype=r.dtype) for r in axes if r.attrs["axis_type"] == AxisType.REDUCE
     }
@@ -315,9 +313,10 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       for read in operands:
         at = read.args[1]
         reuse = math.prod(length(domain_of(r)) or 0 for r in loops if r is not j and stride(at, r) == 0)
-        if reuse >= 4 and abs(stride(at, contiguous) or 0) > 1 and ranges(at) <= set((*loops, k)):
-          if (copied := copy(read, (*loops, k), contiguous)) is not None:
-            replacements[read] = copied
+        # Lanes were placed on the copy's contiguous axis, so only a scalar sum reads a large operand in place.
+        large = j is None and math.prod(length(domain_of(r)) or 0 for r in ranges(at)) > target.copy_budget
+        if reuse >= 4 and abs(stride(at, contiguous) or 0) > 1 and ranges(at) <= set((*loops, k)) and not large:
+          replacements[read] = copy(read, (*loops, k), contiguous)
       if replacements:
         term = substitute(reduction, replacements)
     if j is not None:
