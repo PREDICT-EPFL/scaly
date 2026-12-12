@@ -375,3 +375,71 @@ def test_host_cannot_use_a_solver_bridge_export_name() -> None:
 
   with pytest.raises(ValueError, match="exported C identifier.*clashes"):
     host()
+
+
+def _macro_named(case: str):
+  """A Function ``f`` with one leaf named after a macro its generated header defines."""
+  from scaly.function.concrete import ConcreteFunction
+  from scaly.function.model import as_concrete
+
+  if case == "solver":
+    from tests.solvers.problem_helpers import build_qp
+
+    solve = build_qp(P=np.eye(2), c=np.array([1.0, 2.0]), name="qp")
+
+    @sc.function(sc.arg("f_OPTIONS_qp", 2), outputs=sc.arg("x", 2), name="f")
+    def host(c):
+      return solve.function(sc.const(np.zeros(2)), c, sc.const(np.zeros(0)), sc.const(np.zeros(0)), ())[0]
+
+    return host
+  if case in ("sparse_output", "leaf_macro"):
+
+    @sc.function(sc.arg("x", 2), sc.arg("z", 2), outputs=sc.arg("y", 2), name="g")
+    def g(x, z):
+      return x * z
+
+    sparse = as_concrete(sc.sparse_jacobian(g, "y", "x"))
+    inputs, outputs = (["x", "z"], ["f_SZ_ARG"]) if case == "sparse_output" else (["x", "f_j_NNZ"], ["j"])
+    return ConcreteFunction._from_exprs("f", sparse.inputs, sparse.outputs, inputs, outputs, output_layouts=sparse.output_tree.layouts)
+
+  @sc.function(sc.arg(case, 2), outputs=sc.arg("y", 2), name="f")
+  def fun(x):
+    return x * 2
+
+  return fun
+
+
+@pytest.mark.parametrize("lang", ["c", "cpp"])
+@pytest.mark.parametrize(
+  "case,casadi",
+  [
+    ("f_SZ_ARG", False),
+    ("f_SZ_RES", False),
+    ("NULL", False),
+    ("f_SZ_IW", True),
+    ("casadi_int", True),
+    ("casadi_real", True),
+    ("sparse_output", False),
+    ("leaf_macro", False),
+    pytest.param("solver", False, marks=pytest.mark.solver("piqp")),
+  ],
+)
+def test_leaf_names_matching_header_macros_compile(tmp_path, lang, case, casadi) -> None:
+  import re
+
+  from scaly.codegen.abi import header_macros_of
+  from scaly.function.model import as_concrete
+
+  fun = _macro_named(case)
+  module = render_c_module(fun, lang=lang, casadi=casadi, vector_width=1)
+  defined = set(re.findall(r"#define (\w+)", module.header)) - {"SCALY_ALIGNAS"}
+  assert {name for name in defined if not name.startswith("SCALY_")} <= header_macros_of(as_concrete(fun))
+  (tmp_path / module.header_name).write_text(module.header)
+  (tmp_path / module.source_name).write_text(module.source)
+  subprocess.run([*c_compiler(), "-std=c11", "-c", str(tmp_path / module.source_name), "-o", str(tmp_path / "kernel.o")], check=True)
+  if lang == "c":
+    (tmp_path / "use.c").write_text(f'#include "{module.header_name}"\nint main(void) {{ return 0; }}\n')
+    subprocess.run([*c_compiler(), "-std=c11", "-pedantic-errors", "-c", str(tmp_path / "use.c"), "-o", str(tmp_path / "use.o")], check=True)
+  else:
+    (tmp_path / "use.cpp").write_text(f'#include "{module.header_name}"\nint main() {{ return 0; }}\n')
+    subprocess.run([*cxx_compiler(), "-std=c++17", "-pedantic-errors", "-c", str(tmp_path / "use.cpp"), "-o", str(tmp_path / "use.o")], check=True)
