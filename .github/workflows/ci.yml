@@ -111,34 +111,7 @@ jobs:
   platforms:
     uses: ./.github/workflows/ci-platform.yml
     with:
-      environments: '[{"platform":"linux-x86_64","runner":"ubuntu-latest","pytest-schedule":"load"}]'
-
-  scheduling:
-    uses: ./.github/workflows/ci-platform.yml
-    with:
-      environments: >-
-        [{"platform":"linux-x86_64","runner":"ubuntu-latest","label":"load, repeat","pytest-schedule":"load-2"},
-         {"platform":"linux-x86_64","runner":"ubuntu-latest","label":"worksteal","pytest-schedule":"worksteal"},
-         {"platform":"linux-x86_64","runner":"ubuntu-latest","label":"worksteal, repeat","pytest-schedule":"worksteal-2"}]
-
-  gcc-repro:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Compile the banded factorization source
-        working-directory: internal/notes/ci_scheduling_2026_12_12
-        run: |
-          lscpu | awk '/^(CPU\(s\):|Model name:)/'
-          ls /usr/bin/gcc-1[0-9]
-          run() { timeout 400s ./repro.sh "$@" 2>&1 || echo "$* exited with $?"; }
-          for cc in /usr/bin/gcc-1[0-9]; do run "$cc"; done
-          for routine in sparse_cholesky sparse_ldl solve_pos solve_sym; do run gcc-15 "$routine"; done
-          run gcc-15 all -fno-thread-jumps
-          run gcc-15 all -fno-tree-dominator-opts
-          run gcc-15 all -fno-tree-vrp
-          run gcc-15 all -fno-thread-jumps -fno-tree-dominator-opts
-          run gcc-15 all -O1
-          run gcc-15 all -ftime-report
+      environments: '[{"platform":"linux-x86_64","runner":"ubuntu-latest"}]'
 
   smoke:
     uses: ./.github/workflows/ci-platform.yml
