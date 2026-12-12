@@ -177,6 +177,9 @@ prog.module {
 
 `schedule` added the first loop. The four sums all read the same column of `b`
 at a stride of five, so it copies the column into three adjacent elements once.
+When the sums run without vector lanes, the copy is limited to 4096 elements, a
+field of `ScheduleTarget`. A larger operand is read where it lies, so that a
+large weight matrix is not copied into the caller's workspace.
 
 When a value read in part must still be stored, its buffer holds only what is
 asked for. An elementwise value with several axes is stored over the smallest

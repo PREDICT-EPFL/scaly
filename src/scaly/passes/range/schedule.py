@@ -46,12 +46,14 @@ class ScheduleTarget:
 
   ``vector_width`` is the SIMD width in lanes, ``"auto"`` to let the C compiler's target choose it.
   ``scalarize_budget`` caps the scalar operations a scalarized nest
-  and stores a graph may write out, and ``unroll_budget`` the arithmetic and result stores of a static carried loop.
+  and stores a graph may write out, ``unroll_budget`` the arithmetic and result stores of a static carried loop,
+  and ``copy_budget`` the entries of a strided operand a scalar sum copies to make its reads contiguous.
   """
 
   vector_width: Literal["auto", 1, 2, 4, 8] = 1
   scalarize_budget: int = 4096
   unroll_budget: int = 256
+  copy_budget: int = 4096
 
   @property
   def width(self) -> int:
@@ -311,7 +313,9 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       for read in operands:
         at = read.args[1]
         reuse = math.prod(length(domain_of(r)) or 0 for r in loops if r is not j and stride(at, r) == 0)
-        if reuse >= 4 and abs(stride(at, contiguous) or 0) > 1 and ranges(at) <= set((*loops, k)):
+        # Lanes were placed on the copy's contiguous axis, so only a scalar sum reads a large operand in place.
+        large = j is None and math.prod(length(domain_of(r)) or 0 for r in ranges(at)) > target.copy_budget
+        if reuse >= 4 and abs(stride(at, contiguous) or 0) > 1 and ranges(at) <= set((*loops, k)) and not large:
           replacements[read] = copy(read, (*loops, k), contiguous)
       if replacements:
         term = substitute(reduction, replacements)

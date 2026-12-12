@@ -609,6 +609,19 @@ def test_reused_left_transpose_is_copied_to_make_the_reduction_contiguous(isolat
   np.testing.assert_allclose(np.asarray(fn((a, b))), a.T @ b.T, rtol=1e-14, atol=1e-14)
 
 
+def test_a_scalar_sum_reads_a_strided_operand_over_the_copy_budget_in_place(monkeypatch, isolated_cache):
+  small, large = (_function(((4, k), (k, 2 * k)), lambda x, w: x @ w) for k in (16, 64))
+  assert _scratch_shapes(_lowered(small)) == [(16 * 32,)]
+  assert _scratch_shapes(_lowered(large)) == []
+  # Lanes over the output need the contiguous copy, whatever its size.
+  assert _scratch_shapes(_lowered(_function(((260, 16),), lambda a: a @ a.T), vector_width=4)) == [(16 * 260,)]
+
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=1))
+  rng = np.random.default_rng(644)
+  x, w = rng.normal(size=(4, 64)), rng.normal(size=(64, 128))
+  np.testing.assert_allclose(np.asarray(large((x, w))), x @ w, rtol=1e-14, atol=1e-14)
+
+
 def test_matmul_defers_a_left_transpose_that_keeps_unit_reduction_stride() -> None:
   shapes = ((2, 3, 5, 7), (6, 7))
   fn = _named_function("permuted_batch_product", shapes, lambda a, b: a.transpose((1, 0, 2, 3)) @ b.T)
