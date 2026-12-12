@@ -13,8 +13,7 @@ Owner: the thread "Shorten the four-worker Linux CI run", which took over from t
   - la015 replay of one source (`ceba5763…`), identical flags `-O2 -march=native -mno-avx512f -fno-math-errno -fPIC`: GCC 13.3 0.54 s, GCC 15.2 135.6 s. GCC 15 time: dominator optimization 62%, backwards jump threading 20%, tree VRP 18%. The runner's `-march=x86-64-v4 -mtune=native` (AVX10 host) is therefore not the cause. Lock released 15:02 CET; la015 handed to the #632 owner.
 - [x] Use the measurements to select a minimal change. Share a focused reproduction with the parent if the compiler needs separate work. Remove temporary instrumentation from the PR diff.
   - Second diagnostic run 48986038650: Xeon 6975P load 1,746.7 s and 1,884.3 s vs worksteal 1,114.8 s; EPYC 9V74 worksteal 1,402.8 s vs 2,050.7 s load in the first run. Hosted GCC: 13 3.4 s, 14 75.5 s, 15 82.5 s; `-fno-thread-jumps` 9.9 s; the `sparse_cholesky` call alone 35.3 s. Its end is a 14-step `(pivot ok || prev != 0) ? prev : k` status chain.
-  - Change: `--dist=worksteal` in `.github/actions/test/action.yml`. Evidence and reproduction in `internal/notes/ci_scheduling_2026_12_12/`. Instrumentation moved there as `worker_timing.py`.
-  - Pending: time `status_chain.c` with GCC 15 on la015 once the measurement lock is free (issue-598 holds it), to confirm whether the chain alone reproduces.
+  - Change: `--dist=worksteal` in `.github/actions/test/action.yml`. Summary and reproduction in `internal/notes/ci_scheduling_2026_12_12/`; raw timelines, plugin and summary script in gitignored `internal/scratch/ci_scheduling_2026_12_12/` (AGENTS.md keeps raw dumps out of notes).
 - [ ] Validate the final diff with PR CI and the Platforms run. Update the linked draft PR with results and known failures. Delete this plan once the work is complete.
 
 ## Decisions
@@ -25,4 +24,4 @@ Owner: the thread "Shorten the four-worker Linux CI run", which took over from t
 
 ## Left out
 
-- The GCC 15 compile-time blowup on the generated sparse factorization C: a compiler-side fix changes generated code and is separate work, as the issue's Pin says. Owner: no issue yet; file one with the focused reproduction after this merges, unless the maintainer assigns it earlier.
+- The GCC 14/15 compile-time blowup on the generated sparse factorization C: a compiler-side fix changes generated code and is separate work, as the issue's Pin says. Owner: #640, filed now because the Pin asks for an owner.
