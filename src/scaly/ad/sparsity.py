@@ -447,16 +447,24 @@ def _matmul_mask(expr: Expr, wrt: Expr, memo: _JacContext) -> sparse.coo_array:
     if not mask.nnz:
       return _empty((expr.size, wrt.size))
     support = memo.support_of(other)
-    if not batch and expr.attrs.get("sampled") is not None:
+    own_batch, other_batch = (x if left else y).shape[:-2], other.shape[:-2]
+    entries = None if support is None else support_indices(support)
+    if expr.attrs.get("sampled") is not None:
+      # Only the sampled entries are computed: join each with the other operand's known nonzeros
+      # over (its batch entry, free row or column).
       requested = stored_indices(expr.type)
-      assert support is not None
-      entries = support_indices(support)
-      axis = requested % n if left else requested // n
-      coefficient = _incidence((n, k), entries % n, entries // n) if left else _incidence((m, k), entries // k, entries % k)
-      joined = (_incidence((len(requested), n if left else m), np.arange(len(requested)), axis).tocsr() @ coefficient.tocsr()).tocoo()
-      sources = (requested[joined.row] // n) * k + joined.col if left else joined.col * n + requested[joined.row] % n
-      local = _incidence((expr.size, x.size if left else y.size), requested[joined.row], sources)
-      return _compose(local, mask)
+      block, row, col = requested // (m * n), requested // n % m, requested % n
+      if entries is None:
+        term, inner = np.repeat(np.arange(len(requested)), k), np.tile(np.arange(k), len(requested))
+      else:
+        key = project_entries(block, other_batch, batch) * (n if left else m) + (col if left else row)
+        other_key, other_inner = (entries // (k * n) * n + entries % n, entries // n % k) if left else (entries // k, entries % k)
+        keys = int(np.prod(other_batch, dtype=np.int64)) * (n if left else m)
+        joined = _compose(_incidence((len(requested), keys), np.arange(len(requested)), key), _incidence((keys, k), other_key, other_inner))
+        term, inner = joined.row, joined.col
+      block = project_entries(block[term], own_batch, batch)
+      sources = (block * m + row[term]) * k + inner if left else (block * k + inner) * n + col[term]
+      return _compose(_incidence((expr.size, x.size if left else y.size), requested[term], sources), mask)
     active, inverse = np.unique(mask.row, return_inverse=True)
     # Split each active entry into its batch entry, contraction index and free row or column, then
     # broadcast its batch entry over the result's batch.
@@ -464,19 +472,17 @@ def _matmul_mask(expr: Expr, wrt: Expr, memo: _JacContext) -> sparse.coo_array:
       block, inner, free = active // (m * k), active % k, active // k % m
     else:
       block, inner, free = active // (k * n), active // n % k, active % n
-    outer, source = broadcast_entries(block, (x if left else y).shape[:-2], batch)
+    outer, source = broadcast_entries(block, own_batch, batch)
     count = n if left else m
-    if support is None:
+    if entries is None:
       term = np.repeat(np.arange(len(outer)), count)
       partner = np.tile(np.arange(count), len(outer))
     else:
       # Boolean join with the other operand's known nonzeros over (its batch entry, contraction index).
-      other_batch = other.shape[:-2]
       key = project_entries(outer, other_batch, batch) * k + inner[source]
-      entries = support_indices(support)
       other_key, other_free = (entries // n, entries % n) if left else (entries // (m * k) * k + entries % k, entries // k % m)
       keys = int(np.prod(other_batch, dtype=np.int64)) * k
-      joined = (_incidence((len(outer), keys), np.arange(len(outer)), key).tocsr() @ _incidence((keys, count), other_key, other_free).tocsr()).tocoo()
+      joined = _compose(_incidence((len(outer), keys), np.arange(len(outer)), key), _incidence((keys, count), other_key, other_free))
       term, partner = joined.row, joined.col
     row, col = (free[source[term]], partner) if left else (partner, free[source[term]])
     local = _incidence((expr.size, len(active)), (outer[term] * m + row) * n + col, source[term])

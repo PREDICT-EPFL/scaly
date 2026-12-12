@@ -953,11 +953,11 @@ def test_batched_matmul_sparsity_memory_follows_active_entries(shapes, left) -> 
   import tracemalloc
 
   a, b = shapes
-  s = sc.sym("one_active_entry")
-  seed = np.zeros(a if left else b)
-  seed[(0,) * seed.ndim] = 1
+  s = sc.sym("two_active_entries", 2)
+  seeds = np.zeros((2, *(a if left else b)))
+  seeds[(0,) * seeds.ndim] = seeds[(1, *(-1,) * (seeds.ndim - 1))] = 1
   other = sc.const(np.ones(b if left else a))
-  operand = sc.sym("batched_operand", a if left else b) + s * sc.const(seed)
+  operand = sc.sym("batched_operand", a if left else b) + s[0] * sc.const(seeds[0]) + s[1] * sc.const(seeds[1])
   product = operand @ other if left else other @ operand
   tracemalloc.start()
   try:
@@ -965,7 +965,48 @@ def test_batched_matmul_sparsity_memory_follows_active_entries(shapes, left) -> 
     peak = tracemalloc.get_traced_memory()[1]
   finally:
     tracemalloc.stop()
-  expected = (np.matmul(seed, np.ones(b)) if left else np.matmul(np.ones(a), seed)).reshape(-1, 1) != 0
+  expected = np.stack([(seed @ np.ones(b) if left else np.ones(a) @ seed).reshape(-1) for seed in seeds], axis=1) != 0
   np.testing.assert_array_equal(pattern.to_mask(), expected)
   # Building the full list of product terms peaks above 5 MB in each case.
   assert peak < 2_000_000
+
+
+@pytest.mark.parametrize("sampled", [False, True])
+def test_matmul_sparsity_memory_ignores_unused_width(sampled) -> None:
+  import tracemalloc
+
+  from scaly.ir.expr import matmul
+
+  width = 1_000_000
+  s = sc.sym("narrow_active")
+  if sampled:
+    product = matmul(s.reshape((1, 1, 1)), sc.sym("wide_row", (1, 1, width)), sampled=CanonicalPattern((1, width), (0,), (0,)))
+  else:
+    product = _scatter_zero(s.reshape((1,)), [0], (1, 1, width)) @ _scatter_zero(sc.const([1.0]), [0], (1, width, 1))
+  tracemalloc.start()
+  try:
+    pattern = sc.jacobian_sparsity(product, s)
+    peak = tracemalloc.get_traced_memory()[1]
+  finally:
+    tracemalloc.stop()
+  assert (pattern.rows, pattern.cols) == ((0,), (0,))
+  # A dense row of the contraction or of the output takes 8 MB.
+  assert peak < 2_000_000
+
+
+@pytest.mark.parametrize("dense", [False, True])
+@pytest.mark.parametrize("left", [False, True])
+def test_batched_sampled_matmul_sparsity_matches_numpy(left, dense) -> None:
+  from scaly.ir.expr import matmul
+
+  rng = np.random.default_rng(403)
+  a, b = ((2, 1, 3, 4), (3, 4, 5)) if left else ((3, 3, 4), (2, 1, 4, 5))
+  coefficient = np.ones(b if left else a) if dense else rng.integers(0, 2, size=b if left else a).astype(float)
+  sample = rng.random((3, 5)) < 0.5
+  variable = sc.sym("sampled_variable", a if left else b)
+  other = sc.sym("sampled_coefficient", b if left else a) if dense else sc.const(coefficient)
+  pattern = sc.SparsityPattern.from_mask(sample).canonicalize()[0]
+  product = matmul(variable, other, sampled=pattern) if left else matmul(other, variable, sampled=pattern)
+  basis = np.eye(variable.size).reshape((variable.size, *variable.shape))
+  expected = np.stack([((seed @ coefficient if left else coefficient @ seed) * sample).reshape(-1) for seed in basis], axis=1) != 0
+  np.testing.assert_array_equal(sc.jacobian_sparsity(product, variable).to_mask(), expected)
