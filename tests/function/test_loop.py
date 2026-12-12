@@ -919,11 +919,15 @@ def test_rk4_forward_gradient_at_200_steps():
   zn_ref, costs_ref = rollout(200, unrolled=True)(z, us)
   want = evaluate([z, us], [sc.jacobian(sc.sumsqr(zn_ref) + costs_ref.sum(), z)], [Z0, controls])
   np.testing.assert_allclose(got, want, rtol=1e-10, atol=1e-8)
+  _assert_rk4_gradient_program_is_independent_of_the_horizon((20, 2000))
+
+
+def _assert_rk4_gradient_program_is_independent_of_the_horizon(lengths: tuple[int, ...]) -> None:
   from scaly.codegen import render_c_module
   from scaly.ir.program import walk_program
 
   sizes, counts = [], []
-  for length in (20, 200, 2000):
+  for length in lengths:
     initial, control = sc.sym("z0", 4), sc.sym("us", length)
     final, stages = rollout(length)(initial, control)
     fn = ConcreteFunction._from_exprs(
@@ -933,7 +937,12 @@ def test_rk4_forward_gradient_at_200_steps():
     sizes.append(len(module.source.encode()))
     counts.append(len(list(walk_program(module.program))))
   assert max(sizes) - min(sizes) < 200
-  assert counts[0] == counts[1] == counts[2]
+  assert len(set(counts)) == 1, counts
+
+
+def test_rk4_gradient_program_is_the_same_at_20_and_200_steps():
+  """The forward graph counts as small at 20 steps only, and the constant seed is written out at both."""
+  _assert_rk4_gradient_program_is_independent_of_the_horizon((20, 200))
 
 
 def test_while_loop_edge_counts() -> None:

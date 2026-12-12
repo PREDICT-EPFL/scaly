@@ -3325,6 +3325,7 @@ tests/function/test_loop.py::test_parameters_windows_and_reverse[False]
 tests/function/test_loop.py::test_parameters_windows_and_reverse[True]
 tests/function/test_loop.py::test_python_bool_takes_a_declared_float_leaf_dtype
 tests/function/test_loop.py::test_rk4_forward_gradient_at_200_steps
+tests/function/test_loop.py::test_rk4_gradient_program_is_the_same_at_20_and_200_steps
 tests/function/test_loop.py::test_run_time_trip_count[-2-False]
 tests/function/test_loop.py::test_run_time_trip_count[-2-True]
 tests/function/test_loop.py::test_run_time_trip_count[3-False]
@@ -4910,6 +4911,7 @@ tests/passes/range/test_lowering.py::test_normalization_preserves_shared_work_ac
 tests/passes/range/test_lowering.py::test_normalization_preserves_shared_work_across_hinted_outputs[none]
 tests/passes/range/test_lowering.py::test_normalization_preserves_shared_work_across_hinted_outputs[simplify]
 tests/passes/range/test_lowering.py::test_runtime_scatter_zero_base_emits_memset
+tests/passes/range/test_lowering.py::test_static_scatters_too_large_to_tabulate_push_their_sources
 tests/passes/range/test_lowering.py::test_transpose_fold_is_bit_identical_to_the_transposed_product
 tests/passes/range/test_mapped_stages.py::test_an_entry_that_depends_on_no_stage_does_not_keep_the_stages_whole
 tests/passes/range/test_mapped_stages.py::test_chained_mapped_stages_share_their_scalar_values

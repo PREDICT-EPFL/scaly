@@ -755,10 +755,12 @@ class _Rangeify:
         if reduction is not None:
           start, body, inner = reduction.args
           free, rows = self.tabulate(inner.args[0], "a compressed range")
-          first, total = from_box(ptr[rows], free), start
+          # The sum starts at its first term rather than adding it to a zero start.
+          first, total = from_box(ptr[rows], free), None if is_const(start) and start.attrs["value"] == 0 else start
           for term in range(int(count)):
-            total = alu(ProgramOp.ADD, total, self.substitute(body, {inner: first + term}))
-          moved = self.substitute(moved, {reduction: total})
+            value = self.substitute(body, {inner: first + term})
+            total = value if total is None else alu(ProgramOp.ADD, total, value)
+          moved = self.substitute(moved, {reduction: start if total is None else total})
         kept = [x for loop in loops for x in (((piece,) if piece is not None else ()) if loop is r else (loop,))]
         out = self.split(store(out, moved.args[1], moved.args[2], kept))
       return out
@@ -1059,6 +1061,9 @@ class _Rangeify:
       return value if valid is None else alu(ProgramOp.SELECT, valid, value, const(0, node.type.dtype))
     if node.op == ExprOp.CONST:
       data = np.asarray(node.value)
+      # A broadcast constant, such as a large zero base, repeats one entry without storing the others.
+      if data.size and not any(data.strides):
+        return const(data.flat[0].item(), node.type.dtype)
       bits = data.reshape(-1).view(f"u{data.itemsize}")
       if bits.size and (bits == bits[0]).all():
         return const(data.flat[0].item(), node.type.dtype)
@@ -1090,10 +1095,16 @@ class _Rangeify:
     elif op == ExprOp.REDUCE and node.args[0].type.pattern is not None:
       reads, build = _stored_reduce(self, node, self.densify(node, coords))
     else:
-      rule = _scatter_sum if _terms(node) else _RULES.get(op, _elementwise if op in ELEMENTWISE else None)
+      rule = _RULES.get(op, _elementwise if op in ELEMENTWISE else None)
       if rule is None:
         raise LoweringError(f"Range IR has no rule for {op.value}")
-      reads, build = self.sparse_operands(*rule(self, node, self.densify(node, coords)))
+      dense = self.densify(node, coords)
+      try:
+        planned = _scatter_sum(self, node, dense) if _terms(node) else rule(self, node, dense)
+      except _CannotTabulate:
+        # Targets too many to tabulate: each scatter pushes its sources into its target instead.
+        planned = runtime_scatter(self, node, dense) if op == ExprOp.SCATTER else rule(self, node, dense)
+      reads, build = self.sparse_operands(*planned)
     if self.scalarize and not _is_view(node) and (valid := self.support_mask(node, coords)) is not None:
       previous = build
       build = lambda values: alu(ProgramOp.SELECT, valid, previous(values), const(0, node.type.dtype))
