@@ -493,7 +493,7 @@ covers the options. For the fused function of the first section with ten
 elements and `vector_width=4`, the range after `schedule` reads
 
 ```
-%r0 = range.range dense<10> {axis=vector} : int64
+%r0 = range.range dense<10> {axis=vector, vector_width=4} : int64
 ```
 
 and `render_c_source(f, vector_width=4, dialect="c")` gives, trimmed to the

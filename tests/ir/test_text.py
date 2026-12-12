@@ -102,7 +102,7 @@ def _scheduled_store() -> tuple[RangeNode, RangeNode]:
   k = range_(2, Dense(8), axis_type=AxisType.REDUCE)
   a = param("a", 128, f64, "input")
   read = RangeNode(RangeOp.INDEX, (a, r * 8 + k), {"stage_read": 2}, dtype=f64)
-  total = RangeNode(RangeOp.REDUCE, (const(0.0, f64), read, k), {"kind": "add", "ordered": True, "promoted": True, "batched": True}, dtype=f64)
+  total = RangeNode(RangeOp.REDUCE, (const(0.0, f64), read, k), {"kind": "add", "ordered": False, "promoted": True, "batched": True}, dtype=f64)
   return a, RangeNode(RangeOp.STORE, (param("y", 16, f64, "output"), r, total, r), {"outer_reduction": True, "output_batch": 4}, dtype=f64)
 
 
@@ -110,7 +110,7 @@ def test_every_scheduling_attribute_prints() -> None:
   assert render_range_assembly((_scheduled_store()[1],)).splitlines()[1:-1] == [
     "  %r0 = range.range dense<16> {axis=vector, vector_width=4} : int64",
     "  %r1 = range.range dense<8> {axis=reduce} : int64",
-    "  %0 = range.reduce add(0.0, range.index %a[range.add(range.mul(%r0, 8), %r1)] {stage_read=%r1}) over (%r1) {batched, ordered, promoted} : float64",
+    "  %0 = range.reduce add(0.0, range.index %a[range.add(range.mul(%r0, 8), %r1)] {stage_read=%r1}) over (%r1) {batched, ordered=false, promoted} : float64",
     "  %1 = range.store %y[%r0] = %0 over (%r0) {outer_reduction, output_batch=4} : float64",
   ]
 
@@ -120,6 +120,20 @@ def test_a_graph_signature_is_its_declared_buffers_in_order() -> None:
   unused = param("b", 3, dtypes.float64, "input")
   listing = render_range_assembly(RangeGraph(inputs=(unused, a), outputs=(stored.args[0],), stores=(stored,)), name="g")
   assert listing.splitlines()[0] == "range.func @g(%b: param<3xfloat64, input>, %a: param<128xfloat64, input>, %y: param<16xfloat64, output>) {"
+
+
+def test_a_mapped_call_prints_its_vector_width_and_a_reversed_scan_its_direction() -> None:
+  body = sc.function(sc.arg("x", 3), name="stage_body")(lambda x: x.sin() * x)
+  mapped = sc.function(sc.arg("z", (64, 3)), name="mapped")(lambda z: sc.vmap(body, 64)(z).block())
+  step = sc.function(sc.arg("c", 3), sc.arg("x", ()), name="step_body")(lambda c, x: (c * x).sin())
+  scan = sc.function(sc.arg("c0", 3), sc.arg("xs", 64), name="reversed")(lambda c0, xs: sc.scan(step, c0, (xs,), length=64, reverse=True)[0])
+  listings = []
+  for fn in (mapped, scan):
+    seen: dict[str, Sequence[RangeNode]] = {}
+    lower_function(fn, vector_width=4, observe_range=seen.__setitem__)
+    listings.append(render_range_assembly(seen["schedule"]))
+  assert "over mapped<64> {axis=vector, vector_width=4} : float64" in listings[0]
+  assert "{axis=carried} {reverse} : float64" in listings[1]
 
 
 def test_a_carried_loop_body_prints_indented_under_it() -> None:

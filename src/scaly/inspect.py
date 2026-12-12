@@ -11,9 +11,9 @@ import difflib
 import importlib
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
-from math import ceil, prod
+from math import prod
 from time import perf_counter
 
 from scaly.codegen.abi import c_ident
@@ -27,6 +27,7 @@ from scaly.ir.range import RangeNode
 from scaly.ir.types import DType
 from scaly.ir.text import render_expr_assembly, render_program_assembly, render_range_assembly
 from scaly.passes.program import PassTimer
+from scaly.passes.program.pack_workspace import WORKSPACE_ALIGNMENT, extern_workspace
 
 type Stage = ConcreteFunction | Sequence[RangeNode] | ProgramNode | str
 
@@ -36,13 +37,15 @@ _DEFINITION = re.compile(r"static\b.*\bvoid (\w+)\(.*\{\n")
 
 @dataclass(frozen=True)
 class Procedure:
-  """One procedure of the lowered program, counted in its final Program IR and its C.
+  """One procedure ``name`` of the lowered program, counted in its final Program IR and its C.
 
-  ``ops`` counts the floating-point operations its statements spell out, once each. A copy is a store of a bare load
-  and a zero fill a store of zero; ``copied``, ``zeroed`` and ``vector_entries`` count the entries their loops cover,
-  where a loop with runtime bounds counts once. ``workspace`` is the caller workspace in bytes that the procedure and
-  its callees need, ``own_workspace`` the part it spills itself, and ``frame`` its estimated stack frame with inlined
-  callees. ``calls`` gives each callee procedure and its number of call sites.
+  ``c_bytes`` is the size of its C definition and of the vector helpers written for it. ``ops`` counts the
+  floating-point operations its statements spell out, once each. ``copies`` counts its stores of a bare load and
+  ``zero_fills`` its stores of zero, and ``vector_loops`` its loops run in vector lanes. ``copied``, ``zeroed`` and
+  ``vector_entries`` count the entries these cover, where a loop with runtime bounds counts once. ``workspace`` is the
+  caller workspace in bytes that the procedure and its callees need, ``own_workspace`` the aligned part it spills
+  itself, and ``frame`` its estimated stack frame with inlined callees. ``calls`` gives each callee, a procedure or an
+  external function, and its number of call sites.
   """
 
   name: str
@@ -62,19 +65,22 @@ class Procedure:
 
 @dataclass(frozen=True)
 class Report:
-  """What ``inspect_function`` found. ``seconds`` holds each pass's time summed over every function lowered, then the
+  """What ``inspect_function`` found for ``function`` at ``vector_width``. ``seconds`` holds each pass's time summed over every function lowered, then the
   C rendering and the whole compilation. ``stages`` holds the IR after each stage, in order: the normalized function,
   the stores of the function itself after each range pass, the program after bufferization and after each program
-  pass, and the C. ``procedures`` follow the program's order, the function's own procedure last."""
+  pass, and the C. ``procedures`` follow the program's order, the function's own procedure last. ``externs`` gives the
+  workspace bytes of each external function the program calls, a solver included."""
 
   function: str
   vector_width: VectorWidth
   seconds: Mapping[str, float]
   stages: Mapping[str, Stage]
   procedures: tuple[Procedure, ...]
+  externs: Mapping[str, int]
 
   @property
   def source(self) -> str:
+    """The generated C."""
     return str(self.stages["c"])
 
   def listing(self, stage: str) -> str:
@@ -91,7 +97,7 @@ class Report:
     return render_range_assembly(ir, name=self.function)
 
   def diff(self, before: str, after: str) -> str:
-    """A unified diff of the listings after ``before`` and after ``after``."""
+    """A unified diff from the listing of stage ``before`` to that of stage ``after``."""
     lines = difflib.unified_diff(self.listing(before).splitlines(), self.listing(after).splitlines(), before, after, lineterm="")
     return "\n".join(lines)
 
@@ -108,13 +114,17 @@ class Report:
     by_name = {pr.name: pr for pr in self.procedures}
     tree: list[tuple[str, ...]] = []
 
-    def visit(pr: Procedure, depth: int, sites: int) -> None:
-      label = "  " * depth + pr.name + (f" x{sites}" if sites > 1 else "")
+    def visit(name: str, depth: int, sites: int) -> None:
+      label = "  " * depth + name + (f" x{sites}" if sites > 1 else "")
+      if name in self.externs:
+        tree.append((label + " (external)", str(self.externs[name]), str(self.externs[name]), "-"))
+        return
+      pr = by_name[name]
       tree.append((label, str(pr.workspace), str(pr.own_workspace), str(pr.frame)))
       for callee, count in pr.calls:
-        visit(by_name[callee], depth + 1, count)
+        visit(callee, depth + 1, count)
 
-    visit(self.procedures[-1], 0, 1)
+    visit(self.procedures[-1].name, 0, 1)
     return "\n\n".join(
       [
         f"{self.function}: vector_width={self.vector_width}",
@@ -149,8 +159,10 @@ def inspect_function(
   seconds = {**timer.seconds, "total": perf_counter() - start}
   procs = ctx.prog.args[: int(ctx.prog.attrs["proc_count"])]
   c_bytes = _c_bytes(source, procs, f"SCALY_KERNEL_{c_ident(fun.name)}")
-  names = {pr.attrs["name"] for pr in procs}
-  return Report(fun.name, vector_width, seconds, stages, tuple(_procedure(pr, c_bytes[pr.attrs["name"]], names) for pr in procs))
+  externs = {fn.name: sum(dtype.itemsize * n for dtype, n in extern_workspace(fn)) for fn in ctx.prog.attrs.get("externs", ())}
+  callees = {*externs, *(pr.attrs["name"] for pr in procs)}
+  procedures = tuple(_procedure(pr, c_bytes[pr.attrs["name"]], callees) for pr in procs)
+  return Report(fun.name, vector_width, seconds, stages, procedures, externs)
 
 
 def _c_bytes(source: str, procs: Sequence[ProgramNode], kernel: str) -> Counter[str]:
@@ -172,7 +184,7 @@ def _c_bytes(source: str, procs: Sequence[ProgramNode], kernel: str) -> Counter[
   return sizes
 
 
-def _procedure(proc: ProgramNode, c_bytes: int, procedures: set[str]) -> Procedure:
+def _procedure(proc: ProgramNode, c_bytes: int, callees: Container[str]) -> Procedure:
   ops: dict[ProgramNode, int] = {}
 
   def count_ops(root: ProgramNode) -> int:
@@ -200,17 +212,18 @@ def _procedure(proc: ProgramNode, c_bytes: int, procedures: set[str]) -> Procedu
         visit(stmt.args[1:], trips)
       else:
         counts["ops"] += count_ops(stmt)
-        value = stmt.args[1] if stmt.op == ProgramOp.STORE else None
-        if value is not None and value.op == ProgramOp.LOAD:
+        values = stmt.args[1:] if stmt.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR) else ()
+        if values and all(v.op == ProgramOp.LOAD for v in values):
           counts["copies"] += 1
-          counts["copied"] += trips
-        elif value is not None and value.op in (ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT) and value.attrs["value"] == 0:
+          counts["copied"] += trips * len(values)
+        elif values and all(v.op in (ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT) and v.attrs["value"] == 0 for v in values):
           counts["zero_fills"] += 1
-          counts["zeroed"] += trips
+          counts["zeroed"] += trips * len(values)
         elif stmt.op == ProgramOp.BUFFER and "workspace_offset" in stmt.attrs:
-          end = stmt.attrs["workspace_offset"] + prod(stmt.attrs["shape"])
+          step = WORKSPACE_ALIGNMENT // stmt.dtype.itemsize
+          end = -(-(stmt.attrs["workspace_offset"] + prod(stmt.attrs["shape"])) // step) * step
           own[stmt.dtype] = max(own.get(stmt.dtype, 0), end)
-        elif stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in procedures:
+        elif stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in callees:
           calls[stmt.attrs["callee"]] += 1
 
   visit(proc.args[int(proc.attrs["param_count"]) :], 1)
@@ -236,7 +249,7 @@ def _trips(rng: ProgramNode) -> int:
   if any(a.op != ProgramOp.CONST_INT for a in rng.args):
     return 1
   start, stop, step = (a.attrs["value"] for a in rng.args)
-  return max(0, ceil((stop - start) / step))
+  return max(0, -(-(stop - start) // step))
 
 
 def _table(header: Sequence[str], rows: Sequence[Sequence[object]]) -> str:

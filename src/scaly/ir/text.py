@@ -267,7 +267,7 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str], ranges: Mapping[int,
     return f"over ({', '.join(text[r] for r in loops)})"
 
   def flags(*shown: str) -> list[str]:
-    return [f"{k}={ranges[v]}" if k == "stage_read" else _flag_asm(k, v) for k, v in sorted(n.attrs.items()) if k not in shown]
+    return [f"{k}={ranges.get(v, v)}" if k == "stage_read" else _flag_asm(k, v) for k, v in sorted(n.attrs.items()) if k not in shown]
 
   def extra(*shown: str) -> list[str]:
     return [" {" + ", ".join(items) + "}"] if (items := flags(*shown)) else []
@@ -280,8 +280,7 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str], ranges: Mapping[int,
     return [literal if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{literal}:{n.dtype.name}"]
   if n.op == RangeOp.RANGE:
     outer = ["(", operand(n.args[0]), ")"] if n.args else []
-    attrs = [f"axis={n.attrs['axis_type'].value}", *flags("id", "domain", "axis_type")]
-    return [f"range.range {_domain_asm(n.attrs['domain'])}", *outer, " {" + ", ".join(attrs) + "}"]
+    return [f"range.range {_domain_asm(n.attrs['domain'])}", *outer, _range_flags(n)]
   if n.op == RangeOp.INDEX:
     return ["range.index ", operand(n.args[0]), "[", operand(n.args[1]), "]", *extra()]
   if n.op == RangeOp.REDUCE:
@@ -292,11 +291,17 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str], ranges: Mapping[int,
     return ["range.store ", operand(dest), "[", operand(position), "] = ", operand(value), f" {over(loops)}" if loops else "", *extra()]
   if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
     rng = n.attrs.get("range")
-    domain = f" over {_domain_asm(rng.attrs['domain'])} {{axis={rng.attrs['axis_type'].value}}}" if rng is not None else ""
+    domain = f" over {_domain_asm(rng.attrs['domain'])}{_range_flags(rng)}" if rng is not None else ""
     target = n.attrs.get("callee", n.attrs["kind"])
     args = [part for arg in n.args for part in (", ", operand(arg))][1:]
     in_place = "".join(f" {key}={n.attrs[key]}" for key in ("in_place", "takes_initial") if key in n.attrs)
-    return [f"range.{n.op.value} @{target}(", *args, f") result={n.attrs['output']}{in_place}{domain}"]
+    marks = [key for key, value in sorted(n.attrs.items()) if value is True]
+    return [
+      f"range.{n.op.value} @{target}(",
+      *args,
+      f") result={n.attrs['output']}{in_place}{domain}",
+      " {" + ", ".join(marks) + "}" if marks else "",
+    ]
   if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
     keys = ("outer", "result") if n.op == RangeOp.SPARSE_CONTRACT else ("combine", "mode", *(("in_place",) if "in_place" in n.attrs else ()))
     args = [part for arg in n.args for part in (", ", operand(arg))][1:]
@@ -304,6 +309,12 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str], ranges: Mapping[int,
   if n.op == ProgramOp.CAST:
     return [f"range.cast<{n.dtype.name}>(", operand(n.args[0]), ")", *extra()]
   return [f"range.{n.op.value}(", *[part for arg in n.args for part in (", ", operand(arg))][1:], ")", *extra()]
+
+
+def _range_flags(rng: RangeNode) -> str:
+  """A range's axis type and its other attributes, in braces."""
+  flags = (_flag_asm(k, v) for k, v in sorted(rng.attrs.items()) if k not in ("id", "domain", "axis_type"))
+  return " {" + ", ".join((f"axis={rng.attrs['axis_type'].value}", *flags)) + "}"
 
 
 def _flag_asm(key: str, value: Any) -> str:

@@ -189,7 +189,7 @@ def _lower(
     *(f"{symbol}_{suffix}" for suffix in ("abi", "abi_with_options", "WORKSPACE_BYTES")),
     *(f"{c_ident(fn.name)}_{suffix}" for fn in solver_functions(fun) for suffix in ("solve", "stats", "set_options", "default_options")),
   )
-  prepared, libraries = prepare_solver_calls(fun, recipe) if backends else (fun, libraries_of(fun))
+  prepared, libraries = (timer or PassTimer()).run("solver_oracles", prepare_solver_calls, fun, recipe) if backends else (fun, libraries_of(fun))
   prog = lower_function(
     prepared,
     reserved_names=reserved,

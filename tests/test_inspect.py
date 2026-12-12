@@ -12,6 +12,10 @@ _scaled = sc.function(sc.arg("x", 16), name="scaled")(lambda x: (x.sin() * 2.0 +
 _copied = sc.function(sc.arg("a", (7, 27)), name="copied")(lambda a: a[:, 9:18].block())
 _padded = sc.function(sc.arg("x", 4), name="padded")(lambda x: sc.pad(x.sin(), (0, 12)).block())
 _square = sc.function(sc.arg("x", (8, 8)), name="square")(lambda x: (lambda t: (t @ t).block())((x @ x).sin()))
+_paired = sc.function(sc.arg("x", 4), name="paired")(lambda x: sc.pad(x[1:3], (0, 2)).scalar())
+_spilled = sc.function(sc.arg("x", (3, 3)), name="spilled")(lambda x: ((x @ x).sin() @ (x @ x).sin()).block())
+_scratch = sc.extern(sc.CLibrary("scratch"), "scratch", inputs=(sc.arg("x", 2),), outputs=sc.arg("y", 2), workspace=9)
+_host = sc.function(sc.arg("x", 2), name="host")(lambda x: _scratch(x))
 _twice = sc.function(sc.arg("x", (8, 8)), name="twice")(lambda x: (_square(x) + _square(x.cos())).block())
 
 _RANGE_PASSES = ["rangeify", "inline_stores", "scalarize", "schedule"]
@@ -41,6 +45,7 @@ def test_a_diff_shows_what_a_pass_changed() -> None:
     (_scaled, 4, {"ops": 3, "vector_loops": 1, "vector_entries": 16}),
     (_copied, 1, {"ops": 0, "copies": 1, "copied": 63}),
     (_padded, 1, {"ops": 1, "zero_fills": 1, "zeroed": 12}),
+    (_paired, 1, {"copies": 1, "copied": 2, "zero_fills": 1, "zeroed": 2}),
   ],
 )
 def test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops(fun, vector_width: VectorWidth, counts: dict[str, int]) -> None:
@@ -61,10 +66,20 @@ def test_the_call_tree_shows_each_callee_and_the_workspace_it_adds() -> None:
   square, twice = report.procedures
   assert twice.calls == (("square", 2),)
   assert square.workspace == square.own_workspace > 0
+  assert square.c_bytes > 0
   assert twice.workspace == twice.own_workspace + square.workspace
   lines = report.summary().splitlines()
   caller = max(i for i, line in enumerate(lines) if line.startswith("twice "))
   assert lines[caller + 1].startswith(" ") and "square" in lines[caller + 1]
+
+
+def test_own_workspace_includes_alignment_and_external_callees_appear_in_the_tree() -> None:
+  (spilled,) = inspect_function(_spilled, vector_width=1, frame_budget=0).procedures
+  assert spilled.own_workspace == spilled.workspace == 128
+  report = inspect_function(_host, frame_budget=0)
+  assert report.externs == {"scratch": 72}
+  assert report.procedures[-1].calls == (("scratch", 1),)
+  assert any(line.startswith("  scratch") for line in report.summary().splitlines())
 
 
 def test_the_command_line_prints_a_summary_a_listing_or_a_diff(capsys: pytest.CaptureFixture[str]) -> None:

@@ -1,7 +1,7 @@
 # Compiler report
 
 `scaly.inspect` reports how scaly compiles one function to C: the time each compiler pass takes,
-the intermediate representation after each pass, and counts for each generated procedure. It
+the intermediate representation (IR) after each pass, and counts for each generated procedure. It
 compiles the function as `render_c_source` would, but does not build a library.
 
 ```python
@@ -38,17 +38,15 @@ and its vector loops. The third is the call tree with the workspace each procedu
 passes `rangeify`, `inline_stores`, `scalarize` and `schedule`, then `lowered` and the program
 passes, and finally `c`. The [IR page](../how_it_works/ir.md) describes the three listings.
 
-The same report is available from the command line. The target names a `Function`, as for
-`scaly_codegen`:
+The same report is available from the command line. The target names a `Function` as
+`module:attribute`, as for `scaly_codegen`. With the example above saved as `models.py` in the
+current directory:
 
 ```bash
-uv run scaly_inspect models:scaled --vector-width 4
-uv run scaly_inspect models:scaled --vector-width 4 --diff scalarize schedule
-uv run scaly_inspect models:scaled --listing prepare_scalar
+PYTHONPATH=. uv run scaly_inspect models:scaled --vector-width 4
+PYTHONPATH=. uv run scaly_inspect models:scaled --vector-width 4 --diff scalarize schedule
+PYTHONPATH=. uv run scaly_inspect models:scaled --listing prepare_scalar
 ```
-
-`scaly_inspect` imports the target from the installed packages. A module that sits in the current
-directory needs `uv run python -m scaly.inspect models:scaled` instead.
 
 ::: scaly.inspect.inspect_function
 

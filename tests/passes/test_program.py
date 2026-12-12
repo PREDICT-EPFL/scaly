@@ -20,6 +20,8 @@ import scaly as sc
 from scaly.codegen.aot import render_c_source
 from scaly.codegen.toolchain import find_c_compiler
 from scaly.passes.range import lower_function, main_proc
+from scaly.passes import program as program_passes
+from scaly.passes.program import PassTimer
 from scaly.passes.program._common import prune_procedures
 from scaly.utils.names import NameScope
 from scaly.ir import program as p
@@ -661,3 +663,11 @@ def test_auto_lanes_leave_tiny_structural_rows_to_the_c_compiler():
   assert not any(node.op == ProgramOp.RANGE and node.attrs["kind"] == p.RangeKind.VECTOR for node in walk_program(result))
   x = np.linspace(-0.4, 0.7, 6).reshape(2, 3)
   np.testing.assert_allclose(fn(x), np.concatenate([np.sin(x), x[:, :1]], axis=1), rtol=1e-14, atol=1e-14)
+
+
+def test_a_pass_run_inside_another_counts_toward_itself_only(monkeypatch: pytest.MonkeyPatch) -> None:
+  ticks = iter(range(10))
+  monkeypatch.setattr(program_passes, "perf_counter", lambda: next(ticks))
+  timer = PassTimer()
+  timer.run("outer", timer.run, "inner", lambda: None)
+  assert timer.seconds == {"inner": 1, "outer": 2}

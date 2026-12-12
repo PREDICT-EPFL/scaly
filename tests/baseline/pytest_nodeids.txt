@@ -4086,6 +4086,7 @@ tests/ir/test_text.py::test_a_chain_deeper_than_the_recursion_limit_prints_in_me
 tests/ir/test_text.py::test_a_chain_prints_in_time_linear_in_its_depth
 tests/ir/test_text.py::test_a_compressed_range_prints_its_inline_outer_position
 tests/ir/test_text.py::test_a_graph_signature_is_its_declared_buffers_in_order
+tests/ir/test_text.py::test_a_mapped_call_prints_its_vector_width_and_a_reversed_scan_its_direction
 tests/ir/test_text.py::test_a_slice_copy_is_one_store_over_two_ranges
 tests/ir/test_text.py::test_a_value_is_never_named_like_a_buffer
 tests/ir/test_text.py::test_casts_constants_and_long_tables_print_whole
@@ -5663,6 +5664,7 @@ tests/passes/test_pack_masks.py::test_split_loop_matches_numpy_at_every_lane_wid
 tests/passes/test_pack_masks.py::test_split_loop_matches_numpy_at_every_lane_width[8]
 tests/passes/test_program.py::test_a_loop_body_with_lanes_keeps_a_product_used_twice[1-1]
 tests/passes/test_program.py::test_a_loop_body_with_lanes_keeps_a_product_used_twice[4-2]
+tests/passes/test_program.py::test_a_pass_run_inside_another_counts_toward_itself_only
 tests/passes/test_program.py::test_a_scalar_reduction_names_a_term_it_writes_twice
 tests/passes/test_program.py::test_auto_lanes_leave_tiny_structural_rows_to_the_c_compiler
 tests/passes/test_program.py::test_contiguous_slice_aliases_source
@@ -6177,7 +6179,9 @@ tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_
 tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun1-4-counts1]
 tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun2-1-counts2]
 tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun3-1-counts3]
+tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun4-1-counts4]
 tests/test_inspect.py::test_every_pass_that_runs_is_timed_and_leaves_a_stage
+tests/test_inspect.py::test_own_workspace_includes_alignment_and_external_callees_appear_in_the_tree
 tests/test_inspect.py::test_the_call_tree_shows_each_callee_and_the_workspace_it_adds
 tests/test_inspect.py::test_the_command_line_prints_a_summary_a_listing_or_a_diff
 tests/test_nightly.py::test_failure_labels_follow_the_benchmark_group[benchmarks / linux-arm64\npython / 3.12\n-True]
