@@ -477,4 +477,4 @@ def test_external_symbol_spelling_a_header_macro_is_a_user_error(symbol, clash) 
     with pytest.raises(ValueError, match=f"external C symbol '{symbol}' clashes with a macro"):
       render_c_module(fun)
   else:
-    assert fun(np.float64(1.5)) == 3.0
+    assert fun(np.array(1.5)) == 3.0
