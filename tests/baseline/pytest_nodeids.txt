@@ -3566,6 +3566,7 @@ tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[chain_mass_2_
 tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[chain_mass_3_15]
 tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[mpc_arrow]
 tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[mpc_no_inequalities]
+tests/integration/test_piqp_multistage.py::test_stage_code_is_the_same_at_every_horizon
 tests/integration/test_piqp_multistage.py::test_stages_alike_share_one_run
 tests/integration/test_piqp_multistage.py::test_update_follows_piqp
 tests/integration/test_piqp_sparse.py::test_cases_follow_piqp[bounds_only]
@@ -4560,6 +4561,8 @@ tests/passes/range/test_call_support.py::test_supported_reductions_include_absen
 tests/passes/range/test_call_support.py::test_supported_reductions_include_absent_zeros[sum]
 tests/passes/range/test_callee_graphs.py::test_inlined_calls_of_one_graph_hoist_their_own_invariants[c]
 tests/passes/range/test_callee_graphs.py::test_inlined_calls_of_one_graph_hoist_their_own_invariants[gnu]
+tests/passes/range/test_callee_graphs.py::test_lowering_builds_one_graph_per_callee_support_and_varying_inputs
+tests/passes/range/test_callee_graphs.py::test_lowering_verifies_every_graph_and_keeps_hints_off_stores
 tests/passes/range/test_callee_graphs.py::test_the_forward_helper_is_rangeified_once
 tests/passes/range/test_calls.py::test_a_call_reads_a_contiguous_slice_or_reshape_in_place
 tests/passes/range/test_calls.py::test_a_value_stored_into_many_results_costs_each_store
