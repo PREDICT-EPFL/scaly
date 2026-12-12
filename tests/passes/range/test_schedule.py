@@ -29,6 +29,32 @@ def _lowered(fn, *, vector_width=1):
   return main_proc(seen["lowered"])
 
 
+def test_scheduling_reads_a_value_once_across_the_stores_that_share_it(monkeypatch: pytest.MonkeyPatch) -> None:
+  from importlib import import_module
+
+  from scaly.ir import range as r
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+
+  schedule_pass = import_module("scaly.passes.range.schedule")
+  visits = 0
+  sort = schedule_pass.toposort
+
+  def counted(*args, **kwargs):
+    nonlocal visits
+    nodes = sort(*args, **kwargs)
+    visits += len(nodes)
+    return nodes
+
+  monkeypatch.setattr(schedule_pass, "toposort", counted)
+  source, result = r.param("x", 1, dtypes.float64, "input"), r.param("y", 40, dtypes.float64, "output")
+  value = r.index(source, r.const(0))
+  for _ in range(200):
+    value = r.alu(ProgramOp.SIN, value)
+  stores = tuple(r.store(result, r.const(i), value, ()) for i in range(40))
+  schedule(r.RangeGraph((source,), (result,), stores), ScheduleTarget(vector_width=4), names=NameScope(("x", "y")))
+  assert visits <= 8 * len(sort(stores))
+
+
 def test_a_dot_inside_a_reduction_runs_once_per_point(isolated_cache):
   rows, cols, inner, terms = 3, 7, 11, 17
 

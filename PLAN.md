@@ -9,6 +9,7 @@ Issue [#598](https://github.com/PREDICT-EPFL/scaly/issues/598) targets the Range
 - [x] Remove `name_products` and duplicate scalar preparation. `bufferize` names a product used twice outside lane code, which is the rule `name_products` applied. Snapshots byte-identical.
 - [x] C equality from generation alone (`study.sh counts`): chain M=9 byte-identical; CVXQP1_M, multistage N=15/N=40 and the first PIQP solve differ only at three sites each, where a scalar loop that contains a vector loop now names `10.0 * v` or `0.0001 * acc` used twice. Same value, so same results.
 - [x] prune-tests: Test Sicko (gpt-6.2-sol, thread `Test Sicko: prune #598 tests`, branch `ted/prune-generation-tests`, no commits) deleted nothing. Its SUGGEST became `test_sharing_names_values_without_walking_each_store`. Open REWRITE flags: count verification rule checks per graph and spec; check that a rewritten statement is prepared again.
+- [x] Added by the thread: `schedule.py` per-store traversals, the largest remaining cost after the above (chain M=9: `place_invariants` 4.7M visits, `stage_reads`, `_store_product` and `_vectorize` 2.4M each). Stores without loops return early from `place_invariants`, `contraction` and the first store loop of `_vectorize.run`; `stage_reads` reads a per-node list of product reductions. Chain M=9 toposort visits 17.8M → 1.45M, C unchanged. Test: `test_scheduling_reads_a_value_once_across_the_stores_that_share_it`.
 - [ ] Controlled run on la015 with `internal/notes/generation_passes_2026_12_12/study.sh`, after the #633 and #632 studies release `~/.scaly-measuring` and hand over. Record visits, generation, native build and execution timings, and output equality.
 - [ ] Finish: rebase, simplify, prune-tests, pre-merge hook, cross-review, description, watch.
 
@@ -22,4 +23,5 @@ Issue [#598](https://github.com/PREDICT-EPFL/scaly/issues/598) targets the Range
 
 - `place_invariants` and box-helper deduplication: #588.
 - Support-variant deduplication: #587.
-- The C emitter and GCC build cost: #632.
+- The C emitter and GCC build cost: #632. The emitter's `_ordered_accumulators` and `_lane_defines` walks are now the largest node walks on chain M=9.
+- Removing `place_invariants` itself: #588 was closed as not planned; this issue only makes it skip stores without loops.
