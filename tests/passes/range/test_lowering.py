@@ -39,6 +39,30 @@ def test_large_uniform_constants_lower_without_expanding_initializers() -> None:
   np.testing.assert_array_equal(fn(), np.full(2048, 2.5))
 
 
+def test_static_scatters_too_large_to_tabulate_push_their_sources(monkeypatch, isolated_cache) -> None:
+  """Targets too many to tabulate take each source to its place in order, as NumPy does."""
+  import sys
+
+  from scaly.ir.expr import _scatter_zero
+
+  monkeypatch.setattr(sys.modules["scaly.passes.range.rangeify"], "_TABULATE_LIMIT", 4)
+  x, base = sc.sym("push_x", 4), sc.sym("push_base", (3, 4))
+  first, second = [0, 5, 5, 11], [5, 1, 11, 2]
+  summed = _scatter_zero(x * x, first, (3, 4)) + _scatter_zero(x, second, (3, 4))
+  placed = sc.scatter(base, sc.const(np.array(second)), x, combine="set")
+  fn = ConcreteFunction._from_exprs("push_scatter", [x, base], [summed, placed], ["x", "base"], ["summed", "placed"])
+  values, initial = np.array([0.5, -1.25, 2.0, 3.5]), np.arange(12.0).reshape(3, 4)
+  expected = np.zeros(12)
+  np.add.at(expected, first, values * values)
+  other = np.zeros(12)
+  np.add.at(other, second, values)
+  replaced = initial.reshape(-1).copy()
+  replaced[second] = values
+  got = fn(values, initial)
+  np.testing.assert_array_equal(got[0], (expected + other).reshape(3, 4))
+  np.testing.assert_array_equal(got[1], replaced.reshape(3, 4))
+
+
 # One entry per matmul loop shape: the serial dot, a blocked mat@vec (two four-row blocks, a block plus
 # a tail of rows, a tail only), the reduction-outermost vec@mat and mat@mat, and the two transpose folds.
 _MATMUL_CASES = {

@@ -1058,6 +1058,9 @@ class _Rangeify:
       return value if valid is None else alu(ProgramOp.SELECT, valid, value, const(0, node.type.dtype))
     if node.op == ExprOp.CONST:
       data = np.asarray(node.value)
+      # A broadcast constant, such as a large zero base, repeats one entry without storing the others.
+      if data.size and not any(data.strides):
+        return const(data.flat[0].item(), node.type.dtype)
       bits = data.reshape(-1).view(f"u{data.itemsize}")
       if bits.size and (bits == bits[0]).all():
         return const(data.flat[0].item(), node.type.dtype)
@@ -1089,10 +1092,16 @@ class _Rangeify:
     elif op == ExprOp.REDUCE and node.args[0].type.pattern is not None:
       reads, build = _stored_reduce(self, node, self.densify(node, coords))
     else:
-      rule = _scatter_sum if _terms(node) else _RULES.get(op, _elementwise if op in ELEMENTWISE else None)
+      rule = _RULES.get(op, _elementwise if op in ELEMENTWISE else None)
       if rule is None:
         raise LoweringError(f"Range IR has no rule for {op.value}")
-      reads, build = self.sparse_operands(*rule(self, node, self.densify(node, coords)))
+      dense = self.densify(node, coords)
+      try:
+        planned = _scatter_sum(self, node, dense) if _terms(node) else rule(self, node, dense)
+      except _CannotTabulate:
+        # Targets too many to tabulate: each scatter pushes its sources into its target instead.
+        planned = rule(self, node, dense)
+      reads, build = self.sparse_operands(*planned)
     if self.scalarize and not _is_view(node) and (valid := self.support_mask(node, coords)) is not None:
       previous = build
       build = lambda values: alu(ProgramOp.SELECT, valid, previous(values), const(0, node.type.dtype))
@@ -1252,7 +1261,10 @@ def _scatter(self: _Rangeify, node: Expr, coords: Coords) -> tuple[Reads, Build]
   if indices.value is None or node in self.links:
     return runtime_scatter(self, node, coords)
   how = node.attrs["combine"]
-  pull = self.pullback(flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how, ordered=True)
+  try:
+    pull = self.pullback(flat(coords, node.shape), index_entries(base.shape, indices.value, node.attrs["axis"]).reshape(-1), how, ordered=True)
+  except _CannotTabulate:
+    return runtime_scatter(self, node, coords)
   zero_base = base.support == frozenset()
 
   def build(v: list) -> RangeNode:
