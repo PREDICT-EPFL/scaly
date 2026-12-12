@@ -163,9 +163,9 @@ def test_a_guarded_read_still_clamps_an_untrusted_position() -> None:
   np.testing.assert_array_equal(evaluate(rewritten.args[2], {output: np.arange(4)}), [-7.0, 0.5, 2.5, -7.0])
 
 
-def _tree_before_naming(depth: int, different_coords: bool) -> int:
-  """Nodes ``name_products`` walks for a chain where every level reads the previous value twice,
-  counting a shared subtree once per occurrence, as that pass does."""
+def _tree_size(depth: int, different_coords: bool) -> int:
+  """Nodes of the lowered program for a chain where every level reads the previous value twice,
+  counting a shared subtree once per occurrence, as the rendered C repeats it."""
 
   @sc.function(sc.arg("x", 4), name=f"twice_read_{depth}")
   def chain(x):
@@ -198,10 +198,10 @@ def test_a_chain_reading_each_value_twice_lowers_in_linear_time(monkeypatch: pyt
   # Inlining each value into both readers doubles the tree at every level.
   for different_coords in (False, True):
     visits = 0
-    small = _tree_before_naming(200, different_coords)
+    small = _tree_size(200, different_coords)
     small_visits = visits
     visits = 0
-    assert _tree_before_naming(2000, different_coords) <= 11 * small
+    assert _tree_size(2000, different_coords) <= 11 * small
     assert visits <= 11 * small_visits
 
 

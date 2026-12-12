@@ -64,6 +64,8 @@ def lower_function(
   nested: Graphs = {}
   templates: dict[str, RangeGraph] = {}
   contexts = {}
+  verified = {}
+  scheduled: set[ProgramNode] = set()
 
   @cache
   def normalize(fn: ConcreteFunction) -> ConcreteFunction:
@@ -119,7 +121,7 @@ def lower_function(
       graph = run(graph)
       if observe_range is not None and original is fun:
         observe_range(name, graph.stores)
-      verify_range(graph, spec_expanded if name == "scalarize" else None)
+      verify_range(graph, spec_expanded if name == "scalarize" else None, _checked=verified)
     templates[symbol] = graph
     contexts[symbol] = normalized, scope, params
     return graph
@@ -134,7 +136,7 @@ def lower_function(
     graph = schedule(graph, target, names=scope, templates=template)
     if observe_range is not None and original is fun:
       observe_range("schedule", graph.stores)
-    verify_range(graph, spec_expanded)
+    verify_range(graph, spec_expanded, _checked=verified)
     body = remove_empty_loops(
       bufferize(
         graph.stores,
@@ -142,6 +144,7 @@ def lower_function(
         {buf.attrs["name"]: buf for buf in params},
         lanes=lanes,
         fold_reorders=folds_into_callee if original is fun and fold_reorders else None,
+        scheduled=scheduled,
       )
     )
     for stmt in walk_program(p.block(*body)):
@@ -174,8 +177,12 @@ def lower_function(
     prog = p.program([*procs[:-1], *specialized, root])
     cleaned = []
     for pr in prog.args:
-      referenced = {n.attrs["buffer"] for n in walk_program(pr) if n.op == ProgramOp.VIEW}
-      referenced |= {a.attrs["name"] for n in walk_program(pr) if n.op == ProgramOp.CALL for a in n.args if a.op == ProgramOp.BUFFER}
+      referenced = set()
+      for node in walk_program(pr):
+        if node.op == ProgramOp.VIEW:
+          referenced.add(node.attrs["buffer"])
+        elif node.op == ProgramOp.CALL:
+          referenced.update(a.attrs["name"] for a in node.args if a.op == ProgramOp.BUFFER)
       args = tuple(n for n in pr.args if n.op != ProgramOp.BUFFER or "values" not in n.attrs or n.attrs["name"] in referenced)
       cleaned.append(ProgramNode(pr.op, args, pr.attrs, dtype=pr.dtype))
     prog = p.program(cleaned)
@@ -188,7 +195,7 @@ def lower_function(
   )
   if observe is not None:
     observe("lowered", prog)
-  return optimize_program(prog, observe, reciprocal=reciprocal, frame_budget=frame_budget)
+  return optimize_program(prog, observe, reciprocal=reciprocal, frame_budget=frame_budget, scheduled=scheduled)
 
 
 __all__ = ["LoweringError", "ScheduleTarget", "lower_function", "main_proc", "workspace_dtype"]

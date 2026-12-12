@@ -53,9 +53,8 @@ src/scaly/
         _common.py            prune_procedures, which drops procedures nothing calls
         hoist_reciprocals.py  optional invariant divisor reciprocals with scalar-definition checks
         pack_workspace.py     buffer lifetime packing and spills to the caller's workspace
-        name_products.py      names for a product that several statements of a block repeat
         coalesce_stores.py    adjacent store pairing
-        prepare_scalar.py     statement-local depth bounds before rendering
+        prepare_scalar.py     depth bounds for statements that still need scalar scheduling
       multistage and colored-Hessian C preparation
         fold_reorders.py      boundary copies folded into scalarized callees
         pack_masks.py         multiplier tables of zeros and ones packed into bits

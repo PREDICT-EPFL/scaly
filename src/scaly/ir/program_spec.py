@@ -5,72 +5,93 @@
 
 from __future__ import annotations
 
-from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind, walk_program
+from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind
 from .spec import Rule, Spec, VerifyError
 from .types import DType, DeviceSpec
 from ..utils.names import c_ident
 
 
-def verify_program(root: ProgramNode, spec: "Spec | None" = None) -> None:
+def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
   if spec is None:
     spec = spec_program_full
-  if root.op == ProgramOp.PROGRAM:
-    pc = int(root.attrs.get("proc_count", 0))
-    names = [node.attrs.get("name") for node in root.args[:pc]]
-    duplicate = next((name for i, name in enumerate(names) if name in names[:i]), None)
-    if duplicate is not None:
-      raise VerifyError(f"verify_program: duplicate procedure name {duplicate!r}")
-  if root.op == ProgramOp.PROGRAM:
-    procs = {proc.attrs["name"]: proc for proc in root.args}
-    for call in walk_program(root):
-      if call.op != ProgramOp.CALL or call.attrs.get("callee") not in procs:
-        continue
-      callee = procs[call.attrs["callee"]]
-      expected = tuple(k for k, param in enumerate(callee.args[: callee.attrs["param_count"]]) if param.attrs.get("intent") == "inout")
-      if expected and (len(call.args) != callee.attrs["param_count"] or call.attrs.get("n_in") != callee.attrs.get("input_count")):
-        raise VerifyError("verify_program: inout CALL argument counts do not match the callee")
-      if call.attrs.get("inout", ()) != expected:
-        raise VerifyError("verify_program: CALL inout positions do not match the callee parameters")
-  for node in walk_program(root):
-    result = spec.check(node)
-    if result is not None:
-      rule, diag = result
-      raise VerifyError(f"verify_program: node op={node.op.value} failed rule {rule.description!r}: {diag}")
-  pending: list[tuple[ProgramNode, bool, set[str]]] = [(root, False, set())]
-  while pending:
-    node, can_break, declared = pending.pop()
-    if node.op == ProgramOp.BREAK_IF and not can_break:
-      raise VerifyError("verify_program: BREAK_IF requires the nearest loop to be carried with exit_var")
-    if node.op == ProgramOp.PROC:
-      can_break = False
-      declared = {"w"}  # raw procedures also take a workspace pointer
-      pc = int(node.attrs["param_count"])
-      names = [arg.attrs["name"] for arg in node.args[:pc]]
-      names.extend(dict.fromkeys(arg.attrs["name"] for arg in node.args[pc:] if arg.op == ProgramOp.BUFFER))
-      for name in names:
-        _declare_name(name, declared)
-    elif node.op == ProgramOp.FOR:
-      can_break = bool(node.attrs.get("exit_var"))  # the FOR rule has checked that its range is carried
-      if can_break:
-        _declare_name(node.args[0].attrs["name"], declared)
-      declared = set()
-    elif node.op == ProgramOp.ASSIGN and node.attrs.get("declare"):
-      _declare_name(node.attrs["target"], declared)
-    if node.op in (ProgramOp.PROGRAM, ProgramOp.PROC, ProgramOp.BLOCK, ProgramOp.FOR, ProgramOp.IF):
-      pending.extend((arg, can_break, declared) for arg in node.args)
+  checked: set[ProgramNode] = set()
+
+  def check(node: ProgramNode) -> None:
+    if node not in checked:
+      result = spec.check(node)
+      if result is not None:
+        rule, diag = result
+        raise VerifyError(f"verify_program: node op={node.op.value} failed rule {rule.description!r}: {diag}")
+      checked.add(node)
+
   procs = root.args if root.op == ProgramOp.PROGRAM else (root,)
-  params = {pr.attrs["name"]: pr.args[: int(pr.attrs.get("param_count", 0))] for pr in procs if pr.op == ProgramOp.PROC}
+  signatures: dict[str, tuple[tuple[ProgramNode, ...], tuple[int, ...], int | None]] = {}
   for proc in procs:
-    buffers = {n.attrs["name"]: n for n in walk_program(proc) if n.op == ProgramOp.BUFFER}
-    for node in walk_program(proc):
-      if node.op == ProgramOp.VIEW and (buf := buffers.get(node.attrs["buffer"])) is not None and node.dtype != buf.dtype:
+    if proc.op != ProgramOp.PROC:
+      continue
+    check(proc)
+    name = proc.attrs["name"]
+    if name in signatures:
+      raise VerifyError(f"verify_program: duplicate procedure name {name!r}")
+    params = proc.args[: proc.attrs["param_count"]]
+    inout = tuple(k for k, param in enumerate(params) if param.attrs.get("intent") == "inout")
+    signatures[name] = params, inout, proc.attrs.get("input_count")
+  check(root)
+
+  for proc in procs:
+    buffers: dict[str, ProgramNode] = {}
+    views: list[ProgramNode] = []
+    seen: set[ProgramNode] = set()
+    pending: list[tuple[ProgramNode, bool, set[str] | None]] = [(proc, False, set())]
+    while pending:
+      node, can_break, declared = pending.pop()
+      check(node)
+      op = node.op
+      if declared is not None:
+        if op == ProgramOp.BREAK_IF and not can_break:
+          raise VerifyError("verify_program: BREAK_IF requires the nearest loop to be carried with exit_var")
+        if op == ProgramOp.PROC:
+          can_break = False
+          declared = {"w"}  # raw procedures also take a workspace pointer
+          pc = node.attrs["param_count"]
+          for param in node.args[:pc]:
+            _declare_name(param.attrs["name"], declared)
+          for name in dict.fromkeys(arg.attrs["name"] for arg in node.args[pc:] if arg.op == ProgramOp.BUFFER):
+            _declare_name(name, declared)
+        elif op == ProgramOp.FOR:
+          can_break = bool(node.attrs.get("exit_var"))
+          if can_break:
+            _declare_name(node.args[0].attrs["name"], declared)
+          declared = set()
+        elif op == ProgramOp.ASSIGN and node.attrs.get("declare"):
+          _declare_name(node.attrs["target"], declared)
+
+      if op not in (ProgramOp.PROGRAM, ProgramOp.PROC, ProgramOp.BLOCK, ProgramOp.FOR, ProgramOp.IF):
+        declared = None
+      if node in seen and declared is None:
+        continue
+      if node not in seen:
+        seen.add(node)
+        if op == ProgramOp.BUFFER:
+          buffers[node.attrs["name"]] = node
+        elif op == ProgramOp.VIEW:
+          views.append(node)
+        elif op == ProgramOp.CALL and (signature := signatures.get(node.attrs.get("callee"))) is not None:
+          params, expected, input_count = signature
+          if root.op == ProgramOp.PROGRAM:
+            if expected and (len(node.args) != len(params) or node.attrs.get("n_in") != input_count):
+              raise VerifyError("verify_program: inout CALL argument counts do not match the callee")
+            if node.attrs.get("inout", ()) != expected:
+              raise VerifyError("verify_program: CALL inout positions do not match the callee parameters")
+          for arg, formal in zip(node.args, params, strict=False):
+            if arg.dtype != formal.dtype:
+              raise VerifyError(
+                f"verify_program: call to {node.attrs['callee']!r} passes {arg.dtype} for its {formal.dtype} parameter {formal.attrs['name']!r}"
+              )
+      pending.extend((arg, can_break, declared) for arg in node.args)
+    for node in views:
+      if (buf := buffers.get(node.attrs["buffer"])) is not None and node.dtype != buf.dtype:
         raise VerifyError(f"verify_program: view of {buf.attrs['name']!r} has dtype {node.dtype}, buffer has dtype {buf.dtype}")
-      if node.op == ProgramOp.CALL and (formals := params.get(node.attrs.get("callee"))) is not None:
-        for arg, formal in zip(node.args, formals, strict=False):
-          if arg.dtype != formal.dtype:
-            raise VerifyError(
-              f"verify_program: call to {node.attrs['callee']!r} passes {arg.dtype} for its {formal.dtype} parameter {formal.attrs['name']!r}"
-            )
 
 
 def _declare_name(name: str, declared: set[str]) -> None:

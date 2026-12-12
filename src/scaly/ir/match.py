@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Callable, Hashable, Iterable, Protocol, cast
+from typing import Any, Callable, Container, Hashable, Iterable, Protocol, cast
 
 from .expr import Expr, ExprOp
 from .types import Lowering
@@ -20,6 +20,26 @@ class _HasOpArgs(Protocol):
   def op(self) -> Any: ...
   @property
   def args(self) -> tuple[Any, ...]: ...
+
+
+def toposort[Node: _HasOpArgs](
+  roots: Iterable[Node], below: Callable[[Node], Iterable[Node]] = lambda n: n.args, done: Container[Node] = ()
+) -> list[Node]:
+  """Every reachable node outside ``done``, each after its dependencies."""
+  order: list[Node] = []
+  seen: set[Node] = set()
+  stack = [(root, False) for root in reversed(tuple(roots))]
+  while stack:
+    node, ready = stack.pop()
+    if node in seen or node in done:
+      continue
+    if ready:
+      seen.add(node)
+      order.append(node)
+      continue
+    stack.append((node, True))
+    stack.extend((arg, False) for arg in reversed(tuple(below(node))) if arg not in seen)
+  return order
 
 
 @dataclass(frozen=True, slots=True)
