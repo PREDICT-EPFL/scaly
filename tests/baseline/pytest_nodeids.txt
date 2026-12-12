@@ -4545,6 +4545,7 @@ tests/passes/range/test_bufferize.py::test_shared_gather_from_earlier_carry_vers
 tests/passes/range/test_bufferize.py::test_shared_gather_from_earlier_carry_version[nested]
 tests/passes/range/test_bufferize.py::test_shared_gather_from_earlier_carry_version[runtime]
 tests/passes/range/test_bufferize.py::test_shared_gather_from_earlier_carry_version[static]
+tests/passes/range/test_bufferize.py::test_sharing_names_values_without_walking_each_store
 tests/passes/range/test_bufferize.py::test_sharing_reuses_read_discovery_across_stores
 tests/passes/range/test_bufferize.py::test_sparse_ldl_has_no_bulk_carry_copies[1]
 tests/passes/range/test_bufferize.py::test_sparse_ldl_has_no_bulk_carry_copies[4]

@@ -43,7 +43,7 @@ run_one() {
   mkdir -p "$(dirname "$result")"
   (
     cd "$tree"
-    export PYTHONPATH="$tree/src:$tree"
+    export PYTHONPATH="$tree/src:$tree:$tree/examples"
     export SCALY_CACHE_DIR="$result-cache"
     printf '%s %s %s %s\n' "$(date -Iseconds)" "$1" "$2" "$3"
     "${run[@]}" "$python" "$notes/measure.py" "$2" "$result" "${@:4}"

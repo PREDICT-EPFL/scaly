@@ -45,6 +45,41 @@ def test_sharing_reuses_read_discovery_across_stores(monkeypatch: pytest.MonkeyP
   assert visits <= 2 * len(sort(stores))
 
 
+def test_sharing_names_values_without_walking_each_store(monkeypatch: pytest.MonkeyPatch) -> None:
+  from scaly.ir import program as p
+  from scaly.passes.program.vector import LaneBuilder
+  from scaly.utils.names import NameScope
+
+  bufferize_pass = import_module("scaly.passes.range.bufferize")
+  visits = 0
+  walk, sort = p.walk_program, bufferize_pass.toposort
+
+  def walked(*args, **kwargs):
+    nonlocal visits
+    for node in walk(*args, **kwargs):
+      visits += 1
+      yield node
+
+  def sorted_(*args, **kwargs):
+    nonlocal visits
+    nodes = sort(*args, **kwargs)
+    visits += len(nodes)
+    return nodes
+
+  monkeypatch.setattr(p, "walk_program", walked)
+  monkeypatch.setattr(bufferize_pass, "toposort", sorted_)
+  dtype = sc.dtypes.float64
+  source, result, local = p.buffer("x", dtype, (1,)), p.buffer("y", dtype, (40,)), p.buffer("t", dtype, (40,), address_space="private")
+  value = p.load(p.view(source, [p.const_int(0)]))
+  for _ in range(200):
+    value = ProgramNode(ProgramOp.SIN, (value,), dtype=dtype)
+  statements = [local, *(p.store(p.view(local, [p.const_int(i)]), value) for i in range(40))]
+  statements += [p.store(p.view(result, [p.const_int(i)]), p.load(p.view(local, [p.const_int(i)]))) for i in range(40)]
+  names = NameScope(("x", "y", "t"))
+  bufferize_pass._Bufferize(names, {"x": source, "y": result}, lanes=LaneBuilder(names)).share(statements, scoped=True)
+  assert visits <= 4 * len(list(walk(p.block(*statements))))
+
+
 def _privates(prog: ProgramNode) -> list[ProgramNode]:
   return [n for n in walk_program(main_proc(prog)) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"]
 
