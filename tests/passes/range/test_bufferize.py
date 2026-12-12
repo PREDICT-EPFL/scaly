@@ -577,7 +577,7 @@ def test_each_cond_branch_runs_in_its_own_procedure() -> None:
   assert len({body[0].attrs["callee"] for body in bodies} & {pr.attrs["name"] for pr in prog.args}) == 3
   x = np.linspace(-1.0, 1.0, 32)
   for s, expected in enumerate((np.sin(x * x + 1.0), np.cos(x + 2.0), np.exp(3.0 * x))):
-    np.testing.assert_allclose(choose(np.int64(s), x), expected, rtol=1e-14)
+    np.testing.assert_allclose(choose(np.array(s), x), expected, rtol=1e-14)
 
 
 @needs_cc
