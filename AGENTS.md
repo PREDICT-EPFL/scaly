@@ -63,9 +63,8 @@ What planning, implementing or reviewing a Scaly change needs to know, whatever 
   decisions, *Order of work*, *Release scope* and *Rules for every item*. Other designs are dated
   notes in `internal/notes/`. Compiler work also reads `internal/notes/compiler_maintenance_context.md`
   and *Where to add things* in `docs/dev/codebase.md`.
-- **Checks.** `wt hook pre-merge --yes` runs everything a merge needs: `ty`, both Ruff checks, the
-  full suite, the benchmark smoke, the documentation build and the private-name check. Without
-  `--yes` it waits for an approval.
+- **Checks.** The [pre-merge command](#commands) runs `ty`, both Ruff checks, the full suite,
+  the benchmark smoke, the documentation build and the private-name check.
 - **High risk.** Changes to the IR, differentiation and code generation. They get a differential
   test against NumPy or an unrolled reference, the most thorough review, and C snapshots that stay
   byte-identical. When the issue says to regenerate them, the pull request shows the reviewed diff
@@ -92,6 +91,19 @@ the user or another skill asks for one by name. They name roles, such as the rev
 and each maintainer's private instructions say which model fills each role.
 
 ## Commands
+
+On la015, run every full suite through the shared runner. Use `~/.scaly-suite/run` for
+pre-merge or `~/.scaly-suite/run uv run pytest -n=auto` for the suite alone. It runs up to
+two suites at a time with six workers each. Run it as a background task and wait for its
+result so a long queue does not time out the shell. Elsewhere use `wt hook pre-merge --yes`
+or the pytest command below directly.
+
+Only controlled timings reserve la015 with `~/.scaly-measuring`. Leave ordinary builds,
+counts, smoke tests and pre-merge checks outside the reservation. The runner waits for
+timings to finish. Defer other tests and builds while the reservation exists. Let running
+suites finish before timing. Follow the [study locking instructions](.agents/skills/benchmark-study/SKILL.md#run-as-a-persistent-job).
+If the recorded process has exited, report the process ID and output directory to the
+maintainer for cleanup. Never remove another job's reservation.
 
 - `uv run pytest -n=auto` — the suite; it collects `tests/`, `plugins/` and the interface sketches in
   `typing_playground/`

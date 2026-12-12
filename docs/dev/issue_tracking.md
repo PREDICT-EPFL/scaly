@@ -161,8 +161,9 @@ dependent is ready: check the merged behavior and the other prerequisites.
 ## Parallel work
 
 Before starting, inspect the issue's dependencies, assignee, recent comments, and the open PRs,
-drafts included. Open a draft PR with your first commit and keep the branch pushed. That is how
-others see which files your work touches, and how interrupted work is resumed.
+drafts included. Open a draft PR with your first commit. Push when the set of files changes so
+others can see where your work overlaps theirs. Push before handing work over or stopping so
+someone else can resume it. Batch related edits between pushes to avoid restarting CI.
 
 Use separate worktrees for independent implementations. Separate checkouts prevent accidental
 file overwrites, but do not prevent incompatible designs. Two issues collide when they edit the
