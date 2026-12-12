@@ -224,10 +224,10 @@ class _Bufferize:
     self.nest(loops, [self.top], write)
     return True
 
-  def share(self, statements: Sequence[ProgramNode], *, scoped: bool = False) -> list[ProgramNode]:
+  def share(self, statements: Sequence[ProgramNode], *, scoped: bool = False, lanes: bool = False) -> list[ProgramNode]:
     """Name the values shared by each run of consecutive stores, each declared before the first statement that reads it.
 
-    ``scoped`` says that no statement outside ``statements`` touches the buffers they declare.
+    ``scoped`` says that no statement outside ``statements`` touches the buffers they declare, and ``lanes`` that they run in SIMD lanes.
     """
     result: list[ProgramNode] = []
     stores: list[ProgramNode] = []
@@ -281,7 +281,7 @@ class _Bufferize:
         unread.update(b for b in writes if b in local and b not in loaded and touches[b] == ran[b])
       kept = [at for at, s in enumerate(stores) if s.args[0].attrs["buffer"] not in unread]
       stores[:] = [stores[at] for at in kept]
-      declarations, values_ = schedule_values([r for at in kept for r in roots[2 * at : 2 * at + 2]], self.scalars)
+      declarations, values_ = schedule_values([r for at in kept for r in roots[2 * at : 2 * at + 2]], self.scalars, lanes=lanes or self.lane_mode)
       untag, memo = [Pattern(ProgramOp.LOAD, lambda n: "version" in n.attrs, lambda n: _version(n, None))], {}
 
       def untagged(node: ProgramNode) -> ProgramNode:
@@ -322,7 +322,12 @@ class _Bufferize:
       else:
         flush()
         if stmt.op == ProgramOp.FOR:
-          stmt = ProgramNode(stmt.op, (stmt.args[0], *self.share(stmt.args[1:], scoped=scoped)), stmt.attrs, dtype=stmt.dtype)
+          stmt = ProgramNode(
+            stmt.op,
+            (stmt.args[0], *self.share(stmt.args[1:], scoped=scoped, lanes=lanes or "vector_width" in stmt.args[0].attrs)),
+            stmt.attrs,
+            dtype=stmt.dtype,
+          )
         result.append(stmt)
     flush()
     return [s for s in result if s.op != ProgramOp.BUFFER or not scoped or s.attrs["name"] not in unread and touches[s.attrs["name"]]]
@@ -508,7 +513,7 @@ class _Bufferize:
     assert count is not None
     dtype = next(n.dtype for n in p.walk_program(p.block(*body)) if n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating)
     owners = {buf.attrs["name"] for buf in (*local, *p.walk_program(p.block(*body))) if buf.op == ProgramOp.BUFFER and "values" not in buf.attrs}
-    shared = self.share([*local, *body], scoped=True)
+    shared = self.share([*local, *body], scoped=True, lanes=True)
     # A shared index names its value, so the lane layout must look through the name to see whether lanes differ.
     indices = {n.attrs["target"]: n.args[0] for n in p.walk_program(p.block(*shared)) if n.op == ProgramOp.ASSIGN and n.dtype.is_integer}
     named = [Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in indices, lambda n: indices[n.attrs["name"]])]

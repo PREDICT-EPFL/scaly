@@ -572,14 +572,17 @@ def test_joint_mapped_products_reuse_scalar_invariants_against_numpy():
   np.testing.assert_allclose(products((z, params)), expected, rtol=1e-13, atol=1e-13)
 
 
-def test_scalar_schedule_names_a_product_used_twice():
+def test_scalar_schedule_names_a_product_used_twice_outside_lanes():
   from scaly.passes.program.scheduling import ScalarNameAllocator, schedule_values
 
   a, b = p.var("a", dtypes.float64), p.var("b", dtypes.float64)
   product = p.mul(a, b)
-  declarations, roots = schedule_values([p.add(product, a), p.sub(product, b)], ScalarNameAllocator({"a", "b"}))
+  roots = [p.add(product, a), p.sub(product, b)]
+  declarations, _ = schedule_values(roots, ScalarNameAllocator({"a", "b"}))
+  assert not declarations
+  declarations, scheduled = schedule_values(roots, ScalarNameAllocator({"a", "b"}), lanes=False)
   assert [d.args[0] for d in declarations] == [product]
-  assert product not in {n for root in roots for n in walk_program(root)}
+  assert product not in {n for root in scheduled for n in walk_program(root)}
 
 
 def test_auto_lanes_leave_tiny_structural_rows_to_the_c_compiler():

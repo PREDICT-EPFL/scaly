@@ -5665,7 +5665,7 @@ tests/passes/test_program.py::test_multi_buffer_write_keeps_previous_call_input_
 tests/passes/test_program.py::test_multi_buffer_write_keeps_previous_call_input_dependencies[names1]
 tests/passes/test_program.py::test_no_spill_when_temps_small
 tests/passes/test_program.py::test_procedure_pruning_keeps_entry_calls_in_order
-tests/passes/test_program.py::test_scalar_schedule_names_a_product_used_twice
+tests/passes/test_program.py::test_scalar_schedule_names_a_product_used_twice_outside_lanes
 tests/passes/test_program.py::test_scatter_sum_combines_accumulate_loops[False]
 tests/passes/test_program.py::test_scatter_sum_combines_accumulate_loops[True]
 tests/passes/test_program.py::test_scatter_sum_combines_reshaped_scatters
