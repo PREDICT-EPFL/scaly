@@ -559,6 +559,71 @@ def test_cond_keeps_a_dead_passthrough_buffer_without_copying() -> None:
 
 
 @needs_cc
+def test_each_cond_branch_runs_in_its_own_procedure() -> None:
+  """A conditional calls one procedure per branch, so a C compiler optimizes each branch as its own function."""
+
+  @sc.function(sc.arg("s", _I64), sc.arg("x", 32), name="choose")
+  def choose(s, x):
+    return sc.cond(s, (stage, other, third), x)
+
+  prog = lower_function(choose)
+
+  def branches(chain: ProgramNode) -> list[tuple[ProgramNode, ...]]:
+    then, rest = chain.args[1].args, chain.args[2].args
+    return [then, *(branches(rest[0]) if len(rest) == 1 and rest[0].op == ProgramOp.IF else [rest])]
+
+  bodies = branches(next(n for n in walk_program(main_proc(prog)) if n.op == ProgramOp.IF))
+  assert [[s.op for s in body] for body in bodies] == [[ProgramOp.CALL]] * 3
+  assert len({body[0].attrs["callee"] for body in bodies} & {pr.attrs["name"] for pr in prog.args}) == 3
+  x = np.linspace(-1.0, 1.0, 32)
+  for s, expected in enumerate((np.sin(x * x + 1.0), np.cos(x + 2.0), np.exp(3.0 * x))):
+    np.testing.assert_allclose(choose(np.array(s), x), expected, rtol=1e-14)
+
+
+@needs_cc
+def test_a_branch_procedure_reads_the_input_its_output_returns() -> None:
+  @sc.function(sc.arg("value", 64), name="hold")
+  def hold(value):
+    return value, value.sin().block()
+
+  @sc.function(sc.arg("value", 64), name="shift")
+  def shift(value):
+    return (value + 1.0).block(), value.cos().block()
+
+  @sc.function(sc.arg("flag", sc.TensorType((), sc.dtypes.bool_)), sc.arg("x", 64), name="pick")
+  def pick(flag, x):
+    return sc.cond(flag, (hold, shift), (x * x + 2.0).block())
+
+  chain = next(n for n in walk_program(main_proc(lower_function(pick))) if n.op == ProgramOp.IF)
+  (call,) = chain.args[1].args
+  assert call.op == ProgramOp.CALL and (call.attrs["n_in"], call.attrs["n_out"]) == (1, 1)
+  x = np.linspace(-1.0, 1.0, 64)
+  v = x * x + 2.0
+  for flag, expected in ((False, (v, np.sin(v))), (True, (v + 1.0, np.cos(v)))):
+    for got, want in zip(pick(np.array(flag), x), expected, strict=True):
+      np.testing.assert_allclose(got, want, rtol=1e-14)
+
+
+@needs_cc
+def test_a_caller_parameter_does_not_shadow_a_branch_procedure() -> None:
+  @sc.function(sc.arg("x", 8), name="hold")
+  def hold(x):
+    return (x + 1.0).block()
+
+  @sc.function(sc.arg("x", 8), name="shift")
+  def shift(x):
+    return (x * 2.0).block()
+
+  @sc.function(sc.arg("flag", sc.TensorType((), sc.dtypes.bool_)), sc.arg("hold_2_raw", 8), name="shadow")
+  def shadow(flag, hold_2_raw):
+    return sc.cond(flag, (hold, shift), hold_2_raw)
+
+  x = np.arange(8.0)
+  np.testing.assert_allclose(shadow(np.array(False), x), x + 1.0)
+  np.testing.assert_allclose(shadow(np.array(True), x), x * 2.0)
+
+
+@needs_cc
 def test_scatter_reuses_its_last_use_private_base() -> None:
   @sc.function(sc.arg("x", 64), sc.arg("at", sc.TensorType((4,), sc.dtypes.int64)), sc.arg("delta", 4), name="update_private")
   def update_private(x, at, delta):

@@ -73,9 +73,16 @@ def bufferize(
   lanes: LaneBuilder,
   fold_reorders: Callable[[str], bool] | None = None,
   scheduled: set[ProgramNode] | None = None,
+  procedure: Callable[[str, str, list[ProgramNode], list[ProgramNode], int], None] | None = None,
 ) -> list[ProgramNode]:
-  """The statements that run ``stores`` and every store they read, given the parameter ``buffers`` by name."""
-  return _Bufferize(names, buffers, lanes=lanes, scheduled=scheduled).run(_Sharing(_forward_product_outputs(stores)), fold_reorders=fold_reorders)
+  """The statements that run ``stores`` and every store they read, given the parameter ``buffers`` by name.
+
+  ``procedure(symbol, name, params, body, input_count)`` adds a procedure called ``name`` for a branch of a ``cond`` to the
+  program, given the branch function's symbol. ``name`` comes from ``names``, so no parameter of the caller shadows it.
+  """
+  return _Bufferize(names, buffers, lanes=lanes, scheduled=scheduled, procedure=procedure).run(
+    _Sharing(_forward_product_outputs(stores)), fold_reorders=fold_reorders
+  )
 
 
 def _forward_product_outputs(stores: Sequence[RangeNode]) -> Sequence[RangeNode]:
@@ -153,9 +160,11 @@ class _Bufferize:
     lane_mode: bool = False,
     scheduled: set[ProgramNode] | None = None,
     in_lanes: bool = False,
+    procedure: Callable[[str, str, list[ProgramNode], list[ProgramNode], int], None] | None = None,
   ) -> None:
     self.names, self.buffers = names, dict(buffers)
     self.lanes = lanes
+    self.procedure = procedure
     self.active: RangeNode | None = None
     self.lane_mode = lane_mode
     self.scalars = ScalarNameAllocator(names)
@@ -649,6 +658,7 @@ class _Bufferize:
       lane_mode=self.lane_mode,
       scheduled=self.scheduled,
       in_lanes=self.in_lanes or in_lanes,
+      procedure=self.procedure,
     )
     child.tables = self.tables
     child.done = set(self.done)
@@ -697,13 +707,13 @@ class _Bufferize:
       selector = p.load(_view(inputs[0], p.const_int(0)))
       bodies = []
       aliases = self.sharing.cond_aliases.get(invocation, {})
-      for graph in node.attrs["branches"]:
+      for name, graph in zip(node.attrs["branch_symbols"], node.attrs["branches"], strict=True):
         graph = self.fresh(graph)
         scratch = {i for i in aliases if _passthrough(graph, i) != aliases[i]}
         outs = [
           outputs[i] if i in outputs and i not in scratch else self.scratch(buf.dtype, buf.attrs["size"]) for i, buf in enumerate(graph.outputs)
         ]
-        body = self.inline(graph, inputs[1:], outs)
+        body = self.branch(name, graph, inputs[1:], outs, {i: aliases[i] for i in aliases if i not in scratch})
         for i in sorted(scratch):
           body += self.copy_statements(outputs[i], 0, outs[i], 0, graph.outputs[i].attrs["size"])
         bodies.append(body)
@@ -731,6 +741,33 @@ class _Bufferize:
           dtype=dtypes.float64,
         )
       )
+
+  def branch(
+    self, symbol: str, graph: RangeGraph, inputs: list[ProgramNode], outputs: list[ProgramNode], aliases: dict[int, int]
+  ) -> list[ProgramNode]:
+    """Call a procedure that runs one branch, if it has work, so that the C compiler optimizes each branch as its own function.
+
+    An output in ``aliases`` returns the input it maps to, which already holds its value.
+    """
+    assert self.procedure is not None
+    # A cached branch graph's parameters are named in the scope of the function that built it.
+    formals = [*graph.inputs, *(n for i, n in enumerate(graph.outputs) if i not in aliases)]
+    params = [p.buffer(self.names.allocate(n.attrs["name"]), n.dtype, (n.attrs["size"],)) for n in formals]
+    bindings = {n.attrs["name"]: param for n, param in zip(formals, params, strict=True)}
+    bindings.update((graph.outputs[i].attrs["name"], params[j]) for i, j in aliases.items())
+    body = _Bufferize(self.names, bindings, lanes=self.lanes, scheduled=self.scheduled, in_lanes=self.in_lanes, procedure=self.procedure).run(
+      _Sharing(graph.stores)
+    )
+    if all(s.op == ProgramOp.BUFFER for s in body):
+      return []
+    args = [*inputs, *(out for i, out in enumerate(outputs) if i not in aliases)]
+    callee = self.names.procedure(symbol)
+    self.procedure(symbol, callee, params, body, len(inputs))
+    return [
+      ProgramNode(
+        ProgramOp.CALL, tuple(args), {"callee": callee, "n_in": len(inputs), "n_out": len(args) - len(inputs), "returns": ()}, dtype=dtypes.float64
+      )
+    ]
 
   def scratch(self, dtype, size: int) -> ProgramNode:
     buf = p.buffer(self.names.allocate("t"), dtype, (max(size, 1),), address_space="private")

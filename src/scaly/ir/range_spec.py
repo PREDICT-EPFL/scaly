@@ -219,8 +219,11 @@ def _control_operands(n: RangeNode) -> str | None:
     or not isinstance(n.attrs.get("branches"), tuple)
     or not n.attrs["branches"]
     or any(not isinstance(g, RangeGraph) for g in n.attrs["branches"])
+    or not isinstance(n.attrs.get("branch_symbols"), tuple)
+    or len(n.attrs["branch_symbols"]) != len(n.attrs["branches"])
+    or any(not isinstance(s, str) for s in n.attrs["branch_symbols"])
   ):
-    return "conditional CALL requires a selector and branch graphs"
+    return "conditional CALL requires a selector, branch graphs and their symbols"
   if kind == "loop":
     rng, body, cond = n.attrs.get("range"), n.attrs.get("body"), n.attrs.get("cond")
     if (
