@@ -26,8 +26,10 @@ exclusion mechanism. Anything unpublished lives in `internal/`:
   Follow [Tracking work](docs/dev/issue_tracking.md).
 - `internal/notes/agent_workflow.md` is the maintained note on how work is planned, given to
   agents and reviewed, with the reasons for each rule.
-- `internal/notes/` holds frozen design and migration notes, including the completed benchmark and
-  solver-plugin build-out.
+- `internal/notes/` holds maintained design and process notes, minimal compiler-bug reproducers
+  cited in code, and reusable study summaries or scripts still needed by open issues. Raw benchmark
+  dumps, emitted C snapshots and temporary review material stay in gitignored `benchmarks/results/`
+  or `internal/scratch/`.
 - `internal/notes/core_compiler_roadmap.md` is the maintained design and order of the core compiler
   work linked from compiler and API issues. Read its decisions, order of work and open questions
   before starting one of those items.
@@ -75,8 +77,11 @@ What planning, implementing or reviewing a Scaly change needs to know, whatever 
   is marked ready once the previous has merged, as
   [Parallel work](docs/dev/issue_tracking.md#parallel-work) explains. Changes to `plugins/*/hatch_build.py` are grouped, since each costs a cold solver
   rebuild, and so are renames of generated C symbols.
-- **Writing and notes.** Published prose follows `.agents/skills/write-docs/brief.md`. Review memos
-  and study material go in `internal/notes/<topic>_<date>/`.
+- **Writing and notes.** Published prose follows `.agents/skills/write-docs/brief.md`. Raw
+  benchmark outputs, emitted C dumps and temporary review or design-panel memos go in gitignored
+  `benchmarks/results/<topic>_<date>/` or `internal/scratch/<topic>_<date>/`. Commit under
+  `internal/notes/` only durable design documents, minimal bug reproducers cited by code, or
+  reusable scripts needed by open issues.
 
 Scaly's procedures are skills. The workflow is `record-decisions` to end a design discussion with
 issues, `plan-next` to choose what starts, `implement` to build an issue, and `cross-review` and

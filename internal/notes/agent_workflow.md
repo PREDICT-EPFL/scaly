@@ -189,8 +189,9 @@ The finishing steps, in order:
 3. `prune-tests` on the tests the branch added or changed.
 4. Regenerate the C snapshots, once. If another pull request that regenerates them is ready for
    review or queued, the thread waits for it to merge first.
-5. The checks a merge needs, and the measurements the issue asks for, with the raw data committed
-   under `internal/notes/<topic>_<date>/`.
+5. The checks a merge needs, and the measurements the issue asks for, with raw data, profiles and
+   emitted C kept in gitignored `benchmarks/results/<topic>_<date>/` (summarized in the pull
+   request description; nothing one-off committed under `internal/notes/`).
 6. `cross-review`: one review from another model, then a short check on the fixes.
 7. The description, as the next section says.
 

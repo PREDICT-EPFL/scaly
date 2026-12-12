@@ -11,7 +11,7 @@ restructure: the core opset is cut to about 50 ops in a closed language, every l
 algorithm becomes a library `Function`, sparsity is carried as a stored pattern in the type plus a
 derived support on every node, sparse kernels are planned in lowering in TACO's manner, and the work
 is ordered as three milestones. The reasoning, the alternatives and the investigations behind the
-rewrite are in [`small_core_static_sparsity_2026_09_30.md`](small_core_static_sparsity_2026_09_30.md);
+rewrite are in `small_core_static_sparsity_2026_09_30.md` (archived in git history);
 this document states the result and does not repeat the argument.
 
 Devrush implemented most of this list in a few weeks, with many examples and benchmarks, including
@@ -1043,7 +1043,7 @@ through deferred movement and without repeating an entry, stores each scattered 
 on a read entry straight into its output through composed tables, and the values landing nowhere
 are not computed. `fuse_ranges` stores the entries of a fused output that depend on no stage
 beside the stage loops instead of giving up. The narrowing thresholds are measured
-(`internal/notes/hessian_assembly_2026_12_02/`): a table-driven loop pays for an elementwise value
+(`hessian_assembly_2026_12_02/` in git history): a table-driven loop pays for an elementwise value
 at a twentieth of its entries, for a matrix-matrix product at a tenth, as one scalar dot per entry,
 and for an axis reduction, a product with a vector operand and a gathered sum of scatters at any
 fraction. The chain M=9 Hessian takes 46,736 operations per stage, 0.90 MB of C and 251 µs on
@@ -1794,7 +1794,7 @@ invocation key, the float64 guard that would have blocked predicates, batched sp
 Rewritten 2026-10-01 after devrush's restructure. Four independent investigations (the opset, the
 sparse representation, TACO and its successors, and the whole system as an adversary of the
 roadmap) and one adversarial review of the sparse design produced
-[`small_core_static_sparsity_2026_09_30.md`](small_core_static_sparsity_2026_09_30.md), and the
+`small_core_static_sparsity_2026_09_30.md` (archived in git history), and the
 maintainer settled its decisions. The templates section follows `typing_playground/`, which the
 maintainer designed before that session.
 

@@ -155,9 +155,7 @@ a median of 59 rather than 54 µs per step, which is variation between processes
 paired median is 6.7%, so the page's bound for the middle 80% of step ratios returns from 11% to
 7%. Forty-eight CasADi unbumpercars SQP steps exceed the sampling time, against 50 on October 15.
 
-The [audit and complete comparison tables](perf_2026_10_20/analysis.md) come from the tracked
-publication script. [Its README](perf_2026_10_20/README.md) gives the reproduction commands and
-artifact locations.
+The audit, complete comparison tables, and reproduction notes (`perf_2026_10_20/{analysis,README}.md`) are archived in git history.
 
 ## Race-car horizons and controller refresh, October 15 study
 
@@ -205,9 +203,7 @@ oracle-call counts. Fifty CasADi SQP steps exceed the sampling time, against 48 
 All Scaly controllers still meet their sampling times. A single process per controller gives no
 estimate of between-process noise.
 
-The [audit and complete comparison tables](perf_2026_10_15/analysis.md) come from the tracked
-publication script. [Its README](perf_2026_10_15/README.md) gives reproduction commands, diagnostic
-limits and artifact locations.
+The audit, complete comparison tables, and reproduction notes (`perf_2026_10_15/{analysis,README}.md`) are archived in git history.
 
 ## Compact code and fastest CasADi encodings, October 13 study
 
@@ -225,8 +221,7 @@ These counts cannot be compared directly across five processes and one. CasADi's
 at neural-process MPC N=25 and N=50 completed in only some October 12 processes and did not
 complete in this study. The compile limit still determines which encodings count.
 
-The complete tables, step statistics, paired ratios and episode agreement are retained in
-[the reproducible audit](perf_2026_10_13/analysis.md). Its script compares against the October 12
+The complete tables, step statistics, paired ratios and episode agreement were produced by the October 13 audit (`perf_2026_10_13/analysis.md` in git history). Its script compares against the October 12
 summary files at main's `d9755969` and writes the three current published CSV assets from this
 study only.
 
@@ -262,7 +257,7 @@ the ratio of provider means.
 September 23 libmvec study's machine, toolchain, CPU policy and vector-math policy. Its baseline is
 the September 23 summary files as `docs/assets/benchmarks/` held them at `1c955a07`, since that
 study's raw files are gone.
-`internal/notes/perf_2026_10_12/compare.py` prints the tables below.
+The October 12 comparison script (`perf_2026_10_12/compare.py` in git history) printed the tables below.
 
 Every timed cell passed its correctness check. Of 690 sweep attempts, 515 produced timings, 17
 reached the compilation limit and 158 were skipped after a failure, against 520, 15 and 155 on

@@ -1,7 +1,7 @@
 # Vendored solver build context
 
 The `plugins/scaly-{piqp,ipopt,fatrop}/hatch_build.py` hooks ship each solver's shared library and C headers inside its plugin wheel. These notes preserve build constraints and the reasoning behind the hooks. Current work is tracked
-in GitHub Issues. `platforms.yml` builds and tests wheels on all four platforms after pushes to main and on manual branch runs. Nightly and Release supply the validated release artifacts. Historical notes from the conda-prefix/delocate experiment live in [`native_toolchain_exploration.md`](native_toolchain_exploration.md).
+in GitHub Issues. `platforms.yml` builds and tests wheels on all four platforms after pushes to main and on manual branch runs. Nightly and Release supply the validated release artifacts. Historical notes from the conda-prefix/delocate experiment (`native_toolchain_exploration.md`) are archived in git history.
 
 ## 1. Runtime bundling replaced static linking — done, and enforced
 

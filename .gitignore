@@ -29,8 +29,9 @@ plugins/*/src/*/_piqp_ext.pyi
 plugins/*/src/*/licenses/
 plugins/*/src/*.libs/
 
-# Local benchmark outputs
+# Local benchmark outputs and temporary review/measurement artifacts
 benchmarks/results/
+internal/scratch/
 
 # CasADi's JIT writes these into the working directory and does not always clean up
 jit_tmp*.c

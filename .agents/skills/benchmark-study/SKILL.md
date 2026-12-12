@@ -71,8 +71,11 @@ rerun. Do not restart the whole grid on your own.
    arithmetic is a hypothesis, and the study labels it so. Each slow cell carries its own
    evidence and does not inherit a similar cell's cause. Issues that follow from the study are
    written with `record-decisions`.
-4. Keep any analysis beyond `report` as a tracked script in `internal/notes/perf_<date>/` with a
-   short README, as the earlier investigations do.
+4. Keep raw study outputs, logs and one-off analysis scripts in gitignored
+   `benchmarks/results/<study-name>/`, and put headline tables and commands in the issue or pull
+   request description (`<details>` block). Commit a concise README or reusable driver script under
+   `internal/notes/` only when an open downstream issue depends on reproducing it, and never commit
+   raw CSV, provenance JSON or generated C dumps.
 
 ## Publish
 

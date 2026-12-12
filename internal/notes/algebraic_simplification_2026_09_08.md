@@ -23,7 +23,7 @@ consume the growth budget for later automatic selections.
 
 These conservative limits admit small race-car stages and leave the expensive chain stage for
 explicit `.scalar()`. Boundary and stress fixtures pin operation count, aggregate growth, and
-expansion work separately. The [closeout measurements](perf_2026_09_07/README.md#c-44-closeout)
+expansion work separately. The C-44 closeout measurements (`perf_2026_09_07/README.md` in git history)
 record the minimal runtime and cold-compilation comparison. A full benchmark rerun follows more
 Track C work, as requested. Measurements follow the
 [existing protocol](benchmark_protocol.md#measurement-protocol).
@@ -343,7 +343,7 @@ construction) with one instance per dialect. The expression pass, `scalarize`, a
 and refuses results outside the dtype; float evaluation refuses division by zero, invalid
 operations, and overflow but accepts underflow. `0 / x -> 0` is applied as documented above, so a
 signed zero from a negative denominator is not preserved. The matrix forms of matmul-with-ones were
-reverted after review showed them slower in loop form; see the C-44 closeout in [the performance record](perf_2026_09_07/README.md#c-44-closeout). Independent reviews
+reverted after review showed them slower in loop form (C-44 closeout in `perf_2026_09_07/README.md` in git history). Independent reviews
 (one Fable, one GPT through `codex`) found no ordering error in the residue-class seed assembly or
 in the rewrite driver's memo.
 

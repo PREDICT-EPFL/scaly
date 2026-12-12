@@ -46,8 +46,8 @@ It renders `mapped` and `explicit_product` from each revision and uses the
 same Clang sweep harness, native flags, glibc vector math and gather flags
 for all four builds. The seeded order runs one Google Benchmark process per
 cell, with a NumPy reference check before timing and CPU policy checks
-before and after each run. [Benchmark protocol](../benchmark_protocol.md#measurement-protocol),
-[C-79 record](../c77_c79_implementation.md#the-c-79-todo-entry-at-closure)
+before and after each run. [Benchmark protocol](../../../benchmark_protocol.md#measurement-protocol),
+C-79 record (`c77_c79_implementation.md` in git history).
 
 The output directory holds the compiled sources, logs, revision and compiler
 provenance, and raw timings. `matvec.json` gives the mapped-to-explicit ratio

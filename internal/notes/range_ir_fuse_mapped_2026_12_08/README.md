@@ -4,7 +4,7 @@
 [pull request #617](https://github.com/PREDICT-EPFL/scaly/pull/617). The study compares the default
 lowering, Range IR on this branch and Range IR on main at `c471fff0` (after #616) on `chain`
 M = 3, 5, 9, `chain_jac` M = 3 and `race_cars` N = 5, 400. [`summary.md`](summary.md) holds the
-table, and `raw/` holds the sweep files, the log and both revisions.
+table (the raw sweep files, log and pre-cutover runner were pruned after merge and live in git history).
 
 Each cell ran five fresh processes on CPU 3 with the performance governor and boost off, Clang with
 `-march=native -mno-avx512f` and four lanes, under `~/.scaly-measuring`. Every timed cell passed its

@@ -109,4 +109,4 @@ rows had no widened seed loop.
 to compile the C and compare it with the CasADi reference without timing.
 For timing, the script takes `~/.scaly-measuring`, pins CPU 3, and reports
 revision medians and the 912 microsecond target. This comparison used only
-the probe. See the [benchmark protocol](../benchmark_protocol.md#kernel-comparisons).
+the probe. See the [benchmark protocol](../../../benchmark_protocol.md#kernel-comparisons).
