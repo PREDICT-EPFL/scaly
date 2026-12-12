@@ -129,6 +129,26 @@ def test_stages_alike_share_one_run():
   assert MultistageKKT(data).layout.runs == (range(0, 1), range(1, 2), range(2, 13), range(13, 14))
 
 
+@pytest.mark.slow
+@pytest.mark.xfail(strict=True, reason="no issue yet: an inner loop of the stage run vectorizes at horizon 40 but not at 15")
+def test_stage_code_is_the_same_at_every_horizon(tmp_path):
+  """The loops over the run of regular stages have bodies of the same size at horizons 15 and 40."""
+  import re
+
+  from scaly.codegen import write_module
+
+  bodies = {}
+  for N in (15, 40):
+    problem = dict(chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=N).matrices)
+    solver = build_solver(problem, Settings(eps_abs=1e-6, eps_rel=1e-6), SPARSE_MULTISTAGE, f"chain_mass_N{N}")
+    write_module(solver.solve, tmp_path)
+    text = re.sub(r"\d+", "0", (tmp_path / f"chain_mass_N{N}_solve.c").read_text().replace(f"< {N - 4};", "< STAGES;"))
+    loops = re.finditer(r"^( *)for \(long long (\w+) = 0; \2 < STAGES; \+\+\2\) \{\n", text, flags=re.MULTILINE)
+    bodies[N] = sorted(text.index(f"\n{loop[1]}}}\n", loop.end()) - loop.end() for loop in loops)
+  assert bodies[15], "the regular stages run in a loop"
+  assert bodies[15] == bodies[40]
+
+
 @pytest.mark.parametrize("name", BLOCK_PROBLEMS)
 def test_blocks_follow_numpy(name):
   _blocks_against_numpy(name, *BLOCK_PROBLEMS[name]())
