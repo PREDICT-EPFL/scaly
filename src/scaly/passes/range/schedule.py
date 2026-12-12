@@ -184,8 +184,16 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       return split(moved, short_only=short_only)
     return n
 
+  below: dict[RangeNode, int] = {}  # bit 1: costly work below, bit 2: a reduction below
+
   def place_invariants(n: RangeNode) -> RangeNode:
-    if len(n.args) == 3 or not any(map(_expensive, toposort(n.args[1:3], scalar_args))):
+    for a in toposort(n.args[1:3], scalar_args, done=below):
+      flags = (a.op == RangeOp.REDUCE) << 1 | _expensive(a)
+      for b in scalar_args(a):
+        flags |= below[b]
+      below[a] = flags
+    # Work moves out of a loop of the store or, in a store without loops, out of a reduction.
+    if not (below[n.args[1]] | below[n.args[2]]) & (1 if len(n.args) > 3 else 2):
       return n
     # Splitting a flat coordinate can expose invariance that range propagation could not see.
     dest, position, value, *loops = split(n).args

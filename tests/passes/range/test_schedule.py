@@ -435,6 +435,22 @@ def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes)
   np.testing.assert_allclose(actual, np.sin(data)[:, None] * values, rtol=1e-14, atol=1e-14)
 
 
+def test_a_store_without_loops_computes_outer_invariant_work_once():
+  from scaly.ir import range as r
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+
+  dtype = sc.dtypes.float64
+  x, v, y = r.param("x", 30, dtype, "input"), r.param("v", 6, dtype, "input"), r.param("y", 1, dtype, "output")
+  i, j = r.range_(0, r.Dense(5)), r.range_(1, r.Dense(6))
+  term = r.alu(ProgramOp.MUL, r.index(x, i * 6 + j), r.alu(ProgramOp.SIN, r.index(v, j)))
+  root = r.store(y, r.const(0), r.reduce("add", term, (i, j)), ())
+  graph = r.RangeGraph((x, v), (y,), (root,), auto_scalarize=False)
+  nodes = r.toposort(schedule(graph, ScheduleTarget(vector_width=1), names=NameScope(("x", "v", "y"))).stores)
+  # sin(v[j]) fills a buffer once per j before the sum instead of running once per (i, j) inside it.
+  (sin,) = [n for n in nodes if n.op == ProgramOp.SIN]
+  assert [n.op for n in nodes if sin in n.args] == [r.RangeOp.STORE]
+
+
 def test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body(tmp_path):
   from scaly.ir import range as r
   from scaly.passes.range.bufferize import bufferize

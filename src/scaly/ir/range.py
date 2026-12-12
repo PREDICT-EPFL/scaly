@@ -173,7 +173,9 @@ class RangeGraph:
     return (*self.hoisted, *self.stores)
 
   def with_roots(self, roots: Sequence[RangeNode]) -> RangeGraph:
-    """Replace the roots, preserving the split between prologue and result stores."""
+    """Replace the roots, preserving the split between prologue and result stores; ``self`` when none changes."""
+    if len(roots) == len(self.roots) and all(a is b for a, b in zip(roots, self.roots)):
+      return self
     split = len(self.hoisted)
     return replace(self, hoisted=tuple(roots[:split]), stores=tuple(roots[split:]))
 

@@ -21,7 +21,13 @@ Issue [#598](https://github.com/PREDICT-EPFL/scaly/issues/598) targets the Range
 
 ## Left out
 
-- `place_invariants` and box-helper deduplication: #588.
+- Removing `place_invariants` and the two-pass `prepare` loop: #605. This issue only makes `place_invariants` skip stores without loops.
 - Support-variant deduplication: #587.
-- The C emitter and GCC build cost: #632. The emitter's `_ordered_accumulators` and `_lane_defines` walks are now the largest node walks on chain M=9.
-- Removing `place_invariants` itself: #588 was closed as not planned; this issue only makes it skip stores without loops.
+- GCC build cost of the generated C: #632.
+- Python walks in the C emitter (`codegen/c.py`: `_ordered_accumulators` 458K and `_lane_defines` 229K node visits on chain M=9, the largest walks left after this change): no issue. The emitter belongs to the #632 thread while its study changes it; editing it here would collide.
+
+## Review
+
+- Big-picture (gpt-6.3-astra high) at dd2cc1af: `fix-here`. Fixed: read sets are now a compressed read graph walked once per statement (`_Reads`), `RangeGraph.with_roots` keeps identity for unchanged roots so the verification cache hits (25% fewer Range rule checks on the snapshot functions), reduction terms are marked scheduled and name two-use products outside lanes, Left out owners corrected. Pending a measurement: per-store `rewrite` in `_Bufferize.share`'s tagging.
+- Bugs (gpt-6.2-sol xhigh) at dd2cc1af: changes needed. Fixed: `place_invariants` again moves work out of reductions inside stores without loops, now through flags memoized across stores (costly work below, a reduction below); `verify_program` checks every node's rule before reading attributes, and a PROGRAM rule rejects non-PROC children; reductions keep the two-use product rule; the quadratic read cache is gone (`_Reads`). Regression tests for each.
+- Taste (claude-fable-5-2 xhigh) running at dd2cc1af.

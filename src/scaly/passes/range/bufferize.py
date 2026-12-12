@@ -13,7 +13,7 @@ from bisect import bisect_right
 from collections import ChainMap, Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import chain, groupby
+from itertools import groupby
 
 import numpy as np
 
@@ -1026,11 +1026,13 @@ class _Bufferize:
     scopes[-1].statements.append(p.assign(name, self.lower(start, scopes), node.dtype, declare=True))
 
     def update(inner: list[_Scope]) -> None:
-      declarations, (term,) = schedule_values([self.lower(body, inner)], self.scalars)
+      lanes = self.active is not None or self.lane_mode
+      declarations, (term,) = schedule_values([self.lower(body, inner)], self.scalars, lanes=lanes)
       assignment = p.assign(name, combine_reduction(acc, term, kind))
-      if self.active is not None or self.lane_mode:
+      if lanes:
         assignment = ProgramNode(assignment.op, assignment.args, {**assignment.attrs, "ordered_reduction": True}, dtype=assignment.dtype)
       inner[-1].statements.extend([*declarations, assignment])
+      self.scheduled.update((*declarations, assignment))
 
     self.nest(loops, scopes, update)
     return acc
@@ -1080,8 +1082,8 @@ class _Sharing:
 
     self.hoisted = toposort(hoisted)
     body = toposort(stores, done=set(self.hoisted))
-    indices = _read_indices((*self.hoisted, *body))
-    self.body, self.fused = _fuse(body, set(stores), indices)
+    reads = _Reads((*self.hoisted, *body))
+    self.body, self.fused = _fuse(body, set(stores), reads)
     # Each fused store and the call results it reads from per-stage scratch.
     self.fused_into = {f.original: slots for slots, group in self.fused.values() for f in group}
     order = (*self.hoisted, *self.body)
@@ -1106,7 +1108,7 @@ class _Sharing:
           self.birth[stmt] = time
           root = _root(dest)
           self.writes[root].append(_Access(time, stmt, at))
-          for read in _merge_indices(indices.get(a, ()) for a in stmt.args[1:]):
+          for read in reads(stmt.args[1:]):
             source, position = read.args
             if source not in scratch:
               self.reads[_root(source)].append((source, _Access(time, stmt, position)))
@@ -1451,7 +1453,7 @@ def _stage(stmt: RangeNode, results: dict[RangeNode, int], length_: int) -> Rang
 
 
 def _fuse(
-  order: list[RangeNode], roots: set[RangeNode], indices: dict[RangeNode, tuple[RangeNode, ...]]
+  order: list[RangeNode], roots: set[RangeNode], reads: _Reads
 ) -> tuple[list[RangeNode], dict[str, tuple[frozenset[RangeNode], list[_Fused]]]]:
   """Run the stores that read a mapped call's results one stage at a time inside the call's loop.
 
@@ -1478,13 +1480,13 @@ def _fuse(
   for stmt in statements:
     if stmt.op == RangeOp.STORE:
       barred.add(stmt.args[0])
-      for n in _merge_indices(indices.get(a, ()) for a in stmt.args[1:3]):
+      for n in reads(stmt.args[1:3]):
         readers[n.args[0]].add(stmt)
     else:
       barred.update(stmt.args)
       for region in stmt.args if stmt.op in _COMPOUND else ():
         barred.add(region.args[0])
-        barred.update(n.args[0] for n in _merge_indices(indices.get(a, ()) for a in region.args[1:3]))
+        barred.update(n.args[0] for n in reads(region.args[1:3]))
   fused: dict[str, tuple[frozenset[RangeNode], list[_Fused]]] = {}
   moved: set[RangeNode] = set()
   for call in list(statements):
@@ -1613,28 +1615,41 @@ def _elementwise(stmt: RangeNode, same_position: bool) -> bool:
   return True
 
 
-def _merge_indices(groups: Iterable[tuple[RangeNode, ...]]) -> tuple[RangeNode, ...]:
-  nonempty = [group for group in groups if group]
-  if not nonempty:
-    return ()
-  first = nonempty[0]
-  if len(nonempty) == 1 or all(group is first for group in nonempty[1:]):
-    return first
-  return tuple(dict.fromkeys(chain.from_iterable(nonempty)))
+class _Reads:
+  """The buffer reads below scalar values.
+
+  A value with one reading operand stands for that operand, so a statement's reads take one walk of
+  the reads and the values that combine several, however many statements share them.
+  """
+
+  def __init__(self, order: Sequence[RangeNode]) -> None:
+    self.stand_in: dict[RangeNode, RangeNode] = {}
+    self.below: dict[RangeNode, tuple[RangeNode, ...]] = {}
+    for node in order:
+      if node.op in _STATEMENTS or not node.args:
+        continue
+      below = tuple(dict.fromkeys(self.stand_in[a] for a in scalar_args(node) if a in self.stand_in))
+      if _is_read(node) or len(below) > 1:
+        self.stand_in[node], self.below[node] = node, below
+      elif below:
+        self.stand_in[node] = below[0]
+
+  def __call__(self, values: Iterable[RangeNode]) -> list[RangeNode]:
+    """The distinct reads below ``values``."""
+    found, seen = [], set()
+    pending = [self.stand_in[v] for v in values if v in self.stand_in]
+    while pending:
+      node = pending.pop()
+      if node not in seen:
+        seen.add(node)
+        if _is_read(node):
+          found.append(node)
+        pending.extend(self.below[node])
+    return found
 
 
-def _read_indices(order: Sequence[RangeNode]) -> dict[RangeNode, tuple[RangeNode, ...]]:
-  """The distinct buffer reads below each scalar value, in dependency order."""
-  reads: dict[RangeNode, tuple[RangeNode, ...]] = {}
-  for node in order:
-    if node.op in _STATEMENTS or not node.args:
-      continue
-    found = _merge_indices(reads.get(arg, ()) for arg in scalar_args(node))
-    if node.op == RangeOp.INDEX and not is_table(node.args[0]):
-      found = (*found, node)
-    if found:
-      reads[node] = found
-  return reads
+def _is_read(node: RangeNode) -> bool:
+  return node.op == RangeOp.INDEX and not is_table(node.args[0])
 
 
 def _kind(root: RangeNode) -> str:

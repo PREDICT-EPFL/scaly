@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind
+from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind, walk_program
 from .spec import Rule, Spec, VerifyError
 from .types import DType, DeviceSpec
 from ..utils.names import c_ident
@@ -14,29 +14,23 @@ from ..utils.names import c_ident
 def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
   if spec is None:
     spec = spec_program_full
-  checked: set[ProgramNode] = set()
-
-  def check(node: ProgramNode) -> None:
-    if node not in checked:
-      result = spec.check(node)
-      if result is not None:
-        rule, diag = result
-        raise VerifyError(f"verify_program: node op={node.op.value} failed rule {rule.description!r}: {diag}")
-      checked.add(node)
-
+  # Every node passes its rule before any check below reads its attributes.
+  for node in walk_program(root):
+    result = spec.check(node)
+    if result is not None:
+      rule, diag = result
+      raise VerifyError(f"verify_program: node op={node.op.value} failed rule {rule.description!r}: {diag}")
   procs = root.args if root.op == ProgramOp.PROGRAM else (root,)
   signatures: dict[str, tuple[tuple[ProgramNode, ...], tuple[int, ...], int | None]] = {}
   for proc in procs:
     if proc.op != ProgramOp.PROC:
       continue
-    check(proc)
     name = proc.attrs["name"]
     if name in signatures:
       raise VerifyError(f"verify_program: duplicate procedure name {name!r}")
     params = proc.args[: proc.attrs["param_count"]]
     inout = tuple(k for k, param in enumerate(params) if param.attrs.get("intent") == "inout")
     signatures[name] = params, inout, proc.attrs.get("input_count")
-  check(root)
 
   for proc in procs:
     buffers: dict[str, ProgramNode] = {}
@@ -45,7 +39,6 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
     pending: list[tuple[ProgramNode, bool, set[str] | None]] = [(proc, False, set())]
     while pending:
       node, can_break, declared = pending.pop()
-      check(node)
       op = node.op
       if declared is not None:
         if op == ProgramOp.BREAK_IF and not can_break:
@@ -310,6 +303,12 @@ def _typed_scalar(n: ProgramNode) -> str | None:
   return None
 
 
+def _program_procs(n: ProgramNode) -> str | None:
+  if any(arg.op != ProgramOp.PROC for arg in n.args):
+    return "PROGRAM children must be PROC nodes"
+  return None
+
+
 def _proc_params(n: ProgramNode) -> str | None:
   pc = n.attrs.get("param_count")
   if pc is None:
@@ -340,6 +339,7 @@ spec_program_full = Spec(
     Rule(ProgramOp.BREAK_IF, "break-if-attrs", _break_if_attrs),
     Rule(ProgramOp.CALL, "call-attrs", _call_attrs),
     Rule(ProgramOp.PRINT, "print-pieces", _print_pieces),
+    Rule(ProgramOp.PROGRAM, "program-procs", _program_procs),
     Rule(ProgramOp.PROC, "proc-params", _proc_params),
     Rule(ProgramOp.BIT_SELECT, "bit-select-operands", _bit_select_operands),
     *(Rule(op, "typed-scalar", _typed_scalar) for op in (*_BOOL_RESULT, ProgramOp.SELECT, ProgramOp.FLOORDIV, ProgramOp.FLOORMOD)),
