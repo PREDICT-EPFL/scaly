@@ -489,6 +489,7 @@ class _Rangeify:
         branches = node.attrs["branches"]
         arguments = tuple(self.support_of(a) for a in node.args[1:])
         attrs["branches"] = tuple(self.nested(branch, argument_support=arguments) for branch in branches)
+        attrs["branch_names"] = tuple(branch.name for branch in branches)
         results = branches[0].outputs
         layouts = tuple(_canonical_layout(r) for r in results)
       elif node.op == ExprOp.LOOP:

@@ -145,11 +145,10 @@ def lower_function(
         lanes=lanes,
         fold_reorders=folds_into_callee if original is fun and fold_reorders else None,
         scheduled=scheduled,
+        procedure=branch,
       )
     )
-    for stmt in walk_program(p.block(*body)):
-      if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
-        lower(stmt.attrs["callee"])
+    lower_callees(body)
     proc = p.proc(symbol, params, body)
     procs.append(
       ProgramNode(
@@ -166,6 +165,18 @@ def lower_function(
         dtype=proc.dtype,
       )
     )
+
+  def lower_callees(body: list[ProgramNode]) -> None:
+    for stmt in walk_program(p.block(*body)):
+      if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
+        lower(stmt.attrs["callee"])
+
+  def branch(name: str, params: list[ProgramNode], body: list[ProgramNode], input_count: int) -> str:
+    body = remove_empty_loops(body)
+    lower_callees(body)
+    proc = p.proc(names.procedure(name), params, body)
+    procs.append(ProgramNode(ProgramOp.PROC, proc.args, {**proc.attrs, "input_count": input_count}, dtype=proc.dtype))
+    return proc.attrs["name"]
 
   def folds_into_callee(symbol: str) -> bool:
     return functions[symbol][0].role != "forward" and template(symbol).scalar_kernel
