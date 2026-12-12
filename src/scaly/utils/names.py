@@ -50,9 +50,9 @@ _RESERVED = (
 
 
 def header_macros(symbol: str, leaves: Iterable[str] = (), solvers: Iterable[str] = (), *, casadi: bool = False) -> set[str]:
-  """The object-like macros a generated header for ``symbol`` defines or includes, given its leaf and
-  solver identifiers. No identifier in the header or its source may spell one. ``SCALY_`` macros are
-  reserved by prefix."""
+  """The object-like macros a generated header for ``symbol`` defines, given its leaf and solver
+  identifiers, and ``NULL``. No identifier in the header or its source may spell one. ``SCALY_``
+  macros are reserved by prefix."""
   solvers = tuple(solvers)
   return {
     "NULL",

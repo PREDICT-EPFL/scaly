@@ -403,9 +403,10 @@ def _macro_named(case: str):
     inputs, outputs = (["x", "f_j_NNZ"], ["j"]) if case == "leaf_macro" else (["x", "z"], [case.removeprefix("sparse:")])
     return ConcreteFunction._from_exprs("f", sparse.inputs, sparse.outputs, inputs, outputs, output_layouts=sparse.output_tree.layouts)
 
-  @sc.function(sc.arg(case, 2), outputs=sc.arg("y", 2), name="f")
-  def fun(x):
-    return x * 2
+  # The matrix is column-major under casadi=True, so its header also defines f_A_COLUMN_MAJOR.
+  @sc.function(sc.arg(case, 2), sc.arg("A", (2, 3)), outputs=sc.arg("y", 2), name="f")
+  def fun(x, a):
+    return x * a.sum()
 
   return fun
 
@@ -434,7 +435,7 @@ def test_leaf_names_matching_header_macros_compile(tmp_path, lang, case, casadi)
 
   fun = _macro_named(case)
   module = render_c_module(fun, lang=lang, casadi=casadi, vector_width=1)
-  defined = set(re.findall(r"#define (\w+)", module.header)) - {"SCALY_ALIGNAS"}
+  defined = set(re.findall(r"#define (\w+)", module.header))
   assert {name for name in defined if not name.startswith("SCALY_")} <= header_macros_of(as_concrete(fun), casadi=casadi)
   (tmp_path / module.header_name).write_text(module.header)
   (tmp_path / module.source_name).write_text(module.source)
