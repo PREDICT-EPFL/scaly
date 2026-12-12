@@ -103,6 +103,7 @@ def check_pair_jac_codegen_growth() -> None:
   from benchmarks.problems.unbumpercars.filters import build_scaly_oracle
 
   lines = []
+  hess_lines = []
   hess_families = []
   for ncars in (2, 4, 8):
     loop_cfg = ClosedLoopConfig(ncars=ncars)
@@ -119,9 +120,12 @@ def check_pair_jac_codegen_growth() -> None:
       aux={"gamma": ["cost", "g"]},
     )
     # Range IR inlines the row helpers, so each family is a loop over the cars or the pairs.
-    family_of = {ncars: "wall", loop_cfg.n_pairs: "pair"}
+    # The car loops include the dynamics, so the source-line bound below is what catches unrolled wall rows.
+    module = render_c_module(hess)
+    hess_lines.append(len(module.body.splitlines()))
+    family_of = {ncars: "car", loop_cfg.n_pairs: "pair"}
     families = []
-    for node in walk_program(main_proc(render_c_module(hess).program)):
+    for node in walk_program(main_proc(module.program)):
       if node.op != ProgramOp.FOR:
         continue
       if node.attrs.get("vector_mapped"):
@@ -135,10 +139,11 @@ def check_pair_jac_codegen_growth() -> None:
       families.append(
         (family_of.get(trips, str(trips)), sum(item.op == ProgramOp.FOR for item in body), sum(item.op == ProgramOp.BUFFER for item in body))
       )
-    assert {"pair", "wall"} <= {family for family, _, _ in families}, f"exact Hessian lost a mapped row family at C={ncars}: {families}"
+    assert {"pair", "car"} <= {family for family, _, _ in families}, f"exact Hessian lost a mapped row family at C={ncars}: {families}"
     hess_families.append(sorted(families))
   assert lines[-1] - lines[-2] < 100, f"Jacobian source lines grew with a row family for C=2,4,8: {lines}"
-  assert hess_families[0] == hess_families[1], f"exact Hessian pair/wall row loops changed between C=4 and C=8: {hess_families}"
+  assert hess_lines[1] - hess_lines[0] < 100, f"exact Hessian source lines grew with a row family for C=4,8: {hess_lines}"
+  assert hess_families[0] == hess_families[1], f"exact Hessian pair and car loops changed between C=4 and C=8: {hess_families}"
 
 
 def check_parameter_tail_order() -> None:
