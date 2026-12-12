@@ -117,46 +117,28 @@ jobs:
     uses: ./.github/workflows/ci-platform.yml
     with:
       environments: >-
-        [{"platform":"linux-x86_64","runner":"ubuntu-latest","label":"load, two-test batches","pytest-schedule":"small-chunks"},
-         {"platform":"linux-x86_64","runner":"ubuntu-latest","label":"worksteal","pytest-schedule":"worksteal"}]
+        [{"platform":"linux-x86_64","runner":"ubuntu-latest","label":"load, repeat","pytest-schedule":"load-2"},
+         {"platform":"linux-x86_64","runner":"ubuntu-latest","label":"worksteal","pytest-schedule":"worksteal"},
+         {"platform":"linux-x86_64","runner":"ubuntu-latest","label":"worksteal, repeat","pytest-schedule":"worksteal-2"}]
 
-  sparse-isolation:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            cc: gcc-15
-          - runner: ubuntu-24.04
-            cc: gcc-13
-    env:
-      CC: ${{ matrix.cc }}
-      SCALY_BUILD_SOLVERS: skip
+  gcc-repro:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.2.0
-      - run: uv sync --frozen
-      - name: Run the three banded cases with an empty cache
+      - name: Compile the banded factorization source
+        working-directory: internal/notes/ci_scheduling_2026_12_12
         run: |
-          lscpu | awk '/^(CPU\(s\):|Model name:|Hypervisor vendor:)/'
-          "$CC" --version
-          uv run python --version
-          uv run scaly_toolchain
-          export SCALY_CACHE_DIR="$(mktemp -d "$RUNNER_TEMP/scaly-cold-XXXXXX")"
-          export SCALY_CI_TIMING="$RUNNER_TEMP/scaly-pytest-profile"
-          mkdir -p "$SCALY_CI_TIMING"
-          export PYTHONPATH="$GITHUB_WORKSPACE/.github/scripts"
-          uv run pytest -q -p ci_worker_timing --durations=3 --vector-width=4 tests/linalg/test_sparse.py::test_factors_and_solves_match_scipy -k banded
-      - name: Report worker timings
-        if: ${{ !cancelled() }}
-        run: uv run python .github/scripts/ci_worker_timing.py "$RUNNER_TEMP/scaly-pytest-profile" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: banded-${{ matrix.cc }}
-          path: ${{ runner.temp }}/scaly-pytest-profile
-          retention-days: 7
+          lscpu | awk '/^(CPU\(s\):|Model name:)/'
+          ls /usr/bin/gcc-1[0-9]
+          run() { timeout 400s ./repro.sh "$@" 2>&1 || echo "$* exited with $?"; }
+          for cc in /usr/bin/gcc-1[0-9]; do run "$cc"; done
+          for routine in sparse_cholesky sparse_ldl solve_pos solve_sym; do run gcc-15 "$routine"; done
+          run gcc-15 all -fno-thread-jumps
+          run gcc-15 all -fno-tree-dominator-opts
+          run gcc-15 all -fno-tree-vrp
+          run gcc-15 all -fno-thread-jumps -fno-tree-dominator-opts
+          run gcc-15 all -O1
+          run gcc-15 all -ftime-report
 
   smoke:
     uses: ./.github/workflows/ci-platform.yml

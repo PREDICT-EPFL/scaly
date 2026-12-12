@@ -157,8 +157,7 @@ runs:
           export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$GITHUB_WORKSPACE/.github/scripts"
           flags+=(-p ci_worker_timing)
           case "$PYTEST_SCHEDULE" in
-            small-chunks) flags+=(--maxschedchunk=2) ;;
-            worksteal) flags+=(--dist=worksteal) ;;
+            worksteal*) flags+=(--dist=worksteal) ;;
           esac
           lscpu | awk '/^(CPU\(s\):|Model name:|Hypervisor vendor:)/'
         fi
