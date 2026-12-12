@@ -14,8 +14,7 @@ bash internal/notes/range_ir_cutover_2026_12_10/run.sh "$main_checkout" benchmar
 uv run python internal/notes/range_ir_cutover_2026_12_10/compare.py benchmarks/results/range-ir-cutover-562
 ```
 
-`pre_cutover/compare.md` holds the 27 cells, medians of three fresh processes each. The raw rows,
-the Fatrop timings and the PIQP tables are beside it.
+The pre-cutover 27-cell comparison, raw sweep files, and triage notes (`pre_cutover/`, `triage/`) were pruned after merge and live in git history.
 
 | Gate | Default lowering | Range IR |
 | --- | ---: | ---: |
@@ -45,7 +44,7 @@ git fetch origin main
 bash internal/notes/range_ir_cutover_2026_12_10/final.sh benchmarks/results/range-ir-final-rerun
 ```
 
-[The run log](final/run.log) covers 25 min 6 s on 2026-12-10. The lock was free. Checkout and
+The run log (`final/run.log` in git history) covers 25 min 6 s on 2026-12-10. The lock was free. Checkout and
 sync took 68 s, followed by 120 s waiting for the one-minute load average to fall to 2. The sweep
 took 21 min 45 s and the Fatrop and PIQP cases 2 min 21 s.
 
@@ -57,8 +56,7 @@ took 21 min 45 s and the Fatrop and PIQP cases 2 min 21 s.
 | `YAO` generation + C compile | 10.29 + 3.79 s | 6.74 + 6.34 s |
 | `YAO` solve | 26.22 ms | 28.85 ms |
 
-[The comparison](final/compare.md) gives the medians for all 27 cells. The sweep CSVs beside it
-retain the individual C compile, wrapper compile and link timings.
+[The comparison](final/compare.md) gives the medians for all 27 cells (the raw per-cell sweep CSVs and provenance JSONs were pruned after merge and live in git history).
 
 Range IR ran more than 3% faster in 21 cells: every neural MPC and decoder Hessian, the Chain and
 neural MPC Jacobians, the decoder Jacobians at W = 16 and 64, the race-car Hessians, the race-car

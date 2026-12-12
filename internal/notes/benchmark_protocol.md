@@ -15,7 +15,7 @@ written by `benchmarks/run.py report`, supplies the mean step split and the cont
 Two more files feed no figure: `sweep.summary.csv`, the four `sweep/<problem>/<problem>.summary.csv`
 files concatenated, is what `check_fastest_casadi_encoding` reads, and
 `closed_loop_speedup.summary.csv` holds percentiles of the report's paired per-step ratios.
-`internal/notes/perf_2026_10_15/publish.py` audits the study and writes all five. They come from the
+The October 15 publication script (`perf_2026_10_15/publish.py` in git history) audited the study and wrote all five. They come from the
 October 15, 2026 study, `benchmarks/results/study-2026-10-15`.
 
 ## Reference machine

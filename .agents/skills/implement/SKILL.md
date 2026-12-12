@@ -126,7 +126,9 @@ a time. The brief is all the subagent knows, so it states:
 - the design section, and what was decided in `PLAN.md` that affects it
 - the checks to run: `uv run ruff format`, `uv run ruff check`, `uv run ty check` and the tests of
   its part
-- where measurements and scripts are committed: `internal/notes/<topic>_<date>/`, never `/tmp`
+- where raw measurements, emitted C and temporary scripts go: gitignored
+  `benchmarks/results/<topic>_<date>/` or `internal/scratch/<topic>_<date>/`, never `/tmp` and
+  never committed under `internal/notes/`
 - what it must not do: open a pull request, push, touch the tracker, file issues, weaken an
   assertion, regenerate the C snapshots, or widen its part
 - the report: its branch and head commit, what it did, what it decided, the test results, and
@@ -201,15 +203,23 @@ regenerates them. No other failure is acceptable there.
    | Performance claim | A measurement with `benchmark-study`. A quick timing is never evidence. |
    | Tooling or CI | The changed command run locally where possible, and the pull request's own CI run |
 
-   Commit raw measurements, scripts and the snapshot audit under `internal/notes/<topic>_<date>/`.
-6. **Review.** Commit and push everything first: a reviewer reads the committed diff and sees
-   nothing else. Then run `cross-review`, giving it the issue, the diff, and `PLAN.md` or, without
+   Keep raw measurements, emitted C dumps, logs, profiles and snapshot audits in gitignored
+   `benchmarks/results/<topic>_<date>/` (or `internal/scratch/<topic>_<date>/`), never committed
+   under `internal/notes/`. Put the summary tables, commands and audit conclusions in the pull
+   request description. Commit a concise README or reusable driver script under
+   `internal/notes/<topic>_<date>/` only when an open downstream issue depends on it (and never its
+   raw CSV, provenance JSON, log or generated C dumps).
+6. **Review.** Commit and push all code and test changes first: a reviewer reads the committed diff
+   for the change itself, and can read local review evidence from
+   `benchmarks/results/<topic>_<date>/` or `internal/scratch/<topic>_<date>/` in the shared
+   checkout. Then run `cross-review`, giving it the issue, the diff, and `PLAN.md` or, without
    one, your decisions and left-out items (plus the milestone name, active design document path
-   and measurement/emitted-C paths when a big-picture review applies). If the big-picture review
+   and local measurement/emitted-C paths when a big-picture review applies). If the big-picture review
    returns `escalate`, keep the pull request in draft and surface the evidence to the maintainer
    instead of redesigning autonomously.
 7. **Hand over.** Check once more that no other pull request that regenerates the snapshots has
-   become ready in the meantime. Delete `PLAN.md` in the last commit, write the description below,
+   become ready in the meantime. Delete `PLAN.md` (and any temporary branch-only review notes) in
+   the last commit, write the description below,
    and mark the pull request ready (unless an `escalate` verdict holds it in draft). Check that
    the issue's status is now In review.
 

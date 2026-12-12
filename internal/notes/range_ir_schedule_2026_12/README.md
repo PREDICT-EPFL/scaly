@@ -13,8 +13,9 @@ preprocessor selected four lanes for `auto`. The issue's 912 µs, 18 µs and
 cells passed their numerical gates and all 120 timing processes finished.
 The first grid took 139 seconds in `study-range-ir-560`. The second took
 136 seconds in `study-range-ir-560-r2`. The [Part 7 summary](summary.csv)
-and [Part 8 summary](rerun_f9072f1b/summary.csv) include the sample
-coefficient of variation for each row.
+includes the sample coefficient of variation for each row (the Part 8
+summary, generated C dumps, and raw JSON replays under `c/`, `raw/`, and
+`rerun_f9072f1b/` were pruned after merge and live in git history).
 
 ## 1. Fatrop paper chain, six masses
 
@@ -25,24 +26,22 @@ coefficient of variation for each row.
 
 Range IR passes the Fatrop pins at both revisions and beats 912 µs by
 290 µs with four lanes. Its median moved by 0.02% between runs. The
-[main stage body](c/main/fatrop/paper_M6_N25_stages_mapped_hess.c#L6683) writes
+main stage body writes
 separate direction-sized link products to scratch and recovers coordinates
 with quotient and remainder. The
-[Range IR body](rerun_f9072f1b/c/branch/fatrop/paper_M6_N25_stages_mapped_hess.c) keeps the
+Range IR body keeps the
 products together and uses affine indices in its vector helpers. The counts
 cover helper bodies, including inlined stage code, and exclude the
-compile-time remainder tests for tail lanes. The
-[Part 7 replay](raw/fatrop.json) and [Part 8 replay](rerun_f9072f1b/raw/fatrop.json)
-record the counts per procedure.
+compile-time remainder tests for tail lanes. The Part 7 and Part 8 replays
+recorded the counts per procedure.
 
 An untimed render of December's guarded oracle found 12 private Boolean
 buffers of 1,638 entries on main and zero on both Range IR revisions. The
-[main source](c/main/fatrop-guarded/paper_chain_M6_stages_mapped_hess.c#L6145)
+main source
 expands the masks over the direction axis. The
-[Range IR source](rerun_f9072f1b/c/branch/fatrop-guarded/paper_chain_M6_stages_mapped_hess.c)
-has no matching predicate-expansion loop. The
-[buffer counts for main](rerun_f9072f1b/raw/main-fatrop-guarded.json) and
-[Range IR](rerun_f9072f1b/raw/branch-fatrop-guarded.json) include numeric buffers of that size.
+Range IR source
+has no matching predicate-expansion loop. The archived buffer counts for main and
+Range IR include numeric buffers of that size.
 
 ## 2. Mapped and explicit matrix-vector product
 
@@ -59,10 +58,8 @@ Part 8, the two forms are within 1.4% of one another. Its mapped times fell
 native-eight reference by roughly 13 µs and trail the matching four-lane
 main results by 16% and 14%, respectively.
 
-The [Part 7 mapped code](c/branch/matvec/mapped/mapped.c#L86) finishes one
-output row at a time. In Part 8, the
-[mapped](rerun_f9072f1b/c/branch/matvec/mapped/mapped.c#L86) and
-[explicit](rerun_f9072f1b/c/branch/matvec/explicit_product/explicit_product.c#L89)
+The Part 7 mapped code finishes one
+output row at a time. In Part 8, the mapped and explicit
 kernels advance four independent output rows through each trip. Both
 retain unit-stride loads from the staged input and broadcast weights.
 Disassembly found zero gathers on both compilers, and the exact-order
@@ -81,9 +78,9 @@ floating-point contraction disabled.
 | Clang | Auto (4) | 119.26 [118.72–121.02] | 120.54 [120.26–122.55] | 123.65 [123.25–126.21] | 124.96 [124.89–127.69] |
 
 The schedule pin passes at both revisions. Every cell copied the right
-transpose. The [Range IR fixed-eight code](rerun_f9072f1b/c/branch/gram/8/gram.c#L92)
+transpose. The Range IR fixed-eight code
 uses one eight-lane group for each row update, while
-[main](rerun_f9072f1b/c/main/gram/8/gram.c#L70) updates the copied data with
+main updates the copied data with
 scalar C. All Gram C files are byte-identical across runs.
 
 The maintainer accepted that the historical fixed-eight timing pin requires
@@ -91,12 +88,12 @@ AVX-512. With AVX-512 off, this study judges only the schedule pin and
 records the times for reference. Each fixed-eight update takes two
 256-bit halves on this target.
 
-The [first spread recheck](raw/spread-recheck.json) brought main/Clang
+The first spread recheck brought main/Clang
 explicit product to 187.05 µs with 1.93% variation and main/Clang fixed-eight
 Gram to 303.54 ns with 1.47% variation. The second grid had a slow 296 ns
 sample in Range IR fixed-eight Gram with Clang. Five fresh one-second
-processes came back at 175.67 ns [175.62–178.17] with 0.64% variation.
-See the [second spread recheck](rerun_f9072f1b/raw/spread-recheck.json).
+processes came back at 175.67 ns [175.62–178.17] with 0.64% variation
+(recorded in the archived second spread recheck).
 
 ## 4. Unbumpercars, eight cars
 
@@ -112,12 +109,11 @@ Part 7 and 15.7× the time of its matching main baseline. Both runs passed
 the CasADi MX correctness check. The sweep calls Range IR directly without
 replaying the default optimization pipeline.
 
-In [Part 7](c/branch/unbumpercars/ctdt_scaly_problem_N8_walls_hess_lower.c#L3170)
+In Part 7
 the per-car derivative recomputed the 256-term hidden-layer dot product
 512 times per car, seed, and hidden-layer row. The repeated loop accounted
-for 91% of sampled cycles in the [first profile](raw/unbumpercars-profile.json).
-[Part 8](rerun_f9072f1b/c/branch/unbumpercars/ctdt_scaly_problem_N8_walls_hess_lower.c#L3196)
-computes it once per point into `s24` and reads that buffer in the next
+for 91% of sampled cycles in the archived first profile.
+Part 8 computes it once per point into `s24` and reads that buffer in the next
 reduction. The new structural test also checks that an invariant dense
 reduction executes once per point.
 
@@ -126,8 +122,8 @@ The one-second Unbumpercars recheck still spread from 5.46 to 6.60 ms
 reproduced the spread. Their instruction counts stayed within 1,000 of
 8.59 billion and their effective frequencies stayed near 3.94 GHz. The faster process took
 fewer cycles for the same work. The source of that cycle variation remains
-unresolved. Both runs put the improvement at about 40×.
-See the [counter samples](rerun_f9072f1b/raw/unbumpercars-counters.json).
+unresolved. Both runs put the improvement at about 40×
+(recorded in the archived counter samples).
 
 ## Structural checks
 

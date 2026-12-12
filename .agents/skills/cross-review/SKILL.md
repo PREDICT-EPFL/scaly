@@ -16,8 +16,9 @@ changes are those to the IR, differentiation and code generation.
 ## Review a change
 
 1. **Run the checks first.** `wt hook pre-merge --yes` passes before a reviewer is asked. A review
-   is never spent on lint, formatting or types. Commit and push everything, and note the head
-   commit: the reviewer reads the committed diff only.
+   is never spent on lint, formatting or types. Commit and push all code and test changes, and note
+   the head commit: the reviewer reads the committed diff for the change (plus any local review
+   evidence paths the brief names).
 2. **Choose the main reviewer by role.** It is never the model that wrote most of the change:
    - anything that needs taste (design, public interface, user-facing behaviour, the shape of
      generated C): the reviewer for taste, or the second one when the first wrote the change
@@ -50,6 +51,9 @@ changes are those to the IR, differentiation and code generation.
         function more general than its callers need, an internal check another one already
         guarantees? Boundary validation, IR invariants and verifier checks stay. Say "none" when
         there is nothing.
+     7. For compiler changes, does the pipeline stay one-way: does each fact or decision have one
+        owner that later stages consume instead of rediscovering stage structure, demand,
+        invariants or other analysis? Cohesion matters more than line count.
 
      *Decisions* and *Left out* are in `PLAN.md`. Put them in the brief when the change has none.
    - the standards: `AGENTS.md`, `docs/dev/conventions.md` and `docs/dev/codebase.md`, and
@@ -80,15 +84,17 @@ misattributed *Left out* diagnoses and whole-subsystem complexity growth.
    - the issue number and its milestone name
    - the diff, `git diff origin/main...HEAD`, and `PLAN.md` (*Decisions*, *Left out* with claimed
      owners and reasons, and any follow-up issues it intends to file)
-   - the active design document path and paths to any committed measurements, emitted C or
-     snapshot audits under `internal/notes/<topic>_<date>/`
+   - the active design document path and paths to any local measurements, emitted C or
+     snapshot audits under `benchmarks/results/<topic>_<date>/` or
+     `internal/scratch/<topic>_<date>/`
 2. **Require self-discovery and ground-truth checks.** Tell the reviewer to:
    - read the active design document and `internal/notes/core_compiler_roadmap.md` directly
    - query the tracker itself (via `inspect-issues` / `gh` / `read_issue`, respecting the API
      rate-limit note) for all open and recently closed issues in the same milestone, plus any
      `blockedBy` / `blocking` or cross-milestone issues named in the design doc or roadmap
-   - inspect the committed emitted C, measurements and subsystem line counts directly, verifying
-     diagnoses against ground truth rather than taking the PR summary at face value
+   - inspect the emitted C, measurements and subsystem structure directly (from the brief's local
+     paths or regenerated from the branch), verifying diagnoses against ground truth rather than
+     taking the PR summary at face value
 3. **Questions to answer:**
    1. **Domain fit vs. borrowed abstractions:** Are borrowed ideas adapted cleanly to Scaly's
       workload (CPU C, cache-resident small and medium blocks, nested horizon graphs, multistage
@@ -98,12 +104,14 @@ misattributed *Left out* diagnoses and whole-subsystem complexity growth.
    3. **Cross-issue boundaries:** Is this change bandaging something that belongs upstream, or
       pulling in policy that belongs to a later issue? Are the *Left out* items, their claimed
       owners and any proposed follow-up issues accurately scoped?
-   4. **Ground-truth check on diagnoses and measurements:** Do the PR's claims, benchmark
+   4. **One-way pipeline:** Does each fact or decision have one owner so later stages consume it
+      instead of rediscovering stage structure, demand, invariants or other analysis?
+   5. **Ground-truth check on diagnoses and measurements:** Do the PR's claims, benchmark
       explanations and *Left out* root causes match the actual emitted C and raw numbers?
-   5. **Whole-subsystem complexity trajectory:** Looking across the whole package, is the line
-      count and conceptual surface staying lean relative to the design target and any legacy code
-      being retired?
-   6. **Design and Pin challenge:** Did implementing this expose a flaw in the decided design or
+   6. **Whole-subsystem cohesion and complexity:** Looking across the whole package, is the
+      conceptual surface staying cohesive and lean relative to the design target? Cohesion matters
+      more than line count.
+   7. **Design and Pin challenge:** Did implementing this expose a flaw in the decided design or
       an issue's Pin list that should be revised before the next issue starts?
 4. **Scope and output:**
    - "Do not edit files. Do not comment on the pull request or the issue. Do not review code
@@ -128,8 +136,10 @@ misattributed *Left out* diagnoses and whole-subsystem complexity growth.
 For a decision that is hard to undo, send the same brief to the reviewer for taste, the reviewer
 for bugs and the big-picture reviewer, and to the second reviewer for taste for the hardest
 decisions. Ask each for a recommendation and its main risks. Sort the findings into act on,
-consider, noted and dismissed, and say where the models agree. Keep the brief and the memos in
-`internal/notes/<topic>_<date>/`, never only in `/tmp`.
+consider, noted and dismissed, and say where the models agree. Keep the brief and the model memos
+in gitignored `internal/scratch/<topic>_<date>/` (never only in `/tmp`), and record the synthesis
+in the issue or pull request. Commit a tracked note under `internal/notes/` only when the outcome
+is a durable design document not covered by `core_compiler_roadmap.md`.
 
 ## Launch
 

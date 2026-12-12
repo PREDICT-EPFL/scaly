@@ -21,7 +21,7 @@ as Decision 16 in [`core_compiler_roadmap.md`](../core_compiler_roadmap.md#decis
 Prior surveys and evidence informing this design:
 [`core_compiler_roadmap.md`](../core_compiler_roadmap.md),
 [`perf_2026_09_07/tinygrad_rangeify.md`](../perf_2026_09_07/tinygrad_rangeify.md),
-[`lowering_fusion_layer4_2026_11_19/README.md`](../lowering_fusion_layer4_2026_11_19/README.md),
+`lowering_fusion_layer4_2026_11_19/README.md` (archived in git history),
 [`piqp_multistage_arrow_2026-11-26/README.md`](../piqp_multistage_arrow_2026-11-26/README.md),
 and tinygrad's `tinygrad/codegen/{rangeify,indexing,prepare,simplify}.py`, `codegen/opt/postrange.py`,
 and `uop/divandmod.py`.
