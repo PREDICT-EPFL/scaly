@@ -2,7 +2,7 @@
 
 The default four-worker run in [issue 633](https://github.com/PREDICT-EPFL/scaly/issues/633) slowed down around the sparse factorization cases. Use merged main at `95cbe399` as the reference. Keep the generated code, optimization, solver requirements and test selection fixed.
 
-Owner: the thread "Shorten the four-worker Linux CI run", which took over from the delegated run on 2026-12-12. No subagents are running. Raw evidence lives in `build/ci-633` (gitignored) until it is committed under `internal/notes/ci_scheduling_2026-12-12/`.
+Owner: the thread "Shorten the four-worker Linux CI run", which took over from the delegated run on 2026-12-12. No subagents are running. Raw evidence lives in `build/ci-633` (gitignored) until it is committed under `internal/notes/ci_scheduling_2026_12_12/`.
 
 - [x] Read the issue, workflow and repository rules. Check active changes and the branch base.
 - [x] Inspect historical logs and compare the Platforms incident with runs on merged main. In parallel, prepare temporary worker timing and compiler instrumentation.
