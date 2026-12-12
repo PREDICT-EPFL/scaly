@@ -22,7 +22,7 @@ from scaly.codegen.toolchain import BuildRecipe, VectorWidth
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import Function, as_concrete
 from scaly.ir.match import toposort
-from scaly.ir.program import SCALAR_OPS, ProgramNode, ProgramOp
+from scaly.ir.program import SCALAR_OPS, ProgramNode, ProgramOp, walk_program
 from scaly.ir.range import RangeNode
 from scaly.ir.types import DType
 from scaly.ir.text import render_expr_assembly, render_program_assembly, render_range_assembly
@@ -149,7 +149,8 @@ def inspect_function(
   seconds = {**timer.seconds, "total": perf_counter() - start}
   procs = ctx.prog.args[: int(ctx.prog.attrs["proc_count"])]
   c_bytes = _c_bytes(source, procs, f"SCALY_KERNEL_{c_ident(fun.name)}")
-  return Report(fun.name, vector_width, seconds, stages, tuple(_procedure(pr, c_bytes[pr.attrs["name"]]) for pr in procs))
+  names = {pr.attrs["name"] for pr in procs}
+  return Report(fun.name, vector_width, seconds, stages, tuple(_procedure(pr, c_bytes[pr.attrs["name"]], names) for pr in procs))
 
 
 def _c_bytes(source: str, procs: Sequence[ProgramNode], kernel: str) -> Counter[str]:
@@ -158,7 +159,7 @@ def _c_bytes(source: str, procs: Sequence[ProgramNode], kernel: str) -> Counter[
   for proc in procs:
     name = proc.attrs["name"]
     owner[f"{c_ident(name)}_raw"] = name
-    owner.update((stmt.attrs["vector_helper"], name) for stmt in _statements(proc) if "vector_helper" in stmt.attrs)
+    owner.update((n.attrs["vector_helper"], name) for n in walk_program(proc) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs)
   sizes: Counter[str] = Counter()
   current = None
   for line in source.splitlines(keepends=True):
@@ -171,19 +172,7 @@ def _c_bytes(source: str, procs: Sequence[ProgramNode], kernel: str) -> Counter[
   return sizes
 
 
-def _statements(proc: ProgramNode) -> list[ProgramNode]:
-  """Every statement of ``proc``, each loop before its body."""
-  out: list[ProgramNode] = []
-  pending = list(reversed(proc.args[int(proc.attrs["param_count"]) :]))
-  while pending:
-    stmt = pending.pop()
-    out.append(stmt)
-    if stmt.op in (ProgramOp.FOR, ProgramOp.BLOCK, ProgramOp.IF):
-      pending.extend(reversed([a for a in stmt.args if a.op not in SCALAR_OPS and a.op != ProgramOp.RANGE]))
-  return out
-
-
-def _procedure(proc: ProgramNode, c_bytes: int) -> Procedure:
+def _procedure(proc: ProgramNode, c_bytes: int, procedures: set[str]) -> Procedure:
   ops: dict[ProgramNode, int] = {}
 
   def count_ops(root: ProgramNode) -> int:
@@ -221,7 +210,7 @@ def _procedure(proc: ProgramNode, c_bytes: int) -> Procedure:
         elif stmt.op == ProgramOp.BUFFER and "workspace_offset" in stmt.attrs:
           end = stmt.attrs["workspace_offset"] + prod(stmt.attrs["shape"])
           own[stmt.dtype] = max(own.get(stmt.dtype, 0), end)
-        elif stmt.op == ProgramOp.CALL:
+        elif stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in procedures:
           calls[stmt.attrs["callee"]] += 1
 
   visit(proc.args[int(proc.attrs["param_count"]) :], 1)

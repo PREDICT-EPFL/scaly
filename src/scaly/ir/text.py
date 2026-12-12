@@ -173,10 +173,10 @@ _LINES = frozenset(
 def render_range_assembly(graph: RangeGraph | Iterable[RangeNode], *, name: str | None = None) -> str:
   """Render a ``RangeGraph``, or Range IR stores, as a ``range.func`` listing.
 
-  The signature of a graph is its input and output buffers in order; that of bare stores is the
-  input and output buffers they reach. Every other buffer, each table, range, reduction and store,
-  and each scalar read by two or more nodes gets a line; the other scalars print where they are
-  read. Each attribute the syntax does not already show prints in braces, a true flag by its name
+  A graph's signature is its input and output buffers in order, and the signature of bare stores is
+  the input and output buffers they reach. Every other buffer, each table, range, reduction and
+  store, and each scalar read by two or more nodes gets a line, and the other scalars print where
+  they are read. Each attribute the syntax does not already show prints in braces, a true flag by its name
   alone. The body, condition and branches of a ``CALL`` or ``CARRIED_LOOP`` print as nested
   listings, indented under it. Values are numbered in order of first appearance, skipping the names
   of buffers, so the listing does not depend on range ids or object identity.
@@ -266,9 +266,11 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str], ranges: Mapping[int,
   def over(loops: Iterable[RangeNode]) -> str:
     return f"over ({', '.join(text[r] for r in loops)})"
 
+  def flags(*shown: str) -> list[str]:
+    return [f"{k}={ranges[v]}" if k == "stage_read" else _flag_asm(k, v) for k, v in sorted(n.attrs.items()) if k not in shown]
+
   def extra(*shown: str) -> list[str]:
-    items = [f"{k}={ranges[v]}" if k == "stage_read" else _flag_asm(k, v) for k, v in sorted(n.attrs.items()) if k not in shown]
-    return [" {" + ", ".join(items) + "}"] if items else []
+    return [" {" + ", ".join(items) + "}"] if (items := flags(*shown)) else []
 
   if n.op == RangeOp.CONST:
     if "values" in n.attrs:
@@ -278,8 +280,8 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str], ranges: Mapping[int,
     return [literal if n.dtype in (dtypes.int64, dtypes.float64, dtypes.bool_) else f"{literal}:{n.dtype.name}"]
   if n.op == RangeOp.RANGE:
     outer = ["(", operand(n.args[0]), ")"] if n.args else []
-    attrs = ", ".join(_flag_asm(k, v) for k, v in sorted(n.attrs.items()) if k not in ("id", "domain", "axis_type"))
-    return [f"range.range {_domain_asm(n.attrs['domain'])}", *outer, f" {{axis={n.attrs['axis_type'].value}{', ' + attrs if attrs else ''}}}"]
+    attrs = [f"axis={n.attrs['axis_type'].value}", *flags("id", "domain", "axis_type")]
+    return [f"range.range {_domain_asm(n.attrs['domain'])}", *outer, " {" + ", ".join(attrs) + "}"]
   if n.op == RangeOp.INDEX:
     return ["range.index ", operand(n.args[0]), "[", operand(n.args[1]), "]", *extra()]
   if n.op == RangeOp.REDUCE:
