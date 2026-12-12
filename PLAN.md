@@ -28,8 +28,9 @@ in `bufferize.py` and `passes/range/__init__.py`. Expect small textual conflicts
 - [x] Rebased on main, node-ID baseline.
 - [x] prune-tests: Test Sicko (gpt-6.2-sol) kept the one test, which alone fails with branches inlined.
 - [x] Light pre-merge steps (ty, format, lint, docs, private names) at `e0ba9900`.
-- [ ] Cross-review at `e0ba9900`, running: "Taste review of #639" (Fable 5.2 xhigh), "Bug review of
-  #639" (gpt-6.2-sol xhigh), "Big-picture review of #639" (gpt-6.3-astra high).
+- [ ] Cross-review at `e0ba9900`, running: "Taste review of #639" (Fable 5.2 xhigh) and
+  "Big-picture review of #639" (gpt-6.3-astra high). The bug review (gpt-6.2-sol xhigh) is missing:
+  both attempts failed on the provider's content filter before reading any code.
 - [ ] Heavy pre-merge steps (pytest -n=auto, benchmark smoke) and the slow reproduction test once
   la015's lock is free (held by #634, then #598 measures).
 - [ ] Description, ready, watch.
