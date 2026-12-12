@@ -27,6 +27,21 @@ a pull request, pushing to main, creating tags or releases, running the deployme
 closing issues by hand, changing an issue's examples, or taking an issue assigned to someone
 other than the maintainer who started you.
 
+## Talking to the maintainer
+
+Assume the maintainer skips the entire transcript. Make every message to them stand on
+its own. Keep the pull request description current as the work changes.
+
+Throughout the run, including after review, answer direct questions and otherwise work
+quietly until the maintainer needs to act. Handle pull request updates, CI failures, rebases
+and messages from other threads without narrating them. Use reports from subagents and
+other skills to write [the description](#7-the-description). Do not relay them in chat.
+If a turn must end while you wait, give one line naming the wait.
+
+When you need a decision, use your question tool. Give the evidence, the choice and your
+recommendation. If blocked without an answer, stop your watches and end with **Needs you**
+and the exact action.
+
 ## 1. Start
 
 1. Read the issue with `inspect-issues`: its goal, examples, discussion, blockers, assignee, status
@@ -247,14 +262,15 @@ order:
 
 Below it, a `<details>` block labelled with your model and effort (`<summary>Opus 5.5
 high</summary>`, then a blank line) holds the validation run, which model built which part, and
-the commands behind each number.
+the commands behind each number. Include the pruning report in this block, along with each review
+finding and how you handled it.
 
 The title states the result in plain words. It becomes the commit on main.
 
 ## 8. Until it merges
 
 Watch the pull request with `watch_pull_request` and `until: "checks"`, and keep the watch between
-turns. When the checks first pass, send the report (see *Report*).
+turns. [Review handoff](#review-handoff) says when to message the maintainer.
 
 - **CI fails:** fix and push. A failure the project lists as a known flake gets one rerun with
   `ci_rerun`.
@@ -267,8 +283,6 @@ turns. When the checks first pass, send the report (see *Report*).
   reply to each comment with `pull_request_respond`. Resolve the comments applied as written and
   leave open the ones you interpreted or dispute. A refused *Left out* item is work to do now,
   and the description and its evidence are updated when it is done.
-- **A decision is needed:** ask with your question tool, with a recommendation. If you are blocked
-  without one, stop your watches and end with **Needs you** and the exact action.
 - **It merges:** file each remaining *Left out* item with no issue as an issue in one batch, with
   `update-issues` and the label `source:agent`, each with its goal and whatever example or
   reproduction you have. For an item whose owner does not say so yet, add a line to that issue's
@@ -293,8 +307,7 @@ When the maintainer says that other work needs a part of this issue now:
 
 The pull request is the record. Before writing code:
 
-1. Write the change's examples in a few lines in the conversation, unless the request already
-   states them. They go into the description.
+1. Use the request's examples or write them in a few lines for the draft description.
 2. Recommend an issue, with a draft in the form `docs/dev/issue_tracking.md` gives, and wait for
    the maintainer when the change needs a design decision or reopens one, regenerates the C
    snapshots, is unlikely to fit one thread, or reaches beyond what was described. Check again
@@ -312,14 +325,25 @@ and push, and post a short comment on the issue: the branch, what was run with i
 what blocks. Leave the draft open. The next thread starts from the comment, the branch and
 `PLAN.md`.
 
-## Report
+## Review handoff
 
-Send the report once, when everything is ready for the maintainer: each pull request is marked
-ready (or held in draft by `escalate`), its checks are green, and no subagent, review or delta
-check is still running. When one thread handles several pull requests, send one report for all of
-them. Until then, end each turn with a single line saying what you are waiting on, and do not
-repeat any part of the report.
+Send one message when the pull request is ready for human review, checks are green on the
+current head and all delegated work, reviews and delta checks are done. For several pull
+requests, send one handoff when all are ready, unless one must land early. Raise blockers
+that need a maintainer and any `escalate` verdict immediately, even on a draft.
 
-The report holds the pull request link, each example with its evidence, the decisions, the
-left-out items, the review findings and how each was handled, and anything still open. Later
-turns, after review comments or a rebase, end with what changed and nothing more.
+Link the pull request and state its review and CI status. Then ask yourself:
+
+> If the maintainer had only two minutes to review my work, where would I want them to look,
+> and why?
+
+Lead with the most important point. Name the code or behaviour and what is at stake. A
+surprising discovery, a choice worth challenging or a gap in the evidence might qualify.
+Always flag a missing review or unresolved decision. Skip the recap of the description.
+When nothing stands out, the status line alone is enough.
+
+After a round of maintainer review, send a fresh handoff once you have answered every
+comment and the current head meets the same conditions as the first handoff.
+Highlight comments you interpreted or dispute. Carry forward anything still relevant,
+even if you mentioned it earlier. A push, a green rerun or a message from another thread
+alone warrants no new handoff.

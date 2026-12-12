@@ -165,8 +165,8 @@ When a big-picture review ran, include it on that line (with its verdict: `align
 `update-downstream` or `escalate`) and list any `update-downstream` or `escalate` items right
 underneath under *Review*.
 
-The findings and how each was handled go in the final report to whoever started the work. A
-reviewer that failed, timed out, was cut short or hit a usage limit is reported as missing on that
-line and in the report, never as a pass. Retry a missing review once. If it is still missing, the
+Report the findings and how you handled each one to the caller. If a reviewer failed,
+timed out, was cut short or hit a usage limit, mark it missing on the review line and tell
+the caller. Retry a missing review once. If it is still missing, the
 pull request may be marked ready only with that stated first under *Review* in its description,
 and the maintainer decides whether to merge without it.
