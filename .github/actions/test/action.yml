@@ -144,7 +144,7 @@ runs:
       run: |
         flags=()
         if [ "$INCLUDE_SLOW" = true ]; then flags+=(-m=); fi
-        uv run pytest -n=auto --durations=25 "${flags[@]}"
+        uv run pytest -n=auto --dist=worksteal --durations=25 "${flags[@]}"
 
     - name: Benchmark smoke
       if: ${{ !cancelled() && (inputs.suite == 'toolchain' || inputs.suite == 'benchmarks' || inputs.suite == 'smoke') }}
