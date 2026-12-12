@@ -605,6 +605,25 @@ def test_a_branch_procedure_reads_the_input_its_output_returns() -> None:
 
 
 @needs_cc
+def test_a_caller_parameter_does_not_shadow_a_branch_procedure() -> None:
+  @sc.function(sc.arg("x", 8), name="hold")
+  def hold(x):
+    return (x + 1.0).block()
+
+  @sc.function(sc.arg("x", 8), name="shift")
+  def shift(x):
+    return (x * 2.0).block()
+
+  @sc.function(sc.arg("flag", sc.TensorType((), sc.dtypes.bool_)), sc.arg("hold_2_raw", 8), name="shadow")
+  def shadow(flag, hold_2_raw):
+    return sc.cond(flag, (hold, shift), hold_2_raw)
+
+  x = np.arange(8.0)
+  np.testing.assert_allclose(shadow(np.array(False), x), x + 1.0)
+  np.testing.assert_allclose(shadow(np.array(True), x), x * 2.0)
+
+
+@needs_cc
 def test_scatter_reuses_its_last_use_private_base() -> None:
   @sc.function(sc.arg("x", 64), sc.arg("at", sc.TensorType((4,), sc.dtypes.int64)), sc.arg("delta", 4), name="update_private")
   def update_private(x, at, delta):

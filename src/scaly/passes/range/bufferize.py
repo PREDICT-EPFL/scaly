@@ -73,12 +73,12 @@ def bufferize(
   lanes: LaneBuilder,
   fold_reorders: Callable[[str], bool] | None = None,
   scheduled: set[ProgramNode] | None = None,
-  procedure: Callable[[str, list[ProgramNode], list[ProgramNode], int], str] | None = None,
+  procedure: Callable[[str, str, list[ProgramNode], list[ProgramNode], int], None] | None = None,
 ) -> list[ProgramNode]:
   """The statements that run ``stores`` and every store they read, given the parameter ``buffers`` by name.
 
-  ``procedure(symbol, params, body, input_count)`` adds a procedure for a branch of a ``cond`` to the program and returns its
-  name, given the branch function's symbol.
+  ``procedure(symbol, name, params, body, input_count)`` adds a procedure called ``name`` for a branch of a ``cond`` to the
+  program, given the branch function's symbol. ``name`` comes from ``names``, so no parameter of the caller shadows it.
   """
   return _Bufferize(names, buffers, lanes=lanes, scheduled=scheduled, procedure=procedure).run(
     _Sharing(_forward_product_outputs(stores)), fold_reorders=fold_reorders
@@ -160,7 +160,7 @@ class _Bufferize:
     lane_mode: bool = False,
     scheduled: set[ProgramNode] | None = None,
     in_lanes: bool = False,
-    procedure: Callable[[str, list[ProgramNode], list[ProgramNode], int], str] | None = None,
+    procedure: Callable[[str, str, list[ProgramNode], list[ProgramNode], int], None] | None = None,
   ) -> None:
     self.names, self.buffers = names, dict(buffers)
     self.lanes = lanes
@@ -761,7 +761,8 @@ class _Bufferize:
     if all(s.op == ProgramOp.BUFFER for s in body):
       return []
     args = [*inputs, *(out for i, out in enumerate(outputs) if i not in aliases)]
-    callee = self.procedure(symbol, params, body, len(inputs))
+    callee = self.names.procedure(symbol)
+    self.procedure(symbol, callee, params, body, len(inputs))
     return [
       ProgramNode(
         ProgramOp.CALL, tuple(args), {"callee": callee, "n_in": len(inputs), "n_out": len(args) - len(inputs), "returns": ()}, dtype=dtypes.float64

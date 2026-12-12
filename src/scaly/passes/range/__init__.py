@@ -171,13 +171,13 @@ def lower_function(
       if stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in functions:
         lower(stmt.attrs["callee"])
 
-  def branch(symbol: str, params: list[ProgramNode], body: list[ProgramNode], input_count: int) -> str:
+  def branch(symbol: str, name: str, params: list[ProgramNode], body: list[ProgramNode], input_count: int) -> None:
+    names.occupied.update((name, f"{name}_raw"))
     body = remove_empty_loops(body)
     lower_callees(body)
-    proc = p.proc(names.procedure(symbol), params, body)
+    proc = p.proc(name, params, body)
     noinline = {"noinline": True} if functions[symbol][0].role == "forward" else {}
     procs.append(ProgramNode(ProgramOp.PROC, proc.args, {**proc.attrs, "input_count": input_count, **noinline}, dtype=proc.dtype))
-    return proc.attrs["name"]
 
   def folds_into_callee(symbol: str) -> bool:
     return functions[symbol][0].role != "forward" and template(symbol).scalar_kernel
