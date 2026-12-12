@@ -6,6 +6,7 @@ import hashlib
 from importlib import import_module
 import json
 from pathlib import Path
+import resource
 import subprocess
 import sys
 
@@ -63,6 +64,8 @@ def inspect_calls():
 
 
 def save(result):
+    usage = {who: resource.getrusage(getattr(resource, f"RUSAGE_{who.upper()}")).ru_maxrss for who in ("self", "children")}
+    result = dict(result, peak_rss_kib=usage)
     (out / "result.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
 
 

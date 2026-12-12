@@ -583,6 +583,46 @@ def test_scalar_schedule_names_a_product_used_twice_outside_lanes():
   declarations, scheduled = schedule_values(roots, ScalarNameAllocator({"a", "b"}), lanes=False)
   assert [d.args[0] for d in declarations] == [product]
   assert product not in {n for root in scheduled for n in walk_program(root)}
+  source = p.buffer("source", dtypes.float64, (2,))
+  loaded_product = p.mul(p.load(p.view(source, [p.const_int(0)])), b)
+  declarations, _ = schedule_values([p.add(loaded_product, a), p.sub(loaded_product, b)], ScalarNameAllocator({"a", "b", "source"}))
+  assert declarations
+
+
+def _written(root, counted):
+  """How often the C writes a matching node: interned nodes repeat in the tree."""
+  count, stack = 0, [root]
+  while stack:
+    node = stack.pop()
+    count += counted(node)
+    stack.extend(node.args)
+  return count
+
+
+@pytest.mark.parametrize(("width", "products"), [(4, 2), (1, 1)])
+def test_lanes_keep_a_product_used_twice_and_scalar_loops_name_it(width, products):
+  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
+  def stage(x):
+    product = x[0] * x[1]
+    return sc.stack([product - x[0], product + x[1]])
+
+  @sc.function(sc.arg("xs", 32), outputs=sc.arg("ys"))
+  def horizon(xs):
+    return sc.vmap(stage, 16)(xs.reshape((16, 2))).ravel()
+
+  def written(node):
+    return _written(node, lambda n: n.op == ProgramOp.MUL and n.dtype.is_floating)
+
+  loops = [n for n in walk_program(lower_function(horizon, vector_width=width)) if n.op == ProgramOp.FOR]
+  assert loops and all(written(loop) == products for loop in loops if any(written(a) for a in loop.args[1:]))
+
+
+def test_a_scalar_extremum_names_its_term_once():
+  @sc.function(sc.arg("x", 40), outputs=sc.arg("y"))
+  def largest(x):
+    return x.abs().max()
+
+  assert _written(lower_function(largest, vector_width=1), lambda n: n.op == ProgramOp.ABS) == 1
 
 
 def test_auto_lanes_leave_tiny_structural_rows_to_the_c_compiler():

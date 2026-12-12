@@ -3,6 +3,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import resource
 import statistics
 import subprocess
 import time
@@ -120,5 +121,6 @@ finally:
 assert timings
 result["solve_ns"] = statistics.median(timings)
 result["native_batches_ns"] = timings
+result["peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
 print(json.dumps(result), flush=True)
