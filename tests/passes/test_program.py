@@ -617,12 +617,18 @@ def test_lanes_keep_a_product_used_twice_and_scalar_loops_name_it(width, product
   assert loops and all(written(loop) == products for loop in loops if any(written(a) for a in loop.args[1:]))
 
 
-def test_a_scalar_extremum_names_its_term_once():
+def test_a_scalar_reduction_names_a_term_it_writes_twice():
   @sc.function(sc.arg("x", 40), outputs=sc.arg("y"))
   def largest(x):
     return x.abs().max()
 
+  @sc.function(sc.group(sc.arg("x", 6), sc.arg("y", 6)), outputs=sc.arg("z"))
+  def ratio(inputs):
+    x, y = inputs
+    return ((x * y - x) / (x * y + y)).sum().block()
+
   assert _written(lower_function(largest, vector_width=1), lambda n: n.op == ProgramOp.ABS) == 1
+  assert _written(lower_function(ratio, vector_width=1), lambda n: n.op == ProgramOp.MUL and n.dtype.is_floating) == 1
 
 
 def test_auto_lanes_leave_tiny_structural_rows_to_the_c_compiler():
