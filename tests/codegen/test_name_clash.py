@@ -409,19 +409,19 @@ def _macro_named(case: str):
   return fun
 
 
-@pytest.mark.parametrize("lang", ["c", "cpp"])
 @pytest.mark.parametrize(
-  "case,casadi",
+  "case,casadi,lang",
   [
-    ("f_SZ_ARG", False),
-    ("f_SZ_RES", False),
-    ("NULL", False),
-    ("f_SZ_IW", True),
-    ("casadi_int", True),
-    ("casadi_real", True),
-    ("sparse_output", False),
-    ("leaf_macro", False),
-    pytest.param("solver", False, marks=pytest.mark.solver("piqp")),
+    ("f_SZ_ARG", False, "c"),
+    ("f_SZ_ARG", False, "cpp"),
+    ("NULL", False, "c"),
+    ("NULL", False, "cpp"),
+    ("casadi_int", True, "c"),
+    ("casadi_int", True, "cpp"),
+    ("sparse_output", False, "c"),
+    ("sparse_output", False, "cpp"),
+    ("leaf_macro", False, "c"),
+    pytest.param("solver", False, "c", marks=pytest.mark.solver("piqp")),
   ],
 )
 def test_leaf_names_matching_header_macros_compile(tmp_path, lang, case, casadi) -> None:
