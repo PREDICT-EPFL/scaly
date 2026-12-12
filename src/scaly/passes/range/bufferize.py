@@ -844,7 +844,7 @@ class _Bufferize:
       body.append(p.store(_view(step, p.const_int(0)), k))
       ins.append(step)
     ins += [_view(buf, _strided_index(k, start, stride)) for buf, start, stride in zip(tail[: len(starts)], starts, strides, strict=True)]
-    in_lanes = any(map(_has_lanes, (graph, *(() if cond is None else (cond,)))))
+    in_lanes = _has_lanes(graph) or cond is not None and _has_lanes(cond)
     if cond is not None:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
       body += self.inline(cond, ins, flags, in_lanes=in_lanes)
