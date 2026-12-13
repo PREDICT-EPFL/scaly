@@ -20,13 +20,13 @@ from ..ir.expr import (
   not_equal,
   pack,
   scatter,
-  to_dense,
+  segment_sum,
   values,
   where,
   zeros_like,
 )
 from ..ir.program import ProgramOp
-from ..ir.support import project_entries
+from ..ir.support import project_entries, reduce_entries
 from ..ir.types import TensorType, dtypes, stored_indices, stored_slots
 
 
@@ -180,12 +180,47 @@ def _extremum_partial(e: Expr, position: int) -> Mask:
 
 
 def reduction_partial(e: Expr) -> Mask:
-  """Equal shares among all logical extrema, including implicit sparse zeros."""
-  x = to_dense(e.args[0])
+  """Equal shares among the extrema of a dense operand."""
+  x = e.args[0]
   shape = tuple(1 if i in e.attrs["axes"] else n for i, n in enumerate(x.shape))
-  chosen = equal(x, to_dense(e).reshape(shape))
+  chosen = equal(x, e.reshape(shape))
   count = cast(chosen, e.type.dtype).sum(e.attrs["axes"], keepdims=True)
   return Mask(chosen, _const(1, e) / count)
+
+
+def _stored_extremum(e: Expr) -> tuple[np.ndarray, Expr, Expr]:
+  """``reduction_partial`` over a sparse operand's stored entries, with each entry's slot in the result's storage.
+
+  Absent entries are tied zeros: each group counts its absent entries where its extremum is zero, without visiting them.
+  """
+  x, axes = e.args[0], e.attrs["axes"]
+  slots = stored_slots(e.type, reduce_entries(stored_indices(x.type), x.shape, axes)).reshape(x.type.storage_shape)
+  extremum = values(e).ravel()
+  chosen = equal(values(x), gather(extremum, slots))
+  count = segment_sum(cast(chosen, e.type.dtype).ravel(), slots.ravel(), extremum.size)
+  absent = math.prod(x.shape[axis] for axis in axes) - np.bincount(slots.ravel(), minlength=extremum.size)
+  if absent.any():
+    count = count + where(equal(extremum, 0), Expr.const(absent.astype(e.type.dtype.numpy()), dtype=e.type.dtype), _const(0, e))
+  return slots, chosen, _const(1, e) / gather(count, slots)
+
+
+def stored_extremum_tangent(e: Expr, seed: Expr, nseed: int) -> Expr:
+  """The tangent of a max or min over a sparse operand, from the stored entries of the operand's tangent."""
+  x = e.args[0]
+  slots, chosen, weight = _stored_extremum(e)
+  stored = _sample_stored(seed, TensorType((nseed, *x.shape), x.type.dtype, pattern=x.type.pattern))
+  contribution = times_partial(Mask(chosen.reshape((1, *slots.shape)), weight.reshape((1, *slots.shape))), stored).reshape((nseed, slots.size))
+  tangent = _scatter_zero(contribution, slots.ravel(), (nseed, e.type.storage_size), axis=1).reshape((nseed, *e.type.storage_shape))
+  return tangent if e.type.pattern is None else pack(tangent, e.type.pattern, shape=(nseed, *e.shape))
+
+
+def stored_extremum_cotangent(e: Expr, cot: Expr) -> Expr:
+  """The cotangent of a sparse operand of a max or min, on the operand's stored entries."""
+  x = e.args[0]
+  assert x.type.pattern is not None
+  slots, chosen, weight = _stored_extremum(e)
+  seed = move_mask(_sample_stored(cot, e.type), lambda c: gather(c.ravel(), slots))
+  return pack(times_partial(Mask(chosen, weight), seed), x.type.pattern, shape=x.shape)
 
 
 def times_partial(local: Mask, seed: Expr) -> Expr:
@@ -341,7 +376,7 @@ def cotangent(expr: Expr, cot: Expr, position: int) -> Expr:
 
     (result,) = carry_mask(contribution, transpose)
     assert result is not None
-    return result
+    return _masked(result, lambda inner: cast(inner, operand.type.dtype))
   partials = ELEMENTWISE[expr.op].partials
   assert partials is not None
   local = partials[position](expr)
@@ -364,15 +399,9 @@ def carry_mask(cot: Expr, transpose: Callable[[Expr], tuple[Expr | None, ...]]) 
   ones = _full_like(1, cot) if cot.type.pattern is not None else Expr.const(np.ones(cot.shape, dtype=cot.type.dtype.numpy()), dtype=cot.type.dtype)
   weights = transpose(_masked(cot, lambda inner: ones))
   return tuple(
-    r if r is None or w is None or r.op == ExprOp.CONST or _mask_of(r) is not None else where(_nonzero_mask(w), r, _zero(r))
+    r if r is None or w is None or r.op == ExprOp.CONST or _mask_of(r) is not None else where(cast(w, dtypes.bool_), r, _zero(r))
     for r, w in zip(results, weights, strict=True)
   )
-
-
-def _nonzero_mask(expr: Expr) -> Expr:
-  if expr.type.pattern is not None:
-    return pack(not_equal(values(expr), 0), expr.type.pattern, shape=expr.shape)
-  return not_equal(expr, 0)
 
 
 def accumulate(total: Expr, cot: Expr) -> Expr:
@@ -468,7 +497,7 @@ def carry_masks(
   if not any(_mask_of(t) is not None for t in tangents):
     return result
   combined = (transform if weights is None else weights)([activity(t) for t in tangents])
-  return where(_nonzero_mask(combined), result, _zero(result))
+  return where(cast(combined, dtypes.bool_), result, _zero(result))
 
 
 def _masked(cot: Expr, product: Callable[[Expr], Expr]) -> Expr:

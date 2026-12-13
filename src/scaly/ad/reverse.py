@@ -12,6 +12,7 @@ from ..ir.expr import (
   ExprOp,
   invocation_key,
   _uniform,
+  cast,
   gather,
   matmul,
   sampled_conditions,
@@ -24,17 +25,17 @@ from ..ir.expr import (
   zeros_like,
 )
 from ..ir.support import slice_indices, support_indices
-from ..ir.types import CanonicalPattern, stored_indices
+from ..ir.types import CanonicalPattern, dtypes, stored_indices
 from .calls import _accumulate, _call_vjp, _cond_vjp, _loop_vjp
 from .rules import (
   ELEMENTWISE,
   operand_mask,
   _masked,
-  _nonzero_mask,
   carry_mask,
   cotangent,
   _unbroadcast,
   reduction_partial,
+  stored_extremum_cotangent,
   times_partial,
   zero_partial,
   scatter_weights,
@@ -148,6 +149,8 @@ def _local_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None = None) -> 
     return tuple(cotangent(expr, cot, i) if i in active else None for i in range(len(args)))
   if expr.op == ExprOp.REDUCE:
     shape = tuple(1 if i in expr.attrs["axes"] else n for i, n in enumerate(args[0].shape))
+    if expr.attrs["kind"] != "add" and args[0].type.pattern is not None:
+      return (stored_extremum_cotangent(expr, cot),)
     if expr.attrs["kind"] != "add":
       (seed,) = carry_mask(cot, lambda c: (to_dense(c).reshape(shape),))
       assert seed is not None
@@ -321,7 +324,7 @@ def _masked_sampled_matmul(cot: Expr, coefficient: Expr, pattern: CanonicalPatte
   if any(c is not None for c in conditions):
     # Activity counts structural paths, independently of coefficient values or cancellation.
     activity = product(_masked(cot, _ones_like), _ones_like(coefficient))
-    result = where(_nonzero_mask(activity), result, zeros_like(result))
+    result = where(cast(activity, dtypes.bool_), result, zeros_like(result))
   return result if own is None else where(own, result, zeros_like(result))
 
 

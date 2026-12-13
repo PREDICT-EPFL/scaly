@@ -26,7 +26,7 @@ from ..ir.expr import (
   to_dense,
   values,
 )
-from ..ir.types import TensorType, stored_indices
+from ..ir.types import CanonicalPattern, TensorType, stored_indices
 from ..passes.expr import simplify_cse_fixpoint
 from .calls import _call_jvp_many, _cond_jvp_many, _is_zero_const, _loop_jvp_many, read_args
 from .rules import (
@@ -39,6 +39,7 @@ from .rules import (
   move_mask,
   scatter_weights,
   reduction_partial,
+  stored_extremum_tangent,
   times_partial,
   tangent as _elementwise_tangent,
 )
@@ -55,7 +56,8 @@ def jvp(expr: Expr, wrt: Expr, seed: Expr) -> Expr:
   if seed.type.pattern is not wrt.type.pattern:
     if seed.type.pattern is not None or wrt.type.pattern is None:
       raise ValueError("JVP seeds must have the primal's stored pattern")
-    seed = from_dense(seed, wrt.type.pattern)
+    stored: CanonicalPattern = wrt.type.pattern
+    seed = move_mask(seed, lambda s: from_dense(s, stored))
   tangent = jvp_many(expr, wrt, _reshape_tangent(seed, wrt, 1))
   if (pattern := expr.type.pattern) is not None:
     return move_mask(tangent, lambda t: pack(values(t).reshape(expr.type.storage_shape), pattern, shape=expr.shape))
@@ -213,10 +215,12 @@ def _pushforward_rule(expr: Expr, d: Sequence[Expr], nseed: int, callee: str) ->
     return values(d[0])
   if op == ExprOp.REDUCE:
     seed = d[0]
+    if expr.attrs["kind"] != "add" and args[0].type.pattern is not None:
+      return stored_extremum_tangent(expr, seed, nseed)
     if expr.attrs["kind"] != "add":
       local = reduction_partial(expr)
       assert local.weight is not None
-      seed = times_partial(Mask(local.condition.reshape((1, *local.condition.shape)), local.weight.reshape((1, *local.weight.shape))), to_dense(seed))
+      seed = times_partial(Mask(local.condition.reshape((1, *local.condition.shape)), local.weight.reshape((1, *local.weight.shape))), seed)
     tangent = seed.sum(tuple(axis + 1 for axis in expr.attrs["axes"]))
     return to_dense(tangent) if expr.type.pattern is None else from_dense(to_dense(tangent), expr.type.pattern)
   if op == ExprOp.RESHAPE:

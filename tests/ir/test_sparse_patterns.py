@@ -9,6 +9,7 @@ import weakref
 import numpy as np
 import pytest
 
+import scaly as sc
 from scaly.function.concrete import ConcreteFunction
 from scaly.ir.expr import Expr, ExprOp, _attrs_key, binary, format_expr, matmul, pack, substitute, unary
 from scaly.ir.expr_spec import verify_expr
@@ -208,6 +209,73 @@ def test_missing_pattern_rules_refuse_construction_and_forged_nodes(op: ExprOp) 
   bad = _forge(x, op=op, args=args)
   with pytest.raises(VerifyError, match="stored-pattern"):
     verify_expr(bad)
+
+
+@pytest.mark.parametrize("divisor_shape", [(), (2, 1, 4)])
+def test_sparse_numerator_divided_by_a_dense_operand_keeps_its_pattern(divisor_shape) -> None:
+  mask = np.array([[True, False, True, False], [False, False, True, True], [True, False, False, False]])
+  pattern = _pattern(mask)
+
+  @sc.function(sc.arg("a", pattern.nnz), sc.arg("s", divisor_shape), outputs=sc.group(sc.arg("quotient"), sc.arg("product")))
+  def f(a, s):
+    x = pack(a, pattern)
+    quotient, product = x / s, x * (1 / s)
+    assert quotient.type.pattern is pattern and product.type.pattern is pattern
+    with pytest.raises(ValueError, match="to_dense"):
+      2.0 / x
+    with pytest.raises(ValueError, match="to_dense"):
+      x / x
+    return sc.to_dense(quotient), sc.to_dense(product)
+
+  rng = np.random.default_rng(384)
+  a, s = rng.normal(size=pattern.nnz), rng.uniform(1.0, 2.0, size=divisor_shape)
+  dense = np.zeros(mask.shape)
+  dense[pattern.rows, pattern.cols] = a
+  quotient, product = map(np.asarray, f(a, s))
+  np.testing.assert_allclose(quotient, dense / s, rtol=1e-15)
+  np.testing.assert_allclose(quotient, product, rtol=1e-15)
+
+
+@pytest.mark.parametrize("operation", ["floordiv", "mod"])
+def test_sparse_integer_numerator_keeps_its_pattern_through_floor_division(operation: str) -> None:
+  pattern = CanonicalPattern((3, 4), (0, 0, 1, 2), (0, 3, 2, 1))
+
+  @sc.function(
+    sc.arg("a", sc.TensorType((pattern.nnz,), dtype=dtypes.int64)),
+    sc.arg("d", sc.TensorType((1, 4), dtype=dtypes.int64)),
+    outputs=sc.arg("y", (3, 4)),
+  )
+  def f(a, d):
+    x = pack(a, pattern)
+    result = x // d if operation == "floordiv" else x % d
+    assert result.type.pattern is pattern
+    with pytest.raises(ValueError, match="sparse denominator"):
+      d // x if operation == "floordiv" else d % x
+    return sc.cast(sc.to_dense(result), "float64")
+
+  a, d = np.array([7, -7, 5, -3]), np.array([[2, 0, -3, 4]])
+  dense = np.zeros(pattern.shape, dtype=np.int64)
+  dense[pattern.rows, pattern.cols] = a
+  with np.errstate(divide="ignore"):
+    expected = dense // d if operation == "floordiv" else dense % d
+  np.testing.assert_array_equal(np.asarray(f(a, d)), expected)
+
+
+@pytest.mark.parametrize(
+  "source,target", [("int32", "float64"), ("bool", "int64"), ("float64", "float32"), ("float64", "int32"), ("float64", "bool")]
+)
+def test_casts_keep_the_stored_pattern(source: str, target: str) -> None:
+  pattern = CanonicalPattern((3, 4), (0, 1, 2), (0, 1, 2))
+  data = np.array([-2.75, 0.0, 3.5]).astype(source)
+
+  @sc.function(sc.arg("x", sc.TensorType(pattern.shape, dtype=dtypes.from_name(source), pattern=pattern)), outputs=sc.arg("y", 3))
+  def f(x):
+    converted = sc.cast(x, target)
+    assert converted.type.pattern is pattern and converted.type.dtype == dtypes.from_name(target)
+    verify_expr(converted)
+    return sc.cast(sc.values(converted), "float64")
+
+  np.testing.assert_array_equal(f(data), data.astype(target).astype(np.float64))
 
 
 def test_patterns_participate_in_interning_structural_keys_substitution_and_verification() -> None:

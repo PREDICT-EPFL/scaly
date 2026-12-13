@@ -347,3 +347,14 @@ def test_sampled_adjoint_does_not_build_an_outer_product(left):
   np.testing.assert_allclose(actual, cot[list(row)] * x[list(col)])
   matrix = sparse.coo_array((av, (pattern.rows, pattern.cols)), shape=pattern.shape)
   np.testing.assert_allclose(dense_cot, (matrix.T if left else matrix) @ cot, atol=1e-12)
+
+
+def test_sparse_cast_gradient_returns_the_operand_dtype():
+  diagonal = CanonicalPattern((3, 3), (0, 1, 2), (0, 1, 2))
+
+  @sc.function(sc.arg("x", 3), outputs=sc.arg("g", 3), name="sparse_cast_gradient")
+  def f(x):
+    narrow = sc.cast(sc.pack(x, diagonal), "float32") * sc.const(2.0, dtype="float32")
+    return sc.gradient(sc.cast(narrow, "float64").sum() + (x * x).sum(), x)
+
+  np.testing.assert_array_equal(f(np.array([1.0, 2.0, 3.0])), [4.0, 6.0, 8.0])
