@@ -977,3 +977,22 @@ def test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled(fo
   expected = P @ x + np.triu(P, 1).T @ x if form == "strict" else upper @ x + upper.T @ x - np.diag(upper) * x
   expected = np.abs(expected).max() if form == "norm" else expected
   np.testing.assert_allclose(product(upper, x), expected, rtol=1e-13, atol=1e-13)
+
+
+def test_stores_over_different_runtime_trip_counts_stay_apart(tmp_path) -> None:
+  from scaly.ir import range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from tests.codegen.test_float32 import _run_raw
+
+  trip, out = r.param("trip", 2, dtypes.int64, "input"), r.param("out", 8, dtypes.float64, "output")
+  a, b = (r.range_(k + 1, r.Carried(4, trip=True), r.index(trip, k)) for k in range(2))
+  nine = r.const(9.0, dtypes.float64)
+  stores = r.store(r.store(out, a, nine, (a,)), 4 + b, nine, (b,))
+  names = NameScope(("trip", "out"))
+  graph = schedule(r.RangeGraph((trip,), (out,), (stores,)), ScheduleTarget(), names=names)
+  params = (p.buffer("trip", dtypes.int64, (2,)), p.buffer("out", dtypes.float64, (8,)))
+  body = bufferize(graph.stores, names, {n.attrs["name"]: n for n in params}, lanes=LaneBuilder(names))
+  actual = np.full(8, -1.0)
+  _run_raw(p.program((p.proc("kernel", params, body),)), tmp_path, (np.array([2, 1], dtype=np.int64),), (actual,))
+  np.testing.assert_array_equal(actual, [9.0, 9.0, -1.0, -1.0, 9.0, -1.0, -1.0, -1.0])

@@ -606,3 +606,80 @@ def test_a_diagonal_added_to_a_dense_matrix_leaves_no_select_in_the_nest() -> No
   np.testing.assert_allclose(fn(U, reg, A, delta)[0], np.linalg.cholesky(lower + np.tril(lower, -1).T), rtol=1e-10, atol=1e-12)
   proc = main_proc(sc.codegen.render_c_module(fn, vector_width=4).program)
   assert not _selects_in_nests(proc)
+
+
+def test_a_band_inside_a_triangle_keeps_its_runtime_bounds() -> None:
+  # Below the triangle's split, the band's bound holds on a loop whose trip count is known only at run time.
+  n = 5
+  cols = sc.const(np.arange(n, dtype=np.int64))
+
+  @sc.function(sc.arg("i", TensorType((), dtypes.int64)), sc.arg("row", n), name="band_row")
+  def row(i, row):
+    return sc.where(cols < i, 0.0, sc.where(cols - i < 2, row, 0.0))
+
+  # The ones after the band catch a write past its last row.
+  @sc.function(sc.arg("x", (n, n)), name="band")
+  def fn(x):
+    return sc.concat((sc.scan(row, (), (x,), length=n, index=True)[1][0], sc.const(np.ones((1, n)))))
+
+  x = np.arange(1.0, n * n + 1).reshape(n, n)
+  np.testing.assert_array_equal(fn(x), np.vstack((np.triu(x) - np.triu(x, 2), np.ones((1, n)))))
+
+
+def test_a_split_keeps_the_loops_a_runtime_trip_count_reads() -> None:
+  from scaly.function.model import as_concrete
+  from scaly.ir import range as r
+  from scaly.ir.range_spec import verify_range
+  from scaly.passes.range.rangeify import _Rangeify
+
+  n = 7
+
+  @sc.function(sc.arg("x", (n, n, n)), name="identity")
+  def fn(x):
+    return x
+
+  builder = _Rangeify(as_concrete(fn), ("x",), lambda: "scratch", {}, frozenset())
+  i, j, k = (builder.range(r.Dense(n)) for _ in range(3))
+  x, at = r.param("x", n**3, dtypes.float64, "input"), (i * n + j) * n + k
+  inner = r.alu(ProgramOp.SELECT, k < j, r.index(x, at), r.alu(ProgramOp.NEG, r.index(x, at)))
+  ten = r.const(10.0, dtypes.float64)
+  value = r.alu(ProgramOp.SELECT, j < i, inner + ten, inner - ten)
+  split = builder.split(r.store(r.param("out", n**3, dtypes.float64, "output"), at, value, (i, j, k)))
+  verify_range(r.RangeGraph((x,), (split.args[0],), (split,)))
+
+
+@pytest.mark.parametrize("case", ["gather", "scatter", "sparse"])
+def test_an_indexed_scan_with_a_body_that_is_not_elementwise_matches_numpy(case: str) -> None:
+  n, m, index = 4, 5, TensorType((), dtypes.int64)
+  k, x = np.array([1, 0, 3, 4]), np.arange(1.0, n * m + 1).reshape(n, m)
+  steps = np.arange(n, dtype=np.float64)
+  if case == "gather":
+
+    @sc.function(sc.arg("i", index), sc.arg("k", index), sc.arg("row", m), name="gathered")
+    def body(i, k, row):
+      return row.gather(k, mode="fill") + i.cast(dtypes.float64)
+
+    expected = x[np.arange(n), k] + steps
+  elif case == "scatter":
+
+    @sc.function(sc.arg("i", index), sc.arg("k", index), sc.arg("row", m), name="scattered")
+    def body(i, k, row):
+      return sc.scatter(sc.const(np.zeros(m)), k, row.sum() + i.cast(dtypes.float64))
+
+    expected = np.zeros((n, m))
+    expected[np.arange(n), k] = x.sum(axis=1) + steps
+  else:
+    pattern = CanonicalPattern((m, m), tuple(range(m)), tuple(range(m)))
+
+    @sc.function(sc.arg("i", index), sc.arg("k", index), sc.arg("row", m), name="diagonal")
+    def body(i, k, row):
+      return sc.pack(row + i.cast(dtypes.float64), pattern)
+
+    expected = np.stack([np.diag(row + i) for i, row in enumerate(x)])
+
+  @sc.function(sc.arg("k", TensorType((n,), dtypes.int64)), sc.arg("x", (n, m)), name=f"{case}_scan")
+  def fn(k, x):
+    stacked = sc.scan(body, (), (k, x), length=n, index=True)[1][0]
+    return sc.to_dense(stacked) if case == "sparse" else stacked
+
+  np.testing.assert_array_equal(fn(k, x), expected)

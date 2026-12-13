@@ -303,6 +303,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
           and len(previous.args) == 4
           and uses[n.args[0]] == 1
           and n.args[0] not in roots
+          and isinstance(domain_of(previous.args[3]), Dense)
           and domain_of(previous.args[3]) == domain_of(result.args[3])
         ):
           a, b = previous.args[3], result.args[3]

@@ -722,7 +722,10 @@ class _Rangeify:
     )
 
   def nest_body(self, node: Expr) -> ConcreteFunction | None:
-    """The body of a dense stacked output of a scan without carries, trip or condition, whose steps are independent, so it is computed as a nest over the steps."""
+    """The body of the dense stacked output of a scan without carries, trip or condition, whose one elementwise result is computed as a nest over the steps.
+
+    An elementwise body reads each argument at the entry it computes, so its reads are known before their values.
+    """
     attrs = node.attrs
     if (
       node.op != ExprOp.LOOP
@@ -731,13 +734,15 @@ class _Rangeify:
       or not attrs["index"]
       or attrs["in_place"]
       or len(node.args) != len(attrs["starts"])
-      or any(s.attrs["output"] >= len(attrs["callee"].results) or s.lowering != "auto" for s in self.used[invocation_key(node)])
+      or len(attrs["callee"].results) != 1
+      or attrs["callee"]._effective_lowering != "auto"
+      or any(s.attrs["output"] != 0 or s.lowering != "auto" for s in self.used[invocation_key(node)])
       or any(e.type.pattern is not None for e in (node, *node.args))
       or self.effectful(node)
     ):
       return None
     fun = self.normalize(attrs["callee"])
-    return None if any(e.op in _CONTROL for e in fun.nodes) else fun
+    return None if any(e.op not in ELEMENTWISE and e.op not in (ExprOp.INPUT, ExprOp.CONST) for e in fun.nodes) else fun
 
   def nest_scan(self, node: Expr, coords: Coords) -> tuple[Reads, Build]:
     """A scan's stacked output at ``coords``: its body at that entry's step, reading each argument at the step's slice.
@@ -844,6 +849,8 @@ class _Rangeify:
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args[:1] if n.op == RangeOp.REDUCE else n.args)
     scalar_nodes += toposort(pointers)
     keep_box = store_base(dest).attrs["kind"] == "private" and any(a.op in (RangeOp.STORE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
+    # The splits below assume static extents, so a loop with a runtime trip count and the loops its count reads stay whole.
+    pinned = {q for r in loops if isinstance(domain_of(r), Carried) and r.args for q in (r, *ranges(r.args[0]))}
 
     def write_piece(
       out: RangeNode, axis: RangeNode, at: RangeNode, replacement: Sequence[RangeNode], predicates: dict[RangeNode, RangeNode]
@@ -854,7 +861,7 @@ class _Rangeify:
 
     # A sum whose term count varies along one loop alone, such as a Hessian's diagonal entries taking one
     # more term in every stage, splits that loop by count, and each piece adds its few terms written out.
-    if by_count is not None and not keep_box:
+    if by_count is not None and not keep_box and by_count[1] not in pinned:
       compressed, r, line = by_count
       ptr = np.asarray(compressed.ptr, dtype=np.int64)
       out = dest
@@ -887,7 +894,7 @@ class _Rangeify:
         for a in scalar_nodes
         if not a.dtype.is_floating and (a.op in _ATOMS or a.op == RangeOp.INDEX and is_table(a.args[0])) and ranges(a) == {r} and static(a)
       ]
-      if not atoms or n is None or n > _TABULATE_LIMIT:
+      if not atoms or n is None or n > _TABULATE_LIMIT or r in pinned:
         continue
       conditions = list(
         dict.fromkeys(a.args[0] for a in reversed(scalar_nodes) if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0]))
@@ -1016,7 +1023,7 @@ class _Rangeify:
     # inner loop at its bounds. A diagonal overwrites the whole nest computed without it, so both
     # pieces keep affine boxes; a triangle's runtime-trip pieces have none.
     for cond in dict.fromkeys(a.args[0] for a in scalar_nodes if a.op == ProgramOp.SELECT and len(ranges(a.args[0])) > 1):
-      if (interval := _interval(cond, loops)) is None or keep_box and interval[2] is not None:
+      if (interval := _interval(cond, loops)) is None or interval[0] in pinned or keep_box and interval[2] is not None:
         continue
       r, cut, below = interval
       size = length(domain_of(r))
