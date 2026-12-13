@@ -371,14 +371,6 @@ def _copy_store(dest: r.RangeNode, call: r.RangeNode, axis_id: int) -> r.RangeNo
   return r.store(dest, axis, r.index(call, axis), (axis,))
 
 
-def _innermost_branches(roots: tuple[r.RangeNode, ...]) -> list[r.RangeGraph]:
-  found = []
-  for call in sorted((n for n in r.toposort(roots) if n.op == r.RangeOp.CALL), key=lambda n: n.attrs["invocation"]):
-    for branch in call.attrs["branches"]:
-      found += _innermost_branches(branch.roots) or [branch]
-  return found
-
-
 def _loop(invocation: str, body: r.RangeGraph, x: r.RangeNode) -> r.RangeNode:
   size = x.attrs["size"]
   attrs = {
@@ -402,11 +394,8 @@ def test_loop_body_copies_spend_the_growth_limit_and_branch_copies_share_one_exp
   roots = tuple(_copy_store(r.param(f"y{i}", 2048, dtypes.float64, "output"), call, 2 + i) for i, call in enumerate(calls))
   expanded = scalarize(r.RangeGraph((), (), roots), ScheduleTarget(vector_width=1)).stores
   verify_range(expanded, spec_expanded)
-  if shared_by == "bodies":
-    copies = [n.attrs["body"] for n in sorted((n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL), key=lambda n: n.attrs["invocation"])]
-  else:
-    copies = _innermost_branches(expanded)
-  rolled = [bool(g.stores[0].args[3:]) for g in copies]
+  calls = sorted((n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL), key=lambda n: n.attrs["invocation"])
+  rolled = [bool((n.attrs["body"] if shared_by == "bodies" else n.attrs["branches"][0]).stores[0].args[3:]) for n in calls]
   assert rolled == ([False] * 4 + [True] if shared_by == "bodies" else [False] * 5)
 
 

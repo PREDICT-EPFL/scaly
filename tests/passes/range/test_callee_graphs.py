@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -199,10 +199,14 @@ def test_callees_built_at_separate_call_sites_share_a_graph_only_when_equivalent
   assert (names["reuse_low"], names["reuse_high"], names["reuse_mixed"], names["reuse_step"]) == (3, 3, 2, 2)
 
 
-def _scanned() -> tuple[sc.Function, sc.Function]:
+def _scanned(update: Callable[[sc.Expr], sc.Expr]) -> tuple[sc.Function, sc.Function]:
+  @sc.function(sc.arg("c", 8), sc.arg("k", _I64), name="reuse_step")
+  def step(c, k):
+    return sc.index_set(c, sc.stack([k]), update(sc.take(c, sc.stack([k]))))
+
   @sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_scanned")
   def scanned(x, ks):
-    return sc.scan(_step(), x, (ks,), length=5)[0]
+    return sc.scan(step, x, (ks,), length=5)[0]
 
   @sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_kept")
   def kept(x, ks):
@@ -211,14 +215,15 @@ def _scanned() -> tuple[sc.Function, sc.Function]:
   return scanned, kept
 
 
-def test_a_callee_traced_again_with_new_loop_bodies_shares_one_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_callee_traced_again_shares_a_graph_only_when_its_loop_bodies_are_equal(monkeypatch: pytest.MonkeyPatch) -> None:
   @sc.function(sc.arg("x", 8), sc.arg("p", ()), sc.arg("ks", _KS), name="reuse_retraced")
-  def twice(x, p, ks):
-    return sc.cond(p > 0, _scanned(), x, ks) + sc.cond(p > 0, _scanned(), x.sin(), ks)
+  def thrice(x, p, ks):
+    sites = (_scanned(sc.Expr.sin), _scanned(sc.Expr.sin), _scanned(sc.Expr.cos))
+    return sum(sc.cond(p > 0, branches, v, ks) for branches, v in zip(sites, (x, x.sin(), x), strict=True))
 
   builds = _graph_builds(monkeypatch)
-  lower_function(twice, vector_width=4)
-  assert Counter(build[0] for build in builds)["reuse_scanned"] == 1
+  lower_function(thrice, vector_width=4)
+  assert Counter(build[0] for build in builds)["reuse_scanned"] == 2
 
 
 @needs_cc
