@@ -30,7 +30,7 @@ from ..ir.expr import OP_INFO
 from ..ir.match import Pattern, rewrite
 from ..ir.program import walk_program, ProgramNode, ProgramOp
 from ..ir.types import DType, dtypes
-from ..passes.program._common import name_scope, buffer_refs, prints, rebuild_program, substitute_var
+from ..passes.program._common import name_scope, buffer_refs, rebuild_program, substitute_var
 from ..passes.program.pack_workspace import WORKSPACE_ALIGNMENT, extern_workspace
 from ..utils.names import NameScope
 from .toolchain import CDialect, VectorLibm
@@ -106,7 +106,7 @@ def _includes(
     *(["#include <string.h>"] if any(n.attrs.get("zero_fill") for n in nodes) else []),
     *extra,
     *(_FAST_MATH_GUARD if nonfinite else []),
-    *(_PRINTF_DEFINES if prog is not None and prints(prog) else []),
+    *(_PRINTF_DEFINES if ProgramOp.PRINT in ops else []),
     *(line for op, helper in _FLOOR_HELPERS.items() if op in ops for line in helper),
     *(
       line
@@ -545,7 +545,8 @@ def _emit_statement(
       captures=captures,
     )
   elif stmt.op == ProgramOp.FOR and "vector_helper" in stmt.attrs:
-    _emit_vector_calls(stmt, captures[stmt], ptr_expr, lines, indent)
+    # A helper nested in another helper's scalar body was rewritten with that body, so it is read here.
+    _emit_vector_calls(stmt, captures.get(stmt) or _vector_captures(list(walk_program(stmt))), ptr_expr, lines, indent)
   elif stmt.op == ProgramOp.FOR:
     rng = stmt.args[0]
     if stmt.attrs.get("zero_fill"):

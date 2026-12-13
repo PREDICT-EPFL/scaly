@@ -100,7 +100,7 @@ def test_public_render_pipeline_keeps_ordered_reduction(tmp_path, dialect, lanes
   assert _evaluate(vector, values, 1).tobytes() == _evaluate(scalar, values, 1).tobytes()
 
 
-def test_rendering_walks_the_program_and_each_lane_helper_once(monkeypatch):
+def test_lane_defines_and_helper_captures_take_one_emitter_walk_each(monkeypatch):
   """Lane defines read one walk of the program, and a helper's captures one walk of the helper."""
   import scaly as sc
   from scaly.codegen import c
@@ -125,6 +125,26 @@ def test_rendering_walks_the_program_and_each_lane_helper_once(monkeypatch):
   helpers = [n for n in walk(prog) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs]
   assert helpers and roots[prog] == 1
   assert all(roots[helper] == 1 and roots[helper.args[1]] == 1 for helper in helpers)
+
+
+def test_lane_helper_nested_in_a_scalar_helper_body_reads_its_rewritten_captures(tmp_path):
+  dtype = dtypes.float64
+  x, y = (p.buffer(name, dtype, (6,)) for name in ("x", "y"))
+  names = NameScope(["x", "y", "stage", "column"])
+  lanes = LaneBuilder(names)
+
+  def copy(at):
+    return p.store(p.view(y, [at]), p.load(p.view(x, [at])))
+
+  # The inner index reads the outer lane, so the outer helper's body rewrites the inner helper.
+  inner, _ = lanes.build(
+    p.range_("column", 0, 2), [copy(p.add(p.mul(p.var("stage_lane"), p.const_int(2)), p.var("column")))], 2, dtype, 2, names, lambda _: None
+  )
+  outer, _ = lanes.build(p.range_("stage", 0, 2), [inner, copy(p.add(p.var("stage"), p.const_int(4)))], 2, dtype, 2, names, lambda _: None)
+  assert outer.args[1].args[0].attrs["name"] == "stage_lane"
+  function, _ = _compile(p.program([p.proc("kernel", [x, y], [outer])]), tmp_path, dialect="c")
+  values = np.arange(1.0, 7.0)
+  np.testing.assert_array_equal(_evaluate(function, values, 2)[:6], values)
 
 
 @pytest.mark.parametrize("vector_width", [2, 4, 8, "auto"])
