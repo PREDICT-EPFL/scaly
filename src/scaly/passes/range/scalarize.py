@@ -572,7 +572,13 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
 
   @cache
   def graph(
-    g: RangeGraph, carried_body: bool = False, branch_budget: int | None = None, *, indexed_scan: bool = False, rolled: bool = False
+    g: RangeGraph,
+    carried_body: bool = False,
+    branch_budget: int | None = None,
+    *,
+    indexed_scan: bool = False,
+    rolled: bool = False,
+    site: str | None = None,
   ) -> RangeGraph:
     nonlocal growth, work_left
     roots = g.roots
@@ -750,7 +756,9 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           result = invocations[invocation][attrs["output"]]
         else:
           branch_limit = branch_limits.setdefault(invocation, min(available, remaining)) if "branches" in attrs else None
-          # A loop emits its body once, independently of the size of the caller's arrays.
+          # A loop emits its body once, independently of the size of the caller's arrays. Each
+          # invocation of a graph shared by several calls emits its own copy, so it expands under
+          # the budget left at its own call and spends from it.
           map_subgraphs(
             attrs,
             lambda subgraph, key: graph(
@@ -758,6 +766,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
               carried and key == "body",
               branch_limit if key == "branches" else None,
               indexed_scan=carried and key == "body" and attrs["index"] and not attrs["n_carry"],
+              site=invocation,
             ),
           )
           result = RangeNode(node.op, args, attrs, dtype=node.dtype)
@@ -839,7 +848,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     if small and exhausted:
       # Expanded readers inline the stores that rolled readers load, so a partly expanded graph computes them twice.
       growth += target.scalarize_budget - remaining
-      return graph(g, carried_body, branch_budget, indexed_scan=indexed_scan, rolled=True)
+      return graph(g, carried_body, branch_budget, indexed_scan=indexed_scan, rolled=True, site=site)
     expanded = g.with_roots([rewritten[n] for n in roots])
     scalar_kernel = (
       forced
