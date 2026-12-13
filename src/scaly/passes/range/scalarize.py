@@ -569,6 +569,8 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
             controls += sum(costs(nested))
     return stores, controls
 
+  branches: dict[RangeGraph, RangeGraph] = {}
+
   @cache
   def graph(
     g: RangeGraph,
@@ -755,19 +757,21 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           result = invocations[invocation][attrs["output"]]
         else:
           branch_limit = branch_limits.setdefault(invocation, min(available, remaining)) if "branches" in attrs else None
-          # A loop emits its body once, independently of the size of the caller's arrays. A graph
-          # shared by several calls, branches or enclosing copies is emitted once at each, so
+          # A loop emits its body once, independently of the size of the caller's arrays. A body or
+          # condition shared by several calls or enclosing copies is emitted once at each, so
           # ``site`` names the place and each copy spends the budget left there. Sibling results
-          # of one call and a rolled retry see the same sites.
+          # of one call and a rolled retry see the same sites. A branch becomes a procedure, which
+          # merge_procedures defines once for equal copies, so every copy takes the first one's expansion.
           if attrs.get("body") is not None:
             indexed = carried and attrs["index"] and not attrs["n_carry"]
             attrs["body"] = graph(attrs["body"], carried, None, indexed_scan=indexed, site=(site, invocation, "body"))
           if attrs.get("cond") is not None:
             attrs["cond"] = graph(attrs["cond"], False, None, indexed_scan=False, site=(site, invocation, "cond"))
           if "branches" in attrs:
-            attrs["branches"] = tuple(
-              graph(g, False, branch_limit, indexed_scan=False, site=(site, invocation, i)) for i, g in enumerate(attrs["branches"])
-            )
+            for branch in attrs["branches"]:
+              if branch not in branches:
+                branches[branch] = graph(branch, False, branch_limit)
+            attrs["branches"] = tuple(branches[branch] for branch in attrs["branches"])
           result = RangeNode(node.op, args, attrs, dtype=node.dtype)
       elif node.op == RangeOp.STORE and (explicit_axes or enabled or allowed and known):
         dest, position, value, *loops = result.args

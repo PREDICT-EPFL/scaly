@@ -379,13 +379,25 @@ def _innermost_branches(roots: tuple[r.RangeNode, ...]) -> list[r.RangeGraph]:
   return found
 
 
-@pytest.mark.parametrize("shared_by", ["calls", "branches", "parents"])
-def test_each_copy_of_a_shared_graph_spends_the_expansion_growth_limit(shared_by: str) -> None:
+def _loop(invocation: str, body: r.RangeGraph, x: r.RangeNode) -> r.RangeNode:
+  size = x.attrs["size"]
+  attrs = {
+    "invocation": invocation, "kind": "loop", "body": body, "cond": None, "range": r.range_(100, r.Mapped(1)), "length": 1, "n_carry": 0,
+    "carry_sizes": (), "sizes": (size,), "starts": (0,), "strides": (size,), "reverse": False, "index": False, "trajectories": (),
+    "count_output": 1, "outputs": ((0, r.param(f"{invocation}_t", size, dtypes.float64, "private")),), "output": 0, "size": size,
+  }  # fmt: skip
+  return r.RangeNode(r.RangeOp.CALL, (x,), attrs, dtype=dtypes.float64)
+
+
+@pytest.mark.parametrize("shared_by", ["bodies", "calls", "branches", "parents"])
+def test_loop_body_copies_spend_the_growth_limit_and_branch_copies_share_one_expansion(shared_by: str) -> None:
   x, y = r.param("x", 2048, dtypes.float64, "input"), r.param("y", 2048, dtypes.float64, "output")
   axis = r.range_(0, r.Dense(2048), axis_type=r.AxisType.LOOP)
   branch = r.RangeGraph((x,), (y,), (r.store(y, axis, r.alu(ProgramOp.SIN, r.index(x, axis)), (axis,)),))
   selector = r.param("selector", 1, dtypes.int64, "input")
-  if shared_by == "calls":
+  if shared_by == "bodies":
+    calls = [_loop(f"invoke{i}", branch, x) for i in range(5)]
+  elif shared_by == "calls":
     calls = [_cond(f"invoke{i}", (branch,), (selector, x)) for i in range(5)]
   elif shared_by == "branches":
     calls = [_cond("invoke", (branch,) * 5, (selector, x))]
@@ -396,7 +408,12 @@ def test_each_copy_of_a_shared_graph_spends_the_expansion_growth_limit(shared_by
   roots = tuple(_copy_store(r.param(f"y{i}", 2048, dtypes.float64, "output"), call, 2 + i) for i, call in enumerate(calls))
   expanded = scalarize(r.RangeGraph((), (), roots), ScheduleTarget(vector_width=1)).stores
   verify_range(expanded, spec_expanded)
-  assert [bool(g.stores[0].args[3:]) for g in _innermost_branches(expanded)] == [False, False, False, False, True]
+  if shared_by == "bodies":
+    copies = [n.attrs["body"] for n in sorted((n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL), key=lambda n: n.attrs["invocation"])]
+  else:
+    copies = _innermost_branches(expanded)
+  rolled = [bool(g.stores[0].args[3:]) for g in copies]
+  assert rolled == ([False] * 4 + [True] if shared_by == "bodies" else [False] * 5)
 
 
 @pytest.mark.parametrize("work", ["small", "arithmetic", "carried"])
