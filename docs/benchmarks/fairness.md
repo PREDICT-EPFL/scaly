@@ -4,6 +4,8 @@ A speedup only means something if the two sides differ in the one thing being co
 that is the generated code for the model functions. This page lists what the benchmarks hold
 fixed, the machine they ran on, and what the results do not show.
 
+The closed-loop comparisons describe the October 29, 2026 runs at [`06e10c16`](https://github.com/PREDICT-EPFL/scaly/commit/06e10c16) and use the [saved step data](../assets/benchmarks/closed_loop.steps.csv) and [episode summaries](../assets/benchmarks/closed_loop.summary.csv). Reproducing those runs requires that revision.
+
 ## What both sides share
 
 - **The same model.** Scaly and CasADi build the same formulation of each problem, and each
@@ -54,6 +56,6 @@ nothing about others, such as Apple silicon.
   provides no estimate of variation between runs. Closed-loop standard deviations and percentile
   ranges describe the changing workload along an episode. The paired per-step speedup compares
   matching steps, with the iteration mismatch above still part of the unbumpercars SQP result.
-  `--repetitions N` retains the option to measure variation between processes.
+  The sweep accepts `--repetitions N` to measure variation between processes.
 - **Binary size is not normalized.** The two generators store constants and sparsity patterns in
   different forms, so binary size compares the files each one ships, not the information in them.

@@ -5,6 +5,8 @@ published [fairness page](../../docs/benchmarks/fairness.md), which keeps a shor
 version. Rationale for what a comparison holds constant goes here; the matching task goes in
 [GitHub Issues](https://github.com/PREDICT-EPFL/scaly/issues).
 
+The following describes the output files of the historical provider comparison studies.
+
 The figures on the published pages read three files in `docs/assets/benchmarks/` and derive
 everything else in the browser, the fastest CasADi encoding at each size and the paired per-step
 speedups included. `sweep.csv` concatenates the raw rows of a study's four
@@ -112,6 +114,8 @@ shows how much code the C compiler has to process, not what the kernel adds to a
 
 ## Closed-loop comparisons
 
+This section records the protocol used by the historical paired controller studies.
+
 The SQP pairs use the same Scaly SQP implementation, PIQP subsolver, settings, warm starts, and
 generated C application binary interface. Only the oracle provider changes. CasADi transforms each
 generated oracle and supplies the same upper Hessian triangle as Scaly.
@@ -212,6 +216,8 @@ the sweep no longer runs them.
 
 ## What a fair closed-loop comparison needs
 
+The paired controller procedure below applies to the historical studies.
+
 Published comparisons hold the following controls fixed.
 
 The oracle comparison is two columns that differ in one thing:
@@ -248,6 +254,8 @@ tables weigh very differently in the two, from about three bytes of text and eig
 These costs need their own rows and must not be folded into a speed-up.
 
 ## Reproduce the comparison
+
+Run these historical commands from the revision of the corresponding paired controller study.
 
 ```bash
 SCALY_VECTOR_LIBM=glibc SCALY_CC=gcc CC=gcc CXX=clang++ uv run benchmarks/run.py study --out-dir benchmarks/results/<study-name>
@@ -289,6 +297,8 @@ work. Glue is the wrapper's remaining work. Not every backend exposes the same b
 parts do not always sum to the total.
 
 ### Episode agreement in the October 15 study
+
+These checks ran under the historical paired controller protocol.
 
 Every solver step succeeded. Mismatch counts cover the single episode pair for each controller.
 

@@ -1,6 +1,6 @@
 ---
 name: benchmark-study
-description: Plan, run and report a Scaly benchmark study or headline measurement on the reference machine, la015, from sweeps and closed loops to refreshing the published benchmark pages. Use only when the user or another skill asks for it by name, never on your own initiative.
+description: Plan, run and report a Scaly benchmark study or headline measurement on the reference machine, la015, from kernel sweeps to refreshing the published benchmark pages. Use only when the user or another skill asks for it by name, never on your own initiative.
 ---
 
 # Run a Scaly benchmark study

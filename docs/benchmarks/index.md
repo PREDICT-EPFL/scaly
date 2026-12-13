@@ -61,7 +61,9 @@ build each one and what its object file contains.
 
 ## Controllers
 
-Each controller runs a full simulated episode twice, once with Scaly's generated functions and
+These results use the [saved step data](../assets/benchmarks/closed_loop.steps.csv) and [episode summaries](../assets/benchmarks/closed_loop.summary.csv) from [`06e10c16`](https://github.com/PREDICT-EPFL/scaly/commit/06e10c16). Reproducing the controller comparison requires that revision.
+
+The October 29 study ran each controller through a full simulated episode twice, once with Scaly's generated functions and
 once with CasADi's, with the same solver, settings and warm starts. Each bar divides the mean time
 per control step into function evaluation, every objective, constraint and derivative the solver
 asks for, and the rest of the solver's work. Each problem has its own time axis.
@@ -94,9 +96,9 @@ SCALY_VECTOR_LIBM=glibc SCALY_CC=clang CC=clang CXX=clang++ uv run benchmarks/ru
 uv run benchmarks/run.py report benchmarks/results/<study-name>
 ```
 
-The first command runs every benchmark with one fresh process per cell or provider and an empty
-compilation cache. It checks the `performance` governor and disabled boost state, and uses order
-seed 0. The second command summarizes the results. The [fairness page](fairness.md#what-the-results-do-not-show)
+Run these commands from [the measured revision](https://github.com/PREDICT-EPFL/scaly/commit/06e10c16) to reproduce the original study.
+That version runs the sweeps and controller comparisons with one fresh process per cell or provider and an empty compilation cache. It checks the `performance` governor and disabled boost state, and uses order
+seed 0. The second command summarizes the results. Current `main` runs and reports the sweeps. The [fairness page](fairness.md#what-the-results-do-not-show)
 explains the limits of one-process measurements and how to check variation between runs. The
 [benchmark README](https://github.com/PREDICT-EPFL/scaly/tree/main/benchmarks) describes the
 harness and its options.
