@@ -188,13 +188,16 @@ are found when the solver is generated, in three steps that `MultistageKKT.__ini
    within them, stages with the same blocks in every container, whose products run at once.
 
 The factorization, the solve and the products are each also one named Function that every call
-site calls, as PIQP calls its KKT solver.
+site calls, as PIQP calls its KKT solver. A kernel with several ranges of stages is one C procedure
+that each range's loop calls; a kernel with one range is expanded into its loop.
 
 A multistage problem stores the same entries at every stage, shifted. `multistage/periodic.EntryLoop` runs a
 loop over stored entries as a loop over the stages wherever its index tables repeat stage after
 stage, reading one stage's tables: `MultistageProblem.transpose`, `MultistageRuizEquilibration` and
 `MultistageKKT`'s block assembly use it. The tables of
-the generated C then keep their size as the horizon grows.
+the generated `solve` then keep their size as the horizon grows. Those of `setup` and `update` do
+on the oscillating masses but not yet on the chain mass, where a short scatter of the Ruiz column
+maxima between two loops over the stages still gets a table as long as the KKT matrix.
 
 The loops of `solve` see only their arguments, so they pass the solver's state by name. A `KKT`
 names its own fields in three tables, the only part of the backend the loops need to know:

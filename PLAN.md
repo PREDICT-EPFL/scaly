@@ -81,6 +81,12 @@ first two rows are main after #624 and #639 (b9fd734f), the final numbers:
   same sizes, with no padding, as on main. `kkt_fac` is stored by kernel range. Each segment lies
   inside one kernel range, so the assembly joins whole segments. The alternative, the data padded
   to the kernel ranges, would shrink the C but multiply zeros in every product.
+- **A kernel with several ranges is one C procedure.** Range IR expands a scan's step into its
+  loop, so a kernel shared by two ranges was generated twice. `StageKernel._step` gives such a
+  kernel a step that calls its body, hinted `block` so it stays one procedure each loop calls. A
+  kernel with one range keeps the expanded step, so the oscillating masses and the chain mass are
+  byte-identical. On irregular banded problems with shared kernels of 4x4 to 9x9 it saves 14 to
+  37 kB of `solve` C (3 to 8%); on the 1x1 kernel of the test problem it costs 3 kB.
 - **Padding `B` always pays here.** Each padded stage factors and solves `o_kernel - o_i` zero rows
   and leaves every pivot unchanged. In exchange a kernel is shared. The cost is reported per
   problem.
@@ -96,8 +102,10 @@ first two rows are main after #624 and #639 (b9fd734f), the final numbers:
 - **Padding `D`**, moved to #625 by the maintainer: a smaller `D` padded with an identity block
   could share a larger kernel, at the flops of the larger block.
 - **Setup and update tables on the chain mass.** `solve` carries no index table at any horizon,
-  which is what the issue pins. `setup` and `update` keep two tables of `n + p + m + 1` entries
-  (140 at N = 15, 365 at N = 40), traced to the Ruiz column maxima. The cause is not confirmed:
-  a short scatter-max alone, or two chained, emit no table larger than the scatter. Writing each
-  cluster into its own slice broke the fusion of the loop's scatter and made the tables larger
-  (1,820 at N = 40). Follow-up issue drafted in `followup_issue.md`; `tables.py` reproduces it.
+  which is what the issue pins. `setup` and `update` keep tables of `n + p + m + 1` entries (140 at
+  N = 15, 365 at N = 40, three of 725 at N = 80) from the Ruiz column maxima. The owner is Range
+  IR's scatter lowering (`Rangeify.pullback`): a short static scatter-max with a repeated
+  destination, placed between two scans that carry the target, reduces through row pointers over
+  the whole target. A function of a few lines reproduces it (in `followup_issue.md`, the drafted
+  follow-up). Writing each cluster into its own slice in the backend broke the fusion of the
+  loop's scatter and made the tables larger (1,820 at N = 40).

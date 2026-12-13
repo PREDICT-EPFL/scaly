@@ -25,16 +25,18 @@ variables of the next one. A group whose largest coupling would reach past them 
 stage apart, with its own coupling.
 
 Each kernel lists its *kernel ranges*, the consecutive stages it covers in one loop. Each kernel
-range is one ``sc.scan`` calling the kernel once per stage. ``kkt_fac`` and the triangular solves'
+range is one ``sc.scan`` calling the kernel once per stage. A kernel with one range is expanded
+into its loop; a kernel with several is one C procedure that each of its loops calls. ``kkt_fac`` and the triangular solves'
 vectors are stored by kernel range, so the loop reads one block per step. The data matrices are
 stored by segment instead (`block_structure`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Any
 
 import scaly as sc
 
@@ -74,6 +76,22 @@ class StageKernel:
     one = len(self.stages) == 1 and len(self.stages[0]) == 1
     return f"kernel {self.number}: D {self.d}x{self.d}, B {B}, E {E}, on {'stage' if one else 'stages'} {covered}"
 
+  def _step(self, name: str) -> Callable[[Callable[[Any, Any], Any]], sc.Function]:
+    """The step ``body`` as the Function an ``sc.scan`` calls.
+
+    The compiler expands a scan's step into its loop. A kernel with several ranges would then be
+    generated once per range, so its step calls the body instead, hinted to stay one procedure
+    (``block``) that every loop calls.
+    """
+
+    def make(body: Callable[[Any, Any], Any]) -> sc.Function:
+      if len(self.stages) == 1:
+        return sc.function(name=name)(body)
+      shared = sc.function(name=name)(lambda first, blocks: _blocked(body(first, blocks)))
+      return sc.function(name=f"call_{name}")(lambda first, blocks: shared(first, blocks))
+
+    return make
+
   @cached_property
   def factor(self) -> sc.Function:
     """The factorization step: one stage's ``L_i``, ``C_i`` and ``F_i``.
@@ -92,7 +110,7 @@ class StageKernel:
     """
     d, o, m, has_B, has_E = self.d, self.o, self.m, self.has_B, self.has_E
 
-    @sc.function(name=f"factor_stage_{self.name}")
+    @self._step(f"factor_stage_{self.name}")
     def step(carry: tuple[sc.Expr, ...], blocks: tuple[sc.Expr, ...]) -> tuple[tuple[sc.Expr, ...], tuple[sc.Expr, ...]]:
       c, x = iter(carry), iter(blocks)
       ok = next(c)
@@ -137,7 +155,7 @@ class StageKernel:
     """
     d, o, m, has_B = self.d, self.o, self.m, self.has_B
 
-    @sc.function(name=f"solve_forward_stage_{self.name}")
+    @self._step(f"solve_forward_stage_{self.name}")
     def step(u: sc.Expr, blocks: tuple[sc.Expr, ...]) -> tuple[sc.Expr, sc.Expr]:
       L, b_i = blocks[0], blocks[1]
       # y_i = L_i^{-1} * (b_i - C_{i-1} * y_{i-1})
@@ -158,7 +176,7 @@ class StageKernel:
     """
     d, o, m, has_B = self.d, self.o, self.m, self.has_B
 
-    @sc.function(name=f"solve_backward_stage_{self.name}")
+    @self._step(f"solve_backward_stage_{self.name}")
     def step(w: sc.Expr, blocks: tuple[sc.Expr, ...]) -> tuple[sc.Expr, sc.Expr]:
       L, z = blocks[0], blocks[1]
       if has_B:
@@ -228,6 +246,11 @@ class StageKernels:
 
   def __str__(self) -> str:
     return "\n".join([f"{len(self.kernels)} stage kernels for {len(self.block_info) - 1} stages:", *(f"  {k}" for k in self.kernels)])
+
+
+def _blocked(tree: Any) -> Any:
+  """``tree`` with every leaf hinted ``block``."""
+  return tuple(_blocked(t) for t in tree) if isinstance(tree, tuple) else tree.block()
 
 
 def _merged(loops: Sequence[tuple[range, tuple]]) -> list[tuple[range, tuple]]:

@@ -158,6 +158,20 @@ def test_a_stage_apart_pads_its_coupling_to_share_a_kernel():
   assert [(k.d, k.o, k.stages) for k in kernels.kernels] == [(2, 2, (range(0, 1), range(2, 3))), (3, 2, (range(1, 2),)), (2, 0, (range(3, 4),))]
 
 
+def test_stages_apart_call_one_kernel_in_the_generated_c():
+  """Irregular blocks: stage 0 and stages 3 and 4 share a kernel. Its factorization step is one C procedure that both loops call."""
+  import re
+
+  from scaly.codegen.aot import render_c_source
+
+  q = banded_qp(16, 2, 0.3, 0, seed=2)
+  assert [k.stages for k in _kkt_of(q.P, q.A, q.G).stage_kernels.kernels][0] == (range(0, 1), range(3, 5))
+  solver = piqp_scaly.build_solver(q.P, q.A, q.G, q.h_l, q.h_u, settings=Settings(), backend=SPARSE_MULTISTAGE, name="banded_irregular")
+  source = render_c_source(solver.solve)
+  assert len(re.findall(r"^static[^\n(]* factor_stage_d1_o0\w*\(.*\{$", source, flags=re.MULTILINE)) == 1
+  assert len(re.findall(r"^ +factor_stage_d1_o0\w*\(", source, flags=re.MULTILINE)) == 2
+
+
 @pytest.mark.slow
 @pytest.mark.xfail(strict=True, reason="no issue yet: an inner loop of the stage run vectorizes at horizon 40 but not at 15")
 def test_stage_code_is_the_same_at_every_horizon(tmp_path):
