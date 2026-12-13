@@ -20,6 +20,15 @@ from scaly.solvers.model import ExternalOracle, SolverDescriptor, descriptor_fun
 from scaly.solvers.graph import solver_descriptor
 
 
+@pytest.fixture(autouse=True)
+def _uncached_backends():
+  """Clear ``get_backend``'s cache around each test, so a fake backend one test loads never answers another."""
+  get_backend = registry.get_backend
+  get_backend.cache_clear()
+  yield
+  get_backend.cache_clear()
+
+
 class _FakeEntryPoint:
   def __init__(self, backend: object) -> None:
     self._backend = backend
