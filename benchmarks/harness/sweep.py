@@ -489,7 +489,7 @@ def _npmpc_repeated_pieces(horizon: int, decoder, stage_sym, *, mapped: bool):
 
 
 def _race_cars_scaly(workload: str, size: int, out_dir: Path) -> dict:
-  from benchmarks.problems.race_cars.closed_loop import EpisodeConfig, _race_car_nlp
+  from benchmarks.problems.race_cars.nlp import EpisodeConfig, _race_car_nlp
 
   kind = _kernel_kind(workload)
   started = time.perf_counter()
@@ -545,7 +545,7 @@ def _chain_scaly(workload: str, size: int, out_dir: Path) -> dict:
 
 def _unbumpercars_scaly(size: int, out_dir: Path) -> dict:
   from benchmarks.problems.unbumpercars.common import ClosedLoopConfig, FilterConfig
-  from benchmarks.problems.unbumpercars.filters import build_scaly_nlp
+  from benchmarks.problems.unbumpercars.nlp import build_scaly_nlp
 
   started = time.perf_counter()
   cfg = ClosedLoopConfig(ncars=size)
@@ -659,7 +659,7 @@ def _casadi(workload: str, size: int, backend: str, out_dir: Path, *, transform:
     benchmark = f"BM_Casadi{label}Chain{'EqJac' if kernel == 'jac' else 'LagHess'}M{size}"
   elif workload in ("race_cars", "race_cars_jac"):
     from benchmarks.problems.race_cars.casadi_nlp import build_casadi_race_car_nlp
-    from benchmarks.problems.race_cars.closed_loop import EpisodeConfig
+    from benchmarks.problems.race_cars.nlp import EpisodeConfig
 
     config = EpisodeConfig(horizon=size)
     pieces = _race_cars_repeated_pieces(config, sym_t, mapped=mapped) if repeated else build_casadi_race_car_nlp(config, sym_t)
@@ -678,13 +678,12 @@ def _casadi(workload: str, size: int, backend: str, out_dir: Path, *, transform:
     benchmark = f"BM_Casadi{label}NpmpcLagHess{axis}{size}" if kernel == "hess" else f"BM_Casadi{label}NpmpcConstraintJac{axis}{size}"
   else:
     from benchmarks.problems.unbumpercars.common import ClosedLoopConfig, FilterConfig, load_dt_mlp_weights
-    from benchmarks.problems.unbumpercars.filters import CasadiDTCBFSafetyFilter
+    from benchmarks.problems.unbumpercars.nlp import CasadiDTCBFSafetyFilter
 
     controller = CasadiDTCBFSafetyFilter(
       ClosedLoopConfig(ncars=size),
       FilterConfig(model="dt"),
       load_dt_mlp_weights(),
-      _build_solver=False,
       _sym_t=sym_t,
       _mlp="batched" if gemm else "percar",
     )
@@ -782,7 +781,7 @@ def _unbumpercars_hessian_inputs(size: int, harvested: dict[str, np.ndarray] | N
     load_dt_mlp_weights,
     sample_initial_states,
   )
-  from benchmarks.problems.unbumpercars.filters import CasadiDTCBFSafetyFilter
+  from benchmarks.problems.unbumpercars.nlp import CasadiDTCBFSafetyFilter
 
   cfg, filt_cfg, weights = ClosedLoopConfig(ncars=size), FilterConfig(model="dt"), load_dt_mlp_weights()
   if harvested is None:
@@ -820,7 +819,7 @@ def _unbumpercars_hessian_inputs(size: int, harvested: dict[str, np.ndarray] | N
     if not np.all(np.isfinite(pieces[name])):
       raise ValueError(f"harvested unbumpercars field {name!r} contains non-finite values")
   p = np.concatenate([pieces[name] for name in ("bar_x", "u_des", "pw", "physics", "dt")])
-  reference = CasadiDTCBFSafetyFilter(cfg, filt_cfg, weights, _build_solver=False)
+  reference = CasadiDTCBFSafetyFilter(cfg, filt_cfg, weights)
   assert reference.hess_fn is not None
   expected = np.asarray(reference.hess_fn(pieces["z"], p, pieces["lam_f"], pieces["lam_g"]), dtype=np.float64).reshape(-1)
   return pieces, expected
@@ -865,7 +864,7 @@ def _samples(
       expected = race_cars.race_car_constraint_jac_dense_reference(size, zv, pv).reshape(-1)
       values = {"z": zv, "p": pv}
     else:
-      from benchmarks.problems.race_cars.closed_loop import EpisodeConfig, race_car_lag_hess_dense_reference
+      from benchmarks.problems.race_cars.nlp import EpisodeConfig, race_car_lag_hess_dense_reference
 
       lam_g = _mixed_sign_multipliers(race_cars.NX * (size + 1) + 2 * size)
       expected = race_car_lag_hess_dense_reference(EpisodeConfig(horizon=size), zv, pv, 1.0, lam_g).reshape(-1)

@@ -1,4 +1,4 @@
-"""Run the frozen headline grids into one directory: every kernel sweep, every closed loop, then the report."""
+"""Run the frozen kernel sweeps and render the report."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from benchmarks.harness import CLOSED_LOOP_PAIRS, ROOT, gbench
+from benchmarks.harness import ROOT, gbench
 from benchmarks.harness.provenance import collect
 from benchmarks.harness.report import report
 
@@ -22,7 +22,6 @@ SWEEP_GRID = {
   "chain": [3, 5, 9],
 }
 PROBLEMS = tuple(SWEEP_GRID)
-PARTS = ("sweep", "closed-loop")
 
 
 def run_study(args, cli_args: list[str]) -> bool:
@@ -49,34 +48,11 @@ def _run_study(args, cli_args: list[str], out: Path) -> bool:
     common += ["--headline", "--boost", args.boost]
   commands = []
   for problem in args.problem:
-    if "sweep" in args.only:
-      sizes = ",".join(str(size) for size in SWEEP_GRID[problem])
-      target = out / "sweep" / problem / f"{problem}.csv"
-      commands.append(
-        [sys.executable, run_py, "sweep", "--workloads", problem, "--sizes", sizes, "--benchmark-min-time", "0.5s", *common, "--out", str(target)]
-      )
-    if "closed-loop" in args.only:
-      overwrite = ["--overwrite"] if args.overwrite else []
-      for solver in ("ipopt", "sqp"):
-        target = out / "closed-loop" / problem / solver
-        oracles = ",".join(oracle for s, oracle in CLOSED_LOOP_PAIRS[problem] if s == solver and oracle)
-        commands.append(
-          [
-            sys.executable,
-            run_py,
-            "closed-loop",
-            "--problem",
-            problem,
-            "--solver",
-            solver,
-            "--oracle",
-            oracles,
-            *common,
-            *overwrite,
-            "--out-dir",
-            str(target),
-          ]
-        )
+    sizes = ",".join(str(size) for size in SWEEP_GRID[problem])
+    target = out / "sweep" / problem / f"{problem}.csv"
+    commands.append(
+      [sys.executable, run_py, "sweep", "--workloads", problem, "--sizes", sizes, "--benchmark-min-time", "0.5s", *common, "--out", str(target)]
+    )
   record = []
   manifest = {**collect(ROOT, gbench.compiler(), cli_args), "commands": record}
   for command in commands:

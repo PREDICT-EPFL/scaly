@@ -1,8 +1,7 @@
 """Formulation correctness gates for the chain-of-masses problem.
 
 These are properties of *this benchmark problem* — its dimensions, the RK4 plant,
-the equality-constraint Jacobian against both CasADi and a dense reference, and the
-closed-loop episode's shapes. They run before any timing is recorded, via
+and the equality-constraint Jacobian against both CasADi and a dense reference. They run before any timing is recorded, via
 ``benchmarks/run.py smoke``.
 
 They deliberately do **not** live in ``tests/``: per `AGENTS.md`, the pytest suite
@@ -14,7 +13,7 @@ so this problem can be retired without dropping compiler coverage.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 
 import numpy as np
 
@@ -24,7 +23,6 @@ import scaly as sc
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.passes.range import lower_function, main_proc
 from scaly.solvers.graph import solver_descriptor
-from benchmarks.harness import check_fastest_casadi_encoding, problem_stats, solve_problem
 from benchmarks.problems.chain import (
   END_REF,
   HORIZON,
@@ -34,7 +32,6 @@ from benchmarks.problems.chain import (
   ChainParams,
   ca_chain_eq_jac,
   ca_chain_nlpsol,
-  ca_chain_sqp,
   chain_eq_function,
   chain_eq_jac_dense_reference,
   chain_nlp,
@@ -48,7 +45,6 @@ from benchmarks.problems.chain import (
   rk4_step_np,
   sample_inputs,
 )
-from benchmarks.problems.chain.closed_loop import ClosedLoopConfig, extract_positions, plant_step, run_episode
 
 
 def check_dims_and_rk4() -> None:
@@ -112,8 +108,8 @@ def check_nlp_objective_matches_casadi() -> None:
     option.name == b"hessian_approximation" and option.text == b"limited-memory"
     for option in solver_descriptor(as_concrete(generated.function)).runtime_options
   )
-  scaly_out = solve_problem(generated, zv, np.zeros(nx * (horizon + 1)), np.zeros(0), np.zeros(n_dec(n_masses, horizon)), pv)
-  stats = problem_stats(generated)
+  generated(pv, x0=zv)
+  stats = generated.stats()
   assert stats is not None and stats.to_solver_status().ok and stats.iter > 0
 
   lb, ub = np.full(n_dec(n_masses, horizon), -np.inf), np.full(n_dec(n_masses, horizon), np.inf)
@@ -123,7 +119,7 @@ def check_nlp_objective_matches_casadi() -> None:
   ca_solver = ca_chain_nlpsol(n_masses, horizon)
   ca_out = ca_solver(x0=zv, p=pv, lbg=0.0, ubg=0.0, lbx=lb, ubx=ub)
   assert ca_solver.stats()["success"]
-  np.testing.assert_allclose(float(scaly_out["f"]), float(ca_out["f"]), rtol=1e-6)
+  np.testing.assert_allclose(stats.obj, float(ca_out["f"]), rtol=1e-6)
 
 
 def check_builder_matches_hand_written() -> None:
@@ -204,151 +200,6 @@ def check_one_reference_for_every_end_mass_term() -> None:
     assert np.any(np.abs(np.asarray(grad(moved)).reshape(-1)) > 1e-9), offset
 
 
-def check_extract_positions() -> None:
-  """Rendered positions carry the fixed anchor and reject a mis-shaped state."""
-  state = initial_state(5)
-  points = extract_positions(state, 5)
-
-  assert points.shape == (5, 3), points.shape
-  np.testing.assert_array_equal(points[0], np.zeros(3))
-  np.testing.assert_allclose(points[:, 0], np.linspace(0.0, 7.0, 5))
-  np.testing.assert_array_equal(points[:, 1:], np.zeros((5, 2)))
-  try:
-    extract_positions(state[:-1], 5)
-  except ValueError as e:
-    assert "expected state shape" in str(e), str(e)
-  else:
-    raise AssertionError("extract_positions accepted a mis-shaped state")
-
-
-def check_plant_step_is_parameterized_rk4() -> None:
-  """The closed-loop plant is exactly the parameterized fixed-step RK4, not a re-implementation."""
-  state = initial_state(3)
-  control = np.array([0.1, -0.2, 0.3])
-  params = ChainParams(mass=0.04, spring_d=0.8, rest_len=0.05, gravity=-8.0, dt=0.01)
-
-  actual = plant_step(state, control, params)
-  np.testing.assert_allclose(actual, rk4_step_np(state, control, params), rtol=0.0, atol=0.0)
-  assert actual.shape == state.shape
-  assert np.all(np.isfinite(actual))
-
-
-def check_episode_artifacts() -> None:
-  """A one-step episode produces the declared shapes and finite telemetry."""
-  config = ClosedLoopConfig(n_masses=3, horizon=1, steps=1, params=ChainParams(dt=0.05))
-  episode = run_episode(config)
-
-  assert episode.states.shape == (2, 9), episode.states.shape
-  assert episode.controls.shape == (1, 3), episode.controls.shape
-  assert episode.points.shape == (2, 3, 3), episode.points.shape
-  assert episode.plans.shape == (1, 2, 3, 3), episode.plans.shape
-  assert episode.oracle_z.shape == (n_dec(3, 1),)
-  assert episode.oracle_p.shape == (n_param(3),)
-  assert len(episode.telemetry) == 1
-  stats = episode.telemetry[0]
-  assert stats.t_total >= 0.0 and stats.t_solver >= 0.0 and stats.t_fe >= 0.0 and stats.t_glue >= 0.0
-  assert np.all(np.isfinite(episode.states))
-  assert np.all(np.isfinite(episode.controls))
-  assert np.all(np.isfinite(episode.points))
-  # the plan's first node is the measured state the solve was handed
-  np.testing.assert_allclose(episode.plans[0, 0], episode.points[0], rtol=0.0, atol=1e-9)
-
-
-def check_sqp_oracles_agree() -> None:
-  """The same SQP produces the same smoke episode from Scaly and CasADi C oracles."""
-  config = ClosedLoopConfig.smoke()
-  scaly_run = run_episode(config, solver="sqp", oracle="scaly")
-  casadi_run = run_episode(config, solver="sqp", oracle="casadi")
-  np.testing.assert_allclose(scaly_run.controls, casadi_run.controls, rtol=1e-8, atol=1e-8)
-  np.testing.assert_allclose(scaly_run.states, casadi_run.states, rtol=1e-9, atol=5e-10)
-  for run in (scaly_run, casadi_run):
-    for stats in run.telemetry:
-      assert stats.status.value <= 1 and stats.t_qp > 0.0
-      np.testing.assert_allclose(stats.t_total, stats.t_fe + stats.t_solver + stats.t_qp + stats.t_globalization + stats.t_glue, rtol=1e-10)
-
-
-def check_sqp_matches_ipopt() -> None:
-  """SQP and IPOPT drive the same smoke episode to the same per-step solutions.
-
-  Different algorithms are allowed small differences, not major ones. Measured healthy-step
-  differences at these settings (exact Lagrangian Hessian, tol 1e-6): control <= 3e-6,
-  plan <= 3e-6, objective <= 2.6e-7 on obj ~223, both eq violations <= 6e-13; the control and
-  plan tolerances sit ~100x above, the objective and violation ones far higher. On divergence
-  the message carries the first diverging step with both solvers' status and constraint
-  violation — the signal Phase 9 robustness work consumes.
-  """
-  config = ClosedLoopConfig.smoke()
-  ipopt_run = run_episode(config, solver="ipopt", oracle="scaly")
-  sqp_run = run_episode(config, solver="sqp", oracle="scaly")
-  assert len(ipopt_run.controls) == len(sqp_run.controls) == config.steps
-  eq_fn = chain_eq_function(config.n_masses, config.horizon)
-  for k in range(config.steps):
-    stats_i, stats_s = ipopt_run.telemetry[k], sqp_run.telemetry[k]
-    assert stats_i.status.value <= 1, f"step {k}: ipopt reported {stats_i.status.name}"
-    assert stats_s.status.value <= 1, f"step {k}: sqp reported {stats_s.status.name}"
-    assert stats_s.iter == 0 or stats_s.alpha > 0.0, f"step {k}: sqp accepted no step (iter={stats_s.iter})"
-    du = float(np.max(np.abs(ipopt_run.controls[k] - sqp_run.controls[k])))
-    dplan = float(np.max(np.abs(ipopt_run.plans[k] - sqp_run.plans[k])))
-    obj_i, obj_s = ipopt_run.telemetry[k].obj, sqp_run.telemetry[k].obj
-    viol_i, viol_s = (float(np.max(np.abs(np.asarray(eq_fn(run.oracle_inputs[k]["z"], run.oracle_inputs[k]["p"]))))) for run in (ipopt_run, sqp_run))
-    assert du <= 3e-4 and dplan <= 3e-4 and abs(obj_i - obj_s) <= 1e-6 * (1.0 + abs(obj_i)) and max(viol_i, viol_s) <= 1e-6, (
-      f"SQP first diverges from IPOPT at step {k}: |du|={du:.3e} |dplan|={dplan:.3e} |dobj|={abs(obj_i - obj_s):.3e}; "
-      f"ipopt: status={ipopt_run.telemetry[k].status.name} obj={obj_i:.6e} eq_violation={viol_i:.3e}; "
-      f"sqp: status={sqp_run.telemetry[k].status.name} obj={obj_s:.6e} eq_violation={viol_s:.3e}"
-    )
-
-
-def check_recorded_scene() -> None:
-  """The runner feeds the 3D scene builders: this problem's end-mass reference once, and on every
-  state that has one, the applied control plus the open-loop plan behind it.
-
-  The builders are generic geometry covered by ``tests/viz/test_recording.py``;
-  what belongs here is that the chain runner calls them with the chain's own data.
-  """
-  import tempfile
-  from pathlib import Path
-
-  from benchmarks.harness import recording
-  from benchmarks.harness.closed_loop import run_chain
-
-  record_chain, record_references = recording.ChainRecorder.record_chain, recording.ChainRecorder.record_chain_references
-  record_plan = recording.ChainRecorder.record_chain_plan
-  controls: list[list[float] | None] = []
-  recorded_references: list[dict[str, tuple[float, ...]]] = []
-  plans: list[tuple[int, int]] = []
-
-  def spy_chain(self, points, *, control=None, _seen=controls):
-    _seen.append(None if control is None else list(control.applied))
-    return record_chain(self, points, control=control)
-
-  def spy_references(self: recording.ChainRecorder, references: Mapping[str, Sequence[float]]) -> None:
-    recorded_references.append({name: tuple(position) for name, position in references.items()})
-    return record_references(self, references)
-
-  def spy_plan(self, plan, _seen=plans):
-    logged = record_plan(self, plan)
-    _seen.append((len(logged.nodes), logged.n_masses))
-    return logged
-
-  recording.ChainRecorder.record_chain, recording.ChainRecorder.record_chain_references = spy_chain, spy_references
-  recording.ChainRecorder.record_chain_plan = spy_plan
-  try:
-    with tempfile.TemporaryDirectory() as directory:
-      output = run_chain(smoke=True, out_dir=Path(directory), cli_args=[])
-      assert (output / "episode.mcap").stat().st_size > 0, "empty MCAP"
-  finally:
-    recording.ChainRecorder.record_chain, recording.ChainRecorder.record_chain_references = record_chain, record_references
-    recording.ChainRecorder.record_chain_plan = record_plan
-
-  assert recorded_references == [{"end-mass reference": END_REF}], recorded_references
-  config = ClosedLoopConfig.smoke()
-  assert len(controls) == config.steps + 1, len(controls)
-  assert controls[-1] is None, "the final state has no control to draw"
-  assert all(control is not None and len(control) == NU for control in controls[:-1]), controls
-  # one open-loop plan per applied control, each covering every node of the horizon it solved
-  assert plans == [(config.horizon + 1, config.n_masses)] * config.steps, plans
-
-
 def check_casadi_sweep_transforms_by_default() -> None:
   """The default sweep transforms the chain kernel without changing its values."""
   import tempfile
@@ -403,12 +254,6 @@ def check_hinted_stage_selects_hessian_procedure() -> None:
   )
 
 
-def check_closed_loop_uses_fastest_casadi_encoding() -> None:
-  """The CasADi SQP controller uses the sweep's fastest encoding for the canonical mass count."""
-  config = ClosedLoopConfig.canonical()
-  check_fastest_casadi_encoding("chain", config.n_masses, lambda: ca_chain_sqp(config.n_masses, config.horizon))
-
-
 # name -> (check, required solver backend, requires CasADi)
 CHECKS: dict[str, tuple[Callable[[], None], str | None, bool]] = {
   "casadi_sweep_transform": (check_casadi_sweep_transforms_by_default, None, True),
@@ -420,12 +265,5 @@ CHECKS: dict[str, tuple[Callable[[], None], str | None, bool]] = {
   "fatrop_stage_functions": (check_fatrop_stage_functions, "fatrop", False),
   "fatrop_matches_ipopt": (check_fatrop_matches_ipopt, "fatrop", False),
   "one_reference": (check_one_reference_for_every_end_mass_term, None, False),
-  "extract_positions": (check_extract_positions, None, False),
-  "plant_step": (check_plant_step_is_parameterized_rk4, None, False),
-  "episode_artifacts": (check_episode_artifacts, "ipopt", False),
-  "sqp_matches_ipopt": (check_sqp_matches_ipopt, "ipopt", False),
-  "sqp_oracles_agree": (check_sqp_oracles_agree, "sqp", True),
-  "recorded_scene": (check_recorded_scene, "ipopt", False),
   "hinted_stage_hessian": (check_hinted_stage_selects_hessian_procedure, None, False),
-  "closed_loop_encoding": (check_closed_loop_uses_fastest_casadi_encoding, None, True),
 }

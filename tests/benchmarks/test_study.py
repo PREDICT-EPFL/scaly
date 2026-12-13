@@ -15,9 +15,7 @@ def study_args(tmp_path, monkeypatch):
   monkeypatch.setattr(study, "collect", lambda *args: {"fixture": True})
   monkeypatch.setattr(study.gbench, "compiler", lambda: "cc")
   monkeypatch.setattr(study, "report", lambda out: out / "report.md")
-  return SimpleNamespace(
-    out_dir=tmp_path / "out", overwrite=False, repetitions=1, order_seed=0, headline=False, problem=["chain", "race_cars"], only=["sweep"]
-  )
+  return SimpleNamespace(out_dir=tmp_path / "out", overwrite=False, repetitions=1, order_seed=0, headline=False, problem=["chain", "race_cars"])
 
 
 @pytest.mark.parametrize("status", [0, 1])
