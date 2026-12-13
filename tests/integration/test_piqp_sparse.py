@@ -349,17 +349,17 @@ def test_maros_meszaros_follows_piqp(name):
   """Same status, iterations and objective, unless the problem is sensitive to rounding.
 
   A problem is sensitive when PIQP itself reaches another status or iteration count with its full
-  KKT system instead of the condensed one, or with the data jittered far below any tolerance: late
-  in a solve, with ``rho`` and ``delta`` at ``1e-10``, the stopping test reads residuals that carry
-  little more than rounding. DUAL4 stops after 11 iterations in both systems, and after 10 in three
-  of 64 jittered runs. Generated for AVX-512 on Ice Lake, the solver stops there after 10, where
-  the reference's dual residual is still 2.3e-8. On a sensitive problem the generated solver must reach
-  one of PIQP's statuses. A reference that reaches the iteration limit marks the problem sensitive
-  too, and the generated solver must then solve it or reach the limit: on linux-arm64, where GCC
-  fuses multiplies and adds, both systems stall on QBEACONF at 250 iterations, and its full system
-  solves in 17 once that fusion is off. The objectives must agree when both solvers solve.
-  Several problems are linear programs whose optimum is not unique, so the solutions may differ
-  where the objectives agree.
+  KKT system instead of the condensed one, or with the data jittered by 1e-13 to 1e-10, far below
+  the tolerances: late in a solve, with ``rho`` and ``delta`` at ``1e-10``, the stopping test reads
+  residuals that carry little more than rounding. DUAL4 stops after 11 iterations in both systems
+  and after 10 in four of the 64 jittered runs; the generated solver stops after 10 when compiled
+  for AVX-512 on Ice Lake and in Nightly's Clang and zig builds. On a sensitive problem the
+  generated solver must reach one of the statuses PIQP reaches. A reference that reaches the
+  iteration limit marks the problem sensitive too, and the generated solver must then solve it or
+  reach the limit: on linux-arm64, where GCC fuses multiplies and adds, both systems stall on
+  QBEACONF at 250 iterations, and its full system solves in 17 once that fusion is off. The
+  objectives must agree when both solvers solve. Several problems are linear programs whose
+  optimum is not unique, so the solutions may differ where the objectives agree.
   """
   problem = maros_meszaros.load(name)
   ours = solve(problem, Settings(), name=f"piqp_sparse_{name.lower()}")
