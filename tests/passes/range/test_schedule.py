@@ -934,11 +934,30 @@ def test_mapped_compressed_store_range_stays_scalar():
   assert scheduled_call.attrs["range"].attrs["axis_type"] == r.AxisType.LOOP
 
 
+def _strided_sums(proc) -> list:
+  """Loads in an innermost reduction loop that steps them more than one element per trip."""
+  found = []
+
+  def visit(stmt, loop) -> None:
+    if stmt.op == ProgramOp.FOR:
+      innermost = not any(n.op == ProgramOp.FOR for body in stmt.args[1:] for n in walk_program(body))
+      loop = stmt.args[0] if innermost and stmt.args[0].attrs["kind"] == RangeKind.REDUCE else None
+    elif stmt.op == ProgramOp.LOAD and loop is not None:
+      for m in walk_program(stmt):
+        if m.op == ProgramOp.MUL and any(a.op == ProgramOp.VAR and a.attrs["name"] == loop.attrs["name"] for a in m.args):
+          if any(a.op == ProgramOp.CONST_INT and abs(a.attrs["value"]) > 1 for a in m.args):
+            found.append(stmt)
+      return
+    for child in stmt.args:
+      visit(child, loop)
+
+  for stmt in proc.args:
+    visit(stmt, None)
+  return found
+
+
 @pytest.mark.parametrize("form", ["strict", "upper", "norm"])
 def test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled(form, isolated_cache):
-  from scaly.ir.range import AxisType, RangeOp, toposort
-  from scaly.passes.range.schedule import _product
-  from scaly.passes.range.symbolic import stride
   from tests.passes.range.test_rangeify import triangle
 
   n = 40
@@ -951,20 +970,8 @@ def test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled(fo
     # The solver's dual residual takes the norm of this product inside one reduction.
     return y.abs().max() if form == "norm" else y
 
-  stages = {}
-  aot.lower_function(product, vector_width=4, observe_range=stages.__setitem__)
-  order = toposort(stages["schedule"])
-  stores = [s for s in order if s.op == RangeOp.STORE]
-  products = [r for r in order if r.op == RangeOp.REDUCE and _product(r) is not None]
-  assert len(products) == 2
-  for reduction in products:
-    k = reduction.args[2]
-    if all(stride(read.args[1], k) == 1 for read in _product(reduction) or ()):
-      continue
-    # a strided product reduces outside four contiguous output lanes
-    owner = next((s for s in stores if s.args[2] is reduction), None)
-    assert owner is not None and owner.attrs.get("outer_reduction"), "a strided product is summed per output"
-    assert any(r.attrs["axis_type"] == AxisType.VECTOR and stride(owner.args[1], r) == 1 for r in owner.args[3:])
+  # a strided product reduces outside contiguous output lanes, never as a strided sum per output
+  assert not _strided_sums(_lowered(product, vector_width=4))
   P, x = np.random.default_rng(599).normal(size=(2, n, n))[0], np.random.default_rng(600).normal(size=n)
   upper = P if form == "strict" else np.triu(P)
   expected = P @ x + np.triu(P, 1).T @ x if form == "strict" else upper @ x + upper.T @ x - np.diag(upper) * x
