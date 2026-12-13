@@ -14,8 +14,8 @@ from ...ir.program_spec import verify_program
 from ._common import prune_procedures
 from .coalesce_stores import coalesce_stores
 from .hoist_reciprocals import hoist_reciprocals
-from .pack_masks import pack_masks
 from .narrow_tables import narrow_tables
+from .pack_masks import pack_masks
 from .pack_workspace import pack_workspace
 from .prepare_scalar import prepare_scalar_expressions
 
