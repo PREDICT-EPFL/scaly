@@ -33,6 +33,8 @@ def executed(program: ProgramNode) -> Counter[ProgramOp]:
       return int(node.attrs["value"])
     if node.op == ProgramOp.VAR:
       return env[node.attrs["name"]]
+    if node.op == ProgramOp.CAST:
+      return value(node.args[0], env)
     if node.op == ProgramOp.LOAD:
       view = node.args[0]
       return int(tables[view.attrs["buffer"]][value(view.args[0], env)])

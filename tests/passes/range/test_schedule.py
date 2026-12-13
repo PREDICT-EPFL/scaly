@@ -168,9 +168,9 @@ def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):
   initial = {n.attrs["target"]: n for n in walk_program(program) if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
   for block in blocks:
     start, end, step = block.args[0].args
-    assert start.op == ProgramOp.LOAD
+    assert start.op == ProgramOp.CAST and start.args[0].op == ProgramOp.LOAD
     (tail,) = [n for n in reductions if n.args[0].args[0] is end]
-    assert tail.args[0].args[1].op == ProgramOp.LOAD
+    assert tail.args[0].args[1].op == ProgramOp.CAST and tail.args[0].args[1].args[0].op == ProgramOp.LOAD
     assert tail.args[0].args[2] == p.const_int(1)
     updates = [n for n in block.args[1:] if n.op == ProgramOp.ASSIGN and n.dtype.is_floating and not n.attrs.get("declare")]
     names = {n.attrs["target"] for n in updates}

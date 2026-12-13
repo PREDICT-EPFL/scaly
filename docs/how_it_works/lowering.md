@@ -558,6 +558,7 @@ what it computes. They run in the order of `PASS_PIPELINE` in
 | `pack_workspace` | Shares storage between temporaries whose lifetimes do not overlap |
 | `coalesce_stores` | Pairs stores to adjacent `float64` elements, the `prog.store_pair` lines above |
 | `prepare_scalar` | Bounds scalar expression depth in statements that still need scalar scheduling |
+| `narrow_tables` | Stores each constant index table as `uint8_t` or `int32_t` when its entries fit, and converts every entry it reads back to `int64_t` |
 
 Each pass returns a new program, and lowering verifies the result before
 rendering C.
