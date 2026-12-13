@@ -7,12 +7,13 @@ The runnable controllers live in [the closed-loop examples](../examples/closed_l
 ## Layout
 
 - `problems/` contains importable chain-of-masses, race-car NMPC, unbumpercars HCBF filter, and neural-process-MPC formulations.
-- `harness/` contains Google Benchmark wrapper generation, dense-reference checks, sweep mechanics, and provenance capture.
-- `run.py` is the entry point for CI smoke gates and scalability sweeps.
+- `cases.py` defines the inputs and numerical checks for individual generated functions.
+- `harness/` contains the native drivers, dense-reference checks, sweep mechanics, and provenance capture.
+- `run.py` runs individual function measurements, continuous integration smoke gates, and scalability sweeps.
 
 ## Prerequisites
 
-A C++ compiler, `git`, and `cmake`. Google Benchmark does not have to be installed:
+The sweep and its smoke gates use a C++ compiler, `git`, and `cmake`. Google Benchmark does not have to be installed:
 the harness clones the pinned tag in `harness/gbench.py` and builds it into
 `~/.cache/scaly/gbench/<tag>/<compiler>` the first time a cell is compiled on the machine,
 then links that static library by absolute path. Every checkout on the machine shares
@@ -77,6 +78,24 @@ watching it fire. A gate that cannot fail is worse than no gate, because it read
 as coverage. Beware perturbations that are secretly no-ops: scaling an objective
 does not move its argmin, so multiplying a cost by a constant will not disturb a
 trajectory-agreement gate, while biasing one control term will.
+
+## Individual functions
+
+```bash
+uv run benchmarks/run.py function --case sweep:chain:5 --case cholesky:16 \
+  --case piqp:solve:sparse:20 --out benchmarks/results/functions --budget 0.1
+```
+
+Each case runs in a fresh process with an empty Scaly cache. Pass `--cache DIR` to reuse a cache,
+or `--headline --boost off` to check Linux CPU settings for a published run. The harness uses
+Scaly's C compiler on Linux and macOS. It builds the function for each run and checks the compiled
+outputs before timing repeated native calls. PIQP setup, solve, and update are separate cases.
+
+The case's `record.json` describes the inputs and records generation, compilation, and link times,
+the compiler flags, vector width, source and object sizes, and cache entries at startup.
+It also records input and output sizes, scratch workspace, estimated frame size, measured stack
+use, and persistent solver state. `functions.csv` lists the input hash and native call measurements
+for each input set. A provenance file records the command and host settings.
 
 ## Sweeps
 

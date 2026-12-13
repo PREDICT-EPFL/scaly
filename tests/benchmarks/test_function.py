@@ -15,7 +15,7 @@ from benchmarks.harness.sweep import build_kernel, sample_values
 
 @sc.function(sc.arg("x", (3,)), sc.arg("y", (3,)), name="harness_toy")
 def toy(x: sc.Expr, y: sc.Expr) -> sc.Expr:
-  return x * y + sc.sin(x)
+  return x * y + x.sin()
 
 
 X, Y = np.array([0.5, -1.0, 2.0]), np.array([1.5, 0.25, -3.0])

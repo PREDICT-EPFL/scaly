@@ -449,7 +449,6 @@ def test_a_generated_cell_fills_every_code_generation_column(tmp_path: Path) -> 
     compile_timeout=60,
     max_source_mb=0.0,
     benchmark_min_time="0.1s",
-    load_harvested=False,
   )
   assert result["compile_status"] == "skipped_size"
   out = tmp_path / "cells.csv"
