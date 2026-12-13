@@ -30,6 +30,20 @@ Goal: the three Range IR loops behind the dense multistage PIQP slowdown lower t
 4. **Measurement** on la015: current dense solve before and after at N=15 and N=40, setup and update
    separately, identical inputs. State: todo.
 
+## Finishing state
+
+- Main had not moved at 51adeadd. Snapshots are byte-identical, so none were regenerated; the
+  node-ID baseline gained the six new cases.
+- Pruning (task `e826abc8`): no kills. Its REWRITE is done: the schedule test now checks the
+  lowered loops, and it fails on main's scheduler and when bufferize ignores `outer_reduction`.
+- The pre-merge suite is running through `~/.scaly-suite/run`.
+- Timing Pin: the big-picture reviewer (task `90701a8b`, `escalate`) found the Pin was measured on
+  the stage-factored dense multistage solver that the port dropped; today's DENSE factors the full
+  matrix. The maintainer chose a relative Pin: current DENSE vs pre-change main on identical inputs
+  at N=15 and N=40, same status, solutions and iterations, no solve regression above 5%, speedup
+  reported with setup and update apart. The maintainer revises the issue's Pin text.
+- Left: measurement (`benchmark-study`) once the Pin is settled, cross-review, description.
+
 ## Decisions
 
 - Triangular bounds use `Carried(n, trip=True)` ranges with `AxisType.LOOP` as store loops, which
@@ -48,5 +62,5 @@ Goal: the three Range IR loops behind the dense multistage PIQP slowdown lower t
 
 ## Left out
 
-- The timing Pin cannot be met with the current dense backend: it factors the full matrix. Posted on
-  the issue; waiting for the maintainer.
+- The absolute 1.541 ms / 0.347 ms target: it was measured on the stage-factored dense multistage
+  solver, which no longer exists. Owner: no issue (restoring that backend).
