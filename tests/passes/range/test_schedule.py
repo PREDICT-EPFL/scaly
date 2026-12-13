@@ -932,3 +932,38 @@ def test_mapped_compressed_store_range_stays_scalar():
   scheduled = schedule(r.RangeGraph((xs, groups), (out,), (call,)), ScheduleTarget(vector_width=4), names=NameScope())
   (scheduled_call,) = [n for n in r.toposort(scheduled.roots) if n.op == r.RangeOp.CALL]
   assert scheduled_call.attrs["range"].attrs["axis_type"] == r.AxisType.LOOP
+
+
+@pytest.mark.parametrize("form", ["strict", "upper"])
+def test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled(form, isolated_cache):
+  from scaly.ir.range import AxisType, RangeOp, toposort
+  from scaly.passes.range.schedule import _product
+  from scaly.passes.range.symbolic import stride
+  from tests.passes.range.test_rangeify import triangle
+
+  n = 40
+
+  @sc.function(sc.arg("P", (n, n)), sc.arg("x", n), name=f"{form}_product")
+  def product(P, x):
+    if form == "strict":
+      return P @ x + triangle(P, strict=True).T @ x
+    return P @ x + (P.T @ x - sc.diag(P) * x)
+
+  stages = {}
+  aot.lower_function(product, vector_width=4, observe_range=stages.__setitem__)
+  order = toposort(stages["schedule"])
+  stores = [s for s in order if s.op == RangeOp.STORE]
+  products = [r for r in order if r.op == RangeOp.REDUCE and _product(r) is not None]
+  assert len(products) == 2
+  for reduction in products:
+    k = reduction.args[2]
+    if all(stride(read.args[1], k) == 1 for read in _product(reduction)):
+      continue
+    # a strided product reduces outside four contiguous output lanes
+    owner = next((s for s in stores if s.args[2] is reduction), None)
+    assert owner is not None and owner.attrs.get("outer_reduction"), "a strided product is summed per output"
+    assert any(r.attrs["axis_type"] == AxisType.VECTOR and stride(owner.args[1], r) == 1 for r in owner.args[3:])
+  P, x = np.random.default_rng(599).normal(size=(2, n, n))[0], np.random.default_rng(600).normal(size=n)
+  upper = np.triu(P) if form == "upper" else P
+  expected = P @ x + np.triu(P, 1).T @ x if form == "strict" else upper @ x + upper.T @ x - np.diag(upper) * x
+  np.testing.assert_allclose(product(upper, x), expected, rtol=1e-13, atol=1e-13)

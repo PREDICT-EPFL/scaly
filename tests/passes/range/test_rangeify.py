@@ -537,3 +537,68 @@ def test_a_sum_split_by_term_count_leaves_a_maximum_over_the_same_rows_alone() -
   maximum = np.full(8, -np.inf)
   np.maximum.at(maximum, ids, 10 * a)
   np.testing.assert_array_equal(fn(a, 10 * a), np.where(counts == 1, np.bincount(ids, a), maximum))
+
+
+def triangle(P: sc.Expr, *, strict: bool) -> sc.Expr:
+  """``P``'s upper triangle, or its strict part, as ``examples/piqp_scaly/dense/utils.py`` writes it: a scan over the rows comparing column numbers with the row's."""
+  n = P.shape[0]
+  cols = sc.const(np.arange(n, dtype=np.int64), dtype=dtypes.int64)
+
+  @sc.function(
+    sc.arg("i", TensorType((), dtypes.int64)), sc.arg("row", dtype=...), sc.arg("cols", dtype=...), name="strict_upper_row" if strict else "upper_row"
+  )
+  def row(i: sc.Expr, row: sc.Expr, cols: sc.Expr) -> tuple[sc.Expr]:
+    return (sc.where((cols <= i) if strict else (cols < i), 0.0, row),)
+
+  _, (upper,) = sc.scan(row, (), (P, sc.broadcast(cols)), length=n, index=True)
+  return upper
+
+
+def _selects_in_nests(proc: ProgramNode) -> list[ProgramNode]:
+  """The floating-point selects inside two or more nested loops."""
+  found = []
+
+  def visit(stmt: ProgramNode, depth: int) -> None:
+    if stmt.op == ProgramOp.FOR:
+      depth += 1
+    elif depth >= 2:
+      found.extend(n for n in walk_program(stmt) if n.op == ProgramOp.SELECT and n.dtype.is_floating)
+      return
+    for child in stmt.args:
+      visit(child, depth)
+
+  for stmt in proc.args:
+    visit(stmt, 0)
+  return found
+
+
+@needs_cc
+@pytest.mark.parametrize("strict", [False, True], ids=["upper", "strict_upper"])
+def test_an_upper_triangle_copy_loops_over_triangular_bounds(strict: bool) -> None:
+  n = 40
+
+  @sc.function(sc.arg("P", (n, n)), name="strict_upper" if strict else "upper")
+  def fn(P):
+    return triangle(P, strict=strict)
+
+  P = np.random.default_rng(597).normal(size=(n, n))
+  np.testing.assert_array_equal(fn(P), np.triu(P, int(strict)))
+  proc = main_proc(sc.codegen.render_c_module(fn, vector_width=4).program)
+  assert not _selects_in_nests(proc)
+  # a triangular loop starts or stops at an enclosing loop's index
+  assert any(n.op == ProgramOp.VAR for loop in _loops(proc) for bound in loop.args[0].args[:2] for n in walk_program(bound))
+
+
+@needs_cc
+def test_a_diagonal_added_to_a_dense_matrix_leaves_no_select_in_the_nest() -> None:
+  n = 40
+
+  @sc.function(sc.arg("U", (n, n)), sc.arg("reg", n), sc.arg("AtA", (n, n)), sc.arg("delta", ()), name="kkt")
+  def fn(U, reg, AtA, delta):
+    return U.T + sc.diag(reg) + AtA / delta
+
+  rng = np.random.default_rng(598)
+  U, reg, AtA, delta = rng.normal(size=(n, n)), rng.normal(size=n), rng.normal(size=(n, n)), np.array(0.7)
+  np.testing.assert_array_equal(fn(U, reg, AtA, delta), U.T + np.diag(reg) + AtA / delta)
+  proc = main_proc(sc.codegen.render_c_module(fn, vector_width=4).program)
+  assert not _selects_in_nests(proc)
