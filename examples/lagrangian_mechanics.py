@@ -3,7 +3,9 @@
 For a planar chain of ``n`` point masses on massless rods, with angles ``q`` from the vertical, the
 only modelling is the positions of the masses as functions of ``q`` and the Lagrangian
 
-    L(q, qd) = T - V,   T = 1/2 sum_k m_k |dp_k/dt|^2,   V = g sum_k m_k y_k,   dp_k/dt = (dp_k/dq) qd.
+    L(q, qd) = T - V,   T = 1/2 sum_k m_k |dr_k/dt|^2,   V = g sum_k m_k y_k,   dr_k/dt = (dr_k/dq) qd,
+
+with ``r_k = (x_k, y_k)`` the position of mass ``k``.
 
 Everything else is derivatives. The Euler-Lagrange equations
 

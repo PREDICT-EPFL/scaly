@@ -33,31 +33,30 @@ X0 = 5.0 * rng.standard_normal((BATCH, NX))
 
 @sc.function(sc.arg("P", (NX, NX)), sc.arg("p", NX), sc.arg("qd", NX))
 def riccati_step(P: sc.Expr, p: sc.Expr, qd: sc.Expr) -> tuple[sc.Expr, ...]:
-  a, bb = sc.const(A), sc.const(B)
   pb = P @ sc.const(b) + p
-  Qux = bb.T @ P @ a
-  gains, _ = linalg.solve(sc.const(R) + bb.T @ P @ bb, -sc.concat([Qux, (bb.T @ pb)[:, None]], axis=1), assume="pos")
+  Qux = sc.const(B.T) @ P @ sc.const(A)
+  gains, _ = linalg.solve(sc.const(R) + sc.const(B.T) @ P @ sc.const(B), -sc.concat([Qux, (sc.const(B.T) @ pb)[:, None]], axis=1), assume="pos")
   K, k = gains[:, :NX], gains[:, NX]
-  P_prev = a.T @ P @ a + Qux.T @ K
-  return 0.5 * (P_prev + P_prev.T) + sc.diag(qd), a.T @ pb + Qux.T @ k, K, k, P, p
+  P_prev = sc.const(A.T) @ P @ sc.const(A) + Qux.T @ K
+  return 0.5 * (P_prev + P_prev.T) + sc.diag(qd), sc.const(A.T) @ pb + Qux.T @ k, K, k, P
 
 
 def riccati(qd: sc.Expr) -> tuple[sc.Expr, ...]:
-  """Step ``t`` stores ``K_t``, ``k_t`` and the value ``P_{t+1}``, ``p_{t+1}`` it started from."""
+  """Step ``t`` stores the gains ``K_t``, ``k_t`` and the matrix ``P_{t+1}`` it started from."""
   _, stacked = sc.scan(riccati_step, (sc.diag(qd), sc.const(np.zeros(NX))), (sc.broadcast(qd),), length=T - 1, reverse=True)
   return stacked
 
 
 @sc.function(sc.arg("x0", NX), sc.arg("qd", NX), outputs=sc.arg("u0", NU))
 def mpc(x0: sc.Expr, qd: sc.Expr) -> sc.Expr:
-  K, k, _, _ = riccati(qd)
+  K, k, _ = riccati(qd)
   return K[0] @ x0 + k[0]
 
 
 @sc.function(sc.arg("x0", NX), sc.arg("qd", NX))
 def mpc_fwd(x0: sc.Expr, qd: sc.Expr) -> tuple[sc.Expr, tuple[sc.Expr, ...]]:
-  K, k, P, p = riccati(qd)
-  return K[0] @ x0 + k[0], (x0, K, k, P, p)
+  K, k, P = riccati(qd)
+  return K[0] @ x0 + k[0], (x0, K, k, P[0])
 
 
 @sc.function()
@@ -70,8 +69,8 @@ def adjoint_step(x: sc.Expr, dx: sc.Expr, K: sc.Expr, k: sc.Expr) -> tuple[sc.Ex
 @sc.function()
 def mpc_bwd(residuals: tuple[sc.Expr, ...], u_bar: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
   """``x0_bar = K_0' u_bar`` and ``qd_bar = sum_t dx_t * x_t`` over the solution and the adjoint rollout."""
-  x0, K, k, P, _ = residuals
-  du0, _ = linalg.solve(sc.const(R) + sc.const(B.T) @ P[0] @ sc.const(B), -u_bar, assume="pos")
+  x0, K, k, P1 = residuals
+  du0, _ = linalg.solve(sc.const(R) + sc.const(B.T) @ P1 @ sc.const(B), -u_bar, assume="pos")
   x1 = sc.const(A) @ x0 + sc.const(B) @ (K[0] @ x0 + k[0]) + sc.const(b)
   dx1 = sc.const(B) @ du0
   _, (products,) = sc.scan(adjoint_step, (x1, dx1), (K[1:], k[1:]), length=T - 2)
@@ -102,7 +101,7 @@ gradient_implicit = sc.gradient(make_episode(mpc_implicit), "cost", "qd")
 
 
 def mpc_kkt(x0: np.ndarray, qd: np.ndarray) -> np.ndarray:
-  """The first control of the LQ problem solved as one equality-constrained quadratic program."""
+  """The first control of the LQ problem from its Karush-Kuhn-Tucker (KKT) system, an equality-constrained quadratic program."""
   nz, ne = (T - 1) * (NX + NU), (T - 1) * NX  # z = (x_1 .. x_{T-1}, u_0 .. u_{T-2})
   H = np.diag(np.r_[np.tile(qd, T - 1), np.tile(np.diag(R), T - 1)])
   E, e = np.zeros((ne, nz)), np.zeros(ne)
@@ -154,4 +153,4 @@ learned = optimize.minimize(lambda q: (episode(X0, q), gradient_implicit(X0, q))
 print(f"learning qd with L-BFGS-B: episode cost {episode(X0, start):.2f} -> {learned.fun:.2f} in {learned.nfev} evaluations")
 print("learned qd: " + np.array2string(learned.x, precision=3))
 assert learned.fun < 0.97 * episode(X0, start)
-assert learned.fun <= min(episode_numpy(np.full(NX, s)) for s in (0.1, 0.3, 1.0, 3.0, 10.0))
+assert np.abs(learned.x - 1.0).max() < 0.1  # the episode's own weights: |x+|^2 + |u|^2 is the LQR cost with Q = R = I

@@ -105,7 +105,13 @@ assert abs(cost - reference_cost(u_test)) < 1e-12 * cost
 assert abs(np.sum(grad * direction) - fd) < 1e-6 * abs(fd)
 
 zero = np.zeros(STEPS * N_HEATERS)
-fun = lambda flat: (lambda c, g: (float(c), g.ravel()))(*objective(KAPPA, flat.reshape(STEPS, N_HEATERS)))
+
+
+def fun(flat: np.ndarray) -> tuple[float, np.ndarray]:
+  cost, grad = objective(KAPPA, flat.reshape(STEPS, N_HEATERS))
+  return float(cost), grad.ravel()
+
+
 result = optimize.minimize(fun, zero, jac=True, method="L-BFGS-B", bounds=[(0.0, U_MAX)] * zero.size, options={"maxiter": 500, "gtol": 1e-10})
 u = result.x.reshape(STEPS, N_HEATERS)
 t_final = reference_final(KAPPA, u)

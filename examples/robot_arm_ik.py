@@ -15,7 +15,7 @@ Inverse kinematics is damped least squares,
     q <- clip(q + J^T (J J^T + lambda^2 I)^{-1} (p* - p(q)), q_min, q_max),
 
 in a ``while_loop`` that stops when the position error falls below 1e-10 m. One solve is a
-``Function``, and ``sc.vmap`` runs it for a whole batch of targets as one loop in the generated C, as
+``Function``, and ``sc.vmap`` runs it for a whole batch of targets in one call, as
 a planner checking the reachability of many grasps would.
 """
 

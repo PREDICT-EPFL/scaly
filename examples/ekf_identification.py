@@ -34,11 +34,10 @@ NOISE_SHAPE = np.array([[DT**3 / 3, DT**2 / 2], [DT**2 / 2, DT]])  # white accel
 @sc.function(sc.arg("x", 2), sc.arg("u", ()), sc.arg("c", ()), sc.arg("k3", ()), outputs=sc.arg("xnext", 2))
 def rk4(x: sc.Expr, u: sc.Expr, c: sc.Expr, k3: sc.Expr) -> sc.Expr:
   f = lambda s: sc.stack([s[1], -K_LIN * s[0] - k3 * s[0] ** 3 - c * s[1] + u])
-  k1 = f(x)
-  k2 = f(x + 0.5 * DT * k1)
-  k3_ = f(x + 0.5 * DT * k2)
-  k4 = f(x + DT * k3_)
-  return x + DT / 6 * (k1 + 2 * k2 + 2 * k3_ + k4)
+  s1 = f(x)
+  s2 = f(x + 0.5 * DT * s1)
+  s3 = f(x + 0.5 * DT * s2)
+  return x + DT / 6 * (s1 + 2 * s2 + 2 * s3 + f(x + DT * s3))
 
 
 transition_jac = sc.jacobian(rk4, "xnext", "x")
@@ -67,19 +66,22 @@ def likelihood(theta: sc.Expr, y: sc.Expr, u: sc.Expr) -> tuple[sc.Expr, sc.Expr
 value_and_grad = likelihood.factory("nll_and_grad", ["theta", "y", "u"], ["nll", sc.factory.Grad("nll", "theta")])
 
 
+def rk4_numpy(x: np.ndarray, u: float, c: float, k3: float) -> np.ndarray:
+  f = lambda s: np.array([s[1], -K_LIN * s[0] - k3 * s[0] ** 3 - c * s[1] + u])
+  s1 = f(x)
+  s2 = f(x + 0.5 * DT * s1)
+  s3 = f(x + 0.5 * DT * s2)
+  return x + DT / 6 * (s1 + 2 * s2 + 2 * s3 + f(x + DT * s3))
+
+
 def simulate(theta: np.ndarray, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
   """A record from the true system, with the process noise integrated over each step."""
   c, k3, q, r = np.exp(theta)
   rng = np.random.default_rng(seed)
   u = 1.2 * np.cos(0.9 * DT * np.arange(T))
-  f = lambda x, uk: np.array([x[1], -K_LIN * x[0] - k3 * x[0] ** 3 - c * x[1] + uk])
   x, y = np.array([1.0, 0.0]), np.zeros(T)
   for k in range(T):
-    k1 = f(x, u[k])
-    k2 = f(x + 0.5 * DT * k1, u[k])
-    k3_ = f(x + 0.5 * DT * k2, u[k])
-    k4 = f(x + DT * k3_, u[k])
-    x = x + DT / 6 * (k1 + 2 * k2 + 2 * k3_ + k4) + rng.multivariate_normal(np.zeros(2), q * NOISE_SHAPE)
+    x = rk4_numpy(x, u[k], c, k3) + rng.multivariate_normal(np.zeros(2), q * NOISE_SHAPE)
     y[k] = x[0] + np.sqrt(r) * rng.standard_normal()
   return y, u
 
@@ -87,18 +89,10 @@ def simulate(theta: np.ndarray, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
 def nll_numpy(theta: np.ndarray, y: np.ndarray, u: np.ndarray) -> float:
   """The same filter in NumPy, with the transition Jacobian by complex-step differentiation."""
   c, k3, q, r = np.exp(theta)
-  f = lambda x, uk: np.array([x[1], -K_LIN * x[0] - k3 * x[0] ** 3 - c * x[1] + uk])
-
-  def step(x: np.ndarray, uk: float) -> np.ndarray:
-    k1 = f(x, uk)
-    k2 = f(x + 0.5 * DT * k1, uk)
-    k3_ = f(x + 0.5 * DT * k2, uk)
-    return x + DT / 6 * (k1 + 2 * k2 + 2 * k3_ + f(x + DT * k3_, uk))
-
   x, P, total = np.zeros(2), np.eye(2), 0.0
   for yk, uk in zip(y, u, strict=True):
-    F = np.stack([step(x + 1e-30j * e, uk).imag / 1e-30 for e in np.eye(2)], axis=1)
-    x, P = step(x, uk), F @ P @ F.T + q * NOISE_SHAPE
+    F = np.stack([rk4_numpy(x + 1e-30j * e, uk, c, k3).imag / 1e-30 for e in np.eye(2)], axis=1)
+    x, P = rk4_numpy(x, uk, c, k3), F @ P @ F.T + q * NOISE_SHAPE
     s = P[0, 0] + r
     gain = P[:, 0] / s
     total += 0.5 * (np.log(s) + (yk - x[0]) ** 2 / s + np.log(2 * np.pi))

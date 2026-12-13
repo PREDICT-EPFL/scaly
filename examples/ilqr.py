@@ -131,30 +131,28 @@ def improving(xs: sc.Expr, us: sc.Expr, cost: sc.Expr, mu: sc.Expr, change: sc.E
   return (change > TOL) & (mu < 1e10)
 
 
+@sc.function(sc.arg("us", N * NU), sc.arg("x0", NX), sc.arg("goal", NX), outputs=sc.group(sc.arg("cost", ()), sc.arg("xs", (N + 1, NX))))
+def open_loop(us: sc.Expr, x0: sc.Expr, goal: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  """The cost and the states of the controls ``us`` applied from ``x0`` without feedback."""
+  zeros = sc.const(np.zeros((N, NU)))
+  start = sc.concat([x0[None, :], sc.const(np.zeros((N, NX)))])
+  cost, xs, _ = rollout(sc.const(0.0), start, us.reshape((N, NU)), zeros, sc.const(np.zeros((N, NU, NX))), goal)
+  return cost, xs
+
+
 @sc.function(
   sc.arg("x0", NX),
   sc.arg("goal", NX),
   outputs=sc.group(sc.arg("xs", (N + 1, NX)), sc.arg("us", (N, NU)), sc.arg("cost", ()), sc.arg("iterations", sc.TensorType((), sc.dtypes.int64))),
 )
 def ilqr(x0: sc.Expr, goal: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr]:
-  zeros = sc.const(np.zeros((N, NU)))
-  cost, xs, us = rollout(sc.const(0.0), sc.concat([x0[None, :], sc.const(np.zeros((N, NX)))]), zeros, zeros, sc.const(np.zeros((N, NU, NX))), goal)
-  start = (xs, us, cost, sc.const(1e-6), sc.const(np.inf))
+  cost, xs = open_loop(sc.const(np.zeros(N * NU)), x0, goal)
+  start = (xs, sc.const(np.zeros((N, NU))), cost, sc.const(1e-6), sc.const(np.inf))
   (xs, us, cost, _, _), iterations = sc.while_loop(improving, ilqr_iteration, start, max_iter=MAX_ITER, params=(goal,))
   return xs, us, cost, iterations
 
 
-@sc.function(sc.arg("us", N * NU), sc.arg("x0", NX), sc.arg("goal", NX), outputs=sc.arg("cost", ()))
-def shooting_cost(us: sc.Expr, x0: sc.Expr, goal: sc.Expr) -> sc.Expr:
-  """The cost of the controls ``us`` rolled out from ``x0``."""
-  zeros = sc.const(np.zeros((N, NU)))
-  cost, _, _ = rollout(
-    sc.const(1.0), sc.concat([x0[None, :], sc.const(np.zeros((N, NX)))]), zeros, us.reshape((N, NU)), sc.const(np.zeros((N, NU, NX))), goal
-  )
-  return cost
-
-
-shooting_value_and_grad = shooting_cost.factory("shooting", ["us", "x0", "goal"], ["cost", sc.factory.Grad("cost", "us")])
+shooting_value_and_grad = open_loop.factory("shooting", ["us", "x0", "goal"], ["cost", sc.factory.Grad("cost", "us")])
 
 
 def shooting_cost_numpy(us: np.ndarray, x0: np.ndarray, goal: np.ndarray) -> float:

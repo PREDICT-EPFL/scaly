@@ -1,4 +1,4 @@
-"""Tune LQR weights by differentiating through the Riccati recursion and the closed loop.
+"""Tune linear-quadratic regulator (LQR) weights through the Riccati recursion and the closed loop.
 
 A planar quadrotor (position ``x, z``, tilt ``theta`` and their rates, two rotor thrusts) returns to
 hover from four offsets while a gust pushes it sideways. Finite-horizon LQR computes its gains on the
@@ -52,7 +52,7 @@ A_TRUE, B_TRUE = hover_model(0.6, 0.006)
 @sc.function(sc.arg("P", (NX, NX)), sc.arg("w", NX + 1))
 def riccati_step(P: sc.Expr, w: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
   a, b = sc.const(A_NOM), sc.const(B_NOM)
-  K, _ = linalg.solve(sc.diag(w[NX].exp() * sc.const(np.ones(NU))) + b.T @ P @ b, b.T @ P @ a, assume="pos")
+  K, _ = linalg.solve(w[NX].exp() * sc.const(np.eye(NU)) + b.T @ P @ b, b.T @ P @ a, assume="pos")
   P_prev = sc.diag(w[:NX].exp()) + a.T @ P @ (a - b @ K)
   return 0.5 * (P_prev + P_prev.T), K
 

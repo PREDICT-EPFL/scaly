@@ -12,9 +12,11 @@ capped in length, runs as a ``while_loop`` in the generated code, so the whole s
 C function.
 
 At the solution, the Jacobian of the flow in the initial state is the monodromy matrix. Its
-eigenvalues, the Floquet multipliers, are 1 (a shift along the orbit) and a stable one whose product
-with 1 is ``exp(int_0^T mu (1 - x1^2) dt)`` by Liouville's formula, an integral the same scan
-accumulates as a third state. Natural-parameter continuation then traces the period as ``mu`` grows.
+eigenvalues, the Floquet multipliers, are 1 (a shift along the orbit) and a stable one. By Liouville's
+formula their product, hence the stable multiplier itself, is ``exp(int_0^T mu (1 - x1^2) dt)``, an
+integral the same scan accumulates as a third state. Natural-parameter continuation then traces the
+period as ``mu`` grows, reporting the stable multiplier from that integral, since once it falls below
+machine precision relative to 1 the monodromy matrix can no longer resolve it.
 """
 
 import numpy as np

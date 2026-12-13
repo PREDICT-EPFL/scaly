@@ -8,13 +8,13 @@ has the negative log marginal likelihood
 
     NLL(theta) = 1/2 y^T K^{-1} y + sum_i log L_ii + n/2 log(2 pi),   K = L L^T,
 
-in the log-hyperparameters ``theta = (log l, log sf, log sn)``. The function below computes it with the
-generated Cholesky factorization and a triangular solve, and derivative requests differentiate through
-them. The value and gradient, one function, are checked against the textbook formula
-``1/2 tr((K^{-1} - alpha alpha^T) dK/dtheta)`` and drive L-BFGS. The Hessian, a second function, gives
-at the optimum the Laplace approximation of the hyperparameters' posterior.
-A second function predicts the mean ``k_*^T K^{-1} y`` and variance ``k(x_*, x_*) - |L^{-1} k_*|^2``
-on a test grid, the part one would deploy.
+in the log-hyperparameters ``theta = (log l, log sf, log sn)``. ``marginal_likelihood`` computes it with
+the generated Cholesky factorization and a triangular solve, and derivative requests differentiate
+through them. The value and gradient, combined in one function, are checked against the textbook
+formula ``1/2 tr((K^{-1} - alpha alpha^T) dK/dtheta)`` and drive L-BFGS. The Hessian, its own function,
+polishes the L-BFGS solution with three Newton steps and gives at the optimum the Laplace approximation
+of the hyperparameters' posterior. ``predict`` computes the mean ``k_*^T K^{-1} y`` and the variance
+``k(x_*, x_*) - |L^{-1} k_*|^2`` on a test grid, the part one would deploy.
 """
 
 import numpy as np

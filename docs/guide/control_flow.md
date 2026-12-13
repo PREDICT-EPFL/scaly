@@ -65,7 +65,7 @@ sliced inputs. `reverse=True` executes steps in descending order. Step `k` still
 Unused stacked entries are zero. A reverse scan starts at this clamped count minus one. The shapes
 stay fixed at the static `length`, regardless of the value of `trip`.
 
-The standalone [LQR tuning example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/lqr_tuning.py) runs a Riccati recursion with
+The standalone [linear-quadratic regulator (LQR) tuning example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/lqr_tuning.py) runs a Riccati recursion with
 `reverse=True`, so that step `k` stores the gain of time `k`, and a closed loop that reads the step
 number with `index=True`. The [pendulum example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/mppi_pendulum.py) swings up a
 torque-limited pendulum with Model Predictive Path Integral control, mapping a rollout `scan` over
@@ -112,7 +112,7 @@ Several standalone examples put a whole iterative method in one `while_loop`. Th
 [periodic orbit example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/periodic_orbit.py) runs Newton's method on a flow map computed by
 a Runge-Kutta `scan`. The [robot arm example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/robot_arm_ik.py) solves inverse kinematics by
 damped least squares and maps the solver over 500 targets with `vmap`. The
-[iLQR example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/ilqr.py) wraps a backward `scan` and a forward rollout mapped over eight
+[iterative LQR (iLQR) example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/ilqr.py) wraps a backward `scan` and a forward rollout mapped over eight
 step sizes in an outer loop that adapts its regularization.
 
 ## A selected branch
