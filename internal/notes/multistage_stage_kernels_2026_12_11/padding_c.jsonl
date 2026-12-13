@@ -1,2 +1,4 @@
-{"mode": "pad", "setup_bytes": 172164, "solve_bytes": 1174862, "update_bytes": 196873, "total_bytes": 1543899, "seconds": 16.1}
-{"mode": "nopad", "setup_bytes": 172392, "solve_bytes": 1219509, "update_bytes": 197273, "total_bytes": 1589174, "seconds": 17.1}
+{"mode": "pad", "setup_bytes": 172164, "solve_bytes": 1174862, "update_bytes": 196873, "total_bytes": 1543899, "seconds": 16.1, "compiler": "main before #624"}
+{"mode": "nopad", "setup_bytes": 172392, "solve_bytes": 1219509, "update_bytes": 197273, "total_bytes": 1589174, "seconds": 17.1, "compiler": "main before #624"}
+{"mode": "pad", "setup_bytes": 129974, "solve_bytes": 615685, "update_bytes": 152865, "total_bytes": 898524, "seconds": 20.5, "compiler": "b9fd734f"}
+{"mode": "nopad", "setup_bytes": 130202, "solve_bytes": 656750, "update_bytes": 153265, "total_bytes": 940217, "seconds": 24.7, "compiler": "b9fd734f"}

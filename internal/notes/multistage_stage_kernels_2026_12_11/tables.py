@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, "examples")
 
 from scaly.ir.program import ProgramOp, walk_program
-from scaly.passes.range import lower_function_range
+from scaly.passes.range import lower_function
 
 from piqp_scaly import Settings, build_solver
 from piqp_scaly.multistage import SPARSE_MULTISTAGE
@@ -28,5 +28,5 @@ for N in map(int, sys.argv[1:]):
   m = chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=N).matrices
   solver = build_solver(m["P"], m["A"], m["G"], settings=Settings(), backend=SPARSE_MULTISTAGE, name=f"tables_{N}")
   for part in ("setup", "solve", "update"):
-    tables = [len(n.attrs["values"]) for n in walk_program(lower_function_range(getattr(solver, part))) if n.op == ProgramOp.BUFFER and n.attrs.get("index_table")]
+    tables = [len(n.attrs["values"]) for n in walk_program(lower_function(getattr(solver, part))) if n.op == ProgramOp.BUFFER and n.attrs.get("index_table")]
     print(N, part, sorted(tables, reverse=True)[:4])

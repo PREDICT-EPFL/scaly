@@ -236,7 +236,7 @@ def test_multistage_solver_keeps_index_tables_independent_of_the_horizon() -> No
     solver = piqp_scaly.build_solver(
       m["P"], m["A"], m["G"], settings=Settings(eps_abs=1e-6, eps_rel=1e-6), backend=SPARSE_MULTISTAGE, name=f"tables_{horizon}"
     )
-    sizes.append(max(_table_entries(lower_function_range(solver.solve)), default=0))
+    sizes.append(max(_table_entries(lower_function(solver.solve)), default=0))
   assert sizes[0] == sizes[1] == sizes[2]
 
 

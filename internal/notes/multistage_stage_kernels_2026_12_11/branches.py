@@ -24,7 +24,7 @@ if forwarding:
   print(f"forwarding functions: {sum(forwarding.values())} bytes", forwarding)
 copies = collections.defaultdict(list)
 for name, size in sizes.items():
-  copies[re.sub(r"(_\d+)?(_raw)?$", "", re.sub(r"_raw$", "", name))].append(size)
+  copies[re.sub(r"(_\d+)*$", "", re.sub(r"_raw$", "", name))].append(size)
 duplicated = sorted(((sum(v) - max(v), base, len(v)) for base, v in copies.items() if len(v) > 1), reverse=True)
 print(f"copies beyond the first: {sum(d for d, _, _ in duplicated)} bytes")
 for extra, base, count in duplicated[:8]:

@@ -1,4 +1,18 @@
-### branch, main's compiler, oscillating masses N = 20
+### branch, main after #624 and #639 (b9fd734f), oscillating masses N = 20
+C: 720847 bytes
+forwarding functions: 66410 bytes {'first_factorization_yes_44_2_raw': 22800, 'numerics_yes_47_2_raw': 18423, 'returned_yes_48_2_raw': 25187}
+copies beyond the first: 67009 bytes
+     40833 solve_check_finite x3
+     26176 solve_refine x3
+
+### port, main after #624 and #639 (b9fd734f), oscillating masses N = 20
+C: 1163847 bytes
+forwarding functions: 68018 bytes {'first_factorization_yes_5_2_raw': 23258, 'numerics_yes_8_2_raw': 18506, 'returned_yes_9_2_raw': 26254}
+copies beyond the first: 204803 bytes
+    163762 solve_refine x3
+     41041 solve_check_finite x3
+
+### branch, main before #624, oscillating masses N = 20
 C: 1176170 bytes
 forwarding functions: 106277 bytes {'first_factorization_yes_44_raw': 35433, 'numerics_yes_47_raw': 35422, 'returned_yes_48_raw': 35422}
 copies beyond the first: 56823 bytes
@@ -9,7 +23,7 @@ copies beyond the first: 56823 bytes
       3110 not_refined x3
       2899 not_factorized x2
 
-### port, main's compiler, oscillating masses N = 20
+### port, main before #624, oscillating masses N = 20
 C: 2630638 bytes
 forwarding functions: 466791 bytes {'first_factorization_yes_5_raw': 393777, 'numerics_yes_8_raw': 36507, 'returned_yes_9_raw': 36507}
 copies beyond the first: 349722 bytes

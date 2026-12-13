@@ -1,6 +1,6 @@
 """The largest functions of the generated C of the multistage PIQP solver's ``solve`` on the oscillating masses.
 
-    uv run internal/notes/multistage_stage_kernels_2026_12_11/functions.py N [--range] [--save FILE]
+    uv run internal/notes/multistage_stage_kernels_2026_12_11/functions.py N [--save FILE]
 """
 
 import re
@@ -8,13 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "examples"))
-import scaly.codegen.aot as aot  # noqa: E402
 from scaly.codegen.aot import render_c_source  # noqa: E402
-
-if "--range" in sys.argv:
-  import scaly.passes.range as range_ir
-
-  aot.lower_function = lambda fun, *, lanes=1, **kw: range_ir.lower_function_range(fun, vector_width=lanes, **kw)
 
 from piqp_scaly import Settings, build_solver  # noqa: E402
 from piqp_scaly.benchmark_problems import oscillating_masses  # noqa: E402
