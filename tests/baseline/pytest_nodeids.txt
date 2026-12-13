@@ -2747,6 +2747,7 @@ tests/codegen/test_frame_budget.py::test_invalid_frame_budget[-1]
 tests/codegen/test_frame_budget.py::test_invalid_frame_budget[1.5]
 tests/codegen/test_frame_budget.py::test_invalid_frame_budget[True]
 tests/codegen/test_frame_budget.py::test_zero_frame_budget_spills_bool_mask_with_float32_leaves
+tests/codegen/test_integer_arithmetic.py::test_cast_of_gathered_constant_integers_keeps_wrapping
 tests/codegen/test_integer_arithmetic.py::test_constant_integer_data_keeps_wrapping_in_scheduled_assignments
 tests/codegen/test_integer_arithmetic.py::test_hoisted_sparse_indices_keep_float64_c_spelling[c]
 tests/codegen/test_integer_arithmetic.py::test_hoisted_sparse_indices_keep_float64_c_spelling[gnu]
@@ -5675,6 +5676,7 @@ tests/passes/test_hoist_reciprocals.py::test_shared_reciprocal_precedes_loop
 tests/passes/test_hoist_reciprocals.py::test_transitive_definitions_and_index_offsets_are_resolved
 tests/passes/test_hoist_reciprocals.py::test_transitive_loop_varying_definition_is_not_invariant
 tests/passes/test_narrow_tables.py::test_gather_beyond_16_bit_positions_matches_numpy
+tests/passes/test_narrow_tables.py::test_table_passed_to_a_call_keeps_its_dtype
 tests/passes/test_pack_masks.py::test_empty_reverse_matches_numpy
 tests/passes/test_pack_masks.py::test_masks_with_the_same_lane_bits_share_one_bit_vector
 tests/passes/test_pack_masks.py::test_packed_mask_products_match_ieee_for_nonfinite_and_negative_values[1]

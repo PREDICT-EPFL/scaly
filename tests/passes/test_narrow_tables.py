@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 
 import scaly as sc
+from scaly.function.concrete import ConcreteFunction
+from scaly.ir.expr import Expr
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import dtypes
 from scaly.passes.range import lower_function
@@ -30,3 +32,16 @@ def test_gather_beyond_16_bit_positions_matches_numpy() -> None:
   assert loads and loads <= widened
   x = rng.standard_normal(70_000)
   np.testing.assert_array_equal(np.asarray(fn(x)), 2.0 * x[positions])
+
+
+@needs_cc
+def test_table_passed_to_a_call_keeps_its_dtype() -> None:
+  table = np.array([3, 1, 2, 0, 5, 7, 6, 4, 9, 8, 11, 10, 12, 15, 14, 13, 16, 19, 18, 17])
+  x, z, w = Expr.sym("x", (20,)), Expr.sym("z", (20,), dtype="int64"), Expr.sym("w", (20,))
+  child = ConcreteFunction._from_exprs("typed_child", [z, w], [(sc.gather(w, z) * z.cast("float64")).sin()], ["z", "w"], ["y"])
+  fn = ConcreteFunction._from_exprs("typed_parent", [x], [child(Expr.const(table), x) + sc.gather(x, Expr.const(table))], ["x"], ["y"])
+  prog = lower_function(fn)
+  called = {a.attrs["buffer"] if a.op == ProgramOp.VIEW else a.attrs["name"] for n in walk_program(prog) if n.op == ProgramOp.CALL for a in n.args}
+  assert any(t.dtype == dtypes.int64 for name, t in _tables(prog).items() if name in called)
+  x_value = np.linspace(-1.0, 1.0, 20)
+  np.testing.assert_allclose(np.asarray(fn(x_value)), np.sin(x_value[table] * table) + x_value[table], rtol=1e-15)

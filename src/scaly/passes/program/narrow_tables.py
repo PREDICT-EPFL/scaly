@@ -1,4 +1,7 @@
-"""Store constant index tables at the narrowest width that holds their entries."""
+"""Store constant index tables at the narrowest width that holds their entries.
+
+Runs after ``pack_masks``, which recognises the index tables it packs by their ``int64`` loads.
+"""
 
 from __future__ import annotations
 
@@ -30,11 +33,7 @@ def _narrow(proc: ProgramNode) -> ProgramNode:
   storage = {
     n.attrs["name"]: dtype
     for n in walk_program(proc)
-    if n.op == ProgramOp.BUFFER
-    and n.attrs.get("index_table")
-    and n.attrs["values"]
-    and n.attrs["name"] not in called
-    and (dtype := _storage(n.attrs["values"])) != n.dtype
+    if n.op == ProgramOp.BUFFER and n.attrs.get("index_table") and n.attrs["name"] not in called and (dtype := _storage(n.attrs["values"])) != n.dtype
   }
   if not storage:
     return proc
