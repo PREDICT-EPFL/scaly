@@ -130,7 +130,7 @@ if __name__ == "__main__":
     speed = np.abs(states[-final_second:, 1])
     print(f"seed {seed}: over the final second |theta| <= {angle.max():.3f} rad, |omega| <= {speed.max():.3f} rad/s")
     assert mismatch < 1e-9, f"generated update differs from NumPy by {mismatch:.1e}"
-    assert np.abs(torques).max() <= U_MAX
+    assert np.abs(torques).max() <= U_MAX * (1 + 1e-12), "a weighted average of clipped torques exceeds the limit"
     assert angle.max() < 0.1 and speed.max() < 0.5, "the pendulum is not held upright"
     if seed == 0 and args.record is not None:
       record_episode(args.record, states, torques)
