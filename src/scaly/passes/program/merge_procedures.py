@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
 from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ._common import rebuild_program
@@ -43,6 +45,11 @@ def _canonical(proc: ProgramNode) -> ProgramNode:
   return ProgramNode(ProgramOp.PROC, body.args, {**body.attrs, "name": ""}, dtype=body.dtype)
 
 
+def _shape(proc: ProgramNode) -> tuple[object, ...]:
+  """What two equal procedures share whatever their names and callees: how many parameters and statements, and the parameter types."""
+  return (len(proc.args), *((a.dtype, a.attrs["shape"]) for a in proc.args[: int(proc.attrs["param_count"])]))
+
+
 def merge_procedures(prog: ProgramNode) -> ProgramNode:
   """Call one definition of each set of procedures whose bodies, parameters and attributes agree up to local names.
 
@@ -57,6 +64,7 @@ def merge_procedures(prog: ProgramNode) -> ProgramNode:
   target: dict[str, str] = {}
   done: dict[str, ProgramNode] = {}
   first: dict[ProgramNode, str] = {}
+  shapes = Counter(map(_shape, procs))
 
   def redirect(n: ProgramNode) -> ProgramNode:
     if n.attrs["callee"] not in target:
@@ -74,6 +82,8 @@ def merge_procedures(prog: ProgramNode) -> ProgramNode:
       visit(callee)
     proc = rewrite(table[name], calls, rebuild=rebuild_program, fixpoint=False) if callees & target.keys() else table[name]
     done[name] = proc
+    if shapes[_shape(proc)] < 2:
+      return
     key = _canonical(proc)
     if key in first and name not in exported:
       target[name] = first[key]
