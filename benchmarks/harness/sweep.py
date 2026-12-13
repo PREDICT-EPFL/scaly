@@ -24,7 +24,7 @@ from scaly.codegen.aot import render_c_module
 from scaly.ir.expr import is_map, topo
 from scaly.ir.program import walk_program, ProgramNode, ProgramOp
 from scaly.solvers.graph import solver_descriptor
-from benchmarks.harness import ROOT, RESULTS, constant_tables, gbench, object_bytes, object_constant_symbols, vector_libm
+from benchmarks.harness import ROOT, constant_tables, gbench, object_bytes, object_constant_symbols, vector_libm
 from benchmarks.harness.correctness import check_dense_reference, write_samples
 from benchmarks.harness.provenance import collect, write, require_headline_settings
 from benchmarks.problems import chain, npmpc, race_cars
@@ -338,35 +338,39 @@ def _module_info(
   layout: str = "full",
   **extra,
 ) -> dict:
-  source_path = Path(module.source_name)
-  dispatch_trip_count, dispatch_workspace, dispatch_arithmetic = _dispatch_metrics(module.fun, module.program)
-  return {
+  info = {
     "name": name,
     "backend": backend,
     "layout": layout,
-    "source": source_path,
-    "header": module.header_name,
     "inputs": inputs,
     "nnz": sparsity.nnz,
     "n_rows": shape[0],
     "n_cols": shape[1],
     "rows": tuple(int(x) for x in sparsity.rows),
     "cols": tuple(int(x) for x in sparsity.cols),
-    "w_size": extra.pop("w_size"),
-    "iw_size": extra.pop("iw_size", 0),
-    "source_bytes": len(module.source.encode()),
-    "source_lines": module.source.count("\n") + 1,
-    "arg_size": len(module.fun.inputs),
-    "res_size": len(module.fun.outputs),
-    "dispatch_trip_count": dispatch_trip_count,
-    "dispatch_workspace": dispatch_workspace,
-    "dispatch_arithmetic": dispatch_arithmetic,
     "coloring_width": coloring_width,
     "build_ms": build_ms,
-    "render_ms": render_ms,
     "benchmark": benchmark,
     **extra,
   }
+  if module is None:
+    return info
+  dispatch_trip_count, dispatch_workspace, dispatch_arithmetic = _dispatch_metrics(module.fun, module.program)
+  info.update(
+    source=Path(module.source_name),
+    header=module.header_name,
+    source_bytes=len(module.source.encode()),
+    source_lines=module.source.count("\n") + 1,
+    w_size=info.get("w_size", module.workspace_size // 8),
+    iw_size=info.get("iw_size", 0),
+    arg_size=len(module.fun.inputs),
+    res_size=len(module.fun.outputs),
+    dispatch_trip_count=dispatch_trip_count,
+    dispatch_workspace=dispatch_workspace,
+    dispatch_arithmetic=dispatch_arithmetic,
+    render_ms=render_ms,
+  )
+  return info
 
 
 def _render_scaly(fun: sc.Function | ConcreteFunction, name: str, out_dir: Path):
@@ -488,7 +492,7 @@ def _npmpc_repeated_pieces(horizon: int, decoder, stage_sym, *, mapped: bool):
   return {**pieces, "h_eq": ca.reshape(rows, npmpc.NX * horizon, 1)}
 
 
-def _race_cars_scaly(workload: str, size: int, out_dir: Path) -> dict:
+def _race_cars_scaly(workload: str, size: int, out_dir: Path | None) -> dict:
   from benchmarks.problems.race_cars.closed_loop import EpisodeConfig, _race_car_nlp
 
   kind = _kernel_kind(workload)
@@ -496,7 +500,7 @@ def _race_cars_scaly(workload: str, size: int, out_dir: Path) -> dict:
   kernel, sparsity, coloring_width = _descriptor_kernel(_race_car_nlp(EpisodeConfig(horizon=size)), kind)
   name = kernel.name
   build_ms = (time.perf_counter() - started) * 1000
-  module, render_ms = _render_scaly(kernel, name, out_dir)
+  module, render_ms = _render_scaly(kernel, name, out_dir) if out_dir is not None else (None, 0.0)
   inputs = _scaly_inputs(kernel)
   benchmark = f"BM_ScalyRaceCar{'ConstraintJac' if kind == 'jac' else 'LagHess'}N{size}"
   return _module_info(
@@ -511,12 +515,11 @@ def _race_cars_scaly(workload: str, size: int, out_dir: Path) -> dict:
     benchmark,
     coloring_width=coloring_width,
     layout="lower" if _kernel_kind(workload) == "hess" else "full",
-    w_size=module.workspace_size // 8,
     callable=kernel,
   )
 
 
-def _chain_scaly(workload: str, size: int, out_dir: Path) -> dict:
+def _chain_scaly(workload: str, size: int, out_dir: Path | None) -> dict:
   horizon = chain.HORIZON
   kind = _kernel_kind(workload)
   benchmark = f"BM_ScalyChain{'EqJac' if kind == 'jac' else 'LagHess'}M{size}"
@@ -525,7 +528,7 @@ def _chain_scaly(workload: str, size: int, out_dir: Path) -> dict:
   inputs = _scaly_inputs(kernel)
   name = kernel.name
   build_ms = (time.perf_counter() - started) * 1000
-  module, render_ms = _render_scaly(kernel, name, out_dir)
+  module, render_ms = _render_scaly(kernel, name, out_dir) if out_dir is not None else (None, 0.0)
   return _module_info(
     name,
     "scaly",
@@ -538,12 +541,11 @@ def _chain_scaly(workload: str, size: int, out_dir: Path) -> dict:
     benchmark,
     coloring_width=coloring_width,
     layout="lower" if _kernel_kind(workload) == "hess" else "full",
-    w_size=module.workspace_size // 8,
     callable=kernel,
   )
 
 
-def _unbumpercars_scaly(size: int, out_dir: Path) -> dict:
+def _unbumpercars_scaly(size: int, out_dir: Path | None) -> dict:
   from benchmarks.problems.unbumpercars.common import ClosedLoopConfig, FilterConfig
   from benchmarks.problems.unbumpercars.filters import build_scaly_nlp
 
@@ -553,7 +555,7 @@ def _unbumpercars_scaly(size: int, out_dir: Path) -> dict:
   kernel, sparsity, coloring_width = _descriptor_kernel(solver, "hess")
   name = kernel.name
   build_ms = (time.perf_counter() - started) * 1000
-  module, render_ms = _render_scaly(kernel, name, out_dir)
+  module, render_ms = _render_scaly(kernel, name, out_dir) if out_dir is not None else (None, 0.0)
   return _module_info(
     name,
     "scaly",
@@ -566,7 +568,6 @@ def _unbumpercars_scaly(size: int, out_dir: Path) -> dict:
     f"BM_ScalyUnbumpercarsLagHessC{size}",
     coloring_width=coloring_width,
     layout="lower",
-    w_size=module.workspace_size // 8,
     callable=kernel,
   )
 
@@ -589,7 +590,7 @@ def _npmpc_cell(workload: str, size: int) -> tuple[int, npmpc.Decoder, np.ndarra
   return npmpc.HORIZON, decoder, npmpc.random_decoder_weights(decoder), None
 
 
-def _npmpc_scaly(workload: str, size: int, out_dir: Path) -> dict:
+def _npmpc_scaly(workload: str, size: int, out_dir: Path | None) -> dict:
   horizon, decoder, _, _ = _npmpc_cell(workload, size)
   axis = CELL_AXES[workload]
   started = time.perf_counter()
@@ -602,7 +603,7 @@ def _npmpc_scaly(workload: str, size: int, out_dir: Path) -> dict:
     benchmark = f"BM_ScalyNpmpcConstraintJac{axis}{size}"
   inputs = _scaly_inputs(built)
   build_ms = (time.perf_counter() - started) * 1000
-  module, render_ms = _render_scaly(built, name, out_dir)
+  module, render_ms = _render_scaly(built, name, out_dir) if out_dir is not None else (None, 0.0)
   return _module_info(
     name,
     "scaly",
@@ -615,7 +616,6 @@ def _npmpc_scaly(workload: str, size: int, out_dir: Path) -> dict:
     benchmark,
     coloring_width=coloring_width,
     layout="lower" if _kernel_kind(workload) == "hess" else "full",
-    w_size=module.workspace_size // 8,
     callable=built,
   )
 
@@ -740,7 +740,8 @@ def _casadi(workload: str, size: int, backend: str, out_dir: Path, *, transform:
   }
 
 
-def build_kernel(workload: str, size: int, backend: str, out_dir: Path, *, casadi_transform: bool = True) -> dict:
+def build_kernel(workload: str, size: int, backend: str, out_dir: Path | None, *, casadi_transform: bool = True) -> dict:
+  """Build a sweep kernel. A Scaly caller can pass no output directory to defer rendering."""
   if backend == "scaly":
     if workload in NPMPC_WORKLOADS:
       return _npmpc_scaly(workload, size, out_dir)
@@ -749,29 +750,12 @@ def build_kernel(workload: str, size: int, backend: str, out_dir: Path, *, casad
     if workload in ("race_cars", "race_cars_jac"):
       return _race_cars_scaly(workload, size, out_dir)
     return _unbumpercars_scaly(size, out_dir)
+  if out_dir is None:
+    raise ValueError("CasADi kernel generation requires an output directory")
   return _casadi(workload, size, backend, out_dir, transform=casadi_transform)
 
 
-def _harvested_inputs(workload: str, size: int) -> dict[str, np.ndarray] | None:
-  canonical = {
-    ("chain", 5): RESULTS / "closed-loop" / "chain" / "ipopt+scaly",
-    ("chain_jac", 5): RESULTS / "closed-loop" / "chain" / "ipopt+scaly",
-    ("race_cars", 50): RESULTS / "closed-loop" / "race_cars" / "ipopt+scaly",
-    ("race_cars_jac", 50): RESULTS / "closed-loop" / "race_cars" / "ipopt+scaly",
-    ("unbumpercars", 8): RESULTS / "closed-loop" / "unbumpercars" / "ipopt+scaly",
-    ("npmpc", npmpc.HORIZON): RESULTS / "closed-loop" / "npmpc" / "ipopt+scaly",
-    ("npmpc_jac", npmpc.HORIZON): RESULTS / "closed-loop" / "npmpc" / "ipopt+scaly",
-  }.get((workload, size))
-  if canonical is None:
-    return None
-  path = canonical / "representative_fe_inputs.npz"
-  if not path.exists():
-    return None
-  with np.load(path) as data:
-    return {name: np.asarray(data[name], dtype=np.float64) for name in data.files}
-
-
-def _unbumpercars_hessian_inputs(size: int, harvested: dict[str, np.ndarray] | None) -> tuple[dict[str, np.ndarray], np.ndarray]:
+def _unbumpercars_hessian_inputs(size: int, pieces: dict[str, np.ndarray] | None) -> tuple[dict[str, np.ndarray], np.ndarray]:
   from benchmarks.problems.unbumpercars.common import (
     NCTRL,
     NSTATE,
@@ -785,7 +769,7 @@ def _unbumpercars_hessian_inputs(size: int, harvested: dict[str, np.ndarray] | N
   from benchmarks.problems.unbumpercars.filters import CasadiDTCBFSafetyFilter
 
   cfg, filt_cfg, weights = ClosedLoopConfig(ncars=size), FilterConfig(model="dt"), load_dt_mlp_weights()
-  if harvested is None:
+  if pieces is None:
     bar_x = sample_initial_states(cfg, collision_free=False).reshape(-1)
     u_des = np.tile([cfg.nominal_speed, 0.0], size)
     pieces = {
@@ -798,8 +782,6 @@ def _unbumpercars_hessian_inputs(size: int, harvested: dict[str, np.ndarray] | N
       "physics": cfg.physics.array(),
       "dt": np.array([cfg.dt]),
     }
-  else:
-    pieces = harvested
   expected_shapes = {
     "z": (NCTRL * size + cfg.n_slack,),
     "lam_f": (),
@@ -813,12 +795,12 @@ def _unbumpercars_hessian_inputs(size: int, harvested: dict[str, np.ndarray] | N
   missing = sorted(set(expected_shapes) - set(pieces))
   extra = sorted(set(pieces) - set(expected_shapes))
   if missing or extra:
-    raise ValueError(f"harvested unbumpercars fields do not match C={size}: missing={missing}, extra={extra}")
+    raise ValueError(f"sampled unbumpercars fields do not match C={size}: missing={missing}, extra={extra}")
   for name, shape in expected_shapes.items():
     if pieces[name].shape != shape:
-      raise ValueError(f"harvested unbumpercars field {name!r} does not match C={size}: {pieces[name].shape}, expected {shape}")
+      raise ValueError(f"sampled unbumpercars field {name!r} does not match C={size}: {pieces[name].shape}, expected {shape}")
     if not np.all(np.isfinite(pieces[name])):
-      raise ValueError(f"harvested unbumpercars field {name!r} contains non-finite values")
+      raise ValueError(f"sampled unbumpercars field {name!r} contains non-finite values")
   p = np.concatenate([pieces[name] for name in ("bar_x", "u_des", "pw", "physics", "dt")])
   reference = CasadiDTCBFSafetyFilter(cfg, filt_cfg, weights, _build_solver=False)
   assert reference.hess_fn is not None
@@ -826,25 +808,14 @@ def _unbumpercars_hessian_inputs(size: int, harvested: dict[str, np.ndarray] | N
   return pieces, expected
 
 
-def _samples(
-  workload: str,
-  size: int,
-  info: dict,
-  out_dir: Path,
-  harvested: dict[str, np.ndarray] | None = None,
-  *,
-  load_harvested: bool = True,
-):
-  harvested = _harvested_inputs(workload, size) if harvested is None and load_harvested else harvested
+def sample_values(
+  workload: str, size: int, info: dict, *, unbumpercars_inputs: dict[str, np.ndarray] | None = None
+) -> tuple[dict[str, np.ndarray], np.ndarray]:
+  """Return the ordered inputs and dense reference used by a sweep cell."""
   kind = _kernel_kind(workload)
   if workload in ("chain", "chain_jac"):
     horizon = chain.HORIZON
-    if harvested is None:
-      zv, pv = chain.sample_inputs(size, horizon)
-    else:
-      zv, pv = harvested["z"], harvested["p"]
-    if zv.shape != (chain.n_dec(size, horizon),) or pv.shape != (chain.n_param(size),):
-      raise ValueError(f"harvested chain input shapes do not match M={size}, N={horizon}: {zv.shape}, {pv.shape}")
+    zv, pv = chain.sample_inputs(size, horizon)
     if kind == "jac":
       expected = chain.chain_eq_jac_dense_reference(size, horizon, zv, pv).reshape(-1)
       values = {"z": zv, "p": pv}
@@ -853,14 +824,9 @@ def _samples(
       expected = chain.chain_lag_hess_dense_reference(size, horizon, zv, pv, 1.0, lam_g).reshape(-1)
       values = {"z": zv, "lam_f": np.array(1.0), "lam_g": lam_g, "p": pv}
   elif workload in ("race_cars", "race_cars_jac"):
-    if harvested is None:
-      rng = np.random.default_rng(7)
-      zv = rng.normal(scale=0.4, size=race_cars.NZ * (size + 1))
-      pv = np.concatenate([rng.normal(scale=0.4, size=race_cars.NX * (size + 1)), race_cars.RaceCarParams().array()])
-    else:
-      zv, pv = harvested["z"], harvested["p"]
-    if zv.shape != (race_cars.NZ * (size + 1),) or pv.shape != (race_cars.n_param(size),):
-      raise ValueError(f"harvested race_cars input shapes do not match N={size}: {zv.shape}, {pv.shape}")
+    rng = np.random.default_rng(7)
+    zv = rng.normal(scale=0.4, size=race_cars.NZ * (size + 1))
+    pv = np.concatenate([rng.normal(scale=0.4, size=race_cars.NX * (size + 1)), race_cars.RaceCarParams().array()])
     if kind == "jac":
       expected = race_cars.race_car_constraint_jac_dense_reference(size, zv, pv).reshape(-1)
       values = {"z": zv, "p": pv}
@@ -872,14 +838,9 @@ def _samples(
       values = {"z": zv, "lam_f": np.array(1.0), "lam_g": lam_g, "p": pv}
   elif workload in NPMPC_WORKLOADS:
     horizon, decoder, weights, terminal = _npmpc_cell(workload, size)
-    if harvested is None:
-      zv, pw = npmpc.sample_inputs(horizon, decoder, weights)
-      terminal = np.diag(npmpc.CostWeights().x_end) if terminal is None else terminal
-      pv = npmpc.pack_nlp_params(decoder, zv[: npmpc.NX], pw, terminal)
-    else:
-      zv, pv = harvested["z"], harvested["p"]
-    if zv.shape != (npmpc.n_dec(horizon),) or pv.shape != (npmpc.n_param(decoder),):
-      raise ValueError(f"harvested npmpc input shapes do not match {CELL_AXES[workload]}={size}: {zv.shape}, {pv.shape}")
+    zv, pw = npmpc.sample_inputs(horizon, decoder, weights)
+    terminal = np.diag(npmpc.CostWeights().x_end) if terminal is None else terminal
+    pv = npmpc.pack_nlp_params(decoder, zv[: npmpc.NX], pw, terminal)
     if kind == "hess":
       lam_g = _mixed_sign_multipliers(sum(npmpc.constraint_counts(horizon)))
       expected = npmpc.npmpc_lag_hess_dense_reference(horizon, zv, pv, 1.0, lam_g, decoder).reshape(-1)
@@ -888,7 +849,7 @@ def _samples(
       expected = npmpc.npmpc_constraint_jac_dense_reference(horizon, zv, pv, decoder)
       values = {"z": zv, "p": pv}
   else:
-    pieces, expected = _unbumpercars_hessian_inputs(size, harvested)
+    pieces, expected = _unbumpercars_hessian_inputs(size, unbumpercars_inputs)
     values = (
       pieces
       if info["backend"] == "scaly"
@@ -909,7 +870,7 @@ def _samples(
 
   # CasADi's nlpsol oracle names are the ABI: x, p, lam_f, lam_g. Scaly keeps its own named
   # parameter inputs, so the x/z alias is resolved only at this boundary.
-  sample_values = {name: sample_value(name) for name, _ in info["inputs"]}
+  inputs = {name: sample_value(name) for name, _ in info["inputs"]}
   # The benchmark binary compares the timed kernel's values with the reference. Before compiling,
   # check only the declared pattern against the reference, which needs no kernel evaluation.
   rows, cols = np.asarray(info["rows"], dtype=np.int64), np.asarray(info["cols"], dtype=np.int64)
@@ -922,15 +883,20 @@ def _samples(
     label=info["backend"],
     layout=str(info.get("layout", "full")),
   )
-  return write_samples(out_dir, sample_values, expected)
+  return inputs, expected
 
 
-def _prepare_windows_cell(workload, size, backend, out_dir, casadi_transform, max_source_mb, load_harvested):
+def _samples(workload: str, size: int, info: dict, out_dir: Path, unbumpercars_inputs: dict[str, np.ndarray] | None = None):
+  inputs, expected = sample_values(workload, size, info, unbumpercars_inputs=unbumpercars_inputs)
+  return write_samples(out_dir, inputs, expected)
+
+
+def _prepare_windows_cell(workload, size, backend, out_dir, casadi_transform, max_source_mb):
   info = build_kernel(workload, size, backend, out_dir, casadi_transform=casadi_transform)
   input_paths, expected_path, error = None, None, None
   if info["source_bytes"] <= max_source_mb * 1024 * 1024:
     try:
-      input_paths, expected_path = _samples(workload, size, info, out_dir, load_harvested=load_harvested)
+      input_paths, expected_path = _samples(workload, size, info, out_dir)
     except Exception as exc:
       error = str(exc)
   # The numerical gate runs beside the unpicklable symbolic function, before crossing the process boundary.
@@ -950,7 +916,6 @@ def run_cell(
   compile_timeout: float,
   max_source_mb: float,
   benchmark_min_time: str,
-  load_harvested: bool = True,
   casadi_transform: bool = True,
 ) -> tuple[dict[str, object], dict | None]:
   if out_dir.exists():
@@ -960,7 +925,7 @@ def run_cell(
   try:
     if sys.platform == "win32":
       info, input_paths, expected_path, sample_error = generate_with_deadline(
-        _prepare_windows_cell, (workload, size, backend, out_dir, casadi_transform, max_source_mb, load_harvested), {}, codegen_timeout
+        _prepare_windows_cell, (workload, size, backend, out_dir, casadi_transform, max_source_mb), {}, codegen_timeout
       )
     else:
       with codegen_deadline(codegen_timeout):
@@ -1001,7 +966,7 @@ def run_cell(
     if sample_error is not None:
       raise RuntimeError(sample_error)
     if sys.platform != "win32":
-      input_paths, expected_path = _samples(workload, size, info, out_dir, load_harvested=load_harvested)
+      input_paths, expected_path = _samples(workload, size, info, out_dir)
   except Exception as e:
     return row(**base, compile_status="not_run", runtime_status="correctness_fail", note=str(e)), info
   gbench.write_cpp(info, out_dir, input_paths, expected_path)

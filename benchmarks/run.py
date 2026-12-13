@@ -37,6 +37,7 @@ from benchmarks.harness import (
   solver_oracle_name,
 )
 from benchmarks.harness.closed_loop import run as run_closed_loop
+from benchmarks.harness import function
 from benchmarks.harness.recording import layout_path
 from benchmarks.harness.provenance import collect, write, require_headline_settings
 from benchmarks.harness.report import report
@@ -239,7 +240,6 @@ def _benchmark_smoke(full: bool) -> None:
         compile_timeout=180,
         max_source_mb=50,
         benchmark_min_time="0.01s",
-        load_harvested=False,
       )
       runtime = f", runtime_ns={result['runtime_ns']}" if result["runtime_ns"] else ""
       print(
@@ -320,6 +320,13 @@ def smoke(args) -> bool:
 def main() -> None:
   parser = argparse.ArgumentParser(description="Scaly correctness-gated benchmark harness")
   subparsers = parser.add_subparsers(dest="command", required=True)
+  function_parser = subparsers.add_parser("function", help="build, check and time individual generated Functions")
+  function_parser.add_argument("--case", action="append", required=True, metavar="SPEC")
+  function_parser.add_argument("--out", type=Path, required=True)
+  function_parser.add_argument("--budget", type=float, default=function.DEFAULT_BUDGET, help="seconds of timing per input set")
+  function_parser.add_argument("--cache", type=Path, help="reuse a Scaly cache directory across cases")
+  function_parser.add_argument("--headline", action="store_true", help="require performance governor and explicit boost setting")
+  function_parser.add_argument("--boost", choices=("on", "off"), help="required CPU boost state for a headline run")
   sweep_parser = subparsers.add_parser("sweep", help="run the scalability cell grid")
   sweep_parser.add_argument("--workloads", type=_csv, default=["race_cars", "unbumpercars", "chain", "npmpc", "npmpc_decoder"])
   sweep_parser.add_argument("--sizes", type=_ints, help="comma-separated sizes (applied to each selected workload)")
@@ -380,7 +387,30 @@ def main() -> None:
   args = parser.parse_args()
   if args.command in {"sweep", "study", "closed-loop", "smoke"}:
     configure_math_policy()
-  if args.command == "sweep":
+  if args.command == "function":
+    from benchmarks.cases import parse_spec
+
+    try:
+      function._validate_budget(args.budget)
+      for spec in args.case:
+        parse_spec(spec)
+    except ValueError as exc:
+      parser.error(str(exc))
+    if args.headline:
+      if args.boost is None:
+        parser.error("--headline requires --boost on or off")
+      require_headline_settings(args.boost == "on")
+    records = []
+    for index, spec in enumerate(args.case, start=1):
+      out_dir = args.out / f"{index:02d}-{spec.replace(':', '-')}"
+      record = function.run_fresh(spec, out_dir, budget=args.budget, cache=args.cache)
+      records.append(record)
+      print(f"{spec}: {record['status']}" + (f" ({record['note']})" if record["note"] else ""), flush=True)
+      if args.headline:
+        require_headline_settings(args.boost == "on")
+    function.write_summary(args.out, records, sys.argv[1:])
+    success = all(record["status"] == "ok" for record in records)
+  elif args.command == "sweep":
     if args.repetitions < 1:
       parser.error("--repetitions must be positive")
     if args.headline and args.boost is None:

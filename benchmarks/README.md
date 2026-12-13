@@ -5,12 +5,13 @@ This package owns Scaly's reproducible benchmark workloads and correctness-gated
 ## Layout
 
 - `problems/` contains importable chain-of-masses, race-car NMPC, unbumpercars HCBF filter, and neural-process-MPC formulations.
-- `harness/` contains Google Benchmark wrapper generation, dense-reference checks, sweep mechanics, and provenance capture.
-- `run.py` is the entry point for CI smoke gates and scalability sweeps.
+- `cases.py` defines the inputs and numerical checks for individual generated functions.
+- `harness/` contains the native drivers, dense-reference checks, sweep mechanics, and provenance capture.
+- `run.py` runs individual function measurements, continuous integration smoke gates, and scalability sweeps.
 
 ## Prerequisites
 
-A C++ compiler, `git`, and `cmake`. Google Benchmark does not have to be installed:
+The sweep and its smoke gates use a C++ compiler, `git`, and `cmake`. Google Benchmark does not have to be installed:
 the harness clones the pinned tag in `harness/gbench.py` and builds it into
 `~/.cache/scaly/gbench/<tag>/<compiler>` the first time a cell is compiled on the machine,
 then links that static library by absolute path. Every checkout on the machine shares
@@ -100,6 +101,24 @@ as coverage. Beware perturbations that are secretly no-ops: scaling an objective
 does not move its argmin, so multiplying a cost by a constant will not disturb a
 trajectory-agreement gate, while biasing one control term will.
 
+## Individual functions
+
+```bash
+uv run benchmarks/run.py function --case sweep:chain:5 --case cholesky:16 \
+  --case piqp:solve:sparse:20 --out benchmarks/results/functions --budget 0.1
+```
+
+Each case runs in a fresh process with an empty Scaly cache. Pass `--cache DIR` to reuse a cache,
+or `--headline --boost off` to check Linux CPU settings for a published run. The harness uses
+Scaly's C compiler on Linux and macOS. It builds the function for each run and checks the compiled
+outputs before timing repeated native calls. PIQP setup, solve, and update are separate cases.
+
+The case's `record.json` describes the inputs and records generation, compilation, and link times,
+the compiler flags, vector width, source and object sizes, and cache entries at startup.
+It also records input and output sizes, scratch workspace, estimated frame size, measured stack
+use, and persistent solver state. `functions.csv` lists the input hash and native call measurements
+for each input set. A provenance file records the command and host settings.
+
 ## Sweeps
 
 ```bash
@@ -134,7 +153,7 @@ boost state, and CPU affinity. Run boost-on and boost-off comparisons into separ
 directories with the same grid and seed. Keep compilation and other benchmark jobs out of timed
 runs. The runner validates machine settings but does not change them.
 
-Each `(workload, size, backend)` cell retains its generated C/header, raw float64 samples, wrapper, binary, and compile log next to the CSV, under `<csv-parent>/repeat_<n>/<workload>/<backend>_<axis><size>/`. With the default CSV this is `benchmarks/results/sweep/repeat_<n>/<workload>/`. Rows stream to CSV as cells finish; a sibling `.provenance.json` records the exact CLI, git state, package and compiler versions, platform, Python, and timestamp. It also records the resolved IPOPT library and its MUMPS, METIS, and OpenBLAS build. After canonical closed-loop runs, the chain-of-masses M=5, race_cars N=50, unbumpercars C=8, and neural-process-MPC N=12 cells automatically consume their harvested `representative_fe_inputs.npz` rather than synthetic samples. A harvested file left from an earlier canonical size no longer matches its cell and fails it, so rerun that closed loop or delete its directory after a canonical size changes.
+Each `(workload, size, backend)` cell retains its generated C/header, raw float64 samples, wrapper, binary, and compile log next to the CSV, under `<csv-parent>/repeat_<n>/<workload>/<backend>_<axis><size>/`. With the default CSV this is `benchmarks/results/sweep/repeat_<n>/<workload>/`. Rows stream to CSV as cells finish; a sibling `.provenance.json` records the exact CLI, git state, package and compiler versions, platform, Python, and timestamp. It also records the resolved IPOPT library and its MUMPS, METIS, and OpenBLAS build. Sweep inputs come from deterministic workload samples.
 
 Synthetic unbumpercars kernel inputs use seeded states inside the arena without rejecting
 collisions. Large car counts therefore remain measurable even when collision-free closed-loop
@@ -278,8 +297,7 @@ The closed-loop interface selects the optimizer with `--solver` and the generate
 function provider with `--oracle`. Unsupported pairs are rejected per problem;
 for example, chain does not currently provide an IPOPT/CasADi runner. Canonical
 runs write to `benchmarks/results/closed-loop/<problem>/<solver>+<oracle>/`, while
-`--smoke` writes under `benchmarks/results/smoke/closed-loop/`, so a CI smoke
-cannot replace a harvested canonical input. The two SQP columns run the same
+`--smoke` writes under `benchmarks/results/smoke/closed-loop/`. The two SQP columns run the same
 `scaly-sqp` implementation and PIQP
 subsolver with identical settings; only the generated C-ABI oracle provider
 changes. The CasADi SQP adapter applies `transform({})` to every generated oracle and
@@ -288,8 +306,7 @@ deliberately identical problem — same decision-variable and
 parameter layout, same cost and constraint rows in the same order, same IPOPT
 with the same options — so the only difference is who differentiates and
 evaluates the oracles. The `race_cars/oracles_agree` smoke gate holds them to
-that with a cross-provider trajectory comparison, and the default
-`ipopt+scaly` run is the column the FE sweep harvests from. The open-loop
+that with a cross-provider trajectory comparison. The open-loop
 unbumpercars controller is represented by `--solver none` and writes under
 `none/` because it has no oracle.
 
@@ -404,9 +421,7 @@ Canonical operating points are deterministic and intentionally modest:
 | unbumpercars HCBF | 8 cars, 200 plant steps at 0.1 s, seed 42, IPOPT and SQP with two oracle providers | planar cars with body and keep-out rings |
 | neural process MPC | controller `N=12`, 100 plant steps at 0.02 s from hanging, IPOPT and SQP with two oracle providers | 3D Furuta pendulum on a `scene → arm → pendulum` transform chain, tip trail, predicted tip path, arm-angle bound |
 
-The midpoint successful closed-loop oracle input is harvested for future
-Google Benchmark cells. Closed-loop runs are manual-only; CI keeps using the
-faster correctness and code-size smoke gates.
+Closed-loop runs are manual-only. CI uses the faster correctness and code-size smoke gates.
 
 ## Problems
 
