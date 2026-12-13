@@ -1886,6 +1886,7 @@ tests/ad/test_extrema.py::test_exact_partials[<lambda>1]
 tests/ad/test_extrema.py::test_exact_partials[<lambda>2]
 tests/ad/test_extrema.py::test_exact_partials[<lambda>3]
 tests/ad/test_extrema.py::test_exact_partials[<lambda>4]
+tests/ad/test_extrema.py::test_masked_dense_seed_of_a_sparse_input_keeps_its_mask
 tests/ad/test_extrema.py::test_nonzero_ties_in_composed_extrema
 tests/ad/test_extrema.py::test_norms_nan_and_zero
 tests/ad/test_extrema.py::test_outer_sparse_where_mask_survives_leading_axis_extremum[max]

@@ -26,7 +26,7 @@ from ..ir.expr import (
   to_dense,
   values,
 )
-from ..ir.types import TensorType, stored_indices
+from ..ir.types import CanonicalPattern, TensorType, stored_indices
 from ..passes.expr import simplify_cse_fixpoint
 from .calls import _call_jvp_many, _cond_jvp_many, _is_zero_const, _loop_jvp_many, read_args
 from .rules import (
@@ -56,7 +56,8 @@ def jvp(expr: Expr, wrt: Expr, seed: Expr) -> Expr:
   if seed.type.pattern is not wrt.type.pattern:
     if seed.type.pattern is not None or wrt.type.pattern is None:
       raise ValueError("JVP seeds must have the primal's stored pattern")
-    seed = from_dense(seed, wrt.type.pattern)
+    stored: CanonicalPattern = wrt.type.pattern
+    seed = move_mask(seed, lambda s: from_dense(s, stored))
   tangent = jvp_many(expr, wrt, _reshape_tangent(seed, wrt, 1))
   if (pattern := expr.type.pattern) is not None:
     return move_mask(tangent, lambda t: pack(values(t).reshape(expr.type.storage_shape), pattern, shape=expr.shape))

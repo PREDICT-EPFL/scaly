@@ -321,3 +321,13 @@ def test_sparse_extremum_derivative_cost_follows_stored_entries(axis, mode):
   small, large = _derivative_cost(32, axis, mode), _derivative_cost(128, axis, mode)
   for a, b in zip(small, large, strict=True):
     assert b <= 4 * a + 64, (small, large)
+
+
+def test_masked_dense_seed_of_a_sparse_input_keeps_its_mask():
+  pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
+
+  @sc.function(sc.arg("x", TensorType(pattern.shape, pattern=pattern)), sc.arg("v", (2, 2)), sc.arg("p"), outputs=sc.arg("t"))
+  def f(x, v, p):
+    return sc.jvp(sc.max(x).sqrt(), x, sc.where(p > 0, v, 0.0))
+
+  np.testing.assert_equal(f(np.zeros(2), np.ones((2, 2)), np.array(-1.0)), 0.0)
