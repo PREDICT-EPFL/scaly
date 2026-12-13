@@ -212,6 +212,7 @@ def expr_digest(roots: tuple[Expr, ...]) -> str | None:
   walk = _Walk()
   try:
     walk.graph(roots)
+    walk.value(roots)  # which nodes are the roots, in order: a root may repeat another
   except Unkeyed:
     return None
   called = [graph_digest(fun) for fun in walk.called]
