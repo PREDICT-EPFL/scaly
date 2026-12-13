@@ -482,10 +482,6 @@ or mapped function. A solve independent of the differentiated input does not
 block its derivative. See [solver sensitivities](solvers.md#nesting-a-solver-in-a-graph)
 for the limits of dependency analysis.
 
-Derivatives of `sc.min` and `sc.max` on sparse inputs currently
-materialize masks and tie counts over the full logical shape. Their temporary
-storage can therefore grow with the dense size, even for diagonal inputs.
-
 Comparisons, `sc.isfinite` and casts to integer or `bool` types have no
 derivative, and a gradient of an integer or `bool` value raises `TypeError`.
 

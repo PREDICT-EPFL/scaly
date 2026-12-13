@@ -2148,6 +2148,7 @@ tests/ad/test_sparse_kernels.py::test_sampled_adjoint_does_not_build_an_outer_pr
 tests/ad/test_sparse_kernels.py::test_sparse_binary_regions_match_numpy_differences[add]
 tests/ad/test_sparse_kernels.py::test_sparse_binary_regions_match_numpy_differences[mul]
 tests/ad/test_sparse_kernels.py::test_sparse_binary_regions_match_numpy_differences[sub]
+tests/ad/test_sparse_kernels.py::test_sparse_cast_gradient_returns_the_operand_dtype
 tests/ad/test_sparse_kernels.py::test_sparse_data_jacobian_has_bounded_loop_and_source_growth[gather]
 tests/ad/test_sparse_kernels.py::test_sparse_data_jacobian_has_bounded_loop_and_source_growth[matmul]
 tests/ad/test_sparse_kernels.py::test_sparse_data_jacobian_has_bounded_loop_and_source_growth[scatter]

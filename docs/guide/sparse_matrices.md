@@ -206,7 +206,7 @@ their values:
 | Operation | Pattern of the result |
 | --- | --- |
 | `-A`, `abs`, `sqrt`, `floor`, `ceil`, `sin`, `tan`, `asin`, `atan`, `sinh`, `tanh`, `erf`, `sc.cast`, `sc.stop_gradient` | The pattern of `A` |
-| `A + B`, `A - B` | The union of the patterns. A dense operand stores every entry |
+| `A + B`, `A - B`, `sc.minimum(A, B)`, `sc.maximum(A, B)` | The union of the patterns. A dense operand stores every entry |
 | `A * B` | The intersection. With a dense operand, the pattern of the sparse one |
 | `A / B` with a dense `B` | The pattern of `A` |
 | Slicing, transposition, reshaping, `sc.stack`, `sc.concat`, `sc.gather`, `sc.scatter` | The stored entries, moved. Matrices stacked along a batch axis share the union of their patterns. A result with fewer than two axes is dense |
@@ -217,8 +217,7 @@ their values:
 So `A_const + 0.0` stores all nine entries while `A_const * 0.0` keeps seven.
 The unary operations in the table map zero to zero. Any other elementwise
 operation raises as the expression is built, including `exp`, `log`, `cos`,
-powers, division by a sparse value, comparisons, `sc.isfinite`, `sc.atan2`,
-`sc.minimum` and `sc.maximum`:
+powers, division by a sparse value, comparisons, `sc.isfinite` and `sc.atan2`:
 
 ```python
 A_const.exp()

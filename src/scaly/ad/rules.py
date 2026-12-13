@@ -21,7 +21,6 @@ from ..ir.expr import (
   pack,
   scatter,
   segment_sum,
-  to_dense,
   values,
   where,
   zeros_like,
@@ -181,10 +180,10 @@ def _extremum_partial(e: Expr, position: int) -> Mask:
 
 
 def reduction_partial(e: Expr) -> Mask:
-  """Equal shares among all logical extrema, including implicit sparse zeros."""
-  x = to_dense(e.args[0])
+  """Equal shares among the extrema of a dense operand."""
+  x = e.args[0]
   shape = tuple(1 if i in e.attrs["axes"] else n for i, n in enumerate(x.shape))
-  chosen = equal(x, to_dense(e).reshape(shape))
+  chosen = equal(x, e.reshape(shape))
   count = cast(chosen, e.type.dtype).sum(e.attrs["axes"], keepdims=True)
   return Mask(chosen, _const(1, e) / count)
 
@@ -377,7 +376,7 @@ def cotangent(expr: Expr, cot: Expr, position: int) -> Expr:
 
     (result,) = carry_mask(contribution, transpose)
     assert result is not None
-    return result
+    return _masked(result, lambda inner: cast(inner, operand.type.dtype))
   partials = ELEMENTWISE[expr.op].partials
   assert partials is not None
   local = partials[position](expr)
@@ -400,15 +399,9 @@ def carry_mask(cot: Expr, transpose: Callable[[Expr], tuple[Expr | None, ...]]) 
   ones = _full_like(1, cot) if cot.type.pattern is not None else Expr.const(np.ones(cot.shape, dtype=cot.type.dtype.numpy()), dtype=cot.type.dtype)
   weights = transpose(_masked(cot, lambda inner: ones))
   return tuple(
-    r if r is None or w is None or r.op == ExprOp.CONST or _mask_of(r) is not None else where(_nonzero_mask(w), r, _zero(r))
+    r if r is None or w is None or r.op == ExprOp.CONST or _mask_of(r) is not None else where(cast(w, dtypes.bool_), r, _zero(r))
     for r, w in zip(results, weights, strict=True)
   )
-
-
-def _nonzero_mask(expr: Expr) -> Expr:
-  if expr.type.pattern is not None:
-    return pack(not_equal(values(expr), 0), expr.type.pattern, shape=expr.shape)
-  return not_equal(expr, 0)
 
 
 def accumulate(total: Expr, cot: Expr) -> Expr:
@@ -504,7 +497,7 @@ def carry_masks(
   if not any(_mask_of(t) is not None for t in tangents):
     return result
   combined = (transform if weights is None else weights)([activity(t) for t in tangents])
-  return where(_nonzero_mask(combined), result, _zero(result))
+  return where(cast(combined, dtypes.bool_), result, _zero(result))
 
 
 def _masked(cot: Expr, product: Callable[[Expr], Expr]) -> Expr:

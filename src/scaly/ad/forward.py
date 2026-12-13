@@ -219,7 +219,7 @@ def _pushforward_rule(expr: Expr, d: Sequence[Expr], nseed: int, callee: str) ->
     if expr.attrs["kind"] != "add":
       local = reduction_partial(expr)
       assert local.weight is not None
-      seed = times_partial(Mask(local.condition.reshape((1, *local.condition.shape)), local.weight.reshape((1, *local.weight.shape))), to_dense(seed))
+      seed = times_partial(Mask(local.condition.reshape((1, *local.condition.shape)), local.weight.reshape((1, *local.weight.shape))), seed)
     tangent = seed.sum(tuple(axis + 1 for axis in expr.attrs["axes"]))
     return to_dense(tangent) if expr.type.pattern is None else from_dense(to_dense(tangent), expr.type.pattern)
   if op == ExprOp.RESHAPE:

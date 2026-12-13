@@ -12,6 +12,7 @@ from ..ir.expr import (
   ExprOp,
   invocation_key,
   _uniform,
+  cast,
   gather,
   matmul,
   sampled_conditions,
@@ -24,13 +25,12 @@ from ..ir.expr import (
   zeros_like,
 )
 from ..ir.support import slice_indices, support_indices
-from ..ir.types import CanonicalPattern, stored_indices
+from ..ir.types import CanonicalPattern, dtypes, stored_indices
 from .calls import _accumulate, _call_vjp, _cond_vjp, _loop_vjp
 from .rules import (
   ELEMENTWISE,
   operand_mask,
   _masked,
-  _nonzero_mask,
   carry_mask,
   cotangent,
   _unbroadcast,
@@ -324,7 +324,7 @@ def _masked_sampled_matmul(cot: Expr, coefficient: Expr, pattern: CanonicalPatte
   if any(c is not None for c in conditions):
     # Activity counts structural paths, independently of coefficient values or cancellation.
     activity = product(_masked(cot, _ones_like), _ones_like(coefficient))
-    result = where(_nonzero_mask(activity), result, zeros_like(result))
+    result = where(cast(activity, dtypes.bool_), result, zeros_like(result))
   return result if own is None else where(own, result, zeros_like(result))
 
 

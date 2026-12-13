@@ -259,7 +259,7 @@ OP_INFO: dict[ExprOp, OpInfo] = {
   ExprOp.ADD: OpInfo(ExprOp.ADD, 2, pattern_rule="union"),
   ExprOp.SUB: OpInfo(ExprOp.SUB, 2, pattern_rule="union"),
   ExprOp.MUL: OpInfo(ExprOp.MUL, 2, pattern_rule="intersection"),
-  ExprOp.DIV: OpInfo(ExprOp.DIV, 2, pattern_rule="numerator", support_rule="numerator"),
+  ExprOp.DIV: OpInfo(ExprOp.DIV, 2, pattern_rule="numerator"),
   ExprOp.POW: OpInfo(ExprOp.POW, 2),
   ExprOp.ATAN2: OpInfo(ExprOp.ATAN2, 2),
   ExprOp.MINIMUM: OpInfo(ExprOp.MINIMUM, 2, True, pattern_rule="union"),
@@ -814,8 +814,6 @@ class Expr:
       result = cast(result, dtypes.float64)
     if count == 0:
       return _uniform(np.nan, result.shape, dtype=result.type.dtype, lowering=self.lowering)
-    if result.type.pattern is not None:
-      return pack(values(result) / count, result.type.pattern, shape=result.shape)
     return result / count
 
   def max(self, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
