@@ -33,23 +33,24 @@ def _relax(c0, d):
   return (c + d[:4].cos()).block()
 
 
-# The first two masks differ only in entries the callee never reads. The third drops one it reads after the loop.
-_MASKS = np.array([[1.0, 1, 1, 1, 1, 0], [1.0, 1, 1, 1, 0, 1], [1.0, 1, 0, 1, 1, 1]])
+# The first three masks differ only in entries the callee never reads, and the third keeps every entry, so its call
+# goes to the named function after the two others. The last drops an entry the callee reads after the loop.
+_MASKS = np.array([[1.0, 1, 1, 1, 1, 0], [1.0, 1, 1, 1, 0, 1], [1.0, 1, 1, 1, 1, 1], [1.0, 1, 0, 1, 1, 1]])
 
 
-@sc.function(sc.arg("c", (3, 4)), sc.arg("d", 6), name="relax_host")
+@sc.function(sc.arg("c", (4, 4)), sc.arg("d", 6), name="relax_host")
 def _relax_host(c, d):
-  return sc.stack([_relax(c[i], d * _MASKS[i]) for i in range(3)]).block()
+  return sc.stack([_relax(c[i], d * _MASKS[i]) for i in range(4)]).block()
 
 
 @needs_cc
 def test_two_supports_of_a_carried_loop_call_one_procedure() -> None:
   module = render_c_module(_relax_host, vector_width=1)
-  first, second, third = _callees(module.program)
-  assert first == second != third
-  assert sorted(_definitions(module.body, "relax")) == sorted({f"{first}_raw", f"{third}_raw"})
+  first, second, named, other = _callees(module.program)
+  assert first == second == named == "relax" != other
+  assert sorted(_definitions(module.body, "relax")) == ["relax_raw", f"{other}_raw"]
   rng = np.random.default_rng(587)
-  c0, d = rng.normal(size=(3, 4)), rng.normal(size=6)
+  c0, d = rng.normal(size=(4, 4)), rng.normal(size=6)
   expected = c0.copy()
   for _ in range(5):
     expected = expected * 0.5 + np.sin(expected * (d * _MASKS)[:, :4])

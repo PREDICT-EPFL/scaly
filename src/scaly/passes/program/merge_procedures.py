@@ -53,8 +53,8 @@ def _shape(proc: ProgramNode) -> tuple[object, ...]:
 def merge_procedures(prog: ProgramNode) -> ProgramNode:
   """Call one definition of each set of procedures whose bodies, parameters and attributes agree up to local names.
 
-  The entry procedure and the procedures of named functions keep their names; another procedure in
-  their set is dropped and its calls go to the first one kept.
+  The entry procedure and the procedures of named functions are kept. Any other procedure is dropped
+  when it equals one of them or an earlier procedure, and its calls go there.
   """
   procs = prog.args
   if len(procs) < 2:
@@ -85,14 +85,19 @@ def merge_procedures(prog: ProgramNode) -> ProgramNode:
     if shapes[_shape(proc)] < 2:
       return
     key = _canonical(proc)
-    if key in first and name not in exported:
-      target[name] = first[key]
+    kept = first.setdefault(key, name)
+    if kept == name or name in exported and kept in exported:
+      return
+    if name in exported:
+      target.update({old: name for old, new in target.items() if new == kept} | {kept: name})
+      first[key] = name
     else:
-      first.setdefault(key, name)
+      target[name] = kept
 
   for pr in procs:
     visit(pr.attrs["name"])
   if not target:
     return prog
-  kept = tuple(done[pr.attrs["name"]] for pr in procs if pr.attrs["name"] not in target)
+  # A procedure visited before an equal one that is kept may still call the procedure it gave way to.
+  kept = tuple(rewrite(done[pr.attrs["name"]], calls, rebuild=rebuild_program, fixpoint=False) for pr in procs if pr.attrs["name"] not in target)
   return ProgramNode(ProgramOp.PROGRAM, kept, {**prog.attrs, "proc_count": len(kept)}, dtype=prog.dtype)
