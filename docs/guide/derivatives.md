@@ -395,6 +395,11 @@ the body. With only `jvp`, a gradient goes through the Newton steps. A `jvp`
 rule receives no residuals, which is why `cubic_root_jvp` calls `cubic_root`
 again to recover the solution.
 
+The standalone [differentiable model predictive control (MPC) example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/diffmpc_episode.py)
+solves a linear-quadratic MPC by a Riccati `scan` and gives it a reverse rule from the
+implicit-function theorem. It checks that rule against reverse mode through the recursion, then
+learns the MPC's state weights from the gradient of a closed-loop episode.
+
 ### Forward rules that read the residuals
 
 The forward rule `tangent` reads the residuals of `fwd` instead of the
