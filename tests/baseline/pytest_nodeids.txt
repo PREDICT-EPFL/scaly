@@ -6015,7 +6015,6 @@ tests/solvers/test_registry.py::test_missing_backend_hook_is_rejected[render_wra
 tests/solvers/test_registry.py::test_nlp_backend_must_declare_a_hessian_triangle
 tests/solvers/test_registry.py::test_nlp_backend_stage_oracles_flag_must_be_boolean[1]
 tests/solvers/test_registry.py::test_nlp_backend_stage_oracles_flag_must_be_boolean[None]
-tests/solvers/test_registry.py::test_nlp_backend_stage_oracles_flag_must_be_boolean[yes]
 tests/solvers/test_registry.py::test_static_external_oracle_symbols_are_local_to_each_bridge
 tests/solvers/test_registry.py::test_stats_abi_v3_layout_is_additive
 tests/solvers/test_stage_oracles.py::test_attached_stage_functions_require_a_layout

@@ -353,7 +353,7 @@ def test_maros_meszaros_follows_piqp(name):
   the tolerances: late in a solve, with ``rho`` and ``delta`` at ``1e-10``, the stopping test reads
   residuals that carry little more than rounding. DUAL4 stops after 11 iterations in both systems
   and after 10 in four of the 64 jittered runs; the generated solver stops after 10 when compiled
-  for AVX-512 on Ice Lake and in Nightly's Clang and zig builds. On a sensitive problem the
+  for AVX-512 on Ice Lake and in Nightly's Clang, zig and macOS builds. On a sensitive problem the
   generated solver must reach one of the statuses PIQP reaches. A reference that reaches the
   iteration limit marks the problem sensitive too, and the generated solver must then solve it or
   reach the limit: on linux-arm64, where GCC fuses multiplies and adds, both systems stall on
