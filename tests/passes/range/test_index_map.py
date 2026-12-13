@@ -226,7 +226,7 @@ def test_a_long_affine_gather_tables_only_its_short_tail() -> None:
   assert sizes[0] == sizes[1] == sizes[2] <= len(tail)
 
 
-@pytest.mark.xfail(strict=True, reason="no issue yet: pullback's row pointers span the whole target between two scans")
+@pytest.mark.xfail(strict=True, reason="#658: pullback's row pointers span the whole target between two scans")
 @pytest.mark.parametrize("size", [139, 364, 724])
 def test_short_scatter_between_two_scans_keeps_its_tables_short(size: int) -> None:
   """A four-entry max scatter with a repeated destination, between two scans carrying its target: the multistage Ruiz column maxima's head and tail scatters on the chain mass."""
