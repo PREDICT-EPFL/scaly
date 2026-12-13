@@ -107,6 +107,6 @@ first two rows are main after #624 and #639 (b9fd734f), the final numbers:
   N = 15, 365 at N = 40, three of 725 at N = 80) from the Ruiz column maxima. The owner is Range
   IR's scatter lowering (`Rangeify.pullback`): a short static scatter-max with a repeated
   destination, placed between two scans that carry the target, reduces through row pointers over
-  the whole target. A function of a few lines reproduces it (in the drafted follow-up, in
-  `internal/scratch/`). Writing each cluster into its own slice in the backend broke the fusion of the
+  the whole target. `test_short_scatter_between_two_scans_keeps_its_tables_short` in
+  `tests/passes/range/test_index_map.py` reproduces it, a strict xfail until the follow-up lands. Writing each cluster into its own slice in the backend broke the fusion of the
   loop's scatter and made the tables larger (1,820 at N = 40).
