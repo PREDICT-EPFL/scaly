@@ -1,4 +1,4 @@
-"""C size, generation time and largest index table of the multistage PIQP solvers on the oscillating masses (2 masses).
+"""C size and generation time of the multistage PIQP solvers on the oscillating masses (2 masses).
 
     uv run internal/notes/multistage_stage_kernels_2026_12_11/measure.py port 20 76 [--old DIR] [--out FILE]
 
@@ -8,11 +8,11 @@ examples/piqp_multistage examples/piqp_sparse examples/piqp_dense``) with the tw
 that let it take a problem without an arrow. One build per process: run each package and horizon
 in its own process.
 
-``measurements.jsonl`` holds the runs one after another, one process each. ``compiler`` is
-``main`` (before #624, ``--range`` then selected Range IR; those records have ``lowering``),
-``pr624`` (#624's ``src`` first on ``PYTHONPATH``) or ``b9fd734f`` (main after #624 and #639, the
-final runs). ``branch`` is this checkout and ``port`` main's ``piqp_scaly``, measured from a
-checkout of main with this script and ``oscillating_masses`` copied in.
+Each run prints one JSON record; ``--out`` appends it to a file. To compare against another
+checkout's ``piqp_scaly``, copy this script into it and run it there. #626's results are in its
+pull request.
+
+The index tables are counted by ``tables.py``, from the compiler's metadata.
 
 C is the source bytes ``write_module`` writes with the native recipe. Generation is tracing
 (``build_solver``) plus ``write_module`` for setup, solve and update.
@@ -20,7 +20,6 @@ C is the source bytes ``write_module`` writes with the native recipe. Generation
 
 import argparse
 import json
-import re
 import sys
 import tempfile
 import time
@@ -47,7 +46,6 @@ assert compiler is not None
 recipe = native_recipe(compiler.command)
 # main before #624 named vector_width lanes
 width = {"vector_width": recipe.vector_width} if hasattr(recipe, "vector_width") else {"lanes": recipe.lanes}
-TABLE = re.compile(r"static const (?:u?int\w+|bool) \w+\[(\d+)\]")
 
 for N in args.horizons:
   q = oscillating_masses(N)
@@ -71,7 +69,6 @@ for N in args.horizons:
       module = write_module(fun, Path(work) / part, cpu=recipe.cpu, **width, dialect=recipe.dialect, vector_libm=recipe.vector_libm)
       record[f"{part}_write_s"] = round(time.perf_counter() - t, 2)
       record[f"{part}_bytes"] = len(module.source)
-      record[f"{part}_max_table"] = max((int(x) for x in TABLE.findall(module.source)), default=0)
   record["total_bytes"] = sum(record[f"{p}_bytes"] for p in parts)
   record["generation_s"] = round(record["trace_s"] + sum(record[f"{p}_write_s"] for p in parts), 2)
   print(json.dumps(record), flush=True)

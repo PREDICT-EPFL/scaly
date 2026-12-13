@@ -230,11 +230,14 @@ PROBLEMS = {
   "mpc_no_inequalities": lambda: {k: v for k, v in _qp_dict(mpc_qp(10, 4, 2, 0, seed=1)).items() if k not in ("G", "h_l", "h_u")},
   "banded_no_equalities": lambda: {k: v for k, v in _qp_dict(banded_qp(40, 3, 0.3, 2, seed=0)).items() if k not in ("A", "b")},
   "oscillating_masses_20": lambda: _qp_dict(oscillating_masses(20)),
+  "oscillating_masses_76": lambda: _qp_dict(oscillating_masses(76)),
 }
+# the problems a test runs on, the long horizon only with the slow tests
+_cases = lambda names: [pytest.param(name, marks=pytest.mark.slow) if name == "oscillating_masses_76" else name for name in names]  # noqa: E731
 
 
 @pytest.mark.solver("piqp")
-@pytest.mark.parametrize("name", PROBLEMS)
+@pytest.mark.parametrize("name", _cases(PROBLEMS))
 def test_solve_follows_piqp(name):
   """The status and iterations of PIQP's ``sparse_multistage`` solver and of the generated sparse backend, and the solution of ``sparse_multistage``."""
   problem, settings = PROBLEMS[name](), Settings(eps_abs=1e-6, eps_rel=1e-6)
@@ -247,7 +250,7 @@ def test_solve_follows_piqp(name):
 
 
 @pytest.mark.solver("piqp")
-@pytest.mark.parametrize("name", ["mpc_arrow", "oscillating_masses_20"])
+@pytest.mark.parametrize("name", _cases(name for name in PROBLEMS if name != "mpc_no_inequalities"))
 def test_update_follows_piqp(name):
   """New ``P`` and ``c``, then new bounds, against PIQP solving each problem afresh."""
   problem, settings = PROBLEMS[name](), Settings()

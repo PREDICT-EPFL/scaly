@@ -4,7 +4,7 @@ Branch `t3/implement-issue-626`, written by this thread alone: every part edits
 `examples/piqp_scaly/multistage/kkt.py`.
 
 Measurements and scripts: `internal/notes/multistage_stage_kernels_2026_12_11/`. Sizes are measured
-on main after #624 (Range IR) and #639; the forwarding and padding numbers on #624's compiler.
+on main after #624 (Range IR) and #639, with earlier compilers for comparison.
 
 ## Parts
 
@@ -21,9 +21,9 @@ on main after #624 (Range IR) and #639; the forwarding and padding numbers on #6
    "index tables that do not grow with the horizon"): `multistage/periodic.py` (the old
    `EntryLoop`), `multistage/preconditioner.py`, `multistage/data.py`, `scatter_blocks` and
    `transpose_by_stages` in `multistage/utils.py`, and the `Problem.transpose` hook.
-5. **Measure** (done): `measurements.jsonl` (C and generation of setup + solve + update),
-   `padding.txt` and `padding_c.jsonl` (padding), `branches.txt` (forwarding and duplicated
-   branches), one build per process, run one after another.
+5. **Measure** (done): `measure.py` (C and generation), `tables.py` (index tables),
+   `padding.py` and `padding_c.py` (padding) in the notes; the raw results and the forwarding and
+   branch analysis in `internal/scratch/multistage_stage_kernels_2026_12_11/`, which is not committed.
 
 ## Results
 
@@ -42,8 +42,9 @@ first two rows are main after #624 and #639 (b9fd734f), the final numbers:
 - The branch beats the port at both horizons on every compiler: on b9fd734f by 36% of C at N = 20
   and 49% at N = 76, generating in 40 to 46% less time. Against the old package it is 12% larger at
   N = 20 and 5% at N = 76, and generates 1 to 4 s slower.
-- Largest index table: 60 / 100 / 60 (setup / solve / update) at both horizons; the port's setup
-  and update reach 1,616 at N = 20 and 6,096 at N = 76.
+- Largest index table, from the compiler's index-table metadata (`tables.py`): 48 / none / 48
+  (setup / solve / update) at both horizons; the port's setup and update reach 1,616 at N = 20 and
+  6,096 at N = 76, and its solve has none either.
 - **Padding.** It pads two of the four problems checked. On the chain mass (N = 15), stage 0's
   `B` grows from 4 to 5 rows, +70 multiply-adds on that stage's 338 (21% of one stage of 14), for
   2 kernels instead of 3. That saves 42 kB of C on b9fd734f (940 to 899 kB), 45 kB before #624.
@@ -106,6 +107,6 @@ first two rows are main after #624 and #639 (b9fd734f), the final numbers:
   N = 15, 365 at N = 40, three of 725 at N = 80) from the Ruiz column maxima. The owner is Range
   IR's scatter lowering (`Rangeify.pullback`): a short static scatter-max with a repeated
   destination, placed between two scans that carry the target, reduces through row pointers over
-  the whole target. A function of a few lines reproduces it (in `followup_issue.md`, the drafted
-  follow-up). Writing each cluster into its own slice in the backend broke the fusion of the
+  the whole target. A function of a few lines reproduces it (in the drafted follow-up, in
+  `internal/scratch/`). Writing each cluster into its own slice in the backend broke the fusion of the
   loop's scatter and made the tables larger (1,820 at N = 40).
