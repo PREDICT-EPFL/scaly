@@ -8,22 +8,24 @@ Goal: the three Range IR loops behind the dense multistage PIQP slowdown lower t
    whose value sums two or more products moves each product that reads with a non-unit stride along
    its reduction axis into its own private store over fresh copies of the loops. The existing
    per-store schedule then gives it an outer reduction with contiguous output lanes.
-   Test: `test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled`. State: delegated
+   Test: `test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled`, plus a `norm`
+   case added by the thread: the solver's dual residual takes the norm of the product inside one
+   reduction, so products inside an enclosing reduction are stored over its axes too. State: merged
+   (75ae9573), norm case done. Was delegated
    on 2026-12-13 to the implementer (task `acf50868-1b97-44ca-9a17-99e5d5185946`, its own worktree
    from 353cb635, branch `ted/597-multi-contraction`). It owns `schedule.py` except the `frozen` set
    in `_vectorize.run`.
 2. **Carry-free indexed scans become nests** (`rangeify.py`, `control` and `plan`). A stacked output
    of a scan with no carry, no trip, no condition and a body without control flow is staged as a
    plain nest that evaluates the body at each point, reading the index as the step coordinate.
-   Test: `test_an_upper_triangle_copy_loops_over_triangular_bounds`. State: done, uncommitted.
+   Test: `test_an_upper_triangle_copy_loops_over_triangular_bounds`. State: done.
 3. **Affine predicates split stores** (`rangeify.py` `split`, `range_spec.py`, `symbolic.affine_box`,
    `schedule._vectorize`). A select whose condition bounds a store's inner loop by affine
    expressions of its outer loops splits the store into pieces. A point region (`==`) overwrites a
    full nest computed with the false branch. An interval region gives pieces over a runtime-trip
    `Carried` range with `AxisType.LOOP`.
    Tests: `test_an_upper_triangle_copy_loops_over_triangular_bounds`,
-   `test_a_diagonal_added_to_a_dense_matrix_leaves_no_select_in_the_nest`. State: done, uncommitted;
-   the full test tree is running. Triangle pieces stay scalar: a store cannot bind a `Carried` VECTOR
+   `test_a_diagonal_added_to_a_dense_matrix_leaves_no_select_in_the_nest`. State: done. Triangle pieces stay scalar: a store cannot bind a `Carried` VECTOR
    range.
 4. **Measurement** on la015: current dense solve before and after at N=15 and N=40, setup and update
    separately, identical inputs. State: todo.

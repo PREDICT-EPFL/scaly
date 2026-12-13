@@ -934,7 +934,7 @@ def test_mapped_compressed_store_range_stays_scalar():
   assert scheduled_call.attrs["range"].attrs["axis_type"] == r.AxisType.LOOP
 
 
-@pytest.mark.parametrize("form", ["strict", "upper"])
+@pytest.mark.parametrize("form", ["strict", "upper", "norm"])
 def test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled(form, isolated_cache):
   from scaly.ir.range import AxisType, RangeOp, toposort
   from scaly.passes.range.schedule import _product
@@ -947,7 +947,9 @@ def test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled(fo
   def product(P, x):
     if form == "strict":
       return P @ x + triangle(P, strict=True).T @ x
-    return P @ x + (P.T @ x - sc.diag(P) * x)
+    y = P @ x + (P.T @ x - sc.diag(P) * x)
+    # The solver's dual residual takes the norm of this product inside one reduction.
+    return y.abs().max() if form == "norm" else y
 
   stages = {}
   aot.lower_function(product, vector_width=4, observe_range=stages.__setitem__)
@@ -964,6 +966,7 @@ def test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled(fo
     assert owner is not None and owner.attrs.get("outer_reduction"), "a strided product is summed per output"
     assert any(r.attrs["axis_type"] == AxisType.VECTOR and stride(owner.args[1], r) == 1 for r in owner.args[3:])
   P, x = np.random.default_rng(599).normal(size=(2, n, n))[0], np.random.default_rng(600).normal(size=n)
-  upper = np.triu(P) if form == "upper" else P
+  upper = P if form == "strict" else np.triu(P)
   expected = P @ x + np.triu(P, 1).T @ x if form == "strict" else upper @ x + upper.T @ x - np.diag(upper) * x
+  expected = np.abs(expected).max() if form == "norm" else expected
   np.testing.assert_allclose(product(upper, x), expected, rtol=1e-13, atol=1e-13)

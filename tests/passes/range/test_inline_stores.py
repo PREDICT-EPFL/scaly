@@ -131,11 +131,12 @@ def test_piecewise_stores_decode_gapped_strides_before_substitution() -> None:
   gaps = r.store(private, outer * 7, r.const(0.0, sc.dtypes.float64), (outer,))
   body = r.alu(ProgramOp.ADD, r.index(data, outer * 6 + inner), r.const(0.5, sc.dtypes.float64))
   filled = r.store(gaps, outer * 7 + inner + 1, body, (outer, inner))
-  root = r.store(r.param("y", 21, sc.dtypes.float64, "output"), output, r.index(filled, output), (output,))
+  doubled = r.alu(ProgramOp.MUL, r.index(filled, output), r.const(2.0, sc.dtypes.float64))
+  root = r.store(r.param("y", 21, sc.dtypes.float64, "output"), output, doubled, (output,))
   (rewritten,) = inline_stores(r.RangeGraph((), (), (root,))).stores
   assert [n for n in toposort((rewritten,)) if n.op == RangeOp.STORE] == [rewritten]
   expected = np.zeros((3, 7))
-  expected[:, 1:] = np.arange(18).reshape(3, 6) * 0.25 + 0.5
+  expected[:, 1:] = (np.arange(18).reshape(3, 6) * 0.25 + 0.5) * 2
   np.testing.assert_array_equal(evaluate(rewritten.args[2], {output: np.arange(21)}), expected.ravel())
 
 
