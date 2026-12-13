@@ -226,6 +226,48 @@ def test_a_long_affine_gather_tables_only_its_short_tail() -> None:
   assert sizes[0] == sizes[1] == sizes[2] <= len(tail)
 
 
+@pytest.mark.xfail(strict=True, reason="#658: pullback's row pointers span the whole target between two scans")
+@pytest.mark.parametrize("size", [139, 364, 724])
+def test_short_scatter_between_two_scans_keeps_its_tables_short(size: int) -> None:
+  """A four-entry max scatter with a repeated destination, between two scans carrying its target: the multistage Ruiz column maxima's head and tail scatters on the chain mass."""
+  index = lambda values: sc.const(np.asarray(values, dtype=np.int64), dtype=dtypes.int64)  # noqa: E731
+
+  @sc.function(sc.arg("t", dtype=...), sc.arg("i", sc.TensorType((), dtypes.int64)))
+  def step(t, i):
+    return (sc.scatter(t, i * 2 + index([0, 1]), sc.const(np.ones(2)), combine="max"),)
+
+  @sc.function(sc.arg("b", size), sc.arg("v", 4))
+  def between(b, v):
+    (out,), _ = sc.scan(step, (b,), (), length=5, index=True)
+    out = sc.scatter(out, index([0, 0, 2, 3]), v, combine="max")
+    (out,), _ = sc.scan(step, (out,), (), length=6, index=True)
+    return out
+
+  b, v = np.random.default_rng(0).standard_normal(size), np.array([3.0, -4.0, 0.5, 9.0])
+  expected = b.copy()
+  for k in range(5):
+    np.maximum.at(expected, k * 2 + np.arange(2), 1.0)
+  np.maximum.at(expected, [0, 0, 2, 3], v)
+  for k in range(6):
+    np.maximum.at(expected, k * 2 + np.arange(2), 1.0)
+  np.testing.assert_array_equal(np.asarray(between(b, v)), expected)
+  assert max(_table_entries(lower_function(between)), default=0) <= 4
+
+
+@pytest.mark.slow
+def test_multistage_solver_keeps_index_tables_independent_of_the_horizon() -> None:
+  from tests.integration.test_piqp_multistage import Settings, chain_mass, piqp_scaly, SPARSE_MULTISTAGE
+
+  sizes = []
+  for horizon in (15, 40, 80):
+    m = chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=horizon).matrices
+    solver = piqp_scaly.build_solver(
+      m["P"], m["A"], m["G"], settings=Settings(eps_abs=1e-6, eps_rel=1e-6), backend=SPARSE_MULTISTAGE, name=f"tables_{horizon}"
+    )
+    sizes.append(max(_table_entries(lower_function(solver.solve)), default=0))
+  assert sizes[0] == sizes[1] == sizes[2]
+
+
 def _run_stores(root: RangeNode, buffers: dict[str, np.ndarray]) -> np.ndarray:
   """A store chain's output, evaluated point by point over NumPy ``buffers``."""
 
