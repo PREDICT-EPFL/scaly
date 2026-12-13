@@ -932,3 +932,67 @@ def test_mapped_compressed_store_range_stays_scalar():
   scheduled = schedule(r.RangeGraph((xs, groups), (out,), (call,)), ScheduleTarget(vector_width=4), names=NameScope())
   (scheduled_call,) = [n for n in r.toposort(scheduled.roots) if n.op == r.RangeOp.CALL]
   assert scheduled_call.attrs["range"].attrs["axis_type"] == r.AxisType.LOOP
+
+
+def _strided_sums(proc) -> list:
+  """Loads in an innermost reduction loop that steps them more than one element per trip."""
+  found = []
+
+  def visit(stmt, loop) -> None:
+    if stmt.op == ProgramOp.FOR:
+      innermost = not any(n.op == ProgramOp.FOR for body in stmt.args[1:] for n in walk_program(body))
+      loop = stmt.args[0] if innermost and stmt.args[0].attrs["kind"] == RangeKind.REDUCE else None
+    elif stmt.op == ProgramOp.LOAD and loop is not None:
+      for m in walk_program(stmt):
+        if m.op == ProgramOp.MUL and any(a.op == ProgramOp.VAR and a.attrs["name"] == loop.attrs["name"] for a in m.args):
+          if any(a.op == ProgramOp.CONST_INT and abs(a.attrs["value"]) > 1 for a in m.args):
+            found.append(stmt)
+      return
+    for child in stmt.args:
+      visit(child, loop)
+
+  for stmt in proc.args:
+    visit(stmt, None)
+  return found
+
+
+@pytest.mark.parametrize("form", ["strict", "upper", "norm"])
+def test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled(form, isolated_cache):
+  from tests.passes.range.test_rangeify import triangle
+
+  n = 40
+
+  @sc.function(sc.arg("P", (n, n)), sc.arg("x", n), name=f"{form}_product")
+  def product(P, x):
+    if form == "strict":
+      return P @ x + triangle(P, strict=True).T @ x
+    y = P @ x + (P.T @ x - sc.diag(P) * x)
+    # The solver's dual residual takes the norm of this product inside one reduction.
+    return y.abs().max() if form == "norm" else y
+
+  # a strided product reduces outside contiguous output lanes, never as a strided sum per output
+  assert not _strided_sums(_lowered(product, vector_width=4))
+  P, x = np.random.default_rng(599).normal(size=(2, n, n))[0], np.random.default_rng(600).normal(size=n)
+  upper = P if form == "strict" else np.triu(P)
+  expected = P @ x + np.triu(P, 1).T @ x if form == "strict" else upper @ x + upper.T @ x - np.diag(upper) * x
+  expected = np.abs(expected).max() if form == "norm" else expected
+  np.testing.assert_allclose(product(upper, x), expected, rtol=1e-13, atol=1e-13)
+
+
+def test_stores_over_different_runtime_trip_counts_stay_apart(tmp_path) -> None:
+  from scaly.ir import range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from tests.codegen.test_float32 import _run_raw
+
+  trip, out = r.param("trip", 2, dtypes.int64, "input"), r.param("out", 8, dtypes.float64, "output")
+  a, b = (r.range_(k + 1, r.Carried(4, trip=True), r.index(trip, k)) for k in range(2))
+  nine = r.const(9.0, dtypes.float64)
+  stores = r.store(r.store(out, a, nine, (a,)), 4 + b, nine, (b,))
+  names = NameScope(("trip", "out"))
+  graph = schedule(r.RangeGraph((trip,), (out,), (stores,)), ScheduleTarget(), names=names)
+  params = (p.buffer("trip", dtypes.int64, (2,)), p.buffer("out", dtypes.float64, (8,)))
+  body = bufferize(graph.stores, names, {n.attrs["name"]: n for n in params}, lanes=LaneBuilder(names))
+  actual = np.full(8, -1.0)
+  _run_raw(p.program((p.proc("kernel", params, body),)), tmp_path, (np.array([2, 1], dtype=np.int64),), (actual,))
+  np.testing.assert_array_equal(actual, [9.0, 9.0, -1.0, -1.0, 9.0, -1.0, -1.0, -1.0])

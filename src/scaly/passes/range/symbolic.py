@@ -21,7 +21,7 @@ import numpy as np
 
 from ...ir.match import Pattern, PatternMatcher, rewrite
 from ...ir.program import ProgramOp
-from ...ir.range import Compressed, RangeNode, RangeOp, alu, const, domain_of, index, length, table, toposort
+from ...ir.range import Carried, Compressed, RangeNode, RangeOp, alu, const, domain_of, index, length, table, toposort
 from ...ir.types import dtypes
 from .index_map import affine
 
@@ -266,7 +266,7 @@ def affine_box(position: RangeNode, loops: Sequence[RangeNode]) -> Box | None:
   span = 0
   for rng, stride in sorted(terms.items(), key=lambda pair: abs(pair[1])):
     size = length(domain_of(rng))
-    if size is None or abs(stride) <= span:
+    if size is None or isinstance(domain_of(rng), Carried) and rng.args or abs(stride) <= span:
       return None
     span += abs(stride) * max(size - 1, 0)
     if stride < 0:

@@ -3939,6 +3939,8 @@ tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain0-loop-a
 tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain1-loop-args1]
 tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain2-vector-args2]
 tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain3-carried-args3]
+tests/ir/test_range_spec.py::test_a_carried_store_loop_needs_a_trip_count[False]
+tests/ir/test_range_spec.py::test_a_carried_store_loop_needs_a_trip_count[True]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-add-scalar-operands0]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-add-scalar-operands1]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-add-scalar-operands2]
@@ -5032,9 +5034,11 @@ tests/passes/range/test_nest.py::test_movement_matches_numpy[transpose3]
 tests/passes/range/test_nest.py::test_movement_matches_numpy[transpose5]
 tests/passes/range/test_nest.py::test_movement_matches_numpy[transpose_reshape]
 tests/passes/range/test_nest.py::test_reshape_reads_a_transpose_in_place
+tests/passes/range/test_rangeify.py::test_a_band_inside_a_triangle_keeps_its_runtime_bounds
 tests/passes/range/test_rangeify.py::test_a_concat_of_small_pieces_read_in_a_reduction_is_staged
 tests/passes/range/test_rangeify.py::test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop[csc]
 tests/passes/range/test_rangeify.py::test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop[csr]
+tests/passes/range/test_rangeify.py::test_a_diagonal_added_to_a_dense_matrix_leaves_no_select_in_the_nest
 tests/passes/range/test_rangeify.py::test_a_gather_promise_does_not_bound_other_uses_of_the_index
 tests/passes/range/test_rangeify.py::test_a_mapped_body_reads_invariant_views_in_place_and_hoists_invariant_work
 tests/passes/range/test_rangeify.py::test_a_mapped_body_with_a_call_leaves_its_sibling_vectorized
@@ -5060,12 +5064,18 @@ tests/passes/range/test_rangeify.py::test_a_runtime_flat_gather_does_not_decode_
 tests/passes/range/test_rangeify.py::test_a_scaled_gather_of_a_scatter_allocates_no_target
 tests/passes/range/test_rangeify.py::test_a_scatter_adds_into_its_base_in_index_order
 tests/passes/range/test_rangeify.py::test_a_select_of_inputs_read_under_an_added_loop_axis_runs_on_its_own_domain
+tests/passes/range/test_rangeify.py::test_a_split_keeps_the_loops_a_runtime_trip_count_reads
 tests/passes/range/test_rangeify.py::test_a_sum_split_by_term_count_leaves_a_maximum_over_the_same_rows_alone
 tests/passes/range/test_rangeify.py::test_a_table_of_signed_zeros_keeps_each_sign
 tests/passes/range/test_rangeify.py::test_a_tangent_absent_for_one_seed_is_read_unmasked_in_a_reduction
 tests/passes/range/test_rangeify.py::test_a_value_read_in_two_slices_stages_only_what_they_read
 tests/passes/range/test_rangeify.py::test_a_written_zero_adds_its_sign
 tests/passes/range/test_rangeify.py::test_an_empty_pattern_under_a_transpose_reads_as_zero
+tests/passes/range/test_rangeify.py::test_an_indexed_scan_with_a_body_that_is_not_elementwise_matches_numpy[gather]
+tests/passes/range/test_rangeify.py::test_an_indexed_scan_with_a_body_that_is_not_elementwise_matches_numpy[scatter]
+tests/passes/range/test_rangeify.py::test_an_indexed_scan_with_a_body_that_is_not_elementwise_matches_numpy[sparse]
+tests/passes/range/test_rangeify.py::test_an_upper_triangle_copy_loops_over_triangular_bounds[strict_upper]
+tests/passes/range/test_rangeify.py::test_an_upper_triangle_copy_loops_over_triangular_bounds[upper]
 tests/passes/range/test_rangeify.py::test_consumers_in_two_stored_orders_share_one_staged_buffer
 tests/passes/range/test_rangeify.py::test_disjoint_matrix_slices_keep_an_affine_box_on_both_axes[inlined]
 tests/passes/range/test_rangeify.py::test_disjoint_matrix_slices_keep_an_affine_box_on_both_axes[staged]
@@ -5212,6 +5222,9 @@ tests/passes/range/test_schedule.py::test_an_outer_table_read_is_computed_before
 tests/passes/range/test_schedule.py::test_an_outer_table_read_is_computed_before_the_inner_range[4]
 tests/passes/range/test_schedule.py::test_blocked_sum_has_typed_lanes_and_a_remainder[float32]
 tests/passes/range/test_schedule.py::test_blocked_sum_has_typed_lanes_and_a_remainder[float64]
+tests/passes/range/test_schedule.py::test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled[norm]
+tests/passes/range/test_schedule.py::test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled[strict]
+tests/passes/range/test_schedule.py::test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled[upper]
 tests/passes/range/test_schedule.py::test_contracted_scan_subtracts_in_order[1]
 tests/passes/range/test_schedule.py::test_contracted_scan_subtracts_in_order[4]
 tests/passes/range/test_schedule.py::test_demanded_slice_emits_affine_boxes
@@ -5263,6 +5276,7 @@ tests/passes/range/test_schedule.py::test_static_scatter_keeps_source_order[Fals
 tests/passes/range/test_schedule.py::test_static_scatter_keeps_source_order[True-2]
 tests/passes/range/test_schedule.py::test_static_scatter_keeps_source_order[True-4]
 tests/passes/range/test_schedule.py::test_static_scatter_keeps_source_order[True-8]
+tests/passes/range/test_schedule.py::test_stores_over_different_runtime_trip_counts_stay_apart
 tests/passes/range/test_schedule.py::test_translated_boxes_preserve_shared_scalar_work
 tests/passes/range/test_schedule.py::test_triangular_row_dots_have_lanes_inside_each_row
 tests/passes/range/test_schedule.py::test_trisolve_backward_dot_splits_into_lanes[1]

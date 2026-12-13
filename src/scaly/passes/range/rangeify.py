@@ -66,10 +66,12 @@ from .symbolic import (
   bounds,
   box_of,
   box_position,
+  combine,
   flat,
   from_box,
   is_const,
   is_table,
+  linear,
   ranges,
   reads_table,
   replace_ranges,
@@ -125,6 +127,73 @@ class _Pullback:
   hit: RangeNode
   free: tuple[RangeNode, ...]
   targets: np.ndarray
+
+
+def _interval(cond: RangeNode, loops: Sequence[RangeNode]) -> tuple[RangeNode, RangeNode, bool | None] | None:
+  """The loop ``r`` that ``cond`` bounds, a bound ``cut`` affine in the loops outside it, and where ``cond`` holds.
+
+  ``cond`` is a conjunction of ``<``, ``<=`` and ``==`` between affine sums of loops. It holds for
+  ``r < cut`` when the last value is True, for ``r >= cut`` when False, and only at ``r == cut`` when None.
+  """
+  atoms, pending = [], [cond]
+  while pending:
+    c = pending.pop()
+    if c.op == ProgramOp.AND:
+      pending.extend(c.args)
+    elif c.op in (ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ) and c.args[0].dtype.is_integer:
+      atoms.append(c)
+    else:
+      return None
+  r, lower, upper = None, set(), set()
+  for atom in atoms:
+    terms, offset = linear(atom.args[1] - atom.args[0])
+    if not terms or not set(terms) <= set(loops):
+      return None
+    inner = max(terms, key=list(loops).index)
+    if r not in (None, inner) or abs(terms[inner]) != 1:
+      return None
+    # The atom holds when sign * r + rest is positive (<), non-negative (<=) or zero (==).
+    r, sign = inner, terms.pop(inner)
+    rest = tuple(sorted(terms.items(), key=lambda t: list(loops).index(t[0]))), offset
+    negated = tuple((t, -k) for t, k in rest[0]), -offset
+    if atom.op == ProgramOp.EQ:
+      point = rest if sign == -1 else negated
+      lower.add(point)
+      upper.add((point[0], point[1] + 1))
+    elif sign == 1:
+      lower.add((negated[0], negated[1] + (atom.op == ProgramOp.LT)))
+    else:
+      upper.add((rest[0], rest[1] + (atom.op == ProgramOp.LE)))
+  if r is None or not isinstance(domain := domain_of(r), Dense) or len(lower) > 1 or len(upper) > 1:
+    return None
+  below, top = (None, domain.length - 1) if lower and upper else (not lower, domain.length)
+  terms, offset = next(iter(lower or upper))
+  if below is None and upper != {(terms, offset + 1)}:
+    return None
+  cut = combine(dict(terms), offset)
+  if not 0 <= bounds(cut)[0] <= bounds(cut)[1] <= top:
+    return None
+  return r, cut, below
+
+
+def _puller(child: _Rangeify, readers: dict[Expr, Reader]) -> Callable[[Expr, Coords], RangeNode]:
+  """Evaluate a loop body's values at coordinates, its inputs read through ``readers``."""
+  memo: dict[tuple[Expr, Coords], RangeNode] = {}
+
+  def pull(expr: Expr, coords: Coords) -> RangeNode:
+    key = expr, coords
+    if key not in memo:
+      if expr.op == ExprOp.INPUT:
+        value = readers[expr](coords)
+      elif expr.op == ExprOp.CONST:
+        value = child.read(expr, coords)
+      else:
+        plan = child.plan(expr, coords)
+        value = plan.build([(lambda coords, arg=arg: pull(arg, coords)) if c is None else pull(arg, c) for arg, c in plan.reads])
+      memo[key] = value
+    return memo[key]
+
+  return pull
 
 
 def rangeify(
@@ -242,7 +311,7 @@ class _Rangeify:
       asked = list(dict.fromkeys(requests.get(node, ())))
       if not asked or node in self.bound or node.op in (ExprOp.INPUT, ExprOp.CONST):
         continue
-      if node.op in _CONTROL:
+      if node.op in _CONTROL and not self.nest_body(node):
         self.staged[node] = None
         for arg in node.args:
           ask(arg, WHOLE, frozenset())
@@ -255,7 +324,8 @@ class _Rangeify:
       )
       repeated = multiplied and not _reindexes(node) and not self.trivial(node)
       shared_output = len(requests[node]) > 1 and (not node.shape or node in outputs)
-      stage = WHOLE in asked or (len(asked) > 1 or shared_output) and not _is_view(node) or repeated
+      # A scan computed as a nest keeps the buffer a control result has.
+      stage = WHOLE in asked or (len(asked) > 1 or shared_output) and not _is_view(node) or repeated or node.op in _CONTROL
       # The measured cutoffs for an indirect producer loop are 10% for matrix products and 5%
       # for stored elementwise vectors. A join can also stage a part to keep its loop contiguous.
       ratio = 0
@@ -277,7 +347,7 @@ class _Rangeify:
         for arg, c in plan.reads:
           ask(arg, c, axes | (frozenset().union(*map(ranges, c)) if c is not None else frozenset()))
     for node in order:
-      if node.op in _CONTROL and node in self.staged:
+      if node.op in _CONTROL and node in self.staged and not self.nest_body(node):
         self.control(node)
         continue
       for coords, plan in self.plans.get(node, {}).items():
@@ -613,16 +683,7 @@ class _Rangeify:
         stop = alu(ProgramOp.MINIMUM, alu(ProgramOp.MAXIMUM, trip, const(0)), const(length_))
         r = self.range(Carried(length_, trip=True), stop, axis_type=AxisType.REDUCE)
       k = (const(length_) if stop is None else stop) - 1 - r if node.attrs["reverse"] else r
-      child = _Rangeify(
-        fun,
-        [self.private() for _ in fun.inputs],
-        self.private,
-        self.symbols,
-        self.residuals,
-        normalize=self.normalize,
-        specialize=self.specialize,
-        graphs=self.graphs,
-      )
+      child = self.child(fun)
       readers: dict[Expr, Reader] = {}
       for c, arg in zip(fun.inputs[:nc], args[:nc], strict=True):
         readers[c] = lambda coords, c=c, arg=arg: index(arg, child.position(c, coords))
@@ -632,21 +693,7 @@ class _Rangeify:
         readers[formal] = lambda coords, formal=formal, arg=arg, start=start, stride=stride: index(
           arg, const(start) + k * stride + child.position(formal, coords)
         )
-      memo: dict[tuple[Expr, Coords], RangeNode] = {}
-
-      def pull(expr: Expr, coords: Coords) -> RangeNode:
-        key = expr, coords
-        if key not in memo:
-          if expr.op == ExprOp.INPUT:
-            value = readers[expr](coords)
-          elif expr.op == ExprOp.CONST:
-            value = child.read(expr, coords)
-          else:
-            plan = child.plan(expr, coords)
-            value = plan.build([(lambda coords, arg=arg: pull(arg, coords)) if c is None else pull(arg, c) for arg, c in plan.reads])
-          memo[key] = value
-        return memo[key]
-
+      pull = _puller(child, readers)
       loops, coords, position = self.output_domain(sibling, _canonical_layout(sibling))
       child.ranges = self.ranges
       reads, build = child.sparse_operands([(term, _broadcast(child.densify(sibling, coords), sibling.shape, term.shape))], _first)
@@ -660,6 +707,75 @@ class _Rangeify:
       total = RangeNode(RangeOp.REDUCE, (start, value, r), {"kind": kind, "ordered": True, "promoted": True}, dtype=sibling.type.dtype)
       out[j] = self.split(store(param(self.private(), max(sibling.type.storage_size, 1), sibling.type.dtype, "private"), position, total, loops))
     return out
+
+  def child(self, fun: ConcreteFunction) -> _Rangeify:
+    """A rangeify of a loop body ``fun`` whose values are pulled into this graph."""
+    return _Rangeify(
+      fun,
+      [self.private() for _ in fun.inputs],
+      self.private,
+      self.symbols,
+      self.residuals,
+      normalize=self.normalize,
+      specialize=self.specialize,
+      graphs=self.graphs,
+    )
+
+  def nest_body(self, node: Expr) -> ConcreteFunction | None:
+    """The body of the dense stacked output of a scan without carries, trip or condition, whose one elementwise result is computed as a nest over the steps.
+
+    An elementwise body reads each argument at the entry it computes, so its reads are known before their values.
+    """
+    attrs = node.attrs
+    if (
+      node.op != ExprOp.LOOP
+      or attrs["n_carry"]
+      or attrs["cond"] is not None
+      or not attrs["index"]
+      or attrs["in_place"]
+      or len(node.args) != len(attrs["starts"])
+      or len(attrs["callee"].results) != 1
+      or attrs["callee"]._effective_lowering != "auto"
+      or any(s.attrs["output"] != 0 or s.lowering != "auto" for s in self.used[invocation_key(node)])
+      or any(e.type.pattern is not None for e in (node, *node.args))
+      or self.effectful(node)
+    ):
+      return None
+    fun = self.normalize(attrs["callee"])
+    return None if any(e.op not in ELEMENTWISE and e.op not in (ExprOp.INPUT, ExprOp.CONST) for e in fun.nodes) else fun
+
+  def nest_scan(self, node: Expr, coords: Coords) -> tuple[Reads, Build]:
+    """A scan's stacked output at ``coords``: its body at that entry's step, reading each argument at the step's slice.
+
+    The body is evaluated here with a stand-in for each argument read, so the reads are known before
+    the values they stand for are built.
+    """
+    fun = self.nest_body(node)
+    assert fun is not None
+    attrs = node.attrs
+    result = fun.outputs[attrs["output"]]
+    at = flat(coords, node.shape)
+    step = self.simplify(at // result.size)
+    reads: Reads = []
+    stand_ins: list[RangeNode] = []
+    child = self.child(fun)
+
+    def reader(formal: Expr, arg: Expr, start: int, stride: int) -> Reader:
+      def read(c: Coords) -> RangeNode:
+        arg_coords = tuple(map(self.simplify, unflat(self.simplify(const(start) + step * stride + child.position(formal, c)), arg.shape)))
+        reads.append((arg, arg_coords))
+        stand_ins.append(index(param("stand_in", 1, arg.type.dtype, "input"), len(stand_ins)))
+        return stand_ins[-1]
+
+      return read
+
+    readers: dict[Expr, Reader] = {fun.inputs[0]: lambda _: step}
+    for formal, arg, start, stride in zip(fun.inputs[1:], node.args, attrs["starts"], attrs["strides"], strict=True):
+      readers[formal] = reader(formal, arg, start, stride)
+    child.ranges = self.ranges
+    value = _puller(child, readers)(result, tuple(map(self.simplify, unflat(self.simplify(at % result.size), result.shape))))
+    self.ranges = child.ranges
+    return reads, lambda values: self.simplify(replace_ranges(value, dict(zip(stand_ins, values, strict=True))))
 
   def simplify(self, node: RangeNode) -> RangeNode:
     return simplify(node, self.memo)
@@ -733,6 +849,8 @@ class _Rangeify:
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args[:1] if n.op == RangeOp.REDUCE else n.args)
     scalar_nodes += toposort(pointers)
     keep_box = store_base(dest).attrs["kind"] == "private" and any(a.op in (RangeOp.STORE, RangeOp.CALL, RangeOp.CARRIED_LOOP) for a in scalar_nodes)
+    # The splits below assume static extents, so a loop with a runtime trip count and the loops its count reads stay whole.
+    pinned = {q for r in loops if isinstance(domain_of(r), Carried) and r.args for q in (r, *ranges(r.args[0]))}
 
     def write_piece(
       out: RangeNode, axis: RangeNode, at: RangeNode, replacement: Sequence[RangeNode], predicates: dict[RangeNode, RangeNode]
@@ -743,7 +861,7 @@ class _Rangeify:
 
     # A sum whose term count varies along one loop alone, such as a Hessian's diagonal entries taking one
     # more term in every stage, splits that loop by count, and each piece adds its few terms written out.
-    if by_count is not None and not keep_box:
+    if by_count is not None and not keep_box and by_count[1] not in pinned:
       compressed, r, line = by_count
       ptr = np.asarray(compressed.ptr, dtype=np.int64)
       out = dest
@@ -776,7 +894,7 @@ class _Rangeify:
         for a in scalar_nodes
         if not a.dtype.is_floating and (a.op in _ATOMS or a.op == RangeOp.INDEX and is_table(a.args[0])) and ranges(a) == {r} and static(a)
       ]
-      if not atoms or n is None or n > _TABULATE_LIMIT:
+      if not atoms or n is None or n > _TABULATE_LIMIT or r in pinned:
         continue
       conditions = list(
         dict.fromkeys(a.args[0] for a in reversed(scalar_nodes) if a.op == ProgramOp.SELECT and ranges(a.args[0]) == {r} and static(a.args[0]))
@@ -901,6 +1019,23 @@ class _Rangeify:
         else:
           out = write_piece(out, r, const(start), (), {})
       return out
+    # A selection on an affine relation between loops, such as a triangle or a diagonal, splits the
+    # inner loop at its bounds. A diagonal overwrites the whole nest computed without it, so both
+    # pieces keep affine boxes; a triangle's runtime-trip pieces have none.
+    for cond in dict.fromkeys(a.args[0] for a in scalar_nodes if a.op == ProgramOp.SELECT and len(ranges(a.args[0])) > 1):
+      if (interval := _interval(cond, loops)) is None or interval[0] in pinned or keep_box and interval[2] is not None:
+        continue
+      r, cut, below = interval
+      size = length(domain_of(r))
+      assert size is not None
+      if below is None:
+        out = write_piece(dest, r, r, (r,), {cond: const(False, dtypes.bool_)})
+        return write_piece(out, r, cut, (), {cond: const(True, dtypes.bool_)})
+      out = dest
+      for start, trip, inside in ((const(0), cut, below), (cut, const(size) - cut, not below)):
+        piece = self.range(Carried(size, trip=True), self.simplify(trip))
+        out = write_piece(out, r, start + piece, (piece,), {cond: const(inside, dtypes.bool_)})
+      return out
     return node
 
   # --- coordinates ---------------------------------------------------------------------------
@@ -922,6 +1057,9 @@ class _Rangeify:
       source = node.args[0]
       if len(source.shape) > 1 and source.type.pattern is None:
         return (self.simplify(flat(self.fresh(source), source.shape)),)
+    if (body := self.nest_body(node)) is not None:
+      shape = (node.attrs["length"], *body.outputs[node.attrs["output"]].shape)
+      return (self.simplify(flat(tuple(self.range(Dense(n)) for n in shape), shape)),)
     box: tuple[tuple[int, ...], tuple[int, ...]] | None = None
     if node.op in ELEMENTWISE and len(node.type.storage_shape) > 1:
       if WHOLE not in asked:
@@ -1096,6 +1234,8 @@ class _Rangeify:
     op = node.op
     if op in (ExprOp.PACK, ExprOp.VALUES):
       reads, build = [(node.args[0], coords)], _first
+    elif op == ExprOp.LOOP:
+      reads, build = self.nest_scan(node, coords)
     elif op == ExprOp.REDUCE and node.args[0].type.pattern is not None:
       reads, build = _stored_reduce(self, node, self.densify(node, coords))
     else:

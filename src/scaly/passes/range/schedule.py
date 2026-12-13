@@ -241,6 +241,36 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       placed[a] = materialize(moved, copied, axes, "t_invariant")
     return RangeNode(n.op, (dest, substitute(position, placed), substitute(value, placed), *loops), n.attrs, dtype=n.dtype)
 
+  def place_products(n: RangeNode, walked: set[RangeNode]) -> RangeNode:
+    dest, position, value, *loops = n.args
+    if target.width == 1 or any(not isinstance(d := domain_of(r), Dense) or d.length == 0 for r in loops):
+      return n
+    # A product inside another reduction, as in a norm of a matrix-vector product, may also be stored over that reduction's axes.
+    # Scalar stores often share one value, so they walk it once between them.
+    nodes = toposort((value,), lambda a: () if _product(a) is not None else scalar_args(a), done=() if loops else walked)
+    walked.update(() if loops else nodes)
+    products = [(a, operands) for a in nodes if (operands := _product(a)) is not None]
+    enclosing = [r for a in nodes if a.op == RangeOp.REDUCE and _product(a) is None for r in a.args[2:] if isinstance(domain_of(r), Dense)]
+    wide = [r for r in (*loops, *enclosing) if (length(domain_of(r)) or 0) >= target.width]
+    if not wide or len(products) < 2:
+      return n
+
+    placed = {}
+    for reduction, operands in products:
+      free, k = ranges(reduction), reduction.args[2]
+      if k.attrs["axis_type"] != AxisType.REDUCE or not free.issubset((*loops, *enclosing)):
+        continue
+      row = _outer_axis(n, reduction, operands, [r for r in wide if r in loops]) or next(
+        (r for r in wide if r in enclosing and r in free and _outer_reduction(operands, k, r)), None
+      )
+      if row is None or not lane_eligible(reduction):
+        continue
+      axes = [r for r in (*loops, *enclosing) if r in free and r is not row] + [row]
+      copied = [fresh(r.attrs["domain"].length) for r in axes]
+      moved = substitute(reduction, dict(zip(axes, copied, strict=True)))
+      placed[reduction] = materialize(moved, copied, axes, "t_product")
+    return RangeNode(n.op, (dest, position, substitute(value, placed), *loops), n.attrs, dtype=n.dtype) if placed else n
+
   def run(roots: Sequence[RangeNode], active: bool, prepare: bool, input_strides: dict[RangeNode, int]) -> list[RangeNode]:
     order = toposort(roots)
     uses = Counter(a for n in order for a in n.args)
@@ -248,6 +278,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     names.occupied.update(n.attrs["name"] for n in order if n.op == RangeOp.PARAM)
     rewritten = {}
     divided = set()
+    walked: set[RangeNode] = set()
     for n in order:
       args, attrs = tuple(rewritten[a] for a in n.args), dict(n.attrs)
       if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
@@ -259,7 +290,9 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
           divided.add(args[0])
         if n.op == RangeOp.REDUCE and any(axis in divided for axis in args[2:]):
           result = split(result)
-        rewritten[n] = split(place_invariants(result), short_only=True) if n.op == RangeOp.STORE and n not in regions else result
+        if n.op == RangeOp.STORE and n not in regions:
+          result = place_products(split(place_invariants(result), short_only=True), walked)
+        rewritten[n] = result
         continue
       if n.op == RangeOp.STORE:
         result = split(result)
@@ -270,6 +303,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
           and len(previous.args) == 4
           and uses[n.args[0]] == 1
           and n.args[0] not in roots
+          and isinstance(domain_of(previous.args[3]), Dense)
           and domain_of(previous.args[3]) == domain_of(result.args[3])
         ):
           a, b = previous.args[3], result.args[3]
@@ -558,10 +592,9 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         conflicts.setdefault(r, set()).update(loops - {r})
       if not eligible(n.args[2]):
         frozen.update(loops)
-      for reduction in (a for a in local(n.args[2]) if a.op == RangeOp.REDUCE):
-        for r in reduction.args[2:]:
-          if isinstance(domain_of(r), (Compressed, Carried)) and r.args:
-            frozen.update(loops & ranges(r.args[0]))
+      for r in (*loops, *(r for a in local(n.args[2]) if a.op == RangeOp.REDUCE for r in a.args[2:])):
+        if isinstance(domain_of(r), (Compressed, Carried)) and r.args:
+          frozen.update(loops & ranges(r.args[0]))
     if not active:
       for n in stores:
         if not eligible(n.args[2]):

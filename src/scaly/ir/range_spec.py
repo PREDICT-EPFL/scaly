@@ -145,11 +145,13 @@ def _range_attrs(n: RangeNode) -> str | None:
     elif n.args:
       return "Dense and Mapped RANGE take no args"
     if isinstance(domain, Carried) and (
-      n.attrs["axis_type"] not in {AxisType.CARRIED, AxisType.REDUCE, AxisType.UNROLL, AxisType.VECTOR}
+      n.attrs["axis_type"] not in {AxisType.CARRIED, AxisType.REDUCE, AxisType.UNROLL, AxisType.VECTOR, AxisType.LOOP}
+      or n.attrs["axis_type"] == AxisType.LOOP
+      and not n.args
       or not isinstance(domain.trip, bool)
       or not isinstance(domain.cond, bool)
     ):
-      return "Carried RANGE requires AxisType.CARRIED, REDUCE, UNROLL or VECTOR, and boolean trip and cond flags"
+      return "Carried RANGE requires AxisType.CARRIED, REDUCE, UNROLL, VECTOR or, with a trip count, LOOP, and boolean trip and cond flags"
   elif isinstance(domain, SparseSlot):
     if n.args or not isinstance(domain.layout, SparseLayout):
       return "SparseSlot RANGE takes no args and requires a SparseLayout"
