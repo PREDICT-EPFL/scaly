@@ -74,14 +74,14 @@ typedef struct {
 extern "C" {
 #endif
 
-static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, const int64_t* k, const int64_t* k_2, const double* k_3, double* s0, const double* z) {
+static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, const uint8_t* k, const int32_t* k_2, const double* k_3, double* s0, const double* z) {
   lanes_4_4_4_4_vec b;
   for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b[k_4] = 0.0;
   lanes_4_4_4_4_vec acc = b;
   int64_t v[SCALY_WIDTH_4_4_4_4];
-  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) v[k_4] = k[((i + k_4) < 3 ? (i + k_4) : 3)];
+  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) v[k_4] = ((int64_t)(k[((i + k_4) < 3 ? (i + k_4) : 3)]));
   int64_t v_2[SCALY_WIDTH_4_4_4_4];
-  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) v_2[k_4] = k_2[((i + k_4) < 3 ? (i + k_4) : 3)];
+  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) v_2[k_4] = ((int64_t)(k_2[((i + k_4) < 3 ? (i + k_4) : 3)]));
   for (long long r = 0; r < 2; r += 1) {
     lanes_4_4_4_4_vec b_2;
     for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b_2[k_4] = 2.0;
@@ -95,11 +95,11 @@ static inline __attribute__((always_inline)) void lanes_1(long long i, long long
   for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b_3[k_4] = 0.10000000000000001;
   lanes_4_4_4_4_vec_st(&s0[(i) + 0], (b_3 * acc), n);
 }
-static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* jac_znext_z, const int64_t* k, const int64_t* k_2, const double* k_3, const double* s0, int64_t i_2, int64_t v_3, double v_5, double v_6) {
+static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* jac_znext_z, const uint8_t* k, const int32_t* k_2, const double* k_3, const double* s0, int64_t i_2, int64_t v_3, double v_5, double v_6) {
   int64_t v4[SCALY_WIDTH_4_4_4_4];
   for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) v4[k_4] = ((i + k_4) < 3 ? (i + k_4) : 3);
   double ls[SCALY_WIDTH_4_4_4_4];
-  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) ls[k_4] = k_3[(k[v4[k_4]] + (i_2 * k_2[v4[k_4]]))];
+  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) ls[k_4] = k_3[(((int64_t)(k[v4[k_4]])) + (i_2 * ((int64_t)(k_2[v4[k_4]]))))];
   lanes_4_4_4_4_vec l = *(const lanes_4_4_4_4_vec_mem*)ls;
   lanes_4_4_4_4_vec v1 = l;
   int64_t v2[SCALY_WIDTH_4_4_4_4];
@@ -115,23 +115,23 @@ static inline __attribute__((always_inline)) void lanes_2(long long i, long long
   for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b_3[k_4] = v_6;
   lanes_4_4_4_4_vec_st(&jac_znext_z[(((v2[0] + v_3) + 8)) + 0], (v1 - (b * ((l_2 * b_2) + (b_3 * v1)))), n);
 }
-static inline __attribute__((always_inline)) void lanes_3(long long i, long long n, double* jac_znext_z, const int64_t* k_4, const int64_t* k_5, const double* k_6, int64_t i_4, int64_t v_7) {
+static inline __attribute__((always_inline)) void lanes_3(long long i, long long n, double* jac_znext_z, const uint8_t* k_4, const int32_t* k_5, const double* k_6, int64_t i_4, int64_t v_7) {
   int64_t v3[SCALY_WIDTH_4_4_4_4];
   for (long long k = 0; k < SCALY_WIDTH_4_4_4_4; ++k) v3[k] = ((i + k) < 3 ? (i + k) : 3);
   double ls[SCALY_WIDTH_4_4_4_4];
-  for (long long k = 0; k < SCALY_WIDTH_4_4_4_4; ++k) ls[k] = k_6[(k_4[v3[k]] + (i_4 * k_5[v3[k]]))];
+  for (long long k = 0; k < SCALY_WIDTH_4_4_4_4; ++k) ls[k] = k_6[(((int64_t)(k_4[v3[k]])) + (i_4 * ((int64_t)(k_5[v3[k]]))))];
   lanes_4_4_4_4_vec l = *(const lanes_4_4_4_4_vec_mem*)ls;
   lanes_4_4_4_4_vec_st(&jac_znext_z[((v3[0] + v_7)) + 0], l, n);
 }
 static inline void SCALY_KERNEL_dynamics_jac_znext_z(const double* z, const double* u, double* jac_znext_z) {
   (void)u;
   double s0[4];
-  static const int64_t k[4] = {0, 0, 1, 0};
-  static const int64_t k_2[4] = {0, 0, -1, 1};
+  static const uint8_t k[4] = {0, 0, 1, 0};
+  static const int32_t k_2[4] = {0, 0, -1, 1};
   static const double k_3[2] = {0, 1};
   double s1[1];
-  static const int64_t k_4[4] = {2, 0, 1, 0};
-  static const int64_t k_5[4] = {-2, 2, -1, 1};
+  static const uint8_t k_4[4] = {2, 0, 1, 0};
+  static const int32_t k_5[4] = {-2, 2, -1, 1};
   static const double k_6[3] = {0, 0.050000000000000003, 1};
   for (long long i_start = 0; i_start <= 4 - SCALY_WIDTH_4_4_4_4; i_start += SCALY_WIDTH_4_4_4_4) {
     lanes_1(i_start, SCALY_WIDTH_4_4_4_4, k, k_2, k_3, s0, z);

@@ -21,7 +21,7 @@ _host = sc.function(sc.arg("x", 2), name="host")(lambda x: _scratch(x))
 _twice = sc.function(sc.arg("x", (8, 8)), name="twice")(lambda x: (_square(x) + _square(x.cos())).block())
 
 _RANGE_PASSES = ["rangeify", "inline_stores", "scalarize", "schedule"]
-_PROGRAM_PASSES = ["prune_procedures", "pack_masks", "pack_workspace", "coalesce_stores", "prepare_scalar"]
+_PROGRAM_PASSES = ["prune_procedures", "pack_masks", "pack_workspace", "coalesce_stores", "prepare_scalar", "narrow_tables"]
 
 
 def test_every_pass_that_runs_is_timed_and_leaves_a_stage() -> None:

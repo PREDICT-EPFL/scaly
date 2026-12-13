@@ -619,6 +619,28 @@ def check_typed_problem_keeps_hessian_in_place() -> None:
   assert module.workspace_size < 100_000
 
 
+def check_c32_assembly_index_tables_are_narrow() -> None:
+  """The C=32 Hessian assembly loops, over 3,379 and 3,441 positions, read their 24 index tables at the width the entries need."""
+  from scaly.ir.program import ProgramOp, walk_program
+  from scaly.passes.range import lower_function
+
+  from benchmarks.problems.unbumpercars.filters import build_scaly_nlp
+
+  hessian = solver_descriptor(as_concrete(build_scaly_nlp(ClosedLoopConfig(ncars=32), FilterConfig(model="dt")).function)).hess
+  assert isinstance(hessian, ConcreteFunction)
+  program = lower_function(hessian, vector_width="auto")
+  tables = {n.attrs["name"]: n for n in walk_program(program) if n.op == ProgramOp.BUFFER and n.attrs.get("index_table")}
+  # A vectorized loop records its trip count; a scalar one has it as the stop of its range.
+  assembly = [
+    n
+    for n in walk_program(program)
+    if n.op == ProgramOp.FOR and (n.attrs.get("vector_count") or n.args[0].args[1].attrs.get("value")) in (3379, 3441)
+  ]
+  read = {v.attrs["buffer"] for loop in assembly for v in walk_program(loop) if v.op == ProgramOp.VIEW and v.attrs["buffer"] in tables}
+  size = sum(len(tables[name].attrs["values"]) * tables[name].dtype.itemsize for name in read)
+  assert len(read) == 24 and size <= 204_600, f"{len(read)} assembly tables take {size} bytes"
+
+
 def check_closed_loop_uses_fastest_casadi_encoding() -> None:
   """Both CasADi controllers use the sweep's fastest encoding at the default car count."""
   from benchmarks.problems.unbumpercars.filters import CasadiDTCBFSafetyFilter, build_casadi_sqp
@@ -652,4 +674,5 @@ CHECKS: dict[str, tuple[Callable[[], None], str | None, bool]] = {
   "sqp_matches_ipopt": (check_sqp_matches_ipopt_per_step, "ipopt", False),
   "sqp_oracles_agree": (check_sqp_oracles_agree, "sqp", True),
   "closed_loop_encoding": (check_closed_loop_uses_fastest_casadi_encoding, None, True),
+  "c32_assembly_index_tables": (check_c32_assembly_index_tables_are_narrow, None, False),
 }

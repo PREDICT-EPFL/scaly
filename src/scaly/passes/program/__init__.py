@@ -14,6 +14,7 @@ from ...ir.program_spec import verify_program
 from ._common import prune_procedures
 from .coalesce_stores import coalesce_stores
 from .hoist_reciprocals import hoist_reciprocals
+from .narrow_tables import narrow_tables
 from .pack_masks import pack_masks
 from .pack_workspace import pack_workspace
 from .prepare_scalar import prepare_scalar_expressions
@@ -27,6 +28,7 @@ PASS_PIPELINE: tuple[tuple[str, PassFn], ...] = (
   ("pack_workspace", pack_workspace),
   ("coalesce_stores", coalesce_stores),
   ("prepare_scalar", prepare_scalar_expressions),
+  ("narrow_tables", narrow_tables),
 )
 SHIPPED_PIPELINE = PASS_PIPELINE
 """The pipeline as scaly ships it. The JIT index holds libraries built by this one only."""

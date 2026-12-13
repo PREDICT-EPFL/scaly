@@ -155,13 +155,13 @@ static inline __attribute__((always_inline)) void lanes_1(long long i, long long
 }
 static inline void SCALY_KERNEL_shooting_spjac_eq_z(const double* z, const double* u, double* spjac_eq_z) {
   (void)u;
-  static const int64_t k[12] = {8, 10, 12, 16, 20, 22, 24, 28, 32, 33, 34, 35};
+  static const uint8_t k[12] = {8, 10, 12, 16, 20, 22, 24, 28, 32, 33, 34, 35};
   double s0[36];
-  static const int64_t k_2[24] = {0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13, 14, 15, 17, 18, 19, 21, 23, 25, 26, 27, 29, 30, 31};
-  static const int64_t k_3[8] = {0, 1, 4, 6, 7, 9, 10, 11};
+  static const uint8_t k_2[24] = {0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13, 14, 15, 17, 18, 19, 21, 23, 25, 26, 27, 29, 30, 31};
+  static const uint8_t k_3[8] = {0, 1, 4, 6, 7, 9, 10, 11};
   double v = -1.0;
   for (long long i = 0; i < 12; ++i) {
-    spjac_eq_z[k[i]] = v;
+    spjac_eq_z[((int64_t)(k[i]))] = v;
   }
   for (long long it_start = 0; it_start <= 3 - SCALY_WIDTH_4_4_4_4; it_start += SCALY_WIDTH_4_4_4_4) {
     lanes_1(it_start, SCALY_WIDTH_4_4_4_4, s0, z);
@@ -173,7 +173,7 @@ static inline void SCALY_KERNEL_shooting_spjac_eq_z(const double* z, const doubl
     int64_t v_2 = (i_2 * 8);
     int64_t v_3 = (i_2 * 12);
     for (long long i_3 = 0; i_3 < 8; ++i_3) {
-      spjac_eq_z[k_2[(v_2 + i_3)]] = s0[(v_3 + k_3[i_3])];
+      spjac_eq_z[((int64_t)(k_2[(v_2 + i_3)]))] = s0[(v_3 + ((int64_t)(k_3[i_3])))];
     }
   }
 }

@@ -78,6 +78,22 @@ def test_constant_integer_data_keeps_wrapping_in_scheduled_assignments(tmp_path:
   np.testing.assert_array_equal(arithmetic(inputs), expected)
 
 
+def test_cast_of_gathered_constant_integers_keeps_wrapping(tmp_path: Path) -> None:
+  values = np.array([1024, 51, 10, 5], dtype=np.int32)
+
+  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="cast_constant_data_int32")
+  def arithmetic(x: sc.Expr) -> sc.Expr:
+    value = sc.cast(sc.gather(sc.const(values), sc.cast(x, "int64")), "int64") + (np.iinfo(np.int64).max - 7)
+    return sc.cast(value * value, "float64").block()
+
+  with np.errstate(over="ignore"):
+    value = values[:1].astype(np.int64) + (np.iinfo(np.int64).max - 7)
+    expected = (value * value).astype(np.float64)
+  inputs = np.zeros(1)
+  _assert_compiled_result(tmp_path, render_c_module(arithmetic), inputs, expected)
+  np.testing.assert_array_equal(arithmetic(inputs), expected)
+
+
 @pytest.mark.parametrize("variant", ["block", "scalar"])
 @pytest.mark.parametrize("axis", [0, 1])
 def test_integer_axis_sums_wrap_in_strided_and_contiguous_schedules(tmp_path, variant, axis) -> None:

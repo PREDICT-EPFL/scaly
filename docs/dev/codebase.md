@@ -55,6 +55,7 @@ src/scaly/
         pack_workspace.py     buffer lifetime packing and spills to the caller's workspace
         coalesce_stores.py    adjacent store pairing
         prepare_scalar.py     depth bounds for statements that still need scalar scheduling
+        narrow_tables.py      constant index tables stored at the width their entries need
       multistage and colored-Hessian C preparation
         fold_reorders.py      boundary copies folded into scalarized callees
         pack_masks.py         multiplier tables of zeros and ones packed into bits
