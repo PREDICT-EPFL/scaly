@@ -24,6 +24,7 @@ from ..ir.expr import (
   ExprOp,
   is_map,
   callees_of,
+  sampled_conditions,
 )
 from ..ir.support import (
   reduce_entries,
@@ -450,6 +451,15 @@ def _matmul_mask(expr: Expr, wrt: Expr, memo: _JacContext) -> sparse.coo_array:
     own_batch, other_batch = (x if left else y).shape[:-2], other.shape[:-2]
     entries = None if support is None else support_indices(support)
     if expr.attrs.get("sampled") is not None:
+      # A term is computed only where both operands' conditions hold, so an entry whose condition is
+      # known to be false acts as a known zero.
+      conditions = sampled_conditions(expr)
+      own, allowed = (None if c is None else memo.support_of(c) for c in (conditions if left else conditions[::-1]))
+      if own is not None:
+        kept = np.isin(mask.row, support_indices(own))
+        mask = _incidence(mask.shape, mask.row[kept], mask.col[kept])
+      if allowed is not None:
+        entries = support_indices(allowed) if entries is None else np.intersect1d(entries, support_indices(allowed))
       # Only the sampled entries are computed: join each with the other operand's known nonzeros
       # over (its batch entry, free row or column).
       requested = stored_indices(expr.type)

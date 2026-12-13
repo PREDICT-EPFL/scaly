@@ -1010,3 +1010,20 @@ def test_batched_sampled_matmul_sparsity_matches_numpy(left, dense) -> None:
   basis = np.eye(variable.size).reshape((variable.size, *variable.shape))
   expected = np.stack([((seed @ coefficient if left else coefficient @ seed) * sample).reshape(-1) for seed in basis], axis=1) != 0
   np.testing.assert_array_equal(sc.jacobian_sparsity(product, variable).to_mask(), expected)
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_conditioned_sampled_matmul_sparsity_skips_disabled_terms(left) -> None:
+  from scaly.ir.expr import matmul
+
+  rng = np.random.default_rng(403)
+  full = sc.SparsityPattern.from_mask(np.ones((3, 3), dtype=bool)).canonicalize()[0]
+  keep_x, keep_y, sample = (rng.random((3, 3)) < 0.5 for _ in range(3))
+  variable = sc.sym("conditioned_variable", 9)
+  operand, other = sc.pack(variable, full), sc.pack(sc.const(np.ones(9)), full)
+  condition_x, condition_y = (sc.pack(sc.const(keep.ravel(), dtype="bool"), full) for keep in (keep_x, keep_y))
+  pattern = sc.SparsityPattern.from_mask(sample).canonicalize()[0]
+  product = matmul(*((operand, other) if left else (other, operand)), sampled=pattern, conditions=(condition_x, condition_y))
+  basis = np.eye(9).reshape((9, 3, 3))
+  expected = np.stack([(((seed * keep_x) @ keep_y if left else keep_x @ (seed * keep_y)) * sample).reshape(-1) for seed in basis], axis=1) != 0
+  np.testing.assert_array_equal(sc.jacobian_sparsity(product, variable).to_mask(), expected)
