@@ -44,7 +44,7 @@ def _narrow(proc: ProgramNode) -> ProgramNode:
     Pattern(
       ProgramOp.LOAD,
       lambda n: n.args[0].attrs["buffer"] in storage,
-      lambda n: ProgramNode(ProgramOp.CAST, (ProgramNode(n.op, n.args, n.attrs, dtype=n.args[0].dtype),), dtype=n.dtype),
+      lambda n: ProgramNode(ProgramOp.CAST, (ProgramNode(n.op, n.args, n.attrs, dtype=n.args[0].dtype),), {"index_table": True}, dtype=n.dtype),
     ),
   ]
   return rewrite(proc, patterns, rebuild=rebuild_program, fixpoint=False)

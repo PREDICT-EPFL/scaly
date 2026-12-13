@@ -487,8 +487,7 @@ def _has_integer_data(body: list[ProgramNode]) -> bool:
     if node in seen or node.op in (ProgramOp.VIEW, ProgramOp.RANGE):
       continue
     seen.add(node)
-    read = node.args[0] if node.op == ProgramOp.CAST else node
-    if read.op == ProgramOp.LOAD and read.args[0].attrs.get("index_table"):
+    if node.op == ProgramOp.LOAD and node.args[0].attrs.get("index_table") or node.op == ProgramOp.CAST and node.attrs.get("index_table"):
       continue
     if node.dtype.is_integer and not node.dtype.is_unsigned and node.op in (ProgramOp.CAST, ProgramOp.SELECT, ProgramOp.LOAD):
       return True

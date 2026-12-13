@@ -620,7 +620,7 @@ def check_typed_problem_keeps_hessian_in_place() -> None:
 
 
 def check_c32_assembly_index_tables_are_narrow() -> None:
-  """The two C=32 Hessian assembly loops read their 24 index tables at the width the entries need."""
+  """The C=32 Hessian assembly loops, over 3,379 and 3,441 positions, read their 24 index tables at the width the entries need."""
   from scaly.ir.program import ProgramOp, walk_program
   from scaly.passes.range import lower_function
 
@@ -630,8 +630,13 @@ def check_c32_assembly_index_tables_are_narrow() -> None:
   assert isinstance(hessian, ConcreteFunction)
   program = lower_function(hessian, vector_width="auto")
   tables = {n.attrs["name"]: n for n in walk_program(program) if n.op == ProgramOp.BUFFER and n.attrs.get("index_table")}
-  helpers = sorted((n for n in walk_program(program) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs), key=lambda n: n.attrs["vector_count"])
-  read = {v.attrs["buffer"] for helper in helpers[-2:] for v in walk_program(helper) if v.op == ProgramOp.VIEW and v.attrs["buffer"] in tables}
+  # A vectorized loop records its trip count; a scalar one has it as the stop of its range.
+  assembly = [
+    n
+    for n in walk_program(program)
+    if n.op == ProgramOp.FOR and (n.attrs.get("vector_count") or n.args[0].args[1].attrs.get("value")) in (3379, 3441)
+  ]
+  read = {v.attrs["buffer"] for loop in assembly for v in walk_program(loop) if v.op == ProgramOp.VIEW and v.attrs["buffer"] in tables}
   size = sum(len(tables[name].attrs["values"]) * tables[name].dtype.itemsize for name in read)
   assert len(read) == 24 and size <= 204_600, f"{len(read)} assembly tables take {size} bytes"
 
