@@ -23,8 +23,8 @@ from tests.passes.range.test_rangeify import needs_cc
 _HINTS = frozenset({"lowering", "sparse", "auto_scalarize", "scalar_kernel"})
 
 
-def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, object, object, object]]:
-  """Each Range graph built from a whole function: its name, role, outputs, argument support and varying inputs.
+def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None, object, object, object, object]]:
+  """Each Range graph built from a whole function: its name, role, outputs, argument support, varying inputs and carry links.
 
   Normalizing one callee twice gives the same output expressions, while two callees that share a name do not.
   """
@@ -33,7 +33,7 @@ def _graph_builds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None
   init, run = _Rangeify.__init__, _Rangeify.run
 
   def construct(self, *args, **kwargs):
-    supports[id(self)] = kwargs.get("argument_support"), kwargs.get("varying")
+    supports[id(self)] = kwargs.get("argument_support"), kwargs.get("varying"), kwargs.get("links", frozenset())
     init(self, *args, **kwargs)
 
   def spy(self, names, exprs=None, layouts=None):
@@ -119,12 +119,87 @@ def solver_lowering() -> _Lowering:
   return _Lowering(builds, verified)
 
 
-@pytest.mark.xfail(strict=True, reason="no issue yet: identical callees built at separate call sites are rangeified once each")
 def test_lowering_builds_one_graph_per_callee_support_and_varying_inputs(solver_lowering) -> None:
   builds = solver_lowering.builds
   rebuilt = [build[0] for build, count in Counter(builds).items() if count > 1]
   assert builds
   assert not rebuilt
+
+
+_I64 = sc.TensorType((), sc.dtypes.int64)
+_KS = sc.TensorType((5,), sc.dtypes.int64)
+
+
+def _branches(scale: float) -> tuple[sc.Function, sc.Function]:
+  @sc.function(sc.arg("x", 4), name="reuse_low")
+  def low(x):
+    return x * scale
+
+  @sc.function(sc.arg("x", 4), name="reuse_high")
+  def high(x):
+    return (x * scale).sin()
+
+  return low, high
+
+
+def _step() -> sc.Function:
+  @sc.function(sc.arg("c", 8), sc.arg("k", _I64), name="reuse_step")
+  def step(c, k):
+    return sc.index_set(c, sc.stack([k]), sc.take(c, sc.stack([k])).sin())
+
+  return step
+
+
+@sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_loss")
+def _loss(x, ks):
+  return sc.scan(_step(), x, (ks,), length=5)[0].sum()
+
+
+def _separate_call_sites() -> sc.Function:
+  """Callees built afresh at each call site: two identical pairs of branches, a pair with other bodies under the same
+  names, a pair specialized to a sparse operand, and one loop body whose carry updates in place except where the
+  gradient stores its trajectory."""
+  grad = sc.gradient(_loss, wrt="x")
+
+  @sc.function(
+    sc.arg("x", 8), sc.arg("p", ()), sc.arg("ks", _KS), outputs=sc.group(sc.arg("y", 16), sc.arg("c", 8), sc.arg("g", 8)), name="reuse_sites"
+  )
+  def sites(x, p, ks):
+    v = x[:4]
+    sparse_v = v * sc.const(np.array([1.0, 0.0, 1.0, 0.0]))
+    y = [
+      sc.cond(p > 0, _branches(2.0), v),
+      sc.cond(p > 0, _branches(2.0), v),
+      sc.cond(p > 0, _branches(3.0), v),
+      sc.cond(p > 0, _branches(2.0), sparse_v),
+    ]
+    return sc.concat(y), sc.scan(_step(), x, (ks,), length=5)[0], grad(x, ks)
+
+  return sites
+
+
+def test_callees_built_at_separate_call_sites_share_a_graph_only_when_equivalent(monkeypatch: pytest.MonkeyPatch) -> None:
+  builds = _graph_builds(monkeypatch)
+  lower_function(_separate_call_sites(), vector_width=4)
+  assert [build[0] for build, count in Counter(builds).items() if count > 1] == []
+  names = Counter(build[0] for build in builds)
+  assert (names["reuse_low"], names["reuse_high"], names["reuse_step"]) == (3, 3, 2)
+
+
+@needs_cc
+def test_callees_sharing_a_graph_compute_their_own_values() -> None:
+  x, ks = np.linspace(-1.0, 1.0, 8), np.array([0, 3, 3, 7, 1])
+  c, g = x.copy(), np.ones(8)
+  for k in ks:
+    g[k] *= np.cos(c[k])
+    c[k] = np.sin(c[k])
+  v, mask = x[:4], np.array([1.0, 0.0, 1.0, 0.0])
+  sites = _separate_call_sites()
+  for p, branch in ((-1.0, lambda u, s: u * s), (1.0, lambda u, s: np.sin(u * s))):
+    y, c_out, g_out = sites(x, np.array(p), ks)
+    np.testing.assert_allclose(y, np.concatenate([branch(v, 2.0), branch(v, 2.0), branch(v, 3.0), branch(v * mask, 2.0)]), rtol=1e-15)
+    np.testing.assert_allclose(c_out, c, rtol=1e-15)
+    np.testing.assert_allclose(g_out, g, rtol=1e-14)
 
 
 def test_lowering_verifies_every_graph_and_keeps_hints_off_stores(solver_lowering) -> None:
