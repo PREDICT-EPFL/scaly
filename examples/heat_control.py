@@ -34,12 +34,8 @@ XY = np.array([((j + 1) * H, (i + 1) * H) for i in range(N_GRID) for j in range(
 GRID = np.arange(NODES).reshape(N_GRID, N_GRID)
 FACE_P = np.r_[GRID[:, :-1].ravel(), GRID[:-1, :].ravel()]  # interior faces (p, q) with p < q
 FACE_Q = np.r_[GRID[:, 1:].ravel(), GRID[1:, :].ravel()]
-WALLS = np.zeros((N_GRID, N_GRID))
-WALLS[0, :] += 1
-WALLS[-1, :] += 1
-WALLS[:, 0] += 1
-WALLS[:, -1] += 1
-WALLS = WALLS.ravel()  # faces each node has on the edge
+ROW, COL = np.divmod(np.arange(NODES), N_GRID)
+WALLS = np.sum([ROW == 0, ROW == N_GRID - 1, COL == 0, COL == N_GRID - 1], axis=0, dtype=float)  # faces each node has on the edge
 HEATERS = np.stack([np.exp(-np.sum((XY - c) ** 2, axis=1) / (2 * 0.08**2)) for c in [(0.25, 0.25), (0.25, 0.75), (0.75, 0.25), (0.75, 0.75)]], axis=1)
 TARGET = (np.sum((XY - [0.3, 0.55]) ** 2, axis=1) < 0.15**2).astype(float)
 WEIGHT = np.where(TARGET > 0, 1.0, np.sqrt(0.1))
