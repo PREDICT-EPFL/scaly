@@ -199,6 +199,28 @@ def test_callees_built_at_separate_call_sites_share_a_graph_only_when_equivalent
   assert (names["reuse_low"], names["reuse_high"], names["reuse_mixed"], names["reuse_step"]) == (3, 3, 2, 2)
 
 
+def _scanned() -> tuple[sc.Function, sc.Function]:
+  @sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_scanned")
+  def scanned(x, ks):
+    return sc.scan(_step(), x, (ks,), length=5)[0]
+
+  @sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_kept")
+  def kept(x, ks):
+    return x
+
+  return scanned, kept
+
+
+def test_a_callee_traced_again_with_new_loop_bodies_shares_one_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+  @sc.function(sc.arg("x", 8), sc.arg("p", ()), sc.arg("ks", _KS), name="reuse_retraced")
+  def twice(x, p, ks):
+    return sc.cond(p > 0, _scanned(), x, ks) + sc.cond(p > 0, _scanned(), x.sin(), ks)
+
+  builds = _graph_builds(monkeypatch)
+  lower_function(twice, vector_width=4)
+  assert Counter(build[0] for build in builds)["reuse_scanned"] == 1
+
+
 @needs_cc
 def test_callees_sharing_a_graph_compute_their_own_values() -> None:
   x, ks = np.linspace(-1.0, 1.0, 8), np.array([0, 3, 3, 7, 1])

@@ -205,6 +205,21 @@ def graph_digest(fun: ConcreteFunction) -> str | None:
   return _DIGESTS[fun]
 
 
+def expr_digest(roots: tuple[Expr, ...]) -> str | None:
+  """A digest of the graph below ``roots`` that, like ``graph_digest``, tells the Functions it reaches
+  apart by what they hold rather than by identity. None when the graph holds a value the digest
+  cannot encode."""
+  walk = _Walk()
+  try:
+    walk.graph(roots)
+  except Unkeyed:
+    return None
+  called = [graph_digest(fun) for fun in walk.called]
+  if None in called:
+    return None
+  return hashlib.sha256(walk.hash.digest() + ",".join(map(str, called)).encode()).hexdigest()
+
+
 # A file system may keep times to two seconds, so a file written that close before scaly was loaded
 # may have been written after it.
 _CLOCK_SLACK_NS = 2_000_000_000
