@@ -25,7 +25,6 @@ from ...ir.range import (
   domain_of,
   index,
   length,
-  map_subgraphs,
   store,
   toposort,
 )
@@ -572,7 +571,13 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
 
   @cache
   def graph(
-    g: RangeGraph, carried_body: bool = False, branch_budget: int | None = None, *, indexed_scan: bool = False, rolled: bool = False
+    g: RangeGraph,
+    carried_body: bool = False,
+    branch_budget: int | None = None,
+    *,
+    indexed_scan: bool = False,
+    rolled: bool = False,
+    site: tuple | None = None,
   ) -> RangeGraph:
     nonlocal growth, work_left
     roots = g.roots
@@ -750,16 +755,19 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           result = invocations[invocation][attrs["output"]]
         else:
           branch_limit = branch_limits.setdefault(invocation, min(available, remaining)) if "branches" in attrs else None
-          # A loop emits its body once, independently of the size of the caller's arrays.
-          map_subgraphs(
-            attrs,
-            lambda subgraph, key: graph(
-              subgraph,
-              carried and key == "body",
-              branch_limit if key == "branches" else None,
-              indexed_scan=carried and key == "body" and attrs["index"] and not attrs["n_carry"],
-            ),
-          )
+          # A loop emits its body once, independently of the size of the caller's arrays. A graph
+          # shared by several calls, branches or enclosing copies is emitted once at each, so
+          # ``site`` names the place and each copy spends the budget left there. Sibling results
+          # of one call and a rolled retry see the same sites.
+          if attrs.get("body") is not None:
+            indexed = carried and attrs["index"] and not attrs["n_carry"]
+            attrs["body"] = graph(attrs["body"], carried, None, indexed_scan=indexed, site=(site, invocation, "body"))
+          if attrs.get("cond") is not None:
+            attrs["cond"] = graph(attrs["cond"], False, None, indexed_scan=False, site=(site, invocation, "cond"))
+          if "branches" in attrs:
+            attrs["branches"] = tuple(
+              graph(g, False, branch_limit, indexed_scan=False, site=(site, invocation, i)) for i, g in enumerate(attrs["branches"])
+            )
           result = RangeNode(node.op, args, attrs, dtype=node.dtype)
       elif node.op == RangeOp.STORE and (explicit_axes or enabled or allowed and known):
         dest, position, value, *loops = result.args
@@ -839,7 +847,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     if small and exhausted:
       # Expanded readers inline the stores that rolled readers load, so a partly expanded graph computes them twice.
       growth += target.scalarize_budget - remaining
-      return graph(g, carried_body, branch_budget, indexed_scan=indexed_scan, rolled=True)
+      return graph(g, carried_body, branch_budget, indexed_scan=indexed_scan, rolled=True, site=site)
     expanded = g.with_roots([rewritten[n] for n in roots])
     scalar_kernel = (
       forced
