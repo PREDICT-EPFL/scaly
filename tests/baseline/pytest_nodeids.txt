@@ -1894,6 +1894,14 @@ tests/ad/test_extrema.py::test_outer_where_mask_survives_extremum_reduction[Fals
 tests/ad/test_extrema.py::test_outer_where_mask_survives_extremum_reduction[False-min]
 tests/ad/test_extrema.py::test_outer_where_mask_survives_extremum_reduction[True-max]
 tests/ad/test_extrema.py::test_outer_where_mask_survives_extremum_reduction[True-min]
+tests/ad/test_extrema.py::test_sparse_extremum_derivative_cost_follows_stored_entries[forward-1]
+tests/ad/test_extrema.py::test_sparse_extremum_derivative_cost_follows_stored_entries[forward-None]
+tests/ad/test_extrema.py::test_sparse_extremum_derivative_cost_follows_stored_entries[reverse-1]
+tests/ad/test_extrema.py::test_sparse_extremum_derivative_cost_follows_stored_entries[reverse-None]
+tests/ad/test_extrema.py::test_sparse_extremum_derivatives_match_numpy[False-max]
+tests/ad/test_extrema.py::test_sparse_extremum_derivatives_match_numpy[False-min]
+tests/ad/test_extrema.py::test_sparse_extremum_derivatives_match_numpy[True-max]
+tests/ad/test_extrema.py::test_sparse_extremum_derivatives_match_numpy[True-min]
 tests/ad/test_extrema.py::test_sparse_leading_axis_tangent_keeps_pattern
 tests/ad/test_extrema.py::test_sparse_public_builders_nan_axes_and_indices[block-max]
 tests/ad/test_extrema.py::test_sparse_public_builders_nan_axes_and_indices[block-min]
@@ -3999,6 +4007,11 @@ tests/ir/test_sparse_patterns.py::test_canonical_patterns_reject_invalid_coordin
 tests/ir/test_sparse_patterns.py::test_canonical_patterns_reject_invalid_coordinates[rows3-cols3]
 tests/ir/test_sparse_patterns.py::test_canonical_patterns_reject_invalid_coordinates[rows4-cols4]
 tests/ir/test_sparse_patterns.py::test_canonicalization_preserves_value_permutation_and_explicit_zeros
+tests/ir/test_sparse_patterns.py::test_casts_keep_the_stored_pattern[bool-int64]
+tests/ir/test_sparse_patterns.py::test_casts_keep_the_stored_pattern[float64-bool]
+tests/ir/test_sparse_patterns.py::test_casts_keep_the_stored_pattern[float64-float32]
+tests/ir/test_sparse_patterns.py::test_casts_keep_the_stored_pattern[float64-int32]
+tests/ir/test_sparse_patterns.py::test_casts_keep_the_stored_pattern[int32-float64]
 tests/ir/test_sparse_patterns.py::test_concurrent_canonicalization_has_one_identity_and_digest
 tests/ir/test_sparse_patterns.py::test_dense_listing_and_type_text_stay_exact
 tests/ir/test_sparse_patterns.py::test_digest_is_computed_once_and_numpy_coordinates_normalize
@@ -4024,6 +4037,8 @@ tests/ir/test_sparse_patterns.py::test_sampled_matmul_has_an_explicit_fixed_patt
 tests/ir/test_sparse_patterns.py::test_simplification_preserves_stored_patterns
 tests/ir/test_sparse_patterns.py::test_sparse_listings_show_the_shared_stored_pattern[batch0]
 tests/ir/test_sparse_patterns.py::test_sparse_listings_show_the_shared_stored_pattern[batch1]
+tests/ir/test_sparse_patterns.py::test_sparse_numerator_divided_by_a_dense_operand_keeps_its_pattern[divisor_shape0]
+tests/ir/test_sparse_patterns.py::test_sparse_numerator_divided_by_a_dense_operand_keeps_its_pattern[divisor_shape1]
 tests/ir/test_sparse_patterns.py::test_tensor_storage_shape_and_size[shape0]
 tests/ir/test_sparse_patterns.py::test_tensor_storage_shape_and_size[shape1]
 tests/ir/test_sparse_patterns.py::test_tensor_storage_shape_and_size[shape2]
@@ -5081,6 +5096,8 @@ tests/passes/range/test_reduce.py::test_mean_dtype_matches_numpy[int64]
 tests/passes/range/test_reduce.py::test_no_axis_sum_matches_numpy_up_to_the_sign_of_zero[block]
 tests/passes/range/test_reduce.py::test_no_axis_sum_matches_numpy_up_to_the_sign_of_zero[scalar]
 tests/passes/range/test_reduce.py::test_reverse_broadcast_evaluates_only_the_known_support
+tests/passes/range/test_reduce.py::test_sparse_bool_and_integer_means_match_numpy[bool]
+tests/passes/range/test_reduce.py::test_sparse_bool_and_integer_means_match_numpy[int32]
 tests/passes/range/test_reduce.py::test_sparse_extrema_full_partial_and_absent_rows[block]
 tests/passes/range/test_reduce.py::test_sparse_extrema_full_partial_and_absent_rows[scalar]
 tests/passes/range/test_reduce.py::test_sparse_extrema_without_stored_entries[shape0-max]
