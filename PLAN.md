@@ -9,7 +9,7 @@ draft closes #629 once A has merged and the branch is rebased.
 | Part | Examples served | Owns | State |
 |---|---|---|---|
 | A. Function harness | One harness for three functions; cold builds; sequences of inputs; 27 cells reproducible | `benchmarks/harness/function.py`, `benchmarks/harness/function_driver.c`, `benchmarks/cases.py`, `run.py` `function` subcommand, `sweep.py` sampling (`sample_values`, harvested inputs removed), `tests/benchmarks/test_function.py`, `benchmarks/README.md` harness section | delegated 2026-12-13 to gpt-6.2-sol, thread "Part A: function harness for #629", own worktree |
-| B1. Closed-loop examples | Readable closed-loop examples (Pin 1 to 3) | `examples/closed_loop/**`, the four `foxglove-layout.json` moved there, the examples' tests | not started |
+| B1. Closed-loop examples | Readable closed-loop examples (Pin 1 to 3) | `examples/closed_loop/**`, the four `foxglove-layout.json` moved there, the examples' tests | delegated 2026-12-13 to gpt-6.2-sol, thread "Part B1: closed-loop examples for #629", own worktree |
 | B2. Retire the paired runners | Readable closed-loop examples (retirement, docs, CI) | `benchmarks/harness/{closed_loop,casadi_ipopt,recording,timing,study,report}.py`, `benchmarks/problems/*` closed-loop code and paired gates, `run.py` closed-loop/modes/study parts, `.github/`, `docs/benchmarks/`, `docs/dev/contributing.md`, `benchmarks/README.md` closed-loop sections, `tests/benchmarks/` closed-loop tests, `tests/viz/test_recording.py` | waits on B1 |
 
 Shared contracts:
