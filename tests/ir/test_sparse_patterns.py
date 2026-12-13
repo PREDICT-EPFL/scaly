@@ -231,7 +231,7 @@ def test_sparse_numerator_divided_by_a_dense_operand_keeps_its_pattern(divisor_s
   a, s = rng.normal(size=pattern.nnz), rng.uniform(1.0, 2.0, size=divisor_shape)
   dense = np.zeros(mask.shape)
   dense[pattern.rows, pattern.cols] = a
-  quotient, product = f(a, s)
+  quotient, product = map(np.asarray, f(a, s))
   np.testing.assert_allclose(quotient, dense / s, rtol=1e-15)
   np.testing.assert_allclose(quotient, product, rtol=1e-15)
 

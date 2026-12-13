@@ -83,11 +83,12 @@ def test_sparse_bool_and_integer_means_match_numpy(dtype):
     return tuple(sc.to_dense(x.mean(axis, keepdims=keepdims)) for axis, keepdims in cases)
 
   data = np.array([1, 0, -3, 2, 5]).astype(dtype)
-  dense = sparse.coo_array((data, (pattern.rows, pattern.cols)), shape=pattern.shape).toarray()
-  for actual, (axis, keepdims) in zip(f(data), cases, strict=True):
+  source = sparse.coo_array((data, (pattern.rows, pattern.cols)), shape=pattern.shape)
+  dense = source.toarray()
+  for actual, (axis, keepdims) in zip(f(source), cases, strict=True):
     expected = dense.mean(axis=axis, keepdims=keepdims)
     assert expected.dtype == np.float64
-    np.testing.assert_allclose(actual, expected, rtol=1e-15)
+    np.testing.assert_allclose(np.asarray(actual), expected, rtol=1e-15)
 
 
 @pytest.mark.parametrize("shape", [(4,), (0,), (2, 4), (4, 2), (0, 3)])

@@ -20,13 +20,14 @@ from ..ir.expr import (
   not_equal,
   pack,
   scatter,
+  segment_sum,
   to_dense,
   values,
   where,
   zeros_like,
 )
 from ..ir.program import ProgramOp
-from ..ir.support import project_entries
+from ..ir.support import project_entries, reduce_entries
 from ..ir.types import TensorType, dtypes, stored_indices, stored_slots
 
 
@@ -186,6 +187,41 @@ def reduction_partial(e: Expr) -> Mask:
   chosen = equal(x, to_dense(e).reshape(shape))
   count = cast(chosen, e.type.dtype).sum(e.attrs["axes"], keepdims=True)
   return Mask(chosen, _const(1, e) / count)
+
+
+def _stored_extremum(e: Expr) -> tuple[np.ndarray, Expr, Expr]:
+  """``reduction_partial`` over a sparse operand's stored entries, with each entry's slot in the result's storage.
+
+  Absent entries are tied zeros: each group counts its absent entries where its extremum is zero, without visiting them.
+  """
+  x, axes = e.args[0], e.attrs["axes"]
+  slots = stored_slots(e.type, reduce_entries(stored_indices(x.type), x.shape, axes)).reshape(x.type.storage_shape)
+  extremum = values(e).ravel()
+  chosen = equal(values(x), gather(extremum, slots))
+  count = segment_sum(cast(chosen, e.type.dtype).ravel(), slots.ravel(), extremum.size)
+  absent = math.prod(x.shape[axis] for axis in axes) - np.bincount(slots.ravel(), minlength=extremum.size)
+  if absent.any():
+    count = count + where(equal(extremum, 0), Expr.const(absent.astype(e.type.dtype.numpy()), dtype=e.type.dtype), _const(0, e))
+  return slots, chosen, _const(1, e) / gather(count, slots)
+
+
+def stored_extremum_tangent(e: Expr, seed: Expr, nseed: int) -> Expr:
+  """The tangent of a max or min over a sparse operand, from the stored entries of the operand's tangent."""
+  x = e.args[0]
+  slots, chosen, weight = _stored_extremum(e)
+  stored = _sample_stored(seed, TensorType((nseed, *x.shape), x.type.dtype, pattern=x.type.pattern))
+  contribution = times_partial(Mask(chosen.reshape((1, *slots.shape)), weight.reshape((1, *slots.shape))), stored).reshape((nseed, slots.size))
+  tangent = _scatter_zero(contribution, slots.ravel(), (nseed, e.type.storage_size), axis=1).reshape((nseed, *e.type.storage_shape))
+  return tangent if e.type.pattern is None else pack(tangent, e.type.pattern, shape=(nseed, *e.shape))
+
+
+def stored_extremum_cotangent(e: Expr, cot: Expr) -> Expr:
+  """The cotangent of a sparse operand of a max or min, on the operand's stored entries."""
+  x = e.args[0]
+  assert x.type.pattern is not None
+  slots, chosen, weight = _stored_extremum(e)
+  seed = move_mask(_sample_stored(cot, e.type), lambda c: gather(c.ravel(), slots))
+  return pack(times_partial(Mask(chosen, weight), seed), x.type.pattern, shape=x.shape)
 
 
 def times_partial(local: Mask, seed: Expr) -> Expr:

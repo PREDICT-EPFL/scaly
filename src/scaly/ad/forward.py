@@ -39,6 +39,7 @@ from .rules import (
   move_mask,
   scatter_weights,
   reduction_partial,
+  stored_extremum_tangent,
   times_partial,
   tangent as _elementwise_tangent,
 )
@@ -213,6 +214,8 @@ def _pushforward_rule(expr: Expr, d: Sequence[Expr], nseed: int, callee: str) ->
     return values(d[0])
   if op == ExprOp.REDUCE:
     seed = d[0]
+    if expr.attrs["kind"] != "add" and args[0].type.pattern is not None:
+      return stored_extremum_tangent(expr, seed, nseed)
     if expr.attrs["kind"] != "add":
       local = reduction_partial(expr)
       assert local.weight is not None

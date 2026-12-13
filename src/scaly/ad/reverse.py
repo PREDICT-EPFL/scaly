@@ -35,6 +35,7 @@ from .rules import (
   cotangent,
   _unbroadcast,
   reduction_partial,
+  stored_extremum_cotangent,
   times_partial,
   zero_partial,
   scatter_weights,
@@ -148,6 +149,8 @@ def _local_vjp(expr: Expr, cot: Expr, active: tuple[int, ...] | None = None) -> 
     return tuple(cotangent(expr, cot, i) if i in active else None for i in range(len(args)))
   if expr.op == ExprOp.REDUCE:
     shape = tuple(1 if i in expr.attrs["axes"] else n for i, n in enumerate(args[0].shape))
+    if expr.attrs["kind"] != "add" and args[0].type.pattern is not None:
+      return (stored_extremum_cotangent(expr, cot),)
     if expr.attrs["kind"] != "add":
       (seed,) = carry_mask(cot, lambda c: (to_dense(c).reshape(shape),))
       assert seed is not None

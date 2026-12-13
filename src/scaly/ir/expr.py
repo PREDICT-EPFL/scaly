@@ -205,7 +205,7 @@ class OpInfo:
   op: ExprOp
   arity: int | None
   differentiable: bool = True
-  pattern_rule: Literal["preserve", "union", "intersection", "matmul"] | None = None
+  pattern_rule: Literal["preserve", "union", "intersection", "numerator", "matmul"] | None = None
   support_rule: (
     Literal[
       "const",
@@ -259,7 +259,7 @@ OP_INFO: dict[ExprOp, OpInfo] = {
   ExprOp.ADD: OpInfo(ExprOp.ADD, 2, pattern_rule="union"),
   ExprOp.SUB: OpInfo(ExprOp.SUB, 2, pattern_rule="union"),
   ExprOp.MUL: OpInfo(ExprOp.MUL, 2, pattern_rule="intersection"),
-  ExprOp.DIV: OpInfo(ExprOp.DIV, 2, support_rule="numerator"),
+  ExprOp.DIV: OpInfo(ExprOp.DIV, 2, pattern_rule="numerator", support_rule="numerator"),
   ExprOp.POW: OpInfo(ExprOp.POW, 2),
   ExprOp.ATAN2: OpInfo(ExprOp.ATAN2, 2),
   ExprOp.MINIMUM: OpInfo(ExprOp.MINIMUM, 2, True, pattern_rule="union"),
@@ -275,7 +275,7 @@ OP_INFO: dict[ExprOp, OpInfo] = {
   ExprOp.NOT: OpInfo(ExprOp.NOT, 1, False),
   ExprOp.ISFINITE: OpInfo(ExprOp.ISFINITE, 1, False),
   ExprOp.SELECT: OpInfo(ExprOp.SELECT, 3, pattern_rule="union", support_rule="select"),
-  ExprOp.CAST: OpInfo(ExprOp.CAST, 1, support_rule="preserve"),
+  ExprOp.CAST: OpInfo(ExprOp.CAST, 1, pattern_rule="preserve"),
   # A zero divisor gives 0, so the dividend's zeros stay.
   ExprOp.FLOORDIV: OpInfo(ExprOp.FLOORDIV, 2, False, support_rule="numerator"),
   ExprOp.MOD: OpInfo(ExprOp.MOD, 2, False, support_rule="numerator"),
@@ -396,6 +396,10 @@ def stored_pattern(
   if rule == "preserve":
     return types[0].pattern
   matrix_shape = (shape[-2], shape[-1])
+  if rule == "numerator":
+    if types[1].pattern is not None:
+      raise ValueError(f"{op} has no stored-pattern rule for a sparse denominator; use to_dense() explicitly")
+    return _broadcast_pattern(types[0], matrix_shape)
   if rule == "intersection" and any(t.pattern is None for t in types):
     return _broadcast_pattern(next(t for t in types if t.pattern is not None), matrix_shape)
   if rule == "matmul":
@@ -1339,9 +1343,9 @@ def cast(x: ExprLike, dtype: DType | str) -> Expr:
   if dtype == x.type.dtype:
     return x
   if dtype.is_bool:
-    return not_equal(x, 0)
+    return not_equal(x, 0) if x.type.pattern is None else pack(not_equal(values(x), 0), x.type.pattern, shape=x.shape)
   diff = x.type.diff and x.type.dtype.is_floating and dtype.is_floating
-  return Expr(ExprOp.CAST, (x,), TensorType(x.shape, dtype=dtype, diff=diff), lowering=x.lowering)
+  return Expr(ExprOp.CAST, (x,), TensorType(x.shape, dtype=dtype, diff=diff, pattern=x.type.pattern), lowering=x.lowering)
 
 
 def minimum(x: ExprLike, y: ExprLike) -> Expr:

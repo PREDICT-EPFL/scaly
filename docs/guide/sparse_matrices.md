@@ -205,9 +205,10 @@ their values:
 
 | Operation | Pattern of the result |
 | --- | --- |
-| `-A`, `abs`, `sqrt`, `floor`, `ceil`, `sin`, `tan`, `asin`, `atan`, `sinh`, `tanh`, `erf`, `sc.stop_gradient` | The pattern of `A` |
+| `-A`, `abs`, `sqrt`, `floor`, `ceil`, `sin`, `tan`, `asin`, `atan`, `sinh`, `tanh`, `erf`, `sc.cast`, `sc.stop_gradient` | The pattern of `A` |
 | `A + B`, `A - B` | The union of the patterns. A dense operand stores every entry |
 | `A * B` | The intersection. With a dense operand, the pattern of the sparse one |
+| `A / B` with a dense `B` | The pattern of `A` |
 | Slicing, transposition, reshaping, `sc.stack`, `sc.concat`, `sc.gather`, `sc.scatter` | The stored entries, moved. Matrices stacked along a batch axis share the union of their patterns. A result with fewer than two axes is dense |
 | `sc.where(condition, A, B)` | The union of the branches' patterns. A dense branch, including a scalar, stores every entry |
 | `A @ B` | See [products](#products) |
@@ -216,7 +217,7 @@ their values:
 So `A_const + 0.0` stores all nine entries while `A_const * 0.0` keeps seven.
 The unary operations in the table map zero to zero. Any other elementwise
 operation raises as the expression is built, including `exp`, `log`, `cos`,
-powers, division, comparisons, `sc.isfinite`, `sc.cast`, `sc.atan2`,
+powers, division by a sparse value, comparisons, `sc.isfinite`, `sc.atan2`,
 `sc.minimum` and `sc.maximum`:
 
 ```python
@@ -224,9 +225,10 @@ A_const.exp()
 # ValueError: exp has no stored-pattern rule for sparse operands with output shape (3, 3); use to_dense() explicitly
 ```
 
-`A_const.to_dense().exp()` computes the dense result. Division by a scalar
-refuses a sparse operand too, while multiplication by its reciprocal,
-`A_const * (1 / s)`, keeps the pattern.
+`A_const.to_dense().exp()` computes the dense result. Dividing by a dense value
+keeps the numerator's pattern, so `A_const / s` stores the same seven entries
+as `A_const * (1 / s)`. A sparse denominator, as in `1.0 / A_const`, raises,
+because each absent entry would be a division by zero.
 
 `sc.where` chooses between sparse branches entry by entry over the stored
 entries of the result. Its condition comes from a dense expression, since a
