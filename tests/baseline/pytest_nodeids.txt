@@ -3612,6 +3612,7 @@ tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[mpc_no_inequa
 tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[oscillating_masses_20]
 tests/integration/test_piqp_multistage.py::test_stage_code_is_the_same_at_every_horizon
 tests/integration/test_piqp_multistage.py::test_stages_alike_share_one_segment
+tests/integration/test_piqp_multistage.py::test_stages_apart_call_one_kernel_in_the_generated_c
 tests/integration/test_piqp_multistage.py::test_update_follows_piqp[mpc_arrow]
 tests/integration/test_piqp_multistage.py::test_update_follows_piqp[oscillating_masses_20]
 tests/integration/test_piqp_sparse.py::test_cases_follow_piqp[bounds_only]
