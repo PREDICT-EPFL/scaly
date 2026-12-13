@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from collections import Counter
 from dataclasses import dataclass
 from functools import cache
@@ -81,11 +81,14 @@ def _product(value: RangeNode) -> tuple[RangeNode, RangeNode] | None:
   return None
 
 
-def _store_product(value: RangeNode) -> tuple[RangeNode, tuple[RangeNode, RangeNode]] | None:
+def _store_products(value: RangeNode) -> Iterator[tuple[RangeNode, tuple[RangeNode, RangeNode]]]:
   for n in toposort((value,), lambda a: () if a.op == RangeOp.REDUCE else scalar_args(a)):
     if (operands := _product(n)) is not None:
-      return n, operands
-  return None
+      yield n, operands
+
+
+def _store_product(value: RangeNode) -> tuple[RangeNode, tuple[RangeNode, RangeNode]] | None:
+  return next(_store_products(value), None)
 
 
 def _nested(attrs, visit, active: bool, strides: tuple[int, ...] = ()) -> None:
@@ -241,6 +244,28 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       placed[a] = materialize(moved, copied, axes, "t_invariant")
     return RangeNode(n.op, (dest, substitute(position, placed), substitute(value, placed), *loops), n.attrs, dtype=n.dtype)
 
+  def place_products(n: RangeNode) -> RangeNode:
+    dest, position, value, *loops = n.args
+    if target.width == 1 or not loops or any(not isinstance(d := domain_of(r), Dense) or d.length == 0 for r in loops):
+      return n
+    candidates = [r for r in loops if (length(domain_of(r)) or 0) >= target.width]
+    if not candidates or len(products := list(_store_products(value))) < 2:
+      return n
+
+    placed = {}
+    for reduction, operands in products:
+      free = ranges(reduction)
+      if reduction.args[2].attrs["axis_type"] != AxisType.REDUCE or not free.issubset(loops):
+        continue
+      row = _outer_axis(n, reduction, operands, candidates)
+      if row is None or not lane_eligible(reduction):
+        continue
+      axes = [r for r in loops if r in free and r is not row] + [row]
+      copied = [fresh(r.attrs["domain"].length) for r in axes]
+      moved = substitute(reduction, dict(zip(axes, copied, strict=True)))
+      placed[reduction] = materialize(moved, copied, axes, "t_product")
+    return RangeNode(n.op, (dest, position, substitute(value, placed), *loops), n.attrs, dtype=n.dtype) if placed else n
+
   def run(roots: Sequence[RangeNode], active: bool, prepare: bool, input_strides: dict[RangeNode, int]) -> list[RangeNode]:
     order = toposort(roots)
     uses = Counter(a for n in order for a in n.args)
@@ -259,7 +284,9 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
           divided.add(args[0])
         if n.op == RangeOp.REDUCE and any(axis in divided for axis in args[2:]):
           result = split(result)
-        rewritten[n] = split(place_invariants(result), short_only=True) if n.op == RangeOp.STORE and n not in regions else result
+        if n.op == RangeOp.STORE and n not in regions:
+          result = place_products(split(place_invariants(result), short_only=True))
+        rewritten[n] = result
         continue
       if n.op == RangeOp.STORE:
         result = split(result)
