@@ -1,0 +1,33 @@
+# Plan: eleven standalone examples
+
+Without an issue. Ten problems ported from frozen `origin/devrush` (problem and reference values,
+not code) plus a new MPPI pendulum example. One writer (this thread), no delegated parts.
+
+Each example is a top-level `examples/<name>.py`, so `tests/test_examples.py` runs it (120 s
+limit, compile included). Each asserts its own numerical checks against an independent NumPy or
+SciPy reference. No compiler edits, no benchmark work, no la015 timings, nothing under
+`examples/closed_loop/` (PR 652).
+
+| # | Example | Devrush source | State |
+|---|---|---|---|
+| 1 | `examples/lqr_tuning.py` | `examples/linalg/lqr_tuning.py` | todo |
+| 2 | `examples/robot_arm_ik.py` | `examples/linalg/robot_arm_ik.py` | todo |
+| 3 | `examples/gaussian_process.py` | `examples/linalg/gaussian_process.py` | todo |
+| 4 | `examples/periodic_orbit.py` | `examples/roots/periodic_orbit.py` | todo |
+| 5 | `examples/sinkhorn_transport.py` | `examples/core/sinkhorn_transport.py` | todo |
+| 6 | `examples/heat_control.py` | `examples/linalg/heat_control.py` | todo |
+| 7 | `examples/lagrangian_mechanics.py` | `examples/integrators/lagrangian_mechanics.py` | todo |
+| 8 | `examples/ekf_identification.py` | `examples/integrators/ekf_identification.py` | todo |
+| 9 | `examples/ilqr.py` | `examples/ocp/ilqr.py` | todo |
+| 10 | `examples/diffmpc_episode.py` | `examples/case_studies/diffmpc/scaly_impl.py` | todo |
+| 11 | `examples/mppi_pendulum.py` | new | todo |
+
+## Decisions
+
+- Top-level `examples/*.py` rather than a subdirectory: the existing example test already runs
+  every top-level script, so no test file changes. Alternative: `examples/devrush/` with its own
+  test, like PR 652's `examples/closed_loop/`.
+
+## Left out
+
+## Compiler gaps found
