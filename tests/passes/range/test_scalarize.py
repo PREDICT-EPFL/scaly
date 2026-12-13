@@ -359,6 +359,25 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   assert [bool(g.stores[0].args[3:]) for g in call.attrs["branches"]] == [False, False, False, False, True]
 
 
+def test_each_call_of_a_shared_graph_spends_the_expansion_growth_limit() -> None:
+  x, y = r.param("x", 2048, dtypes.float64, "input"), r.param("y", 2048, dtypes.float64, "output")
+  axis = r.range_(0, r.Dense(2048), axis_type=r.AxisType.LOOP)
+  branch = r.RangeGraph((x,), (y,), (r.store(y, axis, r.alu(ProgramOp.SIN, r.index(x, axis)), (axis,)),))
+  roots = []
+  for i in range(5):
+    attrs = {"invocation": f"invoke{i}", "kind": "cond", "branches": (branch,), "branch_symbols": ("branch",), "output": 0, "size": 2048}
+    attrs["outputs"] = ((0, r.param(f"t{i}", 2048, dtypes.float64, "private")),)
+    call = r.RangeNode(
+      r.RangeOp.CALL, (r.param("selector", 1, dtypes.int64, "input"), r.param("x", 2048, dtypes.float64, "input")), attrs, dtype=dtypes.float64
+    )
+    out = r.range_(1 + i, r.Dense(2048))
+    roots.append(r.store(r.param(f"y{i}", 2048, dtypes.float64, "output"), out, r.index(call, out), (out,)))
+  expanded = scalarize(r.RangeGraph((), (), tuple(roots)), ScheduleTarget(vector_width=1)).stores
+  verify_range(expanded, spec_expanded)
+  calls = sorted((n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL), key=lambda n: n.attrs["invocation"])
+  assert [bool(n.attrs["branches"][0].stores[0].args[3:]) for n in calls] == [False, False, False, False, True]
+
+
 @pytest.mark.parametrize("work", ["small", "arithmetic", "carried"])
 def test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled(isolated_cache, work) -> None:
   size = {"small": 8, "arithmetic": 2050, "carried": 800}[work]
