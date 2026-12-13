@@ -81,7 +81,7 @@ from .symbolic import (
   values,
 )
 
-type Graphs = dict[tuple[ConcreteFunction, tuple[Support, ...] | None, frozenset[int] | None, frozenset[Expr]], RangeGraph]
+type Graphs = dict[tuple[tuple, tuple[Expr, ...], tuple[Support, ...] | None, frozenset[int] | None, frozenset[Expr]], RangeGraph]
 type Coords = tuple[RangeNode, ...]
 type Reader = Callable[[Coords], RangeNode]
 type Reads = list[tuple[Expr, Coords | None]]
@@ -341,9 +341,12 @@ class _Rangeify:
     argument_support: tuple[Support, ...] | None = None,
     links: frozenset[Expr] = frozenset(),
   ) -> RangeGraph:
-    key = fun, argument_support, None if varying is None else frozenset(varying), links
+    normalized = self.normalize(fun)
+    # Callees built separately can have identical bodies, so the graph is keyed by the body rather
+    # than the function. An input's diff flag does not reach the graph.
+    inputs = tuple((e.name, e.type.shape, e.type.dtype, e.type.pattern, e.lowering) for e in normalized.inputs)
+    key = inputs, normalized.outputs, argument_support, None if varying is None else frozenset(varying), links
     if key not in self.graphs:
-      normalized = self.normalize(fun)
       child = _Rangeify(
         normalized,
         [self.private() for _ in normalized.inputs],
@@ -354,7 +357,7 @@ class _Rangeify:
         argument_support=argument_support,
         specialize=self.specialize,
         graphs=self.graphs,
-        varying=key[2],
+        varying=key[3],
         links=links,
       )
       child.params = {expr: (buf, _canonical_layout(expr)) for expr, (buf, _) in child.params.items()}
