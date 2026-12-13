@@ -24,6 +24,7 @@ from ..ir.expr import (
   ExprOp,
   is_map,
   callees_of,
+  sampled_conditions,
 )
 from ..ir.support import (
   reduce_entries,
@@ -439,63 +440,66 @@ def _combine_children(expr: Expr, wrt: Expr, memo: _JacContext, *, stack: bool) 
 
 def _matmul_mask(expr: Expr, wrt: Expr, memo: _JacContext) -> sparse.coo_array:
   x, y = expr.args[:2]
-  xm, ym = _jac_mask(x, wrt, memo), _jac_mask(y, wrt, memo)
-  if max(len(x.shape), len(y.shape)) > 2:
-    batch = expr.shape[: len(expr.shape) - (len(x.shape) > 1) - (len(y.shape) > 1)]
-    m, k = (1, x.shape[0]) if len(x.shape) == 1 else x.shape[-2:]
-    n = 1 if len(y.shape) == 1 else y.shape[-1]
-    # One entry per output coordinate and contraction index.
-    terms = (*batch, m, k, n)
-    row = np.broadcast_to(np.arange(expr.size).reshape((*batch, m, 1, n)), terms).reshape(-1)
-    a = np.broadcast_to(np.arange(x.size).reshape((*x.shape[:-2], m, k, 1)), terms).reshape(-1)
-    b = np.broadcast_to(np.arange(y.size).reshape((*y.shape[:-2], 1, k, n)), terms).reshape(-1)
-    xs, ys = memo.support_of(x), memo.support_of(y)
-    left = np.ones(len(row), dtype=bool) if ys is None else np.isin(b, support_indices(ys))
-    right = np.ones(len(row), dtype=bool) if xs is None else np.isin(a, support_indices(xs))
-    return _or(_compose(_incidence((expr.size, x.size), row[left], a[left]), xm), _compose(_incidence((expr.size, y.size), row[right], b[right]), ym))
-  m, k = (1, x.shape[0]) if len(x.shape) == 1 else x.shape
-  n = 1 if len(y.shape) == 1 else y.shape[1]
+  m, k = (1, x.shape[0]) if len(x.shape) == 1 else x.shape[-2:]
+  n = 1 if len(y.shape) == 1 else y.shape[-1]
+  batch = expr.shape[: len(expr.shape) - (len(x.shape) > 1) - (len(y.shape) > 1)]
 
   def contribution(mask: sparse.coo_array, other: Expr, *, left: bool) -> sparse.coo_array:
     if not mask.nnz:
       return _empty((expr.size, wrt.size))
     support = memo.support_of(other)
+    own_batch, other_batch = (x if left else y).shape[:-2], other.shape[:-2]
+    entries = None if support is None else support_indices(support)
     if expr.attrs.get("sampled") is not None:
+      # A term is computed only where both operands' conditions hold, so an entry whose condition is
+      # known to be false acts as a known zero.
+      conditions = sampled_conditions(expr)
+      own, allowed = (None if c is None else memo.support_of(c) for c in (conditions if left else conditions[::-1]))
+      if own is not None:
+        kept = np.isin(mask.row, support_indices(own))
+        mask = _incidence(mask.shape, mask.row[kept], mask.col[kept])
+      if allowed is not None:
+        entries = support_indices(allowed) if entries is None else np.intersect1d(entries, support_indices(allowed))
+      # Only the sampled entries are computed: join each with the other operand's known nonzeros
+      # over (its batch entry, free row or column).
       requested = stored_indices(expr.type)
-      assert support is not None
-      entries = support_indices(support)
-      axis = requested % n if left else requested // n
-      coefficient = _incidence((n, k), entries % n, entries // n) if left else _incidence((m, k), entries // k, entries % k)
-      joined = (_incidence((len(requested), n if left else m), np.arange(len(requested)), axis).tocsr() @ coefficient.tocsr()).tocoo()
-      sources = (requested[joined.row] // n) * k + joined.col if left else joined.col * n + requested[joined.row] % n
-      local = _incidence((expr.size, x.size if left else y.size), requested[joined.row], sources)
-      return _compose(local, mask)
-    active, inverse = np.unique(mask.row, return_inverse=True)
-    if support is None:
-      count = n if left else m
-      source = np.repeat(np.arange(len(active)), count)
-      destination = np.tile(np.arange(count), len(active))
-      output = (active[source] // k) * n + destination if left else destination * n + active[source] % n
-    else:
-      entries = support_indices(support)
-      # Boolean join over contraction coordinates and compact active entry labels.
-      if left:
-        a = _incidence((len(active), k), np.arange(len(active)), active % k).tocsr()
-        b = _incidence((k, n), entries // n, entries % n).tocsr()
-        joined = (a @ b).tocoo()
-        source = joined.row
-        output = (active[source] // k) * n + joined.col
+      block, row, col = requested // (m * n), requested // n % m, requested % n
+      if entries is None:
+        term, inner = np.repeat(np.arange(len(requested)), k), np.tile(np.arange(k), len(requested))
       else:
-        a = _incidence((m, k), entries // k, entries % k).tocsr()
-        b = _incidence((k, len(active)), active // n, np.arange(len(active))).tocsr()
-        joined = (a @ b).tocoo()
-        source = joined.col
-        output = joined.row * n + active[source] % n
-    local = _incidence((expr.size, len(active)), output, source)
+        key = project_entries(block, other_batch, batch) * (n if left else m) + (col if left else row)
+        other_key, other_inner = (entries // (k * n) * n + entries % n, entries // n % k) if left else (entries // k, entries % k)
+        keys = int(np.prod(other_batch, dtype=np.int64)) * (n if left else m)
+        joined = _compose(_incidence((len(requested), keys), np.arange(len(requested)), key), _incidence((keys, k), other_key, other_inner))
+        term, inner = joined.row, joined.col
+      block = project_entries(block[term], own_batch, batch)
+      sources = (block * m + row[term]) * k + inner if left else (block * k + inner) * n + col[term]
+      return _compose(_incidence((expr.size, x.size if left else y.size), requested[term], sources), mask)
+    active, inverse = np.unique(mask.row, return_inverse=True)
+    # Split each active entry into its batch entry, contraction index and free row or column, then
+    # broadcast its batch entry over the result's batch.
+    if left:
+      block, inner, free = active // (m * k), active % k, active // k % m
+    else:
+      block, inner, free = active // (k * n), active // n % k, active % n
+    outer, source = broadcast_entries(block, own_batch, batch)
+    count = n if left else m
+    if entries is None:
+      term = np.repeat(np.arange(len(outer)), count)
+      partner = np.tile(np.arange(count), len(outer))
+    else:
+      # Boolean join with the other operand's known nonzeros over (its batch entry, contraction index).
+      key = project_entries(outer, other_batch, batch) * k + inner[source]
+      other_key, other_free = (entries // n, entries % n) if left else (entries // (m * k) * k + entries % k, entries // k % m)
+      keys = int(np.prod(other_batch, dtype=np.int64)) * k
+      joined = _compose(_incidence((len(outer), keys), np.arange(len(outer)), key), _incidence((keys, count), other_key, other_free))
+      term, partner = joined.row, joined.col
+    row, col = (free[source[term]], partner) if left else (partner, free[source[term]])
+    local = _incidence((expr.size, len(active)), (outer[term] * m + row) * n + col, source[term])
     compressed = _incidence((len(active), wrt.size), inverse, mask.col)
     return _compose(local, compressed)
 
-  return _or(contribution(xm, y, left=True), contribution(ym, x, left=False))
+  return _or(contribution(_jac_mask(x, wrt, memo), y, left=True), contribution(_jac_mask(y, wrt, memo), x, left=False))
 
 
 def _declared(callee: ConcreteFunction[Any, Any, Any, Any] | _Extern, output: int) -> bool:
