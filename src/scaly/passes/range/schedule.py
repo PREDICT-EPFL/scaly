@@ -257,10 +257,9 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
 
     placed = {}
     for reduction, operands in products:
-      free = ranges(reduction)
-      if reduction.args[2].attrs["axis_type"] != AxisType.REDUCE or not free.issubset((*loops, *enclosing)):
+      free, k = ranges(reduction), reduction.args[2]
+      if k.attrs["axis_type"] != AxisType.REDUCE or not free.issubset((*loops, *enclosing)):
         continue
-      k = reduction.args[2]
       row = _outer_axis(n, reduction, operands, [r for r in wide if r in loops]) or next(
         (r for r in wide if r in enclosing and r in free and _outer_reduction(operands, k, r)), None
       )
