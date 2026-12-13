@@ -277,8 +277,8 @@ OP_INFO: dict[ExprOp, OpInfo] = {
   ExprOp.SELECT: OpInfo(ExprOp.SELECT, 3, pattern_rule="union", support_rule="select"),
   ExprOp.CAST: OpInfo(ExprOp.CAST, 1, pattern_rule="preserve"),
   # A zero divisor gives 0, so the dividend's zeros stay.
-  ExprOp.FLOORDIV: OpInfo(ExprOp.FLOORDIV, 2, False, support_rule="numerator"),
-  ExprOp.MOD: OpInfo(ExprOp.MOD, 2, False, support_rule="numerator"),
+  ExprOp.FLOORDIV: OpInfo(ExprOp.FLOORDIV, 2, False, pattern_rule="numerator"),
+  ExprOp.MOD: OpInfo(ExprOp.MOD, 2, False, pattern_rule="numerator"),
   ExprOp.REDUCE: OpInfo(ExprOp.REDUCE, 1, support_rule="reduce"),
   ExprOp.RESHAPE: OpInfo(ExprOp.RESHAPE, 1, support_rule="preserve"),
   ExprOp.TRANSPOSE: OpInfo(ExprOp.TRANSPOSE, 1, support_rule="transpose"),

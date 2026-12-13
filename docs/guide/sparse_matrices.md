@@ -208,7 +208,7 @@ their values:
 | `-A`, `abs`, `sqrt`, `floor`, `ceil`, `sin`, `tan`, `asin`, `atan`, `sinh`, `tanh`, `erf`, `sc.cast`, `sc.stop_gradient` | The pattern of `A` |
 | `A + B`, `A - B`, `sc.minimum(A, B)`, `sc.maximum(A, B)` | The union of the patterns. A dense operand stores every entry |
 | `A * B` | The intersection. With a dense operand, the pattern of the sparse one |
-| `A / B` with a dense `B` | The pattern of `A` |
+| `A / B`, `A // B`, `A % B` with a dense `B` | The pattern of `A` |
 | Slicing, transposition, reshaping, `sc.stack`, `sc.concat`, `sc.gather`, `sc.scatter` | The stored entries, moved. Matrices stacked along a batch axis share the union of their patterns. A result with fewer than two axes is dense |
 | `sc.where(condition, A, B)` | The union of the branches' patterns. A dense branch, including a scalar, stores every entry |
 | `A @ B` | See [products](#products) |

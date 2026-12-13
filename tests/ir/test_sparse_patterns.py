@@ -236,6 +236,31 @@ def test_sparse_numerator_divided_by_a_dense_operand_keeps_its_pattern(divisor_s
   np.testing.assert_allclose(quotient, product, rtol=1e-15)
 
 
+@pytest.mark.parametrize("operation", ["floordiv", "mod"])
+def test_sparse_integer_numerator_keeps_its_pattern_through_floor_division(operation: str) -> None:
+  pattern = CanonicalPattern((3, 4), (0, 0, 1, 2), (0, 3, 2, 1))
+
+  @sc.function(
+    sc.arg("a", sc.TensorType((pattern.nnz,), dtype=dtypes.int64)),
+    sc.arg("d", sc.TensorType((1, 4), dtype=dtypes.int64)),
+    outputs=sc.arg("y", (3, 4)),
+  )
+  def f(a, d):
+    x = pack(a, pattern)
+    result = x // d if operation == "floordiv" else x % d
+    assert result.type.pattern is pattern
+    with pytest.raises(ValueError, match="sparse denominator"):
+      d // x if operation == "floordiv" else d % x
+    return sc.cast(sc.to_dense(result), "float64")
+
+  a, d = np.array([7, -7, 5, -3]), np.array([[2, 0, -3, 4]])
+  dense = np.zeros(pattern.shape, dtype=np.int64)
+  dense[pattern.rows, pattern.cols] = a
+  with np.errstate(divide="ignore"):
+    expected = dense // d if operation == "floordiv" else dense % d
+  np.testing.assert_array_equal(np.asarray(f(a, d)), expected)
+
+
 @pytest.mark.parametrize(
   "source,target", [("int32", "float64"), ("bool", "int64"), ("float64", "float32"), ("float64", "int32"), ("float64", "bool")]
 )
