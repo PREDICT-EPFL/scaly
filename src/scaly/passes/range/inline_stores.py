@@ -105,6 +105,9 @@ def inline_stores(stores: RangeGraph) -> RangeGraph:
       if node.op == RangeOp.STORE and (reads := uses.get(node)) and node not in whole and node not in roots:
         dest, pieces = _pieces(result)
         can = dest.attrs["kind"] == "private" and all(affine_box(piece.args[1], piece.args[3:]) is not None for piece in pieces)
+        # A bare copy of several pieces would merge them back into a select at every entry.
+        if len(pieces) > 1 and len(reads) == 1 and reads[0][0].args[2] is reads[0][1]:
+          can = False
         if can:
           once = len(reads) == 1 and affine_box(reads[0][1].args[1], reads[0][2]) is not None
           if not once:

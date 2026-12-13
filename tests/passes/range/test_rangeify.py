@@ -593,12 +593,16 @@ def test_an_upper_triangle_copy_loops_over_triangular_bounds(strict: bool) -> No
 def test_a_diagonal_added_to_a_dense_matrix_leaves_no_select_in_the_nest() -> None:
   n = 40
 
-  @sc.function(sc.arg("U", (n, n)), sc.arg("reg", n), sc.arg("AtA", (n, n)), sc.arg("delta", ()), name="kkt")
-  def fn(U, reg, AtA, delta):
-    return U.T + sc.diag(reg) + AtA / delta
+  # As in the solver, the factorization takes the sum through a buffer that reads a stored product.
+  @sc.function(sc.arg("U", (n, n)), sc.arg("reg", n), sc.arg("A", (n, n)), sc.arg("delta", ()), name="kkt")
+  def fn(U, reg, A, delta):
+    AtA = A.T @ A
+    return sc.linalg.cholesky(U.T + sc.diag(reg) + AtA / delta)[0], AtA
 
   rng = np.random.default_rng(598)
-  U, reg, AtA, delta = rng.normal(size=(n, n)), rng.normal(size=n), rng.normal(size=(n, n)), np.array(0.7)
-  np.testing.assert_array_equal(fn(U, reg, AtA, delta), U.T + np.diag(reg) + AtA / delta)
+  U, A, delta = np.triu(rng.normal(size=(n, n))) * 0.01, rng.normal(size=(n, n)), np.array(0.7)
+  reg = 1.0 + rng.uniform(size=n)
+  lower = np.tril(U.T + np.diag(reg) + A.T @ A / delta)
+  np.testing.assert_allclose(fn(U, reg, A, delta)[0], np.linalg.cholesky(lower + np.tril(lower, -1).T), rtol=1e-10, atol=1e-12)
   proc = main_proc(sc.codegen.render_c_module(fn, vector_width=4).program)
   assert not _selects_in_nests(proc)

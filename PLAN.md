@@ -35,6 +35,12 @@ Goal: the three Range IR loops behind the dense multistage PIQP slowdown lower t
   which needs no spec change but reads its bounds from a pointer table.
 - A diagonal (`==`) region overwrites the full nest rather than splitting it into two triangles,
   so the full nest keeps static bounds and lanes.
+- A diagonal split also applies to a private store that reads other buffers (`keep_box`), since
+  both its pieces keep affine boxes; triangle pieces do not and stay blocked there. Found on the
+  N=40 solver, whose KKT store is such a store.
+- `inline_stores` no longer inlines a chain of several pieces whose only reader is a bare copy:
+  that rebuilt a per-entry select from the pieces. The copy is then removed later. Alternative:
+  retarget the pieces at the copy's destination inside `inline_stores`.
 - Inlined scans stay staged to a buffer, as control outputs are now, so consumers such as the
   product of part 1 still read a dense matrix.
 

@@ -1013,9 +1013,10 @@ class _Rangeify:
           out = write_piece(out, r, const(start), (), {})
       return out
     # A selection on an affine relation between loops, such as a triangle or a diagonal, splits the
-    # inner loop at its bounds. A diagonal overwrites the whole nest computed without it.
+    # inner loop at its bounds. A diagonal overwrites the whole nest computed without it, so both
+    # pieces keep affine boxes; a triangle's runtime-trip pieces have none.
     for cond in dict.fromkeys(a.args[0] for a in scalar_nodes if a.op == ProgramOp.SELECT and len(ranges(a.args[0])) > 1):
-      if keep_box or (interval := _interval(cond, loops)) is None:
+      if (interval := _interval(cond, loops)) is None or keep_box and interval[2] is not None:
         continue
       r, cut, below = interval
       size = length(domain_of(r))
