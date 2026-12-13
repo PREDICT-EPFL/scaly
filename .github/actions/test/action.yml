@@ -151,30 +151,8 @@ runs:
       shell: bash
       run: uv run benchmarks/run.py smoke ${{ inputs.suite == 'benchmarks' && '--full' || '' }}
 
-    - name: Closed-loop smoke
-      if: ${{ !cancelled() && inputs.suite == 'smoke' }}
-      shell: bash
-      run: |
-        time uv run benchmarks/run.py closed-loop --smoke --problem chain --solver ipopt --oracle scaly
-        uv run benchmarks/run.py closed-loop --smoke --problem race_cars --solver sqp --oracle scaly
-        uv run benchmarks/run.py closed-loop --smoke --problem race_cars --solver ipopt --oracle casadi
-        uv run benchmarks/run.py closed-loop --smoke --problem unbumpercars --solver ipopt --oracle scaly
-        uv run benchmarks/run.py closed-loop --smoke --problem npmpc --solver ipopt --oracle scaly
-
-    - name: Closed-loop smoke, every pair
-      if: ${{ !cancelled() && inputs.suite == 'benchmarks' }}
-      shell: bash
-      run: |
-        uv run benchmarks/run.py closed-loop --smoke --problem chain --solver ipopt --oracle scaly
-        uv run benchmarks/run.py closed-loop --smoke --problem chain --solver sqp --oracle scaly,casadi
-        uv run benchmarks/run.py closed-loop --smoke --problem race_cars,unbumpercars,npmpc --solver ipopt,sqp --oracle scaly,casadi
-        uv run benchmarks/run.py closed-loop --smoke --problem unbumpercars --solver none
-
-    - name: Repeated benchmark commands
+    - name: Repeated sweep
       if: ${{ !cancelled() && inputs.suite == 'benchmarks' }}
       shell: bash
       run: |
         uv run benchmarks/run.py sweep --workloads race_cars --sizes 1 --backends scaly,casadi_map_sx --repetitions 2 --benchmark-min-time 0.01s --out benchmarks/results/smoke/repeated/sweep.csv
-        uv run benchmarks/run.py closed-loop --problem race_cars --solver ipopt --oracle scaly,casadi --smoke --repetitions 2 --out-dir benchmarks/results/smoke/repeated/episodes
-        uv run benchmarks/run.py closed-loop --problem race_cars --solver ipopt --oracle casadi --casadi-interpreted --smoke --repetitions 2 --out-dir benchmarks/results/smoke/repeated/episodes
-        uv run benchmarks/run.py modes benchmarks/results/smoke/repeated/episodes --out benchmarks/results/smoke/repeated/modes.csv

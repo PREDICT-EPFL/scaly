@@ -2,6 +2,7 @@
 
 import csv
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -87,78 +88,16 @@ def test_dispersion_uses_successful_processes_and_keeps_failure_counts(tmp_path:
     assert next(csv.DictReader(fp))["runtime_ns_stdev"] == ""
 
 
-def test_closed_loop_cli_rotates_oracles_and_rejects_reused_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-  import sys
+@pytest.mark.solver("ipopt")
+def test_provenance_records_the_ipopt_stack() -> None:
+  from scaly_ipopt import BACKEND, BUILD_CONFIG
 
-  from benchmarks import run
-  from benchmarks.harness import timing
-
-  calls = []
-  monkeypatch.setattr(run, "configure_math_policy", lambda **kwargs: None)
-  monkeypatch.setattr(
-    sys,
-    "argv",
-    [
-      "run.py",
-      "closed-loop",
-      "--problem",
-      "race_cars",
-      "--solver",
-      "ipopt,sqp",
-      "--oracle",
-      "scaly,casadi",
-      "--repetitions",
-      "3",
-      "--out-dir",
-      str(tmp_path),
-    ],
-  )
-  monkeypatch.setattr(run.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
-  monkeypatch.setattr(run, "collect", lambda *args: {})
-  monkeypatch.setattr(run, "write", lambda *args: None)
-  monkeypatch.setattr(timing, "summarize_modes", lambda *args: [])
-  run.main()
-  pairs = [(command[command.index("--solver") + 1], command[command.index("--oracle") + 1]) for command, _ in calls]
-  assert len(pairs) == 12 and len(set(pairs[:4])) == 4
-  assert pairs[4:8] == pairs[1:4] + pairs[:1] and pairs[8:] == pairs[2:4] + pairs[:2]
-  caches = [kwargs["env"]["SCALY_CACHE_DIR"] for _, kwargs in calls]
-  assert len(set(caches)) == 12 and all(Path(cache).is_dir() for cache in caches)
-  with pytest.raises(SystemExit) as error:
-    run.main()
-  assert error.value.code == 2
-  assert len(calls) == 12
-  sys.argv.append("--overwrite")
-  run.main()
-  assert len(calls) == 24
-
-
-def test_closed_loop_cli_runs_one_explicit_repetition_in_a_fresh_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-  import sys
-
-  from benchmarks import run
-  from benchmarks.harness import timing
-
-  calls = []
-  monkeypatch.setattr(run, "configure_math_policy", lambda **kwargs: None)
-  argv = ["run.py", "closed-loop", "--problem", "chain", "--solver", "ipopt", "--oracle", "scaly", "--repetitions", "1", "--out-dir", str(tmp_path)]
-  monkeypatch.setattr(sys, "argv", argv)
-  monkeypatch.setattr(run.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
-  monkeypatch.setattr(run, "collect", lambda *args: {})
-  monkeypatch.setattr(run, "write", lambda *args: None)
-  monkeypatch.setattr(timing, "summarize_modes", lambda *args: [])
-  run.main()
-  ((command, kwargs),) = calls
-  assert command[command.index("--out-dir") + 1] == str(tmp_path / "repeat_1")
-  assert kwargs["env"]["SCALY_CACHE_DIR"] == str(tmp_path / "repeat_1" / "cache" / "chain" / "ipopt+scaly")
-  # the child episode adds interpreted/ itself, so the parent must not
-  interpreted = tmp_path / "interpreted-run"
-  argv[argv.index("chain")] = "race_cars"
-  argv[argv.index("scaly")] = "casadi"
-  argv[-1] = str(interpreted)
-  argv.append("--casadi-interpreted")
-  run.main()
-  command = calls[-1][0]
-  assert command[command.index("--out-dir") + 1] == str(interpreted / "repeat_1")
+  details = provenance.collect(Path(__file__).resolve().parents[2], "cc", [])
+  native_solvers = cast(dict[str, Any], details["native_solvers"])
+  ipopt = cast(dict[str, Any], native_solvers["ipopt"])
+  assert Path(ipopt["library"]).resolve().name.startswith(f"lib{BACKEND.lib_stem}")
+  assert Path(ipopt["link_library"]).resolve().name.startswith(f"lib{BACKEND.lib_stem}")
+  assert ipopt["build"] == BUILD_CONFIG
 
 
 def test_cpu_provenance_without_linux_interfaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

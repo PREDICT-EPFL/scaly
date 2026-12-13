@@ -14,22 +14,10 @@ PUBLIC = {
   **{f"scaly.{name}": set(importlib.import_module(f"scaly.{name}").__all__) for name in ("codegen", "solvers", "utils")},
   "scaly.factory": set(sc.factory.__all__),
 }
-# These run experiments or episodes rather than defining their mathematical models.
-DRIVERS = {"checks.py", "run_closed_loop.py", "width_study.py"}
-FORMULATIONS = [
-  path
-  for path in sorted((ROOT / "benchmarks/problems").glob("*/*.py"))
-  if path.name not in DRIVERS
-  and path.relative_to(ROOT).as_posix()
-  not in {
-    "benchmarks/problems/chain/closed_loop.py",
-    "benchmarks/problems/npmpc/closed_loop.py",
-  }
-]
+FORMULATIONS = [path for path in sorted((ROOT / "benchmarks/problems").glob("*/*.py")) if path.name not in {"checks.py", "width_study.py"}]
 # PR #111 uses the internal conversion to inspect concrete derivative functions.
 KNOWN_EXCEPTIONS = {
   "benchmarks/problems/npmpc/__init__.py": {"scaly.function.model.as_concrete"},
-  "benchmarks/problems/unbumpercars/filters.py": {"scaly.function.model.as_concrete"},
 }
 
 

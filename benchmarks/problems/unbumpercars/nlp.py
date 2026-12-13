@@ -1,17 +1,12 @@
+"""Scaly and CasADi formulations of the Unbumpercars safety filter."""
+
 from __future__ import annotations
 
-import time
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import numpy as np
 
-from scaly.function.model import as_concrete
 import scaly as sc
-from scaly.codegen import write_module
-from benchmarks.harness import register_base, registered_base
-from benchmarks.harness import casadi_ipopt
 from .common import (
   ClosedLoopConfig,
   CTFullWeights,
@@ -34,61 +29,13 @@ from .common import (
 )
 
 
-# Shared scaly-sqp settings for this problem. The dual KKT tolerance is the
-# solver default: the modified sparse LDL^T convexification removed the 8e-3
-# stationarity floor the earlier dense Cholesky-probe regularization put under
-# active-barrier steps, and the looser tolerance was what made SQP and IPOPT
-# disagree by 3.5e-3 in applied control on the shared-state gate.
-SQP_DUAL_TOL = 1e-4
-SQP_MAX_ITER = 1000
-
-
 def filter_n_pw(filt_cfg: FilterConfig) -> int:
   """Size of the weight tail the filter's own model reads out of `p`."""
   return N_PW_DT if filt_cfg.model == "dt" else N_PW
 
 
-@dataclass(slots=True)
-class FilterStats:
-  impl: str
-  step: int
-  success: bool
-  status: str
-  solver_ms: float
-  iterations: int | None
-  objective: float
-  min_g: float
-  slack_l1: float
-  tracking_cost: float
-  eval_counts: dict[str, int] = field(default_factory=dict)
-  eval_ms: dict[str, float] = field(default_factory=dict)
-  extra: dict[str, Any] = field(default_factory=dict)
-
-
-class SafetyFilter(Protocol):
-  name: str
-  stats_history: list[FilterStats]
-  last_solve_wall_ms: float
-
-  def compute_safe_input(self, states: np.ndarray, desired: np.ndarray, step: int = 0) -> np.ndarray: ...
-
-
-class OpenLoopFilter:
-  name = "open_loop"
-  last_solve_wall_ms = 0.0
-
-  def __init__(self) -> None:
-    self.stats_history: list[FilterStats] = []
-
-  def compute_safe_input(self, states: np.ndarray, desired: np.ndarray, step: int = 0) -> np.ndarray:
-    _ = states
-    u = np.clip(np.asarray(desired, dtype=np.float64), -1.0, 1.0)
-    self.stats_history.append(FilterStats(self.name, step, True, "open", 0.0, None, 0.0, float("nan"), 0.0, 0.0, {}, {}))
-    return u
-
-
 class CasadiDTCBFSafetyFilter:
-  name = "casadi_dt_hcbf"
+  """CasADi cost, constraints and derivatives of the safety filter."""
 
   def __init__(
     self,
@@ -96,7 +43,6 @@ class CasadiDTCBFSafetyFilter:
     filt_cfg: FilterConfig,
     weights: CTFullWeights | DTMLPWeights,
     *,
-    _build_solver: bool = True,
     _sym_t=None,
     _mlp: str = "percar",
   ):
@@ -105,22 +51,16 @@ class CasadiDTCBFSafetyFilter:
     self.ca = ca
     self.loop_cfg = loop_cfg
     self.filt_cfg = filt_cfg
-    self.weights = weights
     self.ncars = loop_cfg.ncars
     self.n_u = NCTRL * self.ncars
     self.n_s = loop_cfg.n_slack
     self.n_z = self.n_u + self.n_s
-    self.n_pw = filter_n_pw(filt_cfg)
+    self.n_pw = weights.packed.size
     self.n_p = NSTATE * self.ncars + self.n_u + self.n_pw + N_PHYSICS + 1
-    self.stats_history: list[FilterStats] = []
-    self.last_z: np.ndarray | None = None
-    self.last_lam_x: np.ndarray | None = None
-    self.last_lam_g: np.ndarray | None = None
-    self._build_ms = 0.0
     self._sym_t = ca.MX if _sym_t is None else _sym_t
     # _mlp="batched" evaluates every car's MLP layer as one matrix-matrix product.
     self._mlp = _mlp
-    self._build(_build_solver)
+    self._build()
 
   def _unpack_pw(self, pw):
     ca = self.ca
@@ -271,9 +211,8 @@ class CasadiDTCBFSafetyFilter:
       out.append(s * v_max - v_closing)
     return out
 
-  def _build(self, build_solver: bool = True) -> None:
+  def _build(self) -> None:
     ca = self.ca
-    t0 = time.perf_counter()
     z = self._sym_t.sym("z", self.n_z)
     p = self._sym_t.sym("p", self.n_p)
     bar_x = p[: NSTATE * self.ncars]
@@ -313,159 +252,10 @@ class CasadiDTCBFSafetyFilter:
     self.cost_expr = cost
     self.g_expr = g
     self.g_fn = ca.Function("ctdt_g", [z, p], [g])
-    self.grad_fn = ca.Function("ctdt_grad", [z, p], [ca.gradient(cost, z)])
     self.jac_fn = ca.Function("ctdt_jac", [z, p], [ca.jacobian(g, z)])
-    if not self.filt_cfg.limited_memory_hessian:
-      lam = self._sym_t.sym("lam", int(g.size1()))
-      sigma = self._sym_t.sym("sigma")
-      self.hess_fn = ca.Function("ctdt_hess_lag", [z, p, sigma, lam], [ca.hessian(sigma * cost + ca.dot(lam, g), z)[0]])
-    else:
-      self.hess_fn = None
-
-    if not build_solver:
-      self._build_ms = (time.perf_counter() - t0) * 1000.0
-      return
-    nlp = ca.Function(f"ctdt_casadi_nlp_C{self.ncars}", [z, p], [cost, g])
-    opts: dict[str, Any] = {
-      "print_time": False,
-      "ipopt.print_level": 0,
-      "ipopt.sb": "yes",
-      "ipopt.tol": self.filt_cfg.ipopt_tol,
-      "ipopt.max_iter": self.filt_cfg.ipopt_max_iter,
-      "ipopt.warm_start_init_point": "yes",
-      "expand": False,
-    }
-    if self.filt_cfg.limited_memory_hessian:
-      opts["ipopt.hessian_approximation"] = "limited-memory"
-    self.solver = casadi_ipopt.make_casadi_ipopt(f"ctdt_casadi_solver_C{self.ncars}", nlp, opts)
-    self._build_ms = (time.perf_counter() - t0) * 1000.0
-
-  def _pack_p(self, states: np.ndarray, desired: np.ndarray) -> np.ndarray:
-    return np.concatenate([states.reshape(-1), desired.reshape(-1), self.weights.packed, self.loop_cfg.physics.array(), [self.loop_cfg.dt]])
-
-  def _time_eval(self, fn, *args) -> float:
-    t0 = time.perf_counter()
-    for _ in range(max(1, self.filt_cfg.eval_repeats)):
-      fn(*args)
-    return (time.perf_counter() - t0) * 1000.0 / max(1, self.filt_cfg.eval_repeats)
-
-  def compute_safe_input(self, states: np.ndarray, desired: np.ndarray, step: int = 0) -> np.ndarray:
-    ca = self.ca
-    states = np.asarray(states, dtype=np.float64)
-    desired = np.clip(np.asarray(desired, dtype=np.float64), -1.0, 1.0)
-    p = self._pack_p(states, desired)
-    if self.last_z is None:
-      z0 = np.concatenate([desired.reshape(-1), np.zeros(self.n_s)])
-    else:
-      z0 = self.last_z.copy()
-      z0[: self.n_u] = np.clip(z0[: self.n_u], -1.0, 1.0)
-    lbx = np.concatenate([-np.ones(self.n_u), np.zeros(self.n_s)])
-    ubx = np.concatenate([np.ones(self.n_u), np.full(self.n_s, ca.inf)])
-    n_g = int(self.g_fn.size1_out(0))
-    lam_x0 = np.zeros(self.n_z) if self.last_lam_x is None else self.last_lam_x
-    lam_g0 = np.zeros(n_g) if self.last_lam_g is None else self.last_lam_g
-    started = time.perf_counter()
-    sol = self.solver(z0, p, lbx, ubx, np.zeros(n_g), np.full(n_g, ca.inf), lam_x0, lam_g0)
-    self.last_solve_wall_ms = (time.perf_counter() - started) * 1000.0
-    stats = self.solver.last_stats
-    assert stats is not None
-    solver_ms = stats.t_total * 1000.0
-    raw_success = stats.status in (sc.ScalySolveStatus.OK, sc.ScalySolveStatus.ACCEPTABLE)
-    z_sol, f_sol, g_sol, lam_x, lam_g, _ = sol
-    feasible = bool(np.all(np.isfinite(z_sol)) and (not g_sol.size or np.min(g_sol) >= -1e-6))
-    success = raw_success and feasible
-    if success:
-      self.last_z = z_sol
-      self.last_lam_x = lam_x
-      self.last_lam_g = lam_g
-      u_safe = np.clip(z_sol[: self.n_u], -1.0, 1.0).reshape(self.ncars, NCTRL)
-    else:
-      u_safe = desired.copy()
-      u_safe[:, 0] = -1.0
-      u_safe[:, 1] = 0.0
-
-    eval_ms = {
-      "f": self._time_eval(self.cost_fn, z_sol, p),
-      "g": self._time_eval(self.g_fn, z_sol, p),
-      "grad_f": self._time_eval(self.grad_fn, z_sol, p),
-      "jac_g": self._time_eval(self.jac_fn, z_sol, p),
-      "fe_total": stats.t_fe * 1000.0,
-      "glue": stats.t_glue * 1000.0,
-    }
-    if self.hess_fn is not None:
-      eval_ms["hess_lag"] = self._time_eval(self.hess_fn, z_sol, p, 1.0, lam_g)
-    du = u_safe.reshape(-1) - desired.reshape(-1)
-    tracking = float(du @ (np.tile(np.asarray(self.filt_cfg.R), self.ncars) * du))
-    self.stats_history.append(
-      FilterStats(
-        self.name,
-        step,
-        success,
-        stats.status.name.lower(),
-        solver_ms,
-        stats.iter,
-        float(f_sol[0]),
-        float(np.min(g_sol)) if g_sol.size else float("inf"),
-        float(np.sum(z_sol[self.n_u :])),
-        tracking,
-        {
-          "f": stats.n_eval_f,
-          "g": stats.n_eval_g,
-          "grad_f": stats.n_eval_grad_f,
-          "jac_g": stats.n_eval_jac_g,
-          "hess_lag": stats.n_eval_h,
-        },
-        eval_ms,
-        {
-          "build_ms": self._build_ms,
-          "raw_success": raw_success,
-          "native_status": stats.native_status,
-          "max_slack": float(np.max(z_sol[self.n_u :], initial=0.0)),
-        },
-      )
-    )
-    return u_safe
-
-
-def build_casadi_sqp(
-  loop_cfg: ClosedLoopConfig,
-  filt_cfg: FilterConfig,
-  weights: CTFullWeights | DTMLPWeights,
-  *,
-  sqp_options: dict[str, str | int | float] | None = None,
-):
-  import casadi as ca
-
-  from scaly_sqp.casadi import build_casadi_external_sqp
-
-  controller = CasadiDTCBFSafetyFilter(loop_cfg, filt_cfg, weights, _build_solver=False)
-  assert controller.hess_fn is not None
-  z, p, cost, g = controller.z_expr, controller.p_expr, controller.cost_expr, controller.g_expr
-  lam_f, lam_g = ca.MX.sym("lam_f"), ca.MX.sym("lam_g", controller.n_s)
-  stem = f"ca_unbumpercars_sqp_C{loop_cfg.ncars}"
-  base = ca.Function(f"{stem}_base", [z, p], [cost, g])
-  solver = build_casadi_external_sqp(
-    name=stem,
-    base=base,
-    grad=ca.Function(f"{stem}_grad", [z, p], [ca.gradient(cost, z)]),
-    jac=ca.Function(f"{stem}_jac", [z, p], [ca.jacobian(g, z)]),
-    hess=ca.Function(f"{stem}_hess", [z, p, lam_f, lam_g], [ca.hessian(lam_f * cost + ca.dot(lam_g, g), z)[0]]),
-    n_eq=0,
-    n_ineq=controller.n_s,
-    x_lb=np.concatenate([-np.ones(controller.n_u), np.zeros(controller.n_s)]),
-    x_ub=np.concatenate([np.ones(controller.n_u), np.full(controller.n_s, np.inf)]),
-    l_ineq=np.zeros(controller.n_s),
-    u_ineq=np.full(controller.n_s, np.inf),
-    options={"max_iter": SQP_MAX_ITER, "tol": filt_cfg.ipopt_tol, "dual_tol": SQP_DUAL_TOL, **(sqp_options or {})},
-  )
-  register_base(solver.function, base)
-  return solver
-
-
-# ---------------------------------------------------------------------------
-# Scaly oracle. The neural ODE/RK4 step is a per-car Function, and the full
-# safety-filter oracle uses sc.vmap(...) to evaluate it across the car axis.
-# ---------------------------------------------------------------------------
+    lam = self._sym_t.sym("lam", int(g.size1()))
+    sigma = self._sym_t.sym("sigma")
+    self.hess_fn = ca.Function("ctdt_hess_lag", [z, p, sigma, lam], [ca.hessian(sigma * cost + ca.dot(lam, g), z)[0]])
 
 
 def _silu_expr(x: sc.Expr) -> sc.Expr:
@@ -700,10 +490,9 @@ def build_scaly_nlp(
   *,
   solver: str = "ipopt",
   options: dict[str, str | int | float] | None = None,
-  oracle: sc.Function | None = None,
 ) -> sc.Solver:
   """Build the safety-filter NLP over car controls and nonnegative barrier slacks."""
-  base = build_scaly_oracle(loop_cfg, filt_cfg) if oracle is None else oracle
+  base = build_scaly_oracle(loop_cfg, filt_cfg)
   n_u, n_s = NCTRL * loop_cfg.ncars, loop_cfg.n_slack
   vars_tree = sc.group(sc.arg("u", (n_u,)), sc.arg("s", (n_s,)))
   params_tree = sc.group(
@@ -729,220 +518,4 @@ def build_scaly_nlp(
       ub=(sc.const(np.ones(n_u)), sc.const(np.full(n_s, np.inf))),
     )
 
-  result = sc.solver(problem, solver, name=base.name.replace("_oracle", f"_{solver}_nlp"), options=options)
-  register_base(result.function, base)
-  return result
-
-
-class ScalyDTCBFSafetyFilter:
-  """DTCBF filter through a generated typed solver Function.
-
-  IPOPT or SQP can consume Scaly-generated oracles; SQP can also consume
-  CasADi-generated C oracles through the same wrapper contract. Warm starts
-  carry the primal plus signed constraint and box multipliers between steps.
-  """
-
-  name = "scaly_dt_hcbf"
-
-  def __init__(
-    self,
-    loop_cfg: ClosedLoopConfig,
-    filt_cfg: FilterConfig,
-    weights: CTFullWeights | DTMLPWeights,
-    *,
-    solver: str = "ipopt",
-    oracle_provider: str = "scaly",
-  ):
-    if solver != "ipopt" and filt_cfg.limited_memory_hessian:
-      raise ValueError("limited-memory Hessians apply only to IPOPT")
-    self.loop_cfg = loop_cfg
-    self.filt_cfg = filt_cfg
-    self.weights = weights
-    self.name = "scaly_dt_hcbf" if (solver, oracle_provider) == ("ipopt", "scaly") else f"{solver}_{oracle_provider}_dt_hcbf"
-    self.ncars = loop_cfg.ncars
-    self.n_u = NCTRL * self.ncars
-    self.n_s = loop_cfg.n_slack
-    self.n_z = self.n_u + self.n_s
-    self.stats_history: list[FilterStats] = []
-    self.last_z: np.ndarray | None = None
-    self.last_mult_g: np.ndarray | None = None
-    self.last_lam_box: np.ndarray | None = None
-    self.fallback_nlp: sc.Solver | None = None
-    self._packed_params = oracle_provider == "casadi"
-    self._compile_ms: dict[str, float] = {}
-    t0 = time.perf_counter()
-    base = build_scaly_oracle(loop_cfg, filt_cfg)
-    g = as_concrete(base).outputs[1]
-    self.n_g = g.shape[0]
-    options: dict[str, str | int | float] = {
-      "print_level": 0,
-      "sb": "yes",
-      "tol": self.filt_cfg.ipopt_tol,
-      "max_iter": self.filt_cfg.ipopt_max_iter,
-      "warm_start_init_point": "yes",
-    }
-    if self.filt_cfg.limited_memory_hessian:
-      options["hessian_approximation"] = "limited-memory"
-    if oracle_provider == "scaly":
-      if solver == "sqp":
-        options = {
-          "max_iter": SQP_MAX_ITER,
-          "tol": self.filt_cfg.ipopt_tol,
-          "dual_tol": SQP_DUAL_TOL,
-        }
-      self.nlp = build_scaly_nlp(loop_cfg, filt_cfg, solver=solver, options=options, oracle=base)
-    elif oracle_provider == "casadi" and solver == "sqp":
-      self.nlp = build_casadi_sqp(loop_cfg, filt_cfg, weights)
-    else:
-      raise ValueError(f"unsupported solver/oracle provider {solver!r}/{oracle_provider!r}")
-    if solver == "sqp":
-      fallback_options = {
-        "max_iter": SQP_MAX_ITER,
-        "tol": self.filt_cfg.ipopt_tol,
-        "dual_tol": SQP_DUAL_TOL,
-        "globalization": "l1",
-        "watchdog": 5,
-      }
-      if oracle_provider == "scaly":
-        self.fallback_nlp = build_scaly_nlp(loop_cfg, filt_cfg, solver="sqp", options=fallback_options, oracle=base)
-      else:
-        self.fallback_nlp = build_casadi_sqp(loop_cfg, filt_cfg, weights, sqp_options={"globalization": "l1", "watchdog": 5})
-    descriptor = self.nlp.function.instantiate().descriptor
-    assert descriptor is not None
-    self.jac_sparsity = descriptor.jac_sparsity
-    self.hess_fn = descriptor.hess
-    hess_sp = descriptor.hess_sparsity
-    assert self.jac_sparsity is not None and hess_sp is not None
-    self.hess_nnz = hess_sp.nnz
-    self._build_ms = (time.perf_counter() - t0) * 1000.0
-    self._warm_compile()
-
-  def _warm_compile(self) -> None:
-    from benchmarks.harness.timing import prepare_solver
-
-    t0 = time.perf_counter()
-    prepare_solver(self.nlp)
-    self._compile_ms["solver"] = (time.perf_counter() - t0) * 1000.0
-    if self.fallback_nlp is not None:
-      t0 = time.perf_counter()
-      prepare_solver(self.fallback_nlp)
-      self._compile_ms["fallback_solver"] = (time.perf_counter() - t0) * 1000.0
-
-  def dump_c(self, out_dir: Path) -> None:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    nlp = self.nlp.function
-    module = write_module(nlp, out_dir)
-    (out_dir / "solver.txt").write_text(f"{module.source_name}: {module.source.count(chr(10)) + 1} lines\n")
-
-  def compute_safe_input(self, states: np.ndarray, desired: np.ndarray, step: int = 0) -> np.ndarray:
-    states = np.asarray(states, dtype=np.float64)
-    desired = np.clip(np.asarray(desired, dtype=np.float64), -1.0, 1.0)
-    bar_x = states.reshape(-1)
-    u_des = desired.reshape(-1)
-    pw = self.weights.packed
-    physics = self.loop_cfg.physics.array()
-    dt = np.array([self.loop_cfg.dt])
-    if self.last_z is None:
-      z0 = np.concatenate([u_des, np.zeros(self.n_s)])
-    else:
-      z0 = self.last_z.copy()
-      z0[: self.n_u] = np.clip(z0[: self.n_u], -1.0, 1.0)
-    lam_g0 = self.last_mult_g if self.last_mult_g is not None else np.zeros(self.n_g)
-    lam_box0 = self.last_lam_box if self.last_lam_box is not None else np.zeros(self.n_z)
-
-    params = (np.concatenate([bar_x, u_des, pw, physics, dt]),) if self._packed_params else (bar_x, u_des, pw, physics, dt)
-
-    self.last_solve_wall_ms = 0.0
-
-    def solve(active_nlp: sc.Solver):
-      descriptor = as_concrete(active_nlp.function).descriptor
-      assert descriptor is not None
-      if descriptor.n_var_blocks == 2:
-        variables0 = (z0[: self.n_u], z0[self.n_u :])
-        box0 = (lam_box0[: self.n_u], lam_box0[self.n_u :])
-      else:
-        variables0, box0 = z0, lam_box0
-      param_values = params[0] if self._packed_params else params
-      started = time.perf_counter()
-      variables, box, lam_eq, lam_ineq = active_nlp(param_values, warm=(variables0, box0, np.zeros(0), lam_g0))
-      self.last_solve_wall_ms += (time.perf_counter() - started) * 1000.0
-      if descriptor.n_var_blocks == 2:
-        z_sol = np.concatenate(variables)
-        box_sol = np.concatenate(box)
-      else:
-        z_sol, box_sol = variables, box
-      evaluator = registered_base(active_nlp.function)
-      assert evaluator is not None
-      _, constraints = evaluator(z_sol, *params)
-      return {
-        "x": np.asarray(z_sol),
-        "g_ineq": np.asarray(constraints).reshape(-1),
-        "lam_eq": lam_eq,
-        "lam_ineq": lam_ineq,
-        "lam_box": np.asarray(box_sol),
-      }, active_nlp.stats()
-
-    active_nlp = self.nlp
-    out, stats = solve(active_nlp)
-    attempt_stats = [stats]
-    if stats.status not in (sc.ScalySolveStatus.OK, sc.ScalySolveStatus.ACCEPTABLE) and self.fallback_nlp is not None:
-      active_nlp = self.fallback_nlp
-      out, stats = solve(active_nlp)
-      attempt_stats.append(stats)
-    g_val = np.asarray(out["g_ineq"], dtype=np.float64).reshape(-1)
-    raw_success = stats.status in (sc.ScalySolveStatus.OK, sc.ScalySolveStatus.ACCEPTABLE)
-    feasible = bool(np.all(np.isfinite(out["x"])) and (not g_val.size or np.min(g_val) >= -1e-6))
-    success = raw_success and feasible
-    if success:
-      self.last_z = out["x"].copy()
-      self.last_mult_g = out["lam_ineq"].copy()
-      self.last_lam_box = out["lam_box"].copy()
-      u_safe = np.clip(out["x"][: self.n_u], -1.0, 1.0).reshape(self.ncars, NCTRL)
-    else:
-      u_safe = desired.copy()
-      u_safe[:, 0] = -1.0
-      u_safe[:, 1] = 0.0
-    du = u_safe.reshape(-1) - u_des
-    tracking = float(du @ (np.tile(np.asarray(self.filt_cfg.R), self.ncars) * du))
-    eval_counts = {
-      "f": sum(item.n_eval_f for item in attempt_stats),
-      "grad_f": sum(item.n_eval_grad_f for item in attempt_stats),
-      "g": sum(item.n_eval_g for item in attempt_stats),
-      "jac_g": sum(item.n_eval_jac_g for item in attempt_stats),
-      "hess_lag": sum(item.n_eval_h for item in attempt_stats),
-    }
-    eval_ms = {
-      "fe_total": sum(item.t_fe for item in attempt_stats) * 1000.0,
-      "solver": sum(item.t_solver for item in attempt_stats) * 1000.0,
-      "qp": sum(item.t_qp for item in attempt_stats) * 1000.0,
-      "globalization": sum(item.t_globalization for item in attempt_stats) * 1000.0,
-      "glue": sum(item.t_glue for item in attempt_stats) * 1000.0,
-    }
-    assert self.jac_sparsity is not None
-    self.stats_history.append(
-      FilterStats(
-        self.name,
-        step,
-        success,
-        stats.status.name.lower(),
-        sum(item.t_total for item in attempt_stats) * 1000.0,
-        sum(item.iter for item in attempt_stats),
-        stats.obj,
-        float(np.min(g_val)) if g_val.size else float("inf"),
-        float(np.sum(out["x"][self.n_u :])),
-        tracking,
-        eval_counts,
-        eval_ms,
-        {
-          "max_slack": float(np.max(out["x"][self.n_u :], initial=0.0)),
-          "build_ms": self._build_ms,
-          "compile_ms": dict(self._compile_ms),
-          "jac_nnz": int(self.jac_sparsity.nnz),
-          "hess_nnz": int(self.hess_nnz),
-          "native_status": stats.native_status,
-          "raw_success": raw_success,
-          "retried_with_l1": len(attempt_stats) > 1,
-        },
-      )
-    )
-    return u_safe
+  return sc.solver(problem, solver, name=base.name.replace("_oracle", f"_{solver}_nlp"), options=options)

@@ -72,6 +72,7 @@ TORQUE_LIMIT = 0.05
 X0_BAND = 1e-3
 # Their plant integrates at a nominal 4 kHz, so one 20 ms control interval is 80 midpoint substeps.
 PLANT_SUBSTEPS = 80
+HANGING = (float(np.pi), 0.0, 0.0, 0.0)
 
 # The deployed latent code for the paper's system 3, the pendulum its closed-loop figure uses.
 #
@@ -698,6 +699,13 @@ def npmpc_lag_function(horizon: int, decoder: Decoder = Decoder()) -> NpmpcLagFu
   return lagrangian_inputs
 
 
+def initial_guess(x_start: np.ndarray, horizon: int) -> np.ndarray:
+  """The reference implementation's cold start: interpolate from the measurement to upright, no torque."""
+  ramp = np.linspace(0.0, 1.0, horizon + 1)[:, None]
+  states = np.asarray(x_start, dtype=np.float64) + ramp * (np.array([2.0 * np.pi, 0.0, 0.0, 0.0]) - np.asarray(x_start, dtype=np.float64))
+  return np.concatenate([states.reshape(-1), np.zeros(horizon * NU + 1)])
+
+
 def ca_npmpc_pieces(
   horizon: int,
   decoder: Decoder = Decoder(),
@@ -709,12 +717,8 @@ def ca_npmpc_pieces(
 ) -> dict:
   """The CasADi mirror's symbolic pieces, in Scaly's own row and column order.
 
-  One builder behind all four CasADi consumers -- the sweep's constraint-Jacobian and Lagrangian-
-  Hessian kernels and the closed loop's IPOPT and SQP columns -- so the mirror cannot drift from
-  itself. Its runtime symbols match Scaly's parameter vector, so neither provider specializes
-  numerical tuning data into generated code. Every constraint row and decision column sits in the
-  same place. That identity makes the comparison controlled: only the tool that differentiates and
-  evaluates the oracles changes.
+  The sweep uses this formulation for its constraint Jacobian and Lagrangian Hessian. Runtime
+  tuning data stays in the parameter vector for both providers.
 
   Set ``dynamics=False`` only when the caller replaces ``h_eq`` with an equivalent encoding.
   ``batched`` decodes every stage's features as one matrix-matrix product per layer.

@@ -379,6 +379,62 @@ def test_unit_dispatch_excludes_an_unmapped_top_level_call() -> None:
   assert _dispatch_metrics(root.instantiate(), render_c_module(root).program) == (1, 1, 1)
 
 
+def test_benchmark_artifact_roots_are_command_scoped() -> None:
+  from benchmarks.harness import RESULTS, SMOKE_RESULTS, SWEEP_RESULTS
+
+  assert SWEEP_RESULTS == RESULTS / "sweep"
+  assert SMOKE_RESULTS == RESULTS / "smoke"
+
+
+def test_sweep_cells_live_next_to_the_selected_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  from types import SimpleNamespace
+  from benchmarks.harness import sweep
+
+  cells = []
+
+  def run_cell(workload, size, backend, out_dir, **kwargs):
+    cells.append((workload, size, backend, out_dir, kwargs))
+    return sweep.row(workload=workload, size=size, backend=backend, compile_status="ok", runtime_status="ok"), None
+
+  class Pool:
+    def __init__(self, **kwargs):
+      pass
+
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *args):
+      pass
+
+    def submit(self, function, *args):
+      return SimpleNamespace(result=lambda: function(*args))
+
+  monkeypatch.chdir(tmp_path)
+  monkeypatch.setattr(sweep, "ProcessPoolExecutor", Pool)
+  monkeypatch.setattr(sweep, "run_cell", run_cell)
+  monkeypatch.setattr(sweep, "collect", lambda *args: {})
+  monkeypatch.setattr(sweep, "write", lambda *args: None)
+  args = SimpleNamespace(
+    repetitions=3,
+    headline=False,
+    order_seed=0,
+    casadi_transform=True,
+    out=Path("custom") / "measurements.csv",
+    workloads=["chain"],
+    sizes=[3],
+    backends=["scaly"],
+    codegen_timeout=1.0,
+    compile_timeout=1.0,
+    max_source_mb=1.0,
+    benchmark_min_time="0.01s",
+  )
+
+  assert sweep.run_sweep(args, [])
+  assert len(cells) == 3
+  assert [cell[3] for cell in cells] == [args.out.parent / f"repeat_{i}" / "chain" / "scaly_M3" for i in range(1, 4)]
+  assert args.out.with_suffix(".summary.csv").is_file()
+
+
 def test_a_generated_cell_fills_every_code_generation_column(tmp_path: Path) -> None:
   """A cell stopped before compiling still writes every column code generation measures. The CSV
   writer refuses a value whose column is missing from ``FIELDS``."""

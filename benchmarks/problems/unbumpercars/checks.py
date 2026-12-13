@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from itertools import product
-from typing import cast
 
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
@@ -25,7 +24,6 @@ from scaly.solvers.graph import solver_descriptor
 import numpy as np
 from scipy import sparse
 
-from benchmarks.harness import check_fastest_casadi_encoding
 from benchmarks.problems.unbumpercars.common import (
   DT_VF_DEADZONE,
   CarPhysics,
@@ -50,18 +48,9 @@ from benchmarks.problems.unbumpercars.common import (
 )
 
 
-def check_default_output_dir() -> None:
-  """The direct module and unified runner share the canonical closed-loop tree."""
-  from benchmarks.harness import CLOSED_LOOP_RESULTS
-  from benchmarks.problems.unbumpercars.run_closed_loop import DEFAULT_OUT_DIR, result_dir
-
-  assert DEFAULT_OUT_DIR == CLOSED_LOOP_RESULTS
-  assert result_dir(DEFAULT_OUT_DIR) == CLOSED_LOOP_RESULTS / "unbumpercars"
-
-
 def check_oracle_matches_casadi() -> None:
   """Scaly and CasADi build the same cost and constraint rows for the same filter, either model."""
-  from benchmarks.problems.unbumpercars.filters import CasadiDTCBFSafetyFilter, build_scaly_oracle
+  from benchmarks.problems.unbumpercars.nlp import CasadiDTCBFSafetyFilter, build_scaly_oracle
 
   for model, ncars, arena in product(("ct", "dt"), (1, 4), (False, True)):
     loop_cfg = ClosedLoopConfig(ncars=ncars, arena_avoidance=arena)
@@ -69,7 +58,7 @@ def check_oracle_matches_casadi() -> None:
     weights = load_dt_mlp_weights() if model == "dt" else load_ct_full_weights()
     oracle = build_scaly_oracle(loop_cfg, filt_cfg)
     assert oracle.inputs is not None
-    ca_filt = CasadiDTCBFSafetyFilter(loop_cfg, filt_cfg, weights, _build_solver=False)
+    ca_filt = CasadiDTCBFSafetyFilter(loop_cfg, filt_cfg, weights)
     rng = np.random.default_rng(3)
     bar_x = sample_initial_states(loop_cfg).reshape(-1)
     u_des = rng.uniform(-0.5, 0.5, 2 * loop_cfg.ncars)
@@ -100,7 +89,7 @@ def check_pair_jac_codegen_growth() -> None:
   from scaly.codegen.aot import render_c_module, render_c_source
   from scaly.ir.program import ProgramOp, walk_program
   from scaly.passes.range import main_proc
-  from benchmarks.problems.unbumpercars.filters import build_scaly_oracle
+  from benchmarks.problems.unbumpercars.nlp import build_scaly_oracle
 
   lines = []
   hess_lines = []
@@ -148,7 +137,7 @@ def check_pair_jac_codegen_growth() -> None:
 
 def check_parameter_tail_order() -> None:
   """An independent NumPy reference with a distinct value per physics entry pins the p-tail order."""
-  from benchmarks.problems.unbumpercars.filters import build_scaly_oracle
+  from benchmarks.problems.unbumpercars.nlp import build_scaly_oracle
 
   physics = CarPhysics(lf=0.9, lr=1.3, max_delta=0.7, steering_time_constant=0.45, x_min=-3.0, x_max=11.0, y_min=1.0, y_max=17.0)
   loop_cfg = ClosedLoopConfig(ncars=2, physics=physics, dt=0.17)
@@ -200,40 +189,40 @@ def check_pair_barrier_is_order_one() -> None:
 
 
 def check_velocity_wall_barrier_has_control_authority() -> None:
-  """The wall row responds to control and contains a car requesting straight-ahead motion.
+  """The velocity-based wall barrier responds to control and keeps a car inside the arena."""
+  from benchmarks.problems.unbumpercars.nlp import build_scaly_nlp, build_scaly_oracle
 
-  The discrete model advances pose from the current velocity, held over the step, so its
-  one-step position is exactly independent of control. A position DTCBF can only consume slack.
-  The order-1 barrier instead reads the predicted velocity and must make the filter intervene
-  before the car crosses the wall.
-  """
-  from benchmarks.problems.unbumpercars.filters import ScalyDTCBFSafetyFilter, CasadiDTCBFSafetyFilter
-  from benchmarks.problems.unbumpercars.run_closed_loop import Simulator
-
-  loop_cfg = ClosedLoopConfig(ncars=1, steps=150, target_center=False)
-  filt_cfg = FilterConfig(model="dt", limited_memory_hessian=True)
+  loop_cfg = ClosedLoopConfig(ncars=1)
+  filt_cfg = FilterConfig()
   weights = load_dt_mlp_weights()
-  state = np.array([13.0, 7.5, 0.0, 0.8, 0.0, 0.0, 0.0])
-  brake = dt_mlp_step_smooth_np(state, np.array([-1.0, 0.0]), loop_cfg.dt, weights, loop_cfg.physics)
-  throttle = dt_mlp_step_smooth_np(state, np.array([1.0, 0.0]), loop_cfg.dt, weights, loop_cfg.physics)
+  probe = np.array([13.0, 7.5, 0.0, 0.8, 0.0, 0.0, 0.0])
+  brake = dt_mlp_step_smooth_np(probe, np.array([-1.0, 0.0]), loop_cfg.dt, weights, loop_cfg.physics)
+  throttle = dt_mlp_step_smooth_np(probe, np.array([1.0, 0.0]), loop_cfg.dt, weights, loop_cfg.physics)
   assert wall_b_np(brake, loop_cfg)[1] - wall_b_np(throttle, loop_cfg)[1] > 0.1
 
-  scaly_filter = ScalyDTCBFSafetyFilter(loop_cfg, filt_cfg, weights)
-  casadi_filter = CasadiDTCBFSafetyFilter(loop_cfg, filt_cfg, weights)
-  sim = Simulator(sample_initial_states(loop_cfg), loop_cfg)
+  solve = build_scaly_nlp(
+    loop_cfg,
+    filt_cfg,
+    options={"print_level": 0, "sb": "yes", "tol": 1e-6, "max_iter": 300, "warm_start_init_point": "yes", "hessian_approximation": "limited-memory"},
+  )
+  oracle = build_scaly_oracle(loop_cfg, filt_cfg)
+  state = sample_initial_states(loop_cfg)[0]
+  desired = np.array([loop_cfg.nominal_speed, 0.0])
+  warm = ((desired, np.zeros(loop_cfg.n_slack)), (np.zeros(NCTRL), np.zeros(loop_cfg.n_slack)), np.zeros(0), np.zeros(loop_cfg.n_slack))
   min_clearance = float("inf")
   max_override = 0.0
-  for step in range(loop_cfg.steps):
-    desired = sim.desired_inputs()
-    assert desired[0, 1] == 0.0
-    safe = scaly_filter.compute_safe_input(sim.states, desired, step)
-    safe_casadi = casadi_filter.compute_safe_input(sim.states, desired, step)
-    np.testing.assert_allclose(safe, safe_casadi, rtol=0.0, atol=1e-7)
+  for _ in range(150):
+    params = (state, desired, weights.packed, loop_cfg.physics.array(), np.array([loop_cfg.dt]))
+    warm = solve(params, warm=warm)
+    control, slack = warm[0]
+    _, constraints = oracle(np.concatenate([control, slack]), *params)
+    assert np.all(np.isfinite(warm[0][0])) and np.all(np.isfinite(slack))
+    assert solve.stats().to_solver_status().ok and np.min(constraints) >= -1e-6, solve.stats()
+    safe = np.clip(control, -1.0, 1.0)
     max_override = max(max_override, float(np.max(np.abs(safe - desired))))
-    sim.step(safe)
-    min_clearance = min(min_clearance, min(wall_h_np(sim.states[0], loop_cfg)))
+    state = dt_mlp_step_np(state, safe, loop_cfg.dt, weights, loop_cfg.physics)
+    min_clearance = min(min_clearance, min(wall_h_np(state, loop_cfg)))
 
-  assert all(item.success for safety_filter in (scaly_filter, casadi_filter) for item in safety_filter.stats_history)
   assert max_override > 0.1, "the wall barrier never materially changed the requested control"
   assert min_clearance > -0.01, f"the car escaped {abs(min_clearance):.3f} m past the wall margin"
 
@@ -299,13 +288,13 @@ def check_dt_filter_model_matches_numpy() -> None:
   smoothed ReLU and the dropped deadzone — by checking the filter against a reference that has
   them and the plant against one that does not (`dt_plant_pieces`).
   """
-  from benchmarks.problems.unbumpercars.filters import CasadiDTCBFSafetyFilter, scaly_dt_mlp_step_fn
+  from benchmarks.problems.unbumpercars.nlp import CasadiDTCBFSafetyFilter, scaly_dt_mlp_step_fn
 
   physics = CarPhysics()
   weights = load_dt_mlp_weights()
   filt_cfg = FilterConfig(model="dt")
   loop_cfg = ClosedLoopConfig(ncars=2, dt=0.1)
-  ca_filt = CasadiDTCBFSafetyFilter(loop_cfg, filt_cfg, weights, _build_solver=False)
+  ca_filt = CasadiDTCBFSafetyFilter(loop_cfg, filt_cfg, weights)
   ca = ca_filt.ca
   x_sym, u_sym = ca.MX.sym("x", NSTATE), ca.MX.sym("u", 2)
   pw_sym, ph_sym, dt_sym = ca.MX.sym("pw", weights.packed.size), ca.MX.sym("ph", 8), ca.MX.sym("dt")
@@ -335,85 +324,18 @@ def check_dt_filter_model_matches_numpy() -> None:
       assert want[3] < DT_VF_DEADZONE, "the deadzone fired in the plant, so the filter's vf must be the small value it clamped"
 
 
-def check_oracles_solve_alike_per_step() -> None:
-  """Both IPOPT oracle providers return the same safe input when handed the same state.
+def check_exact_hess_matches_casadi() -> None:
+  """The sweep's exact Lagrangian Hessian matches CasADi on its deterministic inputs."""
+  from benchmarks.harness.sweep import _unbumpercars_hessian_inputs
+  from benchmarks.problems.unbumpercars.nlp import build_scaly_nlp
 
-  This is the agreement that survives the DT plant's chaotic closed loop, where the two
-  providers' *trajectories* separate from rounding alone (see the README, "Why the two
-  providers' trajectories differ"). Comparing rollouts cannot distinguish that amplification
-  from a real solver-plumbing divergence; comparing per-step solutions on a shared state can.
-  Both filters see the same state at every step, so warm starts stay in lockstep too.
-
-  The cars start on a collision course on purpose. From `sample_initial_states` they are far
-  enough apart that every row is slack, the filter returns the desired input untouched, and
-  the comparison holds no matter what either provider computes.
-  """
-  from benchmarks.problems.unbumpercars.filters import ScalyDTCBFSafetyFilter, CasadiDTCBFSafetyFilter
-  from benchmarks.problems.unbumpercars.run_closed_loop import Simulator
-
-  loop_cfg = ClosedLoopConfig(ncars=3, steps=5)
-  filt_cfg = FilterConfig(model="ct")
-  weights = load_ct_full_weights()
-  scaly_filt = ScalyDTCBFSafetyFilter(loop_cfg, filt_cfg, weights)
-  casadi_filt = CasadiDTCBFSafetyFilter(loop_cfg, filt_cfg, weights)
-  # two closing head-on 3 m apart, inside the 2.28 m envelope's reach, plus a third crossing
-  converging = np.array(
-    [
-      [5.0, 7.5, 0.0, 1.2, 0.0, 0.0, 0.0],
-      [8.0, 7.5, np.pi, 1.2, 0.0, 0.0, 0.0],
-      [6.5, 9.6, -0.5 * np.pi, 1.0, 0.0, 0.0, 0.0],
-    ]
-  )
-  sim = Simulator(converging, loop_cfg)
-
-  acting = slacked = 0
-  for step in range(loop_cfg.steps):
-    desired = sim.desired_inputs()
-    u_scaly = scaly_filt.compute_safe_input(sim.states, desired, step)
-    u_casadi = casadi_filt.compute_safe_input(sim.states, desired, step)
-    scaly_stats, casadi_stats = scaly_filt.stats_history[-1], casadi_filt.stats_history[-1]
-    assert scaly_stats.success and casadi_stats.success
-    acting += np.abs(u_scaly - desired).max() > 1e-3
-    slacked += scaly_stats.slack_l1 > 1e-3
-    np.testing.assert_allclose(u_scaly, u_casadi, rtol=0.0, atol=1e-7)
-    np.testing.assert_allclose(scaly_stats.objective, casadi_stats.objective, rtol=0.0, atol=1e-9)
-    np.testing.assert_allclose(scaly_stats.slack_l1, casadi_stats.slack_l1, rtol=0.0, atol=1e-7)
-    sim.step(u_scaly)
-  # Non-vacuity is a property of the run, not of each step: the filter must override the
-  # desired input on most steps, so the solution actually depends on the formulation, and the
-  # L1 slack kink must be reached at least once. How many steps need slack depends on how well
-  # the braking envelope describes the plant, so that count is deliberately only bounded below.
-  assert acting >= 3 and slacked >= 1, f"only {acting}/{loop_cfg.steps} acting and {slacked} slacked steps; the comparison is near-vacuous"
-
-
-def check_exact_hess_matches_casadi_on_closed_loop_samples() -> None:
-  """The default exact Lagrangian Hessian tracks CasADi along a real closed-loop rollout."""
-  from benchmarks.problems.unbumpercars.filters import ScalyDTCBFSafetyFilter, CasadiDTCBFSafetyFilter
-  from benchmarks.problems.unbumpercars.run_closed_loop import Simulator
-
-  loop_cfg = ClosedLoopConfig(ncars=2, steps=5)
-  filt_cfg = FilterConfig(model="ct")
-  assert not filt_cfg.limited_memory_hessian
-  weights = load_ct_full_weights()
-  scaly_filt = ScalyDTCBFSafetyFilter(loop_cfg, filt_cfg, weights)
-  casadi_filt = CasadiDTCBFSafetyFilter(loop_cfg, filt_cfg, weights)
-  assert scaly_filt.hess_fn is not None and casadi_filt.hess_fn is not None
-  sim = Simulator(sample_initial_states(loop_cfg), loop_cfg)
-
-  for step in range(loop_cfg.steps):
-    desired = sim.desired_inputs()
-    safe = scaly_filt.compute_safe_input(sim.states, desired, step)
-    assert scaly_filt.last_z is not None and scaly_filt.last_mult_g is not None
-    z, lam = scaly_filt.last_z, scaly_filt.last_mult_g
-    bar_x, u_des = sim.states.reshape(-1), desired.reshape(-1)
-    physics, dt = loop_cfg.physics.array(), np.array([loop_cfg.dt])
-    p = np.concatenate([bar_x, u_des, weights.packed, physics, dt])
-    hess_fn = cast(ConcreteFunction, scaly_filt.hess_fn)
-    hess_inputs = (z, (bar_x, u_des, weights.packed, physics, dt), (np.array(1.0), lam))
-    scaly_values = hess_fn(*hess_inputs)
-    casadi_dense = np.asarray(casadi_filt.hess_fn(z, p, 1.0, lam), dtype=np.float64)
-    np.testing.assert_allclose(scaly_values.data, casadi_dense[scaly_values.coords], rtol=1e-8)
-    sim.step(safe)
+  cfg = ClosedLoopConfig(ncars=2)
+  hess = solver_descriptor(as_concrete(build_scaly_nlp(cfg, FilterConfig()).function)).hess
+  assert isinstance(hess, ConcreteFunction)
+  pieces, expected = _unbumpercars_hessian_inputs(cfg.ncars, None)
+  params = tuple(pieces[key] for key in ("bar_x", "u_des", "pw", "physics", "dt"))
+  actual = hess(pieces["z"], params, (pieces["lam_f"], pieces["lam_g"]))
+  np.testing.assert_allclose(actual.data, expected.reshape(actual.shape)[actual.coords], rtol=1e-8)
 
 
 def check_synthetic_hessian_inputs_at_range() -> None:
@@ -426,43 +348,16 @@ def check_synthetic_hessian_inputs_at_range() -> None:
     assert np.all(np.isfinite(expected)) and np.any(expected != 0.0)
 
 
-def check_canonical_hessian_handoff() -> None:
-  """A harvested-input artifact drives both exact-Hessian codegen providers, at C=2 to keep the SX build small."""
-  import tempfile
+def check_hessian_kernel_abi() -> None:
+  """Both generators expose the exact Hessian and its input layout to the sweep."""
+  from tempfile import TemporaryDirectory
   from pathlib import Path
 
   from benchmarks.harness.sweep import _samples, build_kernel
 
   cfg = ClosedLoopConfig(ncars=2)
-  weights = load_dt_mlp_weights()
-  state = sample_initial_states(cfg).reshape(-1)
-  desired = np.tile([cfg.nominal_speed, 0.0], cfg.ncars)
-  arrays: dict[str, np.ndarray] = {
-    "z": np.concatenate([desired, np.zeros(cfg.n_slack)]),
-    "lam_f": np.array(1.0),
-    "lam_g": np.linspace(0.1, 1.0, cfg.n_slack),
-    "bar_x": state,
-    "u_des": desired,
-    "pw": weights.packed,
-    "physics": cfg.physics.array(),
-    "dt": np.array([cfg.dt]),
-  }
-  with tempfile.TemporaryDirectory() as directory:
+  with TemporaryDirectory() as directory:
     root = Path(directory)
-    artifact = root / "representative_fe_inputs.npz"
-    np.savez_compressed(
-      artifact,
-      z=arrays["z"],
-      lam_f=arrays["lam_f"],
-      lam_g=arrays["lam_g"],
-      bar_x=arrays["bar_x"],
-      u_des=arrays["u_des"],
-      pw=arrays["pw"],
-      physics=arrays["physics"],
-      dt=arrays["dt"],
-    )
-    with np.load(artifact) as loaded:
-      harvested = {name: np.asarray(loaded[name], dtype=np.float64) for name in loaded.files}
     for backend in ("scaly", "casadi_sx", "casadi_mx"):
       output = root / backend
       output.mkdir()
@@ -479,127 +374,7 @@ def check_canonical_hessian_handoff() -> None:
         ]
         assert info["output_index"] == 0 and info["requested_output_indices"] == (0,)
         assert info["layout"] == "upper"
-      _samples("unbumpercars", cfg.ncars, info, output, harvested)
-
-
-def check_casadi_ipopt_is_compiled() -> None:
-  """The timed CasADi column is generated C linked to Scaly's IPOPT."""
-  from pathlib import Path
-  from types import SimpleNamespace
-  from unittest.mock import patch
-
-  from benchmarks.problems.unbumpercars import filters
-
-  from scaly.solvers.paths import solver_paths
-  from benchmarks.problems.unbumpercars.filters import CasadiDTCBFSafetyFilter
-
-  loop_cfg = ClosedLoopConfig(ncars=2, steps=1)
-  controller = CasadiDTCBFSafetyFilter(loop_cfg, FilterConfig(ipopt_max_iter=40), load_dt_mlp_weights())
-  expected = solver_paths(required=True).loads["ipopt"]
-  assert isinstance(controller.solver, filters.casadi_ipopt.CompiledCasadiIpopt)
-  assert controller.solver.compiled and not controller.solver.expand and expected is not None
-  assert Path(controller.solver.resolved_ipopt_library).read_bytes() == Path(expected).read_bytes()
-  states = sample_initial_states(loop_cfg)
-  clock = [0.0]
-  native_call = type(controller.solver).__call__
-
-  def timed_solve(instance, *args):
-    clock[0] += 0.002
-    return native_call(instance, *args)
-
-  def diagnostic(*args):
-    clock[0] += 1.0
-    return 1000.0
-
-  with (
-    patch.object(filters, "time", SimpleNamespace(perf_counter=lambda: clock[0])),
-    patch.object(type(controller.solver), "__call__", timed_solve),
-    patch.object(controller, "_time_eval", diagnostic),
-  ):
-    controller.compute_safe_input(states, np.zeros((loop_cfg.ncars, 2)))
-  assert abs(controller.last_solve_wall_ms - 2.0) < 1e-12
-  assert clock[0] > 5.0
-  assert controller.stats_history[-1].eval_counts["hess_lag"] > 0
-
-
-def check_sqp_matches_ipopt_per_step() -> None:
-  """SQP and IPOPT return the same safe input when handed the same state.
-
-  Per-step on shared states for the same reason as ``oracles_solve_alike``: the DT plant's
-  chaotic closed loop amplifies rounding, so rollout comparison cannot separate that from a
-  solver divergence. The converging pair is deliberately *asymmetric* (lateral offsets and
-  different speeds): the head-on symmetric start has two mirror-image optima and the two
-  solvers legitimately pick different ones, which says nothing about solver health.
-  Measured healthy-step differences at the shipped settings (exact Hessian, filter first,
-  default dual_tol 1e-4) are control/z <= 1.69e-5 and objective <= 9.59e-5 on obj ~1; the
-  1e-4/5e-4 envelopes keep the gate close to those declared workload settings. On
-  divergence the message carries the first diverging step with both solvers' status and
-  constraint violation — the signal the Phase 9 robustness work consumes.
-  """
-  from benchmarks.problems.unbumpercars.filters import ScalyDTCBFSafetyFilter
-  from benchmarks.problems.unbumpercars.run_closed_loop import Simulator
-
-  loop_cfg = ClosedLoopConfig(ncars=2, steps=4, target_center=False)
-  filt_cfg = FilterConfig(ipopt_max_iter=40)
-  weights = load_dt_mlp_weights()
-  ipopt_filter = ScalyDTCBFSafetyFilter(loop_cfg, filt_cfg, weights)
-  sqp_filter = ScalyDTCBFSafetyFilter(loop_cfg, filt_cfg, weights, solver="sqp")
-  initial = np.zeros((2, NSTATE), dtype=np.float64)
-  initial[:, :2] = [[6.3, 7.35], [8.7, 7.7]]
-  initial[:, 2] = [0.0, np.pi]
-  initial[:, 3] = [0.75, 0.85]
-  sim = Simulator(initial, loop_cfg)
-  acted = False
-  for step in range(loop_cfg.steps):
-    desired = sim.desired_inputs()
-    u_ipopt = ipopt_filter.compute_safe_input(sim.states, desired, step)
-    u_sqp = sqp_filter.compute_safe_input(sim.states, desired, step)
-    stats_i, stats_s = ipopt_filter.stats_history[-1], sqp_filter.stats_history[-1]
-    du = float(np.max(np.abs(u_ipopt - u_sqp)))
-    dz = float(np.max(np.abs(np.asarray(ipopt_filter.last_z) - np.asarray(sqp_filter.last_z))))
-    dobj = abs(stats_i.objective - stats_s.objective)
-    viol_i, viol_s = max(0.0, -stats_i.min_g), max(0.0, -stats_s.min_g)
-    assert stats_i.success and stats_s.success and du <= 1e-4 and dz <= 1e-4 and dobj <= 5e-4 and max(viol_i, viol_s) <= 1e-6, (
-      f"SQP first diverges from IPOPT at step {step}: |du|={du:.3e} |dz|={dz:.3e} |dobj|={dobj:.3e}; "
-      f"ipopt: status={stats_i.status} success={stats_i.success} obj={stats_i.objective:.6e} violation={viol_i:.3e}; "
-      f"sqp: status={stats_s.status} success={stats_s.success} obj={stats_s.objective:.6e} violation={viol_s:.3e}"
-    )
-    acted |= bool(np.max(np.abs(u_ipopt - desired)) > 0.1)
-    sim.step(u_ipopt)
-  assert acted, "the SQP-versus-IPOPT gate never exercised a binding constraint"
-
-
-def check_sqp_oracles_agree() -> None:
-  """The SQP's Scaly and CasADi C oracles return the same controls and timing split."""
-  from benchmarks.problems.unbumpercars.filters import ScalyDTCBFSafetyFilter
-  from benchmarks.problems.unbumpercars.run_closed_loop import Simulator
-
-  loop_cfg = ClosedLoopConfig(ncars=2, steps=2, target_center=False)
-  filt_cfg = FilterConfig(ipopt_max_iter=40)
-  assert not filt_cfg.limited_memory_hessian
-  weights = load_dt_mlp_weights()
-  scaly_filter = ScalyDTCBFSafetyFilter(loop_cfg, filt_cfg, weights, solver="sqp")
-  casadi_filter = ScalyDTCBFSafetyFilter(loop_cfg, filt_cfg, weights, solver="sqp", oracle_provider="casadi")
-  initial = np.zeros((2, NSTATE), dtype=np.float64)
-  initial[:, :2] = [[6.3, 7.5], [8.7, 7.5]]
-  initial[:, 2] = [0.0, np.pi]
-  initial[:, 3] = 0.8
-  sim = Simulator(initial, loop_cfg)
-  acted = False
-  for step in range(loop_cfg.steps):
-    desired = sim.desired_inputs()
-    scaly_u = scaly_filter.compute_safe_input(sim.states, desired, step)
-    casadi_u = casadi_filter.compute_safe_input(sim.states, desired, step)
-    np.testing.assert_allclose(scaly_u, casadi_u, rtol=1e-9, atol=1e-9)
-    acted |= bool(np.max(np.abs(scaly_u - desired)) > 1e-3)
-    for controller in (scaly_filter, casadi_filter):
-      stats = controller.nlp.stats()
-      report = controller.stats_history[-1]
-      assert stats is not None and stats.status.name == "OK" and report.success and report.min_g >= -1e-6
-      assert stats.t_qp > 0.0 and stats.n_eval_h > 0
-      np.testing.assert_allclose(stats.t_total, stats.t_fe + stats.t_solver + stats.t_qp + stats.t_globalization + stats.t_glue, rtol=1e-10)
-    sim.step(scaly_u)
-  assert acted, "the SQP oracle-provider gate never exercised a binding constraint"
+      _samples("unbumpercars", cfg.ncars, info, output)
 
 
 def check_typed_problem_keeps_hessian_in_place() -> None:
@@ -607,7 +382,7 @@ def check_typed_problem_keeps_hessian_in_place() -> None:
   from scaly.codegen import render_c_module
 
   from benchmarks.problems.unbumpercars.common import ClosedLoopConfig, FilterConfig
-  from benchmarks.problems.unbumpercars.filters import build_scaly_nlp
+  from benchmarks.problems.unbumpercars.nlp import build_scaly_nlp
 
   hessian = solver_descriptor(as_concrete(build_scaly_nlp(ClosedLoopConfig(ncars=2), FilterConfig(model="dt")).function)).hess
   assert isinstance(hessian, ConcreteFunction)
@@ -619,37 +394,18 @@ def check_typed_problem_keeps_hessian_in_place() -> None:
   assert module.workspace_size < 100_000
 
 
-def check_closed_loop_uses_fastest_casadi_encoding() -> None:
-  """Both CasADi controllers use the sweep's fastest encoding at the default car count."""
-  from benchmarks.problems.unbumpercars.filters import CasadiDTCBFSafetyFilter, build_casadi_sqp
-
-  loop_cfg, filt_cfg, weights = ClosedLoopConfig(), FilterConfig(), load_dt_mlp_weights()
-  check_fastest_casadi_encoding(
-    "unbumpercars",
-    loop_cfg.ncars,
-    lambda: CasadiDTCBFSafetyFilter(loop_cfg, filt_cfg, weights),
-    lambda: build_casadi_sqp(loop_cfg, filt_cfg, weights),
-  )
-
-
 # name -> (check, required solver backend, requires CasADi)
 CHECKS: dict[str, tuple[Callable[[], None], str | None, bool]] = {
   "typed_hessian_in_place": (check_typed_problem_keeps_hessian_in_place, None, False),
-  "default_output_dir": (check_default_output_dir, None, False),
   "oracle_matches_casadi": (check_oracle_matches_casadi, None, True),
   "pair_jac_codegen_growth": (check_pair_jac_codegen_growth, None, False),
   "parameter_tail_order": (check_parameter_tail_order, None, False),
   "pair_barrier_is_order_one": (check_pair_barrier_is_order_one, None, False),
-  "velocity_wall_barrier_has_control_authority": (check_velocity_wall_barrier_has_control_authority, "ipopt", True),
+  "velocity_wall_barrier_has_control_authority": (check_velocity_wall_barrier_has_control_authority, "ipopt", False),
   "dt_plant_pieces": (check_dt_plant_pieces, None, False),
   "dt_plant_control_order": (check_dt_plant_control_order, None, False),
   "dt_filter_model_matches_numpy": (check_dt_filter_model_matches_numpy, None, True),
-  "oracles_solve_alike": (check_oracles_solve_alike_per_step, "ipopt", True),
-  "exact_hess": (check_exact_hess_matches_casadi_on_closed_loop_samples, "ipopt", True),
+  "exact_hess": (check_exact_hess_matches_casadi, None, True),
+  "hessian_kernel_abi": (check_hessian_kernel_abi, None, True),
   "synthetic_hessian_inputs_at_range": (check_synthetic_hessian_inputs_at_range, None, True),
-  "canonical_hessian_handoff": (check_canonical_hessian_handoff, None, True),
-  "casadi_ipopt_compiled": (check_casadi_ipopt_is_compiled, "ipopt", True),
-  "sqp_matches_ipopt": (check_sqp_matches_ipopt_per_step, "ipopt", False),
-  "sqp_oracles_agree": (check_sqp_oracles_agree, "sqp", True),
-  "closed_loop_encoding": (check_closed_loop_uses_fastest_casadi_encoding, None, True),
 }

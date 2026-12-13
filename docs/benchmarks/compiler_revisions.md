@@ -41,6 +41,11 @@ Unbumpercars evaluation time also depends on size. Its Hessian takes 45% more ti
 
 ## Complete controllers
 
+The controller numbers come from `closed-loop-comparison.csv` in the November 12 study's
+[local study records](https://github.com/PREDICT-EPFL/scaly/blob/071199a15694059aed9bd4a7f8ae038baa616174/internal/notes/perf_2026_11_12/README.md#audit-and-local-figures).
+Reproducing them requires the two revisions above and the benchmark harness archived from
+[`5335c46d`](https://github.com/PREDICT-EPFL/scaly/commit/5335c46d).
+
 The chain controller comparison uses `M = 5`. Its mean function-evaluation time grows from
 0.512 to 1.059 ms with IPOPT and from 0.224 to 0.435 ms with sequential quadratic programming
 (SQP). The whole control step is 8.4% and 5.3% slower, respectively.

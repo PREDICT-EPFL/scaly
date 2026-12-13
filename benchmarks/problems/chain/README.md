@@ -7,19 +7,9 @@ state-dimension scaling axis: `NX = 3·(2·(M−2)+1)` grows with `M` while the 
 the problem stays the same.
 
 - Formulation, plant, and CasADi mirror: `__init__.py`
-- Receding-horizon episode: `closed_loop.py`
 - Formulation gates: `checks.py` (run by `benchmarks/run.py smoke`)
-- Foxglove layout: `foxglove-layout.json`
 
-```bash
-uv run python benchmarks/run.py closed-loop --problem chain          # canonical episode
-uv run python benchmarks/run.py closed-loop --problem chain --smoke  # short toolchain check
-uv run python benchmarks/run.py closed-loop --problem chain --solver sqp --oracle scaly
-uv run python benchmarks/run.py closed-loop --problem chain --solver sqp --oracle casadi
-```
-
-The SQP columns share one solver and differ only in whether Scaly or CasADi
-generates the C-ABI objective and derivative oracles.
+See the [closed-loop example](../../../examples/closed_loop/README.md) for the controller.
 
 ## Model
 
@@ -40,18 +30,7 @@ xdot = [velocities of the intermediate masses; u; spring forces + gravity]
 ```
 
 Constants are symbolic parameters (per the roadmap's L4 requirement), defaulting to
-`m = 0.033`, `D = 1.0`, `L = 0.033`, `gravity = -9.81`, `dt = 0.2`. **There is no
-damping.** Discretization is ERK4, and the closed loop's plant is an independent NumPy
-RK4 (`rk4_step_np`) so a controller-side codegen bug cannot hide by also being in the
-plant; `check_dims_and_rk4` holds the two to `1e-10`.
-
-The episode starts with the free masses spread along the x axis at `x = 7·i/(M−1)`, so
-each spring begins stretched to 1.75 m against a rest length of 0.033 m — 53× — with
-spring force 1.72 N per link against 0.324 N of weight per mass. That initial condition,
-plus the absent damping, is why the first second of the episode swings hard: with
-`u ≡ 0` the chain oscillates between `z = 0` and `z = -1.3` indefinitely, while over the
-same window the closed loop takes the velocity RMS from 1.0 to 0.001. The recorded
-open-loop plan shows the controller predicting the swing it is riding out.
+`m = 0.033`, `D = 1.0`, `L = 0.033`, `gravity = -9.81`, `dt = 0.2`. The model has no damping. `check_dims_and_rk4` compares the generated fourth-order Runge–Kutta step with the independent NumPy step to `1e-10`.
 
 ## Cost, and the one deliberate divergence from laopt
 
@@ -103,16 +82,6 @@ worth knowing:
 Only `u ∈ [-1, 1]^3` is constrained; there are no state constraints. The initial state
 is pinned with an explicit equality row, which is equivalent at the optimum to laopt's
 fixed box on `X_0`.
-
-## Canonical point
-
-`M = 5`, controller horizon `N = 12`, 90 plant steps at `dt = 0.2` (18 simulated
-seconds). The horizon is deliberately shorter than laopt's `N = 40`, because laopt solves
-this once open-loop over `tf = 8.0` while we run it as a receding-horizon loop. 90 steps
-is what it takes to settle: the end mass ends within 0.06 of `END_REF`, moving under
-3 mm per step, with `|u|` under 0.02. The FE sweep harvests the midpoint step's oracle
-input, rolled into the `N = 40` transcription so the benchmark cell keeps laopt's
-horizon.
 
 [acados-main]: https://github.com/acados/acados/blob/master/examples/acados_python/chain_mass/main.py
 [acados-utils]: https://github.com/acados/acados/blob/master/examples/acados_python/chain_mass/utils.py

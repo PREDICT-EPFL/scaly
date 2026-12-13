@@ -10,10 +10,8 @@ import importlib
 import importlib.util
 import multiprocessing
 import os
-import random
 from pathlib import Path
 import shlex
-import shutil
 import subprocess
 import sys
 
@@ -27,20 +25,9 @@ import scaly as sc
 from scaly.codegen.aot import render_c_module
 from scaly.codegen.external import compile_library, link_flags, prepare_library
 from scaly.solvers.paths import solver_loadable, solver_paths
-from benchmarks.harness import (
-  CLOSED_LOOP_PAIRS,
-  SMOKE_RESULTS,
-  SWEEP_RESULTS,
-  closed_loop_results_root,
-  configure_math_policy,
-  gbench,
-  solver_oracle_name,
-)
-from benchmarks.harness.closed_loop import run as run_closed_loop
-from benchmarks.harness.recording import layout_path
-from benchmarks.harness.provenance import collect, write, require_headline_settings
+from benchmarks.harness import SMOKE_RESULTS, SWEEP_RESULTS, configure_math_policy, gbench
 from benchmarks.harness.report import report
-from benchmarks.harness.study import PARTS, PROBLEMS, run_study
+from benchmarks.harness.study import PROBLEMS, run_study
 from benchmarks.harness.sweep import BACKENDS, DEFAULT_SIZES, run_cell, run_sweep
 
 
@@ -253,12 +240,12 @@ def _benchmark_smoke(full: bool) -> None:
       assert info["nnz"] > 0 and info["w_size"] is not None and info["nnz"] < info["n_rows"] * info["n_cols"]
 
 
-# One gate per problem that compares the scaly oracles against CasADi; `--full` runs every gate.
+# One formulation check per problem. `--full` runs every check.
 QUICK_CHECKS = {
-  "race_cars": "oracles_agree",
-  "chain": "sqp_oracles_agree",
-  "unbumpercars": "sqp_oracles_agree",
-  "npmpc": "oracles_agree",
+  "race_cars": "mapped_cost",
+  "chain": "eq_jacobian",
+  "unbumpercars": "oracle_matches_casadi",
+  "npmpc": "reference_episode",
 }
 
 
@@ -339,46 +326,24 @@ def main() -> None:
     default=True,
     help="run CasADi 3.8's default Function.transform() simplification flow on every CasADi kernel (default: enabled)",
   )
-  study_parser = subparsers.add_parser("study", help="run the frozen headline sweeps and closed loops into one directory, then report")
-  study_parser.add_argument("--out-dir", type=Path, required=True, help="unused directory receiving sweep/<problem>/ and closed-loop/<problem>/")
+  study_parser = subparsers.add_parser("study", help="run the frozen sweeps, then render the report")
+  study_parser.add_argument("--out-dir", type=Path, required=True, help="unused directory receiving sweep/<problem>/")
   study_parser.add_argument("--problem", type=_csv, default=list(PROBLEMS), help="comma-separated subset of the study problems (default: all)")
-  study_parser.add_argument("--only", type=_csv, default=list(PARTS), help="comma-separated subset of: sweep, closed-loop")
-  study_parser.add_argument("--repetitions", type=int, default=1, help="fresh processes per cell and per provider (default: 1)")
+  study_parser.add_argument("--repetitions", type=int, default=1, help="fresh processes per cell (default: 1)")
   study_parser.add_argument("--order-seed", type=int, default=0)
   study_parser.add_argument(
     "--headline", action=argparse.BooleanOptionalAction, default=True, help="require performance governor and the --boost state (default: enabled)"
   )
   study_parser.add_argument("--boost", choices=("on", "off"), default="off")
-  study_parser.add_argument("--overwrite", action="store_true", help="reuse an existing --out-dir, replacing episodes and cells it already holds")
+  study_parser.add_argument("--overwrite", action="store_true", help="reuse an existing --out-dir, replacing existing sweep cells")
   report_parser = subparsers.add_parser("report", help="re-render the tables of an existing study directory")
   report_parser.add_argument("study_dir", type=Path)
-  modes_parser = subparsers.add_parser("modes", help="derive the deployment table from recorded episode mode files")
-  modes_parser.add_argument("inputs", type=Path, nargs="+", help="modes.csv files or episode result directories")
-  modes_parser.add_argument("--out", type=Path, default=SWEEP_RESULTS.parent / "modes.csv")
   smoke_parser = subparsers.add_parser("smoke", help="run fast correctness and invariant gates")
   smoke_parser.add_argument("--select", action="append", choices=("benchmarks", "problems", "solver_call"))
   smoke_parser.add_argument("--skip", action="append", choices=("benchmarks", "problems", "solver_call"))
   smoke_parser.add_argument("--full", action="store_true", help="run every problem gate and CasADi encoding, not one of each per problem")
-  closed_loop_parser = subparsers.add_parser("closed-loop", help="run a model-in-the-loop episode and write Foxglove artifacts")
-  closed_loop_parser.add_argument(
-    "--problem", type=_csv, default=["unbumpercars"], help="comma-separated subset of chain, race_cars, unbumpercars, npmpc"
-  )
-  closed_loop_parser.add_argument("--solver", type=_csv, default=["ipopt"], help="comma-separated subset of ipopt, sqp, none (default: ipopt)")
-  closed_loop_parser.add_argument("--oracle", type=_csv, help="comma-separated subset of scaly, casadi; defaults to scaly")
-  closed_loop_parser.add_argument("--smoke", action="store_true", help="use a short toolchain-check episode instead of the canonical point")
-  closed_loop_parser.add_argument("--out-dir", type=Path)
-  closed_loop_parser.add_argument("--casadi-interpreted", action="store_true", help="measure CasADi virtual-machine mode with its wheel IPOPT")
-  closed_loop_parser.add_argument(
-    "--repetitions",
-    type=int,
-    help="run every episode in this many fresh cold-cache processes under repeat_<n>/ (default: one episode in this process)",
-  )
-  closed_loop_parser.add_argument("--order-seed", type=int, default=0, help="initial solver+oracle order, rotated between repetitions")
-  closed_loop_parser.add_argument("--overwrite", action="store_true", help="replace episodes and caches already present under --out-dir")
-  closed_loop_parser.add_argument("--headline", action="store_true", help="require performance governor and explicit boost setting")
-  closed_loop_parser.add_argument("--boost", choices=("on", "off"), help="required CPU boost state")
   args = parser.parse_args()
-  if args.command in {"sweep", "study", "closed-loop", "smoke"}:
+  if args.command in {"sweep", "study", "smoke"}:
     configure_math_policy()
   if args.command == "sweep":
     if args.repetitions < 1:
@@ -391,105 +356,12 @@ def main() -> None:
     success = run_sweep(args, sys.argv[1:])
   elif args.command == "study":
     args.problem = _choices(args.problem, PROBLEMS, parser, "--problem")
-    args.only = _choices(args.only, PARTS, parser, "--only")
     success = run_study(args, sys.argv[1:])
   elif args.command == "report":
     print(f"report written to {report(args.study_dir.resolve())}")
     success = True
-  elif args.command == "modes":
-    from benchmarks.harness.timing import summarize_modes
-
-    rows = summarize_modes(args.inputs, args.out)
-    print(f"{len(rows)} deployment mode rows written to {args.out}")
-    success = bool(rows)
-  elif args.command == "smoke":
-    success = smoke(args)
   else:
-    if args.repetitions is not None and args.repetitions < 1:
-      parser.error("--repetitions must be positive")
-    if args.headline and args.boost is None:
-      parser.error("--headline requires --boost on or off")
-    problems = _choices(args.problem, tuple(CLOSED_LOOP_PAIRS), parser, "--problem")
-    solvers = _choices(args.solver, ("ipopt", "sqp", "none"), parser, "--solver")
-    oracles = _choices(args.oracle or ["scaly"], ("scaly", "casadi"), parser, "--oracle")
-    if solvers == ["none"] and args.oracle is not None:
-      parser.error("--solver none does not accept --oracle")
-    pairs = [(solver, oracle) for solver in solvers for oracle in ([None] if solver == "none" else oracles)]
-    if args.casadi_interpreted and pairs != [("ipopt", "casadi")]:
-      parser.error("--casadi-interpreted requires --solver ipopt --oracle casadi")
-    for problem in problems:
-      for pair in pairs:
-        if pair not in CLOSED_LOOP_PAIRS[problem]:
-          choices = ", ".join(solver_oracle_name(*allowed) for allowed in CLOSED_LOOP_PAIRS[problem])
-          parser.error(f"{solver_oracle_name(*pair)} is not available for --problem {problem} (choose from {choices})")
-    episodes = [(problem, *pair) for problem in problems for pair in pairs]
-    output_root = closed_loop_results_root(smoke=args.smoke, out_dir=args.out_dir).resolve()
-    if args.repetitions is not None or len(episodes) > 1:
-      from benchmarks.harness.timing import summarize_modes
-
-      random.Random(args.order_seed).shuffle(episodes)
-      run_order = []
-      for repetition in range(1, (args.repetitions or 1) + 1):
-        if args.headline:
-          require_headline_settings(args.boost == "on")
-        repeat_root = output_root / f"repeat_{repetition}"
-        repeat_root.mkdir(parents=True, exist_ok=True)
-        offset = (repetition - 1) % len(episodes)
-        for problem, solver, provider in episodes[offset:] + episodes[:offset]:
-          if args.headline:
-            require_headline_settings(args.boost == "on")
-          run_order.append({"repetition": repetition, "problem": problem, "solver": solver, "oracle": provider})
-          command = [
-            sys.executable,
-            str(Path(__file__).resolve()),
-            "closed-loop",
-            "--problem",
-            problem,
-            "--solver",
-            solver,
-            "--out-dir",
-            str(repeat_root),
-          ]
-          if provider is not None:
-            command += ["--oracle", provider]
-          if args.smoke:
-            command += ["--smoke"]
-          if args.casadi_interpreted:
-            command += ["--casadi-interpreted"]
-          name = "casadi_interpreted" if args.casadi_interpreted else solver_oracle_name(solver, provider)
-          cache = repeat_root / "cache" / problem / name
-          if cache.exists():
-            if not args.overwrite:
-              parser.error(f"fresh-process run requires an unused output directory: {repeat_root} (or pass --overwrite)")
-            shutil.rmtree(cache)
-            shutil.rmtree(repeat_root / problem / name, ignore_errors=True)
-          cache.mkdir(parents=True)
-          subprocess.run(
-            command, check=True, env={**os.environ, "SCALY_CACHE_DIR": str(cache), "SCALY_CASADI_IPOPT_CACHE": str(cache / "casadi-ipopt")}
-          )
-          if args.headline:
-            require_headline_settings(args.boost == "on")
-      summarize_modes(sorted(output_root.glob("repeat_*/**/modes.csv")), output_root / "modes.summary.csv")
-      write(output_root / "modes.summary.csv", {**collect(ROOT, gbench.compiler(), sys.argv[1:]), "run_order": run_order})
-      print(f"Repeated episode artifacts written to {output_root}")
-      return
-    ((problem, solver, oracle),) = episodes
-    if args.casadi_interpreted:
-      output_root /= "interpreted"
-    output = run_closed_loop(
-      problem,
-      smoke=args.smoke,
-      solver=solver,
-      oracle=oracle,
-      out_dir=output_root,
-      casadi_interpreted=args.casadi_interpreted,
-      cli_args=sys.argv[1:],
-    )
-    print(f"closed-loop artifacts written to {output}")
-    layout = layout_path(problem)
-    hint = f"import {layout}" if layout.is_file() else f"no layout checked in yet; export one from Desktop to {layout}"
-    print(f"Foxglove: {hint}, then open {output / 'episode.mcap'}")
-    success = True
+    success = smoke(args)
   raise SystemExit(0 if success else 1)
 
 
