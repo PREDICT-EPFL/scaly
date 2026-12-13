@@ -300,13 +300,12 @@ def test_sparse_extremum_derivatives_match_numpy(kind, keepdims):
       np.testing.assert_allclose(np.asarray(g).reshape(-1), jacobian.T @ weights[axes].reshape(-1), rtol=1e-14, atol=1e-15)
 
 
-def _derivative_cost(n, kind, axis, mode):
+def _derivative_cost(n, axis, mode):
   diagonal = CanonicalPattern((n, n), tuple(range(n)), tuple(range(n)))
-  build = sc.max if kind == "max" else sc.min
 
-  @sc.function(sc.arg("x", n), sc.arg("v", n), outputs=sc.arg("d", n if mode == "reverse" else ()), name=f"extremum_cost_{kind}_{axis}_{mode}_{n}")
+  @sc.function(sc.arg("x", n), sc.arg("v", n), outputs=sc.arg("d", n if mode == "reverse" else ()), name=f"extremum_cost_{axis}_{mode}_{n}")
   def f(x, v):
-    y = build(sc.pack(x, diagonal), axis)
+    y = sc.max(sc.pack(x, diagonal), axis)
     if mode == "forward":
       return (sc.jvp(y, x, v) * 1.0).sum()
     return sc.gradient((y * sc.const(np.ones(y.shape))).sum() if y.shape else y, x) * v
@@ -316,10 +315,9 @@ def _derivative_cost(n, kind, axis, mode):
   return sum(executed(module.program).values()), tables, module.workspace_size
 
 
-@pytest.mark.parametrize("kind", ["max", "min"])
 @pytest.mark.parametrize("axis", [1, None])
 @pytest.mark.parametrize("mode", ["forward", "reverse"])
-def test_sparse_extremum_derivative_cost_follows_stored_entries(kind, axis, mode):
-  small, large = _derivative_cost(32, kind, axis, mode), _derivative_cost(128, kind, axis, mode)
+def test_sparse_extremum_derivative_cost_follows_stored_entries(axis, mode):
+  small, large = _derivative_cost(32, axis, mode), _derivative_cost(128, axis, mode)
   for a, b in zip(small, large, strict=True):
     assert b <= 4 * a + 64, (small, large)

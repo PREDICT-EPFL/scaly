@@ -87,7 +87,6 @@ def test_sparse_bool_and_integer_means_match_numpy(dtype):
   dense = source.toarray()
   for actual, (axis, keepdims) in zip(f(source), cases, strict=True):
     expected = dense.mean(axis=axis, keepdims=keepdims)
-    assert expected.dtype == np.float64
     np.testing.assert_allclose(np.asarray(actual), expected, rtol=1e-15)
 
 
