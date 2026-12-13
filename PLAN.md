@@ -42,7 +42,14 @@ Goal: the three Range IR loops behind the dense multistage PIQP slowdown lower t
   matrix. The maintainer chose a relative Pin: current DENSE vs pre-change main on identical inputs
   at N=15 and N=40, same status, solutions and iterations, no solve regression above 5%, speedup
   reported with setup and update apart. The maintainer revises the issue's Pin text.
-- Left: measurement (`benchmark-study`) once the Pin is settled, cross-review, description.
+- Pre-merge passed at 51adeadd (6024 passed). Draft description is on the PR.
+- Study running in tmux `study-issue597-dense` (benchmarks/results/issue597_dense_2026-12-13).
+- Reviews: big-picture (`75cf53ab`) returned fix-here: (1) runtime-trip pieces must skip the
+  static per-range split in `split`; (2) restrict nest scans to one result and an `auto` callee
+  lowering; (3) narrow the inline_stores bare-copy rule to an identical position; (4) note #605
+  downstream; (5) narrow the PR claim (the row product keeps its 4-row dot, scalar in the norm).
+  Taste (`5f39e43e`, Fable xhigh) and correctness (`31f9b453`, sol; first try `db090afb` failed on
+  a content filter) are running. Edits wait until they finish (shared checkout).
 
 ## Decisions
 
