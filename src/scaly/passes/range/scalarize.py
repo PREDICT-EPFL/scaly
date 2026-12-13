@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
-from itertools import count
 import math
 
 import numpy as np
@@ -26,7 +25,6 @@ from ...ir.range import (
   domain_of,
   index,
   length,
-  map_subgraphs,
   store,
   toposort,
 )
@@ -761,17 +759,15 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           # shared by several calls, branches or enclosing copies is emitted once at each, so
           # ``site`` names the place and each copy spends the budget left there. Sibling results
           # of one call and a rolled retry see the same sites.
-          slots = count()
-          map_subgraphs(
-            attrs,
-            lambda subgraph, key: graph(
-              subgraph,
-              carried and key == "body",
-              branch_limit if key == "branches" else None,
-              indexed_scan=carried and key == "body" and attrs["index"] and not attrs["n_carry"],
-              site=(site, invocation, next(slots)),
-            ),
-          )
+          if attrs.get("body") is not None:
+            indexed = carried and attrs["index"] and not attrs["n_carry"]
+            attrs["body"] = graph(attrs["body"], carried, None, indexed_scan=indexed, site=(site, invocation, "body"))
+          if attrs.get("cond") is not None:
+            attrs["cond"] = graph(attrs["cond"], False, None, indexed_scan=False, site=(site, invocation, "cond"))
+          if "branches" in attrs:
+            attrs["branches"] = tuple(
+              graph(g, False, branch_limit, indexed_scan=False, site=(site, invocation, i)) for i, g in enumerate(attrs["branches"])
+            )
           result = RangeNode(node.op, args, attrs, dtype=node.dtype)
       elif node.op == RangeOp.STORE and (explicit_axes or enabled or allowed and known):
         dest, position, value, *loops = result.args
