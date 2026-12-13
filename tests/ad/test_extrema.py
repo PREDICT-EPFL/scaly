@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 
 import scaly as sc
-from scaly.ir.types import CanonicalPattern
+from scaly.codegen import render_c_module
+from scaly.ir.program import ProgramOp, walk_program
+from scaly.ir.types import CanonicalPattern, TensorType, stored_indices
+from tests.passes.range.counting import executed
 
 
 @pytest.mark.parametrize("kind", ["max", "min"])
@@ -247,3 +250,76 @@ def test_outer_sparse_where_mask_survives_leading_axis_extremum(kind):
   expected = [[0, 0], [0, 1 / 6]] if kind == "max" else [[0, 1 / 4], [0, 0]]
   np.testing.assert_allclose(gradient, expected)
   np.testing.assert_allclose(tangent, np.sum(expected))
+
+
+def _stored_extremum_jacobian(data, pattern, shape, kind, axes):
+  """The extremum and its Jacobian with respect to the stored entries, which count absent entries as tied zeros."""
+  logical = stored_indices(TensorType(shape, pattern=pattern))
+  dense = np.zeros(shape)
+  dense.flat[logical] = data.reshape(-1)
+  reference = np.max if kind == "max" else np.min
+  extremum = reference(dense, axis=axes, keepdims=True)
+  chosen = dense == extremum
+  weight = chosen / chosen.sum(axis=axes, keepdims=True)
+  coordinates = np.unravel_index(logical, shape)
+  rows = np.ravel_multi_index(tuple(np.zeros_like(c) if i in axes else c for i, c in enumerate(coordinates)), extremum.shape)
+  jacobian = np.zeros((extremum.size, len(logical)))
+  jacobian[rows, np.arange(len(logical))] = weight.flat[logical]
+  return extremum, jacobian
+
+
+@pytest.mark.parametrize("kind", ["max", "min"])
+@pytest.mark.parametrize("keepdims", [False, True])
+def test_sparse_extremum_derivatives_match_numpy(kind, keepdims):
+  pattern = CanonicalPattern((3, 4), (0, 0, 0, 0, 1, 1), (0, 1, 2, 3, 0, 2))
+  shape = (2, *pattern.shape)
+  axes_cases = [a for count in range(4) for a in combinations(range(3), count)]
+  build = sc.max if kind == "max" else sc.min
+  seeds = np.eye(2 * pattern.nnz).reshape(-1, 2, pattern.nnz)
+  weights = {}
+
+  @sc.function(
+    sc.arg("x", (2, pattern.nnz)), outputs=sc.group(*(sc.group(sc.arg(f"y{i}"), sc.arg(f"t{i}"), sc.arg(f"g{i}")) for i in range(len(axes_cases))))
+  )
+  def f(x):
+    source = sc.pack(x, pattern, shape=shape)
+    results = []
+    for axes in axes_cases:
+      y = build(source, axes, keepdims=keepdims)
+      weights[axes] = np.random.default_rng(len(weights)).normal(size=y.shape)
+      results.append((sc.to_dense(y), sc.to_dense(sc.jvp_many(y, x, sc.const(seeds))), sc.gradient((y * sc.const(weights[axes])).sum(), x)))
+    return tuple(results)
+
+  rng = np.random.default_rng(384)
+  for data in (rng.integers(-1, 2, size=(2, pattern.nnz)).astype(float), np.zeros((2, pattern.nnz)), rng.normal(size=(2, pattern.nnz))):
+    for (y, t, g), axes in zip(f(data), axes_cases, strict=True):
+      extremum, jacobian = _stored_extremum_jacobian(data, pattern, shape, kind, axes)
+      expected_shape = extremum.shape if keepdims else np.squeeze(extremum, axis=axes).shape
+      np.testing.assert_equal(np.asarray(y), extremum.reshape(expected_shape))
+      np.testing.assert_allclose(np.asarray(t).reshape(len(seeds), -1).T, jacobian, rtol=1e-15)
+      np.testing.assert_allclose(np.asarray(g).reshape(-1), jacobian.T @ weights[axes].reshape(-1), rtol=1e-14, atol=1e-15)
+
+
+def _derivative_cost(n, kind, axis, mode):
+  diagonal = CanonicalPattern((n, n), tuple(range(n)), tuple(range(n)))
+  build = sc.max if kind == "max" else sc.min
+
+  @sc.function(sc.arg("x", n), sc.arg("v", n), outputs=sc.arg("d", n if mode == "reverse" else ()), name=f"extremum_cost_{kind}_{axis}_{mode}_{n}")
+  def f(x, v):
+    y = build(sc.pack(x, diagonal), axis)
+    if mode == "forward":
+      return (sc.jvp(y, x, v) * 1.0).sum()
+    return sc.gradient((y * sc.const(np.ones(y.shape))).sum() if y.shape else y, x) * v
+
+  module = render_c_module(f, vector_width=1)
+  tables = sum(int(np.prod(node.attrs["shape"])) for node in walk_program(module.program) if node.op == ProgramOp.BUFFER and "values" in node.attrs)
+  return sum(executed(module.program).values()), tables, module.workspace_size
+
+
+@pytest.mark.parametrize("kind", ["max", "min"])
+@pytest.mark.parametrize("axis", [1, None])
+@pytest.mark.parametrize("mode", ["forward", "reverse"])
+def test_sparse_extremum_derivative_cost_follows_stored_entries(kind, axis, mode):
+  small, large = _derivative_cost(32, kind, axis, mode), _derivative_cost(128, kind, axis, mode)
+  for a, b in zip(small, large, strict=True):
+    assert b <= 4 * a + 64, (small, large)
