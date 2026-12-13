@@ -957,7 +957,7 @@ def test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled(fo
   assert len(products) == 2
   for reduction in products:
     k = reduction.args[2]
-    if all(stride(read.args[1], k) == 1 for read in _product(reduction)):
+    if all(stride(read.args[1], k) == 1 for read in _product(reduction) or ()):
       continue
     # a strided product reduces outside four contiguous output lanes
     owner = next((s for s in stores if s.args[2] is reduction), None)

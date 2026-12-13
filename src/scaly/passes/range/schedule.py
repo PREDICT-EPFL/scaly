@@ -558,10 +558,9 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
         conflicts.setdefault(r, set()).update(loops - {r})
       if not eligible(n.args[2]):
         frozen.update(loops)
-      for reduction in (a for a in local(n.args[2]) if a.op == RangeOp.REDUCE):
-        for r in reduction.args[2:]:
-          if isinstance(domain_of(r), (Compressed, Carried)) and r.args:
-            frozen.update(loops & ranges(r.args[0]))
+      for r in (*loops, *(r for a in local(n.args[2]) if a.op == RangeOp.REDUCE for r in a.args[2:])):
+        if isinstance(domain_of(r), (Compressed, Carried)) and r.args:
+          frozen.update(loops & ranges(r.args[0]))
     if not active:
       for n in stores:
         if not eligible(n.args[2]):
