@@ -54,16 +54,17 @@ from scaly.ir.layout import DenseLayout, SparseLayout
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import Function, as_concrete
 from scaly.passes.range import lower_function, main_proc
-from scaly.passes.program import ProgramObserver
+from scaly.passes.program import PassTimer, ProgramObserver
 from scaly.passes.program.pack_workspace import WorkspaceLayout
 from scaly.solvers.graph import solver_backends_used
 from scaly.solvers.solver import Solver
 from scaly.solvers.stats import stats_c_defs
 
 if TYPE_CHECKING:
-  from collections.abc import Callable
+  from collections.abc import Callable, Sequence
 
   from scaly.ir.program import ProgramNode
+  from scaly.ir.range import RangeNode
 
 
 @dataclass(frozen=True)
@@ -178,6 +179,8 @@ def _lower(
   observe_expr: Callable[[str, ConcreteFunction], None] | None = None,
   *,
   recipe: BuildRecipe = BuildRecipe(),
+  observe_range: Callable[[str, Sequence[RangeNode]], None] | None = None,
+  timer: PassTimer | None = None,
 ) -> _RenderCtx:
   """Lower ``fun`` once and record its packed scratch capacity in bytes."""
   backends = solver_backends_used(fun)
@@ -186,12 +189,14 @@ def _lower(
     *(f"{symbol}_{suffix}" for suffix in ("abi", "abi_with_options", "WORKSPACE_BYTES")),
     *(f"{c_ident(fn.name)}_{suffix}" for fn in solver_functions(fun) for suffix in ("solve", "stats", "set_options", "default_options")),
   )
-  prepared, libraries = prepare_solver_calls(fun, recipe) if backends else (fun, libraries_of(fun))
+  prepared, libraries = (timer or PassTimer()).run("solver_oracles", prepare_solver_calls, fun, recipe) if backends else (fun, libraries_of(fun))
   prog = lower_function(
     prepared,
     reserved_names=reserved,
     observe=observe,
     observe_expr=observe_expr,
+    observe_range=observe_range,
+    timer=timer,
     reciprocal=recipe.reciprocal,
     vector_width=recipe.vector_width,
     frame_budget=recipe.frame_budget,

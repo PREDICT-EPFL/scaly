@@ -22,7 +22,7 @@ from ...ir.support import Support
 from ...utils.names import c_ident
 from ...ir.range_spec import spec_expanded, verify_range
 from .functions import ExprObserver, LoweringError, _function_names, _normalize_function, main_proc, workspace_dtype
-from ..program import ProgramObserver, optimize_program
+from ..program import PassTimer, ProgramObserver, optimize_program
 from ..program.fold_reorders import fold_reorders as fold_program_reorders
 from ..program.scheduling import remove_empty_loops
 from ..program.vector import LaneBuilder
@@ -44,13 +44,17 @@ def lower_function(
   frame_budget: int = 65536,
   reserved_names: Iterable[str] = (),
   fold_reorders: bool = True,
+  timer: PassTimer | None = None,
 ) -> ProgramNode:
   """Lower ``fun`` into a verified ``PROGRAM``: every lowered callee ``PROC``, then ``fun``'s main ``PROC`` last.
 
   ``observe_range`` sees the stores after each Range IR pass, under the pass's name.
   ``vector_width`` guides scheduling and ``frame_budget`` caps stack storage.
   ``fold_reorders`` folds callee boundary reorders into scalar accesses.
+  ``timer`` records the time of each pass and verification over every function lowered.
   """
+  timer = timer or PassTimer()
+  timed = timer.run
   target = ScheduleTarget(vector_width=vector_width)
   fun = as_concrete(fun)
   names, symbols, residuals = _function_names(fun, reserved_names)
@@ -69,7 +73,7 @@ def lower_function(
 
   @cache
   def normalize(fn: ConcreteFunction) -> ConcreteFunction:
-    return _normalize_function(fn, residuals=fn in residuals)
+    return timed("normalize", _normalize_function, fn, residuals=fn in residuals)
 
   def specialize(callee: ConcreteFunction, arguments: tuple[Support, ...]) -> str:
     arguments = tuple(
@@ -99,7 +103,9 @@ def lower_function(
       p.buffer(name, e.type.dtype, e.type.storage_shape or (1,))
       for name, e in zip((*inputs, *outputs), (*normalized.inputs, *normalized.outputs), strict=True)
     ]
-    graph = rangeify(
+    graph = timed(
+      "rangeify",
+      rangeify,
       normalized,
       inputs,
       outputs,
@@ -118,10 +124,10 @@ def lower_function(
       ("inline_stores", inline_stores),
       ("scalarize", lambda g: scalarize(g, target, templates=template)),
     ):
-      graph = run(graph)
+      graph = timed(name, run, graph)
       if observe_range is not None and original is fun:
         observe_range(name, graph.stores)
-      verify_range(graph, spec_expanded if name == "scalarize" else None, _checked=verified)
+      timed("verify_range", verify_range, graph, spec_expanded if name == "scalarize" else None, _checked=verified)
     templates[symbol] = graph
     contexts[symbol] = normalized, scope, params
     return graph
@@ -133,12 +139,14 @@ def lower_function(
     lowered.add(symbol)
     graph = template(symbol)
     normalized, scope, params = contexts[symbol]
-    graph = schedule(graph, target, names=scope, templates=template)
+    graph = timed("schedule", schedule, graph, target, names=scope, templates=template)
     if observe_range is not None and original is fun:
       observe_range("schedule", graph.stores)
-    verify_range(graph, spec_expanded, _checked=verified)
+    timed("verify_range", verify_range, graph, spec_expanded, _checked=verified)
     body = remove_empty_loops(
-      bufferize(
+      timed(
+        "bufferize",
+        bufferize,
         graph.stores,
         scope,
         {buf.attrs["name"]: buf for buf in params},
@@ -185,7 +193,7 @@ def lower_function(
   lower(symbols[fun])
   prog = p.program(procs)
   if procs and procs[-1].attrs.get("fold_reorders"):
-    root, specialized = fold_program_reorders(procs, {pr.attrs["name"] for pr in procs if pr.attrs.get("scalarized")}, names)
+    root, specialized = timed("fold_reorders", fold_program_reorders, procs, {pr.attrs["name"] for pr in procs if pr.attrs.get("scalarized")}, names)
     prog = p.program([*procs[:-1], *specialized, root])
     cleaned = []
     for pr in prog.args:
@@ -207,7 +215,7 @@ def lower_function(
   )
   if observe is not None:
     observe("lowered", prog)
-  return optimize_program(prog, observe, reciprocal=reciprocal, frame_budget=frame_budget, scheduled=scheduled)
+  return optimize_program(prog, observe, reciprocal=reciprocal, frame_budget=frame_budget, scheduled=scheduled, timer=timer)
 
 
 __all__ = ["LoweringError", "ScheduleTarget", "lower_function", "main_proc", "workspace_dtype"]

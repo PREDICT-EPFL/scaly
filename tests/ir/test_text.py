@@ -14,7 +14,7 @@ import pytest
 
 import scaly as sc
 from scaly.ir.program import ProgramOp
-from scaly.ir.range import Compressed, Dense, RangeNode, alu, const, index, param, range_, store, table
+from scaly.ir.range import AxisType, Compressed, Dense, RangeGraph, RangeNode, RangeOp, alu, const, index, param, range_, store, table
 from scaly.ir.text import render_range_assembly
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.range import lower_function
@@ -94,6 +94,59 @@ def test_a_compressed_range_prints_its_inline_outer_position() -> None:
   y = param("y", 4, dtypes.int64, "output")
   listing = render_range_assembly((store(y, slot, row, (row, slot)),))
   assert "range.range compressed<[0, 1, 3, 4]>(range.add(%r0, 1)) {axis=loop}" in listing
+
+
+def _scheduled_store() -> tuple[RangeNode, RangeNode]:
+  f64 = dtypes.float64
+  r = RangeNode(RangeOp.RANGE, (), {"id": 1, "domain": Dense(16), "axis_type": AxisType.VECTOR, "vector_width": 4}, dtype=dtypes.int64)
+  k = range_(2, Dense(8), axis_type=AxisType.REDUCE)
+  a = param("a", 128, f64, "input")
+  read = RangeNode(RangeOp.INDEX, (a, r * 8 + k), {"stage_read": 2}, dtype=f64)
+  total = RangeNode(RangeOp.REDUCE, (const(0.0, f64), read, k), {"kind": "add", "ordered": False, "promoted": True, "batched": True}, dtype=f64)
+  return a, RangeNode(RangeOp.STORE, (param("y", 16, f64, "output"), r, total, r), {"outer_reduction": True, "output_batch": 4}, dtype=f64)
+
+
+def test_every_scheduling_attribute_prints() -> None:
+  assert render_range_assembly((_scheduled_store()[1],)).splitlines()[1:-1] == [
+    "  %r0 = range.range dense<16> {axis=vector, vector_width=4} : int64",
+    "  %r1 = range.range dense<8> {axis=reduce} : int64",
+    "  %0 = range.reduce add(0.0, range.index %a[range.add(range.mul(%r0, 8), %r1)] {stage_read=%r1}) over (%r1) {batched, ordered=false, promoted} : float64",
+    "  %1 = range.store %y[%r0] = %0 over (%r0) {outer_reduction, output_batch=4} : float64",
+  ]
+
+
+def test_a_graph_signature_is_its_declared_buffers_in_order() -> None:
+  a, stored = _scheduled_store()
+  unused = param("b", 3, dtypes.float64, "input")
+  listing = render_range_assembly(RangeGraph(inputs=(unused, a), outputs=(stored.args[0],), stores=(stored,)), name="g")
+  assert listing.splitlines()[0] == "range.func @g(%b: param<3xfloat64, input>, %a: param<128xfloat64, input>, %y: param<16xfloat64, output>) {"
+
+
+def test_a_mapped_call_prints_its_vector_width_and_a_reversed_scan_its_direction() -> None:
+  body = sc.function(sc.arg("x", 3), name="stage_body")(lambda x: x.sin() * x)
+  mapped = sc.function(sc.arg("z", (64, 3)), name="mapped")(lambda z: sc.vmap(body, 64)(z).block())
+  step = sc.function(sc.arg("c", 3), sc.arg("x", ()), name="step_body")(lambda c, x: (c * x).sin())
+  scan = sc.function(sc.arg("c0", 3), sc.arg("xs", 64), name="reversed")(lambda c0, xs: sc.scan(step, c0, (xs,), length=64, reverse=True)[0])
+  listings = []
+  for fn in (mapped, scan):
+    seen: dict[str, Sequence[RangeNode]] = {}
+    lower_function(fn, vector_width=4, observe_range=seen.__setitem__)
+    listings.append(render_range_assembly(seen["schedule"]))
+  assert "over mapped<64> {axis=vector, vector_width=4} : float64" in listings[0]
+  assert "{axis=carried} {reverse} : float64" in listings[1]
+
+
+def test_a_carried_loop_body_prints_indented_under_it() -> None:
+  step = sc.function(sc.arg("c", 3), sc.arg("x", ()), name="step_body")(lambda c, x: (c * x).sin())
+  fn = sc.function(sc.arg("c0", 3), sc.arg("xs", 64), name="carried")(lambda c0, xs: sc.scan(step, c0, (xs,), length=64)[0])
+  seen: dict[str, Sequence[RangeNode]] = {}
+  lower_function(fn, observe_range=seen.__setitem__)
+  lines = render_range_assembly(seen["schedule"]).splitlines()
+  loop = next(i for i, line in enumerate(lines) if "= range.carried_loop @loop(" in line)
+  assert lines[loop].startswith("  %")
+  assert lines[loop + 1] == "    range.func(%t_2: param<3xfloat64, input>, %t_3: param<1xfloat64, input>, %t_4: param<3xfloat64, output>) {"
+  assert lines[loop + 2] == "      %0 = range.index %t_3[0] : float64"
+  assert lines[loop + 6] == "    }"
 
 
 def _chain(depth: int) -> tuple[RangeNode]:

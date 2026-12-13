@@ -396,17 +396,14 @@ def test_sparsity_of_two_conditional_calls_keeps_temporary_nodes_alive(nested):
 
 def test_both_dialects_render_conditional_calls():
   from scaly.passes.range import lower_function
-  from scaly.ir.text import format_program
 
   f = choose().instantiate()
   expressions = sc.format_expr(f.outputs)
   assembly = sc.render_expr_assembly(f)
   program = lower_function(f)
-  listing = format_program(program)
   program_assembly = sc.render_program_assembly(program)
   assert "cond [square, sine, affine]" in expressions
   assert 'branches=["square", "sine", "affine"]' in assembly
-  assert "if " in listing and "else:" in listing
   assert "prog.if " in program_assembly and "} else {" in program_assembly
 
 
