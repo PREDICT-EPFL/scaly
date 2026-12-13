@@ -39,7 +39,9 @@ def hover_model(mass: float, inertia: float) -> tuple[np.ndarray, np.ndarray]:
   b = np.zeros((NX, NU))
   b[4] = 1.0 / mass
   b[5] = [ARM / inertia, -ARM / inertia]
-  big = sla.expm(np.block([[a, b], [np.zeros((NU, NX + NU))]]) * H)
+  continuous = np.zeros((NX + NU, NX + NU))
+  continuous[:NX, :NX], continuous[:NX, NX:] = a, b
+  big = sla.expm(continuous * H)
   return big[:NX, :NX], big[:NX, NX:]
 
 
@@ -65,14 +67,16 @@ def closed_loop_step(X: sc.Expr, k: sc.Expr, K: sc.Expr) -> tuple[sc.Expr, sc.Ex
   return sc.const(A_TRUE) @ X + sc.const(B_TRUE) @ U + push, cost
 
 
-@sc.function(sc.arg("w", NX + 1), outputs=sc.group(sc.arg("cost", ()), sc.arg("grad", NX + 1)))
-def tuning_objective(w: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function(sc.arg("w", NX + 1), outputs=sc.arg("cost", ()))
+def closed_loop_cost(w: sc.Expr) -> sc.Expr:
   _, (gains,) = sc.scan(riccati_step, sc.diag(w[:NX].exp()), (sc.broadcast(w),), length=N, reverse=True)
   x0 = np.zeros((NX, NS))
   x0[0:2] = STARTS.T
   x_final, (costs,) = sc.scan(closed_loop_step, sc.const(x0), (gains,), length=N, index=True)
-  cost = costs.sum() + 10.0 * sc.sumsqr(x_final[0:2])
-  return cost, sc.gradient(cost, w)
+  return costs.sum() + 10.0 * sc.sumsqr(x_final[0:2])
+
+
+value_and_grad = closed_loop_cost.factory("closed_loop_cost_and_grad", ["w"], ["cost", sc.factory.Grad("cost", "w")])
 
 
 def reference_cost(w: np.ndarray) -> float:
@@ -95,7 +99,7 @@ def reference_cost(w: np.ndarray) -> float:
 
 
 start = np.zeros(NX + 1)
-cost, grad = tuning_objective(start)
+cost, grad = value_and_grad(start)
 eps = 1e-6
 grad_fd = np.array([(reference_cost(start + eps * e) - reference_cost(start - eps * e)) / (2 * eps) for e in np.eye(NX + 1)])
 print(f"Q = I, R = I: closed-loop cost {float(cost):.4f} (NumPy {reference_cost(start):.4f})")
@@ -103,7 +107,7 @@ print(f"gradient vs central differences of the NumPy cost: {np.abs(grad - grad_f
 assert abs(cost - reference_cost(start)) < 1e-10 * reference_cost(start)
 assert np.abs(grad - grad_fd).max() < 1e-6 * np.abs(grad_fd).max()
 
-result = optimize.minimize(tuning_objective, start, jac=True, method="L-BFGS-B", bounds=[(-8.0, 8.0)] * (NX + 1), options={"maxiter": 60})
+result = optimize.minimize(value_and_grad, start, jac=True, method="L-BFGS-B", bounds=[(-8.0, 8.0)] * (NX + 1), options={"maxiter": 60})
 print(f"tuned closed-loop cost {result.fun:.4f} after {result.nfev} evaluations (NumPy {reference_cost(result.x):.4f})")
 print("tuned weights: " + ", ".join(f"{n} {np.exp(w):.3g}" for n, w in zip(["x", "z", "theta", "vx", "vz", "omega", "r"], result.x, strict=True)))
 assert abs(result.fun - reference_cost(result.x)) < 1e-10 * result.fun

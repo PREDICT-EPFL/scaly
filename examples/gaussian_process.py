@@ -97,7 +97,7 @@ hess_opt = hessian(theta, x, y)
 ell, sf, sn = np.exp(theta)
 std = np.sqrt(np.diag(np.linalg.inv(hess_opt)))
 print(f"L-BFGS in {fit.nfev} evaluations, then 3 Newton steps: l = {ell:.3f}, sf = {sf:.3f}, sn = {sn:.3f} (true noise 0.1)")
-print(f"|grad| = {np.abs(fit.jac).max():.1e} after L-BFGS, {np.abs(grad_opt).max():.1e} after Newton")
+print(f"|grad| = {np.abs(value_and_grad(fit.x, x, y)[1]).max():.1e} after L-BFGS, {np.abs(grad_opt).max():.1e} after Newton")
 print(f"Laplace posterior std of (log l, log sf, log sn): {np.array2string(std, precision=3)}")
 assert np.abs(grad_opt).max() < 1e-9
 assert np.linalg.eigvalsh(hess_opt).min() > 0

@@ -57,7 +57,7 @@ def mppi_update(x: sc.Expr, nominal: sc.Expr, noise: sc.Expr, temperature: sc.Ex
   return average[0], sc.concat([average[1:], sc.const(np.zeros(1))])
 
 
-def pendulum_numpy(x: np.ndarray, u: np.ndarray) -> np.ndarray:
+def pendulum_numpy(x: np.ndarray, u: np.ndarray | float) -> np.ndarray:
   omega = np.clip(x[1] + DT * (15.0 * np.sin(x[0]) + 3.0 * u), -OMEGA_MAX, OMEGA_MAX)
   return np.stack([x[0] + DT * omega, omega])
 

@@ -409,6 +409,13 @@ derivative should go through `solve`.
     The derivative is computed from the factor whatever the status. When the status is nonzero,
     the derivative is as meaningless as the solution, and it may hold NaN or infinite values.
 
+The standalone [Gaussian process example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/gaussian_process.py) fits kernel hyperparameters
+with the gradient of a marginal likelihood computed through `cholesky` and `solve_triangular`, and
+uses its Hessian for Newton steps and a Laplace approximation. The
+[heated plate example](https://github.com/PREDICT-EPFL/scaly/blob/main/examples/heat_control.py) assembles a sparse matrix in one function, factors it
+once in another and runs implicit time steps as triangular solves in a `scan`, whose reverse
+derivative drives an optimal control problem.
+
 ## Generated code
 
 Each factorization and substitution is a `scan` over the columns or rows of the matrix, with

@@ -10,17 +10,17 @@ SciPy reference. No compiler edits, no benchmark work, no la015 timings, nothing
 
 | # | Example | Devrush source | State |
 |---|---|---|---|
-| 1 | `examples/lqr_tuning.py` | `examples/linalg/lqr_tuning.py` | todo |
-| 2 | `examples/robot_arm_ik.py` | `examples/linalg/robot_arm_ik.py` | todo |
-| 3 | `examples/gaussian_process.py` | `examples/linalg/gaussian_process.py` | todo |
-| 4 | `examples/periodic_orbit.py` | `examples/roots/periodic_orbit.py` | todo |
-| 5 | `examples/sinkhorn_transport.py` | `examples/core/sinkhorn_transport.py` | todo |
-| 6 | `examples/heat_control.py` | `examples/linalg/heat_control.py` | todo |
-| 7 | `examples/lagrangian_mechanics.py` | `examples/integrators/lagrangian_mechanics.py` | todo |
-| 8 | `examples/ekf_identification.py` | `examples/integrators/ekf_identification.py` | todo |
-| 9 | `examples/ilqr.py` | `examples/ocp/ilqr.py` | todo |
-| 10 | `examples/diffmpc_episode.py` | `examples/case_studies/diffmpc/scaly_impl.py` | todo |
-| 11 | `examples/mppi_pendulum.py` | new | todo |
+| 1 | `examples/lqr_tuning.py` | `examples/linalg/lqr_tuning.py` | done |
+| 2 | `examples/robot_arm_ik.py` | `examples/linalg/robot_arm_ik.py` | done |
+| 3 | `examples/gaussian_process.py` | `examples/linalg/gaussian_process.py` | done |
+| 4 | `examples/periodic_orbit.py` | `examples/roots/periodic_orbit.py` | done |
+| 5 | `examples/sinkhorn_transport.py` | `examples/core/sinkhorn_transport.py` | done |
+| 6 | `examples/heat_control.py` | `examples/linalg/heat_control.py` | done |
+| 7 | `examples/lagrangian_mechanics.py` | `examples/integrators/lagrangian_mechanics.py` | done |
+| 8 | `examples/ekf_identification.py` | `examples/integrators/ekf_identification.py` | done |
+| 9 | `examples/ilqr.py` | `examples/ocp/ilqr.py` | done |
+| 10 | `examples/diffmpc_episode.py` | `examples/case_studies/diffmpc/scaly_impl.py` | done |
+| 11 | `examples/mppi_pendulum.py` | new | done |
 
 ## Decisions
 
@@ -31,3 +31,6 @@ SciPy reference. No compiler edits, no benchmark work, no la015 timings, nothing
 ## Left out
 
 ## Compiler gaps found
+- Second derivatives through `linalg.cholesky` grow about as n^5 at run time (1.3 s at n = 120,
+  first derivatives under 2 ms). Reproduction: `internal/scratch/examples_2026_12_13/chol_hessian_repro.py`.
+  The Gaussian-process example uses n = 80 and calls the Hessian only a few times. Owner: no issue.

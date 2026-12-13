@@ -45,7 +45,8 @@ TARGET = (np.sum((XY - [0.3, 0.55]) ** 2, axis=1) < 0.15**2).astype(float)
 WEIGHT = np.where(TARGET > 0, 1.0, np.sqrt(0.1))
 KAPPA = np.where(XY[:, 0] < 0.5, 1.0, 0.2)
 LOWER = sc.SparsityPattern((NODES, NODES), rows=tuple(np.r_[np.arange(NODES), FACE_Q]), cols=tuple(np.r_[np.arange(NODES), FACE_P]))
-K_TYPE = sc.TensorType((NODES, NODES), pattern=LOWER.canonicalize()[0])
+K_PATTERN, _ = LOWER.canonicalize()
+K_TYPE = sc.TensorType((NODES, NODES), pattern=K_PATTERN)
 
 
 @sc.function(sc.arg("kappa", NODES), outputs=sc.arg("K", K_TYPE))
@@ -100,7 +101,7 @@ u_test = np.random.default_rng(0).uniform(0, 50, (STEPS, N_HEATERS))
 cost, grad = objective(KAPPA, u_test)
 direction = np.random.default_rng(1).standard_normal((STEPS, N_HEATERS))
 fd = (reference_cost(u_test + 1e-4 * direction) - reference_cost(u_test - 1e-4 * direction)) / 2e-4
-print(f"{NODES} nodes, {STEPS} implicit steps, K with {K.nnz} stored entries (lower triangle)")
+print(f"{NODES} nodes, {STEPS} implicit steps, K with {K_PATTERN.nnz} stored entries (lower triangle)")
 print(f"final temperature vs SciPy {np.abs(simulate(K, u_test) - reference_final(KAPPA, u_test)).max():.1e}")
 print(f"directional derivative {np.sum(grad * direction):.10f} by reverse mode, {fd:.10f} by differences of SciPy")
 assert np.abs(simulate(K, u_test) - reference_final(KAPPA, u_test)).max() < 1e-12
