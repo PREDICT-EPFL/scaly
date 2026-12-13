@@ -64,6 +64,7 @@ def merge_procedures(prog: ProgramNode) -> ProgramNode:
   target: dict[str, str] = {}
   done: dict[str, ProgramNode] = {}
   first: dict[ProgramNode, str] = {}
+  gave_way: list[str] = []
   shapes = Counter(map(_shape, procs))
 
   def redirect(n: ProgramNode) -> ProgramNode:
@@ -91,6 +92,7 @@ def merge_procedures(prog: ProgramNode) -> ProgramNode:
     if name in exported:
       target.update({old: name for old, new in target.items() if new == kept} | {kept: name})
       first[key] = name
+      gave_way.append(kept)
     else:
       target[name] = kept
 
@@ -100,4 +102,6 @@ def merge_procedures(prog: ProgramNode) -> ProgramNode:
     return prog
   # A procedure visited before an equal one that is kept may still call the procedure it gave way to.
   kept = tuple(rewrite(done[pr.attrs["name"]], calls, rebuild=rebuild_program, fixpoint=False) for pr in procs if pr.attrs["name"] not in target)
-  return ProgramNode(ProgramOp.PROGRAM, kept, {**prog.attrs, "proc_count": len(kept)}, dtype=prog.dtype)
+  merged = ProgramNode(ProgramOp.PROGRAM, kept, {**prog.attrs, "proc_count": len(kept)}, dtype=prog.dtype)
+  # Its callers were compared while they called it, so they may only now equal others. Each round drops a procedure.
+  return merge_procedures(merged) if gave_way else merged

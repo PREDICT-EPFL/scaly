@@ -8,7 +8,10 @@ import numpy as np
 
 import scaly as sc
 from scaly.codegen import render_c_module
-from scaly.ir.program import ProgramOp, walk_program
+from scaly.ir import program as p
+from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.ir.types import dtypes
+from scaly.passes.program.merge_procedures import merge_procedures
 from tests.passes.range.test_rangeify import needs_cc
 
 _I64 = sc.TensorType((), sc.dtypes.int64)
@@ -83,3 +86,25 @@ def test_identical_branch_procedures_of_one_caller_are_defined_once() -> None:
   ey = np.exp(y)
   np.testing.assert_allclose(_twice(np.array(0), x, y), np.sin(x * x + 1.0) * np.sin(ey * ey + 1.0), rtol=1e-14)
   np.testing.assert_allclose(_twice(np.array(1), x, y), np.cos(x - 2.0) * np.cos(ey - 2.0), rtol=1e-14)
+
+
+def test_callers_merge_once_the_procedure_they_call_gives_way_to_a_named_one() -> None:
+  def proc(name: str, body) -> ProgramNode:
+    out = p.buffer("out", dtypes.float64, (1,))
+    return p.proc(name, (out,), (body(out),))
+
+  def write(out: ProgramNode) -> ProgramNode:
+    return p.store(p.view(out, (p.const_int(0),)), p.const_float(7.0))
+
+  a, b = p.buffer("a", dtypes.float64, (1,)), p.buffer("b", dtypes.float64, (1,))
+  procs = (
+    proc("variant", write),
+    proc("first", lambda out: p.call("variant", (out,))),
+    proc("named", write),
+    proc("second", lambda out: p.call("named", (out,))),
+    p.proc("entry", (a, b), (p.call("first", (a,)), p.call("second", (b,)))),
+  )
+  program = ProgramNode(ProgramOp.PROGRAM, procs, {"proc_count": 5, "function_symbols": (("named", "named"),)}, dtype=dtypes.float64)
+  merged = merge_procedures(program)
+  assert [pr.attrs["name"] for pr in merged.args] == ["first", "named", "entry"]
+  assert _callees(merged) == ["first", "first"]
