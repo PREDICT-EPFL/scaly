@@ -150,6 +150,14 @@ def _step() -> sc.Function:
   return step
 
 
+def _mixed() -> sc.Function:
+  @sc.function(sc.arg("u", ()), sc.arg("v", ()), name="reuse_mixed")
+  def mixed(u, v):
+    return u.exp() * v.sin()
+
+  return mixed
+
+
 @sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_loss")
 def _loss(x, ks):
   return sc.scan(_step(), x, (ks,), length=5)[0].sum()
@@ -157,23 +165,28 @@ def _loss(x, ks):
 
 def _separate_call_sites() -> sc.Function:
   """Callees built afresh at each call site: two identical pairs of branches, a pair with other bodies under the same
-  names, a pair specialized to a sparse operand, and one loop body whose carry updates in place except where the
-  gradient stores its trajectory."""
+  names, a pair specialized to a sparse operand, one mapped body over each of its inputs in turn, and one loop body
+  whose carry updates in place except where the gradient stores its trajectory."""
   grad = sc.gradient(_loss, wrt="x")
 
   @sc.function(
-    sc.arg("x", 8), sc.arg("p", ()), sc.arg("ks", _KS), outputs=sc.group(sc.arg("y", 16), sc.arg("c", 8), sc.arg("g", 8)), name="reuse_sites"
+    sc.arg("x", 8),
+    sc.arg("p", ()),
+    sc.arg("ks", _KS),
+    outputs=sc.group(sc.arg("y", 16), sc.arg("m", 16), sc.arg("c", 8), sc.arg("g", 8)),
+    name="reuse_sites",
   )
   def sites(x, p, ks):
-    v = x[:4]
+    v, w = x[:4], x[4:]
     sparse_v = v * sc.const(np.array([1.0, 0.0, 1.0, 0.0]))
     y = [
       sc.cond(p > 0, _branches(2.0), v),
-      sc.cond(p > 0, _branches(2.0), v),
+      sc.cond(p > 0, _branches(2.0), w),
       sc.cond(p > 0, _branches(3.0), v),
       sc.cond(p > 0, _branches(2.0), sparse_v),
     ]
-    return sc.concat(y), sc.scan(_step(), x, (ks,), length=5)[0], grad(x, ks)
+    m = sc.concat([sc.vmap(_mixed(), 8)(x, sc.broadcast(p)), sc.vmap(_mixed(), 8)(sc.broadcast(p), x)])
+    return sc.concat(y), m, sc.scan(_step(), x, (ks,), length=5)[0], grad(x, ks)
 
   return sites
 
@@ -183,7 +196,7 @@ def test_callees_built_at_separate_call_sites_share_a_graph_only_when_equivalent
   lower_function(_separate_call_sites(), vector_width=4)
   assert [build[0] for build, count in Counter(builds).items() if count > 1] == []
   names = Counter(build[0] for build in builds)
-  assert (names["reuse_low"], names["reuse_high"], names["reuse_step"]) == (3, 3, 2)
+  assert (names["reuse_low"], names["reuse_high"], names["reuse_mixed"], names["reuse_step"]) == (3, 3, 2, 2)
 
 
 @needs_cc
@@ -193,11 +206,12 @@ def test_callees_sharing_a_graph_compute_their_own_values() -> None:
   for k in ks:
     g[k] *= np.cos(c[k])
     c[k] = np.sin(c[k])
-  v, mask = x[:4], np.array([1.0, 0.0, 1.0, 0.0])
+  v, w, mask = x[:4], x[4:], np.array([1.0, 0.0, 1.0, 0.0])
   sites = _separate_call_sites()
   for p, branch in ((-1.0, lambda u, s: u * s), (1.0, lambda u, s: np.sin(u * s))):
-    y, c_out, g_out = sites(x, np.array(p), ks)
-    np.testing.assert_allclose(y, np.concatenate([branch(v, 2.0), branch(v, 2.0), branch(v, 3.0), branch(v * mask, 2.0)]), rtol=1e-15)
+    y, m, c_out, g_out = sites(x, np.array(p), ks)
+    np.testing.assert_allclose(y, np.concatenate([branch(v, 2.0), branch(w, 2.0), branch(v, 3.0), branch(v * mask, 2.0)]), rtol=1e-15)
+    np.testing.assert_allclose(m, np.concatenate([np.exp(x) * np.sin(p), np.exp(p) * np.sin(x)]), rtol=1e-15)
     np.testing.assert_allclose(c_out, c, rtol=1e-15)
     np.testing.assert_allclose(g_out, g, rtol=1e-14)
 

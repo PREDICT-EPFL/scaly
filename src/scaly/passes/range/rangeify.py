@@ -343,8 +343,9 @@ class _Rangeify:
   ) -> RangeGraph:
     normalized = self.normalize(fun)
     # Callees built separately can have identical bodies, so the graph is keyed by the body rather
-    # than the function. An input's diff flag does not reach the graph.
-    inputs = tuple((e.name, e.type.shape, e.type.dtype, e.type.pattern, e.lowering) for e in normalized.inputs)
+    # than the function. Of an input the body does not read, only its buffer and hint reach the graph.
+    used = set(normalized.nodes)
+    inputs = tuple(e if e in used else (e.type.shape, e.type.dtype, e.type.pattern, e.lowering) for e in normalized.inputs)
     key = inputs, normalized.outputs, argument_support, None if varying is None else frozenset(varying), links
     if key not in self.graphs:
       child = _Rangeify(

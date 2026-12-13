@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
+from itertools import count
 import math
 
 import numpy as np
@@ -578,7 +579,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     *,
     indexed_scan: bool = False,
     rolled: bool = False,
-    site: str | None = None,
+    site: tuple | None = None,
   ) -> RangeGraph:
     nonlocal growth, work_left
     roots = g.roots
@@ -756,9 +757,11 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           result = invocations[invocation][attrs["output"]]
         else:
           branch_limit = branch_limits.setdefault(invocation, min(available, remaining)) if "branches" in attrs else None
-          # A loop emits its body once, independently of the size of the caller's arrays. Each
-          # invocation of a graph shared by several calls emits its own copy, so it expands under
-          # the budget left at its own call and spends from it.
+          # A loop emits its body once, independently of the size of the caller's arrays. A graph
+          # shared by several calls, branches or enclosing copies is emitted once at each, so
+          # ``site`` names the place and each copy spends the budget left there. Sibling results
+          # of one call and a rolled retry see the same sites.
+          slots = count()
           map_subgraphs(
             attrs,
             lambda subgraph, key: graph(
@@ -766,7 +769,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
               carried and key == "body",
               branch_limit if key == "branches" else None,
               indexed_scan=carried and key == "body" and attrs["index"] and not attrs["n_carry"],
-              site=invocation,
+              site=(site, invocation, next(slots)),
             ),
           )
           result = RangeNode(node.op, args, attrs, dtype=node.dtype)

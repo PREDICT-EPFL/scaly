@@ -359,23 +359,44 @@ def test_nested_graphs_share_the_expansion_growth_limit() -> None:
   assert [bool(g.stores[0].args[3:]) for g in call.attrs["branches"]] == [False, False, False, False, True]
 
 
-def test_each_call_of_a_shared_graph_spends_the_expansion_growth_limit() -> None:
+def _cond(invocation: str, branches: tuple[r.RangeGraph, ...], args: tuple[r.RangeNode, ...]) -> r.RangeNode:
+  size = branches[0].outputs[0].attrs["size"]
+  attrs = {"invocation": invocation, "kind": "cond", "branches": branches, "branch_symbols": ("branch",) * len(branches), "output": 0, "size": size}
+  attrs["outputs"] = ((0, r.param(f"{invocation}_t", size, dtypes.float64, "private")),)
+  return r.RangeNode(r.RangeOp.CALL, args, attrs, dtype=dtypes.float64)
+
+
+def _copy_store(dest: r.RangeNode, call: r.RangeNode, axis_id: int) -> r.RangeNode:
+  axis = r.range_(axis_id, r.Dense(dest.attrs["size"]))
+  return r.store(dest, axis, r.index(call, axis), (axis,))
+
+
+def _innermost_branches(roots: tuple[r.RangeNode, ...]) -> list[r.RangeGraph]:
+  found = []
+  for call in sorted((n for n in r.toposort(roots) if n.op == r.RangeOp.CALL), key=lambda n: n.attrs["invocation"]):
+    for branch in call.attrs["branches"]:
+      found += _innermost_branches(branch.roots) or [branch]
+  return found
+
+
+@pytest.mark.parametrize("shared_by", ["calls", "branches", "parents"])
+def test_each_copy_of_a_shared_graph_spends_the_expansion_growth_limit(shared_by: str) -> None:
   x, y = r.param("x", 2048, dtypes.float64, "input"), r.param("y", 2048, dtypes.float64, "output")
   axis = r.range_(0, r.Dense(2048), axis_type=r.AxisType.LOOP)
   branch = r.RangeGraph((x,), (y,), (r.store(y, axis, r.alu(ProgramOp.SIN, r.index(x, axis)), (axis,)),))
-  roots = []
-  for i in range(5):
-    attrs = {"invocation": f"invoke{i}", "kind": "cond", "branches": (branch,), "branch_symbols": ("branch",), "output": 0, "size": 2048}
-    attrs["outputs"] = ((0, r.param(f"t{i}", 2048, dtypes.float64, "private")),)
-    call = r.RangeNode(
-      r.RangeOp.CALL, (r.param("selector", 1, dtypes.int64, "input"), r.param("x", 2048, dtypes.float64, "input")), attrs, dtype=dtypes.float64
-    )
-    out = r.range_(1 + i, r.Dense(2048))
-    roots.append(r.store(r.param(f"y{i}", 2048, dtypes.float64, "output"), out, r.index(call, out), (out,)))
-  expanded = scalarize(r.RangeGraph((), (), tuple(roots)), ScheduleTarget(vector_width=1)).stores
+  selector = r.param("selector", 1, dtypes.int64, "input")
+  if shared_by == "calls":
+    calls = [_cond(f"invoke{i}", (branch,), (selector, x)) for i in range(5)]
+  elif shared_by == "branches":
+    calls = [_cond("invoke", (branch,) * 5, (selector, x))]
+  else:
+    inner_selector, parent_y = r.param("inner_selector", 1, dtypes.int64, "input"), r.param("parent_y", 2048, dtypes.float64, "output")
+    parent = r.RangeGraph((inner_selector, x), (parent_y,), (_copy_store(parent_y, _cond("inner", (branch,), (inner_selector, x)), 1),))
+    calls = [_cond(f"invoke{i}", (parent,), (selector, selector, x)) for i in range(5)]
+  roots = tuple(_copy_store(r.param(f"y{i}", 2048, dtypes.float64, "output"), call, 2 + i) for i, call in enumerate(calls))
+  expanded = scalarize(r.RangeGraph((), (), roots), ScheduleTarget(vector_width=1)).stores
   verify_range(expanded, spec_expanded)
-  calls = sorted((n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL), key=lambda n: n.attrs["invocation"])
-  assert [bool(n.attrs["branches"][0].stores[0].args[3:]) for n in calls] == [False, False, False, False, True]
+  assert [bool(g.stores[0].args[3:]) for g in _innermost_branches(expanded)] == [False, False, False, False, True]
 
 
 @pytest.mark.parametrize("work", ["small", "arithmetic", "carried"])
