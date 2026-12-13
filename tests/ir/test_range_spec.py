@@ -213,6 +213,16 @@ def test_promoted_runtime_sum_accepts_vector_lanes() -> None:
   verify_range((_write(reduce("add", const(1.0, f64), (r,))),))
 
 
+@pytest.mark.parametrize("trip", [True, False])
+def test_a_carried_store_loop_needs_a_trip_count(trip: bool) -> None:
+  r = range_(3, Carried(4, trip=True), const(3)) if trip else range_(3, Carried(4))
+  written = store(_Y, r, const(1.0, f64), (r,))
+  if trip:
+    verify_range((written,))
+  else:
+    _rejects(written, "range", "range-attrs")
+
+
 def test_ordered_runtime_sum_rejects_vector_lanes() -> None:
   r = range_(3, Carried(8, trip=True), const(6), axis_type=AxisType.VECTOR)
   total = RangeNode(RangeOp.REDUCE, (const(0.0, f64), const(1.0, f64), r), {"kind": "add", "ordered": True}, dtype=f64)

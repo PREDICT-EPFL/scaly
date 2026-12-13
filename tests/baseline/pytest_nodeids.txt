@@ -3927,6 +3927,8 @@ tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain0-loop-a
 tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain1-loop-args1]
 tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain2-vector-args2]
 tests/ir/test_range_control.py::test_invalid_control_domains_fail[domain3-carried-args3]
+tests/ir/test_range_spec.py::test_a_carried_store_loop_needs_a_trip_count[False]
+tests/ir/test_range_spec.py::test_a_carried_store_loop_needs_a_trip_count[True]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-add-scalar-operands0]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-add-scalar-operands1]
 tests/ir/test_range_spec.py::test_a_malformed_node_names_its_op_and_rule[<lambda>-add-scalar-operands2]
