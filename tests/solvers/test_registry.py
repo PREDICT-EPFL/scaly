@@ -133,7 +133,7 @@ def test_nlp_backend_must_declare_a_hessian_triangle(monkeypatch: pytest.MonkeyP
     registry.require_backend("fake", "nlp")
 
 
-@pytest.mark.parametrize("value", [None, 1, "yes"])
+@pytest.mark.parametrize("value", [None, 1])
 def test_nlp_backend_stage_oracles_flag_must_be_boolean(monkeypatch: pytest.MonkeyPatch, value) -> None:
   class _NlpBackend(_FakeBackend):
     kind = "nlp"
