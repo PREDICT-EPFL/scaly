@@ -92,7 +92,6 @@ def _function_names(
   if workspace_dtype(root) == dtypes.float32 and (needs := next((fn for fn in external_symbols.values() if fn.workspace), None)):
     raise LoweringError(f"external C function {needs.name!r} needs a double workspace, and {root.name!r} with only float32 leaves has a float one")
   symbols[root] = names.claim(root.name)
-  names.occupied.add(f"{symbols[root]}_FRAME_BYTES")
   for function in functions:
     if function not in symbols:
       symbols[function] = names.procedure(function.name)

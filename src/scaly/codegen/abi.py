@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from ..function.concrete import ConcreteFunction
 from ..function.model import Function, as_concrete
-from ..ir.layout import SparseLayout
+from ..ir.layout import DenseLayout, SparseLayout
 from ..ir.types import DType, dtypes
 from ..passes.program.pack_workspace import WORKSPACE_ALIGNMENT, WorkspaceLayout
-from ..utils.names import c_ident as c_ident, NameScope
+from ..solvers.graph import solver_stats_symbols
+from ..utils.names import c_ident as c_ident, header_macros, NameScope
 
 WORKSPACE_MEMBERS = {dtypes.float64: "f64", dtypes.float32: "f32", dtypes.int64: "i64", dtypes.int32: "i32", dtypes.bool_: "b", dtypes.uint8: "u8"}
 ALIGNAS = [
@@ -47,14 +48,14 @@ def buffer_idents(fun: ConcreteFunction) -> tuple[list[str], list[str]]:
   """The identifiers the typed wrappers use for ``fun``'s inputs and outputs. A name is ``c_ident``
   of itself, with ``_in``/``_out`` appended when the same name is both an input and an output (a
   solver ConcreteFunction's warm start and solution), and a trailing underscore when it would shadow the
-  entry the wrapper calls, its workspace or its option context."""
+  entry the wrapper calls, its workspace, its option context or a macro of its header."""
   symbol = c_ident(fun.name)
   shared = set(fun.input_names) & set(fun.output_names)
   names = NameScope(
     (symbol, f"{symbol}_with_options", "arg", "res", "workspace", "workspace_t", "solver_options", "call", "sz_arg", "sz_res", "workspace_bytes"),
     header=True,
   )
-  names.occupied.update((f"{symbol}_FRAME_BYTES", f"{symbol}_WORKSPACE_BYTES", f"{symbol}_abi"))
+  names.occupied.update((*header_macros(symbol, solvers=solver_stats_symbols(fun)), f"{symbol}_abi"))
 
   def ident(name: str, suffix: str) -> str:
     out = c_ident(name + suffix if name in shared else name)
@@ -65,10 +66,26 @@ def buffer_idents(fun: ConcreteFunction) -> tuple[list[str], list[str]]:
   return [ident(n, "_in") for n in fun.input_names], [ident(n, "_out") for n in fun.output_names]
 
 
-def wrapper_param_idents(symbol: str, inputs: list[str], outputs: list[str], *, type_prefix: str) -> tuple[list[str], list[str], str]:
-  """Allocate typed-wrapper parameters without hiding entry points, local arrays or typedefs."""
+def header_macros_of(fun: ConcreteFunction, *, casadi: bool = False) -> set[str]:
+  """``header_macros`` of ``fun``'s generated header."""
+  leaves = tuple(zip(sum(buffer_idents(fun), []), (*fun.input_tree.layouts, *fun.output_tree.layouts), strict=True))
+  return header_macros(
+    c_ident(fun.name),
+    sparse=(ident for ident, layout in leaves if isinstance(layout, SparseLayout)),
+    column_major=(ident for ident, layout in leaves if isinstance(layout, DenseLayout)),
+    solvers=solver_stats_symbols(fun),
+    casadi=casadi,
+  )
+
+
+def wrapper_param_idents(
+  fun: ConcreteFunction, inputs: list[str], outputs: list[str], *, type_prefix: str, casadi: bool = False
+) -> tuple[list[str], list[str], str]:
+  """Allocate typed-wrapper parameters without hiding entry points, local arrays, typedefs or macros."""
+  symbol = c_ident(fun.name)
   names = NameScope(
     (
+      *header_macros_of(fun, casadi=casadi),
       symbol,
       f"{symbol}_with_options",
       "arg",
@@ -90,7 +107,7 @@ def c_api_signature(fun: Function | ConcreteFunction, symbol: str | None = None)
   fun = as_concrete(fun)
   symbol = symbol or c_ident(fun.name)
   inputs, outputs = buffer_idents(fun)
-  ins, outs, _ = wrapper_param_idents(symbol, inputs, outputs, type_prefix=f"{symbol}_")
+  ins, outs, _ = wrapper_param_idents(fun, inputs, outputs, type_prefix=f"{symbol}_")
   params = [
     *(f"const {symbol}_{ident}_t* {name}" for ident, name in zip(inputs, ins, strict=True)),
     *(f"{symbol}_{ident}_t* {name}" for ident, name in zip(outputs, outs, strict=True)),

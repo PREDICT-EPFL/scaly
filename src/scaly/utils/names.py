@@ -49,6 +49,24 @@ _RESERVED = (
 )
 
 
+def header_macros(
+  symbol: str, *, sparse: Iterable[str] = (), column_major: Iterable[str] = (), solvers: Iterable[str] = (), casadi: bool = False
+) -> set[str]:
+  """The object-like macros a generated header for ``symbol`` defines, given the identifiers of its
+  sparse and column-major leaves and of its solvers, and ``NULL``. No identifier in the header or its
+  source may spell one. ``SCALY_`` macros are reserved by prefix."""
+  solvers = tuple(solvers)
+  return {
+    "NULL",
+    *(f"{symbol}_{macro}" for macro in ("SZ_ARG", "SZ_RES", "WORKSPACE_BYTES", "FRAME_BYTES")),
+    *(("casadi_int", "casadi_real", f"{symbol}_SZ_IW") if casadi else ()),
+    *((f"{symbol}_N_SOLVERS",) if solvers else ()),
+    *(f"{symbol}_OPTIONS_{solver}" for solver in solvers),
+    *(f"{symbol}_{leaf}_COLUMN_MAJOR" for leaf in column_major),
+    *(f"{symbol}_{leaf}_{macro}" for leaf in sparse for macro in ("NROW", "NCOL", "NNZ", "NDIM", "STORAGE_SIZE")),
+  }
+
+
 def c_ident(name: str) -> str:
   """Spell a Scaly name as an ASCII C identifier. NameScope owns reservations."""
   ident = re.sub(r"[^a-zA-Z0-9_]", "_", name) or "_"

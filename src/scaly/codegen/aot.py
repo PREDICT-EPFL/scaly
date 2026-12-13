@@ -20,6 +20,7 @@ from scaly.codegen.abi import (
   buffer_structs,
   c_api_signature,
   c_ident,
+  header_macros_of,
   pointer_signature,
   sparse_layout_tables,
   wrapper_param_idents,
@@ -44,13 +45,12 @@ from scaly.codegen.casadi import (
 from scaly.codegen.cpp import render_cpp_header
 from scaly.codegen.solver import (
   prepare_solver_calls,
-  solver_stats_symbols,
-  solver_functions,
   solver_options_c_defs,
   render_solver_defaults,
   solver_options_declarations,
 )
 from scaly.ir.layout import DenseLayout, SparseLayout
+from scaly.solvers.graph import solver_functions, solver_stats_symbols
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import Function, as_concrete
 from scaly.passes.range import lower_function, main_proc
@@ -181,12 +181,15 @@ def _lower(
   recipe: BuildRecipe = BuildRecipe(),
   observe_range: Callable[[str, Sequence[RangeNode]], None] | None = None,
   timer: PassTimer | None = None,
+  casadi: bool = False,
 ) -> _RenderCtx:
   """Lower ``fun`` once and record its packed scratch capacity in bytes."""
   backends = solver_backends_used(fun)
   symbol = c_ident(fun.name)
+  macros = header_macros_of(fun, casadi=casadi)
   reserved = (
-    *(f"{symbol}_{suffix}" for suffix in ("abi", "abi_with_options", "WORKSPACE_BYTES")),
+    *(f"{symbol}_{suffix}" for suffix in ("abi", "abi_with_options")),
+    *macros,
     *(f"{c_ident(fn.name)}_{suffix}" for fn in solver_functions(fun) for suffix in ("solve", "stats", "set_options", "default_options")),
   )
   prepared, libraries = (timer or PassTimer()).run("solver_oracles", prepare_solver_calls, fun, recipe) if backends else (fun, libraries_of(fun))
@@ -201,6 +204,8 @@ def _lower(
     vector_width=recipe.vector_width,
     frame_budget=recipe.frame_budget,
   )
+  if clash := macros & {name for _, name in prog.attrs["function_symbols"]}:
+    raise ValueError(f"external C symbol {min(clash)!r} clashes with a macro of the generated header; give it a distinct name")
   return _RenderCtx(fun, prog, backends, int(main_proc(prog).attrs.get("sz_w", 0)), recipe, libraries)
 
 
@@ -215,7 +220,7 @@ def _typed_wrappers(fun: ConcreteFunction, symbol: str, *, casadi: bool) -> list
   res_values: list[str] = []
   lines = [""]
   inputs, outputs = buffer_idents(fun)
-  input_params, output_params, workspace = wrapper_param_idents(symbol, inputs, outputs, type_prefix=f"{symbol}_")
+  input_params, output_params, workspace = wrapper_param_idents(fun, inputs, outputs, type_prefix=f"{symbol}_", casadi=casadi)
   for ident, param in zip(inputs, input_params, strict=True):
     params.append(f"const {symbol}_{ident}_t* {param}")
     arg_values.append(f"{param}->data")
@@ -423,7 +428,7 @@ def _render_observed(
   try:
     if casadi:
       fun = casadi_layout(fun)
-    ctx = _lower(fun, observe if observers else None, observe_expr if observers else None, recipe=recipe)
+    ctx = _lower(fun, observe if observers else None, observe_expr if observers else None, recipe=recipe, casadi=casadi)
     source = recipe.comment(source_name or f"{c_ident(fun.name)}.c") + _render_source(ctx, casadi=casadi)
   except Exception as exc:
     for obs in observers:
@@ -485,6 +490,7 @@ def render_c_api_header(
     recipe=BuildRecipe(
       cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget
     ),
+    casadi=casadi,
   )
   return ctx.recipe.comment(f"{c_ident(fun.name)}.c") + _render_header(
     ctx.fun, ctx.backends, main_proc(ctx.prog).attrs["workspace_layout"], ctx.workspace_size, _frame_bytes(ctx.prog), lang=lang, casadi=casadi
@@ -556,6 +562,7 @@ def workspace_size(
     recipe=BuildRecipe(
       cpu=cpu, vector_width=vector_width, dialect=dialect, vector_libm=vector_libm, reciprocal=reciprocal, frame_budget=frame_budget
     ),
+    casadi=casadi,
   ).workspace_size
 
 

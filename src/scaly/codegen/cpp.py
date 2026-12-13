@@ -13,17 +13,19 @@ from .abi import (
   buffer_structs,
   c_api_signature,
   c_ident,
+  header_macros_of,
   leaf_c_type,
   pointer_signature,
   sparse_layout_tables,
   wrapper_param_idents,
 )
 from .casadi import CASADI_QUERIES, casadi_declarations, casadi_defines
-from .solver import solver_stats_symbols, solver_options_c_defs, solver_options_declarations
+from .solver import solver_options_c_defs, solver_options_declarations
 from ..function.concrete import ConcreteFunction
 from ..ir.layout import DenseLayout, LeafLayout, SparseLayout
 from ..ir.types import DType
 from ..passes.program.pack_workspace import WorkspaceLayout
+from ..solvers.graph import solver_stats_symbols
 from ..solvers.stats import stats_c_defs
 from ..utils.names import NameScope
 
@@ -100,7 +102,7 @@ def render_cpp_header(fun: ConcreteFunction, backends: tuple[str, ...], layout: 
   if column_major and symbol == "ColumnMajorBuffer":
     raise ValueError("exported C++ identifier 'ColumnMajorBuffer' clashes with the buffer template; give the function a distinct name")
   inputs, outputs = buffer_idents(fun)
-  input_params, output_params, workspace = wrapper_param_idents(symbol, inputs, outputs, type_prefix="")
+  input_params, output_params, workspace = wrapper_param_idents(fun, inputs, outputs, type_prefix="", casadi=casadi)
   params = (
     [f"const {i}_t& {p}" for i, p in zip(inputs, input_params, strict=True)]
     + [f"{o}_t& {p}" for o, p in zip(outputs, output_params, strict=True)]
@@ -187,7 +189,7 @@ def render_cpp_header(fun: ConcreteFunction, backends: tuple[str, ...], layout: 
     ),
     header=True,
   )
-  names.occupied.update((f"{symbol}_FRAME_BYTES", f"{symbol}_WORKSPACE_BYTES"))
+  names.occupied.update(header_macros_of(fun, casadi=casadi))
   for ident, type_, leaf_layout in zip(
     (*inputs, *outputs), (*fun.input_tree.types, *fun.output_tree.types), (*fun.input_tree.layouts, *fun.output_tree.layouts), strict=True
   ):

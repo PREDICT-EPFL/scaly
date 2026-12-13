@@ -48,7 +48,7 @@ import numpy as np
 from .abi import c_ident
 from .external import LibraryBuild, compile_library, libraries_of, link_flags, prepare_library
 from .aot import _RENDER_OBSERVERS, CModule, render_c_module
-from .solver import solver_stats_symbols, solver_functions
+from ..solvers.graph import solver_functions, solver_stats_symbols
 from ..ir.layout import DenseLayout, SparseLayout
 from ..passes import program
 from ..passes import range as range_ir

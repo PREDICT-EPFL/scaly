@@ -246,7 +246,7 @@ def _native_workspace_args(proc: ProgramNode) -> list[str]:
 def render_typed_entry(fun: ConcreteFunction, proc: ProgramNode, *, entry_setup: Sequence[str] = ()) -> list[str]:
   symbol = c_ident(fun.name)
   inputs, outputs = buffer_idents(fun)
-  ins, outs, _ = wrapper_param_idents(symbol, inputs, outputs, type_prefix=f"{symbol}_")
+  ins, outs, _ = wrapper_param_idents(fun, inputs, outputs, type_prefix=f"{symbol}_")
   params = [
     *(f"(const {expr.type.dtype.c_type}*){name}->data" for name, expr in zip(ins, fun.inputs, strict=True)),
     *(f"({expr.type.dtype.c_type}*){name}->data" for name, expr in zip(outs, fun.outputs, strict=True)),

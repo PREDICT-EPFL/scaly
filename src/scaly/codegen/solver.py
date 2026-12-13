@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from scaly.codegen.abi import WORKSPACE_MEMBERS, c_ident
 from scaly.utils.names import NameScope
 from scaly.codegen.c import _c_reserved_names
-from scaly.ir.expr import Expr, callees_of, topo
+from scaly.ir.expr import Expr, topo
 from scaly.ir.types import DType, dtypes
 from scaly.passes.program.pack_workspace import WorkspaceLayout
 from scaly.function.concrete import ConcreteFunction
@@ -17,7 +17,7 @@ from scaly.function.extern import CLibrary, _Extern
 from scaly.solvers.model import _SolverLibrary
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.utils.env import env
-from scaly.solvers.graph import external_oracles, is_solver_function, solver_callees, solver_descriptor
+from scaly.solvers.graph import external_oracles, solver_callees, solver_descriptor, solver_functions
 
 if TYPE_CHECKING:
   from scaly.solvers.model import ExternalOracle
@@ -69,36 +69,6 @@ class SolverWrapperCtx:
     if isinstance(fun, ExternalOracle):
       return (f"{prefix}w_f64" if fun.workspace_size else "NULL",)
     return tuple(f"{prefix}w_{WORKSPACE_MEMBERS[dtype]}" for dtype, _ in self.oracle_layouts.get(fun, ()))
-
-
-def solver_functions(fun: ConcreteFunction) -> tuple[ConcreteFunction, ...]:
-  """Every reachable solver, in the call-time options order."""
-  found: dict[str, ConcreteFunction] = {}
-  seen: set[int] = set()
-
-  def visit(fn: ConcreteFunction) -> None:
-    if id(fn) in seen:
-      return
-    seen.add(id(fn))
-    if is_solver_function(fn):
-      symbol = c_ident(fn.name)
-      if symbol in found and found[symbol] is not fn:
-        raise ValueError(f"duplicate solver symbol {symbol!r} in one generated translation unit")
-      found[symbol] = fn
-      for callee in solver_callees(fn):
-        visit(callee)
-      return
-    for node in fn.nodes:
-      for callee in callees_of(node):
-        visit(callee)
-
-  visit(fun)
-  return tuple(found.values())
-
-
-def solver_stats_symbols(fun: ConcreteFunction) -> tuple[str, ...]:
-  """C identifiers for every solver wrapper reachable from ``fun``."""
-  return tuple(c_ident(fn.name) for fn in solver_functions(fun))
 
 
 # ---------------------------------------------------------------------------
