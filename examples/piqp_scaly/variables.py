@@ -20,13 +20,15 @@ class BasicVariables:
   z_bl: sc.Expr = unset()
   z_bu: sc.Expr = unset()
 
-  def resize(self, n: int, p: int, m: int) -> None:
+  def resize(self, n: int, p: int, m: int, n_x_l: int | None = None, n_x_u: int | None = None) -> None:
+    """PIQP sizes the box bounds' vectors ``n``. Which bounds are finite is known when the solver is
+    generated, so here they hold only the ``n_x_l`` and ``n_x_u`` finite ones, the heads PIQP uses."""
     self.x = zeros(n)
     self.y = zeros(p)
     self.z_l = zeros(m)
     self.z_u = zeros(m)
-    self.z_bl = zeros(n)
-    self.z_bu = zeros(n)
+    self.z_bl = zeros(n if n_x_l is None else n_x_l)
+    self.z_bu = zeros(n if n_x_u is None else n_x_u)
 
 
 @dataclass
@@ -38,9 +40,9 @@ class Variables(BasicVariables):
   s_bl: sc.Expr = unset()
   s_bu: sc.Expr = unset()
 
-  def resize(self, n: int, p: int, m: int) -> None:
-    super().resize(n, p, m)
+  def resize(self, n: int, p: int, m: int, n_x_l: int | None = None, n_x_u: int | None = None) -> None:
+    super().resize(n, p, m, n_x_l, n_x_u)
     self.s_l = zeros(m)
     self.s_u = zeros(m)
-    self.s_bl = zeros(n)
-    self.s_bu = zeros(n)
+    self.s_bl = zeros(n if n_x_l is None else n_x_l)
+    self.s_bu = zeros(n if n_x_u is None else n_x_u)

@@ -41,8 +41,8 @@ class Problem:
   b: sc.Expr = unset()
   h_l: sc.Expr = unset()
   h_u: sc.Expr = unset()
-  x_l: sc.Expr = unset()  # stores finite lower bounds in the first n_x_l fields
-  x_u: sc.Expr = unset()  # stores finite upper bounds in the first n_x_u fields
+  x_l: sc.Expr = unset()  # the n_x_l finite lower bounds, the one of variable x_l_idx[i] at i
+  x_u: sc.Expr = unset()  # the n_x_u finite upper bounds, the one of variable x_u_idx[i] at i
 
   # which bounds are finite is chosen when the solver is generated, so these are plain numbers
   n_h_l: int = 0
@@ -164,18 +164,16 @@ class Problem:
     if x_l is not None:
       self.n_x_l = len(x_l_idx)
       self.x_l_idx = np.asarray(x_l_idx, dtype=np.int64)
-      if self.n_x_l > 0:
-        # the finite bounds go in the first n_x_l fields
-        self.x_l = sc.index_set(self.x_l, index(np.arange(self.n_x_l)), sc.gather(x_l, index(self.x_l_idx)))
+    # PIQP keeps the finite bounds in the first n_x_l of n fields; only those exist here
+    self.x_l = sc.gather(x_l, index(self.x_l_idx)) if x_l is not None and self.n_x_l > 0 else zeros(self.n_x_l)
 
   def set_x_u(self, x_u: sc.Expr | None, x_u_idx: np.ndarray) -> None:
     self.n_x_u = 0
     if x_u is not None:
       self.n_x_u = len(x_u_idx)
       self.x_u_idx = np.asarray(x_u_idx, dtype=np.int64)
-      if self.n_x_u > 0:
-        # the finite bounds go in the first n_x_u fields
-        self.x_u = sc.index_set(self.x_u, index(np.arange(self.n_x_u)), sc.gather(x_u, index(self.x_u_idx)))
+    # PIQP keeps the finite bounds in the first n_x_u of n fields; only those exist here
+    self.x_u = sc.gather(x_u, index(self.x_u_idx)) if x_u is not None and self.n_x_u > 0 else zeros(self.n_x_u)
 
 
 @dataclass
@@ -209,12 +207,12 @@ class SolverVars:
   # switched on when a factorization fails
   enable_iterative_refinement: sc.Expr = unset()
 
-  def resize(self, n: int, p: int, m: int) -> None:
-    self.res_nr.resize(n, p, m)
-    self.res.resize(n, p, m)
-    self.step.resize(n, p, m)
-    self.prox_vars.resize(n, p, m)
-    self.delta_vars.resize(n, p, m)
+  def resize(self, n: int, p: int, m: int, n_x_l: int | None = None, n_x_u: int | None = None) -> None:
+    self.res_nr.resize(n, p, m, n_x_l, n_x_u)
+    self.res.resize(n, p, m, n_x_l, n_x_u)
+    self.step.resize(n, p, m, n_x_l, n_x_u)
+    self.prox_vars.resize(n, p, m, n_x_l, n_x_u)
+    self.delta_vars.resize(n, p, m, n_x_l, n_x_u)
     self.cert_work_n_1 = zeros(n)
     self.cert_work_n_2 = zeros(n)
     self.cert_work_p = zeros(p)
