@@ -381,7 +381,7 @@ def test_print_alias_stacks_the_entering_carry():
   final, (stacked,) = automatic(np.array([1.0, 2.0, 3.0]))
   np.testing.assert_array_equal(final, [2, 2, 3])
   np.testing.assert_array_equal(stacked, [[1, 2, 3]])
-  assert not _inout(automatic)
+  assert _inout(automatic)  # the entering carry is stacked before the step overwrites it
 
 
 def test_inout_carry_is_not_hoisted():
