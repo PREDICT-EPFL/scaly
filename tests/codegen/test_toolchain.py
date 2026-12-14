@@ -261,7 +261,7 @@ def test_no_slp_flags_target_llvm_17_and_18(monkeypatch, macros: str, expected) 
     ("#define __GNUC__ 13\n#define __ARM_FEATURE_SVE 1\n", ("--param=vect-partial-vector-usage=0",)),
     ("#define __GNUC__ 14\n#define __ARM_FEATURE_SVE 1\n", ()),
     ("#define __GNUC__ 13\n#define __aarch64__ 1\n", ()),
-    ("#define __GNUC__ 4\n#define __clang__ 1\n#define __ARM_FEATURE_SVE 1\n", ()),
+    ("#define __GNUC__ 13\n#define __clang__ 1\n#define __ARM_FEATURE_SVE 1\n", ()),
   ],
   ids=["gcc-11-sve", "gcc-12-sve", "gcc-13-sve", "gcc-14-sve", "gcc-13-neon", "clang-sve"],
 )
