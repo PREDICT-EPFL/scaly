@@ -141,10 +141,11 @@ optimization level when compiling exported files with them, as Scaly does for it
 own builds: `clang-18 -O2 -fno-slp-vectorize` in place of `cc -O2` above. With
 `clang-cl`, write it as `/clang:-fno-slp-vectorize`.
 
-GCC 12 and 13 miscompile some generated loops for AArch64 CPUs with SVE, the
-Scalable Vector Extension, such as Neoverse N2 and V1. Add
-`--param=vect-partial-vector-usage=0` when compiling exported files for such a
-CPU with them, as Scaly does for its own builds.
+GCC 12 and 13, the GCC of Ubuntu 24.04 among them, miscompile some generated
+loops that they vectorize with masked loads, for AArch64 CPUs with SVE (the
+Scalable Vector Extension) and for x86-64 CPUs with AVX-512. Add
+`-fno-tree-loop-if-convert` when compiling exported files for such a CPU with
+them, as Scaly does for its own builds.
 
 ### The pointer entry
 
