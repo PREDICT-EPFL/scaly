@@ -30,6 +30,7 @@ type Bound = int | float
 _BOUNDS: weakref.WeakKeyDictionary[RangeNode, tuple[Bound, Bound]] = weakref.WeakKeyDictionary()
 _RANGES: weakref.WeakKeyDictionary[RangeNode, frozenset[RangeNode]] = weakref.WeakKeyDictionary()
 _TABLES: weakref.WeakKeyDictionary[RangeNode, np.ndarray] = weakref.WeakKeyDictionary()
+_DISTINCT: weakref.WeakKeyDictionary[RangeNode, bool] = weakref.WeakKeyDictionary()
 _FACTS: weakref.WeakKeyDictionary[RangeNode, tuple[bool, int]] = weakref.WeakKeyDictionary()
 _BOXES: weakref.WeakKeyDictionary[RangeNode, dict[tuple, weakref.ref[RangeNode]]] = weakref.WeakKeyDictionary()
 _COMPARE: dict[ProgramOp, Callable[[Bound, Bound, Bound, Bound], bool | None]] = {
@@ -62,6 +63,14 @@ def values(node: RangeNode) -> np.ndarray:
   """The entries of a constant table."""
   if (cached := _TABLES.get(node)) is None:
     cached = _TABLES[node] = np.frombuffer(node.attrs["values"], dtype=node.dtype.numpy())
+  return cached
+
+
+def distinct(node: RangeNode) -> bool:
+  """Whether no two entries of a constant table are equal."""
+  if (cached := _DISTINCT.get(node)) is None:
+    table = values(node)
+    cached = _DISTINCT[node] = len(np.unique(table)) == len(table)
   return cached
 
 

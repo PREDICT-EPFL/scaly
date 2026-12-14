@@ -633,3 +633,29 @@ def test_a_concatenation_read_inside_segments_is_staged() -> None:
   assert any(math.prod(buffer.attrs["shape"]) == len(ids) for buffer in _privates(_lowered(fn)))
   stacked = lambda x: np.concatenate([np.abs(x), (x * 2.0)[_PAIRS[:, 0]]])
   _check(fn, ((64,),), lambda x: np.maximum.reduceat(stacked(x)[np.argsort(ids, kind="stable")], np.searchsorted(np.sort(ids), np.arange(64))))
+
+
+_PICKS = np.random.default_rng(578).integers(0, 64, size=6000)
+
+
+@needs_cc
+def test_a_gathered_term_inside_segments_is_computed_once_per_entry() -> None:
+  """Several segments gather the same entry, so the expensive operand is stored once rather than
+  recomputed for every term."""
+  fn = _function(
+    "segment_gathered", ((64,),), lambda x: sc.segment_sum(sc.gather((x.cos() + 1.0).sin(), _PICKS), sc.const(_SEGMENTS, dtype=sc.dtypes.int64), 64)
+  )
+  assert any(math.prod(buffer.attrs["shape"]) == 64 for buffer in _privates(_lowered(fn)))
+  _check(fn, ((64,),), lambda x: np.bincount(_SEGMENTS, np.sin(np.cos(x) + 1.0)[_PICKS], 64))
+
+
+def test_a_gathered_coordinate_beside_its_own_run_still_reads_each_segment_once() -> None:
+  """``(run, repeats[run])`` is told apart by ``run``, though ``repeats`` repeats entries; ``repeats[run]`` alone is not."""
+  from scaly.ir.range import Compressed, Dense, index, range_, table
+  from scaly.passes.range.rangeify import _used
+
+  segment = range_(1, Dense(8))
+  run = range_(2, Compressed(tuple(range(0, 17, 2))), segment)
+  repeats = table(np.array([0, 1] * 8, dtype=np.int64))
+  assert segment in _used((run, index(repeats, run)))
+  assert segment not in _used((index(repeats, run),))

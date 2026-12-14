@@ -71,6 +71,7 @@ from .symbolic import (
   flat,
   from_box,
   is_const,
+  distinct,
   is_table,
   linear,
   ranges,
@@ -1295,13 +1296,17 @@ def _fills_box(at: RangeNode, size: int) -> bool:
 
 
 def _used(coords: Coords) -> frozenset[RangeNode]:
-  """The ranges a read at ``coords`` tells apart: its own, and the outer ranges of a compressed range
-  in them whose runs are disjoint, as a segment's run of sources is for each segment."""
+  """The ranges a read at ``coords`` tells apart: its own, and, when it reads one entry per point of
+  them, the outer ranges of a compressed range in them, since a segment's run of sources is its own."""
   used = set().union(*map(ranges, coords))
+  # A gather by a table that repeats an entry reads it in several segments, unless another coordinate
+  # tells those reads apart: the coordinates that take a different value at each point must cover every range.
+  if set().union(*(ranges(c) for c in coords if _one_entry_each(c))) != used:
+    return frozenset(used)
   pending = list(used)
   while pending:
     r = pending.pop()
-    if isinstance(domain := domain_of(r), Compressed) and r.args and _disjoint_runs(domain):
+    if isinstance(domain_of(r), Compressed):
       outer = ranges(r.args[0])
       if affine_box(r.args[0], tuple(outer)) is not None:
         pending.extend(outer - used)
@@ -1309,9 +1314,11 @@ def _used(coords: Coords) -> frozenset[RangeNode]:
   return frozenset(used)
 
 
-@cache
-def _disjoint_runs(domain: Compressed) -> bool:
-  return all(a <= b for a, b in itertools.pairwise(domain.ptr))
+def _one_entry_each(at: RangeNode) -> bool:
+  """Whether ``at`` takes a different value at every point of its ranges: one range, an affine box of them, or a table of distinct entries read so."""
+  if at.op == RangeOp.INDEX and is_table(at.args[0]):
+    return _one_entry_each(at.args[1]) and distinct(at.args[0])
+  return at.op == RangeOp.RANGE or affine_box(at, tuple(ranges(at))) is not None
 
 
 def _reindexes(node: Expr) -> bool:
