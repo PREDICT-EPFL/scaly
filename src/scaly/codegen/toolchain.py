@@ -340,7 +340,8 @@ def no_if_convert_flags(command: tuple[str, ...]) -> tuple[str, ...]:
   """
   macros = _macro_values(command)
   masked = "__ARM_FEATURE_SVE" in macros or "__AVX512F__" in macros
-  return ("-fno-tree-loop-if-convert",) if masked and macros.get("__GNUC__") in ("12", "13") else ()
+  gcc = "__clang__" not in macros and macros.get("__GNUC__") in ("12", "13")
+  return ("-fno-tree-loop-if-convert",) if masked and gcc else ()
 
 
 @lru_cache(maxsize=8)

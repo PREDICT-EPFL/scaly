@@ -263,8 +263,9 @@ def test_no_slp_flags_target_llvm_17_and_18(monkeypatch, macros: str, expected) 
     ("#define __GNUC__ 13\n#define __aarch64__ 1\n", ()),
     ("#define __GNUC__ 13\n#define __AVX512F__ 1\n", ("-fno-tree-loop-if-convert",)),
     ("#define __GNUC__ 13\n#define __AVX2__ 1\n", ()),
+    ("#define __clang__ 1\n#define __GNUC__ 13\n#define __ARM_FEATURE_SVE 1\n", ()),
   ],
-  ids=["gcc-11-sve", "gcc-12-sve", "gcc-13-sve", "gcc-14-sve", "gcc-13-neon", "gcc-13-avx512", "gcc-13-avx2"],
+  ids=["gcc-11-sve", "gcc-12-sve", "gcc-13-sve", "gcc-14-sve", "gcc-13-neon", "gcc-13-avx512", "gcc-13-avx2", "clang-gnuc-13-sve"],
 )
 def test_no_if_convert_flags_target_gcc_12_and_13_with_masked_loads(monkeypatch, macros: str, expected) -> None:
   from scaly.codegen import toolchain
