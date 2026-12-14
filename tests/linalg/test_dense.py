@@ -189,6 +189,17 @@ def test_reverse_over_reverse_matches_forward_over_reverse(routine) -> None:
   np.testing.assert_allclose(twice(p), sc.hessian(cost, "c", "p")(p) @ np.ones(N * N + N), rtol=1e-10, atol=1e-12)
 
 
+def _offset_nodes(view):
+  """The nodes of a view's own offset: an index loaded from another buffer, such as a pivot permutation, is that buffer's."""
+  pending, seen = [*view.args], []
+  while pending:
+    node = pending.pop()
+    seen.append(node)
+    if node.op != ProgramOp.LOAD:
+      pending.extend(node.args)
+  return seen
+
+
 def _in_place_loop_counts(fun, monkeypatch, prefixes, *, scratch_limit=None):
   """Check the rolled Program IR before workspace packing and scalar scheduling rename its buffers."""
   monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=0, scalarize_budget=0))
@@ -212,7 +223,7 @@ def _in_place_loop_counts(fun, monkeypatch, prefixes, *, scratch_limit=None):
           node.op == ProgramOp.MOD
           and node.args[1].attrs.get("value") == 2
           and any(var.op == ProgramOp.VAR and var.attrs["name"] in indices for var in walk_program(node.args[0]))
-          for node in walk_program(view)
+          for node in _offset_nodes(view)
         ), "a floating-point carry alternates between two slots"
       for copy in (node for node in nodes if node.op == ProgramOp.FOR and not node.args[0].attrs.get("carried")):
         for store in copy.args[1:]:

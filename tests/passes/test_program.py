@@ -280,7 +280,9 @@ def test_workspace_slots_do_not_collide_with_output_names() -> None:
 
 
 @pytest.mark.parametrize("names", [("a", "b"), ("b", "a")])
-def test_multi_buffer_write_keeps_previous_call_input_dependencies(names) -> None:
+def test_a_call_output_avoids_the_slots_of_its_input_producers(names) -> None:
+  # the Apple-clang miscompile in internal/notes/macos_clang_call_miscompile.md: an inlined callee whose output
+  # reuses the slot of a buffer that produced one of its inputs
   x, y = (buffer(name, dtypes.float64, (3,)) for name in ("x", "y"))
   producer, a, b, result = (buffer(name, dtypes.float64, (3,), address_space="private") for name in ("producer", *names, "result"))
   at = lambda buf: view(buf, [const_int(0)])
@@ -297,14 +299,14 @@ def test_multi_buffer_write_keeps_previous_call_input_dependencies(names) -> Non
     call,
     copy(y, result),
   ]
-  packed = pack_workspace(program([proc_("root", [x, y], body)])).args[0]
-  statements = packed.args[packed.attrs["param_count"] :]
-  original_value = next(stmt for stmt in statements if stmt.op == ProgramOp.STORE).args[0].attrs["buffer"]
-  consumer = next(stmt for stmt in statements if stmt.op == ProgramOp.CALL)
-  assert original_value not in {arg.attrs["name"] for arg in consumer.args}
+  from scaly.passes.program.pack_workspace import _plan_pack
+
+  plan = _plan_pack(proc_("root", [x, y], body))
+  # ``b`` came from ``a``, which came from ``producer``: the output takes neither's slot
+  assert plan.rename["result"] not in {plan.rename["producer"], plan.rename[names[0]]}
 
 
-def test_mapped_calls_keep_input_producer_closures_live_across_iterations():
+def test_a_mapped_call_output_avoids_the_slots_of_its_input_producers():
   from scaly.passes.program.pack_workspace import _plan_pack
 
   def temp(name):
@@ -321,7 +323,46 @@ def test_mapped_calls_keep_input_producer_closures_live_across_iterations():
   body = [call, copy(later, x), store(view(y, [var("i")]), add(load(at(later)), load(at(result))))]
   root = proc_("root", [x, y], [producer, base, result, later, copy(producer, x), copy(base, producer), for_(axis, body)])
   plan = _plan_pack(root)
-  assert plan.rename["producer"] != plan.rename["later"]
+  assert plan.rename["producer"] != plan.rename["result"]
+
+
+def test_a_temporary_dead_before_a_loop_lends_its_slot_to_the_loop():
+  # a solver's setup temporaries are dead once its main loop starts, even though they produced the loop's state,
+  # but not to a call output fed from them
+  from scaly.passes.program.pack_workspace import _plan_pack
+
+  x, y = (buffer(name, dtypes.float64, (3,)) for name in ("x", "y"))
+  producer, state, scratch, result = (
+    buffer(name, dtypes.float64, (3,), address_space="private") for name in ("producer", "state", "scratch", "result")
+  )
+  at = lambda buf: view(buf, [const_int(0)])
+  copy = lambda dst, src: store(at(dst), load(at(src)))
+  axis = range_("i", 0, 4)
+  axis = ProgramNode(axis.op, axis.args, {**axis.attrs, "carried": True}, dtype=axis.dtype)
+  call = ProgramNode(ProgramOp.CALL, (state, result), {"callee": "iteration", "n_in": 1, "n_out": 1, "returns": ()}, dtype=dtypes.float64)
+  loop = for_(axis, [call, copy(scratch, result), copy(state, scratch)])
+  # ``result`` is declared first, so only the guard stops it from taking the producer's slot
+  plan = _plan_pack(proc_("root", [x, y], [producer, state, result, scratch, copy(producer, x), copy(state, producer), loop, copy(y, state)]))
+  assert plan.rename["scratch"] == plan.rename["producer"]
+  # the Apple-clang guard holds for a call inside the loop too
+  assert plan.rename["result"] != plan.rename["producer"]
+
+
+def test_a_call_output_avoids_a_producer_that_reaches_it_after_several_iterations():
+  # the producer feeds ``a``, which reaches the call's input ``c`` only on the third trip, through ``b``
+  from scaly.passes.program.pack_workspace import _plan_pack
+
+  x, y = (buffer(name, dtypes.float64, (3,)) for name in ("x", "y"))
+  producer, a, b, c, result = (buffer(name, dtypes.float64, (3,), address_space="private") for name in ("producer", "a", "b", "c", "result"))
+  at = lambda buf: view(buf, [const_int(0)])
+  copy = lambda dst, src: store(at(dst), load(at(src)))
+  axis = range_("i", 0, 4)
+  axis = ProgramNode(axis.op, axis.args, {**axis.attrs, "carried": True}, dtype=axis.dtype)
+  call = ProgramNode(ProgramOp.CALL, (c, result), {"callee": "iteration", "n_in": 1, "n_out": 1, "returns": ()}, dtype=dtypes.float64)
+  loop = for_(axis, [call, copy(y, result), copy(c, b), copy(b, a)])
+  prelude = [copy(b, x), copy(c, x), copy(producer, x), copy(a, producer)]
+  plan = _plan_pack(proc_("root", [x, y], [producer, a, b, c, result, *prelude, loop]))
+  assert plan.rename["result"] != plan.rename["producer"]
 
 
 def test_user_callee_named_like_a_forward_helper_stays_inline() -> None:
