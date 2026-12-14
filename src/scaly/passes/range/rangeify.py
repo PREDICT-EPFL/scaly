@@ -319,10 +319,10 @@ class _Rangeify:
         continue
       # A view costs nothing to recompute, so each request plans it afresh rather than staging it.
       # Work read again under loop axes its coordinates do not use is staged unless it is index
-      # arithmetic or one cheap operation on leaves.
-      multiplied = any(
-        any(length(domain_of(r)) not in (0, 1) for r in enclosing[node, c] - frozenset().union(*map(ranges, c))) for c in asked if c is not None
-      )
+      # arithmetic or one cheap operation on leaves. A segment's run of sources is read once, but a
+      # selecting view read through one stays staged: inline, each entry would pick its source by table.
+      used = (lambda c: frozenset().union(*map(ranges, c))) if node.op in _SELECTING else _used
+      multiplied = any(any(length(domain_of(r)) not in (0, 1) for r in enclosing[node, c] - used(c)) for c in asked if c is not None)
       repeated = multiplied and not _reindexes(node) and not self.trivial(node)
       shared_output = len(requests[node]) > 1 and (not node.shape or node in outputs)
       # A scan computed as a nest keeps the buffer a control result has.
@@ -1292,6 +1292,26 @@ def _is_view(node: Expr) -> bool:
 def _fills_box(at: RangeNode, size: int) -> bool:
   axes = tuple(ranges(at))
   return math.prod(length(domain_of(r)) or 0 for r in axes) == size and affine_box(at, axes) is not None
+
+
+def _used(coords: Coords) -> frozenset[RangeNode]:
+  """The ranges a read at ``coords`` tells apart: its own, and the outer ranges of a compressed range
+  in them whose runs are disjoint, as a segment's run of sources is for each segment."""
+  used = set().union(*map(ranges, coords))
+  pending = list(used)
+  while pending:
+    r = pending.pop()
+    if isinstance(domain := domain_of(r), Compressed) and r.args and _disjoint_runs(domain):
+      outer = ranges(r.args[0])
+      if affine_box(r.args[0], tuple(outer)) is not None:
+        pending.extend(outer - used)
+        used |= outer
+  return frozenset(used)
+
+
+@cache
+def _disjoint_runs(domain: Compressed) -> bool:
+  return all(a <= b for a, b in itertools.pairwise(domain.ptr))
 
 
 def _reindexes(node: Expr) -> bool:

@@ -12,7 +12,7 @@ import scaly as sc
 from scaly.codegen import jit, render_c_source
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.function.tree import Layout
-from scaly.ir.program import ProgramOp
+from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.range import lower_function
@@ -272,3 +272,38 @@ def test_a_loop_state_through_a_cond_is_updated_in_place() -> None:
   # one buffer per carry, as a hand-written loop: no ping-pong halves indexed by the step's parity
   source = render_c_source(_state_loop(False))
   assert "% 2)" not in source
+
+
+@sc.function(sc.arg("x", _N), sc.arg("k", _I64), sc.arg("p", _N), name="scale_step")
+def _scale_step(x, k, p):
+  return x * 0.5 + p, k + 1
+
+
+@sc.function(sc.arg("x", _N), sc.arg("k", _I64), sc.arg("p", _N), name="scale_running")
+def _scale_running(x, k, p):
+  return k < 4
+
+
+@sc.function(sc.arg("a", _N), sc.arg("p", _N), name="scaled_reversal")
+def _scaled_reversal(a, p):
+  (x, _), _ = sc.while_loop(_scale_running, _scale_step, (a[::-1] * 2.0, sc.const(np.int64(0))), max_iter=8, params=(p,))
+  return x
+
+
+@needs_cc
+def test_a_computed_loop_start_is_written_into_the_loop_output() -> None:
+  """The reversed start is computed straight into the output the loop then updates, so no buffer of the carry's size exists."""
+  seen: dict[str, ProgramNode] = {}
+  lower_function(_scaled_reversal, observe=seen.__setitem__)
+  procedures = seen["lowered"].args
+  assert not any(
+    b.op == ProgramOp.BUFFER and b.attrs["address_space"] == "private" and "values" not in b.attrs and b.attrs["shape"] == (_N,)
+    for proc in procedures
+    for b in proc.args
+  )
+  rng = np.random.default_rng(576)
+  a, p = rng.normal(size=_N), rng.normal(size=_N)
+  x = a[::-1] * 2.0
+  for _ in range(4):
+    x = x * 0.5 + p
+  np.testing.assert_allclose(_scaled_reversal(a, p), x, rtol=1e-14)

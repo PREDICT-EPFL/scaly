@@ -113,8 +113,9 @@ class SparseKKT(KKT):
     products below are written out entry by entry with no scatter vector or stored transpose, and
     the maps become NumPy index arrays of the generator, with no memory in the generated code.
     """
-    # The products' patterns are found at generation; only their values are computed.
-    self.AT_A = upper_triangular(data.AT @ data.AT.T) if data.p > 0 else empty_sparse(data.n, data.n)
+    # The products' patterns are found at generation; only their values are computed, and only above the diagonal.
+    self.AT_A = empty_sparse(data.n, data.n)
+    self.update_AT_A(data)
     self.update_P_strict_utri(data)
     if data.m > 0:
       GT_G = upper_triangular(data.GT @ data.GT.T)
@@ -293,12 +294,14 @@ class SparseKKT(KKT):
       left.append(s[upper])
       right.append(t[upper])
     left, right = np.concatenate(left), np.concatenate(right)
-    # AT_A's pattern is row-major, so an entry's position is found from row * n + col
-    pattern = pattern_of(self.AT_A)
-    keys = np.asarray(pattern.rows, dtype=np.int64) * n + np.asarray(pattern.cols, dtype=np.int64)
+    # AT_A's pattern is the entries the pairs reach; it is row-major, so an entry's position is found from row * n + col
     target = rows[left].astype(np.int64) * n + rows[right]
+    # the pairs are taken in the order of the entries they add to, so each entry sums a contiguous run of pairs
+    order = np.argsort(target, kind="stable")
+    left, right, target = left[order], right[order], target[order]
+    keys = np.unique(target)
+    pattern, _ = sc.SparsityPattern((n, n), rows=tuple((keys // n).tolist()), cols=tuple((keys % n).tolist())).canonicalize()
     position = np.searchsorted(keys, target)
-    assert np.array_equal(keys[position], target)
     values = data.AT.values()
     products = sc.gather(values, index(left)) * sc.gather(values, index(right))
     self.AT_A = sc.pack(sc.segment_sum(products, index(position), pattern.nnz), pattern)

@@ -1384,8 +1384,10 @@ class _Sharing:
       ):
         self.initial_fills.update(w.statement for w in writes)
 
+    # Any carry may update in place (see `loop`), so a private initial value is computed straight into the output.
+    carries = set(attrs.get("in_place", ())) | {j for j in range(attrs["n_carry"]) if j not in attrs["trajectories"]}
     for j, output in attrs["outputs"]:
-      if j not in attrs.get("in_place", ()):
+      if j not in carries:
         continue
       arg = node.args[j]
       initial = _root(arg)
