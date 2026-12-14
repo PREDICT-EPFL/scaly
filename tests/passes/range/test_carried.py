@@ -307,3 +307,33 @@ def test_a_computed_loop_start_is_written_into_the_loop_output() -> None:
   for _ in range(4):
     x = x * 0.5 + p
   np.testing.assert_allclose(_scaled_reversal(a, p), x, rtol=1e-14)
+
+
+@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("p", _N), name="state_swap")
+def _swap(x, y, p):
+  return y, x
+
+
+def _swap_step(x, y, k, p):
+  a, b = sc.cond(k >= 2, (_advance, _swap), x, y, p)
+  return a, b, k + 1
+
+
+@sc.function(sc.arg("x0", _N), sc.arg("y0", _N), sc.arg("p", _N), name="swap_loop")
+def _swap_loop(x0, y0, p):
+  step = sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("k", _I64), sc.arg("p", _N), name="swap_stepper")(_swap_step)
+  (x, y, _), _ = sc.while_loop(_state_running, step, (x0, y0, sc.const(np.int64(0))), max_iter=20, params=(p,))
+  return x, y
+
+
+@needs_cc
+def test_a_branch_that_swaps_two_carries_matches_numpy() -> None:
+  """A swap cannot overwrite either carry in place, so both ping-pong and the branch must still write them."""
+  rng = np.random.default_rng(576)
+  x0, y0, p = rng.normal(size=_N), rng.normal(size=_N), rng.normal(size=_N)
+  x, y = x0.copy(), y0.copy()
+  for k in range(9):
+    x, y = (x * 0.5 + p, y + x[::-1]) if k < 2 else (y, x)
+  got = _swap_loop(x0, y0, p)
+  np.testing.assert_allclose(got[0], x, rtol=1e-14)
+  np.testing.assert_allclose(got[1], y, rtol=1e-14)

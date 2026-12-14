@@ -844,15 +844,22 @@ class _Bufferize:
     proven = set(attrs.get("in_place", ()))
     # Like a hand-written loop, every carry overwrites its own storage when the body reads no old value after writing the new one.
     candidates = proven | {j for j in range(nc) if j not in trajectories}
-    sharing = _Sharing(
-      graph.stores,
-      hoisted=graph.hoisted,
-      writable={graph.inputs[j] for j in candidates},
-      step=(graph.inputs[nc], length_) if proven and indexed and length_ else None,
-    )
+    # The body's sharing may overwrite a writable carry, for instance through a branch, so a carry that
+    # turns out to ping-pong is withdrawn and the sharing redone without it.
+    while True:
+      sharing = _Sharing(
+        graph.stores,
+        hoisted=graph.hoisted,
+        writable={graph.inputs[j] for j in candidates},
+        step=(graph.inputs[nc], length_) if proven and indexed and length_ else None,
+      )
+      kept = {j for j in sorted(candidates) if sharing.bind(graph.inputs[j], graph.outputs[j], fixed=True)}
+      if kept == candidates:
+        break
+      candidates = kept
     used = set((*sharing.hoisted, *sharing.body))
     replaced = {j for j in range(nc) if j not in trajectories and graph.inputs[j] not in used}
-    in_place = {j for j in sorted(candidates) if sharing.bind(graph.inputs[j], graph.outputs[j], fixed=True)} | replaced
+    in_place = candidates | replaced
     enters = bool(replaced) and enters_loop(node)
     cond_reads = set() if cond is None else set(toposort(cond.stores))
 
