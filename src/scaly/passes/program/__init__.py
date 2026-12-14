@@ -14,6 +14,7 @@ from ...ir.program_spec import verify_program
 from ._common import prune_procedures
 from .coalesce_stores import coalesce_stores
 from .hoist_reciprocals import hoist_reciprocals
+from .merge_procedures import merge_procedures
 from .narrow_tables import narrow_tables
 from .pack_masks import pack_masks
 from .pack_workspace import pack_workspace
@@ -23,6 +24,7 @@ PassFn = Callable[[ProgramNode], ProgramNode]
 ProgramObserver = Callable[[str, ProgramNode], None]
 PASS_PIPELINE: tuple[tuple[str, PassFn], ...] = (
   ("prune_procedures", prune_procedures),
+  ("merge_procedures", merge_procedures),
   ("pack_masks", pack_masks),
   ("hoist_reciprocals", hoist_reciprocals),
   ("pack_workspace", pack_workspace),

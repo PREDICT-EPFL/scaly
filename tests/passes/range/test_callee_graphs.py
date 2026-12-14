@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -13,6 +13,7 @@ from scipy import sparse
 import scaly as sc
 import scaly.ir.range_spec as range_spec
 import scaly.passes.range as range_package
+from scaly.ir.program import ProgramNode
 from scaly.ir.range import RangeGraph, RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.range import lower_function
@@ -103,11 +104,12 @@ def test_the_forward_helper_is_rangeified_once(monkeypatch: pytest.MonkeyPatch) 
 class _Lowering:
   builds: list = field(repr=False)
   verified: list = field(repr=False)
+  program: ProgramNode = field(repr=False)
 
 
 @pytest.fixture(scope="module")
 def solver_lowering() -> _Lowering:
-  """The graphs built and verified while lowering the chain-mass solve of ``piqp_scaly``'s sparse backend."""
+  """The graphs built and verified while lowering the chain-mass solve of ``piqp_scaly``'s sparse backend, and the program."""
   from tests.integration.test_piqp_multistage import Settings, build_solver, chain_mass
   from tests.integration.test_piqp_sparse import SPARSE
 
@@ -115,8 +117,8 @@ def solver_lowering() -> _Lowering:
   solve = build_solver(problem, Settings(eps_abs=1e-6, eps_rel=1e-6), SPARSE, "graphs_once").solve
   with pytest.MonkeyPatch.context() as monkeypatch:
     builds, verified = _graph_builds(monkeypatch), _verified(monkeypatch)
-    lower_function(solve, vector_width=4)
-  return _Lowering(builds, verified)
+    program = lower_function(solve, vector_width=4)
+  return _Lowering(builds, verified, program)
 
 
 def test_lowering_builds_one_graph_per_callee_support_and_varying_inputs(solver_lowering) -> None:
@@ -124,6 +126,12 @@ def test_lowering_builds_one_graph_per_callee_support_and_varying_inputs(solver_
   rebuilt = [build[0] for build, count in Counter(builds).items() if count > 1]
   assert builds
   assert not rebuilt
+
+
+def test_the_kkt_solves_refine_with_one_procedure_per_operand_support(solver_lowering) -> None:
+  # Each KKT solve traces the refinement again. Only the first, whose operands have another support, stays apart.
+  names = [proc.attrs["name"] for proc in solver_lowering.program.args]
+  assert len([name for name in names if name.startswith("solve_refine")]) == 2
 
 
 _I64 = sc.TensorType((), sc.dtypes.int64)
@@ -197,6 +205,52 @@ def test_callees_built_at_separate_call_sites_share_a_graph_only_when_equivalent
   assert [build[0] for build, count in Counter(builds).items() if count > 1] == []
   names = Counter(build[0] for build in builds)
   assert (names["reuse_low"], names["reuse_high"], names["reuse_mixed"], names["reuse_step"]) == (3, 3, 2, 2)
+
+
+def _scanned(update: Callable[[sc.Expr], sc.Expr]) -> tuple[sc.Function, sc.Function]:
+  @sc.function(sc.arg("c", 8), sc.arg("k", _I64), name="reuse_step")
+  def step(c, k):
+    return sc.index_set(c, sc.stack([k]), update(sc.take(c, sc.stack([k]))))
+
+  @sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_scanned")
+  def scanned(x, ks):
+    return sc.scan(step, x, (ks,), length=5)[0]
+
+  @sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_kept")
+  def kept(x, ks):
+    return x
+
+  return scanned, kept
+
+
+def test_a_callee_traced_again_shares_a_graph_only_when_its_loop_bodies_are_equal(monkeypatch: pytest.MonkeyPatch) -> None:
+  @sc.function(sc.arg("x", 8), sc.arg("p", ()), sc.arg("ks", _KS), name="reuse_retraced")
+  def thrice(x, p, ks):
+    sites = (_scanned(sc.Expr.sin), _scanned(sc.Expr.sin), _scanned(sc.Expr.cos))
+    return sum(sc.cond(p > 0, branches, v, ks) for branches, v in zip(sites, (x, x.sin(), x), strict=True))
+
+  builds = _graph_builds(monkeypatch)
+  lower_function(thrice, vector_width=4)
+  assert Counter(build[0] for build in builds)["reuse_scanned"] == 2
+
+
+@needs_cc
+def test_branches_that_differ_only_in_which_output_repeats_keep_their_own_graphs() -> None:
+  @sc.function(sc.arg("x", ()), name="repeat_sin")
+  def repeat_sin(x):
+    return x.sin(), x.cos(), x.sin()
+
+  @sc.function(sc.arg("x", ()), name="repeat_cos")
+  def repeat_cos(x):
+    return x.sin(), x.cos(), x.cos()
+
+  @sc.function(sc.arg("s", _I64), sc.arg("x", ()), name="repeat_select")
+  def select(s, x):
+    return sc.cond(s, (repeat_sin, repeat_cos), x)
+
+  x = 0.4
+  for s, third in ((0, np.sin(x)), (1, np.cos(x))):
+    np.testing.assert_allclose(select(np.array(s), np.array(x)), (np.sin(x), np.cos(x), third), rtol=1e-15)
 
 
 @needs_cc

@@ -553,6 +553,7 @@ what it computes. They run in the order of `PASS_PIPELINE` in
 | --- | --- |
 | `fold_reorders` | Folds the copies around the entry point's calls into [copies of the callees](#loops-or-scalar-code) |
 | `prune_procedures` | Removes procedures that nothing calls any more |
+| `merge_procedures` | Keeps one definition of procedures that are equal up to their local names, such as the procedures of two argument supports or two copies of one branch, and sends every call to it |
 | `pack_masks` | Stores the constant tables of zeros and ones that assemble a compressed Hessian as bits, and splits their loop so that it vectorizes |
 | `hoist_reciprocals` | With `reciprocal=True`, turns a division by a value that a loop does not change into a multiplication |
 | `pack_workspace` | Shares storage between temporaries whose lifetimes do not overlap |

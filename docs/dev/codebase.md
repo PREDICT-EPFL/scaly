@@ -51,6 +51,7 @@ src/scaly/
       vector.py          the chunk, lane and local-storage form of a vectorized loop, built by bufferize
       general C preparation
         _common.py            prune_procedures, which drops procedures nothing calls
+        merge_procedures.py   one definition for procedures equal up to their local names
         hoist_reciprocals.py  optional invariant divisor reciprocals with scalar-definition checks
         pack_workspace.py     buffer lifetime packing and spills to the caller's workspace
         coalesce_stores.py    adjacent store pairing

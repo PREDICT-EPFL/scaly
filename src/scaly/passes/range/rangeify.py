@@ -26,6 +26,7 @@ import numpy as np
 
 from ...ad.rules import ELEMENTWISE
 from ...function.concrete import ConcreteFunction
+from ...function.digest import expr_digest
 from ...function.extern import _Extern
 from ...function.tree import flat_tree
 from ...ir.expr import OP_INFO, Expr, ExprOp, callees_of, invocation_key, is_map, topo
@@ -83,7 +84,7 @@ from .symbolic import (
   values,
 )
 
-type Graphs = dict[tuple[tuple, tuple[Expr, ...], tuple[Support, ...] | None, frozenset[int] | None, frozenset[Expr]], RangeGraph]
+type Graphs = dict[tuple[tuple, str | tuple[Expr, ...], tuple[Support, ...] | None, frozenset[int] | None, frozenset[Expr]], RangeGraph]
 type Coords = tuple[RangeNode, ...]
 type Reader = Callable[[Coords], RangeNode]
 type Reads = list[tuple[Expr, Coords | None]]
@@ -413,10 +414,13 @@ class _Rangeify:
   ) -> RangeGraph:
     normalized = self.normalize(fun)
     # Callees built separately can have identical bodies, so the graph is keyed by the body rather
-    # than the function. Of an input the body does not read, only its buffer and hint reach the graph.
+    # than the function, and a loop or call in the body by what its callee holds: tracing a function
+    # again makes new callees with the same bodies. Of an input the body does not read, only its
+    # buffer and hint reach the graph.
     used = set(normalized.nodes)
     inputs = tuple(e if e in used else (e.type.shape, e.type.dtype, e.type.pattern, e.lowering) for e in normalized.inputs)
-    key = inputs, normalized.outputs, argument_support, None if varying is None else frozenset(varying), links
+    body = expr_digest(normalized.outputs) or normalized.outputs
+    key = inputs, body, argument_support, None if varying is None else frozenset(varying), links
     if key not in self.graphs:
       child = _Rangeify(
         normalized,
