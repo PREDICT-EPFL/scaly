@@ -141,6 +141,11 @@ optimization level when compiling exported files with them, as Scaly does for it
 own builds: `clang-18 -O2 -fno-slp-vectorize` in place of `cc -O2` above. With
 `clang-cl`, write it as `/clang:-fno-slp-vectorize`.
 
+GCC 12 and 13 miscompile some generated loops for AArch64 CPUs with SVE, the
+Scalable Vector Extension, such as Neoverse N2 and V1. Add
+`--param=vect-partial-vector-usage=0` when compiling exported files for such a
+CPU with them, as Scaly does for its own builds.
+
 ### The pointer entry
 
 The typed entry expects pointers to the structs in the header. To pass

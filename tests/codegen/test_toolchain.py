@@ -253,6 +253,27 @@ def test_no_slp_flags_target_llvm_17_and_18(monkeypatch, macros: str, expected) 
   toolchain.no_slp_flags.cache_clear()
 
 
+@pytest.mark.parametrize(
+  "macros,expected",
+  [
+    ("#define __GNUC__ 11\n#define __ARM_FEATURE_SVE 1\n", ()),
+    ("#define __GNUC__ 12\n#define __ARM_FEATURE_SVE 1\n", ("--param=vect-partial-vector-usage=0",)),
+    ("#define __GNUC__ 13\n#define __ARM_FEATURE_SVE 1\n", ("--param=vect-partial-vector-usage=0",)),
+    ("#define __GNUC__ 14\n#define __ARM_FEATURE_SVE 1\n", ()),
+    ("#define __GNUC__ 13\n#define __aarch64__ 1\n", ()),
+    ("#define __GNUC__ 4\n#define __clang__ 1\n#define __ARM_FEATURE_SVE 1\n", ()),
+  ],
+  ids=["gcc-11-sve", "gcc-12-sve", "gcc-13-sve", "gcc-14-sve", "gcc-13-neon", "clang-sve"],
+)
+def test_no_partial_vector_flags_target_gcc_12_and_13_with_sve(monkeypatch, macros: str, expected) -> None:
+  from scaly.codegen import toolchain
+
+  toolchain.no_partial_vector_flags.cache_clear()
+  monkeypatch.setattr(toolchain, "_native_macros", lambda command: macros)
+  assert toolchain.no_partial_vector_flags(("cc",)) == expected
+  toolchain.no_partial_vector_flags.cache_clear()
+
+
 def _make_host_cpu(cpu_spec):
   from scaly.codegen import toolchain
 

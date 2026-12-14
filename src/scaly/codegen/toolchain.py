@@ -330,6 +330,19 @@ def no_slp_flags(command: tuple[str, ...]) -> tuple[str, ...]:
 
 
 @lru_cache(maxsize=8)
+def no_partial_vector_flags(command: tuple[str, ...]) -> tuple[str, ...]:
+  """``--param=vect-partial-vector-usage=0`` for GCC 12 and 13 with SVE, whose masked vector loops miscompile generated code.
+
+  On 128-bit SVE, a loop in the multistage PIQP factorization that scales a masked block by a
+  repeating pair of values leaves its last element unwritten, and the solve returns wrong numbers.
+  GCC 14 fixed it. ``internal/notes/gcc13_sve_masked_loop_2026_12_14`` holds the reproducer.
+  """
+  macros = _macro_values(command)
+  gcc = "__GNUC__" in macros and "__clang__" not in macros
+  return ("--param=vect-partial-vector-usage=0",) if gcc and "__ARM_FEATURE_SVE" in macros and macros["__GNUC__"] in ("12", "13") else ()
+
+
+@lru_cache(maxsize=8)
 def vector_libm_flags(command: tuple[str, ...], vector_libm: VectorLibm) -> tuple[str, ...]:
   """Clang's ``-fveclib=libmvec`` under glibc vector math, so LLVM vectorizes scalar math loops into libmvec calls.
 
