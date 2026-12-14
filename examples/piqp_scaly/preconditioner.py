@@ -207,7 +207,7 @@ class RuizEquilibration:
     if m > 0:
       data.h_l = data.h_l * self.delta[n + p :]
       data.h_u = data.h_u * self.delta[n + p :]
-    # only the first n_x_l and n_x_u fields hold bounds, the one of variable x_l_idx[i] at i
+    # x_l and x_u hold only the finite bounds, the one of variable x_l_idx[i] at i
     if data.n_x_l > 0:
       first = index(np.arange(data.n_x_l))
       scaled = sc.gather(data.x_l, first) * sc.gather(self.delta_b, index(data.x_l_idx[: data.n_x_l]))
@@ -241,7 +241,7 @@ class RuizEquilibration:
     if m > 0:
       data.h_l = data.h_l * delta_z_inv
       data.h_u = data.h_u * delta_z_inv
-    # only the first n_x_l and n_x_u fields hold bounds, the one of variable x_l_idx[i] at i
+    # x_l and x_u hold only the finite bounds, the one of variable x_l_idx[i] at i
     if data.n_x_l > 0:
       first = index(np.arange(data.n_x_l))
       unscaled = sc.gather(data.x_l, first) * sc.gather(self.delta_b_inv, index(data.x_l_idx[: data.n_x_l]))

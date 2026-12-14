@@ -145,8 +145,8 @@ def build_solver(
   def solve(state_tree: Any) -> Any:
     objects = _restore(backend, template, state.unpack(state_tree))
     result, solver_vars = Result(), SolverVars()
-    result.resize(template.n, template.p, template.m)
-    solver_vars.resize(template.n, template.p, template.m)
+    result.resize(template.n, template.p, template.m, template.n_x_l, template.n_x_u)
+    solver_vars.resize(template.n, template.p, template.m, template.n_x_l, template.n_x_u)
     status = solve_impl(objects.problem, result, solver_vars, objects.preconditioner, objects.kkt_system, objects.kkt, settings)
     stats = {f: getattr(result.info, f) for f in INFO_FIELDS}
     return _scaly_status(status), solution.pack({f: getattr(result, f) for f in SOLUTION_FIELDS}), info.pack(stats)

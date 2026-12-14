@@ -9,10 +9,10 @@ import pytest
 from scipy import sparse
 
 import scaly as sc
-from scaly.codegen import jit
+from scaly.codegen import jit, render_c_source
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.function.tree import Layout
-from scaly.ir.program import ProgramOp
+from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.range import lower_function
@@ -213,3 +213,127 @@ def test_a_carried_sum_of_runtime_indexing_matches_numpy(kind: str) -> None:
   ops = {n.op for n in toposort(_stages(running))}
   assert (RangeOp.CARRIED_LOOP in ops) == (kind == "scatter")
   np.testing.assert_allclose(running(c0, indices, values), ref, rtol=1e-14)
+
+
+# A while loop whose whole state passes through an sc.cond, as an iteration that may return early does.
+_N = 64
+_I64 = sc.TensorType((), sc.dtypes.int64)
+
+
+@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("p", _N), name="state_advance")
+def _advance(x, y, p):
+  return x * 0.5 + p, y + x[::-1]  # the new y reads the old x, in the opposite order
+
+
+@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("p", _N), name="state_hold")
+def _hold(x, y, p):
+  return x, y
+
+
+@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("k", _I64), sc.arg("p", _N), name="state_running")
+def _state_running(x, y, k, p):
+  return k < 9
+
+
+def _stepper(shared: bool) -> sc.Function:
+  @sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("k", _I64), sc.arg("p", _N), name="stepper_shared" if shared else "stepper")
+  def step(x, y, k, p):
+    # the second operand is the first carry again when shared: both outputs pass through the same storage
+    a, b = sc.cond(k >= 3, (_advance, _hold), x, x if shared else y, p)
+    return a, b, k + 1
+
+  return step
+
+
+def _state_loop(shared: bool) -> sc.Function:
+  @sc.function(sc.arg("x0", _N), sc.arg("y0", _N), sc.arg("p", _N), name="state_loop_shared" if shared else "state_loop")
+  def run(x0, y0, p):
+    (x, y, _), _ = sc.while_loop(_state_running, _stepper(shared), (x0, y0, sc.const(np.int64(0))), max_iter=20, params=(p,))
+    return x, y
+
+  return run
+
+
+@needs_cc
+@pytest.mark.parametrize("shared", [False, True], ids=["distinct", "shared_operand"])
+def test_a_loop_state_through_a_cond_matches_numpy(shared: bool) -> None:
+  rng = np.random.default_rng(576)
+  x0, y0, p = rng.normal(size=_N), rng.normal(size=_N), rng.normal(size=_N)
+  x, y = x0.copy(), y0.copy()
+  for k in range(9):
+    a, b = x, (x if shared else y)
+    x, y = (a * 0.5 + p, b + a[::-1]) if k < 3 else (a, b)
+  got = _state_loop(shared)(x0, y0, p)
+  np.testing.assert_allclose(got[0], x, rtol=1e-14)
+  np.testing.assert_allclose(got[1], y, rtol=1e-14)
+
+
+def test_a_loop_state_through_a_cond_is_updated_in_place() -> None:
+  # one buffer per carry, as a hand-written loop: no ping-pong halves indexed by the step's parity
+  source = render_c_source(_state_loop(False))
+  assert "% 2)" not in source
+
+
+@sc.function(sc.arg("x", _N), sc.arg("k", _I64), sc.arg("p", _N), name="scale_step")
+def _scale_step(x, k, p):
+  return x * 0.5 + p, k + 1
+
+
+@sc.function(sc.arg("x", _N), sc.arg("k", _I64), sc.arg("p", _N), name="scale_running")
+def _scale_running(x, k, p):
+  return k < 4
+
+
+@sc.function(sc.arg("a", _N), sc.arg("p", _N), name="scaled_reversal")
+def _scaled_reversal(a, p):
+  (x, _), _ = sc.while_loop(_scale_running, _scale_step, (a[::-1] * 2.0, sc.const(np.int64(0))), max_iter=8, params=(p,))
+  return x
+
+
+@needs_cc
+def test_a_computed_loop_start_is_written_into_the_loop_output() -> None:
+  """The reversed start is computed straight into the output the loop then updates, so no buffer of the carry's size exists."""
+  seen: dict[str, ProgramNode] = {}
+  lower_function(_scaled_reversal, observe=seen.__setitem__)
+  procedures = seen["lowered"].args
+  assert not any(
+    b.op == ProgramOp.BUFFER and b.attrs["address_space"] == "private" and "values" not in b.attrs and b.attrs["shape"] == (_N,)
+    for proc in procedures
+    for b in proc.args
+  )
+  rng = np.random.default_rng(576)
+  a, p = rng.normal(size=_N), rng.normal(size=_N)
+  x = a[::-1] * 2.0
+  for _ in range(4):
+    x = x * 0.5 + p
+  np.testing.assert_allclose(_scaled_reversal(a, p), x, rtol=1e-14)
+
+
+@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("p", _N), name="state_swap")
+def _swap(x, y, p):
+  return y, x
+
+
+def _swap_step(x, y, k, p):
+  a, b = sc.cond(k >= 2, (_advance, _swap), x, y, p)
+  return a, b, k + 1
+
+
+@sc.function(sc.arg("x0", _N), sc.arg("y0", _N), sc.arg("p", _N), name="swap_loop")
+def _swap_loop(x0, y0, p):
+  step = sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("k", _I64), sc.arg("p", _N), name="swap_stepper")(_swap_step)
+  (x, y, _), _ = sc.while_loop(_state_running, step, (x0, y0, sc.const(np.int64(0))), max_iter=20, params=(p,))
+  return x, y
+
+
+@needs_cc
+def test_a_branch_that_swaps_two_carries_matches_numpy() -> None:
+  """A swap cannot overwrite either carry in place, so both ping-pong and the branch must still write them."""
+  rng = np.random.default_rng(576)
+  x0, y0, p = rng.normal(size=_N), rng.normal(size=_N), rng.normal(size=_N)
+  x, y = x0.copy(), y0.copy()
+  for k in range(9):
+    x, y = (x * 0.5 + p, y + x[::-1]) if k < 2 else (y, x)
+  got = _swap_loop(x0, y0, p)
+  np.testing.assert_allclose(got[0], x, rtol=1e-14)
+  np.testing.assert_allclose(got[1], y, rtol=1e-14)

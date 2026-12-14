@@ -74,11 +74,11 @@ def setup(
 
   # init_workspace
   result = Result()
-  result.resize(problem.n, problem.p, problem.m)
+  result.resize(problem.n, problem.p, problem.m, problem.n_x_l, problem.n_x_u)
 
   # variables used throughout the solve loop
   solver_vars = SolverVars()
-  solver_vars.resize(problem.n, problem.p, problem.m)
+  solver_vars.resize(problem.n, problem.p, problem.m, problem.n_x_l, problem.n_x_u)
 
   preconditioner = backend.preconditioner()
   preconditioner.init(problem)

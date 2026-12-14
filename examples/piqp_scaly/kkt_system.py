@@ -54,12 +54,13 @@ class KKTSystem:
 
     self.m_s_l = zeros(data.m)
     self.m_s_u = zeros(data.m)
-    self.m_s_bl = zeros(data.n)
-    self.m_s_bu = zeros(data.n)
+    # only the finite box bounds, as in Variables
+    self.m_s_bl = zeros(data.n_x_l)
+    self.m_s_bu = zeros(data.n_x_u)
     self.m_z_l_inv = zeros(data.m)
     self.m_z_u_inv = zeros(data.m)
-    self.m_z_bl_inv = zeros(data.n)
-    self.m_z_bu_inv = zeros(data.n)
+    self.m_z_bl_inv = zeros(data.n_x_l)
+    self.m_z_bu_inv = zeros(data.n_x_u)
 
     self.m_x_reg = zeros(data.n)
     self.m_z_reg = zeros(data.m)

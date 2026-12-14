@@ -71,6 +71,7 @@ from .symbolic import (
   flat,
   from_box,
   is_const,
+  distinct,
   is_table,
   linear,
   ranges,
@@ -319,10 +320,10 @@ class _Rangeify:
         continue
       # A view costs nothing to recompute, so each request plans it afresh rather than staging it.
       # Work read again under loop axes its coordinates do not use is staged unless it is index
-      # arithmetic or one cheap operation on leaves.
-      multiplied = any(
-        any(length(domain_of(r)) not in (0, 1) for r in enclosing[node, c] - frozenset().union(*map(ranges, c))) for c in asked if c is not None
-      )
+      # arithmetic or one cheap operation on leaves. A segment's run of sources is read once, but a
+      # selecting view read through one stays staged: inline, each entry would pick its source by table.
+      used = (lambda c: frozenset().union(*map(ranges, c))) if node.op in _SELECTING else _used
+      multiplied = any(any(length(domain_of(r)) not in (0, 1) for r in enclosing[node, c] - used(c)) for c in asked if c is not None)
       repeated = multiplied and not _reindexes(node) and not self.trivial(node)
       shared_output = len(requests[node]) > 1 and (not node.shape or node in outputs)
       # A scan computed as a nest keeps the buffer a control result has.
@@ -1292,6 +1293,32 @@ def _is_view(node: Expr) -> bool:
 def _fills_box(at: RangeNode, size: int) -> bool:
   axes = tuple(ranges(at))
   return math.prod(length(domain_of(r)) or 0 for r in axes) == size and affine_box(at, axes) is not None
+
+
+def _used(coords: Coords) -> frozenset[RangeNode]:
+  """The ranges a read at ``coords`` tells apart: its own, and, when it reads one entry per point of
+  them, the outer ranges of a compressed range in them, since a segment's run of sources is its own."""
+  used = set().union(*map(ranges, coords))
+  # A gather by a table that repeats an entry reads it in several segments, unless another coordinate
+  # tells those reads apart: the coordinates that take a different value at each point must cover every range.
+  if set().union(*(ranges(c) for c in coords if _one_entry_each(c))) != used:
+    return frozenset(used)
+  pending = list(used)
+  while pending:
+    r = pending.pop()
+    if isinstance(domain_of(r), Compressed):
+      outer = ranges(r.args[0])
+      if affine_box(r.args[0], tuple(outer)) is not None:
+        pending.extend(outer - used)
+        used |= outer
+  return frozenset(used)
+
+
+def _one_entry_each(at: RangeNode) -> bool:
+  """Whether ``at`` takes a different value at every point of its ranges: one range, an affine box of them, or a table of distinct entries read so."""
+  if at.op == RangeOp.INDEX and is_table(at.args[0]):
+    return _one_entry_each(at.args[1]) and distinct(at.args[0])
+  return at.op == RangeOp.RANGE or affine_box(at, tuple(ranges(at))) is not None
 
 
 def _reindexes(node: Expr) -> bool:

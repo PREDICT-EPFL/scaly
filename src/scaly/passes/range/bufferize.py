@@ -707,13 +707,21 @@ class _Bufferize:
       selector = p.load(_view(inputs[0], p.const_int(0)))
       bodies = []
       aliases = self.sharing.cond_aliases.get(invocation, {})
+      # An output that shares its input's storage in the caller is written in place by a branch that reads none of that
+      # input after writing it, when no other operand and no other output shares that storage.
+      owners = Counter(_base(buf) for buf in (*inputs[1:], *outputs.values()))
+      unique = {i for i, k in aliases.items() if i in outputs and owners[_base(inputs[k + 1])] == 2}
       for name, graph in zip(node.attrs["branch_symbols"], node.attrs["branches"], strict=True):
         graph = self.fresh(graph)
-        scratch = {i for i in aliases if _passthrough(graph, i) != aliases[i]}
+        sharing = None
+        candidates = {i: aliases[i] for i in unique if _passthrough(graph, i) != aliases[i]}
+        if candidates:
+          sharing, candidates = _in_place_outputs(graph, candidates)
+        scratch = {i for i in aliases if _passthrough(graph, i) != aliases[i] and i not in candidates}
         outs = [
           outputs[i] if i in outputs and i not in scratch else self.scratch(buf.dtype, buf.attrs["size"]) for i, buf in enumerate(graph.outputs)
         ]
-        body = self.branch(name, graph, inputs[1:], outs, {i: aliases[i] for i in aliases if i not in scratch})
+        body = self.branch(name, graph, inputs[1:], outs, {i: aliases[i] for i in aliases if i not in scratch}, sharing, set(candidates.values()))
         for i in sorted(scratch):
           body += self.copy_statements(outputs[i], 0, outs[i], 0, graph.outputs[i].attrs["size"])
         bodies.append(body)
@@ -743,20 +751,31 @@ class _Bufferize:
       )
 
   def branch(
-    self, symbol: str, graph: RangeGraph, inputs: list[ProgramNode], outputs: list[ProgramNode], aliases: dict[int, int]
+    self,
+    symbol: str,
+    graph: RangeGraph,
+    inputs: list[ProgramNode],
+    outputs: list[ProgramNode],
+    aliases: dict[int, int],
+    sharing: _Sharing | None = None,
+    inout: set[int] | frozenset[int] = frozenset(),
   ) -> list[ProgramNode]:
     """Call a procedure that runs one branch, if it has work, so that the C compiler optimizes each branch as its own function.
 
-    An output in ``aliases`` returns the input it maps to, which already holds its value.
+    An output in ``aliases`` returns the input it maps to: that input already holds its value, or
+    the branch overwrites it in place when its position is in ``inout``, as ``sharing`` proved safe.
     """
     assert self.procedure is not None
     # A cached branch graph's parameters are named in the scope of the function that built it.
     formals = [*graph.inputs, *(n for i, n in enumerate(graph.outputs) if i not in aliases)]
-    params = [p.buffer(self.names.allocate(n.attrs["name"]), n.dtype, (n.attrs["size"],)) for n in formals]
+    params = [
+      p.buffer(self.names.allocate(n.attrs["name"]), n.dtype, (n.attrs["size"],), intent="inout" if k in inout else None)
+      for k, n in enumerate(formals)
+    ]
     bindings = {n.attrs["name"]: param for n, param in zip(formals, params, strict=True)}
     bindings.update((graph.outputs[i].attrs["name"], params[j]) for i, j in aliases.items())
     body = _Bufferize(self.names, bindings, lanes=self.lanes, scheduled=self.scheduled, in_lanes=self.in_lanes, procedure=self.procedure).run(
-      _Sharing(graph.stores)
+      sharing or _Sharing(graph.stores)
     )
     if all(s.op == ProgramOp.BUFFER for s in body):
       return []
@@ -765,7 +784,16 @@ class _Bufferize:
     self.procedure(symbol, callee, params, body, len(inputs))
     return [
       ProgramNode(
-        ProgramOp.CALL, tuple(args), {"callee": callee, "n_in": len(inputs), "n_out": len(args) - len(inputs), "returns": ()}, dtype=dtypes.float64
+        ProgramOp.CALL,
+        tuple(args),
+        {
+          "callee": callee,
+          "n_in": len(inputs),
+          "n_out": len(args) - len(inputs),
+          "returns": (),
+          **({"inout": tuple(sorted(inout))} if inout else {}),
+        },
+        dtype=dtypes.float64,
       )
     ]
 
@@ -813,16 +841,25 @@ class _Bufferize:
     name = self.names.allocate("i_loop" if isinstance(domain_of(attrs["range"]), Carried) else "it")
     it = p.var(name)
     k = p.sub(p.sub(count, p.const_int(1)), it) if attrs["reverse"] else it
-    candidates = set(attrs.get("in_place", ()))
-    sharing = _Sharing(
-      graph.stores,
-      hoisted=graph.hoisted,
-      writable={graph.inputs[j] for j in candidates},
-      step=(graph.inputs[nc], length_) if candidates and indexed and length_ else None,
-    )
+    proven = set(attrs.get("in_place", ()))
+    # Like a hand-written loop, every carry overwrites its own storage when the body reads no old value after writing the new one.
+    candidates = proven | {j for j in range(nc) if j not in trajectories}
+    # The body's sharing may overwrite a writable carry, for instance through a branch, so a carry that
+    # turns out to ping-pong is withdrawn and the sharing redone without it.
+    while True:
+      sharing = _Sharing(
+        graph.stores,
+        hoisted=graph.hoisted,
+        writable={graph.inputs[j] for j in candidates},
+        step=(graph.inputs[nc], length_) if proven and indexed and length_ else None,
+      )
+      kept = {j for j in sorted(candidates) if sharing.bind(graph.inputs[j], graph.outputs[j], fixed=True)}
+      if kept == candidates:
+        break
+      candidates = kept
     used = set((*sharing.hoisted, *sharing.body))
     replaced = {j for j in range(nc) if j not in trajectories and graph.inputs[j] not in used}
-    in_place = {j for j in sorted(candidates) if sharing.bind(graph.inputs[j], graph.outputs[j], fixed=True)} | replaced
+    in_place = candidates | replaced
     enters = bool(replaced) and enters_loop(node)
     cond_reads = set() if cond is None else set(toposort(cond.stores))
 
@@ -1255,9 +1292,9 @@ class _Sharing:
               if keep is None:
                 continue
               source = _root(node.args[keep + 1])
-              if _kind(source) == "private":
+              if _kind(source) == "private" or source in self.writable:
                 aliases[j] = keep
-                if self.bind(source, output):
+                if self.bind(source, output, fixed=source in self.writable):
                   break
                 del aliases[j]
 
@@ -1354,8 +1391,10 @@ class _Sharing:
       ):
         self.initial_fills.update(w.statement for w in writes)
 
+    # Any carry may update in place (see `loop`), so a private initial value is computed straight into the output.
+    carries = set(attrs.get("in_place", ())) | {j for j in range(attrs["n_carry"]) if j not in attrs["trajectories"]}
     for j, output in attrs["outputs"]:
-      if j not in attrs.get("in_place", ()):
+      if j not in carries:
         continue
       arg = node.args[j]
       initial = _root(arg)
@@ -1736,6 +1775,20 @@ def _kind(root: RangeNode) -> str:
 
 def _size(node: RangeNode) -> int:
   return len(values(node)) if is_table(node) else _root(node).attrs["size"]
+
+
+def _in_place_outputs(graph: RangeGraph, pairs: dict[int, int]) -> tuple[_Sharing, dict[int, int]]:
+  """The outputs of ``graph`` that can overwrite the input each maps to in ``pairs``, and the sharing that binds them."""
+  while True:
+    sharing = _Sharing(graph.stores, writable={graph.inputs[k] for k in pairs.values()})
+    kept = {i: k for i, k in pairs.items() if sharing.bind(graph.inputs[k], graph.outputs[i], fixed=True)}
+    if kept == pairs:
+      return sharing, kept
+    pairs = kept
+
+
+def _base(buf: ProgramNode) -> str:
+  return buf.attrs["buffer"] if buf.op == ProgramOp.VIEW else buf.attrs["name"]
 
 
 def _passthrough(graph: RangeGraph, slot: int) -> int | None:

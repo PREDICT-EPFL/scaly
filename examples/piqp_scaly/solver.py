@@ -103,11 +103,11 @@ def solve(
   result.z_l = ones_at(problem.m, problem.h_l_idx[: problem.n_h_l])
   result.z_u = ones_at(problem.m, problem.h_u_idx[: problem.n_h_u])
 
-  # all finite bounds are stored in the head
-  result.s_bl = ones_at(problem.n, np.arange(problem.n_x_l))
-  result.s_bu = ones_at(problem.n, np.arange(problem.n_x_u))
-  result.z_bl = ones_at(problem.n, np.arange(problem.n_x_l))
-  result.z_bu = ones_at(problem.n, np.arange(problem.n_x_u))
+  # only the finite box bounds are stored
+  result.s_bl = ones_at(problem.n_x_l, np.arange(problem.n_x_l))
+  result.s_bu = ones_at(problem.n_x_u, np.arange(problem.n_x_u))
+  result.z_bl = ones_at(problem.n_x_l, np.arange(problem.n_x_l))
+  result.z_bu = ones_at(problem.n_x_u, np.arange(problem.n_x_u))
 
   solver_vars.enable_iterative_refinement = const_bool(settings.iterative_refinement_always_enabled)
 
@@ -355,8 +355,8 @@ def _initial_point(state: _SolverState, settings: Settings) -> None:
   res.z_bu = problem.x_u
   res.s_l = zeros(problem.m)
   res.s_u = zeros(problem.m)
-  res.s_bl = zeros(problem.n)
-  res.s_bu = zeros(problem.n)
+  res.s_bl = zeros(problem.n_x_l)
+  res.s_bu = zeros(problem.n_x_u)
 
   kkt_system.solve(problem, settings, res, result, kkt)
 
@@ -1002,9 +1002,9 @@ def _restore_dual(problem: Problem, result: Result) -> None:
     result.s_l = sc.where(sc.equal(result.z_l, 0.0), infinite, result.s_l)
     result.s_u = sc.where(sc.equal(result.z_u, 0.0), infinite, result.s_u)
 
-  # The finite box bounds are in the first n_x_l (n_x_u) entries: the rest gets z = 0 and s = INF, and
-  # PIQP's swaps then move entry i to x_l_idx[i]. The indices are known at generation, so the swaps
-  # become one gather.
+  # Only the finite box bounds are stored, PIQP's first n_x_l (n_x_u) entries: the rest of the n gets
+  # z = 0 and s = INF, and PIQP's swaps then move entry i to x_l_idx[i]. The indices are known at
+  # generation, so the swaps become one gather.
   result.z_bl, result.s_bl = _box_to_variables(result.z_bl, result.s_bl, problem.n, problem.x_l_idx[: problem.n_x_l])
   result.z_bu, result.s_bu = _box_to_variables(result.z_bu, result.s_bu, problem.n, problem.x_u_idx[: problem.n_x_u])
 
@@ -1013,9 +1013,8 @@ def _box_to_variables(z_b: sc.Expr, s_b: sc.Expr, n: int, idx: np.ndarray) -> tu
   """``restore_dual`` for one side of the box bounds: the tail set to z = 0 and s = INF, then entry i swapped with entry idx[i], from the last i down."""
   n_b = len(idx)
   if n_b < n:
-    tail = index(np.arange(n_b, n))
-    z_b = sc.index_set(z_b, tail, zeros(n - n_b))
-    s_b = sc.index_set(s_b, tail, sc.const(np.full(n - n_b, INF)))
+    z_b = sc.concat([z_b, zeros(n - n_b)]) if n_b else zeros(n)
+    s_b = sc.concat([s_b, sc.const(np.full(n - n_b, INF))]) if n_b else sc.const(np.full(n, INF))
   # order[k] is the entry that ends up at k after the swaps
   order = np.arange(n)
   for i in reversed(range(n_b)):

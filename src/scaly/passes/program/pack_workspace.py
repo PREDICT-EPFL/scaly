@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from collections import Counter
+from collections.abc import KeysView
 from typing import TypeAlias
 
 from ...ir import program as p
@@ -51,13 +52,15 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
 
   # Lifetime of each packable buffer over statement positions: [first write, last read-or-write].
   # ``deps[b]`` is the transitive set of packable buffers that produced the current contents of
-  # ``b``. At CALL boundaries, keep every input's producer closure live through the CALL. This
-  # prevents a CALL output from reusing a slot that contributed to one of its inputs — a pattern
-  # that is semantically valid but triggers an Apple-clang inlining miscompile on macOS 15 arm64.
+  # ``b``. A CALL output never takes the slot of a buffer in its inputs' producer closure: that
+  # reuse is semantically valid but triggers an Apple-clang inlining miscompile on macOS 15 arm64
+  # (internal/notes/macos_clang_call_miscompile.md). The producers' own lifetimes are unchanged,
+  # so other buffers reuse their slots once they are dead.
   first_write: dict[str, int] = {}
   first_read: dict[str, int] = {}
   last_use: dict[str, int] = {}
   deps: dict[str, set[str]] = {}
+  forbidden: dict[str, set[str]] = {}  # call output -> the producers whose slots it must not take
   chunk_scopes = {name: decl.attrs["chunk_scope"] for name, decl in packable.items() if "chunk_scope" in decl.attrs}
   chunk_helpers = set(chunk_scopes.values())
   statements: list[ProgramNode] = []
@@ -88,20 +91,14 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     if stmt.op == ProgramOp.BUFFER:
       continue
     refs = buffer_refs(stmt)
-    call_inputs = refs.call_inputs & packable.keys()
     writes = {b for b in refs.writes if b in packable}
     reads = {b for b in refs.reads if b in packable}
     references[i] = writes | reads
     for b in reads:
       first_read.setdefault(b, i)
-    for b in call_inputs:
-      for dep in deps.get(b, set()):
-        references[i].add(dep)
-        last_use[dep] = max(last_use.get(dep, i), i)
-    produced_from = reads.union(*(deps.get(r, ()) for r in reads))
+    _follow_producers(stmt, packable.keys(), deps, forbidden)
     for b in writes:
       first_write.setdefault(b, i)
-      deps[b] = produced_from
     for b in writes | reads:
       last_use[b] = i
 
@@ -119,6 +116,7 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
   # Pack per dtype, in first-write order (ties: declaration order via the dict insertion order).
   order = sorted((name for name in packable if name in first_write), key=lambda b: first_write[b])
   free_at: dict[str, int] = {}  # slot -> first statement index at which it is reusable
+  members: dict[str, set[str]] = {}  # slot -> the buffers placed in it
   used_names = {n.attrs["name"] for n in walk_program(proc) if n.op == ProgramOp.BUFFER}
   counter = 0
   for buf in order:
@@ -127,7 +125,13 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     chosen: str | None = None
     for slot, fa in free_at.items():
       # A scalar temporary must not pin an array slot until its consumer runs.
-      if plan.slot_dtype[slot] == dt and fa <= first_write[buf] and not (size == 1 and 1 < plan.slot_size[slot]):
+      if (
+        plan.slot_dtype[slot] == dt
+        and fa <= first_write[buf]
+        and not (size == 1 and 1 < plan.slot_size[slot])
+        and members[slot].isdisjoint(forbidden.get(buf, ()))
+        and not any(buf in forbidden.get(member, ()) for member in members[slot])
+      ):
         chosen = slot
         break
     if chosen is None:
@@ -138,12 +142,49 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
       plan.slot_dtype[chosen] = dt
       plan.slot_size[chosen] = 0
     plan.rename[buf] = chosen
+    members.setdefault(chosen, set()).add(buf)
     plan.slot_size[chosen] = max(plan.slot_size[chosen], size)
     free_at[chosen] = last_use[buf] + 1
 
   if chunk_scopes:
-    _reuse_slot_tails(plan, packable, set(chunk_scopes), first_write, last_use)
+    _reuse_slot_tails(plan, packable, set(chunk_scopes), first_write, last_use, forbidden)
   return plan
+
+
+def _follow_producers(stmt: ProgramNode, packable: KeysView[str], deps: dict[str, set[str]], forbidden: dict[str, set[str]]) -> None:
+  """Run ``stmt`` over ``deps``, the packable buffers that produced each buffer's contents, and forbid
+  every CALL in it, however nested, the slots of its inputs' producers."""
+  if stmt.op == ProgramOp.FOR:
+    # The loop head joins the entry and every later iteration, so run the body until it adds nothing.
+    while True:
+      before = {b: set(ps) for b, ps in deps.items()}
+      for child in stmt.args[1:]:
+        _follow_producers(child, packable, deps, forbidden)
+      for b, ps in before.items():
+        deps.setdefault(b, set()).update(ps)
+      if deps == before:
+        return
+  if stmt.op == ProgramOp.IF:
+    entry = {b: set(ps) for b, ps in deps.items()}
+    for child in stmt.args[1:]:
+      branch = {b: set(ps) for b, ps in entry.items()}
+      _follow_producers(child, packable, branch, forbidden)
+      for b, ps in branch.items():
+        deps.setdefault(b, set()).update(ps)
+    return
+  if stmt.op == ProgramOp.BLOCK:
+    for child in stmt.args:
+      _follow_producers(child, packable, deps, forbidden)
+    return
+  refs = buffer_refs(stmt)
+  if stmt.op == ProgramOp.CALL:
+    producers = set().union(*(deps.get(b, ()) for b in refs.call_inputs & packable))
+    for b in refs.call_outputs & packable:
+      forbidden.setdefault(b, set()).update(producers - {b})
+  reads = set(refs.reads & packable)
+  produced_from = reads.union(*(deps.get(r, ()) for r in reads))
+  for b in refs.writes & packable:
+    deps[b] = produced_from
 
 
 def _reuse_slot_tails(
@@ -152,6 +193,7 @@ def _reuse_slot_tails(
   candidates: set[str],
   first_write: dict[str, int],
   last_use: dict[str, int],
+  forbidden: dict[str, set[str]],
 ) -> None:
   # A slot reserves its largest member's capacity. Place a smaller slot beyond every
   # member of the host live at the same time, including reads and writes in the same statement.
@@ -168,6 +210,8 @@ def _reuse_slot_tails(
     size = plan.slot_size[slot]
     for host in slots[:i]:
       if host not in members or plan.slot_dtype[slot] != plan.slot_dtype[host] or size >= plan.slot_size[host]:
+        continue
+      if any(a in forbidden.get(b, ()) or b in forbidden.get(a, ()) for a in buffers for b in members[host]):
         continue
       offset = max(
         (
