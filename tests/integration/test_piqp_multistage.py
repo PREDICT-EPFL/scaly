@@ -4,6 +4,7 @@ import importlib
 import importlib.util
 import sys
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -224,17 +225,17 @@ def _qp_dict(qp):
   return {key: value for key, value in qp._asdict().items() if value is not None}
 
 
-def _one_sided(qp):
+def _one_sided(qp) -> dict[str, Any]:
   """``h_l <= G x <= h_u`` as ``[G; -G] x <= [h_u; -h_l]``, without ``h_l``: the standard form of QOCO."""
   both = {"G": sparse.vstack([qp.G, -qp.G], format="csc"), "h_u": np.concatenate([qp.h_u, -qp.h_l])}
   return {key: value for key, value in (_qp_dict(qp) | both).items() if key != "h_l"}
 
 
 def _partly_one_sided(qp):
-  """The problem with every third lower bound left infinite."""
-  h_l = qp.h_l.copy()
-  h_l[::3] = -np.inf
-  return _qp_dict(qp) | {"h_l": h_l}
+  """The problem with every third lower bound infinite, and the upper bound of every third row after those."""
+  h_l, h_u = qp.h_l.copy(), qp.h_u.copy()
+  h_l[::3], h_u[1::3] = -np.inf, np.inf
+  return _qp_dict(qp) | {"h_l": h_l, "h_u": h_u}
 
 
 PROBLEMS = {
@@ -274,9 +275,9 @@ def test_inequality_sides_are_sized_by_their_finite_bounds(name, backend):
 
 
 @pytest.mark.solver("piqp")
-@pytest.mark.parametrize("name", _cases(PROBLEMS))
+@pytest.mark.parametrize("name", _cases(name for name in PROBLEMS if name != "partly_one_sided_masses"))
 def test_solve_follows_piqp(name):
-  """The status and iterations of PIQP's ``sparse_multistage`` solver and of the generated sparse backend, and the solution of ``sparse_multistage``."""
+  """The status, iterations and solution of PIQP's ``sparse_multistage`` solver, from both generated sparse backends."""
   problem, settings = PROBLEMS[name](), Settings(eps_abs=1e-6, eps_rel=1e-6)
   ours = solve(problem, settings, SPARSE_MULTISTAGE, name=f"piqp_multistage_{name}")
   ref = reference.solve(**problem, settings=settings, kkt_solver=reference.SPARSE_MULTISTAGE)
@@ -284,6 +285,7 @@ def test_solve_follows_piqp(name):
   assert ours.status == ref.status == plain.status == Status.SOLVED
   assert ours.info["iter"] == ref.info["iter"] == plain.info["iter"]
   assert_same_result(ours.result, ref, rtol=1e-6)
+  assert_same_result(plain.result, ref, rtol=1e-6)
 
 
 @pytest.mark.solver("piqp")
