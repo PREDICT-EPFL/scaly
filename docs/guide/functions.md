@@ -215,35 +215,34 @@ See [sparse matrices](sparse_matrices.md#leaving-the-pattern-open).
 
 ### Bare helpers
 
-With no annotations, `@sc.function` reads the argument structure and each input's
-shape, dtype, and stored pattern from the call. Use `@sc.function(bare=True)` to get
-the same behavior when the body has annotations for a type checker.
+For a bare helper, use `@sc.function` and leave the signature unannotated.
+Scaly infers the argument structure, shapes, dtypes and stored patterns from
+each call.
 
 ```python
-@sc.function(bare=True)
-def product(x: sc.Expr, gain: sc.Expr) -> sc.Expr:
+@sc.function
+def product(x, gain):
     return x * gain
 
-@sc.function
-def doubled(x: sc.Vector3d):
-    return product(x, sc.const(2.0))
-
-print(doubled(np.ones(3)))  # [2. 2. 2.]
+print(product(np.ones(10), 2.0))  # [2. 2. 2. 2. 2. 2. 2. 2. 2. 2.]
 ```
+
+The inputs are named `in0` and `in1` in the traced function. For example,
+`sc.gradient(product, wrt="in0")` selects the first input for a scalar product.
+Annotate the inputs if you want to use `wrt="x"` or have ty check calls.
+Without annotations, ty shows `Unknown` for the result.
 
 Pass array inputs as `Expr`, NumPy arrays or SciPy sparse arrays. Use `np.asarray`
 to pass a Python list as one array. Python scalars take the dtype `np.asarray`
 gives them, so `0` is int64 and `False` is bool. The same dtype rules apply to
-direct calls, mapped calls, loops and branches. Bare inputs are named `in0`,
-`in1`, and so on.
+direct calls, mapped calls, loops and branches.
 
-A body without parameters has nothing to read from a call, so `@sc.function(bare=True)`
-on it counts as fully declared. The decorator runs the body at once, and the
-single instance and its C symbol take the function name:
+A body without parameters has nothing to infer from a call. Scaly traces it
+immediately and uses the function name for its single instance and C symbol.
 
 ```python
-@sc.function(bare=True)
-def offset() -> sc.Expr:
+@sc.function
+def offset():
     return sc.const([1.0, -1.0])
 
 print(offset.instantiate().name)  # offset
@@ -261,9 +260,9 @@ norm or a stage cost shared by models of different dimension. Each caller binds
 its own instance at the shapes it uses, and exporting one means choosing its
 shapes with `instantiate`.
 
-Use a bare decorator only for small symbolic helpers called from declared
-functions. Nothing is checked before the first call, the inputs carry generated
-names, and a derivative cannot select them by name.
+Leave a helper unannotated when you want to infer everything from calls.
+If an existing body has hints meant only for a type checker, use
+`@sc.function(bare=True)` to tell Scaly to ignore those hints.
 
 ### Building a signature at runtime
 

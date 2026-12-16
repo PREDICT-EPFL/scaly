@@ -333,8 +333,8 @@ def cubic_root(p: sc.VectorXd):
         x = x - (x**3 + x - p) / (3.0 * x * x + 1.0)
     return x
 
-@sc.function(bare=True)
-def cubic_root_jvp(p: sc.Expr, p_dot: sc.Expr) -> sc.Expr:
+@sc.function
+def cubic_root_jvp(p, p_dot):
     x = cubic_root(p)
     return p_dot / (3.0 * x * x + 1.0)
 
@@ -367,13 +367,13 @@ hold what `bwd` needs, often the solution or a factorization. Readers who know
 JAX will recognise its `custom_vjp`. Here the residual is the solution itself:
 
 ```python
-@sc.function(bare=True)
-def cubic_root_fwd(p: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def cubic_root_fwd(p):
     x = cubic_root(p)
     return x, x
 
-@sc.function(bare=True)
-def cubic_root_bwd(x: sc.Expr, x_bar: sc.Expr) -> sc.Expr:
+@sc.function
+def cubic_root_bwd(x, x_bar):
     return x_bar / (3.0 * x * x + 1.0)
 
 root = sc.custom_derivative(cubic_root, jvp=cubic_root_jvp, fwd=cubic_root_fwd, bwd=cubic_root_bwd)
@@ -413,8 +413,8 @@ output along those directions. With the solution as the residual, the cubic
 root's forward rule no longer solves the equation again:
 
 ```python
-@sc.function(bare=True)
-def cubic_root_tangent(x: sc.Expr, p_dot: sc.Expr) -> sc.Expr:
+@sc.function
+def cubic_root_tangent(x, p_dot):
     return p_dot / (3.0 * x * x + 1.0)
 
 root = sc.custom_derivative(cubic_root, fwd=cubic_root_fwd, tangent=cubic_root_tangent, bwd=cubic_root_bwd)
