@@ -827,10 +827,13 @@ class _Rangeify:
         free, rows = self.tabulate(q.args[0], "a compressed range")
         ptr = np.asarray(domain.ptr, dtype=np.int64)
         counts = ptr[rows + 1] - ptr[rows]
-        if (counts == counts.flat[0]).all():
-          if reduction.attrs["kind"] != "add":
-            pointers.extend(index(table(ptr), q.args[0] + offset) for offset in (0, 1))
-            continue
+        # Entries with at most one source each, such as the stages of a scatter that repeats only at its
+        # ends, read it directly instead of through row pointers as long as the piece.
+        if len(reduction.args) == 3 and counts.max() <= 1:
+          start, body = reduction.args[:2]
+          value = _combine(reduction.attrs["kind"], start, self.substitute(body, {q: _source(ptr[rows], counts > 0, free)}))
+          return self.split(self.substitute(node, {reduction: alu(ProgramOp.SELECT, from_box(counts > 0, free), value, start)}))
+        if reduction.attrs["kind"] == "add" and (counts == counts.flat[0]).all():
           piece = self.range(Dense(int(counts.flat[0])), axis_type=q.attrs["axis_type"])
           at = piece + from_box(ptr[rows], free)
         elif len(held := np.unique(rows)) + 1 < len(ptr):
@@ -1178,16 +1181,8 @@ class _Rangeify:
     present = (counts > 0).reshape(flat.shape)
     hit = from_box(present, free)
     if counts.max(initial=0) <= 1 or kind == "set":
-      chosen = np.where(counts > 0, src[np.maximum(ptr[1:] - 1, 0)] if len(src) else 0, 0).reshape(flat.shape)
-      axes = free
-      if hit.op != RangeOp.CONST:
-        # An absent target can use any valid source index, since the mask discards its value.
-        for axis in range(chosen.ndim):
-          along = chosen.max(axis=axis, keepdims=True, initial=0)
-          if ((along == chosen) | ~present).all():
-            chosen, axes = along.squeeze(axis), free[:axis] + free[axis + 1 :]
-            break
-      return _Pullback(from_box(chosen, axes), lambda v, start: _combine(kind, start, v), hit, free, flat)
+      chosen = (src[np.maximum(ptr[1:] - 1, 0)] if len(src) else np.zeros(len(counts), dtype=np.int64)).reshape(flat.shape)
+      return _Pullback(_source(chosen, present, free), lambda v, start: _combine(kind, start, v), hit, free, flat)
     p = self.range(Compressed(tuple(map(int, ptr))), box_position(free), axis_type=AxisType.REDUCE)
 
     def contribution(value: RangeNode, start: RangeNode | None) -> RangeNode:
@@ -1275,6 +1270,17 @@ class _Rangeify:
       return build(out)
 
     return [(arg, c) for arg, (c, mask) in looked if mask is not never], masked
+
+
+def _source(chosen: np.ndarray, present: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
+  """The source each target reads: ``chosen`` where ``present``, and elsewhere any valid one, since a mask discards its value."""
+  chosen = np.where(present, chosen, 0)
+  if present.any() and not present.all():
+    for axis in range(chosen.ndim):
+      along = chosen.max(axis=axis, keepdims=True)
+      if ((along == chosen) | ~present).all():
+        return from_box(along.squeeze(axis), free[:axis] + free[axis + 1 :])
+  return from_box(chosen, free)
 
 
 def _count_axis(free: tuple[RangeNode, ...], counts: np.ndarray) -> tuple[RangeNode, np.ndarray] | None:
