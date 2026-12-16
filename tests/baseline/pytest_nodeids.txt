@@ -4961,6 +4961,8 @@ tests/passes/range/test_index_map.py::test_diagonal_blocks_compress_without_a_ta
 tests/passes/range/test_index_map.py::test_diagonal_blocks_compress_without_a_table_over_both_axes[True]
 tests/passes/range/test_index_map.py::test_multistage_solver_keeps_index_tables_independent_of_the_horizon
 tests/passes/range/test_index_map.py::test_primalc5_assembly_needs_no_index_table
+tests/passes/range/test_index_map.py::test_scatter_repeating_only_after_its_stages_tables_one_stage[add]
+tests/passes/range/test_index_map.py::test_scatter_repeating_only_after_its_stages_tables_one_stage[max]
 tests/passes/range/test_index_map.py::test_short_scatter_between_two_scans_keeps_its_tables_short[139]
 tests/passes/range/test_index_map.py::test_short_scatter_between_two_scans_keeps_its_tables_short[364]
 tests/passes/range/test_index_map.py::test_short_scatter_between_two_scans_keeps_its_tables_short[724]
