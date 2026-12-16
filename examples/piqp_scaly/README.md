@@ -74,6 +74,8 @@ The solver stores one entry per finite bound, for the bound itself and for its d
 their steps, so a one-sided problem `G x <= h_u` has no vectors for the missing side. The solution
 has PIQP's sizes again, with dual 0 and slack `1e30` where the bound is infinite. The exception is
 an inequality side with no finite bound at all: without `h_l`, `z_l` and `s_l` have shape `(0,)`.
+A row whose `h_u` is infinite too changes that: `setup` gives it the bounds -1 and 1, as PIQP does,
+so both sides have a finite bound and `z_l` and `s_l` have `m` entries.
 
 An update cannot change which bounds are finite:
 

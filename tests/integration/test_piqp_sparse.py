@@ -169,8 +169,9 @@ def assert_same_result(result: dict[str, np.ndarray], ref: Any, rtol: float = 1e
     if actual.size == 0 and name in ("z_l", "z_u", "s_l", "s_u"):
       assert np.all(expected == (0.0 if name.startswith("z") else utils.INF)), name
       continue
-    assert np.array_equal(np.isinf(actual), np.isinf(expected)), name
-    finite = np.isfinite(expected)
+    # PIQP's infinity is 1e30, not inf
+    finite = np.abs(expected) < utils.INF
+    assert np.array_equal(actual[~finite], expected[~finite]), name
     scale = max(1.0, np.abs(expected[finite]).max(initial=0.0))
     np.testing.assert_allclose(actual[finite], expected[finite], rtol=0.0, atol=rtol * scale, err_msg=name)
 
