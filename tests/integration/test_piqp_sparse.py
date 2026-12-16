@@ -160,9 +160,15 @@ def update(previous: Run, problem: Mapping[str, Any], updater: Any = None) -> Ru
 
 
 def assert_same_result(result: dict[str, np.ndarray], ref: Any, rtol: float = 1e-7) -> None:
-  """Every variable as PIQP returns it, infinite slacks included, to ``rtol`` of the largest entry of its kind."""
+  """Every variable as PIQP returns it, infinite slacks included, to ``rtol`` of the largest entry of its kind.
+
+  An inequality side with no finite bound is returned empty, where PIQP returns zero duals and infinite slacks.
+  """
   for name, expected in ref.variables.items():
     actual = result[name]
+    if actual.size == 0 and name in ("z_l", "z_u", "s_l", "s_u"):
+      assert np.all(expected == (0.0 if name.startswith("z") else utils.INF)), name
+      continue
     assert np.array_equal(np.isinf(actual), np.isinf(expected)), name
     finite = np.isfinite(expected)
     scale = max(1.0, np.abs(expected[finite]).max(initial=0.0))

@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import scaly as sc
+from scaly.function.model import as_concrete
+from scaly.ir.expr import callees_of, topo
 from scipy import sparse
 
 from tests.integration.test_piqp_sparse import EXAMPLES, assert_same_result, build_solver, check_functions, piqp_scaly, reference, solve, update
@@ -222,6 +224,19 @@ def _qp_dict(qp):
   return {key: value for key, value in qp._asdict().items() if value is not None}
 
 
+def _one_sided(qp):
+  """``h_l <= G x <= h_u`` as ``[G; -G] x <= [h_u; -h_l]``, without ``h_l``: the standard form of QOCO."""
+  both = {"G": sparse.vstack([qp.G, -qp.G], format="csc"), "h_u": np.concatenate([qp.h_u, -qp.h_l])}
+  return {key: value for key, value in (_qp_dict(qp) | both).items() if key != "h_l"}
+
+
+def _partly_one_sided(qp):
+  """The problem with every third lower bound left infinite."""
+  h_l = qp.h_l.copy()
+  h_l[::3] = -np.inf
+  return _qp_dict(qp) | {"h_l": h_l}
+
+
 PROBLEMS = {
   "chain_mass_2_15": lambda: dict(chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=15).matrices),
   "chain_mass_3_15": lambda: dict(chain_mass.ChainMassScenarioProblem(M=3, Ns=1, N=15).matrices),
@@ -231,9 +246,31 @@ PROBLEMS = {
   "banded_no_equalities": lambda: {k: v for k, v in _qp_dict(banded_qp(40, 3, 0.3, 2, seed=0)).items() if k not in ("A", "b")},
   "oscillating_masses_20": lambda: _qp_dict(oscillating_masses(20)),
   "oscillating_masses_76": lambda: _qp_dict(oscillating_masses(76)),
+  "one_sided_masses": lambda: _one_sided(oscillating_masses(6)),
+  "partly_one_sided_masses": lambda: _partly_one_sided(oscillating_masses(6)),
 }
 # the problems a test runs on, the long horizon only with the slow tests
 _cases = lambda names: [pytest.param(name, marks=pytest.mark.slow) if name == "oscillating_masses_76" else name for name in names]  # noqa: E731
+
+
+@pytest.mark.parametrize("backend", [piqp_scaly.SPARSE, SPARSE_MULTISTAGE], ids=lambda backend: backend.name)
+@pytest.mark.parametrize("name", ["one_sided_masses", "partly_one_sided_masses"])
+def test_inequality_sides_are_sized_by_their_finite_bounds(name, backend):
+  """The main loop carries one entry per finite bound of each side, and a side with none is not an input of ``solve``."""
+  problem = PROBLEMS[name]()
+  solve = as_concrete(build_solver(problem, Settings(), backend).solve)
+  (iteration,) = {callee for node in topo(solve.outputs) for callee in callees_of(node) if callee.name == "iteration"}
+  carried = {key: value.type.shape for key, value in zip(iteration.input_names, iteration.inputs, strict=True)}
+  inputs = {key: value.type.shape for key, value in zip(solve.input_names, solve.inputs, strict=True)}
+  outputs = {key: value.type.shape for key, value in zip(solve.output_names, solve.outputs, strict=True)}
+
+  m = problem["G"].shape[0]
+  for side in ("l", "u"):
+    finite = int(np.isfinite(problem.get(f"h_{side}", np.full(m, np.inf))).sum())
+    assert inputs.get(f"problem__h_{side}") == ((finite,) if finite else None)
+    sizes = {key: shape for key, shape in carried.items() if key.endswith((f"_z_{side}", f"_s_{side}", f"_z_{side}_inv"))}
+    assert set(sizes.values()) == {(finite,)}
+    assert outputs[f"result_z_{side}"] == outputs[f"result_s_{side}"] == ((m,) if finite else (0,))
 
 
 @pytest.mark.solver("piqp")
