@@ -11,7 +11,7 @@ from .kkt import KKT, KKTUpdateOptions
 from .kkt_system import KKTSystem
 from .preconditioner import RuizEquilibration
 from .settings import Settings
-from .utils import INF, all_true, check_input_data, const_bool, to_float
+from .utils import INF, all_true, check_input_data, const_bool, on_rows, to_float
 
 
 def update(
@@ -105,9 +105,9 @@ def update(
     # finite entries setup was given, so that disable_inf_constraints disables the same rows again
     # and the bounds keep the finite entries the generated solve was built for.
     if h_l is None:
-      problem.set_h_l(problem.h_l, problem.h_l_finite)
+      problem.set_h_l(on_rows(problem.h_l, problem.h_l_idx, problem.m), problem.h_l_finite)
     if h_u is None:
-      problem.set_h_u(problem.h_u, problem.h_u_finite)
+      problem.set_h_u(on_rows(problem.h_u, problem.h_u_idx, problem.m), problem.h_u_finite)
     problem.disable_inf_constraints()
 
   if x_l is not None:

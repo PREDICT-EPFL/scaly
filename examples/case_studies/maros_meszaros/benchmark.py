@@ -272,6 +272,8 @@ def residuals(q: dict[str, Any], v: dict[str, np.ndarray]) -> dict[str, float]:
   Gx = G @ x
   violation = [np.abs(A @ x - q["b"]), np.maximum(Gx - h_u, 0), np.maximum(h_l - Gx, 0), np.maximum(x - x_u, 0), np.maximum(x_l - x, 0)]
   primal = max((float(np.max(r, initial=0.0)) for r in violation))
+  # piqp_scaly returns no duals for an inequality side with no finite bound
+  z_l, z_u = (z if z.size else np.zeros(len(h)) for z, h in ((z_l, h_l), (z_u, h_u)))
   z_l, z_u = np.where(finite(h_l), z_l, 0.0), np.where(finite(h_u), z_u, 0.0)
   z_bl, z_bu = np.where(finite(x_l), z_bl, 0.0), np.where(finite(x_u), z_bu, 0.0)
   Px = P @ x

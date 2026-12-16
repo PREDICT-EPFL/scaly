@@ -124,6 +124,20 @@ def set_head(x: sc.Expr, source: sc.Expr, count: int) -> sc.Expr:
   return sc.index_set(x, head, sc.gather(source, head))
 
 
+def at_rows(v: sc.Expr, idx: np.ndarray) -> sc.Expr:
+  """The entries of ``v``, a vector over the rows of ``G``, at the rows ``idx`` of one side's finite bounds."""
+  if len(idx) == v.shape[0]:
+    return v
+  return sc.gather(v, index(idx)) if len(idx) > 0 else zeros(0)
+
+
+def on_rows(v: sc.Expr, idx: np.ndarray, m: int) -> sc.Expr:
+  """One side's vector, entry ``i`` for row ``idx[i]``, as a vector over the ``m`` rows of ``G``, zero on the others."""
+  if len(idx) == m:
+    return v
+  return sc.index_set(zeros(m), index(idx), v) if len(idx) > 0 else zeros(m)
+
+
 def inf_norm(x: sc.Expr) -> sc.Expr:
   """Eigen's ``lpNorm<Infinity>``, zero for an empty vector."""
   return sc.const(0.0) if x.size == 0 else sc.norm_inf(x)
@@ -328,10 +342,3 @@ def set_fields(objects: Any, values: Mapping[str, sc.Expr]) -> None:
   for key, value in values.items():
     member, name = key.split("__")
     setattr(getattr(objects, member), name, value)
-
-
-def ones_at(size: int, idx: np.ndarray) -> sc.Expr:
-  """A vector of ``size`` zeros with ones at ``idx``, both known when the solver is generated: Eigen's ``setZero`` and a loop setting ones."""
-  values = np.zeros(size)
-  values[idx] = 1.0
-  return sc.const(values)
