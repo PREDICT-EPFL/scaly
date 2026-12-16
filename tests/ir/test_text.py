@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import os
 import subprocess
 import sys
@@ -36,20 +37,28 @@ def _two_slices(x):
 
 
 _FUNCTIONS = {
-  "slice_copy": lambda: sc.Function.from_trees(lambda a: a[:, 9:18].block(), (sc.arg("a", (7, 27)),), name="slice_copy"),
-  "bcast_mul": lambda: sc.Function.from_trees(
+  "slice_copy": lambda: sc.Function.build(lambda a: a[:, 9:18].block(), (Annotated[sc.Expr[np.ndarray], (7, 27), "a"],), name="slice_copy"),
+  "bcast_mul": lambda: sc.Function.build(
     lambda a, b: (a * b).block(),
     (
-      sc.arg("a", (7, 9)),
-      sc.arg("b", (7, 1)),
+      Annotated[sc.Expr[np.ndarray], (7, 9), "a"],
+      Annotated[sc.Expr[np.ndarray], (7, 1), "b"],
     ),
     name="bcast_mul",
   ),
-  "gather_scatter_fused": lambda: sc.Function.from_trees(_fused, (sc.arg("v", 12),), name="gather_scatter_fused"),
-  "csr_to_csc": lambda: sc.Function.from_trees(
-    lambda x: (2.0 * x.sin().tanh()).block(), (sc.arg("x", _SPARSE, layout="csr"),), outputs=sc.arg("y", _SPARSE, layout="csc"), name="csr_to_csc"
+  "gather_scatter_fused": lambda: sc.Function.build(_fused, (Annotated[sc.Expr[np.ndarray], 12, "v"],), name="gather_scatter_fused"),
+  "csr_to_csc": lambda: sc.Function.build(
+    lambda x: (2.0 * x.sin().tanh()).block(),
+    (Annotated[sc.AnyTensor, _SPARSE, "x", sc.CSR],),
+    outputs=Annotated[sc.AnyTensor, _SPARSE, "y", sc.CSC],
+    name="csr_to_csc",
   ),
-  "two_slices": lambda: sc.Function.from_trees(_two_slices, (sc.arg("x", 30),), outputs=sc.group(sc.arg("y", 5), sc.arg("z", 5)), name="two_slices"),
+  "two_slices": lambda: sc.Function.build(
+    _two_slices,
+    (Annotated[sc.Expr[np.ndarray], 30, "x"],),
+    outputs=sc.Tup.of(Annotated[sc.Vector5d, "y"], Annotated[sc.Vector5d, "z"]),
+    name="two_slices",
+  ),
 }
 
 
@@ -130,21 +139,21 @@ def test_a_graph_signature_is_its_declared_buffers_in_order() -> None:
 
 
 def test_a_mapped_call_prints_its_vector_width_and_a_reversed_scan_its_direction() -> None:
-  body = sc.Function.from_trees(lambda x: x.sin() * x, (sc.arg("x", 3),), name="stage_body")
-  mapped = sc.Function.from_trees(lambda z: sc.vmap(body, 64)(z).block(), (sc.arg("z", (64, 3)),), name="mapped")
-  step = sc.Function.from_trees(
+  body = sc.Function.build(lambda x: x.sin() * x, (Annotated[sc.Vector3d, "x"],), name="stage_body")
+  mapped = sc.Function.build(lambda z: sc.vmap(body, 64)(z).block(), (Annotated[sc.Expr[np.ndarray], (64, 3), "z"],), name="mapped")
+  step = sc.Function.build(
     lambda c, x: (c * x).sin(),
     (
-      sc.arg("c", 3),
-      sc.arg("x", ()),
+      Annotated[sc.Vector3d, "c"],
+      Annotated[sc.Scalar64, "x"],
     ),
     name="step_body",
   )
-  scan = sc.Function.from_trees(
+  scan = sc.Function.build(
     lambda c0, xs: sc.scan(step, c0, (xs,), length=64, reverse=True)[0],
     (
-      sc.arg("c0", 3),
-      sc.arg("xs", 64),
+      Annotated[sc.Vector3d, "c0"],
+      Annotated[sc.Expr[np.ndarray], 64, "xs"],
     ),
     name="reversed",
   )
@@ -158,19 +167,19 @@ def test_a_mapped_call_prints_its_vector_width_and_a_reversed_scan_its_direction
 
 
 def test_a_carried_loop_body_prints_indented_under_it() -> None:
-  step = sc.Function.from_trees(
+  step = sc.Function.build(
     lambda c, x: (c * x).sin(),
     (
-      sc.arg("c", 3),
-      sc.arg("x", ()),
+      Annotated[sc.Vector3d, "c"],
+      Annotated[sc.Scalar64, "x"],
     ),
     name="step_body",
   )
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda c0, xs: sc.scan(step, c0, (xs,), length=64)[0],
     (
-      sc.arg("c0", 3),
-      sc.arg("xs", 64),
+      Annotated[sc.Vector3d, "c0"],
+      Annotated[sc.Expr[np.ndarray], 64, "xs"],
     ),
     name="carried",
   )

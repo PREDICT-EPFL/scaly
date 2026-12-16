@@ -229,7 +229,7 @@ def test_blocked_sum_has_typed_lanes_and_a_remainder(dtype, isolated_cache):
 
   @sc.function
   def blocked_sum(
-    x: Annotated[sc.AnyTensor, sc.arg("x", sc.TensorType(shape, dtype, pattern=pattern), layout="csr")],
+    x: Annotated[sc.AnyTensor, sc.TensorType(shape, dtype, pattern=pattern), sc.CSR],
   ) -> Annotated[sc.AnyTensor, "y"]:
     return x.sum(axis=1).block()
 
@@ -247,18 +247,18 @@ def test_triangular_row_dots_have_lanes_inside_each_row(isolated_cache):
   n = 18
   rows, cols = np.tril_indices(n, -1)
   pattern = CanonicalPattern((n, n), tuple(rows.tolist()), tuple(cols.tolist()))
-  triangle = sc.arg("T", sc.TensorType(pattern.shape, pattern=pattern), layout="csr")
+  triangle = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "T", sc.CSR]
 
   def row_dots_body(T, x):
     return (T.T @ x).block()
 
-  row_dots = sc.Function.from_trees(
+  row_dots = sc.Function.build(
     row_dots_body,
     (
       triangle,
-      sc.arg("x", n),
+      Annotated[sc.Expr[np.ndarray], n, "x"],
     ),
-    outputs=sc.arg("y"),
+    outputs=Annotated[sc.AnyTensor, "y"],
     name="row_dots",
   )
 
@@ -284,7 +284,7 @@ def test_loaded_extrema_have_lanes_and_propagate_nan(kind, isolated_cache, monke
   dtype = sc.dtypes.float32
 
   @sc.function
-  def extrema(x: Annotated[sc.AnyTensor, sc.arg("x", sc.TensorType(shape, dtype, pattern=pattern), layout="csr")]) -> Annotated[sc.AnyTensor, "y"]:
+  def extrema(x: Annotated[sc.AnyTensor, sc.TensorType(shape, dtype, pattern=pattern), sc.CSR]) -> Annotated[sc.AnyTensor, "y"]:
     return getattr(x, kind)(axis=1).block()
 
   sign = 1 if kind == "max" else -1
@@ -691,7 +691,7 @@ def test_loaded_bound_carried_loop_does_not_split():
 
   # Halving the carry each step keeps the scan a carried loop: it is not a sum Range IR promotes to a reduction.
   @sc.function
-  def step(c: Annotated[sc.AnyTensor, sc.arg("c")], x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.AnyTensor, "cn"]:
+  def step(c: sc.AnyTensor, x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "cn"]:
     return 0.5 * c + x
 
   @sc.function
@@ -700,7 +700,7 @@ def test_loaded_bound_carried_loop_does_not_split():
 
   @sc.function
   def loaded_contract(
-    x: Annotated[sc.AnyTensor, sc.arg("x", TensorType(pattern.shape, pattern=pattern), layout="csr")],
+    x: Annotated[sc.AnyTensor, TensorType(pattern.shape, pattern=pattern), sc.CSR],
   ) -> Annotated[sc.VectorXd, 9, "out"]:
     return sc.vmap(row, 9)(sc.to_dense(x), sc.const(lengths))
 

@@ -188,12 +188,12 @@ def test_rejects_cross_stage_lagrangian_hessian(backend: str, source: str) -> No
 
 @pytest.mark.parametrize("position", ["first", "last"])
 def test_rejects_shared_final_time_with_builder_guidance(position: str) -> None:
-  time_arg, state_arg = sc.arg("time", ()), sc.arg("z", 8)
+  time_arg, state_arg = ((), "time"), ((8,), "z")
   first, last = (time_arg, state_arg) if position == "first" else (state_arg, time_arg)
 
   @sc.problem
   def free_time(
-    variables: sc.Tup[Annotated[sc.Expr[np.ndarray], first], Annotated[sc.Expr[np.ndarray], last]],
+    variables: sc.Tup[Annotated[sc.Expr[np.ndarray], first[0], first[1]], Annotated[sc.Expr[np.ndarray], last[0], last[1]]],
   ) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
     time, z = variables if position == "first" else variables[::-1]
     return sc.ProblemSpec(

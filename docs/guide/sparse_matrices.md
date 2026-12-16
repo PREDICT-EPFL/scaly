@@ -87,7 +87,7 @@ compressed sparse row (CSR) order:
 @sc.function
 def scale(
     A: Annotated[sc.AnyTensor, A_type],
-) -> Annotated[sc.AnyTensor, sc.arg("B", A_type, layout="csr")]:
+) -> Annotated[sc.AnyTensor, A_type, "B", sc.CSR]:
     return 2.0 * A
 
 B_value = scale(A_value)
@@ -95,7 +95,7 @@ print(type(B_value).__name__)  # csr_array
 print(B_value.data)            # [ 8. -2. -2.  8. -2. -2.  8.]
 ```
 
-Use an `sc.arg` leaf as annotation metadata to set the external layout.
+Set the external layout with `sc.CSR`, `sc.CSC` or `sc.Layout(triplets)`.
 When Scaly infers a sparse output pattern, it defaults to compressed sparse
 column (CSC) order. A batched result comes back as an N-dimensional
 `coo_array`. Each call returns a new array of values and shares read-only
@@ -109,11 +109,11 @@ The layout of a sparse input or output is the order of its stored values in a
 buffer. It applies to a vector of values passed from Python, to the buffers of
 the generated C and to the tables its header publishes. There are three:
 
-| `layout=` | Value order |
+| Annotation metadata | Value order |
 | --- | --- |
-| `"csc"`, the default | Column by column, as in a SciPy `csc_array` |
-| `"csr"` | Row by row, as in a SciPy `csr_array` |
-| a `SparsityPattern` | The order of its coordinates, for a solver that reads triplets in its own order |
+| `sc.CSC`, the default | Column by column, as in a SciPy `csc_array` |
+| `sc.CSR` | Row by row, as in a SciPy `csr_array` |
+| `sc.Layout(pattern)` | The order of its coordinates, for a solver that reads triplets in its own order |
 
 The layout belongs to the input or output, not to the pattern, so two inputs with
 one pattern can use different layouts. A coordinate layout lists the pattern's
@@ -124,8 +124,8 @@ triplets = sc.SparsityPattern((3, 3), rows=(2, 1, 0, 1, 2, 0, 1), cols=(2, 1, 0,
 
 @sc.function
 def scale_triplets(
-    A: Annotated[sc.AnyTensor, sc.arg("A", A_type, layout=triplets)],
-) -> Annotated[sc.AnyTensor, sc.arg("B", A_type, layout=triplets)]:
+    A: Annotated[sc.AnyTensor, A_type, "A", sc.Layout(triplets)],
+) -> Annotated[sc.AnyTensor, A_type, "B", sc.Layout(triplets)]:
     return 2.0 * A
 
 B_value = scale_triplets(np.arange(1.0, 8.0))
@@ -141,13 +141,14 @@ always in row-major order. Scaly reorders them at the function boundary.
 ## Leaving the pattern open
 
 `sc.AnyTensor` takes the shape, dtype, and stored pattern from the call.
-The function below fixes the shape and dtype with a `TensorType` and leaves
-the pattern to the call. Each distinct pattern gets its own instance.
+A shape alone fixes the dimensions and leaves the dtype and pattern open.
+A `TensorType` supplied with `sc.AnyTensor` fixes all three, including dense
+storage when the pattern is absent. Each distinct binding gets its own instance.
 
 ```python
 @sc.function
 def apply_any(
-    A: Annotated[sc.AnyTensor, sc.TensorType((3, 3))],
+    A: Annotated[sc.AnyTensor, (3, 3)],
     x: sc.Vector3d,
 ) -> Annotated[sc.DenseTensor, "y"]:
     return A @ x
@@ -159,7 +160,7 @@ print(apply_any(sparse.csr_array(np.eye(3)), x_value))  # [1. 2. 3.]
 A SciPy array binds its own pattern. A dense array binds an instance without a
 stored pattern. A vector of stored values carries no coordinates, so it cannot
 bind an open pattern. Use `sc.AnyTensor` by itself to leave the shape open too.
-An open pattern takes the layout `"csc"` or `"csr"`, since a coordinate layout
+An open pattern takes the layout `sc.CSC` or `sc.CSR`, since a coordinate layout
 names its coordinates. Before export, bind the pattern with a type:
 `apply_any.instantiate((A_type, (3,)))`.
 
@@ -337,7 +338,7 @@ pattern and layout. For \(f(A, x) = x^\top A x\),
 ```python
 @sc.function
 def quadratic(
-    A: Annotated[sc.AnyTensor, sc.arg("A", A_type, layout="csr")],
+    A: Annotated[sc.AnyTensor, A_type, "A", sc.CSR],
     x: sc.Vector3d,
 ) -> Annotated[sc.DenseTensor, "f"]:
     return x @ (A @ x)

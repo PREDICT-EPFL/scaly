@@ -35,7 +35,11 @@ def pair_library(**changes):
 
 def pair(library=None):
   return sc.extern(
-    library or pair_library(), "scaly_ext_pair", inputs=(sc.arg("x", 3),), outputs=sc.group(sc.arg("squared", 3), sc.arg("total", ())), workspace=3
+    library or pair_library(),
+    "scaly_ext_pair",
+    inputs=(Annotated[sc.Vector3d, "x"],),
+    outputs=sc.Tup.of(Annotated[sc.Vector3d, "squared"], Annotated[sc.Scalar64, "total"]),
+    workspace=3,
   )
 
 
@@ -88,7 +92,7 @@ def test_named_system_math_library_is_resolved_and_linked():
     link=("m",),
     versions={"m": "system"},
   )
-  sine = sc.extern(library, "scaly_ext_sine", inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
+  sine = sc.extern(library, "scaly_ext_sine", inputs=(Annotated[sc.Scalar64, "x"],), outputs=Annotated[sc.Scalar64, "y"])
   np.testing.assert_allclose(sine(np.array(0.7)), np.sin(0.7))
 
 
@@ -151,7 +155,9 @@ def test_wrapper_custom_derivative_matches_finite_differences():
   eps = 1e-6
   finite = np.column_stack([(ruled(value + eps * d) - ruled(value - eps * d)) / (2 * eps) for d in np.eye(3)])
   np.testing.assert_allclose(sc.jacobian(ruled)(value), finite, atol=1e-8)
-  np.testing.assert_allclose(sc.gradient(sc.Function.from_trees(lambda x: ruled(x).sum(), (sc.arg("x", 3),)))(value), finite.sum(axis=0), atol=1e-8)
+  np.testing.assert_allclose(
+    sc.gradient(sc.Function.build(lambda x: ruled(x).sum(), (Annotated[sc.Vector3d, "x"],)))(value), finite.sum(axis=0), atol=1e-8
+  )
 
 
 def test_aot_exports_library_source_headers_and_build_manifest(tmp_path):
@@ -178,10 +184,12 @@ def test_extern_sparse_leaves_keep_their_declared_storage_order():
     "sparse",
     sources={"sparse.c": "void sparse_scale(const double* x, double* y, double* w) { (void)w; for(int i=0;i<3;++i) y[i] = (i+1)*x[i]; }"},
   )
-  scale = sc.extern(library, "sparse_scale", inputs=(sc.arg("x", type_, layout="csc"),), outputs=sc.arg("y", type_, layout="csc"))
+  scale = sc.extern(
+    library, "sparse_scale", inputs=(Annotated[sc.AnyTensor, type_, "x", sc.CSC],), outputs=Annotated[sc.AnyTensor, type_, "y", sc.CSC]
+  )
 
   @sc.function
-  def wrapped(x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csr")]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csr")]:
+  def wrapped(x: Annotated[sc.AnyTensor, type_, sc.CSR]) -> Annotated[sc.AnyTensor, type_, "y", sc.CSR]:
     return scale(x)
 
   value = sparse.coo_array(([2.0, 3.0, 5.0], (pattern.rows, pattern.cols)), shape=pattern.shape)
@@ -194,13 +202,13 @@ def test_extern_sparse_leaves_keep_their_declared_storage_order():
 def test_extern_rejects_invalid_declarations(declaration):
   with pytest.raises((ValueError, TypeError)):
     if declaration == "input_hole":
-      sc.extern(pair_library(), "foo", inputs=(sc.arg("x"),), outputs=sc.arg("y", 3))
+      sc.extern(pair_library(), "foo", inputs=(Annotated[sc.Expr[np.ndarray], "x"],), outputs=Annotated[sc.Vector3d, "y"])
     elif declaration == "output_hole":
-      sc.extern(pair_library(), "foo", inputs=(sc.arg("x", 3),), outputs=sc.arg("y"))
+      sc.extern(pair_library(), "foo", inputs=(Annotated[sc.Vector3d, "x"],), outputs=Annotated[sc.AnyTensor, "y"])
     elif declaration == "workspace":
-      sc.extern(pair_library(), "foo", inputs=(sc.arg("x", 3),), outputs=sc.arg("y", 3), workspace=-1)
+      sc.extern(pair_library(), "foo", inputs=(Annotated[sc.Vector3d, "x"],), outputs=Annotated[sc.Vector3d, "y"], workspace=-1)
     elif declaration == "symbol":
-      sc.extern(pair_library(), "bad name", inputs=(sc.arg("x", 3),), outputs=sc.arg("y", 3))
+      sc.extern(pair_library(), "bad name", inputs=(Annotated[sc.Vector3d, "x"],), outputs=Annotated[sc.Vector3d, "y"])
     elif declaration == "link":
       pair_library(link=("-lm",))
     else:
@@ -237,7 +245,7 @@ def test_inactive_external_derivatives_and_zero_input_call():
     sc.CLibrary("constant", sources={"constant.c": "void external_constant(double* y, double* w) { (void)w; y[0]=2; }"}),
     "external_constant",
     inputs=(),
-    outputs=sc.arg("y", ()),
+    outputs=Annotated[sc.Scalar64, "y"],
   )
   np.testing.assert_allclose(constant(), 2)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 from typing import Annotated
 import argparse
 import io
@@ -40,14 +41,14 @@ def paper_chain(masses):
     return SPRING * (1.0 - LENGTH / norm) * d
 
   @sc.function
-  def ode(x: Annotated[sc.AnyTensor, sc.arg('x', nx)], u: sc.Vector3d):
+  def ode(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     positions = sc.concat([sc.const(np.zeros(3)), x[:position_size]])
     forces = sc.vmap(link, masses + 1)(sc.window(positions, 0, 3), sc.window(positions, 3, 3)).ravel()
     gravity = sc.const(np.tile([0.0, -GRAVITY * MASS, 0.0], masses))
     return sc.concat([x[position_size:], u, (1.0 / MASS) * (forces[3:] - forces[: 3 * masses] + gravity)])
 
   @sc.function
-  def step(x: Annotated[sc.AnyTensor, sc.arg('x', nx)], u: sc.Vector3d):
+  def step(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     dt = 2.0 / N
     k1 = ode(x, u)
     k2 = ode(x + 0.5 * dt * k1, u)
@@ -56,7 +57,7 @@ def paper_chain(masses):
     return x + (dt / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
 
   @sc.function
-  def cost(x: Annotated[sc.AnyTensor, sc.arg('x', nx)], u: sc.Vector3d):
+  def cost(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     end_error = x[3 * masses : position_size] - sc.const(np.array([1.0, 0.0, 0.0]))
     return 25.0 * sc.sumsqr(end_error) + sc.sumsqr(x[position_size:]) + 0.01 * sc.sumsqr(u)
 

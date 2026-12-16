@@ -41,7 +41,7 @@ def test_triangular_solve_matches_scipy(lower, trans, unit, rhs) -> None:
   t, b = _triangular(rng), rng.normal(size=rhs)
 
   @sc.function
-  def solve(T: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.AnyTensor, sc.arg("b", rhs)]):
+  def solve(T: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.Expr[np.ndarray], rhs]):
     return linalg.solve_triangular(T, b, lower=lower, trans=trans, unit_diagonal=unit)
 
   expected = scipy.linalg.solve_triangular(t, b, lower=lower, trans=1 if trans else 0, unit_diagonal=unit)
@@ -52,7 +52,7 @@ def test_cholesky_matches_numpy_and_reads_the_lower_triangle() -> None:
   a = _spd(np.random.default_rng(1))
 
   @sc.function
-  def factor(A: Annotated[sc.MatrixXd, (N, N)]) -> sc.Tup[Annotated[sc.MatrixXd, (N, N), "L"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
+  def factor(A: Annotated[sc.MatrixXd, (N, N)]) -> sc.Tup[Annotated[sc.MatrixXd, (N, N), "L"], Annotated[sc.Expr[np.ndarray], STATUS, "status"]]:
     return sc.tup(*linalg.cholesky(A))
 
   factor_l, status = factor(a)
@@ -77,7 +77,7 @@ def test_cholesky_reports_the_first_unusable_pivot(a, status) -> None:
   n = a.shape[0]
 
   @sc.function
-  def factor(A: Annotated[sc.MatrixXd, (n, n)]) -> sc.Tup[Annotated[sc.MatrixXd, (n, n), "L"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
+  def factor(A: Annotated[sc.MatrixXd, (n, n)]) -> sc.Tup[Annotated[sc.MatrixXd, (n, n), "L"], Annotated[sc.Expr[np.ndarray], STATUS, "status"]]:
     return sc.tup(*linalg.cholesky(A))
 
   factor_l, got = factor(a)
@@ -139,39 +139,39 @@ def _cost(x: sc.Expr) -> sc.Expr:
 
 
 def test_cholesky_derivatives_match_the_unrolled_reference() -> None:
-  outputs = sc.group(sc.arg("L", (N, N)), sc.arg("c", ()))
+  outputs = sc.Tup.of(Annotated[sc.Expr[np.ndarray], (N, N), "L"], Annotated[sc.Scalar64, "c"])
 
   def factor_body(p):
     low = linalg.cholesky(p.reshape((N, N)))[0]
     return low, _cost(low.reshape((N * N,)))
 
-  factor = sc.Function.from_trees(factor_body, (sc.arg("p", N * N),), outputs=outputs, name="factor")
+  factor = sc.Function.build(factor_body, (Annotated[sc.Expr[np.ndarray], N * N, "p"],), outputs=outputs, name="factor")
 
   def reference_body(p):
     low = sc.stack([sc.stack([sc.const(v) if isinstance(v, float) else v for v in row]) for row in _unrolled_cholesky(p.reshape((N, N)))])
     return low, _cost(low.reshape((N * N,)))
 
-  reference = sc.Function.from_trees(reference_body, (sc.arg("p", N * N),), outputs=outputs, name="reference")
+  reference = sc.Function.build(reference_body, (Annotated[sc.Expr[np.ndarray], N * N, "p"],), outputs=outputs, name="reference")
 
   _check_derivatives(factor, reference, _spd(np.random.default_rng(3)).reshape(-1), "L")
 
 
 @pytest.mark.parametrize(("lower", "trans", "unit"), [(True, False, False), (False, True, True)])
 def test_triangular_solve_derivatives_match_the_unrolled_reference(lower, trans, unit) -> None:
-  outputs = sc.group(sc.arg("x", N), sc.arg("c", ()))
+  outputs = sc.Tup.of(Annotated[sc.Expr[np.ndarray], N, "x"], Annotated[sc.Scalar64, "c"])
   size = N * N + N
 
   def solve_body(p):
     x = linalg.solve_triangular(p[: N * N].reshape((N, N)), p[N * N :], lower=lower, trans=trans, unit_diagonal=unit)
     return x, _cost(x)
 
-  solve = sc.Function.from_trees(solve_body, (sc.arg("p", size),), outputs=outputs, name="solve")
+  solve = sc.Function.build(solve_body, (Annotated[sc.Expr[np.ndarray], size, "p"],), outputs=outputs, name="solve")
 
   def reference_body(p):
     x = _unrolled_substitution(p[: N * N].reshape((N, N)), p[N * N :], lower, trans, unit)
     return x, _cost(x)
 
-  reference = sc.Function.from_trees(reference_body, (sc.arg("p", size),), outputs=outputs, name="reference")
+  reference = sc.Function.build(reference_body, (Annotated[sc.Expr[np.ndarray], size, "p"],), outputs=outputs, name="reference")
 
   rng = np.random.default_rng(4)
   _check_derivatives(solve, reference, np.concatenate([_triangular(rng).reshape(-1), rng.normal(size=N)]), "x")

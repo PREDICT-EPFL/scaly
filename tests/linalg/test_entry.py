@@ -30,7 +30,7 @@ def test_solve_and_its_gradient_over_a_stage_axis() -> None:
   def solve(
     K: Annotated[sc.DenseTensor, sc.TensorType((3, N, N))], b: Annotated[sc.DenseTensor, sc.TensorType((3, N, 2))]
   ) -> sc.Tup[
-    Annotated[sc.DenseTensor, sc.TensorType((3, N, 2)), "x"], Annotated[sc.AnyTensor, sc.arg("status", status_type)], Annotated[sc.Scalar64, "c"]
+    Annotated[sc.DenseTensor, sc.TensorType((3, N, 2)), "x"], Annotated[sc.Expr[np.ndarray], status_type, "status"], Annotated[sc.Scalar64, "c"]
   ]:
     x, status = linalg.solve(K, b, assume="pos")
     return sc.tup(x, status, 0.5 * sc.sumsqr(x))
@@ -47,21 +47,21 @@ def test_solve_and_its_gradient_over_a_stage_axis() -> None:
 
 def test_solve_derivatives_match_the_unrolled_reference() -> None:
   """The matrix and the right-hand side are both active, packed in one input."""
-  outputs = sc.group(sc.arg("x", N), sc.arg("c", ()))
+  outputs = sc.Tup.of(Annotated[sc.Expr[np.ndarray], N, "x"], Annotated[sc.Scalar64, "c"])
   size = N * N + N
 
   def solve_body(p):
     x = linalg.solve(p[: N * N].reshape((N, N)), p[N * N :], assume="pos")[0]
     return x, _cost(x)
 
-  solve = sc.Function.from_trees(solve_body, (sc.arg("p", size),), outputs=outputs, name="solve")
+  solve = sc.Function.build(solve_body, (Annotated[sc.Expr[np.ndarray], size, "p"],), outputs=outputs, name="solve")
 
   def reference_body(p):
     low = sc.stack([sc.stack([sc.const(v) if isinstance(v, float) else v for v in row]) for row in _unrolled_cholesky(p[: N * N].reshape((N, N)))])
     x = _unrolled_substitution(low, _unrolled_substitution(low, p[N * N :], True, False, False), True, True, False)
     return x, _cost(x)
 
-  reference = sc.Function.from_trees(reference_body, (sc.arg("p", size),), outputs=outputs, name="reference")
+  reference = sc.Function.build(reference_body, (Annotated[sc.Expr[np.ndarray], size, "p"],), outputs=outputs, name="reference")
 
   rng = np.random.default_rng(6)
   _check_derivatives(solve, reference, np.concatenate([_spd(rng).reshape(-1), rng.normal(size=N)]), "x")

@@ -49,6 +49,7 @@ interfaces for inspecting or extending the compiler.
 
 ::: scaly.function.model.Function
     options:
+      show_overloads: false
       show_source: false
       filters:
         - "!^_"

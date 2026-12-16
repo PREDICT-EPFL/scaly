@@ -30,15 +30,13 @@ def test_layout_copies_move_into_the_expanded_callee_they_feed(layout: str) -> N
   a, a_type = _tridiagonal()
 
   @sc.function("inner")
-  def inner(
-    A: Annotated[sc.AnyTensor, sc.arg("A", a_type)], x: sc.Vector3d
-  ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, sc.arg("B", a_type)]]:
+  def inner(A: Annotated[sc.AnyTensor, a_type], x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, a_type, "B"]]:
     return sc.tup(A @ x, 2.0 * A)
 
   @sc.function("outer")
   def outer(
-    A: Annotated[sc.AnyTensor, sc.arg("A", a_type, layout=layout)], x: sc.Vector3d
-  ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, sc.arg("B", a_type, layout=layout)]]:
+    A: Annotated[sc.AnyTensor, a_type, sc.Layout(layout)], x: sc.Vector3d
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, a_type, "B", sc.Layout(layout)]]:
     return sc.tup(*inner(A, x))
 
   # The entry reads and writes the declared layout straight from the callee: no copy loop, index
@@ -61,11 +59,11 @@ def test_two_calls_share_the_same_layout_input() -> None:
   a, a_type = _tridiagonal()
 
   @sc.function("inner")
-  def inner(A: Annotated[sc.AnyTensor, sc.arg("A", a_type)], x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
+  def inner(A: Annotated[sc.AnyTensor, a_type], x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return A @ x
 
   @sc.function("outer")
-  def outer(A: Annotated[sc.AnyTensor, sc.arg("A", a_type)], x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
+  def outer(A: Annotated[sc.AnyTensor, a_type], x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return inner(A, x) + inner(A, 2.0 * x)
 
   root = main_proc(lower_function(outer))

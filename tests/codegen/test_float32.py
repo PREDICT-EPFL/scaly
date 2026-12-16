@@ -186,7 +186,7 @@ def test_program_math_folding_matches_numpy_float32(op):
 )
 def test_adjacent_int64_constants_compare_exactly_through_float64_entry(value, mode):
   @sc.function
-  def fn(x: Annotated[sc.AnyTensor, sc.arg("x", np.shape(value))]) -> Annotated[sc.AnyTensor, "out"]:
+  def fn(x: Annotated[sc.Expr[np.ndarray], np.shape(value)]) -> Annotated[sc.AnyTensor, "out"]:
     return (np.int64(2**53) < x.cast(sc.dtypes.int64) + value).cast(sc.dtypes.float64).with_lowering(mode)
 
   data = np.zeros(np.shape(value))
@@ -461,7 +461,12 @@ def test_axis_reductions_keep_the_value_dtype(dtype, kind, mode, form):
       result.append(sc.cast(reduced, "float64").with_lowering("scalar" if mode == "scalar" else "block"))
     return tuple(result)
 
-  fn = sc.Function.from_trees(fn_body, (sc.arg("x", mask.shape),), outputs=sc.group(*(sc.arg(f"out{i}") for i in range(len(axes)))), name="fn")
+  fn = sc.Function.build(
+    fn_body,
+    (Annotated[sc.Expr[np.ndarray], mask.shape, "x"],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"out{i}"] for i in range(len(axes)))),
+    name="fn",
+  )
 
   for actual, ref in zip(fn(np.zeros(mask.shape)), expected, strict=True):
     if dtype == "float32":

@@ -142,7 +142,7 @@ def test_a_fixed_dense_body_keeps_its_loop_above_the_budget() -> None:
 
 def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache) -> None:
   @sc.function
-  def step(c: Annotated[sc.AnyTensor, sc.arg("c")]):
+  def step(c: sc.AnyTensor):
     return c * 1.01
 
   @sc.function
@@ -158,11 +158,11 @@ def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache) -> None:
 
 def test_a_static_loop_keeps_effects_in_unread_arguments(capfd, isolated_cache) -> None:
   @sc.function
-  def step(carry: Annotated[sc.AnyTensor, sc.arg("carry")], unused: Annotated[sc.AnyTensor, sc.arg("unused")]):
+  def step(carry: sc.Expr[np.ndarray], unused: sc.Expr[np.ndarray]):
     return carry * 2
 
   @sc.function
-  def run(carry: Annotated[sc.AnyTensor, sc.arg("carry")], p: Annotated[sc.AnyTensor, sc.arg("p")]):
+  def run(carry: sc.Expr[np.ndarray], p: sc.Expr[np.ndarray]):
     return sc.scan(step, carry, (sc.broadcast(sc.print("LAZY_EFFECT {}", p)),), length=2)[0]
 
   assert run(np.array(3.0), np.array(17.0)) == 12.0
@@ -174,7 +174,7 @@ def test_a_flattened_loop_input_keeps_its_producers_axes() -> None:
 
   @sc.function
   def step(
-    carry: Annotated[sc.AnyTensor, sc.arg("carry")],
+    carry: sc.Expr[np.ndarray],
     step: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)],
     entries: Annotated[sc.VectorXd, size * size],
   ):
@@ -309,18 +309,18 @@ def test_a_stage_that_runs_out_of_budget_stays_rolled(tmp_path, monkeypatch, cal
     d = c[::-1] * c + b
     return d[::-1] * d + c
 
-  mapped = sc.Function.from_trees(
-    lambda x, y: stage(x, y, sc.Function.from_trees(inner, (sc.arg("a", 8),))),
+  mapped = sc.Function.build(
+    lambda x, y: stage(x, y, sc.Function.build(inner, (Annotated[sc.Expr[np.ndarray], 8, "a"],))),
     (
-      sc.arg("x", 8),
-      sc.arg("y", 8),
+      Annotated[sc.Expr[np.ndarray], 8, "x"],
+      Annotated[sc.Expr[np.ndarray], 8, "y"],
     ),
   )
-  kernel = sc.Function.from_trees(
+  kernel = sc.Function.build(
     lambda x, y: sc.vmap(mapped, 4)(x, y).block(),
     (
-      sc.arg("x", (4, 8)),
-      sc.arg("y", (4, 8)),
+      Annotated[sc.Expr[np.ndarray], (4, 8), "x"],
+      Annotated[sc.Expr[np.ndarray], (4, 8), "y"],
     ),
   )
   x, y = np.random.default_rng(0).uniform(-1.0, 1.0, size=(2, 4, 8))

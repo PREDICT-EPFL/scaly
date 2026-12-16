@@ -10,6 +10,7 @@ global that a function rebinds.
 
 from __future__ import annotations
 
+import numpy as np
 from typing import Annotated
 import ast
 import json
@@ -32,7 +33,7 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "scaly"
 def _mapped_stage() -> ConcreteFunction:
   @sc.function
   def stage(
-    inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("x")], Annotated[sc.Scalar64, "p"]],
+    inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], "x"], Annotated[sc.Scalar64, "p"]],
   ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], sc.Tup[Annotated[sc.Scalar64, "cost"]]]:
     x, p = inputs
     return sc.tup(x * p, sc.tup((x * x).sum()))

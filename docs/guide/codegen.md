@@ -81,7 +81,7 @@ Each struct holds one contiguous buffer of an input's or output's values,
 `double` for the default `float64`. Arrays use
 row-major order by default, as in a contiguous NumPy array, and a scalar occupies one
 entry. A leaf declared with
-`Annotated[sc.DenseTensor, sc.arg("A", (2, 3), layout="column-major")]` stores
+`Annotated[sc.MatrixXd, (2, 3), sc.ColumnMajor]` stores
 each matrix by column. For shape `(4, 2, 3)`, the four two-by-three matrices
 follow one another, with each matrix stored by column.
 The C header marks such a leaf with `<function>_<leaf>_COLUMN_MAJOR 1`.
@@ -408,7 +408,7 @@ static const int measurements_jac_spjac_y_x_csc_row_ind[5] = {0, 2, 1, 0, 2};
 The prefix combines the function name and derivative output name. For input
 `[2, 3, 4]`, the value array is `[4, 1, 1, 2, 1]`: column 0 holds
 \(J_{00}=4\) and \(J_{20}=1\), column 1 holds \(J_{11}=1\), and column 2 holds
-\(J_{02}=2\) and \(J_{22}=1\). With `layout="csr"` the header publishes
+\(J_{02}=2\) and \(J_{22}=1\). With `sc.CSR` the header publishes
 `csr_row_ptr` and `csr_col_ind` and the values come row by row, and with a
 coordinate layout it publishes `rows` and `cols` in the declared order. These
 are the tables of any [sparse output](sparse_matrices.md#generated-c).
@@ -539,7 +539,7 @@ void external_square(const double* x, double* y, double* w) {
 """})
 square = sc.extern(
     library, "external_square",
-    inputs=(sc.arg("x", 3),), outputs=sc.arg("y", 3),
+    inputs=(Annotated[sc.Vector3d, "x"],), outputs=Annotated[sc.Vector3d, "y"],
 )
 
 @sc.function

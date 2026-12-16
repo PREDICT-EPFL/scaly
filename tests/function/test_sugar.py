@@ -13,12 +13,12 @@ from scaly.ir.expr import invocation_key, is_map, topo
 from scaly.codegen import render_c_source
 
 
-def test_mapped_template_keeps_parameter_and_nested_output_trees() -> None:
+def test_mapped_template_keeps_parameter_and_nested_output_specs() -> None:
   traces = []
 
   @sc.function
   def stage(
-    inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("x")], Annotated[sc.Scalar64, "p"]],
+    inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], "x"], Annotated[sc.Scalar64, "p"]],
   ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], sc.Tup[Annotated[sc.Scalar64, "cost"]]]:
     x, p = inputs
     traces.append(x.shape)
@@ -66,7 +66,7 @@ def test_a_scan_without_carries_uses_the_map_derivatives(length: int) -> None:
     for derivative in (sc.jacobian, sc.sparse_jacobian):
       actual, expected = derivative(scanned, output, "x")(x), derivative(unrolled, output, "x")(x)
       np.testing.assert_allclose(sparse.coo_array(actual).toarray(), sparse.coo_array(expected).toarray())
-  loss = sc.Function.from_trees(lambda x: scanned(x)[1].sum(), (sc.arg("x", (length, 2)),), outputs=sc.arg("loss", ()))
+  loss = sc.Function.build(lambda x: scanned(x)[1].sum(), (Annotated[sc.Expr[np.ndarray], (length, 2), "x"],), outputs=Annotated[sc.Scalar64, "loss"])
   np.testing.assert_allclose(sc.hessian(loss)(x), np.diag(6 * x.reshape(-1)))
 
 
@@ -80,10 +80,18 @@ def test_affine_views_equal_explicit_ir_windows_and_emit_identical_c() -> None:
   viewed = sc.vmap(stage, 4)(Z[:, :2], Z[:, 2]).ravel()
   explicit = _mapped_call(stage, 4, [(z, 0, 3), (z, 2, 3)])
   assert viewed.args[0].args[0] is explicit  # output reshapes retain the original LOOP node
-  left = sc.Function.from_trees(
-    lambda x: sc.vmap(stage, 4)(x.reshape((4, 3))[:, :2], x.reshape((4, 3))[:, 2]).ravel(), (sc.arg("z", 12),), outputs=sc.arg("y", 8), name="views"
+  left = sc.Function.build(
+    lambda x: sc.vmap(stage, 4)(x.reshape((4, 3))[:, :2], x.reshape((4, 3))[:, 2]).ravel(),
+    (Annotated[sc.Expr[np.ndarray], 12, "z"],),
+    outputs=Annotated[sc.Expr[np.ndarray], 8, "y"],
+    name="views",
   )
-  right = sc.Function.from_trees(lambda x: _mapped_call(stage, 4, [(x, 0, 3), (x, 2, 3)]), (sc.arg("z", 12),), outputs=sc.arg("y", 8), name="views")
+  right = sc.Function.build(
+    lambda x: _mapped_call(stage, 4, [(x, 0, 3), (x, 2, 3)]),
+    (Annotated[sc.Expr[np.ndarray], 12, "z"],),
+    outputs=Annotated[sc.Expr[np.ndarray], 8, "y"],
+    name="views",
+  )
   assert render_c_source(left) == render_c_source(right)
 
 
@@ -146,7 +154,7 @@ def test_a_no_carry_loop_with_step_control_keeps_its_loop_rules(kind: str) -> No
 @pytest.mark.parametrize("kind", ["transpose", "negative", "gapped", "nested_slice"])
 def test_views_and_their_derivatives_match_numpy(kind: str) -> None:
   @sc.function
-  def square(x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.AnyTensor, "y"]:
+  def square(x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
   def view(x):
@@ -172,7 +180,7 @@ def test_views_and_their_derivatives_match_numpy(kind: str) -> None:
   jac[np.arange(indices.size), indices] = 2.0 * expected
   np.testing.assert_array_equal(sc.jacobian(mapped)(x), jac)
   np.testing.assert_array_equal(
-    sc.hessian(sc.Function.from_trees(lambda z: mapped(z).sum(), (sc.arg("x", 6),), outputs=sc.arg("f", ())))(x),
+    sc.hessian(sc.Function.build(lambda z: mapped(z).sum(), (Annotated[sc.Expr[np.ndarray], 6, "x"],), outputs=Annotated[sc.Scalar64, "f"]))(x),
     np.diag(np.bincount(indices, minlength=6) * 2.0),
   )
 

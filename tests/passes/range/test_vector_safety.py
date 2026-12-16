@@ -70,7 +70,7 @@ def test_runtime_index_reverse_keeps_inlined_casts_scalar(tmp_path):
   from scaly.function.concrete import ConcreteFunction
 
   @sc.function
-  def step(carry: sc.Vector4d, pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], scale: Annotated[sc.AnyTensor, sc.arg("scale")]):
+  def step(carry: sc.Vector4d, pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], scale: sc.Expr[np.ndarray]):
     return sc.scatter(carry, pivot, sc.gather(carry, pivot) * scale, combine="set")
 
   initial, pivot, scale = sc.sym("initial", 4), sc.sym("pivot"), sc.sym("scale")

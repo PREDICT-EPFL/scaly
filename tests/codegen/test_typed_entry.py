@@ -8,8 +8,7 @@ import re
 import subprocess
 from typing import Any
 
-from scaly.function import Tree
-from scaly.function.tree import NumericalArray
+from typing_extensions import TypeForm
 
 import numpy as np
 import pytest
@@ -31,8 +30,8 @@ ITEMSIZE = {"float64": 8, "float32": 4, "int32": 4, "int64": 8, "bool": 1}
 SPILL_BUDGET = 4200
 
 
-def leaf(name: str, shape: int | tuple[int, ...], dtype: str) -> Tree[sc.Expr, NumericalArray]:
-  return sc.arg(name, sc.TensorType(shape if isinstance(shape, tuple) else (shape,), dtype=sc.dtypes.from_name(dtype)))
+def leaf(name: str, shape: int | tuple[int, ...], dtype: str) -> TypeForm[sc.DenseTensor]:
+  return Annotated[sc.DenseTensor, sc.TensorType(shape if isinstance(shape, tuple) else (shape,), dtype=sc.dtypes.from_name(dtype)), name]
 
 
 def _unary(dtype: str, n: int = 5) -> sc.Function:
@@ -43,7 +42,7 @@ def _unary(dtype: str, n: int = 5) -> sc.Function:
       return (x * 3 - 7) // 2 + x % 4
     return (x.sin() * 2.0 + 1.0).with_lowering("block")
 
-  fn = sc.Function.from_trees(fn_body, (leaf("x", n, dtype),), outputs=sc.arg("y"), name=f"typed_{dtype}")
+  fn = sc.Function.build(fn_body, (leaf("x", n, dtype),), outputs=Annotated[sc.AnyTensor, "y"], name=f"typed_{dtype}")
 
   return fn
 
@@ -54,10 +53,10 @@ def _mixed() -> sc.Function:
     y = sc.where(m, sc.cast(x, "float64") * 2.0, sc.cast(i, "float64"))
     return y, sc.cast(i // 3, "int32"), m | (x > 0.5)
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     fn_body,
-    (sc.group(leaf("x", 4, "float32"), leaf("i", 4, "int64"), leaf("m", 4, "bool")),),
-    outputs=sc.group(sc.arg("y"), sc.arg("k"), sc.arg("b")),
+    (sc.Tup.of(leaf("x", 4, "float32"), leaf("i", 4, "int64"), leaf("m", 4, "bool")),),
+    outputs=sc.Tup.of(Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "k"], Annotated[sc.AnyTensor, "b"]),
     name="typed_mixed",
   )
 
@@ -206,12 +205,12 @@ def _spilling(n: int = 1100) -> sc.Function:
   def above_threshold_body(a: sc.Expr) -> sc.Expr:
     return (a > 0.25).block()
 
-  above_threshold = sc.Function.from_trees(above_threshold_body, (leaf("a", n, "float32"),), name="above_threshold")
+  above_threshold = sc.Function.build(above_threshold_body, (leaf("a", n, "float32"),), name="above_threshold")
 
   def total_body(a: sc.Expr) -> sc.Expr:
     return a.sum().block()
 
-  total = sc.Function.from_trees(total_body, (leaf("a", n, "float32"),), name="total")
+  total = sc.Function.build(total_body, (leaf("a", n, "float32"),), name="total")
 
   def fn_body(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
     x, i = inputs
@@ -220,8 +219,11 @@ def _spilling(n: int = 1100) -> sc.Function:
     count = sc.cast(m, "int32")
     return total(a) + a.gather(perm).sum(), j.sum() + j.gather(perm).sum(), count.sum() + sc.cast(m.gather(perm), "int32").sum()
 
-  fn = sc.Function.from_trees(
-    fn_body, (sc.group(leaf("x", n, "float32"), leaf("i", n, "int64")),), outputs=sc.group(sc.arg("y"), sc.arg("k"), sc.arg("c")), name="typed_spill"
+  fn = sc.Function.build(
+    fn_body,
+    (sc.Tup.of(leaf("x", n, "float32"), leaf("i", n, "int64")),),
+    outputs=sc.Tup.of(Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "k"], Annotated[sc.AnyTensor, "c"]),
+    name="typed_spill",
   )
 
   return fn
@@ -258,7 +260,9 @@ def test_float32_workspace_counts_floats_at_64_byte_offsets():
     b = x[:1025].cos().block()
     return a.sum() + b.sum(), (a[:1025] * b).sum()
 
-  fn = sc.Function.from_trees(fn_body, (leaf("x", 1030, "float32"),), outputs=sc.group(sc.arg("s"), sc.arg("t")), name="float32_spill")
+  fn = sc.Function.build(
+    fn_body, (leaf("x", 1030, "float32"),), outputs=sc.Tup.of(Annotated[sc.AnyTensor, "s"], Annotated[sc.AnyTensor, "t"]), name="float32_spill"
+  )
 
   prog = lower_function(fn, vector_width=1, frame_budget=SPILL_BUDGET)
   slots = _slots(prog)
@@ -280,18 +284,18 @@ def _siblings() -> sc.Function:
     a = x.cos().block()
     return (a * a + a[::-1]).block()
 
-  float_stage = sc.Function.from_trees(float_stage_body, (leaf("x", n, "float32"),), outputs=sc.arg("y"), name="float_stage")
+  float_stage = sc.Function.build(float_stage_body, (leaf("x", n, "float32"),), outputs=Annotated[sc.AnyTensor, "y"], name="float_stage")
 
   def scale_body(i: sc.Expr) -> sc.Expr:
     return (i * 5).block()
 
-  scale = sc.Function.from_trees(scale_body, (leaf("i", n, "int64"),), name="scale")
+  scale = sc.Function.build(scale_body, (leaf("i", n, "int64"),), name="scale")
 
   def int_stage_body(i: sc.Expr) -> sc.Expr:
     a = scale(i)
     return (a // 3 + a[::-1]).block()
 
-  int_stage = sc.Function.from_trees(int_stage_body, (leaf("i", n, "int64"),), outputs=sc.arg("j"), name="int_stage")
+  int_stage = sc.Function.build(int_stage_body, (leaf("i", n, "int64"),), outputs=Annotated[sc.AnyTensor, "j"], name="int_stage")
 
   def fn_body(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr]:
     x, i = inputs
@@ -299,8 +303,11 @@ def _siblings() -> sc.Function:
     j = int_stage(i + sc.cast(y, "int64"))
     return y + float_stage(y), j
 
-  fn = sc.Function.from_trees(
-    fn_body, (sc.group(leaf("x", n, "float32"), leaf("i", n, "int64")),), outputs=sc.group(sc.arg("y"), sc.arg("j")), name="typed_siblings"
+  fn = sc.Function.build(
+    fn_body,
+    (sc.Tup.of(leaf("x", n, "float32"), leaf("i", n, "int64")),),
+    outputs=sc.Tup.of(Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "j"]),
+    name="typed_siblings",
   )
 
   return fn
@@ -359,13 +366,13 @@ def test_every_elementwise_op_runs_with_float32_leaves():
     rows = [_elementwise(op, x, y) for op in _OPS]
     return sc.stack([r if r.type.dtype == sc.dtypes.float32 else sc.cast(r, "float32") for r in rows]).with_lowering("block")
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     fn_body,
     (
       leaf("x", 17, "float32"),
       leaf("y", 17, "float32"),
     ),
-    outputs=sc.arg("out"),
+    outputs=Annotated[sc.AnyTensor, "out"],
     name="float32_leaf_ops_block",
   )
 
@@ -389,13 +396,13 @@ def test_float32_derivatives_match_float64_with_float32_leaves(op):
     def fn_body(x: sc.Expr, y: sc.Expr) -> sc.Expr:
       return _elementwise(op, x, y).sum()
 
-    fn = sc.Function.from_trees(
+    fn = sc.Function.build(
       fn_body,
       (
         leaf("x", 6, dtype),
         leaf("y", 6, dtype),
       ),
-      outputs=sc.arg("out"),
+      outputs=Annotated[sc.AnyTensor, "out"],
       name=f"derivative_{op.name.lower()}_{dtype}",
     )
 
@@ -426,7 +433,7 @@ def test_solver_graphs_stay_float64():
   def host_body(mu: sc.Expr) -> sc.Expr:
     return sc.cast(sc.sumsqr(qp(sc.cast(mu, "float64"))[0]), "float32")
 
-  host = sc.Function.from_trees(host_body, (leaf("mu", 2, "float32"),), outputs=sc.arg("cost"), name="float32_qp_host")
+  host = sc.Function.build(host_body, (leaf("mu", 2, "float32"),), outputs=Annotated[sc.AnyTensor, "cost"], name="float32_qp_host")
 
   with pytest.raises(LoweringError, match="solver.*float64"):
     render_c_module(host)
@@ -441,7 +448,7 @@ def test_sparse_float32_leaves_keep_their_dtype_through_the_jit(layout):
   type_ = sc.TensorType((2, 3), dtype=sc.dtypes.float32, pattern=pattern)
 
   @sc.function(f"sparse_float32_{layout}")
-  def fn(a: Annotated[sc.AnyTensor, sc.arg("a", type_, layout=layout)]) -> Annotated[sc.AnyTensor, sc.arg("b", type_, layout=layout)]:
+  def fn(a: Annotated[sc.AnyTensor, type_, sc.Layout(layout)]) -> Annotated[sc.AnyTensor, type_, "b", sc.Layout(layout)]:
     return a * 2.0
 
   out = sparse.coo_array(fn(sparse.csc_array(dense.astype(np.float64))))
@@ -456,7 +463,7 @@ def test_leaf_names_never_shadow_c_names(dtype, name):
   def fn_body(x: sc.Expr) -> sc.Expr:
     return x if dtype == "bool" else x // 2 + x % 3
 
-  fn = sc.Function.from_trees(fn_body, (leaf(name, 2, dtype),), outputs=sc.arg("y"), name=f"shadow_{dtype}_{name}")
+  fn = sc.Function.build(fn_body, (leaf(name, 2, dtype),), outputs=Annotated[sc.AnyTensor, "y"], name=f"shadow_{dtype}_{name}")
 
   values = np.array([0, 1], dtype=dtype) if dtype == "bool" else np.array([-7, 5], dtype=dtype)
   np.testing.assert_array_equal(fn(values), values if dtype == "bool" else values // 2 + values % 3)
@@ -468,7 +475,7 @@ def test_mapped_calls_keep_the_leaf_dtype(dtype):
   type_ = sc.TensorType((1, 1), dtype=sc.dtypes.from_name(dtype), pattern=pattern)
 
   @sc.function(f"sparse_map_{dtype}")
-  def fn(x: Annotated[sc.AnyTensor, sc.arg("x", type_)]) -> Annotated[sc.AnyTensor, sc.arg("y", type_)]:
+  def fn(x: Annotated[sc.AnyTensor, type_]) -> Annotated[sc.AnyTensor, type_, "y"]:
     return x
 
   from scipy import sparse
@@ -484,7 +491,7 @@ def test_mapped_calls_keep_the_leaf_dtype(dtype):
   def dense_body(x: sc.Expr) -> sc.Expr:
     return x
 
-  dense = sc.Function.from_trees(dense_body, (leaf("x", 2, dtype),), outputs=sc.arg("y"), name=f"empty_map_{dtype}")
+  dense = sc.Function.build(dense_body, (leaf("x", 2, dtype),), outputs=Annotated[sc.AnyTensor, "y"], name=f"empty_map_{dtype}")
 
   empty = sc.vmap(dense, 0)(np.empty((0, 2), dtype=dtype))
   assert empty.shape == (0, 2) and empty.dtype == np.dtype(dtype)
@@ -494,26 +501,26 @@ def test_float32_broadcast_map_gradient():
   def stage_body(x: sc.Expr, p: sc.Expr) -> sc.Expr:
     return x * p
 
-  stage = sc.Function.from_trees(
+  stage = sc.Function.build(
     stage_body,
     (
       leaf("x", 2, "float32"),
       leaf("p", 2, "float32"),
     ),
-    outputs=sc.arg("y"),
+    outputs=Annotated[sc.AnyTensor, "y"],
     name="broadcast_float32_stage",
   )
 
   def host_body(x: sc.Expr, p: sc.Expr) -> sc.Expr:
     return sc.vmap(stage, 3)(x, sc.broadcast(p)).sum()
 
-  host = sc.Function.from_trees(
+  host = sc.Function.build(
     host_body,
     (
       leaf("x", (3, 2), "float32"),
       leaf("p", 2, "float32"),
     ),
-    outputs=sc.arg("out"),
+    outputs=Annotated[sc.AnyTensor, "out"],
     name="broadcast_float32_host",
   )
 
@@ -527,13 +534,13 @@ def test_mapped_gradients_of_mixed_dtype_formals():
   def stage_body(a: sc.Expr, b: sc.Expr) -> sc.Expr:
     return sc.cast(a, "float64") * b * b
 
-  stage = sc.Function.from_trees(
+  stage = sc.Function.build(
     stage_body,
     (
       leaf("a", 2, "float32"),
-      sc.arg("b", 2),
+      Annotated[sc.Vector2d, "b"],
     ),
-    outputs=sc.arg("y"),
+    outputs=Annotated[sc.AnyTensor, "y"],
     name="mixed_active_stage",
   )
 
@@ -568,7 +575,7 @@ def test_float32_column_major_and_pattern_hole_leaves_round_once():
   rounded = np.asarray(value).astype(np.float32).item()
 
   @sc.function("float32_column_major")
-  def columns(a: Annotated[sc.AnyTensor, sc.arg("a", leaf("a", (2, 3), "float32").decls[0], layout="column-major")]) -> Annotated[sc.AnyTensor, "b"]:
+  def columns(a: Annotated[sc.AnyTensor, sc.TensorType((2, 3), sc.dtypes.float32), sc.ColumnMajor]) -> Annotated[sc.AnyTensor, "b"]:
     return a.T * 2.0
 
   dense = np.arange(6, dtype=np.int64).reshape(2, 3) + value
@@ -576,8 +583,8 @@ def test_float32_column_major_and_pattern_hole_leaves_round_once():
   assert out.dtype == np.float32
   np.testing.assert_array_equal(out, (dense.astype(np.float32) * np.float32(2)).T)
 
-  hole: Any = sc.Function.from_trees(
-    lambda x: x * 2.0, (sc.arg("x", sc.TensorType((2, 2), dtype=sc.dtypes.float32), pattern=...),), name="float32_hole"
+  hole: Any = sc.Function.build(
+    lambda x: x * 2.0, (Annotated[sc.Expr[sc.NumericalArray], sc.TensorType((2, 2), dtype=sc.dtypes.float32), "x"],), name="float32_hole"
   )
   source = sparse.coo_array((np.array([value], dtype=np.int64), ([0], [1])), shape=(2, 2))
   got = sparse.coo_array(hole(source))
@@ -593,13 +600,13 @@ def test_external_functions_take_the_double_workspace_member():
     squared, total = external(x)
     return squared, total, k * 2
 
-  host = sc.Function.from_trees(
+  host = sc.Function.build(
     host_body,
     (
-      sc.arg("x", 3),
+      Annotated[sc.Vector3d, "x"],
       leaf("k", 3, "int64"),
     ),
-    outputs=sc.group(sc.arg("squared"), sc.arg("total"), sc.arg("doubled")),
+    outputs=sc.Tup.of(Annotated[sc.AnyTensor, "squared"], Annotated[sc.AnyTensor, "total"], Annotated[sc.AnyTensor, "doubled"]),
     name="typed_extern_host",
   )
 
@@ -613,17 +620,17 @@ def test_external_functions_take_the_double_workspace_member():
   def float_host_body(x: sc.Expr) -> sc.Expr:
     return sc.cast(external(sc.cast(x, "float64"))[1], "float32")
 
-  float_host = sc.Function.from_trees(float_host_body, (leaf("x", 3, "float32"),), outputs=sc.arg("total"), name="float32_extern_host")
+  float_host = sc.Function.build(float_host_body, (leaf("x", 3, "float32"),), outputs=Annotated[sc.AnyTensor, "total"], name="float32_extern_host")
 
   with pytest.raises(LoweringError, match="scaly_ext_pair.*double workspace"):
     lower_function(float_host)
 
-  narrow = sc.extern(external.library, "scaly_ext_narrow", inputs=(leaf("x", 3, "float32"),), outputs=sc.arg("y", 3))
+  narrow = sc.extern(external.library, "scaly_ext_narrow", inputs=(leaf("x", 3, "float32"),), outputs=Annotated[sc.Vector3d, "y"])
 
   def narrow_host_body(x: sc.Expr) -> sc.Expr:
     return narrow(x)
 
-  narrow_host = sc.Function.from_trees(narrow_host_body, (leaf("x", 3, "float32"),), outputs=sc.arg("y"), name="narrow_extern_host")
+  narrow_host = sc.Function.build(narrow_host_body, (leaf("x", 3, "float32"),), outputs=Annotated[sc.AnyTensor, "y"], name="narrow_extern_host")
 
   with pytest.raises(LoweringError, match="external C function needs float64 leaves"):
     lower_function(narrow_host)

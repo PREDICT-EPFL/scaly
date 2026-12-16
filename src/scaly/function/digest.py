@@ -20,23 +20,22 @@ import numpy as np
 from ..ir.expr import Expr
 from ..utils.env import LOADED_AT_NS
 from .concrete import ConcreteFunction
-from .tree import Tree
+from .spec import _Spec
 
 
 class Unkeyed(Exception):
   """The graph holds a value the digest does not know how to encode, so it has no digest."""
 
 
-# The fields of a ConcreteFunction the digest reads, and the ones it leaves out: of the trees, which
+# The fields of a ConcreteFunction the digest reads, and the ones it leaves out: of the specs, which
 # group the flat inputs and outputs, rendering reads only the names and the sparse layouts, and the
 # memo is computed state.
 _FIELDS = ("name", "inputs", "outputs", "output_coloring_widths", "device", "descriptor", "role", "rules")
-_NOT_READ = ("input_tree", "output_tree", "_memo")
-# What a tree holds: the digest reads the names and the layouts, while the declared types only reach
-# the generated header, which the expression types already fix, the parts only group the leaves, and
-# the declared layouts are what the frontend resolves into the layouts.
-_TREE_READ = ("names", "layouts")
-_TREE_NOT_READ = ("decls", "parts", "_layout_decls")
+_NOT_READ = ("input_spec", "output_spec", "_memo")
+# The generated interface uses flat names and resolved layouts. Expression types fix the
+# header types. The parts and record class only group leaves on the Python side.
+_SPEC_READ = ("names", "layouts")
+_SPEC_NOT_READ = ("decls", "parts", "record", "_layout_decls")
 
 # A Function's own digest, with its callees in the order it meets them, and the digest of the whole
 # graph it roots. A callee enters its caller's own digest by its place in that order alone.
@@ -112,7 +111,7 @@ class _Walk:
         self.callees[id(v)] = len(self.called)
         self.called.append(v)
       self.put(b"F", str(self.callees[id(v)]).encode())
-    elif isinstance(v, Tree):
+    elif isinstance(v, _Spec):
       self.put(b"tree")
       self.value((v.names, v.decls, v.layouts))
     elif isinstance(v, enum.Enum):
@@ -160,7 +159,7 @@ class _Walk:
   def function(self, fun: ConcreteFunction) -> None:
     self.graph(fun.inputs + fun.outputs)
     self.put(b"f", self.named(type(fun)))
-    self.value((fun.input_names, fun.output_names, fun.input_tree.layouts, fun.output_tree.layouts))
+    self.value((fun.input_names, fun.output_names, fun.input_spec.layouts, fun.output_spec.layouts))
     for name in _FIELDS:
       self.put(b"K", name.encode())
       self.value(getattr(fun, name))

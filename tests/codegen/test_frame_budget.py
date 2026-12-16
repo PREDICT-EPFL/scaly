@@ -32,11 +32,11 @@ def test_zero_frame_budget_spills_bool_mask_with_float32_leaves(tmp_path) -> Non
   x_type = sc.TensorType((n,), dtype=sc.dtypes.float32)
 
   @sc.function
-  def positive(x: Annotated[sc.AnyTensor, sc.arg("x", x_type)]):
+  def positive(x: Annotated[sc.Expr[np.ndarray], x_type]):
     return (x > 0).block()
 
   @sc.function
-  def masked(x: Annotated[sc.AnyTensor, sc.arg("x", x_type)]) -> Annotated[sc.AnyTensor, "y"]:
+  def masked(x: Annotated[sc.Expr[np.ndarray], x_type]) -> Annotated[sc.AnyTensor, "y"]:
     mask = positive(x)
     return sc.where(mask, x, -x) + sc.where(mask[::-1], x, -x)
 

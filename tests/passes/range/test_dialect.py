@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+import numpy as np
 from collections.abc import Sequence
 
 import pytest
@@ -26,30 +28,30 @@ def _step(c: sc.Vector3d, x: sc.Scalar64):
 
 
 _FUNCTIONS = {
-  "mapped<": lambda: sc.Function.from_trees(lambda z: sc.vmap(_body, 6)(z).block(), (sc.arg("z", (6, 3)),), name="mapped"),
-  "range.carried_loop carried<": lambda: sc.Function.from_trees(
+  "mapped<": lambda: sc.Function.build(lambda z: sc.vmap(_body, 6)(z).block(), (Annotated[sc.Expr[np.ndarray], (6, 3), "z"],), name="mapped"),
+  "range.carried_loop carried<": lambda: sc.Function.build(
     lambda c0, xs: sc.scan(_step, c0, (xs,), length=5)[0],
     (
-      sc.arg("c0", 3),
-      sc.arg("xs", 5),
+      Annotated[sc.Vector3d, "c0"],
+      Annotated[sc.Vector5d, "xs"],
     ),
     name="carried",
   ),
-  "range.call": lambda: sc.Function.from_trees(lambda x: sc.print("{}", x.sin()).block(), (sc.arg("x", 3),), name="printed"),
-  "range.sparse_contract": lambda: sc.Function.from_trees(
+  "range.call": lambda: sc.Function.build(lambda x: sc.print("{}", x.sin()).block(), (Annotated[sc.Vector3d, "x"],), name="printed"),
+  "range.sparse_contract": lambda: sc.Function.build(
     lambda a, v: (a @ v).block(),
     (
-      sc.arg("a", sc.TensorType((5, 4, 4), pattern=_DIAG)),
-      sc.arg("v", 4),
+      Annotated[sc.AnyTensor, sc.TensorType((5, 4, 4), pattern=_DIAG), "a"],
+      Annotated[sc.Vector4d, "v"],
     ),
     name="contract",
   ),
-  "range.scatter_add": lambda: sc.Function.from_trees(
+  "range.scatter_add": lambda: sc.Function.build(
     lambda x, i, v: sc.scatter(x, i, v).block(),
     (
-      sc.arg("x", 6),
-      sc.arg("i", sc.TensorType((4,), sc.dtypes.int64)),
-      sc.arg("v", 4),
+      Annotated[sc.Expr[np.ndarray], 6, "x"],
+      Annotated[sc.DenseTensor, sc.TensorType((4,), sc.dtypes.int64), "i"],
+      Annotated[sc.Vector4d, "v"],
     ),
     name="scattered",
   ),

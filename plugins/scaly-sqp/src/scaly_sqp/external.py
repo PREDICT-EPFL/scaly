@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from scaly.function import Function
-from scaly.function.tree import group, arg, flat_tree
+from scaly.function.spec import _Tuple, _Leaf, flat_spec
 from scaly.ir.types import SparsityPattern, TensorType
 from scaly.solvers.model import ExternalOracle, SolverDescriptor, descriptor_function, solver_options
 
@@ -50,19 +50,23 @@ def external_nlp(
   bounds_outputs = (("x_lb", (n,)), ("x_ub", (n,)), *((("l_ineq", (n_ineq,)), ("u_ineq", (n_ineq,))) if n_ineq else ()))
   bounds = oracle("bounds", param_signature, bounds_outputs)
 
-  param_tree = flat_tree(param_names, tuple(TensorType(shape, diff=False) for _, shape in param_signature))
-  input_tree = group(
-    arg("x", TensorType((n,), diff=False)),
-    arg("lam:x", TensorType((n,), diff=False)),
-    arg("lam_eq", TensorType((n_eq,), diff=False)),
-    arg("lam_ineq", TensorType((n_ineq,), diff=False)),
-    param_tree,
+  param_tree = flat_spec(param_names, tuple(TensorType(shape, diff=False) for _, shape in param_signature))
+  input_spec = _Tuple(
+    (
+      _Leaf("x", TensorType((n,), diff=False)),
+      _Leaf("lam:x", TensorType((n,), diff=False)),
+      _Leaf("lam_eq", TensorType((n_eq,), diff=False)),
+      _Leaf("lam_ineq", TensorType((n_ineq,), diff=False)),
+      param_tree,
+    )
   )
-  output_tree = group(
-    arg("x", TensorType((n,), diff=False)),
-    arg("lam:x", TensorType((n,), diff=False)),
-    arg("lam_eq", TensorType((n_eq,), diff=False)),
-    arg("lam_ineq", TensorType((n_ineq,), diff=False)),
+  output_spec = _Tuple(
+    (
+      _Leaf("x", TensorType((n,), diff=False)),
+      _Leaf("lam:x", TensorType((n,), diff=False)),
+      _Leaf("lam_eq", TensorType((n_eq,), diff=False)),
+      _Leaf("lam_ineq", TensorType((n_ineq,), diff=False)),
+    )
   )
   from . import BACKEND
 
@@ -73,8 +77,8 @@ def external_nlp(
     n=n,
     n_eq=n_eq,
     n_ineq=n_ineq,
-    input_signature=tuple(zip(input_tree.names, input_tree.shapes, strict=True)),
-    output_signature=tuple(zip(output_tree.names, output_tree.shapes, strict=True)),
+    input_signature=tuple(zip(input_spec.names, input_spec.shapes, strict=True)),
+    output_signature=tuple(zip(output_spec.names, output_spec.shapes, strict=True)),
     param_names=param_names,
     n_var_blocks=1,
     base=base,
@@ -87,4 +91,4 @@ def external_nlp(
     compile_options=tuple(sorted(compile_options.items())),
     runtime_options=solver_options(resolved_options),
   )
-  return descriptor_function(descriptor, input_tree, output_tree)
+  return descriptor_function(descriptor, input_spec, output_spec)

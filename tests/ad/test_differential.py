@@ -377,12 +377,12 @@ def evaluated(request):
     seed[1] = 0
   shape = np.asarray(case.numpy(*case.values)).shape
   cotangent = rng.normal(size=shape)
-  inputs = sc.group(*(sc.arg(f"differential_arg{i}", v.shape) for i, v in enumerate(case.values)))
+  inputs = sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], v.shape, f"differential_arg{i}"] for i, v in enumerate(case.values)))
 
   def primal_body(args):
     return case.build(*args)
 
-  primal = sc.Function.from_trees(primal_body, (inputs,), outputs=sc.arg("y"), name=f"primal_{case.name}")
+  primal = sc.Function.build(primal_body, (inputs,), outputs=Annotated[sc.AnyTensor, "y"], name=f"primal_{case.name}")
 
   adjoint_names = tuple(f"adj{i}" for i in range(len(seeds))) + (("printed",) if case.op == ExprOp.PRINT else ())
 
@@ -408,17 +408,17 @@ def evaluated(request):
     adjoints = sc.vjp((y,), values, (sc.const(cotangent),))
     return (sc.stack(singles), *many, sc.stack(baked_rows), baked_many, (*adjoints, *((y,) if case.op == ExprOp.PRINT else ())))
 
-  products = sc.Function.from_trees(
+  products = sc.Function.build(
     products_body,
-    (sc.group(inputs, sc.group(*(sc.arg(f"seed{i}", s.shape) for i, s in enumerate(seeds)))),),
-    outputs=sc.group(
-      sc.arg("single"),
-      sc.arg("many0"),
-      sc.arg("many1"),
-      sc.arg("many3"),
-      sc.arg("baked_single"),
-      sc.arg("baked_many"),
-      sc.group(*(sc.arg(name) for name in adjoint_names)),
+    (sc.Tup.of(inputs, sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], s.shape, f"seed{i}"] for i, s in enumerate(seeds)))),),
+    outputs=sc.Tup.of(
+      Annotated[sc.AnyTensor, "single"],
+      Annotated[sc.AnyTensor, "many0"],
+      Annotated[sc.AnyTensor, "many1"],
+      Annotated[sc.AnyTensor, "many3"],
+      Annotated[sc.AnyTensor, "baked_single"],
+      Annotated[sc.AnyTensor, "baked_many"],
+      sc.Tup.of(*(Annotated[sc.AnyTensor, name] for name in adjoint_names)),
     ),
     name=f"products_{case.name}",
   )

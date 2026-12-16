@@ -58,11 +58,11 @@ def test_free_final_time_solves_through_stage_functions():
 @pytest.mark.parametrize("terminal_only,nu", [(True, 1), (False, 1), (True, 0)])
 def test_missing_costs_constraints_and_zero_controls(terminal_only, nu):
   @sc.function
-  def step(x: sc.Vector1d, u: Annotated[sc.AnyTensor, sc.arg("u", nu)]):
+  def step(x: sc.Vector1d, u: Annotated[sc.Expr[np.ndarray], nu]):
     return 0.8 * x + u.sum()
 
   @sc.function
-  def cost(x: sc.Vector1d, u: Annotated[sc.AnyTensor, sc.arg("u", nu)]):
+  def cost(x: sc.Vector1d, u: Annotated[sc.Expr[np.ndarray], nu]):
     return sc.sumsqr(x) + sc.sumsqr(u)
 
   @sc.function

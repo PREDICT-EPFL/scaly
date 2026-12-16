@@ -83,9 +83,9 @@ def test_trip_index_windows_mixed_carries_and_trajectories(reverse, trip):
   @sc.function
   def step(
     c: sc.Vector2d,
-    n: Annotated[sc.AnyTensor, sc.arg("n", i64)],
-    b: Annotated[sc.AnyTensor, sc.arg("b", boolean)],
-    k: Annotated[sc.AnyTensor, sc.arg("k", i64)],
+    n: Annotated[sc.Expr[np.ndarray], i64],
+    b: Annotated[sc.Expr[np.ndarray], boolean],
+    k: Annotated[sc.Expr[np.ndarray], i64],
     x: sc.Scalar64,
     p: sc.Vector2d,
   ):
@@ -114,7 +114,7 @@ def test_nested_loop_and_loop_inside_map(kind):
     return (c * p).sin() + 0.1
 
   @sc.function
-  def cond(c: sc.Vector2d, p: sc.Vector2d) -> Annotated[sc.AnyTensor, sc.arg("go", boolean)]:
+  def cond(c: sc.Vector2d, p: sc.Vector2d) -> Annotated[sc.Expr[np.ndarray], boolean, "go"]:
     return c[0] < 0.9
 
   @sc.function
@@ -203,13 +203,13 @@ def test_custom_jvp_with_nonfloating_stacked_output(dtype):
   @sc.function
   def raw(
     c: sc.Scalar64, x: sc.Scalar64
-  ) -> sc.Tup[Annotated[sc.Scalar64, "cn"], Annotated[sc.AnyTensor, sc.arg("flag", flag_type)], Annotated[sc.Scalar64, "y"]]:
+  ) -> sc.Tup[Annotated[sc.Scalar64, "cn"], Annotated[sc.Expr[np.ndarray], flag_type, "flag"], Annotated[sc.Scalar64, "y"]]:
     return sc.tup((c * x).sin(), (x > 0.0).cast(dtype), c * c * x)
 
   @sc.function
   def raw_jvp(
     c: sc.Scalar64, x: sc.Scalar64, dc: sc.Scalar64, dx: sc.Scalar64
-  ) -> sc.Tup[Annotated[sc.Scalar64, "dcn"], Annotated[sc.AnyTensor, sc.arg("dflag", flag_type)], Annotated[sc.Scalar64, "dy"]]:
+  ) -> sc.Tup[Annotated[sc.Scalar64, "dcn"], Annotated[sc.Expr[np.ndarray], flag_type, "dflag"], Annotated[sc.Scalar64, "dy"]]:
     return sc.tup((c * x).cos() * (dc * x + c * dx), sc.const(np.zeros((), dtype=dtype.numpy()), dtype=dtype), 2 * c * x * dc + c * c * dx)
 
   body = sc.custom_derivative(raw, jvp=raw_jvp)

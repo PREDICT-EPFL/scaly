@@ -448,8 +448,8 @@ def test_single_block_solver_signature_is_not_nested() -> None:
 def test_solver_rejects_column_major_problem_leaves(backend, side):
   @sc.problem
   def problem(
-    x: Annotated[sc.Expr[np.ndarray], sc.arg("x", (2, 3), layout="column-major" if side == "vars" else "row-major")],
-    p: Annotated[sc.Expr[np.ndarray], sc.arg("p", (2, 3), layout="column-major" if side == "params" else "row-major")],
+    x: Annotated[sc.MatrixXd, (2, 3), sc.Layout("column-major" if side == "vars" else "row-major")],
+    p: Annotated[sc.MatrixXd, (2, 3), sc.Layout("column-major" if side == "params" else "row-major")],
   ) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - p))
 

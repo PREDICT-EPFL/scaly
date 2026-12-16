@@ -147,7 +147,7 @@ def test_sparse_product_forward_and_reverse(case):
   pc = pa.matmul(pb)
 
   def leaf(name, pattern, batch=()):
-    return sc.arg(name, sc.TensorType((*batch, *pattern.shape), pattern=pattern), layout="csc")
+    return Annotated[sc.AnyTensor, sc.TensorType((*batch, *pattern.shape), pattern=pattern), name, sc.CSC]
 
   def derivatives_body(a, b, da, db, cot):
     c = a @ b
@@ -157,7 +157,7 @@ def test_sparse_product_forward_and_reverse(case):
     assert abar.type.pattern is a.type.pattern and bbar.type.pattern is b.type.pattern
     return tangent, abar, bbar
 
-  derivatives = sc.Function.from_trees(
+  derivatives = sc.Function.build(
     derivatives_body,
     (
       leaf("a", pa),
@@ -166,7 +166,7 @@ def test_sparse_product_forward_and_reverse(case):
       leaf("db", pb, (2,)),
       leaf("cot", pc),
     ),
-    outputs=sc.group(leaf("dc", pc, (2,)), leaf("abar", pa), leaf("bbar", pb)),
+    outputs=sc.Tup.of(leaf("dc", pc, (2,)), leaf("abar", pa), leaf("bbar", pb)),
     name=f"sparse_product_ad_{case}_csc",
   )
 
@@ -284,7 +284,7 @@ def test_sampled_product_both_operand_derivatives_and_hessian_match_differences(
   np.testing.assert_allclose(grad(v), finite_difference(reference, v).ravel(), atol=1e-8)
   expected = finite_difference(grad, v)
   np.testing.assert_allclose(sc.hessian(loss)(v), expected, atol=1e-8)
-  reverse_grad = sc.Function.from_trees(lambda v: grad(v).sum(), (sc.arg("v", len(v)),), name="sampled_sparse_reverse_twice")
+  reverse_grad = sc.Function.build(lambda v: grad(v).sum(), (Annotated[sc.Expr[np.ndarray], len(v), "v"],), name="sampled_sparse_reverse_twice")
   np.testing.assert_allclose(sc.gradient(reverse_grad)(v), expected.sum(axis=0), atol=1e-8)
   hess = sc.sparse_hessian(loss)
   pattern = hess.sparsity()

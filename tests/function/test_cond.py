@@ -67,7 +67,7 @@ def test_cond_infers_undeclared_operand_dtypes() -> None:
     return it, done
 
   @sc.function
-  def choose_counters(select: Annotated[sc.AnyTensor, sc.arg("select", BOOL)]):
+  def choose_counters(select: Annotated[sc.Expr[np.ndarray], BOOL]):
     results = []
     for value, dtype in ((np.int32(3), sc.dtypes.int32), (3, sc.dtypes.int64)):
       it, done = sc.cond(select, (hold, advance), value, False)
@@ -81,7 +81,7 @@ def test_cond_infers_undeclared_operand_dtypes() -> None:
 
 def test_cond_checks_declared_operand_dtypes() -> None:
   @sc.function
-  def advance_float(it: Annotated[sc.AnyTensor, sc.arg("it")]):
+  def advance_float(it: sc.Expr[np.ndarray]):
     return it + 1
 
   with pytest.raises(ValueError, match="expected dtype float64 for 'it', got int32"):
@@ -237,11 +237,11 @@ def test_sparse_branch_layouts_and_both_derivatives():
   type_ = sc.TensorType((3, 3), pattern=pattern)
 
   @sc.function
-  def squared(x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csr")]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csc")]:
+  def squared(x: Annotated[sc.AnyTensor, type_, sc.CSR]) -> Annotated[sc.AnyTensor, type_, "y", sc.CSC]:
     return x * x
 
   @sc.function
-  def doubled(x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csc")]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csr")]:
+  def doubled(x: Annotated[sc.AnyTensor, type_, sc.CSC]) -> Annotated[sc.AnyTensor, type_, "y", sc.CSR]:
     return 2 * x
 
   s, x = sc.sym("s"), sc.sym("x", (3, 3))
@@ -359,15 +359,15 @@ def test_csc_input_is_canonical_before_either_branch():
   type_ = sc.TensorType((3, 3), pattern=pattern)
 
   @sc.function
-  def squared(x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csr")]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csc")]:
+  def squared(x: Annotated[sc.AnyTensor, type_, sc.CSR]) -> Annotated[sc.AnyTensor, type_, "y", sc.CSC]:
     return x * x
 
   @sc.function
-  def doubled(x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csc")]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csr")]:
+  def doubled(x: Annotated[sc.AnyTensor, type_, sc.CSC]) -> Annotated[sc.AnyTensor, type_, "y", sc.CSR]:
     return 2 * x
 
   @sc.function
-  def f(s: sc.Scalar64, x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csc")]):
+  def f(s: sc.Scalar64, x: Annotated[sc.AnyTensor, type_, sc.CSC]):
     y = sc.cond(s.cast(sc.dtypes.bool_), (squared, doubled), x)
     return sc.to_dense(y), sc.to_dense(x) + sc.to_dense(y)
 
@@ -382,7 +382,7 @@ def test_csc_input_is_canonical_before_either_branch():
 @pytest.mark.parametrize("nested", [False, True])
 def test_sparsity_of_two_conditional_calls_keeps_temporary_nodes_alive(nested):
   @sc.function
-  def f(i: Annotated[sc.AnyTensor, sc.arg("i", I64)], p: sc.Vector3d, x: sc.Vector3d):
+  def f(i: Annotated[sc.Expr[np.ndarray], I64], p: sc.Vector3d, x: sc.Vector3d):
     yp, _ = sc.cond(i, (square, sine), p)
     yx, _ = sc.cond(i, (square, sine), x)
     return sc.concat([yp, yx])
@@ -413,10 +413,10 @@ def test_a_conditional_returned_in_csc_order_is_reordered():
 
   pattern = sc.SparsityPattern((2, 2), (0, 1), (1, 0)).canonicalize()[0]
   type_ = sc.TensorType(pattern.shape, pattern=pattern)
-  identity = sc.Function.from_trees(lambda x: x, (sc.arg("x", type_),), name="identity")
+  identity = sc.Function.build(lambda x: x, (Annotated[sc.AnyTensor, type_, "x"],), name="identity")
 
   @sc.function
-  def f(x: Annotated[sc.AnyTensor, sc.arg("x", type_)]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csc")]:
+  def f(x: Annotated[sc.AnyTensor, type_]) -> Annotated[sc.AnyTensor, type_, "y", sc.CSC]:
     return sc.cond(sc.const(False, dtype=sc.dtypes.bool_), (identity, identity), x)
 
   x = sparse.csr_array([[0.0, 2.0], [3.0, 0.0]])
@@ -426,7 +426,7 @@ def test_a_conditional_returned_in_csc_order_is_reordered():
 
 
 def test_equal_conditionals_with_different_hints_bind_both_results():
-  square = sc.Function.from_trees(lambda x: x * x, (sc.arg("x", 4),), name="square")
+  square = sc.Function.build(lambda x: x * x, (Annotated[sc.Vector4d, "x"],), name="square")
 
   @sc.function
   def f(x: sc.Vector4d):

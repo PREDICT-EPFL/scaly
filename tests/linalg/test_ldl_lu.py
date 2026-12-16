@@ -103,7 +103,7 @@ def test_factorizations_report_the_first_unusable_pivot(routine, a, status) -> N
   n = a.shape[0]
 
   @sc.function
-  def factor(A: Annotated[sc.MatrixXd, (n, n)]) -> Annotated[sc.DenseTensor, sc.arg("status", STATUS)]:
+  def factor(A: Annotated[sc.MatrixXd, (n, n)]) -> Annotated[sc.Expr[np.ndarray], STATUS, "status"]:
     return linalg.ldl(A)[2] if routine == "ldl" else linalg.lu_factor(A)[2]
 
   assert factor(a) == status
@@ -144,7 +144,7 @@ def test_factor_derivatives_match_the_unrolled_reference(routine) -> None:
   rng = np.random.default_rng(15)
   a = _quasi_definite(rng) if routine == "ldl" else _needs_swaps(rng)
   permute = _row_permutation(a) if routine == "lu" else np.eye(N)
-  outputs = sc.group(sc.arg("F", (N, N)), sc.arg("c", ()))
+  outputs = sc.Tup.of(Annotated[sc.Expr[np.ndarray], (N, N), "F"], Annotated[sc.Scalar64, "c"])
 
   def factor_body(p):
     if routine == "ldl":
@@ -154,7 +154,7 @@ def test_factor_derivatives_match_the_unrolled_reference(routine) -> None:
       f = linalg.lu_factor(p.reshape((N, N)))[0]
     return f, _cost(f.reshape((N * N,)))
 
-  factor = sc.Function.from_trees(factor_body, (sc.arg("p", N * N),), outputs=outputs, name="factor")
+  factor = sc.Function.build(factor_body, (Annotated[sc.Expr[np.ndarray], N * N, "p"],), outputs=outputs, name="factor")
 
   def reference_body(p):
     m = p.reshape((N, N))
@@ -164,7 +164,7 @@ def test_factor_derivatives_match_the_unrolled_reference(routine) -> None:
       f = _unrolled_elimination(sc.const(permute) @ m)
     return f, _cost(f.reshape((N * N,)))
 
-  reference = sc.Function.from_trees(reference_body, (sc.arg("p", N * N),), outputs=outputs, name="reference")
+  reference = sc.Function.build(reference_body, (Annotated[sc.Expr[np.ndarray], N * N, "p"],), outputs=outputs, name="reference")
 
   _check_derivatives(factor, reference, a.reshape(-1), "F")
 
@@ -238,14 +238,14 @@ def test_solve_derivatives_match_the_unrolled_reference(assume) -> None:
   rng = np.random.default_rng(13)
   k = _quasi_definite(rng) if assume == "sym" else _needs_swaps(rng)
   permute = _row_permutation(k) if assume == "gen" else np.eye(N)
-  outputs = sc.group(sc.arg("x", N), sc.arg("c", ()))
+  outputs = sc.Tup.of(Annotated[sc.Expr[np.ndarray], N, "x"], Annotated[sc.Scalar64, "c"])
   size = N * N + N
 
   def solve_body(p):
     x = linalg.solve(p[: N * N].reshape((N, N)), p[N * N :], assume=assume)[0]
     return x, _cost(x)
 
-  solve = sc.Function.from_trees(solve_body, (sc.arg("p", size),), outputs=outputs, name="solve")
+  solve = sc.Function.build(solve_body, (Annotated[sc.Expr[np.ndarray], size, "p"],), outputs=outputs, name="solve")
 
   def reference_body(p):
     m = p[: N * N].reshape((N, N))
@@ -254,7 +254,7 @@ def test_solve_derivatives_match_the_unrolled_reference(assume) -> None:
     x = _unrolled_solve(sc.const(permute) @ m, sc.const(permute) @ p[N * N :])
     return x, _cost(x)
 
-  reference = sc.Function.from_trees(reference_body, (sc.arg("p", size),), outputs=outputs, name="reference")
+  reference = sc.Function.build(reference_body, (Annotated[sc.Expr[np.ndarray], size, "p"],), outputs=outputs, name="reference")
 
   _check_derivatives(solve, reference, np.concatenate([k.reshape(-1), rng.normal(size=N)]), "x")
 

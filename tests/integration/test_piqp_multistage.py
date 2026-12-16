@@ -91,8 +91,17 @@ def _blocks_against_numpy(name, P, A, G, seed=0):
   vA, vG = rng.standard_normal(pA.nnz), rng.standard_normal(pG.nnz)
   x_reg, z_reg = 1 + np.abs(P_full).sum(1), rng.random(m) + 0.5
   rx, ry, rz = rng.standard_normal(n), rng.standard_normal(p), rng.standard_normal(m)
-  vectors = (sc.arg("x_reg", (n,)), sc.arg("z_reg", (m,)), sc.arg("rx", (n,)), sc.arg("ry", (p,)), sc.arg("rz", (m,)))
-  outputs = sc.group(sc.group(*(sc.arg(k) for k in ("ok", "lx", "ly", "lz"))), sc.group(*(sc.arg(k) for k in ("Px", "Ax", "ATy", "Gx", "GTz"))))
+  vectors = (
+    Annotated[sc.Expr[np.ndarray], (n,), "x_reg"],
+    Annotated[sc.Expr[np.ndarray], (m,), "z_reg"],
+    Annotated[sc.Expr[np.ndarray], (n,), "rx"],
+    Annotated[sc.Expr[np.ndarray], (p,), "ry"],
+    Annotated[sc.Expr[np.ndarray], (m,), "rz"],
+  )
+  outputs = sc.Tup.of(
+    sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], k] for k in ("ok", "lx", "ly", "lz"))),
+    sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], k] for k in ("Px", "Ax", "ATy", "Gx", "GTz"))),
+  )
 
   def blocks_body(vP, vA, vG, x_reg, z_reg, rx, ry, rz):
     data = _data(patterns, (vP, vA, vG))
@@ -102,12 +111,12 @@ def _blocks_against_numpy(name, P, A, G, seed=0):
     Gx, GTz = kkt.eval_G_xn_and_GT_xt(data, 1.3, -2.0, rx, rz)
     return (ok, *kkt.solve(data, rx, ry, rz)), (kkt.eval_P_x(data, -0.8, rx), Ax, ATy, Gx, GTz)
 
-  blocks = sc.Function.from_trees(
+  blocks = sc.Function.build(
     blocks_body,
     (
-      sc.arg("vP", (pU.nnz,)),
-      sc.arg("vA", (pA.nnz,)),
-      sc.arg("vG", (pG.nnz,)),
+      Annotated[sc.Expr[np.ndarray], (pU.nnz,), "vP"],
+      Annotated[sc.Expr[np.ndarray], (pA.nnz,), "vA"],
+      Annotated[sc.Expr[np.ndarray], (pG.nnz,), "vG"],
       *vectors,
     ),
     outputs=outputs,

@@ -110,8 +110,8 @@ def test_predicates_and_integer_casts_carry_no_derivative_and_float_casts_do() -
       outs += [sc.gradient(y.sum(), x), sc.jvp(y, x, sc.const(np.ones(4))), sc.jacobian(y, x)]
     return tuple(outs)
 
-  derivatives = sc.Function.from_trees(
-    derivatives_body, (sc.arg("x", 4),), outputs=sc.group(*(sc.arg(f"o{k}") for k in range(6))), name="sd_pred_cast"
+  derivatives = sc.Function.build(
+    derivatives_body, (Annotated[sc.Vector4d, "x"],), outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"o{k}"] for k in range(6))), name="sd_pred_cast"
   )
 
   got = [np.asarray(g) for g in derivatives(np.array([-1.3, 0.25, 0.75, 2.5]))]
@@ -198,8 +198,11 @@ def test_reverse_mode_carries_the_mask_into_a_function_call(mapped: bool) -> Non
     grad = sc.gradient(chosen.sum(), x)
     return grad, sc.jacobian(chosen, x), sc.hessian(chosen.sum(), x), sc.gradient(grad.sum(), x)
 
-  derivatives = sc.Function.from_trees(
-    derivatives_body, (sc.arg("x", size),), outputs=sc.group(*(sc.arg(k) for k in ("g", "j", "h", "rr"))), name="sd_masked_call"
+  derivatives = sc.Function.build(
+    derivatives_body,
+    (Annotated[sc.Expr[np.ndarray], size, "x"],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, k] for k in ("g", "j", "h", "rr"))),
+    name="sd_masked_call",
   )
 
   grad, jac, hess, reverse_twice = (np.asarray(v) for v in derivatives(np.tile([0.0, 4.0], size // 2)))
@@ -253,8 +256,11 @@ def test_mapped_adjoint_cache_separates_masked_and_unmasked_calls_and_reuses_con
     roots = sc.vmap(root, 2)(x.reshape((2, 2))).ravel()
     return tuple(sc.gradient(cost, x) for cost in (roots.sum(), sc.where(x > 0.0, roots, 0.0).sum(), sc.where(x > 4.0, roots, 0.0).sum()))
 
-  derivatives = sc.Function.from_trees(
-    derivatives_body, (sc.arg("x", 4),), outputs=sc.group(*(sc.arg(k) for k in ("plain", "positive", "large"))), name="sd_cached_masks"
+  derivatives = sc.Function.build(
+    derivatives_body,
+    (Annotated[sc.Vector4d, "x"],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, k] for k in ("plain", "positive", "large"))),
+    name="sd_cached_masks",
   )
 
   plain, positive, large = (np.asarray(v) for v in derivatives(np.array([0.0, 4.0, 0.0, 4.0])))
@@ -423,8 +429,11 @@ def test_a_select_inside_a_map_guards_the_arguments_partial(form: str, squared: 
     grad = sc.gradient(cost, x)
     return cost, grad, sc.jvp(cost, x, sc.const(np.ones(4))), sc.hessian(cost, x), sc.gradient(grad.sum(), x)
 
-  derivatives = sc.Function.from_trees(
-    derivatives_body, (sc.arg("x", 4),), outputs=sc.group(*(sc.arg(k) for k in ("y", "g", "t", "h", "rr"))), name=f"sd_inner_{form}"
+  derivatives = sc.Function.build(
+    derivatives_body,
+    (Annotated[sc.Vector4d, "x"],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, k] for k in ("y", "g", "t", "h", "rr"))),
+    name=f"sd_inner_{form}",
   )
 
   for point in (np.array([0.0, 4.0, -1.0, 9.0]), np.array([-2.0, 4.0, -1.0, 9.0])):
@@ -454,7 +463,9 @@ def test_selected_zero_tangents_guard_downstream_singular_partials(runtime: bool
     root = chosen.sqrt()
     return (root - 2.0) ** 2 if squared else root
 
-  stage = sc.Function.from_trees(body, (sc.arg("u", 4 if form == "called" else ()),), outputs=sc.arg("y"), name="sd_selected_root")
+  stage = sc.Function.build(
+    body, (Annotated[sc.Expr[np.ndarray], 4 if form == "called" else (), "u"],), outputs=Annotated[sc.AnyTensor, "y"], name="sd_selected_root"
+  )
 
   def derivatives_body(x: sc.Expr, seeds: sc.Expr) -> tuple[sc.Expr, ...]:
     y = body(x) if form == "inline" else stage(x) if form == "called" else sc.vmap(stage, 4)(x)
@@ -465,13 +476,13 @@ def test_selected_zero_tangents_guard_downstream_singular_partials(runtime: bool
       sc.hessian(y.sum(), x),
     )
 
-  derivatives = sc.Function.from_trees(
+  derivatives = sc.Function.build(
     derivatives_body,
     (
-      sc.arg("x", 4),
-      sc.arg("seeds", (2, 4)),
+      Annotated[sc.Vector4d, "x"],
+      Annotated[sc.Expr[np.ndarray], (2, 4), "seeds"],
     ),
-    outputs=sc.group(*(sc.arg(k) for k in ("y", "t", "g", "h"))),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, k] for k in ("y", "t", "g", "h"))),
     name="sd_selected_tangent",
   )
 
@@ -689,7 +700,7 @@ def test_zero_adjoint_term_does_not_erase_map_condition() -> None:
 def test_zero_adjoints_of_other_results_keep_the_shared_arguments_mask(form: str) -> None:
   @sc.function("sd_independent_results")
   def two(
-    u: Annotated[sc.AnyTensor, sc.arg("u", (2,) if form == "call" else ())], w: Annotated[sc.AnyTensor, sc.arg("w", (2,) if form == "call" else ())]
+    u: Annotated[sc.Expr[np.ndarray], (2,) if form == "call" else ()], w: Annotated[sc.Expr[np.ndarray], (2,) if form == "call" else ()]
   ) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"]]:
     return sc.tup(sc.where(u > 0.0, u, 0.0), w * w)
 
@@ -705,8 +716,11 @@ def test_zero_adjoints_of_other_results_keep_the_shared_arguments_mask(form: str
     inline = sc.where(roots > 0.0, roots, 0.0).sum() + sc.sumsqr(x + 1.0)
     return y, sc.gradient(y, x), sc.jacobian(y, x), sc.hessian(y, x), sc.gradient(inline, x)
 
-  derivatives = sc.Function.from_trees(
-    derivatives_body, (sc.arg("x", 2),), outputs=sc.group(*(sc.arg(k) for k in ("y", "g", "j", "h", "inline"))), name=f"sd_zero_adjoint_{form}"
+  derivatives = sc.Function.build(
+    derivatives_body,
+    (Annotated[sc.Vector2d, "x"],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, k] for k in ("y", "g", "j", "h", "inline"))),
+    name=f"sd_zero_adjoint_{form}",
   )
 
   for point in (np.array([0.0, 4.0]), np.array([-1.0, 4.0])):
@@ -838,7 +852,7 @@ def test_nested_sparse_tangent_conditions_survive_products(form: str, extremum: 
       result = chosen @ sc.pack(sc.const(np.ones(4)), pattern)
     return result.sqrt().sum()
 
-  primal = sc.Function.from_trees(body, (sc.arg("x", 4),), outputs=sc.arg("y"), name="sd_nested_sparse_product")
+  primal = sc.Function.build(body, (Annotated[sc.Vector4d, "x"],), outputs=Annotated[sc.AnyTensor, "y"], name="sd_nested_sparse_product")
 
   @sc.function("sd_nested_sparse_products")
   def products(
@@ -925,13 +939,13 @@ def test_forward_calls_carry_selected_activity_in_both_directions(mapped: bool, 
       sc.jvp(stationary_first, x, sc.const(np.ones(2))),
     )
 
-  derivatives = sc.Function.from_trees(
+  derivatives = sc.Function.build(
     derivatives_body,
     (
-      sc.arg("x", 2),
-      sc.arg("seeds", (2, 2)),
+      Annotated[sc.Vector2d, "x"],
+      Annotated[sc.Expr[np.ndarray], (2, 2), "seeds"],
     ),
-    outputs=sc.group(*(sc.arg(k) for k in ("y", "baked", "runtime", "g", "h", "second", "plain", "stationary_second"))),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, k] for k in ("y", "baked", "runtime", "g", "h", "second", "plain", "stationary_second"))),
     name="sd_boundaries",
   )
 
@@ -1006,11 +1020,11 @@ def test_forward_call_conditions_use_sparse_stored_coordinates() -> None:
   type_ = sc.TensorType((2, 2), pattern=pattern)
 
   @sc.function("sd_sparse_call_root")
-  def root(u: Annotated[sc.AnyTensor, sc.arg("u", type_)]) -> Annotated[sc.AnyTensor, "y"]:
+  def root(u: Annotated[sc.AnyTensor, type_]) -> Annotated[sc.AnyTensor, "y"]:
     return u.sqrt()
 
   @sc.function("sd_sparse_call_selected")
-  def selected(u: Annotated[sc.AnyTensor, sc.arg("u", type_)]) -> Annotated[sc.AnyTensor, "y"]:
+  def selected(u: Annotated[sc.AnyTensor, type_]) -> Annotated[sc.AnyTensor, "y"]:
     condition = sc.pack(sc.values(u) > 0.0, pattern)
     return sc.where(condition, u, sc.pack(sc.const(np.zeros(2)), pattern))
 

@@ -26,7 +26,12 @@ def _function(name: str, shapes: tuple[tuple[int, ...], ...], body: Callable[...
   def fn_body(inputs):
     return body(*inputs)
 
-  fn = sc.Function.from_trees(fn_body, (sc.group(*(sc.arg(f"x{k}", s) for k, s in enumerate(shapes))),), outputs=sc.arg("y"), name=name)
+  fn = sc.Function.build(
+    fn_body,
+    (sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], s, f"x{k}"] for k, s in enumerate(shapes))),),
+    outputs=Annotated[sc.AnyTensor, "y"],
+    name=name,
+  )
 
   return fn
 
@@ -297,7 +302,12 @@ def test_agreement_between_two_groups_keeps_the_schedule_acyclic() -> None:
     a, d = p.exp(), q.exp()
     return a, d + p, a + q, d
 
-  fn = sc.Function.from_trees(fn_body, (sc.arg("x", 8),), outputs=sc.group(*(sc.arg(name) for name in ("a", "b", "c", "d"))), name="agreement_groups")
+  fn = sc.Function.build(
+    fn_body,
+    (Annotated[sc.Expr[np.ndarray], 8, "x"],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, name] for name in ("a", "b", "c", "d"))),
+    name="agreement_groups",
+  )
 
   proc = _lowered(fn)
   assert _work(proc, ProgramOp.SIN) == _work(proc, ProgramOp.COS) == 8
@@ -330,7 +340,7 @@ _SPARSE_FUSION_PATTERN = CanonicalPattern((4, 4), (0, 0, 1, 1, 2, 2, 3, 3), (0, 
 
 
 def _sparse_leaf(name: str, pattern: CanonicalPattern):
-  return sc.arg(name, sc.TensorType(pattern.shape, pattern=pattern), layout="csr")
+  return Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), name, sc.CSR]
 
 
 @needs_cc
@@ -342,7 +352,7 @@ def test_sparse_fusion_uses_the_output_stored_traversal(transpose: bool) -> None
     producer = x.sin().tanh()
     return (producer.T if transpose else producer * 2.0).block()
 
-  fn = sc.Function.from_trees(fn_body, (_sparse_leaf("x", pattern),), outputs=_sparse_leaf("y", pattern), name=f"sparse_fusion_{transpose}")
+  fn = sc.Function.build(fn_body, (_sparse_leaf("x", pattern),), outputs=_sparse_leaf("y", pattern), name=f"sparse_fusion_{transpose}")
 
   values = np.linspace(-1.0, 1.0, pattern.nnz)
   expected = np.zeros(pattern.shape)
@@ -366,7 +376,7 @@ def test_sparse_fusion_keeps_each_regions_operand_slots() -> None:
   def fn_body(x, y):
     return sc.maximum(x + y, y).block()
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     fn_body,
     (
       _sparse_leaf("x", pattern),
@@ -396,7 +406,7 @@ def test_sparse_fusion_keeps_sampled_product_conditions() -> None:
     masks = sc.pack(sc.values(x) > 0, pattern), sc.pack(sc.values(y) < 2, pattern)
     return sc.matmul(x.sin().tanh(), y, sampled=pattern, conditions=masks).block()
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     fn_body,
     (
       _sparse_leaf("x", pattern),
@@ -432,7 +442,9 @@ def test_sparse_fusion_keeps_the_read_before_an_overwriting_scatter() -> None:
     updated = sc.scatter(base, np.arange(pattern.nnz), sc.const(np.full(pattern.nnz, 10.0)))
     return ((before * 2.0) * sc.pack(updated, pattern)).block()
 
-  fn = sc.Function.from_trees(fn_body, (sc.arg("x", pattern.nnz),), outputs=_sparse_leaf("y", pattern), name="sparse_read_before_scatter")
+  fn = sc.Function.build(
+    fn_body, (Annotated[sc.Expr[np.ndarray], pattern.nnz, "x"],), outputs=_sparse_leaf("y", pattern), name="sparse_read_before_scatter"
+  )
 
   x = np.linspace(-1.0, 1.0, pattern.nnz)
   base = 1.5 * x
@@ -453,7 +465,7 @@ def test_sparse_fusion_preserves_scalarized_known_zeros_with_infinity() -> None:
   def stage_body(x, w):
     return ((x * sc.pack(mask, pattern)) * sc.pack(scale, pattern) + w).scalar()
 
-  stage = sc.Function.from_trees(
+  stage = sc.Function.build(
     stage_body,
     (
       _sparse_leaf("x", pattern),
@@ -466,7 +478,7 @@ def test_sparse_fusion_preserves_scalarized_known_zeros_with_infinity() -> None:
   def fn_body(x, w):
     return stage(x, w)
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     fn_body,
     (
       _sparse_leaf("x", pattern),
@@ -563,7 +575,7 @@ def test_sparse_fusion_leaves_shared_work_hoistable_in_a_carried_body() -> None:
   def step_body(c, w):
     return (c * w.sin()).tanh().block()
 
-  step = sc.Function.from_trees(
+  step = sc.Function.build(
     step_body,
     (
       _sparse_leaf("c", pattern),
@@ -576,7 +588,7 @@ def test_sparse_fusion_leaves_shared_work_hoistable_in_a_carried_body() -> None:
   def fn_body(c0, w):
     return sc.scan(step, c0, (sc.broadcast(w),), length=4)[0].block()
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     fn_body,
     (
       _sparse_leaf("c0", pattern),

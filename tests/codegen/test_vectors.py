@@ -158,11 +158,11 @@ def test_vector_gather_after_integer_reduction(tmp_path, monkeypatch, vector_wid
   floats = sc.TensorType((9,), sc.dtypes.float32)
 
   @sc.function
-  def single(x: Annotated[sc.VectorXd, 9], i: Annotated[sc.AnyTensor, sc.arg("i", indices)]):
+  def single(x: Annotated[sc.VectorXd, 9], i: Annotated[sc.Expr[np.ndarray], indices]):
     return sc.gather(x, i.sum(axis=1)).block()
 
   @sc.function
-  def mixed(x: Annotated[sc.AnyTensor, sc.arg("x", floats)], y: Annotated[sc.VectorXd, 9], i: Annotated[sc.AnyTensor, sc.arg("i", indices)]):
+  def mixed(x: Annotated[sc.Expr[np.ndarray], floats], y: Annotated[sc.VectorXd, 9], i: Annotated[sc.Expr[np.ndarray], indices]):
     at = i.sum(axis=1)
     return sc.gather(x, at).block(), sc.gather(y, at).block()
 

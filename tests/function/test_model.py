@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 from typing import Annotated
+
 import numpy as np
 import pytest
 
-from scaly.function.model import as_concrete
-from scaly.function.concrete import ConcreteFunction
-from scaly.solvers.model import SolverDescriptor
 import scaly as sc
+from scaly.function.concrete import ConcreteFunction
+from scaly.function.model import as_concrete
+from scaly.function.spec import _Leaf, _Tuple
 from scaly.ir.expr import topo
+from scaly.solvers.model import SolverDescriptor
 
 
 def test_function_call_normalizes_raw_constant_args() -> None:
@@ -41,36 +43,36 @@ def test_parameter_lists_and_inferred_output_nesting() -> None:
 def test_declaration_rejects_wrong_body_arity() -> None:
   import pytest
 
-  with pytest.raises(TypeError, match="one tree per positional parameter"):
-    sc.Function.from_trees(
+  with pytest.raises(TypeError, match="one annotation per positional parameter"):
+    sc.Function.build(
       lambda x: x,
       (
-        sc.arg("x", 2),
-        sc.arg("y", 2),
+        Annotated[sc.Vector2d, "x"],
+        Annotated[sc.Vector2d, "y"],
       ),
     )
-  with pytest.raises(TypeError, match="one tree per positional parameter"):
-    sc.Function.from_trees(lambda *, x: x, (sc.arg("x", 2),))
+  with pytest.raises(TypeError, match="one annotation per positional parameter"):
+    sc.Function.build(lambda *, x: x, (Annotated[sc.Vector2d, "x"],))
 
 
-def test_build_takes_trees_and_records_descriptor_and_role() -> None:
+def test_build_validates_signature_and_records_descriptor_and_role() -> None:
   x = sc.sym("x", 2)
-  input_tree, output_tree = sc.group(sc.arg("x", 2)), sc.arg("y", 2)
+  input_spec, output_spec = _Tuple((_Leaf("x", 2),)), _Leaf("y", 2)
   descriptor = SolverDescriptor("built", "sqp", 2, 0, 0, (), (), (), 1)
-  fn = ConcreteFunction.build("built", input_tree, [x], output_tree, [x.cos()], descriptor=descriptor, role="forward")
+  fn = ConcreteFunction.build("built", input_spec, [x], output_spec, [x.cos()], descriptor=descriptor, role="forward")
   assert (fn.descriptor, fn.role, fn.input_names, fn.output_names) == (descriptor, "forward", ("x",), ("y",))
   assert fn._replace(name="renamed").descriptor is descriptor
   np.testing.assert_allclose(fn._replace(descriptor=None)(np.array([0.1, 0.2])), np.cos([0.1, 0.2]))
-  with pytest.raises(ValueError, match="output tree"):
-    ConcreteFunction.build("bad", input_tree, [x], sc.arg("y", 3), [x])
+  with pytest.raises(ValueError, match="output spec"):
+    ConcreteFunction.build("bad", input_spec, [x], _Leaf("y", 3), [x])
   with pytest.raises(ValueError, match="non-input"):
-    ConcreteFunction.build("bad", sc.arg("c", ()), [sc.const(2.0)], sc.arg("y", ()), [sc.const(2.0)])
+    ConcreteFunction.build("bad", _Leaf("c", ()), [sc.const(2.0)], _Leaf("y", ()), [sc.const(2.0)])
   with pytest.raises(TypeError, match="build"):
-    ConcreteFunction("bad", input_tree, [x], output_tree, [x], (None,), (None,), fn.device)  # ty: ignore[invalid-argument-type]
+    ConcreteFunction("bad", input_spec, [x], output_spec, [x], (None,), (None,), fn.device)  # ty: ignore[invalid-argument-type]
   with pytest.raises(AttributeError):
-    output_tree.names = ("renamed",)
+    output_spec.names = ("renamed",)
   with pytest.raises(AttributeError):
-    del output_tree.names
+    del output_spec.names
 
 
 def test_call_helpers_record_their_role() -> None:

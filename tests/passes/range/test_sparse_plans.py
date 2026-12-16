@@ -1,5 +1,6 @@
 """Sparse iteration plans visit stored coordinates and preserve ordered reductions."""
 
+from typing import Annotated
 from scaly.ir.expr import _scatter_zero
 
 import numpy as np
@@ -47,9 +48,9 @@ def test_sparse_movement_maps_match_numpy(operation, lowering):
       return sc.gather(x, indices)
     return _scatter_zero(x, scatter_indices, (3, 3))
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda x: body(x).with_lowering(lowering),
-    (sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout="csc"),),
+    (Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x", sc.CSC],),
     name=f"sparse_{operation}_{lowering}",
   )
   dense = source.toarray()
@@ -80,11 +81,11 @@ def test_mixed_product_uses_loaded_bounds_and_linear_tables(left, vector):
   source = sparse.diags_array([list(np.arange(1.0, n)), list(np.arange(2.0, n + 2))], offsets=[-1, 0], shape=(n, n), format="csc")
   pattern = _pattern(source)
   dense_shape = (n,) if vector else ((n, 7) if left else (7, n))
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda a, b: (a @ b if left else b @ a).block(),
     (
-      sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csc"),
-      sc.arg("b", dense_shape),
+      Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "a", sc.CSC],
+      Annotated[sc.Expr[np.ndarray], dense_shape, "b"],
     ),
     name=f"mixed_{left}_{vector}",
   )
@@ -102,8 +103,13 @@ def test_mixed_product_uses_loaded_bounds_and_linear_tables(left, vector):
 
 def test_compact_output_writes_its_declared_layout_without_permutation_copy():
   pattern = CanonicalPattern((4, 5), (0, 1, 3, 3), (4, 0, 1, 4))
-  leaf = sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout="csc")
-  fn = sc.Function.from_trees(lambda x: x.sin().block(), (leaf,), outputs=leaf.relabel("y"), name="direct_sparse_layout")
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x", sc.CSC]
+  fn = sc.Function.build(
+    lambda x: x.sin().block(),
+    (leaf,),
+    outputs=Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "yx", sc.CSC],
+    name="direct_sparse_layout",
+  )
   program = _lowered(fn)
   assert not any(n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private" for n in walk_program(program))
   actual = sparse.coo_array(([0.2, -0.5, 1.2, 2.3], (pattern.rows, pattern.cols)), shape=pattern.shape)
@@ -115,11 +121,11 @@ def test_compact_output_writes_its_declared_layout_without_permutation_copy():
 @pytest.mark.parametrize("left", [True, False])
 def test_structural_zero_products_skip_infinite_factors(left):
   pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda a, x: (a @ x if left else x @ a).block(),
     (
-      sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern)),
-      sc.arg("x", 2),
+      Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "a"],
+      Annotated[sc.Vector2d, "x"],
     ),
     name=f"structural_inf_{left}",
   )
@@ -136,9 +142,9 @@ def test_each_map_region_form_matches_numpy(form):
   }[form]
   pattern = CanonicalPattern((13, 17), tuple(range(13)), tuple(i * 5 % 17 for i in range(13)))
   logical = np.asarray(pattern.rows) * 17 + pattern.cols
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda x: sc.gather(x, logical[indices]).block(),
-    (sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout="csr"),),
+    (Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x", sc.CSR],),
     name=f"region_{form}",
   )
   values = np.random.default_rng(46).normal(size=13)
@@ -163,7 +169,7 @@ def test_sparse_zero_movement_keeps_its_stored_type(operation):
       "concat": lambda: sc.concat((zero, zero)),
     }[operation]().block()
 
-  fn = sc.Function.from_trees(body, (sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern)),), name=f"sparse_zero_{operation}")
+  fn = sc.Function.build(body, (Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x"],), name=f"sparse_zero_{operation}")
   result = fn(sparse.eye_array(2, format="csc"))
   assert isinstance(result, sparse.sparray)
   np.testing.assert_array_equal(sparse.coo_array(result).data, 0)
@@ -171,8 +177,11 @@ def test_sparse_zero_movement_keeps_its_stored_type(operation):
 
 def test_sparse_slice_of_stack_keeps_its_stored_type():
   pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
-  fn = sc.Function.from_trees(
-    lambda x: sc.stack((x, -x))[:, 0, :].block(), (sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern)),), name="sparse_slice_stack"
+  fn = sc.Function.build(
+    lambda x: sc.stack((x, -x))[:, 0, :].block(),
+    (Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x"],),
+    outputs=sc.AnyTensor,
+    name="sparse_slice_stack",
   )
   # The types name the COO, CSR and CSC arrays that Scaly returns; other formats such as DIA still convert.
   result = fn(sparse.eye_array(2))  # ty: ignore[no-matching-overload]
@@ -183,9 +192,9 @@ def test_sparse_slice_of_stack_keeps_its_stored_type():
 @pytest.mark.parametrize("operation", ["reshape", "transpose"])
 def test_sparse_identity_preserves_empty_batch_pattern(operation):
   pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda x: (x.reshape(x.shape) if operation == "reshape" else x.transpose((0, 1, 2))).block(),
-    (sc.arg("x", sc.TensorType((0, 2, 2), pattern=pattern)),),
+    (Annotated[sc.AnyTensor, sc.TensorType((0, 2, 2), pattern=pattern), "x"],),
     name=f"sparse_empty_{operation}",
   )
   assert as_concrete(fn).outputs[0].type.pattern is pattern
@@ -199,11 +208,11 @@ def test_sparse_identity_preserves_empty_batch_pattern(operation):
 def test_sparse_scalar_hint_expands_mixed_products(left, vector):
   pattern = CanonicalPattern((6, 5), (0, 0, 1, 2, 3, 3, 5, 5), (0, 4, 2, 2, 1, 3, 0, 2))
   shape = ((5,) if left else (6,)) if vector else ((5, 3) if left else (3, 6))
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda a, b: ((a.sin() @ b if left else b @ a.sin()) * 2).with_lowering("scalar"),
     (
-      sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csc"),
-      sc.arg("b", shape),
+      Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "a", sc.CSC],
+      Annotated[sc.Expr[np.ndarray], shape, "b"],
     ),
     name=f"sparse_scalar_{left}_{vector}",
   )
@@ -230,20 +239,20 @@ def test_sparse_mapped_stage_expands_small_default_product(n):
       (n, n), tuple(map(int, np.repeat(np.arange(n), 8))), tuple(map(int, np.concatenate([random.choice(n, 8, replace=False) for _ in range(n)])))
     )
   )
-  leaf = sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csc")
-  stage = sc.Function.from_trees(
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "a", sc.CSC]
+  stage = sc.Function.build(
     lambda a, x: (a @ x).sin() + x,
     (
       leaf,
-      sc.arg("x", n),
+      Annotated[sc.Expr[np.ndarray], n, "x"],
     ),
     name="sparse_scalar_stage",
   )
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda a, xs: sc.vmap(stage, 10)(sc.broadcast(a), xs),
     (
       leaf,
-      sc.arg("xs", (10, n)),
+      Annotated[sc.Expr[np.ndarray], (10, n), "xs"],
     ),
     name="sparse_scalar_map",
   )
@@ -265,10 +274,10 @@ def test_sparse_map_orders_writes_to_avoid_duplicate_layout_tables(source_layout
   rows, cols = np.nonzero(np.random.default_rng(3).random((7, 9)) < 0.3)
   pattern = CanonicalPattern((7, 9), tuple(map(int, rows)), tuple(map(int, cols)))
   type_ = sc.TensorType(pattern.shape, pattern=pattern)
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda x: x.sin().block(),
-    (sc.arg("x", type_, layout=source_layout),),
-    outputs=sc.arg("y", type_, layout="csc"),
+    (Annotated[sc.AnyTensor, type_, "x", sc.Layout(source_layout)],),
+    outputs=Annotated[sc.AnyTensor, type_, "y", sc.CSC],
     name=f"sparse_contiguous_{source_layout}",
   )
   tables = [n for n in walk_program(_lowered(fn)) if n.op == ProgramOp.BUFFER and "values" in n.attrs]
@@ -281,9 +290,9 @@ def test_sparse_scatter_folds_output_layout_into_destination_table():
   pattern = CanonicalPattern((4, 5), (0, 0, 1, 1, 2, 3), (0, 3, 0, 3, 4, 4))
   indices = np.arange(20)
   indices[[0, 3, 5, 8, 14, 19]] = [8, 0, 12, 3, 19, 8]
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda x: _scatter_zero(x, indices, pattern.shape).block(),
-    (sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout="csr"),),
+    (Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x", sc.CSR],),
     name="sparse_scatter_layout",
   )
   tables = [n for n in walk_program(_lowered(fn)) if n.op == ProgramOp.BUFFER and "values" in n.attrs]
@@ -297,11 +306,11 @@ def test_sparse_scatter_folds_output_layout_into_destination_table():
 @pytest.mark.parametrize("lowering", ["scalar", "block"])
 def test_elementwise_structural_zeros_skip_infinity_and_runtime_stored_zeros_do_not(lowering):
   pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda a, b: (a * b).with_lowering(lowering),
     (
-      sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csr"),
-      sc.arg("b", pattern.shape),
+      Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "a", sc.CSR],
+      Annotated[sc.Expr[np.ndarray], pattern.shape, "b"],
     ),
     name=f"stored_zero_inf_{lowering}",
   )
@@ -315,9 +324,13 @@ def test_elementwise_structural_zeros_skip_infinity_and_runtime_stored_zeros_do_
 def test_sparse_boundary_copy_writes_directly_without_private_values(operation, layout):
   pattern = CanonicalPattern((4, 5), (0, 1, 3, 3), (4, 0, 1, 4))
   source_layout = sc.SparsityPattern(pattern.shape, (3, 0, 3, 1), (4, 4, 1, 0)) if layout == "coordinates" else layout
-  leaf = sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout=source_layout)
-  output = sc.arg("y", pattern.nnz) if operation == "values" else sc.arg("y", sc.TensorType(pattern.shape, pattern=pattern), layout="csc")
-  fn = sc.Function.from_trees(lambda x: sc.values(x) if operation == "values" else x, (leaf,), outputs=output, name=f"direct_{operation}_{layout}")
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x", sc.Layout(source_layout)]
+  output = (
+    Annotated[sc.Expr[np.ndarray], pattern.nnz, "y"]
+    if operation == "values"
+    else Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "y", sc.CSC]
+  )
+  fn = sc.Function.build(lambda x: sc.values(x) if operation == "values" else x, (leaf,), outputs=output, name=f"direct_{operation}_{layout}")
   program = _lowered(fn)
   assert not any(n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private" for n in walk_program(program))
   data = np.array([0.2, -0.5, 1.2, 2.3])
@@ -332,13 +345,13 @@ def test_sparse_boundary_copy_writes_directly_without_private_values(operation, 
 def test_batched_shared_sparse_output_copies_between_declared_layouts():
   pattern = CanonicalPattern((4, 5), (0, 1, 3, 3), (4, 0, 1, 4))
   type_ = sc.TensorType((2, *pattern.shape), pattern=pattern)
-  outputs = sc.group(sc.arg("y", type_, layout="csc"), sc.arg("z", type_, layout="csr"))
+  outputs = sc.Tup.of(Annotated[sc.AnyTensor, type_, "y", sc.CSC], Annotated[sc.AnyTensor, type_, "z", sc.CSR])
 
   def body(x):
     y = -x
     return y, y
 
-  fn = sc.Function.from_trees(body, (sc.arg("x", type_, layout="csc"),), outputs=outputs, name="direct_shared_batched")
+  fn = sc.Function.build(body, (Annotated[sc.AnyTensor, type_, "x", sc.CSC],), outputs=outputs, name="direct_shared_batched")
   assert not any(n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private" for n in walk_program(_lowered(fn)))
   # SciPy's coordinate-tuple overload does not cover batched coordinates.
   source = sparse.coo_array[np.float64](  # ty: ignore[no-matching-overload]

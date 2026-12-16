@@ -58,16 +58,16 @@ def test_carried_recurrence_and_trip_count_match_numpy(tmp_path, dialect, lanes,
   index_type = sc.TensorType((), dtypes.int64)
 
   @sc.function
-  def step(c: sc.Scalar64, i: Annotated[sc.AnyTensor, sc.arg("i", index_type)], flags: Annotated[sc.AnyTensor, sc.arg("flags", flags_type)]):
+  def step(c: sc.Scalar64, i: Annotated[sc.Expr[np.ndarray], index_type], flags: Annotated[sc.Expr[np.ndarray], flags_type]):
     return c / 2 + 1
 
   @sc.function
-  def more(c: sc.Scalar64, i: Annotated[sc.AnyTensor, sc.arg("i", index_type)], flags: Annotated[sc.AnyTensor, sc.arg("flags", flags_type)]):
+  def more(c: sc.Scalar64, i: Annotated[sc.Expr[np.ndarray], index_type], flags: Annotated[sc.Expr[np.ndarray], flags_type]):
     return ~sc.gather(flags, i)
 
   @sc.function
   def recurrence(
-    flags: Annotated[sc.AnyTensor, sc.arg("flags", flags_type)], trip: Annotated[sc.AnyTensor, sc.arg("trip", index_type)]
+    flags: Annotated[sc.Expr[np.ndarray], flags_type], trip: Annotated[sc.Expr[np.ndarray], index_type]
   ) -> sc.Tup[Annotated[sc.AnyTensor, "out"], Annotated[sc.AnyTensor, "count"]]:
     out, _, count = _loop(step, more, sc.const(0.0), (sc.broadcast(flags),), length, trip if dynamic else None, True, False, "scan", ())
     return sc.tup(out, count)

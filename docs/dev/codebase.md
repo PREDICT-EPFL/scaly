@@ -65,8 +65,8 @@ src/scaly/
     model.py             Function declarations, instance registry, lifted transforms
     concrete.py          concrete expression graphs, graph validation, calls and factory
     extern.py            frozen C library descriptions and concrete external function declarations
-    tree.py              runtime declaration trees (Tree, arg, group)
-    annotated.py         signature annotations and their translation to runtime trees
+    spec.py              runtime metadata for flattening arguments and rebuilding results
+    annotated.py         tensor and tuple annotations and their interpretation
     digest.py            the digests of a graph and of the installed source that the JIT index keys on
     factory.py           the typed derivative specs and the AD each dispatches to
     api.py               the @function decorator and the convenience derivative wrappers
@@ -141,7 +141,7 @@ one, never a higher one.
 | 0 | `utils/*` | Leaves. Environment, identifier spelling and file parsing; no scaly concepts. |
 | 1 | `ir/*` | The vocabulary. The three dialects, their verifiers, their text, and the machinery for defining passes. |
 | 2 | `passes/arith`, `passes/expr`, `ad/rules`, `ad/sparsity`, `solvers/{stats,stages}`, `linalg/symbolic` | Above import layer 1 but below the frontend: shared arithmetic identities, expression rewrites, the elementwise table, structural sparsity, solver statistics, stage layouts and the symbolic analysis of sparse factorizations. Nothing here imports `Function` at run time. |
-| 3 | `function/{model,concrete,tree,annotated,digest,extern}` | Function declarations, concrete graph instances, runtime trees and their signature annotations, external declarations, and the digest of a graph. |
+| 3 | `function/{model,concrete,spec,annotated,digest,extern}`, `structs` | Function declarations, concrete graph instances, signature annotations and runtime metadata, external declarations, and the digest of a graph. |
 | 4 | `ad/{forward,reverse,calls,helpers,derivatives,sparse}`, `function/sugar` | Differentiation, which has to look inside a callee, and the one builder that does too (`vmap`). |
 | 5 | `function/{factory,api}`, the rest of `solvers/`, the rest of `linalg/` | The user-facing request layer: typed derivative specs, the decorator, the solver builders, and the library Functions built with them. |
 | 6 | `passes/range/*`, `passes/program/*` | Lower whole Functions, including their solver callees, through the range dialect, and prepare the program for C. |

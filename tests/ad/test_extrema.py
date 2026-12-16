@@ -25,8 +25,11 @@ def test_builders_numpy(kind, shape, lowering):
   def f_body(x):
     return tuple(tuple(build(x, tuple(i - len(shape) for i in a), keepdims=k).with_lowering(lowering) for k in (False, True)) for a in axes)
 
-  f = sc.Function.from_trees(
-    f_body, (sc.arg("x", shape),), outputs=sc.group(*(sc.group(sc.arg(f"y{i}a"), sc.arg(f"y{i}b")) for i in range(len(axes)))), name="f"
+  f = sc.Function.build(
+    f_body,
+    (Annotated[sc.Expr[np.ndarray], shape, "x"],),
+    outputs=sc.Tup.of(*(sc.Tup.of(Annotated[sc.AnyTensor, f"y{i}a"], Annotated[sc.AnyTensor, f"y{i}b"]) for i in range(len(axes)))),
+    name="f",
   )
 
   data = np.random.default_rng(65).normal(size=shape)
@@ -88,7 +91,9 @@ def test_arg_numpy(kind, shape):
   def f_body(x):
     return tuple(sc.cast(build(x, axis=a, keepdims=k), "float64") for a, k in cases)
 
-  f = sc.Function.from_trees(f_body, (sc.arg("x", shape),), outputs=sc.group(*(sc.arg(f"y{i}") for i in range(len(cases)))), name="f")
+  f = sc.Function.build(
+    f_body, (Annotated[sc.Expr[np.ndarray], shape, "x"],), outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"y{i}"] for i in range(len(cases)))), name="f"
+  )
 
   data = np.zeros(shape)
   for nan in (False, True):
@@ -164,8 +169,11 @@ def test_sparse_public_builders_nan_axes_and_indices(kind, lowering):
       (build(source, axis=axis, keepdims=True), sc.cast(arg(source, axis=axis if axis != () else 1, keepdims=True), "float64")) for axis in axes
     )
 
-  f = sc.Function.from_trees(
-    f_body, (sc.arg("x", pattern.nnz),), outputs=sc.group(*(sc.group(sc.arg(f"v{i}"), sc.arg(f"a{i}")) for i in range(4))), name="f"
+  f = sc.Function.build(
+    f_body,
+    (Annotated[sc.Expr[np.ndarray], pattern.nnz, "x"],),
+    outputs=sc.Tup.of(*(sc.Tup.of(Annotated[sc.AnyTensor, f"v{i}"], Annotated[sc.AnyTensor, f"a{i}"]) for i in range(4))),
+    name="f",
   )
 
   for data in (np.array([-1.0, 2.0, 0.0, -3.0]), np.array([np.nan, 2.0, 0.0, np.nan])):

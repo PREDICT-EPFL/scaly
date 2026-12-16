@@ -34,8 +34,11 @@ def test_sum_mean_every_axis_subset(shape, lowering):
       for axes in axes_cases
     )
 
-  f = sc.Function.from_trees(
-    f_body, (sc.arg("x", shape),), outputs=sc.group(*(sc.group(*(sc.arg(f"out{i}_{j}") for j in range(4))) for i in range(len(axes_cases)))), name="f"
+  f = sc.Function.build(
+    f_body,
+    (Annotated[sc.Expr[np.ndarray], shape, "x"],),
+    outputs=sc.Tup.of(*(sc.Tup.of(*(Annotated[sc.AnyTensor, f"out{i}_{j}"] for j in range(4))) for i in range(len(axes_cases)))),
+    name="f",
   )
 
   data = np.arange(np.prod(shape), dtype=float).reshape(shape) / 7 - 2
@@ -116,7 +119,12 @@ def test_internal_extrema_every_axis_subset(shape, kind, lowering):
   def f_body(x):
     return tuple(_reduce(x, kind, axis).with_lowering(lowering) for axis in axes)
 
-  f = sc.Function.from_trees(f_body, (sc.arg("x", shape),), outputs=sc.group(*(sc.arg(f"out{i}") for i in range(len(axes)))), name="f")
+  f = sc.Function.build(
+    f_body,
+    (Annotated[sc.Expr[np.ndarray], shape, "x"],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"out{i}"] for i in range(len(axes)))),
+    name="f",
+  )
 
   data = np.random.default_rng(66).normal(size=shape)
   for actual, axis in zip(f(data), axes, strict=True):
@@ -137,10 +145,10 @@ def test_sparse_reductions_every_axis_subset(shape, kind, lowering):
   def f_body(x):
     return tuple((x.mean(axis) if kind == "mean" else _reduce(x, kind, axis)).with_lowering(lowering) for axis in axes)
 
-  f = sc.Function.from_trees(
+  f = sc.Function.build(
     f_body,
-    (sc.arg("x", sc.TensorType(shape, pattern=pattern), layout="csc"),),
-    outputs=sc.group(*(sc.arg(f"out{i}") for i in range(len(axes)))),
+    (Annotated[sc.AnyTensor, sc.TensorType(shape, pattern=pattern), "x", sc.CSC],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"out{i}"] for i in range(len(axes)))),
     name="f",
   )
 
@@ -167,7 +175,7 @@ def test_sparse_reductions_keep_loaded_bounds_and_linear_tables(kind):
   pattern = CanonicalPattern((n, n), rows, cols)
 
   @sc.function
-  def f(x: Annotated[sc.AnyTensor, sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout="csc")]) -> Annotated[sc.AnyTensor, "y"]:
+  def f(x: Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), sc.CSC]) -> Annotated[sc.AnyTensor, "y"]:
     return _reduce(x, kind, 1).block()
 
   observed = {}
@@ -259,7 +267,9 @@ def test_dense_known_support_reductions_match_numpy(kind, lowering):
   def f_body(x):
     return tuple(_reduce(x * sc.const(mask), kind, axis).with_lowering(lowering) for axis in axes)
 
-  f = sc.Function.from_trees(f_body, (sc.arg("x", shape),), outputs=sc.group(*(sc.arg(f"y{i}") for i in range(len(axes)))), name="f")
+  f = sc.Function.build(
+    f_body, (Annotated[sc.Expr[np.ndarray], shape, "x"],), outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"y{i}"] for i in range(len(axes)))), name="f"
+  )
 
   data = np.random.default_rng(67).normal(size=shape)
   for actual, axis in zip(f(data), axes, strict=True):

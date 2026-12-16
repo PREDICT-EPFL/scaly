@@ -289,7 +289,7 @@ def test_carried_support_unions_argument_windows(start, stride, length, reverse,
   tile_type = TensorType((3, 3), pattern=pattern) if sparse else TensorType((3,))
 
   @sc.function
-  def body(carry: sc.Vector3d, tile: Annotated[sc.AnyTensor, sc.arg("tile", tile_type)]):
+  def body(carry: sc.Vector3d, tile: Annotated[sc.AnyTensor, tile_type]):
     return carry + sc.values(tile), tile
 
   mask = np.array([1, 1, 0, 0, 1, 0, 0, 0, 1], dtype=bool)

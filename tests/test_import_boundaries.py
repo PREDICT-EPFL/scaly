@@ -15,7 +15,6 @@ from scaly.codegen import aot
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.function.factory import Adj, DerivSpec, Fwd, Grad, Hess, Jac, SpHess, SpJac
 from scaly.function.model import Function
-from scaly.function.tree import group, arg, Tree
 from scaly.ir import range as range_ir
 from scaly.ir.expr import Expr, ExprOp
 from scaly.ir.expr_spec import spec_expr
@@ -63,8 +62,8 @@ def test_public_exports_are_canonical() -> None:
   assert sc.extern is extern
   assert {"CLibrary", "extern"} <= set(sc.__all__)
   assert sc.Function is Function
-  assert sc.arg is arg
-  assert sc.group is group
+  assert all(not hasattr(sc, name) for name in ("arg", "group", "Tree"))
+  assert not hasattr(sc.Function, "from_trees")
   assert sc.Bounded is Bounded
   assert sc.Problem is Problem
   assert sc.DiscreteOCP is DiscreteOCP
@@ -99,15 +98,14 @@ def test_public_exports_are_canonical() -> None:
   assert {"max", "min", "ravel", "argmax", "argmin", "norm_inf", "norm_1"} <= set(sc.__all__)
   assert not hasattr(sc, "qp")
   assert not hasattr(sc, "SolverFunction")
-  assert not hasattr(sc, "Tree")
   assert not hasattr(sc, "Buffer")
-  assert {"arg", "group", "Dual", "Tup", "tup", "NumericalArray"} <= set(sc.__all__)
+  assert {"Layout", "ColumnMajor", "RowMajor", "CSR", "CSC", "Dual", "struct", "Tup", "tup", "NumericalArray"} <= set(sc.__all__)
   assert {"AnyTensor", "DenseTensor", "Parameter", "Scalar32", "Scalar64"} <= set(sc.__all__)
   for stem in ("VectorX", "Vector1", "Vector2", "Vector3", "Vector4", "Vector5", "MatrixX", "Matrix22", "Matrix33", "Matrix44"):
     assert {stem + "f", stem + "d"} <= set(sc.__all__)
   function_module = __import__("scaly.function", fromlist=["Tree"])
-  assert function_module.Tree is Tree
-  # The call surface is the two named tree methods plus the dispatching __call__; the flat leaf
+  assert not hasattr(function_module, "Tree")
+  # The call surface is the symbolic and numerical methods plus the dispatching __call__; the flat leaf
   # seams under them are private and must not reappear as public names.
   assert not hasattr(Function, "call")
   assert not hasattr(Function, "eval_list")

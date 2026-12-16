@@ -46,9 +46,10 @@ def test_every_field_of_a_function_is_read_or_named_unread() -> None:
   assert set(digest._FIELDS) | set(digest._NOT_READ) == {field.name for field in dataclasses.fields(ConcreteFunction)}
 
 
-def test_everything_a_tree_holds_is_read_or_named_unread() -> None:
-  held = set(vars(sc.group(sc.arg("x", 2), sc.arg("y"))))
-  assert set(digest._TREE_READ) | set(digest._TREE_NOT_READ) == held | set(vars(sc.arg("z")))
+def test_digest_accounts_for_all_signature_fields() -> None:
+  fn = _fn()
+  held = set(vars(fn.input_spec))
+  assert set(digest._SPEC_READ) | set(digest._SPEC_NOT_READ) == held | set(vars(fn.output_spec))
 
 
 @pytest.mark.parametrize(
@@ -344,8 +345,8 @@ def test_a_sparse_leafs_layout_is_part_of_the_digest() -> None:
   pattern = CanonicalPattern((3, 2), (0, 2, 1), (0, 0, 1))
 
   def identity(layout: str) -> ConcreteFunction:
-    leaf = sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout=layout)
-    return as_concrete(sc.Function.from_trees(lambda x: x, (leaf,), outputs=leaf.relabel("out_"), name="digest_layout"))
+    leaf = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x", sc.Layout(layout)]
+    return as_concrete(sc.Function.build(lambda x: x, (leaf,), outputs=leaf, name="digest_layout"))
 
   csc, csr = identity("csc"), identity("csr")
   assert csc.inputs[0] is csr.inputs[0]  # one graph, two layouts at its boundary
@@ -354,8 +355,8 @@ def test_a_sparse_leafs_layout_is_part_of_the_digest() -> None:
 
 def test_a_dense_leafs_layout_is_part_of_the_digest() -> None:
   def identity(layout: str) -> ConcreteFunction:
-    leaf = sc.arg("x", (2, 3), layout=layout)
-    return as_concrete(sc.Function.from_trees(lambda x: x, (leaf,), outputs=leaf.relabel("out_"), name="digest_dense_layout"))
+    leaf = Annotated[sc.Expr[np.ndarray], (2, 3), "x", sc.Layout(layout)]
+    return as_concrete(sc.Function.build(lambda x: x, (leaf,), outputs=leaf, name="digest_dense_layout"))
 
   rows, columns = identity("row-major"), identity("column-major")
   assert rows.inputs[0] is columns.inputs[0]

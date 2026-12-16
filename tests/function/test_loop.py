@@ -178,7 +178,7 @@ def test_run_time_trip_count(trip: int, reverse: bool) -> None:
 
 @sc.function
 def counted(
-  c: sc.Vector2d, k: Annotated[sc.AnyTensor, sc.arg("k", I64)], x: sc.Scalar64
+  c: sc.Vector2d, k: Annotated[sc.Expr[np.ndarray], I64], x: sc.Scalar64
 ) -> sc.Tup[Annotated[sc.Vector2d, "cn"], Annotated[sc.Scalar64, "y"]]:
   kf = k.cast(sc.dtypes.float64)
   return sc.tup(c + kf * x, kf)
@@ -208,7 +208,7 @@ def square(c: sc.Vector1d) -> Annotated[sc.Vector1d, "cn"]:
 
 
 def go(test, name: str) -> sc.Function:
-  return sc.Function.from_trees(lambda c: test(c[0]), (sc.arg("c", 1),), outputs=sc.arg("go", BOOL), name=name)
+  return sc.Function.build(lambda c: test(c[0]), (Annotated[sc.Vector1d, "c"],), outputs=Annotated[sc.Expr[np.ndarray], BOOL, "go"], name=name)
 
 
 def test_while_loop_newton_matches_a_python_loop() -> None:
@@ -219,7 +219,7 @@ def test_while_loop_newton_matches_a_python_loop() -> None:
     return x - (x**3 - target) / (3.0 * x * x)
 
   @sc.function
-  def unsolved(x: sc.Vector5d, target: sc.Vector5d) -> Annotated[sc.AnyTensor, sc.arg("go", BOOL)]:
+  def unsolved(x: sc.Vector5d, target: sc.Vector5d) -> Annotated[sc.Expr[np.ndarray], BOOL, "go"]:
     return sc.sumsqr(x**3 - target) > 1e-24
 
   @sc.function
@@ -242,17 +242,17 @@ def test_mixed_dtype_carries() -> None:
 
   @sc.function
   def step(
-    c: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.AnyTensor, sc.arg("n", I64)], Annotated[sc.AnyTensor, sc.arg("b", BOOL)]],
-    k: Annotated[sc.AnyTensor, sc.arg("k", I64)],
-  ) -> sc.Tup[sc.Tup[Annotated[sc.Vector2d, "xn"], Annotated[sc.AnyTensor, sc.arg("nn", I64)], Annotated[sc.AnyTensor, sc.arg("bn", BOOL)]]]:
+    c: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Expr[np.ndarray], I64, "n"], Annotated[sc.Expr[np.ndarray], BOOL, "b"]],
+    k: Annotated[sc.Expr[np.ndarray], I64],
+  ) -> sc.Tup[sc.Tup[Annotated[sc.Vector2d, "xn"], Annotated[sc.Expr[np.ndarray], I64, "nn"], Annotated[sc.Expr[np.ndarray], BOOL, "bn"]]]:
     x, n, b = c
     return sc.tup(sc.tup(sc.where(b, x * 2.0, x + 1.0), n + k, ~b))
 
   @sc.function
   def small(
-    c: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.AnyTensor, sc.arg("n", I64)], Annotated[sc.AnyTensor, sc.arg("b", BOOL)]],
-    k: Annotated[sc.AnyTensor, sc.arg("k", I64)],
-  ) -> Annotated[sc.AnyTensor, sc.arg("go", BOOL)]:
+    c: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Expr[np.ndarray], I64, "n"], Annotated[sc.Expr[np.ndarray], BOOL, "b"]],
+    k: Annotated[sc.Expr[np.ndarray], I64],
+  ) -> Annotated[sc.Expr[np.ndarray], BOOL, "go"]:
     return c[1] < 6
 
   @sc.function
@@ -350,7 +350,7 @@ def test_bare_loop_bodies_carry_sparse_matrices(kind: str) -> None:
   direct = step(*direct_args)[1]
   assert isinstance(direct, sparse.csc_array)
   instance = step._resolve(direct_args, "step")
-  layouts = (*instance.input_tree.layouts, *instance.output_tree.layouts)
+  layouts = (*instance.input_spec.layouts, *instance.output_spec.layouts)
   assert [layout.format for layout in layouts if isinstance(layout, SparseLayout)] == ["csc", "csc"]
   np.testing.assert_allclose(direct.toarray(), a0 * p + 0.1 * a0 * a0, rtol=1e-15)
 
@@ -399,7 +399,7 @@ def test_while_loop_checks_declared_dtypes() -> None:
     return it < 3
 
   @sc.function
-  def advance(it: Annotated[sc.AnyTensor, sc.arg("it")]):
+  def advance(it: sc.Expr[np.ndarray]):
     return it + 1
 
   @sc.function()
@@ -417,7 +417,7 @@ def test_nested_loops_and_two_while_loops_in_one_function() -> None:
   """A while loop in a scan body takes a different count each step; two while loops sit side by side."""
 
   @sc.function
-  def below(c: sc.Vector1d, limit: sc.Scalar64) -> Annotated[sc.AnyTensor, sc.arg("go", BOOL)]:
+  def below(c: sc.Vector1d, limit: sc.Scalar64) -> Annotated[sc.Expr[np.ndarray], BOOL, "go"]:
     return c[0] < limit
 
   @sc.function
@@ -453,7 +453,7 @@ def test_loop_inside_a_map_body(loop: str) -> None:
   """Each trip of a map runs its own loop: scans of 0 to 3 steps, and while loops that stop at different counts."""
 
   @sc.function
-  def body(x: sc.Scalar64, n: Annotated[sc.AnyTensor, sc.arg("n", I64)]) -> sc.Tup[Annotated[sc.Scalar64, "y"], Annotated[sc.Scalar64, "count"]]:
+  def body(x: sc.Scalar64, n: Annotated[sc.Expr[np.ndarray], I64]) -> sc.Tup[Annotated[sc.Scalar64, "y"], Annotated[sc.Scalar64, "count"]]:
     if loop == "scan":
       c, _ = sc.scan(inc, x.reshape((1,)), length=3, trip=n)
       return sc.tup(c[0], n.cast(sc.dtypes.float64))
@@ -486,7 +486,7 @@ def raw_loop(body, cond, args, *, n_carry, length, starts=(), strides=(), index=
 
 
 @sc.function
-def mix_go(c: sc.Vector2d, x: sc.Scalar64) -> Annotated[sc.AnyTensor, sc.arg("go", BOOL)]:
+def mix_go(c: sc.Vector2d, x: sc.Scalar64) -> Annotated[sc.Expr[np.ndarray], BOOL, "go"]:
   return c[0] < 6.0
 
 
@@ -499,13 +499,13 @@ def test_trajectories_and_zero_fill(cond: bool, trip: int | None, reverse: bool)
   c0, xs = sc.sym("c0", 2), sc.sym("xs", 4)
   args = [c0, xs] + ([] if trip is None else [sc.const(np.int64(trip))])
   final, ys, count, traj = raw_loop(
-    sc.Function.from_trees(
+    sc.Function.build(
       lambda c, x: (c * 1.5 + x, c[0] * x),
       (
-        sc.arg("c", 2),
-        sc.arg("x", ()),
+        Annotated[sc.Vector2d, "c"],
+        Annotated[sc.Scalar64, "x"],
       ),
-      outputs=sc.group(sc.arg("cn", 2), sc.arg("y", ())),
+      outputs=sc.Tup.of(Annotated[sc.Vector2d, "cn"], Annotated[sc.Scalar64, "y"]),
       name="mix_one",
     ),
     mix_go if cond else None,
@@ -540,14 +540,14 @@ def test_callees_and_the_verifier() -> None:
   loop = raw_loop(
     mix,
     mix_go3 := as_concrete(
-      sc.Function.from_trees(
+      sc.Function.build(
         lambda c, w, v: c[0] < v,
         (
-          sc.arg("c", 2),
-          sc.arg("w", 2),
-          sc.arg("v", ()),
+          Annotated[sc.Vector2d, "c"],
+          Annotated[sc.Vector2d, "w"],
+          Annotated[sc.Scalar64, "v"],
         ),
-        outputs=sc.arg("go", BOOL),
+        outputs=Annotated[sc.Expr[np.ndarray], BOOL, "go"],
         name="mix_go3",
       )
     ),
@@ -580,11 +580,11 @@ def test_callees_and_the_verifier() -> None:
       )
     )
   with pytest.raises(ValueError, match=r"expected slice shape \(2,\), got \(3,\)"):
-    sc.Function.from_trees(
+    sc.Function.build(
       lambda c, xs: sc.scan(mix, c, (sc.broadcast(sc.const(np.ones(2))), xs), length=4)[0],
       (
-        sc.arg("c0", 3),
-        sc.arg("xs", 4),
+        Annotated[sc.Vector3d, "c0"],
+        Annotated[sc.Vector4d, "xs"],
       ),
     )
 
@@ -656,7 +656,7 @@ def test_a_mapped_invariant_while_loop_keeps_its_exit_variable_with_its_reader()
   """``hoist_invariant`` does not hoist a carried loop away from a store of its trip count that stays in the mapped body."""
 
   @sc.function
-  def invariant_while(x: sc.Scalar64, w: sc.Vector3d) -> sc.Tup[Annotated[sc.Scalar64, "y"], Annotated[sc.AnyTensor, sc.arg("count", I64)]]:
+  def invariant_while(x: sc.Scalar64, w: sc.Vector3d) -> sc.Tup[Annotated[sc.Scalar64, "y"], Annotated[sc.Expr[np.ndarray], I64, "count"]]:
     c, count = sc.while_loop(go3, scale3, w, max_iter=6, params=(w,))
     return sc.tup(x + c.sum(), count)
 
@@ -674,7 +674,7 @@ def test_a_mapped_invariant_while_loop_keeps_its_exit_variable_with_its_reader()
 
 
 @sc.function
-def go3(c: sc.Vector3d, w: sc.Vector3d) -> Annotated[sc.AnyTensor, sc.arg("go", BOOL)]:
+def go3(c: sc.Vector3d, w: sc.Vector3d) -> Annotated[sc.Expr[np.ndarray], BOOL, "go"]:
   return sc.sumsqr(c) < 40.0
 
 
@@ -692,11 +692,11 @@ def test_while_step_counts_at_every_boundary() -> None:
   """Each bound against a condition that holds for 0 to 7 steps, forever, or reads a NaN limit, on both sides of the slot parity."""
 
   @sc.function
-  def body(c: sc.Vector3d, k: Annotated[sc.AnyTensor, sc.arg("k", I64)], lim: sc.Scalar64) -> Annotated[sc.Vector3d, "cn"]:
+  def body(c: sc.Vector3d, k: Annotated[sc.Expr[np.ndarray], I64], lim: sc.Scalar64) -> Annotated[sc.Vector3d, "cn"]:
     return sc.stack([c[0] * 0.5 + c[2], c[1] + 1.0, c[2] + k.cast(sc.dtypes.float64)])
 
   @sc.function
-  def cond(c: sc.Vector3d, k: Annotated[sc.AnyTensor, sc.arg("k", I64)], lim: sc.Scalar64) -> Annotated[sc.AnyTensor, sc.arg("go", BOOL)]:
+  def cond(c: sc.Vector3d, k: Annotated[sc.Expr[np.ndarray], I64], lim: sc.Scalar64) -> Annotated[sc.Expr[np.ndarray], BOOL, "go"]:
     return c[1] < lim
 
   @sc.function
@@ -730,7 +730,10 @@ def test_a_condition_that_reads_nan() -> None:
     "eq_self": (lambda c: sc.equal(c[1], c[1]), lambda x, y: y == y),
     "finite": (lambda c: sc.isfinite(c[0]), lambda x, y: bool(np.isfinite(x))),
   }
-  tests = [sc.Function.from_trees(go, (sc.arg("c", 2),), outputs=sc.arg("go", BOOL), name=f"nan_{name}") for name, (go, _) in conds.items()]
+  tests = [
+    sc.Function.build(go, (Annotated[sc.Vector2d, "c"],), outputs=Annotated[sc.Expr[np.ndarray], BOOL, "go"], name=f"nan_{name}")
+    for name, (go, _) in conds.items()
+  ]
 
   @sc.function
   def f(c0: sc.Vector2d):
@@ -766,7 +769,7 @@ def test_a_body_that_ignores_or_keeps_its_carry() -> None:
     return sc.tup(c, (u * 2.0).sin())
 
   @sc.function
-  def empty_go(c: Annotated[sc.VectorXd, 0]) -> Annotated[sc.AnyTensor, sc.arg("go", BOOL)]:
+  def empty_go(c: Annotated[sc.VectorXd, 0]) -> Annotated[sc.Expr[np.ndarray], BOOL, "go"]:
     return c.sum() < 1.0
 
   @sc.function
@@ -804,12 +807,12 @@ def test_sparse_carries_and_outputs(layout: str) -> None:
 
   @sc.function(f"sparse_step_{layout}")
   def step(
-    a: Annotated[sc.AnyTensor, sc.arg("A", t, layout="csr")], x: sc.Scalar64
-  ) -> sc.Tup[Annotated[sc.AnyTensor, sc.arg("An", t, layout="csr")], Annotated[sc.AnyTensor, sc.arg("y", t, layout=layout)]]:
+    a: Annotated[sc.AnyTensor, t, "A", sc.CSR], x: sc.Scalar64
+  ) -> sc.Tup[Annotated[sc.AnyTensor, t, "An", sc.CSR], Annotated[sc.AnyTensor, t, "y", sc.Layout(layout)]]:
     return sc.tup(a * 0.5 + a * x, a * x)
 
   @sc.function(f"sparse_roll_{layout}")
-  def roll(a0: Annotated[sc.AnyTensor, sc.arg("A0", t, layout="csr")], xs: sc.Vector3d):
+  def roll(a0: Annotated[sc.AnyTensor, t, "A0", sc.CSR], xs: sc.Vector3d):
     a, (ys,) = sc.scan(step, a0, (xs,), length=3)
     return sc.to_dense(a), sc.to_dense(ys)
 
@@ -824,11 +827,11 @@ def test_sparse_carries_and_outputs(layout: str) -> None:
   np.testing.assert_allclose(got[1], np.stack(ys), rtol=1e-15)
 
   @sc.function(f"csc_step_{layout}")
-  def csc_step(a: Annotated[sc.AnyTensor, sc.arg("A", t, layout="csc")]) -> Annotated[sc.AnyTensor, sc.arg("An", t, layout="csc")]:
+  def csc_step(a: Annotated[sc.AnyTensor, t, "A", sc.CSC]) -> Annotated[sc.AnyTensor, t, "An", sc.CSC]:
     return a * 0.5
 
   @sc.function(f"csc_roll_{layout}")
-  def csc_roll(a0: Annotated[sc.AnyTensor, sc.arg("A0", t, layout="csr")]):
+  def csc_roll(a0: Annotated[sc.AnyTensor, t, "A0", sc.CSR]):
     return sc.to_dense(sc.scan(csc_step, a0, length=2)[0])
 
   np.testing.assert_array_equal(csc_roll(sparse.csr_array(a0)), a0 * 0.25)
@@ -844,32 +847,32 @@ def test_sparse_layouts_at_every_boundary() -> None:
   a = sparse.csr_array([[1.0, 2.0], [5.0, 0.0]])
 
   @sc.function
-  def double(a: Annotated[sc.AnyTensor, sc.arg("a", t, layout="csr")]) -> Annotated[sc.AnyTensor, sc.arg("an", t, layout="csr")]:
+  def double(a: Annotated[sc.AnyTensor, t, sc.CSR]) -> Annotated[sc.AnyTensor, t, "an", sc.CSR]:
     return a * 2.0
 
   @sc.function
-  def into_csc(a: Annotated[sc.AnyTensor, sc.arg("a", t, layout="csr")]) -> Annotated[sc.AnyTensor, sc.arg("out", t, layout="csc")]:
+  def into_csc(a: Annotated[sc.AnyTensor, t, sc.CSR]) -> Annotated[sc.AnyTensor, t, "out", sc.CSC]:
     return sc.scan(double, a, length=2)[0]
 
   np.testing.assert_array_equal(sparse.csr_array(into_csc(a)).toarray(), [[4.0, 8.0], [20.0, 0.0]])
 
   @sc.function
-  def advance(c: sc.Scalar64, a: Annotated[sc.AnyTensor, sc.arg("a", t, layout="csr")]):
+  def advance(c: sc.Scalar64, a: Annotated[sc.AnyTensor, t, sc.CSR]):
     return c + 1.0
 
   @sc.function
-  def below(c: sc.Scalar64, a: Annotated[sc.AnyTensor, sc.arg("a", t, layout="csc")]) -> Annotated[sc.AnyTensor, sc.arg("go", BOOL)]:
+  def below(c: sc.Scalar64, a: Annotated[sc.AnyTensor, t, sc.CSC]) -> Annotated[sc.Expr[np.ndarray], BOOL, "go"]:
     return c < sc.to_dense(a)[0, 1]
 
   @sc.function
-  def mixed(a: Annotated[sc.AnyTensor, sc.arg("a", t, layout="csr")]):
+  def mixed(a: Annotated[sc.AnyTensor, t, sc.CSR]):
     c, n = sc.while_loop(below, advance, sc.const(0.0), max_iter=20, params=(a,))
     return c, n.cast(sc.dtypes.float64)
 
   assert mixed(a) == (2.0, 2.0)
 
   @sc.function
-  def add_entry(c: sc.Scalar64, a: Annotated[sc.AnyTensor, sc.arg("a", t, layout="csc")]):
+  def add_entry(c: sc.Scalar64, a: Annotated[sc.AnyTensor, t, sc.CSC]):
     return c + sc.to_dense(a)[0, 1]
 
   @sc.function
@@ -897,7 +900,7 @@ def test_inactive_slices_and_grouped_params() -> None:
   @sc.function
   def grouped_cond(
     c: sc.Scalar64, pair: sc.Tup[Annotated[sc.Scalar64, "a"], Annotated[sc.Scalar64, "b"]]
-  ) -> Annotated[sc.AnyTensor, sc.arg("go", BOOL)]:
+  ) -> Annotated[sc.Expr[np.ndarray], BOOL, "go"]:
     return c < pair[1]
 
   @sc.function
@@ -913,7 +916,7 @@ def test_a_loop_on_the_variables_is_a_decision_for_the_quadratic_proof() -> None
   from scaly.solvers.qp import _decides_on
 
   @sc.function
-  def under(c: sc.Scalar64, x: sc.Scalar64) -> Annotated[sc.AnyTensor, sc.arg("go", BOOL)]:
+  def under(c: sc.Scalar64, x: sc.Scalar64) -> Annotated[sc.Expr[np.ndarray], BOOL, "go"]:
     return c < x
 
   @sc.function

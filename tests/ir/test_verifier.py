@@ -202,8 +202,11 @@ def test_vmap_windows_must_fit_inside_their_outer(length: int, start: int, strid
     return u.sin().sum()
 
   def build():
-    return sc.Function.from_trees(
-      lambda z: _vmap(stage, [z], length, [start], [stride]), (sc.arg("z", 8),), outputs=sc.arg("y"), name="window_host"
+    return sc.Function.build(
+      lambda z: _vmap(stage, [z], length, [start], [stride]),
+      (Annotated[sc.Expr[np.ndarray], 8, "z"],),
+      outputs=Annotated[sc.AnyTensor, "y"],
+      name="window_host",
     ).instantiate()
 
   if fits:
@@ -279,7 +282,7 @@ def test_function_construction_verifies_inner_nodes() -> None:
   x = sc.sym("construction_verify_x", 3)
   bad = Expr(ExprOp.RESHAPE, (x,), TensorType((4,)), attrs={"shape": (4,)})
   with pytest.raises(VerifyError, match="reshape-size"):
-    sc.Function.from_trees(lambda _: bad, (sc.arg("construction_verify_x", 3),), outputs=sc.arg("out")).instantiate()
+    sc.Function.build(lambda _: bad, (Annotated[sc.Vector3d, "construction_verify_x"],), outputs=Annotated[sc.AnyTensor, "out"]).instantiate()
 
 
 @pytest.mark.parametrize("index", [(slice(None, None, -1), -1), (slice(1, 1), slice(None)), (1, slice(None, None, 2))])

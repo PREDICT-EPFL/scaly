@@ -86,7 +86,7 @@ def _gram_hessian() -> sc.Function:
   @sc.function("graph_gram")
   def gram(
     v: Annotated[sc.VectorXd, pg.nnz],
-  ) -> Annotated[sc.AnyTensor, sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=order)]:
+  ) -> Annotated[sc.AnyTensor, sc.TensorType(pc.shape, pattern=pc), "c", sc.Layout(order)]:
     m = sc.pack(v, pg)
     return m.T @ m
 

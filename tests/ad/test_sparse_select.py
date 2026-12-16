@@ -78,8 +78,8 @@ def test_sparse_select_union_broadcast_and_derivatives(batch, condition_shape):
   b = CanonicalPattern(a.shape, (0, 2, 4, 10, 51, 100, 199), (2, 3, 12, 42, 101, 2, 0))
   output = a.union(b)
   width = a.nnz + b.nnz
-  v_leaf = sc.arg("v", (*batch, width))
-  c_leaf = sc.arg("c", condition_shape)
+  v_leaf = Annotated[sc.Expr[np.ndarray], (*batch, width), "v"]
+  c_leaf = Annotated[sc.Expr[np.ndarray], condition_shape, "c"]
 
   def expression(v, c):
     result = sc.where(c > 0, sc.pack(v[..., : a.nnz], a).sin(), sc.pack(v[..., a.nnz :], b).tanh())
@@ -87,7 +87,7 @@ def test_sparse_select_union_broadcast_and_derivatives(batch, condition_shape):
     assert result.type.storage_shape == (*batch, output.nnz)
     return result.block()
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda v, c: sc.values(expression(v, c)),
     (
       v_leaf,
@@ -95,7 +95,7 @@ def test_sparse_select_union_broadcast_and_derivatives(batch, condition_shape):
     ),
     name="sparse_select_union",
   )
-  loss = sc.Function.from_trees(
+  loss = sc.Function.build(
     lambda v, c: expression(v, c).sum(),
     (
       v_leaf,
@@ -145,8 +145,8 @@ def test_sparse_select_union_broadcast_and_derivatives(batch, condition_shape):
 )
 def test_sparse_select_mask_reaches_singular_partial_through_movement(movement):
   pattern = CanonicalPattern((4, 5), (0, 0, 1, 2, 3, 3), (0, 4, 1, 3, 0, 2))
-  v_leaf = sc.arg("v", pattern.nnz)
-  c_leaf = sc.arg("c", ())
+  v_leaf = Annotated[sc.Expr[np.ndarray], pattern.nnz, "v"]
+  c_leaf = Annotated[sc.Scalar64, "c"]
 
   def body(v, c):
     x = sc.pack(v, pattern).sqrt()
@@ -172,7 +172,7 @@ def test_sparse_select_mask_reaches_singular_partial_through_movement(movement):
     other = sc.pack(ones, branch.type.pattern, shape=branch.shape) if branch.type.pattern is not None else ones
     return sc.where(c > 0, branch, other).sum().block()
 
-  loss = sc.Function.from_trees(
+  loss = sc.Function.build(
     body,
     (
       v_leaf,
@@ -193,15 +193,15 @@ def test_sparse_select_mask_reaches_singular_partial_through_movement(movement):
 def test_sparse_select_stored_bool_condition_and_hessian_without_logical_matrix_buffer():
   pattern = CanonicalPattern((1000, 1000), (0, 1, 7, 30, 103, 999), (999, 0, 40, 3, 2, 998))
   condition_pattern = CanonicalPattern(pattern.shape, (0, 30, 999), (999, 3, 998))
-  c_leaf = sc.arg("c", condition_pattern.nnz)
-  v_leaf = sc.arg("v", pattern.nnz)
+  c_leaf = Annotated[sc.Expr[np.ndarray], condition_pattern.nnz, "c"]
+  v_leaf = Annotated[sc.Expr[np.ndarray], pattern.nnz, "v"]
 
   def body(v, c):
     x = sc.pack(v, pattern)
     c = sc.pack(sc.cast(c, "bool"), condition_pattern)
     return sc.where(c, x.sqrt(), sc.pack(sc.const(np.ones(pattern.nnz)), pattern)).sum().block()
 
-  loss = sc.Function.from_trees(
+  loss = sc.Function.build(
     body,
     (
       v_leaf,
@@ -231,16 +231,16 @@ def test_sparse_select_stored_bool_condition_and_hessian_without_logical_matrix_
 
 def test_sparse_select_leaf_derivatives_keep_stored_layout():
   pattern = CanonicalPattern((1000, 1000), (0, 0, 4, 99, 999), (9, 997, 3, 71, 998))
-  leaf = sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csr")
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "a", sc.CSR]
 
   def loss_body(a, c):
     return sc.where(c > 0, a.sin(), a * a).sum().block()
 
-  loss = sc.Function.from_trees(
+  loss = sc.Function.build(
     loss_body,
     (
       leaf,
-      sc.arg("c", ()),
+      Annotated[sc.Scalar64, "c"],
     ),
     name="sparse_select_leaf_csr",
   )
@@ -321,9 +321,9 @@ def test_sparse_condition_with_dense_branches_matches_numpy(shape):
     assert result.type.pattern is None
     return result.block()
 
-  leaves = (sc.arg("v", (3, 4)), sc.arg("c", pattern.nnz))
-  fn = sc.Function.from_trees(expression, (*leaves,), name=f"sparse_condition_dense_branches_{shape[0]}")
-  loss = sc.Function.from_trees(lambda v, c: expression(v, c).sum(), (*leaves,), name=f"sparse_condition_dense_loss_{shape[0]}")
+  leaves = (Annotated[sc.Expr[np.ndarray], (3, 4), "v"], Annotated[sc.Expr[np.ndarray], pattern.nnz, "c"])
+  fn = sc.Function.build(expression, (*leaves,), name=f"sparse_condition_dense_branches_{shape[0]}")
+  loss = sc.Function.build(lambda v, c: expression(v, c).sum(), (*leaves,), name=f"sparse_condition_dense_loss_{shape[0]}")
   c = np.array([True, False, True])
   condition = sparse.coo_array((c, (pattern.rows, pattern.cols)), shape=shape).toarray()
   point = np.arange(12, dtype=float).reshape((3, 4))

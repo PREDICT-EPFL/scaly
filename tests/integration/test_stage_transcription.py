@@ -23,8 +23,7 @@ import pytest
 
 from scaly.function.model import as_concrete
 import scaly as sc
-from scaly.function import Tree
-from scaly.function.tree import NumericalArray
+from typing_extensions import TypeForm
 from scaly.ir.expr import topo
 
 NX, NU, NZ = 4, 2, 6
@@ -84,9 +83,9 @@ stage_initial, stage_interstage = bicycle_stage_initial, bicycle_stage_interstag
 type _Transcription = sc.Function[sc.Tup[sc.Tup[Dense, Dense]], Dense]
 
 
-def _inputs_tree(horizon: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
-  p = sc.arg("p", sc.TensorType((n_param(horizon),), diff=False))
-  return sc.group(sc.arg("z", NZ * (horizon + 1)), p)
+def _inputs_tree(horizon: int) -> TypeForm[sc.Tup[Dense, Dense]]:
+  p = Annotated[sc.DenseTensor, sc.TensorType((n_param(horizon),), diff=False), "p"]
+  return sc.Tup.of(Annotated[sc.Expr[np.ndarray], NZ * (horizon + 1), "z"], p)
 
 
 def bicycle_eq_function(horizon: int) -> _Transcription:
@@ -232,20 +231,24 @@ def test_colored_sparse_jacobian_matches_the_reference_path(horizon: int) -> Non
   def colored_fn_body(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
     return rebound(sc.values(colored), inputs)
 
-  colored_fn = sc.Function.from_trees(colored_fn_body, (_inputs_tree(horizon),), outputs=sc.arg("colored"), name="bicycle_spjac_colored")
+  colored_fn = sc.Function.build(colored_fn_body, (_inputs_tree(horizon),), outputs=Annotated[sc.AnyTensor, "colored"], name="bicycle_spjac_colored")
 
   def reference_fn_body(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
     return rebound(sc.values(reference), inputs)
 
-  reference_fn = sc.Function.from_trees(reference_fn_body, (_inputs_tree(horizon),), outputs=sc.arg("reference"), name="bicycle_spjac_reference")
+  reference_fn = sc.Function.build(
+    reference_fn_body, (_inputs_tree(horizon),), outputs=Annotated[sc.AnyTensor, "reference"], name="bicycle_spjac_reference"
+  )
 
   def compare_body(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr]:
     return rebound(sc.values(colored), inputs), rebound(sc.values(reference), inputs)
 
-  compare = sc.Function.from_trees(
+  compare = sc.Function.build(
     compare_body,
     (_inputs_tree(horizon),),
-    outputs=sc.group(sc.arg("colored", sc.values(colored).shape), sc.arg("reference", sc.values(reference).shape)),
+    outputs=sc.Tup.of(
+      Annotated[sc.Expr[np.ndarray], sc.values(colored).shape, "colored"], Annotated[sc.Expr[np.ndarray], sc.values(reference).shape, "reference"]
+    ),
     name="bicycle_spjac_compare",
   )
 

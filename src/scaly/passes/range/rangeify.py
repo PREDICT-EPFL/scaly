@@ -28,7 +28,7 @@ from ...ad.rules import ELEMENTWISE
 from ...function.concrete import ConcreteFunction
 from ...function.digest import expr_digest
 from ...function.extern import _Extern
-from ...function.tree import flat_tree
+from ...function.spec import flat_spec
 from ...ir.expr import OP_INFO, Expr, ExprOp, callees_of, invocation_key, is_map, topo
 from ...ir.layout import DenseLayout, SparseLayout, sparse_layout
 from ...ir.program import ProgramOp
@@ -266,7 +266,7 @@ class _Rangeify:
     self.ranges = 0
     self.params = {
       expr: (param(name, max(expr.type.storage_size, 1), expr.type.dtype, "input"), layout)
-      for name, expr, layout in zip(inputs, fun.inputs, fun.input_tree.layouts, strict=True)
+      for name, expr, layout in zip(inputs, fun.inputs, fun.input_spec.layouts, strict=True)
     }
     self.plans: dict[Expr, dict[Coords, _Plan]] = {}
     self.staged: dict[Expr, RangeNode | None] = {}
@@ -287,7 +287,7 @@ class _Rangeify:
   def run(self, names: Sequence[str], exprs: Sequence[Expr] | None = None, layouts: Sequence[object] | None = None) -> RangeGraph:
     hoisted = self.hoist() if exprs is None and self.varying is not None else ()
     exprs = self.fun.outputs if exprs is None else exprs
-    layouts = self.fun.output_tree.layouts if layouts is None else layouts
+    layouts = self.fun.output_spec.layouts if layouts is None else layouts
     requests: dict[Expr, list[Coords | None]] = {}
     enclosing: dict[tuple[Expr, Coords | None], frozenset[RangeNode]] = {}
     gathered: set[Expr] = set()
@@ -513,10 +513,10 @@ class _Rangeify:
         outputs = tuple(o for c in members for o in bodies[c].outputs)
         merged = bodies[members[0]]._replace(
           outputs=outputs,
-          output_tree=flat_tree(
+          output_spec=flat_spec(
             tuple(f"{k}:{name}" for k, c in enumerate(members) for name in bodies[c].output_names),
             tuple(o.type for o in outputs),
-            layouts=tuple(layout for c in members for layout in bodies[c].output_tree.layouts),
+            layouts=tuple(layout for c in members for layout in bodies[c].output_spec.layouts),
           ),
           output_coloring_widths=(None,) * len(outputs),
         )
@@ -632,9 +632,9 @@ class _Rangeify:
         op = RangeOp.CALL if mapped else RangeOp.CARRIED_LOOP
       else:
         callee = node.attrs["callee"]
-        args = tuple(self.materialize(a, layout) for a, layout in zip(node.args, callee.input_tree.layouts, strict=True))
+        args = tuple(self.materialize(a, layout) for a, layout in zip(node.args, callee.input_spec.layouts, strict=True))
         results = callee.results if callee in self.residuals else callee.outputs
-        layouts = (*callee.output_tree.layouts, *(_canonical_layout(r) for r in results[len(callee.outputs) :]))
+        layouts = (*callee.output_spec.layouts, *(_canonical_layout(r) for r in results[len(callee.outputs) :]))
         attrs["callee"] = self.symbols[callee]
         if node.op == ExprOp.CALL:
           if self.specialize is not None:

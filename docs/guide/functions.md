@@ -32,14 +32,19 @@ float64 vector of length three and `A` is a float64 matrix of shape `(2, 3)`.
 Scaly runs the body with those expressions and records the result as a
 `Function` for evaluation, differentiation, and code generation.
 
+Use `@sc.function` without parentheses to enforce the declarations.
+`@sc.function()` **ignores all annotations** and takes its input types from
+each call, as described in [Bare helpers](#bare-helpers).
+
 An annotated signature takes up to eight positional arguments without defaults.
-Annotate every input. A return annotation lets the type checker infer the
+Pass arguments by position, even when the Python body names them.
+Annotate every input. A return annotation lets ty infer the
 result of symbolic and numerical calls, including the tuple structure.
 Scaly can infer omitted outputs during tracing and checks array shapes at runtime.
 
-`sc.Tup` groups arrays into a tuple, and `sc.tup` returns one from the body.
-Callers pass and receive plain tuples. A tuple can contain other tuples, so
-the declarations form a tree with one leaf per array.
+Each `sc.Tup` groups one to eight items. Nest tuples for larger structures.
+Use `sc.tup` in the body so ty can check the result against `sc.Tup`.
+A plain tuple also works at runtime. Callers pass and receive plain tuples.
 
 Input names default to the Python parameter names. For a tuple named `state`,
 the leaves are `state_0`, `state_1`, and so on. Each level adds an index,
@@ -54,12 +59,18 @@ input name must be unique, as must each output name. Use
 | `sc.Vector3d` | float64 vector with shape `(3,)` |
 | `Annotated[sc.MatrixXd, (2, 3)]` | float64 matrix with two rows and three columns |
 | `sc.Scalar64` | float64 scalar with shape `()` |
-| `Annotated[sc.Vector3d, sc.Parameter]` | float64 vector excluded from differentiation by default |
+| `sc.VectorXd`, `sc.MatrixXd` | float64 vector or matrix of any size |
+| `sc.Expr[np.ndarray]` | dense float64 array of any rank |
+| `sc.DenseTensor` | dense array of any rank and dtype |
+
+`Annotated[sc.Vector3d, sc.Parameter]` sets `diff=False` on the input type.
+You can still differentiate with respect to that input. Use `sc.stop_gradient`
+to block derivatives.
 
 ## Leaving shapes out
 
 `sc.DenseTensor` on a return lets the body supply the array's shape and dtype.
-Omit the return annotation to infer the whole output tree. A single output
+Omit the return annotation to infer the result structure. A single output
 leaf defaults to the function name. Multiple leaves default to `out0`,
 `out1`, and so on in flat order.
 
@@ -101,8 +112,8 @@ from scaly.codegen import write_module
 write_module(square.instantiate((3,)), Path("generated"))
 ```
 
-Passing `square` itself raises `TypeError: square has shape holes in ('x',);
-pass shapes to bind them`. The exported symbol appends the bound shapes to the
+Passing `square` itself raises a `TypeError` because its input size is unknown.
+The exported symbol appends the bound shapes to the
 function name, here `square_3` followed by a short suffix, so it does not depend
 on which shapes were called first. [Exported C symbols](../dev/versioning.md#exported-c-symbols)
 gives the exact spelling.
@@ -123,10 +134,11 @@ def scale(x: sc.DenseTensor) -> sc.DenseTensor:
 
 print(scale(np.ones(2, dtype=np.float32)).dtype)  # float32
 print(scale(np.ones(2)).dtype)                    # float64
-print(scale(3))                                   # 6
+print(scale(np.array(3)))                         # 6
 ```
 
-A call binds the dtype of its expression or NumPy array. A Python number binds
+For dense numerical calls, ty expects NumPy arrays. At runtime Scaly also
+accepts Python numbers and lists. A Python number binds
 the dtype `np.asarray` gives it, so `scale(3)` runs an int64 instance. Each dtype
 gives its own instance. When every open dtype binds float64, the instance name
 has no dtype in it. Otherwise each open dtype adds one, such as `f32` or `i64`.
@@ -155,7 +167,7 @@ See [sparse matrices](sparse_matrices.md#leaving-the-pattern-open).
 
 ### Bare helpers
 
-With no annotations, `@sc.function` reads the parameter tree and each input's
+With no annotations, `@sc.function` reads the argument structure and each input's
 shape, dtype, and stored pattern from the call. Use `@sc.function()` to get
 the same behavior when the body has annotations for a type checker.
 
@@ -205,10 +217,34 @@ Use a bare decorator only for small symbolic helpers called from declared
 functions. Nothing is checked before the first call, the inputs carry generated
 names, and a derivative cannot select them by name.
 
-When the number or nesting of inputs depends on runtime data, use
-`sc.Function.from_trees(body, inputs, outputs)`. Give it one tree per positional
-argument in the `inputs` tuple. Build each tree with `sc.arg` and `sc.group`.
-Omit `outputs` to infer the result during tracing.
+### Building a signature at runtime
+
+`sc.Function.build` takes a Python callable and the same annotations you would
+write on a decorated function. Each entry in `inputs` describes one positional
+argument. Scaly calls the body with symbolic values and traces the result.
+Supply `outputs` for static call checking with ty. If you omit it, Scaly infers
+the result during tracing and ty can lose the call signature.
+
+Here the number and sizes of the vectors come from a list. `sc.Tup.of` builds
+one tuple annotation, so the body receives one tuple of expressions.
+
+```python
+from typing import Annotated
+import numpy as np
+import scaly as sc
+
+sizes = [2, 3]
+parts = sc.Tup.of(*(Annotated[sc.VectorXd, n, f"x{i}"] for i, n in enumerate(sizes)))
+
+def total(xs: tuple[sc.Expr, ...]) -> sc.Expr:
+    return sc.concat(xs).sum()
+
+cost = sc.Function.build(total, inputs=(parts,), outputs=sc.Scalar64)
+np.testing.assert_allclose(cost((np.ones(2), np.ones(3))), 5.0)
+```
+
+For a fixed pair you can write `sc.Tup[sc.Vector2d, sc.Vector3d]` directly.
+Use `sc.tup(x, y)` inside a body to construct a tuple of values.
 
 ## Python execution and symbolic calculations
 
@@ -593,8 +629,7 @@ but different shapes. The same distinction applies to a scalar `()` and a
 one-element vector `(1,)`. An open input can bind a new shape within its
 declared rank. For example, `square(np.ones(4))` returns a length-four vector.
 
-A group can be a parameter, and groups may contain other groups. This function
-takes its cost parameters as one tuple:
+This function takes its cost parameters as one tuple.
 
 ```python
 @sc.function

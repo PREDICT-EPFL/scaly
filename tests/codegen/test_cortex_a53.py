@@ -27,8 +27,8 @@ EM_AARCH64 = 183
 
 @sc.function("sparse_kernel")
 def sparse_kernel(
-  a: Annotated[sc.AnyTensor, sc.arg("a", MATRIX, layout="csc")], x: sc.Vector4d
-) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, sc.arg("b", MATRIX, layout="csr")]]:
+  a: Annotated[sc.AnyTensor, MATRIX, sc.CSC], x: sc.Vector4d
+) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, MATRIX, "b", sc.CSR]]:
   return sc.tup(a @ x.cos(), a.sin() * 2.0)
 
 

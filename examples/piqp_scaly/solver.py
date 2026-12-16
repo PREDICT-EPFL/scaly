@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import copy
 import dataclasses
 from collections.abc import Callable
@@ -169,7 +170,11 @@ def solve(
       move_primal_center = after_first_iteration & (info.dual_res_reg < 0.1 * info.dual_res)
       _keep_if(move_dual_center, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars))
       _keep_if(move_primal_center, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars))
-      _keep_if(move_dual_center | move_primal_center, state, lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner))
+      _keep_if(
+        move_dual_center | move_primal_center,
+        state,
+        lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner),
+      )
 
       info.iter = info.iter + const_int(1)
 
@@ -193,9 +198,9 @@ def solve(
     _return_if(sc.not_equal(info.status, const_int(Status.UNSOLVED)), iter_state, rest_of_iteration, "returned")
     return carry_layout.pack(get_fields(iter_state, _carry_fields(iter_state)))
 
-  loop_inputs = (carry_layout.tree(), params_layout.tree())
-  cond = sc.Function.from_trees(keep_iterating, loop_inputs, sc.arg("go", sc.TensorType((), BOOL)), "keep_iterating")
-  body = sc.Function.from_trees(iteration, loop_inputs, loop_inputs[0], "iteration")
+  loop_inputs = (carry_layout.annotation(), params_layout.annotation())
+  cond = sc.Function.build(keep_iterating, loop_inputs, Annotated[sc.DenseTensor, sc.TensorType((), BOOL), "go"], "keep_iterating")
+  body = sc.Function.build(iteration, loop_inputs, loop_inputs[0], "iteration")
   first_carry = carry_layout.pack(get_fields(state, _carry_fields(state)))
   params = params_layout.pack(get_fields(state, _params_fields(state)))
   (last_carry,), _ = sc.while_loop(cond, body, (first_carry,), max_iter=settings.max_iter, params=(params,))
@@ -327,7 +332,10 @@ def _return_if(returned: sc.Expr, state: _SolverState, rest_of_iteration: Callab
     return get_fields(copies, fields)
 
   operands = {**carry, **get_fields(state, _params_fields(state))}
-  set_fields(state, branch(returned, operands, if_false=run_rest, if_true=lambda values: {key: values[key] for key in carry}, outputs=Layout.of(carry), name=name))
+  set_fields(
+    state,
+    branch(returned, operands, if_false=run_rest, if_true=lambda values: {key: values[key] for key in carry}, outputs=Layout.of(carry), name=name),
+  )
 
 
 # ------------------ the stages of an iteration ------------------
@@ -585,7 +593,9 @@ def _update_regularization(state: _SolverState, settings: Settings, decrease: An
   info.rho = sc.where(dual_improved, std_max(info.reg_limit, decrease * info.rho), rho_slow)
   info.no_primal_update = sc.where(dual_improved, info.no_primal_update, info.no_primal_update + const_int(1))
 
-  primal_improved = (info.primal_res < 0.95 * info.prev_primal_res) | ((info.primal_res < settings.eps_abs) | (info.primal_res_rel < settings.eps_rel))
+  primal_improved = (info.primal_res < 0.95 * info.prev_primal_res) | (
+    (info.primal_res < settings.eps_abs) | (info.primal_res_rel < settings.eps_rel)
+  )
   if at_finetune_limit:
     primal_improved = primal_improved | sc.equal(info.delta, settings.reg_finetune_lower_limit)
   _keep_if(primal_improved, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars))
@@ -660,8 +670,8 @@ def _factorize(state: _SolverState, settings: Settings) -> None:
       out.update(get_fields(copies, fields))
     return nested(carry_names, out)
 
-  cond = sc.Function.from_trees(not_factorized, (carry_args, params_args), sc.arg("go", sc.TensorType((), BOOL)), "not_factorized")
-  body = sc.Function.from_trees(factor, (carry_args, params_args), carry_args, "factor")
+  cond = sc.Function.build(not_factorized, (carry_args, params_args), Annotated[sc.DenseTensor, sc.TensorType((), BOOL), "go"], "not_factorized")
+  body = sc.Function.build(factor, (carry_args, params_args), carry_args, "factor")
 
   # A Scaly condition returns only its bool, so the body factorizes and the condition reads its flag:
   #   factorized = false

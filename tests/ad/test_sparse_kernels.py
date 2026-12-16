@@ -36,7 +36,7 @@ def test_banded_sparse_leaf_gradient_and_hessian_have_no_square_buffer(symmetric
   pattern = _pattern(q)
 
   @sc.function("banded_sparse_100")
-  def loss(q: Annotated[sc.AnyTensor, sc.arg("q", sc.TensorType(q.shape, pattern=pattern), layout="csc")], x: Annotated[sc.VectorXd, n]):
+  def loss(q: Annotated[sc.AnyTensor, sc.TensorType(q.shape, pattern=pattern), sc.CSC], x: Annotated[sc.VectorXd, n]):
     return x @ (q @ x)
 
   grad = sc.gradient(loss, wrt="x")
@@ -132,7 +132,7 @@ def test_sparse_movement_derivative_buffers_scale_with_stored_entries(operation,
   n = 512
   source = sparse.diags_array([[-1.0] * (n - 1), [4.0] * n, [-1.0] * (n - 1)], offsets=[-1, 0, 1], format="coo")
   pattern = _pattern(source)
-  leaf = sc.arg("a", sc.TensorType(source.shape, pattern=pattern), layout="csc")
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(source.shape, pattern=pattern), "a", sc.CSC]
   reverse = np.arange(n - 1, -1, -1)
   logical = np.asarray(pattern.rows) * n + pattern.cols
 
@@ -146,7 +146,7 @@ def test_sparse_movement_derivative_buffers_scale_with_stored_entries(operation,
     values = sc.values(moved).sin()
     return values.sum() if kind == "grad" else values
 
-  fn = sc.Function.from_trees(body, (leaf,), name=f"stored_movement_{operation}_{kind}")
+  fn = sc.Function.build(body, (leaf,), name=f"stored_movement_{operation}_{kind}")
   derivative = sc.gradient(fn, wrt="a") if kind == "grad" else sc.sparse_jacobian(fn, wrt="a")
   observed = {}
   lower_function(derivative, observe=observed.__setitem__)
@@ -172,7 +172,7 @@ def test_sparse_unary_partials_match_numpy_differences_on_stored_coordinates(ope
   np.testing.assert_allclose(fn(v), numpy(v), atol=1e-12)
   derivative = sc.jacobian(fn)
   np.testing.assert_allclose(derivative(v), reference, rtol=1e-7, atol=1e-7)
-  loss = sc.Function.from_trees(lambda v: fn(v).sum(), (sc.arg("v", 4),), name=f"stored_partial_loss_{operation}")
+  loss = sc.Function.build(lambda v: fn(v).sum(), (Annotated[sc.Vector4d, "v"],), name=f"stored_partial_loss_{operation}")
   np.testing.assert_allclose(sc.gradient(loss)(v), reference.sum(axis=0), rtol=1e-7, atol=1e-7)
   for function in (fn, derivative):
     for buffer in walk_program(lower_function(function)):
@@ -202,27 +202,27 @@ def test_sparse_binary_regions_match_numpy_differences(operation):
   reference = finite_difference(numpy, v)
   np.testing.assert_allclose(fn(v), numpy(v), atol=1e-12)
   np.testing.assert_allclose(sc.jacobian(fn)(v), reference, rtol=1e-7, atol=1e-7)
-  loss = sc.Function.from_trees(lambda v: fn(v).sum(), (sc.arg("v", 7),), name=f"stored_binary_loss_{operation}")
+  loss = sc.Function.build(lambda v: fn(v).sum(), (Annotated[sc.Expr[np.ndarray], 7, "v"],), name=f"stored_binary_loss_{operation}")
   np.testing.assert_allclose(sc.gradient(loss)(v), reference.sum(axis=0), rtol=1e-7, atol=1e-7)
 
 
 def test_sparse_multiseeds_keep_one_pattern_and_no_index_table():
   pattern = CanonicalPattern((4, 5), (0, 0, 1, 2, 2, 2, 3, 3, 3), (0, 3, 1, 0, 2, 4, 1, 2, 4))
   nseed = 5
-  leaf = sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csr")
-  seeds_leaf = sc.arg("seeds", sc.TensorType((nseed, *pattern.shape), pattern=pattern), layout="csr")
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "a", sc.CSR]
+  seeds_leaf = Annotated[sc.AnyTensor, sc.TensorType((nseed, *pattern.shape), pattern=pattern), "seeds", sc.CSR]
 
   def fn_body(a, seeds, b):
     tangent = jvp_many(a.sin(), a, seeds)
     assert tangent.type.pattern is pattern and tangent.type.storage_shape == (nseed, pattern.nnz)
     return jvp_many(a @ b, a, seeds).block()
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     fn_body,
     (
       leaf,
       seeds_leaf,
-      sc.arg("b", 5),
+      Annotated[sc.Vector5d, "b"],
     ),
     name="shared_sparse_seed_table",
   )
@@ -278,8 +278,8 @@ def test_batched_sparse_movement_jvp_matches_numpy(operation, empty):
   pattern = CanonicalPattern((3, 4), () if empty else (0, 1, 2, 2), () if empty else (3, 0, 1, 3))
   shape = (2, *pattern.shape)
   nseed = 5
-  leaf = sc.arg("a", sc.TensorType(shape, pattern=pattern), layout="csr")
-  seeds_leaf = sc.arg("seeds", sc.TensorType((nseed, *shape), pattern=pattern), layout="csr")
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(shape, pattern=pattern), "a", sc.CSR]
+  seeds_leaf = Annotated[sc.AnyTensor, sc.TensorType((nseed, *shape), pattern=pattern), "seeds", sc.CSR]
   gather_indices = np.array([0, 3, 11, 12, 23, 3])
   indices = gather_indices if operation.endswith("vector") else gather_indices.reshape((2, 3))
   output_shape = (7,) if operation.endswith("vector") else (3, 5)
@@ -289,7 +289,7 @@ def test_batched_sparse_movement_jvp_matches_numpy(operation, empty):
     moved = sc.gather(a, indices) if operation.startswith("gather") else _scatter_zero(a, scatter_indices, output_shape)
     return sc.to_dense(jvp_many(moved, a, seeds)).block()
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     fn_body,
     (
       leaf,
@@ -347,9 +347,9 @@ def test_sampled_adjoint_does_not_build_an_outer_product(left):
 
   @sc.function(f"sampled_outer_{left}")
   def fn(
-    a: Annotated[sc.AnyTensor, sc.arg("a", input_type, layout="csr")],
+    a: Annotated[sc.AnyTensor, input_type, sc.CSR],
     x: Annotated[sc.VectorXd, width],
-    cot: Annotated[sc.AnyTensor, sc.arg("cot", height)],
+    cot: Annotated[sc.Expr[np.ndarray], height],
   ):
     product = a @ x if left else x @ a
     assert product.type.pattern is None

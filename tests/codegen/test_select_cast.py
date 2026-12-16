@@ -120,8 +120,11 @@ def test_integer_floordiv_and_mod_follow_numpy_floor_semantics(dtype: str, varia
     def folded_body(z: sc.Expr) -> tuple[sc.Expr, ...]:
       return outs
 
-    folded = sc.Function.from_trees(
-      folded_body, (sc.arg("z", 1),), outputs=sc.group(*(sc.arg(f"o{k}") for k in range(5))), name=f"sc_int_folded_{dtype}"
+    folded = sc.Function.build(
+      folded_body,
+      (Annotated[sc.Vector1d, "z"],),
+      outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"o{k}"] for k in range(5))),
+      name=f"sc_int_folded_{dtype}",
     )
 
     got = folded(np.zeros(1))
@@ -130,13 +133,13 @@ def test_integer_floordiv_and_mod_follow_numpy_floor_semantics(dtype: str, varia
     def runtime_body(a: sc.Expr, b: sc.Expr) -> tuple[sc.Expr, ...]:
       return tuple(getattr(e, variant)() for e in build(a, b))
 
-    runtime = sc.Function.from_trees(
+    runtime = sc.Function.build(
       runtime_body,
       (
-        sc.arg("x", x.size),
-        sc.arg("y", y.size),
+        Annotated[sc.Expr[np.ndarray], x.size, "x"],
+        Annotated[sc.Expr[np.ndarray], y.size, "y"],
       ),
-      outputs=sc.group(*(sc.arg(f"o{k}") for k in range(5))),
+      outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"o{k}"] for k in range(5))),
       name=f"sc_int_{variant}_{dtype}",
     )
 
@@ -202,8 +205,11 @@ def test_int_casts_truncate_toward_zero_and_int64_arithmetic_stays_exact(variant
     ]
     return tuple(getattr(o, variant)() for o in outs)
 
-  casts = sc.Function.from_trees(
-    casts_body, (sc.arg("z", CAST_CASES.size),), outputs=sc.group(*(sc.arg(f"o{k}") for k in range(8))), name=f"sc_int_casts_{variant}"
+  casts = sc.Function.build(
+    casts_body,
+    (Annotated[sc.Expr[np.ndarray], CAST_CASES.size, "z"],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"o{k}"] for k in range(8))),
+    name=f"sc_int_casts_{variant}",
   )
 
   got = [np.asarray(g) for g in casts(CAST_CASES)]
@@ -264,10 +270,10 @@ def test_broadcasting_shapes_and_values() -> None:
   def broadcast_body(args: tuple[sc.Expr, ...]) -> tuple[sc.Expr, ...]:
     return tuple(build(*args) for build, _, _ in cases)
 
-  broadcast = sc.Function.from_trees(
+  broadcast = sc.Function.build(
     broadcast_body,
-    (sc.group(*(sc.arg(n, s) for n, s in zip("cuxsw", shapes, strict=True))),),
-    outputs=sc.group(*(sc.arg(f"o{k}") for k in range(len(cases)))),
+    (sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], s, n] for n, s in zip("cuxsw", shapes, strict=True))),),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"o{k}"] for k in range(len(cases)))),
     name="broadcast",
   )
 

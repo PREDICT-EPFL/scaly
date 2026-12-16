@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -9,16 +10,16 @@ import scaly as sc
 from scaly.codegen.toolchain import VectorWidth
 from scaly.inspect import inspect_function, main
 
-_scaled = sc.Function.from_trees(lambda x: (x.sin() * 2.0 + 1.0).block(), (sc.arg("x", 16),), name="scaled")
-_copied = sc.Function.from_trees(lambda a: a[:, 9:18].block(), (sc.arg("a", (7, 27)),), name="copied")
-_padded = sc.Function.from_trees(lambda x: sc.pad(x.sin(), (0, 12)).block(), (sc.arg("x", 4),), name="padded")
-_square = sc.Function.from_trees(lambda x: (lambda t: (t @ t).block())((x @ x).sin()), (sc.arg("x", (8, 8)),), name="square")
-_paired = sc.Function.from_trees(lambda x: sc.pad(x[1:3], (0, 2)).scalar(), (sc.arg("x", 4),), name="paired")
-_masked = sc.Function.from_trees(lambda x: (x * sc.const(np.array([1.0, 0.0, 1.0, 0.0]))).scalar(), (sc.arg("x", 4),), name="masked")
-_spilled = sc.Function.from_trees(lambda x: ((x @ x).sin() @ (x @ x).sin()).block(), (sc.arg("x", (3, 3)),), name="spilled")
-_scratch = sc.extern(sc.CLibrary("scratch"), "scratch", inputs=(sc.arg("x", 2),), outputs=sc.arg("y", 2), workspace=9)
-_host = sc.Function.from_trees(lambda x: _scratch(x), (sc.arg("x", 2),), name="host")
-_twice = sc.Function.from_trees(lambda x: (_square(x) + _square(x.cos())).block(), (sc.arg("x", (8, 8)),), name="twice")
+_scaled = sc.Function.build(lambda x: (x.sin() * 2.0 + 1.0).block(), (Annotated[sc.Expr[np.ndarray], 16, "x"],), name="scaled")
+_copied = sc.Function.build(lambda a: a[:, 9:18].block(), (Annotated[sc.Expr[np.ndarray], (7, 27), "a"],), name="copied")
+_padded = sc.Function.build(lambda x: sc.pad(x.sin(), (0, 12)).block(), (Annotated[sc.Vector4d, "x"],), name="padded")
+_square = sc.Function.build(lambda x: (lambda t: (t @ t).block())((x @ x).sin()), (Annotated[sc.Expr[np.ndarray], (8, 8), "x"],), name="square")
+_paired = sc.Function.build(lambda x: sc.pad(x[1:3], (0, 2)).scalar(), (Annotated[sc.Vector4d, "x"],), name="paired")
+_masked = sc.Function.build(lambda x: (x * sc.const(np.array([1.0, 0.0, 1.0, 0.0]))).scalar(), (Annotated[sc.Vector4d, "x"],), name="masked")
+_spilled = sc.Function.build(lambda x: ((x @ x).sin() @ (x @ x).sin()).block(), (Annotated[sc.Expr[np.ndarray], (3, 3), "x"],), name="spilled")
+_scratch = sc.extern(sc.CLibrary("scratch"), "scratch", inputs=(Annotated[sc.Vector2d, "x"],), outputs=Annotated[sc.Vector2d, "y"], workspace=9)
+_host = sc.Function.build(lambda x: _scratch(x), (Annotated[sc.Vector2d, "x"],), name="host")
+_twice = sc.Function.build(lambda x: (_square(x) + _square(x.cos())).block(), (Annotated[sc.Expr[np.ndarray], (8, 8), "x"],), name="twice")
 
 _RANGE_PASSES = ["rangeify", "inline_stores", "scalarize", "schedule"]
 _PROGRAM_PASSES = ["prune_procedures", "merge_procedures", "pack_masks", "pack_workspace", "coalesce_stores", "prepare_scalar", "narrow_tables"]

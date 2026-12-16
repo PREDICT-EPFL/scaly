@@ -100,9 +100,12 @@ def test_gather_scatter_eval_and_ad() -> None:
 
 
 def _solver_call(parameter: sc.Expr) -> sc.Expr:
-  return sc.extern(sc.CLibrary("ad_test_solver"), "ad_test_solver", inputs=(sc.arg("p", parameter.shape),), outputs=sc.arg("y", parameter.shape))(
-    parameter
-  )
+  return sc.extern(
+    sc.CLibrary("ad_test_solver"),
+    "ad_test_solver",
+    inputs=(Annotated[sc.Expr[np.ndarray], parameter.shape, "p"],),
+    outputs=Annotated[sc.Expr[np.ndarray], parameter.shape, "y"],
+  )(parameter)
 
 
 @pytest.mark.parametrize("mode", ["jvp", "jvp_many", "vjp"])
@@ -226,7 +229,7 @@ def test_unbroadcast_uses_axis_reduction_without_scatter(shape: tuple[int, ...],
   assert not any(node.op == ExprOp.SCATTER for node in topo((adj,)))
 
   @sc.function
-  def f(cot: Annotated[sc.AnyTensor, sc.arg("cot", out_shape)]) -> Annotated[sc.AnyTensor, "y"]:
+  def f(cot: Annotated[sc.Expr[np.ndarray], out_shape]) -> Annotated[sc.AnyTensor, "y"]:
     return _unbroadcast(cot, shape, out_shape)
 
   values = np.arange(np.prod(out_shape), dtype=float).reshape(out_shape)

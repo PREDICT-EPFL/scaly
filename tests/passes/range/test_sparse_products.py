@@ -48,13 +48,13 @@ def test_sparse_product_matches_scipy_in_declared_layout(case, layout, lowering)
   a, b = _operands(case)
   pa, pb = _pattern(a), _pattern(b)
   pc = pa.matmul(pb)
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda a, b: (a @ b).with_lowering(lowering),
     (
-      sc.arg("a", sc.TensorType(a.shape, pattern=pa), layout=_layout(pa, layout)),
-      sc.arg("b", sc.TensorType(b.shape, pattern=pb), layout=_layout(pb, layout)),
+      Annotated[sc.AnyTensor, sc.TensorType(a.shape, pattern=pa), "a", sc.Layout(_layout(pa, layout))],
+      Annotated[sc.AnyTensor, sc.TensorType(b.shape, pattern=pb), "b", sc.Layout(_layout(pb, layout))],
     ),
-    outputs=sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=_layout(pc, layout)),
+    outputs=Annotated[sc.AnyTensor, sc.TensorType(pc.shape, pattern=pc), "c", sc.Layout(_layout(pc, layout))],
     name=f"sparse_product_{case}_{layout}_{lowering}",
   )
   actual = fn(a, b)
@@ -74,11 +74,11 @@ def test_weighted_gram_tables_and_workspace_follow_fill(n, degree):
   g = sparse.coo_array((np.ones(len(rows)), (rows, cols)), shape=(2 * n, n))
   pg = _pattern(g)
   pw = CanonicalPattern((2 * n, 2 * n), tuple(range(2 * n)), tuple(range(2 * n)))
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda g, w: (g.T @ sc.pack(w, pw) @ g).block(),
     (
-      sc.arg("g", sc.TensorType(g.shape, pattern=pg)),
-      sc.arg("w", 2 * n),
+      Annotated[sc.AnyTensor, sc.TensorType(g.shape, pattern=pg), "g"],
+      Annotated[sc.Expr[np.ndarray], 2 * n, "w"],
     ),
     name=f"weighted_gram_{n}_{degree}",
   )
@@ -99,11 +99,11 @@ def test_weighted_gram_tables_and_workspace_follow_fill(n, degree):
 def test_sparse_product_ignores_empty_logical_columns_in_tables():
   a = CanonicalPattern((10000, 13000), (1, 55, 9999), (12000, 7, 12000))
   b = CanonicalPattern((13000, 17000), (7, 12000), (16000, 3))
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda a, b: (a @ b).block(),
     (
-      sc.arg("a", sc.TensorType(a.shape, pattern=a)),
-      sc.arg("b", sc.TensorType(b.shape, pattern=b)),
+      Annotated[sc.AnyTensor, sc.TensorType(a.shape, pattern=a), "a"],
+      Annotated[sc.AnyTensor, sc.TensorType(b.shape, pattern=b), "b"],
     ),
     name="wide_sparse_product",
   )
@@ -121,11 +121,11 @@ def test_sparse_product_ignores_empty_logical_columns_in_tables():
 
 def test_sparse_product_skips_absent_infinite_factors_but_keeps_stored_zeros():
   pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda a, b: (a @ b).block(),
     (
-      sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern)),
-      sc.arg("b", sc.TensorType(pattern.shape, pattern=pattern)),
+      Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "a"],
+      Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "b"],
     ),
     name="sparse_inf",
   )
@@ -157,13 +157,13 @@ def test_explicit_sample_skips_absent_factors_but_evaluates_stored_zeros():
   a = CanonicalPattern((2, 3), (0, 1), (0, 1))
   b = CanonicalPattern((3, 2), (0, 1, 2), (0, 0, 1))
   output = CanonicalPattern((2, 2), (0, 0, 1, 1), (0, 1, 0, 1))
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda a, b: matmul(a, b, sampled=output).block(),
     (
-      sc.arg("a", sc.TensorType(a.shape, pattern=a), layout="csr"),
-      sc.arg("b", sc.TensorType(b.shape, pattern=b), layout="csr"),
+      Annotated[sc.AnyTensor, sc.TensorType(a.shape, pattern=a), "a", sc.CSR],
+      Annotated[sc.AnyTensor, sc.TensorType(b.shape, pattern=b), "b", sc.CSR],
     ),
-    outputs=sc.arg("c", sc.TensorType(output.shape, pattern=output), layout=_layout(output, "coordinates")),
+    outputs=Annotated[sc.AnyTensor, sc.TensorType(output.shape, pattern=output), "c", sc.Layout(_layout(output, "coordinates"))],
     name="sampled_structural_zero_coordinates",
   )
   actual = fn(np.array([1.0, 0.0]), np.array([2.0, np.inf, np.inf]))
@@ -186,9 +186,9 @@ def test_conditioned_sampled_product_reads_conditions_in_their_own_layout(loweri
     return sc.SparsityPattern(pattern.shape, tuple(np.asarray(pattern.rows)[order]), tuple(np.asarray(pattern.cols)[order]))
 
   def leaf(name, pattern, dtype=dtypes.float64):
-    return sc.arg(name, sc.TensorType(pattern.shape, dtype=dtype, pattern=pattern), layout=shuffled(pattern))
+    return Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, dtype=dtype, pattern=pattern), name, sc.Layout(shuffled(pattern))]
 
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda x, y, kx, ky: matmul(x, y, sampled=output, conditions=(kx, ky)).with_lowering(lowering),
     (
       leaf("x", px),

@@ -6,10 +6,9 @@ import numpy as np
 from scipy import sparse
 
 import scaly as sc
-from scaly.function import Tree
 from scaly.function.annotated import Append
 from scaly.function.concrete import ConcreteFunction
-from scaly.function.tree import NumericalArray
+from scaly.function.spec import NumericalArray
 
 Dense = sc.Expr[np.ndarray]
 Open = sc.Expr[NumericalArray]
@@ -19,33 +18,21 @@ if TYPE_CHECKING:
   pattern = sc.SparsityPattern((3, 4), (0, 0, 1, 2), (0, 3, 1, 0))
   canonical, _ = pattern.canonicalize()
   tensor = sc.TensorType(pattern.shape, pattern=canonical)
-  default = sc.arg("x", tensor)
-  csc = sc.arg("x", tensor, layout="csc")
-  csr = sc.arg("x", tensor, layout="csr")
-  coordinates = sc.arg("x", tensor, layout=pattern)
-  assert_type(default, Tree[sc.Expr, NumericalArray])
-  assert_type(csc, Tree[sc.Expr, NumericalArray])
-  assert_type(csr, Tree[sc.Expr, NumericalArray])
-  assert_type(coordinates, Tree[sc.Expr, NumericalArray])
-  assert_type(sc.arg("holed", pattern.shape, pattern=...), Tree[sc.Expr, NumericalArray])
-  assert_type(sc.arg("holed", pattern=...), Tree[sc.Expr, NumericalArray])
-  assert_type(sc.arg("dense", 3), Tree[sc.Expr, np.ndarray])
-  assert_type(sc.arg("dense", (3, 4)), Tree[sc.Expr, np.ndarray])
 
   @sc.function
-  def declared(x: Annotated[Open, default]) -> Annotated[Open, default.relabel("out_")]:
+  def declared(x: Annotated[Open, tensor]) -> Annotated[Open, tensor, "out_x"]:
     return -x
 
   @sc.function
-  def compressed(x: Annotated[Open, csc]) -> Annotated[Open, csr.relabel("out_")]:
+  def compressed(x: Annotated[Open, tensor, sc.CSC]) -> Annotated[Open, tensor, sc.CSR, "out_x"]:
     return declared(x)
 
   @sc.function
-  def coordinate_order(x: Annotated[Open, coordinates]) -> Annotated[Open, coordinates.relabel("out_")]:
+  def coordinate_order(x: Annotated[Open, tensor, sc.Layout(pattern)]) -> Annotated[Open, tensor, sc.Layout(pattern), "out_x"]:
     return compressed(x)
 
   @sc.function
-  def inferred(x: Annotated[Open, default]) -> sc.AnyTensor:
+  def inferred(x: Annotated[Open, tensor]) -> sc.AnyTensor:
     return coordinate_order(x)
 
   @sc.function()
@@ -56,7 +43,7 @@ if TYPE_CHECKING:
   source = sparse.csc_array((data, (canonical.rows, canonical.cols)), shape=canonical.shape)
   csr_source: sparse.csr_array = source.tocsr()
   coordinate_source: sparse.coo_array = source.tocoo()
-  symbol = default.symbols()
+  symbol = sc.pack(sc.sym("x", canonical.nnz), canonical)
   assert_type(declared, sc.Function[sc.Tup[Open], Open])
   assert_type(declared(source), NumericalArray)
   assert_type(declared(data), NumericalArray)
@@ -86,8 +73,8 @@ if TYPE_CHECKING:
 
   @sc.function
   def grouped(
-    values: sc.Tup[Annotated[Open, default], Annotated[Dense, 3, "dense"]],
-  ) -> sc.Tup[Annotated[Open, csr.relabel("out_")], Annotated[Dense, 3, "dense_out"]]:
+    values: sc.Tup[Annotated[Open, tensor], Annotated[Dense, 3, "dense"]],
+  ) -> sc.Tup[Annotated[Open, tensor, sc.CSR, "out_x"], Annotated[Dense, 3, "dense_out"]]:
     return values
 
   assert_type(grouped((source, np.ones(3))), tuple[NumericalArray, np.ndarray])
@@ -113,40 +100,35 @@ if TYPE_CHECKING:
 if TYPE_CHECKING:
   diagonal, _ = sc.SparsityPattern((2, 2), (0, 1), (0, 1)).canonicalize()
   diagonal_type = sc.TensorType((2, 2), pattern=diagonal)
-  diagonal_input = sc.arg("x", diagonal_type)
   matrix = sparse.csc_array(np.eye(2))
-  expr = diagonal_input.symbols()
-  assert_type(sc.arg("out"), Tree[sc.Expr, NumericalArray])
-  assert_type(sc.arg("out", None), Tree[sc.Expr, NumericalArray])
+  expr = sc.pack(sc.sym("x", diagonal.nnz), diagonal)
 
   @sc.function
-  def hole(x: Annotated[Open, diagonal_input]) -> Annotated[sc.AnyTensor, "out"]:
+  def hole(x: Annotated[Open, diagonal_type]) -> Annotated[sc.AnyTensor, "out"]:
     return x.sin()
 
-  @sc.function
-  def none_hole(x: Annotated[Open, diagonal_input]) -> Annotated[sc.AnyTensor, "out"]:
-    return x.sin()
+  built = sc.Function.build(lambda x: x.sin(), inputs=(Annotated[Open, diagonal_type],), outputs=sc.AnyTensor)
 
   @sc.function
-  def inferred_diagonal(x: Annotated[Open, diagonal_input]) -> sc.AnyTensor:
+  def inferred_diagonal(x: Annotated[Open, diagonal_type]) -> sc.AnyTensor:
     return x.sin()
 
   assert_type(hole, sc.Function[sc.Tup[Open], Open])
-  assert_type(none_hole, sc.Function[sc.Tup[Open], Open])
+  assert_type(built, sc.Function[sc.Tup[Open], Open])
   assert_type(hole(matrix), NumericalArray)
-  assert_type(none_hole(matrix), NumericalArray)
+  assert_type(built(matrix), NumericalArray)
   assert_type(inferred_diagonal(matrix), NumericalArray)
   assert_type(hole.numerical_call(matrix), NumericalArray)
-  assert_type(none_hole.numerical_call(matrix), NumericalArray)
+  assert_type(built.numerical_call(matrix), NumericalArray)
   assert_type(hole(expr), sc.Expr)
-  assert_type(none_hole.symbolic_call(expr), sc.Expr)
+  assert_type(built.symbolic_call(expr), sc.Expr)
   hole_concrete = hole.instantiate()
   assert_type(hole_concrete, ConcreteFunction[tuple[sc.Expr], tuple[NumericalArray], sc.Expr, NumericalArray])
   assert_type(hole_concrete(matrix), NumericalArray)
-  assert_type(none_hole.instantiate().numerical_call(matrix), NumericalArray)
+  assert_type(built.instantiate().numerical_call(matrix), NumericalArray)
   assert_type(hole_concrete.symbolic_call(expr), sc.Expr)
   assert_type(sc.vmap(hole, 2)(sc.broadcast(matrix)), NumericalArray)
-  assert_type(sc.vmap(none_hole, 2).numerical_call(sc.window(np.ones(4), 0, 2)), NumericalArray)
+  assert_type(sc.vmap(built, 2).numerical_call(sc.window(np.ones(4), 0, 2)), NumericalArray)
   assert_type(sc.vmap(hole_concrete, 2)(sc.broadcast(expr)), sc.Expr)
 
   @sc.function
@@ -171,9 +153,9 @@ if TYPE_CHECKING:
   assert_type(sparse_from_dense(np.ones(2)), NumericalArray)
   assert_type(sparse_constant(), NumericalArray)
   hole.numerical_call(expr)  # ty: ignore[invalid-argument-type]
-  none_hole.symbolic_call(matrix)  # ty: ignore[invalid-argument-type]
+  built.symbolic_call(matrix)  # ty: ignore[invalid-argument-type]
   needs_dense(hole(matrix))  # ty: ignore[invalid-argument-type]
-  needs_dense(none_hole(matrix))  # ty: ignore[invalid-argument-type]
+  needs_dense(built(matrix))  # ty: ignore[invalid-argument-type]
   needs_dense(hole_concrete(matrix))  # ty: ignore[invalid-argument-type]
   needs_dense(sc.vmap(hole, 2)(sc.broadcast(matrix)))  # ty: ignore[invalid-argument-type]
   needs_dense(nested_holes(matrix)[1][0])  # ty: ignore[invalid-argument-type]
@@ -188,9 +170,9 @@ if TYPE_CHECKING:
   grad = sc.gradient(sparse_cost)
   fwd = sc.forward(hole)
   adj = sc.adjoint(hole)
-  assert_type(grad, sc.Function[Tree[tuple[sc.Expr], tuple[NumericalArray]], sc.Expr[NumericalArray]])
-  assert_type(fwd, sc.Function[Append[Tree[tuple[sc.Expr], tuple[NumericalArray]], sc.Expr[NumericalArray]], sc.Expr[NumericalArray]])
-  assert_type(adj, sc.Function[Append[Tree[tuple[sc.Expr], tuple[NumericalArray]], sc.Expr[NumericalArray]], sc.Expr[NumericalArray]])
+  assert_type(grad, sc.Function[sc.Dual[tuple[sc.Expr], tuple[NumericalArray]], sc.Expr[NumericalArray]])
+  assert_type(fwd, sc.Function[Append[tuple[sc.Expr], tuple[NumericalArray], sc.Expr[NumericalArray]], sc.Expr[NumericalArray]])
+  assert_type(adj, sc.Function[Append[tuple[sc.Expr], tuple[NumericalArray], sc.Expr[NumericalArray]], sc.Expr[NumericalArray]])
   assert_type(grad(matrix), NumericalArray)
   assert_type(fwd(matrix, matrix), NumericalArray)
   assert_type(adj(matrix, matrix), NumericalArray)
@@ -207,7 +189,7 @@ if TYPE_CHECKING:
   assert_type(sc.gradient(sparse_cost.instantiate())(matrix), NumericalArray)
   assert_type(sc.forward(hole_concrete)(matrix, matrix), NumericalArray)
   assert_type(sc.adjoint(hole_concrete)(matrix, matrix), NumericalArray)
-  assert_type(sc.forward(none_hole)(matrix, matrix), NumericalArray)
+  assert_type(sc.forward(built)(matrix, matrix), NumericalArray)
   assert_type(sc.adjoint(inferred_diagonal)(matrix, matrix), NumericalArray)
   assert_type(sc.vmap(grad, 2)(sc.broadcast(matrix)), NumericalArray)
   assert_type(sc.vmap(fwd, 2)(sc.broadcast(matrix), sc.broadcast(matrix)), NumericalArray)
@@ -224,8 +206,8 @@ if TYPE_CHECKING:
 
   packed_fwd = sc.forward(sparse_from_dense)
   packed_adj = sc.adjoint(sparse_from_dense)
-  assert_type(packed_fwd, sc.Function[Append[Tree[tuple[sc.Expr], tuple[np.ndarray]], sc.Expr[np.ndarray]], sc.Expr[NumericalArray]])
-  assert_type(packed_adj, sc.Function[Append[Tree[tuple[sc.Expr], tuple[np.ndarray]], sc.Expr[NumericalArray]], sc.Expr[np.ndarray]])
+  assert_type(packed_fwd, sc.Function[Append[tuple[sc.Expr], tuple[np.ndarray], sc.Expr[np.ndarray]], sc.Expr[NumericalArray]])
+  assert_type(packed_adj, sc.Function[Append[tuple[sc.Expr], tuple[np.ndarray], sc.Expr[NumericalArray]], sc.Expr[np.ndarray]])
   assert_type(packed_fwd(np.ones(2), np.ones(2)), NumericalArray)
   assert_type(packed_fwd.instantiate()(np.ones(2), np.ones(2)), NumericalArray)
   assert_type(sc.vmap(packed_fwd, 2)(np.ones((2, 2)), np.ones((2, 2))), NumericalArray)
@@ -233,7 +215,7 @@ if TYPE_CHECKING:
   needs_dense(packed_fwd(np.ones(2), np.ones(2)))  # ty: ignore[invalid-argument-type]
 
   @sc.function
-  def mixed_cost(inputs: sc.Tup[Annotated[Open, diagonal_input], sc.Tup[Annotated[Dense, (), "scale"]]]) -> Annotated[Dense, (), "cost"]:
+  def mixed_cost(inputs: sc.Tup[Annotated[Open, diagonal_type], sc.Tup[Annotated[Dense, (), "scale"]]]) -> Annotated[Dense, (), "cost"]:
     x, (scale,) = inputs
     return (x * x).sum() * scale
 
@@ -267,14 +249,14 @@ if TYPE_CHECKING:
   def packed_pair(x: sc.Vector2d) -> sc.Tup[sc.AnyTensor, sc.Vector2d]:
     return sc.tup(sc.pack(x, diagonal), x)
 
-  # Any trees can still select a dense overload; #381 owns preserving their uncertainty.
-  assert_type(bare_cost, sc.Function[Tree[tuple[sc.Expr], Any], Tree[sc.Expr, Any]])
-  assert_type(sc.gradient(bare_cost), sc.Function[Tree[tuple[sc.Expr], Any], sc.Expr[np.ndarray]])
+  # Untyped arguments can still select a dense overload; #381 owns preserving their uncertainty.
+  assert_type(bare_cost, sc.Function[sc.Dual[tuple[sc.Expr], Any], sc.Dual[sc.Expr, Any]])
+  assert_type(sc.gradient(bare_cost), sc.Function[sc.Dual[tuple[sc.Expr], Any], sc.Expr[np.ndarray]])
   assert_type(sc.gradient(bare_cost)(matrix), np.ndarray)
   assert_type(packed_pair, sc.Function[sc.Tup[Dense], sc.Tup[Open, Dense]])
   assert_type(sc.forward(packed_pair, of="out0")(np.ones(2), np.ones(2)), NumericalArray)
   assert_type(sc.forward(packed_pair.instantiate(), of="out0").numerical_call(np.ones(2), np.ones(2)), NumericalArray)
   assert_type(sc.vmap(sc.forward(packed_pair, of="out0"), 2)(np.ones((2, 2)), np.ones((2, 2))), NumericalArray)
   assert_type(
-    sc.adjoint(packed_pair, of="out0"), sc.Function[Append[Tree[tuple[sc.Expr], tuple[np.ndarray]], sc.Expr[NumericalArray]], sc.Expr[np.ndarray]]
+    sc.adjoint(packed_pair, of="out0"), sc.Function[Append[tuple[sc.Expr], tuple[np.ndarray], sc.Expr[NumericalArray]], sc.Expr[np.ndarray]]
   )

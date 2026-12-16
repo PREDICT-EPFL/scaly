@@ -129,8 +129,11 @@ def test_hint_selects_callee_without_expanding_mapped_horizon(hint: Lowering) ->
 
   bodies = []
   for length in (3, 41):
-    fn = sc.Function.from_trees(
-      lambda z: _mapped_call(stage, length, [(z, 0, 3)]), (sc.arg("z", 3 * length),), outputs=sc.arg("out0", 3 * length), name="hint_map"
+    fn = sc.Function.build(
+      lambda z: _mapped_call(stage, length, [(z, 0, 3)]),
+      (Annotated[sc.Expr[np.ndarray], 3 * length, "z"],),
+      outputs=Annotated[sc.Expr[np.ndarray], 3 * length, "out0"],
+      name="hint_map",
     )
     root = main_proc(lower_function(fn))
     assert not root.attrs.get("scalarized")
@@ -150,9 +153,13 @@ def test_hint_selects_callee_without_expanding_mapped_horizon(hint: Lowering) ->
 
 def test_explicit_scalar_root_and_block_precedence(monkeypatch) -> None:
   monkeypatch.setenv("SCALY_VECTOR_LIBM", "none")
-  scalar = sc.Function.from_trees(lambda x: (x.sin() + x * x).scalar(), (sc.arg("x", 4),), outputs=sc.arg("out0"), name="explicit_scalar")
+  scalar = sc.Function.build(
+    lambda x: (x.sin() + x * x).scalar(), (Annotated[sc.Vector4d, "x"],), outputs=Annotated[sc.AnyTensor, "out0"], name="explicit_scalar"
+  )
   _assert_scalar(main_proc(lower_function(scalar)))
-  blocked = sc.Function.from_trees(lambda x: (x.sin().block() + x * x).scalar(), (sc.arg("x", 4),), outputs=sc.arg("out0"), name="blocked")
+  blocked = sc.Function.build(
+    lambda x: (x.sin().block() + x * x).scalar(), (Annotated[sc.Vector4d, "x"],), outputs=Annotated[sc.AnyTensor, "out0"], name="blocked"
+  )
   assert not main_proc(lower_function(blocked)).attrs.get("scalarized")
   data = np.arange(4, dtype=float) / 3
   np.testing.assert_array_equal(scalar(data), blocked(data))
@@ -274,7 +281,12 @@ def test_known_zero_entries_survive_loop_invariant_hoisting() -> None:
 
 
 def test_nested_calls_offsets_multiple_outputs_and_repeated_invocations() -> None:
-  inner = sc.Function.from_trees(lambda x: (x * x, x.sum()), (sc.arg("x", 3),), outputs=sc.group(sc.arg("out0"), sc.arg("out1")), name="nested_inner")
+  inner = sc.Function.build(
+    lambda x: (x * x, x.sum()),
+    (Annotated[sc.Vector3d, "x"],),
+    outputs=sc.Tup.of(Annotated[sc.AnyTensor, "out0"], Annotated[sc.AnyTensor, "out1"]),
+    name="nested_inner",
+  )
 
   @sc.function("nested_outer")
   def fn(
@@ -294,8 +306,10 @@ def test_nested_calls_offsets_multiple_outputs_and_repeated_invocations() -> Non
 
 
 def test_block_callee_keeps_its_call_boundary() -> None:
-  inner = sc.Function.from_trees(lambda x: x.sin().block(), (sc.arg("x", 4),), outputs=sc.arg("out0"), name="block_inner")
-  fn = sc.Function.from_trees(lambda x: (inner(x) * x).scalar(), (sc.arg("x", 4),), outputs=sc.arg("out0", 4), name="block_outer")
+  inner = sc.Function.build(lambda x: x.sin().block(), (Annotated[sc.Vector4d, "x"],), outputs=Annotated[sc.AnyTensor, "out0"], name="block_inner")
+  fn = sc.Function.build(
+    lambda x: (inner(x) * x).scalar(), (Annotated[sc.Vector4d, "x"],), outputs=Annotated[sc.Vector4d, "out0"], name="block_outer"
+  )
   prog = lower_function(fn)
   assert not any(pr.attrs.get("scalarized") for pr in prog.args)
   assert any(n.op == ProgramOp.CALL for n in walk_program(main_proc(prog)))
@@ -319,13 +333,21 @@ def test_reductions_keep_left_to_right_order_and_handle_empty_inputs() -> None:
 
 
 def test_small_nested_maps_expand_inside_a_stage() -> None:
-  inner = sc.Function.from_trees(
-    lambda x: (x * x, x.sum()), (sc.arg("x", 2),), outputs=sc.group(sc.arg("out0"), sc.arg("out1")), name="small_map_inner"
+  inner = sc.Function.build(
+    lambda x: (x * x, x.sum()),
+    (Annotated[sc.Vector2d, "x"],),
+    outputs=sc.Tup.of(Annotated[sc.AnyTensor, "out0"], Annotated[sc.AnyTensor, "out1"]),
+    name="small_map_inner",
   )
-  stage = sc.Function.from_trees(
-    lambda z: _mapped_call(inner, 3, [(z, 1, 2)], output=1), (sc.arg("z", 8),), outputs=sc.arg("out0"), name="small_map_stage"
+  stage = sc.Function.build(
+    lambda z: _mapped_call(inner, 3, [(z, 1, 2)], output=1),
+    (Annotated[sc.Expr[np.ndarray], 8, "z"],),
+    outputs=Annotated[sc.AnyTensor, "out0"],
+    name="small_map_stage",
   )
-  outer = sc.Function.from_trees(lambda x: stage(x), (sc.arg("z", 8),), outputs=sc.arg("out0"), name="small_map_outer")
+  outer = sc.Function.build(
+    lambda x: stage(x), (Annotated[sc.Expr[np.ndarray], 8, "z"],), outputs=Annotated[sc.AnyTensor, "out0"], name="small_map_outer"
+  )
   proc = next(pr for pr in lower_function(outer).args if pr.attrs["name"] == stage.name)
   _assert_scalar(proc)
   data = np.arange(8, dtype=float) / 3
@@ -333,7 +355,9 @@ def test_small_nested_maps_expand_inside_a_stage() -> None:
 
 
 def test_forward_over_reverse_folds_constant_seeds_and_matches_analytic_hessian() -> None:
-  link = sc.Function.from_trees(lambda dist: (1 - 0.3 / sc.norm_2(dist)) * dist, (sc.arg("dist", 3),), outputs=sc.arg("out0"), name="spring_link")
+  link = sc.Function.build(
+    lambda dist: (1 - 0.3 / sc.norm_2(dist)) * dist, (Annotated[sc.Vector3d, "dist"],), outputs=Annotated[sc.AnyTensor, "out0"], name="spring_link"
+  )
 
   def grad(x: sc.Expr, lam: sc.Expr) -> sc.Expr:
     accel = link(x[3:] - x[:3])
@@ -371,8 +395,11 @@ def test_forward_over_reverse_folds_constant_seeds_and_matches_analytic_hessian(
 
 @pytest.mark.parametrize("left,right", [((3,), (3,)), ((5, 3), (3,)), ((3,), (3, 5)), ((5, 3), (3, 4))])
 def test_scalar_matmul_matches_numpy(left: tuple[int, ...], right: tuple[int, ...]) -> None:
-  fn = sc.Function.from_trees(
-    lambda xy: (xy[0] @ xy[1]).scalar(), (sc.group(sc.arg("x", left), sc.arg("y", right)),), outputs=sc.arg("out0"), name="scalar_mm"
+  fn = sc.Function.build(
+    lambda xy: (xy[0] @ xy[1]).scalar(),
+    (sc.Tup.of(Annotated[sc.Expr[np.ndarray], left, "x"], Annotated[sc.Expr[np.ndarray], right, "y"]),),
+    outputs=Annotated[sc.AnyTensor, "out0"],
+    name="scalar_mm",
   )
   _assert_scalar(main_proc(lower_function(fn)))
   rng = np.random.default_rng(8)
@@ -383,7 +410,9 @@ def test_scalar_matmul_matches_numpy(left: tuple[int, ...], right: tuple[int, ..
 
 
 def test_deep_scalar_reduction_has_bounded_expression_trees() -> None:
-  fn = sc.Function.from_trees(lambda x: x.sum().scalar(), (sc.arg("x", 1500),), outputs=sc.arg("out0"), name="deep_reduce")
+  fn = sc.Function.build(
+    lambda x: x.sum().scalar(), (Annotated[sc.Expr[np.ndarray], 1500, "x"],), outputs=Annotated[sc.AnyTensor, "out0"], name="deep_reduce"
+  )
   proc = main_proc(lower_function(fn))
   _assert_scalar(proc)
   assert any(n.op == ProgramOp.ASSIGN for n in _body(proc))
@@ -407,7 +436,9 @@ def test_invalid_constant_math_remains_a_runtime_operation(op: ProgramOp, values
 
 
 def test_symbolic_zero_identities_and_known_invalid_constants_have_distinct_semantics() -> None:
-  fn = sc.Function.from_trees(lambda x: ((x * 0) + (0 / x)).scalar(), (sc.arg("x", 4),), outputs=sc.arg("out0"), name="symbolic_zero")
+  fn = sc.Function.build(
+    lambda x: ((x * 0) + (0 / x)).scalar(), (Annotated[sc.Vector4d, "x"],), outputs=Annotated[sc.AnyTensor, "out0"], name="symbolic_zero"
+  )
   values = np.array([np.nan, np.inf, -np.inf, 0.0])
   np.testing.assert_array_equal(fn(values), np.zeros(4))
   zero_div_zero = _fold(ProgramOp.DIV, (p.const_float(0), p.const_float(0)), dtypes.float64)
@@ -417,8 +448,11 @@ def test_symbolic_zero_identities_and_known_invalid_constants_have_distinct_sema
 
 
 def test_unfolded_constant_division_uses_floating_point_in_c() -> None:
-  fn = sc.Function.from_trees(
-    lambda x: (sc.const([0.0, 1.0]) / sc.const([0.0, 0.0])).scalar(), (sc.arg("x", 1),), outputs=sc.arg("out0"), name="invalid_division"
+  fn = sc.Function.build(
+    lambda x: (sc.const([0.0, 1.0]) / sc.const([0.0, 0.0])).scalar(),
+    (Annotated[sc.Vector1d, "x"],),
+    outputs=Annotated[sc.AnyTensor, "out0"],
+    name="invalid_division",
   )
   source = render_c_source(fn, vector_width=1)
   assert "(0.0 / 0.0)" not in source and "(1.0 / 0.0)" in source
@@ -429,7 +463,7 @@ def test_unfolded_constant_division_uses_floating_point_in_c() -> None:
 
 def test_mixed_constant_math_folds_per_element() -> None:
   y = sc.const([0.0, 1.0, 4.0]).sqrt() + sc.const([2.0, 3.0, 4.0]) ** sc.const([0.0, 1.0, 2.0])
-  fn = sc.Function.from_trees(lambda x: (x + y).scalar(), (sc.arg("x", 3),), outputs=sc.arg("out0"), name="constant_math")
+  fn = sc.Function.build(lambda x: (x + y).scalar(), (Annotated[sc.Vector3d, "x"],), outputs=Annotated[sc.AnyTensor, "out0"], name="constant_math")
   proc = main_proc(lower_function(fn))
   assert not any(n.op in {ProgramOp.SQRT, ProgramOp.POW} for n in walk_program(proc))
   np.testing.assert_array_equal(fn(np.array([2.0, 3.0, 4.0])), [3, 7, 22])

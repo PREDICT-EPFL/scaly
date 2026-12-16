@@ -679,7 +679,7 @@ class CompiledFunction:
     for i, value in enumerate(args):
       name = self._input_names[i]
       expected_shape = self._input_shapes[i]
-      layout = self._fun.input_tree.layouts[i]
+      layout = self._fun.input_spec.layouts[i]
       dtype = self._input_dtypes[i]
       arr = np.asarray(value, dtype=dtype) if layout is None else layout.numerical_values(value, self._fun.inputs[i].shape, dtype)
       if arr.shape != expected_shape:
@@ -726,7 +726,7 @@ class CompiledFunction:
       else layout.dense_array(out, self._output_shapes[i])
       if isinstance(layout, DenseLayout)
       else out.reshape(self._output_shapes[i])
-      for i, (out, layout) in enumerate(zip(outputs, self._fun.output_tree.layouts, strict=True))
+      for i, (out, layout) in enumerate(zip(outputs, self._fun.output_spec.layouts, strict=True))
     ]
 
 

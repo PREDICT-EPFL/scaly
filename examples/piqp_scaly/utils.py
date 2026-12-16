@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import copy
 import functools
 import itertools
@@ -157,7 +158,7 @@ def unique_name(stem: str) -> str:
 
 @dataclass(frozen=True)
 class Layout:
-  """Named values as one Scaly tree: ``sc.group`` takes at most eight parts, so wider layouts nest."""
+  """Named values as one Scaly tree: ``sc.Tup.of`` takes at most eight parts, so wider layouts nest."""
 
   names: tuple[str, ...]
   types: tuple[sc.TensorType, ...]
@@ -169,10 +170,10 @@ class Layout:
   def of(cls, values: Mapping[str, sc.Expr], prefix: str = "") -> Layout:
     return cls(tuple(values), tuple(v.type for v in values.values()), prefix)
 
-  def tree(self) -> Any:
+  def annotation(self) -> Any:
     # A sparse value crosses a loop or branch in the graph's own row-major order.
-    declare = lambda name, type_: sc.arg(self.prefix + name, type_, layout="csr" if type_.pattern is not None else None)
-    return _nest([declare(name, type_) for name, type_ in zip(self.names, self.types, strict=True)], sc.group)
+    declare = lambda name, type_: Annotated[sc.AnyTensor, type_, self.prefix + name, sc.CSR if type_.pattern is not None else sc.RowMajor]
+    return _nest([declare(name, type_) for name, type_ in zip(self.names, self.types, strict=True)], sc.Tup.of)
 
   def pack(self, values: Mapping[str, Any]) -> Any:
     return _nest([values[name] for name in self.names], lambda *parts: parts)
@@ -241,7 +242,7 @@ def branch(
     def traced(tree: Any) -> Any:
       return outputs.pack(fn(inputs.unpack(tree)))
 
-    return sc.Function.from_trees(traced, (inputs.tree(),), outputs.tree(), unique_name(stem))
+    return sc.Function.build(traced, (inputs.annotation(),), outputs.annotation(), unique_name(stem))
 
   result = sc.cond(selector, (make(if_false, f"{name}_no"), make(if_true, f"{name}_yes")), inputs.pack(operands))
   return outputs.unpack(result)
@@ -257,8 +258,8 @@ def loop(
 ) -> dict[str, sc.Expr]:
   """``sc.while_loop`` over a named state, with named parameters every step reads whole."""
   carry, fixed = Layout.of(state, "carry_"), Layout.of(params, "param_")
-  carry_tree = carry.tree()
-  go = sc.arg("go", sc.TensorType((), BOOL))
+  carry_tree = carry.annotation()
+  go = Annotated[sc.DenseTensor, sc.TensorType((), BOOL), "go"]
   if params:
 
     def cond(tree: Any, param_tree: Any) -> sc.Expr:
@@ -267,9 +268,9 @@ def loop(
     def body(tree: Any, param_tree: Any) -> Any:
       return carry.pack(step(carry.unpack(tree), fixed.unpack(param_tree)))
 
-    inputs = (carry_tree, fixed.tree())
-    condition = sc.Function.from_trees(cond, inputs, go, unique_name(f"{name}_cond"))
-    iteration = sc.Function.from_trees(body, inputs, carry_tree, unique_name(f"{name}_body"))
+    inputs = (carry_tree, fixed.annotation())
+    condition = sc.Function.build(cond, inputs, go, unique_name(f"{name}_cond"))
+    iteration = sc.Function.build(body, inputs, carry_tree, unique_name(f"{name}_body"))
     final, _ = sc.while_loop(condition, iteration, (carry.pack(state),), max_iter=max_iter, params=(fixed.pack(params),))
   else:
 
@@ -279,22 +280,25 @@ def loop(
     def body_alone(tree: Any) -> Any:
       return carry.pack(step(carry.unpack(tree), {}))
 
-    condition = sc.Function.from_trees(cond_alone, (carry_tree,), go, unique_name(f"{name}_cond"))
-    iteration = sc.Function.from_trees(body_alone, (carry_tree,), carry_tree, unique_name(f"{name}_body"))
+    condition = sc.Function.build(cond_alone, (carry_tree,), go, unique_name(f"{name}_cond"))
+    iteration = sc.Function.build(body_alone, (carry_tree,), carry_tree, unique_name(f"{name}_body"))
     final, _ = sc.while_loop(condition, iteration, (carry.pack(state),), max_iter=max_iter)
   return carry.unpack(final)
 
 
 def declare(groups: tuple[dict[str, sc.Expr], ...]) -> tuple[Any, tuple[Any, ...]]:
-  """The ``sc.arg`` declarations of named values, one ``sc.group`` per dict, and the values in the same nesting.
+  """The ``tensor`` declarations of named values, one ``sc.Tup.of`` per dict, and the values in the same nesting.
 
   Each value is declared with its name and its own type. A sparse value crosses a loop or a
   branch in row-major order, the order its values are stored in. A dict of more than eight values
-  nests, as `Layout` does, since ``sc.group`` takes at most eight parts.
+  nests, as `Layout` does, since ``sc.Tup.of`` takes at most eight parts.
   """
-  args = sc.group(
+  args = sc.Tup.of(
     *(
-      _nest([sc.arg(name, value.type, layout="csr" if value.type.pattern is not None else None) for name, value in group.items()], sc.group)
+      _nest(
+        [Annotated[sc.AnyTensor, value.type, name, sc.CSR if value.type.pattern is not None else sc.RowMajor] for name, value in group.items()],
+        sc.Tup.of,
+      )
       for group in groups
     )
   )

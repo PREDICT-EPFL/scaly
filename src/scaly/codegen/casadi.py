@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from .abi import c_ident
 from ..function.concrete import ConcreteFunction
-from ..function.tree import Tree, _G, _Leaf
+from ..function.spec import _Spec, _Tuple, _Leaf
 from ..ir.layout import DenseLayout, SparseLayout
 from ..ir.types import dtypes
 
@@ -62,8 +62,8 @@ def casadi_declarations(symbol: str) -> list[str]:
 def check_casadi_layout(fun: ConcreteFunction) -> None:
   """Reject leaves CasADi cannot describe: other dtypes than float64, batch axes and non-CSC sparse orders."""
   for kind, names, exprs, layouts in (
-    ("input", fun.input_names, fun.inputs, fun.input_tree.layouts),
-    ("output", fun.output_names, fun.outputs, fun.output_tree.layouts),
+    ("input", fun.input_names, fun.inputs, fun.input_spec.layouts),
+    ("output", fun.output_names, fun.outputs, fun.output_spec.layouts),
   ):
     for name, expr, layout in zip(names, exprs, layouts, strict=True):
       if expr.type.dtype != dtypes.float64:
@@ -81,19 +81,19 @@ def casadi_layout(fun: ConcreteFunction) -> ConcreteFunction:
   """Select column-major dense leaves for this export without changing its declaration."""
   check_casadi_layout(fun)
 
-  def convert(tree: Tree) -> Tree:
-    if isinstance(tree, _G):
-      return _G(tuple(convert(part) for part in tree.parts), public=False)
-    type_ = tree.types[0]
+  def convert(spec: _Spec) -> _Spec:
+    if isinstance(spec, _Tuple):
+      return spec.with_parts(tuple(convert(part) for part in spec.parts))
+    type_ = spec.types[0]
     if type_.pattern is None and len(type_.shape) == 2 and min(type_.shape) > 1:
-      return _Leaf(tree.names[0], type_, layout="column-major")
-    return tree
+      return _Leaf(spec.names[0], type_, layout="column-major")
+    return spec
 
   if not any(expr.type.pattern is None and len(expr.shape) == 2 and min(expr.shape) > 1 for expr in (*fun.inputs, *fun.outputs)):
     return fun
   if fun.descriptor is not None:
     raise ValueError("casadi=True: dense matrix leaves on a solver entry require an ordinary Function wrapper for layout conversion")
-  return replace(fun, input_tree=convert(fun.input_tree), output_tree=convert(fun.output_tree))
+  return replace(fun, input_spec=convert(fun.input_spec), output_spec=convert(fun.output_spec))
 
 
 def _dense_dims(shape: tuple[int, ...]) -> tuple[int, int]:
@@ -136,8 +136,8 @@ def render_casadi_queries(fun: ConcreteFunction, sz_w: int) -> list[str]:
   names_in: list[str] = []
   names_out: list[str] = []
   for kind, exprs, layouts, into in (
-    ("in", fun.inputs, fun.input_tree.layouts, names_in),
-    ("out", fun.outputs, fun.output_tree.layouts, names_out),
+    ("in", fun.inputs, fun.input_spec.layouts, names_in),
+    ("out", fun.outputs, fun.output_spec.layouts, names_out),
   ):
     for k, (expr, layout) in enumerate(zip(exprs, layouts, strict=True)):
       values = casadi_sparsity(expr.shape, layout)

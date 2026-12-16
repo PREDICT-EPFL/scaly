@@ -5,12 +5,18 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
-from typing import Any, ClassVar, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Sequence
 
 from ..ir.expr import Expr, ExprOp
 from ..utils.names import NameScope, c_ident
 from .concrete import ConcreteFunction
-from .tree import Tree, parameter_list
+from .annotated import _read_spec
+from .spec import _Spec, _Tuple
+
+
+if TYPE_CHECKING:
+  from typing_extensions import TypeForm
+  from .annotated import Dual
 
 
 def _files(value: Mapping[str, str] | Sequence[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
@@ -69,8 +75,8 @@ class CLibrary:
 class _Extern:
   library: CLibrary
   name: str
-  input_tree: Tree[Any, Any]
-  output_tree: Tree[Any, Any]
+  input_spec: _Spec
+  output_spec: _Spec
   workspace: int
   nodes: ClassVar[tuple[Expr, ...]] = ()
   descriptor: ClassVar[None] = None
@@ -78,11 +84,11 @@ class _Extern:
 
   @cached_property
   def inputs(self) -> tuple[Expr, ...]:
-    return self.input_tree.flatten_symbolic(self.input_tree.symbols(), self.name)
+    return self.input_spec.flatten_symbolic(self.input_spec.symbols(), self.name)
 
   @cached_property
   def outputs(self) -> tuple[Expr, ...]:
-    return self.output_tree.flatten_symbolic(self.output_tree.symbols(), self.name)
+    return self.output_spec.flatten_symbolic(self.output_spec.symbols(), self.name)
 
   @property
   def results(self) -> tuple[Expr, ...]:
@@ -90,15 +96,15 @@ class _Extern:
 
   @property
   def input_names(self) -> tuple[str, ...]:
-    return self.input_tree.names
+    return self.input_spec.names
 
   @property
   def output_names(self) -> tuple[str, ...]:
-    return self.output_tree.names
+    return self.output_spec.names
 
   @property
   def signature(self) -> tuple:
-    return self.input_tree.types, self.input_tree.layouts, self.output_tree.types, self.output_tree.layouts, self.workspace
+    return self.input_spec.types, self.input_spec.layouts, self.output_spec.types, self.output_spec.layouts, self.workspace
 
   def _call(self, actuals: Sequence[Expr]) -> tuple[Expr, ...]:
     return tuple(
@@ -113,23 +119,24 @@ class _Extern:
 
   @cached_property
   def _function(self) -> ConcreteFunction:
-    return ConcreteFunction.build(f"{self.name}_extern", self.input_tree, self.inputs, self.output_tree, self._call(self.inputs))
+    return ConcreteFunction.build(f"{self.name}_extern", self.input_spec, self.inputs, self.output_spec, self._call(self.inputs))
 
   def symbolic_call(self, *args: Any) -> Any:
-    return self.output_tree.unflatten(self._call(self.input_tree.flatten_symbolic(args, self.name)))
+    return self.output_spec.unflatten(self._call(self.input_spec.flatten_symbolic(args, self.name)))
 
   def __call__(self, *args: Any) -> Any:
-    return self.symbolic_call(*args) if self.input_tree.is_symbolic(args) else self._function(*args)
+    return self.symbolic_call(*args) if self.input_spec.is_symbolic(args) else self._function(*args)
 
 
-def extern(library: CLibrary, symbol: str, *, inputs: tuple[Tree[Any, Any], ...], outputs: Tree[Any, Any], workspace: int = 0) -> _Extern:
+def extern(
+  library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[Dual[Any, Any]], ...], outputs: TypeForm[Dual[Any, Any]], workspace: int = 0
+) -> _Extern:
   """Declare a concrete external C function and return its callable.
 
-  ``inputs`` gives one ``sc.arg`` or ``sc.group`` tree per positional parameter; ``outputs`` is
-  the output tree. Every leaf must have a concrete shape, dtype and stored pattern. The C symbol
+  Supply one annotation per positional parameter and a result annotation. Every leaf must have a concrete shape, dtype and stored pattern. The C symbol
   returns ``void`` and takes one ``const T*`` per input leaf, one ``T*`` per output leaf, then
   ``double* w`` with ``workspace`` doubles of scratch, or ``NULL`` when ``workspace=0``.
-  Leaves follow each tree's flatten order. Sparse buffers use their declared layout.
+  Leaves follow each spec's flatten order. Sparse buffers use their declared layout.
   The generated calling convention currently supports float64 leaves only.
 
   Calls must be deterministic and reentrant: read-only inputs, fully written outputs, no retained
@@ -143,9 +150,10 @@ def extern(library: CLibrary, symbol: str, *, inputs: tuple[Tree[Any, Any], ...]
     raise ValueError(f"extern needs a non-reserved C symbol, got {symbol!r}")
   if type(workspace) is not int or workspace < 0:
     raise ValueError("extern workspace must be a nonnegative number of doubles")
-  parameters = parameter_list(tuple(inputs))
-  if parameters.has_holes or outputs.has_holes:
+  parameters = _Tuple(tuple(_read_spec(hint, f"in{i}", symbol) for i, hint in enumerate(inputs)))
+  result = _read_spec(outputs, symbol, symbol, output=True)
+  if parameters.has_holes or result.has_holes:
     raise ValueError("extern signatures must be concrete, without shape holes")
-  if not outputs.size:
+  if not result.size:
     raise ValueError("extern needs at least one output")
-  return _Extern(library, symbol, parameters, outputs, workspace)
+  return _Extern(library, symbol, parameters, result, workspace)

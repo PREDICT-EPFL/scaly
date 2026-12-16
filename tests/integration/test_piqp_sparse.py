@@ -272,7 +272,7 @@ def setup_scaling(problem: Mapping[str, Any], settings: Any, backend: Any) -> li
     delta = preconditioner.delta
     return preconditioner.c, delta[:n], delta[n : n + p], delta[n + p :], preconditioner.delta_b
 
-  scaling = sc.Function.from_trees(scaling_body, (raw.tree(),), name=f"scaling_{backend.name}_{settings.preconditioner_iter}")
+  scaling = sc.Function.build(scaling_body, (raw.annotation(),), name=f"scaling_{backend.name}_{settings.preconditioner_iter}")
 
   return [np.asarray(leaf) for leaf in scaling(solver.values(**problem))]
 

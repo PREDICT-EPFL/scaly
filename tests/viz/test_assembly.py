@@ -1,10 +1,11 @@
+import numpy as np
 from typing import Annotated
 import scaly as sc
 from scaly.function.model import as_concrete
 import json
 
 
-from scaly import Function, arg, render_expr_assembly, render_program_assembly
+from scaly import Function, render_expr_assembly, render_program_assembly
 from scaly.codegen.aot import render_c_source
 from scaly.passes.range import lower_function
 from scaly.viz import clear_recordings, recordings, unvisualize_function, visualize_function
@@ -103,7 +104,7 @@ def test_visualization_registers_existing_and_future_instances_without_tracing(t
   traces = []
 
   @sc.function
-  def template(x: Annotated[sc.AnyTensor, arg("x")]) -> Annotated[sc.AnyTensor, "y"]:
+  def template(x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "y"]:
     traces.append(x.shape)
     return x * x
 
@@ -131,7 +132,7 @@ def test_visualization_instance_labels_and_capture_scope(tmp_path, monkeypatch):
   monkeypatch.setenv("SCALY_VIZ_DIR", str(tmp_path))
 
   @sc.function("capture_template")
-  def template(x: Annotated[sc.AnyTensor, arg("x")]) -> Annotated[sc.AnyTensor, "y"]:
+  def template(x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
   clear_recordings()
@@ -140,7 +141,7 @@ def test_visualization_instance_labels_and_capture_scope(tmp_path, monkeypatch):
     with capture(instance, label="instance"):
       render_c_source(instance)
     render_c_source(instance)
-    other = sc.Function.from_trees(lambda x: x + 1.0, (arg("x", 2),), outputs=arg("y"), name=template.name)
+    other = sc.Function.build(lambda x: x + 1.0, (Annotated[sc.Vector2d, "x"],), outputs=Annotated[sc.AnyTensor, "y"], name=template.name)
     render_c_source(other)
   render_c_source(instance)
   assert [recording["name"] for recording in recordings()] == ["instance", "declaration"]
@@ -152,7 +153,7 @@ def test_visualization_registration_does_not_keep_declarations_alive():
 
   from scaly.viz.recording import begin_recording
 
-  template = sc.Function.from_trees(lambda x: x * x, (arg("x"),), outputs=arg("y"))
+  template = sc.Function.build(lambda x: x * x, (Annotated[sc.Expr[np.ndarray], "x"],), outputs=Annotated[sc.AnyTensor, "y"])
   instance = template.instantiate((2,))
   reference = weakref.ref(template)
   visualize_function(template)

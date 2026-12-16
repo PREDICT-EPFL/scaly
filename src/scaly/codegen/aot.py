@@ -248,7 +248,7 @@ def _sparse_leaf_tables(fun: ConcreteFunction, symbol: str) -> list[str]:
   lines: list[str] = []
   inputs, outputs = buffer_idents(fun)
   for ident, type_, layout in zip(
-    (*inputs, *outputs), (*fun.input_tree.types, *fun.output_tree.types), (*fun.input_tree.layouts, *fun.output_tree.layouts), strict=True
+    (*inputs, *outputs), (*fun.input_spec.types, *fun.output_spec.types), (*fun.input_spec.layouts, *fun.output_spec.layouts), strict=True
   ):
     if isinstance(layout, DenseLayout):
       lines.append(f"#define {symbol}_{ident}_COLUMN_MAJOR 1")
@@ -267,7 +267,7 @@ def _sparse_leaf_tables(fun: ConcreteFunction, symbol: str) -> list[str]:
     ]
   comment = (
     "// Leaf layout metadata."
-    if any(isinstance(layout, DenseLayout) for layout in (*fun.input_tree.layouts, *fun.output_tree.layouts))
+    if any(isinstance(layout, DenseLayout) for layout in (*fun.input_spec.layouts, *fun.output_spec.layouts))
     else "// Sparse leaf metadata: one local pattern shared by all batch entries."
   )
   return ["", comment, *lines] if lines else []

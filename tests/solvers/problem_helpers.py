@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from scaly.function.concrete import ConcreteFunction
-
 from collections.abc import Sequence
 from typing import Annotated, Any, cast
 
 import numpy as np
 
-from scaly.function.model import as_concrete
 import scaly as sc
-from scaly.function.tree import Tree, flat_tree
+from scaly.function.concrete import ConcreteFunction
+from scaly.function.model import as_concrete
+from scaly.function.spec import _Leaf, _Spec, flat_spec
 from scaly.ir.expr import Expr, as_expr, substitute
 from scaly.ir.types import TensorType
 from scaly.solvers.model import SolverDescriptor
@@ -36,7 +35,7 @@ def build_nlp(
   """Express an old flat NLP test fixture through ProblemSpec."""
   if x.name is None:
     raise ValueError("test decision variable needs a name")
-  variables = sc.arg(x.name, x.type)
+  variables = _Leaf(x.name, x.type)
   declared_params = () if p is None else ((p,) if isinstance(p, Expr) else tuple(p))
   for param in declared_params:
     if param.name is None:
@@ -71,7 +70,7 @@ def build_nlp(
 
     problem = _trace_problem(problem_body, variables, None, name)
   else:
-    param_tree: Tree[Any, Any] = flat_tree(
+    param_tree: _Spec = flat_spec(
       cast(tuple[str, ...], tuple(param.name for param in declared_params)),
       tuple(TensorType(param.shape, param.type.dtype, diff=False) for param in declared_params),
     )

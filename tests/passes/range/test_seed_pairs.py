@@ -77,11 +77,11 @@ def test_supported_contractions_match_numpy(left_vector, right_vector):
   bmask = (rng.random(bshape) < 0.4).astype(float)
 
   @sc.function(f"seed_contraction_{left_vector}_{right_vector}")
-  def inner(a: Annotated[sc.AnyTensor, sc.arg("a", ashape)], b: Annotated[sc.AnyTensor, sc.arg("b", bshape)]) -> Annotated[sc.AnyTensor, "y"]:
+  def inner(a: Annotated[sc.Expr[np.ndarray], ashape], b: Annotated[sc.Expr[np.ndarray], bshape]) -> Annotated[sc.AnyTensor, "y"]:
     return (a @ b).block()
 
   @sc.function(f"seed_contraction_host_{left_vector}_{right_vector}")
-  def host(a: Annotated[sc.AnyTensor, sc.arg("a", ashape)], b: Annotated[sc.AnyTensor, sc.arg("b", bshape)]) -> Annotated[sc.AnyTensor, "y"]:
+  def host(a: Annotated[sc.Expr[np.ndarray], ashape], b: Annotated[sc.Expr[np.ndarray], bshape]) -> Annotated[sc.AnyTensor, "y"]:
     return inner(a * sc.const(amask), b * sc.const(bmask)).block()
 
   a, b = rng.normal(size=ashape), rng.normal(size=bshape)

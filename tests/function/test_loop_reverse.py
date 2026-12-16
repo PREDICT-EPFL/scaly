@@ -70,9 +70,9 @@ def test_trajectory_windows_index_and_mixed_carries(reverse, trip):
   @sc.function
   def step(
     c: sc.Vector2d,
-    n: Annotated[sc.AnyTensor, sc.arg("n", i64)],
-    b: Annotated[sc.AnyTensor, sc.arg("b", boolean)],
-    k: Annotated[sc.AnyTensor, sc.arg("k", i64)],
+    n: Annotated[sc.Expr[np.ndarray], i64],
+    b: Annotated[sc.Expr[np.ndarray], boolean],
+    k: Annotated[sc.Expr[np.ndarray], i64],
     x: sc.Vector2d,
     p: sc.Vector2d,
   ):
@@ -245,7 +245,7 @@ def test_sparse_carries_and_parameters_match_unrolled():
   type_ = sc.TensorType((2, 2), pattern=pattern)
 
   @sc.function
-  def step(c: Annotated[sc.AnyTensor, sc.arg("c", type_)], p: Annotated[sc.AnyTensor, sc.arg("p", type_)]):
+  def step(c: Annotated[sc.AnyTensor, type_], p: Annotated[sc.AnyTensor, type_]):
     return c * p, c * c
 
   c, p = sc.sym("c", 2), sc.sym("p", 2)

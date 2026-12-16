@@ -95,7 +95,7 @@ the vector.
 | `minimize` | scalar objective expression                               |
 | `eq`       | tuple of scalar or vector expressions constrained to zero |
 | `ineq`     | tuple of `sc.bounded(...)` constraint groups              |
-| `lb`, `ub` | expression leaves with the same structure as `vars`       |
+| `lb`, `ub` | expression leaves matching the decision variables       |
 
 An equality is a residual such as `u.sum() - 1.0`, rather than a Python
 comparison.
@@ -143,7 +143,7 @@ Every call returns four groups:
 (optimized variables, bound multipliers, equality multipliers, inequality multipliers)
 ```
 
-Variables and bound multipliers follow the declared variable tree. Equality and
+Variables and bound multipliers follow the decision variables’ structure. Equality and
 inequality multipliers are flat vectors of lengths `problem.n_eq` and
 `problem.n_ineq`. Missing constraint categories produce empty arrays.
 The parameter structure is separate from these four result groups.
@@ -171,7 +171,7 @@ For `allocation`, `n_eq` is `1` and `n_ineq` is `0`.
 ## Grouped variables and parameters
 
 Use `sc.Tup` to declare separate variable blocks as a tuple. The input to the builder, initial guess, result, and variable
-bounds follow that tree. Equality and inequality multipliers remain flat
+bounds follow that structure. Equality and inequality multipliers remain flat
 vectors. Type checkers can check tuple structures, while Scaly checks numerical
 array dimensions at runtime.
 
@@ -401,7 +401,7 @@ quadratic-form checks as an expression-based declaration:
 \end{aligned}
 \]
 
-Its parameter tree is `((P, c), (A, b), (G, g_lb, g_ub))`. For an unconstrained
+Its parameters are `((P, c), (A, b), (G, g_lb, g_ub))`. For an unconstrained
 two-variable problem:
 
 ```python
@@ -560,9 +560,8 @@ It exposes the full initial state and parameter structure:
  initial equality multipliers, initial inequality multipliers, parameters)
 ```
 
-The first two groups match the variable tree. The next two are flat arrays of
-lengths `problem.n_eq` and `problem.n_ineq`. The last group matches the parameter
-tree. Its four output groups are the same as those of `solve(params)`.
+The first two groups match the decision variables. The next two are flat arrays of
+lengths `problem.n_eq` and `problem.n_ineq`. The last group matches the parameters. Its four output groups are the same as those of `solve(params)`.
 
 For the allocation solver, the explicit equivalent of `solve(target_value)` is
 

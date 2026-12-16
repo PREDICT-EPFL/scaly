@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Any
 
 import numpy as np
@@ -9,7 +10,9 @@ import pytest
 from scipy import sparse
 
 import scaly as sc
-from scaly.function.tree import NumericalArray
+from scaly.function.spec import NumericalArray
+from scaly.structs import stub
+from tests.function.records import Pose, State
 
 Dense = sc.Expr[np.ndarray]
 Scalar = Annotated[Dense, ()]
@@ -27,7 +30,7 @@ def nest(p: sc.Tup[Scalar, sc.Tup[Scalar, Scalar]], z: Scalar) -> sc.Tup[Scalar,
   return sc.tup(product((p[0], z)), product(p[1]))
 
 
-def test_trees_are_read_from_annotations() -> None:
+def test_annotations_determine_the_signature() -> None:
   assert nest.inputs is not None and nest.outputs is not None
   assert nest.inputs.names == ("p_0", "p_1_0", "p_1_1", "z")
   assert nest.outputs.names == ("out0", "out1")
@@ -44,10 +47,15 @@ def test_trees_are_read_from_annotations() -> None:
   type Vector = Annotated[Dense, 3]
   type Pair = sc.Tup[Vector, Vector]
 
-  @sc.function
-  def swap(p: Pair) -> Pair:
+  def swap_body(p: Pair) -> Pair:
     return sc.tup(p[1], p[0])
 
+  swap = sc.function(swap_body)
+  built = sc.Function.build(swap_body, inputs=(sc.Tup.of(Vector, Vector),), outputs=Pair)
+  assert built.inputs is not None and built.inputs.names == ("p_0", "p_1")
+  assert built.outputs is not None and built.outputs.names == ("out0", "out1")
+  pair = np.arange(3.0), np.ones(3)
+  np.testing.assert_array_equal(built(pair), swap(pair))
   assert swap.inputs is not None and swap.inputs.shapes == ((3,), (3,))
   assert swap.outputs is not None and swap.outputs.names == ("out0", "out1")
 
@@ -64,7 +72,7 @@ def test_trees_are_read_from_annotations() -> None:
   def index(i: Index) -> Index:
     return i
 
-  assert index.instantiate().input_tree.types == (sc.TensorType((), sc.dtypes.int64, diff=False),)
+  assert index.instantiate().input_spec.types == (sc.TensorType((), sc.dtypes.int64, diff=False),)
 
 
 def test_annotated_calls_match_numpy_and_stay_symbolic() -> None:
@@ -111,7 +119,7 @@ def test_dynamic_matrix_and_fixed_vector_share_a_template() -> None:
     result = project(a, x)
     assert result.dtype == np.float32
     np.testing.assert_array_equal(result, a @ x)
-    assert project.instantiate(((rows, 3), 3)).output_tree.shapes == ((rows,),)
+    assert project.instantiate(((rows, 3), 3)).output_spec.shapes == ((rows,),)
   assert len(project.instances) == 2
   np.testing.assert_array_equal(sc.vmap(project, 2)(np.ones((2, 4, 3)), sc.broadcast(x)), np.full((2, 4), 3.0))
   with pytest.raises(TypeError, match="expects rank 2"):
@@ -127,7 +135,7 @@ def test_aliases_check_shape_and_rank_on_both_sides() -> None:
   def rotate(a: sc.Matrix33f, x: sc.Vector3f) -> sc.Vector3f:
     return a @ x
 
-  assert rotate.instantiate().input_tree.shapes == ((3, 3), (3,))
+  assert rotate.instantiate().input_spec.shapes == ((3, 3), (3,))
   with pytest.raises(ValueError, match="expected shape"):
     rotate(np.ones((2, 3)), np.ones(3))
 
@@ -137,7 +145,7 @@ def test_aliases_check_shape_and_rank_on_both_sides() -> None:
   def norm_squared(x: Annotated[sc.VectorXd, n]) -> sc.Scalar64:
     return (x * x).sum()
 
-  assert norm_squared.instantiate().input_tree.shapes == ((7,),)
+  assert norm_squared.instantiate().input_spec.shapes == ((7,),)
   assert norm_squared(np.ones(n)) == n
   with pytest.raises(TypeError, match="expects rank 1"):
 
@@ -162,7 +170,7 @@ def test_parameter_keeps_runtime_values_and_explicit_derivatives() -> None:
   assert weighted(x, np.ones(2)) == 3.0
   assert weighted(x, x) == 5.0
   assert len(weighted.instances) == 1
-  assert weighted.instantiate((2, 2)).input_tree.types == (sc.TensorType((2,)), sc.TensorType((2,), diff=False))
+  assert weighted.instantiate((2, 2)).input_spec.types == (sc.TensorType((2,)), sc.TensorType((2,), diff=False))
   np.testing.assert_array_equal(sc.gradient(weighted, wrt="weights")(x, np.ones(2)), x)
 
   with pytest.raises(TypeError, match="only to inputs"):
@@ -218,7 +226,7 @@ def test_a_sparse_result_needs_a_numerical_array_output() -> None:
   with pytest.raises(TypeError):
 
     @sc.function
-    def named(x: Scalar) -> Annotated[Dense, sc.arg("out")]:
+    def named(x: Scalar) -> Annotated[sc.Expr[np.ndarray], "out"]:
       return sc.pack(sc.const(np.ones(2)) * x, diagonal)
 
 
@@ -243,6 +251,19 @@ def test_invalid_declarations_are_rejected(source: str) -> None:
   exec(source, namespace)
   with pytest.raises(TypeError):
     sc.function(namespace["f"])
+
+
+def test_imported_body_uses_its_own_aliases() -> None:
+  _State = sc.Vector2d
+
+  @sc.function
+  def local(x: _State) -> _State:
+    return x
+
+  assert local.instantiate().input_spec.shapes == ((2,),)
+  namespace: dict[str, Any] = {"sc": sc}
+  exec("from __future__ import annotations\ntype _State = sc.Vector3d\ndef body(x: _State) -> _State: return x", namespace)
+  assert sc.function(namespace["body"]).instantiate().input_spec.shapes == ((3,),)
 
 
 def test_unannotated_bodies_stay_bare() -> None:
@@ -275,3 +296,52 @@ def test_bare_functions_need_no_runtime_annotations() -> None:
   named = sc.function("squared")(square)
   assert named.inputs is not None and named.name == "squared"
   assert named(np.array(3.0)) == 9.0
+
+
+@sc.function
+def advance(s: State, dt: sc.Scalar64) -> State:
+  return State(Pose(s.pose.position + dt * s.velocity, s.pose.angle), s.velocity)
+
+
+def test_record_calls_and_transforms():
+  @sc.function
+  def twice(s: State, dt: sc.Scalar64) -> sc.Tup[State, sc.Scalar64]:
+    result = advance(advance(s, dt), dt)
+    return sc.tup(result, result.pose.position.sum())
+
+  s = State(Pose(np.arange(3.0), np.array(0.5)), np.array([2.0, -1.0, 3.0]))
+  dt = np.array(0.25)
+  assert advance.instantiate().input_names == ("s_pose_position", "s_pose_angle", "s_velocity", "dt")
+  result, total = twice(s, dt)
+  expected = s.pose.position + 2 * dt * s.velocity
+  np.testing.assert_allclose(result.pose.position, expected)
+  np.testing.assert_allclose(total, expected.sum())
+  np.testing.assert_allclose(result.pose.angle, s.pose.angle)
+  jac = sc.jacobian(advance, of="advance_pose_position", wrt="s_velocity")
+  np.testing.assert_allclose(jac(s, dt), np.eye(3) * dt)
+  batch = np.array([0.0, 0.25, 0.5])
+  mapped = sc.vmap(advance, 3)(s, batch)
+  np.testing.assert_allclose(mapped.pose.position, s.pose.position + batch[:, None] * s.velocity)
+  np.testing.assert_allclose(mapped.velocity, np.broadcast_to(s.velocity, (3, 3)))
+
+
+def test_record_validation():
+  call: Any = advance
+  with pytest.raises(ValueError, match="declared structure"):
+    call(((np.ones(3), np.array(0.0)), np.ones(3)), np.array(1.0))
+  with pytest.raises(ValueError, match="s_pose_position"):
+    call(State(Pose(np.ones(2), np.array(0.0)), np.ones(3)), np.array(1.0))
+  with pytest.raises(TypeError, match="mix"):
+    mixed: Any = sc.Expr.sym("x", 3)
+    call(State(Pose(mixed, np.array(0.0)), np.ones(3)), np.array(1.0))
+
+  with pytest.raises(TypeError, match="Open.x needs a fixed dense"):
+
+    @sc.struct
+    class Open:
+      x: sc.VectorXd
+
+
+def test_record_stub_matches_declarations():
+  source = Path(__file__).with_name("records.py")
+  assert stub(source.read_text()) == source.with_suffix(".pyi").read_text()

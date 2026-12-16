@@ -107,7 +107,7 @@ void cache_evaluate(const double* x, double* y, double* w) {
 }
 '''},
 )
-evaluate = sc.extern(library, "cache_evaluate", inputs=(sc.arg("x", 1),), outputs=sc.arg("y", 1))
+evaluate = sc.extern(library, "cache_evaluate", inputs=(sc.Vector1d,), outputs=sc.Vector1d)
 @sc.function("solver_cache_inputs")
 def fun(x: sc.Vector1d):
   return evaluate(x)

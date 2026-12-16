@@ -35,7 +35,11 @@ def test_joint_active_formals(mapped: bool, constant: bool, nseed: int) -> None:
   sv = np.random.default_rng(3).normal(size=(nseed, 2 * length + 1))
   if nseed > 1:
     sv[1] = 0
-  input_tree = sc.arg("z", 2 * length + 1) if constant else sc.group(sc.arg("z", 2 * length + 1), sc.arg("seed", sv.shape))
+  input_spec = (
+    Annotated[sc.Expr[np.ndarray], 2 * length + 1, "z"]
+    if constant
+    else sc.Tup.of(Annotated[sc.Expr[np.ndarray], 2 * length + 1, "z"], Annotated[sc.Expr[np.ndarray], sv.shape, "seed"])
+  )
 
   def fn_body(inputs):
     z = inputs if constant else inputs[0]
@@ -43,7 +47,7 @@ def test_joint_active_formals(mapped: bool, constant: bool, nseed: int) -> None:
     seed = sc.const(sv) if constant else inputs[1]
     return sc.jvp(value, z, seed[0]) if nseed == 1 else sc.jvp_many(value, z, seed)
 
-  fn = sc.Function.from_trees(fn_body, (input_tree,), outputs=sc.arg("dy"), name="joint_actual")
+  fn = sc.Function.build(fn_body, (input_spec,), outputs=Annotated[sc.AnyTensor, "dy"], name="joint_actual")
 
   z = as_concrete(fn).inputs[0]
   derivative = as_concrete(fn).outputs[0]
@@ -213,20 +217,20 @@ def test_call_combines_constant_and_runtime_tangents() -> None:
 
 @pytest.mark.parametrize("nseed", [0, 1, 3])
 def test_nested_calls_with_shared_formals_and_runtime_cotangents(nseed):
-  tree = sc.group(sc.arg("shared_x", 2), sc.arg("shared_y", 2))
+  tree = sc.Tup.of(Annotated[sc.Vector2d, "shared_x"], Annotated[sc.Vector2d, "shared_y"])
 
   def leaf_body(inputs):
     x, y = inputs
     return (x * y).sin(), x / (y + 2)
 
-  leaf = sc.Function.from_trees(leaf_body, (tree,), outputs=sc.group(sc.arg("a"), sc.arg("b")), name="nested_leaf")
+  leaf = sc.Function.build(leaf_body, (tree,), outputs=sc.Tup.of(Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"]), name="nested_leaf")
 
   def middle_body(inputs):
     x, y = inputs
     a, b = leaf((y + 0.3, x * 0.7))
     return a + b * y
 
-  middle = sc.Function.from_trees(middle_body, (tree,), outputs=sc.arg("out"), name="nested_middle")
+  middle = sc.Function.build(middle_body, (tree,), outputs=Annotated[sc.AnyTensor, "out"], name="nested_middle")
 
   def products_body(inputs):
     (x, y), seeds, cot = inputs
@@ -239,10 +243,16 @@ def test_nested_calls_with_shared_formals_and_runtime_cotangents(nseed):
     gx, gy = sc.vjp((value,), (x, y), (cot,))
     return value, single, many, gx, gy
 
-  products = sc.Function.from_trees(
+  products = sc.Function.build(
     products_body,
-    (sc.group(tree, sc.arg("nested_seeds", (nseed, 4)), sc.arg("nested_cot", 2)),),
-    outputs=sc.group(sc.arg("value", 2), sc.arg("single", (nseed, 2)), sc.arg("many", (nseed, 2)), sc.arg("gx", 2), sc.arg("gy", 2)),
+    (sc.Tup.of(tree, Annotated[sc.Expr[np.ndarray], (nseed, 4), "nested_seeds"], Annotated[sc.Vector2d, "nested_cot"]),),
+    outputs=sc.Tup.of(
+      Annotated[sc.Vector2d, "value"],
+      Annotated[sc.Expr[np.ndarray], (nseed, 2), "single"],
+      Annotated[sc.Expr[np.ndarray], (nseed, 2), "many"],
+      Annotated[sc.Vector2d, "gx"],
+      Annotated[sc.Vector2d, "gy"],
+    ),
     name="nested_products",
   )
 

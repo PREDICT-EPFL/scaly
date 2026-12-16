@@ -32,7 +32,7 @@ def test_mixed_tangent_selections_preserve_zeros(boundary, movement) -> None:
     moved = z if movement == "direct" else z.reshape((1, 2)).T[::-1].gather([1, 0])
     return moved[1] * moved[0]
 
-  callee = sc.Function.from_trees(product, (sc.arg("z", 2),), outputs=sc.arg("y"), name="mixed_product")
+  callee = sc.Function.build(product, (Annotated[sc.Vector2d, "z"],), outputs=Annotated[sc.AnyTensor, "y"], name="mixed_product")
   z = sc.concat([x.reshape((1,)), p.reshape((1,))]) if movement == "concat" else sc.stack([x, p])
   y = product(z) if boundary == "inline" else callee(z) if boundary == "call" else sc.vmap(callee, 2)(sc.broadcast(z)).ravel()
   tangent = sc.jvp_many(y, x, seeds)
@@ -178,7 +178,7 @@ def test_mixed_tangents_preserve_custom_derivatives_outside_value_support(bounda
     c = custom(z)
     return c[0] * z[1] + c[1] * z[0]
 
-  callee = sc.Function.from_trees(body, (sc.arg("z", 2),), outputs=sc.arg("y"), name="mixed_custom_product")
+  callee = sc.Function.build(body, (Annotated[sc.Vector2d, "z"],), outputs=Annotated[sc.AnyTensor, "y"], name="mixed_custom_product")
   x, p, seeds = sc.sym("mixed_custom_x"), sc.sym("mixed_custom_p"), sc.sym("mixed_custom_seeds", 2)
   z = sc.stack([x, p])
   np.testing.assert_array_equal(sc.jacobian_sparsity(custom(z), x).to_mask(), [[True], [False]])
@@ -293,25 +293,31 @@ def _mapped_sphess_fixture(length: int, *, shared: bool = False) -> tuple[sc.Fun
       hidden = sc.stack([x[0] * x[1], x[0] - 0.4 * x[1]])
       return sc.stack([(hidden.tanh() ** 2).sum()])
 
-  output_tree = sc.group(sc.arg("f"), sc.arg("g"))
+  output_spec = sc.Tup.of(Annotated[sc.Expr[np.ndarray], "f"], Annotated[sc.Expr[np.ndarray], "g"])
 
   def mapped_fn_body(z):
     specs = [(z, 0, 2), *(((z, 2 * length, 0),) if shared else ())]
     return (z * z).sum(), _mapped_call(piece, length, specs)
 
-  mapped_fn = sc.Function.from_trees(
-    mapped_fn_body, (sc.arg("z", 2 * length + int(shared)),), outputs=output_tree, name=f"mapped_sphess_{length}_{int(shared)}"
+  mapped_fn = sc.Function.build(
+    mapped_fn_body,
+    (Annotated[sc.Expr[np.ndarray], 2 * length + int(shared), "z"],),
+    outputs=output_spec,
+    name=f"mapped_sphess_{length}_{int(shared)}",
   )
 
   def unrolled_fn_body(z):
     calls = []
     for it in range(length):
       args = [z[2 * it : 2 * (it + 1)], *((z[2 * length : 2 * length + 1],) if shared else ())]
-      calls.append(piece(*as_concrete(piece).input_tree.unflatten(tuple(args))))
+      calls.append(piece(*as_concrete(piece).input_spec.unflatten(tuple(args))))
     return (z * z).sum(), sc.concat(calls)
 
-  unrolled_fn = sc.Function.from_trees(
-    unrolled_fn_body, (sc.arg("z", 2 * length + int(shared)),), outputs=output_tree, name=f"unrolled_sphess_{length}_{int(shared)}"
+  unrolled_fn = sc.Function.build(
+    unrolled_fn_body,
+    (Annotated[sc.Expr[np.ndarray], 2 * length + int(shared), "z"],),
+    outputs=output_spec,
+    name=f"unrolled_sphess_{length}_{int(shared)}",
   )
 
   return mapped_fn, unrolled_fn
@@ -919,7 +925,9 @@ def test_deep_callee_masks_skip_inactive_solver_parameters() -> None:
   from scaly.ad.sparsity import jacobian_sparsity
 
   p, x = sc.sym("deep_callee_p", 2), sc.sym("deep_callee_x", 2)
-  solver = sc.extern(sc.CLibrary("deep_callee_solver"), "deep_callee_solver", inputs=(sc.arg("p", 2),), outputs=sc.arg("y", 2))(p)
+  solver = sc.extern(
+    sc.CLibrary("deep_callee_solver"), "deep_callee_solver", inputs=(Annotated[sc.Vector2d, "p"],), outputs=Annotated[sc.Vector2d, "y"]
+  )(p)
   fn = ConcreteFunction._from_exprs("deep_callee_base", [p, x], [solver + x], ["p", "x"], ["y"])
   result = fn(sc.const(np.zeros(2)), x)
   for i in range(800):

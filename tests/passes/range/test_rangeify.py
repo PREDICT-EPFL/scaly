@@ -54,7 +54,7 @@ _NESTS: dict[str, tuple[tuple[tuple[int, ...], ...], Callable[..., Expr], Callab
 @pytest.mark.parametrize("name", _NESTS)
 def test_slices_and_broadcasts_lower_to_affine_nests(name: str) -> None:
   shapes, body, reference = _NESTS[name]
-  fn: sc.Function = sc.Function.from_trees(body, tuple(sc.arg(f"x{k}", s) for k, s in enumerate(shapes)), name=name)
+  fn: sc.Function = sc.Function.build(body, tuple(Annotated[sc.Expr[np.ndarray], s, f"x{k}"] for k, s in enumerate(shapes)), name=name)
   proc = _proc(fn)
   assert _divisions(proc) == 0
   assert [_depth(loop) for loop in proc.args if loop.op == ProgramOp.FOR] == [2]
@@ -197,10 +197,10 @@ def _scipy(values: np.ndarray, layout: str) -> sparse.csr_array | sparse.csc_arr
 @needs_cc
 @pytest.mark.parametrize("source", ["csr", "csc"])
 def test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop(source: str) -> None:
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda x: (2.0 * x.sin().tanh()).block(),
-    (sc.arg("x", _SPARSE, layout=source),),
-    outputs=sc.arg("y", _SPARSE, layout="csc"),
+    (Annotated[sc.AnyTensor, _SPARSE, "x", sc.Layout(source)],),
+    outputs=Annotated[sc.AnyTensor, _SPARSE, "y", sc.CSC],
     name=f"{source}_to_csc",
   )
   proc = _proc(fn)
@@ -217,13 +217,13 @@ def test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop(source: str) -> N
 
 @needs_cc
 def test_consumers_in_two_stored_orders_share_one_staged_buffer() -> None:
-  outputs = sc.group(sc.arg("y", _SPARSE, layout="csr"), sc.arg("z", _SPARSE, layout="csc"))
+  outputs = sc.Tup.of(Annotated[sc.AnyTensor, _SPARSE, "y", sc.CSR], Annotated[sc.AnyTensor, _SPARSE, "z", sc.CSC])
 
   def two_orders_body(x):
     shared = x.sin().tanh()
     return 2.0 * shared, shared.sin()
 
-  two_orders = sc.Function.from_trees(two_orders_body, (sc.arg("x", _SPARSE, layout="csr"),), outputs=outputs, name="two_orders")
+  two_orders = sc.Function.build(two_orders_body, (Annotated[sc.AnyTensor, _SPARSE, "x", sc.CSR],), outputs=outputs, name="two_orders")
 
   privates = _buffers(_proc(two_orders), "private")
   assert [b.attrs["shape"] for b in privates] == [(_PATTERN.nnz,)]
@@ -238,11 +238,11 @@ def test_consumers_in_two_stored_orders_share_one_staged_buffer() -> None:
 @needs_cc
 def test_a_scatter_adds_into_its_base_in_index_order() -> None:
   """The sources used to be summed before the base, which lost the 1 below to rounding against 1e16."""
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda b, u: sc.scatter(b, np.array([1, 1]), u, combine="add"),
     (
-      sc.arg("b", 3),
-      sc.arg("u", 2),
+      Annotated[sc.Vector3d, "b"],
+      Annotated[sc.Vector2d, "u"],
     ),
     name="based",
   )
@@ -252,7 +252,7 @@ def test_a_scatter_adds_into_its_base_in_index_order() -> None:
 @needs_cc
 def test_a_table_of_signed_zeros_keeps_each_sign() -> None:
   """Bounds compare -0.0 equal to 0.0, which used to fold the table to one zero."""
-  fn = sc.Function.from_trees(lambda x: x / sc.const(np.array([0.0, -0.0, 0.0])), (sc.arg("x", 3),), name="signed_zeros")
+  fn = sc.Function.build(lambda x: x / sc.const(np.array([0.0, -0.0, 0.0])), (Annotated[sc.Vector3d, "x"],), name="signed_zeros")
   np.testing.assert_array_equal(fn(np.ones(3)), [np.inf, -np.inf, np.inf])
 
 
@@ -260,11 +260,11 @@ def test_a_table_of_signed_zeros_keeps_each_sign() -> None:
 def test_a_written_zero_adds_its_sign() -> None:
   """Only an absent sparse entry may drop out of a sum; this zero used to vanish and leave -0.0."""
   mask = sc.const(np.array([True, False]))
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda x, y: 1.0 / (sc.where(mask, x, 0.0) + y),
     (
-      sc.arg("x", 2),
-      sc.arg("y", 2),
+      Annotated[sc.Vector2d, "x"],
+      Annotated[sc.Vector2d, "y"],
     ),
     name="written_zero",
   )
@@ -275,7 +275,7 @@ def test_a_written_zero_adds_its_sign() -> None:
 def test_an_empty_pattern_under_a_transpose_reads_as_zero() -> None:
   """A slot over no stored entries used to be read from an empty row table."""
   empty = TensorType((3, 5), dtypes.float64, pattern=CanonicalPattern((3, 5), (), ()))
-  fn = sc.Function.from_trees(lambda a: a + a.T.T, (sc.arg("a", empty, layout="csr"),), name="empty_twice")
+  fn = sc.Function.build(lambda a: a + a.T.T, (Annotated[sc.AnyTensor, empty, "a", sc.CSR],), name="empty_twice")
   assert sparse.coo_array(fn(sparse.csr_array((3, 5)))).nnz == 0
 
 
@@ -476,12 +476,12 @@ def test_a_mapped_body_with_a_call_leaves_its_sibling_vectorized() -> None:
 
 
 @sc.function("sin_up")
-def _sin_up(x: Annotated[sc.AnyTensor, sc.arg("x")]):
+def _sin_up(x: sc.Expr[np.ndarray]):
   return x.sin() + 1
 
 
 @sc.function("sin_down")
-def _sin_down(x: Annotated[sc.AnyTensor, sc.arg("x")]):
+def _sin_down(x: sc.Expr[np.ndarray]):
   return x.sin() - 1
 
 

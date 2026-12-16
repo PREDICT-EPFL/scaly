@@ -3,6 +3,7 @@
 Run: uv run internal/notes/range_ir_2026_12_02/examples_558.py > internal/notes/range_ir_2026_12_02/examples_558.txt
 """
 
+from typing import Annotated
 import numpy as np
 
 import scaly as sc
@@ -33,13 +34,31 @@ def chain(h):
 
 
 EXAMPLES = {
-  "slice_copy": sc.Function.from_trees(lambda a: a[:, 9:18].block(), (sc.arg("a", (7, 27)),), name="slice_copy"),
-  "bcast_mul": sc.Function.from_trees(lambda a, b: (a * b).block(), (sc.arg("a", (7, 9)), sc.arg("b", (7, 1)),), name="bcast_mul"),
-  "slice_sin": sc.Function.from_trees(lambda a: a[:, 9:18].sin().block(), (sc.arg("a", (7, 27)),), name="slice_sin"),
-  "demanded_slice": sc.Function.from_trees(lambda x: sc.gather(x[:, 6:12], np.r_[3:22, 5]), (sc.arg("x", (5, 18)),), name="demanded_slice"),
-  "gather_scatter_fused": sc.Function.from_trees(lambda v: (2.0 * sc.gather(sc.scatter(sc.const(np.zeros(20)), np.array([0, 4, 7, 4, 15, 19]), v, combine="add"), np.array([0, 4, 15]))).block(), (sc.arg("v", 6),), name="gather_scatter_fused"),
-  "chain_m9_hessian": sc.Function.from_trees(chain, (sc.arg("h", (M, 2 * NX, 2 * NX)),), name="chain_m9_hessian"),
-  "csr_to_csc": sc.Function.from_trees(lambda x: (2.0 * x.sin().tanh()).block(), (sc.arg("x", S, layout="csr"),), outputs=sc.arg("y", S, layout="csc"), name="csr_to_csc"),
+  "slice_copy": sc.Function.build(lambda a: a[:, 9:18].block(), (Annotated[sc.Expr[np.ndarray], (7, 27), "a"],), name="slice_copy"),
+  "bcast_mul": sc.Function.build(
+    lambda a, b: (a * b).block(),
+    (
+      Annotated[sc.Expr[np.ndarray], (7, 9), "a"],
+      Annotated[sc.Expr[np.ndarray], (7, 1), "b"],
+    ),
+    name="bcast_mul",
+  ),
+  "slice_sin": sc.Function.build(lambda a: a[:, 9:18].sin().block(), (Annotated[sc.Expr[np.ndarray], (7, 27), "a"],), name="slice_sin"),
+  "demanded_slice": sc.Function.build(
+    lambda x: sc.gather(x[:, 6:12], np.r_[3:22, 5]), (Annotated[sc.Expr[np.ndarray], (5, 18), "x"],), name="demanded_slice"
+  ),
+  "gather_scatter_fused": sc.Function.build(
+    lambda v: (2.0 * sc.gather(sc.scatter(sc.const(np.zeros(20)), np.array([0, 4, 7, 4, 15, 19]), v, combine="add"), np.array([0, 4, 15]))).block(),
+    (Annotated[sc.Expr[np.ndarray], 6, "v"],),
+    name="gather_scatter_fused",
+  ),
+  "chain_m9_hessian": sc.Function.build(chain, (Annotated[sc.Expr[np.ndarray], (M, 2 * NX, 2 * NX), "h"],), name="chain_m9_hessian"),
+  "csr_to_csc": sc.Function.build(
+    lambda x: (2.0 * x.sin().tanh()).block(),
+    (Annotated[sc.AnyTensor, S, "x", sc.CSR],),
+    outputs=Annotated[sc.AnyTensor, S, "y", sc.CSC],
+    name="csr_to_csc",
+  ),
 }
 
 

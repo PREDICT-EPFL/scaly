@@ -212,10 +212,15 @@ def test_casadi_external_dense_vector_function_without_gather(tmp_path) -> None:
 @pytest.mark.parametrize("side", ["input", "output"])
 def test_casadi_external_empty_dense_leaves(tmp_path, shape, side):
   if side == "input":
-    fun = sc.Function.from_trees(lambda z: z.sum(), (sc.arg("z", shape),), outputs=sc.arg("s"), name="empty_dense")
+    fun = sc.Function.build(
+      lambda z: z.sum(), (Annotated[sc.Expr[np.ndarray], shape, "z"],), outputs=Annotated[sc.AnyTensor, "s"], name="empty_dense"
+    )
   else:
-    fun = sc.Function.from_trees(
-      lambda x: (x[:0].reshape(shape), x.sum()), (sc.arg("x", 3),), outputs=sc.group(sc.arg("z", shape), sc.arg("s")), name="empty_dense"
+    fun = sc.Function.build(
+      lambda x: (x[:0].reshape(shape), x.sum()),
+      (Annotated[sc.Vector3d, "x"],),
+      outputs=sc.Tup.of(Annotated[sc.Expr[np.ndarray], shape, "z"], Annotated[sc.AnyTensor, "s"]),
+      name="empty_dense",
     )
 
   module, lib_path = _build(tmp_path, fun)
@@ -313,7 +318,7 @@ def test_casadi_column_major_cpp_buffer_indexing(tmp_path):
 
 
 def test_casadi_cpp_rejects_a_function_named_like_the_column_major_template():
-  fun = sc.Function.from_trees(lambda x: x, (sc.arg("x", (2, 3)),), name="ColumnMajorBuffer")
+  fun = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], (2, 3), "x"],), name="ColumnMajorBuffer")
   with pytest.raises(ValueError, match="ColumnMajorBuffer.*template"):
     render_c_api_header(fun, lang="cpp", casadi=True)
   render_c_api_header(fun, lang="cpp")
@@ -365,9 +370,7 @@ def test_casadi_sparse_leaves_match_casadi_sparsity(tmp_path, empty, lang):
   type_ = sc.TensorType(pattern.shape, pattern=pattern)
 
   @sc.function("sparse_external")
-  def fun(
-    a: Annotated[sc.AnyTensor, sc.arg("a", type_)], x: sc.Vector4d
-  ) -> sc.Tup[Annotated[sc.AnyTensor, sc.arg("b", type_)], Annotated[sc.Vector3d, "y"]]:
+  def fun(a: Annotated[sc.AnyTensor, type_], x: sc.Vector4d) -> sc.Tup[Annotated[sc.AnyTensor, type_, "b"], Annotated[sc.Vector3d, "y"]]:
     return sc.tup(a * 2.0, a @ x)
 
   module, lib_path = _build(tmp_path, fun, lang=lang)
@@ -401,13 +404,13 @@ def test_casadi_rejects_sparse_leaves_it_cannot_describe(side, layout):
   pattern, _ = pattern.canonicalize()
   shape = (2, *pattern.shape) if layout == "batch" else pattern.shape
   order = sc.SparsityPattern(pattern.shape, (1, 0), (0, 1)) if layout == "coo" else "csr" if layout == "csr" else "csc"
-  leaf = sc.arg("a", sc.TensorType(shape, pattern=pattern), layout=order)
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(shape, pattern=pattern), "a", sc.Layout(order)]
   if side == "input":
-    fun = sc.Function.from_trees(lambda a: sc.values(a).sum(), (leaf,), name="bad_sparse_external")
+    fun = sc.Function.build(lambda a: sc.values(a).sum(), (leaf,), name="bad_sparse_external")
   else:
-    fun = sc.Function.from_trees(
+    fun = sc.Function.build(
       lambda v: sc.pack(v.reshape((*shape[:-2], pattern.nnz)), pattern),
-      (sc.arg("v", int(np.prod(shape[:-2])) * pattern.nnz),),
+      (Annotated[sc.Expr[np.ndarray], int(np.prod(shape[:-2])) * pattern.nnz, "v"],),
       outputs=leaf,
       name="bad_sparse_external",
     )

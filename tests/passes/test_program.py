@@ -404,7 +404,9 @@ def test_slice_gradient_combines_pads(count: int) -> None:
 @pytest.mark.parametrize("shared", [False, True])
 def test_scatter_sum_preserves_overlaps_and_shared_outputs(shared: bool) -> None:
 
-  output_tree = sc.group(sc.arg("sum"), sc.arg("a")) if shared else sc.arg("sum")
+  output_spec = (
+    sc.Tup.of(Annotated[sc.Expr[np.ndarray], "sum"], Annotated[sc.Expr[np.ndarray], "a"]) if shared else Annotated[sc.Expr[np.ndarray], "sum"]
+  )
 
   def f_body(x):
     a = _scatter_zero(x, [1, 3, 5], 8)
@@ -412,7 +414,7 @@ def test_scatter_sum_preserves_overlaps_and_shared_outputs(shared: bool) -> None
     c = _scatter_zero(-x, [0, 3, 7], 8)
     return (a + (b + c), a) if shared else a + (b + c)
 
-  f = sc.Function.from_trees(f_body, (sc.arg("x", 3),), outputs=output_tree, name="scatter_sum")
+  f = sc.Function.build(f_body, (Annotated[sc.Vector3d, "x"],), outputs=output_spec, name="scatter_sum")
 
   data = np.array([-1.5, 2.0, 0.25])
   expected = np.zeros(8)
@@ -460,7 +462,9 @@ def test_scatter_sum_combines_reshaped_scatters() -> None:
 
 @pytest.mark.parametrize("shared", [False, True])
 def test_scatter_sum_combines_accumulate_loops(shared: bool) -> None:
-  output_tree = sc.group(sc.arg("sum"), sc.arg("a")) if shared else sc.arg("sum")
+  output_spec = (
+    sc.Tup.of(Annotated[sc.Expr[np.ndarray], "sum"], Annotated[sc.Expr[np.ndarray], "a"]) if shared else Annotated[sc.Expr[np.ndarray], "sum"]
+  )
 
   def f_body(x):
     a = _scatter_zero(x, [1, 3, 1, 1, 0], 8)
@@ -468,7 +472,7 @@ def test_scatter_sum_combines_accumulate_loops(shared: bool) -> None:
     c = _scatter_zero(-x, [0, 3, 7, 5, 2], 8)
     return (a + b + c, a) if shared else a + b + c
 
-  f = sc.Function.from_trees(f_body, (sc.arg("x", 5),), outputs=output_tree, name="f")
+  f = sc.Function.build(f_body, (Annotated[sc.Vector5d, "x"],), outputs=output_spec, name="f")
 
   if not shared:
     seen = {}
@@ -501,7 +505,7 @@ def _mapped_mlp(stages: int, *, broadcast: bool) -> tuple[sc.Function, np.ndarra
 
   @sc.function(f"hoist_map_{broadcast}")
   def fn(
-    inputs: sc.Tup[Annotated[sc.VectorXd, 3 * stages, "z"], Annotated[sc.AnyTensor, sc.arg("weights", 9 if broadcast else 9 * stages)]],
+    inputs: sc.Tup[Annotated[sc.VectorXd, 3 * stages, "z"], Annotated[sc.Expr[np.ndarray], 9 if broadcast else 9 * stages, "weights"]],
   ) -> Annotated[sc.AnyTensor, "y"]:
     z, weights = inputs
     return _mapped_call(stage, stages, [(z, 0, 3), (weights, 0, 0 if broadcast else 9)])

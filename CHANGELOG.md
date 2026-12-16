@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**Breaking change.** `@sc.function` and `@sc.problem` read their declarations from
+the Python signature. Replace `@sc.function(sc.arg("x", 3), outputs=sc.arg("y", ()))`
+with `@sc.function` and annotate the body as
+`def cost(x: sc.Vector3d) -> Annotated[sc.Scalar64, "y"]`.
+For problems, replace `vars=` and `params=` with annotated first and second
+arguments. `sc.Function.build` and `sc.extern` take the same annotations.
+Use `sc.Tup[...]` for nested tuples or `sc.Tup.of(*fields)` at runtime.
+This removes `sc.arg`, `sc.group`, `sc.Tree` and `Function.from_trees`. Empty parentheses in `@sc.function()`
+select bare mode and skip annotations.
+
 Type hints are checked with ty 1.0. The operands of `Expr` operators and `sc.*` functions are
 typed `ExprLike`, an `Expr` or a NumPy or Python value, and indices are typed `Index`.
 `sc.cond` returns its branches' output type, and `sc.scan` and `sc.while_loop` type their

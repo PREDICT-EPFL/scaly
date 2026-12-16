@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from dataclasses import dataclass
 
 import numpy as np
@@ -189,11 +190,14 @@ class KKTSystem:
     names = [list(group) for group in operands]
     operand_args, operand_values = declare(operands)
     # allFinite is a boolean variable to warn if any lhs is not a finite number
-    outputs = sc.group(sc.arg("x", lhs.x.type), sc.arg("y", lhs.y.type), sc.arg("z", self.work_z.type), sc.arg("allFinite", sc.TensorType((), BOOL)))
-    check_finite = sc.Function.from_trees(lambda tree: _check_finite(named(names, tree)), (operand_args,), outputs, "solve_check_finite")
-    refine = sc.Function.from_trees(
-      lambda tree: _refine(named(names, tree), data, settings, self, kkt_solver), (operand_args,), outputs, "solve_refine"
+    outputs = sc.Tup.of(
+      Annotated[sc.AnyTensor, lhs.x.type, "x"],
+      Annotated[sc.AnyTensor, lhs.y.type, "y"],
+      Annotated[sc.AnyTensor, self.work_z.type, "z"],
+      Annotated[sc.DenseTensor, sc.TensorType((), BOOL), "allFinite"],
     )
+    check_finite = sc.Function.build(lambda tree: _check_finite(named(names, tree)), (operand_args,), outputs, "solve_check_finite")
+    refine = sc.Function.build(lambda tree: _refine(named(names, tree), data, settings, self, kkt_solver), (operand_args,), outputs, "solve_refine")
     lhs.x, lhs.y, self.work_z, allFinite = sc.cond(self.use_iterative_refinement, (check_finite, refine), operand_values)
     lhs_z = self.work_z
 
@@ -325,13 +329,13 @@ def _refine(values: dict[str, sc.Expr], data: Problem, settings: Settings, syste
   carry_names, params_names = [list(group) for group in carry], [list(group) for group in params]
   carry_args, carry_values = declare(carry)
   params_args, params_values = declare(params)
-  not_refined = sc.Function.from_trees(
+  not_refined = sc.Function.build(
     lambda carry, params: _not_refined(named(carry_names, carry), named(params_names, params), settings),
     (carry_args, params_args),
-    sc.arg("go", sc.TensorType((), BOOL)),
+    Annotated[sc.DenseTensor, sc.TensorType((), BOOL), "go"],
     "not_refined",
   )
-  refine_step = sc.Function.from_trees(
+  refine_step = sc.Function.build(
     lambda carry, params: nested(
       carry_names, _refine_step(named(carry_names, carry), named(params_names, params), data, settings, system, kkt_solver)
     ),

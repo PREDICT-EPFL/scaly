@@ -48,14 +48,14 @@ def _routine(a: np.ndarray, routine: str, ordering: Ordering, name: str = "run")
 
     @sc.function(name)
     def solve(
-      K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a))], b: Annotated[sc.VectorXd, n]
-    ) -> sc.Tup[Annotated[sc.VectorXd, n, "x"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
+      K: Annotated[sc.AnyTensor, _sparse_type(a)], b: Annotated[sc.VectorXd, n]
+    ) -> sc.Tup[Annotated[sc.VectorXd, n, "x"], Annotated[sc.Expr[np.ndarray], STATUS, "status"]]:
       return sc.tup(*linalg.solve(K, b, assume=routine, ordering=ordering))
 
     return solve
 
   @sc.function(name)
-  def factor(K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a))]):
+  def factor(K: Annotated[sc.AnyTensor, _sparse_type(a)]):
     return getattr(linalg, routine)(K, ordering=ordering)
 
   return factor
@@ -208,11 +208,11 @@ def test_every_layout_reads_and_writes_the_procedure_directly(layouts: tuple[str
 
   @sc.function
   def factor(
-    K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a), layout=layout)],
+    K: Annotated[sc.AnyTensor, _sparse_type(a), sc.Layout(layout)],
   ) -> sc.Tup[
-    Annotated[sc.AnyTensor, sc.arg("L", (n, n), pattern=..., layout=returned)],
+    Annotated[sc.Expr[sc.NumericalArray], (n, n), "L", sc.Layout(returned)],
     Annotated[sc.VectorXd, n, "d"],
-    Annotated[sc.DenseTensor, sc.arg("status", STATUS)],
+    Annotated[sc.Expr[np.ndarray], STATUS, "status"],
   ]:
     return sc.tup(*linalg.ldl(K, ordering="amd"))
 

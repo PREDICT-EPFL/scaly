@@ -12,7 +12,7 @@ import numpy as np
 from ..function.model import Function, as_concrete
 from ..function.concrete import ConcreteFunction
 from ..function.sugar import broadcast, vmap, window
-from ..function.tree import _Leaf, flat_parameters, flat_tree
+from ..function.spec import _Leaf, flat_parameters, flat_spec
 from ..ir.expr import Expr, concat
 from ..ir.types import TensorType
 from .problem import Problem, ProblemSpec, bounded, _trace_problem
@@ -116,7 +116,7 @@ class DiscreteOCP:
     if self.name is None:
       object.__setattr__(self, "name", f"{self.dynamics.name}_ocp")
     dynamics = as_concrete(self.dynamics)
-    types = dynamics.input_tree.types
+    types = dynamics.input_spec.types
     if len(types) < 2 or any(len(type_.shape) != 1 for type_ in types[:2]):
       raise ValueError(f"{dynamics.name} takes the state, then the control, two vectors: F(x, u, ...)")
     if len(dynamics.outputs) != 1 or dynamics.outputs[0].shape != types[0].shape:
@@ -124,9 +124,9 @@ class DiscreteOCP:
     inputs: dict[str, TensorType] = {}
     for fn, leading, scalar in self._functions():
       concrete = as_concrete(fn)
-      if any(not isinstance(part, _Leaf) for part in getattr(concrete.input_tree, "parts", ())):
+      if any(not isinstance(part, _Leaf) for part in getattr(concrete.input_spec, "parts", ())):
         raise ValueError(f"{concrete.name} takes one tensor per input")
-      names, declared = concrete.input_names, concrete.input_tree.types
+      names, declared = concrete.input_names, concrete.input_spec.types
       if names[:1] == ("u",) or names[1:leading] == ("x",):
         raise ValueError(f"{concrete.name} takes the state first, then the control, but its inputs are named {names[:leading]}")
       if tuple(type_.shape for type_ in declared[:leading]) != tuple(type_.shape for type_ in types[:leading]):
@@ -175,11 +175,11 @@ class DiscreteOCP:
 
   @property
   def _nx(self) -> int:
-    return as_concrete(self.dynamics).input_tree.types[0].shape[0]
+    return as_concrete(self.dynamics).input_spec.types[0].shape[0]
 
   @property
   def _nu(self) -> int:
-    return as_concrete(self.dynamics).input_tree.types[1].shape[0]
+    return as_concrete(self.dynamics).input_spec.types[1].shape[0]
 
   @property
   def _globals(self) -> dict[str, TensorType]:
@@ -220,16 +220,16 @@ class DiscreteOCP:
     extra = params if stage_form else {**globals_, **params}
 
     def build(suffix: str, inputs: dict[str, TensorType], body: Any) -> Function[Any, Any]:
-      tree = flat_parameters(tuple(inputs), tuple(inputs.values()))
-      symbols = tuple(tree.symbols())
-      env = dict(zip(tree.names, symbols, strict=True))
+      declaration = flat_parameters(tuple(inputs), tuple(inputs.values()))
+      symbols = tuple(declaration.symbols())
+      env = dict(zip(declaration.names, symbols, strict=True))
       if stage_form:
         offset = nx
         for variable, type_ in globals_.items():
           env[variable] = env["x"][offset : offset + type_.size].reshape(type_.shape)
           offset += type_.size
       output = body(env)
-      fn = ConcreteFunction.build(f"{name}_{suffix}", tree, symbols, flat_tree((suffix,), (output.type,)), (output,))
+      fn = ConcreteFunction.build(f"{name}_{suffix}", declaration, symbols, flat_spec((suffix,), (output.type,)), (output,))
       return Function._from_instance(fn)
 
     def call(fn: Function[Any, Any], env: dict[str, Expr], leading: int) -> Expr:
@@ -267,8 +267,8 @@ class DiscreteOCP:
     nxa = nx + (self._n_globals if stage_form else 0)
     nz = nxa + nu
     params = self._params
-    variables = flat_tree(("z", "x_N", *globals_), (TensorType((N, nz)), TensorType((nxa,)), *globals_.values()))
-    parameters = flat_tree(
+    variables = flat_spec(("z", "x_N", *globals_), (TensorType((N, nz)), TensorType((nxa,)), *globals_.values()))
+    parameters = flat_spec(
       ("initial_state", *params),
       (
         TensorType((nx,), diff=False),

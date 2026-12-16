@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Annotated
 from collections.abc import Sequence
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -12,7 +12,7 @@ from scipy import sparse
 import scaly as sc
 from scaly.codegen import jit, render_c_source
 from scaly.codegen.toolchain import BuildRecipe
-from scaly.function.tree import Layout
+from scaly.ir.layout import Layout
 from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern
@@ -66,17 +66,15 @@ def test_a_loop_carries_a_matrix_in_any_declared_layout(loop: str, layout: str) 
   t = sc.TensorType(_PATTERN.shape, pattern=_PATTERN)
 
   @sc.function(f"step_{loop}_{layout}")
-  def step(
-    a: Annotated[sc.AnyTensor, sc.arg("a", t, layout=_layout(layout))], x: sc.Scalar64
-  ) -> Annotated[sc.AnyTensor, sc.arg("an", t, layout=_layout(layout))]:
+  def step(a: Annotated[sc.AnyTensor, t, sc.Layout(_layout(layout))], x: sc.Scalar64) -> Annotated[sc.AnyTensor, t, "an", sc.Layout(_layout(layout))]:
     return a * 0.5 + a * x
 
   @sc.function(f"more_{layout}")
-  def more(a: Annotated[sc.AnyTensor, sc.arg("a", t, layout=_layout(layout))], x: sc.Scalar64):
+  def more(a: Annotated[sc.AnyTensor, t, sc.Layout(_layout(layout))], x: sc.Scalar64):
     return sc.values(a).sum() > 0.1
 
   @sc.function(f"roll_{loop}_{layout}")
-  def roll(a0: Annotated[sc.AnyTensor, sc.arg("a0", t, layout="csr")], x: sc.Scalar64):
+  def roll(a0: Annotated[sc.AnyTensor, t, sc.CSR], x: sc.Scalar64):
     if loop == "scan":
       return sc.to_dense(sc.scan(step, a0, (sc.broadcast(x),), length=3)[0])
     return sc.to_dense(sc.while_loop(more, step, a0, max_iter=3, params=(x,))[0])
@@ -149,13 +147,11 @@ def test_a_carried_tensor_sum_reads_the_terms_pattern(sparse_carry: bool) -> Non
   term_type = sc.TensorType(subset.shape, pattern=subset)
 
   @sc.function
-  def body(
-    c: Annotated[sc.AnyTensor, sc.arg("c", carry_type)], s: Annotated[sc.AnyTensor, sc.arg("s", term_type)]
-  ) -> Annotated[sc.AnyTensor, sc.arg("cn", carry_type)]:
+  def body(c: Annotated[sc.AnyTensor, carry_type], s: Annotated[sc.AnyTensor, term_type]) -> Annotated[sc.AnyTensor, carry_type, "cn"]:
     return c + s if sparse_carry else c + sc.to_dense(s)
 
   @sc.function
-  def running(c0: Annotated[sc.AnyTensor, sc.arg("c0", carry_type)], s: Annotated[sc.AnyTensor, sc.arg("s", term_type)]):
+  def running(c0: Annotated[sc.AnyTensor, carry_type], s: Annotated[sc.AnyTensor, term_type]):
     result = sc.scan(body, c0, (sc.broadcast(s),), length=3)[0]
     return sc.to_dense(result) if sparse_carry else result
 
@@ -177,11 +173,11 @@ def test_a_carried_sum_of_sparse_products_matches_numpy() -> None:
   matrix_type = sc.TensorType(diagonal.shape, pattern=diagonal)
 
   @sc.function
-  def body(c: sc.Vector4d, a: Annotated[sc.AnyTensor, sc.arg("a", matrix_type)], x: sc.Vector4d):
+  def body(c: sc.Vector4d, a: Annotated[sc.AnyTensor, matrix_type], x: sc.Vector4d):
     return c + a @ x
 
   @sc.function
-  def running(c0: sc.Vector4d, a: Annotated[sc.AnyTensor, sc.arg("a", matrix_type)], xs: Annotated[sc.MatrixXd, (3, 4)]):
+  def running(c0: sc.Vector4d, a: Annotated[sc.AnyTensor, matrix_type], xs: Annotated[sc.MatrixXd, (3, 4)]):
     return sc.scan(body, c0, (sc.broadcast(a), xs), length=3)[0]
 
   c0 = np.arange(4.0)
@@ -201,8 +197,8 @@ def test_a_carried_sum_of_runtime_indexing_matches_numpy(kind: str) -> None:
   @sc.function
   def body(
     c: Annotated[sc.VectorXd, size],
-    i: Annotated[sc.AnyTensor, sc.arg("i", index_type)],
-    v: Annotated[sc.AnyTensor, sc.arg("v", values_size)],
+    i: Annotated[sc.Expr[np.ndarray], index_type],
+    v: Annotated[sc.Expr[np.ndarray], values_size],
   ):
     return c + (sc.gather(v.sin(), i) if kind == "gather" else sc.scatter(sc.const(np.zeros(size)), i, v))
 

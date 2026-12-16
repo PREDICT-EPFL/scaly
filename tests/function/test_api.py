@@ -187,7 +187,7 @@ def test_print_rebuilt_by_a_transform_still_reaches_the_outputs(transform) -> No
       return sc.simplify(sc.print("x={}", x + 0.0))
     return substitute(sc.print("x={}", x), {x: x + 1.0})
 
-  sc.Function.from_trees(body, (sc.arg("x", ()),), outputs=sc.arg("y"), name=transform)
+  sc.Function.build(body, (Annotated[sc.Scalar64, "x"],), outputs=Annotated[sc.AnyTensor, "y"], name=transform)
 
 
 def test_prints_are_recorded_per_thread() -> None:
@@ -207,11 +207,11 @@ def test_prints_are_recorded_per_thread() -> None:
       assert finished.wait(5)
       return y
 
-    sc.Function.from_trees(b, (sc.arg("x", ()),), outputs=sc.arg("y"), name="b")
+    sc.Function.build(b, (Annotated[sc.Scalar64, "x"],), outputs=Annotated[sc.AnyTensor, "y"], name="b")
 
   def build_a() -> None:
     try:
-      sc.Function.from_trees(a, (sc.arg("x", ()),), outputs=sc.arg("y"), name="a")
+      sc.Function.build(a, (Annotated[sc.Scalar64, "x"],), outputs=Annotated[sc.AnyTensor, "y"], name="a")
     finally:
       finished.set()
 

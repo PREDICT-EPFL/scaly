@@ -74,10 +74,10 @@ def _sparse_type(a: np.ndarray) -> sc.TensorType:
 def _factor_and_solve(a: np.ndarray, ordering: Ordering):
   n = a.shape[0]
   K_type = _sparse_type(a)
-  outputs = sc.group(
-    sc.group(sc.arg("L_pos"), sc.arg("status_pos", STATUS)),
-    sc.group(sc.arg("L_sym"), sc.arg("d", n), sc.arg("status_sym", STATUS)),
-    sc.group(sc.arg("x_pos", (n, 2)), sc.arg("x_sym", n)),
+  outputs = sc.Tup.of(
+    sc.Tup.of(Annotated[sc.AnyTensor, "L_pos"], Annotated[sc.Expr[np.ndarray], STATUS, "status_pos"]),
+    sc.Tup.of(Annotated[sc.AnyTensor, "L_sym"], Annotated[sc.Expr[np.ndarray], n, "d"], Annotated[sc.Expr[np.ndarray], STATUS, "status_sym"]),
+    sc.Tup.of(Annotated[sc.Expr[np.ndarray], (n, 2), "x_pos"], Annotated[sc.Expr[np.ndarray], n, "x_sym"]),
   )
 
   def run_body(K, b):
@@ -87,11 +87,11 @@ def _factor_and_solve(a: np.ndarray, ordering: Ordering):
       (linalg.solve(K, b, assume="pos", ordering=ordering)[0], linalg.solve(K, b[:, 0], assume="sym", ordering=ordering)[0]),
     )
 
-  run = sc.Function.from_trees(
+  run = sc.Function.build(
     run_body,
     (
-      sc.arg("K", K_type),
-      sc.arg("b", (n, 2)),
+      Annotated[sc.AnyTensor, K_type, "K"],
+      Annotated[sc.Expr[np.ndarray], (n, 2), "b"],
     ),
     outputs=outputs,
     name="run",
@@ -148,8 +148,8 @@ def test_quasi_definite_solves_match_scipy(name: str, ordering: Ordering) -> Non
 
   @sc.function
   def run(
-    K: Annotated[sc.AnyTensor, sc.arg("K", K_type)], b: Annotated[sc.VectorXd, n]
-  ) -> sc.Tup[Annotated[sc.VectorXd, n, "x"], Annotated[sc.VectorXd, n, "d"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
+    K: Annotated[sc.AnyTensor, K_type], b: Annotated[sc.VectorXd, n]
+  ) -> sc.Tup[Annotated[sc.VectorXd, n, "x"], Annotated[sc.VectorXd, n, "d"], Annotated[sc.Expr[np.ndarray], STATUS, "status"]]:
     x, status = linalg.solve(K, b, assume="sym", ordering=ordering)
     return sc.tup(x, linalg.ldl(K, ordering=ordering)[1], status)
 
@@ -179,7 +179,7 @@ def test_either_triangle_stands_for_its_mirror(stored: str) -> None:
     K = sparse.csc_array(m)
 
     @sc.function
-    def run(K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(m))], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
+    def run(K: Annotated[sc.AnyTensor, _sparse_type(m)], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
       return linalg.solve(K, b, assume="sym")[0]
 
     return run(K, b)
@@ -189,7 +189,7 @@ def test_either_triangle_stands_for_its_mirror(stored: str) -> None:
 
 def _status_of(m: np.ndarray, routine: str, ordering: Ordering) -> int:
   @sc.function
-  def run(K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(m))]) -> Annotated[sc.DenseTensor, sc.arg("status", STATUS)]:
+  def run(K: Annotated[sc.AnyTensor, _sparse_type(m)]) -> Annotated[sc.Expr[np.ndarray], STATUS, "status"]:
     return getattr(linalg, routine)(K, ordering=ordering)[-1]
 
   return int(np.asarray(run(sparse.csc_array(m))))
@@ -235,8 +235,8 @@ def test_float32_matrices_factor_and_solve_in_float32() -> None:
 
   @sc.function
   def run(
-    K: Annotated[sc.AnyTensor, sc.arg("K", K_type)], b: Annotated[sc.DenseTensor, sc.TensorType((n,), sc.dtypes.float32)]
-  ) -> sc.Tup[Annotated[sc.AnyTensor, "x"], Annotated[sc.AnyTensor, "L"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
+    K: Annotated[sc.AnyTensor, K_type], b: Annotated[sc.DenseTensor, sc.TensorType((n,), sc.dtypes.float32)]
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "x"], Annotated[sc.AnyTensor, "L"], Annotated[sc.Expr[np.ndarray], STATUS, "status"]]:
     x, status = linalg.solve(K, b, assume="pos", ordering="rcm")
     return sc.tup(x, linalg.cholesky(K, ordering="rcm")[0], status)
 
@@ -372,8 +372,8 @@ def test_ordering_applies_to_sparse_matrices_only() -> None:
   n = K.shape[0]
   ones = sc.const(np.ones(n))
   cases = [
-    ((n, n), lambda A: linalg.cholesky(A, ordering="amd")[0], TypeError, "ordering applies to a sparse matrix"),
-    ((n, n), lambda A: linalg.solve(A, ones, assume="pos", ordering="natural")[0], TypeError, "ordering applies to a sparse matrix"),
+    (sc.TensorType((n, n)), lambda A: linalg.cholesky(A, ordering="amd")[0], TypeError, "ordering applies to a sparse matrix"),
+    (sc.TensorType((n, n)), lambda A: linalg.solve(A, ones, assume="pos", ordering="natural")[0], TypeError, "ordering applies to a sparse matrix"),
     (
       _sparse_type(K),
       lambda K: linalg.ldl(K, ordering="metis")[0],  # ty: ignore[invalid-argument-type]
@@ -386,7 +386,7 @@ def test_ordering_applies_to_sparse_matrices_only() -> None:
   ]
   for type_, body, error, message in cases:
     with pytest.raises(error, match=message):
-      as_concrete(sc.Function.from_trees(body, (sc.arg("A", type_),)))
+      as_concrete(sc.Function.build(body, (Annotated[sc.AnyTensor, type_, "A"],)))
 
 
 @pytest.mark.parametrize(("assume", "kind"), [("pos", "cholesky"), ("sym", "ldl")])
@@ -397,7 +397,7 @@ def test_every_loop_updates_its_carries_in_place(assume: str, kind: str, monkeyp
   n = a.shape[0]
 
   @sc.function
-  def solve(K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a))], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
+  def solve(K: Annotated[sc.AnyTensor, _sparse_type(a)], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
     return linalg.solve(K, b, assume=assume)[0]
 
   loops = {f"solve_{assume}_sparse": 8}
@@ -421,8 +421,8 @@ def test_a_subnormal_pivot_scales_its_column_without_overflow() -> None:
 
   @sc.function
   def solve(
-    K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a))], b: sc.Vector2d
-  ) -> sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
+    K: Annotated[sc.AnyTensor, _sparse_type(a)], b: sc.Vector2d
+  ) -> sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Expr[np.ndarray], STATUS, "status"]]:
     return sc.tup(*linalg.solve(K, b, assume="sym", ordering="natural"))
 
   x, status = solve(sparse.csc_array(a), 1e-310 * np.ones(2))
@@ -448,7 +448,7 @@ def test_sparse_triangular_solves_match_scipy(lower: bool, trans: bool, unit: bo
 
   @sc.function
   def run(
-    T: Annotated[sc.AnyTensor, sc.arg("T", _sparse_type(m))], b: Annotated[sc.MatrixXd, (n, 2)]
+    T: Annotated[sc.AnyTensor, _sparse_type(m)], b: Annotated[sc.MatrixXd, (n, 2)]
   ) -> sc.Tup[Annotated[sc.MatrixXd, (n, 2), "X"], Annotated[sc.VectorXd, n, "x"]]:
     solve = lambda rhs: linalg.solve_triangular(T, rhs, lower=lower, trans=trans, unit_diagonal=unit)  # noqa: E731
     return sc.tup(solve(b), solve(b[:, 0]))
@@ -498,7 +498,7 @@ def test_ldl_factors_solve_through_the_permutation(ordering: Ordering) -> None:
 
   @sc.function
   def run(
-    K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a))], b: Annotated[sc.VectorXd, n]
+    K: Annotated[sc.AnyTensor, _sparse_type(a)], b: Annotated[sc.VectorXd, n]
   ) -> sc.Tup[Annotated[sc.VectorXd, n, "x"], Annotated[sc.VectorXd, n, "x_solve"]]:
     L, d, _ = linalg.ldl(K, ordering=ordering)
     y = linalg.solve_triangular(L, sc.gather(b, sc.const(perm)), lower=True, unit_diagonal=True)
@@ -524,7 +524,7 @@ def test_triangular_solves_with_one_factor_share_one_kernel() -> None:
   n = a.shape[0]
 
   @sc.function
-  def run(K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a))], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
+  def run(K: Annotated[sc.AnyTensor, _sparse_type(a)], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
     L, d, _ = linalg.ldl(K)
     for _ in range(3):
       b = linalg.solve_triangular(L, linalg.solve_triangular(L, b, lower=True, unit_diagonal=True) / d, lower=True, trans=True, unit_diagonal=True)
@@ -550,7 +550,7 @@ def test_triangular_solves_read_the_matrix_where_it_is_stored(lower: bool, trans
   n = m.shape[0]
 
   @sc.function
-  def run(T: Annotated[sc.AnyTensor, sc.arg("T", _sparse_type(m), layout="csr")], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
+  def run(T: Annotated[sc.AnyTensor, _sparse_type(m), sc.CSR], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
     return linalg.solve_triangular(T, b, lower=lower, trans=trans, unit_diagonal=True)
 
   def reads_T(node):
@@ -583,7 +583,7 @@ def test_a_transposed_factor_is_the_transpose_and_solves_through_it(kind: str, s
 
   @sc.function
   def run(
-    K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a) if storage == "sparse" else (n, n))], b: Annotated[sc.VectorXd, n]
+    K: Annotated[sc.AnyTensor, _sparse_type(a) if storage == "sparse" else (n, n)], b: Annotated[sc.VectorXd, n]
   ) -> sc.Tup[Annotated[sc.AnyTensor, "L"], Annotated[sc.AnyTensor, "LT"], Annotated[sc.VectorXd, n, "x"]]:
     L = factor(K, **options)[0]
     LT, *rest = factor(K, **options, transpose=True)

@@ -73,8 +73,8 @@ def test_solver_and_user_extern_share_a_function(backend: str) -> None:
   twice = sc.extern(
     sc.CLibrary("twice", sources={"twice.c": "void twice(const double* x, double* y, double* w) { y[0]=2*x[0]; y[1]=2*x[1]; (void)w; }"}),
     "twice",
-    inputs=(sc.arg("x", 2),),
-    outputs=sc.arg("y", 2),
+    inputs=(Annotated[sc.Vector2d, "x"],),
+    outputs=Annotated[sc.Vector2d, "y"],
   )
 
   @sc.function(f"mixed_{backend}")

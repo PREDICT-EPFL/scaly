@@ -169,7 +169,7 @@ def _mapped_matvec(weights, batch, variant):
   rows, terms = weights.shape
 
   @sc.function
-  def layer(x: Annotated[sc.AnyTensor, sc.arg("x", terms)]) -> Annotated[sc.AnyTensor, sc.arg("y", rows)]:
+  def layer(x: Annotated[sc.Expr[np.ndarray], terms]) -> Annotated[sc.Expr[np.ndarray], rows, "y"]:
     y = sc.const(weights) @ x
     if variant == "bias":
       y = y + sc.const(np.arange(rows, dtype=np.float64))
@@ -380,7 +380,7 @@ def test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip(iso
 
 def test_scan_whose_body_is_a_map_vectorizes_inside_one_trip(isolated_cache):
   @sc.function
-  def entry(h: Annotated[sc.AnyTensor, sc.arg("h")], x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.AnyTensor, "h_next"]:
+  def entry(h: sc.Expr[np.ndarray], x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "h_next"]:
     return (h * x).sin() + h
 
   @sc.function
@@ -530,7 +530,7 @@ def test_periodic_arithmetic_uses_affine_vector_chunks(tmp_path, size, period, l
   slots = np.arange(size) % period
 
   @sc.function
-  def scaled(x: Annotated[sc.VectorXd, size], c: Annotated[sc.AnyTensor, sc.arg("c", period)]):
+  def scaled(x: Annotated[sc.VectorXd, size], c: Annotated[sc.Expr[np.ndarray], period]):
     return (x * sc.gather(c, slots)).block()
 
   program = aot.lower_function(scaled, vector_width=lanes)
@@ -664,8 +664,8 @@ def test_a_mapped_body_with_a_contraction_vectorizes_its_batch():
 def test_a_column_major_store_vectorizes_its_unit_stride_axis(tmp_path):
   @sc.function
   def scaled(
-    x: Annotated[sc.DenseTensor, sc.arg("x", (8, 64), layout="column-major")],
-  ) -> Annotated[sc.DenseTensor, sc.arg("y", (8, 64), layout="column-major")]:
+    x: Annotated[sc.Expr[np.ndarray], (8, 64), sc.ColumnMajor],
+  ) -> Annotated[sc.Expr[np.ndarray], (8, 64), "y", sc.ColumnMajor]:
     return (x * 2.0 + 1.0).block()
 
   module = render_c_module(scaled, vector_width=4)

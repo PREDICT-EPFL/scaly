@@ -8,11 +8,10 @@ import pytest
 from scipy import sparse
 
 import scaly as sc
+from scaly.function.spec import NumericalArray, _Leaf
 from scaly.function.sugar import _view_window
-from scaly.function.tree import NumericalArray
-from scaly.ir.layout import Layout, LeafLayout, SparseLayout
+from scaly.ir.layout import Layout, LeafLayout, SparseLayout, sparse_layout
 from scaly.ir.types import CanonicalPattern, SparsityPattern
-
 
 PATTERN = CanonicalPattern((3, 4), (0, 0, 1, 2), (0, 3, 1, 0))
 COORDINATE_LAYOUT = SparsityPattern(PATTERN.shape, (0, 1, 2, 0), (3, 1, 0, 0))
@@ -21,8 +20,8 @@ LAYOUTS = ("csc", "csr", COORDINATE_LAYOUT)
 
 @pytest.mark.parametrize("layout", ["csc", COORDINATE_LAYOUT])
 def test_sparse_leaf_roundtrip_checks_copies_and_shares_indices(layout) -> None:
-  leaf = sc.arg("x", sc.TensorType(PATTERN.shape, pattern=PATTERN), layout=layout)
-  identity = sc.Function.from_trees(lambda x: x, (leaf,), outputs=leaf.relabel("out_"), name="sparse_identity")
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(PATTERN.shape, pattern=PATTERN), "x", sc.Layout(layout)]
+  identity = sc.Function.build(lambda x: x, (leaf,), outputs=leaf, name="sparse_identity")
   source = sparse.coo_array(([3.0, 2.0, 0.0, 5.0, -1.0], ([2, 0, 1, 0, 2], [0, 0, 1, 3, 0])), shape=PATTERN.shape)
   original = (source.data.copy(), source.row.copy(), source.col.copy())
   first, second = identity(source), identity(source)
@@ -46,11 +45,11 @@ def test_sparse_leaf_roundtrip_checks_copies_and_shares_indices(layout) -> None:
     identity.symbolic_call(sc.sym("dense", PATTERN.shape))
   other = CanonicalPattern(PATTERN.shape, (0, 1, 2, 2), (0, 1, 0, 3))
   with pytest.raises(ValueError, match="pattern"):
-    identity.symbolic_call(sc.arg("other", replace(leaf.types[0], pattern=other)).symbols())
+    identity.symbolic_call(_Leaf("other", sc.TensorType(PATTERN.shape, pattern=other)).symbols())
 
 
 def test_sparse_leaf_type_and_layout_survive_reconstruction() -> None:
-  leaf = sc.arg("x", sc.TensorType(PATTERN.shape, pattern=PATTERN), layout="csr")
+  leaf = _Leaf("x", sc.TensorType(PATTERN.shape, pattern=PATTERN), layout="csr")
   assert leaf.symbols(diff=False).type.pattern is PATTERN
   for tree in (leaf.relabel("p_"), leaf.with_types(leaf.types)):
     assert tree.layouts[0] is leaf.layouts[0]
@@ -61,7 +60,7 @@ def test_sparse_layout_permutations_and_numerical_copies() -> None:
   canonical = np.array([2.0, 5.0, 0.0, 2.0])
   source = sparse.coo_array((canonical, (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   for requested in LAYOUTS:
-    leaf = sc.arg("x", sc.TensorType(PATTERN.shape, pattern=PATTERN), layout=requested)
+    leaf = _Leaf("x", sc.TensorType(PATTERN.shape, pattern=PATTERN), layout=requested)
     layout = leaf.layouts[0]
     assert isinstance(layout, SparseLayout)
     compact = layout.numerical_values(source, PATTERN.shape, np.dtype(np.float64))
@@ -70,7 +69,7 @@ def test_sparse_layout_permutations_and_numerical_copies() -> None:
     restored = layout.sparse_array(compact, PATTERN.shape)
     assert isinstance(restored, sparse.coo_array | sparse.csc_array | sparse.csr_array)
     np.testing.assert_array_equal(restored.toarray(), source.toarray())
-    assert sc.arg("same", leaf.types[0], layout=requested).layouts[0] is layout
+    assert _Leaf("same", leaf.types[0], layout=requested).layouts[0] is layout
     assert not layout.permutation.flags.writeable
     for indices in (layout.permutation, layout.inverse_permutation, layout.rows, layout.cols, layout.indices, layout.indptr):
       with pytest.raises(ValueError):
@@ -79,8 +78,8 @@ def test_sparse_layout_permutations_and_numerical_copies() -> None:
 
 def test_empty_sparse_patterns_and_stored_values_fast_path() -> None:
   for pattern in (PATTERN, CanonicalPattern((3, 4), (), ())):
-    leaf = sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout="csc")
-    identity = sc.Function.from_trees(lambda x: x, (leaf,), outputs=leaf.relabel("out_"), name="sparse_values_identity")
+    leaf = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x", sc.CSC]
+    identity = sc.Function.build(lambda x: x, (leaf,), outputs=leaf, name="sparse_values_identity")
     data = np.arange(pattern.nnz, dtype=float)
     result = identity(data)
     assert isinstance(result, sparse.csc_array | sparse.csr_array)
@@ -92,14 +91,12 @@ def test_empty_sparse_patterns_and_stored_values_fast_path() -> None:
 
 def test_layout_is_part_of_instance_key_and_nested_calls_convert_it() -> None:
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
-  a = sc.arg("x", type_, layout="csc")
-  b = sc.arg("y", type_, layout=COORDINATE_LAYOUT)
-  inner = sc.Function.from_trees(lambda x: -x, (a,), outputs=b, name="sparse_reorder_inner")
-  outer = sc.Function.from_trees(
-    lambda x: inner(x).sin(), (sc.arg("z", type_, layout="csr"),), outputs=a.relabel("out_"), name="sparse_reorder_outer"
-  )
+  a = Annotated[sc.AnyTensor, type_, "x", sc.CSC]
+  b = Annotated[sc.AnyTensor, type_, "y", sc.Layout(COORDINATE_LAYOUT)]
+  inner = sc.Function.build(lambda x: -x, (a,), outputs=b, name="sparse_reorder_inner")
+  outer = sc.Function.build(lambda x: inner(x).sin(), (Annotated[sc.AnyTensor, type_, "z", sc.CSR],), outputs=a, name="sparse_reorder_outer")
   key = next(iter(inner.instances))
-  assert a.layouts[0] in key[1] and b.layouts[0] in key[1]
+  assert sparse_layout(PATTERN, "csc") in key[1] and sparse_layout(PATTERN, COORDINATE_LAYOUT) in key[1]
   source = sparse.coo_array(([2.0, 5.0, 0.0, -3.0], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   result = outer(source)
   assert isinstance(result, sparse.csc_array)
@@ -109,8 +106,8 @@ def test_layout_is_part_of_instance_key_and_nested_calls_convert_it() -> None:
 @pytest.mark.parametrize("layout", ["csr", COORDINATE_LAYOUT])
 @pytest.mark.parametrize("length", [0, 4])
 def test_sparse_maps_use_stored_widths_and_return_batched_sparse_arrays(length: int, layout) -> None:
-  leaf = sc.arg("x", sc.TensorType(PATTERN.shape, pattern=PATTERN), layout=layout)
-  stage = sc.Function.from_trees(lambda x: -x, (leaf,), name="sparse_stage")
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(PATTERN.shape, pattern=PATTERN), "x", sc.Layout(layout)]
+  stage = sc.Function.build(lambda x: -x, (leaf,), name="sparse_stage")
   mapped = sc.vmap(stage, length)
   data = np.arange(length * PATTERN.nnz, dtype=float).reshape(length, PATTERN.nnz)
   rows = np.tile(PATTERN.rows, length)
@@ -130,8 +127,8 @@ def test_sparse_maps_use_stored_widths_and_return_batched_sparse_arrays(length: 
 @pytest.mark.parametrize("length", [0, 3])
 def test_sparse_map_broadcast_and_raw_windows_use_declared_layout(layout, length: int) -> None:
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
-  leaf = sc.arg("x", type_, layout=layout)
-  stage = sc.Function.from_trees(lambda x: x.sin(), (leaf,), name="sparse_windows_stage")
+  leaf = Annotated[sc.AnyTensor, type_, "x", sc.Layout(layout)]
+  stage = sc.Function.build(lambda x: x.sin(), (leaf,), name="sparse_windows_stage")
   mapped = sc.vmap(stage, length)
   source = sparse.coo_array(([2.0, 5.0, 0.0, -3.0], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   broadcast = mapped(sc.broadcast(source))
@@ -141,12 +138,14 @@ def test_sparse_map_broadcast_and_raw_windows_use_declared_layout(layout, length
   symbol = sc.sym("raw", data.size)
   result = mapped(sc.window(symbol, 1, 6))
   assert result.type.pattern is PATTERN
-  wrapper = sc.Function.from_trees(lambda raw: mapped(sc.window(raw, 1, 6)), (sc.arg("raw", data.size),), name="sparse_windows_outer")
+  wrapper = sc.Function.build(
+    lambda raw: mapped(sc.window(raw, 1, 6)), (Annotated[sc.Expr[np.ndarray], data.size, "raw"],), name="sparse_windows_outer"
+  )
   compiled = wrapper(data)
   direct = mapped(sc.window(data, 1, 6))
   assert isinstance(compiled, sparse.coo_array) and isinstance(direct, sparse.coo_array)
   expected = np.zeros((length, *PATTERN.shape))
-  declared = leaf.layouts[0]
+  declared = stage.instantiate().input_spec.layouts[0]
   assert isinstance(declared, SparseLayout)
   for i in range(length):
     compact = data[1 + 6 * i : 1 + 6 * i + PATTERN.nnz]
@@ -155,7 +154,7 @@ def test_sparse_map_broadcast_and_raw_windows_use_declared_layout(layout, length
   np.testing.assert_allclose(compiled.toarray(), expected)
   np.testing.assert_allclose(direct.toarray(), expected)
   other = CanonicalPattern(PATTERN.shape, (0, 1, 2, 2), (0, 1, 0, 3))
-  wrong = sc.arg("wrong", replace(type_, shape=(length, *PATTERN.shape), pattern=other)).symbols()
+  wrong = _Leaf("wrong", replace(type_, shape=(length, *PATTERN.shape), pattern=other)).symbols()
   with pytest.raises(ValueError, match="pattern"):
     mapped.symbolic_call(wrong)
 
@@ -166,20 +165,24 @@ def test_sparse_map_broadcast_and_raw_windows_use_declared_layout(layout, length
 def test_sparse_window_layout_matches_direct_values_for_batches_and_empty_patterns(layout, batch, empty: bool) -> None:
   pattern = CanonicalPattern((3, 4), (), ()) if empty else CanonicalPattern((3, 4), (0, 0, 1, 2, 2), (0, 3, 1, 0, 2))
   order = SparsityPattern(pattern.shape, (2, 0, 2, 0, 1), (2, 0, 0, 3, 1)) if not empty else SparsityPattern(pattern.shape, (), ())
-  leaf = sc.arg("x", sc.TensorType((*batch, *pattern.shape), pattern=pattern), layout=order if layout == "coordinate" else layout)
-  stage = sc.Function.from_trees(lambda x: x.sin(), (leaf,), name="sparse_batched_window_stage")
+  leaf = Annotated[
+    sc.AnyTensor, sc.TensorType((*batch, *pattern.shape), pattern=pattern), "x", sc.Layout(order if layout == "coordinate" else layout)
+  ]
+  stage = sc.Function.build(lambda x: x.sin(), (leaf,), name="sparse_batched_window_stage")
   mapped = sc.vmap(stage, 3)
-  declared = leaf.layouts[0]
+  declared = stage.instantiate().input_spec.layouts[0]
   assert isinstance(declared, SparseLayout)
-  width = leaf.types[0].storage_size
+  width = stage.instantiate().input_spec.types[0].storage_size
   stride = width + 2
   data = np.arange(1 + 3 * stride, dtype=float) / 7
   raw = data[::-1]
-  compact = np.asarray([raw[1 + i * stride : 1 + i * stride + width] for i in range(3)]).reshape((3, *leaf.types[0].storage_shape))
+  compact = np.asarray([raw[1 + i * stride : 1 + i * stride + width] for i in range(3)]).reshape(
+    (3, *stage.instantiate().input_spec.types[0].storage_shape)
+  )
   expected = np.zeros((3, *batch, *pattern.shape))
   expected[..., declared.rows, declared.cols] = np.sin(compact)
-  wrapper = sc.Function.from_trees(
-    lambda raw: mapped(sc.window(raw[::-1], 1, stride)), (sc.arg("raw", data.size),), name="sparse_batched_window_outer"
+  wrapper = sc.Function.build(
+    lambda raw: mapped(sc.window(raw[::-1], 1, stride)), (Annotated[sc.Expr[np.ndarray], data.size, "raw"],), name="sparse_batched_window_outer"
   )
   for result in (mapped(compact), mapped(sc.window(raw, 1, stride)), wrapper(data)):
     assert isinstance(result, sparse.coo_array)
@@ -192,14 +195,16 @@ def test_sparse_window_layout_matches_direct_values_for_batches_and_empty_patter
 @pytest.mark.parametrize("layout", ["csr", COORDINATE_LAYOUT])
 @pytest.mark.parametrize("stride", [0, 1])
 def test_sparse_window_layout_routes_overlapping_values_and_derivatives(layout, stride: int) -> None:
-  leaf = sc.arg("x", sc.TensorType(PATTERN.shape, pattern=PATTERN), layout=layout)
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(PATTERN.shape, pattern=PATTERN), "x", sc.Layout(layout)]
   weights = np.arange(1.0, 13.0).reshape(PATTERN.shape)
-  stage = sc.Function.from_trees(lambda x: (sc.to_dense(x.sin()) * weights).sum(), (leaf,), name="sparse_window_weighted_stage")
+  stage = sc.Function.build(lambda x: (sc.to_dense(x.sin()) * weights).sum(), (leaf,), name="sparse_window_weighted_stage")
   mapped = sc.vmap(stage, 3)
   size = 1 + 2 * stride + PATTERN.nnz
   data = np.arange(size, dtype=float) / 7
-  wrapper = sc.Function.from_trees(lambda raw: mapped(sc.window(raw, 1, stride)), (sc.arg("raw", size),), name="sparse_window_weighted_outer")
-  declared = leaf.layouts[0]
+  wrapper = sc.Function.build(
+    lambda raw: mapped(sc.window(raw, 1, stride)), (Annotated[sc.Expr[np.ndarray], size, "raw"],), name="sparse_window_weighted_outer"
+  )
+  declared = stage.instantiate().input_spec.layouts[0]
   assert isinstance(declared, SparseLayout)
   indices = 1 + np.arange(3)[:, None] * stride + np.arange(PATTERN.nnz)
   factors = weights[declared.rows, declared.cols]
@@ -210,14 +215,14 @@ def test_sparse_window_layout_routes_overlapping_values_and_derivatives(layout, 
   jac = np.zeros((3, size))
   jac[np.arange(3)[:, None], indices] = np.cos(data[indices]) * factors
   np.testing.assert_allclose(sc.jacobian(wrapper)(data), jac)
-  objective = sc.Function.from_trees(lambda raw: wrapper(raw).sum(), (sc.arg("raw", size),), name="sparse_window_weighted_sum")
+  objective = sc.Function.build(lambda raw: wrapper(raw).sum(), (Annotated[sc.Expr[np.ndarray], size, "raw"],), name="sparse_window_weighted_sum")
   np.testing.assert_allclose(sc.gradient(objective)(data), jac.sum(axis=0))
 
 
 @pytest.mark.parametrize("layout", ["csr", COORDINATE_LAYOUT])
 def test_nested_sparse_maps_keep_shared_patterns_and_batch_offsets(layout) -> None:
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
-  stage = sc.Function.from_trees(lambda x: -x, (sc.arg("x", type_, layout=layout),), name="sparse_nested_stage")
+  stage = sc.Function.build(lambda x: -x, (Annotated[sc.AnyTensor, type_, "x", sc.Layout(layout)],), name="sparse_nested_stage")
   mapped = sc.vmap(sc.vmap(stage, 3), 2)
   data = np.arange(24.0)
   batches = np.unravel_index(np.arange(6), (2, 3))
@@ -230,13 +235,14 @@ def test_nested_sparse_maps_keep_shared_patterns_and_batch_offsets(layout) -> No
   np.testing.assert_array_equal(result.toarray(), -source.toarray())
 
 
-@pytest.mark.parametrize("outputs", [None, sc.arg("out")], ids=["inferred", "hole"])
+@pytest.mark.parametrize("outputs", [None, Annotated[sc.AnyTensor, "out"]], ids=["inferred", "hole"])
 def test_sparse_default_csc_layout_handles_a_non_involutive_permutation(outputs) -> None:
   pattern = CanonicalPattern((3, 4), (0, 0, 1, 2, 2), (0, 3, 1, 0, 2))
-  leaf = sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern))
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x"]
+  stage = sc.Function.build(lambda x: x.sin(), (leaf,), outputs, "sparse_cycle")
+  leaf = stage.instantiate().input_spec
   layout = leaf.layouts[0]
   assert isinstance(layout, SparseLayout) and not np.array_equal(layout.permutation, layout.inverse_permutation)
-  stage = sc.Function.from_trees(lambda x: x.sin(), (leaf,), outputs, "sparse_cycle")
   source = sparse.coo_array(([2.0, 3.0, 5.0, 7.0, 11.0], (pattern.rows, pattern.cols)), shape=pattern.shape)
   direct = stage(source)
   assert isinstance(direct, sparse.csc_array)
@@ -252,9 +258,9 @@ def test_sparse_default_csc_layout_handles_a_non_involutive_permutation(outputs)
 
 @pytest.mark.parametrize("shape,index", [((3,), 1), ((), ())])
 def test_scalar_mapped_views_keep_the_selected_value(shape, index) -> None:
-  stage = sc.Function.from_trees(lambda x: x * x, (sc.arg("x", ()),), name="scalar_view_stage")
+  stage = sc.Function.build(lambda x: x * x, (Annotated[sc.Scalar64, "x"],), name="scalar_view_stage")
   mapped = sc.vmap(stage, 3)
-  wrapper = sc.Function.from_trees(lambda z: mapped(sc.broadcast(z[index])), (sc.arg("z", shape),), name="scalar_view_outer")
+  wrapper = sc.Function.build(lambda z: mapped(sc.broadcast(z[index])), (Annotated[sc.Expr[np.ndarray], shape, "z"],), name="scalar_view_outer")
   source = np.arange(3.0) + 2.0 if shape else np.array(2.0)
   np.testing.assert_array_equal(wrapper(source), np.repeat(source[index] ** 2, 3))
 
@@ -275,21 +281,22 @@ def test_view_windows_enumerate_the_selected_region(monkeypatch: pytest.MonkeyPa
 
 def test_sparse_seeded_functions_and_factory_preserve_source_layouts() -> None:
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
-  inp, out = sc.arg("x", type_, layout=COORDINATE_LAYOUT), sc.arg("y", type_, layout=COORDINATE_LAYOUT)
 
   @sc.function("sparse_seeded_stage")
-  def stage(x: Annotated[sc.Expr[NumericalArray], inp]) -> Annotated[sc.Expr[NumericalArray], out]:
+  def stage(
+    x: Annotated[sc.Expr[NumericalArray], type_, sc.Layout(COORDINATE_LAYOUT)],
+  ) -> Annotated[sc.Expr[NumericalArray], type_, "y", sc.Layout(COORDINATE_LAYOUT)]:
     return x.sin()
 
   assert stage.inputs is not None
   forward = sc.forward(stage)
   adjoint = sc.adjoint(stage)
   assert forward.inputs is not None and adjoint.inputs is not None
-  assert forward.inputs.layouts == (*stage.inputs.layouts, inp.layouts[0])
-  assert adjoint.inputs.layouts == (*stage.inputs.layouts, out.layouts[0])
+  assert forward.inputs.layouts == (*stage.inputs.layouts, sparse_layout(PATTERN, COORDINATE_LAYOUT))
+  assert adjoint.inputs.layouts == (*stage.inputs.layouts, sparse_layout(PATTERN, COORDINATE_LAYOUT))
   source = sparse.coo_array(([0.2, -0.5, 1.2, 0.7], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   direction = sparse.coo_array(([1.0, -2.0, 0.0, 3.0], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
-  declared = inp.layouts[0]
+  declared = sparse_layout(PATTERN, COORDINATE_LAYOUT)
   assert isinstance(declared, SparseLayout)
   x = declared.numerical_values(source, PATTERN.shape, np.dtype(np.float64))
   seed = declared.numerical_values(direction, PATTERN.shape, np.dtype(np.float64))
@@ -301,7 +308,7 @@ def test_sparse_seeded_functions_and_factory_preserve_source_layouts() -> None:
   factory = stage.factory("sparse_seeded_factory", ["x", "fwd:x", "lam:y"], ["y", sc.factory.Fwd("y", "x"), sc.factory.Adj("y", "x")])
   assert factory.inputs is not None and factory.outputs is not None
   assert factory.inputs.layouts == (declared,) * 3
-  assert factory.outputs.layouts[0] is out.layouts[0]
+  assert factory.outputs.layouts[0] is sparse_layout(PATTERN, COORDINATE_LAYOUT)
   original, tangent, pulled = factory(x, seed, seed)
   np.testing.assert_allclose(original.toarray(), np.sin(source.toarray()))
   np.testing.assert_allclose(tangent.toarray(), expected)
@@ -310,20 +317,20 @@ def test_sparse_seeded_functions_and_factory_preserve_source_layouts() -> None:
 
 def test_sparse_factory_with_shape_holes_preserves_fixed_leaf_layouts() -> None:
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
-  inp, out = sc.arg("x", type_, layout=COORDINATE_LAYOUT), sc.arg("y", type_, layout=COORDINATE_LAYOUT)
-  source = sc.Function.from_trees(
+  inp, out = Annotated[sc.AnyTensor, type_, "x", sc.Layout(COORDINATE_LAYOUT)], Annotated[sc.AnyTensor, type_, "y", sc.Layout(COORDINATE_LAYOUT)]
+  source = sc.Function.build(
     lambda x, scale: x * scale.sum(),
     (
       inp,
-      sc.arg("scale"),
+      Annotated[sc.Expr[np.ndarray], "scale"],
     ),
     outputs=out,
     name="sparse_factory_template",
   )
   factory = source.factory("sparse_factory_bound", ["x", "scale", "fwd:x"], ["y", sc.factory.Fwd("y", "x")])
   assert factory.inputs is not None
-  assert factory.inputs.layouts == (inp.layouts[0], None, inp.layouts[0])
-  declared = inp.layouts[0]
+  assert factory.inputs.layouts == (sparse_layout(PATTERN, COORDINATE_LAYOUT), None, sparse_layout(PATTERN, COORDINATE_LAYOUT))
+  declared = sparse_layout(PATTERN, COORDINATE_LAYOUT)
   assert isinstance(declared, SparseLayout)
   canonical = np.array([0.2, -0.5, 1.2, 0.7])
   seed = np.array([1.0, -2.0, 0.0, 3.0])
@@ -334,13 +341,13 @@ def test_sparse_factory_with_shape_holes_preserves_fixed_leaf_layouts() -> None:
 
 def test_sparse_weighted_hessians_preserve_dual_layouts() -> None:
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
-  inp, out = sc.arg("x", type_, layout=COORDINATE_LAYOUT), sc.arg("y", type_, layout=COORDINATE_LAYOUT)
-  stage = sc.Function.from_trees(lambda x: x * x, (inp,), outputs=out, name="sparse_weighted_stage")
+  inp, out = Annotated[sc.AnyTensor, type_, "x", sc.Layout(COORDINATE_LAYOUT)], Annotated[sc.AnyTensor, type_, "y", sc.Layout(COORDINATE_LAYOUT)]
+  stage = sc.Function.build(lambda x: x * x, (inp,), outputs=out, name="sparse_weighted_stage")
   dense: Any = sc.lagrangian_hessian(stage)
   compact: Any = sc.sparse_lagrangian_hessian(stage)
-  assert dense.inputs.layouts[-1] is out.layouts[0]
-  assert compact.inputs.layouts[-1] is out.layouts[0]
-  declared = inp.layouts[0]
+  assert dense.inputs.layouts[-1] is sparse_layout(PATTERN, COORDINATE_LAYOUT)
+  assert compact.inputs.layouts[-1] is sparse_layout(PATTERN, COORDINATE_LAYOUT)
+  declared = sparse_layout(PATTERN, COORDINATE_LAYOUT)
   assert isinstance(declared, SparseLayout)
   primal = np.array([0.2, -0.5, 1.2, 0.7])[declared.permutation]
   multipliers = np.array([1.0, -2.0, 0.0, 3.0])
@@ -354,10 +361,10 @@ def test_sparse_weighted_hessians_preserve_dual_layouts() -> None:
 
 def test_sparse_custom_rules_preserve_boundaries_and_reject_different_patterns() -> None:
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
-  x, dx = sc.arg("x", type_, layout=COORDINATE_LAYOUT), sc.arg("dx", type_, layout=COORDINATE_LAYOUT)
-  out = sc.arg("y", type_, layout=COORDINATE_LAYOUT)
-  source = sc.Function.from_trees(lambda x: x * x, (x,), outputs=out, name="sparse_custom_source")
-  jvp = sc.Function.from_trees(
+  x, dx = Annotated[sc.AnyTensor, type_, "x", sc.Layout(COORDINATE_LAYOUT)], Annotated[sc.AnyTensor, type_, "dx", sc.Layout(COORDINATE_LAYOUT)]
+  out = Annotated[sc.AnyTensor, type_, "y", sc.Layout(COORDINATE_LAYOUT)]
+  source = sc.Function.build(lambda x: x * x, (x,), outputs=out, name="sparse_custom_source")
+  jvp = sc.Function.build(
     lambda x, dx: 3 * x * dx,
     (
       x,
@@ -366,12 +373,17 @@ def test_sparse_custom_rules_preserve_boundaries_and_reject_different_patterns()
     outputs=out,
     name="sparse_custom_jvp",
   )
-  fwd = sc.Function.from_trees(lambda x: (x * x, x), (x,), outputs=sc.group(out, x.relabel("res_")), name="sparse_custom_fwd")
-  bwd = sc.Function.from_trees(
+  fwd = sc.Function.build(
+    lambda x: (x * x, x),
+    (x,),
+    outputs=sc.Tup.of(out, Annotated[sc.AnyTensor, type_, "res_x", sc.Layout(COORDINATE_LAYOUT)]),
+    name="sparse_custom_fwd",
+  )
+  bwd = sc.Function.build(
     lambda res, cot: 3 * res * cot,
     (
-      x.relabel("res_"),
-      out.relabel("lam_"),
+      Annotated[sc.AnyTensor, type_, "res_x", sc.Layout(COORDINATE_LAYOUT)],
+      Annotated[sc.AnyTensor, type_, "lam_y", sc.Layout(COORDINATE_LAYOUT)],
     ),
     outputs=x,
     name="sparse_custom_bwd",
@@ -381,7 +393,7 @@ def test_sparse_custom_rules_preserve_boundaries_and_reject_different_patterns()
   seed_values = np.array([1.0, -2.0, 0.0, 3.0])
   primal = sparse.coo_array((values, (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   seed = sparse.coo_array((seed_values, (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
-  declared = x.layouts[0]
+  declared = sparse_layout(PATTERN, COORDINATE_LAYOUT)
   assert isinstance(declared, SparseLayout)
   for derivative in (sc.forward(ruled), sc.adjoint(ruled)):
     call: Any = derivative
@@ -393,13 +405,13 @@ def test_sparse_custom_rules_preserve_boundaries_and_reject_different_patterns()
     np.testing.assert_allclose(result.toarray(), 3 * primal.toarray() * seed.toarray())
   other = CanonicalPattern(PATTERN.shape, (0, 1, 2, 2), (0, 1, 0, 3))
   wrong_type = replace(type_, pattern=other)
-  wrong = sc.Function.from_trees(
+  wrong = sc.Function.build(
     lambda x, dx: sc.pack(sc.values(dx), other),
     (
       x,
       dx,
     ),
-    outputs=sc.arg("bad", wrong_type),
+    outputs=Annotated[sc.AnyTensor, wrong_type, "bad"],
     name="sparse_custom_wrong",
   )
   with pytest.raises(TypeError, match="rule returns types"):
@@ -409,21 +421,21 @@ def test_sparse_custom_rules_preserve_boundaries_and_reject_different_patterns()
 @pytest.mark.parametrize("input_order,output_order", [(COORDINATE_LAYOUT, "csr"), ("csc", COORDINATE_LAYOUT)])
 def test_sparse_derived_results_inherit_the_primal_leaf_layout(input_order: Layout, output_order: Layout):
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
-  inp = sc.arg("x", type_, layout=input_order)
-  out = sc.arg("y", type_, layout=output_order)
-  stage = sc.Function.from_trees(lambda x: x.sin(), (inp,), outputs=out, name="derived_sparse_layout")
-  objective = sc.Function.from_trees(lambda x: (x * x).sum(), (inp,), name="derived_sparse_objective")
+  inp = Annotated[sc.AnyTensor, type_, "x", sc.Layout(input_order)]
+  out = Annotated[sc.AnyTensor, type_, "y", sc.Layout(output_order)]
+  stage = sc.Function.build(lambda x: x.sin(), (inp,), outputs=out, name="derived_sparse_layout")
+  objective = sc.Function.build(lambda x: (x * x).sum(), (inp,), name="derived_sparse_objective")
   source = sparse.coo_array(([0.2, -0.5, 1.2, 0.7], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   seed = sparse.coo_array(([1.0, -2.0, 0.0, 3.0], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
   expected = np.cos(source.toarray()) * seed.toarray()
   cases: list[tuple[sc.Function[Any, sc.Expr[NumericalArray]], LeafLayout, tuple[sparse.coo_array, ...], np.ndarray]] = [
-    (sc.forward(stage), out.layouts[0], (source, seed), expected),
-    (sc.adjoint(stage), inp.layouts[0], (source, seed), expected),
-    (sc.gradient(objective), inp.layouts[0], (source,), 2 * source.toarray()),
+    (sc.forward(stage), sparse_layout(PATTERN, output_order), (source, seed), expected),
+    (sc.adjoint(stage), sparse_layout(PATTERN, input_order), (source, seed), expected),
+    (sc.gradient(objective), sparse_layout(PATTERN, input_order), (source,), 2 * source.toarray()),
   ]
   for derivative, layout, args, reference in cases:
     assert isinstance(layout, SparseLayout)
-    assert derivative.instantiate().output_tree.layouts[0] is layout
+    assert derivative.instantiate().output_spec.layouts[0] is layout
     result = derivative(*args)
     assert isinstance(result, sparse.csc_array | sparse.csr_array | sparse.coo_array)
     np.testing.assert_allclose(result.toarray(), reference)
@@ -448,8 +460,8 @@ def test_dense_input_with_packed_output_keeps_sparse_forward_and_dense_adjoint()
   expected_values = np.cos(values) * direction
   expected = sparse.csc_array((expected_values, (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape).toarray()
   fwd, adj = sc.forward(stage.instantiate()), sc.adjoint(stage.instantiate())
-  assert fwd.instantiate().output_tree.layouts[0] is stage.instantiate().output_tree.layouts[0]
-  assert adj.instantiate().output_tree.layouts == (None,)
+  assert fwd.instantiate().output_spec.layouts[0] is stage.instantiate().output_spec.layouts[0]
+  assert adj.instantiate().output_spec.layouts == (None,)
   result = fwd(values, direction)
   assert isinstance(result, sparse.csc_array)
   np.testing.assert_allclose(result.toarray(), expected)
@@ -463,10 +475,12 @@ def test_sparse_ad_helper_boundaries_use_canonical_order():
   from scaly.ir.expr import topo
 
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
-  stage = sc.Function.from_trees(lambda x: x.sin(), (sc.arg("x", type_, layout="csr"),), name="canonical_helper_stage")
+  stage = sc.Function.build(lambda x: x.sin(), (Annotated[sc.AnyTensor, type_, "x", sc.CSR],), name="canonical_helper_stage")
   mapped = sc.vmap(stage, 3)
-  objective = sc.Function.from_trees(
-    lambda x: mapped(x).sum(), (sc.arg("x", sc.TensorType((3, *PATTERN.shape), pattern=PATTERN), layout="csr"),), name="canonical_helper_loss"
+  objective = sc.Function.build(
+    lambda x: mapped(x).sum(),
+    (Annotated[sc.AnyTensor, sc.TensorType((3, *PATTERN.shape), pattern=PATTERN), "x", sc.CSR],),
+    name="canonical_helper_loss",
   )
   derivative = sc.gradient(objective).instantiate()
   helpers = []
@@ -481,7 +495,7 @@ def test_sparse_ad_helper_boundaries_use_canonical_order():
       helpers.append(function)
       assert all(
         layout is None or isinstance(layout, SparseLayout) and layout.format == "csr"
-        for layout in (*function.input_tree.layouts, *function.output_tree.layouts)
+        for layout in (*function.input_spec.layouts, *function.output_spec.layouts)
       )
     pending.extend(node.attrs["callee"] for node in topo(function.outputs) if node.op in {sc.ExprOp.CALL, sc.ExprOp.LOOP})
   assert helpers

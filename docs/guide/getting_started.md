@@ -102,8 +102,8 @@ nested tuples and other declarations.
 ### Body annotations and call types
 
 The annotations describe the symbolic values in the body and the arrays callers
-pass and receive. A type checker can check which calls use symbolic or numerical
-values and whether tuples have the right structure. Scaly checks array shapes
+pass and receive. Scaly uses ty to check that each call uses either symbolic
+or numerical values and that tuples have the right structure. Scaly checks array shapes
 at runtime. Fixed input shapes and dtypes give one compiled function with fixed
 buffer sizes. The [functions guide](functions.md#leaving-shapes-out) shows how
 to write functions that accept several shapes or dtypes.
@@ -176,7 +176,7 @@ print(xN, float(cost))
 
 `sc.const(0.0)` creates a constant expression, and `sc.sumsqr(x)` expresses
 \(\lVert x\rVert^2\). The symbolic call `model(x, u)` records a call to the
-existing `Function` inside `rollout`. The two declarations in the output group
+existing `Function` inside `rollout`. The two declarations in the output tuple
 give the numerical result its tuple structure.
 
 Python runs while the decorator builds the graph. Consequently, this `for`
@@ -226,9 +226,10 @@ constraint expressions, and bounds returned in `sc.ProblemSpec` are also
 parameters without evaluating them numerically.
 
 The decorator creates an `sc.Problem`, which describes the optimization problem
-independently of the solver. `vars` declares what the solver may change, and
-`params` declares what stays fixed during each solve. Expressions in `eq` are
-constrained to zero. The scalar `lb` and `ub` bounds apply to every control.
+independently of the solver. The first argument holds the decision variables.
+The optional second argument holds parameters that stay fixed during each solve.
+Expressions in `eq` are constrained to zero. The scalar `lb` and `ub` bounds apply
+to every control.
 
 `sc.solver` selects a backend and returns an `sc.Solver`. Scaly constructs
 the objective, constraint, and derivative functions that backend needs.

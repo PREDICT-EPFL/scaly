@@ -191,7 +191,7 @@ _SIZE = 100_000
 
 def _bump(update: str) -> sc.Function:
   @sc.function(f"bump_{update}")
-  def bump(carry: Annotated[sc.AnyTensor, sc.arg("carry", _SIZE)], k: Annotated[sc.DenseTensor, sc.arg("k", _I64)]):
+  def bump(carry: Annotated[sc.Expr[np.ndarray], _SIZE], k: Annotated[sc.Expr[np.ndarray], _I64]):
     at = sc.const(np.array([0, 7])) if update == "static" else sc.stack([k, k + 7])
     return sc.index_set(carry, at, sc.const(np.full(2, 3.0))) if update == "set" else sc.index_add(carry, at, sc.const(np.ones(2)))
 
@@ -202,7 +202,7 @@ def _scanned(update: str, calls: int = 1) -> sc.Function:
   bump = _bump(update)
 
   @sc.function(f"scanned_{update}_{calls}")
-  def scanned(initial: Annotated[sc.AnyTensor, sc.arg("initial", _SIZE)], ks: Annotated[sc.DenseTensor, sc.TensorType((50,), sc.dtypes.int64)]):
+  def scanned(initial: Annotated[sc.Expr[np.ndarray], _SIZE], ks: Annotated[sc.DenseTensor, sc.TensorType((50,), sc.dtypes.int64)]):
     carry = initial
     for _ in range(calls):
       carry = sc.scan(bump, carry, (ks,), length=50, in_place=(0,))[0]
@@ -242,12 +242,12 @@ def read_values(carry: sc.Vector5d, at: Annotated[sc.DenseTensor, sc.TensorType(
 
 
 @sc.function("read_indices")
-def read_indices(carry: Annotated[sc.AnyTensor, sc.arg("carry", _I3)]):
+def read_indices(carry: Annotated[sc.Expr[np.ndarray], _I3]):
   return sc.index_set(carry, carry + 1, sc.const(np.array([1, 2, 2])))
 
 
 @sc.function("read_earlier")
-def read_earlier(carry: sc.Vector4d, i: Annotated[sc.DenseTensor, sc.arg("i", _I64)], at: Annotated[sc.AnyTensor, sc.arg("at", _I3)]):
+def read_earlier(carry: sc.Vector4d, i: Annotated[sc.Expr[np.ndarray], _I64], at: Annotated[sc.Expr[np.ndarray], _I3]):
   first = sc.index_set(carry, i, 7.0)
   return sc.index_set(first, at, sc.gather(carry, [1, 2, 3]))
 
@@ -258,12 +258,12 @@ def scan_read_values(x: sc.Vector5d, at: Annotated[sc.DenseTensor, sc.TensorType
 
 
 @sc.function("scan_read_indices")
-def scan_read_indices(x: Annotated[sc.AnyTensor, sc.arg("x", _I3)]):
+def scan_read_indices(x: Annotated[sc.Expr[np.ndarray], _I3]):
   return sc.scan(read_indices, x, length=1)[0]
 
 
 @sc.function("scan_read_earlier")
-def scan_read_earlier(x: sc.Vector4d, at: Annotated[sc.AnyTensor, sc.arg("at", _I3)]):
+def scan_read_earlier(x: sc.Vector4d, at: Annotated[sc.Expr[np.ndarray], _I3]):
   return sc.scan(read_earlier, x, (sc.broadcast(at),), length=1, index=True)[0]
 
 
@@ -334,7 +334,7 @@ def test_shared_gather_from_earlier_carry_version(variant: str) -> None:
     return update(third, [1], old + 2)
 
   @sc.function("integration_step_" + variant)
-  def step(carry: sc.Vector4d, j: Annotated[sc.DenseTensor, sc.arg("j", _I64)]):
+  def step(carry: sc.Vector4d, j: Annotated[sc.Expr[np.ndarray], _I64]):
     return body(carry, j)
 
   @sc.function("integration_nested_step_" + variant)
@@ -370,11 +370,11 @@ def test_shared_gather_from_earlier_carry_version(variant: str) -> None:
 @needs_cc
 def test_gather_before_an_inner_in_place_loop() -> None:
   @sc.function("add_g")
-  def add_g(carry: Annotated[sc.VectorXd, 8], j: Annotated[sc.DenseTensor, sc.arg("j", _I64)], g: sc.Scalar64):
+  def add_g(carry: Annotated[sc.VectorXd, 8], j: Annotated[sc.Expr[np.ndarray], _I64], g: sc.Scalar64):
     return sc.index_add(carry, sc.stack([j]), sc.stack([g]))
 
   @sc.function("spread")
-  def spread(carry: Annotated[sc.VectorXd, 8], k: Annotated[sc.DenseTensor, sc.arg("k", _I64)]):
+  def spread(carry: Annotated[sc.VectorXd, 8], k: Annotated[sc.Expr[np.ndarray], _I64]):
     g = sc.gather(carry, k)
     return sc.scan(add_g, carry, (sc.broadcast(g),), length=3, index=True)[0], g * 2.0
 
@@ -411,11 +411,11 @@ def test_broadcast_argument_sharing_the_initial_carry() -> None:
 @needs_cc
 def test_scatter_reads_old_carry_for_each_update() -> None:
   @sc.function("add_previous")
-  def add_previous(carry: Annotated[sc.VectorXd, 8], k: Annotated[sc.DenseTensor, sc.arg("k", _I64)]):
+  def add_previous(carry: Annotated[sc.VectorXd, 8], k: Annotated[sc.Expr[np.ndarray], _I64]):
     return sc.index_add(carry, sc.stack([k, k + 1]), carry[:2] * 2.0)
 
   @sc.function("scan_add_previous")
-  def run(init: Annotated[sc.VectorXd, 8], ks: Annotated[sc.AnyTensor, sc.arg("ks", _I3)]):
+  def run(init: Annotated[sc.VectorXd, 8], ks: Annotated[sc.Expr[np.ndarray], _I3]):
     return sc.scan(add_previous, init, (ks,), length=3)[0]
 
   init, ks = np.arange(1.0, 9.0), np.array([1, 0, 2])
@@ -449,7 +449,7 @@ def test_two_in_place_scans_of_one_body_emit_no_helper_procedure() -> None:
 
 
 @sc.function("doubles")
-def doubles(carry: Annotated[sc.VectorXd, 16], k: Annotated[sc.DenseTensor, sc.arg("k", _I64)]):
+def doubles(carry: Annotated[sc.VectorXd, 16], k: Annotated[sc.Expr[np.ndarray], _I64]):
   return carry * 2.0
 
 
@@ -489,7 +489,7 @@ def test_sparse_ldl_has_no_bulk_carry_copies(vector_width: Literal[1, 4]) -> Non
   from scipy import sparse
 
   @sc.function("factor")
-  def factor(A: Annotated[sc.AnyTensor, sc.arg("A", _LDL_TYPE)]):
+  def factor(A: Annotated[sc.AnyTensor, _LDL_TYPE]):
     return sc.linalg.ldl(A, ordering="amd")
 
   program = lower_function(factor, vector_width=vector_width)
@@ -525,13 +525,13 @@ def test_same_sparse_order_across_opaque_calls_needs_no_reorder(layout) -> None:
   from scipy import sparse
 
   @sc.function("sparse_scale")
-  def scale(x: Annotated[sc.AnyTensor, sc.arg("x", _LDL_TYPE, layout=layout)]) -> Annotated[sc.AnyTensor, sc.arg("y", _LDL_TYPE, layout=layout)]:
+  def scale(x: Annotated[sc.AnyTensor, _LDL_TYPE, sc.Layout(layout)]) -> Annotated[sc.AnyTensor, _LDL_TYPE, "y", sc.Layout(layout)]:
     return (x * 2.0).opaque()
 
   @sc.function("sparse_double_call")
   def double_call(
-    x: Annotated[sc.AnyTensor, sc.arg("x", _LDL_TYPE, layout=layout)],
-  ) -> Annotated[sc.AnyTensor, sc.arg("z", _LDL_TYPE, layout=layout)]:
+    x: Annotated[sc.AnyTensor, _LDL_TYPE, sc.Layout(layout)],
+  ) -> Annotated[sc.AnyTensor, _LDL_TYPE, "z", sc.Layout(layout)]:
     return scale(scale(x).opaque()).opaque()
 
   proc = main_proc(lower_function(double_call))
@@ -570,7 +570,7 @@ def test_each_cond_branch_runs_in_its_own_procedure() -> None:
   """A conditional calls one procedure per branch, so a C compiler optimizes each branch as its own function."""
 
   @sc.function("choose")
-  def choose(s: Annotated[sc.DenseTensor, sc.arg("s", _I64)], x: Annotated[sc.VectorXd, 32]):
+  def choose(s: Annotated[sc.Expr[np.ndarray], _I64], x: Annotated[sc.VectorXd, 32]):
     return sc.cond(s, (stage, other, third), x)
 
   prog = lower_function(choose)
@@ -692,9 +692,7 @@ def test_triangular_sweep_does_not_copy_its_carry_to_read_it() -> None:
   pattern = CanonicalPattern(matrix.shape, tuple(map(int, rows)), tuple(map(int, cols)))
 
   @sc.function("triangular")
-  def triangular(
-    A: Annotated[sc.AnyTensor, sc.arg("A", sc.TensorType(matrix.shape, pattern=pattern), layout="csr")], b: Annotated[sc.VectorXd, size]
-  ):
+  def triangular(A: Annotated[sc.AnyTensor, sc.TensorType(matrix.shape, pattern=pattern), sc.CSR], b: Annotated[sc.VectorXd, size]):
     return sc.linalg.solve_triangular(A, b, lower=True, trans=True, unit_diagonal=True)
 
   program = lower_function(triangular, vector_width=4)
@@ -712,15 +710,15 @@ def test_replacement_carry_keeps_its_initial_value_only_if_it_can_take_zero_step
   flag = sc.TensorType((), sc.dtypes.bool_)
 
   @sc.function("retry_cond")
-  def need_retry(carry: Annotated[sc.VectorXd, 64], again: Annotated[sc.AnyTensor, sc.arg("again", flag)], x: Annotated[sc.VectorXd, 64]):
+  def need_retry(carry: Annotated[sc.VectorXd, 64], again: Annotated[sc.Expr[np.ndarray], flag], x: Annotated[sc.VectorXd, 64]):
     return again
 
   @sc.function("retry_body")
-  def retry_body(carry: Annotated[sc.VectorXd, 64], again: Annotated[sc.AnyTensor, sc.arg("again", flag)], x: Annotated[sc.VectorXd, 64]):
+  def retry_body(carry: Annotated[sc.VectorXd, 64], again: Annotated[sc.Expr[np.ndarray], flag], x: Annotated[sc.VectorXd, 64]):
     return (x * x + 1.0).block(), sc.const(False, dtype=sc.dtypes.bool_)
 
   @sc.function("retry")
-  def retry(x: Annotated[sc.VectorXd, 64], again: Annotated[sc.AnyTensor, sc.arg("again", flag)]):
+  def retry(x: Annotated[sc.VectorXd, 64], again: Annotated[sc.Expr[np.ndarray], flag]):
     init = sc.const(np.zeros(64)), sc.const(True, dtype=sc.dtypes.bool_) if known_first_step else again
     (result, _), _ = sc.while_loop(need_retry, retry_body, init, max_iter=3, params=(x,))
     return result
@@ -737,13 +735,13 @@ def test_overwritten_sparse_carry_needs_no_initial_fill() -> None:
   from scipy import sparse
 
   @sc.function("overwrite_sparse_step")
-  def step(previous: Annotated[sc.AnyTensor, sc.arg("previous", _LDL_TYPE)], x: Annotated[sc.AnyTensor, sc.arg("x", _LDL_TYPE)]):
+  def step(previous: Annotated[sc.AnyTensor, _LDL_TYPE], x: Annotated[sc.AnyTensor, _LDL_TYPE]):
     return (x * x).block()
 
   @sc.function("overwrite_sparse")
   def overwrite_sparse(
-    x: Annotated[sc.AnyTensor, sc.arg("x", _LDL_TYPE, layout="csr")],
-  ) -> Annotated[sc.AnyTensor, sc.arg("out", _LDL_TYPE, layout="csr")]:
+    x: Annotated[sc.AnyTensor, _LDL_TYPE, sc.CSR],
+  ) -> Annotated[sc.AnyTensor, _LDL_TYPE, "out", sc.CSR]:
     initial = sc.pack(sc.const(np.zeros(_LDL_PATTERN.nnz)), _LDL_PATTERN)
     return sc.scan(step, initial, (sc.broadcast(x),), length=3)[0]
 
@@ -809,7 +807,7 @@ def test_a_mapped_stage_computes_what_its_stores_share_once(lanes, monkeypatch, 
 
 
 @sc.function("gather_stage")
-def _gather_stage(x: sc.Vector2d, w: sc.Vector2d, j: Annotated[sc.DenseTensor, sc.arg("j", _I64)]):
+def _gather_stage(x: sc.Vector2d, w: sc.Vector2d, j: Annotated[sc.Expr[np.ndarray], _I64]):
   return sc.stack([sc.gather(x.sin(), j), x[0] + 1.0]), sc.stack([sc.gather(w.cos(), j), w[0] - 1.0])
 
 
@@ -954,7 +952,7 @@ def test_a_stage_function_mapped_twice_keeps_what_its_second_call_needs(lanes, m
 
 
 @sc.function("square_stage")
-def _square_stage(x: Annotated[sc.AnyTensor, sc.arg("x")]):
+def _square_stage(x: sc.Expr[np.ndarray]):
   return (x * x + 1).block()
 
 
@@ -977,7 +975,7 @@ def test_a_sum_whose_length_varies_by_stage_stays_out_of_the_lanes(monkeypatch, 
 
 
 @sc.function("printing_stage")
-def _printing_stage(x: Annotated[sc.AnyTensor, sc.arg("x")]):
+def _printing_stage(x: sc.Expr[np.ndarray]):
   return 2 * sc.print("stage={}", x)
 
 

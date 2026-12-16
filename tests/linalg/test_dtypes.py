@@ -157,7 +157,7 @@ def test_float32_derivatives_match_float64_finite_differences(name) -> None:
   f32 = sc.TensorType((size,), sc.dtypes.float32)
 
   @sc.function
-  def solve(p: Annotated[sc.AnyTensor, sc.arg("p", f32)]) -> sc.Tup[Annotated[sc.AnyTensor, "x"], Annotated[sc.AnyTensor, "c"]]:
+  def solve(p: Annotated[sc.Expr[np.ndarray], f32]) -> sc.Tup[Annotated[sc.AnyTensor, "x"], Annotated[sc.AnyTensor, "c"]]:
     x = _routine(name, p[: N * N].reshape((N, N)), p[N * N :])[0]
     return sc.tup(x, _cost(x))
 
@@ -217,7 +217,7 @@ def test_every_float32_triangular_variant_matches_float64(lower, trans, unit) ->
 
   def solve(dtype: sc.DType) -> np.ndarray:
     @sc.function("variant")
-    def fn(T: Annotated[sc.AnyTensor, sc.arg("T", (N, N), dtype=...)], b: Annotated[sc.AnyTensor, sc.arg("b", (N, 3), dtype=...)]):
+    def fn(T: Annotated[sc.DenseTensor, (N, N)], b: Annotated[sc.DenseTensor, (N, 3)]):
       return linalg.solve_triangular(T, b, lower=lower, trans=trans, unit_diagonal=unit)
 
     return np.asarray(fn(t.astype(dtype.numpy()), b.astype(dtype.numpy())))

@@ -7,8 +7,7 @@ from scipy import sparse
 
 from scaly.function.model import as_concrete
 import scaly as sc
-from scaly.function import Tree
-from scaly.function.tree import NumericalArray
+from typing_extensions import TypeForm
 from scaly.ad import finite_difference
 
 Dense = sc.Expr[np.ndarray]
@@ -62,20 +61,20 @@ def test_race_car_eq_primal_source_is_constant_in_horizon() -> None:
     return x + DT / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
   @sc.function("race_car_eq_initial")
-  def eq_initial(inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("z", NZ)], Annotated[sc.AnyTensor, sc.arg("p", NX)]]) -> Annotated[sc.AnyTensor, "eq"]:
+  def eq_initial(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NZ, "z"], Annotated[sc.Expr[np.ndarray], NX, "p"]]) -> Annotated[sc.AnyTensor, "eq"]:
     z, p = inputs
     return z[:NX] - p[:NX]
 
   @sc.function("race_car_eq_interstage")
   def eq_interstage(
-    inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("z", NZ)], Annotated[sc.AnyTensor, sc.arg("znext", NZ)], Annotated[sc.AnyTensor, sc.arg("p", NX)]],
+    inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NZ, "z"], Annotated[sc.Expr[np.ndarray], NZ, "znext"], Annotated[sc.Expr[np.ndarray], NX, "p"]],
   ) -> Annotated[sc.AnyTensor, "eq"]:
     z, znext, p = inputs
     return rk4(z[:NX], z[NX : NX + NU]) - znext[:NX]
 
-  def inputs_tree(N: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
-    p = sc.arg("p", sc.TensorType((NX * (N + 1),), diff=False))
-    return sc.group(sc.arg("z", NZ * (N + 1)), p)
+  def inputs_tree(N: int) -> TypeForm[sc.Tup[Dense, Dense]]:
+    p = Annotated[sc.DenseTensor, sc.TensorType((NX * (N + 1),), diff=False), "p"]
+    return sc.Tup.of(Annotated[sc.Expr[np.ndarray], NZ * (N + 1), "z"], p)
 
   def build(N: int) -> _Transcription:
     Z = Annotated[Dense, NZ * (N + 1), "z"]
@@ -107,7 +106,7 @@ def test_race_car_eq_primal_source_is_constant_in_horizon() -> None:
         parts.append(eq_interstage((z[i * NZ : (i + 1) * NZ], z[(i + 1) * NZ : (i + 2) * NZ], p[(i + 1) * NX : (i + 2) * NX])))
       return sc.concat(parts)
 
-    ref = sc.Function.from_trees(ref_body, (inputs_tree(N),), outputs=sc.arg("eq", NX * (N + 1)), name=f"race_car_eq_ref_N{N}")
+    ref = sc.Function.build(ref_body, (inputs_tree(N),), outputs=Annotated[sc.Expr[np.ndarray], NX * (N + 1), "eq"], name=f"race_car_eq_ref_N{N}")
 
     np.testing.assert_allclose(fn((zv, pv)), ref((zv, pv)), rtol=1e-12, atol=1e-12)
 
@@ -149,20 +148,20 @@ def test_sparse_jacobian_of_race_car_vmap_matches_unrolled_concat() -> None:
     return x + DT / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
   @sc.function("race_car_eq_initial2")
-  def eq_initial(inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("z", NZ)], Annotated[sc.AnyTensor, sc.arg("p", NX)]]) -> Annotated[sc.AnyTensor, "eq"]:
+  def eq_initial(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NZ, "z"], Annotated[sc.Expr[np.ndarray], NX, "p"]]) -> Annotated[sc.AnyTensor, "eq"]:
     z, p = inputs
     return z[:NX] - p[:NX]
 
   @sc.function("race_car_eq_interstage2")
   def eq_interstage(
-    inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("z", NZ)], Annotated[sc.AnyTensor, sc.arg("znext", NZ)], Annotated[sc.AnyTensor, sc.arg("p", NX)]],
+    inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NZ, "z"], Annotated[sc.Expr[np.ndarray], NZ, "znext"], Annotated[sc.Expr[np.ndarray], NX, "p"]],
   ) -> Annotated[sc.AnyTensor, "eq"]:
     z, znext, p = inputs
     return rk4(z[:NX], z[NX : NX + NU]) - znext[:NX]
 
-  def inputs_tree(N: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
-    p = sc.arg("p", sc.TensorType((NX * (N + 1),), diff=False))
-    return sc.group(sc.arg("z", NZ * (N + 1)), p)
+  def inputs_tree(N: int) -> TypeForm[sc.Tup[Dense, Dense]]:
+    p = Annotated[sc.DenseTensor, sc.TensorType((NX * (N + 1),), diff=False), "p"]
+    return sc.Tup.of(Annotated[sc.Expr[np.ndarray], NZ * (N + 1), "z"], p)
 
   def build_vmap(N: int) -> _Transcription:
     Z = Annotated[Dense, NZ * (N + 1), "z"]
@@ -219,7 +218,7 @@ PAIRS = [(i, j) for i in range(NB) for j in range(i + 1, NB)]
 
 
 @sc.function("pairs_step")
-def pairs_step(inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("s", NS)], Annotated[sc.AnyTensor, sc.arg("u", NU)]]) -> Annotated[sc.AnyTensor, "next"]:
+def pairs_step(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NS, "s"], Annotated[sc.Expr[np.ndarray], NU, "u"]]) -> Annotated[sc.AnyTensor, "next"]:
   s, u = inputs
   return sc.stack([s[0] + 0.1 * s[2].cos() * u[0], s[1] + 0.1 * s[2].sin() * u[1], s[2] + 0.1 * (u[0] - u[1])])
 
@@ -227,10 +226,10 @@ def pairs_step(inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("s", NS)], Annotate
 @sc.function("pairs_barrier")
 def pairs_barrier(
   inputs: sc.Tup[
-    Annotated[sc.AnyTensor, sc.arg("prev_i", NS)],
-    Annotated[sc.AnyTensor, sc.arg("prev_j", NS)],
-    Annotated[sc.AnyTensor, sc.arg("si", NS)],
-    Annotated[sc.AnyTensor, sc.arg("sj", NS)],
+    Annotated[sc.Expr[np.ndarray], NS, "prev_i"],
+    Annotated[sc.Expr[np.ndarray], NS, "prev_j"],
+    Annotated[sc.Expr[np.ndarray], NS, "si"],
+    Annotated[sc.Expr[np.ndarray], NS, "sj"],
     Annotated[sc.Vector1d, "slack"],
   ],
 ) -> Annotated[sc.AnyTensor, "h"]:
@@ -247,7 +246,7 @@ def pairs_barrier(
 
 @sc.function("pairs_wall")
 def pairs_wall(
-  inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("s", NS)], Annotated[sc.AnyTensor, sc.arg("snext", NS)], Annotated[sc.Vector1d, "slack"]],
+  inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NS, "s"], Annotated[sc.Expr[np.ndarray], NS, "snext"], Annotated[sc.Vector1d, "slack"]],
 ) -> Annotated[sc.AnyTensor, "h"]:
   s, snext, slack = inputs
   return sc.stack([(snext[0] - 0.5 * s[0] + slack[0]), (1.0 - snext[1].exp() + slack[0])])

@@ -398,21 +398,21 @@ def _error(x: sc.Expr) -> sc.Expr:
 @pytest.mark.solver("ipopt")
 def test_the_builder_states_the_cart_pole_as_by_hand() -> None:
   @sc.function
-  def step(x: Annotated[sc.AnyTensor, sc.arg("x", NX)], u: Annotated[sc.AnyTensor, sc.arg("u", NU)]) -> Annotated[sc.AnyTensor, sc.arg("x_next", NX)]:
+  def step(x: Annotated[sc.Expr[np.ndarray], NX], u: Annotated[sc.Expr[np.ndarray], NU]) -> Annotated[sc.Expr[np.ndarray], NX, "x_next"]:
     return _rk4(_rk4(x, u, DT / 2), u, DT / 2)
 
   @sc.function
-  def stage(x: Annotated[sc.AnyTensor, sc.arg("x", NX)], u: Annotated[sc.AnyTensor, sc.arg("u", NU)]) -> Annotated[sc.Scalar64, "l"]:
+  def stage(x: Annotated[sc.Expr[np.ndarray], NX], u: Annotated[sc.Expr[np.ndarray], NU]) -> Annotated[sc.Scalar64, "l"]:
     e = _error(x)
     return DT * ((sc.const(Q) * e * e).sum() + R * u[0] * u[0])
 
   @sc.function
-  def terminal(x: Annotated[sc.AnyTensor, sc.arg("x", NX)]) -> Annotated[sc.Scalar64, "vf"]:
+  def terminal(x: Annotated[sc.Expr[np.ndarray], NX]) -> Annotated[sc.Scalar64, "vf"]:
     e = _error(x)
     return QN * (sc.const(Q) * e * e).sum()
 
   @sc.function
-  def position(x: Annotated[sc.AnyTensor, sc.arg("x", NX)], u: Annotated[sc.AnyTensor, sc.arg("u", NU)]) -> Annotated[sc.Vector1d, "p"]:
+  def position(x: Annotated[sc.Expr[np.ndarray], NX], u: Annotated[sc.Expr[np.ndarray], NU]) -> Annotated[sc.Vector1d, "p"]:
     return x[:1]
 
   @sc.problem("hand_cartpole")

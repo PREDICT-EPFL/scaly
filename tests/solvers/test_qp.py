@@ -22,7 +22,7 @@ def test_sparse_qp_dependency_mask_keeps_entries_that_probe_to_zero() -> None:
 @pytest.mark.parametrize("form", ["direct", "call", "map", "cond"])
 def test_qp_proof_rejects_stopped_derivatives(location: str, form: str) -> None:
   @sc.function
-  def freeze(value: Annotated[sc.AnyTensor, sc.arg("value")]) -> Annotated[sc.AnyTensor, "frozen"]:
+  def freeze(value: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "frozen"]:
     return sc.stop_gradient(value)
 
   def terms(x: sc.Expr, p: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
@@ -96,7 +96,7 @@ def test_qp_proof_treats_a_condition_on_the_variables_as_nonlinear(location: str
       }[operation]()
     return sc.cast(value > 0.0, "float64") if location in {"lb", "ineq-hi"} else sc.where(value > 0.0, value, -value)
 
-  absolute = sc.Function.from_trees(bare, (sc.arg("value"),), outputs=sc.arg("absolute"))
+  absolute = sc.Function.build(bare, (Annotated[sc.Expr[np.ndarray], "value"],), outputs=Annotated[sc.AnyTensor, "absolute"])
 
   def kink(x: sc.Expr) -> sc.Expr:
     return (

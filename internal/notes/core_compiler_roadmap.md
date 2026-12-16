@@ -164,12 +164,11 @@ The rest of the roadmap is built from these. All were confirmed by the maintaine
     because a single-dtype workspace keeps every temporary of another dtype on the stack whatever
     the frame budget, and a byte buffer that the caller declares as `unsigned char` and the code
     reads as `double` breaks C's aliasing rules.*
-12. **The template API is the typing playground's.** `typing_playground/` and its README fix the
-    surface and the instance model: one tree per parameter (`arg`, `group`), keyword `outputs=` that
-    may be left out, holes wherever a leaf has no shape, a bare mode, `lift` for derived functions,
-    and `ConcreteFunction` instances held by the `Function`. The bound key grows from shapes to
-    whole leaf types (dtype and pattern). Templates land before the sparse boundary, so sparse
-    leaves key on patterns from their first commit. On 2026-12-08, [#579](https://github.com/PREDICT-EPFL/scaly/issues/579)
+12. **The annotated signature declares the function.** The [functions guide](../../docs/guide/functions.md)
+    defines the surface. Each positional parameter has one declaration. The return annotation
+    describes the result, or tracing supplies it. A `Function` caches one `ConcreteFunction` per binding
+    of the leaf shapes, dtypes and patterns. Derived functions use `lift` to transform those instances.
+    On 2026-12-08, [#579](https://github.com/PREDICT-EPFL/scaly/issues/579)
     replaced the float64 default for bare `@sc.function()` inputs with the dtype-hole binding rule.
     Python scalars take their dtype from `np.asarray`. Direct calls, maps, loops and branches use
     the same rule so one helper binds the same operands consistently. Declared leaves keep their dtypes.
@@ -482,7 +481,7 @@ issues and said nothing about progress on any capability.*
   [#205], [#206], [#497], [#70]) with the microcontroller benchmarks of [#208] on a Crazyflie 2.1's
   STM32F405. The solvers stay in `examples/`, and only the factorizations and solves of [#51],
   [#52], [#495] and [#54] join `scaly.linalg`.
-- Conditions for the tag, decided 2026-11-18: the sparse interface stays as published (`sc.arg`
+- Conditions for the tag, decided 2026-11-18: the sparse interface stays as published (tensor annotations
   with a pattern and a layout, `sc.pack`, `sc.values`, `to_dense`, `sc.sparsify`, and per-leaf
   header tables for the leaf's own layout), and changes to it after the tag are ABI changes; no
   benchmark kernel is slower than at `e7f80e1f` without an explanation ([#481]); and the chain
@@ -581,7 +580,7 @@ content-derived.
 **[#61]. Refuse what silently computes wrong results at the boundary.**
 
 - `CompiledFunction` converts every input to float64, and `L.flatten_numerical` casts a float to an
-  int without complaint (`tree.py:165`). Until [#56], lowering and the JIT raise for any *input or
+  int without complaint. Until [#56], lowering and the JIT raise for any *input or
   output leaf* that is not float64. Boolean and integer values inside a function stay allowed, so
   [#30] is not blocked.
 - `SOLVER_CALL` has a hard-wired zero derivative in `ad/forward.py`, `ad/reverse.py` and
@@ -590,16 +589,11 @@ content-derived.
 - [#65] replaces the earlier `fmin`/`fmax` choice with NaN-propagating elementwise extrema,
   so folding and generated C both follow `np.minimum`/`np.maximum`.
 
-**[#16]. An immutable Function.** One private constructor with one `_validate`, and a public
-`Function.build(name, input_tree, inputs, output_tree, outputs, *,
-descriptor=None, role=None, ...)` used by the decorator, `factory`, the AD callees and `solvers/`.
-`_replace` is the only copy path: `with_device`, `_with_outputs` and `_with_trees` become one-liners,
-and `_with_trees` stops mutating `self`. The solver descriptor becomes a constructor field instead
-of an attribute set in `solvers/model.py`. `role` records what built a Function (a forward helper,
-an adjoint helper), so later passes can read it instead of guessing from names. The compiled handle
-and the digest memo live outside the immutable definition. `_from_exprs` becomes a two-line
-`flat_tree` adapter. This is today's Function, which becomes the playground's `ConcreteFunction`
-in [#11].
+**[#16]. An immutable concrete function.** `Function.build` traces a callable using explicit
+annotations. `ConcreteFunction.build` takes the resolved signature and existing expressions.
+The constructor validates the expressions and records the solver descriptor and derivative role.
+`_replace` validates copies and gives them fresh caches. `_from_exprs` handles flat lists of
+expressions from internal builders.
 
 **[#62]. Remove the GPU placeholders.** The `DeviceSpec` entries for cuda, opencl and metal,
 `BACKEND_SUPPORT`, the `KERNEL`/`LAUNCH`/`BARRIER` program ops, and the range kinds `THREAD`,
@@ -946,10 +940,10 @@ Custom-rule residuals keep their callee result indices among the stacked outputs
 and carry trajectories follow all callee results, so a mapped residual never selects the count.
 
 **[#13]. Typed vmap.** The tensor track's leading-axis design merged with devrush's views plan and
-the playground's `vmap` candidate (`typing_playground/function.py`), lifted with `lift`.
+the typed `vmap` design in `src/scaly/function/sugar.py`.
 `sc.vmap(f, N)` returns a mapped callable whose call builds a map at the call site (a `CALL` would
 hide the map from `fuse_ranges`, `widen_ranges` and structured sparse AD) and returns the callee's
-whole output tree, each leaf shaped `(N, *shape)`. Argument resolution, first match wins:
+result structure, each tensor shaped `(N, *shape)`. Argument resolution, first match wins:
 `sc.window(x, start, stride)` for overlapping rank-1 windows (race-car's `(z, 0, 4)`);
 `sc.broadcast(p)`; an array whose leading axis is `N`; the API-70 size rules. A view is read in
 place by replaying its `SLICE`/`RESHAPE`/`TRANSPOSE` chain on `np.arange` to recover
@@ -1059,14 +1053,13 @@ Out of scope: `dot_general`, an einsum op, multi-index views, a product reductio
 ## Signatures and templates
 
 0.1.0, except [#44] (sparse, after [#43]) and [#58] and [#59], which are not yet scheduled.
-Decision 12: `typing_playground/` is the design. Its README lists the guarantees,
-the mapping to `src/scaly` and the decisions of 2026-09-30; this section turns them into items and
-adds what the playground left to the roadmap. Devrush's template work gives test cases and naming
+Decision 12 and the [functions guide](../../docs/guide/functions.md) define the signature and
+instance model. Devrush's template work gives test cases and naming
 tokens (`internal/notes/function_templates_plan_2026_09_27.md` on that branch); its object model,
 with a `ConcreteFunction` subclass and 21 graph attributes forwarded through `__getattr__`, does
 not apply.
 
-**The model, from the playground.** A `Function` is a body plus a declaration whose leaves may be
+**The instance model.** A `Function` is a body plus a declaration whose leaves may be
 holes. It owns one `ConcreteFunction` per binding, which is everything that reaches C; a fully
 declared Function has one instance, traced at the decorator and named after the function. The
 compiler consumes only instances. Derived functions (the derivative wrappers, `vmap`, solver
@@ -1074,82 +1067,52 @@ descriptors) are made with `lift`, whose transform runs per source instance. A l
 is not known statically has the numerical type `np.ndarray | scipy.sparse.sparray`, so its
 sparseness need not be declared, and a numerical call on a sparse output returns the union.
 
-A concrete dense shape declaration keeps its NumPy type. Shape holes and a general `TensorType`
-use the numerical union because their output pattern is not known statically. Callers that know a
-`TensorType` has no pattern can narrow with `cast(Tree[Expr, np.ndarray], ...)`.
-*Replaced in the compiler run, 2026-11-10: "The numerical leaf type is `np.ndarray |
-scipy.sparse.sparray`" for every leaf. A concrete dense declaration keeps `np.ndarray` so dense
-users keep precise types; shape holes and a general `TensorType` take the union ([#288], [#334]).*
+Dense annotations keep their NumPy type even when the shape or dtype is open. `AnyTensor`
+allows both dense and sparse arrays. Derivative results and seeds use the numerical union unless
+every candidate tensor on the relevant side of the signature is dense. Forward derivatives
+inherit the result type. Gradients and adjoints inherit the input type. Selecting a tensor by
+name cannot narrow a mixed signature statically. Bare calls and inferred results may still
+use `Any`, which can match a dense overload even for sparse values ([#381]).
 
-Shape-only input holes remain dense at runtime despite the shared annotation accepting SciPy
-arrays statically. Pattern holes are separate ([#44]). Derivative results and seeds use the same
-numerical union unless every candidate leaf in the inherited input or output tree is declared
-dense. A forward result inherits the output tree's type; gradient and adjoint results inherit the
-input tree's. Selecting a leaf by its string name cannot narrow a mixed tree statically. Dense
-shape-hole traces therefore keep the union where the shared `Tree` type cannot prove density;
-separate accepted-input and result types remain outside this model ([#191]).
-
-These rules require declared numerical trees. Bare numerical inputs and arbitrary inferred output
-pytrees still use `Any`, which can satisfy a dense overload's bound and give a NumPy result or seed
-annotation even for a sparse trace ([#381]). Preserving uncertainty for those `Any` trees remains
-separate from the declared-tree guarantees above.
-
-**What a binding carries.** The playground keys instances on shapes only (`LeafKey(shape)` in
-`trees.py`). The key becomes the bound leaf type, `(shape, dtype, diff, pattern)` with a layout for
-sparse leaves, and a leaf declaration gains optional dtype and pattern fields, each of which may be
-a hole. A dtype hole binds from an expression's dtype or a NumPy argument's ([#25]'s rules); a
+**What a binding carries.** Each bound tensor has a shape, dtype, differentiability flag
+and stored pattern. The signature records the buffer layout separately. A dtype hole binds from an expression's dtype or a NumPy argument's ([#25]'s rules); a
 pattern hole binds from a sparse expression's type or from a SciPy argument, and a dense argument
 binds no pattern. Because patterns are interned, the key hashes in time proportional to the number
 of leaves. Differentiability is declared, never a hole.
 
-**[#7]. The declaration surface.** `arg` declares a leaf and `group` a group, replacing `L` and
-`G`; the decorator takes one tree per parameter and a keyword-only `outputs=`, which may be left
-out to read the output tree off the trace (one leaf named after the function, several `out0`,
-`out1`...). A scripted edit of every decorator in `src/`, `tests/`, `benchmarks/`, `plugins/`,
-`examples/`, `docs/` and the notebooks: today's `@sc.function(inputs, outputs)` with
-`def f(inputs)` becomes one parameter holding the group and `outputs=`, so bodies do not change. The
-decorator checks its arity against the body's parameters. Snapshots byte-identical.
+**[#7]. The declaration surface.** `@sc.function` reads annotated parameters and an optional return
+type. `Tup` groups leaves and `tup` constructs a tuple result. For runtime declarations,
+`Function.build` and `extern` take the same annotations, including `Tup.of(*fields)`. Inferred results keep the
+function name for one leaf and use `out0`, `out1` and so on for several.
 
-**[#8]. Parameter lists typed with `TypeVarTuple`, and zero-input Functions.** The playground's
-typing: `Function[SI, NI, SO, NO]` whose input parameters are tuples of parameter types, a decorator
-ladder of 0 to 8 parameters with and without `outputs=`, `group`'s ladder, calls unpacked through a
-typed `self`, and seeded modes appending one parameter. Calls dispatch on argument kind as today; a
-call with no arguments is numerical, and `f.symbolic_call()` is the symbolic spelling, so
-parameterless solver oracles stay legal and `ad/forward.py` drops `_flat_symbolic_call`. The seeded
-wrappers and the solver call convention change in this PR (about 130 call sites), separately from
-the codemod. The playground's static tests move to `tests/typing/` under `ty check
---error-on-warning`, and the ladder's check time is measured and kept.
+**[#8]. Parameter lists and zero-input functions.** `Function[Parameters, Result]` carries two
+declarations. Each projects to symbolic and numerical types through `Dual`. A parameter list
+has up to eight annotated parameters. Seeded modes append one parameter. A call with no arguments
+is numerical, and `f.symbolic_call()` is the symbolic spelling. The static tests live in
+`tests/typing/` and run under `ty check --error-on-warning`.
 
-**[#11]. Instances, holes and names.** The registry in front of today's Function, which becomes the
-instance: holes on input leaves for shapes, dtypes and patterns; output shapes and patterns from the
-trace; `instantiate` for ahead-of-time export; the bare mode `@sc.function()` reading its parameter
-tree from each call, instantiated only by calling, except that a body with no parameters at all
-counts as fully declared, traced at the decorator, named after the function and typed with
-`tuple[()]` numerical inputs ([#115]); a fast argument cache keyed on the call
-skeleton and leaf types. Names follow the playground's rule (the declaration decides whether an
-instance name is mangled, never the call history) with tokens: `3x4`, `s` for a scalar, only the
-open parts of a partial declaration, `f32` or `i64` for a bound dtype, `p` plus 8 hex digits of a
-pattern digest, `t` plus 6 of a nesting. Mangling encodes the nesting and never uses `__`, which C++
-reserves; the playground's `_mangle` still does and is fixed with it. A collision raises, and the
-mangling joins the exported-symbol rules in `docs/dev/versioning.md`. Tests: one trace per instance
-(counted), the same object for symbolic and numerical binding, two instances give two procedures, a
-cross-process JIT hit, the CLI refusing a holed template, the playground's typing assertions.
+**[#11]. Instances, holes and names.** A declaration can leave shapes, dtypes and storage
+patterns open. Tracing supplies missing result types. Use `instantiate` to bind a declaration for
+ahead-of-time export. Bare functions infer their arguments from calls. A zero-parameter function
+is fully declared and traces at decoration time ([#115]).
 
-**[#12]. Lifted derivatives.** The nine derivative wrappers through `lift`, cached per source
-instance. Seeds and multipliers copy the source's whole leaf type, not only its shape (the
-playground's `_decl` copies the shape): a forward seed of a float32 input is float32, the seed of a
-sparse input carries its pattern, and the multipliers of a sparse output know theirs. `of` and
-`wrt` default when unique; inferred names are checked at binding.
+The declaration determines whether the instance name needs a suffix. Tokens encode dimensions
+(`3x4` or `s` for a scalar), dtype (`f32`, `i64`), pattern (`p` and eight hex digits) and nesting
+(`t` and six hex digits). Names avoid the double underscore reserved by C++. A collision raises.
+
+**[#12]. Lifted derivatives.** The derivative wrappers use `lift` to cache each transformed
+instance. Seeds and multipliers inherit the full tensor type. A forward seed of a float32 input
+is float32. A sparse input supplies the seed pattern, and a sparse output supplies the
+multiplier pattern. `of` and `wrt` default when unique. Binding checks inferred names.
 
 **[#44]. Pattern holes and the numerical fast path.** A numerical call with a SciPy argument
 canonicalizes it and digests its pattern to find the instance, which is O(nnz) per call; a concrete
 sparse leaf also accepts its values vector directly, which is the fast path. With [#42].
-The declaration spelling is `arg(name, shape, pattern=...)`, with `shape` optional and CSC the
-default layout. `instantiate` binds it with a concrete `TensorType`, including the pattern.
+Use `AnyTensor` with an optional shape to bind the pattern and dtype at the call. The default
+sparse layout is CSC. `instantiate` binds the declaration with a concrete `TensorType`.
 
-**[#511]. Dtype holes.** Settled 2026-11-20. The declaration spelling mirrors [#44]'s:
-`arg(name, shape, dtype=...)`, which takes only `...`; a concrete dtype still goes through a
-`TensorType`, and a bare `arg` stays float64, so today's instance names do not change. Each leaf
+**[#511]. Dtype holes.** `DenseTensor` and `AnyTensor` take their dtype from the call.
+Use a `TensorType` to fix it. Each leaf
 binds its own dtype: from an expression's dtype, a NumPy argument's, or a Python number's as
 `np.asarray` reads it (float64, int64 or bool), since a hole has no dtype for a weak scalar to take.
 Nothing ties two holed leaves together: the body is traced with the bound types, so a body that
@@ -1159,20 +1122,16 @@ integer arithmetic, mixing refused without a cast, a zero derivative with respec
 An instance name has no dtype token when every dtype hole binds float64, and otherwise one token
 per dtype hole, `f64` included, so two bindings never share a name. Seeds and multipliers whose
 dtype is open take the bound source's dtype, as [#12] says.
-Rejected: a hole inside `TensorType`, which would put an unbound value in the compiler's own type
-and still needs a shape; a bare `arg` leaving its dtype open, which would turn today's float64
-conversion of integer and float32 arguments into new instances; refusing integer bindings, which
-is a constraint on holes and deferred with them.
+A `TensorType` remains concrete. Only declarations can leave dimensions, dtype or pattern open.
 
 **[#58]. Function-level `sc.jvp` and `sc.vjp`.** Arity ladders, built through `lift` and
-`Function.build`, so AD-built callees keep their trees and stop being `Any`-typed at run time. After
+`Function.build`, so AD-built callees keep their signatures and stop being `Any`-typed at run time. After
 [#19]. Closes [#13]'s second half, as recorded in `refactorings.md`.
 
 **[#59]. npmpc template example and the functions guide.** As the todo says, plus the template page
 of `docs/guide/functions.md` that D-32 left out.
 
-Deferred, as the playground's README records: overload sets under one name, constraints on holes,
-and static Python-valued arguments ([#86]). Closures and factory functions cover the last today.
+Overloads under one name, constraints on holes and static Python arguments remain deferred ([#86]). Closures and factory functions cover the last today.
 
 ## Sparse tensors
 
@@ -1249,7 +1208,7 @@ drops entries outside the pattern, a builder over `GATHER` and `PACK`. An explic
 compacts a dense-typed value over its support. Lowering, calls and maps allocate and offset by
 storage size. A symbolic call requires the exact pattern; a numerical call canonicalizes a copy and
 checks it. Outputs come back as SciPy sparse arrays sharing the pattern's read-only index arrays.
-A leaf is declared as `sc.arg(name, TensorType(shape, pattern=P), layout=...)`. A sparse constant
+A leaf is declared as `Annotated[sc.AnyTensor, sc.TensorType(shape, pattern=P), name, sc.CSR]`. A sparse constant
 is `PACK` over a dense `CONST` of its values. A numerical sparse argument is a SciPy array or a
 values vector in the declared layout; a batched sparse result comes back as an N-dimensional COO
 array. Derived functions inherit layouts: a forward result takes the output's, an adjoint or
@@ -1795,8 +1754,7 @@ Rewritten 2026-10-01 after devrush's restructure. Four independent investigation
 sparse representation, TACO and its successors, and the whole system as an adversary of the
 roadmap) and one adversarial review of the sparse design produced
 `small_core_static_sparsity_2026_09_30.md` (archived in git history), and the
-maintainer settled its decisions. The templates section follows `typing_playground/`, which the
-maintainer designed before that session.
+maintainer settled its decisions. The original template design came from the maintainer’s earlier typing experiments.
 
 Checked the same day against devrush's codegen-speed and speed-gaps work (its todo's
 "Generated-code speed review" and "Remaining speed gaps" sections). The maintainer kept that
@@ -1817,7 +1775,7 @@ The devrush files worth rereading, all on `origin/devrush`:
   `case_study_e1_report.html` to `case_study_e9_report.html`, `codegen_speed_o1_report.html` to
   `codegen_speed_o7_report.html`;
 - code: `src/scaly/ir/expr.py`, `passes/lowering.py`, `ad/forward.py`, `ad/reverse.py`,
-  `function/{model,tree,api,sugar,extern}.py`, `linalg/{sparse,sparse_factor,symbolic,dense}.py`,
+  `function/{model,spec,annotated,api,sugar,extern}.py`, `linalg/{sparse,sparse_factor,symbolic,dense}.py`,
   `linalg/ops/`, `utils/options.py`, and the tests under `tests/integration/` and `tests/linalg/`
   that the items above cite as targets.
 

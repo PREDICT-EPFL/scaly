@@ -10,14 +10,12 @@ import numpy as np
 from ..ad.derivatives import jacobian
 from ..ad.sparse import sparse_jacobian
 from ..ad.sparsity import _depends_on, _jac_mask
-from ..function.concrete import ConcreteFunction
 from ..function.annotated import Dual, MatrixXd, Tup, VectorXd
-from ..function.model import Function
-from ..function.tree import group, arg, Tree
+from ..function.concrete import ConcreteFunction
 from ..ir.expr import Expr, ExprOp, is_map, callees_of, concat, substitute, to_dense, topo, values as stored_values
-from ..ir.types import SparsityPattern, TensorType
+from ..ir.types import SparsityPattern
 from ..passes.expr import simplify_cse_fixpoint
-from .model import SolverDescriptor, descriptor_function, solver_options
+from .model import SolverDescriptor, SolverFunction, descriptor_function, solver_options, solver_signature
 from .problem import Problem, ProblemSpec, bounded, problem
 from .registry import SolverBackend
 
@@ -220,10 +218,7 @@ def build_qp[SV, NV, SP, NP](
   *,
   name: str,
   options: dict[str, Any] | None,
-) -> Function[
-  Tree[tuple[SV, SV, Expr, Expr, SP], tuple[NV, NV, np.ndarray, np.ndarray, NP]],
-  Tree[tuple[SV, SV, Expr, Expr], tuple[NV, NV, np.ndarray, np.ndarray]],
-]:
+) -> SolverFunction[SV, NV, SP, NP]:
   """Build a typed QP solver after proving and extracting the problem's matrix data."""
   compile_options, resolved_options = backend.prepare_options(options or {})
   _prove_variable_independent_bounds(problem)
@@ -251,7 +246,7 @@ def build_qp[SV, NV, SP, NP](
       ("P", "A", "G"),
     )
     rng = np.random.default_rng(0)
-    sample = probe.input_tree.unflatten(tuple(rng.standard_normal(param.shape) for param in params))
+    sample = probe.input_spec.unflatten(tuple(rng.standard_normal(param.shape) for param in params))
     values = probe(*sample)
     P_sp = _qp_matrix_sparsity(P, params, values[0], triu=True)
     A_sp = _qp_matrix_sparsity(A, params, values[1]) if n_eq else None
@@ -271,28 +266,15 @@ def build_qp[SV, NV, SP, NP](
     f"{name}_oracle", params, oracle_outputs, problem.params.names, tuple(f"qp:{output}" for output in oracle_names)
   )
 
-  solver_vars = problem.vars
-  input_tree = group(
-    solver_vars,
-    solver_vars.relabel("lam:"),
-    arg("lam_eq", TensorType((n_eq,))),
-    arg("lam_ineq", TensorType((n_ineq,))),
-    problem.params,
-  )
-  output_tree: Tree[Any, Any] = group(
-    solver_vars,
-    solver_vars.relabel("lam:"),
-    arg("lam_eq", TensorType((n_eq,))),
-    arg("lam_ineq", TensorType((n_ineq,))),
-  )
+  input_spec, output_spec = solver_signature(problem.vars, problem.params, n_eq, n_ineq)
   descriptor = SolverDescriptor(
     name=name,
     backend=backend.name,
     n=n,
     n_eq=n_eq,
     n_ineq=n_ineq,
-    input_signature=tuple(zip(input_tree.names, input_tree.shapes, strict=True)),
-    output_signature=tuple(zip(output_tree.names, output_tree.shapes, strict=True)),
+    input_signature=tuple(zip(input_spec.names, input_spec.shapes, strict=True)),
+    output_signature=tuple(zip(output_spec.names, output_spec.shapes, strict=True)),
     param_names=problem.params.names,
     n_var_blocks=problem.vars.size,
     oracle=oracle,
@@ -303,7 +285,7 @@ def build_qp[SV, NV, SP, NP](
     A_sparsity=A_sp,
     G_sparsity=G_sp,
   )
-  return descriptor_function(descriptor, input_tree, output_tree)
+  return descriptor_function(descriptor, input_spec, output_spec)
 
 
 def qp_problem(n: int, n_eq: int, n_ineq: int) -> Problem[VectorXd, Dual[QPData[Expr], QPData[np.ndarray]]]:

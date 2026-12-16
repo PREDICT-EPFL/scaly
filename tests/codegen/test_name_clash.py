@@ -275,7 +275,7 @@ def test_header_scope_preserves_library_and_table_names() -> None:
 
   sparse = as_concrete(sc.sparse_jacobian(fun, "log", "new"))
   named = ConcreteFunction._from_exprs(
-    "header_sparse", sparse.inputs, sparse.outputs, sparse.input_names, ["log"], output_layouts=sparse.output_tree.layouts
+    "header_sparse", sparse.inputs, sparse.outputs, sparse.input_names, ["log"], output_layouts=sparse.output_spec.layouts
   )
   assert "namespace log {" in render_c_module(named, lang="cpp", vector_width=1).header
 
@@ -404,7 +404,7 @@ def _macro_named(case: str):
 
     sparse = as_concrete(sc.sparse_jacobian(g, "y", "x"))
     inputs, outputs = (["x", "f_j_NNZ"], ["j"]) if case == "leaf_macro" else (["x", "z"], [case.removeprefix("sparse:")])
-    return ConcreteFunction._from_exprs("f", sparse.inputs, sparse.outputs, inputs, outputs, output_layouts=sparse.output_tree.layouts)
+    return ConcreteFunction._from_exprs("f", sparse.inputs, sparse.outputs, inputs, outputs, output_layouts=sparse.output_spec.layouts)
 
   # The matrix is column-major under casadi=True, so its header also defines f_A_COLUMN_MAJOR.
   @sc.function("f")
@@ -470,7 +470,7 @@ def test_macros_a_header_does_not_define_leave_names_alone() -> None:
 def test_external_symbol_spelling_a_header_macro_is_a_user_error(symbol, clash) -> None:
   source = f"void {symbol}(const double* a, double* b, double* w) {{ (void)w; *b = 2 * *a; }}"
   library = sc.CLibrary(f"macro_extern_{symbol}", sources={f"macro_extern_{symbol}.c": source})
-  twice = sc.extern(library, symbol, inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
+  twice = sc.extern(library, symbol, inputs=(Annotated[sc.Scalar64, "x"],), outputs=Annotated[sc.Scalar64, "y"])
 
   @sc.function("f")
   def fun(x: sc.Scalar64) -> Annotated[sc.Scalar64, "y"]:

@@ -501,7 +501,7 @@ _INDEX = sc.TensorType((), sc.dtypes.int64)
 
 
 @sc.function
-def _bump(v: Annotated[sc.VectorXd, 8], t: Annotated[sc.AnyTensor, sc.arg("t", _INDEX)], j: Annotated[sc.AnyTensor, sc.arg("j", _INDEX)]):
+def _bump(v: Annotated[sc.VectorXd, 8], t: Annotated[sc.Expr[np.ndarray], _INDEX], j: Annotated[sc.Expr[np.ndarray], _INDEX]):
   return sc.scatter(v, t + j, sc.gather(v, t + j) + 1.0, combine="set")
 
 
@@ -509,7 +509,7 @@ def _threaded(after):
   """``v[j:2j] += 1`` by an inner loop of run-time trip count ``j``, then ``after(old, new, j)``."""
 
   @sc.function
-  def step(v: Annotated[sc.VectorXd, 8], j: Annotated[sc.AnyTensor, sc.arg("j", _INDEX)]):
+  def step(v: Annotated[sc.VectorXd, 8], j: Annotated[sc.Expr[np.ndarray], _INDEX]):
     bumped, _ = sc.scan(_bump, v, (sc.broadcast(j),), length=4, trip=j, index=True)
     return after(v, bumped, j)
 
@@ -557,7 +557,7 @@ def test_old_carry_read_after_the_inner_loop_refuses():
 
 
 @sc.function
-def _bump_at(v: sc.Vector4d, i: Annotated[sc.AnyTensor, sc.arg("i", _INDEX)]):
+def _bump_at(v: sc.Vector4d, i: Annotated[sc.Expr[np.ndarray], _INDEX]):
   return sc.scatter(v, i, sc.gather(v, i) + 1.0, combine="set")
 
 
@@ -566,12 +566,12 @@ def test_a_hinted_copy_of_the_inner_result_keeps_the_update():
   it the buffer, so the enclosing carry must not count on the loop writing its own."""
 
   @sc.function
-  def step(v: sc.Vector4d, trip: Annotated[sc.AnyTensor, sc.arg("trip", _INDEX)]):
+  def step(v: sc.Vector4d, trip: Annotated[sc.Expr[np.ndarray], _INDEX]):
     updated, _ = sc.scan(_bump_at, v, length=4, trip=trip, index=True)
     return updated, updated.block().sum()
 
   @sc.function
-  def run(v: sc.Vector4d, trip: Annotated[sc.AnyTensor, sc.arg("trip", _INDEX)]):
+  def run(v: sc.Vector4d, trip: Annotated[sc.Expr[np.ndarray], _INDEX]):
     return sc.scan(step, v, (sc.broadcast(trip),), length=2)
 
   carry, (sums,) = run(np.array([0.0, 1.0, 2.0, 3.0]), np.array(3, dtype=np.int64))
@@ -583,7 +583,7 @@ def test_a_hinted_copy_read_after_a_later_loop_keeps_the_old_value():
   """A read of ``middle.block()`` after the second loop reads ``middle``, which that loop must not overwrite."""
 
   @sc.function
-  def step(s: sc.Scalar64, v: sc.Vector4d, trip: Annotated[sc.AnyTensor, sc.arg("trip", _INDEX)]):
+  def step(s: sc.Scalar64, v: sc.Vector4d, trip: Annotated[sc.Expr[np.ndarray], _INDEX]):
     middle, _ = sc.scan(_bump_at, v, length=4, trip=trip, index=True)
     hinted = middle.block()
     before = sc.gather(hinted, trip - 1)
@@ -591,7 +591,7 @@ def test_a_hinted_copy_read_after_a_later_loop_keeps_the_old_value():
     return before, final, hinted.sum()
 
   @sc.function
-  def run(v: sc.Vector4d, trip: Annotated[sc.AnyTensor, sc.arg("trip", _INDEX)]):
+  def run(v: sc.Vector4d, trip: Annotated[sc.Expr[np.ndarray], _INDEX]):
     return sc.scan(step, (sc.const(0.0), v), (sc.broadcast(trip),), length=2)
 
   (_, carry), (sums,) = run(np.array([0.0, 1.0, 2.0, 3.0]), np.array(3, dtype=np.int64))

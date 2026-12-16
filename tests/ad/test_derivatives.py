@@ -20,7 +20,7 @@ from scaly.passes.expr import simplify_cse_fixpoint
 
 
 def _vmap_vjp_piece(name: str, nargs: int = 1) -> sc.Function:
-  leaves = [sc.arg(f"x{i}", 2) for i in range(nargs)]
+  leaves = [Annotated[sc.Vector2d, f"x{i}"] for i in range(nargs)]
 
   def piece_body(inputs):
     first, *rest = (inputs,) if nargs == 1 else inputs
@@ -29,7 +29,7 @@ def _vmap_vjp_piece(name: str, nargs: int = 1) -> sc.Function:
       out = out + first * inp + inp.sin()
     return out
 
-  piece = sc.Function.from_trees(piece_body, (leaves[0] if nargs == 1 else sc.group(*leaves),), outputs=sc.arg("y"), name=name)
+  piece = sc.Function.build(piece_body, (leaves[0] if nargs == 1 else sc.Tup.of(*leaves),), outputs=Annotated[sc.AnyTensor, "y"], name=name)
 
   return piece
 
@@ -43,7 +43,7 @@ def _assert_vmap_vjp_matches_unrolled_and_fd(
     unrolled = sc.concat(
       [
         callee(
-          *as_concrete(callee).input_tree.unflatten(
+          *as_concrete(callee).input_spec.unflatten(
             tuple(
               outer[start + it * stride : start + it * stride + formal.size]
               for formal, (outer, start, stride) in zip(as_concrete(callee).inputs, bound, strict=True)
@@ -56,7 +56,7 @@ def _assert_vmap_vjp_matches_unrolled_and_fd(
     return sc.dot(lam, mapped), sc.dot(lam, unrolled)
 
   lam_size = length * as_concrete(callee).outputs[0].size
-  inputs = sc.group(sc.arg("z", zv.size), sc.arg("lam", lam_size))
+  inputs = sc.Tup.of(Annotated[sc.Expr[np.ndarray], zv.size, "z"], Annotated[sc.Expr[np.ndarray], lam_size, "lam"])
 
   def grad_fn_body(inputs):
     z, lam = inputs
@@ -65,14 +65,17 @@ def _assert_vmap_vjp_matches_unrolled_and_fd(
     (unrolled_grad,) = sc.vjp((unrolled_obj,), (z,), (sc.const(1.0),))
     return mapped_grad, unrolled_grad
 
-  grad_fn = sc.Function.from_trees(
-    grad_fn_body, (inputs,), outputs=sc.group(sc.arg("mapped", zv.shape), sc.arg("unrolled", zv.shape)), name=f"{name}_grads"
+  grad_fn = sc.Function.build(
+    grad_fn_body,
+    (inputs,),
+    outputs=sc.Tup.of(Annotated[sc.Expr[np.ndarray], zv.shape, "mapped"], Annotated[sc.Expr[np.ndarray], zv.shape, "unrolled"]),
+    name=f"{name}_grads",
   )
 
   def obj_fn_body(inputs):
     return objectives(*inputs)[0]
 
-  obj_fn = sc.Function.from_trees(obj_fn_body, (inputs,), outputs=sc.arg("objective"), name=f"{name}_objective")
+  obj_fn = sc.Function.build(obj_fn_body, (inputs,), outputs=Annotated[sc.AnyTensor, "objective"], name=f"{name}_objective")
 
   lamv = np.random.default_rng(10).normal(size=lam_size)
 
@@ -143,7 +146,7 @@ def test_vjp_nested_call_rk4_matches_jvp_transpose_and_fd() -> None:
     k4 = ode((x + dt * k3, u))
     return x + (dt / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
 
-  inputs = sc.group(sc.arg("x", 2), sc.arg("u", 1), sc.arg("lam", 2))
+  inputs = sc.Tup.of(Annotated[sc.Vector2d, "x"], Annotated[sc.Vector1d, "u"], Annotated[sc.Vector2d, "lam"])
 
   def fn_body(inputs):
     x, u, lam = inputs
@@ -152,13 +155,18 @@ def test_vjp_nested_call_rk4_matches_jvp_transpose_and_fd() -> None:
     jac_t_lam = sc.jacobian(xnext, x).transpose((1, 0)) @ lam
     return grad_rev, jac_t_lam, hessian(sc.dot(lam, xnext), x)
 
-  fn = sc.Function.from_trees(fn_body, (inputs,), outputs=sc.group(sc.arg("rev", 2), sc.arg("fwd", 2), sc.arg("hess", (2, 2))), name="rk4_adj")
+  fn = sc.Function.build(
+    fn_body,
+    (inputs,),
+    outputs=sc.Tup.of(Annotated[sc.Vector2d, "rev"], Annotated[sc.Vector2d, "fwd"], Annotated[sc.Expr[np.ndarray], (2, 2), "hess"]),
+    name="rk4_adj",
+  )
 
   def obj_body(inputs):
     x, u, lam = inputs
     return sc.dot(lam, rk4(x, u))
 
-  obj = sc.Function.from_trees(obj_body, (inputs,), outputs=sc.arg("obj"), name="rk4_obj")
+  obj = sc.Function.build(obj_body, (inputs,), outputs=Annotated[sc.AnyTensor, "obj"], name="rk4_obj")
 
   xv, uv, lamv = rng.normal(size=2), rng.normal(size=1), rng.normal(size=2)
 

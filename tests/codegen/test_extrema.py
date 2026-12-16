@@ -16,7 +16,7 @@ def test_nested_extrema_source_grows_linearly(dtype):
   for depth in (4, 12):
 
     @sc.function
-    def f(x: Annotated[sc.AnyTensor, sc.arg("x", depth)]) -> Annotated[sc.AnyTensor, "y"]:
+    def f(x: Annotated[sc.Expr[np.ndarray], depth]) -> Annotated[sc.AnyTensor, "y"]:
       x = sc.cast(x, dtype)
       y = x[0]
       for i in range(1, depth):

@@ -2,29 +2,28 @@
 
 from __future__ import annotations
 
-from typing import Annotated
-from dataclasses import FrozenInstanceError
 import os
-from pathlib import Path
 import subprocess
 import sys
-from typing import Protocol
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+from typing import Annotated, Protocol
 
 import numpy as np
-from scipy import sparse
 import pytest
+from scipy import sparse
 
 import scaly as sc
-from scaly.codegen import render_c_source, render_c_module
+from scaly.codegen import render_c_module, render_c_source
 from scaly.function.model import Function
-from scaly.function.tree import NumericalArray, Tree
+from scaly.function.spec import NumericalArray
 
 
 def test_shape_bindings_trace_once_and_share_symbolic_and_numerical_instances() -> None:
   traces = []
 
   @sc.function
-  def cost(x: Annotated[sc.AnyTensor, sc.arg("x")], p: sc.Scalar64) -> sc.Scalar64:
+  def cost(x: sc.Expr[np.ndarray], p: sc.Scalar64) -> sc.Scalar64:
     traces.append(x.shape)
     return (x * x).sum() * p
 
@@ -54,7 +53,7 @@ def test_fixed_declarations_keep_names_and_fail_at_the_decorator() -> None:
   assert fixed.instantiate().name == "fixed"
   assert fixed.instantiate() is fixed.instantiate((2,))
   with pytest.raises(TypeError, match="expected shape"):
-    sc.Function.from_trees(lambda x: x, (sc.arg("x", 2),), outputs=sc.arg("y", 3))
+    sc.Function.build(lambda x: x, (Annotated[sc.Vector2d, "x"],), outputs=Annotated[sc.Vector3d, "y"])
 
 
 def test_functions_are_frozen_and_fully_declared_ones_trace_where_defined() -> None:
@@ -72,7 +71,7 @@ def test_functions_are_frozen_and_fully_declared_ones_trace_where_defined() -> N
       function.name = "renamed"  # ty: ignore[invalid-assignment]
   instance = frozen.instantiate()
   wrapped = Function._from_instance(instance)
-  assert wrapped.instantiate() is instance and wrapped.instances == {instance.input_tree.types: instance}
+  assert wrapped.instantiate() is instance and wrapped.instances == {instance.input_spec.types: instance}
   assert traces == [(3,)]
 
 
@@ -102,7 +101,7 @@ def test_bare_structure_is_part_of_the_binding_and_name() -> None:
 
 def test_specializations_generate_distinct_procedures() -> None:
   @sc.function
-  def square(x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.AnyTensor, "y"]:
+  def square(x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
   @sc.function
@@ -132,12 +131,12 @@ def test_duplicate_generated_identifiers_keep_distinct_calls() -> None:
   np.testing.assert_array_equal(host(np.array([2.0, 3.0])), [8.0, 14.0])
 
 
-type _Parameters = Tree[tuple[sc.Expr], tuple[NumericalArray]]
+type _Parameters = sc.Dual[tuple[sc.Expr], tuple[np.ndarray]]
 
 
 class _Derivative(Protocol):
   def __call__(
-    self, fn: sc.Function[sc.Dual[tuple[sc.Expr], tuple[NumericalArray]], sc.Dual[sc.Expr, np.ndarray]], /, *, name: str | None = None
+    self, fn: sc.Function[sc.Dual[tuple[sc.Expr], tuple[np.ndarray]], sc.Dual[sc.Expr, np.ndarray]], /, *, name: str | None = None
   ) -> sc.Function[_Parameters, sc.Expr[np.ndarray]] | sc.Function[_Parameters, sc.Expr[NumericalArray]]: ...
 
 
@@ -147,7 +146,7 @@ _DERIVATIVES: tuple[_Derivative, ...] = (sc.gradient, sc.jacobian, sc.hessian, s
 @pytest.mark.parametrize("operation", _DERIVATIVES)
 def test_unseeded_derivatives_bind_and_keep_declared_output_names(operation: _Derivative) -> None:
   @sc.function
-  def cost(x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.Scalar64, "f"]:
+  def cost(x: sc.Expr[np.ndarray]) -> Annotated[sc.Scalar64, "f"]:
     return (x * x).sum()
 
   derivative = operation(cost, name="derived")
@@ -157,7 +156,7 @@ def test_unseeded_derivatives_bind_and_keep_declared_output_names(operation: _De
   assert derivative.outputs is not None
   assert two.output_names == derivative.outputs.names
   assert operation(cost, name="derived").instantiate((2,)) is two
-  assert operation(cost).instantiate((2,)).input_tree.types == cost.instantiate((2,)).input_tree.types
+  assert operation(cost).instantiate((2,)).input_spec.types == cost.instantiate((2,)).input_spec.types
   values = derivative(np.array([2.0, 3.0]))
   values = sparse.coo_array(values).toarray() if operation in (sc.sparse_jacobian, sc.sparse_hessian) else values
   assert isinstance(values, np.ndarray)
@@ -176,14 +175,14 @@ def test_seeded_derivative_defaults_preserve_whole_leaf_types() -> None:
   adjoint = sc.adjoint(square)
   assert sc.forward(square).instantiate() is forward.instantiate()
   assert sc.adjoint(square).instantiate() is adjoint.instantiate()
-  assert forward.instantiate().input_tree.types[-1] == square.instantiate().input_tree.types[0]
-  assert adjoint.instantiate().input_tree.types[-1] == square.instantiate().output_tree.types[0]
+  assert forward.instantiate().input_spec.types[-1] == square.instantiate().input_spec.types[0]
+  assert adjoint.instantiate().input_spec.types[-1] == square.instantiate().output_spec.types[0]
   np.testing.assert_array_equal(forward(np.array([2.0, 3.0]), np.ones(2)), [4.0, 6.0])
 
 
-def test_seeded_templates_and_lagrangian_multiplier_trees() -> None:
+def test_seeded_templates_and_lagrangian_multiplier_structure() -> None:
   @sc.function
-  def problem(x: Annotated[sc.AnyTensor, sc.arg("x")]) -> sc.Tup[Annotated[sc.Scalar64, "f"], Annotated[sc.AnyTensor, "g"]]:
+  def problem(x: sc.Expr[np.ndarray]) -> sc.Tup[Annotated[sc.Scalar64, "f"], Annotated[sc.AnyTensor, "g"]]:
     return sc.tup((x * x).sum(), x * x * x)
 
   x = np.array([2.0, 3.0])
@@ -202,7 +201,7 @@ def test_template_cache_hit_in_another_process(tmp_path: Path) -> None:
   script = tmp_path / "template.py"
   script.write_text(
     "import sys\nimport numpy as np\nimport scaly as sc\nfrom scaly.codegen import jit\n"
-    'from typing import Annotated\n@sc.function\ndef square(x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.AnyTensor, "y"]:\n  return x * x\n'
+    'import numpy as np\nfrom typing import Annotated\n@sc.function\ndef square(x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "y"]:\n  return x * x\n'
     'if len(sys.argv) > 1:\n  original = jit.subprocess.run\n  def refuse(command, **kwargs):\n    if "-shared" in command or "-dynamiclib" in command:\n      raise AssertionError("unexpected compilation")\n    return original(command, **kwargs)\n  jit.subprocess.run = refuse\n'
     "np.testing.assert_array_equal(square(np.arange(3.0)), [0.0, 1.0, 4.0])\n"
     "print(square.instantiate((3,))._compile().cache_key)\n"
@@ -221,7 +220,7 @@ def test_template_cache_hit_in_another_process(tmp_path: Path) -> None:
 @pytest.mark.parametrize("template_first", [False, True])
 def test_derivative_names_do_not_depend_on_concrete_or_template_call_history(template_first) -> None:
   @sc.function
-  def cost(x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.Scalar64, "f"]:
+  def cost(x: sc.Expr[np.ndarray]) -> Annotated[sc.Scalar64, "f"]:
     return (x * x).sum()
 
   concrete = cost.instantiate((2,))
@@ -302,13 +301,13 @@ def test_partial_declaration_names_encode_only_holes_and_detect_collisions(monke
   model = import_module("scaly.function.model")
 
   def declare():
-    return sc.Function.from_trees(
+    return sc.Function.build(
       lambda x, p: x,
       (
-        sc.arg("x"),
-        sc.arg("p", 4),
+        Annotated[sc.Expr[np.ndarray], "x"],
+        Annotated[sc.Vector4d, "p"],
       ),
-      outputs=sc.arg("y"),
+      outputs=Annotated[sc.AnyTensor, "y"],
       name="partial",
     )
 
@@ -329,7 +328,7 @@ def test_cli_requires_an_explicit_template_binding(tmp_path, monkeypatch) -> Non
 
   module = tmp_path / "template_export.py"
   module.write_text(
-    'import scaly as sc\nfrom typing import Annotated\n@sc.function\ndef square(x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.AnyTensor, "y"]:\n  return x * x\n'
+    'import scaly as sc\nimport numpy as np\nfrom typing import Annotated\n@sc.function\ndef square(x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "y"]:\n  return x * x\n'
     "bound = square.instantiate((2,))\n"
   )
   monkeypatch.syspath_prepend(str(tmp_path))
@@ -344,7 +343,7 @@ def test_factory_templates_flatten_reordered_inputs_and_bind_seed_shapes() -> No
 
   @sc.function
   def model(
-    pair: sc.Tup[Annotated[sc.AnyTensor, sc.arg("x")], Annotated[sc.Scalar64, "p"]], unused: sc.Vector1d
+    pair: sc.Tup[Annotated[sc.Expr[np.ndarray], "x"], Annotated[sc.Scalar64, "p"]], unused: sc.Vector1d
   ) -> sc.Tup[Annotated[sc.Scalar64, "f"], Annotated[sc.AnyTensor, "g"]]:
     x, p = pair
     traces.append(x.shape)
@@ -379,7 +378,7 @@ def test_factory_templates_flatten_reordered_inputs_and_bind_seed_shapes() -> No
 
 def test_factory_templates_snapshot_requests_and_infer_auxiliary_weight_shapes() -> None:
   @sc.function
-  def model(x: Annotated[sc.AnyTensor, sc.arg("x")]):
+  def model(x: sc.Expr[np.ndarray]):
     return sc.sumsqr(x), x * x * x
 
   inputs = ["x", "lam:out0", "lam:out1"]
@@ -410,7 +409,7 @@ def test_sparsity_queries_bind_shapes_without_compiling_or_evaluating(monkeypatc
   traces = []
 
   @sc.function
-  def model(x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.AnyTensor, "y"]:
+  def model(x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "y"]:
     traces.append(x.shape)
     return x * x
 

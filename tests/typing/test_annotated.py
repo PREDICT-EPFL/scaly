@@ -6,10 +6,9 @@ from typing import TYPE_CHECKING, Annotated, assert_type
 import numpy as np
 
 import scaly as sc
-from scaly.function import Tree
 from scaly.function.annotated import Append
 from scaly.function.concrete import ConcreteFunction
-from scaly.function.tree import NumericalArray
+from scaly.function.spec import NumericalArray, _Spec
 from scaly.ir.types import CanonicalPattern
 
 Dense = sc.Expr[np.ndarray]
@@ -77,10 +76,10 @@ if TYPE_CHECKING:
   assert_type(scale.sparsity(x, k), CanonicalPattern | None)
   assert_type(scale.sparsity(ex, ek), CanonicalPattern | None)
   assert_type(scale.instantiate(), ConcreteFunction[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], sc.Expr, np.ndarray])
-  assert_type(scale.inputs, Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]] | None)
-  assert_type(scale.outputs, Tree[sc.Expr, np.ndarray] | None)
+  assert_type(scale.inputs, _Spec | None)
+  assert_type(scale.outputs, _Spec | None)
   assert_type(next(iter(scale.instances.values())), ConcreteFunction[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], sc.Expr, np.ndarray])
-  assert_type(split.outputs, Tree[tuple[sc.Expr, tuple[sc.Expr, sc.Expr]], tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]] | None)
+  assert_type(split.outputs, _Spec | None)
   assert_type(split((np.ones(2), (k, k))), tuple[np.ndarray, tuple[np.ndarray, np.ndarray]])
   assert_type(split((sc.sym("a", 2), (ek, ek))), tuple[sc.Expr, tuple[sc.Expr, sc.Expr]])
   assert_type(neg(m), NumericalArray)
@@ -163,21 +162,26 @@ if TYPE_CHECKING:
 
 
 if TYPE_CHECKING:
-  pair = Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]
-  nested = Tree[tuple[tuple[sc.Expr, tuple[sc.Expr, sc.Expr]]], tuple[tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]]]
+  pair = sc.Dual[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]
+  nested = sc.Dual[tuple[tuple[sc.Expr, tuple[sc.Expr, sc.Expr]]], tuple[tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]]]
 
   assert_type(sc.jacobian(scale, wrt="x"), sc.Function[pair, Dense])
   assert_type(sc.jacobian(scale, wrt="x")(x, k), np.ndarray)
   assert_type(sc.sparse_jacobian(scale, wrt="x")(x, k), NumericalArray)
-  assert_type(sc.forward(scale, wrt="x"), sc.Function[Append[pair, Dense], Dense])
+  assert_type(sc.forward(scale, wrt="x"), sc.Function[Append[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], Dense], Dense])
   assert_type(sc.forward(scale, wrt="x")(x, k, x), np.ndarray)
   assert_type(sc.forward(scale, wrt="x")(ex, ek, ex), sc.Expr)
-  assert_type(sc.adjoint(scale, wrt="x"), sc.Function[Append[pair, Dense], Dense])
-  assert_type(sc.forward(split, of="out0"), sc.Function[Append[nested, Dense], Dense])
-  assert_type(sc.lagrangian_hessian(scale), sc.Function[Append[pair, Tree[sc.Expr, np.ndarray]], Dense])
+  assert_type(sc.adjoint(scale, wrt="x"), sc.Function[Append[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], Dense], Dense])
+  assert_type(
+    sc.forward(split, of="out0"),
+    sc.Function[Append[tuple[tuple[sc.Expr, tuple[sc.Expr, sc.Expr]]], tuple[tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]], Dense], Dense],
+  )
+  assert_type(
+    sc.lagrangian_hessian(scale), sc.Function[Append[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], sc.Dual[sc.Expr, np.ndarray]], Dense]
+  )
   assert_type(sc.lagrangian_hessian(split)((np.ones(2), (k, k)), (np.ones(2), (k, k))), np.ndarray)
   assert_type(sc.sparse_lagrangian_hessian(scale)(x, k, x), NumericalArray)
-  assert_type(sc.gradient(neg.instantiate()), sc.Function[Tree[tuple[sc.Expr], tuple[NumericalArray]], sc.Expr[NumericalArray]])
+  assert_type(sc.gradient(neg.instantiate()), sc.Function[sc.Dual[tuple[sc.Expr], tuple[NumericalArray]], sc.Expr[NumericalArray]])
   assert_type(sc.adjoint(neg)(m, m), NumericalArray)
   assert_type(sc.jacobian(scale, wrt="x").instantiate().numerical_call(x, k), np.ndarray)
   assert_type(sc.vmap(scale, 2), sc.Function[sc.Tup[Dense, Dense], Dense])
@@ -185,10 +189,43 @@ if TYPE_CHECKING:
   assert_type(sc.vmap(split, 2)((np.ones((2, 2)), (np.ones(2), np.ones(2)))), tuple[np.ndarray, tuple[np.ndarray, np.ndarray]])
   assert_type(sc.vmap(neg, 3)(sc.broadcast(m)), NumericalArray)
   assert_type(sc.vmap(sc.forward(scale, wrt="x"), 2)(np.ones((2, 3)), sc.broadcast(k), np.ones((2, 3))), np.ndarray)
-  assert_type(sc.forward(sc.vmap(scale, 2), wrt="x"), sc.Function[Append[pair, Dense], Dense])
+  assert_type(sc.forward(sc.vmap(scale, 2), wrt="x"), sc.Function[Append[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], Dense], Dense])
   assert_type(sc.custom_derivative(scale), sc.Function[sc.Tup[Dense, Dense], Dense])
   sc.forward(scale, wrt="x")(x, k)  # ty: ignore[no-matching-overload]
   sc.forward(scale, wrt="x")(x, ek, x)  # ty: ignore[no-matching-overload]
   sc.adjoint(neg)(m, sc.sym("seed", (2, 2)))  # ty: ignore[no-matching-overload]
   sc.vmap(scale, 2)(np.ones((2, 3)))  # ty: ignore[no-matching-overload]
   needs_dense(sc.adjoint(neg)(m, m))  # ty: ignore[invalid-argument-type]
+
+
+if TYPE_CHECKING:
+  from tests.function.records import Pose, State
+
+  @sc.function
+  def advance(s: State, dt: sc.Scalar64) -> State:
+    return State(Pose(s.pose.position + dt * s.velocity, s.pose.angle), s.velocity)
+
+  @sc.function
+  def observe(s: State) -> sc.Tup[Pose, sc.Vector3d]:
+    return sc.tup(s.pose, s.velocity)
+
+  def record_calls(a: np.ndarray, e: sc.Expr) -> None:
+    s = State(Pose(e, e), e)
+    n = State(pose=Pose(position=a, angle=a), velocity=a)
+    assert_type(advance(s, e), State)
+    assert_type(advance(n, a), State[np.ndarray])
+    assert_type(advance(n, a).pose.position, np.ndarray)
+    assert_type(observe(n), tuple[Pose[np.ndarray], np.ndarray])
+    assert_type(observe(s), tuple[Pose, sc.Expr])
+    assert_type(sc.vmap(advance, 3)(n, a), State[np.ndarray])
+    assert_type(advance.instantiate()(s, e), State)
+    assert_type(sc.gradient(advance, of="advance_pose_angle", wrt="s_velocity")(n, a), np.ndarray)
+    assert_type(sc.forward(advance, of="advance_pose_position", wrt="s_velocity")(n, a, a), np.ndarray)
+    assert_type(sc.adjoint(advance, of="advance_pose_position", wrt="s_velocity")(n, a, a), np.ndarray)
+    advance(n, e)  # ty: ignore[no-matching-overload]
+    advance(s, a)  # ty: ignore[no-matching-overload]
+    Pose(e, a)  # ty: ignore[invalid-argument-type]
+    State(Pose(a, a), e)  # ty: ignore[invalid-argument-type]
+    advance(Pose(a, a), a)  # ty: ignore[no-matching-overload]
+    advance((a, a, a), a)  # ty: ignore[no-matching-overload]
+    n.pose.angle = a  # ty: ignore[invalid-assignment]

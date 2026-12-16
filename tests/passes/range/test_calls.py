@@ -177,19 +177,19 @@ _ROUND_TRIP_PATTERN = CanonicalPattern((2, 3), (0, 0, 1), (0, 2, 1))
 @pytest.mark.parametrize(
   "arg_type, round_trip",
   [
-    (4, lambda x: x.reshape((2, 2)).reshape(4)),
+    (sc.TensorType((4,)), lambda x: x.reshape((2, 2)).reshape(4)),
     (sc.TensorType((2, 3), pattern=_ROUND_TRIP_PATTERN), lambda x: sc.pack(sc.values(x), _ROUND_TRIP_PATTERN)),
-    (3, lambda x: sc.values(sc.pack(x, _ROUND_TRIP_PATTERN).reshape((2, 3)))),
+    (sc.TensorType((3,)), lambda x: sc.values(sc.pack(x, _ROUND_TRIP_PATTERN).reshape((2, 3)))),
   ],
   ids=["reshape", "pack", "values"],
 )
 def test_round_trip_argument_shares_one_invocation(arg_type, round_trip) -> None:
   @sc.function
-  def callee(x: Annotated[sc.AnyTensor, sc.arg("x", arg_type)]):
+  def callee(x: Annotated[sc.AnyTensor, arg_type]):
     return (x * x).block()
 
   @sc.function
-  def outer(x: Annotated[sc.AnyTensor, sc.arg("x", arg_type)]):
+  def outer(x: Annotated[sc.AnyTensor, arg_type]):
     return callee(x) + callee(round_trip(x))
 
   assert sum(node.op == ProgramOp.CALL for node in walk_program(_lowered_main(outer))) == 1
@@ -204,11 +204,11 @@ def test_sparse_siblings_preserve_each_declared_layout(length) -> None:
 
   @sc.function
   def stage(
-    x: Annotated[sc.AnyTensor, sc.arg("x", wide_type, layout="csc")],
+    x: Annotated[sc.AnyTensor, wide_type, sc.CSC],
   ) -> sc.Tup[
-    Annotated[sc.AnyTensor, sc.arg("wide", wide_type, layout="csc")],
+    Annotated[sc.AnyTensor, wide_type, "wide", sc.CSC],
     Annotated[sc.DenseTensor, sc.TensorType(pattern.shape), "unused"],
-    Annotated[sc.AnyTensor, sc.arg("short", short_type, layout=short_layout)],
+    Annotated[sc.AnyTensor, short_type, "short", sc.Layout(short_layout)],
   ]:
     dense = sc.to_dense(x)
     return sc.tup((2.0 * x).block(), dense, sc.from_dense(dense[:2, :].sin(), short).block())
@@ -216,7 +216,7 @@ def test_sparse_siblings_preserve_each_declared_layout(length) -> None:
   shape = pattern.shape if length is None else (length, *pattern.shape)
 
   @sc.function
-  def outer(xs: Annotated[sc.AnyTensor, sc.arg("xs", sc.TensorType(shape, pattern=pattern), layout="csr")]):
+  def outer(xs: Annotated[sc.AnyTensor, sc.TensorType(shape, pattern=pattern), sc.CSR]):
     a, _, b = stage(xs) if length is None else sc.vmap(stage, length)(xs)
     return b, a
 
@@ -335,11 +335,11 @@ def test_static_scan_keeps_cached_sparse_reorders_initialized(tmp_path, monkeypa
   type_ = sc.TensorType((2, 2), pattern=CanonicalPattern((2, 2), (0, 0, 1), (0, 1, 0)))
 
   @sc.function
-  def double(a: Annotated[sc.AnyTensor, sc.arg("a", type_, layout="csr")]) -> Annotated[sc.AnyTensor, sc.arg("an", type_, layout="csr")]:
+  def double(a: Annotated[sc.AnyTensor, type_, sc.CSR]) -> Annotated[sc.AnyTensor, type_, "an", sc.CSR]:
     return a * 2.0
 
   @sc.function
-  def f(a: Annotated[sc.AnyTensor, sc.arg("a", type_, layout="csc")]):
+  def f(a: Annotated[sc.AnyTensor, type_, sc.CSC]):
     y, _ = sc.scan(double, a, length=2)
     return sc.to_dense(y), sc.to_dense(double(a))
 

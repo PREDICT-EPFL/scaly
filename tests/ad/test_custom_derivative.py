@@ -302,7 +302,7 @@ def test_rules_are_linear_dual_and_match_the_body(seed: int) -> None:
 
   def probe(fn):
     @sc.function
-    def probe_fn(x: sc.Vector3d, p: sc.Vector2d, v: Annotated[sc.MatrixXd, (3, 5)], w: sc.Vector3d, t: Annotated[sc.AnyTensor, sc.arg("t")]):
+    def probe_fn(x: sc.Vector3d, p: sc.Vector2d, v: Annotated[sc.MatrixXd, (3, 5)], w: sc.Vector3d, t: sc.AnyTensor):
       y, s = fn(x, p)
       jv = sc.jvp_many(y, x, v.T)
       xbar, pbar = sc.vjp((y, s), (x, p), (w, t))
@@ -390,7 +390,9 @@ def test_a_tangent_rule_replaces_the_forward_derivative() -> None:
   np.testing.assert_allclose(sc.jacobian(outer)(POINT), np.diag(3.0 * np.sin(POINT) * np.cos(POINT)), rtol=1e-14)
   np.testing.assert_allclose(sc.forward(forward_only)(POINT, POINT[::-1]), 3.0 * POINT * POINT[::-1], rtol=1e-15)
   # Without ``bwd``, a gradient differentiates the body.
-  np.testing.assert_allclose(sc.gradient(sc.Function.from_trees(lambda q: forward_only(q).sum(), (sc.arg("q", 3),)))(POINT), 2.0 * POINT, rtol=1e-15)
+  np.testing.assert_allclose(
+    sc.gradient(sc.Function.build(lambda q: forward_only(q).sum(), (Annotated[sc.Vector3d, "q"],)))(POINT), 2.0 * POINT, rtol=1e-15
+  )
 
 
 def test_a_tangent_rule_matches_the_body_at_first_and_second_order() -> None:

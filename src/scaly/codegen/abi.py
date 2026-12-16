@@ -68,7 +68,7 @@ def buffer_idents(fun: ConcreteFunction) -> tuple[list[str], list[str]]:
 
 def header_macros_of(fun: ConcreteFunction, *, casadi: bool = False) -> set[str]:
   """``header_macros`` of ``fun``'s generated header."""
-  leaves = tuple(zip(sum(buffer_idents(fun), []), (*fun.input_tree.layouts, *fun.output_tree.layouts), strict=True))
+  leaves = tuple(zip(sum(buffer_idents(fun), []), (*fun.input_spec.layouts, *fun.output_spec.layouts), strict=True))
   return header_macros(
     c_ident(fun.name),
     sparse=(ident for ident, layout in leaves if isinstance(layout, SparseLayout)),

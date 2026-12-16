@@ -67,8 +67,8 @@ def test_static_scatters_too_large_to_tabulate_push_their_sources(monkeypatch, i
   np.testing.assert_array_equal(got[1], replaced.reshape(3, 4))
 
   pattern = CanonicalPattern((1, 3), (0, 0, 0), (0, 1, 2))
-  spread = sc.Function.from_trees(
-    lambda x: _scatter_zero(x, [0, 4, 8], (3, 1, 3)), (sc.arg("x", sc.TensorType((1, 3), pattern=pattern)),), name="push_sparse"
+  spread = sc.Function.build(
+    lambda x: _scatter_zero(x, [0, 4, 8], (3, 1, 3)), (Annotated[sc.AnyTensor, sc.TensorType((1, 3), pattern=pattern), "x"],), name="push_sparse"
   )
   np.testing.assert_array_equal(sparse.coo_array(spread(sparse.csc_array([[1.5, -2.0, 3.0]]))).toarray(), np.diag([1.5, -2.0, 3.0]).reshape(3, 1, 3))
 
@@ -94,7 +94,7 @@ def test_matmul_lowering_matches_numpy_exactly(name, isolated_cache) -> None:
   sa, sb, product = _MATMUL_CASES[name]
 
   @sc.function(f"mm_{name}")
-  def fn(inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("a", sa)], Annotated[sc.AnyTensor, sc.arg("b", sb)]]) -> Annotated[sc.AnyTensor, "y"]:
+  def fn(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], sa, "a"], Annotated[sc.Expr[np.ndarray], sb, "b"]]) -> Annotated[sc.AnyTensor, "y"]:
     a, b = inputs
     return sc.simplify(product(a, b))
 
@@ -114,13 +114,13 @@ def test_transpose_fold_is_bit_identical_to_the_transposed_product(isolated_cach
 
     @sc.function(f"mm_transposed_{tag}")
     def transposed(
-      inputs: sc.Tup[Annotated[sc.MatrixXd, (32, 12), "a"], Annotated[sc.AnyTensor, sc.arg(tag, shape)]],
+      inputs: sc.Tup[Annotated[sc.MatrixXd, (32, 12), "a"], Annotated[sc.Expr[np.ndarray], shape, tag]],
     ) -> Annotated[sc.AnyTensor, "y"]:
       a, x = inputs
       return product(a, x)
 
     @sc.function(f"mm_folded_{tag}")
-    def folded(inputs: sc.Tup[Annotated[sc.MatrixXd, (32, 12), "a"], Annotated[sc.AnyTensor, sc.arg(tag, shape)]]) -> Annotated[sc.AnyTensor, "y"]:
+    def folded(inputs: sc.Tup[Annotated[sc.MatrixXd, (32, 12), "a"], Annotated[sc.Expr[np.ndarray], shape, tag]]) -> Annotated[sc.AnyTensor, "y"]:
       a, x = inputs
       return sc.simplify(product(a, x))
 
@@ -167,8 +167,8 @@ def test_lowering_normalizes_a_private_function_and_preserves_metadata() -> None
   assert name == "normalized"
   assert normalized is not fn
   assert normalized.inputs == fn.inputs
-  assert normalized.input_tree is fn.input_tree
-  assert normalized.output_tree is fn.output_tree
+  assert normalized.input_spec is fn.input_spec
+  assert normalized.output_spec is fn.output_spec
   assert normalized.output_coloring_widths == (2,)
   assert normalized.outputs[0].op == sc.ExprOp.MATMUL
   assert normalized._effective_lowering == "block"

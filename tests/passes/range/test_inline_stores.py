@@ -39,13 +39,13 @@ def _hessian(guard: bool) -> ConcreteFunction:
     return 1.6 * (1 - 0.0055 / norm) * d
 
   @sc.function
-  def rhs(x: Annotated[sc.AnyTensor, sc.arg("x", nx)], u: sc.Vector3d):
+  def rhs(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     pos = sc.concat([sc.const(np.zeros(3)), x[: 3 * (m + 1)]])
     f = sc.vmap(force, m + 1)(sc.window(pos, 0, 3), sc.window(pos, 3, 3)).ravel()
     return sc.concat([x[3 * (m + 1) :], u, (f[3:] - f[: 3 * m]) / 0.03 + sc.const(np.tile([0, -9.81, 0], m))])
 
   @sc.function
-  def step(x: Annotated[sc.AnyTensor, sc.arg("x", nx)], u: sc.Vector3d):
+  def step(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     h = 2 / n
     k1 = rhs(x, u)
     k2 = rhs(x + h / 2 * k1, u)
@@ -54,11 +54,11 @@ def _hessian(guard: bool) -> ConcreteFunction:
     return x + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
   @sc.function
-  def cost(x: Annotated[sc.AnyTensor, sc.arg("x", nx)], u: sc.Vector3d):
+  def cost(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     return 25 * sc.sumsqr(x[3 * m : 3 * (m + 1)] - sc.const(np.array([1.0, 0, 0]))) + sc.sumsqr(x[3 * (m + 1) :]) + 0.01 * sc.sumsqr(u)
 
   @sc.function
-  def controls(x: Annotated[sc.AnyTensor, sc.arg("x", nx)], u: sc.Vector3d):
+  def controls(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     return u
 
   name = f"paper_{'guarded' if guard else 'plain'}"

@@ -57,7 +57,9 @@ class _RiccatiCache:
   BPf: NDArray[np.float64]
 
 
-def _riccati_cache(A: NDArray[np.float64], B: NDArray[np.float64], Q: NDArray[np.float64], R: NDArray[np.float64], rho: float, f: NDArray[np.float64]) -> _RiccatiCache:
+def _riccati_cache(
+  A: NDArray[np.float64], B: NDArray[np.float64], Q: NDArray[np.float64], R: NDArray[np.float64], rho: float, f: NDArray[np.float64]
+) -> _RiccatiCache:
   """Infinite-horizon Riccati recursion matching TinyMPC's ``tiny_precompute_and_set_cache``."""
   nx, nu = B.shape
   Q1 = np.diag(Q + rho)
@@ -182,12 +184,14 @@ def build_solver(
       types["umax"] = sc.TensorType(u_shape, F64)
   inputs = tuple(types)
 
-  state_arg = sc.group(*(sc.arg(field, sc.TensorType(state_shapes[field], F64)) for field in STATE_FIELDS))
-  state_out = sc.group(*(sc.arg(f"next_{field}", sc.TensorType(state_shapes[field], F64)) for field in STATE_FIELDS))
-  params_arg = sc.group(*(sc.arg(key, types[key]) for key in inputs))
-  solution_arg = sc.group(sc.arg("x", sc.TensorType(x_shape, F64)), sc.arg("u", sc.TensorType(u_shape, F64)))
-  solution_out = sc.group(sc.arg("result_x", sc.TensorType(x_shape, F64)), sc.arg("result_u", sc.TensorType(u_shape, F64)))
-  info_out = sc.group(sc.arg("info_iter", sc.TensorType((), I32)))
+  state_arg = sc.Tup.of(*(Annotated[sc.DenseTensor, sc.TensorType(state_shapes[field], F64), field] for field in STATE_FIELDS))
+  state_out = sc.Tup.of(*(Annotated[sc.DenseTensor, sc.TensorType(state_shapes[field], F64), f"next_{field}"] for field in STATE_FIELDS))
+  params_arg = sc.Tup.of(*(Annotated[sc.AnyTensor, types[key], key] for key in inputs))
+  solution_arg = sc.Tup.of(Annotated[sc.DenseTensor, sc.TensorType(x_shape, F64), "x"], Annotated[sc.DenseTensor, sc.TensorType(u_shape, F64), "u"])
+  solution_out = sc.Tup.of(
+    Annotated[sc.DenseTensor, sc.TensorType(x_shape, F64), "result_x"], Annotated[sc.DenseTensor, sc.TensorType(u_shape, F64), "result_u"]
+  )
+  info_out = sc.Tup.of(Annotated[sc.DenseTensor, sc.TensorType((), I32), "info_iter"])
 
   loop_param_types: dict[str, sc.TensorType] = {
     "x0": sc.TensorType((nx,), F64),
@@ -196,8 +200,8 @@ def build_solver(
     "pnref": sc.TensorType((nx,), F64),
     **{key: types[key] for key in ("xmin", "xmax", "umin", "umax") if key in types},
   }
-  loop_params_arg = sc.group(*(sc.arg(key, typ) for key, typ in loop_param_types.items()))
-  done_arg = sc.arg("done", sc.TensorType((), BOOL))
+  loop_params_arg = sc.Tup.of(*(Annotated[sc.AnyTensor, typ, key] for key, typ in loop_param_types.items()))
+  done_arg = Annotated[sc.DenseTensor, sc.TensorType((), BOOL), "done"]
 
   type State = Annotated[sc.VectorXd, nx]
   type Control = Annotated[sc.VectorXd, nu]
@@ -261,8 +265,8 @@ def build_solver(
     return (x, u), (v, z, vnew, znew, g, y), done
 
   loop_inputs = (solution_arg, state_arg, done_arg, loop_params_arg)
-  cond = sc.Function.from_trees(admm_cond, loop_inputs, sc.arg("go", sc.TensorType((), BOOL)), f"{name}_admm_cond")
-  step = sc.Function.from_trees(admm_step, loop_inputs, sc.group(solution_arg, state_arg, done_arg), f"{name}_admm_step")
+  cond = sc.Function.build(admm_cond, loop_inputs, Annotated[sc.DenseTensor, sc.TensorType((), BOOL), "go"], f"{name}_admm_cond")
+  step = sc.Function.build(admm_step, loop_inputs, sc.Tup.of(solution_arg, state_arg, done_arg), f"{name}_admm_step")
 
   def solve_body(state: Any, params: Any) -> tuple[sc.Expr, tuple[sc.Expr, ...], tuple[sc.Expr, sc.Expr], tuple[sc.Expr]]:
     p = dict(zip(inputs, params, strict=True))
@@ -286,8 +290,11 @@ def build_solver(
     status = sc.where(done_final, sc.const(int(sc.ScalySolveStatus.OK), dtype=I32), sc.const(int(sc.ScalySolveStatus.MAX_ITER), dtype=I32))
     return status, final_state, final_sol, (sc.cast(iters, I32),)
 
-  solve = sc.Function.from_trees(
-    solve_body, (state_arg, params_arg), sc.group(sc.arg("status", sc.TensorType((), I32)), state_out, solution_out, info_out), f"{name}_solve"
+  solve = sc.Function.build(
+    solve_body,
+    (state_arg, params_arg),
+    sc.Tup.of(Annotated[sc.DenseTensor, sc.TensorType((), I32), "status"], state_out, solution_out, info_out),
+    f"{name}_solve",
   )
   return Solver(solve=solve, inputs=inputs, types=types, state_shapes=state_shapes)
 

@@ -39,7 +39,7 @@ def _dynamics(dtype: str = "float64") -> sc.Function:
   z, u = (sc.TensorType((n,), dtype=sc.dtypes.from_name(dtype)) for n in (4, 2))
 
   @sc.function("dynamics" if dtype == "float64" else f"dynamics_{dtype}")
-  def dynamics(inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("z", z)], Annotated[sc.AnyTensor, sc.arg("u", u)]]) -> Annotated[sc.AnyTensor, "znext"]:
+  def dynamics(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], z, "z"], Annotated[sc.Expr[np.ndarray], u, "u"]]) -> Annotated[sc.AnyTensor, "znext"]:
     z, u = inputs
     pos, vel = z[:2], z[2:]
     drag = 0.1 * sc.sumsqr(vel)

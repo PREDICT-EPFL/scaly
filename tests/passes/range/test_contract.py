@@ -49,9 +49,14 @@ _CASES = {
 
 def _function(name: str) -> tuple[sc.Function, tuple[sc.TensorType | tuple[int, ...], ...]]:
   types, body, _ = _CASES[name]
-  fn = sc.Function.from_trees(
+  fn = sc.Function.build(
     lambda a, b: body(a, b).block(),
-    (*(sc.arg(f"x{k}", t, layout="csr") if isinstance(t, sc.TensorType) else sc.arg(f"x{k}", t) for k, t in enumerate(types)),),
+    (
+      *(
+        Annotated[sc.AnyTensor, t, f"x{k}", sc.CSR] if isinstance(t, sc.TensorType) else Annotated[sc.Expr[np.ndarray], t, f"x{k}"]
+        for k, t in enumerate(types)
+      ),
+    ),
     name=f"batched_{name}",
   )
   return fn, types
@@ -93,9 +98,9 @@ def test_batched_sparse_product_derivatives_match_numpy(mode: str) -> None:
 
   @sc.function
   def derivative(
-    a: Annotated[sc.AnyTensor, sc.arg("a", a_type)],
+    a: Annotated[sc.AnyTensor, a_type],
     b: Annotated[sc.DenseTensor, sc.TensorType((5, 4, 3))],
-    da: Annotated[sc.AnyTensor, sc.arg("da", a_type)],
+    da: Annotated[sc.AnyTensor, a_type],
     db: Annotated[sc.DenseTensor, sc.TensorType((5, 4, 3))],
     w: Annotated[sc.DenseTensor, sc.TensorType((5, 4, 3))],
   ):
@@ -121,7 +126,7 @@ def test_a_masked_out_batch_adds_nothing_to_the_dense_operands_derivative() -> N
 
   @sc.function("masked_batch")
   def masked_batch(
-    a: Annotated[sc.AnyTensor, sc.arg("a", _sparse((2,)), layout="csr")],
+    a: Annotated[sc.AnyTensor, _sparse((2,)), sc.CSR],
     b: Annotated[sc.DenseTensor, sc.TensorType((2, 4, 3))],
     keep: Annotated[sc.DenseTensor, sc.TensorType((2, 1, 1))],
   ):
@@ -141,7 +146,7 @@ def test_a_sampled_batched_product_keeps_the_dense_operands_condition() -> None:
   """Both derivatives used to ignore a condition on the dense operand."""
 
   @sc.function("sampled_condition")
-  def sampled_condition(a: Annotated[sc.AnyTensor, sc.arg("a", _sparse((1,)), layout="csr")], b: Annotated[sc.DenseTensor, sc.TensorType((1, 4, 4))]):
+  def sampled_condition(a: Annotated[sc.AnyTensor, _sparse((1,)), sc.CSR], b: Annotated[sc.DenseTensor, sc.TensorType((1, 4, 4))]):
     product = matmul(a, b, sampled=DIAG, conditions=(None, sc.const(np.zeros((1, 4, 4), dtype=bool))))
     seed = sc.const(np.ones((1, 4, 4)))
     (cotangent,) = sc.vjp([product], [b], [seed])

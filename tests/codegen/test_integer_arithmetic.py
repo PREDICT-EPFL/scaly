@@ -27,7 +27,7 @@ def test_hoisted_sparse_indices_keep_float64_c_spelling(dialect) -> None:
   pattern = CanonicalPattern(q.shape, tuple(map(int, coo.row)), tuple(map(int, coo.col)))
 
   @sc.function("banded")
-  def loss(q: Annotated[sc.AnyTensor, sc.arg("q", sc.TensorType(q.shape, pattern=pattern), layout="csc")], x: Annotated[sc.VectorXd, n]):
+  def loss(q: Annotated[sc.AnyTensor, sc.TensorType(q.shape, pattern=pattern), sc.CSC], x: Annotated[sc.VectorXd, n]):
     return x @ (q @ x)
 
   source = render_c_module(sc.sparse_hessian(loss, wrt="x"), dialect=dialect).source

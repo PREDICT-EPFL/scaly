@@ -80,7 +80,7 @@ def test_a_map_of_independent_stages_keeps_one_batched_pattern(layout: str, tria
   assert isinstance(result, sparse.coo_array) and result.shape == (N, *local.shape)
   dense = np.stack([finite_difference(sc.gradient(stage_cost), point) for point in points])
   dense = {"full": dense, "upper": np.triu(dense), "lower": np.tril(dense)}[triangle]
-  leaf_layout = derivative.instantiate().output_tree.layouts[0]
+  leaf_layout = derivative.instantiate().output_spec.layouts[0]
   assert isinstance(leaf_layout, SparseLayout)
   expected = dense[:, leaf_layout.rows, leaf_layout.cols].reshape(-1)
   np.testing.assert_allclose(result.data, expected, rtol=1e-6, atol=1e-6)
@@ -115,7 +115,7 @@ def test_declared_sparse_output_preserves_gather_fill(layout):
   pattern = CanonicalPattern((2, 2), (0, 1), (1, 0))
 
   @sc.function
-  def filled(x: sc.Vector2d) -> Annotated[sc.AnyTensor, sc.arg("y", sc.TensorType(pattern.shape, pattern=pattern), layout=layout)]:
+  def filled(x: sc.Vector2d) -> Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "y", sc.Layout(layout)]:
     return sc.pack(sc.gather(x, [9, 0], mode="fill", fill_value=-7), pattern)
 
   result = filled(np.array([2.0, 3.0]))

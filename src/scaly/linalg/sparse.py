@@ -9,11 +9,10 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from ..function.annotated import AnyTensor, DenseTensor, Tup, tup
+from ..function.annotated import AnyTensor, DenseTensor, Tup, tup, CSR
 from ..function.api import custom_derivative, function
 from ..function.model import Function
 from ..function.sugar import broadcast, scan
-from ..function.tree import arg, group
 from ..ir.expr import Expr, gather, not_equal, pack, scatter, values, where
 from ..ir.types import CanonicalPattern, TensorType, dtypes
 from . import symbolic
@@ -339,10 +338,6 @@ def _pattern(A: Expr) -> CanonicalPattern:
   return _type_pattern(A.type)
 
 
-def _matrix(name: str) -> Any:
-  return arg(name, dtype=..., pattern=..., layout="csr")
-
-
 @cache
 def _factorization(kind: str, ordering: Ordering, matrix: TensorType, transpose: bool = False) -> Function:
   """The factorization of one matrix type, whose factor outputs are declared nondifferentiable.
@@ -357,9 +352,9 @@ def _factorization(kind: str, ordering: Ordering, matrix: TensorType, transpose:
   LT_pattern, L_pattern, to_L = _factor_patterns(analysis)
   name = "LT" if transpose else "L"
   outputs = (
-    arg(name, TensorType((n, n), dtype, diff=False, pattern=LT_pattern if transpose else L_pattern), layout="csr"),
-    *((arg("d", TensorType((n,), dtype, diff=False)),) if kind == "ldl" else ()),
-    arg("status", _STATUS),
+    Annotated[AnyTensor, TensorType((n, n), dtype, diff=False, pattern=LT_pattern if transpose else L_pattern), name, CSR],
+    *((Annotated[DenseTensor, TensorType((n,), dtype, diff=False), "d"],) if kind == "ldl" else ()),
+    Annotated[DenseTensor, _STATUS, "status"],
   )
   token = f"{'f32_' if dtype == dtypes.float32 else ''}p{_type_pattern(matrix).digest[:8]}"
   index = lambda a: Expr.const(a, dtype=dtypes.int64)  # noqa: E731
@@ -371,8 +366,8 @@ def _factorization(kind: str, ordering: Ordering, matrix: TensorType, transpose:
     out = pack(LTx, LT_pattern) if transpose else pack(gather(LTx, index(to_L)), L_pattern)
     return (out, status) if kind == "cholesky" else (out, d, status)
 
-  return Function.from_trees(
-    factor, (arg("A", matrix, layout="csr"),), group(*outputs), f"sparse_{kind}_{ordering}_{('transposed_' if transpose else '')}{token}"
+  return Function.build(
+    factor, (Annotated[AnyTensor, matrix, "A", CSR],), Tup.of(*outputs), f"sparse_{kind}_{ordering}_{('transposed_' if transpose else '')}{token}"
   )
 
 
@@ -389,14 +384,14 @@ def _solve(kind: str, ordering: Ordering) -> Function:
     return _substitute(kind, Lx, d, B, tables), status, Lx, d, tables
 
   @function(name)
-  def body(K: Annotated[AnyTensor, _matrix("K")], B: DenseTensor) -> SolveResult:
+  def body(K: Annotated[AnyTensor, "K", CSR], B: DenseTensor) -> SolveResult:
     X, status, *_ = parts(K, B)
     return tup(X, status)
 
-  type Residuals = Tup[Annotated[AnyTensor, _matrix("K_")], Annotated[DenseTensor, "Lx"], Annotated[DenseTensor, "d"], Annotated[DenseTensor, "X_"]]
+  type Residuals = Tup[Annotated[AnyTensor, "K_", CSR], Annotated[DenseTensor, "Lx"], Annotated[DenseTensor, "d"], Annotated[DenseTensor, "X_"]]
 
   @function(f"{name}_fwd")
-  def fwd(K: Annotated[AnyTensor, _matrix("K")], B: DenseTensor) -> Tup[SolveResult, Residuals]:
+  def fwd(K: Annotated[AnyTensor, "K", CSR], B: DenseTensor) -> Tup[SolveResult, Residuals]:
     X, status, Lx, d, _ = parts(K, B)
     return tup(tup(X, status), tup(K, Lx, d, X))
 
@@ -408,7 +403,7 @@ def _solve(kind: str, ordering: Ordering) -> Function:
     return tup(pack(_sampled_cotangent(B_bar, X, _pattern(K).nnz, _pattern(K), tables), _pattern(K)), B_bar)
 
   @function(f"{name}_tangent")
-  def tangent(saved: Residuals, directions: Tup[Annotated[AnyTensor, _matrix("dK")], Annotated[DenseTensor, "dB"]]) -> SolveResult:
+  def tangent(saved: Residuals, directions: Tup[Annotated[AnyTensor, "dK", CSR], Annotated[DenseTensor, "dB"]]) -> SolveResult:
     """``dX = K^{-1} (dB - dK X)``, solved with the factorization and the solution of the call."""
     (K, Lx, d, X), (dK, dB) = saved, directions
     tables = _tables(_pattern(K), ordering)
@@ -445,7 +440,7 @@ def _triangular_substitution(lower: bool, trans: bool, unit: bool) -> Function:
   forward = lower != trans
 
   @function(f"sparse_{_name(lower, trans, unit)}")
-  def substitution(T: Annotated[AnyTensor, _matrix("T")], B: DenseTensor) -> Annotated[DenseTensor, "X"]:
+  def substitution(T: Annotated[AnyTensor, "T", CSR], B: DenseTensor) -> Annotated[DenseTensor, "X"]:
     tables = _triangle(_pattern(T), lower)
     index = lambda name: Expr.const(tables[name], dtype=dtypes.int64)  # noqa: E731
     n, entries = T.shape[0], values(T)
@@ -467,13 +462,13 @@ def _triangular(lower: bool, trans: bool, unit: bool) -> Function:
 
   @function(f"sparse_{name}_fwd")
   def fwd(
-    T: Annotated[AnyTensor, _matrix("T")], B: DenseTensor
-  ) -> Tup[Annotated[DenseTensor, "X"], Tup[Annotated[AnyTensor, _matrix("T_")], Annotated[DenseTensor, "X_"]]]:
+    T: Annotated[AnyTensor, "T", CSR], B: DenseTensor
+  ) -> Tup[Annotated[DenseTensor, "X"], Tup[Annotated[AnyTensor, "T_", CSR], Annotated[DenseTensor, "X_"]]]:
     X = _triangular_substitution(lower, trans, unit)(T, B)
     return tup(X, tup(T, X))
 
   @function(f"sparse_{name}_bwd")
-  def bwd(residuals: Tup[Annotated[AnyTensor, _matrix("T")], Annotated[DenseTensor, "X"]], X_bar: DenseTensor) -> Tup[AnyTensor, DenseTensor]:
+  def bwd(residuals: Tup[Annotated[AnyTensor, "T", CSR], Annotated[DenseTensor, "X"]], X_bar: DenseTensor) -> Tup[AnyTensor, DenseTensor]:
     T, X = residuals
     pattern = _pattern(T)
     B_bar = _triangular_substitution(lower, not trans, unit)(T, X_bar)

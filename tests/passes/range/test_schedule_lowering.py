@@ -15,8 +15,11 @@ def _function(shapes, body, lowering="block"):
   def fn_body(inputs):
     return body(*inputs).with_lowering(lowering)
 
-  fn = sc.Function.from_trees(
-    fn_body, (sc.group(*(sc.arg(f"x{k}", shape) for k, shape in enumerate(shapes))),), outputs=sc.arg("y"), name="accumulator"
+  fn = sc.Function.build(
+    fn_body,
+    (sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], shape, f"x{k}"] for k, shape in enumerate(shapes))),),
+    outputs=Annotated[sc.AnyTensor, "y"],
+    name="accumulator",
   )
 
   return fn

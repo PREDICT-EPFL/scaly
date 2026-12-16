@@ -1,5 +1,6 @@
 """Sparse derivatives retain stored coordinates through calls and mapped helpers."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 from scipy import sparse
@@ -130,8 +131,8 @@ def test_sparse_forward_broadcast_keeps_seed_axis_separate(shape):
   import scaly as sc
 
   pattern = CanonicalPattern((2, 3), (0, 1), (0, 1))
-  leaf = sc.arg("v", shape)
-  fn = sc.Function.from_trees(lambda v: sc.const([3.0, 7.0], pattern=pattern) * v, (leaf,), name="sparse_broadcast_seed")
+  leaf = Annotated[sc.Expr[np.ndarray], shape, "v"]
+  fn = sc.Function.build(lambda v: sc.const([3.0, 7.0], pattern=pattern) * v, (leaf,), name="sparse_broadcast_seed")
   actual = np.arange(np.prod(shape), dtype=float).reshape(shape) if shape else np.array(2.0)
   dense = np.zeros(pattern.shape)
   dense[pattern.rows, pattern.cols] = [3.0, 7.0]
@@ -146,13 +147,13 @@ def test_custom_sparse_rules_bound_relations_by_storage_without_losing_zero_rows
   import scaly as sc
 
   pattern = CanonicalPattern(shape, (0, 1), (0, 1))
-  leaf = sc.arg("x", TensorType(pattern.shape, pattern=pattern), layout="csr")
-  primal = sc.Function.from_trees(lambda x: x * sc.const([1.0, 0.0], pattern=pattern), (leaf,), name="sparse_custom_primal")
-  rule = sc.Function.from_trees(
+  leaf = Annotated[sc.AnyTensor, TensorType(pattern.shape, pattern=pattern), "x", sc.CSR]
+  primal = sc.Function.build(lambda x: x * sc.const([1.0, 0.0], pattern=pattern), (leaf,), name="sparse_custom_primal")
+  rule = sc.Function.build(
     lambda x, dx: 3 * x * dx,
     (
       leaf,
-      leaf.relabel("d"),
+      Annotated[sc.AnyTensor, TensorType(pattern.shape, pattern=pattern), "dx", sc.CSR],
     ),
     name="sparse_custom_rule",
   )
@@ -186,8 +187,10 @@ def test_empty_sparse_mapped_windows_keep_outer_gradient_and_hessian_shapes():
   import scaly as sc
 
   pattern = CanonicalPattern((2, 3), (), ())
-  stage = sc.Function.from_trees(lambda x: x.sin(), (sc.arg("x", TensorType(pattern.shape, pattern=pattern)),), name="empty_sparse_stage")
-  loss = sc.Function.from_trees(lambda raw: sc.vmap(stage, 2)(sc.window(raw, 0, 3)).sum(), (sc.arg("raw", 6),), name="empty_sparse_window_loss")
+  stage = sc.Function.build(lambda x: x.sin(), (Annotated[sc.AnyTensor, TensorType(pattern.shape, pattern=pattern), "x"],), name="empty_sparse_stage")
+  loss = sc.Function.build(
+    lambda raw: sc.vmap(stage, 2)(sc.window(raw, 0, 3)).sum(), (Annotated[sc.Expr[np.ndarray], 6, "raw"],), name="empty_sparse_window_loss"
+  )
   data = np.arange(6.0)
   grad = sc.gradient(loss)(data)
   assert grad.shape == data.shape
@@ -213,13 +216,14 @@ def test_sparse_tangent_broadcast_preserves_seeds_and_shared_pattern_batches():
 def test_declared_layout_window_jacobian_keeps_local_coloring(monkeypatch, batch, length, stride, empty):
   pattern = CanonicalPattern((3, 4), (), ()) if empty else CanonicalPattern((3, 4), (0, 0, 1, 2, 2), (0, 3, 1, 0, 2))
   order = sc.SparsityPattern(pattern.shape, (2, 0, 2, 0, 1), (2, 0, 0, 3, 1)) if not empty else sc.SparsityPattern(pattern.shape, (), ())
-  leaf = sc.arg("x", TensorType((*batch, *pattern.shape), pattern=pattern), layout=order)
+  weights = np.arange(1.0, 13.0).reshape(pattern.shape)
+  leaf = Annotated[sc.AnyTensor, TensorType((*batch, *pattern.shape), pattern=pattern), "x", sc.Layout(order)]
+  stage = sc.Function.build(lambda x: (sc.to_dense(x.sin()) * weights).sum(), (leaf,), name="layout_window_stage")
+  leaf = stage.instantiate().input_spec
   declared = leaf.layouts[0]
   assert isinstance(declared, SparseLayout)
   if pattern.nnz:
     assert not np.array_equal(declared.permutation, declared.inverse_permutation)
-  weights = np.arange(1.0, 13.0).reshape(pattern.shape)
-  stage = sc.Function.from_trees(lambda x: (sc.to_dense(x.sin()) * weights).sum(), (leaf,), name="layout_window_stage")
   width = leaf.types[0].storage_size
   size = 1 + max(0, length - 1) * stride + width
   raw = sc.sym("layout_window_raw", size)
@@ -244,11 +248,11 @@ def test_declared_layout_window_jacobian_keeps_local_coloring(monkeypatch, batch
 
 
 def test_gathered_mapped_columns_accumulate_within_and_across_formals(monkeypatch):
-  stage = sc.Function.from_trees(
+  stage = sc.Function.build(
     lambda x, y: sc.stack([x.sin().sum() + y.sin().sum(), x[0] * y[1] + x[2] * y[0]]),
     (
-      sc.arg("x", 3),
-      sc.arg("y", 3),
+      Annotated[sc.Vector3d, "x"],
+      Annotated[sc.Vector3d, "y"],
     ),
     name="gathered_columns_stage",
   )
@@ -270,11 +274,11 @@ def test_gathered_mapped_columns_accumulate_within_and_across_formals(monkeypatc
 
 
 def test_repeated_gather_count_does_not_imply_full_jacobian_coverage():
-  stage = sc.Function.from_trees(
+  stage = sc.Function.build(
     lambda x, y: x.sin().sum() + 3 * y.sum(),
     (
-      sc.arg("x", 2),
-      sc.arg("y", 1),
+      Annotated[sc.Vector2d, "x"],
+      Annotated[sc.Vector1d, "y"],
     ),
     name="gathered_cover_stage",
   )

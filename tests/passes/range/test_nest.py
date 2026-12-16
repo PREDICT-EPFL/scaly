@@ -3,6 +3,7 @@ loop merging under loaded bounds."""
 
 from __future__ import annotations
 
+from typing import Annotated
 from collections.abc import Callable
 
 import numpy as np
@@ -25,7 +26,12 @@ def _compiled(name: str, shapes: tuple[tuple[int, ...], ...], body: Callable[...
   def fn_body(inputs):
     return body(*inputs)
 
-  fn = sc.Function.from_trees(fn_body, (sc.group(*(sc.arg(f"x{k}", s) for k, s in enumerate(shapes))),), outputs=sc.arg("y"), name=name)
+  fn = sc.Function.build(
+    fn_body,
+    (sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], s, f"x{k}"] for k, s in enumerate(shapes))),),
+    outputs=Annotated[sc.AnyTensor, "y"],
+    name=name,
+  )
 
   return fn
 

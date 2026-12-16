@@ -7,6 +7,7 @@ only read, ``solver.params_fields``, and the cost scaling ``c``, which ``update`
 
 from __future__ import annotations
 
+from typing import Annotated
 import dataclasses
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -134,9 +135,9 @@ def build_solver(
     traced.setdefault("problem", objects.problem)
     return traced["state"].pack(values)
 
-  sc.Function.from_trees(setup_body, (raw.tree(),), None, f"{name}_setup")
+  sc.Function.build(setup_body, (raw.annotation(),), None, f"{name}_setup")
   state, template = traced["state"], traced["problem"]
-  setup = sc.Function.from_trees(setup_body, (raw.tree(),), state.tree(), f"{name}_setup")
+  setup = sc.Function.build(setup_body, (raw.annotation(),), state.annotation(), f"{name}_setup")
 
   solution = Layout(SOLUTION_FIELDS, tuple(vector(size) for size in _solution_sizes(template)), "result_")
   info = Layout(INFO_FIELDS, tuple(sc.TensorType((), I32 if f in _INTEGER_INFO else F64) for f in INFO_FIELDS), "info_")
@@ -160,11 +161,17 @@ def build_solver(
     error = sc.where(kept, const_int(int(sc.ScalySolveStatus.OK)), const_int(int(sc.ScalySolveStatus.ERROR)))
     return error, updated.pack(get_fields(objects, _state_fields(objects.problem, objects.kkt)))
 
-  solve = sc.Function.from_trees(
-    solve_body, (state.tree(),), sc.group(sc.arg("status", sc.TensorType((), I32)), solution.tree(), info.tree()), f"{name}_solve"
+  solve = sc.Function.build(
+    solve_body,
+    (state.annotation(),),
+    sc.Tup.of(Annotated[sc.DenseTensor, sc.TensorType((), I32), "status"], solution.annotation(), info.annotation()),
+    f"{name}_solve",
   )
-  update = sc.Function.from_trees(
-    update_body, (state.tree(), raw_update.tree()), sc.group(sc.arg("error", sc.TensorType((), I32)), updated.tree()), f"{name}_update"
+  update = sc.Function.build(
+    update_body,
+    (state.annotation(), raw_update.annotation()),
+    sc.Tup.of(Annotated[sc.DenseTensor, sc.TensorType((), I32), "error"], updated.annotation()),
+    f"{name}_update",
   )
   return Solver(setup, solve, update, inputs, update_inputs, types)
 

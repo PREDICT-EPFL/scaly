@@ -31,14 +31,14 @@ def test_mpc_weighted_normal_equations_and_gram_derivatives(layout):
   @sc.function(f"mpc_normal_{layout}")
   def normal(
     v: Annotated[sc.VectorXd, pg.nnz], w: Annotated[sc.VectorXd, n * nx]
-  ) -> Annotated[sc.AnyTensor, sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=order)]:
+  ) -> Annotated[sc.AnyTensor, sc.TensorType(pc.shape, pattern=pc), "c", sc.Layout(order)]:
     g = sc.pack(v, pg)
     return g.T @ sc.pack(w, pw) @ g
 
   @sc.function(f"mpc_gram_{layout}")
   def gram(
     v: Annotated[sc.VectorXd, pg.nnz],
-  ) -> Annotated[sc.AnyTensor, sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=order)]:
+  ) -> Annotated[sc.AnyTensor, sc.TensorType(pc.shape, pattern=pc), "c", sc.Layout(order)]:
     a = sc.pack(v, pg)
     return a.T @ a
 

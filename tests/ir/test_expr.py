@@ -177,7 +177,7 @@ def test_axis_gather_and_scatter_match_numpy(axis, runtime) -> None:
     inputs: sc.Tup[
       Annotated[sc.DenseTensor, sc.TensorType(shape), "x"],
       Annotated[sc.DenseTensor, sc.TensorType(ids.shape), "idx"],
-      Annotated[sc.AnyTensor, sc.arg("v", result_shape)],
+      Annotated[sc.Expr[np.ndarray], result_shape, "v"],
     ],
   ) -> sc.Tup[Annotated[sc.AnyTensor, "g"], Annotated[sc.AnyTensor, "s"]]:
     x, idx, v = inputs
@@ -213,13 +213,13 @@ def test_index_builders_match_numpy() -> None:
       sc.segment_max(updates[0], ids, 4),
     )
 
-  indexed = sc.Function.from_trees(
+  indexed = sc.Function.build(
     indexed_body,
     (
-      sc.arg("x", (2, 4)),
-      sc.arg("start"),
+      Annotated[sc.Expr[np.ndarray], (2, 4), "x"],
+      Annotated[sc.Expr[np.ndarray], "start"],
     ),
-    outputs=sc.group(*(sc.arg(name) for name in ("take", "slice", "add", "set", "sum", "max"))),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, name] for name in ("take", "slice", "add", "set", "sum", "max"))),
     name="indexed",
   )
 
@@ -634,10 +634,10 @@ def test_numpy_extrema_and_ravel_names() -> None:
         x.T.ravel(),
       )
 
-    f = sc.Function.from_trees(
+    f = sc.Function.build(
       f_body,
-      (sc.arg("x", data.shape),),
-      outputs=sc.group(*(sc.arg(name) for name in ("max", "min", "method_max", "method_min", "flat", "method_flat"))),
+      (Annotated[sc.Expr[np.ndarray], data.shape, "x"],),
+      outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, name] for name in ("max", "min", "method_max", "method_min", "flat", "method_flat"))),
       name="f",
     )
 

@@ -157,7 +157,7 @@ def _rk4_bicycle_eq_vmap(horizon: int) -> sc.Function:
 
   @sc.function("rk4_bicycle_initial")
   def eq_initial(
-    inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("z", RK4_NZ)], Annotated[sc.AnyTensor, sc.arg("p", RK4_NX)]],
+    inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], RK4_NZ, "z"], Annotated[sc.Expr[np.ndarray], RK4_NX, "p"]],
   ) -> Annotated[sc.AnyTensor, "eq"]:
     z, p = inputs
     return z[:RK4_NX] - p[:RK4_NX]
@@ -165,9 +165,9 @@ def _rk4_bicycle_eq_vmap(horizon: int) -> sc.Function:
   @sc.function("rk4_bicycle_interstage")
   def eq_interstage(
     inputs: sc.Tup[
-      Annotated[sc.AnyTensor, sc.arg("z", RK4_NZ)],
-      Annotated[sc.AnyTensor, sc.arg("znext", RK4_NZ)],
-      Annotated[sc.AnyTensor, sc.arg("params", RK4_N_PARAMS)],
+      Annotated[sc.Expr[np.ndarray], RK4_NZ, "z"],
+      Annotated[sc.Expr[np.ndarray], RK4_NZ, "znext"],
+      Annotated[sc.Expr[np.ndarray], RK4_N_PARAMS, "params"],
     ],
   ) -> Annotated[sc.AnyTensor, "eq"]:
     z, znext, params = inputs

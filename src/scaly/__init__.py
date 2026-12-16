@@ -70,9 +70,15 @@ from .ir.expr import (
   ravel,
   where,
 )
-from .function import Function, group, arg, factory
+from .function import Function, factory
 from .function.annotated import (
   Dual,
+  Layout,
+  ColumnMajor,
+  RowMajor,
+  CSR,
+  CSC,
+  struct,
   Tup,
   tup,
   Scalar32,
@@ -101,7 +107,7 @@ from .function.annotated import (
   DenseTensor,
   Parameter,
 )
-from .function.tree import NumericalArray
+from .function.spec import NumericalArray
 from . import linalg
 from .function.extern import CLibrary, extern
 from .ir.match import Pattern, PatternMatcher, rewrite
@@ -150,9 +156,13 @@ __all__ = [
   "OP_INFO",
   "Expr",
   "Function",
-  "group",
-  "arg",
   "Dual",
+  "Layout",
+  "ColumnMajor",
+  "RowMajor",
+  "CSR",
+  "CSC",
+  "struct",
   "Tup",
   "tup",
   "NumericalArray",

@@ -1,18 +1,54 @@
-"""Annotated function signatures: ``Tup``, ``tup`` and the reader that turns annotations into trees."""
+"""Read tensor, tuple and record annotations into function specs."""
 
 from __future__ import annotations
 
 import inspect
+import sys
+from types import FrameType
 from collections.abc import Callable
-from dataclasses import replace
-from typing import TYPE_CHECKING, Annotated, Any, Mapping, Protocol, TypeAliasType, cast, get_args, get_origin, get_type_hints, overload
+from dataclasses import dataclass, fields, replace
+from typing import (
+  TYPE_CHECKING,
+  Annotated,
+  Any,
+  Mapping,
+  Protocol,
+  TypeAliasType,
+  cast,
+  dataclass_transform,
+  get_args,
+  get_origin,
+  get_type_hints,
+  overload,
+)
 
 import numpy as np
 
 from ..ir.expr import Expr, Inv
-from ..ir.layout import SparseLayout
+from ..ir.layout import Layout as BufferLayout
 from ..ir.types import TensorType, as_shape, dtypes
-from .tree import NumericalArray, Tree, _G, _Hole, _Leaf, _pattern_hole, arg, parameter_list
+from .spec import _Struct, NumericalArray, _Spec, _Tuple, _Hole, _Leaf, _pattern_hole
+
+if TYPE_CHECKING:
+  from typing_extensions import TypeForm
+
+
+@dataclass(frozen=True, slots=True)
+class Layout:
+  """Set the buffer order of an annotated tensor, including an explicit sparse coordinate order."""
+
+  order: BufferLayout
+
+
+ColumnMajor = Layout("column-major")
+"""Store each dense matrix by column."""
+RowMajor = Layout("row-major")
+"""Store each dense matrix by row."""
+CSR = Layout("csr")
+"""Store sparse entries by row."""
+CSC = Layout("csc")
+"""Store sparse entries by column."""
+
 
 type Scalar32 = Annotated[Expr[np.ndarray], TensorType((), dtypes.float32)]
 """A float32 scalar."""
@@ -85,19 +121,14 @@ class HasNum[N](Protocol):
   def __num__(self) -> Inv[N]: ...
 
 
-class Dual[S, N](Protocol):
-  """A declaration read two ways: ``S`` in a symbolic call and ``N`` in a numerical one."""
-
-  @property
-  def __sym__(self) -> Inv[S]: ...
-  @property
-  def __num__(self) -> Inv[N]: ...
+class Dual[S, N](HasSym[S], HasNum[N], Protocol):
+  """The symbolic and numerical interpretations of a declaration."""
 
 
 if TYPE_CHECKING:
 
   class _Invalid:
-    """What a tuple of more than eight items, or of an item without two interpretations, projects to."""
+    """The projection of an unsupported tuple declaration."""
 
   # One case per width: the projection of a tuple is the tuple of its items' projections.
   # fmt: off
@@ -150,12 +181,49 @@ if TYPE_CHECKING:
 
 
 class Tup[*Ts](tuple[*Ts]):
-  """A tuple in a ``@function`` annotation: a group of its items.
+  """A tuple of one to eight declarations in a function signature.
 
   Callers pass and receive plain tuples. A body returns one with ``tup``.
   A single output leaf defaults to the function name, even inside a tuple.
   Multiple leaves default to ``out0``, ``out1`` and so on in flat order.
   """
+
+  # fmt: off
+  @staticmethod
+  @overload
+  def of[A](a: TypeForm[A], /) -> TypeForm[Tup[A]]: ...
+  @staticmethod
+  @overload
+  def of[A, B](a: TypeForm[A], b: TypeForm[B], /) -> TypeForm[Tup[A, B]]: ...
+  @staticmethod
+  @overload
+  def of[A, B, C](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], /) -> TypeForm[Tup[A, B, C]]: ...
+  @staticmethod
+  @overload
+  def of[A, B, C, D](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], /) -> TypeForm[Tup[A, B, C, D]]: ...
+  @staticmethod
+  @overload
+  def of[A, B, C, D, E](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], /) -> TypeForm[Tup[A, B, C, D, E]]: ...
+  @staticmethod
+  @overload
+  def of[A, B, C, D, E, F](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], /) -> TypeForm[Tup[A, B, C, D, E, F]]: ...
+  @staticmethod
+  @overload
+  def of[A, B, C, D, E, F, G](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], g: TypeForm[G], /) -> TypeForm[Tup[A, B, C, D, E, F, G]]: ...
+  @staticmethod
+  @overload
+  def of[A, B, C, D, E, F, G, H](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], g: TypeForm[G], h: TypeForm[H], /) -> TypeForm[Tup[A, B, C, D, E, F, G, H]]: ...
+  @staticmethod
+  @overload
+  def of[S, N](*items: TypeForm[Dual[S, N]]) -> TypeForm[Dual[tuple[S, ...], tuple[N, ...]]]: ...
+  @staticmethod
+  @overload
+  def of(*items: TypeForm[Dual[Any, Any]]) -> TypeForm[Dual[tuple[Any, ...], tuple[Any, ...]]]: ...
+  # fmt: on
+  @staticmethod
+  def of(*items: Any) -> Any:
+    """Construct a tuple annotation from a runtime sequence of declarations."""
+    return cast(Any, Tup)[items]
 
   if TYPE_CHECKING:
     __sym__ = _TupSym()
@@ -166,29 +234,26 @@ if TYPE_CHECKING:
 
   class _AppendSym:
     @overload
-    def __get__[*Ss, S](self, inst: Append[Tree[tuple[*Ss], Any], HasSym[S]], owner: Any = None) -> Inv[tuple[*Ss, S]]: ...
+    def __get__[*Ss, S](self, inst: Append[tuple[*Ss], Any, HasSym[S]], owner: Any = None) -> Inv[tuple[*Ss, S]]: ...
     @overload
     def __get__(self, inst: object, owner: Any = None) -> _Invalid: ...
     def __get__(self, inst: Any, owner: Any = None) -> Any: ...
 
   class _AppendNum:
     @overload
-    def __get__[*Ns, N](self, inst: Append[Tree[Any, tuple[*Ns]], HasNum[N]], owner: Any = None) -> Inv[tuple[*Ns, N]]: ...
+    def __get__[*Ns, N](self, inst: Append[Any, tuple[*Ns], HasNum[N]], owner: Any = None) -> Inv[tuple[*Ns, N]]: ...
     @overload
     def __get__(self, inst: object, owner: Any = None) -> _Invalid: ...
     def __get__(self, inst: Any, owner: Any = None) -> Any: ...
 
 
-class Append[Parameters, Last]:
-  """The parameters of a ``Tree`` parameter list followed by one more, as a seeded derivative takes them.
-
-  It exists for the checker only: ty cannot unpack a parameter list it reads through ``Dual``, but
-  it can unpack the ``Tree`` a transform projects that list to.
-  """
+class Append[Symbolic, Numerical, Last]:
+  """Add a seed or multiplier to both argument lists of a derivative."""
 
   if TYPE_CHECKING:
 
-    def _parameters(self) -> Parameters: ...
+    def _symbolic(self) -> Symbolic: ...
+    def _numerical(self) -> Numerical: ...
     def _last(self) -> Last: ...
 
     __sym__ = _AppendSym()
@@ -221,7 +286,7 @@ def _is_dense(storage: Any) -> bool:
   raise TypeError(f"Expr storage must be np.ndarray or NumericalArray, got {storage!r}")
 
 
-def _leaf(annotation: Any, name: str, what: str, output: bool) -> Tree[Any, Any]:
+def _leaf(annotation: Any, name: str, what: str, output: bool) -> _Spec:
   metadata: tuple[Any, ...] = ()
   seen: set[TypeAliasType] = set()
   while get_origin(annotation) is Annotated:
@@ -236,7 +301,7 @@ def _leaf(annotation: Any, name: str, what: str, output: bool) -> Tree[Any, Any]
   dense = _is_dense(storage)
   shape: Any = None
   template: _Hole | None = None
-  declared: Tree[Any, Any] | None = None
+  layout: Layout | None = None
   label = None
   parameter = False
   for item in metadata:
@@ -244,12 +309,10 @@ def _leaf(annotation: Any, name: str, what: str, output: bool) -> Tree[Any, Any]
       if output:
         raise TypeError(f"{what}: Parameter applies only to inputs")
       parameter = True
-    elif isinstance(item, _Leaf):
-      if any(part is Parameter for part in metadata):
-        raise TypeError(f"{what}: cannot combine Parameter with sc.arg for {name!r}. Set diff=False on its TensorType")
-      if len(metadata) != 1 and not (len(metadata) == 2 and template is not None and template.dtype_hole):
-        raise TypeError(f"{what}: an sc.arg leaf already declares the name and shape of {name!r}")
-      declared = item
+    elif isinstance(item, Layout):
+      if layout is not None:
+        raise TypeError(f"{what}: multiple layouts for {name!r}")
+      layout = item
     elif isinstance(item, str):
       if label is not None:
         raise TypeError(f"{what}: multiple names for {name!r}")
@@ -261,52 +324,91 @@ def _leaf(annotation: Any, name: str, what: str, output: bool) -> Tree[Any, Any]
         raise TypeError(f"{what}: multiple shapes for {name!r}")
       shape = item
     else:
-      raise TypeError(f"{what}: {name!r} has unsupported metadata {item!r}; use a shape, a TensorType, a name or an sc.arg leaf")
+      raise TypeError(f"{what}: {name!r} has unsupported metadata {item!r}; use a shape, a TensorType, a name or a Layout")
   if label is not None:
     name = label
-  if declared is not None:
-    leaf = declared
-  elif template is not None and not isinstance(shape, TensorType):
-    if shape is None:
-      leaf = _Leaf(name, template)
-    else:
-      dims = as_shape(shape)
-      template.check_rank(name, dims)
-      leaf = _Leaf(name, TensorType(dims, template.dtype), dtype=... if template.dtype_hole else None, pattern=... if template.pattern_hole else None)
-  elif template is not None and not template.dtype_hole:
-    raise TypeError(f"{what}: {name!r} already fixes its dtype, supply only a shape")
-  elif dense:
-    leaf = arg(name, shape)
+  order = layout.order if layout else None
+  if isinstance(shape, TensorType):
+    if template is not None and not template.dtype_hole:
+      raise TypeError(f"{what}: {name!r} already fixes its dtype, supply only a shape")
+    decl = shape
+    if not dense and template is None and shape.pattern is None:
+      decl = _Hole(shape.shape, shape.dtype, shape.diff, pattern_hole=True)
+  elif shape is None:
+    decl = template
+    if decl is None and (output or not dense):
+      decl = _Hole(shape_hole=True, dtype_hole=dense, pattern_hole=not dense)
   else:
-    pattern = isinstance(shape, TensorType) and shape.pattern is not None
-    leaf = arg(name, shape) if pattern else arg(name, shape, pattern=...)
-  if dense and output and leaf.decls[0] is None:
-    # A shapeless output tree would otherwise accept sparse storage too.
-    return _Leaf(leaf.names[0], _Hole(shape_hole=True, dtype_hole=True), layout=leaf._layout_decls[0])
-  if dense and (_pattern_hole(leaf.decls[0]) or isinstance(leaf.layouts[0], SparseLayout)):
+    dims = as_shape(shape)
+    if template is not None:
+      template.check_rank(name, dims)
+    if template is not None and template.dtype_hole:
+      decl = replace(template, shape=dims, shape_hole=False)
+    elif not dense:
+      decl = _Hole(dims, pattern_hole=True)
+    else:
+      decl = TensorType(dims, template.dtype) if template is not None else TensorType(dims)
+  if dense and decl is not None and (decl.pattern is not None or _pattern_hole(decl)):
     raise TypeError(f"{what}: {name!r} is sparse; annotate it Expr[NumericalArray]")
   if parameter:
-    return _Leaf(name, replace(leaf.decls[0] or _Hole(shape_hole=True), diff=False))
-  return leaf
+    decl = replace(decl or _Hole(shape_hole=True), diff=False)
+  return _Leaf(name, decl, layout=order)
 
 
-def _tree(annotation: Any, name: str, what: str, *, output: bool = False, offset: int = 0) -> Tree[Any, Any]:
+@dataclass_transform(frozen_default=True)
+def struct[T](cls: type[T], /) -> type[T]:
+  """Declare a frozen record of fixed dense tensors or other records."""
+  if cls.__bases__ != (object,) or cls.__type_params__:
+    raise TypeError(f"{cls.__name__}: records do not support inheritance or type parameters")
+  record = dataclass(frozen=True)(
+    type(cls.__name__, (cls, _Struct), {"__module__": cls.__module__, "__qualname__": cls.__qualname__, "__annotations__": cls.__annotations__})
+  )
+  hints = get_type_hints(cls, localns=dict(sys._getframe(1).f_locals), include_extras=True)
+  parts = []
+  for field in fields(record):
+    name = field.name
+    hint = _unalias(hints[name])
+    if isinstance(hint, type) and issubclass(hint, _Struct):
+      part = hint._scaly_spec.relabel(name + "_")
+    else:
+      part = _leaf(hint, name, cls.__name__, False)
+      if part.has_holes or part.names != (name,) or part.types[0].pattern is not None:
+        raise TypeError(f"{cls.__name__}.{name} needs a fixed dense tensor without a name override")
+    parts.append(part)
+  if not parts:
+    raise TypeError(f"{cls.__name__}: a record needs at least one field")
+  record._scaly_spec = _Tuple(tuple(parts), record=record)
+  return cast(type[T], record)
+
+
+def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, offset: int = 0) -> _Spec:
   annotation = _unalias(annotation)
-  if get_origin(annotation) is Tup or annotation is Tup:
+  origin = get_origin(annotation)
+  if isinstance(annotation, type) and issubclass(annotation, _Struct):
+    return annotation._scaly_spec.relabel(name + "_")
+  if origin is Tup or annotation is Tup:
     items = get_args(annotation)
     if not items:
       raise TypeError(f"{what}: {name!r} is an empty Tup")
+    if len(items) > 8:
+      raise TypeError(f"Tup takes 1 to 8 items, got {len(items)}; nest for more")
     parts = []
     for i, item in enumerate(items):
       child = (name if len(items) == 1 else f"out{offset}") if output else f"{name}_{i}"
-      part = _tree(item, child, what, output=output, offset=offset)
+      part = _read_spec(item, child, what, output=output, offset=offset)
       parts.append(part)
       offset += part.size
-    return _G(tuple(parts))
+    return _Tuple(tuple(parts))
   return _leaf(annotation, name, what, output)
 
 
-def signature(fn: Callable[..., Any], name: str, localns: Mapping[str, Any]) -> tuple[tuple[Tree[Any, Any], ...], Any] | None:
+def annotation_scope(frame: FrameType) -> Callable[[Callable[..., Any]], Mapping[str, Any]]:
+  """Supply local aliases only for bodies defined in the decorating module."""
+  module, localns = frame.f_globals, frame.f_locals
+  return lambda fn: localns if getattr(fn, "__globals__", None) is module else {}
+
+
+def signature(fn: Callable[..., Any], name: str, localns: Mapping[str, Any]) -> tuple[tuple[_Spec, ...], Any] | None:
   """Read positional inputs, leaving the return annotation to the respective decorator."""
   parameters = inspect.signature(fn).parameters
   try:
@@ -317,20 +419,20 @@ def signature(fn: Callable[..., Any], name: str, localns: Mapping[str, Any]) -> 
     return None
   if len(parameters) > 8:
     raise TypeError(f"{name}: annotated functions take at most 8 parameters; nest more in Tup")
-  trees = []
+  specs = []
   for parameter in parameters.values():
     if parameter.kind not in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD) or parameter.default is not parameter.empty:
       raise TypeError(f"{name}: parameter {parameter.name!r} must be positional and have no default")
     if parameter.name not in hints:
       raise TypeError(f"{name}: parameter {parameter.name!r} needs an annotation")
-    trees.append(_tree(hints[parameter.name], parameter.name, name))
-  return tuple(trees), hints.get("return")
+    specs.append(_read_spec(hints[parameter.name], parameter.name, name))
+  return tuple(specs), hints.get("return")
 
 
-def declarations(fn: Callable[..., Any], name: str, localns: Mapping[str, Any]) -> tuple[Tree[Any, Any], Tree[Any, Any] | None] | None:
-  """Build the function trees. A missing return annotation leaves outputs to tracing."""
+def declarations(fn: Callable[..., Any], name: str, localns: Mapping[str, Any]) -> tuple[_Spec, _Spec | None] | None:
+  """Build the function specs. A missing return annotation leaves outputs to tracing."""
   declared = signature(fn, name, localns)
   if declared is None:
     return None
   inputs, result = declared
-  return parameter_list(inputs), None if result is None else _tree(result, name, name, output=True)
+  return _Tuple(inputs), None if result is None else _read_spec(result, name, name, output=True)
