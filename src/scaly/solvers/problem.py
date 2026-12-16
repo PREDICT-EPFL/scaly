@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, cast, overload
+from typing import TYPE_CHECKING, Any, Protocol, cast, overload
 
 import numpy as np
 
 from ..ad.sparse import Triangle, _Compact, _sparse_hessian, _sparse_jacobian, sparse_hessian
+from ..function.annotated import Dual, signature
 from ..function.api import gradient
 from ..function.concrete import ConcreteFunction
 from ..function.model import as_concrete
@@ -83,17 +85,37 @@ class ProblemSpec[SymbolicVars]:
 
 
 @dataclass(frozen=True)
-class Problem[SymbolicVars, NumericalVars, SymbolicParams, NumericalParams]:
+class Problem[V: Dual[Any, Any], P: Dual[Any, Any]]:
   """A traced backend-free problem and its declared variable and parameter trees."""
 
   name: str
-  spec: ProblemSpec[SymbolicVars]
-  vars: Tree[SymbolicVars, NumericalVars]
-  params: Tree[SymbolicParams, NumericalParams]
+  _spec: ProblemSpec[Any]
+  _vars: Tree[Any, Any]
+  _params: Tree[Any, Any]
   _var_symbols: tuple[Expr, ...] = field(repr=False)
   _param_symbols: tuple[Expr, ...] = field(repr=False)
   stage_layout: StageLayout | None = None
   stage_functions: StageFunctions | None = None
+
+  if TYPE_CHECKING:
+
+    def _variables(self) -> V: ...
+    def _parameters(self) -> P: ...
+
+  @property
+  def spec[S, N](self: Problem[Dual[S, N], Any]) -> ProblemSpec[S]:
+    """The traced objective and constraints with bounds shaped like the decision variables."""
+    return self._spec
+
+  @property
+  def vars[S, N](self: Problem[Dual[S, N], Any]) -> Tree[S, N]:
+    """Decision variables in the order declared by the first argument."""
+    return self._vars
+
+  @property
+  def params[S, N](self: Problem[Any, Dual[S, N]]) -> Tree[S, N]:
+    """Declared parameters, or free inputs captured by a one-argument body."""
+    return self._params
 
   def __post_init__(self) -> None:
     if self.stage_functions is None:
@@ -157,7 +179,7 @@ class _NlpForm:
   Each part is derived when first read, so a QP never builds the Lagrangian Hessian.
   """
 
-  problem: Problem[Any, Any, Any, Any]
+  problem: Problem[Any, Any]
   _hessians: dict[Triangle, ConcreteFunction] = field(init=False, default_factory=dict)
 
   @cached_property
@@ -374,54 +396,75 @@ def _substitute_spec[SV](spec: ProblemSpec[SV], vars: Tree[SV, Any], replacement
   )
 
 
-@overload
-def problem[SV, NV, SP, NP](
-  *, vars: Tree[SV, NV], params: Tree[SP, NP], name: str | None = None
-) -> Callable[[Callable[[SV, SP], ProblemSpec[SV]]], Problem[SV, NV, SP, NP]]: ...
+class _NamedProblem(Protocol):
+  @overload
+  def __call__[V: Dual[Any, Any], P: Dual[Any, Any]](self, fn: Callable[[V, P], ProblemSpec[Any]], /) -> Problem[V, P]: ...
+  @overload
+  def __call__[V: Dual[Any, Any]](self, fn: Callable[[V], ProblemSpec[Any]], /) -> Problem[V, Any]: ...
 
 
 @overload
-def problem[SV, NV](
-  *, vars: Tree[SV, NV], params: None = None, name: str | None = None
-) -> Callable[[Callable[[SV], ProblemSpec[SV]]], Problem[SV, NV, Any, Any]]: ...
+def problem[V: Dual[Any, Any], P: Dual[Any, Any]](fn: Callable[[V, P], ProblemSpec[Any]], /) -> Problem[V, P]: ...
+@overload
+def problem[V: Dual[Any, Any]](fn: Callable[[V], ProblemSpec[Any]], /) -> Problem[V, Any]: ...
+@overload
+def problem(label: str, /) -> _NamedProblem: ...
+def problem(body: Callable[..., ProblemSpec[Any]] | str, /) -> Any:
+  """Trace a problem from its annotated decision variables and optional parameters.
+
+  Each argument can be a tensor or a nested Tup with fully specified leaves.
+  With one argument, free symbolic inputs become parameters in discovery order.
+  Use ``@problem("name")`` to override the function name.
+  """
+  localns = sys._getframe(1).f_locals
+  if isinstance(body, str):
+    return lambda fn: _declared_problem(fn, body, localns)
+  return _declared_problem(body, getattr(body, "__name__", "problem"), localns)
 
 
-def problem(
-  *, vars: Tree[Any, Any], params: Tree[Any, Any] | None = None, name: str | None = None
-) -> Callable[[Callable[..., ProblemSpec[Any]]], Problem[Any, Any, Any, Any]]:
-  """Trace a backend-free problem over declared variables and parameters."""
+def _declared_problem(fn: Callable[..., ProblemSpec[Any]], name: str, localns: Mapping[str, Any]) -> Problem[Any, Any]:
+  declared = signature(fn, name, localns)
+  if declared is None or len(declared[0]) not in (1, 2):
+    raise TypeError(f"{name}: annotate one decision argument and optionally one parameter argument")
+  inputs, _ = declared
+  for tree in inputs:
+    if tree.has_holes:
+      raise TypeError(f"{name}: problem variables and parameters require concrete shapes, dtypes and storage patterns, got holes in {tree.names}")
+  for leaf, tensor in zip(inputs[0].names, inputs[0].types, strict=True):
+    if not tensor.diff:
+      raise TypeError(f"{name}: decision variable {leaf!r} must be differentiable. Move parameters to the second argument")
+  return _trace_problem(fn, inputs[0], inputs[1] if len(inputs) == 2 else None, name)
 
-  def decorate(fn: Callable[..., ProblemSpec[Any]]) -> Problem[Any, Any, Any, Any]:
-    problem_name = name or getattr(fn, "__name__", "problem")
-    symbolic_vars = vars.symbols(diff=True)
-    var_exprs = vars.flatten_symbolic(symbolic_vars, f"{problem_name} variables")
-    resolved_vars = vars.with_types(tuple(expr.type for expr in var_exprs))
 
-    if params is not None:
-      symbolic_params = params.symbols(diff=False)
-      param_exprs = params.flatten_symbolic(symbolic_params, f"{problem_name} parameters")
-      resolved_params = params.with_types(tuple(expr.type for expr in param_exprs))
-      with recording_prints() as prints:
-        spec = _normalize_spec(fn(symbolic_vars, symbolic_params), vars)
-      check_prints_reach(prints, _spec_exprs(spec, vars), f"problem {problem_name!r}")
-      declared = {expr.id for expr in (*var_exprs, *param_exprs)}
-      undeclared = [expr.name or f"%{expr.id}" for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in declared]
-      if undeclared:
-        raise ValueError(f"problem {problem_name!r} has undeclared symbolic inputs: {undeclared}")
-      return Problem(problem_name, spec, resolved_vars, resolved_params, var_exprs, param_exprs)
+def _trace_problem(fn: Callable[..., ProblemSpec[Any]], vars: Tree[Any, Any], params: Tree[Any, Any] | None, name: str | None) -> Problem[Any, Any]:
+  problem_name = name or getattr(fn, "__name__", "problem")
+  symbolic_vars = vars.symbols(diff=True)
+  var_exprs = vars.flatten_symbolic(symbolic_vars, f"{problem_name} variables")
+  resolved_vars = vars.with_types(tuple(expr.type for expr in var_exprs))
 
+  if params is not None:
+    symbolic_params = params.symbols(diff=False)
+    param_exprs = params.flatten_symbolic(symbolic_params, f"{problem_name} parameters")
+    resolved_params = params.with_types(tuple(expr.type for expr in param_exprs))
     with recording_prints() as prints:
-      spec = _normalize_spec(fn(symbolic_vars), vars)
+      spec = _normalize_spec(fn(symbolic_vars, symbolic_params), vars)
     check_prints_reach(prints, _spec_exprs(spec, vars), f"problem {problem_name!r}")
-    free = tuple(expr for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in {var.id for var in var_exprs})
-    if any(expr.name is None for expr in free):
-      raise ValueError(f"problem {problem_name!r} has unnamed inferred parameters")
-    inferred_params = flat_tree(
-      cast(tuple[str, ...], tuple(expr.name for expr in free)),
-      tuple(TensorType(expr.shape, expr.type.dtype, diff=False) for expr in free),
-    )
-    param_exprs = inferred_params.flatten_symbolic(inferred_params.symbols(diff=False), f"{problem_name} parameters")
-    replacements = dict(zip(free, param_exprs, strict=True))
-    return Problem(problem_name, _substitute_spec(spec, vars, replacements), resolved_vars, inferred_params, var_exprs, param_exprs)
+    declared = {expr.id for expr in (*var_exprs, *param_exprs)}
+    undeclared = [expr.name or f"%{expr.id}" for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in declared]
+    if undeclared:
+      raise ValueError(f"problem {problem_name!r} has undeclared symbolic inputs: {undeclared}")
+    return Problem(problem_name, spec, resolved_vars, resolved_params, var_exprs, param_exprs)
 
-  return decorate
+  with recording_prints() as prints:
+    spec = _normalize_spec(fn(symbolic_vars), vars)
+  check_prints_reach(prints, _spec_exprs(spec, vars), f"problem {problem_name!r}")
+  free = tuple(expr for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in {var.id for var in var_exprs})
+  if any(expr.name is None for expr in free):
+    raise ValueError(f"problem {problem_name!r} has unnamed inferred parameters")
+  inferred_params = flat_tree(
+    cast(tuple[str, ...], tuple(expr.name for expr in free)),
+    tuple(TensorType(expr.shape, expr.type.dtype, diff=False) for expr in free),
+  )
+  param_exprs = inferred_params.flatten_symbolic(inferred_params.symbols(diff=False), f"{problem_name} parameters")
+  replacements = dict(zip(free, param_exprs, strict=True))
+  return Problem(problem_name, _substitute_spec(spec, vars, replacements), resolved_vars, inferred_params, var_exprs, param_exprs)

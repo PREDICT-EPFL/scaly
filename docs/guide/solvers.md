@@ -67,8 +67,8 @@ import numpy as np
 import scaly as sc
 
 
-@sc.problem(vars=sc.arg("u", 2), params=sc.arg("target", 2))
-def allocation(u: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def allocation(u: sc.Vector2d, target: sc.Vector2d) -> sc.ProblemSpec:
     return sc.ProblemSpec(
         minimize=sc.sumsqr(u - target),
         eq=(u.sum() - 1.0,),
@@ -81,11 +81,14 @@ equality residual, and lower bound are `Expr` objects, not evaluated NumPy
 values. Later numerical calls supply a target and let the solver choose `u`.
 The builder does not run again for each solve.
 
-The declarations specify the names and dimensions of variables and parameters.
-In this example, each is a single leaf array, so the builder receives two
-`Expr` arguments. The `ProblemSpec[sc.Expr]` annotation says that variable
-bounds also have a single-expression structure. Annotations are optional and
-do not change evaluation.
+The first positional argument contains differentiable decision variables.
+The optional second argument holds parameters and already implies `sc.Parameter`.
+Every leaf needs a concrete shape, dtype and storage pattern. The body
+returns a `sc.ProblemSpec`. Use
+`@sc.problem("label")` to give the problem an explicit name.
+In this example, each argument is a single symbolic array. A variable
+bound therefore takes one expression, with scalar bounds broadcast across
+the vector.
 
 | Field      | Symbolic content                                          |
 | ---------- | --------------------------------------------------------- |
@@ -152,8 +155,8 @@ needs checking before the result is used, as in the example. The
 ## Problem dimensions
 
 The declarations fix the number and shape of decision variables and parameters.
-For example, `vars=sc.arg("u", 2)` and `params=sc.arg("target", 2)` each declare one
-leaf vector of length two. The builder receives `u` and `target` directly,
+For example, `u: sc.Vector2d` and `target: sc.Vector2d` each declare a
+vector of length two. The builder receives `u` and `target` directly,
 `solve` takes one target array, and `x0` and the optimized variables each have
 shape `(2,)`. A scalar declaration uses `()`, distinct from the one-element
 vector shape `(1,)`.
@@ -167,8 +170,7 @@ For `allocation`, `n_eq` is `1` and `n_ineq` is `0`.
 
 ## Grouped variables and parameters
 
-`sc.group` groups several leaves into tuples when separate variable blocks are
-more convenient. The input to the builder, initial guess, result, and variable
+Use `sc.Tup` to declare separate variable blocks as a tuple. The input to the builder, initial guess, result, and variable
 bounds follow that tree. Equality and inequality multipliers remain flat
 vectors. Type checkers can check tuple structures, while Scaly checks numerical
 array dimensions at runtime.
@@ -182,13 +184,13 @@ both entries of `u`:
 \]
 
 ```python
-@sc.problem(
-    vars=sc.group(sc.arg("u", 2), sc.arg("slack", 1)),
-    params=sc.arg("target", 2),
-)
+from typing import Annotated
+
+@sc.problem
 def softened_tracking(
-    variables: tuple[sc.Expr, sc.Expr], target: sc.Expr,
-) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
+    variables: sc.Tup[Annotated[sc.Vector2d, "u"], Annotated[sc.Vector1d, "slack"]],
+    target: sc.Vector2d,
+) -> sc.ProblemSpec:
     u, slack = variables
     return sc.ProblemSpec(
         minimize=sc.sumsqr(u - target) + 10.0 * sc.sumsqr(slack),
@@ -213,8 +215,8 @@ The variables, `x0`, returned variables, bound multipliers, and `lb` all use
 `sc.const(0.0)` bounds the one-element slack vector. It does not replace the
 surrounding group. `sc.NO_LB` leaves the `u` leaf unbounded below.
 
-`params` can also use `sc.group`. For example, `sc.group(sc.arg("target", 2),
-sc.arg("weight", ()))` makes the builder's second argument a tuple of two
+The parameter argument can also use `sc.Tup`. For example,
+`params: sc.Tup[sc.Vector2d, sc.Scalar64]` gives the builder a tuple of two
 expressions. Numerical calls then take `(target_array, weight_scalar_array)`.
 
 One bounded vector contributes one multiplier per entry, even if both lower
@@ -310,8 +312,8 @@ and `x_1=x_0+u_0`. The cost `u_0**2 + (x_1-3)**2` penalizes the control and
 the terminal state's distance from three:
 
 ```python
-@sc.problem(vars=sc.arg("z", 3))
-def transition(z: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def transition(z: sc.Vector3d) -> sc.ProblemSpec:
     return sc.ProblemSpec(
         minimize=z[1]**2 + (z[2] - 3.0)**2,
         eq=(z[0] - 1.0, z[2] - z[0] - z[1]),
@@ -338,13 +340,13 @@ variable and constraint order, so Fatrop needs no structure detection or
 whole-problem sparse derivatives:
 
 ```python
-@sc.function(sc.arg("x", 1), sc.arg("u", 1))
-def step(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def step(x: sc.Vector1d, u: sc.Vector1d) -> sc.Vector1d:
     return x + u
 
 
-@sc.function(sc.arg("x", 1), sc.arg("u", 1))
-def cost(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def cost(x: sc.Vector1d, u: sc.Vector1d) -> sc.Scalar64:
     return sc.sumsqr(x) + sc.sumsqr(u)
 
 
@@ -440,8 +442,8 @@ scalar reference:
 \]
 
 ```python
-@sc.problem(vars=sc.arg("w", 7), params=sc.arg("target", ()))
-def tracking_mpc(w: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def tracking_mpc(w: Annotated[sc.VectorXd, 7], target: sc.Scalar64) -> sc.ProblemSpec:
     states, controls = w[:4], w[4:]
     return sc.ProblemSpec(
         minimize=sc.sumsqr(states - target) + 0.1 * sc.sumsqr(controls),
@@ -467,8 +469,8 @@ no matrix.
 The same solver can be called symbolically without passing any matrices:
 
 ```python
-@sc.function(sc.arg("target", ()), outputs=sc.arg("trajectory"))
-def mpc_trajectory(target: sc.Expr) -> sc.Expr:
+@sc.function
+def mpc_trajectory(target: sc.Scalar64) -> Annotated[sc.DenseTensor, "trajectory"]:
     return solve_mpc(target)[0]
 
 
@@ -490,8 +492,8 @@ A call with symbolic parameters records a solver call inside an ordinary
 [numerical calls](#numerical-calls-and-return-values):
 
 ```python
-@sc.function(sc.arg("target", 2), outputs=sc.arg("allocation"))
-def allocate(target: sc.Expr) -> sc.Expr:
+@sc.function
+def allocate(target: sc.Vector2d) -> Annotated[sc.DenseTensor, "allocation"]:
     result = solve(target)
     return result[0]
 
@@ -565,11 +567,11 @@ tree. Its four output groups are the same as those of `solve(params)`.
 For the allocation solver, the explicit equivalent of `solve(target_value)` is
 
 ```python
-explicit_result = solve.function((
+explicit_result = solve.function(
     np.zeros(2), np.zeros(2),
     np.zeros(allocation.n_eq), np.zeros(allocation.n_ineq),
     target_value,
-))
+)
 ```
 
 The numerical convenience call inserts these defaults. The

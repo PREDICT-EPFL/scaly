@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from dataclasses import dataclass
 from itertools import combinations
 from typing import Any, Callable
@@ -73,13 +74,13 @@ WITHOUT_TANGENT = {
 }
 
 
-@sc.function(sc.arg("differential_x", 2), outputs=sc.arg("y"), name="differential_piece")
-def _piece(x):
+@sc.function("differential_piece")
+def _piece(x: Annotated[sc.Vector2d, "differential_x"]) -> Annotated[sc.AnyTensor, "y"]:
   return x.sin() + x * x
 
 
-@sc.function(sc.arg("differential_x", 2), outputs=sc.arg("y"), name="differential_other")
-def _other_piece(x):
+@sc.function("differential_other")
+def _other_piece(x: Annotated[sc.Vector2d, "differential_x"]) -> Annotated[sc.AnyTensor, "y"]:
   return x.cos() - x
 
 
@@ -378,26 +379,14 @@ def evaluated(request):
   cotangent = rng.normal(size=shape)
   inputs = sc.group(*(sc.arg(f"differential_arg{i}", v.shape) for i, v in enumerate(case.values)))
 
-  @sc.function(inputs, outputs=sc.arg("y"), name=f"primal_{case.name}")
-  def primal(args):
+  def primal_body(args):
     return case.build(*args)
+
+  primal = sc.Function.from_trees(primal_body, (inputs,), outputs=sc.arg("y"), name=f"primal_{case.name}")
 
   adjoint_names = tuple(f"adj{i}" for i in range(len(seeds))) + (("printed",) if case.op == ExprOp.PRINT else ())
 
-  @sc.function(
-    sc.group(inputs, sc.group(*(sc.arg(f"seed{i}", s.shape) for i, s in enumerate(seeds)))),
-    outputs=sc.group(
-      sc.arg("single"),
-      sc.arg("many0"),
-      sc.arg("many1"),
-      sc.arg("many3"),
-      sc.arg("baked_single"),
-      sc.arg("baked_many"),
-      sc.group(*(sc.arg(name) for name in adjoint_names)),
-    ),
-    name=f"products_{case.name}",
-  )
-  def products(args):
+  def products_body(args):
     values, directions = args
     y = case.build(*values)
     assert y.op == case.op if case.op != ExprOp.PACK else any(node.op == ExprOp.PACK for node in topo((y,)))
@@ -418,6 +407,21 @@ def evaluated(request):
     baked_many = sum(baked_terms[1:], baked_terms[0])
     adjoints = sc.vjp((y,), values, (sc.const(cotangent),))
     return (sc.stack(singles), *many, sc.stack(baked_rows), baked_many, (*adjoints, *((y,) if case.op == ExprOp.PRINT else ())))
+
+  products = sc.Function.from_trees(
+    products_body,
+    (sc.group(inputs, sc.group(*(sc.arg(f"seed{i}", s.shape) for i, s in enumerate(seeds)))),),
+    outputs=sc.group(
+      sc.arg("single"),
+      sc.arg("many0"),
+      sc.arg("many1"),
+      sc.arg("many3"),
+      sc.arg("baked_single"),
+      sc.arg("baked_many"),
+      sc.group(*(sc.arg(name) for name in adjoint_names)),
+    ),
+    name=f"products_{case.name}",
+  )
 
   run: Any = products
   result = run((case.values, seeds))
@@ -480,8 +484,10 @@ def test_every_expr_op_is_accounted_for():
 def test_singular_boundary_conventions(op):
   """Pin the nonfinite entries at points where the derivative is undefined."""
 
-  @sc.function(sc.group(sc.arg("boundary_x", 2), sc.arg("boundary_p", 2)), outputs=sc.group(sc.arg("single"), sc.arg("many"), sc.arg("reverse")))
-  def products(inputs):
+  @sc.function
+  def products(
+    inputs: sc.Tup[Annotated[sc.Vector2d, "boundary_x"], Annotated[sc.Vector2d, "boundary_p"]],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "single"], Annotated[sc.AnyTensor, "many"], Annotated[sc.AnyTensor, "reverse"]]:
     x, p = inputs
     y = {
       ExprOp.SQRT: lambda: x.sqrt(),
@@ -490,7 +496,7 @@ def test_singular_boundary_conventions(op):
       ExprOp.ATAN2: lambda: sc.atan2(x, p - 2.0),
     }[op]()
     rows = [sc.const(row) for row in np.eye(2)]
-    return (
+    return sc.tup(
       sc.stack([sc.jvp(y, x, row) for row in rows]).T,
       sc.jvp_many(y, x, sc.const(np.eye(2))).T,
       sc.stack([sc.vjp((y,), (x,), (row,))[0] for row in rows]),

@@ -6,6 +6,7 @@ the digest changes, or there is none and the Function is rendered.
 
 from __future__ import annotations
 
+from typing import Annotated
 import dataclasses
 import enum
 import importlib.util
@@ -28,8 +29,8 @@ from scaly.ir.types import CanonicalPattern, DType, dtypes
 
 
 def _fn(scale: float = 2.0, name: str = "index_fn") -> ConcreteFunction:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name=name)
-  def fn(x: sc.Expr) -> sc.Expr:
+  @sc.function(name)
+  def fn(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return (x.sin() * scale + x * x).sum()
 
   return as_concrete(fn)
@@ -70,8 +71,8 @@ def test_a_callee_enters_by_its_digest() -> None:
   def caller(scale: float) -> ConcreteFunction:
     inner = _fn(scale, name="index_inner")
 
-    @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="index_outer")
-    def outer(x: sc.Expr) -> sc.Expr:
+    @sc.function("index_outer")
+    def outer(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
       return inner(x) + 1.0
 
     return as_concrete(outer)
@@ -344,7 +345,7 @@ def test_a_sparse_leafs_layout_is_part_of_the_digest() -> None:
 
   def identity(layout: str) -> ConcreteFunction:
     leaf = sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout=layout)
-    return as_concrete(sc.function(leaf, outputs=leaf.relabel("out_"), name="digest_layout")(lambda x: x))
+    return as_concrete(sc.Function.from_trees(lambda x: x, (leaf,), outputs=leaf.relabel("out_"), name="digest_layout"))
 
   csc, csr = identity("csc"), identity("csr")
   assert csc.inputs[0] is csr.inputs[0]  # one graph, two layouts at its boundary
@@ -354,7 +355,7 @@ def test_a_sparse_leafs_layout_is_part_of_the_digest() -> None:
 def test_a_dense_leafs_layout_is_part_of_the_digest() -> None:
   def identity(layout: str) -> ConcreteFunction:
     leaf = sc.arg("x", (2, 3), layout=layout)
-    return as_concrete(sc.function(leaf, outputs=leaf.relabel("out_"), name="digest_dense_layout")(lambda x: x))
+    return as_concrete(sc.Function.from_trees(lambda x: x, (leaf,), outputs=leaf.relabel("out_"), name="digest_dense_layout"))
 
   rows, columns = identity("row-major"), identity("column-major")
   assert rows.inputs[0] is columns.inputs[0]

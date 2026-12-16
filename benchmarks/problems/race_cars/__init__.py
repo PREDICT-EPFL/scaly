@@ -14,6 +14,7 @@ command.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Annotated
 
 import numpy as np
 
@@ -109,26 +110,29 @@ def _rk4(x, u, params):
   return x + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
-@sc.function(sc.arg("z", NZ), sc.arg("p", NX), outputs=sc.arg("eq", NX), name="race_car_eq_initial")
-def eq_initial(z: sc.Expr, p: sc.Expr) -> sc.Expr:
+type State = Annotated[sc.VectorXd, NX]
+type Control = Annotated[sc.VectorXd, NU]
+type Stage = Annotated[sc.VectorXd, NZ]
+type CarParameters = Annotated[sc.VectorXd, N_PARAMS]
+
+
+@sc.function("race_car_eq_initial")
+def eq_initial(z: Stage, p: State) -> Annotated[State, "eq"]:
   return z[:NX] - p[:NX]
 
 
-@sc.function(sc.arg("z", NZ), sc.arg("znext", NZ), sc.arg("params", N_PARAMS), outputs=sc.arg("eq", NX), name="race_car_eq_interstage")
-def eq_interstage(z: sc.Expr, znext: sc.Expr, params: sc.Expr) -> sc.Expr:
+@sc.function("race_car_eq_interstage")
+def eq_interstage(z: Stage, znext: Stage, params: CarParameters) -> Annotated[State, "eq"]:
   return _rk4(z[:NX], z[NX : NX + NU], params) - znext[:NX]
 
 
 def race_car_eq_function(horizon: int) -> sc.Function:
   """Build the multiple-shooting equality residual for one prediction horizon."""
 
-  @sc.function(
-    sc.arg("z", NZ * (horizon + 1)),
-    sc.arg("p", sc.TensorType((n_param(horizon),), diff=False)),
-    outputs=sc.arg("eq", NX * (horizon + 1)),
-    name=f"race_car_eq_N{horizon}",
-  )
-  def equality(z: sc.Expr, p: sc.Expr) -> sc.Expr:
+  type Parameters = Annotated[sc.VectorXd, n_param(horizon), sc.Parameter]
+
+  @sc.function(f"race_car_eq_N{horizon}")
+  def equality(z: Annotated[sc.VectorXd, NZ * (horizon + 1)], p: Parameters) -> Annotated[sc.VectorXd, NX * (horizon + 1), "eq"]:
     params = p[NX * (horizon + 1) :]
     parts = [eq_initial(z[:NZ], p[:NX])]
     for i in range(horizon):

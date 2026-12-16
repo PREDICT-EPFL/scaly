@@ -1,5 +1,6 @@
 """Axis reductions and diagonal builders against NumPy, including empty domains."""
 
+from typing import Annotated
 from itertools import combinations
 import warnings
 
@@ -25,8 +26,7 @@ def test_sum_mean_every_axis_subset(shape, lowering):
   axes_cases = _subsets(len(shape))
   cases = [(keepdims, mean) for keepdims in (False, True) for mean in (False, True)]
 
-  @sc.function(sc.arg("x", shape), outputs=sc.group(*(sc.group(*(sc.arg(f"out{i}_{j}") for j in range(4))) for i in range(len(axes_cases)))))
-  def f(x):
+  def f_body(x):
     return tuple(
       tuple(
         (x.mean if mean else x.sum)(tuple(axis - len(shape) for axis in axes), keepdims=keepdims).with_lowering(lowering) for keepdims, mean in cases
@@ -34,20 +34,26 @@ def test_sum_mean_every_axis_subset(shape, lowering):
       for axes in axes_cases
     )
 
+  f = sc.Function.from_trees(
+    f_body, (sc.arg("x", shape),), outputs=sc.group(*(sc.group(*(sc.arg(f"out{i}_{j}") for j in range(4))) for i in range(len(axes_cases)))), name="f"
+  )
+
   data = np.arange(np.prod(shape), dtype=float).reshape(shape) / 7 - 2
   with warnings.catch_warnings():
     warnings.simplefilter("ignore", RuntimeWarning)
     for results, axes in zip(f(data), axes_cases, strict=True):
       for actual, (keepdims, mean) in zip(results, cases, strict=True):
         expected = (np.mean if mean else np.sum)(data, axis=axes, keepdims=keepdims)
-        assert np.asarray(actual).shape == expected.shape
+        # The output tree is built at run time, so its leaves are typed as possibly sparse.
+        actual = np.asarray(actual)
+        assert actual.shape == expected.shape
         np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=1e-12)
 
 
 @pytest.mark.parametrize("dtype", ["int32", "int64", "bool", "float32"])
 def test_mean_dtype_matches_numpy(dtype):
-  @sc.function(sc.arg("x", sc.TensorType((2, 3, 4), dtype=sc.dtypes.from_name(dtype))))
-  def f(x):
+  @sc.function
+  def f(x: Annotated[sc.DenseTensor, sc.TensorType((2, 3, 4), dtype=sc.dtypes.from_name(dtype))]):
     return x.mean(axis=(0, 2)), x.mean(axis=(0, 2), keepdims=True), x.mean(axis=()), x[:, :0, :].mean(axis=(1, 2), keepdims=True)
 
   data = (np.arange(24).reshape(2, 3, 4) % 7 - 3).astype(dtype)
@@ -93,8 +99,8 @@ def test_sparse_bool_and_integer_means_match_numpy(dtype):
 @pytest.mark.parametrize("shape", [(4,), (0,), (2, 4), (4, 2), (0, 3)])
 @pytest.mark.parametrize("offset", [-1, 0, 1])
 def test_diag_numpy(shape, offset):
-  @sc.function(sc.arg("x", shape), outputs=sc.arg("y"))
-  def f(x):
+  @sc.function
+  def f(x: Annotated[sc.DenseTensor, sc.TensorType(shape)]) -> Annotated[sc.AnyTensor, "y"]:
     return sc.diag(x, k=offset)
 
   data = np.arange(np.prod(shape), dtype=float).reshape(shape)
@@ -107,9 +113,10 @@ def test_diag_numpy(shape, offset):
 def test_internal_extrema_every_axis_subset(shape, kind, lowering):
   axes = _subsets(len(shape))
 
-  @sc.function(sc.arg("x", shape), outputs=sc.group(*(sc.arg(f"out{i}") for i in range(len(axes)))))
-  def f(x):
+  def f_body(x):
     return tuple(_reduce(x, kind, axis).with_lowering(lowering) for axis in axes)
+
+  f = sc.Function.from_trees(f_body, (sc.arg("x", shape),), outputs=sc.group(*(sc.arg(f"out{i}") for i in range(len(axes)))), name="f")
 
   data = np.random.default_rng(66).normal(size=shape)
   for actual, axis in zip(f(data), axes, strict=True):
@@ -127,9 +134,15 @@ def test_sparse_reductions_every_axis_subset(shape, kind, lowering):
   pattern = CanonicalPattern(shape[-2:], tuple(map(int, rows)), tuple(map(int, cols)))
   axes = _subsets(len(shape))
 
-  @sc.function(sc.arg("x", sc.TensorType(shape, pattern=pattern), layout="csc"), outputs=sc.group(*(sc.arg(f"out{i}") for i in range(len(axes)))))
-  def f(x):
+  def f_body(x):
     return tuple((x.mean(axis) if kind == "mean" else _reduce(x, kind, axis)).with_lowering(lowering) for axis in axes)
+
+  f = sc.Function.from_trees(
+    f_body,
+    (sc.arg("x", sc.TensorType(shape, pattern=pattern), layout="csc"),),
+    outputs=sc.group(*(sc.arg(f"out{i}") for i in range(len(axes)))),
+    name="f",
+  )
 
   data = np.random.default_rng(165).normal(size=(*shape[:-2], pattern.nnz))
   dense = np.zeros(shape)
@@ -153,8 +166,8 @@ def test_sparse_reductions_keep_loaded_bounds_and_linear_tables(kind):
   cols = (0, 8, 3, 1, 4, 9, 2, 40)
   pattern = CanonicalPattern((n, n), rows, cols)
 
-  @sc.function(sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout="csc"), outputs=sc.arg("y"))
-  def f(x):
+  @sc.function
+  def f(x: Annotated[sc.AnyTensor, sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout="csc")]) -> Annotated[sc.AnyTensor, "y"]:
     return _reduce(x, kind, 1).block()
 
   observed = {}
@@ -179,9 +192,11 @@ def test_sparse_reductions_keep_loaded_bounds_and_linear_tables(kind):
 def test_sparse_extrema_without_stored_entries(kind, shape):
   pattern = CanonicalPattern(shape, (), ())
 
-  @sc.function(sc.arg("x", sc.TensorType(shape, pattern=pattern)), outputs=sc.group(sc.arg("full"), sc.arg("rows")))
-  def f(x):
-    return _reduce(x, kind), _reduce(x, kind, 1)
+  @sc.function
+  def f(
+    x: Annotated[sc.AnyTensor, sc.TensorType(shape, pattern=pattern)],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "full"], Annotated[sc.AnyTensor, "rows"]]:
+    return sc.tup(_reduce(x, kind), _reduce(x, kind, 1))
 
   full, rows = f(np.empty(0))
   expected = 0 if shape[1] else -np.inf if kind == "max" else np.inf
@@ -193,8 +208,8 @@ def test_sparse_extrema_without_stored_entries(kind, shape):
 def test_sparse_extrema_full_partial_and_absent_rows(lowering):
   pattern = CanonicalPattern((4, 3), (0, 0, 0, 1, 1, 3), (0, 1, 2, 0, 1, 2))
 
-  @sc.function(sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern)), outputs=sc.arg("y"))
-  def f(x):
+  @sc.function
+  def f(x: Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern)]) -> Annotated[sc.AnyTensor, "y"]:
     return _reduce(x, "max", 1).with_lowering(lowering)
 
   data = -1 * np.array([1.0, 2.0, 3.0, 4.0, 5.0, 0.0])
@@ -207,8 +222,8 @@ def test_reverse_broadcast_evaluates_only_the_known_support():
   mask = np.eye(n)
   mask[0, :] = 1
 
-  @sc.function(sc.arg("v", n), outputs=sc.arg("cost"), name="supported_broadcast")
-  def f(v):
+  @sc.function("supported_broadcast")
+  def f(v: Annotated[sc.VectorXd, n]) -> Annotated[sc.AnyTensor, "cost"]:
     y = (sc.const(mask) * v).block()
     return (y.sin() * y).sum()
 
@@ -241,9 +256,10 @@ def test_dense_known_support_reductions_match_numpy(kind, lowering):
   mask = (np.random.default_rng(66).random(shape) < 0.3).astype(float)
   axes = _subsets(len(shape))
 
-  @sc.function(sc.arg("x", shape), outputs=sc.group(*(sc.arg(f"y{i}") for i in range(len(axes)))))
-  def f(x):
+  def f_body(x):
     return tuple(_reduce(x * sc.const(mask), kind, axis).with_lowering(lowering) for axis in axes)
+
+  f = sc.Function.from_trees(f_body, (sc.arg("x", shape),), outputs=sc.group(*(sc.arg(f"y{i}") for i in range(len(axes)))), name="f")
 
   data = np.random.default_rng(67).normal(size=shape)
   for actual, axis in zip(f(data), axes, strict=True):
@@ -253,8 +269,8 @@ def test_dense_known_support_reductions_match_numpy(kind, lowering):
 
 @pytest.mark.parametrize("lowering", ["block", "scalar"])
 def test_no_axis_sum_matches_numpy_up_to_the_sign_of_zero(lowering):
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name=f"zero_{lowering}")
-  def f(x):
+  @sc.function(f"zero_{lowering}")
+  def f(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return x.sum(()).with_lowering(lowering)
 
   data = np.array([-0.0, 0.0, 1.0])

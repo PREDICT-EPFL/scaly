@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from types import EllipsisType
-from typing import Any, Literal, TypeGuard, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, cast, overload
 
 import numpy as np
 from scipy import sparse
 
-from ..ir.expr import Expr, ExprOp
+from ..ir.expr import Expr, ExprOp, Inv
 from ..ir.layout import DenseLayout, Layout, LeafLayout, SparseArray, SparseLayout, sparse_layout
 from ..ir.types import TensorType, as_shape
 
@@ -18,10 +18,6 @@ type LeafDecl = TensorType | None
 type Array = np.ndarray
 type NumericalArray = Array | SparseArray
 type _DenseNumerical = Array | tuple[_DenseNumerical, ...]
-# declaring a type alias makes the inferred types of functions easier to read:
-# Function[tuple[Expr, Expr, Expr], tuple[Array, Array, Array], Expr, Array]
-# instead of
-# Function[tuple[Expr, Expr, Expr], tuple[ndarray[tuple[Any, ...], dtype[Any]], ndarray[tuple[Any, ...], dtype[Any]], ndarray[tuple[Any, ...], dtype[Any]]], Expr, ndarray[tuple[Any, ...], dtype[Any]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +31,11 @@ class _Hole(TensorType):
   shape_hole: bool = False
   dtype_hole: bool = False
   pattern_hole: bool = False
+  rank: int | None = None
+
+  def check_rank(self, name: str, shape: tuple[int, ...]) -> None:
+    if self.rank is not None and len(shape) != self.rank:
+      raise TypeError(f"{name!r} expects rank {self.rank}, got shape {shape}")
 
 
 def _is_hole(decl: LeafDecl) -> bool:
@@ -79,6 +80,13 @@ class Tree[Symbolic, Numerical]:
 
   def __delattr__(self, name: str) -> None:
     raise AttributeError(f"tree attribute {name!r} is read-only")
+
+  if TYPE_CHECKING:
+
+    @property
+    def __sym__(self) -> Inv[Symbolic]: ...
+    @property
+    def __num__(self) -> Inv[Numerical]: ...
 
   @property
   def has_holes(self) -> bool:
@@ -224,6 +232,7 @@ class _Leaf(Tree[Expr, Array]):
         shape_hole=declared_shape is None,
         dtype_hole=dtype is not None or _dtype_hole(decl),
         pattern_hole=pattern is not None or _pattern_hole(decl),
+        rank=decl.rank if isinstance(decl, _Hole) else None,
       )
     self.decls = (decl,)
     self._layout_decls = (layout,)
@@ -253,6 +262,9 @@ class _Leaf(Tree[Expr, Array]):
   def with_types(self, types: tuple[TensorType, ...]) -> _Leaf:
     if len(types) != 1:
       raise ValueError(f"arg expects one resolved type, got {len(types)}")
+    decl = self.decls[0]
+    if isinstance(decl, _Hole):
+      decl.check_rank(self.names[0], types[0].shape)
     layout = self.layouts[0] or self._layout_decls[0]
     if _pattern_hole(self.decls[0]) and types[0].pattern is None:
       layout = None

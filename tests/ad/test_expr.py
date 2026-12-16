@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 from scaly.ir.expr import _scatter_zero
 
 import numpy as np
@@ -14,8 +15,8 @@ import scaly as sc
 
 
 def test_structural_transpose_concat_vec_eval_and_ad() -> None:
-  @sc.function(sc.arg("x", (2, 2)), outputs=sc.arg("y", 8))
-  def f(x):
+  @sc.function
+  def f(x: sc.Matrix22d) -> Annotated[sc.VectorXd, 8, "y"]:
     return sc.concat([x.T, x + 1.0], axis=1).ravel()
 
   jf = sc.jacobian(f, "y", "x")
@@ -40,8 +41,8 @@ def test_structural_transpose_concat_vec_eval_and_ad() -> None:
 
 
 def test_slice_split_eval_and_ad() -> None:
-  @sc.function(sc.arg("x", 4), outputs=sc.arg("y", 3))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector4d) -> Annotated[sc.Vector3d, "y"]:
     left, right = sc.split(x, [2, 2])
     return sc.stack([x[0], x[2:4].sum(), sc.concat([left, right])[3]])
 
@@ -68,8 +69,8 @@ def test_slice_split_eval_and_ad() -> None:
 
 
 def test_gather_scatter_eval_and_ad() -> None:
-  @sc.function(sc.arg("x", 5), outputs=sc.arg("y", 5))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector5d) -> Annotated[sc.Vector5d, "y"]:
     return _scatter_zero(x.gather([3, 1, 4]), [0, 2, 3], 5)
 
   (x,) = as_concrete(f).inputs
@@ -170,8 +171,8 @@ def test_solver_call_with_inactive_parameter_allows_other_derivatives(mapped) ->
 @pytest.mark.parametrize("scalar", [False, True])
 @pytest.mark.parametrize("ids", [[4, 0, 2, 5, 1], [1, 3, 1, 1, 0], [2, 2, 2, 2, 2], [0, 1, 2, 0, 1]])
 def test_scatter_accumulates_in_index_order(ids: list[int], scalar: bool) -> None:
-  @sc.function(sc.arg("v", 5), outputs=sc.arg("y"))
-  def f(v):
+  @sc.function
+  def f(v: sc.Vector5d) -> Annotated[sc.AnyTensor, "y"]:
     out = _scatter_zero(v, ids, 6)
     return out.scalar() if scalar else out
 
@@ -206,8 +207,8 @@ def test_gather_adjoint_has_one_scatter(n: int) -> None:
 def test_repeated_gather_reverse_adjoint_matches_numpy() -> None:
   ids = np.array([[3, 1, 3], [0, 3, 1]])
 
-  @sc.function(sc.group(sc.arg("x", 5), sc.arg("cot", (2, 3))), outputs=sc.arg("y"))
-  def f(inputs):
+  @sc.function
+  def f(inputs: sc.Tup[Annotated[sc.Vector5d, "x"], Annotated[sc.MatrixXd, (2, 3), "cot"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, cot = inputs
     return sc.vjp((sc.gather(x, ids),), (x,), (cot,))[0]
 
@@ -224,8 +225,8 @@ def test_unbroadcast_uses_axis_reduction_without_scatter(shape: tuple[int, ...],
   assert any(node.op == ExprOp.REDUCE for node in topo((adj,)))
   assert not any(node.op == ExprOp.SCATTER for node in topo((adj,)))
 
-  @sc.function(sc.arg("cot", out_shape), outputs=sc.arg("y"))
-  def f(cot):
+  @sc.function
+  def f(cot: Annotated[sc.AnyTensor, sc.arg("cot", out_shape)]) -> Annotated[sc.AnyTensor, "y"]:
     return _unbroadcast(cot, shape, out_shape)
 
   values = np.arange(np.prod(out_shape), dtype=float).reshape(out_shape)
@@ -236,8 +237,8 @@ def test_unbroadcast_uses_axis_reduction_without_scatter(shape: tuple[int, ...],
 
 
 def test_constant_scatter_accumulates() -> None:
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     return _scatter_zero(sc.const([2.0, 5.0, -1.0]), [1, 1, 0], 3) + x
 
   np.testing.assert_array_equal(f(np.array([0.0])), [-1.0, 7.0, 0.0])

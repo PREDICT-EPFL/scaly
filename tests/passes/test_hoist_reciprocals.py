@@ -1,5 +1,6 @@
 """Reciprocal hoisting respects loop execution and mutable divisor dependencies."""
 
+from typing import Annotated
 import pytest
 
 from scaly.ir import program as p
@@ -85,12 +86,12 @@ def test_compiled_reciprocal_policy(tmp_path, reciprocal, mapped):
 
   compiler = c_compiler()
 
-  @sc.function(sc.arg("x", 2), sc.arg("y", 1), outputs=sc.arg("out", 2), name="reciprocal_stage")
-  def stage(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+  @sc.function("reciprocal_stage")
+  def stage(x: sc.Vector2d, y: sc.Vector1d) -> Annotated[sc.Vector2d, "out"]:
     return x / y
 
-  @sc.function(sc.arg("x", 6), sc.arg("y", 1), outputs=sc.arg("out", 6), name="reciprocal_policy")
-  def fun(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+  @sc.function("reciprocal_policy")
+  def fun(x: Annotated[sc.VectorXd, 6], y: sc.Vector1d) -> Annotated[sc.VectorXd, 6, "out"]:
     return sc.vmap(stage, 3)(x, sc.broadcast(y)).ravel() if mapped else x / y
 
   program = lower_function(fun, reciprocal=reciprocal)

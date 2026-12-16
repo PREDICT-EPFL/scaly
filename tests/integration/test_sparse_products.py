@@ -1,6 +1,6 @@
 """Normal equations and finite-element restriction ported from devrush's sparse notebooks."""
 
-from scaly.ir.expr import _scatter_zero
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -8,6 +8,7 @@ from scipy import sparse
 
 import scaly as sc
 from scaly.ad.derivatives import finite_difference
+from scaly.ir.expr import _scatter_zero
 from scaly.ir.types import CanonicalPattern
 
 
@@ -27,24 +28,28 @@ def test_mpc_weighted_normal_equations_and_gram_derivatives(layout):
   pc = CanonicalPattern(pg.shape[::-1], pg.cols, pg.rows).matmul(pg)
   order = sc.SparsityPattern(pc.shape, pc.rows[::-1], pc.cols[::-1]) if layout == "coordinates" else layout
 
-  @sc.function(
-    sc.arg("v", pg.nnz), sc.arg("w", n * nx), outputs=sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=order), name=f"mpc_normal_{layout}"
-  )
-  def normal(v, w):
+  @sc.function(f"mpc_normal_{layout}")
+  def normal(
+    v: Annotated[sc.VectorXd, pg.nnz], w: Annotated[sc.VectorXd, n * nx]
+  ) -> Annotated[sc.AnyTensor, sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=order)]:
     g = sc.pack(v, pg)
     return g.T @ sc.pack(w, pw) @ g
 
-  @sc.function(sc.arg("v", pg.nnz), outputs=sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=order), name=f"mpc_gram_{layout}")
-  def gram(v):
+  @sc.function(f"mpc_gram_{layout}")
+  def gram(
+    v: Annotated[sc.VectorXd, pg.nnz],
+  ) -> Annotated[sc.AnyTensor, sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=order)]:
     a = sc.pack(v, pg)
     return a.T @ a
 
-  @sc.function(sc.arg("v", pg.nnz), sc.arg("w", n * nx), name=f"mpc_normal_loss_{layout}")
-  def loss(v, w):
+  type Values = Annotated[sc.VectorXd, pg.nnz]
+
+  @sc.function(f"mpc_normal_loss_{layout}")
+  def loss(v: Values, w: Annotated[sc.VectorXd, n * nx]) -> sc.Scalar64:
     return sc.values(normal(v, w)).sin().sum()
 
-  @sc.function(sc.arg("v", pg.nnz), name=f"mpc_gram_loss_{layout}")
-  def gram_loss(v):
+  @sc.function(f"mpc_gram_loss_{layout}")
+  def gram_loss(v: Values) -> sc.Scalar64:
     return sc.values(gram(v)).sin().sum()
 
   v, w = g.tocsr().data, np.linspace(0.5, 1.5, n * nx)
@@ -89,15 +94,17 @@ def test_fem_assembly_and_sparse_restriction_derivatives():
   free = np.array([1, 2, 4, 5, 7, 8])
   r = sparse.coo_array((np.ones(len(free)), (np.arange(len(free)), free)), shape=(len(free), 9))
 
-  @sc.function(sc.arg("k", len(triangles)), name="fem_sparse_restriction")
-  def conductance(k):
+  type Conductivity = Annotated[sc.VectorXd, len(triangles)]
+
+  @sc.function("fem_sparse_restriction")
+  def conductance(k: Conductivity) -> sc.AnyTensor:
     element_values = sc.gather(k, np.repeat(np.arange(len(triangles)), 9)) * sc.const(matrices.ravel())
     assembled = sc.pack(_scatter_zero(element_values, slots, (pk.nnz,)), pk)
     restriction = sc.const(r)
     return restriction @ assembled @ restriction.T
 
-  @sc.function(sc.arg("k", len(triangles)), name="fem_restriction_loss")
-  def loss(k):
+  @sc.function("fem_restriction_loss")
+  def loss(k: Conductivity) -> sc.Scalar64:
     return sc.sumsqr(sc.values(conductance(k)))
 
   def reference(k):
@@ -105,6 +112,8 @@ def test_fem_assembly_and_sparse_restriction_derivatives():
     return full[free][:, free].toarray()
 
   k = np.random.default_rng(47).uniform(0.2, 1.0, len(triangles))
-  np.testing.assert_allclose(conductance(k).toarray(), reference(k), atol=1e-12)
+  result = conductance(k)
+  assert not isinstance(result, np.ndarray)
+  np.testing.assert_allclose(result.toarray(), reference(k), atol=1e-12)
   np.testing.assert_allclose(sc.jacobian(conductance)(k), finite_difference(reference, k), atol=1e-7)
   np.testing.assert_allclose(sc.gradient(loss)(k), finite_difference(lambda x: (reference(x) ** 2).sum(), k).ravel(), atol=1e-7)

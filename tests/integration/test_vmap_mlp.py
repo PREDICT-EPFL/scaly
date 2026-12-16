@@ -10,6 +10,7 @@ formulation, so nothing here depends on a trained checkpoint or on a solver plug
 
 from __future__ import annotations
 
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -18,8 +19,6 @@ from scaly.function.model import as_concrete
 import scaly as sc
 from scaly.codegen import render_c_source
 from scaly.codegen.toolchain import VectorWidth
-from scaly.function import Tree
-from scaly.function.tree import NumericalArray
 
 # Two positions, two velocities and one input, so the stage closes its position rows by trapezoidal
 # integration exactly as a second-order mechanical system does.
@@ -30,6 +29,12 @@ SHAPES = ((HIDDEN, NX + NU), (NY, HIDDEN))
 N_PW = (NX + NU) + int(np.prod(SHAPES[0])) + int(np.prod(SHAPES[1])) + NY
 OFFSETS = np.cumsum([0, NX + NU, int(np.prod(SHAPES[0])), int(np.prod(SHAPES[1])), NY])
 DT = 0.1
+
+type State = Annotated[sc.VectorXd, NX]
+type Control = Annotated[sc.VectorXd, NU]
+type Weights = Annotated[sc.VectorXd, N_PW]
+type Cost = Annotated[sc.Scalar64, "cost"]
+type Parameters = Annotated[sc.VectorXd, N_PW, sc.Parameter]
 
 
 def _slices() -> list[slice]:
@@ -45,78 +50,68 @@ def step_np(pw: np.ndarray, x: np.ndarray, u: np.ndarray) -> np.ndarray:
   return x + np.concatenate([DT * (x[NY:] + y / 2.0), y])
 
 
-def stage_function() -> sc.Function[
-  tuple[tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]], sc.Expr, np.ndarray
-]:
+def stage_function() -> sc.Function[sc.Tup[State, State, Control, Weights], State]:
   scale, w0, w1, bias = _slices()
 
-  @sc.function(sc.group(sc.arg("x", NX), sc.arg("xnext", NX), sc.arg("u", NU), sc.arg("pw", N_PW)), outputs=sc.arg("eq", NX), name="vmap_mlp_stage")
-  def stage(inputs: tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
-    x, xnext, u, pw = inputs
+  @sc.function
+  def vmap_mlp_stage(x: State, xnext: State, u: Control, pw: Weights) -> Annotated[State, "eq"]:
     h = sc.concat([x, u]) * pw[scale]
     h = 1.0 / (1.0 + (-(pw[w0].reshape(SHAPES[0]) @ h)).exp())
     y = pw[w1].reshape(SHAPES[1]) @ h + pw[bias]
     return x + sc.concat([DT * (x[NY:] + y / 2.0), y]) - xnext
 
-  return stage
+  return vmap_mlp_stage
 
 
 def n_dec(stages: int) -> int:
   return NX * (stages + 1) + NU * stages
 
 
-def _inputs_tree(stages: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
-  p = sc.arg("p", sc.TensorType((N_PW,), diff=False))
-  return sc.group(sc.arg("z", n_dec(stages)), p)
+@sc.function
+def vmap_mlp_stage_cost(x: State, xnext: State, u: Control) -> Cost:
+  difference = xnext - x
+  return sc.sumsqr(x) + 2.0 * u[0] * u[0] + 0.5 * sc.sumsqr(difference)
 
 
-def _cost_stage() -> sc.Function[tuple[tuple[sc.Expr, sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray, np.ndarray]], sc.Expr, np.ndarray]:
-  @sc.function(sc.group(sc.arg("x", NX), sc.arg("xnext", NX), sc.arg("u", NU)), outputs=sc.arg("cost", ()), name="vmap_mlp_stage_cost")
-  def cost(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
-    x, xnext, u = inputs
-    difference = xnext - x
-    return sc.sumsqr(x) + 2.0 * u[0] * u[0] + 0.5 * sc.sumsqr(difference)
-
-  return cost
+type _Horizon = sc.Function[sc.Tup[sc.VectorXd, Parameters], sc.Tup[Cost, sc.VectorXd]]
 
 
-def vmapped(
-  stages: int,
-) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]:
+def vmapped(stages: int) -> _Horizon:
   """Objective and equalities together, both using VMAP, which is what a Lagrangian Hessian needs."""
+  type Decisions = Annotated[sc.VectorXd, n_dec(stages)]
+  type Equalities = Annotated[sc.VectorXd, stages * NX, "eq"]
 
-  @sc.function(_inputs_tree(stages), outputs=sc.group(sc.arg("cost", ()), sc.arg("eq", stages * NX)), name=f"vmap_mlp_N{stages}")
-  def fn(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr]:
-    z, p = inputs
-    eq = sc.vmap(stage_function(), stages)(
-      (sc.window(z, 0, NX), sc.window(z, NX, NX), sc.window(z, NX * (stages + 1), NU), sc.window(p, 0, 0))
-    ).ravel()
-    cost = sc.vmap(_cost_stage(), stages)((sc.window(z, 0, NX), sc.window(z, NX, NX), sc.window(z, NX * (stages + 1), NU))).ravel()
-    return cost.sum(), eq
+  @sc.function(f"vmap_mlp_N{stages}")
+  def fn(z: Decisions, p: Parameters) -> sc.Tup[Cost, Equalities]:
+    x = sc.window(z, 0, NX)
+    xnext = sc.window(z, NX, NX)
+    u = sc.window(z, NX * (stages + 1), NU)
+    eq = sc.vmap(stage_function(), stages)(x, xnext, u, sc.window(p, 0, 0)).ravel()
+    cost = sc.vmap(vmap_mlp_stage_cost, stages)(x, xnext, u)
+    return sc.tup(cost.sum(), eq)
 
   return fn
 
 
-def unrolled(
-  stages: int,
-) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]:
+def unrolled(stages: int) -> _Horizon:
   """The same formulation stage by stage, so the VMAP version can be tested against it."""
-  stage, cost_stage = stage_function(), _cost_stage()
+  stage = stage_function()
   offset = NX * (stages + 1)
+  type Decisions = Annotated[sc.VectorXd, n_dec(stages)]
+  type Equalities = Annotated[sc.VectorXd, stages * NX, "eq"]
 
-  @sc.function(_inputs_tree(stages), outputs=sc.group(sc.arg("cost", ()), sc.arg("eq", stages * NX)), name=f"vmap_mlp_unrolled_N{stages}")
-  def fn(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr]:
-    z, p = inputs
+  @sc.function(f"vmap_mlp_unrolled_N{stages}")
+  def fn(z: Decisions, p: Parameters) -> sc.Tup[Cost, Equalities]:
     rows, terms = [], []
     for i in range(stages):
       x, xnext = z[NX * i : NX * (i + 1)], z[NX * (i + 1) : NX * (i + 2)]
       u = z[offset + NU * i : offset + NU * (i + 1)]
-      rows.append(stage((x, xnext, u, p)))
-      terms.append(cost_stage((x, xnext, u)))
+      rows.append(stage(x, xnext, u, p))
+      terms.append(vmap_mlp_stage_cost(x, xnext, u))
     cost = terms[0]
     for term in terms[1:]:
       cost = cost + term
-    return cost, sc.concat(rows)
+    return sc.tup(cost, sc.concat(rows))
 
   return fn
 
@@ -165,7 +160,7 @@ def test_vmapped_stage_matches_the_numpy_model() -> None:
   for i in range(4):
     x, xnext = z[NX * i : NX * (i + 1)], z[NX * (i + 1) : NX * (i + 2)]
     u = z[NX * 5 + NU * i : NX * 5 + NU * (i + 1)]
-    residual = np.asarray(stage((x, xnext, u, pw))).reshape(-1)
+    residual = stage(x, xnext, u, pw)
     np.testing.assert_allclose(residual, step_np(pw, x, u) - xnext, rtol=0.0, atol=1e-13)
 
 
@@ -181,8 +176,10 @@ def test_vmapped_and_unrolled_agree_in_value_jacobian_and_hessian() -> None:
     lam = np.linspace(-0.7, 0.9, NX * stages)
     vmap_fn, flat_fn = vmapped(stages), unrolled(stages)
 
-    np.testing.assert_allclose(np.asarray(vmap_fn((z, pw))[0]), np.asarray(flat_fn((z, pw))[0]), rtol=0.0, atol=1e-12)
-    np.testing.assert_allclose(np.asarray(vmap_fn((z, pw))[1]), np.asarray(flat_fn((z, pw))[1]), rtol=0.0, atol=1e-13)
+    cost, eq = vmap_fn(z, pw)
+    flat_cost, flat_eq = flat_fn(z, pw)
+    np.testing.assert_allclose(cost, flat_cost, rtol=0.0, atol=1e-12)
+    np.testing.assert_allclose(eq, flat_eq, rtol=0.0, atol=1e-13)
 
     jacobians = [fn.factory(f"{fn.name}_spjac", ["z", "p"], [sc.factory.SpJac("eq", "z")]) for fn in (vmap_fn, flat_fn)]
     dense = [_scatter(fn, z, pw) for fn in jacobians]

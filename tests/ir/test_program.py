@@ -10,6 +10,7 @@ vocabulary:
 
 from __future__ import annotations
 
+from typing import Annotated
 import math
 from dataclasses import replace
 
@@ -118,8 +119,8 @@ def test_every_observed_program_stage_verifies() -> None:
   import scaly as sc
   from scaly.passes.range import lower_function
 
-  @sc.function(sc.arg("x", 5), outputs=sc.arg("y"), name="observed")
-  def fun(x: sc.Expr) -> sc.Expr:
+  @sc.function("observed")
+  def fun(x: sc.Vector5d) -> Annotated[sc.AnyTensor, "y"]:
     return (x.sin() + x * x).scalar()
 
   stages: list[ProgramNode] = []

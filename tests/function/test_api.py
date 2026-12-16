@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 import concurrent.futures
 from dataclasses import FrozenInstanceError, fields, is_dataclass
 import inspect
@@ -14,8 +15,10 @@ import scaly as sc
 
 
 def test_scoped_function_decorator_builds_fresh_named_function() -> None:
-  @sc.function(sc.group(sc.arg("x", 3), sc.arg("p", sc.TensorType((3,), diff=False))), outputs=sc.arg("y", 3), name="scoped")
-  def scoped(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("scoped")
+  def scoped(
+    inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.DenseTensor, sc.TensorType((3,), diff=False), "p"]],
+  ) -> Annotated[sc.Vector3d, "y"]:
     x, p = inputs
     return (x + p).sin()
 
@@ -32,8 +35,8 @@ def test_scoped_function_decorator_builds_fresh_named_function() -> None:
 
 
 def test_derivative_names_dispatch_for_expression_and_function_inputs() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="f")
-  def fn(x):
+  @sc.function("f")
+  def fn(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return (x * x).sum()
 
   (x,) = as_concrete(fn).inputs
@@ -89,8 +92,8 @@ def test_factory_specs_are_frozen_and_hessian_names_are_doubled() -> None:
 
 
 def test_forward_convenience_api_matches_factory() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return sc.stack([x[0] * x[1], x[0].sin()])
 
   fwd_api = sc.forward(f, "y", "x")
@@ -104,8 +107,8 @@ def test_forward_convenience_api_matches_factory() -> None:
 
 
 def test_adjoint_convenience_api_matches_factory() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.stack([x[0] * x[1], x[0].sin()])
 
   adj_api = sc.adjoint(f, "y", "x")
@@ -119,8 +122,8 @@ def test_adjoint_convenience_api_matches_factory() -> None:
 
 
 def test_seeded_factory_outputs_require_seed_inputs() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
   for spec, missing in [(sc.factory.Fwd("y", "x"), "fwd:x"), (sc.factory.Adj("y", "x"), "lam:y")]:
@@ -133,8 +136,8 @@ def test_seeded_factory_outputs_require_seed_inputs() -> None:
 
 
 def test_factory_unknown_names_report_value_errors() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
   cases = [
@@ -157,17 +160,17 @@ def test_factory_unknown_names_report_value_errors() -> None:
 def test_print_unreachable_from_the_outputs_raises_at_trace_time() -> None:
   with pytest.raises(ValueError, match=r"print 'x=\{\}' in function 'f' does not reach its outputs"):
 
-    @sc.function(sc.arg("x", ()), outputs=sc.arg("y"))
-    def f(x: sc.Expr) -> sc.Expr:
+    @sc.function
+    def f(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:
       sc.print("x={}", x)
       return x * 2.0
 
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("y"))
-  def g(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def g(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:
     return sc.print("g={}", x) * 2.0
 
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("y"))
-  def h(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def h(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:
     return g.symbolic_call(x) + 1.0
 
 
@@ -184,7 +187,7 @@ def test_print_rebuilt_by_a_transform_still_reaches_the_outputs(transform) -> No
       return sc.simplify(sc.print("x={}", x + 0.0))
     return substitute(sc.print("x={}", x), {x: x + 1.0})
 
-  sc.function(sc.arg("x", ()), outputs=sc.arg("y"), name=transform)(body)
+  sc.Function.from_trees(body, (sc.arg("x", ()),), outputs=sc.arg("y"), name=transform)
 
 
 def test_prints_are_recorded_per_thread() -> None:
@@ -204,11 +207,11 @@ def test_prints_are_recorded_per_thread() -> None:
       assert finished.wait(5)
       return y
 
-    sc.function(sc.arg("x", ()), outputs=sc.arg("y"), name="b")(b)
+    sc.Function.from_trees(b, (sc.arg("x", ()),), outputs=sc.arg("y"), name="b")
 
   def build_a() -> None:
     try:
-      sc.function(sc.arg("x", ()), outputs=sc.arg("y"), name="a")(a)
+      sc.Function.from_trees(a, (sc.arg("x", ()),), outputs=sc.arg("y"), name="a")
     finally:
       finished.set()
 

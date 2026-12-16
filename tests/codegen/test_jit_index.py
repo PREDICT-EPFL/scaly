@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import dataclasses
 import functools
 import json
@@ -35,8 +36,8 @@ def index_trusted(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _fn(scale: float = 2.0, name: str = "index_fn") -> ConcreteFunction:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name=name)
-  def fn(x: sc.Expr) -> sc.Expr:
+  @sc.function(name)
+  def fn(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return (x.sin() * scale + x * x).sum()
 
   return as_concrete(fn)
@@ -221,8 +222,8 @@ class Axis(enum.IntEnum):
   A = int(os.environ["FIRST_AXIS"])
   B = 1 - A
 
-@sc.function(sc.arg("x", (2, 2)), outputs=sc.arg("y"), name="enum_axes")
-def fn(x):
+@sc.function("enum_axes")
+def fn(x: sc.Matrix22d):
   return x.transpose((Axis.A, Axis.B))
 
 print(json.dumps(jit.get_compiled(as_concrete(fn)).run([np.arange(4.0).reshape(2, 2)])[0].tolist()))
@@ -245,12 +246,12 @@ def test_one_callee_called_twice_is_not_two_equal_callees(isolated_cache: Path, 
   two = dataclasses.replace(one)
 
   def caller(second: ConcreteFunction) -> ConcreteFunction:
-    @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="index_middle")
-    def middle(x: sc.Expr) -> sc.Expr:
+    @sc.function("index_middle")
+    def middle(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
       return second(x + 1) * 2.0
 
-    @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="index_sharing")
-    def outer(x: sc.Expr) -> sc.Expr:
+    @sc.function("index_sharing")
+    def outer(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
       return one(x) + (as_concrete(middle)(x) if across else second(x + 1))
 
     return as_concrete(outer)

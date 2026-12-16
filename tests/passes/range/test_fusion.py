@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Annotated
 from collections.abc import Callable
 
 import numpy as np
@@ -22,9 +23,10 @@ needs_cc = pytest.mark.skipif(find_c_compiler() is None, reason="no C compiler a
 
 
 def _function(name: str, shapes: tuple[tuple[int, ...], ...], body: Callable[..., Expr]) -> sc.Function:
-  @sc.function(sc.group(*(sc.arg(f"x{k}", s) for k, s in enumerate(shapes))), outputs=sc.arg("y"), name=name)
-  def fn(inputs):
+  def fn_body(inputs):
     return body(*inputs)
+
+  fn = sc.Function.from_trees(fn_body, (sc.group(*(sc.arg(f"x{k}", s) for k, s in enumerate(shapes))),), outputs=sc.arg("y"), name=name)
 
   return fn
 
@@ -146,8 +148,8 @@ def test_folded_matmul_seeds_keep_their_logical_layout(width):
   weights = np.array([1.5, 2.0, -1.0, 0.75, -0.5])
   shape = (4,) if width is None else (4, width)
 
-  @sc.function(sc.arg("x", shape), sc.arg("seeds", (2, *shape)), name=f"folded_seeds_{width}")
-  def derivative(x, seeds):
+  @sc.function(f"folded_seeds_{width}")
+  def derivative(x: Annotated[sc.DenseTensor, sc.TensorType(shape)], seeds: Annotated[sc.DenseTensor, sc.TensorType((2, *shape)), "seeds"]):
     w = sc.pack(weights, pattern)
     return sc.jvp_many(w @ x, x, seeds).block()
 
@@ -165,12 +167,12 @@ def test_folded_matmul_seeds_keep_their_logical_layout(width):
 def test_seed_pointwise_maps_share_the_active_pairs():
   mask = np.array([[1, 1, 1, 1], [0, 0, 0, 0], [1, 1, 1, 1]], dtype=float)
 
-  @sc.function(sc.arg("x", 4), sc.arg("d", (3, 4)), name="seed_layout_inner")
-  def inner(x, d):
+  @sc.function("seed_layout_inner")
+  def inner(x: sc.Vector4d, d: Annotated[sc.MatrixXd, (3, 4)]):
     return (((d * x.cos()) * (2 + x)) / (1 + x * x)).block()
 
-  @sc.function(sc.arg("x", (2, 4)), sc.arg("d", (2, 3, 4)), name="seed_layout_map")
-  def mapped(x, d):
+  @sc.function("seed_layout_map")
+  def mapped(x: Annotated[sc.MatrixXd, (2, 4)], d: Annotated[sc.DenseTensor, sc.TensorType((2, 3, 4))]):
     return sc.vmap(inner, 2)(x, d * mask).block()
 
   rng = np.random.default_rng(69)
@@ -189,12 +191,12 @@ def test_seed_pointwise_maps_share_the_active_pairs():
 def test_seed_contraction_applies_the_activation_before_storing():
   mask = np.array([[1, 1, 1, 1], [0, 0, 0, 0], [1, 1, 1, 1]], dtype=float)
 
-  @sc.function(sc.arg("x", 4), sc.arg("d", (3, 4)), sc.arg("w", (4, 4)), name="seed_activation_inner")
-  def inner(x, d, w):
+  @sc.function("seed_activation_inner")
+  def inner(x: sc.Vector4d, d: Annotated[sc.MatrixXd, (3, 4)], w: sc.Matrix44d):
     return (sc.jvp_many(w @ (w @ x).sin(), x, d) * x.cos()).block()
 
-  @sc.function(sc.arg("x", (2, 4)), sc.arg("d", (2, 3, 4)), sc.arg("w", (4, 4)), name="seed_activation_map")
-  def mapped(x: sc.Expr, d: sc.Expr, w: sc.Expr):
+  @sc.function("seed_activation_map")
+  def mapped(x: Annotated[sc.MatrixXd, (2, 4)], d: Annotated[sc.DenseTensor, sc.TensorType((2, 3, 4))], w: sc.Matrix44d):
     return sc.vmap(inner, 2)(x, d * mask, sc.broadcast(w)).block()
 
   rng = np.random.default_rng(69)
@@ -228,11 +230,11 @@ def test_a_libm_call_is_not_duplicated_by_two_reads(expensive: bool) -> None:
 @needs_cc
 @pytest.mark.parametrize("agreement", ["same", "coordinates", "domain"])
 def test_shared_producer_merges_only_agreeing_consumer_loops(agreement: str) -> None:
-  @sc.function(sc.arg("x", (4, 4)), outputs=sc.group(sc.arg("a"), sc.arg("b"), sc.arg("c")), name="agreement_" + agreement)
-  def fn(x):
+  @sc.function("agreement_" + agreement)
+  def fn(x: sc.Matrix44d) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"], Annotated[sc.AnyTensor, "c"]]:
     shared = x.sin()
     other = shared if agreement == "same" else shared.T if agreement == "coordinates" else shared[:2]
-    return shared.exp(), shared.cos(), other * 3.0
+    return sc.tup(shared.exp(), shared.cos(), other * 3.0)
 
   proc = _lowered(fn)
   assert _work(proc, ProgramOp.SIN) == 16
@@ -251,15 +253,15 @@ def test_shared_producer_merges_only_agreeing_consumer_loops(agreement: str) -> 
 
 @needs_cc
 def test_agreement_does_not_merge_consumers_across_a_buffer_dependency() -> None:
-  @sc.function(sc.arg("x", 8), name="agreement_boundary")
-  def boundary(x):
+  @sc.function("agreement_boundary")
+  def boundary(x: Annotated[sc.VectorXd, 8]):
     return x.cos().block()
 
-  @sc.function(sc.arg("x", 8), outputs=sc.group(sc.arg("a"), sc.arg("b")), name="agreement_dependency")
-  def fn(x):
+  @sc.function("agreement_dependency")
+  def fn(x: Annotated[sc.VectorXd, 8]) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"]]:
     shared = x.sin()
     a = shared.exp()
-    return a, shared + boundary(a)
+    return sc.tup(a, shared + boundary(a))
 
   proc = _lowered(fn)
   assert _work(proc, ProgramOp.SIN) == 8
@@ -272,10 +274,10 @@ def test_agreement_does_not_merge_consumers_across_a_buffer_dependency() -> None
 
 @needs_cc
 def test_agreement_through_shared_gather_computes_only_selected_entries() -> None:
-  @sc.function(sc.arg("x", (3, 4)), outputs=sc.group(sc.arg("a"), sc.arg("b")), name="agreement_gather")
-  def fn(x):
+  @sc.function("agreement_gather")
+  def fn(x: Annotated[sc.MatrixXd, (3, 4)]) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"]]:
     selected = sc.gather(x.sin().T, [0, 5, 7, 11])
-    return selected.exp(), selected.cos()
+    return sc.tup(selected.exp(), selected.cos())
 
   proc = _lowered(fn)
   assert not _privates(proc)
@@ -290,11 +292,12 @@ def test_agreement_through_shared_gather_computes_only_selected_entries() -> Non
 
 @needs_cc
 def test_agreement_between_two_groups_keeps_the_schedule_acyclic() -> None:
-  @sc.function(sc.arg("x", 8), outputs=sc.group(*(sc.arg(name) for name in ("a", "b", "c", "d"))), name="agreement_groups")
-  def fn(x):
+  def fn_body(x):
     p, q = x.sin(), x.cos()
     a, d = p.exp(), q.exp()
     return a, d + p, a + q, d
+
+  fn = sc.Function.from_trees(fn_body, (sc.arg("x", 8),), outputs=sc.group(*(sc.arg(name) for name in ("a", "b", "c", "d"))), name="agreement_groups")
 
   proc = _lowered(fn)
   assert _work(proc, ProgramOp.SIN) == _work(proc, ProgramOp.COS) == 8
@@ -335,10 +338,11 @@ def _sparse_leaf(name: str, pattern: CanonicalPattern):
 def test_sparse_fusion_uses_the_output_stored_traversal(transpose: bool) -> None:
   pattern = _SPARSE_FUSION_PATTERN
 
-  @sc.function(_sparse_leaf("x", pattern), outputs=_sparse_leaf("y", pattern), name=f"sparse_fusion_{transpose}")
-  def fn(x):
+  def fn_body(x):
     producer = x.sin().tanh()
     return (producer.T if transpose else producer * 2.0).block()
+
+  fn = sc.Function.from_trees(fn_body, (_sparse_leaf("x", pattern),), outputs=_sparse_leaf("y", pattern), name=f"sparse_fusion_{transpose}")
 
   values = np.linspace(-1.0, 1.0, pattern.nnz)
   expected = np.zeros(pattern.shape)
@@ -359,9 +363,18 @@ def test_sparse_fusion_keeps_each_regions_operand_slots() -> None:
   pattern = _SPARSE_FUSION_PATTERN
   subset = CanonicalPattern(pattern.shape, pattern.rows[::2], pattern.cols[::2])
 
-  @sc.function(_sparse_leaf("x", pattern), _sparse_leaf("y", subset), outputs=_sparse_leaf("z", pattern), name="sparse_fusion_regions")
-  def fn(x, y):
+  def fn_body(x, y):
     return sc.maximum(x + y, y).block()
+
+  fn = sc.Function.from_trees(
+    fn_body,
+    (
+      _sparse_leaf("x", pattern),
+      _sparse_leaf("y", subset),
+    ),
+    outputs=_sparse_leaf("z", pattern),
+    name="sparse_fusion_regions",
+  )
 
   x = np.linspace(-1.0, 1.0, pattern.nnz)
   y = np.array([3.0, -2.0, 1.5, -0.5])
@@ -379,15 +392,19 @@ def test_sparse_fusion_keeps_sampled_product_conditions() -> None:
   pattern = _SPARSE_FUSION_PATTERN
   coords = pattern.rows, pattern.cols
 
-  @sc.function(
-    _sparse_leaf("x", pattern),
-    _sparse_leaf("y", pattern),
+  def fn_body(x, y):
+    masks = sc.pack(sc.values(x) > 0, pattern), sc.pack(sc.values(y) < 2, pattern)
+    return sc.matmul(x.sin().tanh(), y, sampled=pattern, conditions=masks).block()
+
+  fn = sc.Function.from_trees(
+    fn_body,
+    (
+      _sparse_leaf("x", pattern),
+      _sparse_leaf("y", pattern),
+    ),
     outputs=_sparse_leaf("z", pattern),
     name="sparse_fusion_sampled_conditions",
   )
-  def fn(x, y):
-    masks = sc.pack(sc.values(x) > 0, pattern), sc.pack(sc.values(y) < 2, pattern)
-    return sc.matmul(x.sin().tanh(), y, sampled=pattern, conditions=masks).block()
 
   x = np.array([0.25, -0.5, -0.75, 0.5, 0.75, 1.0, 0.125, 0.5])
   y = np.array([0.5, 0.25, 0.125, np.inf, 1.0, 2.0, -0.5, np.inf])
@@ -409,12 +426,13 @@ def test_sparse_fusion_keeps_sampled_product_conditions() -> None:
 def test_sparse_fusion_keeps_the_read_before_an_overwriting_scatter() -> None:
   pattern = _SPARSE_FUSION_PATTERN
 
-  @sc.function(sc.arg("x", pattern.nnz), outputs=_sparse_leaf("y", pattern), name="sparse_read_before_scatter")
-  def fn(x):
+  def fn_body(x):
     base = x * 1.5
     before = sc.pack(base, pattern).sin()
     updated = sc.scatter(base, np.arange(pattern.nnz), sc.const(np.full(pattern.nnz, 10.0)))
     return ((before * 2.0) * sc.pack(updated, pattern)).block()
+
+  fn = sc.Function.from_trees(fn_body, (sc.arg("x", pattern.nnz),), outputs=_sparse_leaf("y", pattern), name="sparse_read_before_scatter")
 
   x = np.linspace(-1.0, 1.0, pattern.nnz)
   base = 1.5 * x
@@ -432,13 +450,31 @@ def test_sparse_fusion_preserves_scalarized_known_zeros_with_infinity() -> None:
   scale = np.ones(pattern.nnz)
   scale[3] = np.inf
 
-  @sc.function(_sparse_leaf("x", pattern), _sparse_leaf("w", pattern), outputs=_sparse_leaf("y", pattern), name="sparse_known_zero_stage")
-  def stage(x, w):
+  def stage_body(x, w):
     return ((x * sc.pack(mask, pattern)) * sc.pack(scale, pattern) + w).scalar()
 
-  @sc.function(_sparse_leaf("x", pattern), _sparse_leaf("w", pattern), outputs=_sparse_leaf("y", pattern), name="sparse_known_zero_call")
-  def fn(x, w):
+  stage = sc.Function.from_trees(
+    stage_body,
+    (
+      _sparse_leaf("x", pattern),
+      _sparse_leaf("w", pattern),
+    ),
+    outputs=_sparse_leaf("y", pattern),
+    name="sparse_known_zero_stage",
+  )
+
+  def fn_body(x, w):
     return stage(x, w)
+
+  fn = sc.Function.from_trees(
+    fn_body,
+    (
+      _sparse_leaf("x", pattern),
+      _sparse_leaf("w", pattern),
+    ),
+    outputs=_sparse_leaf("y", pattern),
+    name="sparse_known_zero_call",
+  )
 
   x, w = np.linspace(1.0, 2.0, pattern.nnz), np.arange(pattern.nnz, dtype=float)
   expected = x + w
@@ -501,8 +537,8 @@ def test_scatter_of_a_mapped_transpose_reads_by_affine_indices() -> None:
   the transpose's coordinates, so every index is affine and no quotient remains."""
   stage = _function("delinearize_stage", ((2,),), lambda x: sc.stack([x.sin(), x * x]).reshape((4,)))
 
-  @sc.function(sc.arg("z", 6), outputs=sc.arg("y"), name="delinearize")
-  def fn(z):
+  @sc.function("delinearize")
+  def fn(z: Annotated[sc.VectorXd, 6]) -> Annotated[sc.AnyTensor, "y"]:
     mapped = _mapped_call(stage, 3, [(z, 0, 2)]).reshape((3, 2, 2)).transpose((1, 0, 2)).reshape((12,))
     return _scatter_zero(mapped, np.arange(12), 12) + _scatter_zero(z * 0.5, np.arange(0, 12, 2), 12)
 
@@ -524,13 +560,31 @@ def _carried_loop(proc: ProgramNode) -> ProgramNode:
 def test_sparse_fusion_leaves_shared_work_hoistable_in_a_carried_body() -> None:
   pattern = _SPARSE_FUSION_PATTERN
 
-  @sc.function(_sparse_leaf("c", pattern), _sparse_leaf("w", pattern), outputs=_sparse_leaf("cn", pattern), name="sparse_shared_step")
-  def step(c, w):
+  def step_body(c, w):
     return (c * w.sin()).tanh().block()
 
-  @sc.function(_sparse_leaf("c0", pattern), _sparse_leaf("w", pattern), outputs=_sparse_leaf("y", pattern), name="sparse_shared_loop")
-  def fn(c0, w):
+  step = sc.Function.from_trees(
+    step_body,
+    (
+      _sparse_leaf("c", pattern),
+      _sparse_leaf("w", pattern),
+    ),
+    outputs=_sparse_leaf("cn", pattern),
+    name="sparse_shared_step",
+  )
+
+  def fn_body(c0, w):
     return sc.scan(step, c0, (sc.broadcast(w),), length=4)[0].block()
+
+  fn = sc.Function.from_trees(
+    fn_body,
+    (
+      _sparse_leaf("c0", pattern),
+      _sparse_leaf("w", pattern),
+    ),
+    outputs=_sparse_leaf("y", pattern),
+    name="sparse_shared_loop",
+  )
 
   root = _lowered(fn)
   loop = _carried_loop(root)
@@ -544,12 +598,12 @@ def test_loop_operands_are_computed_once_outside_the_carried_range() -> None:
   """A loop reads its operands from buffers, so a value computed for it, whether shared by every step
   or sliced per step, runs once before the carried range and never inside it."""
 
-  @sc.function(sc.arg("c", 3), sc.arg("w", 3), sc.arg("v", 3), outputs=sc.group(sc.arg("cn", 3), sc.arg("y", ())))
-  def step(c, w, v):
-    return c * w + v, c.sum()
+  @sc.function
+  def step(c: sc.Vector3d, w: sc.Vector3d, v: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "cn"], Annotated[sc.Scalar64, "y"]]:
+    return sc.tup(c * w + v, c.sum())
 
-  @sc.function(sc.arg("c0", 3), sc.arg("w", 3), sc.arg("v", (4, 3)), name="loop_operands")
-  def fn(c0, w, v):
+  @sc.function("loop_operands")
+  def fn(c0: sc.Vector3d, w: sc.Vector3d, v: Annotated[sc.MatrixXd, (4, 3)]):
     # One used result, so the loop is each operand's only reader.
     return sc.scan(step, c0, (sc.broadcast(w.sin()), v.exp()), length=4)[0].block()
 
@@ -569,12 +623,12 @@ def test_loop_operands_are_computed_once_outside_the_carried_range() -> None:
 def test_loop_body_fuses_within_one_trip_and_keeps_shared_work_apart() -> None:
   """Evaluate exp(w) once before the scan and fuse the per-step chain into the carry stores."""
 
-  @sc.function(sc.arg("c", 3), sc.arg("w", 3), sc.arg("v", 3), outputs=sc.group(sc.arg("cn", 3), sc.arg("y", ())))
-  def step(c, w, v):
-    return (c * w.exp() + v).sin() * 0.5, c.sum()
+  @sc.function
+  def step(c: sc.Vector3d, w: sc.Vector3d, v: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "cn"], Annotated[sc.Scalar64, "y"]]:
+    return sc.tup((c * w.exp() + v).sin() * 0.5, c.sum())
 
-  @sc.function(sc.arg("c0", 3), sc.arg("w", 3), sc.arg("v", (4, 3)), name="loop_body")
-  def fn(c0, w, v):
+  @sc.function("loop_body")
+  def fn(c0: sc.Vector3d, w: sc.Vector3d, v: Annotated[sc.MatrixXd, (4, 3)]):
     c, (ys,) = sc.scan(step, c0, (sc.broadcast(w), v), length=4)
     return c.block(), ys
 
@@ -601,8 +655,8 @@ def test_loop_body_fuses_within_one_trip_and_keeps_shared_work_apart() -> None:
 def test_automatic_scalarization_preserves_known_zeros_with_infinity() -> None:
   stage = _function("known_zero_stage", ((2,), (2,)), lambda x, w: (x * sc.const([0.0, 1.0])) * sc.const([np.inf, 1.0]) + w)
 
-  @sc.function(sc.group(sc.arg("z", 4), sc.arg("v", 4)), outputs=sc.arg("y", 4), name="known_zero_map")
-  def fn(inputs):
+  @sc.function("known_zero_map")
+  def fn(inputs: sc.Tup[Annotated[sc.Vector4d, "z"], Annotated[sc.Vector4d, "v"]]) -> Annotated[sc.Vector4d, "y"]:
     z, v = inputs
     return _mapped_call(stage, 2, [(z, 0, 2), (v, 0, 2)])
 

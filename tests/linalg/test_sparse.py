@@ -4,6 +4,7 @@ the solves against finite differences and against the dense solve of the same ma
 
 from __future__ import annotations
 
+from typing import Annotated
 from typing import Any, cast
 
 import re
@@ -79,13 +80,22 @@ def _factor_and_solve(a: np.ndarray, ordering: Ordering):
     sc.group(sc.arg("x_pos", (n, 2)), sc.arg("x_sym", n)),
   )
 
-  @sc.function(sc.arg("K", K_type), sc.arg("b", (n, 2)), outputs=outputs)
-  def run(K, b):
+  def run_body(K, b):
     return (
       linalg.cholesky(K, ordering=ordering),
       linalg.ldl(K, ordering=ordering),
       (linalg.solve(K, b, assume="pos", ordering=ordering)[0], linalg.solve(K, b[:, 0], assume="sym", ordering=ordering)[0]),
     )
+
+  run = sc.Function.from_trees(
+    run_body,
+    (
+      sc.arg("K", K_type),
+      sc.arg("b", (n, 2)),
+    ),
+    outputs=outputs,
+    name="run",
+  )
 
   return run
 
@@ -136,10 +146,12 @@ def test_quasi_definite_solves_match_scipy(name: str, ordering: Ordering) -> Non
   K = sparse.csc_array(a)
   K_type = _sparse_type(a)
 
-  @sc.function(sc.arg("K", K_type), sc.arg("b", n), outputs=sc.group(sc.arg("x", n), sc.arg("d", n), sc.arg("status", STATUS)))
-  def run(K, b):
+  @sc.function
+  def run(
+    K: Annotated[sc.AnyTensor, sc.arg("K", K_type)], b: Annotated[sc.VectorXd, n]
+  ) -> sc.Tup[Annotated[sc.VectorXd, n, "x"], Annotated[sc.VectorXd, n, "d"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
     x, status = linalg.solve(K, b, assume="sym", ordering=ordering)
-    return x, linalg.ldl(K, ordering=ordering)[1], status
+    return sc.tup(x, linalg.ldl(K, ordering=ordering)[1], status)
 
   b = rng.normal(size=n)
   x, d, status = run(K, b)
@@ -163,10 +175,11 @@ def test_either_triangle_stands_for_its_mirror(stored: str) -> None:
   b = rng.normal(size=n)
 
   def solve(m: np.ndarray) -> np.ndarray:
+    n = m.shape[0]
     K = sparse.csc_array(m)
 
-    @sc.function(sc.arg("K", _sparse_type(m)), sc.arg("b", n), outputs=sc.arg("x", n))
-    def run(K, b):
+    @sc.function
+    def run(K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(m))], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
       return linalg.solve(K, b, assume="sym")[0]
 
     return run(K, b)
@@ -175,8 +188,8 @@ def test_either_triangle_stands_for_its_mirror(stored: str) -> None:
 
 
 def _status_of(m: np.ndarray, routine: str, ordering: Ordering) -> int:
-  @sc.function(sc.arg("K", _sparse_type(m)), outputs=sc.arg("status", STATUS))
-  def run(K):
+  @sc.function
+  def run(K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(m))]) -> Annotated[sc.DenseTensor, sc.arg("status", STATUS)]:
     return getattr(linalg, routine)(K, ordering=ordering)[-1]
 
   return int(np.asarray(run(sparse.csc_array(m))))
@@ -220,12 +233,12 @@ def test_float32_matrices_factor_and_solve_in_float32() -> None:
   K = sparse.csc_array(a.astype(np.float32))
   K_type = sc.TensorType((n, n), dtype=sc.dtypes.float32, pattern=_pattern(a))
 
-  @sc.function(
-    sc.arg("K", K_type), sc.arg("b", sc.TensorType((n,), sc.dtypes.float32)), outputs=sc.group(sc.arg("x"), sc.arg("L"), sc.arg("status", STATUS))
-  )
-  def run(K, b):
+  @sc.function
+  def run(
+    K: Annotated[sc.AnyTensor, sc.arg("K", K_type)], b: Annotated[sc.DenseTensor, sc.TensorType((n,), sc.dtypes.float32)]
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "x"], Annotated[sc.AnyTensor, "L"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
     x, status = linalg.solve(K, b, assume="pos", ordering="rcm")
-    return x, linalg.cholesky(K, ordering="rcm")[0], status
+    return sc.tup(x, linalg.cholesky(K, ordering="rcm")[0], status)
 
   b = rng.normal(size=n).astype(np.float32)
   x, L, status = cast(tuple[np.ndarray, Any, np.ndarray], run(K, b))
@@ -254,8 +267,8 @@ def _cost(x: sc.Expr) -> sc.Expr:
 def _cost_function(pattern: CanonicalPattern, assume: str, ordering: Ordering | None):
   n, nnz = pattern.shape[0], pattern.nnz
 
-  @sc.function(sc.arg("p", nnz + n), outputs=sc.arg("c", ()))
-  def cost(p):
+  @sc.function
+  def cost(p: Annotated[sc.VectorXd, nnz + n]) -> Annotated[sc.Scalar64, "c"]:
     K = sc.pack(p[:nnz], pattern)
     if ordering is None:
       x = linalg.solve(K.to_dense(), p[nnz:], assume=assume)[0]
@@ -309,8 +322,8 @@ def test_reverse_over_reverse_matches_forward_over_reverse(assume: str) -> None:
   gradient = sc.gradient(cost, "c", "p")
   weights = np.random.default_rng(9).normal(size=p.size)
 
-  @sc.function(sc.arg("p", p.size), outputs=sc.arg("g", p.size))
-  def twice(p):
+  @sc.function
+  def twice(p: Annotated[sc.VectorXd, p.size]) -> Annotated[sc.VectorXd, p.size, "g"]:
     return sc.gradient((gradient(p) * sc.const(weights)).sum(), p)
 
   np.testing.assert_allclose(twice(p), sc.hessian(cost, "c", "p")(p) @ weights, rtol=1e-10, atol=1e-12)
@@ -321,8 +334,8 @@ def test_a_value_and_its_gradient_share_one_factorization(assume: str, kind: str
   pattern, p = _point(0)
   n = pattern.shape[0]
 
-  @sc.function(sc.arg("K", sc.TensorType((n, n), pattern=pattern)), sc.arg("b", n))
-  def value_and_gradient(K, b):
+  @sc.function
+  def value_and_gradient(K: Annotated[sc.AnyTensor, sc.TensorType((n, n), pattern=pattern)], b: Annotated[sc.VectorXd, n]):
     value = _cost(linalg.solve(K, b, assume=assume)[0])
     return value, *sc.vjp((value,), (K, b), (sc.const(1.0),))
 
@@ -346,8 +359,8 @@ def test_a_jacobian_with_several_seeds_factors_once(assume: str, kind: str) -> N
   pattern, p = _point(0 if assume == "pos" else 2)
   n = pattern.shape[0]
 
-  @sc.function(sc.arg("K", sc.TensorType((n, n), pattern=pattern)), sc.arg("b", n))
-  def value_and_jacobian(K, b):
+  @sc.function
+  def value_and_jacobian(K: Annotated[sc.AnyTensor, sc.TensorType((n, n), pattern=pattern)], b: Annotated[sc.VectorXd, n]):
     x = linalg.solve(K, b, assume=assume)[0]
     return x, sc.jacobian(x, K)
 
@@ -373,7 +386,7 @@ def test_ordering_applies_to_sparse_matrices_only() -> None:
   ]
   for type_, body, error, message in cases:
     with pytest.raises(error, match=message):
-      as_concrete(sc.function(sc.arg("A", type_))(body))
+      as_concrete(sc.Function.from_trees(body, (sc.arg("A", type_),)))
 
 
 @pytest.mark.parametrize(("assume", "kind"), [("pos", "cholesky"), ("sym", "ldl")])
@@ -383,8 +396,8 @@ def test_every_loop_updates_its_carries_in_place(assume: str, kind: str, monkeyp
   a = _values(PATTERNS["block-tridiagonal"](), np.random.default_rng(11))
   n = a.shape[0]
 
-  @sc.function(sc.arg("K", _sparse_type(a)), sc.arg("b", n), outputs=sc.arg("x", n))
-  def solve(K, b):
+  @sc.function
+  def solve(K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a))], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
     return linalg.solve(K, b, assume=assume)[0]
 
   loops = {f"solve_{assume}_sparse": 8}
@@ -406,9 +419,11 @@ def test_a_subnormal_pivot_scales_its_column_without_overflow() -> None:
   """``1 / pivot`` overflows for a subnormal pivot, so the column is divided by the pivot, as dense LDL^T does."""
   a = 1e-310 * np.array([[2.0, 0.0], [1.0, 2.0]])
 
-  @sc.function(sc.arg("K", _sparse_type(a)), sc.arg("b", 2), outputs=sc.group(sc.arg("x", 2), sc.arg("status", STATUS)))
-  def solve(K, b):
-    return linalg.solve(K, b, assume="sym", ordering="natural")
+  @sc.function
+  def solve(
+    K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a))], b: sc.Vector2d
+  ) -> sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
+    return sc.tup(*linalg.solve(K, b, assume="sym", ordering="natural"))
 
   x, status = solve(sparse.csc_array(a), 1e-310 * np.ones(2))
   assert status == 0
@@ -431,10 +446,12 @@ def test_sparse_triangular_solves_match_scipy(lower: bool, trans: bool, unit: bo
   m = _triangular_matrix(rng)
   n = m.shape[0]
 
-  @sc.function(sc.arg("T", _sparse_type(m)), sc.arg("b", (n, 2)), outputs=sc.group(sc.arg("X", (n, 2)), sc.arg("x", n)))
-  def run(T, b):
+  @sc.function
+  def run(
+    T: Annotated[sc.AnyTensor, sc.arg("T", _sparse_type(m))], b: Annotated[sc.MatrixXd, (n, 2)]
+  ) -> sc.Tup[Annotated[sc.MatrixXd, (n, 2), "X"], Annotated[sc.VectorXd, n, "x"]]:
     solve = lambda rhs: linalg.solve_triangular(T, rhs, lower=lower, trans=trans, unit_diagonal=unit)  # noqa: E731
-    return solve(b), solve(b[:, 0])
+    return sc.tup(solve(b), solve(b[:, 0]))
 
   b = rng.normal(size=(n, 2))
   X, x = run(sparse.csc_array(m), b)
@@ -452,8 +469,10 @@ def test_sparse_triangular_derivatives_match_the_dense_solve(lower: bool, trans:
   n, nnz = m.shape[0], pattern.nnz
 
   def cost_function(dense: bool):
-    @sc.function(sc.arg("p", nnz + n), outputs=sc.arg("c", ()))
-    def cost(p):
+    type PackedSystem = Annotated[sc.VectorXd, nnz + n]
+
+    @sc.function
+    def cost(p: PackedSystem) -> Annotated[sc.Scalar64, "c"]:
       T = sc.pack(p[:nnz], pattern)
       return _cost(linalg.solve_triangular(T.to_dense() if dense else T, p[nnz:], lower=lower, trans=trans, unit_diagonal=unit))
 
@@ -477,12 +496,14 @@ def test_ldl_factors_solve_through_the_permutation(ordering: Ordering) -> None:
   assert not perm.flags.writeable
   np.testing.assert_array_equal(perm, symbolic.ldl(_pattern(a), ordering).perm)
 
-  @sc.function(sc.arg("K", _sparse_type(a)), sc.arg("b", n), outputs=sc.group(sc.arg("x", n), sc.arg("x_solve", n)))
-  def run(K, b):
+  @sc.function
+  def run(
+    K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a))], b: Annotated[sc.VectorXd, n]
+  ) -> sc.Tup[Annotated[sc.VectorXd, n, "x"], Annotated[sc.VectorXd, n, "x_solve"]]:
     L, d, _ = linalg.ldl(K, ordering=ordering)
     y = linalg.solve_triangular(L, sc.gather(b, sc.const(perm)), lower=True, unit_diagonal=True)
     y = linalg.solve_triangular(L, y / d, lower=True, trans=True, unit_diagonal=True)
-    return sc.gather(y, sc.const(np.argsort(perm))), linalg.solve(K, b, assume="sym", ordering=ordering)[0]
+    return sc.tup(sc.gather(y, sc.const(np.argsort(perm))), linalg.solve(K, b, assume="sym", ordering=ordering)[0])
 
   x, x_solve = run(sparse.csc_array(a), rng.normal(size=n))
   np.testing.assert_allclose(x, x_solve, rtol=1e-13, atol=1e-14)
@@ -502,8 +523,8 @@ def test_triangular_solves_with_one_factor_share_one_kernel() -> None:
   a = _values(PATTERNS["random"](), np.random.default_rng(25))
   n = a.shape[0]
 
-  @sc.function(sc.arg("K", _sparse_type(a)), sc.arg("b", n), outputs=sc.arg("x", n))
-  def run(K, b):
+  @sc.function
+  def run(K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a))], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
     L, d, _ = linalg.ldl(K)
     for _ in range(3):
       b = linalg.solve_triangular(L, linalg.solve_triangular(L, b, lower=True, unit_diagonal=True) / d, lower=True, trans=True, unit_diagonal=True)
@@ -528,8 +549,8 @@ def test_triangular_solves_read_the_matrix_where_it_is_stored(lower: bool, trans
     m = m.T
   n = m.shape[0]
 
-  @sc.function(sc.arg("T", _sparse_type(m), layout="csr"), sc.arg("b", n), outputs=sc.arg("x", n))
-  def run(T, b):
+  @sc.function
+  def run(T: Annotated[sc.AnyTensor, sc.arg("T", _sparse_type(m), layout="csr")], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
     return linalg.solve_triangular(T, b, lower=lower, trans=trans, unit_diagonal=True)
 
   def reads_T(node):
@@ -560,17 +581,17 @@ def test_a_transposed_factor_is_the_transpose_and_solves_through_it(kind: str, s
   perm = linalg.permutation(_pattern(a)) if storage == "sparse" else np.arange(n)
   unit = kind == "ldl"
 
-  @sc.function(
-    sc.arg("K", _sparse_type(a) if storage == "sparse" else (n, n)), sc.arg("b", n), outputs=sc.group(sc.arg("L"), sc.arg("LT"), sc.arg("x", n))
-  )
-  def run(K, b):
+  @sc.function
+  def run(
+    K: Annotated[sc.AnyTensor, sc.arg("K", _sparse_type(a) if storage == "sparse" else (n, n))], b: Annotated[sc.VectorXd, n]
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "L"], Annotated[sc.AnyTensor, "LT"], Annotated[sc.VectorXd, n, "x"]]:
     L = factor(K, **options)[0]
     LT, *rest = factor(K, **options, transpose=True)
     index = lambda a: sc.const(np.asarray(a, dtype=np.int64), dtype=sc.dtypes.int64)  # noqa: E731
     y = linalg.solve_triangular(LT, sc.gather(b, index(perm)), lower=False, trans=True, unit_diagonal=unit)
     y = y / rest[0] if unit else y
     x = linalg.solve_triangular(LT, y, lower=False, unit_diagonal=unit)
-    return L, LT, sc.gather(x, index(np.argsort(perm)))
+    return sc.tup(L, LT, sc.gather(x, index(np.argsort(perm))))
 
   L, LT, x = run(sparse.csc_array(a) if storage == "sparse" else _symmetric(a), b)
   dense_of = lambda M: M.toarray() if sparse.issparse(M) else np.asarray(M)  # noqa: E731

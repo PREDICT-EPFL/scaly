@@ -33,17 +33,13 @@ def chain(h):
 
 
 EXAMPLES = {
-  "slice_copy": sc.function(sc.arg("a", (7, 27)), name="slice_copy")(lambda a: a[:, 9:18].block()),
-  "bcast_mul": sc.function(sc.arg("a", (7, 9)), sc.arg("b", (7, 1)), name="bcast_mul")(lambda a, b: (a * b).block()),
-  "slice_sin": sc.function(sc.arg("a", (7, 27)), name="slice_sin")(lambda a: a[:, 9:18].sin().block()),
-  "demanded_slice": sc.function(sc.arg("x", (5, 18)), name="demanded_slice")(lambda x: sc.gather(x[:, 6:12], np.r_[3:22, 5])),
-  "gather_scatter_fused": sc.function(sc.arg("v", 6), name="gather_scatter_fused")(
-    lambda v: (2.0 * sc.gather(sc.scatter(sc.const(np.zeros(20)), np.array([0, 4, 7, 4, 15, 19]), v, combine="add"), np.array([0, 4, 15]))).block()
-  ),
-  "chain_m9_hessian": sc.function(sc.arg("h", (M, 2 * NX, 2 * NX)), name="chain_m9_hessian")(chain),
-  "csr_to_csc": sc.function(sc.arg("x", S, layout="csr"), outputs=sc.arg("y", S, layout="csc"), name="csr_to_csc")(
-    lambda x: (2.0 * x.sin().tanh()).block()
-  ),
+  "slice_copy": sc.Function.from_trees(lambda a: a[:, 9:18].block(), (sc.arg("a", (7, 27)),), name="slice_copy"),
+  "bcast_mul": sc.Function.from_trees(lambda a, b: (a * b).block(), (sc.arg("a", (7, 9)), sc.arg("b", (7, 1)),), name="bcast_mul"),
+  "slice_sin": sc.Function.from_trees(lambda a: a[:, 9:18].sin().block(), (sc.arg("a", (7, 27)),), name="slice_sin"),
+  "demanded_slice": sc.Function.from_trees(lambda x: sc.gather(x[:, 6:12], np.r_[3:22, 5]), (sc.arg("x", (5, 18)),), name="demanded_slice"),
+  "gather_scatter_fused": sc.Function.from_trees(lambda v: (2.0 * sc.gather(sc.scatter(sc.const(np.zeros(20)), np.array([0, 4, 7, 4, 15, 19]), v, combine="add"), np.array([0, 4, 15]))).block(), (sc.arg("v", 6),), name="gather_scatter_fused"),
+  "chain_m9_hessian": sc.Function.from_trees(chain, (sc.arg("h", (M, 2 * NX, 2 * NX)),), name="chain_m9_hessian"),
+  "csr_to_csc": sc.Function.from_trees(lambda x: (2.0 * x.sin().tanh()).block(), (sc.arg("x", S, layout="csr"),), outputs=sc.arg("y", S, layout="csc"), name="csr_to_csc"),
 }
 
 

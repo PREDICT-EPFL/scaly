@@ -333,18 +333,18 @@ def kkt_functions(name):
 
   for triangular in (False, True):
     label = "upper" if triangular else "kkt"
-    fun = sc.function(sc.arg("v", int(offsets[-1])), name=f"{label}_{name}")(lambda v: assemble(v, triangular).block())
+    fun = sc.Function.from_trees(lambda v: assemble(v, triangular).block(), (sc.arg("v", int(offsets[-1])),), name=f"{label}_{name}")
     yield f"{name}/{label}", fun, as_concrete(fun).outputs[0].type.pattern
   for label, matrix in (("P", P), ("A", A), ("G", G)):
     pattern = sc.SparsityPattern(matrix.shape, *test._coordinates(matrix)).canonicalize()[0]
     decl = sc.arg("a", sc.TensorType(matrix.shape, pattern=pattern), layout="csc")
-    fun = sc.function(decl, sc.arg("x", matrix.shape[1]), name=f"mv_{label}_{name}")(lambda a, x: (a @ x).block())
+    fun = sc.Function.from_trees(lambda a, x: (a @ x).block(), (decl, sc.arg("x", matrix.shape[1]),), name=f"mv_{label}_{name}")
     yield f"{name}/{label}x", fun, pattern
     if label != "P":
-      fun = sc.function(decl, sc.arg("y", matrix.shape[0]), name=f"mtv_{label}_{name}")(lambda a, y: (a.T @ y).block())
+      fun = sc.Function.from_trees(lambda a, y: (a.T @ y).block(), (decl, sc.arg("y", matrix.shape[0]),), name=f"mtv_{label}_{name}")
       yield f"{name}/{label}Ty", fun, pattern
       diagonal = sc.SparsityPattern((matrix.shape[0], matrix.shape[0]), tuple(range(matrix.shape[0])), tuple(range(matrix.shape[0])))
-      fun = sc.function(decl, sc.arg("w", matrix.shape[0]), name=f"gram_{label}_{name}")(lambda a, w: (a.T @ sc.pack(w, diagonal) @ a).block())
+      fun = sc.Function.from_trees(lambda a, w: (a.T @ sc.pack(w, diagonal) @ a).block(), (decl, sc.arg("w", matrix.shape[0]),), name=f"gram_{label}_{name}")
       yield f"{name}/{label}gram", fun, as_concrete(fun).outputs[0].type.pattern
 
 

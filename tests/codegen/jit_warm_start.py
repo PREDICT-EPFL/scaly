@@ -10,6 +10,7 @@ Under ``SCALY_JIT_KEY=verify`` the second run lowers too, and checks the C it re
 indexed library was built from.
 """
 
+from typing import Annotated
 import json
 import os
 
@@ -33,20 +34,20 @@ setattr(aot, "lower_function", counted)
 setattr(lowering, "lower_function", counted)
 
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="warm_start")
-def inner(x):
+@sc.function("warm_start")
+def inner(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
   return x.sin() * x
 
 
-@sc.function(sc.arg("x", 3), sc.arg("p", 2), outputs=sc.arg("y"), name="warm_start_outer")
-def outer(x, p):
+@sc.function("warm_start_outer")
+def outer(x: sc.Vector3d, p: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
   return (inner(x) * p[0] + p[1] * x.exp()).sum()
 
 
 if os.environ.get("TEST_SOLVER"):
 
-  @sc.problem(vars=sc.arg("x", 3), params=sc.arg("target", 3), name="warm_solver")
-  def tracking(x, target):
+  @sc.problem("warm_solver")
+  def tracking(x: sc.Vector3d, target: sc.Vector3d):
     return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
 
   solve = sc.solver(tracking, "piqp")

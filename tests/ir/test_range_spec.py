@@ -186,7 +186,7 @@ def test_lowering_verifies_the_stores_before_bufferizing(monkeypatch: pytest.Mon
 
   monkeypatch.setattr(range_passes, "rangeify", rangeify)
   monkeypatch.setattr(range_passes, "bufferize", bufferize)
-  fn = sc.function(sc.arg("x", 4), name="unverified")(lambda x: x.sin())
+  fn = sc.Function.from_trees(lambda x: x.sin(), (sc.arg("x", 4),), name="unverified")
   with pytest.raises(VerifyError, match="'range-scope'"):
     range_passes.lower_function(fn)
 
@@ -203,7 +203,7 @@ def test_lowering_checks_an_unchanged_graph_once_per_spec(monkeypatch: pytest.Mo
   monkeypatch.setattr(range_passes, "inline_stores", lambda graph: graph)
   monkeypatch.setattr(range_passes, "scalarize", lambda graph, *args, **kwargs: graph)
   monkeypatch.setattr(range_passes, "schedule", lambda graph, *args, **kwargs: graph)
-  fn = sc.function(sc.arg("x", ()), name="verify_unchanged")(lambda x: x.sin())
+  fn = sc.Function.from_trees(lambda x: x.sin(), (sc.arg("x", ()),), name="verify_unchanged")
   range_passes.lower_function(fn)
   assert len(checks) == 2
 

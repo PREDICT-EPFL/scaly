@@ -4,8 +4,8 @@ import scaly as sc
 from scaly.codegen import write_module
 
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("energy"))
-def energy(x: sc.Expr) -> sc.Expr:
+@sc.function
+def energy(x: sc.Vector3d) -> sc.Scalar64:
   return sc.sumsqr(x)
 
 

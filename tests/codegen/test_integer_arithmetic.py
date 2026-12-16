@@ -1,5 +1,6 @@
 """Signed arithmetic wraps at each dtype's limits in both lowerings, including sanitized C."""
 
+from typing import Annotated
 from pathlib import Path
 import subprocess
 from typing import Literal
@@ -25,8 +26,8 @@ def test_hoisted_sparse_indices_keep_float64_c_spelling(dialect) -> None:
   coo = q.tocoo()
   pattern = CanonicalPattern(q.shape, tuple(map(int, coo.row)), tuple(map(int, coo.col)))
 
-  @sc.function(sc.arg("q", sc.TensorType(q.shape, pattern=pattern), layout="csc"), sc.arg("x", n), name="banded")
-  def loss(q, x):
+  @sc.function("banded")
+  def loss(q: Annotated[sc.AnyTensor, sc.arg("q", sc.TensorType(q.shape, pattern=pattern), layout="csc")], x: Annotated[sc.VectorXd, n]):
     return x @ (q @ x)
 
   source = render_c_module(sc.sparse_hessian(loss, wrt="x"), dialect=dialect).source
@@ -43,8 +44,8 @@ def test_signed_arithmetic_matches_numpy(tmp_path: Path, monkeypatch: pytest.Mon
   inputs = np.array([a // 1024, a % 1024, b // 1024, b % 1024], dtype=np.float64)
   base = 1 << (info.bits // 2)
 
-  @sc.function(sc.arg("x", inputs.shape), outputs=sc.arg("out"), name=f"signed_{dtype}_{variant}")
-  def arithmetic(x: sc.Expr) -> sc.Expr:
+  @sc.function(f"signed_{dtype}_{variant}")
+  def arithmetic(x: Annotated[sc.DenseTensor, sc.TensorType(inputs.shape)]) -> Annotated[sc.AnyTensor, "out"]:
     i = sc.cast(x[0], dtype) * 1024 + sc.cast(x[1], dtype)
     j = sc.cast(x[2], dtype) * 1024 + sc.cast(x[3], dtype)
     values = (i + j, i - j, i * j, -i)
@@ -65,8 +66,8 @@ def test_signed_arithmetic_matches_numpy(tmp_path: Path, monkeypatch: pytest.Mon
 def test_constant_integer_data_keeps_wrapping_in_scheduled_assignments(tmp_path: Path) -> None:
   values = np.array([np.iinfo(np.int64).max - 1023, 0], dtype=np.int64)
 
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="constant_data_int64")
-  def arithmetic(x: sc.Expr) -> sc.Expr:
+  @sc.function("constant_data_int64")
+  def arithmetic(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     value = sc.print("{}", sc.const(values)) + 1024
     return sc.cast(value * value, "float64").block()
 
@@ -101,8 +102,8 @@ def test_integer_axis_sums_wrap_in_strided_and_contiguous_schedules(tmp_path, va
   values = np.tile(np.array([info.max - 1023, 1024, info.min, -1, 0], dtype=np.int64), (4, 1))
   base = 1 << (info.bits // 2)
 
-  @sc.function(sc.arg("x", values.shape), outputs=sc.arg("y"), name=f"axis_sum_wrap_int64_{variant}_{axis}")
-  def arithmetic(x):
+  @sc.function(f"axis_sum_wrap_int64_{variant}_{axis}")
+  def arithmetic(x: Annotated[sc.DenseTensor, sc.TensorType(values.shape)]) -> Annotated[sc.AnyTensor, "y"]:
     total = sc.cast(x, "int64").sum(axis)
     return sc.stack([sc.cast(total // base, "float64"), sc.cast(total % base, "float64")]).with_lowering(variant)
 

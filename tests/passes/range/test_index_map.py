@@ -51,7 +51,7 @@ def test_affine_runs_compare_differences_without_integer_overflow() -> None:
 
 
 def test_a_static_predicate_can_be_constant_without_pinned_bounds() -> None:
-  fn = sc.function(sc.arg("x", 12))(lambda x: x)
+  fn = sc.Function.from_trees(lambda x: x, (sc.arg("x", 12),))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(12))
   mask = alu(ProgramOp.OR, r % 2 < 1, r % 2 >= 1)
@@ -63,7 +63,7 @@ def test_a_static_predicate_can_be_constant_without_pinned_bounds() -> None:
 
 
 def test_splitting_a_consumer_leaves_its_producers_ranges_bound() -> None:
-  fn = sc.function(sc.arg("x", 40))(lambda x: x)
+  fn = sc.Function.from_trees(lambda x: x, (sc.arg("x", 40),))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(40))
   source = param("x", 40, dtypes.float64, "input")
@@ -74,7 +74,7 @@ def test_splitting_a_consumer_leaves_its_producers_ranges_bound() -> None:
 
 @pytest.mark.parametrize("empty_axis", [0, 1])
 def test_an_empty_loop_keeps_its_store_binding(empty_axis: int) -> None:
-  fn = sc.function(sc.arg("x", 12))(lambda x: x)
+  fn = sc.Function.from_trees(lambda x: x, (sc.arg("x", 12),))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   loops = [compiler.range(Dense(0 if axis == empty_axis else 12)) for axis in range(2)]
   r = loops[1 - empty_axis]
@@ -85,7 +85,7 @@ def test_an_empty_loop_keeps_its_store_binding(empty_axis: int) -> None:
 
 
 def test_a_boolean_store_keeps_an_invertible_write_domain() -> None:
-  fn = sc.function(sc.arg("x", 40))(lambda x: x)
+  fn = sc.Function.from_trees(lambda x: x, (sc.arg("x", 40),))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(40))
   mask = index(table(np.random.default_rng(559).integers(0, 2, 40).astype(bool)), r)
@@ -98,7 +98,7 @@ def test_a_boolean_store_keeps_an_invertible_write_domain() -> None:
 
 
 def test_a_private_copy_drops_its_unit_loop_before_store_inlining() -> None:
-  fn = sc.function(sc.arg("x", 1))(lambda x: x)
+  fn = sc.Function.from_trees(lambda x: x, (sc.arg("x", 1),))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(1))
   source = param("x", 1, dtypes.float64, "input")
@@ -109,7 +109,7 @@ def test_a_private_copy_drops_its_unit_loop_before_store_inlining() -> None:
 
 
 def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
-  fn = sc.function(sc.arg("x", 16))(lambda x: x)
+  fn = sc.Function.from_trees(lambda x: x, (sc.arg("x", 16),))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   row, col = compiler.range(Dense(16)), compiler.range(Dense(16))
   entries = (8 * np.arange(16)[:, None] + np.arange(4)).reshape(-1)
@@ -122,7 +122,7 @@ def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
 
 @pytest.mark.parametrize("boolean", [False, True])
 def test_diagonal_blocks_compress_without_a_table_over_both_axes(boolean: bool) -> None:
-  fn = sc.function(sc.arg("x", 16))(lambda x: x)
+  fn = sc.Function.from_trees(lambda x: x, (sc.arg("x", 16),))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   row, col = compiler.range(Dense(16)), compiler.range(Dense(16))
   grid = np.indices((16, 16))
@@ -134,7 +134,7 @@ def test_diagonal_blocks_compress_without_a_table_over_both_axes(boolean: bool) 
 
 
 def test_composing_seed_tables_preserves_float_bits() -> None:
-  fn = sc.function(sc.arg("x", 32))(lambda x: x)
+  fn = sc.Function.from_trees(lambda x: x, (sc.arg("x", 32),))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(32))
   bits = np.tile(np.array([0, 1 << 63, 0x7FF8000000000001, 0x7FF8000000000002], dtype=np.uint64), 8)
@@ -153,7 +153,7 @@ def _kkt(name: str, upper: bool) -> tuple[sc.Function, np.ndarray, np.ndarray]:
   """The assembly, a packed vector of values, and SciPy's matrix from them."""
   (P, A, G), offsets, _, assemble = kkt_assembly(name)
   n, m = P.shape[0], G.shape[0]
-  fn = sc.function(sc.arg("v", int(offsets[-1])), name=f"{'upper' if upper else 'kkt'}_{name}")(lambda v: assemble(v, upper).block())
+  fn = sc.Function.from_trees(lambda v: assemble(v, upper).block(), (sc.arg("v", int(offsets[-1])),), name=f"{'upper' if upper else 'kkt'}_{name}")
   v = np.concatenate((sparse.triu(P).tocsc().data, A.data, G.data, np.linspace(0.1, 0.3, n), np.linspace(0.2, 0.4, m), [0.03]))
   reference = sparse.block_array(
     [
@@ -196,7 +196,7 @@ def _periodic(stages: int) -> tuple[np.ndarray, int]:
 
 def _gather(stages: int) -> sc.Function:
   table, size = _periodic(stages)
-  return sc.function(sc.arg("x", size), name=f"periodic_{stages}")(lambda x: (sc.gather(x, table) * 2.0).block())
+  return sc.Function.from_trees(lambda x: (sc.gather(x, table) * 2.0).block(), (sc.arg("x", size),), name=f"periodic_{stages}")
 
 
 @pytest.mark.parametrize("stages", [12, 48])
@@ -221,7 +221,7 @@ def test_a_long_affine_gather_tables_only_its_short_tail() -> None:
     tail = (75 * stages + np.arange(14)[:, None] * 10 + np.arange(9)).reshape(-1)
     entries = np.concatenate((interior, tail))
     size = int(entries.max()) + 2
-    fn = sc.function(sc.arg("x", size))(lambda x: (sc.gather(x, entries) * 2.0).block())
+    fn = sc.Function.from_trees(lambda x: (sc.gather(x, entries) * 2.0).block(), (sc.arg("x", size),))
     sizes.append(max(_table_entries(lower_function(fn)), default=0))
     x = np.random.default_rng(559).normal(size=size)
     np.testing.assert_array_equal(fn(x), x[entries] * 2.0)
@@ -338,7 +338,7 @@ def _run_stores(root: RangeNode, buffers: dict[str, np.ndarray]) -> np.ndarray:
 
 
 def test_splitting_fixes_a_condition_only_where_a_reduction_body_agrees() -> None:
-  fn = sc.function(sc.arg("x", 8))(lambda x: x)
+  fn = sc.Function.from_trees(lambda x: x, (sc.arg("x", 8),))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r, k = compiler.range(Dense(8)), compiler.range(Dense(3), axis_type=AxisType.REDUCE)
   f64 = dtypes.float64

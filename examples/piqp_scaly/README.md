@@ -42,8 +42,8 @@ from piqp_scaly import SPARSE, Settings, setup, solve, update
 
 settings = Settings()
 
-@sc.function(sc.arg("P_values", ...), sc.arg("c", ...), ..., name="my_qp")
-def my_qp(P_values, c, A_values, b, G_values):
+@sc.function
+def my_qp(P_values: sc.VectorXd, c: sc.VectorXd, A_values: sc.VectorXd, b: sc.VectorXd, G_values: sc.VectorXd):
   problem, result, solver_vars, preconditioner, kkt_system, kkt = setup(
     sc.pack(P_values, P_pattern), c, sc.pack(A_values, A_pattern), b, sc.pack(G_values, G_pattern), h_l, h_u, x_l, x_u,
     h_l_idx=h_l_idx, h_u_idx=h_u_idx, x_l_idx=x_l_idx, x_u_idx=x_u_idx,

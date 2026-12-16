@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import shutil
 import subprocess
 import sys
@@ -100,8 +101,8 @@ def test_cortex_m_oracle_has_only_libm_symbols(tmp_path, cpu) -> None:
   _check_symbols(obj)
   assert undefined_symbols(obj) == LIBM
 
-  @sc.function(sc.arg("x", sc.TensorType((), dtype=sc.dtypes.float32)), outputs=sc.arg("y"))
-  def diagnostic(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def diagnostic(x: Annotated[sc.DenseTensor, sc.TensorType((), dtype=sc.dtypes.float32)]) -> Annotated[sc.AnyTensor, "y"]:
     return sc.where(sc.print("positive={}", x > 0.0), x, -x)
 
   printed = write_module(diagnostic, tmp_path, dialect="c", vector_width=1, frame_budget=0)
@@ -136,8 +137,8 @@ def test_cortex_m_oracle_has_only_libm_symbols(tmp_path, cpu) -> None:
 F32 = sc.dtypes.float32
 
 
-@sc.function(sc.arg("K", sc.TensorType((4, 4), F32)), sc.arg("b", sc.TensorType((4,), F32)), name="embedded_solve")
-def embedded_solve(K: sc.Expr, b: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function("embedded_solve")
+def embedded_solve(K: Annotated[sc.DenseTensor, sc.TensorType((4, 4), F32)], b: Annotated[sc.DenseTensor, sc.TensorType((4,), F32)]):
   return linalg.solve(K, b, assume="pos")
 
 
@@ -156,8 +157,8 @@ _ARROW = sc.SparsityPattern.from_mask(np.tril(np.eye(5, dtype=bool) | (np.arange
 
 
 def _embedded_sparse_solve(assume: str) -> sc.Function:
-  @sc.function(sc.arg("K", sc.TensorType((5, 5), F32, pattern=_ARROW)), sc.arg("b", sc.TensorType((5,), F32)), name=f"embedded_sparse_solve_{assume}")
-  def solve(K: sc.Expr, b: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function(f"embedded_sparse_solve_{assume}")
+  def solve(K: Annotated[sc.AnyTensor, sc.TensorType((5, 5), F32, pattern=_ARROW)], b: Annotated[sc.DenseTensor, sc.TensorType((5,), F32)]):
     return linalg.solve(K, b, assume=assume)
 
   return solve

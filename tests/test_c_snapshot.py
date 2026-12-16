@@ -15,6 +15,7 @@ and review what moved: ``uv run python -m tests.test_c_snapshot``.
 
 from __future__ import annotations
 
+from typing import Annotated
 import sys
 from pathlib import Path
 
@@ -37,8 +38,8 @@ def _dynamics(dtype: str = "float64") -> sc.Function:
   """Elementwise math, slicing, a reduction and a concat."""
   z, u = (sc.TensorType((n,), dtype=sc.dtypes.from_name(dtype)) for n in (4, 2))
 
-  @sc.function(sc.group(sc.arg("z", z), sc.arg("u", u)), outputs=sc.arg("znext"), name="dynamics" if dtype == "float64" else f"dynamics_{dtype}")
-  def dynamics(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("dynamics" if dtype == "float64" else f"dynamics_{dtype}")
+  def dynamics(inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("z", z)], Annotated[sc.AnyTensor, sc.arg("u", u)]]) -> Annotated[sc.AnyTensor, "znext"]:
     z, u = inputs
     pos, vel = z[:2], z[2:]
     drag = 0.1 * sc.sumsqr(vel)
@@ -50,8 +51,10 @@ def _dynamics(dtype: str = "float64") -> sc.Function:
 def _shooting() -> sc.Function:
   """Multiple shooting defect over ``N_STAGES`` VMAP iterations."""
 
-  @sc.function(sc.group(sc.arg("z", 4 * (N_STAGES + 1)), sc.arg("u", 2 * N_STAGES)), outputs=sc.arg("eq"), name="shooting")
-  def shooting(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("shooting")
+  def shooting(
+    inputs: sc.Tup[Annotated[sc.VectorXd, 4 * (N_STAGES + 1), "z"], Annotated[sc.VectorXd, 2 * N_STAGES, "u"]],
+  ) -> Annotated[sc.AnyTensor, "eq"]:
     z, u = inputs
     return sc.vmap(_dynamics(), N_STAGES)((sc.window(z, 0, 4), u)).ravel() - z[4:]
 
@@ -61,8 +64,10 @@ def _shooting() -> sc.Function:
 def _wide() -> sc.Function:
   """Two outputs, a 40x40 matmul either way round, the transcendental surface, and a scatter."""
 
-  @sc.function(sc.group(sc.arg("x", 40), sc.arg("y", 40)), outputs=sc.group(sc.arg("z"), sc.arg("tail")), name="wide")
-  def wide(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function("wide")
+  def wide(
+    inputs: sc.Tup[Annotated[sc.VectorXd, 40, "x"], Annotated[sc.VectorXd, 40, "y"]],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "z"], Annotated[sc.AnyTensor, "tail"]]:
     x, y = inputs
     h = sc.const(WEIGHTS) @ x
     a = sc.maximum(h, 0.0) - sc.minimum(h, 0.0) * 0.5
@@ -71,19 +76,19 @@ def _wide() -> sc.Function:
     hyp = a.sinh() + b.cosh() + b.tanh() + a.erf()
     c = (a.exp() + b.sqrt().log()) * (trig + hyp) + (a.floor() + b.ceil())
     z = sc.const(WEIGHTS).T @ (c / (1.0 + y * y))
-    return (z, _scatter_zero(z[:4], np.array([3, 1, 2, 0]), (4,)))
+    return sc.tup(z, _scatter_zero(z[:4], np.array([3, 1, 2, 0]), (4,)))
 
   return wide
 
 
 def _multi_output_vmap() -> sc.Function:
-  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("vector"), sc.arg("total")))
-  def pair(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return x.sin().block(), x.sum().block()
+  @sc.function
+  def pair(x: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "vector"], Annotated[sc.AnyTensor, "total"]]:
+    return sc.tup(x.sin().block(), x.sum().block())
 
-  @sc.function(sc.arg("xs", (5, 2)), outputs=sc.group(sc.arg("vectors"), sc.arg("totals")))
-  def multi_output(xs: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return sc.vmap(pair, 5)(xs)
+  @sc.function
+  def multi_output(xs: Annotated[sc.MatrixXd, (5, 2)]) -> sc.Tup[Annotated[sc.AnyTensor, "vectors"], Annotated[sc.AnyTensor, "totals"]]:
+    return sc.tup(*sc.vmap(pair, 5)(xs))
 
   return multi_output
 
@@ -91,10 +96,10 @@ def _multi_output_vmap() -> sc.Function:
 def _workspace() -> sc.Function:
   """A shared intermediate large enough to spill after expression normalization."""
 
-  @sc.function(sc.arg("x", 16384), outputs=sc.group(sc.arg("sum"), sc.arg("sumsqr")), name="workspace")
-  def workspace(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function("workspace")
+  def workspace(x: Annotated[sc.VectorXd, 16384]) -> sc.Tup[Annotated[sc.AnyTensor, "sum"], Annotated[sc.AnyTensor, "sumsqr"]]:
     value = x.sin()
-    return (value.sum(), (value * value).sum())
+    return sc.tup(value.sum(), (value * value).sum())
 
   return workspace
 
@@ -102,12 +107,12 @@ def _workspace() -> sc.Function:
 def _seed_pairs() -> sc.Function:
   mask = (np.arange(12)[:, None] % 4 == np.arange(4)).astype(float)
 
-  @sc.function(sc.arg("x", 4), sc.arg("d", (12, 4)), outputs=sc.arg("y"), name="seed_pair_stage")
-  def stage(x: sc.Expr, d: sc.Expr) -> sc.Expr:
+  @sc.function("seed_pair_stage")
+  def stage(x: sc.Vector4d, d: Annotated[sc.MatrixXd, (12, 4)]) -> Annotated[sc.AnyTensor, "y"]:
     return (d * x.cos()).sum(axis=1).block()
 
-  @sc.function(sc.arg("x", (3, 4)), sc.arg("d", (3, 12, 4)), outputs=sc.arg("y"), name="seed_pair_map")
-  def mapped(x: sc.Expr, d: sc.Expr) -> sc.Expr:
+  @sc.function("seed_pair_map")
+  def mapped(x: Annotated[sc.MatrixXd, (3, 4)], d: Annotated[sc.DenseTensor, sc.TensorType((3, 12, 4))]) -> Annotated[sc.AnyTensor, "y"]:
     return sc.vmap(stage, 3)(x, d * sc.const(mask))
 
   return mapped
@@ -116,8 +121,8 @@ def _seed_pairs() -> sc.Function:
 def _qp_host() -> sc.Function:
   """A host function whose graph reaches a solver through a nested call."""
 
-  @sc.function(sc.arg("mu", 2), outputs=sc.arg("cost"), name="qp_host")
-  def qp_host(mu: sc.Expr) -> sc.Expr:
+  @sc.function("qp_host")
+  def qp_host(mu: sc.Vector2d) -> Annotated[sc.AnyTensor, "cost"]:
     qp = build_qp(P=sc.const(np.eye(2)), c=-mu, name="corpus_qp")
     return sc.sumsqr(qp(mu)[0])
 

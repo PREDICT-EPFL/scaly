@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -82,13 +83,15 @@ def _gram_hessian() -> sc.Function:
   pc = CanonicalPattern(pg.shape[::-1], pg.cols, pg.rows).matmul(pg)
   order = sc.SparsityPattern(pc.shape, pc.rows[::-1], pc.cols[::-1])
 
-  @sc.function(sc.arg("v", pg.nnz), outputs=sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=order), name="graph_gram")
-  def gram(v):
+  @sc.function("graph_gram")
+  def gram(
+    v: Annotated[sc.VectorXd, pg.nnz],
+  ) -> Annotated[sc.AnyTensor, sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=order)]:
     m = sc.pack(v, pg)
     return m.T @ m
 
-  @sc.function(sc.arg("v", pg.nnz), name="graph_gram_loss")
-  def loss(v):
+  @sc.function("graph_gram_loss")
+  def loss(v: Annotated[sc.VectorXd, pg.nnz]):
     return sc.values(gram(v)).sin().sum()
 
   return sc.hessian(loss)
@@ -284,12 +287,12 @@ def test_lowering_verifies_every_graph_and_keeps_hints_off_stores(solver_lowerin
 @needs_cc
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 def test_inlined_calls_of_one_graph_hoist_their_own_invariants(tmp_path, dialect: str) -> None:
-  @sc.function(sc.arg("x", ()), sc.arg("p", ()), name="hoisting_body")
-  def body(x, p):
+  @sc.function("hoisting_body")
+  def body(x: sc.Scalar64, p: sc.Scalar64):
     return x * (p * p).exp()
 
-  @sc.function(sc.arg("x", 8), sc.arg("p", ()), sc.arg("q", ()), outputs=sc.arg("y", 16), name="hoisting_twice")
-  def twice(x: sc.Expr, p: sc.Expr, q: sc.Expr):
+  @sc.function("hoisting_twice")
+  def twice(x: Annotated[sc.VectorXd, 8], p: sc.Scalar64, q: sc.Scalar64) -> Annotated[sc.VectorXd, 16, "y"]:
     return sc.concat([sc.vmap(body, 8)(x, sc.broadcast(p)), sc.vmap(body, 8)(x, sc.broadcast(q))])
 
   x, p, q = np.linspace(-1.0, 1.0, 8), np.array(0.3), np.array(-1.2)

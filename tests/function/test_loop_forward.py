@@ -1,5 +1,6 @@
 """Forward loop derivatives agree with unrolled graphs and finite differences."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -14,8 +15,8 @@ def evaluate(inputs, outputs, point):
 
 @pytest.mark.parametrize(("length", "reverse"), [(0, False), (1, False), (4, False), (4, True)])
 def test_scan_forward_matches_unrolled(length, reverse):
-  @sc.function(sc.arg("c", 2), sc.arg("x", ()), sc.arg("p", 2))
-  def step(c, x, p):
+  @sc.function
+  def step(c: sc.Vector2d, x: sc.Scalar64, p: sc.Vector2d):
     return (c * p + x).sin(), c * x
 
   c, xs, p = sc.sym("c", 2), sc.sym("xs", length), sc.sym("p", 2)
@@ -51,12 +52,12 @@ def check_derivatives(inputs, outputs, point):
 
 @pytest.mark.parametrize("bound,limit", [(0, 5.0), (6, -1.0), (6, 2.5), (6, 100.0)])
 def test_while_primal_steps(bound, limit):
-  @sc.function(sc.arg("c", 2), sc.arg("p", 2), sc.arg("limit", ()), outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)))
-  def cond(c, p, limit):
+  @sc.function
+  def cond(c: sc.Vector2d, p: sc.Vector2d, limit: sc.Scalar64) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
     return c[1] < limit
 
-  @sc.function(sc.arg("c", 2), sc.arg("p", 2), sc.arg("limit", ()))
-  def step(c, p, limit):
+  @sc.function
+  def step(c: sc.Vector2d, p: sc.Vector2d, limit: sc.Scalar64):
     return sc.stack([c[0].sin() * p[0] + p[1], c[1] + 1.0])
 
   c, p, lim = sc.sym("c", 2), sc.sym("p", 2), sc.sym("limit", ())
@@ -79,8 +80,15 @@ def test_trip_index_windows_mixed_carries_and_trajectories(reverse, trip):
   i64 = sc.TensorType((), sc.dtypes.int64)
   boolean = sc.TensorType((), sc.dtypes.bool_)
 
-  @sc.function(sc.arg("c", 2), sc.arg("n", i64), sc.arg("b", boolean), sc.arg("k", i64), sc.arg("x", ()), sc.arg("p", 2))
-  def step(c, n, b, k, x, p):
+  @sc.function
+  def step(
+    c: sc.Vector2d,
+    n: Annotated[sc.AnyTensor, sc.arg("n", i64)],
+    b: Annotated[sc.AnyTensor, sc.arg("b", boolean)],
+    k: Annotated[sc.AnyTensor, sc.arg("k", i64)],
+    x: sc.Scalar64,
+    p: sc.Vector2d,
+  ):
     cn = sc.where(b, c * p + x, c + p * x) + 0.01 * k.cast(sc.dtypes.float64)
     return cn, n + 1, ~b, c * x
 
@@ -101,22 +109,22 @@ def test_trip_index_windows_mixed_carries_and_trajectories(reverse, trip):
 def test_nested_loop_and_loop_inside_map(kind):
   boolean = sc.TensorType((), sc.dtypes.bool_)
 
-  @sc.function(sc.arg("c", 2), sc.arg("p", 2))
-  def inner(c, p):
+  @sc.function
+  def inner(c: sc.Vector2d, p: sc.Vector2d):
     return (c * p).sin() + 0.1
 
-  @sc.function(sc.arg("c", 2), sc.arg("p", 2), outputs=sc.arg("go", boolean))
-  def cond(c, p):
+  @sc.function
+  def cond(c: sc.Vector2d, p: sc.Vector2d) -> Annotated[sc.AnyTensor, sc.arg("go", boolean)]:
     return c[0] < 0.9
 
-  @sc.function(sc.arg("c", 2), sc.arg("p", 2))
-  def outer(c, p):
+  @sc.function
+  def outer(c: sc.Vector2d, p: sc.Vector2d):
     if kind == "scan":
       return sc.scan(inner, c, (sc.broadcast(p),), length=3)[0]
     return sc.while_loop(cond, inner, c, max_iter=3, params=(p,))[0]
 
-  @sc.function(sc.arg("x", 2), sc.arg("p", 2))
-  def nested(x, p):
+  @sc.function
+  def nested(x: sc.Vector2d, p: sc.Vector2d):
     return sc.scan(outer, x, (sc.broadcast(p),), length=2)[0]
 
   xs, p = sc.sym("xs", (3, 2)), sc.sym("p", 2)
@@ -128,8 +136,8 @@ def test_nested_loop_and_loop_inside_map(kind):
 def test_nonfloating_carry_with_floating_stacked_output(dtype):
   """Port of devrush test_loop_edge_cases.py's non-float scan carry test."""
 
-  @sc.function(sc.arg("c", sc.TensorType((), dtype)), sc.arg("x", ()))
-  def step(c, x):
+  @sc.function
+  def step(c: Annotated[sc.DenseTensor, sc.TensorType((), dtype)], x: sc.Scalar64):
     if dtype == sc.dtypes.int64:
       return c + 1, x * c.cast(sc.dtypes.float64)
     return ~c, sc.where(c, x, -x)
@@ -145,8 +153,8 @@ def test_symbolic_seeds_and_forward_over_forward():
   """Port of devrush test_multiseed_loops.py's arbitrary seeds and nested forward tests."""
   from scaly.ad.forward import jvp_many
 
-  @sc.function(sc.arg("c", 2), sc.arg("x", ()))
-  def step(c, x):
+  @sc.function
+  def step(c: sc.Vector2d, x: sc.Scalar64):
     return (c + x).sin()
 
   c, x, s = sc.sym("c", 2), sc.sym("xs", 3), sc.sym("seeds", (3, 2))
@@ -161,8 +169,8 @@ def test_symbolic_seeds_and_forward_over_forward():
 
 
 def test_tangent_support_and_sparsity_follow_loop_fixed_point():
-  @sc.function(sc.arg("c", 3), sc.arg("x", ()))
-  def shift(c, x):
+  @sc.function
+  def shift(c: sc.Vector3d, x: sc.Scalar64):
     return sc.stack([c[1], c[0] * x, c[2]])
 
   c, x = sc.sym("c", 3), sc.sym("xs", 4)
@@ -178,8 +186,8 @@ def test_tangent_support_and_sparsity_follow_loop_fixed_point():
 def test_matrix_slices_and_shared_initial_dependency(shape):
   """Port devrush's carry ranks and shared dependency cases to leading-axis slices."""
 
-  @sc.function(sc.arg("c", shape), sc.arg("a", (2, 2)), sc.arg("b", ()))
-  def step(c, a, b):
+  @sc.function
+  def step(c: Annotated[sc.DenseTensor, sc.TensorType(shape)], a: sc.Matrix22d, b: sc.Scalar64):
     return (c * a[0, 0]).sin() + a[1, 1] * b, (c * c).sum()
 
   p = sc.sym("p", 16)
@@ -192,19 +200,17 @@ def test_matrix_slices_and_shared_initial_dependency(shape):
 def test_custom_jvp_with_nonfloating_stacked_output(dtype):
   flag_type = sc.TensorType((), dtype)
 
-  @sc.function(sc.arg("c", ()), sc.arg("x", ()), outputs=sc.group(sc.arg("cn", ()), sc.arg("flag", flag_type), sc.arg("y", ())))
-  def raw(c, x):
-    return (c * x).sin(), (x > 0.0).cast(dtype), c * c * x
+  @sc.function
+  def raw(
+    c: sc.Scalar64, x: sc.Scalar64
+  ) -> sc.Tup[Annotated[sc.Scalar64, "cn"], Annotated[sc.AnyTensor, sc.arg("flag", flag_type)], Annotated[sc.Scalar64, "y"]]:
+    return sc.tup((c * x).sin(), (x > 0.0).cast(dtype), c * c * x)
 
-  @sc.function(
-    sc.arg("c", ()),
-    sc.arg("x", ()),
-    sc.arg("dc", ()),
-    sc.arg("dx", ()),
-    outputs=sc.group(sc.arg("dcn", ()), sc.arg("dflag", flag_type), sc.arg("dy", ())),
-  )
-  def raw_jvp(c, x, dc, dx):
-    return (c * x).cos() * (dc * x + c * dx), sc.const(np.zeros((), dtype=dtype.numpy()), dtype=dtype), 2 * c * x * dc + c * c * dx
+  @sc.function
+  def raw_jvp(
+    c: sc.Scalar64, x: sc.Scalar64, dc: sc.Scalar64, dx: sc.Scalar64
+  ) -> sc.Tup[Annotated[sc.Scalar64, "dcn"], Annotated[sc.AnyTensor, sc.arg("dflag", flag_type)], Annotated[sc.Scalar64, "dy"]]:
+    return sc.tup((c * x).cos() * (dc * x + c * dx), sc.const(np.zeros((), dtype=dtype.numpy()), dtype=dtype), 2 * c * x * dc + c * c * dx)
 
   body = sc.custom_derivative(raw, jvp=raw_jvp)
   c, xs = sc.sym("c", ()), sc.sym("xs", 3)
@@ -222,8 +228,8 @@ def test_custom_jvp_with_nonfloating_stacked_output(dtype):
 
 
 def test_runtime_index_update_through_an_in_place_scan():
-  @sc.function(sc.arg("carry", 4), sc.arg("pivot", sc.TensorType((), sc.dtypes.int64)), sc.arg("scale", ()))
-  def step(carry, pivot, scale):
+  @sc.function
+  def step(carry: sc.Vector4d, pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], scale: sc.Scalar64):
     return sc.scatter(carry, pivot, sc.gather(carry, pivot) * scale, combine="set")
 
   initial, pivot, scale = sc.sym("initial", 4), sc.sym("pivot", ()), sc.sym("scale", ())
@@ -243,8 +249,8 @@ def test_runtime_index_update_through_an_in_place_scan():
 @pytest.mark.parametrize("rolled", [False, True], ids=["static", "rolled"])
 @pytest.mark.parametrize("inside", [False, True], ids=["incoming", "created_inside_body"])
 def test_select_activity_across_carry(inside, rolled):
-  @sc.function(sc.arg("carry", 2), sc.arg("k", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, k):
+  @sc.function
+  def step(carry: sc.Vector2d, k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     if inside:
       return sc.where(sc.equal(k, 0), sc.where(carry > 0, carry, 0), carry.sqrt())
     return carry.sqrt()
@@ -269,17 +275,14 @@ def test_select_activity_across_carry(inside, rolled):
 
 
 def test_while_loop_select_activity_and_second_forward_derivative():
-  @sc.function(
-    sc.arg("a", 2),
-    sc.arg("b", 2),
-    sc.arg("k", sc.TensorType((), sc.dtypes.int64)),
-    outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)),
-  )
-  def cond(a, b, k):
+  @sc.function
+  def cond(
+    a: sc.Vector2d, b: sc.Vector2d, k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]
+  ) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
     return k < 2
 
-  @sc.function(sc.arg("a", 2), sc.arg("b", 2), sc.arg("k", sc.TensorType((), sc.dtypes.int64)))
-  def step(a, b, k):
+  @sc.function
+  def step(a: sc.Vector2d, b: sc.Vector2d, k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     return b.sqrt(), a.sqrt()
 
   x = sc.sym("x", 2)
@@ -292,8 +295,8 @@ def test_while_loop_select_activity_and_second_forward_derivative():
 
 
 def test_select_activity_on_slices_and_stacked_outputs():
-  @sc.function(sc.arg("carry", ()), sc.arg("u", ()))
-  def step(carry, u):
+  @sc.function
+  def step(carry: sc.Scalar64, u: sc.Scalar64):
     return (carry + u).sqrt(), u.sqrt()
 
   x = sc.sym("x", 2)
@@ -304,8 +307,8 @@ def test_select_activity_on_slices_and_stacked_outputs():
 
 
 def test_zero_valued_active_tangent_keeps_its_activity():
-  @sc.function(sc.arg("carry", 3), sc.arg("k", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, k):
+  @sc.function
+  def step(carry: sc.Vector3d, k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     return sc.where(sc.equal(k, 0), carry * carry, carry.sqrt())
 
   x = sc.sym("x", 3)

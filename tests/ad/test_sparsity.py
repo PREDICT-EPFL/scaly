@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 from typing import cast
 
 from tests.matmul_cases import SHAPES
@@ -31,7 +32,7 @@ def test_mixed_tangent_selections_preserve_zeros(boundary, movement) -> None:
     moved = z if movement == "direct" else z.reshape((1, 2)).T[::-1].gather([1, 0])
     return moved[1] * moved[0]
 
-  callee = sc.function(sc.arg("z", 2), outputs=sc.arg("y"), name="mixed_product")(product)
+  callee = sc.Function.from_trees(product, (sc.arg("z", 2),), outputs=sc.arg("y"), name="mixed_product")
   z = sc.concat([x.reshape((1,)), p.reshape((1,))]) if movement == "concat" else sc.stack([x, p])
   y = product(z) if boundary == "inline" else callee(z) if boundary == "call" else sc.vmap(callee, 2)(sc.broadcast(z)).ravel()
   tangent = sc.jvp_many(y, x, seeds)
@@ -58,12 +59,12 @@ def test_mixed_tangent_selections_preserve_zeros(boundary, movement) -> None:
 
 @pytest.mark.parametrize("mapped", [False, True])
 def test_call_sparsity_uses_each_argument_support_context(mapped) -> None:
-  @sc.function(sc.arg("z", 2), outputs=sc.arg("y"), name="mixed_context_product")
-  def product(z):
+  @sc.function("mixed_context_product")
+  def product(z: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return z[0] * z[1]
 
-  @sc.function(sc.arg("z", 2), outputs=sc.arg("y"), name="mixed_context_nested")
-  def nested(z):
+  @sc.function("mixed_context_nested")
+  def nested(z: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return product(z)
 
   x = sc.sym("mixed_context_x", 2)
@@ -118,8 +119,8 @@ def test_scalar_movement_support_and_derivative_coordinates() -> None:
 
 @pytest.mark.parametrize("mapped", [False, True])
 def test_call_sparsity_falls_back_conservatively_after_support_cache_bound(mapped) -> None:
-  @sc.function(sc.arg("x", 6), sc.arg("coefficient", 6), outputs=sc.arg("y", 6), name="bounded_jac_support")
-  def product(x, coefficient):
+  @sc.function("bounded_jac_support")
+  def product(x: Annotated[sc.VectorXd, 6], coefficient: Annotated[sc.VectorXd, 6]) -> Annotated[sc.VectorXd, 6, "y"]:
     return x * coefficient
 
   x = sc.sym("bounded_jac_x", 6)
@@ -136,8 +137,8 @@ def test_call_sparsity_falls_back_conservatively_after_support_cache_bound(mappe
 
 @pytest.mark.parametrize("selected", ["sibling", "residual"])
 def test_map_support_pruning_checks_only_the_selected_result(selected) -> None:
-  @sc.function(sc.arg("x", 2))
-  def masked(x):
+  @sc.function
+  def masked(x: sc.Vector2d):
     return sc.concat([x[:1], 0.0 * x[1:]])
 
   @sc.function()
@@ -150,8 +151,8 @@ def test_map_support_pruning_checks_only_the_selected_result(selected) -> None:
 
   ruled = sc.custom_derivative(masked, fwd=fwd, bwd=bwd)
 
-  @sc.function(sc.arg("x", 2))
-  def pair(x):
+  @sc.function
+  def pair(x: sc.Vector2d):
     return masked(x), ruled(x)
 
   x = sc.sym("selected_map_x", 4)
@@ -163,8 +164,8 @@ def test_map_support_pruning_checks_only_the_selected_result(selected) -> None:
 
 @pytest.mark.parametrize("boundary", ["inline", "call", "map"])
 def test_mixed_tangents_preserve_custom_derivatives_outside_value_support(boundary) -> None:
-  @sc.function(sc.arg("z", 2), outputs=sc.arg("y", 2), name="mixed_custom_masked")
-  def masked(z):
+  @sc.function("mixed_custom_masked")
+  def masked(z: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return z * sc.const([0.0, 1.0])
 
   @sc.function()
@@ -177,7 +178,7 @@ def test_mixed_tangents_preserve_custom_derivatives_outside_value_support(bounda
     c = custom(z)
     return c[0] * z[1] + c[1] * z[0]
 
-  callee = sc.function(sc.arg("z", 2), outputs=sc.arg("y"), name="mixed_custom_product")(body)
+  callee = sc.Function.from_trees(body, (sc.arg("z", 2),), outputs=sc.arg("y"), name="mixed_custom_product")
   x, p, seeds = sc.sym("mixed_custom_x"), sc.sym("mixed_custom_p"), sc.sym("mixed_custom_seeds", 2)
   z = sc.stack([x, p])
   np.testing.assert_array_equal(sc.jacobian_sparsity(custom(z), x).to_mask(), [[True], [False]])
@@ -280,32 +281,38 @@ def test_ordinary_derivative_relations_stay_within_each_nodes_support() -> None:
 def _mapped_sphess_fixture(length: int, *, shared: bool = False) -> tuple[sc.Function, sc.Function]:
   if shared:
 
-    @sc.function(sc.group(sc.arg("x", 2), sc.arg("s", 1)), outputs=sc.arg("g"), name="mapped_sphess_shared_piece")
-    def piece(inputs):
+    @sc.function("mapped_sphess_shared_piece")
+    def piece(inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector1d, "s"]]) -> Annotated[sc.AnyTensor, "g"]:
       x, s = inputs
       hidden = sc.stack([x[0] * x[1] + s[0] * x[0], x[0] - 0.4 * x[1] + s[0] * x[1]])
       return sc.stack([(hidden.tanh() ** 2).sum()])
   else:
 
-    @sc.function(sc.arg("x", 2), outputs=sc.arg("g"), name="mapped_sphess_piece")
-    def piece(x):
+    @sc.function("mapped_sphess_piece")
+    def piece(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "g"]:
       hidden = sc.stack([x[0] * x[1], x[0] - 0.4 * x[1]])
       return sc.stack([(hidden.tanh() ** 2).sum()])
 
   output_tree = sc.group(sc.arg("f"), sc.arg("g"))
 
-  @sc.function(sc.arg("z", 2 * length + int(shared)), outputs=output_tree, name=f"mapped_sphess_{length}_{int(shared)}")
-  def mapped_fn(z):
+  def mapped_fn_body(z):
     specs = [(z, 0, 2), *(((z, 2 * length, 0),) if shared else ())]
     return (z * z).sum(), _mapped_call(piece, length, specs)
 
-  @sc.function(sc.arg("z", 2 * length + int(shared)), outputs=output_tree, name=f"unrolled_sphess_{length}_{int(shared)}")
-  def unrolled_fn(z):
+  mapped_fn = sc.Function.from_trees(
+    mapped_fn_body, (sc.arg("z", 2 * length + int(shared)),), outputs=output_tree, name=f"mapped_sphess_{length}_{int(shared)}"
+  )
+
+  def unrolled_fn_body(z):
     calls = []
     for it in range(length):
       args = [z[2 * it : 2 * (it + 1)], *((z[2 * length : 2 * length + 1],) if shared else ())]
       calls.append(piece(*as_concrete(piece).input_tree.unflatten(tuple(args))))
     return (z * z).sum(), sc.concat(calls)
+
+  unrolled_fn = sc.Function.from_trees(
+    unrolled_fn_body, (sc.arg("z", 2 * length + int(shared)),), outputs=output_tree, name=f"unrolled_sphess_{length}_{int(shared)}"
+  )
 
   return mapped_fn, unrolled_fn
 
@@ -407,8 +414,8 @@ def test_jacobian_sparsity_tracks_concat_axis_layout() -> None:
 
 
 def test_sparse_hessian_factory_returns_compact_values_with_sparsity_metadata() -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="f")
-  def f(x):
+  @sc.function("f")
+  def f(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return x[0] * x[0] + x[1] * x[2]
 
   shf = sc.sparse_hessian(f, "y", "x")
@@ -439,24 +446,24 @@ def test_sparse_hessian_triangle_matches_masked_full(triangle: Triangle) -> None
   assert selected_expr._compressed is full_expr._compressed
   np.testing.assert_array_equal(selected_expr._recovery, triangle_expr._recovery)
 
-  @sc.function(
-    sc.arg("triangle_x", 4),
-    outputs=sc.group(
-      sc.arg("full", full_expr.values.shape), sc.arg("triangle", triangle_expr.values.shape), sc.arg("selected", selected_expr.values.shape)
-    ),
-    name=f"triangle_expr_{triangle}",
-  )
-  def value_fn(x):
+  @sc.function(f"triangle_expr_{triangle}")
+  def value_fn(
+    x: Annotated[sc.Vector4d, "triangle_x"],
+  ) -> sc.Tup[
+    Annotated[sc.DenseTensor, sc.TensorType(full_expr.values.shape), "full"],
+    Annotated[sc.DenseTensor, sc.TensorType(triangle_expr.values.shape), "triangle"],
+    Annotated[sc.DenseTensor, sc.TensorType(selected_expr.values.shape), "selected"],
+  ]:
     y = (x[0] * x[1]).sin() + (x[2] * x[3]).sin()
     full = _sparse_hessian(y, x)
-    return full.values, _sparse_hessian(y, x, triangle=triangle).values, full.triangle(triangle).values
+    return sc.tup(full.values, _sparse_hessian(y, x, triangle=triangle).values, full.triangle(triangle).values)
 
   full_values, triangle_values, selected_values = value_fn(np.array([0.2, 0.7, -0.3, 1.1]))
   np.testing.assert_allclose(triangle_values, full_values[keep], rtol=1e-10, atol=1e-10)
   np.testing.assert_allclose(selected_values, triangle_values, rtol=1e-10, atol=1e-10)
 
-  @sc.function(sc.arg("triangle_x", 4), outputs=sc.arg("y"), name="triangle_fn")
-  def fn(x):
+  @sc.function("triangle_fn")
+  def fn(x: Annotated[sc.Vector4d, "triangle_x"]) -> Annotated[sc.AnyTensor, "y"]:
     return (x[0] * x[1]).sin() + (x[2] * x[3]).sin()
 
   full_fn = sc.sparse_hessian(fn, "y", "triangle_x", name=f"triangle_fn_full_{triangle}")
@@ -477,9 +484,9 @@ def test_sparse_hessian_triangle_matches_masked_full(triangle: Triangle) -> None
 
 
 def test_sparse_lagrangian_hessian_uses_aux_output() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("f"), sc.arg("g")), name="nlp")
-  def nlp(x):
-    return x[0] * x[0], sc.stack([x[0] * x[1], x[1] * x[1]])
+  @sc.function("nlp")
+  def nlp(x: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "f"], Annotated[sc.AnyTensor, "g"]]:
+    return sc.tup(x[0] * x[0], sc.stack([x[0] * x[1], x[1] * x[1]]))
 
   shf = sc.sparse_lagrangian_hessian(nlp, "x")
 
@@ -604,8 +611,8 @@ def test_sparse_hessian_rejects_invalid_triangle(triangle: object) -> None:
   with pytest.raises(ValueError, match="triangle must be one of"):
     sc.sparse_hessian(y, x, triangle=invalid_triangle)
 
-  @sc.function(sc.arg("invalid_triangle_x", 2), outputs=sc.arg("y"), name="invalid_triangle")
-  def fn(x):
+  @sc.function("invalid_triangle")
+  def fn(x: Annotated[sc.Vector2d, "invalid_triangle_x"]) -> Annotated[sc.AnyTensor, "y"]:
     return x[0] * x[1]
 
   with pytest.raises(ValueError, match="triangle must be one of"):
@@ -613,8 +620,8 @@ def test_sparse_hessian_rejects_invalid_triangle(triangle: object) -> None:
 
 
 def test_spjac_factory_returns_compact_values_with_sparsity_metadata() -> None:
-  @sc.function(sc.arg("x", 4), outputs=sc.arg("y"), name="f")
-  def f(x):
+  @sc.function("f")
+  def f(x: sc.Vector4d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.stack([x[0], x[2:4].sum(), x[1]])
 
   spjf = sc.sparse_jacobian(f, "y", "x")
@@ -630,15 +637,15 @@ def test_spjac_factory_returns_compact_values_with_sparsity_metadata() -> None:
 
 
 def test_sparse_jacobian_preserves_constructed_local_coloring_width() -> None:
-  @sc.function(sc.group(sc.arg("a", 1), sc.arg("b", 1)), outputs=sc.arg("y"), name="two_formal_piece")
-  def piece(inputs):
-    return sc.stack(inputs)
+  @sc.function("two_formal_piece")
+  def piece(inputs: sc.Tup[Annotated[sc.Vector1d, "a"], Annotated[sc.Vector1d, "b"]]) -> Annotated[sc.AnyTensor, "y"]:
+    return sc.stack([inputs[0], inputs[1]])
 
   z = sc.sym("z", 5)
   mapped_expr = _mapped_call(piece, 4, [(z, 0, 1), (z, 1, 1)])
 
-  @sc.function(sc.arg("z", 5), outputs=sc.arg("y"), name="two_formal_mapped")
-  def mapped(z):
+  @sc.function("two_formal_mapped")
+  def mapped(z: sc.Vector5d) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(piece, 4, [(z, 0, 1), (z, 1, 1)])
 
   sj = _sparse_jacobian(mapped_expr, z)
@@ -673,8 +680,8 @@ def test_jacobian_sparsity_for_matmul_and_call_chain_rule() -> None:
   y = a @ x
   np.testing.assert_array_equal(sc.jacobian_sparsity(y, x).to_mask(), np.ones((2, 3), dtype=bool))
 
-  @sc.function(sc.arg("u", 2), outputs=sc.arg("y"), name="inner")
-  def inner(u):
+  @sc.function("inner")
+  def inner(u: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.stack([u[0], u[0] + u[1]])
 
   z = sc.sym("z", 3)
@@ -692,8 +699,8 @@ def test_jacobian_sparsity_for_matmul_and_call_chain_rule() -> None:
 
 
 def test_dependency_composition_keeps_exactly_256_shared_paths() -> None:
-  @sc.function(sc.arg("u", 256), outputs=sc.arg("y"), name="shared_256_inner")
-  def inner(u):
+  @sc.function("shared_256_inner")
+  def inner(u: Annotated[sc.VectorXd, 256]) -> Annotated[sc.AnyTensor, "y"]:
     return u.sum()
 
   x = sc.sym("x", 1)
@@ -701,10 +708,10 @@ def test_dependency_composition_keeps_exactly_256_shared_paths() -> None:
 
   np.testing.assert_array_equal(sc.jacobian_sparsity(y, x).to_mask(), np.ones((1, 1), dtype=bool))
 
-  @sc.function(sc.arg("x", 1), outputs=sc.group(sc.arg("colored", 1), sc.arg("reference", 1)), name="shared_256_jac")
-  def f(x):
+  @sc.function("shared_256_jac")
+  def f(x: sc.Vector1d) -> sc.Tup[Annotated[sc.Vector1d, "colored"], Annotated[sc.Vector1d, "reference"]]:
     y = inner(x + np.zeros(256))
-    return sc.values(sc.sparse_jacobian_colored(y, x)), sc.values(sc.sparse_jacobian_reference(y, x))
+    return sc.tup(sc.values(sc.sparse_jacobian_colored(y, x)), sc.values(sc.sparse_jacobian_reference(y, x)))
 
   colored_values, reference_values = f(np.array([2.0]))
   np.testing.assert_allclose(colored_values, np.array([256.0]))
@@ -805,24 +812,22 @@ def test_shared_fill_star_hessian_matches_one_sided_and_dense() -> None:
     star_widths.append(star.coloring_width)
     one_sided_widths.append(one_sided.coloring_width)
 
-    @sc.function(
-      sc.group(sc.arg("z", z.size), sc.arg("lam_f", ()), sc.arg("lam_g", length)),
-      outputs=sc.group(
-        sc.arg("star_values", star.values.shape),
-        sc.arg("one_sided_values", one_sided.values.shape),
-        sc.arg("star", (z.size, z.size)),
-        sc.arg("one_sided", (z.size, z.size)),
-        sc.arg("dense", (z.size, z.size)),
-      ),
-      name=f"shared_fill_differential_{length}",
-    )
-    def fn(inputs):
+    @sc.function(f"shared_fill_differential_{length}")
+    def fn(
+      inputs: sc.Tup[Annotated[sc.VectorXd, z.size, "z"], Annotated[sc.Scalar64, "lam_f"], Annotated[sc.VectorXd, length, "lam_g"]],
+    ) -> sc.Tup[
+      Annotated[sc.DenseTensor, sc.TensorType(star.values.shape), "star_values"],
+      Annotated[sc.DenseTensor, sc.TensorType(one_sided.values.shape), "one_sided_values"],
+      Annotated[sc.MatrixXd, (z.size, z.size), "star"],
+      Annotated[sc.MatrixXd, (z.size, z.size), "one_sided"],
+      Annotated[sc.MatrixXd, (z.size, z.size), "dense"],
+    ]:
       z, lam_f, lam_g = inputs
       mapped_f, mapped_g = mapped(z)
       lagrangian = mapped_f * lam_f + (mapped_g * lam_g).sum()
       one_sided = sc.sparse_jacobian_colored(sc.gradient(lagrangian, z).reshape((z.size,)), z)
       star = sc.sparse_hessian(lagrangian, z)
-      return sc.values(star), sc.values(one_sided), sc.to_dense(star), sc.to_dense(one_sided), sc.hessian(lagrangian, z)
+      return sc.tup(sc.values(star), sc.values(one_sided), sc.to_dense(star), sc.to_dense(one_sided), sc.hessian(lagrangian, z))
 
     zv = np.random.default_rng(length).normal(size=z.size)
     lam_fv = np.array(0.6)
@@ -843,12 +848,12 @@ def test_nested_callee_sparsity_is_analyzed_once_per_variable(monkeypatch, mappe
 
   from scaly.ad import sparsity as analysis
 
-  @sc.function(sc.arg("x", 2), sc.arg("y", 2), outputs=sc.arg("out", 2), name="mask_leaf")
-  def leaf(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+  @sc.function("mask_leaf")
+  def leaf(x: sc.Vector2d, y: sc.Vector2d) -> Annotated[sc.Vector2d, "out"]:
     return sc.stack([x[0] * y[1], x[1]])
 
-  @sc.function(sc.arg("x", 2), sc.arg("y", 2), outputs=sc.arg("out", 2), name="mask_nested")
-  def nested(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+  @sc.function("mask_nested")
+  def nested(x: sc.Vector2d, y: sc.Vector2d) -> Annotated[sc.Vector2d, "out"]:
     return leaf(x, y) + leaf(y, x)
 
   z = sc.sym("mask_z", 8)
@@ -871,8 +876,8 @@ def test_nested_callee_sparsity_is_analyzed_once_per_variable(monkeypatch, mappe
   assert len({key[2] for key in visits}) == 3
   values = np.arange(1.0, 9.0)
 
-  @sc.function(sc.arg("z", 8), outputs=sc.arg("out", 4), name="nested_mask_values")
-  def fn(actual: sc.Expr) -> sc.Expr:
+  @sc.function("nested_mask_values")
+  def fn(actual: Annotated[sc.VectorXd, 8, "z"]) -> Annotated[sc.Vector4d, "out"]:
     return (
       sc.vmap(nested, 2)(sc.window(actual, 0, 4), sc.window(actual, 2, 4)).ravel()
       if mapped

@@ -107,7 +107,6 @@ include = [
   "tests/**/*.py",
   "benchmarks/**/*.py",
   "plugins/**/*.py",
-  "typing_playground/**/*.py",
 ]
 exclude = [".venv"]
 lint.select = ["E4", "E7", "E9", "F", "TID251"]
@@ -147,7 +146,7 @@ replace-imports-with-any = ["casadi.**"]
 
 [tool.pytest.ini_options]
 addopts = ["-m", "not slow"]
-testpaths = ["tests", "plugins", "typing_playground"]
+testpaths = ["tests", "plugins"]
 norecursedirs = ["third_party", ".venv"]
 markers = [
   "slow: excluded by default; include with -m=",

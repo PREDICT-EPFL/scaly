@@ -1,5 +1,7 @@
 """NumPy matrix products across vector, broadcast and empty batch shapes."""
 
+from typing import Annotated
+
 import numpy as np
 import pytest
 
@@ -11,8 +13,8 @@ from tests.matmul_cases import SHAPES
 def test_numpy(shapes):
   a, b = shapes
 
-  @sc.function(sc.group(sc.arg("a", a), sc.arg("b", b)), outputs=sc.arg("out"))
-  def f(inputs):
+  @sc.function
+  def f(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], a], Annotated[sc.Expr[np.ndarray], b]]) -> sc.Expr[np.ndarray]:
     x, y = inputs
     return sc.matmul(x, y).with_lowering("scalar")
 
@@ -22,8 +24,10 @@ def test_numpy(shapes):
 
 
 def test_reference_summation_order():
-  @sc.function(sc.arg("a", (2, 2, 4)), sc.arg("b", (1, 4, 5)), outputs=sc.arg("out"))
-  def f(a, b):
+  @sc.function
+  def f(
+    a: Annotated[sc.DenseTensor, sc.TensorType((2, 2, 4))], b: Annotated[sc.DenseTensor, sc.TensorType((1, 4, 5))]
+  ) -> Annotated[sc.AnyTensor, "out"]:
     return (a @ b).with_lowering("scalar")
 
   a = np.tile(np.array([1e16, 1, -1e16, 2.0]), (2, 2, 1))

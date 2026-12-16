@@ -25,6 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import io
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 
@@ -41,7 +42,11 @@ from benchmarks.problems.race_cars import (
   NX,
   NZ,
   T_MAX,
+  CarParameters,
+  Control,
   RaceCarParams,
+  Stage,
+  State,
   _race_car_eq_vmap_expr,
   _rk4,
   n_param,
@@ -153,8 +158,11 @@ def steady_throttle(v: float, params: RaceCarParams = RaceCarParams()) -> float:
   return float(np.tanh(10.0 * v) * (params.c_r0 + params.c_r1 * v + params.c_r2 * v * v) / params.c_m0)
 
 
-@sc.function(sc.arg("z", NZ), sc.arg("ref", NX), outputs=sc.arg("corridor", 2), name="race_car_corridor_stage")
-def _corridor_stage(z: sc.Expr, ref: sc.Expr) -> sc.Expr:
+type Corridor = Annotated[sc.Vector2d, "corridor"]
+
+
+@sc.function("race_car_corridor_stage")
+def _corridor_stage(z: Stage, ref: State) -> Corridor:
   cos_ref, sin_ref = ref[2].cos(), ref[2].sin()
   dx, dy = z[0] - ref[0], z[1] - ref[1]
   e_lat = -sin_ref * dx + cos_ref * dy
@@ -164,8 +172,8 @@ def _corridor_stage(z: sc.Expr, ref: sc.Expr) -> sc.Expr:
   return sc.stack([reach + half_width, reach - half_width])
 
 
-@sc.function(sc.arg("z", NZ), sc.arg("ref", NX), sc.arg("params", N_PARAMS), outputs=sc.arg("residuals", NZ), name="race_car_cost_stage")
-def _cost_stage(z: sc.Expr, ref: sc.Expr, params: sc.Expr) -> sc.Expr:
+@sc.function("race_car_cost_stage")
+def _cost_stage(z: Stage, ref: State, params: CarParameters) -> Annotated[Stage, "residuals"]:
   c_m0, c_r0, c_r1, c_r2 = params[3], params[4], params[5], params[6]
   v_ref = ref[3]
   throttle_ref = (10.0 * v_ref).tanh() * (c_r0 + c_r1 * v_ref + c_r2 * v_ref * v_ref) / c_m0
@@ -243,8 +251,8 @@ def _race_car_nlp(
     ub[i * NZ + NX : (i + 1) * NZ] = [T_MAX, DELTA_MAX]
   problem_name = f"race_car_closed_loop_N{n}"
 
-  @sc.problem(vars=sc.arg("z", n_variables), params=sc.arg("p", n_param(n)), name=problem_name)
-  def problem(z: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem(problem_name)
+  def problem(z: Annotated[sc.VectorXd, n_variables], p: Annotated[sc.VectorXd, n_param(n)]) -> sc.ProblemSpec[sc.VectorXd]:
     residuals = sc.vmap(_cost_stage, n + 1)(z, sc.window(p, 0, NX), sc.window(p, NX * (n + 1), 0)).ravel()
     corridor = sc.vmap(_corridor_stage, n)(sc.window(z, NZ, NZ), sc.window(p, NX, NX)).ravel()
     return sc.ProblemSpec(
@@ -282,27 +290,27 @@ def race_car_ocp(config: EpisodeConfig) -> sc.DiscreteOCP:
   reference, whose first row is the measured state, both formulations have the same solution and cost.
   """
 
-  @sc.function(sc.arg("x", NX), sc.arg("u", NU), sc.arg("car", N_PARAMS), outputs=sc.arg("x_next", NX), name="race_car_ocp_step")
-  def step(x: sc.Expr, u: sc.Expr, car: sc.Expr) -> sc.Expr:
+  @sc.function("race_car_ocp_step")
+  def step(x: State, u: Control, car: CarParameters) -> Annotated[State, "x_next"]:
     return _rk4(x, u, car)
 
   stage_weights = sc.const(np.array([config.r_throttle, config.r_steering, config.q_lon, config.q_lat, config.q_phi, config.q_v]))
   terminal_weights = sc.const(np.array([config.q_lon_f, config.q_lat_f, config.q_phi_f, config.q_v_f]))
 
-  @sc.function(sc.arg("x", NX), sc.arg("u", NU), sc.arg("ref", NX), sc.arg("car", N_PARAMS), outputs=sc.arg("l", ()), name="race_car_ocp_stage_cost")
-  def stage_cost(x: sc.Expr, u: sc.Expr, ref: sc.Expr, car: sc.Expr) -> sc.Expr:
+  @sc.function("race_car_ocp_stage_cost")
+  def stage_cost(x: State, u: Control, ref: State, car: CarParameters) -> Annotated[sc.Scalar64, "l"]:
     return sc.dot(stage_weights, _cost_stage(sc.concat([x, u]), ref, car) ** 2)
 
-  @sc.function(sc.arg("x", NX), sc.arg("ref", NX), sc.arg("car", N_PARAMS), outputs=sc.arg("vf", ()), name="race_car_ocp_terminal_cost")
-  def terminal_cost(x: sc.Expr, ref: sc.Expr, car: sc.Expr) -> sc.Expr:
+  @sc.function("race_car_ocp_terminal_cost")
+  def terminal_cost(x: State, ref: State, car: CarParameters) -> Annotated[sc.Scalar64, "vf"]:
     return sc.dot(terminal_weights, _cost_stage(sc.concat([x, sc.const(np.zeros(NU))]), ref, car)[NU:] ** 2)
 
-  @sc.function(sc.arg("x", NX), sc.arg("u", NU), sc.arg("ref", NX), outputs=sc.arg("corridor", 2), name="race_car_ocp_corridor")
-  def corridor(x: sc.Expr, u: sc.Expr, ref: sc.Expr) -> sc.Expr:
+  @sc.function("race_car_ocp_corridor")
+  def corridor(x: State, u: Control, ref: State) -> Corridor:
     return _corridor_stage(sc.concat([x, u]), ref)
 
-  @sc.function(sc.arg("x", NX), sc.arg("ref", NX), outputs=sc.arg("corridor", 2), name="race_car_ocp_terminal_corridor")
-  def terminal_corridor(x: sc.Expr, ref: sc.Expr) -> sc.Expr:
+  @sc.function("race_car_ocp_terminal_corridor")
+  def terminal_corridor(x: State, ref: State) -> Corridor:
     return _corridor_stage(sc.concat([x, sc.const(np.zeros(NU))]), ref)
 
   width = config.track_half_width

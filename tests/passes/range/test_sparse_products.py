@@ -1,5 +1,6 @@
 """Sparse products use stored-entry tables and one dense accumulator column."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 from scipy import sparse
@@ -47,12 +48,15 @@ def test_sparse_product_matches_scipy_in_declared_layout(case, layout, lowering)
   a, b = _operands(case)
   pa, pb = _pattern(a), _pattern(b)
   pc = pa.matmul(pb)
-  fn = sc.function(
-    sc.arg("a", sc.TensorType(a.shape, pattern=pa), layout=_layout(pa, layout)),
-    sc.arg("b", sc.TensorType(b.shape, pattern=pb), layout=_layout(pb, layout)),
+  fn = sc.Function.from_trees(
+    lambda a, b: (a @ b).with_lowering(lowering),
+    (
+      sc.arg("a", sc.TensorType(a.shape, pattern=pa), layout=_layout(pa, layout)),
+      sc.arg("b", sc.TensorType(b.shape, pattern=pb), layout=_layout(pb, layout)),
+    ),
     outputs=sc.arg("c", sc.TensorType(pc.shape, pattern=pc), layout=_layout(pc, layout)),
     name=f"sparse_product_{case}_{layout}_{lowering}",
-  )(lambda a, b: (a @ b).with_lowering(lowering))
+  )
   actual = fn(a, b)
   assert isinstance(actual, sparse.coo_array | sparse.csr_array | sparse.csc_array)
   assert actual.nnz == pc.nnz
@@ -70,8 +74,13 @@ def test_weighted_gram_tables_and_workspace_follow_fill(n, degree):
   g = sparse.coo_array((np.ones(len(rows)), (rows, cols)), shape=(2 * n, n))
   pg = _pattern(g)
   pw = CanonicalPattern((2 * n, 2 * n), tuple(range(2 * n)), tuple(range(2 * n)))
-  fn = sc.function(sc.arg("g", sc.TensorType(g.shape, pattern=pg)), sc.arg("w", 2 * n), name=f"weighted_gram_{n}_{degree}")(
-    lambda g, w: (g.T @ sc.pack(w, pw) @ g).block()
+  fn = sc.Function.from_trees(
+    lambda g, w: (g.T @ sc.pack(w, pw) @ g).block(),
+    (
+      sc.arg("g", sc.TensorType(g.shape, pattern=pg)),
+      sc.arg("w", 2 * n),
+    ),
+    name=f"weighted_gram_{n}_{degree}",
   )
   observed = {}
   lower_function(fn, observe=observed.__setitem__)
@@ -90,8 +99,13 @@ def test_weighted_gram_tables_and_workspace_follow_fill(n, degree):
 def test_sparse_product_ignores_empty_logical_columns_in_tables():
   a = CanonicalPattern((10000, 13000), (1, 55, 9999), (12000, 7, 12000))
   b = CanonicalPattern((13000, 17000), (7, 12000), (16000, 3))
-  fn = sc.function(sc.arg("a", sc.TensorType(a.shape, pattern=a)), sc.arg("b", sc.TensorType(b.shape, pattern=b)), name="wide_sparse_product")(
-    lambda a, b: (a @ b).block()
+  fn = sc.Function.from_trees(
+    lambda a, b: (a @ b).block(),
+    (
+      sc.arg("a", sc.TensorType(a.shape, pattern=a)),
+      sc.arg("b", sc.TensorType(b.shape, pattern=b)),
+    ),
+    name="wide_sparse_product",
   )
   observed = {}
   lower_function(fn, observe=observed.__setitem__)
@@ -107,9 +121,14 @@ def test_sparse_product_ignores_empty_logical_columns_in_tables():
 
 def test_sparse_product_skips_absent_infinite_factors_but_keeps_stored_zeros():
   pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
-  fn = sc.function(
-    sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern)), sc.arg("b", sc.TensorType(pattern.shape, pattern=pattern)), name="sparse_inf"
-  )(lambda a, b: (a @ b).block())
+  fn = sc.Function.from_trees(
+    lambda a, b: (a @ b).block(),
+    (
+      sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern)),
+      sc.arg("b", sc.TensorType(pattern.shape, pattern=pattern)),
+    ),
+    name="sparse_inf",
+  )
   np.testing.assert_array_equal(fn(np.array([1.0, 0.0]), np.array([np.inf, np.inf])).toarray(), [[np.inf, 0.0], [0.0, np.nan]])
 
 
@@ -120,12 +139,8 @@ def test_sampled_product_handles_absent_and_repeated_entries_and_shared_products
   pa, pb = _pattern(a), _pattern(b)
   indices = np.array([0, 1, 7, 11, 1, 8])
 
-  @sc.function(
-    sc.arg("a", sc.TensorType(a.shape, pattern=pa)),
-    sc.arg("b", sc.TensorType(b.shape, pattern=pb)),
-    name=f"shared_sparse_product_{also_return_product}",
-  )
-  def fn(a, b):
+  @sc.function(f"shared_sparse_product_{also_return_product}")
+  def fn(a: Annotated[sc.AnyTensor, sc.TensorType(a.shape, pattern=pa)], b: Annotated[sc.AnyTensor, sc.TensorType(b.shape, pattern=pb)]):
     product = a @ b
     sample = sc.gather(product, indices).block()
     return (sample, product) if also_return_product else sample
@@ -142,12 +157,15 @@ def test_explicit_sample_skips_absent_factors_but_evaluates_stored_zeros():
   a = CanonicalPattern((2, 3), (0, 1), (0, 1))
   b = CanonicalPattern((3, 2), (0, 1, 2), (0, 0, 1))
   output = CanonicalPattern((2, 2), (0, 0, 1, 1), (0, 1, 0, 1))
-  fn = sc.function(
-    sc.arg("a", sc.TensorType(a.shape, pattern=a), layout="csr"),
-    sc.arg("b", sc.TensorType(b.shape, pattern=b), layout="csr"),
+  fn = sc.Function.from_trees(
+    lambda a, b: matmul(a, b, sampled=output).block(),
+    (
+      sc.arg("a", sc.TensorType(a.shape, pattern=a), layout="csr"),
+      sc.arg("b", sc.TensorType(b.shape, pattern=b), layout="csr"),
+    ),
     outputs=sc.arg("c", sc.TensorType(output.shape, pattern=output), layout=_layout(output, "coordinates")),
     name="sampled_structural_zero_coordinates",
-  )(lambda a, b: matmul(a, b, sampled=output).block())
+  )
   actual = fn(np.array([1.0, 0.0]), np.array([2.0, np.inf, np.inf]))
   np.testing.assert_array_equal(sparse.coo_array(actual).toarray(), [[2.0, 0.0], [np.nan, 0.0]])
 
@@ -170,14 +188,17 @@ def test_conditioned_sampled_product_reads_conditions_in_their_own_layout(loweri
   def leaf(name, pattern, dtype=dtypes.float64):
     return sc.arg(name, sc.TensorType(pattern.shape, dtype=dtype, pattern=pattern), layout=shuffled(pattern))
 
-  fn = sc.function(
-    leaf("x", px),
-    leaf("y", py),
-    leaf("kx", px, dtypes.bool_),
-    leaf("ky", py, dtypes.bool_),
+  fn = sc.Function.from_trees(
+    lambda x, y, kx, ky: matmul(x, y, sampled=output, conditions=(kx, ky)).with_lowering(lowering),
+    (
+      leaf("x", px),
+      leaf("y", py),
+      leaf("kx", px, dtypes.bool_),
+      leaf("ky", py, dtypes.bool_),
+    ),
     outputs=leaf("p", output),
     name=f"conditioned_sampled_product_{lowering}",
-  )(lambda x, y, kx, ky: matmul(x, y, sampled=output, conditions=(kx, ky)).with_lowering(lowering))
+  )
 
   def stored(pattern, data):
     return sparse.coo_array((data, (pattern.rows, pattern.cols)), shape=pattern.shape)

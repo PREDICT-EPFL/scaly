@@ -9,16 +9,16 @@ import scaly as sc
 from scaly.codegen.toolchain import VectorWidth
 from scaly.inspect import inspect_function, main
 
-_scaled = sc.function(sc.arg("x", 16), name="scaled")(lambda x: (x.sin() * 2.0 + 1.0).block())
-_copied = sc.function(sc.arg("a", (7, 27)), name="copied")(lambda a: a[:, 9:18].block())
-_padded = sc.function(sc.arg("x", 4), name="padded")(lambda x: sc.pad(x.sin(), (0, 12)).block())
-_square = sc.function(sc.arg("x", (8, 8)), name="square")(lambda x: (lambda t: (t @ t).block())((x @ x).sin()))
-_paired = sc.function(sc.arg("x", 4), name="paired")(lambda x: sc.pad(x[1:3], (0, 2)).scalar())
-_masked = sc.function(sc.arg("x", 4), name="masked")(lambda x: (x * sc.const(np.array([1.0, 0.0, 1.0, 0.0]))).scalar())
-_spilled = sc.function(sc.arg("x", (3, 3)), name="spilled")(lambda x: ((x @ x).sin() @ (x @ x).sin()).block())
+_scaled = sc.Function.from_trees(lambda x: (x.sin() * 2.0 + 1.0).block(), (sc.arg("x", 16),), name="scaled")
+_copied = sc.Function.from_trees(lambda a: a[:, 9:18].block(), (sc.arg("a", (7, 27)),), name="copied")
+_padded = sc.Function.from_trees(lambda x: sc.pad(x.sin(), (0, 12)).block(), (sc.arg("x", 4),), name="padded")
+_square = sc.Function.from_trees(lambda x: (lambda t: (t @ t).block())((x @ x).sin()), (sc.arg("x", (8, 8)),), name="square")
+_paired = sc.Function.from_trees(lambda x: sc.pad(x[1:3], (0, 2)).scalar(), (sc.arg("x", 4),), name="paired")
+_masked = sc.Function.from_trees(lambda x: (x * sc.const(np.array([1.0, 0.0, 1.0, 0.0]))).scalar(), (sc.arg("x", 4),), name="masked")
+_spilled = sc.Function.from_trees(lambda x: ((x @ x).sin() @ (x @ x).sin()).block(), (sc.arg("x", (3, 3)),), name="spilled")
 _scratch = sc.extern(sc.CLibrary("scratch"), "scratch", inputs=(sc.arg("x", 2),), outputs=sc.arg("y", 2), workspace=9)
-_host = sc.function(sc.arg("x", 2), name="host")(lambda x: _scratch(x))
-_twice = sc.function(sc.arg("x", (8, 8)), name="twice")(lambda x: (_square(x) + _square(x.cos())).block())
+_host = sc.Function.from_trees(lambda x: _scratch(x), (sc.arg("x", 2),), name="host")
+_twice = sc.Function.from_trees(lambda x: (_square(x) + _square(x.cos())).block(), (sc.arg("x", (8, 8)),), name="twice")
 
 _RANGE_PASSES = ["rangeify", "inline_stores", "scalarize", "schedule"]
 _PROGRAM_PASSES = ["prune_procedures", "merge_procedures", "pack_masks", "pack_workspace", "coalesce_stores", "prepare_scalar", "narrow_tables"]

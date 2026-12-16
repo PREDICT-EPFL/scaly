@@ -15,7 +15,7 @@ from ..function.sugar import broadcast, vmap, window
 from ..function.tree import _Leaf, flat_parameters, flat_tree
 from ..ir.expr import Expr, concat
 from ..ir.types import TensorType
-from .problem import Problem, ProblemSpec, bounded, problem
+from .problem import Problem, ProblemSpec, bounded, _trace_problem
 from .stages import StageLayout
 
 _RESERVED = ("x", "u", "initial_state", "z", "x_N")
@@ -31,7 +31,7 @@ class StageConstraint:
   makes an equality.
   """
 
-  fn: Function[Any, Any, Any, Any]
+  fn: Function[Any, Any]
   lo: Any = None
   hi: Any = None
 
@@ -53,12 +53,12 @@ class StageFunctions:
   problem's own, from its bounds oracle.
   """
 
-  initial: Function[Any, Any, Any, Any]
-  dynamics: Function[Any, Any, Any, Any]
-  cost: Function[Any, Any, Any, Any] | None
-  path: Function[Any, Any, Any, Any] | None
-  terminal_cost: Function[Any, Any, Any, Any] | None
-  terminal: Function[Any, Any, Any, Any] | None
+  initial: Function[Any, Any]
+  dynamics: Function[Any, Any]
+  cost: Function[Any, Any] | None
+  path: Function[Any, Any] | None
+  terminal_cost: Function[Any, Any] | None
+  terminal: Function[Any, Any] | None
   stage_params: tuple[str, ...]
 
 
@@ -92,9 +92,9 @@ class DiscreteOCP:
   """
 
   N: int
-  dynamics: Function[Any, Any, Any, Any]
-  stage_cost: Function[Any, Any, Any, Any] | None = None
-  terminal_cost: Function[Any, Any, Any, Any] | None = None
+  dynamics: Function[Any, Any]
+  stage_cost: Function[Any, Any] | None = None
+  terminal_cost: Function[Any, Any] | None = None
   path: StageConstraint | Sequence[StageConstraint] = ()
   terminal: StageConstraint | Sequence[StageConstraint] = ()
   x_bounds: tuple[Any, Any] | None = None
@@ -155,7 +155,7 @@ class DiscreteOCP:
         _side(getattr(constraint, side), concrete.outputs[0].size, 0.0, f"{concrete.name} {side}")
     object.__setattr__(self, "_inputs", inputs)
 
-  def _functions(self) -> tuple[tuple[Function[Any, Any, Any, Any], int, bool], ...]:
+  def _functions(self) -> tuple[tuple[Function[Any, Any], int, bool], ...]:
     """Every user Function with its number of leading inputs (state, control) and whether it is a cost."""
     return (
       (self.dynamics, 2, False),
@@ -193,23 +193,23 @@ class DiscreteOCP:
   def _n_globals(self) -> int:
     return sum(type_.size for type_ in self._globals.values())
 
-  def problem(self) -> Problem[Any, Any, Any, Any]:
+  def problem(self) -> Problem[Any, Any]:
     """The general form: variables ``z`` of shape ``(N, nx + nu)``, one row ``[x_k, u_k]`` per stage,
     ``x_N``, then each global variable, shared by every stage."""
     return self._general
 
-  def stage_problem(self) -> Problem[Any, Any, Any, Any]:
+  def stage_problem(self) -> Problem[Any, Any]:
     """The stage form: each global variable becomes part of the state, held constant from stage to
     stage, so every stage depends on its own variables only. The problem records the sizes of its
     stages and its stage Functions for the solvers that read them."""
     return self._staged
 
   @cached_property
-  def _general(self) -> Problem[Any, Any, Any, Any]:
+  def _general(self) -> Problem[Any, Any]:
     return self._lower(stage_form=False)
 
   @cached_property
-  def _staged(self) -> Problem[Any, Any, Any, Any]:
+  def _staged(self) -> Problem[Any, Any]:
     return self._lower(stage_form=True)
 
   def _stage_functions(self, stage_form: bool, name: str) -> StageFunctions:
@@ -219,7 +219,7 @@ class DiscreteOCP:
     params = {param: TensorType(type_.shape, type_.dtype, diff=False) for param, type_ in self._params.items()}
     extra = params if stage_form else {**globals_, **params}
 
-    def build(suffix: str, inputs: dict[str, TensorType], body: Any) -> Function[Any, Any, Any, Any]:
+    def build(suffix: str, inputs: dict[str, TensorType], body: Any) -> Function[Any, Any]:
       tree = flat_parameters(tuple(inputs), tuple(inputs.values()))
       symbols = tuple(tree.symbols())
       env = dict(zip(tree.names, symbols, strict=True))
@@ -232,7 +232,7 @@ class DiscreteOCP:
       fn = ConcreteFunction.build(f"{name}_{suffix}", tree, symbols, flat_tree((suffix,), (output.type,)), (output,))
       return Function._from_instance(fn)
 
-    def call(fn: Function[Any, Any, Any, Any], env: dict[str, Expr], leading: int) -> Expr:
+    def call(fn: Function[Any, Any], env: dict[str, Expr], leading: int) -> Expr:
       names = as_concrete(fn).input_names
       x = env["x"][:nx] if stage_form else env["x"]
       return fn(*(x, env.get("u"))[:leading], *(env[input_name] for input_name in names[leading:]))
@@ -259,7 +259,7 @@ class DiscreteOCP:
       stage_params=tuple(self.stage_params),
     )
 
-  def _lower(self, *, stage_form: bool) -> Problem[Any, Any, Any, Any]:
+  def _lower(self, *, stage_form: bool) -> Problem[Any, Any]:
     N, nx, nu = self.N, self._nx, self._nu
     name = f"{self.name}_stages" if stage_form else cast(str, self.name)
     functions = self._stage_functions(stage_form, name)
@@ -289,7 +289,7 @@ class DiscreteOCP:
       rows[0, :nxa] = fill
       return (Expr.const(rows), Expr.const(state), *(Expr.const(np.full(type_.shape, fill)) for type_ in globals_.values()))
 
-    def constraint(fn: Function[Any, Any, Any, Any], constraints: Sequence[StageConstraint], values: Expr, copies: int) -> Any:
+    def constraint(fn: Function[Any, Any], constraints: Sequence[StageConstraint], values: Expr, copies: int) -> Any:
       sizes = [as_concrete(c.fn).outputs[0].size for c in constraints]
       lo, hi = (
         np.tile(
@@ -330,7 +330,7 @@ class DiscreteOCP:
         ub=bounds(1, np.inf),
       )
 
-    lowered = problem(vars=variables, params=parameters, name=name)(body)
+    lowered = _trace_problem(body, variables, parameters, name)
     if not stage_form:
       return lowered
     n_eq = nx + N * nxa

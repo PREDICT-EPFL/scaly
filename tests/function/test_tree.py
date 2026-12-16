@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from typing import Any, cast
 
 import numpy as np
@@ -14,39 +15,49 @@ from scaly.codegen import render_c_api_header
 from scaly.function import Tree
 
 
-@sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("first"), sc.arg("second", 3)))
-def duplicate(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-  return x, x
+@sc.function
+def duplicate(x: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "first"], Annotated[sc.Vector3d, "second"]]:
+  return sc.tup(x, x)
 
 
-@sc.function(sc.group(sc.arg("x", 3), sc.arg("y", 3)), outputs=sc.arg("prod", 3))
-def multiply(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function
+def multiply(inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.Vector3d, "y"]]) -> Annotated[sc.Vector3d, "prod"]:
   x, y = inputs
   return x * y
 
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("square"))
-def square(x: sc.Expr) -> sc.Expr:
+@sc.function
+def square(x: sc.Vector3d) -> sc.AnyTensor:
   return multiply.symbolic_call(duplicate.symbolic_call(x))
 
 
-@sc.function(sc.group(sc.arg("x", 3), sc.arg("p", ())), outputs=sc.arg("f", ()))
-def cost(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function
+def cost(inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.Scalar64, "p"]]) -> Annotated[sc.Scalar64, "f"]:
   x, p = inputs
   return (x * x).sum() * p
 
 
-@sc.function(
-  sc.group(sc.group(sc.arg("state", 4), sc.arg("u", 2)), sc.group(sc.arg("pw", 10), sc.arg("physics", 3), sc.arg("dt", ()))),
-  outputs=sc.arg("next"),
-)
-def step(inputs: tuple[tuple[sc.Expr, sc.Expr], tuple[sc.Expr, sc.Expr, sc.Expr]]) -> sc.Expr:
+@sc.function
+def step(
+  inputs: sc.Tup[
+    sc.Tup[Annotated[sc.Vector4d, "state"], Annotated[sc.Vector2d, "u"]],
+    sc.Tup[Annotated[sc.VectorXd, 10, "pw"], Annotated[sc.Vector3d, "physics"], Annotated[sc.Scalar64, "dt"]],
+  ],
+) -> Annotated[sc.Vector4d, "next"]:
   (state, _u), (_pw, _physics, _dt) = inputs
   return state
 
 
-@sc.function(sc.group(sc.arg("state", 4), sc.arg("u", 2), sc.arg("pw", 10), sc.arg("physics", 3), sc.arg("dt", ())), outputs=sc.arg("next"))
-def step_flat(inputs: tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function
+def step_flat(
+  inputs: sc.Tup[
+    Annotated[sc.Vector4d, "state"],
+    Annotated[sc.Vector2d, "u"],
+    Annotated[sc.VectorXd, 10, "pw"],
+    Annotated[sc.Vector3d, "physics"],
+    Annotated[sc.Scalar64, "dt"],
+  ],
+) -> Annotated[sc.Vector4d, "next"]:
   state, _u, _pw, _physics, _dt = inputs
   return state
 
@@ -126,9 +137,9 @@ def test_function_call_validation_uses_declared_tree() -> None:
     step_flat.numerical_call(cast(Any, ((np.zeros(4), np.zeros(2)), (np.zeros(10), np.zeros(3), np.array(0.1)))))
 
   with pytest.raises(TypeError, match="expected shape"):
-    sc.function(sc.arg("x", 3), outputs=sc.arg("y", 2))(lambda x: x)
+    sc.Function.from_trees(lambda x: x, (sc.arg("x", 3),), outputs=sc.arg("y", 2))
   with pytest.raises((TypeError, ValueError), match="declared 2 outputs|declared structure"):
-    sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("a"), sc.arg("b")))(cast(Any, lambda x: x))
+    sc.Function.from_trees(cast(Any, lambda x: x), (sc.arg("x", 3),), outputs=sc.group(sc.arg("a"), sc.arg("b")))
 
 
 def test_derivatives_preserve_source_trees() -> None:
@@ -172,8 +183,8 @@ def test_derivatives_preserve_source_trees() -> None:
 
 
 def test_seeded_derivatives_accept_nondifferentiable_leaves() -> None:
-  @sc.function(sc.arg("x", sc.TensorType((2,), diff=False)), outputs=sc.arg("y"))
-  def frozen_square(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def frozen_square(x: Annotated[sc.DenseTensor, sc.TensorType((2,), diff=False)]) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
   fwd = sc.forward(frozen_square, "y", "x")
@@ -187,9 +198,9 @@ def test_seeded_derivatives_accept_nondifferentiable_leaves() -> None:
 
 
 def test_lagrangian_hessians_accept_constant_output_leaves() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("cost"), sc.arg("constant")))
-  def objective(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return (x * x).sum(), sc.const(1.0)
+  @sc.function
+  def objective(x: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "cost"], Annotated[sc.AnyTensor, "constant"]]:
+    return sc.tup((x * x).sum(), sc.const(1.0))
 
   dense = sc.lagrangian_hessian(objective, "x")
   compact = sc.sparse_lagrangian_hessian(objective, "x")

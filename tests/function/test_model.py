@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -11,14 +12,14 @@ from scaly.ir.expr import topo
 
 
 def test_function_call_normalizes_raw_constant_args() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-  def inner(x):
+  @sc.function
+  def inner(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return x + 1.0
 
   inner_const = inner(sc.const([1.0, 2.0]))
 
-  @sc.function(outputs=sc.arg("out", 2))
-  def outer() -> sc.Expr:
+  @sc.function
+  def outer() -> Annotated[sc.Vector2d, "out"]:
     return inner_const
 
   np.testing.assert_allclose(outer(), np.array([2.0, 3.0]))
@@ -26,8 +27,8 @@ def test_function_call_normalizes_raw_constant_args() -> None:
 
 
 def test_parameter_lists_and_inferred_output_nesting() -> None:
-  @sc.function(sc.arg("x", 2), sc.group(sc.arg("p", ())))
-  def nested(x: sc.Expr, p: tuple[sc.Expr]) -> tuple[sc.Expr, tuple[sc.Expr]]:
+  @sc.function
+  def nested(x: sc.Vector2d, p: sc.Tup[Annotated[sc.Scalar64, "p"]]):
     return x * p[0], (x.sum(),)
 
   result = nested(np.array([2.0, 3.0]), (np.array(4.0),))
@@ -41,9 +42,15 @@ def test_declaration_rejects_wrong_body_arity() -> None:
   import pytest
 
   with pytest.raises(TypeError, match="one tree per positional parameter"):
-    sc.function(sc.arg("x", 2), sc.arg("y", 2))(lambda x: x)  # ty: ignore[no-matching-overload]
+    sc.Function.from_trees(
+      lambda x: x,
+      (
+        sc.arg("x", 2),
+        sc.arg("y", 2),
+      ),
+    )
   with pytest.raises(TypeError, match="one tree per positional parameter"):
-    sc.function(sc.arg("x", 2))(lambda *, x: x)  # ty: ignore[no-matching-overload]
+    sc.Function.from_trees(lambda *, x: x, (sc.arg("x", 2),))
 
 
 def test_build_takes_trees_and_records_descriptor_and_role() -> None:
@@ -67,12 +74,12 @@ def test_build_takes_trees_and_records_descriptor_and_role() -> None:
 
 
 def test_call_helpers_record_their_role() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-  def inner(x):
+  @sc.function
+  def inner(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return (x * x).sum()
 
-  @sc.function(sc.arg("z", (3, 2)), outputs=sc.arg("out"))
-  def outer(z):
+  @sc.function
+  def outer(z: Annotated[sc.MatrixXd, (3, 2)]) -> Annotated[sc.AnyTensor, "out"]:
     return sc.vmap(inner, 3)(z).sum()
 
   def roles(derived) -> set[str | None]:

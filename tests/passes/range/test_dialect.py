@@ -15,27 +15,43 @@ from scaly.passes.range import lower_function
 _DIAG = CanonicalPattern((4, 4), (0, 1, 2, 3), (0, 1, 2, 3))
 
 
-@sc.function(sc.arg("x", 3), name="stage_body")
-def _body(x):
+@sc.function("stage_body")
+def _body(x: sc.Vector3d):
   return x.sin() * x
 
 
-@sc.function(sc.arg("c", 3), sc.arg("x", ()), name="step_body")
-def _step(c, x):
+@sc.function("step_body")
+def _step(c: sc.Vector3d, x: sc.Scalar64):
   return c * x + 1.0
 
 
 _FUNCTIONS = {
-  "mapped<": lambda: sc.function(sc.arg("z", (6, 3)), name="mapped")(lambda z: sc.vmap(_body, 6)(z).block()),
-  "range.carried_loop carried<": lambda: sc.function(sc.arg("c0", 3), sc.arg("xs", 5), name="carried")(
-    lambda c0, xs: sc.scan(_step, c0, (xs,), length=5)[0]
+  "mapped<": lambda: sc.Function.from_trees(lambda z: sc.vmap(_body, 6)(z).block(), (sc.arg("z", (6, 3)),), name="mapped"),
+  "range.carried_loop carried<": lambda: sc.Function.from_trees(
+    lambda c0, xs: sc.scan(_step, c0, (xs,), length=5)[0],
+    (
+      sc.arg("c0", 3),
+      sc.arg("xs", 5),
+    ),
+    name="carried",
   ),
-  "range.call": lambda: sc.function(sc.arg("x", 3), name="printed")(lambda x: sc.print("{}", x.sin()).block()),
-  "range.sparse_contract": lambda: sc.function(sc.arg("a", sc.TensorType((5, 4, 4), pattern=_DIAG)), sc.arg("v", 4), name="contract")(
-    lambda a, v: (a @ v).block()
+  "range.call": lambda: sc.Function.from_trees(lambda x: sc.print("{}", x.sin()).block(), (sc.arg("x", 3),), name="printed"),
+  "range.sparse_contract": lambda: sc.Function.from_trees(
+    lambda a, v: (a @ v).block(),
+    (
+      sc.arg("a", sc.TensorType((5, 4, 4), pattern=_DIAG)),
+      sc.arg("v", 4),
+    ),
+    name="contract",
   ),
-  "range.scatter_add": lambda: sc.function(sc.arg("x", 6), sc.arg("i", sc.TensorType((4,), sc.dtypes.int64)), sc.arg("v", 4), name="scattered")(
-    lambda x, i, v: sc.scatter(x, i, v).block()
+  "range.scatter_add": lambda: sc.Function.from_trees(
+    lambda x, i, v: sc.scatter(x, i, v).block(),
+    (
+      sc.arg("x", 6),
+      sc.arg("i", sc.TensorType((4,), sc.dtypes.int64)),
+      sc.arg("v", 4),
+    ),
+    name="scattered",
   ),
 }
 

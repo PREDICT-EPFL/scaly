@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import subprocess
 import sys
 
@@ -15,8 +16,8 @@ from scaly.codegen.toolchain import find_c_compiler
 pytestmark = pytest.mark.skipif(find_c_compiler() is None, reason="cc is required to run generated C")
 
 
-@sc.function(sc.group(sc.arg("x", 2), sc.arg("k", ())), outputs=sc.arg("y", ()))
-def scaled(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function
+def scaled(inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Scalar64, "k"]]) -> Annotated[sc.Scalar64, "y"]:
   x, k = inputs
   return (sc.print("x={} k={}", x, k) * k).sum()
 
@@ -32,8 +33,8 @@ def test_print_returns_its_value_and_prints_at_each_call(capfd) -> None:
 
 
 def _float32_print() -> sc.Function:
-  @sc.function(sc.arg("x", sc.TensorType((), dtype=sc.dtypes.float32)), outputs=sc.arg("y"), name="print_float32")
-  def diagnostic(x: sc.Expr) -> sc.Expr:
+  @sc.function("print_float32")
+  def diagnostic(x: Annotated[sc.DenseTensor, sc.TensorType((), dtype=sc.dtypes.float32)]) -> Annotated[sc.AnyTensor, "y"]:
     return sc.print("x={}", x)
 
   return diagnostic
@@ -55,8 +56,8 @@ def test_c_and_python_output_stay_in_order_through_a_pipe() -> None:
 import numpy as np
 import scaly as sc
 
-@sc.function(sc.arg("x", ()), outputs=sc.arg("y"))
-def f(x):
+@sc.function
+def f(x: sc.Scalar64):
   return sc.print("x={}", x) * 2.0
 
 print("before")
@@ -68,8 +69,8 @@ print("after")
 
 
 def test_format_text_reaches_stdout_unchanged(capfd) -> None:
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("y"))
-  def f(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def f(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:
     return sc.print('100% "{}" \\ {{ok}}\t%s', x) + 1.0
 
   assert f(np.array(2.5)) == 3.5
@@ -77,8 +78,8 @@ def test_format_text_reaches_stdout_unchanged(capfd) -> None:
 
 
 def test_identical_prints_intern_to_one(capfd) -> None:
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("y"))
-  def f(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def f(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:
     return sc.print("x={}", x) * sc.print("x={}", x)
 
   assert f(np.array(3.0)) == 9.0
@@ -86,12 +87,12 @@ def test_identical_prints_intern_to_one(capfd) -> None:
 
 
 def test_mapped_print_runs_once_per_trip_in_order(capfd) -> None:
-  @sc.function(sc.arg("z", ()), outputs=sc.arg("y"))
-  def stage(z: sc.Expr) -> sc.Expr:
+  @sc.function
+  def stage(z: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:
     return sc.print("z={}", z) * 2.0
 
-  @sc.function(sc.arg("z", 16), outputs=sc.arg("y", 16))
-  def rollout(z: sc.Expr) -> sc.Expr:
+  @sc.function
+  def rollout(z: Annotated[sc.VectorXd, 16]) -> Annotated[sc.VectorXd, 16, "y"]:
     return sc.vmap(stage, 16)(z)
 
   z = np.arange(16.0)
@@ -99,19 +100,19 @@ def test_mapped_print_runs_once_per_trip_in_order(capfd) -> None:
   assert capfd.readouterr().out == "".join(f"z={i}\n" for i in range(16))
 
 
-@sc.function(sc.arg("p", ()), outputs=sc.arg("s"))
-def gain(p: sc.Expr) -> sc.Expr:
+@sc.function
+def gain(p: sc.Scalar64) -> Annotated[sc.AnyTensor, "s"]:
   return sc.print("p={}", p).sin()
 
 
-@sc.function(sc.group(sc.arg("z", 2), sc.arg("p", ())), outputs=sc.arg("y", 2))
-def direct_stage(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function
+def direct_stage(inputs: sc.Tup[Annotated[sc.Vector2d, "z"], Annotated[sc.Scalar64, "p"]]) -> Annotated[sc.Vector2d, "y"]:
   z, p = inputs
   return z * sc.print("p={}", p).sin()
 
 
-@sc.function(sc.group(sc.arg("z", 2), sc.arg("p", ())), outputs=sc.arg("y", 2))
-def nested_stage(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function
+def nested_stage(inputs: sc.Tup[Annotated[sc.Vector2d, "z"], Annotated[sc.Scalar64, "p"]]) -> Annotated[sc.Vector2d, "y"]:
   z, p = inputs
   return z * gain.symbolic_call(p)
 
@@ -120,8 +121,8 @@ def nested_stage(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
 def test_loop_invariant_print_runs_every_trip(capfd, stage) -> None:
   """``p`` is the same at every trip, so its ``sin`` is work that could leave the loop. Its print runs at every trip."""
 
-  @sc.function(sc.group(sc.arg("z", (8, 2)), sc.arg("p", ())), outputs=sc.arg("y", (8, 2)))
-  def rollout(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function
+  def rollout(inputs: sc.Tup[Annotated[sc.MatrixXd, (8, 2), "z"], Annotated[sc.Scalar64, "p"]]) -> Annotated[sc.MatrixXd, (8, 2), "y"]:
     z, p = inputs
     return sc.vmap(stage, 8)((z, sc.broadcast(p)))
 
@@ -131,8 +132,8 @@ def test_loop_invariant_print_runs_every_trip(capfd, stage) -> None:
 
 
 def test_derivative_prints_when_it_computes_the_primal(capfd) -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("f"))
-  def f(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def f(x: sc.Vector2d) -> sc.AnyTensor:
     return sc.print("x={}", x).sin().sum()
 
   x = np.array([0.25, -1.0])
@@ -141,8 +142,8 @@ def test_derivative_prints_when_it_computes_the_primal(capfd) -> None:
 
 
 def test_source_defines_scaly_printf_only_when_it_prints() -> None:
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("y"))
-  def quiet(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def quiet(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "y"]:
     return x * 2.0
 
   assert "SCALY_PRINTF" not in render_c_source(quiet)
@@ -204,13 +205,13 @@ int main(void) {
 
 def test_mapped_function_with_two_used_outputs_prints_once_per_trip(capfd) -> None:
 
-  @sc.function(sc.arg("x", ()), outputs=sc.group(sc.arg("a"), sc.arg("b")))
-  def pair(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function
+  def pair(x: sc.Scalar64) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"]]:
     x = sc.print("x={}", x)
-    return x + 1.0, x + 2.0
+    return sc.tup(x + 1.0, x + 2.0)
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y", 3))
-  def both(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def both(x: sc.Vector3d) -> Annotated[sc.Vector3d, "y"]:
     a, b = sc.vmap(pair, 3)(x)
     return a + b
 
@@ -219,12 +220,12 @@ def test_mapped_function_with_two_used_outputs_prints_once_per_trip(capfd) -> No
 
 
 def test_distinct_arguments_sharing_a_buffer_are_distinct_invocations(capfd) -> None:
-  @sc.function(sc.arg("x", ()))
-  def callee(x):
+  @sc.function
+  def callee(x: sc.Scalar64):
     return sc.print("callee={}", x) + 1.0
 
-  @sc.function(sc.arg("x", ()))
-  def outer(x):
+  @sc.function
+  def outer(x: sc.Scalar64):
     return callee(x) + callee(sc.print("argument={}", x))
 
   np.testing.assert_allclose(outer(np.array(2.0)), 6.0)
@@ -232,8 +233,8 @@ def test_distinct_arguments_sharing_a_buffer_are_distinct_invocations(capfd) -> 
 
 
 def test_integers_print_in_full_and_bools_as_words(capfd) -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="print_int_bool")
-  def f(x: sc.Expr) -> sc.Expr:
+  @sc.function("print_int_bool")
+  def f(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     big = sc.cast(x, "int64") * (2**40)
     return sc.cast(sc.print("i={} b={} n={}", big, x > 0.0, sc.cast(x[0], "int32")), "float64").sum()
 

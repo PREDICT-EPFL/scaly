@@ -10,23 +10,31 @@ describe dynamics, costs and constraints once, and use the same description from
 prototyping in Python to deployment using generated C code.
 
 ```python
+from typing import Annotated
+
 import numpy as np
 import scaly as sc
 
-N = 20  # the decision vector w stacks N + 1 states of size 2, then N controls
+N = 20
 
-@sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("xnext", 2))
-def defect(x: sc.Expr, u: sc.Expr, xnext: sc.Expr) -> sc.Expr:
+type State = sc.Vector2d
+type Control = sc.Vector1d
+type States = Annotated[sc.MatrixXd, (N + 1, 2), "states"]
+type Controls = Annotated[sc.MatrixXd, (N, 1), "controls"]
+type Trajectory = sc.Tup[States, Controls]
+
+@sc.function
+def defect(x: State, u: Control, xnext: State) -> State:
     return x + 0.1 * sc.concat([x[1:], u]) - xnext
 
-@sc.problem(vars=sc.arg("w", 3 * N + 2), params=sc.arg("x0", 2))
-def multiple_shooting(w: sc.Expr, x0: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
-    xs, us = w[: 2 * N + 2].reshape((N + 1, 2)), w[2 * N + 2 :].reshape((N, 1))
-    defects = sc.vmap(defect, N)(xs[:-1], us, xs[1:]).ravel()  # one loop, not N copies
+@sc.problem
+def multiple_shooting(trajectory: Trajectory, x0: State) -> sc.ProblemSpec:
+    xs, us = trajectory
+    defects = sc.vmap(defect, N)(xs[:-1], us, xs[1:]).ravel()
     return sc.ProblemSpec(minimize=sc.sumsqr(xs) + 0.1 * sc.sumsqr(us), eq=(xs[0] - x0, defects))
 
 solve = sc.solver(multiple_shooting, "ipopt")
-w_opt, *_ = solve(np.array([1.0, 0.0]))
+(xs_opt, us_opt), *_ = solve(np.array([1.0, 0.0]))
 ```
 
 Behind the scenes, scaly traces the costs, constraints and their derivatives,

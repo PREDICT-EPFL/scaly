@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import argparse
 import csv
 from itertools import product
@@ -30,8 +31,8 @@ from benchmarks.harness.correctness import write_samples  # noqa: E402
 from benchmarks.harness.provenance import collect, require_headline_settings, write  # noqa: E402
 
 
-@sc.function(sc.arg("a", (8, 16)), outputs=sc.arg("y"), name="gram")
-def gram(a: sc.Expr) -> sc.Expr:
+@sc.function("gram")
+def gram(a: Annotated[sc.MatrixXd, (8, 16)]) -> Annotated[sc.AnyTensor, 'y']:
   return (a @ a.T).block()
 
 

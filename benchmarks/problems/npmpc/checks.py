@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Annotated
 
 import numpy as np
 
@@ -286,13 +287,10 @@ def check_constraint_rows_and_bounds() -> None:
   horizon = 3
   lower, upper = npmpc_ineq_bounds(horizon)
 
-  @sc.function(
-    sc.arg("z", n_dec(horizon)),
-    sc.arg("xstart", sc.TensorType((NX,), diff=False)),
-    outputs=sc.arg("g", NX + 2 * (horizon + 1)),
-    name="npmpc_ineq_check",
-  )
-  def constraints(z: sc.Expr, xstart: sc.Expr) -> sc.Expr:
+  type InitialState = Annotated[sc.VectorXd, NX, sc.Parameter]
+
+  @sc.function("npmpc_ineq_check")
+  def constraints(z: Annotated[sc.VectorXd, n_dec(horizon)], xstart: InitialState) -> Annotated[sc.VectorXd, NX + 2 * (horizon + 1), "g"]:
     rows, _, _ = npmpc_constraint_exprs(z, xstart, horizon)
     return rows
 

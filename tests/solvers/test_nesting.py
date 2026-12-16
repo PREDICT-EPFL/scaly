@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -21,10 +22,10 @@ def test_solver_outputs_share_one_program_ir_call() -> None:
   mu = sc.sym("mu", 2)
   qp = build_qp(P=sc.const(np.eye(2)), c=-mu)
 
-  @sc.function(sc.arg("mu", (2,)), outputs=sc.group(sc.arg("x"), sc.arg("lam_box"), sc.arg("lam_eq")), name="multi_out")
-  def multi_out(mu: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function("multi_out")
+  def multi_out(mu: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "x"], Annotated[sc.AnyTensor, "lam_box"], Annotated[sc.AnyTensor, "lam_eq"]]:
     out = qp(mu)
-    return (out[0], out[1], out[2])
+    return sc.tup(out[0], out[1], out[2])
 
   from scaly.passes.range import lower_function, main_proc
   from scaly.ir.program import ProgramOp
@@ -42,8 +43,8 @@ def test_solver_graph_uses_extern_and_requires_custom_derivative(backend: str) -
   if backend not in available_backends():
     pytest.skip(f"scaly-{backend} is not installed")
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("target", 2), name="extern_tracking")
-  def tracking(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("extern_tracking")
+  def tracking(x: sc.Vector2d, target: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
 
   solve = sc.solver(tracking, backend)
@@ -64,8 +65,8 @@ def test_solver_graph_uses_extern_and_requires_custom_derivative(backend: str) -
   "backend", [pytest.param("piqp", marks=pytest.mark.solver("piqp")), pytest.param("ipopt", marks=pytest.mark.solver("ipopt"))]
 )
 def test_solver_and_user_extern_share_a_function(backend: str) -> None:
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("target", 2), name="mixed_tracking")
-  def tracking(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("mixed_tracking")
+  def tracking(x: sc.Vector2d, target: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
 
   solve = sc.solver(tracking, backend, options={"max_iter": 100})
@@ -76,20 +77,20 @@ def test_solver_and_user_extern_share_a_function(backend: str) -> None:
     outputs=sc.arg("y", 2),
   )
 
-  @sc.function(sc.arg("target", 2), outputs=sc.arg("result", 2), name=f"mixed_{backend}")
-  def host(target: sc.Expr) -> sc.Expr:
+  @sc.function(f"mixed_{backend}")
+  def host(target: sc.Vector2d) -> Annotated[sc.Vector2d, "result"]:
     return twice(solve(target)[0]) + solve(twice(target))[0]
 
   target = np.array([0.3, -0.7])
   np.testing.assert_allclose(host(target), 4 * target, atol=1e-6)
   assert host.solver_stats().status == sc.ScalySolveStatus.OK
 
-  @sc.function(sc.arg("target", 2), outputs=sc.arg("result", 2), name=f"alternate_{backend}")
-  def alternate(target: sc.Expr) -> sc.Expr:
+  @sc.function(f"alternate_{backend}")
+  def alternate(target: sc.Vector2d) -> Annotated[sc.Vector2d, "result"]:
     return twice(target)
 
-  @sc.function(sc.arg("which", ()), sc.arg("target", 2), outputs=sc.arg("result", 2), name=f"conditional_{backend}")
-  def conditional(which: sc.Expr, target: sc.Expr) -> sc.Expr:
+  @sc.function(f"conditional_{backend}")
+  def conditional(which: sc.Scalar64, target: sc.Vector2d) -> Annotated[sc.Vector2d, "result"]:
     return sc.cond(which > 0, (host, alternate), target)
 
   from scaly.codegen import render_c_module
@@ -109,8 +110,8 @@ def test_nested_solver_stats_query_uses_compiled_host_handle() -> None:
   mu = sc.sym("mu", 2)
   qp = build_qp(P=sc.const(np.eye(2)), c=-mu, name="nested_stats_qp")
 
-  @sc.function(sc.arg("mu", (2,)), outputs=sc.arg("x", 2), name="nested_stats_host")
-  def host(mu: sc.Expr) -> sc.Expr:
+  @sc.function("nested_stats_host")
+  def host(mu: sc.Vector2d) -> Annotated[sc.Vector2d, "x"]:
     return qp(mu)[0]
 
   np.testing.assert_allclose(host(np.array([0.5, -0.25])), [0.5, -0.25], atol=1e-8)
@@ -124,9 +125,9 @@ def test_duplicate_nested_solver_names_fail_before_c_compilation() -> None:
   mu = sc.sym("mu", 2)
   qps = [build_qp(P=np.eye(2), c=-mu) for _ in range(2)]
 
-  @sc.function(sc.arg("mu", (2,)), outputs=sc.group(sc.arg("x0"), sc.arg("x1")), name="duplicate_solver_host")
-  def host(mu: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return qps[0](mu)[0], qps[1](mu)[0]
+  @sc.function("duplicate_solver_host")
+  def host(mu: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "x0"], Annotated[sc.AnyTensor, "x1"]]:
+    return sc.tup(qps[0](mu)[0], qps[1](mu)[0])
 
   with pytest.raises(ValueError, match="duplicate solver symbol 'problem_body_piqp'"):
     render_c_source(host)

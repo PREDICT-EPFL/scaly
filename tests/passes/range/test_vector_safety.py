@@ -1,5 +1,6 @@
 """Differential checks for dense vector precision, tails and reduction accumulators."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -14,8 +15,8 @@ from tests.codegen.test_float32 import _run_raw
 @pytest.mark.parametrize("dtype", [sc.dtypes.float32, sc.dtypes.float64])
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 def test_dense_vectors_keep_their_dtype_and_tail(tmp_path, dtype, dialect):
-  @sc.function(sc.arg("x", sc.TensorType((19,), dtype)), outputs=sc.arg("y"))
-  def fn(x):
+  @sc.function
+  def fn(x: Annotated[sc.DenseTensor, sc.TensorType((19,), dtype)]) -> Annotated[sc.AnyTensor, "y"]:
     return (x * 2 + x).block()
 
   program = lower_function(fn, vector_width=4)
@@ -29,8 +30,8 @@ def test_dense_vectors_keep_their_dtype_and_tail(tmp_path, dtype, dialect):
 
 @pytest.mark.parametrize("dtype", [sc.dtypes.float32, sc.dtypes.float64])
 def test_dense_sum_splits_typed_accumulators_and_remainder(tmp_path, dtype):
-  @sc.function(sc.arg("x", sc.TensorType((19,), dtype)), outputs=sc.arg("y"))
-  def fn(x):
+  @sc.function
+  def fn(x: Annotated[sc.DenseTensor, sc.TensorType((19,), dtype)]) -> Annotated[sc.AnyTensor, "y"]:
     return x.sum().block()
 
   program = lower_function(fn, vector_width=4)
@@ -47,12 +48,12 @@ def test_dense_sum_splits_typed_accumulators_and_remainder(tmp_path, dtype):
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 def test_mapped_scatter_uses_each_items_runtime_index(tmp_path, dialect):
-  @sc.function(sc.arg("x", 1), sc.arg("i", sc.TensorType((1,), sc.dtypes.int64)))
-  def step(x, i):
+  @sc.function
+  def step(x: sc.Vector1d, i: Annotated[sc.DenseTensor, sc.TensorType((1,), sc.dtypes.int64)]):
     return sc.scatter(sc.const(np.zeros(5)), i, x).block()
 
-  @sc.function(sc.arg("x", (4, 1)), sc.arg("i", sc.TensorType((4, 1), sc.dtypes.int64)))
-  def mapped(x, i):
+  @sc.function
+  def mapped(x: Annotated[sc.MatrixXd, (4, 1)], i: Annotated[sc.DenseTensor, sc.TensorType((4, 1), sc.dtypes.int64)]):
     return sc.vmap(step, 4)(x, i)
 
   x = np.arange(1.0, 5.0).reshape(4, 1)
@@ -68,8 +69,8 @@ def test_runtime_index_reverse_keeps_inlined_casts_scalar(tmp_path):
   from scaly.codegen import render_c_module
   from scaly.function.concrete import ConcreteFunction
 
-  @sc.function(sc.arg("carry", 4), sc.arg("pivot", sc.TensorType((), sc.dtypes.int64)), sc.arg("scale"))
-  def step(carry, pivot, scale):
+  @sc.function
+  def step(carry: sc.Vector4d, pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], scale: Annotated[sc.AnyTensor, sc.arg("scale")]):
     return sc.scatter(carry, pivot, sc.gather(carry, pivot) * scale, combine="set")
 
   initial, pivot, scale = sc.sym("initial", 4), sc.sym("pivot"), sc.sym("scale")
@@ -121,13 +122,17 @@ def test_shared_store_nests_choose_one_vector_axis(tmp_path):
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 def test_mapped_mixed_float_outputs_keep_their_precision(tmp_path, dialect):
-  @sc.function(sc.arg("x", sc.TensorType((3,), sc.dtypes.float32)), outputs=sc.group(sc.arg("a"), sc.arg("b")))
-  def piece(x):
-    return x * 2, sc.const(np.ones(3, dtype=np.float64))
+  @sc.function
+  def piece(
+    x: Annotated[sc.DenseTensor, sc.TensorType((3,), sc.dtypes.float32)],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"]]:
+    return sc.tup(x * 2, sc.const(np.ones(3, dtype=np.float64)))
 
-  @sc.function(sc.arg("x", sc.TensorType((9, 3), sc.dtypes.float32)), outputs=sc.group(sc.arg("a"), sc.arg("b")))
-  def mapped(x):
-    return sc.vmap(piece, 9)(x)
+  @sc.function
+  def mapped(
+    x: Annotated[sc.DenseTensor, sc.TensorType((9, 3), sc.dtypes.float32)],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"]]:
+    return sc.tup(*sc.vmap(piece, 9)(x))
 
   program = lower_function(mapped, vector_width=4)
   for chunk in (n for n in walk_program(program) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs):

@@ -142,12 +142,10 @@ def solve(
   carry_layout = Layout.of(get_fields(state, _carry_fields(state)), "carry_")
   params_layout = Layout.of(get_fields(state, _params_fields(state)), "param_")
 
-  @sc.function(carry_layout.tree(), params_layout.tree(), outputs=sc.arg("go", sc.TensorType((), BOOL)), name="keep_iterating")
   def keep_iterating(carry: Any, params: Any) -> sc.Expr:
     fields = carry_layout.unpack(carry)
     return (fields["info__iter"] < settings.max_iter) & sc.equal(fields["info__status"], const_int(Status.UNSOLVED))
 
-  @sc.function(carry_layout.tree(), params_layout.tree(), outputs=carry_layout.tree(), name="iteration")
   def iteration(carry: Any, params: Any) -> Any:
     iter_state = _copy_with(state, {**carry_layout.unpack(carry), **params_layout.unpack(params)})
     info = iter_state.info
@@ -195,9 +193,12 @@ def solve(
     _return_if(sc.not_equal(info.status, const_int(Status.UNSOLVED)), iter_state, rest_of_iteration, "returned")
     return carry_layout.pack(get_fields(iter_state, _carry_fields(iter_state)))
 
+  loop_inputs = (carry_layout.tree(), params_layout.tree())
+  cond = sc.Function.from_trees(keep_iterating, loop_inputs, sc.arg("go", sc.TensorType((), BOOL)), "keep_iterating")
+  body = sc.Function.from_trees(iteration, loop_inputs, loop_inputs[0], "iteration")
   first_carry = carry_layout.pack(get_fields(state, _carry_fields(state)))
   params = params_layout.pack(get_fields(state, _params_fields(state)))
-  (last_carry,), _ = sc.while_loop(keep_iterating, iteration, (first_carry,), max_iter=settings.max_iter, params=(params,))
+  (last_carry,), _ = sc.while_loop(cond, body, (first_carry,), max_iter=settings.max_iter, params=(params,))
   set_fields(state, carry_layout.unpack(last_carry))
 
   # the loop ran out of iterations when it ended with status still UNSOLVED
@@ -659,8 +660,8 @@ def _factorize(state: _SolverState, settings: Settings) -> None:
       out.update(get_fields(copies, fields))
     return nested(carry_names, out)
 
-  cond = sc.function(carry_args, params_args, outputs=sc.arg("go", sc.TensorType((), BOOL)), name="not_factorized")(not_factorized)
-  body = sc.function(carry_args, params_args, outputs=carry_args, name="factor")(factor)
+  cond = sc.Function.from_trees(not_factorized, (carry_args, params_args), sc.arg("go", sc.TensorType((), BOOL)), "not_factorized")
+  body = sc.Function.from_trees(factor, (carry_args, params_args), carry_args, "factor")
 
   # A Scaly condition returns only its bool, so the body factorizes and the condition reads its flag:
   #   factorized = false

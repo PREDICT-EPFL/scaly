@@ -67,15 +67,16 @@ The `@sc.function` decorator constructs one by running a Python body with
 symbolic inputs:
 
 ```python
-@sc.function(sc.arg("x", 2), sc.arg("u", 1), outputs=sc.arg("xnext"))
-def model(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+from typing import Annotated
+
+@sc.function
+def model(x: sc.Vector2d, u: sc.Vector1d) -> Annotated[sc.DenseTensor, "xnext"]:
     return x + 0.1 * sc.concat([x[1:], u])
 ```
 
-`sc.arg` declares one named array. Here, each Python parameter has its own
-argument declaration. The output is named `xnext`, whose shape is inferred
-from the returned expression because its declaration gives no shape. Use `sc.group`
-to combine arguments into a tuple when a parameter or output has several parts.
+The parameter annotations declare a two-element float64 vector `x` and a
+one-element float64 vector `u`. The return annotation names the output
+`xnext` and lets the returned expression supply its shape.
 
 The decorator creates one symbol per declaration, exactly as `sc.sym("x", 2)`
 and `sc.sym("u", 1)` did above, runs the body once with them, and records the
@@ -93,25 +94,19 @@ generates and compiles C. Subsequent calls reuse the compiled code. The Python
 body does not run again. A call with symbolic expressions instead includes
 the function in a larger graph, as the trajectory example below demonstrates.
 
-The declarations determine the call structure. `sc.group` introduces a tuple,
-whereas a single `sc.arg` takes or returns an array directly. Shape `()` denotes
-a scalar, and shape `(1,)` denotes a one-element vector. These are distinct.
-The [functions guide](functions.md) covers nested groups and other declarations.
+A tensor annotation corresponds to one array. Use `sc.Tup` when a parameter
+or result has several parts. Shape `()` denotes a scalar and shape `(1,)`
+denotes a one-element vector. The [functions guide](functions.md) covers
+nested tuples and other declarations.
 
 ### Body annotations and call types
 
-The `sc.Expr` annotations let a type checker verify operations on `x` and `u`
-inside the body, and verify their agreement with the decorator. They are
-optional and do not change tracing or evaluation. The decorator defines
-runtime behavior and the types of symbolic and numerical calls.
-
-Declaring every input shape is more to write than a plain Python function, and
-this guide does it everywhere. The shapes are what let one definition become
-one compiled function with fixed buffer sizes, exported as it is. Declarations
-can leave input shapes open, but each shape then has to be supplied later, at
-the call or before export. The boilerplate moves rather than disappears. The
-[functions guide](functions.md#leaving-shapes-out) covers these templates and
-when they pay off.
+The annotations describe the symbolic values in the body and the arrays callers
+pass and receive. A type checker can check which calls use symbolic or numerical
+values and whether tuples have the right structure. Scaly checks array shapes
+at runtime. Fixed input shapes and dtypes give one compiled function with fixed
+buffer sizes. The [functions guide](functions.md#leaving-shapes-out) shows how
+to write functions that accept several shapes or dtypes.
 
 ## Derivatives are Functions too
 
@@ -158,17 +153,18 @@ J(x_0, U) = \sum_{k=0}^{N-1}\left(\lVert x_k\rVert^2 + 0.1 u_k^2\right)
 N = 20
 
 
-@sc.function(
-    sc.arg("x0", 2), sc.arg("us", N),
-    outputs=sc.group(sc.arg("xN"), sc.arg("cost")),
-)
-def rollout(x: sc.Expr, us: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def rollout(x0: sc.Vector2d, us: Annotated[sc.VectorXd, N]) -> sc.Tup[
+    Annotated[sc.DenseTensor, "xN"],
+    Annotated[sc.DenseTensor, "cost"],
+]:
+    x = x0
     cost = sc.const(0.0)
     for k in range(N):
         u = us[k : k + 1]
         cost = cost + sc.sumsqr(x) + 0.1 * sc.sumsqr(u)
         x = model(x, u)
-    return x, cost + 10.0 * sc.sumsqr(x)
+    return sc.tup(x, cost + 10.0 * sc.sumsqr(x))
 
 
 x0 = np.array([1.0, 0.0])
@@ -210,8 +206,8 @@ The recurrence is already built into `rollout`. `sc.problem` adds the objective,
 terminal equality, and control bounds:
 
 ```python
-@sc.problem(vars=sc.arg("us", N), params=sc.arg("x0", 2))
-def control_problem(us: sc.Expr, x0: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def control_problem(us: Annotated[sc.VectorXd, N], x0: sc.Vector2d) -> sc.ProblemSpec:
     xN, cost = rollout(x0, us)
     return sc.ProblemSpec(
         minimize=cost,
@@ -305,34 +301,31 @@ Each dynamics residual, or *defect*, now takes candidate states as inputs.
 Its evaluation does not depend on the result of another defect evaluation:
 
 ```python
-@sc.function(
-    sc.arg("x", 2), sc.arg("u", 1), sc.arg("xnext", 2),
-    outputs=sc.arg("defect"),
-)
-def defect(x: sc.Expr, u: sc.Expr, xnext: sc.Expr) -> sc.Expr:
+@sc.function
+def defect(x: sc.Vector2d, u: sc.Vector1d, xnext: sc.Vector2d) -> sc.Vector2d:
     return model(x, u) - xnext
 
 
-@sc.problem(vars=sc.arg("w", 3 * N + 2), params=sc.arg("x0", 2))
-def multiple_shooting(w: sc.Expr, x0: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
-    states = w[: 2 * (N + 1)].reshape((N + 1, 2))
-    controls = w[2 * (N + 1) :]
-    defects = sc.vmap(defect, N)(states[:-1], controls.reshape((N, 1)), states[1:]).ravel()
+type States = Annotated[sc.MatrixXd, (N + 1, 2), "states"]
+type Controls = Annotated[sc.MatrixXd, (N, 1), "controls"]
+type Trajectory = sc.Tup[States, Controls]
+
+@sc.problem
+def multiple_shooting(trajectory: Trajectory, x0: sc.Vector2d) -> sc.ProblemSpec:
+    states, controls = trajectory
+    defects = sc.vmap(defect, N)(states[:-1], controls, states[1:]).ravel()
     return sc.ProblemSpec(
         minimize=sc.sumsqr(states[:-1]) + 0.1 * sc.sumsqr(controls)
                  + 10.0 * sc.sumsqr(states[-1]),
         eq=(states[0] - x0, defects, states[-1]),
-        ineq=(sc.bounded(controls, lo=-2.0, hi=2.0),),
+        ineq=(sc.bounded(controls.ravel(), lo=-2.0, hi=2.0),),
     )
 ```
 
-`w` stacks `N + 1` two-element states followed by `N` controls. Reshaping the
-states to `(N + 1, 2)` and the controls to `(N, 1)` puts the stage index on the
-leading axis, which is the axis `vmap` maps over. The mapped call passes the
-three arguments of `defect` separately, and call `k` receives row `k` of each.
-`states[:-1]` supplies stages `0` through `N - 1`, and `states[1:]` supplies
-stages `1` through `N`. `sc.bounded` expresses the control
-limits as inequalities within the larger decision vector.
+The two matrices in `Trajectory` put the stage index on the leading axis.
+The mapped call passes row `k` of each argument to `defect`. The slices
+`states[:-1]` and `states[1:]` pair each state with its successor.
+The solver returns the optimal trajectory as a pair of matrices with the same shapes.
 
 The difference in generated structure is roughly as follows. These are sketches
 with simplified signatures, before any inlining or other compiler optimization:

@@ -489,10 +489,16 @@ def _intern_key(
   return (op.value, args_key, type_, name, value_key, _attrs_key(attrs), lowering)
 
 
+class Inv[T]:
+  """A typing-only invariant box: ``Expr``'s and a declaration's two interpretations are read through it."""
+
+  value: T
+
+
 # ``init=False``: ``__new__`` is the whole constructor. A generated ``__init__`` would run again on
 # the node an interning hit returns, which Functions already hold.
 @dataclass(frozen=True, slots=True, weakref_slot=True, eq=False, init=False)
-class Expr:
+class Expr[Storage: np.ndarray | SparseArray]:
   """One node of the expression graph: an op, its argument nodes and the resulting ``TensorType``.
 
   Nodes are immutable and interned, so building the same expression twice returns the same
@@ -515,6 +521,15 @@ class Expr:
   _custom_derivative_cache: bool | None = field(default=None, init=False, repr=False, compare=False)
 
   __array_priority__ = 1000
+
+  # ``Storage`` only annotates a ``@function`` parameter or result: the type that leaf takes in a
+  # numerical call, ``np.ndarray`` or ``NumericalArray``.
+  if TYPE_CHECKING:
+
+    @property
+    def __sym__(self) -> Inv[Expr]: ...
+    @property
+    def __num__(self) -> Inv[Storage]: ...
 
   @property
   def id(self) -> int:

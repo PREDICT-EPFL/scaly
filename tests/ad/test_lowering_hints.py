@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import re
 
 import numpy as np
@@ -20,16 +21,15 @@ from scaly.passes.range import lower_function, main_proc
 
 @pytest.mark.parametrize("hint", ["scalar", "block"])
 def test_derived_procs_inherit_stage_hint(hint: Lowering) -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="hint_stage")
-  def stage(x):
+  @sc.function("hint_stage")
+  def stage(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return (x.sin() * (x @ sc.const(np.ones(3)))).with_lowering(hint)
 
   length = 4
   inputs = sc.group(sc.arg("z", 3 * length), sc.arg("lam", 3 * length), sc.arg("seed", 3 * length), sc.arg("seeds", (2, 3 * length)))
   outputs = sc.group(sc.arg("g"), sc.arg("h"), sc.arg("jm"), sc.arg("j"))
 
-  @sc.function(inputs, outputs=outputs, name="hint_chain")
-  def fn(inputs):
+  def fn_body(inputs):
     z, lam, seed, seeds = inputs
     mapped = _mapped_call(stage, length, [(z, 0, 3)])
     grad = vjp((mapped,), (z,), (lam,))[0]
@@ -39,6 +39,8 @@ def test_derived_procs_inherit_stage_hint(hint: Lowering) -> None:
       jvp_many(mapped, z, seeds),
       jvp(mapped, z, seed),
     )
+
+  fn = sc.Function.from_trees(fn_body, (inputs,), outputs=outputs, name="hint_chain")
 
   callees = {node.attrs["callee"] for node in topo(as_concrete(fn).outputs) if is_map(node)}
   names = [callee.name for callee in callees]

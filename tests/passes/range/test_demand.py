@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import math
 from collections.abc import Callable
 
@@ -281,8 +282,8 @@ def test_a_gather_reads_scattered_values_from_their_source() -> None:
   place_a, place_b = np.array([0, 3, 7, 12, 13, 19]), np.array([1, 5, 8, 14, 17, 18])
   read = np.array([3, 14, 0, 13, 8, 1])
 
-  @sc.function(sc.arg("a", 6), sc.arg("b", 6), outputs=sc.arg("out", 6), name="assemble_scattered")
-  def assemble(a, b):
+  @sc.function("assemble_scattered")
+  def assemble(a: Annotated[sc.VectorXd, 6], b: Annotated[sc.VectorXd, 6]) -> Annotated[sc.VectorXd, 6, "out"]:
     dense = sc.scatter(sc.const(np.zeros(20)), place_a, a.sin(), combine="add") + sc.scatter(sc.const(np.zeros(20)), place_b, b.cos(), combine="add")
     return sc.gather(dense, read)
 

@@ -1,5 +1,6 @@
 """Extrema and selects preserve floating-point semantics in generated C."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -14,8 +15,8 @@ def test_nested_extrema_source_grows_linearly(dtype):
   sizes = []
   for depth in (4, 12):
 
-    @sc.function(sc.arg("x", depth), outputs=sc.arg("y"))
-    def f(x):
+    @sc.function
+    def f(x: Annotated[sc.AnyTensor, sc.arg("x", depth)]) -> Annotated[sc.AnyTensor, "y"]:
       x = sc.cast(x, dtype)
       y = x[0]
       for i in range(1, depth):
@@ -35,8 +36,8 @@ def test_nested_extrema_source_grows_linearly(dtype):
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
 def test_extremum_operands_appear_once_in_scalar_source(dtype):
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     x = sc.cast(x, dtype)
     return sc.cast(sc.maximum(x[0].sin(), x[1].cos()), "float64").scalar()
 
@@ -53,8 +54,12 @@ def test_vector_select_preserves_operand_bits(tmp_path, dialect, dtype):
   suffix = "_f32" if dtype == sc.dtypes.float32 else ""
   mask_type = f"lanes_4_4_4_4{suffix}_vec_i{dtype.bits}"
 
-  @sc.function(sc.arg(mask_type, shape), sc.arg("x", shape), sc.arg("y", shape))
-  def select(flag, x, y):
+  @sc.function
+  def select(
+    flag: Annotated[sc.DenseTensor, shape, mask_type],
+    x: Annotated[sc.DenseTensor, shape],
+    y: Annotated[sc.DenseTensor, shape],
+  ):
     return sc.where((flag > 0) & (flag < 2), x, y).block()
 
   flag = np.resize(np.array([-1, 1, 1, np.nan, 1, -1, np.inf, 0], dtype=dtype.numpy()), 19)

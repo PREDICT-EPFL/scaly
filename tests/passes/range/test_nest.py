@@ -22,9 +22,10 @@ needs_cc = pytest.mark.skipif(not _HAVE_CC, reason="no C compiler available for 
 
 
 def _compiled(name: str, shapes: tuple[tuple[int, ...], ...], body: Callable[..., Expr]) -> sc.Function:
-  @sc.function(sc.group(*(sc.arg(f"x{k}", s) for k, s in enumerate(shapes))), outputs=sc.arg("y"), name=name)
-  def fn(inputs):
+  def fn_body(inputs):
     return body(*inputs)
+
+  fn = sc.Function.from_trees(fn_body, (sc.group(*(sc.arg(f"x{k}", s) for k, s in enumerate(shapes))),), outputs=sc.arg("y"), name=name)
 
   return fn
 

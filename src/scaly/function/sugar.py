@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from collections.abc import Iterator
 from itertools import repeat
-from typing import Any, cast, overload
+from typing import TYPE_CHECKING, Any, cast, overload
 
 import numpy as np
 from scipy import sparse
@@ -18,8 +18,11 @@ from .model import Function, _Derived, _bound_dtype, _check_bare_leaf, _traced, 
 from .tree import Tree, _G, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
 from .concrete import ConcreteFunction
 
+if TYPE_CHECKING:
+  from .annotated import HasSym
 
-type _Callee[SO] = Function[Any, Any, SO, Any] | ConcreteFunction[Any, Any, SO, Any]
+
+type _Callee[SO] = Function[Any, HasSym[SO]] | ConcreteFunction[Any, Any, SO, Any]
 
 
 def _mapped_call(callee: _Callee[Any], length: int, inputs: Any, output: int = 0) -> Expr:
@@ -99,6 +102,8 @@ def _batch_tree(tree: Tree, length: int) -> Tree:
     return _G(tuple(_batch_tree(part, length) for part in tree.parts), public=False)
   decl = tree.decls[0]
   layout = tree._layout_decls[0] if tree.has_holes else tree.layouts[0]
+  if isinstance(decl, _Hole) and decl.rank is not None:
+    decl = replace(decl, rank=decl.rank + 1)
   return _Leaf(tree.names[0], None if decl is None else replace(decl, shape=(length, *decl.shape)), layout=layout)
 
 
@@ -267,59 +272,61 @@ class _Mapped(_Derived):
   def _arguments(self, args: tuple[Any, ...]) -> tuple[ConcreteFunction, list[Any], list[tuple[int, int]], Any]:
     return _map_arguments(self._source, self._length, self.name, args)
 
-  @overload
-  def __call__[*Ns](self: Function[Any, tuple[*Ns], Any, Any], *args: *Ns) -> Any: ...
-  @overload
-  def __call__[*Ss](self: Function[tuple[*Ss], Any, Any, Any], *args: *Ss) -> Any: ...
-  def __call__(self, *args: Any) -> Any:
-    leaves = [leaf.value if isinstance(leaf, (_Broadcast, _Window)) else leaf for leaf in _leaves(args)]
-    if leaves and all(isinstance(leaf, Expr) for leaf in leaves):
-      return self.symbolic_call(*args)
-    if any(isinstance(leaf, Expr) for leaf in leaves):
-      raise TypeError(f"{self.name}: cannot mix symbolic and numerical leaves")
-    return self.numerical_call(*args)
-
   def _mapped_instance(self, skeleton: Any) -> ConcreteFunction:
     def add_axis(item):
       return tuple(add_axis(part) for part in item) if isinstance(item, tuple) else replace(item, shape=(self._length, *item.shape))
 
     return self._bind(add_axis(skeleton), self.name)
 
-  def sparsity(self, *args: Any, of: str | None = None) -> CanonicalPattern | None:
-    """Return the callee's per-iteration pattern for each leading output slice.
+  if not TYPE_CHECKING:
 
-    Arguments use the same leading-axis, broadcast and window rules as a mapped call.
-    Nested maps keep the underlying matrix pattern, applied independently at each iteration.
-    """
-    if not args and self.inputs is not None:
-      return self._source.sparsity(of=of)
-    concrete, _, _, _ = self._arguments(args)
-    return self._source.sparsity(*concrete.input_tree.symbols(), of=of)
+    def __call__(self, *args: Any) -> Any:
+      leaves = [leaf.value if isinstance(leaf, (_Broadcast, _Window)) else leaf for leaf in _leaves(args)]
+      if leaves and all(isinstance(leaf, Expr) for leaf in leaves):
+        return self.symbolic_call(*args)
+      if any(isinstance(leaf, Expr) for leaf in leaves):
+        raise TypeError(f"{self.name}: cannot mix symbolic and numerical leaves")
+      return self.numerical_call(*args)
 
-  def symbolic_call(self, *args: Any) -> Any:
-    concrete, actuals, layouts, skeleton = self._arguments(args)
-    if not all(isinstance(actual, Expr) for actual in actuals):
-      raise ValueError(f"{self.name}: symbolic_call needs Expr leaves")
-    self._mapped_instance(skeleton)
-    specs = [(actual, *layout) for actual, layout in zip(actuals, layouts, strict=True)]
-    outputs = tuple(_mapped_output(concrete, self._length, specs, i) for i in range(len(concrete.outputs)))
-    return concrete.output_tree.unflatten(outputs)
+    def sparsity(self, *args: Any, of: str | None = None) -> CanonicalPattern | None:
+      """Return the callee's per-iteration pattern for each leading output slice.
 
-  def numerical_call(self, *args: Any) -> Any:
-    concrete, actuals, layouts, skeleton = self._arguments(args)
+      Arguments use the same leading-axis, broadcast and window rules as a mapped call.
+      Nested maps keep the underlying matrix pattern, applied independently at each iteration.
+      """
+      if not args and self.inputs is not None:
+        return self._source.sparsity(of=of)
+      concrete, _, _, _ = self._arguments(args)
+      return self._source.sparsity(*concrete.input_tree.symbols(), of=of)
 
-    if any(isinstance(actual, Expr) for actual in actuals):
-      raise ValueError(f"{self.name}: numerical_call needs numerical leaves")
-    mapped = self._mapped_instance(skeleton)
-    arrays = []
-    for actual, (start, stride), formal in zip(actuals, layouts, concrete.inputs, strict=True):
-      slices = [actual[start + i * stride : start + i * stride + formal.type.storage_size] for i in range(self._length)]
-      arrays.append(np.asarray(slices, dtype=actual.dtype).reshape((self._length, *formal.type.storage_shape)))
+    def symbolic_call(self, *args: Any) -> Any:
+      concrete, actuals, layouts, skeleton = self._arguments(args)
+      if not all(isinstance(actual, Expr) for actual in actuals):
+        raise ValueError(f"{self.name}: symbolic_call needs Expr leaves")
+      self._mapped_instance(skeleton)
+      specs = [(actual, *layout) for actual, layout in zip(actuals, layouts, strict=True)]
+      outputs = tuple(_mapped_output(concrete, self._length, specs, i) for i in range(len(concrete.outputs)))
+      return concrete.output_tree.unflatten(outputs)
 
-    return mapped.numerical_call(*mapped.input_tree.unflatten(tuple(arrays)))
+    def numerical_call(self, *args: Any) -> Any:
+      concrete, actuals, layouts, skeleton = self._arguments(args)
+
+      if any(isinstance(actual, Expr) for actual in actuals):
+        raise ValueError(f"{self.name}: numerical_call needs numerical leaves")
+      mapped = self._mapped_instance(skeleton)
+      arrays = []
+      for actual, (start, stride), formal in zip(actuals, layouts, concrete.inputs, strict=True):
+        slices = [actual[start + i * stride : start + i * stride + formal.type.storage_size] for i in range(self._length)]
+        arrays.append(np.asarray(slices, dtype=actual.dtype).reshape((self._length, *formal.type.storage_shape)))
+
+      return mapped.numerical_call(*mapped.input_tree.unflatten(tuple(arrays)))
 
 
-def vmap[SI, NI, SO, NO](callee: Function[SI, NI, SO, NO] | ConcreteFunction[SI, NI, SO, NO], length: int, /) -> Function[SI, NI, SO, NO]:
+@overload
+def vmap[P, R](callee: Function[P, R], length: int, /) -> Function[P, R]: ...
+@overload
+def vmap[SI, NI, SO, NO](callee: ConcreteFunction[SI, NI, SO, NO], length: int, /) -> Function[Tree[SI, NI], Tree[SO, NO]]: ...
+def vmap(callee: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any], length: int, /) -> Function[Any, Any]:
   """Map independent calls over a leading axis, preserving parameter and output trees.
 
   Each output leaf has shape ``(length, *callee_shape)``. Use ``broadcast`` for a whole
@@ -373,7 +380,7 @@ def vmap[SI, NI, SO, NO](callee: Function[SI, NI, SO, NO] | ConcreteFunction[SI,
     strip_axis,
     length,
   )
-  return cast(Function[SI, NI, SO, NO], _traced(mapped))
+  return _traced(mapped)
 
 
 def _cond_node(branches: tuple[ConcreteFunction, ...], args: tuple[Expr, ...], output: int) -> Expr:

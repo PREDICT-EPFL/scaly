@@ -79,9 +79,8 @@ uv run ruff format --check         # formatting, as CI runs it; drop --check to 
 uv run ty check --error-on-warning # types, including expected-error assertions
 ```
 
-Run all four before you consider a change done. `pytest` collects `tests/`, `plugins/`, and
-`typing_playground/`. Strict type checking covers the assertions in `tests/typing/` and the
-playground. An expected error that disappears leaves an unused ignore, which fails the check.
+Run all four before you consider a change done. `pytest` collects `tests/` and `plugins/`.
+Strict type checking covers the assertions in `tests/typing/`. An expected error that disappears leaves an unused ignore, which fails the check.
 
 Type checking also covers the benchmarks. Their CasADi imports are treated as `Any`
 because CasADi does not supply complete type information. This exception applies only
@@ -101,7 +100,7 @@ collection:
   fresh=$(mktemp)
   trap 'rm -f "$raw" "$fresh"' EXIT
   uv run pytest --collect-only -q -m= >"$raw" 2>/dev/null || true
-  grep -E '^(tests|plugins|typing_playground)/[^:]+\.py::' "$raw" | LC_ALL=C sort >"$fresh"
+  grep -E '^(tests|plugins)/[^:]+\.py::' "$raw" | LC_ALL=C sort >"$fresh"
   test -s "$fresh"
   mv "$fresh" tests/baseline/pytest_nodeids.txt
 )

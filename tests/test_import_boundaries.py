@@ -101,7 +101,10 @@ def test_public_exports_are_canonical() -> None:
   assert not hasattr(sc, "SolverFunction")
   assert not hasattr(sc, "Tree")
   assert not hasattr(sc, "Buffer")
-  assert {"arg", "group"} <= set(sc.__all__)
+  assert {"arg", "group", "Dual", "Tup", "tup", "NumericalArray"} <= set(sc.__all__)
+  assert {"AnyTensor", "DenseTensor", "Parameter", "Scalar32", "Scalar64"} <= set(sc.__all__)
+  for stem in ("VectorX", "Vector1", "Vector2", "Vector3", "Vector4", "Vector5", "MatrixX", "Matrix22", "Matrix33", "Matrix44"):
+    assert {stem + "f", stem + "d"} <= set(sc.__all__)
   function_module = __import__("scaly.function", fromlist=["Tree"])
   assert function_module.Tree is Tree
   # The call surface is the two named tree methods plus the dispatching __call__; the flat leaf

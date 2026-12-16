@@ -6,6 +6,8 @@ from tests.matmul_cases import SHAPES
 
 from scaly.ir.expr import _scatter_zero
 
+from typing import Annotated
+
 import numpy as np
 import pytest
 
@@ -20,13 +22,14 @@ from scaly.passes.expr import simplify_cse_fixpoint
 def _vmap_vjp_piece(name: str, nargs: int = 1) -> sc.Function:
   leaves = [sc.arg(f"x{i}", 2) for i in range(nargs)]
 
-  @sc.function(leaves[0] if nargs == 1 else sc.group(*leaves), outputs=sc.arg("y"), name=name)
-  def piece(inputs):
+  def piece_body(inputs):
     first, *rest = (inputs,) if nargs == 1 else inputs
     out = first * first + first.sin()
     for inp in rest:
       out = out + first * inp + inp.sin()
     return out
+
+  piece = sc.Function.from_trees(piece_body, (leaves[0] if nargs == 1 else sc.group(*leaves),), outputs=sc.arg("y"), name=name)
 
   return piece
 
@@ -55,17 +58,21 @@ def _assert_vmap_vjp_matches_unrolled_and_fd(
   lam_size = length * as_concrete(callee).outputs[0].size
   inputs = sc.group(sc.arg("z", zv.size), sc.arg("lam", lam_size))
 
-  @sc.function(inputs, outputs=sc.group(sc.arg("mapped", zv.shape), sc.arg("unrolled", zv.shape)), name=f"{name}_grads")
-  def grad_fn(inputs):
+  def grad_fn_body(inputs):
     z, lam = inputs
     mapped_obj, unrolled_obj = objectives(z, lam)
     (mapped_grad,) = sc.vjp((mapped_obj,), (z,), (sc.const(1.0),))
     (unrolled_grad,) = sc.vjp((unrolled_obj,), (z,), (sc.const(1.0),))
     return mapped_grad, unrolled_grad
 
-  @sc.function(inputs, outputs=sc.arg("objective"), name=f"{name}_objective")
-  def obj_fn(inputs):
+  grad_fn = sc.Function.from_trees(
+    grad_fn_body, (inputs,), outputs=sc.group(sc.arg("mapped", zv.shape), sc.arg("unrolled", zv.shape)), name=f"{name}_grads"
+  )
+
+  def obj_fn_body(inputs):
     return objectives(*inputs)[0]
+
+  obj_fn = sc.Function.from_trees(obj_fn_body, (inputs,), outputs=sc.arg("objective"), name=f"{name}_objective")
 
   lamv = np.random.default_rng(10).normal(size=lam_size)
 
@@ -76,13 +83,15 @@ def _assert_vmap_vjp_matches_unrolled_and_fd(
 
 
 def test_vjp_broadcast_and_multi_output_accumulates_adjoint() -> None:
-  @sc.function(sc.group(sc.arg("x", (2, 3)), sc.arg("b", 3)), outputs=sc.group(sc.arg("grad_x", (2, 3)), sc.arg("grad_b", 3)), name="vjp")
-  def f(inputs):
+  @sc.function("vjp")
+  def f(
+    inputs: sc.Tup[Annotated[sc.MatrixXd, (2, 3), "x"], Annotated[sc.Vector3d, "b"]],
+  ) -> sc.Tup[Annotated[sc.MatrixXd, (2, 3), "grad_x"], Annotated[sc.Vector3d, "grad_b"]]:
     x, b = inputs
     y0 = (x + b).sum()
     y1 = (x * b).sum()
     (grad_x, grad_b) = sc.vjp((y0, y1), (x, b), (sc.const(2.0), sc.const(-0.5)))
-    return grad_x, grad_b
+    return sc.tup(grad_x, grad_b)
 
   xv = np.arange(6.0).reshape(2, 3)
   bv = np.array([0.5, 1.5, 2.5])
@@ -96,16 +105,16 @@ def test_vjp_nested_calls_shared_symbol_matches_fd_and_jvp() -> None:
   # The CALL VJP inlines the callee adjoint and substitutes formals with actuals. The caller here
   # reuses the callee's formal symbol `x`, so the substitution must not rewrite occurrences of `x`
   # inside the incoming cotangent (which the second call's adjoint injects into the first call's).
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="sq")
-  def f(x):
+  @sc.function("sq")
+  def f(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
-  @sc.function(sc.arg("x", 1), outputs=sc.group(sc.arg("rev", 1), sc.arg("fwd", 1)), name="nested_sq")
-  def fn(x):
+  @sc.function("nested_sq")
+  def fn(x: sc.Vector1d) -> sc.Tup[Annotated[sc.Vector1d, "rev"], Annotated[sc.Vector1d, "fwd"]]:
     k1 = f(2 * x)
     k2 = f(x + k1)
     (grad_rev,) = sc.vjp((k2,), (x,), (sc.const(np.ones(1)),))
-    return grad_rev, sc.jacobian(k2, x).reshape((1,))
+    return sc.tup(grad_rev, sc.jacobian(k2, x).reshape((1,)))
 
   assert as_concrete(fn).inputs == as_concrete(f).inputs
 
@@ -121,8 +130,8 @@ def test_vjp_nested_call_rk4_matches_jvp_transpose_and_fd() -> None:
 
   rng = np.random.default_rng(7)
 
-  @sc.function(sc.group(sc.arg("x", 2), sc.arg("u", 1)), outputs=sc.arg("f"), name="ode2")
-  def ode(inputs):
+  @sc.function("ode2")
+  def ode(inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector1d, "u"]]) -> Annotated[sc.AnyTensor, "f"]:
     x, u = inputs
     return sc.stack([x[0] * x[1] + u[0], x[0].tanh() - x[1] * x[1]])
 
@@ -136,18 +145,20 @@ def test_vjp_nested_call_rk4_matches_jvp_transpose_and_fd() -> None:
 
   inputs = sc.group(sc.arg("x", 2), sc.arg("u", 1), sc.arg("lam", 2))
 
-  @sc.function(inputs, outputs=sc.group(sc.arg("rev", 2), sc.arg("fwd", 2), sc.arg("hess", (2, 2))), name="rk4_adj")
-  def fn(inputs):
+  def fn_body(inputs):
     x, u, lam = inputs
     xnext = rk4(x, u)
     (grad_rev,) = sc.vjp((xnext,), (x,), (lam,))
     jac_t_lam = sc.jacobian(xnext, x).transpose((1, 0)) @ lam
     return grad_rev, jac_t_lam, hessian(sc.dot(lam, xnext), x)
 
-  @sc.function(inputs, outputs=sc.arg("obj"), name="rk4_obj")
-  def obj(inputs):
+  fn = sc.Function.from_trees(fn_body, (inputs,), outputs=sc.group(sc.arg("rev", 2), sc.arg("fwd", 2), sc.arg("hess", (2, 2))), name="rk4_adj")
+
+  def obj_body(inputs):
     x, u, lam = inputs
     return sc.dot(lam, rk4(x, u))
+
+  obj = sc.Function.from_trees(obj_body, (inputs,), outputs=sc.arg("obj"), name="rk4_obj")
 
   xv, uv, lamv = rng.normal(size=2), rng.normal(size=1), rng.normal(size=2)
 
@@ -160,19 +171,21 @@ def test_vjp_nested_call_rk4_matches_jvp_transpose_and_fd() -> None:
 
 def test_erf_forward_reverse_jacobian_and_sparse_hessian() -> None:
 
-  @sc.function(sc.group(sc.arg("x", 3), sc.arg("seed", 3)), outputs=sc.group(sc.arg("jvp", 3), sc.arg("vjp", 3)), name="erf_seed_ad")
-  def ad(inputs):
+  @sc.function("erf_seed_ad")
+  def ad(
+    inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.Vector3d, "seed"]],
+  ) -> sc.Tup[Annotated[sc.Vector3d, "jvp"], Annotated[sc.Vector3d, "vjp"]]:
     x, seed = inputs
     y = x.erf()
     (vjp,) = sc.vjp((y,), (x,), (seed,))
-    return sc.jvp(y, x, seed), vjp
+    return sc.tup(sc.jvp(y, x, seed), vjp)
 
   weights = np.array([0.5, -1.25, 2.0])
 
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("y"), sc.arg("cost")), name="erf_derivatives")
-  def base(x):
+  @sc.function("erf_derivatives")
+  def base(x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "cost"]]:
     y = x.erf()
-    return y, (sc.const(weights) * y).sum()
+    return sc.tup(y, (sc.const(weights) * y).sum())
 
   derivatives = base.factory("erf_jac_sphess", ["x"], [sc.factory.Jac("y", "x"), sc.factory.SpHess("cost", "x")])
 
@@ -194,12 +207,10 @@ def test_erf_forward_reverse_jacobian_and_sparse_hessian() -> None:
 
 
 def test_jvp_many_sum_batches_seeds_without_unrolling() -> None:
-  @sc.function(
-    sc.group(sc.arg("x", (2, 3)), sc.arg("seeds", (4, 2, 3))),
-    outputs=sc.arg("tangent", 4),
-    name="jvp_many_sum",
-  )
-  def fn(inputs):
+  @sc.function("jvp_many_sum")
+  def fn(
+    inputs: sc.Tup[Annotated[sc.MatrixXd, (2, 3), "x"], Annotated[sc.DenseTensor, sc.TensorType((4, 2, 3)), "seeds"]],
+  ) -> Annotated[sc.Vector4d, "tangent"]:
     x, seeds = inputs
     return sc.jvp_many(x.sum(), x, seeds)
 
@@ -268,12 +279,12 @@ def test_float32_structural_derivatives_stay_float32(case, mode):
     out = sc.Expr(sc.ExprOp.PRINT, (first, other), first.type, attrs={"format": "{} {}"}).sum()
   elif case == "custom":
 
-    @sc.function(sc.arg("structural_custom_x", sc.TensorType(x.shape, dtype=f32)))
-    def body(value):
+    @sc.function
+    def body(value: Annotated[sc.DenseTensor, sc.TensorType(x.shape, dtype=f32), "structural_custom_x"]):
       return value.sin(), value * value
 
-    @sc.function(sc.arg("structural_custom_x", sc.TensorType(x.shape, dtype=f32)))
-    def forward(value):
+    @sc.function
+    def forward(value: Annotated[sc.DenseTensor, sc.TensorType(x.shape, dtype=f32), "structural_custom_x"]):
       return (value.sin(), value * value), value
 
     @sc.function()
@@ -284,8 +295,8 @@ def test_float32_structural_derivatives_stay_float32(case, mode):
     out = sc.custom_derivative(body, fwd=forward, bwd=backward)(x)[0].sum()
   elif case in {"call", "mapped", "broadcast"}:
 
-    @sc.function(sc.arg("structural_body_x", sc.TensorType((2,), dtype=f32)), outputs=sc.arg("y"), name="structural_body")
-    def body(value):
+    @sc.function("structural_body")
+    def body(value: Annotated[sc.DenseTensor, sc.TensorType((2,), dtype=f32), "structural_body_x"]) -> Annotated[sc.AnyTensor, "y"]:
       return value * value
 
     out = (body(x.ravel()[:2]) if case == "call" else _mapped_call(body, 2, [(x.ravel(), 0, 2 if case == "mapped" else 0)])).sum()
@@ -349,12 +360,10 @@ def test_float32_structural_derivatives_match_numpy(case):
 
 
 def test_jvp_many_scatter_and_gather_stays_structural() -> None:
-  @sc.function(
-    sc.group(sc.arg("x", 6), sc.arg("seeds", (3, 6))),
-    outputs=sc.arg("tangent", (3, 3, 3)),
-    name="jvp_many_scatter_gather",
-  )
-  def fn(inputs):
+  @sc.function("jvp_many_scatter_gather")
+  def fn(
+    inputs: sc.Tup[Annotated[sc.VectorXd, 6, "x"], Annotated[sc.MatrixXd, (3, 6), "seeds"]],
+  ) -> Annotated[sc.DenseTensor, sc.TensorType((3, 3, 3)), "tangent"]:
     x, seeds = inputs
     expr = _scatter_zero(sc.gather(x, np.array([[5, 1], [4, 0]])), np.array([[0, 4], [7, 8]]), (3, 3))
     return sc.jvp_many(expr, x, seeds)
@@ -372,12 +381,10 @@ def test_jvp_many_scatter_and_gather_stays_structural() -> None:
 
 
 def test_jvp_many_transpose_stays_structural() -> None:
-  @sc.function(
-    sc.group(sc.arg("x", 12), sc.arg("seeds", (4, 12))),
-    outputs=sc.arg("tangent", (4, 2, 2, 3)),
-    name="jvp_many_transpose",
-  )
-  def fn(inputs):
+  @sc.function("jvp_many_transpose")
+  def fn(
+    inputs: sc.Tup[Annotated[sc.VectorXd, 12, "x"], Annotated[sc.MatrixXd, (4, 12), "seeds"]],
+  ) -> Annotated[sc.DenseTensor, sc.TensorType((4, 2, 2, 3)), "tangent"]:
     x, seeds = inputs
     expr = x.reshape((2, 3, 2)).transpose((2, 0, 1))
     return sc.jvp_many(expr, x, seeds)
@@ -403,8 +410,8 @@ def test_matrix_vector_vjp_graph_uses_tensor_ops() -> None:
 
 
 def test_sparse_jacobian_colored_scalar_plus_vector() -> None:
-  @sc.function(sc.arg("z", 6), outputs=sc.arg("dense", (5, 6)), name="spjac_scalar_plus_vec")
-  def f(z):
+  @sc.function("spjac_scalar_plus_vec")
+  def f(z: Annotated[sc.VectorXd, 6]) -> Annotated[sc.MatrixXd, (5, 6), "dense"]:
     return sc.to_dense(sc.sparse_jacobian_colored(z[5] + z[:5] * z[:5], z))
 
   zv = np.random.default_rng(5).normal(size=6)
@@ -442,8 +449,8 @@ def test_vjp_through_vmap_cross_formal_overlap_accumulates() -> None:
 
 
 def test_vjp_through_vmap_single_formal_overlap_uses_grouped_scatter() -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="vmap_vjp_grouped_piece")
-  def piece(x):
+  @sc.function("vmap_vjp_grouped_piece")
+  def piece(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return x * x + x.sin()
 
   _assert_vmap_vjp_matches_unrolled_and_fd("vmap_vjp_grouped", piece, 3, lambda z: [(z, 0, 2)], np.linspace(-0.8, 0.7, 7))
@@ -467,21 +474,21 @@ def test_vjp_through_vmap_broadcast_full_outer_skips_scatter() -> None:
 def test_vjp_through_vmap_adjoint_names_disambiguate_active_formal_sets() -> None:
   # {a_b} and {a, b} would both suffix to "a_b" if adjoints were named by joined formal names;
   # lowering dedupes callees by name, so the two maps would silently share one proc body.
-  @sc.function(sc.group(sc.arg("a", 2), sc.arg("a_b", 2), sc.arg("b", 2)), outputs=sc.arg("y"), name="vmap_vjp_collision_piece")
-  def piece(inputs):
+  @sc.function("vmap_vjp_collision_piece")
+  def piece(inputs: sc.Tup[Annotated[sc.Vector2d, "a"], Annotated[sc.Vector2d, "a_b"], Annotated[sc.Vector2d, "b"]]) -> Annotated[sc.AnyTensor, "y"]:
     a, a_b, b = inputs
     return a * a_b.sin() + b * a_b + a * b
 
   c0, c1 = sc.const(np.array([0.3, -0.7, 1.1, 0.2])), sc.const(np.array([0.9, 0.4, -0.5, 1.3]))
 
-  @sc.function(sc.arg("z", 8), outputs=sc.arg("objective"), name="vmap_vjp_collision_obj")
-  def obj_fn(z):
+  @sc.function("vmap_vjp_collision_obj")
+  def obj_fn(z: Annotated[sc.VectorXd, 8]) -> Annotated[sc.AnyTensor, "objective"]:
     m1 = _mapped_call(piece, 2, [(c0, 0, 2), (z[0:4], 0, 2), (c1, 0, 2)])
     m2 = _mapped_call(piece, 2, [(z[0:4], 0, 2), (c0, 0, 2), (z[4:8], 0, 2)])
     return m1.sum() + m2.sum()
 
-  @sc.function(sc.arg("z", 8), outputs=sc.arg("grad_z", 8), name="vmap_vjp_collision_grads")
-  def grad_fn(z):
+  @sc.function("vmap_vjp_collision_grads")
+  def grad_fn(z: Annotated[sc.VectorXd, 8]) -> Annotated[sc.VectorXd, 8, "grad_z"]:
     (grad_z,) = sc.vjp((obj_fn(z),), (z,), (sc.const(1.0),))
     return grad_z
 
@@ -492,15 +499,13 @@ def test_vjp_through_vmap_adjoint_names_disambiguate_active_formal_sets() -> Non
 
 
 def test_ad_skips_nonsmooth_parameter_terms_independent_of_wrt() -> None:
-  @sc.function(
-    sc.group(sc.arg("x", 2), sc.arg("p", sc.TensorType((2,), diff=False)), sc.arg("seed", 2)),
-    outputs=sc.group(sc.arg("dy", ()), sc.arg("grad", 2)),
-    name="smooth_wrt_x",
-  )
-  def f(inputs):
+  @sc.function("smooth_wrt_x")
+  def f(
+    inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.DenseTensor, sc.TensorType((2,), diff=False), "p"], Annotated[sc.Vector2d, "seed"]],
+  ) -> sc.Tup[Annotated[sc.Scalar64, "dy"], Annotated[sc.Vector2d, "grad"]]:
     x, p, seed = inputs
     y = (x * x + p.floor()).sum()
-    return sc.jvp(y, x, seed), sc.gradient(y, x)
+    return sc.tup(sc.jvp(y, x, seed), sc.gradient(y, x))
 
   xv = np.array([0.3, 1.2])
   pv = np.array([1.1, 2.9])
@@ -521,12 +526,14 @@ def test_batched_matmul_derivatives(shapes):
   dx, dy = rng.normal(size=(3, *a)), rng.normal(size=(3, *b))
   cot = rng.normal(size=np.matmul(x, y).shape)
 
-  @sc.function(sc.group(sc.arg("a", a), sc.arg("b", b)), outputs=sc.group(sc.arg("dleft"), sc.arg("dright"), sc.arg("ra"), sc.arg("rb")))
-  def f(inputs):
+  Dense = sc.Expr[np.ndarray]
+
+  @sc.function
+  def f(inputs: sc.Tup[Annotated[Dense, a, "a"], Annotated[Dense, b, "b"]]) -> sc.Tup[Dense, Dense, Dense, Dense]:
     a, b = inputs
     out = a @ b
     ra, rb = vjp([out], [a, b], [sc.const(cot)])
-    return sc.jvp_many(out, a, sc.const(dx)), sc.jvp_many(out, b, sc.const(dy)), ra, rb
+    return sc.tup(sc.jvp_many(out, a, sc.const(dx)), sc.jvp_many(out, b, sc.const(dy)), ra, rb)
 
   da, db, ra, rb = f((x, y))
   expected_a = np.stack([np.matmul(seed, y) for seed in dx])

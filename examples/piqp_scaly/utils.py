@@ -238,11 +238,10 @@ def branch(
   outputs = Layout(outputs.names, outputs.types, "out_")
 
   def make(fn: Callable[[dict[str, sc.Expr]], Mapping[str, sc.Expr]], stem: str) -> sc.Function:
-    @sc.function(inputs.tree(), outputs=outputs.tree(), name=unique_name(stem))
     def traced(tree: Any) -> Any:
       return outputs.pack(fn(inputs.unpack(tree)))
 
-    return traced
+    return sc.Function.from_trees(traced, (inputs.tree(),), outputs.tree(), unique_name(stem))
 
   result = sc.cond(selector, (make(if_false, f"{name}_no"), make(if_true, f"{name}_yes")), inputs.pack(operands))
   return outputs.unpack(result)
@@ -258,29 +257,31 @@ def loop(
 ) -> dict[str, sc.Expr]:
   """``sc.while_loop`` over a named state, with named parameters every step reads whole."""
   carry, fixed = Layout.of(state, "carry_"), Layout.of(params, "param_")
+  carry_tree = carry.tree()
   go = sc.arg("go", sc.TensorType((), BOOL))
   if params:
 
-    @sc.function(carry.tree(), fixed.tree(), outputs=go, name=unique_name(f"{name}_cond"))
     def cond(tree: Any, param_tree: Any) -> sc.Expr:
       return keep_going(carry.unpack(tree), fixed.unpack(param_tree))
 
-    @sc.function(carry.tree(), fixed.tree(), outputs=carry.tree(), name=unique_name(f"{name}_body"))
     def body(tree: Any, param_tree: Any) -> Any:
       return carry.pack(step(carry.unpack(tree), fixed.unpack(param_tree)))
 
-    final, _ = sc.while_loop(cond, body, (carry.pack(state),), max_iter=max_iter, params=(fixed.pack(params),))
+    inputs = (carry_tree, fixed.tree())
+    condition = sc.Function.from_trees(cond, inputs, go, unique_name(f"{name}_cond"))
+    iteration = sc.Function.from_trees(body, inputs, carry_tree, unique_name(f"{name}_body"))
+    final, _ = sc.while_loop(condition, iteration, (carry.pack(state),), max_iter=max_iter, params=(fixed.pack(params),))
   else:
 
-    @sc.function(carry.tree(), outputs=go, name=unique_name(f"{name}_cond"))
     def cond_alone(tree: Any) -> sc.Expr:
       return keep_going(carry.unpack(tree), {})
 
-    @sc.function(carry.tree(), outputs=carry.tree(), name=unique_name(f"{name}_body"))
     def body_alone(tree: Any) -> Any:
       return carry.pack(step(carry.unpack(tree), {}))
 
-    final, _ = sc.while_loop(cond_alone, body_alone, (carry.pack(state),), max_iter=max_iter)
+    condition = sc.Function.from_trees(cond_alone, (carry_tree,), go, unique_name(f"{name}_cond"))
+    iteration = sc.Function.from_trees(body_alone, (carry_tree,), carry_tree, unique_name(f"{name}_body"))
+    final, _ = sc.while_loop(condition, iteration, (carry.pack(state),), max_iter=max_iter)
   return carry.unpack(final)
 
 

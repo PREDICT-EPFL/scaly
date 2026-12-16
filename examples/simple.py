@@ -1,6 +1,8 @@
+from typing import Annotated
+
 import scaly as sc
 
 
-@sc.function(sc.arg("x", 2), sc.arg("y", 2), outputs=sc.group(sc.arg("y", 2), sc.arg("z", 2)))
-def simple(x: sc.Expr, y: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-  return y, 2 * x
+@sc.function
+def simple(x: sc.Vector2d, y: sc.Vector2d) -> sc.Tup[Annotated[sc.Vector2d, "y"], Annotated[sc.Vector2d, "z"]]:
+  return sc.tup(y, 2 * x)

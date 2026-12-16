@@ -1,5 +1,6 @@
 """Sparse-sparse tangents and sampled adjoints agree with SciPy and finite differences."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 from scipy import sparse
@@ -21,8 +22,8 @@ def test_masked_sparse_product_singular_partials(left, coordinate_mask):
   coefficients = np.array([[-2.0, 2.0], [3.0, -3.0]])
   weights = np.array([[1.0, 2.0], [3.0, 5.0]])
 
-  @sc.function(sc.arg("v", 4), sc.arg("c", 4 if coordinate_mask else ()), name=f"masked_product_{left}_{coordinate_mask}")
-  def loss(v, c):
+  @sc.function(f"masked_product_{left}_{coordinate_mask}")
+  def loss(v: sc.Vector4d, c: Annotated[sc.DenseTensor, sc.TensorType((4,) if coordinate_mask else ())]):
     x = sc.pack(v, pattern).sqrt()
     b = sc.const(sparse.coo_array(coefficients))
     product = x @ b if left else b @ x
@@ -46,8 +47,8 @@ def test_masked_sparse_product_singular_partials(left, coordinate_mask):
 
   hess = sc.hessian(loss, wrt="v")
 
-  @sc.function(sc.arg("v", 4), sc.arg("c", 4 if coordinate_mask else ()), name=f"masked_product_reverse_twice_{left}_{coordinate_mask}")
-  def twice(v, c):
+  @sc.function(f"masked_product_reverse_twice_{left}_{coordinate_mask}")
+  def twice(v: sc.Vector4d, c: Annotated[sc.DenseTensor, sc.TensorType((4,) if coordinate_mask else ())]):
     output = as_concrete(loss).outputs[0]
     inputs = as_concrete(loss).inputs
     inner = vjp((output,), (inputs[0],), (sc.const(1.0),))[0]
@@ -72,8 +73,8 @@ def test_masked_sparse_product_guards_infinite_coefficients_per_term(left, lower
   coefficient_pattern = CanonicalPattern(coefficients.shape, *map(tuple, np.nonzero(coefficients)))
   output = pattern.matmul(coefficient_pattern) if left else coefficient_pattern.matmul(pattern)
 
-  @sc.function(sc.arg("v", 4), sc.arg("c", output.nnz), name=f"masked_product_inf_{left}_{lowering}")
-  def loss(v, c):
+  @sc.function(f"masked_product_inf_{left}_{lowering}")
+  def loss(v: sc.Vector4d, c: Annotated[sc.VectorXd, output.nnz]):
     x = sc.pack(v, pattern).sqrt()
     b = sc.const(sparse.coo_array(coefficients))
     product = x @ b if left else b @ x
@@ -108,8 +109,8 @@ def test_masked_sparse_product_guards_infinite_coefficients_per_term(left, lower
   first = vjp(concrete.outputs, (concrete.inputs[0],), (sc.const(1.0),))[0]
   second = vjp((first.sum(),), (concrete.inputs[0],), (sc.const(1.0),))[0]
 
-  @sc.function(sc.arg("v", 4), sc.arg("c", output.nnz), name=f"masked_product_inf_twice_{left}_{lowering}")
-  def twice(v, c):
+  @sc.function(f"masked_product_inf_twice_{left}_{lowering}")
+  def twice(v: sc.Vector4d, c: Annotated[sc.VectorXd, output.nnz]):
     return substitute(second, dict(zip(concrete.inputs, (v, c), strict=True)))
 
   np.testing.assert_allclose(twice(point, mask.ravel()), expected_hess.sum(axis=0), atol=1e-8)
@@ -119,8 +120,8 @@ def test_masked_sparse_product_guards_infinite_coefficients_per_term(left, lower
 def test_sparse_product_coordinate_mask_isolates_singular_inputs(left):
   pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
 
-  @sc.function(sc.arg("v", 2), sc.arg("c", 2), name=f"masked_product_diagonal_{left}")
-  def loss(v, c):
+  @sc.function(f"masked_product_diagonal_{left}")
+  def loss(v: sc.Vector2d, c: sc.Vector2d):
     x = sc.pack(v, pattern).sqrt()
     identity = sc.const(sparse.eye_array(2))
     product = x @ identity if left else identity @ x
@@ -148,22 +149,26 @@ def test_sparse_product_forward_and_reverse(case):
   def leaf(name, pattern, batch=()):
     return sc.arg(name, sc.TensorType((*batch, *pattern.shape), pattern=pattern), layout="csc")
 
-  @sc.function(
-    leaf("a", pa),
-    leaf("b", pb),
-    leaf("da", pa, (2,)),
-    leaf("db", pb, (2,)),
-    leaf("cot", pc),
-    outputs=sc.group(leaf("dc", pc, (2,)), leaf("abar", pa), leaf("bbar", pb)),
-    name=f"sparse_product_ad_{case}_csc",
-  )
-  def derivatives(a, b, da, db, cot):
+  def derivatives_body(a, b, da, db, cot):
     c = a @ b
     tangent = jvp_many(c, a, da) + jvp_many(c, b, db)
     abar, bbar = vjp((c,), (a, b), (cot,))
     assert tangent.type.pattern is c.type.pattern
     assert abar.type.pattern is a.type.pattern and bbar.type.pattern is b.type.pattern
     return tangent, abar, bbar
+
+  derivatives = sc.Function.from_trees(
+    derivatives_body,
+    (
+      leaf("a", pa),
+      leaf("b", pb),
+      leaf("da", pa, (2,)),
+      leaf("db", pb, (2,)),
+      leaf("cot", pc),
+    ),
+    outputs=sc.group(leaf("dc", pc, (2,)), leaf("abar", pa), leaf("bbar", pb)),
+    name=f"sparse_product_ad_{case}_csc",
+  )
 
   def matrix(pattern, data):
     return sparse.coo_array((data, (pattern.rows, pattern.cols)), shape=pattern.shape)
@@ -209,14 +214,13 @@ def test_sampled_sparse_adjoint_does_not_materialize_the_unsampled_product(monke
 
   monkeypatch.setattr(CanonicalPattern, "matmul", guarded)
 
-  @sc.function(
-    sc.arg("a", sc.TensorType(pa.shape, pattern=pa)),
-    sc.arg("b", sc.TensorType(pb.shape, pattern=pb)),
-    sc.arg("cot", sc.TensorType(pc.shape, pattern=pc)),
-    sc.arg("condition", pc.nnz),
-    name="sampled_sparse_adjoint",
-  )
-  def fn(a, b, cot, condition):
+  @sc.function("sampled_sparse_adjoint")
+  def fn(
+    a: Annotated[sc.AnyTensor, sc.TensorType(pa.shape, pattern=pa)],
+    b: Annotated[sc.AnyTensor, sc.TensorType(pb.shape, pattern=pb)],
+    cot: Annotated[sc.AnyTensor, sc.TensorType(pc.shape, pattern=pc)],
+    condition: Annotated[sc.VectorXd, pc.nnz],
+  ):
     if masked:
       cot = sc.where(sc.pack(condition > 0, pc), cot, sc.pack(sc.const(np.zeros(pc.nnz)), pc))
     adjoint = vjp((a @ b,), (a,), (cot,))[0]
@@ -243,8 +247,8 @@ def test_sparse_product_hessian_keeps_sampled_patterns():
   pattern = CanonicalPattern((n, n), tuple(range(n)), tuple(range(n)))
   b = sparse.coo_array(np.linspace(0.1, 1.0, 2 * n).reshape(n, 2))
 
-  @sc.function(sc.arg("w", n), name="sampled_sparse_hessian")
-  def loss(w):
+  @sc.function("sampled_sparse_hessian")
+  def loss(w: Annotated[sc.VectorXd, n]):
     return sc.values(sc.pack(w, pattern) @ sc.const(b)).sin().sum()
 
   hess = sc.hessian(loss)
@@ -265,8 +269,8 @@ def test_sampled_product_both_operand_derivatives_and_hessian_match_differences(
   b = CanonicalPattern((5, 4), (0, 1, 2, 3, 4), (0, 2, 3, 1, 1))
   requested = CanonicalPattern((3, 4), (0, 1, 1, 2, 2), (3, 0, 2, 0, 1))
 
-  @sc.function(sc.arg("v", a.nnz + b.nnz), name="sampled_sparse_derivatives")
-  def loss(v):
+  @sc.function("sampled_sparse_derivatives")
+  def loss(v: Annotated[sc.VectorXd, a.nnz + b.nnz]):
     product = matmul(sc.pack(v[: a.nnz], a), sc.pack(v[a.nnz :], b), sampled=requested)
     return sc.values(product).sin().sum()
 
@@ -280,7 +284,7 @@ def test_sampled_product_both_operand_derivatives_and_hessian_match_differences(
   np.testing.assert_allclose(grad(v), finite_difference(reference, v).ravel(), atol=1e-8)
   expected = finite_difference(grad, v)
   np.testing.assert_allclose(sc.hessian(loss)(v), expected, atol=1e-8)
-  reverse_grad = sc.function(sc.arg("v", len(v)), name="sampled_sparse_reverse_twice")(lambda v: grad(v).sum())
+  reverse_grad = sc.Function.from_trees(lambda v: grad(v).sum(), (sc.arg("v", len(v)),), name="sampled_sparse_reverse_twice")
   np.testing.assert_allclose(sc.gradient(reverse_grad)(v), expected.sum(axis=0), atol=1e-8)
   hess = sc.sparse_hessian(loss)
   pattern = hess.sparsity()
@@ -296,8 +300,8 @@ def test_sampled_product_derivative_sparsity_does_not_join_unsampled_rows(monkey
   pattern = CanonicalPattern((n, n), tuple(range(n)), tuple(range(n)))
   b = sparse.coo_array(np.linspace(0.1, 1.0, 2 * n).reshape(n, 2))
 
-  @sc.function(sc.arg("w", n), name="sampled_sparse_analysis")
-  def loss(w):
+  @sc.function("sampled_sparse_analysis")
+  def loss(w: Annotated[sc.VectorXd, n]):
     return sc.values(sc.pack(w, pattern) @ sc.const(b)).sin().sum()
 
   incidence = sparsity._incidence
@@ -323,12 +327,12 @@ def test_sampled_adjoint_carries_its_mask_whatever_produced_the_cotangent(produc
   zeros = sc.pack(sc.const(np.zeros(output.nnz)), output)
   order = np.arange(output.nnz)[::-1]
 
-  @sc.function(sc.arg("p", sc.TensorType(output.shape, pattern=output)), sc.arg("c", output.nnz), name="masked_sine")
-  def masked_sine(p, c):
+  @sc.function("masked_sine")
+  def masked_sine(p: Annotated[sc.AnyTensor, sc.TensorType(output.shape, pattern=output)], c: Annotated[sc.VectorXd, output.nnz]):
     return sc.where(sc.pack(c > 0, output), p.sin(), zeros)
 
-  @sc.function(sc.arg("v", 4), sc.arg("c", output.nnz), name=f"masked_product_from_{producer}")
-  def loss(v, c):
+  @sc.function(f"masked_product_from_{producer}")
+  def loss(v: sc.Vector4d, c: Annotated[sc.VectorXd, output.nnz]):
     product = sc.pack(v, pattern).sqrt() @ sc.const(sparse.coo_array(coefficients))
     if producer == "call":
       selected = masked_sine(product, c)
@@ -352,8 +356,8 @@ def test_select_on_the_sampled_coefficient_is_an_ordinary_value():
   full = CanonicalPattern((2, 2), (0, 0, 1, 1), (0, 1, 0, 1))
   coefficient = CanonicalPattern((2, 2), (0, 0, 1), (0, 1, 0))
 
-  @sc.function(sc.arg("v", 4), sc.arg("w", 3), name="selected_sampled_coefficient")
-  def loss(v, w):
+  @sc.function("selected_sampled_coefficient")
+  def loss(v: sc.Vector4d, w: sc.Vector3d):
     y = sc.pack(sc.where(sc.const(np.array([True, False, True])), w, 0.0), coefficient)
     return sc.values(sc.pack(v, full) @ y).sqrt().sum()
 
@@ -373,8 +377,8 @@ def test_masked_sampled_product_second_order_guards_an_infinite_coefficient_deri
   coefficients = np.array([[-2.0, 2.0], [3.0, -3.0]])
   weights = np.array([1.0, 2.0, 1.0, 1.0, 2.0, 1.0])
 
-  @sc.function(sc.arg("w", 6), name="masked_infinite_coefficient_derivative")
-  def loss(w):
+  @sc.function("masked_infinite_coefficient_derivative")
+  def loss(w: Annotated[sc.VectorXd, 6]):
     # The masked column's coefficients are sqrt(0): finite, with an infinite derivative.
     entries = [sc.const(-2.0), sc.const(2.0), w[4].sqrt(), sc.const(3.0), sc.const(-3.0), w[5].sqrt()]
     product = sc.pack(w[:4], pattern).sqrt() @ sc.pack(sc.stack(entries), output)
@@ -393,8 +397,8 @@ def test_masked_sampled_product_second_order_guards_an_infinite_coefficient_deri
   first = vjp(concrete.outputs, (concrete.inputs[0],), (sc.const(1.0),))[0]
   second = vjp((first.sum(),), (concrete.inputs[0],), (sc.const(1.0),))[0]
 
-  @sc.function(sc.arg("w", 6), name="masked_infinite_coefficient_twice")
-  def twice(w):
+  @sc.function("masked_infinite_coefficient_twice")
+  def twice(w: Annotated[sc.VectorXd, 6]):
     return substitute(second, {concrete.inputs[0]: w})
 
   np.testing.assert_allclose(twice(point), expected.sum(axis=0), atol=1e-8)
@@ -411,8 +415,8 @@ def test_sampled_product_tangent_guards_each_inactive_multiply(left):
   )
   active = np.array([False, True, True, True])
 
-  @sc.function(sc.arg("v", 4), name=f"masked_sampled_tangent_{left}")
-  def tangent(v):
+  @sc.function(f"masked_sampled_tangent_{left}")
+  def tangent(v: sc.Vector4d):
     x, b = sc.pack(sc.where(sc.const(active), v.sqrt(), 1.0), full), sc.const(sparse.coo_array(coefficients))
     return sc.values(jvp_many(matmul(x, b, sampled=output) if left else matmul(b, x, sampled=output), v, sc.const(np.eye(4))))
 
@@ -440,12 +444,12 @@ def test_conditioned_sampled_product_derivatives_skip_conditioned_terms():
     conditions = (sc.pack(sc.const(kx.ravel()), full), sc.pack(sc.const(ky.ravel()), full))
     return matmul(sc.pack(w[:4], full).sqrt(), sc.pack(w[4:], full), sampled=full, conditions=conditions)
 
-  @sc.function(sc.arg("w", 8), name="conditioned_sampled_product")
-  def total(w):
+  @sc.function("conditioned_sampled_product")
+  def total(w: Annotated[sc.VectorXd, 8]):
     return (sc.values(product(w)) * sc.const(weights.ravel())).sum()
 
-  @sc.function(sc.arg("w", 8), name="conditioned_sampled_product_tangent")
-  def tangent(w):
+  @sc.function("conditioned_sampled_product_tangent")
+  def tangent(w: Annotated[sc.VectorXd, 8]):
     return jvp_many((sc.values(product(w)) * sc.const(weights.ravel())).sum(), w, sc.const(np.eye(8)))
 
   w = np.array([1.0, 0.0, 0.0, 4.0, 5.0, 6.0, 7.0, 8.0])
@@ -457,8 +461,8 @@ def test_conditioned_sampled_product_derivatives_skip_conditioned_terms():
   np.testing.assert_allclose(sc.gradient(total, wrt="w")(w), expected, atol=1e-12)
   np.testing.assert_allclose(np.ravel(tangent(w)), expected, atol=1e-12)
 
-  @sc.function(sc.arg("v", 4), name="conditioned_sampled_product_masked_tangent")
-  def masked(v):
+  @sc.function("conditioned_sampled_product_masked_tangent")
+  def masked(v: sc.Vector4d):
     x = sc.pack(sc.where(sc.const(np.array([True, True, True, False])), v, 0.0), full)
     keep = sc.pack(sc.const(np.array([True, False, True, False])), full)
     p = matmul(x, sc.const(sparse.coo_array(weights)), sampled=full, conditions=(None, keep))

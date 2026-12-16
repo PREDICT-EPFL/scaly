@@ -31,6 +31,8 @@ A pendulum swing-up shows the parts. The step is one explicit Euler step of the 
 length is a parameter:
 
 ```python
+from typing import Annotated
+
 import numpy as np
 import scaly as sc
 
@@ -38,19 +40,19 @@ N, dt = 60, 0.05
 upright = np.array([np.pi, 0.0])
 
 
-@sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("length", ()), outputs=sc.arg("x_next", 2))
-def pendulum(x: sc.Expr, u: sc.Expr, length: sc.Expr) -> sc.Expr:
+@sc.function
+def pendulum(x: sc.Vector2d, u: sc.Vector1d, length: sc.Scalar64) -> Annotated[sc.Vector2d, "x_next"]:
     angle, rate = x[0], x[1]
     return x + dt * sc.stack([rate, -9.81 / length * angle.sin() + u[0]])
 
 
-@sc.function(sc.arg("x", 2), sc.arg("u", 1), outputs=sc.arg("l", ()))
-def effort(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def effort(x: sc.Vector2d, u: sc.Vector1d) -> Annotated[sc.Scalar64, "l"]:
     return sc.sumsqr(x - upright) + 0.01 * sc.sumsqr(u)
 
 
-@sc.function(sc.arg("x", 2), outputs=sc.arg("vf", ()))
-def arrival(x: sc.Expr) -> sc.Expr:
+@sc.function
+def arrival(x: sc.Vector2d) -> Annotated[sc.Scalar64, "vf"]:
     return 1000.0 * sc.sumsqr(x - upright)
 
 
@@ -111,13 +113,13 @@ is `None`, a number or an array of the output's size, and equal sides make an eq
 rate is limited along the way and the swing must end upright and at rest:
 
 ```python
-@sc.function(sc.arg("x", 2), outputs=sc.arg("error", 2))
-def at_top(x: sc.Expr) -> sc.Expr:
+@sc.function
+def at_top(x: sc.Vector2d) -> Annotated[sc.Vector2d, "error"]:
     return x - upright
 
 
-@sc.function(sc.arg("x", 2), sc.arg("u", 1), outputs=sc.arg("rate", ()))
-def rate(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def rate(x: sc.Vector2d, u: sc.Vector1d) -> sc.Scalar64:
     return x[1]
 
 
@@ -159,13 +161,13 @@ A name listed in `stage_params` takes a value per stage, with \(N + 1\) rows. St
 reads row \(k\) and the terminal Functions read the last row, which suits a reference trajectory:
 
 ```python
-@sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("angle_ref", ()), outputs=sc.arg("l", ()))
-def follow(x: sc.Expr, u: sc.Expr, angle_ref: sc.Expr) -> sc.Expr:
+@sc.function
+def follow(x: sc.Vector2d, u: sc.Vector1d, angle_ref: sc.Scalar64) -> Annotated[sc.Scalar64, "l"]:
     return (x[0] - angle_ref) ** 2 + 0.01 * sc.sumsqr(u)
 
 
-@sc.function(sc.arg("x", 2), sc.arg("angle_ref", ()), outputs=sc.arg("vf", ()))
-def settle(x: sc.Expr, angle_ref: sc.Expr) -> sc.Expr:
+@sc.function
+def settle(x: sc.Vector2d, angle_ref: sc.Scalar64) -> Annotated[sc.Scalar64, "vf"]:
     return 10.0 * (x[0] - angle_ref) ** 2
 
 
@@ -203,18 +205,18 @@ duration of a manoeuvre. The fastest way to move a cart from rest at 0 to rest a
 K = 20
 
 
-@sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("T", ()), outputs=sc.arg("x_next", 2))
-def cart(x: sc.Expr, u: sc.Expr, T: sc.Expr) -> sc.Expr:
+@sc.function
+def cart(x: sc.Vector2d, u: sc.Vector1d, T: sc.Scalar64) -> Annotated[sc.Vector2d, "x_next"]:
     return x + T / K * sc.stack([x[1], u[0]])
 
 
-@sc.function(sc.arg("x", 2), sc.arg("T", ()), outputs=sc.arg("time", ()))
-def duration(x: sc.Expr, T: sc.Expr) -> sc.Expr:
+@sc.function
+def duration(x: sc.Vector2d, T: sc.Scalar64) -> Annotated[sc.Scalar64, "time"]:
     return T
 
 
-@sc.function(sc.arg("x", 2), outputs=sc.arg("error", 2))
-def at_rest_at_one(x: sc.Expr) -> sc.Expr:
+@sc.function
+def at_rest_at_one(x: sc.Vector2d) -> Annotated[sc.Vector2d, "error"]:
     return x - sc.const(np.array([1.0, 0.0]))
 
 

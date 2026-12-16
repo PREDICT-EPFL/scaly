@@ -1,5 +1,6 @@
 """Exact nonsmooth conventions and public extremum builders against NumPy."""
 
+from typing import Annotated
 from itertools import combinations
 
 import numpy as np
@@ -21,9 +22,12 @@ def test_builders_numpy(kind, shape, lowering):
   reference = np.max if kind == "max" else np.min
   cases = [(a, k) for a in axes for k in (False, True)]
 
-  @sc.function(sc.arg("x", shape), outputs=sc.group(*(sc.group(sc.arg(f"y{i}a"), sc.arg(f"y{i}b")) for i in range(len(axes)))))
-  def f(x):
+  def f_body(x):
     return tuple(tuple(build(x, tuple(i - len(shape) for i in a), keepdims=k).with_lowering(lowering) for k in (False, True)) for a in axes)
+
+  f = sc.Function.from_trees(
+    f_body, (sc.arg("x", shape),), outputs=sc.group(*(sc.group(sc.arg(f"y{i}a"), sc.arg(f"y{i}b")) for i in range(len(axes)))), name="f"
+  )
 
   data = np.random.default_rng(65).normal(size=shape)
   for nan in (False, True):
@@ -40,10 +44,10 @@ def test_exact_partials(build):
   point = np.array([-1.0, 0.0, 1.0])
   expected = {"abs": [-1, 0, 1], "floor": [0, 0, 0], "ceil": [0, 0, 0], "maximum": [0, 0.5, 1], "minimum": [1, 0.5, 0]}
 
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("t"), sc.arg("g")))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "t"], Annotated[sc.AnyTensor, "g"]]:
     y = build(x)
-    return sc.jvp(y, x, sc.const(np.ones(3))), sc.gradient(y.sum(), x)
+    return sc.tup(sc.jvp(y, x, sc.const(np.ones(3))), sc.gradient(y.sum(), x))
 
   op = build(sc.sym("x", 3)).op.value
   for actual in f(point):
@@ -57,11 +61,13 @@ def test_ties_and_sparse_zeros(kind, sparse):
   shape = (pattern.nnz,) if sparse else pattern.shape
   build = sc.max if kind == "max" else sc.min
 
-  @sc.function(sc.arg("x", shape), outputs=sc.group(sc.arg("y"), sc.arg("t"), sc.arg("g"), sc.arg("j")))
-  def f(x):
+  @sc.function
+  def f(
+    x: Annotated[sc.DenseTensor, sc.TensorType(shape)],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "t"], Annotated[sc.AnyTensor, "g"], Annotated[sc.AnyTensor, "j"]]:
     source = sc.pack(x, pattern) if sparse else x
     y = build(source, 1)
-    return y, sc.jvp(y, x, sc.const(np.ones(shape))), sc.gradient(y.sum(), x), sc.sparse_jacobian(y, x).to_dense()
+    return sc.tup(y, sc.jvp(y, x, sc.const(np.ones(shape))), sc.gradient(y.sum(), x), sc.sparse_jacobian(y, x).to_dense())
 
   point = np.zeros(shape)
   y, t, g, j = map(np.asarray, f(point))
@@ -79,9 +85,10 @@ def test_arg_numpy(kind, shape):
   axes = ([None] if np.prod(shape) else []) + [i for i, n in enumerate(shape) if n]
   cases = [(a, k) for a in axes for k in (False, True)]
 
-  @sc.function(sc.arg("x", shape), outputs=sc.group(*(sc.arg(f"y{i}") for i in range(len(cases)))))
-  def f(x):
+  def f_body(x):
     return tuple(sc.cast(build(x, axis=a, keepdims=k), "float64") for a, k in cases)
+
+  f = sc.Function.from_trees(f_body, (sc.arg("x", shape),), outputs=sc.group(*(sc.arg(f"y{i}") for i in range(len(cases)))), name="f")
 
   data = np.zeros(shape)
   for nan in (False, True):
@@ -102,9 +109,9 @@ def test_empty_domain_rejected(build):
 
 
 def test_norms_nan_and_zero():
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("inf"), sc.arg("one")))
-  def f(x):
-    return sc.norm_inf(x), sc.norm_1(x)
+  @sc.function
+  def f(x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "inf"], Annotated[sc.AnyTensor, "one"]]:
+    return sc.tup(sc.norm_inf(x), sc.norm_1(x))
 
   for data in (np.array([-3.0, 2.0, 0.0]), np.zeros(3), np.array([1.0, np.nan, 2.0])):
     a, b = f(data)
@@ -118,11 +125,11 @@ def test_unchosen_nan_partial(kind, sparse):
   build = sc.max if kind == "max" else sc.min
   sign = 1 if kind == "max" else -1
 
-  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("t"), sc.arg("g")))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "t"], Annotated[sc.AnyTensor, "g"]]:
     source = sc.pack(x, CanonicalPattern((2, 2), (0, 1), (0, 1))) if sparse else x
     y = build(sign * source.sqrt())
-    return sc.jvp(y, x, sc.const(np.ones(2))), sc.gradient(y, x)
+    return sc.tup(sc.jvp(y, x, sc.const(np.ones(2))), sc.gradient(y, x))
 
   t, g = f(np.array([0.0, 4.0]))
   np.testing.assert_equal(t, sign * 0.25)
@@ -132,8 +139,8 @@ def test_unchosen_nan_partial(kind, sparse):
 @pytest.mark.parametrize("build,reference", [(sc.maximum, np.maximum), (sc.minimum, np.minimum)])
 @pytest.mark.parametrize("lowering", ["scalar", "block"])
 def test_elementwise_nan_in_either_operand(build, reference, lowering):
-  @sc.function(sc.arg("x", (2, 64)), outputs=sc.arg("y"))
-  def f(x):
+  @sc.function
+  def f(x: Annotated[sc.MatrixXd, (2, 64)]) -> Annotated[sc.AnyTensor, "y"]:
     return build(x[0], x[1]).with_lowering(lowering)
 
   data = np.tile([[-1.0], [2.0]], (1, 64))
@@ -151,12 +158,15 @@ def test_sparse_public_builders_nan_axes_and_indices(kind, lowering):
   build, arg, ref, aref = (sc.max, sc.argmax, np.max, np.argmax) if kind == "max" else (sc.min, sc.argmin, np.min, np.argmin)
   axes = [None, 0, -1, ()]
 
-  @sc.function(sc.arg("x", pattern.nnz), outputs=sc.group(*(sc.group(sc.arg(f"v{i}"), sc.arg(f"a{i}")) for i in range(4))))
-  def f(x):
+  def f_body(x):
     source = sc.pack(x, pattern).with_lowering(lowering)
     return tuple(
       (build(source, axis=axis, keepdims=True), sc.cast(arg(source, axis=axis if axis != () else 1, keepdims=True), "float64")) for axis in axes
     )
+
+  f = sc.Function.from_trees(
+    f_body, (sc.arg("x", pattern.nnz),), outputs=sc.group(*(sc.group(sc.arg(f"v{i}"), sc.arg(f"a{i}")) for i in range(4))), name="f"
+  )
 
   for data in (np.array([-1.0, 2.0, 0.0, -3.0]), np.array([np.nan, 2.0, 0.0, np.nan])):
     dense = sparse.coo_array((data, (pattern.rows, pattern.cols)), shape=pattern.shape).toarray()
@@ -170,10 +180,10 @@ def test_sparse_public_builders_nan_axes_and_indices(kind, lowering):
 def test_sparse_leading_axis_tangent_keeps_pattern():
   pattern = CanonicalPattern((2, 3), (0, 1), (0, 2))
 
-  @sc.function(sc.arg("x", (2, 2)), outputs=sc.group(sc.arg("t"), sc.arg("g")))
-  def f(x):
+  @sc.function
+  def f(x: sc.Matrix22d) -> sc.Tup[Annotated[sc.AnyTensor, "t"], Annotated[sc.AnyTensor, "g"]]:
     y = sc.max(sc.pack(x, pattern, shape=(2, 2, 3)), 0)
-    return sc.to_dense(sc.jvp(y, x, sc.const(np.ones(x.shape)))), sc.gradient(y.sum(), x)
+    return sc.tup(sc.to_dense(sc.jvp(y, x, sc.const(np.ones(x.shape)))), sc.gradient(y.sum(), x))
 
   t, g = map(np.asarray, f(np.array([[1.0, 2.0], [3.0, 2.0]])))
   np.testing.assert_equal(t, [[1, 0, 0], [0, 0, 1]])
@@ -182,10 +192,10 @@ def test_sparse_leading_axis_tangent_keeps_pattern():
 
 @pytest.mark.parametrize("name", ["abs", "floor", "ceil"])
 def test_zero_partial_masks_an_infinite_inner_partial(name):
-  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("t"), sc.arg("g")))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "t"], Annotated[sc.AnyTensor, "g"]]:
     y = getattr(x.sqrt(), name)().sum()
-    return sc.jvp(y, x, sc.const(np.ones(2))), sc.gradient(y, x)
+    return sc.tup(sc.jvp(y, x, sc.const(np.ones(2))), sc.gradient(y, x))
 
   t, g = map(np.asarray, f(np.array([0.0, 4.0])))
   np.testing.assert_equal(t, 0.25 if name == "abs" else 0)
@@ -193,10 +203,10 @@ def test_zero_partial_masks_an_infinite_inner_partial(name):
 
 
 def test_nonzero_ties_in_composed_extrema():
-  @sc.function(sc.arg("x", 5), outputs=sc.group(sc.arg("t"), sc.arg("g"), sc.arg("h")))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector5d) -> sc.Tup[Annotated[sc.AnyTensor, "t"], Annotated[sc.AnyTensor, "g"], Annotated[sc.AnyTensor, "h"]]:
     y = sc.maximum(x, 1).sum() + sc.max(x) + sc.min(x)
-    return sc.jvp_many(y, x, sc.const(np.eye(5))), sc.gradient(y, x), sc.hessian(y, x)
+    return sc.tup(sc.jvp_many(y, x, sc.const(np.eye(5))), sc.gradient(y, x), sc.hessian(y, x))
 
   t, g, h = map(np.asarray, f(np.array([1.0, 3.0, 3.0, -2.0, -2.0])))
   np.testing.assert_equal(t, [0.5, 1.5, 1.5, 0.5, 0.5])
@@ -205,10 +215,10 @@ def test_nonzero_ties_in_composed_extrema():
 
 
 def test_tied_norm_inf_through_a_transposed_view():
-  @sc.function(sc.arg("x", (2, 3)), outputs=sc.group(sc.arg("g"), sc.arg("h")))
-  def f(x):
+  @sc.function
+  def f(x: Annotated[sc.MatrixXd, (2, 3)]) -> sc.Tup[Annotated[sc.AnyTensor, "g"], Annotated[sc.AnyTensor, "h"]]:
     y = sc.norm_inf(x.T[:, ::-1])
-    return sc.gradient(y, x), sc.hessian(y, x)
+    return sc.tup(sc.gradient(y, x), sc.hessian(y, x))
 
   g, h = map(np.asarray, f(np.array([[-3.0, 1.0, 3.0], [2.0, -3.0, 0.0]])))
   np.testing.assert_allclose(g, [[-1 / 3, 0, 1 / 3], [0, -1 / 3, 0]])
@@ -220,11 +230,11 @@ def test_tied_norm_inf_through_a_transposed_view():
 def test_outer_where_mask_survives_extremum_reduction(kind, sparse):
   build = sc.max if kind == "max" else sc.min
 
-  @sc.function(sc.arg("x", 2), sc.arg("p", ()), outputs=sc.group(sc.arg("t"), sc.arg("g")))
-  def f(x, p):
+  @sc.function
+  def f(x: sc.Vector2d, p: sc.Scalar64) -> sc.Tup[Annotated[sc.AnyTensor, "t"], Annotated[sc.AnyTensor, "g"]]:
     source = sc.pack(x, CanonicalPattern((2, 2), (0, 1), (0, 1))) if sparse else x
     y = sc.where(p > 0, build(source.sqrt(), axis=1 if sparse else None), 0).sum()
-    return sc.jvp(y, x, sc.const(np.ones(2))), sc.gradient(y, x)
+    return sc.tup(sc.jvp(y, x, sc.const(np.ones(2))), sc.gradient(y, x))
 
   t, g = map(np.asarray, f(np.zeros(2), np.array(-1.0)))
   np.testing.assert_equal(t, 0)
@@ -236,12 +246,12 @@ def test_outer_sparse_where_mask_survives_leading_axis_extremum(kind):
   pattern = CanonicalPattern((2, 3), (0, 1), (0, 2))
   build = sc.max if kind == "max" else sc.min
 
-  @sc.function(sc.arg("x", (2, 2)), sc.arg("p", (2, 1)), outputs=sc.group(sc.arg("t"), sc.arg("g")))
-  def f(x, p):
+  @sc.function
+  def f(x: sc.Matrix22d, p: Annotated[sc.MatrixXd, (2, 1)]) -> sc.Tup[Annotated[sc.AnyTensor, "t"], Annotated[sc.AnyTensor, "g"]]:
     source = sc.pack(x, pattern, shape=(2, 2, 3))
     y = build(source.sqrt(), 0)
     cost = sc.where(p > 0, y, 0).sum()
-    return sc.jvp(cost, x, sc.const(np.ones(x.shape))), sc.gradient(cost, x)
+    return sc.tup(sc.jvp(cost, x, sc.const(np.ones(x.shape))), sc.gradient(cost, x))
 
   tangent, gradient = map(np.asarray, f(np.zeros((2, 2)), -np.ones((2, 1))))
   np.testing.assert_equal(tangent, 0)

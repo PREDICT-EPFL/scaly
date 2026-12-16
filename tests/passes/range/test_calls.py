@@ -1,5 +1,6 @@
 """Call invocations keep sibling outputs and custom-rule residuals together."""
 
+from typing import Annotated
 from functools import partial
 
 import numpy as np
@@ -31,12 +32,12 @@ def _range_invocations(fun, op=RangeOp.CALL):
 
 @pytest.mark.parametrize("length", [0, 5])
 def test_multi_output_map_uses_one_loop_and_matches_numpy(length) -> None:
-  @sc.function(sc.arg("x", 2), sc.arg("p", ()))
-  def pair(x, p):
+  @sc.function
+  def pair(x: sc.Vector2d, p: sc.Scalar64):
     return x.sin() + p, x * x, x.sum() * p
 
-  @sc.function(sc.arg("xs", 2 * length + 1), sc.arg("p", ()))
-  def outer(xs: sc.Expr, p: sc.Expr):
+  @sc.function
+  def outer(xs: Annotated[sc.VectorXd, 2 * length + 1], p: sc.Scalar64):
     a, _, b = sc.vmap(pair, length)(sc.window(xs, 1, 2), sc.broadcast(p))
     return b, a, b
 
@@ -58,8 +59,8 @@ def test_multi_output_map_uses_one_loop_and_matches_numpy(length) -> None:
 
 @pytest.mark.parametrize("mapped", [False, True])
 def test_custom_rule_residual_shares_its_primal_invocation(mapped) -> None:
-  @sc.function(sc.arg("x", ()))
-  def square(x):
+  @sc.function
+  def square(x: sc.Scalar64):
     return x * x
 
   @sc.function()
@@ -89,8 +90,8 @@ def test_custom_rule_residual_shares_its_primal_invocation(mapped) -> None:
 
 @pytest.mark.parametrize("carried", [False, True])
 def test_loop_residuals_precede_the_count_and_trajectories(carried) -> None:
-  @sc.function(sc.arg("x", ()))
-  def square(x):
+  @sc.function
+  def square(x: sc.Scalar64):
     return x * x
 
   @sc.function()
@@ -127,12 +128,12 @@ def test_loop_residuals_precede_the_count_and_trajectories(carried) -> None:
   if carried:
     np.testing.assert_allclose(result[3], entering)
 
-    @sc.function(sc.arg("x", ()), outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)))
-    def positive(x):
+    @sc.function
+    def positive(x: sc.Scalar64) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
       return x > 0
 
-    @sc.function(sc.arg("x", ()))
-    def counted_custom_loop(x):
+    @sc.function
+    def counted_custom_loop(x: sc.Scalar64):
       final, count = sc.while_loop(positive, callee, x, max_iter=3)
       return final, count.cast(sc.dtypes.float64)
 
@@ -148,12 +149,12 @@ def test_loop_residuals_precede_the_count_and_trajectories(carried) -> None:
 
 
 def test_different_map_layouts_are_distinct_invocations() -> None:
-  @sc.function(sc.arg("x", 2))
-  def pair(x):
+  @sc.function
+  def pair(x: sc.Vector2d):
     return x.sin(), x.sum()
 
-  @sc.function(sc.arg("xs", 9))
-  def outer(xs: sc.Expr):
+  @sc.function
+  def outer(xs: Annotated[sc.VectorXd, 9]):
     a, b = sc.vmap(pair, 3)(sc.window(xs, 0, 2))
     c, d = sc.vmap(pair, 3)(sc.window(xs, 1, 2))
     e, f = sc.vmap(pair, 3)(sc.window(xs, 0, 3))
@@ -183,12 +184,12 @@ _ROUND_TRIP_PATTERN = CanonicalPattern((2, 3), (0, 0, 1), (0, 2, 1))
   ids=["reshape", "pack", "values"],
 )
 def test_round_trip_argument_shares_one_invocation(arg_type, round_trip) -> None:
-  @sc.function(sc.arg("x", arg_type))
-  def callee(x):
+  @sc.function
+  def callee(x: Annotated[sc.AnyTensor, sc.arg("x", arg_type)]):
     return (x * x).block()
 
-  @sc.function(sc.arg("x", arg_type))
-  def outer(x):
+  @sc.function
+  def outer(x: Annotated[sc.AnyTensor, sc.arg("x", arg_type)]):
     return callee(x) + callee(round_trip(x))
 
   assert sum(node.op == ProgramOp.CALL for node in walk_program(_lowered_main(outer))) == 1
@@ -201,18 +202,21 @@ def test_sparse_siblings_preserve_each_declared_layout(length) -> None:
   short_layout = SparsityPattern(short.shape, (0, 1, 0), (3, 1, 0))
   wide_type, short_type = sc.TensorType(pattern.shape, pattern=pattern), sc.TensorType(short.shape, pattern=short)
 
-  @sc.function(
-    sc.arg("x", wide_type, layout="csc"),
-    outputs=sc.group(sc.arg("wide", wide_type, layout="csc"), sc.arg("unused", pattern.shape), sc.arg("short", short_type, layout=short_layout)),
-  )
-  def stage(x):
+  @sc.function
+  def stage(
+    x: Annotated[sc.AnyTensor, sc.arg("x", wide_type, layout="csc")],
+  ) -> sc.Tup[
+    Annotated[sc.AnyTensor, sc.arg("wide", wide_type, layout="csc")],
+    Annotated[sc.DenseTensor, sc.TensorType(pattern.shape), "unused"],
+    Annotated[sc.AnyTensor, sc.arg("short", short_type, layout=short_layout)],
+  ]:
     dense = sc.to_dense(x)
-    return (2.0 * x).block(), dense, sc.from_dense(dense[:2, :].sin(), short).block()
+    return sc.tup((2.0 * x).block(), dense, sc.from_dense(dense[:2, :].sin(), short).block())
 
   shape = pattern.shape if length is None else (length, *pattern.shape)
 
-  @sc.function(sc.arg("xs", sc.TensorType(shape, pattern=pattern), layout="csr"))
-  def outer(xs):
+  @sc.function
+  def outer(xs: Annotated[sc.AnyTensor, sc.arg("xs", sc.TensorType(shape, pattern=pattern), layout="csr")]):
     a, _, b = stage(xs) if length is None else sc.vmap(stage, length)(xs)
     return b, a
 
@@ -250,8 +254,8 @@ def _has_carried_loop(fun):
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_unrolling_preserves_reduction_order_bitwise(reverse) -> None:
-  @sc.function(sc.arg("c", 3))
-  def step(c):
+  @sc.function
+  def step(c: sc.Vector3d):
     return sc.stack([c.sum(), c[1] * 0.5, c[2] + 0.125])
 
   expanded = _static_scan(step, 5, "scalar", reverse=reverse)
@@ -263,8 +267,8 @@ def test_unrolling_preserves_reduction_order_bitwise(reverse) -> None:
 def test_small_static_triangle_folds_masked_terms() -> None:
   from scaly.codegen import render_c_source
 
-  @sc.function(sc.arg("c", 4), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(c, j):
+  @sc.function
+  def step(c: sc.Vector4d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     return c + sc.where(sc.const(np.arange(4, dtype=np.int64)) < j, c.sin(), 0.0)
 
   x = sc.sym("x", 4)
@@ -280,12 +284,12 @@ def test_small_static_triangle_folds_masked_terms() -> None:
 
 
 def test_nested_scan_work_is_included_in_outer_budget() -> None:
-  @sc.function(sc.arg("c", 8))
-  def rhs(c):
+  @sc.function
+  def rhs(c: Annotated[sc.VectorXd, 8]):
     return c.sin() + c
 
-  @sc.function(sc.arg("c", 8))
-  def solve_many(c):
+  @sc.function
+  def solve_many(c: Annotated[sc.VectorXd, 8]):
     value, _ = sc.scan(rhs, c, length=100)
     return value
 
@@ -296,14 +300,14 @@ def test_nested_scan_work_is_included_in_outer_budget() -> None:
 
 
 def test_condition_and_narrow_store_prevent_expansion() -> None:
-  @sc.function(sc.arg("c", ()))
-  def step(c):
+  @sc.function
+  def step(c: sc.Scalar64):
     return (c.cast(sc.dtypes.float32) + sc.const(np.float32(0.1))).cast(sc.dtypes.float64)
 
   assert _has_carried_loop(_static_scan(step, 2, "scalar"))
 
-  @sc.function(sc.arg("c", ()))
-  def cond(c):
+  @sc.function
+  def cond(c: sc.Scalar64):
     return c < 2.0
 
   x = sc.sym("x")
@@ -314,8 +318,8 @@ def test_condition_and_narrow_store_prevent_expansion() -> None:
 
 @pytest.mark.parametrize("hints", [("scalar", "block"), ("auto", "scalar")])
 def test_duplicate_loop_results_share_storage_and_hints(hints) -> None:
-  @sc.function(sc.arg("c", ()))
-  def step(c):
+  @sc.function
+  def step(c: sc.Scalar64):
     return c * 1.25 + 0.1
 
   x = sc.sym("x")
@@ -330,12 +334,12 @@ def test_static_scan_keeps_cached_sparse_reorders_initialized(tmp_path, monkeypa
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
   type_ = sc.TensorType((2, 2), pattern=CanonicalPattern((2, 2), (0, 0, 1), (0, 1, 0)))
 
-  @sc.function(sc.arg("a", type_, layout="csr"), outputs=sc.arg("an", type_, layout="csr"))
-  def double(a):
+  @sc.function
+  def double(a: Annotated[sc.AnyTensor, sc.arg("a", type_, layout="csr")]) -> Annotated[sc.AnyTensor, sc.arg("an", type_, layout="csr")]:
     return a * 2.0
 
-  @sc.function(sc.arg("a", type_, layout="csc"))
-  def f(a):
+  @sc.function
+  def f(a: Annotated[sc.AnyTensor, sc.arg("a", type_, layout="csc")]):
     y, _ = sc.scan(double, a, length=2)
     return sc.to_dense(y), sc.to_dense(double(a))
 
@@ -351,8 +355,8 @@ def test_unrolled_trajectory_writes_its_mutable_storage(size, reverse, tmp_path,
 
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
 
-  @sc.function(sc.arg("c", size))
-  def double(c):
+  @sc.function
+  def double(c: Annotated[sc.VectorXd, size]):
     return c * 2.0
 
   x = sc.sym("x", size)
@@ -367,8 +371,8 @@ def test_unrolled_trajectory_writes_its_mutable_storage(size, reverse, tmp_path,
 def test_unrolled_index_arithmetic_preserves_nan_and_zero_bits(tmp_path, monkeypatch) -> None:
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
 
-  @sc.function(sc.arg("c", 4), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(c, j):
+  @sc.function
+  def step(c: sc.Vector4d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     return c * j.cast(sc.dtypes.float64) + 1.0
 
   x = sc.sym("x", 4)
@@ -396,8 +400,8 @@ def _spd(n):
 def test_dense_factorization_unrolls_its_triangle_within_the_budget(n, tmp_path, monkeypatch) -> None:
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
 
-  @sc.function(sc.arg("A", (n, n)), sc.arg("b", (n, 1)))
-  def factor_and_solve(A, b):
+  @sc.function
+  def factor_and_solve(A: Annotated[sc.MatrixXd, (n, n)], b: Annotated[sc.MatrixXd, (n, 1)]):
     L, status = sc.linalg.cholesky(A)
     x, solved = sc.linalg.solve(A, b, assume="pos")
     return L, status, x, solved
@@ -421,27 +425,32 @@ _FLIP = np.array([True, False, False, True])
 def _table_driven(scale: float = 1.0, flips: np.ndarray = _FLIP):
   """A column loop shaped like a sparse factorization: trip counts, gathers and scatters from constant tables."""
 
-  @sc.function(sc.arg("acc", 4), sc.arg("k", sc.TensorType((), sc.dtypes.int64)), sc.arg("x", 4), sc.arg("start", sc.TensorType((), sc.dtypes.int64)))
-  def entry(acc, k, x, start):
+  @sc.function
+  def entry(
+    acc: sc.Vector4d,
+    k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)],
+    x: sc.Vector4d,
+    start: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)],
+  ):
     e = start + k
     return sc.scatter(acc, sc.gather(sc.const(_DEST), e), sc.gather(x, sc.gather(sc.const(_ROWS), e)).sin() * scale)
 
-  @sc.function(sc.arg("w", 4))
-  def flip(w):
+  @sc.function
+  def flip(w: sc.Vector4d):
     return -w.cos()
 
-  @sc.function(sc.arg("w", 4))
-  def keep(w):
+  @sc.function
+  def keep(w: sc.Vector4d):
     return w * 0.5
 
-  @sc.function(sc.arg("w", 4), sc.arg("j", sc.TensorType((), sc.dtypes.int64)), sc.arg("x", 4))
-  def column(w, j, x):
+  @sc.function
+  def column(w: sc.Vector4d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], x: sc.Vector4d):
     trip = sc.gather(sc.const(_COUNTS), j)
     w, _ = sc.scan(entry, w, (sc.broadcast(x), sc.broadcast(sc.gather(sc.const(_STARTS), j))), length=3, trip=trip, index=True)
     return sc.cond(sc.gather(sc.const(flips), j), (keep, flip), w)
 
-  @sc.function(sc.arg("x", 4))
-  def columns(x):
+  @sc.function
+  def columns(x: sc.Vector4d):
     w, _ = sc.scan(column, sc.const(np.zeros(4)), (sc.broadcast(x),), length=4, index=True)
     return w
 
@@ -477,12 +486,12 @@ def test_table_driven_nest_goes_straight_line_and_keeps_the_taken_branch(tmp_pat
 
 
 def test_step_dependent_expansion_charges_trips_and_constant_results(monkeypatch) -> None:
-  @sc.function(sc.arg("empty", (0,)))
-  def noop(empty):
+  @sc.function
+  def noop(empty: Annotated[sc.VectorXd, 0]):
     return empty
 
-  @sc.function(sc.arg("empty", (0,)), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def idle(empty, j):
+  @sc.function
+  def idle(empty: Annotated[sc.VectorXd, 0], j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     (result, _) = sc.scan(noop, empty, length=70_000, trip=sc.gather(sc.const(np.array([69_999, 70_000], dtype=np.int64)), j))
     return result
 
@@ -502,12 +511,12 @@ def test_step_dependent_expansion_charges_trips_and_constant_results(monkeypatch
     lower_function(ConcreteFunction._from_exprs("idle_trips", [x], [y], ["x"], ["y"]))
   assert visits <= 65_536
 
-  @sc.function(sc.arg("i", sc.TensorType((), sc.dtypes.int64)))
-  def increment(i):
+  @sc.function
+  def increment(i: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     return i + 1
 
-  @sc.function(sc.arg("i", sc.TensorType((), sc.dtypes.int64)), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def count(i, j):
+  @sc.function
+  def count(i: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     i, _ = sc.scan(increment, i, length=2, trip=j % 2)
     return i, i
 
@@ -522,12 +531,12 @@ def test_step_dependent_expansion_charges_trips_and_constant_results(monkeypatch
 def test_an_expression_nested_in_one_store_costs_each_operation(step_dependent: bool) -> None:
   """A step that stores one value costs every operation of it: 90 steps of 20 sines each stay a loop."""
 
-  @sc.function(sc.arg("c", ()))
-  def keep(c):
+  @sc.function
+  def keep(c: sc.Scalar64):
     return c
 
-  @sc.function(sc.arg("x", ()), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(x, j):
+  @sc.function
+  def step(x: sc.Scalar64, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     if step_dependent:
       x, _ = sc.scan(keep, x, length=2, trip=j % 2)
     for _ in range(20):
@@ -543,12 +552,12 @@ def test_an_expression_nested_in_one_store_costs_each_operation(step_dependent: 
 def test_a_value_stored_into_many_results_costs_each_store() -> None:
   """The budget counts a value once, but each result it reaches is a store in the C."""
 
-  @sc.function(sc.arg("c", ()))
-  def keep(c):
+  @sc.function
+  def keep(c: sc.Scalar64):
     return c
 
-  @sc.function(sc.arg("c", ()), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(c, j):
+  @sc.function
+  def step(c: sc.Scalar64, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     c, _ = sc.scan(keep, c, length=2, trip=j % 2)
     return c, c
 
@@ -559,12 +568,12 @@ def test_a_value_stored_into_many_results_costs_each_store() -> None:
 
 
 def test_a_call_reads_a_contiguous_slice_or_reshape_in_place() -> None:
-  @sc.function(sc.arg("x", 30), outputs=sc.arg("y"))
-  def stage(x):
+  @sc.function
+  def stage(x: Annotated[sc.VectorXd, 30]) -> Annotated[sc.AnyTensor, "y"]:
     return (x.sin() * x.cos().sum()).block()
 
-  @sc.function(sc.arg("xs", 90), outputs=sc.arg("y"))
-  def entry(xs):
+  @sc.function
+  def entry(xs: Annotated[sc.VectorXd, 90]) -> Annotated[sc.AnyTensor, "y"]:
     return (stage(xs[30:60]) + stage(xs.reshape((3, 30))[2])).block()
 
   main = _lowered_main(entry)

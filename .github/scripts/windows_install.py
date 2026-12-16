@@ -29,8 +29,8 @@ compiler = find_c_compiler()
 assert compiler is not None and compiler.source == "zig-bin", compiler
 assert Path(sys.prefix).resolve() in Path(compiler.command[0]).resolve().parents, compiler
 
-@sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2), name="installed_core")
-def core(x):
+@sc.function("installed_core")
+def core(x: sc.Vector2d) -> sc.Vector2d:
   return x.sin() + x * x
 
 values = np.array([0.25, -0.5])
@@ -41,8 +41,8 @@ for module in (sc, scaly_ipopt, scaly_piqp, scaly_sqp):
   assert site in Path(module.__file__).resolve().parents, module.__file__
 
 # Direct: a solver Function called from Python. min 0.5 |x - (1, 2)|^2  s.t.  x0 + x1 = 3 - p, x >= 0.
-@sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()), name="direct_qp")
-def direct(x, p):
+@sc.problem("direct_qp")
+def direct(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec:
   return sc.ProblemSpec(minimize=0.5 * sc.sumsqr(x - sc.const(np.array([1.0, 2.0]))), eq=(x.sum() - (3.0 - p),), lb=sc.const(0.0))
 
 qp = sc.solver(direct, "piqp")
@@ -54,8 +54,8 @@ for p in (0.0, 1.0):
   assert np.isfinite(stats.t_total) and stats.t_total >= 0, stats
 
 # Generated: the same QP inside a Scaly function, whose compiled module calls PIQP.
-@sc.function(sc.arg("p", ()), outputs=sc.arg("y"), name="nested_qp")
-def nested(p):
+@sc.function("nested_qp")
+def nested(p: sc.Scalar64) -> sc.Scalar64:
   return qp(p)[0].sum() * 2.0
 
 np.testing.assert_allclose(nested(np.array(1.0)), 4.0, atol=1e-7)
@@ -63,8 +63,8 @@ nested_stats = nested.solver_stats()
 assert nested_stats.to_solver_status().ok and nested_stats.iter > 0, nested_stats
 
 # SQP over PIQP: the point of the disk of radius r nearest to (2, 1) is (2, 1) r / sqrt(5).
-@sc.problem(vars=sc.arg("x", 2), params=sc.arg("r", ()), name="disk")
-def disk(x, r):
+@sc.problem("disk")
+def disk(x: sc.Vector2d, r: sc.Scalar64) -> sc.ProblemSpec:
   return sc.ProblemSpec(minimize=sc.sumsqr(x - sc.const(np.array([2.0, 1.0]))), ineq=(sc.bounded(sc.sumsqr(x) - r * r, hi=0.0),))
 
 sqp = sc.solver(disk, "sqp")
@@ -87,8 +87,8 @@ for r in (1.0, 0.5):
   assert stats.primal_viol < 1e-6 and stats.n_eval_f > 0, stats
   assert np.isfinite(stats.t_total) and stats.t_total >= 0, stats
 
-@sc.function(sc.arg("r", ()), outputs=sc.arg("y"), name="nested_nlp")
-def nested_nlp(r):
+@sc.function
+def nested_nlp(r: sc.Scalar64) -> sc.Scalar64:
   return ipopt(r)[0].sum()
 
 np.testing.assert_allclose(nested_nlp(np.array(1.0)), 3.0 / np.sqrt(5.0), atol=1e-6)

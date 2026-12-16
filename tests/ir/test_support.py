@@ -1,5 +1,6 @@
 """Value support rules, cache behavior and randomized soundness against NumPy."""
 
+from typing import Annotated
 import math
 import tracemalloc
 from itertools import combinations
@@ -207,9 +208,9 @@ def test_call_support_cache_is_shared_by_outputs_and_argument_support() -> None:
   from scaly.function.model import as_concrete
   from scaly.ir.support import specialize_support
 
-  @sc.function(sc.arg("x", 4), outputs=sc.group(sc.arg("a"), sc.arg("b")), name="support_siblings")
-  def callee(x):
-    return x.sin(), x[::-1]
+  @sc.function("support_siblings")
+  def callee(x: sc.Vector4d) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"]]:
+    return sc.tup(x.sin(), x[::-1])
 
   concrete = as_concrete(callee)
   x = _masked("support_actual", [0, 1, 0, 1])
@@ -287,8 +288,8 @@ def test_carried_support_unions_argument_windows(start, stride, length, reverse,
   pattern = SparsityPattern.from_mask(np.eye(3, dtype=bool)).canonicalize()[0]
   tile_type = TensorType((3, 3), pattern=pattern) if sparse else TensorType((3,))
 
-  @sc.function(sc.arg("carry", 3), sc.arg("tile", tile_type))
-  def body(carry, tile):
+  @sc.function
+  def body(carry: sc.Vector3d, tile: Annotated[sc.AnyTensor, sc.arg("tile", tile_type)]):
     return carry + sc.values(tile), tile
 
   mask = np.array([1, 1, 0, 0, 1, 0, 0, 0, 1], dtype=bool)
@@ -304,8 +305,8 @@ def test_carried_support_unions_argument_windows(start, stride, length, reverse,
 
 
 def test_carried_support_preserves_empty_and_unknown_broadcasts() -> None:
-  @sc.function(sc.arg("carry", 3), sc.arg("tile", 3))
-  def body(carry, tile):
+  @sc.function
+  def body(carry: sc.Vector3d, tile: sc.Vector3d):
     return carry + tile
 
   for actual, expected in [(sc.const(np.zeros(3)), frozenset()), (sc.sym("carried_unknown", 3), None)]:
@@ -316,8 +317,8 @@ def test_carried_support_preserves_empty_and_unknown_broadcasts() -> None:
 def test_carried_broadcast_support_uses_memory_for_one_window() -> None:
   size = 3072
 
-  @sc.function(sc.arg("carry", size), sc.arg("tile", size))
-  def body(carry, tile):
+  @sc.function
+  def body(carry: Annotated[sc.VectorXd, size], tile: Annotated[sc.VectorXd, size, "tile"]):
     return carry + tile
 
   actual = sc.const(np.arange(size, dtype=float) % 2)
@@ -409,8 +410,8 @@ def test_disjoint_products_fold_and_structural_zero_removes_nan() -> None:
     assert folded.op == ExprOp.CONST
     np.testing.assert_array_equal(folded.value, np.zeros(expr.shape))
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="support_nan_product")
-  def fn(x):
+  @sc.function("support_nan_product")
+  def fn(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.simplify((x * sc.const([1, 0])) * sc.const([0, math.nan]))
 
   np.testing.assert_array_equal(fn(np.ones(2)), np.zeros(2))

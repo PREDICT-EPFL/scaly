@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -20,8 +21,8 @@ TILES = [
 
 
 def _stage() -> sc.Function:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="bake_stage")
-  def stage(x):
+  @sc.function("bake_stage")
+  def stage(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return x.sin() * (x @ sc.const(np.ones(3)))
 
   return stage
@@ -57,17 +58,19 @@ def test_constant_seed_tiles(pattern: list[int], baked: bool) -> None:
   length = len(pattern)
   seeds = _seeds(pattern)
 
-  @sc.function(sc.arg("z", 3 * length), outputs=sc.arg("dy", (3, 3 * length)), name="bake")
-  def fn(z):
+  @sc.function("bake")
+  def fn(z: Annotated[sc.VectorXd, 3 * length]) -> Annotated[sc.MatrixXd, (3, 3 * length), "dy"]:
     return sc.jvp_many(_mapped_call(stage, length, [(z, 0, 3)]), z, sc.const(seeds))
 
-  @sc.function(sc.arg("z", 3 * length), outputs=sc.arg("dy", (3, 3 * length)), name="bake_ref")
-  def ref(z):
+  @sc.function("bake_ref")
+  def ref(z: Annotated[sc.VectorXd, 3 * length]) -> Annotated[sc.MatrixXd, (3, 3 * length), "dy"]:
     mapped = _mapped_call(stage, length, [(z, 0, 3)])
     return sc.stack([sc.jvp(mapped, z, sc.const(seed)) for seed in seeds])
 
-  @sc.function(sc.group(sc.arg("z", 3 * length), sc.arg("runtime_seed", seeds.shape)), outputs=sc.arg("dy", (3, 3 * length)), name="bake_runtime")
-  def runtime(inputs):
+  @sc.function("bake_runtime")
+  def runtime(
+    inputs: sc.Tup[Annotated[sc.VectorXd, 3 * length, "z"], Annotated[sc.DenseTensor, sc.TensorType(seeds.shape), "runtime_seed"]],
+  ) -> Annotated[sc.MatrixXd, (3, 3 * length), "dy"]:
     z, seed = inputs
     return sc.jvp_many(_mapped_call(stage, length, [(z, 0, 3)]), z, seed)
 
@@ -92,13 +95,15 @@ def test_constant_seed_tiles(pattern: list[int], baked: bool) -> None:
 
 def test_local_coloring_and_packed_contributions_keep_seed_order():
 
-  @sc.function(sc.group(sc.arg("local_x", 2), sc.arg("dense_y", 2)), outputs=sc.arg("out"), name="local_dense_stage")
-  def stage(inputs):
+  @sc.function("local_dense_stage")
+  def stage(inputs: sc.Tup[Annotated[sc.Vector2d, "local_x"], Annotated[sc.Vector2d, "dense_y"]]) -> Annotated[sc.AnyTensor, "out"]:
     x, y = inputs
     return x.sin() + sc.stack([y[0] * y[1], y[0] / (y[1] + 2)])
 
-  @sc.function(sc.group(sc.arg("local_z", 12), sc.arg("local_seeds", (2, 12))), outputs=sc.arg("dy", (2, 6)), name="local_dense_products")
-  def products(inputs):
+  @sc.function("local_dense_products")
+  def products(
+    inputs: sc.Tup[Annotated[sc.VectorXd, 12, "local_z"], Annotated[sc.MatrixXd, (2, 12), "local_seeds"]],
+  ) -> Annotated[sc.MatrixXd, (2, 6), "dy"]:
     z, seeds = inputs
     return sc.jvp_many(_mapped_call(stage, 3, [(z, 0, 4), (z, 2, 4)]), z, seeds)
 
@@ -129,19 +134,19 @@ def test_local_coloring_and_packed_contributions_keep_seed_order():
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_disjoint_constant_colors_select_typed_partials_without_zero_products(dtype):
-  @sc.function(
-    sc.arg("x", sc.TensorType((4,), sc.dtypes.float32 if dtype == np.float32 else sc.dtypes.float64)), outputs=sc.arg("y"), name="selected_stage"
-  )
-  def stage(x):
+  @sc.function("selected_stage")
+  def stage(
+    x: Annotated[sc.DenseTensor, sc.TensorType((4,), sc.dtypes.float32 if dtype == np.float32 else sc.dtypes.float64)],
+  ) -> Annotated[sc.AnyTensor, "y"]:
     return sc.stack([x[0].sin() + x[1].cos(), x[2].sin() + x[3].cos()])
 
   permutations = [[0, 1, 2, 3], [1, 3, 0, 2], [2, 0, 3, 1], [3, 2, 1, 0], [1, 0, 3, 2]]
   seeds = np.concatenate([np.eye(4, dtype=dtype)[order] for order in permutations], axis=1)
 
-  @sc.function(
-    sc.arg("z", sc.TensorType((20,), sc.dtypes.float32 if dtype == np.float32 else sc.dtypes.float64)), outputs=sc.arg("dy"), name="selected_colors"
-  )
-  def products(z):
+  @sc.function("selected_colors")
+  def products(
+    z: Annotated[sc.DenseTensor, sc.TensorType((20,), sc.dtypes.float32 if dtype == np.float32 else sc.dtypes.float64)],
+  ) -> Annotated[sc.AnyTensor, "dy"]:
     return sc.jvp_many(_mapped_call(stage, 5, [(z, 0, 4)]), z, sc.const(seeds, dtype=z.type.dtype))
 
   assert not any(node.op == ExprOp.MUL for node in topo(as_concrete(products).outputs))
@@ -162,15 +167,15 @@ def test_disjoint_constant_colors_select_typed_partials_without_zero_products(dt
 
 
 def test_empty_constant_color_selection_drops_the_mapped_derivative():
-  @sc.function(sc.arg("x", 4), outputs=sc.arg("y"))
-  def stage(x):
+  @sc.function
+  def stage(x: sc.Vector4d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.stack([x[0].sin() + x[1].cos(), x[2].sin()])
 
   seeds = np.zeros((3, 20))
   seeds[:, 3::4] = np.arange(1, 6)
 
-  @sc.function(sc.arg("z", 20), outputs=sc.arg("dy"))
-  def products(z):
+  @sc.function
+  def products(z: Annotated[sc.VectorXd, 20]) -> Annotated[sc.AnyTensor, "dy"]:
     return sc.jvp_many(_mapped_call(stage, 5, [(z, 0, 4)]), z, sc.const(seeds))
 
   assert not any(is_map(node) for node in topo(as_concrete(products).outputs))

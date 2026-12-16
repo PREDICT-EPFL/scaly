@@ -144,18 +144,23 @@ Here a stage model like the one in
 the last state goes through a terminal cost:
 
 ```python
-@sc.function(sc.arg("z", 2), sc.arg("u", 1), outputs=sc.arg("znext"))
-def model(z: sc.Expr, u: sc.Expr) -> sc.Expr:
+from typing import Annotated
+
+@sc.function
+def model(z: sc.Vector2d, u: sc.Vector1d) -> Annotated[sc.DenseTensor, "znext"]:
     return z + 0.1 * sc.concat([z[1:], u])
 
 
-@sc.function(sc.arg("z", 2), outputs=sc.arg("cost"))
-def terminal(z: sc.Expr) -> sc.Expr:
+@sc.function
+def terminal(z: sc.Vector2d) -> Annotated[sc.DenseTensor, "cost"]:
     return sc.sumsqr(z)
 
 
-@sc.function(sc.arg("zs", 20), sc.arg("us", 10), outputs=sc.arg("J"))
-def stages(zs: sc.Expr, us: sc.Expr) -> sc.Expr:
+@sc.function
+def stages(
+    zs: Annotated[sc.VectorXd, 20],
+    us: Annotated[sc.VectorXd, 10],
+) -> Annotated[sc.DenseTensor, "J"]:
     znexts = sc.vmap(model, 10)(zs.reshape((10, 2)), us.reshape((10, 1))).ravel()
     return terminal(znexts[18:])
 
@@ -223,8 +228,8 @@ of its range passes. `sc.render_range_assembly` prints them:
 from scaly.passes.range import lower_function
 
 
-@sc.function(sc.arg("x", 3), sc.arg("y", (4, 3)), outputs=sc.arg("out"))
-def scale(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+@sc.function
+def scale(x: sc.Vector3d, y: Annotated[sc.MatrixXd, (4, 3)]) -> Annotated[sc.DenseTensor, "out"]:
     return x.sin() * y
 
 

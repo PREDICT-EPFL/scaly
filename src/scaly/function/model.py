@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 import hashlib
+import inspect
 from typing import TYPE_CHECKING, Any, cast, overload
 
 import numpy as np
@@ -18,6 +19,87 @@ from .tree import Tree, _G, _Hole, _Leaf, _dtype_hole, _is_hole, _pattern_hole, 
 
 if TYPE_CHECKING:
   from ..solvers.stats import SolverStats
+  from .annotated import Dual, HasNum, HasSym, Tup
+
+  # Resolve both fields from the receiver. Using Parameters or Result as a dataclass field
+  # argument makes Function invariant when ty targets Python 3.14.
+  class _Inputs:
+    @overload
+    def __get__[S, N](self, instance: Function[Dual[S, N], Any], owner: object = None) -> Tree[S, N] | None: ...
+    @overload
+    def __get__(self, instance: object, owner: object = None) -> Tree[Any, Any] | None: ...
+    def __get__(self, instance: object, owner: object = None) -> Tree[Any, Any] | None: ...
+    def __set__(self, instance: object, value: Tree[Any, Any] | None) -> None: ...
+
+  class _Outputs:
+    @overload
+    def __get__[S, N](self, instance: Function[Any, Dual[S, N]], owner: object = None) -> Tree[S, N] | None: ...
+    @overload
+    def __get__(self, instance: object, owner: object = None) -> Tree[Any, Any] | None: ...
+    def __get__(self, instance: object, owner: object = None) -> Tree[Any, Any] | None: ...
+    def __set__(self, instance: object, value: Tree[Any, Any] | None) -> None: ...
+
+  class _Instances:
+    @overload
+    def __get__[SI, NI, SO, NO](
+      self, instance: Function[Dual[SI, NI], Dual[SO, NO]], owner: object = None
+    ) -> dict[Any, ConcreteFunction[SI, NI, SO, NO]]: ...
+    @overload
+    def __get__(self, instance: object, owner: object = None) -> dict[Any, ConcreteFunction[Any, Any, Any, Any]]: ...
+    def __get__(self, instance: object, owner: object = None) -> dict[Any, ConcreteFunction[Any, Any, Any, Any]]: ...
+
+  class _Calls[SI, NI, SO, NO]:
+    """A function's call once its parameter and result declarations are read both ways."""
+
+    @overload
+    def __call__[*Ns](self: _Calls[SI, tuple[*Ns], SO, NO], *args: *Ns) -> NO: ...
+    @overload
+    def __call__[*Ss](self: _Calls[tuple[*Ss], NI, SO, NO], *args: *Ss) -> SO: ...
+    def __call__(self, *args: Any) -> Any: ...
+
+  class _Sparsity[SI, NI]:
+    """``Function.sparsity`` once the parameters are read both ways."""
+
+    @overload
+    def __call__(self, *, of: str | None = None) -> CanonicalPattern | None: ...
+    @overload
+    def __call__[*Ns](self: _Sparsity[SI, tuple[*Ns]], *args: *Ns, of: str | None = None) -> CanonicalPattern | None: ...
+    @overload
+    def __call__[*Ss](self: _Sparsity[tuple[*Ss], NI], *args: *Ss, of: str | None = None) -> CanonicalPattern | None: ...
+    def __call__(self, *args: Any, of: str | None = None) -> CanonicalPattern | None: ...
+
+  class _SparsityOf:
+    @overload
+    def __get__[SI, NI](self, instance: Function[Dual[SI, NI], Any], owner: object = None) -> _Sparsity[SI, NI]: ...
+    @overload
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+
+  class _Single[I, O]:
+    def __call__[*Ts](self: _Single[tuple[*Ts], O], *args: *Ts) -> O: ...
+
+  # A declaration without two interpretations, such as a parameter annotated ``np.ndarray``, falls
+  # through to ``object``, which no call matches.
+  class _Dispatch:
+    @overload
+    def __get__[SI, NI, SO, NO](self, instance: Function[Dual[SI, NI], Dual[SO, NO]], owner: object = None) -> _Calls[SI, NI, SO, NO]: ...
+    @overload
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+
+  class _Symbolic:
+    @overload
+    def __get__[SI, SO](self, instance: Function[HasSym[SI], HasSym[SO]], owner: object = None) -> _Single[SI, SO]: ...
+    @overload
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+
+  class _Numerical:
+    @overload
+    def __get__[NI, NO](self, instance: Function[HasNum[NI], HasNum[NO]], owner: object = None) -> _Single[NI, NO]: ...
+    @overload
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+    def __get__(self, instance: object, owner: object = None) -> object: ...
 
 
 def _structure(value: Any) -> Any:
@@ -68,7 +150,7 @@ def _mangle(name: str, skeleton: Any, types: tuple[TensorType, ...], decls: tupl
 
 
 @dataclass(frozen=True, eq=False, repr=False)
-class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]:
+class Function[Parameters, Result]:
   """A Python body and declarations, traced once for each binding of its shape, dtype and pattern holes.
 
   Calling with symbolic leaves embeds the selected instance in a graph. Numerical leaves
@@ -76,13 +158,32 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
   ``instantiate`` returns the concrete graph for inspection or ahead-of-time compilation.
   """
 
+  # ``Parameters`` and ``Result`` are read two ways, symbolically and numerically, to type a call.
+
   name: str
-  _fn: Callable[..., SymbolicOutputs]
-  inputs: Tree[SymbolicInputs, NumericalInputs] | None
-  outputs: Tree[SymbolicOutputs, NumericalOutputs] | None
-  instances: dict[Any, ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]] = field(init=False, default_factory=dict)
+  _fn: Callable[..., Any]
+  if TYPE_CHECKING:
+    inputs: _Inputs
+    outputs: _Outputs
+    instances: _Instances = field(init=False)
+  else:
+    inputs: Tree[Any, Any] | None
+    outputs: Tree[Any, Any] | None
+    instances: dict[Any, ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
   _argument_cache: dict[Any, ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
   _instance_names: dict[str, Any] = field(init=False, default_factory=dict)
+
+  @staticmethod
+  def from_trees[*Ts, SO, NO](
+    fn: Callable[..., Any], inputs: tuple[*Ts], outputs: Tree[SO, NO] | None = None, name: str | None = None
+  ) -> Function[Tup[*Ts], Tree[SO, NO]]:
+    """Trace a body whose input trees are assembled dynamically at runtime."""
+    if not all(isinstance(tree, Tree) for tree in inputs):
+      raise TypeError("from_trees expects one Tree per input")
+    parameters = tuple(inspect.signature(fn).parameters.values())
+    if len(parameters) != len(inputs) or any(p.kind not in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in parameters):
+      raise TypeError(f"{name}: declare one tree per positional parameter, got {len(inputs)} declarations for {len(parameters)} parameters")
+    return _traced(Function(name or getattr(fn, "__name__", "fn"), fn, parameter_list(cast(tuple[Tree[Any, Any], ...], inputs)), outputs))
 
   def _build(self, types: tuple[TensorType, ...]) -> ConcreteFunction[Any, Any, Any, Any]:
     assert self.inputs is not None
@@ -112,9 +213,22 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
       self.instances[key] = instance
     return self.instances[key]
 
-  def instantiate(
-    self, shapes: tuple[int | tuple[int, ...] | TensorType, ...] | None = None, /
-  ) -> ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]:
+  if TYPE_CHECKING:
+
+    def _parameters(self) -> Parameters: ...
+    def _result(self) -> Result: ...
+
+    __call__ = _Dispatch()
+    symbolic_call = _Symbolic()
+    numerical_call = _Numerical()
+
+  @overload
+  def instantiate[SI, NI, SO, NO](
+    self: Function[Dual[SI, NI], Dual[SO, NO]], shapes: tuple[int | tuple[int, ...] | TensorType, ...] | None = None, /
+  ) -> ConcreteFunction[SI, NI, SO, NO]: ...
+  @overload
+  def instantiate(self, shapes: tuple[int | tuple[int, ...] | TensorType, ...] | None = None, /) -> ConcreteFunction[Any, Any, Any, Any]: ...
+  def instantiate(self, shapes: tuple[int | tuple[int, ...] | TensorType, ...] | None = None, /) -> ConcreteFunction[Any, Any, Any, Any]:
     """Bind input shape holes in flat leaf order and return the cached graph instance.
 
     A fully declared function needs no arguments. Bare functions must be bound by calling them.
@@ -156,10 +270,7 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
         )
         if expected != type_:
           raise TypeError(f"{self.name}: binding type {type_} contradicts declaration {expected}")
-    return cast(
-      ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs],
-      self._cache(self._instance_key(types), lambda: self._build(types)),
-    )
+    return self._cache(self._instance_key(types), lambda: self._build(types))
 
   def _instance_key(self, types: tuple[TensorType, ...]) -> Any:
     layouts = (() if self.inputs is None else self.inputs.with_types(types).layouts) + (() if self.outputs is None else self.outputs.layouts)
@@ -243,29 +354,25 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
       self._argument_cache[key] = instance
     return self._argument_cache[key]
 
-  @overload
-  def __call__[*Ns](self: Function[SymbolicInputs, tuple[*Ns], SymbolicOutputs, NumericalOutputs], *args: *Ns) -> NumericalOutputs: ...
+  if not TYPE_CHECKING:
 
-  @overload
-  def __call__[*Ss](self: Function[tuple[*Ss], NumericalInputs, SymbolicOutputs, NumericalOutputs], *args: *Ss) -> SymbolicOutputs: ...
+    def __call__(self, *args: Any) -> Any:
+      """Bind open input types and call the instance. An empty call evaluates numerically."""
+      instance, prepared = self._prepare_arguments(args, self.name)
+      return instance(*prepared)
 
-  def __call__(self, *args: Any) -> Any:
-    """Bind open input types and call the instance. An empty call evaluates numerically."""
-    instance, prepared = self._prepare_arguments(args, self.name)
-    return instance(*prepared)
+    def symbolic_call(self, *args: Any) -> Any:
+      """Embed a symbolic call, including the zero-input case."""
+      instance, prepared = self._prepare_arguments(args, f"{self.name}.symbolic_call")
+      return instance.symbolic_call(*prepared)
 
-  def symbolic_call[*Ss](self: Function[tuple[*Ss], NumericalInputs, SymbolicOutputs, NumericalOutputs], *args: *Ss) -> SymbolicOutputs:
-    """Embed a symbolic call, including the zero-input case."""
-    instance, prepared = self._prepare_arguments(args, f"{self.name}.symbolic_call")
-    return instance.symbolic_call(*prepared)
-
-  def numerical_call[*Ns](self: Function[SymbolicInputs, tuple[*Ns], SymbolicOutputs, NumericalOutputs], *args: *Ns) -> NumericalOutputs:
-    """Bind shapes, compile the instance, and evaluate its numerical outputs."""
-    instance, prepared = self._prepare_arguments(args, f"{self.name}.numerical_call")
-    return instance.numerical_call(*prepared)
+    def numerical_call(self, *args: Any) -> Any:
+      """Bind shapes, compile the instance, and evaluate its numerical outputs."""
+      instance, prepared = self._prepare_arguments(args, f"{self.name}.numerical_call")
+      return instance.numerical_call(*prepared)
 
   @classmethod
-  def _from_instance(cls, instance: ConcreteFunction[Any, Any, Any, Any]) -> Function[Any, Any, Any, Any]:
+  def _from_instance(cls, instance: ConcreteFunction[Any, Any, Any, Any]) -> Function[Any, Any]:
     function = cls(instance.name, instance.symbolic_call, instance.input_tree, instance.output_tree)
     function._cache(function._instance_key(instance.input_tree.types), lambda: instance)
     return function
@@ -316,32 +423,23 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
       source_skeleton=source_skeleton,
     )
 
-  @overload
-  def sparsity(self, *, of: str | None = None) -> CanonicalPattern | None: ...
+  if TYPE_CHECKING:
+    sparsity = _SparsityOf()
+  else:
 
-  @overload
-  def sparsity[*Ns](
-    self: Function[SymbolicInputs, tuple[*Ns], SymbolicOutputs, NumericalOutputs], *args: *Ns, of: str | None = None
-  ) -> CanonicalPattern | None: ...
+    def sparsity(self, *args: Any, of: str | None = None) -> CanonicalPattern | None:
+      """Return a sparse output's stored pattern without numerical evaluation or compilation.
 
-  @overload
-  def sparsity[*Ss](
-    self: Function[tuple[*Ss], NumericalInputs, SymbolicOutputs, NumericalOutputs], *args: *Ss, of: str | None = None
-  ) -> CanonicalPattern | None: ...
-
-  def sparsity(self, *args: Any, of: str | None = None) -> CanonicalPattern | None:
-    """Return a sparse output's stored pattern without numerical evaluation or compilation.
-
-    Pass the same arguments as a call to select its binding. Fully specified functions also
-    accept no arguments. ``of`` selects an output by name and is required for multiple outputs.
-    Dense outputs return ``None``. A batched sparse output returns the pattern its matrices share.
-    """
-    instance = self._resolve(args, f"{self.name}.sparsity") if args or self.inputs is None else self.instantiate()
-    if of is None:
-      if len(instance.output_names) != 1:
-        raise ValueError(f"of must be specified; declared {instance.output_names}")
-      of = instance.output_names[0]
-    return instance.outputs[instance.output_tree.index(of)].type.pattern
+      Pass the same arguments as a call to select its binding. Fully specified functions also
+      accept no arguments. ``of`` selects an output by name and is required for multiple outputs.
+      Dense outputs return ``None``. A batched sparse output returns the pattern its matrices share.
+      """
+      instance = self._resolve(args, f"{self.name}.sparsity") if args or self.inputs is None else self.instantiate()
+      if of is None:
+        if len(instance.output_names) != 1:
+          raise ValueError(f"of must be specified; declared {instance.output_names}")
+        of = instance.output_names[0]
+      return instance.outputs[instance.output_tree.index(of)].type.pattern
 
   def compile(self) -> None:
     """Compile a fully specified function ahead of its first numerical call."""
@@ -351,7 +449,7 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
     """Drop a fully specified function's compiled handle so its next numerical call uses another cache path."""
     self.instantiate().recompile()
 
-  def with_device(self, device: Any) -> Function[Any, Any, Any, Any]:
+  def with_device(self, device: Any) -> Function[Any, Any]:
     """Return a fully specified function with the requested device placement."""
     return Function._from_instance(self.instantiate().with_device(device))
 
@@ -360,12 +458,12 @@ class Function[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutput
     return self.instantiate().solver_stats(name)
 
 
-def as_concrete(function: Function[Any, Any, Any, Any] | ConcreteFunction[Any, Any, Any, Any]) -> ConcreteFunction[Any, Any, Any, Any]:
+def as_concrete(function: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any]) -> ConcreteFunction[Any, Any, Any, Any]:
   """Resolve a fully specified declaration at a graph consumer's boundary."""
   return function.instantiate() if isinstance(function, Function) else function
 
 
-def _traced[F: Function[Any, Any, Any, Any]](function: F) -> F:
+def _traced[F: Function[Any, Any]](function: F) -> F:
   """Trace a fully declared function where it is defined, so errors in its body surface there."""
   if function.inputs is not None and not function.inputs.has_holes:
     function.instantiate()
@@ -373,8 +471,8 @@ def _traced[F: Function[Any, Any, Any, Any]](function: F) -> F:
 
 
 @dataclass(frozen=True, eq=False, repr=False)
-class _Derived(Function[Any, Any, Any, Any]):
-  _source: Function[Any, Any, Any, Any]
+class _Derived(Function[Any, Any]):
+  _source: Function[Any, Any]
   _transform: Callable[[ConcreteFunction[Any, Any, Any, Any]], ConcreteFunction[Any, Any, Any, Any]]
   _source_skeleton: Callable[[Any], Any]
   _transformed: dict[ConcreteFunction[Any, Any, Any, Any], ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
@@ -450,16 +548,16 @@ class _Derived(Function[Any, Any, Any, Any]):
 
 
 def lift[SI, NI, SO, NO](
-  source: Function[Any, Any, Any, Any],
+  source: Function[Any, Any],
   inputs: Tree[SI, NI] | None,
   outputs: Tree[SO, NO] | None,
   transform: Callable[[ConcreteFunction[Any, Any, Any, Any]], ConcreteFunction[Any, Any, Any, Any]],
   *,
   name: str,
   source_skeleton: Callable[[Any], Any] = lambda skeleton: skeleton,
-) -> Function[SI, NI, SO, NO]:
+) -> Function[Tree[SI, NI], Tree[SO, NO]]:
   """Apply a concrete graph transform once for each source binding."""
-  return cast(Function[SI, NI, SO, NO], _traced(_Derived(name, source._fn, inputs, outputs, source, transform, source_skeleton)))
+  return cast(Function[Tree[SI, NI], Tree[SO, NO]], _traced(_Derived(name, source._fn, inputs, outputs, source, transform, source_skeleton)))
 
 
 def derived_name(source: Function, concrete: ConcreteFunction, requested: str | None, default: str) -> str:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 import numpy as np
 import pytest
 
@@ -13,13 +15,13 @@ NX = 3
 
 
 def _cost(stages: int) -> sc.Function:
-  @sc.function(sc.arg("w", 2 * NX), outputs=sc.arg("c"), name="overlap_stage")
-  def stage(w):
+  @sc.function("overlap_stage")
+  def stage(w: Annotated[sc.VectorXd, 2 * NX]) -> Annotated[sc.Scalar64, "c"]:
     x, y = w[:NX], w[NX:]
     return (x.sin() * y.cos()).sum() + 0.1 * (x[0] * x[1] * y[2]).exp()
 
-  @sc.function(sc.arg("z", NX * (stages + 1)), outputs=sc.arg("cost"), name=f"overlap_cost_N{stages}")
-  def cost(z: sc.Expr):
+  @sc.function(f"overlap_cost_N{stages}")
+  def cost(z: Annotated[sc.VectorXd, NX * (stages + 1)]) -> Annotated[sc.Scalar64, "cost"]:
     return sc.vmap(stage, stages)(sc.window(z, 0, NX)).ravel().sum()
 
   return cost

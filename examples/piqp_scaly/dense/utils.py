@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from functools import cache
+from typing import Annotated
 
 import numpy as np
 
@@ -10,16 +10,13 @@ import scaly as sc
 
 from ..utils import I64
 
+type Index = Annotated[sc.DenseTensor, sc.TensorType((), I64)]
 
-@cache
-def _upper_row() -> sc.Function:
+
+@sc.function("upper_row")
+def _upper_row(i: Index, row: sc.DenseTensor, cols: sc.DenseTensor) -> sc.Tup[sc.DenseTensor]:
   """Row ``i`` of a matrix with the entries left of the diagonal set to zero."""
-
-  @sc.function(sc.arg("i", sc.TensorType((), I64)), sc.arg("row", dtype=...), sc.arg("cols", dtype=...), name="upper_row")
-  def upper_row(i: sc.Expr, row: sc.Expr, cols: sc.Expr) -> tuple[sc.Expr]:
-    return (sc.where(cols < i, 0.0, row),)
-
-  return upper_row
+  return sc.tup(sc.where(cols < i, 0.0, row))
 
 
 def upper_triangular(P: sc.Expr) -> sc.Expr:
@@ -30,23 +27,23 @@ def upper_triangular(P: sc.Expr) -> sc.Expr:
   """
   n = P.shape[0]
   cols = sc.const(np.arange(n, dtype=np.int64), dtype=I64)
-  _, (upper,) = sc.scan(_upper_row(), (), (P, sc.broadcast(cols)), length=n, index=True)
+  _, (upper,) = sc.scan(_upper_row, (), (P, sc.broadcast(cols)), length=n, index=True)
   return upper
 
 
-@sc.function(sc.arg("j", sc.TensorType((), I64)), sc.arg("M", dtype=...), sc.arg("K", dtype=...), sc.arg("i", sc.TensorType((), I64)), name="lower_product_entry")
-def _lower_product_entry(j: sc.Expr, M: sc.Expr, K: sc.Expr, i: sc.Expr) -> tuple[sc.Expr]:
+@sc.function("lower_product_entry")
+def _lower_product_entry(j: Index, M: sc.DenseTensor, K: sc.DenseTensor, i: Index) -> sc.Tup[sc.DenseTensor]:
   """Entry ``(i, j)`` of ``M K``: row ``i`` of ``M`` times column ``j`` of ``K``."""
   q, n = K.shape
   ks = sc.const(np.arange(q, dtype=np.int64), dtype=I64)
-  return ((sc.gather(M, i * q + ks) * sc.gather(K, ks * n + j)).sum(),)
+  return sc.tup((sc.gather(M, i * q + ks) * sc.gather(K, ks * n + j)).sum())
 
 
-@sc.function(sc.arg("i", sc.TensorType((), I64)), sc.arg("M", dtype=...), sc.arg("K", dtype=...), name="lower_product_row")
-def _lower_product_row(i: sc.Expr, M: sc.Expr, K: sc.Expr) -> tuple[sc.Expr]:
+@sc.function("lower_product_row")
+def _lower_product_row(i: Index, M: sc.DenseTensor, K: sc.DenseTensor) -> sc.Tup[sc.DenseTensor]:
   """Row ``i`` of the lower triangle of ``M K``: its first ``i + 1`` entries, zeros after them."""
   _, (entries,) = sc.scan(_lower_product_entry, (), (sc.broadcast(M), sc.broadcast(K), sc.broadcast(i)), length=M.shape[0], trip=i + 1, index=True)
-  return (entries,)
+  return sc.tup(entries)
 
 
 def lower_triangular_product(M: sc.Expr, K: sc.Expr) -> sc.Expr:

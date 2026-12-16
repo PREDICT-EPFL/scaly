@@ -148,7 +148,7 @@ def descriptor_function(
   descriptor: SolverDescriptor,
   input_tree: Tree[Any, Any] | None = None,
   output_tree: Tree[Any, Any] | None = None,
-) -> Function[Any, Any, Any, Any]:
+) -> Function[Any, Any]:
   """Build a Function calling the plugin's concrete extern bridge."""
   from .registry import get_backend
 

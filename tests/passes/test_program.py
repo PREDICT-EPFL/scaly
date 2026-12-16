@@ -7,6 +7,7 @@ for the pipeline order and pass contracts.
 
 from __future__ import annotations
 
+from typing import Annotated
 import re
 
 from scaly.ir.expr import _scatter_zero
@@ -71,8 +72,8 @@ def _sz_w(fn: sc.Function, **options) -> int:
 def _long_scalar_chain(length: int, *, scalar: bool = False) -> sc.Function:
   """``x[0]*1 + x[1]*2 + ...`` accumulated as a left fold, so the expression is ``length`` deep."""
 
-  @sc.function(sc.arg("x", 4), outputs=sc.arg("y"), name=f"fold{length}")
-  def fn(x: sc.Expr) -> sc.Expr:
+  @sc.function(f"fold{length}")
+  def fn(x: sc.Vector4d) -> Annotated[sc.AnyTensor, "y"]:
     acc = sc.const(0.0)
     for i in range(length):
       acc = acc + x[i % 4] * float(i + 1)
@@ -89,8 +90,8 @@ def _long_scalar_chain_numpy(length: int, x: np.ndarray) -> float:
 def _flat_stage_fold(stages: int, n: int = 4) -> sc.Function:
   """Per-stage ``slice * weights`` products summed flat, one term at a time, as a left fold."""
 
-  @sc.function(sc.group(sc.arg("x", stages * n), sc.arg("w", n)), outputs=sc.arg("y"), name=f"stages{stages}")
-  def fn(inputs):
+  @sc.function(f"stages{stages}")
+  def fn(inputs: sc.Tup[Annotated[sc.VectorXd, stages * n, "x"], Annotated[sc.VectorXd, n, "w"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, w = inputs
     terms = [(x[i * n : (i + 1) * n] * w)[k] for i in range(stages) for k in range(n)]
     return sum(terms, sc.const(0.0)).reshape((1,))
@@ -130,8 +131,8 @@ def test_flat_per_stage_fold_at_a_hundred_stages_runs() -> None:
 
 
 def test_unit_loop_unrolls_scalar_elementwise_output() -> None:
-  @sc.function(sc.group(sc.arg("x", 1), sc.arg("y", 1)), outputs=sc.arg("out0"), name="scalar_add")
-  def f(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("scalar_add")
+  def f(inputs: sc.Tup[Annotated[sc.Vector1d, "x"], Annotated[sc.Vector1d, "y"]]) -> Annotated[sc.AnyTensor, "out0"]:
     x, y = inputs
     return x + y
 
@@ -180,12 +181,12 @@ def test_generated_names_do_not_rescan_the_namespace(monkeypatch: pytest.MonkeyP
 def test_contiguous_slice_aliases_source() -> None:
   """The callee reads a contiguous slice directly from the source buffer."""
 
-  @sc.function(sc.arg("v", 4), outputs=sc.arg("w"), name="slc_inner")
-  def g(v: sc.Expr) -> sc.Expr:
+  @sc.function("slc_inner")
+  def g(v: sc.Vector4d) -> Annotated[sc.AnyTensor, "w"]:
     return v.sin()
 
-  @sc.function(sc.arg("x", 8), outputs=sc.arg("out0"), name="slc")
-  def f(x: sc.Expr) -> sc.Expr:
+  @sc.function("slc")
+  def f(x: Annotated[sc.VectorXd, 8]) -> Annotated[sc.AnyTensor, "out0"]:
     return g(x[2:6]) * 2.0
 
   prog = lower_function(f)
@@ -202,8 +203,8 @@ def test_contiguous_slice_aliases_source() -> None:
 
 
 def test_no_spill_when_temps_small() -> None:
-  @sc.function(sc.group(sc.arg("x", 8), sc.arg("y", 8)), outputs=sc.arg("out0"), name="small")
-  def f(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("small")
+  def f(inputs: sc.Tup[Annotated[sc.VectorXd, 8, "x"], Annotated[sc.VectorXd, 8, "y"]]) -> Annotated[sc.AnyTensor, "out0"]:
     x, y = inputs
     return (x.sin() + y).tanh()
 
@@ -264,12 +265,12 @@ def test_mapped_workspace_reuses_temporaries_but_preserves_inputs_and_live_outpu
 
 @pytest.mark.skipif(not _HAVE_CC, reason="no C compiler for the numeric workspace collision check")
 def test_workspace_slots_do_not_collide_with_output_names() -> None:
-  @sc.function(sc.arg("x", 4), outputs=sc.group(sc.arg("s1", (2, 2)), sc.arg("s2", (2, 2))), name="slot_collision")
-  def f(x):
+  @sc.function("slot_collision")
+  def f(x: sc.Vector4d) -> sc.Tup[Annotated[sc.Matrix22d, "s1"], Annotated[sc.Matrix22d, "s2"]]:
     matrix = x.reshape((2, 2))
     square = matrix @ matrix
     cube = square @ matrix
-    return square + cube, square - cube
+    return sc.tup(square + cube, square - cube)
 
   data = np.arange(1.0, 5.0)
   square_ref = data.reshape((2, 2)) @ data.reshape((2, 2))
@@ -366,12 +367,12 @@ def test_a_call_output_avoids_a_producer_that_reaches_it_after_several_iteration
 
 
 def test_user_callee_named_like_a_forward_helper_stays_inline() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="car_fwd")
-  def car_fwd(x):
+  @sc.function("car_fwd")
+  def car_fwd(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return x.sin()
 
-  @sc.function(sc.arg("z", 2), outputs=sc.arg("out"), name="outer")
-  def outer(z):
+  @sc.function("outer")
+  def outer(z: sc.Vector2d) -> Annotated[sc.AnyTensor, "out"]:
     return car_fwd(z) + 1.0
 
   source = render_c_source(outer, vector_width=1)
@@ -381,8 +382,8 @@ def test_user_callee_named_like_a_forward_helper_stays_inline() -> None:
 
 @pytest.mark.parametrize("count", [2, 8])
 def test_slice_gradient_combines_pads(count: int) -> None:
-  @sc.function(sc.arg("x", 4 * count), outputs=sc.arg("cost"), name="slice_cost")
-  def f(x):
+  @sc.function("slice_cost")
+  def f(x: Annotated[sc.VectorXd, 4 * count]) -> Annotated[sc.AnyTensor, "cost"]:
     return sum(((x[2 * i : 2 * i + 3] ** 2).sum() for i in range(count)), start=sc.const(0.0))
 
   grad = f.factory("slice_grad", ["x"], [sc.factory.Grad("cost", "x")])
@@ -405,12 +406,13 @@ def test_scatter_sum_preserves_overlaps_and_shared_outputs(shared: bool) -> None
 
   output_tree = sc.group(sc.arg("sum"), sc.arg("a")) if shared else sc.arg("sum")
 
-  @sc.function(sc.arg("x", 3), outputs=output_tree, name="scatter_sum")
-  def f(x):
+  def f_body(x):
     a = _scatter_zero(x, [1, 3, 5], 8)
     b = _scatter_zero(2 * x, [3, 5, 7], 8)
     c = _scatter_zero(-x, [0, 3, 7], 8)
     return (a + (b + c), a) if shared else a + (b + c)
+
+  f = sc.Function.from_trees(f_body, (sc.arg("x", 3),), outputs=output_tree, name="scatter_sum")
 
   data = np.array([-1.5, 2.0, 0.25])
   expected = np.zeros(8)
@@ -428,8 +430,8 @@ def test_scatter_sum_preserves_overlaps_and_shared_outputs(shared: bool) -> None
 @pytest.mark.parametrize("left_associated", [False, True])
 def test_scatter_sum_preserves_addition_grouping(left_associated: bool) -> None:
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("sum"), name="grouped_scatter")
-  def f(x):
+  @sc.function("grouped_scatter")
+  def f(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "sum"]:
     a, b, c = (_scatter_zero(x[i : i + 1], [1], 4) for i in range(3))
     return (a + b) + c if left_associated else a + (b + c)
 
@@ -441,8 +443,8 @@ def test_scatter_sum_combines_reshaped_scatters() -> None:
 
   index_sets = [[0, 3, 6], [1, 4, 7], [2, 5, 6], [0, 1, 2]]
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("sum", (2, 4)), name="reshaped_scatter_sum")
-  def f(x):
+  @sc.function("reshaped_scatter_sum")
+  def f(x: sc.Vector3d) -> Annotated[sc.MatrixXd, (2, 4), "sum"]:
     terms = [_scatter_zero((i + 1) * x, idx, 8).reshape((2, 4)) for i, idx in enumerate(index_sets)]
     return sum(terms[1:], start=terms[0])
 
@@ -460,12 +462,13 @@ def test_scatter_sum_combines_reshaped_scatters() -> None:
 def test_scatter_sum_combines_accumulate_loops(shared: bool) -> None:
   output_tree = sc.group(sc.arg("sum"), sc.arg("a")) if shared else sc.arg("sum")
 
-  @sc.function(sc.arg("x", 5), outputs=output_tree)
-  def f(x):
+  def f_body(x):
     a = _scatter_zero(x, [1, 3, 1, 1, 0], 8)
     b = _scatter_zero(2 * x, [2, 4, 2, 4, 6], 8)
     c = _scatter_zero(-x, [0, 3, 7, 5, 2], 8)
     return (a + b + c, a) if shared else a + b + c
+
+  f = sc.Function.from_trees(f_body, (sc.arg("x", 5),), outputs=output_tree, name="f")
 
   if not shared:
     seen = {}
@@ -491,15 +494,15 @@ def test_scatter_sum_combines_accumulate_loops(shared: bool) -> None:
 def _mapped_mlp(stages: int, *, broadcast: bool) -> tuple[sc.Function, np.ndarray, np.ndarray]:
   """``sin(exp(W) @ x_i)`` per stage; ``W`` is one broadcast matrix or a fresh one per stage."""
 
-  @sc.function(sc.group(sc.arg("x", 3), sc.arg("w", 9)), outputs=sc.arg("y"), name="hoist_stage")
-  def stage(inputs):
+  @sc.function("hoist_stage")
+  def stage(inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.VectorXd, 9, "w"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, w = inputs
     return (w.reshape((3, 3)).exp() @ x).sin()
 
-  @sc.function(
-    sc.group(sc.arg("z", 3 * stages), sc.arg("weights", 9 if broadcast else 9 * stages)), outputs=sc.arg("y"), name=f"hoist_map_{broadcast}"
-  )
-  def fn(inputs):
+  @sc.function(f"hoist_map_{broadcast}")
+  def fn(
+    inputs: sc.Tup[Annotated[sc.VectorXd, 3 * stages, "z"], Annotated[sc.AnyTensor, sc.arg("weights", 9 if broadcast else 9 * stages)]],
+  ) -> Annotated[sc.AnyTensor, "y"]:
     z, weights = inputs
     return _mapped_call(stage, stages, [(z, 0, 3), (weights, 0, 0 if broadcast else 9)])
 
@@ -537,13 +540,13 @@ def test_hoist_leaves_per_trip_arguments_in_the_loop() -> None:
 def test_hoist_names_each_invariant_position_set_of_one_callee() -> None:
   """Hoist the work on a different operand at each map of the same callee."""
 
-  @sc.function(sc.group(sc.arg("x", 3), sc.arg("w", 9)), outputs=sc.arg("y"), name="hoist_two")
-  def stage(inputs):
+  @sc.function("hoist_two")
+  def stage(inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.VectorXd, 9, "w"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, w = inputs
     return (w.reshape((3, 3)).exp() @ x.exp()).sin()
 
-  @sc.function(sc.group(sc.arg("z", 12), sc.arg("weights", 36)), outputs=sc.arg("y", 12), name="hoist_two_map")
-  def fn(inputs):
+  @sc.function("hoist_two_map")
+  def fn(inputs: sc.Tup[Annotated[sc.VectorXd, 12, "z"], Annotated[sc.VectorXd, 36, "weights"]]) -> Annotated[sc.VectorXd, 12, "y"]:
     z, weights = inputs
     first = _mapped_call(stage, 4, [(z, 0, 3), (weights, 0, 0)])
     second = _mapped_call(stage, 4, [(z, 0, 0), (weights, 0, 9)])
@@ -564,18 +567,18 @@ def test_hoist_names_each_invariant_position_set_of_one_callee() -> None:
 
 @pytest.mark.xfail(strict=True, reason="no issue yet: hoisting does not see through nested pure callees")
 def test_hoist_recognizes_generated_pure_callees_in_nested_maps() -> None:
-  @sc.function(sc.group(sc.arg("x", 1), sc.arg("w", 1)), outputs=sc.arg("y"), name="nested_inner")
-  def inner(inputs):
+  @sc.function("nested_inner")
+  def inner(inputs: sc.Tup[Annotated[sc.Vector1d, "x"], Annotated[sc.Vector1d, "w"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, w = inputs
     return x * w.sin()
 
-  @sc.function(sc.group(sc.arg("z", 2), sc.arg("w", 1)), outputs=sc.arg("y"), name="nested_middle")
-  def middle(inputs):
+  @sc.function("nested_middle")
+  def middle(inputs: sc.Tup[Annotated[sc.Vector2d, "z"], Annotated[sc.Vector1d, "w"]]) -> Annotated[sc.AnyTensor, "y"]:
     z, w = inputs
     return _mapped_call(inner, 2, [(z, 0, 1), (w, 0, 0)]).block()
 
-  @sc.function(sc.group(sc.arg("z", 6), sc.arg("w", 1)), outputs=sc.arg("y", 6), name="nested_root")
-  def root(inputs):
+  @sc.function("nested_root")
+  def root(inputs: sc.Tup[Annotated[sc.VectorXd, 6, "z"], Annotated[sc.Vector1d, "w"]]) -> Annotated[sc.VectorXd, 6, "y"]:
     z, w = inputs
     return _mapped_call(middle, 3, [(z, 0, 2), (w, 0, 0)])
 
@@ -585,22 +588,22 @@ def test_hoist_recognizes_generated_pure_callees_in_nested_maps() -> None:
 
 
 def test_scatter_sum_preserves_repeated_leaf_grouping() -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("sum"))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "sum"]:
     return _scatter_zero(x[:1], [1], 4) + _scatter_zero(x[1:], [1, 1], 4)
 
   np.testing.assert_array_equal(f(np.array([1e16, -1e16, 1.0])), [0, 0, 0, 0])
 
 
 def test_joint_mapped_products_reuse_scalar_invariants_against_numpy():
-  @sc.function(sc.group(sc.arg("x", 2), sc.arg("p", 2)), outputs=sc.arg("y"), name="invariant_joint_stage")
-  def stage(inputs):
+  @sc.function("invariant_joint_stage")
+  def stage(inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector2d, "p"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, params = inputs
     coefficient = params[0].exp() * params[1].sin()
     return sc.stack([coefficient * x[0].sin() + x[1], coefficient * x[0] * x[1]])
 
-  @sc.function(sc.group(sc.arg("z", 10), sc.arg("p", 2)), outputs=sc.arg("dy", (3, 10)), name="invariant_joint_map")
-  def products(inputs):
+  @sc.function("invariant_joint_map")
+  def products(inputs: sc.Tup[Annotated[sc.VectorXd, 10, "z"], Annotated[sc.Vector2d, "p"]]) -> Annotated[sc.MatrixXd, (3, 10), "dy"]:
     z, params = inputs
     return sc.jvp_many(_mapped_call(stage, 5, [(z, 0, 2), (params, 0, 0)]), z, sc.const(np.arange(30.0).reshape(3, 10) / 17))
 
@@ -644,13 +647,13 @@ def _written(root, counted):
 
 @pytest.mark.parametrize(("width", "products"), [(4, 2), (1, 1)])
 def test_lanes_keep_a_product_used_twice_and_scalar_loops_name_it(width, products):
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-  def stage(x):
+  @sc.function
+  def stage(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     product = x[0] * x[1]
     return sc.stack([product - x[0], product + x[1]])
 
-  @sc.function(sc.arg("xs", 32), outputs=sc.arg("ys"))
-  def horizon(xs):
+  @sc.function
+  def horizon(xs: Annotated[sc.VectorXd, 32]) -> Annotated[sc.AnyTensor, "ys"]:
     return sc.vmap(stage, 16)(xs.reshape((16, 2))).ravel()
 
   def written(node):
@@ -662,8 +665,10 @@ def test_lanes_keep_a_product_used_twice_and_scalar_loops_name_it(width, product
 
 @pytest.mark.parametrize(("width", "products"), [(4, 2), (1, 1)])
 def test_a_loop_body_with_lanes_keeps_a_product_used_twice(width, products):
-  @sc.function(sc.group(sc.arg("x", 1000), sc.arg("s", 1)), outputs=sc.group(sc.arg("y", 1000), sc.arg("a", 1), sc.arg("b", 1)))
-  def scaled(inputs):
+  @sc.function
+  def scaled(
+    inputs: sc.Tup[Annotated[sc.VectorXd, 1000, "x"], Annotated[sc.Vector1d, "s"]],
+  ) -> sc.Tup[Annotated[sc.VectorXd, 1000, "y"], Annotated[sc.Vector1d, "a"], Annotated[sc.Vector1d, "b"]]:
     x, s = inputs
 
     @sc.function()
@@ -672,7 +677,7 @@ def test_a_loop_body_with_lanes_keeps_a_product_used_twice(width, products):
       return v * a, tenfold - b, tenfold + b
 
     (v, a, b), _ = sc.scan(step, (x, s, s), length=5)
-    return v, a, b
+    return sc.tup(v, a, b)
 
   def tenfold(n):
     return n.op == ProgramOp.MUL and any(a.op == ProgramOp.CONST_FLOAT and a.attrs["value"] == 10.0 for a in n.args)
@@ -682,12 +687,12 @@ def test_a_loop_body_with_lanes_keeps_a_product_used_twice(width, products):
 
 
 def test_a_scalar_reduction_names_a_term_it_writes_twice():
-  @sc.function(sc.arg("x", 40), outputs=sc.arg("y"))
-  def largest(x):
+  @sc.function
+  def largest(x: Annotated[sc.VectorXd, 40]) -> Annotated[sc.AnyTensor, "y"]:
     return x.abs().max()
 
-  @sc.function(sc.group(sc.arg("x", 6), sc.arg("y", 6)), outputs=sc.arg("z"))
-  def ratio(inputs):
+  @sc.function
+  def ratio(inputs: sc.Tup[Annotated[sc.VectorXd, 6, "x"], Annotated[sc.VectorXd, 6, "y"]]) -> Annotated[sc.AnyTensor, "z"]:
     x, y = inputs
     return ((x * y - x) / (x * y + y)).sum().block()
 
@@ -696,8 +701,8 @@ def test_a_scalar_reduction_names_a_term_it_writes_twice():
 
 
 def test_auto_lanes_leave_tiny_structural_rows_to_the_c_compiler():
-  @sc.function(sc.arg("x", (2, 3)), outputs=sc.arg("y", (2, 4)), name="tiny_rows")
-  def fn(x):
+  @sc.function("tiny_rows")
+  def fn(x: Annotated[sc.MatrixXd, (2, 3)]) -> Annotated[sc.MatrixXd, (2, 4), "y"]:
     return sc.concat([x.sin(), x[:, :1]], axis=1)
 
   result = lower_function(fn, vector_width="auto")

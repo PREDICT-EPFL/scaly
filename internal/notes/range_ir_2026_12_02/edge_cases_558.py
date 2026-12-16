@@ -14,7 +14,7 @@ def both(name, args, *specs, body):
   for k, low in enumerate((default, lambda fun, *, lanes=1, **kw: lower_function_range(fun, vector_width=lanes, **kw))):
     aot.lower_function = low
     jit._index_key = (lambda fun, compiler: None) if k else jit._index_key
-    f = sc.function(*specs, name=f"{name}_{k}")(body)
+    f = sc.Function.from_trees(body, (*specs,), name=f"{name}_{k}")
     try:
       out.append(np.asarray(f(*args)))
     except Unsupported as e:

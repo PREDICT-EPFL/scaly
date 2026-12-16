@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 
@@ -6,19 +7,21 @@ import scaly as sc
 from scaly.codegen import write_module
 
 N = 6
+type Point = Annotated[sc.VectorXd, N]
+type Product = Annotated[sc.VectorXd, N - 1, "jv"]
 
 
 def chain(x: sc.Expr) -> sc.Expr:
   return x[:-1].sin() * x[1:]
 
 
-@sc.function(sc.arg("x", N), sc.arg("v", N), outputs=sc.arg("jv"))
-def jvp_via_sparse_jac(x: sc.Expr, v: sc.Expr) -> sc.Expr:
+@sc.function
+def jvp_via_sparse_jac(x: Point, v: Point) -> Product:
   return sc.to_dense(sc.sparse_jacobian(chain(x), x)) @ v
 
 
-@sc.function(sc.arg("x", N), sc.arg("v", N), outputs=sc.arg("jv"))
-def jvp_native(x: sc.Expr, v: sc.Expr) -> sc.Expr:
+@sc.function
+def jvp_native(x: Point, v: Point) -> Product:
   return sc.jvp(chain(x), x, v)
 
 

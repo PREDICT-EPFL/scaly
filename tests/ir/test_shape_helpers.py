@@ -1,3 +1,4 @@
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -127,8 +128,8 @@ def test_shape_helpers_invalid_inputs():
 
 
 def test_reshape_helpers_lower_without_workspace():
-  @sc.function(sc.arg("x", (17, 19)), outputs=sc.arg("y"))
-  def shape_views(x):
+  @sc.function
+  def shape_views(x: Annotated[sc.MatrixXd, (17, 19)]) -> Annotated[sc.AnyTensor, "y"]:
     return sc.expand_dims(x, -1).squeeze(-1)[None, ...].flatten().block()
 
   module = render_c_module(shape_views, frame_budget=0)

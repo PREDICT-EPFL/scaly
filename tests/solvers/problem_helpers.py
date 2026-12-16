@@ -5,7 +5,7 @@ from __future__ import annotations
 from scaly.function.concrete import ConcreteFunction
 
 from collections.abc import Sequence
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 import numpy as np
 
@@ -15,6 +15,7 @@ from scaly.function.tree import Tree, flat_tree
 from scaly.ir.expr import Expr, as_expr, substitute
 from scaly.ir.types import TensorType
 from scaly.solvers.model import SolverDescriptor
+from scaly.solvers.problem import _trace_problem
 
 
 def build_nlp(
@@ -65,23 +66,24 @@ def build_nlp(
 
   if not declared_params:
 
-    @sc.problem(vars=variables, name=name)
     def problem_body(new_x: Expr) -> sc.ProblemSpec[Expr]:
       return spec({x: new_x})
 
+    problem = _trace_problem(problem_body, variables, None, name)
   else:
     param_tree: Tree[Any, Any] = flat_tree(
       cast(tuple[str, ...], tuple(param.name for param in declared_params)),
       tuple(TensorType(param.shape, param.type.dtype, diff=False) for param in declared_params),
     )
 
-    @sc.problem(vars=variables, params=param_tree, name=name)
     def problem_body(new_x: Expr, new_params: Any) -> sc.ProblemSpec[Expr]:
       replacements = {x: new_x}
       replacements.update(zip(declared_params, param_tree.flatten_symbolic(new_params, "test parameters"), strict=True))
       return spec(replacements)
 
-  return sc.solver(problem_body, solver, name=name, options=options)
+    problem = _trace_problem(problem_body, variables, param_tree, name)
+
+  return sc.solver(problem, solver, name=name, options=options)
 
 
 def build_qp(
@@ -107,10 +109,9 @@ def build_qp(
   n = P_expr.shape[0]
   if c_expr.shape != (n,):
     raise ValueError(f"c must have shape ({n},), got {c_expr.shape}")
-  variable = sc.arg("decision", n)
 
-  @sc.problem(vars=variable, name=name)
-  def problem_body(x: Expr) -> sc.ProblemSpec[Expr]:
+  @sc.problem(name or "problem_body")
+  def problem_body(x: Annotated[sc.VectorXd, n, "decision"]) -> sc.ProblemSpec[Expr]:
     equalities = () if A_eq is None else (as_expr(A_eq) @ x - as_expr(b_eq),)
     inequalities = ()
     if G_ineq is not None:

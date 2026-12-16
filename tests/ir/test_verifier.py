@@ -13,6 +13,7 @@ Two categories:
 
 from __future__ import annotations
 
+from typing import Annotated
 from dataclasses import fields
 
 import numpy as np
@@ -126,8 +127,8 @@ def test_matmul_contracting_dim_mismatch_caught() -> None:
 
 
 def test_call_arg_shape_mismatch_caught() -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="f")
-  def fn(x: sc.Expr) -> sc.Expr:
+  @sc.function("f")
+  def fn(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return x.sum()
 
   bad_arg = sc.sym("z", 5)
@@ -142,8 +143,8 @@ def test_call_arg_shape_mismatch_caught() -> None:
 
 
 def test_vmap_rank1_outer_required() -> None:
-  @sc.function(sc.arg("u", 2), outputs=sc.arg("y"))
-  def stage(u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def stage(u: sc.Vector2d) -> Annotated[sc.Scalar64, "y"]:
     return u.sin().sum()
 
   bad_outer = sc.sym("batch", (4, 2))  # not rank-1
@@ -196,12 +197,14 @@ def _vmap(callee, outers, length: int, starts, strides) -> Expr:
   [(4, 0, 2, True), (4, 6, 0, True), (0, 9, 5, True), (4, 1, 2, False), (4, 0, 3, False), (4, -1, 2, False), (4, 6, -2, False)],
 )
 def test_vmap_windows_must_fit_inside_their_outer(length: int, start: int, stride: int, fits: bool) -> None:
-  @sc.function(sc.arg("u", 2), outputs=sc.arg("y"), name="window_stage")
-  def stage(u: sc.Expr) -> sc.Expr:
+  @sc.function("window_stage")
+  def stage(u: sc.Vector2d) -> Annotated[sc.Scalar64, "y"]:
     return u.sin().sum()
 
   def build():
-    return sc.function(sc.arg("z", 8), outputs=sc.arg("y"), name="window_host")(lambda z: _vmap(stage, [z], length, [start], [stride])).instantiate()
+    return sc.Function.from_trees(
+      lambda z: _vmap(stage, [z], length, [start], [stride]), (sc.arg("z", 8),), outputs=sc.arg("y"), name="window_host"
+    ).instantiate()
 
   if fits:
     build()
@@ -211,14 +214,17 @@ def test_vmap_windows_must_fit_inside_their_outer(length: int, start: int, strid
 
 
 def test_vmap_window_bounds_use_each_formal_size_and_name_the_input() -> None:
-  @sc.function(sc.group(sc.arg("a", (2, 3)), sc.arg("b", 2)), outputs=sc.arg("y"), name="window_pair_stage")
-  def stage(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("window_pair_stage")
+  def stage(inputs: sc.Tup[Annotated[sc.MatrixXd, (2, 3), "a"], Annotated[sc.Vector2d, "b"]]) -> Annotated[sc.AnyTensor, "y"]:
     a, b = inputs
     return a.sum() * b.sum()
 
   def build(starts, strides):
-    host = sc.function(sc.group(sc.arg("z", 12), sc.arg("w", 2)), outputs=sc.arg("y"), name="window_pair_host")
-    return host(lambda inputs: _vmap(stage, inputs, 4, starts, strides)).instantiate()
+    @sc.function("window_pair_host")
+    def host(inputs: sc.Tup[Annotated[sc.VectorXd, 12, "z"], Annotated[sc.Vector2d, "w"]]) -> Annotated[sc.AnyTensor, "y"]:
+      return _vmap(stage, inputs, 4, starts, strides)
+
+    return host.instantiate()
 
   build([0, 0], [2, 0])
   with pytest.raises(VerifyError, match="outer 0 window .*reads past its outer of size 12"):
@@ -229,8 +235,8 @@ def test_vmap_window_bounds_use_each_formal_size_and_name_the_input() -> None:
 
 @pytest.mark.parametrize(("length", "stride", "size", "fits"), [(4, np.int8(64), 8, False), (1000, np.int8(0), 2, True)])
 def test_vmap_window_bounds_do_not_wrap_around_for_numpy_attrs(length: int, stride: np.int8, size: int, fits: bool) -> None:
-  @sc.function(sc.arg("u", 2), outputs=sc.arg("y"))
-  def stage(u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def stage(u: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return u
 
   node = _vmap(stage, [sc.sym("z", size)], length, [0], [stride])
@@ -273,7 +279,7 @@ def test_function_construction_verifies_inner_nodes() -> None:
   x = sc.sym("construction_verify_x", 3)
   bad = Expr(ExprOp.RESHAPE, (x,), TensorType((4,)), attrs={"shape": (4,)})
   with pytest.raises(VerifyError, match="reshape-size"):
-    sc.function(sc.arg("construction_verify_x", 3), outputs=sc.arg("out"))(lambda _: bad).instantiate()
+    sc.Function.from_trees(lambda _: bad, (sc.arg("construction_verify_x", 3),), outputs=sc.arg("out")).instantiate()
 
 
 @pytest.mark.parametrize("index", [(slice(None, None, -1), -1), (slice(1, 1), slice(None)), (1, slice(None, None, 2))])

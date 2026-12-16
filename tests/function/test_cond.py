@@ -1,5 +1,6 @@
 """Conditional calls select one branch, including in nested loops and derivatives."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -11,24 +12,24 @@ I64 = sc.TensorType((), sc.dtypes.int64)
 BOOL = sc.TensorType((), sc.dtypes.bool_)
 
 
-@sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("y", 3), sc.arg("cost", ())))
-def square(x):
-  return x * x, sc.sumsqr(x)
+@sc.function
+def square(x: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "y"], Annotated[sc.Scalar64, "cost"]]:
+  return sc.tup(x * x, sc.sumsqr(x))
 
 
-@sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("y", 3), sc.arg("cost", ())))
-def sine(x):
-  return x.sin(), x.sum()
+@sc.function
+def sine(x: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "y"], Annotated[sc.Scalar64, "cost"]]:
+  return sc.tup(x.sin(), x.sum())
 
 
-@sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("y", 3), sc.arg("cost", ())))
-def affine(x):
-  return 2 * x + 1, 3 * x.sum()
+@sc.function
+def affine(x: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "y"], Annotated[sc.Scalar64, "cost"]]:
+  return sc.tup(2 * x + 1, 3 * x.sum())
 
 
 def choose(dtype=I64, branches=(square, sine, affine)):
-  @sc.function(sc.arg("which", ()), sc.arg("x", 3))
-  def selected(which, x):
+  @sc.function
+  def selected(which: sc.Scalar64, x: sc.Vector3d):
     return sc.cond(which.cast(dtype.dtype), branches, x)
 
   return selected
@@ -65,8 +66,8 @@ def test_cond_infers_undeclared_operand_dtypes() -> None:
   def hold(it, done):
     return it, done
 
-  @sc.function(sc.arg("select", BOOL))
-  def choose_counters(select):
+  @sc.function
+  def choose_counters(select: Annotated[sc.AnyTensor, sc.arg("select", BOOL)]):
     results = []
     for value, dtype in ((np.int32(3), sc.dtypes.int32), (3, sc.dtypes.int64)):
       it, done = sc.cond(select, (hold, advance), value, False)
@@ -79,8 +80,8 @@ def test_cond_infers_undeclared_operand_dtypes() -> None:
 
 
 def test_cond_checks_declared_operand_dtypes() -> None:
-  @sc.function(sc.arg("it"))
-  def advance_float(it):
+  @sc.function
+  def advance_float(it: Annotated[sc.AnyTensor, sc.arg("it")]):
     return it + 1
 
   with pytest.raises(ValueError, match="expected dtype float64 for 'it', got int32"):
@@ -113,21 +114,21 @@ def test_both_ad_modes_match_finite_differences(which):
 
 
 def test_cond_inside_scan_and_map():
-  @sc.function(sc.arg("c", ()), sc.arg("x", ()))
-  def add(c, x):
+  @sc.function
+  def add(c: sc.Scalar64, x: sc.Scalar64):
     return c + x
 
-  @sc.function(sc.arg("c", ()), sc.arg("x", ()))
-  def subtract(c, x):
+  @sc.function
+  def subtract(c: sc.Scalar64, x: sc.Scalar64):
     return c - x
 
-  @sc.function(sc.arg("c", ()), sc.arg("x", ()))
-  def step(c, x):
+  @sc.function
+  def step(c: sc.Scalar64, x: sc.Scalar64):
     cnext = sc.cond(x < 0, (add, subtract), c, x)
     return cnext, cnext
 
-  @sc.function(sc.arg("xs", 5))
-  def scan(xs):
+  @sc.function
+  def scan(xs: sc.Vector5d):
     c, (ys,) = sc.scan(step, sc.const(0.0), (xs,), length=5)
     return c, ys
 
@@ -140,12 +141,12 @@ def test_cond_inside_scan_and_map():
 
 
 def test_support_and_sparsity_union_specialize_all_branches():
-  @sc.function(sc.arg("x", 3))
-  def left(x):
+  @sc.function
+  def left(x: sc.Vector3d):
     return x * sc.const([1.0, 0.0, 0.0])
 
-  @sc.function(sc.arg("x", 3))
-  def right(x):
+  @sc.function
+  def right(x: sc.Vector3d):
     return sc.stack([sc.const(0.0), x[0] + x[1], sc.const(0.0)])
 
   selector, x = sc.sym("s", dtype=sc.dtypes.int64), sc.sym("x", 3)
@@ -160,16 +161,16 @@ def test_support_and_sparsity_union_specialize_all_branches():
 
 @pytest.mark.parametrize("which", [0.0, 1.0])
 def test_derivatives_of_a_mapped_conditional_with_multiple_operands(which):
-  @sc.function(sc.arg("x", ()), sc.arg("a", ()))
-  def product(x, a):
+  @sc.function
+  def product(x: sc.Scalar64, a: sc.Scalar64):
     return x * a
 
-  @sc.function(sc.arg("x", ()), sc.arg("a", ()))
-  def wave(x, a):
+  @sc.function
+  def wave(x: sc.Scalar64, a: sc.Scalar64):
     return x.sin()
 
-  @sc.function(sc.arg("s", ()), sc.arg("x", ()), sc.arg("a", ()))
-  def branch(s, x, a):
+  @sc.function
+  def branch(s: sc.Scalar64, x: sc.Scalar64, a: sc.Scalar64):
     return sc.cond(s.cast(sc.dtypes.bool_), (product, wave), x, a)
 
   s, x, a = sc.sym("s"), sc.sym("x", 5), sc.sym("a", 5)
@@ -196,8 +197,8 @@ def test_zero_operand_and_single_branch_calls():
   def second():
     return sc.const(3.0)
 
-  @sc.function(sc.arg("s", ()))
-  def f(s):
+  @sc.function
+  def f(s: sc.Scalar64):
     return sc.cond(s.cast(sc.dtypes.int32), (first, second)), sc.cond(s.cast(sc.dtypes.int64), (first,))
 
   np.testing.assert_array_equal(f(np.array(-10.0)), [2.0, 2.0])
@@ -217,8 +218,8 @@ def test_builder_rejects_invalid_selectors_and_branches(selector, branches, matc
 def test_verifier_rejects_mismatched_branch_results():
   from scaly.ir.spec import VerifyError
 
-  @sc.function(sc.arg("x", 3))
-  def bad(x):
+  @sc.function
+  def bad(x: sc.Vector3d):
     return x.sum(), x
 
   selector, x = sc.sym("selector", dtype=sc.dtypes.int64), sc.sym("x", 3)
@@ -235,12 +236,12 @@ def test_sparse_branch_layouts_and_both_derivatives():
   pattern = CanonicalPattern((3, 3), (0, 1, 2, 2), (0, 1, 0, 2))
   type_ = sc.TensorType((3, 3), pattern=pattern)
 
-  @sc.function(sc.arg("x", type_, layout="csr"), outputs=sc.arg("y", type_, layout="csc"))
-  def squared(x):
+  @sc.function
+  def squared(x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csr")]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csc")]:
     return x * x
 
-  @sc.function(sc.arg("x", type_, layout="csc"), outputs=sc.arg("y", type_, layout="csr"))
-  def doubled(x):
+  @sc.function
+  def doubled(x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csc")]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csr")]:
     return 2 * x
 
   s, x = sc.sym("s"), sc.sym("x", (3, 3))
@@ -262,20 +263,20 @@ def test_sparse_branch_layouts_and_both_derivatives():
 
 
 def test_custom_branch_rules_preserve_derivatives_outside_primal_support():
-  @sc.function(sc.arg("x", 2))
-  def masked(x):
+  @sc.function
+  def masked(x: sc.Vector2d):
     return x * sc.const([0.0, 1.0])
 
-  @sc.function(sc.arg("x", 2), sc.arg("dx", 2))
-  def tangent(x, dx):
+  @sc.function
+  def tangent(x: sc.Vector2d, dx: sc.Vector2d):
     return dx
 
-  @sc.function(sc.arg("x", 2))
-  def forward(x):
+  @sc.function
+  def forward(x: sc.Vector2d):
     return masked(x), x
 
-  @sc.function(sc.arg("residual", 2), sc.arg("cot", 2))
-  def backward(residual, cot):
+  @sc.function
+  def backward(residual: sc.Vector2d, cot: sc.Vector2d):
     return cot
 
   ruled = sc.custom_derivative(masked, jvp=tangent, fwd=forward, bwd=backward, sparsity=lambda of, wrt, shape: np.eye(*shape, dtype=bool))
@@ -293,18 +294,18 @@ def test_custom_branch_rules_preserve_derivatives_outside_primal_support():
 
 
 def test_selected_multioutput_branch_runs_once(capfd):
-  @sc.function(sc.arg("x", ()))
-  def first(x):
+  @sc.function
+  def first(x: sc.Scalar64):
     value = sc.print("first {}", x)
     return value + 1, value * value
 
-  @sc.function(sc.arg("x", ()))
-  def second(x):
+  @sc.function
+  def second(x: sc.Scalar64):
     value = sc.print("second {}", x)
     return value - 1, value.sin()
 
-  @sc.function(sc.arg("x", ()))
-  def f(x):
+  @sc.function
+  def f(x: sc.Scalar64):
     return sc.cond(x < 0, (first, second), x)
 
   np.testing.assert_allclose(f(np.array(2.0)), [3.0, 4.0])
@@ -314,16 +315,16 @@ def test_selected_multioutput_branch_runs_once(capfd):
 
 
 def test_only_selected_derivative_branch_recomputes_its_primal(capfd):
-  @sc.function(sc.arg("x", ()))
-  def first(x):
+  @sc.function
+  def first(x: sc.Scalar64):
     return sc.print("square {}", x) ** 2
 
-  @sc.function(sc.arg("x", ()))
-  def second(x):
+  @sc.function
+  def second(x: sc.Scalar64):
     return sc.print("log {}", x).log()
 
-  @sc.function(sc.arg("x", ()))
-  def derivatives(x):
+  @sc.function
+  def derivatives(x: sc.Scalar64):
     y = sc.cond(x < 0, (second, first), x)
     return sc.jvp(y, x, sc.const(1.0)), sc.vjp((y,), (x,), (sc.const(1.0),))[0]
 
@@ -334,12 +335,12 @@ def test_only_selected_derivative_branch_recomputes_its_primal(capfd):
 
 
 def test_forward_does_not_differentiate_an_unused_loop_result():
-  @sc.function(sc.arg("x", ()))
-  def step(x):
+  @sc.function
+  def step(x: sc.Scalar64):
     return x + 1
 
-  @sc.function(sc.arg("x", ()))
-  def branch(x):
+  @sc.function
+  def branch(x: sc.Scalar64):
     final, _ = sc.scan(step, x, (), length=2)
     return x * x, final
 
@@ -357,16 +358,16 @@ def test_csc_input_is_canonical_before_either_branch():
   pattern = CanonicalPattern((3, 3), (0, 1, 2, 2), (0, 1, 0, 2))
   type_ = sc.TensorType((3, 3), pattern=pattern)
 
-  @sc.function(sc.arg("x", type_, layout="csr"), outputs=sc.arg("y", type_, layout="csc"))
-  def squared(x):
+  @sc.function
+  def squared(x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csr")]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csc")]:
     return x * x
 
-  @sc.function(sc.arg("x", type_, layout="csc"), outputs=sc.arg("y", type_, layout="csr"))
-  def doubled(x):
+  @sc.function
+  def doubled(x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csc")]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csr")]:
     return 2 * x
 
-  @sc.function(sc.arg("s", ()), sc.arg("x", type_, layout="csc"))
-  def f(s, x):
+  @sc.function
+  def f(s: sc.Scalar64, x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csc")]):
     y = sc.cond(s.cast(sc.dtypes.bool_), (squared, doubled), x)
     return sc.to_dense(y), sc.to_dense(x) + sc.to_dense(y)
 
@@ -380,8 +381,8 @@ def test_csc_input_is_canonical_before_either_branch():
 
 @pytest.mark.parametrize("nested", [False, True])
 def test_sparsity_of_two_conditional_calls_keeps_temporary_nodes_alive(nested):
-  @sc.function(sc.arg("i", I64), sc.arg("p", 3), sc.arg("x", 3))
-  def f(i, p, x):
+  @sc.function
+  def f(i: Annotated[sc.AnyTensor, sc.arg("i", I64)], p: sc.Vector3d, x: sc.Vector3d):
     yp, _ = sc.cond(i, (square, sine), p)
     yx, _ = sc.cond(i, (square, sine), x)
     return sc.concat([yp, yx])
@@ -412,10 +413,10 @@ def test_a_conditional_returned_in_csc_order_is_reordered():
 
   pattern = sc.SparsityPattern((2, 2), (0, 1), (1, 0)).canonicalize()[0]
   type_ = sc.TensorType(pattern.shape, pattern=pattern)
-  identity = sc.function(sc.arg("x", type_), name="identity")(lambda x: x)
+  identity = sc.Function.from_trees(lambda x: x, (sc.arg("x", type_),), name="identity")
 
-  @sc.function(sc.arg("x", type_), outputs=sc.arg("y", type_, layout="csc"))
-  def f(x):
+  @sc.function
+  def f(x: Annotated[sc.AnyTensor, sc.arg("x", type_)]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csc")]:
     return sc.cond(sc.const(False, dtype=sc.dtypes.bool_), (identity, identity), x)
 
   x = sparse.csr_array([[0.0, 2.0], [3.0, 0.0]])
@@ -425,10 +426,10 @@ def test_a_conditional_returned_in_csc_order_is_reordered():
 
 
 def test_equal_conditionals_with_different_hints_bind_both_results():
-  square = sc.function(sc.arg("x", 4), name="square")(lambda x: x * x)
+  square = sc.Function.from_trees(lambda x: x * x, (sc.arg("x", 4),), name="square")
 
-  @sc.function(sc.arg("x", 4))
-  def f(x):
+  @sc.function
+  def f(x: sc.Vector4d):
     flag = x[0] > 0
     return sc.cond(flag, (square, square), x), sc.cond(flag, (square, square), x).block()
 

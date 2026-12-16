@@ -7,7 +7,9 @@ from typing import Any, cast, overload
 
 import numpy as np
 
+from ..function.annotated import Dual
 from ..function.model import Function
+from ..function.tree import Tree
 from ..ir.expr import Expr
 from .nlp import build_nlp
 from .qp import build_qp
@@ -16,10 +18,8 @@ from .registry import get_backend, require_backend
 from .stats import SolverStats
 
 type SolverFunction[SV, NV, SP, NP] = Function[
-  tuple[SV, SV, Expr, Expr, SP],
-  tuple[NV, NV, np.ndarray, np.ndarray, NP],
-  tuple[SV, SV, Expr, Expr],
-  tuple[NV, NV, np.ndarray, np.ndarray],
+  Tree[tuple[SV, SV, Expr, Expr, SP], tuple[NV, NV, np.ndarray, np.ndarray, NP]],
+  Tree[tuple[SV, SV, Expr, Expr], tuple[NV, NV, np.ndarray, np.ndarray]],
 ]
 """The plain ``Function`` behind a ``Solver``: inputs ``(vars_init, lam_box0, lam_eq0, lam_ineq0, params)``,
 outputs ``(vars, lam_box, lam_eq, lam_ineq)``."""
@@ -66,7 +66,7 @@ class Solver[SV, NV, SP, NP]:
 
 
 def solver[SV, NV, SP, NP](
-  problem: Problem[SV, NV, SP, NP],
+  problem: Problem[Dual[SV, NV], Dual[SP, NP]],
   backend: str,
   /,
   *,

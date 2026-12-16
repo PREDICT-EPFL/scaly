@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 
@@ -11,6 +11,7 @@ from ..ad.derivatives import jacobian
 from ..ad.sparse import sparse_jacobian
 from ..ad.sparsity import _depends_on, _jac_mask
 from ..function.concrete import ConcreteFunction
+from ..function.annotated import Dual, MatrixXd, Tup, VectorXd
 from ..function.model import Function
 from ..function.tree import group, arg, Tree
 from ..ir.expr import Expr, ExprOp, is_map, callees_of, concat, substitute, to_dense, topo, values as stored_values
@@ -105,7 +106,7 @@ def _decides_on(exprs: Sequence[Expr], variables: Sequence[Expr]) -> bool:
   return visit(exprs, variables)
 
 
-def _prove_variable_independent_bounds(problem: Problem[Any, Any, Any, Any]) -> None:
+def _prove_variable_independent_bounds(problem: Problem[Any, Any]) -> None:
   for side, bound in (("lb", problem.spec.lb), ("ub", problem.spec.ub)):
     if bound is None:
       continue
@@ -128,7 +129,7 @@ def _prove_variable_independent_bounds(problem: Problem[Any, Any, Any, Any]) -> 
           raise NotQuadratic(f"{problem.name}: ineq {label} {side} depends on the variables")
 
 
-def _prove_quadratic(problem: Problem[Any, Any, Any, Any]) -> None:
+def _prove_quadratic(problem: Problem[Any, Any]) -> None:
   """Prove that the cost is quadratic and every constraint is affine in the variables."""
   x = problem._nlp.x
   if _jac_mask(stored_values(problem._nlp.cost_hessian), x, {}).nnz:
@@ -162,7 +163,7 @@ def _concat_vectors(exprs: tuple[Expr, ...]) -> Expr:
   return vectors[0] if len(vectors) == 1 else concat(vectors)
 
 
-def _qp_data(problem: Problem[Any, Any, Any, Any]) -> tuple[Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr]:
+def _qp_data(problem: Problem[Any, Any]) -> tuple[Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr, Expr]:
   nlp = problem._nlp
   x = nlp.x
   n = x.size
@@ -214,16 +215,14 @@ def _qp_data(problem: Problem[Any, Any, Any, Any]) -> tuple[Expr, Expr, Expr, Ex
 
 
 def build_qp[SV, NV, SP, NP](
-  problem: Problem[SV, NV, SP, NP],
+  problem: Problem[Dual[SV, NV], Dual[SP, NP]],
   backend: SolverBackend,
   *,
   name: str,
   options: dict[str, Any] | None,
 ) -> Function[
-  tuple[SV, SV, Expr, Expr, SP],
-  tuple[NV, NV, np.ndarray, np.ndarray, NP],
-  tuple[SV, SV, Expr, Expr],
-  tuple[NV, NV, np.ndarray, np.ndarray],
+  Tree[tuple[SV, SV, Expr, Expr, SP], tuple[NV, NV, np.ndarray, np.ndarray, NP]],
+  Tree[tuple[SV, SV, Expr, Expr], tuple[NV, NV, np.ndarray, np.ndarray]],
 ]:
   """Build a typed QP solver after proving and extracting the problem's matrix data."""
   compile_options, resolved_options = backend.prepare_options(options or {})
@@ -307,19 +306,14 @@ def build_qp[SV, NV, SP, NP](
   return descriptor_function(descriptor, input_tree, output_tree)
 
 
-def qp_problem(n: int, n_eq: int, n_ineq: int) -> Problem[Expr, np.ndarray, QPData[Expr], QPData[np.ndarray]]:
+def qp_problem(n: int, n_eq: int, n_ineq: int) -> Problem[VectorXd, Dual[QPData[Expr], QPData[np.ndarray]]]:
   """Return the typed matrix-data form of a quadratic problem."""
+  type Objective = Tup[Annotated[MatrixXd, (n, n), "P"], Annotated[VectorXd, n, "c"]]
+  type Equalities = Tup[Annotated[MatrixXd, (n_eq, n), "A"], Annotated[VectorXd, n_eq, "b"]]
+  type Inequalities = Tup[Annotated[MatrixXd, (n_ineq, n), "G"], Annotated[VectorXd, n_ineq, "g_lb"], Annotated[VectorXd, n_ineq, "g_ub"]]
 
-  @problem(
-    vars=arg("x", n),
-    params=group(
-      group(arg("P", (n, n)), arg("c", n)),
-      group(arg("A", (n_eq, n)), arg("b", n_eq)),
-      group(arg("G", (n_ineq, n)), arg("g_lb", n_ineq), arg("g_ub", n_ineq)),
-    ),
-    name="qp",
-  )
-  def qp(x: Expr, params: QPData[Expr]) -> ProblemSpec[Expr]:
+  @problem
+  def qp(x: Annotated[VectorXd, n], params: Tup[Objective, Equalities, Inequalities]) -> ProblemSpec[Expr]:
     (P, c), (A, b), (G_mat, g_lb, g_ub) = params
     return ProblemSpec(
       minimize=0.5 * (x @ P @ x) + c @ x,

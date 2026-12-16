@@ -24,11 +24,13 @@ f(x,t)=\lVert x-t\rVert^2, \qquad
 The declarations below name the output `cost` and the inputs `x` and `target`:
 
 ```python
+from typing import Annotated
+
 import numpy as np
 import scaly as sc
 
-@sc.function(sc.arg("x", 2), sc.arg("target", 2), outputs=sc.arg("cost"))
-def tracking_cost(x: sc.Expr, target: sc.Expr) -> sc.Expr:
+@sc.function
+def tracking_cost(x: sc.Vector2d, target: sc.Vector2d) -> Annotated[sc.DenseTensor, "cost"]:
     return sc.sumsqr(x - target)
 
 grad = sc.gradient(tracking_cost, "cost", "x")
@@ -67,8 +69,8 @@ J(x)=\frac{\partial y}{\partial x}
 \]
 
 ```python
-@sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-def measurements(x: sc.Expr) -> sc.Expr:
+@sc.function
+def measurements(x: sc.Vector2d) -> Annotated[sc.DenseTensor, "y"]:
     return sc.stack([x[0] * x[1], x[0] + 2.0 * x[1]])
 
 jac = sc.jacobian(measurements, "y", "x")
@@ -132,9 +134,12 @@ Scaly's solver interfaces construct this derivative automatically. A direct
 request uses every output of a function as one term in that weighted sum:
 
 ```python
-@sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("cost"), sc.arg("constraint")))
-def model(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return sc.sumsqr(x), sc.stack([x[0] * x[1]])
+@sc.function
+def model(x: sc.Vector2d) -> sc.Tup[
+    Annotated[sc.DenseTensor, "cost"],
+    Annotated[sc.DenseTensor, "constraint"],
+]:
+    return sc.tup(sc.sumsqr(x), sc.stack([x[0] * x[1]]))
 
 lag_hess = sc.lagrangian_hessian(model, "x")
 weights = (np.array(1.0), np.array([3.0]))
@@ -176,8 +181,8 @@ Factory requests also work on shape templates. The transform runs once for each
 binding, so values and derivatives keep the shape selected by the call:
 
 ```python
-@sc.function(sc.arg("x"), outputs=sc.arg("cost", ()))
-def energy(x: sc.Expr) -> sc.Expr:
+@sc.function
+def energy(x: sc.Expr[np.ndarray]) -> Annotated[sc.Scalar64, "cost"]:
     return sc.sumsqr(x)
 
 combined = energy.factory("energy_all", ["x"], ["cost", sc.factory.Grad("cost", "x")])
@@ -218,8 +223,8 @@ declaration. Both the result and the input have type `Expr`, but a value
 computed from an input cannot itself be used as `wrt`.
 
 ```python
-@sc.function(sc.arg("x", ()), outputs=sc.arg("grad"))
-def total_derivative(x: sc.Expr) -> sc.Expr:
+@sc.function
+def total_derivative(x: sc.Scalar64) -> Annotated[sc.DenseTensor, "grad"]:
     y = 2.0 * x
     loss = y ** 2 + x ** 2
     return sc.gradient(loss, x)
@@ -241,8 +246,8 @@ a derivative with respect to `y` leaves a choice: holding the separate use of
 separate inputs to request the first partial derivative explicitly:
 
 ```python
-@sc.function(sc.arg("y", ()), sc.arg("x", ()), outputs=sc.arg("loss"))
-def partial_cost(y: sc.Expr, x: sc.Expr) -> sc.Expr:
+@sc.function
+def partial_cost(y: sc.Scalar64, x: sc.Scalar64) -> Annotated[sc.DenseTensor, "loss"]:
     return y ** 2 + x ** 2
 
 partial_y = sc.gradient(partial_cost, "loss", "y")
@@ -260,14 +265,14 @@ the energy with separate inputs and call its derivative from the larger
 calculation:
 
 ```python
-@sc.function(sc.arg("x", 2), sc.arg("a", ()), outputs=sc.arg("energy"))
-def energy(x: sc.Expr, a: sc.Expr) -> sc.Expr:
+@sc.function
+def energy(x: sc.Vector2d, a: sc.Scalar64) -> sc.DenseTensor:
     return sc.sumsqr(x * x - a)
 
 grad_energy = sc.gradient(energy, "energy", "x")
 
-@sc.function(sc.arg("carry", 3), outputs=sc.arg("grad"))
-def state_gradient(carry: sc.Expr) -> sc.Expr:
+@sc.function
+def state_gradient(carry: sc.Vector3d) -> Annotated[sc.DenseTensor, "grad"]:
     return grad_energy(carry[:2], carry[2])
 
 print(state_gradient(np.array([1.0, 3.0, 2.0])))  # [-4. 84.]
@@ -283,8 +288,8 @@ Hessian in the same way.
 all derivatives. Other uses of the same expression still contribute normally:
 
 ```python
-@sc.function(sc.arg("x", 2), outputs=sc.arg("cost"))
-def frozen_product(x: sc.Expr) -> sc.Expr:
+@sc.function
+def frozen_product(x: sc.Vector2d) -> Annotated[sc.DenseTensor, "cost"]:
     return (x * sc.stop_gradient(x)).sum()
 
 point = np.array([2.0, 3.0])
@@ -322,8 +327,8 @@ one division per entry, where differentiating the body would differentiate
 every Newton step:
 
 ```python
-@sc.function(sc.arg("p"))
-def cubic_root(p: sc.Expr) -> sc.Expr:
+@sc.function
+def cubic_root(p: sc.Expr[np.ndarray]):
     x = p
     for _ in range(30):
         x = x - (x**3 + x - p) / (3.0 * x * x + 1.0)
@@ -374,8 +379,8 @@ def cubic_root_bwd(x: sc.Expr, x_bar: sc.Expr) -> sc.Expr:
 
 root = sc.custom_derivative(cubic_root, jvp=cubic_root_jvp, fwd=cubic_root_fwd, bwd=cubic_root_bwd)
 
-@sc.function(sc.arg("p", 3), outputs=sc.arg("cost"))
-def cost(p: sc.Expr) -> sc.Expr:
+@sc.function
+def cost(p: sc.Vector3d) -> sc.DenseTensor:
     return sc.sumsqr(root(p))
 
 print(sc.gradient(cost)(p))  # [0.5        0.30769231 0.21428571]

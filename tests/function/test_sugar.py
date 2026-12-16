@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 from scipy import sparse
 import pytest
@@ -15,11 +16,13 @@ from scaly.codegen import render_c_source
 def test_mapped_template_keeps_parameter_and_nested_output_trees() -> None:
   traces = []
 
-  @sc.function(sc.group(sc.arg("x"), sc.arg("p", ())), outputs=sc.group(sc.arg("y"), sc.group(sc.arg("cost", ()))))
-  def stage(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, tuple[sc.Expr]]:
+  @sc.function
+  def stage(
+    inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("x")], Annotated[sc.Scalar64, "p"]],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], sc.Tup[Annotated[sc.Scalar64, "cost"]]]:
     x, p = inputs
     traces.append(x.shape)
-    return x * p, ((x * x).sum(),)
+    return sc.tup(x * p, sc.tup((x * x).sum()))
 
   mapped = sc.vmap(stage, 3)
   x = np.arange(6.0).reshape(3, 2)
@@ -39,17 +42,17 @@ def test_mapped_template_keeps_parameter_and_nested_output_trees() -> None:
 
 @pytest.mark.parametrize("length", [0, 4])
 def test_a_scan_without_carries_uses_the_map_derivatives(length: int) -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("y", 2), sc.arg("cost", ())))
-  def stage(x):
-    return x.sin() + x * x, (x * x * x).sum()
+  @sc.function
+  def stage(x: sc.Vector2d) -> sc.Tup[Annotated[sc.Vector2d, "y"], Annotated[sc.Scalar64, "cost"]]:
+    return sc.tup(x.sin() + x * x, (x * x * x).sum())
 
-  @sc.function(sc.arg("x", (length, 2)))
-  def scanned(x):
+  @sc.function
+  def scanned(x: Annotated[sc.MatrixXd, (length, 2)]):
     _, (y, cost) = sc.scan(stage, (), (x,), length=length)
     return y, cost
 
-  @sc.function(sc.arg("x", (length, 2)))
-  def unrolled(x):
+  @sc.function
+  def unrolled(x: Annotated[sc.MatrixXd, (length, 2)]):
     return (
       sc.stack([stage(x[k])[0] for k in range(length)]) if length else sc.const(np.empty((0, 2))),
       sc.stack([stage(x[k])[1] for k in range(length)]) if length else sc.const(np.empty(0)),
@@ -63,13 +66,13 @@ def test_a_scan_without_carries_uses_the_map_derivatives(length: int) -> None:
     for derivative in (sc.jacobian, sc.sparse_jacobian):
       actual, expected = derivative(scanned, output, "x")(x), derivative(unrolled, output, "x")(x)
       np.testing.assert_allclose(sparse.coo_array(actual).toarray(), sparse.coo_array(expected).toarray())
-  loss = sc.function(sc.arg("x", (length, 2)), outputs=sc.arg("loss", ()))(lambda x: scanned(x)[1].sum())
+  loss = sc.Function.from_trees(lambda x: scanned(x)[1].sum(), (sc.arg("x", (length, 2)),), outputs=sc.arg("loss", ()))
   np.testing.assert_allclose(sc.hessian(loss)(x), np.diag(6 * x.reshape(-1)))
 
 
 def test_affine_views_equal_explicit_ir_windows_and_emit_identical_c() -> None:
-  @sc.function(sc.arg("x", 2), sc.arg("u", ()), outputs=sc.arg("y", 2))
-  def stage(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def stage(x: sc.Vector2d, u: sc.Scalar64) -> Annotated[sc.Vector2d, "y"]:
     return x * x + u
 
   z = sc.sym("z", 12)
@@ -77,25 +80,25 @@ def test_affine_views_equal_explicit_ir_windows_and_emit_identical_c() -> None:
   viewed = sc.vmap(stage, 4)(Z[:, :2], Z[:, 2]).ravel()
   explicit = _mapped_call(stage, 4, [(z, 0, 3), (z, 2, 3)])
   assert viewed.args[0].args[0] is explicit  # output reshapes retain the original LOOP node
-  left = sc.function(sc.arg("z", 12), outputs=sc.arg("y", 8), name="views")(
-    lambda x: sc.vmap(stage, 4)(x.reshape((4, 3))[:, :2], x.reshape((4, 3))[:, 2]).ravel()
+  left = sc.Function.from_trees(
+    lambda x: sc.vmap(stage, 4)(x.reshape((4, 3))[:, :2], x.reshape((4, 3))[:, 2]).ravel(), (sc.arg("z", 12),), outputs=sc.arg("y", 8), name="views"
   )
-  right = sc.function(sc.arg("z", 12), outputs=sc.arg("y", 8), name="views")(lambda x: _mapped_call(stage, 4, [(x, 0, 3), (x, 2, 3)]))
+  right = sc.Function.from_trees(lambda x: _mapped_call(stage, 4, [(x, 0, 3), (x, 2, 3)]), (sc.arg("z", 12),), outputs=sc.arg("y", 8), name="views")
   assert render_c_source(left) == render_c_source(right)
 
 
 def test_a_map_and_its_trip_count_share_one_invocation() -> None:
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("y", ()))
-  def stage(x):
+  @sc.function
+  def stage(x: sc.Scalar64) -> Annotated[sc.Scalar64, "y"]:
     return x * x
 
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("y", 3), sc.arg("count", ())))
-  def host(x):
+  @sc.function
+  def host(x: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "y"], Annotated[sc.Scalar64, "count"]]:
     mapped = _mapped_call(stage, 3, [(x, 0, 1)])
     count = _loop_node(mapped.attrs["callee"], None, mapped.args, dict(mapped.attrs), 1)
     assert is_map(mapped) and not is_map(count)
     assert invocation_key(mapped) == invocation_key(count)
-    return mapped.with_lowering("block"), sc.cast(count, "float64")
+    return sc.tup(mapped.with_lowering("block"), sc.cast(count, "float64"))
 
   y, count = host(np.arange(3.0))
   np.testing.assert_array_equal(y, [0.0, 1.0, 4.0])
@@ -108,20 +111,20 @@ def test_a_map_and_its_trip_count_share_one_invocation() -> None:
 
 @pytest.mark.parametrize("kind", ["index", "reverse", "trip", "condition"])
 def test_a_no_carry_loop_with_step_control_keeps_its_loop_rules(kind: str) -> None:
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("y", ()))
-  def square(x):
+  @sc.function
+  def square(x: sc.Scalar64) -> Annotated[sc.Scalar64, "y"]:
     return x * x
 
-  @sc.function(sc.arg("k", sc.TensorType((), sc.dtypes.int64)), sc.arg("x", ()), outputs=sc.arg("y", ()))
-  def indexed(k, x):
+  @sc.function
+  def indexed(k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], x: sc.Scalar64) -> Annotated[sc.Scalar64, "y"]:
     return x * x + k.cast(sc.dtypes.float64)
 
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)))
-  def positive(x):
+  @sc.function
+  def positive(x: sc.Scalar64) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
     return x > 0
 
-  @sc.function(sc.arg("x", 4), outputs=sc.group(sc.arg("y", 4), sc.arg("dy", 4)))
-  def host(x):
+  @sc.function
+  def host(x: sc.Vector4d) -> sc.Tup[Annotated[sc.Vector4d, "y"], Annotated[sc.Vector4d, "dy"]]:
     _, (y,) = sc.scan(
       indexed if kind == "index" else square, (), (x,), length=4, index=kind == "index", reverse=kind == "reverse", trip=2 if kind == "trip" else None
     )
@@ -131,7 +134,7 @@ def test_a_no_carry_loop_with_step_control_keeps_its_loop_rules(kind: str) -> No
       y = node
     assert not is_map(node)
     (rev,) = sc.vjp((y,), (x,), (sc.const(np.ones(4)),))
-    return y, rev + sc.jvp(y, x, sc.const(np.ones(4)))
+    return sc.tup(y, rev + sc.jvp(y, x, sc.const(np.ones(4))))
 
   x = np.array([1.0, 2.0, -3.0, 4.0])
   expected = x * x + np.arange(4) if kind == "index" else np.array([1.0, 4.0, 0.0, 0.0]) if kind in {"trip", "condition"} else x * x
@@ -142,8 +145,8 @@ def test_a_no_carry_loop_with_step_control_keeps_its_loop_rules(kind: str) -> No
 
 @pytest.mark.parametrize("kind", ["transpose", "negative", "gapped", "nested_slice"])
 def test_views_and_their_derivatives_match_numpy(kind: str) -> None:
-  @sc.function(sc.arg("x"), outputs=sc.arg("y"))
-  def square(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def square(x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
   def view(x):
@@ -157,8 +160,8 @@ def test_views_and_their_derivatives_match_numpy(kind: str) -> None:
 
   n = 2 if kind == "nested_slice" else 3
 
-  @sc.function(sc.arg("x", 6), outputs=sc.arg("y"))
-  def mapped(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def mapped(x: Annotated[sc.VectorXd, 6]) -> Annotated[sc.AnyTensor, "y"]:
     return sc.vmap(square, n)(view(x)).ravel()
 
   x = np.arange(1.0, 7.0)
@@ -169,21 +172,22 @@ def test_views_and_their_derivatives_match_numpy(kind: str) -> None:
   jac[np.arange(indices.size), indices] = 2.0 * expected
   np.testing.assert_array_equal(sc.jacobian(mapped)(x), jac)
   np.testing.assert_array_equal(
-    sc.hessian(sc.function(sc.arg("x", 6), outputs=sc.arg("f", ()))(lambda z: mapped(z).sum()))(x), np.diag(np.bincount(indices, minlength=6) * 2.0)
+    sc.hessian(sc.Function.from_trees(lambda z: mapped(z).sum(), (sc.arg("x", 6),), outputs=sc.arg("f", ())))(x),
+    np.diag(np.bincount(indices, minlength=6) * 2.0),
   )
 
 
 def test_overlapping_windows_broadcast_and_sparse_derivatives_match_unrolled() -> None:
-  @sc.function(sc.arg("x", 2), sc.arg("p", 2), outputs=sc.arg("y", 2))
-  def stage(x: sc.Expr, p: sc.Expr) -> sc.Expr:
+  @sc.function
+  def stage(x: sc.Vector2d, p: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return x * x + p
 
-  @sc.function(sc.arg("z", 5), sc.arg("p", 2), outputs=sc.arg("y", (4, 2)))
-  def mapped(z: sc.Expr, p: sc.Expr) -> sc.Expr:
+  @sc.function
+  def mapped(z: sc.Vector5d, p: sc.Vector2d) -> Annotated[sc.MatrixXd, (4, 2), "y"]:
     return sc.vmap(stage, 4)(sc.window(z, 0, 1), sc.broadcast(p))
 
-  @sc.function(sc.arg("z", 5), sc.arg("p", 2), outputs=sc.arg("y", (4, 2)))
-  def unrolled(z: sc.Expr, p: sc.Expr) -> sc.Expr:
+  @sc.function
+  def unrolled(z: sc.Vector5d, p: sc.Vector2d) -> Annotated[sc.MatrixXd, (4, 2), "y"]:
     return sc.stack([stage(z[i : i + 2], p) for i in range(4)])
 
   z, p = np.arange(5.0), np.array([2.0, 3.0])
@@ -193,14 +197,14 @@ def test_overlapping_windows_broadcast_and_sparse_derivatives_match_unrolled() -
 
 
 def test_zero_length_and_zero_parameter_maps() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2))
-  def identity(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def identity(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return x
 
   assert sc.vmap(identity, 0)(np.empty((0, 2))).shape == (0, 2)
 
-  @sc.function(outputs=sc.arg("value", ()))
-  def constant() -> sc.Expr:
+  @sc.function
+  def constant() -> Annotated[sc.Scalar64, "value"]:
     return sc.const(2.0)
 
   np.testing.assert_array_equal(sc.vmap(constant, 3)(), np.full(3, 2.0))
@@ -208,8 +212,8 @@ def test_zero_length_and_zero_parameter_maps() -> None:
 
 
 def test_windows_must_fit_inside_their_tensor() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="window_pair")
-  def pair(x: sc.Expr) -> sc.Expr:
+  @sc.function("window_pair")
+  def pair(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
   mapped = sc.vmap(pair, 4)
@@ -222,7 +226,7 @@ def test_windows_must_fit_inside_their_tensor() -> None:
   with pytest.raises(ValueError, match="reads past outer tensor"):
     mapped(sc.window(np.arange(8.0), 0, np.int8(64)))  # ty: ignore[invalid-argument-type]
   with pytest.raises(ValueError, match="reads past outer tensor"):
-    sc.vmap(pair, np.int8(100))(sc.window(np.arange(8.0), 0, 2))  # ty: ignore[invalid-argument-type]
+    sc.vmap(pair, np.int8(100))(sc.window(np.arange(8.0), 0, 2))  # ty: ignore[no-matching-overload]
 
 
 def test_bare_map_and_resolution_errors() -> None:
@@ -244,31 +248,31 @@ def test_bare_map_and_resolution_errors() -> None:
 
 
 def test_repeated_maps_share_instances_and_derivatives() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2))
-  def square(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def square(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return x * x
 
   left, right = sc.vmap(square, 3), sc.vmap(square, 3)
   assert left.instantiate() is right.instantiate()
   assert sc.jacobian(left).instantiate() is sc.jacobian(right).instantiate()
 
-  @sc.function(sc.arg("x", (3, 2)), outputs=sc.arg("y", (6, 6)))
-  def host(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def host(x: Annotated[sc.MatrixXd, (3, 2)]) -> Annotated[sc.MatrixXd, (6, 6), "y"]:
     return sc.jacobian(left)(x) + sc.jacobian(right)(x)
 
   np.testing.assert_array_equal(host(np.ones((3, 2))), 4.0 * np.eye(6))
 
 
 def test_sparse_map_coloring_survives_output_shape_wrappers() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2))
-  def square(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def square(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return x * x
 
   widths = []
   for n in (2, 8, 32):
 
-    @sc.function(sc.arg("x", 2 * n), outputs=sc.arg("y", (n, 2)))
-    def host(x: sc.Expr) -> sc.Expr:
+    @sc.function
+    def host(x: Annotated[sc.VectorXd, 2 * n]) -> Annotated[sc.MatrixXd, (n, 2), "y"]:
       return sc.vmap(square, n)(x)
 
     derivative = sc.sparse_jacobian(host)

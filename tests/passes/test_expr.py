@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 import math
 from collections.abc import Callable
 
@@ -98,7 +99,7 @@ def test_simplify_folds_matrix_transpose_into_matmul() -> None:
 
 
 def _eval(name: str, inputs: Tree[sc.Expr, np.ndarray], body: Callable[[sc.Expr], sc.Expr], value: np.ndarray) -> np.ndarray:
-  result = sc.function(inputs, outputs=sc.arg("y"), name=name)(body)(value)
+  result = sc.Function.from_trees(body, (inputs,), outputs=sc.arg("y"), name=name)(value)
   assert isinstance(result, np.ndarray)
   return result
 
@@ -164,8 +165,8 @@ def test_constant_mask_of_the_result_shape_folds_when_uniform() -> None:
 
 @pytest.mark.parametrize("hint", ["scalar", "block", "opaque"])
 def test_simplify_keeps_hint_when_replacement_is_declared_input(hint: Lowering) -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="hinted_identity")
-  def fn(x: sc.Expr) -> sc.Expr:
+  @sc.function("hinted_identity")
+  def fn(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.simplify((x * 1.0).with_lowering(hint))
 
   (x,), (simplified,) = as_concrete(fn).inputs, as_concrete(fn).outputs
@@ -218,8 +219,8 @@ def test_vector_folds(shape, left):
     assert folded.op == ExprOp.MATMUL
     assert all(arg.op != ExprOp.TRANSPOSE for arg in folded.args)
 
-  @sc.function(sc.arg("x", shape), outputs=sc.arg("out"))
-  def f(x):
+  @sc.function
+  def f(x: Annotated[sc.DenseTensor, sc.TensorType(shape)]) -> Annotated[sc.AnyTensor, "out"]:
     return sc.const(np.ones(shape[-2])) @ x if left else x @ sc.const(np.ones(shape[-1]))
 
   data = np.arange(np.prod(shape), dtype=float).reshape(shape)

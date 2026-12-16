@@ -1,5 +1,6 @@
 """Stored-coordinate derivatives of sparse kernels against SciPy and finite differences."""
 
+from typing import Annotated
 from scaly.ir.expr import _scatter_zero
 
 import numpy as np
@@ -34,8 +35,8 @@ def test_banded_sparse_leaf_gradient_and_hessian_have_no_square_buffer(symmetric
   )
   pattern = _pattern(q)
 
-  @sc.function(sc.arg("q", sc.TensorType(q.shape, pattern=pattern), layout="csc"), sc.arg("x", n), name="banded_sparse_100")
-  def loss(q, x):
+  @sc.function("banded_sparse_100")
+  def loss(q: Annotated[sc.AnyTensor, sc.arg("q", sc.TensorType(q.shape, pattern=pattern), layout="csc")], x: Annotated[sc.VectorXd, n]):
     return x @ (q @ x)
 
   grad = sc.gradient(loss, wrt="x")
@@ -71,8 +72,8 @@ def test_mixed_product_forward_and_sampled_reverse_match_finite_differences(left
   pattern = CanonicalPattern((3, 4), (0, 1, 2, 2), (3, 0, 1, 3))
   shape = ((4,) if left else (3,)) if vector else ((4, 2) if left else (2, 3))
 
-  @sc.function(sc.arg("v", 4), sc.arg("b", shape), name=f"sparse_derivatives_{left}_{vector}")
-  def fn(v, b):
+  @sc.function(f"sparse_derivatives_{left}_{vector}")
+  def fn(v: sc.Vector4d, b: Annotated[sc.DenseTensor, sc.TensorType(shape)]):
     a = sc.pack(v, pattern)
     product = a @ b if left else b @ a
     assert (product.type.pattern is None) == vector
@@ -85,8 +86,8 @@ def test_mixed_product_forward_and_sampled_reverse_match_finite_differences(left
     reference = finite_difference(lambda w: fn(w, b) if name == "v" else fn(v, w), value)
     np.testing.assert_allclose(derivative(v, b), reference, rtol=1e-7, atol=1e-7)
 
-  @sc.function(sc.arg("v", 4), sc.arg("b", shape), name=f"sparse_loss_{left}_{vector}")
-  def loss(v, b):
+  @sc.function(f"sparse_loss_{left}_{vector}")
+  def loss(v: sc.Vector4d, b: Annotated[sc.DenseTensor, sc.TensorType(shape)]):
     return fn(v, b).sum()
 
   for name, value in (("v", v), ("b", b)):
@@ -99,8 +100,8 @@ def test_mixed_product_forward_and_sampled_reverse_match_finite_differences(left
 def test_sparse_movement_derivatives_match_finite_differences(operation):
   pattern = CanonicalPattern((3, 4), (0, 1, 2, 2), (3, 0, 1, 3))
 
-  @sc.function(sc.arg("v", 4), name=f"sparse_movement_ad_{operation}")
-  def fn(v):
+  @sc.function(f"sparse_movement_ad_{operation}")
+  def fn(v: sc.Vector4d):
     x = sc.pack(v, pattern)
     result = {
       "transpose": lambda: x.T,
@@ -118,8 +119,8 @@ def test_sparse_movement_derivatives_match_finite_differences(operation):
   reference = finite_difference(fn, v)
   np.testing.assert_allclose(sc.jacobian(fn)(v), reference, rtol=1e-7, atol=1e-7)
 
-  @sc.function(sc.arg("v", 4), name=f"sparse_movement_loss_{operation}")
-  def loss(v):
+  @sc.function(f"sparse_movement_loss_{operation}")
+  def loss(v: sc.Vector4d):
     return fn(v).sum()
 
   np.testing.assert_allclose(sc.gradient(loss)(v), reference.sum(axis=0), rtol=1e-7, atol=1e-7)
@@ -145,7 +146,7 @@ def test_sparse_movement_derivative_buffers_scale_with_stored_entries(operation,
     values = sc.values(moved).sin()
     return values.sum() if kind == "grad" else values
 
-  fn = sc.function(leaf, name=f"stored_movement_{operation}_{kind}")(body)
+  fn = sc.Function.from_trees(body, (leaf,), name=f"stored_movement_{operation}_{kind}")
   derivative = sc.gradient(fn, wrt="a") if kind == "grad" else sc.sparse_jacobian(fn, wrt="a")
   observed = {}
   lower_function(derivative, observe=observed.__setitem__)
@@ -158,8 +159,8 @@ def test_sparse_movement_derivative_buffers_scale_with_stored_entries(operation,
 def test_sparse_unary_partials_match_numpy_differences_on_stored_coordinates(operation):
   pattern = CanonicalPattern((17, 19), (0, 4, 9, 16), (18, 2, 8, 0))
 
-  @sc.function(sc.arg("v", 4), name=f"stored_partial_{operation}")
-  def fn(v):
+  @sc.function(f"stored_partial_{operation}")
+  def fn(v: sc.Vector4d):
     x = sc.pack(v, pattern)
     result = -x if operation == "neg" else getattr(x, operation)()
     assert result.type.pattern is pattern
@@ -171,7 +172,7 @@ def test_sparse_unary_partials_match_numpy_differences_on_stored_coordinates(ope
   np.testing.assert_allclose(fn(v), numpy(v), atol=1e-12)
   derivative = sc.jacobian(fn)
   np.testing.assert_allclose(derivative(v), reference, rtol=1e-7, atol=1e-7)
-  loss = sc.function(sc.arg("v", 4), name=f"stored_partial_loss_{operation}")(lambda v: fn(v).sum())
+  loss = sc.Function.from_trees(lambda v: fn(v).sum(), (sc.arg("v", 4),), name=f"stored_partial_loss_{operation}")
   np.testing.assert_allclose(sc.gradient(loss)(v), reference.sum(axis=0), rtol=1e-7, atol=1e-7)
   for function in (fn, derivative):
     for buffer in walk_program(lower_function(function)):
@@ -185,8 +186,8 @@ def test_sparse_binary_regions_match_numpy_differences(operation):
   b = CanonicalPattern(a.shape, (0, 2, 4), (6, 3, 0))
   output = a.intersection(b) if operation == "mul" else a.union(b)
 
-  @sc.function(sc.arg("v", 7), name=f"stored_binary_{operation}")
-  def fn(v):
+  @sc.function(f"stored_binary_{operation}")
+  def fn(v: Annotated[sc.VectorXd, 7]):
     x, y = sc.pack(v[:4], a), sc.pack(v[4:], b)
     result = x + y if operation == "add" else x - y if operation == "sub" else x * y
     assert result.type.pattern is output
@@ -201,7 +202,7 @@ def test_sparse_binary_regions_match_numpy_differences(operation):
   reference = finite_difference(numpy, v)
   np.testing.assert_allclose(fn(v), numpy(v), atol=1e-12)
   np.testing.assert_allclose(sc.jacobian(fn)(v), reference, rtol=1e-7, atol=1e-7)
-  loss = sc.function(sc.arg("v", 7), name=f"stored_binary_loss_{operation}")(lambda v: fn(v).sum())
+  loss = sc.Function.from_trees(lambda v: fn(v).sum(), (sc.arg("v", 7),), name=f"stored_binary_loss_{operation}")
   np.testing.assert_allclose(sc.gradient(loss)(v), reference.sum(axis=0), rtol=1e-7, atol=1e-7)
 
 
@@ -211,11 +212,20 @@ def test_sparse_multiseeds_keep_one_pattern_and_no_index_table():
   leaf = sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csr")
   seeds_leaf = sc.arg("seeds", sc.TensorType((nseed, *pattern.shape), pattern=pattern), layout="csr")
 
-  @sc.function(leaf, seeds_leaf, sc.arg("b", 5), name="shared_sparse_seed_table")
-  def fn(a, seeds, b):
+  def fn_body(a, seeds, b):
     tangent = jvp_many(a.sin(), a, seeds)
     assert tangent.type.pattern is pattern and tangent.type.storage_shape == (nseed, pattern.nnz)
     return jvp_many(a @ b, a, seeds).block()
+
+  fn = sc.Function.from_trees(
+    fn_body,
+    (
+      leaf,
+      seeds_leaf,
+      sc.arg("b", 5),
+    ),
+    name="shared_sparse_seed_table",
+  )
 
   seed_values = np.random.default_rng(46).normal(size=(nseed, pattern.nnz))
   b = np.arange(1.0, 6.0)
@@ -232,8 +242,8 @@ def test_sparse_data_jacobian_has_bounded_loop_and_source_growth(operation):
     cols = tuple(np.column_stack((np.arange(n), (np.arange(n) + 1) % n)).reshape(-1))
     pattern = CanonicalPattern((n, n), rows, cols)
 
-    @sc.function(sc.arg("data", pattern.nnz), sc.arg("x", n), name=f"sparse_seed_growth_{operation}_{n}")
-    def fn(data, x):
+    @sc.function(f"sparse_seed_growth_{operation}_{n}")
+    def fn(data: Annotated[sc.VectorXd, pattern.nnz], x: Annotated[sc.VectorXd, n, "x"]):
       a = sc.pack(data, pattern)
       if operation == "matmul":
         result = a @ x
@@ -275,10 +285,18 @@ def test_batched_sparse_movement_jvp_matches_numpy(operation, empty):
   output_shape = (7,) if operation.endswith("vector") else (3, 5)
   scatter_indices = np.arange(np.prod(shape)) % np.prod(output_shape)
 
-  @sc.function(leaf, seeds_leaf, name=f"batched_sparse_{operation}_{empty}")
-  def fn(a, seeds):
+  def fn_body(a, seeds):
     moved = sc.gather(a, indices) if operation.startswith("gather") else _scatter_zero(a, scatter_indices, output_shape)
     return sc.to_dense(jvp_many(moved, a, seeds)).block()
+
+  fn = sc.Function.from_trees(
+    fn_body,
+    (
+      leaf,
+      seeds_leaf,
+    ),
+    name=f"batched_sparse_{operation}_{empty}",
+  )
 
   rng = np.random.default_rng(225)
   av = rng.normal(size=(2, pattern.nnz))
@@ -305,8 +323,8 @@ def test_forward_map_regions_and_reverse_scatter_match_finite_differences(form):
   pattern = CanonicalPattern((13, 17), tuple(range(13)), tuple(i * 5 % 17 for i in range(13)))
   logical = np.asarray(pattern.rows) * 17 + pattern.cols
 
-  @sc.function(sc.arg("v", 13), name=f"region_ad_{form}")
-  def fn(v):
+  @sc.function(f"region_ad_{form}")
+  def fn(v: Annotated[sc.VectorXd, 13]):
     return sc.gather(sc.pack(v, pattern), logical[indices])
 
   values = np.random.default_rng(46).normal(size=13)
@@ -314,8 +332,8 @@ def test_forward_map_regions_and_reverse_scatter_match_finite_differences(form):
   np.testing.assert_allclose(sc.jacobian(fn)(values), reference, rtol=1e-7, atol=1e-7)
   weights = np.random.default_rng(47).normal(size=len(indices))
 
-  @sc.function(sc.arg("v", 13), name=f"region_loss_{form}")
-  def loss(v):
+  @sc.function(f"region_loss_{form}")
+  def loss(v: Annotated[sc.VectorXd, 13]):
     return fn(v) @ sc.const(weights)
 
   np.testing.assert_allclose(sc.gradient(loss)(values), weights @ reference, rtol=1e-7, atol=1e-7)
@@ -327,8 +345,12 @@ def test_sampled_adjoint_does_not_build_an_outer_product(left):
   input_type = sc.TensorType(pattern.shape, pattern=pattern)
   width, height = (17_000, 20_000) if left else (20_000, 17_000)
 
-  @sc.function(sc.arg("a", input_type, layout="csr"), sc.arg("x", width), sc.arg("cot", height), name=f"sampled_outer_{left}")
-  def fn(a, x, cot):
+  @sc.function(f"sampled_outer_{left}")
+  def fn(
+    a: Annotated[sc.AnyTensor, sc.arg("a", input_type, layout="csr")],
+    x: Annotated[sc.VectorXd, width],
+    cot: Annotated[sc.AnyTensor, sc.arg("cot", height)],
+  ):
     product = a @ x if left else x @ a
     assert product.type.pattern is None
     abar, xbar = vjp((product,), (a, x), (cot,))

@@ -420,8 +420,8 @@ def test_sqp_continues_with_best_iterate_after_qp_max_iter() -> None:
 @pytest.mark.solver("sqp")
 def test_sqp_steps_through_a_qp_with_weak_curvature() -> None:
   # PIQP's default eps_dual_inf of 1e-4 calls this subproblem unbounded and returns a unit direction
-  @sc.problem(vars=sc.arg("x", 1), name="sqp_weak_curvature")
-  def weak_curvature(x: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("sqp_weak_curvature")
+  def weak_curvature(x: sc.Vector1d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=0.5e-6 * x[0] ** 2 - x[0], lb=sc.const(0.0))
 
   solver = sc.solver(weak_curvature, "sqp")

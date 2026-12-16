@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 from scipy import sparse
@@ -48,10 +49,11 @@ _CASES = {
 
 def _function(name: str) -> tuple[sc.Function, tuple[sc.TensorType | tuple[int, ...], ...]]:
   types, body, _ = _CASES[name]
-  fn = sc.function(
-    *(sc.arg(f"x{k}", t, layout="csr") if isinstance(t, sc.TensorType) else sc.arg(f"x{k}", t) for k, t in enumerate(types)),
+  fn = sc.Function.from_trees(
+    lambda a, b: body(a, b).block(),
+    (*(sc.arg(f"x{k}", t, layout="csr") if isinstance(t, sc.TensorType) else sc.arg(f"x{k}", t) for k, t in enumerate(types)),),
     name=f"batched_{name}",
-  )(lambda a, b: body(a, b).block())
+  )
   return fn, types
 
 
@@ -89,8 +91,14 @@ def test_batched_sparse_products_multiply_only_stored_entries(name: str) -> None
 def test_batched_sparse_product_derivatives_match_numpy(mode: str) -> None:
   a_type = _sparse((5,))
 
-  @sc.function(sc.arg("a", a_type), sc.arg("b", (5, 4, 3)), sc.arg("da", a_type), sc.arg("db", (5, 4, 3)), sc.arg("w", (5, 4, 3)))
-  def derivative(a, b, da, db, w):
+  @sc.function
+  def derivative(
+    a: Annotated[sc.AnyTensor, sc.arg("a", a_type)],
+    b: Annotated[sc.DenseTensor, sc.TensorType((5, 4, 3))],
+    da: Annotated[sc.AnyTensor, sc.arg("da", a_type)],
+    db: Annotated[sc.DenseTensor, sc.TensorType((5, 4, 3))],
+    w: Annotated[sc.DenseTensor, sc.TensorType((5, 4, 3))],
+  ):
     if mode == "forward":
       return sc.jvp(a @ b, a, da).block(), sc.jvp(a @ b, b, db).block()
     ga, gb = sc.vjp([a @ b], [a, b], [w])
@@ -111,9 +119,14 @@ def test_batched_sparse_product_derivatives_match_numpy(mode: str) -> None:
 def test_a_masked_out_batch_adds_nothing_to_the_dense_operands_derivative() -> None:
   """The mask used to be lost, so the infinite entry in the dropped batch made the derivative nan."""
 
-  @sc.function(sc.arg("a", _sparse((2,)), layout="csr"), sc.arg("b", (2, 4, 3)), sc.arg("keep", (2, 1, 1)), name="masked_batch")
-  def masked_batch(a, b, keep):
+  @sc.function("masked_batch")
+  def masked_batch(
+    a: Annotated[sc.AnyTensor, sc.arg("a", _sparse((2,)), layout="csr")],
+    b: Annotated[sc.DenseTensor, sc.TensorType((2, 4, 3))],
+    keep: Annotated[sc.DenseTensor, sc.TensorType((2, 1, 1))],
+  ):
     product = a @ b
+    assert product.type.pattern is not None
     selected = sc.where(keep > 0, product, sc.pack(sc.const(np.zeros(product.type.storage_shape)), product.type.pattern))
     (db,) = sc.vjp([selected], [b], [sc.const(np.ones((2, 4, 3)))])
     return db.block()
@@ -127,8 +140,8 @@ def test_a_masked_out_batch_adds_nothing_to_the_dense_operands_derivative() -> N
 def test_a_sampled_batched_product_keeps_the_dense_operands_condition() -> None:
   """Both derivatives used to ignore a condition on the dense operand."""
 
-  @sc.function(sc.arg("a", _sparse((1,)), layout="csr"), sc.arg("b", (1, 4, 4)), name="sampled_condition")
-  def sampled_condition(a, b):
+  @sc.function("sampled_condition")
+  def sampled_condition(a: Annotated[sc.AnyTensor, sc.arg("a", _sparse((1,)), layout="csr")], b: Annotated[sc.DenseTensor, sc.TensorType((1, 4, 4))]):
     product = matmul(a, b, sampled=DIAG, conditions=(None, sc.const(np.zeros((1, 4, 4), dtype=bool))))
     seed = sc.const(np.ones((1, 4, 4)))
     (cotangent,) = sc.vjp([product], [b], [seed])

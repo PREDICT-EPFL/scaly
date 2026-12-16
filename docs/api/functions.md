@@ -1,11 +1,46 @@
 # Building functions
 
-Declare the shape and structure of a function with `arg`, `group`, and `@function`. The derivative
-wrappers, such as `gradient`, then create functions from that declaration. See the
-[functions guide](../guide/functions.md) for examples and the
+Declare a function's shape, dtype, and tuple structure in its annotated signature.
+Derivative wrappers such as `gradient` build functions from that declaration.
+See the [functions guide](../guide/functions.md) for examples and the
 [derivatives guide](../guide/derivatives.md) for choosing a derivative.
 
-## Declared trees
+## The decorator
+
+::: scaly.function.api.function
+
+## Signature types
+
+::: scaly.function.annotated.Tup
+    options:
+      show_source: false
+
+::: scaly.function.annotated.tup
+    options:
+      show_source: false
+
+::: scaly.function.annotated.Parameter
+    options:
+      show_source: false
+
+::: scaly.function.annotated
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+      show_source: false
+      show_signature: false
+      filters:
+        - "^Scalar"
+        - "^Vector"
+        - "^Matrix"
+        - "^DenseTensor$"
+        - "^AnyTensor$"
+
+## Runtime trees
+
+Use `arg` and `group` for APIs that take explicit trees, such as
+[`extern`](core.md#scaly.function.extern.extern), or use an `arg` leaf
+in `Annotated` to set an array's layout.
 
 ::: scaly.function.tree.Tree
     options:
@@ -18,13 +53,9 @@ wrappers, such as `gradient`, then create functions from that declaration. See t
     options:
       show_source: false
       show_signature: false
-      heading: 'arg(name, shape=None, /, *, layout=None, pattern=None)'
+      heading: 'arg(name, shape=None, /, *, layout=None, pattern=None, dtype=None)'
 
 ::: scaly.group
-
-## The decorator
-
-::: scaly.function.api.function
 
 ## Derivative requests
 

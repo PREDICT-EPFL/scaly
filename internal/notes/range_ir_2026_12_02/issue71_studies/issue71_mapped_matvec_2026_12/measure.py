@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import argparse
 from importlib.metadata import version
 import io
@@ -33,16 +34,16 @@ KERNELS = ("mapped", "explicit_product")
 
 
 def kernels(weights: np.ndarray) -> dict[str, sc.Function]:
-  @sc.function(sc.arg("x", 512), outputs=sc.arg("y", 12))
-  def layer(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def layer(x: Annotated[sc.VectorXd, 512]) -> Annotated[sc.VectorXd, 12, 'y']:
     return (sc.const(weights) @ x).block()
 
-  @sc.function(sc.arg("X", (64, 512)), outputs=sc.arg("Y", (64, 12)))
-  def mapped(X: sc.Expr) -> sc.Expr:
+  @sc.function
+  def mapped(X: Annotated[sc.MatrixXd, (64, 512)]) -> Annotated[sc.MatrixXd, (64, 12), 'Y']:
     return sc.vmap(layer, 64)(X)
 
-  @sc.function(sc.arg("X", (64, 512)), outputs=sc.arg("Y", (64, 12)))
-  def explicit_product(X: sc.Expr) -> sc.Expr:
+  @sc.function
+  def explicit_product(X: Annotated[sc.MatrixXd, (64, 512)]) -> Annotated[sc.MatrixXd, (64, 12), 'Y']:
     return X @ sc.const(weights).T
 
   return {fun.name: fun for fun in (mapped, explicit_product)}

@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 from functools import cache
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 
+from ..function.annotated import DenseTensor, Tup, tup
 from ..function.api import custom_derivative, function
 from ..function.model import Function
 from ..function.sugar import broadcast, scan, vmap
-from ..function.tree import arg, group
 from ..ir.expr import Expr, _operands, argmax, as_expr, equal, gather, minimum, promote_dtype, scatter, stack, where, zeros_like
 from ..ir.types import TensorType, dtypes
 
-_INDEX = TensorType((), dtypes.int64)
 _STATUS = TensorType((), dtypes.int32)
+type Index = Annotated[DenseTensor, TensorType((), dtypes.int64)]
+type Status = Annotated[DenseTensor, _STATUS]
 
 
 def _index(value: Any) -> Expr:
@@ -74,20 +75,20 @@ def _substitution(lower: bool, trans: bool, unit: bool) -> Function:
   def entry(n: int, i: Expr, k: Expr) -> Expr:
     return k * n + i if trans else i * n + k
 
-  @function(arg("r", dtype=...), arg("t", _INDEX), arg("T", dtype=...), arg("X", dtype=...), arg("i", _INDEX), name=f"{name}_update")
-  def update(r: Expr, t: Expr, T: Expr, X: Expr, i: Expr) -> Expr:
+  @function(f"{name}_update")
+  def update(r: DenseTensor, t: Index, T: DenseTensor, X: DenseTensor, i: Index) -> DenseTensor:
     n = T.shape[0]
     k = t if forward else i + 1 + t
     return r - gather(T, entry(n, i, k)) * gather(X, k, axis=0)
 
-  @function(arg("X", dtype=...), arg("i", _INDEX), arg("T", dtype=...), arg("B", dtype=...), name=f"{name}_row")
-  def row(X: Expr, i: Expr, T: Expr, B: Expr) -> Expr:
+  @function(f"{name}_row")
+  def row(X: DenseTensor, i: Index, T: DenseTensor, B: DenseTensor) -> DenseTensor:
     n = T.shape[0]
     r, _ = scan(update, gather(B, i, axis=0), (broadcast(T), broadcast(X), broadcast(i)), length=n, trip=i if forward else n - 1 - i, index=True)
     return scatter(X, i, r if unit else r / gather(T, i * n + i), axis=0, combine="set")
 
-  @function(arg("T", dtype=...), arg("B", dtype=...), outputs=arg("X", dtype=...), name=name)
-  def solve(T: Expr, B: Expr) -> Expr:
+  @function(name)
+  def solve(T: DenseTensor, B: DenseTensor) -> Annotated[DenseTensor, "X"]:
     X, _ = scan(row, zeros_like(B), (broadcast(T), broadcast(B)), length=T.shape[0], index=True, reverse=not forward)
     return X
 
@@ -103,43 +104,38 @@ def _triangular(lower: bool, trans: bool, unit: bool) -> Function:
   """
   name = _name(lower, trans, unit)
 
-  @function(
-    arg("T", dtype=...),
-    arg("B", dtype=...),
-    outputs=group(arg("X", dtype=...), group(arg("T_", dtype=...), arg("X_", dtype=...))),
-    name=f"{name}_fwd",
-  )
-  def fwd(T: Expr, B: Expr) -> tuple[Expr, tuple[Expr, Expr]]:
+  @function(f"{name}_fwd")
+  def fwd(T: DenseTensor, B: DenseTensor) -> Tup[Annotated[DenseTensor, "X"], Tup[Annotated[DenseTensor, "T_"], Annotated[DenseTensor, "X_"]]]:
     X = _substitution(lower, trans, unit)(T, B)
-    return X, (T, X)
+    return tup(X, tup(T, X))
 
-  @function(group(arg("T", dtype=...), arg("X", dtype=...)), arg("X_bar", dtype=...), name=f"{name}_bwd")
-  def bwd(residuals: tuple[Expr, Expr], X_bar: Expr) -> tuple[Expr, Expr]:
+  @function(f"{name}_bwd")
+  def bwd(residuals: Tup[Annotated[DenseTensor, "T"], Annotated[DenseTensor, "X"]], X_bar: DenseTensor) -> Tup[DenseTensor, DenseTensor]:
     T, X = residuals
     B_bar = _substitution(lower, not trans, unit)(T, X_bar)
     G = -(X @ B_bar.T) if trans else -(B_bar @ X.T)
     n = T.shape[0]
-    return _masked(G, np.tril(np.ones((n, n)), -int(unit)) if lower else np.triu(np.ones((n, n)), int(unit))), B_bar
+    return tup(_masked(G, np.tril(np.ones((n, n)), -int(unit)) if lower else np.triu(np.ones((n, n)), int(unit))), B_bar)
 
   return custom_derivative(_substitution(lower, trans, unit), fwd=fwd, bwd=bwd)
 
 
-@function(arg("s", dtype=...), arg("k", _INDEX), arg("L", dtype=...), arg("i", _INDEX), arg("j", _INDEX), name="cholesky_dot")
-def _cholesky_dot(s: Expr, k: Expr, L: Expr, i: Expr, j: Expr) -> Expr:
+@function("cholesky_dot")
+def _cholesky_dot(s: DenseTensor, k: Index, L: DenseTensor, i: Index, j: Index) -> DenseTensor:
   n = L.shape[0]
   return s + gather(L, i * n + k) * gather(L, j * n + k)
 
 
-@function(arg("t", _INDEX), arg("L", dtype=...), arg("A", dtype=...), arg("j", _INDEX), name="cholesky_entry")
-def _cholesky_entry(t: Expr, L: Expr, A: Expr, j: Expr) -> tuple[Expr]:
+@function("cholesky_entry")
+def _cholesky_entry(t: Index, L: DenseTensor, A: DenseTensor, j: Index) -> Tup[DenseTensor]:
   n = L.shape[0]
   i = j + t
   s, _ = scan(_cholesky_dot, _like(A, 0.0), (broadcast(L), broadcast(i), broadcast(j)), length=n, trip=j, index=True)
-  return (gather(A, i * n + j) - s,)
+  return tup(gather(A, i * n + j) - s)
 
 
-@function(arg("L", dtype=...), arg("status", _STATUS), arg("j", _INDEX), arg("A", dtype=...), name="cholesky_column")
-def _cholesky_column(L: Expr, status: Expr, j: Expr, A: Expr) -> tuple[Expr, Expr]:
+@function("cholesky_column")
+def _cholesky_column(L: DenseTensor, status: Status, j: Index, A: DenseTensor) -> Tup[DenseTensor, Status]:
   n = L.shape[0]
   _, (c,) = scan(_cholesky_entry, (), (broadcast(L), broadcast(A), broadcast(j)), length=n, trip=n - j, index=True)
   pivot, diagonal = c[0], gather(A, j * n + j)
@@ -147,22 +143,22 @@ def _cholesky_column(L: Expr, status: Expr, j: Expr, A: Expr) -> tuple[Expr, Exp
   d = pivot.sqrt()
   rows = _index(np.arange(n))
   column = where(rows > j, gather(c, rows - j, mode="fill") / d, where(equal(rows, j), d, _like(A, 0.0)))
-  return scatter(L, rows * n + j, column, combine="set"), where(unusable & equal(status, 0), _status(j + 1), status)
+  return tup(scatter(L, rows * n + j, column, combine="set"), where(unusable & equal(status, 0), _status(j + 1), status))
 
 
-def _cholesky_parts(A: Expr) -> tuple[Expr, Expr]:
+def _cholesky_parts(A: DenseTensor) -> CholeskyResult:
   n = A.shape[0]
   (L, status), _ = scan(_cholesky_column, (zeros_like(A), _status(0)), (broadcast(A),), length=n, index=True)
-  return L, status
+  return tup(L, status)
 
 
-_FACTOR_OUTPUTS = group(arg("L", dtype=...), arg("status", _STATUS))
+type CholeskyResult = Tup[Annotated[DenseTensor, "L"], Annotated[Status, "status"]]
 
 
-@function(arg("A", dtype=...), outputs=group(_FACTOR_OUTPUTS, arg("L_", dtype=...)), name="cholesky_fwd")
-def _cholesky_fwd(A: Expr) -> tuple[tuple[Expr, Expr], Expr]:
+@function("cholesky_fwd")
+def _cholesky_fwd(A: DenseTensor) -> Tup[CholeskyResult, Annotated[DenseTensor, "L_"]]:
   L, status = _cholesky_parts(A)
-  return (L, status), L
+  return tup(tup(L, status), L)
 
 
 def _phi(M: Expr) -> Expr:
@@ -171,16 +167,16 @@ def _phi(M: Expr) -> Expr:
   return _masked(M, np.tril(np.ones((n, n)), -1)) + _masked(M, 0.5 * np.eye(n))
 
 
-@function(arg("L", dtype=...), arg("dA", dtype=...), outputs=_FACTOR_OUTPUTS, name="cholesky_tangent")
-def _cholesky_tangent(L: Expr, dA: Expr) -> tuple[Expr, Expr]:
+@function("cholesky_tangent")
+def _cholesky_tangent(L: DenseTensor, dA: DenseTensor) -> CholeskyResult:
   """``dL = L phi(L^-1 dA L^-T)`` from the factor ``L`` of the call, with ``dA`` the symmetric matrix its lower triangle stands for."""
   lower = _triangular(True, False, False)
   M = lower(L, lower(L, _symmetric_tangent(dA)).T).T
-  return L @ _phi(M), _status(0)
+  return tup(L @ _phi(M), _status(0))
 
 
-@function(arg("L", dtype=...), group(arg("L_bar", dtype=...), arg("status_bar", _STATUS)), name="cholesky_bwd")
-def _cholesky_bwd(L: Expr, weights: tuple[Expr, Expr]) -> Expr:
+@function("cholesky_bwd")
+def _cholesky_bwd(L: DenseTensor, weights: Tup[Annotated[DenseTensor, "L_bar"], Annotated[Status, "status_bar"]]) -> DenseTensor:
   L_bar = weights[0]
   below = _triangular(True, True, False)
   S = below(L, below(L, _phi(L.T @ L_bar)).T).T
@@ -188,7 +184,7 @@ def _cholesky_bwd(L: Expr, weights: tuple[Expr, Expr]) -> Expr:
 
 
 _cholesky = custom_derivative(
-  function(arg("A", dtype=...), outputs=_FACTOR_OUTPUTS, name="cholesky")(_cholesky_parts),
+  function("cholesky")(_cholesky_parts),
   fwd=_cholesky_fwd,
   tangent=_cholesky_tangent,
   bwd=_cholesky_bwd,
@@ -205,37 +201,39 @@ def _positive_parts(K: Expr, B: Expr) -> tuple[Expr, Expr, Expr]:
   return _cholesky_solve(L, B), status, L
 
 
-_SOLVE_OUTPUTS = group(arg("X", dtype=...), arg("status", _STATUS))
+type SolveResult = Tup[Annotated[DenseTensor, "X"], Annotated[Status, "status"]]
 
 
-@function(
-  arg("K", dtype=...), arg("B", dtype=...), outputs=group(_SOLVE_OUTPUTS, group(arg("L", dtype=...), arg("X_", dtype=...))), name="solve_pos_fwd"
-)
-def _positive_fwd(K: Expr, B: Expr) -> tuple[tuple[Expr, Expr], tuple[Expr, Expr]]:
+@function("solve_pos_fwd")
+def _positive_fwd(K: DenseTensor, B: DenseTensor) -> Tup[SolveResult, Tup[Annotated[DenseTensor, "L"], Annotated[DenseTensor, "X_"]]]:
   X, status, L = _positive_parts(K, B)
-  return (X, status), (L, X)
+  return tup(tup(X, status), tup(L, X))
 
 
-@function(group(arg("L", dtype=...), arg("X", dtype=...)), group(arg("X_bar", dtype=...), arg("status_bar", _STATUS)), name="solve_pos_bwd")
-def _positive_bwd(residuals: tuple[Expr, Expr], weights: tuple[Expr, Expr]) -> tuple[Expr, Expr]:
+@function("solve_pos_bwd")
+def _positive_bwd(
+  residuals: Tup[Annotated[DenseTensor, "L"], Annotated[DenseTensor, "X"]],
+  weights: Tup[Annotated[DenseTensor, "X_bar"], Annotated[Status, "status_bar"]],
+) -> Tup[DenseTensor, DenseTensor]:
   (L, X), X_bar = residuals, weights[0]
   B_bar = _cholesky_solve(L, X_bar)
-  return _lower_cotangent(-(B_bar @ X.T)), B_bar
+  return tup(_lower_cotangent(-(B_bar @ X.T)), B_bar)
 
 
-@function(
-  group(arg("L", dtype=...), arg("X", dtype=...)), group(arg("dK", dtype=...), arg("dB", dtype=...)), outputs=_SOLVE_OUTPUTS, name="solve_pos_tangent"
-)
-def _positive_tangent(residuals: tuple[Expr, Expr], directions: tuple[Expr, Expr]) -> tuple[Expr, Expr]:
+@function("solve_pos_tangent")
+def _positive_tangent(
+  residuals: Tup[Annotated[DenseTensor, "L"], Annotated[DenseTensor, "X"]],
+  directions: Tup[Annotated[DenseTensor, "dK"], Annotated[DenseTensor, "dB"]],
+) -> SolveResult:
   """``dX = K^-1 (dB - dK X)`` with the factor and the solution of the call."""
   (L, X), (dK, dB) = residuals, directions
-  return _cholesky_solve(L, dB - _symmetric_tangent(dK) @ X), _status(0)
+  return tup(_cholesky_solve(L, dB - _symmetric_tangent(dK) @ X), _status(0))
 
 
-@function(arg("K", dtype=...), arg("B", dtype=...), outputs=_SOLVE_OUTPUTS, name="solve_pos")
-def _positive_body(K: Expr, B: Expr) -> tuple[Expr, Expr]:
+@function("solve_pos")
+def _positive_body(K: DenseTensor, B: DenseTensor) -> SolveResult:
   X, status, _ = _positive_parts(K, B)
-  return X, status
+  return tup(X, status)
 
 
 _positive = custom_derivative(_positive_body, fwd=_positive_fwd, tangent=_positive_tangent, bwd=_positive_bwd)
@@ -252,21 +250,21 @@ def _diagonal(M: Expr) -> Expr:
   return gather(M.reshape((*M.shape[:-2], n * n)), _index(np.arange(n) * (n + 1)), axis=len(M.shape) - 2)
 
 
-@function(arg("s", dtype=...), arg("k", _INDEX), arg("LD", dtype=...), arg("v", dtype=...), arg("i", _INDEX), name="ldl_dot")
-def _ldl_dot(s: Expr, k: Expr, LD: Expr, v: Expr, i: Expr) -> Expr:
+@function("ldl_dot")
+def _ldl_dot(s: DenseTensor, k: Index, LD: DenseTensor, v: DenseTensor, i: Index) -> DenseTensor:
   return s + gather(LD, i * LD.shape[0] + k) * gather(v, k)
 
 
-@function(arg("t", _INDEX), arg("LD", dtype=...), arg("v", dtype=...), arg("A", dtype=...), arg("j", _INDEX), name="ldl_entry")
-def _ldl_entry(t: Expr, LD: Expr, v: Expr, A: Expr, j: Expr) -> tuple[Expr]:
+@function("ldl_entry")
+def _ldl_entry(t: Index, LD: DenseTensor, v: DenseTensor, A: DenseTensor, j: Index) -> Tup[DenseTensor]:
   n = LD.shape[0]
   i = j + t
   s, _ = scan(_ldl_dot, _like(A, 0.0), (broadcast(LD), broadcast(v), broadcast(i)), length=n, trip=j, index=True)
-  return (gather(A, i * n + j) - s,)
+  return tup(gather(A, i * n + j) - s)
 
 
-@function(arg("LD", dtype=...), arg("status", _STATUS), arg("j", _INDEX), arg("A", dtype=...), name="ldl_column")
-def _ldl_column(LD: Expr, status: Expr, j: Expr, A: Expr) -> tuple[Expr, Expr]:
+@function("ldl_column")
+def _ldl_column(LD: DenseTensor, status: Status, j: Index, A: DenseTensor) -> Tup[DenseTensor, Status]:
   """Column ``j`` of ``L`` below the diagonal and the pivot ``d_j`` on it, with ``v = d * L[j, :]`` shared by every row's dot product."""
   n = LD.shape[0]
   rows = _index(np.arange(n))
@@ -275,26 +273,26 @@ def _ldl_column(LD: Expr, status: Expr, j: Expr, A: Expr) -> tuple[Expr, Expr]:
   pivot = c[0]
   column = where(rows > j, gather(c, rows - j, mode="fill") / pivot, where(equal(rows, j), pivot, _like(A, 0.0)))
   status = where(_unusable(pivot, gather(A, j * n + j)) & equal(status, 0), _status(j + 1), status)
-  return scatter(LD, rows * n + j, column, combine="set"), status
+  return tup(scatter(LD, rows * n + j, column, combine="set"), status)
 
 
-def _ldl_parts(A: Expr) -> tuple[Expr, Expr]:
+def _ldl_parts(A: DenseTensor) -> LDLResult:
   """``L`` below the diagonal and ``d`` on it, packed in one matrix so that a forward derivative runs one rule."""
   (LD, status), _ = scan(_ldl_column, (zeros_like(A), _status(0)), (broadcast(A),), length=A.shape[0], index=True)
-  return LD, status
+  return tup(LD, status)
 
 
-_LDL_OUTPUTS = group(arg("LD", dtype=...), arg("status", _STATUS))
+type LDLResult = Tup[Annotated[DenseTensor, "LD"], Annotated[Status, "status"]]
 
 
-@function(arg("A", dtype=...), outputs=group(_LDL_OUTPUTS, arg("LD_", dtype=...)), name="ldl_fwd")
-def _ldl_fwd(A: Expr) -> tuple[tuple[Expr, Expr], Expr]:
+@function("ldl_fwd")
+def _ldl_fwd(A: DenseTensor) -> Tup[LDLResult, Annotated[DenseTensor, "LD_"]]:
   LD, status = _ldl_parts(A)
-  return (LD, status), LD
+  return tup(tup(LD, status), LD)
 
 
-@function(arg("LD", dtype=...), arg("dA", dtype=...), outputs=_LDL_OUTPUTS, name="ldl_tangent")
-def _ldl_tangent(LD: Expr, dA: Expr) -> tuple[Expr, Expr]:
+@function("ldl_tangent")
+def _ldl_tangent(LD: DenseTensor, dA: DenseTensor) -> LDLResult:
   """With ``F = L^-1 dA L^-T``: ``dd = diag(F)`` and ``dL = L X``, ``X`` the strict lower triangle of ``F`` over ``d`` by column.
 
   ``L`` and ``d`` are those of the call. Without a reverse rule, a gradient differentiates the loops.
@@ -303,19 +301,19 @@ def _ldl_tangent(LD: Expr, dA: Expr) -> tuple[Expr, Expr]:
   unit = _triangular(True, False, True)
   F = unit(LD, unit(LD, _symmetric_tangent(dA)).T).T
   L = _masked(LD, _strict_lower(n)) + _like(LD, np.eye(n))
-  return L @ (_masked(F, _strict_lower(n)) / _diagonal(LD).reshape((1, n))) + _masked(F, np.eye(n)), _status(0)
+  return tup(L @ (_masked(F, _strict_lower(n)) / _diagonal(LD).reshape((1, n))) + _masked(F, np.eye(n)), _status(0))
 
 
-_ldl = custom_derivative(function(arg("A", dtype=...), outputs=_LDL_OUTPUTS, name="ldl")(_ldl_parts), fwd=_ldl_fwd, tangent=_ldl_tangent)
+_ldl = custom_derivative(function("ldl")(_ldl_parts), fwd=_ldl_fwd, tangent=_ldl_tangent)
 
 
-@function(arg("s", dtype=...), arg("m", _INDEX), arg("M", dtype=...), arg("c", dtype=...), arg("i", _INDEX), name="lu_dot")
-def _lu_dot(s: Expr, m: Expr, M: Expr, c: Expr, i: Expr) -> Expr:
+@function("lu_dot")
+def _lu_dot(s: DenseTensor, m: Index, M: DenseTensor, c: DenseTensor, i: Index) -> DenseTensor:
   return s + gather(M, i * M.shape[0] + m) * gather(c, m)
 
 
-@function(arg("c", dtype=...), arg("i", _INDEX), arg("M", dtype=...), arg("k", _INDEX), name="lu_row")
-def _lu_row(c: Expr, i: Expr, M: Expr, k: Expr) -> Expr:
+@function("lu_row")
+def _lu_row(c: DenseTensor, i: Index, M: DenseTensor, k: Index) -> DenseTensor:
   """Entry ``i`` of column ``k``: minus the dot product of row ``i`` of ``L`` with the entries of the column above it."""
   s, _ = scan(_lu_dot, _like(M, 0.0), (broadcast(M), broadcast(c), broadcast(i)), length=M.shape[0], trip=minimum(i, k), index=True)
   return scatter(c, i, gather(c, i) - s, combine="set")
@@ -325,10 +323,12 @@ def _lu_row(c: Expr, i: Expr, M: Expr, k: Expr) -> Expr:
 def _lu(n: int) -> Function:
   """``P A = L U`` with partial pivoting for order ``n``, whose permutation is an int64 vector of that length."""
   perm_type = TensorType((n,), dtypes.int64)
-  outputs = group(arg("LU", dtype=...), arg("piv", perm_type), arg("perm", perm_type), arg("status", _STATUS))
+  type LUResult = Tup[Annotated[DenseTensor, "LU"], Annotated[Permutation, "piv"], Annotated[Permutation, "perm"], Annotated[Status, "status"]]
 
-  @function(arg("M", dtype=...), arg("perm", perm_type), arg("status", _STATUS), arg("k", _INDEX), arg("A", dtype=...), name="lu_column")
-  def column(M: Expr, perm: Expr, status: Expr, k: Expr, A: Expr) -> tuple[Expr, Expr, Expr, Expr]:
+  type Permutation = Annotated[DenseTensor, perm_type]
+
+  @function("lu_column")
+  def column(M: DenseTensor, perm: Permutation, status: Status, k: Index, A: DenseTensor) -> Tup[DenseTensor, Permutation, Status, Index]:
     """Column ``k`` of the left-looking factorization: the column, the pivot of largest magnitude from row ``k`` on, the row swap."""
     rows = _index(np.arange(n))
     c, _ = scan(_lu_row, gather(M, rows * n + k), (broadcast(M), broadcast(k)), length=n, index=True)
@@ -339,19 +339,19 @@ def _lu(n: int) -> Function:
     status = where(_unusable(pivot, gather(A, gather(perm, k) * n + k)) & equal(status, 0), _status(k + 1), status)
     swap = stack([k, p])
     M = scatter(M, swap, gather(M, swap[::-1], axis=0), axis=0, combine="set")
-    return scatter(M, rows * n + k, where(rows > k, c / pivot, c), combine="set"), perm, status, p
+    return tup(scatter(M, rows * n + k, where(rows > k, c / pivot, c), combine="set"), perm, status, p)
 
-  def parts(A: Expr) -> tuple[Expr, Expr, Expr, Expr]:
+  def parts(A: DenseTensor) -> LUResult:
     (M, perm, status), (piv,) = scan(column, (A, _index(np.arange(n)), _status(0)), (broadcast(A),), length=n, index=True)
-    return M, piv, perm, status
+    return tup(M, piv, perm, status)
 
-  @function(arg("A", dtype=...), outputs=group(outputs, group(arg("LU_", dtype=...), arg("perm_", perm_type))), name="lu_fwd")
-  def fwd(A: Expr) -> tuple[tuple[Expr, Expr, Expr, Expr], tuple[Expr, Expr]]:
+  @function("lu_fwd")
+  def fwd(A: DenseTensor) -> Tup[LUResult, Tup[Annotated[DenseTensor, "LU_"], Annotated[Permutation, "perm_"]]]:
     M, piv, perm, status = parts(A)
-    return (M, piv, perm, status), (M, perm)
+    return tup(tup(M, piv, perm, status), tup(M, perm))
 
-  @function(group(arg("LU", dtype=...), arg("perm", perm_type)), arg("dA", dtype=...), outputs=outputs, name="lu_tangent")
-  def tangent(residuals: tuple[Expr, Expr], dA: Expr) -> tuple[Expr, Expr, Expr, Expr]:
+  @function("lu_tangent")
+  def tangent(residuals: Tup[Annotated[DenseTensor, "LU"], Annotated[Permutation, "perm"]], dA: DenseTensor) -> LUResult:
     """With ``G = L^-1 P dA`` and ``S = tril(G U^-1, -1)``: ``dL = L S`` and ``dU = triu(G - S U)``, packed as the factor is.
 
     ``dU`` is ``triu(G U^-1) U`` without forming ``G U^-1``, which overflows when a pivot is tiny.
@@ -362,9 +362,9 @@ def _lu(n: int) -> Function:
     G = _triangular(True, False, True)(M, gather(dA, perm, axis=0))
     S = _masked(_triangular(False, True, False)(M, G.T).T, strict)
     L, U = _masked(M, strict) + _like(M, np.eye(n)), _masked(M, 1.0 - strict)
-    return _masked(L @ S, strict) + _masked(G - S @ U, 1.0 - strict), zeros_like(perm), zeros_like(perm), _status(0)
+    return tup(_masked(L @ S, strict) + _masked(G - S @ U, 1.0 - strict), zeros_like(perm), zeros_like(perm), _status(0))
 
-  return custom_derivative(function(arg("A", dtype=...), outputs=outputs, name="lu")(parts), fwd=fwd, tangent=tangent)
+  return custom_derivative(function("lu")(parts), fwd=fwd, tangent=tangent)
 
 
 def _ldl_solve(LD: Expr, B: Expr) -> Expr:
@@ -377,37 +377,36 @@ def _symmetric_parts(K: Expr, B: Expr) -> tuple[Expr, Expr, Expr]:
   return _ldl_solve(LD, B), status, LD
 
 
-@function(
-  arg("K", dtype=...), arg("B", dtype=...), outputs=group(_SOLVE_OUTPUTS, group(arg("LD", dtype=...), arg("X_", dtype=...))), name="solve_sym_fwd"
-)
-def _symmetric_fwd(K: Expr, B: Expr) -> tuple[tuple[Expr, Expr], tuple[Expr, Expr]]:
+@function("solve_sym_fwd")
+def _symmetric_fwd(K: DenseTensor, B: DenseTensor) -> Tup[SolveResult, Tup[Annotated[DenseTensor, "LD"], Annotated[DenseTensor, "X_"]]]:
   X, status, LD = _symmetric_parts(K, B)
-  return (X, status), (LD, X)
+  return tup(tup(X, status), tup(LD, X))
 
 
-@function(group(arg("LD", dtype=...), arg("X", dtype=...)), group(arg("X_bar", dtype=...), arg("status_bar", _STATUS)), name="solve_sym_bwd")
-def _symmetric_bwd(residuals: tuple[Expr, Expr], weights: tuple[Expr, Expr]) -> tuple[Expr, Expr]:
+@function("solve_sym_bwd")
+def _symmetric_bwd(
+  residuals: Tup[Annotated[DenseTensor, "LD"], Annotated[DenseTensor, "X"]],
+  weights: Tup[Annotated[DenseTensor, "X_bar"], Annotated[Status, "status_bar"]],
+) -> Tup[DenseTensor, DenseTensor]:
   (LD, X), X_bar = residuals, weights[0]
   B_bar = _ldl_solve(LD, X_bar)
-  return _lower_cotangent(-(B_bar @ X.T)), B_bar
+  return tup(_lower_cotangent(-(B_bar @ X.T)), B_bar)
 
 
-@function(
-  group(arg("LD", dtype=...), arg("X", dtype=...)),
-  group(arg("dK", dtype=...), arg("dB", dtype=...)),
-  outputs=_SOLVE_OUTPUTS,
-  name="solve_sym_tangent",
-)
-def _symmetric_tangent_rule(residuals: tuple[Expr, Expr], directions: tuple[Expr, Expr]) -> tuple[Expr, Expr]:
+@function("solve_sym_tangent")
+def _symmetric_tangent_rule(
+  residuals: Tup[Annotated[DenseTensor, "LD"], Annotated[DenseTensor, "X"]],
+  directions: Tup[Annotated[DenseTensor, "dK"], Annotated[DenseTensor, "dB"]],
+) -> SolveResult:
   """``dX = K^-1 (dB - dK X)`` with the factorization and the solution of the call."""
   (LD, X), (dK, dB) = residuals, directions
-  return _ldl_solve(LD, dB - _symmetric_tangent(dK) @ X), _status(0)
+  return tup(_ldl_solve(LD, dB - _symmetric_tangent(dK) @ X), _status(0))
 
 
-@function(arg("K", dtype=...), arg("B", dtype=...), outputs=_SOLVE_OUTPUTS, name="solve_sym")
-def _symmetric_body(K: Expr, B: Expr) -> tuple[Expr, Expr]:
+@function("solve_sym")
+def _symmetric_body(K: DenseTensor, B: DenseTensor) -> SolveResult:
   X, status, _ = _symmetric_parts(K, B)
-  return X, status
+  return tup(X, status)
 
 
 _symmetric = custom_derivative(_symmetric_body, fwd=_symmetric_fwd, tangent=_symmetric_tangent_rule, bwd=_symmetric_bwd)
@@ -416,7 +415,7 @@ _symmetric = custom_derivative(_symmetric_body, fwd=_symmetric_fwd, tangent=_sym
 @cache
 def _general(n: int) -> Function:
   """The solve with a general matrix of order ``n``, through ``_lu(n)``."""
-  perm_type = TensorType((n,), dtypes.int64)
+  type Permutation = Annotated[DenseTensor, TensorType((n,), dtypes.int64)]
 
   def lu_solve(M: Expr, perm: Expr, B: Expr) -> Expr:
     """``X`` solving ``K X = B`` from ``P K = L U``, ``L`` and ``U`` packed in ``M`` and ``P`` read through ``perm``."""
@@ -426,43 +425,37 @@ def _general(n: int) -> Function:
     M, _, perm, status = _lu(n)(K)
     return lu_solve(M, perm, B), status, M, perm
 
-  @function(
-    arg("K", dtype=...),
-    arg("B", dtype=...),
-    outputs=group(_SOLVE_OUTPUTS, group(arg("LU", dtype=...), arg("perm", perm_type), arg("X_", dtype=...))),
-    name="solve_gen_fwd",
-  )
-  def fwd(K: Expr, B: Expr) -> tuple[tuple[Expr, Expr], tuple[Expr, Expr, Expr]]:
+  @function("solve_gen_fwd")
+  def fwd(
+    K: DenseTensor, B: DenseTensor
+  ) -> Tup[SolveResult, Tup[Annotated[DenseTensor, "LU"], Annotated[Permutation, "perm"], Annotated[DenseTensor, "X_"]]]:
     X, status, M, perm = parts(K, B)
-    return (X, status), (M, perm, X)
+    return tup(tup(X, status), tup(M, perm, X))
 
-  @function(
-    group(arg("LU", dtype=...), arg("perm", perm_type), arg("X", dtype=...)),
-    group(arg("X_bar", dtype=...), arg("status_bar", _STATUS)),
-    name="solve_gen_bwd",
-  )
-  def bwd(residuals: tuple[Expr, Expr, Expr], weights: tuple[Expr, Expr]) -> tuple[Expr, Expr]:
+  @function("solve_gen_bwd")
+  def bwd(
+    residuals: Tup[Annotated[DenseTensor, "LU"], Annotated[Permutation, "perm"], Annotated[DenseTensor, "X"]],
+    weights: Tup[Annotated[DenseTensor, "X_bar"], Annotated[Status, "status_bar"]],
+  ) -> Tup[DenseTensor, DenseTensor]:
     """``B_bar = K^-T X_bar = P^T L^-T U^-T X_bar`` and ``K_bar = -B_bar X^T``."""
     (M, perm, X), X_bar = residuals, weights[0]
     V = _triangular(True, True, True)(M, _triangular(False, True, False)(M, X_bar))
     B_bar = scatter(zeros_like(V), perm, V, axis=0, combine="set")
-    return -(B_bar @ X.T), B_bar
+    return tup(-(B_bar @ X.T), B_bar)
 
-  @function(
-    group(arg("LU", dtype=...), arg("perm", perm_type), arg("X", dtype=...)),
-    group(arg("dK", dtype=...), arg("dB", dtype=...)),
-    outputs=_SOLVE_OUTPUTS,
-    name="solve_gen_tangent",
-  )
-  def tangent(residuals: tuple[Expr, Expr, Expr], directions: tuple[Expr, Expr]) -> tuple[Expr, Expr]:
+  @function("solve_gen_tangent")
+  def tangent(
+    residuals: Tup[Annotated[DenseTensor, "LU"], Annotated[Permutation, "perm"], Annotated[DenseTensor, "X"]],
+    directions: Tup[Annotated[DenseTensor, "dK"], Annotated[DenseTensor, "dB"]],
+  ) -> SolveResult:
     """``dX = K^-1 (dB - dK X)`` with the factors and the solution of the call."""
     (M, perm, X), (dK, dB) = residuals, directions
-    return lu_solve(M, perm, dB - dK @ X), _status(0)
+    return tup(lu_solve(M, perm, dB - dK @ X), _status(0))
 
-  @function(arg("K", dtype=...), arg("B", dtype=...), outputs=_SOLVE_OUTPUTS, name="solve_gen")
-  def body(K: Expr, B: Expr) -> tuple[Expr, Expr]:
+  @function("solve_gen")
+  def body(K: DenseTensor, B: DenseTensor) -> SolveResult:
     X, status, _, _ = parts(K, B)
-    return X, status
+    return tup(X, status)
 
   return custom_derivative(body, fwd=fwd, tangent=tangent, bwd=bwd)
 
@@ -505,7 +498,7 @@ def _right_hand_side(name: str, A: Expr, b: Expr) -> tuple[Expr, bool]:
   return (b.reshape((*b.shape, 1)) if vector else b), vector
 
 
-def _mapped(fn: Function[Any, Any, Any, Any], batch: tuple[int, ...], *args: Expr) -> Any:
+def _mapped(fn: Function[Any, Any], batch: tuple[int, ...], *args: Expr) -> Any:
   """Call ``fn`` on each matrix of a stack whose leading axes are ``batch``."""
   if not batch:
     return fn(*args)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -58,8 +59,13 @@ def test_scheduling_reads_a_value_once_across_the_stores_that_share_it(monkeypat
 def test_a_dot_inside_a_reduction_runs_once_per_point(isolated_cache):
   rows, cols, inner, terms = 3, 7, 11, 17
 
-  @sc.function(sc.arg("x", (rows, terms)), sc.arg("w", (terms, inner)), sc.arg("y", (cols, inner)), sc.arg("t_reduction", ()))
-  def nested(x, w, y, t_reduction):
+  @sc.function
+  def nested(
+    x: Annotated[sc.MatrixXd, (rows, terms)],
+    w: Annotated[sc.MatrixXd, (terms, inner)],
+    y: Annotated[sc.MatrixXd, (cols, inner)],
+    t_reduction: sc.Scalar64,
+  ):
     return ((x @ w)[:, None, :] * y[None, :, :]).sum(axis=-1).block()
 
   counts = executed(lower_function(nested))
@@ -181,8 +187,8 @@ def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):
 def test_static_scatter_keeps_source_order(lanes, fused, isolated_cache, monkeypatch):
   size = 2 * lanes + 1
 
-  @sc.function(sc.arg("v", size))
-  def scatter(v):
+  @sc.function
+  def scatter(v: Annotated[sc.VectorXd, size]):
     zero = sc.const(np.zeros(6))
     result = sc.scatter(zero, [2], v[:1]) if fused else sc.scatter(zero, [2] * size, v)
     if fused:
@@ -202,8 +208,8 @@ def test_static_scatter_keeps_source_order(lanes, fused, isolated_cache, monkeyp
 def test_dense_sum_still_splits_into_lanes(lanes, isolated_cache, monkeypatch):
   size = 2 * lanes + 1
 
-  @sc.function(sc.arg("x", size))
-  def total(x):
+  @sc.function
+  def total(x: Annotated[sc.VectorXd, size]):
     return x.sum().block()
 
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=lanes))
@@ -221,8 +227,10 @@ def test_blocked_sum_has_typed_lanes_and_a_remainder(dtype, isolated_cache):
   cols = np.concatenate([np.arange(n) for n in lengths])
   pattern = CanonicalPattern(shape, tuple(rows.tolist()), tuple(cols.tolist()))
 
-  @sc.function(sc.arg("x", sc.TensorType(shape, dtype, pattern=pattern), layout="csr"), outputs=sc.arg("y"))
-  def blocked_sum(x):
+  @sc.function
+  def blocked_sum(
+    x: Annotated[sc.AnyTensor, sc.arg("x", sc.TensorType(shape, dtype, pattern=pattern), layout="csr")],
+  ) -> Annotated[sc.AnyTensor, "y"]:
     return x.sum(axis=1).block()
 
   values = np.random.default_rng(71).uniform(0.1, 1, pattern.nnz).astype(dtype.numpy())
@@ -241,9 +249,18 @@ def test_triangular_row_dots_have_lanes_inside_each_row(isolated_cache):
   pattern = CanonicalPattern((n, n), tuple(rows.tolist()), tuple(cols.tolist()))
   triangle = sc.arg("T", sc.TensorType(pattern.shape, pattern=pattern), layout="csr")
 
-  @sc.function(triangle, sc.arg("x", n), outputs=sc.arg("y"))
-  def row_dots(T, x):
+  def row_dots_body(T, x):
     return (T.T @ x).block()
+
+  row_dots = sc.Function.from_trees(
+    row_dots_body,
+    (
+      triangle,
+      sc.arg("x", n),
+    ),
+    outputs=sc.arg("y"),
+    name="row_dots",
+  )
 
   rng = np.random.default_rng(72)
   t = sparse.csr_array((rng.uniform(0.01, 0.1, pattern.nnz), (rows, cols)), shape=pattern.shape)
@@ -266,8 +283,8 @@ def test_loaded_extrema_have_lanes_and_propagate_nan(kind, isolated_cache, monke
   pattern = CanonicalPattern(shape, tuple(rows.tolist()), tuple(cols.tolist()))
   dtype = sc.dtypes.float32
 
-  @sc.function(sc.arg("x", sc.TensorType(shape, dtype, pattern=pattern), layout="csr"), outputs=sc.arg("y"))
-  def extrema(x):
+  @sc.function
+  def extrema(x: Annotated[sc.AnyTensor, sc.arg("x", sc.TensorType(shape, dtype, pattern=pattern), layout="csr")]) -> Annotated[sc.AnyTensor, "y"]:
     return getattr(x, kind)(axis=1).block()
 
   sign = 1 if kind == "max" else -1
@@ -317,12 +334,12 @@ def test_loaded_extrema_of_computed_values_stay_rolled(tmp_path, domain):
 
 @pytest.mark.parametrize("lanes", [1, 4])
 def test_contracted_scan_subtracts_in_order(lanes, isolated_cache, monkeypatch):
-  @sc.function(sc.arg("carry", (5, 5)), sc.arg("x", 5), sc.arg("y", 5))
-  def step(carry, x, y):
+  @sc.function
+  def step(carry: Annotated[sc.MatrixXd, (5, 5)], x: sc.Vector5d, y: sc.Vector5d):
     return carry - x[:, None] * y[None, :]
 
-  @sc.function(sc.arg("start", (5, 5)), sc.arg("xs", (8, 5)), sc.arg("ys", (8, 5)))
-  def subtract(start, xs, ys):
+  @sc.function
+  def subtract(start: Annotated[sc.MatrixXd, (5, 5)], xs: Annotated[sc.MatrixXd, (8, 5)], ys: Annotated[sc.MatrixXd, (8, 5)]):
     return sc.scan(step, start, (xs, ys), length=8)[0].block()
 
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=lanes))
@@ -338,8 +355,8 @@ def test_contracted_scan_subtracts_in_order(lanes, isolated_cache, monkeypatch):
 @pytest.mark.parametrize("dtype", [dtypes.float32, dtypes.float64], ids=["float32", "float64"])
 @pytest.mark.parametrize("kind", ["max", "min"])
 def test_dense_extrema_keep_the_last_zero_sign(kind, dtype, lanes, isolated_cache, monkeypatch):
-  @sc.function(sc.arg("x", TensorType((17,), dtype)))
-  def extrema(x):
+  @sc.function
+  def extrema(x: Annotated[sc.DenseTensor, TensorType((17,), dtype)]):
     return getattr(x, kind)().block()
 
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=lanes))
@@ -353,8 +370,8 @@ def test_dense_extrema_keep_the_last_zero_sign(kind, dtype, lanes, isolated_cach
   reductions = _reductions(main_proc(aot.lower_function(extrema, vector_width=lanes)))
   assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [1, lanes]
 
-  @sc.function(sc.arg("x", TensorType((17,), dtype)))
-  def masked(x):
+  @sc.function
+  def masked(x: Annotated[sc.DenseTensor, TensorType((17,), dtype)]):
     return getattr(sc.where(x < 0.5, x.abs(), 0.0), kind)().block()
 
   reductions = _reductions(main_proc(aot.lower_function(masked, vector_width=lanes)))
@@ -517,8 +534,8 @@ def test_translated_boxes_preserve_shared_scalar_work(tmp_path, monkeypatch):
 
 
 def test_integer_gram_keeps_the_transpose_in_place(isolated_cache):
-  @sc.function(sc.arg("a", TensorType((8, 16), dtype=dtypes.int64)), outputs=sc.arg("y"), name="integer_gram")
-  def gram(a):
+  @sc.function("integer_gram")
+  def gram(a: Annotated[sc.DenseTensor, TensorType((8, 16), dtype=dtypes.int64)]) -> Annotated[sc.AnyTensor, "y"]:
     # The public @ operator rejects integer operands, so exercise the lowering through the expression dialect.
     return sc.Expr(ExprOp.MATMUL, (a, a.T), TensorType((8, 8), dtype=a.type.dtype)).block()
 
@@ -533,18 +550,16 @@ def test_mapped_gram_can_share_its_function_with_a_direct_call(monkeypatch, isol
 
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=4))
 
-  @sc.function(sc.arg("a", (8, 16)), outputs=sc.arg("y"), name="gram_stage")
-  def gram(a):
+  @sc.function("gram_stage")
+  def gram(a: Annotated[sc.MatrixXd, (8, 16)]) -> Annotated[sc.AnyTensor, "y"]:
     return (a @ a.T).block()
 
-  @sc.function(
-    sc.group(sc.arg("batch", (stages, 8, 16)), sc.arg("single", (8, 16))),
-    outputs=sc.group(sc.arg("mapped"), sc.arg("direct")),
-    name="mixed_gram",
-  )
-  def both(inputs):
+  @sc.function("mixed_gram")
+  def both(
+    inputs: sc.Tup[Annotated[sc.DenseTensor, sc.TensorType((stages, 8, 16)), "batch"], Annotated[sc.MatrixXd, (8, 16), "single"]],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "mapped"], Annotated[sc.AnyTensor, "direct"]]:
     batch, single = inputs
-    return sc.vmap(gram, stages)(batch), gram(single)
+    return sc.tup(sc.vmap(gram, stages)(batch), gram(single))
 
   seen = {}
   program = aot.lower_function(both, vector_width=4, observe=seen.__setitem__)
@@ -675,16 +690,18 @@ def test_loaded_bound_carried_loop_does_not_split():
   pattern = CanonicalPattern((9, 19), tuple(rows.tolist()), tuple(cols.tolist()))
 
   # Halving the carry each step keeps the scan a carried loop: it is not a sum Range IR promotes to a reduction.
-  @sc.function(sc.arg("c"), sc.arg("x"), outputs=sc.arg("cn"))
-  def step(c, x):
+  @sc.function
+  def step(c: Annotated[sc.AnyTensor, sc.arg("c")], x: Annotated[sc.AnyTensor, sc.arg("x")]) -> Annotated[sc.AnyTensor, "cn"]:
     return 0.5 * c + x
 
-  @sc.function(sc.arg("x", 19), sc.arg("trip", TensorType((), dtypes.int64)))
-  def row(x, trip):
+  @sc.function
+  def row(x: Annotated[sc.VectorXd, 19], trip: Annotated[sc.DenseTensor, TensorType((), dtypes.int64)]):
     return sc.scan(step, sc.const(0.0), (x,), length=19, trip=trip)[0]
 
-  @sc.function(sc.arg("x", TensorType(pattern.shape, pattern=pattern), layout="csr"), outputs=sc.arg("out", 9))
-  def loaded_contract(x):
+  @sc.function
+  def loaded_contract(
+    x: Annotated[sc.AnyTensor, sc.arg("x", TensorType(pattern.shape, pattern=pattern), layout="csr")],
+  ) -> Annotated[sc.VectorXd, 9, "out"]:
     return sc.vmap(row, 9)(sc.to_dense(x), sc.const(lengths))
 
   program = aot.lower_function(loaded_contract, vector_width=4)
@@ -712,8 +729,8 @@ def test_trisolve_backward_dot_splits_into_lanes(lanes, isolated_cache, monkeypa
   a[0, 0] = n
   pattern = sc.SparsityPattern.from_mask(a != 0).canonicalize()[0]
 
-  @sc.function(sc.arg("K", sc.TensorType(a.shape, pattern=pattern)), sc.arg("b", n), outputs=sc.arg("x", n))
-  def solve(K, b):
+  @sc.function
+  def solve(K: Annotated[sc.AnyTensor, sc.TensorType(a.shape, pattern=pattern)], b: Annotated[sc.VectorXd, n]) -> Annotated[sc.VectorXd, n, "x"]:
     return linalg.solve(K, b, assume="pos", ordering="natural")[0]
 
   b = np.random.default_rng(71).normal(size=n)
@@ -735,8 +752,8 @@ def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes):
   weights = rng.normal(size=(12, 512))
   values = rng.normal(size=(64, 512))
 
-  @sc.function(sc.arg("X", (64, 512)), outputs=sc.arg("Y", (64, 12)))
-  def explicit_product(X):
+  @sc.function
+  def explicit_product(X: Annotated[sc.MatrixXd, (64, 512)]) -> Annotated[sc.MatrixXd, (64, 12), "Y"]:
     return X @ sc.const(weights).T
 
   ordered = np.zeros((64, 12))
@@ -778,12 +795,14 @@ def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes):
 def test_mapped_contraction_stages_input_with_enough_reuse(tmp_path, columns):
   from tests.codegen.test_float32 import _run_raw
 
-  @sc.function(sc.arg("a", (3, 9)), sc.arg("b", (columns, 9)), outputs=sc.arg("y", (3, columns)))
-  def piece(a: sc.Expr, b: sc.Expr) -> sc.Expr:
+  @sc.function
+  def piece(a: Annotated[sc.MatrixXd, (3, 9)], b: Annotated[sc.MatrixXd, (columns, 9)]) -> Annotated[sc.MatrixXd, (3, columns), "y"]:
     return (a @ b.T).block()
 
-  @sc.function(sc.arg("a", (16, 3, 9)), sc.arg("b", (columns, 9)), outputs=sc.arg("y", (16, 3, columns)))
-  def mapped(a: sc.Expr, b: sc.Expr) -> sc.Expr:
+  @sc.function
+  def mapped(
+    a: Annotated[sc.DenseTensor, sc.TensorType((16, 3, 9))], b: Annotated[sc.MatrixXd, (columns, 9)]
+  ) -> Annotated[sc.DenseTensor, sc.TensorType((16, 3, columns)), "y"]:
     return sc.vmap(piece, 16)(a, sc.broadcast(b))
 
   module = render_c_module(mapped, vector_width=4)
@@ -836,13 +855,13 @@ def _loop_nest(stmt, enclosing=()):
 
 @pytest.mark.parametrize("activation", [False, True], ids=["dot", "activation"])
 def test_mapped_runtime_weights_block_four_output_rows(isolated_cache, activation):
-  @sc.function(sc.arg("x", 512), sc.arg("w", (12, 512)), outputs=sc.arg("y", 12))
-  def layer(x, w):
+  @sc.function
+  def layer(x: Annotated[sc.VectorXd, 512], w: Annotated[sc.MatrixXd, (12, 512)]) -> Annotated[sc.VectorXd, 12, "y"]:
     dot = w @ x
     return (dot.tanh() if activation else dot).block()
 
-  @sc.function(sc.arg("X", (64, 512)), sc.arg("w", (12, 512)), outputs=sc.arg("Y", (64, 12)))
-  def mapped(X: sc.Expr, w: sc.Expr) -> sc.Expr:
+  @sc.function
+  def mapped(X: Annotated[sc.MatrixXd, (64, 512)], w: Annotated[sc.MatrixXd, (12, 512)]) -> Annotated[sc.MatrixXd, (64, 12), "Y"]:
     return sc.vmap(layer, 64)(X, sc.broadcast(w))
 
   (reduction,) = _reductions(render_c_module(mapped, vector_width=4).program.args[-1])
@@ -854,12 +873,12 @@ def test_mapped_runtime_weights_block_four_output_rows(isolated_cache, activatio
 
 
 def test_a_mapped_transposed_matvec_walks_contiguous_weight_rows(isolated_cache):
-  @sc.function(sc.arg("w", (24, 16)), sc.arg("x", 24), outputs=sc.arg("y", 16))
-  def layer(w: sc.Expr, x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def layer(w: Annotated[sc.MatrixXd, (24, 16)], x: Annotated[sc.VectorXd, 24]) -> Annotated[sc.VectorXd, 16, "y"]:
     return (0.5 * (w.T @ x)).block()
 
-  @sc.function(sc.arg("w", (24, 16)), sc.arg("X", (8, 24)), outputs=sc.arg("Y", (8, 16)))
-  def mapped(w: sc.Expr, X: sc.Expr) -> sc.Expr:
+  @sc.function
+  def mapped(w: Annotated[sc.MatrixXd, (24, 16)], X: Annotated[sc.MatrixXd, (8, 24)]) -> Annotated[sc.MatrixXd, (8, 16), "Y"]:
     return sc.vmap(layer, 8)(sc.broadcast(w), X)
 
   proc = main_proc(render_c_module(mapped, vector_width=4).program)
@@ -874,8 +893,8 @@ def test_a_mapped_transposed_matvec_walks_contiguous_weight_rows(isolated_cache)
 
 
 def test_a_transposed_runtime_matvec_reduces_outside_its_lanes(isolated_cache):
-  @sc.function(sc.arg("w", (64, 64)), sc.arg("v", 64), outputs=sc.arg("y", 64))
-  def transposed(w, v):
+  @sc.function
+  def transposed(w: Annotated[sc.MatrixXd, (64, 64)], v: Annotated[sc.VectorXd, 64]) -> Annotated[sc.VectorXd, 64, "y"]:
     return (w.T @ v).block()
 
   proc = render_c_module(transposed, vector_width=4).program.args[-1]

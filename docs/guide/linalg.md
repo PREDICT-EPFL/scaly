@@ -13,17 +13,21 @@ itself and calls no BLAS or LAPACK library. Their results are differentiable.
 a regularized least-squares system \(K = A^T A + \rho I\):
 
 ```python
+from typing import Annotated
+
 import numpy as np
 import scaly as sc
 from scaly import linalg
 
 status_type = sc.TensorType((), sc.dtypes.int32)
 
-@sc.function(sc.arg("A", (3, 2)), sc.arg("y", 3),
-             outputs=sc.group(sc.arg("x", 2), sc.arg("status", status_type)))
-def least_squares(A: sc.Expr, y: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def least_squares(A: Annotated[sc.MatrixXd, (3, 2)], y: sc.Vector3d) -> sc.Tup[
+    Annotated[sc.Vector2d, "x"],
+    Annotated[sc.DenseTensor, status_type, "status"],
+]:
     K = A.T @ A + 1e-3 * sc.const(np.eye(2))
-    return linalg.solve(K, A.T @ y, assume="pos")
+    return sc.tup(*linalg.solve(K, A.T @ y, assume="pos"))
 
 A = np.array([[1.0, 0.0], [1.0, 1.0], [1.0, 2.0]])
 x, status = least_squares(A, np.array([1.0, 2.0, 4.0]))
@@ -55,12 +59,14 @@ of its rows and columns has an \(L D L^T\) factorization with a diagonal \(D\), 
 It has as many negative pivots as \(R\) has rows:
 
 ```python
-@sc.function(sc.arg("H", (2, 2)), sc.arg("A", (1, 2)), sc.arg("g", 2), sc.arg("c", 1),
-             outputs=sc.group(sc.arg("z", 3), sc.arg("status", status_type)))
-def kkt_step(H: sc.Expr, A: sc.Expr, g: sc.Expr, c: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def kkt_step(H: sc.Matrix22d, A: Annotated[sc.MatrixXd, (1, 2)], g: sc.Vector2d, c: sc.Vector1d) -> sc.Tup[
+    Annotated[sc.Vector3d, "z"],
+    Annotated[sc.DenseTensor, status_type, "status"],
+]:
     K = sc.concat([sc.concat([H, A.T], axis=1),
                    sc.concat([A, -0.5 * sc.const(np.eye(1))], axis=1)])
-    return linalg.solve(K, sc.concat([-g, -c]), assume="sym")
+    return sc.tup(*linalg.solve(K, sc.concat([-g, -c]), assume="sym"))
 
 z, status = kkt_step(np.diag([2.0, 1.0]), np.array([[1.0, 1.0]]), np.array([1.0, 0.0]), np.array([-1.0]))
 print(z, status)
@@ -71,10 +77,12 @@ A matrix without such structure takes `assume="gen"`. Its LU factorization excha
 in each column, the pivot of largest magnitude, so a zero on the diagonal does no harm:
 
 ```python
-@sc.function(sc.arg("K", (2, 2)), sc.arg("b", 2),
-             outputs=sc.group(sc.arg("x", 2), sc.arg("status", status_type)))
-def general(K: sc.Expr, b: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return linalg.solve(K, b, assume="gen")
+@sc.function
+def general(K: sc.Matrix22d, b: sc.Vector2d) -> sc.Tup[
+    Annotated[sc.Vector2d, "x"],
+    Annotated[sc.DenseTensor, status_type, "status"],
+]:
+    return sc.tup(*linalg.solve(K, b, assume="gen"))
 
 x, status = general(np.array([[0.0, 1.0], [2.0, 3.0]]), np.array([1.0, 2.0]))
 print(x, status)
@@ -117,8 +125,8 @@ the diagonal stands for itself and its mirror above. Whatever the upper triangle
 is that of the symmetric matrix with the same lower triangle:
 
 ```python
-@sc.function(sc.arg("K", (2, 2)), sc.arg("b", 2), outputs=sc.arg("x", 2))
-def solve_only(K: sc.Expr, b: sc.Expr) -> sc.Expr:
+@sc.function
+def solve_only(K: sc.Matrix22d, b: sc.Vector2d) -> Annotated[sc.Vector2d, "x"]:
     x, status = linalg.solve(K, b, assume="pos")
     return x
 
@@ -144,8 +152,8 @@ later entries of the factor and the whole solution are meaningless. Only the sta
 since they need not be NaN:
 
 ```python
-@sc.function(sc.arg("K", (3, 3)), outputs=sc.arg("status", status_type))
-def pivot_status(K: sc.Expr) -> sc.Expr:
+@sc.function
+def pivot_status(K: sc.Matrix33d) -> Annotated[sc.DenseTensor, status_type, "status"]:
     L, status = linalg.cholesky(K)
     return status
 
@@ -183,8 +191,8 @@ A factor computed once serves any number of solves. Two triangular solves with t
 \(A^{-1} b\):
 
 ```python
-@sc.function(sc.arg("A", (2, 2)), sc.arg("b", 2), outputs=sc.arg("x", 2))
-def factor_and_solve(A: sc.Expr, b: sc.Expr) -> sc.Expr:
+@sc.function
+def factor_and_solve(A: sc.Matrix22d, b: sc.Vector2d) -> Annotated[sc.Vector2d, "x"]:
     L, status = linalg.cholesky(A)
     y = linalg.solve_triangular(L, b, lower=True)
     return linalg.solve_triangular(L, y, lower=True, trans=True)
@@ -201,10 +209,12 @@ returns a status of shape `(N,)`, one per matrix. The matrices are solved indepe
 [mapped call](functions.md#regular-repetition-vmap), so the generated code does not grow with `N`:
 
 ```python
-@sc.function(sc.arg("K", (4, 2, 2)), sc.arg("b", (4, 2)),
-             outputs=sc.group(sc.arg("x", (4, 2)), sc.arg("status", sc.TensorType((4,), sc.dtypes.int32))))
-def stage_solves(K: sc.Expr, b: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return linalg.solve(K, b, assume="pos")
+@sc.function
+def stage_solves(K: Annotated[sc.Expr[np.ndarray], (4, 2, 2)], b: Annotated[sc.MatrixXd, (4, 2)]) -> sc.Tup[
+    Annotated[sc.MatrixXd, (4, 2), "x"],
+    Annotated[sc.DenseTensor, sc.TensorType((4,), sc.dtypes.int32), "status"],
+]:
+    return sc.tup(*linalg.solve(K, b, assume="pos"))
 
 K = np.stack([np.eye(2) * s for s in (1.0, 2.0, -1.0, 4.0)])
 x, status = stage_solves(K, np.ones((4, 2)))
@@ -232,10 +242,12 @@ K_value = sparse.csc_array(np.array([
 ]))
 K_type = sc.TensorType((5, 5), pattern=sc.const(K_value).type.pattern)
 
-@sc.function(sc.arg("K", K_type), sc.arg("b", 5),
-             outputs=sc.group(sc.arg("x", 5), sc.arg("status", status_type)))
-def arrow_solve(K: sc.Expr, b: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return linalg.solve(K, b, assume="sym")
+@sc.function
+def arrow_solve(K: Annotated[sc.AnyTensor, K_type], b: sc.Vector5d) -> sc.Tup[
+    Annotated[sc.Vector5d, "x"],
+    Annotated[sc.DenseTensor, status_type, "status"],
+]:
+    return sc.tup(*linalg.solve(K, b, assume="sym"))
 
 print(arrow_solve(K_value, np.ones(5)))
 # (array([0.  , 0.25, 0.25, 0.25, 0.25]), array(0, dtype=int32))
@@ -256,12 +268,16 @@ near the end and leaves no fill:
 
 ```python
 for ordering in ("natural", "amd"):
-    @sc.function(sc.arg("K", K_type),
-                 outputs=sc.group(sc.arg("L"), sc.arg("d", 5), sc.arg("status", status_type)))
-    def arrow_factor(K: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
-        return linalg.ldl(K, ordering=ordering)
+    @sc.function
+    def arrow_factor(K: Annotated[sc.AnyTensor, K_type]) -> sc.Tup[
+        Annotated[sc.AnyTensor, "L"],
+        Annotated[sc.Vector5d, "d"],
+        Annotated[sc.DenseTensor, status_type, "status"],
+    ]:
+        return sc.tup(*linalg.ldl(K, ordering=ordering))
 
     L, d, status = arrow_factor(K_value)
+    assert isinstance(L, sparse.csc_array)
     print(ordering, L.nnz)
 # natural 15
 # amd 9
@@ -284,8 +300,8 @@ perm = linalg.permutation(K_value)
 print(perm)
 # [1 2 3 0 4]
 
-@sc.function(sc.arg("K", K_type), sc.arg("b", 5), outputs=sc.arg("x", 5))
-def arrow_steps(K: sc.Expr, b: sc.Expr) -> sc.Expr:
+@sc.function
+def arrow_steps(K: Annotated[sc.AnyTensor, K_type], b: sc.Vector5d) -> Annotated[sc.Vector5d, "x"]:
     L, d, status = linalg.ldl(K)
     y = linalg.solve_triangular(L, sc.gather(b, sc.const(perm)), lower=True, unit_diagonal=True)
     y = linalg.solve_triangular(L, y / d, lower=True, trans=True, unit_diagonal=True)
@@ -302,8 +318,11 @@ reordering of its values. The solves read either directly. With \(L^T\), `lower=
 triangle holds the factor, and `trans=True` solves with \(L\):
 
 ```python
-@sc.function(sc.arg("K", K_type), sc.arg("b", 5), outputs=sc.arg("x", 5))
-def arrow_steps_transposed(K: sc.Expr, b: sc.Expr) -> sc.Expr:
+@sc.function
+def arrow_steps_transposed(
+    K: Annotated[sc.AnyTensor, K_type],
+    b: sc.Vector5d,
+) -> Annotated[sc.Vector5d, "x"]:
     LT, d, status = linalg.ldl(K, transpose=True)
     y = linalg.solve_triangular(LT, sc.gather(b, sc.const(perm)), lower=False, trans=True, unit_diagonal=True)
     y = linalg.solve_triangular(LT, y / d, lower=False, unit_diagonal=True)
@@ -337,8 +356,10 @@ therefore report an unusable pivot in float32. Here the off-diagonal entry round
 which leaves a zero second pivot:
 
 ```python
-@sc.function(sc.arg("K", (2, 2), dtype=...), outputs=sc.arg("status", status_type))
-def cholesky_status(K: sc.Expr) -> sc.Expr:
+@sc.function
+def cholesky_status(
+    K: Annotated[sc.DenseTensor, (2, 2)],
+) -> Annotated[sc.DenseTensor, status_type, "status"]:
     L, status = linalg.cholesky(K)
     return status
 
@@ -347,9 +368,8 @@ print(cholesky_status(K), cholesky_status(K.astype(np.float32)))
 # 0 2
 ```
 
-`dtype=...` leaves the dtype of `K` to the call, as described in
-[Leaving the dtype open](functions.md#leaving-the-dtype-open), so the same function runs in both
-precisions.
+`Annotated[sc.DenseTensor, (2, 2)]` leaves the dtype of `K` to the call, so
+the function runs in both precisions. See [Leaving the dtype open](functions.md#leaving-the-dtype-open).
 
 ## Derivatives
 
@@ -369,8 +389,8 @@ both entries it stands for, \(\bar K_{ij} + \bar K_{ji}\), and the entries above
 receive zero:
 
 ```python
-@sc.function(sc.arg("K", (2, 2)), sc.arg("b", 2), outputs=sc.arg("cost", ()))
-def cost(K: sc.Expr, b: sc.Expr) -> sc.Expr:
+@sc.function
+def cost(K: sc.Matrix22d, b: sc.Vector2d) -> sc.Scalar64:
     x, status = linalg.solve(K, b, assume="pos")
     return x.sum()
 

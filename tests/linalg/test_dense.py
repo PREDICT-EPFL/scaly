@@ -7,6 +7,7 @@ triangle, or of a unit diagonal, changes the result.
 
 from __future__ import annotations
 
+from typing import Annotated
 from functools import partial
 
 import numpy as np
@@ -39,8 +40,8 @@ def test_triangular_solve_matches_scipy(lower, trans, unit, rhs) -> None:
   rng = np.random.default_rng(0)
   t, b = _triangular(rng), rng.normal(size=rhs)
 
-  @sc.function(sc.arg("T", (N, N)), sc.arg("b", rhs))
-  def solve(T, b):
+  @sc.function
+  def solve(T: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.AnyTensor, sc.arg("b", rhs)]):
     return linalg.solve_triangular(T, b, lower=lower, trans=trans, unit_diagonal=unit)
 
   expected = scipy.linalg.solve_triangular(t, b, lower=lower, trans=1 if trans else 0, unit_diagonal=unit)
@@ -50,9 +51,9 @@ def test_triangular_solve_matches_scipy(lower, trans, unit, rhs) -> None:
 def test_cholesky_matches_numpy_and_reads_the_lower_triangle() -> None:
   a = _spd(np.random.default_rng(1))
 
-  @sc.function(sc.arg("A", (N, N)), outputs=sc.group(sc.arg("L", (N, N)), sc.arg("status", STATUS)))
-  def factor(A):
-    return linalg.cholesky(A)
+  @sc.function
+  def factor(A: Annotated[sc.MatrixXd, (N, N)]) -> sc.Tup[Annotated[sc.MatrixXd, (N, N), "L"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
+    return sc.tup(*linalg.cholesky(A))
 
   factor_l, status = factor(a)
   np.testing.assert_allclose(factor_l, np.linalg.cholesky(np.tril(a) + np.tril(a, -1).T), rtol=1e-13, atol=1e-14)
@@ -75,9 +76,9 @@ def test_cholesky_reports_the_first_unusable_pivot(a, status) -> None:
   a = np.asarray(a)
   n = a.shape[0]
 
-  @sc.function(sc.arg("A", (n, n)), outputs=sc.group(sc.arg("L", (n, n)), sc.arg("status", STATUS)))
-  def factor(A):
-    return linalg.cholesky(A)
+  @sc.function
+  def factor(A: Annotated[sc.MatrixXd, (n, n)]) -> sc.Tup[Annotated[sc.MatrixXd, (n, n), "L"], Annotated[sc.DenseTensor, sc.arg("status", STATUS)]]:
+    return sc.tup(*linalg.cholesky(A))
 
   factor_l, got = factor(a)
   assert got == status
@@ -89,9 +90,13 @@ def test_factorizations_map_over_leading_stage_axes() -> None:
   a = np.stack([np.stack([_spd(rng) for _ in range(3)]) for _ in range(2)])
   a[1, 2, 0, 0] = -1.0
 
-  @sc.function(sc.arg("A", (2, 3, N, N)), outputs=sc.group(sc.arg("L", (2, 3, N, N)), sc.arg("status", sc.TensorType((2, 3), sc.dtypes.int32))))
-  def factor(A):
-    return linalg.cholesky(A)
+  @sc.function
+  def factor(
+    A: Annotated[sc.DenseTensor, sc.TensorType((2, 3, N, N))],
+  ) -> sc.Tup[
+    Annotated[sc.DenseTensor, sc.TensorType((2, 3, N, N)), "L"], Annotated[sc.DenseTensor, sc.TensorType((2, 3), sc.dtypes.int32), "status"]
+  ]:
+    return sc.tup(*linalg.cholesky(A))
 
   factor_l, status = factor(a)
   np.testing.assert_array_equal(status, [[0, 0, 0], [0, 0, 1]])
@@ -136,15 +141,17 @@ def _cost(x: sc.Expr) -> sc.Expr:
 def test_cholesky_derivatives_match_the_unrolled_reference() -> None:
   outputs = sc.group(sc.arg("L", (N, N)), sc.arg("c", ()))
 
-  @sc.function(sc.arg("p", N * N), outputs=outputs)
-  def factor(p):
+  def factor_body(p):
     low = linalg.cholesky(p.reshape((N, N)))[0]
     return low, _cost(low.reshape((N * N,)))
 
-  @sc.function(sc.arg("p", N * N), outputs=outputs)
-  def reference(p):
+  factor = sc.Function.from_trees(factor_body, (sc.arg("p", N * N),), outputs=outputs, name="factor")
+
+  def reference_body(p):
     low = sc.stack([sc.stack([sc.const(v) if isinstance(v, float) else v for v in row]) for row in _unrolled_cholesky(p.reshape((N, N)))])
     return low, _cost(low.reshape((N * N,)))
+
+  reference = sc.Function.from_trees(reference_body, (sc.arg("p", N * N),), outputs=outputs, name="reference")
 
   _check_derivatives(factor, reference, _spd(np.random.default_rng(3)).reshape(-1), "L")
 
@@ -154,15 +161,17 @@ def test_triangular_solve_derivatives_match_the_unrolled_reference(lower, trans,
   outputs = sc.group(sc.arg("x", N), sc.arg("c", ()))
   size = N * N + N
 
-  @sc.function(sc.arg("p", size), outputs=outputs)
-  def solve(p):
+  def solve_body(p):
     x = linalg.solve_triangular(p[: N * N].reshape((N, N)), p[N * N :], lower=lower, trans=trans, unit_diagonal=unit)
     return x, _cost(x)
 
-  @sc.function(sc.arg("p", size), outputs=outputs)
-  def reference(p):
+  solve = sc.Function.from_trees(solve_body, (sc.arg("p", size),), outputs=outputs, name="solve")
+
+  def reference_body(p):
     x = _unrolled_substitution(p[: N * N].reshape((N, N)), p[N * N :], lower, trans, unit)
     return x, _cost(x)
+
+  reference = sc.Function.from_trees(reference_body, (sc.arg("p", size),), outputs=outputs, name="reference")
 
   rng = np.random.default_rng(4)
   _check_derivatives(solve, reference, np.concatenate([_triangular(rng).reshape(-1), rng.normal(size=N)]), "x")
@@ -172,16 +181,16 @@ def test_triangular_solve_derivatives_match_the_unrolled_reference(lower, trans,
 def test_reverse_over_reverse_matches_forward_over_reverse(routine) -> None:
   """Differentiating a reverse rule in reverse reaches the loops, which then keep their trajectories."""
 
-  @sc.function(sc.arg("p", N * N + N), outputs=sc.arg("c", ()))
-  def cost(p):
+  @sc.function
+  def cost(p: Annotated[sc.VectorXd, N * N + N]) -> Annotated[sc.Scalar64, "c"]:
     a = p[: N * N].reshape((N, N))
     x = linalg.solve_triangular(a, p[N * N :], lower=True) if routine == "triangular" else linalg.cholesky(a)[0].reshape((N * N,))
     return _cost(x)
 
   gradient = sc.gradient(cost, "c", "p")
 
-  @sc.function(sc.arg("p", N * N + N), outputs=sc.arg("g", N * N + N))
-  def twice(p):
+  @sc.function
+  def twice(p: Annotated[sc.VectorXd, N * N + N]) -> Annotated[sc.VectorXd, N * N + N, "g"]:
     return sc.gradient(gradient(p).sum(), p)
 
   rng = np.random.default_rng(8)
@@ -240,8 +249,8 @@ def _in_place_loop_counts(fun, monkeypatch, prefixes, *, scratch_limit=None):
 
 
 def test_the_primal_loops_update_their_carries_in_place(monkeypatch) -> None:
-  @sc.function(sc.arg("K", (N, N)), sc.arg("b", N), outputs=sc.arg("x", N))
-  def solve(K, b):
+  @sc.function
+  def solve(K: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]) -> Annotated[sc.VectorXd, N, "x"]:
     return linalg.solve(K, b, assume="pos")[0]
 
   loops = {"cholesky": 2, "solve_triangular_lnn": 1, "solve_triangular_ltn": 1}

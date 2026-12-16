@@ -10,6 +10,7 @@ global that a function rebinds.
 
 from __future__ import annotations
 
+from typing import Annotated
 import ast
 import json
 import os
@@ -29,35 +30,38 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "scaly"
 
 
 def _mapped_stage() -> ConcreteFunction:
-  @sc.function(sc.group(sc.arg("x"), sc.arg("p", ())), outputs=sc.group(sc.arg("y"), sc.group(sc.arg("cost", ()))))
-  def stage(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, tuple[sc.Expr]]:
+  @sc.function
+  def stage(
+    inputs: sc.Tup[Annotated[sc.AnyTensor, sc.arg("x")], Annotated[sc.Scalar64, "p"]],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], sc.Tup[Annotated[sc.Scalar64, "cost"]]]:
     x, p = inputs
-    return x * p, ((x * x).sum(),)
+    return sc.tup(x * p, sc.tup((x * x).sum()))
 
   return sc.vmap(stage, 3).instantiate(((3, 2), (3,)))
 
 
 def _nested_call_map(layout: str, nseed: int) -> sc.Function:
-  @sc.function(sc.arg("nested_map_x", 2), outputs=sc.arg("y"), name="nested_map_leaf")
-  def leaf(x):
+  @sc.function("nested_map_leaf")
+  def leaf(x: Annotated[sc.Vector2d, "nested_map_x"]) -> Annotated[sc.AnyTensor, "y"]:
     return sc.stack([x[0] * x[1], x[1].sin()])
 
-  @sc.function(sc.arg("nested_map_z", 6), outputs=sc.arg("y"), name="nested_call_of_map")
-  def call_of_map(z):
+  @sc.function("nested_call_of_map")
+  def call_of_map(z: Annotated[sc.VectorXd, 6, "nested_map_z"]) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(leaf, 3, [(z, 0, 2)]) * z
 
-  @sc.function(sc.arg("nested_map_w", 2), outputs=sc.arg("y"), name="nested_stage_with_call")
-  def stage_with_call(w):
+  @sc.function("nested_stage_with_call")
+  def stage_with_call(w: Annotated[sc.Vector2d, "nested_map_w"]) -> Annotated[sc.AnyTensor, "y"]:
     return leaf(w) + w.exp()
 
-  @sc.function(
-    sc.group(sc.arg("outer_map_z", 6), sc.arg("outer_map_seeds", (nseed, 6)), sc.arg("outer_map_cot", 6)),
-    outputs=sc.group(sc.arg("value"), sc.arg("single"), sc.arg("many"), sc.arg("adj")),
-  )
-  def products(inputs):
+  @sc.function
+  def products(
+    inputs: sc.Tup[
+      Annotated[sc.VectorXd, 6, "outer_map_z"], Annotated[sc.MatrixXd, (nseed, 6), "outer_map_seeds"], Annotated[sc.VectorXd, 6, "outer_map_cot"]
+    ],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "value"], Annotated[sc.AnyTensor, "single"], Annotated[sc.AnyTensor, "many"], Annotated[sc.AnyTensor, "adj"]]:
     z, seeds, cot = inputs
     y = call_of_map(z) if layout == "call_of_map" else _mapped_call(stage_with_call, 3, [(z, 0, 2)])
-    return y, sc.stack([sc.jvp(y, z, seeds[i]) for i in range(nseed)]), sc.jvp_many(y, z, seeds), sc.vjp((y,), (z,), (cot,))[0]
+    return sc.tup(y, sc.stack([sc.jvp(y, z, seeds[i]) for i in range(nseed)]), sc.jvp_many(y, z, seeds), sc.vjp((y,), (z,), (cot,))[0])
 
   return products
 

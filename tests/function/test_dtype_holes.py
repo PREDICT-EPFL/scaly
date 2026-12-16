@@ -1,6 +1,6 @@
 """Dtype holes bind each leaf's dtype from the call, alongside shape and pattern holes."""
 
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 import pytest
@@ -25,14 +25,14 @@ def test_a_dtype_hole_is_declared_with_an_ellipsis_only() -> None:
 def test_each_dtype_traces_once_and_shares_symbolic_and_numerical_instances() -> None:
   traces = []
 
-  @sc.function(sc.arg("x", dtype=...))
-  def double(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def double(x: sc.DenseTensor) -> sc.DenseTensor:
     traces.append(x.type.dtype)
     return x * 2 + 1
 
   for dtype in (np.float32, np.float64, np.int64, np.float32):
     value = np.arange(3, dtype=dtype)
-    result: Any = double(value)
+    result = double(value)
     assert result.dtype == dtype
     np.testing.assert_array_equal(result, value * dtype(2) + dtype(1))
   assert traces == [f32, f64, i64]
@@ -44,19 +44,19 @@ def test_each_dtype_traces_once_and_shares_symbolic_and_numerical_instances() ->
 
 
 def test_float64_instances_keep_the_names_of_a_plain_shape_hole() -> None:
-  holed: Any = sc.function(sc.arg("x", dtype=...), name="same")(lambda x: x * 2)
-  plain: Any = sc.function(sc.arg("x"), name="same")(lambda x: x * 2)
+  holed: Any = sc.Function.from_trees(lambda x: x * 2, (sc.arg("x", dtype=...),), name="same")
+  plain: Any = sc.Function.from_trees(lambda x: x * 2, (sc.arg("x"),), name="same")
   holed(np.ones((2, 3)))
   plain(np.ones((2, 3)))
   assert [i.name for i in holed.instances.values()] == [i.name for i in plain.instances.values()] == ["same_2x3_t772c30"]
-  fixed: Any = sc.function(sc.arg("x", (2, 3), dtype=...))(lambda x: x * 2)
+  fixed: Any = sc.Function.from_trees(lambda x: x * 2, (sc.arg("x", (2, 3), dtype=...),))
   fixed(np.ones((2, 3), np.float32))
   fixed(np.ones((2, 3)))
   assert sorted(i.name for i in fixed.instances.values()) == ["<lambda>_f32_t772c30", "<lambda>_t772c30"]
 
 
 def test_a_plain_arg_still_converts_to_float64() -> None:
-  plain: Any = sc.function(sc.arg("x"))(lambda x: x * 2)
+  plain: Any = sc.Function.from_trees(lambda x: x * 2, (sc.arg("x"),))
   assert plain(np.ones(2, np.float32)).dtype == np.float64
   assert plain(np.arange(2)).dtype == np.float64
   assert len(plain.instances) == 1
@@ -64,7 +64,7 @@ def test_a_plain_arg_still_converts_to_float64() -> None:
 
 @pytest.mark.parametrize(("value", "dtype"), [(2.5, np.float64), (3, np.int64), (True, np.bool_), ([1.0, 2.0], np.float64)])
 def test_python_values_bind_like_np_asarray(value: Any, dtype: type) -> None:
-  identity: Any = sc.function(sc.arg("x", dtype=...))(lambda x: x)
+  identity: Any = sc.Function.from_trees(lambda x: x, (sc.arg("x", dtype=...),))
   result = identity(value)
   assert result.dtype == np.asarray(value).dtype == dtype
   np.testing.assert_array_equal(result, np.asarray(value))
@@ -72,11 +72,23 @@ def test_python_values_bind_like_np_asarray(value: Any, dtype: type) -> None:
 
 def test_mixed_float_leaves_raise_unless_the_body_casts() -> None:
   matrix, vector = np.eye(2, dtype=np.float32) * 3, np.array([1.0, 2.0])
-  mixed: Any = sc.function(sc.arg("A", dtype=...), sc.arg("b", dtype=...))(lambda A, b: A @ b)
+  mixed: Any = sc.Function.from_trees(
+    lambda A, b: A @ b,
+    (
+      sc.arg("A", dtype=...),
+      sc.arg("b", dtype=...),
+    ),
+  )
   with pytest.raises(TypeError, match="mixed dtypes float32 and float64; convert one with sc.cast"):
     mixed(matrix, vector)
   assert not mixed.instances
-  cast: Any = sc.function(sc.arg("A", dtype=...), sc.arg("b", dtype=...))(lambda A, b: A @ sc.cast(b, A.type.dtype))
+  cast: Any = sc.Function.from_trees(
+    lambda A, b: A @ sc.cast(b, A.type.dtype),
+    (
+      sc.arg("A", dtype=...),
+      sc.arg("b", dtype=...),
+    ),
+  )
   result = cast(matrix, vector)
   assert result.dtype == np.float32
   np.testing.assert_array_equal(result, matrix @ vector.astype(np.float32))
@@ -88,8 +100,22 @@ def test_an_integer_binding_matches_a_concrete_integer_leaf() -> None:
   def body(n: sc.Expr, x: sc.Expr) -> sc.Expr:
     return (sc.cast(n, f64) * x).sum()
 
-  holed: Any = sc.function(sc.arg("n", dtype=...), sc.arg("x"), outputs=sc.arg("y", ()))(body)
-  fixed: Any = sc.function(sc.arg("n", sc.TensorType((3,), i64)), sc.arg("x", 3), outputs=sc.arg("y", ()))(body)
+  holed: Any = sc.Function.from_trees(
+    body,
+    (
+      sc.arg("n", dtype=...),
+      sc.arg("x"),
+    ),
+    outputs=sc.arg("y", ()),
+  )
+  fixed: Any = sc.Function.from_trees(
+    body,
+    (
+      sc.arg("n", sc.TensorType((3,), i64)),
+      sc.arg("x", 3),
+    ),
+    outputs=sc.arg("y", ()),
+  )
   n, x = np.array([1, 2, 3]), np.array([0.5, 1.0, 2.0])
   assert holed(n, x) == fixed(n, x) == 8.5
   assert next(iter(holed.instances.values())).input_tree.types == fixed.instantiate().input_tree.types
@@ -98,19 +124,25 @@ def test_an_integer_binding_matches_a_concrete_integer_leaf() -> None:
     assert holed_grad.dtype == fixed_grad.dtype == expected.dtype
     np.testing.assert_array_equal(holed_grad, expected)
     np.testing.assert_array_equal(fixed_grad, expected)
-  mixing: Any = sc.function(sc.arg("n", dtype=...), sc.arg("x"))(lambda n, x: n * x)
+  mixing: Any = sc.Function.from_trees(
+    lambda n, x: n * x,
+    (
+      sc.arg("n", dtype=...),
+      sc.arg("x"),
+    ),
+  )
   with pytest.raises(TypeError, match="mixed dtypes int64 and float64"):
     mixing(n, x)
 
 
 def test_float32_values_and_derivatives_follow_numpy() -> None:
-  @sc.function(sc.arg("x", dtype=...), outputs=sc.arg("y", (), dtype=...))
-  def energy(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def energy(x: sc.DenseTensor) -> Annotated[sc.DenseTensor, (), "y"]:
     return (x.sin() * x).sum()
 
   x = np.linspace(-1, 1, 5, dtype=np.float32)
-  value: Any = energy(x)
-  grad: Any = sc.gradient(energy)(x)
+  value = energy(x)
+  grad = sc.gradient(energy)(x)
   assert value.dtype == grad.dtype == np.float32
   np.testing.assert_allclose(value, np.sum(np.sin(x) * x), rtol=1e-6)
   np.testing.assert_allclose(grad, np.cos(x) * x + np.sin(x), rtol=1e-6)
@@ -118,7 +150,7 @@ def test_float32_values_and_derivatives_follow_numpy() -> None:
 
 
 def test_the_generated_entry_takes_the_bound_c_type() -> None:
-  scale: Any = sc.function(sc.arg("x", dtype=...))(lambda x: x * 2)
+  scale: Any = sc.Function.from_trees(lambda x: x * 2, (sc.arg("x", dtype=...),))
   instance = scale.instantiate((sc.TensorType((4,), f32),))
   source = render_c_source(instance, vector_width=1)
   assert "(const float* x, float* " in source and "const double*" not in source
@@ -128,18 +160,27 @@ def test_the_generated_entry_takes_the_bound_c_type() -> None:
 
 
 def test_dtype_and_pattern_holes_bind_together() -> None:
-  identity: Any = sc.function(sc.arg("x", (2, 3), pattern=..., dtype=...))(lambda x: x * 2)
+  type Matrix = Annotated[sc.AnyTensor, (2, 3)]
+
+  @sc.function
+  def double(x: Matrix) -> Matrix:
+    return x * 2
+
   source = sparse.coo_array((np.array([1.0, 2.0], np.float32), ([0, 1], [2, 0])), shape=(2, 3))
-  result: Any = identity(source)
+  result = double(source)
+  assert not isinstance(result, np.ndarray)
   assert result.dtype == np.float32
   np.testing.assert_array_equal(result.toarray(), source.toarray() * 2)
-  (instance,) = identity.instances.values()
+  (instance,) = double.instances.values()
   assert instance.input_tree.types[0].dtype == f32 and "_f32_" in instance.name and "_p" in instance.name
 
 
 @pytest.mark.parametrize("inputs", [(), (sc.arg("x", dtype=...),)], ids=["bare", "declared"])
 def test_open_dtypes_bind_through_vmap(inputs: tuple[Any, ...]) -> None:
-  scale: Any = sc.function(*inputs)(lambda x: x * 3)
+  def body(x: sc.Expr) -> sc.Expr:
+    return x * 3
+
+  scale: Any = sc.Function.from_trees(body, inputs) if inputs else sc.function()(body)
   mapped: Any = sc.vmap(scale, 4)
   values = np.arange(8, dtype=np.float32).reshape(4, 2)
   result = mapped(values)
@@ -154,10 +195,16 @@ def test_open_dtypes_bind_through_vmap(inputs: tuple[Any, ...]) -> None:
 
 
 def test_dtype_holes_bind_through_scan() -> None:
-  step: Any = sc.function(sc.arg("c", dtype=...), sc.arg("x", dtype=...))(lambda c, x: (c + x, c * x))
+  step: Any = sc.Function.from_trees(
+    lambda c, x: (c + x, c * x),
+    (
+      sc.arg("c", dtype=...),
+      sc.arg("x", dtype=...),
+    ),
+  )
 
-  @sc.function(sc.arg("c0", sc.TensorType((2,), f32)), sc.arg("xs", sc.TensorType((3, 2), f32)))
-  def run(c0: sc.Expr, xs: sc.Expr) -> Any:
+  @sc.function
+  def run(c0: Annotated[sc.DenseTensor, sc.TensorType((2,), f32)], xs: Annotated[sc.DenseTensor, sc.TensorType((3, 2), f32)]):
     return sc.scan(step, c0, (xs,), length=3)
 
   c0, xs = np.array([1.0, -1.0], np.float32), np.arange(6, dtype=np.float32).reshape(3, 2)
@@ -174,16 +221,21 @@ def test_dtype_holes_bind_through_scan() -> None:
 
 
 def test_outputs_may_leave_their_dtype_to_the_trace() -> None:
-  half: Any = sc.function(sc.arg("x", dtype=...), outputs=sc.arg("y", 2, dtype=...))(lambda x: x / 2)
+  half: Any = sc.Function.from_trees(lambda x: x / 2, (sc.arg("x", dtype=...),), outputs=sc.arg("y", 2, dtype=...))
   assert half(np.ones(2, np.float32)).dtype == np.float32
-  fixed: Any = sc.function(sc.arg("x", dtype=...), outputs=sc.arg("y", 2))(lambda x: x / 2)
+  fixed: Any = sc.Function.from_trees(lambda x: x / 2, (sc.arg("x", dtype=...),), outputs=sc.arg("y", 2))
   assert fixed(np.ones(2)).dtype == np.float64
   with pytest.raises(TypeError, match="expected dtype float64 for 'y', got float32"):
     fixed(np.ones(2, np.float32))
 
 
 def test_a_name_records_which_leaf_bound_each_dtype() -> None:
-  pair: Any = sc.function(sc.arg("x", 2, dtype=...), sc.arg("y", 2, dtype=...), name="pair")(lambda x, y: (x, y))
+  type Vector = Annotated[sc.DenseTensor, 2]
+
+  @sc.function
+  def pair(x: Vector, y: Vector) -> sc.Tup[Vector, Vector]:
+    return sc.tup(x, y)
+
   a, b = np.ones(2, np.float32), np.ones(2)
   pair(a, b)
   pair(b, a)
@@ -192,9 +244,15 @@ def test_a_name_records_which_leaf_bound_each_dtype() -> None:
 
 
 def test_python_loop_values_bind_like_np_asarray() -> None:
-  step: Any = sc.function(sc.arg("c", (), dtype=...))(lambda c: c + 1)
-  below: Any = sc.function(sc.arg("c", (), dtype=...))(lambda c: c < 4)
-  add: Any = sc.function(sc.arg("c", (), dtype=...), sc.arg("x", (), dtype=...))(lambda c, x: (c + x,))
+  step: Any = sc.Function.from_trees(lambda c: c + 1, (sc.arg("c", (), dtype=...),))
+  below: Any = sc.Function.from_trees(lambda c: c < 4, (sc.arg("c", (), dtype=...),))
+  add: Any = sc.Function.from_trees(
+    lambda c, x: (c + x,),
+    (
+      sc.arg("c", (), dtype=...),
+      sc.arg("x", (), dtype=...),
+    ),
+  )
 
   @sc.function()
   def loops() -> Any:
@@ -209,7 +267,7 @@ def test_python_loop_values_bind_like_np_asarray() -> None:
 
 
 def test_seeds_and_multipliers_take_the_bound_source_types() -> None:
-  square: Any = sc.function(sc.arg("x", dtype=...), outputs=sc.arg("y"), name="square")(lambda x: x * x)
+  square: Any = sc.Function.from_trees(lambda x: x * x, (sc.arg("x", dtype=...),), outputs=sc.arg("y"), name="square")
   a = np.array([2.0, 3.0], np.float32)
   for seed in (a, a.astype(np.float64)):
     for result in (
@@ -230,9 +288,10 @@ def test_seeds_and_multipliers_take_the_bound_source_types() -> None:
 
 @pytest.mark.parametrize(("inputs", "dtype"), [((), np.float32), ((sc.arg("x"),), np.float64)], ids=["bare", "declared"])
 def test_inferred_derivative_signatures_use_source_dtypes(inputs: tuple[Any, ...], dtype: type) -> None:
-  @sc.function(*inputs)
-  def square(x: sc.Expr) -> sc.Expr:
+  def square_body(x: sc.Expr) -> sc.Expr:
     return x * x
+
+  square = sc.Function.from_trees(square_body, inputs) if inputs else sc.function()(square_body)
 
   a = np.array([2.0, 3.0], np.float32)
   seed = np.ones(2, np.float64)

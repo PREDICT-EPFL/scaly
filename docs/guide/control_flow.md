@@ -16,19 +16,23 @@ x_{k+1} = x_k + 0.1\begin{bmatrix}v_k \\ u_k\end{bmatrix}.
 \]
 
 ```python
+from typing import Annotated
+
 import numpy as np
 import scaly as sc
 
-@sc.function(sc.arg("x", 2), sc.arg("u", ()))
-def model(x: sc.Expr, u: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def model(x: sc.Vector2d, u: sc.Scalar64) -> sc.Tup[sc.Vector2d, sc.Scalar64]:
     xnext = x + 0.1 * sc.stack([x[1], u])
-    return xnext, sc.sumsqr(x)
+    return sc.tup(xnext, sc.sumsqr(x))
 
-@sc.function(sc.arg("x0", 2), sc.arg("controls", 20),
-             outputs=sc.group(sc.arg("final", 2), sc.arg("cost", ())))
-def rollout(x0: sc.Expr, controls: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def rollout(x0: sc.Vector2d, controls: Annotated[sc.VectorXd, 20]) -> sc.Tup[
+    Annotated[sc.Vector2d, "final"],
+    Annotated[sc.Scalar64, "cost"],
+]:
     final, (costs,) = sc.scan(model, x0, (controls,), length=20)
-    return final, costs.sum()
+    return sc.tup(final, costs.sum())
 
 final, cost = rollout(np.array([1.0, 0.0]), np.zeros(20))
 print(final, cost)
@@ -82,17 +86,19 @@ int32 counter and a bool flag, pass `np.int32(0)` and `False` as initial carries
 For example, Newton iteration approximates $\sqrt{a}$:
 
 ```python
-@sc.function(sc.arg("x", ()), sc.arg("a", ()),
-             outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)))
-def unsolved(x: sc.Expr, a: sc.Expr) -> sc.Expr:
+@sc.function
+def unsolved(
+    x: sc.Scalar64,
+    a: sc.Scalar64,
+) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
     return (x * x - a).abs() > 1e-12
 
-@sc.function(sc.arg("x", ()), sc.arg("a", ()))
-def newton(x: sc.Expr, a: sc.Expr) -> sc.Expr:
+@sc.function
+def newton(x: sc.Scalar64, a: sc.Scalar64) -> sc.Scalar64:
     return 0.5 * (x + a / x)
 
-@sc.function(sc.arg("a", ()), outputs=sc.arg("root", ()))
-def root(a: sc.Expr) -> sc.Expr:
+@sc.function
+def root(a: sc.Scalar64) -> sc.Scalar64:
     value, count = sc.while_loop(unsolved, newton, sc.const(1.0),
                                max_iter=30, params=(a,))
     return value
@@ -122,16 +128,16 @@ and True the second. Only the selected branch runs, including any loops and prin
 For example, the square root of an absolute value can choose a branch whose argument is positive:
 
 ```python
-@sc.function(sc.arg("x", ()), outputs=sc.arg("root", ()))
-def negative_root(x: sc.Expr) -> sc.Expr:
+@sc.function
+def negative_root(x: sc.Scalar64) -> Annotated[sc.Scalar64, "root"]:
     return (-x).sqrt()
 
-@sc.function(sc.arg("x", ()), outputs=sc.arg("root", ()))
-def positive_root(x: sc.Expr) -> sc.Expr:
+@sc.function
+def positive_root(x: sc.Scalar64) -> Annotated[sc.Scalar64, "root"]:
     return x.sqrt()
 
-@sc.function(sc.arg("x", ()), outputs=sc.arg("root", ()))
-def absolute_root(x: sc.Expr) -> sc.Expr:
+@sc.function
+def absolute_root(x: sc.Scalar64) -> Annotated[sc.Scalar64, "root"]:
     return sc.cond(x > 0.0, (negative_root, positive_root), x)
 
 print(absolute_root(np.array(-4.0)))
@@ -207,13 +213,13 @@ A reverse gradient can print the step values again in reverse order when its par
 read those values:
 
 ```python
-@sc.function(sc.arg("x", ()))
-def printed_step(x: sc.Expr) -> sc.Expr:
+@sc.function
+def printed_step(x: sc.Scalar64) -> sc.Scalar64:
     value = sc.print("x={}", x)
     return value * value + 1.0
 
-@sc.function(sc.arg("initial", ()), outputs=sc.arg("final", ()))
-def printed_rollout(initial: sc.Expr) -> sc.Expr:
+@sc.function
+def printed_rollout(initial: sc.Scalar64) -> Annotated[sc.Scalar64, "final"]:
     return sc.scan(printed_step, initial, length=3)[0]
 
 printed_gradient = sc.gradient(printed_rollout, "final", "initial")

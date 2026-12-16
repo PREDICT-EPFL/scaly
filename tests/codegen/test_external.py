@@ -1,5 +1,6 @@
 """External library builds remain separate and their exported manifests suffice to build them."""
 
+from typing import Annotated
 import ctypes
 import json
 import os
@@ -30,8 +31,8 @@ def library_host(library):
   double = sc.extern(library, "external_double", inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
   triple = sc.extern(library, "external_triple", inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
 
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("y", ()), name="external_build_host")
-  def host(x):
+  @sc.function("external_build_host")
+  def host(x: sc.Scalar64) -> Annotated[sc.Scalar64, "y"]:
     return double(x) + triple(x)
 
   return host
@@ -340,8 +341,8 @@ void external_printing(const double* x, double* y, double* w) {
 }
 """})
 external = sc.extern(library, "external_printing", inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
-@sc.function(sc.arg("x", ()))
-def host(x):
+@sc.function
+def host(x: sc.Scalar64):
   return sc.print("generated {}", external(x))
 print("before")
 host(np.array(3.))

@@ -15,7 +15,7 @@ from .problem import Problem
 from .model import StageOracles
 
 
-def stage_oracles(problem: Problem[Any, Any, Any, Any]) -> StageOracles:
+def stage_oracles(problem: Problem[Any, Any]) -> StageOracles:
   """Differentiate one stage before mapping, without constructing global sparse derivatives."""
   functions, layout = problem.stage_functions, problem.stage_layout
   assert functions is not None and layout is not None

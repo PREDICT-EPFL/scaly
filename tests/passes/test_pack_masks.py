@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import ctypes
 import subprocess
 
@@ -29,8 +30,8 @@ def _lowered_masks(masks, vector_width):
   stages = masks[0].shape[1] // ENTRIES
   positions = stages * ENTRIES
 
-  @sc.function(sc.arg("x", len(masks) * positions), name="kernel")
-  def kernel(x):
+  @sc.function("kernel")
+  def kernel(x: Annotated[sc.VectorXd, len(masks) * positions]):
     terms = [
       sc.const(mask.reshape(DIRECTIONS, stages, ENTRIES)) * x[c * positions : (c + 1) * positions].reshape((stages, ENTRIES))
       for c, mask in enumerate(masks)
@@ -152,8 +153,8 @@ def test_packed_mask_products_match_ieee_for_nonfinite_and_negative_values(tmp_p
 
 
 def test_empty_reverse_matches_numpy():
-  @sc.function(sc.arg("x", (2, 0)), outputs=sc.arg("dx"))
-  def empty_reverse(x):
+  @sc.function
+  def empty_reverse(x: Annotated[sc.MatrixXd, (2, 0)]) -> Annotated[sc.AnyTensor, "dx"]:
     return sc.vjp((x.sin(),), (x,), (sc.const(np.empty((2, 0))),))[0]
 
   x = np.empty((2, 0))

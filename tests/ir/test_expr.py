@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 from scaly.ir.expr import _scatter_zero
 
 import numpy as np
@@ -28,8 +29,8 @@ def test_scatter_sparse_values_into_nonzero_base() -> None:
 
   pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
 
-  @sc.function(sc.arg("base", 6), sc.arg("v", (2, 2)), outputs=sc.arg("y"))
-  def indexed(base, v):
+  @sc.function
+  def indexed(base: Annotated[sc.VectorXd, 6], v: sc.Matrix22d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.scatter(base, [[5, 4], [1, 0]], from_dense(v, pattern))
 
   base = np.arange(6.0) + 10
@@ -46,9 +47,9 @@ def test_axis_scatter_rejects_transposed_update_shape() -> None:
 def test_fill_accepts_constant_int64_extremes() -> None:
   indices = np.array([np.iinfo(np.int64).min, 0, np.iinfo(np.int64).max, 1])
 
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("g"), sc.arg("s")))
-  def indexed(x):
-    return sc.gather(x, indices, mode="fill"), sc.scatter(x, indices, sc.const([99.0, 2.0, 99.0, 3.0]), mode="fill")
+  @sc.function
+  def indexed(x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "g"], Annotated[sc.AnyTensor, "s"]]:
+    return sc.tup(sc.gather(x, indices, mode="fill"), sc.scatter(x, indices, sc.const([99.0, 2.0, 99.0, 3.0]), mode="fill"))
 
   g, s = indexed(np.array([5.0, 7.0, 11.0]))
   np.testing.assert_array_equal(g, [0, 5, 0, 7])
@@ -70,8 +71,8 @@ def test_runtime_index_forward_graph_size_does_not_grow_with_seed_count(kind) ->
 
 
 def test_runtime_gather_fill_matches_numpy() -> None:
-  @sc.function(sc.group(sc.arg("x", 4), sc.arg("idx", (2, 3))), outputs=sc.arg("y"))
-  def indexed(inputs):
+  @sc.function
+  def indexed(inputs: sc.Tup[Annotated[sc.Vector4d, "x"], Annotated[sc.MatrixXd, (2, 3), "idx"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, idx = inputs
     return sc.gather(x, sc.cast(idx, sc.dtypes.int64), mode="fill", fill_value=-7.0)
 
@@ -95,11 +96,13 @@ def test_constant_gather_fill_matches_numpy(size) -> None:
 
 
 def test_runtime_gather_forward_derivative_matches_finite_difference() -> None:
-  @sc.function(sc.group(sc.arg("x", 4), sc.arg("idx", 5), sc.arg("seed", 4)), outputs=sc.group(sc.arg("y"), sc.arg("dy"), sc.arg("adjoint")))
-  def indexed(inputs):
+  @sc.function
+  def indexed(
+    inputs: sc.Tup[Annotated[sc.Vector4d, "x"], Annotated[sc.Vector5d, "idx"], Annotated[sc.Vector4d, "seed"]],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "dy"], Annotated[sc.AnyTensor, "adjoint"]]:
     x, idx, seed = inputs
     y = sc.gather(x, idx.cast(sc.dtypes.int64), mode="fill", fill_value=-7.0)
-    return y, sc.jvp(y, x, seed), sc.vjp((y,), (x,), (sc.const(np.ones(5)),))[0]
+    return sc.tup(y, sc.jvp(y, x, seed), sc.vjp((y,), (x,), (sc.const(np.ones(5)),))[0])
 
   x, seed = np.array([2.0, 3.0, 5.0, 11.0]), np.array([0.2, -0.3, 0.7, 0.9])
   idx = np.array([3.0, 1.0, -1.0, 4.0, 1.0])
@@ -113,8 +116,10 @@ def test_runtime_gather_forward_derivative_matches_finite_difference() -> None:
 
 @pytest.mark.parametrize("combine", ["set", "add", "max", "min"])
 def test_scatter_base_and_runtime_indices_match_numpy(combine) -> None:
-  @sc.function(sc.group(sc.arg("base", 4), sc.arg("idx", 6), sc.arg("values", 6)), outputs=sc.arg("y"))
-  def indexed(inputs):
+  @sc.function
+  def indexed(
+    inputs: sc.Tup[Annotated[sc.Vector4d, "base"], Annotated[sc.VectorXd, 6, "idx"], Annotated[sc.VectorXd, 6, "values"]],
+  ) -> Annotated[sc.AnyTensor, "y"]:
     base, idx, values = inputs
     return sc.scatter(base, idx.cast(sc.dtypes.int64), values, combine=combine, mode="fill")
 
@@ -130,17 +135,22 @@ def test_scatter_base_and_runtime_indices_match_numpy(combine) -> None:
 
 @pytest.mark.parametrize("combine", ["set", "add", "max", "min"])
 def test_runtime_scatter_derivatives_match_finite_differences(combine) -> None:
-  @sc.function(
-    sc.group(sc.arg("base", 4), sc.arg("idx", 6), sc.arg("values", 6)),
-    outputs=sc.group(sc.arg("y"), sc.arg("db"), sc.arg("dv"), sc.arg("vb"), sc.arg("vv")),
-  )
-  def indexed(inputs):
+  @sc.function
+  def indexed(
+    inputs: sc.Tup[Annotated[sc.Vector4d, "base"], Annotated[sc.VectorXd, 6, "idx"], Annotated[sc.VectorXd, 6, "values"]],
+  ) -> sc.Tup[
+    Annotated[sc.AnyTensor, "y"],
+    Annotated[sc.AnyTensor, "db"],
+    Annotated[sc.AnyTensor, "dv"],
+    Annotated[sc.AnyTensor, "vb"],
+    Annotated[sc.AnyTensor, "vv"],
+  ]:
     base, idx, values = inputs
     y = sc.scatter(base, idx.cast(sc.dtypes.int64), values, combine=combine, mode="fill").sum()
     db = sc.jvp(y, base, sc.const([0.2, -0.3, 0.7, 0.9]))
     dv = sc.jvp(y, values, sc.const([0.4, 0.2, -0.8, 0.6, 0.7, -0.5]))
     vb, vv = sc.vjp((y,), (base, values), (sc.const(1.0),))
-    return y, db, dv, vb, vv
+    return sc.tup(y, db, dv, vb, vv)
 
   base = np.array([3.0, 5.0, -1.0, 7.0])
   idx = np.array([1.0, -1.0, 1.0, 4.0, 3.0, 1.0])
@@ -162,11 +172,17 @@ def test_axis_gather_and_scatter_match_numpy(axis, runtime) -> None:
   ids = np.array([[1, -1], [0, 1]], dtype=np.int64)
   result_shape = (*shape[:selected_axis], *ids.shape, *shape[selected_axis + 1 :])
 
-  @sc.function(sc.group(sc.arg("x", shape), sc.arg("idx", ids.shape), sc.arg("v", result_shape)), outputs=sc.group(sc.arg("g"), sc.arg("s")))
-  def indexed(inputs):
+  @sc.function
+  def indexed(
+    inputs: sc.Tup[
+      Annotated[sc.DenseTensor, sc.TensorType(shape), "x"],
+      Annotated[sc.DenseTensor, sc.TensorType(ids.shape), "idx"],
+      Annotated[sc.AnyTensor, sc.arg("v", result_shape)],
+    ],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "g"], Annotated[sc.AnyTensor, "s"]]:
     x, idx, v = inputs
     index = idx.cast(sc.dtypes.int64) if runtime else ids
-    return sc.gather(x, index, axis=axis, mode="fill", fill_value=-7), sc.scatter(x, index, v, axis=axis, mode="fill")
+    return sc.tup(sc.gather(x, index, axis=axis, mode="fill", fill_value=-7), sc.scatter(x, index, v, axis=axis, mode="fill"))
 
   x = np.arange(6, dtype=float).reshape(shape) + 1
   values = np.arange(np.prod(result_shape), dtype=float).reshape(result_shape) / 10
@@ -184,8 +200,7 @@ def test_axis_gather_and_scatter_match_numpy(axis, runtime) -> None:
 
 
 def test_index_builders_match_numpy() -> None:
-  @sc.function(sc.arg("x", (2, 4)), sc.arg("start"), outputs=sc.group(*(sc.arg(name) for name in ("take", "slice", "add", "set", "sum", "max"))))
-  def indexed(x, start):
+  def indexed_body(x, start):
     index = start.cast(sc.dtypes.int64)
     ids = sc.stack([index, index, index + sc.const(2, dtype=sc.dtypes.int64)])
     updates = sc.const([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
@@ -197,6 +212,16 @@ def test_index_builders_match_numpy() -> None:
       sc.segment_sum(updates[0], ids, 4),
       sc.segment_max(updates[0], ids, 4),
     )
+
+  indexed = sc.Function.from_trees(
+    indexed_body,
+    (
+      sc.arg("x", (2, 4)),
+      sc.arg("start"),
+    ),
+    outputs=sc.group(*(sc.arg(name) for name in ("take", "slice", "add", "set", "sum", "max"))),
+    name="indexed",
+  )
 
   x = np.arange(8, dtype=float).reshape(2, 4)
   take, sliced, added, assigned, summed, maxima = indexed(x, np.array(1.0))
@@ -214,11 +239,12 @@ def test_index_builders_match_numpy() -> None:
 
 @pytest.mark.parametrize(("combine", "sign", "runtime"), [("max", 1, True), ("min", -1, False)])
 def test_scatter_extrema_split_ties_with_base(combine, sign, runtime) -> None:
-  @sc.function(sc.arg("base", 2), sc.arg("updates", 3), sc.arg("idx", 3), outputs=sc.group(sc.arg("db"), sc.arg("dv")))
-  def indexed(base, updates, idx):
+  @sc.function
+  def indexed(base: sc.Vector2d, updates: sc.Vector3d, idx: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "db"], Annotated[sc.AnyTensor, "dv"]]:
     indices = idx.cast(sc.dtypes.int64) if runtime else [0, 0, 1]
     y = sc.scatter(base, indices, updates, combine=combine, mode="fill").sum()
-    return sc.vjp((y,), (base, updates), (sc.const(1.0),))
+    left, right = sc.vjp((y,), (base, updates), (sc.const(1.0),))
+    return sc.tup(left, right)
 
   db, dv = indexed(sign * np.array([2.0, 1.0]), sign * np.array([2.0, 2.0, 0.0]), np.array([0.0, 0.0, 1.0]))
   np.testing.assert_allclose(np.asarray(db), [1 / 3, 1])
@@ -227,12 +253,12 @@ def test_scatter_extrema_split_ties_with_base(combine, sign, runtime) -> None:
 
 @pytest.mark.parametrize(("size", "hint"), [(0, "scalar"), (4, "block")])
 def test_runtime_index_extremes_and_empty_sources(size, hint) -> None:
-  @sc.function(sc.arg("x", size), sc.arg("idx", 3), outputs=sc.group(sc.arg("g"), sc.arg("s")))
-  def indexed(x, idx):
+  @sc.function
+  def indexed(x: Annotated[sc.VectorXd, size], idx: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "g"], Annotated[sc.AnyTensor, "s"]]:
     indices = idx.cast(sc.dtypes.int64)
     read = sc.gather(x, indices, mode="fill", fill_value=-7)
     written = sc.scatter(x, indices, sc.const([1.0, 2.0, 3.0]), mode="fill")
-    return (read.scalar(), written.scalar()) if hint == "scalar" else (read.block(), written.block())
+    return sc.tup(read.scalar(), written.scalar()) if hint == "scalar" else sc.tup(read.block(), written.block())
 
   x = np.arange(size, dtype=float)
   read, written = indexed(x, np.array([-(2.0**62), 2.0**62, -1.0]))
@@ -363,12 +389,12 @@ def test_slice_rejects_invalid_indices_without_a_shape_allocation(index) -> None
 
 
 def test_binary_nonlinear_method_helpers_eval() -> None:
-  @sc.function(
-    sc.group(sc.arg("x", 3), sc.arg("y", 3)), outputs=sc.group(sc.arg("atan", 3), sc.arg("min", 3), sc.arg("max", 3)), name="binary_helpers"
-  )
-  def f(xy: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function("binary_helpers")
+  def f(
+    xy: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.Vector3d, "y"]],
+  ) -> sc.Tup[Annotated[sc.Vector3d, "atan"], Annotated[sc.Vector3d, "min"], Annotated[sc.Vector3d, "max"]]:
     x, y = xy
-    return x.atan2(y), x.minimum(y), x.maximum(y)
+    return sc.tup(x.atan2(y), x.minimum(y), x.maximum(y))
 
   atan, mn, mx = as_concrete(f).outputs
   xv = np.array([0.5, -1.0, 2.0])
@@ -384,9 +410,9 @@ def test_binary_nonlinear_method_helpers_eval() -> None:
 
 
 def test_dot_sumsqr_and_norm_2() -> None:
-  @sc.function(sc.arg("x", (2, 2)), outputs=sc.group(sc.arg("dot", ()), sc.arg("sumsqr", ()), sc.arg("norm", ())))
-  def f(x: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
-    return sc.dot(x, x.T), x.sumsqr(), sc.norm_2(x)
+  @sc.function
+  def f(x: sc.Matrix22d) -> sc.Tup[Annotated[sc.Scalar64, "dot"], Annotated[sc.Scalar64, "sumsqr"], Annotated[sc.Scalar64, "norm"]]:
+    return sc.tup(sc.dot(x, x.T), x.sumsqr(), sc.norm_2(x))
 
   xv = np.array([[1.0, 2.0], [3.0, 4.0]])
 
@@ -530,8 +556,8 @@ def test_differentiability_metadata_propagates_through_exprs() -> None:
   assert x.floor().type.diff
   assert sc.minimum(x, p).type.diff
 
-  @sc.function(sc.arg("u", 3), outputs=sc.arg("y"))
-  def inner(u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def inner(u: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return u * u
 
   diff_call = inner(x)
@@ -560,8 +586,8 @@ def test_substitute_rejects_incompatible_shape_or_dtype() -> None:
 
 
 def test_substitute_rebuilds_call_and_vmap_actuals_without_entering_callees() -> None:
-  @sc.function(sc.arg("u", 2), outputs=sc.arg("y"), name="sub_callee")
-  def callee(formal: sc.Expr) -> sc.Expr:
+  @sc.function("sub_callee")
+  def callee(formal: Annotated[sc.Vector2d, "u"]) -> Annotated[sc.AnyTensor, "y"]:
     return formal * formal
 
   x = sc.sym("sub_actual_x", 2)
@@ -598,10 +624,7 @@ def test_numpy_extrema_and_ravel_names() -> None:
   data = np.arange(24.0).reshape((2, 3, 4)) - 12
   for keepdims in (False, True):
 
-    @sc.function(
-      sc.arg("x", data.shape), outputs=sc.group(*(sc.arg(name) for name in ("max", "min", "method_max", "method_min", "flat", "method_flat")))
-    )
-    def f(x):
+    def f_body(x):
       return (
         sc.max(x, axis=(0, 2), keepdims=keepdims),
         sc.min(x, axis=(0, 2), keepdims=keepdims),
@@ -610,6 +633,13 @@ def test_numpy_extrema_and_ravel_names() -> None:
         sc.ravel(x.T),
         x.T.ravel(),
       )
+
+    f = sc.Function.from_trees(
+      f_body,
+      (sc.arg("x", data.shape),),
+      outputs=sc.group(*(sc.arg(name) for name in ("max", "min", "method_max", "method_min", "flat", "method_flat"))),
+      name="f",
+    )
 
     high, low = np.max(data, axis=(0, 2), keepdims=keepdims), np.min(data, axis=(0, 2), keepdims=keepdims)
     flat = np.ravel(data.T)
@@ -668,8 +698,8 @@ def test_python_bool_constants_are_bool() -> None:
   def step(done, x):
     return x > 1.0, 2.0 * x
 
-  @sc.function(sc.arg("x", ()))
-  def run(x):
+  @sc.function
+  def run(x: sc.Scalar64):
     (done, y), count = sc.while_loop(go, step, (sc.const(False), x), max_iter=10)
     return done, y, count
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 
+from typing import Annotated
 import importlib
 import os
 import shlex
@@ -111,7 +112,7 @@ def test_solver_paths_required_needs_both_libraries(tmp_path, monkeypatch, two_s
 
 def test_aot_cli_writes_the_module_pair(tmp_path, monkeypatch, capsys) -> None:
   (tmp_path / "scaly_aot_cli_target.py").write_text(
-    "import scaly as sc\n\n\ndef build():\n  @sc.function(sc.arg('x', 2), outputs=sc.arg('y'), name='aot_cli')\n  def f(x):\n    return x * x\n\n  return f\n"
+    "import scaly as sc\n\n\ndef build():\n  @sc.function('aot_cli')\n  def f(x: sc.Vector2d):\n    return x * x\n\n  return f\n"
   )
   monkeypatch.syspath_prepend(str(tmp_path))
   out = tmp_path / "generated"
@@ -202,8 +203,8 @@ def test_toolchain_extra_compiles_a_jit_function(tmp_path, monkeypatch) -> None:
     pytest.skip("the toolchain extra is not installed")
   assert compiler.command[1:] == ("cc",)
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y", 3), name="zig_jit")
-  def fn(x):
+  @sc.function("zig_jit")
+  def fn(x: sc.Vector3d) -> Annotated[sc.Vector3d, "y"]:
     return x.sin() * x
 
   xv = np.array([0.1, -0.7, 2.5])
@@ -581,8 +582,8 @@ def test_plain_c_module_header_compiles_as_c99(tmp_path):
 
   compiler = c_compiler()
 
-  @sc.function(sc.arg("x", 5), outputs=sc.arg("y", 5), name="plain_c99")
-  def fun(x: sc.Expr) -> sc.Expr:
+  @sc.function("plain_c99")
+  def fun(x: sc.Vector5d) -> Annotated[sc.Vector5d, "y"]:
     return x.sin() * x
 
   module = aot.write_module(fun, tmp_path, dialect="c")

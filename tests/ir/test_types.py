@@ -127,7 +127,7 @@ def test_devicespec_parse_and_str() -> None:
 def test_function_rejects_a_dtype_the_host_cannot_lower() -> None:
   half = sc.DType("float16", 16, "float16_t", is_floating=True)
   with pytest.raises(ValueError, match="cannot lower dtype float16"):
-    sc.function(sc.arg("x", sc.TensorType((3,), dtype=half)), outputs=sc.arg("y"), name="f16")(lambda x: x.sum()).instantiate()
+    sc.Function.from_trees(lambda x: x.sum(), (sc.arg("x", sc.TensorType((3,), dtype=half)),), outputs=sc.arg("y"), name="f16").instantiate()
 
 
 def test_type_shapes_reject_negative_dimensions_and_mismatched_sparsity() -> None:

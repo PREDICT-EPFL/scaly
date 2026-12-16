@@ -1,5 +1,6 @@
 """External C kernels compile separately, compose in graphs and accept Function derivative rules."""
 
+from typing import Annotated
 from dataclasses import FrozenInstanceError, replace
 import json
 import sys
@@ -41,8 +42,8 @@ def pair(library=None):
 def host(library=None):
   external = pair(library)
 
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("squared", 3), sc.arg("total", ())), name="external_host")
-  def evaluate(x):
+  @sc.function("external_host")
+  def evaluate(x: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "squared"], Annotated[sc.Scalar64, "total"]]:
     return external(x)
 
   return evaluate
@@ -71,8 +72,8 @@ def test_external_source_two_results_share_one_invocation_and_match_numpy():
 def test_external_call_nests_maps_and_allocates_unused_outputs():
   external = pair()
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("squared", 3))
-  def square(x):
+  @sc.function
+  def square(x: sc.Vector3d) -> Annotated[sc.Vector3d, "squared"]:
     return external(x.sin())[0]
 
   batch = np.arange(12.0).reshape(4, 3) / 7
@@ -126,20 +127,20 @@ def test_active_derivative_names_custom_derivative(mode):
 def test_wrapper_custom_derivative_matches_finite_differences():
   external = pair()
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y", 3))
-  def square(x):
+  @sc.function
+  def square(x: sc.Vector3d) -> Annotated[sc.Vector3d, "y"]:
     return external(x)[0]
 
-  @sc.function(sc.arg("x", 3), sc.arg("dx", 3), outputs=sc.arg("dy", 3))
-  def forward(x, dx):
+  @sc.function
+  def forward(x: sc.Vector3d, dx: sc.Vector3d) -> Annotated[sc.Vector3d, "dy"]:
     return 2 * x * dx
 
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("y", 3), sc.arg("residual", 3)))
-  def primal(x):
-    return square(x), x
+  @sc.function
+  def primal(x: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "y"], Annotated[sc.Vector3d, "residual"]]:
+    return sc.tup(square(x), x)
 
-  @sc.function(sc.arg("residual", 3), sc.arg("weight", 3), outputs=sc.arg("dx", 3))
-  def backward(x, weight):
+  @sc.function
+  def backward(x: Annotated[sc.Vector3d, "residual"], weight: sc.Vector3d) -> Annotated[sc.Vector3d, "dx"]:
     return 2 * x * weight
 
   ruled = sc.custom_derivative(square, jvp=forward, fwd=primal, bwd=backward)
@@ -150,7 +151,7 @@ def test_wrapper_custom_derivative_matches_finite_differences():
   eps = 1e-6
   finite = np.column_stack([(ruled(value + eps * d) - ruled(value - eps * d)) / (2 * eps) for d in np.eye(3)])
   np.testing.assert_allclose(sc.jacobian(ruled)(value), finite, atol=1e-8)
-  np.testing.assert_allclose(sc.gradient(sc.function(sc.arg("x", 3))(lambda x: ruled(x).sum()))(value), finite.sum(axis=0), atol=1e-8)
+  np.testing.assert_allclose(sc.gradient(sc.Function.from_trees(lambda x: ruled(x).sum(), (sc.arg("x", 3),)))(value), finite.sum(axis=0), atol=1e-8)
 
 
 def test_aot_exports_library_source_headers_and_build_manifest(tmp_path):
@@ -179,8 +180,8 @@ def test_extern_sparse_leaves_keep_their_declared_storage_order():
   )
   scale = sc.extern(library, "sparse_scale", inputs=(sc.arg("x", type_, layout="csc"),), outputs=sc.arg("y", type_, layout="csc"))
 
-  @sc.function(sc.arg("x", type_, layout="csr"), outputs=sc.arg("y", type_, layout="csr"))
-  def wrapped(x):
+  @sc.function
+  def wrapped(x: Annotated[sc.AnyTensor, sc.arg("x", type_, layout="csr")]) -> Annotated[sc.AnyTensor, sc.arg("y", type_, layout="csr")]:
     return scale(x)
 
   value = sparse.coo_array(([2.0, 3.0, 5.0], (pattern.rows, pattern.cols)), shape=pattern.shape)
@@ -219,8 +220,8 @@ def test_extern_verifier_checks_concrete_types_and_symbol_conflicts():
     verify_expr(bad)
   other = pair(replace(external.library, compile_flags=("-DSCALE=2",)))
 
-  @sc.function(sc.arg("x", 3))
-  def conflicting(x):
+  @sc.function
+  def conflicting(x: sc.Vector3d):
     return external(x)[0] + other(x)[0]
 
   with pytest.raises(ValueError, match="conflicting external declarations"):
@@ -248,4 +249,4 @@ def test_library_rejects_a_bare_string_for_a_sequence_field():
 
 def test_custom_derivative_of_an_extern_asks_for_a_wrapping_function():
   with pytest.raises(TypeError, match="wrap.*Function"):
-    sc.custom_derivative(pair(), sparsity=lambda of, wrt, shape: np.eye(*shape, dtype=bool))  # ty: ignore[invalid-argument-type]
+    sc.custom_derivative(pair(), sparsity=lambda of, wrt, shape: np.eye(*shape, dtype=bool))  # ty: ignore[no-matching-overload]

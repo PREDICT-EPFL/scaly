@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -13,18 +14,18 @@ def test_grad_factory_over_vmap_matches_unrolled_and_finite_difference() -> None
   from scaly.ad import finite_difference
   from scaly.ir.expr import topo
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="vmap_grad_piece")
-  def piece(x: sc.Expr) -> sc.Expr:
+  @sc.function("vmap_grad_piece")
+  def piece(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return x * x + x.sin()
 
   N = 4
 
-  @sc.function(sc.arg("z", 2 * N), outputs=sc.arg("y"), name="vmap_grad_factory")
-  def mapped_fn(z):
+  @sc.function("vmap_grad_factory")
+  def mapped_fn(z: Annotated[sc.VectorXd, 2 * N]) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(piece, N, [(z, 0, 2)])
 
-  @sc.function(sc.arg("z", 2 * N), outputs=sc.arg("y"), name="vmap_grad_unrolled")
-  def unrolled_fn(z):
+  @sc.function("vmap_grad_unrolled")
+  def unrolled_fn(z: Annotated[sc.VectorXd, 2 * N]) -> Annotated[sc.AnyTensor, "y"]:
     return sc.concat([piece(z[2 * it : 2 * (it + 1)]) for it in range(N)])
 
   mapped_grad = mapped_fn.factory("vmap_grad_factory_grad", ["z", "lam:y"], [sc.factory.Grad("gamma", "z")], aux={"gamma": ["y"]})
@@ -41,8 +42,8 @@ def test_grad_factory_over_vmap_matches_unrolled_and_finite_difference() -> None
   )
 
 
-@sc.function(sc.group(sc.arg("x", 3), sc.arg("q", 2)), outputs=sc.arg("y"), name="vmap_duality_piece")
-def duality_piece(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function("vmap_duality_piece")
+def duality_piece(inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.Vector2d, "q"]]) -> Annotated[sc.AnyTensor, "y"]:
   x, q = inputs
   return sc.stack([x[0] * x[1] * q[0].sin() + x[2].exp(), (1.0 + sc.dot(x, x)).sqrt() * q[1] + x[0] * x[2]])
 
@@ -50,13 +51,13 @@ def duality_piece(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
 def test_forward_and_adjoint_of_vmap_match_unrolled_and_are_dual() -> None:
   N = 5
 
-  @sc.function(sc.group(sc.arg("z", 3 * N), sc.arg("q", 2 * N)), outputs=sc.arg("y"), name="duality_vmap")
-  def fn_vmap(inputs):
+  @sc.function("duality_vmap")
+  def fn_vmap(inputs: sc.Tup[Annotated[sc.VectorXd, 3 * N, "z"], Annotated[sc.VectorXd, 2 * N, "q"]]) -> Annotated[sc.AnyTensor, "y"]:
     z, q = inputs
     return _mapped_call(duality_piece, N, [(z, 0, 3), (q, 0, 2)])
 
-  @sc.function(sc.group(sc.arg("z", 3 * N), sc.arg("q", 2 * N)), outputs=sc.arg("y"), name="duality_unroll")
-  def fn_unroll(inputs):
+  @sc.function("duality_unroll")
+  def fn_unroll(inputs: sc.Tup[Annotated[sc.VectorXd, 3 * N, "z"], Annotated[sc.VectorXd, 2 * N, "q"]]) -> Annotated[sc.AnyTensor, "y"]:
     z, q = inputs
     return sc.concat([duality_piece((z[3 * k : 3 * (k + 1)], q[2 * k : 2 * (k + 1)])) for k in range(N)])
 
@@ -80,8 +81,8 @@ def test_forward_and_adjoint_of_vmap_match_unrolled_and_are_dual() -> None:
 @pytest.mark.parametrize(("seed_kind", "nseed"), [("runtime", 4), ("runtime", 1), ("periodic", 3)], ids=["local", "generic", "periodic"])
 def test_mapped_windows_and_broadcast_formals_against_numpy(length, stride, seed_kind, nseed):
 
-  @sc.function(sc.group(sc.arg("window", 3), sc.arg("bias", 2)), outputs=sc.arg("out"), name="window_stage")
-  def stage(inputs):
+  @sc.function("window_stage")
+  def stage(inputs: sc.Tup[Annotated[sc.Vector3d, "window"], Annotated[sc.Vector2d, "bias"]]) -> Annotated[sc.AnyTensor, "out"]:
     x, p = inputs
     return sc.stack([x[0] * x[1] + p[0].sin(), x[1] * x[2] + p[1] * x[0]])
 
@@ -94,16 +95,25 @@ def test_mapped_windows_and_broadcast_formals_against_numpy(length, stride, seed
   if nseed > 1:
     seed_values[1] = 0
 
-  @sc.function(
-    sc.group(sc.arg("windows_z", size), sc.arg("windows_seeds", (nseed, size)), sc.arg("windows_cot", 2 * length)),
-    outputs=sc.group(sc.arg("value", 2 * length), sc.arg("many", (nseed, 2 * length)), sc.arg("single", (nseed, 2 * length)), sc.arg("adj", size)),
-    name="window_products",
-  )
-  def products(inputs):
+  @sc.function("window_products")
+  def products(
+    inputs: sc.Tup[
+      Annotated[sc.VectorXd, size, "windows_z"],
+      Annotated[sc.MatrixXd, (nseed, size), "windows_seeds"],
+      Annotated[sc.VectorXd, 2 * length, "windows_cot"],
+    ],
+  ) -> sc.Tup[
+    Annotated[sc.VectorXd, 2 * length, "value"],
+    Annotated[sc.MatrixXd, (nseed, 2 * length), "many"],
+    Annotated[sc.MatrixXd, (nseed, 2 * length), "single"],
+    Annotated[sc.VectorXd, size, "adj"],
+  ]:
     z, seeds, cot = inputs
     seeds = sc.const(seed_values) if seed_kind == "periodic" else seeds
     mapped = _mapped_call(stage, length, [(z, 1, stride), (z, 0, 0)])
-    return mapped, sc.jvp_many(mapped, z, seeds), sc.stack([sc.jvp(mapped, z, seeds[i]) for i in range(nseed)]), sc.vjp((mapped,), (z,), (cot,))[0]
+    return sc.tup(
+      mapped, sc.jvp_many(mapped, z, seeds), sc.stack([sc.jvp(mapped, z, seeds[i]) for i in range(nseed)]), sc.vjp((mapped,), (z,), (cot,))[0]
+    )
 
   def reference(z):
     blocks = []

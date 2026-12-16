@@ -36,13 +36,20 @@ def _two_slices(x):
 
 
 _FUNCTIONS = {
-  "slice_copy": lambda: sc.function(sc.arg("a", (7, 27)), name="slice_copy")(lambda a: a[:, 9:18].block()),
-  "bcast_mul": lambda: sc.function(sc.arg("a", (7, 9)), sc.arg("b", (7, 1)), name="bcast_mul")(lambda a, b: (a * b).block()),
-  "gather_scatter_fused": lambda: sc.function(sc.arg("v", 12), name="gather_scatter_fused")(_fused),
-  "csr_to_csc": lambda: sc.function(sc.arg("x", _SPARSE, layout="csr"), outputs=sc.arg("y", _SPARSE, layout="csc"), name="csr_to_csc")(
-    lambda x: (2.0 * x.sin().tanh()).block()
+  "slice_copy": lambda: sc.Function.from_trees(lambda a: a[:, 9:18].block(), (sc.arg("a", (7, 27)),), name="slice_copy"),
+  "bcast_mul": lambda: sc.Function.from_trees(
+    lambda a, b: (a * b).block(),
+    (
+      sc.arg("a", (7, 9)),
+      sc.arg("b", (7, 1)),
+    ),
+    name="bcast_mul",
   ),
-  "two_slices": lambda: sc.function(sc.arg("x", 30), outputs=sc.group(sc.arg("y", 5), sc.arg("z", 5)), name="two_slices")(_two_slices),
+  "gather_scatter_fused": lambda: sc.Function.from_trees(_fused, (sc.arg("v", 12),), name="gather_scatter_fused"),
+  "csr_to_csc": lambda: sc.Function.from_trees(
+    lambda x: (2.0 * x.sin().tanh()).block(), (sc.arg("x", _SPARSE, layout="csr"),), outputs=sc.arg("y", _SPARSE, layout="csc"), name="csr_to_csc"
+  ),
+  "two_slices": lambda: sc.Function.from_trees(_two_slices, (sc.arg("x", 30),), outputs=sc.group(sc.arg("y", 5), sc.arg("z", 5)), name="two_slices"),
 }
 
 
@@ -123,10 +130,24 @@ def test_a_graph_signature_is_its_declared_buffers_in_order() -> None:
 
 
 def test_a_mapped_call_prints_its_vector_width_and_a_reversed_scan_its_direction() -> None:
-  body = sc.function(sc.arg("x", 3), name="stage_body")(lambda x: x.sin() * x)
-  mapped = sc.function(sc.arg("z", (64, 3)), name="mapped")(lambda z: sc.vmap(body, 64)(z).block())
-  step = sc.function(sc.arg("c", 3), sc.arg("x", ()), name="step_body")(lambda c, x: (c * x).sin())
-  scan = sc.function(sc.arg("c0", 3), sc.arg("xs", 64), name="reversed")(lambda c0, xs: sc.scan(step, c0, (xs,), length=64, reverse=True)[0])
+  body = sc.Function.from_trees(lambda x: x.sin() * x, (sc.arg("x", 3),), name="stage_body")
+  mapped = sc.Function.from_trees(lambda z: sc.vmap(body, 64)(z).block(), (sc.arg("z", (64, 3)),), name="mapped")
+  step = sc.Function.from_trees(
+    lambda c, x: (c * x).sin(),
+    (
+      sc.arg("c", 3),
+      sc.arg("x", ()),
+    ),
+    name="step_body",
+  )
+  scan = sc.Function.from_trees(
+    lambda c0, xs: sc.scan(step, c0, (xs,), length=64, reverse=True)[0],
+    (
+      sc.arg("c0", 3),
+      sc.arg("xs", 64),
+    ),
+    name="reversed",
+  )
   listings = []
   for fn in (mapped, scan):
     seen: dict[str, Sequence[RangeNode]] = {}
@@ -137,8 +158,22 @@ def test_a_mapped_call_prints_its_vector_width_and_a_reversed_scan_its_direction
 
 
 def test_a_carried_loop_body_prints_indented_under_it() -> None:
-  step = sc.function(sc.arg("c", 3), sc.arg("x", ()), name="step_body")(lambda c, x: (c * x).sin())
-  fn = sc.function(sc.arg("c0", 3), sc.arg("xs", 64), name="carried")(lambda c0, xs: sc.scan(step, c0, (xs,), length=64)[0])
+  step = sc.Function.from_trees(
+    lambda c, x: (c * x).sin(),
+    (
+      sc.arg("c", 3),
+      sc.arg("x", ()),
+    ),
+    name="step_body",
+  )
+  fn = sc.Function.from_trees(
+    lambda c0, xs: sc.scan(step, c0, (xs,), length=64)[0],
+    (
+      sc.arg("c0", 3),
+      sc.arg("xs", 64),
+    ),
+    name="carried",
+  )
   seen: dict[str, Sequence[RangeNode]] = {}
   lower_function(fn, observe_range=seen.__setitem__)
   lines = render_range_assembly(seen["schedule"]).splitlines()

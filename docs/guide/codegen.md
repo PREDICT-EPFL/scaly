@@ -17,8 +17,8 @@ Consider a function representing \(E(x)=\sum_i x_i^2\):
 ```python
 import scaly as sc
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("energy"))
-def energy(x: sc.Expr) -> sc.Expr:
+@sc.function
+def energy(x: sc.Vector3d) -> sc.Scalar64:
     return sc.sumsqr(x)
 ```
 
@@ -80,7 +80,8 @@ void energy(const energy_x_t* x, energy_energy__t* energy_, energy_workspace_t* 
 Each struct holds one contiguous buffer of an input's or output's values,
 `double` for the default `float64`. Arrays use
 row-major order by default, as in a contiguous NumPy array, and a scalar occupies one
-entry. A leaf declared with `sc.arg("A", (2, 3), layout="column-major")` stores
+entry. A leaf declared with
+`Annotated[sc.DenseTensor, sc.arg("A", (2, 3), layout="column-major")]` stores
 each matrix by column. For shape `(4, 2, 3)`, the four two-by-three matrices
 follow one another, with each matrix stored by column.
 The C header marks such a leaf with `<function>_<leaf>_COLUMN_MAJOR 1`.
@@ -206,12 +207,12 @@ values in that type too. In this function a Python `2.0` takes the type of
 `x`, so the product stays `float32` and the C code calls `sinf`:
 
 ```python
+from typing import Annotated
+
 import numpy as np
 
-f32 = sc.TensorType((3,), dtype=sc.dtypes.float32)
-
-@sc.function(sc.arg("x", f32), outputs=sc.arg("y"))
-def scaled(x: sc.Expr) -> sc.Expr:
+@sc.function
+def scaled(x: sc.Vector3f) -> Annotated[sc.Vector3f, "y"]:
     return 2.0 * x.sin()
 
 y = scaled(np.array([0.0, 0.5, 1.0]))
@@ -236,8 +237,12 @@ This function mixes three types:
 steps = sc.TensorType((4,), dtype=sc.dtypes.int64)
 mask = sc.TensorType((4,), dtype=sc.dtypes.bool_)
 
-@sc.function(sc.arg("x", 4), sc.arg("k", steps), sc.arg("active", mask), outputs=sc.arg("y"))
-def gated(x: sc.Expr, k: sc.Expr, active: sc.Expr) -> sc.Expr:
+@sc.function
+def gated(
+    x: sc.Vector4d,
+    k: Annotated[sc.DenseTensor, steps],
+    active: Annotated[sc.DenseTensor, mask],
+) -> Annotated[sc.DenseTensor, "y"]:
     return sc.where(active, x * sc.cast(k // 2, "float64"), 0.0)
 
 print(gated(np.ones(4), np.array([1, 2, 3, 4]), np.array([True, False, True, True])))
@@ -372,8 +377,8 @@ contains the fixed index tables of that layout, so the caller can identify the
 matrix entry of each value. For example:
 
 ```python
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-def measurements(x: sc.Expr) -> sc.Expr:
+@sc.function
+def measurements(x: sc.Vector3d) -> Annotated[sc.DenseTensor, "y"]:
     return sc.stack([x[0] * x[2], x[1], x[0] + x[2]])
 
 measurements_jac = sc.sparse_jacobian(measurements, "y", "x", name="measurements_jac")
@@ -522,6 +527,7 @@ This kernel squares a three-element vector. The enclosing `Function` adds one to
 entry, and the numerical call checks the compiled result against NumPy:
 
 ```python
+from typing import Annotated
 import numpy as np
 import scaly as sc
 
@@ -536,8 +542,8 @@ square = sc.extern(
     inputs=(sc.arg("x", 3),), outputs=sc.arg("y", 3),
 )
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-def shifted_square(x: sc.Expr) -> sc.Expr:
+@sc.function
+def shifted_square(x: sc.Vector3d) -> Annotated[sc.DenseTensor, "y"]:
     return square(x) + 1.0
 
 shifted_square.compile()
@@ -748,8 +754,8 @@ both be nonzero at any entry:
 ```python
 import numpy as np
 
-@sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-def zero_product(x: sc.Expr) -> sc.Expr:
+@sc.function
+def zero_product(x: sc.Vector2d) -> Annotated[sc.DenseTensor, "y"]:
     return (x * sc.const([1, 0])) * sc.const([0, np.nan])
 
 print(zero_product(np.ones(2)))  # [0. 0.]

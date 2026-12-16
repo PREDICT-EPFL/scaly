@@ -1,5 +1,6 @@
 """Reverse loop derivatives against unrolled graphs, finite differences and forward mode."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -14,8 +15,8 @@ def evaluate(inputs, outputs, point):
 
 @pytest.mark.parametrize(("length", "reverse"), [(0, False), (1, False), (4, False), (4, True)])
 def test_scan_reverse_matches_unrolled(length, reverse):
-  @sc.function(sc.arg("c", 2), sc.arg("x", ()), sc.arg("p", 2))
-  def step(c, x, p):
+  @sc.function
+  def step(c: sc.Vector2d, x: sc.Scalar64, p: sc.Vector2d):
     return (c * p + x).sin(), c * x
 
   c, xs, p = sc.sym("c", 2), sc.sym("xs", length), sc.sym("p", 2)
@@ -35,12 +36,12 @@ def test_scan_reverse_matches_unrolled(length, reverse):
 
 @pytest.mark.parametrize("limit", [-1.0, 2.5, 100.0])
 def test_while_reverse_and_second_derivative(limit):
-  @sc.function(sc.arg("c", 2), sc.arg("p", ()), sc.arg("limit", ()), outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)))
-  def cond(c, p, limit):
+  @sc.function
+  def cond(c: sc.Vector2d, p: sc.Scalar64, limit: sc.Scalar64) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
     return c[1] < limit
 
-  @sc.function(sc.arg("c", 2), sc.arg("p", ()), sc.arg("limit", ()))
-  def step(c, p, limit):
+  @sc.function
+  def step(c: sc.Vector2d, p: sc.Scalar64, limit: sc.Scalar64):
     return sc.stack([(c[0] * p).sin() + 0.1, c[1] + 1.0])
 
   c, p, lim = sc.sym("c", 2), sc.sym("p", ()), sc.sym("limit", ())
@@ -66,8 +67,15 @@ def test_trajectory_windows_index_and_mixed_carries(reverse, trip):
 
   i64, boolean = sc.TensorType((), sc.dtypes.int64), sc.TensorType((), sc.dtypes.bool_)
 
-  @sc.function(sc.arg("c", 2), sc.arg("n", i64), sc.arg("b", boolean), sc.arg("k", i64), sc.arg("x", 2), sc.arg("p", 2))
-  def step(c, n, b, k, x, p):
+  @sc.function
+  def step(
+    c: sc.Vector2d,
+    n: Annotated[sc.AnyTensor, sc.arg("n", i64)],
+    b: Annotated[sc.AnyTensor, sc.arg("b", boolean)],
+    k: Annotated[sc.AnyTensor, sc.arg("k", i64)],
+    x: sc.Vector2d,
+    p: sc.Vector2d,
+  ):
     return sc.where(b, (c * p + x).sin(), c + x * p) + 0.01 * k.cast(sc.dtypes.float64), n + 1, ~b, c * x
 
   c, x, p, t = sc.sym("c", 2), sc.sym("xs", 7), sc.sym("p", 2), sc.sym("trip", ())
@@ -95,8 +103,8 @@ def test_trajectory_windows_index_and_mixed_carries(reverse, trip):
 def test_one_backward_invocation_and_primal_trip():
   from scaly.ir.expr import ExprOp, invocation_key, topo
 
-  @sc.function(sc.arg("c", ()), sc.arg("p", ()))
-  def step(c, p):
+  @sc.function
+  def step(c: sc.Scalar64, p: sc.Scalar64):
     return c * p, c.sin()
 
   c, p = sc.sym("c", ()), sc.sym("p", ())
@@ -110,8 +118,8 @@ def test_one_backward_invocation_and_primal_trip():
 
 
 def test_max_trajectory_counts_carries_per_loop():
-  @sc.function(sc.arg("c", 2))
-  def step(c):
+  @sc.function
+  def step(c: sc.Vector2d):
     return c.sin(), sc.concat([c] * 20)
 
   c = sc.sym("c", 2)
@@ -128,12 +136,12 @@ def test_max_trajectory_counts_carries_per_loop():
 def test_backward_uses_primal_trip_count():
   from scaly.ir.expr import ExprOp, topo
 
-  @sc.function(sc.arg("c", 2), sc.arg("limit", ()), outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)))
-  def cond(c, limit):
+  @sc.function
+  def cond(c: sc.Vector2d, limit: sc.Scalar64) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
     return c[1] < limit
 
-  @sc.function(sc.arg("c", 2), sc.arg("limit", ()))
-  def step(c, limit):
+  @sc.function
+  def step(c: sc.Vector2d, limit: sc.Scalar64):
     return sc.stack([c[0] * c[0] + 0.1, c[1] + 1.0])
 
   c, lim = sc.sym("c", 2), sc.sym("limit", ())
@@ -150,12 +158,12 @@ def test_backward_uses_primal_trip_count():
 def test_newton_early_exit_zero_trip_and_second_derivative():
   """Milestone 3 Newton iteration, differentiated through the steps actually taken."""
 
-  @sc.function(sc.arg("x", ()), sc.arg("target", ()), outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)))
-  def unsolved(x, target):
+  @sc.function
+  def unsolved(x: sc.Scalar64, target: sc.Scalar64) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
     return (x * x - target).abs() > 1e-12
 
-  @sc.function(sc.arg("x", ()), sc.arg("target", ()))
-  def newton(x, target):
+  @sc.function
+  def newton(x: sc.Scalar64, target: sc.Scalar64):
     return 0.5 * (x + target / x)
 
   x, target = sc.sym("x", ()), sc.sym("target", ())
@@ -175,12 +183,12 @@ def test_newton_early_exit_zero_trip_and_second_derivative():
 def test_nested_loop_limits_and_reverse_over_reverse():
   """Port of devrush's per-loop trajectory limit and nested derivative problems."""
 
-  @sc.function(sc.arg("c", 3), sc.arg("u", ()))
-  def inner(c, u):
+  @sc.function
+  def inner(c: sc.Vector3d, u: sc.Scalar64):
     return (c * u).sin() + 0.1
 
-  @sc.function(sc.arg("c", 2), sc.arg("u", ()))
-  def outer(c, u):
+  @sc.function
+  def outer(c: sc.Vector2d, u: sc.Scalar64):
     state = sc.concat([c, u.reshape((1,))])
     return sc.scan(inner, state, (sc.broadcast(u),), length=5, max_trajectory=15)[0][:2]
 
@@ -236,8 +244,8 @@ def test_sparse_carries_and_parameters_match_unrolled():
   pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
   type_ = sc.TensorType((2, 2), pattern=pattern)
 
-  @sc.function(sc.arg("c", type_), sc.arg("p", type_))
-  def step(c, p):
+  @sc.function
+  def step(c: Annotated[sc.AnyTensor, sc.arg("c", type_)], p: Annotated[sc.AnyTensor, sc.arg("p", type_)]):
     return c * p, c * c
 
   c, p = sc.sym("c", 2), sc.sym("p", 2)
@@ -255,18 +263,22 @@ def test_sparse_carries_and_parameters_match_unrolled():
 
 
 def test_loop_respects_custom_reverse_rule():
-  @sc.function(sc.arg("c", ()), sc.arg("x", ()), outputs=sc.arg("cn", ()))
-  def raw(c, x):
+  @sc.function
+  def raw(c: sc.Scalar64, x: sc.Scalar64) -> Annotated[sc.Scalar64, "cn"]:
     return c * x
 
-  @sc.function(sc.arg("c", ()), sc.arg("x", ()), outputs=sc.group(sc.arg("cn", ()), sc.group(sc.arg("res_c", ()), sc.arg("res_x", ()))))
-  def forward(c, x):
-    return c * x, (c, x)
+  @sc.function
+  def forward(
+    c: sc.Scalar64, x: sc.Scalar64
+  ) -> sc.Tup[Annotated[sc.Scalar64, "cn"], sc.Tup[Annotated[sc.Scalar64, "res_c"], Annotated[sc.Scalar64, "res_x"]]]:
+    return sc.tup(c * x, sc.tup(c, x))
 
-  @sc.function(sc.group(sc.arg("res_c", ()), sc.arg("res_x", ())), sc.arg("lam", ()), outputs=sc.group(sc.arg("dc", ()), sc.arg("dx", ())))
-  def backward(residuals, lam):
+  @sc.function
+  def backward(
+    residuals: sc.Tup[Annotated[sc.Scalar64, "res_c"], Annotated[sc.Scalar64, "res_x"]], lam: sc.Scalar64
+  ) -> sc.Tup[Annotated[sc.Scalar64, "dc"], Annotated[sc.Scalar64, "dx"]]:
     c, x = residuals
-    return 3 * x * lam, 3 * c * lam
+    return sc.tup(3 * x * lam, 3 * c * lam)
 
   step = sc.custom_derivative(raw, fwd=forward, bwd=backward)
   c, xs = sc.sym("c", ()), sc.sym("xs", 3)
@@ -280,8 +292,8 @@ def test_loop_respects_custom_reverse_rule():
 
 
 def test_adjoint_cache_distinguishes_broadcast_partitions():
-  @sc.function(sc.arg("c", ()), sc.arg("a", ()), sc.arg("b", ()))
-  def step(c, a, b):
+  @sc.function
+  def step(c: sc.Scalar64, a: sc.Scalar64, b: sc.Scalar64):
     return c * a + b
 
   c, a, bs = sc.sym("c", ()), sc.sym("a", ()), sc.sym("bs", 3)
@@ -300,8 +312,8 @@ def test_adjoint_cache_distinguishes_broadcast_partitions():
 
 
 def test_scalar_parameter_reverse_over_reverse():
-  @sc.function(sc.arg("c", ()), sc.arg("p", ()))
-  def step(c, p):
+  @sc.function
+  def step(c: sc.Scalar64, p: sc.Scalar64):
     return c * p
 
   c, p = sc.sym("c", ()), sc.sym("p", ())
@@ -312,8 +324,8 @@ def test_scalar_parameter_reverse_over_reverse():
 
 
 def test_unused_singular_carry_does_not_contaminate_gradients():
-  @sc.function(sc.arg("c", ()), sc.arg("d", ()), sc.arg("p", ()))
-  def step(c, d, p):
+  @sc.function
+  def step(c: sc.Scalar64, d: sc.Scalar64, p: sc.Scalar64):
     return c * p, d.sqrt() * p
 
   c, d, p = sc.sym("c", ()), sc.sym("d", ()), sc.sym("p", ())
@@ -324,8 +336,8 @@ def test_unused_singular_carry_does_not_contaminate_gradients():
 
 
 def test_loop_result_cotangents_accumulate_across_lowering_hints():
-  @sc.function(sc.arg("c", ()))
-  def step(c):
+  @sc.function
+  def step(c: sc.Scalar64):
     return 2.0 * c
 
   c = sc.sym("c", ())
@@ -336,8 +348,8 @@ def test_loop_result_cotangents_accumulate_across_lowering_hints():
 
 
 def test_carry_activity_follows_coupling_across_steps():
-  @sc.function(sc.arg("c", ()), sc.arg("d", ()), sc.arg("p", ()))
-  def step(c, d, p):
+  @sc.function
+  def step(c: sc.Scalar64, d: sc.Scalar64, p: sc.Scalar64):
     return c + d, d * p
 
   c, d, p = sc.sym("c", ()), sc.sym("d", ()), sc.sym("p", ())
@@ -353,8 +365,8 @@ def test_carry_activity_follows_coupling_across_steps():
 
 @pytest.mark.parametrize("mode", ["forward_reverse", "reverse_reverse"])
 def test_second_derivative_at_primal_trajectory_limit(mode):
-  @sc.function(sc.arg("c", 2), sc.arg("x", ()), sc.arg("p", ()))
-  def step(c, x, p):
+  @sc.function
+  def step(c: sc.Vector2d, x: sc.Scalar64, p: sc.Scalar64):
     return (c * p + x).sin()
 
   c, xs, p = sc.sym("c", 2), sc.sym("xs", 4), sc.sym("p", ())
@@ -376,8 +388,8 @@ def test_second_derivative_at_primal_trajectory_limit(mode):
 def test_multiple_map_outputs_keep_mapped_adjoints():
   from scaly.ir.expr import ExprOp, is_map, topo
 
-  @sc.function(sc.arg("x", ()), sc.arg("p", ()))
-  def stage(x, p):
+  @sc.function
+  def stage(x: sc.Scalar64, p: sc.Scalar64):
     return x * p, x.sin() + p * p
 
   xs, p = sc.sym("xs", 4), sc.sym("p", ())
@@ -393,16 +405,16 @@ def test_multiple_map_outputs_keep_mapped_adjoints():
 def test_while_inside_map_reverse_matches_finite_differences():
   from scaly.ad.derivatives import finite_difference
 
-  @sc.function(sc.arg("c", ()), sc.arg("p", ()), outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)))
-  def cond(c, p):
+  @sc.function
+  def cond(c: sc.Scalar64, p: sc.Scalar64) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
     return c < p
 
-  @sc.function(sc.arg("c", ()), sc.arg("p", ()))
-  def step(c, p):
+  @sc.function
+  def step(c: sc.Scalar64, p: sc.Scalar64):
     return c * 1.2 + 0.1 * p
 
-  @sc.function(sc.arg("c", ()), sc.arg("p", ()))
-  def run(c, p):
+  @sc.function
+  def run(c: sc.Scalar64, p: sc.Scalar64):
     return sc.while_loop(cond, step, c, max_iter=4, params=(p,))[0]
 
   xs, p = sc.sym("xs", 3), sc.sym("p", ())
@@ -416,8 +428,8 @@ def test_while_inside_map_reverse_matches_finite_differences():
 
 @pytest.mark.parametrize("indexed_first", [False, True])
 def test_adjoint_cache_distinguishes_step_number_formal(indexed_first):
-  @sc.function(sc.arg("c", ()), sc.arg("k", sc.TensorType((), sc.dtypes.int64)), sc.arg("x", ()))
-  def step(c, k, x):
+  @sc.function
+  def step(c: sc.Scalar64, k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], x: sc.Scalar64):
     return c * x + 0.01 * k.cast(sc.dtypes.float64)
 
   c, xs = sc.sym("c", ()), sc.sym("xs", 3)
@@ -437,8 +449,8 @@ def test_runtime_index_reverse_preserves_primal_trajectory():
   from scaly.codegen import render_c_module
   from scaly.ir.program import ProgramOp, walk_program
 
-  @sc.function(sc.arg("carry", 4), sc.arg("pivot", sc.TensorType((), sc.dtypes.int64)), sc.arg("scale", ()))
-  def step(carry, pivot, scale):
+  @sc.function
+  def step(carry: sc.Vector4d, pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], scale: sc.Scalar64):
     return sc.scatter(carry, pivot, sc.gather(carry, pivot) * scale, combine="set")
 
   initial, pivot, scale = sc.sym("initial", 4), sc.sym("pivot", ()), sc.sym("scale", ())
@@ -462,8 +474,8 @@ def test_carried_reverse_drops_select_activity():
   from scaly.ad.rules import _mask_of
   from scaly.ir.expr import ExprOp, topo
 
-  @sc.function(sc.arg("carry", 2))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector2d):
     return carry.sin()
 
   x = sc.sym("x", 2)
@@ -485,8 +497,8 @@ def test_selected_carries_reverse_matches_unrolled_at_singular_partials(hint, sp
   from scaly.codegen import render_c_module
   from scaly.ir.program import ProgramOp, walk_program
 
-  @sc.function(sc.arg("c", 2), sc.arg("k", sc.TensorType((), sc.dtypes.int64)))
-  def step(c, k):
+  @sc.function
+  def step(c: sc.Vector2d, k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     selected = sc.where(c > 0.0, c, 0.0)
     return sc.where(sc.equal(k, 0), selected, c.sqrt()) if split else selected.sqrt()
 

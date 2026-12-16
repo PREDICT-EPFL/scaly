@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import math
 
 from scaly.ir.expr import _scatter_zero
@@ -63,8 +64,8 @@ def test_final_preparation_reuses_bufferize_scheduling(monkeypatch: pytest.Monke
 
   monkeypatch.setattr(prepare_module, "schedule_values", unexpected)
 
-  @sc.function(sc.arg("x", sc.TensorType((5,), dtypes.float32)), name="scheduled_scalar")
-  def scheduled(x):
+  @sc.function("scheduled_scalar")
+  def scheduled(x: Annotated[sc.DenseTensor, sc.TensorType((5,), dtypes.float32)]):
     return (x.sin() + x).scalar()
 
   body = _body(main_proc(lower_function(scheduled)))
@@ -122,13 +123,15 @@ def test_store_pair_selection_is_explicit_and_respects_dependencies() -> None:
 
 @pytest.mark.parametrize("hint", ["auto", "scalar", "block"])
 def test_hint_selects_callee_without_expanding_mapped_horizon(hint: Lowering) -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("out0"), name="hint_stage")
-  def stage(x: sc.Expr) -> sc.Expr:
+  @sc.function("hint_stage")
+  def stage(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "out0"]:
     return (x.sin() + x * x).with_lowering(hint)
 
   bodies = []
   for length in (3, 41):
-    fn = sc.function(sc.arg("z", 3 * length), outputs=sc.arg("out0", 3 * length), name="hint_map")(lambda z: _mapped_call(stage, length, [(z, 0, 3)]))
+    fn = sc.Function.from_trees(
+      lambda z: _mapped_call(stage, length, [(z, 0, 3)]), (sc.arg("z", 3 * length),), outputs=sc.arg("out0", 3 * length), name="hint_map"
+    )
     root = main_proc(lower_function(fn))
     assert not root.attrs.get("scalarized")
     (loop,) = [s for s in _body(root) if s.op == ProgramOp.FOR]
@@ -147,23 +150,23 @@ def test_hint_selects_callee_without_expanding_mapped_horizon(hint: Lowering) ->
 
 def test_explicit_scalar_root_and_block_precedence(monkeypatch) -> None:
   monkeypatch.setenv("SCALY_VECTOR_LIBM", "none")
-  scalar = sc.function(sc.arg("x", 4), outputs=sc.arg("out0"), name="explicit_scalar")(lambda x: (x.sin() + x * x).scalar())
+  scalar = sc.Function.from_trees(lambda x: (x.sin() + x * x).scalar(), (sc.arg("x", 4),), outputs=sc.arg("out0"), name="explicit_scalar")
   _assert_scalar(main_proc(lower_function(scalar)))
-  blocked = sc.function(sc.arg("x", 4), outputs=sc.arg("out0"), name="blocked")(lambda x: (x.sin().block() + x * x).scalar())
+  blocked = sc.Function.from_trees(lambda x: (x.sin().block() + x * x).scalar(), (sc.arg("x", 4),), outputs=sc.arg("out0"), name="blocked")
   assert not main_proc(lower_function(blocked)).attrs.get("scalarized")
   data = np.arange(4, dtype=float) / 3
   np.testing.assert_array_equal(scalar(data), blocked(data))
 
 
 def test_views_broadcast_gather_and_scatter() -> None:
-  @sc.function(sc.arg("x", (3, 4)), outputs=sc.group(sc.arg("out0"), sc.arg("out1")), name="views")
-  def fn(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function("views")
+  def fn(x: Annotated[sc.MatrixXd, (3, 4)]) -> sc.Tup[Annotated[sc.AnyTensor, "out0"], Annotated[sc.AnyTensor, "out1"]]:
     sliced = x[::-1, 1::2]
     broadcast = sliced + x[1:2, 1::2]
     moved = sc.concat([broadcast.T, sliced.T], axis=1).reshape((12,))
     gathered = sc.gather(moved, np.array([[11, 0, 4], [3, 9, 1]]))
     scattered = _scatter_zero(gathered.reshape((6,)), np.array([3, 1, 4, 0, 5, 2]), (7,))
-    return sc.stack([scattered, scattered * 2], axis=1).scalar(), x[1:, :][1:, 1:3]
+    return sc.tup(sc.stack([scattered, scattered * 2], axis=1).scalar(), x[1:, :][1:, 1:3])
 
   _assert_scalar(main_proc(lower_function(fn)))
   data = np.arange(12, dtype=float).reshape(3, 4) / 7
@@ -177,8 +180,8 @@ def test_views_broadcast_gather_and_scatter() -> None:
 
 
 def test_scalar_constants_cse_and_expression_trees() -> None:
-  @sc.function(sc.arg("v0", 3), outputs=sc.arg("out0", 3), name="folded")
-  def fn(x: sc.Expr) -> sc.Expr:
+  @sc.function("folded")
+  def fn(x: Annotated[sc.Vector3d, "v0"]) -> Annotated[sc.Vector3d, "out0"]:
     a = sc.gather(x, np.array([2, 0, 2])).sin()
     b = sc.gather(x, np.array([0, 2, 0])).sin()
     masked = a * sc.const([1.0, 0.0, 2.0]) + b * sc.const([0.0, 1.0, 0.0])
@@ -203,8 +206,8 @@ def test_known_zero_entries_skip_arithmetic_and_still_initialize_outputs(interme
   mask = np.array([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0]])
   scale = np.array([[2.0, np.nan, 3.0], [np.inf, 5.0, np.nan]])
 
-  @sc.function(sc.arg("x", (2, 3)), outputs=sc.arg("y", (2, 3)))
-  def fn(x):
+  @sc.function
+  def fn(x: Annotated[sc.MatrixXd, (2, 3)]) -> Annotated[sc.MatrixXd, (2, 3), "y"]:
     product = (x * sc.const(mask)) * sc.const(scale)
     return (product.sin() + 1 if intermediate else product).scalar()
 
@@ -226,18 +229,18 @@ def test_known_zero_entries_skip_arithmetic_and_still_initialize_outputs(interme
 
 
 def test_known_zeros_in_nested_mapped_calls_use_local_output_coordinates() -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-  def stage(x):
+  @sc.function
+  def stage(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return (x * sc.const([1.0, 0.0, 1.0])) * sc.const([2.0, np.nan, 3.0])
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-  def nested(x):
+  @sc.function
+  def nested(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return stage(x).sin()
 
-  @sc.function(sc.arg("x", 8), outputs=sc.group(sc.arg("mapped", 9), sc.arg("alias", 6)))
-  def fn(x):
+  @sc.function
+  def fn(x: Annotated[sc.VectorXd, 8]) -> sc.Tup[Annotated[sc.VectorXd, 9, "mapped"], Annotated[sc.VectorXd, 6, "alias"]]:
     mapped = _mapped_call(nested, 3, [(x, 1, 2)])
-    return mapped.scalar(), mapped[2:8]
+    return sc.tup(mapped.scalar(), mapped[2:8])
 
   _assert_scalar(main_proc(lower_function(fn)))
   data = np.linspace(-0.7, 1.1, 8)
@@ -250,13 +253,13 @@ def test_known_zeros_in_nested_mapped_calls_use_local_output_coordinates() -> No
 
 
 def test_known_zero_entries_survive_loop_invariant_hoisting() -> None:
-  @sc.function(sc.arg("x", 3), sc.arg("w", 3), outputs=sc.arg("y"))
-  def stage(x, w):
+  @sc.function
+  def stage(x: sc.Vector3d, w: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     masked = (w * sc.const([1.0, 0.0, 1.0])) * sc.const([2.0, np.nan, 3.0])
     return x + masked
 
-  @sc.function(sc.arg("x", (2, 3)), sc.arg("w", 3), outputs=sc.arg("y", (2, 3)))
-  def fn(x: sc.Expr, w: sc.Expr):
+  @sc.function
+  def fn(x: Annotated[sc.MatrixXd, (2, 3)], w: sc.Vector3d) -> Annotated[sc.MatrixXd, (2, 3), "y"]:
     return sc.vmap(stage, 2)(x, sc.broadcast(w)).scalar()
 
   root = main_proc(lower_function(fn))
@@ -271,14 +274,16 @@ def test_known_zero_entries_survive_loop_invariant_hoisting() -> None:
 
 
 def test_nested_calls_offsets_multiple_outputs_and_repeated_invocations() -> None:
-  inner = sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("out0"), sc.arg("out1")), name="nested_inner")(lambda x: (x * x, x.sum()))
+  inner = sc.Function.from_trees(lambda x: (x * x, x.sum()), (sc.arg("x", 3),), outputs=sc.group(sc.arg("out0"), sc.arg("out1")), name="nested_inner")
 
-  @sc.function(sc.arg("z", 7), outputs=sc.group(sc.arg("out0"), sc.arg("out1"), sc.arg("out2"), sc.arg("out3")), name="nested_outer")
-  def fn(z: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function("nested_outer")
+  def fn(
+    z: Annotated[sc.VectorXd, 7],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "out0"], Annotated[sc.AnyTensor, "out1"], Annotated[sc.AnyTensor, "out2"], Annotated[sc.AnyTensor, "out3"]]:
     a, b = inner(z[1:4])
     c, d = inner(z[3:6])
     again, _ = inner(z[1:4])
-    return (a + c + again).scalar(), b + d, a, sc.const([2.0, 3.0])
+    return sc.tup((a + c + again).scalar(), b + d, a, sc.const([2.0, 3.0]))
 
   _assert_scalar(main_proc(lower_function(fn)))
   data = np.arange(7, dtype=float) / 4
@@ -289,8 +294,8 @@ def test_nested_calls_offsets_multiple_outputs_and_repeated_invocations() -> Non
 
 
 def test_block_callee_keeps_its_call_boundary() -> None:
-  inner = sc.function(sc.arg("x", 4), outputs=sc.arg("out0"), name="block_inner")(lambda x: x.sin().block())
-  fn = sc.function(sc.arg("x", 4), outputs=sc.arg("out0", 4), name="block_outer")(lambda x: (inner(x) * x).scalar())
+  inner = sc.Function.from_trees(lambda x: x.sin().block(), (sc.arg("x", 4),), outputs=sc.arg("out0"), name="block_inner")
+  fn = sc.Function.from_trees(lambda x: (inner(x) * x).scalar(), (sc.arg("x", 4),), outputs=sc.arg("out0", 4), name="block_outer")
   prog = lower_function(fn)
   assert not any(pr.attrs.get("scalarized") for pr in prog.args)
   assert any(n.op == ProgramOp.CALL for n in walk_program(main_proc(prog)))
@@ -299,14 +304,12 @@ def test_block_callee_keeps_its_call_boundary() -> None:
 
 
 def test_reductions_keep_left_to_right_order_and_handle_empty_inputs() -> None:
-  @sc.function(
-    sc.group(sc.arg("x", 4), sc.arg("empty", 0)),
-    outputs=sc.group(sc.arg("out0", ()), sc.arg("out1", ()), sc.arg("out2", ()), sc.arg("out3", 0)),
-    name="reduce",
-  )
-  def fn(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function("reduce")
+  def fn(
+    inputs: sc.Tup[Annotated[sc.Vector4d, "x"], Annotated[sc.VectorXd, 0, "empty"]],
+  ) -> sc.Tup[Annotated[sc.Scalar64, "out0"], Annotated[sc.Scalar64, "out1"], Annotated[sc.Scalar64, "out2"], Annotated[sc.VectorXd, 0, "out3"]]:
     x, empty = inputs
-    return x.sum().scalar(), x @ sc.const(np.ones(4)), empty.sum(), empty
+    return sc.tup(x.sum().scalar(), x @ sc.const(np.ones(4)), empty.sum(), empty)
 
   _assert_scalar(main_proc(lower_function(fn)))
   data = np.array([1e16, 1.0, -1e16, 1.0])
@@ -316,9 +319,13 @@ def test_reductions_keep_left_to_right_order_and_handle_empty_inputs() -> None:
 
 
 def test_small_nested_maps_expand_inside_a_stage() -> None:
-  inner = sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("out0"), sc.arg("out1")), name="small_map_inner")(lambda x: (x * x, x.sum()))
-  stage = sc.function(sc.arg("z", 8), outputs=sc.arg("out0"), name="small_map_stage")(lambda z: _mapped_call(inner, 3, [(z, 1, 2)], output=1))
-  outer = sc.function(sc.arg("z", 8), outputs=sc.arg("out0"), name="small_map_outer")(lambda x: stage(x))
+  inner = sc.Function.from_trees(
+    lambda x: (x * x, x.sum()), (sc.arg("x", 2),), outputs=sc.group(sc.arg("out0"), sc.arg("out1")), name="small_map_inner"
+  )
+  stage = sc.Function.from_trees(
+    lambda z: _mapped_call(inner, 3, [(z, 1, 2)], output=1), (sc.arg("z", 8),), outputs=sc.arg("out0"), name="small_map_stage"
+  )
+  outer = sc.Function.from_trees(lambda x: stage(x), (sc.arg("z", 8),), outputs=sc.arg("out0"), name="small_map_outer")
   proc = next(pr for pr in lower_function(outer).args if pr.attrs["name"] == stage.name)
   _assert_scalar(proc)
   data = np.arange(8, dtype=float) / 3
@@ -326,20 +333,22 @@ def test_small_nested_maps_expand_inside_a_stage() -> None:
 
 
 def test_forward_over_reverse_folds_constant_seeds_and_matches_analytic_hessian() -> None:
-  link = sc.function(sc.arg("dist", 3), outputs=sc.arg("out0"), name="spring_link")(lambda dist: (1 - 0.3 / sc.norm_2(dist)) * dist)
+  link = sc.Function.from_trees(lambda dist: (1 - 0.3 / sc.norm_2(dist)) * dist, (sc.arg("dist", 3),), outputs=sc.arg("out0"), name="spring_link")
 
   def grad(x: sc.Expr, lam: sc.Expr) -> sc.Expr:
     accel = link(x[3:] - x[:3])
     residual = sc.concat([x[:3] + 0.1 * accel, x[3:] - 0.1 * accel])
     return sc.vjp((residual,), (x,), (lam,))[0]
 
-  @sc.function(sc.group(sc.arg("x", 6), sc.arg("lam", 6), sc.arg("seeds", (6, 6))), outputs=sc.arg("out0", (6, 6)), name="spring_symbolic")
-  def symbolic(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("spring_symbolic")
+  def symbolic(
+    inputs: sc.Tup[Annotated[sc.VectorXd, 6, "x"], Annotated[sc.VectorXd, 6, "lam"], Annotated[sc.MatrixXd, (6, 6), "seeds"]],
+  ) -> Annotated[sc.MatrixXd, (6, 6), "out0"]:
     x, lam, seeds = inputs
     return sc.jvp_many(grad(x, lam), x, seeds).scalar()
 
-  @sc.function(sc.group(sc.arg("x", 6), sc.arg("lam", 6)), outputs=sc.arg("out0", (6, 6)), name="spring_baked")
-  def baked(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("spring_baked")
+  def baked(inputs: sc.Tup[Annotated[sc.VectorXd, 6, "x"], Annotated[sc.VectorXd, 6, "lam"]]) -> Annotated[sc.MatrixXd, (6, 6), "out0"]:
     x, lam = inputs
     return sc.jvp_many(grad(x, lam), x, sc.const(np.eye(6))).scalar()
 
@@ -362,7 +371,9 @@ def test_forward_over_reverse_folds_constant_seeds_and_matches_analytic_hessian(
 
 @pytest.mark.parametrize("left,right", [((3,), (3,)), ((5, 3), (3,)), ((3,), (3, 5)), ((5, 3), (3, 4))])
 def test_scalar_matmul_matches_numpy(left: tuple[int, ...], right: tuple[int, ...]) -> None:
-  fn = sc.function(sc.group(sc.arg("x", left), sc.arg("y", right)), outputs=sc.arg("out0"), name="scalar_mm")(lambda xy: (xy[0] @ xy[1]).scalar())
+  fn = sc.Function.from_trees(
+    lambda xy: (xy[0] @ xy[1]).scalar(), (sc.group(sc.arg("x", left), sc.arg("y", right)),), outputs=sc.arg("out0"), name="scalar_mm"
+  )
   _assert_scalar(main_proc(lower_function(fn)))
   rng = np.random.default_rng(8)
   xv, yv = rng.normal(size=left), rng.normal(size=right)
@@ -372,7 +383,7 @@ def test_scalar_matmul_matches_numpy(left: tuple[int, ...], right: tuple[int, ..
 
 
 def test_deep_scalar_reduction_has_bounded_expression_trees() -> None:
-  fn = sc.function(sc.arg("x", 1500), outputs=sc.arg("out0"), name="deep_reduce")(lambda x: x.sum().scalar())
+  fn = sc.Function.from_trees(lambda x: x.sum().scalar(), (sc.arg("x", 1500),), outputs=sc.arg("out0"), name="deep_reduce")
   proc = main_proc(lower_function(fn))
   _assert_scalar(proc)
   assert any(n.op == ProgramOp.ASSIGN for n in _body(proc))
@@ -396,7 +407,7 @@ def test_invalid_constant_math_remains_a_runtime_operation(op: ProgramOp, values
 
 
 def test_symbolic_zero_identities_and_known_invalid_constants_have_distinct_semantics() -> None:
-  fn = sc.function(sc.arg("x", 4), outputs=sc.arg("out0"), name="symbolic_zero")(lambda x: ((x * 0) + (0 / x)).scalar())
+  fn = sc.Function.from_trees(lambda x: ((x * 0) + (0 / x)).scalar(), (sc.arg("x", 4),), outputs=sc.arg("out0"), name="symbolic_zero")
   values = np.array([np.nan, np.inf, -np.inf, 0.0])
   np.testing.assert_array_equal(fn(values), np.zeros(4))
   zero_div_zero = _fold(ProgramOp.DIV, (p.const_float(0), p.const_float(0)), dtypes.float64)
@@ -406,7 +417,9 @@ def test_symbolic_zero_identities_and_known_invalid_constants_have_distinct_sema
 
 
 def test_unfolded_constant_division_uses_floating_point_in_c() -> None:
-  fn = sc.function(sc.arg("x", 1), outputs=sc.arg("out0"), name="invalid_division")(lambda x: (sc.const([0.0, 1.0]) / sc.const([0.0, 0.0])).scalar())
+  fn = sc.Function.from_trees(
+    lambda x: (sc.const([0.0, 1.0]) / sc.const([0.0, 0.0])).scalar(), (sc.arg("x", 1),), outputs=sc.arg("out0"), name="invalid_division"
+  )
   source = render_c_source(fn, vector_width=1)
   assert "(0.0 / 0.0)" not in source and "(1.0 / 0.0)" in source
   result = fn(np.ones(1))
@@ -416,7 +429,7 @@ def test_unfolded_constant_division_uses_floating_point_in_c() -> None:
 
 def test_mixed_constant_math_folds_per_element() -> None:
   y = sc.const([0.0, 1.0, 4.0]).sqrt() + sc.const([2.0, 3.0, 4.0]) ** sc.const([0.0, 1.0, 2.0])
-  fn = sc.function(sc.arg("x", 3), outputs=sc.arg("out0"), name="constant_math")(lambda x: (x + y).scalar())
+  fn = sc.Function.from_trees(lambda x: (x + y).scalar(), (sc.arg("x", 3),), outputs=sc.arg("out0"), name="constant_math")
   proc = main_proc(lower_function(fn))
   assert not any(n.op in {ProgramOp.SQRT, ProgramOp.POW} for n in walk_program(proc))
   np.testing.assert_array_equal(fn(np.array([2.0, 3.0, 4.0])), [3, 7, 22])

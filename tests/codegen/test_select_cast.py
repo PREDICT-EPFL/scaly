@@ -8,6 +8,7 @@ the builders raise. Derivatives are in ``tests/ad/test_select_derivatives.py``.
 
 from __future__ import annotations
 
+from typing import Annotated
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -53,25 +54,25 @@ def _grid_outputs(variant: str) -> np.ndarray:
     # Each value below comes from NumPy folding in Python, not from C.
     assert all(simplify(o).op == sc.ExprOp.CONST for o in outs)
 
-    @sc.function(sc.arg("z", 1), outputs=sc.arg("y"), name="sc_grid_folded")
-    def folded(z: sc.Expr) -> sc.Expr:
+    @sc.function("sc_grid_folded")
+    def folded(z: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
       return sc.stack(outs)
 
     return np.asarray(folded(np.zeros(1)))
   if variant == "vmap":
 
-    @sc.function(sc.arg("p", 2), outputs=sc.arg("y"), name="sc_grid_vmap_body")
-    def body(p: sc.Expr) -> sc.Expr:
+    @sc.function("sc_grid_vmap_body")
+    def body(p: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
       return sc.stack([_float(GRID_OPS[n][0](p[0], p[1])) for n in names])
 
-    @sc.function(sc.arg("z", (N, 2)), outputs=sc.arg("y"), name="sc_grid_vmap")
-    def mapped(z: sc.Expr) -> sc.Expr:
+    @sc.function("sc_grid_vmap")
+    def mapped(z: Annotated[sc.MatrixXd, (N, 2)]) -> Annotated[sc.AnyTensor, "y"]:
       return sc.vmap(body, N)(z)
 
     return np.asarray(mapped(np.stack([GRID_X, GRID_Y], axis=1))).reshape(N, len(names)).T
 
-  @sc.function(sc.arg("x", N), sc.arg("y", N), outputs=sc.arg("out"), name=f"sc_grid_{variant}")
-  def grid(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+  @sc.function(f"sc_grid_{variant}")
+  def grid(x: Annotated[sc.VectorXd, N], y: Annotated[sc.VectorXd, N, "y"]) -> Annotated[sc.AnyTensor, "out"]:
     return getattr(sc.stack([_float(GRID_OPS[n][0](x, y)) for n in names]), variant)()
 
   return np.asarray(grid(GRID_X, GRID_Y))
@@ -116,16 +117,28 @@ def test_integer_floordiv_and_mod_follow_numpy_floor_semantics(dtype: str, varia
   if variant == "folded":
     outs = build(sc.const(x), sc.const(y))
 
-    @sc.function(sc.arg("z", 1), outputs=sc.group(*(sc.arg(f"o{k}") for k in range(5))), name=f"sc_int_folded_{dtype}")
-    def folded(z: sc.Expr) -> tuple[sc.Expr, ...]:
+    def folded_body(z: sc.Expr) -> tuple[sc.Expr, ...]:
       return outs
+
+    folded = sc.Function.from_trees(
+      folded_body, (sc.arg("z", 1),), outputs=sc.group(*(sc.arg(f"o{k}") for k in range(5))), name=f"sc_int_folded_{dtype}"
+    )
 
     got = folded(np.zeros(1))
   else:
 
-    @sc.function(sc.arg("x", x.size), sc.arg("y", y.size), outputs=sc.group(*(sc.arg(f"o{k}") for k in range(5))), name=f"sc_int_{variant}_{dtype}")
-    def runtime(a: sc.Expr, b: sc.Expr) -> tuple[sc.Expr, ...]:
+    def runtime_body(a: sc.Expr, b: sc.Expr) -> tuple[sc.Expr, ...]:
       return tuple(getattr(e, variant)() for e in build(a, b))
+
+    runtime = sc.Function.from_trees(
+      runtime_body,
+      (
+        sc.arg("x", x.size),
+        sc.arg("y", y.size),
+      ),
+      outputs=sc.group(*(sc.arg(f"o{k}") for k in range(5))),
+      name=f"sc_int_{variant}_{dtype}",
+    )
 
     got = runtime(x, y)
   for k, (g, e) in enumerate(zip(got, expected, strict=True)):
@@ -146,8 +159,8 @@ def test_unsafe_constant_integer_casts_reach_c(dtype: str, bits: int) -> None:
   for value in unsafe:
     expr = sc.cast(sc.const(value), dtype)
 
-    @sc.function(name="unsafe_constant_cast")
-    def casts() -> sc.Expr:
+    @sc.function("unsafe_constant_cast")
+    def casts():
       return expr
 
     source = render_c_source(casts)
@@ -174,8 +187,7 @@ def test_uint8_casts_are_rejected_before_lowering() -> None:
 
 @pytest.mark.parametrize("variant", ["block", "scalar"])
 def test_int_casts_truncate_toward_zero_and_int64_arithmetic_stays_exact(variant: str) -> None:
-  @sc.function(sc.arg("z", CAST_CASES.size), outputs=sc.group(*(sc.arg(f"o{k}") for k in range(8))), name=f"sc_int_casts_{variant}")
-  def casts(x: sc.Expr) -> tuple[sc.Expr, ...]:
+  def casts_body(x: sc.Expr) -> tuple[sc.Expr, ...]:
     i = sc.cast(x, "int64")
     clamped = sc.cast(sc.maximum(sc.minimum(x, 1e9), -1e9), "int32")
     outs = [
@@ -189,6 +201,10 @@ def test_int_casts_truncate_toward_zero_and_int64_arithmetic_stays_exact(variant
       sc.cast(sc.cast(clamped, "int64"), "float64"),
     ]
     return tuple(getattr(o, variant)() for o in outs)
+
+  casts = sc.Function.from_trees(
+    casts_body, (sc.arg("z", CAST_CASES.size),), outputs=sc.group(*(sc.arg(f"o{k}") for k in range(8))), name=f"sc_int_casts_{variant}"
+  )
 
   got = [np.asarray(g) for g in casts(CAST_CASES)]
   i_ref = CAST_CASES.astype(np.int64)
@@ -210,10 +226,12 @@ def test_int_casts_truncate_toward_zero_and_int64_arithmetic_stays_exact(variant
 def test_casts_to_and_from_bool_and_their_structure() -> None:
   values = np.array([np.nan, -np.nan, -0.0, 0.0, 5e-324, -np.inf, 1e-310, 2.0])
 
-  @sc.function(sc.arg("x", values.size), outputs=sc.group(sc.arg("a"), sc.arg("b"), sc.arg("c")), name="sc_bool_casts")
-  def casts(x: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function("sc_bool_casts")
+  def casts(
+    x: Annotated[sc.VectorXd, values.size],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"], Annotated[sc.AnyTensor, "c"]]:
     truth = sc.cast(x, "bool")
-    return sc.cast(truth, "float64"), sc.cast(sc.cast(truth, "int64"), "float64"), sc.cast(~x.cast("bool"), "float64")
+    return sc.tup(sc.cast(truth, "float64"), sc.cast(sc.cast(truth, "int64"), "float64"), sc.cast(~x.cast("bool"), "float64"))
 
   truthy = values.astype(bool)
   got = [np.asarray(g) for g in casts(values)]
@@ -243,11 +261,15 @@ def test_broadcasting_shapes_and_values() -> None:
   for build, _, shape in cases:
     assert build(*symbols).shape == shape
 
-  @sc.function(
-    sc.group(*(sc.arg(n, s) for n, s in zip("cuxsw", shapes, strict=True))), outputs=sc.group(*(sc.arg(f"o{k}") for k in range(len(cases))))
-  )
-  def broadcast(args: tuple[sc.Expr, ...]) -> tuple[sc.Expr, ...]:
+  def broadcast_body(args: tuple[sc.Expr, ...]) -> tuple[sc.Expr, ...]:
     return tuple(build(*args) for build, _, _ in cases)
+
+  broadcast = sc.Function.from_trees(
+    broadcast_body,
+    (sc.group(*(sc.arg(n, s) for n, s in zip("cuxsw", shapes, strict=True))),),
+    outputs=sc.group(*(sc.arg(f"o{k}") for k in range(len(cases)))),
+    name="broadcast",
+  )
 
   for k, (g, (_, reference, shape)) in enumerate(zip(map(np.asarray, broadcast(values)), cases, strict=True)):
     with np.errstate(invalid="ignore"):
@@ -260,8 +282,8 @@ def test_broadcasting_shapes_and_values() -> None:
 def test_nonfinite_operations_refuse_fast_math(tmp_path: Path, operation: str) -> None:
   """``isfinite`` needs infinities and NaN, so a build that assumes neither stops at an ``#error``."""
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="sc_fast_math")
-  def finite(x: sc.Expr) -> sc.Expr:
+  @sc.function("sc_fast_math")
+  def finite(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return {
       "isfinite": lambda: sc.where(sc.isfinite(x), x, 0.0),
       "maximum": lambda: sc.maximum(x, 0.0),
@@ -269,8 +291,8 @@ def test_nonfinite_operations_refuse_fast_math(tmp_path: Path, operation: str) -
       "max": lambda: sc.max(x),
     }[operation]()
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="sc_no_isfinite")
-  def plain(x: sc.Expr) -> sc.Expr:
+  @sc.function("sc_no_isfinite")
+  def plain(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.where(x > 0.0, x, 0.0)
 
   for fn, refused in ((finite, True), (plain, False)):
@@ -320,12 +342,12 @@ def test_double_equals_stays_identity() -> None:
 def test_int64_selects_and_bool_constants_keep_their_width(variant: str) -> None:
   """C reads ``50000`` as an ``int``: a product of two selects between such literals must still be int64."""
 
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("p"), sc.arg("b")), name=f"sc_int_width_{variant}")
-  def width(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function(f"sc_int_width_{variant}")
+  def width(x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "p"], Annotated[sc.AnyTensor, "b"]]:
     a = sc.where(x > 0.0, np.int64(50000), np.int64(60000))
     b = sc.where(x > 1.0, np.int64(50000), np.int64(60000))
     truth = (x > 0.0) & np.bool_(True) | sc.where(x > 1.0, np.bool_(True), np.bool_(False))
-    return getattr(sc.cast(a * b, "float64"), variant)(), getattr(sc.cast(truth, "float64"), variant)()
+    return sc.tup(getattr(sc.cast(a * b, "float64"), variant)(), getattr(sc.cast(truth, "float64"), variant)())
 
   product, truth = width(np.array([-1.0, 0.5, 2.0]))
   np.testing.assert_array_equal(product, [3.6e9, 3.0e9, 2.5e9])

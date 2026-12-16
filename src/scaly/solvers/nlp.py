@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..function.annotated import Dual
 from ..function.model import Function
+from ..function.tree import Tree
 from ..function.tree import group, arg
 from ..ir.expr import Expr
 from ..ir.types import TensorType
@@ -16,16 +18,14 @@ from ._stage import stage_oracles
 
 
 def build_nlp[SV, NV, SP, NP](
-  problem: Problem[SV, NV, SP, NP],
+  problem: Problem[Dual[SV, NV], Dual[SP, NP]],
   backend: NlpSolverBackend,
   *,
   name: str,
   options: dict[str, str | int | float] | None,
 ) -> Function[
-  tuple[SV, SV, Expr, Expr, SP],
-  tuple[NV, NV, np.ndarray, np.ndarray, NP],
-  tuple[SV, SV, Expr, Expr],
-  tuple[NV, NV, np.ndarray, np.ndarray],
+  Tree[tuple[SV, SV, Expr, Expr, SP], tuple[NV, NV, np.ndarray, np.ndarray, NP]],
+  Tree[tuple[SV, SV, Expr, Expr], tuple[NV, NV, np.ndarray, np.ndarray]],
 ]:
   """Build a typed plain Function around an NLP plugin descriptor."""
   compile_options, resolved_options = backend.prepare_options(options or {})

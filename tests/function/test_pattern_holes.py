@@ -24,10 +24,11 @@ def test_pattern_instances_reuse_symbolic_numerical_and_explicit_bindings() -> N
   traces = []
   leaf = sc.arg("x", SHAPE, pattern=..., layout="csr")
 
-  @sc.function(leaf, outputs=leaf.relabel("out_"))
-  def negate(x: sc.Expr) -> sc.Expr:
+  def negate_body(x: sc.Expr) -> sc.Expr:
     traces.append(x.type.pattern)
     return -x
+
+  negate = sc.Function.from_trees(negate_body, (leaf,), outputs=leaf.relabel("out_"), name="negate")
 
   assert leaf.has_holes and leaf.shapes == (SHAPE,) and not negate.instances
   instances = []
@@ -54,7 +55,7 @@ def test_pattern_instances_reuse_symbolic_numerical_and_explicit_bindings() -> N
 
 @pytest.mark.parametrize("format_", ["coo", "csc"])
 def test_scipy_binding_canonicalizes_a_copy_and_recomputes_mutable_patterns(format_: Literal["coo", "csr", "csc"]) -> None:
-  identity: Any = sc.function(sc.arg("x", SHAPE, pattern=...))(lambda x: x)
+  identity: Any = sc.Function.from_trees(lambda x: x, (sc.arg("x", SHAPE, pattern=...),))
   source = sparse.coo_array(([2.0, 3.0, -2.0, 0.0], ([2, 0, 2, 1], [0, 3, 0, 1])), shape=SHAPE).asformat(format_)
   before = source.copy()
   result = identity(source)
@@ -79,7 +80,7 @@ def test_scipy_binding_canonicalizes_a_copy_and_recomputes_mutable_patterns(form
 
 def test_unbound_pattern_errors_and_dense_binding() -> None:
   leaf = sc.arg("x", SHAPE, pattern=...)
-  identity: Any = sc.function(leaf)(lambda x: x)
+  identity: Any = sc.Function.from_trees(lambda x: x, (leaf,))
   for operation in (identity.instantiate, identity.compile, leaf.symbols):
     with pytest.raises(TypeError, match="pattern|holes"):
       operation()
@@ -98,12 +99,20 @@ def test_unbound_pattern_errors_and_dense_binding() -> None:
 
 
 def test_two_bound_patterns_generate_distinct_procedures_and_match_numpy() -> None:
-  negate = sc.function(sc.arg("x", SHAPE, pattern=...), name="pattern_negate")(lambda x: -x)
+  negate = sc.Function.from_trees(lambda x: -x, (sc.arg("x", SHAPE, pattern=...),), name="pattern_negate")
   left, right = (sc.arg(name, sc.TensorType(SHAPE, pattern=pattern)) for name, pattern in zip(("a", "b"), PATTERNS[:2], strict=True))
 
-  @sc.function(left, right)
-  def host(a: sc.Expr, b: sc.Expr) -> sc.Expr:
+  def host_body(a: sc.Expr, b: sc.Expr) -> sc.Expr:
     return negate(a).to_dense() + negate(b).to_dense()
+
+  host = sc.Function.from_trees(
+    host_body,
+    (
+      left,
+      right,
+    ),
+    name="host",
+  )
 
   a, b = (sparse.coo_array((np.arange(pattern.nnz, dtype=float), (pattern.rows, pattern.cols)), shape=SHAPE) for pattern in PATTERNS[:2])
   evaluate: Any = host
@@ -115,7 +124,7 @@ def test_two_bound_patterns_generate_distinct_procedures_and_match_numpy() -> No
 
 def test_concrete_values_path_does_not_canonicalize_or_copy(monkeypatch: pytest.MonkeyPatch) -> None:
   leaf = sc.arg("x", sc.TensorType(SHAPE, pattern=PATTERNS[0]))
-  identity: Any = sc.function(leaf)(lambda x: x)
+  identity: Any = sc.Function.from_trees(lambda x: x, (leaf,))
   instance = identity.instantiate()
   values = np.arange(PATTERNS[0].nnz, dtype=float)
   assert leaf.flatten_numerical(values, "values")[0] is values
@@ -129,7 +138,7 @@ def test_concrete_values_path_does_not_canonicalize_or_copy(monkeypatch: pytest.
 
 
 def test_hole_binding_canonicalizes_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
-  identity: Any = sc.function(sc.arg("x", SHAPE, pattern=...))(lambda x: x)
+  identity: Any = sc.Function.from_trees(lambda x: x, (sc.arg("x", SHAPE, pattern=...),))
   source = sparse.coo_array(([1.0], ([0], [1])), shape=SHAPE)
   original = SparseLayout.numerical_values
 
@@ -143,7 +152,7 @@ def test_hole_binding_canonicalizes_only_once(monkeypatch: pytest.MonkeyPatch) -
 
 def test_lifted_holes_keep_seed_factory_and_mapped_layouts() -> None:
   leaf = sc.arg("x", SHAPE, pattern=..., layout="csr")
-  source: Any = sc.function(leaf, outputs=leaf.relabel("out_"))(lambda x: x.sin())
+  source: Any = sc.Function.from_trees(lambda x: x.sin(), (leaf,), outputs=leaf.relabel("out_"))
   forward: Any = sc.forward(source, name="pattern_fwd")
   adjoint: Any = sc.adjoint(source, name="pattern_adj")
   factory: Any = source.factory("pattern_factory", ["x"], ["out_x"])
@@ -175,7 +184,7 @@ def test_lifted_holes_keep_seed_factory_and_mapped_layouts() -> None:
 def test_nested_shape_and_pattern_holes_and_declared_metadata() -> None:
   leaf = sc.arg("x", pattern=..., layout="csr")
   grouped = sc.group(leaf, sc.group(sc.arg("scale", ())))
-  function: Any = sc.function(grouped)(lambda args: args[0] * args[1][0])
+  function: Any = sc.Function.from_trees(lambda args: args[0] * args[1][0], (grouped,))
   source = sparse.eye_array(3, format="csr")
   np.testing.assert_array_equal(function((source, (np.array(2.0),))).toarray(), source.toarray() * 2)
   instance = next(iter(function.instances.values()))
@@ -186,7 +195,7 @@ def test_nested_shape_and_pattern_holes_and_declared_metadata() -> None:
   with pytest.raises(ValueError, match="structure"):
     function((source, np.array(2.0)))
   typed = sc.arg("x", sc.TensorType(SHAPE, diff=False), pattern=...)
-  identity: Any = sc.function(typed)(lambda x: x)
+  identity: Any = sc.Function.from_trees(lambda x: x, (typed,))
   concrete = identity.instantiate((sc.TensorType(SHAPE, diff=False, pattern=PATTERNS[0]),))
   assert not concrete.inputs[0].type.diff
   for wrong in (sc.TensorType(SHAPE, pattern=PATTERNS[0]), sc.TensorType(SHAPE, sc.dtypes.float32, False, PATTERNS[0])):
@@ -195,7 +204,7 @@ def test_nested_shape_and_pattern_holes_and_declared_metadata() -> None:
 
 
 def test_batched_hole_requires_the_same_local_pattern() -> None:
-  identity: Any = sc.function(sc.arg("x", (2, *SHAPE), pattern=...))(lambda x: x)
+  identity: Any = sc.Function.from_trees(lambda x: x, (sc.arg("x", (2, *SHAPE), pattern=...),))
   pattern = PATTERNS[0]
   source = sparse.coo_array(
     (np.arange(2 * pattern.nnz, dtype=float), (np.repeat([0, 1], pattern.nnz), np.tile(pattern.rows, 2), np.tile(pattern.cols, 2))),
@@ -211,7 +220,7 @@ def test_pattern_name_collision_raises_instead_of_aliasing() -> None:
   first, other = PATTERNS[:2]
   second = CanonicalPattern(SHAPE, other.rows, other.cols)
   original = second.digest
-  identity: Any = sc.function(sc.arg("x", SHAPE, pattern=...))(lambda x: x)
+  identity: Any = sc.Function.from_trees(lambda x: x, (sc.arg("x", SHAPE, pattern=...),))
   try:
     object.__setattr__(second, "digest", first.digest)
     identity.instantiate((sc.TensorType(SHAPE, pattern=first),))
@@ -223,9 +232,8 @@ def test_pattern_name_collision_raises_instead_of_aliasing() -> None:
 
 @pytest.mark.parametrize("outputs,grouped", [(None, False), (sc.arg("y"), False), (sc.group(sc.arg("y")), True)])
 def test_inferred_sparse_output_multipliers_bind_the_whole_type(outputs, grouped: bool) -> None:
-  options = {} if outputs is None else {"outputs": outputs}
-  source: Any = sc.function(sc.arg("x", SHAPE, pattern=..., layout="csr"), name="inferred_sparse", **options)(
-    lambda x: (x.sin(),) if grouped else x.sin()
+  source: Any = sc.Function.from_trees(
+    lambda x: (x.sin(),) if grouped else x.sin(), (sc.arg("x", SHAPE, pattern=..., layout="csr"),), outputs=outputs, name="inferred_sparse"
   )
   output = "inferred_sparse" if outputs is None else "y"
   adjoint: Any = sc.adjoint(source)
@@ -246,7 +254,7 @@ def test_inferred_sparse_output_multipliers_bind_the_whole_type(outputs, grouped
 
 @pytest.mark.parametrize("shape", [(2,), (2, 3, 4)])
 def test_dense_shape_and_pattern_holes_map_like_shape_holes(shape) -> None:
-  source: Any = sc.function(sc.arg("x", pattern=...))(lambda x: x * 2)
+  source: Any = sc.Function.from_trees(lambda x: x * 2, (sc.arg("x", pattern=...),))
   mapped: Any = sc.vmap(source, 2)
   values = np.arange(np.prod(shape), dtype=float).reshape(shape)
   np.testing.assert_array_equal(mapped(values), values * 2)
@@ -257,7 +265,7 @@ def test_dense_shape_and_pattern_holes_map_like_shape_holes(shape) -> None:
 
 @pytest.mark.parametrize("counts", [(1, 3), (1, 2)])
 def test_unequal_batch_pattern_sizes_report_the_shared_pattern_error(counts) -> None:
-  identity: Any = sc.function(sc.arg("x", (2, *SHAPE), pattern=...))(lambda x: x)
+  identity: Any = sc.Function.from_trees(lambda x: x, (sc.arg("x", (2, *SHAPE), pattern=...),))
   nnz = sum(counts)
   source = sparse.coo_array((np.ones(nnz), (np.repeat([0, 1], counts), np.zeros(nnz, dtype=int), np.r_[0, np.arange(counts[1])])), shape=(2, *SHAPE))
   with pytest.raises(ValueError, match="share one stored pattern"):
@@ -266,7 +274,11 @@ def test_unequal_batch_pattern_sizes_report_the_shared_pattern_error(counts) -> 
 
 @pytest.mark.parametrize("derived", [False, True])
 def test_bare_and_inferred_output_derivatives_map_sparse_arguments(derived: bool) -> None:
-  source: Any = sc.adjoint(sc.function(sc.arg("x", SHAPE, pattern=..., layout="csr"))(lambda x: x.sin())) if derived else sc.function()(lambda x: -x)
+  source: Any = (
+    sc.adjoint(sc.Function.from_trees(lambda x: x.sin(), (sc.arg("x", SHAPE, pattern=..., layout="csr"),)))
+    if derived
+    else sc.function()(lambda x: -x)
+  )
   mapped: Any = sc.vmap(source, 2)
   for pattern in PATTERNS[:2]:
     x = sparse.coo_array((np.arange(pattern.nnz, dtype=float) / 10, (pattern.rows, pattern.cols)), shape=SHAPE)
@@ -281,7 +293,7 @@ def test_bare_and_inferred_output_derivatives_map_sparse_arguments(derived: bool
 
 
 def test_dense_unbound_pattern_maps_require_a_leading_axis_or_broadcast() -> None:
-  source: Any = sc.function(sc.arg("x", pattern=...))(lambda x: x * 2)
+  source: Any = sc.Function.from_trees(lambda x: x * 2, (sc.arg("x", pattern=...),))
   mapped: Any = sc.vmap(source, 2)
   values = np.arange(12, dtype=float).reshape((3, 4))
   with pytest.raises(ValueError, match="cannot map shape"):
@@ -292,7 +304,7 @@ def test_dense_unbound_pattern_maps_require_a_leading_axis_or_broadcast() -> Non
 
 
 def test_inferred_derivatives_keep_declared_differentiability() -> None:
-  source: Any = sc.function(sc.arg("x", sc.TensorType(SHAPE, diff=False), pattern=...))(lambda x: x.sin())
+  source: Any = sc.Function.from_trees(lambda x: x.sin(), (sc.arg("x", sc.TensorType(SHAPE, diff=False), pattern=...),))
   adjoint: Any = sc.adjoint(source)
   mapped: Any = sc.vmap(adjoint, 2)
   pattern = PATTERNS[0]

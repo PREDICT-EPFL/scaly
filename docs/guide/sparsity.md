@@ -15,11 +15,13 @@ array whose values follow a declared [layout](sparse_matrices.md#layouts).
 Consider a function from a four-element vector to a three-element vector:
 
 ```python
+from typing import Annotated
+
 import numpy as np
 import scaly as sc
 
-@sc.function(sc.arg("x", 4), outputs=sc.arg("y"))
-def model(x: sc.Expr) -> sc.Expr:
+@sc.function
+def model(x: sc.Vector4d) -> Annotated[sc.DenseTensor, "y"]:
     return sc.stack([x[0] * x[1], x[2], x[3] * x[3]])
 
 sparse_jac = sc.sparse_jacobian(model, "y", "x")
@@ -106,8 +108,8 @@ evaluation. The query traces that binding if needed, but does not compile or
 evaluate it. Symbolic arguments also work:
 
 ```python
-@sc.function(sc.arg("x"), outputs=sc.arg("y"))
-def squares(x: sc.Expr) -> sc.Expr:
+@sc.function
+def squares(x: sc.Expr[np.ndarray]) -> Annotated[sc.DenseTensor, "y"]:
     return x * x
 
 jac = sc.sparse_jacobian(squares)
@@ -157,8 +159,8 @@ Hessians are symmetric. If a solver needs only one triangle, request that
 triangle when constructing the derivative:
 
 ```python
-@sc.function(sc.arg("x", 4), outputs=sc.arg("cost"))
-def cost(x: sc.Expr) -> sc.Expr:
+@sc.function
+def cost(x: sc.Vector4d) -> sc.DenseTensor:
     return sc.sumsqr(x) + x[0] * x[1]
 
 sparse_hess = sc.sparse_hessian(cost, "cost", "x", triangle="lower")
@@ -202,12 +204,12 @@ J_f(z_0)&0&\cdots&0\\
 ```python
 N = 4
 
-@sc.function(sc.arg("z", 2), outputs=sc.arg("residual"))
-def stage(z: sc.Expr) -> sc.Expr:
+@sc.function
+def stage(z: sc.Vector2d) -> Annotated[sc.DenseTensor, "residual"]:
     return sc.stack([z[0].sin() * z[1], z[0] + z[1] ** 2])
 
-@sc.function(sc.arg("zs", 2 * N), outputs=sc.arg("residuals"))
-def stages(zs: sc.Expr) -> sc.Expr:
+@sc.function
+def stages(zs: Annotated[sc.VectorXd, 2 * N]) -> Annotated[sc.DenseTensor, "residuals"]:
     return sc.vmap(stage, N)(zs.reshape((N, 2))).ravel()
 
 stage_jac = sc.sparse_jacobian(stages, "residuals", "zs")
@@ -259,16 +261,25 @@ dense matrix expression:
 def chain(x: sc.Expr) -> sc.Expr:
     return x[:-1].sin() * x[1:]
 
-@sc.function(sc.arg("x", 6), sc.arg("v", 6), outputs=sc.arg("jv"))
-def via_matrix(x: sc.Expr, v: sc.Expr) -> sc.Expr:
+@sc.function
+def via_matrix(
+    x: Annotated[sc.VectorXd, 6],
+    v: Annotated[sc.VectorXd, 6],
+) -> Annotated[sc.DenseTensor, "jv"]:
     return sc.to_dense(sc.sparse_jacobian(chain(x), x)) @ v
 
-@sc.function(sc.arg("x", 6), sc.arg("v", 6), outputs=sc.arg("jv"))
-def via_sparse_matrix(x: sc.Expr, v: sc.Expr) -> sc.Expr:
+@sc.function
+def via_sparse_matrix(
+    x: Annotated[sc.VectorXd, 6],
+    v: Annotated[sc.VectorXd, 6],
+) -> Annotated[sc.DenseTensor, "jv"]:
     return sc.sparse_jacobian(chain(x), x) @ v
 
-@sc.function(sc.arg("x", 6), sc.arg("v", 6), outputs=sc.arg("jv"))
-def via_product(x: sc.Expr, v: sc.Expr) -> sc.Expr:
+@sc.function
+def via_product(
+    x: Annotated[sc.VectorXd, 6],
+    v: Annotated[sc.VectorXd, 6],
+) -> Annotated[sc.DenseTensor, "jv"]:
     return sc.jvp(chain(x), x, v)
 
 data = (np.linspace(0.1, 0.6, 6), np.arange(1.0, 7.0))

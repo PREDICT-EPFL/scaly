@@ -1,5 +1,6 @@
 """Dense boundary orders preserve logical values through JIT, calls, maps and derivatives."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 from scipy import sparse
@@ -11,8 +12,8 @@ from scaly.ir.layout import DenseLayout
 
 @pytest.mark.parametrize("shape", [(4,), (2, 3, 4)])
 def test_dense_layout_numerical_calls_and_shape_binding(shape):
-  @sc.function(sc.arg("x", layout="column-major"), outputs=sc.arg("y", layout="column-major"), name="dense_order")
-  def fun(x):
+  @sc.function("dense_order")
+  def fun(x: Annotated[sc.DenseTensor, sc.arg("x", layout="column-major")]) -> Annotated[sc.DenseTensor, sc.arg("y", layout="column-major")]:
     return x.sin()
 
   x = np.arange(np.prod(shape, dtype=int), dtype=float).reshape(shape) / 10
@@ -30,8 +31,8 @@ def test_dense_layout_numerical_calls_and_shape_binding(shape):
 
 
 def test_dense_layout_reshape_uses_logical_order():
-  @sc.function(sc.arg("x", (2, 3), layout="column-major"), name="dense_reshape")
-  def fun(x):
+  @sc.function("dense_reshape")
+  def fun(x: Annotated[sc.DenseTensor, sc.arg("x", (2, 3), layout="column-major")]):
     return x.reshape((6,))
 
   x = np.arange(6, dtype=float).reshape(2, 3)
@@ -39,16 +40,18 @@ def test_dense_layout_reshape_uses_logical_order():
 
 
 def test_dense_layout_calls_maps_and_derivatives():
-  @sc.function(sc.arg("x", (2, 3), layout="column-major"), outputs=sc.arg("y", layout="column-major"), name="dense_stage")
-  def stage(x):
+  @sc.function("dense_stage")
+  def stage(
+    x: Annotated[sc.DenseTensor, sc.arg("x", (2, 3), layout="column-major")],
+  ) -> Annotated[sc.DenseTensor, sc.arg("y", layout="column-major")]:
     return (x.sin() * np.array([[0, 1, 0], [2, 0, 3]], dtype=float)).block()
 
-  @sc.function(sc.arg("x", (2, 3)), name="dense_caller")
-  def caller(x):
+  @sc.function("dense_caller")
+  def caller(x: Annotated[sc.MatrixXd, (2, 3)]):
     return stage(x) + x
 
-  @sc.function(sc.arg("x", (2, 2, 3)), name="dense_map_caller")
-  def mapped_caller(x):
+  @sc.function("dense_map_caller")
+  def mapped_caller(x: Annotated[sc.DenseTensor, sc.TensorType((2, 2, 3))]):
     return sc.vmap(stage, 2)(x)
 
   x = np.arange(6, dtype=float).reshape((2, 3)) / 10
@@ -63,16 +66,16 @@ def test_dense_layout_calls_maps_and_derivatives():
 
 
 def test_dense_layout_constant_output_support():
-  @sc.function(outputs=sc.arg("y", layout="column-major"), name="dense_constants")
-  def fun():
+  @sc.function("dense_constants")
+  def fun() -> Annotated[sc.DenseTensor, sc.arg("y", layout="column-major")]:
     return sc.const([[0.0, 2, 0], [3, 0, 4]])
 
   np.testing.assert_array_equal(fun(), [[0, 2, 0], [3, 0, 4]])
 
 
 def test_dense_column_major_maps_do_not_reorder_scalar_or_vector_batches():
-  @sc.function(sc.arg("x", layout="column-major"), outputs=sc.arg("y", layout="column-major"), name="dense_vector_map")
-  def fun(x):
+  @sc.function("dense_vector_map")
+  def fun(x: Annotated[sc.DenseTensor, sc.arg("x", layout="column-major")]) -> Annotated[sc.DenseTensor, sc.arg("y", layout="column-major")]:
     return x * 2.0
 
   x = np.arange(6, dtype=float).reshape((2, 3))
@@ -87,19 +90,16 @@ def test_dense_layout_row_major_default_and_invalid_orders():
   with pytest.raises(ValueError, match="sparse layout"):
     sc.arg("x", sc.TensorType((2, 3), pattern=pattern), layout="column-major")
 
-  fun = sc.function(sc.arg("x", (2, 3), layout="column-major"), name="dense_bad_shape")(lambda x: x)
+  fun = sc.Function.from_trees(lambda x: x, (sc.arg("x", (2, 3), layout="column-major"),), name="dense_bad_shape")
   with pytest.raises(ValueError, match="shape"):
     get_compiled(fun).run([np.arange(6, dtype=float)])
 
 
 def test_dense_layout_with_pattern_holes_in_factories_maps_and_adjoints():
-  @sc.function(
-    sc.arg("x", layout="column-major"),
-    sc.arg("s", (2, 3), pattern=..., layout="csc"),
-    outputs=sc.arg("y", layout="column-major"),
-    name="mixed_layout_holes",
-  )
-  def fun(x, s):
+  @sc.function("mixed_layout_holes")
+  def fun(
+    x: Annotated[sc.DenseTensor, sc.arg("x", layout="column-major")], s: Annotated[sc.AnyTensor, sc.arg("s", (2, 3), pattern=..., layout="csc")]
+  ) -> Annotated[sc.DenseTensor, sc.arg("y", layout="column-major")]:
     return (x + s.to_dense()).sin()
 
   x = np.arange(6, dtype=float).reshape(2, 3) / 10

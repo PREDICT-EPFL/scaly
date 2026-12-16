@@ -134,15 +134,14 @@ def build_solver(
     traced.setdefault("problem", objects.problem)
     return traced["state"].pack(values)
 
-  sc.function(raw.tree(), name=f"{name}_setup")(setup_body)
+  sc.Function.from_trees(setup_body, (raw.tree(),), None, f"{name}_setup")
   state, template = traced["state"], traced["problem"]
-  setup = sc.function(raw.tree(), outputs=state.tree(), name=f"{name}_setup")(setup_body)
+  setup = sc.Function.from_trees(setup_body, (raw.tree(),), state.tree(), f"{name}_setup")
 
   solution = Layout(SOLUTION_FIELDS, tuple(vector(size) for size in _solution_sizes(template)), "result_")
   info = Layout(INFO_FIELDS, tuple(sc.TensorType((), I32 if f in _INTEGER_INFO else F64) for f in INFO_FIELDS), "info_")
 
-  @sc.function(state.tree(), outputs=sc.group(sc.arg("status", sc.TensorType((), I32)), solution.tree(), info.tree()), name=f"{name}_solve")
-  def solve(state_tree: Any) -> Any:
+  def solve_body(state_tree: Any) -> Any:
     objects = _restore(backend, template, state.unpack(state_tree))
     result, solver_vars = Result(), SolverVars()
     result.resize(template.n, template.p, template.m, template.n_x_l, template.n_x_u)
@@ -153,8 +152,7 @@ def build_solver(
 
   updated = Layout(state.names, state.types, "updated_")
 
-  @sc.function(state.tree(), raw_update.tree(), outputs=sc.group(sc.arg("error", sc.TensorType((), I32)), updated.tree()), name=f"{name}_update")
-  def update(state_tree: Any, raw_tree: Any) -> Any:
+  def update_body(state_tree: Any, raw_tree: Any) -> Any:
     objects = _restore(backend, template, state.unpack(state_tree))
     given: dict[str, Any] = raw_update.unpack(raw_tree)
     given |= {key: value for key, value in idx.items() if key[:-4] in given}
@@ -162,6 +160,12 @@ def build_solver(
     error = sc.where(kept, const_int(int(sc.ScalySolveStatus.OK)), const_int(int(sc.ScalySolveStatus.ERROR)))
     return error, updated.pack(get_fields(objects, _state_fields(objects.problem, objects.kkt)))
 
+  solve = sc.Function.from_trees(
+    solve_body, (state.tree(),), sc.group(sc.arg("status", sc.TensorType((), I32)), solution.tree(), info.tree()), f"{name}_solve"
+  )
+  update = sc.Function.from_trees(
+    update_body, (state.tree(), raw_update.tree()), sc.group(sc.arg("error", sc.TensorType((), I32)), updated.tree()), f"{name}_update"
+  )
   return Solver(setup, solve, update, inputs, update_inputs, types)
 
 

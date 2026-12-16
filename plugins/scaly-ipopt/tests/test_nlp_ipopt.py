@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import os
 from pathlib import Path
 import subprocess
@@ -270,8 +271,8 @@ def test_nlp_two_sided_inequality_and_lagrangian_hessian() -> None:
 def test_nlp_mapped_constraints_exact_hessian_matches_unrolled(monkeypatch: pytest.MonkeyPatch) -> None:
   monkeypatch.setenv("SCALY_STRICT_JVP_MANY", "1")
 
-  @sc.function(sc.arg("piece_x", 2), outputs=sc.arg("h"), name="nlp_mapped_constraint_piece")
-  def piece(piece_x: sc.Expr) -> sc.Expr:
+  @sc.function("nlp_mapped_constraint_piece")
+  def piece(piece_x: sc.Vector2d) -> Annotated[sc.AnyTensor, "h"]:
     return sc.stack([piece_x[1] - piece_x[0] ** 2])
 
   target = np.array([0.5, 0.25, -0.7, 0.49])
@@ -303,10 +304,10 @@ def test_nlp_mapped_constraints_exact_hessian_matches_unrolled(monkeypatch: pyte
   assert mapped_nlp.stats() is not None and mapped_nlp.stats().n_eval_h > 0
 
   def hess_dense(mapped: bool, xv: np.ndarray, lam: np.ndarray) -> np.ndarray:
-    @sc.function(sc.arg("x", 4), outputs=sc.group(sc.arg("f"), sc.arg("g")), name=f"nlp_hess_base_{int(mapped)}")
-    def base(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    @sc.function(f"nlp_hess_base_{int(mapped)}")
+    def base(x: sc.Vector4d) -> sc.Tup[Annotated[sc.AnyTensor, "f"], Annotated[sc.AnyTensor, "g"]]:
       h_eq = sc.vmap(piece, 2)(x).ravel() if mapped else sc.concat([piece(x[2 * it : 2 * (it + 1)]) for it in range(2)])
-      return ((x - target) ** 2).sum(), h_eq
+      return sc.tup(((x - target) ** 2).sum(), h_eq)
 
     shf = sc.sparse_lagrangian_hessian(base, "x")
     return sparse.coo_array(shf(*(xv, (np.array(1.0), lam)))).toarray()
@@ -339,8 +340,8 @@ def test_nlp_rosenbrock_equality_constrained() -> None:
 def test_nested_nlp_in_scaly_function() -> None:
   """NLP solver embedded in a larger Function."""
 
-  @sc.function(sc.arg("target", (2,)), outputs=sc.arg("x_proj", 2), name="min_dist_to_unit_circle")
-  def proj(target: sc.Expr) -> sc.Expr:
+  @sc.function("min_dist_to_unit_circle")
+  def proj(target: sc.Vector2d) -> Annotated[sc.Vector2d, "x_proj"]:
     x = sc.sym("x_inner", 2)
     f = (x[0] - target[0]) ** 2 + (x[1] - target[1]) ** 2
     h_eq = sc.stack([x[0] ** 2 + x[1] ** 2 - 1.0], axis=0)

@@ -1,20 +1,24 @@
 """The mapped-derivatives example in float32, exporting values and a sparse Jacobian together."""
 
 from pathlib import Path
+from typing import Annotated
 
 import scaly as sc
 from scaly.codegen import write_module
 
+N = 4
+type Trajectory = Annotated[sc.VectorXf, 2 * N]
 
-@sc.function(sc.arg("z", sc.TensorType((2,), dtype=sc.dtypes.float32)), outputs=sc.arg("residual"))
-def stage(z: sc.Expr) -> sc.Expr:
+
+@sc.function
+def stage(z: sc.Vector2f) -> Annotated[sc.Vector2f, "residual"]:
   """The ``.block()`` hint forces a workspace for this check, and omitting it gives an object of 206 bytes with no workspace."""
   return sc.stack([z[0].sin() * z[1], z[0] + z[1] ** 2]).block()
 
 
-@sc.function(sc.arg("zs", sc.TensorType((8,), dtype=sc.dtypes.float32)), outputs=sc.arg("residuals"))
-def stages(zs: sc.Expr) -> sc.Expr:
-  return sc.vmap(stage, 4)(zs.reshape((4, 2))).ravel()
+@sc.function
+def stages(zs: Trajectory) -> Annotated[Trajectory, "residuals"]:
+  return sc.vmap(stage, N)(zs.reshape((N, 2))).ravel()
 
 
 oracle = stages.factory("embedded_oracle", ["zs"], ["residuals", sc.factory.SpJac("residuals", "zs")])

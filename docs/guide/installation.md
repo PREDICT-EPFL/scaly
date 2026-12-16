@@ -167,8 +167,8 @@ import numpy as np
 import scaly as sc
 
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("energy"))
-def energy(x: sc.Expr) -> sc.Expr:
+@sc.function
+def energy(x: sc.Vector3d) -> sc.DenseTensor:
     return sc.sumsqr(x)
 
 

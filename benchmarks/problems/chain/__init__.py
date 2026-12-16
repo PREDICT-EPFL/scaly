@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Annotated
 
 import numpy as np
 
@@ -55,25 +56,21 @@ def n_param(n_masses: int) -> int:
   return n_state(n_masses) + N_PARAMS
 
 
-@sc.function(sc.arg("dist", 3), sc.arg("mass", 1), sc.arg("spring_d", 1), sc.arg("rest_len", 1), outputs=sc.arg("accel", 3), name="chain_link_accel")
-def chain_link_accel_fn(dist: sc.Expr, mass: sc.Expr, spring_d: sc.Expr, rest_len: sc.Expr) -> sc.Expr:
+type Control = Annotated[sc.VectorXd, NU]
+type Acceleration = Annotated[sc.Vector3d, "accel"]
+type Coefficient = Annotated[sc.Vector1d, sc.Parameter]
+type Physics = Annotated[sc.VectorXd, N_PARAMS, sc.Parameter]
+
+
+@sc.function("chain_link_accel")
+def chain_link_accel_fn(dist: sc.Vector3d, mass: sc.Vector1d, spring_d: sc.Vector1d, rest_len: sc.Vector1d) -> Acceleration:
   return (spring_d[0] / mass[0]) * (1.0 - rest_len[0] / sc.norm_2(dist)) * dist
 
 
-@sc.function(
-  sc.arg("left", 3),
-  sc.arg("pos", 3),
-  sc.arg("right", 3),
-  sc.arg("mass", 1),
-  sc.arg("spring_d", 1),
-  sc.arg("rest_len", 1),
-  sc.arg("gravity", 1),
-  outputs=sc.arg("accel", 3),
-  name="chain_mass_accel",
-)
+@sc.function("chain_mass_accel")
 def chain_mass_accel_fn(
-  left: sc.Expr, pos: sc.Expr, right: sc.Expr, mass: sc.Expr, spring_d: sc.Expr, rest_len: sc.Expr, gravity: sc.Expr
-) -> sc.Expr:
+  left: sc.Vector3d, pos: sc.Vector3d, right: sc.Vector3d, mass: sc.Vector1d, spring_d: sc.Vector1d, rest_len: sc.Vector1d, gravity: sc.Vector1d
+) -> Acceleration:
   left_accel = chain_link_accel_fn(pos - left, mass, spring_d, rest_len)
   right_accel = chain_link_accel_fn(right - pos, mass, spring_d, rest_len)
   return right_accel - left_accel + sc.stack([0.0, 0.0, gravity[0]])
@@ -81,17 +78,10 @@ def chain_mass_accel_fn(
 
 def chain_ode_fn(n_masses: int) -> sc.Function:
   """Build the continuous-time chain dynamics for the free masses and actuated end mass."""
-  nx = n_state(n_masses)
-  constant = sc.TensorType((1,), diff=False)
+  type State = Annotated[sc.VectorXd, n_state(n_masses)]
 
-  @sc.function(
-    sc.arg("x", nx),
-    sc.arg("u", NU),
-    *(sc.arg(name, constant) for name in ("mass", "spring_d", "rest_len", "gravity")),
-    outputs=sc.arg("xdot", nx),
-    name=f"chain_ode_M{n_masses}",
-  )
-  def ode(x: sc.Expr, u: sc.Expr, mass: sc.Expr, spring_d: sc.Expr, rest_len: sc.Expr, gravity: sc.Expr) -> sc.Expr:
+  @sc.function(f"chain_ode_M{n_masses}")
+  def ode(x: State, u: Control, mass: Coefficient, spring_d: Coefficient, rest_len: Coefficient, gravity: Coefficient) -> Annotated[State, "xdot"]:
     positions = sc.concat([sc.const(np.zeros(3)), x[: 3 * (n_masses - 1)]])
     velocities = x[3 * (n_masses - 1) :]
     accel = sc.vmap(chain_mass_accel_fn, n_masses - 2)(
@@ -110,18 +100,13 @@ def chain_ode_fn(n_masses: int) -> sc.Function:
 
 def chain_step_fn(n_masses: int) -> sc.Function:
   """Build one fourth-order Runge-Kutta step with a runtime time step."""
-  nx = n_state(n_masses)
   ode = chain_ode_fn(n_masses)
-  constant = sc.TensorType((1,), diff=False)
+  type State = Annotated[sc.VectorXd, n_state(n_masses)]
 
-  @sc.function(
-    sc.arg("x", nx),
-    sc.arg("u", NU),
-    *(sc.arg(name, constant) for name in ("mass", "spring_d", "rest_len", "gravity", "dt")),
-    outputs=sc.arg("next", nx),
-    name=f"chain_step_M{n_masses}",
-  )
-  def step(x: sc.Expr, u: sc.Expr, mass: sc.Expr, spring_d: sc.Expr, rest_len: sc.Expr, gravity: sc.Expr, dt: sc.Expr) -> sc.Expr:
+  @sc.function(f"chain_step_M{n_masses}")
+  def step(
+    x: State, u: Control, mass: Coefficient, spring_d: Coefficient, rest_len: Coefficient, gravity: Coefficient, dt: Coefficient
+  ) -> Annotated[State, "next"]:
 
     def rhs(state: sc.Expr) -> sc.Expr:
       return ode(state, u, mass, spring_d, rest_len, gravity)
@@ -139,14 +124,10 @@ def chain_step_fn(n_masses: int) -> sc.Function:
 def _eq_stage_fn(n_masses: int) -> sc.Function:
   nx, nz = n_state(n_masses), n_state(n_masses) + NU
 
-  @sc.function(
-    sc.arg("z", nz),
-    sc.arg("xnext", nx),
-    sc.arg("params", sc.TensorType((N_PARAMS,), diff=False)),
-    outputs=sc.arg("eq", nx),
-    name=f"chain_eq_stage_M{n_masses}",
-  )
-  def equality(z: sc.Expr, xnext: sc.Expr, params: sc.Expr) -> sc.Expr:
+  type State = Annotated[sc.VectorXd, nx]
+
+  @sc.function(f"chain_eq_stage_M{n_masses}")
+  def equality(z: Annotated[sc.VectorXd, nz], xnext: State, params: Physics) -> Annotated[State, "eq"]:
     predicted = chain_step_fn(n_masses)(z[:nx], z[nx:], *[params[i : i + 1] for i in range(N_PARAMS)])
     return (predicted - xnext).scalar()
 
@@ -162,13 +143,10 @@ def _chain_eq_expr(z: sc.Expr, p: sc.Expr, n_masses: int, horizon: int) -> sc.Ex
 def chain_eq_function(n_masses: int, horizon: int) -> sc.Function:
   """Build the initial-state and multiple-shooting equalities for the full horizon."""
 
-  @sc.function(
-    sc.arg("z", n_dec(n_masses, horizon)),
-    sc.arg("p", sc.TensorType((n_param(n_masses),), diff=False)),
-    outputs=sc.arg("eq", n_state(n_masses) * (horizon + 1)),
-    name=f"chain_eq_vmap_M{n_masses}_N{horizon}",
-  )
-  def equality(z: sc.Expr, p: sc.Expr) -> sc.Expr:
+  type Parameters = Annotated[sc.VectorXd, n_param(n_masses), sc.Parameter]
+
+  @sc.function(f"chain_eq_vmap_M{n_masses}_N{horizon}")
+  def equality(z: Annotated[sc.VectorXd, n_dec(n_masses, horizon)], p: Parameters) -> Annotated[sc.VectorXd, n_state(n_masses) * (horizon + 1), "eq"]:
     return _chain_eq_expr(z, p, n_masses, horizon)
 
   return equality
@@ -178,13 +156,10 @@ def chain_eq_function_unrolled(n_masses: int, horizon: int) -> sc.Function:
   nx, nz = n_state(n_masses), n_state(n_masses) + NU
   stage = _eq_stage_fn(n_masses)
 
-  @sc.function(
-    sc.arg("z", n_dec(n_masses, horizon)),
-    sc.arg("p", sc.TensorType((n_param(n_masses),), diff=False)),
-    outputs=sc.arg("eq", n_state(n_masses) * (horizon + 1)),
-    name=f"chain_eq_M{n_masses}_N{horizon}",
-  )
-  def equality(z: sc.Expr, p: sc.Expr) -> sc.Expr:
+  type Parameters = Annotated[sc.VectorXd, n_param(n_masses), sc.Parameter]
+
+  @sc.function(f"chain_eq_M{n_masses}_N{horizon}")
+  def equality(z: Annotated[sc.VectorXd, n_dec(n_masses, horizon)], p: Parameters) -> Annotated[sc.VectorXd, nx * (horizon + 1), "eq"]:
     parts = [z[:nx] - p[:nx]]
     for i in range(horizon):
       parts.append(stage(z[i * nz : (i + 1) * nz], z[(i + 1) * nz : (i + 1) * nz + nx], p[nx:]))
@@ -289,8 +264,8 @@ def _objective(z: sc.Expr, n_masses: int, horizon: int) -> sc.Expr:
 def chain_objective_fn(n_masses: int, horizon: int) -> sc.Function:
   """The transcribed objective on its own, so its stationary points can be checked directly."""
 
-  @sc.function(sc.arg("z", n_dec(n_masses, horizon)), outputs=sc.arg("f", ()), name=f"chain_obj_M{n_masses}_N{horizon}")
-  def objective(z: sc.Expr) -> sc.Expr:
+  @sc.function(f"chain_obj_M{n_masses}_N{horizon}")
+  def objective(z: Annotated[sc.VectorXd, n_dec(n_masses, horizon)]) -> Annotated[sc.Scalar64, "f"]:
     return _objective(z, n_masses, horizon)
 
   return objective
@@ -307,8 +282,8 @@ def chain_nlp(n_masses: int, horizon: int, *, solver: str = "ipopt", options: di
     ub[i * nz + nx : (i + 1) * nz] = 1.0
   problem_name = f"chain_M{n_masses}_N{horizon}"
 
-  @sc.problem(vars=sc.arg("z", n_variables), params=sc.arg("p", n_param(n_masses)), name=problem_name)
-  def problem(z: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem(problem_name)
+  def problem(z: Annotated[sc.VectorXd, n_variables], p: Annotated[sc.VectorXd, n_param(n_masses)]) -> sc.ProblemSpec[sc.VectorXd]:
     return sc.ProblemSpec(
       minimize=_objective(z, n_masses, horizon),
       eq=(_chain_eq_expr(z, p, n_masses, horizon),),
@@ -333,12 +308,14 @@ def chain_ocp(n_masses: int, horizon: int) -> sc.DiscreteOCP:
   end, vel, h = 3 * (n_masses - 2), 3 * (n_masses - 1), 1.0 / horizon
   ref = sc.const(np.array(END_REF))
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", NU), outputs=sc.arg("l", ()), name=f"chain_stage_cost_M{n_masses}_N{horizon}")
-  def stage_cost(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  type State = Annotated[sc.VectorXd, nx]
+
+  @sc.function(f"chain_stage_cost_M{n_masses}_N{horizon}")
+  def stage_cost(x: State, u: Control) -> Annotated[sc.Scalar64, "l"]:
     return h * 0.5 * (Q_END * sc.sumsqr(x[end : end + 3] - ref) + Q_VEL * sc.sumsqr(x[vel:]) + R_U * sc.sumsqr(u))
 
-  @sc.function(sc.arg("x", nx), outputs=sc.arg("vf", ()), name=f"chain_terminal_cost_M{n_masses}")
-  def terminal_cost(x: sc.Expr) -> sc.Expr:
+  @sc.function(f"chain_terminal_cost_M{n_masses}")
+  def terminal_cost(x: State) -> Annotated[sc.Scalar64, "vf"]:
     return 0.5 * Q_END_TERMINAL * sc.sumsqr(x[end : end + 3] - ref)
 
   return sc.DiscreteOCP(

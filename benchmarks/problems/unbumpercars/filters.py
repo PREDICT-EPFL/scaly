@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
 import numpy as np
 
@@ -492,15 +492,15 @@ def _world_vel_expr(state: sc.Expr, physics: sc.Expr) -> tuple[sc.Expr, sc.Expr,
   return vx_b * theta.cos() - vy_b * theta.sin(), vx_b * theta.sin() + vy_b * theta.cos(), omega
 
 
-@sc.function(
-  sc.arg("state", NSTATE),
-  sc.arg("u", NCTRL),
-  sc.arg("pw", N_PW),
-  sc.arg("physics", N_PHYSICS),
-  outputs=sc.arg("xdot", NSTATE),
-  name="ctdt_ctfull_ode",
-)
-def scaly_ctfull_ode_fn(state: sc.Expr, u: sc.Expr, pw: sc.Expr, physics: sc.Expr) -> sc.Expr:
+type State = Annotated[sc.VectorXd, NSTATE]
+type NextState = Annotated[State, "next"]
+type Control = Annotated[sc.VectorXd, NCTRL]
+type Physics = Annotated[sc.VectorXd, N_PHYSICS]
+type Weights = Annotated[sc.VectorXd, N_PW]
+
+
+@sc.function("ctdt_ctfull_ode")
+def scaly_ctfull_ode_fn(state: State, u: Control, pw: Weights, physics: Physics) -> Annotated[State, "xdot"]:
   max_delta, steering_time_constant = physics[2], physics[3]
   delta = state[6]
   x_dot, y_dot, omega = _world_vel_expr(state, physics)
@@ -513,16 +513,8 @@ def scaly_ctfull_ode_fn(state: sc.Expr, u: sc.Expr, pw: sc.Expr, physics: sc.Exp
   return sc.stack([x_dot, y_dot, omega, learned[0], learned[1], learned[2], delta_dot])
 
 
-@sc.function(
-  sc.arg("state", NSTATE),
-  sc.arg("u", NCTRL),
-  sc.arg("pw", N_PW),
-  sc.arg("physics", N_PHYSICS),
-  sc.arg("dt", 1),
-  outputs=sc.arg("next", NSTATE),
-  name="ctdt_ctfull_rk4",
-)
-def scaly_ctfull_rk4_fn(state: sc.Expr, u: sc.Expr, pw: sc.Expr, physics: sc.Expr, dt: sc.Expr) -> sc.Expr:
+@sc.function("ctdt_ctfull_rk4")
+def scaly_ctfull_rk4_fn(state: State, u: Control, pw: Weights, physics: Physics, dt: sc.Vector1d) -> NextState:
   h = dt[0]
   k1 = scaly_ctfull_ode_fn(state, u, pw, physics)
   k2 = scaly_ctfull_ode_fn(state + 0.5 * h * k1, u, pw, physics)
@@ -547,23 +539,15 @@ def _unpack_pw_dt_expr(pw: sc.Expr) -> tuple[sc.Expr, ...]:
   )
 
 
-@sc.function(sc.arg("state", NSTATE), sc.arg("physics", N_PHYSICS), outputs=sc.arg("posedot", NSTATE), name="ctdt_pose_dot")
-def scaly_pose_dot_fn(state: sc.Expr, physics: sc.Expr) -> sc.Expr:
+@sc.function("ctdt_pose_dot")
+def scaly_pose_dot_fn(state: State, physics: Physics) -> Annotated[State, "posedot"]:
   x_dot, y_dot, omega = _world_vel_expr(state, physics)
   zero = 0.0 * state[3]
   return sc.stack([x_dot, y_dot, omega, zero, zero, zero, zero])
 
 
-@sc.function(
-  sc.arg("state", NSTATE),
-  sc.arg("u", NCTRL),
-  sc.arg("pw", N_PW_DT),
-  sc.arg("physics", N_PHYSICS),
-  sc.arg("dt", 1),
-  outputs=sc.arg("next", NSTATE),
-  name="ctdt_dt_mlp_step",
-)
-def scaly_dt_mlp_step_fn(state: sc.Expr, u: sc.Expr, pw: sc.Expr, physics: sc.Expr, dt: sc.Expr) -> sc.Expr:
+@sc.function("ctdt_dt_mlp_step")
+def scaly_dt_mlp_step_fn(state: State, u: Control, pw: Annotated[sc.VectorXd, N_PW_DT], physics: Physics, dt: sc.Vector1d) -> NextState:
   """The discrete MLP's one-step map; see ``common.dt_mlp_step_smooth_np``."""
   h_dt = dt[0]
   max_delta, steering_time_constant = physics[2], physics[3]
@@ -588,20 +572,15 @@ def build_scaly_oracle(loop_cfg: ClosedLoopConfig, filt_cfg: FilterConfig) -> sc
   n_u = NCTRL * ncars
   n_s = loop_cfg.n_slack
 
-  def constant(size: int) -> sc.TensorType:
-    return sc.TensorType((size,), diff=False)
-
-  @sc.function(
-    sc.arg("z", n_u + n_s),
-    sc.arg("bar_x", constant(NSTATE * ncars)),
-    sc.arg("u_des", constant(n_u)),
-    sc.arg("pw", constant(filter_n_pw(filt_cfg))),
-    sc.arg("physics", constant(N_PHYSICS)),
-    sc.arg("dt", constant(1)),
-    outputs=sc.group(sc.arg("cost", ()), sc.arg("g", n_s)),
-    name=f"ctdt_scaly_oracle_N{ncars}_{'walls' if loop_cfg.arena_avoidance else 'pairs'}",
-  )
-  def oracle(z: sc.Expr, bar_x: sc.Expr, u_des: sc.Expr, pw: sc.Expr, physics: sc.Expr, dt: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function(f"ctdt_scaly_oracle_N{ncars}_{'walls' if loop_cfg.arena_avoidance else 'pairs'}")
+  def oracle(
+    z: Annotated[sc.VectorXd, n_u + n_s],
+    bar_x: Annotated[sc.VectorXd, NSTATE * ncars, sc.Parameter],
+    u_des: Annotated[sc.VectorXd, n_u, sc.Parameter],
+    pw: Annotated[sc.VectorXd, filter_n_pw(filt_cfg), sc.Parameter],
+    physics: Annotated[Physics, sc.Parameter],
+    dt: Annotated[sc.Vector1d, sc.Parameter],
+  ) -> sc.Tup[Annotated[sc.Scalar64, "cost"], Annotated[sc.VectorXd, n_s, "g"]]:
     return _scaly_oracle_outputs((z, bar_x, u_des, pw, physics, dt), loop_cfg, filt_cfg)
 
   return oracle
@@ -609,7 +588,7 @@ def build_scaly_oracle(loop_cfg: ClosedLoopConfig, filt_cfg: FilterConfig) -> sc
 
 def _scaly_oracle_outputs(
   inputs: tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr], loop_cfg: ClosedLoopConfig, filt_cfg: FilterConfig
-) -> tuple[sc.Expr, sc.Expr]:
+) -> sc.Tup[sc.Scalar64, sc.VectorXd]:
   """Build the objective and barrier rows traced by ``build_scaly_oracle``."""
   z, bar_x, u_des, pw, physics, dt = inputs
   ncars = loop_cfg.ncars
@@ -653,26 +632,12 @@ def _scaly_oracle_outputs(
       out.append((s * v_max - v_closing))
     return sc.stack(out)
 
-  @sc.function(
-    sc.arg("xi", NSTATE),
-    sc.arg("xj", NSTATE),
-    sc.arg("xi_next", NSTATE),
-    sc.arg("xj_next", NSTATE),
-    sc.arg("physics", N_PHYSICS),
-    outputs=sc.arg("g", 1),
-    name="pair_hcbf",
-  )
-  def pair_hcbf(xi: sc.Expr, xj: sc.Expr, xi_next: sc.Expr, xj_next: sc.Expr, physics: sc.Expr) -> sc.Expr:
+  @sc.function
+  def pair_hcbf(xi: State, xj: State, xi_next: State, xj_next: State, physics: Physics) -> Annotated[sc.Vector1d, "g"]:
     return sc.stack([pair_b(xi_next, xj_next, physics) - (1.0 - loop_cfg.pair_gamma) * pair_b(xi, xj, physics)])
 
-  @sc.function(
-    sc.arg("state", NSTATE),
-    sc.arg("state_next", NSTATE),
-    sc.arg("physics", N_PHYSICS),
-    outputs=sc.arg("g", 4),
-    name="wall_hcbf",
-  )
-  def wall_hcbf(state: sc.Expr, state_next: sc.Expr, physics: sc.Expr) -> sc.Expr:
+  @sc.function
+  def wall_hcbf(state: State, state_next: State, physics: Physics) -> Annotated[sc.Vector4d, "g"]:
     return wall_b(state_next, physics) - (1.0 - loop_cfg.wall_gamma) * wall_b(state, physics)
 
   rows: list[sc.Expr] = []
@@ -691,7 +656,7 @@ def _scaly_oracle_outputs(
   diff = u - u_des
   weights = sc.const(np.tile(np.asarray(filt_cfg.R, dtype=np.float64), ncars))
   cost = sc.dot(diff, weights * diff) + filt_cfg.slack_weight * slack.sum()
-  return cost, g
+  return sc.tup(cost, g)
 
 
 def build_scaly_nlp(
@@ -704,29 +669,29 @@ def build_scaly_nlp(
 ) -> sc.Solver:
   """Build the safety-filter NLP over car controls and nonnegative barrier slacks."""
   base = build_scaly_oracle(loop_cfg, filt_cfg) if oracle is None else oracle
-  n_u, n_s = NCTRL * loop_cfg.ncars, loop_cfg.n_slack
-  vars_tree = sc.group(sc.arg("u", (n_u,)), sc.arg("s", (n_s,)))
-  params_tree = sc.group(
-    sc.arg("bar_x", NSTATE * loop_cfg.ncars),
-    sc.arg("u_des", n_u),
-    sc.arg("pw", filter_n_pw(filt_cfg)),
-    sc.arg("physics", N_PHYSICS),
-    sc.arg("dt", 1),
-  )
+  ncars = loop_cfg.ncars
+  n_u, n_s = NCTRL * ncars, loop_cfg.n_slack
+  type Controls = Annotated[sc.VectorXd, n_u]
+  type Decisions = sc.Tup[Annotated[Controls, "u"], Annotated[sc.VectorXd, n_s, "s"]]
+  type Parameters = sc.Tup[
+    Annotated[sc.VectorXd, NSTATE * ncars, "bar_x"],
+    Annotated[Controls, "u_des"],
+    Annotated[sc.VectorXd, filter_n_pw(filt_cfg), "pw"],
+    Annotated[Physics, "physics"],
+    Annotated[sc.Vector1d, "dt"],
+  ]
   problem_name = base.name.replace("_oracle", "_problem")
 
-  @sc.problem(vars=vars_tree, params=params_tree, name=problem_name)
-  def problem(
-    variables: tuple[sc.Expr, sc.Expr], params: tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr]
-  ) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
+  @sc.problem(problem_name)
+  def problem(variables: Decisions, params: Parameters) -> sc.ProblemSpec[Decisions]:
     u, s = variables
     cost, constraints = _scaly_oracle_outputs((sc.concat([u, s]), *params), loop_cfg, filt_cfg)
     inequalities = (sc.bounded(constraints, lo=sc.const(np.zeros(n_s)), name="barrier"),) if n_s else ()
     return sc.ProblemSpec(
       minimize=cost,
       ineq=inequalities,
-      lb=(sc.const(-np.ones(n_u)), sc.const(np.zeros(n_s))),
-      ub=(sc.const(np.ones(n_u)), sc.const(np.full(n_s, np.inf))),
+      lb=sc.tup(sc.const(-np.ones(n_u)), sc.const(np.zeros(n_s))),
+      ub=sc.tup(sc.const(np.ones(n_u)), sc.const(np.full(n_s, np.inf))),
     )
 
   result = sc.solver(problem, solver, name=base.name.replace("_oracle", f"_{solver}_nlp"), options=options)
