@@ -762,6 +762,10 @@ def test_c_struct_is_independent_of_argument_names():
 
   assert "blend_grouped(const blend_state_t *current, const blend_state_t *target, blend_state_t *result" in render_c_api_header(blend)
 
+  type NamedState = Annotated[State, "initial"]
+  copy = sc.Function.build(lambda s: s, (NamedState,), NamedState, "copy").instantiate()
+  assert copy.input_names == copy.output_names == ("initial_0_0", "initial_0_1", "initial_1")
+
   type NamedPair = Annotated[Pair, "default"]
 
   @sc.function

@@ -35,7 +35,9 @@ Annotate every input. Scaly infers omitted outputs during tracing and checks
 array shapes at runtime.
 
 Input names default to the Python parameter names. Use `@sc.function("label")`
-to name the function itself.
+to name the function itself. If a factory uses local aliases with deferred
+annotations, decorate the body inside the factory before returning it.
+Python does not retain those local names in string annotations.
 
 | Annotation | Meaning |
 | --- | --- |

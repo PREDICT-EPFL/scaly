@@ -347,14 +347,12 @@ def _leaf(annotation: Any, metadata: tuple[Any, ...], name: str, what: str, outp
         raise TypeError(f"{what}: multiple layouts for {name!r}")
       layout = item
     elif isinstance(item, str):
-      if item in _LAYOUT_NAMES:
-        raise TypeError(f"{what}: use sc.{_LAYOUT_NAMES[item]} for layout {item!r}, without quotes")
       label = item
     elif isinstance(item, _Hole):
       template = item
     elif isinstance(item, int | tuple | TensorType):
       if shape is not None:
-        raise TypeError(f"{what}: multiple shapes for {name!r}")
+        raise TypeError(f"{what}: multiple shapes for {name!r}. To supply a TensorType, start with sc.DenseTensor or sc.SparseTensor")
       shape = item
     else:
       raise TypeError(f"{what}: {name!r} has unsupported metadata {item!r}; use a shape, a TensorType, a name or a Layout")
@@ -365,7 +363,7 @@ def _leaf(annotation: Any, metadata: tuple[Any, ...], name: str, what: str, outp
   order = layout.order if layout else None
   if isinstance(shape, TensorType):
     if template is not None and not template.dtype_hole and not template.sparse_only:
-      raise TypeError(f"{what}: {name!r} already fixes its dtype, supply only a shape")
+      raise TypeError(f"{what}: {name!r} already fixes its dtype. Supply only a shape or use sc.DenseTensor with a TensorType")
     if template is not None and template.sparse_only and shape.pattern is None:
       raise TypeError(f"{what}: {name!r} requires a TensorType with a stored pattern")
     decl = shape
@@ -390,7 +388,7 @@ def _leaf(annotation: Any, metadata: tuple[Any, ...], name: str, what: str, outp
   return _Leaf(name, decl, layout=order)
 
 
-def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, offset: int = 0, in_struct: bool = False) -> _Spec:
+def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, offset: int | None = 0, in_struct: bool = False) -> _Spec:
   alias = None
   metadata: tuple[Any, ...] = ()
   seen: set[TypeAliasType] = set()
@@ -401,6 +399,9 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
     if get_origin(annotation) is not Annotated:
       break
     annotation, *rest = get_args(annotation)
+    for item in rest:
+      if isinstance(item, str) and item in _LAYOUT_NAMES:
+        raise TypeError(f"{what}: use sc.{_LAYOUT_NAMES[item]} for layout {item!r}, without quotes")
     metadata = (*rest, *metadata)
   if get_origin(annotation) is Tup or annotation is Tup:
     label = None
@@ -417,10 +418,12 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
       raise TypeError(f"{what}: {name!r} is an empty Tup")
     if len(items) > 8:
       raise TypeError(f"Tup takes 1 to 8 items, got {len(items)}; nest for more")
+    if label:
+      offset = None
     parts = []
     fields = []
     for i, item in enumerate(items):
-      child = str(i) if label else (name if len(items) == 1 else f"out{offset}") if output else f"{name}_{i}"
+      child = str(i) if label else (name if len(items) == 1 else f"out{offset}") if output and offset is not None else f"{name}_{i}"
       part = _read_spec(item, child, what, output=output, offset=offset, in_struct=grouped or in_struct)
       if grouped or in_struct:
         if isinstance(part, _Tuple):
@@ -432,7 +435,8 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
         else:
           fields.append(f"item{i}")
       parts.append(part)
-      offset += part.size
+      if offset is not None:
+        offset += part.size
     if label:
       parts = [part.relabel(label + "_") for part in parts]
     return _Tuple(
@@ -444,11 +448,15 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
 def annotation_scope(frame: FrameType) -> Callable[[Callable[..., Any]], Mapping[str, Any]]:
   """Use local aliases only in the scope that defined the body."""
   module, localns = frame.f_globals, frame.f_locals
-  parent = frame.f_code.co_qualname
+  code = frame.f_code
+  arguments = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
 
   def scope(fn: Callable[..., Any]) -> Mapping[str, Any]:
     owner = getattr(fn, "__qualname__", "").rpartition(".")[0].removesuffix(".<locals>")
-    return localns if owner == parent and getattr(fn, "__globals__", None) is module else {}
+    if owner != code.co_qualname or getattr(fn, "__globals__", None) is not module:
+      return {}
+    # A body passed into another invocation of the same factory has the same qualified name.
+    return {} if any(localns.get(arg) is fn for arg in arguments) else localns
 
   return scope
 

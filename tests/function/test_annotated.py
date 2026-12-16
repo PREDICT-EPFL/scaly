@@ -251,11 +251,26 @@ def test_imported_body_uses_its_own_aliases() -> None:
   exec("def wrap():\n  _State = sc.Vector2d\n  return sc.function(body)", namespace)
   assert namespace["wrap"]().instantiate().input_spec.shapes == ((3,),)
 
+  def factory(alias, previous=None):
+    State = alias
+
+    def identity(x: State) -> State:
+      return x
+
+    return identity if previous is None else sc.function(previous)
+
+  with pytest.raises(TypeError, match="cannot resolve annotation 'State'"):
+    factory(sc.Vector3d, factory(sc.Vector2d))
+
 
 def test_declaration_errors_suggest_public_spellings() -> None:
   for label, spelling in (("csr", "CSR"), ("csc", "CSC"), ("column-major", "ColumnMajor"), ("row-major", "RowMajor")):
     with pytest.raises(TypeError, match=f"use sc.{spelling}"):
       sc.Function.build(lambda x: x, (Annotated[sc.DenseTensor, label],))
+  with pytest.raises(TypeError, match="use sc.CSR"):
+    sc.Function.build(lambda x: x, (Annotated[sc.Tup[sc.Vector3d], "csr"],))
+  with pytest.raises(TypeError, match="start with sc.DenseTensor"):
+    sc.Function.build(lambda x: x, (Annotated[sc.Vector3d, sc.TensorType((3,), diff=False)],))
   with pytest.raises(TypeError, match="return value with sc.Tup"):
     sc.Function.build(lambda x: (x, x), (sc.Vector3d,), tuple[sc.Vector3d, sc.Vector3d])
   with pytest.raises(TypeError, match="bare=True"):
