@@ -23,12 +23,12 @@ import numpy as np
 
 from scaly.function.model import as_concrete
 import scaly as sc
-from scaly.solvers.paths import solver_paths
 from scaly.solvers.graph import solver_descriptor
-from benchmarks.harness import check_fastest_casadi_encoding, problem_stats, solve_problem
 from benchmarks.problems.npmpc import (
   DT,
   HORIZON,
+  HANGING,
+  initial_guess,
   LATENT_SYS3,
   NLATENT,
   NU,
@@ -48,7 +48,6 @@ from benchmarks.problems.npmpc import (
   load_decoder_weights,
   load_reference_config,
   load_reference_episode,
-  constraint_counts,
   n_dec,
   n_param,
   npmpc_bounds,
@@ -65,15 +64,6 @@ from benchmarks.problems.npmpc import (
   stage_function,
   step_np,
   terminal_P,
-)
-from benchmarks.problems.npmpc.closed_loop import (
-  EpisodeConfig,
-  build_solver,
-  horizon_eq_violation,
-  initial_guess,
-  run_episode,
-  settling_step,
-  upright_error,
 )
 
 # The parameter tail, spelled out independently of `Decoder.blocks` so a silent reordering there
@@ -149,7 +139,7 @@ def check_matches_reference_config() -> None:
   plant = FurutaParams()
   assert [plant.l_p, plant.m_p, plant.l_r, plant.m_r] == config["p"][0], (plant, config["p"])
   assert plant.gravity == 9.81, plant.gravity
-  np.testing.assert_allclose(EpisodeConfig().x_start, config["experiment_options"]["x0"], rtol=0.0, atol=1e-6)
+  np.testing.assert_allclose(HANGING, config["experiment_options"]["x0"], rtol=0.0, atol=1e-6)
   assert X0_BAND == 1e-3
 
 
@@ -367,120 +357,32 @@ def check_casadi_runtime_parameters_match() -> None:
 
 
 def check_nlp_uses_an_exact_hessian() -> None:
-  """The IPOPT column really *evaluates* the generated exact Lagrangian Hessian.
+  """The IPOPT solver really *evaluates* the generated exact Lagrangian Hessian.
 
   The typed solver builder attaches a Hessian oracle unconditionally, so `descriptor.hess is not None` is true of
-  every NLP and on its own proves nothing. What separates an exact-Hessian column from a
-  quasi-Newton one is whether IPOPT calls the oracle: `n_eval_h` counts once per iteration here and
+  every NLP and on its own proves nothing. The probe verifies that IPOPT calls the oracle: `n_eval_h` counts once per iteration here and
   drops to exactly zero the moment `hessian_approximation` is set to `limited-memory`. The
-  controller is the one `build_solver` returns, so this is the column that gets timed rather than a
-  locally rebuilt lookalike.
+  sweep derives its Hessian from this formulation.
   """
-  config = replace(EpisodeConfig(), horizon=4, steps=1)
-  pw = pack_params(config.decoder, load_decoder_weights(config.decoder))
-  P = terminal_P(config.decoder, pw, config.weights, config.dt)
-  controller = build_solver(config, "ipopt", "scaly")
-  assert isinstance(controller, sc.Solver)
+  horizon, decoder = 4, Decoder()
+  pw = pack_params(decoder, load_decoder_weights(decoder))
+  P = terminal_P(decoder, pw)
+  controller = npmpc_nlp(horizon, decoder)
   assert solver_descriptor(as_concrete(controller.function)).hess is not None
   requested = next(
     (option.text for option in solver_descriptor(as_concrete(controller.function)).runtime_options if option.name == b"hessian_approximation"), None
   )
-  assert requested is None, f"the IPOPT column asks for hessian_approximation={requested!r}"
+  assert requested is None, f"the IPOPT solver asks for hessian_approximation={requested!r}"
 
-  n_eq, n_ineq = constraint_counts(config.horizon)
-  start = np.array(config.x_start)
-  solve_problem(
-    controller,
-    initial_guess(start, config),
-    np.zeros(n_eq),
-    np.zeros(n_ineq),
-    np.zeros(n_dec(config.horizon)),
-    pack_nlp_params(config.decoder, start, pw, P, weights=config.weights, dt=config.dt),
-  )
-  stats = problem_stats(controller)
-  assert stats is not None and stats.iter > 0, "the probe solve did not iterate"
-  assert stats.n_eval_h > 0, "IPOPT never evaluated the Lagrangian Hessian, so this column is quasi-Newton"
-
-
-def check_casadi_ipopt_is_compiled() -> None:
-  """The timed CasADi column is generated C linked to Scaly's IPOPT."""
-  from pathlib import Path
-
-  config = replace(EpisodeConfig.smoke(), steps=1)
-  pw = pack_params(config.decoder, load_decoder_weights(config.decoder))
-  P = terminal_P(config.decoder, pw, config.weights, config.dt)
-  controller = build_solver(config, "ipopt", "casadi")
-  from benchmarks.problems.npmpc.casadi_nlp import CasadiNpmpcSolver
-
-  assert isinstance(controller, CasadiNpmpcSolver)
-  expected = solver_paths(required=True).loads["ipopt"]
-  assert controller.compiled and not controller.expand and expected is not None
-  assert Path(controller.resolved_ipopt_library).read_bytes() == Path(expected).read_bytes()
-  n_eq, n_ineq = constraint_counts(config.horizon)
-  start = np.array(config.x_start)
-  solve_problem(
-    controller,
-    initial_guess(start, config),
-    np.zeros(n_eq),
-    np.zeros(n_ineq),
-    np.zeros(n_dec(config.horizon)),
-    pack_nlp_params(config.decoder, start, pw, P, weights=config.weights, dt=config.dt),
-  )
-  stats = problem_stats(controller)
-  assert stats is not None and stats.n_eval_h > 0
-
-
-def check_episode_artifacts() -> None:
-  """A short episode produces the declared shapes, stays finite, and respects the transcription's bounds."""
-  config = EpisodeConfig.smoke()
-  result = run_episode(config)
-
-  assert result.states.shape == (config.steps + 1, NX), result.states.shape
-  assert result.controls.shape == (config.steps, NU), result.controls.shape
-  assert result.predictions.shape == (config.steps, config.horizon + 1, NX), result.predictions.shape
-  assert result.plans.shape == (config.steps, config.horizon, NU), result.plans.shape
-  assert result.slacks.shape == (config.steps,) and len(result.telemetry) == config.steps
-  assert result.terminal_weight.shape == (NX, NX)
-  for array in (result.states, result.controls, result.predictions, result.plans, result.slacks):
-    assert np.all(np.isfinite(array))
-  for step, stats in enumerate(result.telemetry):
-    assert stats.status.value <= 1, f"step {step}: {stats.status.name}"
-    assert stats.t_total >= 0.0 and stats.t_fe >= 0.0 and stats.t_glue >= 0.0
-  # the first horizon node is pinned to the measurement, inside the band the reference uses
-  for step in range(config.steps):
-    assert np.max(np.abs(result.predictions[step, 0] - result.states[step])) <= X0_BAND + 1e-9
-    np.testing.assert_allclose(result.plans[step, 0], result.controls[step], rtol=0.0, atol=1e-12)
-    np.testing.assert_allclose(result.oracle_inputs[step]["p"][:NX], result.states[step], rtol=0.0, atol=0.0)
-
-
-def check_episode_swings_up() -> None:
-  """The canonical episode swings the pendulum up and holds it, with the slack and the bounds inactive.
-
-  This is the closed-loop claim the problem exists to make, so it is gated rather than reported:
-  from hanging, the learned model has to bring the real pendulum upright and keep it there. Measured
-  on the canonical episode: settles at step 10 (their released episode settles at 14, because their
-  plant keeps moving during each solve), final offset from upright 0.01 degrees, arm angle never
-  past 1.4 rad of its 2.0 bound, so the slack stays at zero throughout.
-  """
-  result = run_episode(EpisodeConfig())
-  settled = settling_step(result.states)
-  assert settled is not None and settled <= 20, f"pendulum settles at {settled}"
-  # `settling_step` is defined as the index after the last excursion, so "stays within tolerance
-  # afterwards" is implied by it and is not asserted again; what is worth asserting is that the
-  # pendulum ends up far tighter than the 10-degree settling tolerance rather than just inside it
-  final = float(np.rad2deg(upright_error(result.states[-1])))
-  assert final < 1.0, f"final offset from upright {final:.3f} degrees"
-  assert float(np.max(np.abs(result.states[:, 1]))) < PHI_LIMIT, "the arm angle bound became active"
-  assert float(np.max(result.slacks)) < 1e-6, f"slack rose to {result.slacks.max():.3e} with the bound inactive"
-  # `plans` carries the solution's own controls, before the runner clips them, so a widened or
-  # missing torque bound shows up here rather than being hidden by the clip
-  assert float(np.max(np.abs(result.plans))) <= TORQUE_LIMIT + 1e-6, f"torque reached {np.max(np.abs(result.plans)):.6f}"
-  # a settled pendulum needs almost no torque, which is what distinguishes holding from thrashing
-  assert float(np.max(np.abs(result.controls[settled + 10 :]))) < 0.1 * TORQUE_LIMIT
+  start = np.array(HANGING)
+  controller(pack_nlp_params(decoder, start, pw, P), x0=initial_guess(start, horizon))
+  stats = controller.stats()
+  assert stats.iter > 0, "the probe solve did not iterate"
+  assert stats.n_eval_h > 0, "IPOPT never evaluated the Lagrangian Hessian, so this solve used a quasi-Newton approximation"
 
 
 def check_matches_reference_episode() -> None:
-  """Solve our NLP from every step of their released episode and compare against what they applied.
+  """Solve our NLP after the first step of their released episode and compare against what they applied.
 
   This is the cross-implementation gate: it validates the model, the cost, the weights, the latent
   code and the terminal matrix against an independent implementation, without depending on plant
@@ -523,8 +425,6 @@ def check_matches_reference_episode() -> None:
     decoder,
     options={"print_level": 0, "sb": "yes", "tol": 1e-6, "max_iter": 50, "warm_start_init_point": "yes"},
   )
-  n_eq, n_ineq = constraint_counts(horizon)
-  zeros = (np.zeros(n_eq), np.zeros(n_ineq), np.zeros(n_dec(horizon)))
   for step in range(1, int(episode["steps"])):
     theirs = np.concatenate([episode["x"][step].reshape(-1), episode["u"][step].reshape(-1), np.zeros(1)])
     xstart = step_np(decoder, pw, episode["x0"][step], episode["u0"][step])
@@ -541,13 +441,13 @@ def check_matches_reference_episode() -> None:
       states.append(step_np(decoder, pw, states[-1], shifted[stage]))
     guess = np.concatenate([np.asarray(states).reshape(-1), shifted.reshape(-1), np.zeros(1)])
 
-    out = solve_problem(controller, guess, *zeros, p)
-    stats = problem_stats(controller)
-    status = None if stats is None else stats.to_solver_status()
-    assert status is not None and stats is not None and status.ok, f"step {step}: {None if stats is None else stats.status.name}"
-    ours = np.asarray(out["x"], dtype=np.float64).reshape(-1)
-    gap = float(out["f"]) - float(np.asarray(lag(theirs, p)[0]))
-    assert gap <= 1e-6 * (1.0 + abs(float(out["f"]))), f"step {step}: our objective is {gap:.3e} worse than theirs"
+    ours, *_ = controller(p, x0=guess)
+    stats = controller.stats()
+    assert stats.to_solver_status().ok, f"step {step}: {stats.status.name}"
+    ours = np.asarray(ours, dtype=np.float64).reshape(-1)
+    objective = float(np.asarray(lag(ours, p)[0]))
+    gap = objective - float(np.asarray(lag(theirs, p)[0]))
+    assert gap <= 1e-6 * (1.0 + abs(objective)), f"step {step}: our objective is {gap:.3e} worse than theirs"
     if step < REFERENCE_SETTLING_STEP:
       continue
     difference = float(np.max(np.abs(ours[offset : offset + NU] - episode["u"][step, 0])))
@@ -558,160 +458,6 @@ def check_matches_reference_episode() -> None:
     )
 
 
-# The solver-comparison gates run the canonical horizon for eight steps: the cold start plus the
-# fast part of the swing-up, which is where the two solvers are most likely to part company. Every
-# worst-case difference below is the same at eight steps as over the full hundred.
-COMPARISON_STEPS = 8
-# Measured over those steps. The two oracle providers solve a deliberately identical problem, so
-# under IPOPT they agree to round-off and under the SQP to the tolerance of its own linear algebra.
-# Over the full canonical episode: 4.5e-15 in applied torque and 8.8e-13 in state for the IPOPT
-# pair, 3.5e-11 and 5.1e-9 for the SQP pair.
-ORACLE_IPOPT_TOL = 1e-12
-ORACLE_SQP_TOL = 1e-10
-# SQP against IPOPT: different algorithms, so small differences are allowed and large ones are not.
-# Measured healthy-step worst cases: applied torque 3.6e-7, plan 1.4e-4, objective 6.5e-4 on
-# objectives up to 170, equality violation 4e-10.
-SQP_CONTROL_TOL = 3e-5
-SQP_PLAN_TOL = 1e-2
-SQP_OBJECTIVE_RTOL = 1e-4
-SQP_VIOLATION_TOL = 1e-6
-
-
-def _comparison_config() -> EpisodeConfig:
-  return replace(EpisodeConfig(), steps=COMPARISON_STEPS)
-
-
-def check_oracles_agree() -> None:
-  """Scaly and CasADi oracles drive the same IPOPT to the same episode.
-
-  The two columns solve a deliberately identical problem -- same decision-variable and parameter
-  layout, same cost, same rows in the same order, same IPOPT with the same options -- so the only
-  difference is who differentiates and evaluates. Measured: identical iteration counts at every step
-  and trajectories agreeing to 8.8e-13 in state over the full episode.
-
-  This gate pays the CasADi column's generated-C build. The column is only a baseline if it is
-  compiled, and a gate that skipped the build would check a configuration that no timing uses.
-  """
-  config = _comparison_config()
-  scaly = run_episode(config, solver="ipopt", oracle="scaly")
-  casadi = run_episode(config, solver="ipopt", oracle="casadi")
-  assert [stats.iter for stats in scaly.telemetry] == [stats.iter for stats in casadi.telemetry], "iteration counts diverge"
-  np.testing.assert_allclose(scaly.controls, casadi.controls, rtol=0.0, atol=ORACLE_IPOPT_TOL)
-  np.testing.assert_allclose(scaly.states, casadi.states, rtol=0.0, atol=1e2 * ORACLE_IPOPT_TOL)
-  np.testing.assert_allclose(scaly.predictions, casadi.predictions, rtol=0.0, atol=1e2 * ORACLE_IPOPT_TOL)
-
-
-def check_sqp_oracles_agree() -> None:
-  """The same SQP produces the same episode from Scaly and CasADi generated-C oracles.
-
-  Both columns run `scaly-sqp` with its PIQP subsolver at identical settings, and both feed it
-  code-generated, compiled C. Both IPOPT columns are compiled too, so all four columns are
-  compiled-code comparisons; what differs between the two *pairs* is the mix of
-  oracle calls each optimizer makes, which is why their function-evaluation ratios differ.
-  """
-  config = _comparison_config()
-  scaly = run_episode(config, solver="sqp", oracle="scaly")
-  casadi = run_episode(config, solver="sqp", oracle="casadi")
-  assert [stats.iter for stats in scaly.telemetry] == [stats.iter for stats in casadi.telemetry], "iteration counts diverge"
-  np.testing.assert_allclose(scaly.controls, casadi.controls, rtol=0.0, atol=ORACLE_SQP_TOL)
-  np.testing.assert_allclose(scaly.states, casadi.states, rtol=0.0, atol=1e2 * ORACLE_SQP_TOL)
-  for run in (scaly, casadi):
-    for step, stats in enumerate(run.telemetry):
-      assert stats.status.value <= 1 and stats.t_qp > 0.0, f"step {step}: {stats.status.name}, qp time {stats.t_qp}"
-      np.testing.assert_allclose(stats.t_total, stats.t_fe + stats.t_solver + stats.t_qp + stats.t_globalization + stats.t_glue, rtol=1e-10)
-
-
-def check_sqp_matches_ipopt() -> None:
-  """SQP and IPOPT drive the same episode to the same per-step solutions.
-
-  Different algorithms are allowed small differences, not major ones, and the tolerances come from
-  measured healthy-step differences with roughly a hundredfold margin. On divergence the message
-  carries the first diverging step with both solvers' status, objective and equality violation.
-  """
-  config = _comparison_config()
-  ipopt = run_episode(config, solver="ipopt", oracle="scaly")
-  sqp = run_episode(config, solver="sqp", oracle="scaly")
-  assert len(ipopt.controls) == len(sqp.controls) == config.steps
-  for step in range(config.steps):
-    stats_i, stats_s = ipopt.telemetry[step], sqp.telemetry[step]
-    assert stats_i.status.value <= 1, f"step {step}: ipopt reported {stats_i.status.name}"
-    assert stats_s.status.value <= 1, f"step {step}: sqp reported {stats_s.status.name}"
-    assert stats_s.iter == 0 or stats_s.alpha > 0.0, f"step {step}: sqp accepted no step (iter={stats_s.iter})"
-    du = float(np.max(np.abs(ipopt.controls[step] - sqp.controls[step])))
-    dplan = float(np.max(np.abs(ipopt.predictions[step] - sqp.predictions[step])))
-    violations = tuple(horizon_eq_violation(run, step) for run in (ipopt, sqp))
-    assert (
-      du <= SQP_CONTROL_TOL
-      and dplan <= SQP_PLAN_TOL
-      and abs(stats_i.obj - stats_s.obj) <= SQP_OBJECTIVE_RTOL * (1.0 + abs(stats_i.obj))
-      and max(violations) <= SQP_VIOLATION_TOL
-    ), (
-      f"SQP first diverges from IPOPT at step {step}: |du|={du:.3e} |dplan|={dplan:.3e} "
-      f"|dobj|={abs(stats_i.obj - stats_s.obj):.3e}; "
-      f"ipopt: status={stats_i.status.name} obj={stats_i.obj:.6e} eq_violation={violations[0]:.3e}; "
-      f"sqp: status={stats_s.status.name} obj={stats_s.obj:.6e} eq_violation={violations[1]:.3e}"
-    )
-
-
-def check_recorded_scene() -> None:
-  """The runner feeds the 3D scene builders: the static rig once, and every step's pose, plan and torque.
-
-  The builders are generic geometry covered by ``tests/viz/test_recording.py``; what belongs here is
-  that the npmpc runner calls them with this problem's own data -- the arm angle in the slot the
-  transcription keeps it in, one plan per applied control covering every horizon node, and the
-  physical lengths rather than the drawing defaults.
-  """
-  import tempfile
-  from pathlib import Path
-
-  from benchmarks.harness import recording
-  from benchmarks.harness.closed_loop import run_npmpc
-
-  record_state, record_plan = recording.NpmpcRecorder.record_furuta, recording.NpmpcRecorder.record_furuta_plan
-  record_static = recording.NpmpcRecorder.record_furuta_static
-  poses: list[tuple[float, float, float]] = []
-  plans: list[int] = []
-  statics: list[tuple[float, float, float]] = []
-
-  def spy_state(self, state, _seen=poses):
-    logged = record_state(self, state)
-    _seen.append((logged.theta, logged.phi, logged.torque))
-    return logged
-
-  def spy_plan(self, plan, _seen=plans):
-    logged = record_plan(self, plan)
-    _seen.append(len(logged.theta))
-    return logged
-
-  def spy_static(self, _seen=statics):
-    _seen.append((self.shape.arm_length, self.shape.pendulum_length, self.shape.arm_limit))
-    return record_static(self)
-
-  recording.NpmpcRecorder.record_furuta, recording.NpmpcRecorder.record_furuta_plan = spy_state, spy_plan
-  recording.NpmpcRecorder.record_furuta_static = spy_static
-  try:
-    with tempfile.TemporaryDirectory() as directory:
-      output = run_npmpc(smoke=True, out_dir=Path(directory), cli_args=[])
-      assert (output / "episode.mcap").stat().st_size > 0, "empty MCAP"
-  finally:
-    recording.NpmpcRecorder.record_furuta, recording.NpmpcRecorder.record_furuta_plan = record_state, record_plan
-    recording.NpmpcRecorder.record_furuta_static = record_static
-
-  config = EpisodeConfig.smoke()
-  plant = config.plant
-  assert statics == [(plant.l_r, plant.l_p, PHI_LIMIT)], statics
-  assert len(poses) == config.steps + 1, len(poses)
-  assert poses[-1][2] == 0.0, "the final pose has no torque to draw"
-  # one plan per applied control, each covering every node of the horizon it solved
-  assert plans == [config.horizon + 1] * config.steps, plans
-  # the two angles reach the scene from the slots the transcription keeps them in; the episode is
-  # deterministic, so re-running it is enough to say which number should have gone where
-  episode = run_episode(config)
-  np.testing.assert_allclose([theta for theta, _, _ in poses], episode.states[:, 0], rtol=0.0, atol=0.0)
-  np.testing.assert_allclose([phi for _, phi, _ in poses], episode.states[:, 1], rtol=0.0, atol=0.0)
-  np.testing.assert_allclose([torque for _, _, torque in poses[:-1]], episode.controls[:, 0], rtol=0.0, atol=0.0)
-
-
 def check_initial_guess_reaches_upright() -> None:
   """The cold start interpolates towards the *forward* upright pose, which picks the swing direction.
 
@@ -719,24 +465,13 @@ def check_initial_guess_reaches_upright() -> None:
   so the direction is worth pinning: the guess has to end at the upright pose the reference
   implementation aims at, with no torque and no slack.
   """
-  config = EpisodeConfig()
-  guess = initial_guess(np.array([np.pi, 0.0, 0.0, 0.0]), config)
-  assert guess.shape == (n_dec(config.horizon),)
-  states = guess[: NX * (config.horizon + 1)].reshape(config.horizon + 1, NX)
+  guess = initial_guess(np.array(HANGING), HORIZON)
+  assert guess.shape == (n_dec(HORIZON),)
+  states = guess[: NX * (HORIZON + 1)].reshape(HORIZON + 1, NX)
   np.testing.assert_allclose(states[0], [np.pi, 0.0, 0.0, 0.0], rtol=0.0, atol=0.0)
   np.testing.assert_allclose(states[-1], [2.0 * np.pi, 0.0, 0.0, 0.0], rtol=0.0, atol=1e-12)
   assert np.all(np.diff(states[:, 0]) > 0.0), "the cold start must rotate forward, not back"
-  np.testing.assert_allclose(guess[NX * (config.horizon + 1) :], 0.0, rtol=0.0, atol=0.0)
-
-
-def check_closed_loop_uses_fastest_casadi_encoding() -> None:
-  """Both CasADi controllers use the sweep's fastest encoding at the canonical horizon."""
-  from benchmarks.problems.npmpc.casadi_nlp import build_casadi_npmpc
-
-  config = EpisodeConfig()
-  check_fastest_casadi_encoding(
-    "npmpc", config.horizon, *(lambda solver=solver: build_casadi_npmpc(config, solver=solver) for solver in ("ipopt", "sqp"))
-  )
+  np.testing.assert_allclose(guess[NX * (HORIZON + 1) :], 0.0, rtol=0.0, atol=0.0)
 
 
 # name -> (check, required solver backend, requires CasADi)
@@ -752,13 +487,5 @@ CHECKS: dict[str, tuple[Callable[[], None], str | None, bool]] = {
   "casadi_runtime_parameters": (check_casadi_runtime_parameters_match, None, True),
   "initial_guess": (check_initial_guess_reaches_upright, None, False),
   "exact_hessian": (check_nlp_uses_an_exact_hessian, "ipopt", False),
-  "casadi_ipopt_compiled": (check_casadi_ipopt_is_compiled, "ipopt", True),
-  "episode_artifacts": (check_episode_artifacts, "ipopt", False),
-  "episode_swings_up": (check_episode_swings_up, "ipopt", False),
   "reference_episode": (check_matches_reference_episode, "ipopt", False),
-  "sqp_matches_ipopt": (check_sqp_matches_ipopt, "ipopt", False),
-  "oracles_agree": (check_oracles_agree, "ipopt", True),
-  "sqp_oracles_agree": (check_sqp_oracles_agree, "sqp", True),
-  "recorded_scene": (check_recorded_scene, "ipopt", False),
-  "closed_loop_encoding": (check_closed_loop_uses_fastest_casadi_encoding, None, True),
 }

@@ -103,8 +103,8 @@ constant tables and static data, without the benchmark wrapper.
 Scaly's object file is smaller than every CasADi implementation's at every size. On the race car it
 stays between 33 and 52 kB at every horizon. On neural-process MPC it stays between 62 and 190 kB.
 
-The next figure compares the generated C file and the object file at each problem's closed-loop
-size, and splits each into constant tables, such as sparsity patterns and numeric constants, and
+The next figure compares the generated C file and the object file at the sizes used in the October 29
+[controller comparison](closed_loop.md). It splits each into constant tables, such as sparsity patterns and numeric constants, and
 everything else. Long bars are cut as in the time figure above.
 
 <div class="vega-chart" data-spec="../../assets/benchmarks/sweep_size_contents.vl.json"></div>

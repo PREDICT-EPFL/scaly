@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import hashlib
 import importlib.metadata
 import json
 import os
@@ -10,21 +9,11 @@ from pathlib import Path
 import subprocess
 from typing import TypedDict
 
-from benchmarks.harness import NATIVE_CFLAGS, compiler_version, math_flags, vector_libm, vector_symbols
-from scaly.codegen.jit import opt_flag
-from scaly.codegen.toolchain import find_c_compiler, no_gather_flags
+from benchmarks.harness import NATIVE_CFLAGS, compiler_version, gbench, math_flags, vector_libm
 
 
 def _run(args: list[str], root: Path) -> str:
   return subprocess.run(args, cwd=root, check=True, text=True, capture_output=True).stdout.strip()
-
-
-def _runtime_library(link_library: Path) -> Path:
-  if link_library.suffix != ".so":
-    return link_library
-  digest = hashlib.sha256(link_library.read_bytes()).digest()
-  matches = [path for path in link_library.parent.glob(f"{link_library.name}.*") if hashlib.sha256(path.read_bytes()).digest() == digest]
-  return min(matches, key=lambda path: len(path.name)) if matches else link_library
 
 
 class CpuSettings(TypedDict):
@@ -78,49 +67,25 @@ def collect(root: Path, compiler: str | tuple[str, ...], cli_args: list[str]) ->
     casadi_version = importlib.metadata.version("casadi")
   except importlib.metadata.PackageNotFoundError:
     casadi_version = "not installed"
-  from scaly.solvers.paths import solver_paths
-  from scaly.solvers.registry import loaded_backends
-
-  paths = solver_paths()
-  c_compiler = find_c_compiler()
-  c_math = math_flags(*c_compiler.command) if c_compiler is not None else ((), ())
   cxx_math = math_flags(*command)
-  cache = os.environ.get("SCALY_CACHE_DIR")
-  jit_symbols = {str(path.relative_to(cache)): vector_symbols(path) for path in Path(cache).rglob("*.so")} if cache else {}
-  ipopt = loaded_backends().get("ipopt")
-  ipopt_library = paths.loads.get("ipopt")
-  native_solvers = {}
-  if ipopt is not None and ipopt_library is not None:
-    link_library = Path(ipopt_library).resolve()
-    native_solvers["ipopt"] = {
-      "library": str(_runtime_library(link_library)),
-      "link_library": str(link_library),
-      "build": getattr(ipopt, "build_config", {}),
-    }
+  cc = gbench.c_compiler()
   return {
     "git_commit": commit,
     "git_dirty": dirty,
     "scaly_version": importlib.metadata.version("scaly"),
     "casadi_version": casadi_version,
-    "native_solvers": native_solvers,
     "compiler": cxx_version,
     "compiler_commands": {
+      "kernel": {"compiler": cc, "version": compiler_version(*cc), "cflags": gbench.kernel_flags()},
       "sweep": {"compiler": compiler, "cflags": ["-O3", *NATIVE_CFLAGS, *cxx_math[0], "-std=c++17"], "math_libs": [*cxx_math[1], "-lm"]},
-      "closed_loop": {
-        "compiler": list(c_compiler.command) if c_compiler else None,
-        "version": compiler_version(*c_compiler.command) if c_compiler else None,
-        "cflags": [opt_flag(), *NATIVE_CFLAGS, *c_math[0], *(no_gather_flags(c_compiler.command) if c_compiler else ())],
-        "math_libs": [*c_math[1], "-lm"],
-      },
     },
     "vector_libm": vector_libm(),
     "glibc": platform.libc_ver(),
-    "jit_vector_symbols": jit_symbols,
     "native_cflags": list(NATIVE_CFLAGS),
     "scaly_vector_libm_override": os.environ.get("SCALY_VECTOR_LIBM"),
     "platform": platform.platform(),
     "cpu_settings": cpu_settings(),
-    "compilation_caches": {name: os.environ.get(name) for name in ("SCALY_CACHE_DIR", "SCALY_CASADI_IPOPT_CACHE")},
+    "compilation_caches": {"SCALY_CACHE_DIR": "scaly-cache under each cell directory (empty at start)"},
     "python_version": platform.python_version(),
     "timestamp": datetime.now(timezone.utc).isoformat(),
     "cli_args": cli_args,

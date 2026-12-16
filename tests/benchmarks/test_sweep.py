@@ -3,12 +3,10 @@ from __future__ import annotations
 from typing import Annotated
 from types import SimpleNamespace
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 from typing import cast
 
-from scaly.function.model import as_concrete
 from scaly.function.sugar import _mapped_call
 from scaly.solvers.problem import _value_order
 import scaly as sc
@@ -21,14 +19,13 @@ from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.passes.range import lower_function
 
 from benchmarks.harness import constant_tables, gbench, object_bytes, object_constant_symbols, vector_symbols
-from benchmarks.harness.correctness import check_dense_reference, write_samples
+from benchmarks.harness.correctness import check_dense_reference, read_outputs, write_inputs
 from benchmarks.harness.sweep import (
   FIELDS,
   _casadi_descriptor_kernel,
   _casadi_output_metadata,
   _descriptor_kernel,
   _dispatch_metrics,
-  _module_info,
   run_cell,
 )
 
@@ -46,6 +43,7 @@ def test_codegen_deadline_without_posix_alarms(monkeypatch: pytest.MonkeyPatch) 
     sweep.generate_with_deadline(time.sleep, (60,), {}, 0.05)
   assert multiprocessing.active_children() == before
   assert sweep.generate_with_deadline(int, ("12",), {}, 20) == 12
+  assert sweep.generate_with_deadline(int, ("12",), {}, 20, finish=str) == "12"
   with pytest.raises(ValueError, match="invalid literal"):
     sweep.generate_with_deadline(int, ("invalid",), {}, 20)
 
@@ -380,12 +378,61 @@ def test_unit_dispatch_excludes_an_unmapped_top_level_call() -> None:
   assert _dispatch_metrics(root.instantiate(), render_c_module(root).program) == (1, 1, 1)
 
 
+def test_sweep_cells_live_next_to_the_selected_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  from types import SimpleNamespace
+  from benchmarks.harness import sweep
+
+  cells = []
+
+  def run_cell(problem, size, backend, out_dir, **kwargs):
+    cells.append((problem, size, backend, out_dir, kwargs))
+    return [sweep.row(problem=problem, size=size, backend=backend, compile_status="ok", runtime_status="ok")], None
+
+  class Pool:
+    def __init__(self, **kwargs):
+      pass
+
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *args):
+      pass
+
+    def submit(self, function, *args):
+      return SimpleNamespace(result=lambda: function(*args))
+
+  monkeypatch.chdir(tmp_path)
+  monkeypatch.setattr(sweep, "ProcessPoolExecutor", Pool)
+  monkeypatch.setattr(sweep, "run_cell", run_cell)
+  monkeypatch.setattr(sweep, "collect", lambda *args: {})
+  monkeypatch.setattr(sweep, "write", lambda *args: None)
+  args = SimpleNamespace(
+    repetitions=3,
+    headline=False,
+    order_seed=0,
+    casadi_transform=True,
+    out=Path("custom") / "measurements.csv",
+    problems=["chain"],
+    sizes=[3],
+    backends=["scaly"],
+    codegen_timeout=1.0,
+    compile_timeout=1.0,
+    max_source_mb=1.0,
+    benchmark_min_time="0.01s",
+  )
+
+  assert sweep.run_sweep(args, [])
+  assert len(cells) == 3
+  assert [cell[3] for cell in cells] == [args.out.parent / f"repeat_{i}" / "chain" / "scaly_M3" for i in range(1, 4)]
+  assert args.out.with_suffix(".summary.csv").is_file()
+
+
 def test_a_generated_cell_fills_every_code_generation_column(tmp_path: Path) -> None:
   """A cell stopped before compiling still writes every column code generation measures. The CSV
   writer refuses a value whose column is missing from ``FIELDS``."""
   import csv
 
-  result, _ = run_cell(
+  (result,), _ = run_cell(
     "race_cars",
     5,
     "scaly",
@@ -394,7 +441,6 @@ def test_a_generated_cell_fills_every_code_generation_column(tmp_path: Path) -> 
     compile_timeout=60,
     max_source_mb=0.0,
     benchmark_min_time="0.1s",
-    load_harvested=False,
   )
   assert result["compile_status"] == "skipped_size"
   out = tmp_path / "cells.csv"
@@ -412,8 +458,12 @@ def test_a_generated_cell_fills_every_code_generation_column(tmp_path: Path) -> 
     "source_bytes",
     "source_constant_bytes",
     "source_lines",
-    "workspace",
-    "integer_workspace",
+    "input_bytes",
+    "output_bytes",
+    "workspace_bytes",
+    "state_bytes",
+    "frame_bytes",
+    "vector_width",
     "argument_pointers",
     "result_pointers",
     "dispatch_trip_count",
@@ -440,42 +490,6 @@ def test_descriptor_kernel_exposes_carried_hessian_coloring_width() -> None:
   assert sparsity == hess_sparsity
   assert coloring_width == hessian.output_coloring_widths[0]
   assert coloring_width == 2
-
-
-def test_module_info_records_constructed_local_coloring_width() -> None:
-  @sc.function("module_info_piece")
-  def piece(inputs: sc.Tup[Annotated[sc.Vector1d, "a"], Annotated[sc.Vector1d, "b"]]) -> Annotated[sc.AnyTensor, "y"]:
-    a, b = inputs
-    return sc.stack([a, b])
-
-  @sc.function("module_info_mapped")
-  def mapped(z: sc.Vector5d) -> Annotated[sc.AnyTensor, "y"]:
-    return _mapped_call(piece, 4, [(z, 0, 1), (z, 1, 1)])
-
-  built = mapped.factory("module_info_spjac", ["z"], [sc.factory.SpJac("y", "z")])
-  sparsity = _value_order(as_concrete(built))
-  coloring_width = as_concrete(built).output_coloring_widths[0]
-  assert sparsity is not None
-  assert coloring_width == 2
-  assert max(sc.column_coloring(sparsity), default=-1) + 1 == 1
-
-  module = render_c_module(built, header_name="module_info_spjac.h", source_name="module_info_spjac.c")
-  info = _module_info(
-    built.name,
-    "scaly",
-    module,
-    [("z", 5)],
-    sparsity,
-    sparsity.shape,
-    0.0,
-    0.0,
-    "BM_ModuleInfoSpJac",
-    coloring_width=coloring_width,
-    w_size=module.workspace_size,
-    callable=built,
-  )
-
-  assert info["coloring_width"] == 2
 
 
 @pytest.mark.parametrize(("kind", "oracle"), [("jac", "nlp_jac_g"), ("hess", "nlp_hess_l")])
@@ -618,64 +632,6 @@ def test_dense_reference_streams_sparse_triangle_without_dense_allocation(monkey
   check_dense_reference([1.0, 2.0, 3.0], (0, 1, 2), (0, 1, 2), expected, expected.shape, label="streamed", layout="lower")
 
 
-def test_gbench_driver_uses_selected_nlpsol_result_and_input_contract(tmp_path) -> None:
-  info = {
-    "name": "casadi_jac_fixture",
-    "symbol": "nlp_jac_g",
-    "backend": "casadi_mx",
-    "header": "casadi_jac_fixture.h",
-    "inputs": [("x", 2), ("p", 1)],
-    "n_rows": 2,
-    "n_cols": 2,
-    "nnz": 3,
-    "rows": (0, 1, 1),
-    "cols": (0, 0, 1),
-    "w_size": 5,
-    "iw_size": 2,
-    "arg_size": 4,
-    "res_size": 3,
-    "output_index": 1,
-    "requested_output_indices": (1,),
-    "output_nnz": (2, 3),
-    "layout": "full",
-    "benchmark": "BM_CasadiJacFixture",
-  }
-  input_paths = {name: tmp_path / f"sample_{name}.bin" for name, _ in info["inputs"]}
-  expected_path = tmp_path / "expected_dense.bin"
-  source = gbench.write_cpp(info, tmp_path, input_paths, expected_path).read_text()
-
-  assert "static std::array<double, 4> dense{};" in source
-  assert "static std::array<double, 5> w{};" in source
-  assert "static std::array<double, 3> g_out_1{};" in source
-  assert "g_out_0" not in source
-  assert "std::array<double*, 3> res{};" in source
-  assert source.count("res.fill(nullptr);") == 2
-  assert source.count("res[1] = g_out_1.data();") == 2
-  assert "res[0] =" not in source
-  assert "arg[0] = g_x.data();" in source
-  assert "arg[1] = g_p.data();" in source
-  assert source.count("nlp_jac_g(arg.data()") == 2
-
-
-def _run_compiled_driver(
-  tmp_path: Path, info: dict, source: str, header: str, inputs: dict[str, np.ndarray], expected: np.ndarray
-) -> tuple[str, float | None, str]:
-  compiler = gbench.compiler()
-  if shutil.which(compiler[0]) is None:
-    pytest.skip("a C++ compiler is required for the driver smoke test")
-  prefix = gbench.gbench_prefix()
-  if not (prefix / "include" / "benchmark" / "benchmark.h").exists() or not (prefix / "lib" / "libbenchmark.a").exists():
-    pytest.skip("the pinned Google Benchmark build is not available")
-
-  (tmp_path / info["header"]).write_text(header)
-  (tmp_path / info["source"]).write_text(source)
-  input_paths, expected_path = write_samples(tmp_path, inputs, expected)
-  gbench.write_cpp(info, tmp_path, input_paths, expected_path)
-  compile_status, _, compile_note = gbench.compile_kernel(info, tmp_path, timeout=30)
-  assert compile_status == "ok", compile_note
-  return gbench.run_kernel(info, tmp_path, "0.001", timeout=30)
-
-
 def test_compiled_driver_checks_casadi_result_index_and_kernel_input_order(tmp_path: Path) -> None:
   header = """
 #pragma once
@@ -698,122 +654,28 @@ int nlp_jac_g(const double** arg, double** res, int*, double*, int) {
 }
 """
 
-  class Kernel:
-    def n_in(self) -> int:
-      return 2
-
-    def name_in(self, index: int) -> str:
-      return ("first", "second")[index]
-
   info = {
-    "name": "constructor_label",
     "symbol": "nlp_jac_g",
     "backend": "casadi_mx",
     "source": Path("casadi_jac_fixture.c"),
     "header": "casadi_jac_fixture.h",
-    "callable": Kernel(),
-    "inputs": [("second", 1), ("first", 1)],
-    "n_rows": 1,
-    "n_cols": 2,
-    "nnz": 2,
-    "rows": (0, 0),
-    "cols": (0, 1),
-    "w_size": 5,
-    "iw_size": 2,
+    "inputs": (("first", sc.TensorType((1,))), ("second", sc.TensorType((1,)))),
+    "outputs": {1: sc.TensorType((2,))},
+    "real_work_count": 5,
+    "integer_work_count": 2,
     "arg_size": 4,
     "res_size": 3,
-    "output_index": 1,
-    "requested_output_indices": (1,),
-    "output_nnz": (1, 2),
-    "layout": "full",
     "benchmark": "BM_CompiledCasadiJacFixture",
   }
-  _run_compiled_driver(tmp_path, info, source, header, {"first": np.array([2.0]), "second": np.array([3.0])}, np.array([2.0, 3.0]))
-
-
-def test_compiled_driver_runs_a_rendered_scaly_kernel_with_sanitized_inputs(tmp_path: Path) -> None:
-  @sc.function("rendered_driver_kernel")
-  def kernel(
-    inputs: sc.Tup[Annotated[sc.Vector1d, "x"], Annotated[sc.Vector1d, "lam:f"], Annotated[sc.Vector1d, "lam:g"]],
-  ) -> Annotated[sc.AnyTensor, "y"]:
-    x, lam_f, lam_g = inputs
-    return x + lam_f + 2.0 * lam_g
-
-  module = render_c_module(kernel, header_name="rendered_driver_kernel.h", source_name="rendered_driver_kernel.c")
-  info = {
-    "name": "wrong_construction_label",
-    "backend": "scaly",
-    "source": Path(module.source_name),
-    "header": module.header_name,
-    "callable": kernel,
-    "inputs": [("lam_g", 1), ("x", 1), ("lam_f", 1)],
-    "n_rows": 1,
-    "n_cols": 1,
-    "nnz": 1,
-    "rows": (0,),
-    "cols": (0,),
-    "w_size": module.workspace_size,
-    "arg_size": 3,
-    "res_size": 1,
-    "output_nnz": (1,),
-    "layout": "full",
-    "benchmark": "BM_CompiledScalyFixture",
-  }
-  _run_compiled_driver(
-    tmp_path,
-    info,
-    module.source,
-    module.header,
-    {"x": np.array([2.0]), "lam_f": np.array([3.0]), "lam_g": np.array([5.0])},
-    np.array([15.0]),
-  )
-
-
-def test_compiled_driver_rejects_omitted_nonzero_triangle_entry(tmp_path: Path) -> None:
-  header = """
-#pragma once
-#ifdef __cplusplus
-extern "C" {
-#endif
-typedef struct { unsigned char unused; } sparse_lower_fixture_workspace_t;
-int sparse_lower_fixture_abi(const void* const* arg, void* const* res, sparse_lower_fixture_workspace_t* w);
-#ifdef __cplusplus
-}
-#endif
-"""
-  source = """
-#include "sparse_lower_fixture.h"
-int sparse_lower_fixture_abi(const void* const*, void* const* res, sparse_lower_fixture_workspace_t*) {
-  double* out = res[0];
-  if (!out) return 11;
-  out[0] = 1.0;
-  out[1] = 3.0;
-  return 0;
-}
-"""
-  info = {
-    "name": "sparse_lower_fixture",
-    "symbol": "sparse_lower_fixture",
-    "backend": "scaly",
-    "source": Path("sparse_lower_fixture.c"),
-    "header": "sparse_lower_fixture.h",
-    "inputs": [],
-    "n_rows": 2,
-    "n_cols": 2,
-    "nnz": 2,
-    "rows": (0, 1),
-    "cols": (0, 1),
-    "w_size": 1,
-    "arg_size": 1,
-    "res_size": 1,
-    "output_index": 0,
-    "requested_output_indices": (0,),
-    "output_nnz": (2,),
-    "layout": "lower",
-    "benchmark": "BM_CompiledSparseLowerFixture",
-  }
-  status, _, note = _run_compiled_driver(tmp_path, info, source, header, {}, np.array([1.0, 2.0, 2.0, 3.0]))
-  assert status == "correctness_fail", note
+  (tmp_path / info["header"]).write_text(header)
+  (tmp_path / info["source"]).write_text(source)
+  paths, _ = write_inputs(tmp_path, info["inputs"], ((np.array([2.0]), np.array([3.0])),))
+  gbench.write_cpp(info, tmp_path, paths)
+  compile_status, _, note = gbench.compile_kernel(info, tmp_path, timeout=60)
+  assert compile_status == "ok", note
+  gbench.write_outputs(tmp_path)
+  (actual,) = read_outputs(tmp_path / "output_0.bin", info)
+  np.testing.assert_array_equal(actual, [2.0, 3.0])
 
 
 def test_dispatch_workspace_counts_promoted_lane_scratch():

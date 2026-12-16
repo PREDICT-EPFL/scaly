@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from benchmarks.harness.sweep import _dispatch_metrics, build_kernel
+from benchmarks.harness.sweep import PROBLEMS, _dispatch_metrics
 from scaly.codegen.c import render_program_c
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.passes.range import lower_function, main_proc
@@ -17,16 +17,16 @@ from scaly.passes.range import lower_function, main_proc
 pytestmark = pytest.mark.slow
 
 
-def _build(tmp_path: Path, workload: str, size: int) -> dict:
-  out = tmp_path / f"{workload}_{size}"
+def _build(tmp_path: Path, problem: str, size: int) -> dict:
+  out = tmp_path / f"{problem}_{size}"
   out.mkdir()
-  return build_kernel(workload, size, "scaly", out)
+  return PROBLEMS[problem].build(size, "scaly", out)
 
 
 def test_race_cars_jacobian_preserves_the_horizon_loop(tmp_path: Path) -> None:
   small, large = (_build(tmp_path, "race_cars_jac", size) for size in (5, 50))
   assert large["source_lines"] < 1.2 * small["source_lines"]
-  assert int(large["w_size"]) <= 3 * 2100
+  assert int(large["workspace_bytes"]) <= 8 * 3 * 2100
 
 
 def test_race_cars_jacobian_range_stage_computes_its_shared_values_once(tmp_path: Path) -> None:
@@ -58,7 +58,7 @@ def test_npmpc_jacobian_source_is_independent_of_horizon_and_width(tmp_path: Pat
   small, large, wide = _build(tmp_path, "npmpc_jac", 6), _build(tmp_path, "npmpc_jac", 100), _build(tmp_path, "npmpc_decoder_jac", 128)
   assert large["source_lines"] < 1.2 * small["source_lines"]
   assert wide["source_lines"] < 1.2 * small["source_lines"]
-  assert int(small["w_size"]) == int(large["w_size"]) == 0
+  assert int(small["workspace_bytes"]) == int(large["workspace_bytes"]) == 0
 
 
 def test_npmpc_lagrangian_hessian_source_is_independent_of_horizon_and_width(tmp_path: Path) -> None:
@@ -74,11 +74,11 @@ def test_npmpc_lagrangian_hessian_source_is_independent_of_horizon_and_width(tmp
 def test_chain_hessian_workspace_reads_its_transposed_blocks_in_place(tmp_path: Path) -> None:
   # The stacked stage Hessians are scattered into the dense assembly through a transpose; read in
   # place, that transpose holds no copy (109,944 doubles before #69, 66,744 after).
-  assert int(_build(tmp_path, "chain", 5)["w_size"]) < 100_000
+  assert int(_build(tmp_path, "chain", 5)["workspace_bytes"]) < 8 * 100_000
 
 
 def test_race_cars_lagrangian_hessian_needs_no_workspace(tmp_path: Path) -> None:
-  assert int(_build(tmp_path, "race_cars", 5)["w_size"]) == 0
+  assert int(_build(tmp_path, "race_cars", 5)["workspace_bytes"]) == 0
 
 
 def test_chain_hessian_assembly_forms_no_dense_buffer(tmp_path: Path) -> None:

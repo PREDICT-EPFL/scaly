@@ -1,4 +1,4 @@
-"""Race-car NMPC workload: a full-size Formula Student car on an FSDS track.
+"""Race-car NMPC problem: a full-size Formula Student car on an FSDS track.
 
 The kinematic bicycle model is discretised with RK4 and transcribed stage-wise
 into one equality residual per horizon. The seven physical parameters travel

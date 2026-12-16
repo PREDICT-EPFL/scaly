@@ -194,6 +194,52 @@ def test_two_solver_wrappers_in_one_translation_unit() -> None:
   assert len(flags) == len(set(flags)), flags
 
 
+@pytest.mark.solver("piqp")
+@pytest.mark.solver("ipopt")
+def test_two_exported_solver_hosts_link_into_one_program(tmp_path: Path) -> None:
+  from scaly.codegen import render_c_module
+  from scaly.codegen.external import compile_library
+
+  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("target", 2), name="exported_tracking")
+  def tracking(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
+
+  cc = c_compiler()
+  headers, calls, objects, flags = [], [], [], []
+  for backend in ("piqp", "ipopt"):
+    solve = sc.solver(tracking, backend, name=f"exported_{backend}")
+    name = f"{backend}_host"
+    module = render_c_module(sc.function(sc.arg("target", 2), outputs=sc.arg("x", 2), name=name)(lambda target: solve(2.0 * target)[0]))
+    (tmp_path / module.header_name).write_text(module.header)
+    source = tmp_path / module.source_name
+    source.write_text(module.source)
+    obj = source.with_suffix(".o")
+    includes = [flag for flag in module.link_flags if flag.startswith("-I")]
+    subprocess.run([*cc, "-O2", "-Wall", "-Werror", "-c", str(source), *includes, "-o", str(obj)], check=True, capture_output=True)
+    objects += [str(obj), *(library for build in module._library_builds for library in compile_library(build, cc))]
+    flags += [flag for flag in module.link_flags if flag not in flags]
+    headers.append(f'#include "{module.header_name}"')
+    calls.append(f"""  static {name}_workspace_t {name}_w;
+  x[0] = x[1] = 0.0;
+  if ({name}_abi(arg, res, &{name}_w)) return 1;
+  if (std::fabs(x[0] - 2.0) > 1e-6 || std::fabs(x[1] + 4.0) > 1e-6) return 2;""")
+  driver = tmp_path / "driver.cpp"
+  driver.write_text(
+    "\n".join(
+      ["#include <cmath>", *headers, "int main() {", "  double target[2] = {1, -2}, x[2];", "  const void* arg[] = {target};", "  void* res[] = {x};"]
+      + [*calls, "  return 0;", "}", ""]
+    )
+  )
+  executable = tmp_path / "driver"
+  subprocess.run(
+    [*cxx_compiler(), "-std=c++17", "-O2", "-Wall", "-Werror", str(driver), *objects, *flags, "-lm", "-o", str(executable)],
+    check=True,
+    capture_output=True,
+  )
+  path = os.pathsep.join([*map(str, solver_paths().lib_dirs), os.environ["PATH"]])
+  subprocess.run([str(executable)], check=True, capture_output=True, env={**os.environ, "PATH": path})
+
+
 @pytest.mark.solver("sqp")
 def test_two_sqp_wrappers_in_one_translation_unit() -> None:
   @sc.problem("tu_tracking")

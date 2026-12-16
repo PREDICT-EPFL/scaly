@@ -33,7 +33,7 @@ def test_vector_math_policy_matches_supported_compiler_flags(monkeypatch: pytest
 
 def test_sweep_render_uses_the_selected_math_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
   import scaly as sc
-  from benchmarks.harness.sweep import _render_scaly
+  from benchmarks.harness.sweep import function_kernel
 
   @sc.function("math_policy")
   def kernel(x: sc.Vector4d) -> Annotated[sc.Vector4d, "y"]:
@@ -41,9 +41,8 @@ def test_sweep_render_uses_the_selected_math_policy(tmp_path: Path, monkeypatch:
 
   for policy in ("glibc", "none"):
     monkeypatch.setenv("SCALY_VECTOR_LIBM", policy)
-    module, _ = _render_scaly(kernel, "math_policy", tmp_path)
-    assert module.recipe.vector_libm == policy
-    assert ("-lmvec" in module.link_flags) == (policy == "glibc")
+    info = function_kernel(kernel, tmp_path, build_ms=0.0)
+    assert f"vector_libm={policy}" in (tmp_path / info["source"]).read_text()
 
 
 def test_headline_settings_reject_powersave_and_wrong_boost(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -72,13 +71,15 @@ def test_cpu_settings_reads_linux_policies_and_boost(tmp_path: Path) -> None:
 
 def test_dispersion_uses_successful_processes_and_keeps_failure_counts(tmp_path: Path) -> None:
   rows = [
-    dict(workload="fixture", size=2, backend="scaly", runtime_status=status, runtime_ns=runtime)
+    dict(problem="fixture", size=2, backend="scaly", input_index=0, runtime_status=status, runtime_ns=runtime)
     for status, runtime in [("ok", "10"), ("ok", "20"), ("correctness_fail", "1000")]
   ]
+  rows.append(dict(rows[0], input_index=1, runtime_ns="50"))
   out = tmp_path / "summary.csv"
   summarize_runs(rows, out)
   with out.open() as fp:
-    summary = next(csv.DictReader(fp))
+    summary, other_input = csv.DictReader(fp)
+  assert other_input["input_index"] == "1" and float(other_input["runtime_ns_mean"]) == 50
   assert summary["attempts"] == "3" and summary["successful"] == "2"
   assert float(summary["runtime_ns_mean"]) == 15
   assert float(summary["runtime_ns_stdev"]) == pytest.approx(50**0.5)
@@ -86,80 +87,6 @@ def test_dispersion_uses_successful_processes_and_keeps_failure_counts(tmp_path:
   summarize_runs(rows[:1], out)
   with out.open() as fp:
     assert next(csv.DictReader(fp))["runtime_ns_stdev"] == ""
-
-
-def test_closed_loop_cli_rotates_oracles_and_rejects_reused_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-  import sys
-
-  from benchmarks import run
-  from benchmarks.harness import timing
-
-  calls = []
-  monkeypatch.setattr(run, "configure_math_policy", lambda **kwargs: None)
-  monkeypatch.setattr(
-    sys,
-    "argv",
-    [
-      "run.py",
-      "closed-loop",
-      "--problem",
-      "race_cars",
-      "--solver",
-      "ipopt,sqp",
-      "--oracle",
-      "scaly,casadi",
-      "--repetitions",
-      "3",
-      "--out-dir",
-      str(tmp_path),
-    ],
-  )
-  monkeypatch.setattr(run.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
-  monkeypatch.setattr(run, "collect", lambda *args: {})
-  monkeypatch.setattr(run, "write", lambda *args: None)
-  monkeypatch.setattr(timing, "summarize_modes", lambda *args: [])
-  run.main()
-  pairs = [(command[command.index("--solver") + 1], command[command.index("--oracle") + 1]) for command, _ in calls]
-  assert len(pairs) == 12 and len(set(pairs[:4])) == 4
-  assert pairs[4:8] == pairs[1:4] + pairs[:1] and pairs[8:] == pairs[2:4] + pairs[:2]
-  caches = [kwargs["env"]["SCALY_CACHE_DIR"] for _, kwargs in calls]
-  assert len(set(caches)) == 12 and all(Path(cache).is_dir() for cache in caches)
-  with pytest.raises(SystemExit) as error:
-    run.main()
-  assert error.value.code == 2
-  assert len(calls) == 12
-  sys.argv.append("--overwrite")
-  run.main()
-  assert len(calls) == 24
-
-
-def test_closed_loop_cli_runs_one_explicit_repetition_in_a_fresh_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-  import sys
-
-  from benchmarks import run
-  from benchmarks.harness import timing
-
-  calls = []
-  monkeypatch.setattr(run, "configure_math_policy", lambda **kwargs: None)
-  argv = ["run.py", "closed-loop", "--problem", "chain", "--solver", "ipopt", "--oracle", "scaly", "--repetitions", "1", "--out-dir", str(tmp_path)]
-  monkeypatch.setattr(sys, "argv", argv)
-  monkeypatch.setattr(run.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
-  monkeypatch.setattr(run, "collect", lambda *args: {})
-  monkeypatch.setattr(run, "write", lambda *args: None)
-  monkeypatch.setattr(timing, "summarize_modes", lambda *args: [])
-  run.main()
-  ((command, kwargs),) = calls
-  assert command[command.index("--out-dir") + 1] == str(tmp_path / "repeat_1")
-  assert kwargs["env"]["SCALY_CACHE_DIR"] == str(tmp_path / "repeat_1" / "cache" / "chain" / "ipopt+scaly")
-  # the child episode adds interpreted/ itself, so the parent must not
-  interpreted = tmp_path / "interpreted-run"
-  argv[argv.index("chain")] = "race_cars"
-  argv[argv.index("scaly")] = "casadi"
-  argv[-1] = str(interpreted)
-  argv.append("--casadi-interpreted")
-  run.main()
-  command = calls[-1][0]
-  assert command[command.index("--out-dir") + 1] == str(interpreted / "repeat_1")
 
 
 def test_cpu_provenance_without_linux_interfaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -184,14 +111,14 @@ def test_smoke_skips_a_comparison_backend_over_the_compile_budget(monkeypatch: p
 
   timeout = {"compile_status": "timeout", "runtime_status": "skipped", "runtime_ns": "", "note": "compile > 180s (kernel_compile_ms)"}
   ok = {"compile_status": "ok", "runtime_status": "ok", "runtime_ns": 1.0, "note": ""}
-  info = {"nnz": 1, "w_size": 0, "n_rows": 2, "n_cols": 2}
+  info = {"nnz": 1, "workspace_bytes": 0, "n_rows": 2, "n_cols": 2}
   monkeypatch.setattr(run, "SMOKE_CELLS", {"npmpc_jac": (("scaly", 6), ("casadi_sx", 6))})
-  monkeypatch.setattr(run, "run_cell", lambda workload, size, backend, *a, **k: (dict(ok if backend == "scaly" else timeout), info))
-  run._benchmark_smoke(full=True)
+  monkeypatch.setattr(run, "run_cell", lambda problem, size, backend, *a, **k: ([dict(ok if backend == "scaly" else timeout)], info))
+  run._problem_cells("npmpc_jac", full=True)
   assert "backend=casadi_sx: skipped (compile > 180s" in capsys.readouterr().out
-  monkeypatch.setattr(run, "run_cell", lambda *a, **k: (dict(timeout), info))
+  monkeypatch.setattr(run, "run_cell", lambda *a, **k: ([dict(timeout)], info))
   with pytest.raises(RuntimeError, match="npmpc_jac scaly size=6 smoke failed"):
-    run._benchmark_smoke(full=True)
+    run._problem_cells("npmpc_jac", full=True)
 
 
 def test_problem_checks_compile_at_O0(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,65 +135,45 @@ def test_problem_checks_compile_at_O0(monkeypatch: pytest.MonkeyPatch) -> None:
   assert flags == ["-O0"]
 
 
-@pytest.mark.parametrize(
-  ("select", "skip", "problems", "benchmarks", "solver_call"),
-  [
-    (None, None, True, True, False),
-    (["problems"], None, True, False, None),
-    (None, ["benchmarks"], True, False, False),
-    (["solver_call"], None, False, False, True),
-  ],
-  ids=["default", "select-problems", "skip-benchmarks", "select-solver-call"],
-)
-def test_smoke_dispatches_the_selected_groups(
-  select: list[str] | None,
-  skip: list[str] | None,
-  problems: bool,
-  benchmarks: bool,
-  solver_call: bool | None,
-  monkeypatch: pytest.MonkeyPatch,
-) -> None:
-  """``solver_call`` is the requirement passed to the solver-call smoke, or None when it must not run."""
-  from concurrent.futures import Future
+def test_smoke_runs_cells_before_the_checks_of_the_selected_problems(monkeypatch: pytest.MonkeyPatch) -> None:
+  from concurrent.futures import ThreadPoolExecutor
   from types import SimpleNamespace
+
   from benchmarks import run
 
-  submitted = []
+  calls = []
 
-  class Pool:
-    def __init__(self, **kwargs):
-      pass
+  def pool(*, mp_context, max_tasks_per_child):
+    # a fresh process per problem keeps the checks' -O0 out of every other problem's cells
+    assert (mp_context.get_start_method(), max_tasks_per_child) == ("spawn", 1)
+    return ThreadPoolExecutor(1)
 
-    def __enter__(self):
-      return self
-
-    def __exit__(self, *args):
-      pass
-
-    def submit(self, task):
-      submitted.append(task)
-      future = Future()
-      future.set_result(None)
-      return future
-
-  monkeypatch.setattr(run, "ProcessPoolExecutor", Pool)
-  solver_calls = []
-  monkeypatch.setattr(run, "_solver_call_smoke", lambda **kw: solver_calls.append(kw["required"]))
   monkeypatch.delenv("SCALY_REQUIRE_SOLVERS", raising=False)
-  assert run.smoke(SimpleNamespace(select=select, skip=skip, full=False))
-  assert [task.args[0] for task in submitted if task.func == run._problem_checks] == (list(run.QUICK_CHECKS) if problems else [])
-  assert any(task.func == run._benchmark_smoke for task in submitted) == benchmarks
-  assert solver_calls == ([] if solver_call is None else [solver_call])
+  monkeypatch.setattr(run, "ProcessPoolExecutor", pool)
+  monkeypatch.setattr(run, "_problem_cells", lambda problem, full: calls.append(("cells", problem, full)))
+  monkeypatch.setattr(run, "_problem_checks", lambda problem, full: calls.append(("checks", problem, full)))
+  assert run.smoke(SimpleNamespace(problems=["npmpc", "cholesky"], full=True))
+  assert calls == [("cells", "npmpc", True), ("checks", "npmpc", True), ("cells", "cholesky", True)]
+
+
+def test_smoke_runs_an_unlisted_problem_on_scaly_at_its_smallest_size(monkeypatch: pytest.MonkeyPatch) -> None:
+  from benchmarks import run
+
+  cells = []
+  ok = {"compile_status": "ok", "runtime_status": "ok", "runtime_ns": 1.0, "note": ""}
+  monkeypatch.setattr(run, "run_cell", lambda problem, size, backend, *a, **k: cells.append((problem, size, backend)) or ([ok], None))
+  run._problem_cells("npmpc_decoder", full=False)
+  assert cells == [("npmpc_decoder", 16, "scaly")]
 
 
 @pytest.mark.parametrize("required,missing", [("1", "ipopt"), ("piqp,sqp", "piqp")])
-def test_solver_driver_enforces_required_backend_list(required: str, missing: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_smoke_enforces_the_required_solver_list(required: str, missing: str, monkeypatch: pytest.MonkeyPatch) -> None:
   from benchmarks import run
 
   monkeypatch.setenv("SCALY_REQUIRE_SOLVERS", required)
   monkeypatch.setattr(run, "solver_loadable", lambda name: name != missing)
   with pytest.raises(RuntimeError, match=f"required.*{missing}"):
-    run._solver_call_smoke(required=False)
+    run.smoke(None)
 
 
 @pytest.mark.parametrize("required", ["piqp,sqp"])

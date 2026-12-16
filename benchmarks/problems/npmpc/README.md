@@ -107,10 +107,9 @@ receive the same runtime data and retain the same structure.
 
 ### The plant
 
-The analytic rigid-body Furuta model — the true physics the learned model approximates, which is
-what makes the closed loop meaningful. System 3, the pendulum the paper's closed-loop figure and the
-recovered latent code both belong to: `l_p = 0.1378`, `m_p = 0.00881`, `l_r = 0.0895`,
-`m_r = 0.0273`. Episode start `x_0 = (π, 0, 0, 0)`, hanging down, 100 steps.
+The plant rollout check uses an analytic rigid-body model of the paper's system 3, with
+`l_p = 0.1378`, `m_p = 0.00881`, `l_r = 0.0895` and `m_r = 0.0273`. The released episode starts
+with the pendulum hanging at `x_0 = (π, 0, 0, 0)`.
 
 ## Vendored data
 
@@ -128,8 +127,7 @@ neural-process open-loop rollout behind it, `x_oracle` the same rollout under th
 `mpc_t` their measured per-step loop times, which run 14.1–19.3 ms against their 20 ms budget — plus
 the scalars `steps`, `dt` and `horizon_steps`.
 
-Their config records `sim_steps: 50` while the released episode ran 100 steps; the canonical episode
-here runs 100 too, following the artifact rather than the config.
+The released episode ran 100 steps.
 
 The latent code is pinned data rather than something computed. Their code computes it at startup by
 encoding a context trajectory and never saves it, and the trajectory is not reproducible: their
@@ -157,22 +155,6 @@ for system 3 and establishes that this re-implementation of their decoder is fai
   wall-clock time steps, so no two runs agree and neither is reproducible. Ours integrates in
   process with 80 fixed midpoint substeps over each 20 ms interval — the same nominal rate. This is
   why their saved episode is used as a per-step gate rather than as a trajectory to match.
-- **No delay compensation.** This is the one departure that changes behaviour rather than only
-  reproducibility, so it is worth spelling out. Their controller pins the first horizon node to the
-  measurement pushed one step forward through the learned model, because their plant keeps moving in
-  another process while the solve runs. This loop is synchronous: the control the solve returns acts
-  over the very next interval, so pinning the first node one step ahead does not remove a delay, it
-  adds one. On this pendulum one 20 ms interval at the torque limit is worth about 10 rad/s, and the
-  effect is not subtle — measured over 100 steps:
-
-  | first node pinned to | applied over | settles | final offset from upright |
-  |---|---|---|---|
-  | the measurement | the next interval | **step 10** | 0.01° |
-  | the measurement pushed one step on | the next interval | never — spins through six revolutions | 179.7° |
-  | the measurement pushed one step on | the interval after next | step 31, after overshooting to 4π | 0.25° |
-
-  The runner uses the first. Their own episode settles at step 14, and the difference is exactly the
-  delay their compensation exists to cover.
 - **The encoder is not reproduced.** It is `GELU[64, 128, 128, 64]`, and GELU needs `erf`, which
   Scaly's expression surface does not have. Nothing in this benchmark needs the encoder: the latent
   code is pinned. An in-graph encoder is only needed for the online adaptation their conclusion
@@ -183,17 +165,12 @@ for system 3 and establishes that this re-implementation of their decoder is fai
 
 ## Benchmark results
 
-This README owns the formulation, reference data, and correctness gates. It does not copy timing
-tables. The [current benchmark results](../../../docs/benchmarks/index.md) contain the canonical
-closed-loop comparison, and the [scalability tables](../../../docs/benchmarks/scalability.md) contain
-every horizon cell from the latest study.
+The [scalability results](../../../docs/benchmarks/scalability.md) include the horizon sweep.
+See the [closed-loop example](../../../examples/closed_loop/README.md) for the controller.
 
 ## Gates
 
-This problem contributes sixteen gates to `benchmarks/run.py smoke --select problems`, which runs
-every problem's. Each was shown to fail by perturbing what it checks, and the perturbations that
-did *not* fire are recorded below too, because a gate that cannot fail reads as coverage without
-being any.
+Run the formulation checks with `uv run benchmarks/run.py smoke --problems npmpc --full`.
 
 | gate | what it holds |
 |---|---|
@@ -207,18 +184,12 @@ being any.
 | `runtime_tuning_parameters` | one compiled Scaly function responds to runtime changes in `dt`, cost weights and `P` |
 | `casadi_runtime_parameters` | CasADi reads the same runtime fields and matches Scaly after each change |
 | `initial_guess` | the cold start rotates *forward* to upright, which picks the swing-up direction |
-| `exact_hessian` | the IPOPT column really consumes the generated exact Lagrangian Hessian |
-| `episode_artifacts` | shapes, finiteness, the first node inside the band, the plan's first control applied |
-| `episode_swings_up` | the closed-loop claim: up from hanging and held, slack and bounds inactive |
+| `exact_hessian` | IPOPT calls the generated exact Lagrangian Hessian |
 | `reference_episode` | the cross-implementation gate, below |
-| `sqp_matches_ipopt` | per-step agreement between the two solvers, tolerances from measured healthy steps |
-| `oracles_agree` | identical iteration counts and trajectories from both oracle providers under IPOPT |
-| `sqp_oracles_agree` | the same under the SQP, where both providers are compiled C |
-| `recorded_scene` | the runner feeds the 3D scene builders this problem's own data |
 
-### What the cross-implementation gate establishes, and what it does not
+### Comparison with the released episode
 
-For every step of their released episode, `reference_episode` solves our NLP from the state and warm
+After the first step of their released episode, `reference_episode` solves our NLP from the state and warm
 start their run recorded and compares. Three things, in increasing strength of claim:
 
 1. **Their recorded solution is feasible under our dynamics**, to 5.4e-6 — their solver tolerance
@@ -244,25 +215,6 @@ local minimum and the two runs pick different ones: at step 8 their horizon and 
 tolerance until that passed would have left a gate that could not fail, so the window is reported
 instead and the first diverging step is named on failure.
 
-### What each gate was perturbed with
-
-Firing perturbations, one example each where the gate is not obvious: zeroing the terminal weight or
-biasing the latent code by 0.3 stops `episode_swings_up`, and so does widening or tightening the
-torque bound tenfold; handing IPOPT a `limited-memory` Hessian approximation trips `exact_hessian`
-(via the Hessian oracle's call count dropping to zero, since `sc.nlp` always *attaches* one);
-opening the arm-angle upper family downwards trips `constraint_rows`; a 0.1% change in the terminal
-weight moves `sqp_matches_ipopt`; dropping the inter-stage cost from the CasADi mirror alone trips
-both `oracles_agree` gates; swapping the two recorded angles trips `recorded_scene`.
-
-Perturbations that did **not** fire, which is worth knowing:
-
-- A **50% heavier plant** does not stop `episode_swings_up` — the controller still brings the
-  pendulum up. That is a robustness result, not a gap.
-- **Reversing the cold start** does not stop it either: the pendulum swings up the other way and
-  settles just the same. `initial_guess` is what pins the direction.
-- **Moving the arm-angle stage weight from 1.5 to 6.0** does not move `reference_episode`, for the
-  reason given above. `reference_config` is what pins the weights.
-
 ### One thing worth telling the authors
 
 Their reported closed-loop cost metric (`metrics['cost'] = 481.49` in the released episode) cannot be
@@ -271,28 +223,6 @@ reproduced from the trajectory they saved with the weights their own `stage_cost
 the run rather than part of the controller, so nothing here depends on it and nothing gates it — and
 because the pickled metrics are dropped from the trimmed episode, checking this needs their original
 `experiment_np_m3.npz` rather than the vendored copy.
-
-## Scene
-
-`NpmpcRecorder` subclasses `Recorder` directly, because this is a rotating linkage rather than a
-planar vehicle: the pose is two angles and the geometry hangs off a `scene → arm → pendulum`
-transform chain, below the `world → scene` transform every problem's recorder publishes. The arm frame rotates by φ about the vertical at the top of the shaft; the pendulum
-frame sits at the arm tip and rotates by θ about the arm's own axis. Both rods are frame-locked and
-logged once per step in body coordinates, so the transforms do the moving.
-
-Topics: `/furuta/state` (θ, φ, τ), `/furuta/plan` (the solved horizon's two angles), `/scene`,
-`/scene/horizon`, `/scene/static`, `/tf`, plus the shared `/control` and `/telemetry`. The base, the
-shaft and the ±2 rad arm-angle bound go on `/scene/static` once at time zero — the bound as two
-radial lines, so an active bound is visible in the picture and not only in the telemetry. The tip
-trail and the predicted tip path are in the `scene` frame rather than a body frame, which is why
-`furuta_tip` exists and why `tests/viz/test_recording.py` pins it against the transform chain: if
-the two ever disagree, the plan floats away from the pendulum it belongs to.
-
-The layout is not generated. In Foxglove Desktop, enable `/scene`, `/scene/static` and
-`/scene/horizon` in a 3D panel with the display frame set to `scene`, add plots for the
-`upright_error_deg`, `arm_angle` and `slack` telemetry scalars and for `/control`, then export and
-check the file in as `foxglove-layout.json`. A scene topic is invisible until the layout turns it
-on, so `/scene/horizon` in particular shows nothing until it is enabled.
 
 ## Compiler coverage
 

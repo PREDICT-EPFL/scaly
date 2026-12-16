@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import contextlib
 import csv
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 import multiprocessing
 import random
 import statistics
 import subprocess
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 import shutil
 import signal
@@ -18,66 +20,53 @@ import time
 import numpy as np
 
 from scaly.function.concrete import ConcreteFunction
+from scaly.function.model import as_concrete
+from scaly.ir.layout import DenseLayout
 import scaly as sc
 from scaly.codegen.abi import c_ident
 from scaly.codegen.aot import render_c_module
+from scaly.codegen.toolchain import native_recipe
 from scaly.ir.expr import is_map, topo
 from scaly.ir.program import walk_program, ProgramNode, ProgramOp
 from scaly.solvers.graph import solver_descriptor
-from benchmarks.harness import ROOT, RESULTS, constant_tables, gbench, object_bytes, object_constant_symbols, vector_libm
-from benchmarks.harness.correctness import check_dense_reference, write_samples
+from benchmarks.harness import ROOT, constant_tables, gbench, object_bytes, object_constant_symbols, vector_libm
+from benchmarks.harness.correctness import DenseReference, read_outputs, write_inputs
 from benchmarks.harness.provenance import collect, write, require_headline_settings
 from benchmarks.problems import chain, npmpc, race_cars
 
-DEFAULT_SIZES = {
-  "chain": [3, 5, 9, 17, 33, 65],
-  "chain_jac": [3, 5, 9, 17, 33, 65],
-  "race_cars": [5, 10, 25, 50, 100, 200, 400],
-  "race_cars_jac": [5, 10, 25, 50, 100, 200, 400],
-  "unbumpercars": [2, 4, 8],
-  "npmpc": [6, 12, 25, 50, 100, 200],
-  "npmpc_jac": [6, 12, 25, 50, 100, 200],
-  "npmpc_decoder": [16, 32, 64, 128, 256],
-  "npmpc_decoder_jac": [16, 32, 64, 128, 256],
-}
-STAGE_BACKENDS = ("scaly", "casadi_sx", "casadi_mx", "casadi_call_mx", "casadi_map_sx")
-# The gemm encodings batch every repetition's dense network layer into one matrix-matrix product,
-# so they exist only for the two problems with a network in the stage.
-GEMM_BACKENDS = ("casadi_mx_gemm",)
-BACKENDS = (*STAGE_BACKENDS, *GEMM_BACKENDS)
-NPMPC_WORKLOADS = ("npmpc", "npmpc_jac", "npmpc_decoder", "npmpc_decoder_jac")
-DEFAULT_BACKENDS = {
-  workload: ("scaly", "casadi_sx", "casadi_mx", *GEMM_BACKENDS)
-  if workload == "unbumpercars"
-  else (BACKENDS if workload in NPMPC_WORKLOADS else STAGE_BACKENDS)
-  for workload in DEFAULT_SIZES
-}
-CELL_AXES = {
-  "chain": "M",
-  "chain_jac": "M",
-  "race_cars": "N",
-  "race_cars_jac": "N",
-  "unbumpercars": "C",
-  "npmpc": "N",
-  "npmpc_jac": "N",
-  "npmpc_decoder": "W",
-  "npmpc_decoder_jac": "W",
-}
+_CASADI_STAGES = ("scaly", "casadi_sx", "casadi_mx", "casadi_call_mx", "casadi_map_sx")
+# The gemm encoding batches the dense network layer of every repetition into one product.
+_CASADI_GEMM = "casadi_mx_gemm"
+
+InputSets = tuple[tuple[np.ndarray, ...], ...]
+Check = Callable[[int, tuple[np.ndarray, ...]], None]
 
 
-def _kernel_kind(workload: str) -> str:
-  return "jac" if workload.endswith("_jac") else "hess"
+@dataclass(frozen=True, eq=False)
+class Sample:
+  """ABI-ordered input sets, their correctness check, and the size of any prepared solver state."""
+
+  inputs: InputSets
+  check: Check
+  state_bytes: int = 0
 
 
-def _scaly_inputs(kernel: ConcreteFunction) -> list[tuple[str, int]]:
-  return [(c_ident(name), expr.size) for name, expr in zip(kernel.input_names, kernel.inputs, strict=True)]
+@dataclass(frozen=True)
+class Problem:
+  """A sized kernel and a sampler that supplies ABI-ordered input leaves and a result check."""
+
+  sizes: tuple[int, ...]
+  axis: str
+  backends: tuple[str, ...]
+  build: Callable[..., dict]
+  sample: Callable[[int, dict], Sample]
 
 
 FIELDS = [
   "process_id",
   "repetition",
   "backend_order",
-  "workload",
+  "problem",
   "size",
   "backend",
   "layout",
@@ -87,8 +76,15 @@ FIELDS = [
   "executable_bytes",
   "executable_constant_bytes",
   "source_lines",
-  "workspace",
-  "integer_workspace",
+  "input_index",
+  "inputs_sha256",
+  "input_bytes",
+  "output_bytes",
+  "workspace_bytes",
+  "state_bytes",
+  "stack_bytes",
+  "frame_bytes",
+  "vector_width",
   "argument_pointers",
   "result_pointers",
   "dispatch_trip_count",
@@ -161,28 +157,36 @@ def codegen_deadline(seconds: float):
     signal.signal(signal.SIGALRM, previous)
 
 
-def _send_codegen(connection, function, args, kwargs):
+def _send_codegen(connection, function, args, kwargs, finish):
   try:
-    connection.send((True, function(*args, **kwargs)))
+    result = function(*args, **kwargs)
+    if finish is not None:
+      # Tell the parent codegen finished before sampling, checking and timing in this process.
+      connection.send((True, None))
+      result = finish(result)
+    connection.send((True, result))
   except Exception as error:
     connection.send((False, error))
   finally:
     connection.close()
 
 
-def generate_with_deadline(function, args, kwargs, seconds: float):
+def generate_with_deadline(function, args, kwargs, seconds: float, *, finish=None):
   if sys.platform != "win32" or seconds <= 0:
     with codegen_deadline(seconds):
-      return function(*args, **kwargs)
+      result = function(*args, **kwargs)
+    return result if finish is None else finish(result)
   context = multiprocessing.get_context("spawn")
   receiver, sender = context.Pipe(duplex=False)
-  process = context.Process(target=_send_codegen, args=(sender, function, args, kwargs))
+  process = context.Process(target=_send_codegen, args=(sender, function, args, kwargs, finish))
   process.start()
   sender.close()
   try:
     if not receiver.poll(seconds):
       raise CodegenTimeout(f"codegen exceeded {seconds:.0f}s")
     ok, result = receiver.recv()
+    if ok and finish is not None:
+      ok, result = receiver.recv()
     if not ok:
       raise result
     return result
@@ -324,57 +328,59 @@ def _dispatch_metrics(fun: ConcreteFunction, prog: ProgramNode) -> tuple[int | s
   return trip_count, workspace, work[trip_count]
 
 
-def _module_info(
-  name: str,
-  backend: str,
-  module,
-  inputs,
-  sparsity,
-  shape,
-  build_ms: float,
-  render_ms: float,
-  benchmark: str,
-  coloring_width: int | None = None,
-  layout: str = "full",
-  **extra,
-) -> dict:
-  source_path = Path(module.source_name)
-  dispatch_trip_count, dispatch_workspace, dispatch_arithmetic = _dispatch_metrics(module.fun, module.program)
-  return {
-    "name": name,
-    "backend": backend,
-    "layout": layout,
-    "source": source_path,
-    "header": module.header_name,
-    "inputs": inputs,
-    "nnz": sparsity.nnz,
-    "n_rows": shape[0],
-    "n_cols": shape[1],
-    "rows": tuple(int(x) for x in sparsity.rows),
-    "cols": tuple(int(x) for x in sparsity.cols),
-    "w_size": extra.pop("w_size"),
-    "iw_size": extra.pop("iw_size", 0),
-    "source_bytes": len(module.source.encode()),
-    "source_lines": module.source.count("\n") + 1,
-    "arg_size": len(module.fun.inputs),
-    "res_size": len(module.fun.outputs),
-    "dispatch_trip_count": dispatch_trip_count,
-    "dispatch_workspace": dispatch_workspace,
-    "dispatch_arithmetic": dispatch_arithmetic,
-    "coloring_width": coloring_width,
-    "build_ms": build_ms,
-    "render_ms": render_ms,
-    "benchmark": benchmark,
-    **extra,
-  }
-
-
-def _render_scaly(fun: sc.Function | ConcreteFunction, name: str, out_dir: Path):
+def function_kernel(fun: sc.Function | ConcreteFunction, out_dir: Path, *, build_ms: float, benchmark: str | None = None) -> dict:
+  """Render a Scaly Function and describe its typed pointer ABI to the wrapper."""
   started = time.perf_counter()
-  module = render_c_module(fun, header_name=f"{name}.h", source_name=f"{name}.c", vector_libm=vector_libm())
+  kernel = as_concrete(fun)
+  name = kernel.name
+  module = render_c_module(kernel, header_name=f"{name}.h", source_name=f"{name}.c", vector_libm=vector_libm())
   (out_dir / module.header_name).write_text(module.header)
   (out_dir / module.source_name).write_text(module.source)
-  return module, (time.perf_counter() - started) * 1000
+  render_ms = (time.perf_counter() - started) * 1000
+  dispatch_trip_count, dispatch_workspace, dispatch_arithmetic = _dispatch_metrics(module.fun, module.program)
+  return dict(
+    name=name,
+    symbol=c_ident(name),
+    backend="scaly",
+    source=Path(module.source_name),
+    header=module.header_name,
+    source_bytes=len(module.source.encode()),
+    source_lines=module.source.count("\n") + 1,
+    inputs=tuple(
+      (c_ident(name), sc.TensorType(type_.storage_shape, type_.dtype))
+      for name, type_ in zip(kernel.input_names, kernel.input_tree.types, strict=True)
+    ),
+    outputs={index: sc.TensorType(type_.storage_shape, type_.dtype) for index, type_ in enumerate(kernel.output_tree.types)},
+    output_layouts={index: layout for index, layout in enumerate(kernel.output_tree.layouts) if isinstance(layout, DenseLayout)},
+    workspace_bytes=module.workspace_size,
+    frame_bytes=module.frame_bytes,
+    # "auto" resolves from the target macros of the flags the kernel is compiled with, which the probe shares
+    vector_width=native_recipe(gbench.c_compiler()).vector_width if module.recipe.vector_width == "auto" else module.recipe.vector_width,
+    arg_size=len(kernel.inputs),
+    res_size=len(kernel.outputs),
+    dispatch_trip_count=dispatch_trip_count,
+    dispatch_workspace=dispatch_workspace,
+    dispatch_arithmetic=dispatch_arithmetic,
+    build_ms=build_ms,
+    render_ms=render_ms,
+    benchmark=benchmark or f"BM_{c_ident(name)}",
+    callable=kernel,
+  )
+
+
+def _scaly_derivative(solver: sc.Solver, kind: str, out_dir: Path, benchmark: str, started: float) -> dict:
+  kernel, sparsity, coloring_width = _descriptor_kernel(solver, kind)
+  info = function_kernel(kernel, out_dir, build_ms=(time.perf_counter() - started) * 1000, benchmark=benchmark)
+  info.update(
+    layout="lower" if kind == "hess" else "full",
+    nnz=sparsity.nnz,
+    n_rows=sparsity.shape[0],
+    n_cols=sparsity.shape[1],
+    rows=tuple(int(x) for x in sparsity.rows),
+    cols=tuple(int(x) for x in sparsity.cols),
+    coloring_width=coloring_width,
+  )
+  return info
 
 
 def _descriptor_kernel(solver: sc.Solver, kind: str):
@@ -488,90 +494,27 @@ def _npmpc_repeated_pieces(horizon: int, decoder, stage_sym, *, mapped: bool):
   return {**pieces, "h_eq": ca.reshape(rows, npmpc.NX * horizon, 1)}
 
 
-def _race_cars_scaly(workload: str, size: int, out_dir: Path) -> dict:
-  from benchmarks.problems.race_cars.closed_loop import EpisodeConfig, _race_car_nlp
+def _race_cars_scaly(_axis: str, kind: str, size: int, out_dir: Path, benchmark: str) -> dict:
+  from benchmarks.problems.race_cars.nlp import EpisodeConfig, _race_car_nlp
 
-  kind = _kernel_kind(workload)
   started = time.perf_counter()
-  kernel, sparsity, coloring_width = _descriptor_kernel(_race_car_nlp(EpisodeConfig(horizon=size)), kind)
-  name = kernel.name
-  build_ms = (time.perf_counter() - started) * 1000
-  module, render_ms = _render_scaly(kernel, name, out_dir)
-  inputs = _scaly_inputs(kernel)
-  benchmark = f"BM_ScalyRaceCar{'ConstraintJac' if kind == 'jac' else 'LagHess'}N{size}"
-  return _module_info(
-    name,
-    "scaly",
-    module,
-    inputs,
-    sparsity,
-    sparsity.shape,
-    build_ms,
-    render_ms,
-    benchmark,
-    coloring_width=coloring_width,
-    layout="lower" if _kernel_kind(workload) == "hess" else "full",
-    w_size=module.workspace_size // 8,
-    callable=kernel,
-  )
+  return _scaly_derivative(_race_car_nlp(EpisodeConfig(horizon=size)), kind, out_dir, benchmark, started)
 
 
-def _chain_scaly(workload: str, size: int, out_dir: Path) -> dict:
-  horizon = chain.HORIZON
-  kind = _kernel_kind(workload)
-  benchmark = f"BM_ScalyChain{'EqJac' if kind == 'jac' else 'LagHess'}M{size}"
+def _chain_scaly(_axis: str, kind: str, size: int, out_dir: Path, benchmark: str) -> dict:
   started = time.perf_counter()
-  kernel, sparsity, coloring_width = _descriptor_kernel(chain.chain_nlp(size, horizon), kind)
-  inputs = _scaly_inputs(kernel)
-  name = kernel.name
-  build_ms = (time.perf_counter() - started) * 1000
-  module, render_ms = _render_scaly(kernel, name, out_dir)
-  return _module_info(
-    name,
-    "scaly",
-    module,
-    inputs,
-    sparsity,
-    sparsity.shape,
-    build_ms,
-    render_ms,
-    benchmark,
-    coloring_width=coloring_width,
-    layout="lower" if _kernel_kind(workload) == "hess" else "full",
-    w_size=module.workspace_size // 8,
-    callable=kernel,
-  )
+  return _scaly_derivative(chain.chain_nlp(size, chain.HORIZON), kind, out_dir, benchmark, started)
 
 
-def _unbumpercars_scaly(size: int, out_dir: Path) -> dict:
+def _unbumpercars_scaly(_axis: str, kind: str, size: int, out_dir: Path, benchmark: str) -> dict:
   from benchmarks.problems.unbumpercars.common import ClosedLoopConfig, FilterConfig
-  from benchmarks.problems.unbumpercars.filters import build_scaly_nlp
+  from benchmarks.problems.unbumpercars.nlp import build_scaly_nlp
 
   started = time.perf_counter()
-  cfg = ClosedLoopConfig(ncars=size)
-  solver = build_scaly_nlp(cfg, FilterConfig(model="dt"))
-  kernel, sparsity, coloring_width = _descriptor_kernel(solver, "hess")
-  name = kernel.name
-  build_ms = (time.perf_counter() - started) * 1000
-  module, render_ms = _render_scaly(kernel, name, out_dir)
-  return _module_info(
-    name,
-    "scaly",
-    module,
-    _scaly_inputs(kernel),
-    sparsity,
-    sparsity.shape,
-    build_ms,
-    render_ms,
-    f"BM_ScalyUnbumpercarsLagHessC{size}",
-    coloring_width=coloring_width,
-    layout="lower",
-    w_size=module.workspace_size // 8,
-    callable=kernel,
-  )
+  return _scaly_derivative(build_scaly_nlp(ClosedLoopConfig(ncars=size), FilterConfig(model="dt")), kind, out_dir, benchmark, started)
 
 
-def _npmpc_cell(workload: str, size: int) -> tuple[int, npmpc.Decoder, np.ndarray, np.ndarray | None]:
+def _npmpc_cell(axis: str, size: int) -> tuple[int, npmpc.Decoder, np.ndarray, np.ndarray | None]:
   """Resolve a cell on any npmpc axis into (horizon, decoder, weights, terminal weight).
 
   The horizon axes carry the trained decoder the paper deployed, with the Riccati terminal weight
@@ -581,7 +524,7 @@ def _npmpc_cell(workload: str, size: int) -> tuple[int, npmpc.Decoder, np.ndarra
   upright, so those cells take the plain terminal weight instead of solving the Riccati equation;
   the terminal matrix is a constant either way, so this cannot move a timing.
   """
-  if workload in ("npmpc", "npmpc_jac"):
+  if axis == "N":
     decoder = npmpc.Decoder()
     weights = npmpc.load_decoder_weights(decoder)
     return size, decoder, weights, npmpc.terminal_P(decoder, npmpc.pack_params(decoder, weights))
@@ -589,116 +532,67 @@ def _npmpc_cell(workload: str, size: int) -> tuple[int, npmpc.Decoder, np.ndarra
   return npmpc.HORIZON, decoder, npmpc.random_decoder_weights(decoder), None
 
 
-def _npmpc_scaly(workload: str, size: int, out_dir: Path) -> dict:
-  horizon, decoder, _, _ = _npmpc_cell(workload, size)
-  axis = CELL_AXES[workload]
+def _npmpc_scaly(axis: str, kind: str, size: int, out_dir: Path, benchmark: str) -> dict:
+  horizon, decoder, _, _ = _npmpc_cell(axis, size)
   started = time.perf_counter()
-  kind = _kernel_kind(workload)
-  built, sparsity, coloring_width = _descriptor_kernel(npmpc.npmpc_nlp(horizon, decoder), kind)
-  name = built.name
-  if kind == "hess":
-    benchmark = f"BM_ScalyNpmpcLagHess{axis}{size}"
-  else:
-    benchmark = f"BM_ScalyNpmpcConstraintJac{axis}{size}"
-  inputs = _scaly_inputs(built)
-  build_ms = (time.perf_counter() - started) * 1000
-  module, render_ms = _render_scaly(built, name, out_dir)
-  return _module_info(
-    name,
-    "scaly",
-    module,
-    inputs,
-    sparsity,
-    sparsity.shape,
-    build_ms,
-    render_ms,
-    benchmark,
-    coloring_width=coloring_width,
-    layout="lower" if _kernel_kind(workload) == "hess" else "full",
-    w_size=module.workspace_size // 8,
-    callable=built,
+  return _scaly_derivative(npmpc.npmpc_nlp(horizon, decoder), kind, out_dir, benchmark, started)
+
+
+def _chain_casadi(_axis, size, sym_t, repeated, mapped, gemm):
+  return chain._ca_nlp_pieces(size, chain.HORIZON, sym_t, map_stages=mapped, call_stages=repeated)
+
+
+def _race_cars_casadi(_axis, size, sym_t, repeated, mapped, gemm):
+  import casadi as ca
+  from benchmarks.problems.race_cars.casadi_nlp import build_casadi_race_car_nlp
+  from benchmarks.problems.race_cars.nlp import EpisodeConfig
+
+  config = EpisodeConfig(horizon=size)
+  pieces = _race_cars_repeated_pieces(config, sym_t, mapped=mapped) if repeated else build_casadi_race_car_nlp(config, sym_t)
+  return pieces["z"], pieces["p"], pieces["f"], ca.vertcat(pieces["h_eq"], pieces["g_ineq"])
+
+
+def _npmpc_casadi(axis, size, sym_t, repeated, mapped, gemm):
+  import casadi as ca
+
+  horizon, decoder, _, _ = _npmpc_cell(axis, size)
+  pieces = (
+    _npmpc_repeated_pieces(horizon, decoder, sym_t, mapped=mapped)
+    if repeated
+    else npmpc._ca_npmpc_joint_parameter_pieces(horizon, decoder, sym_t, batched=gemm)
   )
+  return pieces["z"], pieces["p"], pieces["f"], ca.vertcat(pieces["h_eq"], pieces["g_ineq"])
 
 
-def _casadi(workload: str, size: int, backend: str, out_dir: Path, *, transform: bool = True) -> dict:
+def _unbumpercars_casadi(_axis, size, sym_t, repeated, mapped, gemm):
+  from benchmarks.problems.unbumpercars.common import ClosedLoopConfig, FilterConfig, load_dt_mlp_weights
+  from benchmarks.problems.unbumpercars.nlp import CasadiDTCBFSafetyFilter
+
+  controller = CasadiDTCBFSafetyFilter(
+    ClosedLoopConfig(ncars=size), FilterConfig(model="dt"), load_dt_mlp_weights(), _sym_t=sym_t, _mlp="batched" if gemm else "percar"
+  )
+  return controller.z_expr, controller.p_expr, controller.cost_expr, controller.g_expr
+
+
+def _build_derivative(scaly, casadi, kernel, stem, label, axis, size: int, backend: str, out_dir: Path, *, cse: bool, transform: bool = True) -> dict:
+  if backend == "scaly":
+    return scaly(axis, kernel, size, out_dir, f"BM_Scaly{label}{axis}{size}")
+
   import casadi as ca
 
   kind = backend.removeprefix("casadi_")
-  if backend not in BACKENDS or kind == "scaly":
-    raise ValueError(f"unsupported CasADi backend {backend!r}")
   repeated = kind in {"call_mx", "map_sx"}
   mapped = kind == "map_sx"
-  gemm = backend in GEMM_BACKENDS
+  gemm = backend == _CASADI_GEMM
   sym_t = ca.SX if kind in {"sx", "map_sx"} else ca.MX
-  label = {"sx": "Sx", "mx": "Mx", "call_mx": "CallMx", "map_sx": "MapSx"}.get(kind, "MxGemm")
-  stem = {
-    "chain": "chain_lag",
-    "chain_jac": "chain_eq",
-    "race_cars": "race_car_lag",
-    "race_cars_jac": "race_car_constraints",
-    "unbumpercars": "unbumpercars_lag",
-    "npmpc": "npmpc_lag",
-    "npmpc_jac": "npmpc_constraints",
-    "npmpc_decoder": "npmpc_lag",
-    "npmpc_decoder_jac": "npmpc_constraints",
-  }[workload]
-  axis = CELL_AXES[workload]
-  kernel = _kernel_kind(workload)
+  encoding = {"sx": "Sx", "mx": "Mx", "call_mx": "CallMx", "map_sx": "MapSx", "mx_gemm": "MxGemm"}[kind]
   name = f"casadi_{kind}_{stem}_{kernel}_{axis}{size}"
-  # SX is already the scalar encoding. Expanding an MX outer graph would silently turn the
-  # call/map encodings into a different benchmark, so only the literal SX cell asks for expand.
+  benchmark = f"BM_Casadi{encoding}{label}{axis}{size}"
+  # Expanding MX would replace the call/map encodings with the scalar encoding.
   expand = kind == "sx"
-  cse = workload in ("chain", "chain_jac")
   started = time.perf_counter()
-  if gemm and workload not in ("unbumpercars", *NPMPC_WORKLOADS):
-    raise ValueError(f"{backend} is not defined for {workload}")
-  if workload in ("chain", "chain_jac"):
-    horizon = chain.HORIZON
-    z, p, cost, constraints = chain._ca_nlp_pieces(size, horizon, sym_t, map_stages=mapped, call_stages=repeated)
-    fn = _casadi_descriptor_kernel(ca, name, z, p, cost, constraints, kernel, expand=expand, cse=cse)
-    benchmark = f"BM_Casadi{label}Chain{'EqJac' if kernel == 'jac' else 'LagHess'}M{size}"
-  elif workload in ("race_cars", "race_cars_jac"):
-    from benchmarks.problems.race_cars.casadi_nlp import build_casadi_race_car_nlp
-    from benchmarks.problems.race_cars.closed_loop import EpisodeConfig
-
-    config = EpisodeConfig(horizon=size)
-    pieces = _race_cars_repeated_pieces(config, sym_t, mapped=mapped) if repeated else build_casadi_race_car_nlp(config, sym_t)
-    constraints = ca.vertcat(pieces["h_eq"], pieces["g_ineq"])
-    fn = _casadi_descriptor_kernel(ca, name, pieces["z"], pieces["p"], pieces["f"], constraints, kernel, expand=expand)
-    benchmark = f"BM_Casadi{label}RaceCar{'ConstraintJac' if kernel == 'jac' else 'LagHess'}N{size}"
-  elif workload in NPMPC_WORKLOADS:
-    horizon, decoder, _, _ = _npmpc_cell(workload, size)
-    pieces = (
-      _npmpc_repeated_pieces(horizon, decoder, sym_t, mapped=mapped)
-      if repeated
-      else npmpc._ca_npmpc_joint_parameter_pieces(horizon, decoder, sym_t, batched=gemm)
-    )
-    constraints = ca.vertcat(pieces["h_eq"], pieces["g_ineq"])
-    fn = _casadi_descriptor_kernel(ca, name, pieces["z"], pieces["p"], pieces["f"], constraints, kernel, expand=expand)
-    benchmark = f"BM_Casadi{label}NpmpcLagHess{axis}{size}" if kernel == "hess" else f"BM_Casadi{label}NpmpcConstraintJac{axis}{size}"
-  else:
-    from benchmarks.problems.unbumpercars.common import ClosedLoopConfig, FilterConfig, load_dt_mlp_weights
-    from benchmarks.problems.unbumpercars.filters import CasadiDTCBFSafetyFilter
-
-    controller = CasadiDTCBFSafetyFilter(
-      ClosedLoopConfig(ncars=size),
-      FilterConfig(model="dt"),
-      load_dt_mlp_weights(),
-      _build_solver=False,
-      _sym_t=sym_t,
-      _mlp="batched" if gemm else "percar",
-    )
-    fn = _casadi_descriptor_kernel(
-      ca,
-      name,
-      controller.z_expr,
-      controller.p_expr,
-      controller.cost_expr,
-      controller.g_expr,
-      kernel,
-      expand=expand,
-    )
-    benchmark = f"BM_Casadi{label}UnbumpercarsLagHessC{size}"
+  z, p, cost, constraints = casadi(axis, size, sym_t, repeated, mapped, gemm)
+  fn = _casadi_descriptor_kernel(ca, name, z, p, cost, constraints, kernel, expand=expand, cse=cse)
   if transform:
     fn = fn.transform({})
   build_ms = (time.perf_counter() - started) * 1000
@@ -721,9 +615,11 @@ def _casadi(workload: str, size: int, backend: str, out_dir: Path, *, transform:
     "backend": backend,
     "source": Path(f"{name}.c"),
     "header": f"{name}.h",
-    "inputs": [(fn.name_in(index), int(fn.numel_in(index))) for index in range(fn.n_in())],
-    "w_size": fn.sz_w(),
-    "iw_size": fn.sz_iw(),
+    "inputs": tuple((fn.name_in(index), sc.TensorType((int(fn.sparsity_in(index).nnz()),))) for index in range(fn.n_in())),
+    "outputs": {index: sc.TensorType((int(fn.sparsity_out(index).nnz()),)) for index in _CASADI_REQUESTED_OUTPUTS[kernel]},
+    "real_work_count": int(fn.sz_w()),
+    "integer_work_count": int(fn.sz_iw()),
+    "workspace_bytes": int(fn.sz_w()) * 8 + int(fn.sz_iw()) * 4,
     "source_bytes": len(source.encode()),
     "source_lines": source.count("\n") + 1,
     "dispatch_trip_count": "",
@@ -740,208 +636,403 @@ def _casadi(workload: str, size: int, backend: str, out_dir: Path, *, transform:
   }
 
 
-def build_kernel(workload: str, size: int, backend: str, out_dir: Path, *, casadi_transform: bool = True) -> dict:
-  if backend == "scaly":
-    if workload in NPMPC_WORKLOADS:
-      return _npmpc_scaly(workload, size, out_dir)
-    if workload in ("chain", "chain_jac"):
-      return _chain_scaly(workload, size, out_dir)
-    if workload in ("race_cars", "race_cars_jac"):
-      return _race_cars_scaly(workload, size, out_dir)
-    return _unbumpercars_scaly(size, out_dir)
-  return _casadi(workload, size, backend, out_dir, transform=casadi_transform)
-
-
-def _harvested_inputs(workload: str, size: int) -> dict[str, np.ndarray] | None:
-  canonical = {
-    ("chain", 5): RESULTS / "closed-loop" / "chain" / "ipopt+scaly",
-    ("chain_jac", 5): RESULTS / "closed-loop" / "chain" / "ipopt+scaly",
-    ("race_cars", 50): RESULTS / "closed-loop" / "race_cars" / "ipopt+scaly",
-    ("race_cars_jac", 50): RESULTS / "closed-loop" / "race_cars" / "ipopt+scaly",
-    ("unbumpercars", 8): RESULTS / "closed-loop" / "unbumpercars" / "ipopt+scaly",
-    ("npmpc", npmpc.HORIZON): RESULTS / "closed-loop" / "npmpc" / "ipopt+scaly",
-    ("npmpc_jac", npmpc.HORIZON): RESULTS / "closed-loop" / "npmpc" / "ipopt+scaly",
-  }.get((workload, size))
-  if canonical is None:
-    return None
-  path = canonical / "representative_fe_inputs.npz"
-  if not path.exists():
-    return None
-  with np.load(path) as data:
-    return {name: np.asarray(data[name], dtype=np.float64) for name in data.files}
-
-
-def _unbumpercars_hessian_inputs(size: int, harvested: dict[str, np.ndarray] | None) -> tuple[dict[str, np.ndarray], np.ndarray]:
+def _unbumpercars_hessian_inputs(size: int) -> tuple[dict[str, np.ndarray], np.ndarray]:
   from benchmarks.problems.unbumpercars.common import (
-    NCTRL,
-    NSTATE,
-    N_PHYSICS,
-    N_PW_DT,
     ClosedLoopConfig,
     FilterConfig,
     load_dt_mlp_weights,
     sample_initial_states,
   )
-  from benchmarks.problems.unbumpercars.filters import CasadiDTCBFSafetyFilter
+  from benchmarks.problems.unbumpercars.nlp import CasadiDTCBFSafetyFilter
 
   cfg, filt_cfg, weights = ClosedLoopConfig(ncars=size), FilterConfig(model="dt"), load_dt_mlp_weights()
-  if harvested is None:
-    bar_x = sample_initial_states(cfg, collision_free=False).reshape(-1)
-    u_des = np.tile([cfg.nominal_speed, 0.0], size)
-    pieces = {
-      "z": np.concatenate([u_des, np.zeros(cfg.n_slack)]),
-      "lam_f": np.array(1.0),
-      "lam_g": np.linspace(0.1, 1.0, cfg.n_slack),
-      "bar_x": bar_x,
-      "u_des": u_des,
-      "pw": weights.packed,
-      "physics": cfg.physics.array(),
-      "dt": np.array([cfg.dt]),
-    }
-  else:
-    pieces = harvested
-  expected_shapes = {
-    "z": (NCTRL * size + cfg.n_slack,),
-    "lam_f": (),
-    "lam_g": (cfg.n_slack,),
-    "bar_x": (NSTATE * size,),
-    "u_des": (NCTRL * size,),
-    "pw": (N_PW_DT,),
-    "physics": (N_PHYSICS,),
-    "dt": (1,),
+  bar_x = sample_initial_states(cfg, collision_free=False).reshape(-1)
+  u_des = np.tile([cfg.nominal_speed, 0.0], size)
+  pieces = {
+    "z": np.concatenate([u_des, np.zeros(cfg.n_slack)]),
+    "lam_f": np.array(1.0),
+    "lam_g": np.linspace(0.1, 1.0, cfg.n_slack),
+    "bar_x": bar_x,
+    "u_des": u_des,
+    "pw": weights.packed,
+    "physics": cfg.physics.array(),
+    "dt": np.array([cfg.dt]),
   }
-  missing = sorted(set(expected_shapes) - set(pieces))
-  extra = sorted(set(pieces) - set(expected_shapes))
-  if missing or extra:
-    raise ValueError(f"harvested unbumpercars fields do not match C={size}: missing={missing}, extra={extra}")
-  for name, shape in expected_shapes.items():
-    if pieces[name].shape != shape:
-      raise ValueError(f"harvested unbumpercars field {name!r} does not match C={size}: {pieces[name].shape}, expected {shape}")
-    if not np.all(np.isfinite(pieces[name])):
-      raise ValueError(f"harvested unbumpercars field {name!r} contains non-finite values")
   p = np.concatenate([pieces[name] for name in ("bar_x", "u_des", "pw", "physics", "dt")])
-  reference = CasadiDTCBFSafetyFilter(cfg, filt_cfg, weights, _build_solver=False)
+  reference = CasadiDTCBFSafetyFilter(cfg, filt_cfg, weights)
   assert reference.hess_fn is not None
   expected = np.asarray(reference.hess_fn(pieces["z"], p, pieces["lam_f"], pieces["lam_g"]), dtype=np.float64).reshape(-1)
   return pieces, expected
 
 
-def _samples(
-  workload: str,
-  size: int,
-  info: dict,
-  out_dir: Path,
-  harvested: dict[str, np.ndarray] | None = None,
-  *,
-  load_harvested: bool = True,
-):
-  harvested = _harvested_inputs(workload, size) if harvested is None and load_harvested else harvested
-  kind = _kernel_kind(workload)
-  if workload in ("chain", "chain_jac"):
-    horizon = chain.HORIZON
-    if harvested is None:
-      zv, pv = chain.sample_inputs(size, horizon)
-    else:
-      zv, pv = harvested["z"], harvested["p"]
-    if zv.shape != (chain.n_dec(size, horizon),) or pv.shape != (chain.n_param(size),):
-      raise ValueError(f"harvested chain input shapes do not match M={size}, N={horizon}: {zv.shape}, {pv.shape}")
-    if kind == "jac":
-      expected = chain.chain_eq_jac_dense_reference(size, horizon, zv, pv).reshape(-1)
-      values = {"z": zv, "p": pv}
-    else:
-      lam_g = _mixed_sign_multipliers(chain.n_state(size) * (horizon + 1))
-      expected = chain.chain_lag_hess_dense_reference(size, horizon, zv, pv, 1.0, lam_g).reshape(-1)
-      values = {"z": zv, "lam_f": np.array(1.0), "lam_g": lam_g, "p": pv}
-  elif workload in ("race_cars", "race_cars_jac"):
-    if harvested is None:
-      rng = np.random.default_rng(7)
-      zv = rng.normal(scale=0.4, size=race_cars.NZ * (size + 1))
-      pv = np.concatenate([rng.normal(scale=0.4, size=race_cars.NX * (size + 1)), race_cars.RaceCarParams().array()])
-    else:
-      zv, pv = harvested["z"], harvested["p"]
-    if zv.shape != (race_cars.NZ * (size + 1),) or pv.shape != (race_cars.n_param(size),):
-      raise ValueError(f"harvested race_cars input shapes do not match N={size}: {zv.shape}, {pv.shape}")
-    if kind == "jac":
-      expected = race_cars.race_car_constraint_jac_dense_reference(size, zv, pv).reshape(-1)
-      values = {"z": zv, "p": pv}
-    else:
-      from benchmarks.problems.race_cars.closed_loop import EpisodeConfig, race_car_lag_hess_dense_reference
-
-      lam_g = _mixed_sign_multipliers(race_cars.NX * (size + 1) + 2 * size)
-      expected = race_car_lag_hess_dense_reference(EpisodeConfig(horizon=size), zv, pv, 1.0, lam_g).reshape(-1)
-      values = {"z": zv, "lam_f": np.array(1.0), "lam_g": lam_g, "p": pv}
-  elif workload in NPMPC_WORKLOADS:
-    horizon, decoder, weights, terminal = _npmpc_cell(workload, size)
-    if harvested is None:
-      zv, pw = npmpc.sample_inputs(horizon, decoder, weights)
-      terminal = np.diag(npmpc.CostWeights().x_end) if terminal is None else terminal
-      pv = npmpc.pack_nlp_params(decoder, zv[: npmpc.NX], pw, terminal)
-    else:
-      zv, pv = harvested["z"], harvested["p"]
-    if zv.shape != (npmpc.n_dec(horizon),) or pv.shape != (npmpc.n_param(decoder),):
-      raise ValueError(f"harvested npmpc input shapes do not match {CELL_AXES[workload]}={size}: {zv.shape}, {pv.shape}")
-    if kind == "hess":
-      lam_g = _mixed_sign_multipliers(sum(npmpc.constraint_counts(horizon)))
-      expected = npmpc.npmpc_lag_hess_dense_reference(horizon, zv, pv, 1.0, lam_g, decoder).reshape(-1)
-      values = {"z": zv, "lam_f": np.array(1.0), "lam_g": lam_g, "p": pv}
-    else:
-      expected = npmpc.npmpc_constraint_jac_dense_reference(horizon, zv, pv, decoder)
-      values = {"z": zv, "p": pv}
+def _sample_chain(_axis: str, kind: str, size: int, info: dict):
+  horizon = chain.HORIZON
+  zv, pv = chain.sample_inputs(size, horizon)
+  if kind == "jac":
+    expected = chain.chain_eq_jac_dense_reference(size, horizon, zv, pv).reshape(-1)
+    values = {"z": zv, "p": pv}
   else:
-    pieces, expected = _unbumpercars_hessian_inputs(size, harvested)
-    values = (
-      pieces
-      if info["backend"] == "scaly"
-      else {
-        "z": pieces["z"],
-        "lam_f": pieces["lam_f"],
-        "lam_g": pieces["lam_g"],
-        "p": np.concatenate([pieces[name] for name in ("bar_x", "u_des", "pw", "physics", "dt")]),
-      }
-    )
+    lam_g = _mixed_sign_multipliers(chain.n_state(size) * (horizon + 1))
+    expected = chain.chain_lag_hess_dense_reference(size, horizon, zv, pv, 1.0, lam_g).reshape(-1)
+    values = {"z": zv, "lam_f": np.array(1.0), "lam_g": lam_g, "p": pv}
+  return _derivative_sample(info, values, expected)
 
-  def sample_value(name: str) -> np.ndarray:
-    if name in values:
-      return values[name]
-    if name in {"x", info["inputs"][0][0]} and "z" in values:
-      return values["z"]
-    raise KeyError(f"no sample value for {name!r}; available values are {sorted(values)}")
 
-  # CasADi's nlpsol oracle names are the ABI: x, p, lam_f, lam_g. Scaly keeps its own named
-  # parameter inputs, so the x/z alias is resolved only at this boundary.
-  sample_values = {name: sample_value(name) for name, _ in info["inputs"]}
-  # The benchmark binary compares the timed kernel's values with the reference. Before compiling,
-  # check only the declared pattern against the reference, which needs no kernel evaluation.
-  rows, cols = np.asarray(info["rows"], dtype=np.int64), np.asarray(info["cols"], dtype=np.int64)
-  check_dense_reference(
-    np.asarray(expected, dtype=np.float64).reshape(info["n_rows"], info["n_cols"])[rows, cols],
-    rows,
-    cols,
-    expected,
-    (info["n_rows"], info["n_cols"]),
-    label=info["backend"],
-    layout=str(info.get("layout", "full")),
+def _sample_race_cars(_axis: str, kind: str, size: int, info: dict):
+  rng = np.random.default_rng(7)
+  zv = rng.normal(scale=0.4, size=race_cars.NZ * (size + 1))
+  pv = np.concatenate([rng.normal(scale=0.4, size=race_cars.NX * (size + 1)), race_cars.RaceCarParams().array()])
+  if kind == "jac":
+    expected = race_cars.race_car_constraint_jac_dense_reference(size, zv, pv).reshape(-1)
+    values = {"z": zv, "p": pv}
+  else:
+    from benchmarks.problems.race_cars.nlp import EpisodeConfig, race_car_lag_hess_dense_reference
+
+    lam_g = _mixed_sign_multipliers(race_cars.NX * (size + 1) + 2 * size)
+    expected = race_car_lag_hess_dense_reference(EpisodeConfig(horizon=size), zv, pv, 1.0, lam_g).reshape(-1)
+    values = {"z": zv, "lam_f": np.array(1.0), "lam_g": lam_g, "p": pv}
+  return _derivative_sample(info, values, expected)
+
+
+def _sample_npmpc(axis: str, kind: str, size: int, info: dict):
+  horizon, decoder, weights, terminal = _npmpc_cell(axis, size)
+  zv, pw = npmpc.sample_inputs(horizon, decoder, weights)
+  terminal = np.diag(npmpc.CostWeights().x_end) if terminal is None else terminal
+  pv = npmpc.pack_nlp_params(decoder, zv[: npmpc.NX], pw, terminal)
+  if kind == "hess":
+    lam_g = _mixed_sign_multipliers(sum(npmpc.constraint_counts(horizon)))
+    expected = npmpc.npmpc_lag_hess_dense_reference(horizon, zv, pv, 1.0, lam_g, decoder).reshape(-1)
+    values = {"z": zv, "lam_f": np.array(1.0), "lam_g": lam_g, "p": pv}
+  else:
+    expected = npmpc.npmpc_constraint_jac_dense_reference(horizon, zv, pv, decoder)
+    values = {"z": zv, "p": pv}
+  return _derivative_sample(info, values, expected)
+
+
+def _sample_unbumpercars(_axis: str, _kind: str, size: int, info: dict):
+  pieces, expected = _unbumpercars_hessian_inputs(size)
+  values = (
+    pieces
+    if info["backend"] == "scaly"
+    else {
+      "z": pieces["z"],
+      "lam_f": pieces["lam_f"],
+      "lam_g": pieces["lam_g"],
+      "p": np.concatenate([pieces[name] for name in ("bar_x", "u_des", "pw", "physics", "dt")]),
+    }
   )
-  return write_samples(out_dir, sample_values, expected)
+  return _derivative_sample(info, values, expected)
 
 
-def _prepare_windows_cell(workload, size, backend, out_dir, casadi_transform, max_source_mb, load_harvested):
-  info = build_kernel(workload, size, backend, out_dir, casadi_transform=casadi_transform)
-  input_paths, expected_path, error = None, None, None
-  if info["source_bytes"] <= max_source_mb * 1024 * 1024:
+def _derivative_sample(info: dict, values: dict[str, np.ndarray], expected: np.ndarray) -> Sample:
+  # CasADi uses x for z. The Scaly Unbumpercars descriptor names this input u_s.
+  decision_name = info["inputs"][0][0]
+  inputs = tuple(values[name] if name in values else values["z" if name == decision_name else name] for name, _ in info["inputs"])
+  rows, cols = np.asarray(info["rows"], dtype=np.int64), np.asarray(info["cols"], dtype=np.int64)
+  shape = info["n_rows"], info["n_cols"]
+  reference = DenseReference(np.asarray(expected, dtype=np.float64).reshape(-1), rows, cols, shape, info["backend"], info["layout"])
+  reference(0, (reference.expected.reshape(shape)[rows, cols],))
+  return Sample((inputs,), reference)
+
+
+def _build_cholesky(size: int, backend: str, out_dir: Path) -> dict:
+  from scaly.linalg import cholesky
+
+  started = time.perf_counter()
+
+  @sc.function(sc.arg("A", (size, size)), name="benchmark_cholesky")
+  def factor(A: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+    return cholesky(A)
+
+  return function_kernel(factor, out_dir, build_ms=(time.perf_counter() - started) * 1000)
+
+
+def _sample_cholesky(size: int, info: dict) -> Sample:
+  matrix = np.random.default_rng(0).standard_normal((size, size))
+  A = matrix @ matrix.T + np.eye(size)
+  expected = np.linalg.cholesky(A)
+
+  def check(index: int, outputs: tuple[np.ndarray, ...]) -> None:
+    L, status = outputs
+    np.testing.assert_equal(status, np.zeros((), np.int32))
+    np.testing.assert_allclose(L, expected, rtol=1e-12, atol=1e-12)
+
+  return Sample(((A,),), check)
+
+
+def _build_piqp(piqp_backend: str, size: int, backend: str, out_dir: Path) -> dict:
+  from examples.piqp_scaly import DENSE, SPARSE, Settings, build_solver
+  from examples.piqp_scaly.benchmark_problems import oscillating_masses
+  from examples.piqp_scaly.multistage import SPARSE_MULTISTAGE
+
+  started = time.perf_counter()
+  qp = oscillating_masses(size)._asdict()
+  settings = Settings()
+  selected = {"dense": DENSE, "sparse": SPARSE, "multistage": SPARSE_MULTISTAGE}[piqp_backend]
+  structure = {name: value for name, value in qp.items() if name not in ("c", "b")}
+  solver = build_solver(**structure, settings=settings, backend=selected)
+  solve = solver.solve.instantiate()
+  info = function_kernel(solve, out_dir, build_ms=(time.perf_counter() - started) * 1000)
+  info["private"] = solver, qp, settings, piqp_backend
+  return info
+
+
+def _sample_piqp(size: int, info: dict) -> Sample:
+  from examples.piqp_scaly import Status, reference
+  from examples.piqp_scaly.build import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS
+
+  solver, qp, settings, backend = info["private"]
+  fun = info["callable"]
+  state = solver.setup(solver.values(**qp))
+  leaves = fun.input_tree.flatten_numerical((state,), fun.name)
+  inputs = tuple(
+    value.swapaxes(-1, -2).reshape(-1) if isinstance(layout, DenseLayout) else value
+    for value, layout in zip(leaves, fun.input_tree.layouts, strict=True)
+  )
+  solve_ref = {
+    "dense": reference.solve_dense,
+    "sparse": reference.solve,
+    "multistage": partial(reference.solve, kkt_solver=reference.SPARSE_MULTISTAGE),
+  }[backend]
+  expected = solve_ref(**qp, settings=settings)
+  num_vars = len(SOLUTION_FIELDS)
+  iteration = 1 + num_vars + INFO_FIELDS.index("iter")
+
+  def check(index: int, outputs: tuple[np.ndarray, ...]) -> None:
+    status = FROM_SCALY_STATUS.get(int(outputs[0].item()))
+    assert status == Status.SOLVED, f"status {status}, expected SOLVED"
+    assert status == expected.status, f"status {status}, expected {expected.status}"
+    assert outputs[iteration] == expected.info["iter"], f"iterations {outputs[iteration]}, expected {expected.info['iter']}"
+    result = dict(zip(SOLUTION_FIELDS, outputs[1 : 1 + num_vars], strict=True))
+    for name, want in expected.variables.items():
+      got = result[name]
+      finite = np.isfinite(want)
+      scale = max(1.0, np.abs(want[finite]).max(initial=0.0))
+      np.testing.assert_array_equal(got[~finite], want[~finite], err_msg=name)
+      np.testing.assert_allclose(got[finite], want[finite], rtol=0.0, atol=1e-6 * scale, err_msg=name)
+
+  return Sample((inputs,), check, state_bytes=sum(value.nbytes for value in inputs))
+
+
+def _derivative_problem(sizes, axis, backends, scaly, casadi, sample, kind, stem, label, *, cse: bool = False) -> Problem:
+  return Problem(
+    sizes,
+    axis,
+    backends,
+    partial(_build_derivative, scaly, casadi, kind, stem, label, axis, cse=cse),
+    partial(sample, axis, kind),
+  )
+
+
+_CHAIN_SIZES = (3, 5, 9, 17, 33, 65)
+_RACE_CAR_SIZES = (5, 10, 25, 50, 100, 200, 400)
+_NPMPC_SIZES = (6, 12, 25, 50, 100, 200)
+_DECODER_SIZES = (16, 32, 64, 128, 256)
+_NPMPC_BACKENDS = (*_CASADI_STAGES, _CASADI_GEMM)
+_PIQP_SIZES = (3, 10, 20)
+
+PROBLEMS = {
+  "chain": _derivative_problem(
+    _CHAIN_SIZES, "M", _CASADI_STAGES, _chain_scaly, _chain_casadi, _sample_chain, "hess", "chain_lag", "ChainLagHess", cse=True
+  ),
+  "chain_jac": _derivative_problem(
+    _CHAIN_SIZES, "M", _CASADI_STAGES, _chain_scaly, _chain_casadi, _sample_chain, "jac", "chain_eq", "ChainEqJac", cse=True
+  ),
+  "race_cars": _derivative_problem(
+    _RACE_CAR_SIZES, "N", _CASADI_STAGES, _race_cars_scaly, _race_cars_casadi, _sample_race_cars, "hess", "race_car_lag", "RaceCarLagHess"
+  ),
+  "race_cars_jac": _derivative_problem(
+    _RACE_CAR_SIZES,
+    "N",
+    _CASADI_STAGES,
+    _race_cars_scaly,
+    _race_cars_casadi,
+    _sample_race_cars,
+    "jac",
+    "race_car_constraints",
+    "RaceCarConstraintJac",
+  ),
+  "unbumpercars": _derivative_problem(
+    (2, 4, 8),
+    "C",
+    ("scaly", "casadi_sx", "casadi_mx", _CASADI_GEMM),
+    _unbumpercars_scaly,
+    _unbumpercars_casadi,
+    _sample_unbumpercars,
+    "hess",
+    "unbumpercars_lag",
+    "UnbumpercarsLagHess",
+  ),
+  "npmpc": _derivative_problem(_NPMPC_SIZES, "N", _NPMPC_BACKENDS, _npmpc_scaly, _npmpc_casadi, _sample_npmpc, "hess", "npmpc_lag", "NpmpcLagHess"),
+  "npmpc_jac": _derivative_problem(
+    _NPMPC_SIZES, "N", _NPMPC_BACKENDS, _npmpc_scaly, _npmpc_casadi, _sample_npmpc, "jac", "npmpc_constraints", "NpmpcConstraintJac"
+  ),
+  "npmpc_decoder": _derivative_problem(
+    _DECODER_SIZES, "W", _NPMPC_BACKENDS, _npmpc_scaly, _npmpc_casadi, _sample_npmpc, "hess", "npmpc_lag", "NpmpcLagHess"
+  ),
+  "npmpc_decoder_jac": _derivative_problem(
+    _DECODER_SIZES, "W", _NPMPC_BACKENDS, _npmpc_scaly, _npmpc_casadi, _sample_npmpc, "jac", "npmpc_constraints", "NpmpcConstraintJac"
+  ),
+  "cholesky": Problem((4, 16, 32), "N", ("scaly",), _build_cholesky, _sample_cholesky),
+  "piqp_sparse": Problem(_PIQP_SIZES, "N", ("scaly",), partial(_build_piqp, "sparse"), _sample_piqp),
+  "piqp_dense": Problem(_PIQP_SIZES, "N", ("scaly",), partial(_build_piqp, "dense"), _sample_piqp),
+  "piqp_multistage": Problem(_PIQP_SIZES, "N", ("scaly",), partial(_build_piqp, "multistage"), _sample_piqp),
+}
+
+
+@contextlib.contextmanager
+def _cell_cache(out_dir: Path):
+  cache = out_dir / "scaly-cache"
+  cache.mkdir()
+  previous = os.environ.get("SCALY_CACHE_DIR")
+  os.environ["SCALY_CACHE_DIR"] = str(cache)
+  try:
+    yield
+  finally:
+    if previous is None:
+      os.environ.pop("SCALY_CACHE_DIR")
+    else:
+      os.environ["SCALY_CACHE_DIR"] = previous
+
+
+def _build_cell(entry: Problem, size: int, backend: str, out_dir: Path, casadi_transform: bool):
+  try:
+    options = {"transform": False} if backend != "scaly" and not casadi_transform else {}
+    return entry.build(size, backend, out_dir, **options), ""
+  except CodegenTimeout:
+    raise
+  except Exception as e:
+    return None, f"{type(e).__name__}: {e}"
+
+
+def _measure_cell(
+  problem: str,
+  entry: Problem,
+  size: int,
+  backend: str,
+  out_dir: Path,
+  compile_timeout: float,
+  max_source_mb: float,
+  benchmark_min_time: str,
+  built: tuple[dict | None, str],
+) -> tuple[list[dict[str, object]], dict | None]:
+  info, error = built
+  base: dict[str, object] = dict(problem=problem, size=size, backend=backend)
+  samples: list[dict[str, object]] = [{}]
+
+  def records(**metrics):
+    return [row(**(base | sample | metrics)) for sample in samples], info
+
+  if info is None:
+    return records(compile_status="codegen_error", runtime_status="skipped", note=error)
+  tables = constant_tables((out_dir / info["source"]).read_bytes())
+  base.update(
+    layout=info.get("layout", ""),
+    codegen_ms=f"{info['build_ms'] + info['render_ms']:.1f}",
+    build_ms=f"{info['build_ms']:.1f}",
+    render_ms=f"{info['render_ms']:.1f}",
+    source_bytes=info["source_bytes"],
+    source_constant_bytes=sum(tables),
+    source_lines=info["source_lines"],
+    input_bytes=sum(type_.storage_size * type_.dtype.itemsize for _, type_ in info["inputs"]),
+    output_bytes=sum(type_.storage_size * type_.dtype.itemsize for type_ in info["outputs"].values()),
+    workspace_bytes=info["workspace_bytes"],
+    state_bytes=0,
+    frame_bytes=info.get("frame_bytes", ""),
+    vector_width=info.get("vector_width", ""),
+    argument_pointers=info["arg_size"],
+    result_pointers=info["res_size"],
+    dispatch_trip_count=info["dispatch_trip_count"],
+    dispatch_workspace=info["dispatch_workspace"],
+    dispatch_arithmetic=info["dispatch_arithmetic"],
+    coloring_width=info["coloring_width"] if info.get("coloring_width") is not None else "",
+    nnz=info.get("nnz", ""),
+  )
+  source_mb = info["source_bytes"] / (1024 * 1024)
+  try:
+    if source_mb > max_source_mb:
+      return records(compile_status="skipped_size", runtime_status="skipped", note=f"source {source_mb:.1f} MB > {max_source_mb:.1f} MB")
     try:
-      input_paths, expected_path = _samples(workload, size, info, out_dir, load_harvested=load_harvested)
-    except Exception as exc:
-      error = str(exc)
-  # The numerical gate runs beside the unpicklable symbolic function, before crossing the process boundary.
-  info["inputs"] = [(name, size) for name, _, size in gbench._ordered_inputs(info)]
-  info["symbol"] = gbench._kernel_symbol(info)
-  info.pop("callable", None)
-  return info, input_paths, expected_path, error
+      sampled = entry.sample(size, info)
+    except Exception as e:
+      return records(compile_status="not_run", runtime_status="correctness_fail", note=str(e))
+    samples = [dict(input_index=index) for index in range(len(sampled.inputs))] or [{}]
+    base["state_bytes"] = sampled.state_bytes
+    try:
+      input_paths, hashes = write_inputs(out_dir, info["inputs"], sampled.inputs)
+      for sample, digest in zip(samples, hashes, strict=True):
+        sample["inputs_sha256"] = digest
+      gbench.write_cpp(info, out_dir, input_paths)
+    except Exception as e:
+      return records(compile_status="not_run", runtime_status="runtime_error", note=str(e))
+  finally:
+    # Return only the public metadata through the Windows worker pipe.
+    info.pop("callable", None)
+    info.pop("private", None)
+
+  compile_status, compile_ms, note = gbench.compile_kernel(info, out_dir, compile_timeout)
+  if compile_status != "ok":
+    return records(
+      compile_ms=f"{compile_ms:.1f}" if compile_ms is not None else f">{compile_timeout * 1000:.0f}",
+      compile_status=compile_status,
+      runtime_status="skipped",
+      note=note,
+    )
+  assert compile_ms is not None
+  executable_bytes, executable_constant_bytes = object_bytes(out_dir / "kernel.o")
+  if object_constant_symbols(out_dir / "kernel.o") > len(tables):
+    raise RuntimeError(f"{out_dir.name}: kernel.o holds more constant tables than constant_tables found in the source")
+  base.update(
+    executable_bytes=executable_bytes,
+    executable_constant_bytes=executable_constant_bytes,
+    compile_status="ok",
+    compile_ms=f"{compile_ms:.1f}",
+    **{key: f"{value:.1f}" for key, value in info["compile_timings"].items()},
+  )
+
+  try:
+    gbench.write_outputs(out_dir)
+    if sys.platform in {"linux", "darwin"}:
+      stack_bytes = (out_dir / "stack.txt").read_text().splitlines()
+      for sample, measured in zip(samples, stack_bytes, strict=True):
+        sample["stack_bytes"] = int(measured)
+  except Exception as e:
+    return records(runtime_status="runtime_error", note=str(e))
+
+  errors = {}
+  for index in range(len(samples)):
+    try:
+      outputs = read_outputs(out_dir / f"output_{index}.bin", info)
+    except Exception as e:
+      return records(runtime_status="runtime_error", note=f"input {index}: {e}")
+    try:
+      sampled.check(index, outputs)
+    except Exception as e:
+      errors[index] = str(e)
+  if errors:
+    return [
+      row(
+        **base,
+        **sample,
+        runtime_status="correctness_fail",
+        note=f"input {index}: {errors[index]}" if index in errors else f"timing skipped after input {next(iter(errors))} failed its check",
+      )
+      for index, sample in enumerate(samples)
+    ], info
+
+  status, runtimes, note = gbench.run_kernel(info, out_dir, benchmark_min_time)
+  for index, sample in enumerate(samples):
+    runtime = runtimes.get(index)
+    sample.update(
+      runtime_ns=f"{runtime:.1f}" if runtime is not None else "",
+      runtime_status="parse_fail" if status == "ok" and runtime is None else status,
+      note="benchmark JSON contained no matching iteration" if status == "ok" and runtime is None else note,
+    )
+  return records()
 
 
 def run_cell(
-  workload: str,
+  problem: str,
   size: int,
   backend: str,
   out_dir: Path,
@@ -950,98 +1041,33 @@ def run_cell(
   compile_timeout: float,
   max_source_mb: float,
   benchmark_min_time: str,
-  load_harvested: bool = True,
   casadi_transform: bool = True,
-) -> tuple[dict[str, object], dict | None]:
+) -> tuple[list[dict[str, object]], dict | None]:
+  out_dir = out_dir.resolve()
   if out_dir.exists():
     shutil.rmtree(out_dir)
   out_dir.mkdir(parents=True)
-  sample_error = None
+  entry = PROBLEMS[problem]
+  finish = partial(_measure_cell, problem, entry, size, backend, out_dir, compile_timeout, max_source_mb, benchmark_min_time)
   try:
-    if sys.platform == "win32":
-      info, input_paths, expected_path, sample_error = generate_with_deadline(
-        _prepare_windows_cell, (workload, size, backend, out_dir, casadi_transform, max_source_mb, load_harvested), {}, codegen_timeout
-      )
-    else:
-      with codegen_deadline(codegen_timeout):
-        info = build_kernel(workload, size, backend, out_dir, casadi_transform=casadi_transform)
+    with _cell_cache(out_dir):
+      return generate_with_deadline(_build_cell, (entry, size, backend, out_dir, casadi_transform), {}, codegen_timeout, finish=finish)
   except CodegenTimeout as e:
-    return row(workload=workload, size=size, backend=backend, compile_status="codegen_timeout", runtime_status="skipped", note=str(e)), None
-  except Exception as e:
-    return row(
-      workload=workload, size=size, backend=backend, compile_status="codegen_error", runtime_status="skipped", note=f"{type(e).__name__}: {e}"
-    ), None
-  codegen_ms = info["build_ms"] + info["render_ms"]
-  tables = constant_tables((out_dir / info["source"]).read_bytes())
-  base = dict(
-    workload=workload,
-    size=size,
-    backend=backend,
-    layout=info["layout"],
-    codegen_ms=f"{codegen_ms:.1f}",
-    build_ms=f"{info['build_ms']:.1f}",
-    render_ms=f"{info['render_ms']:.1f}",
-    source_bytes=info["source_bytes"],
-    source_constant_bytes=sum(tables),
-    source_lines=info["source_lines"],
-    workspace=info["w_size"],
-    integer_workspace=info["iw_size"],
-    argument_pointers=info["arg_size"],
-    result_pointers=info["res_size"],
-    dispatch_trip_count=info["dispatch_trip_count"],
-    dispatch_workspace=info["dispatch_workspace"],
-    dispatch_arithmetic=info["dispatch_arithmetic"],
-    coloring_width=info["coloring_width"],
-    nnz=info["nnz"],
-  )
-  source_mb = info["source_bytes"] / (1024 * 1024)
-  if source_mb > max_source_mb:
-    return row(**base, compile_status="skipped_size", runtime_status="skipped", note=f"source {source_mb:.1f} MB > {max_source_mb:.1f} MB"), info
-  try:
-    if sample_error is not None:
-      raise RuntimeError(sample_error)
-    if sys.platform != "win32":
-      input_paths, expected_path = _samples(workload, size, info, out_dir, load_harvested=load_harvested)
-  except Exception as e:
-    return row(**base, compile_status="not_run", runtime_status="correctness_fail", note=str(e)), info
-  gbench.write_cpp(info, out_dir, input_paths, expected_path)
-  compile_status, compile_ms, note = gbench.compile_kernel(info, out_dir, compile_timeout)
-  if compile_status != "ok":
-    return row(
-      **base,
-      compile_ms=f"{compile_ms:.1f}" if compile_ms is not None else f">{compile_timeout * 1000:.0f}",
-      compile_status=compile_status,
-      runtime_status="skipped",
-      note=note,
-    ), info
-  runtime_status, runtime_ns, note = gbench.run_kernel(info, out_dir, benchmark_min_time)
-  executable_bytes, executable_constant_bytes = object_bytes(out_dir / "kernel.o")
-  if object_constant_symbols(out_dir / "kernel.o") > len(tables):
-    raise RuntimeError(f"{out_dir.name}: kernel.o holds more constant tables than constant_tables found in the source")
-  return row(
-    **base,
-    executable_bytes=executable_bytes,
-    executable_constant_bytes=executable_constant_bytes,
-    compile_ms=f"{compile_ms:.1f}",
-    compile_status="ok",
-    **{key: f"{value:.1f}" for key, value in info["compile_timings"].items()},
-    runtime_ns=f"{runtime_ns:.1f}" if runtime_ns is not None else "",
-    runtime_status=runtime_status,
-    note=note,
-  ), info
+    return [row(problem=problem, size=size, backend=backend, compile_status="codegen_timeout", runtime_status="skipped", note=str(e))], None
 
 
-def _fresh_cell(workload, size, backend, out_dir, options):
-  result = run_cell(workload, size, backend, out_dir, **options)[0]
-  result["process_id"] = os.getpid()
-  return result
+def _fresh_cell(problem, size, backend, out_dir, options):
+  results, _ = run_cell(problem, size, backend, out_dir, **options)
+  for result in results:
+    result["process_id"] = os.getpid()
+  return results
 
 
 def summarize_runs(rows: list[dict], out: Path) -> None:
   """Report dispersion across fresh processes while retaining every raw row."""
   groups = {}
   for result in rows:
-    groups.setdefault((result["workload"], result["size"], result["backend"]), []).append(result)
+    groups.setdefault((result["problem"], result["size"], result["backend"], result["input_index"]), []).append(result)
   metrics = (
     "runtime_ns",
     "build_ms",
@@ -1055,9 +1081,10 @@ def summarize_runs(rows: list[dict], out: Path) -> None:
     "executable_constant_bytes",
   )
   fields = [
-    "workload",
+    "problem",
     "size",
     "backend",
+    "input_index",
     "attempts",
     "successful",
     *[f"{metric}_{stat}" for metric in metrics for stat in ("mean", "median", "stdev", "cv", "min", "max")],
@@ -1065,9 +1092,9 @@ def summarize_runs(rows: list[dict], out: Path) -> None:
   with out.open("w", newline="") as fp:
     writer = csv.DictWriter(fp, fieldnames=fields)
     writer.writeheader()
-    for (workload, size, backend), attempts in groups.items():
+    for (problem, size, backend, input_index), attempts in groups.items():
       successful = [result for result in attempts if result["runtime_status"] == "ok"]
-      summary = dict(workload=workload, size=size, backend=backend, attempts=len(attempts), successful=len(successful))
+      summary = dict(problem=problem, size=size, backend=backend, input_index=input_index, attempts=len(attempts), successful=len(successful))
       for metric in metrics:
         values = [float(result[metric]) for result in successful if result.get(metric, "") != ""]
         if not values:
@@ -1103,61 +1130,66 @@ def run_sweep(args, cli_args: list[str]) -> bool:
   ok, rows = True, []
   rng = random.Random(args.order_seed)
   orders = {}
-  for workload in args.workloads:
-    orders[workload] = list(args.backends or DEFAULT_BACKENDS[workload])
-    rng.shuffle(orders[workload])
+  for problem in args.problems:
+    orders[problem] = list(args.backends or PROBLEMS[problem].backends)
+    rng.shuffle(orders[problem])
   gave_up: dict[tuple[str, str], tuple[int, str]] = {}
   with args.out.open("w", newline="") as fp:
     writer = csv.DictWriter(fp, fieldnames=FIELDS)
     writer.writeheader()
     for repetition in range(repetitions):
-      for workload in args.workloads:
-        initial = orders[workload]
+      for problem in args.problems:
+        initial = orders[problem]
         offset = repetition % len(initial)
         backends = initial[offset:] + initial[:offset]
-        for size in sorted(args.sizes or DEFAULT_SIZES[workload]):
+        for size in sorted(args.sizes or PROBLEMS[problem].sizes):
           for order, backend in enumerate(backends):
             if args.headline:
               require_headline_settings(args.boost == "on")
-            print(f"[repeat {repetition + 1}/{repetitions} {workload}] size={size} backend={backend} ... ", end="", flush=True)
-            if backend not in DEFAULT_BACKENDS[workload]:
-              result = row(
-                workload=workload,
-                size=size,
-                backend=backend,
-                compile_status="not_applicable",
-                runtime_status="skipped",
-                note=f"{backend} has no repeated element for {workload}",
-              )
-            elif (workload, backend) in gave_up and size >= gave_up[workload, backend][0]:
-              failed_size, status = gave_up[workload, backend]
-              result = row(
-                workload=workload,
-                size=size,
-                backend=backend,
-                compile_status="skipped_after_failure",
-                runtime_status="skipped",
-                note=f"{backend} {status} at size={failed_size}; this size and larger won't fit",
-              )
+            print(f"[repeat {repetition + 1}/{repetitions} {problem}] size={size} backend={backend} ... ", end="", flush=True)
+            if backend not in PROBLEMS[problem].backends:
+              results = [
+                row(
+                  problem=problem,
+                  size=size,
+                  backend=backend,
+                  compile_status="not_applicable",
+                  runtime_status="skipped",
+                  note=f"{problem} does not define a {backend} kernel",
+                )
+              ]
+            elif (problem, backend) in gave_up and size >= gave_up[problem, backend][0]:
+              failed_size, status = gave_up[problem, backend]
+              results = [
+                row(
+                  problem=problem,
+                  size=size,
+                  backend=backend,
+                  compile_status="skipped_after_failure",
+                  runtime_status="skipped",
+                  note=f"{backend} {status} at size={failed_size}; this size and larger won't fit",
+                )
+              ]
             else:
-              out_dir = args.out.parent / f"repeat_{repetition + 1}" / workload / f"{backend}_{CELL_AXES[workload]}{size}"
+              out_dir = args.out.parent / f"repeat_{repetition + 1}" / problem / f"{backend}_{PROBLEMS[problem].axis}{size}"
               with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as pool:
-                result = pool.submit(_fresh_cell, workload, size, backend, out_dir, options).result()
+                results = pool.submit(_fresh_cell, problem, size, backend, out_dir, options).result()
             if args.headline:
               require_headline_settings(args.boost == "on")
-            result.update(repetition=repetition + 1, backend_order=order + 1)
-            writer.writerow(result)
-            fp.flush()
-            rows.append(result)
-            status = result["runtime_status"] or result["compile_status"]
-            print(f"{status}" + (f": {result['note']}" if result["note"] else ""))
-            if result["compile_status"] in {"timeout", "skipped_size", "compile_error", "codegen_timeout", "codegen_error"}:
-              gave_up[workload, backend] = (size, str(result["compile_status"]))
-            if result["runtime_status"] in {"runtime_error", "runtime_timeout", "correctness_fail", "parse_fail"} or result["compile_status"] in {
-              "compile_error",
-              "codegen_error",
-            }:
-              ok = False
+            for result in results:
+              result.update(repetition=repetition + 1, backend_order=order + 1)
+              writer.writerow(result)
+              fp.flush()
+              rows.append(result)
+              status = result["runtime_status"] or result["compile_status"]
+              print(f"{status}" + (f": {result['note']}" if result["note"] else ""))
+              if result["compile_status"] in {"timeout", "skipped_size", "compile_error", "codegen_timeout", "codegen_error"}:
+                gave_up[problem, backend] = (size, str(result["compile_status"]))
+              if result["runtime_status"] in {"runtime_error", "runtime_timeout", "correctness_fail", "parse_fail"} or result["compile_status"] in {
+                "compile_error",
+                "codegen_error",
+              }:
+                ok = False
   summarize_runs(rows, args.out.with_suffix(".summary.csv"))
   print(f"Results written to {args.out}")
   return ok

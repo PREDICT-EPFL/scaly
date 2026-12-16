@@ -12,32 +12,33 @@ Run it with
 uv run python -m benchmarks.problems.npmpc.width_study
 ```
 
-The numbers it prints are the ones quoted in `README.md`, and the real-time claim there anchors on
-the trained closed-loop measurement and scales it by the ratios in this table. Two caveats travel
-with that: the anchor is trained and these rows are not, and the iteration count a *trained* wide
-decoder would need is unknown. The README states both.
+Each width uses untrained weights, so the results describe the cost per iteration of that
+architecture. The iteration count of a trained wide decoder is unknown.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import sys
 
 import numpy as np
 
-from benchmarks.harness import problem_stats, solve_problem
 from benchmarks.problems.npmpc import (
   CostWeights,
+  HANGING,
+  HORIZON,
+  NU,
+  NX,
+  TORQUE_LIMIT,
+  initial_guess,
   Decoder,
-  constraint_counts,
-  n_dec,
   npmpc_nlp,
   pack_nlp_params,
   pack_params,
   plant_step,
   random_decoder_weights,
+  step_np,
 )
-from benchmarks.problems.npmpc.closed_loop import EpisodeConfig, initial_guess, shifted_guess
 
 DEFAULT_WIDTHS = (32, 64, 128, 256)
 # The cold start costs several times a warm one, so it is excluded; what is left is the warm-started
@@ -68,6 +69,22 @@ class WidthCell:
     return self.fe_ms_per_iteration / self.total_ms_per_iteration
 
 
+def shifted_guess(solution: np.ndarray, measured: np.ndarray, decoder: Decoder, pw: np.ndarray) -> np.ndarray:
+  """Shift the previous solution one stage and re-roll it from the measurement.
+
+  The controls shift one stage with the last repeated, and the states come from rolling those
+  controls through the learned model starting at the measurement, so the guess satisfies the
+  dynamics exactly. The slack carries over.
+  """
+  offset = NX * (HORIZON + 1)
+  controls = solution[offset : offset + NU * HORIZON].reshape(HORIZON, NU)
+  shifted = np.concatenate([controls[1:], controls[-1:]])
+  states = [np.asarray(measured, dtype=np.float64)]
+  for stage in range(HORIZON):
+    states.append(step_np(decoder, pw, states[-1], shifted[stage]))
+  return np.concatenate([np.asarray(states).reshape(-1), shifted.reshape(-1), solution[-1:]])
+
+
 def measure(width: int, solver: str = "sqp", *, steps: int = DEFAULT_STEPS, seed: int = 0) -> WidthCell:
   """Warm-start a few solves at one decoder width and return the per-iteration cost.
 
@@ -78,40 +95,35 @@ def measure(width: int, solver: str = "sqp", *, steps: int = DEFAULT_STEPS, seed
   wandering off, not the timing.
   """
   decoder = Decoder((width, width))
-  config = replace(EpisodeConfig(), decoder=decoder)
   pw = pack_params(decoder, random_decoder_weights(decoder, seed))
   P = np.diag(CostWeights().x_end)
   controller = npmpc_nlp(
-    config.horizon,
+    HORIZON,
     decoder,
     solver=solver,
     options=(
-      {"tol": config.sqp_tol, "max_iter": config.sqp_max_iter}
+      {"tol": 1e-6, "max_iter": 40}
       if solver == "sqp"
-      else {"print_level": 0, "sb": "yes", "tol": config.ipopt_tol, "max_iter": config.ipopt_max_iter, "warm_start_init_point": "yes"}
+      else {"print_level": 0, "sb": "yes", "tol": 1e-6, "max_iter": 50, "warm_start_init_point": "yes"}
     ),
   )
-  n_eq, n_ineq = constraint_counts(config.horizon)
-  zeros = (np.zeros(n_eq), np.zeros(n_ineq), np.zeros(n_dec(config.horizon)))
 
-  state = np.array(config.x_start, dtype=np.float64)
-  guess = initial_guess(state, config)
-  offset = 4 * (config.horizon + 1)
+  state = np.array(HANGING, dtype=np.float64)
+  guess = initial_guess(state, HORIZON)
+  offset = NX * (HORIZON + 1)
   totals, evaluations, iterations, note = [], [], [], ""
   for step in range(steps + 1):
-    out = solve_problem(controller, guess, *zeros, pack_nlp_params(decoder, state, pw, P, weights=config.weights, dt=config.dt))
-    stats = problem_stats(controller)
-    status = None if stats is None else stats.to_solver_status()
-    if stats is None or status is None or not status.ok:
-      note = f"stopped at step {step}: {'missing stats' if stats is None else stats.status.name}"
+    solution, *_ = controller(pack_nlp_params(decoder, state, pw, P), x0=guess)
+    stats = controller.stats()
+    if not stats.to_solver_status().ok:
+      note = f"stopped at step {step}: {stats.status.name}"
       break
     if step:  # the cold start is not a warm solve
       totals.append(stats.t_total)
       evaluations.append(stats.t_fe)
       iterations.append(stats.iter)
-    solution = np.asarray(out["x"], dtype=np.float64).reshape(-1)
-    state = plant_step(state, np.clip(solution[offset : offset + 1], -0.05, 0.05), config.dt, config.plant, config.substeps)
-    guess = shifted_guess(solution, state, config, pw)
+    state = plant_step(state, np.clip(solution[offset : offset + NU], -TORQUE_LIMIT, TORQUE_LIMIT))
+    guess = shifted_guess(solution, state, decoder, pw)
 
   if not iterations or not sum(iterations):
     return WidthCell(width, solver, seed, len(iterations), 0.0, float("nan"), float("nan"), note or "no warm solve completed")

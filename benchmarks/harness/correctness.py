@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 
 import numpy as np
+
+from scaly import TensorType
+from scaly.ir.layout import DenseLayout
 
 
 def check_dense_reference(
@@ -88,11 +93,54 @@ def check_dense_reference(
     raise RuntimeError(f"{label}: compact pattern contains a coordinate outside the selected {layout} region")
 
 
-def write_samples(out_dir: Path, inputs: dict[str, np.ndarray], expected: np.ndarray) -> tuple[dict[str, Path], Path]:
-  paths: dict[str, Path] = {}
-  for name, value in inputs.items():
-    paths[name] = out_dir / f"sample_{name}.bin"
-    paths[name].write_bytes(np.asarray(value, dtype=np.float64).reshape(-1).tobytes())
-  expected_path = out_dir / "expected_dense.bin"
-  expected_path.write_bytes(np.asarray(expected, dtype=np.float64).reshape(-1).tobytes())
-  return paths, expected_path
+@dataclass(frozen=True)
+class DenseReference:
+  """Check one compact derivative result against a dense reference."""
+
+  expected: np.ndarray
+  rows: np.ndarray
+  cols: np.ndarray
+  shape: tuple[int, int]
+  label: str
+  layout: str
+
+  def __call__(self, index: int, outputs: tuple[np.ndarray, ...]) -> None:
+    (result,) = outputs
+    check_dense_reference(result, self.rows, self.cols, self.expected, self.shape, label=self.label, layout=self.layout)
+
+
+def write_inputs(
+  out_dir: Path, inputs: tuple[tuple[str, TensorType], ...], samples: tuple[tuple[np.ndarray, ...], ...]
+) -> tuple[list[tuple[Path, ...]], list[str]]:
+  """Write one file per input leaf and hash their bytes in ABI order for each sample."""
+  if not samples:
+    raise ValueError("a problem needs at least one input set")
+  paths, hashes = [], []
+  for index, sample in enumerate(samples):
+    files = []
+    digest = hashlib.sha256()
+    for leaf, ((name, type_), value) in enumerate(zip(inputs, sample, strict=True)):
+      array = np.asarray(value, dtype=type_.dtype.numpy())
+      if array.size != type_.storage_size:
+        raise ValueError(f"input {name!r} has {array.size} values, expected {type_.storage_size}")
+      data = array.tobytes()
+      path = out_dir / f"sample_{index}_{leaf}_{name}.bin"
+      path.write_bytes(data)
+      files.append(path)
+      digest.update(data)
+    paths.append(tuple(files))
+    hashes.append(digest.hexdigest())
+  return paths, hashes
+
+
+def read_outputs(path: Path, info: dict) -> tuple[np.ndarray, ...]:
+  """Read the requested result leaves, with compact sparse values in their declared order."""
+  values = []
+  with path.open("rb") as file:
+    for index, type_ in info["outputs"].items():
+      array = np.fromfile(file, dtype=type_.dtype.numpy(), count=type_.storage_size)
+      layout = info.get("output_layouts", {}).get(index)
+      values.append(layout.dense_array(array, type_.shape) if isinstance(layout, DenseLayout) else array.reshape(type_.storage_shape))
+    if file.read(1):
+      raise RuntimeError(f"{path.name} contains extra output bytes")
+  return tuple(values)

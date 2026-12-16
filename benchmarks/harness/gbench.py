@@ -12,7 +12,6 @@ import subprocess
 import sys
 import time
 
-from scaly.codegen.abi import c_ident
 from scaly.codegen.toolchain import find_c_compiler
 from benchmarks.harness import NATIVE_CFLAGS, math_flags, vector_symbols
 
@@ -146,262 +145,130 @@ def gbench_flags() -> tuple[list[str], list[str]]:
   ]
 
 
-def parse_runtime_ns(stdout: str, prefix: str) -> float | None:
-  start = stdout.find("{\n")
-  if start < 0:
-    start = stdout.find("{")
-  if start < 0:
-    return None
-  try:
-    data = json.loads(stdout[start:])
-  except json.JSONDecodeError:
-    return None
-  for entry in data.get("benchmarks", []):
-    if entry.get("name", "").startswith(prefix) and entry.get("run_type") == "iteration":
-      return float(entry.get("cpu_time", entry.get("real_time", 0.0)))
-  return None
-
-
 def _array_size(value: int) -> int:
   return max(value, 1)
 
 
-def _kernel_input_names(kernel) -> tuple[str, ...]:
-  """Read a kernel's ABI input names without depending on its symbolic-library type."""
-  name_in = getattr(kernel, "name_in", None)
-  if callable(name_in):
-    return tuple(str(name_in(index)) for index in range(kernel.n_in()))
-  input_names = getattr(kernel, "input_names", ())
-  return tuple(str(name) for name in input_names)
-
-
-def _ordered_inputs(info: dict) -> tuple[tuple[str, str, int], ...]:
-  """Return ``(sample key, C identifier, size)`` entries in the kernel's ABI order.
-
-  Scaly keeps names such as ``lam:f`` in the Function object while the generated C ABI sanitizes
-  them to ``lam_f``. The benchmark metadata historically used the sanitized spelling, so matching
-  both forms lets the driver follow the kernel without changing sample-file names.
-  """
-  supplied = [(str(name), int(size)) for name, size in info["inputs"]]
-  by_name = {name: (name, size) for name, size in supplied}
-  by_c_name: dict[str, tuple[str, int]] = {}
-  for name, size in supplied:
-    c_name = c_ident(name)
-    if c_name in by_c_name and by_c_name[c_name][0] != name:
-      raise ValueError(f"input names {by_c_name[c_name][0]!r} and {name!r} share C identifier {c_name!r}")
-    by_c_name[c_name] = (name, size)
-
-  kernel_names = _kernel_input_names(info.get("callable")) if info.get("callable") is not None else ()
-  if kernel_names:
-    ordered: list[tuple[str, int]] = []
-    used: set[str] = set()
-    for kernel_name in kernel_names:
-      entry = by_name.get(kernel_name) or by_c_name.get(c_ident(kernel_name))
-      if entry is None:
-        raise ValueError(f"no benchmark input metadata for kernel input {kernel_name!r}")
-      if entry[0] in used:
-        raise ValueError(f"benchmark input metadata maps more than one kernel input to {entry[0]!r}")
-      used.add(entry[0])
-      ordered.append(entry)
-    if len(used) != len(supplied):
-      extra = sorted(set(by_name) - used)
-      raise ValueError(f"benchmark input metadata has inputs absent from kernel ABI: {extra}")
-    supplied = ordered
-
-  entries = tuple((name, c_ident(name), size) for name, size in supplied)
-  c_names = [c_name for _, c_name, _ in entries]
-  if len(set(c_names)) != len(c_names):
-    raise ValueError(f"benchmark input names share C identifiers: {c_names}")
-  return entries
-
-
-def _kernel_symbol(info: dict) -> str:
-  """Return the symbol exported by the generated source, not a construction label."""
-  if info.get("symbol") is not None:
-    return str(info["symbol"])
-  kernel = info.get("callable")
-  kernel_name = getattr(kernel, "name", None)
-  if callable(kernel_name):
-    kernel_name = kernel_name()
-  if kernel_name is not None:
-    return c_ident(str(kernel_name))
-  return c_ident(str(info["name"]))
-
-
-def write_cpp(info: dict, out_dir: Path, input_paths: dict[str, Path], expected_path: Path) -> Path:
-  """Write the compiled C++ benchmark for one selected result layout.
-
-  CasADi's ``nlp_jac_g`` has two result pointers, but IPOPT requests only ``jac_g_x`` (output 1).
-  ``requested_output_indices`` keeps that callback contract visible in the generated driver and
-  leaves every other result pointer null on every call.
-  """
-  label = info["backend"]
-  symbol = _kernel_symbol(info)
-  scaly = label == "scaly"
-  n_rows, n_cols, nnz = int(info["n_rows"]), int(info["n_cols"]), int(info["nnz"])
-  dense_size, w_size, iw_size = n_rows * n_cols, int(info["w_size"]), int(info.get("iw_size", 0))
-  input_specs = _ordered_inputs(info)
-  inputs = [(sample_name, c_name, size) for sample_name, c_name, size in input_specs]
-  arg_size, res_size = int(info.get("arg_size", len(inputs))), int(info.get("res_size", 1))
-  output_index = int(info.get("output_index", 0))
-  requested_outputs = tuple(int(index) for index in info.get("requested_output_indices", (output_index,)))
-  output_nnz = tuple(int(value) for value in info.get("output_nnz", (nnz,)))
-  if output_index not in requested_outputs:
-    raise ValueError(f"selected output {output_index} is not among requested outputs {requested_outputs}")
-  if len(set(requested_outputs)) != len(requested_outputs):
-    raise ValueError(f"requested result pointers {requested_outputs} contain duplicates")
-  if any(index < 0 or index >= res_size for index in requested_outputs):
-    raise ValueError(f"requested result pointers {requested_outputs} do not fit result array of length {res_size}")
-  if any(index >= len(output_nnz) for index in requested_outputs):
-    raise ValueError(f"requested result pointers {requested_outputs} have no output sizes")
-  if output_nnz[output_index] != nnz:
-    raise ValueError(f"selected output {output_index} has {output_nnz[output_index]} values, expected {nnz}")
-  row_values = tuple(int(x) for x in info["rows"])
-  col_values = tuple(int(x) for x in info["cols"])
-  if len(row_values) != nnz or len(col_values) != nnz:
-    raise ValueError(f"selected output has {len(row_values)} row and {len(col_values)} column coordinates, expected {nnz}")
-  rows = ", ".join(str(x) for x in row_values) or "0"
-  cols = ", ".join(str(x) for x in col_values) or "0"
-  check_order = tuple(sorted(range(nnz), key=lambda index: (row_values[index], col_values[index])))
-  order = ", ".join(str(index) for index in check_order) or "0"
-  output_buffers = {index: f"g_out_{index}" for index in requested_outputs}
-  layout = str(info.get("layout", "full"))
-  if layout not in {"full", "lower", "upper"}:
-    raise ValueError(f"unsupported benchmark layout {layout!r}")
-  selected_buffer = output_buffers[output_index]
-  workspace = f"  static {symbol}_workspace_t w;" if scaly else f"  static std::array<double, {_array_size(w_size)}> w{{}};"
+def write_cpp(info: dict, out_dir: Path, input_paths: list[tuple[Path, ...]]) -> Path:
+  """Write the Google Benchmark wrapper for the typed ABI leaves in this cell."""
+  symbol = info["symbol"]
+  scaly = info["backend"] == "scaly"
+  inputs, outputs = info["inputs"], info["outputs"]
   element = "void" if scaly else "double"
   evaluate = f"{symbol}_abi(arg.data(), res.data(), &w)" if scaly else f"{symbol}(arg.data(), res.data(), iw.data(), w.data(), 0)"
+  benchmark = info["benchmark"]
+  count = len(input_paths)
   lines = [
     '#include "benchmark/benchmark.h"',
     "#include <array>",
-    "#include <cmath>",
-    "#include <cstddef>",
+    "#include <cstdint>",
     "#include <cstdio>",
+    "#include <cstdlib>",
     "#include <cstring>",
+    "#if defined(__linux__) || defined(__APPLE__)",
+    "#include <pthread.h>",
+    "#include <sys/mman.h>",
+    "#include <unistd.h>",
+    "#endif",
     f'#include "{info["header"]}"',
     "",
-    "template <std::size_t N>",
-    "static bool load_doubles(const char* path, std::array<double, N>& out) {",
-    '  std::FILE* f = std::fopen(path, "rb");',
-    '  if (!f) { std::fprintf(stderr, "could not open %s\\n", path); return false; }',
-    "  std::size_t got = std::fread(out.data(), sizeof(double), N, f);",
-    "  std::fclose(f);",
-    '  if (got != N) { std::fprintf(stderr, "expected %zu doubles in %s, got %zu\\n", N, path, got); return false; }',
-    "  return true;",
+    "static void fail(const char* message) {",
+    '  std::fprintf(stderr, "%s\\n", message);',
+    "  std::exit(2);",
+    "}",
+    "",
+    "static std::FILE* open_file(const char* path, const char* mode) {",
+    "  std::FILE* file = std::fopen(path, mode);",
+    '  if (!file) { std::perror(path); fail("could not open buffer file"); }',
+    "  return file;",
+    "}",
+    "",
+    "static void load(const char* path, void* data, std::size_t bytes) {",
+    '  std::FILE* file = open_file(path, "rb");',
+    "  if (std::fread(data, 1, bytes, file) != bytes || std::fgetc(file) != EOF || std::ferror(file))",
+    '    fail("input file does not match its declared size");',
+    '  if (std::fclose(file)) fail("could not close input file");',
     "}",
     "",
   ]
-  for _, c_name, size in inputs:
-    lines.append(f"static std::array<double, {_array_size(size)}> g_{c_name}{{}};")
-  for index in requested_outputs:
-    lines.append(f"static std::array<double, {_array_size(output_nnz[index])}> {output_buffers[index]}{{}};")
-  lines += [
-    f"static std::array<double, {_array_size(dense_size)}> g_expected_dense{{}};",
-    f"static const int check_rows[{_array_size(nnz)}] = {{{rows}}};",
-    f"static const int check_cols[{_array_size(nnz)}] = {{{cols}}};",
-    *([f"static const int check_order[{_array_size(nnz)}] = {{{order}}};"] if layout != "full" else []),
-    "",
-    "static bool load_sample_inputs() {",
-    "  return "
-    + "\n      && ".join(
-      [f'load_doubles("{input_paths[sample_name].name}", g_{c_name})' for sample_name, c_name, _ in inputs]
-      + [f'load_doubles("{expected_path.name}", g_expected_dense)']
-    )
-    + ";",
-    "}",
-    "",
-    "static int correctness_check() {",
-    "  if (!load_sample_inputs()) return 1;",
-    *([f"  static std::array<double, {_array_size(dense_size)}> dense{{}};"] if layout == "full" else []),
-    workspace,
-  ]
-  if label.startswith("casadi"):
-    lines.append(f"  static std::array<int, {_array_size(iw_size)}> iw{{}};")
-  lines += [
-    f"  std::array<const {element}*, {_array_size(arg_size)}> arg{{}};",
-    *[f"  arg[{i}] = g_{c_name}.data();" for i, (_, c_name, _) in enumerate(inputs)],
-    f"  std::array<{element}*, {_array_size(res_size)}> res{{}};",
-    "  res.fill(nullptr);",
-    *[f"  res[{index}] = {output_buffers[index]}.data();" for index in requested_outputs],
-    f"  int rc = {evaluate};",
-    f'  if (rc != 0) {{ std::fprintf(stderr, "{label} returned %d\\n", rc); return 1; }}',
-  ]
-  if layout in {"lower", "upper"}:
-    triangle_loop = (
-      [
-        f"  for (int row = 0; row < {n_rows}; ++row) {{",
-        f"    int last_col = row + 1 < {n_cols} ? row + 1 : {n_cols};",
-        "    for (int col = 0; col < last_col; ++col) {",
-      ]
-      if layout == "lower"
-      else [
-        f"  for (int row = 0; row < {n_rows}; ++row) {{",
-        f"    for (int col = row; col < {n_cols}; ++col) {{",
-      ]
-    )
+  for index, (_, type_) in enumerate(inputs):
+    lines.append(f"alignas(64) static std::array<{type_.dtype.c_type}, {_array_size(type_.storage_size)}> input_{index}{{}};")
+  for index, type_ in outputs.items():
+    lines.append(f"alignas(64) static std::array<{type_.dtype.c_type}, {_array_size(type_.storage_size)}> output_{index}{{}};")
+  lines += ["", "static void load_inputs(int index) {"]
+  if inputs:
     lines += [
-      "  std::size_t next = 0;",
-      *triangle_loop,
-      "      double got = 0.0;",
-      f"      if (next < {nnz} && check_rows[check_order[next]] == row && check_cols[check_order[next]] == col) {{",
-      f"        got = {selected_buffer}[check_order[next]];",
-      "        ++next;",
-      "      }",
-      f"      double want = g_expected_dense[row * {n_cols} + col];",
-      "      double diff = std::fabs(got - want);",
-      "      bool exact = got == want;",  # inf == inf must pass: inf - inf is NaN and would fail the diff test
-      "      bool same_nan = std::isnan(got) && std::isnan(want);",
-      "      if (!(exact || same_nan || (std::isfinite(diff) && diff <= 1e-9 + 1e-9 * std::fabs(want)))) {",
-      f'        std::fprintf(stderr, "{label} dense[%d,%d]=%.17g vs expected=%.17g\\n", row, col, got, want);',
-      "        return 1;",
-      "      }",
-      "    }",
-      "  }",
-      f'  if (next != {nnz}) {{ std::fprintf(stderr, "{label} output has a coordinate outside the {layout} triangle\\n"); return 1; }}',
+      f"  static const char* paths[{count}][{len(inputs)}] = {{",
+      *["    {" + ", ".join(json.dumps(path.name) for path in paths) + "}," for paths in input_paths],
+      "  };",
+      *[f"  load(paths[index][{i}], input_{i}.data(), {type_.storage_size * type_.dtype.itemsize});" for i, (_, type_) in enumerate(inputs)],
     ]
+  lines += ["}", ""]
+  if scaly:
+    lines.append(f"static {symbol}_workspace_t w;")
   else:
     lines += [
-      "  std::memset(dense.data(), 0, sizeof(dense));",
-      f"  for (std::size_t i = 0; i < {nnz}; ++i) dense[check_rows[i] * {n_cols} + check_cols[i]] = {selected_buffer}[i];",
-      f"  for (std::size_t k = 0; k < {dense_size}; ++k) {{",
-      "    double diff = std::fabs(dense[k] - g_expected_dense[k]);",
-      "    double thresh = 1e-9 + 1e-9 * std::fabs(g_expected_dense[k]);",
-      "    bool exact = dense[k] == g_expected_dense[k];",  # inf == inf must pass: inf - inf is NaN and would fail the diff test
-      "    bool same_nan = std::isnan(dense[k]) && std::isnan(g_expected_dense[k]);",
-      "    if (!(exact || same_nan || (std::isfinite(diff) && diff <= thresh))) {",
-      f'      std::fprintf(stderr, "{label} dense[%zu,%zu]=%.17g vs expected=%.17g\\n", k / {n_cols}, k % {n_cols}, dense[k], g_expected_dense[k]);',
-      "      return 1;",
-      "    }",
-      "  }",
+      f"static std::array<double, {_array_size(info['real_work_count'])}> w{{}};",
+      f"static std::array<int, {_array_size(info['integer_work_count'])}> iw{{}};",
     ]
   lines += [
-    f'  std::printf("correctness ok: {label} {layout} layout matches reference ({n_rows}x{n_cols})\\n");',
-    "  return 0;",
+    f"static std::array<const {element}*, {_array_size(info['arg_size'])}> arg{{{', '.join(f'input_{i}.data()' for i in range(len(inputs)))}}};",
+    "",
+    "static int evaluate() {",
+    f"  std::array<{element}*, {_array_size(info['res_size'])}> res{{}};",
+    *[f"  res[{index}] = output_{index}.data();" for index in outputs],
+    f"  return {evaluate};",
     "}",
     "",
-    f"static void {info['benchmark']}(benchmark::State& state) {{",
-    workspace,
-  ]
-  if label.startswith("casadi"):
-    lines.append(f"  static std::array<int, {_array_size(iw_size)}> iw{{}};")
-  lines += [
-    f"  std::array<const {element}*, {_array_size(arg_size)}> arg{{}};",
-    *[f"  arg[{i}] = g_{c_name}.data();" for i, (_, c_name, _) in enumerate(inputs)],
-    f"  std::array<{element}*, {_array_size(res_size)}> res{{}};",
-    "  for (auto _ : state) {",
-    "    res.fill(nullptr);",
-    *[f"    res[{index}] = {output_buffers[index]}.data();" for index in requested_outputs],
-    f"    int rc = {evaluate};",
-    "    benchmark::DoNotOptimize(rc);",
-    *[f"    benchmark::DoNotOptimize({output_buffers[index]}.data());" for index in requested_outputs],
+    _STACK_PROBE,
+    "",
+    "static void write_outputs() {",
+    "#if defined(__linux__) || defined(__APPLE__)",
+    '  auto* report = open_file("stack.txt", "w");',
+    "  constexpr std::size_t stack_size = 16 * 1024 * 1024;",
+    "  const std::size_t page = sysconf(_SC_PAGESIZE);",
+    "  void* region = mmap(nullptr, page + stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);",
+    '  if (region == MAP_FAILED || mprotect(region, page, PROT_NONE)) fail("could not allocate guarded probe stack");',
+    "  auto* stack = static_cast<unsigned char*>(region) + page;",
+    "  std::size_t baseline = measure_stack(stack, stack_size, noop);",
+    "#endif",
+    f"  for (int index = 0; index < {count}; ++index) {{",
+    "    load_inputs(index);",
+    "#if defined(__linux__) || defined(__APPLE__)",
+    "    std::size_t used = measure_stack(stack, stack_size, evaluate);",
+    '    std::fprintf(report, "%zu\\n", used > baseline ? used - baseline : 0);',
+    "#else",
+    '    if (evaluate()) fail("nonzero ABI status");',
+    "#endif",
+    "    char path[64];",
+    '    std::snprintf(path, sizeof(path), "output_%d.bin", index);',
+    '    auto* file = open_file(path, "wb");',
+    *[
+      f"    if (std::fwrite(output_{i}.data(), 1, {type_.storage_size * type_.dtype.itemsize}, file) "
+      f'!= {type_.storage_size * type_.dtype.itemsize}) fail("incomplete output write");'
+      for i, type_ in outputs.items()
+    ],
+    '    if (std::fclose(file)) fail("could not close output file");',
     "  }",
-    f"  state.SetItemsProcessed(state.iterations() * {nnz});",
+    "#if defined(__linux__) || defined(__APPLE__)",
+    '  if (std::fclose(report)) fail("could not close stack report");',
+    "  munmap(region, page + stack_size);",
+    "#endif",
     "}",
-    f"BENCHMARK({info['benchmark']});",
+    "",
+    f"static void {benchmark}(benchmark::State& state) {{",
+    "  load_inputs(static_cast<int>(state.range(0)));",
+    "  for (auto _ : state) {",
+    "    int rc = evaluate();",
+    "    benchmark::DoNotOptimize(rc);",
+    *[f"    benchmark::DoNotOptimize(output_{i}.data());" for i in outputs],
+    "  }",
+    f"  state.SetItemsProcessed(state.iterations() * {sum(type_.storage_size for type_ in outputs.values())});",
+    "}",
+    f"BENCHMARK({benchmark})->DenseRange(0, {count - 1});",
     "",
     "int main(int argc, char** argv) {",
-    '  if (correctness_check() != 0) { std::fprintf(stderr, "correctness check failed\\n"); return 2; }',
+    '  if (argc == 2 && std::strcmp(argv[1], "--write-outputs") == 0) { write_outputs(); return 0; }',
     "  benchmark::Initialize(&argc, argv);",
     "  if (benchmark::ReportUnrecognizedArguments(argc, argv)) return 1;",
     "  benchmark::RunSpecifiedBenchmarks();",
@@ -414,12 +281,55 @@ def write_cpp(info: dict, out_dir: Path, input_paths: dict[str, Path], expected_
   return path
 
 
+_STACK_PROBE = """\
+#if defined(__linux__) || defined(__APPLE__)
+struct StackProbe {
+  unsigned char* stack;
+  std::size_t size;
+  int (*entry)();
+  std::size_t used;
+};
+
+static int noop() { return 0; }
+
+static void* probe_call(void* data) {
+  auto& probe = *static_cast<StackProbe*>(data);
+  // Repaint below this frame after pthread startup, whose stack use can hide small calls.
+  std::size_t top = reinterpret_cast<std::uintptr_t>(__builtin_alloca(0)) - reinterpret_cast<std::uintptr_t>(probe.stack);
+  if (top > probe.size) fail("stack probe could not locate its frame");
+  volatile unsigned char* stack = probe.stack;
+  for (std::size_t i = 0; i < top; ++i) stack[i] = 0xa5;
+  if (probe.entry()) fail("nonzero ABI status");
+  std::size_t unused = 0;
+  while (unused < top && stack[unused] == 0xa5) ++unused;
+  if (unused == 0) fail("the call used the whole probe stack");
+  probe.used = top - unused;
+  return nullptr;
+}
+
+static std::size_t measure_stack(unsigned char* stack, std::size_t size, int (*entry)()) {
+  pthread_attr_t attributes;
+  pthread_t thread;
+  StackProbe probe{stack, size, entry, 0};
+  if (pthread_attr_init(&attributes) || pthread_attr_setstack(&attributes, stack, size))
+    fail("could not set up the stack probe");
+  if (pthread_create(&thread, &attributes, probe_call, &probe) || pthread_join(thread, nullptr))
+    fail("could not run the stack probe");
+  pthread_attr_destroy(&attributes);
+  return probe.used;
+}
+#endif"""
+
+
+def kernel_flags() -> list[str]:
+  return ["-O3", *NATIVE_CFLAGS, *math_flags(*c_compiler())[0]]
+
+
 def compile_kernel(info: dict, out_dir: Path, timeout: float) -> tuple[str, float | None, str]:
   cflags, libs = gbench_flags()
   math_cflags, math_libs = math_flags(*compiler())
-  kernel_math_cflags, _ = math_flags(*c_compiler())
   commands = {
-    "kernel_compile_ms": [*c_compiler(), "-O3", *NATIVE_CFLAGS, *kernel_math_cflags, "-I", str(out_dir), "-c", str(info["source"]), "-o", "kernel.o"],
+    "kernel_compile_ms": [*c_compiler(), *kernel_flags(), "-I", str(out_dir), "-c", str(info["source"]), "-o", "kernel.o"],
     "wrapper_compile_ms": [
       *compiler(),
       "-O3",
@@ -484,7 +394,21 @@ def _text(value) -> str:
   return value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
 
 
-def run_kernel(info: dict, out_dir: Path, benchmark_min_time: str, timeout: float = 120) -> tuple[str, float | None, str]:
+def write_outputs(out_dir: Path, timeout: float = 120) -> None:
+  binary = out_dir / ("benchmark.exe" if sys.platform == "win32" else "benchmark")
+  command = [str(binary), "--write-outputs"]
+  with (out_dir / "outputs.log").open("w") as log:
+    log.write(f"$ {shlex.join(command)}\n")
+    log.flush()
+    # Resolve dynamic math symbols before probing, so lazy binding does not count as kernel stack.
+    env = {**os.environ, "LD_BIND_NOW": "1"} if sys.platform == "linux" else None
+    result = subprocess.run(command, cwd=out_dir, capture_output=True, text=True, timeout=timeout, env=env)
+    log.write(result.stdout + result.stderr)
+  if result.returncode:
+    raise RuntimeError((result.stderr or result.stdout).strip() or f"output run exited {result.returncode}")
+
+
+def run_kernel(info: dict, out_dir: Path, benchmark_min_time: str, timeout: float = 120) -> tuple[str, dict[int, float], str]:
   cmd = [
     str(out_dir / ("benchmark.exe" if sys.platform == "win32" else "benchmark")),
     f"--benchmark_min_time={benchmark_min_time}",
@@ -502,11 +426,20 @@ def run_kernel(info: dict, out_dir: Path, benchmark_min_time: str, timeout: floa
     proc = subprocess.run(cmd, cwd=out_dir, check=True, text=True, capture_output=True, timeout=timeout)
   except subprocess.TimeoutExpired as e:
     archive(e.stdout, e.stderr)
-    return "runtime_timeout", None, f"run > {timeout:.0f}s"
+    return "runtime_timeout", {}, f"run > {timeout:.0f}s"
   except subprocess.CalledProcessError as e:
     stdout, stderr = archive(e.stdout, e.stderr)
     note = (stderr + stdout)[-400:].strip().replace("\n", " ")
-    return ("correctness_fail" if e.returncode == 2 else "runtime_error"), None, note
+    return "runtime_error", {}, note
   stdout, _ = archive(proc.stdout, proc.stderr)
-  runtime = parse_runtime_ns(stdout, str(info["benchmark"]))
-  return ("ok", runtime, "") if runtime is not None else ("parse_fail", None, "benchmark JSON contained no matching iteration")
+  try:
+    entries = json.loads(stdout)["benchmarks"]
+    prefix = f"{info['benchmark']}/"
+    runtimes = {
+      int(entry["name"].removeprefix(prefix)): float(entry["cpu_time"])
+      for entry in entries
+      if entry["name"].startswith(prefix) and entry["run_type"] == "iteration" and not entry.get("error_occurred")
+    }
+  except (ValueError, KeyError, TypeError):
+    return "parse_fail", {}, "benchmark JSON contained invalid iteration data"
+  return "ok", runtimes, ""

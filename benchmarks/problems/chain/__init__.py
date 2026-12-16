@@ -429,45 +429,6 @@ def ca_chain_nlpsol(n_masses: int, horizon: int, *, expand: bool = True, jit: bo
   )
 
 
-def ca_chain_sqp(n_masses: int, horizon: int):
-  import casadi as ca
-
-  from scaly_sqp.casadi import build_casadi_external_sqp
-
-  from benchmarks.harness import register_base
-
-  nx, nz = n_state(n_masses), n_state(n_masses) + NU
-  # The sweep's fastest chain encoding: plain SX with common-subexpression elimination.
-  z, p, cost, eq = _ca_nlp_pieces(n_masses, horizon, ca.SX, call_stages=False)
-  cost, eq = ca.cse([cost, eq])
-  lam_f, lam_g = ca.SX.sym("lam_f"), ca.SX.sym("lam_g", int(eq.shape[0]))
-  stem = f"ca_chain_sqp_M{n_masses}_N{horizon}"
-  base = ca.Function(f"{stem}_base", [z, p], [cost, eq])
-  grad = ca.Function(f"{stem}_grad", [z, p], [ca.gradient(cost, z)])
-  jac = ca.Function(f"{stem}_jac", [z, p], [ca.jacobian(eq, z)])
-  hess = ca.Function(f"{stem}_hess", [z, p, lam_f, lam_g], [ca.hessian(lam_f * cost + ca.dot(lam_g, eq), z)[0]])
-  lb, ub = np.full(z.shape[0], -np.inf), np.full(z.shape[0], np.inf)
-  for i in range(horizon):
-    lb[i * nz + nx : (i + 1) * nz] = -1.0
-    ub[i * nz + nx : (i + 1) * nz] = 1.0
-  solver = build_casadi_external_sqp(
-    name=stem,
-    base=base,
-    grad=grad,
-    jac=jac,
-    hess=hess,
-    n_eq=int(eq.shape[0]),
-    n_ineq=0,
-    x_lb=lb,
-    x_ub=ub,
-    l_ineq=np.zeros(0),
-    u_ineq=np.zeros(0),
-    options={"max_iter": 80, "tol": 1e-6},
-  )
-  register_base(solver.function, base)
-  return solver
-
-
 def chain_ode_np(x: np.ndarray, u: np.ndarray, params: ChainParams = ChainParams()) -> np.ndarray:
   x, u = np.asarray(x, dtype=np.float64), np.asarray(u, dtype=np.float64)
   n_masses = (x.size // 3 + 3) // 2

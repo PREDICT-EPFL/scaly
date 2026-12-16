@@ -1,13 +1,11 @@
+"""Record the closed-loop examples as Foxglove scenes and telemetry."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import csv
 from dataclasses import dataclass
-from io import BytesIO
-import json
 from pathlib import Path
 from typing import Any, Self
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import numpy as np
 from foxglove import Channel, Context, open_mcap
@@ -31,6 +29,8 @@ from foxglove.messages import (
   Vector3,
 )
 from pydantic import BaseModel, ConfigDict, Field
+
+from scaly import SolverStats
 
 
 class _Schema(BaseModel):
@@ -56,6 +56,26 @@ class ScalarTelemetry(_Schema):
   objective: float | None = None
   constraint_margin: float | None = None
   scalars: dict[str, float] = Field(default_factory=dict)
+
+
+def solver_telemetry(stats: SolverStats, step: int, time_s: float, *, constraint_margin: float | None = None, **scalars: float) -> ScalarTelemetry:
+  return ScalarTelemetry(
+    step=step,
+    time_s=time_s,
+    success=stats.to_solver_status().ok,
+    solver_time_ms=1000.0 * stats.t_total,
+    fe_time_ms=1000.0 * stats.t_fe,
+    objective=stats.obj if np.isfinite(stats.obj) else None,
+    constraint_margin=constraint_margin,
+    scalars={
+      "iterations": float(stats.iter),
+      **{name: float(getattr(stats, name)) for name in ("n_eval_f", "n_eval_g", "n_eval_grad_f", "n_eval_jac_g", "n_eval_h")},
+      "qp_or_solver_time_ms": 1000.0 * (stats.t_qp + stats.t_solver),
+      "globalization_time_ms": 1000.0 * stats.t_globalization,
+      "glue_time_ms": 1000.0 * stats.t_glue,
+      **scalars,
+    },
+  )
 
 
 class PlanarVehicleState(_Schema):
@@ -803,13 +823,7 @@ def furuta_plan_scene(plan: FurutaPlan | Mapping[str, Any], *, shape: FurutaShap
 
 
 class Recorder:
-  """What every episode records whatever the problem: the MCAP writer, the run metadata, the
-  solver telemetry, the applied control, and the two scene topics all three problems draw on.
-
-  A problem records the rest through its own subclass — `ChainRecorder`, `RaceCarRecorder`,
-  `UnbumpercarsRecorder` — which opens its extra channels in `_open_channels`. Channels register
-  themselves as they are opened, so `close()` needs no per-subclass list, and an episode's MCAP
-  offers Foxglove only the topics its problem actually writes."""
+  """Common Foxglove channels for one episode, plus the writer that owns them."""
 
   def __init__(
     self,
@@ -818,12 +832,11 @@ class Recorder:
     allow_overwrite: bool = False,
     scene_center: tuple[float, float, float] = (0.0, 0.0, 0.0),
   ):
-    self.path = Path(path)
-    self.path.parent.mkdir(parents=True, exist_ok=True)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     self._context = Context()
-    self._writer = open_mcap(self.path, allow_overwrite=allow_overwrite, context=self._context)
+    self._writer = open_mcap(path, allow_overwrite=allow_overwrite, context=self._context)
     self._channels: list[Any] = []
-    self._telemetry_rows: list[ScalarTelemetry] = []
     self._metadata = self._channel("/run/metadata", RunMetadata)
     self._telemetry = self._channel("/telemetry", ScalarTelemetry)
     self._control = self._channel("/control", ControlState)
@@ -876,7 +889,6 @@ class Recorder:
 
   def record_telemetry(self, telemetry: ScalarTelemetry | Mapping[str, Any]) -> ScalarTelemetry:
     validated = ScalarTelemetry.model_validate(telemetry)
-    self._telemetry_rows.append(validated)
     return self._log(self._telemetry, ScalarTelemetry, validated, _log_time(validated.time_s))
 
   def record_control(self, controls: Sequence[ControlState | Mapping[str, Any]]) -> list[ControlState]:
@@ -892,21 +904,6 @@ class Recorder:
       channel.close()
     self._writer.close()
     self._closed = True
-    if self._telemetry_rows:
-      self._write_telemetry_csv()
-
-  def _write_telemetry_csv(self) -> None:
-    # The per-step table the report reads, so analysis never needs an MCAP reader.
-    rows = []
-    for item in self._telemetry_rows:
-      row = item.model_dump(mode="json")
-      row.update(row.pop("scalars"))
-      rows.append(row)
-    fields = list(dict.fromkeys(key for row in rows for key in row))
-    with (self.path.parent / "telemetry.csv").open("w", newline="") as stream:
-      writer = csv.DictWriter(stream, fieldnames=fields)
-      writer.writeheader()
-      writer.writerows(rows)
 
   def __enter__(self) -> Self:
     return self
@@ -1096,59 +1093,3 @@ class NpmpcRecorder(Recorder):
     self._log(self._plan, FurutaPlan, validated, _log_time(validated.time_s))
     self._horizon_scene.log(furuta_plan_scene(validated, shape=self.shape), log_time=_log_time(validated.time_s))
     return validated
-
-
-PROBLEM_DIRS = {problem: problem for problem in ("chain", "race_cars", "unbumpercars", "npmpc")}
-
-
-def layout_path(problem: str) -> Path:
-  """The problem's hand-authored Foxglove layout, exported from Foxglove Desktop. Layouts
-  are not generated: Desktop's exported envelope is the only format its importer accepts,
-  so each problem keeps one checked-in file next to its runner."""
-  return Path(__file__).resolve().parents[1] / "problems" / PROBLEM_DIRS[problem] / "foxglove-layout.json"
-
-
-def write_result_artifacts(
-  output_dir: Path | str,
-  *,
-  config: Mapping[str, Any],
-  summary: Mapping[str, Any],
-  provenance: Mapping[str, Any],
-  fe_inputs: Sequence[Mapping[str, Any]],
-  successful_steps: Sequence[int] | None = None,
-) -> dict[str, Path]:
-  output = Path(output_dir)
-  output.mkdir(parents=True, exist_ok=True)
-  if not fe_inputs:
-    raise ValueError("fe_inputs must contain at least one step")
-  candidates = list(range(len(fe_inputs))) if successful_steps is None else sorted(set(successful_steps))
-  candidates = [step for step in candidates if 0 <= step < len(fe_inputs)]
-  if not candidates:
-    raise ValueError("no successful step has FE inputs")
-  representative_step = candidates[len(candidates) // 2]
-
-  paths = {name: output / f"{name}.json" for name in ("config", "summary", "provenance", "metadata")}
-  documents = {
-    "config": dict(config),
-    "summary": dict(summary),
-    "provenance": dict(provenance),
-    "metadata": {"representative_step": representative_step, "successful_steps": candidates},
-  }
-  for name, document in documents.items():
-    temporary = paths[name].with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
-    temporary.replace(paths[name])
-
-  paths["fe_inputs"] = output / "representative_fe_inputs.npz"
-  temporary_npz = paths["fe_inputs"].with_suffix(".npz.tmp")
-  arrays = {name: np.asarray(value) for name, value in sorted(fe_inputs[representative_step].items())}
-  with ZipFile(temporary_npz, "w", compression=ZIP_DEFLATED) as archive:
-    for name, array in arrays.items():
-      buffer = BytesIO()
-      np.lib.format.write_array(buffer, array, allow_pickle=False)
-      info = ZipInfo(f"{name}.npy", date_time=(1980, 1, 1, 0, 0, 0))
-      info.compress_type = ZIP_DEFLATED
-      info.external_attr = 0o600 << 16
-      archive.writestr(info, buffer.getvalue())
-  temporary_npz.replace(paths["fe_inputs"])
-  return paths

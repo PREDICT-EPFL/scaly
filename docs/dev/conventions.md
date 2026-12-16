@@ -83,11 +83,11 @@ and solver plumbing. It mirrors `src/scaly/` directory for directory. It never i
 recording tests.
 
 `benchmarks/problems/<problem>/checks.py` covers that problem: its input data, formulation, parameter
-layout, constant pins, and agreement between backends. Those checks gate the measurement they belong
-to.
+layout, constant pins, and agreement between backends. A registered problem supplies a Python
+check that runs on the compiled outputs for each sampled input set before timing.
 
 When a check could go either way, ask whether retiring the problem would make it meaningless. If
-yes, it belongs to the problem. Benchmarks churn with the workload roadmap, but tests must not.
+yes, it belongs to the problem. Benchmark problems come and go, but tests must not.
 
 Never let a benchmark be the only thing exercising a compiler path. When it is, copy a small
 self-contained reproduction into `tests/`, differential against an unrolled or NumPy reference,

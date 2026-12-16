@@ -16,7 +16,7 @@
       "filter": "datum.runtime_status === 'ok'"
     },
     {
-      "calculate": "indexof(['race_cars', 'npmpc', 'unbumpercars', 'chain'], datum.workload)",
+      "calculate": "indexof(['race_cars', 'npmpc', 'unbumpercars', 'chain'], datum.problem)",
       "as": "order"
     },
     {
@@ -24,7 +24,7 @@
     },
     {
       "calculate": "['Race-car MPC, horizon N', 'Neural-process MPC, horizon N', 'Unbumpercars, C cars', 'Chain of masses, M masses'][datum.order]",
-      "as": "problem"
+      "as": "problem_label"
     },
     {
       "calculate": "{'scaly': 'Scaly', 'casadi_sx': 'CasADi SX', 'casadi_mx': 'CasADi MX', 'casadi_call_mx': 'CasADi MX with calls', 'casadi_map_sx': 'CasADi mapped SX', 'casadi_mx_gemm': 'CasADi MX with GEMM'}[datum.backend]",
@@ -44,7 +44,7 @@
         }
       ],
       "groupby": [
-        "problem",
+        "problem_label",
         "order",
         "size",
         "encoding"
@@ -76,7 +76,7 @@
         }
       ],
       "groupby": [
-        "problem",
+        "problem_label",
         "size"
       ]
     },
@@ -98,12 +98,12 @@
         }
       ],
       "groupby": [
-        "problem"
+        "problem_label"
       ]
     }
   ],
   "facet": {
-    "field": "problem",
+    "field": "problem_label",
     "type": "nominal",
     "title": null,
     "sort": {
@@ -195,7 +195,7 @@
               }
             ],
             "groupby": [
-              "problem",
+              "problem_label",
               "order",
               "size"
             ]
@@ -299,7 +299,7 @@
               }
             ],
             "groupby": [
-              "problem",
+              "problem_label",
               "order",
               "size",
               "first_size"

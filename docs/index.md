@@ -76,8 +76,9 @@ uv run scaly_codegen mymodule:solve -o generated/
 - **Benchmarks**
 
     To see how the generated code compares with CasADi's, read the [headline
-    results](benchmarks/index.md) on scalability microbenchmarks and full
-    closed-loop controller benchmarks on actual systems.
+    results](benchmarks/index.md) on derivative kernels and the historical controller comparisons.
+    The [closed-loop examples](https://github.com/PREDICT-EPFL/scaly/tree/main/examples/closed_loop)
+    show how to run the controllers with Scaly.
 
 - **Developer guide and API reference**
 

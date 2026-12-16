@@ -1,6 +1,6 @@
 ---
 name: benchmark-study
-description: Plan, run and report a Scaly benchmark study or headline measurement on the reference machine, la015, from sweeps and closed loops to refreshing the published benchmark pages. Use only when the user or another skill asks for it by name, never on your own initiative.
+description: Plan, run and report a Scaly benchmark study or headline measurement on the reference machine, la015, from kernel sweeps to refreshing the published benchmark pages. Use only when the user or another skill asks for it by name, never on your own initiative.
 ---
 
 # Run a Scaly benchmark study
@@ -33,7 +33,7 @@ to paste and stop there.
    and the load average. If `~/.scaly-measuring` exists, another study owns the machine. Stop and report.
 4. Run `uv run benchmarks/run.py smoke`, then check the toolchain with one repetition of the
    smallest size, written outside the study directory:
-   `uv run benchmarks/run.py sweep --workloads <problem> --sizes <smallest> --repetitions 1 --out benchmarks/results/<study-name>-check.csv`.
+   `uv run benchmarks/run.py sweep --problems <problem> --sizes <smallest> --repetitions 1 --out benchmarks/results/<study-name>-check.csv`.
 
 ## Run as a persistent job
 
@@ -67,7 +67,8 @@ rerun. Do not restart the whole grid on your own.
 ## Read the results
 
 1. Run `uv run benchmarks/run.py report benchmarks/results/<study-name>` and read `report.md`.
-2. Confirm every timed cell passed its correctness gate. Count timeouts, failures and cells skipped
+2. Confirm that every timed input set passed its Python check. Match `input_index` and
+   `inputs_sha256` across repetitions of a problem, size, and backend. Count timeouts, failures and cells skipped
    after a failure, and compare them with the previous study in
    [the comparison history](../../../internal/notes/benchmark_comparison_history.md).
 3. Explain every number you act on. A large coefficient of variation is a measurement problem to

@@ -1,7 +1,8 @@
+"""Unbumpercars vehicle models, barrier references and sample inputs."""
+
 from __future__ import annotations
 
-import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -90,9 +91,6 @@ class HCBFConfig:
   under the continuous-time model's at short range (25% mean) — this benchmark is a
   representative reproduction of the reference filter, not its development center, so one
   stable fit that behaves under every plant/filter-model pairing beats two per-model ones.
-  Both matched-model closed loops run collision- and failure-free at the canonical point with
-  these constants. The per-model fits, and why an "honest" refit under a *mismatched* filter
-  model made the closed loop less safe, are recorded in the problem README's envelope sections.
 
   The argument is always `d_eps >= eps > 0`, so the power never reaches its infinite-slope
   point at zero.
@@ -110,25 +108,17 @@ class HCBFConfig:
 
 @dataclass(slots=True)
 class ClosedLoopConfig:
+  """Vehicle, arena and barrier parameters for the safety-filter problem."""
+
   ncars: int = 8
-  steps: int = 200
   dt: float = 0.1
   seed: int = 42
-  # Which model the plant steps with: "dt" is the natively discrete MLPModel, "ct" the RK4
-  # map of the continuous-time model. The filter's own choice is FilterConfig.model.
-  plant: str = "dt"
-  # collision_radius is the centre-to-centre distance at which the two body discs
-  # touch — the only thing a collision is counted against. safety_radius is what the
-  # filter enforces, a margin above it (the reference implementation's safety_factor
-  # of 1.2), so the barrier has room to act before contact.
-  collision_radius: float = 1.9
   safety_radius: float = 2.28
   wall_margin: float = 1.0
   wall_eps: float = 1e-4
   pair_gamma: float = 0.35
   wall_gamma: float = 0.35
   arena_avoidance: bool = True
-  target_center: bool = True
   nominal_speed: float = 0.55
   hcbf: HCBFConfig = field(default_factory=HCBFConfig)
   physics: CarPhysics = field(default_factory=CarPhysics)
@@ -145,24 +135,14 @@ class ClosedLoopConfig:
 
 @dataclass(slots=True)
 class FilterConfig:
-  # Which model the filter predicts one step ahead with: "dt" is the natively discrete MLP
-  # (smoothed; see dt_mlp_step_smooth_np), "ct" the RK4 map of the continuous-time model. "dt" is
-  # the canonical configuration -- it matches the plant, and the mismatch is what caused the
-  # collisions and the chaotic sensitivity the problem README documents. The weights handed to the
-  # filter have to match the choice, so `run_one`'s caller loads accordingly. Historical gates and
-  # measurements that were written against the continuous-time model ask for it explicitly; the
-  # current scalability sweep uses this discrete model and its exact Lagrangian Hessian.
+  """Prediction model and objective weights for the safety filter."""
+
+  # The sweep uses the smoothed discrete model. The continuous-time model is kept for oracle checks.
   model: str = "dt"
   R: tuple[float, float] = (10.0, 1.0)
   # L1 weight on the per-row slacks. Exactness needs it above the largest constraint
   # multiplier, not the 1e5 the squared shared slack used to need to stay near zero.
   slack_weight: float = 1_000.0
-  ipopt_tol: float = 1e-6
-  ipopt_max_iter: int = 300
-  eval_repeats: int = 1
-  # Exact Lagrangian Hessians from both oracle providers by default: Scaly's sphess-through-VMAP path
-  # is what this problem exists to exercise, and it is gated against CasADi's.
-  limited_memory_hessian: bool = False
 
 
 @dataclass(slots=True)
@@ -265,16 +245,6 @@ def load_dt_mlp_weights(path: str | Path = DEFAULT_DT_MODEL_PATH) -> DTMLPWeight
   if weights.w0.shape[1] != INTERNAL_DIM + NCTRL or weights.w2.shape[0] != LEARNED_DIM:
     raise ValueError(f"DT MLP checkpoint at {p} maps {weights.w0.shape[1]} features to {weights.w2.shape[0]} outputs, expected 6 to 3")
   return weights
-
-
-def unpack_packed_weights(pw: np.ndarray) -> CTFullWeights:
-  pw = np.asarray(pw, dtype=np.float64).reshape(-1)
-  if pw.size != N_PW:
-    raise ValueError(f"expected packed weights of size {N_PW}, got {pw.size}")
-  parts = []
-  for i, shape in enumerate(((X_SCALE_SIZE,), *WEIGHT_SHAPES)):
-    parts.append(pw[OFFSETS[i] : OFFSETS[i + 1]].reshape(shape))
-  return CTFullWeights(Path("<packed>"), *parts)
 
 
 def normalize_angle(angle: np.ndarray | float) -> np.ndarray | float:
@@ -432,17 +402,6 @@ def wall_b_np(state: np.ndarray, cfg: ClosedLoopConfig) -> list[float]:
   return out
 
 
-def min_pair_distance(states: np.ndarray) -> float:
-  states = np.asarray(states, dtype=np.float64)
-  if states.shape[0] < 2:
-    return float("inf")
-  best = float("inf")
-  for i in range(states.shape[0]):
-    for j in range(i + 1, states.shape[0]):
-      best = min(best, float(np.linalg.norm(states[i, :2] - states[j, :2])))
-  return best
-
-
 def sample_initial_states(cfg: ClosedLoopConfig, *, collision_free: bool = True) -> np.ndarray:
   """Sample states in the arena, optionally allowing collisions for kernel measurements."""
   rng = np.random.default_rng(cfg.seed)
@@ -463,18 +422,5 @@ def sample_initial_states(cfg: ClosedLoopConfig, *, collision_free: bool = True)
         placed.append(xy)
         break
     else:
-      raise RuntimeError(f"could not place car {i}; reduce --ncars or --safety-radius")
+      raise RuntimeError(f"could not place car {i}; reduce the car count or safety radius")
   return states
-
-
-def write_json(path: Path, payload: dict[str, Any]) -> None:
-  def default(obj: Any) -> Any:
-    if isinstance(obj, np.ndarray):
-      return obj.tolist()
-    if isinstance(obj, Path):
-      return str(obj)
-    if hasattr(obj, "__dataclass_fields__"):
-      return asdict(obj)
-    raise TypeError(type(obj).__name__)
-
-  path.write_text(json.dumps(payload, indent=2, default=default))
