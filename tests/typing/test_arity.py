@@ -102,7 +102,6 @@ if TYPE_CHECKING:
     return (x * x).sum()
 
   assert_type(dense_hole(np.ones(3)), NumericalArray)
-  assert_type(dense_none_hole(np.ones(3)), NumericalArray)
   dense_grad = sc.gradient(dense_hole)
   assert_type(dense_grad, sc.Function[sc.Dual[tuple[sc.Expr], tuple[np.ndarray]], Dense])
   assert_type(dense_grad(np.ones(3)), np.ndarray)

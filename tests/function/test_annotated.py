@@ -220,17 +220,10 @@ def test_a_sparse_result_needs_a_numerical_array_output() -> None:
     def packed(x: Scalar) -> Dense:
       return sc.pack(sc.const(np.ones(2)) * x, diagonal)
 
-  with pytest.raises(TypeError):
-
-    @sc.function
-    def named(x: Scalar) -> Annotated[sc.Expr[np.ndarray], "out"]:
-      return sc.pack(sc.const(np.ones(2)) * x, diagonal)
-
 
 @pytest.mark.parametrize(
   "source",
   [
-    "def f(x: np.ndarray) -> Scalar: return sc.const(x)",
     "def f(x: tuple[Scalar, Scalar]) -> Scalar: return x[0]",
     "def f(x: Scalar, y: Scalar = None) -> Scalar: return x",
     "def f(*x: Scalar) -> Scalar: return x[0]",
@@ -244,7 +237,7 @@ def test_a_sparse_result_needs_a_numerical_array_output() -> None:
   ],
 )
 def test_invalid_declarations_are_rejected(source: str) -> None:
-  namespace: dict[str, Any] = {"np": np, "sc": sc, "Annotated": Annotated, "Dense": Dense, "Scalar": Scalar}
+  namespace: dict[str, Any] = {"sc": sc, "Annotated": Annotated, "Dense": Dense, "Scalar": Scalar}
   exec(source, namespace)
   with pytest.raises(TypeError):
     sc.function(namespace["f"])

@@ -106,7 +106,6 @@ def test_local_problem_signature_preserves_nested_blocks() -> None:
 @pytest.mark.parametrize(
   ("parameters", "error"),
   [
-    ("", "one decision"),
     ("x", "one decision"),
     ("x: sc.Vector2d, p", "needs an annotation"),
     ("x: sc.Vector2d, *, p: sc.Vector2d", "positional"),

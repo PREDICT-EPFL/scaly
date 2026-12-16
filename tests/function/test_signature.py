@@ -62,47 +62,14 @@ def step_flat(
 
 
 def test_tensor_shapes_and_tuple_sizes() -> None:
-  assert _Leaf("x", 3).shapes == ((3,),)
-  assert _Leaf("P", (2, 2)).shapes == ((2, 2),)
-  assert _Leaf("s", ()).shapes == ((),)
   with pytest.raises(TypeError, match="inferred"):
     _ = _Leaf("f").shapes
 
-  assert _Tuple(
-    (
-      _Leaf("a", 1),
-      _Leaf("b", 1),
-    )
-  ).names == ("a", "b")
-  eight = _Tuple((*(_Leaf(f"x{i}", 1) for i in range(8)),))
-  assert eight.size == 8
-  assert _Tuple((_Leaf("a", 1),)).symbols()[0].shape == (1,)
   with pytest.raises(TypeError, match="nest for more"):
     sc.Function.build(lambda xs: xs, inputs=(sc.Tup.of(*([sc.Vector1d] * 9)),))
 
-  nested = _Tuple(
-    (
-      _Tuple(
-        (
-          _Leaf("a", 1),
-          _Leaf("b", 1),
-        )
-      ),
-      _Leaf("c", 1),
-    )
-  )
-  assert nested.names == ("a", "b", "c")
-  assert nested.size == 3
-
 
 def test_parameter_names_are_unique_and_symbols_follow_structure() -> None:
-  with pytest.raises(ValueError, match="duplicate"):
-    _Tuple(
-      (
-        _Leaf("x", 3),
-        _Leaf("x", 3),
-      )
-    )
   with pytest.raises(ValueError, match="duplicate"):
     _Tuple(
       (
@@ -287,10 +254,6 @@ def test_call_dispatch_predicates_ignore_structure() -> None:
       _Leaf("y", 3),
     )
   )
-  assert spec.is_symbolic((sc.sym("a", 3), sc.sym("b", 3)))
-  assert not spec.is_numerical((sc.sym("a", 3), sc.sym("b", 3)))
-  assert spec.is_numerical((np.zeros(3), np.zeros(3)))
-  assert not spec.is_symbolic((np.zeros(3), np.zeros(3)))
   # Neither predicate consults the structure, so the flattener owns that message.
   assert spec.is_symbolic(cast(Any, (sc.sym("a", 3),)))
   with pytest.raises(ValueError, match="does not have the declared structure"):

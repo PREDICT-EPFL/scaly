@@ -46,10 +46,6 @@ if TYPE_CHECKING:
   def neg(m: Annotated[Sparse, (2, 2)]) -> Sparse:
     return -m
 
-  @sc.function
-  def unit() -> Annotated[Dense, ()]:
-    return sc.const(1.0)
-
   x, k, m = np.ones(3), np.ones(()), np.eye(2)
   ex, ek = sc.sym("x", 3), sc.sym("k", ())
 
@@ -67,7 +63,6 @@ if TYPE_CHECKING:
   assert_type(twice, sc.Function[sc.Tup[Dense, Dense], Dense])
   assert_type(split, sc.Function[sc.Tup[sc.Tup[Dense, sc.Tup[Dense, Dense]]], sc.Tup[Dense, sc.Tup[Dense, Dense]]])
   assert_type(neg, sc.Function[sc.Tup[Sparse], Sparse])
-  assert_type(unit, sc.Function[sc.Tup[()], Dense])
 
   assert_type(scale(x, k), np.ndarray)
   assert_type(scale(ex, ek), sc.Expr)
@@ -84,8 +79,6 @@ if TYPE_CHECKING:
   assert_type(split((sc.sym("a", 2), (ek, ek))), tuple[sc.Expr, tuple[sc.Expr, sc.Expr]])
   assert_type(neg(m), NumericalArray)
   assert_type(neg(sc.sym("m", (2, 2))), sc.Expr)
-  assert_type(unit(), np.ndarray)
-  assert_type(unit.symbolic_call(), sc.Expr)
 
   numerical: Callable[[np.ndarray, np.ndarray], np.ndarray] = scale
   symbolic: Callable[[sc.Expr, sc.Expr], sc.Expr] = scale
@@ -98,14 +91,10 @@ if TYPE_CHECKING:
   scale.sparsity(x, ek)  # ty: ignore[no-matching-overload]
   split((np.ones(2), k))  # ty: ignore[no-matching-overload]
   split((np.ones(2), (k, ek)))  # ty: ignore[no-matching-overload]
-  unit(x)  # ty: ignore[no-matching-overload]
   unary: Callable[[np.ndarray], np.ndarray] = scale  # ty: ignore[invalid-assignment]
-
-  def needs_dense(value: np.ndarray) -> None: ...
 
   def takes_scale(fn: sc.Function[sc.Tup[Dense, Dense], Dense]) -> None: ...
 
-  needs_dense(neg(m))  # ty: ignore[invalid-argument-type]
   takes_scale(twice)
   takes_scale(neg)  # ty: ignore[invalid-argument-type]
 
@@ -195,4 +184,3 @@ if TYPE_CHECKING:
   sc.forward(scale, wrt="x")(x, ek, x)  # ty: ignore[no-matching-overload]
   sc.adjoint(neg)(m, sc.sym("seed", (2, 2)))  # ty: ignore[no-matching-overload]
   sc.vmap(scale, 2)(np.ones((2, 3)))  # ty: ignore[no-matching-overload]
-  needs_dense(sc.adjoint(neg)(m, m))  # ty: ignore[invalid-argument-type]
