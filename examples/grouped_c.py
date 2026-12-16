@@ -1,4 +1,4 @@
-"""Run with `uv run demo.py` to export a planar motion model and a grouped C interface."""
+"""Run with `uv run examples/grouped_c.py` to export a planar motion model and a grouped C interface."""
 
 from pathlib import Path
 from typing import Annotated
@@ -8,13 +8,13 @@ import numpy as np
 import scaly as sc
 from scaly.codegen import write_module
 
-type Position = Annotated[sc.Vector2d, "position"]
-type Velocity = Annotated[sc.Vector2d, "velocity"]
-type Acceleration = Annotated[sc.Vector2d, "acceleration"]
-type Duration = Annotated[sc.Scalar64, "dt"]
+type Position = sc.Vector2d
+type Velocity = sc.Vector2d
+type Acceleration = sc.Vector2d
+type Duration = sc.Scalar64
 
-type State = Annotated[sc.Tup[Position, Velocity], "state"]
-type Control = Annotated[sc.Tup[Acceleration, Duration], "control"]
+type State = Annotated[sc.Tup[Position, Velocity], sc.CStruct]
+type Control = Annotated[sc.Tup[Acceleration, Duration], sc.CStruct]
 
 
 @sc.function

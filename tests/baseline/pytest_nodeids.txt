@@ -3080,6 +3080,7 @@ tests/codegen/test_toolchain.py::test_vector_libm_flags_select_libmvec_for_clang
 tests/codegen/test_toolchain.py::test_vector_libm_flags_select_libmvec_for_clang[gcc]
 tests/codegen/test_toolchain.py::test_windows_solver_link_flags_omit_rpath[libpiqpc.dll]
 tests/codegen/test_toolchain.py::test_windows_solver_link_flags_omit_rpath[piqpc.dll]
+tests/codegen/test_typed_entry.py::test_c_struct_is_independent_of_argument_names
 tests/codegen/test_typed_entry.py::test_casadi_layer_stays_float64
 tests/codegen/test_typed_entry.py::test_each_leaf_dtype_matches_numpy_through_the_typed_headers[bool-c]
 tests/codegen/test_typed_entry.py::test_each_leaf_dtype_matches_numpy_through_the_typed_headers[bool-cpp]
@@ -6218,6 +6219,7 @@ tests/test_examples.py::test_example[heat_control.py]
 tests/test_examples.py::test_example[ilqr.py]
 tests/test_examples.py::test_example[lagrangian_mechanics.py]
 tests/test_examples.py::test_example[lqr_tuning.py]
+tests/test_examples.py::test_example[grouped_c.py]
 tests/test_examples.py::test_example[mapped_derivatives.py]
 tests/test_examples.py::test_example[mppi_pendulum.py]
 tests/test_examples.py::test_example[multiple_shooting.py]

@@ -16,11 +16,8 @@ import numpy as np
 import scaly as sc
 
 @sc.function
-def features(x: sc.Vector3d, A: Annotated[sc.MatrixXd, (2, 3)]) -> sc.Tup[
-    Annotated[sc.Scalar64, "sum"],
-    Annotated[sc.Vector2d, "projection"],
-]:
-    return sc.tup(x.sum(), A @ x)
+def features(x: sc.Vector3d, A: Annotated[sc.MatrixXd, (2, 3)]):
+    return x.sum(), A @ x
 
 total, projected = features(np.array([1.0, 2.0, 3.0]), np.eye(2, 3))
 print(total)      # 6.0
@@ -38,21 +35,11 @@ each call, as described in [Bare helpers](#bare-helpers).
 
 An annotated signature takes up to eight positional arguments without defaults.
 Pass arguments by position, even when the Python body names them.
-Annotate every input. A return annotation lets ty infer the
-result of symbolic and numerical calls, including the tuple structure.
-Scaly can infer omitted outputs during tracing and checks array shapes at runtime.
+Annotate every input. Scaly infers omitted outputs during tracing and checks
+array shapes at runtime.
 
-Each `sc.Tup` groups one to eight items. Nest tuples for larger structures.
-Use `sc.tup` in the body so ty can check the result against `sc.Tup`.
-A plain tuple also works at runtime. Callers pass and receive plain tuples.
-
-Input names default to the Python parameter names. For a tuple named `state`,
-the leaves are `state_0`, `state_1`, and so on. Each level adds an index,
-so the first leaf of a nested second item is `state_1_0`. Use a string in
-`Annotated` on a leaf to set its name, as with `"projection"` above. These
-names select inputs and outputs for [differentiation](derivatives.md). Each
-input name must be unique, as must each output name. Use
-`@sc.function("label")` to name the function itself.
+Input names default to the Python parameter names. Use `@sc.function("label")`
+to name the function itself.
 
 | Annotation | Meaning |
 | --- | --- |
@@ -65,11 +52,12 @@ input name must be unique, as must each output name. Use
 | `sc.SparseTensor` | SciPy sparse array with a stored pattern |
 | `sc.AnyTensor` | dense or sparse array, with storage determined by the call |
 
-`Annotated[sc.Vector3d, sc.Parameter]` sets `diff=False` on the input type.
-You can still differentiate with respect to that input. Use `sc.stop_gradient`
-to block derivatives.
-
 ### Reading a signature
+
+A return annotation lets ty check the result of a call. Without one, Scaly
+infers the result when tracing and ty may show `Unknown`. Use `sc.Tup` to
+describe one to eight items and `sc.tup` to construct a checked tuple in
+the body. Callers pass and receive ordinary Python tuples.
 
 A declaration describes both a symbolic and a numerical call. Inside a function
 each tensor is an `sc.Expr`. In a numerical call, a dense tensor becomes a NumPy
@@ -103,10 +91,31 @@ are symbolic or all are numerical. Scaly checks dimensions, dtypes and stored
 patterns when it binds a call. Use `sc.const` for a numerical constant inside
 a symbolic call.
 
-A string on a tuple, as in `Annotated[State, "initial"]`, prefixes its tensor
-names and requests a [grouped C entry](codegen.md#named-tuples-in-c).
-Name individual tensors as well to choose readable C field names. A Python
-alias alone has no effect on the exported interface.
+### Choosing names for derivatives
+
+For a tuple parameter named `state`, Scaly names the leaves `state_0`,
+`state_1` and so on. Each level adds an index. A string in `Annotated`
+overrides a name, which is useful for selecting one of several outputs.
+
+```python
+@sc.function
+def measures(x: sc.Vector3d) -> sc.Tup[
+    Annotated[sc.Scalar64, "sum"],
+    Annotated[sc.Scalar64, "energy"],
+]:
+    return sc.tup(x.sum(), sc.sumsqr(x))
+
+grad = sc.gradient(measures, of="energy")
+np.testing.assert_allclose(grad(np.ones(3)), 2 * np.ones(3))
+```
+
+Names must be unique among inputs and among outputs. A string on a tuple
+prefixes its leaf names. Use `sc.CStruct` separately to request a
+[grouped C entry](codegen.md#tuples-as-c-structs).
+
+`Annotated[sc.Vector3d, sc.Parameter]` sets `diff=False` on the input type.
+You can still differentiate with respect to that input. Use `sc.stop_gradient`
+to block derivatives.
 
 ## Leaving shapes out
 
@@ -130,7 +139,7 @@ length and fixes the dtype to float64.
 
 ```python
 @sc.function
-def square(x: sc.VectorXd) -> Annotated[sc.DenseTensor, "squared"]:
+def square(x: sc.VectorXd):
     return x * x
 
 print(square(np.ones(3)))  # [1. 1. 1.]
@@ -170,7 +179,7 @@ body at different precisions.
 
 ```python
 @sc.function
-def scale(x: sc.DenseTensor) -> sc.DenseTensor:
+def scale(x: sc.DenseTensor):
     return 2 * x
 
 print(scale(np.ones(2, dtype=np.float32)).dtype)  # float32
@@ -193,7 +202,7 @@ instance is created. A body that should accept the mixture casts explicitly:
 
 ```python
 @sc.function
-def apply(A: sc.DenseTensor, b: sc.DenseTensor) -> sc.DenseTensor:
+def apply(A: sc.DenseTensor, b: sc.DenseTensor):
     return A @ sc.cast(b, A.type.dtype)
 
 print(apply(np.eye(2, dtype=np.float32), np.array([1.0, 2.0])).dtype)  # float32
@@ -218,7 +227,7 @@ def product(x: sc.Expr, gain: sc.Expr) -> sc.Expr:
     return x * gain
 
 @sc.function
-def doubled(x: sc.Vector3d) -> Annotated[sc.Vector3d, "y"]:
+def doubled(x: sc.Vector3d):
     return product(x, sc.const(2.0))
 
 print(doubled(np.ones(3)))  # [2. 2. 2.]
@@ -310,7 +319,7 @@ A value read from the surrounding Python scope enters the graph as a constant:
 gain = 2.0
 
 @sc.function
-def scale(x: sc.Vector2d) -> Annotated[sc.DenseTensor, "y"]:
+def scale(x: sc.Vector2d):
     return gain * x
 
 gain = 10.0
@@ -335,7 +344,7 @@ function is evaluated:
 
 ```python
 @sc.function
-def noisy(x: sc.Vector2d) -> Annotated[sc.DenseTensor, "y"]:
+def noisy(x: sc.Vector2d):
     print("called with", x)
     return 2 * x
 
@@ -357,7 +366,7 @@ would be taken for every input. An `Expr` therefore has no truth value:
 
 ```python
 @sc.function
-def branch(x: sc.Scalar64) -> Annotated[sc.DenseTensor, "y"]:
+def branch(x: sc.Scalar64):
     return x if x else sc.const(10.0)
 # TypeError: an Expr has no truth value: a Python branch on one would take the same path for every input; use sc.where to choose a value
 ```
@@ -372,7 +381,7 @@ combined with `&`, `|` and `~`:
 
 ```python
 @sc.function
-def clipped_log(x: sc.Vector3d) -> Annotated[sc.DenseTensor, "y"]:
+def clipped_log(x: sc.Vector3d):
     return sc.where((x > 0.0) & sc.isfinite(x), x.log(), 0.0)
 
 print(clipped_log(np.array([-1.0, 2.0, np.inf])))  # [0.         0.69314718 0.        ]
@@ -432,7 +441,7 @@ Indexing supports integers, slices, steps, `...`, and `None` for a new axis:
 
 ```python
 @sc.function
-def last_column(x: Annotated[sc.MatrixXd, (2, 3)]) -> Annotated[sc.DenseTensor, "column"]:
+def last_column(x: Annotated[sc.MatrixXd, (2, 3)]):
     return x[..., -1, None]
 
 print(last_column(np.arange(6.0).reshape(2, 3)))
@@ -466,7 +475,7 @@ dtype, so the mean of a `float32` tensor is `float32`.
 
 ```python
 @sc.function
-def center_rows(x: Annotated[sc.MatrixXd, (2, 3)]) -> Annotated[sc.DenseTensor, "centered"]:
+def center_rows(x: Annotated[sc.MatrixXd, (2, 3)]):
     return x - x.mean(axis=1, keepdims=True)
 
 print(center_rows(np.arange(6.0).reshape(2, 3)))
@@ -491,11 +500,8 @@ indices remain a vector:
 from typing import Annotated
 
 @sc.function
-def row_extrema(x: Annotated[sc.MatrixXd, (2, 3)]) -> sc.Tup[
-    Annotated[sc.DenseTensor, "peaks"],
-    Annotated[sc.DenseTensor, sc.TensorType((2,), sc.dtypes.int64), "indices"],
-]:
-    return sc.tup(sc.max(x, axis=1, keepdims=True), sc.argmax(x, axis=1))
+def row_extrema(x: Annotated[sc.MatrixXd, (2, 3)]):
+    return sc.max(x, axis=1, keepdims=True), sc.argmax(x, axis=1)
 
 peaks, indices = row_extrema(np.arange(6.0).reshape(2, 3))
 print(peaks.shape)  # (2, 1)
@@ -513,7 +519,7 @@ operand selects a diagonal, and `...` represents broadcast leading axes.
 
 ```python
 @sc.function
-def row_totals(x: Annotated[sc.MatrixXd, (2, 3)]) -> sc.DenseTensor:
+def row_totals(x: Annotated[sc.MatrixXd, (2, 3)]):
     return sc.einsum("ij->i", x)
 
 print(row_totals(np.arange(6.0).reshape(2, 3)))  # [ 3. 12.]
@@ -550,7 +556,7 @@ from typing import Annotated
 def select_entries(
     x: sc.Vector4d,
     positions: Annotated[sc.DenseTensor, sc.TensorType((3,), sc.dtypes.int64)],
-) -> Annotated[sc.DenseTensor, "selected"]:
+):
     return sc.take(x, positions, fill_value=-1.0)
 
 print(select_entries(np.array([2.0, 3.0, 5.0, 7.0]), np.array([3, -1, 1])))
@@ -586,7 +592,7 @@ for an empty segment, or a chosen `fill_value`. `segment_sum` requires ids in
 
 ```python
 @sc.function
-def totals(values: sc.Vector4d) -> sc.DenseTensor:
+def totals(values: sc.Vector4d):
     return sc.segment_sum(values, [0, 2, 0, 2], 4)
 
 print(totals(np.array([1.0, 2.0, 3.0, 4.0])))  # [4. 0. 6. 0.]
@@ -603,14 +609,14 @@ select.
 ## Numerical evaluation and symbolic composition
 
 Numerical inputs evaluate the function. The first call generates and compiles C.
-Later calls reuse the compiled code. Results are NumPy arrays, including
-zero-dimensional arrays for scalar outputs.
+Later calls reuse the compiled code. Dense results are NumPy arrays, including
+zero-dimensional arrays for scalar outputs. Sparse results are SciPy arrays.
 
 Symbolic inputs let you use one function inside another:
 
 ```python
 @sc.function
-def energy(x: sc.Vector3d) -> sc.DenseTensor:
+def energy(x: sc.Vector3d):
     return square(x).sum()
 
 print(energy(np.array([1.0, 2.0, 3.0])))  # 14.0
@@ -632,7 +638,7 @@ has no arguments to inspect and evaluates numerically:
 
 ```python
 @sc.function
-def constant() -> Annotated[sc.Scalar64, "value"]:
+def constant():
     return sc.const(2.0)
 
 print(type(constant()).__name__)                # ndarray
@@ -674,10 +680,7 @@ This function takes its cost parameters as one tuple.
 
 ```python
 @sc.function
-def weighted(
-    x: sc.Vector2d,
-    params: sc.Tup[Annotated[sc.Vector2d, "weights"], Annotated[sc.Scalar64, "offset"]],
-) -> Annotated[sc.Scalar64, "cost"]:
+def weighted(x: sc.Vector2d, params: sc.Tup[sc.Vector2d, sc.Scalar64]):
     weights, offset = params
     return (weights * x * x).sum() + offset
 
@@ -697,11 +700,11 @@ of its arguments. For example, sum five groups of three values:
 
 ```python
 @sc.function
-def reduce3(x: sc.Vector3d) -> Annotated[sc.Scalar64, "sum"]:
+def reduce3(x: sc.Vector3d):
     return x.sum()
 
 @sc.function
-def sum_groups(xs: Annotated[sc.VectorXd, 15]) -> Annotated[sc.DenseTensor, "sums"]:
+def sum_groups(xs: Annotated[sc.VectorXd, 15]):
     return sc.vmap(reduce3, 5)(xs.reshape((5, 3)))
 
 print(sum_groups(np.arange(15.0)))  # [ 3. 12. 21. 30. 39.]
@@ -726,7 +729,7 @@ wrapped in `sc.broadcast`:
 
 ```python
 @sc.function
-def scaled(x: sc.Vector3d, gain: sc.Scalar64) -> Annotated[sc.Vector3d, "y"]:
+def scaled(x: sc.Vector3d, gain: sc.Scalar64):
     return gain * x
 
 print(sc.vmap(scaled, 2)(np.arange(6.0).reshape(2, 3), sc.broadcast(np.array(2.0))))
@@ -740,7 +743,7 @@ the callee declares:
 
 ```python
 @sc.function
-def difference(pair: sc.Vector2d) -> sc.Scalar64:
+def difference(pair: sc.Vector2d):
     return pair[1] - pair[0]
 
 print(sc.vmap(difference, 4)(sc.window(np.arange(5.0), 0, 1)))
@@ -763,7 +766,7 @@ compiled function:
 
 ```python
 @sc.function
-def damped(x: sc.Vector2d, gain: sc.Scalar64) -> Annotated[sc.Vector2d, "y"]:
+def damped(x: sc.Vector2d, gain: sc.Scalar64):
     x = sc.print("x={} gain={}", x, gain)
     return gain * x
 
@@ -798,7 +801,7 @@ body runs:
 
 ```python
 @sc.function
-def forgotten(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
+def forgotten(x: sc.Vector2d):
     sc.print("x={}", x)
     return 2 * x
 # ValueError: print 'x={}' in function 'forgotten' does not reach its outputs; use the value it returns
@@ -816,7 +819,7 @@ evaluates the function above and writes its C source.
 
 ## Function metadata
 
-Shapes and the recorded operations belong to an instance:
+Inspect a traced instance to see its shapes and recorded operations:
 
 ```python
 instance = features.instantiate()
@@ -825,5 +828,6 @@ print(instance.output_shapes)  # ((), (2,))
 print(sc.render_expr_assembly(instance))
 ```
 
-The assembly listing shows the recorded operations. `features.inputs` and
-`features.outputs` hold the declarations, including any open shapes.
+The assembly listing shows the recorded operations. Here `features.outputs`
+is `None` because the body supplies the result structure. Inspect the instance
+to see the inferred outputs.

@@ -148,9 +148,9 @@ Scalable Vector Extension) and for x86-64 CPUs with AVX-512. Add
 `-fno-tree-loop-if-convert` when compiling exported files for such a CPU with
 them, as Scaly does for its own builds.
 
-### Named tuples in C
+### Tuples as C structs
 
-Give a tuple a name with `Annotated` to pass its buffers as one C struct.
+Mark a tuple with `sc.CStruct` to pass its buffers as one C struct.
 This example uses the same state type for the input and the result.
 
 ```python
@@ -160,9 +160,9 @@ from typing import Annotated
 import scaly as sc
 from scaly.codegen import write_module
 
-type Position = Annotated[sc.Vector2d, "position"]
-type Velocity = Annotated[sc.Vector2d, "velocity"]
-type State = Annotated[sc.Tup[Position, Velocity], "state"]
+type Position = sc.Vector2d
+type Velocity = sc.Vector2d
+type State = Annotated[sc.Tup[Position, Velocity], sc.CStruct]
 
 @sc.function
 def advance(state: State, dt: sc.Scalar64) -> State:
@@ -194,17 +194,23 @@ int main(void) {
 
 The inline wrapper passes pointers to the existing buffers and returns the
 status from `advance_abi`. Each buffer keeps its alignment and storage order.
-A named tuple inside another named tuple becomes a nested struct. Unnamed
-tuples contribute their members in order. Without any named tuple, Scaly
-omits the wrapper. Only the exported C header gets this interface. Internal
-helpers and the C++ and CasADi headers keep their usual signatures.
+Mark nested tuples individually to generate nested structs. Unmarked tuples
+contribute their members in order. Without any `sc.CStruct` marker, Scaly
+omits the wrapper. Internal helpers and the C++ and CasADi headers keep their
+usual signatures.
 
-The group name prefixes the flat tensor names. For example, differentiate the next position
-with respect to the initial velocity using `sc.jacobian(advance, of="state_position", wrt="state_velocity")`.
-Use different group names for two occurrences on the same side of a signature.
-Inspect the header for the final C identifiers when names collide or contain
-punctuation. Groups with matching names, fields, types and layouts share a
-struct within a header. Different layouts require separate structs.
+Scaly uses the lowercase alias names for the struct and its fields. Here
+`State` gives `advance_state_t`, and `Position` gives `position`. Fields without
+a name or a user-defined alias default to `item0`, `item1`, and so on. The
+header disambiguates colliding identifiers. Matching names, fields, types
+and layouts share a struct within a header.
+
+The marker leaves the names used by derivatives unchanged. For example,
+`sc.jacobian(advance, of="out0", wrt="state_1")` differentiates the next
+position with respect to the initial velocity. To override a name, supply a
+string separately. `Annotated[Pair, "initial"]` prefixes the tensor names,
+and `Annotated[Pair, "initial", sc.CStruct]` also generates a struct called
+`initial` with the function prefix and `_t` suffix.
 
 ### The pointer entry
 

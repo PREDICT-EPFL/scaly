@@ -99,7 +99,7 @@ def test_public_exports_are_canonical() -> None:
   assert not hasattr(sc, "qp")
   assert not hasattr(sc, "SolverFunction")
   assert not hasattr(sc, "Buffer")
-  assert {"Layout", "ColumnMajor", "RowMajor", "CSR", "CSC", "Dual", "SparseTensor", "Tup", "tup", "NumericalArray"} <= set(sc.__all__)
+  assert {"CStruct", "Layout", "ColumnMajor", "RowMajor", "CSR", "CSC", "Dual", "SparseTensor", "Tup", "tup", "NumericalArray"} <= set(sc.__all__)
   assert {"AnyTensor", "DenseTensor", "Parameter", "Scalar32", "Scalar64"} <= set(sc.__all__)
   for stem in ("VectorX", "Vector1", "Vector2", "Vector3", "Vector4", "Vector5", "MatrixX", "Matrix22", "Matrix33", "Matrix44"):
     assert {stem + "f", stem + "d"} <= set(sc.__all__)

@@ -7,20 +7,17 @@ import scaly as sc
 
 N = 20
 
-type State = sc.Vector2d
-type Control = sc.Vector1d
-type States = Annotated[sc.MatrixXd, (N + 1, 2), "states"]
-type Controls = Annotated[sc.MatrixXd, (N, 1), "controls"]
-type Trajectory = sc.Tup[States, Controls]
+type States = Annotated[sc.MatrixXd, (N + 1, 2)]
+type Controls = Annotated[sc.MatrixXd, (N, 1)]
 
 
 @sc.function
-def defect(x: State, u: Control, xnext: State) -> State:
+def defect(x: sc.Vector2d, u: sc.Vector1d, xnext: sc.Vector2d):
   return x + 0.1 * sc.concat([x[1:], u]) - xnext
 
 
 @sc.problem
-def multiple_shooting(trajectory: Trajectory, x0: State) -> sc.ProblemSpec:
+def multiple_shooting(trajectory: sc.Tup[States, Controls], x0: sc.Vector2d):
   xs, us = trajectory
   defects = sc.vmap(defect, N)(xs[:-1], us, xs[1:]).ravel()  # one loop, not N copies
   return sc.ProblemSpec(minimize=sc.sumsqr(xs) + 0.1 * sc.sumsqr(us), eq=(xs[0] - x0, defects))

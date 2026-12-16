@@ -45,10 +45,7 @@ name `x` later does not change the recorded graph.
 
 Shapes, indexing, broadcasting, and arithmetic follow NumPy conventions.
 Here, `x[1:]` has shape `(1,)`, so concatenating it with `u` produces a vector
-of shape `(2,)`. `*` is elementwise multiplication and `@` is matrix
-multiplication with NumPy's `matmul` rules. The last two axes multiply as
-matrices and leading axes broadcast, so `(2, 1, 3, 4) @ (5, 4, 6)` has
-shape `(2, 5, 3, 6)`.
+of shape `(2,)`. `*` multiplies elements in corresponding positions.
 The [expression reference](../api/core.md#expressions) lists
 `Expr` methods, and [array builders](../api/core.md#builders) include operations
 such as `sc.concat`, `sc.stack`, and `sc.sumsqr`.
@@ -67,21 +64,13 @@ The `@sc.function` decorator constructs one by running a Python body with
 symbolic inputs:
 
 ```python
-from typing import Annotated
-
 @sc.function
-def model(x: sc.Vector2d, u: sc.Vector1d) -> Annotated[sc.DenseTensor, "xnext"]:
+def model(x: sc.Vector2d, u: sc.Vector1d):
     return x + 0.1 * sc.concat([x[1:], u])
 ```
 
-The parameter annotations declare a two-element float64 vector `x` and a
-one-element float64 vector `u`. The return annotation names the output
-`xnext` and lets the returned expression supply its shape.
-
-The decorator creates one symbol per declaration, exactly as `sc.sym("x", 2)`
-and `sc.sym("u", 1)` did above, runs the body once with them, and records the
-returned expression. After decoration, `model` is an `sc.Function` object, rather than
-the original Python function. It remains callable:
+The annotations create the same two symbolic vectors as before. Scaly runs
+the body once and infers the output from the returned expression. You can now call `model` with arrays.
 
 ```python
 x1 = model(np.array([1.0, 2.0]), np.array([0.5]))
@@ -94,19 +83,8 @@ generates and compiles C. Subsequent calls reuse the compiled code. The Python
 body does not run again. A call with symbolic expressions instead includes
 the function in a larger graph, as the trajectory example below demonstrates.
 
-A tensor annotation corresponds to one array. Use `sc.Tup` when a parameter
-or result has several parts. Shape `()` denotes a scalar and shape `(1,)`
-denotes a one-element vector. The [functions guide](functions.md) covers
-nested tuples and other declarations. A [named tuple](codegen.md#named-tuples-in-c)
-can also become a struct in the C header.
-
-### Body annotations and call types
-
-The annotations describe the symbolic values in the body and the arrays callers
-pass and receive. Run `ty check` to catch mixed symbolic and numerical calls and
-incorrect tuple nesting. Scaly checks array shapes at runtime. Fixed input
-shapes and dtypes give one compiled function with fixed buffer sizes. The [functions guide](functions.md#leaving-shapes-out) shows how
-to write functions that accept several shapes or dtypes.
+Scaly checks array shapes at runtime. Add a return annotation such as
+`-> sc.Vector2d` when you want [ty to check the result type](functions.md#reading-a-signature).
 
 ## Derivatives are Functions too
 
@@ -120,13 +98,14 @@ For the model above,
 `sc.jacobian` constructs an `sc.Function` for this derivative:
 
 ```python
-model_jac = sc.jacobian(model, "xnext", "x")
+model_jac = sc.jacobian(model, wrt="x")
 print(model_jac(np.array([1.0, 2.0]), np.array([0.5])))
 # [[1.  0.1]
 #  [0.  1. ]]
 ```
 
-The strings select the output and input by their declared names. `model_jac`
+`wrt="x"` selects the input to differentiate with respect to. There is only
+one output, so Scaly selects it automatically. `model_jac`
 keeps the input structure of `model`, even though this particular Jacobian is
 constant. For a nonlinear model, the supplied values determine where the
 Jacobian is evaluated.
@@ -150,21 +129,21 @@ J(x_0, U) = \sum_{k=0}^{N-1}\left(\lVert x_k\rVert^2 + 0.1 u_k^2\right)
 \]
 
 ```python
+from typing import Annotated
+
 N = 20
 
+type ControlSequence = Annotated[sc.VectorXd, N]
 
 @sc.function
-def rollout(x0: sc.Vector2d, us: Annotated[sc.VectorXd, N]) -> sc.Tup[
-    Annotated[sc.DenseTensor, "xN"],
-    Annotated[sc.DenseTensor, "cost"],
-]:
+def rollout(x0: sc.Vector2d, us: ControlSequence):
     x = x0
-    cost = sc.const(0.0)
+    cost = 0.0
     for k in range(N):
         u = us[k : k + 1]
         cost = cost + sc.sumsqr(x) + 0.1 * sc.sumsqr(u)
         x = model(x, u)
-    return sc.tup(x, cost + 10.0 * sc.sumsqr(x))
+    return x, cost + 10.0 * sc.sumsqr(x)
 
 
 x0 = np.array([1.0, 0.0])
@@ -174,10 +153,8 @@ print(xN, float(cost))
 # [1. 0.] 30.0
 ```
 
-`sc.const(0.0)` creates a constant expression, and `sc.sumsqr(x)` expresses
-\(\lVert x\rVert^2\). The symbolic call `model(x, u)` records a call to the
-existing `Function` inside `rollout`. The two declarations in the output tuple
-give the numerical result its tuple structure.
+`sc.sumsqr(x)` expresses \(\lVert x\rVert^2\). Each `model(x, u)` records a call to the existing
+function. `rollout` returns the final state and the total cost.
 
 Python runs while the decorator builds the graph. Consequently, this `for`
 loop creates `N` successive calls to `model`. It does not record a loop.
@@ -207,7 +184,7 @@ terminal equality, and control bounds:
 
 ```python
 @sc.problem
-def control_problem(us: Annotated[sc.VectorXd, N], x0: sc.Vector2d) -> sc.ProblemSpec:
+def control_problem(us: ControlSequence, x0: sc.Vector2d):
     xN, cost = rollout(x0, us)
     return sc.ProblemSpec(
         minimize=cost,
@@ -236,26 +213,15 @@ the objective, constraint, and derivative functions that backend needs.
 The numerical call takes the problem parameters:
 
 ```python
-us_opt, lam_box, lam_eq, lam_ineq = solve(x0)
-status = solve.stats().to_solver_status()
-print(status.name)  # OK
-assert status.ok
+us_opt, *_ = solve(x0)
+assert solve.stats().to_solver_status().ok
 
-xN_opt, cost_opt = rollout(x0, us_opt)
+xN_opt, _ = rollout(x0, us_opt)
 print(np.abs(xN_opt).max() < 1e-6)  # True
 ```
 
-The result contains the controls and multipliers for variable bounds, equality
-constraints, and inequality constraints. `lam_ineq` is empty here because the
-problem has only variable bounds and equalities. Solver status is separate
-from these arrays and indicates whether the solve succeeded.
-
-Initial variables and multipliers default to zero. The keyword `x0` names the
-initial decision variables, not the state, so `solve(x0, x0=us0)` starts from
-the control sequence `us0`. `warm=` accepts a previous result for a warm start.
-The [solver guide](solvers.md) describes backend-specific warm-start
-behavior and the underlying `solve.function`, an `sc.Function` with explicit
-inputs for the initial variables and multipliers.
+The first result is the optimal control sequence. The [solver guide](solvers.md)
+explains the remaining results, solver status and warm starts.
 
 ## Generated C for deployment
 
@@ -273,8 +239,7 @@ write_module(model, Path("generated"))
 
 This writes `generated/model.c` and `generated/model.h`. Passing `solve` instead
 exports the solver and its model calculations. That code also needs the native
-IPOPT libraries. Exporting files ahead of the application build is the
-ahead-of-time (AOT) path, in contrast to just-in-time (JIT) compilation on the first Python call.
+IPOPT libraries.
 
 The [code generation guide](codegen.md) describes export options, compilation,
 and the generated C and C++ APIs, including argument buffers, working memory,
@@ -303,16 +268,15 @@ Its evaluation does not depend on the result of another defect evaluation:
 
 ```python
 @sc.function
-def defect(x: sc.Vector2d, u: sc.Vector1d, xnext: sc.Vector2d) -> sc.Vector2d:
+def defect(x: sc.Vector2d, u: sc.Vector1d, xnext: sc.Vector2d):
     return model(x, u) - xnext
 
 
-type States = Annotated[sc.MatrixXd, (N + 1, 2), "states"]
-type Controls = Annotated[sc.MatrixXd, (N, 1), "controls"]
-type Trajectory = sc.Tup[States, Controls]
+type States = Annotated[sc.MatrixXd, (N + 1, 2)]
+type Controls = Annotated[sc.MatrixXd, (N, 1)]
 
 @sc.problem
-def multiple_shooting(trajectory: Trajectory, x0: sc.Vector2d) -> sc.ProblemSpec:
+def multiple_shooting(trajectory: sc.Tup[States, Controls], x0: sc.Vector2d):
     states, controls = trajectory
     defects = sc.vmap(defect, N)(states[:-1], controls, states[1:]).ravel()
     return sc.ProblemSpec(
@@ -323,7 +287,7 @@ def multiple_shooting(trajectory: Trajectory, x0: sc.Vector2d) -> sc.ProblemSpec
     )
 ```
 
-The two matrices in `Trajectory` put the stage index on the leading axis.
+`sc.Tup` groups the two matrices into one argument. Each row represents a stage.
 The mapped call passes row `k` of each argument to `defect`. The slices
 `states[:-1]` and `states[1:]` pair each state with its successor.
 The solver returns the optimal trajectory as a pair of matrices with the same shapes.

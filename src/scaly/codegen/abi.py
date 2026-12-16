@@ -109,7 +109,7 @@ def grouped_wrapper(fun: ConcreteFunction) -> list[str]:
   """Expose named tuples on the exported C entry, reusing the flat buffers and pointer ABI."""
 
   def members(spec: _Spec) -> Iterator[_Spec]:
-    if isinstance(spec, _Tuple) and spec.label is None:
+    if isinstance(spec, _Tuple) and spec.struct is None:
       for part in spec.parts:
         yield from members(part)
     else:
@@ -127,30 +127,30 @@ def grouped_wrapper(fun: ConcreteFunction) -> list[str]:
   records: dict[tuple, str] = {}
   signature: list[str] = []
 
-  def describe(spec: _Spec, ids: Iterator[str], prefix: str) -> tuple[str, str, list[str]]:
+  def describe(spec: _Spec, ids: Iterator[str]) -> tuple[str, str, list[str]]:
     # Paths are relative to the member, in ABI order. Anonymous tuples splice into the enclosing level.
     if not isinstance(spec, _Tuple):
       ident = next(ids)
-      return spec.names[0].removeprefix(prefix), f"{symbol}_{ident}_t", ["data"]
-    assert spec.label is not None
+      return spec.names[0], f"{symbol}_{ident}_t", ["data"]
+    assert spec.struct is not None
     scope = NameScope(macros, header=True)
     fields, paths, keys = [], [], []
-    for child in spec.parts:
+    for child, field_name in zip(spec.parts, spec.fields, strict=True):
       for part in members(child):
-        name, type_name, suffixes = describe(part, ids, prefix + spec.label + "_")
-        field = scope.allocate(name)
+        name, type_name, suffixes = describe(part, ids)
+        field = scope.allocate(field_name or name.removeprefix(spec.struct + "_"))
         fields.append(f"  {type_name} {field};")
         paths.extend(f"{field}.{suffix}" for suffix in suffixes)
         keys.append((field, type_name if isinstance(part, _Tuple) else (part.types, part.layouts)))
-    key = spec.label, tuple(keys)
+    key = spec.struct, tuple(keys)
     if key not in records:
-      records[key] = types.allocate(f"{symbol}_{spec.label}_t")
+      records[key] = types.allocate(f"{symbol}_{spec.struct}_t")
       definitions.extend(["", "typedef struct {", *fields, f"}} {records[key]};"])
-    return spec.label, records[key], paths
+    return spec.struct, records[key], paths
 
   # Allocate every typedef before a parameter can shadow one later in the signature.
   ids = iter((*in_ids, *out_ids))
-  buffers = [describe(part, ids, "") for part in (*inputs, *outputs)]
+  buffers = [describe(part, ids) for part in (*inputs, *outputs)]
   args: list[str] = []
   results: list[str] = []
   for i, (name, type_name, suffixes) in enumerate(buffers):

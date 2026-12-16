@@ -25,6 +25,10 @@ See the [functions guide](../guide/functions.md) for examples and the
     options:
       show_source: false
 
+::: scaly.function.annotated.CStruct
+    options:
+      show_source: false
+
 ::: scaly.function.annotated.Parameter
     options:
       show_source: false
@@ -64,9 +68,10 @@ Scaly infer the result during tracing. Use `sc.Tup.of(*fields)` to assemble one
 tuple annotation from a sequence. [External kernels](core.md#scaly.function.extern.extern)
 use the same input and output declarations.
 
-`sc.Tup.of(*fields, name="state")` builds the runtime equivalent of
-`Annotated[sc.Tup[...], "state"]`. Named tuples add a
-[grouped C entry](../guide/codegen.md#named-tuples-in-c).
+Pass `name="state"` to prefix tensor names or `c_struct=True` to request a
+[grouped C entry](../guide/codegen.md#tuples-as-c-structs). The options are
+independent. In an annotation, write `Annotated[Pair, "state", sc.CStruct]`
+to request both.
 
 ## Buffer layouts
 

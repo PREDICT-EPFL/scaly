@@ -100,6 +100,10 @@ type AnyTensor = Annotated[Expr[NumericalArray], _Hole(shape_hole=True, dtype_ho
 """A tensor whose shape, dtype and stored pattern are bound together at each specialization."""
 
 
+class CStruct:
+  """Mark a tuple for the grouped C entry without changing its Python signature."""
+
+
 class Parameter:
   """Set ``diff=False`` on a runtime input with ``Annotated[State, sc.Parameter]``.
 
@@ -191,40 +195,42 @@ class Tup[*Ts](tuple[*Ts]):
   # fmt: off
   @staticmethod
   @overload
-  def of[A](a: TypeForm[A], /, *, name: str | None = None) -> TypeForm[Tup[A]]: ...
+  def of[A](a: TypeForm[A], /, *, name: str | None = None, c_struct: bool = False) -> TypeForm[Tup[A]]: ...
   @staticmethod
   @overload
-  def of[A, B](a: TypeForm[A], b: TypeForm[B], /, *, name: str | None = None) -> TypeForm[Tup[A, B]]: ...
+  def of[A, B](a: TypeForm[A], b: TypeForm[B], /, *, name: str | None = None, c_struct: bool = False) -> TypeForm[Tup[A, B]]: ...
   @staticmethod
   @overload
-  def of[A, B, C](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C]]: ...
+  def of[A, B, C](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], /, *, name: str | None = None, c_struct: bool = False) -> TypeForm[Tup[A, B, C]]: ...
   @staticmethod
   @overload
-  def of[A, B, C, D](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C, D]]: ...
+  def of[A, B, C, D](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], /, *, name: str | None = None, c_struct: bool = False) -> TypeForm[Tup[A, B, C, D]]: ...
   @staticmethod
   @overload
-  def of[A, B, C, D, E](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C, D, E]]: ...
+  def of[A, B, C, D, E](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], /, *, name: str | None = None, c_struct: bool = False) -> TypeForm[Tup[A, B, C, D, E]]: ...
   @staticmethod
   @overload
-  def of[A, B, C, D, E, F](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C, D, E, F]]: ...
+  def of[A, B, C, D, E, F](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], /, *, name: str | None = None, c_struct: bool = False) -> TypeForm[Tup[A, B, C, D, E, F]]: ...
   @staticmethod
   @overload
-  def of[A, B, C, D, E, F, G](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], g: TypeForm[G], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C, D, E, F, G]]: ...
+  def of[A, B, C, D, E, F, G](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], g: TypeForm[G], /, *, name: str | None = None, c_struct: bool = False) -> TypeForm[Tup[A, B, C, D, E, F, G]]: ...
   @staticmethod
   @overload
-  def of[A, B, C, D, E, F, G, H](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], g: TypeForm[G], h: TypeForm[H], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C, D, E, F, G, H]]: ...
+  def of[A, B, C, D, E, F, G, H](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], g: TypeForm[G], h: TypeForm[H], /, *, name: str | None = None, c_struct: bool = False) -> TypeForm[Tup[A, B, C, D, E, F, G, H]]: ...
   @staticmethod
   @overload
-  def of[S, N](*items: TypeForm[Dual[S, N]], name: str | None = None) -> TypeForm[Dual[tuple[S, ...], tuple[N, ...]]]: ...
+  def of[S, N](*items: TypeForm[Dual[S, N]], name: str | None = None, c_struct: bool = False) -> TypeForm[Dual[tuple[S, ...], tuple[N, ...]]]: ...
   @staticmethod
   @overload
-  def of(*items: TypeForm[Dual[Any, Any]], name: str | None = None) -> TypeForm[Dual[tuple[Any, ...], tuple[Any, ...]]]: ...
+  def of(*items: TypeForm[Dual[Any, Any]], name: str | None = None, c_struct: bool = False) -> TypeForm[Dual[tuple[Any, ...], tuple[Any, ...]]]: ...
   # fmt: on
   @staticmethod
-  def of(*items: Any, name: str | None = None) -> Any:
-    """Construct a tuple annotation from a runtime sequence of declarations."""
+  def of(*items: Any, name: str | None = None, c_struct: bool = False) -> Any:
+    """Build a tuple annotation. The name prefixes leaf names and c_struct requests a grouped C argument."""
     declaration = cast(Any, Tup)[items]
-    return declaration if name is None else cast(Any, Annotated)[declaration, name]
+    if name is not None:
+      declaration = cast(Any, Annotated)[declaration, name]
+    return cast(Any, Annotated)[declaration, CStruct] if c_struct else declaration
 
   if TYPE_CHECKING:
     __sym__ = _TupSym()
@@ -278,15 +284,7 @@ def _unalias(hint: Any, seen: set[TypeAliasType] | None = None) -> Any:
   return hint
 
 
-def _leaf(annotation: Any, name: str, what: str, output: bool) -> _Spec:
-  metadata: tuple[Any, ...] = ()
-  seen: set[TypeAliasType] = set()
-  while get_origin(annotation) is Annotated:
-    annotation, *rest = get_args(annotation)
-    annotation = _unalias(annotation, seen)
-    metadata = (*rest, *metadata)
-  if get_origin(annotation) is Tup:
-    raise TypeError(f"{what}: apply metadata to the individual leaves of Tup {name!r}")
+def _leaf(annotation: Any, metadata: tuple[Any, ...], name: str, what: str, output: bool) -> _Spec:
   if get_origin(annotation) is not Expr:
     raise TypeError(f"{what}: annotate {name!r} as Expr[np.ndarray], Expr[NumericalArray] or a Tup of them, got {annotation!r}")
   (storage,) = get_args(annotation)
@@ -355,33 +353,52 @@ def _leaf(annotation: Any, name: str, what: str, output: bool) -> _Spec:
 
 
 def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, offset: int = 0) -> _Spec:
-  annotation = _unalias(annotation)
-  origin = get_origin(annotation)
-  label = None
-  if origin is Annotated:
-    inner, *metadata = get_args(annotation)
-    inner = _unalias(inner)
-    if get_origin(inner) is Tup:
-      if len(metadata) != 1 or not isinstance(metadata[0], str) or not metadata[0]:
-        raise TypeError(f"{what}: a Tup accepts one nonempty name")
-      label = metadata[0]
-      annotation, origin = inner, Tup
-  if origin is Tup or annotation is Tup:
+  alias = None
+  metadata: tuple[Any, ...] = ()
+  seen: set[TypeAliasType] = set()
+  while True:
+    if isinstance(annotation, TypeAliasType) and alias is None:
+      alias = annotation.__name__.lower()
+    annotation = _unalias(annotation, seen)
+    if get_origin(annotation) is not Annotated:
+      break
+    annotation, *rest = get_args(annotation)
+    metadata = (*rest, *metadata)
+  if get_origin(annotation) is Tup or annotation is Tup:
+    label = None
+    grouped = False
+    for item in metadata:
+      if item is CStruct and not grouped:
+        grouped = True
+      elif isinstance(item, str) and item and label is None:
+        label = item
+      else:
+        raise TypeError(f"{what}: a Tup accepts one nonempty name and one CStruct marker")
     items = get_args(annotation)
     if not items:
       raise TypeError(f"{what}: {name!r} is an empty Tup")
     if len(items) > 8:
       raise TypeError(f"Tup takes 1 to 8 items, got {len(items)}; nest for more")
     parts = []
+    fields = []
     for i, item in enumerate(items):
       child = f"item{i}" if label else (name if len(items) == 1 else f"out{offset}") if output else f"{name}_{i}"
       part = _read_spec(item, child, what, output=output, offset=offset)
+      if grouped:
+        if isinstance(part, _Tuple):
+          fields.append(part.struct or "")
+        elif part.names[0] != child:
+          fields.append(part.names[0])
+        elif isinstance(item, TypeAliasType) and item.__module__ != __name__:
+          fields.append(item.__name__.lower())
+        else:
+          fields.append(f"item{i}")
       parts.append(part)
       offset += part.size
     if label:
       parts = [part.relabel(label + "_") for part in parts]
-    return _Tuple(tuple(parts), label=label)
-  return _leaf(annotation, name, what, output)
+    return _Tuple(tuple(parts), struct=(label or alias or name) if grouped else None, fields=tuple(fields))
+  return _leaf(annotation, metadata, name, what, output)
 
 
 def annotation_scope(frame: FrameType) -> Callable[[Callable[..., Any]], Mapping[str, Any]]:

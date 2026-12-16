@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-`sc.SparseTensor` declares sparse inputs and results. Named `sc.Tup`
-annotations add a grouped entry to the exported C header while keeping
+`sc.SparseTensor` declares sparse inputs and results. Marking a tuple
+with `sc.CStruct` adds a grouped entry to the exported C header while keeping
 the flat entries available.
 
 **Breaking change.** `@sc.function` and `@sc.problem` read their declarations from

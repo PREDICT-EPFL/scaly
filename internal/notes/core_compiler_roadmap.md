@@ -1085,7 +1085,7 @@ type. `Tup` groups leaves and `tup` constructs a tuple result. For runtime decla
 `Function.build` and `extern` take the same annotations, including `Tup.of(*fields)`. Inferred results keep the
 function name for one leaf and use `out0`, `out1` and so on for several.
 
-An explicit name on a `Tup` requests a grouped C entry for the exported function.
+The `sc.CStruct` marker on a `Tup` requests a grouped C entry for the exported function.
 See [records and grouped arguments](records_and_grouped_c_2026_12_16.md) for the
 Python record experiments and the decision to keep tuple values in Python.
 

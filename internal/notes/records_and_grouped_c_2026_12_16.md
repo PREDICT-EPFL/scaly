@@ -1,32 +1,30 @@
 # Records in Python and grouped arguments in C
 
 Decision, 2026-12-16. Keep a single Python representation for structured
-arguments and results. A function takes and returns tuples. A named tuple
-declaration also asks the C exporter to emit a struct. The Python record
+arguments and results. A function takes and returns tuples. The `sc.CStruct` marker
+on a tuple asks the C exporter to emit a struct. The Python record
 prototypes below are experiments and are absent from the public API.
 
 ## What ships
 
 ```python
-type Position = Annotated[sc.Vector2d, "position"]
-type Velocity = Annotated[sc.Vector2d, "velocity"]
-type State = Annotated[sc.Tup[Position, Velocity], "state"]
+type Position = sc.Vector2d
+type Velocity = sc.Vector2d
+type State = Annotated[sc.Tup[Position, Velocity], sc.CStruct]
 ```
 
-An explicit name identifies a group even after Python type aliases are expanded.
-The same declaration can be built with `sc.Tup.of(Position, Velocity, name="state")`.
-Each name prefixes its leaf names for differentiation and the flat interface.
-Two occurrences on one side need distinct names. Name the occurrences of
-an unnamed alias separately, for example `Annotated[Pair, "left"]` and
-`Annotated[Pair, "right"]`.
+A string overrides the prefix used for tensor names. The marker requests
+a C struct independently. The dynamic spelling uses `sc.Tup.of` with
+`name=` and `c_struct=True` respectively. The exporter uses lowercase
+aliases for default C names without changing derivative selectors.
 
-The [C guide](../../docs/guide/codegen.md#named-tuples-in-c) shows the public
+The [C guide](../../docs/guide/codegen.md#tuples-as-c-structs) shows the public
 entry. The grouped part of [#534](https://github.com/PREDICT-EPFL/scaly/issues/534)
 uses the existing pointer-array entry. The wrapper returns its status and passes
 addresses of aligned member buffers. Only the exported header gains declarations.
 Automatic differentiation and vectorization can generate many helpers without
-adding a family of structs for each one. The wrapper preserves explicitly named
-nesting and flattens anonymous tuples, including chunks introduced to meet the
+adding a family of structs for each one. The wrapper preserves marked
+nesting and flattens unmarked tuples, including chunks introduced to meet the
 eight-item typing limit. One header can reuse a type for matching input and
 output groups. No cross-function C type identity or optional update semantics
 are implied.

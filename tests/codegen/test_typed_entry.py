@@ -655,8 +655,8 @@ def _values(dtype: str, n: int = 5) -> np.ndarray:
 def test_grouped_entry_nests_named_tuples_and_shares_input_and_output_types(tmp_path):
   from scaly.codegen import write_module
 
-  type Motion = Annotated[sc.Tup[Annotated[sc.Vector2d, "p"], Annotated[sc.Vector2d, "v"]], "motion"]
-  type State = Annotated[sc.Tup[Motion, sc.Tup[Annotated[sc.Scalar64, "time_s"]]], "state"]
+  type Motion = Annotated[sc.Tup[Annotated[sc.Vector2d, "p"], Annotated[sc.Vector2d, "v"]], "motion", sc.CStruct]
+  type State = Annotated[sc.Tup[Motion, sc.Tup[Annotated[sc.Scalar64, "time_s"]]], "state", sc.CStruct]
 
   @sc.function
   def step(state: State, dt: sc.Scalar64) -> State:
@@ -696,7 +696,7 @@ def test_grouped_entry_allocates_distinct_fields(tmp_path):
   from scaly.codegen import write_module
 
   fields = [Annotated[sc.Scalar64, name] for name in ("a-b", "a_b", "double", "NULL")]
-  group = sc.Tup.of(*fields, name="workspace")
+  group = sc.Tup.of(*fields, name="workspace", c_struct=True)
   fn = sc.Function.build(lambda copy_values_workspace_t_2, xs: xs, inputs=(sc.Scalar64, group), outputs=group, name="copy_values")
   module = write_module(fn, tmp_path)
   assert "copy_values_grouped(" in module.header
@@ -714,8 +714,8 @@ def test_grouped_sparse_buffers_keep_independent_value_orders(tmp_path):
 
   pattern, _ = sc.SparsityPattern((2, 2), (0, 1), (1, 0)).canonicalize()
   matrix = sc.TensorType((2, 2), pattern=pattern)
-  type Rows = Annotated[sc.Tup[Annotated[sc.SparseTensor, matrix, "A", sc.CSR]], "block"]
-  type Columns = Annotated[sc.Tup[Annotated[sc.SparseTensor, matrix, "A", sc.CSC]], "block"]
+  type Rows = Annotated[sc.Tup[Annotated[sc.SparseTensor, matrix, "A", sc.CSR]], "block", sc.CStruct]
+  type Columns = Annotated[sc.Tup[Annotated[sc.SparseTensor, matrix, "A", sc.CSC]], "block", sc.CStruct]
 
   @sc.function
   def reorder(x: Rows) -> Columns:
@@ -736,3 +736,30 @@ int main(void) {
   exe = tmp_path / "reorder.exe"
   subprocess.run([*c_compiler(), "-std=c11", str(driver), str(tmp_path / module.source_name), "-lm", "-o", str(exe)], check=True)
   subprocess.run([str(exe)], check=True)
+
+
+def test_c_struct_is_independent_of_argument_names():
+  type Position = sc.Vector2d
+  type Velocity = sc.Vector2d
+  type Pair = sc.Tup[Position, Velocity]
+  type State = Annotated[Pair, sc.CStruct]
+
+  @sc.function
+  def advance(s: State) -> State:
+    return s
+
+  assert advance.instantiate().input_names == ("s_0", "s_1")
+  assert advance.instantiate().output_names == ("out0", "out1")
+  header = render_c_api_header(advance)
+  assert "advance_grouped(const advance_state_t *state, advance_state_t *state_2" in header
+  assert "state->position.data" in header and "state->velocity.data" in header
+
+  @sc.function
+  def renamed_pair(s: Annotated[Pair, "initial"]) -> Pair:
+    return s
+
+  assert renamed_pair.instantiate().input_names == ("initial_item0", "initial_item1")
+  assert "renamed_pair_grouped" not in render_c_api_header(renamed_pair)
+  dynamic = sc.Function.build(lambda s: s, (sc.Tup.of(Position, Velocity, name="initial"),), Pair, "dynamic")
+  assert dynamic.instantiate().input_names == renamed_pair.instantiate().input_names
+  assert "dynamic_grouped" not in render_c_api_header(dynamic)
