@@ -1136,6 +1136,7 @@ dev = [
     { name = "scipy" },
     { name = "scipy-stubs" },
     { name = "ty" },
+    { name = "typing-extensions" },
 ]
 docs = [
     { name = "mkdocstrings-python" },
@@ -1176,6 +1177,7 @@ dev = [
     { name = "scipy", specifier = ">=1.14" },
     { name = "scipy-stubs", specifier = ">=1.18.1.1" },
     { name = "ty", specifier = ">=1.0.0" },
+    { name = "typing-extensions", specifier = ">=4.13" },
 ]
 docs = [
     { name = "mkdocstrings-python", specifier = ">=2.0.3" },

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
+from ..function.spec import _Spec, _Tuple
 from ..function.concrete import ConcreteFunction
 from ..function.model import Function, as_concrete
 from ..ir.layout import DenseLayout, SparseLayout
@@ -68,7 +71,7 @@ def buffer_idents(fun: ConcreteFunction) -> tuple[list[str], list[str]]:
 
 def header_macros_of(fun: ConcreteFunction, *, casadi: bool = False) -> set[str]:
   """``header_macros`` of ``fun``'s generated header."""
-  leaves = tuple(zip(sum(buffer_idents(fun), []), (*fun.input_tree.layouts, *fun.output_tree.layouts), strict=True))
+  leaves = tuple(zip(sum(buffer_idents(fun), []), (*fun.input_spec.layouts, *fun.output_spec.layouts), strict=True))
   return header_macros(
     c_ident(fun.name),
     sparse=(ident for ident, layout in leaves if isinstance(layout, SparseLayout)),
@@ -100,6 +103,72 @@ def wrapper_param_idents(
     header=True,
   )
   return [names.allocate(n) for n in inputs], [names.allocate(n) for n in outputs], names.allocate("workspace")
+
+
+def grouped_wrapper(fun: ConcreteFunction) -> list[str]:
+  """Expose named tuples on the exported C entry, reusing the flat buffers and pointer ABI."""
+
+  def members(spec: _Spec) -> Iterator[_Spec]:
+    if isinstance(spec, _Tuple) and spec.struct is None:
+      for part in spec.parts:
+        yield from members(part)
+    else:
+      yield spec
+
+  inputs, outputs = tuple(members(fun.input_spec)), tuple(members(fun.output_spec))
+  if not any(isinstance(part, _Tuple) for part in (*inputs, *outputs)):
+    return []
+  symbol = c_ident(fun.name)
+  in_ids, out_ids = buffer_idents(fun)
+  macros = header_macros_of(fun)
+  types = NameScope((*macros, f"{symbol}_workspace_t", *(f"{symbol}_{n}_t" for n in (*in_ids, *out_ids))), header=True)
+  params = types.child(("arg", "res", "workspace", f"{symbol}_abi", *(dtype.c_type for dtype in dtypes.all())))
+  definitions: list[str] = []
+  records: dict[tuple, str] = {}
+  signature: list[str] = []
+
+  def describe(spec: _Spec, ids: Iterator[str]) -> tuple[str, str, list[str]]:
+    # Paths are relative to the member, in ABI order. Anonymous tuples splice into the enclosing level.
+    if not isinstance(spec, _Tuple):
+      ident = next(ids)
+      return spec.names[0], f"{symbol}_{ident}_t", ["data"]
+    assert spec.struct is not None
+    scope = types.child()
+    fields, paths, keys = [], [], []
+    parts = (part for child in spec.parts for part in members(child))
+    for part, field_name in zip(parts, spec.fields, strict=True):
+      _, type_name, suffixes = describe(part, ids)
+      field = scope.allocate(field_name)
+      fields.append(f"  {type_name} {field};")
+      paths.extend(f"{field}.{suffix}" for suffix in suffixes)
+      keys.append((field, type_name if isinstance(part, _Tuple) else (part.types, part.layouts)))
+    key = spec.struct, tuple(keys)
+    if key not in records:
+      records[key] = types.allocate(f"{symbol}_{spec.struct}_t")
+      definitions.extend(["", "typedef struct {", *fields, f"}} {records[key]};"])
+    return spec.parameter, records[key], paths
+
+  # Allocate every typedef before a parameter can shadow one later in the signature.
+  ids = iter((*in_ids, *out_ids))
+  buffers = [describe(part, ids) for part in (*inputs, *outputs)]
+  args: list[str] = []
+  results: list[str] = []
+  for i, (name, type_name, suffixes) in enumerate(buffers):
+    param = params.allocate(name)
+    qualifier = "const " if i < len(inputs) else ""
+    signature.append(f"{qualifier}{type_name} *{param}")
+    paths = args if i < len(inputs) else results
+    paths.extend(f"{param} ? {param}->{suffix} : NULL" for suffix in suffixes)
+  signature.append(f"{symbol}_workspace_t *workspace")
+  return [
+    *definitions,
+    "",
+    f"static inline int {symbol}_grouped({', '.join(signature)}) {{",
+    f"  const void *arg[] = {{{', '.join(args) or 'NULL'}}};",
+    f"  void *res[] = {{{', '.join(results) or 'NULL'}}};",
+    f"  return {symbol}_abi(arg, res, workspace);",
+    "}",
+  ]
 
 
 def c_api_signature(fun: Function | ConcreteFunction, symbol: str | None = None) -> str:

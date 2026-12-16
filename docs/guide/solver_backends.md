@@ -36,8 +36,8 @@ import numpy as np
 import scaly as sc
 
 
-@sc.problem(vars=sc.arg("x", 2), params=sc.arg("target", 2))
-def tracking(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def tracking(x: sc.Vector2d, target: sc.Vector2d) -> sc.ProblemSpec:
     return sc.ProblemSpec(
         minimize=sc.sumsqr(x - target),
         lb=sc.const(0.0),

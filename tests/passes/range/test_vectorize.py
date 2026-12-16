@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import re
 
 import numpy as np
@@ -49,8 +50,8 @@ def _compile_module(module, tmp_path, dialect, *, defines=()):
 def test_float_values_in_integer_indices_stay_scalar(tmp_path, lanes, dialect, kind):
   from tests.codegen.test_float32 import _run_raw
 
-  @sc.function(sc.arg("x", 17), sc.arg("a", 16))
-  def indexed(x, a):
+  @sc.function
+  def indexed(x: Annotated[sc.VectorXd, 17], a: Annotated[sc.VectorXd, 16]):
     value = x * x
     integer = value.cast("int64") if kind == "cast" else (value > 1).cast("int64") if kind == "compare" else value.isfinite().cast("int64")
     return (sc.gather(a, integer + sc.const(1, dtype="int64")) + value).block()
@@ -71,16 +72,16 @@ def test_float_values_in_integer_indices_stay_scalar(tmp_path, lanes, dialect, k
 def test_a_mapped_integer_stage_stays_scalar(tmp_path, lanes, dialect):
   from tests.codegen.test_float32 import _run_raw
 
-  @sc.function(sc.arg("x", 8), sc.arg("i", sc.TensorType((3,), dtypes.int64)))
-  def stage(x, i):
+  @sc.function
+  def stage(x: Annotated[sc.VectorXd, 8], i: Annotated[sc.DenseTensor, sc.TensorType((3,), dtypes.int64)]):
     index = i
     for divisor in (7, 6, 5, 4, 3):
       index = (index + sc.const(1, dtype="int64")) % sc.const(divisor, dtype="int64")
     index = index.block()
     return (sc.gather(x, index) + sc.gather(x, index[::-1])).block()
 
-  @sc.function(sc.arg("x", (9, 8)), sc.arg("i", sc.TensorType((9, 3), dtypes.int64)))
-  def mapped(x, i):
+  @sc.function
+  def mapped(x: Annotated[sc.MatrixXd, (9, 8)], i: Annotated[sc.DenseTensor, sc.TensorType((9, 3), dtypes.int64)]):
     return sc.vmap(stage, 9)(x, i)
 
   x, indices = np.arange(72.0).reshape(9, 8), np.tile(np.array([1, 3, 4], dtype=np.int64), (9, 1))
@@ -127,8 +128,10 @@ def test_nested_slice_and_broadcast_with_lanes_match_numpy(lanes, dialect, delta
 
 
 def test_widened_derivative_slice_keeps_affine_indices(monkeypatch, isolated_cache) -> None:
-  @sc.function(sc.arg("x", (4, 18)), sc.arg("seeds", (24, 4, 18)), outputs=sc.arg("tangent"))
-  def derivative(x, seeds):
+  @sc.function
+  def derivative(
+    x: Annotated[sc.MatrixXd, (4, 18)], seeds: Annotated[sc.DenseTensor, sc.TensorType((24, 4, 18))]
+  ) -> Annotated[sc.AnyTensor, "tangent"]:
     return jvp_many(2.5 * x[:, 6:12], x, seeds).block()
 
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=2))
@@ -144,8 +147,8 @@ def test_widened_derivative_slice_keeps_affine_indices(monkeypatch, isolated_cac
 
 @pytest.mark.parametrize("rows", [1, 2, 3, 4, 5, 8])
 def test_forward_matvec_widens_seed_axis(rows, monkeypatch, isolated_cache) -> None:
-  @sc.function(sc.arg("A", (rows, 5)), sc.arg("x", 5), sc.arg("seeds", (17, 5)), outputs=sc.arg("tangent"))
-  def derivative(A, x, seeds):
+  @sc.function
+  def derivative(A: Annotated[sc.MatrixXd, (rows, 5)], x: sc.Vector5d, seeds: Annotated[sc.MatrixXd, (17, 5)]) -> Annotated[sc.AnyTensor, "tangent"]:
     return jvp_many((A @ x).sin(), x, seeds).block()
 
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=4))
@@ -165,8 +168,8 @@ def test_forward_matvec_widens_seed_axis(rows, monkeypatch, isolated_cache) -> N
 def _mapped_matvec(weights, batch, variant):
   rows, terms = weights.shape
 
-  @sc.function(sc.arg("x", terms), outputs=sc.arg("y", rows))
-  def layer(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def layer(x: Annotated[sc.Expr[np.ndarray], terms]) -> Annotated[sc.Expr[np.ndarray], rows, "y"]:
     y = sc.const(weights) @ x
     if variant == "bias":
       y = y + sc.const(np.arange(rows, dtype=np.float64))
@@ -176,8 +179,8 @@ def _mapped_matvec(weights, batch, variant):
 
   shape = (terms,) if variant == "broadcast" else (batch, terms)
 
-  @sc.function(sc.arg("X", shape), outputs=sc.arg("Y", (batch, rows)))
-  def mapped(X: sc.Expr) -> sc.Expr:
+  @sc.function
+  def mapped(X: Annotated[sc.DenseTensor, sc.TensorType(shape)]) -> Annotated[sc.MatrixXd, (batch, rows), "Y"]:
     return sc.vmap(layer, batch)(sc.broadcast(X) if variant == "broadcast" else X)
 
   return mapped
@@ -280,8 +283,8 @@ def test_mapped_matvec_matches_numpy_and_keeps_each_rows_sum_order(tmp_path, dia
 
 
 def _step(size, *, scalar=False):
-  @sc.function(sc.arg("h", size), sc.arg("x", size), outputs=sc.arg("h_next", size))
-  def step(h, x):
+  @sc.function
+  def step(h: Annotated[sc.VectorXd, size], x: Annotated[sc.VectorXd, size, "x"]) -> Annotated[sc.VectorXd, size, "h_next"]:
     h_next = (h * x).sin() + h
     return h_next.scalar() if scalar else h_next
 
@@ -315,17 +318,19 @@ def _assert_body_lanes(run):
 
 
 def test_scan_vectorizes_inside_one_trip(isolated_cache):
-  @sc.function(sc.arg("h", 64), sc.arg("x", 64), outputs=sc.group(sc.arg("h_next", 64), sc.arg("y", 64)))
-  def step(h, x):
+  @sc.function
+  def step(
+    h: Annotated[sc.VectorXd, 64], x: Annotated[sc.VectorXd, 64]
+  ) -> sc.Tup[Annotated[sc.VectorXd, 64, "h_next"], Annotated[sc.VectorXd, 64, "y"]]:
     h_next = (h * x).sin() + h
-    return h_next, h_next
+    return sc.tup(h_next, h_next)
 
-  @sc.function(sc.arg("y", 64), outputs=sc.arg("z", 64))
-  def post(y):
+  @sc.function
+  def post(y: Annotated[sc.VectorXd, 64]) -> Annotated[sc.VectorXd, 64, "z"]:
     return 2.0 * y
 
-  @sc.function(sc.arg("h0", 64), sc.arg("xs", (20, 64)))
-  def run(h0, xs):
+  @sc.function
+  def run(h0: Annotated[sc.VectorXd, 64], xs: Annotated[sc.MatrixXd, (20, 64)]):
     # A mapped consumer of the stacked outputs has the scan's length, and fusion must not merge it into the carried range.
     carry, (ys,) = sc.scan(step, h0, (xs,), length=20)
     return carry, sc.vmap(post, 20)(ys)
@@ -346,12 +351,12 @@ def test_scan_vectorizes_inside_one_trip(isolated_cache):
 def test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip(isolated_cache):
   step = _step(64)
 
-  @sc.function(sc.arg("h", 64), sc.arg("x", 64))
-  def cond(h, x):
+  @sc.function
+  def cond(h: Annotated[sc.VectorXd, 64], x: Annotated[sc.VectorXd, 64]):
     return x[0] > 0.0
 
-  @sc.function(sc.arg("h0", 64), sc.arg("xs", (20, 64)), sc.arg("trip", sc.TensorType((), dtypes.int64)))
-  def run(h0, xs, trip):
+  @sc.function
+  def run(h0: Annotated[sc.VectorXd, 64], xs: Annotated[sc.MatrixXd, (20, 64)], trip: Annotated[sc.DenseTensor, sc.TensorType((), dtypes.int64)]):
     carry, _, count = _loop(step, cond, h0, (xs,), 20, trip, False, False, "scan", ())
     return carry, count
 
@@ -374,16 +379,16 @@ def test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip(iso
 
 
 def test_scan_whose_body_is_a_map_vectorizes_inside_one_trip(isolated_cache):
-  @sc.function(sc.arg("h"), sc.arg("x"), outputs=sc.arg("h_next"))
-  def entry(h, x):
+  @sc.function
+  def entry(h: sc.Expr[np.ndarray], x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "h_next"]:
     return (h * x).sin() + h
 
-  @sc.function(sc.arg("h", 64), sc.arg("x", 64), outputs=sc.arg("h_next", 64))
-  def step(h, x):
+  @sc.function
+  def step(h: Annotated[sc.VectorXd, 64], x: Annotated[sc.VectorXd, 64]) -> Annotated[sc.VectorXd, 64, "h_next"]:
     return sc.vmap(entry, 64)(h, x)
 
-  @sc.function(sc.arg("h0", 64), sc.arg("xs", (20, 64)))
-  def run(h0, xs):
+  @sc.function
+  def run(h0: Annotated[sc.VectorXd, 64], xs: Annotated[sc.MatrixXd, (20, 64)]):
     return sc.scan(step, h0, (xs,), length=20)[0]
 
   rng = np.random.default_rng(73)
@@ -399,8 +404,8 @@ def test_scan_whose_body_is_a_map_vectorizes_inside_one_trip(isolated_cache):
 def test_scan_keeps_scalar_body_when_vectorization_is_unwanted(size, scalar, lanes):
   step = _step(size, scalar=scalar)
 
-  @sc.function(sc.arg("h0", size), sc.arg("xs", (40, size)))
-  def run(h0, xs):
+  @sc.function
+  def run(h0: Annotated[sc.VectorXd, size], xs: Annotated[sc.MatrixXd, (40, size)]):
     return sc.scan(step, h0, (xs,), length=40)[0]
 
   program = aot.lower_function(run, vector_width=lanes)
@@ -412,13 +417,13 @@ def test_scan_keeps_scalar_body_when_vectorization_is_unwanted(size, scalar, lan
 @pytest.mark.parametrize("lanes", [2, 4])
 @pytest.mark.parametrize("inout", [False, True], ids=["output", "inout_alias"])
 def test_mapped_call_reads_writes_through_aliased_argument(tmp_path, dialect, lanes, inout):
-  @sc.function(sc.arg("read", 2), sc.arg("updated", 2), outputs=sc.arg("result", 2))
-  def inner(read, updated):
+  @sc.function
+  def inner(read: sc.Vector2d, updated: sc.Vector2d) -> Annotated[sc.Vector2d, "result"]:
     value = read[0] + updated[0] + 7.0
     return sc.stack([value, value]).block()
 
-  @sc.function(sc.arg("x", (9, 2)), outputs=sc.arg("y", (9, 2)))
-  def mapped(x):
+  @sc.function
+  def mapped(x: Annotated[sc.MatrixXd, (9, 2)]) -> Annotated[sc.MatrixXd, (9, 2), "y"]:
     return sc.vmap(inner, 9)(x, x if inout else sc.const(np.zeros((9, 2))))
 
   module = render_c_module(mapped, vector_width=lanes, dialect=dialect)
@@ -440,12 +445,14 @@ def test_mapped_call_reads_writes_through_aliased_argument(tmp_path, dialect, la
 def test_mapped_call_stages_input_with_int32_view_index(tmp_path, dialect, lanes):
   from tests.codegen.test_float32 import _run_raw
 
-  @sc.function(sc.arg("a", 2), outputs=sc.arg("b", 2))
-  def inner(a):
+  @sc.function
+  def inner(a: sc.Vector2d) -> Annotated[sc.Vector2d, "b"]:
     return sc.stack([a[0], a[0]]).block()
 
-  @sc.function(sc.arg("x", 18), sc.arg("indices", sc.TensorType((9, 2), dtypes.int32)), outputs=sc.arg("y", (9, 2)))
-  def mapped(x, indices):
+  @sc.function
+  def mapped(
+    x: Annotated[sc.VectorXd, 18], indices: Annotated[sc.DenseTensor, sc.TensorType((9, 2), dtypes.int32)]
+  ) -> Annotated[sc.MatrixXd, (9, 2), "y"]:
     return sc.vmap(inner, 9)(sc.gather(x, sc.cast(indices, "int64")))
 
   program = aot.lower_function(mapped, vector_width=lanes)
@@ -462,8 +469,10 @@ def test_mapped_call_stages_input_with_int32_view_index(tmp_path, dialect, lanes
 def test_nested_stores_overlap_between_iterations(tmp_path):
   from tests.codegen.test_float32 import _run_raw
 
-  @sc.function(sc.arg("x", 16), sc.arg("indices", sc.TensorType((16, 2), dtypes.int64)), outputs=sc.arg("y", 17))
-  def overlap(x, indices):
+  @sc.function
+  def overlap(
+    x: Annotated[sc.VectorXd, 16], indices: Annotated[sc.DenseTensor, sc.TensorType((16, 2), dtypes.int64)]
+  ) -> Annotated[sc.VectorXd, 17, "y"]:
     return sc.scatter(sc.const(np.zeros(17)), indices, sc.stack([x, x], axis=1), combine="set").block()
 
   seen = {}
@@ -487,12 +496,12 @@ def test_nested_stores_overlap_between_iterations(tmp_path):
 
 
 def test_strided_batch_leaves_lanes_on_the_inner_loop(tmp_path):
-  @sc.function(sc.arg("x", 12), outputs=sc.arg("y", 12))
-  def copy(x):
+  @sc.function
+  def copy(x: Annotated[sc.VectorXd, 12]) -> Annotated[sc.VectorXd, 12, "y"]:
     return (x + 0.0).block()
 
-  @sc.function(sc.arg("x", (16, 12)), outputs=sc.arg("y", (16, 12)))
-  def batch_copy(x):
+  @sc.function
+  def batch_copy(x: Annotated[sc.MatrixXd, (16, 12)]) -> Annotated[sc.MatrixXd, (16, 12), "y"]:
     return sc.vmap(copy, 16)(x)
 
   module = render_c_module(batch_copy, vector_width=4)
@@ -503,8 +512,8 @@ def test_strided_batch_leaves_lanes_on_the_inner_loop(tmp_path):
 
 
 def test_flat_copy_with_two_columns_keeps_its_lanes(tmp_path):
-  @sc.function(sc.arg("x", 2000), outputs=sc.arg("y", 1000))
-  def copy(x):
+  @sc.function
+  def copy(x: Annotated[sc.VectorXd, 2000]) -> Annotated[sc.VectorXd, 1000, "y"]:
     return x.reshape((500, 4))[:, :2].ravel().block()
 
   module = render_c_module(copy, vector_width=4)
@@ -520,8 +529,8 @@ def test_periodic_arithmetic_uses_affine_vector_chunks(tmp_path, size, period, l
 
   slots = np.arange(size) % period
 
-  @sc.function(sc.arg("x", size), sc.arg("c", period))
-  def scaled(x, c):
+  @sc.function
+  def scaled(x: Annotated[sc.VectorXd, size], c: Annotated[sc.Expr[np.ndarray], period]):
     return (x * sc.gather(c, slots)).block()
 
   program = aot.lower_function(scaled, vector_width=lanes)
@@ -546,8 +555,8 @@ _SELECTS = {
 def test_float_selects_blend_lanes(tmp_path, dialect, kind):
   body, reference = _SELECTS[kind]
 
-  @sc.function(sc.arg("x", 2 * 66), outputs=sc.arg("y", 66), name=f"select_{kind}")
-  def select(x):
+  @sc.function(f"select_{kind}")
+  def select(x: Annotated[sc.VectorXd, 2 * 66]) -> Annotated[sc.VectorXd, 66, "y"]:
     return body(x[:66], x[66:]).block()
 
   module = render_c_module(select, vector_width=4, dialect=dialect)
@@ -567,8 +576,8 @@ def test_float_selects_blend_lanes(tmp_path, dialect, kind):
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("join", ["concat", "stack"])
 def test_mapped_join_with_inner_index_predicate_vectorizes(tmp_path, dialect, join):
-  @sc.function(sc.arg("x", 3))
-  def stage(x):
+  @sc.function
+  def stage(x: sc.Vector3d):
     joined = sc.concat([x[:1], x[1:] * 2.0]) if join == "concat" else sc.stack([x, x * 2.0], axis=1)
     return (joined * joined).sum(axis=-1).block()
 
@@ -587,15 +596,15 @@ def test_mapped_join_with_inner_index_predicate_vectorizes(tmp_path, dialect, jo
 
 
 def test_mapped_select_with_stage_index_predicate_stays_scalar(tmp_path):
-  @sc.function(sc.arg("x", 3), sc.arg("i", sc.TensorType((), dtypes.int64)))
-  def stage(x, i):
+  @sc.function
+  def stage(x: sc.Vector3d, i: Annotated[sc.DenseTensor, sc.TensorType((), dtypes.int64)]):
     index = i.cast("int32") + sc.const(1, dtype="int32")
     return sc.where(index % sc.const(3, dtype="int32") < sc.const(2, dtype="int32"), x, -x).block()
 
   indices = np.arange(9, dtype=np.int64)
 
-  @sc.function(sc.arg("x", (9, 3)))
-  def batch(x):
+  @sc.function
+  def batch(x: Annotated[sc.MatrixXd, (9, 3)]):
     return sc.vmap(stage, 9)(x, sc.const(indices))
 
   module = render_c_module(batch, vector_width=4, dialect="gnu")
@@ -609,8 +618,8 @@ def test_mapped_select_with_stage_index_predicate_stays_scalar(tmp_path):
 def test_a_floating_comparison_and_table_mask_stay_scalar(tmp_path):
   mask = np.random.default_rng(8).integers(2, size=66).astype(bool)
 
-  @sc.function(sc.arg("x", 66), outputs=sc.arg("y", 66))
-  def select(x):
+  @sc.function
+  def select(x: Annotated[sc.VectorXd, 66]) -> Annotated[sc.VectorXd, 66, "y"]:
     return sc.where((x > 0.5) & sc.const(mask), x, -x).block()
 
   module = render_c_module(select, vector_width=4)
@@ -621,10 +630,10 @@ def test_a_floating_comparison_and_table_mask_stay_scalar(tmp_path):
 
 
 def test_a_scalar_store_does_not_keep_its_readers_scalar():
-  @sc.function(sc.arg("x", 64), outputs=sc.group(sc.arg("y", 64), sc.arg("z", 64)))
-  def rounded(x):
+  @sc.function
+  def rounded(x: Annotated[sc.VectorXd, 64]) -> sc.Tup[Annotated[sc.VectorXd, 64, "y"], Annotated[sc.VectorXd, 64, "z"]]:
     y = (x.cast("float32") * 2.0).cast("float64").block()
-    return y, (y * 3.0 + 1.0).block()
+    return sc.tup(y, (y * 3.0 + 1.0).block())
 
   loops = [n for n in walk_program(render_c_module(rounded, vector_width=4).program) if n.op == ProgramOp.FOR]
   assert any(n.args[0].attrs["kind"] == RangeKind.VECTOR for n in loops)
@@ -636,13 +645,13 @@ def test_a_scalar_store_does_not_keep_its_readers_scalar():
 
 
 def test_a_mapped_body_with_a_contraction_vectorizes_its_batch():
-  @sc.function(sc.arg("x", 256), sc.arg("w", (4, 256)), outputs=sc.arg("y", 4))
-  def layer(x, w):
+  @sc.function
+  def layer(x: Annotated[sc.VectorXd, 256], w: Annotated[sc.MatrixXd, (4, 256)]) -> Annotated[sc.Vector4d, "y"]:
     hidden = ((x.exp() + 1.0).log()).block()
     return (w @ hidden).block()
 
-  @sc.function(sc.arg("X", (8, 256)), sc.arg("w", (4, 256)), outputs=sc.arg("Y", (8, 4)))
-  def cars(X: sc.Expr, w: sc.Expr) -> sc.Expr:
+  @sc.function
+  def cars(X: Annotated[sc.MatrixXd, (8, 256)], w: Annotated[sc.MatrixXd, (4, 256)]) -> Annotated[sc.MatrixXd, (8, 4), "Y"]:
     return sc.vmap(layer, 8)(X, sc.broadcast(w))
 
   nodes = walk_program(render_c_module(cars, vector_width=4).program)
@@ -653,8 +662,10 @@ def test_a_mapped_body_with_a_contraction_vectorizes_its_batch():
 
 
 def test_a_column_major_store_vectorizes_its_unit_stride_axis(tmp_path):
-  @sc.function(sc.arg("x", (8, 64), layout="column-major"), outputs=sc.arg("y", (8, 64), layout="column-major"))
-  def scaled(x):
+  @sc.function
+  def scaled(
+    x: Annotated[sc.Expr[np.ndarray], (8, 64), sc.ColumnMajor],
+  ) -> Annotated[sc.Expr[np.ndarray], (8, 64), "y", sc.ColumnMajor]:
     return (x * 2.0 + 1.0).block()
 
   module = render_c_module(scaled, vector_width=4)

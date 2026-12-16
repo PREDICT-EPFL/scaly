@@ -10,7 +10,7 @@ from ..ad.forward import jvp
 from ..ad.reverse import vjp
 from ..ad.sparse import Triangle, _sparse_hessian, _sparse_jacobian, _validate_triangle
 from ..ir.expr import Expr
-from ..ir.layout import Layout
+from .annotated import DerivativeLayout
 from .concrete import DerivSpec
 
 
@@ -59,7 +59,7 @@ class SpJac(DerivSpec):
   """Sparse Jacobian, stored in ``layout``."""
 
   kind = "spjac"
-  layout: Layout = field(default="csc", kw_only=True)
+  layout: DerivativeLayout = field(default="csc", kw_only=True)
 
   def build(self, inputs: Mapping[str, Expr], outputs: Mapping[str, Expr]) -> tuple[Expr, int | None]:
     sj = _sparse_jacobian(self._out(outputs, self.of), self._in(inputs, self.wrt))
@@ -88,7 +88,7 @@ class SpHess(DerivSpec):
 
   kind = "sphess"
   triangle: Triangle = field(default="full", kw_only=True)
-  layout: Layout = field(default="csc", kw_only=True)
+  layout: DerivativeLayout = field(default="csc", kw_only=True)
 
   def __post_init__(self) -> None:
     _validate_triangle(self.triangle)

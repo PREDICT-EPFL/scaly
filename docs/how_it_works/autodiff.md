@@ -13,8 +13,10 @@ Here is the gradient of \(f(x)=\sin(x^2)\) as Scaly builds it, printed with
 `sc.render_expr_assembly`:
 
 ```python
-@sc.function(sc.arg("x", ()), outputs=sc.arg("y"))
-def f(x: sc.Expr) -> sc.Expr:
+from typing import Annotated
+
+@sc.function
+def f(x: sc.Scalar64) -> Annotated[sc.DenseTensor, "y"]:
     return (x * x).sin()
 
 print(sc.render_expr_assembly(sc.gradient(f, "y", "x")))
@@ -93,8 +95,8 @@ picks rows, and a call composes the callee's pattern with its arguments'
 patterns. No numbers and no derivatives are involved[^griewank].
 
 ```python
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-def f(x: sc.Expr) -> sc.Expr:
+@sc.function
+def f(x: sc.Vector3d) -> Annotated[sc.DenseTensor, "y"]:
     return sc.stack([x[0] * x[2], x[1] ** 2, 2.0 * x[0] + x[2] ** 2])
 
 x = sc.sym("x", 3)
@@ -188,12 +190,12 @@ diagonal and one dense row and column:
 ```python
 N = 4
 
-@sc.function(sc.arg("x", 1), sc.arg("p", 1), outputs=sc.arg("c"))
-def stage(x: sc.Expr, p: sc.Expr) -> sc.Expr:
+@sc.function
+def stage(x: sc.Vector1d, p: sc.Vector1d) -> Annotated[sc.DenseTensor, "c"]:
     return (x * p).sin().sum()
 
-@sc.function(sc.arg("w", N + 1), outputs=sc.arg("cost"))
-def total(w: sc.Expr) -> sc.Expr:
+@sc.function
+def total(w: Annotated[sc.VectorXd, N + 1]) -> Annotated[sc.DenseTensor, "cost"]:
     return sc.vmap(stage, N)(w[:N].reshape((N, 1)), sc.broadcast(w[N:])).ravel().sum()
 
 hess = sc.sparse_hessian(total, "cost", "w")
@@ -302,12 +304,12 @@ values and stride one, and shares a weight `p` between all stages:
 ```python
 N = 4
 
-@sc.function(sc.arg("zz", 2), sc.arg("p", 1), outputs=sc.arg("c"))
-def link(zz: sc.Expr, p: sc.Expr) -> sc.Expr:
+@sc.function
+def link(zz: sc.Vector2d, p: sc.Vector1d) -> Annotated[sc.DenseTensor, "c"]:
     return p[0] * (zz[1] - zz[0].sin()) ** 2
 
-@sc.function(sc.arg("z", N + 1), sc.arg("p", 1), outputs=sc.arg("cost"))
-def chain(z: sc.Expr, p: sc.Expr) -> sc.Expr:
+@sc.function
+def chain(z: Annotated[sc.VectorXd, N + 1], p: sc.Vector1d) -> Annotated[sc.DenseTensor, "cost"]:
     return sc.vmap(link, N)(sc.window(z, 0, 1), sc.broadcast(p)).ravel().sum()
 ```
 
@@ -403,10 +405,13 @@ residuals shared by every iteration. Here is the value and Jacobian of the cubic
 guide, whose residual is the solution, with the Newton steps and the rule omitted:
 
 ```python
-@sc.function(sc.arg("p", 3), outputs=sc.group(sc.arg("x", 3), sc.arg("dx", (3, 3))))
-def value_and_jacobian(p: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def value_and_jacobian(p: sc.Vector3d) -> sc.Tup[
+    Annotated[sc.Vector3d, "x"],
+    Annotated[sc.Matrix33d, "dx"],
+]:
     x = root(p)
-    return x, sc.jacobian(x, p)
+    return sc.tup(x, sc.jacobian(x, p))
 
 print(sc.render_expr_assembly(value_and_jacobian))
 ```

@@ -103,7 +103,10 @@ runs:
         import numpy as np
         import scaly as sc
         from benchmarks.harness.gbench import compiler
-        print(sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="warm")(lambda x: x.sum())(np.ones(2)))
+        @sc.function
+        def warm(x: sc.Vector2d) -> sc.Scalar64:
+            return x.sum()
+        print(warm(np.ones(2)))
         with tempfile.TemporaryDirectory() as tmp:
           Path(tmp, "warm.cpp").write_text("#include <string>\nint main() { return std::string(\"warm\").size() == 4 ? 0 : 1; }\n")
           subprocess.run([*compiler(), "warm.cpp", "-o", "warm.exe", "-lshlwapi"], cwd=tmp, check=True)

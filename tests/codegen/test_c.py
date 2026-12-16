@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 import ctypes
 import math
 import subprocess
@@ -12,8 +13,8 @@ from tests.compilers import c_compiler, cxx_compiler
 
 
 def test_compiled_erf_matches_math_erf() -> None:
-  @sc.function(sc.arg("x", 9), outputs=sc.arg("y", 9), name="compiled_erf")
-  def f(x: sc.Expr) -> sc.Expr:
+  @sc.function("compiled_erf")
+  def f(x: Annotated[sc.VectorXd, 9]) -> Annotated[sc.VectorXd, 9, "y"]:
     return x.erf()
 
   values = np.array([-6.0, -4.5, -2.0, -0.25, 0.0, 0.25, 2.0, 4.5, 6.0])
@@ -22,8 +23,8 @@ def test_compiled_erf_matches_math_erf() -> None:
 
 
 def test_c_api_header_exposes_sparse_output_metadata() -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="f")
-  def primal(x: sc.Expr) -> sc.Expr:
+  @sc.function("f")
+  def primal(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.stack([x[0], x[2]])
 
   f = sc.sparse_jacobian(primal, "y", "x", name="f_spjac")
@@ -45,11 +46,11 @@ def test_c_api_header_exposes_sparse_output_metadata() -> None:
 def test_c_source_executes_scalar_subset_through_universal_abi(tmp_path) -> None:
   cc = c_compiler()
 
-  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("y"), sc.arg("s")))
-  def f(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function
+  def f(x: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "s"]]:
     a = sc.const(np.array([[2.0, -1.0], [0.5, 3.0]]))
     y = sc.concat([(a @ x).sin(), x.gather([1, 0])])
-    return (y, y.sum())
+    return sc.tup(y, y.sum())
 
   from scaly.codegen import render_c_source
 
@@ -89,12 +90,12 @@ def test_c_source_executes_scalar_subset_through_universal_abi(tmp_path) -> None
 def test_entry_refuses_a_null_workspace_it_needs(tmp_path) -> None:
   cc = c_compiler()
 
-  @sc.function(sc.arg("A", (40, 40)), sc.arg("B", (40, 40)))
-  def product(A: sc.Expr, B: sc.Expr) -> sc.Expr:
+  @sc.function
+  def product(A: Annotated[sc.MatrixXd, (40, 40)], B: Annotated[sc.MatrixXd, (40, 40)]):
     return (A @ B).block()
 
-  @sc.function(sc.group(sc.arg("A", (40, 40)), sc.arg("B", (40, 40))), outputs=sc.arg("out0"), name="spilled")
-  def f(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("spilled")
+  def f(inputs: sc.Tup[Annotated[sc.MatrixXd, (40, 40), "A"], Annotated[sc.MatrixXd, (40, 40), "B"]]) -> Annotated[sc.AnyTensor, "out0"]:
     A, B = inputs
     return (product(A, B) + product(B, A)).sum()
 
@@ -129,10 +130,12 @@ def test_entry_refuses_a_null_workspace_it_needs(tmp_path) -> None:
 def test_c_source_column_slice_is_not_contiguous(tmp_path) -> None:
   cc = c_compiler()
 
-  @sc.function(sc.group(sc.arg("x", (5, 7)), sc.arg("y", (5, 1, 7))), outputs=sc.group(sc.arg("col1"), sc.arg("row2"), sc.arg("row2d")), name="g")
-  def f(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function("g")
+  def f(
+    inputs: sc.Tup[Annotated[sc.MatrixXd, (5, 7), "x"], Annotated[sc.DenseTensor, sc.TensorType((5, 1, 7)), "y"]],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "col1"], Annotated[sc.AnyTensor, "row2"], Annotated[sc.AnyTensor, "row2d"]]:
     x, y = inputs
-    return (x[:, 1], x[2, :], y[:, 0, :])
+    return sc.tup(x[:, 1], x[2, :], y[:, 0, :])
 
   from scaly.codegen import render_c_source
 
@@ -165,12 +168,12 @@ def test_c_source_column_slice_is_not_contiguous(tmp_path) -> None:
 def test_c_source_lowers_call_nodes_through_internal_raw_function(tmp_path) -> None:
   cc = c_compiler()
 
-  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("sq"), sc.arg("sum")))
-  def inner(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return (x * x, x.sum())
+  @sc.function
+  def inner(x: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "sq"], Annotated[sc.AnyTensor, "sum"]]:
+    return sc.tup(x * x, x.sum())
 
-  @sc.function(sc.arg("z", 2), outputs=sc.arg("y"))
-  def outer(z: sc.Expr) -> sc.Expr:
+  @sc.function
+  def outer(z: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     inner_sq, inner_sum = inner(z + 1.0)
     return inner_sq + inner_sum
 
@@ -204,9 +207,9 @@ def test_c_header_typed_buffers_compile_and_run_from_c(tmp_path) -> None:
   """A C11 caller: the workspace is a struct it owns, and every buffer type is 16-byte aligned."""
   cc = c_compiler()
 
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("y"), sc.arg("s")))
-  def f(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return (x.sin() + 2.0, x.sum())
+  @sc.function
+  def f(x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "s"]]:
+    return sc.tup(x.sin() + 2.0, x.sum())
 
   from scaly.codegen import render_c_module
 
@@ -251,9 +254,9 @@ int main(void) {
 def test_c_header_typed_buffers_compile_and_run_from_cpp(tmp_path) -> None:
   cc, cxx = c_compiler(), cxx_compiler()
 
-  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("f"), sc.arg("g")))
-  def nlp(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return (x[0] * x[0], x * x)
+  @sc.function
+  def nlp(x: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "f"], Annotated[sc.AnyTensor, "g"]]:
+    return sc.tup(x[0] * x[0], x * x)
 
   hess = sc.lagrangian_hessian(nlp, "x", name="h")
   from scaly.codegen import render_c_module
@@ -300,8 +303,8 @@ int main() {
 def test_scalarized_stores_coalesce_into_vector_accesses() -> None:
   from scaly.codegen.aot import render_c_source
 
-  @sc.function(sc.arg("x", 7), outputs=sc.arg("y", 7), name="coalesced")
-  def f(x: sc.Expr) -> sc.Expr:
+  @sc.function("coalesced")
+  def f(x: Annotated[sc.VectorXd, 7]) -> Annotated[sc.VectorXd, 7, "y"]:
     return (x * 2.0 + 1.0).scalar()
 
   source = render_c_source(f, vector_width=1)

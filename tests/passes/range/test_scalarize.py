@@ -1,5 +1,6 @@
 """Scalar expansion preserves empty domains and resolves dependent compressed bounds."""
 
+from typing import Annotated
 import re
 
 import numpy as np
@@ -125,12 +126,12 @@ def test_casting_shared_float_values_keeps_integer_folding_linear(monkeypatch) -
 
 
 def test_a_fixed_dense_body_keeps_its_loop_above_the_budget() -> None:
-  @sc.function(sc.arg("c", 64))
-  def step(c):
+  @sc.function
+  def step(c: Annotated[sc.VectorXd, 64]):
     return c * 1.1
 
-  @sc.function(sc.arg("x", 64))
-  def scan(x):
+  @sc.function
+  def scan(x: Annotated[sc.VectorXd, 64]):
     return sc.scan(step, x, length=3)[0]
 
   seen = {}
@@ -140,12 +141,12 @@ def test_a_fixed_dense_body_keeps_its_loop_above_the_budget() -> None:
 
 
 def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache) -> None:
-  @sc.function(sc.arg("c"))
-  def step(c):
+  @sc.function
+  def step(c: sc.AnyTensor):
     return c * 1.01
 
-  @sc.function(sc.arg("x", 600))
-  def run(x):
+  @sc.function
+  def run(x: Annotated[sc.VectorXd, 600]):
     return sc.scan(step, x.sin().sum(), length=3)[0]
 
   seen = {}
@@ -156,12 +157,12 @@ def test_a_static_loop_does_not_pay_for_its_producer(isolated_cache) -> None:
 
 
 def test_a_static_loop_keeps_effects_in_unread_arguments(capfd, isolated_cache) -> None:
-  @sc.function(sc.arg("carry"), sc.arg("unused"))
-  def step(carry, unused):
+  @sc.function
+  def step(carry: sc.Expr[np.ndarray], unused: sc.Expr[np.ndarray]):
     return carry * 2
 
-  @sc.function(sc.arg("carry"), sc.arg("p"))
-  def run(carry, p):
+  @sc.function
+  def run(carry: sc.Expr[np.ndarray], p: sc.Expr[np.ndarray]):
     return sc.scan(step, carry, (sc.broadcast(sc.print("LAZY_EFFECT {}", p)),), length=2)[0]
 
   assert run(np.array(3.0), np.array(17.0)) == 12.0
@@ -171,13 +172,17 @@ def test_a_static_loop_keeps_effects_in_unread_arguments(capfd, isolated_cache) 
 def test_a_flattened_loop_input_keeps_its_producers_axes() -> None:
   size = 24
 
-  @sc.function(sc.arg("carry"), sc.arg("step", sc.TensorType((), sc.dtypes.int64)), sc.arg("entries", size * size))
-  def step(carry, step, entries):
+  @sc.function
+  def step(
+    carry: sc.Expr[np.ndarray],
+    step: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)],
+    entries: Annotated[sc.VectorXd, size * size],
+  ):
     at = step * size
     return 0.5 * carry + sc.gather(entries, at + step) + sc.gather(entries, at + (step + 1) % size)
 
-  @sc.function(sc.arg("x", (size, size)), sc.arg("diagonal", size))
-  def run(x, diagonal):
+  @sc.function
+  def run(x: Annotated[sc.MatrixXd, (size, size)], diagonal: Annotated[sc.VectorXd, size]):
     flat = (x + sc.diag(diagonal)).reshape((size * size,))
     return sc.scan(step, sc.const(0.0), (sc.broadcast(flat),), length=size, index=True)[0]
 
@@ -196,12 +201,12 @@ def test_a_flattened_loop_input_keeps_its_producers_axes() -> None:
 
 
 def test_scalarize_leaves_only_rolled_ranges_for_schedule() -> None:
-  @sc.function(sc.arg("c", 3))
-  def step(c):
+  @sc.function
+  def step(c: sc.Vector3d):
     return c * c * 0.5 + 1.0
 
-  @sc.function(sc.arg("x", 3), sc.arg("y", 64))
-  def run(x, y):
+  @sc.function
+  def run(x: sc.Vector3d, y: Annotated[sc.VectorXd, 64]):
     return sc.scan(step, x, length=4)[0].sum() * y
 
   seen = {}
@@ -304,8 +309,20 @@ def test_a_stage_that_runs_out_of_budget_stays_rolled(tmp_path, monkeypatch, cal
     d = c[::-1] * c + b
     return d[::-1] * d + c
 
-  mapped = sc.function(sc.arg("x", 8), sc.arg("y", 8))(lambda x, y: stage(x, y, sc.function(sc.arg("a", 8))(inner)))
-  kernel = sc.function(sc.arg("x", (4, 8)), sc.arg("y", (4, 8)))(lambda x, y: sc.vmap(mapped, 4)(x, y).block())
+  mapped = sc.Function.build(
+    lambda x, y: stage(x, y, sc.Function.build(inner, (Annotated[sc.Expr[np.ndarray], 8, "a"],))),
+    (
+      Annotated[sc.Expr[np.ndarray], 8, "x"],
+      Annotated[sc.Expr[np.ndarray], 8, "y"],
+    ),
+  )
+  kernel = sc.Function.build(
+    lambda x, y: sc.vmap(mapped, 4)(x, y).block(),
+    (
+      Annotated[sc.Expr[np.ndarray], (4, 8), "x"],
+      Annotated[sc.Expr[np.ndarray], (4, 8), "y"],
+    ),
+  )
   x, y = np.random.default_rng(0).uniform(-1.0, 1.0, size=(2, 4, 8))
   expected = np.stack([stage(a, b, inner) for a, b in zip(x, y, strict=True)])
 
@@ -403,24 +420,24 @@ def test_loop_body_copies_spend_the_growth_limit_and_branch_copies_share_one_exp
 def test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled(isolated_cache, work) -> None:
   size = {"small": 8, "arithmetic": 2050, "carried": 800}[work]
 
-  @sc.function(sc.arg("x", 8))
-  def square(x):
+  @sc.function
+  def square(x: Annotated[sc.VectorXd, 8]):
     return x * x
 
-  @sc.function(sc.arg("x", 8))
-  def copy(x):
+  @sc.function
+  def copy(x: Annotated[sc.VectorXd, 8]):
     return x
 
-  @sc.function(sc.arg("x", 8))
-  def update(x):
+  @sc.function
+  def update(x: Annotated[sc.VectorXd, 8]):
     return square(x) + 1.0
 
-  @sc.function(sc.arg("c", size))
-  def step(c):
+  @sc.function
+  def step(c: Annotated[sc.VectorXd, size]):
     return c.sin() * 0.5 + 1.0
 
-  @sc.function(sc.arg("x", 8), sc.arg("other", size), sc.arg("choose", ()))
-  def kernel(x, other, choose):
+  @sc.function
+  def kernel(x: Annotated[sc.VectorXd, 8], other: Annotated[sc.VectorXd, size], choose: sc.Scalar64):
     result = sc.scan(step, other, length=2)[0] if work == "carried" else other.sin()
     return sc.cond(choose > 0, (copy, update), x), result.block()
 
@@ -607,8 +624,8 @@ def test_sparse_stage_substitutions_stay_straight_line_at_every_horizon(isolated
   pattern = _pattern(mask)
   n = mask.shape[0]
 
-  @sc.function(sc.arg("c", n), sc.arg("k", pattern.nnz), sc.arg("b", n))
-  def stage(c, k, b):
+  @sc.function
+  def stage(c: Annotated[sc.VectorXd, n], k: Annotated[sc.VectorXd, pattern.nnz, "k"], b: Annotated[sc.VectorXd, n, "b"]):
     x, status = linalg.solve(sc.pack(k, pattern), b + 0.5 * c, assume="sym", ordering="amd")
     return x, x, status
 
@@ -616,8 +633,8 @@ def test_sparse_stage_substitutions_stay_straight_line_at_every_horizon(isolated
   bodies, sizes = set(), []
   for horizon in (10, 100, 1000):
 
-    @sc.function(sc.arg("ks", (horizon, pattern.nnz)), sc.arg("bs", (horizon, n)), name="horizon")
-    def run(ks, bs):
+    @sc.function("horizon")
+    def run(ks: Annotated[sc.MatrixXd, (horizon, pattern.nnz)], bs: Annotated[sc.MatrixXd, (horizon, n)]):
       _, (xs, statuses) = sc.scan(stage, sc.const(np.zeros(n)), (ks, bs), length=horizon)
       return xs, statuses
 

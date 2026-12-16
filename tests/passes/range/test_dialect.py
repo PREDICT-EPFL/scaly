@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+import numpy as np
 from collections.abc import Sequence
 
 import pytest
@@ -15,27 +17,43 @@ from scaly.passes.range import lower_function
 _DIAG = CanonicalPattern((4, 4), (0, 1, 2, 3), (0, 1, 2, 3))
 
 
-@sc.function(sc.arg("x", 3), name="stage_body")
-def _body(x):
+@sc.function("stage_body")
+def _body(x: sc.Vector3d):
   return x.sin() * x
 
 
-@sc.function(sc.arg("c", 3), sc.arg("x", ()), name="step_body")
-def _step(c, x):
+@sc.function("step_body")
+def _step(c: sc.Vector3d, x: sc.Scalar64):
   return c * x + 1.0
 
 
 _FUNCTIONS = {
-  "mapped<": lambda: sc.function(sc.arg("z", (6, 3)), name="mapped")(lambda z: sc.vmap(_body, 6)(z).block()),
-  "range.carried_loop carried<": lambda: sc.function(sc.arg("c0", 3), sc.arg("xs", 5), name="carried")(
-    lambda c0, xs: sc.scan(_step, c0, (xs,), length=5)[0]
+  "mapped<": lambda: sc.Function.build(lambda z: sc.vmap(_body, 6)(z).block(), (Annotated[sc.Expr[np.ndarray], (6, 3), "z"],), name="mapped"),
+  "range.carried_loop carried<": lambda: sc.Function.build(
+    lambda c0, xs: sc.scan(_step, c0, (xs,), length=5)[0],
+    (
+      Annotated[sc.Vector3d, "c0"],
+      Annotated[sc.Vector5d, "xs"],
+    ),
+    name="carried",
   ),
-  "range.call": lambda: sc.function(sc.arg("x", 3), name="printed")(lambda x: sc.print("{}", x.sin()).block()),
-  "range.sparse_contract": lambda: sc.function(sc.arg("a", sc.TensorType((5, 4, 4), pattern=_DIAG)), sc.arg("v", 4), name="contract")(
-    lambda a, v: (a @ v).block()
+  "range.call": lambda: sc.Function.build(lambda x: sc.print("{}", x.sin()).block(), (Annotated[sc.Vector3d, "x"],), name="printed"),
+  "range.sparse_contract": lambda: sc.Function.build(
+    lambda a, v: (a @ v).block(),
+    (
+      Annotated[sc.AnyTensor, sc.TensorType((5, 4, 4), pattern=_DIAG), "a"],
+      Annotated[sc.Vector4d, "v"],
+    ),
+    name="contract",
   ),
-  "range.scatter_add": lambda: sc.function(sc.arg("x", 6), sc.arg("i", sc.TensorType((4,), sc.dtypes.int64)), sc.arg("v", 4), name="scattered")(
-    lambda x, i, v: sc.scatter(x, i, v).block()
+  "range.scatter_add": lambda: sc.Function.build(
+    lambda x, i, v: sc.scatter(x, i, v).block(),
+    (
+      Annotated[sc.Expr[np.ndarray], 6, "x"],
+      Annotated[sc.DenseTensor, sc.TensorType((4,), sc.dtypes.int64), "i"],
+      Annotated[sc.Vector4d, "v"],
+    ),
+    name="scattered",
   ),
 }
 

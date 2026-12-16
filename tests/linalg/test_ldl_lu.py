@@ -4,6 +4,7 @@ expressions."""
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 import scipy.linalg
@@ -39,11 +40,15 @@ def test_ldl_matches_scipy_over_a_stack() -> None:
   rng = np.random.default_rng(10)
   a = np.stack([_quasi_definite(rng) for _ in range(2)])
 
-  @sc.function(
-    sc.arg("A", (2, N, N)), outputs=sc.group(sc.arg("L", (2, N, N)), sc.arg("d", (2, N)), sc.arg("status", sc.TensorType((2,), sc.dtypes.int32)))
-  )
-  def factor(A):
-    return linalg.ldl(A)
+  @sc.function
+  def factor(
+    A: Annotated[sc.DenseTensor, sc.TensorType((2, N, N))],
+  ) -> sc.Tup[
+    Annotated[sc.DenseTensor, sc.TensorType((2, N, N)), "L"],
+    Annotated[sc.MatrixXd, (2, N), "d"],
+    Annotated[sc.DenseTensor, sc.TensorType((2,), sc.dtypes.int32), "status"],
+  ]:
+    return sc.tup(*linalg.ldl(A))
 
   factor_l, d, status = factor(a)
   np.testing.assert_array_equal(status, [0, 0])
@@ -59,14 +64,15 @@ def test_lu_factor_matches_scipy_over_a_stack() -> None:
   rng = np.random.default_rng(11)
   a = np.stack([_needs_swaps(rng) for _ in range(2)])
 
-  @sc.function(
-    sc.arg("A", (2, N, N)),
-    outputs=sc.group(
-      sc.arg("lu", (2, N, N)), sc.arg("piv", sc.TensorType((2, N), sc.dtypes.int64)), sc.arg("status", sc.TensorType((2,), sc.dtypes.int32))
-    ),
-  )
-  def factor(A):
-    return linalg.lu_factor(A)
+  @sc.function
+  def factor(
+    A: Annotated[sc.DenseTensor, sc.TensorType((2, N, N))],
+  ) -> sc.Tup[
+    Annotated[sc.DenseTensor, sc.TensorType((2, N, N)), "lu"],
+    Annotated[sc.DenseTensor, sc.TensorType((2, N), sc.dtypes.int64), "piv"],
+    Annotated[sc.DenseTensor, sc.TensorType((2,), sc.dtypes.int32), "status"],
+  ]:
+    return sc.tup(*linalg.lu_factor(A))
 
   lu, piv, status = factor(a)
   np.testing.assert_array_equal(status, [0, 0])
@@ -96,16 +102,16 @@ def test_factorizations_report_the_first_unusable_pivot(routine, a, status) -> N
   a = np.asarray(a)
   n = a.shape[0]
 
-  @sc.function(sc.arg("A", (n, n)), outputs=sc.arg("status", STATUS))
-  def factor(A):
+  @sc.function
+  def factor(A: Annotated[sc.MatrixXd, (n, n)]) -> Annotated[sc.Expr[np.ndarray], STATUS, "status"]:
     return linalg.ldl(A)[2] if routine == "ldl" else linalg.lu_factor(A)[2]
 
   assert factor(a) == status
 
 
 def test_ldl_keeps_a_unit_diagonal_after_an_infinite_pivot() -> None:
-  @sc.function(sc.arg("A", (2, 2)), outputs=sc.arg("L", (2, 2)))
-  def factor(A):
+  @sc.function
+  def factor(A: sc.Matrix22d) -> Annotated[sc.Matrix22d, "L"]:
     return linalg.ldl(A)[0]
 
   np.testing.assert_array_equal(np.diag(factor(np.array([[np.inf, 0.0], [1.0, 1.0]]))), [1.0, 1.0])
@@ -138,10 +144,9 @@ def test_factor_derivatives_match_the_unrolled_reference(routine) -> None:
   rng = np.random.default_rng(15)
   a = _quasi_definite(rng) if routine == "ldl" else _needs_swaps(rng)
   permute = _row_permutation(a) if routine == "lu" else np.eye(N)
-  outputs = sc.group(sc.arg("F", (N, N)), sc.arg("c", ()))
+  outputs = sc.Tup.of(Annotated[sc.Expr[np.ndarray], (N, N), "F"], Annotated[sc.Scalar64, "c"])
 
-  @sc.function(sc.arg("p", N * N), outputs=outputs)
-  def factor(p):
+  def factor_body(p):
     if routine == "ldl":
       low, d, _ = linalg.ldl(p.reshape((N, N)))
       f = low * sc.const(np.tril(np.ones((N, N)), -1)) + sc.const(np.eye(N)) * d.reshape((1, N))
@@ -149,8 +154,9 @@ def test_factor_derivatives_match_the_unrolled_reference(routine) -> None:
       f = linalg.lu_factor(p.reshape((N, N)))[0]
     return f, _cost(f.reshape((N * N,)))
 
-  @sc.function(sc.arg("p", N * N), outputs=outputs)
-  def reference(p):
+  factor = sc.Function.build(factor_body, (Annotated[sc.Expr[np.ndarray], N * N, "p"],), outputs=outputs, name="factor")
+
+  def reference_body(p):
     m = p.reshape((N, N))
     if routine == "ldl":
       f = _unrolled_elimination(_symmetric_from_lower(m)) * sc.const(np.tril(np.ones((N, N))))
@@ -158,14 +164,16 @@ def test_factor_derivatives_match_the_unrolled_reference(routine) -> None:
       f = _unrolled_elimination(sc.const(permute) @ m)
     return f, _cost(f.reshape((N * N,)))
 
+  reference = sc.Function.build(reference_body, (Annotated[sc.Expr[np.ndarray], N * N, "p"],), outputs=outputs, name="reference")
+
   _check_derivatives(factor, reference, a.reshape(-1), "F")
 
 
 def test_the_lu_forward_rule_survives_a_tiny_pivot() -> None:
   """``dU`` is formed without dividing by the pivot and multiplying back, which overflows here."""
 
-  @sc.function(sc.arg("A", (1, 1)), outputs=sc.arg("lu", (1, 1)))
-  def factor(A):
+  @sc.function
+  def factor(A: Annotated[sc.MatrixXd, (1, 1)]) -> Annotated[sc.MatrixXd, (1, 1), "lu"]:
     return linalg.lu_factor(A)[0]
 
   np.testing.assert_array_equal(sc.jacobian(factor, "lu", "A")(np.array([[1e-310]])), [[1.0]])
@@ -185,14 +193,16 @@ def test_solve_and_its_gradient_over_a_stage_axis(assume) -> None:
     k[2, :, 1] = k[2, :, 0]  # singular: the second column eliminates to zero
   dense = _symmetric(k) if assume == "sym" else k
 
-  @sc.function(
-    sc.arg("K", (3, N, N)),
-    sc.arg("b", (3, N, 2)),
-    outputs=sc.group(sc.arg("x", (3, N, 2)), sc.arg("status", sc.TensorType((3,), sc.dtypes.int32)), sc.arg("c", ())),
-  )
-  def solve(K, b):
+  @sc.function
+  def solve(
+    K: Annotated[sc.DenseTensor, sc.TensorType((3, N, N))], b: Annotated[sc.DenseTensor, sc.TensorType((3, N, 2))]
+  ) -> sc.Tup[
+    Annotated[sc.DenseTensor, sc.TensorType((3, N, 2)), "x"],
+    Annotated[sc.DenseTensor, sc.TensorType((3,), sc.dtypes.int32), "status"],
+    Annotated[sc.Scalar64, "c"],
+  ]:
     x, status = linalg.solve(K, b, assume=assume)
-    return x, status, 0.5 * sc.sumsqr(x)
+    return sc.tup(x, status, 0.5 * sc.sumsqr(x))
 
   x, status, _ = solve(k, b)
   np.testing.assert_array_equal(status, [0, 0, 2])
@@ -228,29 +238,31 @@ def test_solve_derivatives_match_the_unrolled_reference(assume) -> None:
   rng = np.random.default_rng(13)
   k = _quasi_definite(rng) if assume == "sym" else _needs_swaps(rng)
   permute = _row_permutation(k) if assume == "gen" else np.eye(N)
-  outputs = sc.group(sc.arg("x", N), sc.arg("c", ()))
+  outputs = sc.Tup.of(Annotated[sc.Expr[np.ndarray], N, "x"], Annotated[sc.Scalar64, "c"])
   size = N * N + N
 
-  @sc.function(sc.arg("p", size), outputs=outputs)
-  def solve(p):
+  def solve_body(p):
     x = linalg.solve(p[: N * N].reshape((N, N)), p[N * N :], assume=assume)[0]
     return x, _cost(x)
 
-  @sc.function(sc.arg("p", size), outputs=outputs)
-  def reference(p):
+  solve = sc.Function.build(solve_body, (Annotated[sc.Expr[np.ndarray], size, "p"],), outputs=outputs, name="solve")
+
+  def reference_body(p):
     m = p[: N * N].reshape((N, N))
     if assume == "sym":
       m = _symmetric_from_lower(m)
     x = _unrolled_solve(sc.const(permute) @ m, sc.const(permute) @ p[N * N :])
     return x, _cost(x)
 
+  reference = sc.Function.build(reference_body, (Annotated[sc.Expr[np.ndarray], size, "p"],), outputs=outputs, name="reference")
+
   _check_derivatives(solve, reference, np.concatenate([k.reshape(-1), rng.normal(size=N)]), "x")
 
 
 @pytest.mark.parametrize("assume", ["sym", "gen"])
 def test_reverse_over_reverse_matches_forward_over_reverse(assume) -> None:
-  @sc.function(sc.arg("p", N * N + N), outputs=sc.arg("c", ()))
-  def cost(p):
+  @sc.function
+  def cost(p: Annotated[sc.VectorXd, N * N + N]) -> Annotated[sc.Scalar64, "c"]:
     return _cost(linalg.solve(p[: N * N].reshape((N, N)), p[N * N :], assume=assume)[0])
 
   gradient = sc.gradient(cost, "c", "p")
@@ -258,8 +270,8 @@ def test_reverse_over_reverse_matches_forward_over_reverse(assume) -> None:
   rng = np.random.default_rng(14)
   weights = rng.normal(size=N * N + N)
 
-  @sc.function(sc.arg("p", N * N + N), outputs=sc.arg("g", N * N + N))
-  def twice(p):
+  @sc.function
+  def twice(p: Annotated[sc.VectorXd, N * N + N]) -> Annotated[sc.VectorXd, N * N + N, "g"]:
     return sc.gradient((gradient(p) * sc.const(weights)).sum(), p)
 
   p = np.concatenate([(_quasi_definite if assume == "sym" else _needs_swaps)(rng).reshape(-1), rng.normal(size=N)])
@@ -268,8 +280,8 @@ def test_reverse_over_reverse_matches_forward_over_reverse(assume) -> None:
 
 @pytest.mark.parametrize(("assume", "factor"), [("sym", "ldl"), ("gen", "lu")])
 def test_a_value_and_its_gradient_share_one_factorization(assume, factor) -> None:
-  @sc.function(sc.arg("K", (N, N)), sc.arg("b", N))
-  def value_and_gradient(K, b):
+  @sc.function
+  def value_and_gradient(K: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]):
     value = _cost(linalg.solve(K, b, assume=assume)[0])
     return value, *sc.vjp((value,), (K, b), (sc.const(1.0),))
 
@@ -295,8 +307,8 @@ def test_a_value_and_its_gradient_share_one_factorization(assume, factor) -> Non
   ],
 )
 def test_the_primal_loops_update_their_carries_in_place(assume, loops, monkeypatch) -> None:
-  @sc.function(sc.arg("K", (N, N)), sc.arg("b", N), outputs=sc.arg("x", N))
-  def solve(K, b):
+  @sc.function
+  def solve(K: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]) -> Annotated[sc.VectorXd, N, "x"]:
     return linalg.solve(K, b, assume=assume)[0]
 
   assert _in_place_loop_counts(solve, monkeypatch, loops) == loops

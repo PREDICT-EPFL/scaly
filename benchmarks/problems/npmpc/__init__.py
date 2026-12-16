@@ -7,45 +7,13 @@ import functools
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, assert_type
+from typing import TYPE_CHECKING, Annotated, assert_type
 
 import numpy as np
 from numpy.typing import NDArray
 
 import scaly as sc
 from scaly.utils import load_torch_state_dict
-
-type StageFunction = sc.Function[
-  tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr],
-  tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
-  sc.Expr,
-  np.ndarray,
-]
-type StageJacFunction = sc.Function[
-  tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr],
-  tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
-  tuple[sc.Expr, sc.Expr, sc.Expr],
-  tuple[np.ndarray, np.ndarray, np.ndarray],
-]
-type StageCostFunction = sc.Function[
-  tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr],
-  tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
-  sc.Expr,
-  np.ndarray,
-]
-type NpmpcFunction = sc.Function[
-  tuple[sc.Expr, sc.Expr],
-  tuple[np.ndarray, np.ndarray],
-  sc.Expr,
-  np.ndarray,
-]
-type NpmpcLagFunction = sc.Function[
-  tuple[sc.Expr, sc.Expr],
-  tuple[np.ndarray, np.ndarray],
-  tuple[sc.Expr, sc.Expr],
-  tuple[np.ndarray, np.ndarray],
-]
-type NpmpcSolver = sc.Solver[sc.Expr, np.ndarray, sc.Expr, np.ndarray]
 
 # State (theta, phi, theta_dot, phi_dot) with theta = 0 upright, input (torque,), decoder output (d theta_dot, d phi_dot).
 NX, NU, NY = 4, 1, 2
@@ -60,6 +28,17 @@ DATA = Path(__file__).parent / "data"
 DEFAULT_MODEL_PATH = DATA / "cnp_model.pth"
 DEFAULT_EPISODE_PATH = DATA / "reference_episode.npz"
 DEFAULT_CONFIG_PATH = DATA / "reference_config.json"
+
+type State = Annotated[sc.VectorXd, NX]
+type Control = Annotated[sc.VectorXd, NU]
+type Cost = Annotated[sc.Scalar64, "cost"]
+type StageInputs = sc.Tup[State, State, Control, sc.VectorXd, sc.Scalar64]
+type StageFunction = sc.Function[StageInputs, State]
+type StageJacFunction = sc.Function[StageInputs, sc.Tup[sc.MatrixXd, sc.MatrixXd, sc.MatrixXd]]
+type StageCostFunction = sc.Function[sc.Tup[State, State, Control, sc.VectorXd], Cost]
+type NpmpcFunction = sc.Function[sc.Tup[sc.VectorXd, sc.VectorXd], sc.VectorXd]
+type NpmpcLagFunction = sc.Function[sc.Tup[sc.VectorXd, sc.VectorXd], sc.Tup[Cost, sc.VectorXd]]
+type NpmpcSolver = sc.Solver[sc.Expr, np.ndarray, sc.Expr, np.ndarray]
 
 # Operating limits, from the reference implementation's `furuta_mpc.json`. The arm angle is the only
 # bounded state and the only one the slack softens; the torque bound is hard.
@@ -317,16 +296,8 @@ def stage_function(decoder: Decoder = Decoder()) -> StageFunction:
   shapes = decoder.weight_shapes
   name = "npmpc_stage_h" + "x".join(str(h) for h in decoder.hidden)
 
-  @sc.function(
-    sc.arg("x", NX),
-    sc.arg("xnext", NX),
-    sc.arg("u", NU),
-    sc.arg("pw", decoder.n_pw),
-    sc.arg("dt", ()),
-    outputs=sc.arg("eq", NX),
-    name=name,
-  )
-  def stage(x: sc.Expr, xnext: sc.Expr, u: sc.Expr, pw: sc.Expr, dt: sc.Expr) -> sc.Expr:
+  @sc.function(name)
+  def stage(x: State, xnext: State, u: Control, pw: Annotated[sc.VectorXd, decoder.n_pw], dt: sc.Scalar64) -> Annotated[State, "eq"]:
     feat = sc.stack([x[0].sin(), x[0].cos(), x[2], x[3], u[0]]) * pw[decoder.slice("x_scale_w")] + pw[decoder.slice("x_scale_b")]
     h = sc.concat([feat, pw[decoder.slice("latent")]])
     for i, shape in enumerate(shapes[:-1]):
@@ -349,8 +320,8 @@ def npmpc_eq_function(horizon: int, decoder: Decoder = Decoder()) -> NpmpcFuncti
   """
   pw_slice, dt_slice, _, _ = _param_slices(decoder)
 
-  @sc.function(sc.arg("z", n_dec(horizon)), sc.arg("p", n_param(decoder)), outputs=sc.arg("eq", NX * horizon), name=f"npmpc_eq_N{horizon}")
-  def equality(z: sc.Expr, p: sc.Expr) -> sc.Expr:
+  @sc.function(f"npmpc_eq_N{horizon}")
+  def equality(z: Annotated[sc.VectorXd, n_dec(horizon)], p: Annotated[sc.VectorXd, n_param(decoder)]) -> Annotated[sc.VectorXd, NX * horizon, "eq"]:
     return sc.vmap(stage_function(decoder), horizon)(
       sc.window(z, 0, NX),
       sc.window(z, NX, NX),
@@ -509,15 +480,8 @@ def riccati_residual(P: np.ndarray, A: np.ndarray, B: np.ndarray, weights: CostW
   return float(np.abs(P - rhs).max())
 
 
-@sc.function(
-  sc.arg("x", NX),
-  sc.arg("xnext", NX),
-  sc.arg("u", NU),
-  sc.arg("cost_weights", N_COST_WEIGHTS),
-  outputs=sc.arg("cost", ()),
-  name="npmpc_stage_cost",
-)
-def stage_cost_function(x: sc.Expr, xnext: sc.Expr, u: sc.Expr, weights: sc.Expr) -> sc.Expr:
+@sc.function("npmpc_stage_cost")
+def stage_cost_function(x: State, xnext: State, u: Control, cost_weights: Annotated[sc.VectorXd, N_COST_WEIGHTS]) -> Cost:
   """One horizon stage of the objective with runtime cost coefficients.
 
   Scanned over the horizon by `npmpc_cost_expr`, so the objective's generated source stays constant
@@ -527,11 +491,11 @@ def stage_cost_function(x: sc.Expr, xnext: sc.Expr, u: sc.Expr, weights: sc.Expr
   dx = xnext - x
   # The pendulum angle uses the 2*pi-periodic half-angle lift, so every upright pose costs the
   # same: (2 sin(theta/2))^2 = 2 (1 - cos theta).
-  total = weights[0] * 2.0 * (1.0 - x[0].cos()) + weights[8] * u[0] * u[0]
+  total = cost_weights[0] * 2.0 * (1.0 - x[0].cos()) + cost_weights[8] * u[0] * u[0]
   for k in (1, 2, 3):
-    total = total + weights[k] * x[k] * x[k]
+    total = total + cost_weights[k] * x[k] * x[k]
   for k in range(NX):
-    total = total + weights[NX + k] * dx[k] * dx[k]
+    total = total + cost_weights[NX + k] * dx[k] * dx[k]
   return total
 
 
@@ -646,8 +610,8 @@ def npmpc_nlp(
   problem_name = f"npmpc_N{horizon}"
   pw_slice, dt_slice, cost_slice, P_slice = _param_slices(decoder)
 
-  @sc.problem(vars=sc.arg("z", n_dec(horizon)), params=sc.arg("p", n_param(decoder)), name=problem_name)
-  def problem(z: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem(problem_name)
+  def problem(z: Annotated[sc.VectorXd, n_dec(horizon)], p: Annotated[sc.VectorXd, n_param(decoder)]) -> sc.ProblemSpec[sc.VectorXd]:
     eq = sc.vmap(stage_function(decoder), horizon)(
       sc.window(z, 0, NX),
       sc.window(z, NX, NX),
@@ -679,13 +643,10 @@ def npmpc_lag_function(horizon: int, decoder: Decoder = Decoder()) -> NpmpcLagFu
   """Objective and dynamics equalities together, the pair an exact Lagrangian Hessian needs."""
   pw_slice, dt_slice, cost_slice, P_slice = _param_slices(decoder)
 
-  @sc.function(
-    sc.arg("z", n_dec(horizon)),
-    sc.arg("p", n_param(decoder)),
-    outputs=sc.group(sc.arg("cost", ()), sc.arg("eq", NX * horizon)),
-    name=f"npmpc_lag_N{horizon}",
-  )
-  def lagrangian_inputs(z: sc.Expr, p: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function(f"npmpc_lag_N{horizon}")
+  def lagrangian_inputs(
+    z: Annotated[sc.VectorXd, n_dec(horizon)], p: Annotated[sc.VectorXd, n_param(decoder)]
+  ) -> sc.Tup[Cost, Annotated[sc.VectorXd, NX * horizon, "eq"]]:
     eq = sc.vmap(stage_function(decoder), horizon)(
       sc.window(z, 0, NX),
       sc.window(z, NX, NX),
@@ -693,7 +654,7 @@ def npmpc_lag_function(horizon: int, decoder: Decoder = Decoder()) -> NpmpcLagFu
       sc.broadcast(p[pw_slice]),
       sc.broadcast(p[dt_slice].reshape(())),
     ).ravel()
-    return npmpc_cost_expr(z, horizon, p[P_slice], p[cost_slice]), eq
+    return sc.tup(npmpc_cost_expr(z, horizon, p[P_slice], p[cost_slice]), eq)
 
   return lagrangian_inputs
 

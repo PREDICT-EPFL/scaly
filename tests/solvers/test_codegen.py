@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 import pytest
@@ -69,8 +69,8 @@ def test_solver_options_share_one_build(
 ) -> None:
   from scaly.codegen import jit
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("solver_options", 2), name="shared_options")
-  def tracking(x: sc.Expr, solver_options: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("shared_options")
+  def tracking(x: sc.Vector2d, solver_options: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - solver_options), eq=(x.sum() - 1.0,), lb=sc.const(0.0))
 
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
@@ -92,8 +92,8 @@ def test_solver_options_share_one_build(
     functions = []
     for solve in solvers:
 
-      @sc.function(sc.arg("target", 2), outputs=sc.arg("x"), name=entry_name)
-      def host(target: sc.Expr) -> sc.Expr:
+      @sc.function(entry_name)
+      def host(target: sc.Vector2d) -> Annotated[sc.AnyTensor, "x"]:
         return solve(target, x0=sc.const(np.array([0.5, 0.5])))[0]
 
       functions.append(host)
@@ -120,8 +120,8 @@ def test_solver_options_share_one_build(
 
 @pytest.mark.parametrize("backend", [pytest.param("piqp", marks=pytest.mark.solver("piqp")), pytest.param("sqp", marks=pytest.mark.solver("sqp"))])
 def test_solver_interface_is_static(backend: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-  @sc.problem(vars=sc.arg("x", 2), name="static_interface")
-  def tracking(x: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("static_interface")
+  def tracking(x: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - 1.0))
 
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
@@ -178,8 +178,8 @@ def test_two_solver_wrappers_in_one_translation_unit() -> None:
   """Two distinct solvers (one sparse, one dense) called from one host
   Function share a single generated TU; their static state must not collide."""
 
-  @sc.function(sc.arg("t", (2,)), outputs=sc.arg("x_sum", 2), name="two_qp_host")
-  def host(t: sc.Expr) -> sc.Expr:
+  @sc.function("two_qp_host")
+  def host(t: sc.Vector2d) -> Annotated[sc.Vector2d, "x_sum"]:
     qp_a = build_qp(P=np.diag([2.0, 4.0]), c=sc.stack([t[0], t[1]]), sparse=True, name="tu_qp_a")
     qp_b = build_qp(P=np.diag([1.0, 1.0]), c=sc.stack([t[1], -t[0]]), name="tu_qp_b")
     xa, *_ = qp_a(t)
@@ -196,15 +196,15 @@ def test_two_solver_wrappers_in_one_translation_unit() -> None:
 
 @pytest.mark.solver("sqp")
 def test_two_sqp_wrappers_in_one_translation_unit() -> None:
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("target", 2), name="tu_tracking")
-  def tracking(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("tu_tracking")
+  def tracking(x: sc.Vector2d, target: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
 
   first = sc.solver(tracking, "sqp", name="tu_sqp_a")
   second = sc.solver(tracking, "sqp", name="tu_sqp_b", options={"qp": "dense"})
 
-  @sc.function(sc.arg("target", 2), outputs=sc.arg("sum", 2), name="two_sqp_host")
-  def host(target: sc.Expr) -> sc.Expr:
+  @sc.function("two_sqp_host")
+  def host(target: sc.Vector2d) -> Annotated[sc.Vector2d, "sum"]:
     return first(target)[0] + second(2.0 * target)[0]
 
   target = np.array([1.0, -2.0])
@@ -217,8 +217,8 @@ def test_solver_bridge_compiles_with_typed_where_scratch(tmp_path: Path) -> None
   from scaly.codegen import render_c_module
   from scaly.codegen.external import prepare_library
 
-  @sc.problem(vars=sc.arg("x", ()), params=sc.arg("p", 1030))
-  def tracking(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def tracking(x: sc.Scalar64, p: Annotated[sc.VectorXd, 1030]) -> sc.ProblemSpec[sc.Expr]:
     mask = (p.sin() > 0).block()
     target = (sc.where(mask, p, -p) + sc.where(mask[::-1], p, -p)).sum()
     return sc.ProblemSpec(minimize=0.5 * x * x - x * target)
@@ -254,8 +254,8 @@ def test_solver_bridge_compiles_with_typed_where_scratch(tmp_path: Path) -> None
 def test_exported_solver_accepts_runtime_options(lang: str, tmp_path: Path) -> None:
   from scaly.codegen import render_c_module
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("solver_options", 2), name="export_options")
-  def tracking(x: sc.Expr, solver_options: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("export_options")
+  def tracking(x: sc.Vector2d, solver_options: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=0.5 * sc.sumsqr(x) - sc.dot(x, solver_options))
 
   qp = sc.solver(tracking, "piqp", name="export_options", options={"max_iter": 1})
@@ -324,8 +324,8 @@ int main(void) {{
 def test_typed_wrapper_parameters_do_not_hide_solver_option_type(lang: str, input_name: str, output_name: str, tmp_path: Path) -> None:
   from scaly.codegen import render_c_module
 
-  @sc.function(sc.arg(input_name, 2), outputs=sc.arg(output_name), name="option_names")
-  def host(target: sc.Expr) -> sc.Expr:
+  @sc.function("option_names")
+  def host(target: Annotated[sc.Vector2d, input_name]) -> Annotated[sc.AnyTensor, output_name]:
     qp = build_qp(P=sc.const(np.eye(2)), c=-target, name="typed_option_qp")
     return qp(target)[0]
 
@@ -392,8 +392,8 @@ def test_solver_manifest_builds_without_backend_flags(backend: str, tmp_path: Pa
   import sys
   from scaly.codegen import write_module
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("target", 2), name="manifest_tracking")
-  def tracking(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("manifest_tracking")
+  def tracking(x: sc.Vector2d, target: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
 
   solve = sc.solver(tracking, backend, name="manifest_solver")
@@ -472,8 +472,8 @@ def test_solver_oracles_follow_the_module_recipe(monkeypatch: pytest.MonkeyPatch
   import json
   import platform
 
-  @sc.problem(vars=sc.arg("x", 64), params=sc.arg("target", 64), name="recipe_solver")
-  def tracking(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("recipe_solver")
+  def tracking(x: Annotated[sc.VectorXd, 64], target: Annotated[sc.VectorXd, 64]) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(x.sin() * target + x * x).sum() + sc.sumsqr(x.exp() / x.exp().sum()))
 
   solve = sc.solver(tracking, "ipopt")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -11,7 +12,7 @@ from scipy import sparse
 import scaly as sc
 from scaly.codegen import jit, render_c_source
 from scaly.codegen.toolchain import BuildRecipe
-from scaly.function.tree import Layout
+from scaly.ir.layout import Layout
 from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern
@@ -20,18 +21,18 @@ from tests.passes.range.counting import executed
 from tests.passes.range.test_rangeify import needs_cc
 
 
-@sc.function(sc.arg("c", 8), sc.arg("p", 8), name="wbody")
-def wbody(c, p):
+@sc.function("wbody")
+def wbody(c: Annotated[sc.VectorXd, 8], p: Annotated[sc.VectorXd, 8]):
   return c * 0.5 + (p * p).exp()
 
 
-@sc.function(sc.arg("c", 8), sc.arg("p", 8), name="wcond")
-def wcond(c, p):
+@sc.function("wcond")
+def wcond(c: Annotated[sc.VectorXd, 8], p: Annotated[sc.VectorXd, 8]):
   return c.sum() > 1.0
 
 
-@sc.function(sc.arg("c0", 8), sc.arg("p", 8), name="roll_while")
-def roll_while(c0, p):
+@sc.function("roll_while")
+def roll_while(c0: Annotated[sc.VectorXd, 8], p: Annotated[sc.VectorXd, 8]):
   return sc.while_loop(wcond, wbody, c0, max_iter=200, params=(p,))[0]
 
 
@@ -64,16 +65,16 @@ def _layout(name: str) -> Layout:
 def test_a_loop_carries_a_matrix_in_any_declared_layout(loop: str, layout: str) -> None:
   t = sc.TensorType(_PATTERN.shape, pattern=_PATTERN)
 
-  @sc.function(sc.arg("a", t, layout=_layout(layout)), sc.arg("x", ()), outputs=sc.arg("an", t, layout=_layout(layout)), name=f"step_{loop}_{layout}")
-  def step(a, x):
+  @sc.function(f"step_{loop}_{layout}")
+  def step(a: Annotated[sc.AnyTensor, t, sc.Layout(_layout(layout))], x: sc.Scalar64) -> Annotated[sc.AnyTensor, t, "an", sc.Layout(_layout(layout))]:
     return a * 0.5 + a * x
 
-  @sc.function(sc.arg("a", t, layout=_layout(layout)), sc.arg("x", ()), name=f"more_{layout}")
-  def more(a, x):
+  @sc.function(f"more_{layout}")
+  def more(a: Annotated[sc.AnyTensor, t, sc.Layout(_layout(layout))], x: sc.Scalar64):
     return sc.values(a).sum() > 0.1
 
-  @sc.function(sc.arg("a0", t, layout="csr"), sc.arg("x", ()), name=f"roll_{loop}_{layout}")
-  def roll(a0, x):
+  @sc.function(f"roll_{loop}_{layout}")
+  def roll(a0: Annotated[sc.AnyTensor, t, sc.CSR], x: sc.Scalar64):
     if loop == "scan":
       return sc.to_dense(sc.scan(step, a0, (sc.broadcast(x),), length=3)[0])
     return sc.to_dense(sc.while_loop(more, step, a0, max_iter=3, params=(x,))[0])
@@ -101,12 +102,12 @@ def _running(kind: str) -> sc.Function:
   """A carried loop that folds one product per step into a scalar carry."""
   step = _CARRIES[kind][0]
 
-  @sc.function(sc.arg("c", ()), sc.arg("a", ()), sc.arg("b", ()), name=f"{kind}_step")
-  def body(c, a, b):
+  @sc.function(f"{kind}_step")
+  def body(c: sc.Scalar64, a: sc.Scalar64, b: sc.Scalar64):
     return step(c, a * b)
 
-  @sc.function(sc.arg("c0", ()), sc.arg("a", 9), sc.arg("b", 9), name=f"running_{kind}")
-  def running(c0, a, b):
+  @sc.function(f"running_{kind}")
+  def running(c0: sc.Scalar64, a: Annotated[sc.VectorXd, 9], b: Annotated[sc.VectorXd, 9]):
     return sc.scan(body, c0, (a, b), length=9)[0]
 
   return running
@@ -145,12 +146,12 @@ def test_a_carried_tensor_sum_reads_the_terms_pattern(sparse_carry: bool) -> Non
   carry_type = sc.TensorType(_PATTERN.shape, pattern=_PATTERN if sparse_carry else None)
   term_type = sc.TensorType(subset.shape, pattern=subset)
 
-  @sc.function(sc.arg("c", carry_type), sc.arg("s", term_type), outputs=sc.arg("cn", carry_type))
-  def body(c, s):
+  @sc.function
+  def body(c: Annotated[sc.AnyTensor, carry_type], s: Annotated[sc.AnyTensor, term_type]) -> Annotated[sc.AnyTensor, carry_type, "cn"]:
     return c + s if sparse_carry else c + sc.to_dense(s)
 
-  @sc.function(sc.arg("c0", carry_type), sc.arg("s", term_type))
-  def running(c0, s):
+  @sc.function
+  def running(c0: Annotated[sc.AnyTensor, carry_type], s: Annotated[sc.AnyTensor, term_type]):
     result = sc.scan(body, c0, (sc.broadcast(s),), length=3)[0]
     return sc.to_dense(result) if sparse_carry else result
 
@@ -171,12 +172,12 @@ def test_a_carried_sum_of_sparse_products_matches_numpy() -> None:
   diagonal = CanonicalPattern((4, 4), (0, 1, 2, 3), (0, 1, 2, 3))
   matrix_type = sc.TensorType(diagonal.shape, pattern=diagonal)
 
-  @sc.function(sc.arg("c", 4), sc.arg("a", matrix_type), sc.arg("x", 4))
-  def body(c, a, x):
+  @sc.function
+  def body(c: sc.Vector4d, a: Annotated[sc.AnyTensor, matrix_type], x: sc.Vector4d):
     return c + a @ x
 
-  @sc.function(sc.arg("c0", 4), sc.arg("a", matrix_type), sc.arg("xs", (3, 4)))
-  def running(c0, a, xs):
+  @sc.function
+  def running(c0: sc.Vector4d, a: Annotated[sc.AnyTensor, matrix_type], xs: Annotated[sc.MatrixXd, (3, 4)]):
     return sc.scan(body, c0, (sc.broadcast(a), xs), length=3)[0]
 
   c0 = np.arange(4.0)
@@ -193,12 +194,20 @@ def test_a_carried_sum_of_runtime_indexing_matches_numpy(kind: str) -> None:
   values_size = 6 if kind == "gather" else 2
   index_type = sc.TensorType((2,), sc.dtypes.int64)
 
-  @sc.function(sc.arg("c", size), sc.arg("i", index_type), sc.arg("v", values_size))
-  def body(c, i, v):
+  @sc.function
+  def body(
+    c: Annotated[sc.VectorXd, size],
+    i: Annotated[sc.Expr[np.ndarray], index_type],
+    v: Annotated[sc.Expr[np.ndarray], values_size],
+  ):
     return c + (sc.gather(v.sin(), i) if kind == "gather" else sc.scatter(sc.const(np.zeros(size)), i, v))
 
-  @sc.function(sc.arg("c0", size), sc.arg("idx", sc.TensorType((3, 2), sc.dtypes.int64)), sc.arg("vs", (3, values_size)))
-  def running(c0, idx, vs):
+  @sc.function
+  def running(
+    c0: Annotated[sc.VectorXd, size],
+    idx: Annotated[sc.DenseTensor, sc.TensorType((3, 2), sc.dtypes.int64)],
+    vs: Annotated[sc.MatrixXd, (3, values_size)],
+  ):
     return sc.scan(body, c0, (idx, vs), length=3)[0]
 
   c0 = np.arange(float(size))
@@ -220,24 +229,34 @@ _N = 64
 _I64 = sc.TensorType((), sc.dtypes.int64)
 
 
-@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("p", _N), name="state_advance")
-def _advance(x, y, p):
+@sc.function("state_advance")
+def _advance(x: Annotated[sc.Expr[np.ndarray], _N], y: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
   return x * 0.5 + p, y + x[::-1]  # the new y reads the old x, in the opposite order
 
 
-@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("p", _N), name="state_hold")
-def _hold(x, y, p):
+@sc.function("state_hold")
+def _hold(x: Annotated[sc.Expr[np.ndarray], _N], y: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
   return x, y
 
 
-@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("k", _I64), sc.arg("p", _N), name="state_running")
-def _state_running(x, y, k, p):
+@sc.function("state_running")
+def _state_running(
+  x: Annotated[sc.Expr[np.ndarray], _N],
+  y: Annotated[sc.Expr[np.ndarray], _N],
+  k: Annotated[sc.DenseTensor, _I64],
+  p: Annotated[sc.Expr[np.ndarray], _N],
+):
   return k < 9
 
 
 def _stepper(shared: bool) -> sc.Function:
-  @sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("k", _I64), sc.arg("p", _N), name="stepper_shared" if shared else "stepper")
-  def step(x, y, k, p):
+  @sc.function("stepper_shared" if shared else "stepper")
+  def step(
+    x: Annotated[sc.Expr[np.ndarray], _N],
+    y: Annotated[sc.Expr[np.ndarray], _N],
+    k: Annotated[sc.DenseTensor, _I64],
+    p: Annotated[sc.Expr[np.ndarray], _N],
+  ):
     # the second operand is the first carry again when shared: both outputs pass through the same storage
     a, b = sc.cond(k >= 3, (_advance, _hold), x, x if shared else y, p)
     return a, b, k + 1
@@ -246,8 +265,8 @@ def _stepper(shared: bool) -> sc.Function:
 
 
 def _state_loop(shared: bool) -> sc.Function:
-  @sc.function(sc.arg("x0", _N), sc.arg("y0", _N), sc.arg("p", _N), name="state_loop_shared" if shared else "state_loop")
-  def run(x0, y0, p):
+  @sc.function("state_loop_shared" if shared else "state_loop")
+  def run(x0: Annotated[sc.Expr[np.ndarray], _N], y0: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
     (x, y, _), _ = sc.while_loop(_state_running, _stepper(shared), (x0, y0, sc.const(np.int64(0))), max_iter=20, params=(p,))
     return x, y
 
@@ -274,18 +293,18 @@ def test_a_loop_state_through_a_cond_is_updated_in_place() -> None:
   assert "% 2)" not in source
 
 
-@sc.function(sc.arg("x", _N), sc.arg("k", _I64), sc.arg("p", _N), name="scale_step")
-def _scale_step(x, k, p):
+@sc.function("scale_step")
+def _scale_step(x: Annotated[sc.Expr[np.ndarray], _N], k: Annotated[sc.DenseTensor, _I64], p: Annotated[sc.Expr[np.ndarray], _N]):
   return x * 0.5 + p, k + 1
 
 
-@sc.function(sc.arg("x", _N), sc.arg("k", _I64), sc.arg("p", _N), name="scale_running")
-def _scale_running(x, k, p):
+@sc.function("scale_running")
+def _scale_running(x: Annotated[sc.Expr[np.ndarray], _N], k: Annotated[sc.DenseTensor, _I64], p: Annotated[sc.Expr[np.ndarray], _N]):
   return k < 4
 
 
-@sc.function(sc.arg("a", _N), sc.arg("p", _N), name="scaled_reversal")
-def _scaled_reversal(a, p):
+@sc.function("scaled_reversal")
+def _scaled_reversal(a: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
   (x, _), _ = sc.while_loop(_scale_running, _scale_step, (a[::-1] * 2.0, sc.const(np.int64(0))), max_iter=8, params=(p,))
   return x
 
@@ -309,8 +328,8 @@ def test_a_computed_loop_start_is_written_into_the_loop_output() -> None:
   np.testing.assert_allclose(_scaled_reversal(a, p), x, rtol=1e-14)
 
 
-@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("p", _N), name="state_swap")
-def _swap(x, y, p):
+@sc.function("state_swap")
+def _swap(x: Annotated[sc.Expr[np.ndarray], _N], y: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
   return y, x
 
 
@@ -319,9 +338,18 @@ def _swap_step(x, y, k, p):
   return a, b, k + 1
 
 
-@sc.function(sc.arg("x0", _N), sc.arg("y0", _N), sc.arg("p", _N), name="swap_loop")
-def _swap_loop(x0, y0, p):
-  step = sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("k", _I64), sc.arg("p", _N), name="swap_stepper")(_swap_step)
+@sc.function("swap_loop")
+def _swap_loop(x0: Annotated[sc.Expr[np.ndarray], _N], y0: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
+  step = sc.Function.build(
+    _swap_step,
+    (
+      Annotated[sc.Expr[np.ndarray], _N, "x"],
+      Annotated[sc.Expr[np.ndarray], _N, "y"],
+      Annotated[sc.Expr[np.ndarray], _I64, "k"],
+      Annotated[sc.Expr[np.ndarray], _N, "p"],
+    ),
+    name="swap_stepper",
+  )
   (x, y, _), _ = sc.while_loop(_state_running, step, (x0, y0, sc.const(np.int64(0))), max_iter=20, params=(p,))
   return x, y
 

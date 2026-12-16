@@ -17,8 +17,8 @@ Consider a function representing \(E(x)=\sum_i x_i^2\):
 ```python
 import scaly as sc
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("energy"))
-def energy(x: sc.Expr) -> sc.Expr:
+@sc.function
+def energy(x: sc.Vector3d) -> sc.Scalar64:
     return sc.sumsqr(x)
 ```
 
@@ -80,7 +80,8 @@ void energy(const energy_x_t* x, energy_energy__t* energy_, energy_workspace_t* 
 Each struct holds one contiguous buffer of an input's or output's values,
 `double` for the default `float64`. Arrays use
 row-major order by default, as in a contiguous NumPy array, and a scalar occupies one
-entry. A leaf declared with `sc.arg("A", (2, 3), layout="column-major")` stores
+entry. A leaf declared with
+`Annotated[sc.MatrixXd, (2, 3), sc.ColumnMajor]` stores
 each matrix by column. For shape `(4, 2, 3)`, the four two-by-three matrices
 follow one another, with each matrix stored by column.
 The C header marks such a leaf with `<function>_<leaf>_COLUMN_MAJOR 1`.
@@ -147,6 +148,71 @@ Scalable Vector Extension) and for x86-64 CPUs with AVX-512. Add
 `-fno-tree-loop-if-convert` when compiling exported files for such a CPU with
 them, as Scaly does for its own builds.
 
+### Tuples as C structs
+
+Mark a tuple with `sc.CStruct` to pass its buffers as one C struct.
+This example uses the same state type for the input and the result.
+
+```python
+from pathlib import Path
+from typing import Annotated
+
+import scaly as sc
+from scaly.codegen import write_module
+
+type Position = sc.Vector2d
+type Velocity = sc.Vector2d
+type State = Annotated[sc.Tup[Position, Velocity], sc.CStruct]
+
+@sc.function
+def advance(state: State, dt: sc.Scalar64) -> State:
+    p, v = state
+    return sc.tup(p + dt * v, v)
+
+module = write_module(advance, Path("generated"))
+```
+
+The header adds `advance_state_t` and `advance_grouped`. The ordinary
+`advance`, `advance_call` and `advance_abi` entries remain available.
+
+```c
+#include "advance.h"
+
+int main(void) {
+    advance_state_t state = {
+        .position.data = {1.0, 2.0},
+        .velocity.data = {2.0, -1.0},
+    };
+    advance_dt_t dt = {.data = {0.5}};
+    advance_state_t next;
+    advance_workspace_t workspace;
+    int status = advance_grouped(&state, &dt, &next, &workspace);
+    if (status) return status;
+    return next.position.data[0] != 2.0 || next.position.data[1] != 1.5;
+}
+```
+
+The inline wrapper passes pointers to the existing buffers and returns the
+status from `advance_abi`. Each buffer keeps its alignment and storage order.
+Mark nested tuples individually to generate nested structs. Unmarked tuples
+contribute their members in order. Without any `sc.CStruct` marker, Scaly
+omits the wrapper. Internal helpers and the C++ and CasADi headers keep their
+usual signatures.
+
+Scaly converts aliases to snake case for the struct and its fields. Here
+`State` gives `advance_state_t`, and `Position` gives `position`. Fields without
+a name or a user-defined alias default to `item0`, `item1`, and so on. The
+header disambiguates colliding identifiers. Matching names, fields, types
+and layouts share a struct within a header.
+
+The marker leaves the names used by derivatives unchanged. For example,
+`sc.jacobian(advance, of="out0", wrt="state_1")` differentiates the next
+position with respect to the initial velocity. To override a name, supply a
+string separately. `Annotated[Pair, "initial"]` prefixes the tensor names,
+and `Annotated[Pair, "initial", sc.CStruct]` passes the struct as `initial`.
+The alias determines the struct type. For example, `current: State` and
+`goal: State` share one type and keep their parameter names in C.
+
 ### The pointer entry
 
 The typed entry expects pointers to the structs in the header. To pass
@@ -206,12 +272,12 @@ values in that type too. In this function a Python `2.0` takes the type of
 `x`, so the product stays `float32` and the C code calls `sinf`:
 
 ```python
+from typing import Annotated
+
 import numpy as np
 
-f32 = sc.TensorType((3,), dtype=sc.dtypes.float32)
-
-@sc.function(sc.arg("x", f32), outputs=sc.arg("y"))
-def scaled(x: sc.Expr) -> sc.Expr:
+@sc.function
+def scaled(x: sc.Vector3f) -> Annotated[sc.Vector3f, "y"]:
     return 2.0 * x.sin()
 
 y = scaled(np.array([0.0, 0.5, 1.0]))
@@ -236,8 +302,12 @@ This function mixes three types:
 steps = sc.TensorType((4,), dtype=sc.dtypes.int64)
 mask = sc.TensorType((4,), dtype=sc.dtypes.bool_)
 
-@sc.function(sc.arg("x", 4), sc.arg("k", steps), sc.arg("active", mask), outputs=sc.arg("y"))
-def gated(x: sc.Expr, k: sc.Expr, active: sc.Expr) -> sc.Expr:
+@sc.function
+def gated(
+    x: sc.Vector4d,
+    k: Annotated[sc.DenseTensor, steps],
+    active: Annotated[sc.DenseTensor, mask],
+) -> Annotated[sc.DenseTensor, "y"]:
     return sc.where(active, x * sc.cast(k // 2, "float64"), 0.0)
 
 print(gated(np.ones(4), np.array([1, 2, 3, 4]), np.array([True, False, True, True])))
@@ -372,8 +442,8 @@ contains the fixed index tables of that layout, so the caller can identify the
 matrix entry of each value. For example:
 
 ```python
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-def measurements(x: sc.Expr) -> sc.Expr:
+@sc.function
+def measurements(x: sc.Vector3d) -> Annotated[sc.DenseTensor, "y"]:
     return sc.stack([x[0] * x[2], x[1], x[0] + x[2]])
 
 measurements_jac = sc.sparse_jacobian(measurements, "y", "x", name="measurements_jac")
@@ -403,7 +473,7 @@ static const int measurements_jac_spjac_y_x_csc_row_ind[5] = {0, 2, 1, 0, 2};
 The prefix combines the function name and derivative output name. For input
 `[2, 3, 4]`, the value array is `[4, 1, 1, 2, 1]`: column 0 holds
 \(J_{00}=4\) and \(J_{20}=1\), column 1 holds \(J_{11}=1\), and column 2 holds
-\(J_{02}=2\) and \(J_{22}=1\). With `layout="csr"` the header publishes
+\(J_{02}=2\) and \(J_{22}=1\). With `sc.CSR` the header publishes
 `csr_row_ptr` and `csr_col_ind` and the values come row by row, and with a
 coordinate layout it publishes `rows` and `cols` in the declared order. These
 are the tables of any [sparse output](sparse_matrices.md#generated-c).
@@ -522,6 +592,7 @@ This kernel squares a three-element vector. The enclosing `Function` adds one to
 entry, and the numerical call checks the compiled result against NumPy:
 
 ```python
+from typing import Annotated
 import numpy as np
 import scaly as sc
 
@@ -533,11 +604,11 @@ void external_square(const double* x, double* y, double* w) {
 """})
 square = sc.extern(
     library, "external_square",
-    inputs=(sc.arg("x", 3),), outputs=sc.arg("y", 3),
+    inputs=(Annotated[sc.Vector3d, "x"],), outputs=Annotated[sc.Vector3d, "y"],
 )
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-def shifted_square(x: sc.Expr) -> sc.Expr:
+@sc.function
+def shifted_square(x: sc.Vector3d) -> Annotated[sc.DenseTensor, "y"]:
     return square(x) + 1.0
 
 shifted_square.compile()
@@ -748,8 +819,8 @@ both be nonzero at any entry:
 ```python
 import numpy as np
 
-@sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-def zero_product(x: sc.Expr) -> sc.Expr:
+@sc.function
+def zero_product(x: sc.Vector2d) -> Annotated[sc.DenseTensor, "y"]:
     return (x * sc.const([1, 0])) * sc.const([0, np.nan])
 
 print(zero_product(np.ones(2)))  # [0. 0.]

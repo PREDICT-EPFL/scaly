@@ -22,6 +22,8 @@ The solution is checked for first-order optimality with the gradient of the roll
 inputs, by one reverse sweep, and compared with SciPy's L-BFGS on that same gradient.
 """
 
+from typing import Annotated
+
 import numpy as np
 from scipy import optimize
 
@@ -38,14 +40,20 @@ ALPHAS = 0.5 ** np.arange(8)
 MAX_ITER, TOL = 200, 1e-10
 
 
-@sc.function(sc.arg("x", NX), sc.arg("u", NU), outputs=sc.arg("xnext", NX))
-def step(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+type State = Annotated[sc.VectorXd, NX]
+type Control = Annotated[sc.VectorXd, NU]
+type States = Annotated[sc.MatrixXd, (N + 1, NX)]
+type Controls = Annotated[sc.MatrixXd, (N, NU)]
+
+
+@sc.function
+def step(x: State, u: Control) -> Annotated[State, "xnext"]:
   h, v = x[2], x[3]
   return x + DT * sc.stack([v * h.cos(), v * h.sin(), v * u[1], u[0]])
 
 
-@sc.function(sc.arg("x", NX), sc.arg("u", NU), sc.arg("goal", NX), outputs=sc.arg("l", ()))
-def stage_cost(x: sc.Expr, u: sc.Expr, goal: sc.Expr) -> sc.Expr:
+@sc.function
+def stage_cost(x: State, u: Control, goal: State) -> Annotated[sc.Scalar64, "l"]:
   e = x - goal
   cost = 0.5 * (e @ sc.const(Q) @ e) + 0.5 * (u @ sc.const(R) @ u)
   for ox, oy, radius in OBSTACLES:
@@ -53,8 +61,8 @@ def stage_cost(x: sc.Expr, u: sc.Expr, goal: sc.Expr) -> sc.Expr:
   return DT * cost
 
 
-@sc.function(sc.arg("x", NX), sc.arg("goal", NX), outputs=sc.arg("vf", ()))
-def terminal_cost(x: sc.Expr, goal: sc.Expr) -> sc.Expr:
+@sc.function
+def terminal_cost(x: State, goal: State) -> Annotated[sc.Scalar64, "vf"]:
   e = x - goal
   return 0.5 * (e @ sc.const(QF) @ e)
 
@@ -66,8 +74,15 @@ l_ux = sc.jacobian(l_u, "grad_l_u", "x")
 v_x, v_xx = sc.gradient(terminal_cost, "vf", "x"), sc.hessian(terminal_cost, "vf", "x")
 
 
-@sc.function(sc.arg("Vx", NX), sc.arg("Vxx", (NX, NX)), sc.arg("x", NX), sc.arg("u", NU), sc.arg("goal", NX), sc.arg("mu", ()))
-def backward_step(Vx: sc.Expr, Vxx: sc.Expr, x: sc.Expr, u: sc.Expr, goal: sc.Expr, mu: sc.Expr) -> tuple[sc.Expr, ...]:
+@sc.function
+def backward_step(
+  Vx: State,
+  Vxx: Annotated[sc.MatrixXd, (NX, NX)],
+  x: State,
+  u: Control,
+  goal: State,
+  mu: sc.Scalar64,
+):
   A, B = f_x(x, u), f_u(x, u)
   Qx, Qu = l_x(x, u, goal) + A.T @ Vx, l_u(x, u, goal) + B.T @ Vx
   Qxx = l_xx(x, u, goal) + A.T @ Vxx @ A
@@ -80,25 +95,43 @@ def backward_step(Vx: sc.Expr, Vxx: sc.Expr, x: sc.Expr, u: sc.Expr, goal: sc.Ex
   return Vx, 0.5 * (Vxx + Vxx.T), k, K, status
 
 
-@sc.function(
-  sc.arg("x", NX), sc.arg("x_ref", NX), sc.arg("u_ref", NU), sc.arg("k", NU), sc.arg("K", (NU, NX)), sc.arg("alpha", ()), sc.arg("goal", NX)
-)
-def policy_step(x: sc.Expr, x_ref: sc.Expr, u_ref: sc.Expr, k: sc.Expr, K: sc.Expr, alpha: sc.Expr, goal: sc.Expr) -> tuple[sc.Expr, ...]:
+@sc.function
+def policy_step(
+  x: State,
+  x_ref: State,
+  u_ref: Control,
+  k: Control,
+  K: Annotated[sc.MatrixXd, (NU, NX)],
+  alpha: sc.Scalar64,
+  goal: State,
+):
   u = u_ref + alpha * k + K @ (x - x_ref)
   return step(x, u), x, u, stage_cost(x, u, goal)
 
 
-@sc.function(
-  sc.arg("alpha", ()), sc.arg("xs", (N + 1, NX)), sc.arg("us", (N, NU)), sc.arg("k", (N, NU)), sc.arg("K", (N, NU, NX)), sc.arg("goal", NX)
-)
-def rollout(alpha: sc.Expr, xs: sc.Expr, us: sc.Expr, k: sc.Expr, K: sc.Expr, goal: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+@sc.function
+def rollout(
+  alpha: sc.Scalar64,
+  xs: States,
+  us: Controls,
+  k: Controls,
+  K: Annotated[sc.DenseTensor, sc.TensorType((N, NU, NX))],
+  goal: State,
+):
   b = sc.broadcast
   x_final, (x_new, u_new, costs) = sc.scan(policy_step, xs[0], (xs[:N], us, k, K, b(alpha), b(goal)), length=N)
   return costs.sum() + terminal_cost(x_final, goal), sc.concat([x_new, x_final[None, :]]), u_new
 
 
-@sc.function(sc.arg("xs", (N + 1, NX)), sc.arg("us", (N, NU)), sc.arg("cost", ()), sc.arg("mu", ()), sc.arg("change", ()), sc.arg("goal", NX))
-def ilqr_iteration(xs: sc.Expr, us: sc.Expr, cost: sc.Expr, mu: sc.Expr, change: sc.Expr, goal: sc.Expr) -> tuple[sc.Expr, ...]:
+@sc.function
+def ilqr_iteration(
+  xs: States,
+  us: Controls,
+  cost: sc.Scalar64,
+  mu: sc.Scalar64,
+  change: sc.Scalar64,
+  goal: State,
+):
   b = sc.broadcast
   terminal = (v_x(xs[N], goal), v_xx(xs[N], goal))
   gains: tuple[sc.Expr, sc.Expr, sc.Expr] = sc.scan(backward_step, terminal, (xs[:N], us, b(goal), b(mu)), length=N, reverse=True)[1]
@@ -118,38 +151,40 @@ def ilqr_iteration(xs: sc.Expr, us: sc.Expr, cost: sc.Expr, mu: sc.Expr, change:
   )
 
 
-@sc.function(
-  sc.arg("xs", (N + 1, NX)),
-  sc.arg("us", (N, NU)),
-  sc.arg("cost", ()),
-  sc.arg("mu", ()),
-  sc.arg("change", ()),
-  sc.arg("goal", NX),
-  outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)),
-)
-def improving(xs: sc.Expr, us: sc.Expr, cost: sc.Expr, mu: sc.Expr, change: sc.Expr, goal: sc.Expr) -> sc.Expr:
+@sc.function
+def improving(
+  xs: States,
+  us: Controls,
+  cost: sc.Scalar64,
+  mu: sc.Scalar64,
+  change: sc.Scalar64,
+  goal: State,
+) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
   return (change > TOL) & (mu < 1e10)
 
 
-@sc.function(sc.arg("us", N * NU), sc.arg("x0", NX), sc.arg("goal", NX), outputs=sc.group(sc.arg("cost", ()), sc.arg("xs", (N + 1, NX))))
-def open_loop(us: sc.Expr, x0: sc.Expr, goal: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def open_loop(us: Annotated[sc.VectorXd, N * NU], x0: State, goal: State) -> sc.Tup[Annotated[sc.Scalar64, "cost"], Annotated[States, "xs"]]:
   """The cost and the states of the controls ``us`` applied from ``x0`` without feedback."""
   zeros = sc.const(np.zeros((N, NU)))
   start = sc.concat([x0[None, :], sc.const(np.zeros((N, NX)))])
   cost, xs, _ = rollout(sc.const(0.0), start, us.reshape((N, NU)), zeros, sc.const(np.zeros((N, NU, NX))), goal)
-  return cost, xs
+  return sc.tup(cost, xs)
 
 
-@sc.function(
-  sc.arg("x0", NX),
-  sc.arg("goal", NX),
-  outputs=sc.group(sc.arg("xs", (N + 1, NX)), sc.arg("us", (N, NU)), sc.arg("cost", ()), sc.arg("iterations", sc.TensorType((), sc.dtypes.int64))),
-)
-def ilqr(x0: sc.Expr, goal: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr]:
+@sc.function
+def ilqr(
+  x0: State, goal: State
+) -> sc.Tup[
+  Annotated[States, "xs"],
+  Annotated[Controls, "us"],
+  Annotated[sc.Scalar64, "cost"],
+  Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64), "iterations"],
+]:
   cost, xs = open_loop(sc.const(np.zeros(N * NU)), x0, goal)
   start = (xs, sc.const(np.zeros((N, NU))), cost, sc.const(1e-6), sc.const(np.inf))
   (xs, us, cost, _, _), iterations = sc.while_loop(improving, ilqr_iteration, start, max_iter=MAX_ITER, params=(goal,))
-  return xs, us, cost, iterations
+  return sc.tup(xs, us, cost, iterations)
 
 
 shooting_value_and_grad = open_loop.factory("shooting", ["us", "x0", "goal"], ["cost", sc.factory.Grad("cost", "us")])

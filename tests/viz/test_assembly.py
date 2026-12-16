@@ -1,16 +1,19 @@
+import numpy as np
+from typing import Annotated
+import scaly as sc
 from scaly.function.model import as_concrete
 import json
 
 
-from scaly import group, Function, arg, function, render_expr_assembly, render_program_assembly
+from scaly import Function, render_expr_assembly, render_program_assembly
 from scaly.codegen.aot import render_c_source
 from scaly.passes.range import lower_function
 from scaly.viz import clear_recordings, recordings, unvisualize_function, visualize_function
 
 
 def _fun() -> Function:
-  @function(arg("x", (2,)), outputs=arg("y"))
-  def square_plus_one(x):
+  @sc.function
+  def square_plus_one(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return x * x + 1.0
 
   return square_plus_one
@@ -68,8 +71,8 @@ def test_render_c_source_tracing_is_opt_in(tmp_path, monkeypatch):
 def test_recording_keeps_original_and_normalized_expressions(tmp_path, monkeypatch):
   monkeypatch.setenv("SCALY_VIZ_DIR", str(tmp_path))
 
-  @function(group(arg("matrix", (2, 3)), arg("vector", 2)), outputs=arg("y"), name="normalized_matmul")
-  def fun(inputs):
+  @sc.function("normalized_matmul")
+  def fun(inputs: sc.Tup[Annotated[sc.MatrixXd, (2, 3), "matrix"], Annotated[sc.Vector2d, "vector"]]) -> Annotated[sc.AnyTensor, "y"]:
     matrix, vector = inputs
     return matrix.T @ vector
 
@@ -100,8 +103,8 @@ def test_visualization_registers_existing_and_future_instances_without_tracing(t
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path / "cache"))
   traces = []
 
-  @function(arg("x"), outputs=arg("y"))
-  def template(x):
+  @sc.function
+  def template(x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "y"]:
     traces.append(x.shape)
     return x * x
 
@@ -128,8 +131,8 @@ def test_visualization_instance_labels_and_capture_scope(tmp_path, monkeypatch):
 
   monkeypatch.setenv("SCALY_VIZ_DIR", str(tmp_path))
 
-  @function(arg("x"), outputs=arg("y"), name="capture_template")
-  def template(x):
+  @sc.function("capture_template")
+  def template(x: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
   clear_recordings()
@@ -138,7 +141,7 @@ def test_visualization_instance_labels_and_capture_scope(tmp_path, monkeypatch):
     with capture(instance, label="instance"):
       render_c_source(instance)
     render_c_source(instance)
-    other = function(arg("x", 2), outputs=arg("y"), name=template.name)(lambda x: x + 1.0)
+    other = sc.Function.build(lambda x: x + 1.0, (Annotated[sc.Vector2d, "x"],), outputs=Annotated[sc.AnyTensor, "y"], name=template.name)
     render_c_source(other)
   render_c_source(instance)
   assert [recording["name"] for recording in recordings()] == ["instance", "declaration"]
@@ -150,7 +153,7 @@ def test_visualization_registration_does_not_keep_declarations_alive():
 
   from scaly.viz.recording import begin_recording
 
-  template = function(arg("x"), outputs=arg("y"))(lambda x: x * x)
+  template = sc.Function.build(lambda x: x * x, (Annotated[sc.Expr[np.ndarray], "x"],), outputs=Annotated[sc.AnyTensor, "y"])
   instance = template.instantiate((2,))
   reference = weakref.ref(template)
   visualize_function(template)

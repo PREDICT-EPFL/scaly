@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import ctypes
 import math
 import subprocess
@@ -57,8 +58,8 @@ def test_float32_literal_conversion_keeps_integer_range_checks():
 def test_python_integer_literals_in_float32_expressions_round_once():
   value = (1 << 62) + (1 << 38) + 1
 
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("out"), name="python_midpoint_block")
-  def fn(x):
+  @sc.function("python_midpoint_block")
+  def fn(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "out"]:
     return sc.cast(sc.cast(x, "float32") * 0 + value, "float64").with_lowering("block")
 
   assert fn(np.array(1.0)) == np.asarray(value).astype(np.float32).item()
@@ -68,12 +69,12 @@ def test_python_integer_literals_in_float32_expressions_round_once():
 def test_scalarizing_a_call_keeps_int64_to_float32_rounding(mode):
   value = (1 << 62) + (1 << 38) + 1
 
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("zero"), name="midpoint_zero")
-  def hidden_zero(x):
+  @sc.function("midpoint_zero")
+  def hidden_zero(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "zero"]:
     return (x * 0).scalar()
 
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("out"), name=f"midpoint_{mode}")
-  def fn(x):
+  @sc.function(f"midpoint_{mode}")
+  def fn(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "out"]:
     integer = sc.cast(hidden_zero(x), "int64") + sc.const(np.array(value, dtype=np.int64))
     return sc.cast(sc.cast(integer, "float32"), "float64").with_lowering(mode)
 
@@ -147,8 +148,8 @@ def test_every_elementwise_op_has_a_float32_twin(tmp_path, mode):
   other = values[::-1].copy()
   ops = list(ELEMENTWISE)
 
-  @sc.function(sc.arg("x", 17), sc.arg("y", 17), outputs=sc.arg("out"), name="float32_ops")
-  def fn(x, y):
+  @sc.function("float32_ops")
+  def fn(x: Annotated[sc.VectorXd, 17], y: Annotated[sc.VectorXd, 17]) -> Annotated[sc.AnyTensor, "out"]:
     a, b = (sc.const(values), sc.const(other)) if mode == "folded" else (sc.cast(x, "float32"), sc.cast(y, "float32"))
     return sc.stack([sc.cast(_elementwise(op, a, b), "float64") for op in ops]).with_lowering("scalar" if mode == "scalar" else "block")
 
@@ -184,8 +185,8 @@ def test_program_math_folding_matches_numpy_float32(op):
   ids=["scalar", "nonuniform_table"],
 )
 def test_adjacent_int64_constants_compare_exactly_through_float64_entry(value, mode):
-  @sc.function(sc.arg("x", np.shape(value)), outputs=sc.arg("out"))
-  def fn(x):
+  @sc.function
+  def fn(x: Annotated[sc.Expr[np.ndarray], np.shape(value)]) -> Annotated[sc.AnyTensor, "out"]:
     return (np.int64(2**53) < x.cast(sc.dtypes.int64) + value).cast(sc.dtypes.float64).with_lowering(mode)
 
   data = np.zeros(np.shape(value))
@@ -212,8 +213,8 @@ def test_integer_abs_is_available_through_the_expression_api(mode):
   values = np.array([-4, -2, 0, 2, 4])
   base = (1 << 53) + 1
 
-  @sc.function(sc.arg("x", 5), outputs=sc.arg("out"), name=f"integer_abs_int64_{mode}")
-  def fn(x):
+  @sc.function(f"integer_abs_int64_{mode}")
+  def fn(x: sc.Vector5d) -> Annotated[sc.AnyTensor, "out"]:
     i = sc.const(values.astype("int64")) if mode == "folded" else sc.cast(x, "int64")
     large = sc.where(i < 0, i - base, i + base)
     return sc.cast(large.abs() - base, "float64").with_lowering("scalar" if mode == "scalar" else "block")
@@ -227,12 +228,13 @@ def test_sparse_plans_use_zeros_of_the_value_dtype(dtype, mode):
   diagonal = sc.SparsityPattern((2, 2), (0, 1), (0, 1))
   off_diagonal = sc.SparsityPattern((2, 2), (0, 1), (1, 0))
 
-  @sc.function(sc.arg("x", 2), outputs=sc.group(sc.arg("union"), sc.arg("scattered")), name=f"typed_sparse_{dtype}_{mode}")
-  def fn(x):
+  @sc.function(f"typed_sparse_{dtype}_{mode}")
+  def fn(x: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "union"], Annotated[sc.AnyTensor, "scattered"]]:
     a = sc.pack(sc.cast(x, dtype), diagonal)
     b = sc.pack(sc.const(np.array([3, 4], dtype=dtype)), off_diagonal)
     scattered = _scatter_zero(a, [0, 1, 1, 3], (2, 2))
-    return tuple(sc.cast(value.to_dense(), "float64").with_lowering(mode) for value in (a + b, scattered))
+    union, result = (sc.cast(value.to_dense(), "float64").with_lowering(mode) for value in (a + b, scattered))
+    return sc.tup(union, result)
 
   lower_function(fn)
   union, scattered = fn(np.array([2.0, 5.0]))
@@ -244,8 +246,8 @@ def test_sparse_plans_use_zeros_of_the_value_dtype(dtype, mode):
 def test_sparse_float32_products_keep_ordered_typed_accumulators(mode):
   pattern = sc.SparsityPattern((2, 3), (0, 0, 0, 1), (0, 1, 2, 1))
 
-  @sc.function(sc.arg("x", 4), outputs=sc.arg("out"), name=f"sparse_float32_product_{mode}")
-  def fn(x):
+  @sc.function(f"sparse_float32_product_{mode}")
+  def fn(x: sc.Vector4d) -> Annotated[sc.AnyTensor, "out"]:
     matrix = sc.pack(sc.cast(x, "float32"), pattern)
     product = matrix @ sc.const(np.ones(3, dtype=np.float32))
     return sc.cast(product.to_dense(), "float64").with_lowering(mode)
@@ -305,14 +307,19 @@ def test_float32_literals_use_nine_digits_and_an_f_suffix():
 def test_float32_structural_operations_match_numpy(mode):
   values = np.arange(12, dtype=np.float32).reshape(3, 4) / np.float32(8)
 
-  @sc.function(
-    sc.arg("x", (3, 4)), outputs=sc.group(sc.arg("product"), sc.arg("moved"), sc.arg("scattered"), sc.arg("total")), name=f"float32_structural_{mode}"
-  )
-  def fn(x):
+  @sc.function(f"float32_structural_{mode}")
+  def fn(
+    x: Annotated[sc.MatrixXd, (3, 4)],
+  ) -> sc.Tup[
+    Annotated[sc.AnyTensor, "product"], Annotated[sc.AnyTensor, "moved"], Annotated[sc.AnyTensor, "scattered"], Annotated[sc.AnyTensor, "total"]
+  ]:
     a = sc.const(values) if mode == "folded" else sc.cast(x, "float32")
     moved = sc.concat([a.T.reshape(12)[::2], a.gather([0, 3, 7, 11])])
     scattered = _scatter_zero(a.ravel(), np.repeat(np.arange(6), 2), (6,))
-    return tuple(sc.cast(v, "float64").with_lowering("scalar" if mode == "scalar" else "block") for v in (a @ a.T, moved, scattered, a.sum()))
+    product, moved_out, scattered_out, total = (
+      sc.cast(v, "float64").with_lowering("scalar" if mode == "scalar" else "block") for v in (a @ a.T, moved, scattered, a.sum())
+    )
+    return sc.tup(product, moved_out, scattered_out, total)
 
   expected = [
     values @ values.T,
@@ -329,12 +336,12 @@ def test_scatter_and_sum_constants_preserve_each_dtype(mode):
   ints = np.array([2**53 + 1, 0], dtype=np.int64)
   values = np.array([16777216, 1, -16777216], dtype=np.float32)
 
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("scatter"), sc.arg("exact")), name=f"typed_scatter_{mode}")
-  def fn(x):
+  @sc.function(f"typed_scatter_{mode}")
+  def fn(x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "scatter"], Annotated[sc.AnyTensor, "exact"]]:
     a = sc.const(values) if mode == "folded" else sc.cast(x, "float32")
     scattered = _scatter_zero(a, [0, 0, 0], (1,))
     exact = sc.equal(sc.const(ints).sum(), np.int64(2**53 + 1))
-    return sc.cast(scattered, "float64").with_lowering("scalar" if mode == "scalar" else "block"), sc.cast(exact, "float64")
+    return sc.tup(sc.cast(scattered, "float64").with_lowering("scalar" if mode == "scalar" else "block"), sc.cast(exact, "float64"))
 
   scattered, exact = fn(values.astype(float))
   expected = np.zeros(1, dtype=np.float32)
@@ -356,13 +363,13 @@ def test_extreme_int64_table_literals_compile_exactly(tmp_path):
 
 @pytest.mark.parametrize("mode", ["block", "scalar"])
 def test_float32_calls_and_maps_keep_rounding(mode):
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name=f"float32_body_{mode}")
-  def body(x):
+  @sc.function(f"float32_body_{mode}")
+  def body(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     a = sc.cast(x, "float32")
     return sc.cast((a + 1) - a, "float64").with_lowering(mode)
 
-  @sc.function(sc.arg("x", (5, 3)), outputs=sc.arg("y"), name=f"float32_map_{mode}")
-  def fn(x):
+  @sc.function(f"float32_map_{mode}")
+  def fn(x: Annotated[sc.MatrixXd, (5, 3)]) -> Annotated[sc.AnyTensor, "y"]:
     return sc.vmap(body, 5)(x).with_lowering(mode)
 
   values = np.tile([16777216.0, 16777218.0, -16777216.0], (5, 1))
@@ -388,8 +395,8 @@ def test_float32_special_value_grid_matches_numpy(mode):
   """Adapt devrush's test_float32_ops_round_like_numpy_float32 to internal float32 values."""
   ops = [sc.ExprOp.MINIMUM, sc.ExprOp.MAXIMUM, sc.ExprOp.SELECT, sc.ExprOp.LE, sc.ExprOp.EQ, sc.ExprOp.ISFINITE, sc.ExprOp.ATAN2]
 
-  @sc.function(sc.arg("x", F32_X.size), sc.arg("y", F32_X.size), outputs=sc.arg("out"), name=f"float32_special_{mode}")
-  def fn(x, y):
+  @sc.function(f"float32_special_{mode}")
+  def fn(x: Annotated[sc.VectorXd, F32_X.size], y: Annotated[sc.VectorXd, F32_X.size, "y"]) -> Annotated[sc.AnyTensor, "out"]:
     a, b = sc.cast(x, "float32"), sc.cast(y, "float32")
     return sc.stack([sc.cast(_elementwise(op, a, b), "float64") for op in ops]).with_lowering(mode)
 
@@ -403,8 +410,8 @@ def test_float32_special_libm_results_stay_float32(mode):
   """Adapt devrush's float32 libm test, including the arithmetic around each libm result."""
   ops = [op for op, row in ELEMENTWISE.items() if OP_INFO[op].arity == 1 and row.c.isidentifier()]
 
-  @sc.function(sc.arg("x", F32_X.size), sc.arg("y", F32_X.size), outputs=sc.arg("out"), name=f"float32_special_libm_{mode}")
-  def fn(x, y):
+  @sc.function(f"float32_special_libm_{mode}")
+  def fn(x: Annotated[sc.VectorXd, F32_X.size], y: Annotated[sc.VectorXd, F32_X.size, "y"]) -> Annotated[sc.AnyTensor, "out"]:
     a, b = sc.cast(x, "float32"), sc.cast(y, "float32")
     outputs = [_elementwise(op, a, b) for op in ops] + [a**b, a.floor() * 0.1 + a.abs().sqrt()]
     return sc.stack([sc.cast(value, "float64") for value in outputs]).with_lowering(mode)
@@ -435,8 +442,7 @@ def test_axis_reductions_keep_the_value_dtype(dtype, kind, mode, form):
   else:
     expected = [np.max(source, axis=axis, keepdims=True) for axis in axes]
 
-  @sc.function(sc.arg("x", mask.shape), outputs=sc.group(*(sc.arg(f"out{i}") for i in range(len(axes)))))
-  def fn(x):
+  def fn_body(x):
     value = sc.const(data) if mode == "folded" else sc.const(data) + sc.cast(x, dtype)
     if form == "supported":
       value = value * sc.const(mask)
@@ -455,6 +461,13 @@ def test_axis_reductions_keep_the_value_dtype(dtype, kind, mode, form):
       result.append(sc.cast(reduced, "float64").with_lowering("scalar" if mode == "scalar" else "block"))
     return tuple(result)
 
+  fn = sc.Function.build(
+    fn_body,
+    (Annotated[sc.Expr[np.ndarray], mask.shape, "x"],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"out{i}"] for i in range(len(axes)))),
+    name="fn",
+  )
+
   for actual, ref in zip(fn(np.zeros(mask.shape)), expected, strict=True):
     if dtype == "float32":
       np.testing.assert_array_max_ulp(np.asarray(actual, dtype=dtype), ref, maxulp=4)
@@ -465,10 +478,11 @@ def test_axis_reductions_keep_the_value_dtype(dtype, kind, mode, form):
 @pytest.mark.parametrize("dtype", ["float32", "int64"])
 @pytest.mark.parametrize("mode", ["block", "scalar", "folded"])
 def test_empty_axis_sums_keep_typed_zero(dtype, mode):
-  @sc.function(sc.arg("x", (3, 0)), outputs=sc.group(sc.arg("rows"), sc.arg("total")))
-  def fn(x):
+  @sc.function
+  def fn(x: Annotated[sc.MatrixXd, (3, 0)]) -> sc.Tup[Annotated[sc.AnyTensor, "rows"], Annotated[sc.AnyTensor, "total"]]:
     value = sc.const(np.empty((3, 0), dtype=dtype)) if mode == "folded" else sc.cast(x, dtype)
-    return tuple(sc.cast(value.sum(axis), "float64").with_lowering("scalar" if mode == "scalar" else "block") for axis in (1, None))
+    rows, total = (sc.cast(value.sum(axis), "float64").with_lowering("scalar" if mode == "scalar" else "block") for axis in (1, None))
+    return sc.tup(rows, total)
 
   rows, total = fn(np.empty((3, 0)))
   np.testing.assert_array_equal(rows, np.zeros(3))

@@ -98,7 +98,7 @@ def render_cpp_header(fun: ConcreteFunction, backends: tuple[str, ...], layout: 
   namespace, since a namespace and a function cannot share the global name. C linkage keeps the
   symbol unmangled, so ``f::f`` is the same entry a C caller reaches as ``f``."""
   symbol = c_ident(fun.name)
-  column_major = any(isinstance(layout, DenseLayout) for layout in (*fun.input_tree.layouts, *fun.output_tree.layouts))
+  column_major = any(isinstance(layout, DenseLayout) for layout in (*fun.input_spec.layouts, *fun.output_spec.layouts))
   if column_major and symbol == "ColumnMajorBuffer":
     raise ValueError("exported C++ identifier 'ColumnMajorBuffer' clashes with the buffer template; give the function a distinct name")
   inputs, outputs = buffer_idents(fun)
@@ -145,12 +145,12 @@ def render_cpp_header(fun: ConcreteFunction, backends: tuple[str, ...], layout: 
     "",
     *(
       ["// Sparse aliases use storage shapes; leaf metadata gives their mathematical shapes."]
-      if any(isinstance(layout, SparseLayout) for layout in (*fun.input_tree.layouts, *fun.output_tree.layouts))
+      if any(isinstance(layout, SparseLayout) for layout in (*fun.input_spec.layouts, *fun.output_spec.layouts))
       else []
     ),
-    *(_buffer_alias(i, e.type.dtype, e.type.storage_shape, layout) for i, e, layout in zip(inputs, fun.inputs, fun.input_tree.layouts, strict=True)),
+    *(_buffer_alias(i, e.type.dtype, e.type.storage_shape, layout) for i, e, layout in zip(inputs, fun.inputs, fun.input_spec.layouts, strict=True)),
     *(
-      _buffer_alias(o, e.type.dtype, e.type.storage_shape, layout) for o, e, layout in zip(outputs, fun.outputs, fun.output_tree.layouts, strict=True)
+      _buffer_alias(o, e.type.dtype, e.type.storage_shape, layout) for o, e, layout in zip(outputs, fun.outputs, fun.output_spec.layouts, strict=True)
     ),
     f"using workspace_t = ::{symbol}_workspace_t;",
     f"constexpr int sz_arg = {symbol}_SZ_ARG;",
@@ -191,7 +191,7 @@ def render_cpp_header(fun: ConcreteFunction, backends: tuple[str, ...], layout: 
   )
   names.occupied.update(header_macros_of(fun, casadi=casadi))
   for ident, type_, leaf_layout in zip(
-    (*inputs, *outputs), (*fun.input_tree.types, *fun.output_tree.types), (*fun.input_tree.layouts, *fun.output_tree.layouts), strict=True
+    (*inputs, *outputs), (*fun.input_spec.types, *fun.output_spec.types), (*fun.input_spec.layouts, *fun.output_spec.layouts), strict=True
   ):
     if not isinstance(leaf_layout, SparseLayout):
       continue

@@ -1,5 +1,6 @@
 """Frequency-policy gates and aggregation of independent timing processes."""
 
+from typing import Annotated
 import csv
 from pathlib import Path
 
@@ -34,8 +35,8 @@ def test_sweep_render_uses_the_selected_math_policy(tmp_path: Path, monkeypatch:
   import scaly as sc
   from benchmarks.harness.sweep import _render_scaly
 
-  @sc.function(sc.arg("x", 4), outputs=sc.arg("y", 4), name="math_policy")
-  def kernel(x: sc.Expr) -> sc.Expr:
+  @sc.function("math_policy")
+  def kernel(x: sc.Vector4d) -> Annotated[sc.Vector4d, "y"]:
     return x.sin()
 
   for policy in ("glibc", "none"):

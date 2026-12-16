@@ -27,6 +27,7 @@ iterations and cost. Generated sources and the solver build are kept under
 ``examples/generated/acados_race_car/``.
 """
 
+from scaly.function.spec import flat_parameters
 from collections.abc import Callable
 from pathlib import Path
 
@@ -84,9 +85,9 @@ def scaly_cost(x: sc.Expr, u: sc.Expr, p: sc.Expr, stage: str) -> sc.Expr:
 def _export(path: Path, inputs: tuple[sc.Expr, ...], outputs: dict[str, sc.Expr], replacements: dict[sc.Expr, sc.Expr]) -> None:
   fun = ConcreteFunction.build(
     path.stem,
-    sc.group(*(sc.arg(str(expr.name), expr.type) for expr in inputs)),
+    flat_parameters(tuple(str(expr.name) for expr in inputs), tuple(expr.type for expr in inputs)),
     inputs,
-    sc.group(*(sc.arg(name, value.type) for name, value in outputs.items())),
+    flat_parameters(tuple(outputs), tuple(value.type for value in outputs.values())),
     [substitute(value, replacements) for value in outputs.values()],
   )
   assert path.is_file(), f"acados did not generate {path}"

@@ -61,7 +61,8 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.function": 3,
   "scaly.function.model": 3,
   "scaly.function.concrete": 3,
-  "scaly.function.tree": 3,
+  "scaly.function.spec": 3,
+  "scaly.function.annotated": 3,
   "scaly.function.digest": 3,
   "scaly.function.extern": 3,
   "scaly.ad": 4,
@@ -276,7 +277,7 @@ FLAT_SEAM_USERS = {"scaly.function.concrete"}
 
 
 def test_flat_call_seams_stay_inside_their_sanctioned_modules() -> None:
-  """Everything else addresses a Function by its declared tree, which is what users write."""
+  """Callers outside the compiler use the declared signature."""
   leaked = sorted(
     f"{name}:{i}"
     for name, path in _modules().items()

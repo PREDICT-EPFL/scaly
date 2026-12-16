@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -18,8 +19,8 @@ _HAVE_CC = find_c_compiler() is not None
 
 
 def test_runtime_scatter_zero_base_emits_memset() -> None:
-  @sc.function(sc.arg("indices", 3), sc.arg("updates", 3), outputs=sc.arg("out"))
-  def indexed(indices, updates):
+  @sc.function
+  def indexed(indices: sc.Vector3d, updates: sc.Vector3d) -> Annotated[sc.AnyTensor, "out"]:
     return sc.scatter(sc.const(np.zeros(8)), indices.cast(sc.dtypes.int64), updates, mode="fill")
 
   source = render_c_source(indexed)
@@ -66,7 +67,9 @@ def test_static_scatters_too_large_to_tabulate_push_their_sources(monkeypatch, i
   np.testing.assert_array_equal(got[1], replaced.reshape(3, 4))
 
   pattern = CanonicalPattern((1, 3), (0, 0, 0), (0, 1, 2))
-  spread = sc.function(sc.arg("x", sc.TensorType((1, 3), pattern=pattern)), name="push_sparse")(lambda x: _scatter_zero(x, [0, 4, 8], (3, 1, 3)))
+  spread = sc.Function.build(
+    lambda x: _scatter_zero(x, [0, 4, 8], (3, 1, 3)), (Annotated[sc.AnyTensor, sc.TensorType((1, 3), pattern=pattern), "x"],), name="push_sparse"
+  )
   np.testing.assert_array_equal(sparse.coo_array(spread(sparse.csc_array([[1.5, -2.0, 3.0]]))).toarray(), np.diag([1.5, -2.0, 3.0]).reshape(3, 1, 3))
 
 
@@ -90,8 +93,8 @@ def test_matmul_lowering_matches_numpy_exactly(name, isolated_cache) -> None:
   """Integer-valued inputs keep every product and partial sum exact, so the check is exact in any summation order."""
   sa, sb, product = _MATMUL_CASES[name]
 
-  @sc.function(sc.group(sc.arg("a", sa), sc.arg("b", sb)), outputs=sc.arg("y"), name=f"mm_{name}")
-  def fn(inputs):
+  @sc.function(f"mm_{name}")
+  def fn(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], sa, "a"], Annotated[sc.Expr[np.ndarray], sb, "b"]]) -> Annotated[sc.AnyTensor, "y"]:
     a, b = inputs
     return sc.simplify(product(a, b))
 
@@ -109,13 +112,15 @@ def test_transpose_fold_is_bit_identical_to_the_transposed_product(isolated_cach
   av, vv, wv = rng.standard_normal((32, 12)), rng.standard_normal(32), rng.standard_normal(12)
   for tag, shape, xv, product in (("v", 32, vv, lambda m, x: m.T @ x), ("w", 12, wv, lambda m, x: x @ m.T)):
 
-    @sc.function(sc.group(sc.arg("a", (32, 12)), sc.arg(tag, shape)), outputs=sc.arg("y"), name=f"mm_transposed_{tag}")
-    def transposed(inputs):
+    @sc.function(f"mm_transposed_{tag}")
+    def transposed(
+      inputs: sc.Tup[Annotated[sc.MatrixXd, (32, 12), "a"], Annotated[sc.Expr[np.ndarray], shape, tag]],
+    ) -> Annotated[sc.AnyTensor, "y"]:
       a, x = inputs
       return product(a, x)
 
-    @sc.function(sc.group(sc.arg("a", (32, 12)), sc.arg(tag, shape)), outputs=sc.arg("y"), name=f"mm_folded_{tag}")
-    def folded(inputs):
+    @sc.function(f"mm_folded_{tag}")
+    def folded(inputs: sc.Tup[Annotated[sc.MatrixXd, (32, 12), "a"], Annotated[sc.Expr[np.ndarray], shape, tag]]) -> Annotated[sc.AnyTensor, "y"]:
       a, x = inputs
       return sc.simplify(product(a, x))
 
@@ -130,9 +135,9 @@ def test_empty_reduction_and_output_leave_adjacent_memory_untouched() -> None:
 
   from scaly.codegen.jit import get_compiled
 
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("cost"), sc.arg("empty")))
-  def fn(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return x[:2].sum() + 1000.0 * x[2:2].sum(), sc.const(np.zeros(0))
+  @sc.function
+  def fn(x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "cost"], Annotated[sc.AnyTensor, "empty"]]:
+    return sc.tup(x[:2].sum() + 1000.0 * x[2:2].sum(), sc.const(np.zeros(0)))
 
   compiled = get_compiled(fn)
   values = np.array([2.0, 3.0, 17.0])
@@ -162,8 +167,8 @@ def test_lowering_normalizes_a_private_function_and_preserves_metadata() -> None
   assert name == "normalized"
   assert normalized is not fn
   assert normalized.inputs == fn.inputs
-  assert normalized.input_tree is fn.input_tree
-  assert normalized.output_tree is fn.output_tree
+  assert normalized.input_spec is fn.input_spec
+  assert normalized.output_spec is fn.output_spec
   assert normalized.output_coloring_widths == (2,)
   assert normalized.outputs[0].op == sc.ExprOp.MATMUL
   assert normalized._effective_lowering == "block"
@@ -171,11 +176,12 @@ def test_lowering_normalizes_a_private_function_and_preserves_metadata() -> None
 
 @pytest.mark.parametrize("identity", ["none", "compile", "simplify"])
 def test_normalization_preserves_shared_work_across_hinted_outputs(identity: str) -> None:
-  @sc.function(sc.arg("x", 64), outputs=sc.group(sc.arg("cos", 64), sc.arg("sin", 64)), name=f"shared_outputs_{identity}")
-  def fn(x):
+  @sc.function(f"shared_outputs_{identity}")
+  def fn(x: Annotated[sc.VectorXd, 64]) -> sc.Tup[Annotated[sc.VectorXd, 64, "cos"], Annotated[sc.VectorXd, 64, "sin"]]:
     a = x.sin()
     outputs = [a.cos().block(), a] if identity == "none" else [a.cos(), (a * 1.0).block()]
-    return tuple(sc.simplify(output) for output in outputs) if identity == "simplify" else tuple(outputs)
+    first, second = outputs
+    return sc.tup(sc.simplify(first), sc.simplify(second)) if identity == "simplify" else sc.tup(first, second)
 
   assert render_c_source(fn, vector_width=1).count("sin(") == 1
   values = np.linspace(-2.0, 2.0, 64)
@@ -201,8 +207,8 @@ def test_normalization_keeps_constant_and_conflicting_function_hints() -> None:
 
 @pytest.mark.skipif(not _HAVE_CC, reason="no C compiler available for JIT numeric check")
 def test_automatic_transpose_normalization_preserves_cancellation_order_and_empty_reduction() -> None:
-  @sc.function(sc.group(sc.arg("matrix", (3, 2)), sc.arg("vector", 3)), outputs=sc.arg("y"), name="normalized_cancel")
-  def product(inputs):
+  @sc.function("normalized_cancel")
+  def product(inputs: sc.Tup[Annotated[sc.MatrixXd, (3, 2), "matrix"], Annotated[sc.Vector3d, "vector"]]) -> Annotated[sc.AnyTensor, "y"]:
     matrix, vector = inputs
     return matrix.T @ vector
 
@@ -211,8 +217,8 @@ def test_automatic_transpose_normalization_preserves_cancellation_order_and_empt
   # summed row by row, (1e16 + 1) - 1e16 rounds to 0; NumPy's BLAS product may sum in another order
   np.testing.assert_array_equal(product((matrix_value, vector_value)), np.zeros(2))
 
-  @sc.function(sc.group(sc.arg("matrix", (2, 0)), sc.arg("vector", 0)), outputs=sc.arg("y"), name="normalized_empty_product")
-  def empty(inputs):
+  @sc.function("normalized_empty_product")
+  def empty(inputs: sc.Tup[Annotated[sc.MatrixXd, (2, 0), "matrix"], Annotated[sc.VectorXd, 0, "vector"]]) -> Annotated[sc.AnyTensor, "y"]:
     matrix, vector = inputs
     return matrix @ vector
 
@@ -229,8 +235,8 @@ def test_matrix_contractions_keep_reference_order(shape, monkeypatch):
 
   m, k, n = shape
 
-  @sc.function(sc.group(sc.arg("a", (m, k)), sc.arg("b", (k, n))), outputs=sc.arg("out"), name="private_product")
-  def product(inputs):
+  @sc.function("private_product")
+  def product(inputs: sc.Tup[Annotated[sc.MatrixXd, (m, k), "a"], Annotated[sc.MatrixXd, (k, n), "b"]]) -> Annotated[sc.AnyTensor, "out"]:
     a, b = inputs
     return a @ b
 
@@ -249,8 +255,10 @@ def test_matrix_contractions_keep_reference_order(shape, monkeypatch):
 def test_concat_seed_mass_component_axes_match_numpy_after_index_folding():
   from scaly.ir.program import walk_program
 
-  @sc.function(sc.group(sc.arg("a", (5, 31, 3)), sc.arg("b", (5, 1, 3))), outputs=sc.arg("out", (5, 99)), name="concat_coordinates")
-  def joined(inputs):
+  @sc.function("concat_coordinates")
+  def joined(
+    inputs: sc.Tup[Annotated[sc.DenseTensor, sc.TensorType((5, 31, 3)), "a"], Annotated[sc.DenseTensor, sc.TensorType((5, 1, 3)), "b"]],
+  ) -> Annotated[sc.MatrixXd, (5, 99), "out"]:
     a, b = inputs
     return sc.concat([b.reshape((5, 3)), (a.sin() * b).reshape((5, 93)), (b * b).reshape((5, 3))], axis=1)
 

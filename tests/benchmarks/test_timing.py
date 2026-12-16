@@ -1,5 +1,6 @@
 """Deployment modes use measured build and solve costs without inventing samples."""
 
+from typing import Annotated
 from pathlib import Path
 import sys
 from typing import TYPE_CHECKING, assert_type
@@ -151,14 +152,14 @@ def test_prepared_solver_never_compiles_during_first_solve(tmp_path: Path, monke
 
   monkeypatch.setenv("SCALY_CACHE_DIR", str(tmp_path))
 
-  @sc.problem(vars=sc.arg("x", 1), params=sc.arg("target", 1))
-  def problem(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def problem(x: sc.Vector1d, target: sc.Vector1d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=((x - target) ** 2).sum())
 
   solver = sc.solver(problem, "ipopt", name="mode_warmup", options={"print_level": 0, "sb": "yes"})
 
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y", 1), name="mode_diagnostic")
-  def diagnostic(x: sc.Expr) -> sc.Expr:
+  @sc.function("mode_diagnostic")
+  def diagnostic(x: sc.Vector1d) -> Annotated[sc.Vector1d, "y"]:
     return x.sin()
 
   register_base(solver.function, diagnostic)

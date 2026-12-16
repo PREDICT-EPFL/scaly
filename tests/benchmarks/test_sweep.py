@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 from types import SimpleNamespace
 from pathlib import Path
 import shutil
@@ -223,17 +224,17 @@ def test_benchmark_compiler_commands_preserve_packaged_zig_and_spaces(tmp_path: 
 def test_dispatch_metrics_include_stack_scratch_and_exclude_index_arithmetic() -> None:
   matrix = sc.Expr.const(np.arange(8.0).reshape(4, 2))
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="metric_workspace_inner")
-  def inner(x: sc.Expr) -> sc.Expr:
+  @sc.function("metric_workspace_inner")
+  def inner(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     hidden = matrix @ x
     return (hidden * hidden).sum().reshape((1,)).block()
 
-  @sc.function(sc.arg("y", 2), outputs=sc.arg("z"), name="metric_workspace_outer")
-  def outer(y: sc.Expr) -> sc.Expr:
+  @sc.function("metric_workspace_outer")
+  def outer(y: sc.Vector2d) -> Annotated[sc.AnyTensor, "z"]:
     return inner(y) + 1
 
-  @sc.function(sc.arg("z", 8), outputs=sc.arg("y"), name="metric_workspace_vmap")
-  def mapped(z: sc.Expr) -> sc.Expr:
+  @sc.function("metric_workspace_vmap")
+  def mapped(z: Annotated[sc.VectorXd, 8]) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(outer, 4, [(z, 0, 2)])
 
   # The inner callee keeps its values in scalars, so the call-output slot is the only scratch. The 25
@@ -243,13 +244,13 @@ def test_dispatch_metrics_include_stack_scratch_and_exclude_index_arithmetic() -
 
 @pytest.mark.parametrize("stages", [1, 5])
 def test_dispatch_metrics_follow_hoisted_callees_and_exclude_the_prologue(stages: int) -> None:
-  @sc.function(sc.group(sc.arg("x", 3), sc.arg("w", 9)), outputs=sc.arg("y"), name="metric_hoist_stage")
-  def stage(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("metric_hoist_stage")
+  def stage(inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.VectorXd, 9, "w"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, w = inputs
     return (w.reshape((3, 3)).exp() @ x).sin().block()
 
-  @sc.function(sc.group(sc.arg("z", 3 * stages), sc.arg("weights", 9)), outputs=sc.arg("y"), name="metric_hoist_map")
-  def mapped(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("metric_hoist_map")
+  def mapped(inputs: sc.Tup[Annotated[sc.VectorXd, 3 * stages, "z"], Annotated[sc.VectorXd, 9, "weights"]]) -> Annotated[sc.AnyTensor, "y"]:
     z, weights = inputs
     return _mapped_call(stage, stages, [(z, 0, 3), (weights, 0, 0)])
 
@@ -272,12 +273,12 @@ def _retained_dispatch(mapped: sc.Function, stage: ProgramNode, width: int, *ind
 
 
 def test_dispatch_metrics_allow_scheduled_indices_before_a_mapped_call() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"), name="metric_scheduled_stage")
-  def stage(x: sc.Expr) -> sc.Expr:
+  @sc.function("metric_scheduled_stage")
+  def stage(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return (2.0 * x + x.sin()).block()
 
-  @sc.function(sc.arg("z", 8), outputs=sc.arg("y"), name="metric_scheduled_map")
-  def mapped(z: sc.Expr) -> sc.Expr:
+  @sc.function("metric_scheduled_map")
+  def mapped(z: Annotated[sc.VectorXd, 8]) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(stage, 4, [(z, 0, 2)])
 
   proc = lower_function(stage).args[-1]
@@ -287,16 +288,16 @@ def test_dispatch_metrics_allow_scheduled_indices_before_a_mapped_call() -> None
 
 
 def test_dispatch_metrics_include_spilled_nested_call_output() -> None:
-  @sc.function(sc.arg("x", 1024), outputs=sc.arg("y"), name="metric_spill_inner")
-  def inner(x: sc.Expr) -> sc.Expr:
+  @sc.function("metric_spill_inner")
+  def inner(x: Annotated[sc.VectorXd, 1024]) -> Annotated[sc.AnyTensor, "y"]:
     return (x * x).block()
 
-  @sc.function(sc.arg("y", 1024), outputs=sc.arg("z"), name="metric_spill_outer")
-  def outer(y: sc.Expr) -> sc.Expr:
+  @sc.function("metric_spill_outer")
+  def outer(y: Annotated[sc.VectorXd, 1024]) -> Annotated[sc.AnyTensor, "z"]:
     return inner(y) + 1
 
-  @sc.function(sc.arg("z", 2048), outputs=sc.arg("y"), name="metric_spill_vmap")
-  def mapped(z: sc.Expr) -> sc.Expr:
+  @sc.function("metric_spill_vmap")
+  def mapped(z: Annotated[sc.VectorXd, 2048]) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(outer, 2, [(z, 0, 1024)])
 
   module = render_c_module(mapped, frame_budget=0)
@@ -305,25 +306,25 @@ def test_dispatch_metrics_include_spilled_nested_call_output() -> None:
 
 
 def test_dispatch_metrics_count_shared_scalar_arithmetic_once() -> None:
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="metric_shared_stage")
-  def stage(x: sc.Expr) -> sc.Expr:
+  @sc.function("metric_shared_stage")
+  def stage(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     shared = x[0].sin()
     return sc.stack([shared * shared, shared + 1])
 
-  @sc.function(sc.arg("z", 4), outputs=sc.arg("y"), name="metric_shared_vmap")
-  def mapped(z: sc.Expr) -> sc.Expr:
+  @sc.function("metric_shared_vmap")
+  def mapped(z: sc.Vector4d) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(stage, 4, [(z, 0, 1)])
 
   assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped).program) == (4, 0, 3)
 
 
 def test_store_pairs_preserve_dispatch_arithmetic() -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="metric_pair_stage")
-  def stage(x: sc.Expr) -> sc.Expr:
+  @sc.function("metric_pair_stage")
+  def stage(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return (x * x).scalar()
 
-  @sc.function(sc.arg("z", 12), outputs=sc.arg("y"), name="metric_pair_map")
-  def mapped(z: sc.Expr) -> sc.Expr:
+  @sc.function("metric_pair_map")
+  def mapped(z: Annotated[sc.VectorXd, 12]) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(stage, 4, [(z, 0, 3)])
 
   stages = {}
@@ -337,43 +338,43 @@ def test_store_pairs_preserve_dispatch_arithmetic() -> None:
 
 
 def test_dispatch_metrics_handle_unit_and_mixed_trip_counts() -> None:
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="metric_scalar_stage")
-  def stage(x: sc.Expr) -> sc.Expr:
+  @sc.function("metric_scalar_stage")
+  def stage(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
-  @sc.function(sc.arg("z", 5), outputs=sc.arg("y"), name="metric_unit_vmap")
-  def unit(z: sc.Expr) -> sc.Expr:
+  @sc.function("metric_unit_vmap")
+  def unit(z: sc.Vector5d) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(stage, 1, [(z, 0, 1)])
 
-  @sc.function(sc.arg("z", 5), outputs=sc.arg("y"), name="metric_mixed_vmap")
-  def mixed(z: sc.Expr) -> sc.Expr:
+  @sc.function("metric_mixed_vmap")
+  def mixed(z: sc.Vector5d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.concat([_mapped_call(stage, 2, [(z, 0, 1)]), _mapped_call(stage, 3, [(z, 2, 1)])])
 
   assert _dispatch_metrics(unit.instantiate(), render_c_module(unit).program) == (1, 0, 1)
   assert _dispatch_metrics(mixed.instantiate(), render_c_module(mixed).program) == (3, 0, 1)
 
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="metric_heavy_stage")
-  def heavy(x: sc.Expr) -> sc.Expr:
+  @sc.function("metric_heavy_stage")
+  def heavy(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     return ((x * x + x) * x).sin()
 
-  @sc.function(sc.arg("z", 5), outputs=sc.arg("y"), name="metric_weighted_vmap")
-  def weighted(z: sc.Expr) -> sc.Expr:
+  @sc.function("metric_weighted_vmap")
+  def weighted(z: sc.Vector5d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.concat([_mapped_call(heavy, 2, [(z, 0, 1)]), _mapped_call(stage, 3, [(z, 2, 1)])])
 
   assert _dispatch_metrics(weighted.instantiate(), render_c_module(weighted).program) == (2, 0, 4)
 
 
 def test_unit_dispatch_excludes_an_unmapped_top_level_call() -> None:
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="metric_unit_stage")
-  def stage(x: sc.Expr) -> sc.Expr:
+  @sc.function("metric_unit_stage")
+  def stage(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     return (x * x).block()
 
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="metric_unmapped_stage")
-  def other(x: sc.Expr) -> sc.Expr:
+  @sc.function("metric_unmapped_stage")
+  def other(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     return ((x + 1) * (x + 2)).block()
 
-  @sc.function(sc.arg("z", 1), outputs=sc.arg("y"), name="metric_unit_with_call")
-  def root(z: sc.Expr) -> sc.Expr:
+  @sc.function("metric_unit_with_call")
+  def root(z: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(stage, 1, [(z, 0, 1)]) + other(z)
 
   assert _dispatch_metrics(root.instantiate(), render_c_module(root).program) == (1, 1, 1)
@@ -425,8 +426,8 @@ def test_a_generated_cell_fills_every_code_generation_column(tmp_path: Path) -> 
 
 
 def test_descriptor_kernel_exposes_carried_hessian_coloring_width() -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="sweep_width_fixture")
-  def primal(x: sc.Expr) -> sc.Expr:
+  @sc.function("sweep_width_fixture")
+  def primal(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return x[0] * x[0] + x[1] * x[2]
 
   hessian = sc.sparse_hessian(primal, "y", "x").instantiate()
@@ -442,13 +443,13 @@ def test_descriptor_kernel_exposes_carried_hessian_coloring_width() -> None:
 
 
 def test_module_info_records_constructed_local_coloring_width() -> None:
-  @sc.function(sc.group(sc.arg("a", 1), sc.arg("b", 1)), outputs=sc.arg("y"), name="module_info_piece")
-  def piece(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("module_info_piece")
+  def piece(inputs: sc.Tup[Annotated[sc.Vector1d, "a"], Annotated[sc.Vector1d, "b"]]) -> Annotated[sc.AnyTensor, "y"]:
     a, b = inputs
     return sc.stack([a, b])
 
-  @sc.function(sc.arg("z", 5), outputs=sc.arg("y"), name="module_info_mapped")
-  def mapped(z: sc.Expr) -> sc.Expr:
+  @sc.function("module_info_mapped")
+  def mapped(z: sc.Vector5d) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(piece, 4, [(z, 0, 1), (z, 1, 1)])
 
   built = mapped.factory("module_info_spjac", ["z"], [sc.factory.SpJac("y", "z")])
@@ -731,8 +732,10 @@ int nlp_jac_g(const double** arg, double** res, int*, double*, int) {
 
 
 def test_compiled_driver_runs_a_rendered_scaly_kernel_with_sanitized_inputs(tmp_path: Path) -> None:
-  @sc.function(sc.group(sc.arg("x", 1), sc.arg("lam:f", 1), sc.arg("lam:g", 1)), outputs=sc.arg("y"), name="rendered_driver_kernel")
-  def kernel(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("rendered_driver_kernel")
+  def kernel(
+    inputs: sc.Tup[Annotated[sc.Vector1d, "x"], Annotated[sc.Vector1d, "lam:f"], Annotated[sc.Vector1d, "lam:g"]],
+  ) -> Annotated[sc.AnyTensor, "y"]:
     x, lam_f, lam_g = inputs
     return x + lam_f + 2.0 * lam_g
 
@@ -814,13 +817,13 @@ int sparse_lower_fixture_abi(const void* const*, void* const* res, sparse_lower_
 
 
 def test_dispatch_workspace_counts_promoted_lane_scratch():
-  @sc.function(sc.arg("x", 12), outputs=sc.arg("y", (3, 3)), name="metric_lane_stage")
-  def stage(x: sc.Expr) -> sc.Expr:
+  @sc.function("metric_lane_stage")
+  def stage(x: Annotated[sc.VectorXd, 12]) -> Annotated[sc.Matrix33d, "y"]:
     matrix = x.reshape((3, 4))
     return (matrix @ matrix.T).sin().block()
 
-  @sc.function(sc.arg("z", 60), outputs=sc.arg("y", 45), name="metric_lane_map")
-  def mapped(z: sc.Expr) -> sc.Expr:
+  @sc.function("metric_lane_map")
+  def mapped(z: Annotated[sc.VectorXd, 60]) -> Annotated[sc.VectorXd, 45, "y"]:
     return sc.vmap(stage, 5)(z).ravel()
 
   assert _dispatch_metrics(mapped.instantiate(), render_c_module(mapped, vector_width=1).program) == (5, 0, 81)

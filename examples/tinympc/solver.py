@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Annotated, Any, NamedTuple
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -57,7 +57,9 @@ class _RiccatiCache:
   BPf: NDArray[np.float64]
 
 
-def _riccati_cache(A: NDArray[np.float64], B: NDArray[np.float64], Q: NDArray[np.float64], R: NDArray[np.float64], rho: float, f: NDArray[np.float64]) -> _RiccatiCache:
+def _riccati_cache(
+  A: NDArray[np.float64], B: NDArray[np.float64], Q: NDArray[np.float64], R: NDArray[np.float64], rho: float, f: NDArray[np.float64]
+) -> _RiccatiCache:
   """Infinite-horizon Riccati recursion matching TinyMPC's ``tiny_precompute_and_set_cache``."""
   nx, nu = B.shape
   Q1 = np.diag(Q + rho)
@@ -182,12 +184,14 @@ def build_solver(
       types["umax"] = sc.TensorType(u_shape, F64)
   inputs = tuple(types)
 
-  state_arg = sc.group(*(sc.arg(field, sc.TensorType(state_shapes[field], F64)) for field in STATE_FIELDS))
-  state_out = sc.group(*(sc.arg(f"next_{field}", sc.TensorType(state_shapes[field], F64)) for field in STATE_FIELDS))
-  params_arg = sc.group(*(sc.arg(key, types[key]) for key in inputs))
-  solution_arg = sc.group(sc.arg("x", sc.TensorType(x_shape, F64)), sc.arg("u", sc.TensorType(u_shape, F64)))
-  solution_out = sc.group(sc.arg("result_x", sc.TensorType(x_shape, F64)), sc.arg("result_u", sc.TensorType(u_shape, F64)))
-  info_out = sc.group(sc.arg("info_iter", sc.TensorType((), I32)))
+  state_arg = sc.Tup.of(*(Annotated[sc.DenseTensor, sc.TensorType(state_shapes[field], F64), field] for field in STATE_FIELDS))
+  state_out = sc.Tup.of(*(Annotated[sc.DenseTensor, sc.TensorType(state_shapes[field], F64), f"next_{field}"] for field in STATE_FIELDS))
+  params_arg = sc.Tup.of(*(Annotated[sc.AnyTensor, types[key], key] for key in inputs))
+  solution_arg = sc.Tup.of(Annotated[sc.DenseTensor, sc.TensorType(x_shape, F64), "x"], Annotated[sc.DenseTensor, sc.TensorType(u_shape, F64), "u"])
+  solution_out = sc.Tup.of(
+    Annotated[sc.DenseTensor, sc.TensorType(x_shape, F64), "result_x"], Annotated[sc.DenseTensor, sc.TensorType(u_shape, F64), "result_u"]
+  )
+  info_out = sc.Tup.of(Annotated[sc.DenseTensor, sc.TensorType((), I32), "info_iter"])
 
   loop_param_types: dict[str, sc.TensorType] = {
     "x0": sc.TensorType((nx,), F64),
@@ -196,31 +200,32 @@ def build_solver(
     "pnref": sc.TensorType((nx,), F64),
     **{key: types[key] for key in ("xmin", "xmax", "umin", "umax") if key in types},
   }
-  loop_params_arg = sc.group(*(sc.arg(key, typ) for key, typ in loop_param_types.items()))
-  done_arg = sc.arg("done", sc.TensorType((), BOOL))
+  loop_params_arg = sc.Tup.of(*(Annotated[sc.AnyTensor, typ, key] for key, typ in loop_param_types.items()))
+  done_arg = Annotated[sc.DenseTensor, sc.TensorType((), BOOL), "done"]
 
-  @sc.function(sc.arg("p", nx), sc.arg("r", nu), sc.arg("q", nx), name=f"{name}_riccati_backward")
-  def backward(p: sc.Expr, r: sc.Expr, q: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  type State = Annotated[sc.VectorXd, nx]
+  type Control = Annotated[sc.VectorXd, nu]
+
+  @sc.function(f"{name}_riccati_backward")
+  def backward(p: State, r: Control, q: State) -> sc.Tup[State, Control]:
     p_next = q + sc.const(c.AmBKt) @ p - sc.const(c.K.T) @ r
     d_rhs = sc.const(B_arr.T) @ p + r
     if has_f:
       p_next = p_next + sc.const(c.APf)
       d_rhs = d_rhs + sc.const(c.BPf)
-    return p_next, sc.const(c.Quu_inv) @ d_rhs
+    return sc.tup(p_next, sc.const(c.Quu_inv) @ d_rhs)
 
-  @sc.function(sc.arg("x", nx), sc.arg("d", nu), name=f"{name}_riccati_rollout")
-  def rollout(x: sc.Expr, d: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function(f"{name}_riccati_rollout")
+  def rollout(x: State, d: Control) -> sc.Tup[State, Control, State]:
     u = -(sc.const(c.K) @ x) - d
     x_next = sc.const(A_arr) @ x + sc.const(B_arr) @ u
     if has_f:
       x_next = x_next + sc.const(f_arr)
-    return x_next, u, x_next
+    return sc.tup(x_next, u, x_next)
 
-  @sc.function(solution_arg, state_arg, done_arg, loop_params_arg, outputs=sc.arg("go", sc.TensorType((), BOOL)), name=f"{name}_admm_cond")
   def admm_cond(_sol: Any, _state: Any, done: sc.Expr, _loop_params: Any) -> sc.Expr:
     return sc.equal(done, sc.const(False, dtype=BOOL))
 
-  @sc.function(solution_arg, state_arg, done_arg, loop_params_arg, outputs=sc.group(solution_arg, state_arg, done_arg), name=f"{name}_admm_step")
   def admm_step(_sol: Any, state: Any, _done: sc.Expr, loop_params: Any) -> tuple[tuple[sc.Expr, sc.Expr], tuple[sc.Expr, ...], sc.Expr]:
     v_prev, z_prev, vnew_prev, znew_prev, g_prev, y_prev = state
     lp = dict(zip(loop_param_types, loop_params, strict=True))
@@ -259,13 +264,11 @@ def build_solver(
     z = sc.where(done, z_prev, znew)
     return (x, u), (v, z, vnew, znew, g, y), done
 
-  @sc.function(
-    state_arg,
-    params_arg,
-    outputs=sc.group(sc.arg("status", sc.TensorType((), I32)), state_out, solution_out, info_out),
-    name=f"{name}_solve",
-  )
-  def solve(state: Any, params: Any) -> tuple[sc.Expr, tuple[sc.Expr, ...], tuple[sc.Expr, sc.Expr], tuple[sc.Expr]]:
+  loop_inputs = (solution_arg, state_arg, done_arg, loop_params_arg)
+  cond = sc.Function.build(admm_cond, loop_inputs, Annotated[sc.DenseTensor, sc.TensorType((), BOOL), "go"], f"{name}_admm_cond")
+  step = sc.Function.build(admm_step, loop_inputs, sc.Tup.of(solution_arg, state_arg, done_arg), f"{name}_admm_step")
+
+  def solve_body(state: Any, params: Any) -> tuple[sc.Expr, tuple[sc.Expr, ...], tuple[sc.Expr, sc.Expr], tuple[sc.Expr]]:
     p = dict(zip(inputs, params, strict=True))
     qref = -(p["xref"] * sc.const(Q_arr + st.rho))
     rref = -(p["uref"] * sc.const(R_arr + st.rho))
@@ -278,8 +281,8 @@ def build_solver(
 
     init_sol = (sc.const(np.zeros(x_shape)), sc.const(np.zeros(u_shape)))
     (final_sol, final_state, done_final), iters = sc.while_loop(
-      admm_cond,
-      admm_step,
+      cond,
+      step,
       (init_sol, state, sc.const(False, dtype=BOOL)),
       max_iter=st.max_iter,
       params=(loop_params,),
@@ -287,6 +290,12 @@ def build_solver(
     status = sc.where(done_final, sc.const(int(sc.ScalySolveStatus.OK), dtype=I32), sc.const(int(sc.ScalySolveStatus.MAX_ITER), dtype=I32))
     return status, final_state, final_sol, (sc.cast(iters, I32),)
 
+  solve = sc.Function.build(
+    solve_body,
+    (state_arg, params_arg),
+    sc.Tup.of(Annotated[sc.DenseTensor, sc.TensorType((), I32), "status"], state_out, solution_out, info_out),
+    f"{name}_solve",
+  )
   return Solver(solve=solve, inputs=inputs, types=types, state_shapes=state_shapes)
 
 

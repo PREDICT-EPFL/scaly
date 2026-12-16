@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import cast
+from typing import Annotated, cast
 from pathlib import Path
 
 import numpy as np
@@ -28,9 +28,9 @@ from scaly.utils.env import shared_lib_ext, shared_lib_flag
 pytestmark = pytest.mark.skipif(find_c_compiler() is None, reason="cc is required for JIT smoke tests")
 
 
-def _simple_fn() -> sc.Function[tuple[sc.Expr], tuple[np.ndarray], sc.Expr, np.ndarray]:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y", ()), name="smoke_jit")
-  def fn(x: sc.Expr) -> sc.Expr:
+def _simple_fn() -> sc.Function[sc.Tup[sc.Expr[np.ndarray]], sc.Expr[np.ndarray]]:
+  @sc.function("smoke_jit")
+  def fn(x: sc.Vector3d) -> Annotated[sc.Scalar64, "y"]:
     return (x.sin() + x * x).sum()
 
   return fn
@@ -107,9 +107,9 @@ void cache_evaluate(const double* x, double* y, double* w) {
 }
 '''},
 )
-evaluate = sc.extern(library, "cache_evaluate", inputs=(sc.arg("x", 1),), outputs=sc.arg("y", 1))
-@sc.function(sc.arg("x", 1), outputs=sc.arg("y", 1), name="solver_cache_inputs")
-def fun(x):
+evaluate = sc.extern(library, "cache_evaluate", inputs=(sc.Vector1d,), outputs=sc.Vector1d)
+@sc.function("solver_cache_inputs")
+def fun(x: sc.Vector1d):
   return evaluate(x)
 compiles = []
 run = jit.subprocess.run
@@ -242,8 +242,8 @@ compiles = []
 run = jit.subprocess.run
 jit.subprocess.run = lambda command, **kwargs: (compiles.append("-fPIC" in command), run(command, **kwargs))[1]
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="shared_cache")
-def fn(x):
+@sc.function("shared_cache")
+def fn(x: sc.Vector3d):
   return (x.sin() + x * x).sum()
 
 Path(sys.argv[1]).touch()
@@ -274,8 +274,8 @@ def test_processes_share_a_cold_cache(tmp_path: Path, monkeypatch: pytest.Monkey
   outputs = [process.communicate(timeout=300) for process in first]
   assert all(process.returncode == 0 for process in first), outputs
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="shared_cache")
-  def fn(x: sc.Expr) -> sc.Expr:
+  @sc.function("shared_cache")
+  def fn(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return (x.sin() + x * x).sum()
 
   jit.invalidate_cache(as_concrete(fn))
@@ -329,8 +329,10 @@ else:
     return load(path, **kwargs)
   jit.load_library = load_library
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name=f"shared_invalidation_{phase}")
-def fn(x):
+from typing import Annotated
+
+@sc.function(f"shared_invalidation_{phase}")
+def fn(x: sc.Vector3d) -> Annotated[sc.Scalar64, "y"]:
   return (x.sin() + x * x).sum()
 
 xv = np.array([0.5, 0.0, -1.0])
@@ -356,8 +358,8 @@ def test_invalidation_preserves_another_process_artifact(isolated_cache: Path, m
       assert time.monotonic() < deadline, f"child did not reach {phase}"
       time.sleep(0.01)
 
-    @sc.function(sc.arg("x", 3), outputs=sc.arg("y", ()), name=f"shared_invalidation_{phase}")
-    def fn(x: sc.Expr) -> sc.Expr:
+    @sc.function(f"shared_invalidation_{phase}")
+    def fn(x: sc.Vector3d) -> Annotated[sc.Scalar64, "y"]:
       return (x.sin() + x * x).sum()
 
     xv = np.array([0.5, 0.0, -1.0])
@@ -430,8 +432,8 @@ def test_hoisted_solver_oracles_compile_and_run(isolated_cache: Path, nested: bo
   from scaly.codegen import render_c_module
   from tests.solvers.problem_helpers import build_nlp
 
-  @sc.function(sc.group(sc.arg("value", 1), sc.arg("target", 1)), outputs=sc.arg("cost"), name="oracle_stage")
-  def stage(inputs):
+  @sc.function("oracle_stage")
+  def stage(inputs: sc.Tup[Annotated[sc.Vector1d, "value"], Annotated[sc.Vector1d, "target"]]) -> Annotated[sc.AnyTensor, "cost"]:
     value, target = inputs
     return ((value - target.exp()) ** 2).sum().block()
 
@@ -440,8 +442,8 @@ def test_hoisted_solver_oracles_compile_and_run(isolated_cache: Path, nested: bo
   solver = build_nlp(x=x, f=cost, p=param, name="hoisted_oracle_solver")
   if nested:
 
-    @sc.function(sc.arg("param", 1), outputs=sc.arg("solution", 3), name="hoisted_oracle_host")
-    def fun(param):
+    @sc.function("hoisted_oracle_host")
+    def fun(param: sc.Vector1d) -> Annotated[sc.Vector3d, "solution"]:
       return solver(param)[0]
 
   else:
@@ -460,14 +462,14 @@ def test_hoisted_solver_oracles_compile_and_run(isolated_cache: Path, nested: bo
 
 @pytest.mark.parametrize("input_name", ["_h0", "v0", "v:0"])
 def test_deep_block_callee_temporaries_do_not_shadow_inputs(isolated_cache: Path, input_name: str) -> None:
-  @sc.function(sc.arg(input_name, 1), outputs=sc.arg("y"), name="named_deep_stage")
-  def stage(value):
+  @sc.function("named_deep_stage")
+  def stage(value: Annotated[sc.Vector1d, input_name]) -> Annotated[sc.AnyTensor, "y"]:
     for _ in range(40):
       value = value.sin() + 0.1
     return value.block()
 
-  @sc.function(sc.arg("z", 1), outputs=sc.arg("y", 1), name="named_deep_root")
-  def root(z):
+  @sc.function("named_deep_root")
+  def root(z: sc.Vector1d) -> Annotated[sc.Vector1d, "y"]:
     return stage(z)
 
   expected = np.array([0.3])
@@ -575,8 +577,8 @@ def test_clang_vectorizes_scalar_math_loops_with_libmvec(isolated_cache: Path, m
   monkeypatch.setenv("SCALY_CC_OPT", "-O2")
   monkeypatch.setattr(jit, "native_recipe", lambda _compiler: BuildRecipe(cpu="native", vector_width=1, vector_libm="glibc"))
 
-  @sc.function(sc.arg("x", 64), outputs=sc.arg("y", 64), name="scalar_sin_loop")
-  def fn(x: sc.Expr) -> sc.Expr:
+  @sc.function("scalar_sin_loop")
+  def fn(x: Annotated[sc.VectorXd, 64]) -> Annotated[sc.VectorXd, 64, "y"]:
     return x.sin()
 
   xv = np.linspace(-3.0, 3.0, 64)
@@ -594,8 +596,8 @@ import scaly as sc
 from scaly.solvers.graph import solver_descriptor
 
 def build(k, backend):
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()), name=f"q{k}")
-  def q(x, p):
+  @sc.problem(f"q{k}")
+  def q(x: sc.Vector2d, p: sc.Scalar64):
     return sc.ProblemSpec(minimize=((x - p) * (x - p)).sum() + k, lb=sc.const(-5.0), ub=sc.const(5.0))
   return sc.solver(q, backend)
 
@@ -628,14 +630,16 @@ def test_folded_extrema_nan_match_runtime_and_numpy(isolated_cache: Path) -> Non
   a = np.array([np.nan, 1.0, np.nan, -np.inf, np.inf, -2.0])
   b = np.array([1.0, np.nan, np.nan, np.inf, -np.inf, 3.0])
 
-  @sc.function(sc.group(sc.arg("a", 6), sc.arg("b", 6)), outputs=sc.group(sc.arg("lo"), sc.arg("hi")), name="runtime_extrema")
-  def runtime(inputs):
+  @sc.function("runtime_extrema")
+  def runtime(
+    inputs: sc.Tup[Annotated[sc.VectorXd, 6, "a"], Annotated[sc.VectorXd, 6, "b"]],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "lo"], Annotated[sc.AnyTensor, "hi"]]:
     x, y = inputs
-    return sc.minimum(x, y), sc.maximum(x, y)
+    return sc.tup(sc.minimum(x, y), sc.maximum(x, y))
 
-  @sc.function(sc.arg("unused", 6), outputs=sc.group(sc.arg("lo"), sc.arg("hi")), name="folded_extrema")
-  def folded(unused):
-    return sc.minimum(sc.const(a), sc.const(b)), sc.maximum(sc.const(a), sc.const(b))
+  @sc.function("folded_extrema")
+  def folded(unused: Annotated[sc.VectorXd, 6]) -> sc.Tup[Annotated[sc.AnyTensor, "lo"], Annotated[sc.AnyTensor, "hi"]]:
+    return sc.tup(sc.minimum(sc.const(a), sc.const(b)), sc.maximum(sc.const(a), sc.const(b)))
 
   for got in (runtime((a, b)), folded(np.zeros(6))):
     np.testing.assert_array_equal(got[0], np.minimum(a, b))
@@ -644,8 +648,8 @@ def test_folded_extrema_nan_match_runtime_and_numpy(isolated_cache: Path) -> Non
 
 @pytest.mark.parametrize("name", ["log", "scaly_minimum"])
 def test_exported_symbol_clash_is_a_plain_user_error(isolated_cache: Path, name: str) -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2), name=name)
-  def fun(x):
+  @sc.function(name)
+  def fun(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return x + 1
 
   with pytest.raises(ValueError) as error:
@@ -675,8 +679,8 @@ def test_distinct_solver_functions_with_same_exported_name_are_user_errors(isola
   left = as_concrete(descriptor_function(solver_descriptor(as_concrete(left.function))))
   right = as_concrete(descriptor_function(solver_descriptor(as_concrete(right.function))))
 
-  @sc.function(outputs=sc.arg("y", 2), name="solver_host")
-  def host():
+  @sc.function("solver_host")
+  def host() -> Annotated[sc.Vector2d, "y"]:
     zero, empty = sc.const(np.zeros(2)), sc.const(np.zeros(0))
     return left(zero, zero, empty, empty)[0] + right(zero, zero, empty, empty)[0]
 

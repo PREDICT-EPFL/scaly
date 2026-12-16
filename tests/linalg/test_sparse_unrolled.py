@@ -5,6 +5,7 @@ results as the looped schedule that a pattern over the budget keeps."""
 
 from __future__ import annotations
 
+from typing import Annotated
 import re
 
 from functools import partial
@@ -45,14 +46,16 @@ def _routine(a: np.ndarray, routine: str, ordering: Ordering, name: str = "run")
   n = a.shape[0]
   if routine in ("pos", "sym"):
 
-    @sc.function(sc.arg("K", _sparse_type(a)), sc.arg("b", n), outputs=sc.group(sc.arg("x", n), sc.arg("status", STATUS)), name=name)
-    def solve(K, b):
-      return linalg.solve(K, b, assume=routine, ordering=ordering)
+    @sc.function(name)
+    def solve(
+      K: Annotated[sc.AnyTensor, _sparse_type(a)], b: Annotated[sc.VectorXd, n]
+    ) -> sc.Tup[Annotated[sc.VectorXd, n, "x"], Annotated[sc.Expr[np.ndarray], STATUS, "status"]]:
+      return sc.tup(*linalg.solve(K, b, assume=routine, ordering=ordering))
 
     return solve
 
-  @sc.function(sc.arg("K", _sparse_type(a)), name=name)
-  def factor(K):
+  @sc.function(name)
+  def factor(K: Annotated[sc.AnyTensor, _sparse_type(a)]):
     return getattr(linalg, routine)(K, ordering=ordering)
 
   return factor
@@ -203,12 +206,15 @@ def test_every_layout_reads_and_writes_the_procedure_directly(layouts: tuple[str
   given, returned = layouts
   layout = reversed_order if given == "coordinates" else given
 
-  @sc.function(
-    sc.arg("K", _sparse_type(a), layout=layout),
-    outputs=sc.group(sc.arg("L", (n, n), pattern=..., layout=returned), sc.arg("d", n), sc.arg("status", STATUS)),
-  )
-  def factor(K):
-    return linalg.ldl(K, ordering="amd")
+  @sc.function
+  def factor(
+    K: Annotated[sc.AnyTensor, _sparse_type(a), sc.Layout(layout)],
+  ) -> sc.Tup[
+    Annotated[sc.Expr[sc.NumericalArray], (n, n), "L", sc.Layout(returned)],
+    Annotated[sc.VectorXd, n, "d"],
+    Annotated[sc.Expr[np.ndarray], STATUS, "status"],
+  ]:
+    return sc.tup(*linalg.ldl(K, ordering="amd"))
 
   generated = _generated(factor)
   assert "for (" not in generated and "static const" not in generated
@@ -297,8 +303,8 @@ def test_a_stage_solve_inside_a_scan_gives_the_same_code_at_every_horizon() -> N
   pattern = _pattern(mask)
   n = mask.shape[0]
 
-  @sc.function(sc.arg("c", n), sc.arg("k", pattern.nnz), sc.arg("b", n))
-  def stage(c, k, b):
+  @sc.function
+  def stage(c: Annotated[sc.VectorXd, n], k: Annotated[sc.VectorXd, pattern.nnz, "k"], b: Annotated[sc.VectorXd, n, "b"]):
     x, status = linalg.solve(sc.pack(k, pattern), b + 0.5 * c, assume="sym", ordering="amd")
     return x, x, status
 
@@ -306,8 +312,8 @@ def test_a_stage_solve_inside_a_scan_gives_the_same_code_at_every_horizon() -> N
   stages, sizes = set(), []
   for horizon in (10, 100, 1000):
 
-    @sc.function(sc.arg("ks", (horizon, pattern.nnz)), sc.arg("bs", (horizon, n)), name="horizon")
-    def run(ks, bs):
+    @sc.function("horizon")
+    def run(ks: Annotated[sc.MatrixXd, (horizon, pattern.nnz)], bs: Annotated[sc.MatrixXd, (horizon, n)]):
       _, (xs, statuses) = sc.scan(stage, sc.const(np.zeros(n)), (ks, bs), length=horizon)
       return xs, statuses
 

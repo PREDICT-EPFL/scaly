@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -87,15 +88,13 @@ def test_partials_are_built_only_for_active_operands(monkeypatch):
 def test_quotient_partials_keep_finite_products(op, x, y, direction, expected):
   """A partial written as a quotient multiplies its numerator into the tangent before dividing."""
 
-  @sc.function(
-    sc.group(sc.arg("scale_x", ()), sc.arg("scale_y", ()), sc.arg("scale_t", ())),
-    outputs=sc.group(sc.arg("forward", ()), sc.arg("reverse", ())),
-    name=f"scale_{op}_{np.log10(x):.0f}",
-  )
-  def products(inputs):
+  @sc.function(f"scale_{op}_{np.log10(x):.0f}")
+  def products(
+    inputs: sc.Tup[Annotated[sc.Scalar64, "scale_x"], Annotated[sc.Scalar64, "scale_y"], Annotated[sc.Scalar64, "scale_t"]],
+  ) -> sc.Tup[Annotated[sc.Scalar64, "forward"], Annotated[sc.Scalar64, "reverse"]]:
     a, b, t = inputs
     out, wrt = {"div": (a / b, b), "atan2": (sc.atan2(a, b), b), "log": (a.log(), a)}[op]
-    return sc.jvp(out, wrt, t), sc.vjp((out,), (wrt,), (t,))[0]
+    return sc.tup(sc.jvp(out, wrt, t), sc.vjp((out,), (wrt,), (t,))[0])
 
   for value in products((np.array(x), np.array(y), np.array(direction))):
     np.testing.assert_allclose(value, expected, rtol=1e-12, atol=0)

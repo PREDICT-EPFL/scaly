@@ -1,5 +1,6 @@
 """Generated lane helpers compile in GNU and scalar C and preserve numerical results."""
 
+from typing import Annotated
 from collections import Counter
 import ctypes
 import platform
@@ -86,8 +87,8 @@ def test_public_render_pipeline_keeps_ordered_reduction(tmp_path, dialect, lanes
   import scaly as sc
   from scaly.codegen.aot import render_c_module
 
-  @sc.function(sc.arg("x", 9), outputs=sc.arg("y", ()), name="kernel")
-  def fun(x: sc.Expr) -> sc.Expr:
+  @sc.function("kernel")
+  def fun(x: Annotated[sc.VectorXd, 9]) -> Annotated[sc.Scalar64, "y"]:
     return ((x + 1) ** 2).sum()
 
   module = render_c_module(fun, vector_width=lanes, dialect=dialect, vector_libm="none")
@@ -106,12 +107,12 @@ def test_lane_defines_and_helper_captures_take_one_emitter_walk_each(monkeypatch
   from scaly.codegen import c
   from scaly.codegen.aot import render_c_module
 
-  @sc.function(sc.arg("stage_x", 3), outputs=sc.arg("stage_y"), name="stage")
-  def stage(x: sc.Expr) -> sc.Expr:
+  @sc.function("stage")
+  def stage(x: Annotated[sc.Vector3d, "stage_x"]) -> Annotated[sc.AnyTensor, "stage_y"]:
     return x.sin() * x[0] + x.sum()
 
-  @sc.function(sc.arg("x", 3 * 16), outputs=sc.arg("y"), name="kernel")
-  def fun(x: sc.Expr) -> sc.Expr:
+  @sc.function("kernel")
+  def fun(x: Annotated[sc.VectorXd, 3 * 16]) -> Annotated[sc.AnyTensor, "y"]:
     return sc.vmap(stage, 16)(sc.window(x, 0, 3)).ravel()
 
   walk, roots = c.walk_program, Counter()
@@ -156,12 +157,12 @@ def test_vector_gather_after_integer_reduction(tmp_path, monkeypatch, vector_wid
   indices = sc.TensorType((9, 2), sc.dtypes.int64)
   floats = sc.TensorType((9,), sc.dtypes.float32)
 
-  @sc.function(sc.arg("x", 9), sc.arg("i", indices))
-  def single(x, i):
+  @sc.function
+  def single(x: Annotated[sc.VectorXd, 9], i: Annotated[sc.Expr[np.ndarray], indices]):
     return sc.gather(x, i.sum(axis=1)).block()
 
-  @sc.function(sc.arg("x", floats), sc.arg("y", 9), sc.arg("i", indices))
-  def mixed(x, y, i):
+  @sc.function
+  def mixed(x: Annotated[sc.Expr[np.ndarray], floats], y: Annotated[sc.VectorXd, 9], i: Annotated[sc.Expr[np.ndarray], indices]):
     at = i.sum(axis=1)
     return sc.gather(x, at).block(), sc.gather(y, at).block()
 
@@ -193,12 +194,12 @@ def test_call_jacobian_keeps_noinline_frame_in_c99(tmp_path, dialect):
   import scaly as sc
   from scaly.codegen.aot import render_c_module
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2))
-  def inner(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def inner(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return x.sin() + x * x
 
-  @sc.function(sc.arg("z", 2), outputs=sc.arg("y", 2))
-  def outer(z: sc.Expr) -> sc.Expr:
+  @sc.function
+  def outer(z: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return inner(z * z)
 
   jac = outer.factory("kernel", ["z"], [sc.factory.Jac("y", "z")])
@@ -232,13 +233,13 @@ def test_public_mapped_block_matrix_promotes_lane_scratch(tmp_path, dialect):
 
   size, stages = 140, 8
 
-  @sc.function(sc.arg("stage_x", size), outputs=sc.arg("stage_y", size), name="matrix_stage")
-  def stage(x: sc.Expr) -> sc.Expr:
+  @sc.function("matrix_stage")
+  def stage(x: Annotated[sc.VectorXd, size, "stage_x"]) -> Annotated[sc.VectorXd, size, "stage_y"]:
     hidden = (sc.const(np.eye(size)) @ x).block()
     return hidden * hidden
 
-  @sc.function(sc.arg("x", size * stages), outputs=sc.arg("y", size * stages), name="kernel")
-  def fn(z: sc.Expr) -> sc.Expr:
+  @sc.function("kernel")
+  def fn(z: Annotated[sc.VectorXd, size * stages, "x"]) -> Annotated[sc.VectorXd, size * stages, "y"]:
     return sc.vmap(stage, stages)(z).ravel()
 
   module = render_c_module(fn, vector_width=4, dialect=dialect, frame_budget=16384)
@@ -262,15 +263,15 @@ def test_mapped_pipeline_reuses_temporaries_inside_each_chunk(tmp_path, dialect,
   rng = np.random.default_rng(0)
   weights = [rng.normal(size=(size, size)) / 6 for _ in range(6)]
 
-  @sc.function(sc.arg("x", size), outputs=sc.arg("y", size))
-  def pipeline(x):
+  @sc.function
+  def pipeline(x: Annotated[sc.VectorXd, size]) -> Annotated[sc.VectorXd, size, "y"]:
     h = x
     for w in weights:
       h = (sc.const(w) @ h).tanh()
     return h.block()
 
-  @sc.function(sc.arg("X", (stages, size)), outputs=sc.arg("Y", (stages, size)))
-  def mapped_pipeline(X):
+  @sc.function
+  def mapped_pipeline(X: Annotated[sc.MatrixXd, (stages, size)]) -> Annotated[sc.MatrixXd, (stages, size), "Y"]:
     return sc.vmap(pipeline, stages)(X)
 
   module = render_c_module(mapped_pipeline, vector_width=lanes, dialect=dialect)
@@ -488,13 +489,13 @@ def test_mapped_scatter_zeros_interleaved_lanes(monkeypatch, tmp_path, dialect, 
   monkeypatch.setattr(range_passes, "schedule", schedule_scatter)
   stages, size = 11, 7
 
-  @sc.function(sc.arg("x", (2, 3)), outputs=sc.arg("y", size))
-  def scatter(x):
+  @sc.function
+  def scatter(x: Annotated[sc.MatrixXd, (2, 3)]) -> Annotated[sc.VectorXd, size, "y"]:
     # Scaling keeps the scatter result in lane scratch rather than in the output it would be written into.
     return (sc.segment_sum(x[1], x[0].cast(dtypes.int64), size) * 2.0).block()
 
-  @sc.function(sc.arg("x", (stages, 2, 3)), outputs=sc.arg("y", (stages, size)))
-  def mapped_scatter(x):
+  @sc.function
+  def mapped_scatter(x: Annotated[sc.DenseTensor, sc.TensorType((stages, 2, 3))]) -> Annotated[sc.MatrixXd, (stages, size), "y"]:
     return sc.vmap(scatter, stages)(x)
 
   module = render_c_module(mapped_scatter, vector_width=lanes, dialect=dialect)
@@ -520,8 +521,8 @@ def test_vector_math_wrappers_do_not_capture_user_names(tmp_path, names):
   import scaly as sc
   from scaly.codegen.aot import render_c_module
 
-  @sc.function(sc.arg(names[1], 17), outputs=sc.arg("y", 17), name=names[0])
-  def fun(x):
+  @sc.function(names[0])
+  def fun(x: Annotated[sc.VectorXd, 17, names[1]]) -> Annotated[sc.VectorXd, 17, "y"]:
     return x.sin()
 
   path = tmp_path / "kernel.c"

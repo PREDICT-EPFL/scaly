@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable
 
 from ...function.concrete import ConcreteFunction
 from ...function.extern import _Extern
-from ...function.tree import flat_tree
+from ...function.spec import flat_spec
 from ...ir.expr import ExprOp, callees_of
 from ...ir.layout import sparse_layout
 from ...ir.match import Pattern, rewrite
@@ -46,12 +46,12 @@ def _normalize_function(fun: ConcreteFunction, *, residuals: bool = False) -> Co
     return fun._replace(outputs=outputs, rules=None)
   extra = len(outputs) - len(fun.outputs)
   layouts = (
-    *fun.output_tree.layouts,
+    *fun.output_spec.layouts,
     *(sparse_layout(out.type.pattern, "csr") if out.type.pattern is not None else None for out in outputs[len(fun.outputs) :]),
   )
   return fun._replace(
     outputs=outputs,
-    output_tree=flat_tree(fun.result_names, tuple(out.type for out in outputs), layouts=layouts),
+    output_spec=flat_spec(fun.result_names, tuple(out.type for out in outputs), layouts=layouts),
     output_coloring_widths=(*fun.output_coloring_widths, *(None,) * extra),
     rules=None,
   )

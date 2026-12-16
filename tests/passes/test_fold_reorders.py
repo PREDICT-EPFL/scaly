@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import tracemalloc
 
 import numpy as np
@@ -28,13 +29,15 @@ def _tridiagonal() -> tuple[sparse.csc_array, sc.TensorType]:
 def test_layout_copies_move_into_the_expanded_callee_they_feed(layout: str) -> None:
   a, a_type = _tridiagonal()
 
-  @sc.function(sc.arg("A", a_type), sc.arg("x", 3), outputs=sc.group(sc.arg("y"), sc.arg("B", a_type)), name="inner")
-  def inner(A, x):
-    return A @ x, 2.0 * A
+  @sc.function("inner")
+  def inner(A: Annotated[sc.AnyTensor, a_type], x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, a_type, "B"]]:
+    return sc.tup(A @ x, 2.0 * A)
 
-  @sc.function(sc.arg("A", a_type, layout=layout), sc.arg("x", 3), outputs=sc.group(sc.arg("y"), sc.arg("B", a_type, layout=layout)), name="outer")
-  def outer(A, x):
-    return inner(A, x)
+  @sc.function("outer")
+  def outer(
+    A: Annotated[sc.AnyTensor, a_type, sc.Layout(layout)], x: sc.Vector3d
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, a_type, "B", sc.Layout(layout)]]:
+    return sc.tup(*inner(A, x))
 
   # The entry reads and writes the declared layout straight from the callee: no copy loop, index
   # table or temporary is left. Without the fold, the copies stay.
@@ -55,12 +58,12 @@ def test_layout_copies_move_into_the_expanded_callee_they_feed(layout: str) -> N
 def test_two_calls_share_the_same_layout_input() -> None:
   a, a_type = _tridiagonal()
 
-  @sc.function(sc.arg("A", a_type), sc.arg("x", 3), outputs=sc.arg("y"), name="inner")
-  def inner(A, x):
+  @sc.function("inner")
+  def inner(A: Annotated[sc.AnyTensor, a_type], x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return A @ x
 
-  @sc.function(sc.arg("A", a_type), sc.arg("x", 3), outputs=sc.arg("y"), name="outer")
-  def outer(A, x):
+  @sc.function("outer")
+  def outer(A: Annotated[sc.AnyTensor, a_type], x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return inner(A, x) + inner(A, 2.0 * x)
 
   root = main_proc(lower_function(outer))
@@ -73,20 +76,20 @@ def test_two_calls_share_the_same_layout_input() -> None:
 
 
 def test_a_copy_indexed_by_a_value_known_only_at_run_time_stays() -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="inner")
-  def inner(x):
+  @sc.function("inner")
+  def inner(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return x.sin() * 2.0
 
-  @sc.function(sc.arg("c", 3), outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)), name="small")
-  def small(c):
+  @sc.function("small")
+  def small(c: sc.Vector3d) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
     return c.sum() < 10.0
 
-  @sc.function(sc.arg("c", 3), outputs=sc.arg("n"), name="double")
-  def double(c):
+  @sc.function("double")
+  def double(c: sc.Vector3d) -> Annotated[sc.AnyTensor, "n"]:
     return c * 2.0
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="outer")
-  def outer(x):
+  @sc.function("outer")
+  def outer(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     carry, _ = sc.while_loop(small, double, x, max_iter=8)
     return inner(carry)
 
@@ -96,12 +99,12 @@ def test_a_copy_indexed_by_a_value_known_only_at_run_time_stays() -> None:
 
 
 def test_a_short_copy_into_a_large_buffer_takes_no_memory_of_its_size() -> None:
-  @sc.function(sc.arg("x", 2), name="small")
-  def small(x):
+  @sc.function("small")
+  def small(x: sc.Vector2d):
     return x.sin()
 
-  @sc.function(sc.arg("x", 2), sc.arg("big", 1_000_000), name="joined")
-  def joined(x, big):
+  @sc.function("joined")
+  def joined(x: sc.Vector2d, big: Annotated[sc.VectorXd, 1000000]):
     return sc.concat([small(x), big])
 
   lower_function(joined, fold_reorders=False)

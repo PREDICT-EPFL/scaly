@@ -1,5 +1,6 @@
 """Mapped stage derivatives and Fatrop solves agree with whole-problem oracles."""
 
+from typing import Annotated
 from dataclasses import replace
 
 import numpy as np
@@ -56,16 +57,16 @@ def test_free_final_time_solves_through_stage_functions():
 @pytest.mark.solver("fatrop")
 @pytest.mark.parametrize("terminal_only,nu", [(True, 1), (False, 1), (True, 0)])
 def test_missing_costs_constraints_and_zero_controls(terminal_only, nu):
-  @sc.function(sc.arg("x", 1), sc.arg("u", nu))
-  def step(x, u):
+  @sc.function
+  def step(x: sc.Vector1d, u: Annotated[sc.Expr[np.ndarray], nu]):
     return 0.8 * x + u.sum()
 
-  @sc.function(sc.arg("x", 1), sc.arg("u", nu))
-  def cost(x, u):
+  @sc.function
+  def cost(x: sc.Vector1d, u: Annotated[sc.Expr[np.ndarray], nu]):
     return sc.sumsqr(x) + sc.sumsqr(u)
 
-  @sc.function(sc.arg("x", 1))
-  def end(x):
+  @sc.function
+  def end(x: sc.Vector1d):
     return sc.sumsqr(x)
 
   ocp = sc.DiscreteOCP(N=2, dynamics=step, stage_cost=None if terminal_only else cost, terminal_cost=end if terminal_only else None)
@@ -86,8 +87,8 @@ def test_nested_stage_solver_preserves_workspace_and_parameters():
   solve = sc.solver(ocp.stage_problem(), "fatrop")
   params = (np.array([0.2, -0.1]), np.array(0.8), np.zeros((4, 2)))
 
-  @sc.function(sc.arg("initial", 2), sc.arg("gain", ()), sc.arg("ref", (4, 2)))
-  def outer(initial, gain, ref):
+  @sc.function
+  def outer(initial: sc.Vector2d, gain: sc.Scalar64, ref: Annotated[sc.MatrixXd, (4, 2)]):
     z, x_N = solve((initial, gain, ref), x0=tuple(sc.const(v) for v in ocp.pack(0.0, 0.0, 1.0, stage_form=True)))[0]
     return sc.concat([z.ravel(), x_N])
 

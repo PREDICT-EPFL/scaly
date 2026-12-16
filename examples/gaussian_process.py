@@ -17,6 +17,8 @@ of the hyperparameters' posterior. ``predict`` computes the mean ``k_*^T K^{-1} 
 ``k(x_*, x_*) - |L^{-1} k_*|^2`` on a test grid, the part one would deploy.
 """
 
+from typing import Annotated
+
 import numpy as np
 from scipy import optimize
 
@@ -37,8 +39,11 @@ def factor(theta: sc.Expr, x: sc.Expr) -> sc.Expr:
   return L
 
 
-@sc.function(sc.arg("theta", 3), sc.arg("x", N_TRAIN), sc.arg("y", N_TRAIN), outputs=sc.arg("nll", ()))
-def marginal_likelihood(theta: sc.Expr, x: sc.Expr, y: sc.Expr) -> sc.Expr:
+type TrainingVector = Annotated[sc.VectorXd, N_TRAIN]
+
+
+@sc.function
+def marginal_likelihood(theta: sc.Vector3d, x: TrainingVector, y: TrainingVector) -> Annotated[sc.Scalar64, "nll"]:
   L = factor(theta, x)
   white = linalg.solve_triangular(L, y, lower=True)
   return 0.5 * sc.sumsqr(white) + sc.diag(L).log().sum() + 0.5 * N_TRAIN * np.log(2 * np.pi)
@@ -48,8 +53,8 @@ value_and_grad = marginal_likelihood.factory("nll_and_grad", ["theta", "x", "y"]
 hessian = sc.hessian(marginal_likelihood, "nll", "theta")
 
 
-@sc.function(sc.arg("theta", 3), sc.arg("x", N_TRAIN), sc.arg("y", N_TRAIN), sc.arg("x_test", N_TEST))
-def predict(theta: sc.Expr, x: sc.Expr, y: sc.Expr, x_test: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def predict(theta: sc.Vector3d, x: TrainingVector, y: TrainingVector, x_test: Annotated[sc.VectorXd, N_TEST]):
   length, scale = theta[0].exp(), theta[1].exp()
   L = factor(theta, x)
   alpha = linalg.solve_triangular(L, linalg.solve_triangular(L, y, lower=True), lower=True, trans=True)

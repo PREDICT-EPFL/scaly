@@ -16,6 +16,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from typing import Annotated
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -65,12 +66,15 @@ def _choices(values: list[str], allowed: tuple[str, ...], parser: argparse.Argum
 NX, NU, N_OBSTACLES = 4, 4, 3
 SAFETY_MARGIN, ALPHA = 0.5, 1.0
 
+type State = Annotated[sc.VectorXd, NX]
+type Control = Annotated[sc.VectorXd, NU]
+
 
 def _qp_filter() -> sc.Function:
   obstacles = np.array([[1.0, 1.0], [-1.0, 1.5], [0.0, -2.0]], dtype=np.float64)
 
-  @sc.function(sc.arg("x", (NX,)), sc.arg("u_ref", (NU,)), outputs=sc.arg("u", NU), name="smoke_safety_filter_qp")
-  def safety_filter_qp(x: sc.Expr, u_ref: sc.Expr) -> sc.Expr:
+  @sc.function("smoke_safety_filter_qp")
+  def safety_filter_qp(x: State, u_ref: Control) -> Annotated[Control, "u"]:
     cars = sc.stack([sc.stack([x[2 * i], x[2 * i + 1]], axis=0) for i in range(2)], axis=0)
     rows, bias = [], []
     for car in range(2):
@@ -80,8 +84,8 @@ def _qp_filter() -> sc.Function:
         rows.append(sc.stack([grad[d] if k == car else sc.const(0.0) for k in range(2) for d in range(2)], axis=0))
         bias.append(ALPHA * (sc.dot(diff, diff) - sc.const(SAFETY_MARGIN**2)))
 
-    @sc.problem(vars=sc.arg("u", NU), name="smoke_safety_filter_qp_problem")
-    def problem(u: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+    @sc.problem("smoke_safety_filter_qp_problem")
+    def problem(u: Control) -> sc.ProblemSpec[Control]:
       return sc.ProblemSpec(
         minimize=0.5 * sc.dot(u, u) - sc.dot(u_ref, u),
         ineq=(sc.bounded(sc.stack(rows, axis=0) @ u, lo=-sc.stack(bias, axis=0), name="obstacles"),),
@@ -99,12 +103,12 @@ def _qp_filter() -> sc.Function:
 def _nlp_filter() -> sc.Function:
   obstacles = np.array([[1.0, 1.0], [-1.0, 1.5], [0.0, -2.0]], dtype=np.float64)
 
-  @sc.function(sc.arg("x", (NX,)), sc.arg("u_ref", (NU,)), outputs=sc.arg("u", NU), name="smoke_safety_filter_nlp")
-  def safety_filter_nlp(x: sc.Expr, u_ref: sc.Expr) -> sc.Expr:
+  @sc.function("smoke_safety_filter_nlp")
+  def safety_filter_nlp(x: State, u_ref: Control) -> Annotated[Control, "u"]:
     cars = sc.stack([sc.stack([x[2 * i], x[2 * i + 1]], axis=0) for i in range(2)], axis=0)
 
-    @sc.problem(vars=sc.arg("u", (NU,)), name="smoke_safety_filter_problem")
-    def problem(u: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+    @sc.problem("smoke_safety_filter_problem")
+    def problem(u: Control) -> sc.ProblemSpec[Control]:
       rows = []
       for car in range(2):
         for obstacle in obstacles:

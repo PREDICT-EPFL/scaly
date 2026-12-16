@@ -3080,6 +3080,7 @@ tests/codegen/test_toolchain.py::test_vector_libm_flags_select_libmvec_for_clang
 tests/codegen/test_toolchain.py::test_vector_libm_flags_select_libmvec_for_clang[gcc]
 tests/codegen/test_toolchain.py::test_windows_solver_link_flags_omit_rpath[libpiqpc.dll]
 tests/codegen/test_toolchain.py::test_windows_solver_link_flags_omit_rpath[piqpc.dll]
+tests/codegen/test_typed_entry.py::test_c_struct_is_independent_of_argument_names
 tests/codegen/test_typed_entry.py::test_casadi_layer_stays_float64
 tests/codegen/test_typed_entry.py::test_each_leaf_dtype_matches_numpy_through_the_typed_headers[bool-c]
 tests/codegen/test_typed_entry.py::test_each_leaf_dtype_matches_numpy_through_the_typed_headers[bool-cpp]
@@ -3122,6 +3123,9 @@ tests/codegen/test_typed_entry.py::test_float32_derivatives_match_float64_with_f
 tests/codegen/test_typed_entry.py::test_float32_derivatives_match_float64_with_float32_leaves[TANH]
 tests/codegen/test_typed_entry.py::test_float32_derivatives_match_float64_with_float32_leaves[TAN]
 tests/codegen/test_typed_entry.py::test_float32_workspace_counts_floats_at_64_byte_offsets
+tests/codegen/test_typed_entry.py::test_grouped_entry_allocates_distinct_fields
+tests/codegen/test_typed_entry.py::test_grouped_entry_nests_named_tuples_and_shares_input_and_output_types
+tests/codegen/test_typed_entry.py::test_grouped_sparse_buffers_keep_independent_value_orders
 tests/codegen/test_typed_entry.py::test_jit_casts_inputs_within_their_kind_and_refuses_across_kinds
 tests/codegen/test_typed_entry.py::test_leaf_names_never_shadow_c_names[bool-uint8_t]
 tests/codegen/test_typed_entry.py::test_leaf_names_never_shadow_c_names[int32-int32_t]
@@ -3197,6 +3201,32 @@ tests/codegen/test_vmap.py::test_vmap_sparse_hessian_c_source_is_constant_in_len
 tests/codegen/test_vmap.py::test_vmap_sparse_hessian_c_source_is_constant_in_length[auto]
 tests/codegen/test_vmap.py::test_vmap_sparse_hessian_c_source_is_one_mapped_loop[1]
 tests/codegen/test_vmap.py::test_vmap_sparse_hessian_c_source_is_one_mapped_loop[auto]
+tests/function/test_annotated.py::test_a_sparse_result_needs_a_numerical_array_output
+tests/function/test_annotated.py::test_aliases_check_shape_and_rank_on_both_sides
+tests/function/test_annotated.py::test_annotated_calls_match_numpy_and_stay_symbolic
+tests/function/test_annotated.py::test_annotations_determine_the_signature
+tests/function/test_annotated.py::test_any_tensor_binds_shape_dtype_and_pattern_once_per_combination
+tests/function/test_annotated.py::test_bare_functions_need_no_runtime_annotations
+tests/function/test_annotated.py::test_declaration_errors_suggest_public_spellings
+tests/function/test_annotated.py::test_derivatives_name_annotated_leaves
+tests/function/test_annotated.py::test_dynamic_matrix_and_fixed_vector_share_a_template
+tests/function/test_annotated.py::test_imported_body_uses_its_own_aliases
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(*x: Scalar) -> Scalar: return x[0]]
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(a: Scalar, b: Scalar, c: Scalar, d: Scalar, e: Scalar, f: Scalar, g: Scalar, h: Scalar, i: Scalar) -> Scalar: return a]
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Annotated[Dense, 2.5]) -> Scalar: return x]
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Annotated[sc.Tup[Scalar, Scalar], '']) -> Scalar: return x[0]]
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Scalar, *, y: Scalar) -> Scalar: return x]
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Scalar, y) -> Scalar: return x]
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Scalar, y: Scalar = None) -> Scalar: return x]
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: sc.Expr) -> Scalar: return x]
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: sc.Tup[()]) -> Scalar: return sc.const(1.0)]
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: tuple[Scalar, Scalar]) -> Scalar: return x[0]]
+tests/function/test_annotated.py::test_named_tuple_preserves_nesting_in_transforms
+tests/function/test_annotated.py::test_numerical_array_leaves_keep_the_argument_storage
+tests/function/test_annotated.py::test_parameter_keeps_runtime_values_and_explicit_derivatives
+tests/function/test_annotated.py::test_shapeless_leaves_take_any_dense_shape
+tests/function/test_annotated.py::test_sparse_only_binds_storage_on_inputs_and_results
+tests/function/test_annotated.py::test_unannotated_bodies_stay_bare
 tests/function/test_api.py::test_adjoint_convenience_api_matches_factory
 tests/function/test_api.py::test_derivative_names_dispatch_for_expression_and_function_inputs
 tests/function/test_api.py::test_expression_sparse_derivatives_reject_non_default_layouts
@@ -3270,8 +3300,8 @@ tests/function/test_digest.py::test_a_warm_source_digest_reads_only_metadata
 tests/function/test_digest.py::test_a_windows_volume_without_change_times_gives_no_digest
 tests/function/test_digest.py::test_an_attribute_expression_reuses_the_outer_graph
 tests/function/test_digest.py::test_an_enum_value_without_a_name_has_a_digest
+tests/function/test_digest.py::test_digest_accounts_for_all_signature_fields
 tests/function/test_digest.py::test_every_field_of_a_function_is_read_or_named_unread
-tests/function/test_digest.py::test_everything_a_tree_holds_is_read_or_named_unread
 tests/function/test_digest.py::test_nodes_are_numbered_in_walk_order_not_by_address
 tests/function/test_digest.py::test_stale_bytecode_python_would_load_gives_no_digest
 tests/function/test_digest.py::test_the_digest_changes_with[a slice]
@@ -3283,10 +3313,10 @@ tests/function/test_digest.py::test_the_digest_changes_with[the name]
 tests/function/test_digest.py::test_the_digest_changes_with[the sign of zero]
 tests/function/test_digest.py::test_the_source_digest_reads_the_files_contents
 tests/function/test_digest.py::test_unchecked_bytecode_of_another_source_gives_no_digest
-tests/function/test_dtype_holes.py::test_a_dtype_hole_is_declared_with_an_ellipsis_only
+tests/function/test_dtype_holes.py::test_a_dtype_hole_can_have_a_fixed_shape
 tests/function/test_dtype_holes.py::test_a_name_records_which_leaf_bound_each_dtype
-tests/function/test_dtype_holes.py::test_a_plain_arg_still_converts_to_float64
 tests/function/test_dtype_holes.py::test_an_integer_binding_matches_a_concrete_integer_leaf
+tests/function/test_dtype_holes.py::test_dense_expr_defaults_to_float64
 tests/function/test_dtype_holes.py::test_dtype_and_pattern_holes_bind_together
 tests/function/test_dtype_holes.py::test_dtype_holes_bind_through_scan
 tests/function/test_dtype_holes.py::test_each_dtype_traces_once_and_shares_symbolic_and_numerical_instances
@@ -3339,7 +3369,7 @@ tests/function/test_instances.py::test_functions_are_frozen_and_fully_declared_o
 tests/function/test_instances.py::test_numerical_call_accepts_same_kind_casts_only
 tests/function/test_instances.py::test_partial_declaration_names_encode_only_holes_and_detect_collisions
 tests/function/test_instances.py::test_seeded_derivative_defaults_preserve_whole_leaf_types
-tests/function/test_instances.py::test_seeded_templates_and_lagrangian_multiplier_trees
+tests/function/test_instances.py::test_seeded_templates_and_lagrangian_multiplier_structure
 tests/function/test_instances.py::test_shape_bindings_trace_once_and_share_symbolic_and_numerical_instances
 tests/function/test_instances.py::test_sparsity_queries_bind_shapes_without_compiling_or_evaluating
 tests/function/test_instances.py::test_sparsity_queries_cover_fixed_bare_and_zero_input_functions
@@ -3468,7 +3498,7 @@ tests/function/test_loop_reverse.py::test_while_inside_map_reverse_matches_finit
 tests/function/test_loop_reverse.py::test_while_reverse_and_second_derivative[-1.0]
 tests/function/test_loop_reverse.py::test_while_reverse_and_second_derivative[100.0]
 tests/function/test_loop_reverse.py::test_while_reverse_and_second_derivative[2.5]
-tests/function/test_model.py::test_build_takes_trees_and_records_descriptor_and_role
+tests/function/test_model.py::test_build_validates_signature_and_records_descriptor_and_role
 tests/function/test_model.py::test_call_helpers_record_their_role
 tests/function/test_model.py::test_declaration_rejects_wrong_body_arity
 tests/function/test_model.py::test_function_call_normalizes_raw_constant_args
@@ -3482,9 +3512,9 @@ tests/function/test_pattern_holes.py::test_dense_shape_and_pattern_holes_map_lik
 tests/function/test_pattern_holes.py::test_dense_unbound_pattern_maps_require_a_leading_axis_or_broadcast
 tests/function/test_pattern_holes.py::test_hole_binding_canonicalizes_only_once
 tests/function/test_pattern_holes.py::test_inferred_derivatives_keep_declared_differentiability
+tests/function/test_pattern_holes.py::test_inferred_sparse_output_multipliers_bind_the_whole_type[Annotated-False]
 tests/function/test_pattern_holes.py::test_inferred_sparse_output_multipliers_bind_the_whole_type[None-False]
-tests/function/test_pattern_holes.py::test_inferred_sparse_output_multipliers_bind_the_whole_type[outputs1-False]
-tests/function/test_pattern_holes.py::test_inferred_sparse_output_multipliers_bind_the_whole_type[outputs2-True]
+tests/function/test_pattern_holes.py::test_inferred_sparse_output_multipliers_bind_the_whole_type[Tup-True]
 tests/function/test_pattern_holes.py::test_lifted_holes_keep_seed_factory_and_mapped_layouts
 tests/function/test_pattern_holes.py::test_nested_shape_and_pattern_holes_and_declared_metadata
 tests/function/test_pattern_holes.py::test_pattern_instances_reuse_symbolic_numerical_and_explicit_bindings
@@ -3495,6 +3525,15 @@ tests/function/test_pattern_holes.py::test_two_bound_patterns_generate_distinct_
 tests/function/test_pattern_holes.py::test_unbound_pattern_errors_and_dense_binding
 tests/function/test_pattern_holes.py::test_unequal_batch_pattern_sizes_report_the_shared_pattern_error[counts0]
 tests/function/test_pattern_holes.py::test_unequal_batch_pattern_sizes_report_the_shared_pattern_error[counts1]
+tests/function/test_signature.py::test_call_dispatches_on_leaf_kind
+tests/function/test_signature.py::test_call_reports_incorrect_nesting_for_both_kinds_of_input
+tests/function/test_signature.py::test_derivatives_preserve_source_nesting
+tests/function/test_signature.py::test_function_call_validation_uses_signature
+tests/function/test_signature.py::test_function_declarations_own_names_shapes_and_structure
+tests/function/test_signature.py::test_lagrangian_hessians_accept_constant_output_leaves
+tests/function/test_signature.py::test_parameter_names_are_unique_and_symbols_follow_structure
+tests/function/test_signature.py::test_seeded_derivatives_accept_nondifferentiable_leaves
+tests/function/test_signature.py::test_tensor_shapes_and_tuple_sizes
 tests/function/test_sparse_boundary.py::test_dense_input_with_packed_output_keeps_sparse_forward_and_dense_adjoint
 tests/function/test_sparse_boundary.py::test_empty_sparse_patterns_and_stored_values_fast_path
 tests/function/test_sparse_boundary.py::test_layout_is_part_of_instance_key_and_nested_calls_convert_it
@@ -3555,7 +3594,7 @@ tests/function/test_sugar.py::test_a_scan_without_carries_uses_the_map_derivativ
 tests/function/test_sugar.py::test_a_scan_without_carries_uses_the_map_derivatives[4]
 tests/function/test_sugar.py::test_affine_views_equal_explicit_ir_windows_and_emit_identical_c
 tests/function/test_sugar.py::test_bare_map_and_resolution_errors
-tests/function/test_sugar.py::test_mapped_template_keeps_parameter_and_nested_output_trees
+tests/function/test_sugar.py::test_mapped_template_keeps_parameter_and_nested_output_specs
 tests/function/test_sugar.py::test_overlapping_windows_broadcast_and_sparse_derivatives_match_unrolled
 tests/function/test_sugar.py::test_repeated_maps_share_instances_and_derivatives
 tests/function/test_sugar.py::test_sparse_map_coloring_survives_output_shape_wrappers
@@ -3565,15 +3604,6 @@ tests/function/test_sugar.py::test_views_and_their_derivatives_match_numpy[neste
 tests/function/test_sugar.py::test_views_and_their_derivatives_match_numpy[transpose]
 tests/function/test_sugar.py::test_windows_must_fit_inside_their_tensor
 tests/function/test_sugar.py::test_zero_length_and_zero_parameter_maps
-tests/function/test_tree.py::test_call_dispatch_predicates_ignore_structure
-tests/function/test_tree.py::test_call_dispatches_on_leaf_kind
-tests/function/test_tree.py::test_derivatives_preserve_source_trees
-tests/function/test_tree.py::test_function_call_validation_uses_declared_tree
-tests/function/test_tree.py::test_function_declarations_own_names_shapes_and_structure
-tests/function/test_tree.py::test_lagrangian_hessians_accept_constant_output_leaves
-tests/function/test_tree.py::test_leaf_shapes_and_group_widths
-tests/function/test_tree.py::test_seeded_derivatives_accept_nondifferentiable_leaves
-tests/function/test_tree.py::test_tree_names_are_unique_and_symbols_follow_structure
 tests/integration/test_acados_race_car.py::test_acados_race_car_straight_line
 tests/integration/test_call_support.py::test_chain_M9_hessian_seed_axis_support_matches_independent_jacobian_images
 tests/integration/test_overlapping_stage_hessian.py::test_overlapping_stage_hessian_matches_numpy_through_packed_masks[30]
@@ -5915,12 +5945,20 @@ tests/solvers/test_problem.py::test_ipopt_compiles_present_zero_length_constrain
 tests/solvers/test_problem.py::test_ipopt_compiles_present_zero_length_constraint_groups[0-1]
 tests/solvers/test_problem.py::test_ipopt_compiles_present_zero_length_constraint_groups[1-0]
 tests/solvers/test_problem.py::test_ipopt_numerical_call_preserves_multiple_variable_blocks
+tests/solvers/test_problem.py::test_local_problem_signature_preserves_nested_blocks
 tests/solvers/test_problem.py::test_nlp_backend_accepts_a_nonlinear_problem
 tests/solvers/test_problem.py::test_nlp_solver_is_plain_typed_function_and_reuses_problem_oracles
 tests/solvers/test_problem.py::test_nlp_solver_symbolic_call_preserves_variable_blocks
 tests/solvers/test_problem.py::test_piqp_numerical_call_preserves_multiple_variable_blocks
 tests/solvers/test_problem.py::test_problem_infers_closed_over_parameters_and_retypes_them_nondifferentiable
 tests/solvers/test_problem.py::test_problem_print_must_reach_the_spec
+tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x-one decision]
+tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Tup[sc.Vector2d, Annotated[sc.DenseTensor, sc.TensorType((), diff=False)]]-decision variable 'x_1' must be differentiable]
+tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Vector2d, *, p: sc.Vector2d-positional]
+tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Vector2d, p-needs an annotation]
+tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Vector2d, p: sc.AnyTensor-holes]
+tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Vector2d, p: sc.Scalar64, q: sc.Scalar64-one decision]
+tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.VectorXd-concrete shapes]
 tests/solvers/test_problem.py::test_problem_validates_body_and_declared_inputs_at_construction
 tests/solvers/test_problem.py::test_qp_backend_proves_quadratic_cost_and_affine_constraints
 tests/solvers/test_problem.py::test_qp_problem_is_a_typed_problem
@@ -6183,6 +6221,7 @@ tests/test_examples.py::test_example[energy.py]
 tests/test_examples.py::test_example[function_composition.py]
 tests/test_examples.py::test_example[function_with_print.py]
 tests/test_examples.py::test_example[gaussian_process.py]
+tests/test_examples.py::test_example[grouped_c.py]
 tests/test_examples.py::test_example[heat_control.py]
 tests/test_examples.py::test_example[ilqr.py]
 tests/test_examples.py::test_example[lagrangian_mechanics.py]
@@ -6197,6 +6236,7 @@ tests/test_examples.py::test_example[simple.py]
 tests/test_examples.py::test_example[sinkhorn_transport.py]
 tests/test_examples.py::test_example[sparse_constant_mpc.py]
 tests/test_examples.py::test_example[sparse_jvp.py]
+tests/test_examples.py::test_example[tensor_templates.py]
 tests/test_examples.py::test_example[triangular_hess.py]
 tests/test_examples.py::test_example[visualize_energy.py]
 tests/test_import_boundaries.py::test_every_dialect_uses_the_shared_spec_types
@@ -6226,14 +6266,15 @@ tests/test_import_layering.py::test_module_imports_standalone[scaly.codegen.jit]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.codegen.solver]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.codegen.toolchain]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.codegen]
+tests/test_import_layering.py::test_module_imports_standalone[scaly.function.annotated]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function.api]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function.concrete]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function.digest]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function.extern]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function.factory]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function.model]
+tests/test_import_layering.py::test_module_imports_standalone[scaly.function.spec]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function.sugar]
-tests/test_import_layering.py::test_module_imports_standalone[scaly.function.tree]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.function]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.inspect]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.ir.einsum]
@@ -6412,55 +6453,3 @@ tests/viz/test_recording.py::test_result_harvest_selects_midpoint_success_determ
 tests/viz/test_recording.py::test_static_geometry_gets_its_own_scene_topic_and_is_logged_once
 tests/viz/test_recording.py::test_sweep_cells_live_next_to_the_selected_csv
 tests/viz/test_recording.py::test_track_scene_draws_the_center_loop_and_one_cube_per_cone
-typing_playground/tests/test_function.py::test_a_fully_shaped_declaration_is_one_instance_built_now_under_its_own_name
-typing_playground/tests/test_function.py::test_a_group_is_one_parameter
-typing_playground/tests/test_function.py::test_a_missing_output_declaration_is_read_off_the_trace
-typing_playground/tests/test_function.py::test_body_names_are_independent_of_declared_names
-typing_playground/tests/test_function.py::test_call_dispatches_on_the_leaf_kind
-typing_playground/tests/test_function.py::test_calls_return_the_declared_structure
-typing_playground/tests/test_function.py::test_composition_through_symbolic_call
-typing_playground/tests/test_function.py::test_derivatives_keep_the_source_inputs
-typing_playground/tests/test_function.py::test_gradient_and_hessian_need_a_scalar
-typing_playground/tests/test_function.py::test_group_parts_are_the_body_parameters
-typing_playground/tests/test_function.py::test_grouping_is_not_a_signature
-typing_playground/tests/test_function.py::test_names_and_shapes_are_declared_not_inferred
-typing_playground/tests/test_function.py::test_output_count_and_shape_are_checked_at_the_decorator
-typing_playground/tests/test_function.py::test_seeded_modes_append_one_parameter
-typing_playground/tests/test_function.py::test_unknown_of_or_wrt_fails_at_build_time_naming_the_choices
-typing_playground/tests/test_function.py::test_vmap_batches_every_leaf_and_keeps_the_trees
-typing_playground/tests/test_function.py::test_wrong_shape_at_call_is_a_runtime_error
-typing_playground/tests/test_function.py::test_wrong_structure_at_call_is_a_runtime_error
-typing_playground/tests/test_function.py::test_zero_parameters
-typing_playground/tests/test_instances.py::test_bare_function_infers_everything_from_the_call
-typing_playground/tests/test_instances.py::test_bare_function_is_transformed_by_its_inferred_names
-typing_playground/tests/test_instances.py::test_bare_function_refuses_array_likes
-typing_playground/tests/test_instances.py::test_bare_function_traces_once_per_instance
-typing_playground/tests/test_instances.py::test_call_binds_then_dispatches
-typing_playground/tests/test_instances.py::test_calls_instantiate_and_cache
-typing_playground/tests/test_instances.py::test_declared_shapes_still_bind
-typing_playground/tests/test_instances.py::test_fully_shaped_is_eager_and_holes_need_shapes
-typing_playground/tests/test_instances.py::test_gradient_of_holes_binds_per_call
-typing_playground/tests/test_instances.py::test_helpers_cost_nothing_until_called
-typing_playground/tests/test_instances.py::test_inferred_outputs_with_holes_are_transformed_at_binding
-typing_playground/tests/test_instances.py::test_instance_names_carry_the_signature
-typing_playground/tests/test_instances.py::test_jacobian_and_adjoint_of_holes
-typing_playground/tests/test_instances.py::test_scalar_checks_move_to_instantiation
-typing_playground/tests/test_instances.py::test_seeded_transforms_append_a_parameter_with_holes
-typing_playground/tests/test_instances.py::test_structure_is_checked_before_shapes
-typing_playground/tests/test_instances.py::test_trace_time_resolution_inside_another_body
-typing_playground/tests/test_instances.py::test_vmap_of_holes_strips_the_axis_to_bind_the_source
-typing_playground/tests/test_opti.py::test_degree_tracking_used_by_the_proof
-typing_playground/tests/test_opti.py::test_nlp_backend_takes_any_spec
-typing_playground/tests/test_opti.py::test_problem_carries_spec_and_trees
-typing_playground/tests/test_opti.py::test_problem_checks_the_spec_at_the_decorator
-typing_playground/tests/test_opti.py::test_qp_backend_is_gated_by_the_quadratic_proof
-typing_playground/tests/test_opti.py::test_qp_problem_is_a_problem
-typing_playground/tests/test_opti.py::test_solution_and_warm_start_have_the_variables_structure
-typing_playground/tests/test_opti.py::test_solver_name_and_backend
-typing_playground/tests/test_opti.py::test_solver_signature_is_fixed
-typing_playground/tests/test_trees.py::test_duplicate_names_rejected_within_a_tree
-typing_playground/tests/test_trees.py::test_group_widths_and_nesting
-typing_playground/tests/test_trees.py::test_leaf_shapes
-typing_playground/tests/test_trees.py::test_relabel_and_with_shapes_keep_structure_and_holes
-typing_playground/tests/test_trees.py::test_resolved_checks_count_and_declared_shapes
-typing_playground/tests/test_trees.py::test_symbols_follow_the_structure

@@ -4,6 +4,7 @@ and a lowered program with no float64 value in it."""
 
 from __future__ import annotations
 
+from typing import Annotated
 from pathlib import Path
 
 import numpy as np
@@ -43,8 +44,8 @@ def _routine(name: str, A: sc.Expr, b: sc.Expr) -> tuple[sc.Expr, ...]:
 
 
 def _typed(name: str, batch: tuple[int, ...], dtype: sc.DType) -> sc.Function:
-  @sc.function(sc.arg("A", sc.TensorType((*batch, N, N), dtype)), sc.arg("b", sc.TensorType((*batch, N, 2), dtype)), name=f"{name}_{dtype}")
-  def fn(A, b):
+  @sc.function(f"{name}_{dtype}")
+  def fn(A: Annotated[sc.DenseTensor, sc.TensorType((*batch, N, N), dtype)], b: Annotated[sc.DenseTensor, sc.TensorType((*batch, N, 2), dtype)]):
     return _routine(name, A, b)
 
   return fn
@@ -107,10 +108,10 @@ def test_the_pivot_test_uses_the_epsilon_of_the_matrix_dtype(name, a) -> None:
   n = a.shape[0]
 
   def status(dtype: sc.DType) -> int:
-    @sc.function(
-      sc.arg("A", sc.TensorType((n, n), dtype)), sc.arg("b", sc.TensorType((n,), dtype)), outputs=sc.arg("status", sc.TensorType((), sc.dtypes.int32))
-    )
-    def fn(A, b):
+    @sc.function
+    def fn(
+      A: Annotated[sc.DenseTensor, sc.TensorType((n, n), dtype)], b: Annotated[sc.DenseTensor, sc.TensorType((n,), dtype)]
+    ) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int32), "status"]:
       return _routine(name, A, b)[-1]
 
     return int(np.asarray(fn(a.astype(dtype.numpy()), np.ones(n, dtype=dtype.numpy()))))
@@ -155,10 +156,10 @@ def test_float32_derivatives_match_float64_finite_differences(name) -> None:
   size = N * N + N
   f32 = sc.TensorType((size,), sc.dtypes.float32)
 
-  @sc.function(sc.arg("p", f32), outputs=sc.group(sc.arg("x"), sc.arg("c")))
-  def solve(p):
+  @sc.function
+  def solve(p: Annotated[sc.Expr[np.ndarray], f32]) -> sc.Tup[Annotated[sc.AnyTensor, "x"], Annotated[sc.AnyTensor, "c"]]:
     x = _routine(name, p[: N * N].reshape((N, N)), p[N * N :])[0]
-    return x, _cost(x)
+    return sc.tup(x, _cost(x))
 
   rng = np.random.default_rng(21)
   p = np.concatenate([MATRICES[name](rng).reshape(-1), rng.normal(size=N)]).astype(np.float32)
@@ -215,8 +216,8 @@ def test_every_float32_triangular_variant_matches_float64(lower, trans, unit) ->
   t, b = _triangular(rng).astype(np.float32), rng.normal(size=(N, 3)).astype(np.float32)
 
   def solve(dtype: sc.DType) -> np.ndarray:
-    @sc.function(sc.arg("T", (N, N), dtype=...), sc.arg("b", (N, 3), dtype=...), name="variant")
-    def fn(T, b):
+    @sc.function("variant")
+    def fn(T: Annotated[sc.DenseTensor, (N, N)], b: Annotated[sc.DenseTensor, (N, 3)]):
       return linalg.solve_triangular(T, b, lower=lower, trans=trans, unit_diagonal=unit)
 
     return np.asarray(fn(t.astype(dtype.numpy()), b.astype(dtype.numpy())))

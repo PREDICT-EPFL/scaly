@@ -1,5 +1,6 @@
 """Sparse typed interfaces pass declared-order values and publish one local pattern per leaf."""
 
+from typing import Annotated
 from math import prod
 import re
 import subprocess
@@ -48,8 +49,8 @@ def test_sparse_headers_compile_and_run_declared_layouts(lang, layout, batch, em
   if empty and isinstance(out_layout, sc.SparsityPattern):
     out_layout = sc.SparsityPattern(pattern.shape, (), ())
 
-  @sc.function(sc.arg("a", type_, layout=layout), outputs=sc.arg("b", type_, layout=out_layout), name="sparse_abi")
-  def fun(a):
+  @sc.function("sparse_abi")
+  def fun(a: Annotated[sc.AnyTensor, type_, sc.Layout(layout)]) -> Annotated[sc.AnyTensor, type_, "b", sc.Layout(out_layout)]:
     return a * 2.0
 
   module = write_module(fun, tmp_path, lang=lang)
@@ -144,8 +145,8 @@ def test_sparse_headers_compile_and_run_declared_layouts(lang, layout, batch, em
 def test_sparse_headers_split_shared_names_and_avoid_alias_collisions(lang, tmp_path):
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
 
-  @sc.function(sc.arg("x_t", type_), sc.arg("x", type_), outputs=sc.arg("x", type_), name="names")
-  def fun(a, b):
+  @sc.function("names")
+  def fun(a: Annotated[sc.AnyTensor, type_, "x_t"], b: Annotated[sc.AnyTensor, type_, "x"]) -> Annotated[sc.AnyTensor, type_, "x"]:
     return a + b
 
   module = write_module(fun, tmp_path, lang=lang)
@@ -163,9 +164,14 @@ def test_sparse_headers_split_shared_names_and_avoid_alias_collisions(lang, tmp_
 
 @pytest.mark.parametrize("lang", ["c", "cpp"])
 def test_dense_headers_allow_internal_sparse_calls(lang):
-  inner = sc.function(sc.arg("x", sc.TensorType(PATTERN.shape, pattern=PATTERN)), name="sparse_header_inner")(lambda x: x.sin())
-  outer = sc.function(sc.arg("x", PATTERN.nnz), outputs=sc.arg("out", PATTERN.nnz), name="dense_header_outer")(
-    lambda x: sc.values(inner(sc.pack(x, PATTERN)))
+  inner = sc.Function.build(
+    lambda x: x.sin(), (Annotated[sc.AnyTensor, sc.TensorType(PATTERN.shape, pattern=PATTERN), "x"],), name="sparse_header_inner"
+  )
+  outer = sc.Function.build(
+    lambda x: sc.values(inner(sc.pack(x, PATTERN))),
+    (Annotated[sc.Expr[np.ndarray], PATTERN.nnz, "x"],),
+    outputs=Annotated[sc.Expr[np.ndarray], PATTERN.nnz, "out"],
+    name="dense_header_outer",
   )
   header = render_c_api_header(outer, lang=lang)
   assert outer.name in header
@@ -177,8 +183,8 @@ def test_dense_headers_allow_internal_sparse_calls(lang):
 def test_declared_sparse_and_derivative_metadata_coexist(lang, empty, tmp_path):
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
 
-  @sc.function(sc.arg("spjac_y:x", type_), sc.arg("x", 2), outputs=sc.arg("y"), name="mixed_metadata")
-  def fun(a, x):
+  @sc.function("mixed_metadata")
+  def fun(a: Annotated[sc.AnyTensor, type_, "spjac_y:x"], x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.values(a).sum() + (sc.const(np.zeros(2)) if empty else x * x).sum()
 
   derivative = sc.sparse_jacobian(fun, "y", "x", name="mixed_sparse")
@@ -195,8 +201,8 @@ def test_declared_sparse_and_derivative_metadata_coexist(lang, empty, tmp_path):
 
 @pytest.mark.parametrize("lang", ["c", "cpp"])
 def test_sparse_output_named_after_function_compiles(lang, tmp_path):
-  @sc.function(sc.arg("x", PATTERN.nnz), name="selfsparse")
-  def selfsparse(x):
+  @sc.function("selfsparse")
+  def selfsparse(x: Annotated[sc.VectorXd, PATTERN.nnz]):
     return sc.pack(x, PATTERN)
 
   module = write_module(selfsparse, tmp_path, lang=lang)
@@ -212,9 +218,11 @@ def test_sparse_output_named_after_function_compiles(lang, tmp_path):
 def test_cpp_sparse_metadata_avoids_declared_function_and_library_names(name, side, tmp_path):
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
   if side == "input":
-    fun = sc.function(sc.arg(name, type_), name="f")(lambda a: sc.values(a))
+    fun = sc.Function.build(lambda a: sc.values(a), (Annotated[sc.AnyTensor, type_, name],), name="f")
   else:
-    fun = sc.function(sc.arg("v", PATTERN.nnz), outputs=sc.arg(name, type_), name="f")(lambda v: sc.pack(v, PATTERN))
+    fun = sc.Function.build(
+      lambda v: sc.pack(v, PATTERN), (Annotated[sc.Expr[np.ndarray], PATTERN.nnz, "v"],), outputs=Annotated[sc.AnyTensor, type_, name], name="f"
+    )
   module = write_module(fun, tmp_path, lang="cpp", casadi=True)
   main = tmp_path / "main.cpp"
   main.write_text(f'#include "{module.header_name}"\nint main() {{ return 0; }}\n')
@@ -229,8 +237,8 @@ def test_cpp_sparse_metadata_avoids_solver_declarations(name, tmp_path):
 
   type_ = sc.TensorType(PATTERN.shape, pattern=PATTERN)
 
-  @sc.function(sc.arg(name, type_), sc.arg("mu", 2), outputs=sc.arg("b", type_), name="solver_names")
-  def fun(a, mu):
+  @sc.function("solver_names")
+  def fun(a: Annotated[sc.AnyTensor, type_, name], mu: sc.Vector2d) -> Annotated[sc.AnyTensor, type_, "b"]:
     qp = build_qp(P=sc.const(np.eye(2)), c=-mu, name="solver_qp")
     return a * qp(mu)[0][0]
 

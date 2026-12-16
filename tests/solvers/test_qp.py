@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -20,8 +21,8 @@ def test_sparse_qp_dependency_mask_keeps_entries_that_probe_to_zero() -> None:
 @pytest.mark.parametrize("location", ["cost", "eq", "ineq", "lb", "ub", "ineq-lo", "ineq-hi", "parameter"])
 @pytest.mark.parametrize("form", ["direct", "call", "map", "cond"])
 def test_qp_proof_rejects_stopped_derivatives(location: str, form: str) -> None:
-  @sc.function(sc.arg("value"), outputs=sc.arg("frozen"))
-  def freeze(value: sc.Expr) -> sc.Expr:
+  @sc.function
+  def freeze(value: sc.Expr[np.ndarray]) -> Annotated[sc.AnyTensor, "frozen"]:
     return sc.stop_gradient(value)
 
   def terms(x: sc.Expr, p: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
@@ -45,9 +46,9 @@ def test_qp_proof_rejects_stopped_derivatives(location: str, form: str) -> None:
     quantity = x * frozen - 1 if location in {"eq", "ineq"} else frozen
     return cost, quantity
 
-  @sc.function(sc.arg("x", 2), sc.arg("p", 2), outputs=sc.group(sc.arg("cost", ()), sc.arg("quantity", 2)))
-  def values(x: sc.Expr, p: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return terms(x, p)
+  @sc.function
+  def values(x: sc.Vector2d, p: sc.Vector2d) -> sc.Tup[Annotated[sc.Scalar64, "cost"], Annotated[sc.Vector2d, "quantity"]]:
+    return sc.tup(*terms(x, p))
 
   x, p = np.array([0.3, 1.4]), np.array([1.2, 0.8])
   cost, quantity = values(x, p)
@@ -57,8 +58,8 @@ def test_qp_proof_rejects_stopped_derivatives(location: str, form: str) -> None:
   np.testing.assert_allclose(cost, expected_cost)
   np.testing.assert_allclose(quantity, x * x - 1 if location in {"eq", "ineq"} else p if location == "parameter" else x)
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", 2))
-  def stopped(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def stopped(x: sc.Vector2d, p: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     cost, quantity = terms(x, p)
     inequality = (
       sc.bounded(quantity, hi=1) if location == "ineq" else sc.bounded(x, lo=quantity) if location == "ineq-lo" else sc.bounded(x, hi=quantity)
@@ -95,7 +96,7 @@ def test_qp_proof_treats_a_condition_on_the_variables_as_nonlinear(location: str
       }[operation]()
     return sc.cast(value > 0.0, "float64") if location in {"lb", "ineq-hi"} else sc.where(value > 0.0, value, -value)
 
-  absolute = sc.function(sc.arg("value"), outputs=sc.arg("absolute"))(bare)
+  absolute = sc.Function.build(bare, (Annotated[sc.Expr[np.ndarray], "value"],), outputs=Annotated[sc.AnyTensor, "absolute"])
 
   def kink(x: sc.Expr) -> sc.Expr:
     return (
@@ -108,8 +109,8 @@ def test_qp_proof_treats_a_condition_on_the_variables_as_nonlinear(location: str
       else bare(x)
     )
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", 2))
-  def kinked(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def kinked(x: sc.Vector2d, p: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     term = kink(x)
     return sc.ProblemSpec(
       minimize=sc.sumsqr(x) + p.sum() + (term.sum() if location == "cost" else 0.0),
@@ -123,8 +124,8 @@ def test_qp_proof_treats_a_condition_on_the_variables_as_nonlinear(location: str
 
 @pytest.mark.solver("piqp")
 def test_qp_proof_accepts_a_condition_on_the_parameters() -> None:
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", 2))
-  def switched(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def switched(x: sc.Vector2d, p: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - sc.where(p > 0.0, p, 2.0 * p)))
 
   x = sc.solver(switched, "piqp")(np.array([1.5, -1.0]))[0]
@@ -135,8 +136,8 @@ def test_qp_proof_accepts_a_condition_on_the_parameters() -> None:
 def test_sparse_qp_keeps_matrix_entries_a_parameter_condition_can_switch_on() -> None:
   """The pattern probe draws one parameter value, at which the gated entry may be zero."""
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", 1))
-  def gated(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def gated(x: sc.Vector2d, p: sc.Vector1d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x), eq=(x[0] + sc.where(p[0] < 0.0, 1.0, 0.0) * x[1] - 1.0,))
 
   for sparse in (False, True):

@@ -1,5 +1,6 @@
 """Accumulator schedules preserve ordered sums, including empty domains and output tails."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -11,9 +12,15 @@ from scaly.passes.range import lower_function, main_proc
 
 
 def _function(shapes, body, lowering="block"):
-  @sc.function(sc.group(*(sc.arg(f"x{k}", shape) for k, shape in enumerate(shapes))), outputs=sc.arg("y"), name="accumulator")
-  def fn(inputs):
+  def fn_body(inputs):
     return body(*inputs).with_lowering(lowering)
+
+  fn = sc.Function.build(
+    fn_body,
+    (sc.Tup.of(*(Annotated[sc.Expr[np.ndarray], shape, f"x{k}"] for k, shape in enumerate(shapes))),),
+    outputs=Annotated[sc.AnyTensor, "y"],
+    name="accumulator",
+  )
 
   return fn
 
@@ -65,13 +72,13 @@ def test_sum_of_special_values_matches_numpy(isolated_cache):
 
 
 def test_mapped_sums_keep_scalar_accumulators_in_their_procedure(isolated_cache):
-  @sc.function(sc.group(sc.arg("x", 3), sc.arg("weights", 3)), outputs=sc.arg("y"), name="sum_stage")
-  def stage(inputs):
+  @sc.function("sum_stage")
+  def stage(inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.Vector3d, "weights"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, weights = inputs
     return (x.sum() * weights.exp().sum()).block()
 
-  @sc.function(sc.group(sc.arg("z", 15), sc.arg("weights", 3)), outputs=sc.arg("y"), name="sum_map")
-  def fn(inputs):
+  @sc.function("sum_map")
+  def fn(inputs: sc.Tup[Annotated[sc.VectorXd, 15, "z"], Annotated[sc.Vector3d, "weights"]]) -> Annotated[sc.AnyTensor, "y"]:
     z, weights = inputs
     return _mapped_call(stage, 5, [(z, 0, 3), (weights, 0, 0)])
 
@@ -84,12 +91,12 @@ def test_strided_product_keeps_automatic_scalarization_and_constant_folding(isol
   selection = np.zeros((40, 40))
   selection[np.arange(40), np.arange(40) * 7 % 40] = 1
 
-  @sc.function(sc.group(sc.arg("x", (40, 20))), outputs=sc.arg("y"), name="auto_product_stage")
-  def stage(inputs):
+  @sc.function("auto_product_stage")
+  def stage(inputs: sc.Tup[Annotated[sc.MatrixXd, (40, 20), "x"]]) -> Annotated[sc.AnyTensor, "y"]:
     return inputs[0].T @ sc.const(selection)
 
-  @sc.function(sc.group(sc.arg("z", 2400)), outputs=sc.arg("y"), name="auto_product_map")
-  def fn(inputs):
+  @sc.function("auto_product_map")
+  def fn(inputs: sc.Tup[Annotated[sc.VectorXd, 2400, "z"]]) -> Annotated[sc.AnyTensor, "y"]:
     return _mapped_call(stage, 3, [(inputs[0], 0, 800)])
 
   (stage_loop,) = [n for n in _lowered(fn).args if n.op == ProgramOp.FOR and n.args[0].attrs.get("mapped")]

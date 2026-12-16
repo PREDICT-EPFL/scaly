@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import shutil
 import subprocess
 import sys
@@ -24,11 +25,11 @@ MATRIX = sc.TensorType((3, 4), pattern=PATTERN)
 EM_AARCH64 = 183
 
 
-@sc.function(
-  sc.arg("a", MATRIX, layout="csc"), sc.arg("x", 4), outputs=sc.group(sc.arg("y"), sc.arg("b", MATRIX, layout="csr")), name="sparse_kernel"
-)
-def sparse_kernel(a: sc.Expr, x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-  return a @ x.cos(), a.sin() * 2.0
+@sc.function("sparse_kernel")
+def sparse_kernel(
+  a: Annotated[sc.AnyTensor, MATRIX, sc.CSC], x: sc.Vector4d
+) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, MATRIX, "b", sc.CSR]]:
+  return sc.tup(a @ x.cos(), a.sin() * 2.0)
 
 
 @dataclass(frozen=True)

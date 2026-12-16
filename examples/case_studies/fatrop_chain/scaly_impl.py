@@ -7,29 +7,34 @@ and one fourth-order Runge-Kutta step per interval over four seconds.
 
 from __future__ import annotations
 
+from typing import Annotated
+
 import numpy as np
 
 import scaly as sc
 
 SPRING, REST_LENGTH, MASS, GRAVITY = 1.6, 0.0055, 0.03, 9.81
+NU = 2
+type Control = Annotated[sc.VectorXd, NU]
 
 
 def sizes(no_masses: int = 6) -> tuple[int, int]:
   """State and control sizes for the free masses and actuated end mass."""
-  return 2 * (2 * no_masses + 1), 2
+  return 2 * (2 * no_masses + 1), NU
 
 
 def chain_model(no_masses: int = 6) -> sc.Function:
   """Spring forces and gravity for free masses, and the end mass's commanded velocity."""
-  nx, nu = sizes(no_masses)
+  nx, _ = sizes(no_masses)
+  type State = Annotated[sc.VectorXd, nx]
 
-  @sc.function(sc.arg("left", 2), sc.arg("right", 2))
-  def force(left: sc.Expr, right: sc.Expr) -> sc.Expr:
+  @sc.function
+  def force(left: sc.Vector2d, right: sc.Vector2d) -> sc.Vector2d:
     displacement = right - left
     return SPRING * (1.0 - REST_LENGTH / sc.norm_2(displacement)) * displacement
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", nu), outputs=sc.arg("xdot"), name=f"paper_chain_M{no_masses}")
-  def model(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function(f"paper_chain_M{no_masses}")
+  def model(x: State, u: Control) -> Annotated[State, "xdot"]:
     positions = sc.concat([sc.const(np.zeros(2)), x[: 2 * (no_masses + 1)]])
     forces = sc.vmap(force, no_masses + 1)(sc.window(positions, 0, 2), sc.window(positions, 2, 2)).ravel()
     gravity = sc.const(np.tile([0.0, -GRAVITY], no_masses))
@@ -41,11 +46,12 @@ def chain_model(no_masses: int = 6) -> sc.Function:
 
 def chain_step(no_masses: int = 6, dt: float = 0.16) -> sc.Function:
   """One fourth-order Runge-Kutta step with constant control."""
-  nx, nu = sizes(no_masses)
+  nx, _ = sizes(no_masses)
+  type State = Annotated[sc.VectorXd, nx]
   model = chain_model(no_masses)
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", nu), name=f"paper_chain_step_M{no_masses}")
-  def step(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function(f"paper_chain_step_M{no_masses}")
+  def step(x: State, u: Control) -> State:
     k1 = model(x, u)
     k2 = model(x + 0.5 * dt * k1, u)
     k3 = model(x + 0.5 * dt * k2, u)
@@ -59,19 +65,21 @@ def build(no_masses: int = 6, horizon: int = 25, duration: float = 4.0) -> sc.Pr
   """The hand-written multiple-shooting problem, ordered by stage as [x_k, u_k]."""
   nx, nu = sizes(no_masses)
   width = nx + nu
+  type State = Annotated[sc.VectorXd, nx]
+  type Decisions = Annotated[sc.VectorXd, horizon * width + nx]
   step = chain_step(no_masses, duration / horizon)
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", nu), sc.arg("xnext", nx))
-  def gap(x: sc.Expr, u: sc.Expr, xnext: sc.Expr) -> sc.Expr:
+  @sc.function
+  def gap(x: State, u: Control, xnext: State) -> State:
     return xnext - step(x, u)
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", nu))
-  def cost(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def cost(x: State, u: Control) -> sc.Scalar64:
     end_error = x[2 * no_masses : 2 * (no_masses + 1)] - sc.const(np.array([1.0, 0.0]))
     return 25.0 * sc.sumsqr(end_error) + sc.sumsqr(x[2 * (no_masses + 1) :]) + 0.01 * sc.sumsqr(u)
 
-  @sc.problem(vars=sc.arg("z", horizon * width + nx), params=sc.arg("x0", nx), name=f"paper_chain_M{no_masses}_N{horizon}")
-  def problem(z: sc.Expr, x0: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem(f"paper_chain_M{no_masses}_N{horizon}")
+  def problem(z: Decisions, x0: State) -> sc.ProblemSpec[Decisions]:
     gaps = sc.vmap(gap, horizon)(sc.window(z, 0, width), sc.window(z, nx, width), sc.window(z, width, width)).ravel()
     costs = sc.vmap(cost, horizon)(sc.window(z, 0, width), sc.window(z, nx, width))
     controls = z[: horizon * width].reshape((horizon, width))[:, nx:].ravel()

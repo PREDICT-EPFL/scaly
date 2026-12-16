@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable
-from typing import Any, Protocol, cast, overload
+import sys
+from collections.abc import Callable, Mapping
+from typing import Any, Literal, Protocol, cast, overload
 
 import numpy as np
 
@@ -15,92 +16,67 @@ from ..ad.sparse import Triangle
 from ..ad.sparse import sparse_hessian as _expr_sparse_hessian
 from ..ad.sparse import sparse_jacobian as _expr_sparse_jacobian
 from ..ir.expr import Expr, substitute
-from ..ir.layout import Layout
 from ..ir.types import SparsityPattern
+from .annotated import AnyTensor, DenseTensor, DerivativeLayout, Dual, Seeded, Tup, annotation_scope, declarations
 from .concrete import ConcreteFunction, CustomRules
 from .factory import Adj, Fwd, Grad, Hess, Jac, SpHess, SpJac
 from .model import Function, _traced, derived_name, lift
-from .tree import Array, NumericalArray, Tree, _DenseNumerical, _G, append_parameter, arg, parameter_list
+from .spec import NumericalArray, _Spec, _DenseNumerical, _Tuple, _Hole, _Leaf, append_parameter
 
 
-class _InferredOutputs[NI, *Ss](Protocol):
-  """What ``@function(...)`` without ``outputs=`` returns. The symbolic output type is the body's;
-  the numerical one is ``NumericalArray`` for an ``Expr`` body and ``Any`` otherwise, since no map from one
-  to the other exists (README, "Why a wrapper class exists")."""
+class _Named(Protocol):
+  """An annotated decorator with an explicit function name."""
 
-  @overload
-  def __call__(self, fn: Callable[[*Ss], Expr], /) -> Function[tuple[*Ss], NI, Expr, NumericalArray]: ...
-  @overload
-  def __call__[SO](self, fn: Callable[[*Ss], SO], /) -> Function[tuple[*Ss], NI, SO, Any]: ...
+  def __call__[*Ps, R](self, fn: Callable[[*Ps], R], /) -> Function[Tup[*Ps], R]: ...
 
 
 class _Bare(Protocol):
-  """What ``@function()`` returns. A body without parameters counts as fully declared."""
+  """What ``@function(bare=True)`` returns. A body without parameters counts as fully declared."""
 
   @overload
-  def __call__(self, fn: Callable[[], Expr], /) -> Function[tuple[()], tuple[()], Expr, NumericalArray]: ...
+  def __call__(self, fn: Callable[[], Expr], /) -> Function[Dual[tuple[()], tuple[()]], Dual[Expr, NumericalArray]]: ...
   @overload
-  def __call__[SO](self, fn: Callable[[], SO], /) -> Function[tuple[()], tuple[()], SO, Any]: ...
+  def __call__[SO](self, fn: Callable[[], SO], /) -> Function[Dual[tuple[()], tuple[()]], Dual[SO, Any]]: ...
   @overload
-  def __call__[*Ss, SO](self, fn: Callable[[*Ss], SO], /) -> Function[tuple[*Ss], Any, SO, Any]: ...
+  def __call__[*Ss, SO](self, fn: Callable[[*Ss], SO], /) -> Function[Dual[tuple[*Ss], Any], Dual[SO, Any]]: ...
 
 
-# One overload per width: turning the slots' `Tree[S, N]`s into the two parameter lists is the type-level
-# map Python lacks (README, "Why a wrapper class exists"). The second ladder omits `outputs`, which the
-# trace then supplies. Bare comes last: no slots and no `outputs`.
-# fmt: off
 @overload
-def function[SO, NO](*, outputs: Tree[SO, NO], name: str | None = None) -> Callable[[Callable[[], SO]], Function[tuple[()], tuple[()], SO, NO]]: ...
+def function[*Ps, R](fn: Callable[[*Ps], R], /) -> Function[Tup[*Ps], R]: ...
 @overload
-def function[SA, NA, SO, NO](a: Tree[SA, NA], /, *, outputs: Tree[SO, NO], name: str | None = None) -> Callable[[Callable[[SA], SO]], Function[tuple[SA], tuple[NA], SO, NO]]: ...
+def function(label: str, /) -> _Named: ...
 @overload
-def function[SA, NA, SB, NB, SO, NO](a: Tree[SA, NA], b: Tree[SB, NB], /, *, outputs: Tree[SO, NO], name: str | None = None) -> Callable[[Callable[[SA, SB], SO]], Function[tuple[SA, SB], tuple[NA, NB], SO, NO]]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SO, NO](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], /, *, outputs: Tree[SO, NO], name: str | None = None) -> Callable[[Callable[[SA, SB, SC], SO]], Function[tuple[SA, SB, SC], tuple[NA, NB, NC], SO, NO]]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SD, ND, SO, NO](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], d: Tree[SD, ND], /, *, outputs: Tree[SO, NO], name: str | None = None) -> Callable[[Callable[[SA, SB, SC, SD], SO]], Function[tuple[SA, SB, SC, SD], tuple[NA, NB, NC, ND], SO, NO]]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SD, ND, SE, NE, SO, NO](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], d: Tree[SD, ND], e: Tree[SE, NE], /, *, outputs: Tree[SO, NO], name: str | None = None) -> Callable[[Callable[[SA, SB, SC, SD, SE], SO]], Function[tuple[SA, SB, SC, SD, SE], tuple[NA, NB, NC, ND, NE], SO, NO]]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SD, ND, SE, NE, SF, NF, SO, NO](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], d: Tree[SD, ND], e: Tree[SE, NE], f: Tree[SF, NF], /, *, outputs: Tree[SO, NO], name: str | None = None) -> Callable[[Callable[[SA, SB, SC, SD, SE, SF], SO]], Function[tuple[SA, SB, SC, SD, SE, SF], tuple[NA, NB, NC, ND, NE, NF], SO, NO]]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SD, ND, SE, NE, SF, NF, SG, NG, SO, NO](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], d: Tree[SD, ND], e: Tree[SE, NE], f: Tree[SF, NF], g: Tree[SG, NG], /, *, outputs: Tree[SO, NO], name: str | None = None) -> Callable[[Callable[[SA, SB, SC, SD, SE, SF, SG], SO]], Function[tuple[SA, SB, SC, SD, SE, SF, SG], tuple[NA, NB, NC, ND, NE, NF, NG], SO, NO]]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SD, ND, SE, NE, SF, NF, SG, NG, SH, NH, SO, NO](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], d: Tree[SD, ND], e: Tree[SE, NE], f: Tree[SF, NF], g: Tree[SG, NG], h: Tree[SH, NH], /, *, outputs: Tree[SO, NO], name: str | None = None) -> Callable[[Callable[[SA, SB, SC, SD, SE, SF, SG, SH], SO]], Function[tuple[SA, SB, SC, SD, SE, SF, SG, SH], tuple[NA, NB, NC, ND, NE, NF, NG, NH], SO, NO]]: ...
-@overload
-def function[SA, NA](a: Tree[SA, NA], /, *, name: str | None = None) -> _InferredOutputs[tuple[NA], SA]: ...
-@overload
-def function[SA, NA, SB, NB](a: Tree[SA, NA], b: Tree[SB, NB], /, *, name: str | None = None) -> _InferredOutputs[tuple[NA, NB], SA, SB]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], /, *, name: str | None = None) -> _InferredOutputs[tuple[NA, NB, NC], SA, SB, SC]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SD, ND](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], d: Tree[SD, ND], /, *, name: str | None = None) -> _InferredOutputs[tuple[NA, NB, NC, ND], SA, SB, SC, SD]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SD, ND, SE, NE](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], d: Tree[SD, ND], e: Tree[SE, NE], /, *, name: str | None = None) -> _InferredOutputs[tuple[NA, NB, NC, ND, NE], SA, SB, SC, SD, SE]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SD, ND, SE, NE, SF, NF](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], d: Tree[SD, ND], e: Tree[SE, NE], f: Tree[SF, NF], /, *, name: str | None = None) -> _InferredOutputs[tuple[NA, NB, NC, ND, NE, NF], SA, SB, SC, SD, SE, SF]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SD, ND, SE, NE, SF, NF, SG, NG](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], d: Tree[SD, ND], e: Tree[SE, NE], f: Tree[SF, NF], g: Tree[SG, NG], /, *, name: str | None = None) -> _InferredOutputs[tuple[NA, NB, NC, ND, NE, NF, NG], SA, SB, SC, SD, SE, SF, SG]: ...
-@overload
-def function[SA, NA, SB, NB, SC, NC, SD, ND, SE, NE, SF, NF, SG, NG, SH, NH](a: Tree[SA, NA], b: Tree[SB, NB], c: Tree[SC, NC], d: Tree[SD, ND], e: Tree[SE, NE], f: Tree[SF, NF], g: Tree[SG, NG], h: Tree[SH, NH], /, *, name: str | None = None) -> _InferredOutputs[tuple[NA, NB, NC, ND, NE, NF, NG, NH], SA, SB, SC, SD, SE, SF, SG, SH]: ...
-@overload
-def function(*, name: str | None = None) -> _Bare: ...
-# fmt: on
-def function(
-  *inputs: Tree[Any, Any], outputs: Tree[Any, Any] | None = None, name: str | None = None
-) -> Callable[[Callable[..., Any]], Function[Any, Any, Any, Any]]:
-  """Trace a callable with one declaration per parameter and an optional output tree."""
+def function(*, bare: Literal[True]) -> _Bare: ...
+def function(body: Callable[..., Any] | str | None = None, /, *, bare: bool = False) -> Any:
+  """Trace a body once for each combination of input shapes, dtypes and sparsity patterns.
 
-  def decorate(fn: Callable[..., Any]) -> Function[Any, Any, Any, Any]:
-    function_name = name or getattr(fn, "__name__", "fn")
-    parameters = tuple(inspect.signature(fn).parameters.values())
-    if (inputs or outputs is not None) and (
-      len(parameters) != len(inputs) or any(p.kind not in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in parameters)
-    ):
-      raise TypeError(f"{function_name}: declare one tree per positional parameter, got {len(inputs)} declarations for {len(parameters)} parameters")
-    return _traced(Function(function_name, fn, None if not inputs and outputs is None and parameters else parameter_list(inputs), outputs))
+  Use ``@function`` or ``@function("name")`` to read the signature. Omit the return
+  annotation to infer outputs during tracing. With no annotations, the first call
+  determines the input structure too. Use ``@function(bare=True)`` to ignore annotations.
+  """
+  if body is None:
+    if bare:
+      return _bare
+    raise TypeError("use @sc.function to read annotations or @sc.function(bare=True) to ignore them")
+  if bare:
+    raise TypeError("use @sc.function(bare=True) without a body or name")
+  scope = annotation_scope(sys._getframe(1))
+  if isinstance(body, str):
+    return lambda fn: _annotated(fn, body, scope(fn))
+  return _annotated(body, None, scope(body))
 
-  return decorate
+
+def _bare(fn: Callable[..., Any], name: str | None = None) -> Function[Any, Any]:
+  inputs = None if inspect.signature(fn).parameters else _Tuple(())
+  return _traced(Function(name or getattr(fn, "__name__", "fn"), fn, inputs, None))
+
+
+def _annotated(fn: Callable[..., Any], name: str | None, localns: Mapping[str, Any]) -> Function[Any, Any]:
+  function_name = name or getattr(fn, "__name__", "fn")
+  declared = declarations(fn, function_name, localns)
+  if declared is None:
+    return _bare(fn, function_name)
+  return _traced(Function(function_name, fn, *declared))
 
 
 def _expr_wrt(
@@ -134,16 +110,16 @@ def _function_names(operation: str, args: tuple[Expr | str, ...], wrt: Expr | st
   return function_of, function_wrt
 
 
-def _typed_result[SI, NI](result: ConcreteFunction[Any, Any, Any, Any], input_tree: Tree[SI, NI]) -> ConcreteFunction[SI, NI, Expr, NumericalArray]:
-  output_tree = arg(result.output_names[0], result.outputs[0].type, layout=result.output_tree.layouts[0])
-  return result._with_trees(input_tree, output_tree)
+def _typed_result(result: ConcreteFunction[Any, Any, Any, Any], input_spec: _Spec) -> ConcreteFunction:
+  output_spec = _Leaf(result.output_names[0], result.outputs[0].type, layout=result.output_spec.layouts[0])
+  return result._replace(input_spec=input_spec, output_spec=output_spec)
 
 
-def _declared(source: Function[Any, Any, Any, Any], of: str | None, wrt: str | None) -> tuple[Tree[Any, Any] | None, Tree[Any, Any] | None]:
+def _declared(source: Function[Any, Any], of: str | None, wrt: str | None) -> tuple[_Spec | None, _Spec | None]:
   inputs, outputs = source.inputs, source.outputs
   if inputs is not None and not inputs.has_holes:
     concrete = source.instantiate()
-    inputs, outputs = concrete.input_tree, concrete.output_tree
+    inputs, outputs = concrete.input_spec, concrete.output_spec
   if inputs is not None and wrt is not None:
     inputs.index(wrt)
   if outputs is not None and of is not None:
@@ -151,16 +127,16 @@ def _declared(source: Function[Any, Any, Any, Any], of: str | None, wrt: str | N
   return inputs, outputs
 
 
-def _unseeded[SI, NI](
-  source: Function[SI, NI, Any, Any] | ConcreteFunction[SI, NI, Any, Any],
+def _unseeded(
+  source: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any],
   name: str | None,
   of: str | None,
   wrt: str | None,
   kind: type[Jac] | type[Grad] | type[Hess] | type[SpJac] | type[SpHess],
   *,
   triangle: Triangle = "full",
-  layout: Layout = "csc",
-) -> Function[SI, NI, Expr, NumericalArray]:
+  layout: DerivativeLayout = "csc",
+) -> Function[Any, Any]:
   source = Function._from_instance(source) if isinstance(source, ConcreteFunction) else source
   inputs, outputs = _declared(source, of, wrt)
   if inputs is not None:
@@ -183,10 +159,10 @@ def _unseeded[SI, NI](
     if key in concrete._memo.derivatives:
       return concrete._memo.derivatives[key]
     result = concrete.factory(instance_name, list(concrete.input_names), [spec])
-    concrete._memo.derivatives[key] = cast(Any, _typed_result(result, concrete.input_tree))
+    concrete._memo.derivatives[key] = _typed_result(result, concrete.input_spec)
     return concrete._memo.derivatives[key]
 
-  declaration = None if of is None or wrt is None else arg(kind(of, wrt).output_name)
+  declaration = None if of is None or wrt is None else _Leaf(kind(of, wrt).output_name)
   public_name = name or (f"{source.name}_{kind(of, wrt).output_name}" if of is not None and wrt is not None else f"{source.name}_{kind.kind}")
   return lift(source, inputs, declaration, transform, name=public_name)
 
@@ -201,14 +177,32 @@ def _unique_name(names: tuple[str, ...], requested: str | None, role: str) -> st
   return names[0]
 
 
+class _Source[P, R](Protocol):
+  def _declarations(self) -> tuple[P, R]: ...
+
+
+class _DenseValue(Protocol):
+  @property
+  def value(self) -> _DenseNumerical: ...
+
+
+class _Dense(Protocol):
+  @property
+  def __num__(self) -> _DenseValue: ...
+
+
 @overload
 def jacobian(source: Expr, wrt: Expr) -> Expr: ...
 
 
 @overload
-def jacobian[SI, NI, SO, NO](
-  source: Function[SI, NI, SO, NO] | ConcreteFunction[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None
-) -> Function[SI, NI, Expr, Array]: ...
+def jacobian[P, R](
+  source: _Source[P, R],
+  of: str | None = None,
+  wrt: str | None = None,
+  *,
+  name: str | None = None,
+) -> Function[P, DenseTensor]: ...
 
 
 def jacobian(
@@ -235,15 +229,23 @@ def gradient(source: Expr, wrt: Expr) -> Expr: ...
 
 
 @overload
-def gradient[SI, NI: _DenseNumerical, SO, NO](
-  source: Function[SI, NI, SO, NO] | ConcreteFunction[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None
-) -> Function[SI, NI, Expr, Array]: ...
+def gradient[P: _Dense, R](
+  source: _Source[P, R],
+  of: str | None = None,
+  wrt: str | None = None,
+  *,
+  name: str | None = None,
+) -> Function[P, DenseTensor]: ...
 
 
 @overload
-def gradient[SI, NI, SO, NO](
-  source: Function[SI, NI, SO, NO] | ConcreteFunction[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None
-) -> Function[SI, NI, Expr, NumericalArray]: ...
+def gradient[P, R](
+  source: _Source[P, R],
+  of: str | None = None,
+  wrt: str | None = None,
+  *,
+  name: str | None = None,
+) -> Function[P, AnyTensor]: ...
 
 
 def gradient(
@@ -270,9 +272,13 @@ def hessian(source: Expr, wrt: Expr) -> Expr: ...
 
 
 @overload
-def hessian[SI, NI, SO, NO](
-  source: Function[SI, NI, SO, NO] | ConcreteFunction[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None
-) -> Function[SI, NI, Expr, Array]: ...
+def hessian[P, R](
+  source: _Source[P, R],
+  of: str | None = None,
+  wrt: str | None = None,
+  *,
+  name: str | None = None,
+) -> Function[P, DenseTensor]: ...
 
 
 def hessian(
@@ -299,14 +305,14 @@ def sparse_jacobian(source: Expr, wrt: Expr) -> Expr: ...
 
 
 @overload
-def sparse_jacobian[SI, NI, SO, NO](
-  source: Function[SI, NI, SO, NO] | ConcreteFunction[SI, NI, SO, NO],
+def sparse_jacobian[P, R](
+  source: _Source[P, R],
   of: str | None = None,
   wrt: str | None = None,
   *,
   name: str | None = None,
-  layout: Layout = "csc",
-) -> Function[SI, NI, Expr, NumericalArray]: ...
+  layout: DerivativeLayout = "csc",
+) -> Function[P, AnyTensor]: ...
 
 
 def sparse_jacobian(
@@ -315,7 +321,7 @@ def sparse_jacobian(
   wrt: Expr | str | None = None,
   of: str | None = None,
   name: str | None = None,
-  layout: Layout = "csc",
+  layout: DerivativeLayout = "csc",
 ) -> Expr | Function:
   """Build a sparse Jacobian that stores only its structural nonzeros, for an Expr or a named Function output.
 
@@ -339,15 +345,15 @@ def sparse_hessian(source: Expr, wrt: Expr, *, triangle: Triangle = "full") -> E
 
 
 @overload
-def sparse_hessian[SI, NI, SO, NO](
-  source: Function[SI, NI, SO, NO] | ConcreteFunction[SI, NI, SO, NO],
+def sparse_hessian[P, R](
+  source: _Source[P, R],
   of: str | None = None,
   wrt: str | None = None,
   *,
   name: str | None = None,
   triangle: Triangle = "full",
-  layout: Layout = "csc",
-) -> Function[SI, NI, Expr, NumericalArray]: ...
+  layout: DerivativeLayout = "csc",
+) -> Function[P, AnyTensor]: ...
 
 
 def sparse_hessian(
@@ -357,7 +363,7 @@ def sparse_hessian(
   of: str | None = None,
   name: str | None = None,
   triangle: Triangle = "full",
-  layout: Layout = "csc",
+  layout: DerivativeLayout = "csc",
 ) -> Expr | Function:
   """Build a sparse Hessian that stores only its structural nonzeros, for an Expr or a named scalar Function output.
 
@@ -385,7 +391,7 @@ def _seeded(
   kind: str,
   aux_name: str = "gamma",
   triangle: Triangle = "full",
-  layout: Layout = "csc",
+  layout: DerivativeLayout = "csc",
 ) -> Function:
   source = Function._from_instance(source) if isinstance(source, ConcreteFunction) else source
   inputs, outputs = _declared(source, of, wrt)
@@ -394,22 +400,22 @@ def _seeded(
   if kind in ("fwd", "adj") and outputs is not None:
     of = _unique_name(outputs.names, of, "of")
 
-  def multipliers(tree: Tree) -> Tree:
-    if isinstance(tree, _G):
-      return _G(tuple(multipliers(part) for part in tree.parts), public=False)
-    layout = tree._layout_decls[0]
-    pattern = ... if tree.decls[0] is None and layout in (None, "csc", "csr") else None
-    return arg("lam:" + tree.names[0], tree.decls[0], layout=layout, pattern=pattern, dtype=... if tree.decls[0] is None else None)
+  def multipliers(spec: _Spec) -> _Spec:
+    if isinstance(spec, _Tuple):
+      return spec.with_parts(tuple(multipliers(part) for part in spec.parts))
+    layout = spec._layout_decls[0]
+    decl = spec.decls[0] or _Hole(shape_hole=True, dtype_hole=True, pattern_hole=layout in (None, "csc", "csr"))
+    return _Leaf("lam:" + spec.names[0], decl, layout=layout)
 
   if kind == "fwd":
     seed = (
-      None if inputs is None or wrt is None else arg(f"fwd:{wrt}", inputs.decls[inputs.index(wrt)], layout=inputs._layout_decls[inputs.index(wrt)])
+      None if inputs is None or wrt is None else _Leaf(f"fwd:{wrt}", inputs.decls[inputs.index(wrt)], layout=inputs._layout_decls[inputs.index(wrt)])
     )
   elif kind == "adj":
     seed = (
       None
       if outputs is None or of is None
-      else multipliers(arg(of, outputs.decls[outputs.index(of)], layout=outputs._layout_decls[outputs.index(of)]))
+      else multipliers(_Leaf(of, outputs.decls[outputs.index(of)], layout=outputs._layout_decls[outputs.index(of)]))
     )
   else:
     seed = None if outputs is None else multipliers(outputs)
@@ -421,28 +427,28 @@ def _seeded(
       output = _unique_name(concrete.output_names, of, "of")
       seed_name = f"fwd:{variable}" if kind == "fwd" else f"lam:{output}"
       seed_type = (
-        concrete.inputs[concrete.input_tree.index(variable)].type if kind == "fwd" else concrete.outputs[concrete.output_tree.index(output)].type
+        concrete.inputs[concrete.input_spec.index(variable)].type if kind == "fwd" else concrete.outputs[concrete.output_spec.index(output)].type
       )
       seed_layout = (
-        concrete.input_tree.layouts[concrete.input_tree.index(variable)]
+        concrete.input_spec.layouts[concrete.input_spec.index(variable)]
         if kind == "fwd"
-        else concrete.output_tree.layouts[concrete.output_tree.index(output)]
+        else concrete.output_spec.layouts[concrete.output_spec.index(output)]
       )
-      seed_tree = arg(seed_name, seed_type, layout=seed_layout)
+      seed_spec = _Leaf(seed_name, seed_type, layout=seed_layout)
       spec = Fwd(output, variable) if kind == "fwd" else Adj(output, variable)
       factory_inputs = [*concrete.input_names, seed_name]
       aux = None
     else:
       output_names = list(concrete.output_names)
-      seed_tree = concrete.output_tree.relabel("lam:")
+      seed_spec = concrete.output_spec.relabel("lam:")
       spec = Hess(aux_name, variable) if kind == "hess" else SpHess(aux_name, variable, triangle=triangle, layout=layout)
-      factory_inputs = [*concrete.input_names, *seed_tree.names]
+      factory_inputs = [*concrete.input_names, *seed_spec.names]
       aux = {aux_name: output_names}
     instance_name = derived_name(source, concrete, name, f"{concrete.name}_{spec.output_name}")
     key = (instance_name, spec)
     if key not in concrete._memo.derivatives:
       result = concrete.factory(instance_name, factory_inputs, [spec], aux=aux)
-      concrete._memo.derivatives[key] = _typed_result(result, append_parameter(concrete.input_tree, seed_tree))
+      concrete._memo.derivatives[key] = _typed_result(result, append_parameter(concrete.input_spec, seed_spec))
     return concrete._memo.derivatives[key]
 
   spec_name = (
@@ -461,131 +467,104 @@ def _seeded(
   return lift(
     source,
     seeded,
-    None if spec_name is None else arg(spec_name),
+    None if spec_name is None else _Leaf(spec_name),
     transform,
     name=name or (f"{source.name}_{spec_name}" if spec_name else f"{source.name}_{kind}"),
     source_skeleton=lambda skeleton: skeleton[:-1],
   )
 
 
+# A seed's numerical type is dense when every source input is, and the result's when the source's output is.
 # fmt: off
 @overload
-def forward[*Ss, NA: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, Array], Expr, Array]: ...
+def forward[P: _Dense, R: _Dense](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, DenseTensor], DenseTensor]: ...
 @overload
-def forward[*Ss, NA: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, Array], Expr, NumericalArray]: ...
+def forward[P: _Dense, R](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, DenseTensor], AnyTensor]: ...
 @overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, Array], Expr, Array]: ...
+def forward[P, R: _Dense](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, AnyTensor], DenseTensor]: ...
 @overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, Array], Expr, NumericalArray]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, Array], Expr, Array]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, Array], Expr, NumericalArray]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, Array], Expr, Array]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, Array], Expr, NumericalArray]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, Array], Expr, Array]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, Array], Expr, NumericalArray]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, Array], Expr, Array]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, Array], Expr, NumericalArray]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, NG: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, NG, Array], Expr, Array]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, NG: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, NG, Array], Expr, NumericalArray]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, NG: _DenseNumerical, NH: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG, NH], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG, NH], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, NG, NH, Array], Expr, Array]: ...
-@overload
-def forward[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, NG: _DenseNumerical, NH: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG, NH], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG, NH], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, NG, NH, Array], Expr, NumericalArray]: ...
-@overload
-def forward[*Ss, *Ns, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[*Ns], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[*Ns], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[*Ns, NumericalArray], Expr, Array]: ...
-@overload
-def forward[*Ss, *Ns, SO, NO](fn: Function[tuple[*Ss], tuple[*Ns], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[*Ns], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[*Ns, NumericalArray], Expr, NumericalArray]: ...
+def forward[P, R](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, AnyTensor], AnyTensor]: ...
 # fmt: on
 def forward(fn: Function | ConcreteFunction, of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function:
   """Create a forward derivative with one seed parameter shaped and typed as ``wrt``."""
   return _seeded(fn, of, wrt, name, "fwd")
 
 
+# The seed is shaped as the output and the result as the input, so their densities swap.
 # fmt: off
 @overload
-def adjoint[*Ss, NA: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, Array], Expr, Array]: ...
+def adjoint[P: _Dense, R: _Dense](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, DenseTensor], DenseTensor]: ...
 @overload
-def adjoint[*Ss, NA: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NumericalArray], Expr, Array]: ...
+def adjoint[P, R: _Dense](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, DenseTensor], AnyTensor]: ...
 @overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, Array], Expr, Array]: ...
+def adjoint[P: _Dense, R](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, AnyTensor], DenseTensor]: ...
 @overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NumericalArray], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, Array], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, NumericalArray], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, Array], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NumericalArray], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, Array], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NumericalArray], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, Array], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, NumericalArray], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, NG: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, NG, Array], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, NG: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, NG, NumericalArray], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, NG: _DenseNumerical, NH: _DenseNumerical, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG, NH], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG, NH], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, NG, NH, Array], Expr, Array]: ...
-@overload
-def adjoint[*Ss, NA: _DenseNumerical, NB: _DenseNumerical, NC: _DenseNumerical, ND: _DenseNumerical, NE: _DenseNumerical, NF: _DenseNumerical, NG: _DenseNumerical, NH: _DenseNumerical, SO, NO](fn: Function[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG, NH], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[NA, NB, NC, ND, NE, NF, NG, NH], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[NA, NB, NC, ND, NE, NF, NG, NH, NumericalArray], Expr, Array]: ...
-@overload
-def adjoint[*Ss, *Ns, SO, NO: _DenseNumerical](fn: Function[tuple[*Ss], tuple[*Ns], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[*Ns], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[*Ns, Array], Expr, NumericalArray]: ...
-@overload
-def adjoint[*Ss, *Ns, SO, NO](fn: Function[tuple[*Ss], tuple[*Ns], SO, NO] | ConcreteFunction[tuple[*Ss], tuple[*Ns], SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[tuple[*Ss, Expr], tuple[*Ns, NumericalArray], Expr, NumericalArray]: ...
+def adjoint[P, R](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, AnyTensor], AnyTensor]: ...
 # fmt: on
 def adjoint(fn: Function | ConcreteFunction, of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function:
   """Create an adjoint derivative with one seed parameter shaped and typed as ``of``."""
   return _seeded(fn, of, wrt, name, "adj")
 
 
-def lagrangian_hessian[*Ss, *Ns, SO, NO](
-  fn: Function[tuple[*Ss], tuple[*Ns], SO, NO], wrt: str | None = None, *, name: str | None = None, aux_name: str = "gamma"
-) -> Function[tuple[*Ss, SO], tuple[*Ns, NO], Expr, Array]:
-  """Create the dense weighted Hessian with one multiplier parameter matching the output tree."""
+def lagrangian_hessian[P, R](
+  fn: Function[P, R], wrt: str | None = None, *, name: str | None = None, aux_name: str = "gamma"
+) -> Function[Seeded[P, R], DenseTensor]:
+  """Create the dense weighted Hessian with one multiplier parameter matching the result structure."""
   return _seeded(fn, None, wrt, name, "hess", aux_name)
 
 
-def sparse_lagrangian_hessian[*Ss, *Ns, SO, NO](
-  fn: Function[tuple[*Ss], tuple[*Ns], SO, NO],
+def sparse_lagrangian_hessian[P, R](
+  fn: Function[P, R],
   wrt: str | None = None,
   *,
   name: str | None = None,
   aux_name: str = "gamma",
   triangle: Triangle = "full",
-  layout: Layout = "csc",
-) -> Function[tuple[*Ss, SO], tuple[*Ns, NO], Expr, NumericalArray]:
-  """Create the sparse weighted Hessian with multipliers matching the output tree, stored in ``layout``."""
+  layout: DerivativeLayout = "csc",
+) -> Function[Seeded[P, R], AnyTensor]:
+  """Create the sparse weighted Hessian with multipliers matching the result structure, stored in ``layout``."""
   return _seeded(fn, None, wrt, name, "sphess", aux_name, triangle, layout)
 
 
-type _Rule = Function[Any, Any, Any, Any] | ConcreteFunction[Any, Any, Any, Any]
+type _Rule = Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any]
 
 
-def custom_derivative[SI, NI, SO, NO](
-  fn: Function[SI, NI, SO, NO] | ConcreteFunction[SI, NI, SO, NO],
+type _Sparsity = Callable[[str, str, tuple[int, int]], SparsityPattern | np.ndarray]
+
+
+@overload
+def custom_derivative[P, R](
+  fn: Function[P, R],
   *,
   jvp: _Rule | None = None,
   fwd: _Rule | None = None,
   bwd: _Rule | None = None,
   tangent: _Rule | None = None,
-  sparsity: Callable[[str, str, tuple[int, int]], SparsityPattern | np.ndarray] | None = None,
-) -> Function[SI, NI, SO, NO]:
+  sparsity: _Sparsity | None = None,
+) -> Function[P, R]: ...
+
+
+@overload
+def custom_derivative[SI, NI, SO, NO](
+  fn: ConcreteFunction[SI, NI, SO, NO],
+  *,
+  jvp: _Rule | None = None,
+  fwd: _Rule | None = None,
+  bwd: _Rule | None = None,
+  tangent: _Rule | None = None,
+  sparsity: _Sparsity | None = None,
+) -> Function[Dual[SI, NI], Dual[SO, NO]]: ...
+
+
+def custom_derivative(
+  fn: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any],
+  *,
+  jvp: _Rule | None = None,
+  fwd: _Rule | None = None,
+  bwd: _Rule | None = None,
+  tangent: _Rule | None = None,
+  sparsity: _Sparsity | None = None,
+) -> Function[Any, Any]:
   """Return ``fn`` with derivative rules that replace differentiating its body.
 
   ``jvp(*inputs, *directions)`` is the forward rule, the product of the Jacobian with a direction.
@@ -642,22 +621,22 @@ def _with_rules(
     if [(e.shape, e.type.dtype, e.type.pattern) for e in got] != [(e.shape, e.type.dtype, e.type.pattern) for e in want]:
       raise TypeError(f"{concrete.name}: the {label} rule returns types {[e.type for e in got]}, expected {[e.type for e in want]}")
 
-  parameters = concrete.input_tree.unflatten(concrete.input_tree.types)
+  parameters = concrete.input_spec.unflatten(concrete.input_spec.types)
   outputs, residuals, jvp_rule, bwd_rule, tangent_rule = concrete.outputs, (), None, None, None
   if jvp is not None:
     jvp_rule = bind(jvp, (*parameters, *parameters), "jvp")
     check("jvp", jvp_rule.outputs, concrete.outputs)
   if fwd is not None:
     fwd_rule = bind(fwd, parameters, "fwd")
-    tree = fwd_rule.output_tree
-    if not isinstance(tree, _G) or len(tree.parts) != 2:
+    spec = fwd_rule.output_spec
+    if not isinstance(spec, _Tuple) or len(spec.parts) != 2:
       raise TypeError(f"{concrete.name}: the fwd rule must return (outputs, residuals)")
-    check("fwd", fwd_rule.outputs[: tree.parts[0].size], concrete.outputs)
+    check("fwd", fwd_rule.outputs[: spec.parts[0].size], concrete.outputs)
     results = tuple(substitute(out, dict(zip(fwd_rule.inputs, concrete.inputs, strict=True))) for out in fwd_rule.outputs)
     outputs, residuals = results[: len(concrete.outputs)], results[len(concrete.outputs) :]
-    stored = tree.parts[1].unflatten(tree.parts[1].types)
+    stored = spec.parts[1].unflatten(spec.parts[1].types)
     if bwd is not None:
-      bwd_rule = bind(bwd, (stored, concrete.output_tree.unflatten(concrete.output_tree.types)), "bwd")
+      bwd_rule = bind(bwd, (stored, concrete.output_spec.unflatten(concrete.output_spec.types)), "bwd")
       check("bwd", bwd_rule.outputs, concrete.inputs)
     if tangent is not None:
       # One direction per parameter, structured as ``bwd`` returns its weighted derivatives: a lone parameter's direction is not wrapped.

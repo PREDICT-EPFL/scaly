@@ -1,5 +1,6 @@
 """Generated frames fit the compiler warning limit and spilling preserves values."""
 
+from typing import Annotated
 import ctypes
 import subprocess
 
@@ -14,14 +15,14 @@ from tests.compilers import cxx_compiler, named_compiler
 
 
 def _function():
-  @sc.function(sc.arg("x", 900), outputs=sc.arg("y"), name="stage")
-  def stage(x):
+  @sc.function("stage")
+  def stage(x: Annotated[sc.VectorXd, 900]) -> Annotated[sc.AnyTensor, "y"]:
     value = x.sin().block()
     return value.sum() + (value * value).sum()
 
-  @sc.function(sc.arg("x", 900), outputs=sc.arg("y"), name="kernel")
-  def kernel(x):
-    return sum((stage(x + i) for i in range(10)))
+  @sc.function("kernel")
+  def kernel(x: Annotated[sc.VectorXd, 900]) -> Annotated[sc.AnyTensor, "y"]:
+    return sum((stage(x + i) for i in range(1, 10)), stage(x + 0))
 
   return kernel
 
@@ -30,12 +31,12 @@ def test_zero_frame_budget_spills_bool_mask_with_float32_leaves(tmp_path) -> Non
   n = 4096
   x_type = sc.TensorType((n,), dtype=sc.dtypes.float32)
 
-  @sc.function(sc.arg("x", x_type))
-  def positive(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def positive(x: Annotated[sc.Expr[np.ndarray], x_type]):
     return (x > 0).block()
 
-  @sc.function(sc.arg("x", x_type), outputs=sc.arg("y"))
-  def masked(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def masked(x: Annotated[sc.Expr[np.ndarray], x_type]) -> Annotated[sc.AnyTensor, "y"]:
     mask = positive(x)
     return sc.where(mask, x, -x) + sc.where(mask[::-1], x, -x)
 
@@ -72,17 +73,19 @@ def test_zero_frame_budget_spills_bool_mask_with_float32_leaves(tmp_path) -> Non
 def test_cond_callee_gets_workspace_at_zero_frame_budget(tmp_path) -> None:
   n = 2000
 
-  @sc.function(sc.arg("x", n), outputs=sc.arg("y"))
-  def plain(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def plain(x: Annotated[sc.VectorXd, n]) -> Annotated[sc.AnyTensor, "y"]:
     return x.sum()
 
-  @sc.function(sc.arg("x", n), outputs=sc.arg("y"))
-  def spilled(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def spilled(x: Annotated[sc.VectorXd, n]) -> Annotated[sc.AnyTensor, "y"]:
     values = x.sin().block()
     return values.sum() + (values * values).sum()
 
-  @sc.function(sc.arg("choose", sc.TensorType((), dtype=sc.dtypes.bool_)), sc.arg("x", n), outputs=sc.arg("y"))
-  def conditional(choose: sc.Expr, x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def conditional(
+    choose: Annotated[sc.DenseTensor, sc.TensorType((), dtype=sc.dtypes.bool_)], x: Annotated[sc.VectorXd, n]
+  ) -> Annotated[sc.AnyTensor, "y"]:
     return sc.cond(choose, (plain, spilled), x)
 
   module = write_module(conditional, tmp_path, frame_budget=0)
@@ -194,12 +197,12 @@ def test_frame_option_reaches_all_render_entry_points(tmp_path):
 
 
 def test_frame_macro_does_not_shadow_buffer_names(tmp_path):
-  @sc.function(sc.arg("kernel_FRAME_BYTES", 3), outputs=sc.arg("y"), name="inner")
-  def inner(x):
+  @sc.function("inner")
+  def inner(x: Annotated[sc.Vector3d, "kernel_FRAME_BYTES"]) -> Annotated[sc.AnyTensor, "y"]:
     return x.sin().block()
 
-  @sc.function(sc.arg("kernel_FRAME_BYTES", 3), outputs=sc.arg("y"), name="kernel")
-  def kernel(x):
+  @sc.function("kernel")
+  def kernel(x: Annotated[sc.Vector3d, "kernel_FRAME_BYTES"]) -> Annotated[sc.AnyTensor, "y"]:
     return inner(x)
 
   module = write_module(kernel, tmp_path, vector_width=1)
@@ -224,8 +227,8 @@ def test_frame_macro_does_not_shadow_buffer_names(tmp_path):
 
 
 def test_frame_macro_does_not_shadow_sparse_namespace(tmp_path):
-  @sc.function(sc.arg("FRAME_BYTES", 2), outputs=sc.arg("y"), name="base")
-  def base(x):
+  @sc.function("base")
+  def base(x: Annotated[sc.Vector2d, "FRAME_BYTES"]) -> Annotated[sc.AnyTensor, "y"]:
     return x * x
 
   fun = base.factory("spjac_y", ["FRAME_BYTES"], [sc.factory.SpJac("y", "FRAME_BYTES")])

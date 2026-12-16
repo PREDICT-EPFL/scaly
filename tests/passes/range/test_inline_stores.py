@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from collections.abc import Iterator, Sequence
 from functools import cache
 
@@ -30,21 +31,21 @@ def _hessian(guard: bool) -> ConcreteFunction:
   m, n = 6, 2
   nx = 3 * (2 * m + 1)
 
-  @sc.function(sc.arg("left", 3), sc.arg("right", 3))
-  def force(left, right):
+  @sc.function
+  def force(left: sc.Vector3d, right: sc.Vector3d):
     d = right - left
     squared = sc.sumsqr(d)
     norm = sc.where(squared > 0, squared.sqrt(), 0.0) if guard else squared.sqrt()
     return 1.6 * (1 - 0.0055 / norm) * d
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
-  def rhs(x, u):
+  @sc.function
+  def rhs(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     pos = sc.concat([sc.const(np.zeros(3)), x[: 3 * (m + 1)]])
     f = sc.vmap(force, m + 1)(sc.window(pos, 0, 3), sc.window(pos, 3, 3)).ravel()
     return sc.concat([x[3 * (m + 1) :], u, (f[3:] - f[: 3 * m]) / 0.03 + sc.const(np.tile([0, -9.81, 0], m))])
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
-  def step(x, u):
+  @sc.function
+  def step(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     h = 2 / n
     k1 = rhs(x, u)
     k2 = rhs(x + h / 2 * k1, u)
@@ -52,12 +53,12 @@ def _hessian(guard: bool) -> ConcreteFunction:
     k4 = rhs(x + h * k3, u)
     return x + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
-  def cost(x, u):
+  @sc.function
+  def cost(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     return 25 * sc.sumsqr(x[3 * m : 3 * (m + 1)] - sc.const(np.array([1.0, 0, 0]))) + sc.sumsqr(x[3 * (m + 1) :]) + 0.01 * sc.sumsqr(u)
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
-  def controls(x, u):
+  @sc.function
+  def controls(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     return u
 
   name = f"paper_{'guarded' if guard else 'plain'}"
@@ -168,8 +169,8 @@ def _tree_size(depth: int, different_coords: bool) -> int:
   """Nodes of the lowered program for a chain where every level reads the previous value twice,
   counting a shared subtree once per occurrence, as the rendered C repeats it."""
 
-  @sc.function(sc.arg("x", 4), name=f"twice_read_{depth}")
-  def chain(x):
+  @sc.function(f"twice_read_{depth}")
+  def chain(x: sc.Vector4d):
     for _ in range(depth):
       x = x[::-1] * 1.01 + x if different_coords else (x * 1.01).sin() + x
     return x

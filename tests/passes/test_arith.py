@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from collections.abc import Callable
 
 import numpy as np
@@ -58,8 +59,8 @@ CASES: dict[str, tuple[Callable[[sc.Expr], sc.Expr], Callable[[np.ndarray], np.n
 
 
 def _function(name: str, build: Callable[[sc.Expr], sc.Expr], shape: int = 3) -> sc.Function:
-  @sc.function(sc.arg("x", shape), outputs=sc.arg("y"), name=name)
-  def fn(x: sc.Expr) -> sc.Expr:
+  @sc.function(name)
+  def fn(x: Annotated[sc.VectorXd, shape]) -> Annotated[sc.AnyTensor, "y"]:
     return build(x)
 
   return fn

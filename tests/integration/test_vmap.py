@@ -1,18 +1,21 @@
 from __future__ import annotations
 
+from typing import Annotated
 
 import numpy as np
 from scipy import sparse
 
 from scaly.function.model import as_concrete
 import scaly as sc
-from scaly.function import Tree
-from scaly.function.tree import NumericalArray
+from typing_extensions import TypeForm
 from scaly.ad import finite_difference
 
+Dense = sc.Expr[np.ndarray]
+type _Transcription = sc.Function[sc.Tup[sc.Tup[Dense, Dense]], Dense]
 
-@sc.function(sc.group(sc.arg("x", 3), sc.arg("p", 3)), outputs=sc.arg("y"), name="scale_add")
-def scale_add(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+
+@sc.function("scale_add")
+def scale_add(inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.Vector3d, "p"]]) -> Annotated[sc.AnyTensor, "y"]:
   x, p = inputs
   return 2.0 * x + p
 
@@ -57,27 +60,28 @@ def test_race_car_eq_primal_source_is_constant_in_horizon() -> None:
     k4 = cont(x + DT * k3, u)
     return x + DT / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
-  @sc.function(sc.group(sc.arg("z", NZ), sc.arg("p", NX)), outputs=sc.arg("eq"), name="race_car_eq_initial")
-  def eq_initial(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("race_car_eq_initial")
+  def eq_initial(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NZ, "z"], Annotated[sc.Expr[np.ndarray], NX, "p"]]) -> Annotated[sc.AnyTensor, "eq"]:
     z, p = inputs
     return z[:NX] - p[:NX]
 
-  @sc.function(sc.group(sc.arg("z", NZ), sc.arg("znext", NZ), sc.arg("p", NX)), outputs=sc.arg("eq"), name="race_car_eq_interstage")
-  def eq_interstage(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("race_car_eq_interstage")
+  def eq_interstage(
+    inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NZ, "z"], Annotated[sc.Expr[np.ndarray], NZ, "znext"], Annotated[sc.Expr[np.ndarray], NX, "p"]],
+  ) -> Annotated[sc.AnyTensor, "eq"]:
     z, znext, p = inputs
     return rk4(z[:NX], z[NX : NX + NU]) - znext[:NX]
 
-  def inputs_tree(N: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
-    p = sc.arg("p", sc.TensorType((NX * (N + 1),), diff=False))
-    return sc.group(sc.arg("z", NZ * (N + 1)), p)
+  def inputs_tree(N: int) -> TypeForm[sc.Tup[Dense, Dense]]:
+    p = Annotated[sc.DenseTensor, sc.TensorType((NX * (N + 1),), diff=False), "p"]
+    return sc.Tup.of(Annotated[sc.Expr[np.ndarray], NZ * (N + 1), "z"], p)
 
-  def build(N: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
-    @sc.function(
-      inputs_tree(N),
-      outputs=sc.arg("eq", NX * (N + 1)),
-      name=f"race_car_eq_vmap_N{N}",
-    )
-    def fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  def build(N: int) -> _Transcription:
+    Z = Annotated[Dense, NZ * (N + 1), "z"]
+    P = Annotated[Dense, sc.TensorType((NX * (N + 1),), diff=False), "p"]
+
+    @sc.function(f"race_car_eq_vmap_N{N}")
+    def fn(inputs: sc.Tup[Z, P]) -> Annotated[Dense, NX * (N + 1), "eq"]:
       z, p = inputs
       initial = eq_initial((z[:NZ], p[:NX]))
       mapped = sc.vmap(eq_interstage, N)((sc.window(z, 0, NZ), sc.window(z, NZ, NZ), sc.window(p, NX, NX))).ravel()
@@ -95,13 +99,14 @@ def test_race_car_eq_primal_source_is_constant_in_horizon() -> None:
     pv = rng.normal(size=NX * (N + 1))
 
     # Sanity: the primal numerically matches the unrolled concat-of-call equivalent.
-    @sc.function(inputs_tree(N), outputs=sc.arg("eq", NX * (N + 1)), name=f"race_car_eq_ref_N{N}")
-    def ref(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+    def ref_body(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
       z, p = inputs
       parts = [eq_initial((z[:NZ], p[:NX]))]
       for i in range(N):
         parts.append(eq_interstage((z[i * NZ : (i + 1) * NZ], z[(i + 1) * NZ : (i + 2) * NZ], p[(i + 1) * NX : (i + 2) * NX])))
       return sc.concat(parts)
+
+    ref = sc.Function.build(ref_body, (inputs_tree(N),), outputs=Annotated[sc.Expr[np.ndarray], NX * (N + 1), "eq"], name=f"race_car_eq_ref_N{N}")
 
     np.testing.assert_allclose(fn((zv, pv)), ref((zv, pv)), rtol=1e-12, atol=1e-12)
 
@@ -142,23 +147,28 @@ def test_sparse_jacobian_of_race_car_vmap_matches_unrolled_concat() -> None:
     k4 = cont(x + DT * k3, u)
     return x + DT / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
-  @sc.function(sc.group(sc.arg("z", NZ), sc.arg("p", NX)), outputs=sc.arg("eq"), name="race_car_eq_initial2")
-  def eq_initial(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("race_car_eq_initial2")
+  def eq_initial(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NZ, "z"], Annotated[sc.Expr[np.ndarray], NX, "p"]]) -> Annotated[sc.AnyTensor, "eq"]:
     z, p = inputs
     return z[:NX] - p[:NX]
 
-  @sc.function(sc.group(sc.arg("z", NZ), sc.arg("znext", NZ), sc.arg("p", NX)), outputs=sc.arg("eq"), name="race_car_eq_interstage2")
-  def eq_interstage(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("race_car_eq_interstage2")
+  def eq_interstage(
+    inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NZ, "z"], Annotated[sc.Expr[np.ndarray], NZ, "znext"], Annotated[sc.Expr[np.ndarray], NX, "p"]],
+  ) -> Annotated[sc.AnyTensor, "eq"]:
     z, znext, p = inputs
     return rk4(z[:NX], z[NX : NX + NU]) - znext[:NX]
 
-  def inputs_tree(N: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
-    p = sc.arg("p", sc.TensorType((NX * (N + 1),), diff=False))
-    return sc.group(sc.arg("z", NZ * (N + 1)), p)
+  def inputs_tree(N: int) -> TypeForm[sc.Tup[Dense, Dense]]:
+    p = Annotated[sc.DenseTensor, sc.TensorType((NX * (N + 1),), diff=False), "p"]
+    return sc.Tup.of(Annotated[sc.Expr[np.ndarray], NZ * (N + 1), "z"], p)
 
-  def build_vmap(N: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
-    @sc.function(inputs_tree(N), outputs=sc.arg("eq", NX * (N + 1)), name=f"tr_vmap_N{N}")
-    def fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  def build_vmap(N: int) -> _Transcription:
+    Z = Annotated[Dense, NZ * (N + 1), "z"]
+    P = Annotated[Dense, sc.TensorType((NX * (N + 1),), diff=False), "p"]
+
+    @sc.function(f"tr_vmap_N{N}")
+    def fn(inputs: sc.Tup[Z, P]) -> Annotated[Dense, NX * (N + 1), "eq"]:
       z, p = inputs
       initial = eq_initial((z[:NZ], p[:NX]))
       mapped = sc.vmap(eq_interstage, N)((sc.window(z, 0, NZ), sc.window(z, NZ, NZ), sc.window(p, NX, NX))).ravel()
@@ -166,9 +176,12 @@ def test_sparse_jacobian_of_race_car_vmap_matches_unrolled_concat() -> None:
 
     return fn
 
-  def build_unroll(N: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
-    @sc.function(inputs_tree(N), outputs=sc.arg("eq", NX * (N + 1)), name=f"tr_unroll_N{N}")
-    def fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  def build_unroll(N: int) -> _Transcription:
+    Z = Annotated[Dense, NZ * (N + 1), "z"]
+    P = Annotated[Dense, sc.TensorType((NX * (N + 1),), diff=False), "p"]
+
+    @sc.function(f"tr_unroll_N{N}")
+    def fn(inputs: sc.Tup[Z, P]) -> Annotated[Dense, NX * (N + 1), "eq"]:
       z, p = inputs
       parts = [eq_initial((z[:NZ], p[:NX]))]
       for i in range(N):
@@ -204,18 +217,22 @@ NB, NS, NU = 3, 3, 2
 PAIRS = [(i, j) for i in range(NB) for j in range(i + 1, NB)]
 
 
-@sc.function(sc.group(sc.arg("s", NS), sc.arg("u", NU)), outputs=sc.arg("next"), name="pairs_step")
-def pairs_step(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function("pairs_step")
+def pairs_step(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NS, "s"], Annotated[sc.Expr[np.ndarray], NU, "u"]]) -> Annotated[sc.AnyTensor, "next"]:
   s, u = inputs
   return sc.stack([s[0] + 0.1 * s[2].cos() * u[0], s[1] + 0.1 * s[2].sin() * u[1], s[2] + 0.1 * (u[0] - u[1])])
 
 
-@sc.function(
-  sc.group(sc.arg("prev_i", NS), sc.arg("prev_j", NS), sc.arg("si", NS), sc.arg("sj", NS), sc.arg("slack", 1)),
-  outputs=sc.arg("h"),
-  name="pairs_barrier",
-)
-def pairs_barrier(inputs: tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function("pairs_barrier")
+def pairs_barrier(
+  inputs: sc.Tup[
+    Annotated[sc.Expr[np.ndarray], NS, "prev_i"],
+    Annotated[sc.Expr[np.ndarray], NS, "prev_j"],
+    Annotated[sc.Expr[np.ndarray], NS, "si"],
+    Annotated[sc.Expr[np.ndarray], NS, "sj"],
+    Annotated[sc.Vector1d, "slack"],
+  ],
+) -> Annotated[sc.AnyTensor, "h"]:
   # The trailing p-norm term mirrors the smooth-max a velocity-margin barrier uses; it is what
   # brings integer POW, a *non-integer* POW (the shape of such a barrier's braking envelope,
   # `c * d^q`) and a nested sqrt into the second-order path through the VMAP. As in the real
@@ -227,8 +244,10 @@ def pairs_barrier(inputs: tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr]) ->
   return sc.stack([(sc.dot(d, d).sqrt() - 0.5 * (1.0 + sc.dot(dprev, dprev)).log() + soft_max + slack[0])])
 
 
-@sc.function(sc.group(sc.arg("s", NS), sc.arg("snext", NS), sc.arg("slack", 1)), outputs=sc.arg("h"), name="pairs_wall")
-def pairs_wall(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function("pairs_wall")
+def pairs_wall(
+  inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], NS, "s"], Annotated[sc.Expr[np.ndarray], NS, "snext"], Annotated[sc.Vector1d, "slack"]],
+) -> Annotated[sc.AnyTensor, "h"]:
   s, snext, slack = inputs
   return sc.stack([(snext[0] - 0.5 * s[0] + slack[0]), (1.0 - snext[1].exp() + slack[0])])
 
@@ -237,15 +256,12 @@ def _pair_index_table(bodies: list[int]) -> np.ndarray:
   return np.concatenate([np.arange(NS, dtype=np.int64) + k * NS for k in bodies])
 
 
-def _build_pairs_fn(mapped: bool) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
-  p_tree = sc.arg("p", sc.TensorType((NS * NB,), diff=False))
+def _build_pairs_fn(mapped: bool) -> _Transcription:
+  U = Annotated[Dense, NU * NB + 1, "u"]
+  P = Annotated[Dense, sc.TensorType((NS * NB,), diff=False), "p"]
 
-  @sc.function(
-    sc.group(sc.arg("u", NU * NB + 1), p_tree),
-    outputs=sc.arg("h", len(PAIRS) + 2 * NB),
-    name=f"pairs_{'vmap' if mapped else 'unroll'}",
-  )
-  def fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function(f"pairs_{'vmap' if mapped else 'unroll'}")
+  def fn(inputs: sc.Tup[U, P]) -> Annotated[Dense, len(PAIRS) + 2 * NB, "h"]:
     u, p = inputs
     uu, slack = u[: NU * NB], u[NU * NB : NU * NB + 1]
     if mapped:
@@ -324,16 +340,16 @@ def test_matmul_inside_vmap_callee_differentiates() -> None:
   w = np.array([[0.4, -0.2, 0.7], [0.1, 0.9, -0.3]])
   b = np.array([0.05, -0.15])
 
-  @sc.function(sc.arg("s", 3), outputs=sc.arg("y"), name="vmap_dense_layer")
-  def layer(s: sc.Expr) -> sc.Expr:
+  @sc.function("vmap_dense_layer")
+  def layer(s: sc.Vector3d) -> Annotated[sc.Vector1d, "y"]:
     phi = sc.stack([s[0], s[1], s[2]])
     h = sc.const(w) @ phi + sc.const(b)
     return sc.stack([(h * h).sum()])
 
   N = 4
 
-  @sc.function(sc.arg("z", 3 * N), outputs=sc.arg("y"), name="vmap_dense")
-  def fn(z: sc.Expr) -> sc.Expr:
+  @sc.function("vmap_dense")
+  def fn(z: Annotated[sc.VectorXd, 3 * N]) -> Annotated[sc.VectorXd, N, "y"]:
     return sc.vmap(layer, N)(sc.window(z, 0, 3)).ravel()
 
   zv = np.random.default_rng(3).normal(size=3 * N)
@@ -345,8 +361,10 @@ def test_matmul_inside_vmap_callee_differentiates() -> None:
 
 
 def test_weighted_mapped_residual_cost_matches_unrolled_derivatives() -> None:
-  @sc.function(sc.group(sc.arg("x", 2), sc.arg("ref", 2), sc.arg("scale", 1)), outputs=sc.arg("r"))
-  def residual(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function
+  def residual(
+    inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector2d, "ref"], Annotated[sc.Vector1d, "scale"]],
+  ) -> Annotated[sc.AnyTensor, "r"]:
     x, ref, scale = inputs
     return sc.stack([x[0] - ref[0], ref[1].cos() * x[1] - scale[0].tanh()])
 
@@ -357,8 +375,10 @@ def test_weighted_mapped_residual_cost_matches_unrolled_derivatives() -> None:
   values = []
   for name in ("mapped", "unrolled"):
 
-    @sc.function(sc.group(sc.arg("x", 2 * n), sc.arg("p", sc.TensorType((2 * n + 1,), diff=False))), outputs=sc.arg("f"), name=name)
-    def fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+    @sc.function(name)
+    def fn(
+      inputs: sc.Tup[Annotated[sc.VectorXd, 2 * n, "x"], Annotated[sc.DenseTensor, sc.TensorType((2 * n + 1,), diff=False), "p"]],
+    ) -> Annotated[sc.AnyTensor, "f"]:
       x, p = inputs
       if name == "mapped":
         r = sc.vmap(residual, n)((sc.window(x, 0, 2), sc.window(p, 0, 2), sc.window(p, 2 * n, 0))).ravel()

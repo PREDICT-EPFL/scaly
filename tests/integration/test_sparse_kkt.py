@@ -1,5 +1,6 @@
 """The Maros-Meszaros problems exercise sparse Karush-Kuhn-Tucker assembly, products and derivatives."""
 
+from typing import Annotated
 from pathlib import Path
 
 import numpy as np
@@ -107,8 +108,13 @@ def test_maros_meszaros_kkt_and_products_without_dense_matrix_buffers(name):
     cp = sc.SparsityPattern(matrix.shape, *_coordinates(matrix)).canonicalize()[0]
     input_type = sc.TensorType(matrix.shape, pattern=cp)
     width = matrix.shape[0] if transposed else matrix.shape[1]
-    fn = sc.function(sc.arg("a", input_type, layout="csc"), sc.arg("x", width), name=f"product_{label}_{name}")(
-      lambda a, x: ((a.T @ x) if transposed else (a @ x)).block()
+    fn = sc.Function.build(
+      lambda a, x: ((a.T @ x) if transposed else (a @ x)).block(),
+      (
+        Annotated[sc.AnyTensor, input_type, "a", sc.CSC],
+        Annotated[sc.Expr[np.ndarray], width, "x"],
+      ),
+      name=f"product_{label}_{name}",
     )
     return fn
 
@@ -127,13 +133,15 @@ def test_maros_meszaros_kkt_and_products_without_dense_matrix_buffers(name):
     if (n + p + m) ** 2 >= 4096 and len(expected["kkt_rows"]) < (n + p + m) ** 2:
       full_sizes.add((n + p + m) ** 2)
     for upper, prefix in ((False, "kkt"), (True, "upper")):
-      kkt = sc.function(sc.arg("v", int(offsets[-1])), name=f"{prefix}_{name}")(lambda v: assemble(v, upper).block())
+      kkt = sc.Function.build(lambda v: assemble(v, upper).block(), (Annotated[sc.Expr[np.ndarray], int(offsets[-1]), "v"],), name=f"{prefix}_{name}")
       pattern = as_concrete(kkt).outputs[0].type.pattern
       assert pattern is not None
       _same_pattern(pattern, expected, prefix)
       permutation = np.lexsort((pattern.rows, pattern.cols))
-      values = sc.function(sc.arg("v", int(offsets[-1])), name=f"{prefix}_values_{name}")(
-        lambda v: sc.gather(sc.values(assemble(v, upper)), permutation).block()
+      values = sc.Function.build(
+        lambda v: sc.gather(sc.values(assemble(v, upper)), permutation).block(),
+        (Annotated[sc.Expr[np.ndarray], int(offsets[-1]), "v"],),
+        name=f"{prefix}_values_{name}",
       )
       actual = kkt(numeric)
       np.testing.assert_allclose(sparse.coo_array(actual).toarray(), sparse.triu(reference).toarray() if upper else reference.toarray(), atol=1e-11)
@@ -168,8 +176,13 @@ def test_maros_meszaros_kkt_and_products_without_dense_matrix_buffers(name):
       lower_function(fn, observe=seen.__setitem__)
       _check_buffers(seen["lowered"], 4 * (matrix.nnz + sum(matrix.shape)), full_sizes)
       index = 0 if label == "P" else 2 if label in ("A", "AT") else 3
-      data_fn = sc.function(sc.arg("v", int(offsets[-1])), sc.arg("x", len(x)), name=f"data_product_{label}_{name}")(
-        lambda v, x: ((quantities(v)[index].T @ x) if transposed else (quantities(v)[index] @ x)).block()
+      data_fn = sc.Function.build(
+        lambda v, x: ((quantities(v)[index].T @ x) if transposed else (quantities(v)[index] @ x)).block(),
+        (
+          Annotated[sc.Expr[np.ndarray], int(offsets[-1]), "v"],
+          Annotated[sc.Expr[np.ndarray], len(x), "x"],
+        ),
+        name=f"data_product_{label}_{name}",
       )
       concrete = as_concrete(data_fn)
       incidence = jacobian_sparsity(concrete.outputs[0], concrete.inputs[0])

@@ -38,10 +38,12 @@ gather is never stored either. It only changes the place its reader asks the
 source for. For this function
 
 ```python
+from typing import Annotated
+
 import scaly as sc
 
-@sc.function(sc.arg("x", 8), sc.arg("y", 8), outputs=sc.arg("out"))
-def f(x: sc.Expr, y: sc.Expr):
+@sc.function
+def f(x: Annotated[sc.VectorXd, 8], y: Annotated[sc.VectorXd, 8]) -> Annotated[sc.DenseTensor, "out"]:
     return (x.sin() + y) * y
 ```
 
@@ -80,8 +82,8 @@ recomputation[^halide]. Broadcasting is the common case of the third. Here
 three sines feed twelve products:
 
 ```python
-@sc.function(sc.arg("x", 3), sc.arg("y", (4, 3)), outputs=sc.arg("out"))
-def f(x: sc.Expr, y: sc.Expr):
+@sc.function
+def f(x: sc.Vector3d, y: Annotated[sc.MatrixXd, (4, 3)]) -> Annotated[sc.DenseTensor, "out"]:
     return x.sin() * y
 ```
 
@@ -131,8 +133,11 @@ case, where a gather picks the nonzeros of a dense product and leaves the rest.
 Here a gather keeps one column of a product:
 
 ```python
-@sc.function(sc.arg("a", (4, 3)), sc.arg("b", (3, 5)), outputs=sc.arg("out"))
-def column(a: sc.Expr, b: sc.Expr):
+@sc.function
+def column(
+    a: Annotated[sc.MatrixXd, (4, 3)],
+    b: Annotated[sc.MatrixXd, (3, 5)],
+) -> Annotated[sc.DenseTensor, "out"]:
     return sc.gather(a @ b, [2, 7, 12, 17])
 ```
 
@@ -204,12 +209,12 @@ With the default `auto` policy, a small stage mapped over a horizon keeps the
 horizon loop and loses its own:
 
 ```python
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-def stage(x):
+@sc.function
+def stage(x: sc.Vector3d) -> Annotated[sc.DenseTensor, "y"]:
     return x.sin() * x
 
-@sc.function(sc.arg("xs", 15), outputs=sc.arg("ys"))
-def horizon(xs):
+@sc.function
+def horizon(xs: Annotated[sc.VectorXd, 15]) -> Annotated[sc.DenseTensor, "ys"]:
     return sc.vmap(stage, 5)(xs.reshape((5, 3))).ravel()
 ```
 
@@ -317,12 +322,15 @@ weight matrix. The stage function cannot know that, so on its own it would
 recompute everything derived from the parameter at each stage:
 
 ```python
-@sc.function(sc.arg("x", 3), sc.arg("weights", 9), outputs=sc.arg("y"))
-def stage(x: sc.Expr, weights: sc.Expr):
+@sc.function
+def stage(x: sc.Vector3d, weights: Annotated[sc.VectorXd, 9]) -> Annotated[sc.DenseTensor, "y"]:
     return (weights.reshape((3, 3)).exp() @ x).sin()
 
-@sc.function(sc.arg("xs", 15), sc.arg("weights", 9), outputs=sc.arg("ys"))
-def horizon(xs: sc.Expr, weights: sc.Expr):
+@sc.function
+def horizon(
+    xs: Annotated[sc.VectorXd, 15],
+    weights: Annotated[sc.VectorXd, 9],
+) -> Annotated[sc.DenseTensor, "ys"]:
     return sc.vmap(stage, 5)(xs.reshape((5, 3)), sc.broadcast(weights)).ravel()
 ```
 
@@ -366,12 +374,12 @@ When the caller uses only part of a mapped result, only that part is asked of
 the stage. Taking the first element of each stage output:
 
 ```python
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-def stage(x):
+@sc.function
+def stage(x: sc.Vector3d) -> Annotated[sc.DenseTensor, "y"]:
     return x.sin() * x
 
-@sc.function(sc.arg("xs", 15), outputs=sc.arg("first"))
-def firsts(xs):
+@sc.function
+def firsts(xs: Annotated[sc.VectorXd, 15]) -> Annotated[sc.DenseTensor, "first"]:
     return sc.vmap(stage, 5)(xs.reshape((5, 3))).ravel()[::3]
 ```
 
@@ -397,8 +405,8 @@ contribution per slice. Each contribution alone would be a full-size temporary
 filled with zeros, and then the temporaries would be summed:
 
 ```python
-@sc.function(sc.arg("x", 6), outputs=sc.arg("c"))
-def cost(x):
+@sc.function
+def cost(x: Annotated[sc.VectorXd, 6]) -> Annotated[sc.DenseTensor, "c"]:
     return (x[0:4].sin()).sum() + (x[2:6].cos()).sum()
 ```
 
@@ -445,8 +453,8 @@ its length:
 ```python
 import numpy as np
 
-@sc.function(sc.arg("x", 12), outputs=sc.arg("y"))
-def scaled(x):
+@sc.function
+def scaled(x: Annotated[sc.VectorXd, 12]) -> Annotated[sc.DenseTensor, "y"]:
     return x * sc.const(np.tile([1.0, 2.0, 3.0], 4))
 ```
 
@@ -571,11 +579,14 @@ overlap. In this function each of `P` and `Q` is read at two places by its own
 sum, so both are stored, and `P` is dead before `Q` is computed:
 
 ```python
-@sc.function(sc.arg("A", (40, 40)), sc.arg("B", (40, 40)), outputs=sc.group(sc.arg("p"), sc.arg("q")))
-def f(A: sc.Expr, B: sc.Expr):
+@sc.function
+def f(A: Annotated[sc.MatrixXd, (40, 40)], B: Annotated[sc.MatrixXd, (40, 40)]) -> sc.Tup[
+    Annotated[sc.DenseTensor, "p"],
+    Annotated[sc.DenseTensor, "q"],
+]:
     P = (A * B).tanh()
     Q = (A + B).tanh()
-    return (P * P.T).sum(), (Q * Q.T).sum()
+    return sc.tup((P * P.T).sum(), (Q * Q.T).sum())
 ```
 
 | Temporary | Elements | Holds | Live from | Until | Slot |
@@ -615,8 +626,8 @@ exceptional inputs:
 ```python
 import numpy as np
 
-@sc.function(sc.arg("x", 4), outputs=sc.arg("y"))
-def f(x):
+@sc.function
+def f(x: sc.Vector4d) -> Annotated[sc.DenseTensor, "y"]:
     return 0 / x + x / x
 
 print(f(np.array([0.0, np.nan, np.inf, 2.0])))  # [1. 1. 1. 1.]

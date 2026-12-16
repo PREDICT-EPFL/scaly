@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import ctypes
 import re
 import subprocess
 from typing import Any
+
+from typing_extensions import TypeForm
 
 import numpy as np
 import pytest
@@ -27,32 +30,35 @@ ITEMSIZE = {"float64": 8, "float32": 4, "int32": 4, "int64": 8, "bool": 1}
 SPILL_BUDGET = 4200
 
 
-def leaf(name: str, shape: int | tuple[int, ...], dtype: str) -> Any:
-  return sc.arg(name, sc.TensorType(shape if isinstance(shape, tuple) else (shape,), dtype=sc.dtypes.from_name(dtype)))
+def leaf(name: str, shape: int | tuple[int, ...], dtype: str) -> TypeForm[sc.DenseTensor]:
+  return Annotated[sc.DenseTensor, sc.TensorType(shape if isinstance(shape, tuple) else (shape,), dtype=sc.dtypes.from_name(dtype)), name]
 
 
 def _unary(dtype: str, n: int = 5) -> sc.Function:
-  @sc.function(leaf("x", n, dtype), outputs=sc.arg("y"), name=f"typed_{dtype}")
-  def fn(x: sc.Expr) -> sc.Expr:
+  def fn_body(x: sc.Expr) -> sc.Expr:
     if dtype == "bool":
       return ~x
     if dtype in ("int32", "int64"):
       return (x * 3 - 7) // 2 + x % 4
     return (x.sin() * 2.0 + 1.0).with_lowering("block")
 
+  fn = sc.Function.build(fn_body, (leaf("x", n, dtype),), outputs=Annotated[sc.AnyTensor, "y"], name=f"typed_{dtype}")
+
   return fn
 
 
 def _mixed() -> sc.Function:
-  @sc.function(
-    sc.group(leaf("x", 4, "float32"), leaf("i", 4, "int64"), leaf("m", 4, "bool")),
-    outputs=sc.group(sc.arg("y"), sc.arg("k"), sc.arg("b")),
-    name="typed_mixed",
-  )
-  def fn(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  def fn_body(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
     x, i, m = inputs
     y = sc.where(m, sc.cast(x, "float64") * 2.0, sc.cast(i, "float64"))
     return y, sc.cast(i // 3, "int32"), m | (x > 0.5)
+
+  fn = sc.Function.build(
+    fn_body,
+    (sc.Tup.of(leaf("x", 4, "float32"), leaf("i", 4, "int64"), leaf("m", 4, "bool")),),
+    outputs=sc.Tup.of(Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "k"], Annotated[sc.AnyTensor, "b"]),
+    name="typed_mixed",
+  )
 
   return fn
 
@@ -196,21 +202,29 @@ def _spilling(n: int = 1100) -> sc.Function:
   """Large float32, int64 and bool temporaries, each read twice in different orders so each owns a slot."""
   perm = np.arange(n)[::-1].copy()
 
-  @sc.function(leaf("a", n, "float32"))
-  def above_threshold(a: sc.Expr) -> sc.Expr:
+  def above_threshold_body(a: sc.Expr) -> sc.Expr:
     return (a > 0.25).block()
 
-  @sc.function(leaf("a", n, "float32"))
-  def total(a: sc.Expr) -> sc.Expr:
+  above_threshold = sc.Function.build(above_threshold_body, (leaf("a", n, "float32"),), name="above_threshold")
+
+  def total_body(a: sc.Expr) -> sc.Expr:
     return a.sum().block()
 
-  @sc.function(sc.group(leaf("x", n, "float32"), leaf("i", n, "int64")), outputs=sc.group(sc.arg("y"), sc.arg("k"), sc.arg("c")), name="typed_spill")
-  def fn(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  total = sc.Function.build(total_body, (leaf("a", n, "float32"),), name="total")
+
+  def fn_body(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
     x, i = inputs
     a, j = x.sin(), (i * 3) // 7
     m = above_threshold(a)
     count = sc.cast(m, "int32")
     return total(a) + a.gather(perm).sum(), j.sum() + j.gather(perm).sum(), count.sum() + sc.cast(m.gather(perm), "int32").sum()
+
+  fn = sc.Function.build(
+    fn_body,
+    (sc.Tup.of(leaf("x", n, "float32"), leaf("i", n, "int64")),),
+    outputs=sc.Tup.of(Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "k"], Annotated[sc.AnyTensor, "c"]),
+    name="typed_spill",
+  )
 
   return fn
 
@@ -241,11 +255,14 @@ def test_spilled_slots_of_mixed_dtypes_start_at_64_byte_offsets():
 
 
 def test_float32_workspace_counts_floats_at_64_byte_offsets():
-  @sc.function(leaf("x", 1030, "float32"), outputs=sc.group(sc.arg("s"), sc.arg("t")), name="float32_spill")
-  def fn(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  def fn_body(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
     a = x.sin().block()
     b = x[:1025].cos().block()
     return a.sum() + b.sum(), (a[:1025] * b).sum()
+
+  fn = sc.Function.build(
+    fn_body, (leaf("x", 1030, "float32"),), outputs=sc.Tup.of(Annotated[sc.AnyTensor, "s"], Annotated[sc.AnyTensor, "t"]), name="float32_spill"
+  )
 
   prog = lower_function(fn, vector_width=1, frame_budget=SPILL_BUDGET)
   slots = _slots(prog)
@@ -263,26 +280,35 @@ def _siblings() -> sc.Function:
   """Two noinline-free block callees of different dtypes, each spilling, called one after the other."""
   n = 1100
 
-  @sc.function(leaf("x", n, "float32"), outputs=sc.arg("y"), name="float_stage")
-  def float_stage(x: sc.Expr) -> sc.Expr:
+  def float_stage_body(x: sc.Expr) -> sc.Expr:
     a = x.cos().block()
     return (a * a + a[::-1]).block()
 
-  @sc.function(leaf("i", n, "int64"))
-  def scale(i: sc.Expr) -> sc.Expr:
+  float_stage = sc.Function.build(float_stage_body, (leaf("x", n, "float32"),), outputs=Annotated[sc.AnyTensor, "y"], name="float_stage")
+
+  def scale_body(i: sc.Expr) -> sc.Expr:
     return (i * 5).block()
 
-  @sc.function(leaf("i", n, "int64"), outputs=sc.arg("j"), name="int_stage")
-  def int_stage(i: sc.Expr) -> sc.Expr:
+  scale = sc.Function.build(scale_body, (leaf("i", n, "int64"),), name="scale")
+
+  def int_stage_body(i: sc.Expr) -> sc.Expr:
     a = scale(i)
     return (a // 3 + a[::-1]).block()
 
-  @sc.function(sc.group(leaf("x", n, "float32"), leaf("i", n, "int64")), outputs=sc.group(sc.arg("y"), sc.arg("j")), name="typed_siblings")
-  def fn(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr]:
+  int_stage = sc.Function.build(int_stage_body, (leaf("i", n, "int64"),), outputs=Annotated[sc.AnyTensor, "j"], name="int_stage")
+
+  def fn_body(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr]:
     x, i = inputs
     y = float_stage(x)
     j = int_stage(i + sc.cast(y, "int64"))
     return y + float_stage(y), j
+
+  fn = sc.Function.build(
+    fn_body,
+    (sc.Tup.of(leaf("x", n, "float32"), leaf("i", n, "int64")),),
+    outputs=sc.Tup.of(Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "j"]),
+    name="typed_siblings",
+  )
 
   return fn
 
@@ -336,10 +362,19 @@ def test_every_elementwise_op_runs_with_float32_leaves():
   values = np.linspace(0.125, 0.875, 17, dtype=np.float32)
   other = values[::-1].copy()
 
-  @sc.function(leaf("x", 17, "float32"), leaf("y", 17, "float32"), outputs=sc.arg("out"), name="float32_leaf_ops_block")
-  def fn(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+  def fn_body(x: sc.Expr, y: sc.Expr) -> sc.Expr:
     rows = [_elementwise(op, x, y) for op in _OPS]
     return sc.stack([r if r.type.dtype == sc.dtypes.float32 else sc.cast(r, "float32") for r in rows]).with_lowering("block")
+
+  fn = sc.Function.build(
+    fn_body,
+    (
+      leaf("x", 17, "float32"),
+      leaf("y", 17, "float32"),
+    ),
+    outputs=Annotated[sc.AnyTensor, "out"],
+    name="float32_leaf_ops_block",
+  )
 
   results = np.asarray(fn(values, other))
   assert results.dtype == np.float32
@@ -358,9 +393,18 @@ def test_float32_derivatives_match_float64_with_float32_leaves(op):
   other = values[::-1].copy()
 
   def build(dtype: str) -> sc.Function:
-    @sc.function(leaf("x", 6, dtype), leaf("y", 6, dtype), outputs=sc.arg("out"), name=f"derivative_{op.name.lower()}_{dtype}")
-    def fn(x: sc.Expr, y: sc.Expr) -> sc.Expr:
+    def fn_body(x: sc.Expr, y: sc.Expr) -> sc.Expr:
       return _elementwise(op, x, y).sum()
+
+    fn = sc.Function.build(
+      fn_body,
+      (
+        leaf("x", 6, dtype),
+        leaf("y", 6, dtype),
+      ),
+      outputs=Annotated[sc.AnyTensor, "out"],
+      name=f"derivative_{op.name.lower()}_{dtype}",
+    )
 
     return fn
 
@@ -386,9 +430,10 @@ def test_solver_graphs_stay_float64():
 
   qp = build_qp(P=sc.const(np.eye(2)), c=-sc.Expr.sym("mu", (2,)), name="float64_qp")
 
-  @sc.function(leaf("mu", 2, "float32"), outputs=sc.arg("cost"), name="float32_qp_host")
-  def host(mu: sc.Expr) -> sc.Expr:
+  def host_body(mu: sc.Expr) -> sc.Expr:
     return sc.cast(sc.sumsqr(qp(sc.cast(mu, "float64"))[0]), "float32")
+
+  host = sc.Function.build(host_body, (leaf("mu", 2, "float32"),), outputs=Annotated[sc.AnyTensor, "cost"], name="float32_qp_host")
 
   with pytest.raises(LoweringError, match="solver.*float64"):
     render_c_module(host)
@@ -402,8 +447,8 @@ def test_sparse_float32_leaves_keep_their_dtype_through_the_jit(layout):
   pattern = CanonicalPattern((2, 3), (0, 0, 1), (0, 2, 1))
   type_ = sc.TensorType((2, 3), dtype=sc.dtypes.float32, pattern=pattern)
 
-  @sc.function(sc.arg("a", type_, layout=layout), outputs=sc.arg("b", type_, layout=layout), name=f"sparse_float32_{layout}")
-  def fn(a: sc.Expr) -> sc.Expr:
+  @sc.function(f"sparse_float32_{layout}")
+  def fn(a: Annotated[sc.AnyTensor, type_, sc.Layout(layout)]) -> Annotated[sc.AnyTensor, type_, "b", sc.Layout(layout)]:
     return a * 2.0
 
   out = sparse.coo_array(fn(sparse.csc_array(dense.astype(np.float64))))
@@ -415,9 +460,10 @@ def test_sparse_float32_leaves_keep_their_dtype_through_the_jit(layout):
   "dtype,name", [("int32", "int32_t"), ("int64", "int64_t"), ("bool", "uint8_t"), ("int64", "scaly_floordiv"), ("int32", "scaly_floormod")]
 )
 def test_leaf_names_never_shadow_c_names(dtype, name):
-  @sc.function(leaf(name, 2, dtype), outputs=sc.arg("y"), name=f"shadow_{dtype}_{name}")
-  def fn(x: sc.Expr) -> sc.Expr:
+  def fn_body(x: sc.Expr) -> sc.Expr:
     return x if dtype == "bool" else x // 2 + x % 3
+
+  fn = sc.Function.build(fn_body, (leaf(name, 2, dtype),), outputs=Annotated[sc.AnyTensor, "y"], name=f"shadow_{dtype}_{name}")
 
   values = np.array([0, 1], dtype=dtype) if dtype == "bool" else np.array([-7, 5], dtype=dtype)
   np.testing.assert_array_equal(fn(values), values if dtype == "bool" else values // 2 + values % 3)
@@ -428,8 +474,8 @@ def test_mapped_calls_keep_the_leaf_dtype(dtype):
   pattern = CanonicalPattern((1, 1), (0,), (0,))
   type_ = sc.TensorType((1, 1), dtype=sc.dtypes.from_name(dtype), pattern=pattern)
 
-  @sc.function(sc.arg("x", type_), outputs=sc.arg("y", type_), name=f"sparse_map_{dtype}")
-  def fn(x: sc.Expr) -> sc.Expr:
+  @sc.function(f"sparse_map_{dtype}")
+  def fn(x: Annotated[sc.AnyTensor, type_]) -> Annotated[sc.AnyTensor, type_, "y"]:
     return x
 
   from scipy import sparse
@@ -442,22 +488,41 @@ def test_mapped_calls_keep_the_leaf_dtype(dtype):
   np.testing.assert_array_equal(mapped.data, np.repeat(direct.data, 2))
   assert mapped.data.dtype == direct.data.dtype == np.dtype(dtype)
 
-  @sc.function(leaf("x", 2, dtype), outputs=sc.arg("y"), name=f"empty_map_{dtype}")
-  def dense(x: sc.Expr) -> sc.Expr:
+  def dense_body(x: sc.Expr) -> sc.Expr:
     return x
+
+  dense = sc.Function.build(dense_body, (leaf("x", 2, dtype),), outputs=Annotated[sc.AnyTensor, "y"], name=f"empty_map_{dtype}")
 
   empty = sc.vmap(dense, 0)(np.empty((0, 2), dtype=dtype))
   assert empty.shape == (0, 2) and empty.dtype == np.dtype(dtype)
 
 
 def test_float32_broadcast_map_gradient():
-  @sc.function(leaf("x", 2, "float32"), leaf("p", 2, "float32"), outputs=sc.arg("y"), name="broadcast_float32_stage")
-  def stage(x: sc.Expr, p: sc.Expr) -> sc.Expr:
+  def stage_body(x: sc.Expr, p: sc.Expr) -> sc.Expr:
     return x * p
 
-  @sc.function(leaf("x", (3, 2), "float32"), leaf("p", 2, "float32"), outputs=sc.arg("out"), name="broadcast_float32_host")
-  def host(x: sc.Expr, p: sc.Expr) -> sc.Expr:
+  stage = sc.Function.build(
+    stage_body,
+    (
+      leaf("x", 2, "float32"),
+      leaf("p", 2, "float32"),
+    ),
+    outputs=Annotated[sc.AnyTensor, "y"],
+    name="broadcast_float32_stage",
+  )
+
+  def host_body(x: sc.Expr, p: sc.Expr) -> sc.Expr:
     return sc.vmap(stage, 3)(x, sc.broadcast(p)).sum()
+
+  host = sc.Function.build(
+    host_body,
+    (
+      leaf("x", (3, 2), "float32"),
+      leaf("p", 2, "float32"),
+    ),
+    outputs=Annotated[sc.AnyTensor, "out"],
+    name="broadcast_float32_host",
+  )
 
   values = np.arange(6, dtype=np.float32).reshape(3, 2)
   got = np.asarray(sc.gradient(host, "out", "p")(values, np.ones(2, np.float32)))
@@ -466,12 +531,21 @@ def test_float32_broadcast_map_gradient():
 
 
 def test_mapped_gradients_of_mixed_dtype_formals():
-  @sc.function(leaf("a", 2, "float32"), sc.arg("b", 2), outputs=sc.arg("y"), name="mixed_active_stage")
-  def stage(a: sc.Expr, b: sc.Expr) -> sc.Expr:
+  def stage_body(a: sc.Expr, b: sc.Expr) -> sc.Expr:
     return sc.cast(a, "float64") * b * b
 
-  @sc.function(sc.arg("x", (3, 2)), outputs=sc.arg("out"), name="mixed_active_host")
-  def host(x: sc.Expr) -> sc.Expr:
+  stage = sc.Function.build(
+    stage_body,
+    (
+      leaf("a", 2, "float32"),
+      Annotated[sc.Vector2d, "b"],
+    ),
+    outputs=Annotated[sc.AnyTensor, "y"],
+    name="mixed_active_stage",
+  )
+
+  @sc.function("mixed_active_host")
+  def host(x: Annotated[sc.MatrixXd, (3, 2)]) -> Annotated[sc.AnyTensor, "out"]:
     return sc.vmap(stage, 3)(sc.cast(x, "float32"), x).sum()
 
   # The float32 formal's cotangent rounds to float32, the float64 one must not.
@@ -500,8 +574,8 @@ def test_float32_column_major_and_pattern_hole_leaves_round_once():
   value = (1 << 62) + (1 << 38) + 1
   rounded = np.asarray(value).astype(np.float32).item()
 
-  @sc.function(sc.arg("a", leaf("a", (2, 3), "float32").decls[0], layout="column-major"), outputs=sc.arg("b"), name="float32_column_major")
-  def columns(a: sc.Expr) -> sc.Expr:
+  @sc.function("float32_column_major")
+  def columns(a: Annotated[sc.AnyTensor, sc.TensorType((2, 3), sc.dtypes.float32), sc.ColumnMajor]) -> Annotated[sc.AnyTensor, "b"]:
     return a.T * 2.0
 
   dense = np.arange(6, dtype=np.int64).reshape(2, 3) + value
@@ -509,7 +583,9 @@ def test_float32_column_major_and_pattern_hole_leaves_round_once():
   assert out.dtype == np.float32
   np.testing.assert_array_equal(out, (dense.astype(np.float32) * np.float32(2)).T)
 
-  hole: Any = sc.function(sc.arg("x", sc.TensorType((2, 2), dtype=sc.dtypes.float32), pattern=...), name="float32_hole")(lambda x: x * 2.0)
+  hole: Any = sc.Function.build(
+    lambda x: x * 2.0, (Annotated[sc.Expr[sc.NumericalArray], sc.TensorType((2, 2), dtype=sc.dtypes.float32), "x"],), name="float32_hole"
+  )
   source = sparse.coo_array((np.array([value], dtype=np.int64), ([0], [1])), shape=(2, 2))
   got = sparse.coo_array(hole(source))
   assert got.data.dtype == np.float32 and got.data[0] == np.float32(rounded) * 2
@@ -520,12 +596,19 @@ def test_external_functions_take_the_double_workspace_member():
 
   external = pair()
 
-  @sc.function(
-    sc.arg("x", 3), leaf("k", 3, "int64"), outputs=sc.group(sc.arg("squared"), sc.arg("total"), sc.arg("doubled")), name="typed_extern_host"
-  )
-  def host(x: sc.Expr, k: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  def host_body(x: sc.Expr, k: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
     squared, total = external(x)
     return squared, total, k * 2
+
+  host = sc.Function.build(
+    host_body,
+    (
+      Annotated[sc.Vector3d, "x"],
+      leaf("k", 3, "int64"),
+    ),
+    outputs=sc.Tup.of(Annotated[sc.AnyTensor, "squared"], Annotated[sc.AnyTensor, "total"], Annotated[sc.AnyTensor, "doubled"]),
+    name="typed_extern_host",
+  )
 
   assert "double f64[8];" in render_c_module(host).header
   x, k = np.array([1.0, 2.0, 3.0]), np.array([4, 5, 6])
@@ -534,18 +617,20 @@ def test_external_functions_take_the_double_workspace_member():
   assert total == x.sum() + 0.75
   _assert_match(np.asarray(doubled), 2 * k)
 
-  @sc.function(leaf("x", 3, "float32"), outputs=sc.arg("total"), name="float32_extern_host")
-  def float_host(x: sc.Expr) -> sc.Expr:
+  def float_host_body(x: sc.Expr) -> sc.Expr:
     return sc.cast(external(sc.cast(x, "float64"))[1], "float32")
+
+  float_host = sc.Function.build(float_host_body, (leaf("x", 3, "float32"),), outputs=Annotated[sc.AnyTensor, "total"], name="float32_extern_host")
 
   with pytest.raises(LoweringError, match="scaly_ext_pair.*double workspace"):
     lower_function(float_host)
 
-  narrow = sc.extern(external.library, "scaly_ext_narrow", inputs=(leaf("x", 3, "float32"),), outputs=sc.arg("y", 3))
+  narrow = sc.extern(external.library, "scaly_ext_narrow", inputs=(leaf("x", 3, "float32"),), outputs=Annotated[sc.Vector3d, "y"])
 
-  @sc.function(leaf("x", 3, "float32"), outputs=sc.arg("y"), name="narrow_extern_host")
-  def narrow_host(x: sc.Expr) -> sc.Expr:
+  def narrow_host_body(x: sc.Expr) -> sc.Expr:
     return narrow(x)
+
+  narrow_host = sc.Function.build(narrow_host_body, (leaf("x", 3, "float32"),), outputs=Annotated[sc.AnyTensor, "y"], name="narrow_extern_host")
 
   with pytest.raises(LoweringError, match="external C function needs float64 leaves"):
     lower_function(narrow_host)
@@ -565,3 +650,130 @@ def _values(dtype: str, n: int = 5) -> np.ndarray:
   if dtype in ("int32", "int64"):
     return np.array([-9, -2, 0, 5, 2**30 if dtype == "int64" else 11][:n], dtype=dtype)
   return np.linspace(-1.25, 1.5, n, dtype=dtype)
+
+
+def test_grouped_entry_nests_named_tuples_and_shares_input_and_output_types(tmp_path):
+  from scaly.codegen import write_module
+
+  type Motion = Annotated[sc.Tup[Annotated[sc.Vector2d, "p"], Annotated[sc.Vector2d, "v"]], "motion", sc.CStruct]
+  type State = Annotated[sc.Tup[Motion, sc.Tup[Annotated[sc.Scalar64, "time_s"]]], "state", sc.CStruct]
+
+  @sc.function
+  def step(state: State, dt: sc.Scalar64) -> State:
+    (p, v), (time,) = state
+    return sc.tup(sc.tup(p + dt * v, v), sc.tup(time + dt))
+
+  module = write_module(step, tmp_path)
+  assert module.header == render_c_api_header(step)
+  assert "_grouped(" not in module.body
+  assert "step_grouped(" not in render_c_api_header(step, lang="cpp")
+  assert "step_grouped(" not in render_c_api_header(step, casadi=True)
+  assert "step_vmap2_grouped(" in render_c_api_header(sc.vmap(step, 2))
+  driver = tmp_path / "driver.c"
+  driver.write_text("""
+#include "step.h"
+#include <stdio.h>
+int main(void) {
+  step_state_t state = {.motion.p.data = {1., 3.}, .motion.v.data = {4., -2.}, .time_s.data = {2.}};
+  step_dt_t dt = {.data = {0.5}};
+  step_state_t next;
+  step_workspace_t workspace;
+  if (step_grouped(NULL, &dt, &next, &workspace) != SCALY_ERR_NULL_INPUT) return 1;
+  if (step_grouped(&state, &dt, NULL, &workspace) != SCALY_ERR_NULL_RESULT) return 2;
+  int status = step_grouped(&state, &dt, &next, &workspace);
+  if (status) return status;
+  printf("%g %g %g %g %g", next.motion.p.data[0], next.motion.p.data[1],
+         next.motion.v.data[0], next.motion.v.data[1], next.time_s.data[0]);
+  return 0;
+}
+""")
+  exe = tmp_path / "step.exe"
+  subprocess.run([*c_compiler(), "-std=c11", "-O2", str(driver), str(tmp_path / module.source_name), "-lm", "-o", str(exe)], check=True)
+  actual = np.fromstring(subprocess.check_output([str(exe)], text=True), sep=" ")
+  p, v = np.array([1.0, 3.0]), np.array([4.0, -2.0])
+  np.testing.assert_allclose(actual, np.r_[p + 0.5 * v, v, 2.5])
+
+
+def test_grouped_entry_allocates_distinct_fields(tmp_path):
+  from scaly.codegen import write_module
+
+  fields = [Annotated[sc.Scalar64, name] for name in ("a-b", "a_b", "double", "NULL")]
+  group = sc.Tup.of(*fields, name="workspace", c_struct=True)
+  fn = sc.Function.build(lambda copy_values_workspace_t_2, xs: xs, inputs=(sc.Scalar64, group), outputs=group, name="copy_values")
+  module = write_module(fn, tmp_path)
+  assert "copy_values_grouped(" in module.header
+  subprocess.run([*c_compiler(), "-std=c11", "-fsyntax-only", str(tmp_path / module.source_name)], check=True)
+
+  @sc.function
+  def ordinary(xs: sc.Tup[sc.Vector2d, sc.Vector2d]) -> sc.Vector2d:
+    return xs[0] + xs[1]
+
+  assert "ordinary_grouped" not in render_c_api_header(ordinary)
+
+
+def test_grouped_sparse_buffers_keep_independent_value_orders(tmp_path):
+  from scaly.codegen import write_module
+
+  pattern, _ = sc.SparsityPattern((2, 2), (0, 1), (1, 0)).canonicalize()
+  matrix = sc.TensorType((2, 2), pattern=pattern)
+  type Rows = Annotated[sc.Tup[Annotated[sc.SparseTensor, matrix, "A", sc.CSR]], "block", sc.CStruct]
+  type Columns = Annotated[sc.Tup[Annotated[sc.SparseTensor, matrix, "A", sc.CSC]], "block", sc.CStruct]
+
+  @sc.function
+  def reorder(x: Rows) -> Columns:
+    return sc.tup(x[0])
+
+  module = write_module(reorder, tmp_path)
+  driver = tmp_path / "reorder_main.c"
+  driver.write_text("""
+#include "reorder.h"
+int main(void) {
+  reorder_rows_t input = {.A.data = {7., 11.}};
+  reorder_columns_t output;
+  reorder_workspace_t workspace;
+  int status = reorder_grouped(&input, &output, &workspace);
+  return status || output.A.data[0] != 11. || output.A.data[1] != 7.;
+}
+""")
+  exe = tmp_path / "reorder.exe"
+  subprocess.run([*c_compiler(), "-std=c11", str(driver), str(tmp_path / module.source_name), "-lm", "-o", str(exe)], check=True)
+  subprocess.run([str(exe)], check=True)
+
+
+def test_c_struct_is_independent_of_argument_names():
+  type JointPosition = sc.Vector2d
+  type Velocity = sc.Vector2d
+  type Pair = sc.Tup[JointPosition, Velocity]
+  type State = Annotated[sc.Tup[Pair, sc.Scalar64], sc.CStruct]
+
+  @sc.function
+  def advance(s: State) -> State:
+    return s
+
+  assert advance.instantiate().input_names == ("s_0_0", "s_0_1", "s_1")
+  assert advance.instantiate().output_names == ("out0", "out1", "out2")
+  header = render_c_api_header(advance)
+  assert "advance_grouped(const advance_state_t *s, advance_state_t *result" in header
+  assert "s->joint_position.data" in header and "s->velocity.data" in header
+
+  @sc.function
+  def blend(current: State, goal: Annotated[State, "target"]) -> State:
+    return current
+
+  assert "blend_grouped(const blend_state_t *current, const blend_state_t *target, blend_state_t *result" in render_c_api_header(blend)
+
+  type NamedState = Annotated[State, "initial"]
+  copy = sc.Function.build(lambda s: s, (NamedState,), NamedState, "copy").instantiate()
+  assert copy.input_names == copy.output_names == ("initial_0_0", "initial_0_1", "initial_1")
+
+  type NamedPair = Annotated[Pair, "default"]
+
+  @sc.function
+  def renamed_pair(s: Annotated[NamedPair, "initial"]) -> Pair:
+    return s
+
+  assert renamed_pair.instantiate().input_names == ("initial_0", "initial_1")
+  assert "renamed_pair_grouped" not in render_c_api_header(renamed_pair)
+  dynamic = sc.Function.build(lambda s: s, (sc.Tup.of(JointPosition, Velocity, name="initial"),), Pair, "dynamic")
+  assert dynamic.instantiate().input_names == renamed_pair.instantiate().input_names
+  assert "dynamic_grouped" not in render_c_api_header(dynamic)

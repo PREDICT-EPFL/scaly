@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import argparse
 import ast
 import json
@@ -101,11 +102,13 @@ def special_functions():
   q = sc.SparsityPattern((2, 3), (0, 1), (1, 0))
   yield (
     "test_sparse_select/stack",
-    sc.function(sc.arg("v", 2), name="heterogeneous_stack")(lambda v: sc.stack((sc.pack(v, p).sqrt(), sc.pack(sc.const(np.ones(2)), q))).block()),
+    sc.Function.build(
+      lambda v: sc.stack((sc.pack(v, p).sqrt(), sc.pack(sc.const(np.ones(2)), q))).block(), (Annotated[sc.Vector2d, "v"],), name="heterogeneous_stack"
+    ),
   )
   dense = np.zeros((2, 3, 4))
   dense[0, 0, 3], dense[1, 2, 2] = 2.0, 4.0
-  yield "test_sparse_boundary/sparsify", sc.function(name="heterogeneous_sparsify")(lambda: sc.sparsify(sc.const(dense)).block())
+  yield "test_sparse_boundary/sparsify", sc.function("heterogeneous_sparsify")(lambda: sc.sparsify(sc.const(dense)).block())
 
 
 def main():

@@ -7,34 +7,27 @@ from typing import Any, cast, overload
 
 import numpy as np
 
-from ..function.model import Function
+from ..function.annotated import Dual
+from ..function.spec import _Spec, _Tuple
 from ..ir.expr import Expr
+from .model import SolverFunction
 from .nlp import build_nlp
 from .qp import build_qp
 from .problem import Problem
 from .registry import get_backend, require_backend
 from .stats import SolverStats
 
-type SolverFunction[SV, NV, SP, NP] = Function[
-  tuple[SV, SV, Expr, Expr, SP],
-  tuple[NV, NV, np.ndarray, np.ndarray, NP],
-  tuple[SV, SV, Expr, Expr],
-  tuple[NV, NV, np.ndarray, np.ndarray],
-]
-"""The plain ``Function`` behind a ``Solver``: inputs ``(vars_init, lam_box0, lam_eq0, lam_ineq0, params)``,
-outputs ``(vars, lam_box, lam_eq, lam_ineq)``."""
 
-
-def _zeros(tree: Any, symbolic: bool) -> Any:
-  leaves = tuple(np.zeros(shape) for shape in tree.shapes)
-  return tree.unflatten(tuple(Expr.const(leaf) for leaf in leaves) if symbolic else leaves)
+def _zeros(declaration: _Spec, symbolic: bool) -> Any:
+  leaves = tuple(np.zeros(shape) for shape in declaration.shapes)
+  return declaration.unflatten(tuple(Expr.const(leaf) for leaf in leaves) if symbolic else leaves)
 
 
 @dataclass(frozen=True, slots=True)
 class Solver[SV, NV, SP, NP]:
   """A compiled solver called with its parameters. The initial point and multipliers default to zero.
 
-  ``function`` is the plain ``Function`` with the full five-group signature, for code generation
+  ``function`` is the plain ``Function`` with the full five-argument signature, for code generation
   and symbolic composition. Its four outputs are its first four
   inputs, so passing a previous result as ``warm`` warm-starts the next call.
   """
@@ -53,12 +46,11 @@ class Solver[SV, NV, SP, NP]:
     """Solve for ``params`` from ``warm``, or from ``x0`` and zero multipliers, or from zero."""
     if x0 is not None and warm is not None:
       raise TypeError("pass either x0 or warm, not both")
-    parts = cast(Any, self.function.instantiate().input_tree).parts
+    parts = cast(_Tuple, self.function.instantiate().input_spec).parts
     symbolic = parts[4].is_symbolic(params)
     if warm is None:
       warm = (_zeros(parts[0], symbolic) if x0 is None else x0, *(_zeros(part, symbolic) for part in parts[1:4]))
-    init = tuple(warm)
-    return self.function(*init, params)
+    return self.function(*warm, params)
 
   def stats(self) -> SolverStats:
     """The statistics of the latest numerical call."""
@@ -66,7 +58,7 @@ class Solver[SV, NV, SP, NP]:
 
 
 def solver[SV, NV, SP, NP](
-  problem: Problem[SV, NV, SP, NP],
+  problem: Problem[Dual[SV, NV], Dual[SP, NP]],
   backend: str,
   /,
   *,

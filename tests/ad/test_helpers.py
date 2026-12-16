@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import re
 
 import numpy as np
@@ -12,8 +13,8 @@ from scaly.passes.range import lower_function
 
 
 def _stage(name: str, scale: float) -> sc.Function:
-  @sc.function(sc.group(sc.arg("x", 2), sc.arg("y", 2)), outputs=sc.arg("z"), name=name)
-  def stage(inputs):
+  @sc.function(name)
+  def stage(inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector2d, "y"]]) -> Annotated[sc.AnyTensor, "z"]:
     x, y = inputs
     return scale * (x * y).sin()
 
@@ -24,8 +25,8 @@ def test_helper_names_are_stable_across_fresh_builds() -> None:
   def render() -> str:
     stage = _stage("named_stage", 1.0)
 
-    @sc.function(sc.group(sc.arg("x", 2), sc.arg("y", 2)), outputs=sc.arg("j"), name="named_jacobian")
-    def jacobian(inputs):
+    @sc.function("named_jacobian")
+    def jacobian(inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector2d, "y"]]) -> Annotated[sc.AnyTensor, "j"]:
       x, y = inputs
       return sc.jacobian(stage((x, y)), x)
 
@@ -39,10 +40,12 @@ def test_helper_names_are_stable_across_fresh_builds() -> None:
 def test_same_named_callees_get_distinct_helper_procedures() -> None:
   first, second = _stage("twin", 1.0), _stage("twin", 3.0)
 
-  @sc.function(sc.group(sc.arg("x", 2), sc.arg("y", 2)), outputs=sc.group(sc.arg("a"), sc.arg("b")), name="twins")
-  def twins(inputs):
+  @sc.function("twins")
+  def twins(
+    inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector2d, "y"]],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"]]:
     x, y = inputs
-    return first((x, y)), second((x, y))
+    return sc.tup(first((x, y)), second((x, y)))
 
   jac = twins.factory("twins_jac", ["x", "y"], [sc.factory.Jac("a", "x"), sc.factory.Jac("b", "x")])
   procs = [str(proc.attrs["name"]) for proc in lower_function(jac).args[:-1]]

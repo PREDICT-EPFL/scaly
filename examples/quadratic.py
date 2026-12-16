@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 
@@ -6,13 +7,13 @@ import scaly as sc
 from scaly.codegen import write_module
 
 
-@sc.function(sc.arg("x", 2), sc.arg("target", 2), outputs=sc.arg("cost"))
-def tracking_cost(x: sc.Expr, target: sc.Expr) -> sc.Expr:
+@sc.function
+def tracking_cost(x: sc.Vector2d, target: sc.Vector2d) -> Annotated[sc.Scalar64, "cost"]:
   return sc.sumsqr(x - target)
 
 
-grad = sc.gradient(tracking_cost, "cost", "x")
-hess = sc.hessian(tracking_cost, "cost", "x")
+grad = sc.gradient(tracking_cost, wrt="x")
+hess = sc.hessian(tracking_cost, wrt="x")
 data = (np.array([3.0, 5.0]), np.array([1.0, 2.0]))
 print(grad(*data))  # [4. 6.]
 print(hess(*data))  # [[2. 0.]

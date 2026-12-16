@@ -15,6 +15,7 @@ so this problem can be retired without dropping compiler coverage.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from typing import Annotated
 
 import numpy as np
 
@@ -26,6 +27,7 @@ from scaly.passes.range import lower_function, main_proc
 from scaly.solvers.graph import solver_descriptor
 from benchmarks.harness import check_fastest_casadi_encoding, problem_stats, solve_problem
 from benchmarks.problems.chain import (
+  Physics,
   END_REF,
   HORIZON,
   N_PARAMS,
@@ -373,24 +375,16 @@ def check_hinted_stage_selects_hessian_procedure() -> None:
   nx, nz = n_state(n_masses), n_state(n_masses) + NU
   stage = _eq_stage_fn(n_masses)
 
-  @sc.function(
-    sc.arg("z", nz),
-    sc.arg("xnext", nx),
-    sc.arg("params", sc.TensorType((N_PARAMS,), diff=False)),
-    outputs=sc.arg("eq", nx),
-    name=f"{stage.name}_hinted",
-  )
-  def hinted(z: sc.Expr, xnext: sc.Expr, params: sc.Expr) -> sc.Expr:
+  type State = Annotated[sc.VectorXd, nx]
+  type Parameters = Annotated[sc.DenseTensor, sc.TensorType((n_param(n_masses),), diff=False)]
+  type Multipliers = Annotated[sc.DenseTensor, sc.TensorType((nx * (HORIZON + 1),), diff=False)]
+
+  @sc.function(f"{stage.name}_hinted")
+  def hinted(z: Annotated[sc.VectorXd, nz], xnext: State, params: Physics) -> Annotated[State, "eq"]:
     return stage(z, xnext, params).scalar()
 
-  @sc.function(
-    sc.arg("z", n_dec(n_masses, HORIZON)),
-    sc.arg("p", sc.TensorType((n_param(n_masses),), diff=False)),
-    sc.arg("lam", sc.TensorType((nx * (HORIZON + 1),), diff=False)),
-    outputs=sc.arg("h"),
-    name="chain_hess_hinted",
-  )
-  def hessian_values(z: sc.Expr, p: sc.Expr, lam: sc.Expr) -> sc.Expr:
+  @sc.function("chain_hess_hinted")
+  def hessian_values(z: Annotated[sc.VectorXd, n_dec(n_masses, HORIZON)], p: Parameters, lam: Multipliers) -> Annotated[sc.VectorXd, "h"]:
     mapped = sc.vmap(hinted, HORIZON)(sc.window(z, 0, nz), sc.window(z, nz, nz), sc.window(p, nx, 0)).ravel()
     eq = sc.concat([z[:nx] - p[:nx], mapped])
     return sc.values(sc.sparse_hessian(lam @ eq, z, triangle="lower"))

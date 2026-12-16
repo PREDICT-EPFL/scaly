@@ -13,21 +13,26 @@ Here is a stage function mapped over a ten-step horizon, followed by a call
 that takes a terminal cost on the last state:
 
 ```python
+from typing import Annotated
+
 import scaly as sc
 from scaly.codegen import render_c_module
 
-@sc.function(sc.arg("z", 2), sc.arg("u", ()), outputs=sc.arg("znext"))
-def euler(z: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def euler(z: sc.Vector2d, u: sc.Scalar64) -> Annotated[sc.DenseTensor, "znext"]:
     return sc.stack([z[0] + 0.1 * z[1], z[1] + 0.1 * u.sin()])
 
-@sc.function(sc.arg("z", 2), outputs=sc.arg("cost"))
-def terminal(z: sc.Expr) -> sc.Expr:
+@sc.function
+def terminal(z: sc.Vector2d) -> Annotated[sc.DenseTensor, "cost"]:
     return (z * z).sum()
 
-@sc.function(sc.arg("zs", 20), sc.arg("us", 10), outputs=sc.group(sc.arg("zn"), sc.arg("cost")))
-def rollout(zs: sc.Expr, us: sc.Expr):
+@sc.function
+def rollout(zs: Annotated[sc.VectorXd, 20], us: Annotated[sc.VectorXd, 10]) -> sc.Tup[
+    Annotated[sc.DenseTensor, "zn"],
+    Annotated[sc.DenseTensor, "cost"],
+]:
     zn = sc.vmap(euler, 10)(zs.reshape((10, 2)), us)
-    return zn.ravel(), terminal(zn[9])
+    return sc.tup(zn.ravel(), terminal(zn[9]))
 
 print(render_c_module(rollout, vector_width=1).source)
 ```

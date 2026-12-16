@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from typing import Any
 
 import numpy as np
@@ -91,8 +92,8 @@ def test_generated_qp_satisfies_kkt_over_parameter_sweep() -> None:
 def test_nested_qp_with_general_inequality() -> None:
   """Two-sided general inequality inside a nested QP."""
 
-  @sc.function(sc.arg("u_ref", (2,)), outputs=sc.arg("u", 2), name="constrained_filter")
-  def filter_fn(u_ref: sc.Expr) -> sc.Expr:
+  @sc.function("constrained_filter")
+  def filter_fn(u_ref: sc.Vector2d) -> Annotated[sc.Vector2d, "u"]:
     G = sc.const(np.array([[1.0, 1.0]]))
     l_ineq = sc.const(np.array([-0.5]))
     u_ineq = sc.const(np.array([0.5]))
@@ -112,8 +113,8 @@ def test_nested_qp_with_general_inequality() -> None:
 def test_nested_qp_jit_compiles_through_piqp() -> None:
   """JIT path: render C that links against libpiqpc and drives the solve."""
 
-  @sc.function(sc.group(sc.arg("x", (2,)), sc.arg("u_ref", (2,))), outputs=sc.arg("u", 2), name="safety_filter")
-  def safety_filter(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("safety_filter")
+  def safety_filter(inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector2d, "u_ref"]]) -> Annotated[sc.Vector2d, "u"]:
     x, u_ref = inputs
     P = sc.const(np.eye(2))
     c = -u_ref
@@ -139,8 +140,8 @@ def test_nested_qp_jit_compiles_through_piqp() -> None:
 def test_unknown_option_fails_before_c_generation(monkeypatch: pytest.MonkeyPatch, sparse: bool, value: Any) -> None:
   import scaly.codegen.jit as codegen
 
-  @sc.problem(vars=sc.arg("x", 1), params=sc.arg("target", 1))
-  def tracking(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def tracking(x: sc.Vector1d, target: sc.Vector1d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
 
   def forbid_render(*args: Any, **kwargs: Any) -> None:
@@ -172,8 +173,8 @@ def test_valid_settings_still_render_and_solve(sparse: bool) -> None:
   from tests.solvers.problem_helpers import render_solver_source as render_c_source
   from scaly_piqp import PIQP_VERSION
 
-  @sc.problem(vars=sc.arg("x", 1), params=sc.arg("target", 1))
-  def tracking(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def tracking(x: sc.Vector1d, target: sc.Vector1d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
 
   options = {"sparse": sparse, "eps_abs": 1e-8, "max_iter": 100, "verbose": False, "preconditioner_reuse_on_update": True}

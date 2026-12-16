@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -71,8 +72,8 @@ def _references(c: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 @pytest.mark.parametrize("kind", ["grad", "hess", "jac", "sparse", "colored", "reference", "hess-full", "hess-lower", "hess-upper", "later-lower"])
 def test_dense_and_sparse_forms(kind: str) -> None:
-  @sc.function(sc.arg("p", 3), sc.arg("c", 6), outputs=sc.arg("derivative"), name=f"input_{kind}")
-  def fn(p: sc.Expr, c: sc.Expr) -> sc.Expr:
+  @sc.function(f"input_{kind}")
+  def fn(p: sc.Vector3d, c: Annotated[sc.VectorXd, 6]) -> Annotated[sc.AnyTensor, "derivative"]:
     energy, vector = _energy(p, c), _vector(p, c)
     if kind == "grad":
       return sc.gradient(energy, p)
@@ -102,13 +103,15 @@ def test_forward_reverse_and_sparsity() -> None:
   seeds = np.arange(9.0).reshape(3, 3) - 2
   weights = np.linspace(1.0, 2.0, 6)
 
-  @sc.function(sc.arg("p", 3), sc.arg("c", 6), outputs=sc.group(sc.arg("single", 6), sc.arg("many", (3, 6)), sc.arg("adj", 3)))
-  def fn(p: sc.Expr, c: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function
+  def fn(
+    p: sc.Vector3d, c: Annotated[sc.VectorXd, 6]
+  ) -> sc.Tup[Annotated[sc.VectorXd, 6, "single"], Annotated[sc.MatrixXd, (3, 6), "many"], Annotated[sc.Vector3d, "adj"]]:
     vector = _vector(p, c)
     pattern = sc.jacobian_sparsity(vector, p)
     reference = _references(POINT)[2] != 0
     np.testing.assert_array_equal(pattern.to_mask(), reference)
-    return sc.jvp(vector, p, sc.const(seeds[0])), sc.jvp_many(vector, p, sc.const(seeds)), sc.vjp((vector,), (p,), (sc.const(weights),))[0]
+    return sc.tup(sc.jvp(vector, p, sc.const(seeds[0])), sc.jvp_many(vector, p, sc.const(seeds)), sc.vjp((vector,), (p,), (sc.const(weights),))[0])
 
   single, many, adj = fn(POINT[1:4], POINT)
   jac = _references(POINT)[2]
@@ -120,17 +123,18 @@ def test_forward_reverse_and_sparsity() -> None:
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("reverse_order", [False, True])
 def test_overlapping_values_at_separate_inputs(nested: bool, reverse_order: bool) -> None:
-  @sc.function(
-    sc.arg("a", 3),
-    sc.arg("b", 2 if nested else 3),
-    sc.arg("c", 6),
-    outputs=sc.group(sc.arg("a", 6 if reverse_order else 3), sc.arg("b", 2 if nested else 3), sc.arg("c", 3 if reverse_order else 6)),
-  )
-  def fn(a: sc.Expr, b: sc.Expr, c: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function
+  def fn(
+    a: sc.Vector3d, b: Annotated[sc.VectorXd, 2 if nested else 3], c: Annotated[sc.VectorXd, 6]
+  ) -> sc.Tup[
+    Annotated[sc.VectorXd, 6 if reverse_order else 3, "a"],
+    Annotated[sc.VectorXd, 2 if nested else 3, "b"],
+    Annotated[sc.VectorXd, 3 if reverse_order else 6, "c"],
+  ]:
     out = sc.sumsqr(a) + (b**3).sum() + c[0] * a[0]
     wrts = (c, b, a) if reverse_order else (a, b, c)
     da, db, dc = sc.vjp((out,), wrts, (sc.const(1.0),))
-    return da, db, dc
+    return sc.tup(da, db, dc)
 
   a, b = POINT[1:4], POINT[2:4] if nested else POINT[2:5]
   direct = np.zeros(6)
@@ -140,26 +144,28 @@ def test_overlapping_values_at_separate_inputs(nested: bool, reverse_order: bool
     np.testing.assert_allclose(got, want)
 
 
-@sc.function(sc.arg("a", 2), outputs=sc.arg("out"))
-def _pair(a: sc.Expr) -> sc.Expr:
+@sc.function
+def _pair(a: sc.Vector2d) -> Annotated[sc.AnyTensor, "out"]:
   return sc.stack([a[0] * a[1], a[0].sin() * a[1] * a[1]])
 
 
 @pytest.mark.parametrize("mapped", [False, True])
 @pytest.mark.parametrize("slice_output", [False, True])
 def test_call_and_map(mapped: bool, slice_output: bool) -> None:
-  @sc.function(
-    sc.arg("p", 3),
-    sc.arg("c", 6),
-    outputs=sc.group(sc.arg("jac", (2 if slice_output else 4, 3)), sc.arg("sparse", (2 if slice_output else 4, 3)), sc.arg("adj", 3)),
-  )
-  def fn(p: sc.Expr, c: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function
+  def fn(
+    p: sc.Vector3d, c: Annotated[sc.VectorXd, 6]
+  ) -> sc.Tup[
+    Annotated[sc.MatrixXd, (2 if slice_output else 4, 3), "jac"],
+    Annotated[sc.MatrixXd, (2 if slice_output else 4, 3), "sparse"],
+    Annotated[sc.Vector3d, "adj"],
+  ]:
     args = sc.concat([p, c[4:5]])
     value = sc.vmap(_pair, 2)(args.reshape((2, 2))).ravel() if mapped else sc.concat([_pair(args[:2]), _pair(args[2:])])
     out = value[1:3] ** 3 + value[0] if slice_output else value
     pattern = sc.jacobian_sparsity(out, p)
     assert pattern.nnz == (5 if slice_output else 6)
-    return sc.jacobian(out, p), sc.to_dense(sc.sparse_jacobian(out, p)), sc.vjp((out,), (p,), (sc.const(np.ones(out.shape)),))[0]
+    return sc.tup(sc.jacobian(out, p), sc.to_dense(sc.sparse_jacobian(out, p)), sc.vjp((out,), (p,), (sc.const(np.ones(out.shape)),))[0])
 
   a, b, d, e = POINT[1:5]
   values = np.array([a * b, np.sin(a) * b**2, d * e, np.sin(d) * e**2])
@@ -173,19 +179,19 @@ def test_call_and_map(mapped: bool, slice_output: bool) -> None:
 
 
 def test_newton_calls_derivatives_on_carry_slices() -> None:
-  @sc.function(sc.arg("x", 3), sc.arg("a", ()), outputs=sc.arg("energy"))
-  def energy(x: sc.Expr, a: sc.Expr) -> sc.Expr:
+  @sc.function
+  def energy(x: sc.Vector3d, a: sc.Scalar64) -> sc.AnyTensor:
     return sc.sumsqr(x * x - a) + 0.1 * sc.sumsqr(x)
 
   grad_energy = sc.gradient(energy, "energy", "x")
   hess_energy = sc.hessian(energy, "energy", "x")
 
-  @sc.function(sc.arg("carry", 4), outputs=sc.group(sc.arg("next", 4), sc.arg("grad", 3)))
-  def body(carry: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function
+  def body(carry: sc.Vector4d) -> sc.Tup[Annotated[sc.Vector4d, "next"], Annotated[sc.Vector3d, "grad"]]:
     x, a = carry[:3], carry[3]
     grad = grad_energy(x, a)
     diagonal = sc.gather(hess_energy(x, a).reshape((9,)), [0, 4, 8])
-    return sc.concat([x - grad / diagonal, a.reshape((1,))]), grad
+    return sc.tup(sc.concat([x - grad / diagonal, a.reshape((1,))]), grad)
 
   carry = np.array([1.3, 1.5, 1.4, 2.0])
   for _ in range(10):
@@ -205,11 +211,11 @@ def test_newton_calls_derivatives_on_carry_slices() -> None:
 
 @pytest.mark.parametrize("window", [False, True])
 def test_structured_map_of_an_input_slice(window: bool) -> None:
-  @sc.function(sc.arg("c", 6), outputs=sc.group(sc.arg("jac", (4, 6)), sc.arg("sparse", (4, 6))))
-  def fn(c: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function
+  def fn(c: Annotated[sc.VectorXd, 6]) -> sc.Tup[Annotated[sc.MatrixXd, (4, 6), "jac"], Annotated[sc.MatrixXd, (4, 6), "sparse"]]:
     p = c[1:5]
     value = sc.vmap(_pair, 2)(sc.window(p, 0, 2) if window else p.reshape((2, 2))).ravel()
-    return sc.jacobian(value, c), sc.to_dense(sc.sparse_jacobian(value, c))
+    return sc.tup(sc.jacobian(value, c), sc.to_dense(sc.sparse_jacobian(value, c)))
 
   expected = np.zeros((4, 6))
   for i, (a, b) in enumerate(POINT[1:5].reshape(2, 2)):
@@ -220,13 +226,13 @@ def test_structured_map_of_an_input_slice(window: bool) -> None:
 
 @pytest.mark.parametrize("selection", ["output", "absent"])
 def test_input_output_and_unused_input(selection: str) -> None:
-  @sc.function(sc.arg("p", 3), sc.arg("unused", 2), outputs=sc.group(sc.arg("jac"), sc.arg("adj")))
-  def fn(p: sc.Expr, unused: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function
+  def fn(p: sc.Vector3d, unused: sc.Vector2d) -> sc.Tup[Annotated[sc.AnyTensor, "jac"], Annotated[sc.AnyTensor, "adj"]]:
     out = p
     wrt = p if selection == "output" else unused
     pattern = sc.jacobian_sparsity(out, wrt)
     np.testing.assert_array_equal(pattern.to_mask(), np.eye(3, dtype=bool) if selection == "output" else np.zeros((3, 2), dtype=bool))
-    return sc.jacobian(out, wrt), sc.vjp((out,), (wrt,), (sc.const(np.ones(3)),))[0]
+    return sc.tup(sc.jacobian(out, wrt), sc.vjp((out,), (wrt,), (sc.const(np.ones(3)),))[0])
 
   jac, adj = fn(POINT[1:4], POINT[4:])
   np.testing.assert_array_equal(jac, np.eye(3) if selection == "output" else np.zeros((3, 2)))

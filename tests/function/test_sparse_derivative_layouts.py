@@ -1,5 +1,6 @@
 """Sparse derivative outputs are sparse leaves whose values follow the declared layout, checked against SciPy."""
 
+from typing import Annotated
 from typing import Literal
 
 import numpy as np
@@ -14,23 +15,23 @@ N = 4
 POINT = np.linspace(-0.8, 0.9, 2 * N)
 
 
-@sc.function(sc.arg("z", 2), sc.arg("znext", 2), outputs=sc.arg("d", 2))
-def defect(z: sc.Expr, znext: sc.Expr) -> sc.Expr:
+@sc.function
+def defect(z: sc.Vector2d, znext: sc.Vector2d) -> Annotated[sc.Vector2d, "d"]:
   return znext - sc.stack([z[0] + 0.1 * z[1].sin(), z[1] * z[0]])
 
 
-@sc.function(sc.arg("zs", 2 * N), outputs=sc.arg("ds"))
-def shooting(zs: sc.Expr) -> sc.Expr:
+@sc.function
+def shooting(zs: Annotated[sc.VectorXd, 2 * N]) -> Annotated[sc.AnyTensor, "ds"]:
   return sc.vmap(defect, N - 1)(sc.window(zs, 0, 2), sc.window(zs, 2, 2)).ravel()
 
 
-@sc.function(sc.arg("zs", 2 * N), outputs=sc.arg("cost"))
-def coupled(zs: sc.Expr) -> sc.Expr:
+@sc.function
+def coupled(zs: Annotated[sc.VectorXd, 2 * N]) -> Annotated[sc.AnyTensor, "cost"]:
   return (zs[:-1] * zs[1:]).sin().sum() + (zs**3).sum()
 
 
-@sc.function(sc.arg("z", 2), outputs=sc.arg("cost"))
-def stage_cost(z: sc.Expr) -> sc.Expr:
+@sc.function
+def stage_cost(z: sc.Vector2d) -> Annotated[sc.AnyTensor, "cost"]:
   return (z[0] * z[1]).sin() + z[1] ** 3
 
 
@@ -57,7 +58,7 @@ def test_values_follow_the_declared_layout(layout: str, triangle: Literal["full"
       expected = dense[np.asarray(declared.rows), np.asarray(declared.cols)]
     else:
       expected = stored.tocsc().data if layout == "csc" else stored.tocsr().data
-    result = build(declared)(POINT)
+    result = build(sc.Layout(declared))(POINT)
     assert isinstance(result, sparse.csc_array | sparse.csr_array | sparse.coo_array)
     assert result.format == ("coo" if layout == "coordinate" else layout)
     np.testing.assert_allclose(result.data, expected, rtol=1e-6, atol=1e-6)
@@ -79,7 +80,7 @@ def test_a_map_of_independent_stages_keeps_one_batched_pattern(layout: str, tria
   assert isinstance(result, sparse.coo_array) and result.shape == (N, *local.shape)
   dense = np.stack([finite_difference(sc.gradient(stage_cost), point) for point in points])
   dense = {"full": dense, "upper": np.triu(dense), "lower": np.tril(dense)}[triangle]
-  leaf_layout = derivative.instantiate().output_tree.layouts[0]
+  leaf_layout = derivative.instantiate().output_spec.layouts[0]
   assert isinstance(leaf_layout, SparseLayout)
   expected = dense[:, leaf_layout.rows, leaf_layout.cols].reshape(-1)
   np.testing.assert_allclose(result.data, expected, rtol=1e-6, atol=1e-6)
@@ -89,8 +90,8 @@ def test_a_map_of_independent_stages_keeps_one_batched_pattern(layout: str, tria
 def test_a_transposed_sparse_output_keeps_its_pattern_through_a_call() -> None:
   derivative = sc.sparse_jacobian(defect, "d", "z")
 
-  @sc.function(sc.arg("z", 2), sc.arg("znext", 2))
-  def transposed(z: sc.Expr, znext: sc.Expr) -> sc.Expr:
+  @sc.function
+  def transposed(z: sc.Vector2d, znext: sc.Vector2d):
     return derivative(z, znext).T
 
   pattern, local = transposed.sparsity(), derivative.sparsity()
@@ -113,8 +114,10 @@ def test_declared_sparse_output_preserves_gather_fill(layout):
 
   pattern = CanonicalPattern((2, 2), (0, 1), (1, 0))
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y", sc.TensorType(pattern.shape, pattern=pattern), layout=layout))
-  def filled(x):
+  @sc.function
+  def filled(x: sc.Vector2d) -> Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "y", sc.Layout(layout)]:
     return sc.pack(sc.gather(x, [9, 0], mode="fill", fill_value=-7), pattern)
 
-  np.testing.assert_array_equal(filled(np.array([2.0, 3.0])).toarray(), [[0.0, -7.0], [2.0, 0.0]])
+  result = filled(np.array([2.0, 3.0]))
+  assert not isinstance(result, np.ndarray)
+  np.testing.assert_array_equal(result.toarray(), [[0.0, -7.0], [2.0, 0.0]])

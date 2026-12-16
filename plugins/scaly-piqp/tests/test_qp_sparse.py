@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 import numpy as np
 import pytest
 
@@ -14,8 +16,8 @@ from tests.solvers.problem_helpers import build_qp, solve_qp
 def _sparse_problem(sparse: bool, name: str) -> sc.Solver:
   """Parameterized expression-form QP with structural matrix zeros."""
 
-  @sc.problem(vars=sc.arg("decision", 4), params=sc.arg("t", 2), name=name)
-  def problem_body(x: sc.Expr, t: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem(name)
+  def problem_body(x: Annotated[sc.Vector4d, "decision"], t: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     objective = (
       0.5 * ((2.0 + t[0] * t[0]) * x[0] * x[0] + 2.0 * t[1] * x[0] * x[1] + 3.0 * x[1] * x[1] + (1.5 + t[1] * t[1]) * x[2] * x[2] + x[3] * x[3])
       + t[0] * x[0]

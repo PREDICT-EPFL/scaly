@@ -1,5 +1,6 @@
 """Buffer reuse preserves the functional values of indexed loop updates."""
 
+from typing import Annotated
 import math
 
 import numpy as np
@@ -12,8 +13,8 @@ from scaly.passes.range import lower_function, main_proc
 
 
 def _loop(body, size, length=3, **kwargs):
-  @sc.function(sc.arg("initial", size))
-  def run(initial):
+  @sc.function
+  def run(initial: Annotated[sc.Expr[np.ndarray], size]):
     result, _ = sc.scan(body, initial, length=length, in_place=(0,), **kwargs)
     return result.with_lowering("block")
 
@@ -52,8 +53,8 @@ def _inout(fn):
 
 
 def test_last_use():
-  @sc.function(sc.arg("carry", 8))
-  def step(carry):
+  @sc.function
+  def step(carry: Annotated[sc.VectorXd, 8]):
     return sc.scatter(carry, [2, 3], sc.gather(carry, [0, 1]) + 1, combine="set")
 
   fn = _loop(step, 8)
@@ -67,12 +68,12 @@ def test_last_use():
 
 
 def test_same_runtime_index():
-  @sc.function(sc.arg("carry", 8), sc.arg("pivot", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, pivot):
+  @sc.function
+  def step(carry: Annotated[sc.VectorXd, 8], pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     return sc.scatter(carry, pivot, sc.gather(carry, pivot).floor() + 1, combine="set")
 
-  @sc.function(sc.arg("initial", 8), sc.arg("pivot", ()))
-  def run(initial, pivot):
+  @sc.function
+  def run(initial: Annotated[sc.VectorXd, 8], pivot: sc.Scalar64):
     result, _ = sc.scan(step, initial, (sc.broadcast(pivot.cast(sc.dtypes.int64)),), length=3, in_place=(0,))
     return result.with_lowering("block")
 
@@ -85,8 +86,8 @@ def test_same_runtime_index():
 
 
 def test_disjoint_later_read():
-  @sc.function(sc.arg("carry", 8), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, j):
+  @sc.function
+  def step(carry: Annotated[sc.VectorXd, 8], j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     first = sc.scatter(carry, j, sc.gather(carry, j) + 1, combine="set")
     return sc.scatter(first, j + 4, sc.gather(carry, j + 4) + 2, combine="set")
 
@@ -99,8 +100,8 @@ def test_disjoint_later_read():
 
 
 def test_overlapping_later_gather_refuses():
-  @sc.function(sc.arg("carry", 4), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, j):
+  @sc.function
+  def step(carry: sc.Vector4d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     first = sc.scatter(carry, j, sc.const(10.0), combine="set")
     return sc.scatter(first, j + 1, sc.gather(carry, j) + 1, combine="set")
 
@@ -109,13 +110,13 @@ def test_overlapping_later_gather_refuses():
 
 
 def test_unknown_runtime_index_refuses_disjointness():
-  @sc.function(sc.arg("carry", 8), sc.arg("pivot", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, pivot):
+  @sc.function
+  def step(carry: Annotated[sc.VectorXd, 8], pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     first = sc.scatter(carry, pivot, sc.gather(carry, pivot) + 1, combine="set")
     return sc.scatter(first, [7], sc.gather(carry, [0]) + 2, combine="set")
 
-  @sc.function(sc.arg("initial", 8), sc.arg("pivot", ()))
-  def run(initial, pivot):
+  @sc.function
+  def run(initial: Annotated[sc.VectorXd, 8], pivot: sc.Scalar64):
     result, _ = sc.scan(step, initial, (sc.broadcast(pivot.cast(sc.dtypes.int64)),), length=3, in_place=("carry",))
     return result.with_lowering("block")
 
@@ -125,8 +126,8 @@ def test_unknown_runtime_index_refuses_disjointness():
 
 @pytest.mark.parametrize(("length", "reverse"), [(0, False), (1, True), (5, True)])
 def test_lengths_and_reverse_preserve_input(length, reverse):
-  @sc.function(sc.arg("carry", 8), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, j):
+  @sc.function
+  def step(carry: Annotated[sc.VectorXd, 8], j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     return sc.scatter(carry, j, sc.gather(carry, j) + 1, combine="set")
 
   fn = _loop(step, 8, length=length, index=True, reverse=reverse)
@@ -138,8 +139,8 @@ def test_lengths_and_reverse_preserve_input(length, reverse):
 
 
 def test_repeated_same_indices_materialize_before_writing():
-  @sc.function(sc.arg("carry", 4))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector4d):
     return sc.scatter(carry, [1, 1], sc.gather(carry, [1, 1]) + 1, combine="add")
 
   fn = _loop(step, 4)
@@ -150,8 +151,8 @@ def test_repeated_same_indices_materialize_before_writing():
 
 
 def test_returning_old_carry_refuses():
-  @sc.function(sc.arg("carry", 4))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector4d):
     return sc.scatter(carry, [0], [5.0], combine="set"), carry
 
   with pytest.raises(NotImplementedError, match="carry"):
@@ -160,8 +161,8 @@ def test_returning_old_carry_refuses():
 
 @pytest.mark.parametrize("source", ["direct", "reshape", "slice"])
 def test_update_source_alias_refuses(source):
-  @sc.function(sc.arg("carry", 4))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector4d):
     values = carry if source == "direct" else carry.reshape((2, 2)).reshape((4,)) if source == "reshape" else carry[:3]
     return sc.scatter(carry, [1, 2, 3, 0] if source != "slice" else [1, 2, 3], values, combine="set")
 
@@ -170,8 +171,8 @@ def test_update_source_alias_refuses(source):
 
 
 def test_alias_created_before_update_is_read_after_it():
-  @sc.function(sc.arg("carry", 4))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector4d):
     old = carry[:2]
     first = sc.scatter(carry, [0], sc.gather(carry, [2]), combine="set")
     return sc.scatter(first, [2, 3], old + 1, combine="set")
@@ -181,8 +182,8 @@ def test_alias_created_before_update_is_read_after_it():
 
 
 def test_scatter_reuses_a_dead_private_base():
-  @sc.function(sc.arg("x", 8))
-  def run(x):
+  @sc.function
+  def run(x: Annotated[sc.VectorXd, 8]):
     base = x + 1
     return sc.scatter(base, [2, 4], sc.gather(base, [0, 1]) + 2, combine="set")
 
@@ -194,8 +195,8 @@ def test_scatter_reuses_a_dead_private_base():
 
 
 def test_scatter_keeps_a_live_private_base():
-  @sc.function(sc.arg("x", 4))
-  def run(x):
+  @sc.function
+  def run(x: sc.Vector4d):
     base = x + 1
     updated = sc.scatter(base, [0], [20.0], combine="set")
     return updated, base
@@ -206,16 +207,16 @@ def test_scatter_keeps_a_live_private_base():
 
 
 def test_inplace_helper_name_does_not_collide_with_user_function():
-  @sc.function(sc.arg("carry", 4), name="step")
-  def step(carry):
+  @sc.function("step")
+  def step(carry: sc.Vector4d):
     return sc.scatter(carry, [0], sc.gather(carry, [0]) + 1, combine="set")
 
-  @sc.function(sc.arg("x", 4), name="step_inplace")
-  def other(x):
+  @sc.function("step_inplace")
+  def other(x: sc.Vector4d):
     return x * 3
 
-  @sc.function(sc.arg("initial", 4))
-  def run(initial):
+  @sc.function
+  def run(initial: sc.Vector4d):
     result, _ = sc.scan(step, initial, length=3, in_place=(0,))
     return other(result)
 
@@ -227,13 +228,13 @@ def test_inplace_helper_name_does_not_collide_with_user_function():
 
 
 def test_floor_regression_numpy_result():
-  @sc.function(sc.arg("carry", 3))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector3d):
     first = sc.scatter(carry, [0], sc.gather(carry, [1]), combine="set")
     return sc.scatter(first, [0], sc.gather(carry.floor(), [0]) + 0.5, combine="set")
 
-  @sc.function(sc.arg("initial", 3))
-  def run(initial):
+  @sc.function
+  def run(initial: sc.Vector3d):
     result, _ = sc.scan(step, initial, length=1)
     return result.with_lowering("block")
 
@@ -247,8 +248,8 @@ def test_floor_regression_numpy_result():
 
 
 def test_same_index_matrix_broadcast():
-  @sc.function(sc.arg("carry", (2, 4)))
-  def step(carry):
+  @sc.function
+  def step(carry: Annotated[sc.MatrixXd, (2, 4)]):
     return sc.scatter(carry, [0, 2], sc.gather(carry, [0, 2], axis=1) + sc.const([[1.0], [2.0]]), axis=1, combine="set")
 
   fn = _loop(step, (2, 4))
@@ -259,8 +260,8 @@ def test_same_index_matrix_broadcast():
 
 
 def test_disjoint_runtime_axis_indices():
-  @sc.function(sc.arg("carry", (2, 8)), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, j):
+  @sc.function
+  def step(carry: Annotated[sc.MatrixXd, (2, 8)], j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     first = sc.scatter(carry, j, sc.gather(carry, j, axis=1) + 1, axis=1, combine="set")
     return sc.scatter(first, j + 4, sc.gather(carry, j + 4, axis=1) + 2, axis=1, combine="set")
 
@@ -272,8 +273,8 @@ def test_disjoint_runtime_axis_indices():
 
 
 def test_unchanged_carry_needs_no_step_copy():
-  @sc.function(sc.arg("carry", 8))
-  def step(carry):
+  @sc.function
+  def step(carry: Annotated[sc.VectorXd, 8]):
     return carry
 
   fn = _loop(step, 8)
@@ -285,27 +286,27 @@ def test_unchanged_carry_needs_no_step_copy():
 
 
 def test_reused_buffer_drops_old_zero_support():
-  @sc.function(sc.arg("x", 4))
-  def step(x):
+  @sc.function
+  def step(x: sc.Vector4d):
     base = x * sc.const([0.0, 1.0, 0.0, 1.0])
     return sc.scatter(base, [0], [5.0], combine="set")
 
-  @sc.function(sc.arg("x", 4))
-  def run(x):
+  @sc.function
+  def run(x: sc.Vector4d):
     return step(x)
 
   np.testing.assert_array_equal(run(np.arange(4.0)), [5, 1, 0, 3])
 
 
 def test_float_index_cannot_prove_disjointness():
-  @sc.function(sc.arg("carry", 3), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, j):
+  @sc.function
+  def step(carry: sc.Vector3d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     first = sc.scatter(carry, [0], sc.gather(carry, [0]) + 1, combine="set")
     read_index = ((j.cast(sc.dtypes.float64) / 13).exp() <= 3.6976308645666602).cast(sc.dtypes.int64)
     return sc.scatter(first, [2], sc.gather(carry, read_index), combine="set")
 
-  @sc.function(sc.arg("initial", 3), name="float_index_automatic")
-  def automatic(initial):
+  @sc.function("float_index_automatic")
+  def automatic(initial: sc.Vector3d):
     return sc.scan(step, initial, length=18, index=True)[0]
 
   initial = np.array([1.0, 2.0, 3.0])
@@ -321,8 +322,8 @@ def test_float_index_cannot_prove_disjointness():
 
 
 def test_batched_integer_indices_remain_provable():
-  @sc.function(sc.arg("carry", 8), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, j):
+  @sc.function
+  def step(carry: Annotated[sc.VectorXd, 8], j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     index = sc.where(j < 3, j, j % 3)
     first = sc.scatter(carry, index, sc.gather(carry, index) + 1, combine="set")
     return sc.scatter(first, index + 4, sc.gather(carry, index + 4) + 2, combine="set")
@@ -336,14 +337,14 @@ def test_batched_integer_indices_remain_provable():
 
 
 def test_large_integer_index_constants_remain_exact():
-  @sc.function(sc.arg("carry", 3), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, j):
+  @sc.function
+  def step(carry: sc.Vector3d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     first = sc.scatter(carry, [0], sc.gather(carry, [0]) + 1, combine="set")
-    read_index = (np.int64(9007199254740992) < j + np.int64(9007199254740993)).cast(sc.dtypes.int64)
+    read_index = (sc.const(np.int64(9007199254740992)) < j + np.int64(9007199254740993)).cast(sc.dtypes.int64)
     return sc.scatter(first, [2], sc.gather(carry, read_index), combine="set")
 
-  @sc.function(sc.arg("initial", 3), name="integer_constant_automatic")
-  def automatic(initial):
+  @sc.function("integer_constant_automatic")
+  def automatic(initial: sc.Vector3d):
     return sc.scan(step, initial, length=1, index=True, in_place=("carry",))[0].with_lowering("block")
 
   initial = np.array([1.0, 2.0, 3.0])
@@ -352,14 +353,14 @@ def test_large_integer_index_constants_remain_exact():
 
 
 def test_print_alias_reads_the_entering_carry():
-  @sc.function(sc.arg("carry", 3))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector3d):
     printed = sc.print("c={}", carry)
     first = sc.scatter(carry, [0], sc.gather(printed, [2]), combine="set")
     return sc.scatter(first, [1], sc.gather(printed, [0]), combine="set")
 
-  @sc.function(sc.arg("initial", 3))
-  def automatic(initial):
+  @sc.function
+  def automatic(initial: sc.Vector3d):
     return sc.scan(step, initial, length=1)[0]
 
   np.testing.assert_array_equal(automatic(np.array([1.0, 2.0, 3.0])), [3, 1, 3])
@@ -369,13 +370,13 @@ def test_print_alias_reads_the_entering_carry():
 
 
 def test_print_alias_stacks_the_entering_carry():
-  @sc.function(sc.arg("carry", 3))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector3d):
     printed = sc.print("{}", carry)
     return sc.scatter(carry, [0], sc.gather(printed, [1]), combine="set"), printed
 
-  @sc.function(sc.arg("initial", 3))
-  def automatic(initial):
+  @sc.function
+  def automatic(initial: sc.Vector3d):
     return sc.scan(step, initial, length=1)
 
   final, (stacked,) = automatic(np.array([1.0, 2.0, 3.0]))
@@ -385,12 +386,12 @@ def test_print_alias_stacks_the_entering_carry():
 
 
 def test_inout_carry_is_not_hoisted():
-  @sc.function(sc.arg("carry", 4), sc.arg("x", 2))
-  def accumulate(carry, x):
+  @sc.function
+  def accumulate(carry: sc.Vector4d, x: sc.Vector2d):
     return sc.scatter(carry, [0, 1], sc.gather(carry, [0, 1]) + x, combine="set")
 
-  @sc.function(sc.arg("initial", 4), sc.arg("xs", (3, 2)))
-  def run(initial, xs):
+  @sc.function
+  def run(initial: sc.Vector4d, xs: Annotated[sc.MatrixXd, (3, 2)]):
     return sc.scan(accumulate, initial, (xs,), length=3, in_place=(0,))[0].with_lowering("block")
 
   initial, xs = np.arange(4.0), np.arange(6.0).reshape(3, 2)
@@ -401,8 +402,8 @@ def test_inout_carry_is_not_hoisted():
 
 
 def test_disjointness_keeps_steps_separate():
-  @sc.function(sc.arg("carry", 3), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, j):
+  @sc.function
+  def step(carry: sc.Vector3d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     index = j % 2
     first = sc.scatter(carry, index, sc.gather(carry, index) + 1, combine="set")
     return sc.scatter(first, [2], sc.gather(carry, 1 - index).reshape((1,)), combine="set")
@@ -418,8 +419,8 @@ def test_disjointness_keeps_steps_separate():
 
 
 def test_unknown_carry_name_has_context():
-  @sc.function(sc.arg("carry", 3))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector3d):
     return carry
 
   with pytest.raises(ValueError, match="in_place names unknown carry 'missing'"):
@@ -431,8 +432,8 @@ def test_trajectory_explains_strict_refusal():
   from scaly.function.model import as_concrete
   from scaly.function.sugar import _loop_node
 
-  @sc.function(sc.arg("carry", 3))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector3d):
     return sc.scatter(carry, [0], [2.0], combine="set")
 
   initial = sc.sym("initial", 3)
@@ -447,12 +448,12 @@ def test_trajectory_explains_strict_refusal():
 
 @pytest.mark.parametrize("hint", ["auto", "block"])
 def test_static_unroll_matches_rolled_in_place(hint):
-  @sc.function(sc.arg("carry", 4), sc.arg("j", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, j):
+  @sc.function
+  def step(carry: sc.Vector4d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     return sc.scatter(carry, j, sc.gather(carry, j) + 2, combine="set")
 
-  @sc.function(sc.arg("initial", 4), name=f"carry_unroll_{hint}")
-  def run(initial):
+  @sc.function(f"carry_unroll_{hint}")
+  def run(initial: sc.Vector4d):
     final, _ = sc.scan(step, initial, length=4, index=True, in_place=("carry",))
     return final.with_lowering(hint)
 
@@ -465,14 +466,14 @@ def test_static_unroll_matches_rolled_in_place(hint):
 
 
 def test_unroll_hint_does_not_bypass_in_place_refusal():
-  @sc.function(sc.arg("carry", 3))
-  def step(carry):
+  @sc.function
+  def step(carry: sc.Vector3d):
     printed = sc.print("{}", carry)
     first = sc.scatter(carry, [0], sc.gather(printed, [2]), combine="set")
     return sc.scatter(first, [1], sc.gather(printed, [0]), combine="set")
 
-  @sc.function(sc.arg("initial", 3))
-  def run(initial):
+  @sc.function
+  def run(initial: sc.Vector3d):
     final, _ = sc.scan(step, initial, length=2, in_place=("carry",))
     return final.with_lowering("scalar")
 
@@ -481,12 +482,12 @@ def test_unroll_hint_does_not_bypass_in_place_refusal():
 
 
 def test_dynamic_index_keeps_an_in_place_loop_rolled():
-  @sc.function(sc.arg("carry", 4), sc.arg("pivot", sc.TensorType((), sc.dtypes.int64)))
-  def step(carry, pivot):
+  @sc.function
+  def step(carry: sc.Vector4d, pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     return sc.scatter(carry, pivot, sc.gather(carry, pivot) + 1, combine="set")
 
-  @sc.function(sc.arg("initial", 4), sc.arg("pivot", ()))
-  def run(initial, pivot):
+  @sc.function
+  def run(initial: sc.Vector4d, pivot: sc.Scalar64):
     return sc.scan(step, initial, (sc.broadcast(pivot.cast(sc.dtypes.int64)),), length=3, in_place=(0,))[0]
 
   np.testing.assert_array_equal(run(np.arange(4.0), np.array(2.0)), [0, 1, 5, 3])
@@ -499,16 +500,16 @@ def test_dynamic_index_keeps_an_in_place_loop_rolled():
 _INDEX = sc.TensorType((), sc.dtypes.int64)
 
 
-@sc.function(sc.arg("v", 8), sc.arg("t", _INDEX), sc.arg("j", _INDEX))
-def _bump(v, t, j):
+@sc.function
+def _bump(v: Annotated[sc.VectorXd, 8], t: Annotated[sc.Expr[np.ndarray], _INDEX], j: Annotated[sc.Expr[np.ndarray], _INDEX]):
   return sc.scatter(v, t + j, sc.gather(v, t + j) + 1.0, combine="set")
 
 
 def _threaded(after):
   """``v[j:2j] += 1`` by an inner loop of run-time trip count ``j``, then ``after(old, new, j)``."""
 
-  @sc.function(sc.arg("v", 8), sc.arg("j", _INDEX))
-  def step(v, j):
+  @sc.function
+  def step(v: Annotated[sc.VectorXd, 8], j: Annotated[sc.Expr[np.ndarray], _INDEX]):
     bumped, _ = sc.scan(_bump, v, (sc.broadcast(j),), length=4, trip=j, index=True)
     return after(v, bumped, j)
 
@@ -555,8 +556,8 @@ def test_old_carry_read_after_the_inner_loop_refuses():
     lower_function(_threaded(after))
 
 
-@sc.function(sc.arg("v", 4), sc.arg("i", _INDEX))
-def _bump_at(v, i):
+@sc.function
+def _bump_at(v: sc.Vector4d, i: Annotated[sc.Expr[np.ndarray], _INDEX]):
   return sc.scatter(v, i, sc.gather(v, i) + 1.0, combine="set")
 
 
@@ -564,13 +565,13 @@ def test_a_hinted_copy_of_the_inner_result_keeps_the_update():
   """``updated.block()`` is the same loop result as ``updated`` under another node: lowering may give
   it the buffer, so the enclosing carry must not count on the loop writing its own."""
 
-  @sc.function(sc.arg("v", 4), sc.arg("trip", _INDEX))
-  def step(v, trip):
+  @sc.function
+  def step(v: sc.Vector4d, trip: Annotated[sc.Expr[np.ndarray], _INDEX]):
     updated, _ = sc.scan(_bump_at, v, length=4, trip=trip, index=True)
     return updated, updated.block().sum()
 
-  @sc.function(sc.arg("v", 4), sc.arg("trip", _INDEX))
-  def run(v, trip):
+  @sc.function
+  def run(v: sc.Vector4d, trip: Annotated[sc.Expr[np.ndarray], _INDEX]):
     return sc.scan(step, v, (sc.broadcast(trip),), length=2)
 
   carry, (sums,) = run(np.array([0.0, 1.0, 2.0, 3.0]), np.array(3, dtype=np.int64))
@@ -581,16 +582,16 @@ def test_a_hinted_copy_of_the_inner_result_keeps_the_update():
 def test_a_hinted_copy_read_after_a_later_loop_keeps_the_old_value():
   """A read of ``middle.block()`` after the second loop reads ``middle``, which that loop must not overwrite."""
 
-  @sc.function(sc.arg("s", ()), sc.arg("v", 4), sc.arg("trip", _INDEX))
-  def step(s, v, trip):
+  @sc.function
+  def step(s: sc.Scalar64, v: sc.Vector4d, trip: Annotated[sc.Expr[np.ndarray], _INDEX]):
     middle, _ = sc.scan(_bump_at, v, length=4, trip=trip, index=True)
     hinted = middle.block()
     before = sc.gather(hinted, trip - 1)
     final, _ = sc.scan(_bump_at, middle, length=4, trip=trip + (before > 0).cast(sc.dtypes.int64) - 1, index=True)
     return before, final, hinted.sum()
 
-  @sc.function(sc.arg("v", 4), sc.arg("trip", _INDEX))
-  def run(v, trip):
+  @sc.function
+  def run(v: sc.Vector4d, trip: Annotated[sc.Expr[np.ndarray], _INDEX]):
     return sc.scan(step, (sc.const(0.0), v), (sc.broadcast(trip),), length=2)
 
   (_, carry), (sums,) = run(np.array([0.0, 1.0, 2.0, 3.0]), np.array(3, dtype=np.int64))

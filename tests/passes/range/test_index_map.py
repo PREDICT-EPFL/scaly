@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Iterator, Sequence
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -35,8 +36,8 @@ from scaly.ir.range import (
 from scaly.ir.types import dtypes
 from scaly.passes.range import lower_function
 from scaly.passes.range.index_map import runs
-from scaly.passes.range.rangeify import _Rangeify
 from scaly.passes.range.inline_stores import inline_stores
+from scaly.passes.range.rangeify import _Rangeify
 from scaly.passes.range.scalarize import _Budget, _Evaluator
 from scaly.passes.range.symbolic import _EVAL, evaluate, from_box, is_table, simplify, values
 from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
@@ -51,7 +52,7 @@ def test_affine_runs_compare_differences_without_integer_overflow() -> None:
 
 
 def test_a_static_predicate_can_be_constant_without_pinned_bounds() -> None:
-  fn = sc.function(sc.arg("x", 12))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 12, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(12))
   mask = alu(ProgramOp.OR, r % 2 < 1, r % 2 >= 1)
@@ -63,7 +64,7 @@ def test_a_static_predicate_can_be_constant_without_pinned_bounds() -> None:
 
 
 def test_splitting_a_consumer_leaves_its_producers_ranges_bound() -> None:
-  fn = sc.function(sc.arg("x", 40))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 40, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(40))
   source = param("x", 40, dtypes.float64, "input")
@@ -74,7 +75,7 @@ def test_splitting_a_consumer_leaves_its_producers_ranges_bound() -> None:
 
 @pytest.mark.parametrize("empty_axis", [0, 1])
 def test_an_empty_loop_keeps_its_store_binding(empty_axis: int) -> None:
-  fn = sc.function(sc.arg("x", 12))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 12, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   loops = [compiler.range(Dense(0 if axis == empty_axis else 12)) for axis in range(2)]
   r = loops[1 - empty_axis]
@@ -85,7 +86,7 @@ def test_an_empty_loop_keeps_its_store_binding(empty_axis: int) -> None:
 
 
 def test_a_boolean_store_keeps_an_invertible_write_domain() -> None:
-  fn = sc.function(sc.arg("x", 40))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 40, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(40))
   mask = index(table(np.random.default_rng(559).integers(0, 2, 40).astype(bool)), r)
@@ -98,7 +99,7 @@ def test_a_boolean_store_keeps_an_invertible_write_domain() -> None:
 
 
 def test_a_private_copy_drops_its_unit_loop_before_store_inlining() -> None:
-  fn = sc.function(sc.arg("x", 1))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Vector1d, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(1))
   source = param("x", 1, dtypes.float64, "input")
@@ -109,7 +110,7 @@ def test_a_private_copy_drops_its_unit_loop_before_store_inlining() -> None:
 
 
 def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
-  fn = sc.function(sc.arg("x", 16))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 16, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   row, col = compiler.range(Dense(16)), compiler.range(Dense(16))
   entries = (8 * np.arange(16)[:, None] + np.arange(4)).reshape(-1)
@@ -122,7 +123,7 @@ def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
 
 @pytest.mark.parametrize("boolean", [False, True])
 def test_diagonal_blocks_compress_without_a_table_over_both_axes(boolean: bool) -> None:
-  fn = sc.function(sc.arg("x", 16))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 16, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   row, col = compiler.range(Dense(16)), compiler.range(Dense(16))
   grid = np.indices((16, 16))
@@ -134,7 +135,7 @@ def test_diagonal_blocks_compress_without_a_table_over_both_axes(boolean: bool) 
 
 
 def test_composing_seed_tables_preserves_float_bits() -> None:
-  fn = sc.function(sc.arg("x", 32))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 32, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(32))
   bits = np.tile(np.array([0, 1 << 63, 0x7FF8000000000001, 0x7FF8000000000002], dtype=np.uint64), 8)
@@ -153,7 +154,9 @@ def _kkt(name: str, upper: bool) -> tuple[sc.Function, np.ndarray, np.ndarray]:
   """The assembly, a packed vector of values, and SciPy's matrix from them."""
   (P, A, G), offsets, _, assemble = kkt_assembly(name)
   n, m = P.shape[0], G.shape[0]
-  fn = sc.function(sc.arg("v", int(offsets[-1])), name=f"{'upper' if upper else 'kkt'}_{name}")(lambda v: assemble(v, upper).block())
+  fn = sc.Function.build(
+    lambda v: assemble(v, upper).block(), (Annotated[sc.Expr[np.ndarray], int(offsets[-1]), "v"],), name=f"{'upper' if upper else 'kkt'}_{name}"
+  )
   v = np.concatenate((sparse.triu(P).tocsc().data, A.data, G.data, np.linspace(0.1, 0.3, n), np.linspace(0.2, 0.4, m), [0.03]))
   reference = sparse.block_array(
     [
@@ -196,7 +199,7 @@ def _periodic(stages: int) -> tuple[np.ndarray, int]:
 
 def _gather(stages: int) -> sc.Function:
   table, size = _periodic(stages)
-  return sc.function(sc.arg("x", size), name=f"periodic_{stages}")(lambda x: (sc.gather(x, table) * 2.0).block())
+  return sc.Function.build(lambda x: (sc.gather(x, table) * 2.0).block(), (Annotated[sc.Expr[np.ndarray], size, "x"],), name=f"periodic_{stages}")
 
 
 @pytest.mark.parametrize("stages", [12, 48])
@@ -221,7 +224,7 @@ def test_a_long_affine_gather_tables_only_its_short_tail() -> None:
     tail = (75 * stages + np.arange(14)[:, None] * 10 + np.arange(9)).reshape(-1)
     entries = np.concatenate((interior, tail))
     size = int(entries.max()) + 2
-    fn = sc.function(sc.arg("x", size))(lambda x: (sc.gather(x, entries) * 2.0).block())
+    fn = sc.Function.build(lambda x: (sc.gather(x, entries) * 2.0).block(), (Annotated[sc.Expr[np.ndarray], size, "x"],))
     sizes.append(max(_table_entries(lower_function(fn)), default=0))
     x = np.random.default_rng(559).normal(size=size)
     np.testing.assert_array_equal(fn(x), x[entries] * 2.0)
@@ -232,12 +235,12 @@ def _between_scans(size: int, places: np.ndarray, combine: str) -> tuple[sc.Func
   """A static scatter at ``places`` between two scans that carry its target, its inputs, and NumPy's result."""
   index = lambda values: sc.const(np.asarray(values, dtype=np.int64), dtype=dtypes.int64)  # noqa: E731
 
-  @sc.function(sc.arg("t", dtype=...), sc.arg("i", sc.TensorType((), dtypes.int64)))
-  def step(t, i):
+  @sc.function
+  def step(t: sc.DenseTensor, i: Annotated[sc.DenseTensor, sc.TensorType((), dtypes.int64)]):
     return (sc.scatter(t, i * 2 + index([0, 1]), sc.const(np.ones(2)), combine="max"),)
 
-  @sc.function(sc.arg("b", size), sc.arg("v", len(places)))
-  def between(b, v):
+  @sc.function
+  def between(b: Annotated[sc.Expr[np.ndarray], size], v: Annotated[sc.VectorXd, len(places)]):
     (out,), _ = sc.scan(step, (b,), (), length=5, index=True)
     out = sc.scatter(out, index(places), v, combine=combine)
     (out,), _ = sc.scan(step, (out,), (), length=6, index=True)
@@ -279,7 +282,7 @@ def test_scatter_repeating_only_after_its_stages_tables_one_stage(combine: str) 
 @pytest.mark.parametrize("kind", ["sub", "max"])
 def test_splitting_a_row_pointer_reduction_keeps_its_kind_and_its_valid_reads(kind: str) -> None:
   """Rows with at most one source: a subtraction stays one, and a body that also reads its row is not evaluated at a row without a source."""
-  fn = sc.function(sc.arg("x", 6))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 6, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(6))
   q = compiler.range(Compressed((0, 1, 1, 1, 1, 1, 2)), r, axis_type=AxisType.REDUCE)
@@ -294,7 +297,7 @@ def test_splitting_a_row_pointer_reduction_keeps_its_kind_and_its_valid_reads(ki
 
 @pytest.mark.slow
 def test_multistage_solver_keeps_index_tables_independent_of_the_horizon() -> None:
-  from tests.integration.test_piqp_multistage import Settings, chain_mass, piqp_scaly, SPARSE_MULTISTAGE
+  from tests.integration.test_piqp_multistage import SPARSE_MULTISTAGE, Settings, chain_mass, piqp_scaly
 
   sizes = []
   for horizon in (15, 40, 80):
@@ -338,7 +341,7 @@ def _run_stores(root: RangeNode, buffers: dict[str, np.ndarray]) -> np.ndarray:
 
 
 def test_splitting_fixes_a_condition_only_where_a_reduction_body_agrees() -> None:
-  fn = sc.function(sc.arg("x", 8))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 8, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r, k = compiler.range(Dense(8)), compiler.range(Dense(3), axis_type=AxisType.REDUCE)
   f64 = dtypes.float64

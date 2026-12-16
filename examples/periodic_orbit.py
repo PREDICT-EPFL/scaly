@@ -19,6 +19,8 @@ period as ``mu`` grows, reporting the stable multiplier from that integral, sinc
 machine precision relative to 1 the monodromy matrix can no longer resolve it.
 """
 
+from typing import Annotated
+
 import numpy as np
 from scipy import integrate
 
@@ -30,14 +32,14 @@ TOL, MAX_NEWTON, MAX_STEP = 1e-12, 50, 0.5
 PERIOD_MU_1 = 6.6632868593  # the known period for mu = 1
 
 
-@sc.function(sc.arg("z", 3), sc.arg("mu", ()))
-def vector_field(z: sc.Expr, mu: sc.Expr) -> sc.Expr:
+@sc.function
+def vector_field(z: sc.Vector3d, mu: sc.Scalar64):
   x1, x2 = z[0], z[1]
   return sc.stack([x2, mu * (1 - x1 * x1) * x2 - x1, mu * (1 - x1 * x1)])  # the third state integrates div f
 
 
-@sc.function(sc.arg("z", 3), sc.arg("h", ()), sc.arg("mu", ()))
-def rk4_step(z: sc.Expr, h: sc.Expr, mu: sc.Expr) -> sc.Expr:
+@sc.function
+def rk4_step(z: sc.Vector3d, h: sc.Scalar64, mu: sc.Scalar64):
   k1 = vector_field(z, mu)
   k2 = vector_field(z + 0.5 * h * k1, mu)
   k3 = vector_field(z + 0.5 * h * k2, mu)
@@ -45,16 +47,16 @@ def rk4_step(z: sc.Expr, h: sc.Expr, mu: sc.Expr) -> sc.Expr:
   return z + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
-@sc.function(sc.arg("x0", 2), sc.arg("T", ()), sc.arg("mu", ()), outputs=sc.arg("z", 3))
-def flow(x0: sc.Expr, T: sc.Expr, mu: sc.Expr) -> sc.Expr:
+@sc.function
+def flow(x0: sc.Vector2d, T: sc.Scalar64, mu: sc.Scalar64) -> Annotated[sc.Vector3d, "z"]:
   """``(phi_T(x0), int_0^T div f dt)``."""
   b = sc.broadcast
   z, _ = sc.scan(rk4_step, sc.concat([x0, sc.const(np.zeros(1))]), (b(T / K), b(mu)), length=K)
   return z
 
 
-@sc.function(sc.arg("y", 2), sc.arg("mu", ()), outputs=sc.arg("F", 2))
-def shooting(y: sc.Expr, mu: sc.Expr) -> sc.Expr:  # y = (a, T)
+@sc.function
+def shooting(y: sc.Vector2d, mu: sc.Scalar64) -> Annotated[sc.Vector2d, "F"]:  # y = (a, T)
   x0 = sc.stack([y[0], sc.const(0.0)])
   return flow(x0, y[1], mu)[:2] - x0
 
@@ -63,26 +65,29 @@ shooting_jac = sc.jacobian(shooting, "F", "y")
 monodromy_of = sc.jacobian(flow, "z", "x0")
 
 
-@sc.function(sc.arg("y", 2), sc.arg("mu", ()))
-def newton_step(y: sc.Expr, mu: sc.Expr) -> sc.Expr:
+@sc.function
+def newton_step(y: sc.Vector2d, mu: sc.Scalar64):
   step, _ = linalg.solve(shooting_jac(y, mu), -shooting(y, mu), assume="gen")
   return y + step * sc.minimum(1.0, MAX_STEP / sc.norm_inf(step))  # capped far from the orbit
 
 
-@sc.function(sc.arg("y", 2), sc.arg("mu", ()), outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)))
-def unsolved(y: sc.Expr, mu: sc.Expr) -> sc.Expr:
+@sc.function
+def unsolved(y: sc.Vector2d, mu: sc.Scalar64) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
   return sc.norm_inf(shooting(y, mu)) > TOL
 
 
-@sc.function(
-  sc.arg("guess", 2),
-  sc.arg("mu", ()),
-  outputs=sc.group(sc.arg("y", 2), sc.arg("monodromy", (2, 2)), sc.arg("liouville", ()), sc.arg("iterations", sc.TensorType((), sc.dtypes.int64))),
-)
-def limit_cycle(guess: sc.Expr, mu: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr]:
+@sc.function
+def limit_cycle(
+  guess: sc.Vector2d, mu: sc.Scalar64
+) -> sc.Tup[
+  Annotated[sc.Vector2d, "y"],
+  Annotated[sc.Matrix22d, "monodromy"],
+  Annotated[sc.Scalar64, "liouville"],
+  Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64), "iterations"],
+]:
   y, iterations = sc.while_loop(unsolved, newton_step, guess, max_iter=MAX_NEWTON, params=(mu,))
   x0 = sc.stack([y[0], sc.const(0.0)])
-  return y, monodromy_of(x0, y[1], mu)[:2], flow(x0, y[1], mu)[2].exp(), iterations
+  return sc.tup(y, monodromy_of(x0, y[1], mu)[:2], flow(x0, y[1], mu)[2].exp(), iterations)
 
 
 def shooting_residual_scipy(a: float, period: float, mu: float) -> float:

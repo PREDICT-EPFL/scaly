@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Annotated
 
 import numpy as np
 
@@ -25,13 +26,13 @@ def _callees(program) -> list[str]:
   return [n.attrs["callee"] for n in walk_program(program.args[-1]) if n.op == ProgramOp.CALL]
 
 
-@sc.function(sc.arg("c", 4), sc.arg("d", 6), name="relax_step")
-def _relax_step(c, d):
+@sc.function("relax_step")
+def _relax_step(c: sc.Vector4d, d: Annotated[sc.VectorXd, 6]):
   return (c * 0.5 + (c * d[:4]).sin()).block()
 
 
-@sc.function(sc.arg("c0", 4), sc.arg("d", 6), name="relax")
-def _relax(c0, d):
+@sc.function("relax")
+def _relax(c0: sc.Vector4d, d: Annotated[sc.VectorXd, 6]):
   c, _ = sc.scan(_relax_step, c0, (sc.broadcast(d),), length=5)
   return (c + d[:4].cos()).block()
 
@@ -41,8 +42,8 @@ def _relax(c0, d):
 _MASKS = np.array([[1.0, 1, 1, 1, 1, 0], [1.0, 1, 1, 1, 0, 1], [1.0, 1, 1, 1, 1, 1], [1.0, 1, 0, 1, 1, 1]])
 
 
-@sc.function(sc.arg("c", (4, 4)), sc.arg("d", 6), name="relax_host")
-def _relax_host(c, d):
+@sc.function("relax_host")
+def _relax_host(c: sc.Matrix44d, d: Annotated[sc.VectorXd, 6]):
   return sc.stack([_relax(c[i], d * _MASKS[i]) for i in range(4)]).block()
 
 
@@ -61,18 +62,18 @@ def test_two_supports_of_a_carried_loop_call_one_procedure() -> None:
   np.testing.assert_allclose(_relax_host(c0, d), expected, rtol=1e-14)
 
 
-@sc.function(sc.arg("x", 16), name="grow")
-def _grow(x):
+@sc.function("grow")
+def _grow(x: Annotated[sc.VectorXd, 16]):
   return (x * x + 1.0).sin().block()
 
 
-@sc.function(sc.arg("x", 16), name="shrink")
-def _shrink(x):
+@sc.function("shrink")
+def _shrink(x: Annotated[sc.VectorXd, 16]):
   return (x - 2.0).cos().block()
 
 
-@sc.function(sc.arg("s", _I64), sc.arg("x", 16), sc.arg("y", 16), name="twice")
-def _twice(s, x, y):
+@sc.function("twice")
+def _twice(s: Annotated[sc.DenseTensor, _I64], x: Annotated[sc.VectorXd, 16], y: Annotated[sc.VectorXd, 16]):
   return (sc.cond(s, (_grow, _shrink), x) * sc.cond(s, (_grow, _shrink), y.exp())).block()
 
 

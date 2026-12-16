@@ -113,8 +113,8 @@ import numpy as np
 import scaly as sc
 
 
-@sc.problem(vars=sc.arg("u", 2), params=sc.arg("r", 2))
-def allocation(u: sc.Expr, r: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def allocation(u: sc.Vector2d, r: sc.Vector2d) -> sc.ProblemSpec:
     return sc.ProblemSpec(
         minimize=sc.sumsqr(u - r) + u[0] * u[1],
         eq=(u.sum() - 1.0,),
@@ -177,8 +177,8 @@ constraint Jacobians or the bounds. The check fails with the part that broke
 it:
 
 ```python
-@sc.problem(vars=sc.arg("u", 2), params=sc.arg("r", 2))
-def curved(u: sc.Expr, r: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def curved(u: sc.Vector2d, r: sc.Vector2d) -> sc.ProblemSpec:
     return sc.ProblemSpec(minimize=sc.sumsqr(u - r), eq=(u[0] * u[1] - 1.0,))
 
 sc.solver(curved, "piqp")

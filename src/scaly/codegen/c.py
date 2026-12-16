@@ -181,7 +181,7 @@ def casadi_extern_adapters(prog: ProgramNode) -> tuple[list[str], int]:
   lines: list[str] = []
   largest = 0
   for fn in prog.attrs.get("externs", ()):
-    inputs, outputs = fn.input_tree.types, fn.output_tree.types
+    inputs, outputs = fn.input_spec.types, fn.output_spec.types
     layout = extern_workspace(fn)
     declarations = [
       *(f"const unsigned char* in{i}" for i in range(len(inputs))),

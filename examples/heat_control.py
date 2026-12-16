@@ -19,6 +19,8 @@ steps as a ``scan`` of triangular solves. ``objective`` calls both and takes the
 heat equation, and L-BFGS-B uses it.
 """
 
+from typing import Annotated
+
 import numpy as np
 from scipy import optimize, sparse
 from scipy.sparse import linalg as spla
@@ -45,8 +47,13 @@ K_PATTERN, _ = LOWER.canonicalize()
 K_TYPE = sc.TensorType((NODES, NODES), pattern=K_PATTERN)
 
 
-@sc.function(sc.arg("kappa", NODES), outputs=sc.arg("K", K_TYPE))
-def system(kappa: sc.Expr) -> sc.Expr:
+type Temperatures = Annotated[sc.VectorXd, NODES]
+type Controls = Annotated[sc.MatrixXd, (STEPS, N_HEATERS)]
+type SystemMatrix = Annotated[sc.SparseTensor, K_TYPE]
+
+
+@sc.function
+def system(kappa: Temperatures) -> Annotated[SystemMatrix, "K"]:
   k_face = 0.5 * (sc.gather(kappa, FACE_P) + sc.gather(kappa, FACE_Q)) * (DT / H**2)  # a face conducts with the mean of its nodes
   diagonal = 1.0 + sc.segment_sum(sc.concat([k_face, k_face]), np.r_[FACE_P, FACE_Q], NODES) + kappa * sc.const(WALLS * DT / H**2)
   return sc.pack(sc.concat([diagonal, -k_face]), LOWER)
@@ -55,25 +62,25 @@ def system(kappa: sc.Expr) -> sc.Expr:
 PERM = linalg.permutation(system(KAPPA))
 
 
-@sc.function()
+@sc.function(bare=True)
 def implicit_step(t: sc.Expr, u: sc.Expr, L: sc.Expr) -> sc.Expr:
   rhs = sc.gather(t + sc.const(HEATERS * DT) @ u, sc.const(PERM))
   z = linalg.solve_triangular(L, linalg.solve_triangular(L, rhs, lower=True), lower=True, trans=True)
   return sc.gather(z, sc.const(np.argsort(PERM)))
 
 
-@sc.function(sc.arg("K", K_TYPE), sc.arg("U", (STEPS, N_HEATERS)), outputs=sc.arg("T_final", NODES))
-def simulate(K: sc.Expr, U: sc.Expr) -> sc.Expr:
+@sc.function
+def simulate(K: SystemMatrix, U: Controls) -> Annotated[Temperatures, "T_final"]:
   L, _ = linalg.cholesky(K)  # factored once, in the order PERM
   t, _ = sc.scan(implicit_step, sc.const(np.zeros(NODES)), (U, sc.broadcast(L)), length=STEPS)
   return t
 
 
-@sc.function(sc.arg("kappa", NODES), sc.arg("U", (STEPS, N_HEATERS)), outputs=sc.group(sc.arg("cost", ()), sc.arg("grad", (STEPS, N_HEATERS))))
-def objective(kappa: sc.Expr, U: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def objective(kappa: Temperatures, U: Controls) -> sc.Tup[Annotated[sc.Scalar64, "cost"], Annotated[Controls, "grad"]]:
   t_final = simulate(system(kappa), U)
   cost = 0.5 * sc.sumsqr(sc.const(WEIGHT) * (t_final - sc.const(TARGET))) + 0.5 * ALPHA * sc.sumsqr(U)
-  return cost, sc.gradient(cost, U)
+  return sc.tup(cost, sc.gradient(cost, U))
 
 
 def reference_final(kappa: np.ndarray, u: np.ndarray) -> np.ndarray:

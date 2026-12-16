@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+from typing import Annotated
 import argparse
 import io
 import json
@@ -31,22 +33,22 @@ def paper_chain(masses):
   nx = 3 * (2 * masses + 1)
   position_size = 3 * (masses + 1)
 
-  @sc.function(sc.arg("left", 3), sc.arg("right", 3))
-  def link(left, right):
+  @sc.function
+  def link(left: sc.Vector3d, right: sc.Vector3d):
     d = right - left
     squares = sc.sumsqr(d)
     norm = sc.where(squares > 0, squares.sqrt(), 0.0)
     return SPRING * (1.0 - LENGTH / norm) * d
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
-  def ode(x, u):
+  @sc.function
+  def ode(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     positions = sc.concat([sc.const(np.zeros(3)), x[:position_size]])
     forces = sc.vmap(link, masses + 1)(sc.window(positions, 0, 3), sc.window(positions, 3, 3)).ravel()
     gravity = sc.const(np.tile([0.0, -GRAVITY * MASS, 0.0], masses))
     return sc.concat([x[position_size:], u, (1.0 / MASS) * (forces[3:] - forces[: 3 * masses] + gravity)])
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
-  def step(x, u):
+  @sc.function
+  def step(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     dt = 2.0 / N
     k1 = ode(x, u)
     k2 = ode(x + 0.5 * dt * k1, u)
@@ -54,8 +56,8 @@ def paper_chain(masses):
     k4 = ode(x + dt * k3, u)
     return x + (dt / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
 
-  @sc.function(sc.arg("x", nx), sc.arg("u", 3))
-  def cost(x, u):
+  @sc.function
+  def cost(x: Annotated[sc.Expr[np.ndarray], nx], u: sc.Vector3d):
     end_error = x[3 * masses : position_size] - sc.const(np.array([1.0, 0.0, 0.0]))
     return 25.0 * sc.sumsqr(end_error) + sc.sumsqr(x[position_size:]) + 0.01 * sc.sumsqr(u)
 

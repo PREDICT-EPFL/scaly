@@ -1,5 +1,6 @@
 """Generated symbols and locals stay distinct while preserving Function identity."""
 
+from typing import Annotated
 import subprocess
 
 import numpy as np
@@ -105,16 +106,16 @@ def test_local_declarations_cannot_redefine_a_buffer_parameter(tmp_path, kind):
 
 
 def test_same_named_callees_on_same_arguments() -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y", 3), name="same")
-  def left(x):
+  @sc.function("same")
+  def left(x: sc.Vector3d) -> Annotated[sc.Vector3d, "y"]:
     return (x * x).block()
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y", 3), name="same")
-  def right(x):
+  @sc.function("same")
+  def right(x: sc.Vector3d) -> Annotated[sc.Vector3d, "y"]:
     return (x + 2.0).block()
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y", 3), name="host")
-  def host(x):
+  @sc.function("host")
+  def host(x: sc.Vector3d) -> Annotated[sc.Vector3d, "y"]:
     return (left(x) + right(x)).block()
 
   x = np.array([1.0, 3.0, -2.0])
@@ -126,8 +127,8 @@ def test_same_named_callees_on_same_arguments() -> None:
 
 @pytest.mark.parametrize("name", ["logf", "new", "_Upper", "has__reserved", "SCALY_SUCCESS", "double2", "k0"])
 def test_exported_reserved_symbol_is_a_user_error(name) -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2), name=name)
-  def fun(x):
+  @sc.function(name)
+  def fun(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return x + 1
 
   with pytest.raises(ValueError, match=name) as error:
@@ -138,12 +139,12 @@ def test_exported_reserved_symbol_is_a_user_error(name) -> None:
 
 @pytest.mark.parametrize("name", ["i_y", "t0", "new", "default", "log", "k0", "v0"])
 def test_input_names_do_not_shadow_generated_names(name) -> None:
-  @sc.function(sc.arg(name, 4), outputs=sc.arg("y", 4), name="locals")
-  def fun(x):
+  @sc.function("locals")
+  def fun(x: Annotated[sc.Vector4d, name]) -> Annotated[sc.Vector4d, "y"]:
     return ((x + 1).sin() + x).block()
 
-  @sc.function(sc.arg("x", 4), outputs=sc.arg("result", 4), name="call_locals")
-  def host(x):
+  @sc.function("call_locals")
+  def host(x: sc.Vector4d) -> Annotated[sc.Vector4d, "result"]:
     return fun(x).block()
 
   x = np.arange(4.0)
@@ -151,9 +152,9 @@ def test_input_names_do_not_shadow_generated_names(name) -> None:
 
 
 def test_shared_input_output_names_keep_distinct_buffers() -> None:
-  @sc.function(sc.arg("x", 2), sc.arg("y", 2), outputs=sc.group(sc.arg("y", 2), sc.arg("z", 2)), name="shared")
-  def fun(x, y):
-    return (x * 3).block(), (y + x).block()
+  @sc.function("shared")
+  def fun(x: sc.Vector2d, y: sc.Vector2d) -> sc.Tup[Annotated[sc.Vector2d, "y"], Annotated[sc.Vector2d, "z"]]:
+    return sc.tup((x * 3).block(), (y + x).block())
 
   x, y = np.array([1.0, 2.0]), np.array([5.0, 6.0])
   out, z = fun(x, y)
@@ -164,8 +165,8 @@ def test_shared_input_output_names_keep_distinct_buffers() -> None:
 
 
 def test_cpp_keyword_inputs_and_self_named_sparse_output(tmp_path) -> None:
-  @sc.function(sc.arg("new", 2), sc.arg("default", 2), outputs=sc.arg("y", 2), name="sparse_entry")
-  def fun(x, y):
+  @sc.function("sparse_entry")
+  def fun(x: Annotated[sc.Vector2d, "new"], y: Annotated[sc.Vector2d, "default"]) -> Annotated[sc.Vector2d, "y"]:
     return x * y
 
   sparse = sc.sparse_jacobian(fun, "y", "new", name="spjac_y_new")
@@ -183,12 +184,12 @@ def test_cpp_keyword_inputs_and_self_named_sparse_output(tmp_path) -> None:
 
 
 def test_internal_raw_symbol_yields_to_exported_entry() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2), name="inner")
-  def inner(x):
+  @sc.function("inner")
+  def inner(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return (x + 2).block()
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2), name="inner_raw")
-  def host(x):
+  @sc.function("inner_raw")
+  def host(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return inner(x).block()
 
   np.testing.assert_array_equal(host(np.array([1.0, 3.0])), [3.0, 5.0])
@@ -227,8 +228,8 @@ def test_solver_oracles_with_same_name_keep_their_identity() -> None:
   left = as_concrete(descriptor_function(left_desc))
   right = as_concrete(descriptor_function(replace(right_desc, oracle=renamed)))
 
-  @sc.function(outputs=sc.arg("sum", 2), name="oracle_host")
-  def host():
+  @sc.function("oracle_host")
+  def host() -> Annotated[sc.Vector2d, "sum"]:
     zero, empty = sc.const(np.zeros(2)), sc.const(np.zeros(0))
     return left(zero, zero, empty, empty)[0] + right(zero, zero, empty, empty)[0]
 
@@ -261,8 +262,8 @@ def test_header_scope_preserves_library_and_table_names() -> None:
   from scaly.codegen.abi import buffer_idents
   from scaly.function.model import as_concrete
 
-  @sc.function(sc.arg("new", 2), sc.arg("time", 2), sc.arg("k1", 2), outputs=sc.arg("log", 2), name="header_names")
-  def fun(a, b, c):
+  @sc.function("header_names")
+  def fun(a: Annotated[sc.Vector2d, "new"], b: Annotated[sc.Vector2d, "time"], c: Annotated[sc.Vector2d, "k1"]) -> Annotated[sc.Vector2d, "log"]:
     return a * b + c
 
   assert buffer_idents(as_concrete(fun)) == (["new_2", "time", "k1"], ["log"])
@@ -274,7 +275,7 @@ def test_header_scope_preserves_library_and_table_names() -> None:
 
   sparse = as_concrete(sc.sparse_jacobian(fun, "log", "new"))
   named = ConcreteFunction._from_exprs(
-    "header_sparse", sparse.inputs, sparse.outputs, sparse.input_names, ["log"], output_layouts=sparse.output_tree.layouts
+    "header_sparse", sparse.inputs, sparse.outputs, sparse.input_names, ["log"], output_layouts=sparse.output_spec.layouts
   )
   assert "namespace log {" in render_c_module(named, lang="cpp", vector_width=1).header
 
@@ -283,8 +284,8 @@ def test_header_parameters_do_not_shadow_buffer_aliases() -> None:
   from scaly.codegen.abi import buffer_idents
   from scaly.function.model import as_concrete
 
-  @sc.function(sc.arg("x_t", 2), sc.arg("x", 2), outputs=sc.arg("y", 2), name="alias_names")
-  def fun(a, b):
+  @sc.function("alias_names")
+  def fun(a: Annotated[sc.Vector2d, "x_t"], b: Annotated[sc.Vector2d, "x"]) -> Annotated[sc.Vector2d, "y"]:
     return a + b
 
   inputs, outputs = buffer_idents(as_concrete(fun))
@@ -293,10 +294,10 @@ def test_header_parameters_do_not_shadow_buffer_aliases() -> None:
 
 
 def test_workspace_parameter_does_not_shadow_exported_entry(tmp_path) -> None:
-  @sc.function(sc.arg("workspace_2", 2048), outputs=sc.group(sc.arg("sum"), sc.arg("sumsqr")), name="workspace")
-  def fun(x):
+  @sc.function("workspace")
+  def fun(x: Annotated[sc.VectorXd, 2048, "workspace_2"]) -> sc.Tup[Annotated[sc.AnyTensor, "sum"], Annotated[sc.AnyTensor, "sumsqr"]]:
     value = x.sin()
-    return value.sum(), (value * value).sum()
+    return sc.tup(value.sum(), (value * value).sum())
 
   module = render_c_module(fun, vector_width=1, frame_budget=0)
   assert module.workspace_size > 0
@@ -330,9 +331,9 @@ int main(void) {
 
 @pytest.mark.parametrize("input_name", ["f_y_t", "f_workspace_t"])
 def test_c_wrapper_parameters_do_not_hide_later_typedefs(tmp_path, input_name) -> None:
-  @sc.function(sc.arg(input_name, 2), outputs=sc.group(sc.arg("y"), sc.arg("z")), name="f")
-  def fun(x):
-    return x * 2, x + 1
+  @sc.function("f")
+  def fun(x: Annotated[sc.Vector2d, input_name]) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "z"]]:
+    return sc.tup(x * 2, x + 1)
 
   module = render_c_module(fun, vector_width=1)
   assert module.workspace_size == 0
@@ -368,8 +369,8 @@ def test_host_cannot_use_a_solver_bridge_export_name() -> None:
 
   solve = build_qp(P=np.eye(2), c=np.array([1.0, 2.0]), name="bridge_clash")
 
-  @sc.function(outputs=sc.arg("x", 2), name="bridge_clash_solve")
-  def host():
+  @sc.function("bridge_clash_solve")
+  def host() -> Annotated[sc.Vector2d, "x"]:
     zero, empty = sc.const(np.zeros(2)), sc.const(np.zeros(0))
     return solve.function(zero, zero, empty, empty, ())[0]
 
@@ -388,24 +389,26 @@ def _macro_named(case: str):
     solve = build_qp(P=np.eye(2), c=np.array([1.0, 2.0]), name="q_t_2")
 
     # The second and third inputs make the wrapper rename a parameter to the option macro f_OPTIONS_q_t_2.
-    @sc.function(sc.arg("f_OPTIONS_q_t_2", 2), sc.arg("OPTIONS_q", 2), sc.arg("f_OPTIONS_q_t", 2), outputs=sc.arg("x", 2), name="f")
-    def host(c, a, b):
+    @sc.function("f")
+    def host(
+      c: Annotated[sc.Vector2d, "f_OPTIONS_q_t_2"], a: Annotated[sc.Vector2d, "OPTIONS_q"], b: Annotated[sc.Vector2d, "f_OPTIONS_q_t"]
+    ) -> Annotated[sc.Vector2d, "x"]:
       return solve.function(sc.const(np.zeros(2)), c, sc.const(np.zeros(0)), sc.const(np.zeros(0)), ())[0] + a + b
 
     return host
   if case.startswith("sparse:") or case == "leaf_macro":
 
-    @sc.function(sc.arg("x", 2), sc.arg("z", 2), outputs=sc.arg("y", 2), name="g")
-    def g(x, z):
+    @sc.function("g")
+    def g(x: sc.Vector2d, z: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
       return x * z
 
     sparse = as_concrete(sc.sparse_jacobian(g, "y", "x"))
     inputs, outputs = (["x", "f_j_NNZ"], ["j"]) if case == "leaf_macro" else (["x", "z"], [case.removeprefix("sparse:")])
-    return ConcreteFunction._from_exprs("f", sparse.inputs, sparse.outputs, inputs, outputs, output_layouts=sparse.output_tree.layouts)
+    return ConcreteFunction._from_exprs("f", sparse.inputs, sparse.outputs, inputs, outputs, output_layouts=sparse.output_spec.layouts)
 
   # The matrix is column-major under casadi=True, so its header also defines f_A_COLUMN_MAJOR.
-  @sc.function(sc.arg(case, 2), sc.arg("A", (2, 3)), outputs=sc.arg("y", 2), name="f")
-  def fun(x, a):
+  @sc.function("f")
+  def fun(x: Annotated[sc.Vector2d, case], a: Annotated[sc.MatrixXd, (2, 3), "A"]) -> Annotated[sc.Vector2d, "y"]:
     return x * a.sum()
 
   return fun
@@ -455,8 +458,8 @@ def test_macros_a_header_does_not_define_leave_names_alone() -> None:
   from scaly.codegen.abi import buffer_idents
   from scaly.function.model import as_concrete
 
-  @sc.function(sc.arg("casadi_real_SZ_IW", 2), outputs=sc.arg("casadi_real_N_SOLVERS", 2), name="casadi_real")
-  def fun(x):
+  @sc.function("casadi_real")
+  def fun(x: Annotated[sc.Vector2d, "casadi_real_SZ_IW"]) -> Annotated[sc.Vector2d, "casadi_real_N_SOLVERS"]:
     return x * 2
 
   np.testing.assert_array_equal(fun(np.array([2.0, 3.0])), [4.0, 6.0])
@@ -467,10 +470,10 @@ def test_macros_a_header_does_not_define_leave_names_alone() -> None:
 def test_external_symbol_spelling_a_header_macro_is_a_user_error(symbol, clash) -> None:
   source = f"void {symbol}(const double* a, double* b, double* w) {{ (void)w; *b = 2 * *a; }}"
   library = sc.CLibrary(f"macro_extern_{symbol}", sources={f"macro_extern_{symbol}.c": source})
-  twice = sc.extern(library, symbol, inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
+  twice = sc.extern(library, symbol, inputs=(Annotated[sc.Scalar64, "x"],), outputs=Annotated[sc.Scalar64, "y"])
 
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("y", ()), name="f")
-  def fun(x):
+  @sc.function("f")
+  def fun(x: sc.Scalar64) -> Annotated[sc.Scalar64, "y"]:
     return twice(x)
 
   if clash:

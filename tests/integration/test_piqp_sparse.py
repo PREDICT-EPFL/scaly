@@ -274,11 +274,12 @@ def setup_scaling(problem: Mapping[str, Any], settings: Any, backend: Any) -> li
   idx = {f"{key}_idx": np.flatnonzero(np.abs(problem[key]) < utils.INF) for key in BOUNDS if key in solver.inputs}
   n, p = problem["P"].shape[0], problem["A"].shape[0]
 
-  @sc.function(raw.tree(), name=f"scaling_{backend.name}_{settings.preconditioner_iter}")
-  def scaling(tree):
+  def scaling_body(tree):
     preconditioner = piqp_scaly.setup(**raw.unpack(tree), **idx, settings=settings, backend=backend)[3]
     delta = preconditioner.delta
     return preconditioner.c, delta[:n], delta[n : n + p], delta[n + p :], preconditioner.delta_b
+
+  scaling = sc.Function.build(scaling_body, (raw.annotation(),), name=f"scaling_{backend.name}_{settings.preconditioner_iter}")
 
   return [np.asarray(leaf) for leaf in scaling(solver.values(**problem))]
 

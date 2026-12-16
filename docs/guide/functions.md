@@ -10,14 +10,13 @@ structure of symbolic and numerical calls.
 This function computes a vector's sum and its projection through a matrix:
 
 ```python
+from typing import Annotated
+
 import numpy as np
 import scaly as sc
 
-@sc.function(
-    sc.arg("x", 3), sc.arg("A", (2, 3)),
-    outputs=sc.group(sc.arg("sum", ()), sc.arg("projection", 2)),
-)
-def features(x: sc.Expr, A: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def features(x: sc.Vector3d, A: Annotated[sc.MatrixXd, (2, 3)]):
     return x.sum(), A @ x
 
 total, projected = features(np.array([1.0, 2.0, 3.0]), np.eye(2, 3))
@@ -25,75 +24,120 @@ print(total)      # 6.0
 print(projected)  # [1. 2.]
 ```
 
-`sc.arg` declares one named input or output array. `sc.group` combines several
-declarations into a tuple, and a group may contain other groups. The decorator
-takes one declaration per Python parameter, so the body receives `x` and `A`
-separately. The keyword-only `outputs=` declares what the body returns. Here
-that is a group, so the body returns a tuple and numerical calls return one.
-After decoration, `features` is a `Function`, not the original Python function.
+`@sc.function` reads the signature to create symbolic inputs. Here `x` is a
+float64 vector of length three and `A` is a float64 matrix of shape `(2, 3)`.
+Scaly runs the body with those expressions and records the result as a
+`Function` for evaluation, differentiation, and code generation.
 
-The decorator never calls the body with arrays. For each input declaration it
-creates a symbolic input, the same `Expr` that `sc.sym("x", 3)` creates, runs
-the body once with those symbols, and records the returned expressions. The
-recorded graph is what evaluation, differentiation, and code generation use.
-You rarely need `sc.sym` yourself, because declarations create the symbols.
+An annotated signature takes up to eight positional arguments without defaults.
+Pass arguments by position, even when the Python body names them.
+Annotate every input. Scaly infers omitted outputs during tracing and checks
+array shapes at runtime.
 
-!!! info "Declarations form a tree"
-    Declarations nest the way [JAX pytrees](https://docs.jax.dev/en/latest/pytrees.html)
-    do. `sc.arg` is a leaf and `sc.group` is a node whose children are leaves or
-    further groups. Every symbolic call, numerical call, and result has the same
-    nested tuple structure as the declarations. The API reference uses this leaf
-    and tree vocabulary.
+Input names default to the Python parameter names. Use `@sc.function("label")`
+to name the function itself. If a factory uses local aliases with deferred
+annotations, decorate the body inside the factory before returning it.
+Python does not retain those local names in string annotations.
 
-The annotations describe the symbolic body and let an IDE's type checker compare
-its parameter and return types with the declarations. They are optional and do
-not change evaluation. Array shapes remain runtime checks.
-
-Explicit arguments to `sc.group` preserve the exact tuple type. For a list or
-generator of leaf declarations, `sc.group(*parts)` retains the leaf type but not
-a fixed tuple length. Dynamically mixing leaves and nested groups loses the
-element types as well.
-
-The shape after a name describes the array:
-
-| Declaration | Meaning |
+| Annotation | Meaning |
 | --- | --- |
-| `sc.arg("x", 3)` | vector with shape `(3,)` |
-| `sc.arg("A", (2, 3))` | matrix with two rows and three columns |
-| `sc.arg("dt", ())` | scalar, with no array axes |
-| `sc.arg("y")` | shape left open, see [below](#leaving-shapes-out) |
-| `sc.arg("p", sc.TensorType((3,), diff=False))` | vector that is never differentiated |
+| `sc.Vector3d` | float64 vector with shape `(3,)` |
+| `Annotated[sc.MatrixXd, (2, 3)]` | float64 matrix with two rows and three columns |
+| `sc.Scalar64` | float64 scalar with shape `()` |
+| `sc.VectorXd`, `sc.MatrixXd` | float64 vector or matrix of any size |
+| `sc.DenseTensor` | dense array of any rank and dtype |
+| `sc.SparseTensor` | SciPy sparse array with a stored pattern |
+| `sc.AnyTensor` | dense or sparse array, with storage determined by the call |
 
-A scalar with shape `()` and a one-element vector with shape `(1,)` are
-different shapes.
+### Reading a signature
 
-Names such as `"projection"` let you select outputs for
-[differentiation](derivatives.md). Names need not match Python parameter names,
-but each input name must be unique, as must each output name.
+A return annotation lets ty check the result of a call. Without one, Scaly
+infers the result when tracing and ty may show `Unknown`. Use `sc.Tup` to
+describe one to eight items and `sc.tup` to construct a checked tuple in
+the body. Callers pass and receive ordinary Python tuples.
+
+A declaration describes both a symbolic and a numerical call. Inside a function
+each tensor is an `sc.Expr`. In a numerical call, a dense tensor becomes a NumPy
+array and a sparse tensor becomes a SciPy sparse array. The tuple nesting stays
+the same in both calls.
+
+```python
+type State = sc.Tup[sc.Vector2d, sc.Vector2d]
+
+@sc.function
+def advance(state: State, dt: sc.Scalar64) -> State:
+    position, velocity = state
+    return sc.tup(position + dt * velocity, velocity)
+
+p, v = np.array([1., 2.]), np.array([2., -1.])
+next_p, next_v = advance((p, v), np.array(0.5))
+np.testing.assert_allclose(next_p, [2., 1.5])
+
+@sc.function
+def distance_squared(state: State, dt: sc.Scalar64) -> sc.Scalar64:
+    next_p, _ = advance(state, dt)
+    return sc.sumsqr(next_p)
+
+np.testing.assert_allclose(distance_squared((p, v), np.array(0.5)), 6.25)
+```
+
+An editor using ty shows `Function[Tup[State, Scalar64], State]` for
+`advance`. The first type lists the two positional parameters. The second
+describes the result. ty checks arity, tuple nesting and whether all arguments
+are symbolic or all are numerical. Scaly checks dimensions, dtypes and stored
+patterns when it binds a call. Use `sc.const` for a numerical constant inside
+a symbolic call.
+
+When a typed body returns another function's tuple, wrap its values with
+`return sc.tup(*advance(state, dt))` so ty can check the declared result.
+For nested tuples, wrap each inner tuple the same way.
+
+### Choosing names for derivatives
+
+For a tuple parameter named `state`, Scaly names the leaves `state_0`,
+`state_1` and so on. Each level adds an index. A string in `Annotated`
+overrides a name, which is useful for selecting one of several outputs.
+
+```python
+@sc.function
+def measures(x: sc.Vector3d) -> sc.Tup[
+    Annotated[sc.Scalar64, "sum"],
+    Annotated[sc.Scalar64, "energy"],
+]:
+    return sc.tup(x.sum(), sc.sumsqr(x))
+
+grad = sc.gradient(measures, of="energy")
+np.testing.assert_allclose(grad(np.ones(3)), 2 * np.ones(3))
+```
+
+Names must be unique among inputs and among outputs. An outer name overrides
+a name in a type alias. A string on a tuple
+prefixes its leaf names. Use `sc.CStruct` separately to request a
+[grouped C entry](codegen.md#tuples-as-c-structs).
 
 ## Leaving shapes out
 
-An output declared without a shape takes its shape from the returned expression.
-Leaving `outputs=` out altogether does the same for the whole output tree. One
-returned value is named after the function, and several are named `out0`,
-`out1`, and so on:
+`sc.DenseTensor` on a return lets the body supply the array's shape and dtype.
+Omit the return annotation to infer the result structure. A single output
+leaf defaults to the function name. Multiple leaves default to `out0`,
+`out1`, and so on in flat order.
 
 ```python
-@sc.function(sc.arg("x", 3))
-def cost(x: sc.Expr) -> sc.Expr:
+@sc.function
+def cost(x: sc.Vector3d):
     return (x * x).sum()
 
 print(cost(np.array([1.0, 2.0, 3.0])))  # 14.0
 print(cost.instantiate().output_names)  # ('cost',)
 ```
 
-Input shapes must be known before the body can run. An input declared without a
-shape makes the function a template, whose body runs once for each new set of
-input shapes:
+Input shapes must be known before the body can run. Leave a shape open to
+trace one instance per shape at the call site. Here `sc.VectorXd` accepts any
+length and fixes the dtype to float64.
 
 ```python
-@sc.function(sc.arg("x"), outputs=sc.arg("squared"))
-def square(x: sc.Expr) -> sc.Expr:
+@sc.function
+def square(x: sc.VectorXd):
     return x * x
 
 print(square(np.ones(3)))  # [1. 1. 1.]
@@ -116,32 +160,33 @@ from scaly.codegen import write_module
 write_module(square.instantiate((3,)), Path("generated"))
 ```
 
-Passing `square` itself raises `TypeError: square has shape holes in ('x',);
-pass shapes to bind them`. The exported symbol appends the bound shapes to the
+Passing `square` itself raises a `TypeError` because its input size is unknown.
+The exported symbol appends the bound shapes to the
 function name, here `square_3` followed by a short suffix, so it does not depend
 on which shapes were called first. [Exported C symbols](../dev/versioning.md#exported-c-symbols)
 gives the exact spelling.
 
-An open input is a differentiable float64 array. A `TensorType` in place of the
-shape fixes the dtype or marks an input as never differentiated, and fixes the
-shape with it.
+`sc.MatrixXd` accepts a float64 matrix of any size. The corresponding
+`sc.VectorXf` and `sc.MatrixXf` aliases use float32. A `TensorType` in the
+annotation can set the shape, dtype, and differentiability together.
 
 ### Leaving the dtype open
 
-`dtype=...` leaves an input's dtype to the call, as a missing shape leaves its
-shape. A function written once then runs in float32 as well as float64:
+`sc.DenseTensor` leaves both the shape and dtype open. Use it to run the same
+body at different precisions.
 
 ```python
-@sc.function(sc.arg("x", dtype=...))
-def scale(x: sc.Expr) -> sc.Expr:
+@sc.function
+def scale(x: sc.DenseTensor):
     return 2 * x
 
 print(scale(np.ones(2, dtype=np.float32)).dtype)  # float32
 print(scale(np.ones(2)).dtype)                    # float64
-print(scale(3))                                   # 6
+print(scale(np.array(3)))                         # 6
 ```
 
-A call binds the dtype of its expression or NumPy array. A Python number binds
+For dense numerical calls, ty expects NumPy arrays. At runtime Scaly also
+accepts Python numbers and lists. A Python number binds
 the dtype `np.asarray` gives it, so `scale(3)` runs an int64 instance. Each dtype
 gives its own instance. When every open dtype binds float64, the instance name
 has no dtype in it. Otherwise each open dtype adds one, such as `f32` or `i64`.
@@ -154,8 +199,8 @@ not mix. A body that multiplies a float32 input by a float64 one raises
 instance is created. A body that should accept the mixture casts explicitly:
 
 ```python
-@sc.function(sc.arg("A", dtype=...), sc.arg("b", dtype=...))
-def apply(A: sc.Expr, b: sc.Expr) -> sc.Expr:
+@sc.function
+def apply(A: sc.DenseTensor, b: sc.DenseTensor):
     return A @ sc.cast(b, A.type.dtype)
 
 print(apply(np.eye(2, dtype=np.float32), np.array([1.0, 2.0])).dtype)  # float32
@@ -164,39 +209,40 @@ print(apply(np.eye(2, dtype=np.float32), np.array([1.0, 2.0])).dtype)  # float32
 An integer array binds an instance that behaves as if the input were declared
 with an integer `TensorType`. An operation that needs floating operands, such as
 `/`, raises and asks for `sc.cast`, and the derivative with respect to the input
-is zero. An output declared without a shape takes its dtype from the body. One
-declared with a shape is float64 unless it also says `dtype=...`.
+is zero. Use `Annotated[sc.DenseTensor, (2, 2)]` to fix a shape while
+leaving the dtype open. `sc.AnyTensor` also leaves the stored pattern open.
+See [sparse matrices](sparse_matrices.md#leaving-the-pattern-open).
 
 ### Bare helpers
 
-A decorator with no declarations reads the parameter tree and each input's shape,
-dtype and stored pattern from the call:
+For a bare helper, use `@sc.function` and leave the signature unannotated.
+Scaly infers the argument structure, shapes, dtypes and stored patterns from
+each call.
 
 ```python
-@sc.function()
-def product(x: sc.Expr, gain: sc.Expr) -> sc.Expr:
+@sc.function
+def product(x, gain):
     return x * gain
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y", 3))
-def doubled(x: sc.Expr) -> sc.Expr:
-    return product(x, sc.const(2.0))
-
-print(doubled(np.ones(3)))  # [2. 2. 2.]
+print(product(np.ones(10), 2.0))  # [2. 2. 2. 2. 2. 2. 2. 2. 2. 2.]
 ```
+
+The inputs are named `in0` and `in1` in the traced function. For example,
+`sc.gradient(product, wrt="in0")` selects the first input for a scalar product.
+Annotate the inputs if you want to use `wrt="x"` or have ty check calls.
+Without annotations, ty shows `Unknown` for the result.
 
 Pass array inputs as `Expr`, NumPy arrays or SciPy sparse arrays. Use `np.asarray`
 to pass a Python list as one array. Python scalars take the dtype `np.asarray`
 gives them, so `0` is int64 and `False` is bool. The same dtype rules apply to
-direct calls, mapped calls, loops and branches. Bare inputs are named `in0`,
-`in1`, and so on.
+direct calls, mapped calls, loops and branches.
 
-A body without parameters has nothing to read from a call, so `@sc.function()`
-on it counts as fully declared. The decorator runs the body at once, and the
-single instance and its C symbol take the function name:
+A body without parameters has nothing to infer from a call. Scaly traces it
+immediately and uses the function name for its single instance and C symbol.
 
 ```python
-@sc.function()
-def offset() -> sc.Expr:
+@sc.function
+def offset():
     return sc.const([1.0, -1.0])
 
 print(offset.instantiate().name)  # offset
@@ -204,8 +250,7 @@ print(offset.instantiate().name)  # offset
 
 ### Which declaration to use
 
-Declare every input shape for anything you export, differentiate by name, or
-hand to `sc.problem`. Scaly checks the shapes when the function is defined.
+Declare every input shape and dtype for a function you want to export directly. Scaly checks the shapes when the function is defined.
 There is exactly one instance, and its C symbol is the function name. Output
 shapes can always be left out. The body determines them and the number of
 instances does not change.
@@ -213,12 +258,40 @@ instances does not change.
 Leave an input shape open when one body is useful at several sizes, such as a
 norm or a stage cost shared by models of different dimension. Each caller binds
 its own instance at the shapes it uses, and exporting one means choosing its
-shapes with `instantiate`. The template saves repeating the body, not the
-shapes. They move from the declaration to the call sites and the export.
+shapes with `instantiate`.
 
-Use a bare decorator only for small symbolic helpers called from declared
-functions. Nothing is checked before the first call, the inputs carry generated
-names, and a derivative cannot select them by name.
+Leave a helper unannotated when you want to infer everything from calls.
+If an existing body has hints meant only for a type checker, use
+`@sc.function(bare=True)` to tell Scaly to ignore those hints.
+
+### Building a signature at runtime
+
+`sc.Function.build` takes a Python callable and the same annotations you would
+write on a decorated function. Each entry in `inputs` describes one positional
+argument. Scaly calls the body with symbolic values and traces the result.
+Supply `outputs` for static call checking with ty. If you omit it, Scaly infers
+the result during tracing and ty can lose the call signature.
+
+Here the number and sizes of the vectors come from a list. `sc.Tup.of` builds
+one tuple annotation, so the body receives one tuple of expressions.
+
+```python
+from typing import Annotated
+import numpy as np
+import scaly as sc
+
+sizes = [2, 3]
+parts = sc.Tup.of(*(Annotated[sc.VectorXd, n, f"x{i}"] for i, n in enumerate(sizes)))
+
+def total(xs: tuple[sc.Expr, ...]) -> sc.Expr:
+    return sc.concat(xs).sum()
+
+cost = sc.Function.build(total, inputs=(parts,), outputs=sc.Scalar64)
+np.testing.assert_allclose(cost((np.ones(2), np.ones(3))), 5.0)
+```
+
+For a fixed pair you can write `sc.Tup[sc.Vector2d, sc.Vector3d]` directly.
+Use `sc.tup(x, y)` inside a body to construct a tuple of values.
 
 ## Python execution and symbolic calculations
 
@@ -242,8 +315,8 @@ A value read from the surrounding Python scope enters the graph as a constant:
 ```python
 gain = 2.0
 
-@sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-def scale(x: sc.Expr) -> sc.Expr:
+@sc.function
+def scale(x: sc.Vector2d):
     return gain * x
 
 gain = 10.0
@@ -267,8 +340,8 @@ A `print` in the body runs when the decorator records the graph, not when the
 function is evaluated:
 
 ```python
-@sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-def noisy(x: sc.Expr) -> sc.Expr:
+@sc.function
+def noisy(x: sc.Vector2d):
     print("called with", x)
     return 2 * x
 
@@ -289,8 +362,8 @@ The body runs once, while Scaly builds the graph, and a branch Python took then
 would be taken for every input. An `Expr` therefore has no truth value:
 
 ```python
-@sc.function(sc.arg("x", ()), outputs=sc.arg("y"))
-def branch(x: sc.Expr) -> sc.Expr:
+@sc.function
+def branch(x: sc.Scalar64):
     return x if x else sc.const(10.0)
 # TypeError: an Expr has no truth value: a Python branch on one would take the same path for every input; use sc.where to choose a value
 ```
@@ -304,8 +377,8 @@ away. `and`, `or`, `not` and `while` on an `Expr` raise the same way.
 combined with `&`, `|` and `~`:
 
 ```python
-@sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-def clipped_log(x: sc.Expr) -> sc.Expr:
+@sc.function
+def clipped_log(x: sc.Vector3d):
     return sc.where((x > 0.0) & sc.isfinite(x), x.log(), 0.0)
 
 print(clipped_log(np.array([-1.0, 2.0, np.inf])))  # [0.         0.69314718 0.        ]
@@ -364,8 +437,8 @@ in the resulting shape.
 Indexing supports integers, slices, steps, `...`, and `None` for a new axis:
 
 ```python
-@sc.function(sc.arg("x", (2, 3)), outputs=sc.arg("column"))
-def last_column(x: sc.Expr) -> sc.Expr:
+@sc.function
+def last_column(x: Annotated[sc.MatrixXd, (2, 3)]):
     return x[..., -1, None]
 
 print(last_column(np.arange(6.0).reshape(2, 3)))
@@ -398,8 +471,8 @@ The mean of an integer or bool tensor is `float64`. Floating inputs keep their
 dtype, so the mean of a `float32` tensor is `float32`.
 
 ```python
-@sc.function(sc.arg("x", (2, 3)), outputs=sc.arg("centered"))
-def center_rows(x: sc.Expr) -> sc.Expr:
+@sc.function
+def center_rows(x: Annotated[sc.MatrixXd, (2, 3)]):
     return x - x.mean(axis=1, keepdims=True)
 
 print(center_rows(np.arange(6.0).reshape(2, 3)))
@@ -421,11 +494,10 @@ For example, row maxima can retain an axis for broadcasting while their
 indices remain a vector:
 
 ```python
-@sc.function(
-    sc.arg("x", (2, 3)),
-    outputs=sc.group(sc.arg("peaks"), sc.arg("indices", sc.TensorType((2,), sc.dtypes.int64))),
-)
-def row_extrema(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+from typing import Annotated
+
+@sc.function
+def row_extrema(x: Annotated[sc.MatrixXd, (2, 3)]):
     return sc.max(x, axis=1, keepdims=True), sc.argmax(x, axis=1)
 
 peaks, indices = row_extrema(np.arange(6.0).reshape(2, 3))
@@ -443,8 +515,8 @@ when positive and below when negative.
 operand selects a diagonal, and `...` represents broadcast leading axes.
 
 ```python
-@sc.function(sc.arg("x", (2, 3)), outputs=sc.arg("row_totals"))
-def row_totals(x: sc.Expr) -> sc.Expr:
+@sc.function
+def row_totals(x: Annotated[sc.MatrixXd, (2, 3)]):
     return sc.einsum("ij->i", x)
 
 print(row_totals(np.arange(6.0).reshape(2, 3)))  # [ 3. 12.]
@@ -475,11 +547,13 @@ array. Its dimension is replaced by the shape of `indices`, as with
 returns zero for an out-of-range index, or the specified `fill_value`:
 
 ```python
-@sc.function(
-    sc.arg("x", 4), sc.arg("positions", sc.TensorType((3,), sc.dtypes.int64)),
-    outputs=sc.arg("selected"),
-)
-def select_entries(x: sc.Expr, positions: sc.Expr) -> sc.Expr:
+from typing import Annotated
+
+@sc.function
+def select_entries(
+    x: sc.Vector4d,
+    positions: Annotated[sc.DenseTensor, sc.TensorType((3,), sc.dtypes.int64)],
+):
     return sc.take(x, positions, fill_value=-1.0)
 
 print(select_entries(np.array([2.0, 3.0, 5.0, 7.0]), np.array([3, -1, 1])))
@@ -514,8 +588,8 @@ for an empty segment, or a chosen `fill_value`. `segment_sum` requires ids in
 `[0, n)`, while `segment_max` discards out-of-range ids.
 
 ```python
-@sc.function(sc.arg("values", 4), outputs=sc.arg("totals"))
-def totals(values: sc.Expr) -> sc.Expr:
+@sc.function
+def totals(values: sc.Vector4d):
     return sc.segment_sum(values, [0, 2, 0, 2], 4)
 
 print(totals(np.array([1.0, 2.0, 3.0, 4.0])))  # [4. 0. 6. 0.]
@@ -532,14 +606,14 @@ select.
 ## Numerical evaluation and symbolic composition
 
 Numerical inputs evaluate the function. The first call generates and compiles C.
-Later calls reuse the compiled code. Results are NumPy arrays, including
-zero-dimensional arrays for scalar outputs.
+Later calls reuse the compiled code. Dense results are NumPy arrays, including
+zero-dimensional arrays for scalar outputs. Sparse results are SciPy arrays.
 
 Symbolic inputs let you use one function inside another:
 
 ```python
-@sc.function(sc.arg("x", 3), outputs=sc.arg("energy"))
-def energy(x: sc.Expr) -> sc.Expr:
+@sc.function
+def energy(x: sc.Vector3d):
     return square(x).sum()
 
 print(energy(np.array([1.0, 2.0, 3.0])))  # 14.0
@@ -560,8 +634,8 @@ available. A function with no parameters needs them to choose, because `fn()`
 has no arguments to inspect and evaluates numerically:
 
 ```python
-@sc.function(outputs=sc.arg("value", ()))
-def constant() -> sc.Expr:
+@sc.function
+def constant():
     return sc.const(2.0)
 
 print(type(constant()).__name__)                # ndarray
@@ -570,8 +644,8 @@ print(type(constant.symbolic_call()).__name__)  # Expr
 
 ## Arrays, tuples, and fixed shapes
 
-A single `sc.arg` takes or returns an array directly. Only `sc.group` introduces
-a tuple:
+A tensor annotation takes or returns an array directly. Use `sc.Tup` for
+tuple-valued inputs and results.
 
 ```python
 squared = square(np.ones(3))
@@ -596,18 +670,14 @@ except ValueError as error:
 
 A three-element column matrix and a vector have the same number of entries,
 but different shapes. The same distinction applies to a scalar `()` and a
-one-element vector `(1,)`. Only an open input accepts a new shape, by binding
-a new instance: `square(np.ones((3, 1)))` returns a `(3, 1)` array.
+one-element vector `(1,)`. An open input can bind a new shape within its
+declared rank. For example, `square(np.ones(4))` returns a length-four vector.
 
-A group can be a parameter, and groups may contain other groups. This function
-takes its cost parameters as one tuple:
+This function takes its cost parameters as one tuple.
 
 ```python
-@sc.function(
-    sc.arg("x", 2), sc.group(sc.arg("weights", 2), sc.arg("offset", ())),
-    outputs=sc.arg("cost", ()),
-)
-def weighted(x: sc.Expr, params: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function
+def weighted(x: sc.Vector2d, params: sc.Tup[sc.Vector2d, sc.Scalar64]):
     weights, offset = params
     return (weights * x * x).sum() + offset
 
@@ -626,12 +696,12 @@ Use `sc.vmap` to apply the same function to every slice along the leading axis
 of its arguments. For example, sum five groups of three values:
 
 ```python
-@sc.function(sc.arg("x", 3), outputs=sc.arg("sum", ()))
-def reduce3(x: sc.Expr) -> sc.Expr:
+@sc.function
+def reduce3(x: sc.Vector3d):
     return x.sum()
 
-@sc.function(sc.arg("xs", 15), outputs=sc.arg("sums"))
-def sum_groups(xs: sc.Expr) -> sc.Expr:
+@sc.function
+def sum_groups(xs: Annotated[sc.VectorXd, 15]):
     return sc.vmap(reduce3, 5)(xs.reshape((5, 3)))
 
 print(sum_groups(np.arange(15.0)))  # [ 3. 12. 21. 30. 39.]
@@ -645,6 +715,7 @@ argument to put it first. The reshape only describes how the vector is read,
 and the generated loop indexes the original storage. A transpose copies the
 argument first.
 
+Your editor still shows the original per-slice aliases for the mapped function.
 Each output gains a leading axis of length five. The result here has shape
 `(5,)`, and a callee returning a vector of length two would give `(5, 2)`.
 `.ravel()` flattens such a result back into one vector when the surrounding
@@ -655,8 +726,8 @@ An argument that every call should see whole, such as a shared parameter, is
 wrapped in `sc.broadcast`:
 
 ```python
-@sc.function(sc.arg("x", 3), sc.arg("gain", ()), outputs=sc.arg("y", 3))
-def scaled(x: sc.Expr, gain: sc.Expr) -> sc.Expr:
+@sc.function
+def scaled(x: sc.Vector3d, gain: sc.Scalar64):
     return gain * x
 
 print(sc.vmap(scaled, 2)(np.arange(6.0).reshape(2, 3), sc.broadcast(np.array(2.0))))
@@ -669,8 +740,8 @@ reads from index `start + i * stride` on call `i`, taking as many elements as
 the callee declares:
 
 ```python
-@sc.function(sc.arg("pair", 2), outputs=sc.arg("difference", ()))
-def difference(pair: sc.Expr) -> sc.Expr:
+@sc.function
+def difference(pair: sc.Vector2d):
     return pair[1] - pair[0]
 
 print(sc.vmap(difference, 4)(sc.window(np.arange(5.0), 0, 1)))
@@ -692,8 +763,8 @@ The body uses it in place of the original value, which keeps the print in the
 compiled function:
 
 ```python
-@sc.function(sc.arg("x", 2), sc.arg("gain", ()), outputs=sc.arg("y", 2))
-def damped(x: sc.Expr, gain: sc.Expr) -> sc.Expr:
+@sc.function
+def damped(x: sc.Vector2d, gain: sc.Scalar64):
     x = sc.print("x={} gain={}", x, gain)
     return gain * x
 
@@ -727,8 +798,8 @@ A print that the outputs do not use would never run, so it raises when the
 body runs:
 
 ```python
-@sc.function(sc.arg("x", 2), outputs=sc.arg("y", 2))
-def forgotten(x: sc.Expr) -> sc.Expr:
+@sc.function
+def forgotten(x: sc.Vector2d):
     sc.print("x={}", x)
     return 2 * x
 # ValueError: print 'x={}' in function 'forgotten' does not reach its outputs; use the value it returns
@@ -746,7 +817,7 @@ evaluates the function above and writes its C source.
 
 ## Function metadata
 
-Shapes and the recorded operations belong to an instance:
+Inspect a traced instance to see its shapes and recorded operations:
 
 ```python
 instance = features.instantiate()
@@ -755,5 +826,6 @@ print(instance.output_shapes)  # ((), (2,))
 print(sc.render_expr_assembly(instance))
 ```
 
-The assembly listing shows the recorded operations. `features.inputs` and
-`features.outputs` hold the declarations, including any open shapes.
+The assembly listing shows the recorded operations. Here `features.outputs`
+is `None` because the body supplies the result structure. Inspect the instance
+to see the inferred outputs.

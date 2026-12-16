@@ -6,6 +6,7 @@ fake in-test backend — no C toolchain or vendored solver library involved.
 
 from __future__ import annotations
 
+from typing import Annotated
 from pathlib import Path
 
 import numpy as np
@@ -230,8 +231,8 @@ def test_external_oracle_source_is_deduplicated_across_solver_wrappers(monkeypat
   left, right = _external_solver("left_solver", oracle), _external_solver("right_solver", oracle)
   args = [sc.const(np.zeros(1)), sc.const(np.zeros(0)), sc.const(np.zeros(0))]
 
-  @sc.function(outputs=sc.arg("x", 1), name="two_external_solvers")
-  def host() -> sc.Expr:
+  @sc.function("two_external_solvers")
+  def host() -> Annotated[sc.Vector1d, "x"]:
     return left(*args) + right(*args)
 
   monkeypatch.setattr(registry, "get_backend", lambda name: _FakeBackend())
@@ -250,8 +251,8 @@ def test_static_external_oracle_symbols_are_local_to_each_bridge(monkeypatch: py
   left, right = _external_solver("left_conflict", first), _external_solver("right_conflict", second)
   args = [sc.const(np.zeros(1)), sc.const(np.zeros(0)), sc.const(np.zeros(0))]
 
-  @sc.function(outputs=sc.arg("x", 1), name="conflicting_external_solvers")
-  def host() -> sc.Expr:
+  @sc.function("conflicting_external_solvers")
+  def host() -> Annotated[sc.Vector1d, "x"]:
     return left(*args) + right(*args)
 
   monkeypatch.setattr(registry, "get_backend", lambda name: _FakeBackend())

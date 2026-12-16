@@ -16,14 +16,14 @@ drop this coverage. The benchmark keeps its own formulation gates in
 
 from __future__ import annotations
 
+from typing import Annotated
 
 import numpy as np
 import pytest
 
 from scaly.function.model import as_concrete
 import scaly as sc
-from scaly.function import Tree
-from scaly.function.tree import NumericalArray
+from typing_extensions import TypeForm
 from scaly.ir.expr import topo
 
 NX, NU, NZ = 4, 2, 6
@@ -31,6 +31,10 @@ N_PARAMS = 7
 # [wheelbase, dt, mass, c_m0, c_r0, c_r1, c_r2] — one distinct value each, so a permuted
 # tail cannot pass by coincidence
 PARAMS = np.array([1.5706, 0.05, 230.0, 4.95, 297.03, 16.665, 0.6784])
+
+Dense = sc.Expr[np.ndarray]
+Z = Annotated[Dense, NZ, "z"]
+Eq = Annotated[Dense, "eq"]
 
 
 def n_param(horizon: int) -> int:
@@ -61,32 +65,37 @@ def _rk4(x: sc.Expr, u: sc.Expr, params: sc.Expr) -> sc.Expr:
   return x + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
-@sc.function(sc.group(sc.arg("z", NZ), sc.arg("p", NX)), outputs=sc.arg("eq"), name="bicycle_stage_initial")
-def stage_initial(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function
+def bicycle_stage_initial(inputs: sc.Tup[Z, Annotated[Dense, NX, "p"]]) -> Eq:
   z, p = inputs
   return z[:NX] - p[:NX]
 
 
-@sc.function(sc.group(sc.arg("z", NZ), sc.arg("znext", NZ), sc.arg("params", N_PARAMS)), outputs=sc.arg("eq"), name="bicycle_stage_interstage")
-def stage_interstage(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
+@sc.function
+def bicycle_stage_interstage(inputs: sc.Tup[Z, Annotated[Dense, NZ, "znext"], Annotated[Dense, N_PARAMS, "params"]]) -> Eq:
   z, znext, params = inputs
   return _rk4(z[:NX], z[NX : NX + NU], params) - znext[:NX]
 
 
-def _inputs_tree(horizon: int) -> Tree[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, NumericalArray]]:
-  p = sc.arg("p", sc.TensorType((n_param(horizon),), diff=False))
-  return sc.group(sc.arg("z", NZ * (horizon + 1)), p)
+stage_initial, stage_interstage = bicycle_stage_initial, bicycle_stage_interstage
 
 
-def bicycle_eq_function(horizon: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
+type _Transcription = sc.Function[sc.Tup[sc.Tup[Dense, Dense]], Dense]
+
+
+def _inputs_tree(horizon: int) -> TypeForm[sc.Tup[Dense, Dense]]:
+  p = Annotated[sc.DenseTensor, sc.TensorType((n_param(horizon),), diff=False), "p"]
+  return sc.Tup.of(Annotated[sc.Expr[np.ndarray], NZ * (horizon + 1), "z"], p)
+
+
+def bicycle_eq_function(horizon: int) -> _Transcription:
   """Per-stage unrolled transcription, built from `Function.call` on the stage functions."""
 
-  @sc.function(
-    _inputs_tree(horizon),
-    outputs=sc.arg("eq", NX * (horizon + 1)),
-    name=f"bicycle_eq_N{horizon}",
-  )
-  def fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  Horizon = Annotated[Dense, NZ * (horizon + 1), "z"]
+  Params = Annotated[Dense, sc.TensorType((n_param(horizon),), diff=False), "p"]
+
+  @sc.function(f"bicycle_eq_N{horizon}")
+  def fn(inputs: sc.Tup[Horizon, Params]) -> Annotated[Dense, NX * (horizon + 1), "eq"]:
     z, p = inputs
     params = p[NX * (horizon + 1) :]
     parts = [stage_initial((z[:NZ], p[:NX]))]
@@ -97,17 +106,14 @@ def bicycle_eq_function(horizon: int) -> sc.Function[tuple[tuple[sc.Expr, sc.Exp
   return fn
 
 
-def bicycle_eq_function_vmap(
-  horizon: int,
-) -> sc.Function[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, NumericalArray]], sc.Expr, np.ndarray]:
+def bicycle_eq_function_vmap(horizon: int) -> _Transcription:
   """Same semantics through `sc.vmap`, so the loop survives into the rendered C."""
 
-  @sc.function(
-    _inputs_tree(horizon),
-    outputs=sc.arg("eq", NX * (horizon + 1)),
-    name=f"bicycle_eq_vmap_N{horizon}",
-  )
-  def fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  Horizon = Annotated[Dense, NZ * (horizon + 1), "z"]
+  Params = Annotated[Dense, sc.TensorType((n_param(horizon),), diff=False), "p"]
+
+  @sc.function(f"bicycle_eq_vmap_N{horizon}")
+  def fn(inputs: sc.Tup[Horizon, Params]) -> Annotated[Dense, NX * (horizon + 1), "eq"]:
     z, p = inputs
     initial = stage_initial((z[:NZ], p[:NX]))
     mapped = sc.vmap(stage_interstage, horizon)((sc.window(z, 0, NZ), sc.window(z, NZ, NZ), sc.window(p, NX * (horizon + 1), 0))).ravel()
@@ -222,21 +228,29 @@ def test_colored_sparse_jacobian_matches_the_reference_path(horizon: int) -> Non
   def rebound(expr: sc.Expr, inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
     return substitute(expr, dict(zip(as_concrete(fn).inputs, inputs, strict=True)))
 
-  @sc.function(_inputs_tree(horizon), outputs=sc.arg("colored"), name="bicycle_spjac_colored")
-  def colored_fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  def colored_fn_body(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
     return rebound(sc.values(colored), inputs)
 
-  @sc.function(_inputs_tree(horizon), outputs=sc.arg("reference"), name="bicycle_spjac_reference")
-  def reference_fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  colored_fn = sc.Function.build(colored_fn_body, (_inputs_tree(horizon),), outputs=Annotated[sc.AnyTensor, "colored"], name="bicycle_spjac_colored")
+
+  def reference_fn_body(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
     return rebound(sc.values(reference), inputs)
 
-  @sc.function(
-    _inputs_tree(horizon),
-    outputs=sc.group(sc.arg("colored", sc.values(colored).shape), sc.arg("reference", sc.values(reference).shape)),
+  reference_fn = sc.Function.build(
+    reference_fn_body, (_inputs_tree(horizon),), outputs=Annotated[sc.AnyTensor, "reference"], name="bicycle_spjac_reference"
+  )
+
+  def compare_body(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr]:
+    return rebound(sc.values(colored), inputs), rebound(sc.values(reference), inputs)
+
+  compare = sc.Function.build(
+    compare_body,
+    (_inputs_tree(horizon),),
+    outputs=sc.Tup.of(
+      Annotated[sc.Expr[np.ndarray], sc.values(colored).shape, "colored"], Annotated[sc.Expr[np.ndarray], sc.values(reference).shape, "reference"]
+    ),
     name="bicycle_spjac_compare",
   )
-  def compare(inputs: tuple[sc.Expr, sc.Expr]) -> tuple[sc.Expr, sc.Expr]:
-    return rebound(sc.values(colored), inputs), rebound(sc.values(reference), inputs)
 
   zv, pv = _sample(horizon, 2)
   assert colored.type.pattern is reference.type.pattern

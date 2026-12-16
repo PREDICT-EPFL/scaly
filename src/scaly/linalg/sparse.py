@@ -5,21 +5,20 @@ from __future__ import annotations
 import weakref
 from dataclasses import dataclass
 from functools import cache
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 
+from ..function.annotated import AnyTensor, DenseTensor, Tup, tup, CSR
 from ..function.api import custom_derivative, function
 from ..function.model import Function
 from ..function.sugar import broadcast, scan
-from ..function.tree import arg, group
 from ..ir.expr import Expr, gather, not_equal, pack, scatter, values, where
 from ..ir.types import CanonicalPattern, TensorType, dtypes
 from . import symbolic
-from .dense import _eps, _like, _name, _status
+from .dense import Index, Status, _eps, _like, _name, _status
 from .symbolic import LDLSymbolic, Ordering
 
-_INDEX = TensorType((), dtypes.int64)
 _STATUS = TensorType((), dtypes.int32)
 
 # The tables the loops read, as two groups: those of the matrix and those of its factor. The first
@@ -102,8 +101,8 @@ def _factor_patterns(analysis: LDLSymbolic) -> tuple[CanonicalPattern, Canonical
   return LT, L, to_L.astype(np.int64)
 
 
-def _group(names: tuple[str, ...]) -> Any:
-  return group(*(arg(name, dtype=...) for name in names))
+type LowerTables = Tup[DenseTensor, DenseTensor, DenseTensor, DenseTensor, DenseTensor, DenseTensor]
+type MatrixTables = Tup[DenseTensor, DenseTensor, DenseTensor, DenseTensor]
 
 
 def _whole(tables: tuple[Expr, ...]) -> tuple[Any, ...]:
@@ -128,31 +127,15 @@ def _ragged(body: Function, carry: Any, start: Expr, stop: Expr, length: int, *x
 # tests/linalg/test_sparse.py checks it in the generated C instead.
 
 
-@function(
-  arg("w", dtype=...),
-  arg("t", _INDEX),
-  arg("A", dtype=...),
-  arg("a_rows", dtype=...),
-  arg("a_source", dtype=...),
-  arg("start", _INDEX),
-  name="sparse_factor_load",
-)
-def _load(w: Expr, t: Expr, A: Expr, a_rows: Expr, a_source: Expr, start: Expr) -> Expr:
+@function("sparse_factor_load")
+def _load(w: DenseTensor, t: Index, A: DenseTensor, a_rows: DenseTensor, a_source: DenseTensor, start: Index) -> DenseTensor:
   """``w[a_rows[p]] = A[a_source[p]]`` for entry ``p = start + t`` of the permuted lower triangle."""
   p = start + t
   return scatter(w, gather(a_rows, p), gather(A, gather(a_source, p)), combine="set")
 
 
-@function(
-  arg("w", dtype=...),
-  arg("t", _INDEX),
-  arg("LTx", dtype=...),
-  arg("lt_cols", dtype=...),
-  arg("scale", dtype=...),
-  arg("start", _INDEX),
-  name="sparse_factor_axpy",
-)
-def _axpy(w: Expr, t: Expr, LTx: Expr, lt_cols: Expr, scale: Expr, start: Expr) -> Expr:
+@function("sparse_factor_axpy")
+def _axpy(w: DenseTensor, t: Index, LTx: DenseTensor, lt_cols: DenseTensor, scale: DenseTensor, start: Index) -> DenseTensor:
   """``w[lt_cols[p]] -= LTx[p] * scale`` for entry ``p = start + t`` of a column of ``L``."""
   p = start + t
   i = gather(lt_cols, p)
@@ -163,16 +146,8 @@ def _axpy(w: Expr, t: Expr, LTx: Expr, lt_cols: Expr, scale: Expr, start: Expr) 
 def _update(kind: str) -> Function:
   """The contribution of the ``t``-th column ``k`` with an entry in row ``j`` of ``L``, subtracted from the work column from row ``j`` down."""
 
-  @function(
-    arg("w", dtype=...),
-    arg("t", _INDEX),
-    arg("LTx", dtype=...),
-    arg("d", dtype=...),
-    _group(_L_TABLES),
-    arg("start", _INDEX),
-    name=f"sparse_{kind}_update",
-  )
-  def update(w: Expr, t: Expr, LTx: Expr, d: Expr, l_tables: tuple[Expr, ...], start: Expr) -> Expr:
+  @function(f"sparse_{kind}_update")
+  def update(w: DenseTensor, t: Index, LTx: DenseTensor, d: DenseTensor, l_tables: LowerTables, start: Index) -> DenseTensor:
     _, lt_stop, lt_cols, _, r_cols, r_pos = l_tables
     q = start + t
     k, pos = gather(r_cols, q), gather(r_pos, q)
@@ -183,43 +158,27 @@ def _update(kind: str) -> Function:
   return update
 
 
-@function(
-  arg("LTx", dtype=...),
-  arg("w", dtype=...),
-  arg("t", _INDEX),
-  arg("lt_cols", dtype=...),
-  arg("scale", dtype=...),
-  arg("start", _INDEX),
-  name="sparse_factor_store",
-)
-def _store(LTx: Expr, w: Expr, t: Expr, lt_cols: Expr, pivot: Expr, start: Expr) -> tuple[Expr, Expr]:
+@function("sparse_factor_store")
+def _store(
+  LTx: DenseTensor, w: DenseTensor, t: Index, lt_cols: DenseTensor, pivot: Annotated[DenseTensor, "scale"], start: Index
+) -> Tup[DenseTensor, DenseTensor]:
   """``LTx[p] = w[i] / pivot`` and ``w[i] = 0`` for entry ``p = start + t`` of the column, at row ``i = lt_cols[p]``.
 
   A division rather than a product with ``1 / pivot``, whose reciprocal overflows for a subnormal pivot.
   """
   p = start + t
   i = gather(lt_cols, p)
-  return scatter(LTx, p, gather(w, i) / pivot, combine="set"), scatter(w, i, _like(w, 0.0), combine="set")
+  return tup(scatter(LTx, p, gather(w, i) / pivot, combine="set"), scatter(w, i, _like(w, 0.0), combine="set"))
 
 
 @cache
 def _column(kind: str) -> Function:
   """Column ``j``: the pivot ``d[j]``, or the diagonal of ``L`` for Cholesky, the entries of ``L`` below it, and the status."""
 
-  @function(
-    arg("LTx", dtype=...),
-    arg("d", dtype=...),
-    arg("w", dtype=...),
-    arg("status", _STATUS),
-    arg("j", _INDEX),
-    arg("A", dtype=...),
-    _group(_A_TABLES),
-    _group(_L_TABLES),
-    name=f"sparse_{kind}_column",
-  )
+  @function(f"sparse_{kind}_column")
   def column(
-    LTx: Expr, d: Expr, w: Expr, status: Expr, j: Expr, A: Expr, a_tables: tuple[Expr, ...], l_tables: tuple[Expr, ...]
-  ) -> tuple[Expr, Expr, Expr, Expr]:
+    LTx: DenseTensor, d: DenseTensor, w: DenseTensor, status: Status, j: Index, A: DenseTensor, a_tables: MatrixTables, l_tables: LowerTables
+  ) -> Tup[DenseTensor, DenseTensor, DenseTensor, Status]:
     a_ptr, a_rows, a_source, diagonal_source = a_tables
     lt_start, lt_stop, lt_cols, r_ptr, _, _ = l_tables
     n = w.shape[0]
@@ -233,7 +192,7 @@ def _column(kind: str) -> Function:
       usable, value = pivot > _eps(A) * diagonal.abs(), pivot.sqrt()
     LTx, w = _ragged(_store, (LTx, w), gather(lt_start, j), gather(lt_stop, j), n, broadcast(lt_cols), broadcast(value))
     status = where(usable | not_equal(status, 0), status, _status(j + 1))
-    return LTx, scatter(d, j, value, combine="set"), w, status
+    return tup(LTx, scatter(d, j, value, combine="set"), w, status)
 
   return column
 
@@ -268,48 +227,19 @@ def _factor_parts(kind: str, A: Expr, tables: _Tables) -> tuple[Expr, Expr, Expr
 # axpy. Y holds one right-hand side per column.
 
 
-@function(
-  arg("Y", dtype=...),
-  arg("t", _INDEX),
-  arg("Tx", dtype=...),
-  arg("cols", dtype=...),
-  arg("y", dtype=...),
-  arg("start", _INDEX),
-  name="sparse_solve_axpy",
-)
-def _solve_axpy(Y: Expr, t: Expr, Tx: Expr, cols: Expr, y: Expr, start: Expr) -> Expr:
+@function("sparse_solve_axpy")
+def _solve_axpy(Y: DenseTensor, t: Index, Tx: DenseTensor, cols: DenseTensor, y: DenseTensor, start: Index) -> DenseTensor:
   """``Y[cols[q]] -= Tx[q] * y`` for value ``q = start + t`` of a row of ``T``."""
   q = start + t
   j = gather(cols, q)
   return scatter(Y, j, gather(Y, j, axis=0) - gather(Tx, q) * y, axis=0, combine="set")
 
 
-@function(
-  arg("s", dtype=...),
-  arg("t", _INDEX),
-  arg("Tx", dtype=...),
-  arg("cols", dtype=...),
-  arg("Y", dtype=...),
-  arg("start", _INDEX),
-  name="sparse_solve_dot",
-)
-def _solve_dot(s: Expr, t: Expr, Tx: Expr, cols: Expr, Y: Expr, start: Expr) -> Expr:
+@function("sparse_solve_dot")
+def _solve_dot(s: DenseTensor, t: Index, Tx: DenseTensor, cols: DenseTensor, Y: DenseTensor, start: Index) -> DenseTensor:
   """``s - Tx[q] * Y[cols[q]]`` for value ``q = start + t`` of a row of ``T``."""
   q = start + t
   return s - gather(Tx, q) * gather(Y, gather(cols, q), axis=0)
-
-
-def _sweep_args() -> tuple[Any, ...]:
-  """The inputs of one row of a substitution: the right-hand sides, the row, ``T``'s values, its diagonal and its row tables."""
-  return (
-    arg("Y", dtype=...),
-    arg("i", _INDEX),
-    arg("Tx", dtype=...),
-    arg("d", dtype=...),
-    arg("start", dtype=...),
-    arg("stop", dtype=...),
-    arg("cols", dtype=...),
-  )
 
 
 @cache
@@ -320,8 +250,8 @@ def _row_dot(kind: str) -> Function:
   addition of a zero is not folded, since it would turn ``-0.0`` into ``0.0``.
   """
 
-  @function(*_sweep_args(), name=f"sparse_{kind}_row_dot")
-  def row_dot(Y: Expr, i: Expr, Tx: Expr, d: Expr, start: Expr, stop: Expr, cols: Expr) -> Expr:
+  @function(f"sparse_{kind}_row_dot")
+  def row_dot(Y: DenseTensor, i: Index, Tx: DenseTensor, d: DenseTensor, start: DenseTensor, stop: DenseTensor, cols: DenseTensor) -> DenseTensor:
     y = _ragged(_solve_dot, gather(Y, i, axis=0), gather(start, i), gather(stop, i), Y.shape[0], broadcast(Tx), broadcast(cols), broadcast(Y))
     return scatter(Y, i, y / gather(d, i) if kind == "cholesky" else y, axis=0, combine="set")
 
@@ -332,8 +262,8 @@ def _row_dot(kind: str) -> Function:
 def _row_axpy(kind: str) -> Function:
   """Row ``i`` of a substitution with ``T^T``: with Cholesky's diagonal ``Y[i] /= d[i]`` first; then each column ``j`` of the row's strict triangle loses ``T[i, j] Y[i]``."""
 
-  @function(*_sweep_args(), name=f"sparse_{kind}_row_axpy")
-  def row_axpy(Y: Expr, i: Expr, Tx: Expr, d: Expr, start: Expr, stop: Expr, cols: Expr) -> Expr:
+  @function(f"sparse_{kind}_row_axpy")
+  def row_axpy(Y: DenseTensor, i: Index, Tx: DenseTensor, d: DenseTensor, start: DenseTensor, stop: DenseTensor, cols: DenseTensor) -> DenseTensor:
     y = gather(Y, i, axis=0)
     if kind == "cholesky":
       y = y / gather(d, i)
@@ -408,10 +338,6 @@ def _pattern(A: Expr) -> CanonicalPattern:
   return _type_pattern(A.type)
 
 
-def _matrix(name: str) -> Any:
-  return arg(name, dtype=..., pattern=..., layout="csr")
-
-
 @cache
 def _factorization(kind: str, ordering: Ordering, matrix: TensorType, transpose: bool = False) -> Function:
   """The factorization of one matrix type, whose factor outputs are declared nondifferentiable.
@@ -426,14 +352,13 @@ def _factorization(kind: str, ordering: Ordering, matrix: TensorType, transpose:
   LT_pattern, L_pattern, to_L = _factor_patterns(analysis)
   name = "LT" if transpose else "L"
   outputs = (
-    arg(name, TensorType((n, n), dtype, diff=False, pattern=LT_pattern if transpose else L_pattern), layout="csr"),
-    *((arg("d", TensorType((n,), dtype, diff=False)),) if kind == "ldl" else ()),
-    arg("status", _STATUS),
+    Annotated[AnyTensor, TensorType((n, n), dtype, diff=False, pattern=LT_pattern if transpose else L_pattern), name, CSR],
+    *((Annotated[DenseTensor, TensorType((n,), dtype, diff=False), "d"],) if kind == "ldl" else ()),
+    Annotated[DenseTensor, _STATUS, "status"],
   )
   token = f"{'f32_' if dtype == dtypes.float32 else ''}p{_type_pattern(matrix).digest[:8]}"
   index = lambda a: Expr.const(a, dtype=dtypes.int64)  # noqa: E731
 
-  @function(arg("A", matrix, layout="csr"), outputs=group(*outputs), name=f"sparse_{kind}_{ordering}_{'transposed_' if transpose else ''}{token}")
   def factor(A: Expr) -> tuple[Expr, ...]:
     LTx, d, status = _factor_parts(kind, values(A), tables)
     if kind == "cholesky":
@@ -441,7 +366,9 @@ def _factorization(kind: str, ordering: Ordering, matrix: TensorType, transpose:
     out = pack(LTx, LT_pattern) if transpose else pack(gather(LTx, index(to_L)), L_pattern)
     return (out, status) if kind == "cholesky" else (out, d, status)
 
-  return factor
+  return Function.build(
+    factor, (Annotated[AnyTensor, matrix, "A", CSR],), Tup.of(*outputs), f"sparse_{kind}_{ordering}_{('transposed_' if transpose else '')}{token}"
+  )
 
 
 @cache
@@ -449,38 +376,38 @@ def _solve(kind: str, ordering: Ordering) -> Function:
   """``(X, status)`` for ``K X = B``, with the implicit rules ``dX = K^{-1} (dB - dK X)``, ``B_bar = K^{-1} X_bar``, ``K_bar = -B_bar X^T``."""
   assume = "pos" if kind == "cholesky" else "sym"
   name = f"solve_{assume}_sparse_{ordering}"
-  solve_outputs = group(arg("X", dtype=...), arg("status", _STATUS))
+  type SolveResult = Tup[Annotated[DenseTensor, "X"], Annotated[Status, "status"]]
 
   def parts(K: Expr, B: Expr) -> tuple[Expr, Expr, Expr, Expr, _Tables]:
     tables = _tables(_pattern(K), ordering)
     Lx, d, status = _factor_parts(kind, values(K), tables)
     return _substitute(kind, Lx, d, B, tables), status, Lx, d, tables
 
-  @function(_matrix("K"), arg("B", dtype=...), outputs=solve_outputs, name=name)
-  def body(K: Expr, B: Expr) -> tuple[Expr, Expr]:
+  @function(name)
+  def body(K: Annotated[AnyTensor, "K", CSR], B: DenseTensor) -> SolveResult:
     X, status, *_ = parts(K, B)
-    return X, status
+    return tup(X, status)
 
-  residuals = group(_matrix("K_"), arg("Lx", dtype=...), arg("d", dtype=...), arg("X_", dtype=...))
+  type Residuals = Tup[Annotated[AnyTensor, "K_", CSR], Annotated[DenseTensor, "Lx"], Annotated[DenseTensor, "d"], Annotated[DenseTensor, "X_"]]
 
-  @function(_matrix("K"), arg("B", dtype=...), outputs=group(solve_outputs, residuals), name=f"{name}_fwd")
-  def fwd(K: Expr, B: Expr) -> tuple[tuple[Expr, Expr], tuple[Expr, Expr, Expr, Expr]]:
+  @function(f"{name}_fwd")
+  def fwd(K: Annotated[AnyTensor, "K", CSR], B: DenseTensor) -> Tup[SolveResult, Residuals]:
     X, status, Lx, d, _ = parts(K, B)
-    return (X, status), (K, Lx, d, X)
+    return tup(tup(X, status), tup(K, Lx, d, X))
 
-  @function(residuals, group(arg("X_bar", dtype=...), arg("status_bar", _STATUS)), name=f"{name}_bwd")
-  def bwd(saved: tuple[Expr, Expr, Expr, Expr], weights: tuple[Expr, Expr]) -> tuple[Expr, Expr]:
+  @function(f"{name}_bwd")
+  def bwd(saved: Residuals, weights: Tup[Annotated[DenseTensor, "X_bar"], Annotated[Status, "status_bar"]]) -> Tup[AnyTensor, DenseTensor]:
     (K, Lx, d, X), X_bar = saved, weights[0]
     tables = _tables(_pattern(K), ordering)
     B_bar = _substitute(kind, Lx, d, X_bar, tables)
-    return pack(_sampled_cotangent(B_bar, X, _pattern(K).nnz, _pattern(K), tables), _pattern(K)), B_bar
+    return tup(pack(_sampled_cotangent(B_bar, X, _pattern(K).nnz, _pattern(K), tables), _pattern(K)), B_bar)
 
-  @function(residuals, group(_matrix("dK"), arg("dB", dtype=...)), outputs=solve_outputs, name=f"{name}_tangent")
-  def tangent(saved: tuple[Expr, Expr, Expr, Expr], directions: tuple[Expr, Expr]) -> tuple[Expr, Expr]:
+  @function(f"{name}_tangent")
+  def tangent(saved: Residuals, directions: Tup[Annotated[AnyTensor, "dK", CSR], Annotated[DenseTensor, "dB"]]) -> SolveResult:
     """``dX = K^{-1} (dB - dK X)``, solved with the factorization and the solution of the call."""
     (K, Lx, d, X), (dK, dB) = saved, directions
     tables = _tables(_pattern(K), ordering)
-    return _substitute(kind, Lx, d, dB - _symmetric_product(values(dK), X, _pattern(K), tables), tables), _status(0)
+    return tup(_substitute(kind, Lx, d, dB - _symmetric_product(values(dK), X, _pattern(K), tables), tables), _status(0))
 
   return custom_derivative(body, fwd=fwd, tangent=tangent, bwd=bwd)
 
@@ -512,8 +439,8 @@ def _triangular_substitution(lower: bool, trans: bool, unit: bool) -> Function:
   """``X`` with ``T X = B``, or ``T^T X = B``, for a sparse triangular ``T`` and ``B`` shaped ``(n, k)``."""
   forward = lower != trans
 
-  @function(_matrix("T"), arg("B", dtype=...), outputs=arg("X", dtype=...), name=f"sparse_{_name(lower, trans, unit)}")
-  def substitution(T: Expr, B: Expr) -> Expr:
+  @function(f"sparse_{_name(lower, trans, unit)}")
+  def substitution(T: Annotated[AnyTensor, "T", CSR], B: DenseTensor) -> Annotated[DenseTensor, "X"]:
     tables = _triangle(_pattern(T), lower)
     index = lambda name: Expr.const(tables[name], dtype=dtypes.int64)  # noqa: E731
     n, entries = T.shape[0], values(T)
@@ -533,15 +460,15 @@ def _triangular(lower: bool, trans: bool, unit: bool) -> Function:
   """The substitution with reverse rules: ``B_bar`` a solve with the transposed matrix, ``T_bar`` the outer product sampled on the entries read."""
   name = _name(lower, trans, unit)
 
-  @function(
-    _matrix("T"), arg("B", dtype=...), outputs=group(arg("X", dtype=...), group(_matrix("T_"), arg("X_", dtype=...))), name=f"sparse_{name}_fwd"
-  )
-  def fwd(T: Expr, B: Expr) -> tuple[Expr, tuple[Expr, Expr]]:
+  @function(f"sparse_{name}_fwd")
+  def fwd(
+    T: Annotated[AnyTensor, "T", CSR], B: DenseTensor
+  ) -> Tup[Annotated[DenseTensor, "X"], Tup[Annotated[AnyTensor, "T_", CSR], Annotated[DenseTensor, "X_"]]]:
     X = _triangular_substitution(lower, trans, unit)(T, B)
-    return X, (T, X)
+    return tup(X, tup(T, X))
 
-  @function(group(_matrix("T"), arg("X", dtype=...)), arg("X_bar", dtype=...), name=f"sparse_{name}_bwd")
-  def bwd(residuals: tuple[Expr, Expr], X_bar: Expr) -> tuple[Expr, Expr]:
+  @function(f"sparse_{name}_bwd")
+  def bwd(residuals: Tup[Annotated[AnyTensor, "T", CSR], Annotated[DenseTensor, "X"]], X_bar: DenseTensor) -> Tup[AnyTensor, DenseTensor]:
     T, X = residuals
     pattern = _pattern(T)
     B_bar = _triangular_substitution(lower, not trans, unit)(T, X_bar)
@@ -552,7 +479,7 @@ def _triangular(lower: bool, trans: bool, unit: bool) -> Function:
     first, second = (X, B_bar) if trans else (B_bar, X)
     entries = -(gather(first, index(rows[read]), axis=0) * gather(second, index(cols[read]), axis=0)).sum(1)
     zero = Expr.const(np.zeros(pattern.nnz, dtype=X.type.dtype.numpy()), dtype=X.type.dtype)
-    return pack(scatter(zero, index(read), entries, combine="set"), pattern), B_bar
+    return tup(pack(scatter(zero, index(read), entries, combine="set"), pattern), B_bar)
 
   return custom_derivative(_triangular_substitution(lower, trans, unit), fwd=fwd, bwd=bwd)
 

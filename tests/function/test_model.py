@@ -1,24 +1,27 @@
 from __future__ import annotations
 
+from typing import Annotated
+
 import numpy as np
 import pytest
 
-from scaly.function.model import as_concrete
-from scaly.function.concrete import ConcreteFunction
-from scaly.solvers.model import SolverDescriptor
 import scaly as sc
+from scaly.function.concrete import ConcreteFunction
+from scaly.function.model import as_concrete
+from scaly.function.spec import _Leaf, _Tuple
 from scaly.ir.expr import topo
+from scaly.solvers.model import SolverDescriptor
 
 
 def test_function_call_normalizes_raw_constant_args() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-  def inner(x):
+  @sc.function
+  def inner(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return x + 1.0
 
   inner_const = inner(sc.const([1.0, 2.0]))
 
-  @sc.function(outputs=sc.arg("out", 2))
-  def outer() -> sc.Expr:
+  @sc.function
+  def outer() -> Annotated[sc.Vector2d, "out"]:
     return inner_const
 
   np.testing.assert_allclose(outer(), np.array([2.0, 3.0]))
@@ -26,8 +29,8 @@ def test_function_call_normalizes_raw_constant_args() -> None:
 
 
 def test_parameter_lists_and_inferred_output_nesting() -> None:
-  @sc.function(sc.arg("x", 2), sc.group(sc.arg("p", ())))
-  def nested(x: sc.Expr, p: tuple[sc.Expr]) -> tuple[sc.Expr, tuple[sc.Expr]]:
+  @sc.function
+  def nested(x: sc.Vector2d, p: sc.Tup[Annotated[sc.Scalar64, "p"]]):
     return x * p[0], (x.sum(),)
 
   result = nested(np.array([2.0, 3.0]), (np.array(4.0),))
@@ -40,39 +43,45 @@ def test_parameter_lists_and_inferred_output_nesting() -> None:
 def test_declaration_rejects_wrong_body_arity() -> None:
   import pytest
 
-  with pytest.raises(TypeError, match="one tree per positional parameter"):
-    sc.function(sc.arg("x", 2), sc.arg("y", 2))(lambda x: x)  # ty: ignore[no-matching-overload]
-  with pytest.raises(TypeError, match="one tree per positional parameter"):
-    sc.function(sc.arg("x", 2))(lambda *, x: x)  # ty: ignore[no-matching-overload]
+  with pytest.raises(TypeError, match="one annotation per positional parameter"):
+    sc.Function.build(
+      lambda x: x,
+      (
+        Annotated[sc.Vector2d, "x"],
+        Annotated[sc.Vector2d, "y"],
+      ),
+    )
+  with pytest.raises(TypeError, match="one annotation per positional parameter"):
+    sc.Function.build(lambda *, x: x, (Annotated[sc.Vector2d, "x"],))
 
 
-def test_build_takes_trees_and_records_descriptor_and_role() -> None:
+def test_build_validates_signature_and_records_descriptor_and_role() -> None:
   x = sc.sym("x", 2)
-  input_tree, output_tree = sc.group(sc.arg("x", 2)), sc.arg("y", 2)
+  input_spec, output_spec = _Tuple((_Leaf("x", sc.TensorType((2,))),)), _Leaf("y", sc.TensorType((2,)))
   descriptor = SolverDescriptor("built", "sqp", 2, 0, 0, (), (), (), 1)
-  fn = ConcreteFunction.build("built", input_tree, [x], output_tree, [x.cos()], descriptor=descriptor, role="forward")
+  fn = ConcreteFunction.build("built", input_spec, [x], output_spec, [x.cos()], descriptor=descriptor, role="forward")
   assert (fn.descriptor, fn.role, fn.input_names, fn.output_names) == (descriptor, "forward", ("x",), ("y",))
   assert fn._replace(name="renamed").descriptor is descriptor
   np.testing.assert_allclose(fn._replace(descriptor=None)(np.array([0.1, 0.2])), np.cos([0.1, 0.2]))
-  with pytest.raises(ValueError, match="output tree"):
-    ConcreteFunction.build("bad", input_tree, [x], sc.arg("y", 3), [x])
+  with pytest.raises(ValueError, match="output spec"):
+    ConcreteFunction.build("bad", input_spec, [x], _Leaf("y", sc.TensorType((3,))), [x])
   with pytest.raises(ValueError, match="non-input"):
-    ConcreteFunction.build("bad", sc.arg("c", ()), [sc.const(2.0)], sc.arg("y", ()), [sc.const(2.0)])
+    ConcreteFunction.build("bad", _Leaf("c", sc.TensorType(())), [sc.const(2.0)], _Leaf("y", sc.TensorType(())), [sc.const(2.0)])
   with pytest.raises(TypeError, match="build"):
-    ConcreteFunction("bad", input_tree, [x], output_tree, [x], (None,), (None,), fn.device)  # ty: ignore[invalid-argument-type]
+    ConcreteFunction("bad", input_spec, [x], output_spec, [x], (None,), (None,), fn.device)  # ty: ignore[invalid-argument-type]
   with pytest.raises(AttributeError):
-    output_tree.names = ("renamed",)
+    output_spec.names = ("renamed",)
   with pytest.raises(AttributeError):
-    del output_tree.names
+    del output_spec.names
 
 
 def test_call_helpers_record_their_role() -> None:
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("y"))
-  def inner(x):
+  @sc.function
+  def inner(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
     return (x * x).sum()
 
-  @sc.function(sc.arg("z", (3, 2)), outputs=sc.arg("out"))
-  def outer(z):
+  @sc.function
+  def outer(z: Annotated[sc.MatrixXd, (3, 2)]) -> Annotated[sc.AnyTensor, "out"]:
     return sc.vmap(inner, 3)(z).sum()
 
   def roles(derived) -> set[str | None]:

@@ -9,8 +9,8 @@ import scaly as sc
 from scaly.codegen import render_c_module
 from scaly.viz import visualize
 
-@sc.function(sc.arg("x", 3), outputs=sc.arg("energy"))
-def energy(x: sc.Expr) -> sc.Expr:
+@sc.function
+def energy(x: sc.Vector3d) -> sc.DenseTensor:
     return sc.sumsqr(x)
 
 visualize(energy, label="Energy model")

@@ -1,12 +1,14 @@
 """Solve a small linear MPC with fixed sparse dynamics and a changing target."""
 
+from typing import Annotated
+
 import numpy as np
 
 import scaly as sc
 
 
-@sc.problem(vars=sc.arg("w", 7), params=sc.arg("target", ()))
-def tracking_mpc(w: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def tracking_mpc(w: Annotated[sc.VectorXd, 7], target: sc.Scalar64) -> sc.ProblemSpec[sc.VectorXd]:
   states, controls = w[:4], w[4:]
   return sc.ProblemSpec(
     minimize=sc.sumsqr(states - target) + 0.1 * sc.sumsqr(controls),

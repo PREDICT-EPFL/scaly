@@ -51,11 +51,31 @@ matrices sharing one pattern, with stored values of shape `(5, 7)`.
 
 ## Sparse inputs and outputs
 
-Passing the type to `sc.arg` declares a sparse input:
+Choose `sc.SparseTensor` when the computation requires a stored pattern or
+guarantees a sparse result. Use `sc.AnyTensor` when either storage kind works.
 
 ```python
-@sc.function(sc.arg("A", A_type), sc.arg("x", 3), outputs=sc.arg("y"))
-def apply(A: sc.Expr, x: sc.Expr) -> sc.Expr:
+@sc.function
+def sparse_sine(A: sc.SparseTensor) -> sc.SparseTensor:
+    return A.sin()
+
+np.testing.assert_allclose(sparse_sine(A_value).toarray(), np.sin(A_value.toarray()))
+```
+
+Each new pattern binds a separate instance. Passing a dense array or returning
+a dense expression violates this signature. For a fixed pattern use
+`Annotated[sc.SparseTensor, A_type]`. The numerical type in ty covers SciPy
+COO, CSR and CSC arrays. A NumPy vector of stored values also works at runtime
+when the pattern is fixed. To type-check calls that pass that vector, use
+`Annotated[sc.AnyTensor, A_type]` for the input.
+
+The following function accepts either representation of the same matrix.
+
+```python
+from typing import Annotated
+
+@sc.function
+def apply(A: Annotated[sc.AnyTensor, A_type], x: sc.Vector3d) -> Annotated[sc.DenseTensor, "y"]:
     return A @ x
 
 x_value = np.array([1.0, 2.0, 3.0])
@@ -81,8 +101,10 @@ A sparse result comes back as a SciPy sparse array. Here the output declares
 compressed sparse row (CSR) order:
 
 ```python
-@sc.function(sc.arg("A", A_type), outputs=sc.arg("B", A_type, layout="csr"))
-def scale(A: sc.Expr) -> sc.Expr:
+@sc.function
+def scale(
+    A: Annotated[sc.AnyTensor, A_type],
+) -> Annotated[sc.SparseTensor, A_type, "B", sc.CSR]:
     return 2.0 * A
 
 B_value = scale(A_value)
@@ -90,13 +112,13 @@ print(type(B_value).__name__)  # csr_array
 print(B_value.data)            # [ 8. -2. -2.  8. -2. -2.  8.]
 ```
 
-An output declared without a type comes back in CSC order. Without a type,
-`sc.arg("B", layout="csr")` declares a dense output and raises
-`ValueError: dense layout must be 'row-major' or 'column-major'`, so a result
-whose pattern you do not declare, such as a product, always comes back as CSC. A
-batched result comes back as an N-dimensional `coo_array`. Each
-call returns a new array of values, but the index arrays are shared between calls
-and read-only.
+Set the external layout with `sc.CSR`, `sc.CSC` or `sc.Layout(triplets)`.
+When Scaly infers a sparse output pattern, it defaults to compressed sparse
+column (CSC) order. A batched result comes back as an N-dimensional
+`coo_array`. Each call returns a new array of values and shares read-only
+index arrays. The numerical type of `sc.AnyTensor` includes dense and sparse
+arrays. An `isinstance` check narrows the type before accessing format-specific
+attributes.
 
 ## Layouts
 
@@ -104,11 +126,11 @@ The layout of a sparse input or output is the order of its stored values in a
 buffer. It applies to a vector of values passed from Python, to the buffers of
 the generated C and to the tables its header publishes. There are three:
 
-| `layout=` | Value order |
+| Annotation metadata | Value order |
 | --- | --- |
-| `"csc"`, the default | Column by column, as in a SciPy `csc_array` |
-| `"csr"` | Row by row, as in a SciPy `csr_array` |
-| a `SparsityPattern` | The order of its coordinates, for a solver that reads triplets in its own order |
+| `sc.CSC`, the default | Column by column, as in a SciPy `csc_array` |
+| `sc.CSR` | Row by row, as in a SciPy `csr_array` |
+| `sc.Layout(pattern)` | The order of its coordinates, for a solver that reads triplets in its own order |
 
 The layout belongs to the input or output, not to the pattern, so two inputs with
 one pattern can use different layouts. A coordinate layout lists the pattern's
@@ -117,11 +139,14 @@ coordinates in the caller's order:
 ```python
 triplets = sc.SparsityPattern((3, 3), rows=(2, 1, 0, 1, 2, 0, 1), cols=(2, 1, 0, 2, 1, 1, 0))
 
-@sc.function(sc.arg("A", A_type, layout=triplets), outputs=sc.arg("B", A_type, layout=triplets))
-def scale_triplets(A: sc.Expr) -> sc.Expr:
+@sc.function
+def scale_triplets(
+    A: Annotated[sc.AnyTensor, A_type, "A", sc.Layout(triplets)],
+) -> Annotated[sc.SparseTensor, A_type, "B", sc.Layout(triplets)]:
     return 2.0 * A
 
 B_value = scale_triplets(np.arange(1.0, 8.0))
+assert isinstance(B_value, sparse.coo_array)
 print(B_value.data)    # [ 2.  4.  6.  8. 10. 12. 14.]
 print(B_value.coords)  # (array([2, 1, 0, 1, 2, 0, 1]), array([2, 1, 0, 2, 1, 1, 0]))
 ```
@@ -132,13 +157,17 @@ always in row-major order. Scaly reorders them at the function boundary.
 
 ## Leaving the pattern open
 
-`pattern=...` leaves an input's pattern to the call, as a
-[shape hole](functions.md#leaving-shapes-out) leaves its shape. The function is
-traced and compiled once for each distinct pattern:
+`sc.AnyTensor` takes the shape, dtype, and stored pattern from the call.
+A shape alone fixes the dimensions and leaves the dtype and pattern open.
+A `TensorType` supplied with `sc.AnyTensor` fixes all three, including dense
+storage when the pattern is absent. Each distinct binding gets its own instance.
 
 ```python
-@sc.function(sc.arg("A", (3, 3), pattern=...), sc.arg("x", 3), outputs=sc.arg("y"))
-def apply_any(A: sc.Expr, x: sc.Expr) -> sc.Expr:
+@sc.function
+def apply_any(
+    A: Annotated[sc.AnyTensor, (3, 3)],
+    x: sc.Vector3d,
+) -> Annotated[sc.DenseTensor, "y"]:
     return A @ x
 
 print(apply_any(A_value, x_value))                      # [ 2.  4. 10.]
@@ -147,8 +176,8 @@ print(apply_any(sparse.csr_array(np.eye(3)), x_value))  # [1. 2. 3.]
 
 A SciPy array binds its own pattern. A dense array binds an instance without a
 stored pattern. A vector of stored values carries no coordinates, so it cannot
-bind a pattern hole. `sc.arg("A", pattern=...)` leaves the shape open as well.
-An open pattern takes the layout `"csc"` or `"csr"`, since a coordinate layout
+bind an open pattern. Use `sc.AnyTensor` by itself to leave the shape open too.
+An open pattern takes the layout `sc.CSC` or `sc.CSR`, since a coordinate layout
 names its coordinates. Before export, bind the pattern with a type:
 `apply_any.instantiate((A_type, (3,)))`.
 
@@ -234,8 +263,8 @@ entries of the result. Its condition comes from a dense expression, since a
 comparison refuses a sparse operand:
 
 ```python
-@sc.function(sc.arg("A", A_type), sc.arg("s", ()), outputs=sc.arg("B"))
-def choose(A: sc.Expr, s: sc.Expr) -> sc.Expr:
+@sc.function
+def choose(A: Annotated[sc.AnyTensor, A_type], s: sc.Scalar64) -> Annotated[sc.AnyTensor, "B"]:
     return sc.where(s > 0, A, 2.0 * A)
 
 print(choose(A_value, np.array(1.0)).data)   # [ 4. -1. -1.  4. -1. -1.  4.]
@@ -251,9 +280,12 @@ A product never reads an entry outside the pattern, even where `0 * inf` would
 give NaN:
 
 ```python
-@sc.function(sc.arg("A", A_type), sc.arg("x", 3), outputs=sc.group(sc.arg("stored"), sc.arg("dense")))
-def compare(A: sc.Expr, x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return A @ x, A.to_dense() @ x
+@sc.function
+def compare(A: Annotated[sc.AnyTensor, A_type], x: sc.Vector3d) -> sc.Tup[
+    Annotated[sc.DenseTensor, "stored"],
+    Annotated[sc.DenseTensor, "dense"],
+]:
+    return sc.tup(A @ x, A.to_dense() @ x)
 
 print(compare(A_value, np.array([1.0, 2.0, np.inf])))
 # (array([  2., -inf,  inf]), array([ nan, -inf,  inf]))
@@ -296,11 +328,12 @@ matrix \(G^\top W G\), with \(W\) diagonal, is a typical case:
 G_value = sparse.csr_array([[1.0, 0.0, 2.0, 0.0], [0.0, 3.0, 0.0, 0.0], [4.0, 0.0, 0.0, 5.0]])
 G_type = sc.TensorType((3, 4), pattern=sc.const(G_value).type.pattern)
 
-@sc.function(sc.arg("G", G_type), sc.arg("w", 3), outputs=sc.arg("H"))
-def normal_matrix(G: sc.Expr, w: sc.Expr) -> sc.Expr:
+@sc.function
+def normal_matrix(G: Annotated[sc.AnyTensor, G_type], w: sc.Vector3d) -> Annotated[sc.AnyTensor, "H"]:
     return G.T @ (w.reshape((3, 1)) * G)
 
 H_value = normal_matrix(G_value, np.array([1.0, 2.0, 3.0]))
+assert isinstance(H_value, sparse.csc_array)
 print(H_value.nnz)  # 8
 print(H_value.toarray())
 # [[49.  0.  2. 60.]
@@ -320,12 +353,17 @@ pattern and layout. For \(f(A, x) = x^\top A x\),
 \(\partial f / \partial A_{ij} = x_i x_j\) at each stored \((i, j)\):
 
 ```python
-@sc.function(sc.arg("A", A_type, layout="csr"), sc.arg("x", 3), outputs=sc.arg("f"))
-def quadratic(A: sc.Expr, x: sc.Expr) -> sc.Expr:
+@sc.function
+def quadratic(
+    A: Annotated[sc.AnyTensor, A_type, "A", sc.CSR],
+    x: sc.Vector3d,
+) -> Annotated[sc.DenseTensor, "f"]:
     return x @ (A @ x)
 
 grad_A = sc.gradient(quadratic, "f", "A")
-print(grad_A(A_value, x_value).toarray())
+gradient = grad_A(A_value, x_value)
+assert isinstance(gradient, sparse.csr_array)
+print(gradient.toarray())
 # [[1. 2. 0.]
 #  [2. 4. 6.]
 #  [0. 6. 9.]]

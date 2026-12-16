@@ -16,24 +16,24 @@ from scaly.solvers.graph import solver_descriptor
 
 
 def _ocp(N=3, *, globals_=True):
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("T", ()), sc.arg("gain", ()))
-  def step(x, u, T, gain):
+  @sc.function
+  def step(x: sc.Vector2d, u: sc.Vector1d, T: sc.Scalar64, gain: sc.Scalar64):
     return x + 0.1 * T * sc.stack([x[1].sin(), gain * u[0] - x[0] ** 3])
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("ref", 2))
-  def cost(x, u, ref):
+  @sc.function
+  def cost(x: sc.Vector2d, u: sc.Vector1d, ref: sc.Vector2d):
     return sc.sumsqr(x - ref) + 0.2 * u[0] ** 4 + 0.1 * u[0] ** 2
 
-  @sc.function(sc.arg("x", 2), sc.arg("T", ()), sc.arg("ref", 2))
-  def end_cost(x, T, ref):
+  @sc.function
+  def end_cost(x: sc.Vector2d, T: sc.Scalar64, ref: sc.Vector2d):
     return sc.sumsqr(x - ref) + (T - 1.0) ** 2
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1))
-  def path(x, u):
+  @sc.function
+  def path(x: sc.Vector2d, u: sc.Vector1d):
     return sc.stack([x[0] * u[0], x[1].cos()])
 
-  @sc.function(sc.arg("x", 2), sc.arg("T", ()))
-  def terminal(x, T):
+  @sc.function
+  def terminal(x: sc.Vector2d, T: sc.Scalar64):
     return T + x[0] ** 2
 
   return sc.DiscreteOCP(

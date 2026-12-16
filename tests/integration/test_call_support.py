@@ -1,5 +1,7 @@
 """Argument support through the chain M=9 Hessian's Runge-Kutta forward helpers."""
 
+from typing import Annotated
+
 import numpy as np
 
 import scaly as sc
@@ -10,30 +12,25 @@ from scaly.ir.support import specialize_support
 
 
 def _chain_stage():
-  @sc.function(sc.arg("dist", 3), *(sc.arg(name, 1) for name in ("mass", "spring_d", "rest_len")), outputs=sc.arg("accel"), name="support_chain_link")
-  def link(dist, mass, spring_d, rest_len):
+  type State = Annotated[sc.VectorXd, 45]
+  type Acceleration = Annotated[sc.Vector3d, "accel"]
+  type Coefficient = Annotated[sc.DenseTensor, sc.TensorType((1,), diff=False)]
+  type Physics = Annotated[sc.DenseTensor, sc.TensorType((5,), diff=False)]
+
+  @sc.function("support_chain_link")
+  def link(dist: sc.Vector3d, mass: sc.Vector1d, spring_d: sc.Vector1d, rest_len: sc.Vector1d) -> Acceleration:
     return (spring_d[0] / mass[0]) * (1 - rest_len[0] / sc.norm_2(dist)) * dist
 
-  constant = sc.TensorType((1,), diff=False)
-  parameters = ("mass", "spring_d", "rest_len", "gravity")
-
-  @sc.function(
-    *(sc.arg(name, 3) for name in ("left", "pos", "right")),
-    *(sc.arg(name, 1) for name in parameters),
-    outputs=sc.arg("accel"),
-    name="support_chain_accel",
-  )
-  def accel(left, pos, right, mass, spring_d, rest_len, gravity):
+  @sc.function("support_chain_accel")
+  def accel(
+    left: sc.Vector3d, pos: sc.Vector3d, right: sc.Vector3d, mass: sc.Vector1d, spring_d: sc.Vector1d, rest_len: sc.Vector1d, gravity: sc.Vector1d
+  ) -> Acceleration:
     return link(right - pos, mass, spring_d, rest_len) - link(pos - left, mass, spring_d, rest_len) + sc.stack([0, 0, gravity[0]])
 
-  @sc.function(
-    sc.arg("x", 45),
-    sc.arg("u", 3),
-    *(sc.arg(name, constant) for name in parameters),
-    outputs=sc.arg("xdot"),
-    name="support_chain_ode_M9",
-  )
-  def ode(x, u, mass, spring_d, rest_len, gravity):
+  @sc.function("support_chain_ode_M9")
+  def ode(
+    x: State, u: sc.Vector3d, mass: Coefficient, spring_d: Coefficient, rest_len: Coefficient, gravity: Coefficient
+  ) -> Annotated[State, "xdot"]:
     positions = sc.concat([sc.const([0, 0, 0]), x[:24]])
     acceleration = sc.vmap(accel, 7)(
       sc.window(positions, 0, 3),
@@ -43,14 +40,10 @@ def _chain_stage():
     ).ravel()
     return sc.concat([x[24:], u, acceleration])
 
-  @sc.function(
-    sc.arg("x", 45),
-    sc.arg("u", 3),
-    *(sc.arg(name, constant) for name in (*parameters, "dt")),
-    outputs=sc.arg("next"),
-    name="support_chain_step_M9",
-  )
-  def step(x, u, mass, spring_d, rest_len, gravity, dt):
+  @sc.function("support_chain_step_M9")
+  def step(
+    x: State, u: sc.Vector3d, mass: Coefficient, spring_d: Coefficient, rest_len: Coefficient, gravity: Coefficient, dt: Coefficient
+  ) -> Annotated[State, "next"]:
     h = dt[0]
     k1 = ode(x, u, mass, spring_d, rest_len, gravity)
     k2 = ode(x + h / 2 * k1, u, mass, spring_d, rest_len, gravity)
@@ -58,14 +51,8 @@ def _chain_stage():
     k4 = ode(x + h * k3, u, mass, spring_d, rest_len, gravity)
     return x + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
-  @sc.function(
-    sc.arg("z", 48),
-    sc.arg("xnext", 45),
-    sc.arg("params", sc.TensorType((5,), diff=False)),
-    outputs=sc.arg("eq"),
-    name="support_chain_eq_stage_M9",
-  )
-  def stage(z, xnext, params):
+  @sc.function("support_chain_eq_stage_M9")
+  def stage(z: Annotated[sc.VectorXd, 48], xnext: State, params: Physics) -> Annotated[State, "eq"]:
     return (step(z[:45], z[45:], *(params[i : i + 1] for i in range(5))) - xnext).scalar()
 
   return stage

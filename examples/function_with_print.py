@@ -1,12 +1,13 @@
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 
 import scaly as sc
 
 
-@sc.function(sc.arg("x", 2), sc.arg("gain", ()), outputs=sc.arg("y", 2))
-def damped_with_print(x: sc.Expr, gain: sc.Expr) -> sc.Expr:
+@sc.function
+def damped_with_print(x: sc.Vector2d, gain: sc.Scalar64) -> Annotated[sc.Vector2d, "y"]:
   x = sc.print("x={} gain={}", x, gain)
   return gain * x
 

@@ -118,7 +118,7 @@ def render_solver_raw(
 
 def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callable[[ConcreteFunction], ConcreteFunction]) -> _Extern:
   """Declare an external bridge with its wrapper and oracle C source."""
-  from scaly.function.tree import arg
+  from scaly.function.spec import _Leaf
   from scaly.passes.range import lower_function
   from scaly.codegen.c import _includes, _render_raw_callee, extern_declarations
   from scaly.solvers.registry import get_backend
@@ -128,15 +128,15 @@ def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callabl
   oracles = solver_callees(fun)
   inputs, outputs, entries = [], [], {}
   for index, oracle in enumerate(oracles):
-    actuals = tuple(arg(f"oracle_{index}_{i}", formal.type).symbols() for i, formal in enumerate(oracle.inputs))
+    actuals = tuple(_Leaf(f"oracle_{index}_{i}", formal.type).symbols() for i, formal in enumerate(oracle.inputs))
     entry = ConcreteFunction._from_exprs(
       f"{oracle.name}_entry",
       actuals,
       oracle._call(actuals)[: len(oracle.outputs)],
       oracle.input_names,
       oracle.output_names,
-      input_layouts=oracle.input_tree.layouts,
-      output_layouts=oracle.output_tree.layouts,
+      input_layouts=oracle.input_spec.layouts,
+      output_layouts=oracle.output_spec.layouts,
     )
     entry = prepare(entry)
     entries[oracle] = entry
@@ -213,7 +213,7 @@ def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callabl
     compile_flags=(*library.compile_flags, env("SCALY_CC_OPT") or "-O2", *recipe.cpu_flags, "-fno-math-errno"),
     link=(*library.link, *(flag[2:] for flag in recipe.link_flags)),
   )
-  return _SolverExtern(library, f"{symbol}_solve", fun.input_tree, fun.output_tree, 0, workspace)
+  return _SolverExtern(library, f"{symbol}_solve", fun.input_spec, fun.output_spec, 0, workspace)
 
 
 def prepare_solver_calls(fun: ConcreteFunction, recipe: BuildRecipe) -> tuple[ConcreteFunction, tuple[CLibrary, ...]]:

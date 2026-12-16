@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Annotated, Any, cast
 import numpy as np
 import pytest
 
@@ -15,8 +15,8 @@ from scaly.solvers.registry import SolverPluginError
 from scaly.solvers.graph import solver_descriptor
 
 
-@sc.problem(vars=sc.arg("x", 3), params=sc.arg("scale", ()))
-def quadratic(x: sc.Expr, scale: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def quadratic(x: sc.Vector3d, scale: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
   return sc.ProblemSpec(
     minimize=(x * x).sum() * scale,
     lb=sc.const(-1.0),
@@ -24,10 +24,10 @@ def quadratic(x: sc.Expr, scale: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
   )
 
 
-@sc.problem(vars=sc.group(sc.arg("u", 2), sc.arg("s", 1)), params=sc.group(sc.arg("x", 4), sc.arg("u_ref", 2)))
+@sc.problem
 def filter_problem(
-  variables: tuple[sc.Expr, sc.Expr],
-  params: tuple[sc.Expr, sc.Expr],
+  variables: sc.Tup[Annotated[sc.Vector2d, "u"], Annotated[sc.Vector1d, "s"]],
+  params: sc.Tup[Annotated[sc.Vector4d, "x"], Annotated[sc.Vector2d, "u_ref"]],
 ) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
   u, s = variables
   x, u_ref = params
@@ -44,10 +44,10 @@ def filter_problem(
   )
 
 
-@sc.problem(vars=sc.group(sc.arg("u", 2), sc.arg("s", 1)), params=sc.group(sc.arg("target", 2), sc.arg("bias", 1)))
+@sc.problem
 def two_block_quadratic(
-  variables: tuple[sc.Expr, sc.Expr],
-  params: tuple[sc.Expr, sc.Expr],
+  variables: sc.Tup[Annotated[sc.Vector2d, "u"], Annotated[sc.Vector1d, "s"]],
+  params: sc.Tup[Annotated[sc.Vector2d, "target"], Annotated[sc.Vector1d, "bias"]],
 ) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
   u, s = variables
   target, bias = params
@@ -85,26 +85,72 @@ def test_qp_problem_is_a_typed_problem() -> None:
   assert empty.n_ineq == 0
 
 
+def test_local_problem_signature_preserves_nested_blocks() -> None:
+  n = 2
+  type State = Annotated[sc.VectorXd, n]
+  type Inputs = sc.Tup[State, sc.Tup[sc.Scalar64, State]]
+
+  @sc.problem("tracking")
+  def model(z: Inputs, target: State) -> sc.ProblemSpec:
+    x, (weight, u) = z
+    return sc.ProblemSpec(minimize=sc.sumsqr(x - target) + weight * sc.sumsqr(u))
+
+  assert model.name == "tracking"
+  assert model.vars.names == ("z_0", "z_1_0", "z_1_1")
+  assert model.vars.shapes == ((n,), (), (n,))
+  assert model.params.names == ("target",)
+  assert all(t.diff for t in model.vars.types)
+  assert not model.params.types[0].diff
+
+
+@pytest.mark.parametrize(
+  ("parameters", "error"),
+  [
+    ("x", "one decision"),
+    ("x: sc.Vector2d, p", "needs an annotation"),
+    ("x: sc.Vector2d, *, p: sc.Vector2d", "positional"),
+    ("x: sc.Vector2d, p: sc.Scalar64, q: sc.Scalar64", "one decision"),
+    ("x: sc.VectorXd", "concrete shapes"),
+    ("x: sc.Tup[sc.Vector2d, Annotated[sc.DenseTensor, sc.TensorType((), diff=False)]]", "decision variable 'x_1' must be differentiable"),
+    ("x: sc.Vector2d, p: sc.AnyTensor", "holes"),
+  ],
+)
+def test_problem_requires_concrete_positional_declarations(parameters: str, error: str) -> None:
+  namespace: dict[str, Any] = {"sc": sc, "Annotated": Annotated}
+  exec(f"def model({parameters}): raise AssertionError('body should not run')", namespace)
+  with pytest.raises(TypeError, match=error):
+    sc.problem(namespace["model"])
+
+
 def test_problem_validates_body_and_declared_inputs_at_construction() -> None:
   with pytest.raises(TypeError, match="cost must be scalar"):
-    sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))(lambda x, p: sc.ProblemSpec(minimize=x))
+
+    @sc.problem
+    def nonscalar_cost(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+      return sc.ProblemSpec(minimize=x)
 
   with pytest.raises(TypeError, match="variables' structure|declared structure|expected an Expr"):
-    sc.problem(vars=sc.group(sc.arg("u", 2), sc.arg("s", 1)), params=sc.arg("p", ()))(
-      lambda variables, p: sc.ProblemSpec(minimize=variables[0].sum(), lb=cast(Any, variables[0]))
-    )
+
+    @sc.problem
+    def mismatched_bound(
+      variables: sc.Tup[Annotated[sc.Vector2d, "u"], Annotated[sc.Vector1d, "s"]], p: sc.Scalar64
+    ) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
+      return sc.ProblemSpec(minimize=variables[0].sum(), lb=cast(Any, variables[0]))
 
   undeclared = sc.sym("undeclared", ())
 
   with pytest.raises(ValueError, match="undeclared symbolic inputs"):
-    sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))(lambda x, p: sc.ProblemSpec(minimize=x.sum() + undeclared))
+
+    @sc.problem
+    def undeclared_input(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
+      return sc.ProblemSpec(minimize=x.sum() + undeclared)
 
 
 def test_problem_infers_closed_over_parameters_and_retypes_them_nondifferentiable() -> None:
   state = sc.sym("state", 2)
 
-  @sc.problem(vars=sc.arg("u", 2))
-  def inferred(u: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def inferred(u: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=((u - state) * (u - state)).sum())
 
   assert inferred.params.names == ("state",)
@@ -141,14 +187,16 @@ def test_nlp_solver_is_plain_typed_function_and_reuses_problem_oracles() -> None
   assert all(row <= col for row, col in zip(upper.rows, upper.cols, strict=True))
 
 
-@sc.function(sc.arg("stage", 2), outputs=sc.arg("row"), name="single_block_stage")
-def single_block_stage(stage: sc.Expr) -> sc.Expr:
+@sc.function("single_block_stage")
+def single_block_stage(stage: sc.Vector2d) -> Annotated[sc.AnyTensor, "row"]:
   return stage.sin()
 
 
 def test_descriptor_lagrangian_hessian_matches_dense_reference() -> None:
-  @sc.problem(vars=sc.group(sc.arg("u", 2), sc.arg("s", 1)), params=sc.arg("weight", ()), name="descriptor_hessian")
-  def nonlinear_hessian(variables: tuple[sc.Expr, sc.Expr], weight: sc.Expr) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
+  @sc.problem("descriptor_hessian")
+  def nonlinear_hessian(
+    variables: sc.Tup[Annotated[sc.Vector2d, "u"], Annotated[sc.Vector1d, "s"]], weight: sc.Scalar64
+  ) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
     u, s = variables
     objective = 0.5 * weight * u[0] ** 2 + u[0] * u[1] * s[0]
     equality = u[0] * s[0] + u[1] ** 2
@@ -173,8 +221,8 @@ def test_descriptor_lagrangian_hessian_matches_dense_reference() -> None:
 
 
 def test_single_block_problem_preserves_vmap_decision_input() -> None:
-  @sc.problem(vars=sc.arg("z", 6), params=sc.arg("p", ()), name="single_block_vmap")
-  def mapped_problem(z: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("single_block_vmap")
+  def mapped_problem(z: Annotated[sc.VectorXd, 6], p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     rows = _mapped_call(single_block_stage, 3, [(z, 0, 2)])
     return sc.ProblemSpec(minimize=(z * z).sum() + p, eq=(rows,))
 
@@ -198,9 +246,9 @@ def test_two_solvers_from_one_problem_render_one_translation_unit() -> None:
   params = (sc.const(np.zeros(4)), sc.const(np.zeros(2)))
   outputs = (left(params)[0][0], right(params)[0][0], ipopt(params)[0][0])
 
-  @sc.function(outputs=sc.group(sc.arg("left", 2), sc.arg("right", 2), sc.arg("third", 2)), name="shared_problem_host")
-  def host() -> tuple[sc.Expr, sc.Expr, sc.Expr]:
-    return outputs
+  @sc.function("shared_problem_host")
+  def host() -> sc.Tup[Annotated[sc.Vector2d, "left"], Annotated[sc.Vector2d, "right"], Annotated[sc.Vector2d, "third"]]:
+    return sc.tup(*outputs)
 
   from scaly.codegen import render_c_module
 
@@ -268,58 +316,58 @@ def test_solver_rejects_an_unknown_backend() -> None:
 def test_qp_backend_proves_quadratic_cost_and_affine_constraints() -> None:
   assert sc.solver(filter_problem, "piqp").function.name == "filter_problem_piqp"
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("center", 2))
-  def power_cost(x: sc.Expr, center: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def power_cost(x: sc.Vector2d, center: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=((x - center) ** 2).sum())
 
   assert sc.solver(power_cost, "piqp").function.name == "power_cost_piqp"
   qp = sc.qp_problem(3, 1, 2)
   assert as_concrete(sc.solver(qp, "piqp").function).input_names[-7:] == qp.params.names
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))
-  def quartic_cost(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def quartic_cost(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(x * x * x * x).sum() + p)
 
   with pytest.raises(sc.NotQuadratic, match="cost is not quadratic"):
     sc.solver(quartic_cost, "piqp")
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))
-  def cubic_equality(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def cubic_equality(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(x * x).sum() + p, eq=(x * x * x,))
 
   with pytest.raises(sc.NotQuadratic, match=r"eq\[0\] is not affine"):
     sc.solver(cubic_equality, "piqp")
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))
-  def wavy_inequality(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def wavy_inequality(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(x * x).sum() + p, ineq=(sc.bounded(x.sin(), hi=1.0, name="w"),))
 
   with pytest.raises(sc.NotQuadratic, match="ineq w is not affine"):
     sc.solver(wavy_inequality, "piqp")
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))
-  def variable_box_bound(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def variable_box_bound(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(x * x).sum() + p, lb=x)
 
   with pytest.raises(sc.NotQuadratic, match="lb for 'x' depends on the variables"):
     sc.solver(variable_box_bound, "piqp")
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))
-  def variable_box_upper_bound(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def variable_box_upper_bound(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(x * x).sum() + p, ub=x)
 
   with pytest.raises(sc.NotQuadratic, match="ub for 'x' depends on the variables"):
     sc.solver(variable_box_upper_bound, "piqp")
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))
-  def variable_group_bound(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def variable_group_bound(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(x * x).sum() + p, ineq=(sc.bounded(x, lo=x, name="moving"),))
 
   with pytest.raises(sc.NotQuadratic, match="ineq moving lower bound depends on the variables"):
     sc.solver(variable_group_bound, "piqp")
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))
-  def variable_group_upper_bound(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def variable_group_upper_bound(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(x * x).sum() + p, ineq=(sc.bounded(x, hi=x, name="moving"),))
 
   with pytest.raises(sc.NotQuadratic, match="ineq moving upper bound depends on the variables"):
@@ -327,8 +375,8 @@ def test_qp_backend_proves_quadratic_cost_and_affine_constraints() -> None:
 
   inner = sc.solver(quadratic, "sqp", name="nested_qp_gate_inner")
 
-  @sc.problem(vars=sc.arg("outer", 3), params=sc.arg("p", ()))
-  def nested_solver_cost(outer: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def nested_solver_cost(outer: sc.Vector3d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     nested = inner(outer[0])[0]
     return sc.ProblemSpec(minimize=((outer - nested) * (outer - nested)).sum() + p)
 
@@ -337,8 +385,8 @@ def test_qp_backend_proves_quadratic_cost_and_affine_constraints() -> None:
 
 
 def test_nlp_backend_accepts_a_nonlinear_problem() -> None:
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))
-  def nonlinear(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def nonlinear(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=((1.0 - x[0]) ** 2 + p * (x[1] - x[0] ** 2) ** 2), ineq=(sc.bounded(x[0].sin(), hi=0.5),))
 
   assert as_concrete(sc.solver(nonlinear, "ipopt").function).input_shapes == ((2,), (2,), (0,), (1,), ())
@@ -397,11 +445,11 @@ def test_single_block_solver_signature_is_not_nested() -> None:
 @pytest.mark.parametrize("backend", ["piqp", "sqp"])
 @pytest.mark.parametrize("side", ["vars", "params"])
 def test_solver_rejects_column_major_problem_leaves(backend, side):
-  @sc.problem(
-    vars=sc.arg("x", (2, 3), layout="column-major" if side == "vars" else "row-major"),
-    params=sc.arg("p", (2, 3), layout="column-major" if side == "params" else "row-major"),
-  )
-  def problem(x, p):
+  @sc.problem
+  def problem(
+    x: Annotated[sc.MatrixXd, (2, 3), sc.Layout("column-major" if side == "vars" else "row-major")],
+    p: Annotated[sc.MatrixXd, (2, 3), sc.Layout("column-major" if side == "params" else "row-major")],
+  ) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - p))
 
   with pytest.raises(ValueError, match="row-major.*Function wrapper"):
@@ -423,15 +471,15 @@ def test_nlp_solver_symbolic_call_preserves_variable_blocks() -> None:
 def test_problem_print_must_reach_the_spec() -> None:
   with pytest.raises(ValueError, match=r"print 'x=\{\}' in problem 'forgotten' does not reach its outputs"):
 
-    @sc.problem(vars=sc.arg("x", 2))
-    def forgotten(x: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+    @sc.problem
+    def forgotten(x: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
       sc.print("x={}", x)
       return sc.ProblemSpec(minimize=(x * x).sum())
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", ()))
-  def watched(x: sc.Expr, p: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def watched(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(sc.print("x={}", x) * x).sum() * p)
 
-  @sc.problem(vars=sc.arg("x", 2))
-  def inferred(x: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem
+  def inferred(x: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(sc.print("x={} p={}", x, sc.sym("p")) * x).sum())

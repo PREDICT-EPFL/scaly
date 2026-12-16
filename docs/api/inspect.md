@@ -5,12 +5,14 @@ the intermediate representation (IR) after each pass, and counts for each genera
 compiles the function as `render_c_source` would, but does not build a library.
 
 ```python
+from typing import Annotated
+
 import scaly as sc
 from scaly.inspect import inspect_function
 
 
-@sc.function(sc.arg("x", 16), outputs=sc.arg("y", 16))
-def scaled(x: sc.Expr) -> sc.Expr:
+@sc.function
+def scaled(x: Annotated[sc.VectorXd, 16]) -> Annotated[sc.VectorXd, 16, "y"]:
     return x.sin() * 2.0 + 1.0
 
 

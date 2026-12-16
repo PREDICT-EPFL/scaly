@@ -1,5 +1,6 @@
 """Sparse SELECT values, stored-coordinate derivatives and masked singular partials."""
 
+from typing import Annotated
 from scaly.ir.expr import _scatter_zero
 
 import numpy as np
@@ -37,12 +38,12 @@ def test_sparse_select_patterns_support_and_derivative_sparsity(branches, consta
       assert result.support == frozenset(np.flatnonzero(np.where(condition, left, possible)))
     return result
 
-  @sc.function(sc.arg("v", width), sc.arg("c", condition.shape), name=f"sparse_select_{branches}_{constant}")
-  def fn(v, c):
+  @sc.function(f"sparse_select_{branches}_{constant}")
+  def fn(v: Annotated[sc.VectorXd, width], c: Annotated[sc.DenseTensor, sc.TensorType(condition.shape), "c"]):
     return sc.values(expression(v, c)).block()
 
-  @sc.function(sc.arg("v", width), sc.arg("c", condition.shape), name=f"sparse_select_loss_{branches}_{constant}")
-  def loss(v, c):
+  @sc.function(f"sparse_select_loss_{branches}_{constant}")
+  def loss(v: Annotated[sc.VectorXd, width], c: Annotated[sc.DenseTensor, sc.TensorType(condition.shape), "c"]):
     return expression(v, c).sum().block()
 
   pattern = expression(sc.sym("select_v", width), sc.sym("select_c", condition.shape)).type.pattern
@@ -77,8 +78,8 @@ def test_sparse_select_union_broadcast_and_derivatives(batch, condition_shape):
   b = CanonicalPattern(a.shape, (0, 2, 4, 10, 51, 100, 199), (2, 3, 12, 42, 101, 2, 0))
   output = a.union(b)
   width = a.nnz + b.nnz
-  v_leaf = sc.arg("v", (*batch, width))
-  c_leaf = sc.arg("c", condition_shape)
+  v_leaf = Annotated[sc.Expr[np.ndarray], (*batch, width), "v"]
+  c_leaf = Annotated[sc.Expr[np.ndarray], condition_shape, "c"]
 
   def expression(v, c):
     result = sc.where(c > 0, sc.pack(v[..., : a.nnz], a).sin(), sc.pack(v[..., a.nnz :], b).tanh())
@@ -86,8 +87,22 @@ def test_sparse_select_union_broadcast_and_derivatives(batch, condition_shape):
     assert result.type.storage_shape == (*batch, output.nnz)
     return result.block()
 
-  fn = sc.function(v_leaf, c_leaf, name="sparse_select_union")(lambda v, c: sc.values(expression(v, c)))
-  loss = sc.function(v_leaf, c_leaf, name="sparse_select_union_loss")(lambda v, c: expression(v, c).sum())
+  fn = sc.Function.build(
+    lambda v, c: sc.values(expression(v, c)),
+    (
+      v_leaf,
+      c_leaf,
+    ),
+    name="sparse_select_union",
+  )
+  loss = sc.Function.build(
+    lambda v, c: expression(v, c).sum(),
+    (
+      v_leaf,
+      c_leaf,
+    ),
+    name="sparse_select_union_loss",
+  )
   random = np.random.default_rng(46)
   v = random.normal(size=(*batch, width))
   condition = np.asarray(random.random(size=condition_shape) > 0.4)
@@ -130,8 +145,8 @@ def test_sparse_select_union_broadcast_and_derivatives(batch, condition_shape):
 )
 def test_sparse_select_mask_reaches_singular_partial_through_movement(movement):
   pattern = CanonicalPattern((4, 5), (0, 0, 1, 2, 3, 3), (0, 4, 1, 3, 0, 2))
-  v_leaf = sc.arg("v", pattern.nnz)
-  c_leaf = sc.arg("c", ())
+  v_leaf = Annotated[sc.Expr[np.ndarray], pattern.nnz, "v"]
+  c_leaf = Annotated[sc.Scalar64, "c"]
 
   def body(v, c):
     x = sc.pack(v, pattern).sqrt()
@@ -157,7 +172,14 @@ def test_sparse_select_mask_reaches_singular_partial_through_movement(movement):
     other = sc.pack(ones, branch.type.pattern, shape=branch.shape) if branch.type.pattern is not None else ones
     return sc.where(c > 0, branch, other).sum().block()
 
-  loss = sc.function(v_leaf, c_leaf, name=f"sparse_select_mask_{movement}")(body)
+  loss = sc.Function.build(
+    body,
+    (
+      v_leaf,
+      c_leaf,
+    ),
+    name=f"sparse_select_mask_{movement}",
+  )
   grad = sc.gradient(loss, wrt="v")
   zero = np.zeros(pattern.nnz)
   np.testing.assert_array_equal(grad(zero, np.asarray(False)), zero)
@@ -171,15 +193,22 @@ def test_sparse_select_mask_reaches_singular_partial_through_movement(movement):
 def test_sparse_select_stored_bool_condition_and_hessian_without_logical_matrix_buffer():
   pattern = CanonicalPattern((1000, 1000), (0, 1, 7, 30, 103, 999), (999, 0, 40, 3, 2, 998))
   condition_pattern = CanonicalPattern(pattern.shape, (0, 30, 999), (999, 3, 998))
-  c_leaf = sc.arg("c", condition_pattern.nnz)
-  v_leaf = sc.arg("v", pattern.nnz)
+  c_leaf = Annotated[sc.Expr[np.ndarray], condition_pattern.nnz, "c"]
+  v_leaf = Annotated[sc.Expr[np.ndarray], pattern.nnz, "v"]
 
   def body(v, c):
     x = sc.pack(v, pattern)
     c = sc.pack(sc.cast(c, "bool"), condition_pattern)
     return sc.where(c, x.sqrt(), sc.pack(sc.const(np.ones(pattern.nnz)), pattern)).sum().block()
 
-  loss = sc.function(v_leaf, c_leaf, name="sparse_select_stored_bool")(body)
+  loss = sc.Function.build(
+    body,
+    (
+      v_leaf,
+      c_leaf,
+    ),
+    name="sparse_select_stored_bool",
+  )
   grad, hess = sc.gradient(loss, wrt="v"), sc.sparse_hessian(loss, wrt="v")
   v = np.array([0.25, 0, 0, 0, 0, 1.0])
   condition = np.array([True, False, True])
@@ -202,11 +231,19 @@ def test_sparse_select_stored_bool_condition_and_hessian_without_logical_matrix_
 
 def test_sparse_select_leaf_derivatives_keep_stored_layout():
   pattern = CanonicalPattern((1000, 1000), (0, 0, 4, 99, 999), (9, 997, 3, 71, 998))
-  leaf = sc.arg("a", sc.TensorType(pattern.shape, pattern=pattern), layout="csr")
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "a", sc.CSR]
 
-  @sc.function(leaf, sc.arg("c", ()), name="sparse_select_leaf_csr")
-  def loss(a, c):
+  def loss_body(a, c):
     return sc.where(c > 0, a.sin(), a * a).sum().block()
+
+  loss = sc.Function.build(
+    loss_body,
+    (
+      leaf,
+      Annotated[sc.Scalar64, "c"],
+    ),
+    name="sparse_select_leaf_csr",
+  )
 
   values = np.linspace(0.1, 0.9, pattern.nnz)
   a = sparse.coo_array((values, (pattern.rows, pattern.cols)), shape=pattern.shape)
@@ -228,8 +265,8 @@ def test_constant_sparse_condition_narrows_support_and_derivative_rows():
   pattern = CanonicalPattern((3, 5), (0, 1, 2), (4, 0, 2))
   condition = sc.const(sparse.coo_array(([True, False], ([0, 2], [4, 2])), shape=pattern.shape))
 
-  @sc.function(sc.arg("v", pattern.nnz), name="sparse_select_constant_bool")
-  def fn(v):
+  @sc.function("sparse_select_constant_bool")
+  def fn(v: Annotated[sc.VectorXd, pattern.nnz]):
     result = sc.where(condition, sc.pack(v, pattern), sc.pack(sc.const(np.zeros(pattern.nnz)), pattern))
     assert result.support == frozenset({4})
     return sc.values(result).block()
@@ -244,8 +281,8 @@ def test_sparse_select_masks_survive_nesting_and_pattern_normalization(path):
   p = CanonicalPattern((2, 3), (0, 1), (0, 2))
   q = CanonicalPattern(p.shape, (0, 1), (1, 0))
 
-  @sc.function(sc.arg("v", p.nnz), sc.arg("c", 2), name=f"sparse_select_normalized_{path}")
-  def loss(v, c):
+  @sc.function(f"sparse_select_normalized_{path}")
+  def loss(v: Annotated[sc.VectorXd, p.nnz], c: sc.Vector2d):
     x = sc.pack(v, p).sqrt()
     other = sc.pack(sc.const(np.ones(p.nnz)), p if path == "nested" else q)
     if path == "nested":
@@ -284,9 +321,9 @@ def test_sparse_condition_with_dense_branches_matches_numpy(shape):
     assert result.type.pattern is None
     return result.block()
 
-  leaves = (sc.arg("v", (3, 4)), sc.arg("c", pattern.nnz))
-  fn = sc.function(*leaves, name=f"sparse_condition_dense_branches_{shape[0]}")(expression)
-  loss = sc.function(*leaves, name=f"sparse_condition_dense_loss_{shape[0]}")(lambda v, c: expression(v, c).sum())
+  leaves = (Annotated[sc.Expr[np.ndarray], (3, 4), "v"], Annotated[sc.Expr[np.ndarray], pattern.nnz, "c"])
+  fn = sc.Function.build(expression, (*leaves,), name=f"sparse_condition_dense_branches_{shape[0]}")
+  loss = sc.Function.build(lambda v, c: expression(v, c).sum(), (*leaves,), name=f"sparse_condition_dense_loss_{shape[0]}")
   c = np.array([True, False, True])
   condition = sparse.coo_array((c, (pattern.rows, pattern.cols)), shape=shape).toarray()
   point = np.arange(12, dtype=float).reshape((3, 4))
@@ -302,8 +339,8 @@ def test_sparse_select_masks_singular_dense_operands_and_pack_input(path):
   pattern = CanonicalPattern((4, 5), (0, 0, 1, 2, 3, 3), (0, 4, 1, 3, 0, 2))
   size = {"pack": pattern.nnz, "matvec": 5, "rmatvec": 4, "matmat": 10, "rmatmat": 8}[path]
 
-  @sc.function(sc.arg("v", size), sc.arg("c", ()), name=f"sparse_select_dense_partial_{path}")
-  def loss(v, c):
+  @sc.function(f"sparse_select_dense_partial_{path}")
+  def loss(v: Annotated[sc.VectorXd, size], c: sc.Scalar64):
     root = v.sqrt()
     matrix = sc.pack(sc.const(np.linspace(0.5, 1.5, pattern.nnz)), pattern)
     branch = {

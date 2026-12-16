@@ -1,5 +1,6 @@
 """Carried recurrences and early-exit trip counts agree with a NumPy loop after every pass."""
 
+from typing import Annotated
 import ctypes
 import re
 import subprocess
@@ -56,18 +57,20 @@ def test_carried_recurrence_and_trip_count_match_numpy(tmp_path, dialect, lanes,
   flags_type = sc.TensorType((max(1, length),), dtypes.bool_)
   index_type = sc.TensorType((), dtypes.int64)
 
-  @sc.function(sc.arg("c", ()), sc.arg("i", index_type), sc.arg("flags", flags_type))
-  def step(c, i, flags):
+  @sc.function
+  def step(c: sc.Scalar64, i: Annotated[sc.Expr[np.ndarray], index_type], flags: Annotated[sc.Expr[np.ndarray], flags_type]):
     return c / 2 + 1
 
-  @sc.function(sc.arg("c", ()), sc.arg("i", index_type), sc.arg("flags", flags_type))
-  def more(c, i, flags):
+  @sc.function
+  def more(c: sc.Scalar64, i: Annotated[sc.Expr[np.ndarray], index_type], flags: Annotated[sc.Expr[np.ndarray], flags_type]):
     return ~sc.gather(flags, i)
 
-  @sc.function(sc.arg("flags", flags_type), sc.arg("trip", index_type), outputs=sc.group(sc.arg("out"), sc.arg("count")))
-  def recurrence(flags, trip):
+  @sc.function
+  def recurrence(
+    flags: Annotated[sc.Expr[np.ndarray], flags_type], trip: Annotated[sc.Expr[np.ndarray], index_type]
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "out"], Annotated[sc.AnyTensor, "count"]]:
     out, _, count = _loop(step, more, sc.const(0.0), (sc.broadcast(flags),), length, trip if dynamic else None, True, False, "scan", ())
-    return out, count
+    return sc.tup(out, count)
 
   def observe(_name, stage):
     verify_program(stage)

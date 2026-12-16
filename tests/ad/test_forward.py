@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 import numpy as np
 import pytest
 
@@ -11,8 +13,8 @@ from scaly.ir.expr import ExprOp, topo
 
 
 def _wrap_linear(inner, name):
-  @sc.function(sc.arg("linear_u", 3), outputs=sc.arg("y"), name=name)
-  def wrapper(u):
+  @sc.function(name)
+  def wrapper(u: Annotated[sc.Vector3d, "linear_u"]) -> Annotated[sc.AnyTensor, "y"]:
     return inner(u)
 
   return wrapper.symbolic_call
@@ -22,15 +24,16 @@ def _wrap_linear(inner, name):
 def test_joint_inputs_and_outputs_against_numpy(nseed):
   from scaly.ad.forward import _pushforward
 
-  @sc.function(
-    sc.group(sc.arg("joint_s", ()), sc.arg("joint_m", (2, 3)), sc.arg("joint_v", 4)),
-    outputs=sc.group(sc.arg("a", (nseed, 2)), sc.arg("b", (nseed, 2)), sc.arg("c", (nseed, 1))),
-  )
-  def products(inputs):
+  @sc.function
+  def products(
+    inputs: sc.Tup[Annotated[sc.Scalar64, "joint_s"], Annotated[sc.MatrixXd, (2, 3), "joint_m"], Annotated[sc.Vector4d, "joint_v"]],
+  ) -> sc.Tup[Annotated[sc.MatrixXd, (nseed, 2), "a"], Annotated[sc.MatrixXd, (nseed, 2), "b"], Annotated[sc.MatrixXd, (nseed, 1), "c"]]:
     s, m, v = inputs
     outputs = ((m * s).sin() @ v[:3], sc.stack([s * v.sum(), (m.sum() * v[3]).exp()]), (s * s).reshape((1,)))
-    seeds = {x: sc.const(np.random.default_rng(i).normal(size=(nseed, *x.shape))) for i, x in enumerate(inputs)}
-    return _pushforward(outputs, seeds, nseed)
+    seeds = {x: sc.const(np.random.default_rng(i).normal(size=(nseed, *x.shape))) for i, x in enumerate((s, m, v))}
+    a, b, c = _pushforward(outputs, seeds, nseed)
+    assert a is not None and b is not None and c is not None
+    return sc.tup(a, b, c)
 
   s, m, v = np.array(0.3), np.arange(6.0).reshape(2, 3) / 5, np.linspace(-0.2, 0.6, 4)
   ds, dm, dv = [np.random.default_rng(i).normal(size=(nseed, *x.shape)) for i, x in enumerate((s, m, v))]
@@ -50,8 +53,8 @@ def test_forward_handles_deep_expression_graph():
     value = value + x
   tangent = sc.jvp_many(value, x, sc.const([1.0, -0.5]))
 
-  @sc.function(sc.arg("deep_forward_x", ()), outputs=sc.arg("dy"))
-  def fn(x):
+  @sc.function
+  def fn(x: Annotated[sc.Scalar64, "deep_forward_x"]) -> Annotated[sc.AnyTensor, "dy"]:
     return tangent
 
   np.testing.assert_array_equal(fn(np.array(0.2)), [2001.0, -1000.5])
@@ -81,13 +84,11 @@ def test_inactive_subgraphs_inside_a_call_do_not_allocate_tangents(monkeypatch, 
   # way. Only the work done on the way shows the inactive chain was walked.
   from scaly.ad import forward
 
-  @sc.function(
-    sc.arg("inactive_x", sc.TensorType((8,), dtype=dtype)),
-    sc.arg("inactive_p", sc.TensorType((8,), dtype=dtype)),
-    outputs=sc.arg("y"),
-    name="inactive_body",
-  )
-  def body(x, p):
+  @sc.function("inactive_body")
+  def body(
+    x: Annotated[sc.DenseTensor, sc.TensorType((8,), dtype=dtype), "inactive_x"],
+    p: Annotated[sc.DenseTensor, sc.TensorType((8,), dtype=dtype), "inactive_p"],
+  ) -> Annotated[sc.AnyTensor, "y"]:
     return x.sin() * _inactive_chain(p, 200)
 
   x = sc.sym("inactive_x", 8, dtype=dtype)
@@ -123,11 +124,13 @@ def test_linear_tangent_never_depends_on_primal(case, depth):
   for level in range(depth):
     build = _wrap_linear(build, f"linear_{case}_{level}")
 
-  @sc.function(sc.group(sc.arg("linear_u", 3), sc.arg("linear_seed", (2, 3))), outputs=sc.group(sc.arg("one", 3), sc.arg("many", (2, 3))))
-  def products(inputs):
+  @sc.function
+  def products(
+    inputs: sc.Tup[Annotated[sc.Vector3d, "linear_u"], Annotated[sc.MatrixXd, (2, 3), "linear_seed"]],
+  ) -> sc.Tup[Annotated[sc.Vector3d, "one"], Annotated[sc.MatrixXd, (2, 3), "many"]]:
     u, seed = inputs
     y = build(u)
-    return sc.jvp(y, u, seed[0]), sc.jvp_many(y, u, seed)
+    return sc.tup(sc.jvp(y, u, seed[0]), sc.jvp_many(y, u, seed))
 
   u = as_concrete(products).inputs[0]
   for tangent in as_concrete(products).outputs:
@@ -185,8 +188,8 @@ def test_matmul_graph_does_not_grow_with_seed_count(side):
 
 @pytest.mark.parametrize("mapped", [False, True])
 def test_zero_floor_derivative_through_calls(mapped):
-  @sc.function(sc.arg("refused_body_x", 2), outputs=sc.arg("y"), name="refused_leaf")
-  def leaf(x):
+  @sc.function("refused_leaf")
+  def leaf(x: Annotated[sc.Vector2d, "refused_body_x"]) -> Annotated[sc.AnyTensor, "y"]:
     return x.floor()
 
   x = sc.sym("refused_outer_x", 4 if mapped else 2)
@@ -219,8 +222,8 @@ def test_joint_matmul_both_operands_against_numpy(shapes):
   xv, yv = rng.normal(size=sx), rng.normal(size=sy)
   dx, dy = rng.normal(size=(3, *sx)), rng.normal(size=(3, *sy))
 
-  @sc.function(sc.group(sc.arg("mm_x", sx), sc.arg("mm_y", sy)), outputs=sc.arg("dy"))
-  def products(inputs):
+  @sc.function
+  def products(inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], sx], Annotated[sc.Expr[np.ndarray], sy]]) -> sc.Expr[np.ndarray]:
     x, y = inputs
     (tangent,) = _pushforward((x @ y,), {x: sc.const(dx), y: sc.const(dy)}, 3)
     assert tangent is not None
@@ -234,8 +237,8 @@ def test_runtime_callee_seeds_use_one_body_traversal():
   from scaly.ad.calls import _call_jvp_many_function
   from scaly.ad.forward import _pushforward
 
-  @sc.function(sc.group(sc.arg("body_x", (2, 3)), sc.arg("body_y", (3, 4))), outputs=sc.arg("y"), name="body_shares_seeds")
-  def stage(inputs):
+  @sc.function("body_shares_seeds")
+  def stage(inputs: sc.Tup[Annotated[sc.MatrixXd, (2, 3), "body_x"], Annotated[sc.MatrixXd, (3, 4), "body_y"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, y = inputs
     return (x @ y).sin()
 
@@ -254,8 +257,8 @@ def test_print_differentiates_only_its_returned_value():
   y = sc.print("returned {} diagnostic {}", x.sin(), x.floor())
   tangent = sc.jvp_many(y, x, sc.const(np.eye(2)))
 
-  @sc.function(sc.arg("print_tangent_x", 2), outputs=sc.arg("dy", tangent.shape))
-  def products(x):
+  @sc.function
+  def products(x: Annotated[sc.Vector2d, "print_tangent_x"]) -> Annotated[sc.DenseTensor, sc.TensorType(tangent.shape), "dy"]:
     return tangent
 
   point = np.array([0.2, -0.7])

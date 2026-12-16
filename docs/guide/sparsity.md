@@ -15,14 +15,16 @@ array whose values follow a declared [layout](sparse_matrices.md#layouts).
 Consider a function from a four-element vector to a three-element vector:
 
 ```python
+from typing import Annotated
+
 import numpy as np
 import scaly as sc
 
-@sc.function(sc.arg("x", 4), outputs=sc.arg("y"))
-def model(x: sc.Expr) -> sc.Expr:
+@sc.function
+def model(x: sc.Vector4d) -> sc.Vector3d:
     return sc.stack([x[0] * x[1], x[2], x[3] * x[3]])
 
-sparse_jac = sc.sparse_jacobian(model, "y", "x")
+sparse_jac = sc.sparse_jacobian(model)
 pattern = sparse_jac.sparsity()
 assert pattern is not None
 print(pattern.shape)  # (3, 4)
@@ -82,18 +84,18 @@ in a signed 64-bit integer. Construction raises `ValueError` otherwise, even
 when the stored pattern has only a few entries.
 
 `layout=` chooses the order of the stored values, with the same choices as any
-[sparse output](sparse_matrices.md#layouts): `"csc"`, `"csr"`, or a
+[sparse output](sparse_matrices.md#layouts): `sc.CSC`, `sc.CSR`, or a
 `SparsityPattern` listing the derivative's stored coordinates in the order a
 solver reads its triplets. The values arrive in that order, in Python and in
 the [generated C](codegen.md#sparse-output-patterns), with no permutation to
 apply:
 
 ```python
-by_rows = sc.sparse_jacobian(model, "y", "x", layout="csr")
+by_rows = sc.sparse_jacobian(model, layout=sc.CSR)
 print(by_rows(np.array([2.0, 3.0, 4.0, 5.0])).data)  # [ 3.  2.  1. 10.]
 
 triplets = sc.SparsityPattern((3, 4), (2, 1, 0, 0), (3, 2, 1, 0))
-listed = sc.sparse_jacobian(model, "y", "x", layout=triplets)
+listed = sc.sparse_jacobian(model, layout=triplets)
 print(listed(np.array([2.0, 3.0, 4.0, 5.0])).data)  # [10.  1.  2.  3.]
 ```
 
@@ -106,8 +108,8 @@ evaluation. The query traces that binding if needed, but does not compile or
 evaluate it. Symbolic arguments also work:
 
 ```python
-@sc.function(sc.arg("x"), outputs=sc.arg("y"))
-def squares(x: sc.Expr) -> sc.Expr:
+@sc.function
+def squares(x: sc.VectorXd) -> sc.VectorXd:
     return x * x
 
 jac = sc.sparse_jacobian(squares)
@@ -157,8 +159,8 @@ Hessians are symmetric. If a solver needs only one triangle, request that
 triangle when constructing the derivative:
 
 ```python
-@sc.function(sc.arg("x", 4), outputs=sc.arg("cost"))
-def cost(x: sc.Expr) -> sc.Expr:
+@sc.function
+def cost(x: sc.Vector4d) -> sc.DenseTensor:
     return sc.sumsqr(x) + x[0] * x[1]
 
 sparse_hess = sc.sparse_hessian(cost, "cost", "x", triangle="lower")
@@ -176,7 +178,7 @@ shape but stores only the entries in the selected triangle. To reconstruct a
 full symmetric matrix from one triangle, reflect off-diagonal entries and keep
 diagonal entries once. Adding `lower + lower.T` alone would double the diagonal.
 
-`sc.sparse_hessian(f, of, wrt, layout="csr", triangle="upper")` combines a
+`sc.sparse_hessian(f, of, wrt, layout=sc.CSR, triangle="upper")` combines a
 triangle with a layout. `sc.sparse_lagrangian_hessian` takes the same choices.
 Built-in solver interfaces select the triangle and the order their solver needs.
 
@@ -202,15 +204,15 @@ J_f(z_0)&0&\cdots&0\\
 ```python
 N = 4
 
-@sc.function(sc.arg("z", 2), outputs=sc.arg("residual"))
-def stage(z: sc.Expr) -> sc.Expr:
+@sc.function
+def stage(z: sc.Vector2d) -> sc.Vector2d:
     return sc.stack([z[0].sin() * z[1], z[0] + z[1] ** 2])
 
-@sc.function(sc.arg("zs", 2 * N), outputs=sc.arg("residuals"))
-def stages(zs: sc.Expr) -> sc.Expr:
+@sc.function
+def stages(zs: Annotated[sc.VectorXd, 2 * N]) -> sc.VectorXd:
     return sc.vmap(stage, N)(zs.reshape((N, 2))).ravel()
 
-stage_jac = sc.sparse_jacobian(stages, "residuals", "zs")
+stage_jac = sc.sparse_jacobian(stages)
 stage_pattern = stage_jac.sparsity()
 assert stage_pattern is not None
 print(stage_pattern.shape)  # (8, 8)
@@ -259,16 +261,25 @@ dense matrix expression:
 def chain(x: sc.Expr) -> sc.Expr:
     return x[:-1].sin() * x[1:]
 
-@sc.function(sc.arg("x", 6), sc.arg("v", 6), outputs=sc.arg("jv"))
-def via_matrix(x: sc.Expr, v: sc.Expr) -> sc.Expr:
+@sc.function
+def via_matrix(
+    x: Annotated[sc.VectorXd, 6],
+    v: Annotated[sc.VectorXd, 6],
+) -> Annotated[sc.DenseTensor, "jv"]:
     return sc.to_dense(sc.sparse_jacobian(chain(x), x)) @ v
 
-@sc.function(sc.arg("x", 6), sc.arg("v", 6), outputs=sc.arg("jv"))
-def via_sparse_matrix(x: sc.Expr, v: sc.Expr) -> sc.Expr:
+@sc.function
+def via_sparse_matrix(
+    x: Annotated[sc.VectorXd, 6],
+    v: Annotated[sc.VectorXd, 6],
+) -> Annotated[sc.DenseTensor, "jv"]:
     return sc.sparse_jacobian(chain(x), x) @ v
 
-@sc.function(sc.arg("x", 6), sc.arg("v", 6), outputs=sc.arg("jv"))
-def via_product(x: sc.Expr, v: sc.Expr) -> sc.Expr:
+@sc.function
+def via_product(
+    x: Annotated[sc.VectorXd, 6],
+    v: Annotated[sc.VectorXd, 6],
+) -> Annotated[sc.DenseTensor, "jv"]:
     return sc.jvp(chain(x), x, v)
 
 data = (np.linspace(0.1, 0.6, 6), np.arange(1.0, 7.0))

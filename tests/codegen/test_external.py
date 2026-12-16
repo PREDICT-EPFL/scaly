@@ -1,5 +1,6 @@
 """External library builds remain separate and their exported manifests suffice to build them."""
 
+from typing import Annotated
 import ctypes
 import json
 import os
@@ -27,11 +28,11 @@ void external_triple(const double* x, double* y, double* w) { (void)w; y[0] = (L
 
 
 def library_host(library):
-  double = sc.extern(library, "external_double", inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
-  triple = sc.extern(library, "external_triple", inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
+  double = sc.extern(library, "external_double", inputs=(Annotated[sc.Scalar64, "x"],), outputs=Annotated[sc.Scalar64, "y"])
+  triple = sc.extern(library, "external_triple", inputs=(Annotated[sc.Scalar64, "x"],), outputs=Annotated[sc.Scalar64, "y"])
 
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("y", ()), name="external_build_host")
-  def host(x):
+  @sc.function("external_build_host")
+  def host(x: sc.Scalar64) -> Annotated[sc.Scalar64, "y"]:
     return double(x) + triple(x)
 
   return host
@@ -229,7 +230,7 @@ void allocator_marker(void) {}
       compile_flags=("-fno-builtin",),
       link=("allocator",) if kind == "allocator" else (),
     )
-    external = sc.extern(library, "external_allocating", inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
+    external = sc.extern(library, "external_allocating", inputs=(Annotated[sc.Scalar64, "x"],), outputs=Annotated[sc.Scalar64, "y"])
     handles.append(get_compiled(external._function))
   for handle in handles:
     np.testing.assert_allclose(handle.run([np.array(3.0)]), [8])
@@ -339,9 +340,9 @@ void external_printing(const double* x, double* y, double* w) {
   (void)w; printf("external %.0f\n", x[0]); y[0] = x[0];
 }
 """})
-external = sc.extern(library, "external_printing", inputs=(sc.arg("x", ()),), outputs=sc.arg("y", ()))
-@sc.function(sc.arg("x", ()))
-def host(x):
+external = sc.extern(library, "external_printing", inputs=(sc.Scalar64,), outputs=sc.Scalar64)
+@sc.function
+def host(x: sc.Scalar64):
   return sc.print("generated {}", external(x))
 print("before")
 host(np.array(3.))
@@ -358,7 +359,7 @@ def test_missing_external_symbol_names_loader_error():
 
   if sys.platform != "linux":
     pytest.skip("dlmopen diagnostics")
-  missing = sc.extern(sc.CLibrary("missing"), "external_symbol_does_not_exist", inputs=(), outputs=sc.arg("y", ()))
+  missing = sc.extern(sc.CLibrary("missing"), "external_symbol_does_not_exist", inputs=(), outputs=Annotated[sc.Scalar64, "y"])
   with pytest.raises(OSError, match="undefined symbol: external_symbol_does_not_exist"):
     missing()
 

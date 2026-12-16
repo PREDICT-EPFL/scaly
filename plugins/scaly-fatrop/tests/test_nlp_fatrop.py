@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -15,9 +16,10 @@ def test_backend_registration():
 
 
 def _problem():
-  @sc.problem(vars=sc.group(sc.arg("a", 3), sc.arg("b", 3)), params=sc.arg("p", 4))
-  def problem(v, p):
-    z = sc.concat(v)
+  @sc.problem
+  def problem(v: sc.Tup[Annotated[sc.Vector3d, "a"], Annotated[sc.Vector3d, "b"]], p: sc.Vector4d) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
+    a, b = v
+    z = sc.concat((a, b))
     return sc.ProblemSpec(
       minimize=sc.sumsqr(z - sc.const(np.array([0.3, 1.0, 0.7, -0.6, 1.1, 0.2]))) + 0.1 * (z[0] * z[1]) ** 2,
       eq=(z[0] - p[0], z[2] - z[0] ** 2 - z[1] - 0.2 * z[0] * z[1], z[4] - z[2] ** 2 - z[3]),
@@ -71,8 +73,8 @@ def test_nested_solver_preserves_workspace_and_parameters():
   problem = _problem()
   solve = sc.solver(problem, "fatrop", options={"tol": 1e-11})
 
-  @sc.function(sc.arg("p", 4))
-  def outer(p):
+  @sc.function
+  def outer(p: sc.Vector4d):
     return sc.concat(solve(p)[0])
 
   params = np.array([0.3, 0.1, 0.0, 2.0])
@@ -118,8 +120,8 @@ def test_bound_classification_changes_between_calls_and_errors_reset_stats():
 @pytest.mark.solver("fatrop")
 @pytest.mark.solver("ipopt")
 def test_changing_state_sizes_and_zero_controls():
-  @sc.problem(vars=sc.arg("z", 6))
-  def varying(z):
+  @sc.problem
+  def varying(z: Annotated[sc.VectorXd, 6]) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=sc.sumsqr(z - 1.0), eq=(z[:1] - 0.2, z[2:5] - z[0] ** 2 - z[1], z[5:6] - z[2:5].sum()))
 
   for backend in ("fatrop", "ipopt"):
@@ -135,8 +137,8 @@ def test_changing_state_sizes_and_zero_controls():
 
 @pytest.mark.solver("fatrop")
 def test_empty_hessian_and_scaled_transition():
-  @sc.problem(vars=sc.arg("z", 3), params=sc.arg("coefficient", ()))
-  def linear(z, coefficient):
+  @sc.problem
+  def linear(z: sc.Vector3d, coefficient: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(
       minimize=-z[2], eq=(z[0] - 1.0, coefficient * (z[2] - z[0] - z[1])), lb=sc.const([0.0, 0.0, 0.0]), ub=sc.const([2.0, 1.0, 3.0])
     )
@@ -157,8 +159,8 @@ import sys
 import numpy as np
 import scaly as sc
 
-@sc.problem(vars=sc.arg("z", 3), params=sc.arg("bounds", 2))
-def problem(z, bounds):
+@sc.problem
+def problem(z: sc.Vector3d, bounds: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
   box = sys.argv[1] == "box"
   return sc.ProblemSpec(
     minimize=z[1]**2 + (z[2] - 3)**2,

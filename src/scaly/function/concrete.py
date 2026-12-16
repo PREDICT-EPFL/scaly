@@ -13,9 +13,12 @@ from ..ir.expr_spec import verify_expr
 from ..ir.layout import LeafLayout, sparse_layout
 from ..ir.match import _apply_lowering
 from ..ir.types import DeviceSpec, Lowering, SparsityPattern, TensorType, dtypes
-from .tree import NumericalArray, Tree, flat_tree, flat_parameters, inferred_outputs
+from .annotated import Layout
+from .spec import NumericalArray, _Spec, flat_spec, flat_parameters, inferred_outputs
 
 if TYPE_CHECKING:
+  from .annotated import Dual
+  from ..ir.expr import Inv
   from ..ir.support import Support
   from ..ad.helpers import HelperKey
   from ..codegen.jit import CompiledFunction
@@ -117,8 +120,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
   it, renders C, compiles and caches a shared library, and calls it through the pointer entry that
   every generated function shares.
 
-  Each call takes one argument per parameter in the input tree. A group remains a tuple-valued
-  parameter. Empty calls evaluate numerically; ``symbolic_call()`` embeds a zero-input graph.
+  Each parameter takes one argument, including a tuple passed as a unit. Empty calls evaluate numerically; ``symbolic_call()`` embeds a zero-input graph.
   A single-output result is a bare leaf.
 
   Input and output names matter beyond display. Derivatives are requested by name, and the
@@ -128,10 +130,17 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
   or ``ConcreteFunction.build`` from expressions already in hand.
   """
 
+  if TYPE_CHECKING:
+
+    def _declarations(self) -> tuple[Dual[SymbolicInputs, NumericalInputs], Dual[SymbolicOutputs, NumericalOutputs]]: ...
+
+    # A transform must preserve exact storage types, including unions of sparse and dense arrays.
+    def _signature(self) -> Inv[tuple[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]]: ...
+
   name: str
-  input_tree: Tree[SymbolicInputs, NumericalInputs]
+  input_spec: _Spec
   inputs: tuple[Expr, ...]
-  output_tree: Tree[SymbolicOutputs, NumericalOutputs]
+  output_spec: _Spec
   outputs: tuple[Expr, ...]
   output_coloring_widths: tuple[int | None, ...]
   device: DeviceSpec
@@ -144,9 +153,9 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
   def build(
     cls,
     name: str,
-    input_tree: Tree[Any, Any],
+    input_spec: _Spec,
     inputs: Sequence[Expr],
-    output_tree: Tree[Any, Any],
+    output_spec: _Spec,
     outputs: Sequence[Expr],
     *,
     output_coloring_widths: Sequence[int | None] | None = None,
@@ -154,17 +163,17 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     descriptor: SolverDescriptor | None = None,
     role: Role | None = None,
   ) -> ConcreteFunction[Any, Any, Any, Any]:
-    """Build a function from its trees and the expressions at their leaves.
+    """Build a function from a signature and the expressions at its leaves.
 
-    ``inputs`` are the ``INPUT`` expressions of ``input_tree``'s leaves and ``outputs`` the
-    expressions of ``output_tree``'s leaves, both in flat leaf order. Every input the outputs
+    ``inputs`` are the ``INPUT`` expressions of ``input_spec``'s leaves and ``outputs`` the
+    expressions of ``output_spec``'s leaves, both in flat leaf order. Every input the outputs
     depend on must be among ``inputs``.
     """
     return cls(
       name,
-      input_tree,
+      input_spec,
       tuple(inputs),
-      output_tree,
+      output_spec,
       tuple(outputs),
       tuple(output_coloring_widths) if output_coloring_widths is not None else (None,) * len(outputs),
       DeviceSpec.parse(device),
@@ -177,8 +186,8 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     cls,
     name: str,
     fn: Callable[..., SymbolicOutputs],
-    inputs: Tree[SymbolicInputs, NumericalInputs],
-    outputs: Tree[SymbolicOutputs, NumericalOutputs] | None,
+    inputs: _Spec,
+    outputs: _Spec | None,
     output_name: str | None = None,
     output_layout: Literal["csr"] | None = None,
   ) -> ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]:
@@ -215,9 +224,9 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
         input_layouts = tuple(sparse_layout(expr.type.pattern, "csr") if expr.type.pattern is not None else None for expr in inputs)
       if output_layouts is None:
         output_layouts = tuple(sparse_layout(expr.type.pattern, "csr") if expr.type.pattern is not None else None for expr in outputs)
-    input_tree = flat_parameters(tuple(input_names), tuple(expr.type for expr in inputs), layouts=input_layouts)
-    output_tree = flat_tree(tuple(output_names), tuple(expr.type for expr in outputs), layouts=output_layouts)
-    return cls.build(name, input_tree, inputs, output_tree, outputs, output_coloring_widths=output_coloring_widths, role=role)
+    input_spec = flat_parameters(tuple(input_names), tuple(expr.type for expr in inputs), layouts=input_layouts)
+    output_spec = flat_spec(tuple(output_names), tuple(expr.type for expr in outputs), layouts=output_layouts)
+    return cls.build(name, input_spec, inputs, output_spec, outputs, output_coloring_widths=output_coloring_widths, role=role)
 
   def __post_init__(self) -> None:
     name = self.name
@@ -234,10 +243,10 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     def layout(types: Sequence[TensorType]) -> list[tuple[Any, ...]]:
       return [(type_.shape, type_.dtype, type_.pattern) for type_ in types]
 
-    if layout(self.input_tree.types) != layout([expr.type for expr in self.inputs]):
-      raise ValueError(f"function {name!r}: input tree {self.input_tree.names} does not match the input expressions")
-    if layout(self.output_tree.types) != layout([expr.type for expr in self.outputs]):
-      raise ValueError(f"function {name!r}: output tree {self.output_tree.names} does not match the output expressions")
+    if layout(self.input_spec.types) != layout([expr.type for expr in self.inputs]):
+      raise ValueError(f"function {name!r}: input spec {self.input_spec.names} does not match the input expressions")
+    if layout(self.output_spec.types) != layout([expr.type for expr in self.outputs]):
+      raise ValueError(f"function {name!r}: output spec {self.output_spec.names} does not match the output expressions")
     if len(self.output_coloring_widths) != len(self.outputs):
       raise ValueError(f"expected {len(self.outputs)} output coloring widths, got {len(self.output_coloring_widths)}")
     if len(set(self.input_names)) != len(self.input_names):
@@ -255,12 +264,12 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
   @property
   def input_names(self) -> tuple[str, ...]:
     """The input leaf names in C-signature order."""
-    return self.input_tree.names
+    return self.input_spec.names
 
   @property
   def output_names(self) -> tuple[str, ...]:
     """The output leaf names in C-signature order."""
-    return self.output_tree.names
+    return self.output_spec.names
 
   def _replace(self, **changes: Any) -> ConcreteFunction[Any, Any, Any, Any]:
     """The one copy path: a validated copy with ``changes`` applied and no compiled or derived state."""
@@ -269,9 +278,6 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
   def with_device(self, device: DeviceSpec | str) -> ConcreteFunction[Any, Any, Any, Any]:
     """Return a copy of this ConcreteFunction placed on ``device``."""
     return self._replace(device=DeviceSpec.parse(device))
-
-  def _with_trees(self, input_tree: Tree[Any, Any], output_tree: Tree[Any, Any]) -> ConcreteFunction[Any, Any, Any, Any]:
-    return self._replace(input_tree=input_tree, output_tree=output_tree)
 
   def input_map(self) -> dict[str, Expr]:
     """The symbolic input leaves keyed by their declared names, in declaration order."""
@@ -318,20 +324,19 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
 
     An empty call evaluates numerically. Use ``symbolic_call()`` to embed a zero-input call.
     """
-    inputs = cast(SymbolicInputs | NumericalInputs, args)
-    if self.input_tree.is_symbolic(inputs):
-      return self._symbolic(inputs)
-    if self.input_tree.is_numerical(inputs):
-      return self._numerical(inputs)
+    if self.input_spec.is_symbolic(args):
+      return self._symbolic(args)
+    if self.input_spec.is_numerical(args):
+      return self._numerical(args)
     raise TypeError(f"{self.name}: inputs mix Expr and numerical leaves; wrap numerical constants in scaly.const for a symbolic call")
 
   def symbolic_call[*Ss](self: ConcreteFunction[tuple[*Ss], NumericalInputs, SymbolicOutputs, NumericalOutputs], *args: *Ss) -> SymbolicOutputs:
     """Embed a call using one symbolic argument per declared parameter."""
     return self._symbolic(args)
 
-  def _symbolic(self, args: SymbolicInputs) -> SymbolicOutputs:
-    actuals = self.input_tree.flatten_symbolic(args, f"{self.name}.symbolic_call")
-    return cast(SymbolicOutputs, self.output_tree.unflatten(self._call(actuals)[: len(self.outputs)]))
+  def _symbolic(self, args: tuple[Any, ...]) -> SymbolicOutputs:
+    actuals = self.input_spec.flatten_symbolic(args, f"{self.name}.symbolic_call")
+    return cast(SymbolicOutputs, self.output_spec.unflatten(self._call(actuals)[: len(self.outputs)]))
 
   def _call(self, actuals: Sequence[Expr]) -> tuple[Expr, ...]:
     """One ``CALL`` node per result, all of one invocation."""
@@ -345,9 +350,9 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     """Compile and evaluate one numerical argument per declared parameter."""
     return self._numerical(args)
 
-  def _numerical(self, args: NumericalInputs) -> NumericalOutputs:
-    actuals = self.input_tree.flatten_numerical(args, f"{self.name}.numerical_call")
-    return cast(NumericalOutputs, self.output_tree.unflatten(self._flat_numerical_call(*actuals)))
+  def _numerical(self, args: tuple[Any, ...]) -> NumericalOutputs:
+    actuals = self.input_spec.flatten_numerical(args, f"{self.name}.numerical_call")
+    return cast(NumericalOutputs, self.output_spec.unflatten(self._flat_numerical_call(*actuals)))
 
   def compile(self) -> None:
     """Compile ahead of the first numerical call, or reuse the cached library."""
@@ -363,7 +368,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     """Evaluate from flat leaves: lazily compile and run through the universal ABI.
 
     The leaf-level seam under ``numerical_call``. Nothing outside ``function/`` should reach for
-    it; a caller holding flat leaves has ``input_tree.unflatten`` to build the declared tree.
+    it; a caller holding flat leaves has ``input_spec.unflatten`` to restore the declared nesting.
     """
     return tuple(self._compile().run(list(args)))
 
@@ -429,8 +434,8 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     all_inputs = dict(in_expr)
     all_inputs.update({f"lam:{k}": v for k, v in duals.items()})
     all_inputs.update({f"fwd:{k}": v for k, v in seeds.items()})
-    input_layouts = dict(zip(self.input_names, self.input_tree.layouts, strict=True))
-    output_layouts = dict(zip(self.output_names, self.output_tree.layouts, strict=True))
+    input_layouts = dict(zip(self.input_names, self.input_spec.layouts, strict=True))
+    output_layouts = dict(zip(self.output_names, self.output_spec.layouts, strict=True))
     layouts = {**input_layouts, **{f"fwd:{k}": v for k, v in input_layouts.items()}, **{f"lam:{k}": v for k, v in output_layouts.items()}}
     all_outputs = dict(out_expr)
     for aux_name, names in aux.items():
@@ -467,7 +472,8 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
         elif spec.kind in {"adj", "grad"}:
           layout = input_layouts.get(spec.wrt)
         elif output.type.pattern is not None:
-          layout = sparse_layout(output.type.pattern, cast(Any, spec).layout)
+          declared = cast(Any, spec).layout
+          layout = sparse_layout(output.type.pattern, declared.order if isinstance(declared, Layout) else declared)
       ret_layouts.append(layout)
     return ConcreteFunction._from_exprs(
       name,

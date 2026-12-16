@@ -12,6 +12,7 @@ import casadi
 import numpy as np
 import pytest
 
+from typing import Annotated
 import scaly as sc
 from scaly.codegen import render_c_api_header, render_c_module, workspace_size
 from scaly.codegen.casadi import CASADI_QUERIES
@@ -21,8 +22,8 @@ ACADOS_SYMBOLS = ("", "_work", "_sparsity_in", "_sparsity_out", "_n_in", "_n_out
 
 
 def _spjac() -> sc.Function:
-  @sc.function(sc.group(sc.arg("x", 4), sc.arg("p", 2)), outputs=sc.arg("y"))
-  def f(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function
+  def f(inputs: sc.Tup[Annotated[sc.Vector4d, "x"], Annotated[sc.Vector2d, "p"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, p = inputs
     return sc.stack([x[0] * p[0], x[2:4].sum(), x[1] * x[3] + p[1]])
 
@@ -61,18 +62,18 @@ def _build(tmp_path, fun: sc.Function, **kwargs):
 def test_casadi_byte_workspace_under_strict_aliasing(tmp_path) -> None:
   n = 1030
 
-  @sc.function(sc.arg("x", n))
-  def quantize(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def quantize(x: Annotated[sc.VectorXd, n]):
     return sc.cast(x * 8, "int64").block()
 
-  @sc.function(sc.arg("x", n), outputs=sc.arg("y"))
-  def stage(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def stage(x: Annotated[sc.VectorXd, n]) -> Annotated[sc.AnyTensor, "y"]:
     values = x.sin().block()
     ints = quantize(x)
     return values + values[::-1] + sc.cast(ints + ints[::-1], "float64")
 
-  @sc.function(sc.arg("x", n), outputs=sc.arg("y"))
-  def byte_kernel(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def byte_kernel(x: Annotated[sc.VectorXd, n]) -> Annotated[sc.AnyTensor, "y"]:
     return stage(x + 0.2) * 2
 
   module = render_c_module(byte_kernel, casadi=True, frame_budget=0)
@@ -193,9 +194,9 @@ def test_casadi_external_loads_and_matches_the_jit(tmp_path) -> None:
 
 
 def test_casadi_external_dense_vector_function_without_gather(tmp_path) -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("y"), sc.arg("s")), name="g")
-  def fun(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return (x.sin(), x.sum())
+  @sc.function("g")
+  def fun(x: sc.Vector3d) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, "s"]]:
+    return sc.tup(x.sin(), x.sum())
 
   module, lib_path = _build(tmp_path, fun, lang="cpp")
   assert module.header_name == "g.hpp" and module.workspace_size == workspace_size(fun)
@@ -211,10 +212,15 @@ def test_casadi_external_dense_vector_function_without_gather(tmp_path) -> None:
 @pytest.mark.parametrize("side", ["input", "output"])
 def test_casadi_external_empty_dense_leaves(tmp_path, shape, side):
   if side == "input":
-    fun = sc.function(sc.arg("z", shape), outputs=sc.arg("s"), name="empty_dense")(lambda z: z.sum())
+    fun = sc.Function.build(
+      lambda z: z.sum(), (Annotated[sc.Expr[np.ndarray], shape, "z"],), outputs=Annotated[sc.AnyTensor, "s"], name="empty_dense"
+    )
   else:
-    fun = sc.function(sc.arg("x", 3), outputs=sc.group(sc.arg("z", shape), sc.arg("s")), name="empty_dense")(
-      lambda x: (x[:0].reshape(shape), x.sum())
+    fun = sc.Function.build(
+      lambda x: (x[:0].reshape(shape), x.sum()),
+      (Annotated[sc.Vector3d, "x"],),
+      outputs=sc.Tup.of(Annotated[sc.Expr[np.ndarray], shape, "z"], Annotated[sc.AnyTensor, "s"]),
+      name="empty_dense",
     )
 
   module, lib_path = _build(tmp_path, fun)
@@ -262,9 +268,11 @@ def test_casadi_external_empty_dense_leaves(tmp_path, shape, side):
 def test_casadi_dense_matrices_match_numpy(tmp_path, lang, shape):
   weights = np.arange(np.prod(shape), dtype=float).reshape(shape) + 0.5
 
-  @sc.function(sc.arg("m", shape), outputs=sc.group(sc.arg("n"), sc.arg("t"), sc.arg("s")), name="dense")
-  def fun(m):
-    return m * weights, m.T, (m * weights).sum()
+  @sc.function("dense")
+  def fun(
+    m: Annotated[sc.DenseTensor, sc.TensorType(shape)],
+  ) -> sc.Tup[Annotated[sc.AnyTensor, "n"], Annotated[sc.AnyTensor, "t"], Annotated[sc.AnyTensor, "s"]]:
+    return sc.tup(m * weights, m.T, (m * weights).sum())
 
   module, lib_path = _build(tmp_path, fun, lang=lang)
   ext = casadi.external(fun.name, str(lib_path))
@@ -283,8 +291,8 @@ def test_casadi_dense_matrices_match_numpy(tmp_path, lang, shape):
 
 
 def test_casadi_column_major_cpp_buffer_indexing(tmp_path):
-  @sc.function(sc.arg("x", (2, 3)), name="matrix_cpp")
-  def fun(x):
+  @sc.function("matrix_cpp")
+  def fun(x: Annotated[sc.MatrixXd, (2, 3)]):
     return x
 
   module, _ = _build(tmp_path, fun, lang="cpp")
@@ -310,7 +318,7 @@ def test_casadi_column_major_cpp_buffer_indexing(tmp_path):
 
 
 def test_casadi_cpp_rejects_a_function_named_like_the_column_major_template():
-  fun = sc.function(sc.arg("x", (2, 3)), name="ColumnMajorBuffer")(lambda x: x)
+  fun = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], (2, 3), "x"],), name="ColumnMajorBuffer")
   with pytest.raises(ValueError, match="ColumnMajorBuffer.*template"):
     render_c_api_header(fun, lang="cpp", casadi=True)
   render_c_api_header(fun, lang="cpp")
@@ -318,8 +326,8 @@ def test_casadi_cpp_rejects_a_function_named_like_the_column_major_template():
 
 
 def test_casadi_dense_matrix_result_from_vector(tmp_path):
-  @sc.function(sc.arg("x", 6), name="dense_result")
-  def fun(x):
+  @sc.function("dense_result")
+  def fun(x: Annotated[sc.VectorXd, 6]):
     return x.reshape((2, 3))
 
   _, lib_path = _build(tmp_path, fun)
@@ -331,8 +339,8 @@ def test_casadi_dense_matrix_result_from_vector(tmp_path):
 def test_casadi_dense_solver_parameters_use_a_lowered_function_wrapper(tmp_path):
   weights = np.arange(6, dtype=float).reshape((2, 3)) + 1
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("p", (2, 3)))
-  def problem(x, p):
+  @sc.problem
+  def problem(x: sc.Vector2d, p: Annotated[sc.MatrixXd, (2, 3)]):
     target = (p * weights).sum()
     return sc.ProblemSpec(minimize=(x[0] - target) ** 2 + x[1] ** 2, eq=(x[1],), ineq=(sc.bounded(x[:1], lo=-1000.0, hi=1000.0),))
 
@@ -341,8 +349,8 @@ def test_casadi_dense_solver_parameters_use_a_lowered_function_wrapper(tmp_path)
     with pytest.raises(ValueError, match="solver entry.*Function wrapper"):
       render(solve.function, casadi=True)
 
-  @sc.function(sc.arg("x0", 2), sc.arg("lam0", 2), sc.arg("lam_eq", 1), sc.arg("lam_ineq", 1), sc.arg("p", (2, 3)), name="dense_solver_external")
-  def wrapped(x0, lam0, lam_eq, lam_ineq, p):
+  @sc.function("dense_solver_external")
+  def wrapped(x0: sc.Vector2d, lam0: sc.Vector2d, lam_eq: sc.Vector1d, lam_ineq: sc.Vector1d, p: Annotated[sc.MatrixXd, (2, 3)]):
     return solve.function(x0, lam0, lam_eq, lam_ineq, p)
 
   _, lib_path = _build(tmp_path, wrapped)
@@ -361,9 +369,9 @@ def test_casadi_sparse_leaves_match_casadi_sparsity(tmp_path, empty, lang):
   pattern, _ = pattern.canonicalize()
   type_ = sc.TensorType(pattern.shape, pattern=pattern)
 
-  @sc.function(sc.arg("a", type_), sc.arg("x", 4), outputs=sc.group(sc.arg("b", type_), sc.arg("y", 3)), name="sparse_external")
-  def fun(a, x):
-    return a * 2.0, a @ x
+  @sc.function("sparse_external")
+  def fun(a: Annotated[sc.AnyTensor, type_], x: sc.Vector4d) -> sc.Tup[Annotated[sc.AnyTensor, type_, "b"], Annotated[sc.Vector3d, "y"]]:
+    return sc.tup(a * 2.0, a @ x)
 
   module, lib_path = _build(tmp_path, fun, lang=lang)
   client = tmp_path / ("header.c" if lang == "c" else "header.cpp")
@@ -396,12 +404,15 @@ def test_casadi_rejects_sparse_leaves_it_cannot_describe(side, layout):
   pattern, _ = pattern.canonicalize()
   shape = (2, *pattern.shape) if layout == "batch" else pattern.shape
   order = sc.SparsityPattern(pattern.shape, (1, 0), (0, 1)) if layout == "coo" else "csr" if layout == "csr" else "csc"
-  leaf = sc.arg("a", sc.TensorType(shape, pattern=pattern), layout=order)
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(shape, pattern=pattern), "a", sc.Layout(order)]
   if side == "input":
-    fun = sc.function(leaf, name="bad_sparse_external")(lambda a: sc.values(a).sum())
+    fun = sc.Function.build(lambda a: sc.values(a).sum(), (leaf,), name="bad_sparse_external")
   else:
-    fun = sc.function(sc.arg("v", int(np.prod(shape[:-2])) * pattern.nnz), outputs=leaf, name="bad_sparse_external")(
-      lambda v: sc.pack(v.reshape((*shape[:-2], pattern.nnz)), pattern)
+    fun = sc.Function.build(
+      lambda v: sc.pack(v.reshape((*shape[:-2], pattern.nnz)), pattern),
+      (Annotated[sc.Expr[np.ndarray], int(np.prod(shape[:-2])) * pattern.nnz, "v"],),
+      outputs=leaf,
+      name="bad_sparse_external",
     )
   reason = "batch axes" if layout == "batch" else f"must declare CSC layout; got {layout!r}"
   with pytest.raises(ValueError, match=f"{side} 'a'.*{reason}"):
@@ -413,12 +424,12 @@ def test_casadi_callee_passes_an_extern_its_staging_and_workspace(tmp_path):
 
   external = pair()
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("total"), name="staged_inner")
-  def inner(x):
+  @sc.function("staged_inner")
+  def inner(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "total"]:
     return external(x)[1]
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"), name="staged_outer")
-  def outer(x):
+  @sc.function("staged_outer")
+  def outer(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return inner(x) * 2.0
 
   module, lib_path = _build(tmp_path, outer)

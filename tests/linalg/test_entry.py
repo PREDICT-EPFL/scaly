@@ -3,6 +3,7 @@ factorization shared by the value and its derivatives, and the entry point's che
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -25,12 +26,14 @@ def test_solve_and_its_gradient_over_a_stage_axis() -> None:
   k[2, 1, 1] = -50.0
   status_type = sc.TensorType((3,), sc.dtypes.int32)
 
-  @sc.function(
-    sc.arg("K", (3, N, N)), sc.arg("b", (3, N, 2)), outputs=sc.group(sc.arg("x", (3, N, 2)), sc.arg("status", status_type), sc.arg("c", ()))
-  )
-  def solve(K, b):
+  @sc.function
+  def solve(
+    K: Annotated[sc.DenseTensor, sc.TensorType((3, N, N))], b: Annotated[sc.DenseTensor, sc.TensorType((3, N, 2))]
+  ) -> sc.Tup[
+    Annotated[sc.DenseTensor, sc.TensorType((3, N, 2)), "x"], Annotated[sc.Expr[np.ndarray], status_type, "status"], Annotated[sc.Scalar64, "c"]
+  ]:
     x, status = linalg.solve(K, b, assume="pos")
-    return x, status, 0.5 * sc.sumsqr(x)
+    return sc.tup(x, status, 0.5 * sc.sumsqr(x))
 
   x, status, _ = solve(k, b)
   np.testing.assert_array_equal(status, [0, 0, 2])
@@ -44,19 +47,21 @@ def test_solve_and_its_gradient_over_a_stage_axis() -> None:
 
 def test_solve_derivatives_match_the_unrolled_reference() -> None:
   """The matrix and the right-hand side are both active, packed in one input."""
-  outputs = sc.group(sc.arg("x", N), sc.arg("c", ()))
+  outputs = sc.Tup.of(Annotated[sc.Expr[np.ndarray], N, "x"], Annotated[sc.Scalar64, "c"])
   size = N * N + N
 
-  @sc.function(sc.arg("p", size), outputs=outputs)
-  def solve(p):
+  def solve_body(p):
     x = linalg.solve(p[: N * N].reshape((N, N)), p[N * N :], assume="pos")[0]
     return x, _cost(x)
 
-  @sc.function(sc.arg("p", size), outputs=outputs)
-  def reference(p):
+  solve = sc.Function.build(solve_body, (Annotated[sc.Expr[np.ndarray], size, "p"],), outputs=outputs, name="solve")
+
+  def reference_body(p):
     low = sc.stack([sc.stack([sc.const(v) if isinstance(v, float) else v for v in row]) for row in _unrolled_cholesky(p[: N * N].reshape((N, N)))])
     x = _unrolled_substitution(low, _unrolled_substitution(low, p[N * N :], True, False, False), True, True, False)
     return x, _cost(x)
+
+  reference = sc.Function.build(reference_body, (Annotated[sc.Expr[np.ndarray], size, "p"],), outputs=outputs, name="reference")
 
   rng = np.random.default_rng(6)
   _check_derivatives(solve, reference, np.concatenate([_spd(rng).reshape(-1), rng.normal(size=N)]), "x")
@@ -65,8 +70,8 @@ def test_solve_derivatives_match_the_unrolled_reference() -> None:
 def test_a_value_and_its_gradient_share_one_factorization() -> None:
   """The reverse rule reads the factor as a residual of the one solve invocation."""
 
-  @sc.function(sc.arg("K", (N, N)), sc.arg("b", N))
-  def value_and_gradient(K, b):
+  @sc.function
+  def value_and_gradient(K: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]):
     x = linalg.solve(K, b, assume="pos")[0]
     value = _cost(x)
     return value, *sc.vjp((value,), (K, b), (sc.const(1.0),))
@@ -121,15 +126,17 @@ def test_a_jacobian_with_several_seeds_factors_once(assume, loop) -> None:
   """The forward rule reads the factorization and the solution of the one solve invocation, for
   every one of the ``N * N`` seeds in ``K``, so a solution and its Jacobian run one factorization."""
 
-  @sc.function(sc.arg("K", (N, N)), sc.arg("b", N), outputs=sc.group(sc.arg("x", N), sc.arg("dx", (N, N * N))))
-  def value_and_jacobian(K, b):
+  @sc.function
+  def value_and_jacobian(
+    K: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]
+  ) -> sc.Tup[Annotated[sc.VectorXd, N, "x"], Annotated[sc.MatrixXd, (N, N * N), "dx"]]:
     x = linalg.solve(K, b, assume=assume)[0]
-    return x, sc.jacobian(x, K)
+    return sc.tup(x, sc.jacobian(x, K))
 
   assert _runs(value_and_jacobian, loop) == 1
 
-  @sc.function(sc.arg("K", (N, N)), sc.arg("b", N), outputs=sc.arg("c", ()))
-  def cost(K, b):
+  @sc.function
+  def cost(K: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]) -> Annotated[sc.Scalar64, "c"]:
     return _cost(linalg.solve(K, b, assume=assume)[0])
 
   # The Hessian differentiates the residuals through the factorization's own forward rule, which
@@ -155,12 +162,12 @@ def test_a_jacobian_over_a_stage_axis_factors_once_per_stage(assume, loop) -> No
   mapped solve, one window per stage."""
   stages = 3
 
-  @sc.function(
-    sc.arg("K", (stages, N, N)), sc.arg("b", (stages, N)), outputs=sc.group(sc.arg("x", (stages, N)), sc.arg("dx", (stages * N, stages * N * N)))
-  )
-  def value_and_jacobian(K, b):
+  @sc.function
+  def value_and_jacobian(
+    K: Annotated[sc.DenseTensor, sc.TensorType((stages, N, N))], b: Annotated[sc.MatrixXd, (stages, N)]
+  ) -> sc.Tup[Annotated[sc.MatrixXd, (stages, N), "x"], Annotated[sc.MatrixXd, (stages * N, stages * N * N), "dx"]]:
     x = linalg.solve(K, b, assume=assume)[0]
-    return x, sc.jacobian(x, K)
+    return sc.tup(x, sc.jacobian(x, K))
 
   assert _runs(value_and_jacobian, loop) == stages
   rng = np.random.default_rng(22)

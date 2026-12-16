@@ -3,6 +3,8 @@ layout and Functions, a free final time through both lowerings, and what the bui
 
 from __future__ import annotations
 
+from typing import Annotated
+
 import numpy as np
 import pytest
 
@@ -18,23 +20,23 @@ X0 = np.array([1.0, -0.5])
 PIQP = {"sparse": True, "eps_abs": 1e-10, "eps_rel": 1e-10}
 
 
-@sc.function(sc.arg("x", 2), sc.arg("u", 1), outputs=sc.arg("x_next", 2))
-def double_integrator(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def double_integrator(x: sc.Vector2d, u: sc.Vector1d) -> Annotated[sc.Vector2d, "x_next"]:
   return sc.const(A) @ x + sc.const(B) @ u
 
 
-@sc.function(sc.arg("x", 2), sc.arg("u", 1), outputs=sc.arg("l", ()))
-def effort(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def effort(x: sc.Vector2d, u: sc.Vector1d) -> Annotated[sc.Scalar64, "l"]:
   return sc.sumsqr(x) + 0.1 * sc.sumsqr(u)
 
 
-@sc.function(sc.arg("x", 2), outputs=sc.arg("vf", ()))
-def final(x: sc.Expr) -> sc.Expr:
+@sc.function
+def final(x: sc.Vector2d) -> Annotated[sc.Scalar64, "vf"]:
   return 10.0 * sc.sumsqr(x)
 
 
-@sc.function(sc.arg("x", 1), sc.arg("u", 1), outputs=sc.arg("x_next", 1))
-def integrator(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def integrator(x: sc.Vector1d, u: sc.Vector1d) -> Annotated[sc.Vector1d, "x_next"]:
   return x + u
 
 
@@ -58,8 +60,11 @@ def test_the_general_lowering_matches_an_unrolled_problem() -> None:
     name="unrolled_di",
   )
 
-  @sc.problem(vars=sc.group(sc.arg("xs", (n + 1, 2)), sc.arg("us", (n, 1))), params=sc.arg("x_init", 2))
-  def by_hand(variables: tuple[sc.Expr, sc.Expr], x_init: sc.Expr) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
+  @sc.problem
+  def by_hand(
+    variables: sc.Tup[Annotated[sc.MatrixXd, (n + 1, 2), "xs"], Annotated[sc.MatrixXd, (n, 1), "us"]],
+    x_init: sc.Vector2d,
+  ) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
     xs, us = variables
     cost = sum((sc.sumsqr(xs[k]) + 0.1 * sc.sumsqr(us[k]) for k in range(n)), start=10.0 * sc.sumsqr(xs[n]))
     lb, ub = np.tile([-5.0, -0.6], (n + 1, 1)), np.tile([5.0, 0.6], (n + 1, 1))
@@ -93,20 +98,20 @@ def test_the_stage_layout_and_variables() -> None:
 
 
 def _free_time(N: int = 20) -> sc.DiscreteOCP:
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("T", ()), outputs=sc.arg("x_next", 2))
-  def euler(x: sc.Expr, u: sc.Expr, T: sc.Expr) -> sc.Expr:
+  @sc.function
+  def euler(x: sc.Vector2d, u: sc.Vector1d, T: sc.Scalar64) -> Annotated[sc.Vector2d, "x_next"]:
     return x + (T / N) * sc.stack([x[1], u[0]])
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("T", ()), outputs=sc.arg("l", ()))
-  def energy(x: sc.Expr, u: sc.Expr, T: sc.Expr) -> sc.Expr:
+  @sc.function
+  def energy(x: sc.Vector2d, u: sc.Vector1d, T: sc.Scalar64) -> Annotated[sc.Scalar64, "l"]:
     return 0.1 * (T / N) * sc.sumsqr(u)
 
-  @sc.function(sc.arg("x", 2), sc.arg("T", ()), outputs=sc.arg("time", ()))
-  def time(x: sc.Expr, T: sc.Expr) -> sc.Expr:
+  @sc.function
+  def time(x: sc.Vector2d, T: sc.Scalar64) -> sc.Scalar64:
     return T
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("error", 2))
-  def arrive(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def arrive(x: sc.Vector2d) -> Annotated[sc.Vector2d, "error"]:
     return x - sc.const(np.array([1.0, 0.0]))
 
   return sc.DiscreteOCP(
@@ -151,28 +156,28 @@ def test_a_free_final_time_reaches_the_same_solution_through_both_lowerings() ->
 def test_the_stage_functions_compute_every_row_of_the_stage_form() -> None:
   n = 3
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("T", ()), sc.arg("gain", ()), outputs=sc.arg("x_next", 2))
-  def step(x: sc.Expr, u: sc.Expr, T: sc.Expr, gain: sc.Expr) -> sc.Expr:
+  @sc.function
+  def step(x: sc.Vector2d, u: sc.Vector1d, T: sc.Scalar64, gain: sc.Scalar64) -> Annotated[sc.Vector2d, "x_next"]:
     return x + T * sc.stack([x[1].sin(), gain * u[0] - x[0] ** 3])
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("ref", 2), outputs=sc.arg("l", ()))
-  def track(x: sc.Expr, u: sc.Expr, ref: sc.Expr) -> sc.Expr:
+  @sc.function
+  def track(x: sc.Vector2d, u: sc.Vector1d, ref: sc.Vector2d) -> Annotated[sc.Scalar64, "l"]:
     return sc.sumsqr(x - ref) + u[0] ** 4
 
-  @sc.function(sc.arg("x", 2), sc.arg("T", ()), sc.arg("ref", 2), outputs=sc.arg("vf", ()))
-  def arrive(x: sc.Expr, T: sc.Expr, ref: sc.Expr) -> sc.Expr:
+  @sc.function
+  def arrive(x: sc.Vector2d, T: sc.Scalar64, ref: sc.Vector2d) -> Annotated[sc.Scalar64, "vf"]:
     return T * sc.sumsqr(x - ref)
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), outputs=sc.arg("g", 2))
-  def corridor(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def corridor(x: sc.Vector2d, u: sc.Vector1d) -> Annotated[sc.Vector2d, "g"]:
     return sc.stack([x[0] * u[0], x[1].cos()])
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("gain", ()), outputs=sc.arg("g", ()))
-  def power(x: sc.Expr, u: sc.Expr, gain: sc.Expr) -> sc.Expr:
+  @sc.function
+  def power(x: sc.Vector2d, u: sc.Vector1d, gain: sc.Scalar64) -> Annotated[sc.Scalar64, "g"]:
     return gain * x[1] * u[0]
 
-  @sc.function(sc.arg("x", 2), sc.arg("T", ()), outputs=sc.arg("g", ()))
-  def duration(x: sc.Expr, T: sc.Expr) -> sc.Expr:
+  @sc.function
+  def duration(x: sc.Vector2d, T: sc.Scalar64) -> Annotated[sc.Scalar64, "g"]:
     return T + x[0]
 
   ocp = sc.DiscreteOCP(
@@ -245,12 +250,12 @@ def test_pack_and_unpack() -> None:
 def test_a_stage_parameter_is_read_stage_by_stage() -> None:
   """``x+ = x + u`` tracking ``r_k`` from ``x0 = r_0`` can reach every reference exactly, at zero cost."""
 
-  @sc.function(sc.arg("x", 1), sc.arg("u", 1), sc.arg("r", 1), outputs=sc.arg("l", ()))
-  def follow(x: sc.Expr, u: sc.Expr, r: sc.Expr) -> sc.Expr:
+  @sc.function
+  def follow(x: sc.Vector1d, u: sc.Vector1d, r: sc.Vector1d) -> Annotated[sc.Scalar64, "l"]:
     return sc.sumsqr(x - r) + 1e-6 * sc.sumsqr(u)
 
-  @sc.function(sc.arg("x", 1), sc.arg("r", 1), outputs=sc.arg("vf", ()))
-  def end(x: sc.Expr, r: sc.Expr) -> sc.Expr:
+  @sc.function
+  def end(x: sc.Vector1d, r: sc.Vector1d) -> Annotated[sc.Scalar64, "vf"]:
     return sc.sumsqr(x - r)
 
   ref = np.array([0.0, 0.5, 0.2, 1.0, 1.3, 0.7, 0.9])
@@ -265,16 +270,16 @@ def test_a_stage_parameter_is_read_stage_by_stage() -> None:
 # Ported from origin/devrush tests/ocp/test_direct.py, "parameters are the union of what the functions name".
 @pytest.mark.solver("ipopt")
 def test_parameters_are_the_union_of_what_the_functions_name() -> None:
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("stiffness", ()), outputs=sc.arg("x_next", 2))
-  def spring(x: sc.Expr, u: sc.Expr, stiffness: sc.Expr) -> sc.Expr:
+  @sc.function
+  def spring(x: sc.Vector2d, u: sc.Vector1d, stiffness: sc.Scalar64) -> Annotated[sc.Vector2d, "x_next"]:
     return x + 0.1 * sc.stack([x[1], -stiffness * x[0] + u[0]])
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("target", 2), outputs=sc.arg("l", ()))
-  def tracking(x: sc.Expr, u: sc.Expr, target: sc.Expr) -> sc.Expr:
+  @sc.function
+  def tracking(x: sc.Vector2d, u: sc.Vector1d, target: sc.Vector2d) -> Annotated[sc.Scalar64, "l"]:
     return sc.sumsqr(x - target) + 0.01 * sc.sumsqr(u)
 
-  @sc.function(sc.arg("x", 2), sc.arg("target", 2), outputs=sc.arg("error", 2))
-  def reach(x: sc.Expr, target: sc.Expr) -> sc.Expr:
+  @sc.function
+  def reach(x: sc.Vector2d, target: sc.Vector2d) -> Annotated[sc.Vector2d, "error"]:
     return x - target
 
   ocp = sc.DiscreteOCP(N=10, dynamics=spring, stage_cost=tracking, terminal=(sc.StageConstraint(reach, lo=0.0, hi=0.0),), name="spring_ocp")
@@ -292,13 +297,13 @@ def test_parameters_are_the_union_of_what_the_functions_name() -> None:
   assert np.abs(stiffer - us).max() > 1e-3  # the model reads its parameter
 
 
-@sc.function(sc.arg("x", 1), sc.arg("u", 1), outputs=sc.arg("l", ()))
-def _control_effort(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def _control_effort(x: sc.Vector1d, u: sc.Vector1d) -> Annotated[sc.Scalar64, "l"]:
   return sc.sumsqr(u)
 
 
-@sc.function(sc.arg("x", 1), outputs=sc.arg("error", 1))
-def _at_two(x: sc.Expr) -> sc.Expr:
+@sc.function
+def _at_two(x: sc.Vector1d) -> Annotated[sc.Vector1d, "error"]:
   return x - 2.0
 
 
@@ -320,12 +325,12 @@ def test_state_bounds_hold_after_the_initial_state() -> None:
   """From ``x0 = 1.8`` towards 3, with ``x <= 1.5``: the initial state is data and may lie outside, every
   later state stops at the bound."""
 
-  @sc.function(sc.arg("x", 1), sc.arg("u", 1), outputs=sc.arg("l", ()))
-  def towards_three(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def towards_three(x: sc.Vector1d, u: sc.Vector1d) -> Annotated[sc.Scalar64, "l"]:
     return sc.sumsqr(x - 3.0) + 1e-3 * sc.sumsqr(u)
 
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("vf", ()))
-  def end(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def end(x: sc.Vector1d) -> Annotated[sc.Scalar64, "vf"]:
     return sc.sumsqr(x - 3.0)
 
   ocp = sc.DiscreteOCP(N=4, dynamics=integrator, stage_cost=towards_three, terminal_cost=end, x_bounds=(None, 1.5), name="state_bounds")
@@ -333,13 +338,13 @@ def test_state_bounds_hold_after_the_initial_state() -> None:
   np.testing.assert_allclose(xs.ravel(), [1.8, 1.5, 1.5, 1.5, 1.5], atol=1e-6)
 
 
-@sc.function(sc.arg("x", 1), sc.arg("u", 1), outputs=sc.arg("x_next", 1))
-def _times_step(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def _times_step(x: sc.Vector1d, u: sc.Vector1d) -> Annotated[sc.Vector1d, "x_next"]:
   return x + 0.1 * u
 
 
-@sc.function(sc.arg("x", 1), sc.arg("u", 1), outputs=sc.arg("x_next", 1))
-def _over_step(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def _over_step(x: sc.Vector1d, u: sc.Vector1d) -> Annotated[sc.Vector1d, "x_next"]:
   return x + u / 10.0
 
 
@@ -392,26 +397,29 @@ def _error(x: sc.Expr) -> sc.Expr:
 @pytest.mark.slow
 @pytest.mark.solver("ipopt")
 def test_the_builder_states_the_cart_pole_as_by_hand() -> None:
-  @sc.function(sc.arg("x", NX), sc.arg("u", NU), outputs=sc.arg("x_next", NX))
-  def step(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def step(x: Annotated[sc.Expr[np.ndarray], NX], u: Annotated[sc.Expr[np.ndarray], NU]) -> Annotated[sc.Expr[np.ndarray], NX, "x_next"]:
     return _rk4(_rk4(x, u, DT / 2), u, DT / 2)
 
-  @sc.function(sc.arg("x", NX), sc.arg("u", NU), outputs=sc.arg("l", ()))
-  def stage(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def stage(x: Annotated[sc.Expr[np.ndarray], NX], u: Annotated[sc.Expr[np.ndarray], NU]) -> Annotated[sc.Scalar64, "l"]:
     e = _error(x)
     return DT * ((sc.const(Q) * e * e).sum() + R * u[0] * u[0])
 
-  @sc.function(sc.arg("x", NX), outputs=sc.arg("vf", ()))
-  def terminal(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def terminal(x: Annotated[sc.Expr[np.ndarray], NX]) -> Annotated[sc.Scalar64, "vf"]:
     e = _error(x)
     return QN * (sc.const(Q) * e * e).sum()
 
-  @sc.function(sc.arg("x", NX), sc.arg("u", NU), outputs=sc.arg("p", 1))
-  def position(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def position(x: Annotated[sc.Expr[np.ndarray], NX], u: Annotated[sc.Expr[np.ndarray], NU]) -> Annotated[sc.Vector1d, "p"]:
     return x[:1]
 
-  @sc.problem(vars=sc.group(sc.arg("xs", (N + 1) * NX), sc.arg("us", N * NU)), params=sc.arg("x0", NX), name="hand_cartpole")
-  def by_hand(variables: tuple[sc.Expr, sc.Expr], x0: sc.Expr) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
+  @sc.problem("hand_cartpole")
+  def by_hand(
+    variables: sc.Tup[Annotated[sc.VectorXd, (N + 1) * NX, "xs"], Annotated[sc.VectorXd, N * NU, "us"]],
+    x0: Annotated[sc.VectorXd, NX],
+  ) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
     xs, us = variables
     states = [xs[k * NX : (k + 1) * NX] for k in range(N + 1)]
     cost = sum((stage(states[k], us[k : k + 1]) for k in range(N)), start=terminal(states[N]))
@@ -456,54 +464,54 @@ def test_what_an_ocp_refuses() -> None:
   with pytest.raises(TypeError, match="a bound is a number or an array"):
     sc.DiscreteOCP(N=3, dynamics=double_integrator, terminal=[sc.StageConstraint(final, hi=sc.const(1.0))])
 
-  @sc.function(sc.arg("u", 1), sc.arg("x", 1), outputs=sc.arg("l", ()))
-  def swapped(u: sc.Expr, x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def swapped(u: sc.Vector1d, x: sc.Vector1d) -> Annotated[sc.Scalar64, "l"]:
     return sc.sumsqr(x) + sc.sumsqr(u)
 
   with pytest.raises(ValueError, match="swapped takes the state first"):
     sc.DiscreteOCP(N=3, dynamics=integrator, stage_cost=swapped)
 
-  @sc.function(sc.arg("x", 2), outputs=sc.arg("x_next", 2))
-  def one_input(x: sc.Expr) -> sc.Expr:
+  @sc.function
+  def one_input(x: sc.Vector2d) -> Annotated[sc.Vector2d, "x_next"]:
     return x
 
   with pytest.raises(ValueError, match="takes the state, then the control"):
     sc.DiscreteOCP(N=3, dynamics=one_input)
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), outputs=sc.arg("x_next", 3))
-  def grows(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def grows(x: sc.Vector2d, u: sc.Vector1d) -> Annotated[sc.Vector3d, "x_next"]:
     return sc.concat([x, u])
 
   with pytest.raises(ValueError, match="returns the next state"):
     sc.DiscreteOCP(N=3, dynamics=grows)
 
-  @sc.function(sc.arg("x", 3), sc.arg("u", 1), outputs=sc.arg("l", ()))
-  def wide(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def wide(x: sc.Vector3d, u: sc.Vector1d) -> Annotated[sc.Scalar64, "l"]:
     return x.sum()
 
   with pytest.raises(ValueError, match="wide takes the state"):
     sc.DiscreteOCP(N=3, dynamics=double_integrator, stage_cost=wide)
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), outputs=sc.arg("l", 2))
-  def vector_cost(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+  @sc.function
+  def vector_cost(x: sc.Vector2d, u: sc.Vector1d) -> Annotated[sc.Vector2d, "l"]:
     return x
 
   with pytest.raises(ValueError, match="one value"):
     sc.DiscreteOCP(N=3, dynamics=double_integrator, stage_cost=vector_cost)
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("stiffness", 3), outputs=sc.arg("l", ()))
-  def clash(x: sc.Expr, u: sc.Expr, stiffness: sc.Expr) -> sc.Expr:
+  @sc.function
+  def clash(x: sc.Vector2d, u: sc.Vector1d, stiffness: sc.Vector3d) -> Annotated[sc.Scalar64, "l"]:
     return x.sum()
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("stiffness", ()), outputs=sc.arg("x_next", 2))
-  def stiff(x: sc.Expr, u: sc.Expr, stiffness: sc.Expr) -> sc.Expr:
+  @sc.function
+  def stiff(x: sc.Vector2d, u: sc.Vector1d, stiffness: sc.Scalar64) -> Annotated[sc.Vector2d, "x_next"]:
     return stiffness * x
 
   with pytest.raises(ValueError, match="'stiffness' is"):
     sc.DiscreteOCP(N=3, dynamics=stiff, stage_cost=clash)
 
-  @sc.function(sc.arg("x", 2), sc.arg("u", 1), sc.arg("initial_state", 2), outputs=sc.arg("x_next", 2))
-  def taken(x: sc.Expr, u: sc.Expr, initial_state: sc.Expr) -> sc.Expr:
+  @sc.function
+  def taken(x: sc.Vector2d, u: sc.Vector1d, initial_state: sc.Vector2d) -> Annotated[sc.Vector2d, "x_next"]:
     return x + initial_state
 
   with pytest.raises(ValueError, match="may not be named 'initial_state'"):

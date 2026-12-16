@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, cast, overload
+from typing import TYPE_CHECKING, Any, Protocol, cast, overload
 
 import numpy as np
 
 from ..ad.sparse import Triangle, _Compact, _sparse_hessian, _sparse_jacobian, sparse_hessian
+from ..function.annotated import Dual, annotation_scope, signature
 from ..function.api import gradient
 from ..function.concrete import ConcreteFunction
 from ..function.model import as_concrete
-from ..function.tree import Tree, append_parameter, arg, flat_tree, parameter_list
-from ..function.tree import group as tree_group
+from ..function.spec import _Leaf, _Spec, _Tuple, append_parameter, flat_spec
 from ..ir.expr import Expr, ExprLike, ExprOp, as_expr, check_prints_reach, concat, promote_dtype, recording_prints, substitute
 from ..ir.layout import SparseLayout
 from ..ir.types import SparsityPattern, TensorType
@@ -71,7 +72,7 @@ def bounded(expr: Expr, lo: ExprLike | None = None, hi: ExprLike | None = None, 
 class ProblemSpec[SymbolicVars]:
   """The objective, constraint groups, and box bounds returned by a problem body.
 
-  ``lb`` and ``ub`` have the variables’ tree structure. Scalar expression leaves broadcast over
+  ``lb`` and ``ub`` have the nesting of the decision variables. Scalar expression leaves broadcast over
   their variable blocks. Use ``NO_LB`` or ``NO_UB`` for an open side of one leaf.
   """
 
@@ -83,23 +84,33 @@ class ProblemSpec[SymbolicVars]:
 
 
 @dataclass(frozen=True)
-class Problem[SymbolicVars, NumericalVars, SymbolicParams, NumericalParams]:
-  """A traced backend-free problem and its declared variable and parameter trees."""
+class Problem[V: Dual[Any, Any], P: Dual[Any, Any]]:
+  """A traced backend-free problem and its variable and parameter declarations."""
 
   name: str
-  spec: ProblemSpec[SymbolicVars]
-  vars: Tree[SymbolicVars, NumericalVars]
-  params: Tree[SymbolicParams, NumericalParams]
+  _spec: ProblemSpec[Any]
+  vars: _Spec
+  params: _Spec
   _var_symbols: tuple[Expr, ...] = field(repr=False)
   _param_symbols: tuple[Expr, ...] = field(repr=False)
   stage_layout: StageLayout | None = None
   stage_functions: StageFunctions | None = None
 
+  if TYPE_CHECKING:
+
+    def _variables(self) -> V: ...
+    def _parameters(self) -> P: ...
+
+  @property
+  def spec[S, N](self: Problem[Dual[S, N], Any]) -> ProblemSpec[S]:
+    """The traced objective and constraints with bounds shaped like the decision variables."""
+    return self._spec
+
   def __post_init__(self) -> None:
     if self.stage_functions is None:
       return
     dynamics = as_concrete(self.stage_functions.dynamics)
-    nx, nu = (type_.size for type_ in dynamics.input_tree.types[:2])
+    nx, nu = (type_.size for type_ in dynamics.input_spec.types[:2])
     layout = self.stage_layout
     if layout is None or layout.N < 1 or layout.nx != (nx,) * (layout.N + 1) or layout.nu != (nu,) * layout.N + (0,):
       raise ValueError("stage Functions require a matching layout with uniform state/control sizes and no terminal controls")
@@ -126,16 +137,16 @@ def _concat_vec(exprs: tuple[Expr, ...]) -> Expr | None:
   return vectors[0] if len(vectors) == 1 else concat(vectors)
 
 
-def _oracle(name: str, input_tree: Tree[Any, Any], inputs: tuple[Expr, ...], output: str, derivative: _Compact) -> ConcreteFunction:
+def _oracle(name: str, input_spec: _Spec, inputs: tuple[Expr, ...], output: str, derivative: _Compact) -> ConcreteFunction:
   """A sparse derivative oracle storing its values in the order they are computed, which plugins read as a coordinate list."""
   leaf = derivative.leaf()
-  output_tree = arg(output, leaf.type, layout=derivative.sparsity)
-  return ConcreteFunction.build(name, input_tree, inputs, output_tree, (leaf,), output_coloring_widths=(derivative.coloring_width,))
+  output_spec = _Leaf(output, leaf.type, layout=derivative.sparsity)
+  return ConcreteFunction.build(name, input_spec, inputs, output_spec, (leaf,), output_coloring_widths=(derivative.coloring_width,))
 
 
 def _value_order(fn: ConcreteFunction) -> SparsityPattern:
   """The coordinates of ``fn``'s sparse output in the order its values are stored."""
-  layout = fn.output_tree.layouts[0]
+  layout = fn.output_spec.layouts[0]
   assert isinstance(layout, SparseLayout)
   return SparsityPattern(layout.pattern.shape, tuple(map(int, layout.rows)), tuple(map(int, layout.cols)))
 
@@ -157,7 +168,7 @@ class _NlpForm:
   Each part is derived when first read, so a QP never builds the Lagrangian Hessian.
   """
 
-  problem: Problem[Any, Any, Any, Any]
+  problem: Problem[Any, Any]
   _hessians: dict[Triangle, ConcreteFunction] = field(init=False, default_factory=dict)
 
   @cached_property
@@ -215,10 +226,10 @@ class _NlpForm:
   @cached_property
   def base(self) -> ConcreteFunction:
     problem, f, g = self.problem, self.f, self.g
-    input_tree = parameter_list((arg(self.x_name, self.x.type), problem.params))
-    output_tree: Tree[Any, Any] = arg("f", f.type) if g is None else tree_group(arg("f", f.type), arg("g", g.type))
+    input_spec = _Tuple((_Leaf(self.x_name, self.x.type), problem.params))
+    output_spec: _Spec = _Leaf("f", f.type) if g is None else _Tuple((_Leaf("f", f.type), _Leaf("g", g.type)))
     outputs = (f,) if g is None else (f, g)
-    return ConcreteFunction.build(f"{problem.name}_base", input_tree, (self.x, *problem._param_symbols), output_tree, outputs)
+    return ConcreteFunction.build(f"{problem.name}_base", input_spec, (self.x, *problem._param_symbols), output_spec, outputs)
 
   @cached_property
   def grad(self) -> ConcreteFunction:
@@ -229,16 +240,16 @@ class _NlpForm:
     if self.g is None:
       return None
     jac = _sparse_jacobian(self.g, self.x)
-    return _oracle(f"{self.problem.name}_jac", self.base.input_tree, (self.x, *self.problem._param_symbols), f"spjac_g_{self.x_name}", jac)
+    return _oracle(f"{self.problem.name}_jac", self.base.input_spec, (self.x, *self.problem._param_symbols), f"spjac_g_{self.x_name}", jac)
 
   @cached_property
   def jac_sparsity(self) -> SparsityPattern:
     return SparsityPattern.empty((0, self.x.size)) if self.jac is None else _value_order(self.jac)
 
   @cached_property
-  def _multipliers(self) -> tuple[Tree[Any, Any], tuple[Expr, ...]]:
-    tree = self.base.output_tree.relabel("lam:")
-    return tree, tuple(tree.flatten_symbolic(tree.symbols(), f"{self.problem.name} multipliers"))
+  def _multipliers(self) -> tuple[_Spec, tuple[Expr, ...]]:
+    declaration = self.base.output_spec.relabel("lam:")
+    return declaration, tuple(declaration.flatten_symbolic(declaration.symbols(), f"{self.problem.name} multipliers"))
 
   @cached_property
   def hess_full(self) -> _Compact:
@@ -252,10 +263,10 @@ class _NlpForm:
   def hess(self, triangle: Triangle) -> ConcreteFunction:
     """The Lagrangian Hessian oracle that stores ``triangle`` of the matrix."""
     if triangle not in self._hessians:
-      tree, multipliers = self._multipliers
+      declaration, multipliers = self._multipliers
       self._hessians[triangle] = _oracle(
         f"{self.problem.name}_hess_{triangle}",
-        append_parameter(self.base.input_tree, tree),
+        append_parameter(self.base.input_spec, declaration),
         (self.x, *self.problem._param_symbols, *multipliers),
         f"sphess_gamma_{self.x_name}_{self.x_name}",
         self.hess_full.triangle(triangle),
@@ -297,7 +308,7 @@ class _NlpForm:
     return ConcreteFunction._from_exprs(f"{problem.name}_bounds", problem._param_symbols, outputs, problem.params.names, names)
 
 
-def _normalize_spec[SV](spec: ProblemSpec[SV], vars: Tree[SV, Any]) -> ProblemSpec[SV]:
+def _normalize_spec[SV](spec: ProblemSpec[SV], vars: _Spec) -> ProblemSpec[SV]:
   if not isinstance(spec, ProblemSpec):
     raise TypeError(f"problem body must return ProblemSpec, got {type(spec).__name__}")
   minimize = as_expr(spec.minimize)
@@ -339,7 +350,7 @@ def _normalize_spec[SV](spec: ProblemSpec[SV], vars: Tree[SV, Any]) -> ProblemSp
   return ProblemSpec(minimize, eq, ineq, bounds[0], bounds[1])
 
 
-def _spec_exprs[SV](spec: ProblemSpec[SV], vars: Tree[SV, Any]) -> tuple[Expr, ...]:
+def _spec_exprs[SV](spec: ProblemSpec[SV], vars: _Spec) -> tuple[Expr, ...]:
   exprs: list[Expr] = [spec.minimize, *spec.eq]
   for group in spec.ineq:
     exprs.append(group.expr)
@@ -354,7 +365,7 @@ def _spec_exprs[SV](spec: ProblemSpec[SV], vars: Tree[SV, Any]) -> tuple[Expr, .
   return tuple(exprs)
 
 
-def _substitute_spec[SV](spec: ProblemSpec[SV], vars: Tree[SV, Any], replacements: dict[Expr, Expr]) -> ProblemSpec[SV]:
+def _substitute_spec[SV](spec: ProblemSpec[SV], vars: _Spec, replacements: dict[Expr, Expr]) -> ProblemSpec[SV]:
   def sub(expr: Expr | None) -> Expr | None:
     return None if expr is None else substitute(expr, replacements)
 
@@ -374,54 +385,79 @@ def _substitute_spec[SV](spec: ProblemSpec[SV], vars: Tree[SV, Any], replacement
   )
 
 
-@overload
-def problem[SV, NV, SP, NP](
-  *, vars: Tree[SV, NV], params: Tree[SP, NP], name: str | None = None
-) -> Callable[[Callable[[SV, SP], ProblemSpec[SV]]], Problem[SV, NV, SP, NP]]: ...
+class _NamedProblem(Protocol):
+  @overload
+  def __call__[V: Dual[Any, Any], P: Dual[Any, Any]](self, fn: Callable[[V, P], ProblemSpec[Any]], /) -> Problem[V, P]: ...
+  @overload
+  def __call__[V: Dual[Any, Any]](self, fn: Callable[[V], ProblemSpec[Any]], /) -> Problem[V, Any]: ...
 
 
 @overload
-def problem[SV, NV](
-  *, vars: Tree[SV, NV], params: None = None, name: str | None = None
-) -> Callable[[Callable[[SV], ProblemSpec[SV]]], Problem[SV, NV, Any, Any]]: ...
+def problem[V: Dual[Any, Any], P: Dual[Any, Any]](fn: Callable[[V, P], ProblemSpec[Any]], /) -> Problem[V, P]: ...
+@overload
+def problem[V: Dual[Any, Any]](fn: Callable[[V], ProblemSpec[Any]], /) -> Problem[V, Any]: ...
+@overload
+def problem(label: str, /) -> _NamedProblem: ...
+def problem(body: Callable[..., ProblemSpec[Any]] | str | None = None, /) -> Any:
+  """Trace a problem from its annotated decision variables and optional parameters.
+
+  Each argument can be a tensor or a nested Tup with fully specified leaves.
+  With one argument, free symbolic inputs become parameters in discovery order.
+  Use ``@problem("name")`` to override the function name.
+  """
+  if body is None:
+    raise TypeError('use @sc.problem without parentheses or @sc.problem("name")')
+  scope = annotation_scope(sys._getframe(1))
+  if isinstance(body, str):
+    return lambda fn: _declared_problem(fn, body, scope(fn))
+  return _declared_problem(body, getattr(body, "__name__", "problem"), scope(body))
 
 
-def problem(
-  *, vars: Tree[Any, Any], params: Tree[Any, Any] | None = None, name: str | None = None
-) -> Callable[[Callable[..., ProblemSpec[Any]]], Problem[Any, Any, Any, Any]]:
-  """Trace a backend-free problem over declared variables and parameters."""
+def _declared_problem(fn: Callable[..., ProblemSpec[Any]], name: str, localns: Mapping[str, Any]) -> Problem[Any, Any]:
+  declared = signature(fn, name, localns)
+  if declared is None or len(declared[0]) not in (1, 2):
+    raise TypeError(f"{name}: annotate one decision argument and optionally one parameter argument")
+  inputs, _ = declared
+  for declaration in inputs:
+    if declaration.has_holes:
+      raise TypeError(
+        f"{name}: problem variables and parameters require concrete shapes, dtypes and storage patterns, got holes in {declaration.names}"
+      )
+  for leaf, tensor in zip(inputs[0].names, inputs[0].types, strict=True):
+    if not tensor.diff:
+      raise TypeError(f"{name}: decision variable {leaf!r} must be differentiable. Move parameters to the second argument")
+  return _trace_problem(fn, inputs[0], inputs[1] if len(inputs) == 2 else None, name)
 
-  def decorate(fn: Callable[..., ProblemSpec[Any]]) -> Problem[Any, Any, Any, Any]:
-    problem_name = name or getattr(fn, "__name__", "problem")
-    symbolic_vars = vars.symbols(diff=True)
-    var_exprs = vars.flatten_symbolic(symbolic_vars, f"{problem_name} variables")
-    resolved_vars = vars.with_types(tuple(expr.type for expr in var_exprs))
 
-    if params is not None:
-      symbolic_params = params.symbols(diff=False)
-      param_exprs = params.flatten_symbolic(symbolic_params, f"{problem_name} parameters")
-      resolved_params = params.with_types(tuple(expr.type for expr in param_exprs))
-      with recording_prints() as prints:
-        spec = _normalize_spec(fn(symbolic_vars, symbolic_params), vars)
-      check_prints_reach(prints, _spec_exprs(spec, vars), f"problem {problem_name!r}")
-      declared = {expr.id for expr in (*var_exprs, *param_exprs)}
-      undeclared = [expr.name or f"%{expr.id}" for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in declared]
-      if undeclared:
-        raise ValueError(f"problem {problem_name!r} has undeclared symbolic inputs: {undeclared}")
-      return Problem(problem_name, spec, resolved_vars, resolved_params, var_exprs, param_exprs)
+def _trace_problem(fn: Callable[..., ProblemSpec[Any]], vars: _Spec, params: _Spec | None, name: str | None) -> Problem[Any, Any]:
+  problem_name = name or getattr(fn, "__name__", "problem")
+  symbolic_vars = vars.symbols(diff=True)
+  var_exprs = vars.flatten_symbolic(symbolic_vars, f"{problem_name} variables")
+  resolved_vars = vars.with_types(tuple(expr.type for expr in var_exprs))
 
+  if params is not None:
+    symbolic_params = params.symbols(diff=False)
+    param_exprs = params.flatten_symbolic(symbolic_params, f"{problem_name} parameters")
+    resolved_params = params.with_types(tuple(expr.type for expr in param_exprs))
     with recording_prints() as prints:
-      spec = _normalize_spec(fn(symbolic_vars), vars)
+      spec = _normalize_spec(fn(symbolic_vars, symbolic_params), vars)
     check_prints_reach(prints, _spec_exprs(spec, vars), f"problem {problem_name!r}")
-    free = tuple(expr for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in {var.id for var in var_exprs})
-    if any(expr.name is None for expr in free):
-      raise ValueError(f"problem {problem_name!r} has unnamed inferred parameters")
-    inferred_params = flat_tree(
-      cast(tuple[str, ...], tuple(expr.name for expr in free)),
-      tuple(TensorType(expr.shape, expr.type.dtype, diff=False) for expr in free),
-    )
-    param_exprs = inferred_params.flatten_symbolic(inferred_params.symbols(diff=False), f"{problem_name} parameters")
-    replacements = dict(zip(free, param_exprs, strict=True))
-    return Problem(problem_name, _substitute_spec(spec, vars, replacements), resolved_vars, inferred_params, var_exprs, param_exprs)
+    declared = {expr.id for expr in (*var_exprs, *param_exprs)}
+    undeclared = [expr.name or f"%{expr.id}" for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in declared]
+    if undeclared:
+      raise ValueError(f"problem {problem_name!r} has undeclared symbolic inputs: {undeclared}")
+    return Problem(problem_name, spec, resolved_vars, resolved_params, var_exprs, param_exprs)
 
-  return decorate
+  with recording_prints() as prints:
+    spec = _normalize_spec(fn(symbolic_vars), vars)
+  check_prints_reach(prints, _spec_exprs(spec, vars), f"problem {problem_name!r}")
+  free = tuple(expr for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in {var.id for var in var_exprs})
+  if any(expr.name is None for expr in free):
+    raise ValueError(f"problem {problem_name!r} has unnamed inferred parameters")
+  inferred_params = flat_spec(
+    cast(tuple[str, ...], tuple(expr.name for expr in free)),
+    tuple(TensorType(expr.shape, expr.type.dtype, diff=False) for expr in free),
+  )
+  param_exprs = inferred_params.flatten_symbolic(inferred_params.symbols(diff=False), f"{problem_name} parameters")
+  replacements = dict(zip(free, param_exprs, strict=True))
+  return Problem(problem_name, _substitute_spec(spec, vars, replacements), resolved_vars, inferred_params, var_exprs, param_exprs)

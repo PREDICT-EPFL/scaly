@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from scaly.function.concrete import ConcreteFunction
-
 from collections.abc import Sequence
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 import numpy as np
 
-from scaly.function.model import as_concrete
 import scaly as sc
-from scaly.function.tree import Tree, flat_tree
+from scaly.function.concrete import ConcreteFunction
+from scaly.function.model import as_concrete
+from scaly.function.spec import _Leaf, _Spec, flat_spec
 from scaly.ir.expr import Expr, as_expr, substitute
 from scaly.ir.types import TensorType
 from scaly.solvers.model import SolverDescriptor
+from scaly.solvers.problem import _trace_problem
 
 
 def build_nlp(
@@ -35,7 +35,7 @@ def build_nlp(
   """Express an old flat NLP test fixture through ProblemSpec."""
   if x.name is None:
     raise ValueError("test decision variable needs a name")
-  variables = sc.arg(x.name, x.type)
+  variables = _Leaf(x.name, x.type)
   declared_params = () if p is None else ((p,) if isinstance(p, Expr) else tuple(p))
   for param in declared_params:
     if param.name is None:
@@ -65,23 +65,24 @@ def build_nlp(
 
   if not declared_params:
 
-    @sc.problem(vars=variables, name=name)
     def problem_body(new_x: Expr) -> sc.ProblemSpec[Expr]:
       return spec({x: new_x})
 
+    problem = _trace_problem(problem_body, variables, None, name)
   else:
-    param_tree: Tree[Any, Any] = flat_tree(
+    param_tree: _Spec = flat_spec(
       cast(tuple[str, ...], tuple(param.name for param in declared_params)),
       tuple(TensorType(param.shape, param.type.dtype, diff=False) for param in declared_params),
     )
 
-    @sc.problem(vars=variables, params=param_tree, name=name)
     def problem_body(new_x: Expr, new_params: Any) -> sc.ProblemSpec[Expr]:
       replacements = {x: new_x}
       replacements.update(zip(declared_params, param_tree.flatten_symbolic(new_params, "test parameters"), strict=True))
       return spec(replacements)
 
-  return sc.solver(problem_body, solver, name=name, options=options)
+    problem = _trace_problem(problem_body, variables, param_tree, name)
+
+  return sc.solver(problem, solver, name=name, options=options)
 
 
 def build_qp(
@@ -107,10 +108,9 @@ def build_qp(
   n = P_expr.shape[0]
   if c_expr.shape != (n,):
     raise ValueError(f"c must have shape ({n},), got {c_expr.shape}")
-  variable = sc.arg("decision", n)
 
-  @sc.problem(vars=variable, name=name)
-  def problem_body(x: Expr) -> sc.ProblemSpec[Expr]:
+  @sc.problem(name or "problem_body")
+  def problem_body(x: Annotated[sc.VectorXd, n, "decision"]) -> sc.ProblemSpec[Expr]:
     equalities = () if A_eq is None else (as_expr(A_eq) @ x - as_expr(b_eq),)
     inequalities = ()
     if G_ineq is not None:

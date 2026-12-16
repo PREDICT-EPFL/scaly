@@ -1,5 +1,6 @@
 """Assemble the sparse interior-point system without its factorization or solve."""
 
+from typing import Annotated
 import numpy as np
 
 import scaly as sc
@@ -15,8 +16,8 @@ def kkt_assembly():
   slots = [0, 13, 1, 2, 3, 5, 10, 4, 6, 10, 7, 8, 11, 9, 12]
   primal_diagonal = (rows == cols) & (cols < 3)
 
-  @sc.function(sc.arg("data", 10), sc.arg("xr", 3), sc.arg("dr", ()), sc.arg("zr", 2), name="kkt_assembly")
-  def assemble(data, xr, dr, zr):
+  @sc.function("kkt_assembly")
+  def assemble(data: Annotated[sc.VectorXd, 10], xr: sc.Vector3d, dr: sc.Scalar64, zr: sc.Vector2d):
     blocks = sc.concat((data[:3], data[3:7], data[7:], dr.reshape((1,)), zr, sc.const([0.0])))
     value = sc.gather(blocks, slots)
     base = sc.where((rows == cols) & (cols >= 3), -value, value)

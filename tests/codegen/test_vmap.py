@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Annotated
 import re
 
 import numpy as np
@@ -12,8 +13,8 @@ from scaly.ir.expr import is_map
 from scaly.codegen.toolchain import VectorWidth
 
 
-@sc.function(sc.arg("x", 2), outputs=sc.arg("g"), name="vmap_sphess_codegen_piece")
-def _sphess_piece(x: sc.Expr) -> sc.Expr:
+@sc.function("vmap_sphess_codegen_piece")
+def _sphess_piece(x: sc.Vector2d) -> Annotated[sc.AnyTensor, "g"]:
   hidden = sc.stack([x[0] * x[1], x[0] - 0.4 * x[1]])
   return sc.stack([(hidden.tanh() ** 2).sum()])
 
@@ -23,9 +24,9 @@ def _render_sphess(length: int, lanes: VectorWidth) -> tuple[str, tuple[str, ...
   from scaly.codegen import render_c_source
   from scaly.ir.expr import topo
 
-  @sc.function(sc.arg("z", 2 * length), outputs=sc.group(sc.arg("f"), sc.arg("g")), name=f"vmap_sphess_codegen_base_{length}")
-  def base(z: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return ((z * z).sum(), _mapped_call(_sphess_piece, length, [(z, 0, 2)]))
+  @sc.function(f"vmap_sphess_codegen_base_{length}")
+  def base(z: Annotated[sc.VectorXd, 2 * length]) -> sc.Tup[Annotated[sc.AnyTensor, "f"], Annotated[sc.AnyTensor, "g"]]:
+    return sc.tup((z * z).sum(), _mapped_call(_sphess_piece, length, [(z, 0, 2)]))
 
   sphess = base.factory(f"vmap_sphess_codegen_{length}", ["z", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z")], aux={"gamma": ["f", "g"]})
   vmap_nodes = [node for node in topo(as_concrete(sphess).outputs) if is_map(node)]
@@ -64,17 +65,17 @@ def test_sparse_hessian_triangle_c_source_has_no_full_nnz_buffer() -> None:
   from scaly.codegen import render_c_source
   from scaly.ir.expr import topo
 
-  @sc.function(sc.group(sc.arg("x", 2), sc.arg("shared", 1)), outputs=sc.arg("g"), name="triangle_shared_piece")
-  def piece(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("triangle_shared_piece")
+  def piece(inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector1d, "shared"]]) -> Annotated[sc.AnyTensor, "g"]:
     piece_x, shared = inputs
     hidden = sc.stack([piece_x[0] * piece_x[1] + shared[0] * piece_x[0], piece_x[0] - 0.4 * piece_x[1] + shared[0] * piece_x[1]])
     return sc.stack([(hidden.tanh() ** 2).sum()])
 
   length = 3
 
-  @sc.function(sc.arg("z", 2 * length + 1), outputs=sc.group(sc.arg("f"), sc.arg("g")), name="triangle_shared_vmap_base")
-  def base(z: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return ((z * z).sum(), _mapped_call(piece, length, [(z, 0, 2), (z, 2 * length, 0)]))
+  @sc.function("triangle_shared_vmap_base")
+  def base(z: Annotated[sc.VectorXd, 2 * length + 1]) -> sc.Tup[Annotated[sc.AnyTensor, "f"], Annotated[sc.AnyTensor, "g"]]:
+    return sc.tup((z * z).sum(), _mapped_call(piece, length, [(z, 0, 2), (z, 2 * length, 0)]))
 
   full = base.factory(
     "triangle_shared_vmap_full",
@@ -105,13 +106,13 @@ def test_sparse_hessian_triangle_c_source_has_no_full_nnz_buffer() -> None:
 def test_callee_formal_named_w_avoids_workspace_collision() -> None:
   # The rendered callee signature appends the `double* w` workspace tail; a formal named `w` used
   # to redefine that parameter and fail to compile.
-  @sc.function(sc.group(sc.arg("x", 3), sc.arg("w", 3)), outputs=sc.arg("y"), name="w_name_piece")
-  def piece(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("w_name_piece")
+  def piece(inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.Vector3d, "w"]]) -> Annotated[sc.AnyTensor, "y"]:
     x, w = inputs
     return x * w + w.sin()
 
-  @sc.function(sc.group(sc.arg("z", 6), sc.arg("w", 3)), outputs=sc.arg("y", 6), name="w_name_vmap")
-  def fn(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("w_name_vmap")
+  def fn(inputs: sc.Tup[Annotated[sc.VectorXd, 6, "z"], Annotated[sc.Vector3d, "w"]]) -> Annotated[sc.VectorXd, 6, "y"]:
     z, wv = inputs
     return _mapped_call(piece, 2, [(z, 0, 3), (wv, 0, 0)])
 
@@ -154,24 +155,28 @@ def _rk4_bicycle_eq_vmap(horizon: int) -> sc.Function:
     k4 = ode(x + dt * k3, u, params)
     return x + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
-  @sc.function(sc.group(sc.arg("z", RK4_NZ), sc.arg("p", RK4_NX)), outputs=sc.arg("eq"), name="rk4_bicycle_initial")
-  def eq_initial(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("rk4_bicycle_initial")
+  def eq_initial(
+    inputs: sc.Tup[Annotated[sc.Expr[np.ndarray], RK4_NZ, "z"], Annotated[sc.Expr[np.ndarray], RK4_NX, "p"]],
+  ) -> Annotated[sc.AnyTensor, "eq"]:
     z, p = inputs
     return z[:RK4_NX] - p[:RK4_NX]
 
-  @sc.function(
-    sc.group(sc.arg("z", RK4_NZ), sc.arg("znext", RK4_NZ), sc.arg("params", RK4_N_PARAMS)), outputs=sc.arg("eq"), name="rk4_bicycle_interstage"
-  )
-  def eq_interstage(inputs: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function("rk4_bicycle_interstage")
+  def eq_interstage(
+    inputs: sc.Tup[
+      Annotated[sc.Expr[np.ndarray], RK4_NZ, "z"],
+      Annotated[sc.Expr[np.ndarray], RK4_NZ, "znext"],
+      Annotated[sc.Expr[np.ndarray], RK4_N_PARAMS, "params"],
+    ],
+  ) -> Annotated[sc.AnyTensor, "eq"]:
     z, znext, params = inputs
     return rk4(z[:RK4_NX], z[RK4_NX : RK4_NX + RK4_NU], params) - znext[:RK4_NX]
 
-  @sc.function(
-    sc.group(sc.arg("z", RK4_NZ * (horizon + 1)), sc.arg("p", sc.TensorType((n_param,), diff=False))),
-    outputs=sc.arg("eq"),
-    name=f"rk4_bicycle_eq_vmap_N{horizon}",
-  )
-  def eq(inputs: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
+  @sc.function(f"rk4_bicycle_eq_vmap_N{horizon}")
+  def eq(
+    inputs: sc.Tup[Annotated[sc.VectorXd, RK4_NZ * (horizon + 1), "z"], Annotated[sc.DenseTensor, sc.TensorType((n_param,), diff=False), "p"]],
+  ) -> Annotated[sc.AnyTensor, "eq"]:
     z, p = inputs
     initial = eq_initial((z[:RK4_NZ], p[:RK4_NX]))
     mapped = _mapped_call(

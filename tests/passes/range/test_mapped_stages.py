@@ -1,5 +1,6 @@
 """Mapped stages share scalar values, align through input offsets, and keep memory ordering."""
 
+from typing import Annotated
 from scaly.ir.expr import _scatter_zero
 
 import numpy as np
@@ -137,9 +138,9 @@ def test_sparse_hessian_lower_triangle_has_only_surviving_stage_stores(objective
   stage = _function("range_hess_stage", [x], [sc.stack([x[0] * x[1] + x[0].sin() + x[1] ** 3])])
   length = 11
 
-  @sc.function(sc.arg("z", 2 * length), outputs=sc.group(sc.arg("f", ()), sc.arg("g", length)), name="range_hess_base")
-  def base(z: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    return (z[:objective_size] * z[:objective_size]).sum(), sc.vmap(stage, length)(z).ravel()
+  @sc.function("range_hess_base")
+  def base(z: Annotated[sc.VectorXd, 2 * length]) -> sc.Tup[Annotated[sc.Scalar64, "f"], Annotated[sc.VectorXd, length, "g"]]:
+    return sc.tup((z[:objective_size] * z[:objective_size]).sum(), sc.vmap(stage, length)(z).ravel())
 
   hess = base.factory("range_hess", ["z", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z", triangle="lower")], aux={"gamma": ["f", "g"]})
   prog = lower_function(hess)

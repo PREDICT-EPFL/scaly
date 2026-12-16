@@ -12,16 +12,36 @@ from typing import Any, TYPE_CHECKING
 from ..ir.expr import Expr
 from ..ir.layout import DenseLayout
 from ..function.concrete import ConcreteFunction
-from ..function.extern import CLibrary, extern
+from ..function.extern import CLibrary, _Extern
 from ..function.model import Function
-from ..function.tree import Tree, arg
-from ..function.tree import flat_tree, flat_parameters
+from ..function.annotated import Dual
+from ..function.spec import _Leaf, _Spec, _Tuple, flat_parameters, flat_spec
 from ..ir.types import SparsityPattern, TensorType
 from .stages import StageLayout, detect_stage_layout
 
 
 if TYPE_CHECKING:
   from ..codegen.toolchain import BuildRecipe
+
+
+type SolverFunction[SV, NV, SP, NP] = Function[
+  Dual[tuple[SV, SV, Expr, Expr, SP], tuple[NV, NV, np.ndarray, np.ndarray, NP]],
+  Dual[tuple[SV, SV, Expr, Expr], tuple[NV, NV, np.ndarray, np.ndarray]],
+]
+"""The plain ``Function`` behind a ``Solver``: inputs ``(vars_init, lam_box0, lam_eq0, lam_ineq0, params)``,
+outputs ``(vars, lam_box, lam_eq, lam_ineq)``."""
+
+
+def solver_signature(variables: _Spec, params: _Spec, n_eq: int, n_ineq: int) -> tuple[_Tuple, _Tuple]:
+  outputs = (variables, variables.relabel("lam:"), _Leaf("lam_eq", TensorType((n_eq,))), _Leaf("lam_ineq", TensorType((n_ineq,))))
+
+  def named(spec: _Spec, name: str) -> _Spec:
+    if isinstance(spec, _Tuple) and spec.struct:
+      return _Tuple(spec.parts, struct=spec.struct, parameter=name, fields=spec.fields)
+    return spec
+
+  initial = (named(outputs[0], "x0"), named(outputs[1], "lam_box0"), *outputs[2:], params)
+  return _Tuple(initial), _Tuple((variables, named(outputs[1], "lam_box"), *outputs[2:]))
 
 
 @dataclass(frozen=True)
@@ -146,16 +166,16 @@ class SolverDescriptor:
 
 def descriptor_function(
   descriptor: SolverDescriptor,
-  input_tree: Tree[Any, Any] | None = None,
-  output_tree: Tree[Any, Any] | None = None,
-) -> Function[Any, Any, Any, Any]:
+  input_spec: _Spec | None = None,
+  output_spec: _Spec | None = None,
+) -> Function[Any, Any]:
   """Build a Function calling the plugin's concrete extern bridge."""
   from .registry import get_backend
 
   input_exprs = tuple(Expr.sym(name, shape) for name, shape in descriptor.input_signature)
   output_exprs = tuple(Expr.const(np.zeros(shape)) for _, shape in descriptor.output_signature)
-  inputs = input_tree or flat_parameters(tuple(name for name, _ in descriptor.input_signature), tuple(expr.type for expr in input_exprs))
-  outputs = output_tree or flat_tree(tuple(name for name, _ in descriptor.output_signature), tuple(expr.type for expr in output_exprs))
+  inputs = input_spec or flat_parameters(tuple(name for name, _ in descriptor.input_signature), tuple(expr.type for expr in input_exprs))
+  outputs = output_spec or flat_spec(tuple(name for name, _ in descriptor.output_signature), tuple(expr.type for expr in output_exprs))
   if any(isinstance(layout, DenseLayout) for layout in (*inputs.layouts, *outputs.layouts)):
     raise ValueError("solvers require row-major dense leaves; use an ordinary Function wrapper for a column-major interface")
   inputs = inputs.with_types(tuple(TensorType(type_.shape, type_.dtype) for type_ in inputs.types))
@@ -176,10 +196,11 @@ def descriptor_function(
     link=tuple(flag[2:] for flag in backend.link_flags if flag.startswith("-l")),
     compile_flags=tuple(flag for flag in backend.link_flags if not flag.startswith("-l")),
   )
-  call = extern(
+  call = _Extern(
     library,
     f"{c_ident(descriptor.name)}_solve",
-    inputs=tuple(arg(name, value.type) for name, value in zip(inputs.names, input_exprs)),
-    outputs=outputs,
+    _Tuple(tuple(_Leaf(name, value.type) for name, value in zip(inputs.names, input_exprs))),
+    outputs,
+    0,
   )
   return Function._from_instance(prototype._replace(outputs=call._call(input_exprs)))

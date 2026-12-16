@@ -45,10 +45,7 @@ name `x` later does not change the recorded graph.
 
 Shapes, indexing, broadcasting, and arithmetic follow NumPy conventions.
 Here, `x[1:]` has shape `(1,)`, so concatenating it with `u` produces a vector
-of shape `(2,)`. `*` is elementwise multiplication and `@` is matrix
-multiplication with NumPy's `matmul` rules. The last two axes multiply as
-matrices and leading axes broadcast, so `(2, 1, 3, 4) @ (5, 4, 6)` has
-shape `(2, 5, 3, 6)`.
+of shape `(2,)`. `*` multiplies elements in corresponding positions.
 The [expression reference](../api/core.md#expressions) lists
 `Expr` methods, and [array builders](../api/core.md#builders) include operations
 such as `sc.concat`, `sc.stack`, and `sc.sumsqr`.
@@ -67,20 +64,13 @@ The `@sc.function` decorator constructs one by running a Python body with
 symbolic inputs:
 
 ```python
-@sc.function(sc.arg("x", 2), sc.arg("u", 1), outputs=sc.arg("xnext"))
-def model(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def model(x: sc.Vector2d, u: sc.Vector1d):
     return x + 0.1 * sc.concat([x[1:], u])
 ```
 
-`sc.arg` declares one named array. Here, each Python parameter has its own
-argument declaration. The output is named `xnext`, whose shape is inferred
-from the returned expression because its declaration gives no shape. Use `sc.group`
-to combine arguments into a tuple when a parameter or output has several parts.
-
-The decorator creates one symbol per declaration, exactly as `sc.sym("x", 2)`
-and `sc.sym("u", 1)` did above, runs the body once with them, and records the
-returned expression. After decoration, `model` is an `sc.Function` object, rather than
-the original Python function. It remains callable:
+The annotations create the same two symbolic vectors as before. Scaly runs
+the body once and infers the output from the returned expression. You can now call `model` with arrays.
 
 ```python
 x1 = model(np.array([1.0, 2.0]), np.array([0.5]))
@@ -93,25 +83,8 @@ generates and compiles C. Subsequent calls reuse the compiled code. The Python
 body does not run again. A call with symbolic expressions instead includes
 the function in a larger graph, as the trajectory example below demonstrates.
 
-The declarations determine the call structure. `sc.group` introduces a tuple,
-whereas a single `sc.arg` takes or returns an array directly. Shape `()` denotes
-a scalar, and shape `(1,)` denotes a one-element vector. These are distinct.
-The [functions guide](functions.md) covers nested groups and other declarations.
-
-### Body annotations and call types
-
-The `sc.Expr` annotations let a type checker verify operations on `x` and `u`
-inside the body, and verify their agreement with the decorator. They are
-optional and do not change tracing or evaluation. The decorator defines
-runtime behavior and the types of symbolic and numerical calls.
-
-Declaring every input shape is more to write than a plain Python function, and
-this guide does it everywhere. The shapes are what let one definition become
-one compiled function with fixed buffer sizes, exported as it is. Declarations
-can leave input shapes open, but each shape then has to be supplied later, at
-the call or before export. The boilerplate moves rather than disappears. The
-[functions guide](functions.md#leaving-shapes-out) covers these templates and
-when they pay off.
+Scaly checks array shapes at runtime. Add a return annotation such as
+`-> sc.Vector2d` when you want [ty to check the result type](functions.md#reading-a-signature).
 
 ## Derivatives are Functions too
 
@@ -125,13 +98,14 @@ For the model above,
 `sc.jacobian` constructs an `sc.Function` for this derivative:
 
 ```python
-model_jac = sc.jacobian(model, "xnext", "x")
+model_jac = sc.jacobian(model, wrt="x")
 print(model_jac(np.array([1.0, 2.0]), np.array([0.5])))
 # [[1.  0.1]
 #  [0.  1. ]]
 ```
 
-The strings select the output and input by their declared names. `model_jac`
+`wrt="x"` selects the input to differentiate with respect to. There is only
+one output, so Scaly selects it automatically. `model_jac`
 keeps the input structure of `model`, even though this particular Jacobian is
 constant. For a nonlinear model, the supplied values determine where the
 Jacobian is evaluated.
@@ -155,15 +129,16 @@ J(x_0, U) = \sum_{k=0}^{N-1}\left(\lVert x_k\rVert^2 + 0.1 u_k^2\right)
 \]
 
 ```python
+from typing import Annotated
+
 N = 20
 
+type ControlSequence = Annotated[sc.VectorXd, N]
 
-@sc.function(
-    sc.arg("x0", 2), sc.arg("us", N),
-    outputs=sc.group(sc.arg("xN"), sc.arg("cost")),
-)
-def rollout(x: sc.Expr, us: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-    cost = sc.const(0.0)
+@sc.function
+def rollout(x0: sc.Vector2d, us: ControlSequence):
+    x = x0
+    cost = 0.0
     for k in range(N):
         u = us[k : k + 1]
         cost = cost + sc.sumsqr(x) + 0.1 * sc.sumsqr(u)
@@ -178,10 +153,8 @@ print(xN, float(cost))
 # [1. 0.] 30.0
 ```
 
-`sc.const(0.0)` creates a constant expression, and `sc.sumsqr(x)` expresses
-\(\lVert x\rVert^2\). The symbolic call `model(x, u)` records a call to the
-existing `Function` inside `rollout`. The two declarations in the output group
-give the numerical result its tuple structure.
+`sc.sumsqr(x)` expresses \(\lVert x\rVert^2\). Each `model(x, u)` records a call to the existing
+function. `rollout` returns the final state and the total cost.
 
 Python runs while the decorator builds the graph. Consequently, this `for`
 loop creates `N` successive calls to `model`. It does not record a loop.
@@ -210,8 +183,8 @@ The recurrence is already built into `rollout`. `sc.problem` adds the objective,
 terminal equality, and control bounds:
 
 ```python
-@sc.problem(vars=sc.arg("us", N), params=sc.arg("x0", 2))
-def control_problem(us: sc.Expr, x0: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def control_problem(us: ControlSequence, x0: sc.Vector2d):
     xN, cost = rollout(x0, us)
     return sc.ProblemSpec(
         minimize=cost,
@@ -230,35 +203,25 @@ constraint expressions, and bounds returned in `sc.ProblemSpec` are also
 parameters without evaluating them numerically.
 
 The decorator creates an `sc.Problem`, which describes the optimization problem
-independently of the solver. `vars` declares what the solver may change, and
-`params` declares what stays fixed during each solve. Expressions in `eq` are
-constrained to zero. The scalar `lb` and `ub` bounds apply to every control.
+independently of the solver. The first argument holds the decision variables.
+The optional second argument holds parameters that stay fixed during each solve.
+Expressions in `eq` are constrained to zero. The scalar `lb` and `ub` bounds apply
+to every control.
 
 `sc.solver` selects a backend and returns an `sc.Solver`. Scaly constructs
 the objective, constraint, and derivative functions that backend needs.
 The numerical call takes the problem parameters:
 
 ```python
-us_opt, lam_box, lam_eq, lam_ineq = solve(x0)
-status = solve.stats().to_solver_status()
-print(status.name)  # OK
-assert status.ok
+us_opt, *_ = solve(x0)
+assert solve.stats().to_solver_status().ok
 
-xN_opt, cost_opt = rollout(x0, us_opt)
+xN_opt, _ = rollout(x0, us_opt)
 print(np.abs(xN_opt).max() < 1e-6)  # True
 ```
 
-The result contains the controls and multipliers for variable bounds, equality
-constraints, and inequality constraints. `lam_ineq` is empty here because the
-problem has only variable bounds and equalities. Solver status is separate
-from these arrays and indicates whether the solve succeeded.
-
-Initial variables and multipliers default to zero. The keyword `x0` names the
-initial decision variables, not the state, so `solve(x0, x0=us0)` starts from
-the control sequence `us0`. `warm=` accepts a previous result for a warm start.
-The [solver guide](solvers.md) describes backend-specific warm-start
-behavior and the underlying `solve.function`, an `sc.Function` with explicit
-inputs for the initial variables and multipliers.
+The first result is the optimal control sequence. The [solver guide](solvers.md)
+explains the remaining results, solver status and warm starts.
 
 ## Generated C for deployment
 
@@ -276,8 +239,7 @@ write_module(model, Path("generated"))
 
 This writes `generated/model.c` and `generated/model.h`. Passing `solve` instead
 exports the solver and its model calculations. That code also needs the native
-IPOPT libraries. Exporting files ahead of the application build is the
-ahead-of-time (AOT) path, in contrast to just-in-time (JIT) compilation on the first Python call.
+IPOPT libraries.
 
 The [code generation guide](codegen.md) describes export options, compilation,
 and the generated C and C++ APIs, including argument buffers, working memory,
@@ -305,34 +267,30 @@ Each dynamics residual, or *defect*, now takes candidate states as inputs.
 Its evaluation does not depend on the result of another defect evaluation:
 
 ```python
-@sc.function(
-    sc.arg("x", 2), sc.arg("u", 1), sc.arg("xnext", 2),
-    outputs=sc.arg("defect"),
-)
-def defect(x: sc.Expr, u: sc.Expr, xnext: sc.Expr) -> sc.Expr:
+@sc.function
+def defect(x: sc.Vector2d, u: sc.Vector1d, xnext: sc.Vector2d):
     return model(x, u) - xnext
 
 
-@sc.problem(vars=sc.arg("w", 3 * N + 2), params=sc.arg("x0", 2))
-def multiple_shooting(w: sc.Expr, x0: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
-    states = w[: 2 * (N + 1)].reshape((N + 1, 2))
-    controls = w[2 * (N + 1) :]
-    defects = sc.vmap(defect, N)(states[:-1], controls.reshape((N, 1)), states[1:]).ravel()
+type States = Annotated[sc.MatrixXd, (N + 1, 2)]
+type Controls = Annotated[sc.MatrixXd, (N, 1)]
+
+@sc.problem
+def multiple_shooting(trajectory: sc.Tup[States, Controls], x0: sc.Vector2d):
+    states, controls = trajectory
+    defects = sc.vmap(defect, N)(states[:-1], controls, states[1:]).ravel()
     return sc.ProblemSpec(
         minimize=sc.sumsqr(states[:-1]) + 0.1 * sc.sumsqr(controls)
                  + 10.0 * sc.sumsqr(states[-1]),
         eq=(states[0] - x0, defects, states[-1]),
-        ineq=(sc.bounded(controls, lo=-2.0, hi=2.0),),
+        ineq=(sc.bounded(controls.ravel(), lo=-2.0, hi=2.0),),
     )
 ```
 
-`w` stacks `N + 1` two-element states followed by `N` controls. Reshaping the
-states to `(N + 1, 2)` and the controls to `(N, 1)` puts the stage index on the
-leading axis, which is the axis `vmap` maps over. The mapped call passes the
-three arguments of `defect` separately, and call `k` receives row `k` of each.
-`states[:-1]` supplies stages `0` through `N - 1`, and `states[1:]` supplies
-stages `1` through `N`. `sc.bounded` expresses the control
-limits as inequalities within the larger decision vector.
+`sc.Tup` groups the two matrices into one argument. Each row represents a stage.
+The mapped call passes row `k` of each argument to `defect`. The slices
+`states[:-1]` and `states[1:]` pair each state with its successor.
+The solver returns the optimal trajectory as a pair of matrices with the same shapes.
 
 The difference in generated structure is roughly as follows. These are sketches
 with simplified signatures, before any inlining or other compiler optimization:

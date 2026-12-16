@@ -1,5 +1,6 @@
 """Stored allocation and access maps at sparse function boundaries."""
 
+from typing import Annotated
 import numpy as np
 import pytest
 from scipy import sparse
@@ -14,13 +15,22 @@ from scaly.passes.range import lower_function
 def test_sparse_arithmetic_with_different_patterns_batches_and_broadcasts(lowering):
   p = CanonicalPattern((3, 4), (0, 1, 2), (3, 0, 2))
   q = CanonicalPattern((3, 4), (0, 1, 2), (0, 0, 1))
-  xleaf = sc.arg("x", sc.TensorType((2, 3, 4), pattern=p), layout="csc")
-  yleaf = sc.arg("y", sc.TensorType(q.shape, pattern=q), layout="csr")
+  xleaf = Annotated[sc.AnyTensor, sc.TensorType((2, 3, 4), pattern=p), "x", sc.CSC]
+  yleaf = Annotated[sc.AnyTensor, sc.TensorType(q.shape, pattern=q), "y", sc.CSR]
 
-  @sc.function(xleaf, yleaf, sc.arg("scale", (2, 1, 1)))
-  def f(x, y, scale):
+  def f_body(x, y, scale):
     result = (x.sin() + y) * x * scale
     return result.with_lowering(lowering), result.sum()
+
+  f = sc.Function.build(
+    f_body,
+    (
+      xleaf,
+      yleaf,
+      Annotated[sc.Expr[np.ndarray], (2, 1, 1), "scale"],
+    ),
+    name="f",
+  )
 
   rng = np.random.default_rng(42)
   for _ in range(5):
@@ -36,9 +46,9 @@ def test_sparse_arithmetic_with_different_patterns_batches_and_broadcasts(loweri
 
 def test_large_sparse_calls_and_maps_allocate_only_stored_values():
   pattern = CanonicalPattern((100_000, 100_000), (0, 20, 99_999), (99_999, 30, 0))
-  leaf = sc.arg("x", sc.TensorType(pattern.shape, pattern=pattern), layout="csc")
-  stage = sc.function(leaf, name="large_sparse_stage")(lambda x: x.sin().block())
-  nested = sc.function(leaf, name="large_sparse_nested")(lambda x: stage(x) * 2.0)
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, pattern=pattern), "x", sc.CSC]
+  stage = sc.Function.build(lambda x: x.sin().block(), (leaf,), name="large_sparse_stage")
+  nested = sc.Function.build(lambda x: stage(x) * 2.0, (leaf,), name="large_sparse_nested")
   mapped = sc.vmap(nested, 2)
   program = lower_function(mapped)
   buffers = [node for node in walk_program(program) if node.op == ProgramOp.BUFFER]

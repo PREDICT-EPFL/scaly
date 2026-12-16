@@ -7,6 +7,7 @@ differentiated as usual, or against finite differences.
 
 from __future__ import annotations
 
+from typing import Annotated
 import numpy as np
 import pytest
 
@@ -22,8 +23,8 @@ from scaly.solvers.graph import solver_descriptor
 def test_reverse_compaction_checks_each_callee_once(monkeypatch) -> None:
   import scaly.ad.sparsity as analysis
 
-  @sc.function(sc.arg("x", 2))
-  def masked(x):
+  @sc.function
+  def masked(x: sc.Vector2d):
     return x * sc.const([1.0, 0.0])
 
   count = 0
@@ -49,18 +50,18 @@ def test_reverse_coordinate_maps_preserve_custom_cotangent_derivatives(mapping, 
   from scaly.ad.reverse import vjp
   from scaly.function.concrete import ConcreteFunction
 
-  @sc.function(sc.arg("x", 2))
-  def masked(x):
+  @sc.function
+  def masked(x: sc.Vector2d):
     return x * sc.const([0.0, 1.0])
 
-  @sc.function()
+  @sc.function(bare=True)
   def identity(x, dx):
     return dx
 
   custom = sc.custom_derivative(masked, jvp=identity, sparsity=lambda of, wrt, shape: np.eye(*shape, dtype=bool))
 
-  @sc.function(sc.arg("x", 2))
-  def nested(x):
+  @sc.function
+  def nested(x: sc.Vector2d):
     return custom(x)
 
   x = sc.sym("custom_coordinate_x", (2, 2))
@@ -83,32 +84,32 @@ def test_reverse_coordinate_maps_preserve_custom_cotangent_derivatives(mapping, 
 
 
 def test_hessian_preserves_custom_derivative_inside_slice_cotangent() -> None:
-  @sc.function(sc.arg("x", 2))
-  def masked(x):
+  @sc.function
+  def masked(x: sc.Vector2d):
     return x * sc.const([0.0, 1.0])
 
-  @sc.function()
+  @sc.function(bare=True)
   def identity(x, dx):
     return dx
 
   custom = sc.custom_derivative(masked, jvp=identity, sparsity=lambda of, wrt, shape: np.eye(*shape, dtype=bool))
 
-  @sc.function(sc.arg("x", 2))
-  def square(x):
+  @sc.function
+  def square(x: sc.Vector2d):
     return x * x
 
-  @sc.function()
+  @sc.function(bare=True)
   def forward(x):
     return x * x, x
 
-  @sc.function()
+  @sc.function(bare=True)
   def backward(res, cot):
     return custom(res) * cot
 
   ruled = sc.custom_derivative(square, fwd=forward, bwd=backward)
 
-  @sc.function(sc.arg("x", 3))
-  def sliced(x):
+  @sc.function
+  def sliced(x: sc.Vector3d):
     return ruled(x[:2]).sum()
 
   np.testing.assert_array_equal(sc.hessian(sliced)(np.array([3.0, 4.0, 5.0])), np.diag([1.0, 1.0, 0.0]))
@@ -125,22 +126,22 @@ def _reached(fn) -> list:
   return found
 
 
-@sc.function(sc.arg("x", 3))
-def square(x):
+@sc.function
+def square(x: sc.Vector3d):
   return x * x
 
 
-@sc.function()
+@sc.function(bare=True)
 def square_jvp(x, dx):
   return 3.0 * x * dx
 
 
-@sc.function()
+@sc.function(bare=True)
 def square_fwd(x):
   return x * x, x
 
 
-@sc.function()
+@sc.function(bare=True)
 def square_bwd(x, ybar):
   return 3.0 * x * ybar
 
@@ -150,12 +151,12 @@ POINT = np.array([0.3, -1.1, 0.7])
 
 
 def test_a_call_honours_both_rules() -> None:
-  @sc.function(sc.arg("q", 3))
-  def outer(q):
+  @sc.function
+  def outer(q: sc.Vector3d):
     return ruled(q.sin()).sum()
 
-  @sc.function(sc.arg("q", 3))
-  def mapped(q):
+  @sc.function
+  def mapped(q: sc.Vector3d):
     return ruled(q.sin())
 
   expected = 3.0 * np.sin(POINT) * np.cos(POINT)
@@ -174,12 +175,12 @@ def test_derivatives_of_the_function_itself_honour_the_rules() -> None:
 def test_a_map_and_a_library_function_honour_the_rules() -> None:
   batched = sc.vmap(ruled, 2)
 
-  @sc.function(sc.arg("q", (2, 3)))
-  def library(q):
+  @sc.function
+  def library(q: Annotated[sc.MatrixXd, (2, 3)]):
     return batched(q * 2.0)
 
-  @sc.function(sc.arg("q", (2, 3)))
-  def user(q):
+  @sc.function
+  def user(q: Annotated[sc.MatrixXd, (2, 3)]):
     return (library(q) * library(q)).sum()
 
   qv = np.stack([POINT, POINT[::-1]])
@@ -195,8 +196,8 @@ def test_without_a_rule_a_direction_differentiates_the_body() -> None:
   reverse_only = sc.custom_derivative(square, fwd=square_fwd, bwd=square_bwd)
 
   def both(fn):
-    @sc.function(sc.arg("q", 3))
-    def both_fn(q):
+    @sc.function
+    def both_fn(q: sc.Vector3d):
       y = fn(q)
       return sc.jacobian(y, q), sc.gradient(y.sum(), q)
 
@@ -211,8 +212,8 @@ def test_without_a_rule_a_direction_differentiates_the_body() -> None:
 def test_several_seeds_map_one_single_seed_rule() -> None:
   """Forward mode over four seeds calls the single-seed rule through one map of length four."""
 
-  @sc.function(sc.arg("q", 3))
-  def outer(q):
+  @sc.function
+  def outer(q: sc.Vector3d):
     return ruled(q.sin()) * 2.0
 
   jac = sc.jacobian(outer)
@@ -228,26 +229,26 @@ def test_tangents_a_rule_never_reads_are_not_built() -> None:
   """An implicit rule for ``x^3 + x = p`` ignores its initial guess, so the guess, here the output
   of another Function, is never differentiated."""
 
-  @sc.function(sc.arg("p", 3), sc.arg("x0", 3))
-  def newton(p, x0):
+  @sc.function
+  def newton(p: sc.Vector3d, x0: sc.Vector3d):
     x = x0
     for _ in range(30):
       x = x - (x**3 + x - p) / (3.0 * x * x + 1.0)
     return x
 
-  @sc.function()
+  @sc.function(bare=True)
   def implicit_jvp(p, x0, dp, dx0):
     x = newton(p, x0)
     return dp / (3.0 * x * x + 1.0)
 
-  @sc.function(sc.arg("q", 3))
-  def guess(q):
+  @sc.function
+  def guess(q: sc.Vector3d):
     return q.tanh()
 
   solve = sc.custom_derivative(newton, jvp=implicit_jvp)
 
-  @sc.function(sc.arg("q", 3))
-  def outer(q):
+  @sc.function
+  def outer(q: sc.Vector3d):
     return solve(q * 2.0, guess(q))
 
   jac = sc.jacobian(outer)
@@ -260,25 +261,25 @@ def test_tangents_a_rule_never_reads_are_not_built() -> None:
 # --- smooth rules that are the true derivative --------------------------------------------------
 
 
-@sc.function(sc.arg("x", 3), sc.arg("p", 2))
-def wave(x, p):
+@sc.function
+def wave(x: sc.Vector3d, p: sc.Vector2d):
   u = (p[0] * x).sin()
   return u * p[1], (x * x).sum()
 
 
-@sc.function()
+@sc.function(bare=True)
 def wave_jvp(x, p, dx, dp):
   c = (p[0] * x).cos()
   return c * (dp[0] * x + p[0] * dx) * p[1] + (p[0] * x).sin() * dp[1], 2.0 * (x * dx).sum()
 
 
-@sc.function()
+@sc.function(bare=True)
 def wave_fwd(x, p):
   c, u = (p[0] * x).cos(), (p[0] * x).sin()
   return (u * p[1], (x * x).sum()), (x, p, c, u)
 
 
-@sc.function()
+@sc.function(bare=True)
 def wave_bwd(res, cot):
   x, p, c, u = res
   ybar, sbar = cot
@@ -300,8 +301,8 @@ def test_rules_are_linear_dual_and_match_the_body(seed: int) -> None:
   JVP rule and the reverse pair, and both agree with differentiating the body."""
 
   def probe(fn):
-    @sc.function(sc.arg("x", 3), sc.arg("p", 2), sc.arg("v", (3, 5)), sc.arg("w", 3), sc.arg("t"))
-    def probe_fn(x, p, v, w, t):
+    @sc.function
+    def probe_fn(x: sc.Vector3d, p: sc.Vector2d, v: Annotated[sc.MatrixXd, (3, 5)], w: sc.Vector3d, t: sc.AnyTensor):
       y, s = fn(x, p)
       jv = sc.jvp_many(y, x, v.T)
       xbar, pbar = sc.vjp((y, s), (x, p), (w, t))
@@ -330,8 +331,8 @@ def test_forward_over_reverse_differentiates_the_rule_and_its_residuals() -> Non
   residuals it reads, which keep their dependence on the inputs."""
 
   def hessian(fn):
-    @sc.function(sc.arg("x", 3), sc.arg("p", 2))
-    def loss(x, p):
+    @sc.function
+    def loss(x: sc.Vector3d, p: sc.Vector2d):
       y, s = fn(x, p)
       return (y * y * y).sum() + s * s
 
@@ -345,8 +346,8 @@ def test_forward_over_reverse_differentiates_the_rule_and_its_residuals() -> Non
 
 def test_forward_over_forward_differentiates_the_rule_graph() -> None:
   def second(fn):
-    @sc.function(sc.arg("x", 3), sc.arg("p", 2))
-    def curvature(x, p):
+    @sc.function
+    def curvature(x: sc.Vector3d, p: sc.Vector2d):
       y, _ = fn(x, p)
       return sc.jacobian(sc.jacobian(y, x).reshape((9,)), x)
 
@@ -363,7 +364,7 @@ def test_forward_over_forward_differentiates_the_rule_graph() -> None:
 # --- a forward rule that reads the residuals of fwd ---------------------------------------------
 
 
-@sc.function()
+@sc.function(bare=True)
 def wave_tangent(res, directions):
   x, p, c, u = res
   dx, dp = directions
@@ -373,7 +374,7 @@ def wave_tangent(res, directions):
 reading = sc.custom_derivative(wave, fwd=wave_fwd, tangent=wave_tangent, bwd=wave_bwd)
 
 
-@sc.function()
+@sc.function(bare=True)
 def square_tangent(x, dx):
   return 3.0 * x * dx
 
@@ -382,14 +383,16 @@ def test_a_tangent_rule_replaces_the_forward_derivative() -> None:
   """The wrong rule shows that forward mode ran it, with the residual ``x`` of ``square_fwd``."""
   forward_only = sc.custom_derivative(square, fwd=square_fwd, tangent=square_tangent)
 
-  @sc.function(sc.arg("q", 3))
-  def outer(q):
+  @sc.function
+  def outer(q: sc.Vector3d):
     return forward_only(q.sin())
 
   np.testing.assert_allclose(sc.jacobian(outer)(POINT), np.diag(3.0 * np.sin(POINT) * np.cos(POINT)), rtol=1e-14)
   np.testing.assert_allclose(sc.forward(forward_only)(POINT, POINT[::-1]), 3.0 * POINT * POINT[::-1], rtol=1e-15)
   # Without ``bwd``, a gradient differentiates the body.
-  np.testing.assert_allclose(sc.gradient(sc.function(sc.arg("q", 3))(lambda q: forward_only(q).sum()))(POINT), 2.0 * POINT, rtol=1e-15)
+  np.testing.assert_allclose(
+    sc.gradient(sc.Function.build(lambda q: forward_only(q).sum(), (Annotated[sc.Vector3d, "q"],)))(POINT), 2.0 * POINT, rtol=1e-15
+  )
 
 
 def test_a_tangent_rule_matches_the_body_at_first_and_second_order() -> None:
@@ -398,8 +401,8 @@ def test_a_tangent_rule_matches_the_body_at_first_and_second_order() -> None:
   v = rng.normal(size=(5, 3))
 
   def first(fn):
-    @sc.function(sc.arg("x", 3), sc.arg("p", 2), sc.arg("v", (5, 3)))
-    def first_fn(x, p, v):
+    @sc.function
+    def first_fn(x: sc.Vector3d, p: sc.Vector2d, v: Annotated[sc.MatrixXd, (5, 3)]):
       y, s = fn(x, p)
       return sc.jvp_many(y, x, v), sc.jacobian(sc.concat([y, s.reshape((1,))]), p)
 
@@ -409,8 +412,8 @@ def test_a_tangent_rule_matches_the_body_at_first_and_second_order() -> None:
     np.testing.assert_allclose(got, want, rtol=1e-13, atol=1e-14)
 
   def second(fn):
-    @sc.function(sc.arg("x", 3), sc.arg("p", 2))
-    def curvature(x, p):
+    @sc.function
+    def curvature(x: sc.Vector3d, p: sc.Vector2d):
       y, s = fn(x, p)
       return sc.jacobian(sc.jacobian(y, x).reshape((9,)), x), sc.jacobian(sc.gradient((y * y * y).sum() + s * s, p), p)
 
@@ -427,8 +430,8 @@ def test_several_seeds_read_the_residuals_of_one_invocation() -> None:
   """A Jacobian over three seeds calls ``wave`` once for its outputs and residuals, maps the
   tangent rule once over the seeds, and no derivative helper calls ``wave`` again."""
 
-  @sc.function(sc.arg("x", 3), sc.arg("p", 2))
-  def outer(x, p):
+  @sc.function
+  def outer(x: sc.Vector3d, p: sc.Vector2d):
     y, s = reading(x, p)
     return y * s
 
@@ -445,11 +448,11 @@ def test_several_seeds_read_the_residuals_of_one_invocation() -> None:
 
 
 def _ruled_square_with_input(name: str):
-  @sc.function(sc.arg(name, ()))
-  def scalar_square(x):
+  @sc.function
+  def scalar_square(x: Annotated[sc.Scalar64, name]):
     return x * x
 
-  @sc.function()
+  @sc.function(bare=True)
   def keep(x):
     return x * x, x
 
@@ -461,23 +464,23 @@ def test_a_residual_input_never_takes_a_seed_name(name: str) -> None:
   """An input named like a residual result: the residual of one forward helper and the seed of
   another sharing its map must not take the same name."""
 
-  @sc.function(sc.arg(name, ()), sc.arg("b", ()))
-  def product(a, b):
+  @sc.function
+  def product(a: Annotated[sc.Scalar64, name], b: sc.Scalar64):
     return a * b
 
-  @sc.function()
+  @sc.function(bare=True)
   def keep(a, b):
     return a * b, (a, b)
 
-  @sc.function()
+  @sc.function(bare=True)
   def product_tangent(res, directions):
     (a, b), (da, db) = res, directions
     return a * db + b * da
 
   ruled_product = sc.custom_derivative(product, fwd=keep, tangent=product_tangent)
 
-  @sc.function(sc.arg("x", ()), sc.arg("v", 3))
-  def outer(x: sc.Expr, v: sc.Expr):
+  @sc.function
+  def outer(x: sc.Scalar64, v: sc.Vector3d):
     return sc.jvp(sc.vmap(ruled_product, 3)(x * v, sc.broadcast(x)), x, sc.const(1.0))
 
   np.testing.assert_allclose(outer(np.array(2.0), np.array([1.0, 2.0, 3.0])), [4.0, 8.0, 12.0], rtol=1e-15)
@@ -488,8 +491,8 @@ def test_a_carried_scan_reads_the_residuals_of_its_own_step() -> None:
   rather than calling the ruled function again for the residuals."""
   step = _ruled_square_with_input("x")
 
-  @sc.function(sc.arg("x", ()))
-  def twice(x):
+  @sc.function
+  def twice(x: sc.Scalar64):
     y, _ = sc.scan(step, x, length=2)
     return sc.jvp(y, x, sc.const(1.0))
 
@@ -503,8 +506,8 @@ def test_a_mapped_residual_belongs_to_the_mapped_invocation() -> None:
   included, so lowering sees the outputs and residuals of one map."""
   step = _ruled_square_with_input("x")
 
-  @sc.function(sc.arg("x", 2))
-  def stages(x):
+  @sc.function
+  def stages(x: sc.Vector2d):
     _, (y,) = sc.scan(step, (), (x,), length=2, max_trajectory=0)
     return y, sc.jacobian(y, x)
 
@@ -521,19 +524,19 @@ def test_a_mapped_residual_belongs_to_the_mapped_invocation() -> None:
 LANES = 5
 
 
-@sc.function(sc.arg("x", 4), sc.arg("w", 12))
-def layer(x, w):
+@sc.function
+def layer(x: sc.Vector4d, w: Annotated[sc.VectorXd, 12]):
   z = w.reshape((3, 4)) @ x
   return z.tanh(), sc.concat([z, 2.0 * z])
 
 
-@sc.function()
+@sc.function(bare=True)
 def layer_fwd(x, w):
   y, z2 = layer(x, w)
   return (y, z2), (x, w, y)
 
 
-@sc.function()
+@sc.function(bare=True)
 def layer_bwd(res, cot):
   x, w, y = res
   ybar, zbar = cot
@@ -547,8 +550,8 @@ layer_ruled = sc.custom_derivative(layer, fwd=layer_fwd, bwd=layer_bwd)
 def _layer_loss(callee):
   batched = sc.vmap(callee, LANES)
 
-  @sc.function(sc.arg("xs", (LANES, 4)), sc.arg("ws", (LANES, 12)))
-  def loss(xs, ws):
+  @sc.function
+  def loss(xs: Annotated[sc.MatrixXd, (LANES, 4)], ws: Annotated[sc.MatrixXd, (LANES, 12)]):
     y, _ = batched(xs, ws)
     return (y * y * y).sum()
 
@@ -573,8 +576,8 @@ def test_a_mapped_reverse_rule_reads_its_residuals_in_first_and_second_derivativ
 # --- declared sparsity --------------------------------------------------------------------------
 
 
-@sc.function(sc.arg("x", 3))
-def coupled(x):
+@sc.function
+def coupled(x: sc.Vector3d):
   return x * x + x.sum()
 
 
@@ -589,8 +592,8 @@ def test_declared_sparsity_replaces_the_body_pattern() -> None:
   qs = sc.sym("qs", (4, 3))
   assert sc.jacobian_sparsity(sc.vmap(diagonal, 4)(qs), qs) == sc.SparsityPattern.from_mask(np.eye(12, dtype=bool))
 
-  @sc.function(sc.arg("qs", (4, 3)))
-  def compact(qs):
+  @sc.function
+  def compact(qs: Annotated[sc.MatrixXd, (4, 3)]):
     jac = sc.sparse_jacobian(sc.vmap(diagonal, 4)(qs.sin()), qs)
     return sc.values(jac), sc.to_dense(jac)
 
@@ -613,35 +616,35 @@ def test_declared_sparsity_takes_masks_and_patterns_and_checks_their_shape() -> 
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("scalar", [False, True])
 def test_custom_derivative_rows_outside_primal_support_survive_composition(declared: bool, mapped: bool, nested: bool, scalar: bool) -> None:
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-  def masked(x):
+  @sc.function
+  def masked(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return x * sc.const([0, 1, 0])
 
-  @sc.function(sc.arg("x", 3), sc.arg("dx", 3), outputs=sc.arg("dy"))
-  def identity_jvp(x, dx):
+  @sc.function
+  def identity_jvp(x: sc.Vector3d, dx: sc.Vector3d) -> Annotated[sc.Vector3d, "dy"]:
     return dx
 
   ruled = sc.custom_derivative(masked, jvp=identity_jvp, sparsity=(lambda of, wrt, shape: np.eye(*shape, dtype=bool)) if declared else None)
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("y"))
-  def wrapper(x):
+  @sc.function
+  def wrapper(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
     return ruled(x)
 
   callee = wrapper if nested else ruled
   shape = (2, 3) if mapped else (3,)
   weights = np.array([2.0, 3.0, 4.0])
 
-  @sc.function(
-    sc.arg("q", shape),
-    outputs=sc.group(
-      sc.arg("dense", (5 * int(np.prod(shape)), int(np.prod(shape)))), sc.arg("sparse", (5 * int(np.prod(shape)), int(np.prod(shape))))
-    ),
-  )
-  def derivatives(q):
+  @sc.function
+  def derivatives(
+    q: Annotated[sc.DenseTensor, sc.TensorType(shape)],
+  ) -> sc.Tup[
+    Annotated[sc.MatrixXd, (5 * int(np.prod(shape)), int(np.prod(shape))), "dense"],
+    Annotated[sc.MatrixXd, (5 * int(np.prod(shape)), int(np.prod(shape))), "sparse"],
+  ]:
     y = sc.vmap(callee, 2)(q) if mapped else callee(q)
     outputs = sc.concat([y.ravel(), y.sin().ravel(), (y * q).ravel(), (y / (q + 2)).ravel(), (y @ sc.const(np.diag(weights))).ravel()])
     dense, sparse = sc.jacobian(outputs, q), sc.to_dense(sc.sparse_jacobian(outputs, q))
-    return (dense.scalar(), sparse.scalar()) if scalar else (dense, sparse)
+    return sc.tup(dense.scalar(), sparse.scalar()) if scalar else sc.tup(dense, sparse)
 
   q = np.arange(np.prod(shape)).reshape(shape) / 5 + 0.1
   primal = q * np.array([0, 1, 0])
@@ -689,19 +692,19 @@ def _cho_solve(lower, b):
   return sc.stack([x[i] for i in range(N)])
 
 
-@sc.function(sc.arg("A", (N, N)), sc.arg("b", N))
-def chol_solve(A, b):
+@sc.function
+def chol_solve(A: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]):
   return _cho_solve(_cholesky(0.5 * (A + A.T)), b)
 
 
-@sc.function()
+@sc.function(bare=True)
 def chol_fwd(A, b):
   lower = _cholesky(0.5 * (A + A.T))
   x = _cho_solve(lower, b)
   return x, (sc.stack([lower[ij] for ij in LOWER]), x)
 
 
-@sc.function()
+@sc.function(bare=True)
 def chol_bwd(res, xbar):
   packed, x = res
   lower = {ij: packed[k] for k, ij in enumerate(LOWER)}
@@ -714,8 +717,8 @@ reusing = sc.custom_derivative(chol_solve, fwd=chol_fwd, bwd=chol_bwd)
 
 
 def _value_and_gradient(solve):
-  @sc.function(sc.arg("A", (N, N)), sc.arg("b", N))
-  def value_and_gradient(A, b):
+  @sc.function
+  def value_and_gradient(A: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]):
     x = solve(A, b)
     value = (x * x * x).sum()
     abar, bbar = sc.vjp((value,), (A, b), (sc.const(1.0),))
@@ -725,8 +728,8 @@ def _value_and_gradient(solve):
 
 
 def _value_only(solve):
-  @sc.function(sc.arg("A", (N, N)), sc.arg("b", N))
-  def value_only(A, b):
+  @sc.function
+  def value_only(A: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]):
     return (solve(A, b) ** 2).sum()
 
   return value_only
@@ -769,19 +772,19 @@ def test_a_solve_derivative_reuses_its_factorization() -> None:
 
 
 def test_template_functions_and_rules_bind_per_shape() -> None:
-  @sc.function()
+  @sc.function(bare=True)
   def softplus(x):
     return (1.0 + x.exp()).log()
 
-  @sc.function()
+  @sc.function(bare=True)
   def softplus_jvp(x, dx):
     return dx / (1.0 + (-x).exp())
 
-  @sc.function()
+  @sc.function(bare=True)
   def softplus_fwd(x):
     return (1.0 + x.exp()).log(), 1.0 / (1.0 + (-x).exp())
 
-  @sc.function()
+  @sc.function(bare=True)
   def softplus_bwd(slope, ybar):
     return slope * ybar
 
@@ -789,12 +792,12 @@ def test_template_functions_and_rules_bind_per_shape() -> None:
   assert isinstance(smooth_plus, sc.Function)
   for n in (2, 3):
 
-    @sc.function(sc.arg("x", n))
-    def total(x):
+    @sc.function
+    def total(x: Annotated[sc.VectorXd, n]):
       return smooth_plus(x).sum()
 
-    @sc.function(sc.arg("x", n))
-    def image(x):
+    @sc.function
+    def image(x: Annotated[sc.VectorXd, n]):
       return smooth_plus(x)
 
     x = np.linspace(-1.0, 2.0, n)
@@ -809,8 +812,8 @@ def test_rules_are_fields_and_name_their_helpers() -> None:
   with pytest.raises(AttributeError):
     concrete.rules = None  # ty: ignore[invalid-assignment]
 
-  @sc.function(sc.arg("q", 3))
-  def both(q):
+  @sc.function
+  def both(q: sc.Vector3d):
     return square(q) + ruled(q)
 
   helpers = [fn.name for fn in _reached(sc.jacobian(both)) if fn.role == "forward"]
@@ -834,11 +837,11 @@ def test_incomplete_rules_raise(kwargs, match) -> None:
 
 
 def test_rules_of_the_wrong_type_raise() -> None:
-  @sc.function()
+  @sc.function(bare=True)
   def wrong_jvp(x, dx):
     return (x * dx).sum()
 
-  @sc.function()
+  @sc.function(bare=True)
   def unpaired_fwd(x):
     return x * x
 
@@ -849,22 +852,22 @@ def test_rules_of_the_wrong_type_raise() -> None:
 
 
 def test_residual_names_avoid_output_names() -> None:
-  @sc.function(sc.arg("x", ()), outputs=sc.arg("res:0"))
-  def named(x):
+  @sc.function
+  def named(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "res:0"]:
     return x * x
 
-  @sc.function()
+  @sc.function(bare=True)
   def named_fwd(x):
     return x * x, x
 
-  @sc.function()
+  @sc.function(bare=True)
   def named_bwd(x, ybar):
     return 2.0 * x * ybar
 
   ruled_named = sc.custom_derivative(named, fwd=named_fwd, bwd=named_bwd)
 
-  @sc.function(sc.arg("q", ()))
-  def outer(q):
+  @sc.function
+  def outer(q: sc.Scalar64):
     return ruled_named(q)
 
   assert len(set(as_concrete(ruled_named).result_names)) == 2
@@ -880,15 +883,15 @@ def test_a_solver_oracle_with_rules_keeps_the_signature_its_solver_calls() -> No
   from scaly.codegen import render_c_module
   from scaly.solvers.model import descriptor_function
 
-  @sc.problem(vars=sc.arg("x", 2))
-  def quadratic(x):
+  @sc.problem
+  def quadratic(x: sc.Vector2d):
     return sc.ProblemSpec(minimize=(x * x).sum())
 
-  @sc.function()
+  @sc.function(bare=True)
   def base_fwd(x, params):
     return (x * x).sum(), x
 
-  @sc.function()
+  @sc.function(bare=True)
   def base_bwd(x, cot):
     return 2.0 * x * cot, ()
 
