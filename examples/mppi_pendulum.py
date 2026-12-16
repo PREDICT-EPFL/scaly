@@ -17,6 +17,7 @@ Pass ``--record pendulum.mcap`` to write a Foxglove recording of the pendulum an
 
 import argparse
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 
@@ -27,34 +28,35 @@ U_MAX, OMEGA_MAX = 2.0, 8.0
 SWING_UP, HOLD = (2.0, 0.25), (0.2, 0.0025)  # (sigma, temperature)
 
 
-@sc.function(sc.arg("x", 2), sc.arg("u", ()))
-def pendulum(x: sc.Expr, u: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def pendulum(x: sc.Vector2d, u: sc.Scalar64):
   omega = sc.minimum(sc.maximum(x[1] + DT * (15.0 * x[0].sin() + 3.0 * u), -OMEGA_MAX), OMEGA_MAX)
   theta = x[0] + DT * omega
   return sc.stack([theta, omega]), 4.0 * (1.0 - theta.cos()) + 0.05 * omega * omega
 
 
-@sc.function(sc.arg("x", 2), sc.arg("nominal", HORIZON), sc.arg("noise", HORIZON), sc.arg("temperature", ()), sc.arg("sigma", ()))
-def sample_cost(x: sc.Expr, nominal: sc.Expr, noise: sc.Expr, temperature: sc.Expr, sigma: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def sample_cost(
+  x: sc.Vector2d, nominal: Annotated[sc.VectorXd, HORIZON], noise: Annotated[sc.VectorXd, HORIZON], temperature: sc.Scalar64, sigma: sc.Scalar64
+):
   controls = sc.minimum(sc.maximum(nominal + noise, -U_MAX), U_MAX)
   _, (costs,) = sc.scan(pendulum, x, (controls,), length=HORIZON)
   return costs.sum() + temperature / (sigma * sigma) * (noise * nominal).sum(), controls
 
 
-@sc.function(
-  sc.arg("x", 2),
-  sc.arg("nominal", HORIZON),
-  sc.arg("noise", (SAMPLES, HORIZON)),
-  sc.arg("temperature", ()),
-  sc.arg("sigma", ()),
-  outputs=sc.group(sc.arg("u", ()), sc.arg("next_nominal", HORIZON)),
-)
-def mppi_update(x: sc.Expr, nominal: sc.Expr, noise: sc.Expr, temperature: sc.Expr, sigma: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def mppi_update(
+  x: sc.Vector2d,
+  nominal: Annotated[sc.VectorXd, HORIZON],
+  noise: Annotated[sc.MatrixXd, (SAMPLES, HORIZON)],
+  temperature: sc.Scalar64,
+  sigma: sc.Scalar64,
+) -> sc.Tup[Annotated[sc.Scalar64, "u"], Annotated[sc.VectorXd, HORIZON, "next_nominal"]]:
   b = sc.broadcast
   costs, controls = sc.vmap(sample_cost, SAMPLES)(b(x), b(nominal), noise, b(temperature), b(sigma))
   weights = (-(costs - sc.min(costs)) / temperature).exp()
   average = (weights.reshape((SAMPLES, 1)) * controls).sum(axis=0) / weights.sum()
-  return average[0], sc.concat([average[1:], sc.const(np.zeros(1))])
+  return sc.tup(average[0], sc.concat([average[1:], sc.const(np.zeros(1))]))
 
 
 def pendulum_numpy(x: np.ndarray, u: np.ndarray | float) -> np.ndarray:

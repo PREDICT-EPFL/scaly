@@ -86,9 +86,9 @@ class StageKernel:
 
     def make(body: Callable[[Any, Any], Any]) -> sc.Function:
       if len(self.stages) == 1:
-        return sc.function(name=name)(body)
-      shared = sc.function(name=name)(lambda first, blocks: _blocked(body(first, blocks)))
-      return sc.function(name=f"call_{name}")(lambda first, blocks: shared(first, blocks))
+        return sc.function(name)(lambda first, blocks: body(first, blocks))
+      shared = sc.function(name)(lambda first, blocks: _blocked(body(first, blocks)))
+      return sc.function(f"call_{name}")(lambda first, blocks: shared(first, blocks))
 
     return make
 

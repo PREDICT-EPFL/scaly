@@ -21,6 +21,8 @@ derivative of the Jacobians the filter used, which needs second derivatives of t
 awkward part to write by hand. L-BFGS uses it.
 """
 
+from typing import Annotated
+
 import numpy as np
 from scipy import optimize
 
@@ -31,8 +33,8 @@ THETA_TRUE = np.log([0.3, 0.8, 0.02, 0.01])  # c, k3, q, r
 NOISE_SHAPE = np.array([[DT**3 / 3, DT**2 / 2], [DT**2 / 2, DT]])  # white acceleration noise integrated over a step
 
 
-@sc.function(sc.arg("x", 2), sc.arg("u", ()), sc.arg("c", ()), sc.arg("k3", ()), outputs=sc.arg("xnext", 2))
-def rk4(x: sc.Expr, u: sc.Expr, c: sc.Expr, k3: sc.Expr) -> sc.Expr:
+@sc.function
+def rk4(x: sc.Vector2d, u: sc.Scalar64, c: sc.Scalar64, k3: sc.Scalar64) -> Annotated[sc.Vector2d, "xnext"]:
   f = lambda s: sc.stack([s[1], -K_LIN * s[0] - k3 * s[0] ** 3 - c * s[1] + u])
   s1 = f(x)
   s2 = f(x + 0.5 * DT * s1)
@@ -43,8 +45,8 @@ def rk4(x: sc.Expr, u: sc.Expr, c: sc.Expr, k3: sc.Expr) -> sc.Expr:
 transition_jac = sc.jacobian(rk4, "xnext", "x")
 
 
-@sc.function(sc.arg("x", 2), sc.arg("P", (2, 2)), sc.arg("y", ()), sc.arg("u", ()), sc.arg("theta", 4))
-def ekf_step(x: sc.Expr, P: sc.Expr, y: sc.Expr, u: sc.Expr, theta: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr]:
+@sc.function
+def ekf_step(x: sc.Vector2d, P: sc.Matrix22d, y: sc.Scalar64, u: sc.Scalar64, theta: sc.Vector4d):
   c, k3, q, r = theta[0].exp(), theta[1].exp(), theta[2].exp(), theta[3].exp()
   x_pred = rk4(x, u, c, k3)
   F = transition_jac(x, u, c, k3)
@@ -57,10 +59,12 @@ def ekf_step(x: sc.Expr, P: sc.Expr, y: sc.Expr, u: sc.Expr, theta: sc.Expr) -> 
   return x_pred + gain * e, P_next, 0.5 * (s.log() + e * e / s + np.log(2 * np.pi)), e
 
 
-@sc.function(sc.arg("theta", 4), sc.arg("y", T), sc.arg("u", T), outputs=sc.group(sc.arg("nll", ()), sc.arg("innovations", T)))
-def likelihood(theta: sc.Expr, y: sc.Expr, u: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def likelihood(
+  theta: sc.Vector4d, y: Annotated[sc.VectorXd, T], u: Annotated[sc.VectorXd, T]
+) -> sc.Tup[Annotated[sc.Scalar64, "nll"], Annotated[sc.VectorXd, T, "innovations"]]:
   _, (nlls, innovations) = sc.scan(ekf_step, (sc.const(np.zeros(2)), sc.const(np.eye(2))), (y, u, sc.broadcast(theta)), length=T)
-  return nlls.sum(), innovations
+  return sc.tup(nlls.sum(), innovations)
 
 
 value_and_grad = likelihood.factory("nll_and_grad", ["theta", "y", "u"], ["nll", sc.factory.Grad("nll", "theta")])

@@ -16,6 +16,8 @@ answer, and so do central differences. For a small ``eps`` the transport cost of
 approaches the exact one-dimensional ``W_2^2``, computed here from the quantile functions.
 """
 
+from typing import Annotated
+
 import numpy as np
 
 import scaly as sc
@@ -34,38 +36,50 @@ def plan(f: sc.Expr, g: sc.Expr, C: sc.Expr) -> sc.Expr:
   return ((f[:, None] + g[None, :] - C) / EPS).exp()
 
 
-@sc.function(sc.arg("f", N), sc.arg("g", M), sc.arg("error", ()), sc.arg("a", N), sc.arg("b", M), sc.arg("C", (N, M)))
-def sinkhorn_step(f: sc.Expr, g: sc.Expr, error: sc.Expr, a: sc.Expr, b: sc.Expr, C: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+type SourceVector = Annotated[sc.VectorXd, N]
+type TargetVector = Annotated[sc.VectorXd, M]
+type Costs = Annotated[sc.MatrixXd, (N, M)]
+
+
+@sc.function
+def sinkhorn_step(
+  f: SourceVector,
+  g: TargetVector,
+  error: sc.Scalar64,
+  a: SourceVector,
+  b: TargetVector,
+  C: Costs,
+):
   f = EPS * a.log() - EPS * lse((g[None, :] - C) / EPS, axis=1)
   g = EPS * b.log() - EPS * lse((f[:, None] - C) / EPS, axis=0)
   return f, g, (plan(f, g, C).sum(axis=1) - a).abs().sum()
 
 
-@sc.function(
-  sc.arg("f", N),
-  sc.arg("g", M),
-  sc.arg("error", ()),
-  sc.arg("a", N),
-  sc.arg("b", M),
-  sc.arg("C", (N, M)),
-  outputs=sc.arg("go", sc.TensorType((), sc.dtypes.bool_)),
-)
-def not_converged(f: sc.Expr, g: sc.Expr, error: sc.Expr, a: sc.Expr, b: sc.Expr, C: sc.Expr) -> sc.Expr:
+@sc.function
+def not_converged(
+  f: SourceVector,
+  g: TargetVector,
+  error: sc.Scalar64,
+  a: SourceVector,
+  b: TargetVector,
+  C: Costs,
+) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_), "go"]:
   return error > TOL
 
 
-@sc.function(
-  sc.arg("a", N),
-  sc.arg("b", M),
-  sc.arg("x", N),
-  sc.arg("y", M),
-  outputs=sc.group(sc.arg("W", ()), sc.arg("plan_cost", ()), sc.arg("f", N), sc.arg("iterations", sc.TensorType((), sc.dtypes.int64))),
-)
-def transport(a: sc.Expr, b: sc.Expr, x: sc.Expr, y: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr]:
+@sc.function
+def transport(
+  a: SourceVector, b: TargetVector, x: SourceVector, y: TargetVector
+) -> sc.Tup[
+  Annotated[sc.Scalar64, "W"],
+  Annotated[sc.Scalar64, "plan_cost"],
+  Annotated[SourceVector, "f"],
+  Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64), "iterations"],
+]:
   C = (x[:, None] - y[None, :]) ** 2
   start = (sc.const(np.zeros(N)), sc.const(np.zeros(M)), sc.const(1.0))
   (f, g, _), iterations = sc.while_loop(not_converged, sinkhorn_step, start, max_iter=MAX_ITER, params=(a, b, C))
-  return (f * a).sum() + (g * b).sum(), (plan(f, g, C) * C).sum(), f, iterations
+  return sc.tup((f * a).sum() + (g * b).sum(), (plan(f, g, C) * C).sum(), f, iterations)
 
 
 transport_grad = sc.gradient(transport, "W", "a")

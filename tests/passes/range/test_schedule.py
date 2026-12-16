@@ -3,25 +3,26 @@
 from __future__ import annotations
 
 from typing import Annotated
+
 import numpy as np
 import pytest
+from scipy import sparse
 
 import scaly as sc
 import scaly.codegen.aot as aot
 from scaly.codegen import jit, render_c_module
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.ir import program as p
-from scaly.ir.program import ProgramOp, RangeKind, walk_program
-from scaly.passes.range import main_proc
-from scipy import sparse
 from scaly.ir.expr import ExprOp
+from scaly.ir.program import ProgramOp, RangeKind, walk_program
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.program.vector import LaneBuilder
-from scaly.passes.range import lower_function
+from scaly.passes.range import lower_function, main_proc
 from scaly.utils.names import NameScope
-from tests.passes.range.test_schedule_lowering import _function
-from tests.passes.range.test_fusion import _check, _function as _named_function, _privates
 from tests.passes.range.counting import executed
+from tests.passes.range.test_fusion import _check, _privates
+from tests.passes.range.test_fusion import _function as _named_function
+from tests.passes.range.test_schedule_lowering import _function
 
 
 def _lowered(fn, *, vector_width=1):
@@ -981,8 +982,8 @@ def test_both_products_of_a_symmetric_product_from_its_triangle_are_scheduled(fo
 
   n = 40
 
-  @sc.function(sc.arg("P", (n, n)), sc.arg("x", n), name=f"{form}_product")
-  def product(P, x):
+  @sc.function(f"{form}_product")
+  def product(P: Annotated[sc.MatrixXd, (n, n)], x: Annotated[sc.Expr[np.ndarray], n]):
     if form == "strict":
       return P @ x + triangle(P, strict=True).T @ x
     y = P @ x + (P.T @ x - sc.diag(P) * x)

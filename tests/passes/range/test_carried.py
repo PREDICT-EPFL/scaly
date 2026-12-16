@@ -229,24 +229,34 @@ _N = 64
 _I64 = sc.TensorType((), sc.dtypes.int64)
 
 
-@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("p", _N), name="state_advance")
-def _advance(x, y, p):
+@sc.function("state_advance")
+def _advance(x: Annotated[sc.Expr[np.ndarray], _N], y: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
   return x * 0.5 + p, y + x[::-1]  # the new y reads the old x, in the opposite order
 
 
-@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("p", _N), name="state_hold")
-def _hold(x, y, p):
+@sc.function("state_hold")
+def _hold(x: Annotated[sc.Expr[np.ndarray], _N], y: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
   return x, y
 
 
-@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("k", _I64), sc.arg("p", _N), name="state_running")
-def _state_running(x, y, k, p):
+@sc.function("state_running")
+def _state_running(
+  x: Annotated[sc.Expr[np.ndarray], _N],
+  y: Annotated[sc.Expr[np.ndarray], _N],
+  k: Annotated[sc.DenseTensor, _I64],
+  p: Annotated[sc.Expr[np.ndarray], _N],
+):
   return k < 9
 
 
 def _stepper(shared: bool) -> sc.Function:
-  @sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("k", _I64), sc.arg("p", _N), name="stepper_shared" if shared else "stepper")
-  def step(x, y, k, p):
+  @sc.function("stepper_shared" if shared else "stepper")
+  def step(
+    x: Annotated[sc.Expr[np.ndarray], _N],
+    y: Annotated[sc.Expr[np.ndarray], _N],
+    k: Annotated[sc.DenseTensor, _I64],
+    p: Annotated[sc.Expr[np.ndarray], _N],
+  ):
     # the second operand is the first carry again when shared: both outputs pass through the same storage
     a, b = sc.cond(k >= 3, (_advance, _hold), x, x if shared else y, p)
     return a, b, k + 1
@@ -255,8 +265,8 @@ def _stepper(shared: bool) -> sc.Function:
 
 
 def _state_loop(shared: bool) -> sc.Function:
-  @sc.function(sc.arg("x0", _N), sc.arg("y0", _N), sc.arg("p", _N), name="state_loop_shared" if shared else "state_loop")
-  def run(x0, y0, p):
+  @sc.function("state_loop_shared" if shared else "state_loop")
+  def run(x0: Annotated[sc.Expr[np.ndarray], _N], y0: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
     (x, y, _), _ = sc.while_loop(_state_running, _stepper(shared), (x0, y0, sc.const(np.int64(0))), max_iter=20, params=(p,))
     return x, y
 
@@ -283,18 +293,18 @@ def test_a_loop_state_through_a_cond_is_updated_in_place() -> None:
   assert "% 2)" not in source
 
 
-@sc.function(sc.arg("x", _N), sc.arg("k", _I64), sc.arg("p", _N), name="scale_step")
-def _scale_step(x, k, p):
+@sc.function("scale_step")
+def _scale_step(x: Annotated[sc.Expr[np.ndarray], _N], k: Annotated[sc.DenseTensor, _I64], p: Annotated[sc.Expr[np.ndarray], _N]):
   return x * 0.5 + p, k + 1
 
 
-@sc.function(sc.arg("x", _N), sc.arg("k", _I64), sc.arg("p", _N), name="scale_running")
-def _scale_running(x, k, p):
+@sc.function("scale_running")
+def _scale_running(x: Annotated[sc.Expr[np.ndarray], _N], k: Annotated[sc.DenseTensor, _I64], p: Annotated[sc.Expr[np.ndarray], _N]):
   return k < 4
 
 
-@sc.function(sc.arg("a", _N), sc.arg("p", _N), name="scaled_reversal")
-def _scaled_reversal(a, p):
+@sc.function("scaled_reversal")
+def _scaled_reversal(a: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
   (x, _), _ = sc.while_loop(_scale_running, _scale_step, (a[::-1] * 2.0, sc.const(np.int64(0))), max_iter=8, params=(p,))
   return x
 
@@ -318,8 +328,8 @@ def test_a_computed_loop_start_is_written_into_the_loop_output() -> None:
   np.testing.assert_allclose(_scaled_reversal(a, p), x, rtol=1e-14)
 
 
-@sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("p", _N), name="state_swap")
-def _swap(x, y, p):
+@sc.function("state_swap")
+def _swap(x: Annotated[sc.Expr[np.ndarray], _N], y: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
   return y, x
 
 
@@ -328,9 +338,18 @@ def _swap_step(x, y, k, p):
   return a, b, k + 1
 
 
-@sc.function(sc.arg("x0", _N), sc.arg("y0", _N), sc.arg("p", _N), name="swap_loop")
-def _swap_loop(x0, y0, p):
-  step = sc.function(sc.arg("x", _N), sc.arg("y", _N), sc.arg("k", _I64), sc.arg("p", _N), name="swap_stepper")(_swap_step)
+@sc.function("swap_loop")
+def _swap_loop(x0: Annotated[sc.Expr[np.ndarray], _N], y0: Annotated[sc.Expr[np.ndarray], _N], p: Annotated[sc.Expr[np.ndarray], _N]):
+  step = sc.Function.build(
+    _swap_step,
+    (
+      Annotated[sc.Expr[np.ndarray], _N, "x"],
+      Annotated[sc.Expr[np.ndarray], _N, "y"],
+      Annotated[sc.Expr[np.ndarray], _I64, "k"],
+      Annotated[sc.Expr[np.ndarray], _N, "p"],
+    ),
+    name="swap_stepper",
+  )
   (x, y, _), _ = sc.while_loop(_state_running, step, (x0, y0, sc.const(np.int64(0))), max_iter=20, params=(p,))
   return x, y
 

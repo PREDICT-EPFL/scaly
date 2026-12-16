@@ -22,6 +22,8 @@ chaotic: the Jacobian of the final state in the initial one, through the whole s
 finite-time Lyapunov exponent ``log(sigma_max) / t``, and two nearby simulations agree with it.
 """
 
+from typing import Annotated
+
 import numpy as np
 
 import scaly as sc
@@ -43,35 +45,37 @@ def chain(masses: np.ndarray, lengths: np.ndarray) -> tuple[sc.Function, sc.Func
     potential = G * (sc.const(masses) * y).sum()
     return kinetic - potential, kinetic + potential
 
-  @sc.function(sc.arg("q", n), sc.arg("qd", n), sc.arg("tau", n), outputs=sc.arg("qdd", n), name=f"forward_dynamics_{n}")
-  def forward_dynamics(q: sc.Expr, qd: sc.Expr, tau: sc.Expr) -> sc.Expr:
+  @sc.function(f"forward_dynamics_{n}")
+  def forward_dynamics(
+    q: Annotated[sc.VectorXd, n], qd: Annotated[sc.VectorXd, n], tau: Annotated[sc.VectorXd, n]
+  ) -> Annotated[sc.VectorXd, n, "qdd"]:
     lag, _ = lagrangian(q, qd)
     p = sc.gradient(lag, qd)  # the generalized momenta
     rhs = tau + sc.gradient(lag, q) - sc.jacobian(p, q) @ qd
     qdd, _ = linalg.solve(sc.jacobian(p, qd), rhs, assume="pos")
     return qdd
 
-  @sc.function(sc.arg("q", n), sc.arg("qd", n), outputs=sc.arg("energy", ()), name=f"energy_{n}")
-  def energy(q: sc.Expr, qd: sc.Expr) -> sc.Expr:
+  @sc.function(f"energy_{n}")
+  def energy(q: Annotated[sc.VectorXd, n], qd: Annotated[sc.VectorXd, n]) -> Annotated[sc.Scalar64, "energy"]:
     return lagrangian(q, qd)[1]
 
-  @sc.function(sc.arg("x", 2 * n), outputs=sc.group(sc.arg("x_next", 2 * n), sc.arg("energy", ())), name=f"rk4_step_{n}")
-  def rk4_step(x: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function(f"rk4_step_{n}")
+  def rk4_step(x: Annotated[sc.VectorXd, 2 * n]) -> sc.Tup[Annotated[sc.VectorXd, 2 * n, "x_next"], Annotated[sc.Scalar64, "energy"]]:
     f = lambda s: sc.concat([s[n:], forward_dynamics(s[:n], s[n:], sc.const(np.zeros(n)))])
     k1 = f(x)
     k2 = f(x + 0.5 * DT * k1)
     k3 = f(x + 0.5 * DT * k2)
     k4 = f(x + DT * k3)
-    return x + DT / 6 * (k1 + 2 * k2 + 2 * k3 + k4), energy(x[:n], x[n:])
+    return sc.tup(x + DT / 6 * (k1 + 2 * k2 + 2 * k3 + k4), energy(x[:n], x[n:]))
 
-  @sc.function(
-    sc.arg("x0", 2 * n),
-    outputs=sc.group(sc.arg("x_final", 2 * n), sc.arg("energies", STEPS), sc.arg("sensitivity", (2 * n, 2 * n))),
-    name=f"simulate_{n}",
-  )
-  def simulate(x0: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+  @sc.function(f"simulate_{n}")
+  def simulate(
+    x0: Annotated[sc.VectorXd, 2 * n],
+  ) -> sc.Tup[
+    Annotated[sc.VectorXd, 2 * n, "x_final"], Annotated[sc.VectorXd, STEPS, "energies"], Annotated[sc.MatrixXd, (2 * n, 2 * n), "sensitivity"]
+  ]:
     x_final, (energies,) = sc.scan(rk4_step, x0, length=STEPS)
-    return x_final, energies, sc.jacobian(x_final, x0)
+    return sc.tup(x_final, energies, sc.jacobian(x_final, x0))
 
   return forward_dynamics, simulate
 

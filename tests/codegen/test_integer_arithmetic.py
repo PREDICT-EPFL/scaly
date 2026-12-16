@@ -1,9 +1,8 @@
 """Signed arithmetic wraps at each dtype's limits in both lowerings, including sanitized C."""
 
-from typing import Annotated
-from pathlib import Path
 import subprocess
-from typing import Literal
+from pathlib import Path
+from typing import Annotated, Literal
 
 import numpy as np
 import pytest
@@ -82,8 +81,8 @@ def test_constant_integer_data_keeps_wrapping_in_scheduled_assignments(tmp_path:
 def test_cast_of_gathered_constant_integers_keeps_wrapping(tmp_path: Path) -> None:
   values = np.array([1024, 51, 10, 5], dtype=np.int32)
 
-  @sc.function(sc.arg("x", 1), outputs=sc.arg("y"), name="cast_constant_data_int32")
-  def arithmetic(x: sc.Expr) -> sc.Expr:
+  @sc.function("cast_constant_data_int32")
+  def arithmetic(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     value = sc.cast(sc.gather(sc.const(values), sc.cast(x, "int64")), "int64") + (np.iinfo(np.int64).max - 7)
     return sc.cast(value * value, "float64").block()
 

@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, NamedTuple
+from typing import Annotated, Any, NamedTuple
 
 import numpy as np
 
@@ -173,7 +173,7 @@ class EntryLoop:
     return [x if k is None else sc.gather(x, self._at(k, i)) for k, x in zip(self.slots, xs, strict=True)]
 
   def _declare(self) -> Any:
-    return sc.group(*(sc.arg(f"x{j}", dtype=...) for j in range(len(self.reads))))
+    return sc.Tup.of(*(Annotated[sc.DenseTensor, f"x{j}"] for j in range(len(self.reads))))
 
   def map(self, fn: Callable[..., sc.Expr]) -> sc.Expr:
     """``fn`` of each entry's reads, one value per entry."""
@@ -182,9 +182,17 @@ class EntryLoop:
     run = self.run
     pieces = {p.start: fn(*self._whole(p)) for p in (slice(0, run.start), slice(run.stop, self.size)) if p.stop > p.start}
 
-    @sc.function(sc.arg("i", I64_SCALAR), self._declare(), name=unique_name("ms_entries_map"))
-    def body(i: sc.Expr, xs: tuple[sc.Expr, ...]) -> tuple[sc.Expr]:
+    def step(i: sc.Expr, xs: tuple[sc.Expr, ...]) -> tuple[sc.Expr]:
       return (fn(*self._stage(xs, i)),)
+
+    body = sc.Function.build(
+      step,
+      (
+        Annotated[sc.DenseTensor, I64_SCALAR],
+        self._declare(),
+      ),
+      name=unique_name("ms_entries_map"),
+    )
 
     _, (ys,) = sc.scan(body, (), (self._xs(),), length=run.count, index=True)
     pieces[run.start] = ys.reshape((run.count * run.width,))
@@ -201,9 +209,18 @@ class EntryLoop:
     if head.stop > head.start:
       target = sc.scatter(target, index(self.ids[head]), fn(*self._whole(head)), combine=combine)
 
-    @sc.function(sc.arg("target", dtype=...), sc.arg("i", I64_SCALAR), self._declare(), name=unique_name(f"ms_entries_{combine}"))
-    def body(t: sc.Expr, i: sc.Expr, xs: tuple[sc.Expr, ...]) -> tuple[sc.Expr]:
+    def step(t: sc.Expr, i: sc.Expr, xs: tuple[sc.Expr, ...]) -> tuple[sc.Expr]:
       return (sc.scatter(t, self._at(0, i), fn(*self._stage(xs, i)), combine=combine),)
+
+    body = sc.Function.build(
+      step,
+      (
+        Annotated[sc.DenseTensor, "target"],
+        Annotated[sc.DenseTensor, I64_SCALAR],
+        self._declare(),
+      ),
+      name=unique_name(f"ms_entries_{combine}"),
+    )
 
     target, _ = sc.scan(body, target, (self._xs(),), length=run.count, index=True)
     if tail.stop > tail.start:

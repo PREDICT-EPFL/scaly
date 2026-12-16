@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated
 import itertools
 from collections.abc import Iterator, Sequence
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -36,8 +36,8 @@ from scaly.ir.range import (
 from scaly.ir.types import dtypes
 from scaly.passes.range import lower_function
 from scaly.passes.range.index_map import runs
-from scaly.passes.range.rangeify import _Rangeify
 from scaly.passes.range.inline_stores import inline_stores
+from scaly.passes.range.rangeify import _Rangeify
 from scaly.passes.range.scalarize import _Budget, _Evaluator
 from scaly.passes.range.symbolic import _EVAL, evaluate, from_box, is_table, simplify, values
 from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
@@ -235,12 +235,12 @@ def _between_scans(size: int, places: np.ndarray, combine: str) -> tuple[sc.Func
   """A static scatter at ``places`` between two scans that carry its target, its inputs, and NumPy's result."""
   index = lambda values: sc.const(np.asarray(values, dtype=np.int64), dtype=dtypes.int64)  # noqa: E731
 
-  @sc.function(sc.arg("t", dtype=...), sc.arg("i", sc.TensorType((), dtypes.int64)))
-  def step(t, i):
+  @sc.function
+  def step(t: sc.DenseTensor, i: Annotated[sc.DenseTensor, sc.TensorType((), dtypes.int64)]):
     return (sc.scatter(t, i * 2 + index([0, 1]), sc.const(np.ones(2)), combine="max"),)
 
-  @sc.function(sc.arg("b", size), sc.arg("v", len(places)))
-  def between(b, v):
+  @sc.function
+  def between(b: Annotated[sc.Expr[np.ndarray], size], v: Annotated[sc.VectorXd, len(places)]):
     (out,), _ = sc.scan(step, (b,), (), length=5, index=True)
     out = sc.scatter(out, index(places), v, combine=combine)
     (out,), _ = sc.scan(step, (out,), (), length=6, index=True)
@@ -282,7 +282,7 @@ def test_scatter_repeating_only_after_its_stages_tables_one_stage(combine: str) 
 @pytest.mark.parametrize("kind", ["sub", "max"])
 def test_splitting_a_row_pointer_reduction_keeps_its_kind_and_its_valid_reads(kind: str) -> None:
   """Rows with at most one source: a subtraction stays one, and a body that also reads its row is not evaluated at a row without a source."""
-  fn = sc.function(sc.arg("x", 6))(lambda x: x)
+  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 6, "x"],))
   compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
   r = compiler.range(Dense(6))
   q = compiler.range(Compressed((0, 1, 1, 1, 1, 1, 2)), r, axis_type=AxisType.REDUCE)
@@ -297,7 +297,7 @@ def test_splitting_a_row_pointer_reduction_keeps_its_kind_and_its_valid_reads(ki
 
 @pytest.mark.slow
 def test_multistage_solver_keeps_index_tables_independent_of_the_horizon() -> None:
-  from tests.integration.test_piqp_multistage import Settings, chain_mass, piqp_scaly, SPARSE_MULTISTAGE
+  from tests.integration.test_piqp_multistage import SPARSE_MULTISTAGE, Settings, chain_mass, piqp_scaly
 
   sizes = []
   for horizon in (15, 40, 80):

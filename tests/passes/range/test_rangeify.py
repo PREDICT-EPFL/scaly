@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Annotated
 from collections.abc import Callable, Sequence
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -560,10 +560,8 @@ def triangle(P: sc.Expr, *, strict: bool) -> sc.Expr:
   n = P.shape[0]
   cols = sc.const(np.arange(n, dtype=np.int64), dtype=dtypes.int64)
 
-  @sc.function(
-    sc.arg("i", TensorType((), dtypes.int64)), sc.arg("row", dtype=...), sc.arg("cols", dtype=...), name="strict_upper_row" if strict else "upper_row"
-  )
-  def row(i: sc.Expr, row: sc.Expr, cols: sc.Expr) -> tuple[sc.Expr]:
+  @sc.function("strict_upper_row" if strict else "upper_row")
+  def row(i: Annotated[sc.DenseTensor, TensorType((), dtypes.int64)], row: sc.DenseTensor, cols: sc.DenseTensor):
     return (sc.where((cols <= i) if strict else (cols < i), 0.0, row),)
 
   _, (upper,) = sc.scan(row, (), (P, sc.broadcast(cols)), length=n, index=True)
@@ -593,8 +591,8 @@ def _selects_in_nests(proc: ProgramNode) -> list[ProgramNode]:
 def test_an_upper_triangle_copy_loops_over_triangular_bounds(strict: bool) -> None:
   n = 40
 
-  @sc.function(sc.arg("P", (n, n)), name="strict_upper" if strict else "upper")
-  def fn(P):
+  @sc.function("strict_upper" if strict else "upper")
+  def fn(P: Annotated[sc.MatrixXd, (n, n)]):
     return triangle(P, strict=strict)
 
   P = np.random.default_rng(597).normal(size=(n, n))
@@ -610,8 +608,8 @@ def test_a_diagonal_added_to_a_dense_matrix_leaves_no_select_in_the_nest() -> No
   n = 40
 
   # As in the solver, the factorization takes the sum through a buffer that reads a stored product.
-  @sc.function(sc.arg("U", (n, n)), sc.arg("reg", n), sc.arg("A", (n, n)), sc.arg("delta", ()), name="kkt")
-  def fn(U, reg, A, delta):
+  @sc.function("kkt")
+  def fn(U: Annotated[sc.MatrixXd, (n, n)], reg: Annotated[sc.Expr[np.ndarray], n], A: Annotated[sc.MatrixXd, (n, n)], delta: sc.Scalar64):
     AtA = A.T @ A
     return sc.linalg.cholesky(U.T + sc.diag(reg) + AtA / delta)[0], AtA
 
@@ -629,13 +627,13 @@ def test_a_band_inside_a_triangle_keeps_its_runtime_bounds() -> None:
   n = 5
   cols = sc.const(np.arange(n, dtype=np.int64))
 
-  @sc.function(sc.arg("i", TensorType((), dtypes.int64)), sc.arg("row", n), name="band_row")
-  def row(i, row):
+  @sc.function("band_row")
+  def row(i: Annotated[sc.DenseTensor, TensorType((), dtypes.int64)], row: Annotated[sc.Expr[np.ndarray], n]):
     return sc.where(cols < i, 0.0, sc.where(cols - i < 2, row, 0.0))
 
   # The ones after the band catch a write past its last row.
-  @sc.function(sc.arg("x", (n, n)), name="band")
-  def fn(x):
+  @sc.function("band")
+  def fn(x: Annotated[sc.MatrixXd, (n, n)]):
     return sc.concat((sc.scan(row, (), (x,), length=n, index=True)[1][0], sc.const(np.ones((1, n)))))
 
   x = np.arange(1.0, n * n + 1).reshape(n, n)
@@ -650,8 +648,8 @@ def test_a_split_keeps_the_loops_a_runtime_trip_count_reads() -> None:
 
   n = 7
 
-  @sc.function(sc.arg("x", (n, n, n)), name="identity")
-  def fn(x):
+  @sc.function("identity")
+  def fn(x: Annotated[sc.DenseTensor, sc.TensorType((n, n, n))]):
     return x
 
   builder = _Rangeify(as_concrete(fn), ("x",), lambda: "scratch", {}, frozenset())
@@ -671,15 +669,15 @@ def test_an_indexed_scan_with_a_body_that_is_not_elementwise_matches_numpy(case:
   steps = np.arange(n, dtype=np.float64)
   if case == "gather":
 
-    @sc.function(sc.arg("i", index), sc.arg("k", index), sc.arg("row", m), name="gathered")
-    def body(i, k, row):
+    @sc.function("gathered")
+    def body(i: Annotated[sc.DenseTensor, index], k: Annotated[sc.DenseTensor, index], row: Annotated[sc.Expr[np.ndarray], m]):
       return row.gather(k, mode="fill") + i.cast(dtypes.float64)
 
     expected = x[np.arange(n), k] + steps
   elif case == "scatter":
 
-    @sc.function(sc.arg("i", index), sc.arg("k", index), sc.arg("row", m), name="scattered")
-    def body(i, k, row):
+    @sc.function("scattered")
+    def body(i: Annotated[sc.DenseTensor, index], k: Annotated[sc.DenseTensor, index], row: Annotated[sc.Expr[np.ndarray], m]):
       return sc.scatter(sc.const(np.zeros(m)), k, row.sum() + i.cast(dtypes.float64))
 
     expected = np.zeros((n, m))
@@ -687,14 +685,14 @@ def test_an_indexed_scan_with_a_body_that_is_not_elementwise_matches_numpy(case:
   else:
     pattern = CanonicalPattern((m, m), tuple(range(m)), tuple(range(m)))
 
-    @sc.function(sc.arg("i", index), sc.arg("k", index), sc.arg("row", m), name="diagonal")
-    def body(i, k, row):
+    @sc.function("diagonal")
+    def body(i: Annotated[sc.DenseTensor, index], k: Annotated[sc.DenseTensor, index], row: Annotated[sc.Expr[np.ndarray], m]):
       return sc.pack(row + i.cast(dtypes.float64), pattern)
 
     expected = np.stack([np.diag(row + i) for i, row in enumerate(x)])
 
-  @sc.function(sc.arg("k", TensorType((n,), dtypes.int64)), sc.arg("x", (n, m)), name=f"{case}_scan")
-  def fn(k, x):
+  @sc.function(f"{case}_scan")
+  def fn(k: Annotated[sc.DenseTensor, TensorType((n,), dtypes.int64)], x: Annotated[sc.MatrixXd, (n, m)]):
     stacked = sc.scan(body, (), (k, x), length=n, index=True)[1][0]
     return sc.to_dense(stacked) if case == "sparse" else stacked
 

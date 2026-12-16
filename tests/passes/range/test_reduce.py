@@ -1,8 +1,8 @@
 """Axis reductions and diagonal builders against NumPy, including empty domains."""
 
-from typing import Annotated
-from itertools import combinations
 import warnings
+from itertools import combinations
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -11,8 +11,8 @@ import scaly as sc
 from scaly.ir.expr import _reduce
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.range import lower_function
 from scaly.passes.program._common import trip_count
+from scaly.passes.range import lower_function
 from tests.passes.range.counting import executed
 
 
@@ -84,12 +84,15 @@ def test_sparse_bool_and_integer_means_match_numpy(dtype):
   pattern = CanonicalPattern((3, 4), (0, 0, 1, 2, 2), (0, 3, 1, 1, 2))
   cases = [(axis, keepdims) for axis in (None, 0, 1, ()) for keepdims in (False, True)]
 
-  @sc.function(
-    sc.arg("x", sc.TensorType(pattern.shape, dtype=sc.dtypes.from_name(dtype), pattern=pattern)),
-    outputs=sc.group(*(sc.arg(f"m{i}") for i in range(len(cases)))),
-  )
-  def f(x):
+  def f_body(x):
     return tuple(sc.to_dense(x.mean(axis, keepdims=keepdims)) for axis, keepdims in cases)
+
+  f = sc.Function.build(
+    f_body,
+    (Annotated[sc.AnyTensor, sc.TensorType(pattern.shape, dtype=sc.dtypes.from_name(dtype), pattern=pattern), "x"],),
+    outputs=sc.Tup.of(*(Annotated[sc.AnyTensor, f"m{i}"] for i in range(len(cases)))),
+    name="f",
+  )
 
   data = np.array([1, 0, -3, 2, 5]).astype(dtype)
   source = sparse.coo_array((data, (pattern.rows, pattern.cols)), shape=pattern.shape)

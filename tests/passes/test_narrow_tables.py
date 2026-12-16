@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 import numpy as np
 
 import scaly as sc
@@ -21,7 +23,7 @@ def _tables(prog: ProgramNode) -> dict[str, ProgramNode]:
 def test_gather_beyond_16_bit_positions_matches_numpy() -> None:
   rng = np.random.default_rng(0)
   positions = np.append(rng.choice(70_000, 40, replace=False), 69_999)
-  fn = sc.function(sc.arg("x", 70_000), name="far_gather")(lambda x: (sc.gather(x, positions) * 2.0).block())
+  fn = sc.Function.build(lambda x: (sc.gather(x, positions) * 2.0).block(), (Annotated[sc.Expr[np.ndarray], 70_000, "x"],), name="far_gather")
   stages: dict[str, ProgramNode] = {}
   prog = lower_function(fn, observe=lambda name, prog: stages.__setitem__(name, prog))
   tables, wide = _tables(prog), _tables(stages["pass:prepare_scalar"])

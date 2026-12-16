@@ -1,7 +1,6 @@
 """Stored-coordinate derivatives of sparse kernels against SciPy and finite differences."""
 
 from typing import Annotated
-from scaly.ir.expr import _scatter_zero
 
 import numpy as np
 import pytest
@@ -9,15 +8,15 @@ from scipy import sparse
 
 import scaly as sc
 from scaly.ad.derivatives import finite_difference
-from scaly.ir.types import CanonicalPattern
-from scaly.ir.program import ProgramOp, walk_program
-from scaly.passes.range import lower_function
 from scaly.ad.forward import jvp_many
 from scaly.ad.reverse import vjp
 from scaly.ad.rules import ELEMENTWISE
-from scaly.ir.expr import ExprOp
 from scaly.codegen import render_c_module
 from scaly.function.model import as_concrete
+from scaly.ir.expr import ExprOp, _scatter_zero
+from scaly.ir.program import ProgramOp, walk_program
+from scaly.ir.types import CanonicalPattern
+from scaly.passes.range import lower_function
 
 
 def _pattern(array):
@@ -374,8 +373,8 @@ def test_sampled_adjoint_does_not_build_an_outer_product(left):
 def test_sparse_cast_gradient_returns_the_operand_dtype():
   diagonal = CanonicalPattern((3, 3), (0, 1, 2), (0, 1, 2))
 
-  @sc.function(sc.arg("x", 3), outputs=sc.arg("g", 3), name="sparse_cast_gradient")
-  def f(x):
+  @sc.function("sparse_cast_gradient")
+  def f(x: sc.Vector3d) -> Annotated[sc.Vector3d, "g"]:
     narrow = sc.cast(sc.pack(x, diagonal), "float32") * sc.const(2.0, dtype="float32")
     return sc.gradient(sc.cast(narrow, "float64").sum() + (x * x).sum(), x)
 

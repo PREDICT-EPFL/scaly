@@ -14,6 +14,8 @@ MPC", 2018): the adjoint problem has the same Riccati gains and a single linear 
 rollout of the solution and of its adjoint instead of reverse mode through the recursion.
 """
 
+from typing import Annotated
+
 import numpy as np
 from scipy import optimize
 
@@ -31,8 +33,11 @@ R = np.eye(NU)
 X0 = 5.0 * rng.standard_normal((BATCH, NX))
 
 
-@sc.function(sc.arg("P", (NX, NX)), sc.arg("p", NX), sc.arg("qd", NX))
-def riccati_step(P: sc.Expr, p: sc.Expr, qd: sc.Expr) -> tuple[sc.Expr, ...]:
+type StateVector = Annotated[sc.VectorXd, NX]
+
+
+@sc.function
+def riccati_step(P: Annotated[sc.MatrixXd, (NX, NX)], p: StateVector, qd: StateVector):
   pb = P @ sc.const(b) + p
   Qux = sc.const(B.T) @ P @ sc.const(A)
   gains, _ = linalg.solve(sc.const(R) + sc.const(B.T) @ P @ sc.const(B), -sc.concat([Qux, (sc.const(B.T) @ pb)[:, None]], axis=1), assume="pos")
@@ -47,14 +52,14 @@ def riccati(qd: sc.Expr) -> tuple[sc.Expr, ...]:
   return stacked
 
 
-@sc.function(sc.arg("x0", NX), sc.arg("qd", NX), outputs=sc.arg("u0", NU))
-def mpc(x0: sc.Expr, qd: sc.Expr) -> sc.Expr:
+@sc.function
+def mpc(x0: StateVector, qd: StateVector) -> Annotated[sc.VectorXd, NU, "u0"]:
   K, k, _ = riccati(qd)
   return K[0] @ x0 + k[0]
 
 
-@sc.function(sc.arg("x0", NX), sc.arg("qd", NX))
-def mpc_fwd(x0: sc.Expr, qd: sc.Expr) -> tuple[sc.Expr, tuple[sc.Expr, ...]]:
+@sc.function
+def mpc_fwd(x0: StateVector, qd: StateVector):
   K, k, P = riccati(qd)
   return K[0] @ x0 + k[0], (x0, K, k, P[0])
 
@@ -81,14 +86,14 @@ mpc_implicit = sc.custom_derivative(mpc, fwd=mpc_fwd, bwd=mpc_bwd)
 
 
 def make_episode(controller: sc.Function) -> sc.Function:
-  @sc.function(sc.arg("X", (BATCH, NX)), sc.arg("cost", ()), sc.arg("qd", NX))
-  def episode_step(X: sc.Expr, cost: sc.Expr, qd: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function
+  def episode_step(X: Annotated[sc.MatrixXd, (BATCH, NX)], cost: sc.Scalar64, qd: StateVector):
     U = sc.vmap(controller, BATCH)(X, sc.broadcast(qd))
     X_next = X @ sc.const(A.T) + U @ sc.const(B.T) + sc.const(b)
     return X_next, cost + sc.sumsqr(X_next) + sc.sumsqr(U)
 
-  @sc.function(sc.arg("X0", (BATCH, NX)), sc.arg("qd", NX), outputs=sc.arg("cost", ()), name=f"episode_{controller.name}")
-  def episode(X0: sc.Expr, qd: sc.Expr) -> sc.Expr:
+  @sc.function(f"episode_{controller.name}")
+  def episode(X0: Annotated[sc.MatrixXd, (BATCH, NX)], qd: StateVector) -> Annotated[sc.Scalar64, "cost"]:
     (_, cost), _ = sc.scan(episode_step, (X0, sc.const(0.0)), (sc.broadcast(qd),), length=STEPS)
     return cost
 

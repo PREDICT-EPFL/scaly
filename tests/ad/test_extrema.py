@@ -1,7 +1,7 @@
 """Exact nonsmooth conventions and public extremum builders against NumPy."""
 
-from typing import Annotated
 from itertools import combinations
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -296,10 +296,7 @@ def test_sparse_extremum_derivatives_match_numpy(kind, keepdims):
   seeds = np.eye(2 * pattern.nnz).reshape(-1, 2, pattern.nnz)
   weights = {}
 
-  @sc.function(
-    sc.arg("x", (2, pattern.nnz)), outputs=sc.group(*(sc.group(sc.arg(f"y{i}"), sc.arg(f"t{i}"), sc.arg(f"g{i}")) for i in range(len(axes_cases))))
-  )
-  def f(x):
+  def f_body(x):
     source = sc.pack(x, pattern, shape=shape)
     results = []
     for axes in axes_cases:
@@ -307,6 +304,18 @@ def test_sparse_extremum_derivatives_match_numpy(kind, keepdims):
       weights[axes] = np.random.default_rng(len(weights)).normal(size=y.shape)
       results.append((sc.to_dense(y), sc.to_dense(sc.jvp_many(y, x, sc.const(seeds))), sc.gradient((y * sc.const(weights[axes])).sum(), x)))
     return tuple(results)
+
+  f = sc.Function.build(
+    f_body,
+    (Annotated[sc.Expr[np.ndarray], (2, pattern.nnz), "x"],),
+    outputs=sc.Tup.of(
+      *(
+        sc.Tup.of(Annotated[sc.AnyTensor, f"y{i}"], Annotated[sc.AnyTensor, f"t{i}"], Annotated[sc.AnyTensor, f"g{i}"])
+        for i in range(len(axes_cases))
+      )
+    ),
+    name="f",
+  )
 
   rng = np.random.default_rng(384)
   for data in (rng.integers(-1, 2, size=(2, pattern.nnz)).astype(float), np.zeros((2, pattern.nnz)), rng.normal(size=(2, pattern.nnz))):
@@ -321,8 +330,10 @@ def test_sparse_extremum_derivatives_match_numpy(kind, keepdims):
 def _derivative_cost(n, axis, mode):
   diagonal = CanonicalPattern((n, n), tuple(range(n)), tuple(range(n)))
 
-  @sc.function(sc.arg("x", n), sc.arg("v", n), outputs=sc.arg("d", n if mode == "reverse" else ()), name=f"extremum_cost_{axis}_{mode}_{n}")
-  def f(x, v):
+  @sc.function(f"extremum_cost_{axis}_{mode}_{n}")
+  def f(
+    x: Annotated[sc.Expr[np.ndarray], n], v: Annotated[sc.Expr[np.ndarray], n]
+  ) -> Annotated[sc.Expr[np.ndarray], n if mode == "reverse" else (), "d"]:
     y = sc.max(sc.pack(x, diagonal), axis)
     if mode == "forward":
       return (sc.jvp(y, x, v) * 1.0).sum()
@@ -344,8 +355,10 @@ def test_sparse_extremum_derivative_cost_follows_stored_entries(axis, mode):
 def test_masked_dense_seed_of_a_sparse_input_keeps_its_mask():
   pattern = CanonicalPattern((2, 2), (0, 1), (0, 1))
 
-  @sc.function(sc.arg("x", TensorType(pattern.shape, pattern=pattern)), sc.arg("v", (2, 2)), sc.arg("p"), outputs=sc.arg("t"))
-  def f(x, v, p):
+  @sc.function
+  def f(
+    x: Annotated[sc.AnyTensor, TensorType(pattern.shape, pattern=pattern)], v: sc.Matrix22d, p: sc.Expr[np.ndarray]
+  ) -> Annotated[sc.AnyTensor, "t"]:
     return sc.jvp(sc.max(x).sqrt(), x, sc.where(p > 0, v, 0.0))
 
   np.testing.assert_equal(f(np.zeros(2), np.ones((2, 2)), np.array(-1.0)), 0.0)

@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Annotated
 import copy
 import functools
 import itertools
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 
@@ -208,7 +207,7 @@ class Outlined:
         names.extend(out)
         return _nest([out[name] for name in names], lambda *parts: parts)
 
-      self._function = sc.function(layout.tree(), name=unique_name(self._name))(body)
+      self._function = sc.Function.build(body, (layout.annotation(),), name=unique_name(self._name))
     elif layout != self._inputs:
       raise ValueError(f"{self._name}: called with other inputs than at its first call")
     return dict(zip(self._outputs, _flatten(self._function(layout.pack(inputs))), strict=True))

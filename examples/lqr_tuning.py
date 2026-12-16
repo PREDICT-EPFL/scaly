@@ -17,6 +17,8 @@ Both loops are scans. The recursion runs with ``reverse=True``, so step ``k`` st
 inside the recursion.
 """
 
+from typing import Annotated
+
 import numpy as np
 from scipy import linalg as sla
 from scipy import optimize
@@ -49,16 +51,18 @@ A_NOM, B_NOM = hover_model(0.5, 0.005)
 A_TRUE, B_TRUE = hover_model(0.6, 0.006)
 
 
-@sc.function(sc.arg("P", (NX, NX)), sc.arg("w", NX + 1))
-def riccati_step(P: sc.Expr, w: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def riccati_step(P: Annotated[sc.MatrixXd, (NX, NX)], w: Annotated[sc.VectorXd, NX + 1]):
   a, b = sc.const(A_NOM), sc.const(B_NOM)
   K, _ = linalg.solve(w[NX].exp() * sc.const(np.eye(NU)) + b.T @ P @ b, b.T @ P @ a, assume="pos")
   P_prev = sc.diag(w[:NX].exp()) + a.T @ P @ (a - b @ K)
   return 0.5 * (P_prev + P_prev.T), K
 
 
-@sc.function(sc.arg("X", (NX, NS)), sc.arg("k", sc.TensorType((), sc.dtypes.int64)), sc.arg("K", (NU, NX)))
-def closed_loop_step(X: sc.Expr, k: sc.Expr, K: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def closed_loop_step(
+  X: Annotated[sc.MatrixXd, (NX, NS)], k: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], K: Annotated[sc.MatrixXd, (NU, NX)]
+):
   U = -(K @ X)
   t = H * sc.cast(k, "float64")
   push = sc.const(np.eye(NX)[:, 3:4] * H) * 3.0 * (-(((t - 1.5) / 0.3) ** 2)).exp()  # the gust, the same for every start
@@ -67,8 +71,8 @@ def closed_loop_step(X: sc.Expr, k: sc.Expr, K: sc.Expr) -> tuple[sc.Expr, sc.Ex
   return sc.const(A_TRUE) @ X + sc.const(B_TRUE) @ U + push, cost
 
 
-@sc.function(sc.arg("w", NX + 1), outputs=sc.arg("cost", ()))
-def closed_loop_cost(w: sc.Expr) -> sc.Expr:
+@sc.function
+def closed_loop_cost(w: Annotated[sc.VectorXd, NX + 1]) -> Annotated[sc.Scalar64, "cost"]:
   _, (gains,) = sc.scan(riccati_step, sc.diag(w[:NX].exp()), (sc.broadcast(w),), length=N, reverse=True)
   x0 = np.zeros((NX, NS))
   x0[0:2] = STARTS.T

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Annotated
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -142,35 +142,35 @@ _KS = sc.TensorType((5,), sc.dtypes.int64)
 
 
 def _branches(scale: float) -> tuple[sc.Function, sc.Function]:
-  @sc.function(sc.arg("x", 4), name="reuse_low")
-  def low(x):
+  @sc.function("reuse_low")
+  def low(x: sc.Vector4d):
     return x * scale
 
-  @sc.function(sc.arg("x", 4), name="reuse_high")
-  def high(x):
+  @sc.function("reuse_high")
+  def high(x: sc.Vector4d):
     return (x * scale).sin()
 
   return low, high
 
 
 def _step() -> sc.Function:
-  @sc.function(sc.arg("c", 8), sc.arg("k", _I64), name="reuse_step")
-  def step(c, k):
+  @sc.function("reuse_step")
+  def step(c: Annotated[sc.VectorXd, 8], k: Annotated[sc.DenseTensor, _I64]):
     return sc.index_set(c, sc.stack([k]), sc.take(c, sc.stack([k])).sin())
 
   return step
 
 
 def _mixed() -> sc.Function:
-  @sc.function(sc.arg("u", ()), sc.arg("v", ()), name="reuse_mixed")
-  def mixed(u, v):
+  @sc.function("reuse_mixed")
+  def mixed(u: sc.Scalar64, v: sc.Scalar64):
     return u.exp() * v.sin()
 
   return mixed
 
 
-@sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_loss")
-def _loss(x, ks):
+@sc.function("reuse_loss")
+def _loss(x: Annotated[sc.VectorXd, 8], ks: Annotated[sc.DenseTensor, _KS]):
   return sc.scan(_step(), x, (ks,), length=5)[0].sum()
 
 
@@ -180,14 +180,10 @@ def _separate_call_sites() -> sc.Function:
   whose carry updates in place except where the gradient stores its trajectory."""
   grad = sc.gradient(_loss, wrt="x")
 
-  @sc.function(
-    sc.arg("x", 8),
-    sc.arg("p", ()),
-    sc.arg("ks", _KS),
-    outputs=sc.group(sc.arg("y", 16), sc.arg("m", 16), sc.arg("c", 8), sc.arg("g", 8)),
-    name="reuse_sites",
-  )
-  def sites(x, p, ks):
+  @sc.function("reuse_sites")
+  def sites(
+    x: Annotated[sc.VectorXd, 8], p: sc.Scalar64, ks: Annotated[sc.DenseTensor, _KS]
+  ) -> sc.Tup[Annotated[sc.VectorXd, 16, "y"], Annotated[sc.VectorXd, 16, "m"], Annotated[sc.VectorXd, 8, "c"], Annotated[sc.VectorXd, 8, "g"]]:
     v, w = x[:4], x[4:]
     sparse_v = v * sc.const(np.array([1.0, 0.0, 1.0, 0.0]))
     y = [
@@ -197,7 +193,7 @@ def _separate_call_sites() -> sc.Function:
       sc.cond(p > 0, _branches(2.0), sparse_v),
     ]
     m = sc.concat([sc.vmap(_mixed(), 8)(x, sc.broadcast(p)), sc.vmap(_mixed(), 8)(sc.broadcast(p), x)])
-    return sc.concat(y), m, sc.scan(_step(), x, (ks,), length=5)[0], grad(x, ks)
+    return sc.tup(sc.concat(y), m, sc.scan(_step(), x, (ks,), length=5)[0], grad(x, ks))
 
   return sites
 
@@ -211,24 +207,24 @@ def test_callees_built_at_separate_call_sites_share_a_graph_only_when_equivalent
 
 
 def _scanned(update: Callable[[sc.Expr], sc.Expr]) -> tuple[sc.Function, sc.Function]:
-  @sc.function(sc.arg("c", 8), sc.arg("k", _I64), name="reuse_step")
-  def step(c, k):
+  @sc.function("reuse_step")
+  def step(c: Annotated[sc.VectorXd, 8], k: Annotated[sc.DenseTensor, _I64]):
     return sc.index_set(c, sc.stack([k]), update(sc.take(c, sc.stack([k]))))
 
-  @sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_scanned")
-  def scanned(x, ks):
+  @sc.function("reuse_scanned")
+  def scanned(x: Annotated[sc.VectorXd, 8], ks: Annotated[sc.DenseTensor, _KS]):
     return sc.scan(step, x, (ks,), length=5)[0]
 
-  @sc.function(sc.arg("x", 8), sc.arg("ks", _KS), name="reuse_kept")
-  def kept(x, ks):
+  @sc.function("reuse_kept")
+  def kept(x: Annotated[sc.VectorXd, 8], ks: Annotated[sc.DenseTensor, _KS]):
     return x
 
   return scanned, kept
 
 
 def test_a_callee_traced_again_shares_a_graph_only_when_its_loop_bodies_are_equal(monkeypatch: pytest.MonkeyPatch) -> None:
-  @sc.function(sc.arg("x", 8), sc.arg("p", ()), sc.arg("ks", _KS), name="reuse_retraced")
-  def thrice(x, p, ks):
+  @sc.function("reuse_retraced")
+  def thrice(x: Annotated[sc.VectorXd, 8], p: sc.Scalar64, ks: Annotated[sc.DenseTensor, _KS]):
     sites = (_scanned(sc.Expr.sin), _scanned(sc.Expr.sin), _scanned(sc.Expr.cos))
     return sum(sc.cond(p > 0, branches, v, ks) for branches, v in zip(sites, (x, x.sin(), x), strict=True))
 
@@ -239,16 +235,16 @@ def test_a_callee_traced_again_shares_a_graph_only_when_its_loop_bodies_are_equa
 
 @needs_cc
 def test_branches_that_differ_only_in_which_output_repeats_keep_their_own_graphs() -> None:
-  @sc.function(sc.arg("x", ()), name="repeat_sin")
-  def repeat_sin(x):
+  @sc.function("repeat_sin")
+  def repeat_sin(x: sc.Scalar64):
     return x.sin(), x.cos(), x.sin()
 
-  @sc.function(sc.arg("x", ()), name="repeat_cos")
-  def repeat_cos(x):
+  @sc.function("repeat_cos")
+  def repeat_cos(x: sc.Scalar64):
     return x.sin(), x.cos(), x.cos()
 
-  @sc.function(sc.arg("s", _I64), sc.arg("x", ()), name="repeat_select")
-  def select(s, x):
+  @sc.function("repeat_select")
+  def select(s: Annotated[sc.DenseTensor, _I64], x: sc.Scalar64):
     return sc.cond(s, (repeat_sin, repeat_cos), x)
 
   x = 0.4

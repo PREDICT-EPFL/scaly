@@ -19,6 +19,8 @@ in a ``while_loop`` that stops when the position error falls below 1e-10 m. One 
 a planner checking the reachability of many grasps would.
 """
 
+from typing import Annotated
+
 import numpy as np
 
 import scaly as sc
@@ -35,8 +37,8 @@ Q_REST = np.array([0.0, -0.3, 0.0, -2.2, 0.0, 2.0, 0.8])
 DAMPING, TOL, MAX_IK, BATCH = 1e-3, 1e-10, 200, 500
 
 
-@sc.function(sc.arg("pose", (3, 4)), sc.arg("link", 4))
-def link_step(pose: sc.Expr, link: sc.Expr) -> sc.Expr:
+@sc.function
+def link_step(pose: Annotated[sc.MatrixXd, (3, 4)], link: sc.Vector4d):
   q, a, d, alpha = link[0], link[1], link[2], link[3]
   cq, sq, ca, sa = q.cos(), q.sin(), alpha.cos(), alpha.sin()
   zero, one = sc.const(0.0), sc.const(1.0)
@@ -51,33 +53,37 @@ def link_step(pose: sc.Expr, link: sc.Expr) -> sc.Expr:
   return pose @ local
 
 
-@sc.function(sc.arg("q", NJ), outputs=sc.group(sc.arg("p", 3), sc.arg("R", (3, 3)), sc.arg("J", (3, NJ))))
-def kinematics(q: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
+@sc.function
+def kinematics(
+  q: Annotated[sc.VectorXd, NJ],
+) -> sc.Tup[Annotated[sc.Vector3d, "p"], Annotated[sc.Matrix33d, "R"], Annotated[sc.MatrixXd, (3, NJ), "J"]]:
   table = sc.stack([q, sc.const(A), sc.const(D), sc.const(ALPHA)], axis=1)
   pose, _ = sc.scan(link_step, sc.const(np.eye(4)[:3]), (table,), length=NJ)
   p = pose[:, 3] + D_FLANGE * pose[:, 2]
-  return p, pose[:, :3], sc.jacobian(p, q)
+  return sc.tup(p, pose[:, :3], sc.jacobian(p, q))
 
 
-@sc.function(sc.arg("q", NJ), sc.arg("target", 3))
-def dls_step(q: sc.Expr, target: sc.Expr) -> sc.Expr:
+@sc.function
+def dls_step(q: Annotated[sc.VectorXd, NJ], target: sc.Vector3d):
   p, _, J = kinematics(q)
   dq = J.T @ linalg.solve(J @ J.T + sc.const(DAMPING**2 * np.eye(3)), target - p, assume="pos")[0]
   return sc.minimum(sc.maximum(q + dq, sc.const(Q_MIN)), sc.const(Q_MAX))
 
 
-@sc.function(sc.arg("q", NJ), sc.arg("target", 3), outputs=sc.arg("far", sc.TensorType((), sc.dtypes.bool_)))
-def far(q: sc.Expr, target: sc.Expr) -> sc.Expr:
+@sc.function
+def far(q: Annotated[sc.VectorXd, NJ], target: sc.Vector3d) -> Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.bool_)]:
   return sc.norm_inf(target - kinematics(q)[0]) > TOL
 
 
-@sc.function(sc.arg("target", 3), outputs=sc.group(sc.arg("q", NJ), sc.arg("iterations", sc.TensorType((), sc.dtypes.int64))))
-def inverse_kinematics(target: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
-  return sc.while_loop(far, dls_step, sc.const(Q_REST), max_iter=MAX_IK, params=(target,))
+@sc.function
+def inverse_kinematics(
+  target: sc.Vector3d,
+) -> sc.Tup[Annotated[sc.VectorXd, NJ, "q"], Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64), "iterations"]]:
+  return sc.tup(*sc.while_loop(far, dls_step, sc.const(Q_REST), max_iter=MAX_IK, params=(target,)))
 
 
-@sc.function(sc.arg("targets", (BATCH, 3)))
-def batch_ik(targets: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function
+def batch_ik(targets: Annotated[sc.MatrixXd, (BATCH, 3)]):
   return sc.vmap(inverse_kinematics, BATCH)(targets)
 
 
