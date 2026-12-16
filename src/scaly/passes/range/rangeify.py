@@ -827,10 +827,12 @@ class _Rangeify:
         free, rows = self.tabulate(q.args[0], "a compressed range")
         ptr = np.asarray(domain.ptr, dtype=np.int64)
         counts = ptr[rows + 1] - ptr[rows]
+        start, body = reduction.args[:2]
         # Entries with at most one source each, such as the stages of a scatter that repeats only at its
-        # ends, read it directly instead of through row pointers as long as the piece.
-        if len(reduction.args) == 3 and counts.max() <= 1:
-          start, body = reduction.args[:2]
+        # ends, read it directly instead of through row pointers as long as the piece. An entry without a
+        # source reads another's under the mask, which is in bounds when the body depends on its entry only
+        # through the source.
+        if len(reduction.args) == 3 and counts.max() <= 1 and (counts.all() or ranges(body).isdisjoint(free)):
           value = _combine(reduction.attrs["kind"], start, self.substitute(body, {q: _source(ptr[rows], counts > 0, free)}))
           return self.split(self.substitute(node, {reduction: alu(ProgramOp.SELECT, from_box(counts > 0, free), value, start)}))
         if reduction.attrs["kind"] == "add" and (counts == counts.flat[0]).all():
@@ -1589,10 +1591,12 @@ def _broadcast(coords: Coords, shape: Sequence[int], operand: Sequence[int]) -> 
 
 
 def _combine(kind: str, start: RangeNode | None, value: RangeNode) -> RangeNode:
-  """One source combined into ``start`` by a scatter of kind ``kind``; ``set`` overwrites it."""
+  """One source combined into ``start`` by a scatter or reduction of kind ``kind``; ``set`` overwrites it."""
   if start is None or kind == "set":
     return value
-  return alu(ProgramOp.ADD, start, value) if kind == "add" else _extremum(kind, start, value)
+  if kind in ("add", "sub"):
+    return alu(ProgramOp.ADD if kind == "add" else ProgramOp.SUB, start, value)
+  return _extremum(kind, start, value)
 
 
 def _extremum(kind: str, a: RangeNode, b: RangeNode) -> RangeNode:

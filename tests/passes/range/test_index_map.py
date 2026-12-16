@@ -16,6 +16,7 @@ from scaly.function.model import as_concrete
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.range import (
   AxisType,
+  Compressed,
   Dense,
   RangeGraph,
   RangeNode,
@@ -36,6 +37,7 @@ from scaly.passes.range import lower_function
 from scaly.passes.range.index_map import runs
 from scaly.passes.range.rangeify import _Rangeify
 from scaly.passes.range.inline_stores import inline_stores
+from scaly.passes.range.scalarize import _Budget, _Evaluator
 from scaly.passes.range.symbolic import _EVAL, evaluate, from_box, is_table, simplify, values
 from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
 from tests.passes.range.counting import executed
@@ -272,6 +274,22 @@ def test_scatter_repeating_only_after_its_stages_tables_one_stage(combine: str) 
     np.testing.assert_array_equal(np.asarray(between(b, v)), expected)
     sizes.append(max(_table_entries(lower_function(between)), default=0))
   assert sizes[0] == sizes[1] <= 5
+
+
+@pytest.mark.parametrize("kind", ["sub", "max"])
+def test_splitting_a_row_pointer_reduction_keeps_its_kind_and_its_valid_reads(kind: str) -> None:
+  """Rows with at most one source: a subtraction stays one, and a body that also reads its row is not evaluated at a row without a source."""
+  fn = sc.function(sc.arg("x", 6))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(6))
+  q = compiler.range(Compressed((0, 1, 1, 1, 1, 1, 2)), r, axis_type=AxisType.REDUCE)
+  entries = np.array([3.0, 0.25, 7.0, 2.0, 1.5, 4.0])
+  # 10 q - 2 r is in the table only at the two rows with a source, 0 and 5.
+  body = index(table(entries), q * 5 if kind == "sub" else q * 10 - r * 2)
+  root = store(param("y", 6, dtypes.float64, "output"), r, reduce(kind, body, (q,), const(1.0, dtypes.float64)), (r,))
+  array = _Evaluator(_Budget(None)).array(compiler.split(root))
+  expected = [1.0 - 3.0, 1.0, 1.0, 1.0, 1.0, 1.0 - 4.0] if kind == "sub" else [3.0, 1.0, 1.0, 1.0, 1.0, 3.0]
+  assert [array[i].attrs["value"] for i in range(6)] == expected
 
 
 @pytest.mark.slow
