@@ -52,13 +52,13 @@ class KKTSystem:
 
     self.P_diag = zeros(data.n)
 
-    self.m_s_l = zeros(data.m)
-    self.m_s_u = zeros(data.m)
-    # only the finite box bounds, as in Variables
+    # only the finite bounds, as in Variables
+    self.m_s_l = zeros(data.n_h_l)
+    self.m_s_u = zeros(data.n_h_u)
     self.m_s_bl = zeros(data.n_x_l)
     self.m_s_bu = zeros(data.n_x_u)
-    self.m_z_l_inv = zeros(data.m)
-    self.m_z_u_inv = zeros(data.m)
+    self.m_z_l_inv = zeros(data.n_h_l)
+    self.m_z_u_inv = zeros(data.n_h_u)
     self.m_z_bl_inv = zeros(data.n_x_l)
     self.m_z_bu_inv = zeros(data.n_x_u)
 
@@ -112,10 +112,10 @@ class KKTSystem:
     # z_reg: one over the sum of 1 / (s / z + delta) of each finite bound on a row of G. Every row
     # has one, since setup gives the rows with neither the bounds -1 and 1.
     self.m_z_reg = zeros(data.m)
-    for n_h, h_idx, z_h_inv, s_h in ((data.n_h_l, data.h_l_idx, self.m_z_l_inv, self.m_s_l), (data.n_h_u, data.h_u_idx, self.m_z_u_inv, self.m_s_u)):
-      if n_h > 0:
-        idx = index(h_idx[:n_h])
-        term = 1.0 / (sc.gather(z_h_inv, idx) * sc.gather(s_h, idx) + delta)
+    for h_idx, z_h_inv, s_h in ((data.h_l_idx, self.m_z_l_inv, self.m_s_l), (data.h_u_idx, self.m_z_u_inv, self.m_s_u)):
+      if len(h_idx) > 0:
+        idx = index(h_idx)
+        term = 1.0 / (z_h_inv * s_h + delta)
         self.m_z_reg = sc.index_set(self.m_z_reg, idx, sc.gather(self.m_z_reg, idx) + term)
     self.m_z_reg = 1.0 / self.m_z_reg
     m_z_reg_iter_ref = self.m_z_reg
@@ -139,13 +139,12 @@ class KKTSystem:
     """
     # rhs_z_bar: on each row of G, the scaled residuals of its finite bounds
     self.rhs_z_bar = zeros(data.m)
-    for sign, n_h, h_idx, z_h_inv, s_h, rhs_z_h, rhs_s_h in (
-      (-1.0, data.n_h_l, data.h_l_idx, self.m_z_l_inv, self.m_s_l, rhs.z_l, rhs.s_l),
-      (1.0, data.n_h_u, data.h_u_idx, self.m_z_u_inv, self.m_s_u, rhs.z_u, rhs.s_u),
+    for sign, h_idx, z_inv, s, rz, rs in (
+      (-1.0, data.h_l_idx, self.m_z_l_inv, self.m_s_l, rhs.z_l, rhs.s_l),
+      (1.0, data.h_u_idx, self.m_z_u_inv, self.m_s_u, rhs.z_u, rhs.s_u),
     ):
-      if n_h > 0:
-        idx = index(h_idx[:n_h])
-        z_inv, s, rz, rs = (sc.gather(v, idx) for v in (z_h_inv, s_h, rhs_z_h, rhs_s_h))
+      if len(h_idx) > 0:
+        idx = index(h_idx)
         term = 1.0 / (z_inv * s + self.m_delta) * (rz - z_inv * rs)
         self.rhs_z_bar = sc.index_set(self.rhs_z_bar, idx, sc.gather(self.rhs_z_bar, idx) + sign * term)
     self.rhs_z_bar = self.rhs_z_bar * self.m_z_reg
@@ -199,15 +198,15 @@ class KKTSystem:
 
     # dual recovery: z and s of each row of G from lhs_z, by which of its bounds are finite (every
     # row has at least one, see setup)
-    h_l, h_u = data.h_l_idx[: data.n_h_l], data.h_u_idx[: data.n_h_u]
+    h_l, h_u = data.h_l_idx, data.h_u_idx
     both, l_only, u_only = (np.intersect1d(h_l, h_u), np.setdiff1d(h_l, h_u), np.setdiff1d(h_u, h_l))
-    lhs.z_l, lhs.z_u, lhs.s_l, lhs.s_u = zeros(data.m), zeros(data.m), zeros(data.m), zeros(data.m)
+    lhs.z_l, lhs.z_u, lhs.s_l, lhs.s_u = zeros(data.n_h_l), zeros(data.n_h_u), zeros(data.n_h_l), zeros(data.n_h_u)
     if len(both) > 0:
-      i = index(both)
-      z_l_inv, s_l, z_u_inv, s_u, z_reg, l_z = (
-        sc.gather(v, i) for v in (self.m_z_l_inv, self.m_s_l, self.m_z_u_inv, self.m_s_u, self.m_z_reg, lhs_z)
-      )
-      rhs_z_l, rhs_s_l, rhs_z_u, rhs_s_u = (sc.gather(v, i) for v in (rhs.z_l, rhs.s_l, rhs.z_u, rhs.s_u))
+      # where these rows are in each side's vectors
+      i, i_l, i_u = index(both), index(np.searchsorted(h_l, both)), index(np.searchsorted(h_u, both))
+      z_reg, l_z = sc.gather(self.m_z_reg, i), sc.gather(lhs_z, i)
+      z_l_inv, s_l, rhs_z_l, rhs_s_l = (sc.gather(v, i_l) for v in (self.m_z_l_inv, self.m_s_l, rhs.z_l, rhs.s_l))
+      z_u_inv, s_u, rhs_z_u, rhs_s_u = (sc.gather(v, i_u) for v in (self.m_z_u_inv, self.m_s_u, rhs.z_u, rhs.s_u))
       rz_l_bar = rhs_z_l - z_l_inv * rhs_s_l
       W_l_inv = 1.0 / (z_l_inv * s_l + self.m_delta)
       rz_u_bar = rhs_z_u - z_u_inv * rhs_s_u
@@ -215,20 +214,20 @@ class KKTSystem:
       r_sum = W_l_inv * W_u_inv * (rz_l_bar + rz_u_bar)
       z_l = -z_reg * (r_sum + W_l_inv * l_z)
       z_u = -z_reg * (r_sum - W_u_inv * l_z)
-      lhs.z_l = sc.index_set(lhs.z_l, i, z_l)
-      lhs.z_u = sc.index_set(lhs.z_u, i, z_u)
-      lhs.s_l = sc.index_set(lhs.s_l, i, z_l_inv * (rhs_s_l - s_l * z_l))
-      lhs.s_u = sc.index_set(lhs.s_u, i, z_u_inv * (rhs_s_u - s_u * z_u))
+      lhs.z_l = sc.index_set(lhs.z_l, i_l, z_l)
+      lhs.z_u = sc.index_set(lhs.z_u, i_u, z_u)
+      lhs.s_l = sc.index_set(lhs.s_l, i_l, z_l_inv * (rhs_s_l - s_l * z_l))
+      lhs.s_u = sc.index_set(lhs.s_u, i_u, z_u_inv * (rhs_s_u - s_u * z_u))
     if len(l_only) > 0:
-      i = index(l_only)
-      z_l = -sc.gather(lhs_z, i)
-      lhs.z_l = sc.index_set(lhs.z_l, i, z_l)
-      lhs.s_l = sc.index_set(lhs.s_l, i, sc.gather(self.m_z_l_inv, i) * (sc.gather(rhs.s_l, i) - sc.gather(self.m_s_l, i) * z_l))
+      i_l = index(np.searchsorted(h_l, l_only))
+      z_l = -sc.gather(lhs_z, index(l_only))
+      lhs.z_l = sc.index_set(lhs.z_l, i_l, z_l)
+      lhs.s_l = sc.index_set(lhs.s_l, i_l, sc.gather(self.m_z_l_inv, i_l) * (sc.gather(rhs.s_l, i_l) - sc.gather(self.m_s_l, i_l) * z_l))
     if len(u_only) > 0:
-      i = index(u_only)
-      z_u = sc.gather(lhs_z, i)
-      lhs.z_u = sc.index_set(lhs.z_u, i, z_u)
-      lhs.s_u = sc.index_set(lhs.s_u, i, sc.gather(self.m_z_u_inv, i) * (sc.gather(rhs.s_u, i) - sc.gather(self.m_s_u, i) * z_u))
+      i_u = index(np.searchsorted(h_u, u_only))
+      z_u = sc.gather(lhs_z, index(u_only))
+      lhs.z_u = sc.index_set(lhs.z_u, i_u, z_u)
+      lhs.s_u = sc.index_set(lhs.s_u, i_u, sc.gather(self.m_z_u_inv, i_u) * (sc.gather(rhs.s_u, i_u) - sc.gather(self.m_s_u, i_u) * z_u))
 
     # box dual recovery: the box bounds' vectors are stored in the head
     if data.n_x_l > 0:

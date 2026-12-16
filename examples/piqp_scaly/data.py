@@ -17,7 +17,7 @@ import numpy as np
 
 import scaly as sc
 
-from .utils import INF, index, transpose, unset, zeros
+from .utils import index, transpose, unset, zeros
 from .variables import BasicVariables, Variables
 
 
@@ -39,8 +39,8 @@ class Problem:
 
   c: sc.Expr = unset()
   b: sc.Expr = unset()
-  h_l: sc.Expr = unset()
-  h_u: sc.Expr = unset()
+  h_l: sc.Expr = unset()  # the n_h_l finite lower bounds, the one of row h_l_idx[i] of G at i
+  h_u: sc.Expr = unset()  # the n_h_u finite upper bounds, the one of row h_u_idx[i] of G at i
   x_l: sc.Expr = unset()  # the n_x_l finite lower bounds, the one of variable x_l_idx[i] at i
   x_u: sc.Expr = unset()  # the n_x_u finite upper bounds, the one of variable x_u_idx[i] at i
 
@@ -50,7 +50,8 @@ class Problem:
   n_x_l: int = 0
   n_x_u: int = 0
 
-  # stores the indexes of the finite bounds, in the first n_* fields
+  # stores the indexes of the finite bounds: all of h_l_idx and h_u_idx, in increasing order, and the
+  # first n_x_l and n_x_u fields of x_l_idx and x_u_idx
   h_l_idx: np.ndarray = unset()
   h_u_idx: np.ndarray = unset()
   x_l_idx: np.ndarray = unset()
@@ -108,56 +109,51 @@ class Problem:
 
     self.c = zeros(n)
     self.b = zeros(p)
-    self.h_l = zeros(m)
-    self.h_u = zeros(m)
+    self.h_l = zeros(0)
+    self.h_u = zeros(0)
     self.x_l = zeros(n)
     self.x_u = zeros(n)
 
-    self.h_l_idx = np.zeros(m, dtype=np.int64)
-    self.h_u_idx = np.zeros(m, dtype=np.int64)
+    self.h_l_idx = np.zeros(0, dtype=np.int64)
+    self.h_u_idx = np.zeros(0, dtype=np.int64)
     self.x_l_idx = np.zeros(n, dtype=np.int64)
     self.x_u_idx = np.zeros(n, dtype=np.int64)
 
     self.x_b_scaling = sc.const(np.ones(n))
 
+  def variable_sizes(self) -> tuple[int, int, int, int, int, int]:
+    """What ``Variables.resize`` takes: the sizes of ``x`` and ``y``, and of the vectors of each side of the bounds."""
+    return self.n, self.p, self.n_h_l, self.n_h_u, self.n_x_l, self.n_x_u
+
   # In the set_* functions below, the *_idx argument lists the finite entries of the bound. It is
   # chosen when the solver is generated, so only the bound's values are read when it runs.
 
+  # PIQP keeps a field per row of G for h_l and h_u, infinite where there is no bound. Only the
+  # finite bounds exist here, in the order of their rows.
+
   def set_h_l(self, h_l: sc.Expr | None, h_l_idx: np.ndarray) -> None:
-    self.n_h_l = 0
-    self.h_l = sc.const(np.full(self.m, -INF))
-    if h_l is not None:
-      self.n_h_l = len(h_l_idx)
-      self.h_l_idx = np.asarray(h_l_idx, dtype=np.int64)
-      if self.n_h_l > 0:
-        self.h_l = sc.index_set(self.h_l, index(self.h_l_idx), sc.gather(h_l, index(self.h_l_idx)))
+    self.h_l_idx = np.unique(np.asarray(h_l_idx if h_l is not None else (), dtype=np.int64))
+    self.n_h_l = len(self.h_l_idx)
+    self.h_l = sc.gather(h_l, index(self.h_l_idx)) if h_l is not None and self.n_h_l > 0 else zeros(0)
 
   def set_h_u(self, h_u: sc.Expr | None, h_u_idx: np.ndarray) -> None:
-    self.n_h_u = 0
-    self.h_u = sc.const(np.full(self.m, INF))
-    if h_u is not None:
-      self.n_h_u = len(h_u_idx)
-      self.h_u_idx = np.asarray(h_u_idx, dtype=np.int64)
-      if self.n_h_u > 0:
-        self.h_u = sc.index_set(self.h_u, index(self.h_u_idx), sc.gather(h_u, index(self.h_u_idx)))
+    self.h_u_idx = np.unique(np.asarray(h_u_idx if h_u is not None else (), dtype=np.int64))
+    self.n_h_u = len(self.h_u_idx)
+    self.h_u = sc.gather(h_u, index(self.h_u_idx)) if h_u is not None and self.n_h_u > 0 else zeros(0)
 
   def disable_inf_constraints(self) -> None:
-    finite_l, finite_u = self.h_l_idx[: self.n_h_l], self.h_u_idx[: self.n_h_u]
-    disabled = []
-    for i in range(self.m):
-      if i not in finite_l and i not in finite_u:
-        self.set_G_row_zero(i)
-        self.h_l = sc.index_set(self.h_l, i, -1.0)
-        self.h_u = sc.index_set(self.h_u, i, 1.0)
-        disabled.append(i)
-    if disabled:
+    disabled = np.setdiff1d(np.arange(self.m), np.union1d(self.h_l_idx, self.h_u_idx))
+    for i in disabled:
+      self.set_G_row_zero(int(i))
+    if len(disabled) > 0:
       # printed when the solver is generated, since the disabled rows are known then
       print(f"h_l[i] and h_u[i] are both close to -/+ infinity for i = {disabled[0]} (and potentially other indices).", file=sys.stderr)
       print("PIQP is setting the corresponding rows in G to zero (sparsity structure preserving).", file=sys.stderr)
       print("Consider removing the corresponding constraints for faster solves.", file=sys.stderr)
       # recalculate idx: the disabled rows now have the finite bounds -1 and 1
-      self.set_h_l(self.h_l, np.union1d(finite_l, disabled))
-      self.set_h_u(self.h_u, np.union1d(finite_u, disabled))
+      self.h_l, self.h_l_idx = _with_rows(self.h_l, self.h_l_idx, disabled, -1.0)
+      self.h_u, self.h_u_idx = _with_rows(self.h_u, self.h_u_idx, disabled, 1.0)
+      self.n_h_l, self.n_h_u = len(self.h_l_idx), len(self.h_u_idx)
 
   def set_x_l(self, x_l: sc.Expr | None, x_l_idx: np.ndarray) -> None:
     self.n_x_l = 0
@@ -174,6 +170,13 @@ class Problem:
       self.x_u_idx = np.asarray(x_u_idx, dtype=np.int64)
     # PIQP keeps the finite bounds in the first n_x_u of n fields; only those exist here
     self.x_u = sc.gather(x_u, index(self.x_u_idx)) if x_u is not None and self.n_x_u > 0 else zeros(self.n_x_u)
+
+
+def _with_rows(h: sc.Expr, h_idx: np.ndarray, rows: np.ndarray, value: float) -> tuple[sc.Expr, np.ndarray]:
+  """The finite bounds ``h`` of the rows ``h_idx`` with ``value`` added on ``rows``, and the rows of the result."""
+  idx = np.union1d(h_idx, rows)
+  added = sc.const(np.full(len(idx), value))
+  return sc.index_set(added, index(np.searchsorted(idx, h_idx)), h) if len(h_idx) > 0 else added, idx
 
 
 @dataclass
@@ -207,17 +210,14 @@ class SolverVars:
   # switched on when a factorization fails
   enable_iterative_refinement: sc.Expr = unset()
 
-  def resize(self, n: int, p: int, m: int, n_x_l: int | None = None, n_x_u: int | None = None) -> None:
-    self.res_nr.resize(n, p, m, n_x_l, n_x_u)
-    self.res.resize(n, p, m, n_x_l, n_x_u)
-    self.step.resize(n, p, m, n_x_l, n_x_u)
-    self.prox_vars.resize(n, p, m, n_x_l, n_x_u)
-    self.delta_vars.resize(n, p, m, n_x_l, n_x_u)
-    self.cert_work_n_1 = zeros(n)
-    self.cert_work_n_2 = zeros(n)
-    self.cert_work_p = zeros(p)
-    self.cert_work_m_1 = zeros(m)
-    self.cert_work_m_2 = zeros(m)
+  def resize(self, data: Problem) -> None:
+    for variables in (self.res_nr, self.res, self.step, self.prox_vars, self.delta_vars):
+      variables.resize(*data.variable_sizes())
+    self.cert_work_n_1 = zeros(data.n)
+    self.cert_work_n_2 = zeros(data.n)
+    self.cert_work_p = zeros(data.p)
+    self.cert_work_m_1 = zeros(data.m)
+    self.cert_work_m_2 = zeros(data.m)
     self.cert_c_x = sc.const(0.0)
     self.cert_dual_lin = sc.const(0.0)
     self.prox_c_x = sc.const(0.0)

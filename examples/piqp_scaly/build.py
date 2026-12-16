@@ -145,8 +145,8 @@ def build_solver(
   def solve(state_tree: Any) -> Any:
     objects = _restore(backend, template, state.unpack(state_tree))
     result, solver_vars = Result(), SolverVars()
-    result.resize(template.n, template.p, template.m, template.n_x_l, template.n_x_u)
-    solver_vars.resize(template.n, template.p, template.m, template.n_x_l, template.n_x_u)
+    result.resize(*template.variable_sizes())
+    solver_vars.resize(template)
     status = solve_impl(objects.problem, result, solver_vars, objects.preconditioner, objects.kkt_system, objects.kkt, settings)
     stats = {f: getattr(result.info, f) for f in INFO_FIELDS}
     return _scaly_status(status), solution.pack({f: getattr(result, f) for f in SOLUTION_FIELDS}), info.pack(stats)
@@ -202,8 +202,10 @@ def _restore(backend: Backend, template: Problem, values: dict[str, sc.Expr]) ->
 
 
 def _solution_sizes(problem: Problem) -> tuple[int, ...]:
-  n, p, m = problem.n, problem.p, problem.m
-  return (n, p, m, m, n, n, m, m, n, n)
+  """The sizes of ``SOLUTION_FIELDS``, as ``restore_dual`` leaves them: an inequality side with no finite bound has no entries."""
+  n, p = problem.n, problem.p
+  m_l, m_u = (problem.m if n_h > 0 else 0 for n_h in (problem.n_h_l, problem.n_h_u))
+  return (n, p, m_l, m_u, n, n, m_l, m_u, n, n)
 
 
 def _scaly_status(status: sc.Expr) -> sc.Expr:

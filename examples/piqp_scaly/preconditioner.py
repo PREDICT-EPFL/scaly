@@ -15,7 +15,7 @@ import scaly as sc
 
 from .data import Problem
 from .results import Result
-from .utils import F64, index, inf_norm, loop, set_head, unset
+from .utils import F64, at_rows, index, inf_norm, loop, set_head, unset
 
 # PIQP's bounds on a scaling factor, MIN_SCALING and MAX_SCALING.
 _MIN_SCALING = 1e-4
@@ -205,8 +205,9 @@ class RuizEquilibration:
     if p > 0:
       data.b = data.b * self.delta[n : n + p]
     if m > 0:
-      data.h_l = data.h_l * self.delta[n + p :]
-      data.h_u = data.h_u * self.delta[n + p :]
+      # h_l and h_u hold only the finite bounds, the one of row h_l_idx[i] at i
+      data.h_l = data.h_l * at_rows(self.delta[n + p :], data.h_l_idx)
+      data.h_u = data.h_u * at_rows(self.delta[n + p :], data.h_u_idx)
     # x_l and x_u hold only the finite bounds, the one of variable x_l_idx[i] at i
     if data.n_x_l > 0:
       first = index(np.arange(data.n_x_l))
@@ -239,8 +240,8 @@ class RuizEquilibration:
     if p > 0:
       data.b = data.b * delta_y_inv
     if m > 0:
-      data.h_l = data.h_l * delta_z_inv
-      data.h_u = data.h_u * delta_z_inv
+      data.h_l = data.h_l * at_rows(delta_z_inv, data.h_l_idx)
+      data.h_u = data.h_u * at_rows(delta_z_inv, data.h_u_idx)
     # x_l and x_u hold only the finite bounds, the one of variable x_l_idx[i] at i
     if data.n_x_l > 0:
       first = index(np.arange(data.n_x_l))
@@ -252,7 +253,8 @@ class RuizEquilibration:
       data.x_u = sc.index_set(data.x_u, first, unscaled)
 
   # PIQP's unscale_* functions: a scaled quantity back in the units of the problem as given. The
-  # *_b_i ones take the box entries with the variable index of each, idx, as a NumPy array.
+  # *_ineq ones take the entries of some rows of G with the row of each, idx, and the *_b_i ones the
+  # box entries with the variable index of each, idx, as NumPy arrays.
 
   def unscale_cost(self, cost: sc.Expr) -> sc.Expr:
     return self.c_inv * cost
@@ -263,8 +265,8 @@ class RuizEquilibration:
   def unscale_dual_eq(self, y: sc.Expr) -> sc.Expr:
     return y * self.c_inv * self.delta[self.n : self.n + self.p]
 
-  def unscale_dual_ineq(self, z: sc.Expr) -> sc.Expr:
-    return z * self.c_inv * self.delta[self.n + self.p :]
+  def unscale_dual_ineq(self, z: sc.Expr, idx: np.ndarray) -> sc.Expr:
+    return z * self.c_inv * at_rows(self.delta[self.n + self.p :], idx)
 
   def unscale_dual_b_i(self, z_b: sc.Expr, idx: np.ndarray) -> sc.Expr:
     return z_b * self.c_inv * sc.gather(self.delta_b, index(idx))
@@ -272,8 +274,8 @@ class RuizEquilibration:
   def unscale_primal_res_eq(self, p_res_eq: sc.Expr) -> sc.Expr:
     return p_res_eq * self.delta_inv[self.n : self.n + self.p]
 
-  def unscale_primal_res_ineq(self, p_res_in: sc.Expr) -> sc.Expr:
-    return p_res_in * self.delta_inv[self.n + self.p :]
+  def unscale_primal_res_ineq(self, p_res_in: sc.Expr, idx: np.ndarray) -> sc.Expr:
+    return p_res_in * at_rows(self.delta_inv[self.n + self.p :], idx)
 
   def unscale_primal_res_b_i(self, p_res_b: sc.Expr, idx: np.ndarray) -> sc.Expr:
     return p_res_b * sc.gather(self.delta_b_inv, index(idx))
@@ -281,8 +283,8 @@ class RuizEquilibration:
   def unscale_dual_res(self, d_res: sc.Expr) -> sc.Expr:
     return d_res * self.c_inv * self.delta_inv[: self.n]
 
-  def unscale_slack_ineq(self, s: sc.Expr) -> sc.Expr:
-    return s * self.delta_inv[self.n + self.p :]
+  def unscale_slack_ineq(self, s: sc.Expr, idx: np.ndarray) -> sc.Expr:
+    return s * at_rows(self.delta_inv[self.n + self.p :], idx)
 
   def unscale_slack_b_i(self, s_b: sc.Expr, idx: np.ndarray) -> sc.Expr:
     return s_b * sc.gather(self.delta_b_inv, index(idx))
@@ -291,10 +293,10 @@ class RuizEquilibration:
     """PIQP's ``SolverBase::unscale_results``: the iterate back in the units of the problem as given."""
     result.x = self.unscale_primal(result.x)
     result.y = self.unscale_dual_eq(result.y)
-    result.z_l = self.unscale_dual_ineq(result.z_l)
-    result.z_u = self.unscale_dual_ineq(result.z_u)
-    result.s_l = self.unscale_slack_ineq(result.s_l)
-    result.s_u = self.unscale_slack_ineq(result.s_u)
+    result.z_l = self.unscale_dual_ineq(result.z_l, data.h_l_idx)
+    result.z_u = self.unscale_dual_ineq(result.z_u, data.h_u_idx)
+    result.s_l = self.unscale_slack_ineq(result.s_l, data.h_l_idx)
+    result.s_u = self.unscale_slack_ineq(result.s_u, data.h_u_idx)
     # the finite box bounds are in the first n_x_l (n_x_u) entries, x_l_idx (x_u_idx) gives the variable of each
     n_x_l, n_x_u = data.n_x_l, data.n_x_u
     if n_x_l > 0:

@@ -70,6 +70,13 @@ when the solver is generated: a bound given without its list is finite everywher
 values at those entries are read when the code runs. A row of `G` with neither bound finite is set
 to zero, as in PIQP.
 
+The solver stores one entry per finite bound, for the bound itself and for its dual, its slack and
+their steps, so a one-sided problem `G x <= h_u` has no vectors for the missing side. The solution
+has PIQP's sizes again, with dual 0 and slack `1e30` where the bound is infinite. The exception is
+an inequality side with no finite bound at all: without `h_l`, `z_l` and `s_l` have shape `(0,)`.
+A row whose `h_u` is infinite too changes that: `setup` gives it the bounds -1 and 1, as PIQP does,
+so both sides have a finite bound and `z_l` and `s_l` have `m` entries.
+
 An update cannot change which bounds are finite:
 
 - a different list of finite entries raises `ValueError` while the solver is generated;
@@ -110,7 +117,8 @@ caller holds PIQP's workspace struct:
 
 The state is what the iterations only read: the scaled data, the scaling, the diagonal of `P` and
 the KKT solver's `param_fields`, which `params_fields` in `solver.py` lists, plus the cost scaling `c`,
-which `update` reuses. `solve` and `update` rebuild the solver's objects from it.
+which `update` reuses. `solve` and `update` rebuild the solver's objects from it. An
+inequality side with no finite bound, `h_l` or `h_u`, is not part of it.
 
 A matrix is passed as the backend stores it: for `SPARSE` its stored values row by row, on the
 pattern the solver was built for; for `DENSE` the whole matrix, row-major. `solver.values` does

@@ -23,6 +23,7 @@ from .utils import (
   Layout,
   all_true,
   any_true,
+  at_rows,
   branch,
   const_bool,
   const_int,
@@ -33,7 +34,7 @@ from .utils import (
   masked_min,
   named,
   nested,
-  ones_at,
+  on_rows,
   set_fields,
   set_head,
   std_max,
@@ -97,17 +98,11 @@ def solve(
   # have s = Inf. But keeping it zero, simplifies calculations
   # down the road (e.g. norm calculations).
   # We are correcting this at the end when we restore the solution.
-  # which bounds are finite is known at generation, so each vector is a constant
-  result.s_l = ones_at(problem.m, problem.h_l_idx[: problem.n_h_l])
-  result.s_u = ones_at(problem.m, problem.h_u_idx[: problem.n_h_u])
-  result.z_l = ones_at(problem.m, problem.h_l_idx[: problem.n_h_l])
-  result.z_u = ones_at(problem.m, problem.h_u_idx[: problem.n_h_u])
-
-  # only the finite box bounds are stored
-  result.s_bl = ones_at(problem.n_x_l, np.arange(problem.n_x_l))
-  result.s_bu = ones_at(problem.n_x_u, np.arange(problem.n_x_u))
-  result.z_bl = ones_at(problem.n_x_l, np.arange(problem.n_x_l))
-  result.z_bu = ones_at(problem.n_x_u, np.arange(problem.n_x_u))
+  # which bounds are finite is known at generation, so only those are stored
+  result.s_l = result.z_l = sc.const(np.ones(problem.n_h_l))
+  result.s_u = result.z_u = sc.const(np.ones(problem.n_h_u))
+  result.s_bl = result.z_bl = sc.const(np.ones(problem.n_x_l))
+  result.s_bu = result.z_bu = sc.const(np.ones(problem.n_x_u))
 
   solver_vars.enable_iterative_refinement = const_bool(settings.iterative_refinement_always_enabled)
 
@@ -176,8 +171,8 @@ def solve(
       info.iter = info.iter + const_int(1)
 
       # avoid getting to close to boundary which can result in a division by zero
-      result.z_l, shifted_l = _shift_from_boundary(result.z_l, problem.h_l_idx[: problem.n_h_l], per_entry=True)
-      result.z_u, shifted_u = _shift_from_boundary(result.z_u, problem.h_u_idx[: problem.n_h_u], per_entry=True)
+      result.z_l, shifted_l = _shift_from_boundary(result.z_l, np.arange(problem.n_h_l), per_entry=True)
+      result.z_u, shifted_u = _shift_from_boundary(result.z_u, np.arange(problem.n_h_u), per_entry=True)
       result.z_bl, shifted_bl = _shift_from_boundary(result.z_bl, np.arange(problem.n_x_l), per_entry=False)
       result.z_bu, shifted_bu = _shift_from_boundary(result.z_bu, np.arange(problem.n_x_u), per_entry=False)
       info.mu = sc.where(shifted_l | shifted_u | shifted_bl | shifted_bu, _calculate_mu(problem, result), info.mu)
@@ -264,8 +259,9 @@ def params_fields(problem: Problem, kkt: KKT) -> dict[str, tuple[str, ...]]:
       *(("GT",) if problem.m > 0 else ()),
       "c",
       "b",
-      "h_l",
-      "h_u",
+      # an inequality side with no finite bound is left out too
+      *(("h_l",) if problem.n_h_l > 0 else ()),
+      *(("h_u",) if problem.n_h_u > 0 else ()),
       "x_l",
       "x_u",
       "x_b_scaling",
@@ -353,32 +349,34 @@ def _initial_point(state: _SolverState, settings: Settings) -> None:
   res.z_u = problem.h_u
   res.z_bl = -problem.x_l
   res.z_bu = problem.x_u
-  res.s_l = zeros(problem.m)
-  res.s_u = zeros(problem.m)
+  res.s_l = zeros(problem.n_h_l)
+  res.s_u = zeros(problem.n_h_u)
   res.s_bl = zeros(problem.n_x_l)
   res.s_bu = zeros(problem.n_x_u)
 
   kkt_system.solve(problem, settings, res, result, kkt)
 
-  # the finite bounds: h_l_idx and h_u_idx list them, the box ones are the heads of the box vectors
-  h_l = index(problem.h_l_idx[: problem.n_h_l])
-  h_u = index(problem.h_u_idx[: problem.n_h_u])
+  # the finite bounds, the heads of their vectors
+  h_l = index(np.arange(problem.n_h_l))
+  h_u = index(np.arange(problem.n_h_u))
   bl = index(np.arange(problem.n_x_l))
   bu = index(np.arange(problem.n_x_u))
   prox_vars = solver_vars.prox_vars
 
   if problem.m + problem.n_x_l + problem.n_x_u > 0:
     delta_s = sc.const(0.0)
-    if problem.m > 0:
+    if problem.n_h_l > 0:
       delta_s = std_max(delta_s, -result.s_l.min())
+    if problem.n_h_u > 0:
       delta_s = std_max(delta_s, -result.s_u.min())
     if problem.n_x_l > 0:
       delta_s = std_max(delta_s, -sc.gather(result.s_bl, bl).min())
     if problem.n_x_u > 0:
       delta_s = std_max(delta_s, -sc.gather(result.s_bu, bu).min())
     delta_z = sc.const(0.0)
-    if problem.m > 0:
+    if problem.n_h_l > 0:
       delta_z = std_max(delta_z, -result.z_l.min())
+    if problem.n_h_u > 0:
       delta_z = std_max(delta_z, -result.z_u.min())
     if problem.n_x_l > 0:
       delta_z = std_max(delta_z, -sc.gather(result.z_bl, bl).min())
@@ -743,9 +741,9 @@ def _update_residuals_nr(problem: Problem, result: Result, solver_vars: SolverVa
 
   # res_nr.y = -A x, work_x = A^T y
   res_nr.y, work_x = kkt.eval_A_xn_and_AT_xt(problem, -1.0, 1.0, result.x, result.y)
-  # res_nr.z_l = G x, res_nr.z_u = -G x, work_x += G^T (z_u - z_l)
-  res_nr.z_l, work_x_2 = kkt.eval_G_xn_and_GT_xt(problem, 1.0, 1.0, result.x, result.z_u - result.z_l)
-  res_nr.z_u = -res_nr.z_l
+  # work_z = G x, work_x += G^T (z_u - z_l)
+  z_u_minus_z_l = on_rows(result.z_u, problem.h_u_idx, problem.m) - on_rows(result.z_l, problem.h_l_idx, problem.m)
+  work_z, work_x_2 = kkt.eval_G_xn_and_GT_xt(problem, 1.0, 1.0, result.x, z_u_minus_z_l)
   work_x = work_x + work_x_2
 
   # first part of the dual residual: res_nr.x = -P x
@@ -796,20 +794,17 @@ def _update_residuals_nr(problem: Problem, result: Result, solver_vars: SolverVa
   res_nr.y = res_nr.y + problem.b
   primal_rel_norm = std_max(primal_rel_norm, inf_norm(pre.unscale_primal_res_eq(problem.b)))
 
-  # res_nr.z_l = G x - h_l - s_l and res_nr.z_u = h_u - G x - s_u on the finite bounds, zero elsewhere.
+  # res_nr.z_l = G x - h_l - s_l and res_nr.z_u = h_u - G x - s_u on the finite bounds.
   # PIQP takes these unscaled entries into primal_rel_norm signed, without abs.
-  for name, h, s, sign, n_h, h_idx in (
-    ("z_l", problem.h_l, result.s_l, -1.0, problem.n_h_l, problem.h_l_idx),
-    ("z_u", problem.h_u, result.s_u, 1.0, problem.n_h_u, problem.h_u_idx),
+  for name, Gx, h, s, sign, h_idx in (
+    ("z_l", work_z, problem.h_l, result.s_l, -1.0, problem.h_l_idx),
+    ("z_u", -work_z, problem.h_u, result.s_u, 1.0, problem.h_u_idx),
   ):
-    r = getattr(res_nr, name)
-    r_finite = zeros(problem.m)
-    if n_h > 0:
-      i = index(h_idx[:n_h])
+    if len(h_idx) > 0:
+      r = at_rows(Gx, h_idx)
       for v in (r, h, s):
-        primal_rel_norm = std_max(primal_rel_norm, sc.gather(pre.unscale_primal_res_ineq(v), i).max())
-      r_finite = sc.index_set(r_finite, i, sc.gather(r, i) + (sign * sc.gather(h, i) - sc.gather(s, i)))
-    setattr(res_nr, name, r_finite)
+        primal_rel_norm = std_max(primal_rel_norm, pre.unscale_primal_res_ineq(v, h_idx).max())
+      setattr(res_nr, name, r + (sign * h - s))
 
   # res_nr.z_bl = x_b_scaling x - x_l - s_bl and res_nr.z_bu = x_u - x_b_scaling x - s_bu on the heads
   if n_l > 0:
@@ -856,8 +851,8 @@ def _update_residuals_r(problem: Problem, result: Result, solver_vars: SolverVar
   # primal_prox_inf and dual_prox_inf: how far the iterate is from the proximal centers, unscaled.
   # The box entries count signed, as in PIQP.
   primal_prox_inf = inf_norm(pre.unscale_dual_eq(prox.y - result.y))
-  primal_prox_inf = std_max(primal_prox_inf, inf_norm(pre.unscale_dual_ineq(prox.z_l - result.z_l)))
-  primal_prox_inf = std_max(primal_prox_inf, inf_norm(pre.unscale_dual_ineq(prox.z_u - result.z_u)))
+  primal_prox_inf = std_max(primal_prox_inf, inf_norm(pre.unscale_dual_ineq(prox.z_l - result.z_l, problem.h_l_idx)))
+  primal_prox_inf = std_max(primal_prox_inf, inf_norm(pre.unscale_dual_ineq(prox.z_u - result.z_u, problem.h_u_idx)))
   if n_l > 0:
     primal_prox_inf = std_max(primal_prox_inf, pre.unscale_dual_b_i(prox.z_bl[:n_l] - result.z_bl[:n_l], problem.x_l_idx[:n_l]).max())
   if n_u > 0:
@@ -870,8 +865,8 @@ def _primal_res(problem: Problem, preconditioner: RuizEquilibration, r: BasicVar
   """``primal_res_nr`` (``r = res_nr``) and ``primal_res_r`` (``r = res``): the unscaled primal residual. The box entries count signed, as in PIQP."""
   n_l, n_u = problem.n_x_l, problem.n_x_u
   norm = inf_norm(preconditioner.unscale_primal_res_eq(r.y))
-  norm = std_max(norm, inf_norm(preconditioner.unscale_primal_res_ineq(r.z_l)))
-  norm = std_max(norm, inf_norm(preconditioner.unscale_primal_res_ineq(r.z_u)))
+  norm = std_max(norm, inf_norm(preconditioner.unscale_primal_res_ineq(r.z_l, problem.h_l_idx)))
+  norm = std_max(norm, inf_norm(preconditioner.unscale_primal_res_ineq(r.z_u, problem.h_u_idx)))
   if n_l > 0:
     norm = std_max(norm, preconditioner.unscale_primal_res_b_i(r.z_bl[:n_l], problem.x_l_idx[:n_l]).max())
   if n_u > 0:
@@ -911,23 +906,22 @@ def _check_infeasibility_certificates(
   """
   info, dv, pre = result.info, solver_vars.delta_vars, preconditioner
   n_l, n_u = problem.n_x_l, problem.n_x_u
-  h_l, h_u = index(problem.h_l_idx[: problem.n_h_l]), index(problem.h_u_idx[: problem.n_h_u])
   l_idx, u_idx = problem.x_l_idx[:n_l], problem.x_u_idx[:n_u]
 
   # ------------------ primal infeasibility candidate ------------------
-  dz_l, dz_u = pre.unscale_dual_ineq(dv.z_l), pre.unscale_dual_ineq(dv.z_u)
+  dz_l, dz_u = pre.unscale_dual_ineq(dv.z_l, problem.h_l_idx), pre.unscale_dual_ineq(dv.z_u, problem.h_u_idx)
   dz_bl, dz_bu = pre.unscale_dual_b_i(dv.z_bl[:n_l], l_idx), pre.unscale_dual_b_i(dv.z_bu[:n_u], u_idx)
   norm_dual = inf_norm(pre.unscale_dual_eq(dv.y))
   # b^T dy - h_l^T dz_l + h_u^T dz_u - x_l^T dz_bl + x_u^T dz_bu, reused from the residual calculation
   farkas_obj = pre.unscale_cost(solver_vars.delta_dual_lin)
-  # dz_u - dz_l restricted to finite bounds
+  # dz_u - dz_l on the rows of G
   solver_vars.cert_work_m_1 = zeros(problem.m)
   if problem.n_h_l > 0:
-    norm_dual = std_max(norm_dual, inf_norm(sc.gather(dz_l, h_l)))
-    solver_vars.cert_work_m_1 = sc.index_add(solver_vars.cert_work_m_1, h_l, -sc.gather(dv.z_l, h_l))
+    solver_vars.cert_work_m_1 = sc.index_add(solver_vars.cert_work_m_1, index(problem.h_l_idx), -dv.z_l)
   if problem.n_h_u > 0:
-    norm_dual = std_max(norm_dual, inf_norm(sc.gather(dz_u, h_u)))
-    solver_vars.cert_work_m_1 = sc.index_add(solver_vars.cert_work_m_1, h_u, sc.gather(dv.z_u, h_u))
+    solver_vars.cert_work_m_1 = sc.index_add(solver_vars.cert_work_m_1, index(problem.h_u_idx), dv.z_u)
+  norm_dual = std_max(norm_dual, inf_norm(dz_l))
+  norm_dual = std_max(norm_dual, inf_norm(dz_u))
   norm_dual = std_max(norm_dual, inf_norm(dz_bl))
   norm_dual = std_max(norm_dual, inf_norm(dz_bu))
   eps_p = settings.eps_primal_inf * norm_dual
@@ -936,10 +930,7 @@ def _check_infeasibility_certificates(
   primal_stalled = info.primal_res >= 0.95 * info.prev_primal_res
   primal_candidate = primal_stalled & (norm_dual > 0) & (farkas_obj < -eps_p)
   # dual cone: dz >= 0
-  if problem.n_h_l > 0:
-    primal_candidate = primal_candidate & all_true(sc.gather(dz_l, h_l) >= -eps_p)
-  if problem.n_h_u > 0:
-    primal_candidate = primal_candidate & all_true(sc.gather(dz_u, h_u) >= -eps_p)
+  primal_candidate = primal_candidate & all_true(dz_l >= -eps_p) & all_true(dz_u >= -eps_p)
   primal_candidate = primal_candidate & all_true(dz_bl >= -eps_p) & all_true(dz_bu >= -eps_p)
 
   # ------------------ dual infeasibility candidate ------------------
@@ -968,23 +959,16 @@ def _check_infeasibility_certificates(
 
   # dual: A dx = 0, (G dx)_i >= 0 for finite h_l, (G dx)_i <= 0 for finite h_u, P dx = 0
   dual_infeasible = dual_candidate & ~primal_infeasible & (inf_norm(pre.unscale_primal_res_eq(solver_vars.cert_work_p)) <= eps_d)
-  G_dx = pre.unscale_primal_res_ineq(solver_vars.cert_work_m_2)
-  if problem.n_h_l > 0:
-    dual_infeasible = dual_infeasible & all_true(sc.gather(G_dx, h_l) >= -eps_d)
-  if problem.n_h_u > 0:
-    dual_infeasible = dual_infeasible & all_true(sc.gather(G_dx, h_u) <= eps_d)
+  G_dx = solver_vars.cert_work_m_2
+  dual_infeasible = dual_infeasible & all_true(pre.unscale_primal_res_ineq(at_rows(G_dx, problem.h_l_idx), problem.h_l_idx) >= -eps_d)
+  dual_infeasible = dual_infeasible & all_true(pre.unscale_primal_res_ineq(at_rows(G_dx, problem.h_u_idx), problem.h_u_idx) <= eps_d)
   P_dx = kkt.eval_P_x(problem, 1.0, dv.x)
   dual_infeasible = dual_infeasible & (inf_norm(pre.unscale_dual_res(P_dx)) <= eps_d)
 
-  # store_primal_infeasibility_certificate: the duals become (dy, dz) / norm_dual, on the finite bounds only
-  z_l, z_u = zeros(problem.m), zeros(problem.m)
-  if problem.n_h_l > 0:
-    z_l = sc.index_set(z_l, h_l, sc.gather(dv.z_l, h_l) / norm_dual)
-  if problem.n_h_u > 0:
-    z_u = sc.index_set(z_u, h_u, sc.gather(dv.z_u, h_u) / norm_dual)
+  # store_primal_infeasibility_certificate: the duals become (dy, dz) / norm_dual
   result.y = sc.where(primal_infeasible, dv.y / norm_dual, result.y)
-  result.z_l = sc.where(primal_infeasible, z_l, result.z_l)
-  result.z_u = sc.where(primal_infeasible, z_u, result.z_u)
+  result.z_l = sc.where(primal_infeasible, dv.z_l / norm_dual, result.z_l)
+  result.z_u = sc.where(primal_infeasible, dv.z_u / norm_dual, result.z_u)
   result.z_bl = sc.where(primal_infeasible, set_head(result.z_bl, dv.z_bl[:n_l] / norm_dual, n_l), result.z_bl)
   result.z_bu = sc.where(primal_infeasible, set_head(result.z_bu, dv.z_bu[:n_u] / norm_dual, n_u), result.z_bu)
   # store_dual_infeasibility_certificate: x becomes dx / norm_dx
@@ -995,12 +979,15 @@ def _check_infeasibility_certificates(
 
 
 def _restore_dual(problem: Problem, result: Result) -> None:
-  """PIQP's ``restore_dual``: an inactive bound gets slack INF, and the box bounds' duals and slacks move to their variable's index."""
-  # an inactive constraint has z = 0 (an infinite bound never becomes active): its slack is infinite
-  if problem.m > 0:
-    infinite = sc.const(np.full(problem.m, INF))
-    result.s_l = sc.where(sc.equal(result.z_l, 0.0), infinite, result.s_l)
-    result.s_u = sc.where(sc.equal(result.z_u, 0.0), infinite, result.s_u)
+  """PIQP's ``restore_dual``: an inactive bound gets slack INF, and the duals and slacks move to their row's or variable's index."""
+  # an inactive constraint has z = 0 (an infinite bound never becomes active): its slack is infinite.
+  # A side with no finite bound stays empty.
+  for side, h_idx in (("l", problem.h_l_idx), ("u", problem.h_u_idx)):
+    if len(h_idx) > 0:
+      z = on_rows(getattr(result, f"z_{side}"), h_idx, problem.m)
+      s = on_rows(getattr(result, f"s_{side}"), h_idx, problem.m)
+      setattr(result, f"z_{side}", z)
+      setattr(result, f"s_{side}", sc.where(sc.equal(z, 0.0), sc.const(np.full(problem.m, INF)), s))
 
   # Only the finite box bounds are stored, PIQP's first n_x_l (n_x_u) entries: the rest of the n gets
   # z = 0 and s = INF, and PIQP's swaps then move entry i to x_l_idx[i]. The indices are known at
