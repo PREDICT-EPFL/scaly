@@ -16,6 +16,7 @@ from scaly.function.model import as_concrete
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.range import (
   AxisType,
+  Compressed,
   Dense,
   RangeGraph,
   RangeNode,
@@ -36,6 +37,7 @@ from scaly.passes.range import lower_function
 from scaly.passes.range.index_map import runs
 from scaly.passes.range.rangeify import _Rangeify
 from scaly.passes.range.inline_stores import inline_stores
+from scaly.passes.range.scalarize import _Budget, _Evaluator
 from scaly.passes.range.symbolic import _EVAL, evaluate, from_box, is_table, simplify, values
 from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
 from tests.passes.range.counting import executed
@@ -226,32 +228,68 @@ def test_a_long_affine_gather_tables_only_its_short_tail() -> None:
   assert sizes[0] == sizes[1] == sizes[2] <= len(tail)
 
 
-@pytest.mark.xfail(strict=True, reason="#658: pullback's row pointers span the whole target between two scans")
-@pytest.mark.parametrize("size", [139, 364, 724])
-def test_short_scatter_between_two_scans_keeps_its_tables_short(size: int) -> None:
-  """A four-entry max scatter with a repeated destination, between two scans carrying its target: the multistage Ruiz column maxima's head and tail scatters on the chain mass."""
+def _between_scans(size: int, places: np.ndarray, combine: str) -> tuple[sc.Function, np.ndarray, np.ndarray, np.ndarray]:
+  """A static scatter at ``places`` between two scans that carry its target, its inputs, and NumPy's result."""
   index = lambda values: sc.const(np.asarray(values, dtype=np.int64), dtype=dtypes.int64)  # noqa: E731
 
   @sc.function(sc.arg("t", dtype=...), sc.arg("i", sc.TensorType((), dtypes.int64)))
   def step(t, i):
     return (sc.scatter(t, i * 2 + index([0, 1]), sc.const(np.ones(2)), combine="max"),)
 
-  @sc.function(sc.arg("b", size), sc.arg("v", 4))
+  @sc.function(sc.arg("b", size), sc.arg("v", len(places)))
   def between(b, v):
     (out,), _ = sc.scan(step, (b,), (), length=5, index=True)
-    out = sc.scatter(out, index([0, 0, 2, 3]), v, combine="max")
+    out = sc.scatter(out, index(places), v, combine=combine)
     (out,), _ = sc.scan(step, (out,), (), length=6, index=True)
     return out
 
-  b, v = np.random.default_rng(0).standard_normal(size), np.array([3.0, -4.0, 0.5, 9.0])
+  rng = np.random.default_rng(0)
+  b, v = rng.standard_normal(size), 4.0 * rng.standard_normal(len(places))
   expected = b.copy()
   for k in range(5):
     np.maximum.at(expected, k * 2 + np.arange(2), 1.0)
-  np.maximum.at(expected, [0, 0, 2, 3], v)
+  {"max": np.maximum, "add": np.add}[combine].at(expected, places, v)
   for k in range(6):
     np.maximum.at(expected, k * 2 + np.arange(2), 1.0)
+  return between, b, v, expected
+
+
+@needs_cc
+@pytest.mark.parametrize("size", [139, 364, 724])
+def test_short_scatter_between_two_scans_keeps_its_tables_short(size: int) -> None:
+  """A four-entry max scatter with a repeated destination, between two scans carrying its target: the multistage Ruiz column maxima's head and tail scatters on the chain mass."""
+  between, b, v, expected = _between_scans(size, np.array([0, 0, 2, 3]), "max")
   np.testing.assert_array_equal(np.asarray(between(b, v)), expected)
   assert max(_table_entries(lower_function(between)), default=0) <= 4
+
+
+@needs_cc
+@pytest.mark.parametrize("combine", ["max", "add"])
+def test_scatter_repeating_only_after_its_stages_tables_one_stage(combine: str) -> None:
+  """One source per stage, then a tail with a repeated destination: the mirrored off-diagonal of ``P`` in the same column maxima at short horizons."""
+  sizes = []
+  for stages in (38, 78):
+    places = np.concatenate((5 * np.arange(stages) + 4, 5 * stages + np.array([0, 0, 1, 3])))
+    between, b, v, expected = _between_scans(9 * stages + 20, places, combine)
+    np.testing.assert_array_equal(np.asarray(between(b, v)), expected)
+    sizes.append(max(_table_entries(lower_function(between)), default=0))
+  assert sizes[0] == sizes[1] <= 5
+
+
+@pytest.mark.parametrize("kind", ["sub", "max"])
+def test_splitting_a_row_pointer_reduction_keeps_its_kind_and_its_valid_reads(kind: str) -> None:
+  """Rows with at most one source: a subtraction stays one, and a body that also reads its row is not evaluated at a row without a source."""
+  fn = sc.function(sc.arg("x", 6))(lambda x: x)
+  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
+  r = compiler.range(Dense(6))
+  q = compiler.range(Compressed((0, 1, 1, 1, 1, 1, 2)), r, axis_type=AxisType.REDUCE)
+  entries = np.array([3.0, 0.25, 7.0, 2.0, 1.5, 4.0])
+  # 10 q - 2 r is in the table only at the two rows with a source, 0 and 5.
+  body = index(table(entries), q * 5 if kind == "sub" else q * 10 - r * 2)
+  root = store(param("y", 6, dtypes.float64, "output"), r, reduce(kind, body, (q,), const(1.0, dtypes.float64)), (r,))
+  array = _Evaluator(_Budget(None)).array(compiler.split(root))
+  expected = [1.0 - 3.0, 1.0, 1.0, 1.0, 1.0, 1.0 - 4.0] if kind == "sub" else [3.0, 1.0, 1.0, 1.0, 1.0, 3.0]
+  assert [array[i].attrs["value"] for i in range(6)] == expected
 
 
 @pytest.mark.slow
@@ -264,7 +302,7 @@ def test_multistage_solver_keeps_index_tables_independent_of_the_horizon() -> No
     solver = piqp_scaly.build_solver(
       m["P"], m["A"], m["G"], settings=Settings(eps_abs=1e-6, eps_rel=1e-6), backend=SPARSE_MULTISTAGE, name=f"tables_{horizon}"
     )
-    sizes.append(max(_table_entries(lower_function(solver.solve)), default=0))
+    sizes.append([max(_table_entries(lower_function(fn)), default=0) for fn in (solver.setup, solver.solve, solver.update)])
   assert sizes[0] == sizes[1] == sizes[2]
 
 
