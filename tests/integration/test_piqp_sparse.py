@@ -318,6 +318,28 @@ def test_cases_follow_piqp(case):
 
 # Small enough to generate in seconds; the rest of the 48 run with the slow tests.
 FAST_PROBLEMS = ("HS21", "HS35", "HS118", "QAFIRO", "DUALC1")
+JITTER_SCALES = (1e-13, 1e-12, 1e-11, 1e-10)
+
+
+def _jittered(problem: Mapping[str, Any], scale: float, seed: int) -> dict[str, Any]:
+  """``problem`` with each entry multiplied by ``1 + scale * N(0, 1)``."""
+  rng = np.random.default_rng(seed)
+  out = {}
+  for key, value in problem.items():
+    if sparse.issparse(value):
+      value = value.copy()
+      value.data = value.data * (1 + scale * rng.standard_normal(value.data.shape))
+    else:
+      value = value * (1 + scale * rng.standard_normal(value.shape))
+    out[key] = value
+  return out
+
+
+def _reference_outcomes(problem: Mapping[str, Any]) -> set[tuple[Any, int]]:
+  """Each status and iteration count PIQP reaches on ``problem``, with either KKT system or with the data jittered by 1e-13 to 1e-10."""
+  runs = [reference.solve(**problem), reference.solve(**problem, kkt_solver=reference.SPARSE_LDLT)]
+  runs += [reference.solve(**_jittered(problem, scale, 64 * i + seed)) for i, scale in enumerate(JITTER_SCALES) for seed in range(64)]
+  return {(run.status, int(run.info["iter"])) for run in runs}
 
 
 @pytest.mark.solver("piqp")
@@ -325,27 +347,28 @@ FAST_PROBLEMS = ("HS21", "HS35", "HS118", "QAFIRO", "DUALC1")
 def test_maros_meszaros_follows_piqp(name):
   """Same status, iterations and objective, unless the problem is sensitive to rounding.
 
-  A problem is sensitive when PIQP's own full and condensed KKT systems disagree on it, in status or
-  iterations: late in a solve, with ``rho`` and ``delta`` at ``1e-10``, the condensed matrix is so
-  ill-conditioned that the elimination order alone decides whether a step makes progress. Systems
-  that agree there but stall on a different number of steps share the status only: QRECIPE takes 19
-  iterations in both on x86-64, four and two of them without progress, and the generated solver takes
-  19 there and 20 on linux-arm64. A reference that reaches the iteration limit marks the problem
-  sensitive too, and the generated solver must then solve it or reach the limit as well: on
-  linux-arm64, where GCC fuses multiplies and adds, both systems stall on QBEACONF at 250
-  iterations, and its full system solves in 17 once that fusion is off. On sensitive problems
-  the objectives must agree when both solvers solve. Several problems are linear programs whose
-  optimum is not unique, so the solutions may differ where the objectives agree.
+  A problem is sensitive when PIQP itself reaches another status or iteration count with its full
+  KKT system instead of the condensed one, or with each entry of the data jittered by 1e-13 to 1e-10
+  of its value, below the tolerances: late in a solve, with ``rho`` and ``delta`` at ``1e-10``, the
+  stopping test reads residuals that carry little more than rounding. On macOS arm64, DUAL4 stops
+  after 11 iterations in both systems and after 10 in 8 of the 256 jittered runs. The generated
+  solver stops after 10 when compiled for AVX-512 on Ice Lake and in Nightly's Clang, zig and macOS
+  builds. On a sensitive problem the generated solver must reach one of the statuses PIQP reaches. A
+  reference that reaches the iteration limit marks the problem sensitive too, and the generated
+  solver must then solve it or reach the limit: on linux-arm64, where GCC fuses multiplies and adds,
+  both systems stall on QBEACONF at 250 iterations, and its full system solves in 17 once that
+  fusion is off. The objectives must agree when both solvers solve. Several problems are linear
+  programs whose optimum is not unique, so the solutions may differ where the objectives agree.
   """
   problem = maros_meszaros.load(name)
   ours = solve(problem, Settings(), name=f"piqp_sparse_{name.lower()}")
   ref = reference.solve(**problem)
-  full = reference.solve(**problem, kkt_solver=reference.SPARSE_LDLT)
+  outcomes = _reference_outcomes(problem)
   if ref.status == Status.MAX_ITER_REACHED:
     assert ours.status in (Status.SOLVED, Status.MAX_ITER_REACHED)
-  elif (full.status, full.info["iter"]) == (ref.status, ref.info["iter"]):
-    assert ours.status == ref.status
-    if all(full.info[key] == ref.info[key] for key in ("no_primal_update", "no_dual_update")):
-      assert ours.info["iter"] == ref.info["iter"]
+  elif len(outcomes) == 1:
+    assert (ours.status, int(ours.info["iter"])) == (ref.status, int(ref.info["iter"]))
+  else:
+    assert ours.status in {status for status, _ in outcomes}
   if ours.status == ref.status == Status.SOLVED:
     assert float(ours.info["primal_obj"]) == pytest.approx(ref.info["primal_obj"], rel=1e-6, abs=1e-6)
