@@ -58,11 +58,11 @@ def test_boolean_false_selects_first_branch(which):
 
 
 def test_cond_infers_undeclared_operand_dtypes() -> None:
-  @sc.function()
+  @sc.function(bare=True)
   def advance(it, done):
     return it + 1, ~done
 
-  @sc.function()
+  @sc.function(bare=True)
   def hold(it, done):
     return it, done
 
@@ -189,11 +189,11 @@ def test_derivatives_of_a_mapped_conditional_with_multiple_operands(which):
 
 
 def test_zero_operand_and_single_branch_calls():
-  @sc.function()
+  @sc.function(bare=True)
   def first():
     return sc.const(2.0)
 
-  @sc.function()
+  @sc.function(bare=True)
   def second():
     return sc.const(3.0)
 

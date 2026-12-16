@@ -286,11 +286,11 @@ def test_mixed_dtype_carries() -> None:
 
 
 def test_while_loop_infers_undeclared_carry_dtypes() -> None:
-  @sc.function()
+  @sc.function(bare=True)
   def go(it, done, x):
     return (it < 5) & ~done
 
-  @sc.function()
+  @sc.function(bare=True)
   def step(it, done, x):
     return it + 1, x[0] > 10.0, 2.0 * x
 
@@ -318,15 +318,15 @@ def test_bare_loop_bodies_carry_sparse_matrices(kind: str) -> None:
   a0 = np.array([[1.0, 0.0, 2.0], [0.0, 3.0, 0.0], [4.0, 0.0, 5.0]])
   weights = np.arange(9.0).reshape(3, 3)
 
-  @sc.function()
+  @sc.function(bare=True)
   def go(it, a, p):
     return it < 3
 
-  @sc.function()
+  @sc.function(bare=True)
   def step(it, a, p):
     return it + 1, a * p + 0.1 * a * a
 
-  @sc.function()
+  @sc.function(bare=True)
   def run(a, p):
     if kind == "while_loop":
       (_, final), _ = sc.while_loop(go, step, (np.int32(0), a), max_iter=5, params=(p,))
@@ -366,7 +366,7 @@ def test_python_bool_takes_a_declared_float_leaf_dtype() -> None:
   def go(c: sc.Scalar64, p: sc.Scalar64):
     return c < 2.0
 
-  @sc.function()
+  @sc.function(bare=True)
   def run():
     carry, _ = sc.scan(step, True, (sc.broadcast(1.0),), length=2)
     final, count = sc.while_loop(go, step, 0.0, params=(True,), max_iter=3)
@@ -376,7 +376,7 @@ def test_python_bool_takes_a_declared_float_leaf_dtype() -> None:
 
 
 def test_scan_infers_undeclared_carry_slice_and_index_dtypes() -> None:
-  @sc.function()
+  @sc.function(bare=True)
   def step(total, k, x):
     return total + k + x, k
 
@@ -402,7 +402,7 @@ def test_while_loop_checks_declared_dtypes() -> None:
   def advance(it: sc.Expr[np.ndarray]):
     return it + 1
 
-  @sc.function()
+  @sc.function(bare=True)
   def bare_advance(it):
     return it + 1
 

@@ -29,10 +29,6 @@ See the [functions guide](../guide/functions.md) for examples and the
     options:
       show_source: false
 
-::: scaly.function.annotated.Parameter
-    options:
-      show_source: false
-
 ### Tensor aliases
 
 | Dense shape | float32 | float64 |
@@ -55,6 +51,14 @@ for fixed patterns and stored values.
 
 `sc.NumericalArray` is the numerical type of an array whose storage can be dense or
 sparse. It covers NumPy arrays and SciPy's `coo_array`, `csr_array` and `csc_array`.
+
+For a function with one vector input, the gradient keeps `Tup[Vector3d]`.
+A forward derivative takes an extra direction, so its input declaration appears
+as `Seeded[Tup[Vector3d], DenseTensor]`. Pass the direction as the last argument.
+
+::: scaly.function.annotated.Seeded
+    options:
+      show_source: false
 
 ::: scaly.function.annotated.Dual
     options:

@@ -54,7 +54,7 @@ def test_reverse_coordinate_maps_preserve_custom_cotangent_derivatives(mapping, 
   def masked(x: sc.Vector2d):
     return x * sc.const([0.0, 1.0])
 
-  @sc.function()
+  @sc.function(bare=True)
   def identity(x, dx):
     return dx
 
@@ -88,7 +88,7 @@ def test_hessian_preserves_custom_derivative_inside_slice_cotangent() -> None:
   def masked(x: sc.Vector2d):
     return x * sc.const([0.0, 1.0])
 
-  @sc.function()
+  @sc.function(bare=True)
   def identity(x, dx):
     return dx
 
@@ -98,11 +98,11 @@ def test_hessian_preserves_custom_derivative_inside_slice_cotangent() -> None:
   def square(x: sc.Vector2d):
     return x * x
 
-  @sc.function()
+  @sc.function(bare=True)
   def forward(x):
     return x * x, x
 
-  @sc.function()
+  @sc.function(bare=True)
   def backward(res, cot):
     return custom(res) * cot
 
@@ -131,17 +131,17 @@ def square(x: sc.Vector3d):
   return x * x
 
 
-@sc.function()
+@sc.function(bare=True)
 def square_jvp(x, dx):
   return 3.0 * x * dx
 
 
-@sc.function()
+@sc.function(bare=True)
 def square_fwd(x):
   return x * x, x
 
 
-@sc.function()
+@sc.function(bare=True)
 def square_bwd(x, ybar):
   return 3.0 * x * ybar
 
@@ -236,7 +236,7 @@ def test_tangents_a_rule_never_reads_are_not_built() -> None:
       x = x - (x**3 + x - p) / (3.0 * x * x + 1.0)
     return x
 
-  @sc.function()
+  @sc.function(bare=True)
   def implicit_jvp(p, x0, dp, dx0):
     x = newton(p, x0)
     return dp / (3.0 * x * x + 1.0)
@@ -267,19 +267,19 @@ def wave(x: sc.Vector3d, p: sc.Vector2d):
   return u * p[1], (x * x).sum()
 
 
-@sc.function()
+@sc.function(bare=True)
 def wave_jvp(x, p, dx, dp):
   c = (p[0] * x).cos()
   return c * (dp[0] * x + p[0] * dx) * p[1] + (p[0] * x).sin() * dp[1], 2.0 * (x * dx).sum()
 
 
-@sc.function()
+@sc.function(bare=True)
 def wave_fwd(x, p):
   c, u = (p[0] * x).cos(), (p[0] * x).sin()
   return (u * p[1], (x * x).sum()), (x, p, c, u)
 
 
-@sc.function()
+@sc.function(bare=True)
 def wave_bwd(res, cot):
   x, p, c, u = res
   ybar, sbar = cot
@@ -364,7 +364,7 @@ def test_forward_over_forward_differentiates_the_rule_graph() -> None:
 # --- a forward rule that reads the residuals of fwd ---------------------------------------------
 
 
-@sc.function()
+@sc.function(bare=True)
 def wave_tangent(res, directions):
   x, p, c, u = res
   dx, dp = directions
@@ -374,7 +374,7 @@ def wave_tangent(res, directions):
 reading = sc.custom_derivative(wave, fwd=wave_fwd, tangent=wave_tangent, bwd=wave_bwd)
 
 
-@sc.function()
+@sc.function(bare=True)
 def square_tangent(x, dx):
   return 3.0 * x * dx
 
@@ -452,7 +452,7 @@ def _ruled_square_with_input(name: str):
   def scalar_square(x: Annotated[sc.Scalar64, name]):
     return x * x
 
-  @sc.function()
+  @sc.function(bare=True)
   def keep(x):
     return x * x, x
 
@@ -468,11 +468,11 @@ def test_a_residual_input_never_takes_a_seed_name(name: str) -> None:
   def product(a: Annotated[sc.Scalar64, name], b: sc.Scalar64):
     return a * b
 
-  @sc.function()
+  @sc.function(bare=True)
   def keep(a, b):
     return a * b, (a, b)
 
-  @sc.function()
+  @sc.function(bare=True)
   def product_tangent(res, directions):
     (a, b), (da, db) = res, directions
     return a * db + b * da
@@ -530,13 +530,13 @@ def layer(x: sc.Vector4d, w: Annotated[sc.VectorXd, 12]):
   return z.tanh(), sc.concat([z, 2.0 * z])
 
 
-@sc.function()
+@sc.function(bare=True)
 def layer_fwd(x, w):
   y, z2 = layer(x, w)
   return (y, z2), (x, w, y)
 
 
-@sc.function()
+@sc.function(bare=True)
 def layer_bwd(res, cot):
   x, w, y = res
   ybar, zbar = cot
@@ -697,14 +697,14 @@ def chol_solve(A: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]):
   return _cho_solve(_cholesky(0.5 * (A + A.T)), b)
 
 
-@sc.function()
+@sc.function(bare=True)
 def chol_fwd(A, b):
   lower = _cholesky(0.5 * (A + A.T))
   x = _cho_solve(lower, b)
   return x, (sc.stack([lower[ij] for ij in LOWER]), x)
 
 
-@sc.function()
+@sc.function(bare=True)
 def chol_bwd(res, xbar):
   packed, x = res
   lower = {ij: packed[k] for k, ij in enumerate(LOWER)}
@@ -772,19 +772,19 @@ def test_a_solve_derivative_reuses_its_factorization() -> None:
 
 
 def test_template_functions_and_rules_bind_per_shape() -> None:
-  @sc.function()
+  @sc.function(bare=True)
   def softplus(x):
     return (1.0 + x.exp()).log()
 
-  @sc.function()
+  @sc.function(bare=True)
   def softplus_jvp(x, dx):
     return dx / (1.0 + (-x).exp())
 
-  @sc.function()
+  @sc.function(bare=True)
   def softplus_fwd(x):
     return (1.0 + x.exp()).log(), 1.0 / (1.0 + (-x).exp())
 
-  @sc.function()
+  @sc.function(bare=True)
   def softplus_bwd(slope, ybar):
     return slope * ybar
 
@@ -837,11 +837,11 @@ def test_incomplete_rules_raise(kwargs, match) -> None:
 
 
 def test_rules_of_the_wrong_type_raise() -> None:
-  @sc.function()
+  @sc.function(bare=True)
   def wrong_jvp(x, dx):
     return (x * dx).sum()
 
-  @sc.function()
+  @sc.function(bare=True)
   def unpaired_fwd(x):
     return x * x
 
@@ -856,11 +856,11 @@ def test_residual_names_avoid_output_names() -> None:
   def named(x: sc.Scalar64) -> Annotated[sc.AnyTensor, "res:0"]:
     return x * x
 
-  @sc.function()
+  @sc.function(bare=True)
   def named_fwd(x):
     return x * x, x
 
-  @sc.function()
+  @sc.function(bare=True)
   def named_bwd(x, ybar):
     return 2.0 * x * ybar
 
@@ -887,11 +887,11 @@ def test_a_solver_oracle_with_rules_keeps_the_signature_its_solver_calls() -> No
   def quadratic(x: sc.Vector2d):
     return sc.ProblemSpec(minimize=(x * x).sum())
 
-  @sc.function()
+  @sc.function(bare=True)
   def base_fwd(x, params):
     return (x * x).sum(), x
 
-  @sc.function()
+  @sc.function(bare=True)
   def base_bwd(x, cot):
     return 2.0 * x * cot, ()
 

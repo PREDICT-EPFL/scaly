@@ -280,7 +280,7 @@ def test_bare_and_inferred_output_derivatives_map_sparse_arguments(derived: bool
   source: Any = (
     sc.adjoint(sc.Function.build(lambda x: x.sin(), (Annotated[sc.Expr[sc.NumericalArray], SHAPE, "x", sc.CSR],)))
     if derived
-    else sc.function()(lambda x: -x)
+    else sc.function(bare=True)(lambda x: -x)
   )
   mapped: Any = sc.vmap(source, 2)
   for pattern in PATTERNS[:2]:

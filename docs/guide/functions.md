@@ -29,10 +29,6 @@ float64 vector of length three and `A` is a float64 matrix of shape `(2, 3)`.
 Scaly runs the body with those expressions and records the result as a
 `Function` for evaluation, differentiation, and code generation.
 
-Use `@sc.function` without parentheses to enforce the declarations.
-`@sc.function()` **ignores all annotations** and takes its input types from
-each call, as described in [Bare helpers](#bare-helpers).
-
 An annotated signature takes up to eight positional arguments without defaults.
 Pass arguments by position, even when the Python body names them.
 Annotate every input. Scaly infers omitted outputs during tracing and checks
@@ -47,7 +43,6 @@ to name the function itself.
 | `Annotated[sc.MatrixXd, (2, 3)]` | float64 matrix with two rows and three columns |
 | `sc.Scalar64` | float64 scalar with shape `()` |
 | `sc.VectorXd`, `sc.MatrixXd` | float64 vector or matrix of any size |
-| `sc.Expr[np.ndarray]` | dense float64 array of any rank |
 | `sc.DenseTensor` | dense array of any rank and dtype |
 | `sc.SparseTensor` | SciPy sparse array with a stored pattern |
 | `sc.AnyTensor` | dense or sparse array, with storage determined by the call |
@@ -91,6 +86,10 @@ are symbolic or all are numerical. Scaly checks dimensions, dtypes and stored
 patterns when it binds a call. Use `sc.const` for a numerical constant inside
 a symbolic call.
 
+When a typed body returns another function's tuple, wrap its values with
+`return sc.tup(*advance(state, dt))` so ty can check the declared result.
+For nested tuples, wrap each inner tuple the same way.
+
 ### Choosing names for derivatives
 
 For a tuple parameter named `state`, Scaly names the leaves `state_0`,
@@ -109,13 +108,10 @@ grad = sc.gradient(measures, of="energy")
 np.testing.assert_allclose(grad(np.ones(3)), 2 * np.ones(3))
 ```
 
-Names must be unique among inputs and among outputs. A string on a tuple
+Names must be unique among inputs and among outputs. An outer name overrides
+a name in a type alias. A string on a tuple
 prefixes its leaf names. Use `sc.CStruct` separately to request a
 [grouped C entry](codegen.md#tuples-as-c-structs).
-
-`Annotated[sc.Vector3d, sc.Parameter]` sets `diff=False` on the input type.
-You can still differentiate with respect to that input. Use `sc.stop_gradient`
-to block derivatives.
 
 ## Leaving shapes out
 
@@ -218,11 +214,11 @@ See [sparse matrices](sparse_matrices.md#leaving-the-pattern-open).
 ### Bare helpers
 
 With no annotations, `@sc.function` reads the argument structure and each input's
-shape, dtype, and stored pattern from the call. Use `@sc.function()` to get
+shape, dtype, and stored pattern from the call. Use `@sc.function(bare=True)` to get
 the same behavior when the body has annotations for a type checker.
 
 ```python
-@sc.function()
+@sc.function(bare=True)
 def product(x: sc.Expr, gain: sc.Expr) -> sc.Expr:
     return x * gain
 
@@ -239,12 +235,12 @@ gives them, so `0` is int64 and `False` is bool. The same dtype rules apply to
 direct calls, mapped calls, loops and branches. Bare inputs are named `in0`,
 `in1`, and so on.
 
-A body without parameters has nothing to read from a call, so `@sc.function()`
+A body without parameters has nothing to read from a call, so `@sc.function(bare=True)`
 on it counts as fully declared. The decorator runs the body at once, and the
 single instance and its C symbol take the function name:
 
 ```python
-@sc.function()
+@sc.function(bare=True)
 def offset() -> sc.Expr:
     return sc.const([1.0, -1.0])
 
@@ -718,6 +714,7 @@ argument to put it first. The reshape only describes how the vector is read,
 and the generated loop indexes the original storage. A transpose copies the
 argument first.
 
+Your editor still shows the original per-slice aliases for the mapped function.
 Each output gains a leading axis of length five. The result here has shape
 `(5,)`, and a callee returning a vector of length two would give `(5, 2)`.
 `.ravel()` flattens such a result back into one vector when the surrounding

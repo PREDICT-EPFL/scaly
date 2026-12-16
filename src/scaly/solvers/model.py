@@ -34,7 +34,14 @@ outputs ``(vars, lam_box, lam_eq, lam_ineq)``."""
 
 def solver_signature(variables: _Spec, params: _Spec, n_eq: int, n_ineq: int) -> tuple[_Tuple, _Tuple]:
   outputs = (variables, variables.relabel("lam:"), _Leaf("lam_eq", TensorType((n_eq,))), _Leaf("lam_ineq", TensorType((n_ineq,))))
-  return _Tuple((*outputs, params)), _Tuple(outputs)
+
+  def named(spec: _Spec, name: str) -> _Spec:
+    if isinstance(spec, _Tuple) and spec.struct:
+      return _Tuple(spec.parts, struct=spec.struct, parameter=name, fields=spec.fields)
+    return spec
+
+  initial = (named(outputs[0], "x0"), named(outputs[1], "lam_box0"), *outputs[2:], params)
+  return _Tuple(initial), _Tuple((variables, named(outputs[1], "lam_box"), *outputs[2:]))
 
 
 @dataclass(frozen=True)

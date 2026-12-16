@@ -398,13 +398,15 @@ def problem[V: Dual[Any, Any], P: Dual[Any, Any]](fn: Callable[[V, P], ProblemSp
 def problem[V: Dual[Any, Any]](fn: Callable[[V], ProblemSpec[Any]], /) -> Problem[V, Any]: ...
 @overload
 def problem(label: str, /) -> _NamedProblem: ...
-def problem(body: Callable[..., ProblemSpec[Any]] | str, /) -> Any:
+def problem(body: Callable[..., ProblemSpec[Any]] | str | None = None, /) -> Any:
   """Trace a problem from its annotated decision variables and optional parameters.
 
   Each argument can be a tensor or a nested Tup with fully specified leaves.
   With one argument, free symbolic inputs become parameters in discovery order.
   Use ``@problem("name")`` to override the function name.
   """
+  if body is None:
+    raise TypeError('use @sc.problem without parentheses or @sc.problem("name")')
   scope = annotation_scope(sys._getframe(1))
   if isinstance(body, str):
     return lambda fn: _declared_problem(fn, body, scope(fn))

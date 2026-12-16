@@ -58,8 +58,8 @@ def n_param(n_masses: int) -> int:
 
 type Control = Annotated[sc.VectorXd, NU]
 type Acceleration = Annotated[sc.Vector3d, "accel"]
-type Coefficient = Annotated[sc.Vector1d, sc.Parameter]
-type Physics = Annotated[sc.VectorXd, N_PARAMS, sc.Parameter]
+type Coefficient = Annotated[sc.DenseTensor, sc.TensorType((1,), diff=False)]
+type Physics = Annotated[sc.DenseTensor, sc.TensorType((N_PARAMS,), diff=False)]
 
 
 @sc.function("chain_link_accel")
@@ -143,7 +143,7 @@ def _chain_eq_expr(z: sc.Expr, p: sc.Expr, n_masses: int, horizon: int) -> sc.Ex
 def chain_eq_function(n_masses: int, horizon: int) -> sc.Function:
   """Build the initial-state and multiple-shooting equalities for the full horizon."""
 
-  type Parameters = Annotated[sc.VectorXd, n_param(n_masses), sc.Parameter]
+  type Parameters = Annotated[sc.DenseTensor, sc.TensorType((n_param(n_masses),), diff=False)]
 
   @sc.function(f"chain_eq_vmap_M{n_masses}_N{horizon}")
   def equality(z: Annotated[sc.VectorXd, n_dec(n_masses, horizon)], p: Parameters) -> Annotated[sc.VectorXd, n_state(n_masses) * (horizon + 1), "eq"]:
@@ -156,7 +156,7 @@ def chain_eq_function_unrolled(n_masses: int, horizon: int) -> sc.Function:
   nx, nz = n_state(n_masses), n_state(n_masses) + NU
   stage = _eq_stage_fn(n_masses)
 
-  type Parameters = Annotated[sc.VectorXd, n_param(n_masses), sc.Parameter]
+  type Parameters = Annotated[sc.DenseTensor, sc.TensorType((n_param(n_masses),), diff=False)]
 
   @sc.function(f"chain_eq_M{n_masses}_N{horizon}")
   def equality(z: Annotated[sc.VectorXd, n_dec(n_masses, horizon)], p: Parameters) -> Annotated[sc.VectorXd, nx * (horizon + 1), "eq"]:

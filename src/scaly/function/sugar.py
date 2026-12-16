@@ -22,7 +22,7 @@ if TYPE_CHECKING:
   from .annotated import Dual, HasSym
 
 
-type _Callee[SO] = Function[Any, HasSym[SO]] | ConcreteFunction[Any, Any, SO, Any]
+type _Callee[SO] = Function[object, HasSym[SO]] | ConcreteFunction[Any, Any, SO, Any]
 
 
 def _mapped_call(callee: _Callee[Any], length: int, inputs: Any, output: int = 0) -> Expr:
@@ -327,7 +327,7 @@ def vmap(callee: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any], leng
 
   Each output leaf has shape ``(length, *callee_shape)``. Use ``broadcast`` for a whole
   shared tensor and ``window`` for rank-1 overlapping slices of a declared width.
-  For a bare ``@sc.function()`` callee, the mapped arguments supply the input dtypes.
+  For a bare ``@sc.function(bare=True)`` callee, the mapped arguments supply the input dtypes.
   Affine views are read from their base in place. Other views preserve their element order.
   """
   if not isinstance(callee, Function | ConcreteFunction):
@@ -390,7 +390,7 @@ def cond[SO](selector: ExprLike, branches: tuple[_Callee[SO], ...], *operands: A
   branches. Integer selectors clamp to ``[0, len(branches) - 1]``. Only the selected branch
   runs, including its prints. Branches must have matching input and output structures,
   shapes, dtypes and stored patterns. Results follow the first branch's result structure.
-  Branches written with ``@sc.function()`` take their input dtypes from ``operands``.
+  Branches written with ``@sc.function(bare=True)`` take their input dtypes from ``operands``.
   Python scalar operands bind the dtype that ``np.asarray`` gives them.
   The selector has no derivative. Derivatives follow the selected branch. Structural
   sparsity is the union of the branches.
@@ -610,7 +610,7 @@ def scan(
   ``xs``. It returns the new carries first, each with its input's shape and dtype, followed by
   any per-step outputs. Each entry of ``xs`` is sliced per step as ``vmap`` slices its arguments:
   a leading axis of ``length``, ``broadcast`` for a value shared by every step, or ``window``.
-  For a bare ``@sc.function()`` body, carries and slices supply the input dtypes and sparse
+  For a bare ``@sc.function(bare=True)`` body, carries and slices supply the input dtypes and sparse
   patterns.
 
   Returns ``(carry, ys)``: the final carry, shaped like ``init``, and a tuple of the per-step
@@ -675,7 +675,7 @@ def while_loop(
   steps taken as an int64 scalar. Forward derivatives take the same steps, with the condition
   evaluated on primal carries. Reverse derivatives traverse exactly the steps taken backwards.
 
-  A condition or body written with ``@sc.function()`` takes its input dtypes and sparse patterns
+  A condition or body written with ``@sc.function(bare=True)`` takes its input dtypes and sparse patterns
   from the values passed to the loop.
 
   ``max_trajectory`` limits stored carry elements using ``max_iter`` times the stored carry

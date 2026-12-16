@@ -141,11 +141,11 @@ def test_map_support_pruning_checks_only_the_selected_result(selected) -> None:
   def masked(x: sc.Vector2d):
     return sc.concat([x[:1], 0.0 * x[1:]])
 
-  @sc.function()
+  @sc.function(bare=True)
   def fwd(x):
     return masked(x), masked(x)
 
-  @sc.function()
+  @sc.function(bare=True)
   def bwd(residual, cotangent):
     return cotangent
 
@@ -168,7 +168,7 @@ def test_mixed_tangents_preserve_custom_derivatives_outside_value_support(bounda
   def masked(z: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
     return z * sc.const([0.0, 1.0])
 
-  @sc.function()
+  @sc.function(bare=True)
   def identity(z, dz):
     return dz
 

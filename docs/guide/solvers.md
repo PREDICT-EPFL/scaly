@@ -82,7 +82,7 @@ values. Later numerical calls supply a target and let the solver choose `u`.
 The builder does not run again for each solve.
 
 The first positional argument contains differentiable decision variables.
-The optional second argument holds parameters and already implies `sc.Parameter`.
+The optional second argument holds the parameters, which stay fixed during the solve.
 Every leaf needs a concrete shape, dtype and storage pattern. The body
 returns a `sc.ProblemSpec`. Use
 `@sc.problem("label")` to give the problem an explicit name.

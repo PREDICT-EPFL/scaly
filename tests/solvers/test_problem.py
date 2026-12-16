@@ -111,7 +111,7 @@ def test_local_problem_signature_preserves_nested_blocks() -> None:
     ("x: sc.Vector2d, *, p: sc.Vector2d", "positional"),
     ("x: sc.Vector2d, p: sc.Scalar64, q: sc.Scalar64", "one decision"),
     ("x: sc.VectorXd", "concrete shapes"),
-    ("x: sc.Tup[sc.Vector2d, Annotated[sc.Scalar64, sc.Parameter]]", "decision variable 'x_1' must be differentiable"),
+    ("x: sc.Tup[sc.Vector2d, Annotated[sc.DenseTensor, sc.TensorType((), diff=False)]]", "decision variable 'x_1' must be differentiable"),
     ("x: sc.Vector2d, p: sc.AnyTensor", "holes"),
   ],
 )

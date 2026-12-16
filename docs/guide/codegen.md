@@ -199,7 +199,7 @@ contribute their members in order. Without any `sc.CStruct` marker, Scaly
 omits the wrapper. Internal helpers and the C++ and CasADi headers keep their
 usual signatures.
 
-Scaly uses the lowercase alias names for the struct and its fields. Here
+Scaly converts aliases to snake case for the struct and its fields. Here
 `State` gives `advance_state_t`, and `Position` gives `position`. Fields without
 a name or a user-defined alias default to `item0`, `item1`, and so on. The
 header disambiguates colliding identifiers. Matching names, fields, types
@@ -209,8 +209,9 @@ The marker leaves the names used by derivatives unchanged. For example,
 `sc.jacobian(advance, of="out0", wrt="state_1")` differentiates the next
 position with respect to the initial velocity. To override a name, supply a
 string separately. `Annotated[Pair, "initial"]` prefixes the tensor names,
-and `Annotated[Pair, "initial", sc.CStruct]` also generates a struct called
-`initial` with the function prefix and `_t` suffix.
+and `Annotated[Pair, "initial", sc.CStruct]` passes the struct as `initial`.
+The alias determines the struct type. For example, `current: State` and
+`goal: State` share one type and keep their parameter names in C.
 
 ### The pointer entry
 

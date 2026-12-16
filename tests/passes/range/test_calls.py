@@ -63,11 +63,11 @@ def test_custom_rule_residual_shares_its_primal_invocation(mapped) -> None:
   def square(x: sc.Scalar64):
     return x * x
 
-  @sc.function()
+  @sc.function(bare=True)
   def fwd(x):
     return x * x, sc.stack([x, 2.0 * x])
 
-  @sc.function()
+  @sc.function(bare=True)
   def bwd(residual, cotangent):
     return residual[1] * cotangent
 
@@ -94,11 +94,11 @@ def test_loop_residuals_precede_the_count_and_trajectories(carried) -> None:
   def square(x: sc.Scalar64):
     return x * x
 
-  @sc.function()
+  @sc.function(bare=True)
   def fwd(x):
     return x * x, sc.stack([x, 2.0 * x])
 
-  @sc.function()
+  @sc.function(bare=True)
   def bwd(residual, cotangent):
     return residual[1] * cotangent
 

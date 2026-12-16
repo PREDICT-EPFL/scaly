@@ -295,7 +295,7 @@ def test_float32_structural_derivatives_stay_float32(case, mode):
     def forward(value: Annotated[sc.DenseTensor, sc.TensorType(x.shape, dtype=f32), "structural_custom_x"]):
       return (value.sin(), value * value), value
 
-    @sc.function()
+    @sc.function(bare=True)
     def backward(value, cotangents):
       sine_cot, square_cot = cotangents
       return sine_cot * value.cos() + 2 * square_cot * value

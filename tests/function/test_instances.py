@@ -76,7 +76,7 @@ def test_functions_are_frozen_and_fully_declared_ones_trace_where_defined() -> N
 
 
 def test_bare_structure_is_part_of_the_binding_and_name() -> None:
-  @sc.function()
+  @sc.function(bare=True)
   def first(value):
     return value[0] if isinstance(value, tuple) else value
 
@@ -238,7 +238,7 @@ def test_derivative_names_do_not_depend_on_concrete_or_template_call_history(tem
 def test_bare_zero_parameter_body_is_fully_declared() -> None:
   traces = []
 
-  @sc.function()
+  @sc.function(bare=True)
   def zero() -> sc.Expr:
     traces.append(None)
     return sc.const(2.0)
@@ -253,13 +253,13 @@ def test_bare_zero_parameter_body_is_fully_declared() -> None:
 
   with pytest.raises(ZeroDivisionError):
 
-    @sc.function()
+    @sc.function(bare=True)
     def broken() -> sc.Expr:
       raise ZeroDivisionError
 
 
 def test_bare_variadic_body_stays_bare() -> None:
-  @sc.function()
+  @sc.function(bare=True)
   def total(*xs: sc.Expr) -> sc.Expr:
     return sc.const(0.0) if not xs else xs[0] + xs[-1]
 
@@ -267,7 +267,7 @@ def test_bare_variadic_body_stays_bare() -> None:
   np.testing.assert_array_equal(total(np.ones(2), np.ones(2)), 2.0 * np.ones(2))  # ty: ignore[no-matching-overload]
   assert total.symbolic_call().attrs["callee"].name.startswith("total_t")
 
-  @sc.function()
+  @sc.function(bare=True)
   def scaled(*, gain: float = 2.0) -> sc.Expr:
     return sc.const(gain)
 
@@ -452,14 +452,14 @@ def test_sparsity_queries_cover_fixed_bare_and_zero_input_functions() -> None:
   with pytest.raises(ValueError, match="expected shape"):
     derivative.sparsity(np.ones(3))
 
-  @sc.function()
+  @sc.function(bare=True)
   def bare(x: sc.Expr) -> sc.Expr:
     return x * x
 
   pattern = sc.sparse_jacobian(bare).sparsity(np.ones(2))
   assert pattern is not None and pattern.nnz == 2
 
-  @sc.function()
+  @sc.function(bare=True)
   def constant() -> sc.Expr:
     return sc.const(2.0)
 

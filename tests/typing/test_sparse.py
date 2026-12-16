@@ -6,7 +6,6 @@ import numpy as np
 from scipy import sparse
 
 import scaly as sc
-from scaly.function.annotated import Append
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.spec import NumericalArray
 
@@ -35,7 +34,7 @@ if TYPE_CHECKING:
   def inferred(x: Annotated[Open, tensor]) -> sc.AnyTensor:
     return coordinate_order(x)
 
-  @sc.function()
+  @sc.function(bare=True)
   def constant() -> sc.Expr:
     return sc.pack(sc.const([1.0, 2.0, 3.0, 4.0]), canonical)
 
@@ -170,9 +169,9 @@ if TYPE_CHECKING:
   grad = sc.gradient(sparse_cost)
   fwd = sc.forward(hole)
   adj = sc.adjoint(hole)
-  assert_type(grad, sc.Function[sc.Dual[tuple[sc.Expr], tuple[NumericalArray]], sc.Expr[NumericalArray]])
-  assert_type(fwd, sc.Function[Append[tuple[sc.Expr], tuple[NumericalArray], sc.Expr[NumericalArray]], sc.Expr[NumericalArray]])
-  assert_type(adj, sc.Function[Append[tuple[sc.Expr], tuple[NumericalArray], sc.Expr[NumericalArray]], sc.Expr[NumericalArray]])
+  assert_type(grad, sc.Function[sc.Tup[Open], sc.Expr[NumericalArray]])
+  assert_type(fwd, sc.Function[sc.Seeded[sc.Tup[Open], Open], sc.Expr[NumericalArray]])
+  assert_type(adj, sc.Function[sc.Seeded[sc.Tup[Open], Open], sc.Expr[NumericalArray]])
   assert_type(grad(matrix), NumericalArray)
   assert_type(fwd(matrix, matrix), NumericalArray)
   assert_type(adj(matrix, matrix), NumericalArray)
@@ -206,8 +205,8 @@ if TYPE_CHECKING:
 
   packed_fwd = sc.forward(sparse_from_dense)
   packed_adj = sc.adjoint(sparse_from_dense)
-  assert_type(packed_fwd, sc.Function[Append[tuple[sc.Expr], tuple[np.ndarray], sc.Expr[np.ndarray]], sc.Expr[NumericalArray]])
-  assert_type(packed_adj, sc.Function[Append[tuple[sc.Expr], tuple[np.ndarray], sc.Expr[NumericalArray]], sc.Expr[np.ndarray]])
+  assert_type(packed_fwd, sc.Function[sc.Seeded[sc.Tup[Dense], Dense], sc.Expr[NumericalArray]])
+  assert_type(packed_adj, sc.Function[sc.Seeded[sc.Tup[Dense], Open], sc.Expr[np.ndarray]])
   assert_type(packed_fwd(np.ones(2), np.ones(2)), NumericalArray)
   assert_type(packed_fwd.instantiate()(np.ones(2), np.ones(2)), NumericalArray)
   assert_type(sc.vmap(packed_fwd, 2)(np.ones((2, 2)), np.ones((2, 2))), NumericalArray)
@@ -241,7 +240,7 @@ if TYPE_CHECKING:
 
 if TYPE_CHECKING:
 
-  @sc.function()
+  @sc.function(bare=True)
   def bare_cost(x: sc.Expr) -> sc.Expr:
     return (x * x).sum()
 
@@ -257,9 +256,7 @@ if TYPE_CHECKING:
   assert_type(sc.forward(packed_pair, of="out0")(np.ones(2), np.ones(2)), NumericalArray)
   assert_type(sc.forward(packed_pair.instantiate(), of="out0").numerical_call(np.ones(2), np.ones(2)), NumericalArray)
   assert_type(sc.vmap(sc.forward(packed_pair, of="out0"), 2)(np.ones((2, 2)), np.ones((2, 2))), NumericalArray)
-  assert_type(
-    sc.adjoint(packed_pair, of="out0"), sc.Function[Append[tuple[sc.Expr], tuple[np.ndarray], sc.Expr[NumericalArray]], sc.Expr[np.ndarray]]
-  )
+  assert_type(sc.adjoint(packed_pair, of="out0"), sc.Function[sc.Seeded[sc.Tup[Dense], Open], sc.Expr[np.ndarray]])
 
 if TYPE_CHECKING:
   from scaly.ir.layout import SparseArray

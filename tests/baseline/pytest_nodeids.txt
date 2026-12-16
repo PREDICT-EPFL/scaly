@@ -3207,6 +3207,7 @@ tests/function/test_annotated.py::test_annotated_calls_match_numpy_and_stay_symb
 tests/function/test_annotated.py::test_annotations_determine_the_signature
 tests/function/test_annotated.py::test_any_tensor_binds_shape_dtype_and_pattern_once_per_combination
 tests/function/test_annotated.py::test_bare_functions_need_no_runtime_annotations
+tests/function/test_annotated.py::test_declaration_errors_suggest_public_spellings
 tests/function/test_annotated.py::test_derivatives_name_annotated_leaves
 tests/function/test_annotated.py::test_dynamic_matrix_and_fixed_vector_share_a_template
 tests/function/test_annotated.py::test_imported_body_uses_its_own_aliases
@@ -5945,7 +5946,7 @@ tests/solvers/test_problem.py::test_piqp_numerical_call_preserves_multiple_varia
 tests/solvers/test_problem.py::test_problem_infers_closed_over_parameters_and_retypes_them_nondifferentiable
 tests/solvers/test_problem.py::test_problem_print_must_reach_the_spec
 tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x-one decision]
-tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Tup[sc.Vector2d, Annotated[sc.Scalar64, sc.Parameter]]-decision variable 'x_1' must be differentiable]
+tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Tup[sc.Vector2d, Annotated[sc.DenseTensor, sc.TensorType((), diff=False)]]-decision variable 'x_1' must be differentiable]
 tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Vector2d, *, p: sc.Vector2d-positional]
 tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Vector2d, p-needs an annotation]
 tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Vector2d, p: sc.AnyTensor-holes]

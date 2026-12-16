@@ -34,7 +34,7 @@ type State = Annotated[sc.VectorXd, NX]
 type Control = Annotated[sc.VectorXd, NU]
 type Weights = Annotated[sc.VectorXd, N_PW]
 type Cost = Annotated[sc.Scalar64, "cost"]
-type Parameters = Annotated[sc.VectorXd, N_PW, sc.Parameter]
+type Parameters = Annotated[sc.DenseTensor, sc.TensorType((N_PW,), diff=False)]
 
 
 def _slices() -> list[slice]:

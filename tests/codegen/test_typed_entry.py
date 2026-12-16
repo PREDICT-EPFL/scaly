@@ -678,6 +678,8 @@ int main(void) {
   step_dt_t dt = {.data = {0.5}};
   step_state_t next;
   step_workspace_t workspace;
+  if (step_grouped(NULL, &dt, &next, &workspace) != SCALY_ERR_NULL_INPUT) return 1;
+  if (step_grouped(&state, &dt, NULL, &workspace) != SCALY_ERR_NULL_RESULT) return 2;
   int status = step_grouped(&state, &dt, &next, &workspace);
   if (status) return status;
   printf("%g %g %g %g %g", next.motion.p.data[0], next.motion.p.data[1],
@@ -726,8 +728,8 @@ def test_grouped_sparse_buffers_keep_independent_value_orders(tmp_path):
   driver.write_text("""
 #include "reorder.h"
 int main(void) {
-  reorder_block_t input = {.A.data = {7., 11.}};
-  reorder_block_t_2 output;
+  reorder_rows_t input = {.A.data = {7., 11.}};
+  reorder_columns_t output;
   reorder_workspace_t workspace;
   int status = reorder_grouped(&input, &output, &workspace);
   return status || output.A.data[0] != 11. || output.A.data[1] != 7.;
@@ -739,27 +741,35 @@ int main(void) {
 
 
 def test_c_struct_is_independent_of_argument_names():
-  type Position = sc.Vector2d
+  type JointPosition = sc.Vector2d
   type Velocity = sc.Vector2d
-  type Pair = sc.Tup[Position, Velocity]
-  type State = Annotated[Pair, sc.CStruct]
+  type Pair = sc.Tup[JointPosition, Velocity]
+  type State = Annotated[sc.Tup[Pair, sc.Scalar64], sc.CStruct]
 
   @sc.function
   def advance(s: State) -> State:
     return s
 
-  assert advance.instantiate().input_names == ("s_0", "s_1")
-  assert advance.instantiate().output_names == ("out0", "out1")
+  assert advance.instantiate().input_names == ("s_0_0", "s_0_1", "s_1")
+  assert advance.instantiate().output_names == ("out0", "out1", "out2")
   header = render_c_api_header(advance)
-  assert "advance_grouped(const advance_state_t *state, advance_state_t *state_2" in header
-  assert "state->position.data" in header and "state->velocity.data" in header
+  assert "advance_grouped(const advance_state_t *s, advance_state_t *result" in header
+  assert "s->joint_position.data" in header and "s->velocity.data" in header
 
   @sc.function
-  def renamed_pair(s: Annotated[Pair, "initial"]) -> Pair:
+  def blend(current: State, goal: Annotated[State, "target"]) -> State:
+    return current
+
+  assert "blend_grouped(const blend_state_t *current, const blend_state_t *target, blend_state_t *result" in render_c_api_header(blend)
+
+  type NamedPair = Annotated[Pair, "default"]
+
+  @sc.function
+  def renamed_pair(s: Annotated[NamedPair, "initial"]) -> Pair:
     return s
 
-  assert renamed_pair.instantiate().input_names == ("initial_item0", "initial_item1")
+  assert renamed_pair.instantiate().input_names == ("initial_0", "initial_1")
   assert "renamed_pair_grouped" not in render_c_api_header(renamed_pair)
-  dynamic = sc.Function.build(lambda s: s, (sc.Tup.of(Position, Velocity, name="initial"),), Pair, "dynamic")
+  dynamic = sc.Function.build(lambda s: s, (sc.Tup.of(JointPosition, Velocity, name="initial"),), Pair, "dynamic")
   assert dynamic.instantiate().input_names == renamed_pair.instantiate().input_names
   assert "dynamic_grouped" not in render_c_api_header(dynamic)

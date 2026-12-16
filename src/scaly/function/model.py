@@ -68,6 +68,8 @@ if TYPE_CHECKING:
     @overload
     def __get__[SI, NI, SO, NO](self, instance: Function[Dual[SI, NI], Dual[SO, NO]], owner: object = None) -> _Calls[SI, NI, SO, NO]: ...
     @overload
+    def __get__[SI, NI](self, instance: Function[Dual[SI, NI], object], owner: object = None) -> _Calls[SI, NI, Any, Any]: ...
+    @overload
     def __get__(self, instance: object, owner: object = None) -> object: ...
     def __get__(self, instance: object, owner: object = None) -> object: ...
 
@@ -145,6 +147,9 @@ class Function[Parameters, Result]:
   inputs: _Spec | None
   outputs: _Spec | None
   if TYPE_CHECKING:
+
+    def _declarations(self) -> tuple[Parameters, Result]: ...
+
     instances: _Instances = field(init=False)
   else:
     instances: dict[Any, ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
@@ -187,6 +192,8 @@ class Function[Parameters, Result]:
   def build(body: Callable[..., Any], inputs: tuple[Any, ...], outputs: Any = None, name: str | None = None) -> Function[Any, Any]:
     """Trace a Python callable with one annotation per positional parameter. Omit outputs to infer them from the body."""
     name = name or getattr(body, "__name__", "fn")
+    if not isinstance(inputs, tuple):
+      raise TypeError(f"{name}: inputs must be a tuple of annotations, e.g. (sc.Vector3d,) for one argument")
     parameters = tuple(inspect.signature(body).parameters.values())
     if len(parameters) != len(inputs) or any(p.kind not in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in parameters):
       raise TypeError(f"{name}: declare one annotation per positional parameter, got {len(inputs)} declarations for {len(parameters)} parameters")
@@ -288,6 +295,8 @@ class Function[Parameters, Result]:
     return self._prepare_arguments(args, what)[0]
 
   def _prepare_arguments(self, args: tuple[Any, ...], what: str) -> tuple[ConcreteFunction[Any, Any, Any, Any], tuple[Any, ...]]:
+    if isinstance(self.inputs, _Tuple) and len(args) != len(self.inputs.parts):
+      raise ValueError(f"{what}: expected {len(self.inputs.parts)} arguments, got {len(args)}")
     prepared = []
     canonical = []
 

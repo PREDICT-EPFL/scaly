@@ -129,7 +129,7 @@ def eq_interstage(z: Stage, znext: Stage, params: CarParameters) -> Annotated[St
 def race_car_eq_function(horizon: int) -> sc.Function:
   """Build the multiple-shooting equality residual for one prediction horizon."""
 
-  type Parameters = Annotated[sc.VectorXd, n_param(horizon), sc.Parameter]
+  type Parameters = Annotated[sc.DenseTensor, sc.TensorType((n_param(horizon),), diff=False)]
 
   @sc.function(f"race_car_eq_N{horizon}")
   def equality(z: Annotated[sc.VectorXd, NZ * (horizon + 1)], p: Parameters) -> Annotated[sc.VectorXd, NX * (horizon + 1), "eq"]:

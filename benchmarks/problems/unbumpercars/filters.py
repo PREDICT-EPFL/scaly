@@ -575,11 +575,11 @@ def build_scaly_oracle(loop_cfg: ClosedLoopConfig, filt_cfg: FilterConfig) -> sc
   @sc.function(f"ctdt_scaly_oracle_N{ncars}_{'walls' if loop_cfg.arena_avoidance else 'pairs'}")
   def oracle(
     z: Annotated[sc.VectorXd, n_u + n_s],
-    bar_x: Annotated[sc.VectorXd, NSTATE * ncars, sc.Parameter],
-    u_des: Annotated[sc.VectorXd, n_u, sc.Parameter],
-    pw: Annotated[sc.VectorXd, filter_n_pw(filt_cfg), sc.Parameter],
-    physics: Annotated[Physics, sc.Parameter],
-    dt: Annotated[sc.Vector1d, sc.Parameter],
+    bar_x: Annotated[sc.DenseTensor, sc.TensorType((NSTATE * ncars,), diff=False)],
+    u_des: Annotated[sc.DenseTensor, sc.TensorType((n_u,), diff=False)],
+    pw: Annotated[sc.DenseTensor, sc.TensorType((filter_n_pw(filt_cfg),), diff=False)],
+    physics: Annotated[sc.DenseTensor, sc.TensorType((N_PHYSICS,), diff=False)],
+    dt: Annotated[sc.DenseTensor, sc.TensorType((1,), diff=False)],
   ) -> sc.Tup[Annotated[sc.Scalar64, "cost"], Annotated[sc.VectorXd, n_s, "g"]]:
     return _scaly_oracle_outputs((z, bar_x, u_des, pw, physics, dt), loop_cfg, filt_cfg)
 

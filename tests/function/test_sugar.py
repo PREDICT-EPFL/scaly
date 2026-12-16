@@ -238,7 +238,7 @@ def test_windows_must_fit_inside_their_tensor() -> None:
 
 
 def test_bare_map_and_resolution_errors() -> None:
-  @sc.function()
+  @sc.function(bare=True)
   def square(x: sc.Expr) -> sc.Expr:
     return x * x
 

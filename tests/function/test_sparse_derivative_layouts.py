@@ -58,7 +58,7 @@ def test_values_follow_the_declared_layout(layout: str, triangle: Literal["full"
       expected = dense[np.asarray(declared.rows), np.asarray(declared.cols)]
     else:
       expected = stored.tocsc().data if layout == "csc" else stored.tocsr().data
-    result = build(declared)(POINT)
+    result = build(sc.Layout(declared))(POINT)
     assert isinstance(result, sparse.csc_array | sparse.csr_array | sparse.coo_array)
     assert result.format == ("coo" if layout == "coordinate" else layout)
     np.testing.assert_allclose(result.data, expected, rtol=1e-6, atol=1e-6)

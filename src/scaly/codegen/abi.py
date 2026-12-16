@@ -133,20 +133,20 @@ def grouped_wrapper(fun: ConcreteFunction) -> list[str]:
       ident = next(ids)
       return spec.names[0], f"{symbol}_{ident}_t", ["data"]
     assert spec.struct is not None
-    scope = NameScope(macros, header=True)
+    scope = types.child()
     fields, paths, keys = [], [], []
-    for child, field_name in zip(spec.parts, spec.fields, strict=True):
-      for part in members(child):
-        name, type_name, suffixes = describe(part, ids)
-        field = scope.allocate(field_name or name.removeprefix(spec.struct + "_"))
-        fields.append(f"  {type_name} {field};")
-        paths.extend(f"{field}.{suffix}" for suffix in suffixes)
-        keys.append((field, type_name if isinstance(part, _Tuple) else (part.types, part.layouts)))
+    parts = (part for child in spec.parts for part in members(child))
+    for part, field_name in zip(parts, spec.fields, strict=True):
+      _, type_name, suffixes = describe(part, ids)
+      field = scope.allocate(field_name)
+      fields.append(f"  {type_name} {field};")
+      paths.extend(f"{field}.{suffix}" for suffix in suffixes)
+      keys.append((field, type_name if isinstance(part, _Tuple) else (part.types, part.layouts)))
     key = spec.struct, tuple(keys)
     if key not in records:
       records[key] = types.allocate(f"{symbol}_{spec.struct}_t")
       definitions.extend(["", "typedef struct {", *fields, f"}} {records[key]};"])
-    return spec.struct, records[key], paths
+    return spec.parameter, records[key], paths
 
   # Allocate every typedef before a parameter can shadow one later in the signature.
   ids = iter((*in_ids, *out_ids))
@@ -158,7 +158,7 @@ def grouped_wrapper(fun: ConcreteFunction) -> list[str]:
     qualifier = "const " if i < len(inputs) else ""
     signature.append(f"{qualifier}{type_name} *{param}")
     paths = args if i < len(inputs) else results
-    paths.extend(f"{param}->{suffix}" for suffix in suffixes)
+    paths.extend(f"{param} ? {param}->{suffix} : NULL" for suffix in suffixes)
   signature.append(f"{symbol}_workspace_t *workspace")
   return [
     *definitions,

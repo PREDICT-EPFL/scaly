@@ -8,7 +8,7 @@ import numpy as np
 from scipy import sparse
 
 import scaly as sc
-from scaly.function.annotated import Append, Tup
+from scaly.function.annotated import Tup
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.spec import NumericalArray, _Spec
 from scaly.ir.types import CanonicalPattern
@@ -103,7 +103,7 @@ if TYPE_CHECKING:
 
   assert_type(dense_hole(np.ones(3)), NumericalArray)
   dense_grad = sc.gradient(dense_hole)
-  assert_type(dense_grad, sc.Function[sc.Dual[tuple[sc.Expr], tuple[np.ndarray]], Dense])
+  assert_type(dense_grad, sc.Function[Tup[Dense], Dense])
   assert_type(dense_grad(np.ones(3)), np.ndarray)
   assert_type(dense_grad.instantiate().numerical_call(np.ones(3)), np.ndarray)
   assert_type(sc.vmap(dense_grad, 2)(np.ones((2, 3))), np.ndarray)
@@ -139,6 +139,7 @@ if TYPE_CHECKING:
   assert_type(dynamic(np.ones(1), np.ones(1), np.ones(1)), np.ndarray)
   assert_type(sc.vmap(dynamic, 2)(np.ones((2, 1)), np.ones((2, 1)), np.ones((2, 1))), np.ndarray)
   assert_type(sc.jacobian(dynamic, wrt="part0")(np.ones(1), np.ones(1), np.ones(1)), np.ndarray)
+  sc.forward(dynamic, wrt="part0")(sc.sym("a", 1), np.ones(1), np.ones(1), np.ones(1))  # ty: ignore[no-matching-overload]
   dynamic(sc.sym("a", 1), np.ones(1), np.ones(1))  # ty: ignore[no-matching-overload]
 
   assert_type(square.solver_stats(), SolverStats)
@@ -191,13 +192,13 @@ if TYPE_CHECKING:
   step((np.zeros(4), np.zeros(2), np.zeros(10), np.zeros(3), np.zeros(())))  # ty: ignore[no-matching-overload]
   multiply(square(sc.sym("x", 3)))  # ty: ignore[no-matching-overload]
 
-  assert_type(grad_f_x, sc.Function[sc.Dual[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]]], Dense])
-  assert_type(hess_f_x, sc.Function[sc.Dual[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]]], Dense])
-  assert_type(jac_square_x, sc.Function[sc.Dual[tuple[sc.Expr], tuple[np.ndarray]], Dense])
+  assert_type(grad_f_x, sc.Function[Tup[Tup[Dense, Dense]], Dense])
+  assert_type(hess_f_x, sc.Function[Tup[Tup[Dense, Dense]], Dense])
+  assert_type(jac_square_x, sc.Function[Tup[Dense], Dense])
   assert_type(grad_f_x.numerical_call((np.zeros(3), np.zeros(()))), np.ndarray)
-  assert_type(fwd_f_x, sc.Function[Append[tuple[tuple[sc.Expr, sc.Expr]], tuple[tuple[np.ndarray, np.ndarray]], Dense], Dense])
-  assert_type(adj_square_x, sc.Function[Append[tuple[sc.Expr], tuple[np.ndarray], Dense], Dense])
-  assert_type(hess_l, sc.Function[Append[tuple[sc.Expr], tuple[np.ndarray], sc.Dual[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]], Dense])
+  assert_type(fwd_f_x, sc.Function[sc.Seeded[Tup[Tup[Dense, Dense]], Dense], Dense])
+  assert_type(adj_square_x, sc.Function[sc.Seeded[Tup[Dense], Dense], Dense])
+  assert_type(hess_l, sc.Function[sc.Seeded[Tup[Dense], Tup[Dense, Dense]], Dense])
   assert_type(fwd_f_x.numerical_call(*((np.zeros(3), np.zeros(())), np.zeros(3))), np.ndarray)
   assert_type(hess_l.numerical_call(*(np.zeros(3), (np.zeros(3), np.zeros(3)))), np.ndarray)
 
@@ -339,13 +340,13 @@ if TYPE_CHECKING:
   assert_type(template.instantiate((3, ())), ConcreteFunction[tuple[sc.Expr, sc.Expr], tuple[NumericalArray, np.ndarray], sc.Expr, np.ndarray])
   assert_type(template.instantiate((3, ())).numerical_call(np.zeros(3), np.array(2.0)), np.ndarray)
   assert_type(template.instantiate((3, ())).input_shapes, tuple[tuple[int, ...], ...])
-  assert_type(sc.forward(template), sc.Function[Append[tuple[sc.Expr, sc.Expr], tuple[NumericalArray, np.ndarray], sc.Expr[NumericalArray]], Dense])
+  assert_type(sc.forward(template), sc.Function[sc.Seeded[Tup[sc.AnyTensor, Dense], sc.AnyTensor], Dense])
   assert_type(template.sparsity(np.zeros(3), np.array(2.0)), CanonicalPattern | None)
   assert_type(template.sparsity(sc.sym("x", 3), sc.sym("p", ())), CanonicalPattern | None)
   template.sparsity(np.zeros(3))  # ty: ignore[no-matching-overload]
   template.sparsity(sc.sym("x", 3), np.array(2.0))  # ty: ignore[no-matching-overload]
 
-  @sc.function()
+  @sc.function(bare=True)
   def bare(x: sc.Expr, p: sc.Expr) -> sc.Expr:
     return x * p
 
@@ -353,14 +354,14 @@ if TYPE_CHECKING:
   assert_type(bare.symbolic_call(sc.sym("x", 3), sc.sym("p", ())), sc.Expr)
   bare.symbolic_call(np.zeros(3), sc.sym("p", ()))  # ty: ignore[invalid-argument-type]
 
-  @sc.function()
+  @sc.function(bare=True)
   def zero() -> sc.Expr:
     return sc.const(2.0)
 
   assert_type(zero, sc.Function[sc.Dual[tuple[()], tuple[()]], sc.Dual[sc.Expr, NumericalArray]])
   assert_type(zero(), NumericalArray)
 
-  @sc.function()
+  @sc.function(bare=True)
   def zero_pair() -> tuple[sc.Expr, sc.Expr]:
     return sc.const(1.0), sc.const(2.0)
 
@@ -406,22 +407,14 @@ if TYPE_CHECKING:
   assert_type(
     dense_eight_fwd,
     sc.Function[
-      Append[
-        tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr],
-        tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
-        Dense,
-      ],
+      sc.Seeded[Tup[One, One, One, One, One, One, One, One], Dense],
       Dense,
     ],
   )
   assert_type(
     dense_eight_adj,
     sc.Function[
-      Append[
-        tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr],
-        tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
-        Dense,
-      ],
+      sc.Seeded[Tup[One, One, One, One, One, One, One, One], Dense],
       Dense,
     ],
   )

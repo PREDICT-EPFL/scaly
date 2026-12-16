@@ -34,7 +34,7 @@ _FIELDS = ("name", "inputs", "outputs", "output_coloring_widths", "device", "des
 _NOT_READ = ("input_spec", "output_spec", "_memo")
 # The JIT calls the flat ABI. Struct names and nesting affect the optional C header wrapper only.
 _SPEC_READ = ("names", "layouts")
-_SPEC_NOT_READ = ("decls", "parts", "struct", "fields", "_layout_decls")
+_SPEC_NOT_READ = ("decls", "parts", "struct", "parameter", "fields", "_layout_decls")
 
 # A Function's own digest, with its callees in the order it meets them, and the digest of the whole
 # graph it roots. A callee enters its caller's own digest by its place in that order alone.

@@ -62,7 +62,7 @@ def system(kappa: Temperatures) -> Annotated[SystemMatrix, "K"]:
 PERM = linalg.permutation(system(KAPPA))
 
 
-@sc.function()
+@sc.function(bare=True)
 def implicit_step(t: sc.Expr, u: sc.Expr, L: sc.Expr) -> sc.Expr:
   rhs = sc.gather(t + sc.const(HEATERS * DT) @ u, sc.const(PERM))
   z = linalg.solve_triangular(L, linalg.solve_triangular(L, rhs, lower=True), lower=True, trans=True)

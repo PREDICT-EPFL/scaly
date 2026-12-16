@@ -178,7 +178,7 @@ def test_open_dtypes_bind_through_vmap(inputs: tuple[Any, ...]) -> None:
   def body(x: sc.Expr) -> sc.Expr:
     return x * 3
 
-  scale: Any = sc.Function.build(body, inputs) if inputs else sc.function()(body)
+  scale: Any = sc.Function.build(body, inputs) if inputs else sc.function(bare=True)(body)
   mapped: Any = sc.vmap(scale, 4)
   values = np.arange(8, dtype=np.float32).reshape(4, 2)
   result = mapped(values)
@@ -252,7 +252,7 @@ def test_python_loop_values_bind_like_np_asarray() -> None:
     ),
   )
 
-  @sc.function()
+  @sc.function(bare=True)
   def loops() -> Any:
     counted, _ = sc.scan(step, 1, length=3)
     looped, _ = sc.while_loop(below, step, 1, max_iter=10)
@@ -289,7 +289,7 @@ def test_inferred_derivative_signatures_use_source_dtypes(inputs: tuple[Any, ...
   def square_body(x: sc.Expr) -> sc.Expr:
     return x * x
 
-  square = sc.Function.build(square_body, inputs) if inputs else sc.function()(square_body)
+  square = sc.Function.build(square_body, inputs) if inputs else sc.function(bare=True)(square_body)
 
   a = np.array([2.0, 3.0], np.float32)
   seed = np.ones(2, np.float64)

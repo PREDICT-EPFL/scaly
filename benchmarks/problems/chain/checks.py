@@ -376,8 +376,8 @@ def check_hinted_stage_selects_hessian_procedure() -> None:
   stage = _eq_stage_fn(n_masses)
 
   type State = Annotated[sc.VectorXd, nx]
-  type Parameters = Annotated[sc.VectorXd, n_param(n_masses), sc.Parameter]
-  type Multipliers = Annotated[sc.VectorXd, nx * (HORIZON + 1), sc.Parameter]
+  type Parameters = Annotated[sc.DenseTensor, sc.TensorType((n_param(n_masses),), diff=False)]
+  type Multipliers = Annotated[sc.DenseTensor, sc.TensorType((nx * (HORIZON + 1),), diff=False)]
 
   @sc.function(f"{stage.name}_hinted")
   def hinted(z: Annotated[sc.VectorXd, nz], xnext: State, params: Physics) -> Annotated[State, "eq"]:

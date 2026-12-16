@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 import sys
 from collections.abc import Callable, Mapping
-from typing import Any, Protocol, cast, overload
+from typing import Any, Literal, Protocol, cast, overload
 
 import numpy as np
 
@@ -16,13 +16,12 @@ from ..ad.sparse import Triangle
 from ..ad.sparse import sparse_hessian as _expr_sparse_hessian
 from ..ad.sparse import sparse_jacobian as _expr_sparse_jacobian
 from ..ir.expr import Expr, substitute
-from ..ir.layout import Layout
 from ..ir.types import SparsityPattern
-from .annotated import Append, Dual, Tup, annotation_scope, declarations
+from .annotated import AnyTensor, DenseTensor, DerivativeLayout, Dual, Seeded, Tup, annotation_scope, declarations
 from .concrete import ConcreteFunction, CustomRules
 from .factory import Adj, Fwd, Grad, Hess, Jac, SpHess, SpJac
 from .model import Function, _traced, derived_name, lift
-from .spec import Array, NumericalArray, _Spec, _DenseNumerical, _Tuple, _Hole, _Leaf, append_parameter
+from .spec import NumericalArray, _Spec, _DenseNumerical, _Tuple, _Hole, _Leaf, append_parameter
 
 
 class _Named(Protocol):
@@ -32,7 +31,7 @@ class _Named(Protocol):
 
 
 class _Bare(Protocol):
-  """What ``@function()`` returns. A body without parameters counts as fully declared."""
+  """What ``@function(bare=True)`` returns. A body without parameters counts as fully declared."""
 
   @overload
   def __call__(self, fn: Callable[[], Expr], /) -> Function[Dual[tuple[()], tuple[()]], Dual[Expr, NumericalArray]]: ...
@@ -47,16 +46,20 @@ def function[*Ps, R](fn: Callable[[*Ps], R], /) -> Function[Tup[*Ps], R]: ...
 @overload
 def function(label: str, /) -> _Named: ...
 @overload
-def function() -> _Bare: ...
-def function(body: Callable[..., Any] | str | None = None, /) -> Any:
+def function(*, bare: Literal[True]) -> _Bare: ...
+def function(body: Callable[..., Any] | str | None = None, /, *, bare: bool = False) -> Any:
   """Trace a body once for each combination of input shapes, dtypes and sparsity patterns.
 
   Use ``@function`` or ``@function("name")`` to read the signature. Omit the return
   annotation to infer outputs during tracing. With no annotations, the first call
-  determines the input structure too. ``@function()`` ignores annotations and always uses this bare mode.
+  determines the input structure too. Use ``@function(bare=True)`` to ignore annotations.
   """
   if body is None:
-    return _bare
+    if bare:
+      return _bare
+    raise TypeError("use @sc.function to read annotations or @sc.function(bare=True) to ignore them")
+  if bare:
+    raise TypeError("use @sc.function(bare=True) without a body or name")
   scope = annotation_scope(sys._getframe(1))
   if isinstance(body, str):
     return lambda fn: _annotated(fn, body, scope(fn))
@@ -132,7 +135,7 @@ def _unseeded(
   kind: type[Jac] | type[Grad] | type[Hess] | type[SpJac] | type[SpHess],
   *,
   triangle: Triangle = "full",
-  layout: Layout = "csc",
+  layout: DerivativeLayout = "csc",
 ) -> Function[Any, Any]:
   source = Function._from_instance(source) if isinstance(source, ConcreteFunction) else source
   inputs, outputs = _declared(source, of, wrt)
@@ -174,18 +177,32 @@ def _unique_name(names: tuple[str, ...], requested: str | None, role: str) -> st
   return names[0]
 
 
+class _Source[P, R](Protocol):
+  def _declarations(self) -> tuple[P, R]: ...
+
+
+class _DenseValue(Protocol):
+  @property
+  def value(self) -> _DenseNumerical: ...
+
+
+class _Dense(Protocol):
+  @property
+  def __num__(self) -> _DenseValue: ...
+
+
 @overload
 def jacobian(source: Expr, wrt: Expr) -> Expr: ...
 
 
 @overload
-def jacobian[SI, NI, SO, NO](
-  source: Function[Dual[SI, NI], Dual[SO, NO]] | ConcreteFunction[SI, NI, SO, NO],
+def jacobian[P, R](
+  source: _Source[P, R],
   of: str | None = None,
   wrt: str | None = None,
   *,
   name: str | None = None,
-) -> Function[Dual[SI, NI], Expr[Array]]: ...
+) -> Function[P, DenseTensor]: ...
 
 
 def jacobian(
@@ -212,23 +229,23 @@ def gradient(source: Expr, wrt: Expr) -> Expr: ...
 
 
 @overload
-def gradient[SI, NI: _DenseNumerical, SO, NO](
-  source: Function[Dual[SI, NI], Dual[SO, NO]] | ConcreteFunction[SI, NI, SO, NO],
+def gradient[P: _Dense, R](
+  source: _Source[P, R],
   of: str | None = None,
   wrt: str | None = None,
   *,
   name: str | None = None,
-) -> Function[Dual[SI, NI], Expr[Array]]: ...
+) -> Function[P, DenseTensor]: ...
 
 
 @overload
-def gradient[SI, NI, SO, NO](
-  source: Function[Dual[SI, NI], Dual[SO, NO]] | ConcreteFunction[SI, NI, SO, NO],
+def gradient[P, R](
+  source: _Source[P, R],
   of: str | None = None,
   wrt: str | None = None,
   *,
   name: str | None = None,
-) -> Function[Dual[SI, NI], Expr[NumericalArray]]: ...
+) -> Function[P, AnyTensor]: ...
 
 
 def gradient(
@@ -255,13 +272,13 @@ def hessian(source: Expr, wrt: Expr) -> Expr: ...
 
 
 @overload
-def hessian[SI, NI, SO, NO](
-  source: Function[Dual[SI, NI], Dual[SO, NO]] | ConcreteFunction[SI, NI, SO, NO],
+def hessian[P, R](
+  source: _Source[P, R],
   of: str | None = None,
   wrt: str | None = None,
   *,
   name: str | None = None,
-) -> Function[Dual[SI, NI], Expr[Array]]: ...
+) -> Function[P, DenseTensor]: ...
 
 
 def hessian(
@@ -288,14 +305,14 @@ def sparse_jacobian(source: Expr, wrt: Expr) -> Expr: ...
 
 
 @overload
-def sparse_jacobian[SI, NI, SO, NO](
-  source: Function[Dual[SI, NI], Dual[SO, NO]] | ConcreteFunction[SI, NI, SO, NO],
+def sparse_jacobian[P, R](
+  source: _Source[P, R],
   of: str | None = None,
   wrt: str | None = None,
   *,
   name: str | None = None,
-  layout: Layout = "csc",
-) -> Function[Dual[SI, NI], Expr[NumericalArray]]: ...
+  layout: DerivativeLayout = "csc",
+) -> Function[P, AnyTensor]: ...
 
 
 def sparse_jacobian(
@@ -304,7 +321,7 @@ def sparse_jacobian(
   wrt: Expr | str | None = None,
   of: str | None = None,
   name: str | None = None,
-  layout: Layout = "csc",
+  layout: DerivativeLayout = "csc",
 ) -> Expr | Function:
   """Build a sparse Jacobian that stores only its structural nonzeros, for an Expr or a named Function output.
 
@@ -328,15 +345,15 @@ def sparse_hessian(source: Expr, wrt: Expr, *, triangle: Triangle = "full") -> E
 
 
 @overload
-def sparse_hessian[SI, NI, SO, NO](
-  source: Function[Dual[SI, NI], Dual[SO, NO]] | ConcreteFunction[SI, NI, SO, NO],
+def sparse_hessian[P, R](
+  source: _Source[P, R],
   of: str | None = None,
   wrt: str | None = None,
   *,
   name: str | None = None,
   triangle: Triangle = "full",
-  layout: Layout = "csc",
-) -> Function[Dual[SI, NI], Expr[NumericalArray]]: ...
+  layout: DerivativeLayout = "csc",
+) -> Function[P, AnyTensor]: ...
 
 
 def sparse_hessian(
@@ -346,7 +363,7 @@ def sparse_hessian(
   of: str | None = None,
   name: str | None = None,
   triangle: Triangle = "full",
-  layout: Layout = "csc",
+  layout: DerivativeLayout = "csc",
 ) -> Expr | Function:
   """Build a sparse Hessian that stores only its structural nonzeros, for an Expr or a named scalar Function output.
 
@@ -374,7 +391,7 @@ def _seeded(
   kind: str,
   aux_name: str = "gamma",
   triangle: Triangle = "full",
-  layout: Layout = "csc",
+  layout: DerivativeLayout = "csc",
 ) -> Function:
   source = Function._from_instance(source) if isinstance(source, ConcreteFunction) else source
   inputs, outputs = _declared(source, of, wrt)
@@ -457,19 +474,16 @@ def _seeded(
   )
 
 
-type _Source[SI, NI, SO, NO] = Function[Dual[SI, NI], Dual[SO, NO]] | ConcreteFunction[SI, NI, SO, NO]
-
-
 # A seed's numerical type is dense when every source input is, and the result's when the source's output is.
 # fmt: off
 @overload
-def forward[SI, NI: _DenseNumerical, SO, NO: _DenseNumerical](fn: _Source[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Append[SI, NI, Expr[Array]], Expr[Array]]: ...
+def forward[P: _Dense, R: _Dense](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, DenseTensor], DenseTensor]: ...
 @overload
-def forward[SI, NI: _DenseNumerical, SO, NO](fn: _Source[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Append[SI, NI, Expr[Array]], Expr[NumericalArray]]: ...
+def forward[P: _Dense, R](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, DenseTensor], AnyTensor]: ...
 @overload
-def forward[SI, NI, SO, NO: _DenseNumerical](fn: _Source[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Append[SI, NI, Expr[NumericalArray]], Expr[Array]]: ...
+def forward[P, R: _Dense](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, AnyTensor], DenseTensor]: ...
 @overload
-def forward[SI, NI, SO, NO](fn: _Source[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Append[SI, NI, Expr[NumericalArray]], Expr[NumericalArray]]: ...
+def forward[P, R](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, AnyTensor], AnyTensor]: ...
 # fmt: on
 def forward(fn: Function | ConcreteFunction, of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function:
   """Create a forward derivative with one seed parameter shaped and typed as ``wrt``."""
@@ -479,35 +493,35 @@ def forward(fn: Function | ConcreteFunction, of: str | None = None, wrt: str | N
 # The seed is shaped as the output and the result as the input, so their densities swap.
 # fmt: off
 @overload
-def adjoint[SI, NI: _DenseNumerical, SO, NO: _DenseNumerical](fn: _Source[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Append[SI, NI, Expr[Array]], Expr[Array]]: ...
+def adjoint[P: _Dense, R: _Dense](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, DenseTensor], DenseTensor]: ...
 @overload
-def adjoint[SI, NI, SO, NO: _DenseNumerical](fn: _Source[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Append[SI, NI, Expr[Array]], Expr[NumericalArray]]: ...
+def adjoint[P, R: _Dense](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, DenseTensor], AnyTensor]: ...
 @overload
-def adjoint[SI, NI: _DenseNumerical, SO, NO](fn: _Source[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Append[SI, NI, Expr[NumericalArray]], Expr[Array]]: ...
+def adjoint[P: _Dense, R](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, AnyTensor], DenseTensor]: ...
 @overload
-def adjoint[SI, NI, SO, NO](fn: _Source[SI, NI, SO, NO], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Append[SI, NI, Expr[NumericalArray]], Expr[NumericalArray]]: ...
+def adjoint[P, R](fn: _Source[P, R], of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function[Seeded[P, AnyTensor], AnyTensor]: ...
 # fmt: on
 def adjoint(fn: Function | ConcreteFunction, of: str | None = None, wrt: str | None = None, *, name: str | None = None) -> Function:
   """Create an adjoint derivative with one seed parameter shaped and typed as ``of``."""
   return _seeded(fn, of, wrt, name, "adj")
 
 
-def lagrangian_hessian[SI, NI, SO, NO](
-  fn: Function[Dual[SI, NI], Dual[SO, NO]], wrt: str | None = None, *, name: str | None = None, aux_name: str = "gamma"
-) -> Function[Append[SI, NI, Dual[SO, NO]], Expr[Array]]:
+def lagrangian_hessian[P, R](
+  fn: Function[P, R], wrt: str | None = None, *, name: str | None = None, aux_name: str = "gamma"
+) -> Function[Seeded[P, R], DenseTensor]:
   """Create the dense weighted Hessian with one multiplier parameter matching the result structure."""
   return _seeded(fn, None, wrt, name, "hess", aux_name)
 
 
-def sparse_lagrangian_hessian[SI, NI, SO, NO](
-  fn: Function[Dual[SI, NI], Dual[SO, NO]],
+def sparse_lagrangian_hessian[P, R](
+  fn: Function[P, R],
   wrt: str | None = None,
   *,
   name: str | None = None,
   aux_name: str = "gamma",
   triangle: Triangle = "full",
-  layout: Layout = "csc",
-) -> Function[Append[SI, NI, Dual[SO, NO]], Expr[NumericalArray]]:
+  layout: DerivativeLayout = "csc",
+) -> Function[Seeded[P, R], AnyTensor]:
   """Create the sparse weighted Hessian with multipliers matching the result structure, stored in ``layout``."""
   return _seeded(fn, None, wrt, name, "sphess", aux_name, triangle, layout)
 

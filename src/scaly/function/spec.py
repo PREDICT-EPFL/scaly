@@ -248,8 +248,9 @@ class _Leaf(_Spec):
 
 
 class _Tuple(_Spec):
-  def __init__(self, parts: tuple[_Spec, ...], *, struct: str | None = None, fields: tuple[str, ...] = ()) -> None:
+  def __init__(self, parts: tuple[_Spec, ...], *, struct: str | None = None, parameter: str = "", fields: tuple[str, ...] = ()) -> None:
     self.struct = struct
+    self.parameter = parameter
     self.fields = fields
     self.parts = parts
     self.names = tuple(name for part in parts for name in part.names)
@@ -260,7 +261,7 @@ class _Tuple(_Spec):
       raise ValueError(f"duplicate names in {self.names}")
 
   def with_parts(self, parts: tuple[_Spec, ...]) -> _Tuple:
-    return _Tuple(parts, struct=self.struct, fields=self.fields)
+    return _Tuple(parts, struct=self.struct, parameter=self.parameter, fields=self.fields)
 
   def unpack(self, value: Any, what: str) -> tuple[Any, ...]:
     if isinstance(value, tuple) and len(value) == len(self.parts):

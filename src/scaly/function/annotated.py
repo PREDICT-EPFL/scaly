@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 from types import FrameType
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -36,6 +37,9 @@ class Layout:
   """Set the buffer order of an annotated tensor, including an explicit sparse coordinate order."""
 
   order: BufferLayout
+
+
+type DerivativeLayout = BufferLayout | Layout
 
 
 ColumnMajor = Layout("column-major")
@@ -102,13 +106,6 @@ type AnyTensor = Annotated[Expr[NumericalArray], _Hole(shape_hole=True, dtype_ho
 
 class CStruct:
   """Mark a tuple for the grouped C entry without changing its Python signature."""
-
-
-class Parameter:
-  """Set ``diff=False`` on a runtime input with ``Annotated[State, sc.Parameter]``.
-
-  Explicit derivative requests still work. Use ``stop_gradient`` to block derivatives.
-  """
 
 
 class HasSym[S](Protocol):
@@ -238,33 +235,70 @@ class Tup[*Ts](tuple[*Ts]):
 
 
 if TYPE_CHECKING:
-
-  class _AppendSym:
+  # ty cannot infer a TypeVarTuple through HasSym or HasNum. Match fixed arities before the dynamic fallback.
+  # fmt: off
+  class _SeededSym:
     @overload
-    def __get__[*Ss, S](self, inst: Append[tuple[*Ss], Any, HasSym[S]], owner: Any = None) -> Inv[tuple[*Ss, S]]: ...
+    def __get__[Z](self, inst: Seeded[HasSym[tuple[()]], HasSym[Z]], owner: Any = None) -> Inv[tuple[Z]]: ...
+    @overload
+    def __get__[A, Z](self, inst: Seeded[HasSym[tuple[A]], HasSym[Z]], owner: Any = None) -> Inv[tuple[A, Z]]: ...
+    @overload
+    def __get__[A, B, Z](self, inst: Seeded[HasSym[tuple[A, B]], HasSym[Z]], owner: Any = None) -> Inv[tuple[A, B, Z]]: ...
+    @overload
+    def __get__[A, B, C, Z](self, inst: Seeded[HasSym[tuple[A, B, C]], HasSym[Z]], owner: Any = None) -> Inv[tuple[A, B, C, Z]]: ...
+    @overload
+    def __get__[A, B, C, D, Z](self, inst: Seeded[HasSym[tuple[A, B, C, D]], HasSym[Z]], owner: Any = None) -> Inv[tuple[A, B, C, D, Z]]: ...
+    @overload
+    def __get__[A, B, C, D, E, Z](self, inst: Seeded[HasSym[tuple[A, B, C, D, E]], HasSym[Z]], owner: Any = None) -> Inv[tuple[A, B, C, D, E, Z]]: ...
+    @overload
+    def __get__[A, B, C, D, E, F, Z](self, inst: Seeded[HasSym[tuple[A, B, C, D, E, F]], HasSym[Z]], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, Z]]: ...
+    @overload
+    def __get__[A, B, C, D, E, F, G, Z](self, inst: Seeded[HasSym[tuple[A, B, C, D, E, F, G]], HasSym[Z]], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, G, Z]]: ...
+    @overload
+    def __get__[A, B, C, D, E, F, G, H, Z](self, inst: Seeded[HasSym[tuple[A, B, C, D, E, F, G, H]], HasSym[Z]], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, G, H, Z]]: ...
+    @overload
+    def __get__[A, Z](self, inst: Seeded[HasSym[tuple[A, ...]], HasSym[Z]], owner: Any = None) -> Inv[tuple[A | Z, ...]]: ...
     @overload
     def __get__(self, inst: object, owner: Any = None) -> _Invalid: ...
     def __get__(self, inst: Any, owner: Any = None) -> Any: ...
 
-  class _AppendNum:
+  class _SeededNum:
     @overload
-    def __get__[*Ns, N](self, inst: Append[Any, tuple[*Ns], HasNum[N]], owner: Any = None) -> Inv[tuple[*Ns, N]]: ...
+    def __get__[Z](self, inst: Seeded[HasNum[tuple[()]], HasNum[Z]], owner: Any = None) -> Inv[tuple[Z]]: ...
+    @overload
+    def __get__[A, Z](self, inst: Seeded[HasNum[tuple[A]], HasNum[Z]], owner: Any = None) -> Inv[tuple[A, Z]]: ...
+    @overload
+    def __get__[A, B, Z](self, inst: Seeded[HasNum[tuple[A, B]], HasNum[Z]], owner: Any = None) -> Inv[tuple[A, B, Z]]: ...
+    @overload
+    def __get__[A, B, C, Z](self, inst: Seeded[HasNum[tuple[A, B, C]], HasNum[Z]], owner: Any = None) -> Inv[tuple[A, B, C, Z]]: ...
+    @overload
+    def __get__[A, B, C, D, Z](self, inst: Seeded[HasNum[tuple[A, B, C, D]], HasNum[Z]], owner: Any = None) -> Inv[tuple[A, B, C, D, Z]]: ...
+    @overload
+    def __get__[A, B, C, D, E, Z](self, inst: Seeded[HasNum[tuple[A, B, C, D, E]], HasNum[Z]], owner: Any = None) -> Inv[tuple[A, B, C, D, E, Z]]: ...
+    @overload
+    def __get__[A, B, C, D, E, F, Z](self, inst: Seeded[HasNum[tuple[A, B, C, D, E, F]], HasNum[Z]], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, Z]]: ...
+    @overload
+    def __get__[A, B, C, D, E, F, G, Z](self, inst: Seeded[HasNum[tuple[A, B, C, D, E, F, G]], HasNum[Z]], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, G, Z]]: ...
+    @overload
+    def __get__[A, B, C, D, E, F, G, H, Z](self, inst: Seeded[HasNum[tuple[A, B, C, D, E, F, G, H]], HasNum[Z]], owner: Any = None) -> Inv[tuple[A, B, C, D, E, F, G, H, Z]]: ...
+    @overload
+    def __get__[A, Z](self, inst: Seeded[HasNum[tuple[A, ...]], HasNum[Z]], owner: Any = None) -> Inv[tuple[A | Z, ...]]: ...
     @overload
     def __get__(self, inst: object, owner: Any = None) -> _Invalid: ...
     def __get__(self, inst: Any, owner: Any = None) -> Any: ...
+  # fmt: on
 
 
-class Append[Symbolic, Numerical, Last]:
+class Seeded[Parameters, Last]:
   """Add a seed or multiplier to both argument lists of a derivative."""
 
   if TYPE_CHECKING:
 
-    def _symbolic(self) -> Symbolic: ...
-    def _numerical(self) -> Numerical: ...
+    def _parameters(self) -> Parameters: ...
     def _last(self) -> Last: ...
 
-    __sym__ = _AppendSym()
-    __num__ = _AppendNum()
+    __sym__ = _SeededSym()
+    __num__ = _SeededNum()
 
 
 def tup[*Ts](*items: *Ts) -> Tup[*Ts]:
@@ -284,9 +318,20 @@ def _unalias(hint: Any, seen: set[TypeAliasType] | None = None) -> Any:
   return hint
 
 
+_LAYOUT_NAMES = {"csr": "CSR", "csc": "CSC", "column-major": "ColumnMajor", "row-major": "RowMajor"}
+
+
+def _alias_name(alias: TypeAliasType) -> str:
+  return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", alias.__name__).lower()
+
+
 def _leaf(annotation: Any, metadata: tuple[Any, ...], name: str, what: str, output: bool) -> _Spec:
   if get_origin(annotation) is not Expr:
-    raise TypeError(f"{what}: annotate {name!r} as Expr[np.ndarray], Expr[NumericalArray] or a Tup of them, got {annotation!r}")
+    target = "the return value" if output else repr(name)
+    if get_origin(annotation) is tuple or annotation is tuple:
+      raise TypeError(f"{what}: annotate {target} with sc.Tup[...] instead of tuple[...]")
+    hint = " Use @sc.function(bare=True) to ignore annotations on a function." if annotation is Expr else ""
+    raise TypeError(f"{what}: annotate {target} with a tensor type such as sc.Vector3d or sc.AnyTensor, got {annotation!r}.{hint}")
   (storage,) = get_args(annotation)
   storage = _unalias(storage)
   if storage not in (np.ndarray, NumericalArray, SparseArray):
@@ -296,19 +341,14 @@ def _leaf(annotation: Any, metadata: tuple[Any, ...], name: str, what: str, outp
   template: _Hole | None = None
   layout: Layout | None = None
   label = None
-  parameter = False
   for item in metadata:
-    if item is Parameter:
-      if output:
-        raise TypeError(f"{what}: Parameter applies only to inputs")
-      parameter = True
-    elif isinstance(item, Layout):
+    if isinstance(item, Layout):
       if layout is not None:
         raise TypeError(f"{what}: multiple layouts for {name!r}")
       layout = item
     elif isinstance(item, str):
-      if label is not None:
-        raise TypeError(f"{what}: multiple names for {name!r}")
+      if item in _LAYOUT_NAMES:
+        raise TypeError(f"{what}: use sc.{_LAYOUT_NAMES[item]} for layout {item!r}, without quotes")
       label = item
     elif isinstance(item, _Hole):
       template = item
@@ -346,19 +386,17 @@ def _leaf(annotation: Any, metadata: tuple[Any, ...], name: str, what: str, outp
     else:
       decl = TensorType(dims, template.dtype) if template is not None else TensorType(dims)
   if dense and decl is not None and (decl.pattern is not None or _pattern_hole(decl)):
-    raise TypeError(f"{what}: {name!r} is sparse; annotate it Expr[NumericalArray]")
-  if parameter:
-    decl = replace(decl or _Hole(shape_hole=True), diff=False)
+    raise TypeError(f"{what}: {name!r} is sparse; annotate it with sc.SparseTensor or sc.AnyTensor")
   return _Leaf(name, decl, layout=order)
 
 
-def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, offset: int = 0) -> _Spec:
+def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, offset: int = 0, in_struct: bool = False) -> _Spec:
   alias = None
   metadata: tuple[Any, ...] = ()
   seen: set[TypeAliasType] = set()
   while True:
     if isinstance(annotation, TypeAliasType) and alias is None:
-      alias = annotation.__name__.lower()
+      alias = _alias_name(annotation)
     annotation = _unalias(annotation, seen)
     if get_origin(annotation) is not Annotated:
       break
@@ -370,10 +408,10 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
     for item in metadata:
       if item is CStruct and not grouped:
         grouped = True
-      elif isinstance(item, str) and item and label is None:
+      elif isinstance(item, str) and item:
         label = item
       else:
-        raise TypeError(f"{what}: a Tup accepts one nonempty name and one CStruct marker")
+        raise TypeError(f"{what}: a Tup accepts a nonempty name and one CStruct marker")
     items = get_args(annotation)
     if not items:
       raise TypeError(f"{what}: {name!r} is an empty Tup")
@@ -382,29 +420,37 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
     parts = []
     fields = []
     for i, item in enumerate(items):
-      child = f"item{i}" if label else (name if len(items) == 1 else f"out{offset}") if output else f"{name}_{i}"
-      part = _read_spec(item, child, what, output=output, offset=offset)
-      if grouped:
+      child = str(i) if label else (name if len(items) == 1 else f"out{offset}") if output else f"{name}_{i}"
+      part = _read_spec(item, child, what, output=output, offset=offset, in_struct=grouped or in_struct)
+      if grouped or in_struct:
         if isinstance(part, _Tuple):
-          fields.append(part.struct or "")
+          fields.extend((part.struct,) if part.struct else part.fields)
         elif part.names[0] != child:
           fields.append(part.names[0])
         elif isinstance(item, TypeAliasType) and item.__module__ != __name__:
-          fields.append(item.__name__.lower())
+          fields.append(_alias_name(item))
         else:
           fields.append(f"item{i}")
       parts.append(part)
       offset += part.size
     if label:
       parts = [part.relabel(label + "_") for part in parts]
-    return _Tuple(tuple(parts), struct=(label or alias or name) if grouped else None, fields=tuple(fields))
+    return _Tuple(
+      tuple(parts), struct=(alias or label or name) if grouped else None, parameter=label or ("result" if output else name), fields=tuple(fields)
+    )
   return _leaf(annotation, metadata, name, what, output)
 
 
 def annotation_scope(frame: FrameType) -> Callable[[Callable[..., Any]], Mapping[str, Any]]:
-  """Supply local aliases only for bodies defined in the decorating module."""
+  """Use local aliases only in the scope that defined the body."""
   module, localns = frame.f_globals, frame.f_locals
-  return lambda fn: localns if getattr(fn, "__globals__", None) is module else {}
+  parent = frame.f_code.co_qualname
+
+  def scope(fn: Callable[..., Any]) -> Mapping[str, Any]:
+    owner = getattr(fn, "__qualname__", "").rpartition(".")[0].removesuffix(".<locals>")
+    return localns if owner == parent and getattr(fn, "__globals__", None) is module else {}
+
+  return scope
 
 
 def signature(fn: Callable[..., Any], name: str, localns: Mapping[str, Any]) -> tuple[tuple[_Spec, ...], Any] | None:

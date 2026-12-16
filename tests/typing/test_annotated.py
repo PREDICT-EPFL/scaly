@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, Annotated, assert_type
 import numpy as np
 
 import scaly as sc
-from scaly.function.annotated import Append
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.spec import NumericalArray, _Spec
 from scaly.ir.types import CanonicalPattern
@@ -114,11 +113,11 @@ if TYPE_CHECKING:
   apply(sc.jacobian(scale, wrt="x"), x, ex)
   apply(neg, x, ex)  # ty: ignore[invalid-argument-type]
 
-  @sc.function()
+  @sc.function(bare=True)
   def step(u: sc.Expr, v: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
     return u + v, u
 
-  @sc.function()
+  @sc.function(bare=True)
   def pair_sum(p: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
     return p[0] + p[1]
 
@@ -131,6 +130,15 @@ if TYPE_CHECKING:
 
 
 if TYPE_CHECKING:
+
+  @sc.function
+  def inferred(x: sc.Vector3d, u: sc.Vector2d):
+    return x.sum() + u.sum()
+
+  inferred("hello", 3)  # ty: ignore[no-matching-overload]
+  inferred(np.ones(3))  # ty: ignore[no-matching-overload]
+  inferred(np.ones(3), np.ones(2), np.ones(2))  # ty: ignore[no-matching-overload]
+
   # A parameter that is not an Expr, or a Tup wider than eight, leaves a function nobody can call.
   @sc.function
   def ndarray_parameter(x: np.ndarray) -> Dense:
@@ -151,23 +159,21 @@ if TYPE_CHECKING:
 
 
 if TYPE_CHECKING:
-  pair = sc.Dual[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]]
-  nested = sc.Dual[tuple[tuple[sc.Expr, tuple[sc.Expr, sc.Expr]]], tuple[tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]]]
+  pair = sc.Tup[Dense, Dense]
+  nested = sc.Tup[sc.Tup[Dense, pair]]
 
   assert_type(sc.jacobian(scale, wrt="x"), sc.Function[pair, Dense])
   assert_type(sc.jacobian(scale, wrt="x")(x, k), np.ndarray)
   assert_type(sc.sparse_jacobian(scale, wrt="x")(x, k), NumericalArray)
-  assert_type(sc.forward(scale, wrt="x"), sc.Function[Append[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], Dense], Dense])
+  assert_type(sc.forward(scale, wrt="x"), sc.Function[sc.Seeded[pair, Dense], Dense])
   assert_type(sc.forward(scale, wrt="x")(x, k, x), np.ndarray)
   assert_type(sc.forward(scale, wrt="x")(ex, ek, ex), sc.Expr)
-  assert_type(sc.adjoint(scale, wrt="x"), sc.Function[Append[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], Dense], Dense])
+  assert_type(sc.adjoint(scale, wrt="x"), sc.Function[sc.Seeded[pair, Dense], Dense])
   assert_type(
     sc.forward(split, of="out0"),
-    sc.Function[Append[tuple[tuple[sc.Expr, tuple[sc.Expr, sc.Expr]]], tuple[tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]], Dense], Dense],
+    sc.Function[sc.Seeded[nested, Dense], Dense],
   )
-  assert_type(
-    sc.lagrangian_hessian(scale), sc.Function[Append[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], sc.Dual[sc.Expr, np.ndarray]], Dense]
-  )
+  assert_type(sc.lagrangian_hessian(scale), sc.Function[sc.Seeded[pair, Dense], Dense])
   assert_type(sc.lagrangian_hessian(split)((np.ones(2), (k, k)), (np.ones(2), (k, k))), np.ndarray)
   assert_type(sc.sparse_lagrangian_hessian(scale)(x, k, x), NumericalArray)
   assert_type(sc.gradient(neg.instantiate()), sc.Function[sc.Dual[tuple[sc.Expr], tuple[NumericalArray]], sc.Expr[NumericalArray]])
@@ -178,7 +184,7 @@ if TYPE_CHECKING:
   assert_type(sc.vmap(split, 2)((np.ones((2, 2)), (np.ones(2), np.ones(2)))), tuple[np.ndarray, tuple[np.ndarray, np.ndarray]])
   assert_type(sc.vmap(neg, 3)(sc.broadcast(m)), NumericalArray)
   assert_type(sc.vmap(sc.forward(scale, wrt="x"), 2)(np.ones((2, 3)), sc.broadcast(k), np.ones((2, 3))), np.ndarray)
-  assert_type(sc.forward(sc.vmap(scale, 2), wrt="x"), sc.Function[Append[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], Dense], Dense])
+  assert_type(sc.forward(sc.vmap(scale, 2), wrt="x"), sc.Function[sc.Seeded[pair, Dense], Dense])
   assert_type(sc.custom_derivative(scale), sc.Function[sc.Tup[Dense, Dense], Dense])
   sc.forward(scale, wrt="x")(x, k)  # ty: ignore[no-matching-overload]
   sc.forward(scale, wrt="x")(x, ek, x)  # ty: ignore[no-matching-overload]

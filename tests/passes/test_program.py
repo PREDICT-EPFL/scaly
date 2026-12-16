@@ -675,7 +675,7 @@ def test_a_loop_body_with_lanes_keeps_a_product_used_twice(width, products):
   ) -> sc.Tup[Annotated[sc.VectorXd, 1000, "y"], Annotated[sc.Vector1d, "a"], Annotated[sc.Vector1d, "b"]]:
     x, s = inputs
 
-    @sc.function()
+    @sc.function(bare=True)
     def step(v, a, b):
       tenfold = a * 10.0
       return v * a, tenfold - b, tenfold + b

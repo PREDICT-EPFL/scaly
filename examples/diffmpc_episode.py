@@ -64,14 +64,14 @@ def mpc_fwd(x0: StateVector, qd: StateVector):
   return K[0] @ x0 + k[0], (x0, K, k, P[0])
 
 
-@sc.function()
+@sc.function(bare=True)
 def adjoint_step(x: sc.Expr, dx: sc.Expr, K: sc.Expr, k: sc.Expr) -> tuple[sc.Expr, sc.Expr, sc.Expr]:
   x_next = sc.const(A) @ x + sc.const(B) @ (K @ x + k) + sc.const(b)
   dx_next = sc.const(A) @ dx + sc.const(B) @ (K @ dx)
   return x_next, dx_next, dx_next * x_next
 
 
-@sc.function()
+@sc.function(bare=True)
 def mpc_bwd(residuals: tuple[sc.Expr, ...], u_bar: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
   """``x0_bar = K_0' u_bar`` and ``qd_bar = sum_t dx_t * x_t`` over the solution and the adjoint rollout."""
   x0, K, k, P1 = residuals

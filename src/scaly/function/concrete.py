@@ -13,9 +13,11 @@ from ..ir.expr_spec import verify_expr
 from ..ir.layout import LeafLayout, sparse_layout
 from ..ir.match import _apply_lowering
 from ..ir.types import DeviceSpec, Lowering, SparsityPattern, TensorType, dtypes
+from .annotated import Layout
 from .spec import NumericalArray, _Spec, flat_spec, flat_parameters, inferred_outputs
 
 if TYPE_CHECKING:
+  from .annotated import Dual
   from ..ir.expr import Inv
   from ..ir.support import Support
   from ..ad.helpers import HelperKey
@@ -129,6 +131,9 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
   """
 
   if TYPE_CHECKING:
+
+    def _declarations(self) -> tuple[Dual[SymbolicInputs, NumericalInputs], Dual[SymbolicOutputs, NumericalOutputs]]: ...
+
     # A transform must preserve exact storage types, including unions of sparse and dense arrays.
     def _signature(self) -> Inv[tuple[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]]: ...
 
@@ -467,7 +472,8 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
         elif spec.kind in {"adj", "grad"}:
           layout = input_layouts.get(spec.wrt)
         elif output.type.pattern is not None:
-          layout = sparse_layout(output.type.pattern, cast(Any, spec).layout)
+          declared = cast(Any, spec).layout
+          layout = sparse_layout(output.type.pattern, declared.order if isinstance(declared, Layout) else declared)
       ret_layouts.append(layout)
     return ConcreteFunction._from_exprs(
       name,

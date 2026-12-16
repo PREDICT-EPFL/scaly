@@ -14,8 +14,8 @@ from scaly.ir.support import specialize_support
 def _chain_stage():
   type State = Annotated[sc.VectorXd, 45]
   type Acceleration = Annotated[sc.Vector3d, "accel"]
-  type Coefficient = Annotated[sc.Vector1d, sc.Parameter]
-  type Physics = Annotated[sc.VectorXd, 5, sc.Parameter]
+  type Coefficient = Annotated[sc.DenseTensor, sc.TensorType((1,), diff=False)]
+  type Physics = Annotated[sc.DenseTensor, sc.TensorType((5,), diff=False)]
 
   @sc.function("support_chain_link")
   def link(dist: sc.Vector3d, mass: sc.Vector1d, spring_d: sc.Vector1d, rest_len: sc.Vector1d) -> Acceleration:

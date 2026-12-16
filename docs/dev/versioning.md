@@ -50,7 +50,7 @@ A patch release preserves these interfaces. A minor release may change them
 and records the change in the release notes. Private C procedures may change
 in any release.
 
-A fully declared Function keeps its declared name. `@sc.function()` on a body without parameters
+A fully declared Function keeps its declared name. `@sc.function(bare=True)` on a body without parameters
 counts as fully declared, so its body runs at the decorator and its instance takes the plain name.
 An instance of a function with open input shapes is named `<name>_<shapes>_t<nesting>`, where the shapes are the bound open shapes in
 declaration order, written `3x4` for a matrix and `s` for a scalar, and the nesting is a six-digit

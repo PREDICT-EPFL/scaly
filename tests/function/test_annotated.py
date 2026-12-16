@@ -1,4 +1,4 @@
-"""Functions declared by their annotations: the trees read from them, calls, storage and transforms."""
+"""Functions declared by their annotations: signature checking, calls, storage and transforms."""
 
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ def test_aliases_check_shape_and_rank_on_both_sides() -> None:
 
 def test_parameter_keeps_runtime_values_and_explicit_derivatives() -> None:
   @sc.function
-  def weighted(x: sc.VectorXd, weights: Annotated[sc.VectorXd, sc.Parameter]) -> sc.Scalar64:
+  def weighted(x: sc.VectorXd, weights: Annotated[sc.DenseTensor, sc.TensorType((2,), diff=False)]) -> sc.Scalar64:
     return sc.dot(x, weights)
 
   x = np.array([1.0, 2.0])
@@ -169,12 +169,6 @@ def test_parameter_keeps_runtime_values_and_explicit_derivatives() -> None:
   assert len(weighted.instances) == 1
   assert weighted.instantiate((2, 2)).input_spec.types == (sc.TensorType((2,)), sc.TensorType((2,), diff=False))
   np.testing.assert_array_equal(sc.gradient(weighted, wrt="weights")(x, np.ones(2)), x)
-
-  with pytest.raises(TypeError, match="only to inputs"):
-
-    @sc.function
-    def invalid(x: sc.Vector2d) -> Annotated[sc.Vector2d, sc.Parameter]:
-      return x
 
 
 def test_any_tensor_binds_shape_dtype_and_pattern_once_per_combination() -> None:
@@ -254,6 +248,18 @@ def test_imported_body_uses_its_own_aliases() -> None:
   namespace: dict[str, Any] = {"sc": sc}
   exec("from __future__ import annotations\ntype _State = sc.Vector3d\ndef body(x: _State) -> _State: return x", namespace)
   assert sc.function(namespace["body"]).instantiate().input_spec.shapes == ((3,),)
+  exec("def wrap():\n  _State = sc.Vector2d\n  return sc.function(body)", namespace)
+  assert namespace["wrap"]().instantiate().input_spec.shapes == ((3,),)
+
+
+def test_declaration_errors_suggest_public_spellings() -> None:
+  for label, spelling in (("csr", "CSR"), ("csc", "CSC"), ("column-major", "ColumnMajor"), ("row-major", "RowMajor")):
+    with pytest.raises(TypeError, match=f"use sc.{spelling}"):
+      sc.Function.build(lambda x: x, (Annotated[sc.DenseTensor, label],))
+  with pytest.raises(TypeError, match="return value with sc.Tup"):
+    sc.Function.build(lambda x: (x, x), (sc.Vector3d,), tuple[sc.Vector3d, sc.Vector3d])
+  with pytest.raises(TypeError, match="bare=True"):
+    sc.Function.build(lambda x: x, (sc.Expr,))
 
 
 def test_unannotated_bodies_stay_bare() -> None:
@@ -274,7 +280,7 @@ def test_unannotated_bodies_stay_bare() -> None:
 def test_bare_functions_need_no_runtime_annotations() -> None:
   namespace: dict[str, Any] = {}
   exec("def step(x: 'OnlyForTyping'): return x * x", namespace)
-  bare = sc.function()(namespace["step"])
+  bare = sc.function(bare=True)(namespace["step"])
   assert bare.inputs is None and bare.name == "step"
   assert bare(np.array(3.0)) == 9.0
   with pytest.raises(TypeError, match="step: cannot resolve annotation 'OnlyForTyping'"):
@@ -283,6 +289,8 @@ def test_bare_functions_need_no_runtime_annotations() -> None:
   def square(x: Scalar) -> Scalar:
     return x * x
 
+  with pytest.raises(TypeError, match="use @sc.function to read annotations"):
+    sc.function()  # ty: ignore[no-matching-overload]
   named = sc.function("squared")(square)
   assert named.inputs is not None and named.name == "squared"
   assert named(np.array(3.0)) == 9.0

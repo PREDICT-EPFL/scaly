@@ -13,8 +13,8 @@ with `@sc.function` and annotate the body as
 For problems, replace `vars=` and `params=` with annotated first and second
 arguments. `sc.Function.build` and `sc.extern` take the same annotations.
 Use `sc.Tup[...]` for nested tuples or `sc.Tup.of(*fields)` at runtime.
-This removes `sc.arg`, `sc.group`, `sc.Tree` and `Function.from_trees`. Empty parentheses in `@sc.function()`
-select bare mode and skip annotations.
+This removes `sc.arg`, `sc.group`, `sc.Tree` and `Function.from_trees`. Use `@sc.function(bare=True)`
+to skip annotations. Empty parentheses now raise an error.
 
 Type hints are checked with ty 1.0. The operands of `Expr` operators and `sc.*` functions are
 typed `ExprLike`, an `Expr` or a NumPy or Python value, and indices are typed `Index`.

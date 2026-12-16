@@ -73,6 +73,7 @@ from .ir.expr import (
 from .function import Function, factory
 from .function.annotated import (
   Dual,
+  Seeded,
   Layout,
   CStruct,
   ColumnMajor,
@@ -106,7 +107,6 @@ from .function.annotated import (
   AnyTensor,
   SparseTensor,
   DenseTensor,
-  Parameter,
 )
 from .function.spec import NumericalArray
 from . import linalg
@@ -158,6 +158,7 @@ __all__ = [
   "Expr",
   "Function",
   "Dual",
+  "Seeded",
   "Layout",
   "CStruct",
   "ColumnMajor",
@@ -192,7 +193,6 @@ __all__ = [
   "AnyTensor",
   "SparseTensor",
   "DenseTensor",
-  "Parameter",
   "NO_LB",
   "NO_UB",
   "NotQuadratic",

@@ -21,7 +21,7 @@ f(x,t)=\lVert x-t\rVert^2, \qquad
 \nabla_x^2 f(x,t)=2I.
 \]
 
-The declarations below name the output `cost` and the inputs `x` and `target`:
+The tracking cost measures the squared distance from `x` to `target`.
 
 ```python
 from typing import Annotated
@@ -30,21 +30,20 @@ import numpy as np
 import scaly as sc
 
 @sc.function
-def tracking_cost(x: sc.Vector2d, target: sc.Vector2d) -> Annotated[sc.DenseTensor, "cost"]:
+def tracking_cost(x: sc.Vector2d, target: sc.Vector2d) -> sc.Scalar64:
     return sc.sumsqr(x - target)
 
-grad = sc.gradient(tracking_cost, "cost", "x")
-hess = sc.hessian(tracking_cost, "cost", "x")
+grad = sc.gradient(tracking_cost, wrt="x")
+hess = sc.hessian(tracking_cost, wrt="x")
 data = (np.array([3.0, 5.0]), np.array([1.0, 2.0]))
 print(grad(*data))  # [4. 6.]
 print(hess(*data))  # [[2. 0.]
                    #  [0. 2.]]
 ```
 
-The `of` and `wrt` arguments, here `"cost"` and `"x"`, select the declared output
-and input. Either can be left out when the function has only one output or only
-one input. The gradient
-is taken with respect to `x`, holding `target` fixed. Both derivative functions
+Here `wrt="x"` selects the input to differentiate, holding `target` fixed.
+With one input you can omit `wrt`. Use `of` to select an output when a
+function returns several. Both derivative functions
 still take `(x, target)`, because their calculations may need both values.
 A derivative of a function with [open input shapes](functions.md#leaving-shapes-out)
 is itself a template, bound at the shapes of each call.
@@ -70,10 +69,10 @@ J(x)=\frac{\partial y}{\partial x}
 
 ```python
 @sc.function
-def measurements(x: sc.Vector2d) -> Annotated[sc.DenseTensor, "y"]:
+def measurements(x: sc.Vector2d) -> sc.Vector2d:
     return sc.stack([x[0] * x[1], x[0] + 2.0 * x[1]])
 
-jac = sc.jacobian(measurements, "y", "x")
+jac = sc.jacobian(measurements)
 x_value = np.array([3.0, 4.0])
 print(jac(x_value))  # [[4. 3.]
                      #  [1. 2.]]
@@ -103,7 +102,7 @@ y(x+\varepsilon d)=y(x)+\varepsilon J(x)d+O(\varepsilon^2).
 `sc.forward` constructs the function for \(J(x)d\):
 
 ```python
-fwd = sc.forward(measurements, "y", "x")
+fwd = sc.forward(measurements)
 print(fwd(x_value, np.array([1.0, 0.0])))  # [4. 1.]
 ```
 
@@ -111,7 +110,7 @@ print(fwd(x_value, np.array([1.0, 0.0])))  # [4. 1.]
 output \(w^T y(x)\). The weights have the output's shape:
 
 ```python
-adj = sc.adjoint(measurements, "y", "x")
+adj = sc.adjoint(measurements)
 print(adj(x_value, np.array([1.0, 2.0])))  # [6. 7.]
 ```
 
@@ -182,7 +181,7 @@ binding, so values and derivatives keep the shape selected by the call:
 
 ```python
 @sc.function
-def energy(x: sc.Expr[np.ndarray]) -> Annotated[sc.Scalar64, "cost"]:
+def energy(x: sc.VectorXd) -> Annotated[sc.Scalar64, "cost"]:
     return sc.sumsqr(x)
 
 combined = energy.factory("energy_all", ["x"], ["cost", sc.factory.Grad("cost", "x")])
@@ -224,7 +223,7 @@ computed from an input cannot itself be used as `wrt`.
 
 ```python
 @sc.function
-def total_derivative(x: sc.Scalar64) -> Annotated[sc.DenseTensor, "grad"]:
+def total_derivative(x: sc.Scalar64) -> sc.Scalar64:
     y = 2.0 * x
     loss = y ** 2 + x ** 2
     return sc.gradient(loss, x)
@@ -247,10 +246,10 @@ separate inputs to request the first partial derivative explicitly:
 
 ```python
 @sc.function
-def partial_cost(y: sc.Scalar64, x: sc.Scalar64) -> Annotated[sc.DenseTensor, "loss"]:
+def partial_cost(y: sc.Scalar64, x: sc.Scalar64) -> sc.Scalar64:
     return y ** 2 + x ** 2
 
-partial_y = sc.gradient(partial_cost, "loss", "y")
+partial_y = sc.gradient(partial_cost, wrt="y")
 print(partial_y(np.array(6.0), np.array(3.0)))  # 12.0
 ```
 
@@ -269,10 +268,10 @@ calculation:
 def energy(x: sc.Vector2d, a: sc.Scalar64) -> sc.DenseTensor:
     return sc.sumsqr(x * x - a)
 
-grad_energy = sc.gradient(energy, "energy", "x")
+grad_energy = sc.gradient(energy, wrt="x")
 
 @sc.function
-def state_gradient(carry: sc.Vector3d) -> Annotated[sc.DenseTensor, "grad"]:
+def state_gradient(carry: sc.Vector3d) -> sc.Vector2d:
     return grad_energy(carry[:2], carry[2])
 
 print(state_gradient(np.array([1.0, 3.0, 2.0])))  # [-4. 84.]
@@ -289,7 +288,7 @@ all derivatives. Other uses of the same expression still contribute normally:
 
 ```python
 @sc.function
-def frozen_product(x: sc.Vector2d) -> Annotated[sc.DenseTensor, "cost"]:
+def frozen_product(x: sc.Vector2d) -> sc.Scalar64:
     return (x * sc.stop_gradient(x)).sum()
 
 point = np.array([2.0, 3.0])
@@ -328,13 +327,13 @@ every Newton step:
 
 ```python
 @sc.function
-def cubic_root(p: sc.Expr[np.ndarray]):
+def cubic_root(p: sc.VectorXd):
     x = p
     for _ in range(30):
         x = x - (x**3 + x - p) / (3.0 * x * x + 1.0)
     return x
 
-@sc.function()
+@sc.function(bare=True)
 def cubic_root_jvp(p: sc.Expr, p_dot: sc.Expr) -> sc.Expr:
     x = cubic_root(p)
     return p_dot / (3.0 * x * x + 1.0)
@@ -368,12 +367,12 @@ hold what `bwd` needs, often the solution or a factorization. Readers who know
 JAX will recognise its `custom_vjp`. Here the residual is the solution itself:
 
 ```python
-@sc.function()
+@sc.function(bare=True)
 def cubic_root_fwd(p: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
     x = cubic_root(p)
     return x, x
 
-@sc.function()
+@sc.function(bare=True)
 def cubic_root_bwd(x: sc.Expr, x_bar: sc.Expr) -> sc.Expr:
     return x_bar / (3.0 * x * x + 1.0)
 
@@ -414,7 +413,7 @@ output along those directions. With the solution as the residual, the cubic
 root's forward rule no longer solves the equation again:
 
 ```python
-@sc.function()
+@sc.function(bare=True)
 def cubic_root_tangent(x: sc.Expr, p_dot: sc.Expr) -> sc.Expr:
     return p_dot / (3.0 * x * x + 1.0)
 

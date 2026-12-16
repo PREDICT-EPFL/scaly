@@ -210,7 +210,7 @@ returns a status of shape `(N,)`, one per matrix. The matrices are solved indepe
 
 ```python
 @sc.function
-def stage_solves(K: Annotated[sc.Expr[np.ndarray], (4, 2, 2)], b: Annotated[sc.MatrixXd, (4, 2)]) -> sc.Tup[
+def stage_solves(K: Annotated[sc.DenseTensor, sc.TensorType((4, 2, 2))], b: Annotated[sc.MatrixXd, (4, 2)]) -> sc.Tup[
     Annotated[sc.MatrixXd, (4, 2), "x"],
     Annotated[sc.DenseTensor, sc.TensorType((4,), sc.dtypes.int32), "status"],
 ]:

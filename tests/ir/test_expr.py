@@ -690,11 +690,11 @@ def test_python_bool_constants_are_bool() -> None:
   for value in (0, 2, 1.5, [[1, 2], [3.0, 4]]):
     assert sc.const(value).type.dtype == sc.dtypes.float64
 
-  @sc.function()
+  @sc.function(bare=True)
   def go(done, x):
     return ~done
 
-  @sc.function()
+  @sc.function(bare=True)
   def step(done, x):
     return x > 1.0, 2.0 * x
 

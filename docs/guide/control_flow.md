@@ -53,7 +53,7 @@ declaration. These are the same argument rules as [mapped calls](functions.md#re
 For several carries, pass a tuple as `init` and declare one body parameter for each entry. The body
 returns the next carries before its per-step outputs. Each carry keeps its shape, dtype and sparse
 pattern throughout the loop. Carries may contain nested tuples.
-For a body written with `@sc.function()`, carries and slices supply the input dtypes and sparse
+For a body written with `@sc.function(bare=True)`, carries and slices supply the input dtypes and sparse
 patterns, so a sparse carry needs no layout declaration.
 
 `in_place=` names carry positions or input names that lowering must prove safe to update in
@@ -79,7 +79,7 @@ torque-limited pendulum with Model Predictive Path Integral control, mapping a r
 
 `while_loop` checks its condition before each step and stops at the first false result, up to a
 fixed `max_iter`. The condition and body are Functions with the same inputs. Parameters in
-`params=` are passed whole to each step. A condition or body written with `@sc.function()`
+`params=` are passed whole to each step. A condition or body written with `@sc.function(bare=True)`
 takes the dtype and sparse pattern of each carry and parameter from the value passed to the loop. To start with an
 int32 counter and a bool flag, pass `np.int32(0)` and `False` as initial carries.
 
@@ -147,7 +147,7 @@ print(sc.gradient(absolute_root, "root", "x")(np.array(-4.0)))
 ```
 
 The branches take the same operands and return matching tuple structures, shapes, dtypes and
-sparse patterns. A branch written with `@sc.function()` takes each input's dtype from its operand.
+sparse patterns. A branch written with `@sc.function(bare=True)` takes each input's dtype from its operand.
 Python scalars bind as `np.asarray` reads them, so `False` binds bool and `0` binds int64.
 
 An integer selector can choose among more than two branches. Its value is

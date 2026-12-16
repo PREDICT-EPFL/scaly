@@ -287,7 +287,7 @@ def check_constraint_rows_and_bounds() -> None:
   horizon = 3
   lower, upper = npmpc_ineq_bounds(horizon)
 
-  type InitialState = Annotated[sc.VectorXd, NX, sc.Parameter]
+  type InitialState = Annotated[sc.DenseTensor, sc.TensorType((NX,), diff=False)]
 
   @sc.function("npmpc_ineq_check")
   def constraints(z: Annotated[sc.VectorXd, n_dec(horizon)], xstart: InitialState) -> Annotated[sc.VectorXd, NX + 2 * (horizon + 1), "g"]:
