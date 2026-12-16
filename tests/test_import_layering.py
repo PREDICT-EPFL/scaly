@@ -63,7 +63,6 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.function.concrete": 3,
   "scaly.function.spec": 3,
   "scaly.function.annotated": 3,
-  "scaly.structs": 3,
   "scaly.function.digest": 3,
   "scaly.function.extern": 3,
   "scaly.ad": 4,

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields, replace
-from types import GenericAlias
-from typing import TYPE_CHECKING, Any, Literal, Self, cast, dataclass_transform
+from dataclasses import dataclass, replace
+from typing import Any, Literal, cast
 
 import numpy as np
 from scipy import sparse
 
-from ..ir.expr import Expr, ExprOp, Inv
+from ..ir.expr import Expr, ExprOp
 from ..ir.layout import DenseLayout, Layout, LeafLayout, SparseArray, SparseLayout, sparse_layout
 from ..ir.types import TensorType, as_shape
 
@@ -17,7 +16,7 @@ type ShapeDecl = int | tuple[int, ...] | TensorType | None
 type LeafDecl = TensorType | None
 type Array = np.ndarray
 type NumericalArray = Array | SparseArray
-type _DenseNumerical = Array | _Struct[Any] | tuple[_DenseNumerical, ...]
+type _DenseNumerical = Array | tuple[_DenseNumerical, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +30,7 @@ class _Hole(TensorType):
   shape_hole: bool = False
   dtype_hole: bool = False
   pattern_hole: bool = False
+  sparse_only: bool = False
   rank: int | None = None
 
   def check_rank(self, name: str, shape: tuple[int, ...]) -> None:
@@ -54,37 +54,17 @@ def _pattern_hole(decl: LeafDecl) -> bool:
   return isinstance(decl, _Hole) and decl.pattern_hole
 
 
-@dataclass_transform(frozen_default=True)
-class _Struct[N]:
-  """The two interpretations exposed by a generated record declaration."""
-
-  _scaly_spec: _Tuple
-
-  if TYPE_CHECKING:
-
-    @property
-    def __sym__(self) -> Inv[Self]: ...
-    @property
-    def __num__(self) -> Inv[N]: ...
-  else:
-    __class_getitem__ = classmethod(GenericAlias)
-
-
-def _items(value: Any) -> tuple[Any, ...]:
-  return tuple(getattr(value, f.name) for f in fields(value)) if isinstance(value, _Struct) else value
-
-
 def _leaves(value: Any) -> list[Any]:
   """Every tensor leaf of ``value``, without consulting a declared structure."""
-  if isinstance(value, (tuple, _Struct)):
-    return [leaf for item in _items(value) for leaf in _leaves(item)]
+  if isinstance(value, tuple):
+    return [leaf for item in value for leaf in _leaves(item)]
   return [value]
 
 
 class _Spec:
   """The ordered tensor names, types, layouts and nesting of a parameter or result.
 
-  A leaf is passed directly. Tuples and records preserve their structure even with a single field.
+  A leaf is passed directly. Tuples preserve their structure even with a single field.
   """
 
   names: tuple[str, ...]
@@ -232,6 +212,8 @@ class _Leaf(_Spec):
     decl = self.decls[0]
     if isinstance(decl, _Hole):
       decl.check_rank(self.names[0], types[0].shape)
+      if decl.sparse_only and types[0].pattern is None:
+        raise TypeError(f"{self.names[0]!r} requires a sparse tensor with a stored pattern")
     layout = self.layouts[0] or self._layout_decls[0]
     if _pattern_hole(self.decls[0]) and types[0].pattern is None:
       layout = None
@@ -273,8 +255,8 @@ class _Leaf(_Spec):
 
 
 class _Tuple(_Spec):
-  def __init__(self, parts: tuple[_Spec, ...], *, record: type[_Struct] | None = None) -> None:
-    self.record = record
+  def __init__(self, parts: tuple[_Spec, ...], *, label: str | None = None) -> None:
+    self.label = label
     self.parts = parts
     self.names = tuple(name for part in parts for name in part.names)
     self.decls = tuple(decl for part in parts for decl in part.decls)
@@ -284,21 +266,15 @@ class _Tuple(_Spec):
       raise ValueError(f"duplicate names in {self.names}")
 
   def with_parts(self, parts: tuple[_Spec, ...]) -> _Tuple:
-    return _Tuple(parts, record=self.record)
-
-  def pack(self, items: tuple[Any, ...]) -> Any:
-    return items if self.record is None else self.record(*items)
+    return _Tuple(parts, label=self.label)
 
   def unpack(self, value: Any, what: str) -> tuple[Any, ...]:
-    matches = isinstance(value, tuple) if self.record is None else type(value) is self.record
-    if matches:
-      items = _items(value)
-      if len(items) == len(self.parts):
-        return items
+    if isinstance(value, tuple) and len(value) == len(self.parts):
+      return value
     raise ValueError(f"{what}: value does not have the declared structure of {self.names}")
 
   def symbols(self, *, diff: bool | None = None) -> Any:
-    return self.pack(tuple(part.symbols(diff=diff) for part in self.parts))
+    return tuple(part.symbols(diff=diff) for part in self.parts)
 
   def relabel(self, prefix: str) -> _Tuple:
     return self.with_parts(tuple(part.relabel(prefix) for part in self.parts))
@@ -325,7 +301,7 @@ class _Tuple(_Spec):
     for part in self.parts:
       out.append(part.unflatten(values[offset : offset + part.size]))
       offset += part.size
-    return self.pack(tuple(out))
+    return tuple(out)
 
 
 def _flat_leaves(names: tuple[str, ...], types: tuple[LeafDecl, ...], layouts: tuple[LeafLayout, ...] | None) -> tuple[_Spec, ...]:
@@ -344,12 +320,12 @@ def inferred_outputs(value: Any, name: str, sparse_layout: Literal["csr"] | None
   """Read output nesting and tensor types from a symbolic trace; sparse leaves take ``sparse_layout``, or ``"csc"``."""
   leaves = _leaves(value)
   if any(not isinstance(leaf, Expr) for leaf in leaves):
-    raise TypeError("function body must return expressions, optionally nested in tuples or records")
+    raise TypeError("function body must return expressions, optionally nested in tuples")
   names = iter((name,) if len(leaves) == 1 else (f"out{i}" for i in range(len(leaves))))
 
   def build(item: Any) -> _Spec:
-    if isinstance(item, (tuple, _Struct)):
-      return _Tuple(tuple(build(part) for part in _items(item)), record=type(item) if isinstance(item, _Struct) else None)
+    if isinstance(item, tuple):
+      return _Tuple(tuple(build(part) for part in item))
     return _Leaf(next(names), item.type, layout=sparse_layout if item.type.pattern is not None else None)
 
   return build(value)

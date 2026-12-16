@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Annotated, Any
 
 import numpy as np
@@ -11,8 +10,6 @@ from scipy import sparse
 
 import scaly as sc
 from scaly.function.spec import NumericalArray
-from scaly.structs import stub
-from tests.function.records import Pose, State
 
 Dense = sc.Expr[np.ndarray]
 Scalar = Annotated[Dense, ()]
@@ -241,7 +238,7 @@ def test_a_sparse_result_needs_a_numerical_array_output() -> None:
     "def f(x: Scalar, y) -> Scalar: return x",
     "def f(x: sc.Expr) -> Scalar: return x",
     "def f(x: Annotated[Dense, 2.5]) -> Scalar: return x",
-    "def f(x: Annotated[sc.Tup[Scalar, Scalar], 'pair']) -> Scalar: return x[0]",
+    "def f(x: Annotated[sc.Tup[Scalar, Scalar], '']) -> Scalar: return x[0]",
     "def f(x: sc.Tup[()]) -> Scalar: return sc.const(1.0)",
     "def f(a: Scalar, b: Scalar, c: Scalar, d: Scalar, e: Scalar, f: Scalar, g: Scalar, h: Scalar, i: Scalar) -> Scalar: return a",
   ],
@@ -298,50 +295,45 @@ def test_bare_functions_need_no_runtime_annotations() -> None:
   assert named(np.array(3.0)) == 9.0
 
 
-@sc.function
-def advance(s: State, dt: sc.Scalar64) -> State:
-  return State(Pose(s.pose.position + dt * s.velocity, s.pose.angle), s.velocity)
-
-
-def test_record_calls_and_transforms():
+def test_sparse_only_binds_storage_on_inputs_and_results():
   @sc.function
-  def twice(s: State, dt: sc.Scalar64) -> sc.Tup[State, sc.Scalar64]:
-    result = advance(advance(s, dt), dt)
-    return sc.tup(result, result.pose.position.sum())
+  def keep(x: sc.SparseTensor) -> sc.SparseTensor:
+    return x.sin()
 
-  s = State(Pose(np.arange(3.0), np.array(0.5)), np.array([2.0, -1.0, 3.0]))
+  for data in (np.eye(3, dtype=np.float32), np.ones((2, 3))):
+    value = sparse.csr_array(data)
+    result = keep(value)
+    np.testing.assert_allclose(result.toarray(), np.sin(data))
+    assert result.dtype == data.dtype
+  with pytest.raises(TypeError, match="requires a sparse tensor"):
+    keep(np.eye(3))  # ty: ignore[no-matching-overload]
+  with pytest.raises(TypeError, match="requires a sparse tensor"):
+    keep.instantiate((sc.TensorType((3, 3)),))
+  with pytest.raises(TypeError, match="requires a sparse tensor"):
+    keep(sc.sym("x", (3, 3)))
+  with pytest.raises(TypeError, match="requires a sparse tensor"):
+    sc.Function.build(lambda x: x, (sc.Matrix22d,), sc.SparseTensor)
+  with pytest.raises(TypeError, match="stored pattern"):
+    sc.Function.build(lambda x: x, (Annotated[sc.SparseTensor, sc.TensorType((2, 2))],))
+
+  matrix = sparse.csr_array(np.diag([2.0, 3.0]))
+  hint = Annotated[sc.SparseTensor, sc.const(matrix).type, sc.CSR]
+  fixed = sc.Function.build(lambda x: x, (hint,), hint)
+  np.testing.assert_array_equal(fixed(matrix).toarray(), matrix.toarray())
+  np.testing.assert_array_equal(fixed(matrix.data).toarray(), matrix.toarray())  # ty: ignore[no-matching-overload]
+
+
+def test_named_tuple_preserves_nesting_in_transforms():
+  type State = Annotated[sc.Tup[Annotated[sc.Vector2d, "position"], Annotated[sc.Vector2d, "velocity"]], "state"]
+
+  @sc.function
+  def advance(state: State, dt: sc.Scalar64) -> State:
+    position, velocity = state
+    return sc.tup(position + dt * velocity, velocity)
+
+  x, v = np.ones(2), np.arange(2.0)
   dt = np.array(0.25)
-  assert advance.instantiate().input_names == ("s_pose_position", "s_pose_angle", "s_velocity", "dt")
-  result, total = twice(s, dt)
-  expected = s.pose.position + 2 * dt * s.velocity
-  np.testing.assert_allclose(result.pose.position, expected)
-  np.testing.assert_allclose(total, expected.sum())
-  np.testing.assert_allclose(result.pose.angle, s.pose.angle)
-  jac = sc.jacobian(advance, of="advance_pose_position", wrt="s_velocity")
-  np.testing.assert_allclose(jac(s, dt), np.eye(3) * dt)
-  batch = np.array([0.0, 0.25, 0.5])
-  mapped = sc.vmap(advance, 3)(s, batch)
-  np.testing.assert_allclose(mapped.pose.position, s.pose.position + batch[:, None] * s.velocity)
-  np.testing.assert_allclose(mapped.velocity, np.broadcast_to(s.velocity, (3, 3)))
-
-
-def test_record_validation():
-  call: Any = advance
-  with pytest.raises(ValueError, match="declared structure"):
-    call(((np.ones(3), np.array(0.0)), np.ones(3)), np.array(1.0))
-  with pytest.raises(ValueError, match="s_pose_position"):
-    call(State(Pose(np.ones(2), np.array(0.0)), np.ones(3)), np.array(1.0))
-  with pytest.raises(TypeError, match="mix"):
-    mixed: Any = sc.Expr.sym("x", 3)
-    call(State(Pose(mixed, np.array(0.0)), np.ones(3)), np.array(1.0))
-
-  with pytest.raises(TypeError, match="Open.x needs a fixed dense"):
-
-    @sc.struct
-    class Open:
-      x: sc.VectorXd
-
-
-def test_record_stub_matches_declarations():
-  source = Path(__file__).with_name("records.py")
-  assert stub(source.read_text()) == source.with_suffix(".pyi").read_text()
+  np.testing.assert_allclose(sc.jacobian(advance, of="state_position", wrt="state_velocity")((x, v), dt), dt * np.eye(2))
+  mapped = sc.vmap(advance, 3)
+  np.testing.assert_allclose(mapped((x, v), np.arange(3.0))[0], x + np.arange(3.0)[:, None] * v)
+  assert mapped.instantiate().input_names == ("state_position", "state_velocity", "dt")

@@ -15,7 +15,7 @@ from ..ir.expr_spec import loop_result_type
 from ..ir.layout import bind_sparse
 from ..ir.types import CanonicalPattern, DType, TensorType
 from .model import Function, _Derived, _bound_dtype, _check_bare_leaf, _traced, as_concrete
-from .spec import _Struct, _items, _Spec, _Tuple, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
+from .spec import _Spec, _Tuple, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
 from .concrete import ConcreteFunction
 
 if TYPE_CHECKING:
@@ -164,7 +164,7 @@ def _map_arguments(
 
   def resolve(spec: _Spec | None, value: Any) -> Any:
     if isinstance(spec, _Tuple):
-      return spec.pack(tuple(resolve(part, item) for part, item in zip(spec.parts, spec.unpack(value, name), strict=True)))
+      return tuple(resolve(part, item) for part, item in zip(spec.parts, spec.unpack(value, name), strict=True))
     if spec is None and isinstance(value, tuple):
       return tuple(resolve(None, item) for item in value)
     decl = None if spec is None else spec.decls[0]
@@ -438,8 +438,6 @@ def _loop_node(callee: ConcreteFunction, cond: ConcreteFunction | None, args: tu
 
 
 def _map_leaves(item: Any, fn: Callable[[Any], Any]) -> Any:
-  if isinstance(item, _Struct):
-    return type(item)(*(_map_leaves(part, fn) for part in _items(item)))
   if isinstance(item, tuple):
     return tuple(_map_leaves(part, fn) for part in item)
   return fn(item)
@@ -458,7 +456,7 @@ def _hole_constants(item: Any, holes: Iterator[DType | None]) -> Any:
   A Python ``bool`` at a declared leaf becomes a constant of the declared dtype, as a direct call
   converts it, rather than a ``bool`` constant.
   """
-  if isinstance(item, (tuple, _Struct)):
+  if isinstance(item, tuple):
     return _map_leaves(item, lambda part: _hole_constants(part, holes))
   if isinstance(item, _Broadcast):
     return _Broadcast(_hole_constants(item.value, holes))
@@ -474,7 +472,7 @@ def _hole_constants(item: Any, holes: Iterator[DType | None]) -> Any:
 
 def _symbolic(item: Any) -> Any:
   """Convert loop slices to expressions and preserve their markers."""
-  if isinstance(item, (tuple, _Struct)):
+  if isinstance(item, tuple):
     return _map_leaves(item, _symbolic)
   if isinstance(item, _Broadcast):
     return _Broadcast(_symbolic(item.value))

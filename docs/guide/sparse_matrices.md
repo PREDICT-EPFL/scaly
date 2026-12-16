@@ -51,8 +51,25 @@ matrices sharing one pattern, with stored values of shape `(5, 7)`.
 
 ## Sparse inputs and outputs
 
-Use `Annotated[sc.AnyTensor, A_type]` to declare a sparse input with a
-fixed shape, dtype, and stored pattern.
+Choose `sc.SparseTensor` when the computation requires a stored pattern or
+guarantees a sparse result. Use `sc.AnyTensor` when either storage kind works.
+
+```python
+@sc.function
+def sparse_sine(A: sc.SparseTensor) -> sc.SparseTensor:
+    return A.sin()
+
+np.testing.assert_allclose(sparse_sine(A_value).toarray(), np.sin(A_value.toarray()))
+```
+
+Each new pattern binds a separate instance. Passing a dense array or returning
+a dense expression violates this signature. For a fixed pattern use
+`Annotated[sc.SparseTensor, A_type]`. The numerical type in ty covers SciPy
+COO, CSR and CSC arrays. A NumPy vector of stored values also works at runtime
+when the pattern is fixed. To type-check calls that pass that vector, use
+`Annotated[sc.AnyTensor, A_type]` for the input.
+
+The following function accepts either representation of the same matrix.
 
 ```python
 from typing import Annotated
@@ -87,7 +104,7 @@ compressed sparse row (CSR) order:
 @sc.function
 def scale(
     A: Annotated[sc.AnyTensor, A_type],
-) -> Annotated[sc.AnyTensor, A_type, "B", sc.CSR]:
+) -> Annotated[sc.SparseTensor, A_type, "B", sc.CSR]:
     return 2.0 * A
 
 B_value = scale(A_value)
@@ -125,7 +142,7 @@ triplets = sc.SparsityPattern((3, 3), rows=(2, 1, 0, 1, 2, 0, 1), cols=(2, 1, 0,
 @sc.function
 def scale_triplets(
     A: Annotated[sc.AnyTensor, A_type, "A", sc.Layout(triplets)],
-) -> Annotated[sc.AnyTensor, A_type, "B", sc.Layout(triplets)]:
+) -> Annotated[sc.SparseTensor, A_type, "B", sc.Layout(triplets)]:
     return 2.0 * A
 
 B_value = scale_triplets(np.arange(1.0, 8.0))

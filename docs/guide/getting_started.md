@@ -97,15 +97,15 @@ the function in a larger graph, as the trajectory example below demonstrates.
 A tensor annotation corresponds to one array. Use `sc.Tup` when a parameter
 or result has several parts. Shape `()` denotes a scalar and shape `(1,)`
 denotes a one-element vector. The [functions guide](functions.md) covers
-nested tuples and other declarations.
+nested tuples and other declarations. A [named tuple](codegen.md#named-tuples-in-c)
+can also become a struct in the C header.
 
 ### Body annotations and call types
 
 The annotations describe the symbolic values in the body and the arrays callers
-pass and receive. Scaly uses ty to check that each call uses either symbolic
-or numerical values and that tuples have the right structure. Scaly checks array shapes
-at runtime. Fixed input shapes and dtypes give one compiled function with fixed
-buffer sizes. The [functions guide](functions.md#leaving-shapes-out) shows how
+pass and receive. Run `ty check` to catch mixed symbolic and numerical calls and
+incorrect tuple nesting. Scaly checks array shapes at runtime. Fixed input
+shapes and dtypes give one compiled function with fixed buffer sizes. The [functions guide](functions.md#leaving-shapes-out) shows how
 to write functions that accept several shapes or dtypes.
 
 ## Derivatives are Functions too

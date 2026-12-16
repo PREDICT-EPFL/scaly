@@ -196,36 +196,3 @@ if TYPE_CHECKING:
   sc.adjoint(neg)(m, sc.sym("seed", (2, 2)))  # ty: ignore[no-matching-overload]
   sc.vmap(scale, 2)(np.ones((2, 3)))  # ty: ignore[no-matching-overload]
   needs_dense(sc.adjoint(neg)(m, m))  # ty: ignore[invalid-argument-type]
-
-
-if TYPE_CHECKING:
-  from tests.function.records import Pose, State
-
-  @sc.function
-  def advance(s: State, dt: sc.Scalar64) -> State:
-    return State(Pose(s.pose.position + dt * s.velocity, s.pose.angle), s.velocity)
-
-  @sc.function
-  def observe(s: State) -> sc.Tup[Pose, sc.Vector3d]:
-    return sc.tup(s.pose, s.velocity)
-
-  def record_calls(a: np.ndarray, e: sc.Expr) -> None:
-    s = State(Pose(e, e), e)
-    n = State(pose=Pose(position=a, angle=a), velocity=a)
-    assert_type(advance(s, e), State)
-    assert_type(advance(n, a), State[np.ndarray])
-    assert_type(advance(n, a).pose.position, np.ndarray)
-    assert_type(observe(n), tuple[Pose[np.ndarray], np.ndarray])
-    assert_type(observe(s), tuple[Pose, sc.Expr])
-    assert_type(sc.vmap(advance, 3)(n, a), State[np.ndarray])
-    assert_type(advance.instantiate()(s, e), State)
-    assert_type(sc.gradient(advance, of="advance_pose_angle", wrt="s_velocity")(n, a), np.ndarray)
-    assert_type(sc.forward(advance, of="advance_pose_position", wrt="s_velocity")(n, a, a), np.ndarray)
-    assert_type(sc.adjoint(advance, of="advance_pose_position", wrt="s_velocity")(n, a, a), np.ndarray)
-    advance(n, e)  # ty: ignore[no-matching-overload]
-    advance(s, a)  # ty: ignore[no-matching-overload]
-    Pose(e, a)  # ty: ignore[invalid-argument-type]
-    State(Pose(a, a), e)  # ty: ignore[invalid-argument-type]
-    advance(Pose(a, a), a)  # ty: ignore[no-matching-overload]
-    advance((a, a, a), a)  # ty: ignore[no-matching-overload]
-    n.pose.angle = a  # ty: ignore[invalid-assignment]

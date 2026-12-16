@@ -1,12 +1,11 @@
-"""Read tensor, tuple and record annotations into function specs."""
+"""Read tensor and tuple annotations into function specs."""
 
 from __future__ import annotations
 
 import inspect
-import sys
 from types import FrameType
 from collections.abc import Callable
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from typing import (
   TYPE_CHECKING,
   Annotated,
@@ -15,7 +14,6 @@ from typing import (
   Protocol,
   TypeAliasType,
   cast,
-  dataclass_transform,
   get_args,
   get_origin,
   get_type_hints,
@@ -27,7 +25,7 @@ import numpy as np
 from ..ir.expr import Expr, Inv
 from ..ir.layout import Layout as BufferLayout
 from ..ir.types import TensorType, as_shape, dtypes
-from .spec import _Struct, NumericalArray, _Spec, _Tuple, _Hole, _Leaf, _pattern_hole
+from .spec import SparseArray, NumericalArray, _Spec, _Tuple, _Hole, _Leaf, _pattern_hole
 
 if TYPE_CHECKING:
   from typing_extensions import TypeForm
@@ -96,6 +94,8 @@ type Matrix44d = Annotated[MatrixXd, (4, 4)]
 """A dense float64 matrix of shape (4, 4)."""
 type DenseTensor = Annotated[Expr[np.ndarray], _Hole(shape_hole=True, dtype_hole=True)]
 """A dense tensor whose shape and dtype come from the call."""
+type SparseTensor = Annotated[Expr[SparseArray], _Hole(shape_hole=True, dtype_hole=True, pattern_hole=True, sparse_only=True)]
+"""A SciPy sparse tensor. Its shape, dtype and stored pattern can be bound by the call."""
 type AnyTensor = Annotated[Expr[NumericalArray], _Hole(shape_hole=True, dtype_hole=True, pattern_hole=True)]
 """A tensor whose shape, dtype and stored pattern are bound together at each specialization."""
 
@@ -191,39 +191,40 @@ class Tup[*Ts](tuple[*Ts]):
   # fmt: off
   @staticmethod
   @overload
-  def of[A](a: TypeForm[A], /) -> TypeForm[Tup[A]]: ...
+  def of[A](a: TypeForm[A], /, *, name: str | None = None) -> TypeForm[Tup[A]]: ...
   @staticmethod
   @overload
-  def of[A, B](a: TypeForm[A], b: TypeForm[B], /) -> TypeForm[Tup[A, B]]: ...
+  def of[A, B](a: TypeForm[A], b: TypeForm[B], /, *, name: str | None = None) -> TypeForm[Tup[A, B]]: ...
   @staticmethod
   @overload
-  def of[A, B, C](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], /) -> TypeForm[Tup[A, B, C]]: ...
+  def of[A, B, C](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C]]: ...
   @staticmethod
   @overload
-  def of[A, B, C, D](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], /) -> TypeForm[Tup[A, B, C, D]]: ...
+  def of[A, B, C, D](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C, D]]: ...
   @staticmethod
   @overload
-  def of[A, B, C, D, E](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], /) -> TypeForm[Tup[A, B, C, D, E]]: ...
+  def of[A, B, C, D, E](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C, D, E]]: ...
   @staticmethod
   @overload
-  def of[A, B, C, D, E, F](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], /) -> TypeForm[Tup[A, B, C, D, E, F]]: ...
+  def of[A, B, C, D, E, F](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C, D, E, F]]: ...
   @staticmethod
   @overload
-  def of[A, B, C, D, E, F, G](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], g: TypeForm[G], /) -> TypeForm[Tup[A, B, C, D, E, F, G]]: ...
+  def of[A, B, C, D, E, F, G](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], g: TypeForm[G], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C, D, E, F, G]]: ...
   @staticmethod
   @overload
-  def of[A, B, C, D, E, F, G, H](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], g: TypeForm[G], h: TypeForm[H], /) -> TypeForm[Tup[A, B, C, D, E, F, G, H]]: ...
+  def of[A, B, C, D, E, F, G, H](a: TypeForm[A], b: TypeForm[B], c: TypeForm[C], d: TypeForm[D], e: TypeForm[E], f: TypeForm[F], g: TypeForm[G], h: TypeForm[H], /, *, name: str | None = None) -> TypeForm[Tup[A, B, C, D, E, F, G, H]]: ...
   @staticmethod
   @overload
-  def of[S, N](*items: TypeForm[Dual[S, N]]) -> TypeForm[Dual[tuple[S, ...], tuple[N, ...]]]: ...
+  def of[S, N](*items: TypeForm[Dual[S, N]], name: str | None = None) -> TypeForm[Dual[tuple[S, ...], tuple[N, ...]]]: ...
   @staticmethod
   @overload
-  def of(*items: TypeForm[Dual[Any, Any]]) -> TypeForm[Dual[tuple[Any, ...], tuple[Any, ...]]]: ...
+  def of(*items: TypeForm[Dual[Any, Any]], name: str | None = None) -> TypeForm[Dual[tuple[Any, ...], tuple[Any, ...]]]: ...
   # fmt: on
   @staticmethod
-  def of(*items: Any) -> Any:
+  def of(*items: Any, name: str | None = None) -> Any:
     """Construct a tuple annotation from a runtime sequence of declarations."""
-    return cast(Any, Tup)[items]
+    declaration = cast(Any, Tup)[items]
+    return declaration if name is None else cast(Any, Annotated)[declaration, name]
 
   if TYPE_CHECKING:
     __sym__ = _TupSym()
@@ -267,7 +268,7 @@ def tup[*Ts](*items: *Ts) -> Tup[*Ts]:
 
 def _unalias(hint: Any, seen: set[TypeAliasType] | None = None) -> Any:
   # get_type_hints preserves aliases declared with the type statement.
-  while isinstance(hint, TypeAliasType) and hint is not NumericalArray:
+  while isinstance(hint, TypeAliasType) and hint is not NumericalArray and hint is not SparseArray:
     if seen is None:
       seen = set()
     if hint in seen:
@@ -275,15 +276,6 @@ def _unalias(hint: Any, seen: set[TypeAliasType] | None = None) -> Any:
     seen.add(hint)
     hint = hint.__value__
   return hint
-
-
-def _is_dense(storage: Any) -> bool:
-  storage = _unalias(storage)
-  if storage is np.ndarray:
-    return True
-  if storage is NumericalArray:
-    return False
-  raise TypeError(f"Expr storage must be np.ndarray or NumericalArray, got {storage!r}")
 
 
 def _leaf(annotation: Any, name: str, what: str, output: bool) -> _Spec:
@@ -298,7 +290,10 @@ def _leaf(annotation: Any, name: str, what: str, output: bool) -> _Spec:
   if get_origin(annotation) is not Expr:
     raise TypeError(f"{what}: annotate {name!r} as Expr[np.ndarray], Expr[NumericalArray] or a Tup of them, got {annotation!r}")
   (storage,) = get_args(annotation)
-  dense = _is_dense(storage)
+  storage = _unalias(storage)
+  if storage not in (np.ndarray, NumericalArray, SparseArray):
+    raise TypeError(f"Expr storage must be np.ndarray, SparseArray or NumericalArray, got {storage!r}")
+  dense = storage is np.ndarray
   shape: Any = None
   template: _Hole | None = None
   layout: Layout | None = None
@@ -327,10 +322,14 @@ def _leaf(annotation: Any, name: str, what: str, output: bool) -> _Spec:
       raise TypeError(f"{what}: {name!r} has unsupported metadata {item!r}; use a shape, a TensorType, a name or a Layout")
   if label is not None:
     name = label
+  if storage is SparseArray and template is None:
+    template = _Hole(shape_hole=True, pattern_hole=True, sparse_only=True)
   order = layout.order if layout else None
   if isinstance(shape, TensorType):
-    if template is not None and not template.dtype_hole:
+    if template is not None and not template.dtype_hole and not template.sparse_only:
       raise TypeError(f"{what}: {name!r} already fixes its dtype, supply only a shape")
+    if template is not None and template.sparse_only and shape.pattern is None:
+      raise TypeError(f"{what}: {name!r} requires a TensorType with a stored pattern")
     decl = shape
     if not dense and template is None and shape.pattern is None:
       decl = _Hole(shape.shape, shape.dtype, shape.diff, pattern_hole=True)
@@ -342,7 +341,7 @@ def _leaf(annotation: Any, name: str, what: str, output: bool) -> _Spec:
     dims = as_shape(shape)
     if template is not None:
       template.check_rank(name, dims)
-    if template is not None and template.dtype_hole:
+    if template is not None and (template.dtype_hole or template.sparse_only):
       decl = replace(template, shape=dims, shape_hole=False)
     elif not dense:
       decl = _Hole(dims, pattern_hole=True)
@@ -355,37 +354,18 @@ def _leaf(annotation: Any, name: str, what: str, output: bool) -> _Spec:
   return _Leaf(name, decl, layout=order)
 
 
-@dataclass_transform(frozen_default=True)
-def struct[T](cls: type[T], /) -> type[T]:
-  """Declare a frozen record of fixed dense tensors or other records."""
-  if cls.__bases__ != (object,) or cls.__type_params__:
-    raise TypeError(f"{cls.__name__}: records do not support inheritance or type parameters")
-  record = dataclass(frozen=True)(
-    type(cls.__name__, (cls, _Struct), {"__module__": cls.__module__, "__qualname__": cls.__qualname__, "__annotations__": cls.__annotations__})
-  )
-  hints = get_type_hints(cls, localns=dict(sys._getframe(1).f_locals), include_extras=True)
-  parts = []
-  for field in fields(record):
-    name = field.name
-    hint = _unalias(hints[name])
-    if isinstance(hint, type) and issubclass(hint, _Struct):
-      part = hint._scaly_spec.relabel(name + "_")
-    else:
-      part = _leaf(hint, name, cls.__name__, False)
-      if part.has_holes or part.names != (name,) or part.types[0].pattern is not None:
-        raise TypeError(f"{cls.__name__}.{name} needs a fixed dense tensor without a name override")
-    parts.append(part)
-  if not parts:
-    raise TypeError(f"{cls.__name__}: a record needs at least one field")
-  record._scaly_spec = _Tuple(tuple(parts), record=record)
-  return cast(type[T], record)
-
-
 def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, offset: int = 0) -> _Spec:
   annotation = _unalias(annotation)
   origin = get_origin(annotation)
-  if isinstance(annotation, type) and issubclass(annotation, _Struct):
-    return annotation._scaly_spec.relabel(name + "_")
+  label = None
+  if origin is Annotated:
+    inner, *metadata = get_args(annotation)
+    inner = _unalias(inner)
+    if get_origin(inner) is Tup:
+      if len(metadata) != 1 or not isinstance(metadata[0], str) or not metadata[0]:
+        raise TypeError(f"{what}: a Tup accepts one nonempty name")
+      label = metadata[0]
+      annotation, origin = inner, Tup
   if origin is Tup or annotation is Tup:
     items = get_args(annotation)
     if not items:
@@ -394,11 +374,13 @@ def _read_spec(annotation: Any, name: str, what: str, *, output: bool = False, o
       raise TypeError(f"Tup takes 1 to 8 items, got {len(items)}; nest for more")
     parts = []
     for i, item in enumerate(items):
-      child = (name if len(items) == 1 else f"out{offset}") if output else f"{name}_{i}"
+      child = f"item{i}" if label else (name if len(items) == 1 else f"out{offset}") if output else f"{name}_{i}"
       part = _read_spec(item, child, what, output=output, offset=offset)
       parts.append(part)
       offset += part.size
-    return _Tuple(tuple(parts))
+    if label:
+      parts = [part.relabel(label + "_") for part in parts]
+    return _Tuple(tuple(parts), label=label)
   return _leaf(annotation, name, what, output)
 
 

@@ -43,6 +43,10 @@ Use `Annotated[sc.VectorXd, 12]` or `Annotated[sc.MatrixXf, (2, 3)]` for other
 fixed sizes. `sc.DenseTensor` takes its shape and dtype from the call.
 `sc.AnyTensor` also accepts sparse arrays and binds their stored pattern.
 
+`sc.SparseTensor` requires a stored pattern and gives a sparse numerical result.
+See [sparse inputs and outputs](../guide/sparse_matrices.md#sparse-inputs-and-outputs)
+for fixed patterns and stored values.
+
 ### Call types
 
 `sc.NumericalArray` is the numerical type of an array whose storage can be dense or
@@ -59,6 +63,10 @@ and a tuple of annotations, one per positional parameter. Omitting `outputs` let
 Scaly infer the result during tracing. Use `sc.Tup.of(*fields)` to assemble one
 tuple annotation from a sequence. [External kernels](core.md#scaly.function.extern.extern)
 use the same input and output declarations.
+
+`sc.Tup.of(*fields, name="state")` builds the runtime equivalent of
+`Annotated[sc.Tup[...], "state"]`. Named tuples add a
+[grouped C entry](../guide/codegen.md#named-tuples-in-c).
 
 ## Buffer layouts
 

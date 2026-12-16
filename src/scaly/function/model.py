@@ -16,7 +16,7 @@ from ..ir.layout import bind_sparse
 from ..ir.types import CanonicalPattern, DType, TensorType, as_shape, dtypes
 from .concrete import ConcreteFunction, DerivSpec
 from .annotated import _read_spec
-from .spec import _Struct, _items, _Spec, _Tuple, _Hole, _Leaf, _dtype_hole, _is_hole, _pattern_hole, _shape_hole, _leaves, flat_spec
+from .spec import _Spec, _Tuple, _Hole, _Leaf, _dtype_hole, _is_hole, _pattern_hole, _shape_hole, _leaves, flat_spec
 
 if TYPE_CHECKING:
   from typing_extensions import TypeForm
@@ -87,8 +87,6 @@ if TYPE_CHECKING:
 
 
 def _structure(value: Any) -> Any:
-  if isinstance(value, _Struct):
-    return type(value), _structure(_items(value))
   return tuple(_structure(part) for part in value) if isinstance(value, tuple) else "leaf"
 
 
@@ -295,7 +293,7 @@ class Function[Parameters, Result]:
 
     def bind(spec: _Spec | None, value: Any) -> Any:
       if isinstance(spec, _Tuple):
-        return spec.pack(tuple(bind(part, item) for part, item in zip(spec.parts, spec.unpack(value, what), strict=True)))
+        return tuple(bind(part, item) for part, item in zip(spec.parts, spec.unpack(value, what), strict=True))
       if spec is None and isinstance(value, tuple):
         return tuple(bind(None, item) for item in value)
       if spec is None:
@@ -539,8 +537,6 @@ class _Derived(Function[Any, Any]):
     expected = instance.input_spec.unflatten(instance.input_spec.types)
 
     def compatible(left: Any, right: Any) -> bool:
-      if isinstance(left, _Struct):
-        return type(left) is type(right) and compatible(_items(left), _items(right))
       if isinstance(left, tuple):
         return isinstance(right, tuple) and len(left) == len(right) and all(compatible(a, b) for a, b in zip(left, right, strict=True))
       return isinstance(right, TensorType) and left.shape == right.shape and left.dtype == right.dtype and left.pattern is right.pattern

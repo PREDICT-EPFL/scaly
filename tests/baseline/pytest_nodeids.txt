@@ -3122,6 +3122,9 @@ tests/codegen/test_typed_entry.py::test_float32_derivatives_match_float64_with_f
 tests/codegen/test_typed_entry.py::test_float32_derivatives_match_float64_with_float32_leaves[TANH]
 tests/codegen/test_typed_entry.py::test_float32_derivatives_match_float64_with_float32_leaves[TAN]
 tests/codegen/test_typed_entry.py::test_float32_workspace_counts_floats_at_64_byte_offsets
+tests/codegen/test_typed_entry.py::test_grouped_entry_allocates_distinct_fields
+tests/codegen/test_typed_entry.py::test_grouped_entry_nests_named_tuples_and_shares_input_and_output_types
+tests/codegen/test_typed_entry.py::test_grouped_sparse_buffers_keep_independent_value_orders
 tests/codegen/test_typed_entry.py::test_jit_casts_inputs_within_their_kind_and_refuses_across_kinds
 tests/codegen/test_typed_entry.py::test_leaf_names_never_shadow_c_names[bool-uint8_t]
 tests/codegen/test_typed_entry.py::test_leaf_names_never_shadow_c_names[int32-int32_t]
@@ -3209,7 +3212,7 @@ tests/function/test_annotated.py::test_imported_body_uses_its_own_aliases
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(*x: Scalar) -> Scalar: return x[0]]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(a: Scalar, b: Scalar, c: Scalar, d: Scalar, e: Scalar, f: Scalar, g: Scalar, h: Scalar, i: Scalar) -> Scalar: return a]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Annotated[Dense, 2.5]) -> Scalar: return x]
-tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Annotated[sc.Tup[Scalar, Scalar], 'pair']) -> Scalar: return x[0]]
+tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Annotated[sc.Tup[Scalar, Scalar], '']) -> Scalar: return x[0]]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Scalar, *, y: Scalar) -> Scalar: return x]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Scalar, y) -> Scalar: return x]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Scalar, y: Scalar = None) -> Scalar: return x]
@@ -3217,12 +3220,11 @@ tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: sc.Expr) -> Scalar: return x]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: sc.Tup[()]) -> Scalar: return sc.const(1.0)]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: tuple[Scalar, Scalar]) -> Scalar: return x[0]]
+tests/function/test_annotated.py::test_named_tuple_preserves_nesting_in_transforms
 tests/function/test_annotated.py::test_numerical_array_leaves_keep_the_argument_storage
 tests/function/test_annotated.py::test_parameter_keeps_runtime_values_and_explicit_derivatives
-tests/function/test_annotated.py::test_record_calls_and_transforms
-tests/function/test_annotated.py::test_record_stub_matches_declarations
-tests/function/test_annotated.py::test_record_validation
 tests/function/test_annotated.py::test_shapeless_leaves_take_any_dense_shape
+tests/function/test_annotated.py::test_sparse_only_binds_storage_on_inputs_and_results
 tests/function/test_annotated.py::test_unannotated_bodies_stay_bare
 tests/function/test_api.py::test_adjoint_convenience_api_matches_factory
 tests/function/test_api.py::test_derivative_names_dispatch_for_expression_and_function_inputs
@@ -6326,7 +6328,6 @@ tests/test_import_layering.py::test_module_imports_standalone[scaly.solvers.solv
 tests/test_import_layering.py::test_module_imports_standalone[scaly.solvers.stages]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.solvers.stats]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.solvers]
-tests/test_import_layering.py::test_module_imports_standalone[scaly.structs]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.utils.env]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.utils.names]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.utils.torch_state_dict]

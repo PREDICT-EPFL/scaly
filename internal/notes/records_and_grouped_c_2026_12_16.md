@@ -1,35 +1,75 @@
 # Records in Python and grouped arguments in C
 
-Design experiment, 2026-12-16. Treat the two interfaces independently. A Python
-tuple already carries the order, nesting and tensor declarations needed to group
-buffers in C. Python records add named access, constructors and nominal type checks.
+Decision, 2026-12-16. Keep a single Python representation for structured
+arguments and results. A function takes and returns tuples. A named tuple
+declaration also asks the C exporter to emit a struct. The Python record
+prototypes below are experiments and are absent from the public API.
 
-## Grouped C entry
+## What ships
 
-For the grouped part of [#534](https://github.com/PREDICT-EPFL/scaly/issues/534),
-offer a header-only wrapper on request. Keep the existing flat entry and pointer-array
-entry. A group owns one member of the existing buffer type per leaf. The wrapper
-passes the addresses of those members to the flat entry, preserving their individual
-types and alignment.
+```python
+type Position = Annotated[sc.Vector2d, "position"]
+type Velocity = Annotated[sc.Vector2d, "velocity"]
+type State = Annotated[sc.Tup[Position, Velocity], "state"]
+```
 
-The sparse PIQP example in `examples/piqp_scaly/build.py` already declares the input
-state and three outputs (status, solution and statistics). I compiled a C11 wrapper
-for the test problem from `tests/integration/test_piqp_sparse.py` with seed 42.
-It took five pointers including workspace. The flat entry took 58. Both produced
-identical bytes for all 38 output buffers, including the 27 statistics.
+An explicit name identifies a group even after Python type aliases are expanded.
+The same declaration can be built with `sc.Tup.of(Position, Velocity, name="state")`.
+Each name prefixes its leaf names for differentiation and the flat interface.
+Two occurrences on one side need distinct names. Name the occurrences of
+an unnamed alias separately, for example `Annotated[Pair, "left"]` and
+`Annotated[Pair, "right"]`.
 
-Give the exporter explicit group boundaries and names. Inside a named group,
-strip its prefix from the leaf names and use the header's identifier allocator.
-Keep unrelated underscores intact. Collapse anonymous subgroups within that group.
-`_nest` in the example splits long lists in eights for typing, and those
-splits should not become fields. Preserve explicitly named nested groups.
-A tuple alias alone does not supply this information. The annotation reader
-expands aliases, and names on individual leaves must be unique on each side of
-the function. Reusing a named tuple for two inputs needs a prefix per occurrence.
+The [C guide](../../docs/guide/codegen.md#named-tuples-in-c) shows the public
+entry. The grouped part of [#534](https://github.com/PREDICT-EPFL/scaly/issues/534)
+uses the existing pointer-array entry. The wrapper returns its status and passes
+addresses of aligned member buffers. Only the exported header gains declarations.
+Automatic differentiation and vectorization can generate many helpers without
+adding a family of structs for each one. The wrapper preserves explicitly named
+nesting and flattens anonymous tuples, including chunks introduced to meet the
+eight-item typing limit. One header can reuse a type for matching input and
+output groups. No cross-function C type identity or optional update semantics
+are implied.
 
-The experiment used the current void typed entry. It did not implement a status
-return, optional arguments, cross-function reuse of struct types or production
-name allocation. The optional update semantics in the same issue are independent.
+The initial hand-built PIQP experiment used the test problem from
+`tests/integration/test_piqp_sparse.py` with seed 42. Its grouped wrapper
+took five pointers including workspace. The flat entry took 58. Both produced
+identical bytes for all 38 output buffers, including the 27 statistics. This
+was a feasibility check. The exporter tests compile independent C callers for
+nested state updates and sparse arrays with different value orders.
+
+## Why general Python records are still open
+
+A useful record needs one declaration, checked constructors and field names,
+and predictable field types through nested calls and transforms. Inside the
+body, `state.position` must be an expression. A numerical caller needs an array
+at the same path. The checker must also reject mixed calls. Python can rebuild
+either representation from dataclass fields at runtime. The hard part is
+projecting the user's class into both types before any Python executes.
+
+- A frozen dataclass decorator plus `dataclass_transform` gave checked fields
+  and a constructor. ty kept the declared class type and ignored the decorator's
+  extra members. A runtime-generated subclass could not supply the missing
+  symbolic and numerical types to the checker.
+- A generic class with per-field descriptors worked if the author supplied
+  the storage parameter, threaded it through nested records and spelled the
+  numerical version of the class in its own base declaration. That required
+  users to understand two layers of typing to write one field.
+- Generated stubs made a separate declarations module work. The generator
+  had to run after edits, and a stub shadows the entire module. A user could
+  no longer put an ordinary function next to its record without also generating
+  the function's signature. We removed the stub generator and runtime decorator.
+- A plain base class plus a numerical marker let ty infer arrays through nested
+  field access. A numerical instance was also a subtype of the symbolic record,
+  so mixed calls slipped through in one direction. A descriptor on `Expr`
+  also loosened constructors of unrelated dataclasses and broke assignments
+  to some union-typed attributes. The experiment below isolated the descriptors
+  and made the two modes disjoint, at the cost of new public type annotations.
+
+Revisit records when a checker can express both projections with ordinary
+field annotations in the same file, while preserving mixed-call rejection and
+the typing of unrelated classes. Tuples already meet those requirements.
+They provide positional access in Python and named fields in generated C.
 
 ## Same-file Python records
 

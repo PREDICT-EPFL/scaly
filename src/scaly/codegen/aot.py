@@ -20,6 +20,7 @@ from scaly.codegen.abi import (
   buffer_structs,
   c_api_signature,
   c_ident,
+  grouped_wrapper,
   header_macros_of,
   pointer_signature,
   sparse_layout_tables,
@@ -318,6 +319,8 @@ def _render_header(
     "#endif",
   ]
   lines += _typed_wrappers(fun, symbol, casadi=casadi)
+  if not casadi:
+    lines += grouped_wrapper(fun)
   lines += _sparse_leaf_tables(fun, symbol)
   return "\n".join(lines) + "\n"
 

@@ -650,3 +650,89 @@ def _values(dtype: str, n: int = 5) -> np.ndarray:
   if dtype in ("int32", "int64"):
     return np.array([-9, -2, 0, 5, 2**30 if dtype == "int64" else 11][:n], dtype=dtype)
   return np.linspace(-1.25, 1.5, n, dtype=dtype)
+
+
+def test_grouped_entry_nests_named_tuples_and_shares_input_and_output_types(tmp_path):
+  from scaly.codegen import write_module
+
+  type Motion = Annotated[sc.Tup[Annotated[sc.Vector2d, "p"], Annotated[sc.Vector2d, "v"]], "motion"]
+  type State = Annotated[sc.Tup[Motion, sc.Tup[Annotated[sc.Scalar64, "time_s"]]], "state"]
+
+  @sc.function
+  def step(state: State, dt: sc.Scalar64) -> State:
+    (p, v), (time,) = state
+    return sc.tup(sc.tup(p + dt * v, v), sc.tup(time + dt))
+
+  module = write_module(step, tmp_path)
+  assert module.header == render_c_api_header(step)
+  assert "_grouped(" not in module.body
+  assert "step_grouped(" not in render_c_api_header(step, lang="cpp")
+  assert "step_grouped(" not in render_c_api_header(step, casadi=True)
+  assert "step_vmap2_grouped(" in render_c_api_header(sc.vmap(step, 2))
+  driver = tmp_path / "driver.c"
+  driver.write_text("""
+#include "step.h"
+#include <stdio.h>
+int main(void) {
+  step_state_t state = {.motion.p.data = {1., 3.}, .motion.v.data = {4., -2.}, .time_s.data = {2.}};
+  step_dt_t dt = {.data = {0.5}};
+  step_state_t next;
+  step_workspace_t workspace;
+  int status = step_grouped(&state, &dt, &next, &workspace);
+  if (status) return status;
+  printf("%g %g %g %g %g", next.motion.p.data[0], next.motion.p.data[1],
+         next.motion.v.data[0], next.motion.v.data[1], next.time_s.data[0]);
+  return 0;
+}
+""")
+  exe = tmp_path / "step.exe"
+  subprocess.run([*c_compiler(), "-std=c11", "-O2", str(driver), str(tmp_path / module.source_name), "-lm", "-o", str(exe)], check=True)
+  actual = np.fromstring(subprocess.check_output([str(exe)], text=True), sep=" ")
+  p, v = np.array([1.0, 3.0]), np.array([4.0, -2.0])
+  np.testing.assert_allclose(actual, np.r_[p + 0.5 * v, v, 2.5])
+
+
+def test_grouped_entry_allocates_distinct_fields(tmp_path):
+  from scaly.codegen import write_module
+
+  fields = [Annotated[sc.Scalar64, name] for name in ("a-b", "a_b", "double", "NULL")]
+  group = sc.Tup.of(*fields, name="workspace")
+  fn = sc.Function.build(lambda copy_values_workspace_t_2, xs: xs, inputs=(sc.Scalar64, group), outputs=group, name="copy_values")
+  module = write_module(fn, tmp_path)
+  assert "copy_values_grouped(" in module.header
+  subprocess.run([*c_compiler(), "-std=c11", "-fsyntax-only", str(tmp_path / module.source_name)], check=True)
+
+  @sc.function
+  def ordinary(xs: sc.Tup[sc.Vector2d, sc.Vector2d]) -> sc.Vector2d:
+    return xs[0] + xs[1]
+
+  assert "ordinary_grouped" not in render_c_api_header(ordinary)
+
+
+def test_grouped_sparse_buffers_keep_independent_value_orders(tmp_path):
+  from scaly.codegen import write_module
+
+  pattern, _ = sc.SparsityPattern((2, 2), (0, 1), (1, 0)).canonicalize()
+  matrix = sc.TensorType((2, 2), pattern=pattern)
+  type Rows = Annotated[sc.Tup[Annotated[sc.SparseTensor, matrix, "A", sc.CSR]], "block"]
+  type Columns = Annotated[sc.Tup[Annotated[sc.SparseTensor, matrix, "A", sc.CSC]], "block"]
+
+  @sc.function
+  def reorder(x: Rows) -> Columns:
+    return sc.tup(x[0])
+
+  module = write_module(reorder, tmp_path)
+  driver = tmp_path / "reorder_main.c"
+  driver.write_text("""
+#include "reorder.h"
+int main(void) {
+  reorder_block_t input = {.A.data = {7., 11.}};
+  reorder_block_t_2 output;
+  reorder_workspace_t workspace;
+  int status = reorder_grouped(&input, &output, &workspace);
+  return status || output.A.data[0] != 11. || output.A.data[1] != 7.;
+}
+""")
+  exe = tmp_path / "reorder.exe"
+  subprocess.run([*c_compiler(), "-std=c11", str(driver), str(tmp_path / module.source_name), "-lm", "-o", str(exe)], check=True)
+  subprocess.run([str(exe)], check=True)

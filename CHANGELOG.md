@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+`sc.SparseTensor` declares sparse inputs and results. Named `sc.Tup`
+annotations add a grouped entry to the exported C header while keeping
+the flat entries available.
+
 **Breaking change.** `@sc.function` and `@sc.problem` read their declarations from
 the Python signature. Replace `@sc.function(sc.arg("x", 3), outputs=sc.arg("y", ()))`
 with `@sc.function` and annotate the body as

@@ -260,3 +260,16 @@ if TYPE_CHECKING:
   assert_type(
     sc.adjoint(packed_pair, of="out0"), sc.Function[Append[tuple[sc.Expr], tuple[np.ndarray], sc.Expr[NumericalArray]], sc.Expr[np.ndarray]]
   )
+
+if TYPE_CHECKING:
+  from scaly.ir.layout import SparseArray
+
+  @sc.function
+  def sparse_sin(x: sc.SparseTensor) -> sc.SparseTensor:
+    return x.sin()
+
+  assert_type(sparse_sin(csr_source), SparseArray)
+  assert_type(sparse_sin(symbol), sc.Expr)
+  assert_type(sc.vmap(sparse_sin, 2)(sc.broadcast(csr_source)), SparseArray)
+  sparse_sin(data)  # ty: ignore[no-matching-overload]
+  needs_dense(sparse_sin(source))  # ty: ignore[invalid-argument-type]

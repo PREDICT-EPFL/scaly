@@ -62,10 +62,51 @@ input name must be unique, as must each output name. Use
 | `sc.VectorXd`, `sc.MatrixXd` | float64 vector or matrix of any size |
 | `sc.Expr[np.ndarray]` | dense float64 array of any rank |
 | `sc.DenseTensor` | dense array of any rank and dtype |
+| `sc.SparseTensor` | SciPy sparse array with a stored pattern |
+| `sc.AnyTensor` | dense or sparse array, with storage determined by the call |
 
 `Annotated[sc.Vector3d, sc.Parameter]` sets `diff=False` on the input type.
 You can still differentiate with respect to that input. Use `sc.stop_gradient`
 to block derivatives.
+
+### Reading a signature
+
+A declaration describes both a symbolic and a numerical call. Inside a function
+each tensor is an `sc.Expr`. In a numerical call, a dense tensor becomes a NumPy
+array and a sparse tensor becomes a SciPy sparse array. The tuple nesting stays
+the same in both calls.
+
+```python
+type State = sc.Tup[sc.Vector2d, sc.Vector2d]
+
+@sc.function
+def advance(state: State, dt: sc.Scalar64) -> State:
+    position, velocity = state
+    return sc.tup(position + dt * velocity, velocity)
+
+p, v = np.array([1., 2.]), np.array([2., -1.])
+next_p, next_v = advance((p, v), np.array(0.5))
+np.testing.assert_allclose(next_p, [2., 1.5])
+
+@sc.function
+def distance_squared(state: State, dt: sc.Scalar64) -> sc.Scalar64:
+    next_p, _ = advance(state, dt)
+    return sc.sumsqr(next_p)
+
+np.testing.assert_allclose(distance_squared((p, v), np.array(0.5)), 6.25)
+```
+
+An editor using ty shows `Function[Tup[State, Scalar64], State]` for
+`advance`. The first type lists the two positional parameters. The second
+describes the result. ty checks arity, tuple nesting and whether all arguments
+are symbolic or all are numerical. Scaly checks dimensions, dtypes and stored
+patterns when it binds a call. Use `sc.const` for a numerical constant inside
+a symbolic call.
+
+A string on a tuple, as in `Annotated[State, "initial"]`, prefixes its tensor
+names and requests a [grouped C entry](codegen.md#named-tuples-in-c).
+Name individual tensors as well to choose readable C field names. A Python
+alias alone has no effect on the exported interface.
 
 ## Leaving shapes out
 

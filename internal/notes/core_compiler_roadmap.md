@@ -1085,6 +1085,10 @@ type. `Tup` groups leaves and `tup` constructs a tuple result. For runtime decla
 `Function.build` and `extern` take the same annotations, including `Tup.of(*fields)`. Inferred results keep the
 function name for one leaf and use `out0`, `out1` and so on for several.
 
+An explicit name on a `Tup` requests a grouped C entry for the exported function.
+See [records and grouped arguments](records_and_grouped_c_2026_12_16.md) for the
+Python record experiments and the decision to keep tuple values in Python.
+
 **[#8]. Parameter lists and zero-input functions.** `Function[Parameters, Result]` carries two
 declarations. Each projects to symbolic and numerical types through `Dual`. A parameter list
 has up to eight annotated parameters. Seeded modes append one parameter. A call with no arguments
@@ -1108,7 +1112,8 @@ multiplier pattern. `of` and `wrt` default when unique. Binding checks inferred 
 **[#44]. Pattern holes and the numerical fast path.** A numerical call with a SciPy argument
 canonicalizes it and digests its pattern to find the instance, which is O(nnz) per call; a concrete
 sparse leaf also accepts its values vector directly, which is the fast path. With [#42].
-Use `AnyTensor` with an optional shape to bind the pattern and dtype at the call. The default
+Use `SparseTensor` to require a stored pattern or `AnyTensor` to also accept dense storage.
+Both take an optional shape and bind the pattern and dtype at the call. The default
 sparse layout is CSC. `instantiate` binds the declaration with a concrete `TensorType`.
 
 **[#511]. Dtype holes.** `DenseTensor` and `AnyTensor` take their dtype from the call.

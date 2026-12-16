@@ -148,6 +148,64 @@ Scalable Vector Extension) and for x86-64 CPUs with AVX-512. Add
 `-fno-tree-loop-if-convert` when compiling exported files for such a CPU with
 them, as Scaly does for its own builds.
 
+### Named tuples in C
+
+Give a tuple a name with `Annotated` to pass its buffers as one C struct.
+This example uses the same state type for the input and the result.
+
+```python
+from pathlib import Path
+from typing import Annotated
+
+import scaly as sc
+from scaly.codegen import write_module
+
+type Position = Annotated[sc.Vector2d, "position"]
+type Velocity = Annotated[sc.Vector2d, "velocity"]
+type State = Annotated[sc.Tup[Position, Velocity], "state"]
+
+@sc.function
+def advance(state: State, dt: sc.Scalar64) -> State:
+    p, v = state
+    return sc.tup(p + dt * v, v)
+
+module = write_module(advance, Path("generated"))
+```
+
+The header adds `advance_state_t` and `advance_grouped`. The ordinary
+`advance`, `advance_call` and `advance_abi` entries remain available.
+
+```c
+#include "advance.h"
+
+int main(void) {
+    advance_state_t state = {
+        .position.data = {1.0, 2.0},
+        .velocity.data = {2.0, -1.0},
+    };
+    advance_dt_t dt = {.data = {0.5}};
+    advance_state_t next;
+    advance_workspace_t workspace;
+    int status = advance_grouped(&state, &dt, &next, &workspace);
+    if (status) return status;
+    return next.position.data[0] != 2.0 || next.position.data[1] != 1.5;
+}
+```
+
+The inline wrapper passes pointers to the existing buffers and returns the
+status from `advance_abi`. Each buffer keeps its alignment and storage order.
+A named tuple inside another named tuple becomes a nested struct. Unnamed
+tuples contribute their members in order. Without any named tuple, Scaly
+omits the wrapper. Only the exported C header gets this interface. Internal
+helpers and the C++ and CasADi headers keep their usual signatures.
+
+The group name prefixes the flat tensor names. For example, differentiate the next position
+with respect to the initial velocity using `sc.jacobian(advance, of="state_position", wrt="state_velocity")`.
+Use different group names for two occurrences on the same side of a signature.
+Inspect the header for the final C identifiers when names collide or contain
+punctuation. Groups with matching names, fields, types and layouts share a
+struct within a header. Different layouts require separate structs.
+
 ### The pointer entry
 
 The typed entry expects pointers to the structs in the header. To pass
