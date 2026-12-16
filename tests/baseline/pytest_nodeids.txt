@@ -3217,7 +3217,6 @@ tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Scalar, *, y: Scalar) -> Scalar: return x]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Scalar, y) -> Scalar: return x]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: Scalar, y: Scalar = None) -> Scalar: return x]
-tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: np.ndarray) -> Scalar: return sc.const(x)]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: sc.Expr) -> Scalar: return x]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: sc.Tup[()]) -> Scalar: return sc.const(1.0)]
 tests/function/test_annotated.py::test_invalid_declarations_are_rejected[def f(x: tuple[Scalar, Scalar]) -> Scalar: return x[0]]
@@ -3525,8 +3524,8 @@ tests/function/test_pattern_holes.py::test_two_bound_patterns_generate_distinct_
 tests/function/test_pattern_holes.py::test_unbound_pattern_errors_and_dense_binding
 tests/function/test_pattern_holes.py::test_unequal_batch_pattern_sizes_report_the_shared_pattern_error[counts0]
 tests/function/test_pattern_holes.py::test_unequal_batch_pattern_sizes_report_the_shared_pattern_error[counts1]
-tests/function/test_signature.py::test_call_dispatch_predicates_ignore_structure
 tests/function/test_signature.py::test_call_dispatches_on_leaf_kind
+tests/function/test_signature.py::test_call_reports_incorrect_nesting_for_both_kinds_of_input
 tests/function/test_signature.py::test_derivatives_preserve_source_nesting
 tests/function/test_signature.py::test_function_call_validation_uses_signature
 tests/function/test_signature.py::test_function_declarations_own_names_shapes_and_structure
@@ -5945,7 +5944,6 @@ tests/solvers/test_problem.py::test_nlp_solver_symbolic_call_preserves_variable_
 tests/solvers/test_problem.py::test_piqp_numerical_call_preserves_multiple_variable_blocks
 tests/solvers/test_problem.py::test_problem_infers_closed_over_parameters_and_retypes_them_nondifferentiable
 tests/solvers/test_problem.py::test_problem_print_must_reach_the_spec
-tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[-one decision]
 tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x-one decision]
 tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Tup[sc.Vector2d, Annotated[sc.Scalar64, sc.Parameter]]-decision variable 'x_1' must be differentiable]
 tests/solvers/test_problem.py::test_problem_requires_concrete_positional_declarations[x: sc.Vector2d, *, p: sc.Vector2d-positional]

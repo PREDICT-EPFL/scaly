@@ -85,9 +85,9 @@ def test_dense_column_major_maps_do_not_reorder_scalar_or_vector_batches():
 
 
 def test_dense_layout_row_major_default_and_invalid_orders():
-  assert _Leaf("x", (2, 3)).layouts == _Leaf("x", (2, 3), layout="row-major").layouts == (None,)
+  assert _Leaf("x", sc.TensorType((2, 3))).layouts == _Leaf("x", sc.TensorType((2, 3)), layout="row-major").layouts == (None,)
   with pytest.raises(ValueError, match="dense layout"):
-    _Leaf("x", (2, 3), layout="csc")
+    _Leaf("x", sc.TensorType((2, 3)), layout="csc")
   pattern, _ = sc.SparsityPattern((2, 3), (0,), (1,)).canonicalize()
   with pytest.raises(ValueError, match="sparse layout"):
     _Leaf("x", sc.TensorType((2, 3), pattern=pattern), layout="column-major")

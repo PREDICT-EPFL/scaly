@@ -57,16 +57,16 @@ def test_declaration_rejects_wrong_body_arity() -> None:
 
 def test_build_validates_signature_and_records_descriptor_and_role() -> None:
   x = sc.sym("x", 2)
-  input_spec, output_spec = _Tuple((_Leaf("x", 2),)), _Leaf("y", 2)
+  input_spec, output_spec = _Tuple((_Leaf("x", sc.TensorType((2,))),)), _Leaf("y", sc.TensorType((2,)))
   descriptor = SolverDescriptor("built", "sqp", 2, 0, 0, (), (), (), 1)
   fn = ConcreteFunction.build("built", input_spec, [x], output_spec, [x.cos()], descriptor=descriptor, role="forward")
   assert (fn.descriptor, fn.role, fn.input_names, fn.output_names) == (descriptor, "forward", ("x",), ("y",))
   assert fn._replace(name="renamed").descriptor is descriptor
   np.testing.assert_allclose(fn._replace(descriptor=None)(np.array([0.1, 0.2])), np.cos([0.1, 0.2]))
   with pytest.raises(ValueError, match="output spec"):
-    ConcreteFunction.build("bad", input_spec, [x], _Leaf("y", 3), [x])
+    ConcreteFunction.build("bad", input_spec, [x], _Leaf("y", sc.TensorType((3,))), [x])
   with pytest.raises(ValueError, match="non-input"):
-    ConcreteFunction.build("bad", _Leaf("c", ()), [sc.const(2.0)], _Leaf("y", ()), [sc.const(2.0)])
+    ConcreteFunction.build("bad", _Leaf("c", sc.TensorType(())), [sc.const(2.0)], _Leaf("y", sc.TensorType(())), [sc.const(2.0)])
   with pytest.raises(TypeError, match="build"):
     ConcreteFunction("bad", input_spec, [x], output_spec, [x], (None,), (None,), fn.device)  # ty: ignore[invalid-argument-type]
   with pytest.raises(AttributeError):

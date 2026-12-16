@@ -10,9 +10,8 @@ from scipy import sparse
 
 from ..ir.expr import Expr, ExprOp
 from ..ir.layout import DenseLayout, Layout, LeafLayout, SparseArray, SparseLayout, sparse_layout
-from ..ir.types import TensorType, as_shape
+from ..ir.types import TensorType
 
-type ShapeDecl = int | tuple[int, ...] | TensorType | None
 type LeafDecl = TensorType | None
 type Array = np.ndarray
 type NumericalArray = Array | SparseArray
@@ -166,7 +165,7 @@ class _Leaf(_Spec):
   def __init__(
     self,
     name: str,
-    shape: ShapeDecl = None,
+    decl: LeafDecl = None,
     /,
     *,
     layout: Layout = None,
@@ -174,12 +173,6 @@ class _Leaf(_Spec):
     if not isinstance(name, str) or not name:
       raise ValueError("expected a non-empty tensor name")
     self.names = (name,)
-    if shape is None:
-      decl = None
-    elif isinstance(shape, TensorType):
-      decl = shape
-    else:
-      decl = TensorType(as_shape(shape))
     declared_shape = None if decl is None or _shape_hole(decl) else decl.shape
     self.decls = (decl,)
     self._layout_decls = (layout,)

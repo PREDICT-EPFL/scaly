@@ -75,11 +75,11 @@ def test_parameter_names_are_unique_and_symbols_follow_structure() -> None:
       (
         _Tuple(
           (
-            _Leaf("x", 3),
-            _Leaf("y", 3),
+            _Leaf("x", sc.TensorType((3,))),
+            _Leaf("y", sc.TensorType((3,))),
           )
         ),
-        _Leaf("x", 1),
+        _Leaf("x", sc.TensorType((1,))),
       )
     )
 
@@ -87,11 +87,11 @@ def test_parameter_names_are_unique_and_symbols_follow_structure() -> None:
     (
       _Tuple(
         (
-          _Leaf("a", 1),
-          _Leaf("b", 2),
+          _Leaf("a", sc.TensorType((1,))),
+          _Leaf("b", sc.TensorType((2,))),
         )
       ),
-      _Leaf("c", ()),
+      _Leaf("c", sc.TensorType(())),
     )
   ).symbols()
   assert isinstance(symbols, tuple)
@@ -102,7 +102,7 @@ def test_parameter_names_are_unique_and_symbols_follow_structure() -> None:
 
   spec = _Tuple(
     (
-      _Leaf("u", 2),
+      _Leaf("u", sc.TensorType((2,))),
       _Leaf("s"),
     )
   )
@@ -246,15 +246,7 @@ def test_call_dispatches_on_leaf_kind() -> None:
   assert multiply((sc.const(xv), sc.sym("b", 3))).op == sc.ExprOp.CALL
 
 
-def test_call_dispatch_predicates_ignore_structure() -> None:
-  """Incorrect nesting is reported against the declared names, not as a kind mismatch."""
-  spec = _Tuple(
-    (
-      _Leaf("x", 3),
-      _Leaf("y", 3),
-    )
-  )
-  # Neither predicate consults the structure, so the flattener owns that message.
-  assert spec.is_symbolic(cast(Any, (sc.sym("a", 3),)))
-  with pytest.raises(ValueError, match="does not have the declared structure"):
-    multiply(cast(Any, (np.zeros(3),)))
+def test_call_reports_incorrect_nesting_for_both_kinds_of_input() -> None:
+  for leaf in (sc.sym("a", 3), np.zeros(3)):
+    with pytest.raises(ValueError, match="does not have the declared structure"):
+      as_concrete(multiply)(cast(Any, (leaf,)))
