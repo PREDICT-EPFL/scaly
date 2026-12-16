@@ -330,6 +330,21 @@ def no_slp_flags(command: tuple[str, ...]) -> tuple[str, ...]:
 
 
 @lru_cache(maxsize=8)
+def no_if_convert_flags(command: tuple[str, ...]) -> tuple[str, ...]:
+  """``-fno-tree-loop-if-convert`` for GCC 12 and 13 with SVE or AVX-512, whose vectorizer miscompiles masked loads.
+
+  When it splits a conditional load into several vectors, every vector takes the first one's mask,
+  so lanes of the others read zero. The multistage PIQP factorization returned wrong solutions on
+  128-bit SVE. Without loop if-conversion, conditional loads never become masked loads. GCC 14
+  fixed it. ``internal/notes/gcc13_masked_load_2026_12_14`` holds the reproducer.
+  """
+  macros = _macro_values(command)
+  masked = "__ARM_FEATURE_SVE" in macros or "__AVX512F__" in macros
+  gcc = "__clang__" not in macros and macros.get("__GNUC__") in ("12", "13")
+  return ("-fno-tree-loop-if-convert",) if masked and gcc else ()
+
+
+@lru_cache(maxsize=8)
 def vector_libm_flags(command: tuple[str, ...], vector_libm: VectorLibm) -> tuple[str, ...]:
   """Clang's ``-fveclib=libmvec`` under glibc vector math, so LLVM vectorizes scalar math loops into libmvec calls.
 

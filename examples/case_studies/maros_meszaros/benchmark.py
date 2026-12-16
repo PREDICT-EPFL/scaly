@@ -160,7 +160,7 @@ def build(name: str, work: Path) -> None:
   from piqp_scaly.build import INFO_FIELDS, SOLUTION_FIELDS
   from scaly.codegen import write_module
   from scaly.codegen.abi import c_ident
-  from scaly.codegen.toolchain import find_c_compiler, native_recipe, no_gather_flags, vector_libm_flags
+  from scaly.codegen.toolchain import find_c_compiler, native_recipe, no_gather_flags, no_if_convert_flags, vector_libm_flags
   from scaly.function.model import as_concrete
 
   q = mm.load(name)
@@ -202,7 +202,7 @@ def build(name: str, work: Path) -> None:
 
   record["stage"] = "compile"
   _write(work / "build.json", record)
-  flags = ["-O2", *recipe.cpu_flags, "-fno-math-errno", *no_gather_flags(cc), *vector_libm_flags(cc, recipe.vector_libm)]
+  flags = ["-O2", *recipe.cpu_flags, "-fno-math-errno", *no_gather_flags(cc), *no_if_convert_flags(cc), *vector_libm_flags(cc, recipe.vector_libm)]
   record["compile_command"] = shlex.join([*cc, *flags, "-c"])
   objects = []
   for part, module in modules.items():

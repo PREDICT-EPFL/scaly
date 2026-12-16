@@ -22,6 +22,7 @@ from .toolchain import (
   compiler_fingerprint,
   directory_fingerprint,
   no_gather_flags,
+  no_if_convert_flags,
   no_slp_flags,
   resolve_library,
   vector_libm_flags,
@@ -102,7 +103,12 @@ def prepare_library(library: CLibrary, compiler: tuple[str, ...]) -> LibraryBuil
   _write_files(library, directory)
   flags = _compile_flags(library, directory)
   if isinstance(library, _SolverLibrary) and library.recipe is not None:
-    flags += (*no_gather_flags(compiler), *no_slp_flags(compiler), *vector_libm_flags(compiler, library.recipe.vector_libm))
+    flags += (
+      *no_gather_flags(compiler),
+      *no_slp_flags(compiler),
+      *no_if_convert_flags(compiler),
+      *vector_libm_flags(compiler, library.recipe.vector_libm),
+    )
   links = tuple(resolve_library(name, (*compiler, *("-L" + Path(path).as_posix() for path in library.library_dirs))) for name in library.link)
   digest = hashlib.sha256(description.encode())
   digest.update(compiler_fingerprint(compiler).encode())

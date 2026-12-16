@@ -40,7 +40,8 @@ when that Clang accepts them, and with `zig cc` the same setting as CPU
 features, because vector gather loads made the generated matrix-vector loops
 slower than scalar code. With Clang 17 or 18, other than Apple Clang, it also adds
 `-fno-slp-vectorize`, because their vectorizer for straight-line code miscompiles some generated
-code.
+code. With GCC 12 or 13, when the native target has AArch64's Scalable Vector Extension (SVE) or
+AVX-512, it adds `-fno-tree-loop-if-convert`, because their vectorizer miscompiles some masked loads.
 
 On x86-64, Scaly probes CPUID once to choose whether native builds enable
 AVX-512 and a vector width of 8:

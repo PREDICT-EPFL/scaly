@@ -65,6 +65,7 @@ from .toolchain import (
   find_c_compiler,
   native_recipe,
   no_gather_flags,
+  no_if_convert_flags,
   no_slp_flags,
   vector_libm_flags,
 )
@@ -320,6 +321,7 @@ def _compile_command(
     *compile_flags(recipe),
     *no_gather_flags(compiler),
     *no_slp_flags(compiler),
+    *no_if_convert_flags(compiler),
     *vector_libm_flags(compiler, recipe.vector_libm),
     "-fPIC",
     shared_lib_flag(),
