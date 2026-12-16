@@ -4,7 +4,7 @@ import argparse
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 import numpy as np
 
@@ -22,8 +22,12 @@ HALF_CORRIDOR = 1.5
 CONTROL_LIMITS = np.array([500.0, 0.5])
 
 
-@sc.function(sc.arg("x", NX), sc.arg("u", 2))
-def dynamics(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+type State = Annotated[sc.VectorXd, NX]
+type Stage = Annotated[sc.VectorXd, NZ]
+
+
+@sc.function
+def dynamics(x: State, u: sc.Vector2d) -> State:
   yaw, speed = x[2], x[3]
   throttle, steer = u[0], u[1]
   slip = 0.5 * steer
@@ -34,8 +38,8 @@ def dynamics(x: sc.Expr, u: sc.Expr) -> sc.Expr:
   )
 
 
-@sc.function(sc.arg("x", NX), sc.arg("u", 2), outputs=sc.arg("xnext", NX))
-def plant_step(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def plant_step(x: State, u: sc.Vector2d) -> State:
   k1 = dynamics(x, u)
   k2 = dynamics(x + DT / 2 * k1, u)
   k3 = dynamics(x + DT / 2 * k2, u)
@@ -43,13 +47,13 @@ def plant_step(x: sc.Expr, u: sc.Expr) -> sc.Expr:
   return x + DT / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
-@sc.function(sc.arg("z", NZ), sc.arg("znext", NZ))
-def defect(z: sc.Expr, znext: sc.Expr) -> sc.Expr:
+@sc.function
+def defect(z: Stage, znext: Stage) -> State:
   return plant_step(z[:NX], z[NX:]) - znext[:NX]
 
 
-@sc.function(sc.arg("z", NZ), sc.arg("reference", NX))
-def residuals(z: sc.Expr, reference: sc.Expr) -> sc.Expr:
+@sc.function
+def residuals(z: Stage, reference: State) -> Stage:
   dx, dy = z[0] - reference[0], z[1] - reference[1]
   cosine, sine = reference[2].cos(), reference[2].sin()
   speed = reference[3]
@@ -57,8 +61,8 @@ def residuals(z: sc.Expr, reference: sc.Expr) -> sc.Expr:
   return sc.stack([z[4] - throttle, z[5], cosine * dx + sine * dy, -sine * dx + cosine * dy, z[2] - reference[2], z[3] - speed])
 
 
-@sc.function(sc.arg("z", NZ), sc.arg("reference", NX))
-def front_corners(z: sc.Expr, reference: sc.Expr) -> sc.Expr:
+@sc.function
+def front_corners(z: Stage, reference: State) -> sc.Vector2d:
   dx, dy = z[0] - reference[0], z[1] - reference[1]
   lateral = -reference[2].sin() * dx + reference[2].cos() * dy
   yaw_error = z[2] - reference[2]
@@ -67,8 +71,10 @@ def front_corners(z: sc.Expr, reference: sc.Expr) -> sc.Expr:
   return sc.stack([front + half_width, front - half_width])
 
 
-@sc.problem(vars=sc.arg("z", ((N + 1) * NZ,)), params=sc.arg("reference", ((N + 1) * NX,)))
-def race_car_mpc(z: sc.Expr, reference: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+@sc.problem
+def race_car_mpc(
+  z: Annotated[sc.VectorXd, (N + 1) * NZ], reference: Annotated[sc.VectorXd, (N + 1) * NX]
+) -> sc.ProblemSpec[sc.VectorXd]:
   stages = z.reshape((N + 1, NZ))
   refs = reference.reshape((N + 1, NX))
   weights = np.tile([0.001, 2.0, 10.0, 20.0, 50.0, 20.0], (N + 1, 1))

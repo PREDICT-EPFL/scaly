@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 from numpy.typing import NDArray
@@ -38,8 +39,8 @@ def load_decoder() -> np.ndarray:
   )
 
 
-@sc.function(sc.arg("x", 4), sc.arg("u", 1), sc.arg("model", sc.TensorType((MODEL_SIZE,), diff=False)), outputs=sc.arg("xnext", 4))
-def learned_step(x: sc.Expr, u: sc.Expr, model: sc.Expr) -> sc.Expr:
+@sc.function
+def learned_step(x: sc.Vector4d, u: sc.Vector1d, model: Annotated[sc.DenseTensor, sc.TensorType((MODEL_SIZE,), diff=False)]) -> sc.Vector4d:
   input_scale, input_bias, output_scale, output_bias, w0, w1, w2, bias, latent = sc.split(model, MODEL_BLOCKS)
   features = sc.stack([x[0].sin(), x[0].cos(), x[2], x[3], u[0]])
   h = sc.concat([input_scale * features + input_bias, latent])
@@ -77,13 +78,20 @@ def plant_step(x: np.ndarray, torque: float) -> np.ndarray:
   return x
 
 
-@sc.problem(
-  vars=sc.group(sc.arg("xs", (N + 1, 4)), sc.arg("us", (N, 1)), sc.arg("slack", ())),
-  params=sc.group(sc.arg("measured", 4), sc.arg("model", MODEL_SIZE), sc.arg("terminal_weight", (4, 4))),
-)
-def pendulum_mpc(
-  variables: tuple[sc.Expr, sc.Expr, sc.Expr], params: tuple[sc.Expr, sc.Expr, sc.Expr]
-) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr, sc.Expr]]:
+type Plan = sc.Tup[
+  Annotated[sc.MatrixXd, (N + 1, 4), "xs"],
+  Annotated[sc.MatrixXd, (N, 1), "us"],
+  Annotated[sc.Scalar64, "slack"],
+]
+type Parameters = sc.Tup[
+  Annotated[sc.Vector4d, "measured"],
+  Annotated[sc.VectorXd, MODEL_SIZE, "model"],
+  Annotated[sc.Matrix44d, "terminal_weight"],
+]
+
+
+@sc.problem
+def pendulum_mpc(variables: Plan, params: Parameters) -> sc.ProblemSpec[Plan]:
   xs, us, slack = variables
   measured, model, terminal_weight = params
   predicted = sc.vmap(learned_step, N)(xs[:-1], us, sc.broadcast(model))
@@ -101,8 +109,8 @@ def pendulum_mpc(
       sc.bounded(xs[:, 1] + slack, lo=-ARM_LIMIT),
       sc.bounded(xs[:, 1] - slack, hi=ARM_LIMIT),
     ),
-    lb=(sc.NO_LB, sc.const(-TORQUE_LIMIT), sc.const(0.0)),
-    ub=(sc.NO_UB, sc.const(TORQUE_LIMIT), sc.const(5.0)),
+    lb=sc.tup(sc.NO_LB, sc.const(-TORQUE_LIMIT), sc.const(0.0)),
+    ub=sc.tup(sc.NO_UB, sc.const(TORQUE_LIMIT), sc.const(5.0)),
   )
 
 

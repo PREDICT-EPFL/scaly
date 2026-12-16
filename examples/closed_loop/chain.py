@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 
@@ -14,21 +15,26 @@ NX = NPOS + 3 * (MASSES - 2)
 END_REF = (0.75, 0.0, 0.0)
 
 
-@sc.function(sc.arg("distance", 3))
-def spring_accel(distance: sc.Expr) -> sc.Expr:
+type State = Annotated[sc.VectorXd, NX]
+type Control = Annotated[sc.VectorXd, NU]
+type Plan = sc.Tup[Annotated[sc.MatrixXd, (N + 1, NX), "xs"], Annotated[sc.MatrixXd, (N, NU), "us"]]
+
+
+@sc.function
+def spring_accel(distance: sc.Vector3d) -> sc.Vector3d:
   return (1.0 / 0.033) * (1.0 - 0.033 / sc.norm_2(distance)) * distance
 
 
-@sc.function(sc.arg("x", NX), sc.arg("u", NU))
-def dynamics(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def dynamics(x: State, u: Control) -> State:
   positions = sc.concat([sc.const(np.zeros(3)), x[:NPOS]]).reshape((MASSES, 3))
   links = sc.vmap(spring_accel, MASSES - 1)(positions[1:] - positions[:-1])
   accel = links[1:] - links[:-1] + sc.const(np.tile([0.0, 0.0, -9.81], (MASSES - 2, 1)))
   return sc.concat([x[NPOS:], u, accel.ravel()])
 
 
-@sc.function(sc.arg("x", NX), sc.arg("u", NU), outputs=sc.arg("xnext", NX))
-def plant_step(x: sc.Expr, u: sc.Expr) -> sc.Expr:
+@sc.function
+def plant_step(x: State, u: Control) -> State:
   k1 = dynamics(x, u)
   k2 = dynamics(x + DT / 2 * k1, u)
   k3 = dynamics(x + DT / 2 * k2, u)
@@ -36,8 +42,8 @@ def plant_step(x: sc.Expr, u: sc.Expr) -> sc.Expr:
   return x + DT / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
-@sc.problem(vars=sc.group(sc.arg("xs", (N + 1, NX)), sc.arg("us", (N, NU))), params=sc.arg("measured", NX))
-def chain_mpc(variables: tuple[sc.Expr, sc.Expr], measured: sc.Expr) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
+@sc.problem
+def chain_mpc(variables: Plan, measured: State) -> sc.ProblemSpec[Plan]:
   xs, us = variables
   end_error = xs[:, NPOS - 3 : NPOS] - sc.const(np.tile(END_REF, (N + 1, 1)))
   stage_cost = 2.5 * sc.sumsqr(end_error[:-1]) + 25.0 * sc.sumsqr(xs[:-1, NPOS:]) + 0.1 * sc.sumsqr(us)
@@ -45,8 +51,8 @@ def chain_mpc(variables: tuple[sc.Expr, sc.Expr], measured: sc.Expr) -> sc.Probl
   return sc.ProblemSpec(
     minimize=stage_cost / (2 * N) + 5.0 * sc.sumsqr(end_error[-1]),
     eq=(xs[0] - measured, (predicted - xs[1:]).ravel()),
-    lb=(sc.NO_LB, sc.const(-1.0)),
-    ub=(sc.NO_UB, sc.const(1.0)),
+    lb=sc.tup(sc.NO_LB, sc.const(-1.0)),
+    ub=sc.tup(sc.NO_UB, sc.const(1.0)),
   )
 
 

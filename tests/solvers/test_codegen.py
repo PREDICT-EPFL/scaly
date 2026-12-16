@@ -200,8 +200,8 @@ def test_two_exported_solver_hosts_link_into_one_program(tmp_path: Path) -> None
   from scaly.codegen import render_c_module
   from scaly.codegen.external import compile_library
 
-  @sc.problem(vars=sc.arg("x", 2), params=sc.arg("target", 2), name="exported_tracking")
-  def tracking(x: sc.Expr, target: sc.Expr) -> sc.ProblemSpec[sc.Expr]:
+  @sc.problem("exported_tracking")
+  def tracking(x: sc.Vector2d, target: sc.Vector2d) -> sc.ProblemSpec[sc.Vector2d]:
     return sc.ProblemSpec(minimize=sc.sumsqr(x - target))
 
   cc = c_compiler()
@@ -209,7 +209,12 @@ def test_two_exported_solver_hosts_link_into_one_program(tmp_path: Path) -> None
   for backend in ("piqp", "ipopt"):
     solve = sc.solver(tracking, backend, name=f"exported_{backend}")
     name = f"{backend}_host"
-    module = render_c_module(sc.function(sc.arg("target", 2), outputs=sc.arg("x", 2), name=name)(lambda target: solve(2.0 * target)[0]))
+
+    @sc.function(name)
+    def host(target: sc.Vector2d) -> Annotated[sc.Vector2d, "x"]:
+      return solve(2.0 * target)[0]
+
+    module = render_c_module(host)
     (tmp_path / module.header_name).write_text(module.header)
     source = tmp_path / module.source_name
     source.write_text(module.source)

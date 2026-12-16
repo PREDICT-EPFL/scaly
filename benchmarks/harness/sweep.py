@@ -16,6 +16,7 @@ import shutil
 import signal
 import sys
 import time
+from typing import Annotated
 
 import numpy as np
 
@@ -348,10 +349,10 @@ def function_kernel(fun: sc.Function | ConcreteFunction, out_dir: Path, *, build
     source_lines=module.source.count("\n") + 1,
     inputs=tuple(
       (c_ident(name), sc.TensorType(type_.storage_shape, type_.dtype))
-      for name, type_ in zip(kernel.input_names, kernel.input_tree.types, strict=True)
+      for name, type_ in zip(kernel.input_names, kernel.input_spec.types, strict=True)
     ),
-    outputs={index: sc.TensorType(type_.storage_shape, type_.dtype) for index, type_ in enumerate(kernel.output_tree.types)},
-    output_layouts={index: layout for index, layout in enumerate(kernel.output_tree.layouts) if isinstance(layout, DenseLayout)},
+    outputs={index: sc.TensorType(type_.storage_shape, type_.dtype) for index, type_ in enumerate(kernel.output_spec.types)},
+    output_layouts={index: layout for index, layout in enumerate(kernel.output_spec.layouts) if isinstance(layout, DenseLayout)},
     workspace_bytes=module.workspace_size,
     frame_bytes=module.frame_bytes,
     # "auto" resolves from the target macros of the flags the kernel is compiled with, which the probe shares
@@ -740,8 +741,8 @@ def _build_cholesky(size: int, backend: str, out_dir: Path) -> dict:
 
   started = time.perf_counter()
 
-  @sc.function(sc.arg("A", (size, size)), name="benchmark_cholesky")
-  def factor(A: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+  @sc.function("benchmark_cholesky")
+  def factor(A: Annotated[sc.MatrixXd, (size, size)]):
     return cholesky(A)
 
   return function_kernel(factor, out_dir, build_ms=(time.perf_counter() - started) * 1000)
@@ -784,10 +785,10 @@ def _sample_piqp(size: int, info: dict) -> Sample:
   solver, qp, settings, backend = info["private"]
   fun = info["callable"]
   state = solver.setup(solver.values(**qp))
-  leaves = fun.input_tree.flatten_numerical((state,), fun.name)
+  leaves = fun.input_spec.flatten_numerical((state,), fun.name)
   inputs = tuple(
     value.swapaxes(-1, -2).reshape(-1) if isinstance(layout, DenseLayout) else value
-    for value, layout in zip(leaves, fun.input_tree.layouts, strict=True)
+    for value, layout in zip(leaves, fun.input_spec.layouts, strict=True)
   )
   solve_ref = {
     "dense": reference.solve_dense,

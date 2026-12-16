@@ -3,6 +3,7 @@
 import argparse
 from collections.abc import Callable
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 
@@ -20,7 +21,12 @@ ROWS = len(PAIR_I) + 4 * CARS
 LAYERS = ((256, 6), (128, 256), (3, 128))
 MODEL_BLOCKS = tuple(size for out_dim, in_dim in LAYERS for size in (out_dim * in_dim, out_dim))
 MODEL_SIZE = sum(MODEL_BLOCKS)
-MODEL_ARG = sc.arg("model", sc.TensorType((MODEL_SIZE,), diff=False))
+
+type State = Annotated[sc.VectorXd, NX]
+type States = Annotated[sc.MatrixXd, (CARS, NX)]
+type Controls = Annotated[sc.MatrixXd, (CARS, 2)]
+type Slack = Annotated[sc.VectorXd, ROWS]
+type Model = Annotated[sc.DenseTensor, sc.TensorType((MODEL_SIZE,), diff=False)]
 
 
 def load_model() -> np.ndarray:
@@ -59,20 +65,20 @@ def vehicle_step(x: sc.Expr, u: sc.Expr, model: sc.Expr, activation: Callable[[s
   return sc.concat([pose, sc.stack([learned[0], learned[1] + steer_next, learned[2], steer_next])])
 
 
-@sc.function(sc.arg("x", NX), sc.arg("u", 2), MODEL_ARG)
-def prediction(x: sc.Expr, u: sc.Expr, model: sc.Expr) -> sc.Expr:
+@sc.function
+def prediction(x: State, u: sc.Vector2d, model: Model) -> State:
   # Smooth the rectifier and omit the low-speed dead zone for IPOPT derivatives.
   return vehicle_step(x, u, model, lambda h: 0.5 * (h + (h**2 + 0.01**2).sqrt()))
 
 
-@sc.function(sc.arg("x", NX), sc.arg("u", 2), MODEL_ARG)
-def plant_car(x: sc.Expr, u: sc.Expr, model: sc.Expr) -> sc.Expr:
+@sc.function
+def plant_car(x: State, u: sc.Vector2d, model: Model) -> State:
   state = vehicle_step(x, u, model, lambda h: h.maximum(0.0))
   return sc.concat([state[:3], sc.stack([sc.where(state[3] >= 0.03, state[3], 0.0)]), state[4:]])
 
 
-@sc.function(sc.arg("states", (CARS, NX)), sc.arg("controls", (CARS, 2)), MODEL_ARG, outputs=sc.arg("next", (CARS, NX)))
-def plant_step(states: sc.Expr, controls: sc.Expr, model: sc.Expr) -> sc.Expr:
+@sc.function
+def plant_step(states: States, controls: Controls, model: Model) -> States:
   return sc.vmap(plant_car, CARS)(states, controls, sc.broadcast(model))
 
 
@@ -90,8 +96,8 @@ def pair_barrier(xi: sc.Expr, xj: sc.Expr) -> sc.Expr:
   return separation_rate + (clearance / smooth_abs) * (brake**4 + pass_wide**4).sqrt().sqrt()
 
 
-@sc.function(sc.arg("xi", NX), sc.arg("xj", NX), sc.arg("xi_next", NX), sc.arg("xj_next", NX))
-def pair_row(xi: sc.Expr, xj: sc.Expr, xi_next: sc.Expr, xj_next: sc.Expr) -> sc.Expr:
+@sc.function
+def pair_row(xi: State, xj: State, xi_next: State, xj_next: State) -> sc.Scalar64:
   return pair_barrier(xi_next, xj_next) - (1.0 - GAMMA) * pair_barrier(xi, xj)
 
 
@@ -104,13 +110,13 @@ def wall_barrier(x: sc.Expr) -> sc.Expr:
   return (clearance / smooth_abs) * single_car_brake - sc.stack([-vx, vx, -vy, vy])
 
 
-@sc.function(sc.arg("x", NX), sc.arg("xnext", NX))
-def wall_rows(x: sc.Expr, xnext: sc.Expr) -> sc.Expr:
+@sc.function
+def wall_rows(x: State, xnext: State) -> sc.Vector4d:
   return wall_barrier(xnext) - (1.0 - GAMMA) * wall_barrier(x)
 
 
-@sc.function(sc.arg("states", (CARS, NX)), sc.arg("controls", (CARS, 2)), MODEL_ARG, outputs=sc.arg("rows", ROWS))
-def barriers(states: sc.Expr, controls: sc.Expr, model: sc.Expr) -> sc.Expr:
+@sc.function
+def barriers(states: States, controls: Controls, model: Model) -> Slack:
   predicted = sc.vmap(prediction, CARS)(states, controls, sc.broadcast(model))
   pairs = sc.vmap(pair_row, len(PAIR_I))(
     sc.gather(states, PAIR_I, axis=0),
@@ -122,19 +128,21 @@ def barriers(states: sc.Expr, controls: sc.Expr, model: sc.Expr) -> sc.Expr:
   return sc.concat([pairs.ravel(), walls.ravel()])
 
 
-@sc.problem(
-  vars=sc.group(sc.arg("controls", (CARS, 2)), sc.arg("slack", ROWS)),
-  params=sc.group(sc.arg("states", (CARS, NX)), sc.arg("desired", (CARS, 2)), MODEL_ARG),
-)
-def safety_filter(variables: tuple[sc.Expr, sc.Expr], params: tuple[sc.Expr, sc.Expr, sc.Expr]) -> sc.ProblemSpec[tuple[sc.Expr, sc.Expr]]:
+type Decisions = sc.Tup[Annotated[Controls, "controls"], Annotated[Slack, "slack"]]
+
+
+@sc.problem
+def safety_filter(
+  variables: Decisions, params: sc.Tup[Annotated[States, "states"], Annotated[Controls, "desired"], Annotated[Model, "model"]]
+) -> sc.ProblemSpec[Decisions]:
   controls, slack = variables
   states, desired, model = params
   diff = controls - desired
   return sc.ProblemSpec(
     minimize=10.0 * sc.sumsqr(diff[:, 0]) + sc.sumsqr(diff[:, 1]) + 1000.0 * slack.sum(),
     ineq=(sc.bounded(barriers(states, controls, model) + slack, lo=0.0),),
-    lb=(sc.const(-1.0), sc.const(0.0)),
-    ub=(sc.const(1.0), sc.NO_UB),
+    lb=sc.tup(sc.const(-1.0), sc.const(0.0)),
+    ub=sc.tup(sc.const(1.0), sc.NO_UB),
   )
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import pickle
 import subprocess
 import sys
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -18,8 +19,8 @@ from benchmarks.harness import sweep
 from benchmarks.harness.correctness import DenseReference, read_outputs
 
 
-@sc.function(sc.arg("lam_f", 3), sc.arg("lam:f", sc.TensorType((3,), sc.dtypes.int32)), name="harness_toy")
-def toy(x: sc.Expr, y: sc.Expr) -> tuple[sc.Expr, sc.Expr]:
+@sc.function("harness_toy")
+def toy(x: Annotated[sc.Vector3d, "lam_f"], y: Annotated[sc.DenseTensor, sc.TensorType((3,), sc.dtypes.int32), "lam:f"]):
   return x * sc.cast(y, sc.dtypes.float64) + x.sin(), y.sum()
 
 
