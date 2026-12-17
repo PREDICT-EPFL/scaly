@@ -8,7 +8,8 @@ between pairs of cars and between each car and the arena walls. The
 ## Vehicle prediction
 
 The measured formulation uses the discrete-time kinematic multilayer perceptron from
-`data/dt_kinematic_mlp.pt`. The network maps six features through hidden layers of 256 and 128
+`examples/closed_loop/data/dt_kinematic_mlp.pt`, the checkpoint the closed-loop example also
+reads. The network maps six features through hidden layers of 256 and 128
 units to three next-state velocity components. With `alpha_f = beta_f - delta`, its feature
 and output order is
 
@@ -21,9 +22,6 @@ Analytic fourth-order Runge–Kutta integration advances the pose at the current
 first-order actuator updates steering with a time constant of 0.155 s. The filter smooths the
 rectified linear units as `(x + sqrt(x² + 0.01²)) / 2` and omits the plant's low-speed clamp so
 the predictor has second derivatives.
-
-The continuous-time checkpoint, `data/ct_full_xlarge.pt`, is used by the independent checks of
-the barrier and its derivatives with a second vehicle model.
 
 ## Constraints
 
@@ -49,9 +47,9 @@ which gives the barrier relative degree one.
 The power-law envelope `V(d) = c_pair d^q` replaces the reference implementation's
 tabulated inversion of the full-brake speed map, which is why that implementation
 refuses HCBF in its discrete-time mode; the power law is smooth and branch-free. The
-shipped `(c_pair, q)` is a single conservative fit covering both vendored models —
-the tightest power law that never over-predicts either one's exact discrete pair
-stopping envelope. The model parameters are in `common.HCBFConfig`.
+shipped `(c_pair, q)` is a single conservative fit covering this model and a continuous-time
+vehicle model: the tightest power law that never over-predicts either one's exact discrete pair
+stopping envelope. The constants are `ENVELOPE_C` and `ENVELOPE_Q` in `__init__.py`.
 
 ### Wall constraints and slacks
 
@@ -101,18 +99,18 @@ vertex at a closing speed of `a_env`, i.e. brake and stop in time, and asymptote
 `v_x^2 - c_env^2 v_y^2 = a_env^2`, a textbook hyperbola; the 4 only sharpens the corner
 between the two regimes toward a hard maximum of them.
 
-## Benchmark and checks
+## Benchmark
 
-Run the car-count sweep and the formulation checks with
+Run the car-count sweep, or each case once at its smallest size, with
 
 ```bash
-uv run benchmarks/run.py sweep --problems unbumpercars
-uv run benchmarks/run.py smoke --problems unbumpercars --full
+uv run benchmarks/run.py sweep unbumpercars
+uv run benchmarks/run.py smoke unbumpercars
 ```
 
 Scaly maps the car step, pair rows and wall rows separately. CasADi builds the same formulation
-with the same parameters. The sweep samples seeded arena states and compares the compiled
-derivatives with a dense reference. The wall check
-uses a single Scaly controller to verify that braking changes the requested control and keeps
-a car near the inset boundary. The [scalability results](../../../docs/benchmarks/scalability.md)
-show the measured Hessians.
+with the same parameters, with `SX` and `MX` symbols, and with `MX` symbols and each network layer
+of all cars computed as one matrix product (`casadi_mx_gemm`). Each case samples seeded arena states
+and compares its compiled Hessian with CasADi's own Hessian of the `MX` formulation, which serves
+as the dense reference. The [scalability results](../../../docs/benchmarks/scalability.md) show the
+measured Hessians.
