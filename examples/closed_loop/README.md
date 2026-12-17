@@ -1,33 +1,40 @@
 # Closed-loop control examples
 
-Each script builds a Scaly controller, solves it with IPOPT, and applies its first control to
-a simulated plant. The scripts print a trajectory summary. Pass `--record` with an MCAP path
-to record the scene, controls and solver telemetry.
+Each script runs a controller written with Scaly against a simulated plant. At every step it solves
+an optimization problem with IPOPT, applies the first control to the plant and starts again from
+the new state. At the end it prints a one-line summary of the episode. The docstring at the top of
+each script describes its problem.
 
-| Example | Episode |
-| --- | --- |
-| [Chain of masses](chain.py) | Five masses, a 12-step prediction horizon and 90 plant steps |
-| [Race car](race_car.py) | A 50-step prediction horizon and one lap of `fsds_competition_1` |
-| [Neural-process MPC](neural_mpc.py) | A 12-step prediction horizon and 100 steps of Furuta pendulum swing-up and hold |
-| [Unbumpercars](unbumpercars.py) | Eight cars and 200 steps with a hyperbolic control barrier filter |
+| Example | Controller | Episode |
+| --- | --- | --- |
+| [Chain of masses](chain.py) | Model predictive control (MPC) of five masses joined by springs, 12 steps ahead | 90 steps |
+| [Race car](race_car.py) | MPC of a bicycle model, 50 steps ahead, that keeps the car's front corners near the center line | One lap of the `fsds_competition_1` track |
+| [Neural-process MPC](neural_mpc.py) | MPC of a Furuta pendulum with a trained network as its model, 12 steps ahead | 100 steps of swinging up and holding |
+| [Unbumpercars](unbumpercars.py) | A safety filter for eight cars, built on a control barrier function | 200 steps |
+
+The race track and the two trained networks are in [`data/`](data).
 
 ## Run and record
 
-From the repository root, run the examples with the development dependencies and IPOPT
-installed. The Foxglove SDK and Pydantic are needed for recording.
+Run the scripts from the repository root, with the development dependencies installed:
 
 ```sh
-uv run examples/closed_loop/chain.py --record chain.mcap
-uv run examples/closed_loop/race_car.py --record race_car.mcap
-uv run examples/closed_loop/neural_mpc.py --record neural_mpc.mcap
-uv run examples/closed_loop/unbumpercars.py --record unbumpercars.mcap
+uv run examples/closed_loop/chain.py
 ```
 
-The race track and the two trained model checkpoints are in `data/`.
+Pass `--record` with a file name to write a Foxglove recording of the episode: the scene, the
+applied controls and the solver's statistics at every step.
 
-## Open a recording in Foxglove Desktop
+```sh
+uv run examples/closed_loop/race_car.py --record race_car.mcap
+```
 
-1. In the Layouts menu, import the matching layout from this directory.
-   For example, use `chain.foxglove-layout.json` with `chain.mcap`.
-2. Select the imported layout.
-3. Open the MCAP with **Cmd/Ctrl+O**, or pass its absolute path to `foxglove-studio`.
+The drawing code the four scripts share is in [`recording.py`](recording.py).
+
+## Open a recording
+
+In Foxglove Desktop:
+
+1. In the Layouts menu, import the layout named after the script, such as
+   `race_car.foxglove-layout.json`, and select it.
+2. Open the recording with **Cmd/Ctrl+O**, or pass its absolute path to `foxglove-studio`.
