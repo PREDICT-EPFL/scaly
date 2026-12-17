@@ -648,3 +648,10 @@ def test_casadi_external_sqp_supports_unconstrained_problem_without_jacobian() -
   out = solve_nlp(solver, np.zeros(1), np.zeros(0), np.zeros(0), np.zeros(1), np.array([0.75]))
   assert solver.stats().to_solver_status() is not None and solver.stats().to_solver_status().ok
   np.testing.assert_allclose(out["x"], [0.75], atol=1e-6)
+
+
+def test_sqp_uses_the_exact_lagrangian_hessian_by_default() -> None:
+  x = sc.sym("x", 2)
+  solver = build_nlp(x=x, f=sc.sumsqr(x), h_eq=sc.stack([x[0] * x[1] - 1.0]), solver="sqp", name="test_sqp_default_hessian")
+  options = solver_descriptor(as_concrete(solver.function)).runtime_options
+  assert next(option.integer for option in options if option.name == b"hessian") == 1
