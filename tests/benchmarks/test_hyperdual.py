@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from benchmarks.harness.hyperdual import lagrangian_hessian_np
+from benchmarks.nlp import lagrangian_hessian_np
 
 
 def test_lagrangian_hessian_matches_closed_form() -> None:
