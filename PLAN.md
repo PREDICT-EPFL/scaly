@@ -3,7 +3,8 @@
 The branch already has one registry, the Google Benchmark wrapper for typed inputs and several
 outputs, Python checks before timing, Cholesky and PIQP problems, and the closed-loop examples.
 What it does not have is the simplicity the issue asked for. This plan is the cleanup. It adds no
-feature and changes no measurement.
+feature. It changes one thing about the measurement: a CasADi kernel is called through a Scaly
+wrapper, like every other function.
 
 ## What the maintainer asked for, and what the branch still lacks
 
@@ -28,31 +29,43 @@ examples/closed_loop/   the four controllers, their recorder, layouts and data
 
 ### The interface between a problem and the harness
 
+Every benchmarked thing is one `sc.Function`. There are no backends in the harness.
+
 - A problem is a module in `benchmarks/problems/`. It owns everything about that problem: the
   formulation in Scaly, the same formulation in CasADi when it has comparisons, its sizes, how to
   sample inputs and how to check outputs.
-- For each implementation ("backend" in the CSV) it supplies a builder, `size -> function`. The
-  function is an `sc.Function` or a `casadi.Function`. Nothing else is accepted.
-- It supplies a sampler, `(size, function) -> input sets and a check`. The check is Python and
-  raises on a wrong output.
-- The harness times the builder, renders C, compiles, writes the inputs, runs the check on the
-  outputs and only then times. It knows two calling conventions, Scaly's and CasADi's, and nothing
-  about any problem.
+- It registers cases. A case has a name, its sizes, a builder `size -> sc.Function` and a sampler
+  `(size, function) -> input sets and a check`. The check is Python and raises on a wrong output.
+- A CasADi kernel is a case like any other: the problem generates CasADi's C, declares its entry
+  point with `sc.extern` and `sc.CLibrary`, and returns the `sc.Function` that calls it. The same
+  route will carry native PIQP and QOCO later.
+- The harness times the builder, renders C, compiles it and the function's C libraries with the
+  same compiler and flags, writes the inputs, runs the check on the outputs and only then times.
+  It knows one calling convention and nothing about any problem or implementation.
 - Inside the harness a rendered function is a typed dataclass, not a dict.
 - The four NLP problems share one helper for "sparse derivative of an NLP against a dense
-  reference", in Scaly and in the CasADi encodings. It lives in one module and holds no problem
-  name.
+  reference", from Scaly's solver descriptor and from CasADi's oracle in its encodings. It lives
+  in one module and holds no problem name.
+
+### Names and selectors
+
+- A case is named `<problem>/<kernel>/<implementation>`: `chain/hess/scaly`,
+  `chain/jac/casadi_map_sx`, `cholesky/factor/scaly`, `oscillating_masses/solve/scaly_sparse`.
+  Cases that differ only in the last part compute the same thing and can be compared. The docs
+  choose which to compare. The raw data treats every case alike.
+- The CSV has one `case` column in place of `problem` and `backend`.
+- One selector replaces `--problems`, `--backends` and `--sizes`: a name, a name prefix or a glob,
+  with optional sizes. `sweep chain/hess:3,5 'race_cars/*/scaly'`, `smoke npmpc`.
 
 ### One registry
 
-- `PROBLEMS` is the only list. Each entry has its sizes, its size letter, its backends and the
-  three callables above.
-- `sweep` runs cells of it. `smoke` runs each selected problem at its smallest size with a short
-  timing, through the same cell runner, and fails on anything but `ok`. `study` runs `sweep` on
-  the grid of the published study with the headline settings and the reservation, then `report`.
-- No `SMOKE_CELLS`, `QUICK_CHECKS`, `CHECKS` tables or check runner. What smoke runs is derived
-  from the registry. `SWEEP_GRID` stays in `study.py`: it defines the published study, whose sizes
-  differ from the sweep's defaults.
+- The registry of cases is the only list. `sweep` runs the selected cells. `smoke` runs the
+  selected cases at their smallest size with a short timing, through the same cell runner, and
+  fails on anything but `ok`. `study` runs `sweep` on the grid of the published study with the
+  headline settings and the reservation, then `report`.
+- No `SMOKE_CELLS`, `QUICK_CHECKS`, `CHECKS` tables or check runner. Smoke's default is a selector
+  pattern, not a list of problems. The study grid stays in `study.py` as selectors with sizes: it
+  defines the published study, whose sizes differ from the sweep's defaults.
 
 ### What happens to the formulation checks
 
@@ -84,25 +97,24 @@ checkpoint as an input value read it from there.
 
 ## Fixed, not to be changed
 
-- The measurement: Google Benchmark wrapper behaviour, compilers, flags, compile steps, fresh
-  process and empty cache per cell, the stack probe, the order of backends for a given seed.
-- The CSV columns and their meaning, the `sweep`, `study` and `report` options, the cell directory
-  layout. `smoke` keeps `--problems`; `--full` may change meaning or go.
+- The measurement of a function: Google Benchmark wrapper behaviour, compilers, flags, compile
+  steps, fresh process and empty cache per cell, the stack probe, and the order in which the
+  implementations of one kernel run for a given seed.
+- The meaning of every CSV column other than `problem` and `backend`.
 - The generated C, headers, inputs and dense references of the 27 comparison cells of
-  `internal/notes/perf_2026_11_12/run.py`, for Scaly and the CasADi control. The baseline is
-  `internal/scratch/pr_657/hashes_after_667/main.json` (54 records, gitignored, present in this
-  checkout). `internal/scratch/pr_657/hashes_after_667/hash_cells.py` produced it and needs
-  adapting to the new interface.
+  `internal/notes/perf_2026_11_12/run.py`: Scaly's kernel and CasADi's generated source. The
+  baseline is `internal/scratch/pr_657/hashes_after_667/main.json` (54 records, gitignored,
+  present in this checkout). `hash_cells.py` beside it produced it and needs adapting. A CasADi
+  cell now also has a Scaly wrapper and a few lines of C that adapt CasADi's calling convention.
 - PIQP times `solve` only, with `setup` run by the sampler.
-- No `sc.extern` wrapping of CasADi and no renaming of problems, backends or selectors. That is
-  the next discussion with the maintainer. The interface above is meant to make it a small step:
-  when CasADi becomes an `sc.Function`, the second calling convention goes.
+- The published study data under `docs/assets/benchmarks/` goes back to what main has. It records
+  a past study and does not follow the CSV of this branch.
 
 ## Parts
 
 | Part | Owns | State |
 | --- | --- | --- |
-| A. Interface, harness, registry, smoke; chain, Cholesky and PIQP as the finished examples of a problem module; the other three problems moved behind the interface without cleaning them | `benchmarks/harness/**`, `benchmarks/run.py`, `benchmarks/problems/**`, `tests/benchmarks/**`, `.github/actions/test/action.yml` | running since 2026-12-17 09:50, claude-opus-5-5 high, thread "#629 cleanup A: one problem interface, harness, registry", own worktree started from the data-move commit |
+| A. Interface, harness, registry, smoke; chain, Cholesky and PIQP as the finished examples of a problem module; the other three problems moved behind the interface without cleaning them | `benchmarks/harness/**`, `benchmarks/run.py`, `benchmarks/problems/**`, `tests/benchmarks/**`, `.github/actions/test/action.yml` | first run cancelled after the maintainer chose `sc.extern`; restarted 2026-12-17, claude-opus-5-5 high, thread "#629 cleanup A: every benchmark is one sc.Function" |
 | B. Examples: self-contained, as simple as they can be, recorder kept | `examples/closed_loop/**`, `tests/test_closed_loop_examples.py`, `tests/viz/**` | running since 2026-12-17 09:50, claude-opus-5-5 high, thread "#629 cleanup B: self-contained closed-loop examples", own worktree started from the data-move commit |
 | C. Race cars, npmpc and Unbumpercars cleaned to the shape of chain, one agent each, after A | `benchmarks/problems/<problem>*`, that problem's tests in `tests/benchmarks/test_kernel_gates.py` | waits for A |
 | D. Prose: `benchmarks/README.md`, problem READMEs, `docs/benchmarks/*`, `docs/dev/conventions.md`, `docs/dev/contributing.md`, `AGENTS.md` trap on layouts, the two skills that mention `checks.py` | those files | waits for C |
@@ -112,14 +124,17 @@ checkpoint as an input value read it from there.
 - **Checks are not a second registry.** See above. Alternative: keep `checks.py` and its runner.
 - **Checkpoints live with the examples** and the benchmarks read them from there. Alternative: the
   examples read from `benchmarks/`, which makes an example depend on the benchmark tree.
-- **Two calling conventions in the harness, no `sc.extern`.** Alternative: wrap CasADi in an
-  `sc.Function` now, which changes what the CasADi cells measure before the maintainer has agreed
-  to it.
+- **CasADi kernels are `sc.Function`s through `sc.extern`, decided by the maintainer on
+  2026-12-17.** A CasADi cell now times CasADi's generated C called through a Scaly wrapper. Part A
+  measures what the wrapper adds. Alternative: a second calling convention in the harness.
+- **Three-part case names and one selector**, as proposed to the maintainer on 2026-12-16.
+  Alternative: keep `--problems`, `--backends` and `--sizes`, which keeps "backend" as a special
+  notion in the data.
 
 ## Left out
 
-- CasADi and native solvers as `sc.Function`s through `sc.extern`, and the naming and selectors
-  that go with it. Owner: no issue; the maintainer wants to discuss it first.
+- Native PIQP and QOCO as cases. Owner: no issue; the maintainer discusses the comparisons with
+  Gonçalo first.
 - Gonçalo's additional solver metrics. Owner: no issue; the maintainer discusses it with him.
 - Archived study scripts under `internal/notes/` that call old harness functions. They record
   past runs at their own revisions. Owner: #481 for its copy of `perf_2026_11_12/run.py`.

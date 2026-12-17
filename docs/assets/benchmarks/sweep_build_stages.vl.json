@@ -14,7 +14,7 @@
   },
   "transform": [
     {
-      "calculate": "indexof(['race_cars:50', 'npmpc:12', 'unbumpercars:8', 'chain:5'], datum.problem + ':' + datum.size)",
+      "calculate": "indexof(['race_cars:50', 'npmpc:12', 'unbumpercars:8', 'chain:5'], datum.workload + ':' + datum.size)",
       "as": "order"
     },
     {
@@ -22,7 +22,7 @@
     },
     {
       "calculate": "['Race-car MPC, N = 50', 'Neural-process MPC, N = 12', 'Unbumpercars, C = 8', 'Chain of masses, M = 5'][datum.order]",
-      "as": "problem_label"
+      "as": "problem"
     },
     {
       "calculate": "{'scaly': 'Scaly', 'casadi_sx': 'CasADi SX', 'casadi_mx': 'CasADi MX', 'casadi_call_mx': 'CasADi MX with calls', 'casadi_map_sx': 'CasADi mapped SX', 'casadi_mx_gemm': 'CasADi MX with GEMM'}[datum.backend]",
@@ -60,7 +60,7 @@
         }
       ],
       "groupby": [
-        "problem_label",
+        "problem",
         "order",
         "encoding",
         "encoding_order"
@@ -101,7 +101,7 @@
         }
       ],
       "groupby": [
-        "problem_label"
+        "problem"
       ]
     },
     {
@@ -112,7 +112,7 @@
         }
       ],
       "groupby": [
-        "problem_label"
+        "problem"
       ]
     },
     {
@@ -132,7 +132,7 @@
         }
       ],
       "groupby": [
-        "problem_label"
+        "problem"
       ]
     },
     {
@@ -152,7 +152,7 @@
         }
       ],
       "groupby": [
-        "problem_label"
+        "problem"
       ]
     },
     {
@@ -204,7 +204,7 @@
         }
       ],
       "groupby": [
-        "problem_label",
+        "problem",
         "encoding"
       ],
       "frame": [
@@ -227,7 +227,7 @@
   ],
   "facet": {
     "row": {
-      "field": "problem_label",
+      "field": "problem",
       "type": "nominal",
       "title": null,
       "sort": [
