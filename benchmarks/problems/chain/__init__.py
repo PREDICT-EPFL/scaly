@@ -173,7 +173,7 @@ def _step_np(n_masses: int, x, u, params: np.ndarray):
 
 
 def chain_lag_hess_dense_reference(n_masses: int, z: np.ndarray, p: np.ndarray, lam_f: float, lam_g: np.ndarray) -> np.ndarray:
-  """Dense NumPy Hessian of ``lam_f * f + dot(lam_g, eq)`` for ``chain_nlp``.
+  """Dense NumPy Hessian of ``lam_f * f + dot(lam_g, eq)`` for ``scaly_nlp``.
 
   The stage cost and the RK4 step depend on one stage's ``z`` block only and the coupling to the
   next state is linear, so the Hessian is block diagonal; each block is one exact hyper-dual
@@ -218,7 +218,7 @@ def _objective(z: sc.Expr, n_masses: int) -> sc.Expr:
   return cost + 0.5 * Q_END_TERMINAL * sc.sumsqr(terminal[end : end + 3] - ref)
 
 
-def chain_nlp(n_masses: int) -> sc.Solver:
+def scaly_nlp(n_masses: int) -> sc.Solver:
   """Build the chain MPC solver with bounded controls and runtime initial state and physics."""
   nx, nz = n_state(n_masses), n_state(n_masses) + NU
   n_variables = n_dec(n_masses)
@@ -352,7 +352,7 @@ def values(n_masses: int, kernel: str) -> tuple[dict[str, np.ndarray], np.ndarra
 CASES = nlp_cases(
   "chain",
   SIZES,
-  scaly=chain_nlp,
+  scaly=scaly_nlp,
   casadi=casadi_nlp,
   values=values,
   casadi_names={"hess": "chain_lag_hess_M", "jac": "chain_eq_jac_M"},
