@@ -9,9 +9,11 @@ from pathlib import Path
 import re
 from typing import Annotated
 
+import numpy as np
 import pytest
 
 import scaly as sc
+from scaly.codegen import render_c_module, render_c_source
 from scaly.codegen.c import render_program_c
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.model import as_concrete
@@ -167,3 +169,95 @@ def test_a_scalar_hint_makes_the_mapped_stage_hessian_straight_line() -> None:
   assert not any(n.op in (ProgramOp.FOR, ProgramOp.CALL) for stmt in stages[0].args[1:] for n in walk_program(stmt)), (
     "the hinted stage Hessian keeps a loop or a call"
   )
+
+
+def _unbumpercars_hessian(ncars: int) -> ConcreteFunction:
+  return as_concrete(registry.CASES["unbumpercars/hess/scaly"].build(ncars))
+
+
+def test_unbumpercars_scalar_hessian_stays_within_its_source_and_workspace_budgets() -> None:
+  # The scalar lowering of the typed problem's Hessian takes 92 KB of C and 8 KB of workspace. A call
+  # boundary that materializes the batched forward-mode seed tables would exceed the bounds.
+  module = render_c_module(_unbumpercars_hessian(2), vector_width=1)
+  assert len(module.body.encode()) < 200_000
+  assert module.workspace_size < 100_000
+
+
+def test_unbumpercars_hessian_keeps_its_car_and_pair_loops() -> None:
+  # Range IR inlines the row functions, so the step and wall rows become a loop over the cars and the
+  # pair rows a loop over the pairs. The source-line bound is what catches unrolled wall rows, since
+  # the car loops include the step. Storage for every car grows with C, so the loops are compared by
+  # how many loops and buffers they hold, not by their shapes.
+  lines, families = [], []
+  for ncars in (4, 8):
+    module = render_c_module(_unbumpercars_hessian(ncars))
+    lines.append(len(module.body.splitlines()))
+    family_of = {ncars: "car", ncars * (ncars - 1) // 2: "pair"}
+    found = []
+    for node in walk_program(main_proc(module.program)):
+      if node.op != ProgramOp.FOR:
+        continue
+      if node.attrs.get("vector_mapped"):
+        trips = int(node.attrs["vector_count"])
+      elif node.args[0].attrs.get("mapped"):
+        trips = int(node.args[0].args[1].attrs["value"])
+      else:
+        continue
+      body = list(walk_program(node))[1:]
+      found.append((family_of.get(trips, str(trips)), sum(n.op == ProgramOp.FOR for n in body), sum(n.op == ProgramOp.BUFFER for n in body)))
+    assert {"pair", "car"} <= {family for family, _, _ in found}, f"the Hessian lost a mapped row family at C={ncars}: {found}"
+    families.append(sorted(found))
+  assert lines[1] - lines[0] < 100, f"the Hessian source grew with the car count from C=4 to C=8: {lines}"
+  assert families[0] == families[1], f"the Hessian's car and pair loops changed between C=4 and C=8: {families}"
+
+
+def test_unbumpercars_c32_hessian_assembly_reads_narrow_index_tables() -> None:
+  """The C=32 Hessian assembly loops, over 3,379 and 3,441 positions, read their 24 index tables at the width the entries need."""
+  program = lower_function(_unbumpercars_hessian(32), vector_width="auto")
+  tables = {n.attrs["name"]: n for n in walk_program(program) if n.op == ProgramOp.BUFFER and n.attrs.get("index_table")}
+  # A vectorized loop records its trip count; a scalar one has it as the stop of its range.
+  assembly = [
+    n
+    for n in walk_program(program)
+    if n.op == ProgramOp.FOR and (n.attrs.get("vector_count") or n.args[0].args[1].attrs.get("value")) in (3379, 3441)
+  ]
+  read = {v.attrs["buffer"] for loop in assembly for v in walk_program(loop) if v.op == ProgramOp.VIEW and v.attrs["buffer"] in tables}
+  size = sum(len(tables[name].attrs["values"]) * tables[name].dtype.itemsize for name in read)
+  assert len(read) == 24 and size <= 204_600, f"{len(read)} assembly tables take {size} bytes"
+
+
+def test_gathered_pair_rows_keep_their_loops_in_the_sparse_jacobian() -> None:
+  """Rows over every pair of bodies, gathered from a mapped step's output, and rows per body stay
+  loops in the sparse Jacobian, so its source does not grow with the number of bodies. This is the
+  shape of a centralized one-step barrier filter."""
+  type Body = Annotated[sc.VectorXd, 3]
+
+  @sc.function("pair_gate_step")
+  def body_step(x: Body, u: Annotated[sc.VectorXd, 2]) -> Annotated[Body, "next"]:
+    return sc.stack([x[0] + 0.1 * x[2].cos() * u[0], x[1] + 0.1 * x[2].sin() * u[0], x[2] + 0.1 * u[1]])
+
+  @sc.function("pair_gate_pair")
+  def pair_row(xi: Body, xj: Body, xi_next: Body, xj_next: Body) -> Annotated[sc.Vector1d, "g"]:
+    d, d_prev = xj_next[:2] - xi_next[:2], xj[:2] - xi[:2]
+    return sc.stack([(sc.dot(d, d) + 0.01).sqrt() ** 0.84 - 0.5 * (sc.dot(d_prev, d_prev) + 0.01).sqrt()])
+
+  @sc.function("pair_gate_wall")
+  def wall_rows(x: Body, x_next: Body) -> Annotated[sc.Vector2d, "g"]:
+    return sc.stack([x_next[0] - 0.5 * x[0], 10.0 - x_next[1] * x_next[2].cos()])
+
+  def jacobian_lines(n: int) -> int:
+    n_pairs = n * (n - 1) // 2
+    idx_i, idx_j = [np.concatenate([np.arange(3) + 3 * k for k in bodies]) for bodies in np.triu_indices(n, k=1)]
+
+    @sc.function(f"pair_gate_rows_{n}")
+    def rows(
+      u: Annotated[sc.VectorXd, 2 * n], x: Annotated[sc.DenseTensor, sc.TensorType((3 * n,), diff=False)]
+    ) -> Annotated[sc.VectorXd, n_pairs + 2 * n, "g"]:
+      x_next = sc.vmap(body_step, n)(x, u).ravel()
+      pairs = sc.vmap(pair_row, n_pairs)(sc.gather(x, idx_i), sc.gather(x, idx_j), sc.gather(x_next, idx_i), sc.gather(x_next, idx_j)).ravel()
+      return sc.concat([pairs, sc.vmap(wall_rows, n)(x, x_next).ravel()])
+
+    return len(render_c_source(rows.factory(f"pair_gate_jac_{n}", ["u", "x"], [sc.factory.SpJac("g", "u")])).splitlines())
+
+  lines = [jacobian_lines(n) for n in (4, 8)]
+  assert lines[1] - lines[0] < 100, f"the Jacobian source grew with the number of bodies from 4 to 8: {lines}"
