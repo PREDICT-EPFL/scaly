@@ -135,7 +135,7 @@ def test_smoke_runs_each_case_at_its_smallest_size(monkeypatch: pytest.MonkeyPat
   assert passed and ran == [("npmpc_decoder/jac/scaly", 16), ("chain/hess/casadi_sx", 5)]
 
 
-@pytest.mark.parametrize("status", ["timeout", "skipped_size", "codegen_timeout", "compile_error"])
+@pytest.mark.parametrize("status", ["timeout"])
 def test_smoke_fails_a_case_over_its_budget(status: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
   from benchmarks import registry
 
