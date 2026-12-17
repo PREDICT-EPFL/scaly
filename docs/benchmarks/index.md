@@ -105,13 +105,14 @@ harness and its options.
 
 ## Measure one function
 
-Select one problem and size to measure a single generated function.
+Each benchmark is one generated function, named `<problem>/<kernel>/<implementation>`. Select one
+and a size to measure it alone.
 
 ```bash
-uv run benchmarks/run.py sweep --problems cholesky --sizes 16
-uv run benchmarks/run.py sweep --problems piqp_sparse --sizes 20
+uv run benchmarks/run.py sweep cholesky/factor/scaly:16
+uv run benchmarks/run.py sweep oscillating_masses/solve/scaly_sparse:20
 ```
 
-The first problem checks a Cholesky factor against NumPy. The second checks the generated PIQP
-solver against the vendored PIQP library. The sampler prepares the state with `setup` before
+The first checks a Cholesky factor against NumPy. The second checks the PIQP solver generated with
+Scaly against the vendored PIQP library. The sampler prepares the state with `setup` before
 Google Benchmark times calls to `solve`.

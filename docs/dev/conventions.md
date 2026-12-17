@@ -75,19 +75,15 @@ owns the relevant concept.
 
 ## Tests against benchmarks
 
-Correctness checks have two homes, and each check belongs in exactly one.
+The only correctness check that lives with a benchmark problem is the check of each of its cases,
+which runs on the compiled outputs for each sampled input set before timing. It compares them with
+a reference built independently of the code under test.
 
-`tests/` covers scaly itself: the intermediate representations, differentiation, code generation
-and solver plumbing. It mirrors `src/scaly/` directory for directory. It never imports
-`benchmarks.problems`, and it imports `benchmarks.harness` only in `tests/benchmarks/` and the viz
-recording tests.
-
-`benchmarks/problems/<problem>/checks.py` covers that problem: its input data, formulation, parameter
-layout, constant pins, and agreement between backends. A registered problem supplies a Python
-check that runs on the compiled outputs for each sampled input set before timing.
-
-When a check could go either way, ask whether retiring the problem would make it meaningless. If
-yes, it belongs to the problem. Benchmark problems come and go, but tests must not.
+Everything that tests scaly itself lives in `tests/`: the intermediate representations,
+differentiation, code generation, properties of the generated code and solver plumbing. `tests/`
+mirrors `src/scaly/` directory for directory. It reaches benchmark problems only through
+`benchmarks.registry` and never imports `benchmarks.problems`. Benchmark problems come and go, but
+tests must not.
 
 Never let a benchmark be the only thing exercising a compiler path. When it is, copy a small
 self-contained reproduction into `tests/`, differential against an unrolled or NumPy reference,

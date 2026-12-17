@@ -15,6 +15,8 @@ problems. These are the fastest validated Hessian implementations at each proble
 [sweep](scalability.md). The benchmark has no CasADi version of the chain controller with IPOPT.
 
 The comparison was measured at [`06e10c16`](https://github.com/PREDICT-EPFL/scaly/commit/06e10c16). It uses the [saved step data](../assets/benchmarks/closed_loop.steps.csv) and [episode summaries](../assets/benchmarks/closed_loop.summary.csv) from the October 29, 2026 study. Reproducing it requires that revision, since current `main` has no paired controller runner.
+Controllers for the same four problems, written with Scaly alone, are in the
+[closed-loop examples](https://github.com/PREDICT-EPFL/scaly/tree/main/examples/closed_loop).
 
 ## Where the time goes
 

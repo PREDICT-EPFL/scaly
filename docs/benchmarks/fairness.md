@@ -25,8 +25,17 @@ The closed-loop comparisons describe the October 29, 2026 runs at [`06e10c16`](h
   and chain and MX for neural-process MPC and unbumpercars. The same implementation supplies every
   oracle.
 - **Fresh processes and fixed CPU policy.** Each cell or provider runs once with an empty cache,
-  one benchmark at a time. Order seed 0 fixes the backend order. The runner checks the
-  `performance` governor and disabled boost state before and after each headline run.
+  one benchmark at a time. Order seed 0 fixes the order of the implementations. The runner checks
+  the `performance` governor and disabled boost state before and after each headline run.
+
+The October 29 study called CasADi's generated function directly. The current harness calls it
+through a small Scaly function that declares it with `sc.extern`, so that every benchmark is
+measured the same way. The wrapper passes the caller's buffers to CasADi's function without
+copying them. A check on the reference machine found that it adds 2 to 4 ns to race-car kernels
+that take 1.3 to 2.0 µs, and nothing measurable to a chain kernel that takes 56 µs. A CasADi
+result from the current harness counts the wrapper in its sizes, about 3 to 4 kB of C source and
+300 to 500 bytes of object code, and a few bytes of rounding in its workspace. Its stack frame
+estimate, vector width and argument counts describe the wrapper, not CasADi's code.
 
 ## The machine
 

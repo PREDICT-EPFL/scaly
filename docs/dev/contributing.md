@@ -170,7 +170,8 @@ Python groups include slow tests:
   and runner image.
 - `python / <version>` runs only the unit tests on linux-x86_64 for every Python version in the
   package classifiers.
-- `benchmarks / <platform>` runs the full benchmark smoke on each of the four platforms.
+- `benchmarks / <platform>` runs the benchmark smoke with more CasADi implementations, and one
+  sweep in two fresh processes, on each of the four platforms.
   The toolchain jobs run the closed-loop examples as part of pytest.
 
 Nightly compile caches and Google Benchmark builds start cold. The nightly saves native
@@ -200,8 +201,8 @@ and the run summary links to any earlier validation it reused.
 has its tests in `tests/passes/range/`. Outside the mirror:
 
 - `tests/integration/` holds workload-shaped end-to-end checks.
-- `tests/benchmarks/` tests problem registration, the native wrapper, and checks that gate timing.
-  The benchmark problems keep their own formulation gates.
+- `tests/benchmarks/` tests the benchmark harness, the registry of cases and properties of the
+  generated benchmark kernels.
   [Conventions](conventions.md#tests-against-benchmarks) explains which side a check belongs on.
 - `tests/typing/` holds the expected-error assertions that `ty check` covers.
 - `tests/baseline/` holds `pytest_nodeids.txt` and the generated-C snapshots under `c/`, checked by
