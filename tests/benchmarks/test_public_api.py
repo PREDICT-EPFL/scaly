@@ -15,11 +15,7 @@ PUBLIC = {
   "scaly.factory": set(sc.factory.__all__),
 }
 PROBLEMS = ROOT / "benchmarks/problems"
-FORMULATIONS = [
-  path
-  for path in sorted([*PROBLEMS.glob("*.py"), *PROBLEMS.glob("*/*.py")])
-  if path.name not in {"checks.py", "width_study.py"} and path != PROBLEMS / "__init__.py"
-]
+FORMULATIONS = [path for path in sorted([*PROBLEMS.glob("*.py"), *PROBLEMS.glob("*/*.py")]) if path != PROBLEMS / "__init__.py"]
 
 
 def private_uses(source: str) -> list[tuple[int, str]]:

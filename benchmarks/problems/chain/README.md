@@ -6,10 +6,9 @@ position while damping the swing of the masses in between. It is the suite's
 state-dimension scaling axis: `NX = 3·(2·(M−2)+1)` grows with `M` while the structure of
 the problem stays the same.
 
-- Formulation, plant, and CasADi mirror: `__init__.py`
-- Formulation gates: `checks.py` (run by `benchmarks/run.py smoke`)
-
-See the [closed-loop example](../../../examples/closed_loop/README.md) for the controller.
+The formulation in Scaly and in CasADi, the dense references and the cases are in `__init__.py`.
+The [closed-loop example](../../../examples/closed_loop/chain.py) runs a controller on a chain like
+this one.
 
 ## Model
 

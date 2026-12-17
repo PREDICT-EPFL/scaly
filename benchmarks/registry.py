@@ -1,7 +1,5 @@
 """Every benchmark case by name, gathered from the ``CASES`` of each module in ``benchmarks/problems``, and their selection.
 
-A package states its cases in its ``cases`` module if it has one, and in its ``__init__`` otherwise.
-
 The registry sits outside ``benchmarks.problems`` and the harness, so the command line and the tests
 reach every case here without importing a problem module, and the harness never imports one.
 """
@@ -10,7 +8,6 @@ from __future__ import annotations
 
 from fnmatch import fnmatchcase
 import importlib
-import importlib.util
 import pkgutil
 
 import benchmarks.problems
@@ -20,10 +17,7 @@ from benchmarks.harness.case import Case
 def _load() -> dict[str, Case]:
   cases: dict[str, Case] = {}
   for module in pkgutil.iter_modules(benchmarks.problems.__path__):
-    name = f"benchmarks.problems.{module.name}"
-    if module.ispkg and importlib.util.find_spec(f"{name}.cases"):
-      name += ".cases"
-    for case in importlib.import_module(name).CASES:
+    for case in importlib.import_module(f"benchmarks.problems.{module.name}").CASES:
       if len(case.name.split("/")) != 3 or case.name in cases:
         raise ValueError(f"{module.name}: case names are unique <problem>/<kernel>/<implementation>, got {case.name!r}")
       cases[case.name] = case
