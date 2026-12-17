@@ -18,7 +18,7 @@ from benchmarks import registry
 from benchmarks.harness import SMOKE_RESULTS, SWEEP_RESULTS, configure_math_policy
 from benchmarks.harness.cell import run_cell
 from benchmarks.harness.report import report
-from benchmarks.harness.study import SWEEP_GRID, run_study
+from benchmarks.study import SWEEP_GRID, run_study
 from benchmarks.harness.sweep import run_sweep
 
 # Every Scaly case, and CasADi through `sc.extern` on each Jacobian kernel in the encoding that compiles

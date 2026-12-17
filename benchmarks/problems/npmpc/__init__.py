@@ -279,7 +279,7 @@ def unpack_params(decoder: Decoder, p: np.ndarray) -> tuple[np.ndarray, float, n
   return p[pw_slice], float(p[dt_slice][0]), p[cost_slice], p[P_slice].reshape(NX, NX)
 
 
-def lag_hess_dense_reference(horizon: int, decoder: Decoder, z: np.ndarray, p: np.ndarray, lam_f: float, lam_g: np.ndarray) -> np.ndarray:
+def hess_reference(horizon: int, decoder: Decoder, z: np.ndarray, p: np.ndarray, lam_f: float, lam_g: np.ndarray) -> np.ndarray:
   """Dense NumPy Hessian of ``lam_f * f + dot(lam_g, [h_eq; g_ineq])``.
 
   Stage ``i`` touches ``x_i``, ``x_{i+1}`` and ``u_i``: the stage cost through the inter-stage
@@ -313,7 +313,7 @@ def lag_hess_dense_reference(horizon: int, decoder: Decoder, z: np.ndarray, p: n
   return dense
 
 
-def constraint_jac_dense_reference(horizon: int, decoder: Decoder, z: np.ndarray, p: np.ndarray) -> np.ndarray:
+def jac_reference(horizon: int, decoder: Decoder, z: np.ndarray, p: np.ndarray) -> np.ndarray:
   """Dense Jacobian of every equality and inequality row.
 
   Each stage's residual touches only its own state, control and successor state, so the dynamics
@@ -536,9 +536,9 @@ def values(axis: str, size: int, kernel: str) -> tuple[dict[str, np.ndarray], np
   z = sample_z(horizon)
   p = runtime_params(axis, decoder, z[:NX])
   if kernel == "jac":
-    return {"z": z, "p": p}, constraint_jac_dense_reference(horizon, decoder, z, p)
+    return {"z": z, "p": p}, jac_reference(horizon, decoder, z, p)
   lam_g = mixed_sign_multipliers(sum(constraint_counts(horizon)))
-  return {"z": z, "lam_f": np.array(1.0), "lam_g": lam_g, "p": p}, lag_hess_dense_reference(horizon, decoder, z, p, 1.0, lam_g)
+  return {"z": z, "lam_f": np.array(1.0), "lam_g": lam_g, "p": p}, hess_reference(horizon, decoder, z, p, 1.0, lam_g)
 
 
 def axis_cases(problem: str, sizes: tuple[int, ...], axis: str):

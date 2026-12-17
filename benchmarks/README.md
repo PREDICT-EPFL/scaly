@@ -16,6 +16,7 @@ The controllers that run in a loop against a simulated plant are
 - `run.py` is the command line: `smoke`, `sweep`, `study` and `report`.
 - `registry.py` collects the `CASES` of every module in `problems/` and selects cases by name.
 - `harness/` builds, checks and times one case at one size and writes the CSV. It names no problem.
+- `study.py` holds the grid of the published study and runs it.
 - `nlp.py` makes the cases for the sparse derivatives of a nonlinear program (NLP), from Scaly's
   solver and from CasADi's IPOPT oracles, all checked against one dense reference.
 - `problems/` holds one module or package per problem.
@@ -74,8 +75,9 @@ uv run benchmarks/run.py smoke cholesky oscillating_masses
 
 `smoke` runs each selected case once at its smallest size, every case in its own process and all
 of them in parallel, with a short timing. It fails unless every case compiles, passes its check
-and runs. A case whose solver plugin does not load is skipped, unless `SCALY_REQUIRE_SOLVERS`
-requires it. Without selectors, `smoke` runs every Scaly case and CasADi's `casadi_call_mx`
+and runs, so a selection must leave out the cases that exceed the compile limit at their smallest
+size: `chain/hess/casadi_mx`, `chain/jac/casadi_mx` and `unbumpercars/hess/casadi_sx`. A case whose
+solver plugin does not load is skipped, unless `SCALY_REQUIRE_SOLVERS` requires it. Without selectors, `smoke` runs every Scaly case and CasADi's `casadi_call_mx`
 Jacobians, the selection in `run.py`. Pull requests and the pre-merge command run that default.
 The nightly benchmark job adds the selection in `.github/actions/test/action.yml`. Each cell's
 files go to `benchmarks/results/smoke/<case>/<size>/`.
@@ -121,7 +123,7 @@ uv run benchmarks/run.py report benchmarks/results/<study-name>
 ```
 
 `study` runs the Hessian sweeps of the published study, defined as selectors in `SWEEP_GRID` in
-`harness/study.py`: `race_cars`, `npmpc`, `unbumpercars` and `chain`, or the entries it is given.
+`study.py`: `race_cars`, `npmpc`, `unbumpercars` and `chain`, or the entries it is given.
 It times each call for at least half a second, checks the `performance` governor and disabled
 boost unless given `--no-headline` or another `--boost`, and holds `~/.scaly-measuring` while it
 runs so that other work on the machine can wait. It writes each entry's CSV to
@@ -160,8 +162,8 @@ compared across implementations.
 
 A problem is `problems/<name>.py`, or a package `problems/<name>/` whose `__init__.py` holds the
 formulation in Scaly, its dense reference, the formulation in CasADi, the sampled values and then
-`CASES`, with CasADi code that needs its own file in `casadi.py` and an optional `README.md`. The
-registry finds it by its `CASES`, a tuple of `Case`. The Cholesky problem is a complete example:
+`CASES`, with an optional `README.md`. The registry finds it by its `CASES`, a tuple of `Case`. The
+Cholesky problem is a complete example:
 
 ```python
 from typing import Annotated
@@ -196,12 +198,13 @@ def sample(n: int, function) -> Sample:
 CASES = (Case("cholesky/factor/scaly", (4, 16, 32), build, sample),)
 ```
 
-`build` returns the function at one size. `sample` receives the size and the compiled function and
+`build` returns the function at one size. `sample` receives the size and the built function and
 returns a `Sample`: one or more input sets, each a tuple of arrays in the function's input order,
 and a check that raises on a wrong output for one set. The harness writes the inputs, calls the
 compiled code once per set, runs the check on its outputs and times the cell only if every set
 passes. A `Sample` can also carry `state_bytes`, for solver state prepared outside the timed call,
 and `columns`, values for the CSV columns that only some cases fill, such as `layout` and `nnz`.
+A new column of that kind is added to `FIELDS` in `harness/cell.py`.
 Each cell receives its case in a fresh process by pickling, so `build` and `sample` are module-level
 functions or partials of them. A case that needs a solver plugin names it in `solvers`.
 

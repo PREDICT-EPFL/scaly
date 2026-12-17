@@ -49,6 +49,8 @@ def n_param(n_masses: int) -> int:
   return n_state(n_masses) + N_PARAMS
 
 
+# The formulation in Scaly.
+
 type Control = Annotated[sc.VectorXd, NU]
 type Acceleration = Annotated[sc.Vector3d, "accel"]
 type Coefficient = Annotated[sc.DenseTensor, sc.TensorType((1,), diff=False)]
@@ -56,20 +58,20 @@ type Physics = Annotated[sc.DenseTensor, sc.TensorType((N_PARAMS,), diff=False)]
 
 
 @sc.function("chain_link_accel")
-def chain_link_accel_fn(dist: sc.Vector3d, mass: sc.Vector1d, spring_d: sc.Vector1d, rest_len: sc.Vector1d) -> Acceleration:
+def link_accel(dist: sc.Vector3d, mass: sc.Vector1d, spring_d: sc.Vector1d, rest_len: sc.Vector1d) -> Acceleration:
   return (spring_d[0] / mass[0]) * (1.0 - rest_len[0] / sc.norm_2(dist)) * dist
 
 
 @sc.function("chain_mass_accel")
-def chain_mass_accel_fn(
+def mass_accel(
   left: sc.Vector3d, pos: sc.Vector3d, right: sc.Vector3d, mass: sc.Vector1d, spring_d: sc.Vector1d, rest_len: sc.Vector1d, gravity: sc.Vector1d
 ) -> Acceleration:
-  left_accel = chain_link_accel_fn(pos - left, mass, spring_d, rest_len)
-  right_accel = chain_link_accel_fn(right - pos, mass, spring_d, rest_len)
+  left_accel = link_accel(pos - left, mass, spring_d, rest_len)
+  right_accel = link_accel(right - pos, mass, spring_d, rest_len)
   return right_accel - left_accel + sc.stack([0.0, 0.0, gravity[0]])
 
 
-def chain_ode_fn(n_masses: int) -> sc.Function:
+def ode_function(n_masses: int) -> sc.Function:
   """Build the continuous-time chain dynamics for the free masses and actuated end mass."""
   type State = Annotated[sc.VectorXd, n_state(n_masses)]
 
@@ -77,7 +79,7 @@ def chain_ode_fn(n_masses: int) -> sc.Function:
   def ode(x: State, u: Control, mass: Coefficient, spring_d: Coefficient, rest_len: Coefficient, gravity: Coefficient) -> Annotated[State, "xdot"]:
     positions = sc.concat([sc.const(np.zeros(3)), x[: 3 * (n_masses - 1)]])
     velocities = x[3 * (n_masses - 1) :]
-    accel = sc.vmap(chain_mass_accel_fn, n_masses - 2)(
+    accel = sc.vmap(mass_accel, n_masses - 2)(
       sc.window(positions, 0, 3),
       sc.window(positions, 3, 3),
       sc.window(positions, 6, 3),
@@ -91,9 +93,9 @@ def chain_ode_fn(n_masses: int) -> sc.Function:
   return ode
 
 
-def chain_step_fn(n_masses: int) -> sc.Function:
+def step_function(n_masses: int) -> sc.Function:
   """Build one fourth-order Runge-Kutta step with a runtime time step."""
-  ode = chain_ode_fn(n_masses)
+  ode = ode_function(n_masses)
   type State = Annotated[sc.VectorXd, n_state(n_masses)]
 
   @sc.function(f"chain_step_M{n_masses}")
@@ -114,28 +116,47 @@ def chain_step_fn(n_masses: int) -> sc.Function:
   return step
 
 
-def _eq_stage_fn(n_masses: int) -> sc.Function:
+def eq_stage_function(n_masses: int) -> sc.Function:
   nx, nz = n_state(n_masses), n_state(n_masses) + NU
 
   type State = Annotated[sc.VectorXd, nx]
 
   @sc.function(f"chain_eq_stage_M{n_masses}")
   def equality(z: Annotated[sc.VectorXd, nz], xnext: State, params: Physics) -> Annotated[State, "eq"]:
-    predicted = chain_step_fn(n_masses)(z[:nx], z[nx:], *[params[i : i + 1] for i in range(N_PARAMS)])
+    predicted = step_function(n_masses)(z[:nx], z[nx:], *[params[i : i + 1] for i in range(N_PARAMS)])
     return (predicted - xnext).scalar()
 
   return equality
 
 
-def _chain_eq_expr(z: sc.Expr, p: sc.Expr, n_masses: int) -> sc.Expr:
+def equalities(z: sc.Expr, p: sc.Expr, n_masses: int) -> sc.Expr:
   nx, nz = n_state(n_masses), n_state(n_masses) + NU
-  mapped = sc.vmap(_eq_stage_fn(n_masses), HORIZON)(sc.window(z, 0, nz), sc.window(z, nz, nz), sc.window(p, nx, 0)).ravel()
+  mapped = sc.vmap(eq_stage_function(n_masses), HORIZON)(sc.window(z, 0, nz), sc.window(z, nz, nz), sc.window(p, nx, 0)).ravel()
   return sc.concat([z[:nx] - p[:nx], mapped])
 
 
-def chain_eq_jac_dense_reference(n_masses: int, z: np.ndarray, p: np.ndarray) -> np.ndarray:
+def objective(z: sc.Expr, n_masses: int) -> sc.Expr:
+  # laopt transcribes on normalized time: each stage cost enters as h*(0.5*|x-xref|^2_P + 0.5*u'Pu) with h=1/N, the Mayer term unscaled.
   nx, nz = n_state(n_masses), n_state(n_masses) + NU
-  stage = _eq_stage_fn(n_masses).factory(
+  end = 3 * (n_masses - 2)
+  vel = 3 * (n_masses - 1)
+  h = 1.0 / HORIZON
+  ref = sc.const(np.array(END_REF))
+  cost = sc.const(0.0)
+  for i in range(HORIZON):
+    zi = z[i * nz : (i + 1) * nz]
+    cost = cost + h * 0.5 * (Q_END * sc.sumsqr(zi[end : end + 3] - ref) + Q_VEL * sc.sumsqr(zi[vel:nx]) + R_U * sc.sumsqr(zi[nx:]))
+  terminal = z[HORIZON * nz : HORIZON * nz + nx]
+  return cost + 0.5 * Q_END_TERMINAL * sc.sumsqr(terminal[end : end + 3] - ref)
+
+
+# The dense references: the constraint Jacobian from the stage function's own Jacobian, scattered
+# into place, and the Lagrangian Hessian by hyper-dual numbers on a NumPy copy of the dynamics.
+
+
+def jac_reference(n_masses: int, z: np.ndarray, p: np.ndarray) -> np.ndarray:
+  nx, nz = n_state(n_masses), n_state(n_masses) + NU
+  stage = eq_stage_function(n_masses).factory(
     f"chain_stage_dense_ref_M{n_masses}", ["z", "xnext", "params"], [sc.factory.Jac("eq", "z"), sc.factory.Jac("eq", "xnext")]
   )
   dense = np.zeros((nx * (HORIZON + 1), z.size), dtype=np.float64)
@@ -148,7 +169,7 @@ def chain_eq_jac_dense_reference(n_masses: int, z: np.ndarray, p: np.ndarray) ->
   return dense
 
 
-def _rhs_np(n_masses: int, x, u, params: np.ndarray):
+def rhs_np(n_masses: int, x, u, params: np.ndarray):
   mass, spring_d, rest_len, gravity = (float(value) for value in params[:4])
   positions = [x[3 * i : 3 * (i + 1)] for i in range(n_masses - 1)]
   velocities = [x[3 * (n_masses - 1 + i) : 3 * (n_masses + i)] for i in range(n_masses - 2)]
@@ -163,16 +184,16 @@ def _rhs_np(n_masses: int, x, u, params: np.ndarray):
   return np.concatenate([*velocities, u, *accel])
 
 
-def _step_np(n_masses: int, x, u, params: np.ndarray):
+def step_np(n_masses: int, x, u, params: np.ndarray):
   dt = float(params[-1])
-  k1 = _rhs_np(n_masses, x, u, params)
-  k2 = _rhs_np(n_masses, x + 0.5 * dt * k1, u, params)
-  k3 = _rhs_np(n_masses, x + 0.5 * dt * k2, u, params)
-  k4 = _rhs_np(n_masses, x + dt * k3, u, params)
+  k1 = rhs_np(n_masses, x, u, params)
+  k2 = rhs_np(n_masses, x + 0.5 * dt * k1, u, params)
+  k3 = rhs_np(n_masses, x + 0.5 * dt * k2, u, params)
+  k4 = rhs_np(n_masses, x + dt * k3, u, params)
   return x + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
 
 
-def chain_lag_hess_dense_reference(n_masses: int, z: np.ndarray, p: np.ndarray, lam_f: float, lam_g: np.ndarray) -> np.ndarray:
+def hess_reference(n_masses: int, z: np.ndarray, p: np.ndarray, lam_f: float, lam_g: np.ndarray) -> np.ndarray:
   """Dense NumPy Hessian of ``lam_f * f + dot(lam_g, eq)`` for ``scaly_nlp``.
 
   The stage cost and the RK4 step depend on one stage's ``z`` block only and the coupling to the
@@ -190,7 +211,7 @@ def chain_lag_hess_dense_reference(n_masses: int, z: np.ndarray, p: np.ndarray, 
 
   def stage(zi):
     cost = h * 0.5 * (Q_END * sumsqr(zi[end : end + 3] - ref) + Q_VEL * sumsqr(zi[vel:nx]) + R_U * sumsqr(zi[nx:]))
-    return [cost, *_step_np(n_masses, zi[:nx], zi[nx:], params)]
+    return [cost, *step_np(n_masses, zi[:nx], zi[nx:], params)]
 
   def terminal(xn):
     return [0.5 * Q_END_TERMINAL * sumsqr(xn[end : end + 3] - ref)]
@@ -203,45 +224,10 @@ def chain_lag_hess_dense_reference(n_masses: int, z: np.ndarray, p: np.ndarray, 
   return dense
 
 
-def _objective(z: sc.Expr, n_masses: int) -> sc.Expr:
-  # laopt transcribes on normalized time: each stage cost enters as h*(0.5*|x-xref|^2_P + 0.5*u'Pu) with h=1/N, the Mayer term unscaled.
-  nx, nz = n_state(n_masses), n_state(n_masses) + NU
-  end = 3 * (n_masses - 2)
-  vel = 3 * (n_masses - 1)
-  h = 1.0 / HORIZON
-  ref = sc.const(np.array(END_REF))
-  cost = sc.const(0.0)
-  for i in range(HORIZON):
-    zi = z[i * nz : (i + 1) * nz]
-    cost = cost + h * 0.5 * (Q_END * sc.sumsqr(zi[end : end + 3] - ref) + Q_VEL * sc.sumsqr(zi[vel:nx]) + R_U * sc.sumsqr(zi[nx:]))
-  terminal = z[HORIZON * nz : HORIZON * nz + nx]
-  return cost + 0.5 * Q_END_TERMINAL * sc.sumsqr(terminal[end : end + 3] - ref)
+# The formulation in CasADi.
 
 
-def scaly_nlp(n_masses: int) -> sc.Solver:
-  """Build the chain MPC solver with bounded controls and runtime initial state and physics."""
-  nx, nz = n_state(n_masses), n_state(n_masses) + NU
-  n_variables = n_dec(n_masses)
-  lb = np.full(n_variables, -np.inf)
-  ub = np.full(n_variables, np.inf)
-  for i in range(HORIZON):
-    lb[i * nz + nx : (i + 1) * nz] = -1.0
-    ub[i * nz + nx : (i + 1) * nz] = 1.0
-  problem_name = f"chain_M{n_masses}_N{HORIZON}"
-
-  @sc.problem(problem_name)
-  def problem(z: Annotated[sc.VectorXd, n_variables], p: Annotated[sc.VectorXd, n_param(n_masses)]) -> sc.ProblemSpec[sc.VectorXd]:
-    return sc.ProblemSpec(
-      minimize=_objective(z, n_masses),
-      eq=(_chain_eq_expr(z, p, n_masses),),
-      lb=sc.const(lb),
-      ub=sc.const(ub),
-    )
-
-  return sc.solver(problem, "ipopt", name=f"{problem_name}_ipopt")
-
-
-def _ca_rhs(n_masses: int, x, u, params):
+def casadi_rhs(n_masses: int, x, u, params):
   import casadi as ca
 
   mass, spring_d, rest_len, gravity, _ = [params[i] for i in range(N_PARAMS)]
@@ -258,23 +244,23 @@ def _ca_rhs(n_masses: int, x, u, params):
   return ca.vertcat(*velocities, u, *accel)
 
 
-def _ca_step(n_masses: int, x, u, params):
+def casadi_step(n_masses: int, x, u, params):
   dt = params[-1]
-  k1 = _ca_rhs(n_masses, x, u, params)
-  k2 = _ca_rhs(n_masses, x + 0.5 * dt * k1, u, params)
-  k3 = _ca_rhs(n_masses, x + 0.5 * dt * k2, u, params)
-  k4 = _ca_rhs(n_masses, x + dt * k3, u, params)
+  k1 = casadi_rhs(n_masses, x, u, params)
+  k2 = casadi_rhs(n_masses, x + 0.5 * dt * k1, u, params)
+  k3 = casadi_rhs(n_masses, x + 0.5 * dt * k2, u, params)
+  k4 = casadi_rhs(n_masses, x + dt * k3, u, params)
   return x + (dt / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
-def _ca_dynamics(n_masses: int, sym_t):
+def casadi_dynamics(n_masses: int, sym_t):
   import casadi as ca
 
   x = sym_t.sym("x", n_state(n_masses))
   u = sym_t.sym("u", NU)
   params = sym_t.sym("params", N_PARAMS)
   dt = params[-1]
-  ode = ca.Function(f"ca_chain_ode_M{n_masses}_{sym_t.__name__}", [x, u, params], [_ca_rhs(n_masses, x, u, params)])
+  ode = ca.Function(f"ca_chain_ode_M{n_masses}_{sym_t.__name__}", [x, u, params], [casadi_rhs(n_masses, x, u, params)])
   k1 = ode(x, u, params)
   k2 = ode(x + 0.5 * dt * k1, u, params)
   k3 = ode(x + 0.5 * dt * k2, u, params)
@@ -283,13 +269,13 @@ def _ca_dynamics(n_masses: int, sym_t):
   return ca.Function(f"ca_chain_step_M{n_masses}_{sym_t.__name__}", [x, u, params], [xnext])
 
 
-def _ca_eq(n_masses: int, sym_t, *, map_stages: bool, call_stages: bool):
+def casadi_equalities(n_masses: int, sym_t, *, map_stages: bool, call_stages: bool):
   import casadi as ca
 
   nx, nz = n_state(n_masses), n_state(n_masses) + NU
   z = (ca.MX if map_stages else sym_t).sym("z", n_dec(n_masses))
   p = (ca.MX if map_stages else sym_t).sym("p", n_param(n_masses))
-  step = _ca_dynamics(n_masses, sym_t) if map_stages or call_stages else None
+  step = casadi_dynamics(n_masses, sym_t) if map_stages or call_stages else None
   parts = [z[:nx] - p[:nx]]
   if map_stages:
     assert step is not None
@@ -300,26 +286,12 @@ def _ca_eq(n_masses: int, sym_t, *, map_stages: bool, call_stages: bool):
   else:
     for i in range(HORIZON):
       zi = z[i * nz : (i + 1) * nz]
-      xnext = step(zi[:nx], zi[nx:], p[nx:]) if step is not None else _ca_step(n_masses, zi[:nx], zi[nx:], p[nx:])
+      xnext = step(zi[:nx], zi[nx:], p[nx:]) if step is not None else casadi_step(n_masses, zi[:nx], zi[nx:], p[nx:])
       parts.append(xnext - z[(i + 1) * nz : (i + 1) * nz + nx])
   return z, p, ca.vertcat(*parts)
 
 
-def casadi_nlp(n_masses: int, encoding) -> tuple:
-  """The NLP in CasADi in the given ``benchmarks.nlp.Encoding``: decision vector, parameters, cost and constraints."""
-  import casadi as ca
-
-  z, p, eq = _ca_eq(n_masses, encoding.sym, map_stages=encoding.mapped, call_stages=encoding.calls)
-  nx, nz = n_state(n_masses), n_state(n_masses) + NU
-  end, vel, h = 3 * (n_masses - 2), 3 * (n_masses - 1), 1.0 / HORIZON
-  ref = ca.DM(np.asarray(END_REF).reshape(3, 1))
-  cost = 0
-  for i in range(HORIZON):
-    zi = z[i * nz : (i + 1) * nz]
-    cost += h * 0.5 * (Q_END * ca.sumsqr(zi[end : end + 3] - ref) + Q_VEL * ca.sumsqr(zi[vel:nx]) + R_U * ca.sumsqr(zi[nx:]))
-  terminal = z[HORIZON * nz : HORIZON * nz + nx]
-  cost += 0.5 * Q_END_TERMINAL * ca.sumsqr(terminal[end : end + 3] - ref)
-  return z, p, cost, eq
+# The sampled values.
 
 
 def initial_state(n_masses: int) -> np.ndarray:
@@ -340,13 +312,53 @@ def sample_inputs(n_masses: int) -> tuple[np.ndarray, np.ndarray]:
   return z, np.concatenate([base, PHYSICS])
 
 
+def scaly_nlp(n_masses: int) -> sc.Solver:
+  """Build the chain MPC solver with bounded controls and runtime initial state and physics."""
+  nx, nz = n_state(n_masses), n_state(n_masses) + NU
+  n_variables = n_dec(n_masses)
+  lb = np.full(n_variables, -np.inf)
+  ub = np.full(n_variables, np.inf)
+  for i in range(HORIZON):
+    lb[i * nz + nx : (i + 1) * nz] = -1.0
+    ub[i * nz + nx : (i + 1) * nz] = 1.0
+  problem_name = f"chain_M{n_masses}_N{HORIZON}"
+
+  @sc.problem(problem_name)
+  def problem(z: Annotated[sc.VectorXd, n_variables], p: Annotated[sc.VectorXd, n_param(n_masses)]) -> sc.ProblemSpec[sc.VectorXd]:
+    return sc.ProblemSpec(
+      minimize=objective(z, n_masses),
+      eq=(equalities(z, p, n_masses),),
+      lb=sc.const(lb),
+      ub=sc.const(ub),
+    )
+
+  return sc.solver(problem, "ipopt", name=f"{problem_name}_ipopt")
+
+
+def casadi_nlp(n_masses: int, encoding) -> tuple:
+  """The NLP in CasADi in the given ``benchmarks.nlp.Encoding``: decision vector, parameters, cost and constraints."""
+  import casadi as ca
+
+  z, p, eq = casadi_equalities(n_masses, encoding.sym, map_stages=encoding.mapped, call_stages=encoding.calls)
+  nx, nz = n_state(n_masses), n_state(n_masses) + NU
+  end, vel, h = 3 * (n_masses - 2), 3 * (n_masses - 1), 1.0 / HORIZON
+  ref = ca.DM(np.asarray(END_REF).reshape(3, 1))
+  cost = 0
+  for i in range(HORIZON):
+    zi = z[i * nz : (i + 1) * nz]
+    cost += h * 0.5 * (Q_END * ca.sumsqr(zi[end : end + 3] - ref) + Q_VEL * ca.sumsqr(zi[vel:nx]) + R_U * ca.sumsqr(zi[nx:]))
+  terminal = z[HORIZON * nz : HORIZON * nz + nx]
+  cost += 0.5 * Q_END_TERMINAL * ca.sumsqr(terminal[end : end + 3] - ref)
+  return z, p, cost, eq
+
+
 def values(n_masses: int, kernel: str) -> tuple[dict[str, np.ndarray], np.ndarray]:
   """The kernel's inputs at the sampled point, with mixed-sign multipliers, and its dense reference."""
   z, p = sample_inputs(n_masses)
   if kernel == "jac":
-    return {"z": z, "p": p}, chain_eq_jac_dense_reference(n_masses, z, p)
+    return {"z": z, "p": p}, jac_reference(n_masses, z, p)
   lam_g = mixed_sign_multipliers(n_state(n_masses) * (HORIZON + 1))
-  return {"z": z, "lam_f": np.array(1.0), "lam_g": lam_g, "p": p}, chain_lag_hess_dense_reference(n_masses, z, p, 1.0, lam_g)
+  return {"z": z, "lam_f": np.array(1.0), "lam_g": lam_g, "p": p}, hess_reference(n_masses, z, p, 1.0, lam_g)
 
 
 CASES = nlp_cases(

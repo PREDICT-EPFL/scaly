@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from benchmarks.harness import study
+from benchmarks import study
 
 
 @pytest.fixture

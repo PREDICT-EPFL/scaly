@@ -298,7 +298,7 @@ def casadi_function(fn, name: str, output: int) -> sc.Function:
     finally:
       os.chdir(cwd)
     source, header = (Path(directory, f"{name}.{suffix}").read_text() for suffix in "ch")
-  names = [fn.name_in(i).replace(":", "_") for i in range(fn.n_in())]
+  names = [fn.name_in(i) for i in range(fn.n_in())]
   results = ", ".join("out" if i == output else "0" for i in range(fn.n_out()))
   adapter = f"""#include "{name}.h"
 
@@ -370,13 +370,10 @@ def _build(nlp: _NLP, kernel: str, implementation: str, size: int):
 def _sample(nlp: _NLP, kernel: str, implementation: str, size: int, function: ConcreteFunction) -> Sample:
   built = _kernel(nlp, kernel, implementation, size)
   values, expected = nlp.values(size, kernel)
-  # Both implementations name the multipliers lam:f and lam:g. The first input is the decision
-  # vector, which each implementation names differently.
-  names = [name.replace(":", "_") for name in function.input_names]
-  names[0] = names[0] if names[0] in values else "z"
-  inputs = tuple(values[name] for name in names)
+  # The first input is the decision vector, which each implementation names differently. Scaly names
+  # the multipliers lam:f and lam:g.
+  inputs = (values["z"], *(values[name.replace(":", "_")] for name in function.input_names[1:]))
   reference = DenseReference(np.asarray(expected, dtype=np.float64).reshape(-1), built.rows, built.cols, built.shape, implementation, built.layout)
-  reference(0, (reference.expected.reshape(built.shape)[built.rows, built.cols],))
   return Sample((inputs,), reference, columns=dict(layout=built.layout, nnz=len(built.rows), coloring_width=built.coloring_width))
 
 

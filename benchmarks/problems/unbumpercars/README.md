@@ -101,11 +101,11 @@ between the two regimes toward a hard maximum of them.
 
 ## Benchmark
 
-Run the car-count sweep, or each case once at its smallest size, with
+Run the car-count sweep, or the cases that compile within the smoke budget once at two cars, with
 
 ```bash
 uv run benchmarks/run.py sweep unbumpercars
-uv run benchmarks/run.py smoke unbumpercars
+uv run benchmarks/run.py smoke 'unbumpercars/hess/scaly' 'unbumpercars/hess/casadi_mx*'
 ```
 
 Scaly maps the car step, pair rows and wall rows separately. CasADi builds the same formulation

@@ -68,7 +68,7 @@ def positions(x: np.ndarray) -> np.ndarray:
   return np.concatenate([np.zeros((*x.shape[:-1], 1, 3)), free], axis=-2)
 
 
-def run_episode(steps: int = 90) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[sc.SolverStats]]:
+def run_episode(steps: int = 90) -> tuple[np.ndarray, np.ndarray, list[sc.SolverStats], np.ndarray]:
   solve = sc.solver(chain_mpc, "ipopt", options={"print_level": 0, "sb": "yes", "tol": 1e-6})
   state = np.zeros(NX)
   state[:NPOS:3] = np.linspace(7.0 / (MASSES - 1), 7.0, MASSES - 1)
@@ -93,10 +93,10 @@ def run_episode(steps: int = 90) -> tuple[np.ndarray, np.ndarray, np.ndarray, li
     xs = np.concatenate([xs[1:], [plant_step(xs[-1], us[-1])]])
     xs[0] = state
     us = np.concatenate([us[1:], us[-1:]])
-  return np.array(states), np.array(controls), np.array(plans), stats
+  return np.array(states), np.array(controls), stats, np.array(plans)
 
 
-def record_episode(path: Path, states: np.ndarray, controls: np.ndarray, plans: np.ndarray, stats: list[sc.SolverStats]) -> None:
+def record_episode(path: Path, states: np.ndarray, controls: np.ndarray, stats: list[sc.SolverStats], plans: np.ndarray) -> None:
   from recording import Recorder, chain_plan_scene, chain_reference_scene, chain_scene
 
   chain = positions(states)
@@ -115,9 +115,9 @@ if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--record", type=Path, metavar="MCAP", help="write a Foxglove recording")
   args = parser.parse_args()
-  states, controls, plans, stats = run_episode()
+  states, controls, stats, plans = run_episode()
   errors = np.linalg.norm(states[:, NPOS - 3 : NPOS] - END_REF, axis=1)
   print(f"{len(stats)} steps, end-mass error {errors[0]:.3f} to {errors[-1]:.3f} m")
   if args.record is not None:
-    record_episode(args.record, states, controls, plans, stats)
+    record_episode(args.record, states, controls, stats, plans)
     print(f"Recorded {args.record}")

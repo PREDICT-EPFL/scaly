@@ -1,4 +1,4 @@
-"""Benchmark generation, correctness, and sweep helpers."""
+"""Result paths, the compilers' math flags, and inspection of generated sources and object files."""
 
 from pathlib import Path
 from functools import lru_cache

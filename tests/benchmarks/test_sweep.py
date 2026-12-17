@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 from types import SimpleNamespace
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -399,8 +400,6 @@ def test_sweep_cells_live_next_to_the_selected_csv(tmp_path: Path, monkeypatch: 
   monkeypatch.chdir(tmp_path)
   monkeypatch.setattr(sweep, "ProcessPoolExecutor", _InlinePool)
   monkeypatch.setattr(sweep, "run_cell", run_cell)
-  monkeypatch.setattr(sweep, "collect", lambda *args: {})
-  monkeypatch.setattr(sweep, "write", lambda *args: None)
   args = SimpleNamespace(
     repetitions=3,
     headline=False,
@@ -416,6 +415,8 @@ def test_sweep_cells_live_next_to_the_selected_csv(tmp_path: Path, monkeypatch: 
   assert len(cells) == 3
   assert [cell[2] for cell in cells] == [args.out.parent / f"repeat_{i}" / "chain" / "hess" / "scaly" / "3" for i in range(1, 4)]
   assert args.out.with_suffix(".summary.csv").is_file()
+  kernel = json.loads(Path(f"{args.out}.provenance.json").read_text())["compiler_commands"]["kernel"]
+  assert kernel["version"] and "-O3" in kernel["cflags"]
 
 
 def test_implementations_of_a_kernel_keep_the_seeded_order_and_rotate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

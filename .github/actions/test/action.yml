@@ -154,11 +154,11 @@ runs:
       shell: bash
       env:
         SUITE: ${{ inputs.suite }}
-      # The nightly suite also runs every CasADi encoding on at least one problem. It leaves out the
-      # cells over the compile budget at their smallest size: chain's casadi_mx and unbumpercars' casadi_sx.
+      # The nightly suite also runs every CasADi encoding on race cars, and on each other problem the
+      # encodings that compile in seconds at its smallest size.
       run: |
         selectors=()
-        if [ "$SUITE" = benchmarks ]; then selectors=('*/scaly*' '*/casadi_call_mx' '*/casadi_map_sx' '*/casadi_mx_gemm' race_cars 'chain/*/casadi_sx'); fi
+        if [ "$SUITE" = benchmarks ]; then selectors=('*/scaly*' '*/casadi_call_mx' race_cars 'chain/*/casadi_map_sx' 'npmpc*/*/casadi_mx*' 'unbumpercars/hess/casadi_mx*'); fi
         uv run benchmarks/run.py smoke "${selectors[@]}"
 
     - name: Repeated sweep

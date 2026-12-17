@@ -157,7 +157,7 @@ def benchmark_name(rendered: Rendered) -> str:
   return f"BM_{rendered.symbol}"
 
 
-def write_cpp(rendered: Rendered, out_dir: Path, input_paths: list[tuple[Path, ...]]) -> Path:
+def write_cpp(rendered: Rendered, out_dir: Path, input_paths: list[tuple[Path, ...]]) -> None:
   """Write the Google Benchmark wrapper for the typed ABI leaves in this cell."""
   symbol = rendered.symbol
   inputs, outputs = rendered.inputs, [type_ for type_, _ in rendered.outputs]
@@ -274,9 +274,7 @@ def write_cpp(rendered: Rendered, out_dir: Path, input_paths: list[tuple[Path, .
     "  return 0;",
     "}",
   ]
-  path = out_dir / "benchmark.cpp"
-  path.write_text("\n".join(lines) + "\n")
-  return path
+  (out_dir / "benchmark.cpp").write_text("\n".join(lines) + "\n")
 
 
 _STACK_PROBE = """\

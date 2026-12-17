@@ -73,9 +73,7 @@ FIELDS = [
 
 
 def row(**values) -> dict[str, object]:
-  out: dict[str, object] = {field: "" for field in FIELDS}
-  out.update({"size": 0, "compile_status": "", "runtime_status": "", **values})
-  return out
+  return dict.fromkeys(FIELDS, "") | values
 
 
 @dataclass(frozen=True)

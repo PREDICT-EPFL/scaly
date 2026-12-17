@@ -41,6 +41,9 @@ def n_param(horizon: int) -> int:
   return NX * (horizon + 1) + N_PARAMS
 
 
+# The formulation in Scaly.
+
+
 def dynamics(x, u, car):
   wheelbase, _, mass, c_m0, c_r0, c_r1, c_r2 = [car[i] for i in range(N_PARAMS)]
   phi, v = x[2], x[3]
@@ -107,6 +110,10 @@ def cost_stage(z: Stage, ref: State, car: CarParameters) -> Annotated[Stage, "re
   cos_ref, sin_ref = ref[2].cos(), ref[2].sin()
   dx, dy = z[0] - ref[0], z[1] - ref[1]
   return sc.stack([z[NX] - throttle_ref, z[NX + 1], cos_ref * dx + sin_ref * dy, -sin_ref * dx + cos_ref * dy, z[2] - ref[2], z[3] - v_ref])
+
+
+# The dense references, on a NumPy copy of the dynamics: the constraint Jacobian by complex step and
+# the Lagrangian Hessian by hyper-dual numbers.
 
 
 def dynamics_np(x, u, car: np.ndarray):
@@ -205,6 +212,9 @@ def hess_reference(horizon: int, z: np.ndarray, p: np.ndarray, lam_f: float, lam
     block = slice(NZ * i, NZ * (i + 1))
     dense[block, block] = lagrangian_hessian_np(stage, z[block], np.array(multipliers))
   return dense
+
+
+# The formulation in CasADi.
 
 
 def casadi_dynamics(x, u, car):

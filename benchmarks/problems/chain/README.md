@@ -29,7 +29,7 @@ xdot = [velocities of the intermediate masses; u; spring forces + gravity]
 ```
 
 Constants are symbolic parameters (per the roadmap's L4 requirement), defaulting to
-`m = 0.033`, `D = 1.0`, `L = 0.033`, `gravity = -9.81`, `dt = 0.2`. The model has no damping. `check_dims_and_rk4` compares the generated fourth-order Runge–Kutta step with the independent NumPy step to `1e-10`.
+`m = 0.033`, `D = 1.0`, `L = 0.033`, `gravity = -9.81`, `dt = 0.2`. The model has no damping.
 
 ## Cost, and the one deliberate divergence from laopt
 
@@ -74,9 +74,7 @@ worth knowing:
   and the argmin are unchanged, so nothing the sweeps measure is affected.
 - If laopt numbers are ever needed for a direct comparison, fix the example there
   (`state_cost.q(3*(M-2)) = -1.875`, which is `−Q_END · 0.75`) rather than re-splitting
-  the reference here. The `one_reference` gate exists to stop that regression: it
-  requires the objective's gradient to vanish in **every** end-mass block when the whole
-  chain sits on `END_REF` at rest.
+  the reference here.
 
 Only `u ∈ [-1, 1]^3` is constrained; there are no state constraints. The initial state
 is pinned with an explicit equality row, which is equivalent at the optimum to laopt's

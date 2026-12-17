@@ -121,8 +121,9 @@ z = [-2.34141442, 0.16122490, -10.00758909, -1.65464341]
 ```
 
 with a largest one-step residual of 1.7e-5 against velocity changes of magnitude up to 11 — agreement
-at the precision of their float32 checkpoint. That single number simultaneously pins the latent code
-for system 3 and establishes that this re-implementation of their decoder is faithful.
+at the precision of their float32 checkpoint. That single number both pinned the latent code for
+system 3 and showed that this re-implementation of their decoder was faithful. The episode and the
+check that compared the decoder with it were in this directory up to revision `c395879c`.
 
 ## Deliberate departures from the reference implementation
 

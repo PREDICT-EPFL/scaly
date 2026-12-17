@@ -1,4 +1,4 @@
-"""Run the frozen kernel sweeps and render the report."""
+"""Run the sweeps of the published study and render the report."""
 
 from __future__ import annotations
 

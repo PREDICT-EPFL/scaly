@@ -41,7 +41,7 @@ def check_solves(stats: list[SolverStats], steps: int, *, violations: np.ndarray
 
 
 def test_chain_moves_toward_reference(run_example) -> None:
-  states, controls, _, stats = run_example("chain", 20)
+  states, controls, stats, _ = run_example("chain", 20)
   check_solves(stats, 20)
   assert states.shape == (21, 21) and np.isfinite(states).all()
   assert controls.shape == (20, 3) and np.max(np.abs(controls)) <= 1.0 + 1e-9

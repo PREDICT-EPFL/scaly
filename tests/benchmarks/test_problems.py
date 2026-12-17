@@ -76,7 +76,8 @@ def _rendered(case: Case, size: int, out: Path):
 def test_a_new_problem_needs_no_wrapper_change(tmp_path: Path) -> None:
   (record,) = _run(TOY, 1, tmp_path / "cell")
   assert record["runtime_status"] == "ok", record["note"]
-  assert float(str(record["runtime_ns"])) > 0
+  for column in ("runtime_ns", "render_ms", "kernel_compile_ms", "wrapper_compile_ms", "link_ms", "source_bytes", "executable_bytes"):
+    assert float(str(record[column])) > 0, column
 
 
 def test_a_failing_check_keeps_the_timing_out(tmp_path: Path) -> None:
@@ -219,7 +220,7 @@ def test_record_separates_io_workspace_state_and_stack(tmp_path: Path) -> None:
   assert record["runtime_status"] == "ok", record["note"]
   assert record["input_bytes"] == 16 * 8
   assert record["output_bytes"] == 16 * 8 + 4
-  assert record["state_bytes"] == 0
+  assert record["workspace_bytes"] == record["state_bytes"] == 0
   assert record["vector_width"] in {1, 2, 4, 8}
   if sys.platform in {"linux", "darwin"}:
     assert isinstance(record["stack_bytes"], int) and record["stack_bytes"] > 0

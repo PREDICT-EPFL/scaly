@@ -44,6 +44,8 @@ def select(selectors: list[str]) -> list[tuple[Case, tuple[int, ...]]]:
     matched = [name for name in CASES if _matches(pattern, name)]
     if not matched:
       raise ValueError(f"{selector!r} selects no case; the cases are:\n  " + "\n  ".join(CASES))
+    if sizes and not all(size.isdecimal() for size in sizes.split(",")):
+      raise ValueError(f"{selector!r}: sizes are comma-separated integers")
     for name in matched:
       chosen.setdefault(name, set()).update(map(int, sizes.split(",")) if sizes else CASES[name].sizes)
   return [(CASES[name], tuple(sorted(sizes))) for name, sizes in chosen.items()]

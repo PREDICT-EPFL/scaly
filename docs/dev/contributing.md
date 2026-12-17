@@ -171,8 +171,8 @@ Python groups include slow tests:
 - `python / <version>` runs only the unit tests on linux-x86_64 for every Python version in the
   package classifiers.
 - `benchmarks / <platform>` runs the benchmark smoke with more CasADi implementations, and one
-  sweep in two fresh processes, on each of the four platforms.
-  The toolchain jobs run the closed-loop examples as part of pytest.
+  sweep in two fresh processes, on each of the four platforms. The toolchain jobs run the
+  closed-loop examples as part of pytest.
 
 Nightly compile caches and Google Benchmark builds start cold. The nightly saves native
 libraries and Google Benchmark builds on main so pull requests can reuse them. On Mondays the

@@ -64,6 +64,8 @@ def n_rows(ncars: int) -> int:
   return ncars * (ncars - 1) // 2 + 4 * ncars
 
 
+# The formulation in Scaly.
+
 type State = Annotated[sc.VectorXd, NSTATE]
 type Control = Annotated[sc.VectorXd, NCTRL]
 type Physics = Annotated[sc.VectorXd, N_PHYSICS]
@@ -172,6 +174,9 @@ def cost_and_rows(ncars: int, z: sc.Expr, bar_x: sc.Expr, u_des: sc.Expr, pw: sc
   diff = u - u_des
   weights = sc.const(np.tile(np.asarray(R, dtype=np.float64), ncars))
   return sc.dot(diff, weights * diff) + SLACK_WEIGHT * slack.sum(), g
+
+
+# The formulation in CasADi, which also gives the reference.
 
 
 def casadi_world_velocity(x, physics):
@@ -322,6 +327,9 @@ def casadi_formulation(ncars: int, sym, *, batched: bool = False) -> tuple:
   du = u - u_des
   cost = ca.dot(du, ca.DM(weights) * du) + SLACK_WEIGHT * ca.sum1(slack)
   return z, p, cost, g
+
+
+# The sampled values.
 
 
 def arena_states(ncars: int) -> np.ndarray:

@@ -23,14 +23,6 @@ def _fresh_cell(case: Case, size: int, out_dir: Path, options: dict) -> list[dic
   return results
 
 
-def kernels(cells: list[tuple[Case, tuple[int, ...]]]) -> list[list[tuple[Case, tuple[int, ...]]]]:
-  """Group cases that differ only in their implementation, in the order each kernel and implementation first appears."""
-  groups: dict[str, list[tuple[Case, tuple[int, ...]]]] = {}
-  for case, sizes in cells:
-    groups.setdefault(case.name.rsplit("/", 1)[0], []).append((case, sizes))
-  return list(groups.values())
-
-
 def summarize_runs(rows: list[dict], out: Path) -> None:
   """Report dispersion across fresh processes while retaining every raw row."""
   groups = {}
@@ -100,16 +92,18 @@ def run_sweep(cells: list[tuple[Case, tuple[int, ...]]], args, cli_args: list[st
   )
   ok, rows = True, []
   rng = random.Random(args.order_seed)
-  orders = []
-  for group in kernels(cells):
+  # The cases of one kernel differ only in their implementation.
+  orders: dict[str, list[tuple[Case, tuple[int, ...]]]] = {}
+  for case, sizes in cells:
+    orders.setdefault(case.name.rsplit("/", 1)[0], []).append((case, sizes))
+  for group in orders.values():
     rng.shuffle(group)
-    orders.append(group)
   gave_up: dict[str, tuple[int, str]] = {}
   with args.out.open("w", newline="") as fp:
     writer = csv.DictWriter(fp, fieldnames=FIELDS)
     writer.writeheader()
     for repetition in range(repetitions):
-      for initial in orders:
+      for initial in orders.values():
         offset = repetition % len(initial)
         group = initial[offset:] + initial[:offset]
         for size in sorted({size for _, sizes in group for size in sizes}):
