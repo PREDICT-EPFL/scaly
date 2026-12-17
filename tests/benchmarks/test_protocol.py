@@ -135,16 +135,15 @@ def test_smoke_runs_each_case_at_its_smallest_size(monkeypatch: pytest.MonkeyPat
   assert passed and ran == [("npmpc_decoder/jac/scaly", 16), ("chain/hess/casadi_sx", 5)]
 
 
-@pytest.mark.parametrize("status", ["timeout"])
-def test_smoke_fails_a_case_over_its_budget(status: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_smoke_fails_a_case_over_its_budget(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
   from benchmarks import registry
 
   monkeypatch.delenv("SCALY_REQUIRE_SOLVERS", raising=False)
-  over = {"compile_status": status, "runtime_status": "skipped", "runtime_ns": "", "note": "over budget"}
+  over = {"compile_status": "timeout", "runtime_status": "skipped", "runtime_ns": "", "note": "over budget"}
   cells = registry.select(["race_cars/jac/scaly:5", "race_cars/jac/casadi_sx:5"])
   passed, _ = _smoke(monkeypatch, cells, {"race_cars/jac/scaly": OK, "race_cars/jac/casadi_sx": over})
   assert not passed
-  assert f"smoke failed: race_cars/jac/casadi_sx size=5: {status}/skipped" in capsys.readouterr().out
+  assert "smoke failed: race_cars/jac/casadi_sx size=5: timeout/skipped" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("required", ["", "sqp"])

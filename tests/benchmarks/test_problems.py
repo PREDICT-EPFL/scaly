@@ -245,6 +245,7 @@ def test_a_casadi_kernel_through_extern_gives_casadi_values(tmp_path: Path, kern
 
   fun = as_concrete(casadi_function(oracle, f"extern_{kernel}", output))
   rendered = render(fun, tmp_path)
+  assert rendered.workspace_bytes >= 8 * oracle.sz_w() > 0
   paths, _ = write_inputs(tmp_path, rendered.inputs, (tuple(args),))
   gbench.write_cpp(rendered, tmp_path, paths)
   status, _, note, _ = gbench.compile_kernel(rendered, tmp_path, timeout=60)
