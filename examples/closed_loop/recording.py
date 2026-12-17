@@ -1,11 +1,9 @@
-"""Record the closed-loop examples as Foxglove scenes and telemetry."""
+"""Record the closed-loop examples for Foxglove: the scene, the applied controls and the solver telemetry."""
 
-from __future__ import annotations
-
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Self
+from typing import Self
 
 import numpy as np
 from foxglove import Channel, Context, open_mcap
@@ -28,129 +26,249 @@ from foxglove.messages import (
   Timestamp,
   Vector3,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel
 
 from scaly import SolverStats
 
-
-class _Schema(BaseModel):
-  model_config = ConfigDict(extra="forbid")
+type Point = Sequence[float] | np.ndarray
 
 
-class RunMetadata(_Schema):
-  run_id: str
+class RunMetadata(BaseModel):
   problem: str
   solver: str
-  oracle: str | None
-  seed: int
-  dt: float = Field(gt=0.0)
-  config: dict[str, Any] = Field(default_factory=dict)
+  dt: float
 
 
-class ScalarTelemetry(_Schema):
-  step: int = Field(ge=0)
-  time_s: float = Field(ge=0.0)
+class ControlState(BaseModel):
+  step: int
+  time_s: float
+  entity_id: str
+  applied: list[float]
+  desired: list[float] = []
+
+
+class ScalarTelemetry(BaseModel):
+  step: int
+  time_s: float
   success: bool
-  solver_time_ms: float = Field(ge=0.0)
-  fe_time_ms: float = Field(default=0.0, ge=0.0)
-  objective: float | None = None
+  solver_time_ms: float
+  fe_time_ms: float
+  objective: float
   constraint_margin: float | None = None
-  scalars: dict[str, float] = Field(default_factory=dict)
+  scalars: dict[str, float]
 
 
-def solver_telemetry(stats: SolverStats, step: int, time_s: float, *, constraint_margin: float | None = None, **scalars: float) -> ScalarTelemetry:
-  return ScalarTelemetry(
-    step=step,
-    time_s=time_s,
-    success=stats.to_solver_status().ok,
-    solver_time_ms=1000.0 * stats.t_total,
-    fe_time_ms=1000.0 * stats.t_fe,
-    objective=stats.obj if np.isfinite(stats.obj) else None,
-    constraint_margin=constraint_margin,
-    scalars={
-      "iterations": float(stats.iter),
-      **{name: float(getattr(stats, name)) for name in ("n_eval_f", "n_eval_g", "n_eval_grad_f", "n_eval_jac_g", "n_eval_h")},
-      "qp_or_solver_time_ms": 1000.0 * (stats.t_qp + stats.t_solver),
-      "globalization_time_ms": 1000.0 * stats.t_globalization,
-      "glue_time_ms": 1000.0 * stats.t_glue,
-      **scalars,
-    },
+class Recorder:
+  """One episode in an MCAP file, each message stamped with the simulated time of its step.
+
+  The layouts in this directory read `/scene`, `/scene/static`, `/scene/horizon`, `/tf`,
+  `/control`, `/telemetry` and `/run/metadata`.
+  """
+
+  def __init__(self, path: Path, problem: str, dt: float, center: Point = (0.0, 0.0, 0.0)):
+    self.dt = dt
+    self.context = Context()
+    self.writer = open_mcap(path, allow_overwrite=True, context=self.context)
+    self.json: dict[str, Channel] = {}
+    self.scenes: dict[str, SceneUpdateChannel] = {}
+    self.tf = FrameTransformsChannel("/tf", context=self.context)
+    self.log("/run/metadata", 0, RunMetadata(problem=problem, solver="ipopt", dt=dt))
+    # Shift the scene so that the 3D panel, which looks at the origin, sees its middle.
+    self.tf.log(FrameTransforms(transforms=[_frame(0.0, "world", "scene", -np.asarray(center, dtype=float))]), log_time=0)
+
+  def log(self, topic: str, step: int, message: BaseModel) -> None:
+    if topic not in self.json:
+      self.json[topic] = Channel(topic, schema=type(message).model_json_schema(), message_encoding="json", context=self.context)
+    self.json[topic].log(message.model_dump(mode="json"), log_time=self._ns(step))
+
+  def scene(self, step: int, update: SceneUpdate, *, topic: str = "/scene", frames: Sequence[FrameTransform] = ()) -> None:
+    """Log a scene, after the frames it is drawn in so that it never shows the previous step's pose."""
+    if frames:
+      self.tf.log(FrameTransforms(transforms=list(frames)), log_time=self._ns(step))
+    if topic not in self.scenes:
+      self.scenes[topic] = SceneUpdateChannel(topic, context=self.context)
+    self.scenes[topic].log(update, log_time=self._ns(step))
+
+  def control(self, step: int, entity_id: str, applied: Point, desired: Point = ()) -> None:
+    message = ControlState(
+      step=step, time_s=step * self.dt, entity_id=entity_id, applied=list(map(float, applied)), desired=list(map(float, desired))
+    )
+    self.log("/control", step, message)
+
+  def telemetry(self, step: int, stats: SolverStats, *, constraint_margin: float | None = None, **scalars: float) -> None:
+    message = ScalarTelemetry(
+      step=step,
+      time_s=step * self.dt,
+      success=stats.to_solver_status().ok,
+      solver_time_ms=1000.0 * stats.t_total,
+      fe_time_ms=1000.0 * stats.t_fe,
+      objective=stats.obj,
+      constraint_margin=constraint_margin,
+      scalars={
+        "iterations": float(stats.iter),
+        "qp_or_solver_time_ms": 1000.0 * (stats.t_qp + stats.t_solver),
+        "glue_time_ms": 1000.0 * stats.t_glue,
+        **{name: float(value) for name, value in scalars.items()},
+      },
+    )
+    self.log("/telemetry", step, message)
+
+  def _ns(self, step: int) -> int:
+    return round(step * self.dt * 1_000_000_000)
+
+  def __enter__(self) -> Self:
+    return self
+
+  def __exit__(self, *_) -> None:
+    self.writer.close()
+
+
+def _timestamp(time_s: float) -> Timestamp:
+  nanoseconds = round(time_s * 1_000_000_000)
+  return Timestamp(sec=nanoseconds // 1_000_000_000, nsec=nanoseconds % 1_000_000_000)
+
+
+def _color(rgb: tuple[float, float, float], alpha: float = 1.0) -> Color:
+  return Color(r=rgb[0], g=rgb[1], b=rgb[2], a=alpha)
+
+
+IDENTITY = Quaternion(x=0.0, y=0.0, z=0.0, w=1.0)
+
+
+def _yaw_quaternion(yaw: float) -> Quaternion:
+  return Quaternion(x=0.0, y=0.0, z=float(np.sin(0.5 * yaw)), w=float(np.cos(0.5 * yaw)))
+
+
+def _frame(time_s: float, parent: str, child: str, translation: Point, rotation: Quaternion = IDENTITY) -> FrameTransform:
+  x, y, z = map(float, translation)
+  return FrameTransform(
+    timestamp=_timestamp(time_s), parent_frame_id=parent, child_frame_id=child, translation=Vector3(x=x, y=y, z=z), rotation=rotation
   )
 
 
-class PlanarVehicleState(_Schema):
-  step: int = Field(ge=0)
-  time_s: float = Field(ge=0.0)
-  vehicle_id: str
-  x: float
-  y: float
-  yaw: float
+def _strip(points: np.ndarray, thickness: float, color: Color, *, loop: bool = False) -> LinePrimitive:
+  return LinePrimitive(
+    type=LinePrimitiveLineType.LineLoop if loop else LinePrimitiveLineType.LineStrip,
+    thickness=thickness,
+    points=[Point3(x=float(x), y=float(y), z=float(z)) for x, y, z in points],
+    color=color,
+  )
 
 
-class PointState3D(_Schema):
-  step: int = Field(ge=0)
-  time_s: float = Field(ge=0.0)
-  point_id: str
-  x: float
-  y: float
-  z: float
+def _flat(xy: np.ndarray, z: float) -> np.ndarray:
+  return np.column_stack([xy, np.full(len(xy), z)])
 
 
-class ControlState(_Schema):
-  step: int = Field(ge=0)
-  time_s: float = Field(ge=0.0)
-  entity_id: str
-  applied: list[float]
-  desired: list[float] = Field(default_factory=list)
+def _sphere(center: Point, size: float, color: Color) -> SpherePrimitive:
+  x, y, z = map(float, center)
+  return SpherePrimitive(pose=Pose(position=Vector3(x=x, y=y, z=z), orientation=IDENTITY), size=Vector3(x=size, y=size, z=size), color=color)
 
 
-class HorizonPath(_Schema):
-  """A planned or predicted path over one control horizon, in scene coordinates."""
+def _vector_arrow(origin: Point, vector: Point, color: Color, *, scale: float, shaft_diameter: float) -> list[ArrowPrimitive]:
+  """An arrow `scale * |vector|` long from `origin` along `vector`, or none when it would have no length."""
+  values = np.asarray(vector, dtype=np.float64)
+  length = scale * float(np.linalg.norm(values))
+  if length < 1e-9:
+    return []
+  # Arrows point along their pose's +X axis, so rotate +X onto the vector.
+  direction = values / np.linalg.norm(values)
+  axis = np.array([0.0, -direction[2], direction[1]])
+  norm = float(np.linalg.norm(axis))
+  if norm < 1e-12:
+    orientation = IDENTITY if direction[0] > 0.0 else Quaternion(x=0.0, y=0.0, z=1.0, w=0.0)
+  else:
+    half = 0.5 * float(np.arccos(np.clip(direction[0], -1.0, 1.0)))
+    axis = axis * (float(np.sin(half)) / norm)
+    orientation = Quaternion(x=float(axis[0]), y=float(axis[1]), z=float(axis[2]), w=float(np.cos(half)))
+  x, y, z = map(float, origin)
+  return [
+    ArrowPrimitive(
+      pose=Pose(position=Vector3(x=x, y=y, z=z), orientation=orientation),
+      shaft_length=0.75 * length,
+      shaft_diameter=shaft_diameter,
+      head_length=0.25 * length,
+      head_diameter=2.0 * shaft_diameter,
+      color=color,
+    )
+  ]
 
-  step: int = Field(ge=0)
-  time_s: float = Field(ge=0.0)
-  path_id: str
-  x: list[float]
-  y: list[float]
-  yaw: list[float] = Field(default_factory=list)
+
+# Chain of masses: the fixed anchor, the actuated end mass and the masses between them get a colour each.
+CHAIN_COLORS = {
+  "link": (0.20, 0.72, 0.95),
+  "mass": (1.00, 0.48, 0.10),
+  "anchor": (0.55, 0.58, 0.62),
+  "end": (0.96, 0.26, 0.21),
+  "control": (0.18, 0.80, 0.44),
+  "trail": (0.60, 0.62, 0.70),
+  "plan": (0.95, 0.20, 0.70),
+  "reference": (0.95, 0.80, 0.20),
+}
+CHAIN_RADIUS = 0.08
 
 
-class ChainPlan(_Schema):
-  """One open-loop plan for a chain: the predicted shape at every node of the control horizon.
+def chain_scene(time_s: float, masses: np.ndarray, trail: np.ndarray, control: np.ndarray | None) -> SceneUpdate:
+  """The chain through its masses, from the anchor to the larger end mass, and the path of the end mass so far.
 
-  `nodes` holds one entry per horizon node, each the flattened `x, y, z` of every mass from the
-  anchor outwards, so a plan of `H + 1` nodes over `M` masses is `H + 1` lists of `3 * M` floats.
+  The control is the end mass's velocity, drawn as an arrow 0.6 m long per unit command.
   """
-
-  step: int = Field(ge=0)
-  time_s: float = Field(ge=0.0)
-  n_masses: int = Field(ge=2)
-  nodes: list[list[float]]
-
-
-class FurutaState(_Schema):
-  """One pose of a Furuta pendulum: the pendulum angle from upright, the arm angle, and the torque.
-
-  `theta` is zero upright and `pi` hanging, `phi` rotates the arm about the vertical, and `torque`
-  acts on the arm -- the same three numbers the controller's state and input are written in.
-  """
-
-  step: int = Field(ge=0)
-  time_s: float = Field(ge=0.0)
-  theta: float
-  phi: float
-  torque: float
-
-
-class FurutaPlan(_Schema):
-  """One solved horizon for a Furuta pendulum: the two angles at every node of the prediction."""
-
-  step: int = Field(ge=0)
-  time_s: float = Field(ge=0.0)
-  theta: list[float]
-  phi: list[float]
+  spheres = []
+  for index, point in enumerate(masses):
+    role = "anchor" if index == 0 else ("end" if index == len(masses) - 1 else "mass")
+    spheres.append(_sphere(point, 2 * CHAIN_RADIUS * (1.4 if role == "end" else 1.0), _color(CHAIN_COLORS[role])))
+  arrows = (
+    [] if control is None else _vector_arrow(masses[-1], control, _color(CHAIN_COLORS["control"]), scale=0.6, shaft_diameter=0.5 * CHAIN_RADIUS)
+  )
+  timestamp = _timestamp(time_s)
+  entities = [
+    SceneEntity(
+      timestamp=timestamp,
+      frame_id="scene",
+      id="chain",
+      lines=[_strip(masses, 0.4 * CHAIN_RADIUS, _color(CHAIN_COLORS["link"]))],
+      spheres=spheres,
+      arrows=arrows,
+    )
+  ]
+  if len(trail) > 1:
+    entities.append(
+      SceneEntity(
+        timestamp=timestamp, frame_id="scene", id="chain/trail", lines=[_strip(trail, 0.25 * CHAIN_RADIUS, _color(CHAIN_COLORS["trail"], 0.7))]
+      )
+    )
+  return SceneUpdate(entities=entities)
 
 
+def chain_plan_scene(time_s: float, plan: np.ndarray) -> SceneUpdate:
+  """The planned chain at every node of the horizon, faint, and the path the plan takes the end mass along."""
+  rgb = CHAIN_COLORS["plan"]
+  lines = [_strip(node, 0.02, _color(rgb, 0.25)) for node in plan]
+  lines.append(_strip(plan[:, -1], 0.04, _color(rgb, 0.9)))
+  return SceneUpdate(entities=[SceneEntity(timestamp=_timestamp(time_s), frame_id="scene", id="chain/plan", lines=lines)])
+
+
+def chain_reference_scene(reference: Point) -> SceneUpdate:
+  x, y, z = map(float, reference)
+  rgb = CHAIN_COLORS["reference"]
+  label = TextPrimitive(
+    pose=Pose(position=Vector3(x=x, y=y, z=z + 3 * CHAIN_RADIUS), orientation=IDENTITY),
+    billboard=True,
+    font_size=12.0,
+    scale_invariant=True,
+    color=_color(rgb),
+    text=f"end-mass reference (x={x:.2f})",
+  )
+  entity = SceneEntity(
+    timestamp=_timestamp(0.0),
+    frame_id="scene",
+    id="chain/reference/end-mass reference",
+    spheres=[_sphere((x, y, z), 3 * CHAIN_RADIUS, _color(rgb, 0.4))],
+    texts=[label],
+  )
+  return SceneUpdate(entities=[entity])
+
+
+# Cars: one colour per car, shaded toward green under drive and red under braking for the race car.
 CAR_COLORS = (
   (0.12, 0.47, 0.87),
   (0.89, 0.24, 0.20),
@@ -165,121 +283,37 @@ APPLIED_COLOR = (0.08, 0.08, 0.08)
 ACCEL_COLOR = (0.15, 0.80, 0.30)
 BRAKE_COLOR = (0.90, 0.15, 0.15)
 WHEEL_COLOR = (0.10, 0.10, 0.12)
-# Chain scene: one colour per role, so the fixed wall anchor and the actuated end mass that
-# carries the control arrow are told apart from the masses that only obey the springs.
-CHAIN_COLORS = {
-  "link": (0.20, 0.72, 0.95),
-  "mass": (1.00, 0.48, 0.10),
-  "anchor": (0.55, 0.58, 0.62),
-  "end": (0.96, 0.26, 0.21),
-  "control": (0.18, 0.80, 0.44),
-  "trail": (0.60, 0.62, 0.70),
-  "plan": (0.95, 0.20, 0.70),
-}
-# Marker colours for the labelled reference points, taken in the order they are handed over.
-CHAIN_REFERENCE_COLORS = ((0.95, 0.80, 0.20), (0.62, 0.45, 0.92), (0.20, 0.80, 0.85))
-# Furuta scene: the arm and the pendulum are the two moving bodies, so they get distinct colours,
-# and the arm-angle bound the slack softens is drawn in its own so an active bound is visible.
-FURUTA_COLORS = {
-  "base": (0.35, 0.38, 0.42),
-  "shaft": (0.55, 0.58, 0.62),
-  "arm": (0.20, 0.72, 0.95),
-  "pendulum": (1.00, 0.48, 0.10),
-  "tip": (0.96, 0.26, 0.21),
-  "torque": (0.18, 0.80, 0.44),
-  "trail": (0.60, 0.62, 0.70),
-  "plan": (0.95, 0.20, 0.70),
-  "limit": (0.90, 0.30, 0.30),
-}
 
 
 @dataclass(frozen=True)
 class CarShape:
-  """Body geometry and control depiction used by `planar_car_scene`.
+  """How to draw a car, in metres, and how to draw its control.
 
-  `center_offset` is how far the body centre sits ahead of the recorded `(x, y)`, so a
-  model whose position tracks the centre of gravity rather than the geometric centre
-  still draws in the right place.
+  `center_offset` is how far the body centre sits ahead of the recorded position. `safety_radius`
+  is half the distance at which two cars touch, and `keep_out_radius` the larger disc the filter
+  keeps clear, drawn fainter.
 
-  `safety_radius` is the body disc — half the centre distance at which two cars touch.
-  `keep_out_radius` is the larger disc a filter actually enforces, drawn fainter so the
-  margin between the two is visible; either is disabled by setting it to 0.
+  A shape draws the control one of two ways. With `arrow_length`, the command (throttle, steering in
+  [-1, 1]) is an arrow ahead of the car, the desired command in the car's colour and the applied one
+  in black. With `wheelbase`, the command (drive force, steering angle in radians) turns the front
+  wheels and shades the body; `max_throttle` scales the force.
+  """
 
-  There are two ways to draw the control, and a shape picks one by setting its length:
-
-  - `arrow_length` draws arrows out in front of the car at full throttle. The command is
-    read as (throttle, steering normalized to [-1, 1]), which `max_throttle` and
-    `max_steer` scale into physical units.
-  - `wheelbase` draws the two front wheels turned by the steering angle and shades the
-    body green under drive, red under braking. The command is read as (drive force,
-    steering angle in radians); `max_throttle` normalizes the force and `max_steer`
-    clamps the angle. This suits a car whose steering is already a physical angle, where
-    an arrow sticking out ahead of the body just reads as a heading vector."""
-
-  length: float = 0.45
-  width: float = 0.24
-  height: float = 0.15
+  length: float
+  width: float
+  height: float
+  max_steer: float
   center_offset: float = 0.0
   safety_radius: float = 0.0
   keep_out_radius: float = 0.0
   max_throttle: float = 1.0
-  max_steer: float = 0.0
   arrow_length: float = 0.0
   wheelbase: float = 0.0
 
 
-def _timestamp(time_s: float) -> Timestamp:
-  nanoseconds = round(time_s * 1_000_000_000)
-  return Timestamp(sec=nanoseconds // 1_000_000_000, nsec=nanoseconds % 1_000_000_000)
-
-
-def _log_time(time_s: float) -> int:
-  return round(time_s * 1_000_000_000)
-
-
-def _color(rgb: tuple[float, float, float], alpha: float = 1.0) -> Color:
-  return Color(r=rgb[0], g=rgb[1], b=rgb[2], a=alpha)
-
-
-def _yaw_quaternion(yaw: float) -> Quaternion:
-  return Quaternion(x=0.0, y=0.0, z=float(np.sin(0.5 * yaw)), w=float(np.cos(0.5 * yaw)))
-
-
-def car_frame(vehicle_id: str) -> str:
-  """The per-vehicle coordinate frame, a child of `scene` that carries the car's pose.
-
-  Everything drawn on the car is expressed in this frame rather than in absolute track
-  coordinates, so pointing the 3D panel's display frame at it makes the camera ride
-  along with the car."""
-  return f"car/{vehicle_id}"
-
-
-def _direction_quaternion(vector: np.ndarray) -> Quaternion:
-  """Rotation taking +X onto `vector`, since an arrow points along its pose's +X axis."""
-  direction = vector / np.linalg.norm(vector)
-  axis = np.array([0.0, -direction[2], direction[1]])  # x_hat x direction
-  norm = float(np.linalg.norm(axis))
-  if norm < 1e-12:  # (anti)parallel to +X, where the cross product carries no axis
-    return Quaternion(x=0.0, y=0.0, z=0.0, w=1.0) if direction[0] > 0.0 else Quaternion(x=0.0, y=0.0, z=1.0, w=0.0)
-  half = 0.5 * float(np.arccos(np.clip(direction[0], -1.0, 1.0)))
-  axis = axis * (float(np.sin(half)) / norm)
-  return Quaternion(x=float(axis[0]), y=float(axis[1]), z=float(axis[2]), w=float(np.cos(half)))
-
-
-def _circle(radius: float, color: Color, *, segments: int = 48) -> LinePrimitive:
-  angles = np.linspace(0.0, 2.0 * np.pi, segments, endpoint=False)
-  return LinePrimitive(
-    type=LinePrimitiveLineType.LineLoop,
-    thickness=0.06 * radius,
-    points=[Point3(x=radius * float(np.cos(a)), y=radius * float(np.sin(a)), z=0.01) for a in angles],
-    color=color,
-  )
-
-
-def _control_arrow(shape: CarShape, command: Sequence[float], color: Color, z: float) -> ArrowPrimitive:
+def _control_arrow(shape: CarShape, command: np.ndarray, color: Color, z: float) -> ArrowPrimitive:
   throttle = float(np.clip(command[0] / shape.max_throttle, -1.0, 1.0))
-  steer = float(np.clip(command[1], -1.0, 1.0)) * shape.max_steer if len(command) > 1 else 0.0
-  heading = steer + (np.pi if throttle < 0.0 else 0.0)
+  heading = float(np.clip(command[1], -1.0, 1.0)) * shape.max_steer + (np.pi if throttle < 0.0 else 0.0)
   length = shape.arrow_length * (0.25 + 0.75 * abs(throttle))
   return ArrowPrimitive(
     pose=Pose(position=Vector3(x=0.0, y=0.0, z=z), orientation=_yaw_quaternion(heading)),
@@ -291,805 +325,237 @@ def _control_arrow(shape: CarShape, command: Sequence[float], color: Color, z: f
   )
 
 
-def _drive_color(rgb: tuple[float, float, float], throttle: float) -> Color:
-  """The car's own colour, shaded toward green under drive and red under braking."""
-  target = ACCEL_COLOR if throttle >= 0.0 else BRAKE_COLOR
-  weight = abs(throttle)
-  r, g, b = (base * (1.0 - weight) + tip * weight for base, tip in zip(rgb, target, strict=True))
-  return _color((r, g, b), 0.55)
+def _circle(radius: float, color: Color) -> LinePrimitive:
+  angles = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False)
+  return _strip(_flat(radius * np.column_stack([np.cos(angles), np.sin(angles)]), 0.01), 0.06 * radius, color, loop=True)
 
 
-def _steered_wheels(shape: CarShape, steer: float) -> list[CubePrimitive]:
-  """The pair of front wheels, sitting on the front axle and turned by the steering angle."""
-  length, width, height = 0.20 * shape.length, 0.12 * shape.width, 0.30 * shape.height
-  axle, half_track = shape.center_offset + 0.5 * shape.wheelbase, 0.5 * (shape.width - width)
-  return [
-    CubePrimitive(
-      pose=Pose(position=Vector3(x=axle, y=offset, z=0.5 * height), orientation=_yaw_quaternion(steer)),
-      size=Vector3(x=length, y=width, z=height),
-      color=_color(WHEEL_COLOR),
-    )
-    for offset in (-half_track, half_track)
-  ]
+def cars(
+  time_s: float, ids: Sequence[str], history: np.ndarray, shape: CarShape, applied: np.ndarray | None = None, desired: np.ndarray | None = None
+) -> tuple[list[FrameTransform], SceneUpdate]:
+  """The frame `car/<id>` of each car, and the scene: each car drawn in its frame and its trail so far.
 
-
-def planar_car_scene(
-  states: Sequence[PlanarVehicleState | Mapping[str, Any]],
-  *,
-  shape: CarShape = CarShape(),
-  controls: Sequence[ControlState | Mapping[str, Any]] = (),
-  trails: Mapping[str, Sequence[tuple[float, float]]] | None = None,
-) -> SceneUpdate:
-  cars = [PlanarVehicleState.model_validate(state) for state in states]
-  commands = {command.entity_id: command for command in (ControlState.model_validate(control) for control in controls)}
-  entities = []
-  for index, car in enumerate(cars):
-    rgb = CAR_COLORS[index % len(CAR_COLORS)]
-    timestamp = _timestamp(car.time_s)
-    lines = [_circle(shape.safety_radius, _color(rgb, 0.9))] if shape.safety_radius else []
-    if shape.keep_out_radius:
-      lines.append(_circle(shape.keep_out_radius, _color(rgb, 0.35)))
-    arrows, wheels, body_color = [], [], _color(rgb, 0.55)
-    command = commands.get(car.vehicle_id)
-    if command is not None and shape.arrow_length:
-      if command.desired:
-        arrows.append(_control_arrow(shape, command.desired, _color(rgb), shape.height + 0.05))
-      arrows.append(_control_arrow(shape, command.applied, _color(APPLIED_COLOR), shape.height + 0.15))
-    if command is not None and shape.wheelbase:
-      steer = float(np.clip(command.applied[1], -shape.max_steer, shape.max_steer)) if len(command.applied) > 1 else 0.0
-      body_color = _drive_color(rgb, float(np.clip(command.applied[0] / shape.max_throttle, -1.0, 1.0)))
-      wheels = _steered_wheels(shape, steer)
-    entities.append(
-      SceneEntity(
-        timestamp=timestamp,
-        frame_id=car_frame(car.vehicle_id),
-        frame_locked=True,
-        id=f"car/{car.vehicle_id}",
-        cubes=[
-          CubePrimitive(
-            pose=Pose(position=Vector3(x=shape.center_offset, y=0.0, z=0.5 * shape.height), orientation=_yaw_quaternion(0.0)),
-            size=Vector3(x=shape.length, y=shape.width, z=shape.height),
-            color=body_color,
-          ),
-          *wheels,
-        ],
-        lines=lines,
-        arrows=arrows,
-      )
-    )
-    trail = [] if trails is None else trails.get(car.vehicle_id, [])
-    if len(trail) > 1:
-      entities.append(
-        SceneEntity(
-          timestamp=timestamp,
-          frame_id="scene",
-          id=f"trail/{car.vehicle_id}",
-          lines=[
-            LinePrimitive(
-              type=LinePrimitiveLineType.LineStrip,
-              thickness=0.02 * shape.length,
-              points=[Point3(x=x, y=y, z=0.02) for x, y in trail],
-              color=_color(rgb, 0.7),
-            )
-          ],
+  `history` holds the pose `(x, y, yaw)` of every car at every step so far, the last row being now.
+  """
+  timestamp = _timestamp(time_s)
+  frames, entities = [], []
+  for index, (car_id, (x, y, yaw)) in enumerate(zip(ids, history[-1], strict=True)):
+    frames.append(_frame(time_s, "scene", f"car/{car_id}", (x, y, 0.0), _yaw_quaternion(yaw)))
+    rgb = CAR_COLORS[index]
+    body_color, cubes, arrows = _color(rgb, 0.55), [], []
+    lines = [_circle(radius, _color(rgb, alpha)) for radius, alpha in ((shape.safety_radius, 0.9), (shape.keep_out_radius, 0.35)) if radius]
+    if applied is not None and shape.arrow_length:
+      if desired is not None:
+        arrows.append(_control_arrow(shape, desired[index], _color(rgb), shape.height + 0.05))
+      arrows.append(_control_arrow(shape, applied[index], _color(APPLIED_COLOR), shape.height + 0.15))
+    if applied is not None and shape.wheelbase:
+      throttle = float(np.clip(applied[index][0] / shape.max_throttle, -1.0, 1.0))
+      target = ACCEL_COLOR if throttle >= 0.0 else BRAKE_COLOR
+      r, g, b = (base * (1.0 - abs(throttle)) + tip * abs(throttle) for base, tip in zip(rgb, target, strict=True))
+      body_color = _color((r, g, b), 0.55)
+      steer = float(np.clip(applied[index][1], -shape.max_steer, shape.max_steer))
+      length, width, height = 0.20 * shape.length, 0.12 * shape.width, 0.30 * shape.height
+      axle, half_track = shape.center_offset + 0.5 * shape.wheelbase, 0.5 * (shape.width - width)
+      cubes = [
+        CubePrimitive(
+          pose=Pose(position=Vector3(x=axle, y=offset, z=0.5 * height), orientation=_yaw_quaternion(steer)),
+          size=Vector3(x=length, y=width, z=height),
+          color=_color(WHEEL_COLOR),
         )
-      )
-  return SceneUpdate(entities=entities)
-
-
-def _vector_arrow(origin: Sequence[float], vector: Sequence[float], color: Color, *, scale: float, shaft_diameter: float) -> ArrowPrimitive | None:
-  """Arrow `scale * |vector|` long, from `origin` along `vector`; `None` when there is nothing to draw."""
-  values = np.asarray(vector, dtype=np.float64)
-  length = scale * float(np.linalg.norm(values))
-  if length < 1e-9:
-    return None
-  return ArrowPrimitive(
-    pose=Pose(
-      position=Vector3(x=float(origin[0]), y=float(origin[1]), z=float(origin[2])),
-      orientation=_direction_quaternion(values),
-    ),
-    shaft_length=0.75 * length,
-    shaft_diameter=shaft_diameter,
-    head_length=0.25 * length,
-    head_diameter=2.0 * shaft_diameter,
-    color=color,
-  )
-
-
-def chain_scene(
-  points: Sequence[PointState3D | Mapping[str, Any]],
-  *,
-  radius: float = 0.08,
-  control: ControlState | Mapping[str, Any] | None = None,
-  control_scale: float = 0.6,
-  trail: Sequence[tuple[float, float, float]] = (),
-) -> SceneUpdate:
-  """The chain as a strip through its masses, the first drawn as the fixed wall anchor and the
-  last, larger, as the actuated end mass. The end mass's control *is* its velocity, so `control`
-  is drawn as an arrow there, `control_scale` metres long per unit command. `trail` is the path
-  the end mass has taken so far."""
-  states = [PointState3D.model_validate(point) for point in points]
-  if not states:
-    return SceneUpdate(entities=[])
-  timestamp = _timestamp(states[0].time_s)
-  spheres = []
-  for index, point in enumerate(states):
-    role = "anchor" if index == 0 else ("end" if index == len(states) - 1 else "mass")
-    size = 2 * radius * (1.4 if role == "end" else 1.0)
-    spheres.append(
-      SpherePrimitive(
-        pose=Pose(position=Vector3(x=point.x, y=point.y, z=point.z), orientation=Quaternion(x=0.0, y=0.0, z=0.0, w=1.0)),
-        size=Vector3(x=size, y=size, z=size),
-        color=_color(CHAIN_COLORS[role]),
-      )
+        for offset in (-half_track, half_track)
+      ]
+    body = CubePrimitive(
+      pose=Pose(position=Vector3(x=shape.center_offset, y=0.0, z=0.5 * shape.height), orientation=IDENTITY),
+      size=Vector3(x=shape.length, y=shape.width, z=shape.height),
+      color=body_color,
     )
-  arrows = []
-  if control is not None:
-    end = states[-1]
-    arrow = _vector_arrow(
-      (end.x, end.y, end.z),
-      ControlState.model_validate(control).applied,
-      _color(CHAIN_COLORS["control"]),
-      scale=control_scale,
-      shaft_diameter=0.5 * radius,
-    )
-    if arrow is not None:
-      arrows.append(arrow)
-  entities = [
-    SceneEntity(
-      timestamp=timestamp,
-      frame_id="scene",
-      id="chain",
-      lines=[
-        LinePrimitive(
-          type=LinePrimitiveLineType.LineStrip,
-          thickness=radius * 0.4,
-          points=[Point3(x=point.x, y=point.y, z=point.z) for point in states],
-          color=_color(CHAIN_COLORS["link"]),
-        )
-      ],
-      spheres=spheres,
-      arrows=arrows,
-    )
-  ]
-  if len(trail) > 1:
     entities.append(
       SceneEntity(
-        timestamp=timestamp,
-        frame_id="scene",
-        id="chain/trail",
-        lines=[
-          LinePrimitive(
-            type=LinePrimitiveLineType.LineStrip,
-            thickness=radius * 0.25,
-            points=[Point3(x=x, y=y, z=z) for x, y, z in trail],
-            color=_color(CHAIN_COLORS["trail"], 0.7),
-          )
-        ],
+        timestamp=timestamp, frame_id=f"car/{car_id}", frame_locked=True, id=f"car/{car_id}", cubes=[body, *cubes], lines=lines, arrows=arrows
       )
     )
-  return SceneUpdate(entities=entities)
+    if len(history) > 1:
+      trail = _strip(_flat(history[:, index, :2], 0.02), 0.02 * shape.length, _color(rgb, 0.7))
+      entities.append(SceneEntity(timestamp=timestamp, frame_id="scene", id=f"trail/{car_id}", lines=[trail]))
+  return frames, SceneUpdate(entities=entities)
 
 
-def chain_plan_scene(plan: ChainPlan | Mapping[str, Any], *, thickness: float = 0.02) -> SceneUpdate:
-  """The open-loop plan behind the applied control: the predicted chain at every node of the
-  horizon as a faint strip, plus the path the plan takes the end mass along."""
-  validated = ChainPlan.model_validate(plan)
-  nodes = [np.asarray(node, dtype=np.float64).reshape(validated.n_masses, 3) for node in validated.nodes]
-  if not nodes:
-    return SceneUpdate(entities=[])
-  rgb = CHAIN_COLORS["plan"]
-  shapes = [
-    LinePrimitive(
-      type=LinePrimitiveLineType.LineStrip,
-      thickness=thickness,
-      points=[Point3(x=float(x), y=float(y), z=float(z)) for x, y, z in node],
-      color=_color(rgb, 0.25),
-    )
-    for node in nodes
-  ]
-  shapes.append(
-    LinePrimitive(
-      type=LinePrimitiveLineType.LineStrip,
-      thickness=2.0 * thickness,
-      points=[Point3(x=float(node[-1][0]), y=float(node[-1][1]), z=float(node[-1][2])) for node in nodes],
-      color=_color(rgb, 0.9),
-    )
-  )
-  return SceneUpdate(entities=[SceneEntity(timestamp=_timestamp(validated.time_s), frame_id="scene", id="chain/plan", lines=shapes)])
-
-
-def chain_reference_scene(references: Mapping[str, Sequence[float]], *, radius: float = 0.08) -> SceneUpdate:
-  """The end-mass positions the cost pulls towards, one labelled translucent marker each; the
-  label carries the name it was handed over under and the position itself."""
-  entities = []
-  for index, (name, position) in enumerate(references.items()):
-    x, y, z = (float(value) for value in position)
-    rgb = CHAIN_REFERENCE_COLORS[index % len(CHAIN_REFERENCE_COLORS)]
-    entities.append(
-      SceneEntity(
-        timestamp=_timestamp(0.0),
-        frame_id="scene",
-        id=f"chain/reference/{name}",
-        spheres=[
-          SpherePrimitive(
-            pose=Pose(position=Vector3(x=x, y=y, z=z), orientation=Quaternion(x=0.0, y=0.0, z=0.0, w=1.0)),
-            size=Vector3(x=3 * radius, y=3 * radius, z=3 * radius),
-            color=_color(rgb, 0.4),
-          )
-        ],
-        texts=[
-          TextPrimitive(
-            pose=Pose(position=Vector3(x=x, y=y, z=z + 3 * radius), orientation=Quaternion(x=0.0, y=0.0, z=0.0, w=1.0)),
-            billboard=True,
-            font_size=12.0,
-            scale_invariant=True,
-            color=_color(rgb),
-            text=f"{name} (x={x:.2f})",
-          )
-        ],
-      )
-    )
-  return SceneUpdate(entities=entities)
-
-
+# Race car track: (colour, cube size) per cone type, and (colour, height) per horizon line, raised
+# apart so that the two lines never flicker through each other.
 CONE_STYLES = {
   "blue": ((0.12, 0.35, 0.92), (0.25, 0.25, 0.32)),
   "yellow": ((0.95, 0.85, 0.12), (0.25, 0.25, 0.32)),
   "big_orange": ((1.0, 0.45, 0.05), (0.30, 0.30, 0.50)),
-  "small_orange": ((1.0, 0.55, 0.15), (0.22, 0.22, 0.28)),
 }
-# (colour, height above the ground) per horizon; the offsets keep the two strips from z-fighting
 HORIZON_STYLES = {"reference": ((0.15, 0.80, 0.35), 0.06), "prediction": ((0.95, 0.20, 0.70), 0.10)}
 
 
-def track_scene(center_line: np.ndarray, cones: Mapping[str, np.ndarray]) -> SceneUpdate:
-  """Static track geometry: the closed center line plus one cube per cone, by colour."""
+def track_scene(center_line: np.ndarray, cones: np.ndarray) -> SceneUpdate:
+  """The closed center line and one cube per cone. `cones` holds rows of (type, x, y)."""
   timestamp = _timestamp(0.0)
-  entities = [
-    SceneEntity(
-      timestamp=timestamp,
-      frame_id="scene",
-      id="track/center_line",
-      lines=[
-        LinePrimitive(
-          type=LinePrimitiveLineType.LineLoop,
-          thickness=0.12,
-          points=[Point3(x=float(x), y=float(y), z=0.01) for x, y in np.asarray(center_line, dtype=np.float64)],
-          color=Color(r=0.85, g=0.85, b=0.85, a=0.8),
-        )
-      ],
-    )
-  ]
-  for name, positions in cones.items():
-    positions = np.asarray(positions, dtype=np.float64).reshape(-1, 2)
-    if not len(positions):
-      continue
-    rgb, size = CONE_STYLES[name]
-    entities.append(
-      SceneEntity(
-        timestamp=timestamp,
-        frame_id="scene",
-        id=f"track/cones/{name}",
-        cubes=[
-          CubePrimitive(
-            pose=Pose(position=Vector3(x=float(x), y=float(y), z=0.5 * size[2]), orientation=_yaw_quaternion(0.0)),
-            size=Vector3(x=size[0], y=size[1], z=size[2]),
-            color=_color(rgb),
-          )
-          for x, y in positions
-        ],
-      )
-    )
+  line = _strip(_flat(center_line, 0.01), 0.12, Color(r=0.85, g=0.85, b=0.85, a=0.8), loop=True)
+  entities = [SceneEntity(timestamp=timestamp, frame_id="scene", id="track/center_line", lines=[line])]
+  for name, (rgb, (sx, sy, sz)) in CONE_STYLES.items():
+    positions = cones[cones[:, 0] == name, 1:3].astype(float)
+    cubes = [
+      CubePrimitive(pose=Pose(position=Vector3(x=x, y=y, z=0.5 * sz), orientation=IDENTITY), size=Vector3(x=sx, y=sy, z=sz), color=_color(rgb))
+      for x, y in positions
+    ]
+    entities.append(SceneEntity(timestamp=timestamp, frame_id="scene", id=f"track/cones/{name}", cubes=cubes))
   return SceneUpdate(entities=entities)
 
 
-def horizon_scene(paths: Sequence[HorizonPath | Mapping[str, Any]], *, thickness: float = 0.06) -> SceneUpdate:
-  """One line strip per planned/predicted horizon, drawn just above the track."""
+def horizon_scene(time_s: float, reference: np.ndarray, prediction: np.ndarray) -> SceneUpdate:
+  """The reference and the predicted path over the horizon, from rows that start with (x, y)."""
   entities = []
-  for path in (HorizonPath.model_validate(item) for item in paths):
-    rgb, z = HORIZON_STYLES.get(path.path_id, ((0.6, 0.6, 0.6), 0.04))
-    entities.append(
-      SceneEntity(
-        timestamp=_timestamp(path.time_s),
-        frame_id="scene",
-        id=f"horizon/{path.path_id}",
-        lines=[
-          LinePrimitive(
-            type=LinePrimitiveLineType.LineStrip,
-            thickness=thickness,
-            points=[Point3(x=x, y=y, z=z) for x, y in zip(path.x, path.y, strict=True)],
-            color=_color(rgb),
-          )
-        ],
-      )
-    )
+  for name, path in (("reference", reference), ("prediction", prediction)):
+    rgb, z = HORIZON_STYLES[name]
+    line = _strip(_flat(path[:, :2], z), 0.06, _color(rgb))
+    entities.append(SceneEntity(timestamp=_timestamp(time_s), frame_id="scene", id=f"horizon/{name}", lines=[line]))
   return SceneUpdate(entities=entities)
 
 
-def arena_scene(bounds: tuple[float, float, float, float], *, margin: float = 0.0) -> SceneUpdate:
-  """Arena walls, plus the inset rectangle the wall barriers actually keep the car
-  centres inside when `margin` is the filter's wall margin."""
-  x_min, x_max, y_min, y_max = bounds
-  thickness = 0.006 * max(x_max - x_min, y_max - y_min)
-
-  def loop(inset: float, color: Color, z: float) -> LinePrimitive:
-    corners = ((x_min + inset, y_min + inset), (x_max - inset, y_min + inset), (x_max - inset, y_max - inset), (x_min + inset, y_max - inset))
-    return LinePrimitive(
-      type=LinePrimitiveLineType.LineLoop,
-      thickness=thickness,
-      points=[Point3(x=x, y=y, z=z) for x, y in corners],
-      color=color,
-    )
-
-  lines = [loop(0.0, Color(r=0.95, g=0.72, b=0.2, a=1.0), 0.0)]
-  if margin > 0.0:
-    lines.append(loop(margin, Color(r=0.95, g=0.45, b=0.45, a=0.9), 0.005))
+def arena_scene(size: float, margin: float) -> SceneUpdate:
+  """The walls of a square arena, and inside them the square the wall barriers keep the car centres in."""
+  corners = np.array([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+  lines = [
+    _strip(_flat(size * corners, 0.0), 0.006 * size, Color(r=0.95, g=0.72, b=0.2, a=1.0), loop=True),
+    _strip(_flat(margin + (size - 2 * margin) * corners, 0.005), 0.006 * size, Color(r=0.95, g=0.45, b=0.45, a=0.9), loop=True),
+  ]
   return SceneUpdate(entities=[SceneEntity(timestamp=_timestamp(0.0), frame_id="scene", id="arena/bounds", lines=lines)])
 
 
-ARM_FRAME = "furuta/arm"
-PENDULUM_FRAME = "furuta/pendulum"
+# Furuta pendulum: the arm and the pendulum are the moving bodies, and the arm-angle bound gets its
+# own colour so that an active bound is visible.
+FURUTA_COLORS = {
+  "base": (0.35, 0.38, 0.42),
+  "shaft": (0.55, 0.58, 0.62),
+  "arm": (0.20, 0.72, 0.95),
+  "pendulum": (1.00, 0.48, 0.10),
+  "tip": (0.96, 0.26, 0.21),
+  "torque": (0.18, 0.80, 0.44),
+  "trail": (0.60, 0.62, 0.70),
+  "plan": (0.95, 0.20, 0.70),
+  "limit": (0.90, 0.30, 0.30),
+}
+ARM_FRAME, PENDULUM_FRAME = "furuta/arm", "furuta/pendulum"
 
 
 @dataclass(frozen=True)
 class FurutaShape:
-  """The pendulum's drawn geometry, in metres, plus how the torque arrow is scaled.
+  """The pendulum's geometry in metres. `torque_scale` is metres of arrow per unit of torque."""
 
-  `arm_length` and `pendulum_length` are the physical lengths the dynamics use, so the picture is to
-  scale; the rest is depiction. `torque_scale` is metres of arrow per unit torque, so a caller that
-  wants a torque on its bound to draw a full-length arrow picks the scale from that bound.
-  """
-
-  arm_length: float = 0.0895
-  pendulum_length: float = 0.1378
+  arm_length: float
+  pendulum_length: float
+  torque_scale: float
+  arm_limit: float
   base_radius: float = 0.05
   base_height: float = 0.04
   shaft_height: float = 0.06
   rod_diameter: float = 0.008
   tip_radius: float = 0.010
-  torque_scale: float = 1.2
-  arm_limit: float = 0.0
 
+  @property
+  def height(self) -> float:
+    return self.base_height + self.shaft_height
 
-def furuta_tip(theta: float, phi: float, shape: FurutaShape) -> tuple[float, float, float]:
-  """Where the pendulum's free end sits in scene coordinates.
-
-  The arm turns by `phi` about the vertical and the pendulum by `theta` about the arm's own axis,
-  so the tip is the arm tip plus the rod rotated out of vertical. Used for the trail and for the
-  predicted horizon, both of which are drawn in the scene frame rather than a body frame.
-  """
-  height = shape.base_height + shape.shaft_height
-  radial = shape.arm_length
-  # in the arm frame the rod points along +z at theta = 0 and -z hanging, tilting into -y as it falls
-  along, across = shape.pendulum_length * np.cos(theta), -shape.pendulum_length * np.sin(theta)
-  cos_phi, sin_phi = np.cos(phi), np.sin(phi)
-  return (
-    float(radial * cos_phi - across * sin_phi),
-    float(radial * sin_phi + across * cos_phi),
-    float(height + along),
-  )
+  def tip(self, theta: float, phi: float) -> tuple[float, float, float]:
+    """The free end of the pendulum, for the arm turned by `phi` and the pendulum by `theta` from upright."""
+    along, across = self.pendulum_length * np.cos(theta), -self.pendulum_length * np.sin(theta)
+    return (
+      float(self.arm_length * np.cos(phi) - across * np.sin(phi)),
+      float(self.arm_length * np.sin(phi) + across * np.cos(phi)),
+      float(self.height + along),
+    )
 
 
 def _rod(length: float, axis: str, color: Color, diameter: float) -> CubePrimitive:
-  half = 0.5 * length
-  position = Vector3(x=half, y=0.0, z=0.0) if axis == "x" else Vector3(x=0.0, y=0.0, z=half)
+  position = Vector3(x=0.5 * length, y=0.0, z=0.0) if axis == "x" else Vector3(x=0.0, y=0.0, z=0.5 * length)
   size = Vector3(x=length, y=diameter, z=diameter) if axis == "x" else Vector3(x=diameter, y=diameter, z=length)
-  return CubePrimitive(pose=Pose(position=position, orientation=Quaternion(x=0.0, y=0.0, z=0.0, w=1.0)), size=size, color=color)
+  return CubePrimitive(pose=Pose(position=position, orientation=IDENTITY), size=size, color=color)
 
 
 def furuta_static_scene(shape: FurutaShape) -> SceneUpdate:
-  """The parts that never move: the base, the vertical shaft, and the arm-angle bound.
-
-  The bound is the constraint the single slack softens, so drawing it makes an active bound visible
-  in the picture rather than only in the telemetry. `arm_limit` of zero leaves it out.
-  """
+  """The base, the vertical shaft and the two arm-angle bounds."""
   base = CubePrimitive(
-    pose=Pose(position=Vector3(x=0.0, y=0.0, z=0.5 * shape.base_height), orientation=Quaternion(x=0.0, y=0.0, z=0.0, w=1.0)),
+    pose=Pose(position=Vector3(x=0.0, y=0.0, z=0.5 * shape.base_height), orientation=IDENTITY),
     size=Vector3(x=2.0 * shape.base_radius, y=2.0 * shape.base_radius, z=shape.base_height),
     color=_color(FURUTA_COLORS["base"]),
   )
   shaft = CubePrimitive(
-    pose=Pose(
-      position=Vector3(x=0.0, y=0.0, z=shape.base_height + 0.5 * shape.shaft_height),
-      orientation=Quaternion(x=0.0, y=0.0, z=0.0, w=1.0),
-    ),
+    pose=Pose(position=Vector3(x=0.0, y=0.0, z=shape.base_height + 0.5 * shape.shaft_height), orientation=IDENTITY),
     size=Vector3(x=2.5 * shape.rod_diameter, y=2.5 * shape.rod_diameter, z=shape.shaft_height),
     color=_color(FURUTA_COLORS["shaft"]),
   )
-  entities = [SceneEntity(timestamp=_timestamp(0.0), frame_id="scene", id="furuta/base", cubes=[base, shaft])]
-  if shape.arm_limit:
-    height = shape.base_height + shape.shaft_height
-    reach = 1.25 * shape.arm_length
-    entities.append(
-      SceneEntity(
-        timestamp=_timestamp(0.0),
-        frame_id="scene",
-        id="furuta/limits",
-        lines=[
-          LinePrimitive(
-            type=LinePrimitiveLineType.LineStrip,
-            thickness=0.5 * shape.rod_diameter,
-            points=[
-              Point3(x=0.0, y=0.0, z=height),
-              Point3(x=reach * float(np.cos(sign * shape.arm_limit)), y=reach * float(np.sin(sign * shape.arm_limit)), z=height),
-            ],
-            color=_color(FURUTA_COLORS["limit"], 0.8),
-          )
-          for sign in (-1.0, 1.0)
-        ],
-      )
+  reach = 1.25 * shape.arm_length
+  limits = [
+    _strip(
+      np.array([(0.0, 0.0, shape.height), (reach * np.cos(angle), reach * np.sin(angle), shape.height)]),
+      0.5 * shape.rod_diameter,
+      _color(FURUTA_COLORS["limit"], 0.8),
     )
-  return SceneUpdate(entities=entities)
+    for angle in (-shape.arm_limit, shape.arm_limit)
+  ]
+  return SceneUpdate(
+    entities=[
+      SceneEntity(timestamp=_timestamp(0.0), frame_id="scene", id="furuta/base", cubes=[base, shaft]),
+      SceneEntity(timestamp=_timestamp(0.0), frame_id="scene", id="furuta/limits", lines=limits),
+    ]
+  )
 
 
-def furuta_scene(
-  state: FurutaState | Mapping[str, Any],
-  *,
-  shape: FurutaShape = FurutaShape(),
-  trail: Sequence[tuple[float, float, float]] = (),
-) -> SceneUpdate:
-  """The two moving bodies plus the applied torque, each drawn in the frame that carries its pose.
+def furuta(time_s: float, shape: FurutaShape, history: np.ndarray, torque: float) -> tuple[list[FrameTransform], SceneUpdate]:
+  """The arm and pendulum frames, and the scene: both bodies, the torque on the arm and the path of the tip so far.
 
-  The arm and the pendulum are frame-locked to `ARM_FRAME` and `PENDULUM_FRAME`, so the geometry is
-  logged once per step in body coordinates and the transforms do the moving. The torque arrow rides
-  the arm frame too, pointing along the arm's tangential direction, because that is the direction
-  the torque actually pushes. The tip trail is in the scene frame, since it is a history rather
-  than part of a body.
+  `history` holds the angles `(theta, phi)` at every step so far, the last row being now. The
+  bodies are drawn in their own frames and the frames do the moving.
   """
-  validated = FurutaState.model_validate(state)
-  timestamp = _timestamp(validated.time_s)
+  theta, phi = history[-1]
+  frames = [
+    _frame(time_s, "scene", ARM_FRAME, (0.0, 0.0, shape.height), _yaw_quaternion(phi)),
+    # theta turns the pendulum about the arm's own axis, +x.
+    _frame(
+      time_s,
+      ARM_FRAME,
+      PENDULUM_FRAME,
+      (shape.arm_length, 0.0, 0.0),
+      Quaternion(x=float(np.sin(0.5 * theta)), y=0.0, z=0.0, w=float(np.cos(0.5 * theta))),
+    ),
+  ]
+  timestamp = _timestamp(time_s)
   entities = [
     SceneEntity(
-      timestamp=timestamp,
-      frame_id=ARM_FRAME,
-      id="furuta/arm",
-      cubes=[_rod(shape.arm_length, "x", _color(FURUTA_COLORS["arm"]), shape.rod_diameter)],
+      timestamp=timestamp, frame_id=ARM_FRAME, id="furuta/arm", cubes=[_rod(shape.arm_length, "x", _color(FURUTA_COLORS["arm"]), shape.rod_diameter)]
     ),
     SceneEntity(
       timestamp=timestamp,
       frame_id=PENDULUM_FRAME,
       id="furuta/pendulum",
       cubes=[_rod(shape.pendulum_length, "z", _color(FURUTA_COLORS["pendulum"]), shape.rod_diameter)],
-      spheres=[
-        SpherePrimitive(
-          pose=Pose(position=Vector3(x=0.0, y=0.0, z=shape.pendulum_length), orientation=Quaternion(x=0.0, y=0.0, z=0.0, w=1.0)),
-          size=Vector3(x=2.0 * shape.tip_radius, y=2.0 * shape.tip_radius, z=2.0 * shape.tip_radius),
-          color=_color(FURUTA_COLORS["tip"]),
-        )
-      ],
+      spheres=[_sphere((0.0, 0.0, shape.pendulum_length), 2.0 * shape.tip_radius, _color(FURUTA_COLORS["tip"]))],
     ),
   ]
-  arrow = _vector_arrow(
-    (shape.arm_length, 0.0, 0.0),
-    (0.0, validated.torque, 0.0),
-    _color(FURUTA_COLORS["torque"]),
-    scale=shape.torque_scale,
-    shaft_diameter=shape.rod_diameter,
+  # The torque pushes the arm tip sideways, so the arrow rides the arm frame along +y.
+  arrows = _vector_arrow(
+    (shape.arm_length, 0.0, 0.0), (0.0, torque, 0.0), _color(FURUTA_COLORS["torque"]), scale=shape.torque_scale, shaft_diameter=shape.rod_diameter
   )
-  if arrow is not None:
-    entities.append(SceneEntity(timestamp=timestamp, frame_id=ARM_FRAME, id="furuta/torque", arrows=[arrow]))
-  if len(trail) > 1:
-    entities.append(
-      SceneEntity(
-        timestamp=timestamp,
-        frame_id="scene",
-        id="furuta/trail",
-        lines=[
-          LinePrimitive(
-            type=LinePrimitiveLineType.LineStrip,
-            thickness=0.4 * shape.rod_diameter,
-            points=[Point3(x=x, y=y, z=z) for x, y, z in trail],
-            color=_color(FURUTA_COLORS["trail"], 0.7),
-          )
-        ],
-      )
-    )
-  return SceneUpdate(entities=entities)
+  if arrows:
+    entities.append(SceneEntity(timestamp=timestamp, frame_id=ARM_FRAME, id="furuta/torque", arrows=arrows))
+  if len(history) > 1:
+    trail = _strip(np.array([shape.tip(*angles) for angles in history]), 0.4 * shape.rod_diameter, _color(FURUTA_COLORS["trail"], 0.7))
+    entities.append(SceneEntity(timestamp=timestamp, frame_id="scene", id="furuta/trail", lines=[trail]))
+  return frames, SceneUpdate(entities=entities)
 
 
-def furuta_plan_scene(plan: FurutaPlan | Mapping[str, Any], *, shape: FurutaShape = FurutaShape()) -> SceneUpdate:
-  """The predicted horizon as the path the pendulum tip is planned to take, with a node marker each."""
-  validated = FurutaPlan.model_validate(plan)
-  points = [furuta_tip(theta, phi, shape) for theta, phi in zip(validated.theta, validated.phi, strict=True)]
-  if not points:
-    return SceneUpdate(entities=[])
+def furuta_plan_scene(time_s: float, shape: FurutaShape, plan: np.ndarray) -> SceneUpdate:
+  """The path the plan takes the pendulum tip along, from the angles `(theta, phi)` at every node."""
+  points = np.array([shape.tip(theta, phi) for theta, phi in plan])
   rgb = FURUTA_COLORS["plan"]
-  return SceneUpdate(
-    entities=[
-      SceneEntity(
-        timestamp=_timestamp(validated.time_s),
-        frame_id="scene",
-        id="furuta/plan",
-        lines=[
-          LinePrimitive(
-            type=LinePrimitiveLineType.LineStrip,
-            thickness=0.5 * shape.rod_diameter,
-            points=[Point3(x=x, y=y, z=z) for x, y, z in points],
-            color=_color(rgb, 0.9),
-          )
-        ],
-        spheres=[
-          SpherePrimitive(
-            pose=Pose(position=Vector3(x=x, y=y, z=z), orientation=Quaternion(x=0.0, y=0.0, z=0.0, w=1.0)),
-            size=Vector3(x=shape.tip_radius, y=shape.tip_radius, z=shape.tip_radius),
-            color=_color(rgb, 0.35),
-          )
-          for x, y, z in points
-        ],
-      )
-    ]
+  entity = SceneEntity(
+    timestamp=_timestamp(time_s),
+    frame_id="scene",
+    id="furuta/plan",
+    lines=[_strip(points, 0.5 * shape.rod_diameter, _color(rgb, 0.9))],
+    spheres=[_sphere(point, shape.tip_radius, _color(rgb, 0.35)) for point in points],
   )
-
-
-class Recorder:
-  """Common Foxglove channels for one episode, plus the writer that owns them."""
-
-  def __init__(
-    self,
-    path: Path | str,
-    *,
-    allow_overwrite: bool = False,
-    scene_center: tuple[float, float, float] = (0.0, 0.0, 0.0),
-  ):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    self._context = Context()
-    self._writer = open_mcap(path, allow_overwrite=allow_overwrite, context=self._context)
-    self._channels: list[Any] = []
-    self._metadata = self._channel("/run/metadata", RunMetadata)
-    self._telemetry = self._channel("/telemetry", ScalarTelemetry)
-    self._control = self._channel("/control", ControlState)
-    # Seeking makes Foxglove hand each panel the *single* newest message per subscribed topic, so
-    # anything that must survive a jump has to be the last message on a topic of its own. Geometry
-    # logged once at time zero therefore gets `/scene/static` to itself, and stays visible however
-    # far ahead you jump without being re-sent every step.
-    self._scene = self._scene_channel("/scene")
-    self._static_scene = self._scene_channel("/scene/static")
-    self._tf = FrameTransformsChannel("/tf", context=self._context)
-    self._channels.append(self._tf)
-    self._open_channels()
-    self._tf.log(
-      FrameTransforms(
-        transforms=[
-          FrameTransform(
-            timestamp=_timestamp(0.0),
-            parent_frame_id="world",
-            child_frame_id="scene",
-            translation=Vector3(x=-scene_center[0], y=-scene_center[1], z=-scene_center[2]),
-            rotation=Quaternion(x=0.0, y=0.0, z=0.0, w=1.0),
-          )
-        ]
-      ),
-      log_time=0,
-    )
-    self._closed = False
-
-  def _open_channels(self) -> None:
-    """Open the channels only this problem writes. Subclasses override; the base opens none."""
-
-  def _channel(self, topic: str, model: type[BaseModel]) -> Channel:
-    channel = Channel(topic, schema=model.model_json_schema(), message_encoding="json", context=self._context)
-    self._channels.append(channel)
-    return channel
-
-  def _scene_channel(self, topic: str) -> SceneUpdateChannel:
-    channel = SceneUpdateChannel(topic, context=self._context)
-    self._channels.append(channel)
-    return channel
-
-  @staticmethod
-  def _log[M: BaseModel](channel: Channel, model: type[M], payload: BaseModel | Mapping[str, Any], log_time: int) -> M:
-    validated = model.model_validate(payload)
-    channel.log(validated.model_dump(mode="json"), log_time=log_time)
-    return validated
-
-  def record_metadata(self, metadata: RunMetadata | Mapping[str, Any], *, log_time: int = 0) -> RunMetadata:
-    return self._log(self._metadata, RunMetadata, metadata, log_time)
-
-  def record_telemetry(self, telemetry: ScalarTelemetry | Mapping[str, Any]) -> ScalarTelemetry:
-    validated = ScalarTelemetry.model_validate(telemetry)
-    return self._log(self._telemetry, ScalarTelemetry, validated, _log_time(validated.time_s))
-
-  def record_control(self, controls: Sequence[ControlState | Mapping[str, Any]]) -> list[ControlState]:
-    validated = [ControlState.model_validate(control) for control in controls]
-    for control in validated:
-      self._log(self._control, ControlState, control, _log_time(control.time_s))
-    return validated
-
-  def close(self) -> None:
-    if self._closed:
-      return
-    for channel in self._channels:
-      channel.close()
-    self._writer.close()
-    self._closed = True
-
-  def __enter__(self) -> Self:
-    return self
-
-  def __exit__(self, _exc_type, _exc_value, _traceback) -> None:
-    self.close()
-
-
-class PlanarRecorder(Recorder):
-  """Shared by the two planar-vehicle problems: one `/planar/state` row per car per step, the
-  per-car transform its frame-locked scene entities hang off, and the trail each car leaves."""
-
-  def __init__(
-    self,
-    path: Path | str,
-    *,
-    allow_overwrite: bool = False,
-    scene_center: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    car_shape: CarShape = CarShape(),
-  ):
-    super().__init__(path, allow_overwrite=allow_overwrite, scene_center=scene_center)
-    self.car_shape = car_shape
-
-  def _open_channels(self) -> None:
-    self._planar = self._channel("/planar/state", PlanarVehicleState)
-    self._planar_history: dict[str, list[tuple[float, float]]] = {}
-
-  def record_planar(
-    self,
-    states: Sequence[PlanarVehicleState | Mapping[str, Any]],
-    *,
-    controls: Sequence[ControlState | Mapping[str, Any]] = (),
-  ) -> list[PlanarVehicleState]:
-    validated = [PlanarVehicleState.model_validate(state) for state in states]
-    for state in validated:
-      self._log(self._planar, PlanarVehicleState, state, _log_time(state.time_s))
-      self._planar_history.setdefault(state.vehicle_id, []).append((state.x, state.y))
-    if validated:
-      log_time = _log_time(validated[0].time_s)
-      # The car frames go out alongside the scene they carry: the entities are frame-locked, so a
-      # pose that arrived without its transform would draw the car at the previous step's place.
-      self._tf.log(
-        FrameTransforms(
-          transforms=[
-            FrameTransform(
-              timestamp=_timestamp(state.time_s),
-              parent_frame_id="scene",
-              child_frame_id=car_frame(state.vehicle_id),
-              translation=Vector3(x=state.x, y=state.y, z=0.0),
-              rotation=_yaw_quaternion(state.yaw),
-            )
-            for state in validated
-          ]
-        ),
-        log_time=log_time,
-      )
-      scene = planar_car_scene(validated, shape=self.car_shape, controls=controls, trails=self._planar_history)
-      self._scene.log(scene, log_time=log_time)
-    return validated
-
-
-class RaceCarRecorder(PlanarRecorder):
-  """Race cars: the static track, plus the reference and predicted horizons redrawn every step."""
-
-  def _open_channels(self) -> None:
-    super()._open_channels()
-    self._horizon = self._channel("/horizon", HorizonPath)
-    self._horizon_scene = self._scene_channel("/scene/horizon")
-
-  def record_track(self, center_line: np.ndarray, cones: Mapping[str, np.ndarray]) -> None:
-    self._static_scene.log(track_scene(center_line, cones), log_time=0)
-
-  def record_horizons(self, paths: Sequence[HorizonPath | Mapping[str, Any]]) -> list[HorizonPath]:
-    validated = [HorizonPath.model_validate(path) for path in paths]
-    for path in validated:
-      self._log(self._horizon, HorizonPath, path, _log_time(path.time_s))
-    if validated:
-      self._horizon_scene.log(horizon_scene(validated), log_time=_log_time(validated[0].time_s))
-    return validated
-
-
-class UnbumpercarsRecorder(PlanarRecorder):
-  """Unbumpercars: a persistent arena boundary on top of the shared planar channels. The filter
-  only ever commits the next input, so there is no horizon to draw and no topic to carry one."""
-
-  def record_arena(self, bounds: tuple[float, float, float, float], *, margin: float = 0.0) -> None:
-    self._static_scene.log(arena_scene(bounds, margin=margin), log_time=0)
-
-
-class ChainRecorder(Recorder):
-  """Chain of masses: the mass positions and the end mass's trail, the open-loop plan on the
-  horizon topic, and the end-mass reference markers pinned to the static one."""
-
-  def _open_channels(self) -> None:
-    self._points = self._channel("/chain/point", PointState3D)
-    self._plan = self._channel("/chain/plan", ChainPlan)
-    self._horizon_scene = self._scene_channel("/scene/horizon")
-    self._chain_history: list[tuple[float, float, float]] = []
-
-  def record_chain(
-    self, points: Sequence[PointState3D | Mapping[str, Any]], *, control: ControlState | Mapping[str, Any] | None = None
-  ) -> list[PointState3D]:
-    validated = [PointState3D.model_validate(point) for point in points]
-    for point in validated:
-      self._log(self._points, PointState3D, point, _log_time(point.time_s))
-    if validated:
-      end = validated[-1]
-      self._chain_history.append((end.x, end.y, end.z))
-      self._scene.log(chain_scene(validated, control=control, trail=self._chain_history), log_time=_log_time(validated[0].time_s))
-    return validated
-
-  def record_chain_plan(self, plan: ChainPlan | Mapping[str, Any]) -> ChainPlan:
-    validated = ChainPlan.model_validate(plan)
-    self._log(self._plan, ChainPlan, validated, _log_time(validated.time_s))
-    # The plan is this problem's horizon, so it rides the horizon topic the race-car horizons use.
-    self._horizon_scene.log(chain_plan_scene(validated), log_time=_log_time(validated.time_s))
-    return validated
-
-  def record_chain_references(self, references: Mapping[str, Sequence[float]]) -> None:
-    self._static_scene.log(chain_reference_scene(references), log_time=0)
-
-
-class NpmpcRecorder(Recorder):
-  """Neural-process MPC: a 3D Furuta pendulum, its tip trail, and the predicted horizon.
-
-  This is a rotating linkage rather than a planar vehicle, so it subclasses `Recorder` directly:
-  the pose is two angles rather than a position and a yaw, and the geometry hangs off a
-  `scene -> arm -> pendulum` transform chain instead of one per-vehicle frame.
-  """
-
-  def __init__(
-    self,
-    path: Path | str,
-    *,
-    allow_overwrite: bool = False,
-    scene_center: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    shape: FurutaShape = FurutaShape(),
-  ):
-    self.shape = shape
-    super().__init__(path, allow_overwrite=allow_overwrite, scene_center=scene_center)
-
-  def _open_channels(self) -> None:
-    self._furuta = self._channel("/furuta/state", FurutaState)
-    self._plan = self._channel("/furuta/plan", FurutaPlan)
-    self._horizon_scene = self._scene_channel("/scene/horizon")
-    self._tip_history: list[tuple[float, float, float]] = []
-
-  def record_furuta_static(self) -> None:
-    self._static_scene.log(furuta_static_scene(self.shape), log_time=0)
-
-  def record_furuta(self, state: FurutaState | Mapping[str, Any]) -> FurutaState:
-    validated = FurutaState.model_validate(state)
-    log_time = _log_time(validated.time_s)
-    self._log(self._furuta, FurutaState, validated, log_time)
-    self._tip_history.append(furuta_tip(validated.theta, validated.phi, self.shape))
-    # The arm and pendulum entities are frame-locked, so their transforms go out with the scene
-    # they carry; a pose arriving without them would draw the linkage at the previous step's angles.
-    height = self.shape.base_height + self.shape.shaft_height
-    half_theta = 0.5 * validated.theta
-    self._tf.log(
-      FrameTransforms(
-        transforms=[
-          FrameTransform(
-            timestamp=_timestamp(validated.time_s),
-            parent_frame_id="scene",
-            child_frame_id=ARM_FRAME,
-            translation=Vector3(x=0.0, y=0.0, z=height),
-            rotation=_yaw_quaternion(validated.phi),
-          ),
-          FrameTransform(
-            timestamp=_timestamp(validated.time_s),
-            parent_frame_id=ARM_FRAME,
-            child_frame_id=PENDULUM_FRAME,
-            translation=Vector3(x=self.shape.arm_length, y=0.0, z=0.0),
-            # theta turns the pendulum about the arm's own axis, so this is a rotation about +x
-            rotation=Quaternion(x=float(np.sin(half_theta)), y=0.0, z=0.0, w=float(np.cos(half_theta))),
-          ),
-        ]
-      ),
-      log_time=log_time,
-    )
-    self._scene.log(furuta_scene(validated, shape=self.shape, trail=self._tip_history), log_time=log_time)
-    return validated
-
-  def record_furuta_plan(self, plan: FurutaPlan | Mapping[str, Any]) -> FurutaPlan:
-    validated = FurutaPlan.model_validate(plan)
-    self._log(self._plan, FurutaPlan, validated, _log_time(validated.time_s))
-    self._horizon_scene.log(furuta_plan_scene(validated, shape=self.shape), log_time=_log_time(validated.time_s))
-    return validated
+  return SceneUpdate(entities=[entity])

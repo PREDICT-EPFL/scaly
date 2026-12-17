@@ -1,4 +1,18 @@
-"""Keep eight simulated cars apart with a hyperbolic control barrier function."""
+"""Keep eight cars apart with a safety filter built on a hyperbolic control barrier function.
+
+Eight small cars drive in a 15 m square arena, each asking for the control that heads it to the
+middle. Every 0.1 s the filter changes those requests as little as it can, solved with IPOPT, so that
+over the next step the barrier of each pair of cars, and of each car and wall, shrinks by at most
+35 %. The barrier of a pair compares how fast the two close in with how fast they could still brake
+or pass wide of each other. Slack variables, at a high cost, keep the problem feasible.
+
+Each car's state is (x, y, yaw, speed, front slip, rear slip, steering angle) and its control
+(throttle, steering), both in [-1, 1]. A step moves the pose with the current velocities and predicts
+the new speed, slips and steering with a trained network. The filter predicts with a smoothed copy of
+that model and the plant steps with the model itself.
+
+Pass ``--record unbumpercars.mcap`` to write a Foxglove recording.
+"""
 
 import argparse
 from collections.abc import Callable
@@ -10,8 +24,7 @@ import numpy as np
 import scaly as sc
 from scaly.utils import load_torch_state_dict
 
-CHECKPOINT = Path(__file__).resolve().parent / "data/dt_kinematic_mlp.pt"
-CARS, NX, DT, SEED = 8, 7, 0.1, 42
+CARS, DT = 8, 0.1
 ARENA, WALL_MARGIN = 15.0, 1.0
 COLLISION_RADIUS, SAFETY_RADIUS = 1.9, 2.28
 LF, LR, MAX_STEER, STEER_TAU = 0.54, 0.33, 2.012, 0.155
@@ -20,18 +33,19 @@ PAIR_I, PAIR_J = np.triu_indices(CARS, k=1)
 ROWS = len(PAIR_I) + 4 * CARS
 LAYERS = ((256, 6), (128, 256), (3, 128))
 MODEL_BLOCKS = tuple(size for out_dim, in_dim in LAYERS for size in (out_dim * in_dim, out_dim))
-MODEL_SIZE = sum(MODEL_BLOCKS)
 
-type State = Annotated[sc.VectorXd, NX]
-type States = Annotated[sc.MatrixXd, (CARS, NX)]
+type State = Annotated[sc.VectorXd, 7]
+type States = Annotated[sc.MatrixXd, (CARS, 7)]
 type Controls = Annotated[sc.MatrixXd, (CARS, 2)]
 type Slack = Annotated[sc.VectorXd, ROWS]
-type Model = Annotated[sc.DenseTensor, sc.TensorType((MODEL_SIZE,), diff=False)]
+# The network's weights and biases, layer by layer. They are a parameter rather than constants because
+# the generated code is far slower with constant matrices this large.
+type Model = Annotated[sc.DenseTensor, sc.TensorType((sum(MODEL_BLOCKS),), diff=False)]
 
 
 def load_model() -> np.ndarray:
-  weights = load_torch_state_dict(CHECKPOINT)
-  return np.concatenate([weights[f"model.{i}.{name}"].ravel() for i in (0, 2, 4) for name in ("weight", "bias")]).astype(float)
+  weights = load_torch_state_dict(Path(__file__).resolve().parent / "data/dt_kinematic_mlp.pt")
+  return np.concatenate([weights[f"model.{i}.{name}"].ravel() for i in (0, 2, 4) for name in ("weight", "bias")]).astype(np.float64)
 
 
 def world_velocity(x: sc.Expr) -> sc.Expr:
@@ -43,7 +57,7 @@ def world_velocity(x: sc.Expr) -> sc.Expr:
 
 
 def vehicle_step(x: sc.Expr, u: sc.Expr, model: sc.Expr, activation: Callable[[sc.Expr], sc.Expr]) -> sc.Expr:
-  """Advance pose with fixed body velocities and predict the new velocities with the network."""
+  """Advance the pose with fixed body velocities and predict the new velocities with the network."""
 
   def pose_dot(state: sc.Expr) -> sc.Expr:
     return sc.concat([world_velocity(state), sc.const(np.zeros(4))])
@@ -67,7 +81,7 @@ def vehicle_step(x: sc.Expr, u: sc.Expr, model: sc.Expr, activation: Callable[[s
 
 @sc.function
 def prediction(x: State, u: sc.Vector2d, model: Model) -> State:
-  # Smooth the rectifier and omit the low-speed dead zone for IPOPT derivatives.
+  # Smooth the rectifier and omit the low-speed dead zone so that IPOPT gets smooth derivatives.
   return vehicle_step(x, u, model, lambda h: 0.5 * (h + (h**2 + 0.01**2).sqrt()))
 
 
@@ -147,8 +161,9 @@ def safety_filter(
 
 
 def initial_states() -> np.ndarray:
-  rng = np.random.default_rng(SEED)
-  states = np.zeros((CARS, NX))
+  """Place the cars at random, but always the same way, apart from each other and from the walls."""
+  rng = np.random.default_rng(42)
+  states = np.zeros((CARS, 7))
   for i in range(CARS):
     while True:
       xy = rng.uniform(SAFETY_RADIUS + 0.4, ARENA - SAFETY_RADIUS - 0.4, size=2)
@@ -162,120 +177,61 @@ def min_distance(states: np.ndarray) -> float:
   return float(np.min(np.linalg.norm(states[..., PAIR_I, :2] - states[..., PAIR_J, :2], axis=-1)))
 
 
-def run_episode(steps: int = 200, *, record: Path | None = None) -> tuple[np.ndarray, np.ndarray, list[sc.SolverStats], np.ndarray, np.ndarray]:
+def run_episode(steps: int = 200) -> tuple[np.ndarray, np.ndarray, list[sc.SolverStats], np.ndarray, np.ndarray, np.ndarray]:
+  solve = sc.solver(safety_filter, "ipopt", options={"print_level": 0, "sb": "yes", "tol": 1e-6, "max_iter": 300, "warm_start_init_point": "yes"})
   model = load_model()
-  solve = sc.solver(
-    safety_filter,
-    "ipopt",
-    options={"print_level": 0, "sb": "yes", "tol": 1e-6, "max_iter": 300, "warm_start_init_point": "yes"},
-  )
   state = initial_states()
-  states, applied, targets, slacks, margins, violations, stats = [state], [], [], [], [], [], []
-  warm = None
+  states, controls, stats, requests, slacks, margins = [state], [], [], [], [], []
+  result = None
   for step in range(steps):
-    # Ask every car to drive toward the center, then let the filter modify those requests.
+    # Ask every car to drive toward the center, then let the filter change those requests.
     dx, dy = (ARENA / 2.0 - state[:, :2]).T
     error = (np.arctan2(dy, dx) - state[:, 2] + np.pi) % (2.0 * np.pi) - np.pi
     desired = np.column_stack([np.full(CARS, 0.55), np.clip(error / MAX_STEER, -1.0, 1.0)])
     params = (state, desired, model)
-    warm = solve(params, x0=(desired, np.zeros(ROWS))) if warm is None else solve(params, warm=warm)
-    raw, slack = warm[0]
-    status = solve.stats()
-    margin = float(np.min(barriers(state, raw, model) + slack))
-    violation = float(np.max([0.0, -margin, np.max(np.abs(raw)) - 1.0, -slack.min()]))
-    if not status.to_solver_status().ok or not violation <= 1e-6:
-      raise RuntimeError(f"Safety filter solve {step} returned {status.status.name} with constraint violation {violation:g}")
-    control = np.clip(raw, -1.0, 1.0)
-    state = plant_step(state, control, model).copy()
-    state[:, 2] = (state[:, 2] + np.pi) % (2.0 * np.pi) - np.pi
+    result = solve(params, x0=(desired, np.zeros(ROWS))) if result is None else solve(params, warm=result)
+    stats.append(solve.stats())
+    if not stats[-1].to_solver_status().ok:
+      raise RuntimeError(f"Solve {step} failed with {stats[-1].status.name}")
+    filtered, slack = result[0]
+    margins.append(float(np.min(barriers(state, filtered, model) + slack)))
+    control = np.clip(filtered, -1.0, 1.0)
+    state = plant_step(state, control, model)
     states.append(state)
-    applied.append(control)
-    targets.append(desired)
+    controls.append(control)
+    requests.append(desired)
     slacks.append(slack)
-    margins.append(margin)
-    violations.append(violation)
-    stats.append(status)
-
-  if record is not None:
-    record_episode(record, states, applied, targets, slacks, margins, stats)
-  return np.array(states), np.array(applied), stats, np.array(targets), np.array(violations)
+  return np.array(states), np.array(controls), stats, np.array(requests), np.array(slacks), np.array(margins)
 
 
 def record_episode(
-  path: Path,
-  states: list[np.ndarray],
-  applied: list[np.ndarray],
-  targets: list[np.ndarray],
-  slacks: list[np.ndarray],
-  margins: list[float],
-  stats: list[sc.SolverStats],
+  path: Path, states: np.ndarray, controls: np.ndarray, stats: list[sc.SolverStats], desired: np.ndarray, slacks: np.ndarray, margins: np.ndarray
 ) -> None:
-  from recording import CarShape, ControlState, PlanarVehicleState, RunMetadata, ScalarTelemetry, UnbumpercarsRecorder
+  from recording import CarShape, Recorder, arena_scene, cars
 
   shape = CarShape(
     length=LF + LR + 0.33,
     width=0.9,
     height=0.5,
+    max_steer=MAX_STEER,
     center_offset=0.5 * (LF - LR),
     safety_radius=0.5 * COLLISION_RADIUS,
     keep_out_radius=0.5 * SAFETY_RADIUS,
-    max_steer=MAX_STEER,
     arrow_length=SAFETY_RADIUS,
   )
-  with UnbumpercarsRecorder(path, allow_overwrite=True, scene_center=(ARENA / 2, ARENA / 2, 0.0), car_shape=shape) as recorder:
-    recorder.record_arena((0.0, ARENA, 0.0, ARENA), margin=WALL_MARGIN)
-    recorder.record_metadata(
-      RunMetadata(
-        run_id=f"unbumpercars-ipopt+scaly-{SEED}",
-        problem="unbumpercars",
-        solver="ipopt",
-        oracle="scaly",
-        seed=SEED,
-        dt=DT,
-        config={"ncars": CARS, "steps": len(stats), "exact_hessian": True},
-      )
-    )
+  ids = [str(i) for i in range(CARS)]
+  with Recorder(path, "unbumpercars", DT, center=(ARENA / 2, ARENA / 2, 0.0)) as recorder:
+    recorder.scene(0, arena_scene(ARENA, WALL_MARGIN), topic="/scene/static")
     for step, frame in enumerate(states):
-      time_s = step * DT
-      controls = (
-        [
-          ControlState(step=step, time_s=time_s, entity_id=str(i), desired=targets[step][i].tolist(), applied=applied[step][i].tolist())
-          for i in range(CARS)
-        ]
-        if step < len(stats)
-        else []
-      )
-      recorder.record_planar(
-        [
-          PlanarVehicleState(step=step, time_s=time_s, vehicle_id=str(i), x=float(x), y=float(y), yaw=float(yaw))
-          for i, (x, y, yaw) in enumerate(frame[:, :3])
-        ],
-        controls=controls,
-      )
-      if controls:
-        recorder.record_control(controls)
-        status = stats[step]
-        diff = applied[step] - targets[step]
-        recorder.record_telemetry(
-          ScalarTelemetry(
-            step=step,
-            time_s=time_s,
-            success=status.to_solver_status().ok,
-            solver_time_ms=1000.0 * status.t_total,
-            fe_time_ms=1000.0 * status.t_fe,
-            objective=status.obj,
-            constraint_margin=margins[step],
-            scalars={
-              "iterations": float(status.iter),
-              "qp_time_ms": 1000.0 * status.t_qp,
-              "globalization_time_ms": 1000.0 * status.t_globalization,
-              "glue_time_ms": 1000.0 * status.t_glue,
-              "slack_l1": float(slacks[step].sum()),
-              "slack_max": float(slacks[step].max()),
-              "tracking_cost": float(np.sum(diff**2 * [10.0, 1.0])),
-              "min_pair_distance": min_distance(frame),
-            },
-          )
+      applied, wanted = (controls[step], desired[step]) if step < len(controls) else (None, None)
+      frames, scene = cars(step * DT, ids, states[: step + 1, :, :3], shape, applied, wanted)
+      recorder.scene(step, scene, frames=frames)
+      if applied is not None and wanted is not None:
+        for car_id, car_applied, car_wanted in zip(ids, applied, wanted, strict=True):
+          recorder.control(step, car_id, car_applied, car_wanted)
+        slack = slacks[step]
+        recorder.telemetry(
+          step, stats[step], constraint_margin=margins[step], slack_l1=slack.sum(), slack_max=slack.max(), min_pair_distance=min_distance(frame)
         )
 
 
@@ -283,8 +239,8 @@ if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--record", type=Path, metavar="MCAP", help="write a Foxglove recording")
   args = parser.parse_args()
-  states, controls, stats, desired, violations = run_episode(record=args.record)
-  closest = min_distance(states)
-  print(f"{len(stats)} steps, closest pair {closest:.3f} m apart (contact at {COLLISION_RADIUS:.2f} m)")
+  states, controls, stats, desired, slacks, margins = run_episode()
+  print(f"{len(stats)} steps, closest pair {min_distance(states):.3f} m apart (contact at {COLLISION_RADIUS:.2f} m)")
   if args.record is not None:
+    record_episode(args.record, states, controls, stats, desired, slacks, margins)
     print(f"Recorded {args.record}")

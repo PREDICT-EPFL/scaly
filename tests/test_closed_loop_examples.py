@@ -21,8 +21,10 @@ def run_example(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
       monkeypatch.setitem(sys.modules, name, None)
 
   def run(name: str, steps: int):
+    example = runpy.run_path(str(EXAMPLES / f"{name}.py"))
+    episode = example["run_episode"](steps)
     record = tmp_path / f"{name}.mcap"
-    episode = runpy.run_path(str(EXAMPLES / f"{name}.py"))["run_episode"](steps, record=record)
+    example["record_episode"](record, *episode)
     assert record.is_file() and record.stat().st_size > 0
     return episode
 
@@ -39,7 +41,7 @@ def check_solves(stats: list[SolverStats], steps: int, *, violations: np.ndarray
 
 
 def test_chain_moves_toward_reference(run_example) -> None:
-  states, controls, stats = run_example("chain", 20)
+  states, controls, _, stats = run_example("chain", 20)
   check_solves(stats, 20)
   assert states.shape == (21, 21) and np.isfinite(states).all()
   assert controls.shape == (20, 3) and np.max(np.abs(controls)) <= 1.0 + 1e-9
@@ -48,21 +50,22 @@ def test_chain_moves_toward_reference(run_example) -> None:
 
 
 def test_race_car_progresses_inside_corridor(run_example) -> None:
-  states, controls, stats, references, progress = run_example("race_car", 40)
+  states, controls, stats, references, _, progress = run_example("race_car", 40)
   check_solves(stats, 40)
-  assert states.shape == references.shape == (41, 4)
+  assert states.shape == (41, 4) and references.shape == (41, 51, 3)
   assert np.isfinite(states).all() and np.isfinite(references).all()
   assert controls.shape == (40, 2) and np.all(np.abs(controls) <= [500.0 + 1e-9, 0.5 + 1e-9])
   assert progress.shape == (41,) and np.all(np.diff(progress) > -1e-3) and progress[-1] > 5.0
-  dx, dy = (states[:, :2] - references[:, :2]).T
-  heading = states[:, 2] - references[:, 2]
-  lateral = -np.sin(references[:, 2]) * dx + np.cos(references[:, 2]) * dy
+  nearest = references[:, 0]
+  dx, dy = (states[:, :2] - nearest[:, :2]).T
+  heading = states[:, 2] - nearest[:, 2]
+  lateral = -np.sin(nearest[:, 2]) * dx + np.cos(nearest[:, 2]) * dy
   front = lateral + 1.4 * np.sin(heading)
   assert np.max(np.abs(front) + 0.75 * np.abs(np.cos(heading))) <= 1.5
 
 
 def test_neural_mpc_swings_up_and_holds(run_example) -> None:
-  states, controls, stats, slacks = run_example("neural_mpc", 50)
+  states, controls, stats, _, slacks = run_example("neural_mpc", 50)
   check_solves(stats, 50)
   assert states.shape == (51, 4) and np.isfinite(states).all()
   assert controls.shape == (50, 1) and np.max(np.abs(controls)) <= 0.05 + 1e-9
@@ -76,7 +79,8 @@ def test_neural_mpc_swings_up_and_holds(run_example) -> None:
 
 
 def test_unbumpercars_filters_controls_without_collisions(run_example) -> None:
-  states, controls, stats, desired, violations = run_example("unbumpercars", 40)
+  states, controls, stats, desired, slacks, margins = run_example("unbumpercars", 40)
+  violations = np.max([np.zeros(40), -margins, np.max(np.abs(controls), axis=(1, 2)) - 1.0, -slacks.min(axis=1)], axis=0)
   check_solves(stats, 40, violations=violations)
   assert states.shape == (41, 8, 7) and np.isfinite(states).all()
   assert controls.shape == desired.shape == (40, 8, 2)

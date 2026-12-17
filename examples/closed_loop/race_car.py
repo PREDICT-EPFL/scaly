@@ -1,33 +1,39 @@
-"""Follow one lap of a cone-lined track with a constrained bicycle model."""
+"""Drive one lap of a cone-lined track with model predictive control (MPC).
+
+The car is a kinematic bicycle driven by a throttle against rolling resistance and drag. Its state
+is (x, y, yaw, speed) and its control (throttle, steering angle). Every 0.05 s the controller plans 50
+steps (2.5 s) ahead with IPOPT. The reference starts at the point of the center line nearest the car
+and runs along it at 5 m/s, and the front corners of the car must stay within 1.5 m of it.
+
+The center line is a periodic cubic spline through the waypoints of the track `fsds_competition_1`,
+parametrized by the straight-line distance between waypoints, which over a lap is 0.2 % shorter than
+the curve.
+
+Pass ``--record race_car.mcap`` to write a Foxglove recording.
+"""
 
 import argparse
-from collections.abc import Generator
-from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 import numpy as np
+from scipy.interpolate import CubicSpline
 
 import scaly as sc
 
-if TYPE_CHECKING:
-  from recording import PlanarVehicleState, RaceCarRecorder
-
-TRACK = "fsds_competition_1"
-TRACK_DATA = Path(__file__).resolve().parent / "data" / TRACK
+TRACK = Path(__file__).resolve().parent / "data" / "fsds_competition_1"
 N, DT, SPEED = 50, 0.05, 5.0
-NX, NZ = 4, 6
 WHEELBASE, LENGTH, WIDTH = 1.5706, 2.8, 1.5
 HALF_CORRIDOR = 1.5
 CONTROL_LIMITS = np.array([500.0, 0.5])
+# The throttle that balances rolling resistance and drag at SPEED, as in `dynamics`.
+CRUISE_THROTTLE = (297.030 + 16.665 * SPEED + 0.6784 * SPEED**2) / 4.950
 
-
-type State = Annotated[sc.VectorXd, NX]
-type Stage = Annotated[sc.VectorXd, NZ]
+type Plan = sc.Tup[Annotated[sc.MatrixXd, (N + 1, 4), "xs"], Annotated[sc.MatrixXd, (N, 2), "us"]]
 
 
 @sc.function
-def dynamics(x: State, u: sc.Vector2d) -> State:
+def dynamics(x: sc.Vector4d, u: sc.Vector2d) -> sc.Vector4d:
   yaw, speed = x[2], x[3]
   throttle, steer = u[0], u[1]
   slip = 0.5 * steer
@@ -39,7 +45,7 @@ def dynamics(x: State, u: sc.Vector2d) -> State:
 
 
 @sc.function
-def plant_step(x: State, u: sc.Vector2d) -> State:
+def plant_step(x: sc.Vector4d, u: sc.Vector2d) -> sc.Vector4d:
   k1 = dynamics(x, u)
   k2 = dynamics(x + DT / 2 * k1, u)
   k3 = dynamics(x + DT / 2 * k2, u)
@@ -48,242 +54,133 @@ def plant_step(x: State, u: sc.Vector2d) -> State:
 
 
 @sc.function
-def defect(z: Stage, znext: Stage) -> State:
-  return plant_step(z[:NX], z[NX:]) - znext[:NX]
+def path_error(x: sc.Vector4d, point: sc.Vector3d) -> sc.Vector4d:
+  """How far the car is ahead of and left of a reference point (x, y, yaw), and its yaw and speed errors."""
+  dx, dy = x[0] - point[0], x[1] - point[1]
+  cosine, sine = point[2].cos(), point[2].sin()
+  return sc.stack([cosine * dx + sine * dy, -sine * dx + cosine * dy, x[2] - point[2], x[3] - SPEED])
 
 
 @sc.function
-def residuals(z: Stage, reference: State) -> Stage:
-  dx, dy = z[0] - reference[0], z[1] - reference[1]
-  cosine, sine = reference[2].cos(), reference[2].sin()
-  speed = reference[3]
-  throttle = (10.0 * speed).tanh() * (297.030 + 16.665 * speed + 0.6784 * speed**2) / 4.950
-  return sc.stack([z[4] - throttle, z[5], cosine * dx + sine * dy, -sine * dx + cosine * dy, z[2] - reference[2], z[3] - speed])
-
-
-@sc.function
-def front_corners(z: Stage, reference: State) -> sc.Vector2d:
-  dx, dy = z[0] - reference[0], z[1] - reference[1]
-  lateral = -reference[2].sin() * dx + reference[2].cos() * dy
-  yaw_error = z[2] - reference[2]
-  front = lateral + 0.5 * LENGTH * yaw_error.sin()
-  half_width = 0.5 * WIDTH * yaw_error.cos()
+def front_corners(x: sc.Vector4d, point: sc.Vector3d) -> sc.Vector2d:
+  """How far left of the reference point the two front corners of the car are."""
+  error = path_error(x, point)
+  front = error[1] + 0.5 * LENGTH * error[2].sin()
+  half_width = 0.5 * WIDTH * error[2].cos()
   return sc.stack([front + half_width, front - half_width])
 
 
 @sc.problem
 def race_car_mpc(
-  z: Annotated[sc.VectorXd, (N + 1) * NZ], reference: Annotated[sc.VectorXd, (N + 1) * NX]
-) -> sc.ProblemSpec[sc.VectorXd]:
-  stages = z.reshape((N + 1, NZ))
-  refs = reference.reshape((N + 1, NX))
-  weights = np.tile([0.001, 2.0, 10.0, 20.0, 50.0, 20.0], (N + 1, 1))
-  weights[0, 2:] = 0.0
-  weights[-1, 2:] = [1000.0, 1000.0, 500.0, 1000.0]
-  error = sc.vmap(residuals, N + 1)(stages, refs)
-  corners = sc.vmap(front_corners, N)(stages[1:], refs[1:]).ravel()
+  variables: Plan, params: sc.Tup[Annotated[sc.Vector4d, "measured"], Annotated[sc.MatrixXd, (N + 1, 3), "reference"]]
+) -> sc.ProblemSpec[Plan]:
+  xs, us = variables
+  measured, reference = params
+  weights = np.tile([10.0, 20.0, 50.0, 20.0], (N, 1))
+  weights[-1] = [1000.0, 1000.0, 500.0, 1000.0]
+  errors = sc.vmap(path_error, N)(xs[1:], reference[1:])
+  control_errors = us - sc.const(np.tile([CRUISE_THROTTLE, 0.0], (N, 1)))
+  corners = sc.vmap(front_corners, N)(xs[1:], reference[1:])
   return sc.ProblemSpec(
-    minimize=(sc.const(weights) * error**2).sum(),
-    eq=(stages[0, :NX] - refs[0], sc.vmap(defect, N)(stages[:-1], stages[1:]).ravel()),
-    ineq=(sc.bounded(corners, lo=-HALF_CORRIDOR, hi=HALF_CORRIDOR),),
-    lb=sc.const(np.tile([-np.inf, -np.inf, -np.inf, 0.0, *-CONTROL_LIMITS], N + 1)),
-    ub=sc.const(np.tile([np.inf, np.inf, np.inf, SPEED, *CONTROL_LIMITS], N + 1)),
+    minimize=(sc.const(weights) * errors**2).sum() + (sc.const(np.tile([0.001, 2.0], (N, 1))) * control_errors**2).sum(),
+    eq=(xs[0] - measured, (sc.vmap(plant_step, N)(xs[:-1], us) - xs[1:]).ravel()),
+    ineq=(sc.bounded(corners.ravel(), lo=-HALF_CORRIDOR, hi=HALF_CORRIDOR),),
+    lb=sc.tup(sc.const(np.tile([-np.inf, -np.inf, -np.inf, 0.0], (N + 1, 1))), sc.const(np.tile(-CONTROL_LIMITS, (N, 1)))),
+    ub=sc.tup(sc.const(np.tile([np.inf, np.inf, np.inf, SPEED], (N + 1, 1))), sc.const(np.tile(CONTROL_LIMITS, (N, 1)))),
   )
 
 
-def center_path(waypoints: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-  """Fit a smooth closed cubic spline and sample poses at equal arc intervals."""
-  n = len(waypoints)
-  chord = np.linalg.norm(np.roll(waypoints, -1, axis=0) - waypoints, axis=1)
-  ratio = chord / np.roll(chord, -1)
-
-  # Match value and the first two derivatives at each knot. Penalize curvature
-  # so the reference smooths corners in the measured center line.
-  base = 4 * np.arange(n)
-  following = np.roll(base, -1)
-  constraints = np.zeros((3 * n, 4 * n))
-  for derivative, coefficients in enumerate(([1, 1, 1, 1], [0, 1, 2, 3], [0, 0, 2, 6])):
-    rows = 3 * np.arange(n) + derivative
-    constraints[rows[:, None], base[:, None] + np.arange(4)] = coefficients
-    constraints[rows, following + derivative] -= (1, 1, 2)[derivative] * ratio**derivative
-  fit = np.zeros((n, 4 * n))
-  curvature = np.zeros_like(fit)
-  fit[np.arange(n), base] = 1.0
-  curvature[np.arange(n), base + 2] = 2.0 / chord**2
-  hessian = fit.T @ fit + 2.0 * curvature.T @ curvature + 1e-10 * np.eye(4 * n)
-  matrix = np.block([[hessian, constraints.T], [constraints, np.zeros((3 * n, 3 * n))]])
-  coeffs = np.linalg.solve(matrix, np.vstack([fit.T @ waypoints, np.zeros((3 * n, 2))]))[: 4 * n].reshape(n, 4, 2)
-
-  t = np.linspace(0.0, 1.0, 100)
-  points = np.stack([np.ones_like(t), t, t**2, t**3], axis=-1) @ coeffs
-  lengths = np.linalg.norm(np.diff(points, axis=1), axis=2).sum(axis=1)
-  ends = np.cumsum(lengths)
-  s = np.linspace(0.0, ends[-1], 500, endpoint=False)
-  index = np.searchsorted(ends, s, side="right")
-  t = (s - np.r_[0.0, ends[:-1]][index]) / lengths[index]
-  a, b, c, d = coeffs[index].transpose(1, 0, 2)
-  xy = a + b * t[:, None] + c * t[:, None] ** 2 + d * t[:, None] ** 3
-  dx, dy = (b + 2.0 * c * t[:, None] + 3.0 * d * t[:, None] ** 2).T
-  return xy, np.arctan2(dy, dx), s
+def center_line() -> CubicSpline:
+  """The track's center line as a closed curve of the distance along it, which wraps around past either end."""
+  waypoints = np.loadtxt(TRACK / "center_line.csv", delimiter=",", skiprows=1, usecols=(0, 1))
+  closed = np.vstack([waypoints, waypoints[:1]])
+  distance = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(closed, axis=0), axis=1))]
+  return CubicSpline(distance, closed, bc_type="periodic")
 
 
-class Reference:
-  """Project the car onto the center line and look ahead at constant speed."""
-
-  def __init__(self, waypoints: np.ndarray):
-    self.xy, yaw, s = center_path(waypoints)
-    self.lap_length = float(s[-1] + np.linalg.norm(self.xy[-1] - self.xy[0]))
-    self.s = np.concatenate([s - self.lap_length, s, s + self.lap_length])
-    self.points = np.tile(self.xy, (3, 1))
-    self.yaw = np.unwrap(np.tile(yaw, 3))
-
-  def plan(self, state: np.ndarray, progress: float) -> tuple[float, np.ndarray]:
-    lo, hi = np.searchsorted(self.s, [progress - 10.0, progress + 10.0])
-    point = state[:2]
-    nearest = lo + int(np.argmin(np.linalg.norm(self.points[lo:hi] - point, axis=1)))
-    i = np.array([nearest - 1, nearest])
-    a, b = self.points[i], self.points[i + 1]
-    segment = b - a
-    fraction = np.clip(np.sum((point - a) * segment, axis=1) / np.sum(segment**2, axis=1), 0.0, 1.0)
-    best = np.argmin(np.linalg.norm(point - (a + fraction[:, None] * segment), axis=1))
-    s0 = float(self.s[i[best]] + fraction[best] * (self.s[i[best] + 1] - self.s[i[best]]))
-    s = s0 + SPEED * DT * np.arange(N + 1)
-    yaw = np.interp(s, self.s, self.yaw)
-    yaw = (yaw - state[2] + np.pi) % (2 * np.pi) + state[2] - np.pi
-    return s0, np.column_stack([np.interp(s, self.s, self.points[:, 0]), np.interp(s, self.s, self.points[:, 1]), yaw, np.full(N + 1, SPEED)])
+def nearest(line: CubicSpline, xy: np.ndarray, near: float) -> float:
+  """The distance along the line of its point nearest to `xy`, to 1 cm, within 2 m of `near`."""
+  s = near + np.linspace(-2.0, 2.0, 401)
+  return float(s[np.argmin(np.linalg.norm(line(s) - xy, axis=1))])
 
 
-def run_episode(steps: int = 1500, *, record: Path | None = None) -> tuple[np.ndarray, np.ndarray, list[sc.SolverStats], np.ndarray, np.ndarray]:
-  waypoints = np.loadtxt(TRACK_DATA / "center_line.csv", delimiter=",", skiprows=1, usecols=(0, 1))
-  planner = Reference(waypoints)
-  yaw = planner.yaw[0]
-  x, y = planner.xy[0] + 0.5 * np.array([-np.sin(yaw), np.cos(yaw)])
-  state = np.array([x, y, yaw, 0.0])
-  start_s, reference = planner.plan(state, 0.0)
-  s = start_s
-  throttle = np.tanh(10.0 * SPEED) * (297.030 + 16.665 * SPEED + 0.6784 * SPEED**2) / 4.950
-  guess = np.column_stack([reference, np.full(N + 1, throttle), np.zeros(N + 1)]).ravel()
-  warm = (guess, np.zeros_like(guess), np.zeros((N + 1) * NX), np.zeros(2 * N))
-  solve = sc.solver(race_car_mpc, "ipopt", options={"print_level": 0, "sb": "yes", "tol": 1e-6, "max_iter": 80, "warm_start_init_point": "yes"})
-  states, controls, stats, refs, progress = [state], [], [], [reference[0]], [0.0]
-
-  with open_recording(record, planner, steps) as recorder:
-    for step in range(steps):
-      targets = reference.copy()
-      targets[0] = state
-      z, lam_box, lam_eq, lam_ineq = solve(targets.ravel(), warm=warm)
-      status = solve.stats()
-      if not status.to_solver_status().ok or status.primal_viol > 1e-6 or not np.isfinite(z).all():
-        raise RuntimeError(f"Race-car solve {step} returned {status.status.name} with constraint violation {status.primal_viol:g}")
-      solution = z.reshape(N + 1, NZ)
-      control = np.clip(solution[0, NX:], -CONTROL_LIMITS, CONTROL_LIMITS)
-      previous_state, previous_reference = state, reference
-      state = plant_step(state, control)
-      s, reference = planner.plan(state, s)
-      distance = s - start_s
-      states.append(state)
-      controls.append(control)
-      stats.append(status)
-      refs.append(reference[0])
-      progress.append(distance)
-      if recorder is not None:
-        record_step(recorder, step, previous_state, control, previous_reference, solution[:, :NX], status, distance, planner.lap_length)
-      if distance >= planner.lap_length:
-        break
-
-      shifted = np.concatenate([solution[1:], solution[-1:]])
-      shifted[0, :NX] = state
-      shifted[-1, :NX] = plant_step(shifted[-2, :NX], shifted[-2, NX:])
-      warm = (shifted.ravel(), shift(lam_box, NZ), shift(lam_eq, NX), shift(lam_ineq, 2))
-
-    if recorder is not None:
-      recorder.record_planar([vehicle_state(len(controls), state)])
-
-  return np.array(states), np.array(controls), stats, np.array(refs), np.array(progress)
+def look_ahead(line: CubicSpline, x: np.ndarray, s: float) -> np.ndarray:
+  """The points (x, y, yaw) of the line where a car leaving the point at `s` at SPEED would be at each stage."""
+  ahead = s + SPEED * DT * np.arange(N + 1)
+  dx, dy = line(ahead, 1).T
+  yaw = (np.arctan2(dy, dx) - x[2] + np.pi) % (2 * np.pi) + x[2] - np.pi
+  return np.column_stack([line(ahead), yaw])
 
 
-def shift(multipliers: np.ndarray, width: int) -> np.ndarray:
-  return np.concatenate([multipliers[width:], multipliers[-width:]])
+def run_episode(steps: int = 1500) -> tuple[np.ndarray, np.ndarray, list[sc.SolverStats], np.ndarray, np.ndarray, np.ndarray]:
+  line = center_line()
+  lap = line.x[-1]
+  yaw = np.arctan2(*line(0.0, 1)[::-1])
+  state = np.array([*line(0.0) + 0.5 * np.array([-np.sin(yaw), np.cos(yaw)]), yaw, 0.0])
+  start = s = nearest(line, state[:2], 0.0)
+  reference = look_ahead(line, state, s)
+  xs, us = np.column_stack([reference, np.full(N + 1, SPEED)]), np.tile([CRUISE_THROTTLE, 0.0], (N, 1))
+  solve = sc.solver(race_car_mpc, "ipopt", options={"print_level": 0, "sb": "yes", "tol": 1e-6, "max_iter": 80})
+
+  states, controls, stats, references, predictions, progress = [state], [], [], [reference], [], [0.0]
+  for step in range(steps):
+    (xs, us), *_ = solve((state, reference), x0=(xs, us))
+    stats.append(solve.stats())
+    if not stats[-1].to_solver_status().ok:
+      raise RuntimeError(f"Solve {step} failed with {stats[-1].status.name}")
+    control = np.clip(us[0], -CONTROL_LIMITS, CONTROL_LIMITS)
+    state = plant_step(state, control)
+    s = nearest(line, state[:2], s)
+    reference = look_ahead(line, state, s)
+    states.append(state)
+    controls.append(control)
+    predictions.append(xs)
+    references.append(reference)
+    progress.append(s - start)
+    if s - start >= lap:
+      break
+
+    # Shift the plan by a step and extend it at the end.
+    xs = np.concatenate([xs[1:], [plant_step(xs[-1], us[-1])]])
+    xs[0] = state
+    us = np.concatenate([us[1:], us[-1:]])
+  return np.array(states), np.array(controls), stats, np.array(references), np.array(predictions), np.array(progress)
 
 
-@contextmanager
-def open_recording(path: Path | None, planner: Reference, steps: int) -> Generator["RaceCarRecorder | None"]:
-  if path is None:
-    yield None
-    return
-
-  from recording import CarShape, RaceCarRecorder, RunMetadata
-
-  data = np.loadtxt(TRACK_DATA / "cones.csv", delimiter=",", dtype=str, skiprows=1)
-  cones = {color: data[data[:, 0] == color, 1:3].astype(float) for color in ("blue", "yellow", "big_orange", "small_orange")}
-  cx, cy = planner.xy.mean(axis=0)
-  shape = CarShape(length=LENGTH, width=WIDTH, height=0.55, max_throttle=500.0, max_steer=0.5, wheelbase=WHEELBASE)
-  with RaceCarRecorder(path, allow_overwrite=True, scene_center=(float(cx), float(cy), 0.0), car_shape=shape) as recorder:
-    recorder.record_metadata(
-      RunMetadata(
-        run_id=f"race_cars-ipopt+scaly-{TRACK}-N{N}",
-        problem="race_cars",
-        solver="ipopt",
-        oracle="scaly",
-        seed=0,
-        dt=DT,
-        config={"track": TRACK, "horizon": N, "max_steps": steps, "v_ref": SPEED, "lap_length": planner.lap_length},
-      )
-    )
-    recorder.record_track(planner.xy, cones)
-    yield recorder
-
-
-def vehicle_state(step: int, state: np.ndarray) -> "PlanarVehicleState":
-  from recording import PlanarVehicleState
-
-  return PlanarVehicleState(step=step, time_s=step * DT, vehicle_id="vehicle", x=float(state[0]), y=float(state[1]), yaw=float(state[2]))
-
-
-def record_step(
-  recorder: "RaceCarRecorder",
-  step: int,
-  state: np.ndarray,
-  control: np.ndarray,
-  reference: np.ndarray,
-  prediction: np.ndarray,
-  stats: sc.SolverStats,
-  distance: float,
-  lap_length: float,
+def record_episode(
+  path: Path,
+  states: np.ndarray,
+  controls: np.ndarray,
+  stats: list[sc.SolverStats],
+  references: np.ndarray,
+  predictions: np.ndarray,
+  progress: np.ndarray,
 ) -> None:
-  from recording import ControlState, HorizonPath, solver_telemetry
+  from recording import CarShape, Recorder, cars, horizon_scene, track_scene
 
-  time_s = step * DT
-  controls = [ControlState(step=step, time_s=time_s, entity_id="vehicle", applied=control.tolist())]
-  recorder.record_planar([vehicle_state(step, state)], controls=controls)
-  recorder.record_control(controls)
-  recorder.record_horizons(
-    [
-      HorizonPath(step=step, time_s=time_s, path_id=name, x=path[:, 0].tolist(), y=path[:, 1].tolist(), yaw=path[:, 2].tolist())
-      for name, path in (("reference", reference), ("prediction", prediction))
-    ]
-  )
-  dx, dy = state[:2] - reference[0, :2]
-  yaw = reference[0, 2]
-  recorder.record_telemetry(
-    solver_telemetry(
-      stats,
-      step,
-      time_s,
-      native_status=float(stats.native_status),
-      speed=float(state[3]),
-      lateral_error=float(-np.sin(yaw) * dx + np.cos(yaw) * dy),
-      arc_length=distance,
-      laps=float(distance // lap_length),
-    )
-  )
+  line = center_line()
+  center = line(np.linspace(0.0, line.x[-1], 500, endpoint=False))
+  cones = np.loadtxt(TRACK / "cones.csv", delimiter=",", dtype=str, skiprows=1)
+  shape = CarShape(length=LENGTH, width=WIDTH, height=0.55, max_steer=CONTROL_LIMITS[1], max_throttle=CONTROL_LIMITS[0], wheelbase=WHEELBASE)
+  with Recorder(path, "race_car", DT, center=(*center.mean(axis=0), 0.0)) as recorder:
+    recorder.scene(0, track_scene(center, cones), topic="/scene/static")
+    for step, state in enumerate(states):
+      applied = controls[step : step + 1] if step < len(controls) else None
+      frames, scene = cars(step * DT, ["vehicle"], states[: step + 1, None, :3], shape, applied)
+      recorder.scene(step, scene, frames=frames)
+      if applied is not None:
+        recorder.scene(step, horizon_scene(step * DT, references[step], predictions[step]), topic="/scene/horizon")
+        recorder.control(step, "vehicle", controls[step])
+        lateral_error = path_error(state, references[step, 0])[1]
+        recorder.telemetry(step, stats[step], speed=state[3], lateral_error=lateral_error, arc_length=progress[step])
 
 
 if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--record", type=Path, metavar="MCAP", help="write a Foxglove recording")
   args = parser.parse_args()
-  states, controls, stats, references, progress = run_episode(record=args.record)
-  print(f"{len(stats)} steps, {progress[-1]:.2f} m along {TRACK}")
+  states, controls, stats, references, predictions, progress = run_episode()
+  print(f"{len(stats)} steps, {progress[-1]:.2f} m along {TRACK.name}")
   if args.record is not None:
+    record_episode(args.record, states, controls, stats, references, predictions, progress)
     print(f"Recorded {args.record}")
