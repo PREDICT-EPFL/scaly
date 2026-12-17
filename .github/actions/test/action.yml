@@ -152,21 +152,28 @@ runs:
     - name: Benchmark smoke
       if: ${{ !cancelled() && (inputs.suite == 'toolchain' || inputs.suite == 'benchmarks' || inputs.suite == 'smoke') }}
       shell: bash
-      run: uv run benchmarks/run.py smoke ${{ inputs.suite == 'benchmarks' && '--full' || '' }}
+      env:
+        SUITE: ${{ inputs.suite }}
+      # The nightly suite also runs every CasADi encoding on at least one problem. It leaves out the
+      # cells over the compile budget at their smallest size: chain's casadi_mx and unbumpercars' casadi_sx.
+      run: |
+        selectors=()
+        if [ "$SUITE" = benchmarks ]; then selectors=('*/scaly*' '*/casadi_call_mx' '*/casadi_map_sx' '*/casadi_mx_gemm' race_cars 'chain/*/casadi_sx'); fi
+        uv run benchmarks/run.py smoke "${selectors[@]}"
 
     - name: Repeated sweep
       if: ${{ !cancelled() && inputs.suite == 'benchmarks' }}
       shell: bash
       run: |
-        uv run benchmarks/run.py sweep --problems race_cars --sizes 1 --backends scaly,casadi_map_sx --repetitions 2 --benchmark-min-time 0.01s --out benchmarks/results/smoke/repeated/sweep.csv
+        uv run benchmarks/run.py sweep race_cars/hess/scaly:1 race_cars/hess/casadi_map_sx:1 --repetitions 2 --benchmark-min-time 0.01s --out benchmarks/results/smoke/repeated/sweep.csv
         uv run python - <<'PYTHON'
         import csv
         from pathlib import Path
 
         with Path("benchmarks/results/smoke/repeated/sweep.csv").open(newline="") as stream:
           records = list(csv.DictReader(stream))
-        for backend in ("scaly", "casadi_map_sx"):
-          rows = [row for row in records if row["backend"] == backend]
+        for case in ("race_cars/hess/scaly", "race_cars/hess/casadi_map_sx"):
+          rows = [row for row in records if row["case"] == case]
           assert len(rows) == 2 and {row["repetition"] for row in rows} == {"1", "2"}, rows
           assert {row["input_index"] for row in rows} == {"0"}, rows
           assert {row["runtime_status"] for row in rows} == {"ok"}, rows
