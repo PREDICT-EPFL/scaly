@@ -115,7 +115,7 @@ checkpoint as an input value read it from there.
 | Part | Owns | State |
 | --- | --- | --- |
 | A. Interface, harness, registry, smoke; chain, Cholesky and PIQP as the finished examples of a problem module; the other three problems moved behind the interface without cleaning them | `benchmarks/harness/**`, `benchmarks/run.py`, `benchmarks/problems/**`, `tests/benchmarks/**`, `.github/actions/test/action.yml` | first run cancelled after the maintainer chose `sc.extern`; restarted 2026-12-17, claude-opus-5-5 high, thread "#629 cleanup A: every benchmark is one sc.Function" |
-| B. Examples: self-contained, as simple as they can be, recorder kept | `examples/closed_loop/**`, `tests/test_closed_loop_examples.py`, `tests/viz/**` | running since 2026-12-17 09:50, claude-opus-5-5 high, thread "#629 cleanup B: self-contained closed-loop examples", own worktree started from the data-move commit |
+| B. Examples: self-contained, as simple as they can be, recorder kept | `examples/closed_loop/**`, `tests/test_closed_loop_examples.py`, `tests/viz/**` | done 2026-12-17: both commits are on this branch, the four example tests pass |
 | C. Race cars, npmpc and Unbumpercars cleaned to the shape of chain, one agent each, after A | `benchmarks/problems/<problem>*`, that problem's tests in `tests/benchmarks/test_kernel_gates.py` | waits for A |
 | D. Prose: `benchmarks/README.md`, problem READMEs, `docs/benchmarks/*`, `docs/dev/conventions.md`, `docs/dev/contributing.md`, `AGENTS.md` trap on layouts, the two skills that mention `checks.py` | those files | waits for C |
 
