@@ -201,9 +201,9 @@ returns a `Sample`: one or more input sets, each a tuple of arrays in the functi
 and a check that raises on a wrong output for one set. The harness writes the inputs, calls the
 compiled code once per set, runs the check on its outputs and times the cell only if every set
 passes. A `Sample` can also carry `state_bytes`, for solver state prepared outside the timed call,
-and `columns`, values for the CSV columns that only some cases fill, such as `layout` and `nnz`. Each cell receives its case in a
-fresh process by pickling, so `build` and `sample` are module-level functions or partials of them.
-A case that needs a solver plugin names it in `solvers`.
+and `columns`, values for the CSV columns that only some cases fill, such as `layout` and `nnz`.
+Each cell receives its case in a fresh process by pickling, so `build` and `sample` are module-level
+functions or partials of them. A case that needs a solver plugin names it in `solvers`.
 
 An NLP problem states its formulations and sampled values and lets `benchmarks.nlp.nlp_cases`
 make the `hess` and `jac` cases, as [`chain`](problems/chain) does. To compare with another code
