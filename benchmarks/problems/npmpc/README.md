@@ -68,10 +68,8 @@ band of inequalities rather than an equality, as theirs is.
 
 `P` solves the discrete algebraic Riccati equation for the learned dynamics linearized at the upright
 equilibrium with `Q_f = diag(1, 10, 0.1, 0.1)` and `R_f = 1`. Their code takes `A`, `B` from
-`torch.autograd`; `linearize` takes them from one typed Scaly derivative function instead, which
-removes the torch dependency and exercises Scaly's own differentiation in the problem's setup. The
-Riccati residual is gated regardless, so a pinned `P` cannot drift from the linearization it claims
-to come from.
+`torch.autograd`. `terminal_P` takes them from the Jacobian of Scaly's stage function instead, which
+removes the torch dependency.
 
 Both the dynamics and the per-stage cost use `sc.vmap`. Using VMAP for the cost is not cosmetic: written
 as a Python loop over stages it unrolls, which grows the Lagrangian Hessian's generated source
@@ -105,35 +103,18 @@ means the generated Hessian retains the corresponding structural entries instead
 away: 12 entries at N = 6 and 200 at N = 100 are zero for the default configuration. Both backends
 receive the same runtime data and retain the same structure.
 
-### The plant
+## Data
 
-The plant rollout check uses an analytic rigid-body model of the paper's system 3, with
-`l_p = 0.1378`, `m_p = 0.00881`, `l_r = 0.0895` and `m_r = 0.0273`. The released episode starts
-with the pendulum hanging at `x_0 = (π, 0, 0, 0)`.
-
-## Vendored data
-
-| file | what |
-|---|---|
-| `data/cnp_model.pth` | their trained checkpoint, read without torch by `scaly.utils.load_torch_state_dict` |
-| `data/reference_config.json` | their `model/furuta_mpc.json`, verbatim — the authoritative source for every weight and bound |
-| `data/reference_episode.npz` | their released `experiment_np_m3.npz`, trimmed |
-
-The episode is trimmed twice over: the 4 MB `x_mc` Monte Carlo rollouts and the pickled metrics are
-dropped, and every step-indexed array is truncated to the `k + 1 = 100` steps their run actually
-completed, so there is no trailing all-zero row to mistake for data. What is left is 96 kB: `x0`
-measured states, `u0` the control applied one step earlier, `x`/`u` the solved horizon, `x_np` the
-neural-process open-loop rollout behind it, `x_oracle` the same rollout under the analytic plant, and
-`mpc_t` their measured per-step loop times, which run 14.1–19.3 ms against their 20 ms budget — plus
-the scalars `steps`, `dt` and `horizon_steps`.
-
-The released episode ran 100 steps.
+The trained checkpoint is `examples/closed_loop/data/cnp_model.pth`, shared with the
+[closed-loop example](../../../examples/closed_loop/neural_mpc.py) and read without torch by
+`scaly.utils.load_torch_state_dict`.
 
 The latent code is pinned data rather than something computed. Their code computes it at startup by
 encoding a context trajectory and never saves it, and the trajectory is not reproducible: their
 plant runs in a separate process at 4 kHz on wall-clock time steps. It is only four numbers, though,
-and `x_np` is a full neural-process rollout, so the four unknowns were fitted to it by multistart
-Levenberg–Marquardt over ~1200 one-step residuals. The fit converges from many starts to
+and their released episode `experiment_np_m3.npz` holds `x_np`, a full neural-process open-loop
+rollout, so the four unknowns were fitted to it by multistart Levenberg–Marquardt over ~1200 one-step
+residuals. The fit converges from many starts to
 
 ```text
 z = [-2.34141442, 0.16122490, -10.00758909, -1.65464341]
@@ -151,10 +132,6 @@ for system 3 and establishes that this re-implementation of their decoder is fai
   make the exact KKT matrix singular, which an exact-Hessian SQP has no reason to tolerate.
   Allocating one slack is mathematically equivalent, since the dead variables cannot influence the
   solution.
-- **A deterministic plant.** Theirs integrates in a separate process at a nominal 4 kHz driven by
-  wall-clock time steps, so no two runs agree and neither is reproducible. Ours integrates in
-  process with 80 fixed midpoint substeps over each 20 ms interval — the same nominal rate. This is
-  why their saved episode is used as a per-step gate rather than as a trajectory to match.
 - **The encoder is not reproduced.** It is `GELU[64, 128, 128, 64]`, and GELU needs `erf`, which
   Scaly's expression surface does not have. Nothing in this benchmark needs the encoder: the latent
   code is pinned. An in-graph encoder is only needed for the online adaptation their conclusion
@@ -168,61 +145,19 @@ for system 3 and establishes that this re-implementation of their decoder is fai
 The [scalability results](../../../docs/benchmarks/scalability.md) include the horizon sweep.
 See the [closed-loop example](../../../examples/closed_loop/README.md) for the controller.
 
-## Gates
+## Cases
 
-Run the formulation checks with `uv run benchmarks/run.py smoke --problems npmpc --full`.
+`npmpc/<kernel>/<implementation>` runs the trained decoder over the horizons 6 to 200.
+`npmpc_decoder/<kernel>/<implementation>` keeps the horizon at 12 and sweeps the width of both hidden
+layers from 16 to 256. Its weights are untrained at every width, including 32, so the axis stays
+homogeneous: kernel timing and code size depend on the graph's shape, not on the numbers in it. An
+untrained model has no reason to be stabilizable upright, so these cells take `Q_f` as the terminal
+weight instead of solving the Riccati equation.
 
-| gate | what it holds |
-|---|---|
-| `dims_and_checkpoint` | declared dimensions, the vendored checkpoint's layer shapes, the pinned latent code |
-| `reference_config` | every weight, bound and constant read out of *their* config file |
-| `parameter_tail_order` | the tail's order, against an evaluation that indexes it without asking `Decoder` |
-| `decoder_rollout` | the learned model against their released neural-process rollout, and Scaly against NumPy |
-| `plant_rollout` | the analytic plant against their analytic rollout, plus substep convergence and both equilibria |
-| `terminal_riccati` | `A`, `B` against finite differences, and `P` against the Riccati equation |
-| `constraint_rows` | the inequality rows and box bounds against a hand-written evaluation |
-| `runtime_tuning_parameters` | one compiled Scaly function responds to runtime changes in `dt`, cost weights and `P` |
-| `casadi_runtime_parameters` | CasADi reads the same runtime fields and matches Scaly after each change |
-| `initial_guess` | the cold start rotates *forward* to upright, which picks the swing-up direction |
-| `exact_hessian` | IPOPT calls the generated exact Lagrangian Hessian |
-| `reference_episode` | the cross-implementation gate, below |
-
-### Comparison with the released episode
-
-After the first step of their released episode, `reference_episode` solves our NLP from the state and warm
-start their run recorded and compares. Three things, in increasing strength of claim:
-
-1. **Their recorded solution is feasible under our dynamics**, to 5.4e-6 — their solver tolerance
-   plus their checkpoint's float32 noise. This is the strong result: it validates the model, the
-   recovered latent code, the state ordering and the parameter layout against an independent
-   implementation, and it fires on a latent-code bias of 1e-2.
-2. **Our objective is never worse than theirs**, evaluated with our own cost — measured strictly
-   better at every step, by 0.29 to 10.7 on objectives of 1.5 to 170.
-3. **The applied torque agrees to 2.5e-3** after their own reported settling step (14), against a
-   measured worst case of 9.4e-4 on a torque bounded by ±0.05.
-
-Result 2 is a one-sided check, and result 3 is weaker than it looks. Their recorded solutions are
-feasible but well short of stationary for the problem either implementation writes down: restarting
-our IPOPT from their step-50 solution moves the horizon by 0.46 and drops the objective from 2.11 to
-1.52, almost all of it in the horizon's tail. The applied torque is insensitive to that tail, which
-is why it agrees so well — and equally insensitive to the cost weights, which can be moved from 1.5
-to 6.0 on the arm angle without this gate noticing. **`reference_config` is what pins the weights**,
-by reading them out of their own configuration file, and that is why that file is vendored.
-
-The swing-up window is excluded from result 3 on purpose. There the problem admits more than one
-local minimum and the two runs pick different ones: at step 8 their horizon and ours differ by
-2.7 rad/s in pendulum velocity while both remain feasible and ours costs 10.7 less. Loosening the
-tolerance until that passed would have left a gate that could not fail, so the window is reported
-instead and the first diverging step is named on failure.
-
-### One thing worth telling the authors
-
-Their reported closed-loop cost metric (`metrics['cost'] = 481.49` in the released episode) cannot be
-reproduced from the trajectory they saved with the weights their own `stage_cost` uses — 189.6 with
-`cost['x']`, 658.5 with `cost['x_end']`, neither matching. It is a reporting quantity computed after
-the run rather than part of the controller, so nothing here depends on it and nothing gates it — and
-because the pickled metrics are dropped from the trimmed episode, checking this needs their original
-`experiment_np_m3.npz` rather than the vendored copy.
+Before timing, every cell checks its kernel at a sampled point against a dense reference: the
+Lagrangian Hessian against hyper-dual numbers through a NumPy decoder, and the constraint Jacobian
+against the stage function's own Jacobian, scattered block by block, beside the inequality rows
+written out by hand.
 
 ## Compiler coverage
 

@@ -20,10 +20,6 @@ FORMULATIONS = [
   for path in sorted([*PROBLEMS.glob("*.py"), *PROBLEMS.glob("*/*.py")])
   if path.name not in {"checks.py", "width_study.py"} and path != PROBLEMS / "__init__.py"
 ]
-# PR #111 uses the internal conversion to inspect concrete derivative functions.
-KNOWN_EXCEPTIONS = {
-  "benchmarks/problems/npmpc/__init__.py": {"scaly.function.model.as_concrete"},
-}
 
 
 def private_uses(source: str) -> list[tuple[int, str]]:
@@ -66,7 +62,5 @@ def private_uses(source: str) -> list[tuple[int, str]]:
 @pytest.mark.parametrize("path", FORMULATIONS, ids=lambda path: path.relative_to(PROBLEMS).as_posix())
 def test_formulations_use_public_api(path: Path) -> None:
   relative = path.relative_to(ROOT).as_posix()
-  violations = [
-    f"{relative}:{line}: {name} is not public" for line, name in private_uses(path.read_text()) if name not in KNOWN_EXCEPTIONS.get(relative, set())
-  ]
+  violations = [f"{relative}:{line}: {name} is not public" for line, name in private_uses(path.read_text())]
   assert not violations, "\n".join(violations)
