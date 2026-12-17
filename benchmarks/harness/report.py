@@ -7,30 +7,30 @@ import csv
 from pathlib import Path
 
 
-BACKEND_ORDER = (
-  "scaly",
-  "casadi_sx",
-  "casadi_mx",
-  "casadi_call_mx",
-  "casadi_map_sx",
-  "casadi_mx_gemm",
-)
 SWEEP_HEADER = (
-  "| Size | Backend | Input | Successful processes | Mean, µs | CV, % | Source bytes | Executable bytes | Workspace, bytes | Kernel compile mean, ms |\n"
-  "|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|"
+  "| Kernel | Size | Implementation | Input | Successful processes | Mean, µs | CV, % | Source bytes | Executable bytes | Workspace, bytes | Kernel compile mean, ms |\n"
+  "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|"
 )
 
 
 def sweep_table(raw_csv: Path) -> str:
-  """One Markdown row per size, backend and input index."""
+  """One Markdown row per kernel, size, implementation and input index.
+
+  A kernel is a case name without its last part, the implementation."""
   rows = list(csv.DictReader(raw_csv.open()))
   summary = list(csv.DictReader(raw_csv.with_suffix(".summary.csv").open()))
   cells = defaultdict(list)
   for row in rows:
-    cells[(row["problem"], int(row["size"]), row["backend"], row["input_index"])].append(row)
+    cells[(row["case"], int(row["size"]), row["input_index"])].append(row)
   lines = [SWEEP_HEADER]
-  for s in sorted(summary, key=lambda r: (int(r["size"]), BACKEND_ORDER.index(r["backend"]), int(r["input_index"] or -1))):
-    group = cells[(s["problem"], int(s["size"]), s["backend"], s["input_index"])]
+
+  def order(r):
+    kernel, implementation = r["case"].rsplit("/", 1)
+    return kernel, int(r["size"]), implementation, int(r["input_index"] or -1)
+
+  for s in sorted(summary, key=order):
+    group = cells[(s["case"], int(s["size"]), s["input_index"])]
+    kernel, implementation = s["case"].rsplit("/", 1)
     successful = int(s["successful"])
     sizes = []
     for field in ("source_bytes", "executable_bytes", "workspace_bytes"):
@@ -44,7 +44,7 @@ def sweep_table(raw_csv: Path) -> str:
     cv = f"{float(s['runtime_ns_cv']) * 100:.2f}" if s["runtime_ns_cv"] else ""
     compile_time = f"{float(s['kernel_compile_ms_mean']):.1f}" if s["kernel_compile_ms_mean"] else ""
     lines.append(
-      f"| {s['size']} | `{s['backend']}` | {s['input_index']} | {successful}/{s['attempts']} | {runtime} | {cv} | {sizes[0]} | {sizes[1]} | {sizes[2]} | {compile_time} |"
+      f"| `{kernel}` | {s['size']} | `{implementation}` | {s['input_index']} | {successful}/{s['attempts']} | {runtime} | {cv} | {sizes[0]} | {sizes[1]} | {sizes[2]} | {compile_time} |"
     )
   return "\n".join(lines) + "\n"
 

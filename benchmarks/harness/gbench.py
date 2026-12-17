@@ -11,9 +11,13 @@ import signal
 import subprocess
 import sys
 import time
+from typing import TYPE_CHECKING
 
 from scaly.codegen.toolchain import find_c_compiler
 from benchmarks.harness import NATIVE_CFLAGS, math_flags, vector_symbols
+
+if TYPE_CHECKING:
+  from benchmarks.harness.cell import Rendered
 
 
 def compiler() -> tuple[str, ...]:
@@ -149,14 +153,15 @@ def _array_size(value: int) -> int:
   return max(value, 1)
 
 
-def write_cpp(info: dict, out_dir: Path, input_paths: list[tuple[Path, ...]]) -> Path:
+def benchmark_name(rendered: Rendered) -> str:
+  return f"BM_{rendered.symbol}"
+
+
+def write_cpp(rendered: Rendered, out_dir: Path, input_paths: list[tuple[Path, ...]]) -> Path:
   """Write the Google Benchmark wrapper for the typed ABI leaves in this cell."""
-  symbol = info["symbol"]
-  scaly = info["backend"] == "scaly"
-  inputs, outputs = info["inputs"], info["outputs"]
-  element = "void" if scaly else "double"
-  evaluate = f"{symbol}_abi(arg.data(), res.data(), &w)" if scaly else f"{symbol}(arg.data(), res.data(), iw.data(), w.data(), 0)"
-  benchmark = info["benchmark"]
+  symbol = rendered.symbol
+  inputs, outputs = rendered.inputs, [type_ for type_, _ in rendered.outputs]
+  benchmark = benchmark_name(rendered)
   count = len(input_paths)
   lines = [
     '#include "benchmark/benchmark.h"',
@@ -170,7 +175,7 @@ def write_cpp(info: dict, out_dir: Path, input_paths: list[tuple[Path, ...]]) ->
     "#include <sys/mman.h>",
     "#include <unistd.h>",
     "#endif",
-    f'#include "{info["header"]}"',
+    f'#include "{rendered.header}"',
     "",
     "static void fail(const char* message) {",
     '  std::fprintf(stderr, "%s\\n", message);',
@@ -191,9 +196,9 @@ def write_cpp(info: dict, out_dir: Path, input_paths: list[tuple[Path, ...]]) ->
     "}",
     "",
   ]
-  for index, (_, type_) in enumerate(inputs):
+  for index, (_, type_, _) in enumerate(inputs):
     lines.append(f"alignas(64) static std::array<{type_.dtype.c_type}, {_array_size(type_.storage_size)}> input_{index}{{}};")
-  for index, type_ in outputs.items():
+  for index, type_ in enumerate(outputs):
     lines.append(f"alignas(64) static std::array<{type_.dtype.c_type}, {_array_size(type_.storage_size)}> output_{index}{{}};")
   lines += ["", "static void load_inputs(int index) {"]
   if inputs:
@@ -201,23 +206,16 @@ def write_cpp(info: dict, out_dir: Path, input_paths: list[tuple[Path, ...]]) ->
       f"  static const char* paths[{count}][{len(inputs)}] = {{",
       *["    {" + ", ".join(json.dumps(path.name) for path in paths) + "}," for paths in input_paths],
       "  };",
-      *[f"  load(paths[index][{i}], input_{i}.data(), {type_.storage_size * type_.dtype.itemsize});" for i, (_, type_) in enumerate(inputs)],
+      *[f"  load(paths[index][{i}], input_{i}.data(), {type_.storage_size * type_.dtype.itemsize});" for i, (_, type_, _) in enumerate(inputs)],
     ]
-  lines += ["}", ""]
-  if scaly:
-    lines.append(f"static {symbol}_workspace_t w;")
-  else:
-    lines += [
-      f"static std::array<double, {_array_size(info['real_work_count'])}> w{{}};",
-      f"static std::array<int, {_array_size(info['integer_work_count'])}> iw{{}};",
-    ]
+  lines += ["}", "", f"static {symbol}_workspace_t w;"]
   lines += [
-    f"static std::array<const {element}*, {_array_size(info['arg_size'])}> arg{{{', '.join(f'input_{i}.data()' for i in range(len(inputs)))}}};",
+    f"static std::array<const void*, {_array_size(len(inputs))}> arg{{{', '.join(f'input_{i}.data()' for i in range(len(inputs)))}}};",
     "",
     "static int evaluate() {",
-    f"  std::array<{element}*, {_array_size(info['res_size'])}> res{{}};",
-    *[f"  res[{index}] = output_{index}.data();" for index in outputs],
-    f"  return {evaluate};",
+    f"  std::array<void*, {_array_size(len(outputs))}> res{{}};",
+    *[f"  res[{index}] = output_{index}.data();" for index in range(len(outputs))],
+    f"  return {symbol}_abi(arg.data(), res.data(), &w);",
     "}",
     "",
     _STACK_PROBE,
@@ -246,7 +244,7 @@ def write_cpp(info: dict, out_dir: Path, input_paths: list[tuple[Path, ...]]) ->
     *[
       f"    if (std::fwrite(output_{i}.data(), 1, {type_.storage_size * type_.dtype.itemsize}, file) "
       f'!= {type_.storage_size * type_.dtype.itemsize}) fail("incomplete output write");'
-      for i, type_ in outputs.items()
+      for i, type_ in enumerate(outputs)
     ],
     '    if (std::fclose(file)) fail("could not close output file");',
     "  }",
@@ -261,9 +259,9 @@ def write_cpp(info: dict, out_dir: Path, input_paths: list[tuple[Path, ...]]) ->
     "  for (auto _ : state) {",
     "    int rc = evaluate();",
     "    benchmark::DoNotOptimize(rc);",
-    *[f"    benchmark::DoNotOptimize(output_{i}.data());" for i in outputs],
+    *[f"    benchmark::DoNotOptimize(output_{i}.data());" for i in range(len(outputs))],
     "  }",
-    f"  state.SetItemsProcessed(state.iterations() * {sum(type_.storage_size for type_ in outputs.values())});",
+    f"  state.SetItemsProcessed(state.iterations() * {sum(type_.storage_size for type_ in outputs)});",
     "}",
     f"BENCHMARK({benchmark})->DenseRange(0, {count - 1});",
     "",
@@ -325,48 +323,64 @@ def kernel_flags() -> list[str]:
   return ["-O3", *NATIVE_CFLAGS, *math_flags(*c_compiler())[0]]
 
 
-def compile_kernel(info: dict, out_dir: Path, timeout: float) -> tuple[str, float | None, str]:
+def objects(rendered: Rendered) -> list[str]:
+  """The object file of each source: ``kernel.o`` for the function, ``library_<i>.o`` for the C libraries it calls."""
+  return ["kernel.o", *(f"library_{index}.o" for index in range(1, len(rendered.sources)))]
+
+
+def compile_kernel(rendered: Rendered, out_dir: Path, timeout: float) -> tuple[str, float | None, str, dict[str, float]]:
+  """Compile the function and its C libraries with the kernel flags, the wrapper, and link them, summing each phase's time."""
   cflags, libs = gbench_flags()
   math_cflags, math_libs = math_flags(*compiler())
-  commands = {
-    "kernel_compile_ms": [*c_compiler(), *kernel_flags(), "-I", str(out_dir), "-c", str(info["source"]), "-o", "kernel.o"],
-    "wrapper_compile_ms": [
-      *compiler(),
-      "-O3",
-      *NATIVE_CFLAGS,
-      *math_cflags,
-      "-std=c++17",
-      "-I",
-      str(out_dir),
-      *cflags,
-      "-c",
-      "benchmark.cpp",
-      "-o",
-      "wrapper.o",
-    ],
-    "link_ms": [
-      *compiler(),
-      *cflags,
-      "kernel.o",
-      "wrapper.o",
-      "-o",
-      str(out_dir / ("benchmark.exe" if sys.platform == "win32" else "benchmark")),
-      *libs,
-      *math_libs,
-      "-lm",
-    ],
-  }
+  commands = [
+    *(
+      ("kernel_compile_ms", [*c_compiler(), *kernel_flags(), "-I", str(out_dir), *flags, "-c", path, "-o", target])
+      for (path, flags), target in zip(rendered.sources, objects(rendered), strict=True)
+    ),
+    (
+      "wrapper_compile_ms",
+      [
+        *compiler(),
+        "-O3",
+        *NATIVE_CFLAGS,
+        *math_cflags,
+        "-std=c++17",
+        "-I",
+        str(out_dir),
+        *cflags,
+        "-c",
+        "benchmark.cpp",
+        "-o",
+        "wrapper.o",
+      ],
+    ),
+    (
+      "link_ms",
+      [
+        *compiler(),
+        *cflags,
+        *objects(rendered),
+        "wrapper.o",
+        "-o",
+        str(out_dir / ("benchmark.exe" if sys.platform == "win32" else "benchmark")),
+        *rendered.link,
+        *libs,
+        *math_libs,
+        "-lm",
+      ],
+    ),
+  ]
   started = time.perf_counter()
-  timings = info["compile_timings"] = {}
+  timings: dict[str, float] = {}
   with (out_dir / "compile.log").open("w") as log:
-    for phase, cmd in commands.items():
+    for phase, cmd in commands:
       log.write(f"$ {shlex.join(cmd)}\n")
       phase_started = time.perf_counter()
       try:
         proc = subprocess.Popen(cmd, cwd=out_dir, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
       except OSError as e:
         log.write(f"{e}\n")
-        return "compile_error", None, str(e)
+        return "compile_error", None, str(e), timings
       try:
         stdout, stderr = proc.communicate(timeout=max(0.001, timeout - (phase_started - started)))
       except subprocess.TimeoutExpired:
@@ -380,14 +394,15 @@ def compile_kernel(info: dict, out_dir: Path, timeout: float) -> tuple[str, floa
           pass
         stdout, stderr = proc.communicate()
         log.write(stdout + stderr)
-        return "timeout", None, f"compile > {timeout:.0f}s ({phase})"
-      timings[phase] = (time.perf_counter() - phase_started) * 1000
+        return "timeout", None, f"compile > {timeout:.0f}s ({phase})", timings
+      timings[phase] = timings.get(phase, 0.0) + (time.perf_counter() - phase_started) * 1000
       log.write(stdout + stderr)
       if proc.returncode:
-        return "compile_error", (time.perf_counter() - started) * 1000, (stderr or stdout)[-400:].strip().replace("\n", " ")
+        return "compile_error", (time.perf_counter() - started) * 1000, (stderr or stdout)[-400:].strip().replace("\n", " "), timings
   elapsed = (time.perf_counter() - started) * 1000
-  (out_dir / "vector-symbols.json").write_text(json.dumps(vector_symbols(out_dir / "kernel.o"), indent=2) + "\n")
-  return "ok", elapsed, ""
+  symbols = sorted({symbol for name in objects(rendered) for symbol in vector_symbols(out_dir / name)})
+  (out_dir / "vector-symbols.json").write_text(json.dumps(symbols, indent=2) + "\n")
+  return "ok", elapsed, "", timings
 
 
 def _text(value) -> str:
@@ -408,12 +423,13 @@ def write_outputs(out_dir: Path, timeout: float = 120) -> None:
     raise RuntimeError((result.stderr or result.stdout).strip() or f"output run exited {result.returncode}")
 
 
-def run_kernel(info: dict, out_dir: Path, benchmark_min_time: str, timeout: float = 120) -> tuple[str, dict[int, float], str]:
+def run_kernel(rendered: Rendered, out_dir: Path, benchmark_min_time: str, timeout: float = 120) -> tuple[str, dict[int, float], str]:
+  benchmark = benchmark_name(rendered)
   cmd = [
     str(out_dir / ("benchmark.exe" if sys.platform == "win32" else "benchmark")),
     f"--benchmark_min_time={benchmark_min_time}",
     "--benchmark_format=json",
-    f"--benchmark_filter={info['benchmark']}",
+    f"--benchmark_filter={benchmark}",
   ]
 
   def archive(stdout, stderr) -> tuple[str, str]:
@@ -434,7 +450,7 @@ def run_kernel(info: dict, out_dir: Path, benchmark_min_time: str, timeout: floa
   stdout, _ = archive(proc.stdout, proc.stderr)
   try:
     entries = json.loads(stdout)["benchmarks"]
-    prefix = f"{info['benchmark']}/"
+    prefix = f"{benchmark}/"
     runtimes = {
       int(entry["name"].removeprefix(prefix)): float(entry["cpu_time"])
       for entry in entries

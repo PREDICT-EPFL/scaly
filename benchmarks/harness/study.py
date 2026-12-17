@@ -14,12 +14,13 @@ from benchmarks.harness import ROOT, gbench
 from benchmarks.harness.provenance import collect
 from benchmarks.harness.report import report
 
-# The exact sparse Lagrangian Hessian grids the results pages quote. Chain is internal validation.
+# The exact sparse Lagrangian Hessian grids the results pages quote, as sweep selectors. Chain is
+# internal validation.
 SWEEP_GRID = {
-  "race_cars": [5, 10, 25, 50, 100, 200, 400],
-  "npmpc": [6, 12, 25, 50, 100, 200],
-  "unbumpercars": [2, 4, 8, 16, 32],
-  "chain": [3, 5, 9],
+  "race_cars": "race_cars/hess:5,10,25,50,100,200,400",
+  "npmpc": "npmpc/hess:6,12,25,50,100,200",
+  "unbumpercars": "unbumpercars/hess:2,4,8,16,32",
+  "chain": "chain/hess:3,5,9",
 }
 
 
@@ -46,12 +47,9 @@ def _run_study(args, cli_args: list[str], out: Path) -> bool:
   if args.headline:
     common += ["--headline", "--boost", args.boost]
   commands = []
-  for problem in args.problems:
-    sizes = ",".join(str(size) for size in SWEEP_GRID[problem])
-    target = out / "sweep" / problem / f"{problem}.csv"
-    commands.append(
-      [sys.executable, run_py, "sweep", "--problems", problem, "--sizes", sizes, "--benchmark-min-time", "0.5s", *common, "--out", str(target)]
-    )
+  for entry in args.entries:
+    target = out / "sweep" / entry / f"{entry}.csv"
+    commands.append([sys.executable, run_py, "sweep", SWEEP_GRID[entry], "--benchmark-min-time", "0.5s", *common, "--out", str(target)])
   record = []
   manifest = {**collect(ROOT, gbench.compiler(), cli_args), "commands": record}
   for command in commands:
