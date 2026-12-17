@@ -28,7 +28,7 @@ OFFSETS = tuple(int(x) for x in np.cumsum([0, X_SCALE_SIZE, *WEIGHT_SIZES]))
 N_PW = OFFSETS[-1]
 N_PHYSICS = 8
 DEFAULT_CT_MODEL_PATH = Path(__file__).parent / "data" / "ct_full_xlarge.pt"
-DEFAULT_DT_MODEL_PATH = Path(__file__).parent / "data" / "dt_kinematic_mlp.pt"
+DEFAULT_DT_MODEL_PATH = Path(__file__).resolve().parents[3] / "examples/closed_loop/data/dt_kinematic_mlp.pt"
 # The discrete model's feature scaling is a code constant upstream, not a checkpoint entry.
 DT_X_SCALE = np.array([1.9, 0.6, 0.1, 2.012], dtype=np.float64)
 DT_VF_DEADZONE = 0.03

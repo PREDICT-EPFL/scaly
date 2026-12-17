@@ -11,7 +11,7 @@ from scipy.linalg import solve_discrete_are
 import scaly as sc
 from scaly.utils import load_torch_state_dict
 
-CHECKPOINT = Path(__file__).resolve().parents[2] / "benchmarks/problems/npmpc/data/cnp_model.pth"
+CHECKPOINT = Path(__file__).resolve().parent / "data/cnp_model.pth"
 N, DT, SUBSTEPS = 12, 0.02, 80
 MODEL_SHAPES = ((32, 9), (32, 32), (2, 32))
 MODEL_BLOCKS = (5, 5, 2, 2, 288, 1024, 64, 2, 4)

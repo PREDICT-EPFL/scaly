@@ -23,8 +23,7 @@ uv run examples/closed_loop/neural_mpc.py --record neural_mpc.mcap
 uv run examples/closed_loop/unbumpercars.py --record unbumpercars.mcap
 ```
 
-The race track and the two trained model checkpoints come from the data directories under
-`benchmarks/problems/`. Keep those directories in the checkout when running the scripts.
+The race track and the two trained model checkpoints are in `data/`.
 
 ## Open a recording in Foxglove Desktop
 

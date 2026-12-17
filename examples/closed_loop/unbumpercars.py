@@ -10,7 +10,7 @@ import numpy as np
 import scaly as sc
 from scaly.utils import load_torch_state_dict
 
-CHECKPOINT = Path(__file__).resolve().parents[2] / "benchmarks/problems/unbumpercars/data/dt_kinematic_mlp.pt"
+CHECKPOINT = Path(__file__).resolve().parent / "data/dt_kinematic_mlp.pt"
 CARS, NX, DT, SEED = 8, 7, 0.1, 42
 ARENA, WALL_MARGIN = 15.0, 1.0
 COLLISION_RADIUS, SAFETY_RADIUS = 1.9, 2.28

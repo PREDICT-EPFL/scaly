@@ -25,7 +25,7 @@ HORIZON = 12
 DT = 0.02
 DEFAULT_HIDDEN = (32, 32)
 DATA = Path(__file__).parent / "data"
-DEFAULT_MODEL_PATH = DATA / "cnp_model.pth"
+DEFAULT_MODEL_PATH = Path(__file__).resolve().parents[3] / "examples/closed_loop/data/cnp_model.pth"
 DEFAULT_EPISODE_PATH = DATA / "reference_episode.npz"
 DEFAULT_CONFIG_PATH = DATA / "reference_config.json"
 

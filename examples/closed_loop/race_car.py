@@ -14,7 +14,7 @@ if TYPE_CHECKING:
   from recording import PlanarVehicleState, RaceCarRecorder
 
 TRACK = "fsds_competition_1"
-TRACK_DATA = Path(__file__).resolve().parents[2] / "benchmarks/problems/race_cars/data/tracks" / TRACK
+TRACK_DATA = Path(__file__).resolve().parent / "data" / TRACK
 N, DT, SPEED = 50, 0.05, 5.0
 NX, NZ = 4, 6
 WHEELBASE, LENGTH, WIDTH = 1.5706, 2.8, 1.5
