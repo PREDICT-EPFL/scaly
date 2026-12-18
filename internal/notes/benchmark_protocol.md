@@ -5,6 +5,8 @@ published [fairness page](../../docs/benchmarks/fairness.md), which keeps a shor
 version. Rationale for what a comparison holds constant goes here; the matching task goes in
 [GitHub Issues](https://github.com/PREDICT-EPFL/scaly/issues).
 
+The following describes the output files of the historical provider comparison studies.
+
 The figures on the published pages read three files in `docs/assets/benchmarks/` and derive
 everything else in the browser, the fastest CasADi encoding at each size and the paired per-step
 speedups included. `sweep.csv` concatenates the raw rows of a study's four
@@ -17,6 +19,12 @@ files concatenated, is what `check_fastest_casadi_encoding` reads, and
 `closed_loop_speedup.summary.csv` holds percentiles of the report's paired per-step ratios.
 The October 15 publication script (`perf_2026_10_15/publish.py` in git history) audited the study and wrote all five. They come from the
 October 15, 2026 study, `benchmarks/results/study-2026-10-15`.
+
+These files keep the columns of the harness that produced them: `workload` and `backend` where the
+current CSV has one `case` column, `backend_order` where it has `order`, and `workspace` and
+`integer_workspace` where it has `workspace_bytes`. The sweep figures read `workload` and
+`backend`, so publishing a new study splits each `case`, `<problem>/<kernel>/<implementation>`,
+into the problem as `workload` and the implementation as `backend`.
 
 ## Reference machine
 
@@ -41,14 +49,14 @@ The study uses the following controls:
 - It runs one benchmark process at a time.
 - It uses one fresh process per cell or provider, with an empty compilation cache. The October 12
   study used five; [Why one process](#why-one-process) records the change.
-- It rotates backend order from seed 0.
+- It shuffles the order of the implementations of each kernel from seed 0.
 - It checks the `performance` governor and disabled boost state before and after each headline run.
-- It compiles sweep kernels as C with Clang, using `-O3 -march=native -fno-math-errno
-  -fveclib=libmvec`. Only the Google Benchmark wrapper is C++.
+- It compiles each generated function and the C libraries it calls as C with Clang, using `-O3
+  -march=native -fno-math-errno -fveclib=libmvec`. Only the Google Benchmark wrapper is C++.
 - It records the compiler, flags, CPU policy, affinity, package versions, run order, and command in
   the artifact provenance.
 - It stops a kernel compile after 180 seconds and skips generated source above 50 MiB.
-- After a backend fails at one size, it skips that backend at larger sizes.
+- After a case fails at one size, it skips that case at larger sizes.
 - It reports each closed loop's spread over steps and the paired per-step speedup, and retains
   every failed attempt.
 
@@ -90,12 +98,31 @@ defines these options.
 
 ## Kernel comparisons
 
-The sweep measures the exact sparse Lagrangian Hessian from each problem's solver descriptor.
-Each backend receives the same numerical sample for a cell and writes its compact result into
-preallocated buffers. Google Benchmark calls the generated C symbol directly, so Python dispatch
-does not enter the timing.
+The study measures the exact sparse Lagrangian Hessian from each problem's solver descriptor.
+Every measured kernel is one case, named `<problem>/<kernel>/<implementation>`, such as
+`race_cars/hess/scaly` or `race_cars/hess/casadi_sx`, and the CSV names it in its `case` column.
+Each implementation receives the same numerical sample for a size and writes its compact result
+into preallocated buffers. Google Benchmark calls the generated C entry point of a Scaly function
+directly, so Python dispatch does not enter the timing.
 
-Every cell checks the compact result after scattering it with that backend's sparsity pattern. The
+A CasADi case is a Scaly function too. `benchmarks.nlp.casadi_function` generates CasADi's C for
+the oracle and declares it with `sc.extern`, and the Scaly function passes the caller's buffers to
+it without copies. The studies up to November 2026 called CasADi's generated function directly
+instead. The wrapper changes a CasADi row in these ways:
+
+- `source_bytes` and `executable_bytes` include it, about 3 to 4 kB of source and 300 to 500 bytes
+  of object code.
+- `workspace_bytes` grows by a few bytes of rounding, because CasADi's integer work array is carved
+  from the end of the extern's floating-point workspace.
+- `frame_bytes`, `vector_width`, `argument_pointers` and `result_pointers` describe Scaly's wrapper,
+  not CasADi's code.
+
+On the reference machine, three interleaved runs of each kernel on one pinned core showed the
+wrapper adding 2 to 4 ns to race-car kernels of 1.3 to 2.0 µs and nothing measurable to a chain
+kernel of 56 µs. That is a check that the wrapper is thin, not a study.
+
+Every cell checks the compact result after scattering it with that implementation's sparsity
+pattern. The
 race-car, chain, and neural-process MPC Hessians use NumPy references built stage by stage with
 complex-step first derivatives and hyper-dual second derivatives. The unbumpercars Hessian uses an
 independently constructed CasADi MX Hessian of the same formulation. This last check can catch
@@ -111,6 +138,8 @@ whatever form each generator stores them. Source size depends on how each genera
 shows how much code the C compiler has to process, not what the kernel adds to a binary.
 
 ## Closed-loop comparisons
+
+This section records the protocol used by the historical paired controller studies.
 
 The SQP pairs use the same Scaly SQP implementation, PIQP subsolver, settings, warm starts, and
 generated C application binary interface. Only the oracle provider changes. CasADi transforms each
@@ -212,6 +241,8 @@ the sweep no longer runs them.
 
 ## What a fair closed-loop comparison needs
 
+The paired controller procedure below applies to the historical studies.
+
 Published comparisons hold the following controls fixed.
 
 The oracle comparison is two columns that differ in one thing:
@@ -237,17 +268,20 @@ Python call overhead, build time, and generated source size are reported separat
 from native function evaluation. They measure different costs of using and deploying
 the generated model. The sweep's `coloring_width` is also implementation-specific:
 Scaly reports the compressed tangent directions it executes, while CasADi leaves
-the field blank. It cannot support a cross-backend comparison.
+the field blank. It cannot support a comparison across implementations.
 
-The sweep reports two sizes. `executable_bytes` is the total `size` reports for the compiled kernel
-object: machine code, constant tables and static data, built by the same command as the timed kernel
-and without the benchmark wrapper. `source_bytes` is the generated C translation unit. Report both,
+The sweep reports two sizes. `executable_bytes` is the total `size` reports for the compiled
+objects of the function and the C libraries it calls: machine code, constant tables and static
+data, built by the same command as the timed kernel and without the benchmark wrapper.
+`source_bytes` is the generated C files. Report both,
 with the constant data in each, `executable_constant_bytes` and `source_constant_bytes`: the same
 tables weigh very differently in the two, from about three bytes of text and eight compiled for a
 0/1 entry to one line of text and 281 kB compiled for CasADi's zero buffer.
 These costs need their own rows and must not be folded into a speed-up.
 
 ## Reproduce the comparison
+
+Run these historical commands from the revision of the corresponding paired controller study.
 
 ```bash
 SCALY_VECTOR_LIBM=glibc SCALY_CC=gcc CC=gcc CXX=clang++ uv run benchmarks/run.py study --out-dir benchmarks/results/<study-name>
@@ -271,15 +305,15 @@ lap in 1,367 steps. Earlier N=40 controller timings and N=500 sweep results are 
 and do not enter these figures.
 
 The study command runs the frozen grids with one fresh process, order seed 0, the `performance`
-CPU governor, boost disabled, a 180-second compile limit, and a 50 MiB source limit. `--only sweep`
-restricts it to the sweep grids. The report command regenerates the Markdown tables and the summary
+CPU governor, boost disabled, a 180-second compile limit, and a 50 MiB source limit. Grid entries
+given as arguments, such as `race_cars`, restrict it to those sweeps. The report command regenerates the Markdown tables and the summary
 CSV files from saved artifacts. Raw CSV files, generated code, samples, binaries, logs, and
 provenance live below the study directory.
 
 Sweep column meanings: mean is the single process's Google Benchmark timing. With more than one
 successful process, CV is the sample coefficient of variation, otherwise it is blank.
-Source bytes count the generated C file and executable bytes the compiled kernel object. Workspace
-counts caller-owned doubles. Kernel compile time includes compilation of the generated kernel, but not the
+Source bytes count the generated C files and executable bytes their compiled objects. Workspace
+counts the bytes the caller provides. Kernel compile time includes compilation of the generated kernel, but not the
 benchmark wrapper or linker. `timeout` means compilation exceeded the limit;
 `skipped_after_failure` means the attempt did not run after an earlier failure.
 
@@ -289,6 +323,8 @@ work. Glue is the wrapper's remaining work. Not every backend exposes the same b
 parts do not always sum to the total.
 
 ### Episode agreement in the October 15 study
+
+These checks ran under the historical paired controller protocol.
 
 Every solver step succeeded. Mismatch counts cover the single episode pair for each controller.
 

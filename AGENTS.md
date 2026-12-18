@@ -141,7 +141,7 @@ Identifier spellings, several of which reach the generated C:
 
 ## Traps
 
-- **Never edit `benchmarks/problems/*/foxglove-layout.json`.** They are Foxglove Desktop exports,
+- **Never edit `examples/closed_loop/*.foxglove-layout.json`.** They are Foxglove Desktop exports,
   not source: undocumented panel ids, split trees and camera state that a hand edit gets wrong and
   that the next re-export silently discards. If a recorder change leaves one stale, say what to
   toggle in Desktop and let the user re-export.

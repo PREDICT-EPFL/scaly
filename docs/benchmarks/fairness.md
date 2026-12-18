@@ -4,6 +4,8 @@ A speedup only means something if the two sides differ in the one thing being co
 that is the generated code for the model functions. This page lists what the benchmarks hold
 fixed, the machine they ran on, and what the results do not show.
 
+The closed-loop comparisons describe the October 29, 2026 runs at [`06e10c16`](https://github.com/PREDICT-EPFL/scaly/commit/06e10c16) and use the [saved step data](../assets/benchmarks/closed_loop.steps.csv) and [episode summaries](../assets/benchmarks/closed_loop.summary.csv). Reproducing those runs requires that revision.
+
 ## What both sides share
 
 - **The same model.** Scaly and CasADi build the same formulation of each problem, and each
@@ -23,8 +25,17 @@ fixed, the machine they ran on, and what the results do not show.
   and chain and MX for neural-process MPC and unbumpercars. The same implementation supplies every
   oracle.
 - **Fresh processes and fixed CPU policy.** Each cell or provider runs once with an empty cache,
-  one benchmark at a time. Order seed 0 fixes the backend order. The runner checks the
-  `performance` governor and disabled boost state before and after each headline run.
+  one benchmark at a time. Order seed 0 fixes the order of the implementations. The runner checks
+  the `performance` governor and disabled boost state before and after each headline run.
+
+The October 29 study called CasADi's generated function directly. The current harness calls it
+through a small Scaly function that declares it with `sc.extern`, so that every benchmark is
+measured the same way. The wrapper passes the caller's buffers to CasADi's function without
+copying them. A check on the reference machine found that it adds 2 to 4 ns to race-car kernels
+that take 1.3 to 2.0 µs, and nothing measurable to a chain kernel that takes 56 µs. A CasADi
+result from the current harness counts the wrapper in its sizes, about 3 to 4 kB of C source and
+300 to 500 bytes of object code, and a few bytes of rounding in its workspace. Its stack frame
+estimate, vector width and argument counts describe the wrapper, not CasADi's code.
 
 ## The machine
 
@@ -54,6 +65,6 @@ nothing about others, such as Apple silicon.
   provides no estimate of variation between runs. Closed-loop standard deviations and percentile
   ranges describe the changing workload along an episode. The paired per-step speedup compares
   matching steps, with the iteration mismatch above still part of the unbumpercars SQP result.
-  `--repetitions N` retains the option to measure variation between processes.
+  The sweep accepts `--repetitions N` to measure variation between processes.
 - **Binary size is not normalized.** The two generators store constants and sparsity patterns in
   different forms, so binary size compares the files each one ships, not the information in them.

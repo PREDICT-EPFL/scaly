@@ -134,9 +134,9 @@ Pull requests and the merge queue run the same jobs of `ci.yml`, all on the Pyth
   conventional-commit prefix, since the title becomes the commit title on main. Ruff forbids
   `sys.version_info`, because CI runs a single Python version and would never test the other branch.
 - `docs` builds the site and fails on any warning, such as a broken link.
-- `platforms / linux-x86_64` builds the wheels, checks clean installations and runs the tests
-  except those marked `slow`.
-- `smoke / linux-x86_64` builds the wheels and runs the benchmark and closed-loop smoke checks.
+- `platforms / linux-x86_64` builds the wheels and checks clean installations. Its pytest suite
+  includes the Scaly closed-loop examples and skips tests marked `slow`.
+- `smoke / linux-x86_64` builds the wheels and runs the benchmark smoke checks.
 - `ci` passes only when every other job passed. It is the one required check, and its summary
   reports the Linux build, install, test and smoke results.
 
@@ -170,8 +170,9 @@ Python groups include slow tests:
   and runner image.
 - `python / <version>` runs only the unit tests on linux-x86_64 for every Python version in the
   package classifiers.
-- `benchmarks / <platform>` runs the full benchmark smoke and every supported closed-loop pair
-  once on each of the four platforms.
+- `benchmarks / <platform>` runs the benchmark smoke with more CasADi implementations, and one
+  sweep in two fresh processes, on each of the four platforms. The toolchain jobs run the
+  closed-loop examples as part of pytest.
 
 Nightly compile caches and Google Benchmark builds start cold. The nightly saves native
 libraries and Google Benchmark builds on main so pull requests can reuse them. On Mondays the
@@ -200,7 +201,8 @@ and the run summary links to any earlier validation it reused.
 has its tests in `tests/passes/range/`. Outside the mirror:
 
 - `tests/integration/` holds workload-shaped end-to-end checks.
-- `tests/benchmarks/` tests the benchmark harness. The benchmark problems keep their own gates.
+- `tests/benchmarks/` tests the benchmark harness, the registry of cases and properties of the
+  generated benchmark kernels.
   [Conventions](conventions.md#tests-against-benchmarks) explains which side a check belongs on.
 - `tests/typing/` holds the expected-error assertions that `ty check` covers.
 - `tests/baseline/` holds `pytest_nodeids.txt` and the generated-C snapshots under `c/`, checked by

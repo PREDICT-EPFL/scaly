@@ -379,7 +379,7 @@ def benchmark_functions(family):
     solver = chain_nlp(3, HORIZON)
     label = f"chain_M3_N{HORIZON}"
   elif family == "race_cars":
-    from benchmarks.problems.race_cars.closed_loop import EpisodeConfig, _race_car_nlp
+    from benchmarks.problems.race_cars.nlp import EpisodeConfig, _race_car_nlp
 
     solver = _race_car_nlp(EpisodeConfig(horizon=25))
     label = "race_cars_N25"
@@ -390,7 +390,7 @@ def benchmark_functions(family):
     label = "npmpc_N12"
   elif family == "unbumpercars":
     from benchmarks.problems.unbumpercars.common import ClosedLoopConfig, FilterConfig
-    from benchmarks.problems.unbumpercars.filters import build_scaly_nlp
+    from benchmarks.problems.unbumpercars.nlp import build_scaly_nlp
 
     solver = build_scaly_nlp(ClosedLoopConfig(ncars=8), FilterConfig(model="dt"))
     label = "unbumpercars_C8"

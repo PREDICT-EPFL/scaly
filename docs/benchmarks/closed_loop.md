@@ -1,6 +1,6 @@
 # Closed-loop control
 
-This page compares complete controllers. Each [benchmark problem](index.md#the-problems) runs a
+This page compares complete controllers from the final 0.1.0 study. Each [benchmark problem](index.md#the-problems) runs a
 full simulated episode, solving one optimization problem per control step, once with Scaly's
 generated functions and once with CasADi's. Everything else stays the same:
 
@@ -13,6 +13,10 @@ measure native solver time and leave out Python, the plant simulation and buildi
 CasADi uses SX for race cars at a 50-step horizon and for chain, and MX for the two neural-network
 problems. These are the fastest validated Hessian implementations at each problem's size in the
 [sweep](scalability.md). The benchmark has no CasADi version of the chain controller with IPOPT.
+
+The comparison was measured at [`06e10c16`](https://github.com/PREDICT-EPFL/scaly/commit/06e10c16). It uses the [saved step data](../assets/benchmarks/closed_loop.steps.csv) and [episode summaries](../assets/benchmarks/closed_loop.summary.csv) from the October 29, 2026 study. Reproducing it requires that revision, since current `main` has no paired controller runner.
+Controllers for the same four problems, written with Scaly alone, are in the
+[closed-loop examples](https://github.com/PREDICT-EPFL/scaly/tree/main/examples/closed_loop).
 
 ## Where the time goes
 

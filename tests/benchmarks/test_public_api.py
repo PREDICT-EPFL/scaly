@@ -14,23 +14,8 @@ PUBLIC = {
   **{f"scaly.{name}": set(importlib.import_module(f"scaly.{name}").__all__) for name in ("codegen", "solvers", "utils")},
   "scaly.factory": set(sc.factory.__all__),
 }
-# These run experiments or episodes rather than defining their mathematical models.
-DRIVERS = {"checks.py", "run_closed_loop.py", "width_study.py"}
-FORMULATIONS = [
-  path
-  for path in sorted((ROOT / "benchmarks/problems").glob("*/*.py"))
-  if path.name not in DRIVERS
-  and path.relative_to(ROOT).as_posix()
-  not in {
-    "benchmarks/problems/chain/closed_loop.py",
-    "benchmarks/problems/npmpc/closed_loop.py",
-  }
-]
-# PR #111 uses the internal conversion to inspect concrete derivative functions.
-KNOWN_EXCEPTIONS = {
-  "benchmarks/problems/npmpc/__init__.py": {"scaly.function.model.as_concrete"},
-  "benchmarks/problems/unbumpercars/filters.py": {"scaly.function.model.as_concrete"},
-}
+PROBLEMS = ROOT / "benchmarks/problems"
+FORMULATIONS = [path for path in sorted([*PROBLEMS.glob("*.py"), *PROBLEMS.glob("*/*.py")]) if path != PROBLEMS / "__init__.py"]
 
 
 def private_uses(source: str) -> list[tuple[int, str]]:
@@ -70,10 +55,8 @@ def private_uses(source: str) -> list[tuple[int, str]]:
   return sorted(set(violations))
 
 
-@pytest.mark.parametrize("path", FORMULATIONS, ids=lambda path: path.relative_to(ROOT / "benchmarks/problems").as_posix())
+@pytest.mark.parametrize("path", FORMULATIONS, ids=lambda path: path.relative_to(PROBLEMS).as_posix())
 def test_formulations_use_public_api(path: Path) -> None:
   relative = path.relative_to(ROOT).as_posix()
-  violations = [
-    f"{relative}:{line}: {name} is not public" for line, name in private_uses(path.read_text()) if name not in KNOWN_EXCEPTIONS.get(relative, set())
-  ]
+  violations = [f"{relative}:{line}: {name} is not public" for line, name in private_uses(path.read_text())]
   assert not violations, "\n".join(violations)

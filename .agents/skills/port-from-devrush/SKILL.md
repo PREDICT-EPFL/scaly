@@ -23,7 +23,7 @@ follows.
      or an unrolled reference.
    - An example goes under `examples/`, self-contained, and is linked from the guide with
      `write-docs`.
-   - A benchmark problem goes under `benchmarks/problems/`, with its gates in `checks.py`, as the
+   - A benchmark problem goes under `benchmarks/problems/`, with a check on each case, as the
      benchmarks README describes.
 4. **Check the reference values.** Devrush's review reproduced 13 bugs, so recompute each
    reference independently where that is cheap rather than copying devrush's numbers. Keep the

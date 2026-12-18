@@ -33,7 +33,8 @@ def test_vector_math_policy_matches_supported_compiler_flags(monkeypatch: pytest
 
 def test_sweep_render_uses_the_selected_math_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
   import scaly as sc
-  from benchmarks.harness.sweep import _render_scaly
+  from scaly.function.model import as_concrete
+  from benchmarks.harness.cell import render
 
   @sc.function("math_policy")
   def kernel(x: sc.Vector4d) -> Annotated[sc.Vector4d, "y"]:
@@ -41,9 +42,8 @@ def test_sweep_render_uses_the_selected_math_policy(tmp_path: Path, monkeypatch:
 
   for policy in ("glibc", "none"):
     monkeypatch.setenv("SCALY_VECTOR_LIBM", policy)
-    module, _ = _render_scaly(kernel, "math_policy", tmp_path)
-    assert module.recipe.vector_libm == policy
-    assert ("-lmvec" in module.link_flags) == (policy == "glibc")
+    rendered = render(as_concrete(kernel), tmp_path)
+    assert f"vector_libm={policy}" in (tmp_path / rendered.sources[0][0]).read_text()
 
 
 def test_headline_settings_reject_powersave_and_wrong_boost(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -72,13 +72,15 @@ def test_cpu_settings_reads_linux_policies_and_boost(tmp_path: Path) -> None:
 
 def test_dispersion_uses_successful_processes_and_keeps_failure_counts(tmp_path: Path) -> None:
   rows = [
-    dict(workload="fixture", size=2, backend="scaly", runtime_status=status, runtime_ns=runtime)
+    dict(case="fixture/kernel/scaly", size=2, input_index=0, runtime_status=status, runtime_ns=runtime)
     for status, runtime in [("ok", "10"), ("ok", "20"), ("correctness_fail", "1000")]
   ]
+  rows.append(dict(rows[0], input_index=1, runtime_ns="50"))
   out = tmp_path / "summary.csv"
   summarize_runs(rows, out)
   with out.open() as fp:
-    summary = next(csv.DictReader(fp))
+    summary, other_input = csv.DictReader(fp)
+  assert other_input["input_index"] == "1" and float(other_input["runtime_ns_mean"]) == 50
   assert summary["attempts"] == "3" and summary["successful"] == "2"
   assert float(summary["runtime_ns_mean"]) == 15
   assert float(summary["runtime_ns_stdev"]) == pytest.approx(50**0.5)
@@ -86,80 +88,6 @@ def test_dispersion_uses_successful_processes_and_keeps_failure_counts(tmp_path:
   summarize_runs(rows[:1], out)
   with out.open() as fp:
     assert next(csv.DictReader(fp))["runtime_ns_stdev"] == ""
-
-
-def test_closed_loop_cli_rotates_oracles_and_rejects_reused_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-  import sys
-
-  from benchmarks import run
-  from benchmarks.harness import timing
-
-  calls = []
-  monkeypatch.setattr(run, "configure_math_policy", lambda **kwargs: None)
-  monkeypatch.setattr(
-    sys,
-    "argv",
-    [
-      "run.py",
-      "closed-loop",
-      "--problem",
-      "race_cars",
-      "--solver",
-      "ipopt,sqp",
-      "--oracle",
-      "scaly,casadi",
-      "--repetitions",
-      "3",
-      "--out-dir",
-      str(tmp_path),
-    ],
-  )
-  monkeypatch.setattr(run.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
-  monkeypatch.setattr(run, "collect", lambda *args: {})
-  monkeypatch.setattr(run, "write", lambda *args: None)
-  monkeypatch.setattr(timing, "summarize_modes", lambda *args: [])
-  run.main()
-  pairs = [(command[command.index("--solver") + 1], command[command.index("--oracle") + 1]) for command, _ in calls]
-  assert len(pairs) == 12 and len(set(pairs[:4])) == 4
-  assert pairs[4:8] == pairs[1:4] + pairs[:1] and pairs[8:] == pairs[2:4] + pairs[:2]
-  caches = [kwargs["env"]["SCALY_CACHE_DIR"] for _, kwargs in calls]
-  assert len(set(caches)) == 12 and all(Path(cache).is_dir() for cache in caches)
-  with pytest.raises(SystemExit) as error:
-    run.main()
-  assert error.value.code == 2
-  assert len(calls) == 12
-  sys.argv.append("--overwrite")
-  run.main()
-  assert len(calls) == 24
-
-
-def test_closed_loop_cli_runs_one_explicit_repetition_in_a_fresh_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-  import sys
-
-  from benchmarks import run
-  from benchmarks.harness import timing
-
-  calls = []
-  monkeypatch.setattr(run, "configure_math_policy", lambda **kwargs: None)
-  argv = ["run.py", "closed-loop", "--problem", "chain", "--solver", "ipopt", "--oracle", "scaly", "--repetitions", "1", "--out-dir", str(tmp_path)]
-  monkeypatch.setattr(sys, "argv", argv)
-  monkeypatch.setattr(run.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
-  monkeypatch.setattr(run, "collect", lambda *args: {})
-  monkeypatch.setattr(run, "write", lambda *args: None)
-  monkeypatch.setattr(timing, "summarize_modes", lambda *args: [])
-  run.main()
-  ((command, kwargs),) = calls
-  assert command[command.index("--out-dir") + 1] == str(tmp_path / "repeat_1")
-  assert kwargs["env"]["SCALY_CACHE_DIR"] == str(tmp_path / "repeat_1" / "cache" / "chain" / "ipopt+scaly")
-  # the child episode adds interpreted/ itself, so the parent must not
-  interpreted = tmp_path / "interpreted-run"
-  argv[argv.index("chain")] = "race_cars"
-  argv[argv.index("scaly")] = "casadi"
-  argv[-1] = str(interpreted)
-  argv.append("--casadi-interpreted")
-  run.main()
-  command = calls[-1][0]
-  assert command[command.index("--out-dir") + 1] == str(interpreted / "repeat_1")
 
 
 def test_cpu_provenance_without_linux_interfaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -179,122 +107,74 @@ def test_intel_boost_uses_the_inverse_no_turbo_flag(tmp_path: Path) -> None:
     assert provenance.cpu_settings(tmp_path)["boost_enabled"] is (not bool(disabled))
 
 
-def test_smoke_skips_a_comparison_backend_over_the_compile_budget(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-  from benchmarks import run
-
-  timeout = {"compile_status": "timeout", "runtime_status": "skipped", "runtime_ns": "", "note": "compile > 180s (kernel_compile_ms)"}
-  ok = {"compile_status": "ok", "runtime_status": "ok", "runtime_ns": 1.0, "note": ""}
-  info = {"nnz": 1, "w_size": 0, "n_rows": 2, "n_cols": 2}
-  monkeypatch.setattr(run, "SMOKE_CELLS", {"npmpc_jac": (("scaly", 6), ("casadi_sx", 6))})
-  monkeypatch.setattr(run, "run_cell", lambda workload, size, backend, *a, **k: (dict(ok if backend == "scaly" else timeout), info))
-  run._benchmark_smoke(full=True)
-  assert "backend=casadi_sx: skipped (compile > 180s" in capsys.readouterr().out
-  monkeypatch.setattr(run, "run_cell", lambda *a, **k: (dict(timeout), info))
-  with pytest.raises(RuntimeError, match="npmpc_jac scaly size=6 smoke failed"):
-    run._benchmark_smoke(full=True)
-
-
-def test_problem_checks_compile_at_O0(monkeypatch: pytest.MonkeyPatch) -> None:
-  from types import SimpleNamespace
+def _smoke(monkeypatch: pytest.MonkeyPatch, cells, results):
+  from concurrent.futures import ThreadPoolExecutor
 
   from benchmarks import run
-  from scaly.codegen.jit import opt_flag
 
-  flags = []
-  monkeypatch.setenv("SCALY_CC_OPT", "-O2")
-  monkeypatch.setattr(run, "QUICK_CHECKS", {"toy": "gate"})
-  monkeypatch.setattr(run.importlib, "import_module", lambda name: SimpleNamespace(CHECKS={"gate": (lambda: flags.append(opt_flag()), None, False)}))
-  run._problem_checks("toy", full=True)
-  assert flags == ["-O0"]
+  def pool(*, mp_context, max_tasks_per_child):
+    # each cell runs in a fresh spawned process, as in the sweep
+    assert (mp_context.get_start_method(), max_tasks_per_child) == ("spawn", 1)
+    return ThreadPoolExecutor(1)
+
+  ran = []
+  monkeypatch.setattr(run, "ProcessPoolExecutor", pool)
+  monkeypatch.setattr(run, "_smoke_cell", lambda case, size: ran.append((case.name, size)) or [dict(results[case.name])])
+  return run.smoke(cells), ran
 
 
-@pytest.mark.parametrize(
-  ("select", "skip", "problems", "benchmarks", "solver_call"),
-  [
-    (None, None, True, True, False),
-    (["problems"], None, True, False, None),
-    (None, ["benchmarks"], True, False, False),
-    (["solver_call"], None, False, False, True),
-  ],
-  ids=["default", "select-problems", "skip-benchmarks", "select-solver-call"],
-)
-def test_smoke_dispatches_the_selected_groups(
-  select: list[str] | None,
-  skip: list[str] | None,
-  problems: bool,
-  benchmarks: bool,
-  solver_call: bool | None,
-  monkeypatch: pytest.MonkeyPatch,
-) -> None:
-  """``solver_call`` is the requirement passed to the solver-call smoke, or None when it must not run."""
-  from concurrent.futures import Future
-  from types import SimpleNamespace
-  from benchmarks import run
+OK = {"compile_status": "ok", "runtime_status": "ok", "runtime_ns": 1.0, "note": ""}
 
-  submitted = []
 
-  class Pool:
-    def __init__(self, **kwargs):
-      pass
+def test_smoke_runs_each_case_at_its_smallest_size(monkeypatch: pytest.MonkeyPatch) -> None:
+  from benchmarks import registry
 
-    def __enter__(self):
-      return self
-
-    def __exit__(self, *args):
-      pass
-
-    def submit(self, task):
-      submitted.append(task)
-      future = Future()
-      future.set_result(None)
-      return future
-
-  monkeypatch.setattr(run, "ProcessPoolExecutor", Pool)
-  solver_calls = []
-  monkeypatch.setattr(run, "_solver_call_smoke", lambda **kw: solver_calls.append(kw["required"]))
   monkeypatch.delenv("SCALY_REQUIRE_SOLVERS", raising=False)
-  assert run.smoke(SimpleNamespace(select=select, skip=skip, full=False))
-  assert [task.args[0] for task in submitted if task.func == run._problem_checks] == (list(run.QUICK_CHECKS) if problems else [])
-  assert any(task.func == run._benchmark_smoke for task in submitted) == benchmarks
-  assert solver_calls == ([] if solver_call is None else [solver_call])
+  cells = registry.select(["npmpc_decoder/jac/scaly", "chain/hess/casadi_sx:9,5"])
+  passed, ran = _smoke(monkeypatch, cells, {"npmpc_decoder/jac/scaly": OK, "chain/hess/casadi_sx": OK})
+  assert passed and ran == [("npmpc_decoder/jac/scaly", 16), ("chain/hess/casadi_sx", 5)]
 
 
-@pytest.mark.parametrize("required,missing", [("1", "ipopt"), ("piqp,sqp", "piqp")])
-def test_solver_driver_enforces_required_backend_list(required: str, missing: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_smoke_fails_a_case_over_its_budget(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+  from benchmarks import registry
+
+  monkeypatch.delenv("SCALY_REQUIRE_SOLVERS", raising=False)
+  over = {"compile_status": "timeout", "runtime_status": "skipped", "runtime_ns": "", "note": "over budget"}
+  cells = registry.select(["race_cars/jac/scaly:5", "race_cars/jac/casadi_sx:5"])
+  passed, _ = _smoke(monkeypatch, cells, {"race_cars/jac/scaly": OK, "race_cars/jac/casadi_sx": over})
+  assert not passed
+  assert "smoke failed: race_cars/jac/casadi_sx size=5: timeout/skipped" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("required", ["", "sqp"])
+def test_a_case_whose_solver_does_not_load_is_skipped_unless_required(required: str, monkeypatch: pytest.MonkeyPatch) -> None:
   from benchmarks import run
+  from benchmarks.harness.case import Case
 
   monkeypatch.setenv("SCALY_REQUIRE_SOLVERS", required)
-  monkeypatch.setattr(run, "solver_loadable", lambda name: name != missing)
-  with pytest.raises(RuntimeError, match=f"required.*{missing}"):
-    run._solver_call_smoke(required=False)
+  monkeypatch.setattr(run, "solver_loadable", lambda name: name != "piqp")
+  case = Case("fixture/solve/scaly", (3,), lambda size: pytest.fail("built"), lambda size, function: pytest.fail("sampled"), solvers=("piqp",))
+  skipped = {"compile_status": "skipped_solver", "runtime_status": "skipped", "runtime_ns": "", "note": "solver plugin not loadable: piqp"}
+  passed, ran = _smoke(monkeypatch, [(case, (3,))], {case.name: skipped})
+  assert passed and ran == [(case.name, 3)]
+  monkeypatch.setenv("SCALY_REQUIRE_SOLVERS", "1")
+  with pytest.raises(RuntimeError, match="required solvers not loadable: piqp"):
+    run.smoke([(case, (3,))])
+  monkeypatch.setenv("SCALY_REQUIRE_SOLVERS", "ipopt,piqp")
+  with pytest.raises(RuntimeError, match="required solvers not loadable: piqp"):
+    run.smoke([(case, (3,))])
 
 
-@pytest.mark.parametrize("required", ["piqp,sqp"])
-def test_required_problem_checks_do_not_skip_missing_casadi(required: str, monkeypatch: pytest.MonkeyPatch) -> None:
-  from types import SimpleNamespace
-  from benchmarks import run
+def test_a_selector_that_matches_nothing_lists_the_cases() -> None:
+  from benchmarks import registry
 
-  monkeypatch.setenv("SCALY_REQUIRE_SOLVERS", required)
-  monkeypatch.setenv("SCALY_CC_OPT", "-O2")  # _problem_checks sets -O0 in os.environ, which monkeypatch then undoes
-  monkeypatch.setattr(run, "solver_loadable", lambda name: True)
-  monkeypatch.setattr(run.importlib.util, "find_spec", lambda name: None)
-  monkeypatch.setattr(run.importlib, "import_module", lambda name: SimpleNamespace(CHECKS={"sqp": (lambda: None, "sqp", True)}))
-  with pytest.raises(RuntimeError, match="unexpectedly skipped: casadi"):
-    run._problem_checks("toy", full=True)
-
-
-@pytest.mark.parametrize("required", ["", "piqp,sqp"])
-def test_optional_sqp_can_skip_but_required_sqp_fails(required: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-  from types import SimpleNamespace
-  from benchmarks import run
-
-  monkeypatch.setenv("SCALY_REQUIRE_SOLVERS", required)
-  monkeypatch.setenv("SCALY_CC_OPT", "-O2")  # _problem_checks sets -O0 in os.environ, which monkeypatch then undoes
-  monkeypatch.setattr(run, "solver_loadable", lambda name: name != "sqp")
-  monkeypatch.setattr(run.importlib, "import_module", lambda name: SimpleNamespace(CHECKS={"gate": (lambda: pytest.fail("SQP ran"), "sqp", False)}))
-  if required:
-    with pytest.raises(RuntimeError, match="required.*sqp"):
-      run._problem_checks("toy", full=True)
-  else:
-    run._problem_checks("toy", full=True)
-    assert "skipped: SQP plugin not loadable" in capsys.readouterr().out
+  with pytest.raises(ValueError, match=r"(?s)'chain/hessian' selects no case.*chain/hess/scaly.*oscillating_masses/solve/scaly_sparse"):
+    registry.select(["chain/hessian"])
+  assert [case.name for case, _ in registry.select(["chain/*/scaly", "*/casadi_map_sx:9", "chain"])][:4] == [
+    "chain/hess/scaly",
+    "chain/jac/scaly",
+    "chain/hess/casadi_map_sx",
+    "chain/jac/casadi_map_sx",
+  ]
+  sizes = dict((case.name, sizes) for case, sizes in registry.select(["chain/hess/casadi_map_sx:9", "chain/hess:3"]))
+  assert sizes["chain/hess/casadi_map_sx"] == (3, 9) and sizes["chain/hess/scaly"] == (3,)

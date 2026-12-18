@@ -1,6 +1,6 @@
 ---
 name: benchmark-study
-description: Plan, run and report a Scaly benchmark study or headline measurement on the reference machine, la015, from sweeps and closed loops to refreshing the published benchmark pages. Use only when the user or another skill asks for it by name, never on your own initiative.
+description: Plan, run and report a Scaly benchmark study or headline measurement on the reference machine, la015, from kernel sweeps to refreshing the published benchmark pages. Use only when the user or another skill asks for it by name, never on your own initiative.
 ---
 
 # Run a Scaly benchmark study
@@ -15,7 +15,7 @@ Post the plan on the issue or pull request before starting anything longer than 
 
 - the question, and what result would change a decision
 - the comparison and what it holds constant, citing the protocol
-- the grid: problems, sizes, backends, solvers and repetitions
+- the grid: case selectors with their sizes, solvers and repetitions
 - the exact commands and environment, the output directory and the expected duration (the full
   September 23 study took five and a half hours)
 - who launches it: the agent, or the maintainer from their own terminal
@@ -33,7 +33,7 @@ to paste and stop there.
    and the load average. If `~/.scaly-measuring` exists, another study owns the machine. Stop and report.
 4. Run `uv run benchmarks/run.py smoke`, then check the toolchain with one repetition of the
    smallest size, written outside the study directory:
-   `uv run benchmarks/run.py sweep --workloads <problem> --sizes <smallest> --repetitions 1 --out benchmarks/results/<study-name>-check.csv`.
+   `uv run benchmarks/run.py sweep <selector>:<smallest> --out benchmarks/results/<study-name>-check.csv`.
 
 ## Run as a persistent job
 
@@ -67,7 +67,8 @@ rerun. Do not restart the whole grid on your own.
 ## Read the results
 
 1. Run `uv run benchmarks/run.py report benchmarks/results/<study-name>` and read `report.md`.
-2. Confirm every timed cell passed its correctness gate. Count timeouts, failures and cells skipped
+2. Confirm that every timed input set passed its Python check. Match `input_index` and
+   `inputs_sha256` across repetitions of a case and size. Count timeouts, failures and cells skipped
    after a failure, and compare them with the previous study in
    [the comparison history](../../../internal/notes/benchmark_comparison_history.md).
 3. Explain every number you act on. A large coefficient of variation is a measurement problem to
@@ -87,8 +88,9 @@ rerun. Do not restart the whole grid on your own.
 ## Publish
 
 Update the published pages only from one complete study. Never mix machines, numerical policies
-or studies in one table. Copy the study's summary files to `docs/assets/benchmarks/` as the
-protocol describes, prefer a figure to a table, and write the page text with the `write-docs`
+or studies in one table. Copy the study's sweep files to `docs/assets/benchmarks/` as the
+protocol describes, splitting each `case` into the `workload` and `backend` columns the published
+figures read. Prefer a figure to a table, and write the page text with the `write-docs`
 skill. Full tables and cross-study comparisons go to the comparison history. A change of protocol
 or of the reference machine's software goes to the protocol note. Python-level timings are smoke
 evidence and never a result.
