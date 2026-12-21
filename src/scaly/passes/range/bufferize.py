@@ -41,7 +41,13 @@ from ...ir.range import (
   toposort,
 )
 from ...ir.types import dtypes
-from ...utils.env import _guard_identity_copies_enabled, _local_carries_enabled, _probe_thresholds_enabled
+from ...utils.env import (
+  _fuse_clip_dual_enabled,
+  _guard_identity_copies_enabled,
+  _local_carries_enabled,
+  _probe_thresholds_enabled,
+  _share_across_fills_enabled,
+)
 from ...utils.names import NameScope
 from ..arith import constant, fold_program
 from ..program._common import rebuild_program
@@ -57,6 +63,8 @@ _INDEX_ZERO = p.const_int(0)
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 _LOCAL_CARRY_LANES = 8
 _MIN_IDENTITY_COPY = 16
+_CLIP_DUAL_WIDTH = 2
+type _StorageSpan = tuple[str, int, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,12 +325,35 @@ class _Bufferize:
     statements = (node for node in (sharing.hoisted if hoist else sharing.body) if node.op in _STATEMENTS and node not in sharing.regions)
 
     def axes(node: RangeNode) -> tuple[RangeNode, ...]:
-      if node not in copies and node.op == RangeOp.STORE and not node.attrs and node.args[0].op == RangeOp.PARAM and _kind(node.args[0]) == "output":
+      if (
+        node not in copies
+        and node not in paired
+        and node.op == RangeOp.STORE
+        and not node.attrs
+        and node.args[0].op == RangeOp.PARAM
+        and _kind(node.args[0]) == "output"
+      ):
         return node.args[3:]
       return ()
 
     def skipped(node: RangeNode) -> bool:
-      return node in self.done or node in sharing.initial_fills or sharing.elides(node) or node in sharing.fused_into or node in self.views
+      return (
+        node in absorbed
+        or node in self.done
+        or node in sharing.initial_fills
+        or sharing.elides(node)
+        or node in sharing.fused_into
+        or node in self.views
+      )
+
+    paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]] = {}
+    absorbed: set[RangeNode] = set()
+    if _share_across_fills_enabled() and not hoist and not self.lane_mode and self.active is None:
+      statements = iter(self.share_across_fills([node for node in statements if not skipped(node)]))
+    if _fuse_clip_dual_enabled() and not hoist and not self.lane_mode and self.active is None:
+      live = tuple(node for node in statements if not skipped(node))
+      paired, absorbed = self.clip_dual_pairs(live)
+      statements = iter(live)
 
     ordered = ()
     copies = {}
@@ -341,6 +372,17 @@ class _Bufferize:
         pending = writes
       for node in pending:
         if skipped(node):
+          continue
+        if node in paired:
+          for clip, update in paired[node]:
+            loops = clip.args[3:]
+
+            def write(scopes: list[_Scope]) -> None:
+              self.store(clip, scopes, skip=len(loops))
+              self.store(update, scopes, skip=len(loops))
+
+            self.nest(loops, [self.top], write)
+          self.done.add(node)
           continue
         if node in copies:
           i, predicate, invert, copy = copies[node]
@@ -382,6 +424,215 @@ class _Bufferize:
         self.done.add(node)
     return self.share(self.top.statements, lanes=self.in_lanes)
 
+  def bound_view(self, source: RangeNode) -> tuple[ProgramNode, bool] | None:
+    """Resolve the same view as buffer() without declaring storage while looking ahead."""
+    view, root = self.views.get(source), _root(source)
+    if root.op != RangeOp.PARAM:
+      return None
+    if (buf := self.buffers.get(root.attrs["name"])) is not None:
+      backing = self.buffers.get(_base(buf)) if buf.op == ProgramOp.VIEW else buf
+      return _view(buf, _INDEX_ZERO), backing is not None and backing.attrs.get("address_space") == "private"
+    base, offset = view or self.sharing.location(root)
+    if base is root:
+      buf = p.buffer(root.attrs["name"], root.dtype, (_size(root),), address_space="private")
+      return _view(buf, _INDEX_ZERO), True
+    backing = self.bound_view(base)
+    return None if backing is None else (_view(backing[0], p.const_int(offset)), backing[1])
+
+  def storage_span(self, source: RangeNode, position: RangeNode | None = None, *, private: bool = False) -> _StorageSpan | None:
+    bound = self.bound_view(source)
+    if bound is None or private and not bound[1]:
+      return None
+    view, _ = bound
+    at = fold_program(view.args[0], strict=True)
+    if at.op != ProgramOp.CONST_INT:
+      return None
+    size = _size(source)
+    if position is None:
+      low, high = 0, size - 1
+    else:
+      if not static(position):
+        return None
+      low, high = bounds(position)
+      if not 0 <= low <= high < size:
+        return None
+    start = at.attrs["value"]
+    return _base(view), start + int(low), start + int(high) + 1
+
+  def share_across_fills(self, statements: list[RangeNode]) -> list[RangeNode]:
+    """Move private constant fills across scalar stores before vector lowering obscures their bounds."""
+    cursor = 0
+    while cursor < len(statements):
+      start = cursor
+      while cursor < len(statements) and _scalar_store(statements[cursor]):
+        cursor += 1
+      if cursor == start:
+        cursor += 1
+        continue
+      first_fill = cursor
+      while cursor < len(statements) and _constant_fill(statements[cursor]):
+        cursor += 1
+      if first_fill == cursor or cursor == len(statements) or not _scalar_store(statements[cursor]):
+        continue
+      crossed = statements[start:first_fill]
+      fills = statements[first_fill:cursor]
+      work = {n for s in crossed for n in _tree(s) if n.dtype.is_floating and n.op in (ProgramOp.SQRT, ProgramOp.DIV)}
+      if work.isdisjoint(_tree(statements[cursor])) or not self.independent_fills(fills, crossed):
+        continue
+      statements[start:cursor] = [*fills, *crossed]
+    return statements
+
+  def independent_fills(self, fills: list[RangeNode], crossed: list[RangeNode]) -> bool:
+    targets = []
+    for dest, at, _, *axes in (node.args for node in fills):
+      if ranges(at) - set(axes) or (span := self.storage_span(dest, at, private=True)) is None:
+        return False
+      targets.append(span)
+    for stmt in crossed:
+      accesses = [(stmt.args[0], stmt.args[1])]
+      for node in _tree(stmt):
+        if node.op == RangeOp.REDUCE or node.op == RangeOp.INDEX and node.attrs:
+          return False
+        if node.op == RangeOp.INDEX and not is_table(node.args[0]):
+          accesses.append((node.args[0], node.args[1]))
+      for source, at in accesses:
+        span = self.storage_span(source, at)
+        if span is None or any(_overlap(span, target) for target in targets):
+          return False
+    return True
+
+  def clip_dual_pairs(self, statements: tuple[RangeNode, ...]) -> tuple[dict[RangeNode, list[tuple[RangeNode, RangeNode]]], set[RangeNode]]:
+    """Move a dual update to its clip, proving the move against the resolved storage of both stores."""
+    order = {stmt: i for i, stmt in enumerate(statements)}
+    paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]] = {}
+    absorbed: set[RangeNode] = set()
+    reads: set[_StorageSpan] = set()
+    writes: set[_StorageSpan] = set()
+    for end, dual in enumerate(statements):
+      if dual.op != RangeOp.STORE or dual.attrs or dual.dtype != dtypes.float64 or dual.args[2].op != ProgramOp.SUB:
+        continue
+      total, loaded = dual.args[2].args
+      if not _same_index(loaded, dual.args[1]):
+        continue
+      clip = loaded.args[0]
+      start = order.get(clip, end)
+      if start >= end or clip in paired or clip in absorbed:
+        continue
+      match = self.clip_dual_stores(clip, dual, total, statements[start - 1] if start else None)
+      if match is None:
+        continue
+      pieces, temp, inputs, clip_span, dual_span = match
+      destinations = {clip_span, dual_span}
+      if any(_overlap(a, b) for a in destinations for b in reads | writes) or any(_overlap(a, b) for a in inputs for b in writes):
+        continue
+      for other in statements[start + 1 : end]:
+        if other.op != RangeOp.STORE or other.attrs:
+          break
+        out = self.storage_span(other.args[0])
+        if out is None or any(_overlap(out, b) for b in inputs | destinations):
+          break
+        loaded_spans = (self.storage_span(n.args[0]) for n in _tree(other) if n.op == RangeOp.INDEX and not is_table(n.args[0]))
+        if any(span is None or _overlap(span, dual_span) for span in loaded_spans):
+          break
+      else:
+        paired[clip] = pieces
+        absorbed.add(dual)
+        if temp is not None:
+          absorbed.add(temp)
+        reads.update(inputs)
+        writes.update(destinations)
+    return paired, absorbed
+
+  def clip_dual_stores(
+    self, clip: RangeNode, dual: RangeNode, dual_total: RangeNode, previous: RangeNode | None
+  ) -> tuple[list[tuple[RangeNode, RangeNode]], RangeNode | None, set[_StorageSpan], _StorageSpan, _StorageSpan] | None:
+    shape = _clip_dual_shape(clip, vector=True)
+    if shape is None or shape != _clip_dual_shape(dual, vector=True):
+      return None
+    rows, _ = shape
+    dest, at, clipped, row, col = clip.args
+    upper = _clip_bound(clipped, ProgramOp.MINIMUM)
+    if upper is None:
+      return None
+    lower = _clip_bound(upper[0], ProgramOp.MAXIMUM)
+    if lower is None:
+      return None
+    total = lower[0]
+    temp = None
+    if _same_index(total, at) and _same_index(dual_total, dual.args[1]) and total.args[0] is dual_total.args[0]:
+      temp = total.args[0]
+      root = _root(temp)
+      if (
+        temp is not previous
+        or shape != _clip_dual_shape(temp, vector=False)
+        or _kind(root) != "private"
+        or root.attrs["name"] in self.buffers
+        or self.sharing.location(root) != (root, 0)
+        or self.sharing.groups.get(root, {root}) != {root}
+        or len(self.sharing.writes[root]) != 1
+        or any(version is not temp or access.statement not in (clip, dual) for version, access in self.sharing.reads[root])
+      ):
+        return None
+      total = temp.args[2]
+      total_axes = temp.args[3:]
+    else:
+      total_axes = (row, col)
+      rebound = _clip_dual_sum(dual_total, dict(zip(dual.args[3:], (row, col), strict=True)))
+      if rebound is None or _clip_dual_sum(total, {}) is not rebound:
+        return None
+    total = _clip_dual_sum(total, dict(zip(total_axes, (row, col), strict=True)))
+    if total is None:
+      return None
+    clip_span, dual_span = self.storage_span(dest), self.storage_span(dual.args[0])
+    if clip_span is None or dual_span is None or _overlap(clip_span, dual_span):
+      return None
+    inputs: set[_StorageSpan] = set()
+    old_dual = 0
+    cut = None
+    for arg in total.args:
+      if arg.op == ProgramOp.SELECT:
+        predicate, first, rest = arg.args
+        if cut is not None or predicate.op != ProgramOp.LT or predicate.args[0] is not row or not is_const(predicate.args[1]):
+          return None
+        cut = predicate.args[1].attrs["value"]
+        if not 0 < cut < rows:
+          return None
+        loads = (first, rest)
+      else:
+        loads = (arg,)
+      for load in loads:
+        source, position = load.args
+        span = self.storage_span(source)
+        if span is None or _overlap(span, clip_span) or self.sharing.birth_time(source) >= self.sharing.birth_time(clip if temp is None else temp):
+          return None
+        if _overlap(span, dual_span):
+          if len(loads) != 1 or span != dual_span or position is not simplify(at):
+            return None
+          old_dual += 1
+        inputs.add(span)
+    if old_dual != 1:
+      return None
+
+    pieces = []
+    for begin, end in ((0, rows),) if cut is None else ((0, cut), (cut, rows)):
+      axis = row if cut is None else RangeNode(row.op, row.args, {**row.attrs, "domain": Dense(end - begin)}, dtype=row.dtype)
+      mapped = {row: axis + begin if begin else axis}
+      summed = _clip_dual_sum(total, mapped, prefix=begin == 0 if cut is not None else None)
+      assert summed is not None
+      for load in summed.args:
+        source, position = load.args
+        low, high = bounds(position)
+        terms, _ = linear(position)
+        if low < 0 or high >= _size(source) or terms.get(col) != 1 or terms.keys() - {axis, col}:
+          return None
+      value = alu(ProgramOp.MINIMUM, *upper[1](alu(ProgramOp.MAXIMUM, *lower[1](summed))))
+      updated = alu(ProgramOp.SUB, summed, value)
+      if not lane_eligible(updated):
+        return None
+      position = substitute(at, mapped)
+      pieces.append((range_store(dest, position, value, (axis, col)), range_store(dual.args[0], position, updated, (axis, col))))
+    return pieces, temp, inputs, clip_span, dual_span
+
   def identity_copy(self, node: RangeNode) -> tuple[RangeNode, bool, RangeNode] | None:
     if node.op != RangeOp.STORE or node.attrs:
       return None
@@ -407,22 +658,7 @@ class _Bufferize:
     ):
       return None
 
-    def bound_view(source: RangeNode) -> tuple[ProgramNode, bool] | None:
-      # Match buffer() without declaring anything while looking ahead in the statement list.
-      view, root = self.views.get(source), _root(source)
-      if root.op != RangeOp.PARAM:
-        return None
-      if (buf := self.buffers.get(root.attrs["name"])) is not None:
-        backing = self.buffers.get(_base(buf)) if buf.op == ProgramOp.VIEW else buf
-        return _view(buf, _INDEX_ZERO), backing is not None and backing.attrs.get("address_space") == "private"
-      base, offset = view or self.sharing.location(root)
-      if base is root:
-        buf = p.buffer(root.attrs["name"], root.dtype, (_size(root),), address_space="private")
-        return _view(buf, _INDEX_ZERO), True
-      backing = bound_view(base)
-      return None if backing is None else (_view(backing[0], p.const_int(offset)), backing[1])
-
-    target, left_view, right_view, flag = (bound_view(n) for n in (dest, left.args[0], right.args[0], predicate.args[0]))
+    target, left_view, right_view, flag = (self.bound_view(n) for n in (dest, left.args[0], right.args[0], predicate.args[0]))
     if target is None or left_view is None or right_view is None or flag is None:
       return None
     # A caller's pointers could alias. Require the predicate to live in a compiler-owned buffer.
@@ -1814,6 +2050,95 @@ def _accesses(stmt: RangeNode) -> tuple[set[RangeNode], set[RangeNode]]:
     writes.add(_root(store_.args[0]))
     reads |= {_root(n.args[0]) for n in _tree(store_) if n.op == RangeOp.INDEX and not is_table(n.args[0])}
   return reads, writes
+
+
+def _overlap(a: _StorageSpan, b: _StorageSpan) -> bool:
+  return a[0] == b[0] and a[1] < b[2] and b[1] < a[2]
+
+
+def _scalar_store(node: RangeNode) -> bool:
+  return node.op == RangeOp.STORE and not node.attrs and len(node.args) == 3
+
+
+def _constant_fill(node: RangeNode) -> bool:
+  return (
+    node.op == RangeOp.STORE
+    and not node.attrs
+    and len(node.args) > 3
+    and is_const(node.args[2])
+    and all(
+      isinstance(domain := domain_of(axis), Dense) and domain.length > 0 and axis.attrs["axis_type"] in (AxisType.LOOP, AxisType.VECTOR)
+      for axis in node.args[3:]
+    )
+  )
+
+
+def _same_index(node: RangeNode, position: RangeNode) -> bool:
+  return node.op == RangeOp.INDEX and not node.attrs and node.args[1] is position
+
+
+def _clip_dual_shape(node: RangeNode, *, vector: bool) -> tuple[int, int] | None:
+  if node.op != RangeOp.STORE or node.attrs or node.dtype != dtypes.float64 or len(node.args) != 5:
+    return None
+  dest, at, _, row, col = node.args
+  outer, inner = domain_of(row), domain_of(col)
+  if not isinstance(outer, Dense) or not isinstance(inner, Dense):
+    return None
+  if (
+    row.attrs["axis_type"] != AxisType.LOOP
+    or (col.attrs["axis_type"], col.attrs.get("vector_width"))
+    not in (((AxisType.VECTOR, _CLIP_DUAL_WIDTH),) if vector else ((AxisType.LOOP, None), (AxisType.VECTOR, _CLIP_DUAL_WIDTH)))
+    or outer.length < 1
+    or inner.length < _CLIP_DUAL_WIDTH
+    or inner.length % _CLIP_DUAL_WIDTH
+    or stride(at, row) != inner.length
+    or stride(at, col) != 1
+    or _offset(at, at, (row, col), _size(dest)) != 0
+  ):
+    return None
+  return outer.length, inner.length
+
+
+def _clip_bound(node: RangeNode, op: ProgramOp) -> tuple[RangeNode, Callable[[RangeNode], tuple[RangeNode, RangeNode]]] | None:
+  if node.op != op or node.dtype != dtypes.float64:
+    return None
+  a, b = node.args
+  if is_const(a) and a.dtype == dtypes.float64:
+    return b, lambda value: (a, value)
+  if is_const(b) and b.dtype == dtypes.float64:
+    return a, lambda value: (value, b)
+  return None
+
+
+def _clip_dual_sum(total: RangeNode, axes: dict[RangeNode, RangeNode], *, prefix: bool | None = None) -> RangeNode | None:
+  """Rebind only integer coordinates and leave the floating-point operand order intact."""
+  if total.op != ProgramOp.ADD or total.dtype != dtypes.float64:
+    return None
+
+  def read(node: RangeNode) -> RangeNode | None:
+    if node.op != RangeOp.INDEX or node.attrs or node.dtype != dtypes.float64 or _root(node.args[0]).op != RangeOp.PARAM:
+      return None
+    source, at = node.args
+    return index(source, substitute(at, axes))
+
+  args = []
+  for arg in total.args:
+    if arg.op == ProgramOp.SELECT:
+      predicate, first, rest = arg.args
+      if predicate.op != ProgramOp.LT:
+        return None
+      if prefix is None:
+        left, right = read(first), read(rest)
+        if left is None or right is None:
+          return None
+        args.append(alu(ProgramOp.SELECT, substitute(predicate, axes), left, right))
+        continue
+      arg = first if prefix else rest
+    load = read(arg)
+    if load is None:
+      return None
+    args.append(load)
+  return alu(ProgramOp.ADD, *args)
 
 
 def _conflict(moved: RangeNode, other: RangeNode, ignore: frozenset[RangeNode] = frozenset()) -> bool:

@@ -54,6 +54,15 @@ def _guard_identity_copies_enabled() -> bool:
   return env_bool("SCALY_EXP_GUARD_IDENTITY_COPIES")
 
 
+def _fuse_clip_dual_enabled() -> bool:
+  """Opt in to fusion for callers with disjoint external input, output and workspace buffers."""
+  return env_bool("SCALY_EXP_FUSE_CLIP_DUAL")
+
+
+def _share_across_fills_enabled() -> bool:
+  return env_bool("SCALY_EXP_SHARE_ACROSS_FILLS")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"

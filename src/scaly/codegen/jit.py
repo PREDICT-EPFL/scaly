@@ -71,9 +71,11 @@ from .toolchain import (
 )
 from ..utils.env import (
   ToolchainError,
+  _fuse_clip_dual_enabled,
   _guard_identity_copies_enabled,
   _local_carries_enabled,
   _probe_thresholds_enabled,
+  _share_across_fills_enabled,
   env,
   shared_lib_ext,
   shared_lib_flag,
@@ -378,6 +380,10 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
     toolchain += ":local-carries"
   if _guard_identity_copies_enabled():
     toolchain += ":guard-identity-copies"
+  if _fuse_clip_dual_enabled():
+    toolchain += ":fuse-clip-dual"
+  if _share_across_fills_enabled():
+    toolchain += ":share-across-fills"
   return toolchain
 
 
@@ -597,6 +603,8 @@ class CompiledFunction:
     "_probe_thresholds",
     "_local_carries",
     "_guard_identity_copies",
+    "_fuse_clip_dual",
+    "_share_across_fills",
     "_artifact",
     "_lib",
     "_symbol",
@@ -621,6 +629,8 @@ class CompiledFunction:
     self._probe_thresholds = _probe_thresholds_enabled()
     self._local_carries = _local_carries_enabled()
     self._guard_identity_copies = _guard_identity_copies_enabled()
+    self._fuse_clip_dual = _fuse_clip_dual_enabled()
+    self._share_across_fills = _share_across_fills_enabled()
     self._artifact = _build_artifact(fun)
     self._lib = load_library(
       self._artifact.lib_path,

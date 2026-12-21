@@ -5092,6 +5092,15 @@ tests/passes/range/test_nest.py::test_movement_matches_numpy[transpose3]
 tests/passes/range/test_nest.py::test_movement_matches_numpy[transpose5]
 tests/passes/range/test_nest.py::test_movement_matches_numpy[transpose_reshape]
 tests/passes/range/test_nest.py::test_reshape_reads_a_transpose_in_place
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[inline]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[mixed]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[old_norm]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[prefix]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[shared]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[shift]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[tail]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_at_iteration_cap
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_switch_partitions_jit_cache
 tests/passes/range/test_rangeify.py::test_a_band_inside_a_triangle_keeps_its_runtime_bounds
 tests/passes/range/test_rangeify.py::test_a_concat_of_small_pieces_read_in_a_reduction_is_staged
 tests/passes/range/test_rangeify.py::test_a_csc_consumer_walks_an_elementwise_chain_in_one_loop[csc]
@@ -5360,6 +5369,8 @@ tests/passes/range/test_seed_pairs.py::test_supported_matmul_source_scales_with_
 tests/passes/range/test_seed_pairs.py::test_supported_nonfloating_elementwise_uses_typed_zeros[bool]
 tests/passes/range/test_seed_pairs.py::test_supported_nonfloating_elementwise_uses_typed_zeros[int64]
 tests/passes/range/test_seed_pairs.py::test_supported_scatter_sum_keeps_its_absorbed_operands
+tests/passes/range/test_share_across_fills.py::test_share_across_fills[False]
+tests/passes/range/test_share_across_fills.py::test_share_across_fills[True]
 tests/passes/range/test_sparse_boundary.py::test_large_sparse_calls_and_maps_allocate_only_stored_values
 tests/passes/range/test_sparse_boundary.py::test_sparse_arithmetic_with_different_patterns_batches_and_broadcasts[block]
 tests/passes/range/test_sparse_boundary.py::test_sparse_arithmetic_with_different_patterns_batches_and_broadcasts[scalar]
