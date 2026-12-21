@@ -11,7 +11,7 @@ from typing import Any
 
 from ...ir.program import ProgramNode
 from ...ir.program_spec import verify_program
-from ...utils.env import _demanded_coords_enabled
+from ...utils.env import _demanded_coords_enabled, _split_static_pieces_enabled
 from ._common import prune_procedures
 from .coalesce_stores import coalesce_stores
 from .demanded_coords import restrict_demanded_coords
@@ -21,6 +21,7 @@ from .narrow_tables import narrow_tables
 from .pack_masks import pack_masks
 from .pack_workspace import pack_workspace
 from .prepare_scalar import prepare_scalar_expressions
+from .static_pieces import split_static_pieces
 
 PassFn = Callable[[ProgramNode], ProgramNode]
 ProgramObserver = Callable[[str, ProgramNode], None]
@@ -75,6 +76,10 @@ def optimize_program(
   for name, fn in PASS_PIPELINE:
     if name == "hoist_reciprocals" and not reciprocal:
       continue
+    if name == "pack_masks" and _split_static_pieces_enabled():
+      prog = timed("static_pieces", split_static_pieces, prog)
+      if observe is not None:
+        observe("pass:static_pieces", prog)
     if name == "pack_workspace" and _demanded_coords_enabled():
       prog = timed("demanded_coords", restrict_demanded_coords, prog)
       if observe is not None:
