@@ -13,6 +13,29 @@ from ...utils.names import C_MATH, NameScope
 from ._common import rebuild_program, substitute_var
 
 
+# A lane helper's captured buffer views and variables, and its ordered-reduction accumulators by name.
+LaneCaptures = tuple[list[ProgramNode], list[ProgramNode], dict[str, ProgramNode]]
+
+
+def lane_captures(nodes: list[ProgramNode]) -> LaneCaptures:
+  """Read a lane helper statement's captures from its nodes."""
+  declared = {n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER}
+  buffers = {n.attrs["buffer"]: n for n in nodes if n.op == ProgramOp.VIEW and n.attrs["buffer"] not in declared}
+  assigned = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
+  accumulators = {
+    n.attrs["target"]: p.view(p.buffer(n.attrs["target"], n.dtype, (1,)), [p.const_int(0)])
+    for n in nodes
+    if n.op == ProgramOp.ASSIGN and n.attrs.get("ordered_reduction") and n.attrs["target"] not in assigned
+  }
+  buffers.update(accumulators)
+  local = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN}
+  local.update(n.attrs["name"] for n in nodes if n.op == ProgramOp.RANGE)
+  local.add("SCALY_VECTOR_WIDTH")
+  local.update(n.attrs["lane_width"] for n in nodes if n.op == ProgramOp.RANGE and "lane_width" in n.attrs)
+  variables = {n.attrs["name"]: n for n in nodes if n.op == ProgramOp.VAR and n.attrs["name"] not in local}
+  return [buffers[name] for name in sorted(buffers)], [variables[name] for name in sorted(variables)], accumulators
+
+
 def _minimum(left: ProgramNode, right: ProgramNode) -> ProgramNode:
   return ProgramNode(ProgramOp.MINIMUM, (left, right), dtype=left.dtype)
 

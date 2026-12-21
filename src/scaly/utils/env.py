@@ -11,6 +11,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Literal
 
 
 LOADED_AT_NS = time.time_ns()
@@ -95,6 +96,17 @@ def _demanded_coords_enabled() -> bool:
 
 def _split_static_pieces_enabled() -> bool:
   return env_bool("SCALY_EXP_SPLIT_STATIC_PIECES")
+
+
+def _restrict_internal_level() -> Literal["1", "public"] | None:
+  name = "SCALY_EXP_RESTRICT_INTERNAL"
+  if (env(name) or "").strip().lower() == "public":
+    return "public"
+  return "1" if env_bool(name) else None
+
+
+def _sink_partial_stores_enabled() -> bool:
+  return env_bool("SCALY_EXP_SINK_PARTIAL_STORES")
 
 
 def shared_lib_ext() -> str:

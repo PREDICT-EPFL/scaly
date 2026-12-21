@@ -80,6 +80,8 @@ from ..utils.env import (
   _guard_ratio_min_enabled,
   _demanded_coords_enabled,
   _split_static_pieces_enabled,
+  _restrict_internal_level,
+  _sink_partial_stores_enabled,
   _local_carries_enabled,
   _local_carry_lanes,
   _probe_thresholds_enabled,
@@ -408,6 +410,10 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
     toolchain += ":demanded-coords"
   if _split_static_pieces_enabled():
     toolchain += ":split-static-pieces"
+  if restrict_level := _restrict_internal_level():
+    toolchain += f":restrict-internal:{restrict_level}"
+  if _sink_partial_stores_enabled():
+    toolchain += ":sink-partial-stores"
   return toolchain
 
 
@@ -637,6 +643,8 @@ class CompiledFunction:
     "_guard_ratio_min",
     "_demanded_coords",
     "_split_static_pieces",
+    "_restrict_internal",
+    "_sink_partial_stores",
     "_artifact",
     "_lib",
     "_symbol",
@@ -671,6 +679,8 @@ class CompiledFunction:
     self._guard_ratio_min = _guard_ratio_min_enabled()
     self._demanded_coords = _demanded_coords_enabled()
     self._split_static_pieces = _split_static_pieces_enabled()
+    self._restrict_internal = _restrict_internal_level()
+    self._sink_partial_stores = _sink_partial_stores_enabled()
     self._artifact = _build_artifact(fun)
     self._lib = load_library(
       self._artifact.lib_path,

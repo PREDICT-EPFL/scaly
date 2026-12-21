@@ -106,6 +106,8 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.passes.program.prepare_scalar": 6,
   "scaly.passes.program.scheduling": 6,
   "scaly.passes.program.static_pieces": 6,
+  "scaly.passes.program.restrict_internal": 6,
+  "scaly.passes.program.sink_partial_stores": 6,
   "scaly.passes.range": 6,
   "scaly.passes.range.functions": 6,
   "scaly.passes.range.in_place": 6,

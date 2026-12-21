@@ -32,6 +32,7 @@ from ..ir.program import walk_program, ProgramNode, ProgramOp
 from ..ir.types import DType, dtypes
 from ..passes.program._common import name_scope, buffer_refs, rebuild_program, substitute_var
 from ..passes.program.pack_workspace import WORKSPACE_ALIGNMENT, extern_workspace
+from ..passes.program.vector import LaneCaptures, lane_captures
 from ..utils.names import NameScope
 from .toolchain import CDialect, VectorLibm
 
@@ -108,6 +109,11 @@ def _includes(
     "#include <stdint.h>",
     *(["#include <string.h>"] if any(n.attrs.get("zero_fill") for n in nodes) else []),
     *extra,
+    *(
+      ["#if defined(__cplusplus) || defined(_MSC_VER)", "#define SCALY_RESTRICT __restrict", "#else", "#define SCALY_RESTRICT restrict", "#endif"]
+      if any(n.attrs.get("restrict_params") or n.attrs.get("restrict_captures") for n in nodes)
+      else []
+    ),
     *(_FAST_MATH_GUARD if nonfinite else []),
     *(_PRINTF_DEFINES if ProgramOp.PRINT in ops else []),
     *(line for op, helper in _FLOOR_HELPERS.items() if op in ops for line in helper),
@@ -398,15 +404,20 @@ def _render_raw_callee(
   body = list(proc.args[param_count:])
   ptr_expr: dict[str, str] = _BytePointers(staging=staging) if byte_workspace else {}
   ptr_expr.update((pp.attrs["name"], c_ident(pp.attrs["name"])) for pp in params)
+  restricted = proc.attrs.get("restrict_params", ())
+  layout = proc.attrs.get("workspace_layout", ())
   param_decls = ", ".join(
     [
       *(
         f"{'const ' if i < input_count and pp.attrs.get('intent') != 'inout' else ''}"
-        f"{'unsigned char' if byte_workspace else pp.dtype.c_type}* {c_ident(pp.attrs['name'])}"
+        f"{'unsigned char' if byte_workspace else pp.dtype.c_type}* {'SCALY_RESTRICT ' if i in restricted else ''}{c_ident(pp.attrs['name'])}"
         for i, pp in enumerate(params)
       ),
       *(["unsigned char* SCALY_EXTERN_STORAGE"] if staging else []),
-      *(f"{'unsigned char' if byte_workspace else dtype.c_type}* {_workspace_pointer(dtype)}" for dtype, _ in proc.attrs.get("workspace_layout", ())),
+      *(
+        f"{'unsigned char' if byte_workspace else dtype.c_type}* {'SCALY_RESTRICT ' if i in restricted else ''}{_workspace_pointer(dtype)}"
+        for i, (dtype, _) in enumerate(layout, start=param_count)
+      ),
     ]
   )
   proc_name = proc.attrs["name"]
@@ -538,7 +549,7 @@ def _emit_body(
   *,
   dialect: CDialect = "gnu",
   integer_data: bool | None = None,
-  captures: Mapping[ProgramNode, _Captures],
+  captures: Mapping[ProgramNode, LaneCaptures],
 ) -> None:
   """Render Program statements in order. ``captures`` holds each lane helper call's arguments."""
   if integer_data is None:
@@ -565,7 +576,7 @@ def _emit_statement(
   *,
   dialect: CDialect = "gnu",
   integer_data: bool,
-  captures: Mapping[ProgramNode, _Captures],
+  captures: Mapping[ProgramNode, LaneCaptures],
 ) -> None:
   pad = " " * indent
   byte_workspace = isinstance(ptr_expr, _BytePointers)
@@ -581,7 +592,7 @@ def _emit_statement(
     )
   elif stmt.op == ProgramOp.FOR and "vector_helper" in stmt.attrs:
     # A helper nested in another helper's scalar body was rewritten with that body, so it is read here.
-    _emit_vector_calls(stmt, captures.get(stmt) or _vector_captures(list(walk_program(stmt))), ptr_expr, lines, indent)
+    _emit_vector_calls(stmt, captures.get(stmt) or lane_captures(list(walk_program(stmt))), ptr_expr, lines, indent)
   elif stmt.op == ProgramOp.FOR:
     rng = stmt.args[0]
     if stmt.attrs.get("zero_fill"):
@@ -891,34 +902,11 @@ def _lane_defines(nodes: list[ProgramNode], *, dialect: CDialect, vector_libm: V
   return lines
 
 
-# A lane helper's captured buffer views and variables, and its ordered-reduction accumulators by name.
-_Captures = tuple[list[ProgramNode], list[ProgramNode], dict[str, ProgramNode]]
-
-
-def _vector_captures(nodes: list[ProgramNode]) -> _Captures:
-  """Read a lane helper statement's captures from its nodes."""
-  declared = {n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER}
-  buffers = {n.attrs["buffer"]: n for n in nodes if n.op == ProgramOp.VIEW and n.attrs["buffer"] not in declared}
-  assigned = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
-  accumulators = {
-    n.attrs["target"]: p.view(p.buffer(n.attrs["target"], n.dtype, (1,)), [p.const_int(0)])
-    for n in nodes
-    if n.op == ProgramOp.ASSIGN and n.attrs.get("ordered_reduction") and n.attrs["target"] not in assigned
-  }
-  buffers.update(accumulators)
-  local = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN}
-  local.update(n.attrs["name"] for n in nodes if n.op == ProgramOp.RANGE)
-  local.add("SCALY_VECTOR_WIDTH")
-  local.update(n.attrs["lane_width"] for n in nodes if n.op == ProgramOp.RANGE and "lane_width" in n.attrs)
-  variables = {n.attrs["name"]: n for n in nodes if n.op == ProgramOp.VAR and n.attrs["name"] not in local}
-  return [buffers[name] for name in sorted(buffers)], [variables[name] for name in sorted(variables)], accumulators
-
-
 def _vector_width(stmt: ProgramNode) -> str:
   return stmt.args[1].args[0].attrs["lane_width"]
 
 
-def _emit_vector_calls(stmt: ProgramNode, captures: _Captures, ptr_expr: dict[str, str], lines: list[str], indent: int) -> None:
+def _emit_vector_calls(stmt: ProgramNode, captures: LaneCaptures, ptr_expr: dict[str, str], lines: list[str], indent: int) -> None:
   pad = " " * indent
   helper = stmt.attrs["vector_helper"]
   outer = c_ident(stmt.args[0].attrs["name"])
@@ -947,10 +935,10 @@ def _emit_vector_calls(stmt: ProgramNode, captures: _Captures, ptr_expr: dict[st
 
 def _render_vector_helpers(
   proc: ProgramNode, *, dialect: CDialect, vector_libm: VectorLibm, byte_workspace: bool = False
-) -> tuple[list[str], dict[ProgramNode, _Captures]]:
+) -> tuple[list[str], dict[ProgramNode, LaneCaptures]]:
   """Render ``proc``'s lane helpers, and return each helper call's captures for ``_emit_body``."""
   lines: list[str] = []
-  captures: dict[ProgramNode, _Captures] = {}
+  captures: dict[ProgramNode, LaneCaptures] = {}
   for stmt in reversed(list(walk_program(proc))):
     if stmt.op != ProgramOp.FOR or "vector_helper" not in stmt.attrs:
       continue
@@ -963,7 +951,7 @@ def _render_vector_helpers(
     for name, short in ((stmt.args[0].attrs["name"], start), (vector.args[0].attrs["name"], lane)):
       body = [substitute_var(n, name, p.var(short)) for n in body]
     width, vec = _vector_width(stmt), vector.args[0].attrs["lane_vector"]
-    captures[stmt] = buffers, variables, accumulators = _vector_captures(nodes)
+    captures[stmt] = buffers, variables, accumulators = lane_captures(nodes)
     writes = buffer_refs(stmt).writes | accumulators.keys()
     if accumulators:
       patterns = [
@@ -975,9 +963,11 @@ def _render_vector_helpers(
         ),
       ]
       body = [rewrite(n, patterns, rebuild=rebuild_program, fixpoint=False) for n in body]
+    restricted = dict(proc.attrs.get("restrict_captures", ())).get(helper, ())
     params = [f"long long {start}", f"long long {valid}"]
     params += [
-      f"{'const ' if n.attrs['buffer'] not in writes else ''}{'unsigned char' if byte_workspace else n.dtype.c_type}* {c_ident(n.attrs['buffer'])}"
+      f"{'const ' if n.attrs['buffer'] not in writes else ''}{'unsigned char' if byte_workspace else n.dtype.c_type}* "
+      f"{'SCALY_RESTRICT ' if n.attrs['buffer'] in restricted else ''}{c_ident(n.attrs['buffer'])}"
       for n in buffers
     ]
     params += [f"{n.dtype.c_type} {c_ident(n.attrs['name'])}" for n in variables]

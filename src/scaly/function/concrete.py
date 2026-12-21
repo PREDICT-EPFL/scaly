@@ -23,6 +23,8 @@ from ..utils.env import (
   _guard_ratio_min_enabled,
   _demanded_coords_enabled,
   _split_static_pieces_enabled,
+  _restrict_internal_level,
+  _sink_partial_stores_enabled,
   _local_carries_enabled,
   _local_carry_lanes,
   _probe_thresholds_enabled,
@@ -393,6 +395,8 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       or self._memo.compiled._guard_ratio_min != _guard_ratio_min_enabled()
       or self._memo.compiled._demanded_coords != _demanded_coords_enabled()
       or self._memo.compiled._split_static_pieces != _split_static_pieces_enabled()
+      or self._memo.compiled._restrict_internal != _restrict_internal_level()
+      or self._memo.compiled._sink_partial_stores != _sink_partial_stores_enabled()
     ):
       self._memo.compiled = _jit().CompiledFunction(self)
     return self._memo.compiled
