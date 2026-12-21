@@ -25,7 +25,7 @@ HORIZON, MASSES = 10, 2
 
 def plant(qp: QP) -> tuple[np.ndarray, np.ndarray]:
   """The model's ``A_d`` and ``B_d``, read from the first dynamics rows of the equalities ``A_d x_0 + B_d u_0 - x_1 = 0``."""
-  nx = qp.b.size // (HORIZON + 1)
+  nx = 2 * MASSES
   step = qp.A[nx : 2 * nx].toarray()
   return step[:, :nx], step[:, nx : nx + MASSES]
 
