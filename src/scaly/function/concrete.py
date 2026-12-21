@@ -20,6 +20,7 @@ from ..utils.env import (
   _vector_extrema_enabled,
   _guard_identity_copies_enabled,
   _guard_producers_enabled,
+  _guard_ratio_min_enabled,
   _local_carries_enabled,
   _probe_thresholds_enabled,
   _share_across_fills_enabled,
@@ -382,6 +383,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       or self._memo.compiled._fuse_into_scans != _fuse_into_scans_enabled()
       or self._memo.compiled._vector_extrema != _vector_extrema_enabled()
       or self._memo.compiled._extrema_no_unroll != _extrema_no_unroll_enabled()
+      or self._memo.compiled._guard_ratio_min != _guard_ratio_min_enabled()
     ):
       self._memo.compiled = _jit().CompiledFunction(self)
     return self._memo.compiled

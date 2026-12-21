@@ -47,6 +47,7 @@ from ...utils.env import (
   _fuse_into_scans_enabled,
   _guard_identity_copies_enabled,
   _guard_producers_enabled,
+  _guard_ratio_min_enabled,
   _local_carries_enabled,
   _probe_thresholds_enabled,
   _share_across_fills_enabled,
@@ -519,6 +520,7 @@ class _Bufferize:
     self.consumed_in_scan: set[RangeNode] = set()
     self.scan_producers: dict[str, list[_ScanProducer]] = {}
     self.vector_extrema = _vector_extrema_enabled()
+    self.guard_ratio_min = _guard_ratio_min_enabled()
     self.compared_extrema: set[RangeNode] = set()
     self.quiet_values: set[ProgramNode] = set()
 
@@ -2113,6 +2115,8 @@ class _Bufferize:
 
   def reduce(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
     start, body, *loops = node.args
+    if self.guard_ratio_min and self.active is None and not self.lane_mode and (operands := _ratio_minimum(node)) is not None:
+      return self.ratio_minimum(node, scopes, operands)
     if self.vector_extrema and self.active is None and not self.lane_mode and (kind := _vector_extremum(node)) is not None:
       return self.vector_extremum(node, scopes, kind)
     if any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops):
@@ -2132,6 +2136,38 @@ class _Bufferize:
       self.scheduled.update((*declarations, assignment))
 
     self.nest(loops, scopes, update)
+    return acc
+
+  def ratio_minimum(self, node: RangeNode, scopes: list[_Scope], operands: tuple[RangeNode, RangeNode]) -> ProgramNode:
+    start, body, axis = node.args
+    sign, ratio, _ = body.args
+    numerator, direction = operands
+    name = self.names.allocate("acc")
+    acc = p.var(name, node.dtype)
+    scopes[-1].statements.append(p.assign(name, self.lower(start, scopes), declare=True))
+    zero = p.const_float(0.0, node.dtype)
+
+    def update(inner: list[_Scope]) -> None:
+      scope = inner[-1]
+      for term, label in ((direction, "direction"), (numerator, "numerator")):
+        value = self.lower(term, inner)
+        local = self.names.allocate(label)
+        scope.statements.append(p.assign(local, value, declare=True))
+        scope.lowered[term] = p.var(local, term.dtype)
+      s, d = (scope.lowered[a] for a in operands)
+      # Strictly above the rounded product implies strictly above the real product.
+      # Rounding the quotient can then only tie or exceed a positive incumbent.
+      positive = ProgramNode(ProgramOp.LT, (zero, acc), dtype=dtypes.bool_)
+      above = ProgramNode(ProgramOp.LT, (p.mul(d, p.neg(acc)), s), dtype=dtypes.bool_)
+      keep = ProgramNode(ProgramOp.AND, (positive, above), dtype=dtypes.bool_)
+      needed = ProgramNode(ProgramOp.NOT, (keep,), dtype=dtypes.bool_)
+      active = ProgramNode(ProgramOp.AND, (self.lower(sign, inner), needed), dtype=dtypes.bool_)
+      declarations, (value,) = schedule_values([combine_reduction(acc, self.lower(ratio, inner), "min")], self.scalars, lanes=False)
+      assignment = p.assign(name, value)
+      self.scheduled.update((*declarations, assignment))
+      scope.statements.append(p.if_(active, [*declarations, assignment]))
+
+    self.nest((axis,), scopes, update)
     return acc
 
   def vector_extremum(self, node: RangeNode, scopes: list[_Scope], kind: str) -> ProgramNode:
@@ -2183,6 +2219,38 @@ class _Bufferize:
       )
       scope.statements.append(ProgramNode(replay.op, replay.args, {"unlikely": True}, dtype=replay.dtype))
     return acc
+
+
+def _ratio_minimum(node: RangeNode) -> tuple[RangeNode, RangeNode] | None:
+  start, body, *axes = node.args
+  if node.attrs["kind"] != "min" or node.dtype != dtypes.float64 or len(axes) != 1 or body.op != ProgramOp.SELECT:
+    return None
+  (axis,) = axes
+  domain = domain_of(axis)
+  if axis.attrs["axis_type"] != AxisType.REDUCE or axis.args or not isinstance(domain, Dense) or domain.length < 1:
+    return None
+  if not (is_const(start) and start.attrs["value"] > 0.0 or start.op == RangeOp.INDEX and not start.attrs):
+    return None
+  sign, ratio, inactive = body.args
+  if sign.op != ProgramOp.LT or not is_const(inactive) or inactive.attrs["value"] != math.inf:
+    return None
+  direction, zero = sign.args
+  if not is_const(zero) or zero.attrs["value"] != 0.0:
+    return None
+  if ratio.op == ProgramOp.NEG and ratio.args[0].op == ProgramOp.DIV:
+    numerator, divisor = ratio.args[0].args
+  elif ratio.op == ProgramOp.DIV and ratio.args[0].op == ProgramOp.NEG:
+    numerator, divisor = ratio.args[0].args[0], ratio.args[1]
+  else:
+    return None
+  if divisor is not direction:
+    return None
+  if any(
+    a.op != RangeOp.INDEX or a.dtype != node.dtype or a.attrs or a.args[1] is not axis or _size(a.args[0]) < domain.length
+    for a in (numerator, direction)
+  ):
+    return None
+  return numerator, direction
 
 
 def _vector_extremum(node: RangeNode) -> str | None:

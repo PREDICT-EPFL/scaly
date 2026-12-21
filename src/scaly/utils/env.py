@@ -80,6 +80,10 @@ def _extrema_no_unroll_enabled() -> bool:
   return _vector_extrema_enabled() and env_bool("SCALY_EXP_EXTREMA_NO_UNROLL")
 
 
+def _guard_ratio_min_enabled() -> bool:
+  return env_bool("SCALY_EXP_GUARD_RATIO_MIN")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"

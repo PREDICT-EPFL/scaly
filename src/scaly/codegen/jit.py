@@ -77,6 +77,7 @@ from ..utils.env import (
   _vector_extrema_enabled,
   _guard_identity_copies_enabled,
   _guard_producers_enabled,
+  _guard_ratio_min_enabled,
   _local_carries_enabled,
   _probe_thresholds_enabled,
   _share_across_fills_enabled,
@@ -396,6 +397,8 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
     toolchain += ":vector-extrema"
   if _extrema_no_unroll_enabled():
     toolchain += ":extrema-no-unroll"
+  if _guard_ratio_min_enabled():
+    toolchain += ":guard-ratio-min"
   return toolchain
 
 
@@ -621,6 +624,7 @@ class CompiledFunction:
     "_fuse_into_scans",
     "_vector_extrema",
     "_extrema_no_unroll",
+    "_guard_ratio_min",
     "_artifact",
     "_lib",
     "_symbol",
@@ -651,6 +655,7 @@ class CompiledFunction:
     self._fuse_into_scans = _fuse_into_scans_enabled()
     self._vector_extrema = _vector_extrema_enabled()
     self._extrema_no_unroll = _extrema_no_unroll_enabled()
+    self._guard_ratio_min = _guard_ratio_min_enabled()
     self._artifact = _build_artifact(fun)
     self._lib = load_library(
       self._artifact.lib_path,
