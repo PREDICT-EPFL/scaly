@@ -1633,8 +1633,6 @@ def argmax(x: ExprLike, axis: int | None = None, *, keepdims: bool = False) -> E
   Floating operands, a single integer axis or ``None``, and ``keepdims`` follow
   NumPy. With ``axis=None`` indices address the flattened logical array. Structural
   zeros participate. An empty reduction domain raises ``ValueError``.
-  Function output leaves currently require float64. Cast indices to float64 to
-  return them numerically, or use the integer expression inside the function.
   """
   return _arg_extreme(x, "max", axis, keepdims)
 
