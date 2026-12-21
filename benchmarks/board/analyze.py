@@ -72,9 +72,12 @@ def timing_row(folder: Path, block, record, board: bool):
         unknown.append(f"{check}_{phase}")
       elif treatment:
         flags.append(f"{check}_{phase}")
-  for event in ("major_faults", "involuntary_switches"):
-    if record[event]:
-      flags.append(event)
+  if record["major_faults"]:
+    flags.append("major_faults")
+  # A pinned process is preempted by the timer in nearly every block, so that count separates nothing.
+  # Work on another core does show: it shares the L2 cache and slows most calls of a memory-heavy block.
+  if median(record["ns"]) > 1.04 * min(record["ns"]):
+    flags.append("slow_calls")
   cpus = record["cpu_before"], record["cpu_after"]
   if -1 in cpus:
     unknown.append("cpu")
