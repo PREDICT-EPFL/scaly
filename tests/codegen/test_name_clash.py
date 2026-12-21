@@ -122,7 +122,13 @@ def _lane_helper_program(kinds, names, *, shadow=False):
       first.append(p.store(p.view(out, [p.add(i, p.var(name))]), p.const_float(1)))
     elif kind == "local":
       local = p.buffer(name, dtypes.float64, (8,))
-      first += [local, local, p.store(p.view(local, [i]), p.const_float(2)), p.store(p.view(out, [i]), p.load(p.view(local, [i])))]
+      # A second node with the same name is the same C array, which the renderer declares once.
+      first += [
+        local,
+        p.buffer(name, dtypes.float64, (8,), address_space="private"),
+        p.store(p.view(local, [i]), p.const_float(2)),
+        p.store(p.view(out, [i]), p.load(p.view(local, [i]))),
+      ]
     else:
       last += [p.assign(name, p.const_float(3), dtypes.float64, declare=True), p.store(p.view(out, [i]), p.var(name, dtypes.float64))]
   if shadow:
@@ -182,9 +188,8 @@ def test_lane_helper_declarations_match_c99(tmp_path, kinds, names, collide):
     verify_program(prog)
 
 
-@pytest.mark.parametrize("kind", ["var"])
-def test_lane_helper_nested_loops_may_shadow_helper_declarations(tmp_path, kind):
-  prog = _lane_helper_program((kind, "assign"), ("v.0", "v_0"), shadow=True)
+def test_lane_helper_nested_loops_may_shadow_helper_declarations(tmp_path):
+  prog = _lane_helper_program(("var", "assign"), ("v.0", "v_0"), shadow=True)
   assert _rejected_dialects(prog, tmp_path) == set()
   verify_program(prog)
 
