@@ -4050,6 +4050,7 @@ tests/ir/test_sparse_patterns.py::test_casts_keep_the_stored_pattern[float64-flo
 tests/ir/test_sparse_patterns.py::test_casts_keep_the_stored_pattern[float64-int32]
 tests/ir/test_sparse_patterns.py::test_casts_keep_the_stored_pattern[int32-float64]
 tests/ir/test_sparse_patterns.py::test_concurrent_canonicalization_has_one_identity_and_digest
+tests/ir/test_sparse_patterns.py::test_copies_and_pickles_return_the_interned_pattern
 tests/ir/test_sparse_patterns.py::test_dense_listing_and_type_text_stay_exact
 tests/ir/test_sparse_patterns.py::test_digest_is_computed_once_and_numpy_coordinates_normalize
 tests/ir/test_sparse_patterns.py::test_listed_pattern_counts_stored_zeros_instead_of_support
