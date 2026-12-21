@@ -1,6 +1,10 @@
 """Stored-pattern identity, storage and fixed expression rules against NumPy references."""
 
+import copy
 import gc
+import pickle
+import subprocess
+import sys
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError, fields
@@ -409,6 +413,25 @@ def test_digest_is_computed_once_and_numpy_coordinates_normalize(monkeypatch: py
   assert same is pattern and same.digest == digest
   assert TensorType((11, 13), pattern=same) == TensorType((11, 13), pattern=pattern)
   assert hash(TensorType((11, 13), pattern=pattern)) == hash(TensorType((11, 13), pattern=same))
+
+
+def test_copies_and_pickles_return_the_interned_pattern() -> None:
+  pattern = CanonicalPattern((3, 4), (2, 0), (1, 3))
+  tensor = TensorType((2, 3, 4), pattern=pattern)
+  for copied in (copy.copy(pattern), copy.deepcopy(pattern), pickle.loads(pickle.dumps(pattern))):
+    assert copied is pattern
+  for copied in (copy.deepcopy(tensor), pickle.loads(pickle.dumps(tensor))):
+    assert copied == tensor and copied.pattern is pattern
+  child = """
+import pickle, sys
+from scaly.ir.types import CanonicalPattern, TensorType
+tensor = pickle.loads(sys.stdin.buffer.read())
+pattern = CanonicalPattern((3, 4), (0, 2), (3, 1))
+assert tensor.pattern is pattern and tensor == TensorType((2, 3, 4), pattern=pattern)
+sys.stdout.buffer.write(pickle.dumps(tensor))
+"""
+  result = subprocess.run([sys.executable, "-c", child], input=pickle.dumps(tensor), capture_output=True, check=True)
+  assert pickle.loads(result.stdout).pattern is pattern
 
 
 @pytest.mark.parametrize("rows,cols", [((0, 0), (1, 1)), ((-1,), (0,)), ((3,), (0,)), ((0,), (3,)), ((0,), ())])
