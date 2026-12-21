@@ -129,6 +129,18 @@ gives decides whether it runs the equilibration again, as in PIQP, so each choic
 generated `update`: with `update_parts=("c", "b", "h_l", "h_u")` it takes only those vectors and
 reuses the scaling.
 
+### In closed loop
+
+`closed_loop.py` controls the oscillating masses of `benchmark_problems` with the multistage
+solver: two masses, a horizon of 10 steps of 0.25 s. The solver is generated with
+`update_parts=("b",)` and set up once. At each step it solves, the first pair of forces drives the
+plant, and `update` writes the new state into the initial-state rows of `b`, keeping setup's
+scaling. From the repository root:
+
+```sh
+uv run -m examples.piqp_scaly.closed_loop
+```
+
 ## How the code is laid out
 
 PIQP shares `solver.tpp` and `kkt_system.tpp` between its modes. Its modes differ only in how the
@@ -154,6 +166,7 @@ piqp_scaly/
   backend.py         Backend: the three classes setup builds the solver from
   reference.py       PIQP itself, for comparison: solve (sparse interface) and solve_dense
   benchmark_problems.py  multistage QPs (mpc_qp, banded_qp, oscillating_masses) for the tests and checks
+  closed_loop.py     an episode on the oscillating masses: setup once, then solve and update at every step
   sparse/            SPARSE: SparseProblem, SparseRuizEquilibration, SparseKKT
   dense/             DENSE: DenseProblem, DenseRuizEquilibration, DenseKKT
   multistage/        SPARSE_MULTISTAGE: MultistageProblem, MultistageRuizEquilibration, MultistageKKT
