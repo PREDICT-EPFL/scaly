@@ -2826,6 +2826,7 @@ tests/codegen/test_name_clash.py::test_input_names_do_not_shadow_generated_names
 tests/codegen/test_name_clash.py::test_input_names_do_not_shadow_generated_names[t0]
 tests/codegen/test_name_clash.py::test_input_names_do_not_shadow_generated_names[v0]
 tests/codegen/test_name_clash.py::test_internal_raw_symbol_yields_to_exported_entry
+tests/codegen/test_name_clash.py::test_lane_body_cannot_break_out_of_its_helper
 tests/codegen/test_name_clash.py::test_lane_helper_declarations_match_c99[kinds0-names0-True]
 tests/codegen/test_name_clash.py::test_lane_helper_declarations_match_c99[kinds1-names1-True]
 tests/codegen/test_name_clash.py::test_lane_helper_declarations_match_c99[kinds10-names10-False]

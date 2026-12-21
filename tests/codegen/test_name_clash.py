@@ -257,6 +257,17 @@ def test_declarations_cannot_take_generated_names(tmp_path):
     verify_program(prog)
 
 
+def test_lane_body_cannot_break_out_of_its_helper():
+  helper = _lane_helper_program(("assign",), ("value",)).args[0].args[1]
+  lane = helper.args[1]
+  flag = ProgramNode(ProgramOp.LT, (p.const_float(0), p.const_float(1)), dtype=dtypes.bool_)
+  lane = ProgramNode(lane.op, (*lane.args, p.break_if(flag)), lane.attrs, dtype=lane.dtype)
+  carried = p.range_(helper.args[0].attrs["name"], 0, 8, carried=True)
+  helper = ProgramNode(helper.op, (carried, lane), {**helper.attrs, "exit_var": True}, dtype=helper.dtype)
+  with pytest.raises(VerifyError, match="BREAK_IF requires the nearest loop"):
+    verify_program(p.program([p.proc("kernel", [p.buffer("out", dtypes.float64, (8,))], [helper])]))
+
+
 def test_raw_callees_do_not_take_a_workspace_named_w(tmp_path):
   callee = p.proc("callee", [p.buffer("value", dtypes.float64, (1,))], [p.assign("w", p.const_float(0), declare=True)])
   prog = p.program([callee, p.proc("main", [], [])])

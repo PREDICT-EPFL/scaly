@@ -72,7 +72,8 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
               *dict.fromkeys(n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER),
             ):
               _declare_name(name, declared)
-            children = (node.args[0], *node.args[1].args)
+            # A VECTOR range is never carried, so the lane body cannot break.
+            children, can_break = (node.args[0], *node.args[1].args), False
         elif op == ProgramOp.ASSIGN and node.attrs.get("declare"):
           _declare_name(node.attrs["target"], declared)
 
