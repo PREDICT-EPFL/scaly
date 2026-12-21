@@ -109,6 +109,14 @@ def _sink_partial_stores_enabled() -> bool:
   return env_bool("SCALY_EXP_SINK_PARTIAL_STORES")
 
 
+def _unswitch_selects_enabled() -> bool:
+  return env_bool("SCALY_EXP_UNSWITCH_SELECTS")
+
+
+def _drop_dead_fills_enabled() -> bool:
+  return env_bool("SCALY_EXP_DROP_DEAD_FILLS")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"

@@ -4750,6 +4750,13 @@ tests/passes/range/test_contract.py::test_batched_sparse_products_multiply_only_
 tests/passes/range/test_contract.py::test_batched_sparse_products_multiply_only_stored_entries[left_vector]
 tests/passes/range/test_contract.py::test_batched_sparse_products_multiply_only_stored_entries[right_matrix]
 tests/passes/range/test_contract.py::test_batched_sparse_products_multiply_only_stored_entries[sparse_sparse]
+tests/passes/range/test_dead_fills.py::test_drops_only_unobservable_fills[all-False]
+tests/passes/range/test_dead_fills.py::test_drops_only_unobservable_fills[outlined reader-True]
+tests/passes/range/test_dead_fills.py::test_drops_only_unobservable_fills[outlined writer-True]
+tests/passes/range/test_dead_fills.py::test_drops_only_unobservable_fills[overlap-False]
+tests/passes/range/test_dead_fills.py::test_drops_only_unobservable_fills[returned-False]
+tests/passes/range/test_dead_fills.py::test_drops_only_unobservable_fills[skipped-False]
+tests/passes/range/test_dead_fills.py::test_drops_only_unobservable_fills[unread-True]
 tests/passes/range/test_demand.py::test_a_computed_part_of_a_concatenation_stays_whole
 tests/passes/range/test_demand.py::test_a_gather_from_a_huge_value_plans_no_work_in_proportion_to_it[broadcast]
 tests/passes/range/test_demand.py::test_a_gather_from_a_huge_value_plans_no_work_in_proportion_to_it[concatenation]
@@ -5586,6 +5593,18 @@ tests/passes/range/test_threshold_probe.py::test_threshold_probe_rejects_ineligi
 tests/passes/range/test_threshold_probe.py::test_threshold_probe_rejects_ineligible_reductions[variable]
 tests/passes/range/test_threshold_probe.py::test_threshold_probe_starts_with_selected_first_row
 tests/passes/range/test_threshold_probe.py::test_threshold_probe_switch_partitions_jit_cache
+tests/passes/range/test_unswitch_selects.py::test_identity_arm_preserves_nan_payload_and_signed_zero[False]
+tests/passes/range/test_unswitch_selects.py::test_identity_arm_preserves_nan_payload_and_signed_zero[True]
+tests/passes/range/test_unswitch_selects.py::test_n_can_lower_the_identity_copy_before_lane_helpers
+tests/passes/range/test_unswitch_selects.py::test_new_switches_independently_partition_the_cache
+tests/passes/range/test_unswitch_selects.py::test_retains_unproved_selects[aliased half-predicate may alias the destination]
+tests/passes/range/test_unswitch_selects.py::test_retains_unproved_selects[destination-predicate may alias the destination]
+tests/passes/range/test_unswitch_selects.py::test_retains_unproved_selects[integer-integer division]
+tests/passes/range/test_unswitch_selects.py::test_retains_unproved_selects[many-body]
+tests/passes/range/test_unswitch_selects.py::test_retains_unproved_selects[possible alias-predicate may alias the destination]
+tests/passes/range/test_unswitch_selects.py::test_retains_unproved_selects[shifted-shifted self-copy]
+tests/passes/range/test_unswitch_selects.py::test_retains_unproved_selects[size-size]
+tests/passes/range/test_unswitch_selects.py::test_retains_unproved_selects[varying-loop-dependent predicate]
 tests/passes/range/test_vector_extrema.py::test_absolute_norm[finite-5-False]
 tests/passes/range/test_vector_extrema.py::test_absolute_norm[infinity-5-False]
 tests/passes/range/test_vector_extrema.py::test_absolute_norm[lanes-65-False]
@@ -6475,6 +6494,7 @@ tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.progr
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.scheduling]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.sink_partial_stores]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.static_pieces]
+tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.unswitch_selects]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.vector]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.range.bufferize]

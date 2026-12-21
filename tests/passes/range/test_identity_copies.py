@@ -89,6 +89,7 @@ def test_carried_identity_copies(monkeypatch, isolated_cache, identity_on_true):
 @needs_cc
 @pytest.mark.parametrize("case", ["separate", "per_row", "offset"])
 def test_identity_copies_reject_nonidentity_stores(monkeypatch, tmp_path, case):
+  monkeypatch.setenv("SCALY_EXP_UNSWITCH_SELECTS", "0")
   monkeypatch.setenv(_SWITCH, "1")
   dtype = sc.dtypes.float64
   old, new, dest = (r.param(name, 32, dtype, kind) for name, kind in (("old", "input"), ("new", "input"), ("dest", "output")))

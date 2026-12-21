@@ -46,6 +46,7 @@ from ...utils.env import (
   _fuse_clip_dual_enabled,
   _fuse_into_scans_enabled,
   _guard_identity_copies_enabled,
+  _unswitch_selects_enabled,
   _guard_producers_enabled,
   _guard_ratio_min_enabled,
   _local_carries_enabled,
@@ -57,6 +58,7 @@ from ...utils.env import (
 from ...utils.names import NameScope
 from ..arith import constant, fold_program
 from ..program._common import rebuild_program
+from ..program.unswitch_selects import unswitch_select
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .in_place import range_index_batches
@@ -530,6 +532,9 @@ class _Bufferize:
     self.consumed_in_scan: set[RangeNode] = set()
     self.scan_producers: dict[str, list[_ScanProducer]] = {}
     self.vector_extrema = _vector_extrema_enabled()
+    self.unswitch_selects = _unswitch_selects_enabled()
+    self.unswitch_private: set[str] = set()
+    self.unswitch_aliases: dict[str, str] = {}
     self.guard_ratio_min = _guard_ratio_min_enabled()
     self.compared_extrema: set[RangeNode] = set()
     self.quiet_values: set[ProgramNode] = set()
@@ -1463,8 +1468,26 @@ class _Bufferize:
     self.active = previous
     if vector:
       self.vector(r, rng, inner.statements, outer.statements)
+    elif previous is None and not self.lane_mode and (split := self.unswitch(rng, inner.statements)):
+      condition, yes, no = split
+      outer.statements.append(p.if_(condition, [p.for_(rng, yes)] if yes else [], [p.for_(rng, no)] if no else []))
     else:
       outer.statements.append(p.for_(rng, inner.statements))
+
+  def private_buffers(self) -> set[str]:
+    return self.unswitch_private | {
+      buf.attrs["name"]
+      for buf in (*self.buffers.values(), *self.top.statements)
+      if buf.op == ProgramOp.BUFFER and buf.attrs["address_space"] in ("private", "constant")
+    }
+
+  def unswitch(self, rng: ProgramNode, body: list[ProgramNode]) -> tuple[ProgramNode, list[ProgramNode], list[ProgramNode]] | None:
+    if not self.unswitch_selects:
+      return None
+    split, reason = unswitch_select(rng, body, self.private_buffers(), self.unswitch_aliases)
+    if reason:
+      self.lanes.unswitch_counts[reason] += 1
+    return split
 
   def view(self, buf: ProgramNode, at: ProgramNode, position: RangeNode | None = None) -> ProgramNode:
     view = _view(buf, at)
@@ -1489,8 +1512,23 @@ class _Bufferize:
     return ProgramNode(view.op, view.args, attrs, dtype=view.dtype) if self.active is not None or self.lane_mode else view
 
   def vector(
-    self, r: RangeNode, rng: ProgramNode, body: list[ProgramNode], statements: list[ProgramNode], *, local: Sequence[ProgramNode] = ()
+    self,
+    r: RangeNode,
+    rng: ProgramNode,
+    body: list[ProgramNode],
+    statements: list[ProgramNode],
+    *,
+    local: Sequence[ProgramNode] = (),
+    unswitch: bool = True,
   ) -> None:
+    if unswitch and not local and not self.lane_mode and (split := self.unswitch(rng, body)):
+      condition, yes, no = split
+      branches: list[list[ProgramNode]] = [[], []]
+      for arm, out in zip((yes, no), branches, strict=True):
+        if arm:
+          self.vector(r, rng, arm, out, unswitch=False)
+      statements.append(p.if_(condition, *branches))
+      return
     count = length(domain_of(r))
     assert count is not None
     dtype = next(n.dtype for n in p.walk_program(p.block(*body)) if n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating)
@@ -1612,6 +1650,7 @@ class _Bufferize:
     sharing: _Sharing | None = None,
     hoist: bool = False,
     in_lanes: bool = False,
+    storage_aliases: dict[str, str] | None = None,
   ) -> list[ProgramNode]:
     bindings = {buf.attrs["name"]: actual for buf, actual in zip((*graph.inputs, *graph.outputs), (*inputs, *outputs), strict=True)}
     child = _Bufferize(
@@ -1623,6 +1662,9 @@ class _Bufferize:
       in_lanes=self.in_lanes or in_lanes,
       procedure=self.procedure,
     )
+    if self.unswitch_selects:
+      child.unswitch_private = self.private_buffers()
+      child.unswitch_aliases = self.unswitch_aliases | (storage_aliases or {})
     child.tables = self.tables
     child.done = set(self.done)
     child.called = set(self.called)
@@ -1900,7 +1942,7 @@ class _Bufferize:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
       body += self.inline(cond, ins, flags, in_lanes=in_lanes)
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
-    body += self.inline(graph, ins, outs, sharing=sharing, in_lanes=in_lanes)
+    body += self.inline(graph, ins, outs, sharing=sharing, in_lanes=in_lanes, storage_aliases=renames)
     body += self.epilogue(node, k, outs)
     local = self.top.statements[local_start:]
     outer_uses = {name for stmt in local if stmt.op != ProgramOp.BUFFER for name in _touched(stmt)}

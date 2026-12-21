@@ -148,6 +148,7 @@ def test_norm_read_outside_its_flag_keeps_only_the_common_predicate(monkeypatch)
 
 @pytest.mark.parametrize("variant", ["shared_product", "called_product", "late", "split_apart"])
 def test_guard_rejects_unsafe_groups(monkeypatch, variant):
+  monkeypatch.setenv("SCALY_EXP_UNSWITCH_SELECTS", "0")
   monkeypatch.setenv(_SWITCH, "1")
   assert not _guards(lower_function(_certificates(variant), vector_width=1))
 

@@ -102,6 +102,7 @@ IMPORT_LAYERS: dict[str, int] = {
   "scaly.passes.program.merge_procedures": 6,
   "scaly.passes.program.pack_workspace": 6,
   "scaly.passes.program.vector": 6,
+  "scaly.passes.program.unswitch_selects": 6,
   "scaly.passes.program.coalesce_stores": 6,
   "scaly.passes.program.prepare_scalar": 6,
   "scaly.passes.program.scheduling": 6,

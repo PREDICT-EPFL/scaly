@@ -213,6 +213,8 @@ def lower_function(
     {**prog.attrs, "function_symbols": tuple(symbols.items()), "workspace_dtype": workspace_dtype(fun), **({"externs": externs} if externs else {})},
     dtype=prog.dtype,
   )
+  if lanes.unswitch_counts:
+    prog = ProgramNode(prog.op, prog.args, {**prog.attrs, "unswitch_counts": tuple(sorted(lanes.unswitch_counts.items()))}, dtype=prog.dtype)
   if observe is not None:
     observe("lowered", prog)
   return optimize_program(prog, observe, reciprocal=reciprocal, frame_budget=frame_budget, scheduled=scheduled, timer=timer)

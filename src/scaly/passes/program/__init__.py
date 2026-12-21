@@ -11,17 +11,23 @@ from typing import Any
 
 from ...ir.program import ProgramNode
 from ...ir.program_spec import verify_program
-from ...utils.env import _demanded_coords_enabled, _restrict_internal_level, _sink_partial_stores_enabled, _split_static_pieces_enabled
+from ...utils.env import (
+  _demanded_coords_enabled,
+  _drop_dead_fills_enabled,
+  _restrict_internal_level,
+  _sink_partial_stores_enabled,
+  _split_static_pieces_enabled,
+)
 from ._common import prune_procedures
 from .coalesce_stores import coalesce_stores
-from .demanded_coords import restrict_demanded_coords
+from .demanded_coords import drop_dead_fills, restrict_demanded_coords
 from .hoist_reciprocals import hoist_reciprocals
 from .merge_procedures import merge_procedures
 from .narrow_tables import narrow_tables
 from .pack_masks import pack_masks
 from .pack_workspace import pack_workspace
 from .prepare_scalar import prepare_scalar_expressions
-from .restrict_internal import restrict_internal
+from .restrict_internal import private_parameters, restrict_internal
 from .static_pieces import split_static_pieces
 
 PassFn = Callable[[ProgramNode], ProgramNode]
@@ -85,6 +91,10 @@ def optimize_program(
       prog = timed("demanded_coords", restrict_demanded_coords, prog)
       if observe is not None:
         observe("pass:demanded_coords", prog)
+    if name == "pack_workspace" and _drop_dead_fills_enabled():
+      prog = timed("drop_dead_fills", lambda pr: drop_dead_fills(pr, private_parameters(pr)), prog)
+      if observe is not None:
+        observe("pass:drop_dead_fills", prog)
     if name == "pack_workspace":
       prog = timed(name, pack_workspace, prog, frame_budget=frame_budget)
     elif name == "prepare_scalar":

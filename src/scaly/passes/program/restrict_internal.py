@@ -160,12 +160,7 @@ class _Procedure:
   opaque: bool
 
 
-def restrict_internal(prog: ProgramNode, *, public: bool = False, qualify: bool = True, sink: bool = False) -> ProgramNode:
-  """Qualify disjoint raw formals and lane captures.
-
-  The caller must supply workspace separate from every input and output. In public mode
-  the caller must also supply mutually disjoint input and output leaves.
-  """
+def _bindings(prog: ProgramNode, public: bool, *, trace_private: bool = False) -> Iterator[tuple[_Procedure, _Storage, _Workspace, _Facts, set[int]]]:
   procs: dict[str, _Procedure] = {}
   for proc in prog.args:
     params, body = _proc_parts(proc)
@@ -189,17 +184,14 @@ def restrict_internal(prog: ProgramNode, *, public: bool = False, qualify: bool 
     )
 
   if not procs:
-    return prog
+    return
   root = next(reversed(procs.values()))
   leaves = len(root.params)
   queue: dict[str, _Facts] = {name: {} for name in procs}
   queue[root.proc.attrs["name"]] = {
     (i, j): _Alias.DISJOINT if public or j >= leaves else _Alias.PUBLIC for i, j in combinations(range(leaves + len(root.layout)), 2)
   }
-  rewritten = []
-  sunk = 0
-  scope = name_scope(prog) if sink else None
-  counts: Counter[tuple[str, str]] = Counter()
+  private_formals: dict[str, set[int]] = {}
   for name, info in reversed(procs.items()):
     facts = queue[name]
     stmts = list(info.body)
@@ -210,6 +202,54 @@ def restrict_internal(prog: ProgramNode, *, public: bool = False, qualify: bool 
         declarations.append(stmt)
       stmts.extend(_statements(stmt))
     buffers, workspace = _storage(info.params, info.layout, declarations)
+    private = private_formals.get(name, set())
+    yield info, buffers, workspace, facts, private
+
+    unbounded = {node.attrs["target"] for node in info.nodes if node.op == ProgramOp.ASSIGN}
+    unbounded.update(node.args[0].attrs["name"] for node in info.nodes if node.op == ProgramOp.FOR and node.attrs.get("exit_var"))
+    for call, bounds in _calls(info.body, unbounded, {}):
+      target = call.attrs["callee"]
+      if target not in procs or call.attrs.get("external"):
+        continue
+      callee = procs[target]
+      actuals = _actuals(call, callee.sizes, callee.layout, buffers, workspace, bounds)
+      incoming = queue[target]
+      for i, j in combinations(range(len(actuals)), 2):
+        result = _alias(actuals[i], actuals[j], facts)
+        incoming[i, j] = max(incoming.get((i, j), _Alias.DISJOINT), result)
+      if trace_private:
+        local = {i for i, region in enumerate(actuals) if region is not None and (isinstance(region.base, str) or region.base in private)}
+        private_formals.setdefault(target, local).intersection_update(local)
+
+
+def private_parameters(prog: ProgramNode) -> dict[str, set[str]]:
+  """Find private disjoint formals of procedures without opaque effects, before packing."""
+  result = {}
+  for info, buffers, _, facts, private in _bindings(prog, False, trace_private=True):
+    if info.opaque:
+      continue
+    names = [buf.attrs["name"] for buf in info.params]
+    supported = {i for i in private if i < len(names)}
+    if supported:
+      raw = _qualify([buffers[name] for name in names], [name in info.writes for name in names], facts)
+      supported = {i for i in supported if raw[i] == _Alias.DISJOINT}
+    result[info.proc.attrs["name"]] = {names[i] for i in supported}
+  return result
+
+
+def restrict_internal(prog: ProgramNode, *, public: bool = False, qualify: bool = True, sink: bool = False) -> ProgramNode:
+  """Qualify disjoint raw formals and lane captures.
+
+  The caller must supply workspace separate from every input and output. In public mode
+  the caller must also supply mutually disjoint input and output leaves.
+  """
+  if not prog.args:
+    return prog
+  rewritten = []
+  sunk = 0
+  scope = name_scope(prog) if sink else None
+  counts: Counter[tuple[str, str]] = Counter()
+  for info, buffers, workspace, facts, _ in _bindings(prog, public):
     regions = [buffers[buf.attrs["name"]] for buf in info.params] + list(workspace.values())
     writes = [buf.attrs["name"] in info.writes for buf in info.params] + [True] * len(workspace)
     body = info.body
@@ -240,18 +280,6 @@ def restrict_internal(prog: ProgramNode, *, public: bool = False, qualify: bool 
       if annotated:
         capture_annotations.append((node.attrs["vector_helper"], annotated))
 
-    unbounded = {node.attrs["target"] for node in info.nodes if node.op == ProgramOp.ASSIGN}
-    unbounded.update(node.args[0].attrs["name"] for node in info.nodes if node.op == ProgramOp.FOR and node.attrs.get("exit_var"))
-    for call, bounds in _calls(info.body, unbounded, {}):
-      target = call.attrs["callee"]
-      if target not in procs or call.attrs.get("external"):
-        continue
-      callee = procs[target]
-      actuals = _actuals(call, callee.sizes, callee.layout, buffers, workspace, bounds)
-      incoming = queue[target]
-      for i, j in combinations(range(len(actuals)), 2):
-        result = _alias(actuals[i], actuals[j], facts)
-        incoming[i, j] = max(incoming.get((i, j), _Alias.DISJOINT), result)
     rewritten.append(
       _rebuild_proc(
         info.proc,

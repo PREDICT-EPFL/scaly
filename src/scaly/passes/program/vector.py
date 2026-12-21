@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Collection
 from typing import Literal
 
@@ -69,6 +70,7 @@ class LaneBuilder:
     self.names = names
     self.widths: dict[tuple[tuple[int, ...], DType], tuple[str, str]] = {}
     self.helpers = 0
+    self.unswitch_counts: Counter[str] = Counter()
 
   def build(
     self,

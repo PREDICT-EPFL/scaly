@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+import math
 import operator
 
 from ...ir import program as p
@@ -225,6 +226,9 @@ class _Demand:
     self.integer_scratch = {name for name, buf in self.private.items() if buf.dtype.is_integer or buf.dtype.is_bool}
     self.visits = 0
     self.expressions = 0
+    self.fills: dict[ProgramNode, str] = {}
+    self.live_fills: dict[ProgramNode, set[int]] = {}
+    self.observed_fills: set[ProgramNode] = set()
 
   def run(self) -> None:
     try:
@@ -232,13 +236,22 @@ class _Demand:
     except (_BudgetExceeded, RecursionError):
       self.full.update(dict.fromkeys(self.reads, "analysis budget"))
       self.unproved.update(self.squares)
+      self.observed_fills.update(self.fills)
 
   def mark_full(self, names: Sequence[str] | set[str] | frozenset[str], reason: str) -> None:
     for name in names:
       if name in self.reads:
         self.full.setdefault(name, reason)
+    if self.live_fills:
+      self.observed_fills.update(fill for fill, cells in self.live_fills.items() if cells and self.fills[fill] in names)
 
   def read(self, name: str, index: int | None) -> None:
+    if self.live_fills:
+      self.observed_fills.update(
+        fill
+        for fill, cells in self.live_fills.items()
+        if cells and self.fills[fill] == name and (index is None or index in cells or not 0 <= index < self.sizes[name])
+      )
     if name not in self.reads or name in self.full:
       return
     if index is None or not 0 <= index < self.sizes[name] or self.sizes[name] > _MAX_COORDS:
@@ -345,7 +358,13 @@ class _Demand:
     if self.visits > _MAX_VISITS:
       raise _BudgetExceeded
     op = stmt.op
-    if op == Op.FOR:
+    if stmt in self.fills:
+      name = self.fills[stmt]
+      for fill, cells in self.live_fills.items():
+        if self.fills[fill] == name:
+          cells.clear()
+      self.live_fills[stmt] = set(range(self.sizes[name]))
+    elif op == Op.FOR:
       self.loop(stmt)
     elif op == Op.ASSIGN:
       self.vars[stmt.attrs["target"]] = _coerce(stmt, self.expr(stmt.args[0]))
@@ -354,6 +373,10 @@ class _Demand:
       index = self.expr(view.args[0])
       evaluated = tuple(self.expr(v) for v in values)
       name = view.attrs["buffer"]
+      if index is not None:
+        for fill, cells in self.live_fills.items():
+          if self.fills[fill] == name:
+            cells.difference_update(range(index, index + len(values)))
       if name in self.integer_scratch:
         if index is None:
           self.forget({name})
@@ -372,10 +395,17 @@ class _Demand:
         self.block(then.args if choice else other.args)
       else:
         vars_, cells = self.vars.copy(), self.cells.copy()
+        live = {fill: cells.copy() for fill, cells in self.live_fills.items()} if self.live_fills else None
         self.block(then.args)
+        yes_live = self.live_fills
+        if live is not None:
+          self.live_fills = live
         yes_vars, yes_cells = self.vars, self.cells
         self.vars, self.cells = vars_, cells
         self.block(other.args)
+        if live is not None:
+          for fill, cells in yes_live.items():
+            self.live_fills.setdefault(fill, set()).update(cells)
         self.vars = {key: val for key, val in self.vars.items() if yes_vars.get(key) == val}
         self.cells = {key: val for key, val in self.cells.items() if yes_cells.get(key) == val}
     elif op == Op.BLOCK:
@@ -506,3 +536,52 @@ def coordinate_report(prog: ProgramNode) -> tuple[tuple[str, str, int, int | Non
       reason = analysis.full.get(buf)
       rows.append((name, buf, size, size - len(analysis.reads[buf]) if reason is None else None, reason or ""))
   return tuple(rows)
+
+
+def drop_dead_fills(prog: ProgramNode, private_formals: dict[str, set[str]]) -> ProgramNode:
+  """Drop full-buffer float zero fills whose bytes cannot reach a read or a caller."""
+  study = _Study(prog)
+  result = []
+  counts: Counter[str] = Counter()
+  for proc in prog.args:
+    formal = private_formals.get(proc.attrs["name"])
+    if formal is None:
+      result.append(proc)
+      continue
+    analysis = _Demand(proc, study, producers=False)
+    for loop in analysis.body:
+      extent = _extent(loop)
+      if not extent or len(loop.args) != 2 or (store := loop.args[1]).op != Op.STORE:
+        continue
+      view, value = store.args
+      name = view.attrs["buffer"]
+      if (
+        extent != analysis.sizes.get(name)
+        or extent > _MAX_COORDS
+        or view.args[0] is not p.var(loop.args[0].attrs["name"])
+        or value.op != Op.CONST_FLOAT
+        or value.attrs["value"] != 0.0
+        or math.copysign(1.0, value.attrs["value"]) < 0
+      ):
+        continue
+      if name not in formal and name not in analysis.private:
+        counts["public or unresolved alias"] += 1
+        continue
+      analysis.fills[loop] = name
+      analysis.reads.setdefault(name, set())
+    if not analysis.fills:
+      result.append(proc)
+      continue
+    analysis.run()
+    removed = set()
+    for fill, name in analysis.fills.items():
+      if fill in analysis.observed_fills:
+        counts["may be read"] += 1
+      elif name in formal and analysis.live_fills.get(fill):
+        counts["may escape"] += 1
+      else:
+        removed.add(fill)
+        counts["dropped"] += 1
+        counts["elements"] += analysis.sizes[name]
+    result.append(rebuild_program(proc, (*analysis.params, *(stmt for stmt in analysis.body if stmt not in removed))) if removed else proc)
+  return ProgramNode(prog.op, tuple(result), {**prog.attrs, "dead_fill_counts": tuple(sorted(counts.items()))}, dtype=prog.dtype)
