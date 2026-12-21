@@ -36,11 +36,11 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
     buffers: dict[str, ProgramNode] = {}
     views: list[ProgramNode] = []
     seen: set[ProgramNode] = set()
-    lanes: set[ProgramNode] = set()
     pending: list[tuple[ProgramNode, bool, set[str] | None]] = [(proc, False, set())]
     while pending:
       node, can_break, declared = pending.pop()
       op = node.op
+      children = node.args
       if declared is not None:
         if op == ProgramOp.BREAK_IF and not can_break:
           raise VerifyError("verify_program: BREAK_IF requires the nearest loop to be carried with exit_var")
@@ -60,21 +60,19 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
           can_break = bool(node.attrs.get("exit_var"))
           if can_break:
             _declare_name(node.args[0].attrs["name"], declared)
+          declared = set()
           if "vector_helper" in node.attrs:
             # A lane helper is its own C function. Its parameters and every local buffer of its body
             # share its outermost scope, and the GNU rendering declares the lane body's scalars there too.
-            lanes.add(node.args[1])
             nodes = list(walk_program(node))
             captured, variables, _ = vector_captures(nodes)
-            declared = set()
             for name in (
               *(n.attrs["buffer"] for n in captured),
               *(n.attrs["name"] for n in variables),
               *dict.fromkeys(n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER),
             ):
               _declare_name(name, declared)
-          elif node not in lanes:
-            declared = set()
+            children = (node.args[0], *node.args[1].args)
         elif op == ProgramOp.ASSIGN and node.attrs.get("declare"):
           _declare_name(node.attrs["target"], declared)
 
@@ -100,7 +98,8 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
               raise VerifyError(
                 f"verify_program: call to {node.attrs['callee']!r} passes {arg.dtype} for its {formal.dtype} parameter {formal.attrs['name']!r}"
               )
-      pending.extend((arg, can_break, declared) for arg in node.args)
+      # Each arm of an IF is its own C block.
+      pending.extend((arg, can_break, set() if op == ProgramOp.IF else declared) for arg in children)
     for node in views:
       if (buf := buffers.get(node.attrs["buffer"])) is not None and node.dtype != buf.dtype:
         raise VerifyError(f"verify_program: view of {buf.attrs['name']!r} has dtype {node.dtype}, buffer has dtype {buf.dtype}")
@@ -108,6 +107,8 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
 
 def _declare_name(name: str, declared: set[str]) -> None:
   ident = c_ident(name)
+  if ident.startswith("SCALY_"):
+    raise VerifyError(f"verify_program: C identifier {ident!r} takes the prefix reserved for generated names")
   if ident in declared:
     raise VerifyError(f"verify_program: duplicate C identifier {ident!r} in one scope")
   declared.add(ident)

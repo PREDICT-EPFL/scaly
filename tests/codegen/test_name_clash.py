@@ -11,7 +11,7 @@ from scaly.codegen import render_c_module
 from scaly.codegen.jit import JitUnavailable
 from scaly.codegen.c import _includes, _render_entry, _render_raw_callee, render_program_c
 from scaly.ir import program as p
-from scaly.ir.program import ProgramNode
+from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.ir.program_spec import verify_program
 from scaly.ir.spec import VerifyError
 from scaly.ir.types import dtypes
@@ -62,22 +62,28 @@ def test_program_declaration_collisions_match_c99(tmp_path, first, second, names
     verify_program(prog)
 
 
-@pytest.mark.parametrize("nested", [False, True])
-def test_scalar_declarations_follow_c99_block_and_loop_scopes(tmp_path, nested):
+@pytest.mark.parametrize("scope", ["block", "loop", "arms"])
+def test_scalar_declarations_follow_c99_block_and_loop_scopes(tmp_path, scope):
   first = p.assign("value.0", p.const_float(0), declare=True)
   second = p.assign("value_0", p.const_float(1), declare=True)
-  scope = p.for_(p.range_("i", 0, 1), [second]) if nested else p.block(p.block(second))
-  proc = p.proc("scopes", [], [p.block(first), scope])
+  if scope == "block":
+    nested = p.block(p.block(second))
+  elif scope == "loop":
+    nested = p.for_(p.range_("i", 0, 1), [second])
+  else:
+    # Each arm is its own block, nested in the procedure's scope.
+    nested = p.if_(ProgramNode(ProgramOp.LT, (p.const_float(0), p.const_float(1)), dtype=dtypes.bool_), [second], [second])
+  proc = p.proc("scopes", [], [p.block(first), nested])
   prog = p.program([proc])
   path = tmp_path / "scopes.c"
   path.write_text("\n".join([*_includes(dialect="c", prog=prog), *_render_raw_callee(proc, dialect="c")]))
   result = check_c_syntax(path)
-  assert (result.returncode == 0) == nested, result.stderr
-  if nested:
-    verify_program(prog)
-  else:
+  assert (result.returncode != 0) == (scope == "block"), result.stderr
+  if scope == "block":
     with pytest.raises(VerifyError, match="duplicate C identifier 'value_0'"):
       verify_program(prog)
+  else:
+    verify_program(prog)
 
 
 def test_repeated_local_buffers_and_scalar_updates_are_not_redeclarations(tmp_path):
@@ -236,6 +242,18 @@ def test_main_procedure_declarations_match_both_entries(tmp_path, name, rejected
     with pytest.raises(VerifyError, match=f"duplicate C identifier '{name}'"):
       verify_program(prog)
   else:
+    verify_program(prog)
+
+
+def test_declarations_cannot_take_generated_names(tmp_path):
+  local = p.assign("SCALY.W.f64", p.const_float(0), declare=True)
+  proc = p.proc("generated", [], [local])
+  proc = ProgramNode(proc.op, proc.args, {**proc.attrs, "workspace_layout": ((dtypes.float64, 1),)}, dtype=proc.dtype)
+  prog = p.program([proc])
+  path = tmp_path / "generated.c"
+  path.write_text("\n".join([*_includes(dialect="c", prog=prog), *_render_raw_callee(proc, dialect="c")]))
+  assert check_c_syntax(path).returncode != 0
+  with pytest.raises(VerifyError, match="'SCALY_W_f64' takes the prefix reserved for generated names"):
     verify_program(prog)
 
 
