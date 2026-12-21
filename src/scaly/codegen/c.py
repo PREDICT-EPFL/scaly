@@ -73,6 +73,7 @@ _FLOOR_HELPERS = {
   ],
 }
 _EXTREMA_HELPERS = {ProgramOp.MINIMUM: "<", ProgramOp.MAXIMUM: ">"}
+_IEEE_EXTREMA = {ProgramOp.MINIMUM: "minimum", ProgramOp.MAXIMUM: "maximum"}
 # Predicates and NaN-propagating extrema require the compiler to keep nonfinite values.
 _FAST_MATH_GUARD = [
   "#if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__",
@@ -90,8 +91,10 @@ def _includes(
   # promises double alignment, ``may_alias`` because they access plain double storage.
   nodes = [] if prog is None else list(walk_program(prog))
   ops = {n.op for n in nodes}
+  ieee_extrema = sorted({(n.op, n.dtype.bits) for n in nodes if n.attrs.get("ieee_extrema")})
   nonfinite = any(
-    n.dtype.is_floating
+    n.attrs.get("bitwise")
+    or n.dtype.is_floating
     and n.op in _EXTREMA_HELPERS
     or n.op == ProgramOp.ISFINITE
     or n.op == ProgramOp.NE
@@ -118,8 +121,40 @@ def _includes(
         "}",
       ]
     ),
+    *(["#ifndef __has_builtin", "#define __has_builtin(x) 0", "#endif"] if ieee_extrema else []),
+    *(line for op, bits in ieee_extrema for line in _ieee_extremum(f"scaly_ieee_{_IEEE_EXTREMA[op]}", "float" if bits == 32 else "double", op, bits)),
+    *(
+      ["#if defined(__GNUC__)", "#define SCALY_UNLIKELY(x) __builtin_expect((x), 0)", "#else", "#define SCALY_UNLIKELY(x) (x)", "#endif"]
+      if any(n.attrs.get("unlikely") for n in nodes)
+      else []
+    ),
     *([_VECTOR_TYPEDEF] if dialect == "gnu" else []),
     *_lane_defines(nodes, dialect=dialect, vector_libm=vector_libm),
+  ]
+
+
+def _ieee_extremum(name: str, ctype: str, op: ProgramOp, bits: int, width: str | None = None) -> list[str]:
+  operation = _IEEE_EXTREMA[op]
+  builtin = f"__builtin_elementwise_{operation}"
+  suffix = "f" if bits == 32 else ""
+  scalar = f"{_BINARY_C[op]}{suffix}"
+  fallback = (
+    [f"  return {scalar}(x, y);"]
+    if width is None
+    else [
+      f"  {ctype} result;",
+      f"  for (int i = 0; i < {width}; ++i) result[i] = {scalar}(x[i], y[i]);",
+      "  return result;",
+    ]
+  )
+  return [
+    f"static inline {ctype} {name}{suffix}({ctype} x, {ctype} y) {{",
+    f"#if __has_builtin({builtin})",
+    f"  return {builtin}(x, y);",
+    "#else",
+    *fallback,
+    "#endif",
+    "}",
   ]
 
 
@@ -564,6 +599,13 @@ def _emit_statement(
     if stmt.attrs.get("exit_var"):
       lines.append(f"{pad}long long {name} = {start};")
     declaration = "" if stmt.attrs.get("exit_var") else "long long "
+    hints = []
+    if stmt.attrs.get("extrema_vector"):
+      hints.extend(("vectorize(enable)", "interleave_count(2)"))
+    if stmt.attrs.get("extrema_no_unroll"):
+      hints.append("unroll(disable)")
+    if hints:
+      lines.extend(("#if defined(__clang__)", "#pragma clang loop " + " ".join(hints), "#endif"))
     lines.append(f"{pad}for ({declaration}{name} = {start}; {name} < {stop}; {incr}) {{")
     _emit_body(
       list(stmt.args[1:]),
@@ -576,7 +618,10 @@ def _emit_statement(
     )
     lines.append(f"{pad}}}")
   elif stmt.op == ProgramOp.IF:
-    lines.append(f"{pad}if ({_emit_scalar(stmt.args[0], ptr_expr)}) {{")
+    test = _emit_scalar(stmt.args[0], ptr_expr)
+    if stmt.attrs.get("unlikely"):
+      test = f"SCALY_UNLIKELY({test})"
+    lines.append(f"{pad}if ({test}) {{")
     _emit_body(list(stmt.args[1].args), ptr_expr, lines, indent + 2, dialect=dialect, integer_data=integer_data, captures=captures)
     if stmt.args[2].args:
       lines.append(f"{pad}}} else {{")
@@ -744,12 +789,15 @@ def _emit_scalar(n: ProgramNode, ptr_expr: dict[str, str], var_expr: dict[str, s
       s = _INTEGER_C[op].format(*args, type=node.dtype.c_type)
     elif op in _TEMPLATE_C:
       s = _TEMPLATE_C[op].format(*args, type=node.dtype.c_type)
+    elif node.attrs.get("bitwise"):
+      s = f"({args[0]} {'&' if op == ProgramOp.AND else '|'} {args[1]})"
     elif op in _BIN_SYM:
       s = f"({args[0]} {_BIN_SYM[op]} {args[1]})"
     elif op in _UNARY_C:
       s = f"{_UNARY_C[op]}{'f' if node.dtype == dtypes.float32 else ''}({args[0]})"
     elif op in _BINARY_C:
-      s = f"{_BINARY_C[op]}{'f' if node.dtype == dtypes.float32 else ''}({args[0]}, {args[1]})"
+      name = f"scaly_ieee_{_IEEE_EXTREMA[op]}" if node.attrs.get("ieee_extrema") else _BINARY_C[op]
+      s = f"{name}{'f' if node.dtype == dtypes.float32 else ''}({args[0]}, {args[1]})"
     elif op == ProgramOp.BIT_SELECT:
       zero = "0.0f" if node.dtype.bits == 32 else "0.0"
       word = _emit_scalar(node.args[0], ptr_expr, var_expr, index=True)
@@ -799,10 +847,16 @@ def _lane_defines(nodes: list[ProgramNode], *, dialect: CDialect, vector_libm: V
   ]
   # The operations in each lane vector type's helper bodies, with whether each is floating.
   helper_ops: dict[str, set[tuple[ProgramOp, bool]]] = defaultdict(set)
+  helper_extrema: dict[str, set[ProgramOp]] = defaultdict(set)
   if dialect == "gnu":
     for n in nodes:
       if n.op == ProgramOp.FOR and "vector_helper" in n.attrs:
-        helper_ops[n.args[1].args[0].attrs["lane_vector"]].update((m.op, m.dtype.is_floating) for m in walk_program(n.args[1]))
+        vec = n.args[1].args[0].attrs["lane_vector"]
+        for m in walk_program(n.args[1]):
+          if m.attrs.get("ieee_extrema"):
+            helper_extrema[vec].add(m.op)
+          else:
+            helper_ops[vec].add((m.op, m.dtype.is_floating))
   for width, rng in {rng.attrs["lane_width"]: rng for rng in ranges}.items():
     caps = rng.attrs["lane_caps"]
     cap = f"(SCALY_REGISTER_SLOTS == 256 ? {caps[3]} : SCALY_REGISTER_SLOTS == 64 ? {caps[2]} : SCALY_REGISTER_SLOTS == 32 ? {caps[1]} : {caps[0]})"
@@ -832,6 +886,8 @@ def _lane_defines(nodes: list[ProgramNode], *, dialect: CDialect, vector_libm: V
         # The wrappers declare the libmvec symbols; a C++ build must see them with C linkage.
         math = ["#ifdef __cplusplus", 'extern "C" {', "#endif", *math, "#ifdef __cplusplus", "}", "#endif"]
       lines += math
+      for op in sorted(helper_extrema[vec]):
+        lines += _ieee_extremum(f"{vec}_ieee_{_IEEE_EXTREMA[op]}", vec, op, dtype.bits, width)
   return lines
 
 
@@ -1093,7 +1149,12 @@ def _emit_vector_body(
       elif node.op in _BIN_SYM:
         value = f"({args[0]} {_BIN_SYM[node.op]} {args[1]})"
       elif node.op in _UNARY_C or node.op in _VECTOR_BINARY:
-        value = f"{vec}_{_UNARY_C.get(node.op, _VECTOR_BINARY.get(node.op))}({', '.join(args)})"
+        math_op = (
+          f"ieee_{_IEEE_EXTREMA[node.op]}{'f' if dtype.bits == 32 else ''}"
+          if node.attrs.get("ieee_extrema")
+          else _UNARY_C.get(node.op, _VECTOR_BINARY.get(node.op))
+        )
+        value = f"{vec}_{math_op}({', '.join(args)})"
       else:
         raise LoweringError(f"unsupported vector scalar op {node.op}")
       text[node] = value

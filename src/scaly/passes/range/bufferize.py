@@ -42,6 +42,7 @@ from ...ir.range import (
 )
 from ...ir.types import dtypes
 from ...utils.env import (
+  _extrema_no_unroll_enabled,
   _fuse_clip_dual_enabled,
   _fuse_into_scans_enabled,
   _guard_identity_copies_enabled,
@@ -49,6 +50,7 @@ from ...utils.env import (
   _local_carries_enabled,
   _probe_thresholds_enabled,
   _share_across_fills_enabled,
+  _vector_extrema_enabled,
 )
 from ...utils.names import NameScope
 from ..arith import constant, fold_program
@@ -66,6 +68,25 @@ _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 _LOCAL_CARRY_LANES = 8
 _MIN_IDENTITY_COPY = 16
 _CLIP_DUAL_WIDTH = 2
+_COMPARISONS = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
+_PREDICATES = _COMPARISONS | {ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT, ProgramOp.ISFINITE}
+_EXTREMA = frozenset({ProgramOp.MINIMUM, ProgramOp.MAXIMUM})
+_EXTREMA_TERMS = _COMPARISONS | {
+  ProgramOp.ABS,
+  ProgramOp.ADD,
+  ProgramOp.AND,
+  ProgramOp.CAST,
+  ProgramOp.ISFINITE,
+  ProgramOp.MUL,
+  ProgramOp.NEG,
+  ProgramOp.NOT,
+  ProgramOp.OR,
+  ProgramOp.SELECT,
+  ProgramOp.SUB,
+  RangeOp.CONST,
+  RangeOp.INDEX,
+  RangeOp.RANGE,
+}
 type _StorageSpan = tuple[str, int, int]
 
 
@@ -497,11 +518,21 @@ class _Bufferize:
     self.scan_consumers: dict[str, list[_ScanConsumer]] = {}
     self.consumed_in_scan: set[RangeNode] = set()
     self.scan_producers: dict[str, list[_ScanProducer]] = {}
+    self.vector_extrema = _vector_extrema_enabled()
+    self.compared_extrema: set[RangeNode] = set()
+    self.quiet_values: set[ProgramNode] = set()
 
   def run(self, sharing: _Sharing, *, hoist: bool = False, fold_reorders: Callable[[str], bool] | None = None) -> list[ProgramNode]:
     self.sharing = sharing
     self.views = sharing.call_views(self.buffers, fold_reorders)
     statements = [node for node in (sharing.hoisted if hoist else sharing.body) if node.op in _STATEMENTS and node not in sharing.regions]
+    if self.vector_extrema:
+      compared: set[RangeNode] = set()
+      escaping: set[RangeNode] = set()
+      for node in toposort((*sharing.hoisted, *sharing.body)):
+        uses = compared if node.op in _COMPARISONS else escaping
+        uses.update(a for a in node.args if a.op == RangeOp.REDUCE)
+      self.compared_extrema = compared - escaping
 
     def axes(node: RangeNode) -> tuple[RangeNode, ...]:
       if (
@@ -922,8 +953,11 @@ class _Bufferize:
       scope = _Scope(frozenset({row, lane}), body, ChainMap({row: step, lane: p.const_int(j), piece.read: p.var(name, piece.read.dtype)}))
       total = piece.dual.args[2].args[0]
       sum_name = self.names.allocate("sum")
-      body.append(p.assign(sum_name, self.lower(total, [scope]), declare=True))
+      summed = self.lower(total, [scope])
+      body.append(p.assign(sum_name, summed, declare=True))
       scope.lowered[total] = p.var(sum_name, total.dtype)
+      if self.vector_extrema and _quiet_float(summed, self.quiet_values):
+        self.quiet_values.add(scope.lowered[total])
       clipped = piece.clip.args[2]
       clip_name = self.names.allocate("clipped_value")
       body.append(p.assign(clip_name, self.lower(clipped, [scope]), declare=True))
@@ -1496,10 +1530,15 @@ class _Bufferize:
       else:
         scalar = ProgramNode(ProgramOp(n.op), tuple(lowered[a] for a in n.args), dtype=n.dtype)
         lowered[n] = fold_program(scalar, strict=True) if scalar.dtype.is_floating else scalar
+        if self.vector_extrema and _ieee_clamp(lowered[n], self.quiet_values):
+          lowered[n] = ProgramNode(scalar.op, scalar.args, {"ieee_extrema": True}, dtype=scalar.dtype)
       if depth < len(scopes) - 1 and n.op not in (RangeOp.RANGE, RangeOp.CONST, RangeOp.REDUCE):
         name = self.names.allocate("v")
-        scopes[depth].statements.append(p.assign(name, lowered[n], n.dtype, declare=True))
+        value = lowered[n]
+        scopes[depth].statements.append(p.assign(name, value, n.dtype, declare=True))
         lowered[n] = p.var(name, n.dtype)
+        if self.vector_extrema and _quiet_float(value, self.quiet_values):
+          self.quiet_values.add(lowered[n])
     return scopes[-1].lowered[node]
 
   def staged_read(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
@@ -2074,6 +2113,8 @@ class _Bufferize:
 
   def reduce(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
     start, body, *loops = node.args
+    if self.vector_extrema and self.active is None and not self.lane_mode and (kind := _vector_extremum(node)) is not None:
+      return self.vector_extremum(node, scopes, kind)
     if any(r.attrs["axis_type"] == AxisType.VECTOR for r in loops):
       return self.partial_reduce(node, scopes)
     kind = node.attrs["kind"]
@@ -2092,6 +2133,105 @@ class _Bufferize:
 
     self.nest(loops, scopes, update)
     return acc
+
+  def vector_extremum(self, node: RangeNode, scopes: list[_Scope], kind: str) -> ProgramNode:
+    start, body, *axes = node.args
+    boolean = kind != "abs_max"
+    term = body.args[0] if boolean else body
+    name = self.names.allocate("acc")
+    dtype = dtypes.bool_ if boolean else node.dtype
+    acc = p.var(name, dtype)
+    scope = scopes[-1]
+    seed = constant(int(kind == "bool_min"), dtype) if boolean else self.lower(start, scopes)
+    scope.statements.append(p.assign(name, seed, declare=True))
+    term_scopes, loops = list(scopes), []
+    for axis in axes:
+      loop_name = self.names.allocate("r")
+      count = length(domain_of(axis))
+      assert count is not None
+      outer = term_scopes[-1]
+      term_scopes.append(_Scope(outer.bound | {axis}, [], outer.lowered.new_child({axis: p.var(loop_name)})))
+      loops.append(p.range_(loop_name, 0, count, kind=RangeKind.REDUCE))
+    term_value = self.lower(term, term_scopes)
+    declarations, (value, _) = schedule_values([term_value, term_value], self.scalars, lanes=False)
+    term_scopes[-1].statements.extend(declarations)
+    if boolean:
+      op = ProgramOp.AND if kind == "bool_min" else ProgramOp.OR
+      fast = ProgramNode(op, (acc, value), {"bitwise": True}, dtype=dtype)
+    else:
+      fast = ProgramNode(ProgramOp.MAXIMUM, (acc, value), {"ieee_extrema": True}, dtype=dtype)
+    hints = {"extrema_no_unroll": True} if _extrema_no_unroll_enabled() else {}
+
+    def loop(update: ProgramNode, *, vectorize: bool) -> ProgramNode:
+      assignment = p.assign(name, update)
+      self.scheduled.add(assignment)
+      body = (assignment,)
+      for rng, inner in reversed(tuple(zip(loops, term_scopes[len(scopes) :], strict=True))):
+        body = (*inner.statements, *body)
+        self.scheduled.update(inner.statements)
+        attrs = {"body_len": len(body), **hints, **({"extrema_vector": True} if vectorize else {})}
+        body = (ProgramNode(ProgramOp.FOR, (rng, *body), attrs, dtype=dtypes.float64),)
+        vectorize = False
+      return body[0]
+
+    scope.statements.append(loop(fast, vectorize=True))
+    if boolean:
+      return ProgramNode(ProgramOp.CAST, (acc,), dtype=node.dtype)
+    if node not in self.compared_extrema:
+      replay = p.if_(
+        ProgramNode(ProgramOp.NE, (acc, acc), dtype=dtypes.bool_), [p.assign(name, seed), loop(combine_reduction(acc, value, "max"), vectorize=False)]
+      )
+      scope.statements.append(ProgramNode(replay.op, replay.args, {"unlikely": True}, dtype=replay.dtype))
+    return acc
+
+
+def _vector_extremum(node: RangeNode) -> str | None:
+  start, body, *axes = node.args
+  kind = node.attrs["kind"]
+  if kind not in ("min", "max") or not node.dtype.is_floating or not axes or not is_const(start):
+    return None
+  if any(axis.args or not isinstance(domain := domain_of(axis), Dense) or domain.length < 1 for axis in axes):
+    return None
+  if start.attrs["value"] != (math.inf if kind == "min" else -math.inf):
+    return None
+  if kind == "max" and body.op == ProgramOp.ABS:
+    result = "abs_max"
+  elif body.op == ProgramOp.CAST and body.args[0].op in _PREDICATES:
+    result = "bool_" + kind
+  else:
+    return None
+  for term in toposort((body,), scalar_args):
+    if term.op not in _EXTREMA_TERMS or term.op == RangeOp.INDEX and "stage_read" in term.attrs:
+      return None
+    # Vectorization must not introduce a multiply-add that the ordered loop did not contract.
+    if term.dtype.is_floating and term.op in (ProgramOp.ADD, ProgramOp.SUB) and any(a.op == ProgramOp.MUL for a in term.args):
+      return None
+  return result
+
+
+def _quiet_float(value: ProgramNode, quiet: set[ProgramNode]) -> bool:
+  if value in quiet or value.op == ProgramOp.CONST_FLOAT:
+    return True
+  if not value.dtype.is_floating:
+    return False
+  if value.op in _EXTREMA:
+    return all(_quiet_float(arg, quiet) for arg in value.args)
+  if value.op not in (ProgramOp.ADD, ProgramOp.SUB, ProgramOp.MUL, ProgramOp.DIV, ProgramOp.SQRT):
+    return False
+  # A compiler can erase an arithmetic identity, exposing an unquieted operand.
+  neutral = 0.0 if value.op in (ProgramOp.ADD, ProgramOp.SUB) else 1.0
+  return not any(arg.op == ProgramOp.CONST_FLOAT and abs(arg.attrs["value"]) == neutral for arg in value.args)
+
+
+def _ieee_clamp(node: ProgramNode, quiet: set[ProgramNode]) -> bool:
+  return (
+    node.op in _EXTREMA
+    and node.dtype.is_floating
+    and any(
+      bound.op == ProgramOp.CONST_FLOAT and math.isfinite(bound.attrs["value"]) and bound.attrs["value"] != 0.0 and _quiet_float(value, quiet)
+      for bound, value in (node.args, node.args[::-1])
+    )
+  )
 
 
 def _has_lanes(graph: RangeGraph) -> bool:

@@ -78,7 +78,7 @@ def _expected(variant, M, dx, dy, x, y, res):
 
 
 def _guards(program: ProgramNode) -> list[ProgramNode]:
-  return [n for n in walk_program(program) if n.op == ProgramOp.IF]
+  return [n for n in walk_program(program) if n.op == ProgramOp.IF and not n.attrs.get("unlikely")]
 
 
 def _check(variant: str, fun: sc.Function) -> None:

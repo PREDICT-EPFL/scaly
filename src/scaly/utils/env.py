@@ -72,6 +72,14 @@ def _fuse_into_scans_enabled() -> bool:
   return env_bool("SCALY_EXP_FUSE_INTO_SCANS")
 
 
+def _vector_extrema_enabled() -> bool:
+  return env_bool("SCALY_EXP_VECTOR_EXTREMA")
+
+
+def _extrema_no_unroll_enabled() -> bool:
+  return _vector_extrema_enabled() and env_bool("SCALY_EXP_EXTREMA_NO_UNROLL")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"
