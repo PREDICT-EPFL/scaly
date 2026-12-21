@@ -337,5 +337,26 @@ def test_update_follows_piqp(name):
   assert_same_result(ours.result, ref, rtol=1e-6)
 
 
+@pytest.mark.solver("piqp")
+def test_closed_loop_solves_at_each_new_state():
+  """Each step's forces are PIQP's at the state the step starts from, and the plant moves with them inside the model's bounds."""
+  closed_loop = importlib.import_module("piqp_scaly.closed_loop")
+  states, controls, statuses = closed_loop.run_episode(8)
+  qp = oscillating_masses(closed_loop.HORIZON, closed_loop.MASSES)
+  Ad, Bd = closed_loop.plant(qp)
+  nx, nu = Bd.shape
+  assert statuses == [Status.SOLVED] * 8
+  np.testing.assert_array_equal(states[0], qp.b[:nx])
+  for k, u in enumerate(controls):
+    ref = reference.solve(
+      **(qp._asdict() | {"b": np.concatenate([states[k], qp.b[nx:]])}), settings=Settings(), kkt_solver=reference.SPARSE_MULTISTAGE
+    )
+    assert ref.status == Status.SOLVED, f"step {k}"
+    u_ref = ref.variables["x"][nx : nx + nu]
+    np.testing.assert_allclose(u, u_ref, rtol=0.0, atol=1e-6, err_msg=f"step {k}")
+    np.testing.assert_allclose(states[k + 1], Ad @ states[k] + Bd @ u_ref, rtol=0.0, atol=1e-6, err_msg=f"step {k}")
+  assert np.abs(states).max() <= 2.0 + 1e-6 and np.abs(controls).max() <= 5.0 + 1e-6
+
+
 def test_functions_return_int32_scaly_status():
   check_functions(PROBLEMS["mpc_arrow"](), "OK", SPARSE_MULTISTAGE, "piqp_sparse_multistage")
