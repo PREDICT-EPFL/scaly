@@ -6,10 +6,17 @@ import io
 import json
 import os
 import subprocess
+import tomllib
 import urllib.request
 import zipfile
 from pathlib import Path
 
+SOURCES = {
+  "scaly": ["pyproject.toml", "README.md", "src"],
+  "scaly-sqp": ["plugins/scaly-sqp"],
+  "scaly-piqp": ["plugins/scaly-piqp"],
+  "scaly-ipopt": ["plugins/scaly-ipopt"],
+}
 DIST_NAMES = {"dist-pure", "dist-linux-x86_64", "dist-linux-arm64", "dist-macos-arm64", "dist-windows-x86_64"}
 
 
@@ -24,6 +31,28 @@ def listing(path, key):
 
 def artifacts_for(repo, run_id):
   return {a["id"]: a for a in listing(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100", "artifacts")}
+
+
+def plan_release():
+  packages = []
+  for name, paths in SOURCES.items():
+    with open(Path(paths[0] if name != "scaly" else ".") / "pyproject.toml", "rb") as f:
+      version = tomllib.load(f)["project"]["version"]
+    tag = f"{name}-v{version}"
+    if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"], capture_output=True).returncode == 0:
+      if subprocess.run(["git", "diff", "--quiet", tag, "HEAD", "--", *paths]).returncode != 0:
+        print(f"::warning::{name} changed since {tag} but its version was not bumped, so it is not released")
+      continue
+    flags = [] if name == "scaly" else ["--latest=false"]
+    packages.append({"name": name, "version": version, "tag": tag, "prefix": f"{name.replace('-', '_')}-{version}", "flags": flags})
+  if not packages:
+    raise SystemExit("::error::every package version already has its tag; bump a version to release it")
+  print("Releasing:", ", ".join(p["tag"] for p in packages))
+  return {
+    "packages": json.dumps(packages),
+    "pins": " ".join(f"{p['name']}=={p['version']}" for p in packages),
+    "pages": str(any(p["name"] == "scaly" for p in packages)).lower(),
+  }
 
 
 def check_testpypi(packages, directory):
@@ -100,6 +129,7 @@ def select_source(repo, sha, current_run, packages):
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   sub = parser.add_subparsers(dest="command", required=True)
+  sub.add_parser("plan")
   sub.add_parser("select")
   sub.add_parser("check-testpypi")
   sub.add_parser("record").add_argument("kind", choices=("nightly", "testpypi"))
@@ -107,6 +137,10 @@ def main():
   packages = {p["name"]: p["version"] for p in json.loads(os.environ.get("PACKAGES", "[]"))}
   if args.command == "check-testpypi":
     check_testpypi(packages, Path("release"))
+    return
+  if args.command == "plan":
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+      output.writelines(f"{name}={value}\n" for name, value in plan_release().items())
     return
   repo, sha, run_id = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"], int(os.environ["GITHUB_RUN_ID"])
   if args.command == "record":

@@ -29,6 +29,7 @@ jobs:
     outputs:
       packages: ${{ steps.packages.outputs.packages }}
       pins: ${{ steps.packages.outputs.pins }}
+      pages: ${{ steps.packages.outputs.pages }}
       artifact-run: ${{ steps.source.outputs.artifact-run }}
       artifact-ids: ${{ steps.source.outputs.artifact-ids }}
       reused: ${{ steps.source.outputs.reused }}
@@ -41,33 +42,7 @@ jobs:
 
       - name: Choose the packages to release
         id: packages
-        run: |
-          python3 - <<'EOF'
-          import json, os, subprocess, tomllib
-
-          SOURCES = {
-            "scaly": ["pyproject.toml", "README.md", "src"],
-            "scaly-sqp": ["plugins/scaly-sqp"],
-            "scaly-piqp": ["plugins/scaly-piqp"],
-            "scaly-ipopt": ["plugins/scaly-ipopt"],
-          }
-          packages = []
-          for name, paths in SOURCES.items():
-            with open(os.path.join(paths[0] if name != "scaly" else ".", "pyproject.toml"), "rb") as f:
-              version = tomllib.load(f)["project"]["version"]
-            tag = f"{name}-v{version}"
-            if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"], capture_output=True).returncode == 0:
-              if subprocess.run(["git", "diff", "--quiet", tag, "HEAD", "--", *paths]).returncode != 0:
-                print(f"::warning::{name} changed since {tag} but its version was not bumped, so it is not released")
-              continue
-            packages.append({"name": name, "version": version, "tag": tag, "prefix": f"{name.replace('-', '_')}-{version}"})
-          if not packages:
-            raise SystemExit("::error::every package version already has its tag; bump a version to release it")
-          print("Releasing:", ", ".join(p["tag"] for p in packages))
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-            out.write(f"packages={json.dumps(packages)}\n")
-            out.write(f"pins={' '.join(p['name'] + '==' + p['version'] for p in packages)}\n")
-          EOF
+        run: python3 .github/scripts/release.py plan
 
       - name: Find completed validation for this commit
         id: source
@@ -314,13 +289,13 @@ jobs:
             previous=$(git -c versionsort.suffix=a -c versionsort.suffix=b -c versionsort.suffix=rc \
               tag --list "$name-v*" --sort=-v:refname | head -n 1)
             [ -n "$previous" ] && flags+=(--notes-start-tag "$previous")
-            [ "$name" != scaly ] && flags+=(--latest=false)
+            flags+=($(jq -r '.flags[]' <<<"$package"))
             gh release create "$tag" "${flags[@]}" release/"$prefix".tar.gz release/"$prefix"-*.whl
           done
 
   pages:
     needs: [plan, github-release]
-    if: ${{ !cancelled() && needs.github-release.result == 'success' && contains(fromJSON(needs.plan.outputs.packages).*.name, 'scaly') }}
+    if: ${{ !cancelled() && needs.github-release.result == 'success' && needs.plan.outputs.pages == 'true' }}
     permissions:
       contents: read
       pages: write
