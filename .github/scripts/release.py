@@ -51,7 +51,7 @@ def plan_release():
     packages.append({"name": name, "version": version, "tag": tag, "prefix": f"{name.replace('-', '_')}-{version}", "flags": flags})
   if not packages:
     raise SystemExit("::error::every package version already has its tag; bump a version to release it")
-  print("Releasing:", ", ".join(p["tag"] for p in packages))
+  print("Releasing:", *(p["tag"] for p in packages))
   return {
     "packages": json.dumps(packages),
     "pins": " ".join(f"{p['name']}=={p['version']}" for p in packages),
