@@ -28,7 +28,7 @@ from ..passes.arith import SIGNED_WRAP_OPS
 from ..ir import program as p
 from ..ir.expr import OP_INFO
 from ..ir.match import Pattern, rewrite
-from ..ir.program import walk_program, ProgramNode, ProgramOp
+from ..ir.program import walk_program, ProgramNode, ProgramOp, vector_captures
 from ..ir.types import DType, dtypes
 from ..passes.program._common import name_scope, buffer_refs, rebuild_program, substitute_var
 from ..passes.program.pack_workspace import WORKSPACE_ALIGNMENT, extern_workspace
@@ -546,7 +546,7 @@ def _emit_statement(
     )
   elif stmt.op == ProgramOp.FOR and "vector_helper" in stmt.attrs:
     # A helper nested in another helper's scalar body was rewritten with that body, so it is read here.
-    _emit_vector_calls(stmt, captures.get(stmt) or _vector_captures(list(walk_program(stmt))), ptr_expr, lines, indent)
+    _emit_vector_calls(stmt, captures.get(stmt) or vector_captures(list(walk_program(stmt))), ptr_expr, lines, indent)
   elif stmt.op == ProgramOp.FOR:
     rng = stmt.args[0]
     if stmt.attrs.get("zero_fill"):
@@ -839,25 +839,6 @@ def _lane_defines(nodes: list[ProgramNode], *, dialect: CDialect, vector_libm: V
 _Captures = tuple[list[ProgramNode], list[ProgramNode], dict[str, ProgramNode]]
 
 
-def _vector_captures(nodes: list[ProgramNode]) -> _Captures:
-  """Read a lane helper statement's captures from its nodes."""
-  declared = {n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER}
-  buffers = {n.attrs["buffer"]: n for n in nodes if n.op == ProgramOp.VIEW and n.attrs["buffer"] not in declared}
-  assigned = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN and n.attrs.get("declare")}
-  accumulators = {
-    n.attrs["target"]: p.view(p.buffer(n.attrs["target"], n.dtype, (1,)), [p.const_int(0)])
-    for n in nodes
-    if n.op == ProgramOp.ASSIGN and n.attrs.get("ordered_reduction") and n.attrs["target"] not in assigned
-  }
-  buffers.update(accumulators)
-  local = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN}
-  local.update(n.attrs["name"] for n in nodes if n.op == ProgramOp.RANGE)
-  local.add("SCALY_VECTOR_WIDTH")
-  local.update(n.attrs["lane_width"] for n in nodes if n.op == ProgramOp.RANGE and "lane_width" in n.attrs)
-  variables = {n.attrs["name"]: n for n in nodes if n.op == ProgramOp.VAR and n.attrs["name"] not in local}
-  return [buffers[name] for name in sorted(buffers)], [variables[name] for name in sorted(variables)], accumulators
-
-
 def _vector_width(stmt: ProgramNode) -> str:
   return stmt.args[1].args[0].attrs["lane_width"]
 
@@ -907,7 +888,7 @@ def _render_vector_helpers(
     for name, short in ((stmt.args[0].attrs["name"], start), (vector.args[0].attrs["name"], lane)):
       body = [substitute_var(n, name, p.var(short)) for n in body]
     width, vec = _vector_width(stmt), vector.args[0].attrs["lane_vector"]
-    captures[stmt] = buffers, variables, accumulators = _vector_captures(nodes)
+    captures[stmt] = buffers, variables, accumulators = vector_captures(nodes)
     writes = buffer_refs(stmt).writes | accumulators.keys()
     if accumulators:
       patterns = [

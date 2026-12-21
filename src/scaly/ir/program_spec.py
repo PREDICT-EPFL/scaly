@@ -5,10 +5,14 @@
 
 from __future__ import annotations
 
-from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind, walk_program
+from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind, vector_captures, walk_program
 from .spec import Rule, Spec, VerifyError
 from .types import DType, DeviceSpec
 from ..utils.names import c_ident
+
+# The CasADi entry's parameters, with the solver options it takes when the program calls a solver: see
+# ``pointer_signature`` in codegen/abi.py.
+_ENTRY_PARAMETERS = ("arg", "res", "iw", "w", "mem", "solver_options")
 
 
 def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
@@ -36,6 +40,7 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
     buffers: dict[str, ProgramNode] = {}
     views: list[ProgramNode] = []
     seen: set[ProgramNode] = set()
+    lanes: set[ProgramNode] = set()
     pending: list[tuple[ProgramNode, bool, set[str] | None]] = [(proc, False, set())]
     while pending:
       node, can_break, declared = pending.pop()
@@ -45,17 +50,35 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
           raise VerifyError("verify_program: BREAK_IF requires the nearest loop to be carried with exit_var")
         if op == ProgramOp.PROC:
           can_break = False
-          declared = {"w"}  # raw procedures also take a workspace pointer
+          declared = set()
           pc = node.attrs["param_count"]
           for param in node.args[:pc]:
             _declare_name(param.attrs["name"], declared)
+          if root.op == ProgramOp.PROGRAM and node is root.args[-1]:
+            # The native entry calls the main procedure as a kernel that declares its parameters, but
+            # the CasADi entry inlines its body under the entry's own parameters.
+            declared.update(_ENTRY_PARAMETERS)
           for name in dict.fromkeys(arg.attrs["name"] for arg in node.args[pc:] if arg.op == ProgramOp.BUFFER):
             _declare_name(name, declared)
         elif op == ProgramOp.FOR:
           can_break = bool(node.attrs.get("exit_var"))
           if can_break:
             _declare_name(node.args[0].attrs["name"], declared)
-          declared = set()
+          if "vector_helper" in node.attrs:
+            # A lane helper is its own C function. Its parameters and every local buffer of its body
+            # share its outermost scope, and the GNU rendering declares the lane body's scalars there too.
+            lanes.add(node.args[1])
+            nodes = list(walk_program(node))
+            captured, variables, _ = vector_captures(nodes)
+            declared = set()
+            for name in (
+              *(n.attrs["buffer"] for n in captured),
+              *(n.attrs["name"] for n in variables),
+              *dict.fromkeys(n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER),
+            ):
+              _declare_name(name, declared)
+          elif node not in lanes:
+            declared = set()
         elif op == ProgramOp.ASSIGN and node.attrs.get("declare"):
           _declare_name(node.attrs["target"], declared)
 
