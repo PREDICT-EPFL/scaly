@@ -278,6 +278,9 @@ class CanonicalPattern:
       _PATTERN_CACHE[key] = instance
       return instance
 
+  def __reduce__(self) -> tuple[type[CanonicalPattern], tuple[tuple[int, int], tuple[int, ...], tuple[int, ...]]]:
+    return CanonicalPattern, (self.shape, self.rows, self.cols)
+
   @property
   def nnz(self) -> int:
     return len(self.rows)
