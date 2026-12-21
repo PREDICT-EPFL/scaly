@@ -20,7 +20,8 @@ _I64 = sc.dtypes.int64
 
 
 def _program(case, length, reverse):
-  rows = length - 1 if case == "future" else length
+  shifted = case.startswith("shift")
+  rows = length + 1 if shifted else length - 1 if case == "future" else length
   prepared = case in ("reverse_producer", "shared_producer", "overwritten_input")
   initial = r.param("initial", 2, _F64, "input")
   stages = r.param("stages", 2 * (length + prepared), _F64, "input")
@@ -37,7 +38,7 @@ def _program(case, length, reverse):
   a = r.index(prior, 1) + r.index(stage, 0)
   b = r.index(prior, 0) - r.index(stage, 1)
   carry = r.store(r.store(after, r.const(0), a, ()), r.const(1), b, ())
-  emitted = r.store(r.store(emit, r.const(0), a, ()), r.const(1), b, ())
+  emitted = r.store(r.store(emit, r.const(0), a + r.const(1, _F64) if case == "shift_different_successor" else a, ()), r.const(1), b, ())
   body = r.RangeGraph((prior, stage), (after, emit), (carry, emitted))
 
   seed, stage_data = initial, stages
@@ -93,15 +94,20 @@ def _program(case, length, reverse):
     lane = r.RangeNode(lane.op, lane.args, {**lane.attrs, "vector_width": 2}, dtype=lane.dtype)
     return row, lane
 
-  def total(at):
-    return r.index(source, at + 2 if case == "future" else at) + r.index(old_dual, at)
+  def total(row, lane, at):
+    value = r.index(source, at + 2 if case == "future" else at)
+    if shifted:
+      successor = r.index(source, r.alu(ProgramOp.MAXIMUM, row - 1, r.const(0)) * 2 + lane)
+      seed = r.index(source if case == "shift_reads_successor" else initial, lane)
+      value = r.alu(ProgramOp.SELECT, row < r.const(1), seed, successor)
+    return value + r.index(old_dual, at)
 
   cr, cc = axes(2)
   ur, uc = axes(4)
   ca, ua = 2 * cr + cc, 2 * ur + uc
-  clip = r.alu(ProgramOp.MINIMUM, r.const(1.0, _F64), r.alu(ProgramOp.MAXIMUM, r.const(-0.0, _F64), total(ca)))
+  clip = r.alu(ProgramOp.MINIMUM, r.const(1.0, _F64), r.alu(ProgramOp.MAXIMUM, r.const(-0.0, _F64), total(cr, cc, ca)))
   c = r.store(clipped, ca, clip, (cr, cc))
-  u = r.store(dual, ua, total(ua) - r.index(c, ua), (ur, uc))
+  u = r.store(dual, ua, total(ur, uc, ua) - r.index(c, ua), (ur, uc))
   params = [
     p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"] + extra_cells,))
     for n, extra_cells in (
@@ -192,3 +198,33 @@ def test_reverse_scan_producer(monkeypatch, tmp_path, case, length):
       np.testing.assert_array_equal(trajectory.view(np.uint64), expected.ravel().view(np.uint64))
     outputs.append(tuple(x.tobytes() for x in (trajectory, clipped, dual, extra)))
   assert outputs[0] == outputs[1]
+
+
+@needs_cc
+@pytest.mark.parametrize("case,length", [("shift", 1), ("shift", 3), ("shift_different_successor", 3), ("shift_reads_successor", 3)])
+def test_shift_scan_consumer(monkeypatch, tmp_path, case, length):
+  for flag in (_SWITCH, "SCALY_EXP_FUSE_CLIP_DUAL", "SCALY_EXP_LOCAL_CARRIES"):
+    monkeypatch.setenv(flag, "1")
+  initial = np.array([3.0, -0.75])
+  stages = np.array([0.25, 2.0, 4.0, -0.5, 0.125, 1.0])[: 2 * length]
+  old_dual = np.arange(2 * (length + 1), dtype=np.float64) / 8 - 0.5
+  carry = initial
+  successors = []
+  for a, b in stages.reshape(-1, 2):
+    carry = np.array([carry[1] + a, carry[0] - b])
+    successors.append(carry + [1, 0] if case == "shift_different_successor" else carry)
+  expected = np.asarray(successors).ravel()
+  first = expected[:2] if case == "shift_reads_successor" else initial
+  summed = np.r_[first, expected] + old_dual
+  clipped_expected = np.clip(summed, -0.0, 1.0)
+  for enabled in (False, True):
+    monkeypatch.setenv("SCALY_EXP_SHIFT_SCAN_CONSUMERS", str(int(enabled)))
+    program, rows = _program(case, length, False)
+    folder = tmp_path / str(enabled)
+    folder.mkdir()
+    trajectory, clipped, dual, extra = np.empty(2 * length), np.empty(2 * rows), old_dual.copy(), np.zeros(2 * length)
+    _run_raw(program, folder, (initial, stages, np.array([length], dtype=np.int64)), (trajectory, clipped, dual, extra))
+    assert trajectory.tobytes() == expected.tobytes()
+    assert clipped.tobytes() == clipped_expected.tobytes()
+    assert dual.tobytes() == (summed - clipped_expected).tobytes()
+    assert any(n.attrs.get("shifted_consumer") for n in walk_program(program)) == (enabled and case == "shift")

@@ -5374,6 +5374,10 @@ tests/passes/range/test_scan_fusion.py::test_scan_consumer[match-1-True]
 tests/passes/range/test_scan_fusion.py::test_scan_consumer[match-3-True]
 tests/passes/range/test_scan_fusion.py::test_scan_consumer[reads_dual-3-False]
 tests/passes/range/test_scan_fusion.py::test_scan_consumer[runtime-3-False]
+tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift-1]
+tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift-3]
+tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift_different_successor-3]
+tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift_reads_successor-3]
 tests/passes/range/test_schedule.py::test_a_dot_inside_a_reduction_runs_once_per_point
 tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-1]
 tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-4]
@@ -5638,6 +5642,9 @@ tests/passes/range/test_vector_extrema.py::test_nested_replay
 tests/passes/range/test_vector_extrema.py::test_only_compared
 tests/passes/range/test_vector_extrema.py::test_ordered_raw_minimum[False]
 tests/passes/range/test_vector_extrema.py::test_ordered_raw_minimum[True]
+tests/passes/range/test_vector_extrema.py::test_short_inner_extrema_unroll[2]
+tests/passes/range/test_vector_extrema.py::test_short_inner_extrema_unroll[4]
+tests/passes/range/test_vector_extrema.py::test_short_inner_extrema_unroll[5]
 tests/passes/range/test_vector_extrema.py::test_switches_select_distinct_jit_artifacts
 tests/passes/range/test_vector_extrema.py::test_unknown_boolean_representation
 tests/passes/range/test_vector_extrema.py::test_unroll_cap

@@ -16,7 +16,8 @@ from ..ir.types import DeviceSpec, Lowering, SparsityPattern, TensorType, dtypes
 from ..utils.env import (
   _fuse_clip_dual_enabled,
   _fuse_into_scans_enabled,
-  _extrema_no_unroll_enabled,
+  _shift_scan_consumers_mode,
+  _extrema_no_unroll_mode,
   _vector_extrema_enabled,
   _guard_identity_copies_enabled,
   _guard_producers_enabled,
@@ -390,12 +391,13 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       or self._memo.compiled._share_across_fills != _share_across_fills_enabled()
       or self._memo.compiled._guard_producers != _guard_producers_enabled()
       or self._memo.compiled._fuse_into_scans != _fuse_into_scans_enabled()
+      or self._memo.compiled._shift_scan_consumers != _shift_scan_consumers_mode()
       or (
         (self._memo.compiled._local_carries or self._memo.compiled._fuse_into_scans)
         and self._memo.compiled._local_carry_lanes != _local_carry_lanes()
       )
       or self._memo.compiled._vector_extrema != _vector_extrema_enabled()
-      or self._memo.compiled._extrema_no_unroll != _extrema_no_unroll_enabled()
+      or self._memo.compiled._extrema_no_unroll != _extrema_no_unroll_mode()
       or self._memo.compiled._guard_ratio_min != _guard_ratio_min_enabled()
       or self._memo.compiled._demanded_coords != _demanded_coords_enabled()
       or self._memo.compiled._split_static_pieces != _split_static_pieces_enabled()

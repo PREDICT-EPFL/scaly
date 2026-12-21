@@ -42,9 +42,10 @@ from ...ir.range import (
 )
 from ...ir.types import dtypes
 from ...utils.env import (
-  _extrema_no_unroll_enabled,
+  _extrema_no_unroll_mode,
   _fuse_clip_dual_enabled,
   _fuse_into_scans_enabled,
+  _shift_scan_consumers_mode,
   _guard_identity_copies_enabled,
   _unswitch_selects_enabled,
   _guard_producers_enabled,
@@ -336,6 +337,7 @@ class _ScanConsumer:
   read: RangeNode
   slot: int
   lanes: int
+  initial: tuple[RangeNode, RangeNode, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -536,6 +538,7 @@ class _Bufferize:
     self.unswitch_private: set[str] = set()
     self.unswitch_aliases: dict[str, str] = {}
     self.guard_ratio_min = _guard_ratio_min_enabled()
+    self.shift_scan = _shift_scan_consumers_mode()
     self.compared_extrema: set[RangeNode] = set()
     self.quiet_values: set[ProgramNode] = set()
 
@@ -923,6 +926,7 @@ class _Bufferize:
         other_reads = [span for load, span in zip(loads, reads, strict=True) if load is not read]
         if _span_conflict(writes, [*inputs, *outputs]) or _span_conflict(other_reads, outputs) or any(span is None for span in reads):
           continue
+        windows = []
         for crossed in statements[start + 1 : i]:
           if crossed in absorbed or crossed.op == RangeOp.CARRIED_LOOP and crossed.attrs["invocation"] == invocation:
             continue
@@ -933,15 +937,44 @@ class _Bufferize:
           crossed_writes = [self.storage_span(*s.args[:2]) for s in stores]
           if _span_conflict(writes, crossed_reads) or _span_conflict([*reads, *writes], crossed_writes):
             break
+          windows.append((crossed_reads, crossed_writes))
         else:
-          plans[invocation].append(_ScanConsumer(clip, dual, read, slot, lanes))
+          initial = None
+          group = paired[stmt]
+          if self.shift_scan and not attrs["reverse"] and len(group) == 2 and group[1] == (clip, dual):
+            seed_clip, seed_dual = group[0]
+            carry = _incoming_consumer(clip, dual, read, seed_clip, seed_dual, lanes)
+            if carry is not None:
+              seed_writes = [self.storage_span(*n.args[:2]) for n in (seed_clip, seed_dual)]
+              seed_reads = [self.storage_span(*n.args) for n in _tree(seed_clip) if n.op == RangeOp.INDEX]
+              if (
+                not _span_conflict(seed_writes, [*inputs, *outputs, *reads, *writes])
+                and not _span_conflict(seed_reads, [*outputs, *writes])
+                and all(
+                  not _span_conflict(seed_writes, crossed_reads) and not _span_conflict([*seed_reads, *seed_writes], crossed_writes)
+                  for crossed_reads, crossed_writes in windows
+                )
+              ):
+                initial = seed_clip, seed_dual, carry
+          plans[invocation].append(_ScanConsumer(clip, dual, read, slot, lanes, initial))
     return plans
 
-  def emit_scan_consumers(self, invocation: str, outs: list[ProgramNode], body: list[ProgramNode], step: ProgramNode) -> None:
+  def emit_scan_consumers(
+    self,
+    invocation: str,
+    outs: list[ProgramNode],
+    body: list[ProgramNode],
+    step: ProgramNode,
+    count: ProgramNode,
+    promoted: dict[tuple[int, int], ProgramNode],
+  ) -> list[ProgramNode]:
     """Forward each emitted store's value at its original statement, before the next carry is committed."""
     pieces = self.scan_consumers.get(invocation, ())
     if not pieces or any(s.op not in (ProgramOp.STORE, ProgramOp.ASSIGN) for s in body):
-      return
+      return []
+    prefix: list[ProgramNode] = []
+    suffix: list[ProgramNode] = []
+    drain: list[ProgramNode] = []
     expand = _scan_indices(body)
     for piece in pieces:
       out = outs[piece.slot]
@@ -956,7 +989,56 @@ class _Bufferize:
         writes[at] = i
       else:
         if len(writes) == len(offsets):
-          self.emit_scan_consumer(piece, body, [writes[at] for at in offsets], step)
+          ordered = [writes[at] for at in offsets]
+          incoming = self.incoming_consumer(piece, pieces, body, ordered, promoted) if piece.initial is not None else None
+          if incoming is not None:
+            assert piece.initial is not None
+            self.scan_consumer_statements(piece, incoming, step, suffix, early=prefix, absolute=True)
+            self.scan_consumer_statements(piece, incoming, count, drain, absolute=True)
+            self.consumed_in_scan.update((piece.clip, piece.initial[0]))
+          else:
+            self.emit_scan_consumer(piece, body, ordered, step)
+    if drain:
+      body[:] = [*prefix, *body, *suffix]
+    return drain
+
+  def incoming_consumer(
+    self,
+    piece: _ScanConsumer,
+    pieces: Sequence[_ScanConsumer],
+    body: list[ProgramNode],
+    writes: list[int],
+    promoted: dict[tuple[int, int], ProgramNode],
+  ) -> list[ProgramNode] | None:
+    assert piece.initial is not None
+    seed_clip, seed_dual, carry = piece.initial
+    if any((carry, lane) not in promoted for lane in range(piece.lanes)):
+      return None
+    incoming = [promoted[carry, lane] for lane in range(piece.lanes)]
+    declared = {s.attrs["target"]: s.args[0] for s in body if s.op == ProgramOp.ASSIGN and s.attrs.get("declare")}
+    commits = {s.attrs["target"]: s.args[0] for s in body if s.op == ProgramOp.ASSIGN and not s.attrs.get("declare")}
+
+    def value(node: ProgramNode) -> ProgramNode:
+      while node.op == ProgramOp.VAR and node.attrs["name"] in declared:
+        node = declared[node.attrs["name"]]
+      return node
+
+    if any(
+      var.attrs["name"] not in commits or value(commits[var.attrs["name"]]) is not value(body[i].args[1])
+      for var, i in zip(incoming, writes, strict=True)
+    ):
+      return None
+    reads = [self.storage_span(*n.args) for stmt in (seed_clip, piece.clip) for n in _tree(stmt) if n.op == RangeOp.INDEX]
+    writes_ = [self.storage_span(*n.args[:2]) for n in (seed_clip, seed_dual, piece.clip, piece.dual)]
+    for other in pieces:
+      if other is piece:
+        continue
+      other_stores = (other.clip, other.dual, *(other.initial[:2] if other.initial else ()))
+      other_reads = [self.storage_span(*n.args) for stmt in other_stores for n in _tree(stmt) if n.op == RangeOp.INDEX]
+      other_writes = [self.storage_span(*n.args[:2]) for n in other_stores]
+      if _span_conflict(writes_, other_reads) or _span_conflict([*reads, *writes_], other_writes):
+        return None
+    return incoming
 
   def emit_scan_consumer(self, piece: _ScanConsumer, body: list[ProgramNode], writes: list[int], step: ProgramNode) -> None:
     names = [self.names.allocate("emitted") for _ in writes]
@@ -964,27 +1046,54 @@ class _Bufferize:
       view, value = body[i].args
       body[i : i + 1] = [p.assign(name, value, declare=True), p.store(view, p.var(name, view.dtype))]
 
+    self.scan_consumer_statements(piece, [p.var(name, piece.read.dtype) for name in names], step, body)
+    self.consumed_in_scan.add(piece.clip)
+
+  def scan_consumer_statements(
+    self,
+    piece: _ScanConsumer,
+    values: Sequence[ProgramNode],
+    step: ProgramNode,
+    body: list[ProgramNode],
+    *,
+    early: list[ProgramNode] | None = None,
+    absolute: bool = False,
+  ) -> None:
     row, lane = piece.clip.args[3:]
     stores: tuple[list[ProgramNode], list[ProgramNode]] = ([], [])
-    for j, name in enumerate(names):
-      scope = _Scope(frozenset({row, lane}), body, ChainMap({row: step, lane: p.const_int(j), piece.read: p.var(name, piece.read.dtype)}))
+    for j, value in enumerate(values):
+      first = body if early is None else early
+      scope = _Scope(frozenset({row, lane}), first, ChainMap({row: step, lane: p.const_int(j), piece.read: value}))
       total = piece.dual.args[2].args[0]
+      if absolute:
+        other = next(n for n in total.args if n is not piece.read)
+        position = _strided_index(step, j, piece.lanes)
+        scope.lowered[other] = p.load(self.view(self.buffer(other.args[0]), position, other.args[1]))
       sum_name = self.names.allocate("sum")
       summed = self.lower(total, [scope])
-      body.append(p.assign(sum_name, summed, declare=True))
+      first.append(p.assign(sum_name, summed, declare=True))
       scope.lowered[total] = p.var(sum_name, total.dtype)
       if self.vector_extrema and _quiet_float(summed, self.quiet_values):
         self.quiet_values.add(scope.lowered[total])
       clipped = piece.clip.args[2]
+      if early is not None:
+        lower = next(n for n in clipped.args if n.op == ProgramOp.MAXIMUM)
+        floor = self.lower(lower, [scope])
+        name = self.names.allocate("clip_floor")
+        early.append(p.assign(name, floor, declare=True))
+        scope.lowered[lower] = p.var(name, floor.dtype)
+        if self.vector_extrema and _quiet_float(floor, self.quiet_values):
+          self.quiet_values.add(scope.lowered[lower])
+        scope = _Scope(scope.bound, body, scope.lowered)
       clip_name = self.names.allocate("clipped_value")
       body.append(p.assign(clip_name, self.lower(clipped, [scope]), declare=True))
       scope.lowered[clipped] = p.var(clip_name, clipped.dtype)
       for stmt, group in zip((piece.clip, piece.dual), stores, strict=True):
         dest, at, value, *_ = stmt.args
-        group.append(p.store(self.view(self.buffer(dest), self.lower(at, [scope]), at), self.lower(value, [scope])))
+        address = position if absolute else self.lower(at, [scope])
+        group.append(p.store(self.view(self.buffer(dest), address, at), self.lower(value, [scope])))
     body.extend(stores[0])
     body.extend(stores[1])
-    self.consumed_in_scan.add(piece.clip)
 
   def plan_scan_producers(
     self, statements: list[RangeNode], paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]]
@@ -2051,15 +2160,23 @@ class _Bufferize:
       )
       memo: dict[ProgramNode, ProgramNode] = {}
       body = [rewrite(s, [real], rebuild=rebuild_program, fixpoint=False, memo=memo) for s in body]
+    reverse_fused = False
     if self.scan_producers:
+      previous = body
       body = self.emit_scan_producers(node, ins, body, k)
-    if self.scan_consumers:
-      self.emit_scan_consumers(attrs["invocation"], outs, body, k)
+      reverse_fused = body is not previous
+    drain = self.emit_scan_consumers(attrs["invocation"], outs, body, k, count, promoted) if self.scan_consumers else []
     rng = p.range_(name, 0, count, carried=isinstance(domain_of(attrs["range"]), Carried))
     if mapped:
       rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
     loop = p.for_(rng, body, exit_var=cond is not None)
+    if drain or self.shift_scan == "unroll2" and reverse_fused:
+      hints = {"unroll_count": 2} if self.shift_scan == "unroll2" else {}
+      if drain:
+        hints["shifted_consumer"] = True
+      loop = ProgramNode(loop.op, loop.args, {**loop.attrs, **hints}, dtype=loop.dtype)
     self.top.statements.append(loop)
+    self.top.statements.extend(drain)
     taken = it if cond is not None else count
     for j in range(nc):
       if j in outputs:
@@ -2316,7 +2433,7 @@ class _Bufferize:
       fast = ProgramNode(op, (acc, value), {"bitwise": True}, dtype=dtype)
     else:
       fast = ProgramNode(ProgramOp.MAXIMUM, (acc, value), {"ieee_extrema": True}, dtype=dtype)
-    hints = {"extrema_no_unroll": True} if _extrema_no_unroll_enabled() else {}
+    unroll = _extrema_no_unroll_mode()
 
     def loop(update: ProgramNode, *, vectorize: bool) -> ProgramNode:
       assignment = p.assign(name, update)
@@ -2325,6 +2442,8 @@ class _Bufferize:
       for rng, inner in reversed(tuple(zip(loops, term_scopes[len(scopes) :], strict=True))):
         body = (*inner.statements, *body)
         self.scheduled.update(inner.statements)
+        short_inner = unroll == "short-inner" and len(loops) > 1 and rng is loops[-1] and rng.args[1].attrs["value"] <= 4
+        hints = {"extrema_no_unroll": True} if unroll and not short_inner else {}
         attrs = {"body_len": len(body), **hints, **({"extrema_vector": True} if vectorize else {})}
         body = (ProgramNode(ProgramOp.FOR, (rng, *body), attrs, dtype=dtypes.float64),)
         vectorize = False
@@ -2917,6 +3036,43 @@ def _clip_dual_sum(total: RangeNode, axes: dict[RangeNode, RangeNode], *, prefix
       return None
     args.append(load)
   return alu(ProgramOp.ADD, *args)
+
+
+def _incoming_consumer(clip: RangeNode, dual: RangeNode, read: RangeNode, seed_clip: RangeNode, seed_dual: RangeNode, lanes: int) -> int | None:
+  """Prove that the two pieces are one pointwise consumer over seed and successors."""
+  scan = read.args[0]
+  row, lane = clip.args[3:]
+  seed_row, seed_lane = seed_clip.args[3:]
+  if length(domain_of(seed_row)) != 1 or length(domain_of(seed_lane)) != lanes:
+    return None
+
+  def contiguous(at: RangeNode, r: RangeNode, col: RangeNode, offset: int) -> bool:
+    terms, base = linear(at)
+    return base == offset and terms.get(col) == 1 and (terms.get(r) == lanes and len(terms) == 2 or length(domain_of(r)) == 1 and len(terms) == 1)
+
+  p0, p1 = seed_dual.args[2].args[0], dual.args[2].args[0]
+  for j, source in enumerate(scan.args[: scan.attrs["n_carry"]]):
+    initial = index(source, seed_lane)
+    if scan.attrs["carry_sizes"][j] != lanes or initial not in p0.args:
+      continue
+    other0 = next(n for n in p0.args if n is not initial)
+    other1 = next(n for n in p1.args if n is not read)
+    if (
+      other0.args[0] is not other1.args[0]
+      or not contiguous(other0.args[1], seed_row, seed_lane, 0)
+      or not contiguous(other1.args[1], row, lane, lanes)
+    ):
+      continue
+    replace = {read: initial, other1: other0}
+    if all(
+      first.args[0] is last.args[0]
+      and contiguous(first.args[1], seed_row, seed_lane, 0)
+      and contiguous(last.args[1], row, lane, lanes)
+      and first.args[2] is substitute(last.args[2], replace)
+      for first, last in ((seed_clip, clip), (seed_dual, dual))
+    ):
+      return j
+  return None
 
 
 def _conflict(moved: RangeNode, other: RangeNode, ignore: frozenset[RangeNode] = frozenset()) -> bool:

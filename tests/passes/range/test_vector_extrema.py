@@ -231,13 +231,38 @@ def test_switches_select_distinct_jit_artifacts(monkeypatch):
 
   fun = as_concrete(fn)
   paths = set()
-  for i, (enabled, cap) in enumerate(((False, False), (False, True), (True, False), (True, True), (False, False))):
+  for i, (enabled, cap) in enumerate(((False, "0"), (False, "1"), (True, "0"), (True, "1"), (False, "0"), (True, "short-inner"))):
     monkeypatch.setenv(_SWITCH, str(int(enabled)))
-    monkeypatch.setenv(_UNROLL, str(int(cap)))
+    monkeypatch.setenv(_UNROLL, cap)
     handle = fun._compile()
     if i == 0:
       baseline = handle.lib_path
     if i in (0, 1, 4):
       assert handle.lib_path == baseline
     paths.add(handle.lib_path)
-  assert len(paths) == 3
+  assert len(paths) == 4
+
+
+@needs_cc
+@pytest.mark.parametrize("inner", [2, 4, 5])
+def test_short_inner_extrema_unroll(monkeypatch, tmp_path, inner):
+  def values(x, axes):
+    return (r.reduce("max", r.alu(P.ABS, x), axes),)
+
+  rows = 19
+  size = rows * inner
+  x = np.arange(size, dtype=np.float64) - 7
+  x.view(np.uint64)[[inner - 1, inner + 1]] = [0x7FF8000000000142, 0x7FF8000000000253]
+  monkeypatch.setenv(_SWITCH, "1")
+  results = []
+  for mode in ("1", "short-inner"):
+    monkeypatch.setenv(_UNROLL, mode)
+    program, outputs = _program(values, size, rows=rows)
+    hinted = [n.args[0].args[1].attrs["value"] for n in walk_program(program) if n.op == P.FOR and n.attrs.get("extrema_no_unroll")]
+    assert hinted.count(rows) == 2
+    assert hinted.count(inner) == (0 if mode == "short-inner" and inner <= 4 else 2)
+    folder = tmp_path / mode
+    folder.mkdir()
+    _run_raw(program, folder, (x, np.array([size])), outputs)
+    results.append(outputs[0].tobytes())
+  assert results[0] == results[1]

@@ -615,6 +615,8 @@ def _emit_statement(
       hints.extend(("vectorize(enable)", "interleave_count(2)"))
     if stmt.attrs.get("extrema_no_unroll"):
       hints.append("unroll(disable)")
+    if count := stmt.attrs.get("unroll_count"):
+      hints.append(f"unroll_count({count})")
     if hints:
       lines.extend(("#if defined(__clang__)", "#pragma clang loop " + " ".join(hints), "#endif"))
     lines.append(f"{pad}for ({declaration}{name} = {start}; {name} < {stop}; {incr}) {{")

@@ -82,8 +82,22 @@ def _vector_extrema_enabled() -> bool:
   return env_bool("SCALY_EXP_VECTOR_EXTREMA")
 
 
-def _extrema_no_unroll_enabled() -> bool:
-  return _vector_extrema_enabled() and env_bool("SCALY_EXP_EXTREMA_NO_UNROLL")
+def _extrema_no_unroll_mode() -> Literal["1", "short-inner"] | None:
+  if not _vector_extrema_enabled():
+    return None
+  name = "SCALY_EXP_EXTREMA_NO_UNROLL"
+  if (env(name) or "").strip().lower() == "short-inner":
+    return "short-inner"
+  return "1" if env_bool(name) else None
+
+
+def _shift_scan_consumers_mode() -> Literal["1", "unroll2"] | None:
+  if not _fuse_into_scans_enabled():
+    return None
+  name = "SCALY_EXP_SHIFT_SCAN_CONSUMERS"
+  if (env(name) or "").strip().lower() == "unroll2":
+    return "unroll2"
+  return "1" if env_bool(name) else None
 
 
 def _guard_ratio_min_enabled() -> bool:
