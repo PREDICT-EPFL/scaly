@@ -869,7 +869,7 @@ class _Bufferize:
       if j in outputs:
         return outputs[j]
       # Nothing reads this carry's last value, so when the loop is the last reader of its start, it updates the start's own storage.
-      if arg not in self.views and self.sharing.last_read(node, j, self.views.values()):
+      if self.sharing.last_read(node, j):
         start = self.buffer(arg)
         if start.op == ProgramOp.BUFFER and start.attrs["address_space"] == "private":
           return start
@@ -1201,6 +1201,8 @@ class _Sharing:
     self.writes: dict[RangeNode, list[_Access]] = defaultdict(list)
     self.copies: dict[RangeNode, tuple[RangeNode, RangeNode, int]] = {}
     self.call_inputs: dict[RangeNode, RangeNode] = {}
+    # the calls that read a storage through a view `call_views` put in place of an argument copy
+    self.view_reads: dict[RangeNode, list[_Access]] = {}
 
     self.hoisted = toposort(hoisted)
     body = toposort(stores, done=set(self.hoisted))
@@ -1324,6 +1326,7 @@ class _Sharing:
     times = None
     hoisted = set(self.hoisted) if self.call_inputs else set()
     views = {}
+    view_reads: dict[RangeNode, list[_Access]] = defaultdict(list)
     for copy, dest in self.call_inputs.items():
       if _kind(dest) != "private" or self.location(dest)[0] is not dest or dest in self.groups:
         continue
@@ -1358,6 +1361,8 @@ class _Sharing:
       if next_write == len(mutations) or mutations[next_write] > max(read.time for _, read in reads):
         root, start = self.location(source)
         views.update((w.statement, (root, start + offset)) for w in writes)
+        view_reads[root].extend(read for _, read in reads)
+    self.view_reads = view_reads
     return views
 
   def full_copy(self, source: RangeNode, dest: RangeNode, at: RangeNode, loops: Sequence[RangeNode]) -> bool:
@@ -1415,24 +1420,22 @@ class _Sharing:
       elif _kind(initial) == "private":
         self.bind(initial, output)
 
-  def last_read(self, node: RangeNode, j: int, views: Iterable[tuple[RangeNode, int]]) -> bool:
+  def last_read(self, node: RangeNode, j: int) -> bool:
     """Whether carry ``j`` of the loop ``node`` reads the storage of its private start last, so the loop may overwrite it.
 
-    A hoisted start is read again at the end of the scope, and a call input viewed onto the storage
-    is read through the view.
+    The calls given a view of the storage read it too. A start the prologue writes once is read
+    again by every later run of the body, unless the loop runs in the prologue too.
     """
     root = _root(node.args[j])
     if _kind(root) != "private":
       return False
     storage, _ = self.location(root)
-    if any(viewed is storage for viewed, _ in views):
+    members = self.groups.get(storage, {storage})
+    if node not in self.hoisted and any(w.statement in self.hoisted for member in members for w in self.writes[member]):
       return False
     time = self.invocations[node.attrs["invocation"]]
-    return all(
-      read.time < time or read.time == time and read.statement is node and read.slot == j
-      for member in self.groups.get(storage, {storage})
-      for _, read in self.reads[member]
-    )
+    reads = [read for member in members for _, read in self.reads[member]] + self.view_reads.get(storage, [])
+    return all(read.time < time or read.time == time and read.statement is node and read.slot == j for read in reads)
 
   def birth_time(self, version: RangeNode) -> int:
     if version.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
