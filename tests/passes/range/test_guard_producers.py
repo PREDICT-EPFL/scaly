@@ -36,17 +36,24 @@ def _certificates(variant: str = "") -> sc.Function:
     y: Annotated[sc.VectorXd, 6],
     res: Annotated[sc.VectorXd, 5],
   ):
+    split = variant.startswith("split")
     Mdx, MTdy = call(M, dx, dy)
-    norm_dy, norm_dx = sc.norm_inf(dy), sc.norm_inf(dx)
+    # Written in two pieces, as PIQP unscales its bounds, so the guard must leave it to run before the group.
+    scaled = sc.concat([2.0 * dx[:2], 0.5 * dx[2:]]) if split else dx
+    norm_dy, norm_dx = sc.norm_inf(dy), sc.norm_inf(scaled)
     # The stalls and the activity are what the guard can test before the group starts.
     primal_stalled, dual_stalled, active = res[0] >= 0.95 * res[1], res[2] >= 0.95 * res[3], res[4] > 0.0
+    if split and variant != "split_apart":
+      # Always true; it puts both pieces before both tests, so the omitted statements lead the group.
+      # Without it the pieces fall between the product's two outputs, which no suffix then holds together.
+      primal_stalled = primal_stalled & (norm_dx >= 0.0)
     if variant == "late":
       primal_stalled, dual_stalled, active = norm_dy >= 0.95 * res[1], norm_dx >= 0.95 * res[3], sc.norm_inf(x) > res[4]
     primal = primal_stalled & (norm_dy > 0.0) & (sc.norm_inf(MTdy) <= 1e-4 * norm_dy)
     dual = dual_stalled & (norm_dx > 0.0) & (sc.norm_inf(Mdx) <= 1e-4 * norm_dx) & ~primal
     status = sc.where(active, sc.where(primal, -2.0, sc.where(dual, -3.0, 0.0)), 0.0)
     outputs = status, sc.where(active, sc.where(primal, dy / norm_dy, y), y), sc.where(active, sc.where(dual, dx / norm_dx, x), x)
-    if variant == "returned_norm":
+    if variant in ("returned_norm", "split_returned_norm"):
       return (*outputs, norm_dy)
     if variant == "shared_product":
       return (*outputs, Mdx.sum())
@@ -54,6 +61,8 @@ def _certificates(variant: str = "") -> sc.Function:
       return (*outputs, sc.where(active, norm_dy, 0.0))
     if variant == "called_product":
       return (*outputs, call(M, x, Mdx)[1])
+    if variant in ("split", "split_apart"):
+      return (*outputs, sc.norm_inf(scaled - scaled[0]))
     return outputs
 
   body.__name__ = f"certificates_{variant}" if variant else "certificates"
@@ -61,7 +70,8 @@ def _certificates(variant: str = "") -> sc.Function:
 
 
 def _expected(variant, M, dx, dy, x, y, res):
-  norm_dy, norm_dx = np.abs(dy).max(), np.abs(dx).max()
+  scaled = np.concatenate([2.0 * dx[:2], 0.5 * dx[2:]]) if variant.startswith("split") else dx
+  norm_dy, norm_dx = np.abs(dy).max(), np.abs(scaled).max()
   primal_stalled, dual_stalled, active = res[0] >= 0.95 * res[1], res[2] >= 0.95 * res[3], res[4] > 0
   if variant == "late":
     primal_stalled, dual_stalled, active = norm_dy >= 0.95 * res[1], norm_dx >= 0.95 * res[3], np.abs(x).max() > res[4]
@@ -70,9 +80,12 @@ def _expected(variant, M, dx, dy, x, y, res):
   status = (-2.0 if primal else -3.0 if dual else 0.0) if active else 0.0
   extra = {
     "returned_norm": (norm_dy,),
+    "split_returned_norm": (norm_dy,),
     "shared_product": ((M @ dx).sum(),),
     "selected_norm": (norm_dy if active else 0.0,),
     "called_product": (M.T @ (M @ dx),),
+    "split": (np.abs(scaled - scaled[0]).max(),),
+    "split_apart": (np.abs(scaled - scaled[0]).max(),),
   }.get(variant, ())
   return status, dy / norm_dy if active and primal else y, dx / norm_dx if active and dual else x, *extra
 
@@ -133,14 +146,41 @@ def test_norm_read_outside_its_flag_keeps_only_the_common_predicate(monkeypatch)
   _check("selected_norm", certificates)
 
 
-@pytest.mark.parametrize("variant", ["returned_norm", "shared_product", "called_product", "effectful", "late"])
+@pytest.mark.parametrize("variant", ["shared_product", "called_product", "late", "split_apart"])
 def test_guard_rejects_unsafe_groups(monkeypatch, variant):
   monkeypatch.setenv(_SWITCH, "1")
   assert not _guards(lower_function(_certificates(variant), vector_width=1))
 
 
 @needs_cc
-@pytest.mark.parametrize("variant", ["returned_norm", "shared_product", "called_product", "late"])
+@pytest.mark.parametrize("variant", ["returned_norm", "split_returned_norm", "effectful"])
+def test_guard_leaves_out_what_runs_regardless(monkeypatch, capfd, variant):
+  """A returned norm or a printing product cannot be held; the flag work after it still is."""
+  monkeypatch.setenv(_SWITCH, "1")
+  certificates = _certificates(variant)
+  assert _guards(lower_function(certificates, vector_width=1))
+  capfd.readouterr()
+  _check(variant, certificates)
+  # The product prints on every evaluation, held back by no guard.
+  assert variant != "effectful" or len(capfd.readouterr().out.splitlines()) == 72
+
+
+@needs_cc
+@pytest.mark.parametrize("variant", ["shared_product", "called_product", "late", "split_apart"])
 def test_unguarded_variants_match_numpy(monkeypatch, variant):
   monkeypatch.setenv(_SWITCH, "1")
   _check(variant, _certificates(variant))
+
+
+@needs_cc
+@pytest.mark.parametrize("width", [1, 4])
+def test_guard_starts_after_a_producer_written_in_pieces(monkeypatch, width):
+  certificates = _certificates("split")
+  monkeypatch.setenv(_SWITCH, "1")
+  (guard,) = _guards(program := lower_function(certificates, vector_width=width))
+  taken = {n for s in guard.args[1].args for n in walk_program(s)}
+  assert any(n.op == ProgramOp.CALL for n in taken)
+  # Both pieces of the scaled dx, which the last output also reads, run before the branch.
+  pieces = [n for n in walk_program(program) if n.op == ProgramOp.STORE and n.args[1].op == ProgramOp.MUL]
+  assert len(pieces) == 2 and not taken.intersection(pieces)
+  _check("split", certificates)

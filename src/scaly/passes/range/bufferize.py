@@ -407,6 +407,23 @@ def _guarded_reads(stmt: RangeNode, members: set[RangeNode | str]) -> list[tuple
   return found
 
 
+def _owned(stmt: RangeNode, sharing: _Sharing, skipped: Callable[[RangeNode], bool], called: set[str]) -> tuple[RangeNode, ...] | None:
+  """The private buffers ``stmt`` alone writes, once each, when it is a pure statement a guard can hold."""
+  if skipped(stmt) or stmt in sharing.regions:
+    return None
+  if stmt.op == RangeOp.STORE and stmt.args[0].op == RangeOp.PARAM:
+    buffers = (stmt.args[0],)
+  elif stmt.op == RangeOp.CALL and stmt.attrs["kind"] == "call" and stmt.attrs.get("pure"):
+    if stmt.attrs["invocation"] in sharing.fused or stmt.attrs["invocation"] in called:
+      return None
+    buffers = tuple(buf for _, buf in stmt.attrs["outputs"])
+  else:
+    return None
+  if all(_kind(b) == "private" and sharing.location(b)[0] is b and b not in sharing.groups and len(sharing.writes[b]) == 1 for b in buffers):
+    return buffers
+  return None
+
+
 def _guards(statements: Sequence[RangeNode], sharing: _Sharing, skipped: Callable[[RangeNode], bool], called: set[str]) -> dict[RangeNode, _Guard]:
   """Groups of private producers whose results matter only under a condition available before them, by first member.
 
@@ -421,8 +438,10 @@ def _guards(statements: Sequence[RangeNode], sharing: _Sharing, skipped: Callabl
     while first > 0 and (_key(statements[first - 1]) in needed or _necessary(statements[first - 1]) is not None):
       first -= 1
       needed |= {_key(n) for n in _within(statements[first].args) if n.op in _STATEMENTS}
+    # The group starts after its last member that cannot be guarded, which then runs before it.
+    first = next((i + 1 for i in reversed(range(first, last + 1)) if _owned(statements[i], sharing, skipped, called) is None), first)
     outside = (*statements[:first], *statements[last + 1 :])
-    guard = _guard(statements[first : last + 1], outside, sharing, skipped, called)
+    guard = _guard(statements[first : last + 1], outside, sharing, skipped, called) if first <= last else None
     if guard is not None:
       guards[guard.members[0]] = guard
     end = first if guard is not None else last
@@ -442,18 +461,9 @@ def _guard(
     return None
   owned: dict[RangeNode, None] = {}
   for stmt in group:
-    if skipped(stmt) or stmt in sharing.regions:
+    if (buffers := _owned(stmt, sharing, skipped, called)) is None:
       return None
-    if stmt.op == RangeOp.STORE and stmt.args[0].op == RangeOp.PARAM:
-      owned[stmt.args[0]] = None
-    elif stmt.op == RangeOp.CALL and stmt.attrs["kind"] == "call" and stmt.attrs.get("pure"):
-      if stmt.attrs["invocation"] in sharing.fused or stmt.attrs["invocation"] in called:
-        return None
-      owned.update((buf, None) for _, buf in stmt.attrs["outputs"])
-    else:
-      return None
-  if not all(_kind(b) == "private" and sharing.location(b)[0] is b and b not in sharing.groups and len(sharing.writes[b]) == 1 for b in owned):
-    return None
+    owned.update(dict.fromkeys(buffers))
   readers: dict[RangeNode, None] = {}
   for b in owned:
     for version, access in sharing.reads[b]:
