@@ -4724,9 +4724,14 @@ tests/passes/range/test_carried.py::test_a_loop_carries_a_matrix_in_any_declared
 tests/passes/range/test_carried.py::test_a_loop_carries_a_matrix_in_any_declared_layout[csr-while_loop]
 tests/passes/range/test_carried.py::test_a_loop_carries_a_matrix_in_any_declared_layout[custom-scan]
 tests/passes/range/test_carried.py::test_a_loop_carries_a_matrix_in_any_declared_layout[custom-while_loop]
+tests/passes/range/test_carried.py::test_a_loop_over_a_start_it_may_overwrite_matches_numpy[start_dies]
+tests/passes/range/test_carried.py::test_a_loop_over_a_start_it_may_overwrite_matches_numpy[start_in_outer_loop]
+tests/passes/range/test_carried.py::test_a_loop_over_a_start_it_may_overwrite_matches_numpy[start_read_after]
+tests/passes/range/test_carried.py::test_a_loop_over_a_start_it_may_overwrite_matches_numpy[start_read_as_param]
 tests/passes/range/test_carried.py::test_a_loop_state_through_a_cond_is_updated_in_place
 tests/passes/range/test_carried.py::test_a_loop_state_through_a_cond_matches_numpy[distinct]
 tests/passes/range/test_carried.py::test_a_loop_state_through_a_cond_matches_numpy[shared_operand]
+tests/passes/range/test_carried.py::test_a_loop_updates_a_dying_start_in_place
 tests/passes/range/test_carried.py::test_a_while_loop_computes_its_invariant_once
 tests/passes/range/test_carried.py::test_a_while_loop_with_an_invariant_matches_numpy[runs]
 tests/passes/range/test_carried.py::test_a_while_loop_with_an_invariant_matches_numpy[stops_at_once]
