@@ -1,7 +1,7 @@
 """Hold two oscillating masses inside their bounds with the generated multistage PIQP solver, set up once and updated at every step.
 
-Two masses on springs, each driven by a force of at most 5, start 1.8 m out on either side and
-both moving at 1.8 m/s, close to the bound of 2 on every position and velocity. The model and the quadratic
+Two masses on springs, each driven by a force of at most 5, start 1.8 out on either side and both
+moving at 1.8, close to the bound of 2 on every position and velocity. The model and the quadratic
 program (QP) are the ones the `oscillating_masses` benchmark solves: ``oscillating_masses`` of
 ``piqp_scaly``, 10 steps of 0.25 s ahead. The solver is generated and set up once. At each step it
 solves, the first pair of forces drives the plant, the same model the QP steps, and ``update``

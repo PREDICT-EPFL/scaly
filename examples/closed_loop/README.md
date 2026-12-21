@@ -31,7 +31,7 @@ applied controls and the solver's statistics at every step. `oscillating_masses.
 uv run examples/closed_loop/race_car.py --record race_car.mcap
 ```
 
-The drawing code the four scripts share is in [`recording.py`](recording.py).
+The drawing code the four scripts that record share is in [`recording.py`](recording.py).
 
 ## Open a recording
 
