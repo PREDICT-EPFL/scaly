@@ -1,6 +1,7 @@
 """Exercise the standalone feedback loops with only Scaly as the controller backend."""
 
 from pathlib import Path
+import importlib
 import runpy
 import sys
 
@@ -89,3 +90,27 @@ def test_unbumpercars_filters_controls_without_collisions(run_example) -> None:
   i, j = np.triu_indices(8, k=1)
   assert np.min(np.linalg.norm(states[:, i, :2] - states[:, j, :2], axis=-1)) >= 1.9
   assert np.all((0.0 < states[..., :2]) & (states[..., :2] < 15.0))
+
+
+@pytest.mark.solver("piqp")
+def test_oscillating_masses_solves_at_each_new_state(monkeypatch: pytest.MonkeyPatch) -> None:
+  """Each step's forces are PIQP's at the state the step starts from, and the plant moves to PIQP's predicted next state, onto the model's bounds and not past them."""
+  monkeypatch.setattr(sys, "path", [*sys.path])
+  example = runpy.run_path(str(EXAMPLES / "oscillating_masses.py"))
+  states, controls, statuses = example["run_episode"](8)
+  reference = importlib.import_module("piqp_scaly.reference")
+  qp = example["oscillating_masses"](example["HORIZON"], example["MASSES"])
+  nu = example["MASSES"]
+  nx = 2 * nu
+  assert statuses == [example["Status"].SOLVED] * 8
+  np.testing.assert_array_equal(states[0], example["START"])
+  for k, u in enumerate(controls):
+    ref = reference.solve(
+      **(qp._asdict() | {"b": np.concatenate([states[k], qp.b[nx:]])}), settings=example["Settings"](), kkt_solver=reference.SPARSE_MULTISTAGE
+    )
+    assert ref.status == example["Status"].SOLVED, f"step {k}"
+    np.testing.assert_allclose(u, ref.variables["x"][nx : nx + nu], rtol=0.0, atol=1e-6, err_msg=f"step {k}")
+    np.testing.assert_allclose(states[k + 1], ref.variables["x"][nx + nu : 2 * nx + nu], rtol=0.0, atol=1e-6, err_msg=f"step {k}")
+  x_max, u_max = qp.h_u[:nx], qp.h_u[nx : nx + nu]
+  assert np.all(np.abs(states) <= x_max + 1e-6) and np.all(np.abs(controls) <= u_max + 1e-6)
+  assert np.count_nonzero(np.any(np.abs(states) >= x_max - 1e-6, axis=1)) >= 2
