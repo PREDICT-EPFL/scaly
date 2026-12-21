@@ -35,15 +35,13 @@ def run_episode(steps: int = 40) -> tuple[np.ndarray, np.ndarray, list[Status]]:
   )
   state = solver.setup(solver.values(**qp._asdict()))
 
-  b = qp.b.copy()
-  states, controls, statuses = [b[:nx].copy()], [], []
+  states, controls, statuses = [qp.b[:nx]], [], []
   for _ in range(steps):
     status, solution, _ = solver.solve(state)
     statuses.append(FROM_SCALY_STATUS.get(int(status), Status.UNSOLVED))
     controls.append(Layout(SOLUTION_FIELDS, ()).unpack(solution)["x"][nx : nx + MASSES])
-    b[:nx] = Ad @ states[-1] + Bd @ controls[-1]
-    states.append(b[:nx].copy())
-    _, state = solver.update(state, solver.values(solver.update_inputs, b=b))
+    states.append(Ad @ states[-1] + Bd @ controls[-1])
+    _, state = solver.update(state, solver.values(solver.update_inputs, b=np.concatenate([states[-1], qp.b[nx:]])))
   return np.array(states), np.array(controls), statuses
 
 

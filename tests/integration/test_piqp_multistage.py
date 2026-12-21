@@ -354,7 +354,7 @@ def test_closed_loop_solves_at_each_new_state():
     assert ref.status == Status.SOLVED, f"step {k}"
     np.testing.assert_allclose(u, ref.variables["x"][nx : nx + nu], rtol=0.0, atol=1e-6, err_msg=f"step {k}")
     np.testing.assert_allclose(states[k + 1], ref.variables["x"][nx + nu : 2 * nx + nu], rtol=0.0, atol=1e-6, err_msg=f"step {k}")
-  assert np.abs(states).max() <= 2.0 + 1e-6 and np.abs(controls).max() <= 5.0 + 1e-6
+  assert np.all(np.abs(states) <= qp.h_u[:nx] + 1e-6) and np.all(np.abs(controls) <= qp.h_u[nx : nx + nu] + 1e-6)
 
 
 def test_functions_return_int32_scaly_status():

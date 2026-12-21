@@ -135,7 +135,8 @@ reuses the scaling.
 solver: two masses, a horizon of 10 steps of 0.25 s. The solver is generated with
 `update_parts=("b",)` and set up once. At each step it solves, the first pair of forces drives the
 plant, and `update` writes the new state into the initial-state rows of `b`, keeping setup's
-scaling. From the repository root:
+scaling. It prints how many solves succeeded, the norm of the state at the start and the end, and
+the largest force. From the repository root:
 
 ```sh
 uv run -m examples.piqp_scaly.closed_loop
