@@ -122,6 +122,7 @@ def test_pointwise_pair_fusion_at_iteration_cap(monkeypatch, tmp_path):
   values = solver.values(x0=np.array([10.0, 0.0, 0.0, 0.0]), xref=np.zeros((scenario.N, 4)), uref=np.zeros((scenario.N - 1, 2)))
   for name in ("SCALY_EXP_PROBE_THRESHOLDS", "SCALY_EXP_LOCAL_CARRIES", "SCALY_EXP_GUARD_IDENTITY_COPIES"):
     monkeypatch.setenv(name, "1")
+  monkeypatch.setenv("SCALY_EXP_FUSE_INTO_SCANS", "0")
   result = []
   for enabled in (False, True):
     monkeypatch.setenv(_SWITCH, str(int(enabled)))

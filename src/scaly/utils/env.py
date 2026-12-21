@@ -67,6 +67,11 @@ def _guard_producers_enabled() -> bool:
   return env_bool("SCALY_EXP_GUARD_PRODUCERS")
 
 
+def _fuse_into_scans_enabled() -> bool:
+  """Opt in to scan fusion for callers with disjoint external input, output and workspace buffers."""
+  return env_bool("SCALY_EXP_FUSE_INTO_SCANS")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"

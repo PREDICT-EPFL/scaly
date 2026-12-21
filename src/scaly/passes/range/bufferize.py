@@ -43,6 +43,7 @@ from ...ir.range import (
 from ...ir.types import dtypes
 from ...utils.env import (
   _fuse_clip_dual_enabled,
+  _fuse_into_scans_enabled,
   _guard_identity_copies_enabled,
   _guard_producers_enabled,
   _local_carries_enabled,
@@ -304,6 +305,22 @@ class _Guard:
   defaults: tuple[RangeNode, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _ScanConsumer:
+  clip: RangeNode
+  dual: RangeNode
+  read: RangeNode
+  slot: int
+  lanes: int
+
+
+@dataclass(frozen=True, slots=True)
+class _ScanProducer:
+  store: RangeNode
+  segment: int
+  lanes: int
+
+
 def _cheap(node: RangeNode) -> bool:
   """Whether ``node`` is arithmetic that cannot trap on scalar entries of inputs at constant positions."""
   for n in toposort((node,), scalar_args):
@@ -477,6 +494,9 @@ class _Bufferize:
     self.done: set[RangeNode] = set()
     self.called: set[str] = set()
     self.sharing: _Sharing
+    self.scan_consumers: dict[str, list[_ScanConsumer]] = {}
+    self.consumed_in_scan: set[RangeNode] = set()
+    self.scan_producers: dict[str, list[_ScanProducer]] = {}
 
   def run(self, sharing: _Sharing, *, hoist: bool = False, fold_reorders: Callable[[str], bool] | None = None) -> list[ProgramNode]:
     self.sharing = sharing
@@ -498,6 +518,7 @@ class _Bufferize:
     def skipped(node: RangeNode) -> bool:
       return (
         node in absorbed
+        or node in delayed
         or node in self.done
         or node in sharing.initial_fills
         or sharing.elides(node)
@@ -507,11 +528,17 @@ class _Bufferize:
 
     paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]] = {}
     absorbed: set[RangeNode] = set()
+    delayed: set[RangeNode] = set()
     if _share_across_fills_enabled() and not hoist and not self.lane_mode and self.active is None:
       statements = self.share_across_fills([node for node in statements if not skipped(node)])
     if _fuse_clip_dual_enabled() and not hoist and not self.lane_mode and self.active is None:
       statements = [node for node in statements if not skipped(node)]
       paired, absorbed = self.clip_dual_pairs(tuple(statements))
+      if paired and _fuse_into_scans_enabled():
+        self.scan_consumers = self.plan_scan_consumers(statements, paired, absorbed)
+    if _fuse_into_scans_enabled() and not hoist and not self.lane_mode and self.active is None:
+      self.scan_producers = self.plan_scan_producers([node for node in statements if not skipped(node)], paired)
+      delayed = {piece.store for pieces in self.scan_producers.values() for piece in pieces}
 
     copies = {}
     if _guard_identity_copies_enabled() and not hoist and not self.lane_mode and self.active is None:
@@ -538,6 +565,8 @@ class _Bufferize:
           continue
         if node in paired:
           for clip, update in paired[node]:
+            if clip in self.consumed_in_scan:
+              continue
             loops = clip.args[3:]
 
             def write(scopes: list[_Scope]) -> None:
@@ -795,6 +824,225 @@ class _Bufferize:
       position = substitute(at, mapped)
       pieces.append((range_store(dest, position, value, (axis, col)), range_store(dual.args[0], position, updated, (axis, col))))
     return pieces, temp, inputs, clip_span, dual_span
+
+  def plan_scan_consumers(
+    self, statements: list[RangeNode], paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]], absorbed: set[RangeNode]
+  ) -> dict[str, list[_ScanConsumer]]:
+    """Move a pointwise pair to the invocation that writes its stage slice."""
+    first: dict[str, int] = {}
+    plans: dict[str, list[_ScanConsumer]] = defaultdict(list)
+    for i, stmt in enumerate(statements):
+      if stmt.op == RangeOp.CARRIED_LOOP:
+        first.setdefault(stmt.attrs["invocation"], i)
+      for clip, dual in paired.get(stmt, ()):
+        loads = [n for n in _tree(clip) if n.op == RangeOp.INDEX]
+        emitted = [n for n in loads if n.args[0].op == RangeOp.CARRIED_LOOP]
+        if len(emitted) != 1:
+          continue
+        read = emitted[0]
+        scan, position = read.args
+        attrs = scan.attrs
+        invocation, slot = attrs["invocation"], attrs["output"]
+        start = first.get(invocation, i)
+        domain = domain_of(attrs["range"])
+        row, lane = clip.args[3:]
+        if (
+          start >= i
+          or not isinstance(domain, Carried)
+          or domain.trip
+          or domain.cond
+          or attrs["cond"] is not None
+          or not attrs["n_carry"] <= slot < attrs["count_output"]
+          or domain.length != length(domain_of(row))
+          or (lanes := attrs["sizes"][slot]) != length(domain_of(lane))
+          or _size(scan) != lanes * domain.length
+          or any(n.op in _STATEMENTS - {RangeOp.STORE} for n in toposort(attrs["body"].roots))
+        ):
+          continue
+        terms, offset = linear(position)
+        if (
+          offset != 0
+          or terms.get(lane) != 1
+          or terms.keys() - {row, lane}
+          or terms.get(row, 0) != lanes
+          and not (domain.length == 1 and row not in terms)
+        ):
+          continue
+        reads = [self.storage_span(*n.args) for n in loads]
+        writes = [self.storage_span(*n.args[:2]) for n in (clip, dual)]
+        inputs = [self.storage_span(n) for n in scan.args]
+        outputs = [self.storage_span(n) for _, n in attrs["outputs"]]
+        other_reads = [span for load, span in zip(loads, reads, strict=True) if load is not read]
+        if _span_conflict(writes, [*inputs, *outputs]) or _span_conflict(other_reads, outputs) or any(span is None for span in reads):
+          continue
+        for crossed in statements[start + 1 : i]:
+          if crossed in absorbed or crossed.op == RangeOp.CARRIED_LOOP and crossed.attrs["invocation"] == invocation:
+            continue
+          if crossed.op != RangeOp.STORE or crossed.attrs:
+            break
+          stores = [s for piece in paired[crossed] for s in piece] if crossed in paired else [crossed]
+          crossed_reads = [self.storage_span(*n.args) for s in stores for n in _tree(s) if n.op == RangeOp.INDEX and not is_table(n.args[0])]
+          crossed_writes = [self.storage_span(*s.args[:2]) for s in stores]
+          if _span_conflict(writes, crossed_reads) or _span_conflict([*reads, *writes], crossed_writes):
+            break
+        else:
+          plans[invocation].append(_ScanConsumer(clip, dual, read, slot, lanes))
+    return plans
+
+  def emit_scan_consumers(self, invocation: str, outs: list[ProgramNode], body: list[ProgramNode], step: ProgramNode) -> None:
+    """Forward each emitted store's value at its original statement, before the next carry is committed."""
+    pieces = self.scan_consumers.get(invocation, ())
+    if not pieces or any(s.op not in (ProgramOp.STORE, ProgramOp.ASSIGN) for s in body):
+      return
+    expand = _scan_indices(body)
+    for piece in pieces:
+      out = outs[piece.slot]
+      offsets = [_view(out, p.const_int(lane)).args[0] for lane in range(piece.lanes)]
+      writes: dict[ProgramNode, int] = {}
+      for i, stmt in enumerate(body):
+        if stmt.op != ProgramOp.STORE or _base(stmt.args[0]) != _base(out):
+          continue
+        at = expand(stmt.args[0].args[0])
+        if at not in offsets or at in writes:
+          break
+        writes[at] = i
+      else:
+        if len(writes) == len(offsets):
+          self.emit_scan_consumer(piece, body, [writes[at] for at in offsets], step)
+
+  def emit_scan_consumer(self, piece: _ScanConsumer, body: list[ProgramNode], writes: list[int], step: ProgramNode) -> None:
+    names = [self.names.allocate("emitted") for _ in writes]
+    for i, name in sorted(zip(writes, names, strict=True), reverse=True):
+      view, value = body[i].args
+      body[i : i + 1] = [p.assign(name, value, declare=True), p.store(view, p.var(name, view.dtype))]
+
+    row, lane = piece.clip.args[3:]
+    stores: tuple[list[ProgramNode], list[ProgramNode]] = ([], [])
+    for j, name in enumerate(names):
+      scope = _Scope(frozenset({row, lane}), body, ChainMap({row: step, lane: p.const_int(j), piece.read: p.var(name, piece.read.dtype)}))
+      total = piece.dual.args[2].args[0]
+      sum_name = self.names.allocate("sum")
+      body.append(p.assign(sum_name, self.lower(total, [scope]), declare=True))
+      scope.lowered[total] = p.var(sum_name, total.dtype)
+      clipped = piece.clip.args[2]
+      clip_name = self.names.allocate("clipped_value")
+      body.append(p.assign(clip_name, self.lower(clipped, [scope]), declare=True))
+      scope.lowered[clipped] = p.var(clip_name, clipped.dtype)
+      for stmt, group in zip((piece.clip, piece.dual), stores, strict=True):
+        dest, at, value, *_ = stmt.args
+        group.append(p.store(self.view(self.buffer(dest), self.lower(at, [scope]), at), self.lower(value, [scope])))
+    body.extend(stores[0])
+    body.extend(stores[1])
+    self.consumed_in_scan.add(piece.clip)
+
+  def plan_scan_producers(
+    self, statements: list[RangeNode], paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]]
+  ) -> dict[str, list[_ScanProducer]]:
+    """Reserve private flat producers with one reader, a fixed-trip reverse scan."""
+    order = {node: i for i, node in enumerate(statements)}
+    plans: dict[str, list[_ScanProducer]] = {}
+    for stop, scan in enumerate(statements):
+      if scan.op != RangeOp.CARRIED_LOOP:
+        continue
+      attrs = scan.attrs
+      invocation = attrs["invocation"]
+      if invocation in plans:
+        continue
+      plans[invocation] = []
+      domain = domain_of(attrs["range"])
+      graph = attrs["body"]
+      if (
+        not attrs["reverse"]
+        or not isinstance(domain, Carried)
+        or domain.length < 1
+        or domain.trip
+        or domain.cond
+        or attrs["cond"] is not None
+        or attrs["index"]
+        or graph.hoisted
+        or any(n.op in _STATEMENTS - {RangeOp.STORE} for n in toposort(graph.roots))
+      ):
+        continue
+      nc = attrs["n_carry"]
+      clobbers = [self.storage_span(n) for n in (*scan.args[:nc], *(buf for _, buf in attrs["outputs"]))]
+      for segment, (producer, start, stride_) in enumerate(zip(scan.args[nc:], attrs["starts"], attrs["strides"], strict=True)):
+        if producer.op != RangeOp.STORE or producer.attrs or len(producer.args) != 4 or producer.dtype != dtypes.float64:
+          continue
+        dest, at, _, axis = producer.args
+        root = _root(dest)
+        lanes = _size(graph.inputs[nc + segment])
+        first = order.get(producer, stop)
+        if (
+          first >= stop
+          or dest is not root
+          or _kind(root) != "private"
+          or root.attrs["name"] in self.buffers
+          or self.sharing.location(root) != (root, 0)
+          or root in self.sharing.groups
+          or len(self.sharing.writes[root]) != 1
+          or at is not axis
+          or not isinstance(axis_domain := domain_of(axis), Dense)
+          or axis.attrs["axis_type"] not in (AxisType.LOOP, AxisType.VECTOR)
+          or axis_domain.length != _size(dest)
+          or not 1 <= lanes <= _LOCAL_CARRY_LANES
+          or stride_ != lanes
+          or not 0 <= start <= _size(dest) - domain.length * lanes
+          or any(version is not producer or _key(a.statement) != invocation or a.slot != nc + segment for version, a in self.sharing.reads[root])
+        ):
+          continue
+        operands = _within((producer.args[2],))
+        if any(
+          n.op == RangeOp.INDEX
+          and (n.attrs or n.args[1] is not axis)
+          or isinstance(n.op, ProgramOp)
+          and (not n.dtype.is_floating or n.op not in (ProgramOp.ADD, ProgramOp.SUB, ProgramOp.MUL, ProgramOp.NEG))
+          or n.op == RangeOp.REDUCE
+          for n in operands
+        ):
+          continue
+        reads = [self.storage_span(*n.args) for n in operands if n.op == RangeOp.INDEX]
+        if any(span is None for span in reads) or _span_conflict(reads, clobbers):
+          continue
+        for crossed in statements[first + 1 : stop]:
+          if crossed.op != RangeOp.STORE or crossed.attrs:
+            break
+          stores = [s for piece in paired[crossed] for s in piece] if crossed in paired else [crossed]
+          if _span_conflict(reads, [self.storage_span(*s.args[:2]) for s in stores]):
+            break
+        else:
+          plans[invocation].append(_ScanProducer(producer, segment, lanes))
+    return {invocation: pieces for invocation, pieces in plans.items() if pieces}
+
+  def emit_scan_producers(self, node: RangeNode, inputs: list[ProgramNode], body: list[ProgramNode], step: ProgramNode) -> list[ProgramNode]:
+    """Use one scalar for each read lane and materialize the producer before the scan on a failed match."""
+    attrs = node.attrs
+    for piece in self.scan_producers.get(attrs["invocation"], ()):
+      src = inputs[attrs["n_carry"] + piece.segment]
+      if any(s.op not in (ProgramOp.STORE, ProgramOp.ASSIGN) or s.op == ProgramOp.STORE and _base(s.args[0]) == _base(src) for s in body):
+        self.store(piece.store)
+        continue
+      expand = _scan_indices(body)
+      offsets = {_view(src, p.const_int(lane)).args[0]: lane for lane in range(piece.lanes)}
+      references = [n for n in p.walk_program(p.block(*body)) if n.op == ProgramOp.LOAD and _base(n.args[0]) == _base(src)]
+      expanded = {load: expand(load.args[0].args[0]) for load in references}
+      if any(at not in offsets for at in expanded.values()):
+        self.store(piece.store)
+        continue
+      prefix: list[ProgramNode] = []
+      axis = piece.store.args[3]
+      start = attrs["starts"][piece.segment]
+      names = {}
+      for lane in sorted({offsets[at] for at in expanded.values()}):
+        scope = _Scope(frozenset({axis}), prefix, ChainMap({axis: _strided_index(step, start + lane, piece.lanes)}))
+        name = self.names.allocate("stage")
+        prefix.append(p.assign(name, self.lower(piece.store.args[2], [scope]), declare=True))
+        names[lane] = p.var(name, piece.store.dtype)
+      replace_load = [Pattern(ProgramOp.LOAD, expanded.__contains__, lambda n: names[offsets[expanded[n]]])]
+      memo: dict[ProgramNode, ProgramNode] = {}
+      body = prefix + [rewrite(s, replace_load, rebuild=rebuild_program, fixpoint=False, memo=memo) for s in body]
+      backing = self.buffers.pop(piece.store.args[0].attrs["name"])
+      self.top.statements.remove(backing)
+    return body
 
   def identity_copy(self, node: RangeNode) -> tuple[RangeNode, bool, RangeNode] | None:
     if node.op != RangeOp.STORE or node.attrs:
@@ -1639,6 +1887,10 @@ class _Bufferize:
       )
       memo: dict[ProgramNode, ProgramNode] = {}
       body = [rewrite(s, [real], rebuild=rebuild_program, fixpoint=False, memo=memo) for s in body]
+    if self.scan_producers:
+      body = self.emit_scan_producers(node, ins, body, k)
+    if self.scan_consumers:
+      self.emit_scan_consumers(attrs["invocation"], outs, body, k)
     rng = p.range_(name, 0, count, carried=isinstance(domain_of(attrs["range"]), Carried))
     if mapped:
       rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
@@ -2236,6 +2488,22 @@ def _accesses(stmt: RangeNode) -> tuple[set[RangeNode], set[RangeNode]]:
 
 def _overlap(a: _StorageSpan, b: _StorageSpan) -> bool:
   return a[0] == b[0] and a[1] < b[2] and b[1] < a[2]
+
+
+def _span_conflict(left: Sequence[_StorageSpan | None], right: Sequence[_StorageSpan | None]) -> bool:
+  return any(a is None or b is None or _overlap(a, b) for a in left for b in right)
+
+
+def _scan_indices(body: list[ProgramNode]) -> Callable[[ProgramNode], ProgramNode]:
+  assigned = Counter(s.attrs["target"] for s in body if s.op == ProgramOp.ASSIGN)
+  addresses = {
+    s.attrs["target"]: s.args[0]
+    for s in body
+    if s.op == ProgramOp.ASSIGN and s.dtype == dtypes.int64 and s.attrs.get("declare") and assigned[s.attrs["target"]] == 1
+  }
+  pattern = [Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in addresses, lambda n: addresses[n.attrs["name"]])]
+  memo: dict[ProgramNode, ProgramNode] = {}
+  return lambda at: rewrite(at, pattern, rebuild=rebuild_program, fixpoint=False, revisit=True, memo=memo)
 
 
 def _scalar_store(node: RangeNode) -> bool:
