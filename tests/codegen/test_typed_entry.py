@@ -702,7 +702,7 @@ def test_grouped_entry_allocates_distinct_fields(tmp_path):
   fn = sc.Function.build(lambda copy_values_workspace_t_2, xs: xs, inputs=(sc.Scalar64, group), outputs=group, name="copy_values")
   module = write_module(fn, tmp_path)
   assert "copy_values_grouped(" in module.header
-  subprocess.run([*c_compiler(), "-std=c11", "-fsyntax-only", str(tmp_path / module.source_name)], check=True)
+  subprocess.run([*c_compiler(), "-std=c11", "-c", str(tmp_path / module.source_name), "-o", str(tmp_path / "copy_values.o")], check=True)
 
   @sc.function
   def ordinary(xs: sc.Tup[sc.Vector2d, sc.Vector2d]) -> sc.Vector2d:
