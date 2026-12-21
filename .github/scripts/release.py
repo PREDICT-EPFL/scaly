@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import tomllib
 import urllib.request
@@ -17,6 +18,8 @@ SOURCES = {
   "scaly-piqp": ["plugins/scaly-piqp"],
   "scaly-ipopt": ["plugins/scaly-ipopt"],
 }
+# A normalized PEP 440 version holds these letters only in a pre-release or development segment.
+PRERELEASE = re.compile(r"(a|b|rc|\.dev)\d+")
 DIST_NAMES = {"dist-pure", "dist-linux-x86_64", "dist-linux-arm64", "dist-macos-arm64", "dist-windows-x86_64"}
 
 
@@ -43,7 +46,8 @@ def plan_release():
       if subprocess.run(["git", "diff", "--quiet", tag, "HEAD", "--", *paths]).returncode != 0:
         print(f"::warning::{name} changed since {tag} but its version was not bumped, so it is not released")
       continue
-    flags = [] if name == "scaly" else ["--latest=false"]
+    prerelease = PRERELEASE.search(version) is not None
+    flags = ["--latest" if name == "scaly" and not prerelease else "--latest=false"] + ["--prerelease"] * prerelease
     packages.append({"name": name, "version": version, "tag": tag, "prefix": f"{name.replace('-', '_')}-{version}", "flags": flags})
   if not packages:
     raise SystemExit("::error::every package version already has its tag; bump a version to release it")
@@ -51,7 +55,7 @@ def plan_release():
   return {
     "packages": json.dumps(packages),
     "pins": " ".join(f"{p['name']}=={p['version']}" for p in packages),
-    "pages": str(any(p["name"] == "scaly" for p in packages)).lower(),
+    "pages": str(any("--latest" in p["flags"] for p in packages)).lower(),
   }
 
 
