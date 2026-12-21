@@ -4798,6 +4798,12 @@ tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_v
 tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.carried_loop carried<]
 tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.scatter_add]
 tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_verified_pass[range.sparse_contract]
+tests/passes/range/test_elide_overwritten_stores.py::test_elide_only_unobserved_trajectory_stores[cap]
+tests/passes/range/test_elide_overwritten_stores.py::test_elide_only_unobserved_trajectory_stores[converged]
+tests/passes/range/test_elide_overwritten_stores.py::test_elide_only_unobserved_trajectory_stores[prefix_overlap]
+tests/passes/range/test_elide_overwritten_stores.py::test_elide_only_unobserved_trajectory_stores[read_before_overwrite]
+tests/passes/range/test_elide_overwritten_stores.py::test_elide_only_unobserved_trajectory_stores[read_in_loop_bound]
+tests/passes/range/test_elide_overwritten_stores.py::test_elide_only_unobserved_trajectory_stores[reassigned_value]
 tests/passes/range/test_functions.py::test_non_float64_callee_leaves_are_typed_parameters
 tests/passes/range/test_fusion.py::test_a_concatenation_read_inside_segments_is_staged
 tests/passes/range/test_fusion.py::test_a_gathered_coordinate_beside_its_own_run_still_reads_each_segment_once
@@ -6466,6 +6472,7 @@ tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.expr]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program._common]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.coalesce_stores]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.demanded_coords]
+tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.elide_overwritten_stores]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.fold_reorders]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.hoist_reciprocals]
 tests/test_import_layering.py::test_module_imports_standalone[scaly.passes.program.merge_procedures]

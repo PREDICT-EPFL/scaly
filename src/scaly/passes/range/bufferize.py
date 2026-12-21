@@ -42,6 +42,7 @@ from ...ir.range import (
 )
 from ...ir.types import dtypes
 from ...utils.env import (
+  _elide_overwritten_stores_enabled,
   _extrema_no_unroll_enabled,
   _fuse_clip_dual_enabled,
   _fuse_into_scans_enabled,
@@ -58,6 +59,7 @@ from ...utils.env import (
 from ...utils.names import NameScope
 from ..arith import constant, fold_program
 from ..program._common import rebuild_program
+from ..program.elide_overwritten_stores import elide_overwritten_stores
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .in_place import range_index_batches
@@ -2081,6 +2083,15 @@ class _Bufferize:
       body = self.emit_scan_producers(node, ins, body, k)
     if self.scan_consumers:
       self.emit_scan_consumers(attrs["invocation"], outs, body, k)
+    if (
+      _elide_overwritten_stores_enabled()
+      and _fuse_into_scans_enabled()
+      and cond is not None
+      and not (mapped or trajectories or indexed or attrs["reverse"] or self.lane_mode or self.active is not None)
+      and (stop := _while_stop_slot(cond, nc)) is not None
+    ):
+      shortened = {_base(outputs[j]) for j in replaced if j in outputs and outputs[j].op == ProgramOp.BUFFER}
+      body = elide_overwritten_stores(body, _view(outs[stop], p.const_int(0)), shortened, it, count, self.names)
     if rotation_views:
       patterns = [
         Pattern(ProgramOp.VIEW, lambda n: n.attrs["buffer"] in rotation_views, lambda n: _view(rotation_views[n.attrs["buffer"]], n.args[0])),

@@ -26,6 +26,7 @@ from ..utils.env import (
   _restrict_internal_level,
   _sink_partial_stores_enabled,
   _rotate_buffers_enabled,
+  _elide_overwritten_stores_enabled,
   _local_carries_enabled,
   _local_carry_lanes,
   _probe_thresholds_enabled,
@@ -399,6 +400,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       or self._memo.compiled._restrict_internal != _restrict_internal_level()
       or self._memo.compiled._sink_partial_stores != _sink_partial_stores_enabled()
       or self._memo.compiled._rotate_buffers != _rotate_buffers_enabled()
+      or self._memo.compiled._elide_overwritten_stores != _elide_overwritten_stores_enabled()
     ):
       self._memo.compiled = _jit().CompiledFunction(self)
     return self._memo.compiled

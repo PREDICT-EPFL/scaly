@@ -83,6 +83,7 @@ from ..utils.env import (
   _restrict_internal_level,
   _sink_partial_stores_enabled,
   _rotate_buffers_enabled,
+  _elide_overwritten_stores_enabled,
   _local_carries_enabled,
   _local_carry_lanes,
   _probe_thresholds_enabled,
@@ -417,6 +418,8 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
     toolchain += ":sink-partial-stores"
   if _rotate_buffers_enabled():
     toolchain += ":rotate-buffers"
+  if _elide_overwritten_stores_enabled():
+    toolchain += ":elide-overwritten-stores"
   return toolchain
 
 
@@ -649,6 +652,7 @@ class CompiledFunction:
     "_restrict_internal",
     "_sink_partial_stores",
     "_rotate_buffers",
+    "_elide_overwritten_stores",
     "_artifact",
     "_lib",
     "_symbol",
@@ -686,6 +690,7 @@ class CompiledFunction:
     self._restrict_internal = _restrict_internal_level()
     self._sink_partial_stores = _sink_partial_stores_enabled()
     self._rotate_buffers = _rotate_buffers_enabled()
+    self._elide_overwritten_stores = _elide_overwritten_stores_enabled()
     self._artifact = _build_artifact(fun)
     self._lib = load_library(
       self._artifact.lib_path,

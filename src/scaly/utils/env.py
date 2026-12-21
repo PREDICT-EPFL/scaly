@@ -113,6 +113,10 @@ def _rotate_buffers_enabled() -> bool:
   return env_bool("SCALY_EXP_ROTATE_BUFFERS")
 
 
+def _elide_overwritten_stores_enabled() -> bool:
+  return env_bool("SCALY_EXP_ELIDE_OVERWRITTEN_STORES")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"
