@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from types import MappingProxyType
 from typing import Any, cast
 
 import numpy as np
@@ -154,8 +155,11 @@ class DiscreteOCP:
     for name, pair in self.global_bounds.items():
       if name not in self.global_vars:
         raise ValueError(f"global_bounds names {name!r}, which is not a global variable")
+      if not isinstance(pair, tuple | list) or len(pair) != 2:
+        raise ValueError(f"global_bounds of {name!r} is a (lo, hi) pair, got {pair!r}")
       for side in pair:
         _side(side, inputs[name].shape, 0.0, f"global_bounds of {name!r}")
+    object.__setattr__(self, "global_bounds", MappingProxyType({name: tuple(pair) for name, pair in self.global_bounds.items()}))
     for constraint in (*self._path, *self._terminal):
       concrete = as_concrete(constraint.fn)
       for side in ("lo", "hi"):
@@ -207,8 +211,9 @@ class DiscreteOCP:
 
   def stage_problem(self) -> Problem[Any, Any]:
     """The stage form: each global variable becomes part of the state, held constant from stage to
-    stage, so every stage depends on its own variables only. The problem records the sizes of its
-    stages and its stage Functions for the solvers that read them."""
+    stage, so every stage depends on its own variables only. Its bounds hold at the first stage
+    alone. The problem records the sizes of its stages and its stage Functions for the solvers
+    that read them."""
     return self._staged
 
   @cached_property

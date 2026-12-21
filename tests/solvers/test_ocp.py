@@ -183,6 +183,25 @@ def test_a_global_bound_is_one_variable_bound_in_both_lowerings() -> None:
   np.testing.assert_allclose([*np.asarray(bound_z)[1:, 2], np.asarray(bound_last)[2]], 0.0, atol=1e-8)
 
 
+def test_global_bounds_follow_the_order_and_shape_of_the_global_variables() -> None:
+  @sc.function
+  def step(x: sc.Vector2d, u: sc.Vector1d, gain: Annotated[sc.MatrixXd, (2, 2)], T: sc.Scalar64) -> Annotated[sc.Vector2d, "x_next"]:
+    return x + T * (gain @ x) + u[0]
+
+  hi = np.array([[1.0, 2.0], [3.0, 4.0]])
+  ocp = sc.DiscreteOCP(N=2, dynamics=step, global_vars=("T", "gain"), global_bounds={"T": (0.5, None), "gain": (None, hi)})
+  inf = np.inf
+  for problem, lb, ub in (
+    (ocp.problem(), [*[-inf] * 8, 0.5, *[-inf] * 4], [*[inf] * 9, 1.0, 2.0, 3.0, 4.0]),
+    (ocp.stage_problem(), [-inf, -inf, 0.5, *[-inf] * 5, *[-inf] * 15], [inf, inf, inf, 1.0, 2.0, 3.0, 4.0, *[inf] * 16]),
+  ):
+    bounds = solver_descriptor(as_concrete(sc.solver(problem, "ipopt").function)).bounds
+    assert isinstance(bounds, ConcreteFunction)
+    x_lb, x_ub = bounds(np.zeros(2))[:2]
+    np.testing.assert_array_equal(x_lb, lb)
+    np.testing.assert_array_equal(x_ub, ub)
+
+
 def test_the_stage_functions_compute_every_row_of_the_stage_form() -> None:
   n = 3
 
@@ -552,6 +571,8 @@ def test_what_an_ocp_refuses() -> None:
     sc.DiscreteOCP(N=3, dynamics=stiff, stage_params=("stiffness",), global_vars=("stiffness",))
   with pytest.raises(ValueError, match="global_bounds names 'stiffness', which is not a global variable"):
     sc.DiscreteOCP(N=3, dynamics=stiff, global_bounds={"stiffness": (0.0, None)})
+  with pytest.raises(ValueError, match=r"global_bounds of 'stiffness' is a \(lo, hi\) pair, got 0.5"):
+    sc.DiscreteOCP(N=3, dynamics=stiff, global_vars=("stiffness",), global_bounds={"stiffness": 0.5})  # ty: ignore[invalid-argument-type]
   with pytest.raises(ValueError, match=r"global_bounds of 'stiffness' has shape \(2,\), expected a number or \(\)"):
     sc.DiscreteOCP(N=3, dynamics=stiff, global_vars=("stiffness",), global_bounds={"stiffness": (np.zeros(2), None)})
   with pytest.raises(ValueError, match="needs at least one of lo / hi"):
