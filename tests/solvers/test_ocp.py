@@ -97,7 +97,7 @@ def test_the_stage_layout_and_variables() -> None:
   assert (general.n_eq, general.n_ineq) == (10, 0)
 
 
-def _free_time(N: int = 20) -> sc.DiscreteOCP:
+def _free_time(N: int = 20, shortest: float = 0.5) -> sc.DiscreteOCP:
   @sc.function
   def euler(x: sc.Vector2d, u: sc.Vector1d, T: sc.Scalar64) -> Annotated[sc.Vector2d, "x_next"]:
     return x + (T / N) * sc.stack([x[1], u[0]])
@@ -119,9 +119,10 @@ def _free_time(N: int = 20) -> sc.DiscreteOCP:
     dynamics=euler,
     stage_cost=energy,
     terminal_cost=time,
-    terminal=(sc.StageConstraint(arrive, lo=0.0, hi=0.0), sc.StageConstraint(time, lo=0.5)),
+    terminal=sc.StageConstraint(arrive, lo=0.0, hi=0.0),
     u_bounds=(-1.0, 1.0),
     global_vars=("T",),
+    global_bounds={"T": (shortest, None)},
     name="free_time",
   )
 
@@ -136,7 +137,7 @@ def test_a_free_final_time_reaches_the_same_solution_through_both_lowerings() ->
     nu=(1,) * n + (0,),
     dynamics=tuple(tuple(range(2 + 3 * k, 5 + 3 * k)) for k in range(n)),
     eq=((0, 1),) + ((),) * n,
-    ineq=((),) * n + ((staged.n_eq, staged.n_eq + 1, staged.n_eq + 2),),
+    ineq=((),) * n + ((staged.n_eq, staged.n_eq + 1),),
   )
   descriptor = solver_descriptor(as_concrete(sc.solver(general, "ipopt").function))
   with pytest.raises(ValueError, match="stage form"):
@@ -151,6 +152,32 @@ def test_a_free_final_time_reaches_the_same_solution_through_both_lowerings() ->
   xs, us, T = shared
   np.testing.assert_allclose(xs[-1], [1.0, 0.0], atol=1e-8)
   assert 2.0 <= float(T) < 2.5 and np.abs(us).max() > 0.99  # near the bang-bang minimum time of 2
+
+
+@pytest.mark.solver("ipopt")
+def test_a_global_bound_is_one_variable_bound_in_both_lowerings() -> None:
+  """With the duration at least 2.5, above the minimum time of 2, the bound is active: the general form
+  bounds ``T`` and the stage form its copy at stage 0 alone, so both carry the same bound multiplier."""
+  ocp, n = _free_time(shortest=2.5), 20
+  general, staged = ocp.problem(), ocp.stage_problem()
+  inf = np.inf
+  lb, ub, _, _ = solver_descriptor(as_concrete(sc.solver(general, "ipopt").function)).bounds(np.zeros(2))
+  np.testing.assert_array_equal(lb, [*[-inf, -inf, -1.0] * n, -inf, -inf, 2.5])
+  np.testing.assert_array_equal(ub, [*[inf, inf, 1.0] * n, inf, inf, inf])
+  lb, ub, _, _ = solver_descriptor(as_concrete(sc.solver(staged, "ipopt").function)).bounds(np.zeros(2))
+  np.testing.assert_array_equal(lb, [-inf, -inf, 2.5, -1.0, *[-inf, -inf, -inf, -1.0] * (n - 1), -inf, -inf, -inf])
+  np.testing.assert_array_equal(ub, [*[inf, inf, inf, 1.0] * n, inf, inf, inf])
+
+  start = np.zeros(2)
+  options = {"tol": 1e-10, "print_level": 0, "sb": "yes"}
+  (z, x_last, T), (_, _, bound_T), *_ = _solve(general, "ipopt", ocp.pack(start, 0.0, 3.0), start, options)
+  (z_carried, x_carried), (bound_z, bound_last), *_ = _solve(staged, "ipopt", ocp.pack(start, 0.0, 3.0, stage_form=True), start, options)
+  for left, right in zip(ocp.unpack((z, x_last, T)), ocp.unpack((z_carried, x_carried), stage_form=True), strict=True):
+    np.testing.assert_allclose(left, right, rtol=1e-6, atol=1e-7)
+  np.testing.assert_allclose(float(T), 2.5, atol=1e-8)
+  assert float(bound_T) > 1e-3
+  np.testing.assert_allclose(np.asarray(bound_z)[0, 2], bound_T, rtol=1e-6)
+  np.testing.assert_allclose([*np.asarray(bound_z)[1:, 2], np.asarray(bound_last)[2]], 0.0, atol=1e-8)
 
 
 def test_the_stage_functions_compute_every_row_of_the_stage_form() -> None:
@@ -520,5 +547,9 @@ def test_what_an_ocp_refuses() -> None:
     sc.DiscreteOCP(N=3, dynamics=double_integrator, stage_params=("r",))
   with pytest.raises(ValueError, match="both a stage parameter and a global variable"):
     sc.DiscreteOCP(N=3, dynamics=stiff, stage_params=("stiffness",), global_vars=("stiffness",))
+  with pytest.raises(ValueError, match="global_bounds names 'stiffness', which is not a global variable"):
+    sc.DiscreteOCP(N=3, dynamics=stiff, global_bounds={"stiffness": (0.0, None)})
+  with pytest.raises(ValueError, match=r"global_bounds of 'stiffness' has shape \(2,\), expected a number or \(\)"):
+    sc.DiscreteOCP(N=3, dynamics=stiff, global_vars=("stiffness",), global_bounds={"stiffness": (np.zeros(2), None)})
   with pytest.raises(ValueError, match="needs at least one of lo / hi"):
     sc.StageConstraint(final)
