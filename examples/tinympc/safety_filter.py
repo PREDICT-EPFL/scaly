@@ -6,13 +6,13 @@ the horizon, rolled out on the nominal model, are the input reference of an MPC 
 ``Q = 0`` and ``R = 100``. The first filtered input is applied, the plant advances and the solver's
 warm-start state carries into the next solve.
 
-The solver keeps TinyMPC's conventions. It weights the references by ``R + rho`` rather than
-``R``, and its terminal cost is the Riccati solution for ``Q + rho I``, which pulls the last state
-towards zero. The filtered inputs therefore differ from the nominal ones even where the nominal
-plan is safe. In this episode the input bound and the terminal cost hold the plant near the box.
-The state bound touches it at a few steps but moves the trajectory by less than 1e-5. The applied
-input is the solver's ``u[0]``, not its projection on the box, so the input and the next state
-meet their bounds to within the primal tolerance of 1e-2.
+The solver keeps TinyMPC's conventions. It weights the references by ``R + rho`` rather than ``R``,
+and its terminal cost is the Riccati solution for ``Q + rho I``, which pulls the last state towards
+zero. The filtered inputs therefore differ from the nominal ones even where the nominal plan is
+safe. In this episode the input bound and the terminal cost hold the plant near the box. The
+solution reaches the state bound at a few steps, but that bound moves the trajectory by less than
+1e-5. The applied input is the solver's ``u[0]``, not its projection on the box, so the input and
+the next state meet their bounds to within the primal tolerance of 1e-2.
 
 The scenario is the safety-filter benchmark of the TinyMPC paper at the 2024 IEEE Conference on
 Decision and Control (CDC), from https://github.com/RoboticExplorationLab/mcu-solver-benchmarks
