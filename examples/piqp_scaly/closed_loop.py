@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .benchmark_problems import QP, oscillating_masses
+from .benchmark_problems import oscillating_masses
 from .build import FROM_SCALY_STATUS, SOLUTION_FIELDS, build_solver
 from .multistage import SPARSE_MULTISTAGE
 from .results import Status
@@ -23,18 +23,13 @@ from .utils import Layout
 HORIZON, MASSES = 10, 2
 
 
-def plant(qp: QP) -> tuple[np.ndarray, np.ndarray]:
-  """The model's ``A_d`` and ``B_d``, read from the first dynamics rows of the equalities ``A_d x_0 + B_d u_0 - x_1 = 0``."""
-  nx = 2 * MASSES
-  step = qp.A[nx : 2 * nx].toarray()
-  return step[:, :nx], step[:, nx : nx + MASSES]
-
-
 def run_episode(steps: int = 40) -> tuple[np.ndarray, np.ndarray, list[Status]]:
   """The states, the forces applied and the status of every solve, over ``steps`` steps from the problem's ``x_0``."""
   qp = oscillating_masses(HORIZON, MASSES)
-  Ad, Bd = plant(qp)
-  nx = Ad.shape[0]
+  # the plant is the model, read from the first dynamics rows of the equalities, A_d x_0 + B_d u_0 - x_1 = 0
+  nx = 2 * MASSES
+  dynamics = qp.A[nx : 2 * nx].toarray()
+  Ad, Bd = dynamics[:, :nx], dynamics[:, nx : nx + MASSES]
   solver = build_solver(
     qp.P, qp.A, qp.G, qp.h_l, qp.h_u, settings=Settings(), backend=SPARSE_MULTISTAGE, update_parts=("b",), name="oscillating_masses_loop"
   )
