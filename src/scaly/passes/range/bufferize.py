@@ -41,7 +41,7 @@ from ...ir.range import (
   toposort,
 )
 from ...ir.types import dtypes
-from ...utils.env import _local_carries_enabled, _probe_thresholds_enabled
+from ...utils.env import _guard_identity_copies_enabled, _local_carries_enabled, _probe_thresholds_enabled
 from ...utils.names import NameScope
 from ..arith import constant, fold_program
 from ..program._common import rebuild_program
@@ -56,6 +56,7 @@ _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _INDEX_ZERO = p.const_int(0)
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
 _LOCAL_CARRY_LANES = 8
+_MIN_IDENTITY_COPY = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,12 +317,19 @@ class _Bufferize:
     statements = (node for node in (sharing.hoisted if hoist else sharing.body) if node.op in _STATEMENTS and node not in sharing.regions)
 
     def axes(node: RangeNode) -> tuple[RangeNode, ...]:
-      if node.op == RangeOp.STORE and not node.attrs and node.args[0].op == RangeOp.PARAM and _kind(node.args[0]) == "output":
+      if node not in copies and node.op == RangeOp.STORE and not node.attrs and node.args[0].op == RangeOp.PARAM and _kind(node.args[0]) == "output":
         return node.args[3:]
       return ()
 
     def skipped(node: RangeNode) -> bool:
       return node in self.done or node in sharing.initial_fills or sharing.elides(node) or node in sharing.fused_into or node in self.views
+
+    ordered = ()
+    copies = {}
+    if _guard_identity_copies_enabled() and not hoist and not self.lane_mode and self.active is None:
+      ordered = tuple(statements)
+      statements = iter(ordered)
+      copies = {node: (i, *copy) for i, node in enumerate(ordered) if not skipped(node) and (copy := self.identity_copy(node)) is not None}
 
     for loops, group in groupby(statements, axes):
       pending: Iterable[RangeNode] = group
@@ -334,6 +342,37 @@ class _Bufferize:
       for node in pending:
         if skipped(node):
           continue
+        if node in copies:
+          i, predicate, invert, copy = copies[node]
+          source = predicate.args[0]
+          if (
+            source in self.done
+            or source.op == RangeOp.CALL
+            and source.attrs["invocation"] in self.called
+            or source.op == RangeOp.PARAM
+            and source.attrs["name"] in self.buffers
+          ):
+            batch = [(node, copy)]
+            for j in range(i + 1, len(ordered)):
+              next_node = ordered[j]
+              if skipped(next_node):
+                continue
+              if next_node not in copies or copies[next_node][1:3] != (predicate, invert):
+                break
+              batch.append((next_node, copies[next_node][-1]))
+            condition = self.lower(predicate, [self.top])
+            if condition.op != ProgramOp.VAR:
+              name = self.names.allocate("v")
+              self.top.statements.append(p.assign(name, condition, declare=True))
+              condition = self.top.lowered[predicate] = p.var(name, dtypes.bool_)
+            if invert:
+              condition = ProgramNode(ProgramOp.NOT, (condition,), dtype=dtypes.bool_)
+            branch = _Scope(self.top.bound, [], self.top.lowered.new_child())
+            for original, copy in batch:
+              self.store(copy, [branch])
+              self.done.add(original)
+            self.top.statements.append(p.if_(condition, branch.statements))
+            continue
         if node.op in _COMPOUND:
           self.compound(node)
         elif node.op == RangeOp.STORE:
@@ -342,6 +381,58 @@ class _Bufferize:
           self.control(node)
         self.done.add(node)
     return self.share(self.top.statements, lanes=self.in_lanes)
+
+  def identity_copy(self, node: RangeNode) -> tuple[RangeNode, bool, RangeNode] | None:
+    if node.op != RangeOp.STORE or node.attrs:
+      return None
+    dest, position, value, *loops = node.args
+    if value.op != ProgramOp.SELECT or not loops:
+      return None
+    predicate, left, right = value.args
+    if (
+      not predicate.dtype.is_bool
+      or predicate.op != RangeOp.INDEX
+      or predicate.attrs
+      or predicate.args[1] is not const(0)
+      or _size(predicate.args[0]) != 1
+      or any(n.op != RangeOp.INDEX or n.attrs or n.args[1] is not position for n in (left, right))
+    ):
+      return None
+    size = _size(dest)
+    if (
+      size < _MIN_IDENTITY_COPY
+      or any(n.dtype != dest.dtype or _size(n.args[0]) != size for n in (left, right))
+      or any(not isinstance(domain_of(r), Dense) or r.attrs["axis_type"] != AxisType.LOOP for r in loops)
+      or _offset(position, position, loops, size) != 0
+    ):
+      return None
+
+    def bound_view(source: RangeNode) -> tuple[ProgramNode, bool] | None:
+      # Match buffer() without declaring anything while looking ahead in the statement list.
+      view, root = self.views.get(source), _root(source)
+      if root.op != RangeOp.PARAM:
+        return None
+      if (buf := self.buffers.get(root.attrs["name"])) is not None:
+        backing = self.buffers.get(_base(buf)) if buf.op == ProgramOp.VIEW else buf
+        return _view(buf, _INDEX_ZERO), backing is not None and backing.attrs.get("address_space") == "private"
+      base, offset = view or self.sharing.location(root)
+      if base is root:
+        buf = p.buffer(root.attrs["name"], root.dtype, (_size(root),), address_space="private")
+        return _view(buf, _INDEX_ZERO), True
+      backing = bound_view(base)
+      return None if backing is None else (_view(backing[0], p.const_int(offset)), backing[1])
+
+    target, left_view, right_view, flag = (bound_view(n) for n in (dest, left.args[0], right.args[0], predicate.args[0]))
+    if target is None or left_view is None or right_view is None or flag is None:
+      return None
+    # A caller's pointers could alias. Require the predicate to live in a compiler-owned buffer.
+    if not flag[1] or _base(flag[0]) == _base(target[0]):
+      return None
+    if left_view[0] is target[0]:
+      return predicate, True, range_store(dest, position, right, loops)
+    if right_view[0] is target[0]:
+      return predicate, False, range_store(dest, position, left, loops)
+    return None
 
   def contains_lanes(self, stmt: ProgramNode) -> bool:
     """Whether ``stmt`` runs a widened range anywhere inside it."""

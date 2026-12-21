@@ -50,6 +50,10 @@ def _local_carries_enabled() -> bool:
   return env_bool("SCALY_EXP_LOCAL_CARRIES")
 
 
+def _guard_identity_copies_enabled() -> bool:
+  return env_bool("SCALY_EXP_GUARD_IDENTITY_COPIES")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"

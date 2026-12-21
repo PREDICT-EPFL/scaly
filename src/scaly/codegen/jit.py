@@ -69,7 +69,15 @@ from .toolchain import (
   no_slp_flags,
   vector_libm_flags,
 )
-from ..utils.env import ToolchainError, _local_carries_enabled, _probe_thresholds_enabled, env, shared_lib_ext, shared_lib_flag
+from ..utils.env import (
+  ToolchainError,
+  _guard_identity_copies_enabled,
+  _local_carries_enabled,
+  _probe_thresholds_enabled,
+  env,
+  shared_lib_ext,
+  shared_lib_flag,
+)
 
 if TYPE_CHECKING:
   from ..function.concrete import ConcreteFunction
@@ -368,6 +376,8 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
     toolchain += ":probe-thresholds"
   if _local_carries_enabled():
     toolchain += ":local-carries"
+  if _guard_identity_copies_enabled():
+    toolchain += ":guard-identity-copies"
   return toolchain
 
 
@@ -586,6 +596,7 @@ class CompiledFunction:
     "_fun",
     "_probe_thresholds",
     "_local_carries",
+    "_guard_identity_copies",
     "_artifact",
     "_lib",
     "_symbol",
@@ -609,6 +620,7 @@ class CompiledFunction:
     self._fun = fun
     self._probe_thresholds = _probe_thresholds_enabled()
     self._local_carries = _local_carries_enabled()
+    self._guard_identity_copies = _guard_identity_copies_enabled()
     self._artifact = _build_artifact(fun)
     self._lib = load_library(
       self._artifact.lib_path,

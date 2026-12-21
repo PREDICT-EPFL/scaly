@@ -4825,6 +4825,12 @@ tests/passes/range/test_fusion.py::test_sparse_fusion_uses_the_output_stored_tra
 tests/passes/range/test_fusion.py::test_value_read_by_two_agreeing_consumers_is_computed_once
 tests/passes/range/test_fusion.py::test_value_read_several_times_per_element_is_stored[broadcast]
 tests/passes/range/test_fusion.py::test_value_read_several_times_per_element_is_stored[matmul_operand]
+tests/passes/range/test_identity_copies.py::test_carried_identity_copies[False]
+tests/passes/range/test_identity_copies.py::test_carried_identity_copies[True]
+tests/passes/range/test_identity_copies.py::test_identity_copies_reject_nonidentity_stores[offset]
+tests/passes/range/test_identity_copies.py::test_identity_copies_reject_nonidentity_stores[per_row]
+tests/passes/range/test_identity_copies.py::test_identity_copies_reject_nonidentity_stores[separate]
+tests/passes/range/test_identity_copies.py::test_identity_copy_switch_partitions_jit_cache
 tests/passes/range/test_in_place.py::test_a_hinted_copy_of_the_inner_result_keeps_the_update
 tests/passes/range/test_in_place.py::test_a_hinted_copy_read_after_a_later_loop_keeps_the_old_value
 tests/passes/range/test_in_place.py::test_alias_created_before_update_is_read_after_it
