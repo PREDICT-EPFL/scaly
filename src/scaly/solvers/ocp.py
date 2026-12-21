@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from types import MappingProxyType
 from typing import Any, cast
 
 import numpy as np
@@ -62,13 +63,13 @@ class StageFunctions:
   stage_params: tuple[str, ...]
 
 
-def _side(value: Any, size: int, fill: float, what: str) -> np.ndarray:
+def _side(value: Any, shape: tuple[int, ...], fill: float, what: str) -> np.ndarray:
   if isinstance(value, Expr):
     raise TypeError(f"{what} is an expression, but a bound is a number or an array")
-  array = np.full(size, fill) if value is None else np.asarray(value, dtype=np.float64)
-  if array.shape not in ((), (size,)):
-    raise ValueError(f"{what} has shape {array.shape}, expected a number or ({size},)")
-  return np.broadcast_to(array, (size,))
+  array = np.full(shape, fill) if value is None else np.asarray(value, dtype=np.float64)
+  if array.shape not in ((), shape):
+    raise ValueError(f"{what} has shape {array.shape}, expected a number or {shape}")
+  return np.broadcast_to(array, shape)
 
 
 @dataclass(frozen=True, eq=False)
@@ -85,7 +86,8 @@ class DiscreteOCP:
   ``global_vars`` is a decision variable shared by every stage, a name in ``stage_params`` a
   parameter with one row per stage, ``N + 1`` of them, and any other name a parameter. ``path`` and
   ``terminal`` each take one ``StageConstraint`` or a sequence of them. ``x_bounds`` and
-  ``u_bounds`` are ``(lo, hi)`` pairs, each side ``None``, a number or an array.
+  ``u_bounds`` are ``(lo, hi)`` pairs, each side ``None``, a number or an array, and
+  ``global_bounds`` maps a global variable's name to such a pair.
 
   ``problem()`` and ``stage_problem()`` lower it to a ``Problem``, and ``pack`` and ``unpack``
   convert between trajectories and their variables.
@@ -101,6 +103,7 @@ class DiscreteOCP:
   u_bounds: tuple[Any, Any] | None = None
   stage_params: Sequence[str] = ()
   global_vars: Sequence[str] = ()
+  global_bounds: Mapping[str, tuple[Any, Any]] = field(default_factory=dict)
   name: str | None = None
   _inputs: dict[str, TensorType] = field(init=False, repr=False)
 
@@ -148,11 +151,19 @@ class DiscreteOCP:
       raise ValueError(f"{both[0]!r} is both a stage parameter and a global variable")
     for pair, size, what in ((self.x_bounds, types[0].size, "x_bounds"), (self.u_bounds, types[1].size, "u_bounds")):
       for side in pair or ():
-        _side(side, size, 0.0, what)
+        _side(side, (size,), 0.0, what)
+    for name, pair in self.global_bounds.items():
+      if name not in self.global_vars:
+        raise ValueError(f"global_bounds names {name!r}, which is not a global variable")
+      if not isinstance(pair, tuple | list) or len(pair) != 2:
+        raise ValueError(f"global_bounds of {name!r} is a (lo, hi) pair, got {pair!r}")
+      for side in pair:
+        _side(side, inputs[name].shape, 0.0, f"global_bounds of {name!r}")
+    object.__setattr__(self, "global_bounds", MappingProxyType({name: tuple(pair) for name, pair in self.global_bounds.items()}))
     for constraint in (*self._path, *self._terminal):
       concrete = as_concrete(constraint.fn)
       for side in ("lo", "hi"):
-        _side(getattr(constraint, side), concrete.outputs[0].size, 0.0, f"{concrete.name} {side}")
+        _side(getattr(constraint, side), (concrete.outputs[0].size,), 0.0, f"{concrete.name} {side}")
     object.__setattr__(self, "_inputs", inputs)
 
   def _functions(self) -> tuple[tuple[Function[Any, Any], int, bool], ...]:
@@ -200,8 +211,9 @@ class DiscreteOCP:
 
   def stage_problem(self) -> Problem[Any, Any]:
     """The stage form: each global variable becomes part of the state, held constant from stage to
-    stage, so every stage depends on its own variables only. The problem records the sizes of its
-    stages and its stage Functions for the solvers that read them."""
+    stage, so every stage depends on its own variables only. A global variable's bounds hold at the
+    first stage alone. The problem records the sizes of its stages and its stage Functions for the
+    solvers that read them."""
     return self._staged
 
   @cached_property
@@ -279,22 +291,23 @@ class DiscreteOCP:
     )
 
     def bounds(side: int, fill: float) -> tuple[Expr, ...] | None:
-      declared = [pair for pair in (self.x_bounds, self.u_bounds) if pair is not None]
+      declared = [pair for pair in (self.x_bounds, self.u_bounds, *self.global_bounds.values()) if pair is not None]
       if not any(pair[side] is not None for pair in declared):
         return None
-      x = _side(None if self.x_bounds is None else self.x_bounds[side], nx, fill, "x_bounds")
-      u = _side(None if self.u_bounds is None else self.u_bounds[side], nu, fill, "u_bounds")
+      x = _side(None if self.x_bounds is None else self.x_bounds[side], (nx,), fill, "x_bounds")
+      u = _side(None if self.u_bounds is None else self.u_bounds[side], (nu,), fill, "u_bounds")
+      shared = [_side(self.global_bounds.get(name, (None, None))[side], type_.shape, fill, name) for name, type_ in self._globals.items()]
       state = np.concatenate([x, np.full(nxa - nx, fill)])
       rows = np.tile(np.concatenate([state, u]), (N, 1))
-      rows[0, :nxa] = fill
-      return (Expr.const(rows), Expr.const(state), *(Expr.const(np.full(type_.shape, fill)) for type_ in globals_.values()))
+      rows[0, :nxa] = np.concatenate([np.full(nx, fill), *(value.ravel() for value in shared)]) if stage_form else fill
+      return (Expr.const(rows), Expr.const(state), *(() if stage_form else (Expr.const(value) for value in shared)))
 
     def constraint(fn: Function[Any, Any], constraints: Sequence[StageConstraint], values: Expr, copies: int) -> Any:
       sizes = [as_concrete(c.fn).outputs[0].size for c in constraints]
       lo, hi = (
         np.tile(
           np.concatenate(
-            [_side(getattr(c, side), size, fill, f"{as_concrete(c.fn).name} {side}") for c, size in zip(constraints, sizes, strict=True)]
+            [_side(getattr(c, side), (size,), fill, f"{as_concrete(c.fn).name} {side}") for c, size in zip(constraints, sizes, strict=True)]
           ),
           copies,
         )
