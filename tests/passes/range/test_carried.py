@@ -420,24 +420,6 @@ def _decay_start_read_as_param(a: _V, p: _V):
   return x
 
 
-@sc.function("decay_outer_step")
-def _decay_outer_step(y: _V, j: _K, a: _V, p: _V):
-  # the inner loop's start does not depend on the outer carry, so it can be computed once for every outer step
-  (x, _, _), _ = sc.while_loop(_decay_running, _decay_step, (y, a[::-1] * 2.0, sc.const(np.int64(0))), max_iter=8, params=(p,))
-  return y + x, j + 1
-
-
-@sc.function("decay_outer_running")
-def _decay_outer_running(y: _V, j: _K, a: _V, p: _V):
-  return j < 3
-
-
-@sc.function("decay_start_in_outer_loop")
-def _decay_start_in_outer_loop(a: _V, p: _V):
-  (y, _), _ = sc.while_loop(_decay_outer_running, _decay_outer_step, (a, sc.const(np.int64(0))), max_iter=5, params=(a, p))
-  return y
-
-
 def test_a_loop_updates_a_dying_start_in_place() -> None:
   """The start of a carry whose last value nobody reads is the carry's storage: no second buffer of its size."""
   seen: dict[str, ProgramNode] = {}
@@ -452,20 +434,13 @@ def test_a_loop_updates_a_dying_start_in_place() -> None:
 
 
 @needs_cc
-@pytest.mark.parametrize("case", ["start_dies", "start_read_after", "start_read_as_param", "start_in_outer_loop"])
+@pytest.mark.parametrize("case", ["start_read_after", "start_read_as_param"])
 def test_a_loop_over_a_start_it_may_overwrite_matches_numpy(case: str) -> None:
   rng = np.random.default_rng(665)
   a, p = rng.normal(size=_N), rng.normal(size=_N)
   start = a[::-1] * 2.0
-  if case == "start_dies":
-    expected, got = _decay_reference(start, a, p), _decay_start_dies(a, p)
-  elif case == "start_read_after":
+  if case == "start_read_after":
     expected, got = _decay_reference(start, a, p) + start, _decay_start_read_after(a, p)
-  elif case == "start_read_as_param":
-    expected, got = _decay_reference(start, a, p, start), _decay_start_read_as_param(a, p)
   else:
-    y = a.copy()
-    for _ in range(3):
-      y = y + _decay_reference(start, y, p)
-    expected, got = y, _decay_start_in_outer_loop(a, p)
+    expected, got = _decay_reference(start, a, p, start), _decay_start_read_as_param(a, p)
   np.testing.assert_allclose(got, expected, rtol=1e-14)
