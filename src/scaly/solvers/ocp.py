@@ -211,9 +211,9 @@ class DiscreteOCP:
 
   def stage_problem(self) -> Problem[Any, Any]:
     """The stage form: each global variable becomes part of the state, held constant from stage to
-    stage, so every stage depends on its own variables only. Its bounds hold at the first stage
-    alone. The problem records the sizes of its stages and its stage Functions for the solvers
-    that read them."""
+    stage, so every stage depends on its own variables only. A global variable's bounds hold at the
+    first stage alone. The problem records the sizes of its stages and its stage Functions for the
+    solvers that read them."""
     return self._staged
 
   @cached_property
