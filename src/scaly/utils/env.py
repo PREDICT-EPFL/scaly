@@ -42,6 +42,10 @@ def env_path(name: str) -> Path | None:
   return Path(raw).expanduser() if raw else None
 
 
+def _probe_thresholds_enabled() -> bool:
+  return env_bool("SCALY_EXP_PROBE_THRESHOLDS")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"

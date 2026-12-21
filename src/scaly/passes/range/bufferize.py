@@ -31,6 +31,7 @@ from ...ir.range import (
   RangeNode,
   RangeOp,
   SparseSlot,
+  alu,
   const,
   domain_of,
   index,
@@ -40,6 +41,7 @@ from ...ir.range import (
   toposort,
 )
 from ...ir.types import dtypes
+from ...utils.env import _probe_thresholds_enabled
 from ...utils.names import NameScope
 from ..arith import constant, fold_program
 from ..program._common import rebuild_program
@@ -48,7 +50,7 @@ from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .in_place import range_index_batches
 from .scalarize import enters_loop
 from .schedule import lane_eligible
-from .symbolic import bounds, box_of, combine, is_table, linear, ranges, scalar_args, simplify, static, stride, substitute, tabulate, values
+from .symbolic import bounds, box_of, combine, is_const, is_table, linear, ranges, scalar_args, simplify, static, stride, substitute, tabulate, values
 
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _INDEX_ZERO = p.const_int(0)
@@ -148,6 +150,67 @@ def _copy_permutation(writes: Sequence[tuple[RangeNode, RangeNode, Sequence[Rang
 def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
   """The nodes whose values lowering ``node`` reads; a reduction lowers its body inside its own loops."""
   return (node.args[1],) if node.op == RangeOp.INDEX else () if node.op in (RangeOp.RANGE, RangeOp.REDUCE) else node.args
+
+
+def _threshold_reduction(node: RangeNode, uses: Counter[RangeNode]) -> RangeNode | None:
+  if node.op != ProgramOp.LT:
+    return None
+  lhs, tolerance = node.args
+  if lhs.dtype != dtypes.float64 or not is_const(tolerance) or not math.isfinite(tolerance.attrs["value"]):
+    return None
+  reduction = lhs
+  if lhs.op == ProgramOp.MUL:
+    a, b = lhs.args
+    scale, reduction = (a, b) if is_const(a) else (b, a)
+    if uses[lhs] != 1 or not is_const(scale) or not 0 < scale.attrs["value"] < math.inf:
+      return None
+  if reduction.op != RangeOp.REDUCE or reduction.attrs["kind"] != "max" or uses[reduction] != 1 or ranges(reduction):
+    return None
+  start, body, *axes = reduction.args
+  if not is_const(start) or start.attrs["value"] != -math.inf or body.op != ProgramOp.ABS:
+    return None
+  if not axes or any(r.attrs["axis_type"] != AxisType.REDUCE or not isinstance(domain_of(r), Dense) for r in axes):
+    return None
+  sizes = [r.attrs["domain"].length for r in axes]
+  if sizes[-1] < 2 or math.prod(sizes) < 16:
+    return None
+  (term,) = body.args
+  for n in toposort((term,), scalar_args):
+    if n.op == RangeOp.INDEX and ("stage_read" in n.attrs or not static(n.args[1])):
+      return None
+    if not n.dtype.is_floating or n.op == RangeOp.INDEX or n is term and n.op == ProgramOp.SUB:
+      continue
+    if n.op != ProgramOp.SELECT or not static(n.args[0]):
+      return None
+  return reduction
+
+
+def _probe_predicate(value: RangeNode, uses: Counter[RangeNode], lowered: ChainMap[RangeNode, ProgramNode]) -> RangeNode | None:
+  if value.op != ProgramOp.AND:
+    return None
+  pending, reductions = [value], []
+  while pending:
+    node = pending.pop()
+    if uses[node] != 1:
+      return None
+    if node.op == ProgramOp.AND:
+      pending.extend(node.args)
+    elif (reduction := _threshold_reduction(node, uses)) is None or reduction in lowered:
+      return None
+    else:
+      reductions.append(reduction)
+  # Producer buffers retain their identity. Substitute only coordinates in the scalar bodies.
+  sources = {n.args[0]: n.args[0] for reduction in reductions for n in toposort((reduction.args[1],), scalar_args) if n.op == RangeOp.INDEX}
+  prefixes = []
+  for point in (0, 1):
+    memo = dict(sources)
+    replacements = {}
+    for reduction in reductions:
+      _, body, *axes = reduction.args
+      coordinates = {r: const(point if r is axes[-1] else 0) for r in axes}
+      replacements[reduction] = substitute(body, {**sources, **coordinates}, memo=memo)
+    prefixes.append(substitute(value, replacements, memo=memo))
+  return alu(ProgramOp.AND, *prefixes)
 
 
 class _Bufferize:
@@ -408,6 +471,29 @@ class _Bufferize:
       self.nest(loops[:-1], scopes, lambda inner: self.batched(node, inner))
       return
     target = self.buffer(dest)
+    if (
+      not node.attrs
+      and not loops
+      and scopes[-1] is self.top
+      and not guard
+      and combine == "set"
+      and skip == 0
+      and self.active is None
+      and not self.lane_mode
+      and value.dtype.is_bool
+      and is_const(position)
+      and position.attrs["value"] == 0
+      and self.sharing.threshold_uses is not None
+      and (probe := _probe_predicate(value, self.sharing.threshold_uses, self.top.lowered)) is not None
+    ):
+      at = self.view(target, _INDEX_ZERO, position)
+      condition = self.lower(probe, scopes)
+      branch = _Scope(self.top.bound, [], self.top.lowered.new_child())
+      # Keep invariant reductions inside the branch as well as range-dependent values.
+      stored = self.lower(value, [branch])
+      branch.statements.append(p.store(at, stored))
+      self.top.statements.append(p.if_(condition, branch.statements, [p.store(at, constant(False, dtypes.bool_))]))
+      return
 
     def store(scopes: list[_Scope]) -> None:
       at, stored = self.lower(position, scopes), self.lower(value, scopes)
@@ -1202,6 +1288,7 @@ class _Sharing:
     # Each fused store and the call results it reads from per-stage scratch.
     self.fused_into = {f.original: slots for slots, group in self.fused.values() for f in group}
     order = (*self.hoisted, *self.body)
+    self.threshold_uses = Counter(a for n in order for a in n.args) if _probe_thresholds_enabled() else None
     self.regions = {a for n in order if n.op in _COMPOUND for a in n.args}
     controls: set[RangeNode] = set()
     time = 0

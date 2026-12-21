@@ -69,7 +69,7 @@ from .toolchain import (
   no_slp_flags,
   vector_libm_flags,
 )
-from ..utils.env import ToolchainError, env, shared_lib_ext, shared_lib_flag
+from ..utils.env import ToolchainError, _probe_thresholds_enabled, env, shared_lib_ext, shared_lib_flag
 
 if TYPE_CHECKING:
   from ..function.concrete import ConcreteFunction
@@ -364,6 +364,8 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
     toolchain += ":extern:" + ":".join(build.key for build in libraries)
   if epoch := _cache_epochs.get(fun.name, 0):
     toolchain += f":{os.getpid()}:{epoch}"
+  if _probe_thresholds_enabled():
+    toolchain += ":probe-thresholds"
   return toolchain
 
 
@@ -580,6 +582,7 @@ class CompiledFunction:
 
   __slots__ = (
     "_fun",
+    "_probe_thresholds",
     "_artifact",
     "_lib",
     "_symbol",
@@ -601,6 +604,7 @@ class CompiledFunction:
   def __init__(self, fun: Function | ConcreteFunction):
     fun = as_concrete(fun)
     self._fun = fun
+    self._probe_thresholds = _probe_thresholds_enabled()
     self._artifact = _build_artifact(fun)
     self._lib = load_library(
       self._artifact.lib_path,
