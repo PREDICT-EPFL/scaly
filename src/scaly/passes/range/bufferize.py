@@ -866,7 +866,14 @@ class _Bufferize:
     def slot(j: int, arg: RangeNode) -> ProgramNode:
       if j not in in_place:
         return self.scratch(arg.dtype, (length_ + 1 if j in trajectories else 2) * carry_sizes[j])
-      return outputs[j] if j in outputs else self.scratch(arg.dtype, carry_sizes[j])
+      if j in outputs:
+        return outputs[j]
+      # Nothing reads this carry's last value, so when the loop is the last reader of its start, it updates the start's own storage.
+      if arg not in self.views and self.sharing.last_read(node, j, self.views.values()):
+        start = self.buffer(arg)
+        if start.op == ProgramOp.BUFFER and start.attrs["address_space"] == "private":
+          return start
+      return self.scratch(arg.dtype, carry_sizes[j])
 
     slots = [slot(j, arg) for j, arg in enumerate(node.args[:nc])]
 
@@ -1407,6 +1414,25 @@ class _Sharing:
           self.bind(initial, output)
       elif _kind(initial) == "private":
         self.bind(initial, output)
+
+  def last_read(self, node: RangeNode, j: int, views: Iterable[tuple[RangeNode, int]]) -> bool:
+    """Whether carry ``j`` of the loop ``node`` reads the storage of its private start last, so the loop may overwrite it.
+
+    A hoisted start is read again at the end of the scope, and a call input viewed onto the storage
+    is read through the view.
+    """
+    root = _root(node.args[j])
+    if _kind(root) != "private":
+      return False
+    storage, _ = self.location(root)
+    if any(viewed is storage for viewed, _ in views):
+      return False
+    time = self.invocations[node.attrs["invocation"]]
+    return all(
+      read.time < time or read.time == time and read.statement is node and read.slot == j
+      for member in self.groups.get(storage, {storage})
+      for _, read in self.reads[member]
+    )
 
   def birth_time(self, version: RangeNode) -> int:
     if version.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
