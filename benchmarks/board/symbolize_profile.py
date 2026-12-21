@@ -144,6 +144,26 @@ def phase_of(case: str, frames: list[tuple[int, str]], function: str) -> str:
   return "Unknown"
 
 
+def compare_selects(instructions: dict[int, Instruction], frames: dict[int, list[tuple[int, str]]]) -> dict[int, int]:
+  """Follow flags through the frozen fcmp / fccmp / fcsel extrema idiom."""
+  selects = {}
+  for pc, location in frames.items():
+    start = instructions.get(pc)
+    if start is None or start.opcode != "fcmp" or (location and location[0][0]):
+      continue
+    conditional_compare = False
+    address = pc + 4
+    while (instruction := instructions.get(address)) is not None and instruction.function == start.function:
+      if instruction.opcode == "fccmp" and not conditional_compare:
+        conditional_compare = True
+      elif instruction.opcode not in ("add", "ldr", "ldur"):
+        if instruction.opcode == "fcsel" and conditional_compare:
+          selects[pc] = address
+        break
+      address += 4
+  return selects
+
+
 def analyze(directory: Path) -> dict:
   case, sample, *_ = directory.name.split("-")
   build = OUT / "build" / case
@@ -170,13 +190,22 @@ def analyze(directory: Path) -> dict:
       if int(call.operands.split()[0], 16) == starts[instruction.function]:
         calls[pc, lr] = lr - 4
   frames = symbolize(executable, addresses | set(calls.values()), source)
+  selects = compare_selects(instructions, frames)
+  select_frames = symbolize(executable, set(selects.values()), source) if selects else {}
+  compare_phases = {}
+  for pc, select in selects.items():
+    location = select_frames[select]
+    if location and location[0][0] in extrema and not any(line in extrema for line, _ in frames[pc]):
+      phase = phase_of(case, location, instructions[select].function)
+      if case != "tiny" or any(first <= location[0][0] <= last for first, last in TINY_REDUCTIONS.values()):
+        compare_phases[pc] = phase
   attributed_sites = Counter()
   unmapped = Counter()
   top_lines = Counter()
   position = 0
   for window in windows:
     count = window["hits"]
-    phases, shares = Counter(), Counter()
+    phases, shares, compare_hits = Counter(), Counter(), Counter()
     for pc, lr, active in hits[position : position + count]:
       if not active:
         continue
@@ -195,6 +224,8 @@ def analyze(directory: Path) -> dict:
       else:
         phase = phase_of(case, location, function)
       phases[phase] += 1
+      if pc in compare_phases:
+        compare_hits[compare_phases[pc]] += 1
       if line:
         top_lines[line] += 1
       if phase in ("Unknown", "Library", "Control and ABI"):
@@ -212,7 +243,7 @@ def analyze(directory: Path) -> dict:
       raise ValueError("the individual TinyMPC reductions do not cover the stopping reduction hits")
     if sum(phases.values()) + window["inactive"] != count and not window["dropped"]:
       raise ValueError("active and inactive counts do not match samples")
-    window.update(phases=phases, cross_cuts=shares, active=sum(phases.values()))
+    window.update(phases=phases, cross_cuts=shares, extrema_compare_hits=compare_hits, active=sum(phases.values()))
   combined = defaultdict(Counter)
   for window in windows:
     if period := window["period_us"]:

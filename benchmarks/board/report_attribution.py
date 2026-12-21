@@ -221,6 +221,15 @@ def report(directory: Path) -> tuple[str, bool]:
       pair_rows,
     )
   )
+  if case != "selftest" and all("extrema_compare_hits" in window for window in windows):
+    cut = "Four stopping reductions" if case == "tiny" else "Extrema loops"
+    compare_rows = []
+    for window in (w for w in windows if w["period_us"]):
+      added = sum(window["extrema_compare_hits"].values())
+      original = window["cross_cuts"].get(cut, 0)
+      compare_rows.append([window["window"], window["period_us"], window["active"], original, added, percentage(original + added, window["active"])])
+    sample_report.append(f"**{cut}, with line-less compares attributed through the consuming select**\n")
+    sample_report.append(table(("Window", "Period µs", "Active", "Original hits", "Added hits", "Corrected % [95% interval]"), compare_rows))
   if case != "selftest":
     sample_report.append(
       table(
