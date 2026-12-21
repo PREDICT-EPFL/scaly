@@ -51,6 +51,7 @@ from ...utils.env import (
   _local_carries_enabled,
   _local_carry_lanes,
   _probe_thresholds_enabled,
+  _rotate_buffers_enabled,
   _share_across_fills_enabled,
   _vector_extrema_enabled,
 )
@@ -371,6 +372,85 @@ def _necessary(stmt: RangeNode) -> RangeNode | None:
 def _key(stmt: RangeNode) -> RangeNode | str:
   """Every output of one invocation is one statement."""
   return stmt.attrs["invocation"] if stmt.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) else stmt
+
+
+@dataclass(frozen=True, slots=True)
+class _Rotation:
+  old: int
+  new: int
+  stop: int
+  copy: RangeNode
+
+
+def _while_stop_slot(cond: RangeGraph, nc: int) -> int | None:
+  if cond.hoisted or len(cond.stores) != 1 or not _scalar_store(cond.stores[0]):
+    return None
+  test = cond.stores[0].args[2]
+  if test.op == ProgramOp.NOT:
+    (running,) = test.args
+  elif test.op == ProgramOp.EQ and const(False, dtypes.bool_) in test.args:
+    running = next((arg for arg in test.args if arg is not const(False, dtypes.bool_)), test.args[0])
+  else:
+    return None
+  if not _same_index(running, const(0)) or running.args[0] not in cond.inputs[:nc] or not running.dtype.is_bool:
+    return None
+  return cond.inputs.index(running.args[0])
+
+
+def _rotatable_carries(graph: RangeGraph, cond: RangeGraph, nc: int, sharing: _Sharing) -> list[_Rotation]:
+  """Find full copies whose skipped arm exits the loop with both versions still live."""
+  if graph.hoisted or (stop := _while_stop_slot(cond, nc)) is None or _size(graph.outputs[stop]) != 1:
+    return []
+  stop_dest = graph.outputs[stop]
+  if len(stop_writes := sharing.writes[stop_dest]) != 1:
+    return []
+  stop_export = stop_writes[0].statement
+  if not _scalar_store(stop_export):
+    return []
+  stop_value = stop_export.args[2]
+  stop_versions = (stop_export, stop_value.args[0]) if _same_index(stop_value, const(0)) else (stop_export,)
+  called = {sharing.location(buf)[0] for buf, reads in sharing.reads.items() if any(read.statement.op == RangeOp.CALL for _, read in reads)}
+
+  pairs = []
+  for j, dest in enumerate(graph.outputs[:nc]):
+    writes = sharing.writes[dest]
+    if len(writes) != 1:
+      continue
+    copy = writes[0].statement
+    if copy.op != RangeOp.STORE or copy.attrs or any(version is not copy or read.statement is not copy for version, read in sharing.reads[dest]):
+      continue
+    base, at, value, *axes = copy.args
+    size = _size(dest)
+    if base is not dest or value.op != ProgramOp.SELECT or size < _MIN_IDENTITY_COPY or _offset(at, at, axes, size) != 0:
+      continue
+    flag, old, new = value.args
+    if (
+      not _same_index(flag, const(0))
+      or flag.args[0] not in stop_versions
+      or not _same_index(old, at)
+      or old.args[0] is not graph.inputs[j]
+      or not _same_index(new, at)
+    ):
+      continue
+    source, offset = sharing.location(_root(new.args[0]))
+    if offset or source not in graph.outputs[:nc] or source.dtype != dest.dtype or _size(source) != size:
+      continue
+    k = graph.outputs.index(source)
+    source_writes = sharing.writes[source]
+    if (
+      k == j
+      or len(source_writes) != 1
+      or (export := source_writes[0].statement).op != RangeOp.STORE
+      or export.attrs
+      or _offset(export.args[1], export.args[1], export.args[3:], size) != 0
+      or new.args[0] is not export
+      and _copy_window(source_writes, source) != (new.args[0], 0)
+      or any(sharing.location(buf)[0] in called for buf in (graph.inputs[j], graph.inputs[k], dest, source))
+    ):
+      continue
+    pairs.append(_Rotation(j, k, stop, copy))
+  uses = Counter(i for pair in pairs for i in (pair.old, pair.new))
+  return [pair for pair in pairs if uses[pair.old] == uses[pair.new] == 1]
 
 
 def _within(roots: Iterable[RangeNode]) -> list[RangeNode]:
@@ -1807,6 +1887,28 @@ class _Bufferize:
     proven = set(attrs.get("in_place", ()))
     # Like a hand-written loop, every carry overwrites its own storage when the body reads no old value after writing the new one.
     candidates = proven | {j for j in range(nc) if j not in trajectories}
+    rotations: list[_Rotation] = []
+    if (
+      _rotate_buffers_enabled()
+      and cond is not None
+      and not (mapped or trajectories or indexed or attrs["reverse"] or len(tail) > len(starts) or self.lane_mode or self.active is not None)
+    ):
+      initial_sharing = _Sharing(graph.stores, hoisted=graph.hoisted, writable={graph.inputs[j] for j in candidates})
+      disjoint_abi = _fuse_into_scans_enabled()
+      output_bases = Counter(_base(buf) for buf in outputs.values())
+      rotations = [
+        pair
+        for pair in _rotatable_carries(graph, cond, nc, initial_sharing)
+        if all(
+          j not in outputs
+          or outputs[j].op == ProgramOp.BUFFER
+          and output_bases[_base(outputs[j])] == 1
+          and (outputs[j].attrs["address_space"] == "private" or disjoint_abi)
+          for j in (pair.old, pair.new)
+        )
+      ]
+    rotating = {j for pair in rotations for j in (pair.old, pair.new)}
+    candidates -= rotating
     # The body's sharing may overwrite a writable carry, for instance through a branch, so a carry that
     # turns out to ping-pong is withdrawn and the sharing redone without it.
     while True:
@@ -1835,7 +1937,38 @@ class _Bufferize:
     ):
       local_carries = tuple(j for j in range(nc) if j not in in_place and carry_sizes[j] > 0 and graph.inputs[j].dtype == dtypes.float64)
 
+    rotation_buffers: dict[int, ProgramNode] = {}
+    rotation_inputs: dict[int, ProgramNode] = {}
+    rotation_outputs: dict[int, ProgramNode] = {}
+    rotation_views: dict[str, ProgramNode] = {}
+    rotation_setup: list[ProgramNode] = []
+
+    def select(index: ProgramNode, yes: ProgramNode, no: ProgramNode) -> ProgramNode:
+      return ProgramNode(ProgramOp.SELECT, (index, yes, no), dtype=dtypes.int64)
+
+    for pair in rotations:
+      j, new = pair.old, pair.new
+      size, dtype = carry_sizes[j], graph.inputs[j].dtype
+      # The initial new value can differ from the old value. Its slot is read only on the first step.
+      ring = self.scratch(dtype, 3 * size)
+      rotation_buffers[j] = rotation_buffers[new] = ring
+      current = _strided_index(p.mod(it, p.const_int(2)), stride=size)
+      first = ProgramNode(ProgramOp.EQ, (it, p.const_int(0)), dtype=dtypes.bool_)
+      for target, slot_index, offset in (
+        (rotation_inputs, j, current),
+        (rotation_inputs, new, select(first, p.const_int(2 * size), current)),
+        (rotation_outputs, new, p.sub(p.const_int(size), current)),
+      ):
+        index_name = self.names.allocate("rotate_at")
+        rotation_setup.append(p.assign(index_name, offset, declare=True))
+        placeholder = self.names.allocate("rotate_view")
+        target[slot_index] = p.buffer(placeholder, dtype, (size,), address_space="private")
+        rotation_views[placeholder] = _view(ring, p.var(index_name))
+      rotation_outputs[j] = rotation_inputs[j]
+
     def slot(j: int, arg: RangeNode) -> ProgramNode:
+      if j in rotating:
+        return rotation_buffers[j]
       if j not in in_place:
         return self.scratch(arg.dtype, (length_ + 1 if j in trajectories else 2) * carry_sizes[j])
       return outputs[j] if j in outputs else self.scratch(arg.dtype, carry_sizes[j])
@@ -1854,7 +1987,7 @@ class _Bufferize:
     for j, buf in enumerate(slots):
       if enters and j in replaced and (cond is None or cond.inputs[j] not in cond_reads):
         continue
-      start = at(j, p.const_int(0))
+      start = p.const_int(2 * carry_sizes[j]) if j in rotation_inputs and any(pair.new == j for pair in rotations) else at(j, p.const_int(0))
       if node.args[j] in self.sharing.initial_fills:
         fill = node.args[j].args[2]
         value = constant(fill.attrs["value"], fill.dtype)
@@ -1875,12 +2008,14 @@ class _Bufferize:
     halves = {
       j: ProgramNode(ProgramOp.BUFFER, (), {**slots[j].attrs, "name": self.names.allocate(slots[j].attrs["name"])}, dtype=slots[j].dtype)
       for j in range(nc)
-      if j not in in_place
+      if j not in in_place and j not in rotating
     }
     renames = {half.attrs["name"]: slots[j].attrs["name"] for j, half in halves.items()}
     local_start = len(self.top.statements)
     outs = [
-      _view(halves.get(j, slots[j]), at(j, p.add(it, p.const_int(1))))
+      rotation_outputs[j]
+      if j in rotating
+      else _view(halves.get(j, slots[j]), at(j, p.add(it, p.const_int(1))))
       if j < nc
       else _view(outputs[j], _strided_index(k, stride=sizes[j]))
       if nc <= j and j in outputs
@@ -1889,7 +2024,7 @@ class _Bufferize:
     ]
     if graph.hoisted:
       self.top.statements.extend(self.inline(graph, fixed, outs, sharing=sharing, hoist=True))
-    ins = [_view(slots[j], at(j, it)) for j in range(nc)]
+    ins = [rotation_inputs[j] if j in rotating else _view(slots[j], at(j, it)) for j in range(nc)]
     body = []
     if step is not None:
       body.append(p.store(_view(step, p.const_int(0)), k))
@@ -1900,7 +2035,11 @@ class _Bufferize:
       flags = [self.scratch(buf.dtype, buf.attrs["size"]) for buf in cond.outputs]
       body += self.inline(cond, ins, flags, in_lanes=in_lanes)
       body.append(p.break_if(ProgramNode(ProgramOp.NOT, (p.load(_view(flags[0], p.const_int(0))),), dtype=dtypes.bool_)))
+    removed_copies = {pair.copy for pair in rotations}
+    self.done.update(removed_copies)
+    body += rotation_setup
     body += self.inline(graph, ins, outs, sharing=sharing, in_lanes=in_lanes)
+    self.done.difference_update(removed_copies)
     body += self.epilogue(node, k, outs)
     local = self.top.statements[local_start:]
     outer_uses = {name for stmt in local if stmt.op != ProgramOp.BUFFER for name in _touched(stmt)}
@@ -1942,14 +2081,31 @@ class _Bufferize:
       body = self.emit_scan_producers(node, ins, body, k)
     if self.scan_consumers:
       self.emit_scan_consumers(attrs["invocation"], outs, body, k)
+    if rotation_views:
+      patterns = [
+        Pattern(ProgramOp.VIEW, lambda n: n.attrs["buffer"] in rotation_views, lambda n: _view(rotation_views[n.attrs["buffer"]], n.args[0])),
+        Pattern(ProgramOp.BUFFER, lambda n: n.attrs["name"] in rotation_views, lambda n: rotation_views[n.attrs["name"]]),
+      ]
+      memo = {}
+      body = [rewrite(s, patterns, rebuild=rebuild_program, fixpoint=False, memo=memo) for s in body]
     rng = p.range_(name, 0, count, carried=isinstance(domain_of(attrs["range"]), Carried))
     if mapped:
       rng = ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype)
     loop = p.for_(rng, body, exit_var=cond is not None)
     self.top.statements.append(loop)
     taken = it if cond is not None else count
+    for pair in rotations:
+      size, ring = carry_sizes[pair.old], rotation_buffers[pair.old]
+      none_taken = ProgramNode(ProgramOp.EQ, (taken, p.const_int(0)), dtype=dtypes.bool_)
+      stopped = p.load(_view(slots[pair.stop], at(pair.stop, taken)))
+      newest = _strided_index(p.mod(taken, p.const_int(2)), stride=size)
+      if pair.old in outputs:
+        old_at_exit = select(none_taken, p.const_int(0), select(stopped, p.sub(p.const_int(size), newest), newest))
+        self.copy(outputs[pair.old], 0, ring, old_at_exit, size)
+      if pair.new in outputs:
+        self.copy(outputs[pair.new], 0, ring, select(none_taken, p.const_int(2 * size), newest), size)
     for j in range(nc):
-      if j in outputs:
+      if j in outputs and j not in rotating:
         if (j, 0) in promoted:
           self.top.statements.extend(p.store(_view(outputs[j], p.const_int(lane)), promoted[j, lane]) for lane in range(carry_sizes[j]))
         else:

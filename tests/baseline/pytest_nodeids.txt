@@ -5319,6 +5319,8 @@ tests/passes/range/test_restrict_internal.py::test_packed_workspace_ranges[True]
 tests/passes/range/test_restrict_internal.py::test_readonly_arguments_can_share_storage
 tests/passes/range/test_restrict_internal.py::test_writable_inout_cannot_restrict_same_actual[1]
 tests/passes/range/test_restrict_internal.py::test_writable_inout_cannot_restrict_same_actual[public]
+tests/passes/range/test_rotate_buffers.py::test_rotate_buffer_exits[False]
+tests/passes/range/test_rotate_buffers.py::test_rotate_buffer_exits[True]
 tests/passes/range/test_scalarize.py::test_a_compressed_unroll_keeps_a_runtime_call_as_a_read
 tests/passes/range/test_scalarize.py::test_a_compressed_unroll_waits_for_its_outer_point
 tests/passes/range/test_scalarize.py::test_a_fixed_dense_body_keeps_its_loop_above_the_budget
