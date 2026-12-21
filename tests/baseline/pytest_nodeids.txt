@@ -2449,6 +2449,7 @@ tests/benchmarks/test_problems.py::test_chain_hessian_uses_the_sampler_bytes_and
 tests/benchmarks/test_problems.py::test_cholesky_checks_the_factor_and_status
 tests/benchmarks/test_problems.py::test_each_input_set_is_timed_and_recorded
 tests/benchmarks/test_problems.py::test_piqp_times_solve_with_state_from_setup
+tests/benchmarks/test_problems.py::test_quadcopter_checks_three_frozen_solves
 tests/benchmarks/test_problems.py::test_record_separates_io_workspace_state_and_stack
 tests/benchmarks/test_problems.py::test_sampling_a_cell_twice_gives_the_same_inputs_and_reference
 tests/benchmarks/test_protocol.py::test_a_case_whose_solver_does_not_load_is_skipped_unless_required[]
@@ -2467,6 +2468,7 @@ tests/benchmarks/test_public_api.py::test_formulations_use_public_api[chain/__in
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[cholesky.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[npmpc/__init__.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[oscillating_masses.py]
+tests/benchmarks/test_public_api.py::test_formulations_use_public_api[quadcopter_tracking.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[race_cars/__init__.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[tinympc_safety_filter.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[unbumpercars/__init__.py]

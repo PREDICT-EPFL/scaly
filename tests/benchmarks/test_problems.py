@@ -190,6 +190,15 @@ def test_piqp_times_solve_with_state_from_setup(tmp_path: Path, monkeypatch: pyt
       check(0, tuple(wrong))
 
 
+@pytest.mark.solver("piqp")
+def test_quadcopter_checks_three_frozen_solves(tmp_path: Path) -> None:
+  case = registry.CASES["quadcopter_tracking/solve/scaly_multistage"]
+  records = _run(case, 10, tmp_path / "cell")
+  assert [record["runtime_status"] for record in records] == ["ok"] * 3, [record["note"] for record in records]
+  assert [record["input_index"] for record in records] == [0, 1, 2]
+  assert len({record["inputs_sha256"] for record in records}) == 3
+
+
 def test_cell_sampler_builds_with_an_empty_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
   user_cache = tmp_path / "user-cache"
   user_cache.mkdir()
