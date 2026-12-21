@@ -142,6 +142,7 @@ def test_local_carries_commit_lanes_together(monkeypatch, isolated_cache):
 
 @needs_cc
 def test_local_carries_switch_partitions_jit_cache(monkeypatch, isolated_cache):
+  monkeypatch.delenv("SCALY_EXP_LOCAL_CARRY_LANES", raising=False)
   fn = _scan(5).instantiate()
   builds = {}
   for probe in ("0", "1"):
@@ -154,12 +155,17 @@ def test_local_carries_switch_partitions_jit_cache(monkeypatch, isolated_cache):
   monkeypatch.setenv("SCALY_EXP_PROBE_THRESHOLDS", "0")
   monkeypatch.setenv(_SWITCH, "0")
   assert fn._compile().lib_path == builds["0", "0"]
+  monkeypatch.setenv(_SWITCH, "1")
+  assert fn._compile().lib_path == builds["0", "1"]
+  monkeypatch.setenv("SCALY_EXP_LOCAL_CARRY_LANES", "12")
+  assert fn._compile().lib_path not in builds.values()
 
 
 @needs_cc
 @pytest.mark.parametrize("case", ["large", "runtime", "gather", "view"])
 def test_local_carries_reject_ineligible_scans(monkeypatch, case):
   monkeypatch.setenv(_SWITCH, "1")
+  monkeypatch.delenv("SCALY_EXP_LOCAL_CARRY_LANES", raising=False)
   lanes = 9 if case == "large" else 2
 
   @sc.function
@@ -192,6 +198,12 @@ def test_local_carries_reject_ineligible_scans(monkeypatch, case):
   program = lower_function(scan)
   assert not _locals(program)
   assert _ring(program)
+  if case == "large":
+    monkeypatch.setenv("SCALY_EXP_LOCAL_CARRY_LANES", str(lanes))
+    assert len(_locals(lower_function(scan))) == lanes
+    actual, (trajectory,) = scan(initial, np.array(trip, dtype=np.int64))
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(trajectory, emitted)
 
 
 @needs_cc

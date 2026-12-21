@@ -22,6 +22,7 @@ from ..utils.env import (
   _guard_producers_enabled,
   _guard_ratio_min_enabled,
   _local_carries_enabled,
+  _local_carry_lanes,
   _probe_thresholds_enabled,
   _share_across_fills_enabled,
 )
@@ -381,6 +382,10 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       or self._memo.compiled._share_across_fills != _share_across_fills_enabled()
       or self._memo.compiled._guard_producers != _guard_producers_enabled()
       or self._memo.compiled._fuse_into_scans != _fuse_into_scans_enabled()
+      or (
+        (self._memo.compiled._local_carries or self._memo.compiled._fuse_into_scans)
+        and self._memo.compiled._local_carry_lanes != _local_carry_lanes()
+      )
       or self._memo.compiled._vector_extrema != _vector_extrema_enabled()
       or self._memo.compiled._extrema_no_unroll != _extrema_no_unroll_enabled()
       or self._memo.compiled._guard_ratio_min != _guard_ratio_min_enabled()

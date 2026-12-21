@@ -50,6 +50,11 @@ def _local_carries_enabled() -> bool:
   return env_bool("SCALY_EXP_LOCAL_CARRIES")
 
 
+def _local_carry_lanes() -> int:
+  """Lane limit shared by local scan carries and scan producer fusion."""
+  return int(os.environ.get("SCALY_EXP_LOCAL_CARRY_LANES") or "8")
+
+
 def _guard_identity_copies_enabled() -> bool:
   return env_bool("SCALY_EXP_GUARD_IDENTITY_COPIES")
 

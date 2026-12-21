@@ -49,6 +49,7 @@ from ...utils.env import (
   _guard_producers_enabled,
   _guard_ratio_min_enabled,
   _local_carries_enabled,
+  _local_carry_lanes,
   _probe_thresholds_enabled,
   _share_across_fills_enabled,
   _vector_extrema_enabled,
@@ -66,7 +67,6 @@ from .symbolic import bounds, box_of, combine, is_const, is_table, linear, range
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _INDEX_ZERO = p.const_int(0)
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
-_LOCAL_CARRY_LANES = 8
 _MIN_IDENTITY_COPY = 16
 _CLIP_DUAL_WIDTH = 2
 _COMPARISONS = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
@@ -1030,7 +1030,7 @@ class _Bufferize:
           or not isinstance(axis_domain := domain_of(axis), Dense)
           or axis.attrs["axis_type"] not in (AxisType.LOOP, AxisType.VECTOR)
           or axis_domain.length != _size(dest)
-          or not 1 <= lanes <= _LOCAL_CARRY_LANES
+          or not 1 <= lanes <= _local_carry_lanes()
           or stride_ != lanes
           or not 0 <= start <= _size(dest) - domain.length * lanes
           or any(version is not producer or _key(a.statement) != invocation or a.slot != nc + segment for version, a in self.sharing.reads[root])
@@ -1831,7 +1831,7 @@ class _Bufferize:
       and not (early or mapped or self.lane_mode or trajectories)
       and self.active is None
       and length_ > 0
-      and sum(carry_sizes) <= _LOCAL_CARRY_LANES
+      and sum(carry_sizes) <= _local_carry_lanes()
     ):
       local_carries = tuple(j for j in range(nc) if j not in in_place and carry_sizes[j] > 0 and graph.inputs[j].dtype == dtypes.float64)
 

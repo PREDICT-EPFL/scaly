@@ -79,6 +79,7 @@ from ..utils.env import (
   _guard_producers_enabled,
   _guard_ratio_min_enabled,
   _local_carries_enabled,
+  _local_carry_lanes,
   _probe_thresholds_enabled,
   _share_across_fills_enabled,
   env,
@@ -393,6 +394,8 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
     toolchain += ":guard-producers"
   if _fuse_into_scans_enabled():
     toolchain += ":fuse-into-scans"
+  if _local_carries_enabled() or _fuse_into_scans_enabled():
+    toolchain += f":local-carry-lanes:{_local_carry_lanes()}"
   if _vector_extrema_enabled():
     toolchain += ":vector-extrema"
   if _extrema_no_unroll_enabled():
@@ -617,6 +620,7 @@ class CompiledFunction:
     "_fun",
     "_probe_thresholds",
     "_local_carries",
+    "_local_carry_lanes",
     "_guard_identity_copies",
     "_fuse_clip_dual",
     "_share_across_fills",
@@ -653,6 +657,7 @@ class CompiledFunction:
     self._share_across_fills = _share_across_fills_enabled()
     self._guard_producers = _guard_producers_enabled()
     self._fuse_into_scans = _fuse_into_scans_enabled()
+    self._local_carry_lanes = _local_carry_lanes() if self._local_carries or self._fuse_into_scans else None
     self._vector_extrema = _vector_extrema_enabled()
     self._extrema_no_unroll = _extrema_no_unroll_enabled()
     self._guard_ratio_min = _guard_ratio_min_enabled()
