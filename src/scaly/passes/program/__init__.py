@@ -11,8 +11,10 @@ from typing import Any
 
 from ...ir.program import ProgramNode
 from ...ir.program_spec import verify_program
+from ...utils.env import _demanded_coords_enabled
 from ._common import prune_procedures
 from .coalesce_stores import coalesce_stores
+from .demanded_coords import restrict_demanded_coords
 from .hoist_reciprocals import hoist_reciprocals
 from .merge_procedures import merge_procedures
 from .narrow_tables import narrow_tables
@@ -73,6 +75,10 @@ def optimize_program(
   for name, fn in PASS_PIPELINE:
     if name == "hoist_reciprocals" and not reciprocal:
       continue
+    if name == "pack_workspace" and _demanded_coords_enabled():
+      prog = timed("demanded_coords", restrict_demanded_coords, prog)
+      if observe is not None:
+        observe("pass:demanded_coords", prog)
     if name == "pack_workspace":
       prog = timed(name, pack_workspace, prog, frame_budget=frame_budget)
     elif name == "prepare_scalar":

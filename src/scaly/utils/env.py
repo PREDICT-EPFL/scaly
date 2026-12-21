@@ -89,6 +89,10 @@ def _guard_ratio_min_enabled() -> bool:
   return env_bool("SCALY_EXP_GUARD_RATIO_MIN")
 
 
+def _demanded_coords_enabled() -> bool:
+  return env_bool("SCALY_EXP_DEMANDED_COORDS")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"

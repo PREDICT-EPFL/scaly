@@ -78,6 +78,7 @@ from ..utils.env import (
   _guard_identity_copies_enabled,
   _guard_producers_enabled,
   _guard_ratio_min_enabled,
+  _demanded_coords_enabled,
   _local_carries_enabled,
   _local_carry_lanes,
   _probe_thresholds_enabled,
@@ -402,6 +403,8 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
     toolchain += ":extrema-no-unroll"
   if _guard_ratio_min_enabled():
     toolchain += ":guard-ratio-min"
+  if _demanded_coords_enabled():
+    toolchain += ":demanded-coords"
   return toolchain
 
 
@@ -629,6 +632,7 @@ class CompiledFunction:
     "_vector_extrema",
     "_extrema_no_unroll",
     "_guard_ratio_min",
+    "_demanded_coords",
     "_artifact",
     "_lib",
     "_symbol",
@@ -661,6 +665,7 @@ class CompiledFunction:
     self._vector_extrema = _vector_extrema_enabled()
     self._extrema_no_unroll = _extrema_no_unroll_enabled()
     self._guard_ratio_min = _guard_ratio_min_enabled()
+    self._demanded_coords = _demanded_coords_enabled()
     self._artifact = _build_artifact(fun)
     self._lib = load_library(
       self._artifact.lib_path,
