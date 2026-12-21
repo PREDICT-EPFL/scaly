@@ -633,7 +633,7 @@ def test_loop_operands_are_computed_once_outside_the_carried_range() -> None:
 
 @needs_cc
 def test_loop_body_fuses_within_one_trip_and_keeps_shared_work_apart() -> None:
-  """Evaluate exp(w) once before the scan and fuse the per-step chain into the carry stores."""
+  """Evaluate exp(w) once before the scan and fuse the per-step chain into the carry updates."""
 
   @sc.function
   def step(c: sc.Vector3d, w: sc.Vector3d, v: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "cn"], Annotated[sc.Scalar64, "y"]]:
@@ -649,9 +649,11 @@ def test_loop_body_fuses_within_one_trip_and_keeps_shared_work_apart() -> None:
   assert _work(root, ProgramOp.EXP) == 3
   assert any(node.op == ProgramOp.EXP for stmt in root.args[: root.args.index(loop)] for node in walk_program(stmt))
   assert not any(node.op == ProgramOp.EXP for node in walk_program(loop))
-  fused = [n for n in walk_program(loop) if n.op == ProgramOp.STORE and any(v.op == ProgramOp.SIN for v in walk_program(n))]
-  assert fused and all(n.args[1].op == ProgramOp.MUL for n in fused)
-  assert len(_privates(root)) == 2
+  fused = [
+    stmt for stmt in loop.args[1:] if stmt.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and any(n.op == ProgramOp.SIN for n in walk_program(stmt))
+  ]
+  assert len(fused) == 3 and all(stmt.args[-1].op == ProgramOp.MUL for stmt in fused)
+  assert len(_privates(root)) == (2 if any(stmt.op == ProgramOp.STORE for stmt in fused) else 1)
   rng = np.random.default_rng(32)
   c0, w, v = rng.uniform(-1, 1, 3), rng.uniform(-1, 1, 3), rng.uniform(-1, 1, (4, 3))
   c, ys = c0, []

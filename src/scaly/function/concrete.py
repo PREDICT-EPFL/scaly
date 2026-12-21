@@ -13,7 +13,7 @@ from ..ir.expr_spec import verify_expr
 from ..ir.layout import LeafLayout, sparse_layout
 from ..ir.match import _apply_lowering
 from ..ir.types import DeviceSpec, Lowering, SparsityPattern, TensorType, dtypes
-from ..utils.env import _probe_thresholds_enabled
+from ..utils.env import _local_carries_enabled, _probe_thresholds_enabled
 from .annotated import Layout
 from .spec import NumericalArray, _Spec, flat_spec, flat_parameters, inferred_outputs
 
@@ -361,7 +361,11 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
 
   def _compile(self) -> CompiledFunction:
     """Lazily JIT-compile this function and cache the handle."""
-    if self._memo.compiled is None or self._memo.compiled._probe_thresholds != _probe_thresholds_enabled():
+    if (
+      self._memo.compiled is None
+      or self._memo.compiled._probe_thresholds != _probe_thresholds_enabled()
+      or self._memo.compiled._local_carries != _local_carries_enabled()
+    ):
       self._memo.compiled = _jit().CompiledFunction(self)
     return self._memo.compiled
 

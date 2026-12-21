@@ -46,6 +46,10 @@ def _probe_thresholds_enabled() -> bool:
   return env_bool("SCALY_EXP_PROBE_THRESHOLDS")
 
 
+def _local_carries_enabled() -> bool:
+  return env_bool("SCALY_EXP_LOCAL_CARRIES")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"

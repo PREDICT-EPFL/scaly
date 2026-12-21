@@ -41,7 +41,7 @@ from ...ir.range import (
   toposort,
 )
 from ...ir.types import dtypes
-from ...utils.env import _probe_thresholds_enabled
+from ...utils.env import _local_carries_enabled, _probe_thresholds_enabled
 from ...utils.names import NameScope
 from ..arith import constant, fold_program
 from ..program._common import rebuild_program
@@ -55,6 +55,7 @@ from .symbolic import bounds, box_of, combine, is_const, is_table, linear, range
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _INDEX_ZERO = p.const_int(0)
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
+_LOCAL_CARRY_LANES = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +212,74 @@ def _probe_predicate(value: RangeNode, uses: Counter[RangeNode], lowered: ChainM
       replacements[reduction] = substitute(body, {**sources, **coordinates}, memo=memo)
     prefixes.append(substitute(value, replacements, memo=memo))
   return alu(ProgramOp.AND, *prefixes)
+
+
+def _local_carry_body(
+  body: list[ProgramNode],
+  rings: dict[int, tuple[ProgramNode, ProgramNode, ProgramNode, ProgramNode, int]],
+  names: NameScope,
+) -> tuple[list[ProgramNode], dict[tuple[int, int], ProgramNode]] | None:
+  # With only scalar statements, every store happens on every trip and no view can escape.
+  if any(s.op != ProgramOp.STORE and not (s.op == ProgramOp.ASSIGN and s.attrs.get("declare")) for s in body):
+    return None
+  addresses = {s.attrs["target"]: s.args[0] for s in body if s.op == ProgramOp.ASSIGN and s.dtype == dtypes.int64}
+  address_vars: set[str] = set()
+
+  def expand(var: ProgramNode) -> ProgramNode:
+    name = var.attrs["name"]
+    address_vars.add(name)
+    return addresses[name]
+
+  expand_index = [Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] in addresses, expand)]
+  expanded: dict[ProgramNode, ProgramNode] = {}
+
+  def location(view: ProgramNode) -> tuple[str, ProgramNode]:
+    at = rewrite(view.args[0], expand_index, rebuild=rebuild_program, fixpoint=False, revisit=True, memo=expanded)
+    return view.attrs["buffer"], at
+
+  reads, writes = {}, {}
+  for j, (old, new, entering, leaving, size) in rings.items():
+    for lane in range(size):
+      reads[old.attrs["name"], _view(_view(old, entering), p.const_int(lane)).args[0]] = (j, lane)
+      writes[new.attrs["name"], _view(_view(new, leaving), p.const_int(lane)).args[0]] = (j, lane)
+  ring_names = {name for name, _ in (*reads, *writes)}
+  loads, stores, written = {}, {}, set()
+  for n in p.walk_program(p.block(*body)):
+    if n.op not in (ProgramOp.LOAD, ProgramOp.STORE) or n.args[0].attrs["buffer"] not in ring_names:
+      continue
+    address = location(n.args[0])
+    if n.op == ProgramOp.LOAD and address in reads:
+      loads[n] = reads[address]
+    elif n.op == ProgramOp.STORE and address in writes and (lane := writes[address]) not in written:
+      stores[n] = lane
+      written.add(lane)
+    else:
+      return None
+  # Check statement multiplicity as well as distinct nodes, which the walk visits once.
+  if len(written) != len(writes) or sum(s in stores for s in body) != len(writes):
+    return None
+
+  locals_ = {lane: p.var(names.allocate("carry"), dtypes.float64) for lane in reads.values()}
+  replace_loads = [Pattern(ProgramOp.LOAD, loads.__contains__, lambda n: locals_[loads[n]])]
+  memo: dict[ProgramNode, ProgramNode] = {}
+  rewritten, commit = [], []
+  for stmt in body:
+    if stmt in stores:
+      value = rewrite(stmt.args[1], replace_loads, rebuild=rebuild_program, fixpoint=False, memo=memo)
+      next_name = names.allocate("next_carry")
+      rewritten.append(p.assign(next_name, value, declare=True))
+      commit.append(p.assign(locals_[stores[stmt]].attrs["name"], p.var(next_name, value.dtype)))
+    else:
+      rewritten.append(rewrite(stmt, replace_loads, rebuild=rebuild_program, fixpoint=False, memo=memo))
+  # Parity addresses may have been named by store scheduling.
+  live: set[str] = set()
+  kept = []
+  for stmt in reversed(rewritten):
+    if stmt.op == ProgramOp.ASSIGN and (target := stmt.attrs["target"]) in address_vars and target not in live:
+      continue
+    live.update(n.attrs["name"] for n in p.walk_program(stmt) if n.op == ProgramOp.VAR)
+    kept.append(stmt)
+  return [*reversed(kept), *commit], locals_
 
 
 class _Bufferize:
@@ -948,6 +1017,15 @@ class _Bufferize:
     in_place = candidates | replaced
     enters = bool(replaced) and enters_loop(node)
     cond_reads = set() if cond is None else set(toposort(cond.stores))
+    local_carries = ()
+    if (
+      _local_carries_enabled()
+      and not (early or mapped or self.lane_mode or trajectories)
+      and self.active is None
+      and length_ > 0
+      and sum(carry_sizes) <= _LOCAL_CARRY_LANES
+    ):
+      local_carries = tuple(j for j in range(nc) if j not in in_place and carry_sizes[j] > 0 and graph.inputs[j].dtype == dtypes.float64)
 
     def slot(j: int, arg: RangeNode) -> ProgramNode:
       if j not in in_place:
@@ -964,19 +1042,24 @@ class _Bufferize:
         return p.const_int((t.attrs["value"] % 2) * carry_sizes[j])
       return _strided_index(offset if j in trajectories else p.mod(t, p.const_int(2)), stride=carry_sizes[j])
 
+    initializers: dict[int, tuple[int, ProgramNode]] = {}
     for j, buf in enumerate(slots):
       if enters and j in replaced and (cond is None or cond.inputs[j] not in cond_reads):
         continue
       start = at(j, p.const_int(0))
       if node.args[j] in self.sharing.initial_fills:
         fill = node.args[j].args[2]
+        value = constant(fill.attrs["value"], fill.dtype)
+        if j in local_carries:
+          initializers[j] = (len(self.top.statements), value)
         axis = self.names.allocate("i")
         position = _strided_index(p.var(axis), start)
-        self.top.statements.append(
-          p.for_(p.range_(axis, 0, carry_sizes[j]), [p.store(_view(buf, position), constant(fill.attrs["value"], fill.dtype))])
-        )
+        self.top.statements.append(p.for_(p.range_(axis, 0, carry_sizes[j]), [p.store(_view(buf, position), value)]))
       else:
-        self.copy(buf, start, self.buffer(node.args[j]), 0, carry_sizes[j])
+        source = self.buffer(node.args[j])
+        if j in local_carries:
+          initializers[j] = (len(self.top.statements), source)
+        self.copy(buf, start, source, 0, carry_sizes[j])
     step = self.scratch(dtypes.int64, 1) if indexed else None
     fixed = [*[_view(slots[j], at(j, p.const_int(0))) for j in range(nc)], *([] if step is None else [step])]
     fixed += [_view(buf, p.const_int(start)) for buf, start in zip(tail[: len(starts)], starts, strict=True)]
@@ -1020,6 +1103,25 @@ class _Bufferize:
       self.top.statements[local_start:] = [s for s in local if s not in discarded]
       body = [s for s in body if s.op != ProgramOp.BUFFER]
     self.done -= skipped
+    promoted: dict[tuple[int, int], ProgramNode] = {}
+    if local_carries and not in_lanes:
+      rings = {j: (slots[j], halves[j], at(j, it), at(j, p.add(it, p.const_int(1))), carry_sizes[j]) for j in local_carries}
+      ring_names = {buf.attrs["name"] for old, new, *_ in rings.values() for buf in (old, new)}
+      if ring_names.isdisjoint(outer_uses) and (promotion := _local_carry_body(body, rings, self.names)) is not None:
+        body, promoted = promotion
+        for j in reversed(local_carries):
+          position, source = initializers[j]
+          self.top.statements[position : position + 1] = [
+            p.assign(
+              promoted[j, lane].attrs["name"],
+              source if source.op == ProgramOp.CONST_FLOAT else p.load(_view(source, p.const_int(lane))),
+              declare=True,
+            )
+            for lane in range(carry_sizes[j])
+          ]
+          del renames[halves[j].attrs["name"]]
+        dead_slots = {slots[j] for j in local_carries}
+        self.top.statements[:] = [s for s in self.top.statements if s not in dead_slots]
     if renames:
       real = Pattern(
         ProgramOp.VIEW,
@@ -1036,7 +1138,10 @@ class _Bufferize:
     taken = it if cond is not None else count
     for j in range(nc):
       if j in outputs:
-        self.copy(outputs[j], 0, slots[j], at(j, taken), carry_sizes[j])
+        if (j, 0) in promoted:
+          self.top.statements.extend(p.store(_view(outputs[j], p.const_int(lane)), promoted[j, lane]) for lane in range(carry_sizes[j]))
+        else:
+          self.copy(outputs[j], 0, slots[j], at(j, taken), carry_sizes[j])
     if count_slot in outputs:
       self.top.statements.append(p.store(_view(outputs[count_slot], p.const_int(0)), taken))
     for j in trajectories:
