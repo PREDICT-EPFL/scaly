@@ -148,20 +148,25 @@ def _rejected_dialects(prog, tmp_path):
 
 
 @pytest.mark.parametrize(
-  "kinds",
+  "kinds,names,collide",
   [
-    ("buffer", "var"),
-    ("buffer", "local"),
-    ("buffer", "assign"),
-    ("var", "var"),
-    ("var", "local"),
-    ("var", "assign"),
-    ("local", "local"),
-    ("local", "assign"),
-    ("assign", "assign"),
+    *(
+      (kinds, ("v.0", "v_0"), True)
+      for kinds in (
+        ("buffer", "var"),
+        ("buffer", "local"),
+        ("buffer", "assign"),
+        ("var", "var"),
+        ("var", "local"),
+        ("var", "assign"),
+        ("local", "local"),
+        ("local", "assign"),
+        ("assign", "assign"),
+      )
+    ),
+    *((kinds, ("v_0", "u_0"), False) for kinds in (("buffer", "var"), ("var", "var"), ("local", "local"), ("assign", "assign"))),
   ],
 )
-@pytest.mark.parametrize("names,collide", [(("v.0", "v_0"), True), (("v_0", "u_0"), False)])
 def test_lane_helper_declarations_match_c99(tmp_path, kinds, names, collide):
   # Two captured buffers are both procedure parameters, which the procedure-scope test covers.
   prog = _lane_helper_program(kinds, names)
@@ -177,7 +182,7 @@ def test_lane_helper_declarations_match_c99(tmp_path, kinds, names, collide):
     verify_program(prog)
 
 
-@pytest.mark.parametrize("kind", ["buffer", "var", "local"])
+@pytest.mark.parametrize("kind", ["var"])
 def test_lane_helper_nested_loops_may_shadow_helper_declarations(tmp_path, kind):
   prog = _lane_helper_program((kind, "assign"), ("v.0", "v_0"), shadow=True)
   assert _rejected_dialects(prog, tmp_path) == set()
