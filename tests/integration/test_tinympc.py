@@ -32,6 +32,7 @@ def _load_tinympc():
 
 tinympc = _load_tinympc()
 random_mpc = importlib.import_module("tinympc.random_mpc")
+safety_filter = importlib.import_module("tinympc.safety_filter")
 Settings = tinympc.Settings
 build_solver = tinympc.build_solver
 reference_solve = tinympc.reference_solve
@@ -149,6 +150,33 @@ def test_disabled_bounds_and_affine_dynamics_match_reference(en_state: bool, en_
   actual = solver.solve(state0, solver.values(**parts))
   expected = reference_solve(A, B, Q, R, N, state0, parts["x0"], xref, uref, xmin=xmin, xmax=xmax, umin=umin, umax=umax, f=f, settings=settings)
   _assert_matches_reference(actual, expected)
+
+
+def test_safety_filter_episode_matches_reference_and_keeps_the_box() -> None:
+  """Every solve of the safety-filter episode matches the NumPy oracle, and the filter keeps the plant in the box the nominal plan leaves."""
+  sf = safety_filter
+  s = sf.scenario()
+  solver = sf.build(s)
+  generated = sf.generated(s, solver)
+  xref = np.zeros((s.N, 4))
+
+  def checked(state, x0, uref):
+    result = generated(state, x0, uref)
+    status, state_next, (x, u), iters = result
+    want_status, want_state, (want_x, want_u), want_iters = reference_solve(
+      s.A, s.B, s.Q, s.R, s.N, state, x0, xref, uref, **s.bounds, settings=sf.SETTINGS
+    )
+    assert (status, iters) == (want_status, want_iters)
+    for got, want in zip((x, u, *state_next), (want_x, want_u, *want_state), strict=True):
+      np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9)
+    return result
+
+  ep = sf.episode(s, solver, checked)
+  assert np.all(ep.status == int(sc.ScalySolveStatus.OK))
+  assert ep.unsafe.any()
+  tol = sf.SETTINGS.abs_pri_tol
+  assert sf.X_BOUND - tol < np.abs(ep.x).max() <= sf.X_BOUND + tol
+  assert np.abs(ep.u).max() <= sf.U_BOUND + tol
 
 
 def test_horizon_loops_stay_rolled_in_generated_c() -> None:

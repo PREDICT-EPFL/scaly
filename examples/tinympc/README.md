@@ -33,4 +33,20 @@ Run the closed-loop script from the repository root:
 PYTHONPATH=examples uv run python -m tinympc.random_mpc
 ```
 
-Second-order cone projections, `safety_filter.py`, `rocket_landing.py`, and the 52-instance microcontroller benchmark parity suite are tracked in [#601](https://github.com/PREDICT-EPFL/scaly/issues/601).
+## Safety filter
+
+`safety_filter.py` keeps a double integrator in the box `|x| <= 1.5`, `|u| <= 2` while a proportional-derivative (PD) controller chases a sinusoid of amplitude 2. At each step the controller's planned inputs are the reference of an MPC problem with `Q = 0` and `R = 100`, so the filter returns admissible inputs close to them. The first filtered input is applied and the warm-start state carries into the next solve. The scenario is the CDC 2024 safety-filter benchmark of [mcu-solver-benchmarks](https://github.com/RoboticExplorationLab/mcu-solver-benchmarks) with softer PD gains: with the benchmark's gains the ADMM stops at its iteration limit on most steps and the plant leaves the box.
+
+```bash
+PYTHONPATH=examples uv run python -m tinympc.safety_filter
+```
+
+```text
+180 steps, 11.4 ADMM iterations per step (max 16), 0 unconverged
+the nominal plan left the box at 118 of 180 steps
+largest |x| 1.501 (box 1.5), largest |u| 2.000 (bound 2.0)
+```
+
+The benchmark case `tinympc_safety_filter/solve/scaly` times one generated `solve` of this filter, as the [benchmarks README](../../benchmarks/README.md) describes.
+
+Second-order cone projections, `rocket_landing.py`, and the 52-instance microcontroller benchmark parity suite are tracked in [#601](https://github.com/PREDICT-EPFL/scaly/issues/601).

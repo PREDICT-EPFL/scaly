@@ -36,6 +36,7 @@ compared.
 | [`unbumpercars`](problems/unbumpercars) | A safety filter that keeps cars apart, with a neural model in its pairwise constraints | number of cars | `hess` |
 | [`cholesky`](problems/cholesky.py) | `sc.linalg.cholesky` of a symmetric positive definite matrix, checked against NumPy | matrix size | `factor` |
 | [`oscillating_masses`](problems/oscillating_masses.py) | The PIQP solver generated with Scaly, on an oscillating-masses MPC problem, with its sparse, dense and multistage backends, checked against PIQP. `setup` runs before timing and the timed call is `solve` | horizon | `solve` |
+| [`tinympc_safety_filter`](problems/tinympc_safety_filter.py) | The [TinyMPC safety filter](../examples/tinympc/README.md#safety-filter) generated with Scaly, timed on a cold solve, a warm solve away from the box and a warm solve on it, each checked against the NumPy reference | horizon | `solve` |
 
 `hess` is the sparse Hessian of the Lagrangian and `jac` the sparse constraint Jacobian, the two
 derivatives IPOPT asks for. Scaly's come from the solver's descriptor. CasADi's come from

@@ -2468,6 +2468,7 @@ tests/benchmarks/test_public_api.py::test_formulations_use_public_api[cholesky.p
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[npmpc/__init__.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[oscillating_masses.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[race_cars/__init__.py]
+tests/benchmarks/test_public_api.py::test_formulations_use_public_api[tinympc_safety_filter.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[unbumpercars/__init__.py]
 tests/benchmarks/test_study.py::test_measurement_reservation_refuses_to_start
 tests/benchmarks/test_study.py::test_progress_is_written_between_commands[0]
@@ -3775,6 +3776,7 @@ tests/integration/test_tinympc.py::test_fixed_bounds_omit_runtime_inputs_and_mat
 tests/integration/test_tinympc.py::test_horizon_loops_stay_rolled_in_generated_c
 tests/integration/test_tinympc.py::test_iteration_limit_returns_max_iter_and_last_iterate
 tests/integration/test_tinympc.py::test_random_mpc_script_runs
+tests/integration/test_tinympc.py::test_safety_filter_episode_matches_reference_and_keeps_the_box
 tests/integration/test_vmap.py::test_gather_fed_chained_vmaps_match_unrolled_calls
 tests/integration/test_vmap.py::test_gather_fed_chained_vmaps_spjac_and_sphess_match_dense
 tests/integration/test_vmap.py::test_matmul_inside_vmap_callee_differentiates
