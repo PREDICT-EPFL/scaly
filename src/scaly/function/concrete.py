@@ -16,6 +16,7 @@ from ..ir.types import DeviceSpec, Lowering, SparsityPattern, TensorType, dtypes
 from ..utils.env import (
   _fuse_clip_dual_enabled,
   _guard_identity_copies_enabled,
+  _guard_producers_enabled,
   _local_carries_enabled,
   _probe_thresholds_enabled,
   _share_across_fills_enabled,
@@ -374,6 +375,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       or self._memo.compiled._guard_identity_copies != _guard_identity_copies_enabled()
       or self._memo.compiled._fuse_clip_dual != _fuse_clip_dual_enabled()
       or self._memo.compiled._share_across_fills != _share_across_fills_enabled()
+      or self._memo.compiled._guard_producers != _guard_producers_enabled()
     ):
       self._memo.compiled = _jit().CompiledFunction(self)
     return self._memo.compiled

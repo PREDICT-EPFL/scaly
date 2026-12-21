@@ -44,6 +44,7 @@ from ...ir.types import dtypes
 from ...utils.env import (
   _fuse_clip_dual_enabled,
   _guard_identity_copies_enabled,
+  _guard_producers_enabled,
   _local_carries_enabled,
   _probe_thresholds_enabled,
   _share_across_fills_enabled,
@@ -291,6 +292,164 @@ def _local_carry_body(
   return [*reversed(kept), *commit], locals_
 
 
+_TRAPS = frozenset({ProgramOp.DIV, ProgramOp.MOD, ProgramOp.FLOORDIV, ProgramOp.FLOORMOD})
+
+
+@dataclass(frozen=True, slots=True)
+class _Guard:
+  """Statements that run only where ``condition`` holds; otherwise ``defaults`` get a constant their readers ignore."""
+
+  members: tuple[RangeNode, ...]
+  condition: RangeNode
+  defaults: tuple[RangeNode, ...]
+
+
+def _cheap(node: RangeNode) -> bool:
+  """Whether ``node`` is arithmetic that cannot trap on scalar entries of inputs at constant positions."""
+  for n in toposort((node,), scalar_args):
+    if n.op == RangeOp.INDEX:
+      if n.args[0].op != RangeOp.PARAM or _kind(n.args[0]) != "input" or not is_const(n.args[1]):
+        return False
+    elif n.op != RangeOp.CONST and (not isinstance(n.op, ProgramOp) or n.dtype.is_integer and n.op in _TRAPS):
+      return False
+  return True
+
+
+def _necessary(stmt: RangeNode) -> RangeNode | None:
+  """The cheap conjuncts of a scalar Boolean store's value, which hold wherever that value is true."""
+  if stmt.op != RangeOp.STORE or stmt.attrs or len(stmt.args) != 3 or not stmt.dtype.is_bool or not is_const(stmt.args[1]):
+    return None
+  found, pending = None, [stmt.args[2]]
+  while pending:
+    n = pending.pop()
+    if n.op == ProgramOp.AND:
+      pending.extend(reversed(n.args))
+    elif _cheap(n):
+      found = n if found is None else alu(ProgramOp.AND, found, n)
+  return found
+
+
+def _key(stmt: RangeNode) -> RangeNode | str:
+  """Every output of one invocation is one statement."""
+  return stmt.attrs["invocation"] if stmt.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP) else stmt
+
+
+def _within(roots: Iterable[RangeNode]) -> list[RangeNode]:
+  return toposort(roots, lambda n: () if n.op in _STATEMENTS or n.op == RangeOp.PARAM else n.args)
+
+
+def _guarded_reads(stmt: RangeNode, members: set[RangeNode | str]) -> list[tuple[RangeNode, dict[RangeNode, None]]] | None:
+  """Each read of ``members`` in the value ``stmt`` stores, with the select predicates true wherever that read matters.
+
+  None when ``stmt`` reads a member anywhere else: in a position, a bound, or as another kind of statement.
+  """
+  if stmt.op != RangeOp.STORE:
+    return None
+  _, position, value, *loops = stmt.args
+  order = _within((value,))
+  positions = [n.args[1] for n in order if n.op == RangeOp.INDEX]
+  if any(n.op == RangeOp.INDEX and _key(n.args[0]) in members for n in _within((position, *loops, *positions))):
+    return None
+  held: dict[RangeNode, dict[RangeNode, None]] = {value: {}}
+  found = []
+  for n in reversed(order):
+    # Positions read no member, so a node only they reach is skipped.
+    if (facts := held.get(n)) is None:
+      continue
+    if n.op == RangeOp.INDEX:
+      if _key(n.args[0]) in members:
+        found.append((n.args[0], facts))
+      continue
+    arms = [(a, facts) for a in n.args]
+    if n.op == ProgramOp.SELECT:
+      arms[1] = (n.args[1], {**facts, n.args[0]: None})
+    for a, known in arms:
+      held[a] = {q: None for q in held[a] if q in known} if a in held else known
+  return found
+
+
+def _guards(statements: Sequence[RangeNode], sharing: _Sharing, skipped: Callable[[RangeNode], bool], called: set[str]) -> dict[RangeNode, _Guard]:
+  """Groups of private producers whose results matter only under a condition available before them, by first member.
+
+  A group ends at a scalar Boolean store with a cheap necessary condition and takes the statements just
+  before it that it, or another such store in the group, reads.
+  """
+  guards: dict[RangeNode, _Guard] = {}
+  end = len(statements)
+  while (last := next((i for i in reversed(range(end)) if _necessary(statements[i]) is not None), None)) is not None:
+    first = last
+    needed = {_key(n) for n in _within(statements[last].args) if n.op in _STATEMENTS}
+    while first > 0 and (_key(statements[first - 1]) in needed or _necessary(statements[first - 1]) is not None):
+      first -= 1
+      needed |= {_key(n) for n in _within(statements[first].args) if n.op in _STATEMENTS}
+    outside = (*statements[:first], *statements[last + 1 :])
+    guard = _guard(statements[first : last + 1], outside, sharing, skipped, called)
+    if guard is not None:
+      guards[guard.members[0]] = guard
+    end = first if guard is not None else last
+  return guards
+
+
+def _guard(
+  group: Sequence[RangeNode], outside: Sequence[RangeNode], sharing: _Sharing, skipped: Callable[[RangeNode], bool], called: set[str]
+) -> _Guard | None:
+  """The guard of ``group``, when every read from outside it is a select arm whose result the skipped path cannot change.
+
+  That holds for a read under a cheap predicate that every outside read sits under, which joins the
+  condition, or under a stored flag whose cheap necessary condition joins it, so the flag stays exact.
+  """
+  members = {_key(s) for s in group}
+  if any(_key(s) in members for s in outside):
+    return None
+  owned: dict[RangeNode, None] = {}
+  for stmt in group:
+    if skipped(stmt) or stmt in sharing.regions:
+      return None
+    if stmt.op == RangeOp.STORE and stmt.args[0].op == RangeOp.PARAM:
+      owned[stmt.args[0]] = None
+    elif stmt.op == RangeOp.CALL and stmt.attrs["kind"] == "call" and stmt.attrs.get("pure"):
+      if stmt.attrs["invocation"] in sharing.fused or stmt.attrs["invocation"] in called:
+        return None
+      owned.update((buf, None) for _, buf in stmt.attrs["outputs"])
+    else:
+      return None
+  if not all(_kind(b) == "private" and sharing.location(b)[0] is b and b not in sharing.groups and len(sharing.writes[b]) == 1 for b in owned):
+    return None
+  readers: dict[RangeNode, None] = {}
+  for b in owned:
+    for version, access in sharing.reads[b]:
+      if access.statement is version or access.statement in sharing.fused_into:
+        return None
+      if _key(access.statement) not in members:
+        readers[access.statement] = None
+  escapes = []
+  for stmt in readers:
+    found = _guarded_reads(stmt, members)
+    if found is None:
+      return None
+    escapes += found
+  if not escapes:
+    return None
+  flags = {s: None for s, _ in escapes if _necessary(s) is not None}
+  if any(s not in flags and (s.op != RangeOp.STORE or _size(s.args[0]) != 1 or s.dtype.is_integer) for s, _ in escapes):
+    return None
+  condition = None
+  for q in escapes[0][1]:
+    if _cheap(q) and all(q in facts for _, facts in escapes):
+      condition = q if condition is None else alu(ProgramOp.AND, condition, q)
+  if flags and all(s in flags or any(q.op == RangeOp.INDEX and q.args[0] in flags for q in facts) for s, facts in escapes):
+    either = None
+    for flag in flags:
+      necessary = _necessary(flag)
+      assert necessary is not None
+      either = necessary if either is None else alu(ProgramOp.OR, either, necessary)
+    assert either is not None
+    condition = either if condition is None else alu(ProgramOp.AND, condition, either)
+  if condition is None:
+    return None
+  return _Guard(tuple(group), condition, tuple({s: None for s, _ in escapes}))
+
+
 class _Bufferize:
   def __init__(
     self,
@@ -322,7 +481,7 @@ class _Bufferize:
   def run(self, sharing: _Sharing, *, hoist: bool = False, fold_reorders: Callable[[str], bool] | None = None) -> list[ProgramNode]:
     self.sharing = sharing
     self.views = sharing.call_views(self.buffers, fold_reorders)
-    statements = (node for node in (sharing.hoisted if hoist else sharing.body) if node.op in _STATEMENTS and node not in sharing.regions)
+    statements = [node for node in (sharing.hoisted if hoist else sharing.body) if node.op in _STATEMENTS and node not in sharing.regions]
 
     def axes(node: RangeNode) -> tuple[RangeNode, ...]:
       if (
@@ -349,19 +508,21 @@ class _Bufferize:
     paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]] = {}
     absorbed: set[RangeNode] = set()
     if _share_across_fills_enabled() and not hoist and not self.lane_mode and self.active is None:
-      statements = iter(self.share_across_fills([node for node in statements if not skipped(node)]))
+      statements = self.share_across_fills([node for node in statements if not skipped(node)])
     if _fuse_clip_dual_enabled() and not hoist and not self.lane_mode and self.active is None:
-      live = tuple(node for node in statements if not skipped(node))
-      paired, absorbed = self.clip_dual_pairs(live)
-      statements = iter(live)
+      statements = [node for node in statements if not skipped(node)]
+      paired, absorbed = self.clip_dual_pairs(tuple(statements))
 
-    ordered = ()
     copies = {}
     if _guard_identity_copies_enabled() and not hoist and not self.lane_mode and self.active is None:
-      ordered = tuple(statements)
-      statements = iter(ordered)
-      copies = {node: (i, *copy) for i, node in enumerate(ordered) if not skipped(node) and (copy := self.identity_copy(node)) is not None}
+      copies = {node: (i, *copy) for i, node in enumerate(statements) if not skipped(node) and (copy := self.identity_copy(node)) is not None}
 
+    guarded = _guard_producers_enabled() and not hoist and not self.lane_mode
+
+    def unavailable(node: RangeNode) -> bool:
+      return skipped(node) or node in paired or node in copies
+
+    guards = _guards(statements, sharing, unavailable, self.called) if guarded else {}
     for loops, group in groupby(statements, axes):
       pending: Iterable[RangeNode] = group
       if loops:
@@ -371,6 +532,8 @@ class _Bufferize:
           continue
         pending = writes
       for node in pending:
+        if node in guards:
+          self.guard(guards[node])
         if skipped(node):
           continue
         if node in paired:
@@ -395,8 +558,8 @@ class _Bufferize:
             and source.attrs["name"] in self.buffers
           ):
             batch = [(node, copy)]
-            for j in range(i + 1, len(ordered)):
-              next_node = ordered[j]
+            for j in range(i + 1, len(statements)):
+              next_node = statements[j]
               if skipped(next_node):
                 continue
               if next_node not in copies or copies[next_node][1:3] != (predicate, invert):
@@ -669,6 +832,25 @@ class _Bufferize:
     if right_view[0] is target[0]:
       return predicate, False, range_store(dest, position, left, loops)
     return None
+
+  def guard(self, guard: _Guard) -> None:
+    """Run the members of ``guard`` in a branch taken where its condition holds, and otherwise store its defaults."""
+    condition = self.lower(guard.condition, [self.top])
+    outer, self.top = self.top, _Scope(self.top.bound, [], self.top.lowered.new_child())
+    for node in guard.members:
+      if node.op == RangeOp.STORE:
+        self.store(node)
+      else:
+        self.control(node)
+      self.done.add(node)
+    taken, self.top = self.top.statements, outer
+    # Buffers stay declared outside the branch, since the readers after it see them.
+    outer.statements.extend(s for s in taken if s.op == ProgramOp.BUFFER)
+    defaults = [
+      p.store(self.view(self.buffer(s.args[0]), self.lower(s.args[1], [outer]), s.args[1]), constant(False if s.dtype.is_bool else 0.0, s.dtype))
+      for s in guard.defaults
+    ]
+    outer.statements.append(p.if_(condition, self.share([s for s in taken if s.op != ProgramOp.BUFFER], lanes=self.in_lanes), defaults))
 
   def contains_lanes(self, stmt: ProgramNode) -> bool:
     """Whether ``stmt`` runs a widened range anywhere inside it."""

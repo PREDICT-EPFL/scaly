@@ -63,6 +63,10 @@ def _share_across_fills_enabled() -> bool:
   return env_bool("SCALY_EXP_SHARE_ACROSS_FILLS")
 
 
+def _guard_producers_enabled() -> bool:
+  return env_bool("SCALY_EXP_GUARD_PRODUCERS")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"
