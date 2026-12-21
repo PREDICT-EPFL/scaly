@@ -18,6 +18,9 @@ _KEYWORDS = set(
   or_eq typeof typeof_unqual xor xor_eq
 """.split()
 )
+# The CasADi entry's parameters, with the solver options it takes when the program calls a solver: see
+# ``pointer_signature`` in codegen/abi.py. The entry inlines the main procedure's body under them.
+ENTRY_PARAMETERS = ("arg", "res", "iw", "w", "mem", "solver_options")
 # C math functions: reserved as identifiers, and as suffixes of generated vector math wrappers.
 C_MATH = set(
   """
@@ -32,9 +35,10 @@ _RESERVED = (
   _KEYWORDS
   | C_MATH
   | {n + suffix for n in C_MATH for suffix in ("f", "l")}
+  | set(ENTRY_PARAMETERS)
   | set(
     """
-  arg res iw w mem solver_options double2 NULL NAN INFINITY HUGE_VAL HUGE_VALF HUGE_VALL
+  double2 NULL NAN INFINITY HUGE_VAL HUGE_VALF HUGE_VALL
   size_t ptrdiff_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t memcpy memmove memset memcmp malloc calloc realloc free abort exit
   printf fprintf sprintf snprintf vprintf vfprintf vsprintf vsnprintf scanf fscanf sscanf getchar
   putchar puts fputs fgets fread fwrite fopen fclose fflush fseek ftell rewind fgetpos fsetpos feof

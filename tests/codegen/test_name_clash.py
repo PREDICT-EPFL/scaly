@@ -18,7 +18,7 @@ from scaly.ir.types import dtypes
 from scaly.passes.program.vector import LaneBuilder
 from scaly.passes.range import lower_function
 from scaly.solvers.graph import solver_descriptor
-from scaly.utils.names import NameScope
+from scaly.utils.names import ENTRY_PARAMETERS, NameScope
 from tests.compilers import c_compiler, check_c_syntax, cxx_compiler
 
 
@@ -202,7 +202,7 @@ def _entry(x: sc.Vector2d) -> Annotated[sc.Vector2d, "out"]:
 @pytest.mark.parametrize(
   "name,rejected",
   [
-    *((name, {"casadi"}) for name in ("arg", "res", "iw", "w", "mem", "solver_options")),
+    *((name, {"casadi"}) for name in ENTRY_PARAMETERS),
     ("x", {"native"}),
     ("y", set()),
   ],

@@ -8,11 +8,7 @@ from __future__ import annotations
 from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind, vector_captures, walk_program
 from .spec import Rule, Spec, VerifyError
 from .types import DType, DeviceSpec
-from ..utils.names import c_ident
-
-# The CasADi entry's parameters, with the solver options it takes when the program calls a solver: see
-# ``pointer_signature`` in codegen/abi.py.
-_ENTRY_PARAMETERS = ("arg", "res", "iw", "w", "mem", "solver_options")
+from ..utils.names import ENTRY_PARAMETERS, c_ident
 
 
 def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
@@ -57,7 +53,7 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
           if root.op == ProgramOp.PROGRAM and node is root.args[-1]:
             # The native entry calls the main procedure as a kernel that declares its parameters, but
             # the CasADi entry inlines its body under the entry's own parameters.
-            declared.update(_ENTRY_PARAMETERS)
+            declared.update(ENTRY_PARAMETERS)
           for name in dict.fromkeys(arg.attrs["name"] for arg in node.args[pc:] if arg.op == ProgramOp.BUFFER):
             _declare_name(name, declared)
         elif op == ProgramOp.FOR:
