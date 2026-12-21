@@ -3615,6 +3615,7 @@ tests/integration/test_piqp_multistage.py::test_blocks_follow_numpy[banded_irreg
 tests/integration/test_piqp_multistage.py::test_blocks_follow_numpy[chain_mass]
 tests/integration/test_piqp_multistage.py::test_blocks_follow_numpy[mpc_arrow]
 tests/integration/test_piqp_multistage.py::test_blocks_follow_numpy[mpc_no_arrow]
+tests/integration/test_piqp_multistage.py::test_closed_loop_solves_at_each_new_state
 tests/integration/test_piqp_multistage.py::test_functions_return_int32_scaly_status
 tests/integration/test_piqp_multistage.py::test_inequality_sides_are_sized_by_their_finite_bounds[one_sided_masses-sparse]
 tests/integration/test_piqp_multistage.py::test_inequality_sides_are_sized_by_their_finite_bounds[one_sided_masses-sparse_multistage]
