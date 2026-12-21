@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 import zipfile
@@ -281,3 +282,45 @@ def test_testpypi_checks_the_exact_bytes_of_every_release_file(release, monkeypa
       release.check_testpypi({"scaly": "0.1.0"}, tmp_path)
   else:
     release.check_testpypi({"scaly": "0.1.0"}, tmp_path)
+
+
+def plan(release, monkeypatch, tmp_path, versions, tagged=()):
+  def git(*args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True, capture_output=True)
+
+  for name, version in versions.items():
+    directory = tmp_path if name == "scaly" else tmp_path / "plugins" / name
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "{version}"\n')
+  git("init", "-q")
+  git("add", ".")
+  git("commit", "-qm", "release")
+  for name in tagged:
+    git("tag", f"{name}-v{versions[name]}")
+  monkeypatch.chdir(tmp_path)
+  monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+  monkeypatch.setattr(sys, "argv", [str(SCRIPT), "plan"])
+  release.main()
+  outputs = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
+  return {p["name"]: p["flags"] for p in json.loads(outputs["packages"])}, outputs["pages"]
+
+
+PLUGINS = ("scaly-sqp", "scaly-piqp", "scaly-ipopt")
+
+
+def test_an_alpha_is_a_prerelease_that_leaves_latest_and_pages_alone(release, monkeypatch, tmp_path):
+  flags, pages = plan(release, monkeypatch, tmp_path, dict.fromkeys(("scaly", *PLUGINS), "0.2.0a1"))
+  assert flags == dict.fromkeys(("scaly", *PLUGINS), ["--latest=false", "--prerelease"])
+  assert pages == "false"
+
+
+def test_a_stable_core_release_becomes_latest_and_publishes_its_documentation(release, monkeypatch, tmp_path):
+  flags, pages = plan(release, monkeypatch, tmp_path, {"scaly": "0.2.0"} | dict.fromkeys(PLUGINS, "0.2.0a1"), tagged=PLUGINS)
+  assert flags == {"scaly": ["--latest"]}
+  assert pages == "true"
+
+
+def test_a_plugin_only_release_leaves_latest_and_pages_alone(release, monkeypatch, tmp_path):
+  flags, pages = plan(release, monkeypatch, tmp_path, dict.fromkeys(("scaly", *PLUGINS), "0.2.0"), tagged=("scaly", "scaly-sqp", "scaly-ipopt"))
+  assert flags == {"scaly-piqp": ["--latest=false"]}
+  assert pages == "false"
