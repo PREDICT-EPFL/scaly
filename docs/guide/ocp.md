@@ -224,18 +224,17 @@ fastest = sc.DiscreteOCP(
     N=K,
     dynamics=cart,
     terminal_cost=duration,
-    terminal=[
-        sc.StageConstraint(at_rest_at_one, lo=0.0, hi=0.0),
-        sc.StageConstraint(duration, lo=0.1),
-    ],
+    terminal=sc.StageConstraint(at_rest_at_one, lo=0.0, hi=0.0),
     u_bounds=(-1.0, 1.0),
     global_vars=["T"],
+    global_bounds={"T": (0.1, None)},
     name="fastest",
 )
 ```
 
-`duration` serves twice, as the terminal cost and, with a lower bound, to keep the duration
-positive. A global variable has no bounds of its own, so a constraint like this one bounds it.
+`global_bounds` maps the name of a global variable to a `(lo, hi)` pair, each side `None`, a
+number or an array of the variable's shape. The bound keeps the duration positive. Like
+`u_bounds`, it becomes a bound on the variable rather than a constraint row.
 
 ## The stage form
 
@@ -252,8 +251,10 @@ print(staged.vars.names, staged.vars.shapes)    # ('z', 'x_N') ((20, 4), (3,))
 
 The state of the stage form is \([x_k, T_k]\), so row \(k\) of `z` holds \([x_k, T_k, u_k]\). It
 is the form that solvers built on a Riccati recursion over the stages require, and the problem
-records the sizes of its stages for them. Without global variables the two forms are the same
-problem. Both are ordinary problems and reach the same solution:
+records the sizes of its stages for them. The bound on \(T\) applies to \(T_0\) alone, since the
+dynamics hold every later copy equal to it, so an active bound has one multiplier in either form.
+Without global variables the two forms are the same problem. Both are ordinary problems and reach
+the same solution:
 
 ```python
 options = {"print_level": 0, "sb": "yes"}

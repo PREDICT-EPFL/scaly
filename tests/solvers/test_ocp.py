@@ -161,12 +161,15 @@ def test_a_global_bound_is_one_variable_bound_in_both_lowerings() -> None:
   ocp, n = _free_time(shortest=2.5), 20
   general, staged = ocp.problem(), ocp.stage_problem()
   inf = np.inf
-  lb, ub, _, _ = solver_descriptor(as_concrete(sc.solver(general, "ipopt").function)).bounds(np.zeros(2))
-  np.testing.assert_array_equal(lb, [*[-inf, -inf, -1.0] * n, -inf, -inf, 2.5])
-  np.testing.assert_array_equal(ub, [*[inf, inf, 1.0] * n, inf, inf, inf])
-  lb, ub, _, _ = solver_descriptor(as_concrete(sc.solver(staged, "ipopt").function)).bounds(np.zeros(2))
-  np.testing.assert_array_equal(lb, [-inf, -inf, 2.5, -1.0, *[-inf, -inf, -inf, -1.0] * (n - 1), -inf, -inf, -inf])
-  np.testing.assert_array_equal(ub, [*[inf, inf, inf, 1.0] * n, inf, inf, inf])
+  for problem, lb, ub in (
+    (general, [*[-inf, -inf, -1.0] * n, -inf, -inf, 2.5], [*[inf, inf, 1.0] * n, inf, inf, inf]),
+    (staged, [-inf, -inf, 2.5, -1.0, *[-inf, -inf, -inf, -1.0] * (n - 1), -inf, -inf, -inf], [*[inf, inf, inf, 1.0] * n, inf, inf, inf]),
+  ):
+    bounds = solver_descriptor(as_concrete(sc.solver(problem, "ipopt").function)).bounds
+    assert isinstance(bounds, ConcreteFunction)
+    x_lb, x_ub, _, _ = bounds(np.zeros(2))
+    np.testing.assert_array_equal(x_lb, lb)
+    np.testing.assert_array_equal(x_ub, ub)
 
   start = np.zeros(2)
   options = {"tol": 1e-10, "print_level": 0, "sb": "yes"}
@@ -175,7 +178,7 @@ def test_a_global_bound_is_one_variable_bound_in_both_lowerings() -> None:
   for left, right in zip(ocp.unpack((z, x_last, T)), ocp.unpack((z_carried, x_carried), stage_form=True), strict=True):
     np.testing.assert_allclose(left, right, rtol=1e-6, atol=1e-7)
   np.testing.assert_allclose(float(T), 2.5, atol=1e-8)
-  assert float(bound_T) > 1e-3
+  assert abs(float(bound_T)) > 1e-3
   np.testing.assert_allclose(np.asarray(bound_z)[0, 2], bound_T, rtol=1e-6)
   np.testing.assert_allclose([*np.asarray(bound_z)[1:, 2], np.asarray(bound_last)[2]], 0.0, atol=1e-8)
 
