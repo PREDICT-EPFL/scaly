@@ -1344,7 +1344,11 @@ class _Bufferize:
 
       self.nest(loops[:j], scopes, accumulate)
       return
-    if "output_batch" in node.attrs:
+    if "runtime_tile" in node.attrs:
+      if combine == "set" and not guard and not skip and self.active is None and not self.lane_mode and self.tile_disjoint(node):
+        self.batched(node, scopes)
+        return
+    elif "output_batch" in node.attrs:
       self.nest(loops[:-1], scopes, lambda inner: self.batched(node, inner))
       return
     target = self.buffer(dest)
@@ -1394,6 +1398,16 @@ class _Bufferize:
     assert size is not None
     stop = size // width * width
     target = self.buffer(dest)
+    if node.attrs.get("runtime_tile"):
+      self.runtime_tile(node, scopes, target, stop, width)
+      if stop < size:
+        name = self.names.allocate("i")
+        scope = _Scope(scopes[-1].bound | {r}, [], scopes[-1].lowered.new_child({r: p.var(name)}))
+        acc = self.lower(reduction, [*scopes, scope])
+        at = self.lower(position, [*scopes, scope])
+        scope.statements.append(p.store(self.view(target, at, position), acc))
+        scopes[-1].statements.append(p.for_(p.range_(name, stop, size, kind=RangeKind.GLOBAL), scope.statements))
+      return
     for first, last, count in ((0, stop, width), (stop, size, 1)):
       if first == last:
         continue
@@ -1421,6 +1435,63 @@ class _Bufferize:
         scope.lowered[reduction] = p.var(acc, reduction.dtype)
         statements.append(p.store(self.view(target, self.lower(position, [*scopes, scope]), position), self.lower(value, [*scopes, scope])))
       scopes[-1].statements.append(p.for_(p.range_(name, first, last, step=count), statements))
+
+  def tile_disjoint(self, node: RangeNode) -> bool:
+    dest, position, reduction, _ = node.args
+    start, body, k = reduction.args
+    target = self.storage_span(dest, private=True)
+    if target is None:
+      return False
+    for read in toposort((position, start, body, *k.args), _operands):
+      if read.op != RangeOp.INDEX or is_table(read.args[0]):
+        continue
+      span = self.storage_span(read.args[0])
+      if span is None or _overlap(target, span):
+        return False
+    return True
+
+  def runtime_tile(self, node: RangeNode, scopes: list[_Scope], target: ProgramNode, last: int, width: int) -> None:
+    _, position, reduction, j = node.args
+    start, term, k = reduction.args
+    shared = next(operand for operand in term.args[0].args if j not in ranges(operand))
+    count = self.lower(k.args[0], scopes)
+    end = _partial_end(p.const_int(0), count, 2)
+    column = self.names.allocate("tile_output")
+    statements: list[ProgramNode] = []
+    bound, values = scopes[-1].bound, scopes[-1].lowered
+    outputs = [_Scope(bound | {j}, statements, values.new_child({j: _strided_index(p.var(column), i)})) for i in range(width)]
+    dtype = reduction.dtype
+    totals = [self.names.allocate("acc") for _ in outputs]
+    partials = [[self.names.allocate("acc") for _ in outputs] for _ in range(2)]
+    for total, output in zip(totals, outputs, strict=True):
+      statements.append(p.assign(total, self.lower(start, [*scopes, output]), dtype, declare=True))
+    statements.extend(p.assign(partial, constant(0, dtype), dtype, declare=True) for lane in partials for partial in lane)
+
+    def updates(at: ProgramNode, accs: list[str], into: list[ProgramNode]) -> None:
+      scope = _Scope(bound | {k}, into, values.new_child({k: at}))
+      coeff = self.lower(shared, [*scopes, scope])
+      name = self.names.allocate("tile_coefficient")
+      into.append(p.assign(name, coeff, dtype, declare=True))
+      for acc, output in zip(accs, outputs, strict=True):
+        lane = _Scope(bound | {j, k}, into, output.lowered.new_child({k: at, shared: p.var(name, dtype)}))
+        value = self.lower(term, [*scopes, output, lane])
+        into.append(p.assign(acc, combine_reduction(p.var(acc, dtype), value, "add"), dtype))
+
+    block, tail = self.names.allocate("r"), self.names.allocate("r")
+    body: list[ProgramNode] = []
+    for lane, accs in enumerate(partials):
+      updates(_strided_index(p.var(block), lane), accs, body)
+    statements.append(p.for_(p.range_(block, 0, end, step=2, kind=RangeKind.REDUCE), body))
+    for accs in partials:
+      for total, partial in zip(totals, accs, strict=True):
+        statements.append(p.assign(total, combine_reduction(p.var(total, dtype), p.var(partial, dtype), "add"), dtype))
+    tail_body: list[ProgramNode] = []
+    updates(p.var(tail), totals, tail_body)
+    statements.append(p.for_(p.range_(tail, end, count, kind=RangeKind.REDUCE), tail_body))
+    for total, output in zip(totals, outputs, strict=True):
+      at = self.lower(position, [*scopes, output])
+      statements.append(p.store(self.view(target, at, position), p.var(total, dtype)))
+    scopes[-1].statements.append(p.for_(p.range_(column, 0, last, step=width), statements))
 
   def compound(self, node: RangeNode) -> None:
     if node.op == RangeOp.SCATTER_ADD:
@@ -2109,10 +2180,7 @@ class _Bufferize:
       if len(r.args) == 2:
         first = self.lower(r.args[1], scopes)
         stop = _strided_index(stop, first)
-    step = p.const_int(width)
-    count = fold_program(p.sub(stop, first))
-    blocks = fold_program(p.div(count, step))
-    end = fold_program(_strided_index(fold_program(p.mul(blocks, step)), first))
+    end = _partial_end(first, stop, width)
     block = self.names.allocate("r")
     name = self.names.allocate("acc")
     acc = p.var(name, node.dtype)
@@ -3176,6 +3244,13 @@ def _disjoint(position: RangeNode, start: int, size: int) -> bool:
 
 def _integer(value: ProgramNode | int) -> ProgramNode:
   return p.const_int(value) if isinstance(value, int) else value
+
+
+def _partial_end(first: ProgramNode, stop: ProgramNode, width: int) -> ProgramNode:
+  step = p.const_int(width)
+  count = fold_program(p.sub(stop, first))
+  blocks = fold_program(p.div(count, step))
+  return fold_program(_strided_index(fold_program(p.mul(blocks, step)), first))
 
 
 def _strided_index(index: ProgramNode, start: ProgramNode | int = 0, stride: int = 1) -> ProgramNode:

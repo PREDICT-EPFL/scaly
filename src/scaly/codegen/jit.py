@@ -83,6 +83,8 @@ from ..utils.env import (
   _restrict_internal_level,
   _unswitch_selects_enabled,
   _drop_dead_fills_enabled,
+  _tile_outputs_enabled,
+  _demanded_coords_vector_enabled,
   _sink_partial_stores_enabled,
   _local_carries_enabled,
   _local_carry_lanes,
@@ -420,6 +422,10 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
     toolchain += ":unswitch-selects"
   if _drop_dead_fills_enabled():
     toolchain += ":drop-dead-fills"
+  if _tile_outputs_enabled():
+    toolchain += ":tile-outputs"
+  if _demanded_coords_vector_enabled():
+    toolchain += ":demanded-coords-vector"
   return toolchain
 
 
@@ -652,6 +658,8 @@ class CompiledFunction:
     "_restrict_internal",
     "_unswitch_selects",
     "_drop_dead_fills",
+    "_tile_outputs",
+    "_demanded_coords_vector",
     "_sink_partial_stores",
     "_artifact",
     "_lib",
@@ -690,6 +698,8 @@ class CompiledFunction:
     self._restrict_internal = _restrict_internal_level()
     self._unswitch_selects = _unswitch_selects_enabled()
     self._drop_dead_fills = _drop_dead_fills_enabled()
+    self._tile_outputs = _tile_outputs_enabled()
+    self._demanded_coords_vector = _demanded_coords_vector_enabled()
     self._sink_partial_stores = _sink_partial_stores_enabled()
     self._artifact = _build_artifact(fun)
     self._lib = load_library(

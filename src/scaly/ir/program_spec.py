@@ -235,7 +235,9 @@ def _for_body(n: ProgramNode) -> str | None:
     if len(n.args) != 2 or n.args[1].op != ProgramOp.FOR or n.args[1].args[0].attrs.get("kind") != RangeKind.VECTOR:
       return "vector helper requires exactly one nested VECTOR range"
     if not isinstance(n.attrs.get("vector_count"), int) or n.attrs["vector_count"] < 1:
-      return "vector helper requires a positive static trip count"
+      return "vector helper requires a positive static capacity"
+  if n.attrs.get("demanded_vector") and ("vector_helper" not in n.attrs or n.attrs.get("vector_single")):
+    return "a demand-bounded vector helper must support a partial chunk"
   return None
 
 

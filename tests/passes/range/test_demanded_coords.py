@@ -9,9 +9,11 @@ import numpy as np
 import pytest
 
 from scaly.ir import program as p
+from scaly.ir.match import Pattern, rewrite
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import dtypes
 from scaly.passes.program import optimize_program
+from scaly.passes.program._common import rebuild_program
 from scaly.passes.program.vector import LaneBuilder
 from scaly.utils.names import NameScope
 from tests.codegen.test_float32 import _run_raw
@@ -256,3 +258,56 @@ def test_switch_partitions_jit_cache(monkeypatch):
     monkeypatch.setenv(_SWITCH, value)
     paths.append(fun._compile().lib_path)
   assert paths[0] == paths[2] and paths[0] != paths[1]
+
+
+@needs_cc
+@pytest.mark.parametrize("extra", ["none", "upper", "full", "unclamped-tail"])
+def test_vector_coordinate_demand(tmp_path, monkeypatch, extra):
+  x, result = _matrix("x"), _matrix("result")
+  product = _matrix("product", "private")
+  i, j, k = (p.var(name) for name in ("i", "j", "k"))
+  scope = NameScope(("i", "j", "k", "x", "product", "result"))
+  lanes = LaneBuilder(scope)
+
+  def columns(count, store):
+    group, _ = lanes.build(p.range_("j", 0, count), [store], count, dtypes.float64, 2, scope, lambda view: 1 if j in walk_program(view) else 0)
+    return group
+
+  at = _index(i, j)
+  update = _put(product, at, p.add(_at(product, at), p.mul(_at(x, _index(k, j)), _at(x, _index(k, i)))))
+  reduction = p.for_(p.range_("k", 0, _N, kind=p.RangeKind.REDUCE), (columns(_N, update),))
+  body = [
+    product,
+    _loop("i", _N * _N, _put(product, i, p.const_float(0.0))),
+    _loop("i", _N * _N, _put(result, i, p.const_float(0.0))),
+    _loop("i", _N, reduction),
+  ]
+  for row in range(_N):
+    at = _index(p.const_int(row), j)
+    reader = columns(_N if extra == "full" else row + 1, _put(result, at, _at(product, at)))
+    if extra == "unclamped-tail" and row == 2:
+      outer, lane = reader.args
+      ordinal = p.add(p.var(outer.attrs["name"]), p.var(lane.args[0].attrs["name"]))
+      reader = rewrite(
+        reader, [Pattern(ProgramOp.MINIMUM, lambda n: n.args[0] is ordinal, lambda _: ordinal)], rebuild=rebuild_program, fixpoint=False
+      )
+    body.append(reader)
+  if extra == "upper":
+    body.append(columns(1, _put(result, p.add(j, p.const_int(1)), _at(product, p.add(j, p.const_int(1))))))
+  prog = p.program((_attrs(p.proc("vector_demand", (x, result), body), input_count=1),))
+  values = np.arange(16.0).reshape(_N, _N) - 7
+  expected = values.T @ values
+  if extra != "full":
+    expected = np.tril(expected)
+  if extra == "upper":
+    expected[0, 1] = values[:, 0] @ values[:, 1]
+  monkeypatch.setenv(_SWITCH, "1")
+  for enabled in (False, True):
+    monkeypatch.setenv("SCALY_EXP_DEMANDED_COORDS_VECTOR", str(int(enabled)))
+    folder = tmp_path / str(enabled)
+    folder.mkdir()
+    optimized = optimize_program(prog)
+    actual = np.empty_like(expected)
+    _run_raw(optimized, folder, [values], [actual])
+    assert actual.tobytes() == expected.tobytes()
+    assert bool(optimized.attrs.get("vector_demand_counts")) == (enabled and extra == "none")

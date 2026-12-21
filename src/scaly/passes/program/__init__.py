@@ -13,6 +13,7 @@ from ...ir.program import ProgramNode
 from ...ir.program_spec import verify_program
 from ...utils.env import (
   _demanded_coords_enabled,
+  _demanded_coords_vector_enabled,
   _drop_dead_fills_enabled,
   _restrict_internal_level,
   _sink_partial_stores_enabled,
@@ -79,6 +80,7 @@ def optimize_program(
   ``timer`` records the time of each pass and of the verification around them.
   """
   timed = (timer or PassTimer()).run
+  scalar_demand, vector_demand = _demanded_coords_enabled(), _demanded_coords_vector_enabled()
   timed("verify_program", verify_program, prog)
   for name, fn in PASS_PIPELINE:
     if name == "hoist_reciprocals" and not reciprocal:
@@ -87,8 +89,8 @@ def optimize_program(
       prog = timed("static_pieces", split_static_pieces, prog)
       if observe is not None:
         observe("pass:static_pieces", prog)
-    if name == "pack_workspace" and _demanded_coords_enabled():
-      prog = timed("demanded_coords", restrict_demanded_coords, prog)
+    if name == "pack_workspace" and (scalar_demand or vector_demand):
+      prog = timed("demanded_coords", lambda pr: restrict_demanded_coords(pr, scalar=scalar_demand, vector=vector_demand), prog)
       if observe is not None:
         observe("pass:demanded_coords", prog)
     if name == "pack_workspace" and _drop_dead_fills_enabled():

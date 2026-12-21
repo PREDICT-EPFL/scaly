@@ -117,6 +117,14 @@ def _drop_dead_fills_enabled() -> bool:
   return env_bool("SCALY_EXP_DROP_DEAD_FILLS")
 
 
+def _tile_outputs_enabled() -> bool:
+  return env_bool("SCALY_EXP_TILE_OUTPUTS")
+
+
+def _demanded_coords_vector_enabled() -> bool:
+  return env_bool("SCALY_EXP_DEMANDED_COORDS_VECTOR")
+
+
 def shared_lib_ext() -> str:
   if sys.platform == "darwin":
     return ".dylib"

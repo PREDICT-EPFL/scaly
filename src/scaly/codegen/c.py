@@ -920,6 +920,16 @@ def _emit_vector_calls(stmt: ProgramNode, captures: LaneCaptures, ptr_expr: dict
   ]
   args += [c_ident(n.attrs["name"]) for n in variables]
   suffix = ", " + ", ".join(args) if args else ""
+  if stmt.attrs.get("demanded_vector"):
+    limit = _emit_scalar(stmt.args[0].args[1], ptr_expr, index=True)
+    remainder = f"({limit} % {width})"
+    lines += [
+      f"{pad}for (long long {outer} = 0; {outer} <= {limit} - {width}; {outer} += {width}) {{",
+      f"{pad}  {helper}({outer}, {width}{suffix});",
+      f"{pad}}}",
+      f"{pad}if ({remainder}) {helper}({limit} - {remainder}, {remainder}{suffix});",
+    ]
+    return
   if stmt.attrs.get("vector_single"):
     lines.append(f"{pad}{helper}(0, {count}{suffix});")
     return

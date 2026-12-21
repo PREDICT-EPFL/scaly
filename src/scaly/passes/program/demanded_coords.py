@@ -11,10 +11,11 @@ import operator
 from ...ir import program as p
 from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp as Op, walk_program
-from ._common import _call_arg_buffer, _proc_parts, _size_of, buffer_refs, name_scope, rebuild_program
+from ._common import _call_arg_buffer, _proc_parts, _size_of, buffer_refs, name_scope, rebuild_program, trip_count
 
 _MAX_COORDS = 8192
 _MAX_VISITS = 80_000
+_MAX_VECTOR_VISITS = 150_000
 _MAX_EXPRESSIONS = 1_000_000
 _MAX_ROUNDS = 4
 _BINARY = {
@@ -38,6 +39,7 @@ class _Square:
   column: ProgramNode
   store: ProgramNode
   scalar_column: ProgramNode
+  old: ProgramNode | None = None
 
 
 def _extent(loop: ProgramNode) -> int | None:
@@ -96,40 +98,54 @@ def _simple_column(column: ProgramNode) -> ProgramNode | None:
   return store
 
 
-def _scalar_column(loop: ProgramNode, size: int, scalar_name: str) -> ProgramNode | None:
-  """Scalarize the standard contiguous lane helper for load/subtract-only columns."""
+def _vector_column(loop: ProgramNode, size: int, scalar_name: str, *, sample: bool = False) -> ProgramNode | None:
+  """Use the logical column for every access, including the last valid column read by inactive lanes."""
   if not loop.attrs.get("vector_helper") or loop.attrs.get("vector_mapped") or len(loop.args) != 2:
     return None
   outer, lane_loop = loop.args
-  if outer.args[:2] != (p.const_int(0), p.const_int(size)) or lane_loop.op != Op.FOR or lane_loop.attrs.get("exit_var"):
+  if outer.args[0] is not p.const_int(0) or lane_loop.op != Op.FOR or lane_loop.attrs.get("exit_var"):
     return None
   lane, *body = lane_loop.args
   if lane.attrs["kind"] != p.RangeKind.VECTOR or lane.args[0] is not p.const_int(0) or lane.args[2] is not p.const_int(1):
     return None
   start, j = p.var(outer.attrs["name"]), p.var(lane.attrs["name"])
   width = outer.args[2]
-  expected = ProgramNode(Op.MINIMUM, (width, p.sub(p.const_int(size), start)), dtype=start.dtype)
+  stop = outer.args[1]
+  bounded = loop.attrs.get("demanded_vector")
+  if bounded:
+    if not sample or stop.op != Op.ADD or stop.args[1] is not p.const_int(1):
+      return None
+  elif stop is not p.const_int(size):
+    return None
+  expected = ProgramNode(Op.MINIMUM, (width, p.sub(stop, start)), dtype=start.dtype)
   if lane.args[1] is not expected:
     return None
   column = p.var(scalar_name)
-  clamped = ProgramNode(Op.MINIMUM, (p.add(start, j), p.const_int(size - 1)), dtype=start.dtype)
+  last = stop.args[0] if bounded else p.const_int(size - 1)
+  clamped = ProgramNode(Op.MINIMUM, (p.add(start, j), last), dtype=start.dtype)
   scalar = rewrite(
     p.block(*body),
     [Pattern(Op.MINIMUM, lambda n: n is clamped, lambda _: column)],
     rebuild=rebuild_program,
     fixpoint=False,
   )
-  if scalar.args == tuple(body):
+  if scalar.args == tuple(body) and not sample:
     return None
   for node in walk_program(scalar):
     if node.op == Op.VAR and (node in (start, j, width) or node.attrs["name"] in (start.attrs["name"], j.attrs["name"])):
       return None
-    if node.dtype.is_floating and node.op not in (Op.BLOCK, Op.ASSIGN, Op.STORE, Op.LOAD, Op.VIEW, Op.CONST_FLOAT, Op.VAR, Op.SUB):
+    if not sample and node.dtype.is_floating and node.op not in (Op.BLOCK, Op.ASSIGN, Op.STORE, Op.LOAD, Op.VIEW, Op.CONST_FLOAT, Op.VAR, Op.SUB):
       return None
-  return p.for_(p.range_(scalar_name, 0, size), scalar.args)
+    if sample and node.op == Op.VIEW and node.attrs.get("lane_local"):
+      return None
+  if sample and any(n.op != Op.ASSIGN or not n.attrs.get("declare") for n in scalar.args[:-1]):
+    return None
+  if sample and (not scalar.args or scalar.args[-1].op != Op.STORE or not scalar.args[-1].dtype.is_floating):
+    return None
+  return p.for_(p.range_(scalar_name, 0, stop), scalar.args)
 
 
-def _squares(proc: ProgramNode, private: dict[str, ProgramNode], vector_locals: set[str]) -> dict[ProgramNode, _Square]:
+def _squares(proc: ProgramNode, private: dict[str, ProgramNode], vector_locals: set[str], *, split_rows: bool = False) -> dict[ProgramNode, _Square]:
   names = name_scope(proc)
   result: dict[ProgramNode, _Square] = {}
   parents: Counter[ProgramNode] = Counter()
@@ -137,12 +153,24 @@ def _squares(proc: ProgramNode, private: dict[str, ProgramNode], vector_locals: 
     for arg in row.args:
       if arg.op == Op.FOR:
         parents[arg] += 1
-    if (size := _extent(row)) is None or size < 2:
+    if row.op != Op.FOR:
+      continue
+    size = _extent(row)
+    if split_rows and not row.attrs.get("exit_var") and not row.args[0].attrs.get("carried"):
+      first, stop, step = row.args[0].args
+      if first.op == stop.op == Op.CONST_INT and 0 <= first.attrs["value"] < stop.attrs["value"] and step is p.const_int(1):
+        size = stop.attrs["value"]
+    if size is None or size < 2:
       continue
     for column in row.args[1:]:
       if column.op != Op.FOR:
         continue
-      scalar = column if _extent(column) == size else _scalar_column(column, size, names.allocate("demand_col"))
+      extent = size
+      if split_rows:
+        extent = _extent(column) or column.attrs.get("vector_count", 0)
+        if extent < size:
+          continue
+      scalar = column if _extent(column) == extent else _vector_column(column, extent, names.allocate("demand_col"))
       if scalar is None or (store := _simple_column(scalar)) is None:
         continue
       if scalar is not column and vector_locals.intersection(buffer_refs(scalar).reads):
@@ -151,6 +179,65 @@ def _squares(proc: ProgramNode, private: dict[str, ProgramNode], vector_locals: 
         result[column] = _Square(row, column, store, scalar)
   # Replacing an interned loop must be valid in every occurrence and under the same row variable.
   return {column: shape for column, shape in result.items() if parents[column] == 1 and parents[shape.row] == 1}
+
+
+def _vector_squares(proc: ProgramNode, private: dict[str, ProgramNode], columns: dict[ProgramNode, ProgramNode]) -> dict[ProgramNode, _Square]:
+  result: dict[ProgramNode, _Square] = {}
+  parents: Counter[ProgramNode] = Counter(arg for n in walk_program(proc) for arg in n.args if arg.op == Op.FOR)
+  for row in walk_program(proc):
+    if (size := _extent(row)) is None or size < 2 or parents[row] != 1:
+      continue
+    for reduction in row.args[1:]:
+      if reduction.op != Op.FOR or len(reduction.args) < 2 or parents[reduction] != 1:
+        continue
+      rng, *prelude, column = reduction.args
+      if (
+        rng.attrs["kind"] != p.RangeKind.REDUCE
+        or not trip_count(rng)
+        or any(n.op != Op.ASSIGN or not n.attrs.get("declare") for n in prelude)
+        or parents[column] != 1
+        or column.attrs.get("vector_count") != size
+        or column.attrs.get("demanded_vector")
+        or (scalar := columns.get(column)) is None
+      ):
+        continue
+      store = scalar.args[-1]
+      target, value = store.args
+      name = target.attrs["buffer"]
+      if (
+        name not in private
+        or target.attrs.get("lane_stride") != 1
+        or value.op != Op.ADD
+        or value.args[0] is not p.load(target)
+        or value.args[1].op != Op.MUL
+      ):
+        continue
+      old = value.args[0]
+      if any(
+        n.op == Op.LOAD and n.args[0].attrs["buffer"] == name and not (stmt is store and n is old)
+        for stmt in (*prelude, *scalar.args[1:-1], value.args[1], store)
+        for n in walk_program(stmt)
+      ):
+        continue
+      result[column] = _Square(row, column, store, scalar, old)
+  targets = Counter(shape.store.args[0].attrs["buffer"] for shape in result.values())
+  return {column: shape for column, shape in result.items() if targets[shape.store.args[0].attrs["buffer"]] == 1}
+
+
+def _restrict_vector(column: ProgramNode, row: ProgramNode) -> ProgramNode:
+  outer, body = column.args
+  lane = body.args[0]
+  first, size, width = outer.args
+  start = p.var(outer.attrs["name"])
+  stop = p.add(row, p.const_int(1))
+  valid = ProgramNode(Op.MINIMUM, (width, p.sub(stop, start)), dtype=start.dtype)
+  ordinal = p.add(start, p.var(lane.attrs["name"]))
+  old = ProgramNode(Op.MINIMUM, (ordinal, p.const_int(size.attrs["value"] - 1)), dtype=start.dtype)
+  clamp = ProgramNode(Op.MINIMUM, (ordinal, row), dtype=start.dtype)
+  statements = rewrite(p.block(*body.args[1:]), [Pattern(Op.MINIMUM, lambda n: n is old, lambda _: clamp)], rebuild=rebuild_program, fixpoint=False)
+  bounded = rebuild_program(body, (rebuild_program(lane, (lane.args[0], valid, lane.args[2])), *statements.args))
+  attrs = {key: value for key, value in column.attrs.items() if key != "vector_single"}
+  return ProgramNode(column.op, (rebuild_program(outer, (first, stop, width)), bounded), {**attrs, "demanded_vector": True}, dtype=column.dtype)
 
 
 def _coerce(n: ProgramNode, value: int | None) -> int | None:
@@ -218,13 +305,35 @@ class _Demand:
     self.written = buffer_refs(proc).writes
     vector_locals = {name for name, buf in self.buffers.items() if buf.attrs.get("lane_local") or "chunk_scope" in buf.attrs}
     eligible = {name: buf for name, buf in self.private.items() if buf.dtype.is_floating}
-    self.squares = _squares(proc, eligible, vector_locals) if producers else {}
+    self.squares = _squares(proc, eligible, vector_locals, split_rows=study.vector) if producers and study.scalar else {}
+    self.columns = {}
+    if study.vector:
+      names = name_scope(proc)
+      for group in walk_program(proc):
+        if group.op != Op.FOR or "vector_helper" not in group.attrs:
+          continue
+        col = _vector_column(group, group.attrs["vector_count"], names.allocate("demand_lane"), sample=True)
+        if col is not None:
+          refs = buffer_refs(col)
+          if not vector_locals.intersection(refs.reads | refs.writes):
+            self.columns[group] = col
+      if producers:
+        vectors = _vector_squares(proc, eligible, self.columns)
+        vector_targets = {shape.store.args[0].attrs["buffer"] for shape in vectors.values()}
+        vector_targets.update(col.args[-1].args[0].attrs["buffer"] for group, col in self.columns.items() if group.attrs.get("demanded_vector"))
+        self.squares = {
+          **{loop: shape for loop, shape in self.squares.items() if shape.store.args[0].attrs["buffer"] not in vector_targets},
+          **vectors,
+        }
     self.skipped: dict[ProgramNode, set[int]] = {n: set() for n in self.squares}
+    self.kept: dict[ProgramNode, set[int]] = {n: set() for n, shape in self.squares.items() if shape.old is not None}
+    self.ignore_read: ProgramNode | None = None
     self.unproved: set[ProgramNode] = set()
     self.vars: dict[str, int | None] = {}
     self.cells: dict[tuple[str, int], int] = {}
     self.integer_scratch = {name for name, buf in self.private.items() if buf.dtype.is_integer or buf.dtype.is_bool}
     self.visits = 0
+    self.max_visits = _MAX_VECTOR_VISITS if study.vector else _MAX_VISITS
     self.expressions = 0
     self.fills: dict[ProgramNode, str] = {}
     self.live_fills: dict[ProgramNode, set[int]] = {}
@@ -272,7 +381,8 @@ class _Demand:
       view = node.args[0]
       index = self.expr(view.args[0])
       name = view.attrs["buffer"]
-      self.read(name, index)
+      if node is not self.ignore_read:
+        self.read(name, index)
       if index is not None and (buf := self.buffers.get(name)) is not None and (node.dtype.is_integer or node.dtype.is_bool):
         if buf.attrs["address_space"] == "constant" and 0 <= index < self.sizes[name] and "values" in buf.attrs:
           return _coerce(node, int(buf.attrs["values"][index]))
@@ -355,7 +465,7 @@ class _Demand:
 
   def statement(self, stmt: ProgramNode) -> None:
     self.visits += 1
-    if self.visits > _MAX_VISITS:
+    if self.visits > self.max_visits:
       raise _BudgetExceeded
     op = stmt.op
     if stmt in self.fills:
@@ -419,6 +529,9 @@ class _Demand:
   def loop(self, stmt: ProgramNode) -> None:
     shape = self.squares.get(stmt)
     if stmt.attrs.get("vector_helper"):
+      if (scalar := self.columns.get(stmt)) is not None:
+        self.loop_scalar(scalar if shape is None else shape.scalar_column, shape)
+        return
       # A retained helper may issue wider or speculative reads. Sample only the proposed scalar writer.
       previously_unproved = stmt in self.unproved
       self.opaque(stmt, "vector reader")
@@ -439,7 +552,7 @@ class _Demand:
     i = self.expr(start)
     while i is not None:
       self.visits += 1
-      if self.visits > _MAX_VISITS:
+      if self.visits > self.max_visits:
         raise _BudgetExceeded
       self.vars[name] = i
       end = self.expr(stop)
@@ -474,18 +587,27 @@ class _Demand:
       self.unproved.add(shape.column)
     elif i > row:
       self.skipped[shape.column].add(index)
+    elif shape.old is not None:
+      self.kept[shape.column].add(index)
+    self.ignore_read = shape.old
     self.statement(shape.store)
+    self.ignore_read = None
     self.vars.update(saved)
 
-  def restrict(self, proc: ProgramNode) -> ProgramNode:
+  def restrict(self, proc: ProgramNode, vector_counts: Counter[str]) -> ProgramNode:
     replacements = {}
     for loop, shape in self.squares.items():
       name = shape.store.args[0].attrs["buffer"]
       skipped = self.skipped[loop]
       if loop in self.unproved or name in self.full or not self.reads[name] or not skipped or not skipped.isdisjoint(self.reads[name]):
         continue
-      rng, *body = shape.scalar_column.args
       row = p.var(shape.row.args[0].attrs["name"])
+      if shape.old is not None:
+        if skipped.isdisjoint(self.kept[loop]):
+          replacements[loop] = _restrict_vector(loop, row)
+          vector_counts[proc.attrs["name"]] += len(skipped)
+        continue
+      rng, *body = shape.scalar_column.args
       stop = p.add(row, p.const_int(1))
       replacements[loop] = rebuild_program(shape.scalar_column, (rebuild_program(rng, (rng.args[0], stop, rng.args[2])), *body))
     if not replacements:
@@ -494,7 +616,8 @@ class _Demand:
 
 
 class _Study:
-  def __init__(self, prog: ProgramNode) -> None:
+  def __init__(self, prog: ProgramNode, *, scalar: bool = True, vector: bool = False) -> None:
+    self.scalar, self.vector = scalar, vector
     self.procs = {proc.attrs["name"]: proc for proc in prog.args}
     self.summaries: dict[str, _Demand | None] = {}
 
@@ -507,19 +630,22 @@ class _Study:
     return self.summaries.get(name)
 
 
-def restrict_demanded_coords(prog: ProgramNode) -> ProgramNode:
+def restrict_demanded_coords(prog: ProgramNode, *, scalar: bool = True, vector: bool = False) -> ProgramNode:
   """Iterate through pure producers, exposing upstream coordinates after each restriction."""
+  vector_counts: Counter[str] = Counter()
   for _ in range(_MAX_ROUNDS):
-    study = _Study(prog)
+    study = _Study(prog, scalar=scalar, vector=vector)
     procedures = []
     for proc in prog.args:
       analysis = _Demand(proc, study, producers=True)
       if analysis.squares:
         analysis.run()
-      procedures.append(analysis.restrict(proc))
+      procedures.append(analysis.restrict(proc, vector_counts))
     if tuple(procedures) == prog.args:
-      return prog
+      break
     prog = rebuild_program(prog, tuple(procedures))
+  if vector_counts:
+    return ProgramNode(prog.op, prog.args, {**prog.attrs, "vector_demand_counts": tuple(sorted(vector_counts.items()))}, dtype=prog.dtype)
   return prog
 
 

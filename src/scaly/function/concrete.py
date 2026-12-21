@@ -26,6 +26,8 @@ from ..utils.env import (
   _restrict_internal_level,
   _unswitch_selects_enabled,
   _drop_dead_fills_enabled,
+  _tile_outputs_enabled,
+  _demanded_coords_vector_enabled,
   _sink_partial_stores_enabled,
   _local_carries_enabled,
   _local_carry_lanes,
@@ -400,6 +402,8 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       or self._memo.compiled._restrict_internal != _restrict_internal_level()
       or self._memo.compiled._unswitch_selects != _unswitch_selects_enabled()
       or self._memo.compiled._drop_dead_fills != _drop_dead_fills_enabled()
+      or self._memo.compiled._tile_outputs != _tile_outputs_enabled()
+      or self._memo.compiled._demanded_coords_vector != _demanded_coords_vector_enabled()
       or self._memo.compiled._sink_partial_stores != _sink_partial_stores_enabled()
     ):
       self._memo.compiled = _jit().CompiledFunction(self)

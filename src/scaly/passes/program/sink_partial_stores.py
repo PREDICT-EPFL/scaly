@@ -30,26 +30,23 @@ def _same_tree(a: ProgramNode, b: ProgramNode) -> bool:
   )
 
 
-def _lane_address(index: ProgramNode, group: ProgramNode, lane: ProgramNode) -> bool:
+def _lane_address(index: ProgramNode, group: ProgramNode, lane: ProgramNode, *, bounded: bool = False) -> bool:
   # For valid lanes the clamp is the output's logical column. Accept a single
   # column plus a lane-independent offset, so every group writes distinct cells.
   names = {group.attrs["name"], lane.attrs["name"]}
   if index.op == Op.ADD:
     left, right = index.args
     if not _names(left) & names:
-      return _lane_address(right, group, lane)
+      return _lane_address(right, group, lane, bounded=bounded)
     if not _names(right) & names:
-      return _lane_address(left, group, lane)
+      return _lane_address(left, group, lane, bounded=bounded)
   if index.op != Op.MINIMUM:
     return False
   col, last = index.args
-  return (
-    last.op == Op.CONST_INT
-    and last.attrs["value"] == group.args[1].attrs["value"] - 1
-    and col.op == Op.ADD
-    and all(n.op == Op.VAR for n in col.args)
-    and _names(col) == names
-  )
+  stop = group.args[1]
+  static = stop.op == Op.CONST_INT and last.op == Op.CONST_INT and last.attrs["value"] == stop.attrs["value"] - 1
+  prefix = bounded and stop is p.add(last, p.const_int(1)) and not _names(last) & names
+  return (static or prefix) and col.op == Op.ADD and all(n.op == Op.VAR for n in col.args) and _names(col) == names
 
 
 def _with_body(loop: ProgramNode, statements: tuple[ProgramNode, ...]) -> ProgramNode:
@@ -110,7 +107,9 @@ def _sink(loop: ProgramNode, disjoint: Callable[[str, str], bool], names: NameSc
   if any(n.op == Op.LOAD for n in address_nodes) or any(n.op == Op.VAR and n.attrs["name"] in reduction_names for n in address_nodes):
     return None
   if group is not None and lane is not None:
-    if not target.attrs.get("lane_stride") == 1 or not _lane_address(index, group.args[0], lane.args[0]):
+    if not target.attrs.get("lane_stride") == 1 or not _lane_address(
+      index, group.args[0], lane.args[0], bounded=bool(group.attrs.get("demanded_vector"))
+    ):
       return None
 
   for expr in (*prelude, value):
