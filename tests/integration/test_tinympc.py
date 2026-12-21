@@ -159,9 +159,13 @@ def test_safety_filter_episode_matches_reference_and_keeps_the_box() -> None:
   solver = sf.build(s)
   generated = sf.generated(s, solver)
   xref = np.zeros((s.N, 4))
+  incoming = [solver.zero_state()]
 
   def checked(state, x0, uref):
+    for got, want in zip(state, incoming[-1], strict=True):
+      np.testing.assert_array_equal(got, want)
     result = generated(state, x0, uref)
+    incoming.append(result[1])
     status, state_next, (x, u), iters = result
     want_status, want_state, (want_x, want_u), want_iters = reference_solve(
       s.A, s.B, s.Q, s.R, s.N, state, x0, xref, uref, **s.bounds, settings=sf.SETTINGS
@@ -174,9 +178,9 @@ def test_safety_filter_episode_matches_reference_and_keeps_the_box() -> None:
   ep = sf.episode(s, solver, checked)
   assert np.all(ep.status == int(sc.ScalySolveStatus.OK))
   assert ep.unsafe.any()
-  tol = sf.SETTINGS.abs_pri_tol
-  assert sf.X_BOUND - tol < np.abs(ep.x).max() <= sf.X_BOUND + tol
-  assert np.abs(ep.u).max() <= sf.U_BOUND + tol
+  assert sf.SETTINGS.abs_pri_tol == 1e-2
+  assert 1.5 - 1e-2 < np.abs(ep.x).max() <= 1.5 + 1e-2
+  assert np.abs(ep.u).max() <= 2.0 + 1e-2
 
 
 def test_horizon_loops_stay_rolled_in_generated_c() -> None:
