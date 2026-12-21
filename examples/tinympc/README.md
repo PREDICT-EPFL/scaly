@@ -35,7 +35,11 @@ PYTHONPATH=examples uv run python -m tinympc.random_mpc
 
 ## Safety filter
 
-`safety_filter.py` keeps a double integrator in the box `|x| <= 1.5`, `|u| <= 2` while a proportional-derivative (PD) controller chases a sinusoid of amplitude 2. At each step the controller's planned inputs are the reference of an MPC problem with `Q = 0` and `R = 100`, so the filter returns admissible inputs close to them. The first filtered input is applied and the warm-start state carries into the next solve. The scenario is the CDC 2024 safety-filter benchmark of [mcu-solver-benchmarks](https://github.com/RoboticExplorationLab/mcu-solver-benchmarks) with softer PD gains: with the benchmark's gains the ADMM stops at its iteration limit on most steps and the plant leaves the box.
+`safety_filter.py` keeps a double integrator in the box `|x| <= 1.5`, `|u| <= 2` while a proportional-derivative (PD) controller chases `2 sin(t)` in both positions. At each step the controller's planned inputs are the input reference of an MPC problem with `Q = 0` and `R = 100`. The first filtered input is applied and the warm-start state carries into the next solve.
+
+The solver keeps TinyMPC's conventions. It weights the references by `R + rho`, and its terminal cost is the Riccati solution for `Q + rho I`, which pulls the last state towards zero. The filtered inputs therefore differ from the planned ones even where the plan is safe, and in this episode the input bound and the terminal cost hold the plant near the box. The applied input is the solver's `u[0]` rather than its projection on the box, so the input and the next state meet their bounds to within the primal tolerance of `1e-2`.
+
+The scenario is the safety-filter benchmark of the 2024 IEEE Conference on Decision and Control (CDC) TinyMPC paper, from [mcu-solver-benchmarks](https://github.com/RoboticExplorationLab/mcu-solver-benchmarks), with PD gains of 2.5 instead of 7 and 3. With the benchmark's gains the ADMM stops at its iteration limit on 142 of 180 steps, as the original code does, and the plant leaves the box by up to 0.036.
 
 ```bash
 PYTHONPATH=examples uv run python -m tinympc.safety_filter
@@ -43,7 +47,7 @@ PYTHONPATH=examples uv run python -m tinympc.safety_filter
 
 ```text
 180 steps, 11.4 ADMM iterations per step (max 16), 0 unconverged
-the nominal plan left the box at 118 of 180 steps
+the solution lies on the input bound at 116 steps and on the state bound at 5
 largest |x| 1.501 (box 1.5), largest |u| 2.000 (bound 2.0)
 ```
 

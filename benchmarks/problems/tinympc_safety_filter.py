@@ -45,8 +45,10 @@ def sample(n: int, function) -> Sample:
   safety_filter.episode(s, solver, reference, steps=STEPS[-1] + 1)
   samples = [calls[k] for k in STEPS]
   off, on = (dict(zip(STATE_FIELDS, result[1], strict=True)) for _, result in samples[1:])
-  assert np.abs(off["vnew"]).max() < safety_filter.X_BOUND and np.abs(off["znew"]).max() < safety_filter.U_BOUND
-  assert np.abs(on["vnew"]).max() == safety_filter.X_BOUND
+  assert np.abs(off["vnew"]).max() < safety_filter.X_BOUND and np.abs(off["znew"]).max() < safety_filter.U_BOUND, (
+    f"step {STEPS[1]} lies on the box at N = {n}"
+  )
+  assert np.abs(on["vnew"]).max() == safety_filter.X_BOUND, f"step {STEPS[2]} is off the state bound at N = {n}"
   inputs = tuple(function.input_spec.flatten_numerical(args, function.name) for args, _ in samples)
 
   def check(index: int, outputs: tuple[np.ndarray, ...]) -> None:

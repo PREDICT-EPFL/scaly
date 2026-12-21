@@ -153,7 +153,7 @@ def test_disabled_bounds_and_affine_dynamics_match_reference(en_state: bool, en_
 
 
 def test_safety_filter_episode_matches_reference_and_keeps_the_box() -> None:
-  """Every solve of the safety-filter episode matches the NumPy oracle, and the filter keeps the plant in the box the nominal plan leaves."""
+  """Every solve of the safety-filter episode matches the NumPy oracle, and the filter holds its input bound and keeps the plant in the box."""
   sf = safety_filter
   s = sf.scenario()
   solver = sf.build(s)
@@ -177,8 +177,7 @@ def test_safety_filter_episode_matches_reference_and_keeps_the_box() -> None:
 
   ep = sf.episode(s, solver, checked)
   assert np.all(ep.status == int(sc.ScalySolveStatus.OK))
-  assert ep.unsafe.any()
-  assert sf.SETTINGS.abs_pri_tol == 1e-2
+  assert ep.input_active.any()
   assert 1.5 - 1e-2 < np.abs(ep.x).max() <= 1.5 + 1e-2
   assert np.abs(ep.u).max() <= 2.0 + 1e-2
 
