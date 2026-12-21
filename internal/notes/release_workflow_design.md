@@ -42,8 +42,10 @@ A release is started by hand on `main`, with the target `testpypi` or `pypi`:
    A `testpypi` run stops here.
 5. A `pypi` run automatically publishes those same files to PyPI, then creates each package's tag
    at the commit together with its GitHub Release and attached files. There is no approval pause.
-6. When `scaly` itself is released, it publishes that commit's documentation through `pages.yml`.
-   A plugin-only release leaves the site alone.
+   A version with an alpha, beta, release-candidate or development segment becomes a GitHub
+   prerelease. Only a stable `scaly` release becomes Latest.
+6. A stable `scaly` release publishes that commit's documentation through `pages.yml`. A
+   prerelease or a plugin-only release leaves the site alone, so it keeps the latest stable docs.
 
 A release after the overnight nightly therefore skips the full build and suite. A `pypi` dispatch
 after a successful `testpypi` dispatch also skips the TestPyPI upload and installation checks.
@@ -61,7 +63,7 @@ follow a release has to run inside `release.yml`, which is why it calls `pages.y
 
 ## Documentation
 
-GitHub Pages holds the docs of the latest scaly release, built without a banner. Cloudflare Pages
+GitHub Pages holds the docs of the latest stable scaly release, built without a banner. Cloudflare Pages
 holds one deployment per branch from `docs.yml`, each with a banner naming its branch and commit.
 The `github-pages` environment only accepts `main`, so `pages.yml` always runs on `main` and checks
 out the commit or tag it publishes. Run it by hand with a tag to republish an earlier release.

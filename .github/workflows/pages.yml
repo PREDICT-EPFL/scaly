@@ -1,8 +1,9 @@
 name: Pages
 
 # Publishes the documentation of a released commit to GitHub Pages. `release.yml` calls it after
-# each scaly release; run it by hand from `main` with a tag to republish an earlier release. The
-# `github-pages` environment only accepts `main`, so the run stays on `main` and checks out `ref`.
+# each stable scaly release; run it by hand from `main` with a tag to republish an earlier
+# release. The `github-pages` environment only accepts `main`, so the run stays on `main` and
+# checks out `ref`.
 on:
   workflow_call:
     inputs:
