@@ -1,2 +1,0 @@
-S=$(dirname $(readlink -f $0))/..; cd $S/k; G=$S/gen/T10/sparse_multistage/solve; B=${BLASFEO_DIR:?set BLASFEO_DIR to a BLASFEO 0.1.4.3 install}
-for o in O2 O3; do gcc -$o -march=native -mno-avx512f -fno-math-errno -DBF -I$G -I$B/include bench2.c $B/lib/libblasfeo.a -lm -o b_$o; gcc -g -$o -march=native -mno-avx512f -fno-math-errno -DBF -DCOUNT -I$G -I$B/include bench2.c $B/lib/libblasfeo.a -lm -o c_$o; done 2>&1 | grep -E 'error' | head

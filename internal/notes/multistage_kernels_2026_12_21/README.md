@@ -216,42 +216,12 @@ past the cache there, so #665 and #666 matter as much.
 
 ## Scripts
 
-The measurements behind every table are in `results/`, as text and JSON:
+Raw outputs, the generated C and the board logs stayed in the gitignored `benchmarks/results/` of
+the worktree the study ran in; the tables above are what was kept of them.
 
-| Folder | What it holds |
-|---|---|
-| `results/metric/` | `metrics.json` of each change at M = 2, T = 10 (`base`, `onepass`, `reduce`, `fuse`, `both`), the base's `categories.json` and the generation times |
-| `results/regions/` | The region table (`table.md`), the board outputs of `kernels.c` for each variant and M, Scaly's `metrics.json` and `categories.json` for M = 2 and 4, and QOCOGEN's board outputs and generation times |
-| `results/split/` | `split.md` and `split.json`, the tables of this note; Scaly's `metrics.json` and `categories.json` for each tree and size; the board outputs of PIQP C++ (`piqpc/`) and QOCOGEN (`qocogen/`) |
-
-The generated C, the binaries, the solutions and the third-party builds stayed in the gitignored
-`benchmarks/results/` of the worktree the study ran in.
-
-### The kernel reading, M = 2, T = 10 on the PC (this folder)
-
-The C came from `main` at e4e359a4, generated with
-`examples/case_studies/multistage/osc_mass.py --T 10 --masses 2 --backend sparse_multistage --out gen`.
-These scripts expect the layout they ran in: a folder holding `k/` (these files), `gen/` (the
-generated solver) and `src/` (the source export). `build.sh` takes the BLASFEO 0.1.4.3
-install from `BLASFEO_DIR`.
-
-| File | What it is |
-|---|---|
-| `dump.py` | Builds and sets up the solver for M = 2, T = 10 and writes `data.h` with the real `kkt_*` blocks |
-| `split.py` | Cuts the generated `factor_kkt` and `kkt_solve` into one noinline function per region (`regions.c`), without changing the loop bodies |
-| `bench.c` | First benchmark, kept as the base `patch.py` edits |
-| `patch.py` | Writes `bench2.c` from `bench.c` |
-| `bench2.c` | The benchmark: checks each region against the whole functions, then times the generated regions, the BLASFEO versions (`-DBF`) and the hand-written versions; `-DCOUNT` gives one call of each for callgrind |
-| `build.sh` | Builds `bench2.c` at `-O2` and `-O3`, for timing (`b_*`) and for callgrind (`c_*`) |
-| `whole.c` | Times the whole `factor_kkt` and `kkt_solve` of one generated source (`-DSRC`), to compare two generated variants |
-| `same.py` | Solves with two source trees and saves both solutions, to check that a compiler change leaves the result alone |
-| `tab.py` | Instructions per call from callgrind, with the scalar, packed and division counts of each function |
-| `cnt.py` | Floating-point instruction counts per function from `objdump` |
-| `mca.py`, `mca2.py` | `llvm-mca -mcpu=cortex-a53` on the loop bodies of the AArch64 build |
-
-Timings are medians of 301 batches of 200 calls after 400 warm-up calls, pinned with
-`taskset -c 5` on the Ryzen 7 4800H under WSL2, with GCC 11 and
-`-march=native -mno-avx512f -fno-math-errno`, the flags Scaly builds with.
+The kernel reading at M = 2, T = 10 used one-off scripts on the PC (region split of the generated
+C, callgrind, `objdump` and `llvm-mca -mcpu=cortex-a53` counts), not kept: `regions/` measures the
+same regions on the board for any M. The C came from `main` at e4e359a4.
 
 ### `metric/`: the board metric for each change
 
