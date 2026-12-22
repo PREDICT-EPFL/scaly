@@ -8,21 +8,21 @@ minimize    1/2 x^T P x + c^T x
 subject to  A x = b,  h_l <= G x <= h_u,  x_l <= x <= x_u
 ```
 
-with one of three backends:
+with one of four backends:
 
 - `SPARSE`, PIQP's `SparseSolver` with the KKT solver `sparse_ldlt_cond`: `P`, `A` and `G` are sparse,
   and one solver is generated per sparsity pattern.
 - `DENSE`, PIQP's `DenseSolver` with the KKT solver `dense_cholesky`: the matrices are dense, and one
   solver is generated per problem size.
-- `SPARSE_MULTISTAGE`, from `piqp_scaly.multistage`, PIQP's `SparseSolver` with the KKT solver
-  `sparse_multistage`: the data are sparse as for `SPARSE`, and the KKT solver factors by stages, on
-  dense blocks.
+- `MULTISTAGE_DENSE_BLOCKS`, from `piqp_scaly.multistage`, PIQP's `SparseSolver` with the KKT solver
+  `sparse_multistage`: the data are sparse as for `SPARSE`, and the KKT solver factors by stages. It
+  stores only the blocks of each stage, and each of them dense, zeros included.
 
-`SPARSE_MULTISTAGE_SKIP_ZEROS`, also from `piqp_scaly.multistage`, is `SPARSE_MULTISTAGE` with
-stage blocks of `P`, `A` and `G` that keep their pattern, so that the products with the problem data
-skip the zeros inside the blocks. Its factorization is the same, on dense blocks.
+`MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA`, also from `piqp_scaly.multistage`, is `MULTISTAGE_DENSE_BLOCKS`
+whose blocks of the problem data store only their entries, so that the products with `P`, `A` and
+`G` skip the zeros inside the blocks. Its factor is the same, in dense blocks.
 
-All three eliminate every constraint and factor one positive definite matrix over the variables,
+All four eliminate every constraint and factor one positive definite matrix over the variables,
 
 ```
 Psi = P + diag(x_reg) + A^T A / delta + G^T diag(z_reg)^-1 G
@@ -160,7 +160,8 @@ piqp_scaly/
   benchmark_problems.py  multistage QPs (mpc_qp, banded_qp, oscillating_masses) for the tests and checks
   sparse/            SPARSE: SparseProblem, SparseRuizEquilibration, SparseKKT
   dense/             DENSE: DenseProblem, DenseRuizEquilibration, DenseKKT
-  multistage/        SPARSE_MULTISTAGE: MultistageProblem, MultistageRuizEquilibration, MultistageKKT
+  multistage/        MULTISTAGE_DENSE_BLOCKS: MultistageProblem, MultistageRuizEquilibration, MultistageKKT
+                     MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA: the same, with SparseDataMultistageKKT
     multistage_kkt.py    extract_arrow_structure: the stage blocks, from the pattern of Psi
     block_structure.py   the block containers (BlockKKT, BlockMat, BlockVec) and the segments of stages
     stage_kernels.py     StageKernels: the kernels of the factorization and solves, and the stages each covers
@@ -178,7 +179,7 @@ A `Backend` names three subclasses, and `setup(..., backend=...)` builds the sol
 | `RuizEquilibration` | `kkt_column_max`, `P_column_max`, `scale_P`, `scale_matrix`, `scale_values` | over the stored entries, with rows and columns read from the pattern | over whole rows and columns |
 | `KKT` | `__init__`, `update_scalings_and_factor`, `solve`, `eval_P_x`, `eval_A_xn_and_AT_xt`, `eval_G_xn_and_GT_xt`, `update_data`, and its field tables | the pattern and ordering of `Psi`, its symbolic and numeric LDLt factorization | `Psi`'s lower triangle and its Cholesky factorization |
 
-`SPARSE_MULTISTAGE` computes what `SPARSE` does, as PIQP's `SparseSolver` does whatever its KKT
+`MULTISTAGE_DENSE_BLOCKS` computes what `SPARSE` does, as PIQP's `SparseSolver` does whatever its KKT
 solver, with `MultistageKKT` as its KKT solver. Which blocks exist and where each stored entry goes
 are found when the solver is generated, in three steps that `MultistageKKT.__init__` lays out:
 
@@ -199,8 +200,8 @@ are found when the solver is generated, in three steps that `MultistageKKT.__ini
 3. the storage: the factor by the kernels' ranges of stages, the other containers by segments
    within them, stages with the same blocks in every container, whose products run at once.
 
-`SPARSE_MULTISTAGE_SKIP_ZEROS` differs in the storage alone. Its KKT solver,
-`SkipZerosMultistageKKT`, stores each segment's blocks of `P`, `AT`, `GT`, `AtA` and `GtG` as a
+`MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA` differs in the storage alone. Its KKT solver,
+`SparseDataMultistageKKT`, stores each segment's blocks of `P`, `AT`, `GT`, `AtA` and `GtG` as a
 sparse tensor whose pattern all its stages share, and the stages of a segment also have their
 entries at the same places in these blocks. The products read the stored entries only: on the
 oscillating masses with 2 masses, a regular stage's `P` and `GT` blocks store 6 of their 36
@@ -257,7 +258,7 @@ values only.
 
 `reference.py` calls the PIQP library vendored by the `scaly-piqp` plugin through its C interface:
 `solve` with `kkt_solver = sparse_ldlt_cond`, the reference of `SPARSE`, `solve` with
-`sparse_multistage`, the reference of `SPARSE_MULTISTAGE`, and `solve_dense` with
+`sparse_multistage`, the reference of `MULTISTAGE_DENSE_BLOCKS`, and `solve_dense` with
 `dense_cholesky`, the reference of `DENSE`. The dense C interface takes its matrices row-major.
 
 Some sparse problems are sensitive to rounding. Late in a solve, with `rho` and `delta` at

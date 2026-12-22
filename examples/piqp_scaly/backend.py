@@ -11,7 +11,7 @@ from .preconditioner import RuizEquilibration
 
 @dataclass(frozen=True)
 class Backend:
-  """The classes ``setup`` builds the solver from. ``piqp_scaly.sparse.SPARSE``, ``piqp_scaly.dense.DENSE``, ``piqp_scaly.multistage.SPARSE_MULTISTAGE`` and ``piqp_scaly.multistage.SPARSE_MULTISTAGE_SKIP_ZEROS`` are the backends."""
+  """The classes ``setup`` builds the solver from. ``piqp_scaly.sparse.SPARSE``, ``piqp_scaly.dense.DENSE``, ``piqp_scaly.multistage.MULTISTAGE_DENSE_BLOCKS`` and ``piqp_scaly.multistage.MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA`` are the backends."""
 
   name: str
   problem: type[Problem]

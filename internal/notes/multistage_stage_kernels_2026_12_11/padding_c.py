@@ -17,7 +17,7 @@ from problem import ChainMassScenarioProblem  # noqa: E402
 from scaly.codegen.aot import render_c_source  # noqa: E402
 
 from piqp_scaly import Settings, build_solver  # noqa: E402
-from piqp_scaly.multistage import SPARSE_MULTISTAGE  # noqa: E402
+from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS  # noqa: E402
 from piqp_scaly.multistage import stage_kernels as sk  # noqa: E402
 
 mode = sys.argv[1]
@@ -40,7 +40,7 @@ if mode == "nopad":
 
 m = ChainMassScenarioProblem(M=2, Ns=1, N=15).matrices
 t = time.perf_counter()
-s = build_solver(m["P"], m["A"], m["G"], m["h_l"], m["h_u"], m["x_l"], m["x_u"], settings=Settings(), backend=SPARSE_MULTISTAGE, name=f"chain_{mode}")
+s = build_solver(m["P"], m["A"], m["G"], m["h_l"], m["h_u"], m["x_l"], m["x_u"], settings=Settings(), backend=MULTISTAGE_DENSE_BLOCKS, name=f"chain_{mode}")
 record = {"mode": mode}
 for part in ("setup", "solve", "update"):
   record[f"{part}_bytes"] = len(render_c_source(getattr(s, part)))

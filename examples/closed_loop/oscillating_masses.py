@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from piqp_scaly import Settings, Status, build_solver  # noqa: E402
 from piqp_scaly.benchmark_problems import oscillating_masses  # noqa: E402
 from piqp_scaly.build import FROM_SCALY_STATUS, SOLUTION_FIELDS  # noqa: E402
-from piqp_scaly.multistage import SPARSE_MULTISTAGE  # noqa: E402
+from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS  # noqa: E402
 from piqp_scaly.utils import Layout  # noqa: E402
 
 HORIZON, MASSES = 10, 2
@@ -35,7 +35,7 @@ def run_episode(steps: int = 40) -> tuple[np.ndarray, np.ndarray, list[Status]]:
   dynamics = qp.A[nx : 2 * nx].toarray()
   Ad, Bd = dynamics[:, :nx], dynamics[:, nx : nx + MASSES]
   solver = build_solver(
-    qp.P, qp.A, qp.G, qp.h_l, qp.h_u, settings=Settings(), backend=SPARSE_MULTISTAGE, update_parts=("b",), name="oscillating_masses_loop"
+    qp.P, qp.A, qp.G, qp.h_l, qp.h_u, settings=Settings(), backend=MULTISTAGE_DENSE_BLOCKS, update_parts=("b",), name="oscillating_masses_loop"
   )
   state = solver.setup(solver.values(**qp._replace(b=np.concatenate([START, qp.b[nx:]]))._asdict()))
 

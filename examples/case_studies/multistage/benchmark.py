@@ -4,7 +4,7 @@
 
 For each chain-mass problem, one scenario, ``M`` masses and horizon ``N``, three solvers:
 
-- ``piqp_scaly``'s ``SPARSE_MULTISTAGE``, which factors ``Psi`` by stages, and ``SPARSE``, which
+- ``piqp_scaly``'s ``MULTISTAGE_DENSE_BLOCKS``, which factors ``Psi`` by stages, and ``SPARSE``, which
   factors it with a sparse LDL^T in AMD order. Their setup and solve Functions are exported with
   ``scaly.codegen.write_module`` with the recipe the JIT uses on this machine, compiled to objects
   with the JIT's flags and linked with ``../maros_meszaros/driver.c``, which times the generated C
@@ -44,7 +44,7 @@ GENERATE_S = 3600
 COMPILE_S = 3600
 MEMORY = 12 << 30  # address space per build, one build at a time on a 16 GB machine
 BUDGET_S = 2.0
-BACKENDS = ("sparse_multistage", "sparse")
+BACKENDS = ("multistage_dense_blocks", "sparse")
 # written into each build.json: a build without it, or with another backend, came from an earlier
 # version of this benchmark (the old piqp_multistage solvers also used a "sparse" directory) and is redone
 SOLVER = "piqp_scaly"
@@ -99,7 +99,7 @@ def build(M: int, N: int, backend: str, work: Path) -> None:
   """Export, compile and link one solver's setup and solve; writes ``build.json``."""
   from piqp_scaly import SPARSE, build_solver
   from piqp_scaly.build import INFO_FIELDS, SOLUTION_FIELDS
-  from piqp_scaly.multistage import SPARSE_MULTISTAGE
+  from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS
   from scaly.codegen import write_module
   from scaly.codegen.abi import c_ident
   from scaly.codegen.toolchain import find_c_compiler, native_recipe, no_gather_flags, no_if_convert_flags, vector_libm_flags
@@ -108,7 +108,7 @@ def build(M: int, N: int, backend: str, work: Path) -> None:
   q = problem(M, N)
   record: dict[str, Any] = {"stage": "generate", "solver": SOLVER, "backend": backend}
   _write(work / "build.json", record)
-  kind = {"sparse": SPARSE, "sparse_multistage": SPARSE_MULTISTAGE}[backend]
+  kind = {"sparse": SPARSE, "multistage_dense_blocks": MULTISTAGE_DENSE_BLOCKS}[backend]
   bounds = {k: q[k] for k in ("h_l", "h_u", "x_l", "x_u")}
   solver = build_solver(q["P"], q["A"], q["G"], **bounds, settings=_settings(), backend=kind, name=f"chain_mass_{backend}_M{M}_N{N}")
   raw = _leaves(solver.values(**{k: q[k] for k in solver.inputs}))
