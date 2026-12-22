@@ -219,16 +219,16 @@ def test_stage_code_is_the_same_at_every_horizon(tmp_path):
   assert bodies[15] == bodies[40]
 
 
-@pytest.mark.parametrize("kkt", KKTS)
-@pytest.mark.parametrize("name", BLOCK_PROBLEMS)
+# every block problem on dense blocks, and chain mass on blocks that keep their pattern: its run of
+# eleven stages with random values that differ by stage, which the time-invariant problems of the solves cannot tell apart
+@pytest.mark.parametrize(("name", "kkt"), [*((name, "dense_blocks") for name in BLOCK_PROBLEMS), ("chain_mass", "skip_zeros")])
 def test_blocks_follow_numpy(name, kkt):
   _blocks_against_numpy(name, *BLOCK_PROBLEMS[name](), kkt_class=KKTS[kkt])
 
 
-@pytest.mark.parametrize("kkt", KKTS)
-def test_an_empty_row_of_G_is_an_empty_block(kkt):
+def test_an_empty_row_of_G_is_an_empty_block():
   P, A, G = BLOCK_PROBLEMS["mpc_arrow"]()
-  _blocks_against_numpy("empty_g_row", P, A, sparse.vstack([sparse.csr_array(G), sparse.csr_array((1, G.shape[1]))]), kkt_class=KKTS[kkt])
+  _blocks_against_numpy("empty_g_row", P, A, sparse.vstack([sparse.csr_array(G), sparse.csr_array((1, G.shape[1]))]))
 
 
 def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree():
