@@ -46,6 +46,7 @@ def main() -> None:
   gen.add_argument("--frame-budget", type=nonnegative, default=65536)
   gen.add_argument("--reciprocal", action="store_true")
   gen.add_argument("--source-only", action="store_true", help="generate once without freezing samples")
+  gen.add_argument("--native", action="store_true", help="render for the native cc JIT target")
 
   compile_cmd = commands.add_parser("compile", help="build a static AArch64 or native executable from frozen files")
   compile_cmd.add_argument("name", type=label)
@@ -71,7 +72,9 @@ def main() -> None:
 
   args = parser.parse_args()
   if args.command == "generate":
-    generate(args.name, args.selectors, args.dialect, args.width, args.frame_budget, args.reciprocal, source_only=args.source_only)
+    generate(
+      args.name, args.selectors, args.dialect, args.width, args.frame_budget, args.reciprocal, source_only=args.source_only, native=args.native
+    )
   elif args.command == "compile":
     source = Path(args.source)
     if not source.is_dir():

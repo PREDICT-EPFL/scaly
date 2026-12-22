@@ -52,7 +52,9 @@ def leaf(typ):
   return dict(c_type=typ.dtype.c_type, elements=typ.storage_size, bytes=typ.storage_size * typ.dtype.itemsize)
 
 
-def generate(name: str, selectors: list[str], dialect, width, frame_budget: int, reciprocal: bool, *, source_only: bool = False) -> None:
+def generate(
+  name: str, selectors: list[str], dialect, width, frame_budget: int, reciprocal: bool, *, source_only: bool = False, native: bool = False
+) -> None:
   from benchmarks import registry
   from benchmarks.harness.cell import codegen_deadline, write_inputs
   from scaly.codegen.abi import c_ident
@@ -62,17 +64,28 @@ def generate(name: str, selectors: list[str], dialect, width, frame_budget: int,
   from scaly.codegen.toolchain import BuildRecipe, native_recipe
   from scaly.function.model import as_concrete
 
-  # native_recipe adds host CPU flags. On this ARM host they can replace -mcpu but
-  # the only facts consumed here are the AArch64 vector width and musl math policy.
-  try:
-    probe = native_recipe(CROSS)
-    if probe.vector_width != 2 or probe.vector_libm != "none":
-      raise ValueError(f"unexpected AArch64 musl recipe {probe}")
+  compiler = ("cc",) if native else CROSS
+  if native:
+    probe = native_recipe(compiler)
     resolution = "native_recipe"
-  except (OSError, subprocess.SubprocessError, ValueError):
-    probe = BuildRecipe(vector_width=2, vector_libm="none")
-    resolution = "explicit Cortex-A53 defaults"
-  recipe = replace(probe, cpu="generic", dialect=dialect, vector_width=width or probe.vector_width, frame_budget=frame_budget, reciprocal=reciprocal)
+  else:
+    # The cross probe only supplies the AArch64 vector width and musl math policy.
+    try:
+      probe = native_recipe(compiler)
+      if probe.vector_width != 2 or probe.vector_libm != "none":
+        raise ValueError(f"unexpected AArch64 musl recipe {probe}")
+      resolution = "native_recipe"
+    except (OSError, subprocess.SubprocessError, ValueError):
+      probe = BuildRecipe(vector_width=2, vector_libm="none")
+      resolution = "explicit Cortex-A53 defaults"
+  recipe = replace(
+    probe,
+    cpu=probe.cpu if native else "generic",
+    dialect=dialect,
+    vector_width=width or probe.vector_width,
+    frame_budget=frame_budget,
+    reciprocal=reciprocal,
+  )
   settings = asdict(recipe) | dict(lang="c", casadi=False)
   render = partial(
     render_c_module,
@@ -140,7 +153,7 @@ def generate(name: str, selectors: list[str], dialect, width, frame_budget: int,
           build_ms=(built - start) * 1000,
           render_ms=(rendered - built) * 1000,
           codegen_settings=settings,
-          target_command=CROSS,
+          target_command=compiler,
           recipe_resolution=resolution,
           deterministic=None if source_only else True,
         ),
@@ -226,6 +239,7 @@ def build(name: str, source: Path, native: bool, padding: int, extra: list[str])
     (path / "cell.h").write_text(harness_header(meta))
     flags = [*compiler, "-O3", "-fno-math-errno"]
     link, padded = ([] if native else ["-static"]), []
+    math = ["-lmvec", "-lm"] if meta["codegen_settings"]["vector_libm"] == "glibc" else ["-lm"]
     if padding:
       (path / "padding.S").write_text(f".text\n.global scaly_board_padding\nscaly_board_padding:\n.space {padding}, 0\n")
       padded = ["padding.o"]
@@ -234,7 +248,7 @@ def build(name: str, source: Path, native: bool, padding: int, extra: list[str])
       "kernel": [*flags, *extra, "-c", meta["source"], "-o", "kernel.o"],
       "harness": [*flags, "-std=c11", "-pthread", "-c", "harness.c", "-o", "harness.o"],
       **({"padding": [*compiler, "-c", "padding.S", "-o", "padding.o"]} if padding else {}),
-      "link": [*compiler, *link, *padded, "kernel.o", "harness.o", "-pthread", "-lm", "-o", "run"],
+      "link": [*compiler, *link, *padded, "kernel.o", "harness.o", "-pthread", *math, "-o", "run"],
       "assembly": [*flags, *extra, "-S", meta["source"], "-o", "kernel.s"],
     }
     durations = {}
