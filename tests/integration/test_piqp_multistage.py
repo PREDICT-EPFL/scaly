@@ -228,13 +228,34 @@ def test_blocks_that_keep_their_pattern_follow_numpy():
   _blocks_against_numpy("oscillating_masses", q.P, q.A, q.G, kkt_class=SparseDataMultistageKKT)
 
 
+def test_products_keep_their_pattern_beside_a_dense_block():
+  """Oscillating masses with a full 4 x 4 coupling block of ``A`` at stage 4, beside sparse ones, against NumPy; and an ``A`` whose stage blocks reach two stages, whose ``AtA`` keeps 10 of a ``D`` block's 36 entries though the coupling blocks are full."""
+  q = oscillating_masses(8)
+  A = sparse.lil_array(q.A)
+  A[20:24, 30:34] = 1.0
+  _blocks_against_numpy("dense_coupling", q.P, A, q.G, kkt_class=SparseDataMultistageKKT)
+
+  # row i couples variable 6i of one stage with the four first of the next
+  A = sparse.lil_array((7, q.P.shape[0]))
+  for i in range(7):
+    A[i, [6 * i, *range(6 * i + 6, 6 * i + 10)]] = 1.0
+  kkt = _kkt_of(sparse.csc_array(q.P + A.T @ A), A, q.G, SparseDataMultistageKKT)
+  assert kkt.AtA.D[1].type.pattern.nnz == 10
+
+
 def test_an_empty_row_of_G_is_an_empty_block():
   P, A, G = BLOCK_PROBLEMS["mpc_arrow"]()
   _blocks_against_numpy("empty_g_row", P, A, sparse.vstack([sparse.csr_array(G), sparse.csr_array((1, G.shape[1]))]))
 
 
 def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree():
-  """Oscillating masses, 2 masses: ``P`` and ``G`` are diagonal, so a regular stage's ``P`` and ``GT`` blocks keep 6 of their 36 entries. With a second entry in the first row of ``G`` at stage 4, its ``GT`` and ``GtG`` blocks have other patterns than its neighbours' and the same sizes, and only the blocks that keep their pattern cut the segment there."""
+  """Oscillating masses, 2 masses: ``P`` and ``G`` are diagonal, so a regular stage's ``P`` and ``GT`` blocks keep 6 of their 36 entries.
+
+  With a second entry in the first row of ``G`` at stage 4, its ``GT`` and ``GtG`` blocks have other
+  patterns than its neighbours' and the same sizes, and only the blocks that keep their pattern cut
+  the segment there. With two entries of that row in stage 5 instead, stage 5's own blocks are its
+  neighbours', but the coupling adds an entry to its ``GtG``, which alone cuts it from stage 6.
+  """
   q = oscillating_masses(8)
   regular = _kkt_of(q.P, q.A, q.G, SparseDataMultistageKKT)
   assert regular.layout.segments == _kkt_of(q.P, q.A, q.G).layout.segments == (range(0, 1), range(1, 7), range(7, 8))
@@ -248,6 +269,13 @@ def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree
   irregular = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
   assert irregular.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
   assert [irregular.GT.D[r].type.pattern.nnz for r in range(5)] == [6, 6, 7, 6, 6]
+
+  G = sparse.lil_array(q.G)
+  G[start, [start + 7, start + 8]] = 1.0
+  assert _kkt_of(q.P, q.A, G).layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
+  coupled = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
+  assert coupled.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 6), range(6, 7), range(7, 8))
+  assert [coupled.GT.D[r].type.pattern.nnz for r in range(6)] == [6, 6, 6, 6, 6, 6]
 
 
 def test_an_indefinite_matrix_fails_to_factor():
@@ -340,23 +368,33 @@ def test_solve_follows_piqp(name, backend):
 
 @pytest.mark.solver("piqp")
 @pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("name", _cases(name for name in PROBLEMS if name != "mpc_no_inequalities"))
+@pytest.mark.parametrize("name", _cases(PROBLEMS))
 def test_update_follows_piqp(name, backend):
-  """New ``P`` and ``c``, then new bounds, against PIQP solving each problem afresh."""
+  """New ``P``, ``A`` and ``c``, then new bounds, against PIQP solving each problem afresh."""
   problem, settings, generated = PROBLEMS[name](), Settings(), BACKENDS[backend]
   ours = solve(problem, settings, generated, name=f"piqp_{generated.name}_update_{name}")
   solve_ref = lambda p: reference.solve(**p, settings=settings, kkt_solver=reference.SPARSE_MULTISTAGE)  # noqa: E731
-  assert ours.status == solve_ref(problem).status == Status.SOLVED
+  ref = solve_ref(problem)
+  assert ours.status == ref.status == Status.SOLVED
+  assert ours.info["iter"] == ref.info["iter"]
+  assert_same_result(ours.result, ref, rtol=1e-6)
 
   rng = np.random.default_rng(11)
   P = problem["P"].copy()
   P.data *= 1.5
   changed = problem | {"P": P, "c": rng.standard_normal(len(problem["c"]))}
+  if "A" in problem:
+    # a new A also recomputes AtA
+    A = problem["A"].copy()
+    A.data *= 1.1
+    changed["A"] = A
   ours = update(ours, changed)
   ref = solve_ref(changed)
   assert ours.status == ref.status == Status.SOLVED
   assert ours.info["iter"] == ref.info["iter"]
   assert_same_result(ours.result, ref, rtol=1e-6)
+  if "G" not in problem:
+    return
 
   # Only a vector: PIQP reuses the scaling, and so does an update generated for h_u alone.
   wider = changed | {"h_u": changed["h_u"] + 0.5}

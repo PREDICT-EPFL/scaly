@@ -203,7 +203,9 @@ are found when the solver is generated, in three steps that `MultistageKKT.__ini
 `MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA` differs in the storage alone. Its KKT solver,
 `SparseDataMultistageKKT`, stores each segment's blocks of `P`, `AT`, `GT`, `AtA` and `GtG` as a
 sparse tensor whose pattern all its stages share, and the stages of a segment also have their
-entries at the same places in these blocks. The products read the stored entries only: on the
+entries at the same places in these blocks. The pattern of `AtA` and `GtG` is that of the
+products of the patterns, so a sum that meets a dense block still stores only those entries. A block
+whose every entry is stored stays dense. The products read the stored entries only: on the
 oscillating masses with 2 masses, a regular stage's `P` and `GT` blocks store 6 of their 36
 entries. The factor, a dense block per stage, is filled from them.
 

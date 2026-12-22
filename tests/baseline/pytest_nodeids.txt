@@ -3622,6 +3622,7 @@ tests/integration/test_piqp_multistage.py::test_inequality_sides_are_sized_by_th
 tests/integration/test_piqp_multistage.py::test_inequality_sides_are_sized_by_their_finite_bounds[one_sided_masses-sparse]
 tests/integration/test_piqp_multistage.py::test_inequality_sides_are_sized_by_their_finite_bounds[partly_one_sided_masses-multistage_dense_blocks]
 tests/integration/test_piqp_multistage.py::test_inequality_sides_are_sized_by_their_finite_bounds[partly_one_sided_masses-sparse]
+tests/integration/test_piqp_multistage.py::test_products_keep_their_pattern_beside_a_dense_block
 tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[banded_no_equalities-dense_blocks]
 tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[banded_no_equalities-sparse_data]
 tests/integration/test_piqp_multistage.py::test_solve_follows_piqp[chain_mass_2_15-dense_blocks]
@@ -3654,6 +3655,8 @@ tests/integration/test_piqp_multistage.py::test_update_follows_piqp[chain_mass_3
 tests/integration/test_piqp_multistage.py::test_update_follows_piqp[chain_mass_3_15-sparse_data]
 tests/integration/test_piqp_multistage.py::test_update_follows_piqp[mpc_arrow-dense_blocks]
 tests/integration/test_piqp_multistage.py::test_update_follows_piqp[mpc_arrow-sparse_data]
+tests/integration/test_piqp_multistage.py::test_update_follows_piqp[mpc_no_inequalities-dense_blocks]
+tests/integration/test_piqp_multistage.py::test_update_follows_piqp[mpc_no_inequalities-sparse_data]
 tests/integration/test_piqp_multistage.py::test_update_follows_piqp[one_sided_masses-dense_blocks]
 tests/integration/test_piqp_multistage.py::test_update_follows_piqp[one_sided_masses-sparse_data]
 tests/integration/test_piqp_multistage.py::test_update_follows_piqp[oscillating_masses_20-dense_blocks]
