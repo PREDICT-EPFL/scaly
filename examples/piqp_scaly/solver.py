@@ -478,9 +478,8 @@ def _check_infeasibility(state: _SolverState, settings: Settings) -> None:
 
 
 def _certify(state: _SolverState, settings: Settings) -> None:
-  info = state.info
-  status = _check_infeasibility_certificates(state.problem, settings, state.result, state.solver_vars, state.preconditioner, state.kkt)
-  info.status = sc.where(sc.not_equal(status, const_int(Status.UNSOLVED)), status, info.status)
+  # The status is still UNSOLVED here: the loop runs only while it is, and a solved iteration skips the check
+  state.info.status = _check_infeasibility_certificates(state.problem, settings, state.result, state.solver_vars, state.preconditioner, state.kkt)
 
 
 def _avoid_local_minimum(info: Info, settings: Settings) -> None:
