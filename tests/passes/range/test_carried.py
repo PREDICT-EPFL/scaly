@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Annotated
 
 import numpy as np
@@ -14,6 +16,7 @@ from scaly.codegen import jit, render_c_source
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.ir.layout import Layout
 from scaly.ir.program import ProgramNode, ProgramOp
+from scaly.ir import range as range_ir
 from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern
 from scaly.passes.range import lower_function
@@ -365,3 +368,171 @@ def test_a_branch_that_swaps_two_carries_matches_numpy() -> None:
   got = _swap_loop(x0, y0, p)
   np.testing.assert_allclose(got[0], x, rtol=1e-14)
   np.testing.assert_allclose(got[1], y, rtol=1e-14)
+
+
+# A carry whose last value nobody reads: the loop may overwrite its start only when it is the start's last reader.
+_V = Annotated[sc.Expr[np.ndarray], _N]
+_K = Annotated[sc.DenseTensor, _I64]
+
+
+@sc.function("decay_step")
+def _decay_step(x: _V, w: _V, k: _K, p: _V):
+  return x + w, w * 0.5 + p, k + 1
+
+
+@sc.function("decay_running")
+def _decay_running(x: _V, w: _V, k: _K, p: _V):
+  return k < 4
+
+
+@sc.function("decay_step_reading_q")
+def _decay_step_reading_q(x: _V, w: _V, k: _K, p: _V, q: _V):
+  return x + w + q, w * 0.5 + p, k + 1
+
+
+@sc.function("decay_running_reading_q")
+def _decay_running_reading_q(x: _V, w: _V, k: _K, p: _V, q: _V):
+  return k < 4
+
+
+def _decay_reference(start: np.ndarray, x0: np.ndarray, p: np.ndarray, q: np.ndarray | float = 0.0) -> np.ndarray:
+  x, w = x0.copy(), start.copy()
+  for _ in range(4):
+    x, w = x + w + q, w * 0.5 + p
+  return x
+
+
+@sc.function("decay_start_dies")
+def _decay_start_dies(a: _V, p: _V):
+  (x, _, _), _ = sc.while_loop(_decay_running, _decay_step, (a, a[::-1] * 2.0, sc.const(np.int64(0))), max_iter=8, params=(p,))
+  return x
+
+
+@sc.function("decay_start_read_after")
+def _decay_start_read_after(a: _V, p: _V):
+  start = a[::-1] * 2.0
+  (x, _, _), _ = sc.while_loop(_decay_running, _decay_step, (a, start, sc.const(np.int64(0))), max_iter=8, params=(p,))
+  return x + start
+
+
+@sc.function("decay_start_read_as_param")
+def _decay_start_read_as_param(a: _V, p: _V):
+  start = a[::-1] * 2.0
+  init = (a, start, sc.const(np.int64(0)))
+  (x, _, _), _ = sc.while_loop(_decay_running_reading_q, _decay_step_reading_q, init, max_iter=8, params=(p, start))
+  return x
+
+
+def test_a_loop_updates_a_dying_start_in_place() -> None:
+  """The start of a carry whose last value nobody reads is the carry's storage: no second buffer of its size."""
+  seen: dict[str, ProgramNode] = {}
+  lower_function(_decay_start_dies, observe=seen.__setitem__)
+  buffers = [
+    b
+    for proc in seen["lowered"].args
+    for b in proc.args
+    if b.op == ProgramOp.BUFFER and b.attrs["address_space"] == "private" and "values" not in b.attrs and b.attrs["shape"] == (_N,)
+  ]
+  assert len(buffers) == 1
+
+
+@needs_cc
+@pytest.mark.parametrize("case", ["start_read_after", "start_read_as_param"])
+def test_a_loop_over_a_start_it_may_overwrite_matches_numpy(case: str) -> None:
+  rng = np.random.default_rng(665)
+  a, p = rng.normal(size=_N), rng.normal(size=_N)
+  start = a[::-1] * 2.0
+  if case == "start_read_after":
+    expected, got = _decay_reference(start, a, p) + start, _decay_start_read_after(a, p)
+  else:
+    expected, got = _decay_reference(start, a, p, start), _decay_start_read_as_param(a, p)
+  np.testing.assert_allclose(got, expected, rtol=1e-14)
+
+
+@sc.function("view_source")
+def _view_source(a: _V):
+  return a.exp()
+
+
+@sc.function("view_use_running")
+def _view_use_running(s: Annotated[sc.Expr[np.ndarray], _N // 2], k: _K, x: _V):
+  return k < 2
+
+
+@sc.function("view_use_step")
+def _view_use_step(s: Annotated[sc.Expr[np.ndarray], _N // 2], k: _K, x: _V):
+  return s * 0.5 + x[: _N // 2], k + 1
+
+
+@sc.function("view_use")
+def _view_use(v: Annotated[sc.Expr[np.ndarray], _N // 2], x: _V):
+  # a loop keeps the call a call, so its argument may be a view of the caller's storage
+  (s, _), _ = sc.while_loop(_view_use_running, _view_use_step, (v, sc.const(np.int64(0))), max_iter=4, params=(x,))
+  return s
+
+
+@sc.function("decay_start_viewed_by_a_call")
+def _decay_start_viewed_by_a_call(a: _V, p: _V):
+  start = _view_source(a)
+  (x, _, _), _ = sc.while_loop(_decay_running, _decay_step, (a, start, sc.const(np.int64(0))), max_iter=8, params=(p,))
+  return _view_use(start[: _N // 2], x)
+
+
+@needs_cc
+def test_a_loop_keeps_a_start_a_later_call_reads_through_a_view() -> None:
+  rng = np.random.default_rng(665)
+  a, p = rng.normal(size=_N), rng.normal(size=_N)
+  start = np.exp(a)
+  x = _decay_reference(start, a, p)
+  s = start[: _N // 2]
+  for _ in range(2):
+    s = s * 0.5 + x[: _N // 2]
+  np.testing.assert_allclose(_decay_start_viewed_by_a_call(a, p), s, rtol=1e-14)
+
+
+@sc.function("prologue_outer_step")
+def _prologue_outer_step(y: _V, j: _K, p: _V):
+  (x, _, _), _ = sc.while_loop(_decay_running, _decay_step, (y, p[::-1] * 2.0, sc.const(np.int64(0))), max_iter=8, params=(p,))
+  return x, j + 1
+
+
+@sc.function("prologue_outer_running")
+def _prologue_outer_running(y: _V, j: _K, p: _V):
+  return j < 3
+
+
+@sc.function("decay_start_in_a_prologue")
+def _decay_start_in_a_prologue(a: _V, p: _V):
+  (y, _), _ = sc.while_loop(_prologue_outer_running, _prologue_outer_step, (a, sc.const(np.int64(0))), max_iter=5, params=(p,))
+  return y
+
+
+@needs_cc
+def test_a_loop_keeps_a_start_its_enclosing_prologue_writes_once(isolated_cache, monkeypatch) -> None:
+  """An inner loop's start that the outer loop's prologue writes once is read by every outer step, so no inner loop may overwrite it."""
+  stages = sys.modules["scaly.passes.range"]
+  bufferize = stages.bufferize
+
+  def with_prologue_reader(stores, *args, **kwargs):
+    # the outer prologue also reads the inner start, which leaves that start private and written once
+    rebuilt: dict[RangeNode, RangeNode] = {}
+    for node in toposort(stores):
+      attrs = dict(node.attrs)
+      if node.op == RangeOp.CARRIED_LOOP:
+        body = attrs["body"]
+        inner = next((n for n in toposort(body.stores) if n.op == RangeOp.CARRIED_LOOP), None)
+        if inner is not None:
+          start = inner.args[1]
+          extra = range_ir.param("extra", 1, start.dtype, "output")
+          reader = range_ir.store(extra, range_ir.const(0), range_ir.index(start, 0) * range_ir.const(3.0, start.dtype), ())
+          attrs["body"] = replace(body, hoisted=(*body.hoisted, reader))
+      rebuilt[node] = RangeNode(node.op, tuple(rebuilt[a] for a in node.args), attrs, dtype=node.dtype)
+    return bufferize([rebuilt[s] for s in stores], *args, **kwargs)
+
+  monkeypatch.setattr(stages, "bufferize", with_prologue_reader)
+  rng = np.random.default_rng(665)
+  a, p = rng.normal(size=_N), rng.normal(size=_N)
+  y = a.copy()
+  for _ in range(3):
+    y = _decay_reference(p[::-1] * 2.0, y, p)
+  np.testing.assert_allclose(_decay_start_in_a_prologue(a, p), y, rtol=1e-14)
