@@ -9,6 +9,14 @@ import pytest
 import scaly as sc
 from scaly.codegen.toolchain import VectorWidth
 from scaly.inspect import inspect_function, main
+from scaly.utils.env import (
+  _demanded_coords_enabled,
+  _demanded_coords_vector_enabled,
+  _drop_dead_fills_enabled,
+  _restrict_internal_level,
+  _sink_partial_stores_enabled,
+  _split_static_pieces_enabled,
+)
 
 _scaled = sc.Function.build(lambda x: (x.sin() * 2.0 + 1.0).block(), (Annotated[sc.Expr[np.ndarray], 16, "x"],), name="scaled")
 _copied = sc.Function.build(lambda a: a[:, 9:18].block(), (Annotated[sc.Expr[np.ndarray], (7, 27), "a"],), name="copied")
@@ -22,17 +30,29 @@ _host = sc.Function.build(lambda x: _scratch(x), (Annotated[sc.Vector2d, "x"],),
 _twice = sc.Function.build(lambda x: (_square(x) + _square(x.cos())).block(), (Annotated[sc.Expr[np.ndarray], (8, 8), "x"],), name="twice")
 
 _RANGE_PASSES = ["rangeify", "inline_stores", "scalarize", "schedule"]
-_PROGRAM_PASSES = ["prune_procedures", "merge_procedures", "pack_masks", "pack_workspace", "coalesce_stores", "prepare_scalar", "narrow_tables"]
 
 
 def test_every_pass_that_runs_is_timed_and_leaves_a_stage() -> None:
   report = inspect_function(_scaled, vector_width=4)
-  passes = ["normalize", *_RANGE_PASSES, "verify_range", "bufferize", "fold_reorders", "verify_program", *_PROGRAM_PASSES, "render_c"]
+  program_passes = ["prune_procedures", "merge_procedures"]
+  if _split_static_pieces_enabled():
+    program_passes.append("static_pieces")
+  program_passes.append("pack_masks")
+  if _demanded_coords_enabled() or _demanded_coords_vector_enabled():
+    program_passes.append("demanded_coords")
+  if _drop_dead_fills_enabled():
+    program_passes.append("drop_dead_fills")
+  program_passes.extend(["pack_workspace", "coalesce_stores", "prepare_scalar", "narrow_tables"])
+  if _restrict_internal_level() or _sink_partial_stores_enabled():
+    program_passes.append("restrict_internal")
+
+  passes = ["normalize", *_RANGE_PASSES, "verify_range", "bufferize", "fold_reorders", "verify_program", *program_passes, "render_c"]
+  assert set(report.seconds) == {*passes, "total"}
   assert all(seconds >= 0 for seconds in report.seconds.values())
   assert report.seconds["total"] >= sum(report.seconds[name] for name in passes)
   summary = report.summary()
   assert all(name in summary for name in passes)
-  assert list(report.stages) == ["normalized", *_RANGE_PASSES, "lowered", *_PROGRAM_PASSES, "c"]
+  assert list(report.stages) == ["normalized", *_RANGE_PASSES, "lowered", *program_passes, "c"]
 
 
 def test_a_diff_shows_what_a_pass_changed() -> None:

@@ -25,6 +25,7 @@ from scaly.passes import program as program_passes
 from scaly.passes.program import PassTimer
 from scaly.passes.program._common import prune_procedures
 from scaly.utils.names import NameScope
+from scaly.utils.env import _vector_extrema_enabled
 from scaly.ir import program as p
 from scaly.ir.program_spec import verify_program
 from scaly.passes.program.pack_workspace import pack_workspace
@@ -700,7 +701,17 @@ def test_a_scalar_reduction_names_a_term_it_writes_twice():
     x, y = inputs
     return ((x * y - x) / (x * y + y)).sum().block()
 
-  assert _written(lower_function(largest, vector_width=1), lambda n: n.op == ProgramOp.ABS) == 1
+  reduced = lower_function(largest, vector_width=1)
+  if _vector_extrema_enabled():
+    (fast,) = [n for n in walk_program(reduced) if n.attrs.get("extrema_vector")]
+    (replay,) = [n for n in walk_program(reduced) if n.op == ProgramOp.IF and n.attrs.get("unlikely")]
+    test, yes, no = replay.args
+    (acc, _) = fast.args[-1].args[0].args
+    assert test.op == ProgramOp.NE and test.args == (acc, acc)
+    assert yes.args[-1].op == ProgramOp.FOR and yes.args[-1].args[0] is fast.args[0]
+    assert not no.args
+    assert _written(fast, lambda n: n.op == ProgramOp.ABS) == _written(replay, lambda n: n.op == ProgramOp.ABS) == 1
+  assert _written(reduced, lambda n: n.op == ProgramOp.ABS) == 1 + _vector_extrema_enabled()
   assert _written(lower_function(ratio, vector_width=1), lambda n: n.op == ProgramOp.MUL and n.dtype.is_floating) == 1
 
 
