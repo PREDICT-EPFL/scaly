@@ -24,8 +24,6 @@ StageKernels = importlib.import_module("piqp_scaly.multistage.stage_kernels").St
 mpc_qp, banded_qp, oscillating_masses = benchmark_problems.mpc_qp, benchmark_problems.banded_qp, benchmark_problems.oscillating_masses
 MultistageKKT, SPARSE_MULTISTAGE = multistage.MultistageKKT, multistage.SPARSE_MULTISTAGE
 SkipZerosMultistageKKT, SPARSE_MULTISTAGE_SKIP_ZEROS = multistage.SkipZerosMultistageKKT, multistage.SPARSE_MULTISTAGE_SKIP_ZEROS
-# the KKT solver of each multistage backend: PIQP's dense blocks, and blocks that keep their pattern
-KKTS = {"dense_blocks": MultistageKKT, "skip_zeros": SkipZerosMultistageKKT}
 Settings, Status = piqp_scaly.Settings, piqp_scaly.Status
 
 _chain_spec = importlib.util.spec_from_file_location("chain_mass_scenario_problem", EXAMPLES / "case_studies" / "chain_mass_scenario" / "problem.py")
@@ -126,7 +124,7 @@ def _blocks_against_numpy(name, P, A, G, seed=0, kkt_class=MultistageKKT):
       *vectors,
     ),
     outputs=outputs,
-    name=f"multistage_blocks_{name}_{kkt_class.__name__}",
+    name=f"multistage_blocks_{name}",
   )
 
   (ok, lx, ly, lz), products = blocks(vP, vA, vG, x_reg, z_reg, rx, ry, rz)
@@ -219,11 +217,15 @@ def test_stage_code_is_the_same_at_every_horizon(tmp_path):
   assert bodies[15] == bodies[40]
 
 
-# every block problem on dense blocks, and chain mass on blocks that keep their pattern: its run of
-# eleven stages with random values that differ by stage, which the time-invariant problems of the solves cannot tell apart
-@pytest.mark.parametrize(("name", "kkt"), [*((name, "dense_blocks") for name in BLOCK_PROBLEMS), ("chain_mass", "skip_zeros")])
-def test_blocks_follow_numpy(name, kkt):
-  _blocks_against_numpy(name, *BLOCK_PROBLEMS[name](), kkt_class=KKTS[kkt])
+@pytest.mark.parametrize("name", BLOCK_PROBLEMS)
+def test_blocks_follow_numpy(name):
+  _blocks_against_numpy(name, *BLOCK_PROBLEMS[name]())
+
+
+def test_blocks_that_keep_their_pattern_follow_numpy():
+  """Oscillating masses, whose ``P``, ``AT`` and ``GT`` blocks keep their pattern along a run of six stages, here with values that differ by stage, which the solves' problems do not."""
+  q = oscillating_masses(8)
+  _blocks_against_numpy("oscillating_masses", q.P, q.A, q.G, kkt_class=SkipZerosMultistageKKT)
 
 
 def test_an_empty_row_of_G_is_an_empty_block():
