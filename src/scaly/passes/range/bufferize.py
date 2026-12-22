@@ -45,6 +45,7 @@ from ...utils.env import (
   _extrema_short_axis_bound,
   _identity_copy_min_size,
   _probe_parameters,
+  _scan_fusion_live_values,
   _extrema_no_unroll_mode,
   _fuse_clip_dual_enabled,
   _fuse_into_scans_enabled,
@@ -93,7 +94,23 @@ _EXTREMA_TERMS = _COMPARISONS | {
   RangeOp.INDEX,
   RangeOp.RANGE,
 }
-type _StorageSpan = tuple[str, int, int]
+type _StorageSpan = tuple[str, int, int, bool]
+
+
+@dataclass
+class _Fusion:
+  """Alias checks for F and H, with stack storage verified after workspace packing."""
+
+  assume_disjoint: bool
+  changed: bool = False
+
+  def overlaps(self, left: _StorageSpan, right: _StorageSpan) -> bool:
+    if left[0] == right[0]:
+      return _overlap(left, right)
+    return not (self.assume_disjoint or left[3] or right[3])
+
+  def conflicts(self, left: Sequence[_StorageSpan | None], right: Sequence[_StorageSpan | None]) -> bool:
+    return any(a is None or b is None or self.overlaps(a, b) for a in left for b in right)
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,13 +132,14 @@ def bufferize(
   fold_reorders: Callable[[str], bool] | None = None,
   scheduled: set[ProgramNode] | None = None,
   procedure: Callable[[str, str, list[ProgramNode], list[ProgramNode], int], None] | None = None,
+  fusion: _Fusion | None = None,
 ) -> list[ProgramNode]:
   """The statements that run ``stores`` and every store they read, given the parameter ``buffers`` by name.
 
   ``procedure(symbol, name, params, body, input_count)`` adds a procedure called ``name`` for a branch of a ``cond`` to the
   program, given the branch function's symbol. ``name`` comes from ``names``, so no parameter of the caller shadows it.
   """
-  return _Bufferize(names, buffers, lanes=lanes, scheduled=scheduled, procedure=procedure).run(
+  return _Bufferize(names, buffers, lanes=lanes, scheduled=scheduled, procedure=procedure, fusion=fusion).run(
     _Sharing(_forward_product_outputs(stores)), fold_reorders=fold_reorders
   )
 
@@ -517,10 +535,12 @@ class _Bufferize:
     scheduled: set[ProgramNode] | None = None,
     in_lanes: bool = False,
     procedure: Callable[[str, str, list[ProgramNode], list[ProgramNode], int], None] | None = None,
+    fusion: _Fusion | None = None,
   ) -> None:
     self.names, self.buffers = names, dict(buffers)
     self.lanes = lanes
     self.procedure = procedure
+    self.fusion = fusion
     self.active: RangeNode | None = None
     self.lane_mode = lane_mode
     self.scalars = ScalarNameAllocator(names)
@@ -585,14 +605,16 @@ class _Bufferize:
     delayed: set[RangeNode] = set()
     if _share_across_fills_enabled() and not hoist and not self.lane_mode and self.active is None:
       statements = self.share_across_fills([node for node in statements if not skipped(node)])
-    if _fuse_clip_dual_enabled() and not hoist and not self.lane_mode and self.active is None:
-      statements = [node for node in statements if not skipped(node)]
-      paired, absorbed = self.clip_dual_pairs(tuple(statements))
-      if paired and _fuse_into_scans_enabled():
-        self.scan_consumers = self.plan_scan_consumers(statements, paired, absorbed)
-    if _fuse_into_scans_enabled() and not hoist and not self.lane_mode and self.active is None:
-      self.scan_producers = self.plan_scan_producers([node for node in statements if not skipped(node)], paired)
-      delayed = {piece.store for pieces in self.scan_producers.values() for piece in pieces}
+    if self.fusion is not None and not hoist and not self.lane_mode and self.active is None:
+      if _fuse_clip_dual_enabled():
+        statements = [node for node in statements if not skipped(node)]
+        paired, absorbed = self.clip_dual_pairs(tuple(statements), self.fusion)
+      if _fuse_into_scans_enabled():
+        if paired:
+          self.scan_consumers = self.plan_scan_consumers(statements, paired, absorbed, self.fusion)
+        self.scan_producers = self.plan_scan_producers([node for node in statements if not skipped(node)], paired, self.fusion)
+        delayed = {piece.store for pieces in self.scan_producers.values() for piece in pieces}
+      self.fusion.changed |= bool(paired or delayed)
 
     copies = {}
     if _guard_identity_copies_enabled() and not hoist and not self.lane_mode and self.active is None:
@@ -689,7 +711,7 @@ class _Bufferize:
     bound = self.bound_view(source)
     if bound is None or private and not bound[1]:
       return None
-    view, _ = bound
+    view, stack = bound
     at = fold_program(view.args[0], strict=True)
     if at.op != ProgramOp.CONST_INT:
       return None
@@ -703,7 +725,7 @@ class _Bufferize:
       if not 0 <= low <= high < size:
         return None
     start = at.attrs["value"]
-    return _base(view), start + int(low), start + int(high) + 1
+    return _base(view), start + int(low), start + int(high) + 1, stack
 
   def share_across_fills(self, statements: list[RangeNode]) -> list[RangeNode]:
     """Move private constant fills across scalar stores before vector lowering obscures their bounds."""
@@ -747,7 +769,9 @@ class _Bufferize:
           return False
     return True
 
-  def clip_dual_pairs(self, statements: tuple[RangeNode, ...]) -> tuple[dict[RangeNode, list[tuple[RangeNode, RangeNode]]], set[RangeNode]]:
+  def clip_dual_pairs(
+    self, statements: tuple[RangeNode, ...], fusion: _Fusion
+  ) -> tuple[dict[RangeNode, list[tuple[RangeNode, RangeNode]]], set[RangeNode]]:
     """Move a dual update to its clip, proving the move against the resolved storage of both stores."""
     order = {stmt: i for i, stmt in enumerate(statements)}
     paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]] = {}
@@ -764,21 +788,21 @@ class _Bufferize:
       start = order.get(clip, end)
       if start >= end or clip in paired or clip in absorbed:
         continue
-      match = self.clip_dual_stores(clip, dual, total, statements[start - 1] if start else None)
+      match = self.clip_dual_stores(clip, dual, total, statements[start - 1] if start else None, fusion)
       if match is None:
         continue
       pieces, temp, inputs, clip_span, dual_span = match
       destinations = {clip_span, dual_span}
-      if any(_overlap(a, b) for a in destinations for b in reads | writes) or any(_overlap(a, b) for a in inputs for b in writes):
+      if any(fusion.overlaps(a, b) for a in destinations for b in reads | writes) or any(fusion.overlaps(a, b) for a in inputs for b in writes):
         continue
       for other in statements[start + 1 : end]:
         if other.op != RangeOp.STORE or other.attrs:
           break
         out = self.storage_span(other.args[0])
-        if out is None or any(_overlap(out, b) for b in inputs | destinations):
+        if out is None or any(fusion.overlaps(out, b) for b in inputs | destinations):
           break
         loaded_spans = (self.storage_span(n.args[0]) for n in _tree(other) if n.op == RangeOp.INDEX and not is_table(n.args[0]))
-        if any(span is None or _overlap(span, dual_span) for span in loaded_spans):
+        if any(span is None or fusion.overlaps(span, dual_span) for span in loaded_spans):
           break
       else:
         paired[clip] = pieces
@@ -790,7 +814,7 @@ class _Bufferize:
     return paired, absorbed
 
   def clip_dual_stores(
-    self, clip: RangeNode, dual: RangeNode, dual_total: RangeNode, previous: RangeNode | None
+    self, clip: RangeNode, dual: RangeNode, dual_total: RangeNode, previous: RangeNode | None, fusion: _Fusion
   ) -> tuple[list[tuple[RangeNode, RangeNode]], RangeNode | None, set[_StorageSpan], _StorageSpan, _StorageSpan] | None:
     shape = _clip_dual_shape(clip, vector=True)
     if shape is None or shape != _clip_dual_shape(dual, vector=True):
@@ -830,7 +854,7 @@ class _Bufferize:
     if total is None:
       return None
     clip_span, dual_span = self.storage_span(dest), self.storage_span(dual.args[0])
-    if clip_span is None or dual_span is None or _overlap(clip_span, dual_span):
+    if clip_span is None or dual_span is None or fusion.overlaps(clip_span, dual_span):
       return None
     inputs: set[_StorageSpan] = set()
     old_dual = 0
@@ -849,9 +873,13 @@ class _Bufferize:
       for load in loads:
         source, position = load.args
         span = self.storage_span(source)
-        if span is None or _overlap(span, clip_span) or self.sharing.birth_time(source) >= self.sharing.birth_time(clip if temp is None else temp):
+        if (
+          span is None
+          or fusion.overlaps(span, clip_span)
+          or self.sharing.birth_time(source) >= self.sharing.birth_time(clip if temp is None else temp)
+        ):
           return None
-        if _overlap(span, dual_span):
+        if fusion.overlaps(span, dual_span):
           if len(loads) != 1 or span != dual_span or position is not simplify(at):
             return None
           old_dual += 1
@@ -880,9 +908,10 @@ class _Bufferize:
     return pieces, temp, inputs, clip_span, dual_span
 
   def plan_scan_consumers(
-    self, statements: list[RangeNode], paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]], absorbed: set[RangeNode]
+    self, statements: list[RangeNode], paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]], absorbed: set[RangeNode], fusion: _Fusion
   ) -> dict[str, list[_ScanConsumer]]:
     """Move a pointwise pair to the invocation that writes its stage slice."""
+    limit = _scan_fusion_live_values()
     first: dict[str, int] = {}
     plans: dict[str, list[_ScanConsumer]] = defaultdict(list)
     for i, stmt in enumerate(statements):
@@ -927,7 +956,7 @@ class _Bufferize:
         inputs = [self.storage_span(n) for n in scan.args]
         outputs = [self.storage_span(n) for _, n in attrs["outputs"]]
         other_reads = [span for load, span in zip(loads, reads, strict=True) if load is not read]
-        if _span_conflict(writes, [*inputs, *outputs]) or _span_conflict(other_reads, outputs) or any(span is None for span in reads):
+        if fusion.conflicts(writes, [*inputs, *outputs]) or fusion.conflicts(other_reads, outputs) or any(span is None for span in reads):
           continue
         windows = []
         for crossed in statements[start + 1 : i]:
@@ -938,7 +967,7 @@ class _Bufferize:
           stores = [s for piece in paired[crossed] for s in piece] if crossed in paired else [crossed]
           crossed_reads = [self.storage_span(*n.args) for s in stores for n in _tree(s) if n.op == RangeOp.INDEX and not is_table(n.args[0])]
           crossed_writes = [self.storage_span(*s.args[:2]) for s in stores]
-          if _span_conflict(writes, crossed_reads) or _span_conflict([*reads, *writes], crossed_writes):
+          if fusion.conflicts(writes, crossed_reads) or fusion.conflicts([*reads, *writes], crossed_writes):
             break
           windows.append((crossed_reads, crossed_writes))
         else:
@@ -951,15 +980,18 @@ class _Bufferize:
               seed_writes = [self.storage_span(*n.args[:2]) for n in (seed_clip, seed_dual)]
               seed_reads = [self.storage_span(*n.args) for n in _tree(seed_clip) if n.op == RangeOp.INDEX]
               if (
-                not _span_conflict(seed_writes, [*inputs, *outputs, *reads, *writes])
-                and not _span_conflict(seed_reads, [*outputs, *writes])
+                not fusion.conflicts(seed_writes, [*inputs, *outputs, *reads, *writes])
+                and not fusion.conflicts(seed_reads, [*outputs, *writes])
                 and all(
-                  not _span_conflict(seed_writes, crossed_reads) and not _span_conflict([*seed_reads, *seed_writes], crossed_writes)
+                  not fusion.conflicts(seed_writes, crossed_reads) and not fusion.conflicts([*seed_reads, *seed_writes], crossed_writes)
                   for crossed_reads, crossed_writes in windows
                 )
               ):
                 initial = seed_clip, seed_dual, carry
-          plans[invocation].append(_ScanConsumer(clip, dual, read, slot, lanes, initial))
+          piece = _ScanConsumer(clip, dual, read, slot, lanes, initial)
+          peers = (*plans[invocation], piece)
+          if _scan_live_values(attrs["carry_sizes"], (p.lanes for p in peers), (p.clip.args[2] for p in peers)) <= limit:
+            plans[invocation].append(piece)
     return plans
 
   def emit_scan_consumers(
@@ -1013,7 +1045,8 @@ class _Bufferize:
     writes: list[int],
     promoted: dict[tuple[int, int], ProgramNode],
   ) -> list[ProgramNode] | None:
-    assert piece.initial is not None
+    assert piece.initial is not None and self.fusion is not None
+    fusion = self.fusion
     seed_clip, seed_dual, carry = piece.initial
     if any((carry, lane) not in promoted for lane in range(piece.lanes)):
       return None
@@ -1039,7 +1072,7 @@ class _Bufferize:
       other_stores = (other.clip, other.dual, *(other.initial[:2] if other.initial else ()))
       other_reads = [self.storage_span(*n.args) for stmt in other_stores for n in _tree(stmt) if n.op == RangeOp.INDEX]
       other_writes = [self.storage_span(*n.args[:2]) for n in other_stores]
-      if _span_conflict(writes_, other_reads) or _span_conflict([*reads, *writes_], other_writes):
+      if fusion.conflicts(writes_, other_reads) or fusion.conflicts([*reads, *writes_], other_writes):
         return None
     return incoming
 
@@ -1099,9 +1132,10 @@ class _Bufferize:
     body.extend(stores[1])
 
   def plan_scan_producers(
-    self, statements: list[RangeNode], paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]]
+    self, statements: list[RangeNode], paired: dict[RangeNode, list[tuple[RangeNode, RangeNode]]], fusion: _Fusion
   ) -> dict[str, list[_ScanProducer]]:
     """Reserve private flat producers with one reader, a fixed-trip reverse scan."""
+    limit = _scan_fusion_live_values()
     order = {node: i for i, node in enumerate(statements)}
     plans: dict[str, list[_ScanProducer]] = {}
     for stop, scan in enumerate(statements):
@@ -1164,16 +1198,27 @@ class _Bufferize:
         ):
           continue
         reads = [self.storage_span(*n.args) for n in operands if n.op == RangeOp.INDEX]
-        if any(span is None for span in reads) or _span_conflict(reads, clobbers):
+        if any(span is None for span in reads) or fusion.conflicts(reads, clobbers):
           continue
         for crossed in statements[first + 1 : stop]:
           if crossed.op != RangeOp.STORE or crossed.attrs:
             break
           stores = [s for piece in paired[crossed] for s in piece] if crossed in paired else [crossed]
-          if _span_conflict(reads, [self.storage_span(*s.args[:2]) for s in stores]):
+          if fusion.conflicts(reads, [self.storage_span(*s.args[:2]) for s in stores]):
             break
         else:
-          plans[invocation].append(_ScanProducer(producer, segment, lanes))
+          piece = _ScanProducer(producer, segment, lanes)
+          peers = (*plans[invocation], piece)
+          consumers = self.scan_consumers.get(invocation, ())
+          if (
+            _scan_live_values(
+              attrs["carry_sizes"],
+              (p.lanes for p in (*peers, *consumers)),
+              [*(p.store.args[2] for p in peers), *(p.clip.args[2] for p in consumers)],
+            )
+            <= limit
+          ):
+            plans[invocation].append(piece)
     return {invocation: pieces for invocation, pieces in plans.items() if pieces}
 
   def emit_scan_producers(self, node: RangeNode, inputs: list[ProgramNode], body: list[ProgramNode], step: ProgramNode) -> list[ProgramNode]:
@@ -1844,6 +1889,7 @@ class _Bufferize:
       scheduled=self.scheduled,
       in_lanes=self.in_lanes or in_lanes,
       procedure=self.procedure,
+      fusion=self.fusion,
     )
     if self.unswitch_selects:
       child.unswitch_private = self.private_buffers()
@@ -1962,9 +2008,9 @@ class _Bufferize:
     ]
     bindings = {n.attrs["name"]: param for n, param in zip(formals, params, strict=True)}
     bindings.update((graph.outputs[i].attrs["name"], params[j]) for i, j in aliases.items())
-    body = _Bufferize(self.names, bindings, lanes=self.lanes, scheduled=self.scheduled, in_lanes=self.in_lanes, procedure=self.procedure).run(
-      sharing or _Sharing(graph.stores)
-    )
+    body = _Bufferize(
+      self.names, bindings, lanes=self.lanes, scheduled=self.scheduled, in_lanes=self.in_lanes, procedure=self.procedure, fusion=self.fusion
+    ).run(sharing or _Sharing(graph.stores))
     if all(s.op == ProgramOp.BUFFER for s in body):
       return []
     args = [*inputs, *(out for i, out in enumerate(outputs) if i not in aliases)]
@@ -2943,8 +2989,9 @@ def _overlap(a: _StorageSpan, b: _StorageSpan) -> bool:
   return a[0] == b[0] and a[1] < b[2] and b[1] < a[2]
 
 
-def _span_conflict(left: Sequence[_StorageSpan | None], right: Sequence[_StorageSpan | None]) -> bool:
-  return any(a is None or b is None or _overlap(a, b) for a in left for b in right)
+def _scan_live_values(carry_sizes: Sequence[int], lanes: Iterable[int], values: Iterable[RangeNode]) -> int:
+  constants = sum(n.op == RangeOp.CONST and n.dtype.is_floating for n in toposort(values, scalar_args))
+  return sum(carry_sizes) + sum(lanes) + constants
 
 
 def _scan_indices(body: list[ProgramNode]) -> Callable[[ProgramNode], ProgramNode]:

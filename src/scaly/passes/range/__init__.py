@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
-from functools import cache
+from functools import cache, partial
 from typing import Literal
 
 from ...function.concrete import ConcreteFunction
@@ -19,6 +19,7 @@ from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.range import RangeGraph, RangeNode
 from ...ir.support import Support
+from ...utils.env import _assume_disjoint_arguments_enabled, _fuse_clip_dual_enabled, _fuse_into_scans_enabled
 from ...utils.names import c_ident
 from ...ir.range_spec import spec_expanded, verify_range
 from .functions import ExprObserver, LoweringError, _function_names, _normalize_function, main_proc, workspace_dtype
@@ -26,7 +27,7 @@ from ..program import PassTimer, ProgramObserver, optimize_program
 from ..program.fold_reorders import fold_reorders as fold_program_reorders
 from ..program.scheduling import remove_empty_loops
 from ..program.vector import LaneBuilder
-from .bufferize import bufferize
+from .bufferize import _Fusion, bufferize
 from .scalarize import scalarize
 from .rangeify import Graphs, rangeify
 from .inline_stores import inline_stores
@@ -53,7 +54,65 @@ def lower_function(
   ``fold_reorders`` folds callee boundary reorders into scalar accesses.
   ``timer`` records the time of each pass and verification over every function lowered.
   """
-  timer = timer or PassTimer()
+  lower = partial(
+    _lower_function,
+    fun,
+    reciprocal=reciprocal,
+    vector_width=vector_width,
+    frame_budget=frame_budget,
+    reserved_names=tuple(reserved_names),
+    fold_reorders=fold_reorders,
+    timer=timer or PassTimer(),
+  )
+  if not (_fuse_clip_dual_enabled() or _fuse_into_scans_enabled()):
+    return lower(observe, observe_expr, observe_range, None)
+  fusion = _Fusion(_assume_disjoint_arguments_enabled())
+  if fusion.assume_disjoint:
+    return lower(observe, observe_expr, observe_range, fusion)
+
+  events: list[Callable[[], None]] = []
+
+  def defer[T](observer: Callable[[str, T], None] | None) -> Callable[[str, T], None] | None:
+    if observer is None:
+      return None
+
+    def record(name: str, item: T) -> None:
+      events.append(partial(observer, name, item))
+
+    return record
+
+  observers = defer(observe), defer(observe_expr), defer(observe_range)
+  candidate = lower(*observers, fusion)
+  if fusion.changed:
+    # Private allocations may spill into caller memory. Both schedules must keep them off it.
+    if main_proc(candidate).attrs.get("workspace_layout"):
+      return lower(observe, observe_expr, observe_range, None)
+    candidate_events = events[:]
+    events.clear()
+    baseline = lower(*observers, None)
+    if main_proc(baseline).attrs.get("workspace_layout"):
+      candidate = baseline
+    else:
+      events = candidate_events
+  for event in events:
+    event()
+  return candidate
+
+
+def _lower_function(
+  fun: Function | ConcreteFunction,
+  observe: ProgramObserver | None,
+  observe_expr: ExprObserver | None,
+  observe_range: Callable[[str, Sequence[RangeNode]], None] | None,
+  fusion: _Fusion | None,
+  *,
+  reciprocal: bool,
+  vector_width: Literal["auto", 1, 2, 4, 8],
+  frame_budget: int,
+  reserved_names: Iterable[str],
+  fold_reorders: bool,
+  timer: PassTimer,
+) -> ProgramNode:
   timed = timer.run
   target = ScheduleTarget(vector_width=vector_width)
   fun = as_concrete(fun)
@@ -154,6 +213,7 @@ def lower_function(
         fold_reorders=folds_into_callee if original is fun and fold_reorders else None,
         scheduled=scheduled,
         procedure=branch,
+        fusion=fusion,
       )
     )
     lower_callees(body)

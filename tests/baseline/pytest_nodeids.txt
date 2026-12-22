@@ -5144,6 +5144,7 @@ tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[sha
 tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[shift]
 tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[tail]
 tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_at_iteration_cap
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_overlapping_native_leaves
 tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_switch_partitions_jit_cache
 tests/passes/range/test_rangeify.py::test_a_band_inside_a_triangle_keeps_its_runtime_bounds
 tests/passes/range/test_rangeify.py::test_a_concat_of_small_pieces_read_in_a_reduction_is_staged
@@ -5374,6 +5375,7 @@ tests/passes/range/test_scan_fusion.py::test_scan_consumer[match-1-True]
 tests/passes/range/test_scan_fusion.py::test_scan_consumer[match-3-True]
 tests/passes/range/test_scan_fusion.py::test_scan_consumer[reads_dual-3-False]
 tests/passes/range/test_scan_fusion.py::test_scan_consumer[runtime-3-False]
+tests/passes/range/test_scan_fusion.py::test_scan_pressure_and_unproven_aliases_keep_the_prepared_input
 tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift-1]
 tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift-3]
 tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift_different_successor-3]

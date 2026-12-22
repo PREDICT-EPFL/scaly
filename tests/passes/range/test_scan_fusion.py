@@ -8,7 +8,7 @@ from scaly.ir import program as p
 from scaly.ir import range as r
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.passes.program.vector import LaneBuilder
-from scaly.passes.range.bufferize import bufferize
+from scaly.passes.range.bufferize import _Fusion, bufferize
 from scaly.utils.names import NameScope
 from tests.codegen.test_float32 import _run_raw
 from tests.passes.range.test_local_carries import _locals
@@ -19,7 +19,7 @@ _F64 = sc.dtypes.float64
 _I64 = sc.dtypes.int64
 
 
-def _program(case, length, reverse):
+def _program(case, length, reverse, *, assume_disjoint=True):
   shifted = case.startswith("shift")
   rows = length + 1 if shifted else length - 1 if case == "future" else length
   prepared = case in ("reverse_producer", "shared_producer", "overwritten_input")
@@ -125,7 +125,7 @@ def _program(case, length, reverse):
   if case == "overwritten_input":
     buffers["aliased"] = p.view(buffers["trajectory"], [p.const_int(2)])
   names = NameScope(buffers)
-  statements = bufferize((*order, c, u), names, buffers, lanes=LaneBuilder(names))
+  statements = bufferize((*order, c, u), names, buffers, lanes=LaneBuilder(names), fusion=_Fusion(assume_disjoint))
   return p.program([p.proc("scan_consumer", params, statements)]), rows
 
 
@@ -228,3 +228,22 @@ def test_shift_scan_consumer(monkeypatch, tmp_path, case, length):
     assert clipped.tobytes() == clipped_expected.tobytes()
     assert dual.tobytes() == (summed - clipped_expected).tobytes()
     assert any(n.attrs.get("shifted_consumer") for n in walk_program(program)) == (enabled and case == "shift")
+
+
+@needs_cc
+def test_scan_pressure_and_unproven_aliases_keep_the_prepared_input(monkeypatch, tmp_path):
+  monkeypatch.setenv(_SWITCH, "1")
+  monkeypatch.setenv("SCALY_EXP_FUSE_CLIP_DUAL", "0")
+  initial = np.array([3.0, -0.75])
+  stages = np.array([0.25, 2.0, 4.0, -0.5, 0.125, 1.0, 2.0, -1.0])
+  results = []
+  for limit, assume, fused in ((4, True, False), (5, True, True), (5, False, False)):
+    monkeypatch.setenv("SCALY_EXP_SCAN_FUSION_LIVE_VALUES", str(limit))
+    program, rows = _program("reverse_producer", 3, True, assume_disjoint=assume)
+    assert any(n.op == ProgramOp.BUFFER and n.attrs["name"] == "prepared" for n in walk_program(program)) != fused
+    directory = tmp_path / f"{limit}-{assume}"
+    directory.mkdir()
+    trajectory = np.empty(6)
+    _run_raw(program, directory, (initial, stages, np.zeros(1, dtype=np.int64)), (trajectory, np.empty(2 * rows), np.zeros(2 * rows), np.empty(6)))
+    results.append(trajectory.tobytes())
+  assert results[0] == results[1] == results[2]

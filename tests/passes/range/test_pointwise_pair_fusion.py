@@ -11,7 +11,7 @@ from scaly.ir import range as r
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.passes.program.vector import LaneBuilder
 from scaly.passes.range import lower_function
-from scaly.passes.range.bufferize import bufferize
+from scaly.passes.range.bufferize import _Fusion, bufferize
 from scaly.utils.names import NameScope
 from tests.codegen.test_float32 import _run_raw
 from tests.passes.range.test_rangeify import needs_cc
@@ -20,7 +20,7 @@ _SWITCH = "SCALY_EXP_FUSE_CLIP_DUAL"
 _F64 = sc.dtypes.float64
 
 
-def _program(case):
+def _program(case, *, assume_disjoint=True):
   rows, columns = 8, 5 if case == "tail" else 4
   size = rows * columns
   x = r.param("x", columns * (rows - 1 if case == "prefix" else rows), _F64, "input")
@@ -73,7 +73,7 @@ def _program(case):
   buffers = {n.attrs["name"]: n for n in params}
   buffers["old"] = buffers["dual"]
   names = NameScope(buffers)
-  body = bufferize(stores, names, buffers, lanes=LaneBuilder(names))
+  body = bufferize(stores, names, buffers, lanes=LaneBuilder(names), fusion=_Fusion(assume_disjoint))
   return p.program([p.proc("pair", params, body)]), size, x.attrs["size"], columns
 
 
@@ -122,21 +122,34 @@ def test_pointwise_pair_fusion_at_iteration_cap(monkeypatch, tmp_path):
   values = solver.values(x0=np.array([10.0, 0.0, 0.0, 0.0]), xref=np.zeros((scenario.N, 4)), uref=np.zeros((scenario.N - 1, 2)))
   for name in ("SCALY_EXP_PROBE_THRESHOLDS", "SCALY_EXP_LOCAL_CARRIES", "SCALY_EXP_GUARD_IDENTITY_COPIES"):
     monkeypatch.setenv(name, "1")
-  monkeypatch.setenv("SCALY_EXP_FUSE_INTO_SCANS", "0")
   result = []
-  for enabled in (False, True):
-    monkeypatch.setenv(_SWITCH, str(int(enabled)))
-    program = lower_function(solver.solve, vector_width=2)
-    assert len(_fused(program, frozenset({"next_vnew", "next_g"}))) == 2 * enabled
-    assert len(_fused(program, frozenset({"next_znew", "next_y"}))) == enabled
+  for setting, clip, scan, assume, frame_budget in (
+    ("baseline", False, False, False, 65536),
+    ("proof", True, True, False, 65536),
+    ("opt-in", True, False, True, 65536),
+    ("spilled", False, False, False, 0),
+    ("spilled-proof", True, True, False, 0),
+  ):
+    monkeypatch.setenv(_SWITCH, str(int(clip)))
+    monkeypatch.setenv("SCALY_EXP_FUSE_INTO_SCANS", str(int(scan)))
+    monkeypatch.setenv("SCALY_EXP_ASSUME_DISJOINT_ARGUMENTS", str(int(assume)))
+    program = lower_function(solver.solve, vector_width=2, frame_budget=frame_budget)
+    assert len(_fused(program, frozenset({"next_vnew", "next_g"}))) == 2 * assume
+    assert len(_fused(program, frozenset({"next_znew", "next_y"}))) == assume
+    forward = [n for n in walk_program(program) if n.op == ProgramOp.ASSIGN and n.attrs["target"].startswith("emitted")]
+    reverse = [n for n in walk_program(program) if n.op == ProgramOp.ASSIGN and n.attrs["target"].startswith("stage")]
+    assert not forward
+    assert bool(reverse) == (setting == "proof")
+
     status, count = np.zeros(1, dtype=np.int32), np.zeros(1, dtype=np.int32)
     outputs = (status, *solver.zero_state(), np.zeros_like(values[1]), np.zeros_like(values[2]), count)
-    directory = tmp_path / str(enabled)
+    directory = tmp_path / setting
     directory.mkdir()
-    _run_raw(program, directory, (*initial, *values), outputs)
-    assert (status[0], count[0]) == (sc.ScalySolveStatus.MAX_ITER, safety_filter.SETTINGS.max_iter)
-    result.append(tuple(array.tobytes() for array in outputs))
-  assert result[0] == result[1]
+    if frame_budget:
+      _run_raw(program, directory, (*initial, *values), outputs)
+      assert (status[0], count[0]) == (sc.ScalySolveStatus.MAX_ITER, safety_filter.SETTINGS.max_iter)
+      result.append(tuple(array.tobytes() for array in outputs))
+  assert len(set(result)) == 1
 
 
 @needs_cc
@@ -153,3 +166,18 @@ def test_pointwise_pair_switch_partitions_jit_cache(monkeypatch, isolated_cache)
       monkeypatch.setenv(name, value)
     paths.add(fn._compile().lib_path)
   assert len(paths) == 16
+
+
+@needs_cc
+def test_pointwise_pair_fusion_preserves_overlapping_native_leaves(monkeypatch, tmp_path):
+  results = []
+  for enabled in (False, True):
+    monkeypatch.setenv(_SWITCH, str(int(enabled)))
+    program, size, _, columns = _program("inline", assume_disjoint=False)
+    assert not _fused(program)
+    arena = np.linspace(-2.0, 3.0, size + 1)
+    directory = tmp_path / str(enabled)
+    directory.mkdir()
+    _run_raw(program, directory, (arena[:-1], np.zeros(columns)), (arena[1:], np.ones(size), np.zeros(1), np.empty(size)))
+    results.append(arena.tobytes())
+  assert results[0] == results[1]
