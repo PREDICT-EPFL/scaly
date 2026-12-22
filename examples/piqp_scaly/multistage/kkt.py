@@ -694,6 +694,12 @@ class MultistageKKT(KKT):
 
     # from segments to kernel ranges for the triangular solves, and back
     lhs_x = self.solve_llt_in_place(BlockVec.of_vector(self.factor_layout, block_rhs.load(self.layout))).load(self.factor_layout)
+    if self.skip_zeros:
+      # The products below scale A lhs_x by delta_inv, up to 1e10. Expanded into scalar code with
+      # the small sparse products, this procedure recomputes lhs_x for them in another order of
+      # additions than the lhs_x it returns, and lhs_y loses digits to the difference. Kept as
+      # loops, the products read the lhs_x it returns.
+      lhs_x = lhs_x.block()
     block_lhs_x = BlockVec.of_vector(self.layout, lhs_x)
 
     # block_lhs_y = delta_inv * A * block_lhs_x
