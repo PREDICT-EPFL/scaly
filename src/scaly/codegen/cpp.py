@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from .abi import (
   ALIGNAS,
+  BUFFER_CONTRACT,
   abi_status_defines,
   buffer_idents,
   buffer_structs,
@@ -136,6 +137,7 @@ def render_cpp_header(fun: ConcreteFunction, backends: tuple[str, ...], layout: 
     BUFFER_TEMPLATE,
     *(["", COLUMN_MAJOR_BUFFER_TEMPLATE] if column_major else []),
     "",
+    *BUFFER_CONTRACT,
     f"namespace {symbol} {{",
     *([] if casadi else ['extern "C" ' + c_api_signature(fun) + ";"]),
     'extern "C" ' + pointer_signature(fun, casadi=casadi) + ";",

@@ -27,6 +27,13 @@ ALIGNAS = [
   "#endif",
   "#endif",
 ]
+BUFFER_CONTRACT = [
+  "/* Keep the workspace private to the call and disjoint from all inputs and outputs.",
+  " * Each output must be disjoint from every input and every other output.",
+  " * Read-only inputs may overlap.",
+  " * Use the reported workspace byte count and the stored byte range of each",
+  " * input and output leaf, including leaves in pointer arrays or grouped structs. */",
+]
 
 # The status codes every generated entry returns (docs/how_it_works/generated_interface.md).
 ABI_STATUS = {

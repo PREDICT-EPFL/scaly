@@ -15,6 +15,7 @@ from scaly.function.extern import CLibrary
 from scaly.codegen.toolchain import find_c_compiler, BuildRecipe, CPU_LEVELS, CDialect, CpuLevel, VectorLibm, VectorWidth
 from scaly.codegen.abi import (
   ALIGNAS,
+  BUFFER_CONTRACT,
   abi_status_defines,
   buffer_idents,
   buffer_structs,
@@ -306,6 +307,7 @@ def _render_header(
     f"#define {symbol}_WORKSPACE_BYTES {sz_w}",
     f"#define {symbol}_FRAME_BYTES {frame_bytes}",
     "",
+    *BUFFER_CONTRACT,
     "#ifdef __cplusplus",
     'extern "C" {',
     "#endif",

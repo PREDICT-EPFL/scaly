@@ -145,6 +145,13 @@ for the call-time [option arrays](../guide/codegen.md#solver-options-in-c).
 The `casadi=True` export has its own five-argument entry and
 [workspace queries](../guide/codegen.md#casadi-compatible-exports).
 
+Keep the workspace private until the call returns and separate from every
+input and output. Each output must be disjoint from every input and every
+other output. Read-only inputs may overlap each other. These requirements
+apply to the reported workspace byte count and to the bytes occupied by the
+stored values of each leaf, including leaves in pointer arrays or grouped
+structs.
+
 The pointer-array entry checks its arguments and returns a status.
 
 | Code                    | Value | Returned when                                         |
