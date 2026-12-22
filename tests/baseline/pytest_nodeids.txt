@@ -2468,8 +2468,10 @@ tests/benchmarks/test_public_api.py::test_formulations_use_public_api[chain/__in
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[cholesky.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[npmpc/__init__.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[oscillating_masses.py]
+tests/benchmarks/test_public_api.py::test_formulations_use_public_api[piqp_random_mpc.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[quadcopter_tracking.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[race_cars/__init__.py]
+tests/benchmarks/test_public_api.py::test_formulations_use_public_api[tinympc_random.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[tinympc_safety_filter.py]
 tests/benchmarks/test_public_api.py::test_formulations_use_public_api[unbumpercars/__init__.py]
 tests/benchmarks/test_study.py::test_measurement_reservation_refuses_to_start
@@ -2520,6 +2522,8 @@ tests/codegen/test_c.py::test_c_source_column_slice_is_not_contiguous
 tests/codegen/test_c.py::test_c_source_executes_scalar_subset_through_universal_abi
 tests/codegen/test_c.py::test_c_source_lowers_call_nodes_through_internal_raw_function
 tests/codegen/test_c.py::test_compiled_erf_matches_math_erf
+tests/codegen/test_c.py::test_debug_entry_checks_buffer_ranges[False]
+tests/codegen/test_c.py::test_debug_entry_checks_buffer_ranges[True]
 tests/codegen/test_c.py::test_entry_refuses_a_null_workspace_it_needs
 tests/codegen/test_c.py::test_scalarized_stores_coalesce_into_vector_accesses
 tests/codegen/test_c.py::test_store_run_stays_scalar_when_not_contiguous_or_reading_its_own_target
@@ -2776,6 +2780,7 @@ tests/codegen/test_jit.py::test_native_render_recipe_and_math_override[none-none
 tests/codegen/test_jit.py::test_old_handle_stays_callable_after_recompilation
 tests/codegen/test_jit.py::test_processes_share_a_cold_cache
 tests/codegen/test_jit.py::test_publication_leaves_a_loaded_library_callable
+tests/codegen/test_jit.py::test_python_calls_keep_outputs_and_workspace_disjoint
 tests/codegen/test_jit.py::test_recompile_before_first_call
 tests/codegen/test_jit.py::test_recompile_uses_another_path_and_preserves_files
 tests/codegen/test_jit.py::test_scalar_math_override_reaches_compilation
@@ -5145,6 +5150,16 @@ tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[shi
 tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion[tail]
 tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_at_iteration_cap
 tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_overlapping_native_leaves
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_runtime_bounds[False-bound_alias]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_runtime_bounds[False-mixed_bounds]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_runtime_bounds[False-runtime]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_runtime_bounds[False-runtime_prefix]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_runtime_bounds[False-runtime_tail]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_runtime_bounds[True-bound_alias]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_runtime_bounds[True-mixed_bounds]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_runtime_bounds[True-runtime]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_runtime_bounds[True-runtime_prefix]
+tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_fusion_preserves_runtime_bounds[True-runtime_tail]
 tests/passes/range/test_pointwise_pair_fusion.py::test_pointwise_pair_switch_partitions_jit_cache
 tests/passes/range/test_rangeify.py::test_a_band_inside_a_triangle_keeps_its_runtime_bounds
 tests/passes/range/test_rangeify.py::test_a_concat_of_small_pieces_read_in_a_reduction_is_staged
@@ -5380,6 +5395,7 @@ tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift-1]
 tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift-3]
 tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift_different_successor-3]
 tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer[shift_reads_successor-3]
+tests/passes/range/test_scan_fusion.py::test_shift_scan_consumer_reads_bounds_for_the_absolute_row
 tests/passes/range/test_schedule.py::test_a_dot_inside_a_reduction_runs_once_per_point
 tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-1]
 tests/passes/range/test_schedule.py::test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split[coefficient-4]
