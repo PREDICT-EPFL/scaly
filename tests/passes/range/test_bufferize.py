@@ -71,6 +71,13 @@ def test_lane_search_walks_a_branch_shared_by_nested_conds_once(monkeypatch: pyt
   assert not bufferize_pass._has_lanes(r.RangeGraph((), (), (node,)))
   # Each node once: the first store's four, and at each level the cond, its other store and that store's value
   assert visits == 4 + 3 * 12
+  # Lanes in the first branch of a cond two levels down are still found
+  lanes = r.range_(1, r.Dense(4), axis_type=r.AxisType.VECTOR)
+  vector = r.store(r.param("v", 4, dtype, "output"), lanes, r.const(1.0, dtype), (lanes,))
+  for level in range(2):
+    branches = (r.RangeGraph((), (), (vector,)), r.RangeGraph((), (), (node,)))
+    vector = r.RangeNode(r.RangeOp.CALL, (), {"branches": branches, "level": -1 - level}, dtype=dtype)
+  assert bufferize_pass._has_lanes(r.RangeGraph((), (), (node, vector)))
 
 
 def test_sharing_names_values_without_walking_each_store(monkeypatch: pytest.MonkeyPatch) -> None:
