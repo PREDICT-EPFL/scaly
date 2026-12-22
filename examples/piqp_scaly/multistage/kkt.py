@@ -20,12 +20,14 @@ from .stage_kernels import StageKernels
 from .utils import (
   add_blocks,
   block_of,
+  column,
   dense,
   from_next_stage,
   from_previous_stage,
   lower,
   packed_blocks,
   product,
+  restricted,
   scatter_blocks,
   stacked_zeros,
   strictly_lower,
@@ -148,13 +150,19 @@ class MultistageKKT(KKT):
     # P, AT, GT, AtA, GtG: by segment, consecutive stages whose blocks of these matrices have the same sizes
     # (no padding), used by the products. Each segment lies inside one kernel range.
     self.factor_layout = self.stage_kernels.layout
-    # Blocks that keep their pattern also need the same entries along a segment, in every container
+    # Blocks that keep their pattern also need the same entries along a segment, in every container;
+    # those of AtA and GtG, which the products would lose next to a dense block, are also kept to store them
     entries: tuple[list[tuple[Placement, ...]], ...] = ()
+    self.AtA_entries: list[tuple[Placement, ...]] = []
+    self.GtG_entries: list[tuple[Placement, ...]] = []
     if self.sparse_data:
+      self.AtA_entries = self.transpose_product_entries(self.AT_placements, AT_block_row_sizes)
+      self.GtG_entries = self.transpose_product_entries(self.GT_placements, GT_block_row_sizes)
       entries = (
         self.stage_entries(self.P_placements),
         *(self.stage_entries(p) for p in (self.AT_placements, self.GT_placements)),
-        *(self.transpose_product_entries(p, sizes) for p, sizes in ((self.AT_placements, AT_block_row_sizes), (self.GT_placements, GT_block_row_sizes))),
+        self.AtA_entries,
+        self.GtG_entries,
       )
     self.layout = BlockLayout.of(
       self.block_info,
@@ -172,7 +180,7 @@ class MultistageKKT(KKT):
     self.GT_scaled = self.GT
 
     # block_syrk_ln_calc(AT, AT, AtA): AtA is fixed until A changes
-    self.AtA = self.transpose_product(self.AT)
+    self.AtA = self.transpose_product(self.AT, self.AtA_entries)
     # GtG depends on z_reg, so update_scalings_and_factor computes it, here only its blocks
     self.GtG = BlockKKT.zeros(self.layout, GtG_pattern)
 
@@ -410,7 +418,7 @@ class MultistageKKT(KKT):
     E = [(A.E[i] and A.D[i]) or (i > 0 and A.E[i - 1] and A.B[i - 1]) for i in range(N - 1)]
     return BlockPattern(tuple(D), tuple(B_), tuple(E))
 
-  def transpose_product(self, sA: BlockMat) -> BlockKKT:
+  def transpose_product(self, sA: BlockMat, entries: list[tuple[Placement, ...]]) -> BlockKKT:
     """PIQP's ``block_syrk_ln_calc`` with both operands ``A``: the lower triangle of ``Aᵀ A`` as a `BlockKKT`, from the `BlockMat` of ``A``.
 
     The blocks are those `transpose_product_pattern` finds, which the layout keeps along each segment.
@@ -419,8 +427,15 @@ class MultistageKKT(KKT):
     ``X_i * Y_i^T`` for every stage ``i`` of the segment. The rows of stage ``i`` also reach the first
     ``o`` variables of stage ``i+1``, so two products land one stage later: in the top-left of the
     next stage's ``D`` and in the first columns of its ``E``.
+
+    With `sparse_data`, ``entries`` gives each stage's entries of the product, from
+    `transpose_product_entries`, and each block keeps only those.
     """
     a = self.layout.arrow_width
+
+    def kept(X: sc.Expr | None, kind: str, stages: range) -> sc.Expr | None:
+      return restricted(X, [(p.row, p.col) for p in entries[stages[0]] if p.kind == kind]) if entries else X
+
     # the products that land in the next stage's D and E: stage i's rows that reach stage i+1
     to_next_D = [product(AB, AB) for AB in sA.B]
     to_next_E = [product(AE, AB) for AE, AB in zip(sA.E, sA.B, strict=True)]
@@ -430,11 +445,11 @@ class MultistageKKT(KKT):
     for r, stages in enumerate(self.layout.segments):
       d, _ = self.layout.sizes(stages)
       # D_{i,i} = lower triangular of A_{i,i} * A_{i,i}^T + A_{i-1,i} * A_{i-1,i}^T
-      D.append(lower(add_blocks(product(sA.D[r], sA.D[r]), from_previous_stage(to_next_D, r, stages, (d, d)))))
+      D.append(kept(lower(add_blocks(product(sA.D[r], sA.D[r]), from_previous_stage(to_next_D, r, stages, (d, d)))), "D", stages))
       # D_{i+1,i} = A_{i,i+1} * A_{i,i}^T
-      B.append(product(sA.B[r], sA.D[r]))
+      B.append(kept(product(sA.B[r], sA.D[r]), "B", stages))
       # D_{N,i} = A_{i,N} * A_{i,i}^T + A_{i-1,N} * A_{i-1,i}^T
-      E.append(add_blocks(product(sA.E[r], sA.D[r]), from_previous_stage(to_next_E, r, stages, (a, d))))
+      E.append(kept(add_blocks(product(sA.E[r], sA.D[r]), from_previous_stage(to_next_E, r, stages, (a, d))), "E", stages))
       # D_{N,N} += lower triangular of A_{i,N} * A_{i,N}^T, summed over the stages
       arrow = product(sA.E[r], sA.E[r])
       corner = add_blocks(corner, None if arrow is None else arrow.sum(axis=0))
@@ -537,7 +552,7 @@ class MultistageKKT(KKT):
     if options & KKTUpdateOptions.KKT_UPDATE_A:
       assert data.AT is not None
       self.AT = self.transpose_to_block_mat(data.AT, self.AT_placements, self.AT.perm, self.AT.perm_inv, self.AT.block_row_sizes)
-      self.AtA = self.transpose_product(self.AT)
+      self.AtA = self.transpose_product(self.AT, self.AtA_entries)
 
     if options & KKTUpdateOptions.KKT_UPDATE_G:
       assert data.GT is not None
@@ -578,7 +593,7 @@ class MultistageKKT(KKT):
     self.G_scaling = self.row_blocks_of(self.GT, self.m_z_reg_inv.sqrt())
 
     self.GT_scaled = self.scale_columns(self.GT, self.G_scaling)
-    self.GtG = self.transpose_product(self.GT_scaled)
+    self.GtG = self.transpose_product(self.GT_scaled, self.GtG_entries)
     self.assemble_kkt_factor(x_reg)
 
     return self.factor_kkt()
@@ -770,10 +785,6 @@ class MultistageKKT(KKT):
     read one stage ahead, at the top of the block.
     """
 
-    def column(X: sc.Expr | None, v: sc.Expr | None) -> sc.Expr | None:
-      """``X_i v_i`` for every stage of a segment, as ``(len(stages), rows, 1)``."""
-      return None if X is None or v is None else dense(X @ v.reshape((v.shape[0], v.shape[1], 1)))
-
     def transposed(X: sc.Expr | None) -> sc.Expr | None:
       return None if X is None else sc.swapaxes(X, 1, 2)
 
@@ -850,10 +861,6 @@ class MultistageKKT(KKT):
     transposed block. Every product runs at once over the stages of a segment; those of ``B`` land one
     stage later, at the top of the next stage's block.
     """
-
-    def column(X: sc.Expr | None, x: sc.Expr | None) -> sc.Expr | None:
-      """``X_i x_i`` for every stage of a segment, as ``(len(stages), rows, 1)``."""
-      return None if X is None or x is None else dense(X @ x.reshape((x.shape[0], x.shape[1], 1)))
 
     to_next = [column(B, xr) for B, xr in zip(sA.B, x.x, strict=True)]
     out = []

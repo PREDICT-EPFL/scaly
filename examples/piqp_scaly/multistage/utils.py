@@ -88,6 +88,30 @@ def packed_blocks(values: sc.Expr, placements: tuple[Placement, ...], kind: str,
   return sc.pack(stored.reshape((len(stages), len(places))), pattern)
 
 
+def restricted(X: sc.Expr | None, places: Sequence[tuple[int, int]]) -> sc.Expr | None:
+  """The blocks ``X`` stored as `packed_blocks` stores them: only the entries at ``places``, in row-major order, or dense when every entry is there.
+
+  A sum of products of blocks has the pattern of its terms, and stores every entry once one term is
+  dense. ``places`` is the pattern of the sum computed on the patterns of the terms' operands.
+  """
+  if X is None or not places:
+    return X
+  rows, cols = X.shape[-2:]
+  if len(places) == rows * cols:
+    return dense(X)
+  pattern = canonical((rows, cols), [i for i, _ in places], [j for _, j in places])
+  stored = X.type.pattern
+  if stored == pattern:
+    return X
+  if stored is not None:
+    position = {(i, j): k for k, (i, j) in enumerate(zip(stored.rows, stored.cols, strict=True))}
+    if all(place in position for place in places):
+      return sc.pack(sc.take(sc.values(X), index(np.array([position[place] for place in places])), axis=-1), pattern)
+    X = sc.to_dense(X)
+  flat = X.reshape((X.shape[0], rows * cols))
+  return sc.pack(sc.take(flat, index(np.array([i * cols + j for i, j in places])), axis=-1), pattern)
+
+
 def canonical(shape: tuple[int, int], rows: Sequence[int], cols: Sequence[int]) -> CanonicalPattern:
   """The pattern of the entries at ``rows`` and ``cols`` of a ``shape`` block, its values in row-major order."""
   pattern, _ = sc.SparsityPattern(shape, rows=tuple(int(i) for i in rows), cols=tuple(int(j) for j in cols)).canonicalize()
@@ -122,6 +146,11 @@ def _stored_zeros(X: sc.Expr, count: int) -> sc.Expr:
   pattern = X.type.pattern
   assert pattern is not None
   return sc.pack(sc.const(np.zeros((count, pattern.nnz))), pattern)
+
+
+def column(X: sc.Expr | None, v: sc.Expr | None) -> sc.Expr | None:
+  """``X_i v_i`` for every stage of a segment, as ``(len(stages), rows, 1)``; None when either does not exist."""
+  return None if X is None or v is None else dense(X @ v.reshape((v.shape[0], v.shape[1], 1)))
 
 
 def product(X: sc.Expr | None, Y: sc.Expr | None) -> sc.Expr | None:
@@ -184,14 +213,16 @@ def from_previous_stage(to_next: list[sc.Expr | None], r: int, stages: range, sh
   """
   rows, cols = shape
   received = None
-  previous = to_next[r - 1] if r > 0 else None
-  if any(X is not None and X.type.pattern is not None for X in (previous, to_next[r])):
-    return _from_previous_stage_sparse(previous, to_next[r], stages, shape)
+  previous, own = to_next[r - 1] if r > 0 else None, to_next[r]
+  shifted = [X for X in (previous, own) if X is not None]
+  if shifted and all(X.type.pattern is not None for X in shifted):
+    return _from_previous_stage_sparse(previous, own, stages, shape)
+  # a dense block on either side: both shift dense
+  previous, own = dense(previous), dense(own)
   if previous is not None:
     last = previous[previous.shape[0] - 1]
     first = sc.pad(last, ((0, rows - last.shape[0]), (0, cols - last.shape[1]))).reshape((1, rows, cols))
     received = sc.pad(first, ((0, len(stages) - 1), (0, 0), (0, 0)))
-  own = to_next[r]
   if own is not None and len(stages) > 1:
     sent = own[: len(stages) - 1]
     received = add_blocks(received, sc.pad(sent, ((1, 0), (0, rows - sent.shape[1]), (0, cols - sent.shape[2]))))
