@@ -23,6 +23,9 @@ block_structure = importlib.import_module("piqp_scaly.multistage.block_structure
 StageKernels = importlib.import_module("piqp_scaly.multistage.stage_kernels").StageKernels
 mpc_qp, banded_qp, oscillating_masses = benchmark_problems.mpc_qp, benchmark_problems.banded_qp, benchmark_problems.oscillating_masses
 MultistageKKT, SPARSE_MULTISTAGE = multistage.MultistageKKT, multistage.SPARSE_MULTISTAGE
+SkipZerosMultistageKKT, SPARSE_MULTISTAGE_SKIP_ZEROS = multistage.SkipZerosMultistageKKT, multistage.SPARSE_MULTISTAGE_SKIP_ZEROS
+# the KKT solver of each multistage backend: PIQP's dense blocks, and blocks that keep their pattern
+KKTS = {"dense_blocks": MultistageKKT, "skip_zeros": SkipZerosMultistageKKT}
 Settings, Status = piqp_scaly.Settings, piqp_scaly.Status
 
 _chain_spec = importlib.util.spec_from_file_location("chain_mass_scenario_problem", EXAMPLES / "case_studies" / "chain_mass_scenario" / "problem.py")
@@ -81,7 +84,7 @@ def test_block_info_is_piqps(problem):
   assert [tuple(b) for b in extract_arrow_structure(data)] == PIQP_BLOCK_INFO[problem]
 
 
-def _blocks_against_numpy(name, P, A, G, seed=0):
+def _blocks_against_numpy(name, P, A, G, seed=0, kkt_class=MultistageKKT):
   """The factorization, ``solve`` and the three products by stages against NumPy on the condensed matrix ``Psi`` of random values on the pattern of ``P``, ``A`` and ``G``."""
   delta = 0.7
   patterns = _patterns(P, A, G)
@@ -108,7 +111,7 @@ def _blocks_against_numpy(name, P, A, G, seed=0):
 
   def blocks_body(vP, vA, vG, x_reg, z_reg, rx, ry, rz):
     data = _data(patterns, (vP, vA, vG))
-    kkt = MultistageKKT(data)
+    kkt = kkt_class(data)
     ok = kkt.update_scalings_and_factor(data, sc.const(delta), x_reg, z_reg)
     Ax, ATy = kkt.eval_A_xn_and_AT_xt(data, -1.5, 0.7, rx, ry)
     Gx, GTz = kkt.eval_G_xn_and_GT_xt(data, 1.3, -2.0, rx, rz)
@@ -123,7 +126,7 @@ def _blocks_against_numpy(name, P, A, G, seed=0):
       *vectors,
     ),
     outputs=outputs,
-    name=f"multistage_blocks_{name}",
+    name=f"multistage_blocks_{name}_{kkt_class.__name__}",
   )
 
   (ok, lx, ly, lz), products = blocks(vP, vA, vG, x_reg, z_reg, rx, ry, rz)
@@ -149,10 +152,10 @@ BLOCK_PROBLEMS = {
 }
 
 
-def _kkt_of(P, A, G):
+def _kkt_of(P, A, G, kkt_class=MultistageKKT):
   patterns = _patterns(P, A, G)
   data = _data(patterns, tuple(sc.const(np.ones(p.nnz)) for p in patterns))
-  return MultistageKKT(data)
+  return kkt_class(data)
 
 
 def test_stages_alike_share_one_segment():
@@ -216,14 +219,33 @@ def test_stage_code_is_the_same_at_every_horizon(tmp_path):
   assert bodies[15] == bodies[40]
 
 
+@pytest.mark.parametrize("kkt", KKTS)
 @pytest.mark.parametrize("name", BLOCK_PROBLEMS)
-def test_blocks_follow_numpy(name):
-  _blocks_against_numpy(name, *BLOCK_PROBLEMS[name]())
+def test_blocks_follow_numpy(name, kkt):
+  _blocks_against_numpy(name, *BLOCK_PROBLEMS[name](), kkt_class=KKTS[kkt])
 
 
-def test_an_empty_row_of_G_is_an_empty_block():
+@pytest.mark.parametrize("kkt", KKTS)
+def test_an_empty_row_of_G_is_an_empty_block(kkt):
   P, A, G = BLOCK_PROBLEMS["mpc_arrow"]()
-  _blocks_against_numpy("empty_g_row", P, A, sparse.vstack([sparse.csr_array(G), sparse.csr_array((1, G.shape[1]))]))
+  _blocks_against_numpy("empty_g_row", P, A, sparse.vstack([sparse.csr_array(G), sparse.csr_array((1, G.shape[1]))]), kkt_class=KKTS[kkt])
+
+
+def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree():
+  """Oscillating masses, 2 masses: ``P`` and ``G`` are diagonal, so a regular stage's ``P`` and ``GT`` blocks keep 6 of their 36 entries. With a second entry in the first row of ``G`` at stage 4, its ``GT`` and ``GtG`` blocks have other patterns than its neighbours' and the same sizes, and only the blocks that keep their pattern cut the segment there."""
+  q = oscillating_masses(8)
+  regular = _kkt_of(q.P, q.A, q.G, SkipZerosMultistageKKT)
+  assert regular.layout.segments == _kkt_of(q.P, q.A, q.G).layout.segments == (range(0, 1), range(1, 7), range(7, 8))
+  assert [regular.P.D[1].type.pattern.nnz, regular.GT.D[1].type.pattern.nnz] == [6, 6]
+
+  # G is the identity on the stages' variables: row `start` bounds the first variable of stage 4
+  start = regular.block_info[4].start
+  G = sparse.lil_array(q.G)
+  G[start, start + 1] = 1.0
+  assert _kkt_of(q.P, q.A, G).layout.segments == (range(0, 1), range(1, 7), range(7, 8))
+  skipping = _kkt_of(q.P, q.A, G, SkipZerosMultistageKKT)
+  assert skipping.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
+  assert [skipping.GT.D[r].type.pattern.nnz for r in range(5)] == [6, 6, 7, 6, 6]
 
 
 def test_an_indefinite_matrix_fails_to_factor():
@@ -295,12 +317,17 @@ def test_inequality_sides_are_sized_by_their_finite_bounds(name, backend):
     assert outputs[f"result_z_{side}"] == outputs[f"result_s_{side}"] == ((m,) if finite else (0,))
 
 
+# the generated multistage backends, each checked against PIQP's sparse_multistage
+BACKENDS = {"dense_blocks": SPARSE_MULTISTAGE, "skip_zeros": SPARSE_MULTISTAGE_SKIP_ZEROS}
+
+
 @pytest.mark.solver("piqp")
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("name", _cases(name for name in PROBLEMS if name != "partly_one_sided_masses"))
-def test_solve_follows_piqp(name):
+def test_solve_follows_piqp(name, backend):
   """The status, iterations and solution of PIQP's ``sparse_multistage`` solver, from both generated sparse backends."""
   problem, settings = PROBLEMS[name](), Settings(eps_abs=1e-6, eps_rel=1e-6)
-  ours = solve(problem, settings, SPARSE_MULTISTAGE, name=f"piqp_multistage_{name}")
+  ours = solve(problem, settings, BACKENDS[backend], name=f"piqp_{BACKENDS[backend].name}_{name}")
   ref = reference.solve(**problem, settings=settings, kkt_solver=reference.SPARSE_MULTISTAGE)
   plain = solve(problem, settings, piqp_scaly.SPARSE, name=f"piqp_sparse_{name}")
   assert ours.status == ref.status == plain.status == Status.SOLVED
@@ -310,11 +337,12 @@ def test_solve_follows_piqp(name):
 
 
 @pytest.mark.solver("piqp")
+@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("name", _cases(name for name in PROBLEMS if name != "mpc_no_inequalities"))
-def test_update_follows_piqp(name):
+def test_update_follows_piqp(name, backend):
   """New ``P`` and ``c``, then new bounds, against PIQP solving each problem afresh."""
-  problem, settings = PROBLEMS[name](), Settings()
-  ours = solve(problem, settings, SPARSE_MULTISTAGE, name=f"piqp_multistage_update_{name}")
+  problem, settings, generated = PROBLEMS[name](), Settings(), BACKENDS[backend]
+  ours = solve(problem, settings, generated, name=f"piqp_{generated.name}_update_{name}")
   solve_ref = lambda p: reference.solve(**p, settings=settings, kkt_solver=reference.SPARSE_MULTISTAGE)  # noqa: E731
   assert ours.status == solve_ref(problem).status == Status.SOLVED
 
@@ -330,7 +358,7 @@ def test_update_follows_piqp(name):
 
   # Only a vector: PIQP reuses the scaling, and so does an update generated for h_u alone.
   wider = changed | {"h_u": changed["h_u"] + 0.5}
-  ours = update(ours, wider, build_solver(problem, settings, SPARSE_MULTISTAGE, name=f"piqp_multistage_update_h_u_{name}", update_parts=("h_u",)))
+  ours = update(ours, wider, build_solver(problem, settings, generated, name=f"piqp_{generated.name}_update_h_u_{name}", update_parts=("h_u",)))
   ref = solve_ref(wider)
   assert ours.status == ref.status
   assert ours.info["iter"] == ref.info["iter"]
