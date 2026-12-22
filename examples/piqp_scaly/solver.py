@@ -147,10 +147,14 @@ def solve(
     info = iter_state.info
 
     # PIQP returns as soon as the problem is solved, leaving the regularized residuals and the
-    # certificates as they were: both run on copies, kept only when it is not solved
+    # certificates as they were
     solved = _is_solved(info, settings)  # Check the exit condition
-    _keep_if(~solved, iter_state, lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner))
-    _keep_if(~solved & (info.iter > 0), iter_state, lambda state: _check_infeasibility(state, settings))
+
+    def unsolved(state: _SolverState) -> None:
+      _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner)
+      _check_infeasibility(state, settings)
+
+    _run_if(~solved, iter_state, unsolved, "unsolved")
 
     def rest_of_iteration(state: _SolverState) -> None:
       problem, result, info = state.problem, state.result, state.info
@@ -163,12 +167,13 @@ def solve(
       after_first_iteration = info.iter > 0
       move_dual_center = after_first_iteration & (info.primal_res_reg < 0.1 * info.primal_res)
       move_primal_center = after_first_iteration & (info.dual_res_reg < 0.1 * info.dual_res)
-      _keep_if(move_dual_center, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars))
-      _keep_if(move_primal_center, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars))
-      _keep_if(
+      _run_if(move_dual_center, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars), "move_dual_center")
+      _run_if(move_primal_center, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars), "move_primal_center")
+      _run_if(
         move_dual_center | move_primal_center,
         state,
         lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner),
+        "prox_moved",
       )
 
       info.iter = info.iter + const_int(1)
@@ -178,7 +183,7 @@ def solve(
       result.z_u, shifted_u = _shift_from_boundary(result.z_u, np.arange(problem.n_h_u), per_entry=True)
       result.z_bl, shifted_bl = _shift_from_boundary(result.z_bl, np.arange(problem.n_x_l), per_entry=False)
       result.z_bu, shifted_bu = _shift_from_boundary(result.z_bu, np.arange(problem.n_x_u), per_entry=False)
-      info.mu = sc.where(shifted_l | shifted_u | shifted_bl | shifted_bu, _calculate_mu(problem, result), info.mu)
+      _run_if(shifted_l | shifted_u | shifted_bl | shifted_bu, state, _recalculate_mu, "boundary_shifted")
 
       _avoid_local_minimum(info, settings)
 
@@ -308,13 +313,9 @@ def _copy_with(state: _SolverState, values: dict[str, sc.Expr]) -> _SolverState:
   return copies
 
 
-def _keep_if(condition: sc.Expr, state: _SolverState, update: Callable[[_SolverState], None]) -> None:
-  """PIQP's ``if (condition) update();`` for a cheap update: it runs on copies, and what it changed is kept where ``condition`` holds."""
-  updated = _copy_with(state, {})
-  update(updated)
-  fields = _carry_fields(state)
-  before, after = get_fields(state, fields), get_fields(updated, fields)
-  set_fields(state, {key: sc.where(condition, after[key], value) for key, value in before.items() if after[key] is not value})
+def _run_if(condition: sc.Expr, state: _SolverState, update: Callable[[_SolverState], None], name: str) -> None:
+  """PIQP's ``if (condition) update();``: ``update`` runs only when ``condition`` holds (sc.cond)."""
+  _return_if(~condition, state, update, name)
 
 
 def _return_if(returned: sc.Expr, state: _SolverState, rest_of_iteration: Callable[[_SolverState], None], name: str) -> None:
@@ -450,10 +451,22 @@ def _initial_point(state: _SolverState, settings: Settings) -> None:
 
 
 def _check_infeasibility(state: _SolverState, settings: Settings) -> None:
-  """The infeasibility certificates: status PRIMAL_INFEASIBLE or DUAL_INFEASIBLE when one is found."""
+  """PIQP's ``if (iter > 0)`` check of the certificates: status PRIMAL_INFEASIBLE or DUAL_INFEASIBLE when one is found.
+
+  As in PIQP, the cone tests and the products run only when the proximal step is a candidate.
+  """
+  candidates = _candidates(state.problem, settings, state.result, state.solver_vars, state.preconditioner)
+  _run_if((state.info.iter > 0) & (candidates.primal | candidates.dual), state, lambda state: _certify(state, settings), "candidate")
+
+
+def _certify(state: _SolverState, settings: Settings) -> None:
   info = state.info
   status = _check_infeasibility_certificates(state.problem, settings, state.result, state.solver_vars, state.preconditioner, state.kkt)
   info.status = sc.where(sc.not_equal(status, const_int(Status.UNSOLVED)), status, info.status)
+
+
+def _recalculate_mu(state: _SolverState) -> None:
+  state.info.mu = _calculate_mu(state.problem, state.result)
 
 
 def _avoid_local_minimum(info: Info, settings: Settings) -> None:
@@ -478,7 +491,12 @@ def _pred_corr_step(state: _SolverState, settings: Settings) -> None:
   # retries and is zero when the factorization loop starts.
   regularization_changed = info.factor_retries > 0
   info.factor_retries = const_int(0)
-  _keep_if(regularization_changed, state, lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner))
+  _run_if(
+    regularization_changed,
+    state,
+    lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner),
+    "regularization_changed",
+  )
 
   if problem.m + n_x_l + n_x_u > 0:
     # ------------------ predictor step ------------------
@@ -585,7 +603,7 @@ def _update_regularization(state: _SolverState, settings: Settings, decrease: An
   dual_improved = (info.dual_res < 0.95 * info.prev_dual_res) | ((info.dual_res < settings.eps_abs) | (info.dual_res_rel < settings.eps_rel))
   if at_finetune_limit:
     dual_improved = dual_improved | sc.equal(info.rho, settings.reg_finetune_lower_limit)
-  _keep_if(dual_improved, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars))
+  _run_if(dual_improved, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars), "dual_improved")
   slow = (info.iter < 5) | (info.dual_prox_inf < settings.infeasibility_threshold)
   rho_slow = sc.where(slow, std_max(info.reg_limit, slow_decrease * info.rho), info.rho)
   info.rho = sc.where(dual_improved, std_max(info.reg_limit, decrease * info.rho), rho_slow)
@@ -596,7 +614,7 @@ def _update_regularization(state: _SolverState, settings: Settings, decrease: An
   )
   if at_finetune_limit:
     primal_improved = primal_improved | sc.equal(info.delta, settings.reg_finetune_lower_limit)
-  _keep_if(primal_improved, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars))
+  _run_if(primal_improved, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars), "primal_improved")
   slow = (info.iter < 5) | (info.primal_prox_inf < settings.infeasibility_threshold)
   delta_slow = sc.where(slow, std_max(info.reg_limit, slow_decrease * info.delta), info.delta)
   info.delta = sc.where(primal_improved, std_max(info.reg_limit, decrease * info.delta), delta_slow)
@@ -907,6 +925,45 @@ def _update_dual_prox_center(problem: Problem, result: Result, solver_vars: Solv
   solver_vars.prox_dual_lin = solver_vars.cert_dual_lin
 
 
+class _Candidates(NamedTuple):
+  """The tests of the certificates before their cones: the norms and tolerances, and whether the proximal step may certify primal or dual infeasibility."""
+
+  norm_dual: sc.Expr
+  eps_p: sc.Expr
+  primal: sc.Expr
+  norm_dx: sc.Expr
+  eps_d: sc.Expr
+  dual: sc.Expr
+
+
+def _candidates(problem: Problem, settings: Settings, result: Result, solver_vars: SolverVars, preconditioner: RuizEquilibration) -> _Candidates:
+  """The first tests of ``check_infeasibility_certificates``, which PIQP runs at every iteration after the first."""
+  info, dv, pre = result.info, solver_vars.delta_vars, preconditioner
+  n_l, n_u = problem.n_x_l, problem.n_x_u
+  l_idx, u_idx = problem.x_l_idx[:n_l], problem.x_u_idx[:n_u]
+
+  # ------------------ primal infeasibility candidate ------------------
+  norm_dual = inf_norm(pre.unscale_dual_eq(dv.y))
+  norm_dual = std_max(norm_dual, inf_norm(pre.unscale_dual_ineq(dv.z_l, problem.h_l_idx)))
+  norm_dual = std_max(norm_dual, inf_norm(pre.unscale_dual_ineq(dv.z_u, problem.h_u_idx)))
+  norm_dual = std_max(norm_dual, inf_norm(pre.unscale_dual_b_i(dv.z_bl[:n_l], l_idx)))
+  norm_dual = std_max(norm_dual, inf_norm(pre.unscale_dual_b_i(dv.z_bu[:n_u], u_idx)))
+  eps_p = settings.eps_primal_inf * norm_dual
+  # b^T dy - h_l^T dz_l + h_u^T dz_u - x_l^T dz_bl + x_u^T dz_bu, reused from the residual calculation
+  farkas_obj = pre.unscale_cost(solver_vars.delta_dual_lin)
+  # Large dual ascent steps of a converging method can look like a certificate,
+  # hence, we only accept a certificate if the primal residual stalls.
+  primal_stalled = info.primal_res >= 0.95 * info.prev_primal_res
+  primal = primal_stalled & (norm_dual > 0) & (farkas_obj < -eps_p)
+
+  # ------------------ dual infeasibility candidate ------------------
+  norm_dx = inf_norm(pre.unscale_primal(dv.x))
+  eps_d = settings.eps_dual_inf * norm_dx
+  dual_stalled = info.dual_res >= 0.95 * info.prev_dual_res
+  dual = dual_stalled & (norm_dx > 0) & (pre.unscale_cost(solver_vars.delta_c_x) < -eps_d)
+  return _Candidates(norm_dual, eps_p, primal, norm_dx, eps_d, dual)
+
+
 def _check_infeasibility_certificates(
   problem: Problem, settings: Settings, result: Result, solver_vars: SolverVars, preconditioner: RuizEquilibration, kkt: KKT
 ) -> sc.Expr:
@@ -915,41 +972,26 @@ def _check_infeasibility_certificates(
   PIQP returns at the first test that fails; here every test is computed and combined. A certificate
   found is stored in ``result``, as PIQP's ``store_*_infeasibility_certificate`` do.
   """
-  info, dv, pre = result.info, solver_vars.delta_vars, preconditioner
+  dv, pre = solver_vars.delta_vars, preconditioner
   n_l, n_u = problem.n_x_l, problem.n_x_u
   l_idx, u_idx = problem.x_l_idx[:n_l], problem.x_u_idx[:n_u]
+  norm_dual, eps_p, primal_candidate, norm_dx, eps_d, dual_candidate = _candidates(problem, settings, result, solver_vars, preconditioner)
 
   # ------------------ primal infeasibility candidate ------------------
   dz_l, dz_u = pre.unscale_dual_ineq(dv.z_l, problem.h_l_idx), pre.unscale_dual_ineq(dv.z_u, problem.h_u_idx)
   dz_bl, dz_bu = pre.unscale_dual_b_i(dv.z_bl[:n_l], l_idx), pre.unscale_dual_b_i(dv.z_bu[:n_u], u_idx)
-  norm_dual = inf_norm(pre.unscale_dual_eq(dv.y))
-  # b^T dy - h_l^T dz_l + h_u^T dz_u - x_l^T dz_bl + x_u^T dz_bu, reused from the residual calculation
-  farkas_obj = pre.unscale_cost(solver_vars.delta_dual_lin)
   # dz_u - dz_l on the rows of G
   solver_vars.cert_work_m_1 = zeros(problem.m)
   if problem.n_h_l > 0:
     solver_vars.cert_work_m_1 = sc.index_add(solver_vars.cert_work_m_1, index(problem.h_l_idx), -dv.z_l)
   if problem.n_h_u > 0:
     solver_vars.cert_work_m_1 = sc.index_add(solver_vars.cert_work_m_1, index(problem.h_u_idx), dv.z_u)
-  norm_dual = std_max(norm_dual, inf_norm(dz_l))
-  norm_dual = std_max(norm_dual, inf_norm(dz_u))
-  norm_dual = std_max(norm_dual, inf_norm(dz_bl))
-  norm_dual = std_max(norm_dual, inf_norm(dz_bu))
-  eps_p = settings.eps_primal_inf * norm_dual
-  # Large dual ascent steps of a converging method can look like a certificate,
-  # hence, we only accept a certificate if the primal residual stalls.
-  primal_stalled = info.primal_res >= 0.95 * info.prev_primal_res
-  primal_candidate = primal_stalled & (norm_dual > 0) & (farkas_obj < -eps_p)
   # dual cone: dz >= 0
   primal_candidate = primal_candidate & all_true(dz_l >= -eps_p) & all_true(dz_u >= -eps_p)
   primal_candidate = primal_candidate & all_true(dz_bl >= -eps_p) & all_true(dz_bu >= -eps_p)
 
   # ------------------ dual infeasibility candidate ------------------
   dx = pre.unscale_primal(dv.x)
-  norm_dx = inf_norm(dx)
-  eps_d = settings.eps_dual_inf * norm_dx
-  dual_stalled = info.dual_res >= 0.95 * info.prev_dual_res
-  dual_candidate = dual_stalled & (norm_dx > 0) & (pre.unscale_cost(solver_vars.delta_c_x) < -eps_d)
   # recession cone of the variable bounds
   if n_l > 0:
     dual_candidate = dual_candidate & all_true(sc.gather(dx, index(l_idx)) >= -eps_d)
