@@ -5,9 +5,9 @@ from collections.abc import Collection, Mapping
 from ...ir import program as p
 from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp as Op, walk_program
+from ...utils.env import _unswitch_max_nodes
 from ._common import rebuild_program, trip_count
 
-_MAX_NODES = 96
 _INTEGER_DIVISION = {Op.DIV, Op.FLOORDIV, Op.FLOORMOD, Op.MOD}
 
 
@@ -27,7 +27,7 @@ def unswitch_select(
     return None, "body"
   if not trip_count(rng) or rng.attrs.get("carried"):
     return None, "trip count"
-  if sum(1 for _ in walk_program(p.block(*body))) > _MAX_NODES:
+  if sum(1 for _ in walk_program(p.block(*body))) > _unswitch_max_nodes():
     return None, "size"
 
   definitions: dict[str, ProgramNode] = {}

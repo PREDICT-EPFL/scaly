@@ -42,6 +42,9 @@ from ...ir.range import (
 )
 from ...ir.types import dtypes
 from ...utils.env import (
+  _extrema_short_axis_bound,
+  _identity_copy_min_size,
+  _probe_parameters,
   _extrema_no_unroll_mode,
   _fuse_clip_dual_enabled,
   _fuse_into_scans_enabled,
@@ -70,7 +73,6 @@ from .symbolic import bounds, box_of, combine, is_const, is_table, linear, range
 _KINDS = {AxisType.LOOP: RangeKind.GLOBAL, AxisType.REDUCE: RangeKind.REDUCE}
 _INDEX_ZERO = p.const_int(0)
 _COMPOUND = frozenset({RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
-_MIN_IDENTITY_COPY = 16
 _CLIP_DUAL_WIDTH = 2
 _COMPARISONS = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
 _PREDICATES = _COMPARISONS | {ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT, ProgramOp.ISFINITE}
@@ -189,7 +191,7 @@ def _operands(node: RangeNode) -> tuple[RangeNode, ...]:
   return (node.args[1],) if node.op == RangeOp.INDEX else () if node.op in (RangeOp.RANGE, RangeOp.REDUCE) else node.args
 
 
-def _threshold_reduction(node: RangeNode, uses: Counter[RangeNode]) -> RangeNode | None:
+def _threshold_reduction(node: RangeNode, uses: Counter[RangeNode], probes: int, min_length: int) -> RangeNode | None:
   if node.op != ProgramOp.LT:
     return None
   lhs, tolerance = node.args
@@ -209,7 +211,7 @@ def _threshold_reduction(node: RangeNode, uses: Counter[RangeNode]) -> RangeNode
   if not axes or any(r.attrs["axis_type"] != AxisType.REDUCE or not isinstance(domain_of(r), Dense) for r in axes):
     return None
   sizes = [r.attrs["domain"].length for r in axes]
-  if sizes[-1] < 2 or math.prod(sizes) < 16:
+  if sizes[-1] < probes or math.prod(sizes) < min_length:
     return None
   (term,) = body.args
   for n in toposort((term,), scalar_args):
@@ -223,7 +225,8 @@ def _threshold_reduction(node: RangeNode, uses: Counter[RangeNode]) -> RangeNode
 
 
 def _probe_predicate(value: RangeNode, uses: Counter[RangeNode], lowered: ChainMap[RangeNode, ProgramNode]) -> RangeNode | None:
-  if value.op != ProgramOp.AND:
+  probes, min_length = _probe_parameters()
+  if not probes or value.op != ProgramOp.AND:
     return None
   pending, reductions = [value], []
   while pending:
@@ -232,14 +235,14 @@ def _probe_predicate(value: RangeNode, uses: Counter[RangeNode], lowered: ChainM
       return None
     if node.op == ProgramOp.AND:
       pending.extend(node.args)
-    elif (reduction := _threshold_reduction(node, uses)) is None or reduction in lowered:
+    elif (reduction := _threshold_reduction(node, uses, probes, min_length)) is None or reduction in lowered:
       return None
     else:
       reductions.append(reduction)
   # Producer buffers retain their identity. Substitute only coordinates in the scalar bodies.
   sources = {n.args[0]: n.args[0] for reduction in reductions for n in toposort((reduction.args[1],), scalar_args) if n.op == RangeOp.INDEX}
   prefixes = []
-  for point in (0, 1):
+  for point in range(probes):
     memo = dict(sources)
     replacements = {}
     for reduction in reductions:
@@ -247,7 +250,7 @@ def _probe_predicate(value: RangeNode, uses: Counter[RangeNode], lowered: ChainM
       coordinates = {r: const(point if r is axes[-1] else 0) for r in axes}
       replacements[reduction] = substitute(body, {**sources, **coordinates}, memo=memo)
     prefixes.append(substitute(value, replacements, memo=memo))
-  return alu(ProgramOp.AND, *prefixes)
+  return prefixes[0] if probes == 1 else alu(ProgramOp.AND, *prefixes)
 
 
 def _local_carry_body(
@@ -1222,7 +1225,7 @@ class _Bufferize:
       return None
     size = _size(dest)
     if (
-      size < _MIN_IDENTITY_COPY
+      size < _identity_copy_min_size()
       or any(n.dtype != dest.dtype or _size(n.args[0]) != size for n in (left, right))
       or any(not isinstance(domain_of(r), Dense) or r.attrs["axis_type"] != AxisType.LOOP for r in loops)
       or _offset(position, position, loops, size) != 0
@@ -2434,6 +2437,7 @@ class _Bufferize:
     else:
       fast = ProgramNode(ProgramOp.MAXIMUM, (acc, value), {"ieee_extrema": True}, dtype=dtype)
     unroll = _extrema_no_unroll_mode()
+    short_bound = _extrema_short_axis_bound() if unroll in ("short-inner", "long-only") else 0
 
     def loop(update: ProgramNode, *, vectorize: bool) -> ProgramNode:
       assignment = p.assign(name, update)
@@ -2442,8 +2446,10 @@ class _Bufferize:
       for rng, inner in reversed(tuple(zip(loops, term_scopes[len(scopes) :], strict=True))):
         body = (*inner.statements, *body)
         self.scheduled.update(inner.statements)
-        short_inner = unroll == "short-inner" and len(loops) > 1 and rng is loops[-1] and rng.args[1].attrs["value"] <= 4
-        hints = {"extrema_no_unroll": True} if unroll and not short_inner else {}
+        leave_uncapped = rng.args[1].attrs["value"] <= short_bound and (
+          unroll == "long-only" or unroll == "short-inner" and len(loops) > 1 and rng is loops[-1]
+        )
+        hints = {"extrema_no_unroll": True} if unroll and not leave_uncapped else {}
         attrs = {"body_len": len(body), **hints, **({"extrema_vector": True} if vectorize else {})}
         body = (ProgramNode(ProgramOp.FOR, (rng, *body), attrs, dtype=dtypes.float64),)
         vectorize = False

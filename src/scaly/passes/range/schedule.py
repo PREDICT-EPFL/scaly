@@ -30,12 +30,11 @@ from ...ir.range import (
   toposort,
 )
 from ...ir.program import ProgramOp
-from ...utils.env import _tile_outputs_enabled
+from ...utils.env import _output_tile_width, _tile_outputs_enabled
 from ...utils.names import NameScope
 from .symbolic import bounds, combine, flat, is_const, linear, ranges, replace_ranges, scalar_args, simplify, static, store_base, stride, substitute
 
 _COSTLY = frozenset({ProgramOp.DIV}) | frozenset(row.program for row in ELEMENTWISE.values() if row.expensive)
-_OUTPUT_TILE = 4
 
 
 def _expensive(n: RangeNode) -> bool:
@@ -90,7 +89,7 @@ def _store_product(value: RangeNode) -> tuple[RangeNode, tuple[RangeNode, RangeN
   return None
 
 
-def _runtime_output_tile(store: RangeNode, target: ScheduleTarget) -> bool:
+def _runtime_output_tile(store: RangeNode, target: ScheduleTarget, width: int) -> bool:
   dest, position, reduction, *loops = store.args
   if target.vector_width != 2 or len(loops) != 1 or reduction.op != RangeOp.REDUCE or not reduction.dtype.is_floating:
     return False
@@ -100,7 +99,7 @@ def _runtime_output_tile(store: RangeNode, target: ScheduleTarget) -> bool:
     or root.attrs["kind"] != "private"
     or not isinstance(domain_of(j), Dense)
     or j.attrs["axis_type"] != AxisType.LOOP
-    or (length(domain_of(j)) or 0) < _OUTPUT_TILE
+    or (length(domain_of(j)) or 0) < width
     or stride(position, j) != 1
     or len(reduction.args) != 3
     or reduction.attrs["kind"] != "add"
@@ -127,7 +126,6 @@ def _runtime_output_tile(store: RangeNode, target: ScheduleTarget) -> bool:
   strides = tuple(stride(read.args[1], j) for read in operands)
   if strides not in ((0, 1), (1, 0)) or j in ranges(operands[strides.index(0)]) or any(k not in ranges(read) for read in operands):
     return False
-  # Four initial values, eight partials, two shared coefficients and four loaded operands fit in 32 registers.
   return all(
     operand.op != RangeOp.REDUCE and (operand.op != RangeOp.INDEX or store_base(operand.args[0]) is not root)
     for operand in toposort((position, start, term, *k.args), scalar_args)
@@ -142,7 +140,7 @@ def _nested(attrs, visit, active: bool, strides: tuple[int, ...] = ()) -> None:
 def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, templates: Callable[[str], RangeGraph] | None = None) -> RangeGraph:
   """``stores`` with each range given the axis type ``target`` favours."""
 
-  tile_outputs = _tile_outputs_enabled()
+  tile_width = _output_tile_width() if _tile_outputs_enabled() else 1
 
   def children(n: RangeNode) -> tuple[RangeNode, ...]:
     graphs = (*n.attrs.get("branches", ()), *(n.attrs[key] for key in ("body", "cond") if n.attrs.get(key) is not None))
@@ -377,8 +375,8 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
 
   def contraction(n: RangeNode, active: bool) -> RangeNode:
     dest, position, value, *loops = n.args
-    if tile_outputs and not active and _runtime_output_tile(n, target):
-      return RangeNode(n.op, n.args, {**n.attrs, "output_batch": _OUTPUT_TILE, "runtime_tile": True}, dtype=n.dtype)
+    if tile_width > 1 and not active and _runtime_output_tile(n, target, tile_width):
+      return RangeNode(n.op, n.args, {**n.attrs, "output_batch": tile_width, "runtime_tile": True}, dtype=n.dtype)
     if not loops or any(not isinstance(domain_of(r), Dense) for r in loops) or (product := _store_product(value)) is None:
       return n
     reduction, operands = product

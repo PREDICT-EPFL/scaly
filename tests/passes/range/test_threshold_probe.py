@@ -186,5 +186,14 @@ def test_threshold_probe_switch_partitions_jit_cache(monkeypatch, isolated_cache
   assert "if (" in next(on.lib_path.parent.glob("*.c")).read_text()
   assert simple_on.lib_path != simple_off.lib_path
   assert next(simple_on.lib_path.parent.glob("*.c")).read_bytes() == next(simple_off.lib_path.parent.glob("*.c")).read_bytes()
+  for count, min_length, checks in ((1, 16, 2), (0, 16, 0), (2, 18, 0)):
+    monkeypatch.setenv("SCALY_EXP_PROBE_COUNT", str(count))
+    monkeypatch.setenv("SCALY_EXP_PROBE_MIN_LENGTH", str(min_length))
+    probes = _probes(lower_function(fun, vector_width=1))
+    assert sum(n.op == ProgramOp.LT for probe in probes for n in walk_program(probe.args[0])) == checks
+    handle = simple._compile()
+    assert handle.lib_path != simple_on.lib_path
+    assert next(handle.lib_path.parent.glob("*.c")).read_bytes() == next(simple_off.lib_path.parent.glob("*.c")).read_bytes()
+    assert fun(np.zeros(17), np.zeros(17)) == (True, 7.0)
   monkeypatch.delenv(_SWITCH)
   assert fun._compile().lib_path == off.lib_path

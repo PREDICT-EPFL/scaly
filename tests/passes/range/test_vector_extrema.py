@@ -255,14 +255,15 @@ def test_short_inner_extrema_unroll(monkeypatch, tmp_path, inner):
   x.view(np.uint64)[[inner - 1, inner + 1]] = [0x7FF8000000000142, 0x7FF8000000000253]
   monkeypatch.setenv(_SWITCH, "1")
   results = []
-  for mode in ("1", "short-inner"):
+  for mode, bound in (("1", 4), ("short-inner", 4), ("short-inner", 2), ("long-only", rows)):
     monkeypatch.setenv(_UNROLL, mode)
+    monkeypatch.setenv("SCALY_EXP_EXTREMA_SHORT_AXIS_BOUND", str(bound))
     program, outputs = _program(values, size, rows=rows)
     hinted = [n.args[0].args[1].attrs["value"] for n in walk_program(program) if n.op == P.FOR and n.attrs.get("extrema_no_unroll")]
-    assert hinted.count(rows) == 2
-    assert hinted.count(inner) == (0 if mode == "short-inner" and inner <= 4 else 2)
-    folder = tmp_path / mode
+    assert hinted.count(rows) == (0 if mode == "long-only" else 2)
+    assert hinted.count(inner) == (2 if mode == "1" or inner > bound else 0)
+    folder = tmp_path / f"{mode}-{bound}"
     folder.mkdir()
     _run_raw(program, folder, (x, np.array([size])), outputs)
     results.append(outputs[0].tobytes())
-  assert results[0] == results[1]
+  assert len(set(results)) == 1

@@ -13,14 +13,9 @@ from ...ir.program import ProgramNode, ProgramOp as Op, walk_program
 from ...ir.types import dtypes
 from ...utils.names import NameScope
 from ..arith import constant, evaluate
+from ...utils.env import _static_pieces_limits
 from ._common import _proc_parts, _rebuild_proc, name_scope, rebuild_program, trip_count
 
-_MAX_TRIPS = 256
-_MAX_BOX = 4096
-_MAX_PIECES = 8
-_MAX_BODY = 768
-_MAX_GROWTH = 224
-_MAX_PROC_GROWTH = 576
 _BOUNDED = frozenset({Op.DIV, Op.MOD, Op.FLOORDIV, Op.FLOORMOD, Op.MINIMUM, Op.MAXIMUM})
 _EXACT_INT = _BOUNDED | {Op.ADD, Op.SUB, Op.MUL, Op.NEG, Op.CAST, Op.LT, Op.LE, Op.EQ, Op.NE, Op.AND, Op.OR, Op.NOT, Op.SELECT}
 _FLOAT_EFFECTS = (p.UNARY_FN_OPS | p.BINARY_FN_OPS) - {Op.ABS, Op.MINIMUM, Op.MAXIMUM}
@@ -290,9 +285,9 @@ def _emit_pieces(
 
 
 def _relative_cut(
-  test: ProgramNode, axis: _Axis, parent: _Axis, definitions: dict[str, ProgramNode], tables: dict[str, tuple[int, ...]]
+  test: ProgramNode, axis: _Axis, parent: _Axis, definitions: dict[str, ProgramNode], tables: dict[str, tuple[int, ...]], max_box: int
 ) -> tuple[ProgramNode, bool] | None:
-  if axis.count * parent.count > _MAX_BOX or parent.count < 2:
+  if axis.count * parent.count > max_box or parent.count < 2:
     return None
   rows = []
   for j in range(parent.start, parent.stop):
@@ -326,6 +321,7 @@ class _SplitProc:
     self.report: list[tuple[str, str, str, int, tuple[tuple[int, int, int], ...]]] = []
     self.name: str = proc.attrs["name"]
     self.growth = 0
+    self.max_trips, self.max_box, self.max_pieces, self.max_body, self.max_growth, self.max_proc_growth, self.max_period = _static_pieces_limits()
 
   def visit(self, seq: Sequence[ProgramNode], parent: _Axis | None = None) -> list[ProgramNode]:
     out = []
@@ -354,7 +350,7 @@ class _SplitProc:
     return out
 
   def split(self, loop: ProgramNode, axis: _Axis, parent: _Axis | None) -> list[ProgramNode] | None:
-    nodes = list(islice(walk_program(loop), _MAX_BODY + 1))
+    nodes = list(islice(walk_program(loop), self.max_body + 1))
     selects = tuple(dict.fromkeys(n.args[0] for n in nodes if n.op == Op.SELECT))
     if not selects:
       return None
@@ -362,7 +358,7 @@ class _SplitProc:
     def say(reason: str, pieces: int = 0, tiles: tuple[tuple[int, int, int], ...] = ()) -> None:
       self.report.append((self.name, axis.name, reason, pieces, tiles))
 
-    if len(nodes) > _MAX_BODY or axis.count > _MAX_TRIPS or self.growth >= _MAX_PROC_GROWTH:
+    if len(nodes) > self.max_body or axis.count > self.max_trips or self.growth >= self.max_proc_growth:
       say("cost limit")
       return None
     body = loop.args[1:]
@@ -393,7 +389,7 @@ class _SplitProc:
         if node.op in _BOUNDED - {Op.MINIMUM, Op.MAXIMUM}
         and node.dtype.is_integer
         and node.args[1].op == Op.CONST_INT
-        and 2 <= node.args[1].attrs["value"] <= 32
+        and 2 <= node.args[1].attrs["value"] <= self.max_period
         and values.get(node) is not None
       }
       for node in nodes:
@@ -401,12 +397,19 @@ class _SplitProc:
           values.get(node)
       groups = _plan(keys, widths)
       count = sum(len(group.runs) for group in groups)
-      if count > _MAX_PIECES:
+      if count > self.max_pieces:
         say("cost limit")
         return None
       pieces = _emit_pieces(loop, axis, groups, values, conditions, self.names)
       tiles = tuple((axis.start + g.start, g.count, g.width) for g in groups if g.count > 1)
-    elif parent is not None and len(selects) == 1 and (cut := _relative_cut(selects[0], axis, parent, definitions, self.tables)) is not None:
+    elif (
+      parent is not None
+      and len(selects) == 1
+      and (cut := _relative_cut(selects[0], axis, parent, definitions, self.tables, self.max_box)) is not None
+    ):
+      if self.max_pieces < 2:
+        say("cost limit")
+        return None
       boundary, before = cut
       pieces = [
         p.for_(
@@ -420,7 +423,7 @@ class _SplitProc:
       say("no piecewise work" if len(conditions) == len(selects) else "proof failed")
       return None
     growth = len(list(walk_program(p.block(*pieces)))) - len(nodes)
-    if growth > _MAX_GROWTH or self.growth + max(growth, 0) > _MAX_PROC_GROWTH:
+    if growth > self.max_growth or self.growth + max(growth, 0) > self.max_proc_growth:
       say("cost limit")
       return None
     self.growth += max(growth, 0)

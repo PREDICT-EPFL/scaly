@@ -11,13 +11,9 @@ import operator
 from ...ir import program as p
 from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp as Op, walk_program
+from ...utils.env import _demand_max_coords, _demand_max_expressions, _demand_max_rounds, _demand_max_visits
 from ._common import _call_arg_buffer, _proc_parts, _size_of, buffer_refs, name_scope, rebuild_program, trip_count
 
-_MAX_COORDS = 8192
-_MAX_VISITS = 80_000
-_MAX_VECTOR_VISITS = 150_000
-_MAX_EXPRESSIONS = 1_000_000
-_MAX_ROUNDS = 4
 _BINARY = {
   Op.ADD: operator.add,
   Op.SUB: operator.sub,
@@ -287,6 +283,8 @@ class _Demand:
 
   def __init__(self, proc: ProgramNode, study: _Study, *, producers: bool) -> None:
     self.study = study
+    self.max_coords = _demand_max_coords()
+    self.max_expressions = _demand_max_expressions()
     self.params, self.body = _proc_parts(proc)
     self.input_count = proc.attrs.get("input_count", 0)
     self.buffers = {n.attrs["name"]: n for n in walk_program(proc) if n.op == Op.BUFFER}
@@ -297,7 +295,7 @@ class _Demand:
       if buf.attrs["address_space"] == "private"
       and not any(k in buf.attrs for k in ("workspace_offset", "lane_local", "chunk_scope"))
       and buf not in self.params
-      and 0 < self.sizes[name] <= _MAX_COORDS
+      and 0 < self.sizes[name] <= self.max_coords
     }
     names = self.private.keys() | {n.attrs["name"] for n in self.params[: self.input_count]}
     self.reads: dict[str, set[int]] = {name: set() for name in names}
@@ -333,7 +331,7 @@ class _Demand:
     self.cells: dict[tuple[str, int], int] = {}
     self.integer_scratch = {name for name, buf in self.private.items() if buf.dtype.is_integer or buf.dtype.is_bool}
     self.visits = 0
-    self.max_visits = _MAX_VECTOR_VISITS if study.vector else _MAX_VISITS
+    self.max_visits = _demand_max_visits(study.vector)
     self.expressions = 0
     self.fills: dict[ProgramNode, str] = {}
     self.live_fills: dict[ProgramNode, set[int]] = {}
@@ -363,14 +361,14 @@ class _Demand:
       )
     if name not in self.reads or name in self.full:
       return
-    if index is None or not 0 <= index < self.sizes[name] or self.sizes[name] > _MAX_COORDS:
+    if index is None or not 0 <= index < self.sizes[name] or self.sizes[name] > self.max_coords:
       self.full[name] = "unknown read offset"
     else:
       self.reads[name].add(index)
 
   def expr(self, node: ProgramNode) -> int | None:
     self.expressions += 1
-    if self.expressions > _MAX_EXPRESSIONS:
+    if self.expressions > self.max_expressions:
       raise _BudgetExceeded
     op = node.op
     if op == Op.VAR:
@@ -633,7 +631,7 @@ class _Study:
 def restrict_demanded_coords(prog: ProgramNode, *, scalar: bool = True, vector: bool = False) -> ProgramNode:
   """Iterate through pure producers, exposing upstream coordinates after each restriction."""
   vector_counts: Counter[str] = Counter()
-  for _ in range(_MAX_ROUNDS):
+  for _ in range(_demand_max_rounds()):
     study = _Study(prog, scalar=scalar, vector=vector)
     procedures = []
     for proc in prog.args:
@@ -683,7 +681,7 @@ def drop_dead_fills(prog: ProgramNode, private_formals: dict[str, set[str]]) -> 
       name = view.attrs["buffer"]
       if (
         extent != analysis.sizes.get(name)
-        or extent > _MAX_COORDS
+        or extent > analysis.max_coords
         or view.args[0] is not p.var(loop.args[0].attrs["name"])
         or value.op != Op.CONST_FLOAT
         or value.attrs["value"] != 0.0

@@ -50,14 +50,15 @@ def test_runtime_four_output_tile(tmp_path, monkeypatch):
       total += -(t[row, row - 1] * expected[row - 1])
     expected[row] = total / t[row, row]
 
-  for enabled in (False, True):
+  for enabled, width in ((False, 4), (True, 4), (True, 3), (True, 1)):
     monkeypatch.setenv("SCALY_EXP_TILE_OUTPUTS", str(int(enabled)))
-    folder = tmp_path / str(enabled)
+    monkeypatch.setenv("SCALY_EXP_OUTPUT_TILE_WIDTH", str(width))
+    folder = tmp_path / f"{enabled}-{width}"
     folder.mkdir()
     actual = np.empty_like(rhs)
     prog = lower_function(tile_solve, vector_width=2)
     source = _run_raw(prog, folder, [t, rhs], [actual])
-    assert ("tile_output" in source) == enabled
+    assert ("tile_output" in source) == (enabled and width > 1)
     assert actual.tobytes() == expected.tobytes()
 
 
@@ -75,7 +76,7 @@ def test_decline_unsafe_runtime_tile(hazard):
   start = r.index(dest, j - 1) if hazard == "prefix" else r.const(0, f64)
   value = r.reduce("add", r.alu(Op.NEG, r.index(coefficient, k) * b), (k,), start)
   store = r.store(dest, j, value, (j,))
-  assert matcher(store, ScheduleTarget(vector_width=2)) == (hazard in ("none", "bound-overlap"))
+  assert matcher(store, ScheduleTarget(vector_width=2), 4) == (hazard in ("none", "bound-overlap"))
   if hazard in ("none", "bound-overlap"):
     names = NameScope()
     buf = p.buffer("dest", f64, (25,), address_space="private")

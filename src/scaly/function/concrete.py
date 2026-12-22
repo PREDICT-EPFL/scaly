@@ -13,28 +13,7 @@ from ..ir.expr_spec import verify_expr
 from ..ir.layout import LeafLayout, sparse_layout
 from ..ir.match import _apply_lowering
 from ..ir.types import DeviceSpec, Lowering, SparsityPattern, TensorType, dtypes
-from ..utils.env import (
-  _fuse_clip_dual_enabled,
-  _fuse_into_scans_enabled,
-  _shift_scan_consumers_mode,
-  _extrema_no_unroll_mode,
-  _vector_extrema_enabled,
-  _guard_identity_copies_enabled,
-  _guard_producers_enabled,
-  _guard_ratio_min_enabled,
-  _demanded_coords_enabled,
-  _split_static_pieces_enabled,
-  _restrict_internal_level,
-  _unswitch_selects_enabled,
-  _drop_dead_fills_enabled,
-  _tile_outputs_enabled,
-  _demanded_coords_vector_enabled,
-  _sink_partial_stores_enabled,
-  _local_carries_enabled,
-  _local_carry_lanes,
-  _probe_thresholds_enabled,
-  _share_across_fills_enabled,
-)
+from ..utils.env import _compiler_experiment_key
 from .annotated import Layout
 from .spec import NumericalArray, _Spec, flat_spec, flat_parameters, inferred_outputs
 
@@ -382,32 +361,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
 
   def _compile(self) -> CompiledFunction:
     """Lazily JIT-compile this function and cache the handle."""
-    if (
-      self._memo.compiled is None
-      or self._memo.compiled._probe_thresholds != _probe_thresholds_enabled()
-      or self._memo.compiled._local_carries != _local_carries_enabled()
-      or self._memo.compiled._guard_identity_copies != _guard_identity_copies_enabled()
-      or self._memo.compiled._fuse_clip_dual != _fuse_clip_dual_enabled()
-      or self._memo.compiled._share_across_fills != _share_across_fills_enabled()
-      or self._memo.compiled._guard_producers != _guard_producers_enabled()
-      or self._memo.compiled._fuse_into_scans != _fuse_into_scans_enabled()
-      or self._memo.compiled._shift_scan_consumers != _shift_scan_consumers_mode()
-      or (
-        (self._memo.compiled._local_carries or self._memo.compiled._fuse_into_scans)
-        and self._memo.compiled._local_carry_lanes != _local_carry_lanes()
-      )
-      or self._memo.compiled._vector_extrema != _vector_extrema_enabled()
-      or self._memo.compiled._extrema_no_unroll != _extrema_no_unroll_mode()
-      or self._memo.compiled._guard_ratio_min != _guard_ratio_min_enabled()
-      or self._memo.compiled._demanded_coords != _demanded_coords_enabled()
-      or self._memo.compiled._split_static_pieces != _split_static_pieces_enabled()
-      or self._memo.compiled._restrict_internal != _restrict_internal_level()
-      or self._memo.compiled._unswitch_selects != _unswitch_selects_enabled()
-      or self._memo.compiled._drop_dead_fills != _drop_dead_fills_enabled()
-      or self._memo.compiled._tile_outputs != _tile_outputs_enabled()
-      or self._memo.compiled._demanded_coords_vector != _demanded_coords_vector_enabled()
-      or self._memo.compiled._sink_partial_stores != _sink_partial_stores_enabled()
-    ):
+    if self._memo.compiled is None or self._memo.compiled._experiment_key != _compiler_experiment_key():
       self._memo.compiled = _jit().CompiledFunction(self)
     return self._memo.compiled
 

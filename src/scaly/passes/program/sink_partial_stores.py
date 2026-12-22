@@ -9,11 +9,8 @@ from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp as Op, RangeKind, walk_program
 from ...ir.types import dtypes
 from ...utils.names import NameScope
+from ...utils.env import _sink_partial_max_lanes
 from ._common import rebuild_program, trip_count
-
-
-# At most one vector accumulator, or this many scalar lanes on scalar backends.
-_MAX_LANES = 8
 
 
 def _names(node: ProgramNode) -> set[str]:
@@ -53,7 +50,7 @@ def _with_body(loop: ProgramNode, statements: tuple[ProgramNode, ...]) -> Progra
   return ProgramNode(loop.op, (loop.args[0], *statements), {**loop.attrs, "body_len": len(statements)}, dtype=loop.dtype)
 
 
-def _sink(loop: ProgramNode, disjoint: Callable[[str, str], bool], names: NameScope) -> tuple[ProgramNode, ...] | None:
+def _sink(loop: ProgramNode, disjoint: Callable[[str, str], bool], names: NameScope, max_lanes: int) -> tuple[ProgramNode, ...] | None:
   rng, *body = loop.args
   if (
     rng.attrs.get("kind") not in (RangeKind.SERIAL, RangeKind.REDUCE)
@@ -76,7 +73,7 @@ def _sink(loop: ProgramNode, disjoint: Callable[[str, str], bool], names: NameSc
       return None
     lane = group.args[1]
     count, cap = int(group.attrs["vector_count"]), int(lane.args[0].attrs["lane_cap"])
-    if cap > _MAX_LANES or count % cap or len(lane.args) < 2:
+    if cap > max_lanes or count % cap or len(lane.args) < 2:
       return None
     store = lane.args[-1]
     address_defs = lane.args[1:-1]
@@ -131,10 +128,12 @@ def sink_partial_stores(body: list[ProgramNode], disjoint: Callable[[str, str], 
   """Sink reductions with one invariant destination and no competing read or effect."""
   count = 0
 
+  max_lanes = _sink_partial_max_lanes()
+
   def transform(stmt: ProgramNode) -> tuple[ProgramNode, ...]:
     nonlocal count
     if stmt.op == Op.FOR:
-      if result := _sink(stmt, disjoint, names):
+      if result := _sink(stmt, disjoint, names, max_lanes):
         count += 1
         return result
       if "vector_helper" not in stmt.attrs:

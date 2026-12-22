@@ -69,32 +69,7 @@ from .toolchain import (
   no_slp_flags,
   vector_libm_flags,
 )
-from ..utils.env import (
-  ToolchainError,
-  _fuse_clip_dual_enabled,
-  _fuse_into_scans_enabled,
-  _shift_scan_consumers_mode,
-  _extrema_no_unroll_mode,
-  _vector_extrema_enabled,
-  _guard_identity_copies_enabled,
-  _guard_producers_enabled,
-  _guard_ratio_min_enabled,
-  _demanded_coords_enabled,
-  _split_static_pieces_enabled,
-  _restrict_internal_level,
-  _unswitch_selects_enabled,
-  _drop_dead_fills_enabled,
-  _tile_outputs_enabled,
-  _demanded_coords_vector_enabled,
-  _sink_partial_stores_enabled,
-  _local_carries_enabled,
-  _local_carry_lanes,
-  _probe_thresholds_enabled,
-  _share_across_fills_enabled,
-  env,
-  shared_lib_ext,
-  shared_lib_flag,
-)
+from ..utils.env import ToolchainError, _compiler_experiment_key, env, shared_lib_ext, shared_lib_flag
 
 if TYPE_CHECKING:
   from ..function.concrete import ConcreteFunction
@@ -389,46 +364,8 @@ def _toolchain(fun: ConcreteFunction, compiler: Compiler, libraries: tuple[Libra
     toolchain += ":extern:" + ":".join(build.key for build in libraries)
   if epoch := _cache_epochs.get(fun.name, 0):
     toolchain += f":{os.getpid()}:{epoch}"
-  if _probe_thresholds_enabled():
-    toolchain += ":probe-thresholds"
-  if _local_carries_enabled():
-    toolchain += ":local-carries"
-  if _guard_identity_copies_enabled():
-    toolchain += ":guard-identity-copies"
-  if _fuse_clip_dual_enabled():
-    toolchain += ":fuse-clip-dual"
-  if _share_across_fills_enabled():
-    toolchain += ":share-across-fills"
-  if _guard_producers_enabled():
-    toolchain += ":guard-producers"
-  if _fuse_into_scans_enabled():
-    toolchain += ":fuse-into-scans"
-  if _local_carries_enabled() or _fuse_into_scans_enabled():
-    toolchain += f":local-carry-lanes:{_local_carry_lanes()}"
-  if _vector_extrema_enabled():
-    toolchain += ":vector-extrema"
-  if extrema_unroll := _extrema_no_unroll_mode():
-    toolchain += ":extrema-no-unroll" if extrema_unroll == "1" else ":extrema-no-unroll:short-inner"
-  if shift_scan := _shift_scan_consumers_mode():
-    toolchain += f":shift-scan-consumers:{shift_scan}"
-  if _guard_ratio_min_enabled():
-    toolchain += ":guard-ratio-min"
-  if _demanded_coords_enabled():
-    toolchain += ":demanded-coords"
-  if _split_static_pieces_enabled():
-    toolchain += ":split-static-pieces"
-  if restrict_level := _restrict_internal_level():
-    toolchain += f":restrict-internal:{restrict_level}"
-  if _sink_partial_stores_enabled():
-    toolchain += ":sink-partial-stores"
-  if _unswitch_selects_enabled():
-    toolchain += ":unswitch-selects"
-  if _drop_dead_fills_enabled():
-    toolchain += ":drop-dead-fills"
-  if _tile_outputs_enabled():
-    toolchain += ":tile-outputs"
-  if _demanded_coords_vector_enabled():
-    toolchain += ":demanded-coords-vector"
+  if experiments := _compiler_experiment_key():
+    toolchain += f":experiments:{experiments!r}"
   return toolchain
 
 
@@ -645,26 +582,7 @@ class CompiledFunction:
 
   __slots__ = (
     "_fun",
-    "_probe_thresholds",
-    "_local_carries",
-    "_local_carry_lanes",
-    "_guard_identity_copies",
-    "_fuse_clip_dual",
-    "_share_across_fills",
-    "_guard_producers",
-    "_fuse_into_scans",
-    "_shift_scan_consumers",
-    "_vector_extrema",
-    "_extrema_no_unroll",
-    "_guard_ratio_min",
-    "_demanded_coords",
-    "_split_static_pieces",
-    "_restrict_internal",
-    "_unswitch_selects",
-    "_drop_dead_fills",
-    "_tile_outputs",
-    "_demanded_coords_vector",
-    "_sink_partial_stores",
+    "_experiment_key",
     "_artifact",
     "_lib",
     "_symbol",
@@ -686,26 +604,7 @@ class CompiledFunction:
   def __init__(self, fun: Function | ConcreteFunction):
     fun = as_concrete(fun)
     self._fun = fun
-    self._probe_thresholds = _probe_thresholds_enabled()
-    self._local_carries = _local_carries_enabled()
-    self._guard_identity_copies = _guard_identity_copies_enabled()
-    self._fuse_clip_dual = _fuse_clip_dual_enabled()
-    self._share_across_fills = _share_across_fills_enabled()
-    self._guard_producers = _guard_producers_enabled()
-    self._fuse_into_scans = _fuse_into_scans_enabled()
-    self._shift_scan_consumers = _shift_scan_consumers_mode()
-    self._local_carry_lanes = _local_carry_lanes() if self._local_carries or self._fuse_into_scans else None
-    self._vector_extrema = _vector_extrema_enabled()
-    self._extrema_no_unroll = _extrema_no_unroll_mode()
-    self._guard_ratio_min = _guard_ratio_min_enabled()
-    self._demanded_coords = _demanded_coords_enabled()
-    self._split_static_pieces = _split_static_pieces_enabled()
-    self._restrict_internal = _restrict_internal_level()
-    self._unswitch_selects = _unswitch_selects_enabled()
-    self._drop_dead_fills = _drop_dead_fills_enabled()
-    self._tile_outputs = _tile_outputs_enabled()
-    self._demanded_coords_vector = _demanded_coords_vector_enabled()
-    self._sink_partial_stores = _sink_partial_stores_enabled()
+    self._experiment_key = _compiler_experiment_key()
     self._artifact = _build_artifact(fun)
     self._lib = load_library(
       self._artifact.lib_path,
