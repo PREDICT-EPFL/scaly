@@ -1,0 +1,31 @@
+# #687: stage kernels sized to the block
+
+Examples: the four regions of the generated multistage PIQP solver on rpi0 (osc_mass, seed 123,
+T = 10, GCC 13.3 `-O3 -mcpu=cortex-a53`) within 10% of 4.8 / 0.8 / 1.4 / 1.4 µs (2 masses) and
+36.3 / 5.0 / 5.3 / 2.2 µs (4 masses); iterates unchanged; the C independent of T (10 and 116);
+source size, compile time and workspace reported.
+
+## Parts
+
+| Part | Files | State |
+|---|---|---|
+| 1. Kernels in the example: one panel per stage (reciprocal pivots, L and C column by column), `C C^T` carried packed, unrolled scalar code | `examples/piqp_scaly/multistage/stage_kernels.py`, `kkt.py` | kernels written, harness checks against NumPy; `kkt.py` plumbing next |
+| 2. Aliasing in the generated C: outputs pin the order of loads and stores on the in-order A53 | `src/scaly/codegen/` | waits for the maintainer (contradicts decision 14) |
+| 3. Register-blocked ordering for 12x12 and 20x20 | `stage_kernels.py` | after 2 |
+| 4. Tests: the C at T = 10 and 116, the blocks against NumPy | `tests/integration/test_piqp_multistage.py` | |
+| 5. Measurements: regions in the solver, source, compile, workspace | PR description | |
+
+Harness: `internal/scratch/stage_kernels_2026_12_22/regions.py` (the four regions as Functions,
+checked against NumPy, timed one call at a time on rpi0 as #670's `kernels.c`),
+`restrict.sh` (the same C with `restrict` on output pointers). Results in
+`benchmarks/results/stage_kernels_2026_12_22/`.
+
+## Decisions
+
+- The factor of a stage is one panel, column by column: the reciprocal of the pivot, the rest of
+  L's column, then C's and F's. The solves multiply by the stored reciprocal. *Alternative: L and C
+  as separate d x d and o x d blocks, as before; costs 15 zero stores a stage and an output group
+  each.*
+- `S = C C^T` is carried as its packed lower triangle. *Alternative: m x m padded and mirrored.*
+
+## Left out
