@@ -158,6 +158,14 @@ def product(X: sc.Expr | None, Y: sc.Expr | None) -> sc.Expr | None:
   return None if X is None or Y is None else X @ sc.swapaxes(Y, -1, -2)
 
 
+def sampled_product(X: sc.Expr | None, Y: sc.Expr | None, places: Sequence[tuple[int, int]]) -> sc.Expr | None:
+  """`product` of two sparse ``X`` and ``Y`` computed at ``places`` alone, with that pattern; `product` itself when ``places`` is every entry or none, or when either is dense, whose dense loops cost less than a pattern's tables."""
+  if X is None or Y is None or not places or len(places) == X.shape[-2] * Y.shape[-2] or X.type.pattern is None or Y.type.pattern is None:
+    return product(X, Y)
+  pattern = canonical((X.shape[-2], Y.shape[-2]), [i for i, _ in places], [j for _, j in places])
+  return sc.matmul(X, sc.swapaxes(Y, -1, -2), sampled=pattern)
+
+
 def add_blocks(*blocks: sc.Expr | None) -> sc.Expr | None:
   """The sum of the blocks that exist, None when none does; dense if one of them is."""
   present = [X for X in blocks if X is not None]
