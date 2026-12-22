@@ -19,12 +19,12 @@ SIZES = (3, 10, 20)
 def _solver(backend: str, n: int):
   from examples.piqp_scaly import DENSE, SPARSE, Settings, build_solver
   from examples.piqp_scaly.benchmark_problems import oscillating_masses
-  from examples.piqp_scaly.multistage import SPARSE_MULTISTAGE
+  from examples.piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS
 
   qp = oscillating_masses(n)._asdict()
   settings = Settings()
   structure = {name: value for name, value in qp.items() if name not in ("c", "b")}
-  selected = {"dense": DENSE, "sparse": SPARSE, "multistage": SPARSE_MULTISTAGE}[backend]
+  selected = {"dense": DENSE, "sparse": SPARSE, "multistage": MULTISTAGE_DENSE_BLOCKS}[backend]
   return build_solver(**structure, settings=settings, backend=selected), qp, settings
 
 

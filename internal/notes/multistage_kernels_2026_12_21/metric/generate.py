@@ -96,7 +96,7 @@ def main() -> None:
   assert Path(scaly.__file__).is_relative_to(tree) and Path(osc_mass.__file__).is_relative_to(tree), (scaly.__file__, osc_mass.__file__)
   rec: dict = {"tree": str(tree), "T": a.T, "masses": a.masses, "n": q["P"].shape[0], "p": q["A"].shape[0], "m": q["G"].shape[0]}
   t0 = time.perf_counter()
-  solver = build_solver(q["P"], q["A"], q["G"], **bounds, settings=osc_mass._settings(), backend=osc_mass._backend("sparse_multistage"), name=name)
+  solver = build_solver(q["P"], q["A"], q["G"], **bounds, settings=osc_mass._settings(), backend=osc_mass._backend("multistage_dense_blocks"), name=name)
   rec["build_s"] = time.perf_counter() - t0
   for part, fun in (("setup", solver.setup), ("solve", solver.solve)):
     t1 = time.perf_counter()
@@ -116,7 +116,7 @@ def main() -> None:
   rec["gen_s"] = time.perf_counter() - t0
   glue(a.out, name, solver, q, rec)
   if a.check:
-    rec["check"] = osc_mass.check(a.T, "sparse_multistage", a.masses)
+    rec["check"] = osc_mass.check(a.T, "multistage_dense_blocks", a.masses)
   (a.out / "gen.json").write_text(json.dumps(rec, indent=1))
   s = rec["solve"]
   print(f"gen {rec['gen_s']:.1f} s (build {rec['build_s']:.1f}, setup {rec['setup']['write_s']:.1f}, solve {s['write_s']:.1f}); "

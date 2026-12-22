@@ -297,13 +297,13 @@ def test_splitting_a_row_pointer_reduction_keeps_its_kind_and_its_valid_reads(ki
 
 @pytest.mark.slow
 def test_multistage_solver_keeps_index_tables_independent_of_the_horizon() -> None:
-  from tests.integration.test_piqp_multistage import SPARSE_MULTISTAGE, Settings, chain_mass, piqp_scaly
+  from tests.integration.test_piqp_multistage import MULTISTAGE_DENSE_BLOCKS, Settings, chain_mass, piqp_scaly
 
   sizes = []
   for horizon in (15, 40, 80):
     m = chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=horizon).matrices
     solver = piqp_scaly.build_solver(
-      m["P"], m["A"], m["G"], settings=Settings(eps_abs=1e-6, eps_rel=1e-6), backend=SPARSE_MULTISTAGE, name=f"tables_{horizon}"
+      m["P"], m["A"], m["G"], settings=Settings(eps_abs=1e-6, eps_rel=1e-6), backend=MULTISTAGE_DENSE_BLOCKS, name=f"tables_{horizon}"
     )
     sizes.append([max(_table_entries(lower_function(fn)), default=0) for fn in (solver.setup, solver.solve, solver.update)])
   assert sizes[0] == sizes[1] == sizes[2]

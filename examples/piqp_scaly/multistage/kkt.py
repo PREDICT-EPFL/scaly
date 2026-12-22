@@ -50,9 +50,9 @@ class MultistageKKT(KKT):
   writes the values.
   """
 
-  # whether the blocks of P, AT, GT, AtA and GtG keep their pattern, as `SkipZerosMultistageKKT`'s
+  # whether the blocks of P, AT, GT, AtA and GtG keep their pattern, as `SparseDataMultistageKKT`'s
   # do; PIQP's are dense
-  skip_zeros = False
+  sparse_data = False
 
   m_delta: sc.Expr
   m_z_reg_inv: sc.Expr
@@ -150,7 +150,7 @@ class MultistageKKT(KKT):
     self.factor_layout = self.stage_kernels.layout
     # Blocks that keep their pattern also need the same entries along a segment, in every container
     entries: tuple[list[tuple[Placement, ...]], ...] = ()
-    if self.skip_zeros:
+    if self.sparse_data:
       entries = (
         self.stage_entries(self.P_placements),
         *(self.stage_entries(p) for p in (self.AT_placements, self.GT_placements)),
@@ -249,8 +249,8 @@ class MultistageKKT(KKT):
     return out
 
   def _blocks(self, values: sc.Expr, placements: tuple[Placement, ...], kind: str, stages: range, shape: tuple[int, int]) -> sc.Expr | None:
-    """The ``kind`` blocks of the segment ``stages``: dense, or keeping their pattern with `skip_zeros`."""
-    return (packed_blocks if self.skip_zeros else scatter_blocks)(values, placements, kind, stages, shape)
+    """The ``kind`` blocks of the segment ``stages``: dense, or keeping their pattern with `sparse_data`."""
+    return (packed_blocks if self.sparse_data else scatter_blocks)(values, placements, kind, stages, shape)
 
   def utri_pattern(self, A_utri: sc.Expr) -> tuple[BlockPattern, tuple[Placement, ...]]:
     """Where PIQP's ``utri_to_kkt`` writes each stored entry of the upper triangle ``A_utri``, and so which blocks it allocates.
@@ -305,7 +305,7 @@ class MultistageKKT(KKT):
       E.append(self._blocks(values, placements, "E", stages, (arrow_width, d)))
     D_corner = self._blocks(values, placements, "D", range(N - 1, N), (arrow_width, arrow_width))
     if D_corner is not None:
-      D_corner = D_corner[0] if self.skip_zeros else D_corner.reshape((arrow_width, arrow_width))
+      D_corner = D_corner[0] if self.sparse_data else D_corner.reshape((arrow_width, arrow_width))
     return BlockKKT(tuple(D), tuple(B), tuple(E), D_corner)
 
   def transpose_pattern(self, sAT: sc.Expr) -> tuple[BlockPattern, tuple[Placement, ...], np.ndarray, np.ndarray, tuple[int, ...]]:
@@ -694,7 +694,7 @@ class MultistageKKT(KKT):
 
     # from segments to kernel ranges for the triangular solves, and back
     lhs_x = self.solve_llt_in_place(BlockVec.of_vector(self.factor_layout, block_rhs.load(self.layout))).load(self.factor_layout)
-    if self.skip_zeros:
+    if self.sparse_data:
       # The products below scale A lhs_x by delta_inv, up to 1e10. Expanded into scalar code with
       # the small sparse products, this procedure recomputes lhs_x for them in another order of
       # additions than the lhs_x it returns, and lhs_y loses digits to the difference. Kept as
@@ -971,7 +971,7 @@ class MultistageKKT(KKT):
     return BlockVec(tuple(xs), x_N)
 
 
-class SkipZerosMultistageKKT(MultistageKKT):
+class SparseDataMultistageKKT(MultistageKKT):
   """`MultistageKKT` whose blocks of ``P``, ``AT``, ``GT``, ``AtA`` and ``GtG`` keep the pattern they have when the solver is generated.
 
   Each such block is stored by segment as a sparse tensor, its entries the same at every stage of
@@ -980,7 +980,7 @@ class SkipZerosMultistageKKT(MultistageKKT):
   PIQP's dense blocks.
   """
 
-  skip_zeros = True
+  sparse_data = True
 
 
 def _on_first(X: sc.Expr, stages: int) -> sc.Expr:

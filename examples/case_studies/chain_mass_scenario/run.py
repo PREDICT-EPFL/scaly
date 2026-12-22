@@ -1,11 +1,11 @@
 """Solve the chain-mass scenario problem with a backend of ``examples/piqp_scaly`` and with PIQP, and compare them.
 
     uv run examples/case_studies/chain_mass_scenario/run.py [--M 2] [--Ns 1] [--N 15] [--seed 0]
-        [--backend sparse|dense|sparse_multistage] [--c-dir DIR]
+        [--backend sparse|dense|multistage_dense_blocks] [--c-dir DIR]
 
 Solves with the generated solver of ``--backend`` and with PIQP's own solver of the same kind, at
 the benchmark's tolerances of 1e-6, and compares them: ``sparse_ldlt_cond`` for ``sparse``, the
-dense interface for ``dense`` and ``sparse_multistage`` for ``sparse_multistage``, which factors
+dense interface for ``dense`` and ``sparse_multistage`` for ``multistage_dense_blocks``, which factors
 ``Psi`` by stages. ``--c-dir`` writes the solver's C ahead of time.
 """
 
@@ -25,12 +25,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scaly as sc  # noqa: E402
 from piqp_scaly import DENSE, SPARSE, Settings, Solver, build_solver, reference  # noqa: E402
 from piqp_scaly.build import FROM_SCALY_STATUS, INFO_FIELDS, SOLUTION_FIELDS  # noqa: E402
-from piqp_scaly.multistage import SPARSE_MULTISTAGE  # noqa: E402
+from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS  # noqa: E402
 from problem import ChainMassScenarioProblem  # noqa: E402
 
 # the benchmark's PIQP settings, eps_abs = eps_rel = 1e-6
 SETTINGS = Settings(eps_abs=1e-6, eps_rel=1e-6)
-BACKENDS = {"sparse": SPARSE, "dense": DENSE, "sparse_multistage": SPARSE_MULTISTAGE}
+BACKENDS = {"sparse": SPARSE, "dense": DENSE, "multistage_dense_blocks": MULTISTAGE_DENSE_BLOCKS}
 
 
 def _leaves(tree: Any) -> list[Any]:
@@ -47,7 +47,7 @@ def _build(problem: ChainMassScenarioProblem, backend: str) -> tuple[Solver, dic
 def _reference(m: dict[str, Any], backend: str) -> Any:
   if backend == "dense":
     return reference.solve_dense(**{k: v.toarray() if hasattr(v, "toarray") else v for k, v in m.items()}, settings=SETTINGS)
-  kkt_solver = reference.SPARSE_MULTISTAGE if backend == "sparse_multistage" else reference.SPARSE_LDLT_COND
+  kkt_solver = reference.SPARSE_MULTISTAGE if backend == "multistage_dense_blocks" else reference.SPARSE_LDLT_COND
   return reference.solve(**m, settings=SETTINGS, kkt_solver=kkt_solver)
 
 
@@ -86,7 +86,7 @@ def main() -> None:
   parser.add_argument("--Ns", type=int, default=1)
   parser.add_argument("--N", type=int, default=15)
   parser.add_argument("--seed", type=int, default=0)
-  parser.add_argument("--backend", choices=tuple(BACKENDS), default="sparse_multistage")
+  parser.add_argument("--backend", choices=tuple(BACKENDS), default="multistage_dense_blocks")
   parser.add_argument("--c-dir", type=Path, help="write the solver's C here")
   args = parser.parse_args()
   problem = ChainMassScenarioProblem(args.M, args.Ns, args.N, args.seed)

@@ -22,8 +22,8 @@ extract_arrow_structure = importlib.import_module("piqp_scaly.multistage.multist
 block_structure = importlib.import_module("piqp_scaly.multistage.block_structure")
 StageKernels = importlib.import_module("piqp_scaly.multistage.stage_kernels").StageKernels
 mpc_qp, banded_qp, oscillating_masses = benchmark_problems.mpc_qp, benchmark_problems.banded_qp, benchmark_problems.oscillating_masses
-MultistageKKT, SPARSE_MULTISTAGE = multistage.MultistageKKT, multistage.SPARSE_MULTISTAGE
-SkipZerosMultistageKKT, SPARSE_MULTISTAGE_SKIP_ZEROS = multistage.SkipZerosMultistageKKT, multistage.SPARSE_MULTISTAGE_SKIP_ZEROS
+MultistageKKT, MULTISTAGE_DENSE_BLOCKS = multistage.MultistageKKT, multistage.MULTISTAGE_DENSE_BLOCKS
+SparseDataMultistageKKT, MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA = multistage.SparseDataMultistageKKT, multistage.MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA
 Settings, Status = piqp_scaly.Settings, piqp_scaly.Status
 
 _chain_spec = importlib.util.spec_from_file_location("chain_mass_scenario_problem", EXAMPLES / "case_studies" / "chain_mass_scenario" / "problem.py")
@@ -191,7 +191,7 @@ def test_stages_apart_call_one_kernel_in_the_generated_c():
 
   q = banded_qp(16, 2, 0.3, 0, seed=2)
   assert [k.stages for k in _kkt_of(q.P, q.A, q.G).stage_kernels.kernels][0] == (range(0, 1), range(3, 5))
-  solver = piqp_scaly.build_solver(q.P, q.A, q.G, q.h_l, q.h_u, settings=Settings(), backend=SPARSE_MULTISTAGE, name="banded_irregular")
+  solver = piqp_scaly.build_solver(q.P, q.A, q.G, q.h_l, q.h_u, settings=Settings(), backend=MULTISTAGE_DENSE_BLOCKS, name="banded_irregular")
   source = render_c_source(solver.solve)
   assert len(re.findall(r"^static[^\n(]* factor_stage_d1_o0\w*\(.*\{$", source, flags=re.MULTILINE)) == 1
   assert len(re.findall(r"^ +factor_stage_d1_o0\w*\(", source, flags=re.MULTILINE)) == 2
@@ -208,7 +208,7 @@ def test_stage_code_is_the_same_at_every_horizon(tmp_path):
   bodies = {}
   for N in (15, 40):
     problem = dict(chain_mass.ChainMassScenarioProblem(M=2, Ns=1, N=N).matrices)
-    solver = build_solver(problem, Settings(eps_abs=1e-6, eps_rel=1e-6), SPARSE_MULTISTAGE, f"chain_mass_N{N}")
+    solver = build_solver(problem, Settings(eps_abs=1e-6, eps_rel=1e-6), MULTISTAGE_DENSE_BLOCKS, f"chain_mass_N{N}")
     write_module(solver.solve, tmp_path)
     text = re.sub(r"\d+", "0", (tmp_path / f"chain_mass_N{N}_solve.c").read_text().replace(f"< {N - 4};", "< STAGES;"))
     loops = re.finditer(r"^( *)for \(long long (\w+) = 0; \2 < STAGES; \+\+\2\) \{\n", text, flags=re.MULTILINE)
@@ -225,7 +225,7 @@ def test_blocks_follow_numpy(name):
 def test_blocks_that_keep_their_pattern_follow_numpy():
   """Oscillating masses, whose ``P``, ``AT`` and ``GT`` blocks keep their pattern along a run of six stages, here with values that differ by stage, which the solves' problems do not."""
   q = oscillating_masses(8)
-  _blocks_against_numpy("oscillating_masses", q.P, q.A, q.G, kkt_class=SkipZerosMultistageKKT)
+  _blocks_against_numpy("oscillating_masses", q.P, q.A, q.G, kkt_class=SparseDataMultistageKKT)
 
 
 def test_an_empty_row_of_G_is_an_empty_block():
@@ -236,7 +236,7 @@ def test_an_empty_row_of_G_is_an_empty_block():
 def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree():
   """Oscillating masses, 2 masses: ``P`` and ``G`` are diagonal, so a regular stage's ``P`` and ``GT`` blocks keep 6 of their 36 entries. With a second entry in the first row of ``G`` at stage 4, its ``GT`` and ``GtG`` blocks have other patterns than its neighbours' and the same sizes, and only the blocks that keep their pattern cut the segment there."""
   q = oscillating_masses(8)
-  regular = _kkt_of(q.P, q.A, q.G, SkipZerosMultistageKKT)
+  regular = _kkt_of(q.P, q.A, q.G, SparseDataMultistageKKT)
   assert regular.layout.segments == _kkt_of(q.P, q.A, q.G).layout.segments == (range(0, 1), range(1, 7), range(7, 8))
   assert [regular.P.D[1].type.pattern.nnz, regular.GT.D[1].type.pattern.nnz] == [6, 6]
 
@@ -245,9 +245,9 @@ def test_stages_share_a_segment_only_when_the_patterns_inside_their_blocks_agree
   G = sparse.lil_array(q.G)
   G[start, start + 1] = 1.0
   assert _kkt_of(q.P, q.A, G).layout.segments == (range(0, 1), range(1, 7), range(7, 8))
-  skipping = _kkt_of(q.P, q.A, G, SkipZerosMultistageKKT)
-  assert skipping.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
-  assert [skipping.GT.D[r].type.pattern.nnz for r in range(5)] == [6, 6, 7, 6, 6]
+  irregular = _kkt_of(q.P, q.A, G, SparseDataMultistageKKT)
+  assert irregular.layout.segments == (range(0, 1), range(1, 4), range(4, 5), range(5, 7), range(7, 8))
+  assert [irregular.GT.D[r].type.pattern.nnz for r in range(5)] == [6, 6, 7, 6, 6]
 
 
 def test_an_indefinite_matrix_fails_to_factor():
@@ -299,7 +299,7 @@ PROBLEMS = {
 _cases = lambda names: [pytest.param(name, marks=pytest.mark.slow) if name == "oscillating_masses_76" else name for name in names]  # noqa: E731
 
 
-@pytest.mark.parametrize("backend", [piqp_scaly.SPARSE, SPARSE_MULTISTAGE], ids=lambda backend: backend.name)
+@pytest.mark.parametrize("backend", [piqp_scaly.SPARSE, MULTISTAGE_DENSE_BLOCKS], ids=lambda backend: backend.name)
 @pytest.mark.parametrize("name", ["one_sided_masses", "partly_one_sided_masses"])
 def test_inequality_sides_are_sized_by_their_finite_bounds(name, backend):
   """The main loop carries one entry per finite bound of each side, and a side with none is not an input of ``solve``."""
@@ -320,7 +320,7 @@ def test_inequality_sides_are_sized_by_their_finite_bounds(name, backend):
 
 
 # the generated multistage backends, each checked against PIQP's sparse_multistage
-BACKENDS = {"dense_blocks": SPARSE_MULTISTAGE, "skip_zeros": SPARSE_MULTISTAGE_SKIP_ZEROS}
+BACKENDS = {"dense_blocks": MULTISTAGE_DENSE_BLOCKS, "sparse_data": MULTISTAGE_DENSE_BLOCKS_SPARSE_DATA}
 
 
 @pytest.mark.solver("piqp")
@@ -368,4 +368,4 @@ def test_update_follows_piqp(name, backend):
 
 
 def test_functions_return_int32_scaly_status():
-  check_functions(PROBLEMS["mpc_arrow"](), "OK", SPARSE_MULTISTAGE, "piqp_sparse_multistage")
+  check_functions(PROBLEMS["mpc_arrow"](), "OK", MULTISTAGE_DENSE_BLOCKS, "piqp_multistage_dense_blocks")
