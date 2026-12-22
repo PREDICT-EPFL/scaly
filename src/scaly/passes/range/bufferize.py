@@ -857,6 +857,16 @@ class _Bufferize:
     if clip_span is None or dual_span is None or fusion.overlaps(clip_span, dual_span):
       return None
     inputs: set[_StorageSpan] = set()
+    for bound in (lower[1], upper[1]):
+      if bound.op != RangeOp.INDEX:
+        continue
+      source, position = bound.args
+      terms, _ = linear(position)
+      span = self.storage_span(source)
+      low, high = bounds(position)
+      if span is None or terms.keys() - {row, col} or not 0 <= low <= high < _size(source) or fusion.conflicts([span], [clip_span, dual_span]):
+        return None
+      inputs.add(span)
     old_dual = 0
     cut = None
     for arg in total.args:
@@ -899,7 +909,8 @@ class _Bufferize:
         terms, _ = linear(position)
         if low < 0 or high >= _size(source) or terms.get(col) != 1 or terms.keys() - {axis, col}:
           return None
-      value = alu(ProgramOp.MINIMUM, *upper[1](alu(ProgramOp.MAXIMUM, *lower[1](summed))))
+      floor = _clamp_operand(ProgramOp.MAXIMUM, summed, lower, mapped)
+      value = _clamp_operand(ProgramOp.MINIMUM, floor, upper, mapped)
       updated = alu(ProgramOp.SUB, summed, value)
       if not lane_eligible(updated):
         return None
@@ -1097,14 +1108,15 @@ class _Bufferize:
   ) -> None:
     row, lane = piece.clip.args[3:]
     stores: tuple[list[ProgramNode], list[ProgramNode]] = ([], [])
+    absolute_reads = [n for n in _tree(piece.clip) if n.op == RangeOp.INDEX and n is not piece.read] if absolute else []
     for j, value in enumerate(values):
       first = body if early is None else early
       scope = _Scope(frozenset({row, lane}), first, ChainMap({row: step, lane: p.const_int(j), piece.read: value}))
       total = piece.dual.args[2].args[0]
       if absolute:
-        other = next(n for n in total.args if n is not piece.read)
         position = _strided_index(step, j, piece.lanes)
-        scope.lowered[other] = p.load(self.view(self.buffer(other.args[0]), position, other.args[1]))
+        for load in absolute_reads:
+          scope.lowered[load] = p.load(self.view(self.buffer(load.args[0]), position, load.args[1]))
       sum_name = self.names.allocate("sum")
       summed = self.lower(total, [scope])
       first.append(p.assign(sum_name, summed, declare=True))
@@ -3040,7 +3052,6 @@ def _clip_dual_shape(node: RangeNode, *, vector: bool) -> tuple[int, int] | None
     not in (((AxisType.VECTOR, _CLIP_DUAL_WIDTH),) if vector else ((AxisType.LOOP, None), (AxisType.VECTOR, _CLIP_DUAL_WIDTH)))
     or outer.length < 1
     or inner.length < _CLIP_DUAL_WIDTH
-    or inner.length % _CLIP_DUAL_WIDTH
     or stride(at, row) != inner.length
     or stride(at, col) != 1
     or _offset(at, at, (row, col), _size(dest)) != 0
@@ -3049,15 +3060,22 @@ def _clip_dual_shape(node: RangeNode, *, vector: bool) -> tuple[int, int] | None
   return outer.length, inner.length
 
 
-def _clip_bound(node: RangeNode, op: ProgramOp) -> tuple[RangeNode, Callable[[RangeNode], tuple[RangeNode, RangeNode]]] | None:
+def _clip_bound(node: RangeNode, op: ProgramOp) -> tuple[RangeNode, RangeNode, bool] | None:
   if node.op != op or node.dtype != dtypes.float64:
     return None
   a, b = node.args
-  if is_const(a) and a.dtype == dtypes.float64:
-    return b, lambda value: (a, value)
-  if is_const(b) and b.dtype == dtypes.float64:
-    return a, lambda value: (value, b)
+  for i, (bound, value) in enumerate(((a, b), (b, a))):
+    if bound.dtype == dtypes.float64 and (
+      is_const(bound) or bound.op == RangeOp.INDEX and not bound.attrs and bound.args[0].op == RangeOp.PARAM and _kind(bound.args[0]) == "input"
+    ):
+      return value, bound, i == 0
   return None
+
+
+def _clamp_operand(op: ProgramOp, value: RangeNode, part: tuple[RangeNode, RangeNode, bool], axes: dict[RangeNode, RangeNode]) -> RangeNode:
+  _, bound, first = part
+  bound = substitute(bound, axes)
+  return alu(op, bound, value) if first else alu(op, value, bound)
 
 
 def _clip_dual_sum(total: RangeNode, axes: dict[RangeNode, RangeNode], *, prefix: bool | None = None) -> RangeNode | None:
@@ -3104,6 +3122,9 @@ def _incoming_consumer(clip: RangeNode, dual: RangeNode, read: RangeNode, seed_c
     return base == offset and terms.get(col) == 1 and (terms.get(r) == lanes and len(terms) == 2 or length(domain_of(r)) == 1 and len(terms) == 1)
 
   p0, p1 = seed_dual.args[2].args[0], dual.args[2].args[0]
+  bound_loads = [n for n in _tree(clip) if n.op == RangeOp.INDEX and n not in p1.args]
+  if any(not contiguous(n.args[1], row, lane, lanes) for n in bound_loads):
+    return None
   for j, source in enumerate(scan.args[: scan.attrs["n_carry"]]):
     initial = index(source, seed_lane)
     if scan.attrs["carry_sizes"][j] != lanes or initial not in p0.args:
@@ -3116,7 +3137,7 @@ def _incoming_consumer(clip: RangeNode, dual: RangeNode, read: RangeNode, seed_c
       or not contiguous(other1.args[1], row, lane, lanes)
     ):
       continue
-    replace = {read: initial, other1: other0}
+    replace = {read: initial, other1: other0, **{n: index(n.args[0], seed_lane) for n in bound_loads}}
     if all(
       first.args[0] is last.args[0]
       and contiguous(first.args[1], seed_row, seed_lane, 0)

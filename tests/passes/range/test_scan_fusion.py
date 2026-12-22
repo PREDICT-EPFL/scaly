@@ -19,13 +19,15 @@ _F64 = sc.dtypes.float64
 _I64 = sc.dtypes.int64
 
 
-def _program(case, length, reverse, *, assume_disjoint=True):
+def _program(case, length, reverse, *, assume_disjoint=True, runtime_bounds=False):
   shifted = case.startswith("shift")
   rows = length + 1 if shifted else length - 1 if case == "future" else length
   prepared = case in ("reverse_producer", "shared_producer", "overwritten_input")
   initial = r.param("initial", 2, _F64, "input")
   stages = r.param("stages", 2 * (length + prepared), _F64, "input")
   old_dual = r.param("old_dual", 2 * rows, _F64, "input")
+  lower = r.param("lower", 2 * rows, _F64, "input")
+  upper = r.param("upper", 2 * rows, _F64, "input")
   trip = r.param("trip", 1, _I64, "input")
   trajectory = r.param("trajectory", 2 * length, _F64, "output")
   clipped = r.param("clipped", 2 * rows, _F64, "output")
@@ -105,7 +107,9 @@ def _program(case, length, reverse, *, assume_disjoint=True):
   cr, cc = axes(2)
   ur, uc = axes(4)
   ca, ua = 2 * cr + cc, 2 * ur + uc
-  clip = r.alu(ProgramOp.MINIMUM, r.const(1.0, _F64), r.alu(ProgramOp.MAXIMUM, r.const(-0.0, _F64), total(cr, cc, ca)))
+  low_bound = r.index(lower, ca) if runtime_bounds else r.const(-0.0, _F64)
+  high_bound = r.index(upper, ca) if runtime_bounds else r.const(1.0, _F64)
+  clip = r.alu(ProgramOp.MINIMUM, high_bound, r.alu(ProgramOp.MAXIMUM, low_bound, total(cr, cc, ca)))
   c = r.store(clipped, ca, clip, (cr, cc))
   u = r.store(dual, ua, total(ur, uc, ua) - r.index(c, ua), (ur, uc))
   params = [
@@ -114,6 +118,7 @@ def _program(case, length, reverse, *, assume_disjoint=True):
       (initial, 0),
       (stages, 0),
       (trip, 0),
+      *(((lower, 0), (upper, 0)) if runtime_bounds else ()),
       (trajectory, 4 if case == "overwritten_input" else 0),
       (clipped, 2 if case == "future" else 0),
       (dual, 2 if case == "future" else 0),
@@ -228,6 +233,33 @@ def test_shift_scan_consumer(monkeypatch, tmp_path, case, length):
     assert clipped.tobytes() == clipped_expected.tobytes()
     assert dual.tobytes() == (summed - clipped_expected).tobytes()
     assert any(n.attrs.get("shifted_consumer") for n in walk_program(program)) == (enabled and case == "shift")
+
+
+@needs_cc
+def test_shift_scan_consumer_reads_bounds_for_the_absolute_row(monkeypatch, tmp_path):
+  length = 3
+  monkeypatch.setenv("SCALY_EXP_LOCAL_CARRIES", "1")
+  monkeypatch.setenv("SCALY_EXP_VECTOR_EXTREMA", "1")
+  initial = np.array([-0.0, 0.0])
+  stages = np.array([0.0, 0.0, 1.0, -2.0, 3.0, -4.0])
+  lower = np.array([0.0, -0.0, -np.inf, np.inf, 3.0, -2.0, np.nan, -1.0])
+  upper = np.array([-0.0, 0.0, np.inf, np.inf, -1.0, -np.inf, np.nan, 2.0])
+  lower.view(np.uint64)[6] = 0x7FF8000000000032
+  upper.view(np.uint64)[6] = 0x7FF8000000000054
+  result = []
+  for arm, fused, shifted in (("baseline", 0, 0), ("forward", 1, 0), ("shifted", 1, 1)):
+    monkeypatch.setenv("SCALY_EXP_FUSE_CLIP_DUAL", str(fused))
+    monkeypatch.setenv(_SWITCH, str(fused))
+    monkeypatch.setenv("SCALY_EXP_SHIFT_SCAN_CONSUMERS", str(shifted))
+    program, rows = _program("shift", length, False, runtime_bounds=True)
+    assert bool(_fused(program)) == bool(fused)
+    assert any(n.attrs.get("shifted_consumer") for n in walk_program(program)) == bool(shifted)
+    path = tmp_path / arm
+    path.mkdir()
+    outputs = (np.empty(2 * length), np.empty(2 * rows), np.zeros(2 * rows), np.zeros(2 * length))
+    _run_raw(program, path, (initial, stages, np.array([length], dtype=np.int64), lower, upper), outputs)
+    result.append(tuple(array.tobytes() for array in outputs))
+  assert len(set(result)) == 1
 
 
 @needs_cc

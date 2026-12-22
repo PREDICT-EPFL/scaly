@@ -21,10 +21,16 @@ _F64 = sc.dtypes.float64
 
 
 def _program(case, *, assume_disjoint=True):
-  rows, columns = 8, 5 if case == "tail" else 4
+  rows, columns = 8, 5 if case in {"tail", "runtime_tail"} else 4
   size = rows * columns
-  x = r.param("x", columns * (rows - 1 if case == "prefix" else rows), _F64, "input")
+  prefix = case in {"prefix", "runtime_prefix"}
+  runtime_lower = case in {"runtime", "runtime_tail", "runtime_prefix"}
+  runtime_upper = runtime_lower or case in {"mixed_bounds", "bound_alias"}
+  alias = case == "bound_alias"
+  x = r.param("x", columns * (rows - 1 if prefix else rows), _F64, "input")
   first = r.param("first", columns, _F64, "input")
+  lower = r.param("lower", size, _F64, "input")
+  upper = r.param("upper", size, _F64, "input")
   old = r.param("old", size, _F64, "input")
   temp = r.param("temp", size, _F64, "private")
   clipped = r.param("clipped", size, _F64, "output")
@@ -42,7 +48,7 @@ def _program(case, *, assume_disjoint=True):
   def total(row, column):
     at = row * columns + column
     a = r.index(x, at)
-    if case == "prefix":
+    if prefix:
       # The suffix's physical slice starts at row one. Its inactive prefix address is invalid.
       a = r.alu(ProgramOp.SELECT, row < 1, r.index(first, column), r.index(x, (row - 1) * columns + column))
     b = r.index(old, (at + 1) % size if case == "shift" else at)
@@ -52,12 +58,13 @@ def _program(case, *, assume_disjoint=True):
   ur, uc = axes(2, 4 if case == "mixed" else 2)
   tr, tc = axes(4, 0)
   ca, ua, ta = cr * columns + cc, ur * columns + uc, tr * columns + tc
-  if case in {"prefix", "shared", "shift"}:
+  if prefix or case in {"shared", "shift"}:
     materialized = r.store(temp, ta, total(tr, tc), (tr, tc))
     lo, hi = r.index(materialized, ca), r.index(materialized, ua)
   else:
     lo, hi = total(cr, cc), total(ur, uc)
-  clip = r.alu(ProgramOp.MINIMUM, r.const(1.0, _F64), r.alu(ProgramOp.MAXIMUM, r.const(-0.0, _F64), lo))
+  floor = r.alu(ProgramOp.MAXIMUM, lo, r.index(lower, ca)) if runtime_lower else r.alu(ProgramOp.MAXIMUM, r.const(-0.0, _F64), lo)
+  clip = r.alu(ProgramOp.MINIMUM, r.index(upper, ca) if runtime_upper else r.const(1.0, _F64), floor)
   c = r.store(clipped, ca, clip, (cr, cc))
   k = r.range_(6, r.Dense(size), axis_type=r.AxisType.REDUCE)
   reference = old if case == "old_norm" else c
@@ -69,8 +76,16 @@ def _program(case, *, assume_disjoint=True):
     z = r.range_(7, r.Dense(size))
     stores.append(r.store(extra, z, r.alu(ProgramOp.ABS, r.index(materialized, z)), (z,)))
 
-  params = [p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"],)) for n in (x, first, clipped, dual, norm, extra)]
+  inputs = (x, first, *((lower,) if runtime_lower else ()), *((upper,) if runtime_upper and not alias else ()))
+  params = [
+    p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"] + int(alias and n is dual),), address_space="private" if alias else "global")
+    for n in (*inputs, clipped, dual, norm, extra)
+  ]
   buffers = {n.attrs["name"]: n for n in params}
+  if alias:
+    # Model two views of one inlined allocation, with every other allocation disjoint.
+    buffers["upper"] = buffers["dual"]
+    buffers["dual"] = p.view(buffers["dual"], [p.const_int(1)])
   buffers["old"] = buffers["dual"]
   names = NameScope(buffers)
   body = bufferize(stores, names, buffers, lanes=LaneBuilder(names), fusion=_Fusion(assume_disjoint))
@@ -104,12 +119,42 @@ def test_pointwise_pair_fusion(monkeypatch, tmp_path, case):
     directory.mkdir()
     _run_raw(program, directory, (x, first), (clipped, dual, norm, extra))
     result.append((clipped, dual, norm, extra))
-    if enabled and case in {"inline", "prefix"}:
+    if enabled and case in {"inline", "prefix", "tail"}:
       assert len(_fused(program)) == (2 if case == "prefix" else 1)
     else:
       assert not _fused(program)
   for baseline, candidate in zip(*result, strict=True):
     np.testing.assert_array_equal(candidate.view(np.uint64), baseline.view(np.uint64))
+
+
+@needs_cc
+@pytest.mark.parametrize("case", ["runtime", "runtime_tail", "runtime_prefix", "mixed_bounds", "bound_alias"])
+@pytest.mark.parametrize("extrema", [False, True])
+def test_pointwise_pair_fusion_preserves_runtime_bounds(monkeypatch, tmp_path, case, extrema):
+  monkeypatch.setenv("SCALY_EXP_VECTOR_EXTREMA", str(int(extrema)))
+  output = []
+  for enabled in (False, True):
+    monkeypatch.setenv(_SWITCH, str(int(enabled)))
+    program, size, x_size, columns = _program(case, assume_disjoint=case != "bound_alias")
+    x = np.resize([-0.0, 0.0, 3.0, -4.0, 0.0, np.inf, -np.inf, 2.0], x_size)
+    x.view(np.uint64)[7::8] = 0x7FF8000000000032
+    lower = np.resize([-0.0, 0.0, 4.0, -np.inf, 0.0, np.inf, -3.0, 2.0], size)
+    upper = np.resize([0.0, -0.0, -1.0, np.inf, 2.0, np.inf, -np.inf, 2.0], size)
+    lower.view(np.uint64)[4::8] = 0x7FF8000000000043
+    upper.view(np.uint64)[7::8] = 0x7FF8000000000054
+    inputs = (x, np.linspace(-2.0, 1.0, columns))
+    if case.startswith("runtime"):
+      inputs = (*inputs, lower, upper)
+    elif case == "mixed_bounds":
+      inputs = (*inputs, upper)
+    dual = np.resize([-0.0, 0.0, 1.0, 1.0, 2.0, -2.0, 0.5, 0.25], size + 1)
+    clipped, norm, extra = np.full(size + 1, 123.0), np.zeros(1), np.zeros(size)
+    path = tmp_path / str(enabled)
+    path.mkdir()
+    _run_raw(program, path, inputs, (clipped, dual, norm, extra))
+    assert len(_fused(program)) == (2 if case == "runtime_prefix" else 1) * (enabled and case != "bound_alias")
+    output.append(tuple(array.tobytes() for array in (clipped, dual, norm, extra)))
+  assert output[0] == output[1]
 
 
 @needs_cc
