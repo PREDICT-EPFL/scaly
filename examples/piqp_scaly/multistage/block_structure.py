@@ -12,7 +12,8 @@ A *segment* belongs to the data matrices ``P``, ``AT``, ``GT``, ``AtA`` and ``Gt
 stages whose blocks of these matrices have the same sizes and the same rows of ``A`` and ``G``.
 Their blocks are stored one array per segment, ``(len(stages), d, d)`` for the ``D`` blocks with
 ``D[t]`` the block of stage ``stages[t]``, with no padding, and their products run once per
-segment. A segment is written as the ``range`` of its stages; the corner is never part of one.
+segment. When these blocks keep their pattern, the stages of a segment also have their entries at
+the same places, and the array is a sparse tensor with one pattern for all of them. A segment is written as the ``range`` of its stages; the corner is never part of one.
 
 The factor ``kkt_fac`` is stacked the same way, but by *kernel range* instead (`stage_kernels`),
 ``B`` padded to the kernel's coupling. Each segment lies inside one kernel range. Within a block,
@@ -106,13 +107,29 @@ class BlockLayout:
 
   @classmethod
   def of(
-    cls, block_info: tuple[BlockInfo, ...], patterns: Sequence[BlockPattern], block_row_sizes: Sequence[tuple[int, ...]], factor: BlockLayout
+    cls,
+    block_info: tuple[BlockInfo, ...],
+    patterns: Sequence[BlockPattern],
+    block_row_sizes: Sequence[tuple[int, ...]],
+    factor: BlockLayout,
+    entries: Sequence[Sequence[Hashable]] = (),
   ) -> BlockLayout:
-    """The data matrices' segments: stages with the same sizes, blocks in every container and rows of every `BlockMat`, each inside one kernel range of ``factor``."""
+    """The data matrices' segments: stages with the same sizes, blocks in every container and rows of every `BlockMat`, each inside one kernel range of ``factor``.
+
+    With ``entries``, the stages of a segment also agree on each ``entries[k][i]``, the places of
+    stage ``i``'s entries in the blocks of the ``k``-th matrix, so that its blocks share one pattern.
+    """
     stages = block_info[:-1]
     in_factor = [f for f, segment in enumerate(factor.segments) for _ in segment]
     signatures = [
-      (b.diag_size, b.off_diag_size, in_factor[i], *(p.stage_signature(i) for p in patterns), *(sizes[i] for sizes in block_row_sizes))
+      (
+        b.diag_size,
+        b.off_diag_size,
+        in_factor[i],
+        *(p.stage_signature(i) for p in patterns),
+        *(sizes[i] for sizes in block_row_sizes),
+        *(places[i] for places in entries),
+      )
       for i, b in enumerate(stages)
     ]
     segments = cut_where_changed(signatures)
