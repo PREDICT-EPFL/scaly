@@ -265,8 +265,6 @@ def test_unrolling_preserves_reduction_order_bitwise(reverse) -> None:
 
 
 def test_small_static_triangle_folds_masked_terms() -> None:
-  from scaly.codegen import render_c_source
-
   @sc.function
   def step(c: sc.Vector4d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     return c + sc.where(sc.const(np.arange(4, dtype=np.int64)) < j, c.sin(), 0.0)
@@ -276,7 +274,7 @@ def test_small_static_triangle_folds_masked_terms() -> None:
   expanded = ConcreteFunction._from_exprs("triangle", [x], [y], ["x"], ["y"])
   rolled = ConcreteFunction._from_exprs("triangle", [x], [y.block()], ["x"], ["y"])
   assert not _has_carried_loop(expanded)
-  source = render_c_source(expanded)
+  source = _generated_code(expanded)
   assert " ? " not in source and "i_loop" not in source
   assert source.count("sin(") == 3
   for v in (np.array([0.1, 0.2, 0.3, 0.4]), np.array([0.1, 0.2, -0.0, -0.0])):
@@ -384,10 +382,11 @@ def test_unrolled_index_arithmetic_preserves_nan_and_zero_bits(tmp_path, monkeyp
 
 
 def _generated_code(fn) -> str:
-  """The generated functions of ``fn``'s C source, without the preamble's lane helpers."""
+  """The generated kernel and callees, excluding the preamble and public entry wrappers."""
   from scaly.codegen import render_c_source
 
-  return render_c_source(fn).split('extern "C" {', 1)[1]
+  source = render_c_source(fn)
+  return source[source.index('extern "C" {') : source.index(f"\nint {fn.name}_abi(")]
 
 
 def _spd(n):
