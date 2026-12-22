@@ -72,6 +72,25 @@ typedef struct {
   unsigned char unused;
 } wide_workspace_t;
 #endif
+#ifdef SCALY_DEBUG_BUFFERS
+#include <stdlib.h>
+static inline void SCALY_ABORT_ON_ERROR(int status) { if (status) abort(); }
+typedef struct { uintptr_t start; size_t bytes; } SCALY_BUFFER_RANGE;
+static inline bool SCALY_RANGES_OVERLAP(SCALY_BUFFER_RANGE a, SCALY_BUFFER_RANGE b) {
+  if (!a.bytes || !b.bytes) return false;
+  return a.start <= b.start ? b.start - a.start < a.bytes : a.start - b.start < b.bytes;
+}
+static inline bool SCALY_BUFFERS_DISJOINT(const SCALY_BUFFER_RANGE* ranges, size_t count, size_t first_output) {
+  // The workspace is first. Compare each input with it and each output with all earlier ranges.
+  for (size_t i = 1; i < count; ++i) {
+    size_t checks = i < first_output ? 1 : i;
+    for (size_t j = 0; j < checks; ++j) {
+      if (SCALY_RANGES_OVERLAP(ranges[i], ranges[j])) return false;
+    }
+  }
+  return true;
+}
+#endif
 
 #define SCALY_SUCCESS 0
 #define SCALY_ERR_NULL_ABI 1
@@ -79,6 +98,7 @@ typedef struct {
 #define SCALY_ERR_NULL_RESULT 3
 #define SCALY_ERR_NULL_INPUT 4
 #define SCALY_ERR_ALLOC_WORK 5
+#define SCALY_ERR_OVERLAP 6
 
 #ifdef __cplusplus
 extern "C" {
@@ -168,13 +188,29 @@ int wide_abi(const void* const* arg, void* const* res, wide_workspace_t* w) {
   if (!arg[1]) return SCALY_ERR_NULL_INPUT;
   if (!res[0]) return SCALY_ERR_NULL_RESULT;
   if (!res[1]) return SCALY_ERR_NULL_RESULT;
+#ifdef SCALY_DEBUG_BUFFERS
+  const SCALY_BUFFER_RANGE SCALY_RANGES[] = {
+    {(uintptr_t)w, 0},
+    {(uintptr_t)arg[0], 320},
+    {(uintptr_t)arg[1], 320},
+    {(uintptr_t)res[0], 320},
+    {(uintptr_t)res[1], 32},
+  };
+  if (!SCALY_BUFFERS_DISJOINT(SCALY_RANGES, 5, 3)) return SCALY_ERR_OVERLAP;
+#endif
   SCALY_KERNEL_wide((const double*)arg[0], (const double*)arg[1], (double*)res[0], (double*)res[1]);
   return SCALY_SUCCESS;
 }
 
 void wide(const wide_x_t* x, const wide_y_t* y, wide_z_t* z, wide_tail_t* tail, wide_workspace_t* w) {
+#ifdef SCALY_DEBUG_BUFFERS
+  const void* arg[] = {x ? x->data : NULL, y ? y->data : NULL};
+  void* res[] = {z ? z->data : NULL, tail ? tail->data : NULL};
+  SCALY_ABORT_ON_ERROR(wide_abi(arg, res, w));
+#else
   (void)w;
   SCALY_KERNEL_wide((const double*)x->data, (const double*)y->data, (double*)z->data, (double*)tail->data);
+#endif
 }
 
 #ifdef __cplusplus

@@ -71,6 +71,9 @@ typedef struct { const char* name; int kind; int64_t integer; double number; con
 #ifndef SCALY_ERR_ALLOC_WORK
 #define SCALY_ERR_ALLOC_WORK 5
 #endif
+#ifndef SCALY_ERR_OVERLAP
+#define SCALY_ERR_OVERLAP 6
+#endif
 
 #ifndef SCALY_ALIGNAS
 #ifdef __cplusplus
@@ -98,6 +101,12 @@ typedef struct {
 #define qp_host_WORKSPACE_BYTES 0
 #define qp_host_FRAME_BYTES 4176
 
+/* Keep the workspace private to the call and disjoint from all inputs and outputs.
+ * Each output must be disjoint from every input and every other output.
+ * Read-only inputs may overlap.
+ * Use the reported workspace byte count and the stored byte range of each
+ * input and output leaf, including leaves in pointer arrays or grouped structs.
+ * Compile the source with -DSCALY_DEBUG_BUFFERS to check these ranges. */
 #ifdef __cplusplus
 extern "C" {
 #endif

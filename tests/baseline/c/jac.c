@@ -62,6 +62,25 @@ typedef struct {
   unsigned char unused;
 } dynamics_jac_znext_z_workspace_t;
 #endif
+#ifdef SCALY_DEBUG_BUFFERS
+#include <stdlib.h>
+static inline void SCALY_ABORT_ON_ERROR(int status) { if (status) abort(); }
+typedef struct { uintptr_t start; size_t bytes; } SCALY_BUFFER_RANGE;
+static inline bool SCALY_RANGES_OVERLAP(SCALY_BUFFER_RANGE a, SCALY_BUFFER_RANGE b) {
+  if (!a.bytes || !b.bytes) return false;
+  return a.start <= b.start ? b.start - a.start < a.bytes : a.start - b.start < b.bytes;
+}
+static inline bool SCALY_BUFFERS_DISJOINT(const SCALY_BUFFER_RANGE* ranges, size_t count, size_t first_output) {
+  // The workspace is first. Compare each input with it and each output with all earlier ranges.
+  for (size_t i = 1; i < count; ++i) {
+    size_t checks = i < first_output ? 1 : i;
+    for (size_t j = 0; j < checks; ++j) {
+      if (SCALY_RANGES_OVERLAP(ranges[i], ranges[j])) return false;
+    }
+  }
+  return true;
+}
+#endif
 
 #define SCALY_SUCCESS 0
 #define SCALY_ERR_NULL_ABI 1
@@ -69,6 +88,7 @@ typedef struct {
 #define SCALY_ERR_NULL_RESULT 3
 #define SCALY_ERR_NULL_INPUT 4
 #define SCALY_ERR_ALLOC_WORK 5
+#define SCALY_ERR_OVERLAP 6
 
 #ifdef __cplusplus
 extern "C" {
@@ -174,13 +194,28 @@ int dynamics_jac_znext_z_abi(const void* const* arg, void* const* res, dynamics_
   if (!arg[0]) return SCALY_ERR_NULL_INPUT;
   if (!arg[1]) return SCALY_ERR_NULL_INPUT;
   if (!res[0]) return SCALY_ERR_NULL_RESULT;
+#ifdef SCALY_DEBUG_BUFFERS
+  const SCALY_BUFFER_RANGE SCALY_RANGES[] = {
+    {(uintptr_t)w, 0},
+    {(uintptr_t)arg[0], 32},
+    {(uintptr_t)arg[1], 16},
+    {(uintptr_t)res[0], 128},
+  };
+  if (!SCALY_BUFFERS_DISJOINT(SCALY_RANGES, 4, 3)) return SCALY_ERR_OVERLAP;
+#endif
   SCALY_KERNEL_dynamics_jac_znext_z((const double*)arg[0], (const double*)arg[1], (double*)res[0]);
   return SCALY_SUCCESS;
 }
 
 void dynamics_jac_znext_z(const dynamics_jac_znext_z_z_t* z, const dynamics_jac_znext_z_u_t* u, dynamics_jac_znext_z_jac_znext_z_t* jac_znext_z, dynamics_jac_znext_z_workspace_t* w) {
+#ifdef SCALY_DEBUG_BUFFERS
+  const void* arg[] = {z ? z->data : NULL, u ? u->data : NULL};
+  void* res[] = {jac_znext_z ? jac_znext_z->data : NULL};
+  SCALY_ABORT_ON_ERROR(dynamics_jac_znext_z_abi(arg, res, w));
+#else
   (void)w;
   SCALY_KERNEL_dynamics_jac_znext_z((const double*)z->data, (const double*)u->data, (double*)jac_znext_z->data);
+#endif
 }
 
 #ifdef __cplusplus
