@@ -47,6 +47,46 @@ def test_jit_cache_in_deep_directory_matches_numpy(isolated_cache: Path, monkeyp
   assert len(str(compiled.lib_path)) > 260
 
 
+def test_python_calls_keep_outputs_and_workspace_disjoint(isolated_cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  @sc.function
+  def reductions(
+    x: Annotated[sc.VectorXd, 9000], y: Annotated[sc.VectorXd, 9000]
+  ) -> sc.Tup[Annotated[sc.Scalar64, "total"], Annotated[sc.Scalar64, "squares"]]:
+    temp = (x + y).sin().block()
+    return sc.tup(temp.sum(), sc.sumsqr(temp))
+
+  fn = reductions.instantiate()
+  compiled = fn._compile()
+  assert compiled._w_bytes > 0
+  entry = compiled._entry
+  storage = np.linspace(-1.0, 1.0, 9001)
+  x, y = storage[:-1], storage[1:]
+  inputs = [(value.ctypes.data, value.ctypes.data + value.nbytes) for value in (x, y)]
+  assert np.shares_memory(x, y)
+
+  writes: list[tuple[int, int]] = []
+  nested = []
+
+  def observe(args, results, workspace: int) -> int:
+    assert tuple(args) == (x.ctypes.data, y.ctypes.data)
+    assert workspace
+    first_call = not writes
+    for start, size in [(workspace, compiled._w_bytes), *((address, x.itemsize) for address in results)]:
+      end = start + size
+      assert all(end <= other_start or start >= other_end for other_start, other_end in (*inputs, *writes))
+      writes.append((start, end))
+    if first_call:
+      nested.append(fn(x, y))
+    return entry(args, results, workspace)
+
+  monkeypatch.setattr(compiled, "_entry", observe)
+  outer = fn(x, y)
+  assert len(writes) == 6 and len(nested) == 1
+  expected = np.sin(x + y)
+  for result in (outer, nested[0]):
+    np.testing.assert_allclose(tuple(result), (expected.sum(), (expected**2).sum()), rtol=1e-12, atol=1e-12)
+
+
 def test_compiler_wrapper_change_misses_the_cache(isolated_cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
   compiler = find_c_compiler()
   assert compiler is not None
