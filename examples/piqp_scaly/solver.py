@@ -164,17 +164,8 @@ def solve(
       # stall, we still move the proximal centers. This keeps the outer proximal
       # point iteration going, such that the proximal steps converge to an
       # infeasibility certificate.
-      after_first_iteration = info.iter > 0
-      move_dual_center = after_first_iteration & (info.primal_res_reg < 0.1 * info.primal_res)
-      move_primal_center = after_first_iteration & (info.dual_res_reg < 0.1 * info.dual_res)
-      _run_if(move_dual_center, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars), "move_dual_center")
-      _run_if(move_primal_center, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars), "move_primal_center")
-      _run_if(
-        move_dual_center | move_primal_center,
-        state,
-        lambda state: _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner),
-        "prox_moved",
-      )
+      move_dual_center, move_primal_center = _prox_moves(info)
+      _run_if(move_dual_center | move_primal_center, state, _move_prox_centers, "prox_moved")
 
       info.iter = info.iter + const_int(1)
 
@@ -183,7 +174,7 @@ def solve(
       result.z_u, shifted_u = _shift_from_boundary(result.z_u, np.arange(problem.n_h_u), per_entry=True)
       result.z_bl, shifted_bl = _shift_from_boundary(result.z_bl, np.arange(problem.n_x_l), per_entry=False)
       result.z_bu, shifted_bu = _shift_from_boundary(result.z_bu, np.arange(problem.n_x_u), per_entry=False)
-      _run_if(shifted_l | shifted_u | shifted_bl | shifted_bu, state, _recalculate_mu, "boundary_shifted")
+      info.mu = sc.where(shifted_l | shifted_u | shifted_bl | shifted_bu, _calculate_mu(problem, result), info.mu)
 
       _avoid_local_minimum(info, settings)
 
@@ -313,8 +304,21 @@ def _copy_with(state: _SolverState, values: dict[str, sc.Expr]) -> _SolverState:
   return copies
 
 
+def _keep_if(condition: sc.Expr, state: _SolverState, update: Callable[[_SolverState], None]) -> None:
+  """PIQP's ``if (condition) update();`` for a cheap update: it runs on copies, and what it changed is kept where ``condition`` holds."""
+  updated = _copy_with(state, {})
+  update(updated)
+  fields = _carry_fields(state)
+  before, after = get_fields(state, fields), get_fields(updated, fields)
+  set_fields(state, {key: sc.where(condition, after[key], value) for key, value in before.items() if after[key] is not value})
+
+
 def _run_if(condition: sc.Expr, state: _SolverState, update: Callable[[_SolverState], None], name: str) -> None:
-  """PIQP's ``if (condition) update();``: ``update`` runs only when ``condition`` holds (sc.cond)."""
+  """PIQP's ``if (condition) update();`` for an update that costs whole passes: ``update`` runs only when ``condition`` holds (sc.cond).
+
+  Each branch is a generated procedure that takes and returns the whole state, which costs about a
+  second of generation, so a cheap update uses `_keep_if`.
+  """
   _return_if(~condition, state, update, name)
 
 
@@ -450,6 +454,20 @@ def _initial_point(state: _SolverState, settings: Settings) -> None:
   info.prev_dual_res = info.dual_res
 
 
+def _prox_moves(info: Info) -> tuple[sc.Expr, sc.Expr]:
+  """Whether the dual and the primal proximal centers move to the iterate after the first iteration: the regularized residual is well below the non-regularized one."""
+  after_first_iteration = info.iter > 0
+  return after_first_iteration & (info.primal_res_reg < 0.1 * info.primal_res), after_first_iteration & (info.dual_res_reg < 0.1 * info.dual_res)
+
+
+def _move_prox_centers(state: _SolverState) -> None:
+  """The centers that ``_prox_moves`` selects move, then the regularized residuals follow them."""
+  move_dual_center, move_primal_center = _prox_moves(state.info)
+  _keep_if(move_dual_center, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars))
+  _keep_if(move_primal_center, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars))
+  _update_residuals_r(state.problem, state.result, state.solver_vars, state.preconditioner)
+
+
 def _check_infeasibility(state: _SolverState, settings: Settings) -> None:
   """PIQP's ``if (iter > 0)`` check of the certificates: status PRIMAL_INFEASIBLE or DUAL_INFEASIBLE when one is found.
 
@@ -463,10 +481,6 @@ def _certify(state: _SolverState, settings: Settings) -> None:
   info = state.info
   status = _check_infeasibility_certificates(state.problem, settings, state.result, state.solver_vars, state.preconditioner, state.kkt)
   info.status = sc.where(sc.not_equal(status, const_int(Status.UNSOLVED)), status, info.status)
-
-
-def _recalculate_mu(state: _SolverState) -> None:
-  state.info.mu = _calculate_mu(state.problem, state.result)
 
 
 def _avoid_local_minimum(info: Info, settings: Settings) -> None:
@@ -603,7 +617,7 @@ def _update_regularization(state: _SolverState, settings: Settings, decrease: An
   dual_improved = (info.dual_res < 0.95 * info.prev_dual_res) | ((info.dual_res < settings.eps_abs) | (info.dual_res_rel < settings.eps_rel))
   if at_finetune_limit:
     dual_improved = dual_improved | sc.equal(info.rho, settings.reg_finetune_lower_limit)
-  _run_if(dual_improved, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars), "dual_improved")
+  _keep_if(dual_improved, state, lambda state: _update_primal_prox_center(state.result, state.solver_vars))
   slow = (info.iter < 5) | (info.dual_prox_inf < settings.infeasibility_threshold)
   rho_slow = sc.where(slow, std_max(info.reg_limit, slow_decrease * info.rho), info.rho)
   info.rho = sc.where(dual_improved, std_max(info.reg_limit, decrease * info.rho), rho_slow)
@@ -614,7 +628,7 @@ def _update_regularization(state: _SolverState, settings: Settings, decrease: An
   )
   if at_finetune_limit:
     primal_improved = primal_improved | sc.equal(info.delta, settings.reg_finetune_lower_limit)
-  _run_if(primal_improved, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars), "primal_improved")
+  _keep_if(primal_improved, state, lambda state: _update_dual_prox_center(state.problem, state.result, state.solver_vars))
   slow = (info.iter < 5) | (info.primal_prox_inf < settings.infeasibility_threshold)
   delta_slow = sc.where(slow, std_max(info.reg_limit, slow_decrease * info.delta), info.delta)
   info.delta = sc.where(primal_improved, std_max(info.reg_limit, decrease * info.delta), delta_slow)
