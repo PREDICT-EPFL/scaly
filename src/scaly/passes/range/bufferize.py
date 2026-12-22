@@ -1150,13 +1150,20 @@ class _Bufferize:
 
 
 def _has_lanes(graph: RangeGraph) -> bool:
-  """Whether lowering ``graph`` runs SIMD lanes anywhere, nested control bodies included."""
-  for node in toposort(graph.roots):
-    rng = node.attrs.get("range", node)  # a control node runs over its own range
-    if rng.op == RangeOp.RANGE and rng.attrs["axis_type"] == AxisType.VECTOR:
-      return True
-    if any(map(_has_lanes, (*(node.attrs[k] for k in ("body", "cond") if node.attrs.get(k) is not None), *node.attrs.get("branches", ())))):
-      return True
+  """Whether lowering ``graph`` runs SIMD lanes anywhere, nested control bodies included.
+
+  Each node is visited once: nested graphs share nodes, and walking each graph whole made the
+  walk exponential in the nesting depth of conditional branches.
+  """
+  pending, seen = [graph], set[RangeNode]()
+  while pending:
+    for node in toposort(pending.pop().roots, done=seen):
+      seen.add(node)
+      rng = node.attrs.get("range", node)  # a control node runs over its own range
+      if rng.op == RangeOp.RANGE and rng.attrs["axis_type"] == AxisType.VECTOR:
+        return True
+      pending.extend(node.attrs[k] for k in ("body", "cond") if node.attrs.get(k) is not None)
+      pending.extend(node.attrs.get("branches", ()))
   return False
 
 
