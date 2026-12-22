@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 import scaly as sc
 from tests.compilers import c_compiler, cxx_compiler
@@ -125,6 +126,80 @@ def test_entry_refuses_a_null_workspace_it_needs(tmp_path) -> None:
   assert lib.spilled_abi(args, res, workspace) == 0
   A, B = a.reshape(40, 40), b.reshape(40, 40)
   np.testing.assert_allclose(out_buf[0], (A @ B + B @ A).sum(), rtol=1e-12)
+
+
+@pytest.mark.parametrize("casadi", [False, True])
+def test_debug_entry_checks_buffer_ranges(tmp_path, casadi: bool) -> None:
+  @sc.function
+  def separated(
+    x: Annotated[sc.VectorXd, 9000], y: Annotated[sc.VectorXd, 9000]
+  ) -> sc.Tup[Annotated[sc.Vector2d, "out1"], Annotated[sc.Vector2d, "out2"]]:
+    temp = (x + y).sin().block()
+    return sc.tup(sc.stack([temp.sum(), temp.max()]), sc.stack([temp.min(), sc.sumsqr(temp)]))
+
+  from scaly.codegen import render_c_module
+
+  module = render_c_module(separated, casadi=casadi, dialect="c", vector_width=1, frame_budget=8192)
+  assert module.workspace_size
+  source = tmp_path / module.source_name
+  source.write_text(module.source)
+  (tmp_path / module.header_name).write_text(module.header)
+  entry = "separated(arg, res, NULL, &workspace, 0)" if casadi else "separated_abi(arg, res, &workspace)"
+  pointee = "double" if casadi else "void"
+  abort_handler = "" if casadi else "static void on_abort(int status) { (void)status; _Exit(42); }"
+  typed_call = (
+    ""
+    if casadi
+    else """
+  if (argc > 1) {
+    static separated_x_t x;
+    static separated_y_t y;
+    static union { separated_out1_t first; separated_out2_t second; } outputs;
+    signal(SIGABRT, on_abort);
+    separated(&x, &y, &outputs.first, &outputs.second, &workspace);
+  }"""
+  )
+  main = tmp_path / "main.c"
+  main.write_text(f"""#include "separated.h"
+#include <assert.h>
+#include <math.h>
+#include <signal.h>
+#include <stdlib.h>
+
+{abort_handler}
+int main(int argc, char** argv) {{
+  (void)argc;
+  (void)argv;
+  static separated_workspace_t workspace;
+  static double values[9001] = {{1.0}};
+  double output[4] = {{0}};
+  const {pointee}* arg[] = {{values, values + 1}};
+  {pointee}* res[] = {{output, output + 2}};
+  assert({entry} == SCALY_SUCCESS);
+  assert(fabs(output[0] - sin(1.0)) < 1e-12);
+  assert(fabs(output[3] - sin(1.0) * sin(1.0)) < 1e-12);
+
+  res[0] = values + 8999;
+  assert({entry} == SCALY_ERR_OVERLAP);
+  res[0] = output;
+  res[1] = output + 1;
+  assert({entry} == SCALY_ERR_OVERLAP);
+  res[1] = workspace.f64 + 1;
+  assert({entry} == SCALY_ERR_OVERLAP);
+  res[1] = output + 2;
+  arg[1] = workspace.f64;
+  assert({entry} == SCALY_ERR_OVERLAP);
+  {typed_call}
+  return 0;
+}}
+""")
+  exe = tmp_path / "check_buffers"
+  subprocess.run(
+    [*c_compiler(), "-std=c99", "-Wall", "-Wextra", "-Werror", "-DSCALY_DEBUG_BUFFERS", str(main), str(source), "-lm", "-o", str(exe)], check=True
+  )
+  subprocess.run([str(exe)], check=True)
+  if not casadi:
+    assert subprocess.run([str(exe), "typed"]).returncode == 42
 
 
 def test_c_source_column_slice_is_not_contiguous(tmp_path) -> None:

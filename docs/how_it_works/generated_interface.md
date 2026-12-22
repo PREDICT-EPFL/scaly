@@ -162,6 +162,12 @@ The pointer-array entry checks its arguments and returns a status.
 | `SCALY_ERR_NULL_RESULT` | 3     | an output that holds values has a null pointer        |
 | `SCALY_ERR_NULL_INPUT`  | 4     | an input that holds values has a null pointer         |
 | `SCALY_ERR_ALLOC_WORK`  | 5     | a CasADi entry could not allocate typed staging for external C |
+| `SCALY_ERR_OVERLAP`     | 6     | a debug build detects overlapping buffers that must be disjoint |
+
+Compile the generated source with `-DSCALY_DEBUG_BUFFERS` to check the
+buffer ranges before evaluation. The pointer-array entry and its wrappers
+report a status. In a debug build, the direct typed `void` entry aborts on
+an argument error because it has no status return.
 
 An input or output with no stored values may have a null pointer. The `arg`
 and `res` pointer arrays must still be non-null.

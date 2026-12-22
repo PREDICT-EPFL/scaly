@@ -83,6 +83,23 @@ _FAST_MATH_GUARD = [
 ]
 # Defining SCALY_PRINTF before this point reroutes prints, and ``-DSCALY_PRINTF(...)=`` removes them.
 _PRINTF_DEFINES = ["#ifndef SCALY_PRINTF", "#include <stdio.h>", "#define SCALY_PRINTF printf", "#endif"]
+_BUFFER_RANGE_CHECK = [
+  "typedef struct { uintptr_t start; size_t bytes; } SCALY_BUFFER_RANGE;",
+  "static inline bool SCALY_RANGES_OVERLAP(SCALY_BUFFER_RANGE a, SCALY_BUFFER_RANGE b) {",
+  "  if (!a.bytes || !b.bytes) return false;",
+  "  return a.start <= b.start ? b.start - a.start < a.bytes : a.start - b.start < b.bytes;",
+  "}",
+  "static inline bool SCALY_BUFFERS_DISJOINT(const SCALY_BUFFER_RANGE* ranges, size_t count, size_t first_output) {",
+  "  // The workspace is first. Compare each input with it and each output with all earlier ranges.",
+  "  for (size_t i = 1; i < count; ++i) {",
+  "    size_t checks = i < first_output ? 1 : i;",
+  "    for (size_t j = 0; j < checks; ++j) {",
+  "      if (SCALY_RANGES_OVERLAP(ranges[i], ranges[j])) return false;",
+  "    }",
+  "  }",
+  "  return true;",
+  "}",
+]
 
 
 def _includes(
@@ -277,7 +294,17 @@ def _staging_allocation(size: int) -> list[str]:
 
 def entry_types(fun: ConcreteFunction, proc: ProgramNode, *, casadi: bool) -> list[str]:
   layout = proc.attrs.get("workspace_layout", ())
-  return ["#include <stdbool.h>", *ALIGNAS, *buffer_structs(fun, layout), *(_byte_accessors() if casadi else []), ""]
+  return [
+    "#include <stdbool.h>",
+    *ALIGNAS,
+    *buffer_structs(fun, layout),
+    *(_byte_accessors() if casadi else []),
+    "#ifdef SCALY_DEBUG_BUFFERS",
+    *([] if casadi else ["#include <stdlib.h>", "static inline void SCALY_ABORT_ON_ERROR(int status) { if (status) abort(); }"]),
+    *_BUFFER_RANGE_CHECK,
+    "#endif",
+    "",
+  ]
 
 
 def _native_workspace_args(proc: ProgramNode) -> list[str]:
@@ -293,11 +320,19 @@ def render_typed_entry(fun: ConcreteFunction, proc: ProgramNode, *, entry_setup:
     *(f"({expr.type.dtype.c_type}*){name}->data" for name, expr in zip(outs, fun.outputs, strict=True)),
   ]
   workspace = _native_workspace_args(proc)
+  args = ", ".join(f"{name} ? {name}->data : NULL" for name in ins) or "NULL"
+  results = ", ".join(f"{name} ? {name}->data : NULL" for name in outs) or "NULL"
   return [
     c_api_signature(fun) + " {",
+    "#ifdef SCALY_DEBUG_BUFFERS",
+    f"  const void* arg[] = {{{args}}};",
+    f"  void* res[] = {{{results}}};",
+    f"  SCALY_ABORT_ON_ERROR({symbol}_abi(arg, res, w));",
+    "#else",
     *([] if workspace else ["  (void)w;"]),
     *entry_setup,
     f"  SCALY_KERNEL_{symbol}({', '.join([*params, *workspace])});",
+    "#endif",
     "}",
   ]
 
@@ -317,6 +352,22 @@ def entry_prologue(fun: ConcreteFunction, sz_w: int, *, casadi: bool, options_co
     ]
   lines += [f"  if (!arg[{i}]) return SCALY_ERR_NULL_INPUT;" for i, expr in enumerate(fun.inputs) if expr.type.storage_size]
   lines += [f"  if (!res[{i}]) return SCALY_ERR_NULL_RESULT;" for i, expr in enumerate(fun.outputs) if expr.type.storage_size]
+  spans = [
+    f"    {{(uintptr_t){ptr}[{i}], {size}}},"
+    for ptr, leaves in (("arg", fun.inputs), ("res", fun.outputs))
+    for i, leaf in enumerate(leaves)
+    if (size := leaf.type.storage_size * leaf.type.dtype.itemsize)
+  ]
+  first_output = 1 + sum(bool(leaf.type.storage_size) for leaf in fun.inputs)
+  lines += [
+    "#ifdef SCALY_DEBUG_BUFFERS",
+    "  const SCALY_BUFFER_RANGE SCALY_RANGES[] = {",
+    f"    {{(uintptr_t)w, {sz_w}}},",
+    *spans,
+    "  };",
+    f"  if (!SCALY_BUFFERS_DISJOINT(SCALY_RANGES, {len(spans) + 1}, {first_output})) return SCALY_ERR_OVERLAP;",
+    "#endif",
+  ]
   return lines
 
 

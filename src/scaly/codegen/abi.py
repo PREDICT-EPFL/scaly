@@ -32,7 +32,8 @@ BUFFER_CONTRACT = [
   " * Each output must be disjoint from every input and every other output.",
   " * Read-only inputs may overlap.",
   " * Use the reported workspace byte count and the stored byte range of each",
-  " * input and output leaf, including leaves in pointer arrays or grouped structs. */",
+  " * input and output leaf, including leaves in pointer arrays or grouped structs.",
+  " * Compile the source with -DSCALY_DEBUG_BUFFERS to check these ranges. */",
 ]
 
 # The status codes every generated entry returns (docs/how_it_works/generated_interface.md).
@@ -43,6 +44,7 @@ ABI_STATUS = {
   "SCALY_ERR_NULL_RESULT": 3,
   "SCALY_ERR_NULL_INPUT": 4,
   "SCALY_ERR_ALLOC_WORK": 5,
+  "SCALY_ERR_OVERLAP": 6,
 }
 
 
