@@ -18,6 +18,10 @@ with one of three backends:
   `sparse_multistage`: the data are sparse as for `SPARSE`, and the KKT solver factors by stages, on
   dense blocks.
 
+`SPARSE_MULTISTAGE_SKIP_ZEROS`, also from `piqp_scaly.multistage`, is `SPARSE_MULTISTAGE` with
+stage blocks of `P`, `A` and `G` that keep their pattern, so that the products with the problem data
+skip the zeros inside the blocks. Its factorization is the same, on dense blocks.
+
 All three eliminate every constraint and factor one positive definite matrix over the variables,
 
 ```
@@ -194,6 +198,13 @@ are found when the solver is generated, in three steps that `MultistageKKT.__ini
 
 3. the storage: the factor by the kernels' ranges of stages, the other containers by segments
    within them, stages with the same blocks in every container, whose products run at once.
+
+`SPARSE_MULTISTAGE_SKIP_ZEROS` differs in the storage alone. Its KKT solver,
+`SkipZerosMultistageKKT`, stores each segment's blocks of `P`, `AT`, `GT`, `AtA` and `GtG` as a
+sparse tensor whose pattern all its stages share, and the stages of a segment also have their
+entries at the same places in these blocks. The products read the stored entries only: on the
+oscillating masses with 2 masses, a regular stage's `P` and `GT` blocks store 6 of their 36
+entries. The factor, a dense block per stage, is filled from them.
 
 The factorization, the solve and the products are each also one named Function that every call
 site calls, as PIQP calls its KKT solver. A kernel with several ranges of stages is one C procedure

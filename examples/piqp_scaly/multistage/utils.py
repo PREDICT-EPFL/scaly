@@ -1,7 +1,13 @@
-"""Helpers of the multistage backend: the stacked blocks of a segment of stages, where an entry lands, and the block products, where None is a block that does not exist."""
+"""Helpers of the multistage backend: the stacked blocks of a segment of stages, where an entry lands, and the block products, where None is a block that does not exist.
+
+A block that keeps its pattern is a sparse tensor whose pattern every stage of the segment shares,
+``(len(stages), rows, cols)`` with one ``rows x cols`` pattern. The helpers keep that pattern where
+Scaly's own operation would store more entries: the triangles, padding and the shift by one stage.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, overload
 
 import numpy as np
@@ -9,9 +15,12 @@ import numpy as np
 import scaly as sc
 
 from ..sparse.utils import pattern_of
+from ..utils import index
 from .periodic import EntryLoop, Read
 
 if TYPE_CHECKING:
+  from scaly.ir.types import CanonicalPattern
+
   from .block_structure import Placement
 
 
@@ -56,15 +65,86 @@ def scatter_blocks(values: sc.Expr, placements: tuple[Placement, ...], kind: str
   return flat.reshape((len(stages), rows, cols))
 
 
+def packed_blocks(values: sc.Expr, placements: tuple[Placement, ...], kind: str, stages: range, shape: tuple[int, int]) -> sc.Expr | None:
+  """As `scatter_blocks`, but the blocks keep the pattern of their entries: ``values[k]`` stored at ``placements[k]``, the other entries not stored.
+
+  The layout cuts the segments where the entries of a block change, so every stage of ``stages``
+  has its entries at the same places, and they share one pattern. Blocks with every entry stored
+  are `scatter_blocks`' dense ones, whose products need no index tables.
+  """
+  # per stage of the segment, the entries of its block in row-major order: (row, column, position in values)
+  blocks = [sorted((p.row, p.col, k) for k, p in enumerate(placements) if p.kind == kind and p.block == stage) for stage in stages]
+  if not any(blocks):
+    return None
+  places = [(row, col) for row, col, _ in blocks[0]]
+  if any([(row, col) for row, col, _ in entries] != places for entries in blocks):
+    raise ValueError(f"the layout's segment {stages} holds {kind} blocks with different patterns")
+  if len(places) == shape[0] * shape[1]:
+    return scatter_blocks(values, placements, kind, stages, shape)
+  pattern = canonical(shape, [row for row, _ in places], [col for _, col in places])
+  ks = np.array([k for entries in blocks for _, _, k in entries], dtype=np.int64)
+  # the entries repeat stage after stage, so the gather runs by stages with `EntryLoop`
+  stored = EntryLoop([Read(values, ks)], len(ks)).map(lambda v: v)
+  return sc.pack(stored.reshape((len(stages), len(places))), pattern)
+
+
+def canonical(shape: tuple[int, int], rows: Sequence[int], cols: Sequence[int]) -> CanonicalPattern:
+  """The pattern of the entries at ``rows`` and ``cols`` of a ``shape`` block, its values in row-major order."""
+  pattern, _ = sc.SparsityPattern(shape, rows=tuple(int(i) for i in rows), cols=tuple(int(j) for j in cols)).canonicalize()
+  return pattern
+
+
+def dense(X: sc.Expr | None) -> sc.Expr | None:
+  """``X`` with zeros stored where its pattern has no entry; a dense ``X`` unchanged."""
+  return X if X is None or X.type.pattern is None else sc.to_dense(X)
+
+
+def _kept(X: sc.Expr, keep: Callable[[np.ndarray, np.ndarray], np.ndarray]) -> sc.Expr:
+  """The entries of the blocks of the sparse ``X`` whose row and column ``keep`` accepts, in a pattern of these alone."""
+  pattern = X.type.pattern
+  assert pattern is not None
+  rows, cols = np.asarray(pattern.rows, dtype=np.int64), np.asarray(pattern.cols, dtype=np.int64)
+  kept = keep(rows, cols)
+  if kept.all():
+    return X
+  return sc.pack(sc.take(sc.values(X), index(np.flatnonzero(kept)), axis=-1), canonical(pattern.shape, rows[kept], cols[kept]))
+
+
+def padded(X: sc.Expr, rows: int, cols: int) -> sc.Expr:
+  """Each block of the sparse ``X`` padded with entries it does not store to ``rows x cols``, as ``sc.pad`` at the end of its last two axes."""
+  pattern = X.type.pattern
+  assert pattern is not None
+  return sc.pack(sc.values(X), canonical((rows, cols), pattern.rows, pattern.cols))
+
+
+def _stored_zeros(X: sc.Expr, count: int) -> sc.Expr:
+  """``count`` blocks with the pattern of the sparse ``X``, every stored value zero."""
+  pattern = X.type.pattern
+  assert pattern is not None
+  return sc.pack(sc.const(np.zeros((count, pattern.nnz))), pattern)
+
+
 def product(X: sc.Expr | None, Y: sc.Expr | None) -> sc.Expr | None:
   """``X_i * Y_i^T`` for every stage of a segment, PIQP's ``dgemm_nt`` and ``dsyrk_ln``; None when a block does not exist."""
   return None if X is None or Y is None else X @ sc.swapaxes(Y, -1, -2)
 
 
 def add_blocks(*blocks: sc.Expr | None) -> sc.Expr | None:
-  """The sum of the blocks that exist, None when none does."""
+  """The sum of the blocks that exist, None when none does; dense if one of them is."""
   present = [X for X in blocks if X is not None]
+  if any(X.type.pattern is None for X in present) and any(X.type.pattern is not None for X in present):
+    present = [sc.to_dense(X) for X in present]
   return None if not present else sum(present[1:], present[0])
+
+
+def transposed_times(X: sc.Expr, v: sc.Expr) -> sc.Expr:
+  """``X_i^T v_i`` for every stage of a segment of sparse blocks ``X``, as ``(len(stages), cols)``; ``v`` is ``(len(stages), rows)``, or ``(rows,)`` for every stage.
+
+  It is computed as ``v_i^T X_i``, which reads ``X`` as it is stored: ``sc.swapaxes`` of a sparse
+  tensor stores its entries again in the transposed order.
+  """
+  row = v.reshape((v.shape[0], 1, v.shape[1])) if len(v.shape) == 2 else v.reshape((1, 1, v.shape[0]))
+  return sc.to_dense(row @ X).reshape((X.shape[0], X.shape[2]))
 
 
 @overload
@@ -75,6 +155,8 @@ def lower(X: sc.Expr | None) -> sc.Expr | None:
   """The lower triangle of each block of ``X``, the part PIQP's ``dsyrk_ln`` writes."""
   if X is None:
     return None
+  if X.type.pattern is not None:
+    return _kept(X, lambda i, j: i >= j)
   rows, cols = X.shape[-2:]
   return sc.where(sc.const(np.tri(rows, cols, dtype=bool)), X, 0.0)
 
@@ -87,6 +169,8 @@ def strictly_lower(X: sc.Expr | None) -> sc.Expr | None:
   """The strictly lower triangle of each block of ``X``: what ``blasfeo_dsymv_l`` reads of a symmetric block besides its diagonal."""
   if X is None:
     return None
+  if X.type.pattern is not None:
+    return _kept(X, lambda i, j: i > j)
   rows, cols = X.shape[-2:]
   return sc.where(sc.const(np.tri(rows, cols, k=-1, dtype=bool)), X, 0.0)
 
@@ -101,6 +185,8 @@ def from_previous_stage(to_next: list[sc.Expr | None], r: int, stages: range, sh
   rows, cols = shape
   received = None
   previous = to_next[r - 1] if r > 0 else None
+  if any(X is not None and X.type.pattern is not None for X in (previous, to_next[r])):
+    return _from_previous_stage_sparse(previous, to_next[r], stages, shape)
   if previous is not None:
     last = previous[previous.shape[0] - 1]
     first = sc.pad(last, ((0, rows - last.shape[0]), (0, cols - last.shape[1]))).reshape((1, rows, cols))
@@ -109,6 +195,19 @@ def from_previous_stage(to_next: list[sc.Expr | None], r: int, stages: range, sh
   if own is not None and len(stages) > 1:
     sent = own[: len(stages) - 1]
     received = add_blocks(received, sc.pad(sent, ((1, 0), (0, rows - sent.shape[1]), (0, cols - sent.shape[2]))))
+  return received
+
+
+def _from_previous_stage_sparse(previous: sc.Expr | None, own: sc.Expr | None, stages: range, shape: tuple[int, int]) -> sc.Expr | None:
+  """`from_previous_stage` for blocks that keep their pattern: the stages that receive nothing store zeros at the pattern's entries."""
+  rows, cols = shape
+  received = None
+  if previous is not None:
+    first = padded(previous[previous.shape[0] - 1 :], rows, cols)
+    received = first if len(stages) == 1 else sc.concat([first, _stored_zeros(first, len(stages) - 1)], axis=0)
+  if own is not None and len(stages) > 1:
+    sent = padded(own[: len(stages) - 1], rows, cols)
+    received = add_blocks(received, sc.concat([_stored_zeros(sent, 1), sent], axis=0))
   return received
 
 
