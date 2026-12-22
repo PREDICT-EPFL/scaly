@@ -52,7 +52,7 @@ def leaf(typ):
   return dict(c_type=typ.dtype.c_type, elements=typ.storage_size, bytes=typ.storage_size * typ.dtype.itemsize)
 
 
-def generate(name: str, selectors: list[str], dialect, width, frame_budget: int, reciprocal: bool) -> None:
+def generate(name: str, selectors: list[str], dialect, width, frame_budget: int, reciprocal: bool, *, source_only: bool = False) -> None:
   from benchmarks import registry
   from benchmarks.harness.cell import codegen_deadline, write_inputs
   from scaly.codegen.abi import c_ident
@@ -102,7 +102,7 @@ def generate(name: str, selectors: list[str], dialect, width, frame_budget: int,
         built = time.perf_counter()
         module = render(fun)
         rendered = time.perf_counter()
-        repeat = render(as_concrete(case.build(size)))
+        repeat = module if source_only else render(as_concrete(case.build(size)))
       source, header = module.source.encode(), module.header.encode()
       if (source, header) != (repeat.source.encode(), repeat.header.encode()):
         raise RuntimeError(f"{selector}: repeated generation changed the source or header")
@@ -111,8 +111,11 @@ def generate(name: str, selectors: list[str], dialect, width, frame_budget: int,
       (path / module.source_name).write_bytes(source)
       (path / module.header_name).write_bytes(header)
       inputs, outputs = benchmark_signature(fun)
-      sample = case.sample(size, fun)
-      paths, hashes = write_inputs(path, inputs, sample.inputs)
+      paths, hashes, state_bytes = (), (), None
+      if not source_only:
+        sample = case.sample(size, fun)
+        paths, hashes = write_inputs(path, inputs, sample.inputs)
+        state_bytes = sample.state_bytes
       write_json(
         path / "meta.json",
         dict(
@@ -126,7 +129,7 @@ def generate(name: str, selectors: list[str], dialect, width, frame_budget: int,
           inputs=[dict(name=label, **leaf(typ)) for label, typ, _ in inputs],
           outputs=[leaf(typ) for typ, _ in outputs],
           samples=[dict(files=[p.name for p in files], sha256=digest) for files, digest in zip(paths, hashes, strict=True)],
-          state_bytes=sample.state_bytes,
+          state_bytes=state_bytes,
           workspace_bytes=module.workspace_size,
           frame_bytes=module.frame_bytes,
           source_bytes=len(source),
@@ -139,7 +142,7 @@ def generate(name: str, selectors: list[str], dialect, width, frame_budget: int,
           codegen_settings=settings,
           target_command=CROSS,
           recipe_resolution=resolution,
-          deterministic=True,
+          deterministic=None if source_only else True,
         ),
       )
       print(f"{selector} -> {path}", flush=True)
@@ -212,6 +215,8 @@ def build(name: str, source: Path, native: bool, padding: int, extra: list[str])
   destination.mkdir(parents=True)
   for cell in cells:
     meta = read_json(cell)
+    if not meta["samples"]:
+      raise ValueError(f"{cell}: no frozen samples to build")
     path = destination / meta["case"] / str(meta["size"])
     path.mkdir(parents=True)
     inputs = [file for sample in meta["samples"] for file in sample["files"]]

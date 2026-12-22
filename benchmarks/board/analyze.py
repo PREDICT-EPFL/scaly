@@ -34,8 +34,8 @@ def reference(meta):
     ("", "", ""),
   )
   sample = case.sample(meta["size"], fun)
-  if len(sample.inputs) != len(meta["samples"]):
-    raise ValueError(f"{meta['selector']}: current reference and frozen sample count differ")
+  if len(sample.inputs) < len(meta["samples"]):
+    raise ValueError(f"{meta['selector']}: current reference is missing frozen samples")
   return sample, rendered
 
 
@@ -117,7 +117,7 @@ def checked(name: str, local: bool):
     sample, rendered = refs[cell]
     try:
       record = read_json(folder / "result.json")
-      if record["sample"] != index or record["rc"] != 0 or len(record["ns"]) != manifest["calls"] or min(record["ns"]) <= 0:
+      if record["sample"] != index or record["rc"] != 0 or len(record["ns"]) != manifest["calls"] or any(t <= 0 for t in record["ns"]):
         raise ValueError("invalid result record")
       output = folder / "output.bin"
       sample.check(index, read_outputs(output, rendered))
@@ -126,7 +126,11 @@ def checked(name: str, local: bool):
         raise ValueError("output bytes do not match the recorded hash")
       if hashes.setdefault((cell, index, variant), digest) != digest:
         raise ValueError("output hash changed across blocks for the same variant and sample")
-      rows.append(timing_row(folder, block | dict(selector=meta["selector"], variant=variant), record, not local))
+      row = block | dict(selector=meta["selector"], variant=variant)
+      if manifest["calls"]:
+        rows.append(timing_row(folder, row, record, not local))
+      else:
+        rows.append(row | {key: record[key] for key in ("hash", "input_restores", "stack_bytes")})
     except Exception as error:
       raise RuntimeError(f"block {identifier}, {meta['selector']} sample {index}, {variant}: {error}") from error
   print(f"Sample.check and hashes passed for {len(rows)} blocks across {len(hashes)} variant/sample combinations")
@@ -145,6 +149,8 @@ def interval(logs: list[float], rng: random.Random) -> str:
 
 def summarize(name: str, local: bool) -> None:
   manifest, rows = checked(name, local)
+  if not manifest["calls"]:
+    raise ValueError("validation-only batches have no timings to summarize")
   batch = directory(name)
   with (batch / "blocks.csv").open("w", newline="") as stream:
     writer = csv.DictWriter(stream, fieldnames=list(rows[0]))

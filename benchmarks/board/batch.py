@@ -49,6 +49,8 @@ def plan(name: str, baseline: str, candidate: str, pairs: int, seed: int, warmup
   paths = [{p.relative_to(builds / arm): p for p in (builds / arm).rglob("build.json")} for arm in (baseline, candidate)]
   if not paths[0] or paths[0].keys() != paths[1].keys():
     raise ValueError("the two builds must cover the same cells")
+  if calls == 0 and (warmup or any(read_json(path)["target"] != "native" for arm in paths for path in arm.values())):
+    raise ValueError("validation-only batches require native builds and --warmup-ms=0")
   payload = directory(name) / "payload"
   payload.mkdir(parents=True)
   runner = payload / "run.sh"

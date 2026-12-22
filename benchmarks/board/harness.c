@@ -218,10 +218,10 @@ int main(int argc, char **argv) {
     fail("usage: run sample warmup_ms calls [output_path]");
   size_t sample = number(argv[1]), calls = number(argv[3]);
   uint64_t warmup_ns = number(argv[2]) * UINT64_C(1000000);
-  if (sample >= sizeof(sample_paths) / sizeof(*sample_paths) || !calls || calls > SIZE_MAX / sizeof(uint64_t))
+  if (sample >= sizeof(sample_paths) / sizeof(*sample_paths) || (!calls && warmup_ns) || calls > SIZE_MAX / sizeof(uint64_t))
     fail("sample or call count out of range");
 
-  uint64_t *times = malloc(calls * sizeof(*times));
+  uint64_t *times = malloc((calls ? calls : 1) * sizeof(*times));
   if (!times)
     fail("could not allocate timings");
   for (size_t i = 0; i < calls; ++i)
@@ -232,6 +232,16 @@ int main(int argc, char **argv) {
   for (size_t i = 0; i < N_OUTPUTS; ++i)
     memcpy(outputs[i].snapshot, outputs[i].buffer, outputs[i].bytes);
   size_t stack_bytes = probe_stack();
+  if (!calls) {
+    prepare();
+    check_outputs(solve());
+    prepare();
+    uint64_t hash = output_hash(argc == 5 ? argv[4] : NULL);
+    printf("{\"sample\":%zu,\"rc\":0,\"hash\":\"%016" PRIx64 "\",\"input_restores\":%zu,\"stack_bytes\":%zu,\"ns\":[]}\n",
+           sample, hash, input_restores, stack_bytes);
+    free(times);
+    return ferror(stdout) ? 2 : 0;
+  }
   uint64_t overhead = empty_bracket();
 
   uint64_t warmup_start = now();

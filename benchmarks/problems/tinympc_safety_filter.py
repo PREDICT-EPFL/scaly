@@ -14,7 +14,7 @@ import numpy as np
 
 from benchmarks.harness.case import Case, Sample
 
-SIZES = (20,)
+SIZES = (10, 20, 30)
 STEPS = (0, 5, 52)
 
 
@@ -42,13 +42,22 @@ def sample(n: int, function) -> Sample:
     calls.append(((state, solver.values(x0=x0, xref=xref, uref=uref)), result))
     return result
 
-  safety_filter.episode(s, solver, reference, steps=STEPS[-1] + 1)
-  samples = [calls[k] for k in STEPS]
-  off, on = (dict(zip(STATE_FIELDS, result[1], strict=True)) for _, result in samples[1:])
-  assert np.abs(off["vnew"]).max() < safety_filter.X_BOUND and np.abs(off["znew"]).max() < safety_filter.U_BOUND, (
-    f"step {STEPS[1]} lies on the box at N = {n}"
-  )
-  assert np.abs(on["vnew"]).max() == safety_filter.X_BOUND, f"step {STEPS[2]} is off the state bound at N = {n}"
+  if n == 20:
+    safety_filter.episode(s, solver, reference, steps=STEPS[-1] + 1)
+    samples = [calls[k] for k in STEPS]
+    off, on = (dict(zip(STATE_FIELDS, result[1], strict=True)) for _, result in samples[1:])
+    assert np.abs(off["vnew"]).max() < safety_filter.X_BOUND and np.abs(off["znew"]).max() < safety_filter.U_BOUND
+    assert np.abs(on["vnew"]).max() == safety_filter.X_BOUND
+  else:
+    immediate = reference(solver.zero_state(), np.zeros_like(s.x_init), np.zeros((n - 1, s.B.shape[1])))
+    quick = calls.pop()
+    episode = safety_filter.episode(s, solver, reference, steps=120)
+    converged = np.flatnonzero(episode.status == 0)
+    late = int(converged[np.argmax(episode.iterations[converged])])
+    near = next(k for k in converged if k != late and (episode.input_active[k] or episode.state_active[k]))
+    samples = [quick, calls[late], calls[near]]
+    assert immediate[-1] == 1 and samples[1][1][-1] > immediate[-1]
+  assert all(status == 0 and iters < safety_filter.SETTINGS.max_iter for _, (status, _, _, iters) in samples)
   inputs = tuple(function.input_spec.flatten_numerical(args, function.name) for args, _ in samples)
 
   def check(index: int, outputs: tuple[np.ndarray, ...]) -> None:

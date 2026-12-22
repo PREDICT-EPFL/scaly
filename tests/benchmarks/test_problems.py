@@ -167,8 +167,9 @@ def test_piqp_times_solve_with_state_from_setup(tmp_path: Path, monkeypatch: pyt
 
   case = registry.CASES["oscillating_masses/solve/scaly_sparse"]
   cell = tmp_path / "cell"
-  (record,) = _run(case, 3, cell)
-  assert record["runtime_status"] == "ok", record["note"]
+  records = _run(case, 3, cell)
+  assert [record["runtime_status"] for record in records] == ["ok"] * 4, [record["note"] for record in records]
+  record = records[0]
   assert record["state_bytes"] == record["input_bytes"]
   assert isinstance(record["state_bytes"], int) and record["state_bytes"] > 0
   assert list((cell / "scaly-cache").iterdir())

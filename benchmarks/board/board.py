@@ -45,6 +45,7 @@ def main() -> None:
   gen.add_argument("--width", type=int, choices=(1, 2, 4, 8))
   gen.add_argument("--frame-budget", type=nonnegative, default=65536)
   gen.add_argument("--reciprocal", action="store_true")
+  gen.add_argument("--source-only", action="store_true", help="generate once without freezing samples")
 
   compile_cmd = commands.add_parser("compile", help="build a static AArch64 or native executable from frozen files")
   compile_cmd.add_argument("name", type=label)
@@ -59,7 +60,7 @@ def main() -> None:
   schedule.add_argument("--pairs", type=positive, default=40)
   schedule.add_argument("--seed", type=int, default=0)
   schedule.add_argument("--warmup-ms", type=nonnegative, default=1000)
-  schedule.add_argument("--calls", type=positive, default=16)
+  schedule.add_argument("--calls", type=nonnegative, default=16, help="timed calls per block (0 for native validation only)")
   schedule.add_argument("--timeout", type=positive, default=30, help="seconds allowed per block")
 
   for command in ("push", "start", "status", "pull", "run-local", "check", "analyze"):
@@ -70,7 +71,7 @@ def main() -> None:
 
   args = parser.parse_args()
   if args.command == "generate":
-    generate(args.name, args.selectors, args.dialect, args.width, args.frame_budget, args.reciprocal)
+    generate(args.name, args.selectors, args.dialect, args.width, args.frame_budget, args.reciprocal, source_only=args.source_only)
   elif args.command == "compile":
     source = Path(args.source)
     if not source.is_dir():
