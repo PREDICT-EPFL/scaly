@@ -1,0 +1,6 @@
+base r1: gen 15.7 s (build 0.8, setup 2.1, solve 12.8); solve.c 470.1 kB / 8070 lines; workspace 32448 B; check None
+onepass r1: gen 16.0 s (build 0.6, setup 1.7, solve 13.6); solve.c 554.7 kB / 9512 lines; workspace 35072 B; check None
+base r2: gen 14.9 s (build 0.6, setup 1.8, solve 12.5); solve.c 470.1 kB / 8070 lines; workspace 32448 B; check None
+onepass r2: gen 15.8 s (build 0.6, setup 1.7, solve 13.6); solve.c 554.7 kB / 9512 lines; workspace 35072 B; check None
+base r3: gen 15.2 s (build 0.6, setup 1.7, solve 12.8); solve.c 470.1 kB / 8070 lines; workspace 32448 B; check None
+onepass r3: gen 17.0 s (build 0.6, setup 1.7, solve 14.7); solve.c 554.7 kB / 9512 lines; workspace 35072 B; check None

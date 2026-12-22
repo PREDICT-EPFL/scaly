@@ -1,0 +1,106 @@
+{
+ "gen_s": 25.036448448001465,
+ "gen_solve_s": 22.4252378079982,
+ "compile_s": {
+  "setup": 1.2529198609991,
+  "solve": 6.9574899159997585
+ },
+ "solve_c_bytes": 537949,
+ "solve_c_lines": 9699,
+ "setup_c_bytes": 76970,
+ "workspace_bytes": 536128,
+ "frame_bytes": 64020,
+ "sections": {
+  "setup": {
+   "text": 13616,
+   "rodata": 804,
+   "data": 0,
+   "bss": 0
+  },
+  "solve": {
+   "text": 96544,
+   "rodata": 636,
+   "data": 0,
+   "bss": 0
+  }
+ },
+ "iters": 7.0,
+ "solve_us": 14424.688,
+ "solve_us_min": 14353.802,
+ "solve_us_instrumented": 14426.875,
+ "phases": {
+  "solve_check_finite_4_raw": {
+   "self_us": 287.552,
+   "incl_us": 287.552,
+   "calls": 15.0
+  },
+  "eval_G_xn_and_GT_xt_43_raw": {
+   "self_us": 473.047,
+   "incl_us": 473.047,
+   "calls": 16.0
+  },
+  "eval_A_xn_and_AT_xt_42_raw": {
+   "self_us": 510.312,
+   "incl_us": 510.312,
+   "calls": 16.0
+  },
+  "eval_P_x_41_raw": {
+   "self_us": 617.318,
+   "incl_us": 617.318,
+   "calls": 16.0
+  },
+  "kkt_solve_40_raw": {
+   "self_us": 3625.99,
+   "incl_us": 3625.99,
+   "calls": 15.0
+  },
+  "solve_refine_4_raw": {
+   "self_us": 0.0,
+   "incl_us": 0.0,
+   "calls": 0.0
+  },
+  "first_factorization_no_39_2_raw": {
+   "self_us": 242.76,
+   "incl_us": 620.234,
+   "calls": 1.0
+  },
+  "first_factorization_yes_44_2_raw": {
+   "self_us": 0.0,
+   "incl_us": 0.0,
+   "calls": 0.0
+  },
+  "numerics_no_46_2_raw": {
+   "self_us": 3601.354,
+   "incl_us": 7972.214,
+   "calls": 7.0
+  },
+  "numerics_yes_47_2_raw": {
+   "self_us": 0.052,
+   "incl_us": 0.052,
+   "calls": 1.0
+  },
+  "factor_kkt_38_raw": {
+   "self_us": 2461.276,
+   "incl_us": 2461.276,
+   "calls": 8.0
+  },
+  "returned_no_45_2_raw": {
+   "self_us": 1045.599,
+   "incl_us": 11177.526,
+   "calls": 7.0
+  },
+  "SCALY_KERNEL_osc_mass_sparse_multistage_T76_solve": {
+   "self_us": 1505.911,
+   "incl_us": 14422.943,
+   "calls": 1.0
+  }
+ },
+ "hot_us": {
+  "kkt_solve_40_raw": 221.615,
+  "factor_kkt_38_raw": 274.427
+ },
+ "dx_vs_first": 0.0,
+ "board": [
+  "freq=1000000 temp=39.7'C throttled=0x0"
+ ]
+}

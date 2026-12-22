@@ -1,0 +1,121 @@
+{
+ "gen_s": 22.2776915880022,
+ "gen_solve_s": 19.024921587995777,
+ "compile_s": {
+  "setup": 4.087737530004233,
+  "solve": 7.28785916200286
+ },
+ "solve_c_bytes": 547574,
+ "solve_c_lines": 8872,
+ "setup_c_bytes": 129122,
+ "workspace_bytes": 150528,
+ "frame_bytes": 65212,
+ "sections": {
+  "setup": {
+   "text": 32376,
+   "rodata": 1464,
+   "data": 0,
+   "bss": 0
+  },
+  "solve": {
+   "text": 94176,
+   "rodata": 1764,
+   "data": 0,
+   "bss": 0
+  }
+ },
+ "iters": 7.0,
+ "solve_us": 6209.349,
+ "solve_us_min": 6197.344,
+ "solve_us_instrumented": 6208.516,
+ "phases": {
+  "solve_check_finite_4_raw": {
+   "self_us": 59.792,
+   "incl_us": 59.792,
+   "calls": 15.0
+  },
+  "eval_G_xn_and_GT_xt_49_raw": {
+   "self_us": 254.505,
+   "incl_us": 254.505,
+   "calls": 16.0
+  },
+  "eval_A_xn_and_AT_xt_48_raw": {
+   "self_us": 248.542,
+   "incl_us": 248.542,
+   "calls": 16.0
+  },
+  "eval_P_x_47_raw": {
+   "self_us": 374.87,
+   "incl_us": 374.87,
+   "calls": 16.0
+  },
+  "kkt_solve_46_raw": {
+   "self_us": 1002.318,
+   "incl_us": 1002.318,
+   "calls": 15.0
+  },
+  "solve_refine_4_raw": {
+   "self_us": 0.0,
+   "incl_us": 0.0,
+   "calls": 0.0
+  },
+  "first_factorization_no_45_2_raw": {
+   "self_us": 74.635,
+   "incl_us": 202.161,
+   "calls": 1.0
+  },
+  "first_factorization_yes_50_2_raw": {
+   "self_us": 0.0,
+   "incl_us": 0.0,
+   "calls": 0.0
+  },
+  "numerics_no_52_2_raw": {
+   "self_us": 1050.651,
+   "incl_us": 2432.422,
+   "calls": 7.0
+  },
+  "numerics_yes_53_2_raw": {
+   "self_us": 0.052,
+   "incl_us": 0.052,
+   "calls": 1.0
+  },
+  "cholesky_20x20_t772c30_raw": {
+   "self_us": 185.469,
+   "incl_us": 185.469,
+   "calls": 8.0
+  },
+  "solve_triangular_lnn_12x12_12x8_t9e26d8_raw": {
+   "self_us": 185.833,
+   "incl_us": 185.833,
+   "calls": 72.0
+  },
+  "cholesky_12x12_t772c30_raw": {
+   "self_us": 444.635,
+   "incl_us": 444.635,
+   "calls": 72.0
+  },
+  "factor_kkt_44_raw": {
+   "self_us": 1303.073,
+   "incl_us": 2138.542,
+   "calls": 8.0
+  },
+  "returned_no_51_2_raw": {
+   "self_us": 402.031,
+   "incl_us": 4719.375,
+   "calls": 7.0
+  },
+  "SCALY_KERNEL_osc_mass_sparse_multistage_T10_solve": {
+   "self_us": 563.099,
+   "incl_us": 6206.25,
+   "calls": 1.0
+  }
+ },
+ "hot_us": {
+  "kkt_solve_46_raw": 63.385,
+  "factor_kkt_44_raw": 260.26
+ },
+ "dx_vs_first": 0.0,
+ "board": [
+  "freq=1000000 temp=39.7'C throttled=0x0"
+ ]
+}

@@ -1,0 +1,44 @@
+solver,N,instance,status,iters,obj,t_min_us,t_med_us,t_max_us,us_per_iter,cycles,instructions,l1i_refill,l1d_access,l1d_refill,l2d_access,l2d_refill
+qocogen,10,0,1,5,488.780649559,4659.844,4719.271,4986.250,931.9688,4495431,1978773,65975,1096539,30203,200701,13568
+solver,N,instance,status,iters,obj,t_min_us,t_med_us,t_max_us,us_per_iter,cycles,instructions,l1i_refill,l1d_access,l1d_refill,l2d_access,l2d_refill
+qoco,10,0,1,5,488.780649559,6718.490,6740.365,6852.604,1343.6980,6638518,4442823,1035,2056782,30654,167933,78
+    27.39%  [.] ldl                           -      -            
+    23.11%  [.] tri_solve                     -      -            
+     9.84%  [.] KKT_perm_product              -      -            
+     8.93%  [.] check_stopping                -      -            
+     5.70%  [.] kkt_solve                     -      -            
+     2.79%  [.] compute_kkt_residual          -      -            
+     2.11%  [.] nt_multiply                   -      -            
+     2.05%  [.] compute_nt_scaling            -      -            
+     2.02%  [.] Atx                           -      -            
+     2.02%  [.] qoco_custom_Ax                -      -            
+     2.00%  [.] predictor_corrector           -      -            
+     1.67%  [.] qoco_custom_copy_arrayf       -      -            
+     1.63%  [.] qoco_custom_axpy              -      -            
+     1.52%  [.] cone_division                 -      -            
+     1.26%  [.] compute_centering             -      -            
+     1.09%  [.] linesearch                    -      -            
+     0.94%  [.] copy_and_negate_arrayf        -      -            
+     0.70%  [.] long long _Imaginary          -      -            
+     0.59%  [.] qoco_custom_dot               -      -            
+     0.57%  [.] construct_kkt_comb_rhs        -      -            
+     0.36%  [.] cone_product                  -      -            
+     0.35%  [.] compute_WtW                   -      -            
+     0.27%  [.] qoco_custom_Px                -      -            
+     0.23%  [.] Gtx                           -      -            
+     0.22%  [.] bring2cone                    -      -            
+     0.22%  [.] unscale_solution              -      -            
+     0.10%  [.] initialize_ipm                -      -            
+     0.09%  [.] __memcpy_generic              -      -            
+     0.07%  [.] copy_solution                 -      -            
+     0.04%  [.] __memset_zva64                -      -            
+     0.03%  [.] qoco_custom_solve             -      -            
+     0.02%  [.] compute_mu                    -      -            
+     0.02%  [.] __memmove_generic             -      -            
+     0.01%  [.] 0x00000000000002a0            -      -            
+     0.01%  [.] 0x00000000000002a8            -      -            
+     0.01%  [.] compute_lambda                -      -            
+     0.01%  [.] main                          -      -            
+     0.01%  [.] .plt                          -      -            
+     0.01%  [.] __clock_gettime               -      -            
+     0.00%  [.] read_encoded_value_with_base  -      -            

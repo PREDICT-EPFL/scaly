@@ -1,0 +1,110 @@
+tol=e7
+status=1 iters=5 reps=50 bad=0
+solve_ns_median=54172604 solve_ns_min=54028125
+perf_e7     29.25%  [.] ldl
+perf_e7     28.88%  [.] tri_solve
+perf_e7     15.32%  [.] KKT_perm_product
+perf_e7      4.13%  [.] check_stopping
+perf_e7      3.80%  [.] kkt_solve
+perf_e7      2.49%  [.] nt_multiply
+perf_e7      1.85%  [.] Atx
+perf_e7      1.73%  [.] qoco_custom_Ax
+perf_e7      1.56%  [.] compute_nt_scaling
+perf_e7      1.39%  [.] compute_kkt_residual
+perf_e7      1.27%  [.] cone_division
+perf_e7      1.08%  [.] predictor_corrector
+perf_e7      0.97%  [.] qoco_custom_axpy
+perf_e7      0.84%  [.] qoco_custom_copy_arrayf
+perf_e7      0.67%  [.] compute_centering
+perf_e7      0.62%  [.] linesearch
+perf_e7      0.54%  [.] qoco_custom_dot
+perf_e7      0.52%  [.] long long _Imaginary
+perf_e7      0.50%  [.] Gtx
+perf_e7      0.45%  [.] copy_and_negate_arrayf
+perf_e7      0.42%  [.] construct_kkt_comb_rhs
+perf_e7      0.37%  [.] compute_WtW
+perf_e7      0.27%  [.] load_data
+perf_e7      0.25%  [.] qoco_custom_Px
+perf_e7      0.21%  [.] cone_product
+perf_e7      0.14%  [.] __memset_zva64
+perf_e7      0.12%  [.] bring2cone
+perf_e7      0.11%  [.] unscale_solution
+perf_e7      0.10%  [.] __memcpy_generic
+perf_e7      0.05%  [.] initialize_ipm
+perf_e7      0.04%  [.] copy_solution
+perf_e7      0.01%  [.] classify_object_over_fdes
+perf_e7      0.01%  [.] qoco_custom_solve
+perf_e7      0.00%  [.] compute_mu
+perf_e7      0.00%  [.] main
+perf_e7      0.00%  [k] 0xffffa310578b4fe4
+perf_e7      0.00%  [.] 0x00000000000002a0
+perf_e7      0.00%  [.] .plt
+perf_e7      0.00%  [k] 0xffffa31057821420
+perf_e7      0.00%  [.] 0x00000000000002a8
+perf_e7      0.00%  [.] _IO_new_file_setbuf
+perf_e7      0.00%  [.] __libc_calloc
+perf_e7      0.00%  [.] __libc_setup_tls
+perf_e7      0.00%  [.] __memmove_generic
+perf_e7      0.00%  [.] __printf_buffer
+perf_e7      0.00%  [.] __printf_fp_buffer_1.isra.0
+perf_e7      0.00%  [.] _dlfo_process_initial
+perf_e7      0.00%  [.] msort_with_tmp.part.0
+perf_e7      0.00%  [.] solver_solved
+perf_e7 
+perf_e7 
+tol=e6
+status=1 iters=5 reps=50 bad=0
+solve_ns_median=54154844 solve_ns_min=54028021
+perf_e6     29.25%  [.] ldl
+perf_e6     29.05%  [.] tri_solve
+perf_e6     15.31%  [.] KKT_perm_product
+perf_e6      4.09%  [.] check_stopping
+perf_e6      3.86%  [.] kkt_solve
+perf_e6      2.63%  [.] nt_multiply
+perf_e6      1.80%  [.] Atx
+perf_e6      1.72%  [.] qoco_custom_Ax
+perf_e6      1.49%  [.] compute_nt_scaling
+perf_e6      1.35%  [.] compute_kkt_residual
+perf_e6      1.30%  [.] cone_division
+perf_e6      1.01%  [.] predictor_corrector
+perf_e6      1.00%  [.] qoco_custom_axpy
+perf_e6      0.79%  [.] qoco_custom_copy_arrayf
+perf_e6      0.67%  [.] compute_centering
+perf_e6      0.64%  [.] linesearch
+perf_e6      0.52%  [.] qoco_custom_dot
+perf_e6      0.49%  [.] long long _Imaginary
+perf_e6      0.47%  [.] Gtx
+perf_e6      0.42%  [.] copy_and_negate_arrayf
+perf_e6      0.40%  [.] construct_kkt_comb_rhs
+perf_e6      0.39%  [.] compute_WtW
+perf_e6      0.27%  [.] load_data
+perf_e6      0.26%  [.] qoco_custom_Px
+perf_e6      0.23%  [.] cone_product
+perf_e6      0.13%  [.] __memcpy_generic
+perf_e6      0.12%  [.] bring2cone
+perf_e6      0.10%  [.] __memset_zva64
+perf_e6      0.10%  [.] unscale_solution
+perf_e6      0.05%  [.] initialize_ipm
+perf_e6      0.04%  [.] copy_solution
+perf_e6      0.02%  [.] qoco_custom_solve
+perf_e6      0.01%  [.] .plt
+perf_e6      0.00%  [.] 0x00000000000002a0
+perf_e6      0.00%  [.] __memmove_generic
+perf_e6      0.00%  [.] compute_mu
+perf_e6      0.00%  [.] read_encoded_value_with_base
+perf_e6      0.00%  [.] classify_object_over_fdes
+perf_e6      0.00%  [.] main
+perf_e6      0.00%  [.] __libc_calloc
+perf_e6      0.00%  [.] __mpn_divrem
+perf_e6      0.00%  [.] __printf_buffer
+perf_e6      0.00%  [.] _dl_tls_static_surplus_init
+perf_e6      0.00%  [.] _dlfo_process_initial
+perf_e6      0.00%  [.] compute_lambda
+perf_e6      0.00%  [.] new_do_write
+perf_e6      0.00%  [.] solver_iters
+perf_e6      0.00%  [k] 0xffffa31057821420
+perf_e6      0.00%  [k] 0xffffa310586d07e0
+perf_e6      0.00%  [.] 0x00000000000002a8
+perf_e6 
+perf_e6 
+freq=1000000 temp=40.2'C throttled=0x0

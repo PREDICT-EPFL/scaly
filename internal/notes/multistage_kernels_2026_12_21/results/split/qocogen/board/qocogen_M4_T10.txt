@@ -1,0 +1,97 @@
+tol=e7
+status=1 iters=5 reps=100 bad=0
+solve_ns_median=3255677 solve_ns_min=3227760
+perf_e7     25.36%  [.] tri_solve
+perf_e7     23.32%  [.] ldl
+perf_e7      9.63%  [.] KKT_perm_product
+perf_e7      8.64%  [.] check_stopping
+perf_e7      5.66%  [.] kkt_solve
+perf_e7      2.84%  [.] compute_nt_scaling
+perf_e7      2.78%  [.] compute_kkt_residual
+perf_e7      2.61%  [.] nt_multiply
+perf_e7      2.30%  [.] predictor_corrector
+perf_e7      2.20%  [.] cone_division
+perf_e7      1.73%  [.] qoco_custom_axpy
+perf_e7      1.50%  [.] linesearch
+perf_e7      1.32%  [.] compute_centering
+perf_e7      1.26%  [.] qoco_custom_copy_arrayf
+perf_e7      1.07%  [.] Atx
+perf_e7      1.07%  [.] qoco_custom_Ax
+perf_e7      0.89%  [.] long long _Imaginary
+perf_e7      0.88%  [.] qoco_custom_dot
+perf_e7      0.68%  [.] construct_kkt_comb_rhs
+perf_e7      0.68%  [.] copy_and_negate_arrayf
+perf_e7      0.66%  [.] Gtx
+perf_e7      0.53%  [.] cone_product
+perf_e7      0.47%  [.] compute_WtW
+perf_e7      0.35%  [.] qoco_custom_Px
+perf_e7      0.25%  [.] unscale_solution
+perf_e7      0.21%  [.] bring2cone
+perf_e7      0.21%  [.] initialize_ipm
+perf_e7      0.18%  [.] __memcpy_generic
+perf_e7      0.16%  [.] load_data
+perf_e7      0.10%  [.] classify_object_over_fdes
+perf_e7      0.08%  [.] copy_solution
+perf_e7      0.06%  [.] __memset_zva64
+perf_e7      0.06%  [.] main
+perf_e7      0.06%  [.] qoco_custom_solve
+perf_e7      0.04%  [.] __memmove_generic
+perf_e7      0.04%  [k] 0xffffa310578b4fe4
+perf_e7      0.02%  [.] .plt
+perf_e7      0.02%  [.] _IO_flush_all
+perf_e7      0.02%  [.] __tunable_get_val
+perf_e7      0.02%  [.] _dl_new_object
+perf_e7      0.02%  [.] _dlfo_sort_mappings.part.0
+perf_e7      0.02%  [.] hack_digit
+perf_e7      0.02%  [.] printf
+perf_e7 
+perf_e7 
+tol=e6
+status=1 iters=4 reps=100 bad=0
+solve_ns_median=2597031 solve_ns_min=2563594
+perf_e6     25.43%  [.] tri_solve
+perf_e6     22.34%  [.] ldl
+perf_e6      9.95%  [.] KKT_perm_product
+perf_e6      9.14%  [.] check_stopping
+perf_e6      5.45%  [.] kkt_solve
+perf_e6      3.05%  [.] nt_multiply
+perf_e6      2.81%  [.] compute_nt_scaling
+perf_e6      2.45%  [.] compute_kkt_residual
+perf_e6      2.19%  [.] cone_division
+perf_e6      2.07%  [.] predictor_corrector
+perf_e6      1.86%  [.] qoco_custom_axpy
+perf_e6      1.43%  [.] compute_centering
+perf_e6      1.38%  [.] qoco_custom_Ax
+perf_e6      1.28%  [.] linesearch
+perf_e6      1.28%  [.] qoco_custom_copy_arrayf
+perf_e6      1.21%  [.] Atx
+perf_e6      0.93%  [.] qoco_custom_dot
+perf_e6      0.86%  [.] construct_kkt_comb_rhs
+perf_e6      0.79%  [.] copy_and_negate_arrayf
+perf_e6      0.71%  [.] long long _Imaginary
+perf_e6      0.62%  [.] Gtx
+perf_e6      0.33%  [.] unscale_solution
+perf_e6      0.31%  [.] bring2cone
+perf_e6      0.31%  [.] compute_WtW
+perf_e6      0.31%  [.] cone_product
+perf_e6      0.26%  [.] initialize_ipm
+perf_e6      0.26%  [.] qoco_custom_Px
+perf_e6      0.24%  [.] load_data
+perf_e6      0.17%  [.] __memcpy_generic
+perf_e6      0.17%  [.] __memset_zva64
+perf_e6      0.10%  [.] read_encoded_value_with_base
+perf_e6      0.07%  [.] copy_solution
+perf_e6      0.02%  [.] _IO_new_file_overflow
+perf_e6      0.02%  [.] __memmove_generic
+perf_e6      0.02%  [.] __printf_fp_l_buffer
+perf_e6      0.02%  [.] __tunable_get_val
+perf_e6      0.02%  [.] _dl_non_dynamic_init
+perf_e6      0.02%  [.] _dl_protect_relro
+perf_e6      0.02%  [.] call_fini
+perf_e6      0.02%  [.] classify_object_over_fdes
+perf_e6      0.02%  [.] main
+perf_e6      0.02%  [.] solver_setup
+perf_e6      0.02%  [.] 0x00000000000002a0
+perf_e6 
+perf_e6 
+freq=1000000 temp=39.7'C throttled=0x0

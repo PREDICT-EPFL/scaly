@@ -1,0 +1,12 @@
+status=1 iters=7 reps=100 bad=0
+solve_ns_median=20318672 solve_ns_min=20238021
+lat=0 ns=20279583 calls=1
+lat=1 ns=5507578 calls=8
+lat=2 ns=1375000 calls=8
+lat=3 ns=5816146 calls=15
+lat=4 ns=1906589 calls=15
+lat=5 ns=8452161 calls=15
+plain
+status=1 iters=7 reps=100 bad=0
+solve_ns_median=20252969 solve_ns_min=20174375
+freq=1000000 temp=38.6'C throttled=0x0

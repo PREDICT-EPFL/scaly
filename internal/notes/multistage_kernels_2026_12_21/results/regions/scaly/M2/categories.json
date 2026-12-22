@@ -1,0 +1,21 @@
+{
+ "IPM: elementwise vector updates": 0.16040839478162222,
+ "kkt_solve: right-hand side": 0.15311022877670638,
+ "IPM: infinity norms max |.| (residuals, convergence)": 0.09797693325770467,
+ "factor: assemble the KKT blocks": 0.09446020041595765,
+ "factor: stage Cholesky loop": 0.07475893363584799,
+ "IPM: step length, min -s/ds (a division per entry)": 0.06515409340139913,
+ "products by P, A and G (P)": 0.05267536396294196,
+ "kkt_solve: recover y and z, and the rest": 0.05135186235583286,
+ "products by P, A and G (G)": 0.036301758366420876,
+ "products by P, A and G (A)": 0.03471355643788996,
+ "IPM: other min/max reductions (any/all tests as max of (double)cond, minima)": 0.03471355643788996,
+ "IPM: scalar statements": 0.033427869162412555,
+ "kkt_solve: forward and last-stage substitutions": 0.030894308943089432,
+ "kkt_solve: backward substitution": 0.022423898657591226,
+ "IPM: sums and dot products": 0.0159954622802042,
+ "factor: last stage": 0.010398941198714312,
+ "IPM: conditional copies of the state (x = cond ? a : x)": 0.009869540555870675,
+ "IPM: other loops": 0.00952921157118548,
+ "IPM: check the solve is finite": 0.008886367933446776
+}

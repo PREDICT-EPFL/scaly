@@ -1,0 +1,698 @@
+{
+ "M2_T10": {
+  "after": {
+   "total": 1781.797,
+   "iters": 7,
+   "phases": {
+    "assembly": 168.56476576099297,
+    "factor": 151.2363078407629,
+    "substitutions": 97.83499004768032,
+    "rest of KKT solves": 361.6051355104821,
+    "rest of IPM": 997.3640060546431
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 17.36390124600439,
+   "compile_s": 9.966826068994123,
+   "solve_c_kb": 547.388,
+   "text_kb": 127.16,
+   "workspace_kb": 32.448
+  },
+  "before": {
+   "total": 2112.656,
+   "iters": 7,
+   "phases": {
+    "assembly": 169.1381140001265,
+    "factor": 150.69397355601947,
+    "substitutions": 98.16826924780162,
+    "rest of KKT solves": 355.9852758904283,
+    "rest of IPM": 1334.0593321945971
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 34.07212992400309,
+   "compile_s": 8.662194037999143,
+   "solve_c_kb": 470.092,
+   "text_kb": 109.192,
+   "workspace_kb": 32.448
+  },
+  "piqp": {
+   "total": 2167.63,
+   "timed_total": 2176.146,
+   "iters": 7,
+   "phases": {
+    "assembly": 307.422,
+    "factor": 151.693,
+    "substitutions": 214.479,
+    "rest of KKT solves": 432.52599999999995,
+    "rest of IPM": 1065.364
+   },
+   "factor_calls": 8,
+   "solve_calls": 15,
+   "outer_solve_calls": 15
+  },
+  "qocogen_e7": {
+   "total": 902.708,
+   "iters": 4,
+   "phases": {
+    "assembly": 3.7932702351175585,
+    "factor": 79.47804302151076,
+    "substitutions": 194.2696256128064,
+    "rest of KKT solves": 162.65904032016007,
+    "rest of IPM": 462.5080208104051
+   },
+   "factor_calls": 5,
+   "solve_calls": 9,
+   "gen_s": 1.9804241999954684,
+   "compile_s": 11.921,
+   "compile_max_s": 7.807,
+   "src_kb": 347.189
+  },
+  "qocogen_e6": {
+   "total": 905.938,
+   "iters": 4,
+   "phases": {
+    "assembly": 1.270345753205128,
+    "factor": 84.02429767628205,
+    "substitutions": 199.26280528846152,
+    "rest of KKT solves": 153.53035817307693,
+    "rest of IPM": 467.8501931089743
+   },
+   "factor_calls": 5,
+   "solve_calls": 9,
+   "gen_s": 1.9804241999954684,
+   "compile_s": 11.921,
+   "compile_max_s": 7.807,
+   "src_kb": 347.189
+  }
+ },
+ "M2_T20": {
+  "after": {
+   "total": 3085.99,
+   "iters": 7,
+   "phases": {
+    "assembly": 376.29818748388203,
+    "factor": 230.3947661824121,
+    "substitutions": 172.56395555746582,
+    "rest of KKT solves": 370.7273295796441,
+    "rest of IPM": 1929.3737875010747
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 16.243060679000337,
+   "compile_s": 9.759922409997671,
+   "solve_c_kb": 558.915,
+   "text_kb": 125.352,
+   "workspace_kb": 121.856
+  },
+  "before": {
+   "total": 3742.63,
+   "iters": 7,
+   "phases": {
+    "assembly": 365.0009831089526,
+    "factor": 245.24965360854196,
+    "substitutions": 183.90382744705926,
+    "rest of KKT solves": 358.4520822768989,
+    "rest of IPM": 2585.07836517516
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 15.142949321998458,
+   "compile_s": 8.9396620539992,
+   "solve_c_kb": 481.826,
+   "text_kb": 106.312,
+   "workspace_kb": 120.896
+  },
+  "piqp": {
+   "total": 4246.042,
+   "timed_total": 4261.901,
+   "iters": 7,
+   "phases": {
+    "assembly": 602.7339999999999,
+    "factor": 295.521,
+    "substitutions": 432.422,
+    "rest of KKT solves": 836.693,
+    "rest of IPM": 2085.781
+   },
+   "factor_calls": 8,
+   "solve_calls": 15,
+   "outer_solve_calls": 15
+  },
+  "qocogen_e7": {
+   "total": 2302.318,
+   "iters": 5,
+   "phases": {
+    "assembly": 6.445845815418459,
+    "factor": 206.03685731426856,
+    "substitutions": 579.2052882711729,
+    "rest of KKT solves": 398.9518142185782,
+    "rest of IPM": 1111.6781943805613
+   },
+   "factor_calls": 6,
+   "solve_calls": 11,
+   "gen_s": 8.706213974999628,
+   "compile_s": 57.419478722999884,
+   "compile_max_s": 44.690502024000125,
+   "src_kb": 667.965
+  },
+  "qocogen_e6": {
+   "total": 1902.812,
+   "iters": 4,
+   "phases": {
+    "assembly": 5.147372407574392,
+    "factor": 172.15101051998798,
+    "substitutions": 478.3243470594129,
+    "rest of KKT solves": 333.4353459573189,
+    "rest of IPM": 913.7539240557054
+   },
+   "factor_calls": 5,
+   "solve_calls": 9,
+   "gen_s": 8.706213974999628,
+   "compile_s": 57.419478722999884,
+   "compile_max_s": 44.690502024000125,
+   "src_kb": 667.965
+  }
+ },
+ "M2_T76": {
+  "after": {
+   "total": 14424.688,
+   "iters": 7,
+   "phases": {
+    "assembly": 1574.8030568762106,
+    "factor": 882.9057138228561,
+    "substitutions": 768.6054919528086,
+    "rest of KKT solves": 2941.8337104419793,
+    "rest of IPM": 8238.251991406938
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 25.036448448001465,
+   "compile_s": 8.210409776998858,
+   "solve_c_kb": 537.949,
+   "text_kb": 110.16,
+   "workspace_kb": 536.128
+  },
+  "before": {
+   "total": 16089.427,
+   "iters": 7,
+   "phases": {
+    "assembly": 1584.1088102857502,
+    "factor": 889.164523781082,
+    "substitutions": 757.1554562572695,
+    "rest of KKT solves": 2920.890287164817,
+    "rest of IPM": 9924.95759394549
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 14.030063357997278,
+   "compile_s": 6.199701035002363,
+   "solve_c_kb": 460.826,
+   "text_kb": 91.616,
+   "workspace_kb": 534.976
+  },
+  "piqp": {
+   "total": 20252.969,
+   "timed_total": 20318.672,
+   "iters": 7,
+   "phases": {
+    "assembly": 4132.578,
+    "factor": 1375.0,
+    "substitutions": 1906.589,
+    "rest of KKT solves": 3909.557,
+    "rest of IPM": 8955.858999999997
+   },
+   "factor_calls": 8,
+   "solve_calls": 15,
+   "outer_solve_calls": 15
+  },
+  "qocogen_e7": {
+   "total": 14036.042,
+   "iters": 5,
+   "phases": {
+    "assembly": 90.14618043151029,
+    "factor": 2255.0630448569996,
+    "substitutions": 3483.304753236327,
+    "rest of KKT solves": 3232.585688911189,
+    "rest of IPM": 4974.942332563972
+   },
+   "factor_calls": 6,
+   "solve_calls": 11,
+   "gen_s": 87.03739402199972,
+   "compile_s": 395.9666448499984,
+   "compile_max_s": 339.16456508900046,
+   "src_kb": 2534.513
+  },
+  "qocogen_e6": {
+   "total": 11821.484,
+   "iters": 4,
+   "phases": {
+    "assembly": 71.14946734878123,
+    "factor": 1940.0088097101013,
+    "substitutions": 3123.4616166114956,
+    "rest of KKT solves": 2457.0282724445783,
+    "rest of IPM": 4229.835833885048
+   },
+   "factor_calls": 5,
+   "solve_calls": 9,
+   "gen_s": 87.03739402199972,
+   "compile_s": 395.9666448499984,
+   "compile_max_s": 339.16456508900046,
+   "src_kb": 2534.513
+  }
+ },
+ "M2_T116": {
+  "after": {
+   "total": 23498.776,
+   "iters": 7,
+   "phases": {
+    "assembly": 2665.38830618193,
+    "factor": 1408.9069562816385,
+    "substitutions": 1207.0460181009357,
+    "rest of KKT solves": 4852.901738303422,
+    "rest of IPM": 13338.270461113669
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 18.071540818003996,
+   "compile_s": 8.178297272999771,
+   "solve_c_kb": 538.647,
+   "text_kb": 111.008,
+   "workspace_kb": 832.192
+  },
+  "before": {
+   "total": 25713.906,
+   "iters": 7,
+   "phases": {
+    "assembly": 2665.0833557881483,
+    "factor": 1359.8602999921304,
+    "substitutions": 1224.7848907295192,
+    "rest of KKT solves": 4722.580320099158,
+    "rest of IPM": 15711.749009246869
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 16.149014526003157,
+   "compile_s": 6.4524954260050436,
+   "solve_c_kb": 461.43,
+   "text_kb": 92.88,
+   "workspace_kb": 830.4
+  },
+  "piqp": {
+   "total": 34000.391,
+   "timed_total": 34087.839,
+   "iters": 7,
+   "phases": {
+    "assembly": 6936.171999999999,
+    "factor": 2117.083,
+    "substitutions": 3337.396,
+    "rest of KKT solves": 6272.526,
+    "rest of IPM": 15364.844000000003
+   },
+   "factor_calls": 8,
+   "solve_calls": 15,
+   "outer_solve_calls": 15
+  },
+  "qocogen_e7": {
+   "total": 25679.193,
+   "iters": 5,
+   "phases": {
+    "assembly": 146.73824571428568,
+    "factor": 3804.8969678195485,
+    "substitutions": 7529.98892481203,
+    "rest of KKT solves": 5892.699025263158,
+    "rest of IPM": 8304.869836390977
+   },
+   "factor_calls": 6,
+   "solve_calls": 11,
+   "gen_s": 301.2995724709981,
+   "compile_s": 733.295,
+   "compile_max_s": 637.674,
+   "src_kb": 3883.926
+  },
+  "qocogen_e6": {
+   "total": 25601.224,
+   "iters": 5,
+   "phases": {
+    "assembly": 159.1254023057644,
+    "factor": 3736.8804154385966,
+    "substitutions": 7486.593524611529,
+    "rest of KKT solves": 5972.335663959899,
+    "rest of IPM": 8246.288993684208
+   },
+   "factor_calls": 6,
+   "solve_calls": 11,
+   "gen_s": 301.2995724709981,
+   "compile_s": 733.295,
+   "compile_max_s": 637.674,
+   "src_kb": 3883.926
+  }
+ },
+ "M4_T10": {
+  "after": {
+   "total": 5522.005,
+   "iters": 7,
+   "phases": {
+    "assembly": 855.2475066457597,
+    "factor": 1168.7863972020432,
+    "substitutions": 149.22692396271026,
+    "rest of KKT solves": 848.415267606669,
+    "rest of IPM": 2480.7115845695876
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 22.94047233499441,
+   "compile_s": 12.628378433000762,
+   "solve_c_kb": 624.635,
+   "text_kb": 145.592,
+   "workspace_kb": 150.528
+  },
+  "before": {
+   "total": 6209.349,
+   "iters": 7,
+   "phases": {
+    "assembly": 868.7936396780921,
+    "factor": 1168.9566832399323,
+    "substitutions": 133.72799716538512,
+    "rest of KKT solves": 877.2232915417699,
+    "rest of IPM": 3138.6628563143486
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 22.2776915880022,
+   "compile_s": 11.375596692007093,
+   "solve_c_kb": 547.574,
+   "text_kb": 126.552,
+   "workspace_kb": 150.528
+  },
+  "piqp": {
+   "total": 4218.49,
+   "timed_total": 4283.776,
+   "iters": 7,
+   "phases": {
+    "assembly": 602.969,
+    "factor": 344.375,
+    "substitutions": 417.682,
+    "rest of KKT solves": 817.344,
+    "rest of IPM": 2092.161
+   },
+   "factor_calls": 8,
+   "solve_calls": 15,
+   "outer_solve_calls": 15
+  },
+  "qocogen_e7": {
+   "total": 3255.677,
+   "iters": 5,
+   "phases": {
+    "assembly": 15.338494286287087,
+    "factor": 761.0503973536488,
+    "substitutions": 827.6259895749799,
+    "rest of KKT solves": 498.9905907177226,
+    "rest of IPM": 1152.671528067362
+   },
+   "factor_calls": 6,
+   "solve_calls": 11,
+   "gen_s": 8.76017312699696,
+   "compile_s": 112.849,
+   "compile_max_s": 102.303,
+   "src_kb": 1191.604
+  },
+  "qocogen_e6": {
+   "total": 2597.031,
+   "iters": 4,
+   "phases": {
+    "assembly": 8.073401624548737,
+    "factor": 581.8057815884476,
+    "substitutions": 662.2793655234656,
+    "rest of KKT solves": 401.0657581227437,
+    "rest of IPM": 943.806693140794
+   },
+   "factor_calls": 5,
+   "solve_calls": 9,
+   "gen_s": 8.76017312699696,
+   "compile_s": 112.849,
+   "compile_max_s": 102.303,
+   "src_kb": 1191.604
+  }
+ },
+ "M4_T20": {
+  "after": {
+   "total": 12439.167,
+   "iters": 7,
+   "phases": {
+    "assembly": 1815.628859023534,
+    "factor": 2036.8037500975165,
+    "substitutions": 332.23406855415413,
+    "rest of KKT solves": 3141.46518047068,
+    "rest of IPM": 5087.561616922376
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 24.612347861999297,
+   "compile_s": 14.351375938000274,
+   "solve_c_kb": 622.724,
+   "text_kb": 181.408,
+   "workspace_kb": 308.992
+  },
+  "before": {
+   "total": 13749.87,
+   "iters": 7,
+   "phases": {
+    "assembly": 1841.7660885674484,
+    "factor": 2052.474888697869,
+    "substitutions": 338.6828102676587,
+    "rest of KKT solves": 3206.550489670095,
+    "rest of IPM": 6286.485504342415
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 20.712732233994757,
+   "compile_s": 12.776515498997469,
+   "solve_c_kb": 545.679,
+   "text_kb": 160.32,
+   "workspace_kb": 307.072
+  },
+  "piqp": {
+   "total": 8606.172,
+   "timed_total": 8693.333,
+   "iters": 7,
+   "phases": {
+    "assembly": 1249.583,
+    "factor": 736.745,
+    "substitutions": 895.312,
+    "rest of KKT solves": 1615.652,
+    "rest of IPM": 4175.078000000001
+   },
+   "factor_calls": 8,
+   "solve_calls": 15,
+   "outer_solve_calls": 15
+  },
+  "qocogen_e7": {
+   "total": 10396.094,
+   "iters": 5,
+   "phases": {
+    "assembly": 39.58035988377918,
+    "factor": 3725.761771165214,
+    "substitutions": 2216.500153491634,
+    "rest of KKT solves": 1565.5073922452657,
+    "rest of IPM": 2848.7443232141077
+   },
+   "factor_calls": 6,
+   "solve_calls": 11,
+   "gen_s": 36.65751050000108,
+   "compile_s": 962.936,
+   "compile_max_s": 938.86,
+   "src_kb": 2399.8
+  },
+  "qocogen_e6": {
+   "total": 8565.703,
+   "iters": 4,
+   "phases": {
+    "assembly": 36.08058630027078,
+    "factor": 3102.0713602447095,
+    "substitutions": 1804.0293150135392,
+    "rest of KKT solves": 1280.001752081035,
+    "rest of IPM": 2343.5199863604457
+   },
+   "factor_calls": 5,
+   "solve_calls": 9,
+   "gen_s": 36.65751050000108,
+   "compile_s": 962.936,
+   "compile_max_s": 938.86,
+   "src_kb": 2399.8
+  }
+ },
+ "M4_T76": {
+  "after": {
+   "total": 56073.906,
+   "iters": 7,
+   "phases": {
+    "assembly": 8871.319867382119,
+    "factor": 7083.762106412821,
+    "substitutions": 2158.4645799498703,
+    "rest of KKT solves": 13816.913252612816,
+    "rest of IPM": 24106.913647860434
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 25.889274002001912,
+   "compile_s": 9.612966575004975,
+   "solve_c_kb": 586.54,
+   "text_kb": 126.4,
+   "workspace_kb": 1232.64
+  },
+  "before": {
+   "total": 57983.594,
+   "iters": 7,
+   "phases": {
+    "assembly": 8875.003685869917,
+    "factor": 7123.424928033714,
+    "substitutions": 2185.544435609803,
+    "rest of KKT solves": 13818.460840040918,
+    "rest of IPM": 25938.06772421813
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 22.101108172995737,
+   "compile_s": 8.55187305099389,
+   "solve_c_kb": 509.332,
+   "text_kb": 109.216,
+   "workspace_kb": 1230.272
+  },
+  "piqp": {
+   "total": 44495.13,
+   "timed_total": 45220.495,
+   "iters": 7,
+   "phases": {
+    "assembly": 8547.707999999999,
+    "factor": 2965.443,
+    "substitutions": 4597.292,
+    "rest of KKT solves": 8378.307,
+    "rest of IPM": 20664.114999999998
+   },
+   "factor_calls": 8,
+   "solve_calls": 15,
+   "outer_solve_calls": 15
+  },
+  "qocogen_e7": {
+   "total": 54172.604,
+   "iters": 5,
+   "phases": {
+    "assembly": 201.0619267729963,
+    "factor": 15894.760427324707,
+    "substitutions": 15693.69850055171,
+    "rest of KKT solves": 10390.010918647808,
+    "rest of IPM": 11993.07222670278
+   },
+   "factor_calls": 6,
+   "solve_calls": 11,
+   "gen_s": 636.6338770650327,
+   "compile_s": 2081.2924133081688,
+   "compile_max_s": 1823.8484976680484,
+   "src_kb": 9445.661
+  },
+  "qocogen_e6": {
+   "total": 54154.844,
+   "iters": 5,
+   "phases": {
+    "assembly": 211.81816427640152,
+    "factor": 15886.362320730117,
+    "substitutions": 15777.737621101192,
+    "rest of KKT solves": 10411.677459432354,
+    "rest of IPM": 11867.24843445993
+   },
+   "factor_calls": 6,
+   "solve_calls": 11,
+   "gen_s": 636.6338770650327,
+   "compile_s": 2081.2924133081688,
+   "compile_max_s": 1823.8484976680484,
+   "src_kb": 9445.661
+  }
+ },
+ "M4_T116": {
+  "after": {
+   "total": 90969.375,
+   "iters": 7,
+   "phases": {
+    "assembly": 14313.652656812663,
+    "factor": 10800.629365212295,
+    "substitutions": 3878.1908131647265,
+    "rest of KKT solves": 22201.067969600535,
+    "rest of IPM": 39739.77453730844
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 23.991732312999375,
+   "compile_s": 10.011854974007292,
+   "solve_c_kb": 588.094,
+   "text_kb": 127.44,
+   "workspace_kb": 1881.6
+  },
+  "before": {
+   "total": 92644.948,
+   "iters": 7,
+   "phases": {
+    "assembly": 14139.913169081541,
+    "factor": 10891.506438799637,
+    "substitutions": 3978.557881539861,
+    "rest of KKT solves": 22250.207495362232,
+    "rest of IPM": 41352.084921733855
+   },
+   "factor_calls": 8.0,
+   "solve_calls": 15.0,
+   "gen_s": 22.555509630001325,
+   "compile_s": 8.564497718005441,
+   "solve_c_kb": 511.059,
+   "text_kb": 109.248,
+   "workspace_kb": 1877.952
+  },
+  "piqp": {
+   "total": 72422.5,
+   "timed_total": 72250.052,
+   "iters": 7,
+   "phases": {
+    "assembly": 12930.415999999997,
+    "factor": 4640.469,
+    "substitutions": 8072.474,
+    "rest of KKT solves": 13806.483999999999,
+    "rest of IPM": 32698.959000000003
+   },
+   "factor_calls": 8,
+   "solve_calls": 15,
+   "outer_solve_calls": 15
+  },
+  "qocogen_e7": {
+   "total": 81170.651,
+   "iters": 5,
+   "phases": {
+    "assembly": 260.5537999799378,
+    "factor": 24125.653416892364,
+    "substitutions": 22692.60751700271,
+    "rest of KKT solves": 15486.666486307553,
+    "rest of IPM": 18605.169779817435
+   },
+   "factor_calls": 6,
+   "solve_calls": 11,
+   "gen_s": 1464.2061961530708,
+   "compile_s": 3401.570935515105,
+   "compile_max_s": 2949.8021849939832,
+   "src_kb": 14541.954
+  },
+  "qocogen_e6": {
+   "total": 81886.458,
+   "iters": 5,
+   "phases": {
+    "assembly": 287.4938338850436,
+    "factor": 24354.83478483298,
+    "substitutions": 22794.153972314176,
+    "rest of KKT solves": 15639.664563346374,
+    "rest of IPM": 18810.310845621418
+   },
+   "factor_calls": 6,
+   "solve_calls": 11,
+   "gen_s": 1464.2061961530708,
+   "compile_s": 3401.570935515105,
+   "compile_max_s": 2949.8021849939832,
+   "src_kb": 14541.954
+  }
+ }
+}

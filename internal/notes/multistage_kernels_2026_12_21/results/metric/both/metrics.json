@@ -1,0 +1,102 @@
+{
+ "gen_s": 14.990771758999472,
+ "gen_solve_s": 12.698142159999406,
+ "compile_s": {
+  "setup": 2.6856581480024033,
+  "solve": 6.081424891999632
+ },
+ "solve_c_bytes": 547388,
+ "solve_c_lines": 9772,
+ "setup_c_bytes": 119917,
+ "workspace_bytes": 32448,
+ "frame_bytes": 65108,
+ "sections": {
+  "setup": {
+   "text": 26728,
+   "rodata": 428,
+   "data": 0,
+   "bss": 0
+  },
+  "solve": {
+   "text": 100432,
+   "rodata": 652,
+   "data": 0,
+   "bss": 0
+  }
+ },
+ "iters": 7.0,
+ "solve_us": 1786.693,
+ "solve_us_min": 1762.292,
+ "solve_us_instrumented": 1815.443,
+ "phases": {
+  "solve_check_finite_4_raw": {
+   "self_us": 21.979,
+   "incl_us": 21.979,
+   "calls": 15.0
+  },
+  "eval_G_xn_and_GT_xt_26_raw": {
+   "self_us": 64.271,
+   "incl_us": 64.271,
+   "calls": 16.0
+  },
+  "eval_A_xn_and_AT_xt_25_raw": {
+   "self_us": 64.193,
+   "incl_us": 64.193,
+   "calls": 16.0
+  },
+  "eval_P_x_24_raw": {
+   "self_us": 90.312,
+   "incl_us": 90.312,
+   "calls": 16.0
+  },
+  "kkt_solve_23_raw": {
+   "self_us": 448.984,
+   "incl_us": 448.984,
+   "calls": 15.0
+  },
+  "solve_refine_4_raw": {
+   "self_us": 0.0,
+   "incl_us": 0.0,
+   "calls": 0.0
+  },
+  "first_factorization_no_22_2_raw": {
+   "self_us": 26.615,
+   "incl_us": 72.292,
+   "calls": 1.0
+  },
+  "first_factorization_yes_27_2_raw": {
+   "self_us": 0.0,
+   "incl_us": 0.0,
+   "calls": 0.0
+  },
+  "numerics_no_29_2_raw": {
+   "self_us": 414.479,
+   "incl_us": 967.083,
+   "calls": 7.0
+  },
+  "numerics_yes_30_2_raw": {
+   "self_us": 0.052,
+   "incl_us": 0.052,
+   "calls": 1.0
+  },
+  "factor_kkt_21_raw": {
+   "self_us": 316.719,
+   "incl_us": 316.719,
+   "calls": 8.0
+  },
+  "returned_no_28_2_raw": {
+   "self_us": 139.427,
+   "incl_us": 1385.521,
+   "calls": 7.0
+  },
+  "SCALY_KERNEL_osc_mass_sparse_multistage_T10_solve": {
+   "self_us": 192.188,
+   "incl_us": 1814.74,
+   "calls": 1.0
+  }
+ },
+ "dx_vs_first": 0.0,
+ "board": [
+  "freq=1000000 temp=42.9'C throttled=0x0"
+ ]
+}
