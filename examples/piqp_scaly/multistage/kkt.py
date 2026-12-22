@@ -28,6 +28,7 @@ from .utils import (
   packed_blocks,
   product,
   restricted,
+  sampled_product,
   scatter_blocks,
   stacked_zeros,
   strictly_lower,
@@ -433,8 +434,15 @@ class MultistageKKT(KKT):
     """
     a = self.layout.arrow_width
 
+    def places(kind: str, stages: range) -> list[tuple[int, int]]:
+      return [(p.row, p.col) for p in entries[stages[0]] if p.kind == kind] if entries else []
+
     def kept(X: sc.Expr | None, kind: str, stages: range) -> sc.Expr | None:
-      return restricted(X, [(p.row, p.col) for p in entries[stages[0]] if p.kind == kind]) if entries else X
+      return restricted(X, places(kind, stages)) if entries else X
+
+    def own(X: sc.Expr | None, Y: sc.Expr | None, kind: str, stages: range) -> sc.Expr | None:
+      """``X_i Y_i^T``, at the entries of the block alone when it keeps its pattern."""
+      return sampled_product(X, Y, places(kind, stages)) if entries else product(X, Y)
 
     # the products that land in the next stage's D and E: stage i's rows that reach stage i+1
     to_next_D = [product(AB, AB) for AB in sA.B]
@@ -445,11 +453,11 @@ class MultistageKKT(KKT):
     for r, stages in enumerate(self.layout.segments):
       d, _ = self.layout.sizes(stages)
       # D_{i,i} = lower triangular of A_{i,i} * A_{i,i}^T + A_{i-1,i} * A_{i-1,i}^T
-      D.append(kept(lower(add_blocks(product(sA.D[r], sA.D[r]), from_previous_stage(to_next_D, r, stages, (d, d)))), "D", stages))
+      D.append(kept(lower(add_blocks(own(sA.D[r], sA.D[r], "D", stages), from_previous_stage(to_next_D, r, stages, (d, d)))), "D", stages))
       # D_{i+1,i} = A_{i,i+1} * A_{i,i}^T
-      B.append(kept(product(sA.B[r], sA.D[r]), "B", stages))
+      B.append(kept(own(sA.B[r], sA.D[r], "B", stages), "B", stages))
       # D_{N,i} = A_{i,N} * A_{i,i}^T + A_{i-1,N} * A_{i-1,i}^T
-      E.append(kept(add_blocks(product(sA.E[r], sA.D[r]), from_previous_stage(to_next_E, r, stages, (a, d))), "E", stages))
+      E.append(kept(add_blocks(own(sA.E[r], sA.D[r], "E", stages), from_previous_stage(to_next_E, r, stages, (a, d))), "E", stages))
       # D_{N,N} += lower triangular of A_{i,N} * A_{i,N}^T, summed over the stages
       arrow = product(sA.E[r], sA.E[r])
       corner = add_blocks(corner, None if arrow is None else arrow.sum(axis=0))
