@@ -57,7 +57,7 @@ def _experiment_int(suffix: str, default: int, minimum: int = 0, maximum: int | 
 
 
 def _probe_parameters() -> tuple[int, int]:
-  return _experiment_int("PROBE_COUNT", 2, maximum=2), _experiment_int("PROBE_MIN_LENGTH", 16)
+  return _experiment_int("PROBE_COUNT", 2, maximum=2), _experiment_int("PROBE_MIN_LENGTH", 8)
 
 
 def _scan_fusion_live_values() -> int:
@@ -65,8 +65,8 @@ def _scan_fusion_live_values() -> int:
 
 
 def _assume_disjoint_arguments_enabled() -> bool:
-  """Opt in to the experiment's disjoint input, output and workspace calling convention."""
-  return env_bool("SCALY_EXP_ASSUME_DISJOINT_ARGUMENTS")
+  """Allow fusion to use the generated entry points' buffer separation contract."""
+  return env_bool("SCALY_EXP_ASSUME_DISJOINT_ARGUMENTS", default=True)
 
 
 def _identity_copy_min_size() -> int:
@@ -74,7 +74,7 @@ def _identity_copy_min_size() -> int:
 
 
 def _extrema_short_axis_bound() -> int:
-  return _experiment_int("EXTREMA_SHORT_AXIS_BOUND", 4)
+  return _experiment_int("EXTREMA_SHORT_AXIS_BOUND", 8)
 
 
 def _unswitch_max_nodes() -> int:
@@ -90,7 +90,7 @@ def _sink_partial_max_lanes() -> int:
 
 
 def _sink_partial_max_operand_bytes() -> int:
-  return _experiment_int("SINK_PARTIAL_MAX_OPERAND_BYTES", 0)
+  return _experiment_int("SINK_PARTIAL_MAX_OPERAND_BYTES", 40_960)
 
 
 def _demand_max_coords() -> int:
@@ -122,11 +122,11 @@ def _static_pieces_limits() -> tuple[int, int, int, int, int, int, int]:
 
 
 def _probe_thresholds_enabled() -> bool:
-  return env_bool("SCALY_EXP_PROBE_THRESHOLDS")
+  return env_bool("SCALY_EXP_PROBE_THRESHOLDS", default=True)
 
 
 def _local_carries_enabled() -> bool:
-  return env_bool("SCALY_EXP_LOCAL_CARRIES")
+  return env_bool("SCALY_EXP_LOCAL_CARRIES", default=True)
 
 
 def _local_carry_lanes() -> int:
@@ -135,34 +135,34 @@ def _local_carry_lanes() -> int:
 
 
 def _guard_identity_copies_enabled() -> bool:
-  return env_bool("SCALY_EXP_GUARD_IDENTITY_COPIES")
+  return env_bool("SCALY_EXP_GUARD_IDENTITY_COPIES", default=True)
 
 
 def _fuse_clip_dual_enabled() -> bool:
-  return env_bool("SCALY_EXP_FUSE_CLIP_DUAL")
+  return env_bool("SCALY_EXP_FUSE_CLIP_DUAL", default=True)
 
 
 def _share_across_fills_enabled() -> bool:
-  return env_bool("SCALY_EXP_SHARE_ACROSS_FILLS")
+  return env_bool("SCALY_EXP_SHARE_ACROSS_FILLS", default=True)
 
 
 def _guard_producers_enabled() -> bool:
-  return env_bool("SCALY_EXP_GUARD_PRODUCERS")
+  return env_bool("SCALY_EXP_GUARD_PRODUCERS", default=True)
 
 
 def _fuse_into_scans_enabled() -> bool:
-  return env_bool("SCALY_EXP_FUSE_INTO_SCANS")
+  return env_bool("SCALY_EXP_FUSE_INTO_SCANS", default=True)
 
 
 def _vector_extrema_enabled() -> bool:
-  return env_bool("SCALY_EXP_VECTOR_EXTREMA")
+  return env_bool("SCALY_EXP_VECTOR_EXTREMA", default=True)
 
 
 def _extrema_no_unroll_mode() -> Literal["1", "short-inner", "long-only"] | None:
   if not _vector_extrema_enabled():
     return None
   name = "SCALY_EXP_EXTREMA_NO_UNROLL"
-  mode = (env(name) or "").strip().lower()
+  mode = (env(name) or "long-only").strip().lower()
   if mode in ("short-inner", "long-only"):
     return mode
   return "1" if env_bool(name) else None
@@ -174,46 +174,46 @@ def _shift_scan_consumers_mode() -> Literal["1", "unroll2"] | None:
   name = "SCALY_EXP_SHIFT_SCAN_CONSUMERS"
   if (env(name) or "").strip().lower() == "unroll2":
     return "unroll2"
-  return "1" if env_bool(name) else None
+  return "1" if env_bool(name, default=True) else None
 
 
 def _guard_ratio_min_enabled() -> bool:
-  return env_bool("SCALY_EXP_GUARD_RATIO_MIN")
+  return env_bool("SCALY_EXP_GUARD_RATIO_MIN", default=True)
 
 
 def _demanded_coords_enabled() -> bool:
-  return env_bool("SCALY_EXP_DEMANDED_COORDS")
+  return env_bool("SCALY_EXP_DEMANDED_COORDS", default=True)
 
 
 def _split_static_pieces_enabled() -> bool:
-  return env_bool("SCALY_EXP_SPLIT_STATIC_PIECES")
+  return env_bool("SCALY_EXP_SPLIT_STATIC_PIECES", default=True)
 
 
 def _restrict_internal_level() -> Literal["1", "public"] | None:
   name = "SCALY_EXP_RESTRICT_INTERNAL"
   if (env(name) or "").strip().lower() == "public":
     return "public"
-  return "1" if env_bool(name) else None
+  return "1" if env_bool(name, default=True) else None
 
 
 def _sink_partial_stores_enabled() -> bool:
-  return env_bool("SCALY_EXP_SINK_PARTIAL_STORES")
+  return env_bool("SCALY_EXP_SINK_PARTIAL_STORES", default=True)
 
 
 def _unswitch_selects_enabled() -> bool:
-  return env_bool("SCALY_EXP_UNSWITCH_SELECTS")
+  return env_bool("SCALY_EXP_UNSWITCH_SELECTS", default=True)
 
 
 def _drop_dead_fills_enabled() -> bool:
-  return env_bool("SCALY_EXP_DROP_DEAD_FILLS")
+  return env_bool("SCALY_EXP_DROP_DEAD_FILLS", default=True)
 
 
 def _tile_outputs_enabled() -> bool:
-  return env_bool("SCALY_EXP_TILE_OUTPUTS")
+  return env_bool("SCALY_EXP_TILE_OUTPUTS", default=True)
 
 
 def _demanded_coords_vector_enabled() -> bool:
-  return env_bool("SCALY_EXP_DEMANDED_COORDS_VECTOR")
+  return env_bool("SCALY_EXP_DEMANDED_COORDS_VECTOR", default=True)
 
 
 def _compiler_experiment_key() -> tuple[tuple[str, tuple[int | bool | str, ...]], ...]:

@@ -175,7 +175,7 @@ def test_threshold_probe_switch_partitions_jit_cache(monkeypatch, isolated_cache
 
   fun = thresholds.instantiate()
   simple = increment.instantiate()
-  monkeypatch.delenv(_SWITCH, raising=False)
+  monkeypatch.setenv(_SWITCH, "0")
   assert not _probes(lower_function(fun, vector_width=1))
   off = fun._compile()
   simple_off = simple._compile()
@@ -195,5 +195,5 @@ def test_threshold_probe_switch_partitions_jit_cache(monkeypatch, isolated_cache
     assert handle.lib_path != simple_on.lib_path
     assert next(handle.lib_path.parent.glob("*.c")).read_bytes() == next(simple_off.lib_path.parent.glob("*.c")).read_bytes()
     assert fun(np.zeros(17), np.zeros(17)) == (True, 7.0)
-  monkeypatch.delenv(_SWITCH)
+  monkeypatch.setenv(_SWITCH, "0")
   assert fun._compile().lib_path == off.lib_path

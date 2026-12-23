@@ -133,7 +133,7 @@ def test_guarded_certificates_match_numpy(monkeypatch, width):
   # The skipped path stores the two flags and the two norms only.
   assert len(skipped) == 4 and all(s.op == ProgramOp.STORE and s.args[1].op in (ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT) for s in skipped)
   _check("", certificates)
-  monkeypatch.delenv(_SWITCH)
+  monkeypatch.setenv(_SWITCH, "0")
   assert not _guards(lower_function(certificates, vector_width=width))
 
 
