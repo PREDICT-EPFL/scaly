@@ -5493,6 +5493,10 @@ tests/passes/range/test_seed_pairs.py::test_supported_nonfloating_elementwise_us
 tests/passes/range/test_seed_pairs.py::test_supported_scatter_sum_keeps_its_absorbed_operands
 tests/passes/range/test_share_across_fills.py::test_share_across_fills[False]
 tests/passes/range/test_share_across_fills.py::test_share_across_fills[True]
+tests/passes/range/test_sink_partial_stores.py::test_sinking_limits_the_operand_footprint_of_interchanged_loops[1-1-1]
+tests/passes/range/test_sink_partial_stores.py::test_sinking_limits_the_operand_footprint_of_interchanged_loops[2-0-1]
+tests/passes/range/test_sink_partial_stores.py::test_sinking_limits_the_operand_footprint_of_interchanged_loops[2-95-0]
+tests/passes/range/test_sink_partial_stores.py::test_sinking_limits_the_operand_footprint_of_interchanged_loops[2-96-1]
 tests/passes/range/test_sink_partial_stores.py::test_sinks_only_unobserved_disjoint_reductions[0-1-False-False-False]
 tests/passes/range/test_sink_partial_stores.py::test_sinks_only_unobserved_disjoint_reductions[4-1-False-False-True]
 tests/passes/range/test_sink_partial_stores.py::test_sinks_only_unobserved_disjoint_reductions[4-1-False-True-False]

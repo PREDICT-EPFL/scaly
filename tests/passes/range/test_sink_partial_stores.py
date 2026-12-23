@@ -15,17 +15,21 @@ from tests.passes.range.test_rangeify import needs_cc
 from tests.passes.range.test_restrict_internal import _buffer, _view
 
 
-def _program(rows, *, width=1, alias=False, read_partial=False):
+def _program(rows, *, width=1, alias=False, read_partial=False, broadcast=False):
   source, result, observed = _buffer("source", 16), _buffer("result", width), _buffer("observed", max(1, rows))
   partial = result if alias else _buffer("partial", width, private=True)
   r, col = p.var("r"), p.var("col")
   target = _view(partial, col if width > 1 else 0)
   term = p.load(_view(source, p.add(p.mul(r, p.const_int(width)), col) if width > 1 else r))
+  prelude = []
+  if broadcast:
+    prelude.append(p.assign("weight", p.load(_view(source, p.add(p.const_int(8), r))), declare=True))
+    term = p.mul(term, p.var("weight", dtype=source.dtype))
   update = p.store(target, p.add(p.load(target), term))
   if width > 1:
     names = NameScope(("r", "col"))
     update, _ = LaneBuilder(names).build(p.range_("col", 0, width), [update], width, source.dtype, width, names, lambda _: 1)
-  reduction = [update]
+  reduction = [*prelude, update]
   if read_partial:
     reduction.append(p.store(_view(observed, r), p.load(_view(partial))))
   init = [p.store(_view(partial, i), p.const_float(2.0)) for i in range(width)]
@@ -63,3 +67,12 @@ def test_sinks_only_unobserved_disjoint_reductions(monkeypatch, tmp_path, rows, 
     for row in original[: rows * width].reshape(rows, width):
       expect += row
     assert results[1][0] == expect.tobytes()
+
+
+@pytest.mark.parametrize("width,limit,expected", [(1, 1, 1), (2, 0, 1), (2, 95, 0), (2, 96, 1)])
+def test_sinking_limits_the_operand_footprint_of_interchanged_loops(monkeypatch, width, limit, expected):
+  monkeypatch.setenv("SCALY_EXP_SINK_PARTIAL_STORES", "1")
+  monkeypatch.setenv("SCALY_EXP_SINK_PARTIAL_MAX_OPERAND_BYTES", str(limit))
+  # Eight matrix elements and four separately loaded broadcast weights.
+  prog = _program(4, width=width, broadcast=True)
+  assert optimize_program(prog).attrs["sunk_partial_stores"] == expected

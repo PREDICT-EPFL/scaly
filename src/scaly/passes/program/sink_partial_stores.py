@@ -9,7 +9,7 @@ from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp as Op, RangeKind, walk_program
 from ...ir.types import dtypes
 from ...utils.names import NameScope
-from ...utils.env import _sink_partial_max_lanes
+from ...utils.env import _sink_partial_max_lanes, _sink_partial_max_operand_bytes
 from ._common import rebuild_program, trip_count
 
 
@@ -50,13 +50,35 @@ def _with_body(loop: ProgramNode, statements: tuple[ProgramNode, ...]) -> Progra
   return ProgramNode(loop.op, (loop.args[0], *statements), {**loop.attrs, "body_len": len(statements)}, dtype=loop.dtype)
 
 
-def _sink(loop: ProgramNode, disjoint: Callable[[str, str], bool], names: NameScope, max_lanes: int) -> tuple[ProgramNode, ...] | None:
+def _operand_bytes(
+  reads: set[ProgramNode], definitions: tuple[ProgramNode, ...], reduction: str, trips: int, lane_names: set[str], columns: int
+) -> int:
+  dependencies: dict[str, set[str]] = {}
+
+  def index_names(expr: ProgramNode) -> set[str]:
+    return {name for var in _names(expr) for name in dependencies.get(var, {var})}
+
+  for decl in definitions:
+    dependencies[decl.attrs["target"]] = index_names(decl.args[0])
+  # A load can touch one element per combination of the axes that its address uses.
+  footprint = 0
+  for load in reads:
+    indices = index_names(load.args[0])
+    rows = trips if reduction in indices else 1
+    width = columns if indices & lane_names else 1
+    footprint += rows * width * load.dtype.itemsize
+  return footprint
+
+
+def _sink(
+  loop: ProgramNode, disjoint: Callable[[str, str], bool], names: NameScope, max_lanes: int, max_operand_bytes: int
+) -> tuple[ProgramNode, ...] | None:
   rng, *body = loop.args
   if (
     rng.attrs.get("kind") not in (RangeKind.SERIAL, RangeKind.REDUCE)
     or "vector_helper" in loop.attrs
     or loop.attrs.get("exit_var")
-    or not trip_count(rng)
+    or not (trips := trip_count(rng))
     or not body
   ):
     return None
@@ -66,6 +88,7 @@ def _sink(loop: ProgramNode, disjoint: Callable[[str, str], bool], names: NameSc
     return None
   group = last if last.op == Op.FOR and "vector_helper" in last.attrs else None
   lane = None
+  lane_names: set[str] = set()
   address_defs: tuple[ProgramNode, ...] = ()
   store = last
   if group is not None:
@@ -109,10 +132,20 @@ def _sink(loop: ProgramNode, disjoint: Callable[[str, str], bool], names: NameSc
     ):
       return None
 
+  reads: set[ProgramNode] = set()
   for expr in (*prelude, value):
     for node in walk_program(expr):
-      if node.op == Op.LOAD and not (expr is value and node is old) and not disjoint(buffer, node.args[0].attrs["buffer"]):
-        return None
+      if node.op == Op.LOAD and not (expr is value and node is old):
+        if not disjoint(buffer, node.args[0].attrs["buffer"]):
+          return None
+        if group is not None and max_operand_bytes:
+          reads.add(node)
+  if (
+    group is not None
+    and max_operand_bytes
+    and _operand_bytes(reads, (*prelude, *address_defs), rng.attrs["name"], trips, lane_names, int(group.attrs["vector_count"])) > max_operand_bytes
+  ):
+    return None
 
   acc = names.allocate("partial_sum")
   assignment = p.assign(acc, old, declare=True)
@@ -129,11 +162,12 @@ def sink_partial_stores(body: list[ProgramNode], disjoint: Callable[[str, str], 
   count = 0
 
   max_lanes = _sink_partial_max_lanes()
+  max_operand_bytes = _sink_partial_max_operand_bytes()
 
   def transform(stmt: ProgramNode) -> tuple[ProgramNode, ...]:
     nonlocal count
     if stmt.op == Op.FOR:
-      if result := _sink(stmt, disjoint, names, max_lanes):
+      if result := _sink(stmt, disjoint, names, max_lanes, max_operand_bytes):
         count += 1
         return result
       if "vector_helper" not in stmt.attrs:

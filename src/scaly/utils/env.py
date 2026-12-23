@@ -89,6 +89,10 @@ def _sink_partial_max_lanes() -> int:
   return _experiment_int("SINK_PARTIAL_MAX_LANES", 8)
 
 
+def _sink_partial_max_operand_bytes() -> int:
+  return _experiment_int("SINK_PARTIAL_MAX_OPERAND_BYTES", 0)
+
+
 def _demand_max_coords() -> int:
   return _experiment_int("DEMAND_MAX_COORDS", 8192)
 
@@ -257,7 +261,7 @@ def _compiler_experiment_key() -> tuple[tuple[str, tuple[int | bool | str, ...]]
   if restrict := _restrict_internal_level():
     settings.append(("restrict-internal", (restrict,)))
   if _sink_partial_stores_enabled():
-    settings.append(("sink-partial-stores", (_sink_partial_max_lanes(),)))
+    settings.append(("sink-partial-stores", (_sink_partial_max_lanes(), _sink_partial_max_operand_bytes())))
   if _unswitch_selects_enabled():
     settings.append(("unswitch-selects", (_unswitch_max_nodes(),)))
   if _tile_outputs_enabled():
