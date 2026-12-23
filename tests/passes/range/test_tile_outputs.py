@@ -15,6 +15,7 @@ from scaly.ir import range as r
 from scaly.ir.program import ProgramOp as Op
 from scaly.passes.program.vector import LaneBuilder
 from scaly.passes.range import ScheduleTarget, lower_function
+from scaly.utils.env import _compiler_experiment_key
 from scaly.utils.names import NameScope
 from tests.codegen.test_float32 import _run_raw
 from tests.passes.range.test_rangeify import needs_cc
@@ -89,3 +90,76 @@ def test_decline_unsafe_runtime_tile(hazard):
     lower = import_module("scaly.passes.range.bufferize")._Bufferize(names, bindings, lanes=LaneBuilder(names))
     lower.views = {}
     assert lower.tile_disjoint(store) == (hazard == "none")
+
+
+@needs_cc
+@pytest.mark.parametrize("case", ["positive", "negative-pivot", "nan-payloads"])
+def test_tile_cholesky_column(tmp_path, monkeypatch, case):
+  @sc.function
+  def factor(a: Annotated[sc.MatrixXd, (9, 9)]):
+    return sc.linalg.cholesky(a)
+
+  samples = np.random.default_rng(26).normal(size=(9, 9))
+  matrix = samples @ samples.T + np.eye(9)
+  if case == "negative-pivot":
+    matrix[3, 3] = -1.0
+  elif case == "nan-payloads":
+    matrix = np.eye(9)
+    bits = matrix.view(np.uint64)
+    bits[4, 1] = 0xFFF8000000000012
+    bits[8, 3] = 0x7FF8000000000034
+  reference = None
+  for width in (0, 2, 3, 4):
+    monkeypatch.setenv("SCALY_EXP_TILE_CHOLESKY_COLUMN", str(int(width > 0)))
+    monkeypatch.setenv("SCALY_EXP_CHOLESKY_COLUMN_TILE_WIDTH", str(width or 4))
+    folder = tmp_path / str(width)
+    folder.mkdir()
+    lower = np.empty_like(matrix)
+    status = np.empty((), dtype=np.int32)
+    source = _run_raw(lower_function(factor, vector_width=2), folder, [matrix], [lower, status], fp_contract="on")
+    assert ("tile_output" in source) == (width > 0)
+    assert int(status) == {"positive": 0, "negative-pivot": 4, "nan-payloads": 5}[case]
+    assert not lower[np.triu_indices(9, 1)].view(np.uint64).any()
+    if reference is None:
+      if case == "positive":
+        np.testing.assert_allclose(lower, np.linalg.cholesky(matrix), rtol=1e-14, atol=1e-14)
+      reference = lower.tobytes(), status.tobytes()
+    else:
+      assert (lower.tobytes(), status.tobytes()) == reference
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+def test_decline_overlapping_reduction_scan(overlap):
+  tile = import_module("scaly.passes.range.bufferize")._tile_scan_reduction
+  f64 = sc.dtypes.float64
+  i, k, t = p.var("i"), p.var("k"), p.var("t")
+  acc, a, b = [p.var(name, f64) for name in ("total", "even", "odd")]
+  out, rows, coeff = [p.buffer(name, f64, (24,), address_space="private") for name in ("out", "rows", "coeff")]
+  dest = p.view(out, [i])
+  zero = p.const_float(0.0, f64)
+
+  def term(at):
+    return p.mul(p.load(p.view(out if overlap else rows, [p.add(i, at)])), p.load(p.view(coeff, [at])))
+
+  body = [
+    *(p.assign(v.attrs["name"], zero, declare=True) for v in (acc, a, b)),
+    p.for_(
+      p.range_("k", 0, 2, step=2, kind=p.RangeKind.REDUCE),
+      [p.assign("even", p.add(a, term(k))), p.assign("odd", p.add(b, term(p.add(k, p.const_int(1)))))],
+    ),
+    p.assign("total", p.add(acc, a)),
+    p.assign("total", p.add(acc, b)),
+    p.for_(p.range_("t", 2, 3, kind=p.RangeKind.REDUCE), [p.assign("total", p.add(acc, term(t)))]),
+    p.store(dest, acc),
+  ]
+  assert (tile(p.range_("i", 0, 7, carried=True), body, dest, set(), 3, NameScope()) is None) == overlap
+
+
+def test_cholesky_column_tile_cache_key(monkeypatch):
+  monkeypatch.delenv("SCALY_EXP_TILE_CHOLESKY_COLUMN", raising=False)
+  monkeypatch.setenv("SCALY_EXP_CHOLESKY_COLUMN_TILE_WIDTH", "3")
+  frozen = _compiler_experiment_key()
+  monkeypatch.setenv("SCALY_EXP_TILE_CHOLESKY_COLUMN", "1")
+  assert _compiler_experiment_key() == (*frozen, ("tile-cholesky-column", (3,)))
+  monkeypatch.delenv("SCALY_EXP_CHOLESKY_COLUMN_TILE_WIDTH")
+  assert _compiler_experiment_key() == (*frozen, ("tile-cholesky-column", (4,)))

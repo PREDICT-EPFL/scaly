@@ -81,7 +81,7 @@ def test_scalarizing_a_call_keeps_int64_to_float32_rounding(mode):
   assert fn(np.array(1.0)) == np.array(value, dtype=np.int64).astype(np.float32).astype(np.float64).item()
 
 
-def _run_raw(prog, tmp_path, inputs, outputs, *, dialect="gnu"):
+def _run_raw(prog, tmp_path, inputs, outputs, *, dialect="gnu", fp_contract="off"):
   verify_program(prog)
   params = prog.args[-1].args[: prog.args[-1].attrs["param_count"]]
   declarations = ", ".join(f"{param.dtype.c_type}* a{i}" for i, param in enumerate(params))
@@ -96,7 +96,9 @@ def _run_raw(prog, tmp_path, inputs, outputs, *, dialect="gnu"):
   path, library = tmp_path / "kernel.c", tmp_path / "kernel.so"
   path.write_text(source)
   subprocess.run(
-    [*c_compiler(), "-std=c99", "-O2", "-ffp-contract=off", "-shared", "-fPIC", str(path), "-lm", "-o", str(library)], check=True, capture_output=True
+    [*c_compiler(), "-std=c99", "-O2", f"-ffp-contract={fp_contract}", "-shared", "-fPIC", str(path), "-lm", "-o", str(library)],
+    check=True,
+    capture_output=True,
   )
   function = ctypes.CDLL(str(library)).run
   function.argtypes = [ctypes.c_void_p] * len(params)
