@@ -346,7 +346,7 @@ and the `astra/round*.md` notes.
   with a number per ablation; the shortest ordered list of general rules from 1.48x toward the
   2.3x the north stars allow; which third robotics task tests generality hardest.
 - **Rule E delivered by Opus** in its own checkout
-  (`/Users/tudoroancea/.t3/worktrees/scaly/ted-97726462-2862304357e346f6`, one commit on top of
+  (`<worktrees>/ted-97726462-2862304357e346f6`, one commit on top of
   the attribution commit, "Experiment: run a group of pure private producers under one scalar
   if", switch `SCALY_EXP_GUARD_PRODUCERS=1`). Not yet cherry-picked here: Sol has uncommitted
   rule-F edits in `bufferize.py`; integrate when that file is quiet.
@@ -419,7 +419,7 @@ and the `astra/round*.md` notes.
   pass): TinyMPC family 0.5500 (**1.818x**; Astra's round-5 forecast for B, C, D as rules was
   1.82x); PIQP 1.0029 (no resolved change). Two-family score **1.346x**.
 - **Third task delivered by the second Sol** (worktree
-  `/Users/tudoroancea/.t3/worktrees/scaly/ted-e22af072-b9658acb309d4043`, one commit "Add the
+  `<worktrees>/ted-e22af072-b9658acb309d4043`, one commit "Add the
   quadcopter tracking benchmark" on top of the rule-D commit; scripts and README in
   `third_task/`). Not yet cherry-picked here (the first Sol is integrating rule E in this
   checkout).
@@ -986,7 +986,7 @@ and the `astra/round*.md` notes.
   triangle demand through vector reads). Builds `quad-r`, `rule-r`, `quad-s`, `rule-s`,
   `final6`, `quad-final6`; plans seeds 2601 to 2606.
 - **Rules P and Q delivered by the second Sol** as two commits in its own worktree
-  (`/Users/tudoroancea/.t3/worktrees/scaly/ted-e22af072-b9658acb309d4043`; P "rotate" then Q
+  (`<worktrees>/ted-e22af072-b9658acb309d4043`; P "rotate" then Q
   "elide", in that order on top of the coordinator tip with rule M). **Not cherry-picked yet:
   the laptop counts say neither is a clear win, so the board decides first.**
   - P (`SCALY_EXP_ROTATE_BUFFERS`): rotates both slack pairs through private storage with a
@@ -1215,3 +1215,951 @@ and the `astra/round*.md` notes.
   gap is 6.9 us; the tiling ablation is a bundle; ablations are not bounds; narrower wording
   for the unrolling flags and the tooling observation; F and H need disjoint caller buffers.
 - **Pilot closed.** Final report: `report.md`. Board idle, queue empty, nothing pushed.
+
+## Phase 2 (2026-12-22)
+
+Ted asked to commit and push. Pushed `ted/pi-zero-compiler-experiment` (rules, board tools and
+the tracked note `internal/notes/pi_zero_compiler_2026_12_21/`) and
+`ted/pi-zero-compiler-experiment-rejected` (P and Q as measured). Raw results stay local.
+
+Ted approved continuing and set three things to know before stopping: parity with devrush or
+better; some idea of the ceiling; every rule we want is on by default and tuned, or has a
+stated reason to be off. Plan: `PLAN.md` at the worktree root (untracked). Astra round 13
+corrected my next-steps view (a relaxed TinyMPC variant exists; 2.68x is a reference, not a
+ceiling; the transfer diagnostic is weak evidence either way) and proposed the combined
+breadth and per-program-choice experiment that P2 and P3 carry out.
+
+Started: P0, the full suite with the final switch set on
+(`internal/scratch/default-on/suite-all-on.log`); P1, Sol on devrush parity (`devrush/`);
+Astra round 14 reviewing the plan.
+
+P0 result: whole suite with the final switch set on, 6,247 passed, 8 failed, 32 skipped,
+13 xfailed. Six failures are the expected C snapshot differences (`spjac`, `vmap`, `wide`,
+`workspace`, `jac`, `seed_pairs`). The other two: `test_program.py` counts `ABS` written twice
+where it expects once for `x.abs().max()`, and `test_inspect.py` sees a different pass list.
+No wrong numerical result anywhere in the suite.
+
+Astra round 14 on the plan: withhold held-out timings until the defaults freeze; make the
+devrush comparison's timed boundary identical and add one shared factorization kernel; tune
+interdependent rules (C, F, H, T) jointly; bring la015 in before freezing; skip the machine
+floor unless cheap; defer the per-program choice experiment. All folded into `PLAN.md`.
+
+Running: P1 Sol (devrush parity), P2 Sol (breadth corpus; split frozen in `breadth/split.md`,
+23 calibration and 12 held-out cells), P3a Sol in its own worktree (legality, tunable
+parameters, triage of the two failures; no defaults flipped), P4 Opus 5.6 (ceiling). P5
+(la015) waits for P2's tracked edits to be committed and pushed.
+
+Committed and pushed P2's tracked edits ("Widen the board corpus ..."): more samples per
+solver case with the pilot samples kept at their indices, `tinympc_random` and
+`piqp_random_mpc` cases, board tools for several samples and Linux. I ran Ruff and the 75
+benchmark tests before committing. The ssh agent stopped answering, so the push went over
+HTTPS with the GitHub CLI's login.
+
+Protocol note from P2: its smoke run briefly timed the held-out random PIQP cell natively on
+the laptop; the console showed only pass or fail, and it deleted the timing files unread. No
+held-out timing has been seen or used.
+
+P5 started: Sol on la015, native x86 pass over the calibration and pilot cells (baseline
+against final, leave-one-out, the joint C/F/H/T matrix, lane limits 4 to 16), with the
+reservation rule of the benchmark protocol.
+
+P2 coverage (rules that change the generated C, of 23 calibration cells): B 3, C 6, D 7, E 9,
+F 2, G 3, H 4, I 13, J 9, K 3, L 14, M 21, N 10, O 6, R 0, S 3, T 2. Rule R fires on no
+calibration cell (only the quadcopter pilot cell so far). Native output bytes equal to the
+baseline's on all 35 cells and 74 samples. Board manifests hold only calibration cells.
+
+P3a delivered (worktree `ted-0ceaa437-...`, three commits, report
+`internal/scratch/default-on/p3a.md` there). Findings:
+- The two non-snapshot failures were test expectations. Rule I writes `abs` in two loops
+  because a NaN result replays the reduction in order to recover the original NaN bits; no
+  redundant work on the fast path.
+- F, forward H and T cannot be proved legal on the TinyMPC pilot: the clip and dual pairs use
+  separate caller output pointers, so their disjointness is a calling-convention promise. With
+  proved-only fusion TinyMPC keeps reverse-scan producer fusion and loses the rest.
+  `SCALY_EXP_ASSUME_DISJOINT_ARGUMENTS=1` restores the measured kernels byte for byte.
+  The PIQP cells are unaffected. "Pilot final" now means the final set plus that opt-in.
+- M's proofs (restrict and store sinking) both assume the workspace does not overlap any
+  argument. The Python call path guarantees it by construction (fresh outputs and workspace
+  per call); no native entry point promises it in writing.
+- N does not subsume D: on TinyMPC N leaves a branch inside each row loop where D guards both
+  copies once. D stays.
+- Every heuristic number is now an environment parameter in the cache key (table in p3a.md).
+  H has a profitability test (carried lanes + forwarded lanes + new constants, budget 16):
+  the 4-state safety filter scores 14 and 11 and fuses; the 12-state diagnostic scores 18 and
+  17 and does not.
+- Suites on its tree: switches off 6,257 passed; pilot settings 6,251 passed and exactly the
+  six snapshot failures.
+P3b started in the same worktree: Pi tuning in priority order (stake of the interface
+question, joint TinyMPC matrix, B probe, I cap, D against N, leave-one-out, R widths).
+
+Astra round 15 on the interface question: two contracts, one decision. (1) The workspace is
+private for the duration of a call: M needs it, and so do C, G, K, S and O, whose private
+storage must stay private after packing; this is the foundational one. (2) Every output is
+disjoint from every other output and from every input: the extra premise for F, forward H
+and T; read-only inputs may overlap. State both as byte-range requirements in the generated
+header and the interface guide (`restrict` alone cannot express leaves behind pointer
+arrays). Prefer documented contracts plus optional debug assertions over a runtime dispatch
+between two kernels. Until Ted decides: proved-only fusion as the native default, stronger
+assumptions only where construction guarantees them (the Python path), both policies
+reported separately. H's budget: plausible proxy, overfit threshold, keep 16 provisional and
+look for a broad stable interval. R: fold into the tiling work; keep the narrow matcher on
+only if the quadcopter gain confirms and x86 shows no regression.
+
+P2 host facts (all 35 cells, `breadth/cells.csv`; laptop was under concurrent study load, so
+the time ratios are rough). Final set against baseline: kernel text geometric mean 0.90,
+largest 1.04 (`unbumpercars/hess:4`); generation time 1.11, largest 1.54 (`chain/hess:9`) and
+1.48 (`cholesky/factor:4`, a tiny kernel); cold compile 0.94, largest 1.29
+(`piqp_random_mpc:4`). Native stack: `oscillating_masses/multistage:20` +12%, everything
+else within 2% or smaller. On every function-evaluation cell only M (restrict keywords) and
+sometimes L change the C, and the kernel text size is unchanged: the rules are shaped by
+solvers and are close to no-ops on oracles, pending timing. Coverage over all 35 cells:
+M 33 (restrict 33, store sinking 7), L 19, I 15, N 11, E 10, J 10, D 8, C 7, O 6, H 5,
+B 4, G 4, K 4, S 4, F 2, T 2, R 0.
+
+First breadth timing on the board (P2, `breadth-board-1`, 0 of 480 blocks disturbed, all
+hashes equal). Final set over baseline, candidate time / baseline time: safety filter
+horizon 10 0.5066 (1.97x), horizon 30 0.4131 (2.42x); random TinyMPC (3 states, 2 inputs,
+horizon 6) 0.9984 and (5, 2, horizon 10) 0.9448 (1.06x). One regression over 2%: random
+horizon 6 sample 1 (108 iterations) 1.0254 [1.0254, 1.0256]. Cholesky 1.000 at both sizes.
+Reading: the TinyMPC gain transfers across horizons of the same problem and almost not at
+all to a different TinyMPC model. Asked P2 for a host-side diagnosis of why (which matchers
+decline, and where the random cells spend their instructions).
+
+P2 diagnosis of the random TinyMPC cells (`breadth/README.md`, "Why the TinyMPC gains
+differ"): rule F declines because (1) the random models take runtime bound arrays, and
+`_clip_bound` wants a scalar constant, and (2) odd state widths 3 and 5 fail the width-two
+check. F gates forward H and T, so only C and reverse H transfer. B declines on horizon 6
+because its input norms have 10 entries, under the floor of 16. Static instruction counts
+(native, baseline to final): safety 10 iteration work 818 to 604 and stopping tests 682 to
+400; random 6 867 to 903 and 310 to 152; random 10 1172 to 974 and 302 to 150. So the
+safety filter's gain is a property of that problem's shape as the rules stand.
+Decision: generalize F to loaded per-coordinate bounds and odd widths (P3 Sol, in its
+worktree, while it waits on the board), measure on the two random calibration cells, and
+keep `tinympc_random:15` as the held-out test of that generalization. B's floor is already
+a tunable covered by P3b step 3.
+
+P2 complete (`breadth/README.md`, `breadth/cells.csv`): 2,320 Pi blocks, 23 calibration
+cells, 58 samples, 20 pairs each, output bytes equal across arms everywhere; disturbed blocks
+by batch 23/80, 0/480, 5/320, 40/1440. Final set, candidate / baseline time:
+- oscillating masses, horizons 3, 10, 20: sparse 0.8522, 0.8453, 0.8285; dense 0.8272,
+  0.8549, 0.9576; multistage 0.7266, 0.6095, 0.6363.
+- function evaluation (npmpc and npmpc_decoder Jacobians and Hessians, two sizes each):
+  0.9980 to 1.0020, every interval containing or touching 1. Cholesky 1.0000.
+- TinyMPC as recorded above.
+The only regression over 2% on the board is random TinyMPC horizon 6 sample 1 (1.0254).
+No held-out cell ran on the Pi.
+P3 Sol committed "Fuse clip and dual updates with runtime bounds" in its worktree: F now
+fires on odd widths and loaded bounds, forward H on both pairs of both random cells, T on
+the state pair; 45 native sample pairs byte-identical; pilot and safety filter C unchanged.
+Board timings for it are queued.
+
+P5 complete: la015 native x86 pass (Zen 4, GCC 13.3, four double lanes, `-O2 -march=native
+-mno-avx512f`), 62,320 blocks, all case checks pass. Numbers in `la015/summary.md`.
+- Baseline over the pilot's final set: safety filter 1.65, 2.00, 1.72 (horizons 10, 20, 30);
+  random TinyMPC 1.03, 1.10; masses sparse 1.10 to 1.12, dense 1.04 to 1.12, multistage 1.21,
+  1.37, 1.30; quadcopter 1.32; function evaluation 0.9975 to 1.0061; Cholesky 1.000.
+- **Exactness does not hold under GCC's default contraction:** 38 of 64 samples differ from
+  the baseline's bytes. `LOCAL_CARRIES` alone causes the TinyMPC differences and
+  `SINK_PARTIAL_STORES` alone the PIQP ones; all vanish with `-ffp-contract=off`. Keeping a
+  value in a local instead of memory lets GCC fuse a multiply with a later add across
+  statements. Clang (Pi and macOS) contracts only within a statement, which is why every Pi
+  and laptop check was byte-identical.
+- F, R and T do not change the C at four lanes; the unroll cap pragmas are Clang-only.
+- Leave-one-out regressions over 1% that repeated: L on both random TinyMPC cells (5.6%), H
+  on random 10 in the full set (4.0%), I on safety 10 and 30, sparse 10 and multistage 3 (1 to
+  2.9%), K, S and restrict on the quadcopter (1.3 to 2.9%), G on multistage 3 (2.7%), O on
+  dense 3 and 20 (1.6 to 1.9%), D on safety 30 (1.3%), N on random 6 (1.4%), sinking on
+  multistage 3 (1.5%).
+- Largest gains: B 1.30 to 1.57 on the safety filter, C 1.23 to 1.38 there and 1.04 to 1.11 on
+  the random cells, E 1.04 to 1.11 on all ten PIQP cells, sinking 1.15 on the quadcopter, L
+  1.12 on safety 20 and multistage 10, N 1.03 to 1.06 on masses.
+
+P3b step 1, the stake of the interface question (Pi, 1,200 blocks, all checks and hashes
+pass, no disturbed block; 60 pairs at horizon 20, 20 at horizons 10 and 30). Safety filter,
+candidate / baseline time, horizons 10, 20, 30:
+- baseline to proved-only fusion: 0.6370, 0.5187, 0.5740 (1.57x, 1.93x, 1.74x);
+- proved-only to the disjoint-outputs opt-in: 0.7953, 0.6908, 0.7190 (a further 1.26x,
+  1.45x, 1.39x; the weakest single sample still saves 13.3%).
+Horizon 20: text 8,676 to 7,428 to 5,556 bytes, stack 3,640 to 2,408 to 1,576. So the promise
+that outputs do not overlap is worth 20 to 31% of solve time on this problem; without it the
+TinyMPC pilot cell is 1.93x instead of 2.79x. M's workspace premise was held equal in both
+arms and is not part of this number.
+Asked la015 for a follow-up on the GCC contraction finding (what is fused, the price of
+`-ffp-contract=off`, whether the baseline's own bytes move with the optimization level) and
+Astra (round 16) for the reading of both result sets.
+
+Astra round 16. Exactness: the x86 result fails the study's byte-identity test under the
+measured flags; the baseline's own sensitivity would explain why the test is fragile, not
+erase the failure. Report two comparisons with matched flags: ordinary flags with largest
+differences, residuals, statuses and iterations (contraction can flip a stopping decision
+near a tolerance, so look for it), and contraction off with byte identity and its speedups.
+Explicit fused multiply-adds are a separate numerical policy, not a precondition; default-on
+is allowed under the existing numerical contract if the rules pass its checks. Provisional
+defaults: B, C, E, N on everywhere; M on under the workspace contract; D, G, J, K, S, O
+provisionally on with specific checks; L on while a structural cost test is developed; H, F,
+T reassessed jointly after the generalized F; I on for the measured A53 recipe and off under
+GCC pending confirmation; R narrow. Run the H x L factorial on the random cells first. Exit
+measurement: keep 1.972x as the historical pilot figure, lead with frozen-default speedups
+per family, backend and machine, calibration separate from held-out, worst samples shown.
+
+Fast-forwarded the coordinator branch to P3's four commits (tip "Fuse clip and dual updates
+with runtime bounds"). Checked: switches off, the three pilot cells generate the same C as
+`pilot` and `quad-base`; pilot final (now including `ASSUME_DISJOINT_ARGUMENTS=1`, added to
+`internal/scratch/default-on/final_env.sh`) gives the same C as `final7` and `quad-final6`.
+Ruff and ty pass. Whole suite with switches off running
+(`internal/scratch/default-on/suite-merged-off.log`). Asked la015 and P3 for the H x L
+factorial and la015 for the numerical characterization.
+
+Whole suite with switches off on the merged tree: 6,270 passed, 32 skipped, 13 xfailed. Pushed the branch (tip "Fuse clip and dual updates with runtime bounds").
+
+la015 follow-up on contraction (details appended to `la015/summary.md`): with
+`-ffp-contract=off` on both arms every sample is byte-identical and the pilot cells measure
+1.980, 1.310, 1.298 (geometric mean 1.499). The baseline's own bytes change between GCC -O2,
+GCC -O3 and Clang -O2 on the PIQP cell, so byte identity under default contraction was never
+a property of the baseline. Under default flags all 38 differing samples keep status and
+iteration count; near stopping boundaries the rules can shift a solve by one iteration (1 of
+96 TinyMPC probes, 52 of 281 PIQP probes), as any rounding change can. Contraction off costs
+the baseline up to 3.9% and the full set up to 6.9%. H x L on x86: on random 10 the best arm
+is without both (1.19 against 1.10 full); on random 6 L costs 5.5% and H gives 1.5%.
+Applied and pushed la015's board-tool patch ("Let the board tools generate for the native
+compiler's own recipe"); Pi recipe C unchanged, 75 benchmark tests pass.
+
+**Decisions by Ted, 2026-12-22:** "yes to the buffer contract, accept the GCC rounding".
+- Buffer contract: generated entry points require a workspace that is private during the
+  call and outputs disjoint from each other and from every input; read-only inputs may
+  overlap. Pilot final with the disjoint-arguments premise is the policy the defaults are
+  tuned toward; proved-only is the opt-out. P3 Sol adds the contract text to the generated
+  header and the interface guide, an off-by-default assertion macro, and a test pinning the
+  Python path, before the freeze.
+- GCC rounding accepted: local carries and store sinking are not held back for it. The
+  statement of exactness is "byte-identical with contraction off or statement-local".
+Devrush (draft, worker not yet reported; `devrush/README.md`): devrush time over this
+branch's final set on the Pi: masses 1.194, quadcopter 1.829, safety filter 2.862; devrush
+over main's baseline: 0.7226, 1.1045, 1.0252.
+
+**P3b step 2, original joint TinyMPC matrix (Pi, 4,920 blocks, bytes equal, no disturbed
+block).** Time against baseline at safety filter horizons 10/20/30:
+
+| rules on (with B) | h10 | h20 | h30 |
+| --- | --- | --- | --- |
+| C | 0.649 | 0.590 | 0.663 |
+| C + reverse H | 0.648 | 0.554 | 0.614 |
+| C + F + H | 0.561 | 0.438 | 0.488 |
+| C + F + H + T | 0.537 | 0.413 | 0.463 |
+| F (C off) | 0.831 | 0.731 | 0.780 |
+| F + forward H (C off) | 0.780 | 0.691 | 0.735 |
+| F + H (C off) | 0.747 | 0.648 | 0.678 |
+
+So C is the largest single contributor, F and H add to it rather than replace it, and T is
+worth a further 4 to 6%. Random cells with the pre-generalization F: 1.012 (h6), 0.933 (h10).
+Scan live-value budget: 12 costs 2.3 to 3.5% on safety against 16; 16 to 32 give identical
+source, as do lane caps 8 to 16; cap 4 costs 3.7% on random h10 against cap 8 at budget 12.
+So both current values (16, 8) sit inside a flat interval on this corpus. Direct 60-pair
+confirmations of T and of the budget are queued. Queue order at 14:40: ceiling (22 batches)
+and devrush (3) run before the revised P3b groups (generalized F on random cells, H x L,
+confirmations); the worker reordered only its own 19 lines.
+
+P3b, 15:30: all remaining tuning sources and builds are frozen (probe sweep: 1,550 source
+profiles over 31 base stacks and five cells, 222 distinct cell/source builds; steps 4 to 7
+frozen earlier; confirmations reuse the staged sources). The worker now starts the contract
+work (header and guide text, opt-in debug range checks, Python ownership test). Defaults and
+snapshots unchanged. Revised random-cell timings still queued behind ceiling and devrush.
+
+Buffer contract implemented by the P3 Sol as three commits on its tree (not yet on the
+coordinator branch): contract comment in the generated C and C++ headers plus a paragraph in
+the interface guide; `SCALY_DEBUG_BUFFERS` compile-time range check (pointer entry returns
+`SCALY_ERR_OVERLAP` = 6, the typed void entry aborts); a test pinning that Python calls,
+including a nested call, give disjoint outputs and workspace. Coordinator review: logic
+correct. Asked for (1) a separate snapshot commit with switches off, because the header and
+source bytes change and the snapshot test would otherwise fail until the freeze; this revises
+"no regeneration until the freeze" for the contract text only; (2) confirmation of the byte
+span of non-double leaves at the CasADi entry; (3) a note that solver option arrays are not
+range checked. Fast-forward and push wait on both full-suite results.
+Follow-up: snapshot refresh committed with switches off ("Refresh generated buffer contract
+snapshots": 20 files, 440 additions, no deletion; coordinator checked the added lines are
+only the contract comment, the status define and the debug blocks). CasADi exports accept
+only float64 leaves, so the span size is right there. Solver option arrays are read-only and
+unchecked. A further commit records 16 new test ids in `tests/baseline/pytest_nodeids.txt`.
+Full-suite results on the refreshed tree pending.
+
+**Contract commits on the branch and pushed; queue stall fixed (16:00 to 16:30).**
+Suites on the worker's tree after the snapshot refresh: switches unset 6,273 passed, 32
+skipped, 13 xfailed; pilot final 6,267 passed plus exactly the six known rule snapshots
+(jac, seed_pairs, spjac, vmap, wide, workspace). Its tree lacked the board-tool commit, so
+no fast-forward: cherry-picked the five commits in order (document, debug check, Python
+ownership test, snapshot refresh, test id list), then ty, Ruff and 199 targeted tests
+(benchmarks, snapshots, C/JIT/typed-entry/CasADi codegen) on the merged tree. Pushed over
+HTTPS after a clean private-name check.
+
+Tooling failure: at 15:55 the upload of `nsq-c-tiles` failed once (scp exit 1, cause not
+found; Pi healthy, 51 GB free, a second stale `.upload-*` directory from an earlier devrush
+preflight shows it has happened before). `queue.sh` ignored the failure and then waited
+forever for a status from a directory that was never created, so the whole queue stalled
+(about 4 minutes lost; the P3 Sol noticed). Recovery: stopped the driver and the stuck
+script, put the batch back at the head of the queue, started one driver; it uploaded and
+started at 15:59. `queue.sh` now retries an upload five times, skips with a "SKIPPED" line
+when the board answers and the directory is missing, and still waits without limit for an
+unreachable board. Old script kept as `queue.sh.before-retry`; same fix installed in the P3
+worktree's copy and committed to the tracked note. Tooling lesson for the production
+design: every board step needs an explicit success check, and "batch missing" must be told
+apart from "board unreachable".
+Correction, same afternoon: the worker's suite counts included one more commit, "Keep code
+shape checks focused on lowering" (two source-shape assertions in `tests/function/test_loop.py`
+and `tests/passes/range/test_calls.py` that the debug blocks disturbed). The first push
+lacked it, so those two tests failed on the pushed tip for a few minutes. Fast-forwarded,
+ran the whole suite on the coordinator tree with switches unset (6,273 passed, 32 skipped,
+13 xfailed), pushed. Lesson: compare the worker's tip with what I merge before quoting its
+suite counts.
+
+**P4 ceiling report in (Opus 5.6, 18:10), `ceiling/README.md`.** 22 board batches, all pass
+`Sample.check`, at most 5 of 360 blocks flagged. Speed over the baseline:
+
+| Cell | Rules now | Hand-written, same bytes | Relaxed |
+| --- | --- | --- | --- |
+| Quadcopter | 1.66x | 2.72x | 3.00x (direct) |
+| Masses | 1.65x | 1.99x (chained) | 2.14x (chained) |
+| TinyMPC safety filter | 2.79x | 3.57x (chained) | 4.03x (chained) |
+
+- The old 1.61 ablation splits, additively in time: Cholesky tiling 1.196, triangular-solve
+  tiling 1.212, clears 1.112, copies 1.018; both tilings 1.391, clears and copies 1.140, all
+  four 1.532, the compiler's own code for those parts 1.598.
+- Relaxed steps on the quadcopter: one reciprocal per pivot 0.926, explicit fused
+  multiply-adds 0.999 (nothing), split sums 0.976 then 0.991. No iteration count changes on
+  the samples or in a 300-step closed loop; largest difference from exact 3.3e-9, the
+  reference solver differs by 5.6e-9.
+- From the current rules, one hand-written part at a time: factorization 0.699 (1.66x ->
+  2.38x), cost product 0.946, constraint products 0.994, right-hand side and substitution
+  0.997; all four 0.628.
+- Worker's judgement for a general compiler on the quadcopter: 2.3 to 2.5x same bytes, 2.5
+  to 2.7x relaxed, carried by tiled Cholesky and triangular solve (about 0.24 of current
+  time, modelled), one-triangle tiled assembly (0.08, modelled), a symmetric matrix-vector
+  product reading one triangle (0.054, measured). The timing model was optimistic by up to 9%.
+- Machine floor for the relaxed instruction trace: 0.93 ms against 3.05 ms measured; loose.
+- Negative findings kept: explicit fused multiply-adds, more work on the right-hand side and
+  substitution, look-ahead loads give nothing on this cell.
+Devrush's draft lists the same missing capability (blocked Cholesky with running sums and a
+reciprocal per pivot; one-triangle transpose product). Sent to Astra as round 17: review of
+the report, and whether a factorization rule is a bounded prototype for this phase or the
+first recommendation of the handoff.
+
+**Astra round 17 (review of the ceiling report, and what follows).**
+- Measurements hold. Corrections, now in section 9 of `ceiling/README.md`: tiling is 65% of
+  the extra time (74% of the four isolated changes); the 0.699 factorization replacement
+  recovers 77% of the remaining same-bytes gap and is the strongest result; the 0.999 step
+  shows no benefit of contraction in one product, not that explicit fused multiply-adds are
+  useless in general; the relaxed column mixes different relaxations (TinyMPC also has
+  zero-reference specialization and algebraic scaling, masses a changed substitution order;
+  TinyMPC hand batches used 40 pairs), so the 2.96x mean is orientation only.
+- The quadcopter estimate is the optimistic scenario: the three capabilities are 35.5% of
+  current time; recovering half gives 2.02x, three quarters 2.26x, all 2.58x. Publish the
+  sensitivity.
+- Chained masses and TinyMPC numbers: measure directly before using them as the central
+  comparison. Done: planned and queued `direct-tiny-exact`, `direct-tiny-relaxed`,
+  `direct-masses-exact`, `direct-masses-relaxed` (60 pairs, against `tiny-base` and
+  `masses-base`; the latter is a copy of the masses cell of `base`, same kernel object).
+- Scope: close phase 2 on Ted's three criteria. Then, if budget permits and independent of
+  the exit score, one bounded prototype by one Sol after the freeze: extend output tiling to
+  the independent entries within a Cholesky column (`src/scaly/linalg/dense.py` already
+  exposes the independence; rule R tiles four triangular-solve outputs, rule O removes the
+  initial clears). Keep pivot order, even/odd accumulation, the tail, the failure status and
+  the observable zeros of the upper triangle. Success: at least 5% on the whole quadcopter
+  solve over the frozen defaults, same bytes on the Pi, no material regression on smaller
+  blocks, a differential test with odd width and a failed pivot. Counterexample to keep:
+  small 4x4 factors. It earns its own row in the report, not a place in the exit score.
+- Reciprocal per pivot: opt-in recommendation for later, not a switch now. It is a distinct
+  numerical choice (intermediate overflow risk), unlike compiler contraction.
+- No change to the provisional defaults. Keep the smallest equivalent measured limits (16
+  live values, 8 carry lanes). Report frozen defaults, the best devrush backend and the
+  hand-written references separately.
+
+P3b revised step 2, first result (generalized F on the random TinyMPC cells, Pi, 240 blocks,
+bytes equal, no disturbance): B+C+F takes 0.9174 of baseline at horizon 6 and 0.8742 at
+horizon 10; every sample improves, worst 0.9287. Before the generalization the full set gave
+0.9984 and 0.9448 there. Text 6,020 -> 5,940 and 10,324 -> 8,980 bytes; stack 1,376 -> 1,144
+and 3,472 -> 2,512 bytes. B+C+F+H running.
+
+P3b revised step 2 complete (Pi, 1,800 more blocks, all output checks pass, bytes equal
+across arms; one slow-call block on random h6, median unchanged without it). B+C+F+H+T
+leads: time against baseline 0.5368 / 0.4132 / 0.4635 on safety 10/20/30 and 0.8734 / 0.8195
+on random 6/10; equal-family ratio 0.6295, worst sample 0.8811. Lane caps 8/12/16 and live
+budgets 16/20/32 give identical code for that stack; cap 4 raises random h10 to 0.8763. The
+worker will use cap 8 and budget 16 for the probe sweep once the queued direct confirmations
+of T and of the budget are in. H x L factorial started: its shared screen arm (pilot final,
+all rules, against baseline) gives 0.8762 and 0.8376 on random 6/10, so on random h10 the
+full set is about 2% slower than the five TinyMPC rules alone; the factorial should say
+whether that is rule L, as on x86.
+
+P3b H x L screen on the Pi (20 pairs, random TinyMPC h6/h10, bytes equal): H on over H off
+is 0.9489 / 0.9388 with L on and 0.9501 / 0.9350 with L off; interaction 0.9988 and 1.0040;
+L alone 0.9955 to 0.9995. So on the A53, H gains 5 to 6.5% whatever L does and L is neutral
+to slightly good. This differs from x86 with GCC, where L cost 5.6% on both random cells and
+H cost 4% on h10: the x86 penalties are a backend matter, not a property of the rules. The 2%
+by which the full set trails the five TinyMPC rules on random h10 is therefore not L; the
+leave-one-out step should find it. 60-pair factorial running.
+
+P3b: the worker found, before submitting them, that the planned manifests for steps 4 to 6
+used the pilot-final source from before the generalized F as the reference on the two random
+TinyMPC cells. It is replacing those comparisons under new names against the revised source
+and will check the replacement reference against the frozen revised kernel (preprocessed C
+and kernel text) before queueing. Nothing queued or frozen is changed; other cells keep
+their builds. Tooling note: a reference build should be named by what it contains, not by a
+label like "pilot final" whose meaning moved when a rule was generalized.
+Replacement plans for steps 4 to 6 validated by the worker: both random cells use the
+generalized F on both arms; every other cell keeps its source digests; the new reference
+preprocesses identically to the frozen revised one and matches in object sections, size and
+placement. Schedules: 5 extrema batches, 3 for D against N, 10 leave-one-out (G/J on
+multistage 3, K/S on quadcopter 10, O on dense 3/10/20 kept; K+S off on the quadcopter
+generates the same source as K off alone). No queue edits.
+
+P3b H x L confirmed at 60 pairs (Pi, 3,600 blocks, bytes equal, two slow-call blocks): H on
+over H off 0.9486 / 0.9336 with L and 0.9500 / 0.9330 without, on random h6 / h10;
+interaction 0.9986 and 1.0006; L on over L off 0.9968 / 1.0007 with H and 0.9982 / 1.0000
+without. Every sample's H interval is below 1 at both L settings. Conclusion for the A53
+recipe: H on (5 to 6.7%), L neutral on these cells. Direct T confirmation running, then the
+three placements of the live-value budget.
+
+P3b direct confirmations (60 pairs, all pass `Sample.check` and byte comparison, no
+disturbance): T against H without T 0.9598 / 0.9494 at safety horizons 10 / 30; live-value
+budget 16 against 12 is 0.9763 at every verified placement on safety h20, every interval
+below 1. Step 3 (probe sweep) uses B+C+F+H+T with lane cap 8 and budget 16; nine probe
+settings reduce to three schedules and ten distinct cell/source contrasts. Queued after
+them: 5 extrema batches, 3 for D against N, 10 leave-one-out, 3 for tile width.
+
+Devrush update (worker's README, backend screen with 10 pairs per sample): devrush's sparse
+backend is its fastest on the quadcopter (0.52 of its stagewise time); with rules on, main's
+stagewise stays fastest (sparse 1.04). Best backend each: devrush / main with rules = 0.950
+on the quadcopter (chained; direct batch `p1-parity-winners-final` queued), 1.194 on masses,
+2.862 on the safety filter. Main's baseline on the quadcopter is also faster with the sparse
+backend (0.744 of multistage), so the pilot cell's 1.66x on multistage is about 1.24x from
+best baseline backend to best backend with rules. Told Ted in the 22:00 briefing.
+
+**P1 devrush parity finished (Sol, 22:50), `devrush/README.md`.** 4,740 timed blocks, all
+pass the output checks, 16 flagged for slow calls, no major fault. Devrush time over this
+branch with the pilot's final rules, on the Pi:
+- TinyMPC safety filter, fixed bounds on both sides: **2.862** (we are faster). Devrush with
+  runtime bounds is a further 1.19x slower than its own fixed-bounds build.
+- Oscillating masses, stagewise on both (fastest for both): **1.194**.
+- Quadcopter, stagewise on both: 1.829. Fastest backend each (ours stagewise, devrush
+  sparse), direct 60-pair batch: **0.959** [0.9555, 0.9631], so we take 4.3% longer.
+- Against the frozen baseline with the fastest backend each: masses 0.7226, quadcopter
+  0.7859 (sparse on both).
+- Main's own backends on the quadcopter: baseline sparse 6,926 us against multistage 9,252 us
+  on sample 0; with rules, multistage 5,578 us is fastest (sparse 1.04 of it in the screen).
+  Best baseline backend to best backend with rules is therefore about 1.24x, against the
+  pilot cell's 1.66x on multistage alone. The rules give the sparse backend about 1.19x.
+- Shared 16 x 16 scalar Cholesky recurrence, same graph in both compilers: devrush 5.677 us,
+  baseline 5.938, final rules 6.042 (same kernel text as baseline, so the 1.7% between our
+  two arms is placement or noise). Devrush's plain Cholesky is 4 to 6% faster.
+- Devrush techniques this branch lacks, with devrush's own recorded gains: blocked Cholesky
+  with running sums and one reciprocal per pivot; a matrix times its own transpose computing
+  one triangle; hybrid assembly of the condensed stagewise system.
+Consequence for the exit measurement: report the quadcopter with both of main's backends
+and against devrush's sparse backend; do not present 1.66x alone.
+
+Ceiling follow-up `nsq-c-f6sch`: 0.9521 (model 0.919). Of the factorization's 0.301, assembly
+is about 0.048 and Cholesky plus triangular solve about 0.253. Added to section 9 of the
+ceiling report. This supports aiming the optional prototype at the Cholesky and solve.
+
+P3b step 3, probe screen (Pi, 1,200 blocks, hashes equal, no disturbance), against the
+current 2 probes / minimum length 16 on top of B+C+F+H+T:
+- 2 probes, minimum length 8: balanced-family ratio 0.9585. The C changes only on random
+  h6, where the samples with 1, 108 and 14 iterations take 1.0270, 0.7499 and 0.7805.
+- 1 probe, minimum length 8: 0.9620, but 3.9% and 4.4% worst late losses on safety h10 / h20.
+- No probing: 1.1850, worst sample 1.6403.
+So B is clearly needed, and lowering the minimum length to 8 extends it to the 6-knot random
+problem at a 2.7% cost on a solve that stops after one iteration. 60-pair confirmations
+queued: the random h6 trade-off at three placements, and one against two probes on safety
+h10 / h20. Extrema screens running.
+
+Direct hand-written references in (collected 2026-12-23 01:55; 60 pairs each, against the
+frozen baseline, `Sample.check` and hashes pass, at most 2 pairs with observed disturbance):
+
+| Batch | Candidate / baseline | Speed over baseline | 95% bootstrap of the median ratio |
+| --- | --- | --- | --- |
+| `direct-tiny-exact` | 0.2802 | 3.569x | [0.2831, 0.2842] (median 0.2834) |
+| `direct-tiny-relaxed` | 0.2484 | 4.026x | [0.2519, 0.2520] (median 0.2519) |
+| `direct-masses-exact` | 0.5016 | 1.993x | [0.5001, 0.5030] |
+| `direct-masses-relaxed` | 0.4659 | 2.147x | [0.4646, 0.4669] |
+
+The chained 3.57x / 4.03x / 1.99x / 2.14x are confirmed to the third digit; they are now
+direct numbers. (TinyMPC lines: "Overall" weights the three samples, the median line is the
+last sample's.)
+
+P3b step 4, extrema (I) screen (Pi, five batches, all hashes equal across arms), against the
+current `short-inner` with axis bound 4:
+- `long-only` with axis bound 8 changes only random h6 / h10: 0.8861 / 0.9483; 23 of 25
+  cells emit identical C; text +64 / -96 bytes on the two cells. All three h10 samples are
+  faster (0.9457 / 0.9481 / 0.9510 in `p3b-timings.csv`; I first misread the 4.9% as a
+  loss, Astra caught it). A 60-pair confirmation `p3b-confirm-extrema-long8-p0` is queued.
+- Uncapped: slightly better equal-25 mean (0.9862 against 0.9931) but masses text grows
+  22 to 47 KB and dense 10 is 3.3% slower.
+- All axes: random h6 14.1% slower. `short-inner` bound 2: 6.5% slower.
+Provisional Pi policy: `VECTOR_EXTREMA=1`, `EXTREMA_NO_UNROLL=long-only`,
+`EXTREMA_SHORT_AXIS_BOUND=8`, pending the confirmation.
+
+Astra round 18 (2026-12-23, about 02:30), shape of the freeze:
+1. One default set everywhere, chosen on the A53 evidence. Do not use lane width as a proxy
+   for backend profitability, and do not emit two implementations behind preprocessor
+   tests. Threshold: the brief's 5%. Any repeatable cell regression over 5% against the
+   baseline must be investigated; a rule that alone costs over 5% on two related sizes
+   needs a recorded justification, a structural guard, or removal. L on x86 GCC qualifies
+   for investigation and stays on meanwhile. GCC against Clang on the same x86 machine
+   separates compiler effects from hardware effects.
+2. Probes: two, minimum length 8. On random h6 the immediate solve costs 52 ns more; the
+   other two save 36 us and 4.2 us. Profitability is roughly P(probe rejects) x cost(full
+   conjunction) > cost(probe and branch); the rejection probability depends on the inputs
+   and solver progress, so length alone cannot supply it. Keep the constant, write the
+   inequality in the card, record rejection rates. Production refinement: total work of
+   the whole conjunction, since one short reduction currently vetoes every long one.
+3. Extrema: `long-only`, bound 8. Uncapped's 0.7% does not pay for its code growth. Keep
+   the vectorization decision and the Clang unroll policy as separate facts in the card.
+   Confirm probes 2/8 and extrema long-only 8 together on random h6: both change the
+   stopping test.
+4. Freeze form agreed: defaults flip on, switches stay as opt-outs on the experiment
+   branch. Check unset against explicit settings for identical C and cache keys; keep an
+   explicit all-off control. `ASSUME_DISJOINT_ARGUMENTS=0` only turns the fusion premise
+   off; the documented interface contract still applies.
+5. Exit: no ablations on the held-out cells before scoring; diagnose unexpected held-out
+   losses afterwards, labelled exploratory. Include the brief's flags (peak working
+   memory, executable text, generation and compile time). Reconfirm the fastest-backend
+   devrush comparison directly (the 4.3% quadcopter deficit is close enough to matter).
+   Reuse earlier measurements where binaries and inputs are identical.
+6. Cards gain three items: what observable evidence explains a declined match; which
+   tuning alternatives were indistinguishable because they generated identical code; what
+   evidence would reverse the default.
+
+P3b, probe rejection counts (host instrumented builds, output bytes and iteration counts
+match the checked Pi runs; `p3b-probe-hits.json` in the worker's scratch). Stopping tests
+where a probe rejects / stopping tests, per sample, at 2 probes / minimum length 8:
+- safety h10: 0/1, 14/15, 8/9; h20: 14/15, 12/13, 10/11; h30: 0/1, 491/493, 14/15.
+- random h6: 0/1, 107/108, 13/14; random h10: 0/1, 17/106, 3/15.
+`long-only` 8 leaves all six random counts unchanged. The shortest reduction in each
+conjunction, which decides whether B applies, has length 18, 38, 58, 10, 18 on the five
+cells. So the probe rejects on nearly every continuing iteration except on random h10
+(16% and 20%), and never on the final, passing test. Joint 60-pair confirmation
+`p3b-confirm-probe-extrema-p0` queued (random h6 and h10; 2/16 + short-inner 4 against
+2/8 + long-only 8 on B+C+F+H+T+I). Worker also froze fresh C and headers for the pilots
+before the freeze, checked explicit all-off parity and identical JIT artifact, index and
+experiment keys for unset against explicit zeros and parameters.
+
+P3b step 5, D against N (Pi, 3,840 blocks, `Sample.check` and hashes pass, 104 blocks with
+slow calls, no major faults). Recommendation: both on, D minimum size 16, N budget 96.
+- D on, with N on: safety h20 0.9396, h30 0.9687. D on without N: 0.9002 / 0.9226.
+- With D on, N changes no C on the three safety horizons.
+- N on, with either D setting: masses multistage h3 / h10 / h20 0.9138 / 0.9338 / 0.9347.
+- Largest loss from D with N on: 0.35% at sparse h3 (interval crosses 1). Largest loss from
+  N with D on: 0.56% at dense h20. Neither changes the decision.
+Leave-one-out (step 6) started 03:33 with `p3b-6r-without-e`.
+
+P3b step 6, leave-one-out, first two rules:
+- E stays on. Time with E off / on: quadcopter pilot 1.1218; masses multistage 1.0882 to
+  1.1000. All 39 changed samples have interval bounds on the same side.
+- G: speed flat (off / on 1.0017 / 1.0013 / 1.0022 on multistage h3 / h10 / h20), kernels
+  336 to 416 bytes smaller with G on. One h3 sample read 0.9943 [0.9856, 1.0006] off / on,
+  so the worker queued 60-pair h3 checks at three placements. Provisionally on for size.
+  Told the worker not to spend further board time on effects under 1% unless the sign
+  could change a default.
+- J stays on. Off / on on masses multistage h3 / h10 / h20: 1.0401 / 1.0424 / 1.0450; every
+  h3 sample interval excludes 1. Worst apparent loss 0.20% on dense h10, interval spans 1.
+- K and S stay on (quadcopter pilot). K off and K+S off emit identical C (S subsumes K's
+  form there): 1.0348 off / on, samples 1.0318 / 1.0414 / 1.0313. S alone off: 1.0423,
+  samples 1.0365 / 1.0497 / 1.0409. K adds 1,088 bytes of text and S 368; stack unchanged.
+  No confirmations needed. L running; five of ten leave-one-out batches checked.
+- L stays on. Off / on: masses multistage h10 1.1315, quadcopter pilot 1.0522. Largest
+  apparent loss 0.81% on sparse h20, interval spans 1.
+- O stays on. Off / on: dense h3 / h10 / h20 1.0454 / 1.0023 / 1.0015, quadcopter 1.0744.
+  Worst sample 0.29% (dense h10 sample 1, [0.9753, 1.0169]). Text shrinks in every changed
+  cell; stack does not grow. 2,920 blocks pass. Seven of ten leave-one-out batches checked;
+  M restrict started 07:18.
+
+Drafted `internal/notes/pi_zero_compiler_2026_12_21/rules.md` (one card per rule; fields
+marked PENDING for M, R and the queued confirmations). Untracked until the freeze.
+
+P3b step 6, M:
+- Restrict level `1` stays on. Without the qualifiers: +10.1% / +9.8% on masses multistage
+  h10 / h20, +9.2% on the quadcopter. Largest apparent loss with them 0.69% on
+  `npmpc/hess` h6, interval spans 1.
+- Store sinking is a trade-off. Off / on: quadcopter 1.0967, masses dense h10 1.0321, masses
+  dense h20 0.9567 (sinking is 4.5% slower there; worst sample 4.8%, off / on 0.9541
+  [0.9508, 0.9603]), while saving 4,952 bytes of text and 304 bytes of stack on that cell.
+  60-pair repeat `p3b-confirm-sink-dense-h20-p0` queued. Asked the worker to look for a
+  structural guard: which sunk loops differ between dense h10 and h20, and a screen of
+  `SINK_PARTIAL_MAX_LANES` 0, 2, 4, 8 on the quadcopter and dense h10 / h20.
+- `public` against `1` started 09:10. Nine of ten leave-one-out batches checked.
+- Sinking lane cap cannot separate the two dense cells: cap 0 equals sinking off and caps
+  2 / 4 / 8 give identical source on the quadcopter and dense h10 / h20. Both dense cells
+  sink the same 23 two-lane reductions and no scalar loop; h10 has trip count 64 (output
+  widths 44 / 60 / 64), h20 trip count 124 (widths 84 / 120 / 124); the quadcopter sinks
+  eight two-lane loops at trip counts 12 / 16 / 28. Hypothesis (mine): sinking turns "one
+  term across all outputs" into "all terms for one chunk", and at 124 terms the operand
+  footprint leaves the 32 KB first-level cache. Asked the worker for strides and bytes
+  touched before and after, the off / on table over all seven changed cells beside trip
+  count and footprint, and, only if the cause is clean, one experimental limit expressing
+  it (default unlimited) with a 20-pair screen. Told it to drop the redundant `p3b-6s-2`.
+- Worker's trace of the seven cells sinking changes: dense h10 has 64 trips and a largest
+  operand rectangle of 33,280 bytes (gain 3.2%); dense h20 124 trips and 124,000 bytes, all
+  23 rectangles over 32 KiB (loss 4.5%); helpers of the multistage backend top out at 560
+  bytes and the quadcopter's at 3,200. Each sunk inner loop touches only about 4.5 KiB (h10)
+  and 8.75 KiB (h20) of cache lines, so the cost is re-traversal of a rectangle larger than
+  the cache, not one inner loop leaving it. Dense h3 (22 trips) shows a 0.45% loss, so the
+  sign is not strictly monotone. Dense h20's root frame shrinks by exactly 304 bytes and
+  spill / reload sites fall from 660 / 1,371 to 437 / 1,161; no new spill maps to a sunk
+  loop. Asked for a footprint limit in bytes (not trips), default unlimited, and one or two
+  diagnostic horizons between 10 and 20 (never scored) to locate the crossover.
+- Worker added `SCALY_EXP_SINK_PARTIAL_MAX_OPERAND_BYTES` (zero or unset is unlimited): a
+  bound on each read's footprint over the term and output axes its address depends on;
+  scalar sinking is not affected. At 65,536 bytes all sinking survives on dense h3 / h10 and
+  the quadcopter and dense h20's source equals sinking off, so that arm reuses checked
+  measurements. Diagnostic sizes (unscored): h14 keeps 23 of 23 loops, largest rectangle
+  62,656 bytes; h17 keeps 9 of 23, largest 90,736. `p3b-6d-sinking` queued (20 pairs, off /
+  on on the diagnostics). Four boundary tests added; default stays unlimited until the
+  timing is in.
+
+Disk (2026-12-23 09:45, at Ted's request: 12 GB free of 926): deleted the 411 emulator
+instruction traces under `probes/north_star_quad/sim/cache/*/*.trace` (31.8 GB). They are a
+cache: `sim/sim.py` regenerates a trace from `trace.elf` and the saved inputs when it is
+missing. Kept the `.out`, `ops.npy`, `lines.json` and `.elf` files, all builds, batches and
+the worker's study directory (12 GB, in use by the queue). Free space did not rise at once:
+Time Machine local snapshots from the last day still hold the blocks.
+
+P3b step 6 complete (all ten leave-one-out batches checked). M `public` against level `1`
+(2,560 blocks pass, 84 slow-call flags): keep level `1`. `public` saves 5.66% on random h6
+and 2.38% on masses multistage h10, but costs 6.18% on safety h20 (three samples +5.94% to
++6.44%, intervals exclude 1), 3.02% on safety h30, and up to 1,600 bytes more stack
+elsewhere. Safety h20: text 5,556 to 4,004 bytes, stack 1,576 to 1,936. `public` stays an
+opt-in level. Tile widths (step 7) started 10:24.
+
+P3b step 7, R tile width (quadcopter pilot, the only eligible cell; 360 blocks pass, four
+slow-call flags): widths 2 / 4 / 8 against 1 = 0.9482 / 0.9197 / 0.9257; text 134,576 /
+134,448 / 135,696 against 134,880 bytes; stack identical at 37,712. Keep width 4: every
+sample gains 7.9 to 8.2% with intervals below 1; width 8 is a tie in time (0.66%) with
+1,248 bytes more text. Probe confirmations running.
+
+Probe minimum length 8 against 16, confirmed (random h6, 60 pairs at each of three code
+placements, 1,080 blocks byte-identical, no disturbance): immediate stop 1.0270 at every
+placement; late stop 0.7498 to 0.7500; active bound 0.7805; cell 0.8439 to 0.8440. Costs
+176 bytes of text and 48 bytes of stack. Minimum 8 it is.
+
+Two probes against one, confirmed (minimum 8, 60 pairs, safety h10 / h20, 720 blocks exact):
+h10 samples 1.0003 / 0.9623 / 1.0000, h20 1.0013 / 0.9575 / 1.0017; cells 0.9874 and 0.9866.
+The second probe saves 3.8% and 4.3% on the late-stopping samples and costs at most 0.17%
+elsewhere; text +48 / +64 bytes, stack +24 / 0. Keep two.
+
+Extrema `long-only` 8 against `short-inner` 4, confirmed on random h10 (60 pairs, 360 blocks
+byte-identical, no disturbance): 0.9513; samples 0.9559 / 0.9480 / 0.9501, every interval
+below 1. Saves 96 bytes of text and 16 bytes of stack. Combined probe and extrema check
+started 11:28.
+
+Probe minimum 8 and extrema `long-only` 8 together, confirmed (60 pairs on B+C+F+H+T, 720
+blocks exact, no disturbance): random h6 0.8054, samples 0.9474 / 0.7301 / 0.7553, so the
+immediate stop no longer loses; random h10 0.9652, samples 0.9681 / 0.9628 / 0.9647. Every
+interval below 1. Text +272 / -32 bytes, stack +56 / +16.
+Open: random h10 reads 0.965 here and 0.951 in the extrema-only confirmation although the
+probe change leaves h10's source unchanged; the two batches must differ in base stack or
+placement. Ask the worker which.
+
+G confirmed neutral in time (masses multistage h3, 60 pairs at three placements, 1,440
+blocks exact): off / on 1.0019 / 1.0012 / 1.0028. The screened sample's sign does not
+repeat (0.9982 / 1.0060 / 1.0037, every interval includes 1). Keep G for the 336 to 416
+bytes of text.
+
+Sinking on masses dense h20, confirmed (60 pairs, 480 blocks exact, no disturbance): off /
+on 0.9582, four samples 0.9562 to 0.9600, upper bounds at most 0.9621. Unlimited sinking
+costs 4.4% there. A 65,536-byte footprint limit emits exactly the off arm on this cell
+(+4,952 bytes text, +304 bytes stack). Diagnostic h14 / h17 batch started 13:11.
+
+All Pi tuning batches checked (about 13:30). Sinking diagnostics, off to unlimited on (unscored
+sizes, 320 blocks exact): dense h14 1.0154, all four samples +1.3 to +1.8%, intervals above
+1; h17 1.0084, +0.1 to +1.6%, two of four intervals above 1. Smallest sunk operand at h14 is
+42,944 bytes; largest at h10 33,280. Worker recommends a footprint limit of 40,960 bytes
+(1.25 x the 32 KiB first-level data cache): keeps h10, declines h14 / h17 / h20. Its words:
+"a conservative empirical gate for these strided reductions, not a measured general cache
+crossover". Sent the freeze list to Astra (round 19) with three judgment calls: the limit,
+x86 exceptions, and what to do with remaining effort.
+
+Astra round 19 (early afternoon): endorses the freeze list as written, including the 40 KiB limit.
+1. Sinking: 40 KiB as an empirical limit on operand bytes for lane-interchanged reductions.
+   Any threshold from 33,280 to 42,943 bytes decides the measured shapes the same way; 32 KiB
+   is no more principled (it would reject 5 of the 23 h10 loops, performance unknown). Drop
+   the "1.25 x first-level cache" rationale: even h20 touches only about 9 KiB of lines per
+   inner traversal; stride, reuse distance and operand size move together. The useful future
+   experiment varies aspect ratio at fixed operand bytes.
+2. x86: no change before the exit measurement. L is the strongest candidate to investigate.
+   Keep I on pending the Clang comparison (GCC ignores its unroll pragmas). K and S deserve a
+   joint ablation on the quadcopter if the losses persist. Record G as a code-size decision
+   with a known GCC counterexample.
+3. Remaining effort: the Cholesky-column tiling prototype first. Devrush's best backend
+   beats us by 4.3%, its shared Cholesky recurrence by 6.4%, and the ceiling study points at
+   the same place. A 5% whole-solve gain would narrowly reverse the deficit. If it succeeds,
+   require a direct comparison against devrush sparse and keep the frozen score separate.
+   Investigate L and I first only if the exit run shows a material x86 regression.
+4. R: say on the card that width 4 was chosen on text with time within 1% of width 8.
+
+Freeze sent to the worker (right after): the list above, what the freeze must show (unset equals
+explicit, all-off control file, snapshots, suites), and the exit measurement E1 to E5 to
+prepare, with the held-out cells locked until the freeze is pushed. Its tally of Pi tuning:
+43,200 blocks in 69 schedules, all pass `Sample.check` and cross-arm bytes, 548 blocks with
+slow calls, no major faults. 40 KiB source parity verified on the nine affected cases.
+
+Answer to the open question on random h10: same placement (entry at offset 32 mod 64 in all
+four arms), different base stack. 0.9513 is the full pilot set (with L, D, M) against
+itself with `long-only` 8; 0.9652 is B+C+F+H+T+I. In the full set D guards the two final
+copies, L splits the max rows 1 + 9 and M qualifies four lane helpers, so the extrema loops
+are a larger share of what is left.
+
+**Freeze (2026-12-23, early afternoon; pushed before 14:20).** Fast-forwarded to the worker's four commits ("Bound
+partial-store sinking by operand footprint", "Enable the tuned compiler rules by default",
+"Refresh C snapshots for the tuned defaults", "Record the all-off compiler environment"),
+reviewed the diff (defaults in `env.py`, three test lines, six snapshots whose every changed
+byte is an added restrict qualifier or its macro), ran Ruff, ty and the full suite myself
+with nothing set (6,277 passed, 32 skipped, 13 xfailed), committed `rules.md`, private-name
+check clean, pushed. Worker-reported: all-off suite 6,271 passed plus the six expected
+snapshot differences; unset equals explicit values in C, headers and cache keys on the three
+pilots; all-off reproduces the baseline C byte for byte. Host generation / cold compile
+medians at the frozen set (ms): safety h20 112 / 143, masses h10 5,632 / 2,550, quadcopter
+h10 11,247 / 2,225.
+
+After the freeze:
+- Exit measurement E1 to E5 handed to the tuning worker (pilots 60 pairs, devrush best
+  backend each 60 pairs incl. main's own quadcopter backends, 23 calibration cells, the 12
+  held-out cells once, costs). Held-out lock lifted for that one run.
+- x86 repeat: the linked machine did not answer over T3 at about 14:15 ("may be offline or
+  asleep"). Retry later.
+- Optional prototype launched (Sol, own worktree, off-by-default switch
+  `SCALY_EXP_TILE_CHOLESKY_COLUMN`): tile independent entries of a Cholesky column; success
+  is 5% on the whole quadcopter solve with identical bytes, then a direct comparison with
+  devrush sparse. Kept outside the exit score.
+
+Exit measurement: E1 and E2 queued (about 14:20), native checks pass. E3 reuse: 20 of the 23
+calibration executables at the frozen defaults are identical in every allocated section and
+address to the ones timed in the breadth screen (only the section-header-table offset in the
+file header differs); inputs and baseline builds match. Agreed to reuse those 20
+comparisons and time only random h6, random h10 and masses dense h20. The x86 machine has
+been offline on the tailnet for about 23 hours (ssh and T3 both time out); told Ted.
+- E2 reuse: frozen sparse quadcopter against devrush sparse has both arms identical to P1's
+  60-pair `p1-parity-extra-final` (arms reversed), so that duplicate was dropped. E1 running;
+  E4 being built for its single run.
+
+**Exit E1, pilot cells at the frozen defaults (nothing set), 60 pairs, 840 blocks pass
+`Sample.check` and byte equality, two disturbed blocks (masses):**
+| Cell | Frozen / baseline | Speed | Worst sample |
+| --- | --- | --- | --- |
+| TinyMPC safety filter h20 | 0.3583 | 2.791x | 0.3622 |
+| Masses multistage h10 | 0.6034 | 1.657x | one sample |
+| Quadcopter multistage h10 | 0.6016 | 1.662x | 0.6088 |
+| Three families | 0.5067 | 1.974x | |
+Text falls on all three. Quadcopter stack 35,048 to 37,712 bytes (+7.6%), workspace fixed at
+168,768 bytes. The pilot's 1.972x is reproduced by the shipped defaults.
+
+**Exit E2, direct comparisons with devrush and between backends (about 15:40), 2,640 blocks,
+all pass the original numerical checks; 9 disturbed blocks:**
+| Comparison (ours / reference) | Time ratio | Speed | Worst sample |
+| --- | --- | --- | --- |
+| Safety filter h20, frozen / devrush fixed bounds | 0.3495 | 2.862x | 0.3561 |
+| Masses h10, frozen multistage / devrush | 0.8368 | 1.195x | one sample |
+| Quadcopter h10, frozen multistage / devrush sparse | 1.0436 | 0.958x | 1.0546 |
+| Quadcopter h10, frozen sparse / devrush sparse (reused, 60 pairs) | 1.0727 | 0.932x | 1.0730 |
+| Quadcopter, baseline multistage / baseline sparse | 1.3514 | | 1.3578 |
+| Quadcopter, frozen multistage / frozen sparse | 0.9578 | | 0.9670 |
+| Quadcopter, frozen multistage / baseline sparse (best to best) | 0.8189 | 1.221x | 0.8273 |
+| Quadcopter, frozen sparse / baseline sparse (same bytes) | 0.8373 | 1.194x | 0.8436 |
+- The rules change which backend is fastest on the quadcopter: sparse before, multistage
+  after. The honest gain for someone who already picked the best backend is 1.22x, not 1.66x.
+- Against devrush on the quadcopter we still take 4.4% longer (P1 said 4.3%).
+- Costs of best to best: text 213,760 to 134,448 B; stack plus workspace 190,800 to 206,480 B
+  (+8.2%); host generation 7,354 to 11,011 ms (+49.7%, mostly because multistage generates
+  slower than sparse: the same-backend rises are +20.5% multistage and +11.6% sparse); cold
+  compile 3,073 to 2,049 ms.
+- Not caused by the rules but visible in the table: devrush generates the quadcopter solver
+  in 0.77 s and compiles it in 0.82 s, main needs 9.1 s and 1.9 s at the baseline, and devrush
+  text is 80,704 B against our 134,448 B.
+- Same-backend generation time rises 12% to 21% on the pilots (safety 97.7 to 109.2 ms, masses
+  4,660 to 5,458 ms, quadcopter 9,140 to 11,011 ms): under the 25% flag, close enough to record.
+- E3 host costs are in for all 23 calibration cells, no flags. E3 and E4 timings wait behind
+  the three Cholesky prototype batches.
+
+**Cholesky column tiling prototype (Sol, switch `SCALY_EXP_TILE_CHOLESKY_COLUMN`, off by
+default; about 15:55): negative.** Quadcopter multistage h10 against the frozen defaults, 20
+pairs per sample, 360 blocks, every output byte identical:
+| Tile width | Candidate / frozen | 95% interval | Worst sample | Text |
+| --- | --- | --- | --- | --- |
+| 2 | 1.0540 | 1.0489 to 1.0597 | 1.0605 | +3,152 B |
+| 4 | 1.0294 | 1.0260 to 1.0327 | 1.0305 | +1,472 B |
+| 8 | 1.0426 | 1.0390 to 1.0479 | 1.0481 | +2,032 B |
+- Every width is slower; the 5% gain needed was missed, so no confirmation, no small-block
+  timing and no devrush comparison were run. Stack unchanged. Held-out cells untouched.
+- The rule keeps each output's even and odd partial sums, combine order and scalar tail, and
+  replays the scalar column when a tiled result is not a number (Clang may commute a
+  multiply's operands in the tiled code, which changes the payload).
+- Smallest reproducer: 7 x 7 dense factor, tile width 3, vector width 2. Counterexample: the
+  4 x 4 factor is already scalarized and emits identical code at all widths; masses h3 and
+  h10 also identical. The standalone 16 x 16 factor does change (text 2,916 to 4,148 B at
+  width 4) but was not timed.
+- Suites: 6,283 passed, 32 skipped, 13 xfailed with the switch unset and with it on at width
+  4. Removing the alias guard fails the overlap test. Switch-off C equals the frozen tip on
+  the three pilots.
+- Worktree `ted-927caf95-41053d09f3933e00`, two commits on top of the frozen tip, report in
+  `internal/scratch/cholesky-tile/report.md`. Not merged into the experiment branch.
+- Open question for the cards: the hand-written reference gained from a tiled Cholesky, the
+  compiler rule loses. Unknown which of the tiled body, the scalar remainder or the replay
+  guard costs the time.
+
+**Astra round 20 (about 16:05).**
+- Found a confound in the tiled builds that were timed: each calls `memset` 38 times, the
+  frozen build and the earlier unguarded tiled builds 36 (I checked the counts). The two extra
+  calls clear 2,048 and 6,272 bytes: the factor clears that rule O removes come back once the
+  replay for not-a-number results is added, about 24.7 KB cleared per factorization. So the
+  2.9% loss at width 4 may be rule O's lost proof and not the tiling.
+- One follow-up sent to Sol: width 4 with replay kept and the two fills removed (general fix
+  if small, else a labelled hand edit), timed against frozen on the quadcopter, queued behind
+  E3 and E4. Same 5% criterion; parked whatever the result.
+- The hand-written reference tiles across columns and writes the factor in place, a wider
+  schedule than the prototype. Do not write that the prototype disproves tiled factorization.
+- Prototype goes on its own branch, never merged into the experiment branch; card records the
+  negative result and the interaction with O.
+- Handoff: lead with partial devrush parity; keep both quadcopter comparisons with the 5.46%
+  worst sample; report devrush's faster generation and smaller code as real advantages and
+  our lower working memory beside them; label 1.974x as same-backend and give about 1.781x
+  with the fastest quadcopter backend on each side; describe L as the largest known GCC
+  concern with the smaller regressions still recorded and the frozen x86 run outstanding;
+  held-out results before any claim of transfer.
+
+**Exit E3, the 23 calibration cells at the frozen defaults (16:16).** 58 samples, 2,320
+blocks, all checked, cross-arm bytes equal throughout. Twenty comparisons reused on the
+loaded-image proof; 400 blocks newly timed with no disturbed block.
+| Family | Frozen / baseline | Speed |
+| --- | --- | --- |
+| TinyMPC safety filter (h10, h30) | 0.4575 | 2.186x |
+| TinyMPC random (h6 0.7174, h10 0.7944) | 0.7549 | 1.325x |
+| Oscillating masses (dense, multistage, sparse at 3, 10, 20; dense h20 0.9161) | 0.7817 | 1.279x |
+| Neural-network controller Jacobian and Hessian, and its decoder | 1.000 | within 0.1% |
+| Standalone Cholesky 4 and 16 | 1.000 | identical code |
+| Equal families | 0.7696 | 1.299x |
+- Worst sample of all 58: Hessian of the neural-network controller at h6, 1.0020 with
+  interval 0.9938 to 1.0110. No run-time, text, working-memory, generation or cold-compile
+  flag on any cell.
+- The equal-family score counts three families the rules do not touch as 1.0; on the solver
+  families alone it is 1.28x to 2.19x.
+- E4 (held-out, 640 blocks, the single run) started 16:16.
+
+**Cholesky tiling follow-up (16:37): the loss was the lost dead-fill proof.** The replay
+loop chose its start with a select on the not-a-number test, which the coordinate analysis
+cannot evaluate, so it treated the loop as opaque and kept both factor clears. Sol now emits
+an explicit branch between the full scalar scan and the scalar remainder; each branch has
+known bounds, the fills are proven dead again (36 `memset` call sites, as frozen).
+| Quadcopter multistage h10, 20 pairs per sample | Time / frozen | 95% interval | Worst sample | Text |
+| --- | --- | --- | --- | --- |
+| Width 4, select-start replay | 1.0294 | 1.0260 to 1.0327 | 1.0305 | 135,920 B |
+| Width 4, explicit replay branches | 0.9444 | 0.9397 to 0.9476 | 0.9489 | 137,392 B |
+- 120 blocks pass, bytes identical, stack unchanged at 37,712 B, text +2,944 B (+2.2%).
+  Suites 6,284 passed with the switch unset and on. General lowering change, not a hand edit.
+- 0.9444 x 1.0436 (frozen / devrush sparse) would be 0.986, ahead of devrush on the
+  quadcopter if it holds; that is a product of two ratios, not a measurement.
+- Confirmation sent to Sol: widths 2 and 8 again on clean data; which pilot and calibration
+  cells change code and their timings and costs; 60-pair confirmation; 60-pair direct
+  comparison with the same devrush sparse image as E2; the case for default-on. No held-out
+  cells. Stops on any 5% slowdown or if the confirmation falls under 5%.
+- Tooling lesson: a new rule silently undid another rule's proof, and only a count of
+  `memset` call sites in the assembly showed it. A per-rule "did it still fire" report per
+  build would have caught it before board time was spent.
+- Board queue emptied at 16:35, so E4 has been collected; waiting for the worker's report.
+
+**Exit E4, the 12 held-out cells, the single run (collected 16:35; report about 16:45).**
+640 blocks, 16 samples, all checked, bytes equal, no disturbed block, no flag of any kind.
+| Family (held out) | Frozen / baseline | Speed |
+| --- | --- | --- |
+| Random multistage interior-point problem h4 | 0.6668 (worst sample 0.6840) | 1.500x |
+| Unbumpercars Hessian h2, h4 | 0.7035, 0.6954 | 1.430x |
+| TinyMPC random h15 | 0.8431 (samples 0.895, 0.849, 0.789) | 1.186x |
+| Chain Jacobian and Hessian h3, h9 | 1.0004 | unchanged |
+| Race cars Jacobian and Hessian h5, h25 | 1.0002 | unchanged |
+| Equal families | 0.8298 | 1.205x |
+- Worst sample: chain Jacobian h9, 1.0034 with interval 1.0008 to 1.0071 (0.3% slower, text
+  identical at 94,548 B). Largest host cost rises: unbumpercars h2 generation +17.6%, random
+  interior-point h4 cold compile +24.3% (the flag is 25%).
+- The rules transfer to problems that never informed them: three held-out families gain 19%
+  to 50%, two are untouched, none loses.
+- E5: host costs cover all 46 comparisons, no flag. E1 to E4 total 6,440 checked blocks.
+  Exit files: `exit.md`, `p3b-exit-measurements.json`, `p3b-exit-host.json` in the tuning
+  worktree's `internal/scratch/default-on/`.
+
+**Cholesky tiling confirmation (Sol, 17:40).** Explicit-branch lowering, all arms 36
+`memset` call sites, all blocks pass.
+| Quadcopter multistage h10 | Time / frozen | 95% interval | Worst sample | Text |
+| --- | --- | --- | --- | --- |
+| Width 2, 20 pairs | 0.9692 | 0.9666 to 0.9742 | 0.9756 | 139,152 B |
+| Width 4, 20 pairs | 0.9444 | 0.9397 to 0.9476 | 0.9489 | 137,392 B |
+| Width 8, 20 pairs | 0.9549 | 0.9522 to 0.9588 | 0.9589 | 138,112 B |
+| **Width 4, 60 pairs, new seed** | **0.9542** | 0.9519 to 0.9575 | 0.9580 | 137,392 B |
+- The confirmation is 4.58%, under the 5% bar. Samples 0.9522, 0.9522, 0.9580. Bytes equal.
+- Fires on 5 of the 26 pilot and calibration cells (C differs; headers never). 20 pairs each:
+  | Cell | Time / frozen | Text | Stack | Same bytes |
+  | --- | --- | --- | --- | --- |
+  | Standalone Cholesky 16 | 0.8566 | 2,916 to 4,436 B (+52%) | 304 to 400 B (+32%) | yes |
+  | Dense masses h3 | 0.9341 | +1,536 B | same | yes |
+  | Dense masses h10 | 0.8996 | +1,648 B | +48 B | **no** |
+  | Dense masses h20 | 0.9103 | +1,648 B | +64 B | **no** |
+  Identical C on the other 21, including the 4 x 4 factor (already scalarized), quadcopter
+  sparse, and masses sparse and multistage.
+- **Defect:** dense masses h10 and h20 return different bytes on the Pi and on macOS (the
+  numerical check passes). The extracted 64- and 124-wide factors differ on all 120 seeded
+  inputs with Clang's default contraction and match with contraction off. The 16- and 28-wide
+  factors match. Under the study's exactness statement (identical with contraction off or
+  within one statement) this is a defect of the rule, cause not yet found.
+- Generation +0.1% to +10.8%, cold compile +0.2% to +16.8% (largest on the 16-wide factor).
+- Decision: switch stays off, rule not adopted. Recorded reasons: bytes change on wide
+  factors; confirmation under the bar; x86 untested.
+- I overrode my own gate for one batch: tiled width 4 against devrush sparse, 60 pairs, since
+  the first exit question is devrush parity (0.9542 x 1.0436 predicts 0.996). To be reported
+  only as "with one switch that is not adopted". Also asked Sol to find which multiply-add
+  fuses differently on the wide factors and to fix it only if the fix is small and leaves the
+  timed quadcopter C unchanged. Astra round 21 asked to object and to review `phase2.md`.
+
+**Request prepared for the x86 machine, not delivered (unreachable since 2026-12-22).** To
+send to its study thread when it is back:
+1. Check out the frozen tip of `ted/pi-zero-compiler-experiment`. Control: baseline against
+   itself on one cell per family.
+2. Frozen defaults (nothing set) against baseline (`all_off_env.sh`) on the three pilot cells
+   and the 23 calibration cells, with GCC 13.3 and with Clang, same recipe as the first pass,
+   20 pairs, 60 on anything within 2% of a flag. Record byte equality with default
+   contraction and with `-ffp-contract=off`.
+3. Leave-one-out on the cells where each fires: L (`SPLIT_STATIC_PIECES=0`), vector extrema,
+   K with S jointly on the quadcopter, G, and the sinking limit
+   (`SINK_PARTIAL_MAX_OPERAND_BYTES=0` against the default).
+4. Only after 2 and 3 are written down: the 12 held-out cells once, no ablations.
+5. Costs against the brief's flags; append to `la015/summary.md`. Reserve the machine with
+   `~/.scaly-measuring` for the timings.
+
+**Cholesky tiling against devrush, and the cause of the byte difference (Sol, 17:50).**
+- Direct, 60 pairs per sample, tiled width 4 (the confirmed binary) against the same devrush
+  sparse image as exit E2 (executable and all 81 input digests match; each arm reproduces its
+  earlier outputs): **1.0013, interval 0.9989 to 1.0039**; samples 0.9902, 1.0137, 1.0002. The
+  interval spans parity. Frozen against that image was 1.0436 (worst 1.0546). 360 blocks pass.
+  Text 137,392 B against devrush's 80,704 B; stack 37,712 B against 117,840 B.
+- Byte difference on the 64- and 124-wide factors: both arms emit the same statement,
+  `acc = acc + x * y`. Clang's loop vectorizer vectorizes the frozen two-accumulator loop
+  across terms on those sizes and rounds each product before adding it; it keeps the tiled
+  loop (eight chains) scalar and emits fused multiply-adds. First changed entries are at
+  column 16. `-fno-vectorize` with default contraction restores equality on all 240 factor
+  inputs and all eight dense masses samples; so does `-ffp-contract=off`. Sizes 16, 22 and
+  28 match because the frozen loop is not vectorized there.
+- So the frozen compiler's own bits on wide factors depend on a cost-model decision of the C
+  compiler's vectorizer. A repair needs both schedules to state the rounding explicitly
+  (fused or separate), which would change the frozen lowering and the quadcopter code. Not
+  done; the measured lowering was kept. A legality guard at the observed crossover would tie
+  correctness to one optimizer's cost model and was refused.
+- Final state of the prototype: three commits on top of the frozen tip, switch
+  `SCALY_EXP_TILE_CHOLESKY_COLUMN` off by default, suites 6,284 passed with it unset and on.
+  Not adopted: confirmed gain 4.58% (bar 5%), bytes change on wide factors under Clang's
+  default contraction, +52% text and +32% stack on the 16-wide factor, x86 untested.
+
+**Handoff (18:10).** Astra rounds 21 and 22 reviewed `phase2.md` and the tiling card against
+the exit tables and Sol's report: headline numbers hold; corrections applied (devrush's
+build advantages are on the interior-point solvers only and working memory favors us on all
+three; 4,160 of the 6,440 blocks are same-backend byte comparisons; the ceiling shares are
+estimated savings; byte equality is an observation of tested builds; the x86 pass predates
+the freeze and its follow-up on contraction is now summarized; 26 inspected cells are 25
+distinct ones plus quadcopter sparse). Tiling prototype pushed as
+`ted/pi-zero-compiler-experiment-cholesky-tile`. Tracked note updated: `phase2.md`,
+`rules.md` (new not-adopted card), `summaries/exit.md`, `summaries/cholesky_tile.md`, this
+journal. Outstanding: the x86 repeat of the frozen defaults (machine unreachable).

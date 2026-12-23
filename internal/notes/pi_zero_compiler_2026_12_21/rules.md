@@ -5,7 +5,8 @@ This file is for whoever implements these rules properly. The code on
 what the rule does, when it is legal, what default the study settled on and why, and what
 measurement would change that default.
 
-`report.md` has the results and `journal.md` every measurement in order. Paths such as
+`phase2.md` has the results at the frozen defaults, `report.md` the pilot's, and
+`journal.md` every measurement in order. Paths such as
 `batches/` point into the gitignored study directory described in the report.
 
 ## How to read a card
@@ -71,7 +72,8 @@ restore the rounding point under GCC; its cost was not measured.
 
 Not adopted: P (rotate slack buffers instead of copying; 3% faster, stack 1,552 to 4,560
 bytes) and Q (skip overwritten trajectory stores; 4.7% slower). Both are on the branch
-`ted/pi-zero-compiler-experiment-rejected`.
+`ted/pi-zero-compiler-experiment-rejected`. Cholesky column tiling was built last and is not
+adopted either; it has its own card after rule T.
 
 The rule for a default: one set everywhere, chosen on the Pi evidence. A rule that alone
 costs more than 5% on two related sizes on any measured machine needs a recorded reason, a
@@ -524,7 +526,8 @@ structural guard, or removal. Only L meets that bar, on x86; see its card.
 - **Tests.** `tests/passes/range/test_tile_outputs.py`.
 - **Production form.** The hand-written reference gets 1.39x on the quadcopter from tiling
   the Cholesky factorization and its solves; R reaches only the solves' right-hand sides.
-  The general rule tiles independent entries of a Cholesky column too.
+  The general rule tiles independent entries of a Cholesky column too; a prototype of that
+  is the "not adopted" card below.
 
 ## T. Run a scan's consumer on the incoming carry
 
@@ -551,6 +554,71 @@ structural guard, or removal. Only L meets that bar, on x86; see its card.
   `test_shift_scan_consumer_reads_bounds_for_the_absolute_row` in
   `tests/passes/range/test_scan_fusion.py`.
 - **Production form.** Part of H: a scheduling choice inside the fused loop.
+
+## Not adopted: tile the entries of a Cholesky column
+
+`TILE_CHOLESKY_COLUMN` (off by default), with `CHOLESKY_COLUMN_TILE_WIDTH` (4). On branch
+`ted/pi-zero-compiler-experiment-cholesky-tile`, three commits on top of the frozen
+defaults. Full report: [summaries/cholesky_tile.md](summaries/cholesky_tile.md).
+
+- **What.** The entries of one Cholesky column below the pivot are independent of each
+  other and share one range of terms. The rule runs four of them through one loop, each
+  with its own even and odd partial sums, combine order and scalar tail, and leaves the
+  remaining entries to the original loop.
+- **Legal when.** `bufferize._tile_scan_reduction`: a forward
+  indexed scalar scan with no carry and no early exit, one contiguous private output, two
+  multiply operands that are reads with one invariant across outputs, and a destination
+  buffer absent from every read, including the term bounds and the final subtraction.
+- **Premises.** Exact bytes also need the C compiler to contract both schedules alike and
+  to keep not-a-number payloads through the replay; neither is checked. Pivot order, the
+  pivot test, the first failing column, the returned partial factor and the upper-triangle
+  zeros stay where they were.
+- **Not-a-number results.** Clang may commute a multiply's operands in the tiled body,
+  which can select a different payload. When a tiled result is not a number, the original
+  scalar loop replays the column from entry zero before anything reads it.
+- **Default.** Off. Three reasons, all measured:
+  - The confirmed gain on the quadcopter is 4.6% (0.9542, interval 0.9519 to 0.9575, 60
+    pairs, identical bytes), under the 5% required of it beforehand.
+  - On the 64- and 124-wide factors of the dense masses solvers (h10, h20) output bytes
+    change while the numerical checks pass. Both versions emit `acc = acc + x * y`. Clang
+    vectorizes the frozen loop on those sizes and rounds each product before the add; it
+    keeps the tiled loop scalar and emits fused multiply-adds. Equality returns with
+    `-ffp-contract=off` or `-fno-vectorize`. Sizes 16, 22 and 28 match because the frozen
+    loop is not vectorized there.
+  - The standalone 16-wide factor grows 52% in text and 32% in stack (2,916 to 4,436 and
+    304 to 400 bytes), over the brief's 10% flags.
+- **Pi.** Widths 2 / 4 / 8 against frozen on the quadcopter, 20 pairs: 0.969 / 0.944 /
+  0.955; width 4 also has the least text. Other cells at width 4, 20 pairs: 16-wide factor
+  0.857, dense masses h3 0.934, h10 0.900, h20 0.910. Against devrush sparse on the
+  quadcopter, 60 pairs: 1.0013 (interval 0.9989 to 1.0039), where the frozen defaults are
+  at 1.0436.
+- **x86.** Not measured.
+- **Fires on.** 5 of 26 inspected cells: the 25 distinct pilot and calibration cells and
+  the quadcopter with the sparse backend. Held-out cells were not touched.
+- **Identical code.** The 4 by 4 factor, whose reductions are already scalar when the
+  matcher runs; quadcopter sparse; masses sparse and multistage.
+- **Interaction with O, the lesson of this prototype.** The first lowering chose where the
+  replay loop starts with a select on the not-a-number test. The coordinate analysis cannot
+  evaluate that test, treated the loop as opaque, and kept both factor clears that O
+  normally removes (24.7 KB cleared per factorization). That build was 2.9% slower than
+  frozen. Emitting the replay as an explicit branch between the full scalar scan and the
+  scalar remainder gives each path known bounds, and O's proof holds again. Only a count
+  of `memset` call sites in the assembly revealed it. A new rule that adds control flow
+  near a private buffer should be checked against O's `dead_fill_counts` before timing.
+- **Smallest reproducer.** `sc.linalg.cholesky` of a 7 by 7 dense matrix at
+  `vector_width=2` with tile width 3: column 3 has four outputs, one tile and one original
+  iteration.
+- **Turn on if.** Generated code states its rounding (fused or separate) so the frozen and
+  the tiled schedule agree on the supported toolchains; then bytes match on the wide
+  factors, a fresh confirmation clears 5%, and the text and stack growth on small factors
+  is accepted or guarded by a cost rule. A legality guard at the size where Clang happens
+  to start vectorizing was refused: it would tie correctness to one optimizer's cost model.
+- **Tests.** `test_tile_cholesky_column` and the overlapping-read test in
+  `tests/passes/range/test_tile_outputs.py` on that branch.
+- **Production form.** Carry the independence of the outputs through range scheduling so
+  the matcher does not have to rediscover it in the emitted loop, and choose the width from
+  register budget, trip counts and remainder cost. The hand-written reference goes further:
+  it tiles across columns and writes the factor in place.
 
 ## How the rules depend on each other
 

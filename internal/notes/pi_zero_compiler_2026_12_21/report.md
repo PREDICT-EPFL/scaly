@@ -3,6 +3,10 @@
 Question: can one compiler halve solver time on a Raspberry Pi Zero 2 W, with the same Python
 programs, the same precision and one core?
 
+**Superseded in part by [phase2.md](phase2.md):** the rules are now on by default with tuned
+parameters, and the results at those defaults, the comparison with devrush and the ceiling
+are there. This file is kept as the pilot's record.
+
 Everything here is experimental and behind off-by-default switches on branch
 `ted/pi-zero-compiler-experiment`, which starts from main `365713a7` and is not meant to be
 merged. `journal.md` in this directory has every measurement in the order it was taken,
