@@ -3583,11 +3583,11 @@ def _tile_scan_reduction(
           copy = p.store(at, local)
         block.append(copy)
     tiled.extend([p.for_(rng, block)] if stmt.op == ProgramOp.FOR else block)
-  tail_start = ProgramNode(ProgramOp.SELECT, (replay, start, end), dtype=dtypes.int64)
   return [
     p.assign(replay.attrs["name"], constant(False, dtypes.bool_), declare=True),
     p.for_(p.range_(tile, start, end, step=width), tiled),
-    p.for_(p.range_(index_name, tail_start, stop, carried=True), body),
+    # Keep both trip ranges visible to the dead-fill analysis.
+    p.if_(replay, [p.for_(outer, body)], [p.for_(p.range_(index_name, end, stop, carried=True), body)]),
   ]
 
 

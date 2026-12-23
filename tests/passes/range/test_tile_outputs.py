@@ -163,3 +163,17 @@ def test_cholesky_column_tile_cache_key(monkeypatch):
   assert _compiler_experiment_key() == (*frozen, ("tile-cholesky-column", (3,)))
   monkeypatch.delenv("SCALY_EXP_CHOLESKY_COLUMN_TILE_WIDTH")
   assert _compiler_experiment_key() == (*frozen, ("tile-cholesky-column", (4,)))
+
+
+def test_tiled_replay_preserves_dead_fill_proof(monkeypatch):
+  @sc.function
+  def factor_sum(a: Annotated[sc.MatrixXd, (9, 9)]):
+    lower, status = sc.linalg.cholesky(a)
+    return lower.sum(), status
+
+  monkeypatch.setenv("SCALY_EXP_TILE_CHOLESKY_COLUMN", "1")
+  monkeypatch.setenv("SCALY_EXP_CHOLESKY_COLUMN_TILE_WIDTH", "4")
+  monkeypatch.setenv("SCALY_EXP_DROP_DEAD_FILLS", "1")
+  prog = lower_function(factor_sum, vector_width=2)
+  assert any(n.op == Op.RANGE and n.attrs["name"].startswith("tile_output") for n in p.walk_program(prog))
+  assert dict(prog.attrs["dead_fill_counts"]).get("elements", 0) == 81
