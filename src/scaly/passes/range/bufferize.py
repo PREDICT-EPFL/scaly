@@ -42,6 +42,7 @@ from ...ir.range import (
 )
 from ...ir.types import dtypes
 from ...utils.env import (
+  _cholesky_column_tile_width,
   _extrema_short_axis_bound,
   _identity_copy_min_size,
   _probe_parameters,
@@ -62,7 +63,7 @@ from ...utils.env import (
 )
 from ...utils.names import NameScope
 from ..arith import constant, fold_program
-from ..program._common import rebuild_program
+from ..program._common import buffer_refs, rebuild_program
 from ..program.unswitch_selects import unswitch_select
 from ..program.vector import LaneBuilder
 from ..program.scheduling import ScalarNameAllocator, schedule_values
@@ -2236,7 +2237,22 @@ class _Bufferize:
       if drain:
         hints["shifted_consumer"] = True
       loop = ProgramNode(loop.op, loop.args, {**loop.attrs, **hints}, dtype=loop.dtype)
-    self.top.statements.append(loop)
+    if (
+      (width := _cholesky_column_tile_width()) > 1
+      and length_ >= width
+      and not (nc or mapped or cond is not None or attrs["reverse"] or self.lane_mode or self.active is not None)
+      and step is not None
+      and set(outputs) == {0}
+      and sizes == (1,)
+      and not drain
+      and not reverse_fused
+      and (output := outputs[0]).op == ProgramOp.BUFFER
+      and output.attrs["address_space"] == "private"
+      and (tiled := _tile_scan_reduction(rng, body, _view(output, k), {_base(step), *(_base(buf) for buf in scratch)}, width, self.names)) is not None
+    ):
+      self.top.statements.extend(tiled)
+    else:
+      self.top.statements.append(loop)
     self.top.statements.extend(drain)
     taken = it if cond is not None else count
     for j in range(nc):
@@ -3481,6 +3497,98 @@ def _partial_end(first: ProgramNode, stop: ProgramNode, width: int) -> ProgramNo
   count = fold_program(p.sub(stop, first))
   blocks = fold_program(p.div(count, step))
   return fold_program(_strided_index(fold_program(p.mul(blocks, step)), first))
+
+
+def _tile_scan_reduction(
+  outer: ProgramNode, body: list[ProgramNode], dest: ProgramNode, scratch: set[str], width: int, names: NameScope
+) -> list[ProgramNode] | None:
+  """Interchange independent outputs with the already lowered reduction phases."""
+  if not body or body[-1].op != ProgramOp.STORE or body[-1].args[0] is not dest:
+    return None
+  # In particular, a term, trip count or final expression must not read an earlier output.
+  if dest.attrs["buffer"] in buffer_refs(p.block(outer, *body)).loads:
+    return None
+  index_name = outer.attrs["name"]
+  index_var = p.var(index_name)
+  scratch_values: dict[ProgramNode, ProgramNode] = {}
+  inline = Pattern(ProgramOp.LOAD, lambda n: n.args[0] in scratch_values, lambda n: scratch_values[n.args[0]])
+  first = 0
+  for stmt in body[:-1]:
+    if stmt.op != ProgramOp.STORE:
+      break
+    view, value = stmt.args
+    if view.attrs["buffer"] not in scratch or view.args != (_INDEX_ZERO,) or not value.dtype.is_integer:
+      return None
+    scratch_values[view] = rewrite(value, [inline], rebuild=rebuild_program, fixpoint=False)
+    first += 1
+  phases = [rewrite(stmt, [inline], rebuild=rebuild_program, fixpoint=False) for stmt in body[first:]]
+  if scratch & buffer_refs(p.block(outer, *phases)).loads or len(phases) != 8:
+    return None
+  seed, even, odd, pairs, add_even, add_odd, tail, write = phases
+  totals = (seed, even, odd)
+  if any(s.op != ProgramOp.ASSIGN or not s.attrs.get("declare") or s.args[0].op != ProgramOp.CONST_FLOAT for s in totals):
+    return None
+  acc, a, b = [p.var(s.attrs["target"], s.dtype) for s in totals]
+  result = write.args[1]
+  if result is not acc and (result.op != ProgramOp.SUB or result.args[0].op != ProgramOp.LOAD or result.args[1] is not acc):
+    return None
+  if (add_even, add_odd) != (p.assign(acc.attrs["name"], p.add(acc, a)), p.assign(acc.attrs["name"], p.add(acc, b))):
+    return None
+  for loop, accumulators in ((pairs, (a, b)), (tail, (acc,))):
+    if loop.op != ProgramOp.FOR or len(loop.args) != 1 + len(accumulators):
+      return None
+    rng, *updates = loop.args
+    if rng.attrs["kind"] != RangeKind.REDUCE or index_var in p.walk_program(rng):
+      return None
+    for update, total in zip(updates, accumulators, strict=True):
+      if update.op != ProgramOp.ASSIGN or update.attrs != {"target": total.attrs["name"]}:
+        return None
+      value = update.args[0]
+      if value.op != ProgramOp.ADD or value.args[0] is not total or (term := value.args[1]).op != ProgramOp.MUL:
+        return None
+      if any(operand.op != ProgramOp.LOAD for operand in term.args) or sum(index_var in p.walk_program(op) for op in term.args) != 1:
+        return None
+
+  start, stop, _ = outer.args
+  end = _partial_end(start, stop, width)
+  tile = names.allocate("tile_output")
+  replay = p.var(names.allocate("tile_replay"), dtypes.bool_)
+  lanes = [{v.attrs["name"]: names.allocate("acc") for v in (acc, a, b)} for _ in range(width)]
+  tiled = []
+  for stmt in phases:
+    if stmt.op == ProgramOp.FOR:
+      rng, *updates = stmt.args
+    else:
+      updates = [stmt]
+    block = []
+    for lane, names_by_lane in enumerate(lanes):
+      values = Pattern(
+        ProgramOp.VAR,
+        lambda n: n is index_var or n.attrs["name"] in names_by_lane,
+        lambda n: _strided_index(p.var(tile), lane) if n is index_var else p.var(names_by_lane[n.attrs["name"]], n.dtype),
+      )
+      for update in updates:
+        copy = rewrite(update, [values], rebuild=rebuild_program, fixpoint=False)
+        if copy.op == ProgramOp.ASSIGN:
+          copy = p.assign(names_by_lane[copy.attrs["target"]], copy.args[0], copy.dtype, declare=copy.attrs.get("declare", False))
+        elif copy.op == ProgramOp.STORE:
+          # A compiler can choose a different NaN payload when it swaps multiply operands.
+          # Replay the original loop when a tiled result is NaN.
+          at, value = copy.args
+          local = p.var(names.allocate("tile_value"), value.dtype)
+          block.append(p.assign(local.attrs["name"], value, declare=True))
+          nan = ProgramNode(ProgramOp.NE, (local, local), dtype=dtypes.bool_)
+          either = ProgramNode(ProgramOp.OR, (replay, nan), {"bitwise": True}, dtype=dtypes.bool_)
+          block.append(p.assign(replay.attrs["name"], either))
+          copy = p.store(at, local)
+        block.append(copy)
+    tiled.extend([p.for_(rng, block)] if stmt.op == ProgramOp.FOR else block)
+  tail_start = ProgramNode(ProgramOp.SELECT, (replay, start, end), dtype=dtypes.int64)
+  return [
+    p.assign(replay.attrs["name"], constant(False, dtypes.bool_), declare=True),
+    p.for_(p.range_(tile, start, end, step=width), tiled),
+    p.for_(p.range_(index_name, tail_start, stop, carried=True), body),
+  ]
 
 
 def _strided_index(index: ProgramNode, start: ProgramNode | int = 0, stride: int = 1) -> ProgramNode:

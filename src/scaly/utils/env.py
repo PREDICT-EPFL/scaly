@@ -85,6 +85,12 @@ def _output_tile_width() -> int:
   return _experiment_int("OUTPUT_TILE_WIDTH", 4, minimum=1)
 
 
+def _cholesky_column_tile_width() -> int:
+  if not env_bool("SCALY_EXP_TILE_CHOLESKY_COLUMN"):
+    return 1
+  return _experiment_int("CHOLESKY_COLUMN_TILE_WIDTH", 4, minimum=1, maximum=8)
+
+
 def _sink_partial_max_lanes() -> int:
   return _experiment_int("SINK_PARTIAL_MAX_LANES", 8)
 
@@ -266,6 +272,8 @@ def _compiler_experiment_key() -> tuple[tuple[str, tuple[int | bool | str, ...]]
     settings.append(("unswitch-selects", (_unswitch_max_nodes(),)))
   if _tile_outputs_enabled():
     settings.append(("tile-outputs", (_output_tile_width(),)))
+  if (width := _cholesky_column_tile_width()) > 1:
+    settings.append(("tile-cholesky-column", (width,)))
   return tuple(settings)
 
 
