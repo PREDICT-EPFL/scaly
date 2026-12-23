@@ -9,6 +9,11 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__cplusplus) || defined(_MSC_VER)
+#define SCALY_RESTRICT __restrict
+#else
+#define SCALY_RESTRICT restrict
+#endif
 #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
 #error "Scaly nonfinite-value semantics cannot be compiled with -ffast-math or -ffinite-math-only"
 #endif
@@ -104,7 +109,7 @@ static inline bool SCALY_BUFFERS_DISJOINT(const SCALY_BUFFER_RANGE* ranges, size
 extern "C" {
 #endif
 
-static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, const uint8_t* k_4, double* tail, const double* z) {
+static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, const uint8_t* SCALY_RESTRICT k_4, double* tail, const double* z) {
   int64_t v15[SCALY_WIDTH_4_4_4_4];
   for (long long k = 0; k < SCALY_WIDTH_4_4_4_4; ++k) v15[k] = ((i + k) < 3 ? (i + k) : 3);
   double ls[SCALY_WIDTH_4_4_4_4];

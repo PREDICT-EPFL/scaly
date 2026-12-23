@@ -9,6 +9,11 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__cplusplus) || defined(_MSC_VER)
+#define SCALY_RESTRICT __restrict
+#else
+#define SCALY_RESTRICT restrict
+#endif
 typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
 #ifndef SCALY_VECTOR_WIDTH
 #if defined(__AVX512F__)
@@ -101,7 +106,7 @@ static inline bool SCALY_BUFFERS_DISJOINT(const SCALY_BUFFER_RANGE* ranges, size
 extern "C" {
 #endif
 
-static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, double* s0, const double* u, const double* z) {
+static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, double* SCALY_RESTRICT s0, const double* SCALY_RESTRICT u, const double* SCALY_RESTRICT z) {
   int64_t v0[SCALY_WIDTH_4_4_4_4];
   for (long long k = 0; k < SCALY_WIDTH_4_4_4_4; ++k) v0[k] = (((i + k) < 2 ? (i + k) : 2) * 4);
   int64_t v1[SCALY_WIDTH_4_4_4_4];
@@ -152,7 +157,7 @@ static inline __attribute__((always_inline)) void lanes_1(long long i, long long
   lanes_4_4_4_4_vec r_4 = (l_6 + (b_5 * v4));
   for (long long k = 0; k < n; ++k) s0[(v7[k]) + 0] = r_4[k];
 }
-static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* eq, const double* s0, const double* z) {
+static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* eq, const double* SCALY_RESTRICT s0, const double* z) {
   int64_t v8[SCALY_WIDTH_8_8_8_8];
   for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) v8[k] = ((i + k) < 11 ? (i + k) : 11);
   lanes_8_8_8_8_vec l;

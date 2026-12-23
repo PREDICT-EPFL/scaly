@@ -9,6 +9,11 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__cplusplus) || defined(_MSC_VER)
+#define SCALY_RESTRICT __restrict
+#else
+#define SCALY_RESTRICT restrict
+#endif
 typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
 #ifndef SCALY_VECTOR_WIDTH
 #if defined(__AVX512F__)
@@ -99,7 +104,7 @@ static inline bool SCALY_BUFFERS_DISJOINT(const SCALY_BUFFER_RANGE* ranges, size
 extern "C" {
 #endif
 
-static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, double* s0, const double* x) {
+static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, double* SCALY_RESTRICT s0, const double* SCALY_RESTRICT x) {
   int64_t v0[SCALY_WIDTH_8_8_8_8];
   for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) v0[k] = ((i + k) < 16383 ? (i + k) : 16383);
   lanes_8_8_8_8_vec l;
@@ -107,7 +112,7 @@ static inline __attribute__((always_inline)) void lanes_1(long long i, long long
   else for (long long k = 0; k < SCALY_WIDTH_8_8_8_8; ++k) l[k] = x[v0[k]];
   lanes_8_8_8_8_vec_st(&s0[(v0[0]) + 0], lanes_8_8_8_8_vec_sin(l), n);
 }
-static inline void SCALY_KERNEL_workspace(const double* x, double* sum, double* sumsqr, double* SCALY_W_f64) {
+static inline void SCALY_KERNEL_workspace(const double* x, double* sum, double* sumsqr, double* SCALY_RESTRICT SCALY_W_f64) {
   double* s0 = SCALY_W_f64;
   for (long long i_start = 0; i_start <= 16384 - SCALY_WIDTH_8_8_8_8; i_start += SCALY_WIDTH_8_8_8_8) {
     lanes_1(i_start, SCALY_WIDTH_8_8_8_8, s0, x);

@@ -9,6 +9,11 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__cplusplus) || defined(_MSC_VER)
+#define SCALY_RESTRICT __restrict
+#else
+#define SCALY_RESTRICT restrict
+#endif
 typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
 #ifndef SCALY_VECTOR_WIDTH
 #if defined(__AVX512F__)
@@ -94,7 +99,7 @@ static inline bool SCALY_BUFFERS_DISJOINT(const SCALY_BUFFER_RANGE* ranges, size
 extern "C" {
 #endif
 
-static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, const uint8_t* k, const int32_t* k_2, const double* k_3, double* s0, const double* z) {
+static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, const uint8_t* SCALY_RESTRICT k, const int32_t* SCALY_RESTRICT k_2, const double* SCALY_RESTRICT k_3, double* SCALY_RESTRICT s0, const double* SCALY_RESTRICT z) {
   lanes_4_4_4_4_vec b;
   for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b[k_4] = 0.0;
   lanes_4_4_4_4_vec acc = b;
@@ -115,7 +120,7 @@ static inline __attribute__((always_inline)) void lanes_1(long long i, long long
   for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b_3[k_4] = 0.10000000000000001;
   lanes_4_4_4_4_vec_st(&s0[(i) + 0], (b_3 * acc), n);
 }
-static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* jac_znext_z, const uint8_t* k, const int32_t* k_2, const double* k_3, const double* s0, int64_t i_2, int64_t v_3, double v_5, double v_6) {
+static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* SCALY_RESTRICT jac_znext_z, const uint8_t* SCALY_RESTRICT k, const int32_t* SCALY_RESTRICT k_2, const double* SCALY_RESTRICT k_3, const double* SCALY_RESTRICT s0, int64_t i_2, int64_t v_3, double v_5, double v_6) {
   int64_t v4[SCALY_WIDTH_4_4_4_4];
   for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) v4[k_4] = ((i + k_4) < 3 ? (i + k_4) : 3);
   double ls[SCALY_WIDTH_4_4_4_4];
@@ -135,7 +140,7 @@ static inline __attribute__((always_inline)) void lanes_2(long long i, long long
   for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b_3[k_4] = v_6;
   lanes_4_4_4_4_vec_st(&jac_znext_z[(((v2[0] + v_3) + 8)) + 0], (v1 - (b * ((l_2 * b_2) + (b_3 * v1)))), n);
 }
-static inline __attribute__((always_inline)) void lanes_3(long long i, long long n, double* jac_znext_z, const uint8_t* k_4, const int32_t* k_5, const double* k_6, int64_t i_4, int64_t v_7) {
+static inline __attribute__((always_inline)) void lanes_3(long long i, long long n, double* SCALY_RESTRICT jac_znext_z, const uint8_t* SCALY_RESTRICT k_4, const int32_t* SCALY_RESTRICT k_5, const double* SCALY_RESTRICT k_6, int64_t i_4, int64_t v_7) {
   int64_t v3[SCALY_WIDTH_4_4_4_4];
   for (long long k = 0; k < SCALY_WIDTH_4_4_4_4; ++k) v3[k] = ((i + k) < 3 ? (i + k) : 3);
   double ls[SCALY_WIDTH_4_4_4_4];
