@@ -1,0 +1,12 @@
+clang  mppi_f64_u4  regions 1 instr  188 mem  18 cycles/step  166.0 cycles/sample-step 20.75 -> 256x32 rollout  120.1 us
+clang  mppi_f32_u2  regions 1 instr   50 mem   2 cycles/step   57.0 cycles/sample-step  7.13 -> 256x32 rollout   41.2 us
+clang  mppi_f32_u3  regions 1 instr   64 mem   3 cycles/step   65.0 cycles/sample-step  5.42 -> 256x32 rollout   31.4 us
+clang  mppi_f32_u4  regions 1 instr  109 mem  11 cycles/step   98.0 cycles/sample-step  6.13 -> 256x32 rollout   35.4 us
+clang  mppi_f16_u2  regions 4 instr   14 mem   2 cycles/step   13.0 cycles/sample-step  0.81 -> 256x32 rollout    4.7 us
+clang  mppi_f16_u4  regions 1 instr   94 mem   6 cycles/step   86.0 cycles/sample-step  2.69 -> 256x32 rollout   15.6 us
+gcc    mppi_f64_u4  regions 1 instr  231 mem  59 cycles/step  344.0 cycles/sample-step 43.00 -> 256x32 rollout  248.8 us
+gcc    mppi_f32_u2  regions 1 instr   57 mem   3 cycles/step   90.0 cycles/sample-step 11.26 -> 256x32 rollout   65.1 us
+gcc    mppi_f32_u3  regions 1 instr  100 mem  13 cycles/step  128.0 cycles/sample-step 10.67 -> 256x32 rollout   61.7 us
+gcc    mppi_f32_u4  regions 1 instr  143 mem  29 cycles/step  177.0 cycles/sample-step 11.06 -> 256x32 rollout   64.0 us
+gcc    mppi_f16_u2  regions 4 instr   48 mem   1 cycles/step   69.0 cycles/sample-step  4.31 -> 256x32 rollout   25.0 us
+gcc    mppi_f16_u4  regions 1 instr  131 mem  24 cycles/step  174.0 cycles/sample-step  5.44 -> 256x32 rollout   31.5 us

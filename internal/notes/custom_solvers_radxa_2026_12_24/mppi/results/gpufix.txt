@@ -1,0 +1,27 @@
+gl_f16_p4_shear_upload       256 finish median     755.1  min     725.4  p99     904.2 us | upload     14.3  gpu     468.7 us | ns/roll 2949.71  err 3.9e+00  updates 599
+gl_f16_p4_shear_upload       256 spin   median     801.5  min     782.2  p99     930.4 us | upload     14.0  gpu     458.5 us | ns/roll 3130.86  err 3.9e+00  updates 479
+gl_f16_p4_shear_upload_cj     256 finish median     576.9  min     550.4  p99    1016.2 us | upload     14.3  gpu     265.7 us | ns/roll 2253.58  err 3.9e+00  updates 599
+gl_f16_p4_shear_upload_cj     256 spin   median     550.1  min     537.0  p99     666.5 us | upload     13.1  gpu     227.5 us | ns/roll 2148.76  err 3.9e+00  updates 719
+gl_f16_p4_shear_draw         256 finish median     709.0  min     698.8  p99     847.9 us | upload      0.0  gpu     471.3 us | ns/roll 2769.70  err 0.0e+00  updates 719
+gl_f16_p4_shear_draw         256 spin   median     752.5  min     741.1  p99     889.3 us | upload      0.0  gpu     458.2 us | ns/roll 2939.45  err 0.0e+00  updates 719
+gl_f16_p4_shear_draw_cj      256 finish median     449.8  min     441.9  p99     615.1 us | upload      0.0  gpu     261.6 us | ns/roll 1756.84  err 0.0e+00  updates 1079
+gl_f16_p4_shear_draw_cj      256 spin   median     518.0  min     508.7  p99     622.4 us | upload      0.0  gpu     260.2 us | ns/roll 2023.44  err 0.0e+00  updates 959
+gl_f16_p4_shear_store        256 finish median     706.7  min     694.5  p99     853.1 us | upload      0.0  gpu     468.1 us | ns/roll 2760.58  err 0.0e+00  updates 719
+gl_f16_p4_shear_store        256 spin   median     758.0  min     741.4  p99     887.8 us | upload      0.0  gpu     456.5 us | ns/roll 2961.10  err 0.0e+00  updates 719
+gl_f16_p4_shear_store_cj     256 finish median     454.4  min     446.5  p99     594.1 us | upload      0.0  gpu     250.8 us | ns/roll 1775.07  err 0.0e+00  updates 1079
+gl_f16_p4_shear_store_cj     256 spin   median     516.3  min     505.8  p99     627.1 us | upload      0.0  gpu     248.2 us | ns/roll 2016.60  err 0.0e+00  updates 959
+gl_f16_p4_shear_upload     16384 finish median    2715.7  min    1965.8  p99    2837.6 us | upload    507.8  gpu    1734.0 us | ns/roll  165.75  err 0.0e+00  updates 119
+gl_f16_p4_shear_upload     16384 spin   median    2674.6  min    1941.9  p99    2794.5 us | upload    506.6  gpu    1729.9 us | ns/roll  163.24  err 0.0e+00  updates 119
+gl_f16_p4_shear_upload_cj   16384 finish median    2711.9  min    2070.8  p99    2826.2 us | upload    505.2  gpu    1621.7 us | ns/roll  165.52  err 0.0e+00  updates 119
+gl_f16_p4_shear_upload_cj   16384 spin   median    2690.0  min    2023.3  p99    2819.8 us | upload    504.0  gpu    1622.0 us | ns/roll  164.19  err 0.0e+00  updates 119
+gl_f16_p4_shear_draw       16384 finish median    3318.6  min    2193.0  p99    3615.5 us | upload      0.0  gpu    3127.8 us | ns/roll  202.55  err 0.0e+00  updates 239
+gl_f16_p4_shear_draw       16384 spin   median    3280.4  min    2071.7  p99    3601.5 us | upload      0.0  gpu    3113.8 us | ns/roll  200.22  err 0.0e+00  updates 239
+gl_f16_p4_shear_draw_cj    16384 finish median    3376.9  min    2236.8  p99    3686.1 us | upload      0.0  gpu    3050.0 us | ns/roll  206.11  err 0.0e+00  updates 239
+gl_f16_p4_shear_draw_cj    16384 spin   median    3445.5  min    2364.0  p99    3773.0 us | upload      0.3  gpu    3087.3 us | ns/roll  210.29  err 0.0e+00  updates 239
+gl_f16_p4_shear_store      16384 finish median    2977.0  min    2217.5  p99    3106.5 us | upload      0.0  gpu    2782.8 us | ns/roll  181.70  err 0.0e+00  updates 239
+gl_f16_p4_shear_store      16384 spin   median    2957.5  min    2183.4  p99    3088.7 us | upload      0.0  gpu    2796.8 us | ns/roll  180.51  err 0.0e+00  updates 239
+gl_f16_p4_shear_store_cj   16384 finish median    3032.2  min    2224.5  p99    3130.2 us | upload      0.0  gpu    2702.3 us | ns/roll  185.07  err 0.0e+00  updates 239
+gl_f16_p4_shear_store_cj   16384 spin   median    2991.9  min    2226.0  p99    3100.4 us | upload      0.0  gpu    2688.6 us | ns/roll  182.61  err 0.0e+00  updates 239
+gl_f32_p4_shear_store      16384 finish median    3535.3  min    2806.1  p99    3664.5 us | upload      0.0  gpu    3343.7 us | ns/roll  215.78  err 0.0e+00  updates 239
+gl_f16_p4_shear_store       1024  mean closed-loop cost  351.829 +- 1.882, held 20/20, worst final angle 0.020
+gl_f16_p4_shear_store      16384  mean closed-loop cost  346.313 +- 1.024, held 20/20, worst final angle 0.015

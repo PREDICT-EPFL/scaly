@@ -1,0 +1,20 @@
+== stock_w1_gcc
+same iterations 2002/2003, same solution 1500/1500, worst difference 1.3e-08
+warm n=1419  ms: median 23.10 p90 29.16 p99 104.30 max 122.20 | 1.756 ms/iteration, model and derivatives 6%
+cold n=584  ms: median 62.54 p90 92.25 p99 101.22 max 110.47 | 1.861 ms/iteration, model and derivatives 6%
+   [56 C, 1416 MHz]
+== a55_w1_gcc
+same iterations 2003/2003, same solution 1500/1500, worst difference 5.0e-09
+warm n=1419  ms: median 23.22 p90 29.32 p99 104.99 max 122.55 | 1.765 ms/iteration, model and derivatives 6%
+cold n=584  ms: median 63.19 p90 92.56 p99 101.83 max 111.18 | 1.873 ms/iteration, model and derivatives 6%
+   [59 C, 1416 MHz]
+== a55_w2_gcc
+same iterations 2003/2003, same solution 1500/1500, worst difference 6.5e-09
+warm n=1419  ms: median 23.38 p90 29.51 p99 105.03 max 122.57 | 1.777 ms/iteration, model and derivatives 7%
+cold n=584  ms: median 63.61 p90 92.81 p99 102.05 max 110.98 | 1.882 ms/iteration, model and derivatives 6%
+   [60 C, 1416 MHz]
+== a55_w2_clang
+same iterations 2002/2003, same solution 1500/1500, worst difference 5.1e-09
+warm n=1419  ms: median 23.34 p90 29.45 p99 105.23 max 122.78 | 1.773 ms/iteration, model and derivatives 6%
+cold n=584  ms: median 63.33 p90 93.16 p99 101.21 max 111.20 | 1.877 ms/iteration, model and derivatives 6%
+   [61 C, 1416 MHz]

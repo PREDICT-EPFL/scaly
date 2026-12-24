@@ -1,0 +1,20 @@
+vk_f32_p1_shear_upload_fence     256 median     184.9  min     164.5  p99     210.9 us | upload      8.2 us | ns/roll  722.33  err 1.1e-04  updates 1439
+vk_f32_p1_shear_draw_fence     256 median     212.6  min     187.0  p99     232.8 us | upload      0.0 us | ns/roll  830.57  err 0.0e+00  updates 2399
+vk_f32_p4_shear_upload_fence     256 median     218.2  min     214.1  p99     252.6 us | upload      7.9 us | ns/roll  852.21  err 1.4e-04  updates 1319
+vk_f32_p4_shear_store_fence     256 median     268.3  min     253.5  p99     287.9 us | upload      0.0 us | ns/roll 1048.18  err 0.0e+00  updates 1919
+vk_f16_p2_shear_upload_fence     256 median     176.2  min     170.9  p99     207.4 us | upload      4.1 us | ns/roll  688.15  err 5.1e-02  updates 1439
+vk_f16_p4_shear_upload_fence     256 median     217.6  min     214.4  p99     249.7 us | upload      4.1 us | ns/roll  849.94  err 3.5e-02  updates 1319
+vk_f16_p4_shear_draw_fence     256 median     266.3  min     256.1  p99     287.9 us | upload      0.0 us | ns/roll 1040.20  err 0.0e+00  updates 1919
+vk_f16_p4_shear_store_fence     256 median     258.1  min     250.0  p99     284.4 us | upload      0.0 us | ns/roll 1008.30  err 0.0e+00  updates 1919
+vk_f16_p4_shear_upload_spin     256 median     196.0  min     192.2  p99     212.0 us | upload      4.1 us | ns/roll  765.62  err 3.5e-02  updates 1439
+vk_f32_p1_shear_upload_fence   16384 median    4765.2  min    2960.7  p99    5815.5 us | upload    870.9 us | ns/roll  290.85  err 0.0e+00  updates 119
+vk_f32_p1_shear_draw_fence   16384 median    5636.2  min    2393.1  p99    6817.4 us | upload      0.0 us | ns/roll  344.00  err 0.0e+00  updates 119
+vk_f32_p4_shear_upload_fence   16384 median    3340.5  min    2491.7  p99    3474.6 us | upload    891.0 us | ns/roll  203.89  err 0.0e+00  updates 119
+vk_f32_p4_shear_store_fence   16384 median    3479.0  min    2705.8  p99    3651.7 us | upload      0.0 us | ns/roll  212.34  err 0.0e+00  updates 239
+vk_f16_p2_shear_upload_fence   16384 median    3227.6  min    1969.0  p99    3539.7 us | upload    439.5 us | ns/roll  197.00  err 0.0e+00  updates 119
+vk_f16_p4_shear_upload_fence   16384 median    3101.6  min    2053.0  p99    3253.8 us | upload    437.5 us | ns/roll  189.31  err 0.0e+00  updates 119
+vk_f16_p4_shear_draw_fence   16384 median    3514.6  min    2373.0  p99    3851.2 us | upload      0.0 us | ns/roll  214.51  err 0.0e+00  updates 239
+vk_f16_p4_shear_store_fence   16384 median    3393.0  min    2478.6  p99    3595.1 us | upload      0.0 us | ns/roll  207.09  err 0.0e+00  updates 239
+vk_f16_p4_shear_upload_spin   16384 median    3108.6  min    1981.6  p99    3282.7 us | upload    436.6 us | ns/roll  189.73  err 0.0e+00  updates 119
+vk_f16_p4_shear_store_fence    1024  mean closed-loop cost  352.633 +- 2.490, held 10/10, worst final angle 0.025
+vk_f16_p4_shear_upload_fence    1024  mean closed-loop cost  352.759 +- 2.935, held 10/10, worst final angle 0.027

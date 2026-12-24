@@ -1,0 +1,23 @@
+// Second pass: joins the per-group averages. One invocation per step of the horizon.
+precision highp float;
+precision highp int;
+layout(local_size_x = 32) in;
+layout(std140, binding = 0) uniform Params { vec4 state; vec4 cfg; uvec4 seed; vec4 nominal[8]; };
+layout(std430, binding = 1) readonly buffer Best { uint best; };
+layout(std430, binding = 2) readonly buffer Groups { vec4 stat[]; };
+layout(std430, binding = 3) readonly buffer Sums { float sums[]; };
+layout(std430, binding = 5) writeonly buffer Result { float average[32]; };
+void main() {
+  uint k = gl_LocalInvocationIndex;
+  float low = uintBitsToFloat((best >> 31) != 0u ? best & 0x7fffffffu : ~best), acc = 0.0, total = 0.0;
+  for (uint g = 0u; g < uint(GROUPS); ++g) {
+    vec2 a = stat[g * 2u].xy, b = stat[g * 2u + 1u].xy;
+    float x = (low - a.x) / cfg.x;
+    if (x > -24.0) {
+      float f = exp(x);
+      total += f * (a.y + b.y);
+      acc += f * (sums[g * 64u + k] + sums[g * 64u + 32u + k]);
+    }
+  }
+  average[k] = acc / total;
+}

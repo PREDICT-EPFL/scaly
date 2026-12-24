@@ -1,0 +1,14 @@
+cl_f32_p4_shear_upload         256 median    1780.6  min    1702.2  p99    1865.5 us | upload    433.1 us | ns/roll 6955.57  err 5.5e-04  updates 239
+cl_f32_p4_shear_store          256 median    1181.0  min    1130.2  p99    1296.7 us | upload      0.0 us | ns/roll 4613.12  err 0.0e+00  updates 479
+cl_f16_p4_shear_upload         256 median    1689.0  min    1575.9  p99    1787.6 us | upload    409.2 us | ns/roll 6597.82  err 3.4e+00  updates 359
+cl_f16_p4_shear_store          256 median    1152.7  min    1101.3  p99    1266.4 us | upload      0.0 us | ns/roll 4502.60  err 0.0e+00  updates 479
+cl_f32_p4_shear_upload       16384 median    6264.4  min    5507.2  p99    8091.4 us | upload   1695.7 us | ns/roll  382.35  err 0.0e+00  updates 117
+cl_f32_p4_shear_store        16384 median    4248.1  min    3660.4  p99    4405.6 us | upload      0.0 us | ns/roll  259.28  err 0.0e+00  updates 119
+cl_f16_p4_shear_upload       16384 median    4789.5  min    4102.0  p99    4912.8 us | upload   1202.3 us | ns/roll  292.33  err 0.0e+00  updates 119
+cl_f16_p4_shear_store        16384 median    3479.9  min    2992.2  p99    3572.6 us | upload      0.0 us | ns/roll  212.39  err 0.0e+00  updates 239
+cl_f16_p4_shear_store          256 median    2491.7  min    2376.8  p99    2603.7 us | upload      0.0 us | ns/roll 9733.23  err 0.0e+00  updates 119
+  kernel time, median 495.2 us
+cl_f16_p4_shear_upload       16384 median    6771.6  min    6186.2  p99    7192.5 us | upload   1682.9 us | ns/roll  413.31  err 0.0e+00  updates 72
+  kernel time, median 1707.1 us
+cl_f16_p4_shear_store         1024  mean closed-loop cost  353.085 +- 2.579, held 10/10, worst final angle 0.022
+cl_f16_p4_shear_upload        1024  mean closed-loop cost  353.237 +- 3.797, held 10/10, worst final angle 0.021
