@@ -1,0 +1,210 @@
+diff --color -ru -x __pycache__ -x lib -x include ../../../../src/scaly/function/digest.py scaly/function/digest.py
+--- a/src/scaly/function/digest.py
++++ b/src/scaly/function/digest.py
+@@ -34,7 +34,7 @@
+ _NOT_READ = ("input_spec", "output_spec", "_memo")
+ # The JIT calls the flat ABI. Struct names and nesting affect the optional C header wrapper only.
+ _SPEC_READ = ("names", "layouts")
+-_SPEC_NOT_READ = ("decls", "parts", "struct", "parameter", "fields", "_layout_decls")
++_SPEC_NOT_READ = ("cls", "decls", "parts", "struct", "parameter", "fields", "_layout_decls")
+ 
+ # A Function's own digest, with its callees in the order it meets them, and the digest of the whole
+ # graph it roots. A callee enters its caller's own digest by its place in that order alone.
+diff --color -ru -x __pycache__ -x lib -x include ../../../../src/scaly/function/model.py scaly/function/model.py
+--- a/src/scaly/function/model.py
++++ b/src/scaly/function/model.py
+@@ -16,7 +16,7 @@
+ from ..ir.types import CanonicalPattern, DType, TensorType, as_shape, dtypes
+ from .concrete import ConcreteFunction, DerivSpec
+ from .annotated import _read_spec
+-from .spec import _Spec, _Tuple, _Hole, _Leaf, _dtype_hole, _is_hole, _pattern_hole, _shape_hole, _leaves, flat_spec
++from .spec import classes, like, record, _Spec, _Tuple, _Hole, _Leaf, _dtype_hole, _is_hole, _pattern_hole, _shape_hole, _leaves, flat_spec
+ 
+ if TYPE_CHECKING:
+   from typing_extensions import TypeForm
+@@ -88,6 +88,10 @@
+     def __get__(self, instance: object, owner: object = None) -> object: ...
+ 
+ 
++def _named(value: Any) -> Any:
++  return (type(value).__name__, getattr(value, "_fields", ()), *(_named(part) for part in value)) if isinstance(value, tuple) else None
++
++
+ def _structure(value: Any) -> Any:
+   return tuple(_structure(part) for part in value) if isinstance(value, tuple) else "leaf"
+ 
+@@ -127,7 +131,7 @@
+     if _pattern_hole(decl) or decl is None and type_.pattern is not None:
+       tokens.append(f"p{type_.pattern.digest[:8]}" if type_.pattern is not None else "pdense")
+   shapes = "_".join(tokens)
+-  nesting = hashlib.sha256(repr(_structure(skeleton)).encode()).hexdigest()[:6]
++  nesting = hashlib.sha256((repr(_structure(skeleton)) + ("" if classes(skeleton) is None else repr(_named(skeleton)))).encode()).hexdigest()[:6]
+   return "_".join(part for part in (name, shapes, f"t{nesting}") if part)
+ 
+ 
+@@ -212,7 +216,7 @@
+ 
+     def inferred(item: Any) -> _Spec:
+       if isinstance(item, tuple):
+-        return _Tuple(tuple(inferred(part) for part in item))
++        return _Tuple(tuple(inferred(part) for part in item), cls=type(item) if hasattr(item, "_fields") else None)
+       return _Leaf(next(names), item, layout=layout if item.pattern is not None else None)
+ 
+     inputs = inferred(skeleton)
+@@ -302,9 +306,9 @@
+ 
+     def bind(spec: _Spec | None, value: Any) -> Any:
+       if isinstance(spec, _Tuple):
+-        return tuple(bind(part, item) for part, item in zip(spec.parts, spec.unpack(value, what), strict=True))
++        return record(spec.cls, (bind(part, item) for part, item in zip(spec.parts, spec.unpack(value, what), strict=True)))
+       if spec is None and isinstance(value, tuple):
+-        return tuple(bind(None, item) for item in value)
++        return like(value, (bind(None, item) for item in value))
+       if spec is None:
+         _check_bare_leaf(value, what)
+       decl = None if spec is None else spec.decls[0]
+@@ -339,7 +343,7 @@
+       return TensorType(shape) if decl is None else decl
+ 
+     skeleton = bind(self.inputs, args)
+-    instance = self._bind(skeleton, what)
++    instance = self._bind(skeleton, what, canonical=not canonical and any(isinstance(v, Expr) for v in prepared))
+     for index in canonical:
+       layout = instance.input_spec.layouts[index]
+       assert layout is not None
+@@ -364,6 +368,9 @@
+       )
+     canonical = canonical and self.inputs is None and any(type_.pattern is not None for type_ in _types(skeleton))
+     key = (skeleton, "csr") if canonical else skeleton
++    named = classes(skeleton) if self.inputs is None else None
++    if named is not None:
++      key = (key, named)
+     if key not in self._argument_cache:
+       instance = self._cache(key, lambda: self._build_bare(skeleton, canonical)) if self.inputs is None else self.instantiate(_types(skeleton))
+       self._argument_cache[key] = instance
+diff --color -ru -x __pycache__ -x lib -x include ../../../../src/scaly/function/spec.py scaly/function/spec.py
+--- a/src/scaly/function/spec.py
++++ b/src/scaly/function/spec.py
+@@ -53,6 +53,24 @@
+   return isinstance(decl, _Hole) and decl.pattern_hole
+ 
+ 
++def like(value: Any, parts: Any) -> Any:
++  """``parts`` as the tuple class of ``value``: a named tuple keeps its class and its field names."""
++  return record(type(value) if hasattr(value, "_fields") else None, parts)
++
++
++def record(cls: Any, parts: Any) -> Any:
++  return tuple(parts) if cls is None else cls(*parts)
++
++
++def classes(value: Any) -> Any:
++  """The named tuple classes in ``value``, or ``None``. Equality of tuples ignores them."""
++  if not isinstance(value, tuple):
++    return None
++  parts = tuple(classes(part) for part in value)
++  named = hasattr(value, "_fields")
++  return (type(value) if named else tuple, *parts) if named or any(part is not None for part in parts) else None
++
++
+ def _leaves(value: Any) -> list[Any]:
+   """Every tensor leaf of ``value``, without consulting a declared structure."""
+   if isinstance(value, tuple):
+@@ -248,7 +266,8 @@
+ 
+ 
+ class _Tuple(_Spec):
+-  def __init__(self, parts: tuple[_Spec, ...], *, struct: str | None = None, parameter: str = "", fields: tuple[str, ...] = ()) -> None:
++  def __init__(self, parts: tuple[_Spec, ...], *, struct: str | None = None, parameter: str = "", fields: tuple[str, ...] = (), cls: Any = None) -> None:
++    self.cls = cls
+     self.struct = struct
+     self.parameter = parameter
+     self.fields = fields
+@@ -261,7 +280,7 @@
+       raise ValueError(f"duplicate names in {self.names}")
+ 
+   def with_parts(self, parts: tuple[_Spec, ...]) -> _Tuple:
+-    return _Tuple(parts, struct=self.struct, parameter=self.parameter, fields=self.fields)
++    return _Tuple(parts, struct=self.struct, parameter=self.parameter, fields=self.fields, cls=self.cls)
+ 
+   def unpack(self, value: Any, what: str) -> tuple[Any, ...]:
+     if isinstance(value, tuple) and len(value) == len(self.parts):
+@@ -269,7 +288,7 @@
+     raise ValueError(f"{what}: value does not have the declared structure of {self.names}")
+ 
+   def symbols(self, *, diff: bool | None = None) -> Any:
+-    return tuple(part.symbols(diff=diff) for part in self.parts)
++    return record(self.cls, (part.symbols(diff=diff) for part in self.parts))
+ 
+   def relabel(self, prefix: str) -> _Tuple:
+     return self.with_parts(tuple(part.relabel(prefix) for part in self.parts))
+@@ -296,7 +315,7 @@
+     for part in self.parts:
+       out.append(part.unflatten(values[offset : offset + part.size]))
+       offset += part.size
+-    return tuple(out)
++    return record(self.cls, out)
+ 
+ 
+ def _flat_leaves(names: tuple[str, ...], types: tuple[LeafDecl, ...], layouts: tuple[LeafLayout, ...] | None) -> tuple[_Spec, ...]:
+@@ -320,7 +339,7 @@
+ 
+   def build(item: Any) -> _Spec:
+     if isinstance(item, tuple):
+-      return _Tuple(tuple(build(part) for part in item))
++      return _Tuple(tuple(build(part) for part in item), cls=type(item) if hasattr(item, "_fields") else None)
+     return _Leaf(next(names), item.type, layout=sparse_layout if item.type.pattern is not None else None)
+ 
+   return build(value)
+diff --color -ru -x __pycache__ -x lib -x include ../../../../src/scaly/function/sugar.py scaly/function/sugar.py
+--- a/src/scaly/function/sugar.py
++++ b/src/scaly/function/sugar.py
+@@ -15,7 +15,7 @@
+ from ..ir.layout import bind_sparse
+ from ..ir.types import CanonicalPattern, DType, TensorType
+ from .model import Function, _Derived, _bound_dtype, _check_bare_leaf, _traced, as_concrete
+-from .spec import _Spec, _Tuple, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
++from .spec import classes, like, record, _Spec, _Tuple, _Hole, _Leaf, _dtype_hole, _leaves, _pattern_hole
+ from .concrete import ConcreteFunction
+ 
+ if TYPE_CHECKING:
+@@ -164,9 +164,9 @@
+ 
+   def resolve(spec: _Spec | None, value: Any) -> Any:
+     if isinstance(spec, _Tuple):
+-      return tuple(resolve(part, item) for part, item in zip(spec.parts, spec.unpack(value, name), strict=True))
++      return record(spec.cls, (resolve(part, item) for part, item in zip(spec.parts, spec.unpack(value, name), strict=True)))
+     if spec is None and isinstance(value, tuple):
+-      return tuple(resolve(None, item) for item in value)
++      return like(value, (resolve(None, item) for item in value))
+     decl = None if spec is None else spec.decls[0]
+     marker = value if isinstance(value, (_Broadcast, _Window)) else None
+     value = marker.value if marker is not None else value
+@@ -439,7 +439,7 @@
+ 
+ def _map_leaves(item: Any, fn: Callable[[Any], Any]) -> Any:
+   if isinstance(item, tuple):
+-    return tuple(_map_leaves(part, fn) for part in item)
++    return like(item, (_map_leaves(part, fn) for part in item))
+   return fn(item)
+ 
+ 
+@@ -503,7 +503,8 @@
+     raise ValueError(f"{what}: max_trajectory must be non-negative")
+   source = Function._from_instance(body) if isinstance(body, ConcreteFunction) else body
+   holes = _dtype_holes(source)
+-  inits = _hole_constants(init if isinstance(init, tuple) else (init,), holes)
++  several = isinstance(init, tuple) and not hasattr(init, "_fields")  # a named tuple is one carry
++  inits = _hole_constants(init if several else (init,), holes)
+   leaves = [as_expr(leaf) for leaf in _leaves(inits)]
+   step = (broadcast(Expr.const(np.int64(0))),) if index else ()
+   if index:
+@@ -543,7 +544,7 @@
+   ys = tuple(_stacked(_loop_node(callee, cond, args, attrs, n_carry + i), callee.outputs[n_carry + i], length) for i in range(n_ys))
+   carry = _Tuple(cast(_Tuple, callee.input_spec).parts[: len(inits)]).unflatten(finals)
+   stacked = _Tuple(tuple(parts[len(inits) :])).unflatten(ys)
+-  return carry if isinstance(init, tuple) else carry[0], stacked, _loop_node(callee, cond, args, attrs, len(callee.results))
++  return carry if several else carry[0], stacked, _loop_node(callee, cond, args, attrs, len(callee.results))
+ 
+ 
+ @overload
