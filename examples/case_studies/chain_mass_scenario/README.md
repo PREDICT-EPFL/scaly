@@ -10,10 +10,10 @@ each scenario is one more rollout of the chain over the horizon, with its own sp
 all of them share the first state and input `(x_0, u_0)`.
 
 ```bash
-uv run examples/case_studies/chain_mass_scenario/run.py --M 2 --Ns 1                       # sparse_multistage
+uv run examples/case_studies/chain_mass_scenario/run.py --M 2 --Ns 1                       # multistage_dense_blocks
 uv run examples/case_studies/chain_mass_scenario/run.py --M 2 --Ns 2 --backend dense --c-dir c_out
 ```
 
-`run.py` solves with a backend of `examples/piqp_scaly`, `sparse_multistage` by default, which
+`run.py` solves with a backend of `examples/piqp_scaly`, `multistage_dense_blocks` by default, which
 factors `Psi` by stages, or `sparse` or `dense`, and with PIQP's own solver of the same kind, and
 compares them. With `--c-dir` it writes the solver's C ahead of time.

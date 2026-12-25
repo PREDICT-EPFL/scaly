@@ -29,7 +29,7 @@ def main() -> None:
 
   q = o.problem(args.T, args.masses)
   bounds = {a: q[a] for a in ("h_l", "h_u", "x_l", "x_u")}
-  s = build_solver(q["P"], q["A"], q["G"], **bounds, settings=o._settings(), backend=o._backend("sparse_multistage"), name="t")
+  s = build_solver(q["P"], q["A"], q["G"], **bounds, settings=o._settings(), backend=o._backend("multistage_dense_blocks"), name="t")
   state = s.setup(s.values(**q))
 
   def flat(t):

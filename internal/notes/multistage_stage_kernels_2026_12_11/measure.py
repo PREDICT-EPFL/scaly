@@ -2,7 +2,7 @@
 
     uv run internal/notes/multistage_stage_kernels_2026_12_11/measure.py port 20 76 [--old DIR] [--out FILE]
 
-``port`` is ``piqp_scaly``'s ``SPARSE_MULTISTAGE`` on this checkout. ``old`` is the old
+``port`` is ``piqp_scaly``'s ``MULTISTAGE_DENSE_BLOCKS`` on this checkout. ``old`` is the old
 ``piqp_multistage`` sparse backend, read from ``DIR/examples`` (``git archive 767838fc
 examples/piqp_multistage examples/piqp_sparse examples/piqp_dense``) with the two local changes
 that let it take a problem without an arrow. One build per process: run each package and horizon
@@ -52,9 +52,9 @@ for N in args.horizons:
   t = time.perf_counter()
   if args.package == "port":
     from piqp_scaly import Settings, build_solver
-    from piqp_scaly.multistage import SPARSE_MULTISTAGE
+    from piqp_scaly.multistage import MULTISTAGE_DENSE_BLOCKS
 
-    s = build_solver(q.P, q.A, q.G, q.h_l, q.h_u, settings=Settings(), backend=SPARSE_MULTISTAGE, name=f"oscmass_T{N}")
+    s = build_solver(q.P, q.A, q.G, q.h_l, q.h_u, settings=Settings(), backend=MULTISTAGE_DENSE_BLOCKS, name=f"oscmass_T{N}")
     parts = {"setup": s.setup, "solve": s.solve, "update": s.update}
   else:
     from piqp_multistage.backends import build_solver as old_build_solver
