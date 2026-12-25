@@ -9,12 +9,16 @@ import pytest
 import scaly as sc
 from scaly.codegen import render_c_module
 from scaly.codegen.jit import JitUnavailable
-from scaly.codegen.c import _includes, _render_raw_callee
+from scaly.codegen.c import _includes, _render_entry, _render_raw_callee, render_program_c
 from scaly.ir import program as p
+from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.ir.program_spec import verify_program
 from scaly.ir.spec import VerifyError
 from scaly.ir.types import dtypes
+from scaly.passes.program.vector import LaneBuilder
+from scaly.passes.range import lower_function
 from scaly.solvers.graph import solver_descriptor
+from scaly.utils.names import ENTRY_PARAMETERS, NameScope
 from tests.compilers import c_compiler, check_c_syntax, cxx_compiler
 
 
@@ -58,22 +62,28 @@ def test_program_declaration_collisions_match_c99(tmp_path, first, second, names
     verify_program(prog)
 
 
-@pytest.mark.parametrize("nested", [False, True])
-def test_scalar_declarations_follow_c99_block_and_loop_scopes(tmp_path, nested):
+@pytest.mark.parametrize("scope", ["block", "loop", "arms"])
+def test_scalar_declarations_follow_c99_block_and_loop_scopes(tmp_path, scope):
   first = p.assign("value.0", p.const_float(0), declare=True)
   second = p.assign("value_0", p.const_float(1), declare=True)
-  scope = p.for_(p.range_("i", 0, 1), [second]) if nested else p.block(p.block(second))
-  proc = p.proc("scopes", [], [p.block(first), scope])
+  if scope == "block":
+    nested = p.block(p.block(second))
+  elif scope == "loop":
+    nested = p.for_(p.range_("i", 0, 1), [second])
+  else:
+    # Each arm is its own block, nested in the procedure's scope.
+    nested = p.if_(ProgramNode(ProgramOp.LT, (p.const_float(0), p.const_float(1)), dtype=dtypes.bool_), [second], [second])
+  proc = p.proc("scopes", [], [p.block(first), nested])
   prog = p.program([proc])
   path = tmp_path / "scopes.c"
   path.write_text("\n".join([*_includes(dialect="c", prog=prog), *_render_raw_callee(proc, dialect="c")]))
   result = check_c_syntax(path)
-  assert (result.returncode == 0) == nested, result.stderr
-  if nested:
-    verify_program(prog)
-  else:
+  assert (result.returncode != 0) == (scope == "block"), result.stderr
+  if scope == "block":
     with pytest.raises(VerifyError, match="duplicate C identifier 'value_0'"):
       verify_program(prog)
+  else:
+    verify_program(prog)
 
 
 def test_repeated_local_buffers_and_scalar_updates_are_not_redeclarations(tmp_path):
@@ -103,6 +113,169 @@ def test_local_declarations_cannot_redefine_a_buffer_parameter(tmp_path, kind):
   assert result.returncode != 0
   with pytest.raises(VerifyError, match="duplicate C identifier 'value'"):
     verify_program(prog)
+
+
+def _lane_helper_program(kinds, names, *, shadow=False):
+  """A procedure whose lane helper captures a buffer or loop variable, or declares a buffer or scalar, per kind."""
+  i, out = p.var("i"), p.buffer("out", dtypes.float64, (8,))
+  params, loops, first, last = [out], [], [], []
+  for kind, name in zip(kinds, names, strict=True):
+    if kind == "buffer":
+      params.append(p.buffer(name, dtypes.float64, (8,)))
+      first.append(p.store(p.view(out, [i]), p.load(p.view(params[-1], [i]))))
+    elif kind == "var":
+      loops.append(name)
+      first.append(p.store(p.view(out, [p.add(i, p.var(name))]), p.const_float(1)))
+    elif kind == "local":
+      local = p.buffer(name, dtypes.float64, (8,))
+      # A second node with the same name is the same C array, which the renderer declares once.
+      first += [
+        local,
+        p.buffer(name, dtypes.float64, (8,), address_space="private"),
+        p.store(p.view(local, [i]), p.const_float(2)),
+        p.store(p.view(out, [i]), p.load(p.view(local, [i]))),
+      ]
+    else:
+      last += [p.assign(name, p.const_float(3), dtypes.float64, declare=True), p.store(p.view(out, [i]), p.var(name, dtypes.float64))]
+  if shadow:
+    last = [p.for_(p.range_("j", 0, 1), last)]
+  rng = p.range_("i", 0, 8)
+  names = NameScope(["i", "j", "out", *names])
+  helper, _ = LaneBuilder(names).build(
+    ProgramNode(rng.op, rng.args, {**rng.attrs, "mapped": True}, dtype=rng.dtype), [*first, *last], 8, dtypes.float64, 4, names, lambda _view: None
+  )
+  for name in loops:
+    helper = p.for_(p.range_(name, 0, 1), [helper])
+  return p.program([p.proc("kernel", params, [helper])])
+
+
+def _rejected_dialects(prog, tmp_path):
+  failed = set()
+  for dialect in ("gnu", "c"):
+    path = tmp_path / f"{dialect}.c"
+    path.write_text("\n".join([*_includes(dialect=dialect, prog=prog), *_render_raw_callee(prog.args[0], dialect=dialect)]))
+    if check_c_syntax(path).returncode != 0:
+      failed.add(dialect)
+  return failed
+
+
+@pytest.mark.parametrize(
+  "kinds,names,collide",
+  [
+    *(
+      (kinds, ("v.0", "v_0"), True)
+      for kinds in (
+        ("buffer", "var"),
+        ("buffer", "local"),
+        ("buffer", "assign"),
+        ("var", "var"),
+        ("var", "local"),
+        ("var", "assign"),
+        ("local", "local"),
+        ("local", "assign"),
+        ("assign", "assign"),
+      )
+    ),
+    *((kinds, ("v_0", "u_0"), False) for kinds in (("buffer", "var"), ("var", "var"), ("local", "local"), ("assign", "assign"))),
+  ],
+)
+def test_lane_helper_declarations_match_c99(tmp_path, kinds, names, collide):
+  # Two captured buffers are both procedure parameters, which the procedure-scope test covers.
+  prog = _lane_helper_program(kinds, names)
+  # Captures and local buffers are the helper's parameters and top-level declarations in both
+  # renderings. The GNU rendering also declares the lane body's scalars there, while the scalar C
+  # rendering declares them inside its lane loop.
+  expected = {"gnu", "c"} if kinds == ("assign", "assign") or "assign" not in kinds else {"gnu"}
+  assert _rejected_dialects(prog, tmp_path) == (expected if collide else set())
+  if collide:
+    with pytest.raises(VerifyError, match="duplicate C identifier 'v_0'"):
+      verify_program(prog)
+  else:
+    verify_program(prog)
+
+
+def test_lane_helper_nested_loops_may_shadow_helper_declarations(tmp_path):
+  prog = _lane_helper_program(("var", "assign"), ("v.0", "v_0"), shadow=True)
+  assert _rejected_dialects(prog, tmp_path) == set()
+  verify_program(prog)
+
+
+@sc.function("entry")
+def _entry(x: sc.Vector2d) -> Annotated[sc.Vector2d, "out"]:
+  return x * 2
+
+
+@pytest.mark.parametrize(
+  "name,rejected",
+  [
+    *((name, {"casadi"}) for name in ENTRY_PARAMETERS),
+    ("x", {"native"}),
+    ("y", set()),
+  ],
+)
+def test_main_procedure_declarations_match_both_entries(tmp_path, name, rejected):
+  prog, fun = lower_function(_entry), _entry.instantiate()
+  main = prog.args[-1]
+  assert [param.attrs["name"] for param in main.args[: main.attrs["param_count"]]] == ["x", "out"]
+  local = p.assign(name, p.const_float(0), declare=True)
+  pc = main.attrs["param_count"]
+  main = ProgramNode(main.op, (*main.args[:pc], local, *main.args[pc:]), main.attrs, dtype=main.dtype)
+  prog = ProgramNode(prog.op, (*prog.args[:-1], main), prog.attrs, dtype=prog.dtype)
+  # The native entry calls the main procedure as a kernel that declares its parameters. The CasADi
+  # entry inlines it under the entry's own parameters, which include the solver options when solvers
+  # are present.
+  casadi = render_program_c(prog, fun, casadi=True)
+  plain, with_options = ("\n".join(_render_entry(main, fun, casadi=True, options_count=n)) for n in (0, 1))
+  assert plain in casadi
+  sources = {
+    "native": render_program_c(prog, fun, dialect="c"),
+    "casadi": "typedef struct scaly_solver_option scaly_solver_option;\n" + casadi.replace(plain, with_options),
+  }
+  failed = set()
+  for entry, source in sources.items():
+    path = tmp_path / f"{entry}.c"
+    path.write_text(source)
+    if check_c_syntax(path).returncode != 0:
+      failed.add(entry)
+  assert failed == rejected
+  if rejected:
+    with pytest.raises(VerifyError, match=f"duplicate C identifier '{name}'"):
+      verify_program(prog)
+  else:
+    verify_program(prog)
+
+
+def test_declarations_cannot_take_generated_names(tmp_path):
+  local = p.assign("SCALY.W.f64", p.const_float(0), declare=True)
+  proc = p.proc("generated", [], [local])
+  proc = ProgramNode(proc.op, proc.args, {**proc.attrs, "workspace_layout": ((dtypes.float64, 1),)}, dtype=proc.dtype)
+  prog = p.program([proc])
+  path = tmp_path / "generated.c"
+  path.write_text("\n".join([*_includes(dialect="c", prog=prog), *_render_raw_callee(proc, dialect="c")]))
+  assert check_c_syntax(path).returncode != 0
+  with pytest.raises(VerifyError, match="'SCALY_W_f64' takes the prefix reserved for generated names"):
+    verify_program(prog)
+
+
+def test_lane_body_cannot_break_out_of_its_helper():
+  helper = _lane_helper_program(("assign",), ("value",)).args[0].args[1]
+  lane = helper.args[1]
+  flag = ProgramNode(ProgramOp.LT, (p.const_float(0), p.const_float(1)), dtype=dtypes.bool_)
+  lane = ProgramNode(lane.op, (*lane.args, p.break_if(flag)), lane.attrs, dtype=lane.dtype)
+  carried = p.range_(helper.args[0].attrs["name"], 0, 8, carried=True)
+  helper = ProgramNode(helper.op, (carried, lane), {**helper.attrs, "exit_var": True}, dtype=helper.dtype)
+  with pytest.raises(VerifyError, match="BREAK_IF requires the nearest loop"):
+    verify_program(p.program([p.proc("kernel", [p.buffer("out", dtypes.float64, (8,))], [helper])]))
+
+
+def test_raw_callees_do_not_take_a_workspace_named_w(tmp_path):
+  callee = p.proc("callee", [p.buffer("value", dtypes.float64, (1,))], [p.assign("w", p.const_float(0), declare=True)])
+  prog = p.program([callee, p.proc("main", [], [])])
+  path = tmp_path / "callee.c"
+  path.write_text("\n".join([*_includes(dialect="c", prog=prog), *_render_raw_callee(callee, dialect="c")]))
+  result = check_c_syntax(path)
+  assert result.returncode == 0, result.stderr
+  verify_program(prog)
 
 
 def test_same_named_callees_on_same_arguments() -> None:

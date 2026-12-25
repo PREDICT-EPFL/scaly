@@ -5,10 +5,10 @@
 
 from __future__ import annotations
 
-from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind, walk_program
+from .program import ADDRESS_SPACES, SCALAR_OPS, ProgramNode, ProgramOp, RangeKind, vector_captures, walk_program
 from .spec import Rule, Spec, VerifyError
 from .types import DType, DeviceSpec
-from ..utils.names import c_ident
+from ..utils.names import ENTRY_PARAMETERS, c_ident
 
 
 def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
@@ -40,15 +40,20 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
     while pending:
       node, can_break, declared = pending.pop()
       op = node.op
+      children = node.args
       if declared is not None:
         if op == ProgramOp.BREAK_IF and not can_break:
           raise VerifyError("verify_program: BREAK_IF requires the nearest loop to be carried with exit_var")
         if op == ProgramOp.PROC:
           can_break = False
-          declared = {"w"}  # raw procedures also take a workspace pointer
+          declared = set()
           pc = node.attrs["param_count"]
           for param in node.args[:pc]:
             _declare_name(param.attrs["name"], declared)
+          if root.op == ProgramOp.PROGRAM and node is root.args[-1]:
+            # The native entry calls the main procedure as a kernel that declares its parameters, but
+            # the CasADi entry inlines its body under the entry's own parameters.
+            declared.update(ENTRY_PARAMETERS)
           for name in dict.fromkeys(arg.attrs["name"] for arg in node.args[pc:] if arg.op == ProgramOp.BUFFER):
             _declare_name(name, declared)
         elif op == ProgramOp.FOR:
@@ -56,6 +61,19 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
           if can_break:
             _declare_name(node.args[0].attrs["name"], declared)
           declared = set()
+          if "vector_helper" in node.attrs:
+            # A lane helper is its own C function. Its parameters and every local buffer of its body
+            # share its outermost scope, and the GNU rendering declares the lane body's scalars there too.
+            nodes = list(walk_program(node))
+            captured, variables, _ = vector_captures(nodes)
+            for name in (
+              *(n.attrs["buffer"] for n in captured),
+              *(n.attrs["name"] for n in variables),
+              *dict.fromkeys(n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER),
+            ):
+              _declare_name(name, declared)
+            # A VECTOR range is never carried, so the lane body cannot break.
+            children, can_break = (node.args[0], *node.args[1].args), False
         elif op == ProgramOp.ASSIGN and node.attrs.get("declare"):
           _declare_name(node.attrs["target"], declared)
 
@@ -81,7 +99,8 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
               raise VerifyError(
                 f"verify_program: call to {node.attrs['callee']!r} passes {arg.dtype} for its {formal.dtype} parameter {formal.attrs['name']!r}"
               )
-      pending.extend((arg, can_break, declared) for arg in node.args)
+      # Each arm of an IF is its own C block.
+      pending.extend((arg, can_break, set() if op == ProgramOp.IF else declared) for arg in children)
     for node in views:
       if (buf := buffers.get(node.attrs["buffer"])) is not None and node.dtype != buf.dtype:
         raise VerifyError(f"verify_program: view of {buf.attrs['name']!r} has dtype {node.dtype}, buffer has dtype {buf.dtype}")
@@ -89,6 +108,8 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
 
 def _declare_name(name: str, declared: set[str]) -> None:
   ident = c_ident(name)
+  if ident.startswith("SCALY_"):
+    raise VerifyError(f"verify_program: C identifier {ident!r} takes the prefix reserved for generated names")
   if ident in declared:
     raise VerifyError(f"verify_program: duplicate C identifier {ident!r} in one scope")
   declared.add(ident)
