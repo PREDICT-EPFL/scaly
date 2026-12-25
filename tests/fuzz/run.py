@@ -172,8 +172,8 @@ def check_derivatives(programs: Sequence[Program], widths: Sequence[VectorWidth]
     pair = _dependent(program, points[-1])
     row, column = np.empty(math.prod(program.outputs[pair[0]].shape)), np.empty(math.prod(program.inputs[pair[1]].shape))
     like = [np.empty(k.shape, k.dtype) for k in (*program.outputs, *program.outputs, *free)] + [row] * 3 + [column] * 4
-    jobs += [(program, Job(_derivatives(program, f"program{j}_{width}", pair), points, like, width)) for width in widths]
-  for (program, job), runs in zip(jobs, execute([job for _, job in jobs], flags), strict=True):
+    jobs += [(program, pair[0], Job(_derivatives(program, f"program{j}_{width}", pair), points, like, width)) for width in widths]
+  for (program, result, job), runs in zip(jobs, execute([job for *_, job in jobs], flags), strict=True):
     n, m, free = len(program.inputs), len(program.outputs), _free(program)
     for point, got in zip(job.points, runs, strict=True):
       d, w = point[n : n + len(free)], point[n + len(free) :]
@@ -187,7 +187,8 @@ def check_derivatives(programs: Sequence[Program], widths: Sequence[VectorWidth]
       for k, name in ((1, "the dense Jacobian"), (2, "the sparse Jacobian")):
         _close(matrices[k], matrices[0], f"{name} and forward mode disagree {where}")
       for k, name in ((4, "the gradient of the derivative"), (5, "the dense Hessian"), (6, "the sparse Hessian")):
-        _close(matrices[k], matrices[3], f"{name} and the derivative of the gradient disagree {where}")
+        terms = np.append(matrices[3], w[result].astype(float) * values[result].astype(float) ** 2)  # of the cost, which can cancel
+        _close(matrices[k], matrices[3], f"{name} and the derivative of the gradient disagree {where}", terms)
 
 
 def _close(got: Any, want: Any, message: str, size: Any = None) -> None:
