@@ -1,0 +1,14 @@
+variant                  N  T  median_us     min_us     p99_us     max_us   ns/roll   max_err   theta
+neon_f64_u2          65536  4    9933.00    9806.12   10769.21   10769.21   151.566   0.0e+00   0.000
+variant                  N  T  median_us     min_us     p99_us     max_us   ns/roll   max_err   theta
+neon_f32_dropin      65536  4    4645.67    4318.12    5145.29    5145.29    70.887   0.0e+00   0.000
+neon_f32_u2          65536  4    3813.54    3656.92    4430.12    4430.12    58.190   0.0e+00   0.000
+neon_f32             65536  4    3142.42    2969.17    3744.12    3744.12    47.949   0.0e+00   0.000
+neon_f32_draw        65536  4    8617.88    8337.29    9030.88    9101.17   131.498   0.0e+00   0.001
+variant                  N  T  median_us     min_us     p99_us     max_us   ns/roll   max_err   theta
+neon_f32_draw        65536  4    8581.71    8281.29    9052.75   12664.46   130.946   0.0e+00   0.001
+variant                  N  T  median_us     min_us     p99_us     max_us   ns/roll   max_err   theta
+neon_f16_u2          65536  4    1648.79    1462.71    1852.08    1852.08    25.159   0.0e+00   0.000
+variant                  N  T  median_us     min_us     p99_us     max_us   ns/roll   max_err   theta
+neon_f16_draw        65536  4    7677.25    7448.58    7815.21   11500.12   117.146   0.0e+00   0.000
+# cpu 1416000 kHz, gpu 700000000 Hz, temp 57222 49444 

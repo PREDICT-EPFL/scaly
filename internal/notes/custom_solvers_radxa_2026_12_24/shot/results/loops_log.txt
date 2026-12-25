@@ -1,0 +1,44 @@
+all20_0ms clean 0 {'goal': 192, 'miss': 7, 'own_goal': 1} median goal time 1.308
+all20_0ms clean 200 {'goal': 197, 'miss': 3} median goal time 1.345
+all20_40ms clean 0 {'goal': 190, 'miss': 9, 'own_goal': 1} median goal time 1.337
+all20_40ms clean 200 {'goal': 196, 'miss': 4} median goal time 1.3985
+all20_40ms rough 0 {'goal': 180, 'miss': 19, 'own_goal': 1} median goal time 1.3840000000000001
+all20_0ms rough 0 {'goal': 182, 'miss': 17, 'own_goal': 1} median goal time 1.3650000000000002
+all20_0ms rough 200 {'goal': 183, 'miss': 17} median goal time 1.375
+all20_40ms rough 200 {'goal': 185, 'miss': 15} median goal time 1.446
+all20_80ms clean 0 {'goal': 190, 'miss': 9, 'own_goal': 1} median goal time 1.4274999999999998
+all20_80ms clean 200 {'goal': 195, 'miss': 5} median goal time 1.458
+all20_120ms clean 0 {'goal': 185, 'miss': 13, 'own_goal': 2} median goal time 1.492
+all20_120ms clean 200 {'goal': 182, 'miss': 18} median goal time 1.4849999999999999
+all20_80ms rough 0 {'goal': 177, 'miss': 22, 'own_goal': 1} median goal time 1.46
+all20_80ms rough 200 {'goal': 182, 'miss': 18} median goal time 1.4895
+all20_120ms rough 0 {'goal': 160, 'miss': 39, 'own_goal': 1} median goal time 1.5255
+all20_120ms rough 200 {'goal': 158, 'miss': 42} median goal time 1.5135
+all20_160ms clean 0 {'goal': 152, 'miss': 46, 'own_goal': 2} median goal time 1.5955
+all5_140ms clean 0 {'goal': 156, 'miss': 43, 'own_goal': 1} median goal time 1.55
+all20_160ms clean 200 {'goal': 150, 'miss': 46, 'own_goal': 4} median goal time 1.5755
+all5_140ms clean 200 {'goal': 150, 'miss': 48, 'own_goal': 2} median goal time 1.5655000000000001
+all20_160ms rough 0 {'goal': 131, 'miss': 67, 'own_goal': 2} median goal time 1.714
+all20_160ms rough 200 {'goal': 129, 'miss': 68, 'own_goal': 3} median goal time 1.6520000000000001
+all5_140ms rough 0 {'goal': 134, 'miss': 63, 'own_goal': 3} median goal time 1.7174999999999998
+all5_140ms rough 200 {'goal': 134, 'miss': 64, 'own_goal': 2} median goal time 1.7694999999999999
+o5_140ms_i50 clean 0 {'goal': 189, 'miss': 10, 'own_goal': 1} median goal time 1.4809999999999999
+o5_140ms_i50 clean 200 {'goal': 191, 'miss': 9} median goal time 1.521
+o5_140ms_i50 rough 0 {'goal': 180, 'miss': 18, 'own_goal': 2} median goal time 1.533
+o5_140ms_i50 rough 200 {'goal': 182, 'miss': 18} median goal time 1.5385
+o10_80ms_i50 clean 0 {'goal': 188, 'miss': 10, 'own_goal': 2} median goal time 1.4055
+o10_80ms_i50 clean 200 {'goal': 195, 'miss': 5} median goal time 1.464
+o10_80ms_i50 rough 0 {'goal': 186, 'miss': 13, 'own_goal': 1} median goal time 1.491
+o10_80ms_i50 rough 200 {'goal': 189, 'miss': 11} median goal time 1.511
+o20_120ms_i50 clean 0 {'goal': 190, 'miss': 9, 'own_goal': 1} median goal time 1.4665
+o20_50ms_i50 clean 0 {'goal': 191, 'miss': 8, 'own_goal': 1} median goal time 1.3820000000000001
+o20_120ms_i50 clean 200 {'goal': 194, 'miss': 6} median goal time 1.5030000000000001
+o20_120ms_i50 rough 0 {'goal': 177, 'miss': 22, 'own_goal': 1} median goal time 1.498
+o20_50ms_i50 clean 200 {'goal': 195, 'miss': 5} median goal time 1.4329999999999998
+o20_50ms_i50 rough 0 {'goal': 183, 'miss': 16, 'own_goal': 1} median goal time 1.4409999999999998
+o20_120ms_i50 rough 200 {'goal': 186, 'miss': 14} median goal time 1.523
+o20_50ms_i50 rough 200 {'goal': 186, 'miss': 14} median goal time 1.4575
+o20_50ms_i100 clean 0 {'goal': 191, 'miss': 8, 'own_goal': 1} median goal time 1.416
+o20_50ms_i100 clean 200 {'goal': 194, 'miss': 6} median goal time 1.464
+o20_50ms_i100 rough 0 {'goal': 183, 'miss': 16, 'own_goal': 1} median goal time 1.4369999999999998
+o20_50ms_i100 rough 200 {'goal': 190, 'miss': 10} median goal time 1.4569999999999999

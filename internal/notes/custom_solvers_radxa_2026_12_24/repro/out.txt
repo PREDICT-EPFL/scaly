@@ -1,0 +1,14 @@
+1a A'(PA)                          lines  100  for   7  modulo   7  tables   7  selects   0  x==x  0  multiplies   11
+1b A'(PA) .scalar()                lines  199  for   5  modulo   5  tables   5  selects   0  x==x  0  multiplies  128
+1c A' dense(PA)                    lines  108  for   6  modulo   2  tables  10  selects   0  x==x  0  multiplies   11
+1c A' dense(PA) .scalar()          lines  291  for   0  modulo   0  tables   0  selects   0  x==x  0  multiplies  329
+1d scan sparse                     lines  234  for  14  modulo   8  tables   6  selects   0  x==x  0  multiplies  136
+1d scan sparse_scalar              lines  274  for  11  modulo   8  tables   6  selects   0  x==x  0  multiplies  134
+1d scan dense                      lines  194  for   5  modulo   2  tables   1  selects   0  x==x  0  multiplies  150
+1d scan dense_scalar               lines  194  for   5  modulo   2  tables   1  selects   0  x==x  0  multiplies  150
+2 carry dense in, sparse out       VerifyError: verify_expr: node %4473316864 op=loop failed rule 'loop-attrs': LOOP carry 0 must keep its type: init float64(7, 7), body float64(7, 7) -> float64(7, 7) nnz=49 pattern=598ba746d2de
+3a x.scalar() returned             ValueError: function 'f' has undeclared symbolic inputs: ['x']
+3b in a scan body                  ValueError: function '<lambda>_7x7_7_t9e26d8' has undeclared symbolic inputs: ['in1']
+4a stack of three entries          lines   70  for   0  modulo   0  tables   0  selects   0  x==x  0  multiplies    6
+4b inner dimension 1               lines   82  for   3  modulo   0  tables   0  selects   0  x==x  0  multiplies    8
+5 row of a padded reshape          lines   77  for   2  modulo   0  tables   0  selects   0  x==x  0  multiplies    8

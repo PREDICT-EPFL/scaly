@@ -1,0 +1,175 @@
+// One MPPI update on the GPU, first pass. The harness prepends "#version 310 es" and the defines:
+//   P     samples per invocation (1, 2 or 4)
+//   HALF  1: 16-bit state (mediump), cost sums stay 32-bit
+//   DRAW  1: draw the noise here from a counter-based generator, again for the average. 0: read it from a buffer.
+//         2: draw it once and keep it in the buffer for the average (P = 4 only)
+//   SHEAR 1: the shear rotation of the CPU kernel, 0: the built-in sin and cos
+// Each workgroup rolls out 64 * P samples, then averages them relative to its own best cost. combine.comp joins
+// the groups. A group far worse than the best cost seen so far skips its average, which can only drop samples
+// that weigh nothing, since the running minimum never goes below the final one.
+precision highp float;
+precision highp int;
+layout(local_size_x = 64) in;
+#define H 32
+#if P == 1
+#define VEC float
+#define SUM(x) (x)
+#define MIN(x) (x)
+#elif P == 2
+#define VEC vec2
+#define SUM(a) ((a).x + (a).y)
+#define MIN(a) min((a).x, (a).y)
+#else
+#define VEC vec4
+#define SUM(a) dot(a, vec4(1.0))
+#define MIN(a) min(min((a).x, (a).y), min((a).z, (a).w))
+#endif
+#if HALF
+#define R mediump
+#else
+#define R highp
+#endif
+
+layout(std140, binding = 0) uniform Params {
+  vec4 state;   // sin(theta), 1 - cos(theta) or theta, dt * omega, unused
+  vec4 cfg;     // temperature, sigma, temperature / sigma^2, unused
+  uvec4 seed;
+  vec4 nominal[H / 4];
+};
+layout(std430, binding = 1) buffer Best { uint best; };  // order-preserving bits of the lowest cost so far
+layout(std430, binding = 2) writeonly buffer Groups { vec4 stat[]; };  // per group: min cost, weight sum
+layout(std430, binding = 3) writeonly buffer Sums { float sums[]; };  // per group: 2 x H partial sums
+#if DRAW == 2
+#if HALF
+layout(std430, binding = 4) buffer Noise { uvec2 noise[]; };
+#define FETCH(i) vec4(unpackHalf2x16(noise[i].x), unpackHalf2x16(noise[i].y))
+#define STORE(i, n) noise[i] = uvec2(packHalf2x16((n).xy), packHalf2x16((n).zw))
+#else
+layout(std430, binding = 4) buffer Noise { vec4 noise[]; };
+#define FETCH(i) noise[i]
+#define STORE(i, n) noise[i] = n
+#endif
+#elif !DRAW
+#if HALF && P == 2
+layout(std430, binding = 4) readonly buffer Noise { uint noise[]; };
+#define FETCH(i) unpackHalf2x16(noise[i])
+#elif HALF && P == 4
+layout(std430, binding = 4) readonly buffer Noise { uvec2 noise[]; };
+#define FETCH(i) vec4(unpackHalf2x16(noise[i].x), unpackHalf2x16(noise[i].y))
+#else
+layout(std430, binding = 4) readonly buffer Noise { VEC noise[]; };
+#define FETCH(i) noise[i]
+#endif
+#endif
+
+shared uint group_best, seen;
+shared VEC weight[64];
+
+uint order(float x) { uint b = floatBitsToUint(x); return (b >> 31) != 0u ? ~b : b | 0x80000000u; }
+float unorder(uint b) { return uintBitsToFloat((b >> 31) != 0u ? b & 0x7fffffffu : ~b); }
+
+#if DRAW
+vec4 normals(uint sample_id, uint block) {  // pcg4d, then Box-Muller twice
+  uvec4 v = uvec4(sample_id, block, seed.xy) * 1664525u + 1013904223u;
+  v += v.yzxy * v.wxyz;
+  v ^= v >> 16u;
+  v += v.yzxy * v.wxyz;
+  vec2 radius = cfg.y * sqrt(-2.0 * log(vec2(v.xy >> 8u) * 5.9604645e-8 + 2.9802322e-8));
+  vec2 angle = vec2(v.zw >> 8u) * 3.7450704e-7;
+  return vec4(radius * cos(angle), radius * sin(angle));
+}
+#endif
+
+R VEC s, w;  // SHEAR: sin(theta) and 1 - cos(theta). Otherwise s = theta.
+R VEC d;     // dt * omega
+R VEC run;   // cost since the last widening
+
+void advance(R VEC e, int k) {
+  R float nom = nominal[k >> 2][k & 3];
+  run += (cfg.z * nom) * e;
+  R VEC u = clamp(e + nom, -2.0, 2.0);
+#if SHEAR
+  d = clamp(d + 0.0375 * s + 0.0075 * u, -0.4, 0.4);
+  R VEC d2 = d * d;
+#if HALF
+  R VEC sd = d * (0.99997346 - 0.165338085 * d2), td = d * (0.49998639 + 0.0423436078 * d2);
+#else
+  VEC sd = d * (0.99999997 + d2 * (-0.166663819 + 0.00828583755 * d2)), td = d * (0.50000006 + d2 * (0.0416604391 + 0.00426980453 * d2));
+#endif
+  w += td * s;
+  s += sd - sd * w;
+  w += td * s;
+  run += 4.0 * w + 20.0 * d2;
+#else
+  d = clamp(d + 0.0375 * sin(s) + 0.0075 * u, -0.4, 0.4);
+  s += d;
+  run += 4.0 - 4.0 * cos(s) + 20.0 * d * d;
+#endif
+}
+
+void main() {
+  uint group = gl_WorkGroupID.x, id = gl_LocalInvocationIndex;
+  if (id == 0u) group_best = order(1e30);
+  memoryBarrierShared(); barrier();
+  s = VEC(state.x), w = VEC(state.y), d = VEC(state.z);
+  VEC cost = VEC(0.0);
+#if DRAW
+  uint sample_id = group * 64u + id;
+#endif
+  for (int k = 0; k < H; k += 4) {
+    run = VEC(0.0);
+#if DRAW && P == 1
+    vec4 n = normals(sample_id, uint(k >> 2));
+    advance(n.x, k); advance(n.y, k + 1); advance(n.z, k + 2); advance(n.w, k + 3);
+#elif DRAW && P == 2
+    vec4 n = normals(sample_id, uint(k >> 1));
+    advance(n.xy, k); advance(n.zw, k + 1);
+    n = normals(sample_id, uint(k >> 1) + 1u);
+    advance(n.xy, k + 2); advance(n.zw, k + 3);
+#elif DRAW == 2
+    for (int j = 0; j < 4; ++j) {
+      vec4 n = normals(sample_id, uint(k + j));
+      STORE((group * uint(H) + uint(k + j)) * 64u + id, n);
+      advance(n, k + j);
+    }
+#elif DRAW
+    for (int j = 0; j < 4; ++j) advance(normals(sample_id, uint(k + j)), k + j);
+#else
+    uint row = (group * uint(H) + uint(k)) * 64u + id;
+    advance(FETCH(row), k); advance(FETCH(row + 64u), k + 1); advance(FETCH(row + 128u), k + 2); advance(FETCH(row + 192u), k + 3);
+#endif
+    cost += run;
+  }
+  atomicMin(group_best, order(MIN(cost)));
+  memoryBarrierShared(); barrier();
+  float low = unorder(group_best);
+  weight[id] = exp((low - cost) / cfg.x);
+  if (id == 0u) seen = atomicMin(best, group_best);  // read once, so the whole group agrees on skipping
+  memoryBarrierShared(); barrier();
+#if DRAW == 2
+  memoryBarrierBuffer(); barrier();
+#endif
+  // Every invocation averages one step over half the group.
+  int k = int(id & 31u);
+  uint half_ = id & 32u;
+  float acc = 0.0, total = 0.0;
+  if ((low - unorder(seen)) < 24.0 * cfg.x) {
+    float nom = nominal[k >> 2][k & 3];
+    for (uint i = half_; i < half_ + 32u; ++i) {
+#if DRAW && P == 1
+      VEC e = normals(group * 64u + i, uint(k >> 2))[k & 3];
+#elif DRAW && P == 2
+      vec4 n = normals(group * 64u + i, uint(k >> 1));
+      VEC e = (k & 1) == 0 ? n.xy : n.zw;
+#elif DRAW == 1
+      VEC e = normals(group * 64u + i, uint(k));
+#else
+      VEC e = FETCH((group * uint(H) + uint(k)) * 64u + i);
+#endif
+      acc += SUM(weight[i] * clamp(e + nom, -2.0, 2.0));
+      total += SUM(weight[i]);
+    }
+  }
+  sums[group * 64u + id] = acc;
+  if (k == 0) stat[group * 2u + (half_ >> 5)] = vec4(low, total, 0.0, 0.0);
+}

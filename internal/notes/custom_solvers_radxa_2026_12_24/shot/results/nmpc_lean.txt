@@ -1,0 +1,17 @@
+restoration wanted 154, same iterations 1798/2003, same solution 1485/1500, worst difference 3.3e+00
+warm n=1419  ms: median 4.41 p90 5.42 p99 11.56 max 14.86 | 0.320 ms/iteration, model and derivatives 0%
+cold n=584  ms: median 9.20 p90 13.36 p99 14.72 max 16.28 | 0.319 ms/iteration, model and derivatives 0%
+T=1 one sequence    n=46 ms: median 3.8 p90 4.7 p99 4.8 max 5.3  over 50 ms: 0
+T=1 2-5 sequences   n=206 ms: median 22.1 p90 27.9 p99 54.1 max 61.3  over 50 ms: 5
+T=1 6-10 sequences  n=83 ms: median 79.8 p90 114.3 p99 132.5 max 140.1  over 50 ms: 81
+T=2 one sequence    n=46 ms: median 4.0 p90 4.8 p99 4.9 max 5.5  over 50 ms: 0
+T=2 2-5 sequences   n=206 ms: median 13.1 p90 16.5 p99 30.5 max 35.8  over 50 ms: 0
+T=2 6-10 sequences  n=83 ms: median 43.0 p90 61.3 p99 70.2 max 72.7  over 50 ms: 24
+T=3 one sequence    n=46 ms: median 4.0 p90 4.9 p99 5.0 max 5.5  over 50 ms: 0
+T=3 2-5 sequences   n=206 ms: median 10.5 p90 13.9 p99 25.9 max 29.2  over 50 ms: 0
+T=3 6-10 sequences  n=83 ms: median 34.9 p90 49.7 p99 57.0 max 60.4  over 50 ms: 9
+T=4 one sequence    n=46 ms: median 4.0 p90 4.9 p99 5.0 max 5.5  over 50 ms: 0
+T=4 2-5 sequences   n=206 ms: median 10.4 p90 13.2 p99 23.2 max 28.7  over 50 ms: 0
+T=4 6-10 sequences  n=83 ms: median 30.0 p90 43.4 p99 50.5 max 52.4  over 50 ms: 4
+updates with a plan: 329, same choice 329, no plan found 0 | updates without: 6, also none 6, plan found 0
+   [54 C, 1416 MHz]

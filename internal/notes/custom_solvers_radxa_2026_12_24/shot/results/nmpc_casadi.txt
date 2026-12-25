@@ -1,0 +1,5 @@
+import 1.2 s
+[shot_nlp] 247 variables, 421 constraints, build 0.27 s
+warm n 290 ms median 37.7 p90 48.5 max 165.2 ms/iteration 2.83
+cold n 111 ms median 104.5 p90 137.2 max 152.8 ms/iteration 2.89
+   [63 C, 1416 MHz]

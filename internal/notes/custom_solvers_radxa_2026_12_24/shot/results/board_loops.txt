@@ -1,0 +1,63 @@
+== choice
+updates with a plan: 329, same choice 329, no plan found 0 | updates without: 6, also none 6, plan found 0
+T=1 one sequence    n=46 ms: median 4.5 p90 5.4 p99 5.7 max 6.1  over 50 ms: 0
+T=1 2-5 sequences   n=206 ms: median 25.6 p90 32.4 p99 62.7 max 71.4  over 50 ms: 9
+T=1 6-10 sequences  n=83 ms: median 92.7 p90 137.1 p99 155.0 max 163.4  over 50 ms: 83
+T=2 one sequence    n=46 ms: median 4.7 p90 5.7 p99 6.0 max 6.4  over 50 ms: 0
+T=2 2-5 sequences   n=206 ms: median 16.3 p90 20.4 p99 37.4 max 44.0  over 50 ms: 0
+T=2 6-10 sequences  n=83 ms: median 53.3 p90 77.3 p99 87.8 max 90.5  over 50 ms: 45
+T=3 one sequence    n=46 ms: median 4.8 p90 5.7 p99 6.0 max 6.4  over 50 ms: 0
+T=3 2-5 sequences   n=206 ms: median 13.5 p90 17.5 p99 32.1 max 37.1  over 50 ms: 0
+T=3 6-10 sequences  n=83 ms: median 46.4 p90 66.4 p99 77.1 max 80.7  over 50 ms: 31
+T=4 one sequence    n=46 ms: median 5.0 p90 5.7 p99 6.3 max 6.4  over 50 ms: 0
+T=4 2-5 sequences   n=206 ms: median 14.0 p90 17.5 p99 31.3 max 39.1  over 50 ms: 0
+T=4 6-10 sequences  n=83 ms: median 42.9 p90 63.2 p99 75.0 max 79.9  over 50 ms: 29
+   [58 C, 1416 MHz]
+== ipm_clang replay_5_50 outer cores 1 shared 0 which 3
+  outer n=122 run median 24.9 | done after: median 24.9 p90 84.2 p99 112.5 max 155.4 ms, over 140 ms: 2, released while busy 0, busy 14%
+  inner n=960 run median 4.3 | done after: median 4.3 p90 5.2 p99 32.5 max 75.7 ms, over 10 ms: 25, released while busy 13, busy 12%
+  1 kHz tick on core 0: wakes 13 us late on average, 213 us at worst
+   [50 C, 1416 MHz]
+== ipm_clang replay_5_50 outer cores 1 shared 1 which 3
+  outer n=122 run median 28.5 | done after: median 33.0 p90 107.0 p99 388.1 max 431.4 ms, over 140 ms: 7, released while busy 5, busy 17%
+  inner n=960 run median 4.3 | done after: median 4.3 p90 5.2 p99 32.6 max 72.2 ms, over 10 ms: 25, released while busy 13, busy 12%
+  1 kHz tick on core 0: wakes 12 us late on average, 133 us at worst
+   [50 C, 1416 MHz]
+== ipm_clang replay_10_50 outer cores 2 shared 0 which 3
+  outer n=207 run median 14.2 | done after: median 14.3 p90 44.1 p99 68.0 max 80.2 ms, over 80 ms: 1, released while busy 0, busy 13%
+  inner n=978 run median 4.3 | done after: median 4.3 p90 5.1 p99 10.5 max 31.2 ms, over 10 ms: 11, released while busy 4, busy 13%
+  1 kHz tick on core 0: wakes 14 us late on average, 153 us at worst
+   [50 C, 1416 MHz]
+== ipm_clang replay_20_50 outer cores 2 shared 0 which 3
+  outer n=377 run median 14.2 | done after: median 14.2 p90 55.6 p99 311.8 max 350.0 ms, over 50 ms: 43, released while busy 38, busy 27%
+  inner n=960 run median 4.5 | done after: median 4.5 p90 5.5 p99 6.6 max 14.9 ms, over 10 ms: 2, released while busy 0, busy 13%
+  1 kHz tick on core 0: wakes 16 us late on average, 151 us at worst
+   [51 C, 1416 MHz]
+== nipm_v4_clang replay_5_50 outer cores 1 shared 0 which 3
+  outer n=122 run median 31.7 | done after: median 31.7 p90 108.6 p99 173.3 max 226.6 ms, over 140 ms: 3, released while busy 2, busy 18%
+  inner n=960 run median 5.5 | done after: median 5.5 p90 7.0 p99 93.6 max 169.5 ms, over 10 ms: 37, released while busy 23, busy 16%
+  1 kHz tick on core 0: wakes 18 us late on average, 177 us at worst
+   [50 C, 1416 MHz]
+== nipm_v4_clang replay_5_50 outer cores 1 shared 1 which 3
+  outer n=122 run median 33.1 | done after: median 38.5 p90 129.8 p99 567.0 max 617.4 ms, over 140 ms: 11, released while busy 6, busy 20%
+  inner n=960 run median 5.0 | done after: median 5.1 p90 6.0 p99 55.5 max 112.1 ms, over 10 ms: 28, released while busy 16, busy 15%
+  1 kHz tick on core 0: wakes 14 us late on average, 87 us at worst
+   [50 C, 1416 MHz]
+== nipm_v4_clang replay_10_50 outer cores 2 shared 0 which 3
+  outer n=207 run median 19.4 | done after: median 19.5 p90 62.9 p99 112.8 max 136.7 ms, over 80 ms: 13, released while busy 6, busy 18%
+  inner n=978 run median 5.3 | done after: median 5.3 p90 7.6 p99 20.5 max 65.2 ms, over 10 ms: 20, released while busy 9, busy 16%
+  1 kHz tick on core 0: wakes 17 us late on average, 109 us at worst
+   [51 C, 1416 MHz]
+== nipm_v4_clang replay_20_50 outer cores 2 shared 0 which 3
+  outer n=377 run median 19.0 | done after: median 19.2 p90 202.4 p99 774.5 max 887.6 ms, over 50 ms: 86, released while busy 78, busy 36%
+  inner n=960 run median 5.8 | done after: median 5.9 p90 7.8 p99 9.4 max 22.0 ms, over 10 ms: 6, released while busy 1, busy 18%
+  1 kHz tick on core 0: wakes 22 us late on average, 89 us at worst
+   [53 C, 1416 MHz]
+== nipm_v4_clang replay_5_50 outer cores 1 shared 0 which 1
+  outer n=122 run median 28.7 | done after: median 28.7 p90 97.9 p99 130.9 max 177.0 ms, over 140 ms: 2, released while busy 0, busy 17%
+  1 kHz tick on core 0: wakes 13 us late on average, 163 us at worst
+   [50 C, 1416 MHz]
+== nipm_v4_clang replay_5_50 outer cores 1 shared 0 which 2
+  inner n=960 run median 5.0 | done after: median 5.0 p90 6.0 p99 51.1 max 107.8 ms, over 10 ms: 27, released while busy 16, busy 14%
+  1 kHz tick on core 0: wakes 13 us late on average, 117 us at worst
+   [50 C, 1416 MHz]

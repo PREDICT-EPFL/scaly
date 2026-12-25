@@ -1,0 +1,3 @@
+JAX: 70 of 226 plans valid
+scalar, own noise, 8 seeds: 69.0 valid on average, agrees with JAX on 211.0 of 226, mean |tf difference| of valid plans 3.0 ms
+vector, own noise, 8 seeds: 68.6 valid on average, agrees with JAX on 207.9 of 226, mean |tf difference| of valid plans 2.5 ms

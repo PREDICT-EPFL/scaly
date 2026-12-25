@@ -1,0 +1,21 @@
+scalar             1 threads: median  104.14  p90  144.61  p99  190.11  max  190.11 ms  (38 plans)
+noise only         1 threads: median    3.64  p90    3.65  p99    3.69  max    4.18 ms  (412 plans)
++ rollouts         1 threads: median   14.02  p90   16.58  p99   19.70  max   20.31 ms  (226 plans)
+full, not packed   1 threads: median   22.47  p90   30.14  p99   38.41  max   38.76 ms  (226 plans)
+full, packed       1 threads: median   19.64  p90   28.02  p99   35.42  max   36.56 ms  (226 plans)
+noise only         2 threads: median    1.83  p90    1.85  p99    1.89  max    5.90 ms  (814 plans)
++ rollouts         2 threads: median    7.07  p90    8.36  p99    9.90  max   10.23 ms  (226 plans)
+full, not packed   2 threads: median   11.69  p90   15.61  p99   19.70  max   19.98 ms  (226 plans)
+full, packed       2 threads: median   10.22  p90   14.55  p99   18.31  max   18.82 ms  (226 plans)
+noise only         3 threads: median    1.26  p90    1.27  p99    1.29  max    6.19 ms  (1186 plans)
++ rollouts         3 threads: median    4.77  p90    5.70  p99    6.76  max    6.97 ms  (319 plans)
+full, not packed   3 threads: median    8.10  p90   10.87  p99   13.67  max   13.73 ms  (226 plans)
+full, packed       3 threads: median    7.13  p90   10.16  p99   12.63  max   13.08 ms  (226 plans)
+noise only         4 threads: median    0.97  p90    0.98  p99    0.99  max    3.93 ms  (1540 plans)
++ rollouts         4 threads: median    3.72  p90    4.37  p99    5.19  max    5.35 ms  (409 plans)
+full, not packed   4 threads: median    6.25  p90    8.45  p99   10.59  max   10.70 ms  (250 plans)
+full, packed       4 threads: median    5.43  p90    7.78  p99    9.94  max   10.17 ms  (277 plans)
+   [62 C, 1416 MHz]
+383M	/root/hh
+540M	/root/mppi
+performance
