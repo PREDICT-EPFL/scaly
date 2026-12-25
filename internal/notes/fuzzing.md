@@ -3,8 +3,8 @@
 The failure cases a compiler's authors never thought to test are the ones that reach users. The
 current strategy is to make scaly work well on a small number of benchmark problems, use it
 internally, then hand it to external beta users before asking anyone to switch. This note records
-the systems that could find those failures systematically, and how they relate. None of them exists
-yet.
+the systems that could find those failures systematically, and how they relate. System 1 exists, in
+`tests/fuzz/`. The others do not.
 
 Each system tests either the core in isolation (IR, automatic differentiation, codegen, no solver in
 the loop) or the core together with a solver on end-to-end optimal-control workloads. The two find
@@ -12,56 +12,90 @@ almost disjoint failure classes.
 
 ## System 1: differential graph fuzzer (core in isolation)
 
-A property-based fuzzer generates random expression graphs, compiles them through the full JIT
-path, and checks values and derivatives against independent oracles. Csmith did this for C
-compilers and NNSmith for machine-learning compilers.
+`tests/fuzz/` draws random programs, compiles them, and compares what they compute with NumPy.
+Csmith did this for C compilers and NNSmith for machine-learning compilers.
 
-The oracles already exist:
+**A program is Scaly source text.** `programs.py` draws the text. `run.py` executes it twice, once
+with `sc` bound to Scaly and once with `sc` bound to `numpy_scaly.py`, a stand-in of about 200 lines
+that runs each operation in NumPy at once. The reference therefore shares no code with the compiler,
+not even the evaluators in `OP_INFO`. A failure is a program one can read and paste into a test.
 
-- Value oracle. The runtime has no interpreter fallback, but the `OpInfo.numpy` table in
-  `src/scaly/ir/expr.py` covers most of the op set. A small graph-walking evaluator over it gives a
-  fast in-process reference that stays a test oracle and never becomes a runtime path. CasADi,
-  already a dev dependency and already used in `tests/function/test_factory.py`, is a second,
-  independent oracle.
-- Derivative oracles that need no reference: finite differences (`scaly.ad.finite_difference`),
-  forward-vs-reverse agreement, Hessian symmetry, and a sparse Jacobian scattered dense against the
-  dense Jacobian. The fuzzer only has to generate graphs and assert these properties.
+**A failure is cut down on its text.** `shrink.py` replaces values by zeros or by an earlier value,
+drops what nothing reads, and keeps a change when the program still fails in the same way. Programs of
+about a hundred lines come back with 4 to 21 lines within a minute. Cutting down the random draws
+instead, as Hypothesis does, took five minutes on one program and returned a large one, because a
+change to one draw changes every draw after it.
 
-Design decisions that matter more than the generator itself:
+**Values are compared exactly.** No operation of a value program rounds. Every entry is a multiple of
+a power of two, and the generator tracks a bound on each value and drops an operation whose result
+might not fit its dtype. The order of a sum, fused multiply-adds and lanes then change nothing, so any
+difference at all is a bug and there is no tolerance to choose.
 
-- Use Hypothesis, mainly for its shrinker. Random-graph fuzzing without automatic minimization
-  produces 500-node reproductions nobody debugs. Shrinking yields the minimal example, which is the
-  input the repository rule that every compiler path needs a small differential test in `tests/`
-  asks for. Every fuzzer find becomes a minimized regression test.
-- Bias generation toward scaly-shaped graphs. Uniformly random directed acyclic graphs hammer the
-  elementwise ops and never build a deep `VMAP`-over-`CALL` chain with `GATHER`-fed stages, where
-  the real complexity lives. The highest-yield region is structural-op composition
-  (`SLICE`/`GATHER`/`SCATTER`/`RESHAPE`/`CONCAT`) and sparsity propagation through the derivative
-  factories. The one production bug of this kind found so far, a contiguous-slice alias that
-  mis-detected column-style indexing as contiguous and is now pinned by a regression test, is the
-  class a random-shape fuzzer catches immediately. The benchmark problems have fixed structure, so they
-  can never find a sparsity pattern that is wrong only under some index permutation.
-- Do not fuzz for performance with wall-clock numbers. There is no performance model to act as
-  oracle, and timing on random graphs is noise. Assert structural invariants instead: flop count of
-  the rendered C proportional to the nonzeros of the reported sparsity, no dense fallback on a
-  sparse pattern, intermediate-representation size growing at most linearly in graph size, compile
-  time under a generous ceiling.
-- Run the fuzz corpus with AddressSanitizer and UndefinedBehaviorSanitizer on the generated shared
-  library, and differentially at `-O0` against `-O2`. Both catch undefined behavior in rendered C
-  that computes the right answer today.
-- Keep the solver out of the loop. Random optimal-control problems are routinely infeasible or
-  ill-conditioned, and "IPOPT did not converge" is not a bug signal. Solver testing stays on
-  curated problems.
+**Derivatives have an exact reference.** A second kind of program allows rounded functions such as
+`sin`. The stand-in runs it with a complex step, which gives a derivative without the error of finite
+differences. It takes every branch, maximum and rounding as the real run did, and shares the
+derivative at a tie as Scaly documents. Forward mode must agree with that. Reverse mode, the dense and
+the sparse Jacobian must then agree with forward mode. For second derivatives, the gradient of a
+directional derivative, the derivative of the gradient, and the dense and the sparse Hessian must
+agree with each other.
 
-Metamorphic testing extends this: apply semantics-preserving transforms to a graph (unroll a `VMAP`
-into concatenated calls, permute stages where valid, re-slice a `CONCAT`) and assert identical
-outputs. It needs no oracle and composes with the same generator. The hand-written VMAP-versus-
-unrolled tests in `tests/ad/test_vmap.py` are this pattern done manually.
+**Every program runs in a separate process**, with inputs and outputs allocated at their exact size,
+outputs and workspace filled with a byte pattern, and inputs checked for changes. A third
+of the runs use AddressSanitizer and UndefinedBehaviorSanitizer, where the compiler has them. A crash is then a result like any other.
+A batch of programs shares one library, because macOS takes about 0.4 s to load a new one.
 
-A fuzzing campaign is also the correctness evidence a compiler can cite: N random graphs over the
-full op set, checked against CasADi and finite differences, zero mismatches, plus the bugs it found
-and fixed. Csmith and NNSmith made this the standard answer to "how do you know the generated code
-is correct beyond your benchmarks?".
+What the generator needed in order to find bugs, measured by planting some and counting how many
+programs it takes to notice:
+
+- Give each program only some of the operations, chosen anew for each program. With all of them
+  available, the few that must meet for a bug rarely do.
+- Build operands mostly from the latest values, so that a result depends on most of the program.
+- Give many arrays storage of their own with `.block()`. Without it nearly everything is fused into
+  one loop, and nothing exercises storage sharing or skipped work.
+- Draw inputs of different sizes, small at some points and large at others, so that tests go both ways.
+- Run it for long now and then. Ten minutes on six cores found bugs that the fixed programs and the
+  first thousand new ones had missed.
+- When you plant a bug, run the unchanged compiler on the same programs. Otherwise a real bug can pass
+  for the planted one.
+
+Eight bugs planted in differentiation were all found. Six took at most 32 programs. The slowest, a
+sparsity pattern too small in a loop, took between 100 and 200.
+
+In 400 programs it reaches 38 of the 56 expression operations, in 564 pairs where one reads the
+other. It does not draw sparse inputs, `EXTERN`, custom derivatives or integer division, nor does it
+check `sc.lagrangian_hessian`. The remaining mathematical functions are covered one by one in the
+ordinary tests.
+
+What it has found so far:
+
+- The gradient of a map that reads integers computed by another map raised `TypeError`.
+  `_vmap_vjp` asked for a derivative with respect to the integers. Fixed, with a test in
+  `tests/ad/test_vmap.py`.
+- The Hessian through a map whose arguments are `float32` and `float64` raised `TypeError`. Fixed, with
+  a test in the same file.
+- Three bugs of the present lowering. A choice between an array and a gather that repeats one entry can
+  read past the end of a stage's value. A value that one result and one choice read can be computed for
+  the choice alone. The gradient of a choice between an array and a concatenation of pieces of a map
+  over it can read a buffer that nothing wrote. The lowering is about to be replaced by one that has
+  none of them. Until then `test_new_programs` is skipped, because it would be likely to run into
+  them, and the fixed programs are ones that pass.
+- It avoids one known bug,
+  [#695](https://github.com/PREDICT-EPFL/scaly/issues/695), by never putting `.block()` or `.scalar()`
+  directly on an input. Remove that exception from `_hint` when the issue is fixed.
+
+Ideas not done yet:
+
+- Structural checks: the flop count of the C in proportion to the nonzeros of the reported sparsity,
+  no dense fallback on a sparse pattern, and graphs that grow at most linearly. Do not compare
+  wall-clock times on random programs: that is noise.
+- Metamorphic tests: rewrite a program in a way that keeps its meaning, such as unrolling a map, and
+  compare the two. The stand-in already checks both, so this only adds something for programs whose
+  results round.
+- Keep the solver out of it. Random optimal-control problems are routinely infeasible or badly
+  conditioned, and "IPOPT did not converge" is not a sign of a bug.
+
+A campaign is also evidence of correctness a compiler can cite, as Csmith and NNSmith do: how many
+random programs were compared, and which bugs they found.
 
 ## System 2: agent-based workload recreation (core and solver)
 
@@ -112,13 +146,6 @@ handled densely, code CasADi generates visibly better for the same graph.
 The same trust discipline applies as in System 2. A second agent or a cheap measurement gate filters
 suggestions before they reach a human, or the stream becomes noise.
 
-## Prerequisite worth doing first: a coverage map
-
-A one-off script recording which of the 39 expression ops, which op pairs, and which
-derivative-factory paths the current tests and benchmarks exercise. It is small, it tells System 1's
-generator where to aim, and it will probably show that the benchmark problems cover a small corner of the
-op-composition space.
-
 ## What none of these cover
 
 Performance regressions on the canonical problems (the existing benchmark gates own that) and
@@ -126,10 +153,7 @@ numerical robustness of the solvers on hard instances (curated problems own that
 
 ## Suggested sequencing
 
-1. Coverage map. Small, and it informs everything after.
-2. System 1, the Hypothesis-based differential fuzzer. All oracles exist and it feeds the
-   regression-test corpus.
-3. System 3, the codegen-review agent. It can start as soon as System 1 supplies graphs and is
-   useful before the freeze.
-4. System 2, the workload recreator. Specify it now, launch it at core freeze alongside the external
+1. System 3, the codegen-review agent. The programs of System 1 can already feed it, and it is useful
+   before the freeze.
+2. System 2, the workload recreator. Specify it now, launch it at core freeze alongside the external
    beta.

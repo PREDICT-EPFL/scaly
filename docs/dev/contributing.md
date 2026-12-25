@@ -204,6 +204,9 @@ has its tests in `tests/passes/range/`. Outside the mirror:
 - `tests/benchmarks/` tests the benchmark harness, the registry of cases and properties of the
   generated benchmark kernels.
   [Conventions](conventions.md#tests-against-benchmarks) explains which side a check belongs on.
+- `tests/fuzz/` draws random programs and compares their compiled results and derivatives with NumPy.
+  The programs are the same in every run. A failure prints a small program that can be pasted into a
+  test. To cover a new operation, add one `@op` function to `tests/fuzz/programs.py`.
 - `tests/typing/` holds the expected-error assertions that `ty check` covers.
 - `tests/baseline/` holds `pytest_nodeids.txt` and the generated-C snapshots under `c/`, checked by
   the root-level `tests/test_c_snapshot.py`.
