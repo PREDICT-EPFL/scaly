@@ -129,3 +129,36 @@ def test_mapped_windows_and_broadcast_formals_against_numpy(length, stride, seed
   np.testing.assert_allclose(many, expected, atol=1e-9, rtol=1e-8)
   np.testing.assert_allclose(single, expected, atol=1e-9, rtol=1e-8)
   np.testing.assert_allclose(many @ cot, seed_values @ adj, atol=1e-11, rtol=1e-11)
+
+
+def test_the_integers_a_map_reads_have_no_derivative() -> None:
+  @sc.function
+  def floor(x: sc.Scalar64):
+    return x.floor().cast("int64")
+
+  @sc.function
+  def scale(x: sc.Scalar64, n: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
+    return x * n.cast("float64")
+
+  @sc.function
+  def scaled_sum(x: sc.Vector4d):
+    return sc.vmap(scale, 4)(x, sc.vmap(floor, 4)(x)).sum()
+
+  x = np.array([0.5, 1.5, -2.5, 3.5])
+  np.testing.assert_array_equal(sc.gradient(scaled_sum)(x), np.floor(x))
+
+
+@pytest.mark.parametrize("wrt", ["x", "y"])
+def test_the_hessian_through_a_map_of_two_float_types(wrt: str) -> None:
+  Single = Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.float32)]
+
+  @sc.function
+  def product(a: Single, b: sc.Scalar64) -> Single:
+    return a * b.cast("float32")
+
+  @sc.function
+  def cost(x: Annotated[sc.DenseTensor, sc.TensorType((3,), sc.dtypes.float32)], y: sc.Vector3d):
+    return sc.sumsqr(sc.vmap(product, 3)(x, y).cast("float64"))
+
+  x, y = np.array([1.0, 2.0, 3.0], np.float32), np.array([0.5, 1.5, -2.0])
+  np.testing.assert_allclose(sc.hessian(cost, wrt=wrt)(x, y), np.diag(2 * (y if wrt == "x" else x) ** 2))

@@ -673,7 +673,7 @@ def _vmap_jvp_many(
     if local is not None:
       local_mask, local_colors = local
       c_f = max(local_colors) + 1
-      seed_f = np.zeros((c_f, formal_size), dtype=expr.type.dtype.numpy())
+      seed_f = np.zeros((c_f, formal_size), dtype=formal.type.dtype.numpy())
       for j, c in enumerate(local_colors):
         seed_f[c, j] = 1.0
       seed_f_shaped = seed_f.reshape((c_f, *formal.type.storage_shape))
@@ -722,7 +722,7 @@ def _vmap_jvp_many(
           continue
         mapped_slice = move_mask(mapped_3d, lambda t: t[:, pos, :].reshape((1, length, slice_size)))
         contribution = move_mask(
-          _masked(gathered, lambda coefficient: _masked(mapped_slice, lambda inner: coefficient * inner)),
+          _masked(gathered, lambda coefficient: _masked(mapped_slice, lambda inner: cast_expr(coefficient, expr.type.dtype) * inner)),
           lambda t: t.reshape((nseed, length * slice_size)),
         )
         ret = contribution if ret is None else _accumulate(ret, contribution)
@@ -975,7 +975,11 @@ def _vmap_vjp(
   starts = vmap_expr.attrs["starts"]
   strides = vmap_expr.attrs["strides"]
   slice_size = callee.results[output_idx].type.storage_size
-  active_formals = tuple(k for k, arg in enumerate(vmap_expr.args) if any(_depends_on(arg, wrt, dep_memo, through_stops=False) for wrt in wrts))
+  active_formals = tuple(
+    k
+    for k, arg in enumerate(vmap_expr.args)
+    if arg.type.dtype.is_floating and any(_depends_on(arg, wrt, dep_memo, through_stops=False) for wrt in wrts)
+  )
   if not active_formals:
     return []
 
