@@ -47,6 +47,39 @@ def test_sharing_reuses_read_discovery_across_stores(monkeypatch: pytest.MonkeyP
   assert visits <= 2 * len(sort(stores))
 
 
+def test_lane_search_walks_a_branch_shared_by_nested_conds_once(monkeypatch: pytest.MonkeyPatch) -> None:
+  # Nodes are interned, so both branches of a cond hold the same nested cond: walking each branch
+  # whole doubled the walk at every level, and piqp_scaly's nested branches never finished lowering.
+  bufferize_pass = import_module("scaly.passes.range.bufferize")
+  visits = 0
+  sort = bufferize_pass.toposort
+
+  def counted(*args, **kwargs):
+    nonlocal visits
+    nodes = sort(*args, **kwargs)
+    visits += len(nodes)
+    return nodes
+
+  monkeypatch.setattr(bufferize_pass, "toposort", counted)
+  dtype = sc.dtypes.float64
+  result = r.param("y", 1, dtype, "output")
+  node = r.store(result, r.const(0), r.const(0.0, dtype), ())
+  for level in range(12):
+    other = r.store(result, r.const(0), r.const(float(level + 1), dtype), ())
+    branches = (r.RangeGraph((), (), (node,)), r.RangeGraph((), (), (node, other)))
+    node = r.RangeNode(r.RangeOp.CALL, (), {"branches": branches, "level": level}, dtype=dtype)
+  assert not bufferize_pass._has_lanes(r.RangeGraph((), (), (node,)))
+  # Each node once: the first store's four, and at each level the cond, its other store and that store's value
+  assert visits == 4 + 3 * 12
+  # Lanes in the first branch of a cond two levels down are still found
+  lanes = r.range_(1, r.Dense(4), axis_type=r.AxisType.VECTOR)
+  vector = r.store(r.param("v", 4, dtype, "output"), lanes, r.const(1.0, dtype), (lanes,))
+  for level in range(2):
+    branches = (r.RangeGraph((), (), (vector,)), r.RangeGraph((), (), (node,)))
+    vector = r.RangeNode(r.RangeOp.CALL, (), {"branches": branches, "level": -1 - level}, dtype=dtype)
+  assert bufferize_pass._has_lanes(r.RangeGraph((), (), (node, vector)))
+
+
 def test_sharing_names_values_without_walking_each_store(monkeypatch: pytest.MonkeyPatch) -> None:
   from scaly.ir import program as p
   from scaly.passes.program.vector import LaneBuilder
