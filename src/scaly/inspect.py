@@ -214,7 +214,7 @@ def _procedure(proc: ProgramNode, c_bytes: int, callees: Container[str]) -> Proc
         visit(stmt.args[1:], trips)
       else:
         counts["ops"] += count_ops(stmt)
-        if stmt.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR):
+        if stmt.op == ProgramOp.STORE:
           copied = sum(v.op == ProgramOp.LOAD for v in stmt.args[1:])
           zeroed = sum(v.op in (ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT) and v.attrs["value"] == 0 for v in stmt.args[1:])
           counts["copies"] += copied > 0

@@ -157,12 +157,12 @@ def test_forward_matvec_widens_seed_axis(rows, monkeypatch, isolated_cache) -> N
   np.testing.assert_allclose(np.asarray(derivative(matrix, x, seeds)), (seeds @ matrix.T) * np.cos(matrix @ x), rtol=1e-14, atol=1e-14)
 
   proc = main_proc(aot.lower_function(derivative, vector_width=4))
-  assert any(
-    node.op == ProgramOp.FOR
-    and node.attrs.get("vector_count") == len(seeds)
-    and any(view.op == ProgramOp.VIEW and view.attrs["buffer"] == "seeds" for view in walk_program(node))
+  loops = [
+    node
     for node in walk_program(proc)
-  )
+    if node.op == ProgramOp.FOR and any(view.op == ProgramOp.VIEW and view.attrs["buffer"] == "seeds" for view in walk_program(node))
+  ]
+  assert any(node.attrs.get("vector_count") == len(seeds) or node.args[0].args[2] is p.const_int(4) for node in loops)
 
 
 def _mapped_matvec(weights, batch, variant):
@@ -210,9 +210,9 @@ def test_mapped_matvec_widens_the_batch_under_the_ordered_reduction(lanes, varia
   (reduction,) = (n for n in walk_program(batch) if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE)
   terms = (p.const_int(0), p.const_int(512), p.const_int(1))
   assert reduction.args[0].args == terms
-  if variant == "plain":
-    assert len({update.attrs["target"] for update in reduction.args[1:]}) == 4
-  for update in reduction.args[1:]:
+  updates = [n for n in reduction.args[1:] if n.attrs.get("ordered_reduction")]
+  assert len(updates) == 4
+  for update in updates:
     assert update.op == ProgramOp.ASSIGN and not update.attrs.get("declare")
     assert update.args[0].op == ProgramOp.ADD and update.args[0].args[0] is p.var(update.attrs["target"], update.dtype)
 
@@ -357,7 +357,7 @@ def test_conditional_loop_with_runtime_trip_count_vectorizes_inside_one_trip(iso
 
   @sc.function
   def run(h0: Annotated[sc.VectorXd, 64], xs: Annotated[sc.MatrixXd, (20, 64)], trip: Annotated[sc.DenseTensor, sc.TensorType((), dtypes.int64)]):
-    carry, _, count = _loop(step, cond, h0, (xs,), 20, trip, False, False, "scan", ())
+    carry, _, count = _loop(step, cond, h0, (xs,), 20, trip, False, False, "scan")
     return carry, count
 
   rng = np.random.default_rng(72)
@@ -415,8 +415,8 @@ def test_scan_keeps_scalar_body_when_vectorization_is_unwanted(size, scalar, lan
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("lanes", [2, 4])
-@pytest.mark.parametrize("inout", [False, True], ids=["output", "inout_alias"])
-def test_mapped_call_reads_writes_through_aliased_argument(tmp_path, dialect, lanes, inout):
+@pytest.mark.parametrize("shared", [False, True], ids=["distinct_inputs", "shared_input"])
+def test_mapped_call_accepts_shared_inputs(tmp_path, dialect, lanes, shared):
   @sc.function
   def inner(read: sc.Vector2d, updated: sc.Vector2d) -> Annotated[sc.Vector2d, "result"]:
     value = read[0] + updated[0] + 7.0
@@ -424,25 +424,19 @@ def test_mapped_call_reads_writes_through_aliased_argument(tmp_path, dialect, la
 
   @sc.function
   def mapped(x: Annotated[sc.MatrixXd, (9, 2)]) -> Annotated[sc.MatrixXd, (9, 2), "y"]:
-    return sc.vmap(inner, 9)(x, x if inout else sc.const(np.zeros((9, 2))))
+    return sc.vmap(inner, 9)(x, x if shared else sc.const(np.zeros((9, 2))))
 
   module = render_c_module(mapped, vector_width=lanes, dialect=dialect)
-  source = module.body + (
-    f"\nvoid run(double *x, double *y) {{ const void *arg[] = {{x}}; void *res[] = {{x}}; "
-    f"static {module.fun.name}_workspace_t w; {module.fun.name}_abi(arg, res, &w); "
-    "for (int k = 0; k < 18; ++k) y[k] = x[k]; }\n"
-  )
-  function, _ = _compile_source(source, tmp_path, dialect=dialect)
+  function, _ = _compile_module(module, tmp_path, dialect)
   values = np.arange(18, dtype=np.float64)
-  expected = np.repeat(values[::2] * (2 if inout else 1) + 7.0, 2)
+  expected = np.repeat(values[::2] * (2 if shared else 1) + 7.0, 2)
   np.testing.assert_array_equal(_evaluate(function, values, 18)[:18], expected)
-  np.testing.assert_array_equal(values, expected)
   assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") and n.attrs["vector_count"] == 9 for n in walk_program(module.program))
 
 
 @pytest.mark.parametrize("dialect", ["gnu", "c"])
 @pytest.mark.parametrize("lanes", [2, 4])
-def test_mapped_call_stages_input_with_int32_view_index(tmp_path, dialect, lanes):
+def test_mapped_call_reads_input_through_int32_indices(tmp_path, dialect, lanes):
   from tests.codegen.test_float32 import _run_raw
 
   @sc.function
@@ -460,9 +454,7 @@ def test_mapped_call_stages_input_with_int32_view_index(tmp_path, dialect, lanes
   out = np.full((9, 2), np.nan)
   _run_raw(program, tmp_path, [values, indices], [out], dialect=dialect)
   np.testing.assert_array_equal(out.ravel(), np.repeat(values[::2], 2))
-  assert any(
-    n.op == ProgramOp.VIEW and any(a.op == ProgramOp.LOAD and a.dtype == dtypes.int32 for a in walk_program(n.args[0])) for n in walk_program(program)
-  )
+  assert any(n.op == ProgramOp.LOAD and n.dtype == dtypes.int32 for n in walk_program(program))
   assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") for n in walk_program(program))
 
 

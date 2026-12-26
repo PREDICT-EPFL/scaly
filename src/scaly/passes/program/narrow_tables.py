@@ -1,7 +1,4 @@
-"""Store constant index tables at the narrowest width that holds their entries.
-
-Runs after ``pack_masks``, which recognises the index tables it packs by their ``int64`` loads.
-"""
+"""Store constant index tables at the narrowest width that holds their entries."""
 
 from __future__ import annotations
 

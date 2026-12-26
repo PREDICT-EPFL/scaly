@@ -18,7 +18,6 @@ from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import Lowering, dtypes
 from scaly.passes.arith import fold_program
 from scaly.passes.range import lower_function, main_proc
-from scaly.passes.program.coalesce_stores import coalesce_stores
 from scaly.passes.program.prepare_scalar import prepare_scalar_expressions
 from scaly.passes.program.scheduling import MAX_SCALAR_DEPTH
 
@@ -108,17 +107,6 @@ def test_final_preparation_normalizes_names_once_per_procedure(monkeypatch) -> N
   body = [p.store(p.view(y, [p.const_int(i)]), repeated) for i in range(300)]
   prepare_module.prepare_scalar_expressions(p.program([p.proc("many", [x, y], body)]))
   assert calls < 1000
-
-
-def test_store_pair_selection_is_explicit_and_respects_dependencies() -> None:
-  x = p.buffer("x", dtypes.float64, (4,))
-  y = p.buffer("y", dtypes.float64, (4,))
-  at = lambda buf, i: p.view(buf, [p.const_int(i)])
-  safe = p.proc("safe", [x, y], [p.store(at(y, 0), p.load(at(x, 0))), p.store(at(y, 1), p.load(at(x, 1)))])
-  dependent = p.proc("dependent", [y], [p.store(at(y, 2), p.const_float(1)), p.store(at(y, 3), p.load(at(y, 2)))])
-  result = coalesce_stores(p.program([safe, dependent]))
-  assert _body(result.args[0])[0].op == ProgramOp.STORE_PAIR
-  assert [stmt.op for stmt in _body(result.args[1])] == [ProgramOp.STORE, ProgramOp.STORE]
 
 
 @pytest.mark.parametrize("hint", ["auto", "scalar", "block"])

@@ -192,11 +192,12 @@ def test_contiguous_slice_aliases_source() -> None:
   prog = lower_function(f)
   root = main_proc(prog)
   (call,) = (n for n in root.args if n.op == ProgramOp.CALL)
-  assert call.args[0].attrs["name"] == "x"
+  view = call.args[0]
+  assert (view.op, view.attrs["buffer"], view.args[0].attrs["value"]) == (ProgramOp.VIEW, "x", 2)
   callee = next(pr for pr in prog.args if pr.attrs["name"] == call.attrs["callee"])
   param = callee.args[0].attrs["name"]
   reads = [n.args[0] for n in walk_program(callee) if n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == param]
-  assert sorted(view.args[0].attrs["value"] for view in reads) == [2, 3, 4, 5]
+  assert sorted(view.args[0].attrs["value"] for view in reads) == [0, 1, 2, 3]
 
 
 # --- workspace packing / spilling -----------------------------------------------
@@ -558,9 +559,12 @@ def test_hoist_names_each_invariant_position_set_of_one_callee() -> None:
 
   body = _main_body(fn)
   first, second = [s for s in body if s.op == ProgramOp.FOR][:2]
-  assert sum(n.op == ProgramOp.EXP for s in body[: body.index(first)] for n in walk_program(s)) == 9
-  assert sum(n.op == ProgramOp.EXP for s in body[body.index(first) + 1 : body.index(second)] for n in walk_program(s)) == 3
-  for loop, operand in ((first, "z"), (second, "weights")):
+  hoisted = [
+    sum(n.op == ProgramOp.EXP for s in part for n in walk_program(s))
+    for part in (body[: body.index(first)], body[body.index(first) + 1 : body.index(second)])
+  ]
+  assert sorted(hoisted) == [3, 9]  # either map may run first
+  for loop, operand in zip((first, second), ("z", "weights") if hoisted == [9, 3] else ("weights", "z"), strict=True):
     exps = [n for n in walk_program(loop) if n.op == ProgramOp.EXP]
     assert exps and all(n.args[0].args[0].attrs["buffer"] == operand for n in exps)
   zv, wv = np.random.default_rng(5).normal(size=12), np.random.default_rng(6).normal(size=36)

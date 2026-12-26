@@ -83,7 +83,9 @@ def schedule_values(
     local_product = (
       lanes and node.op == ProgramOp.MUL and node.dtype.is_floating and uses[node] == 2 and all(arg.op in {*CONSTANTS, ProgramOp.VAR} for arg in args)
     )
-    if can_name and ((uses[node] > 1 and not local_product) or d >= MAX_SCALAR_DEPTH):
+    # A clamp of a lane's index stays where it is used: the renderer drops it for the first lane, and a name would be an array.
+    clamp = node.op == ProgramOp.MINIMUM and node.dtype.is_integer and d <= 3
+    if can_name and ((uses[node] > 1 and not local_product and not clamp) or d >= MAX_SCALAR_DEPTH):
       name = names.fresh()
       declarations.append(p.assign(name, value, declare=True))
       value, d = p.var(name, node.dtype), 0

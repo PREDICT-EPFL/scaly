@@ -162,7 +162,6 @@ def test_vmap_rank1_outer_required() -> None:
       "cond": None,
       "index": False,
       "reverse": False,
-      "in_place": (),
     },
   )
   with pytest.raises(VerifyError, match="loop-attrs"):
@@ -187,7 +186,6 @@ def _vmap(callee, outers, length: int, starts, strides) -> Expr:
       "cond": None,
       "index": False,
       "reverse": False,
-      "in_place": (),
     },
   )
 

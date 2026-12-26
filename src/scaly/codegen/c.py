@@ -72,6 +72,8 @@ _FLOOR_HELPERS = {
     "}",
   ],
 }
+# On ARM a maximum that propagates NaN is one instruction. On x86 the comparison is shorter than what the builtin becomes.
+_HAS_BUILTIN = ["#ifdef __has_builtin", "#define SCALY_HAS_BUILTIN(x) __has_builtin(x)", "#else", "#define SCALY_HAS_BUILTIN(x) 0", "#endif"]
 _EXTREMA_HELPERS = {ProgramOp.MINIMUM: "<", ProgramOp.MAXIMUM: ">"}
 # Predicates and NaN-propagating extrema require the compiler to keep nonfinite values.
 _FAST_MATH_GUARD = [
@@ -86,8 +88,6 @@ _PRINTF_DEFINES = ["#ifndef SCALY_PRINTF", "#include <stdio.h>", "#define SCALY_
 def _includes(
   extra: tuple[str, ...] = (), *, dialect: CDialect = "gnu", prog: ProgramNode | None = None, vector_libm: VectorLibm = "none"
 ) -> list[str]:
-  # Vector types for coalesced stores (``_emit_body``): ``aligned(8)`` because the ABI only
-  # promises double alignment, ``may_alias`` because they access plain double storage.
   nodes = [] if prog is None else list(walk_program(prog))
   ops = {n.op for n in nodes}
   nonfinite = any(
@@ -103,28 +103,38 @@ def _includes(
     "#include <math.h>",
     "#include <stddef.h>",
     "#include <stdint.h>",
-    *(["#include <string.h>"] if any(n.attrs.get("zero_fill") for n in nodes) else []),
     *extra,
     *(_FAST_MATH_GUARD if nonfinite else []),
     *(_PRINTF_DEFINES if ProgramOp.PRINT in ops else []),
     *(line for op, helper in _FLOOR_HELPERS.items() if op in ops for line in helper),
+    *(_HAS_BUILTIN if ops & _EXTREMA_HELPERS.keys() else []),
     *(
       line
       for op, comparison in _EXTREMA_HELPERS.items()
       for dtype in sorted({n.dtype for n in nodes if n.op == op and n.dtype.is_floating}, key=lambda dtype: dtype.bits)
       for line in [
         f"static inline {dtype.c_type} {_BINARY_C[op]}{'f' if dtype.bits == 32 else ''}({dtype.c_type} x, {dtype.c_type} y) {{",
+        f"#if defined(__aarch64__) && SCALY_HAS_BUILTIN(__builtin_elementwise_{op})",
+        f"  return __builtin_elementwise_{op}(x, y);",
+        "#else",
         f"  return x != x ? x : (x {comparison} y ? x : y);",
+        "#endif",
         "}",
       ]
     ),
-    *([_VECTOR_TYPEDEF] if dialect == "gnu" else []),
+    *(_IN_LANES if any(n.op == ProgramOp.RANGE and n.args[2].attrs.get("value") != 1 for n in nodes) else []),
     *_lane_defines(nodes, dialect=dialect, vector_libm=vector_libm),
   ]
 
 
-# Width 4 measured slower than scalar stores under GCC on the chain M=5 Hessian.
-_VECTOR_TYPEDEF = "typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));"
+# A loop that steps over a block has its lanes written out. Clang would otherwise load across blocks to vectorize it again.
+_IN_LANES = [
+  "#ifdef __clang__",
+  '#define SCALY_IN_LANES _Pragma("clang loop vectorize(disable)")',
+  "#else",
+  "#define SCALY_IN_LANES",
+  "#endif",
+]
 
 
 def render_program_c(
@@ -549,13 +559,6 @@ def _emit_statement(
     _emit_vector_calls(stmt, captures.get(stmt) or vector_captures(list(walk_program(stmt))), ptr_expr, lines, indent)
   elif stmt.op == ProgramOp.FOR:
     rng = stmt.args[0]
-    if stmt.attrs.get("zero_fill"):
-      assert len(stmt.args) == 2 and stmt.args[1].op == ProgramOp.STORE
-      assert stmt.args[1].args[1].op in (ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT) and stmt.args[1].args[1].attrs["value"] == 0
-      target = _emit_view(stmt.args[1].args[0], ptr_expr, {rng.attrs["name"]: "0"})
-      count = _emit_scalar(rng.args[1], ptr_expr)
-      lines.append(f"{pad}memset({'' if byte_workspace else '&'}{target}, 0, {count} * sizeof({stmt.args[1].dtype.c_type}));")
-      return
     name = c_ident(rng.attrs["name"])
     start = _emit_scalar(rng.args[0], ptr_expr, index=True)
     stop = _emit_scalar(rng.args[1], ptr_expr, index=True)
@@ -563,6 +566,8 @@ def _emit_statement(
     incr = f"++{name}" if step == "1" else f"{name} += {step}"
     if stmt.attrs.get("exit_var"):
       lines.append(f"{pad}long long {name} = {start};")
+    if step != "1":
+      lines.append(f"{pad}SCALY_IN_LANES")
     declaration = "" if stmt.attrs.get("exit_var") else "long long "
     lines.append(f"{pad}for ({declaration}{name} = {start}; {name} < {stop}; {incr}) {{")
     _emit_body(
@@ -586,28 +591,12 @@ def _emit_statement(
     lines.append(f"{pad}if ({_emit_scalar(stmt.args[0], ptr_expr)}) break;")
   elif stmt.op == ProgramOp.STORE:
     target = _emit_view(stmt.args[0], ptr_expr)
-    if byte_workspace:
-      value = _emit_scalar(stmt.args[1], ptr_expr)
-      lines.append(f"{pad}SCALY_STORE_{stmt.dtype.name}({target}, {value});")
-    else:
-      _emit_assignment(target, [stmt.args[1]], ptr_expr, lines, indent)
-  elif stmt.op == ProgramOp.STORE_PAIR:
-    view = stmt.args[0]
-    ptr = ptr_expr.get(view.attrs["buffer"], c_ident(view.attrs["buffer"]))
-    index = _emit_scalar(view.args[0], ptr_expr, index=True)
-    if byte_workspace:
-      for offset, value in enumerate(stmt.args[1:]):
-        target = _advance(ptr, f"({index}) + {offset}", stmt.dtype, True)
-        lines.append(f"{pad}SCALY_STORE_{stmt.dtype.name}({target}, {_emit_scalar(value, ptr_expr)});")
-    elif dialect == "c":
-      for offset, value in enumerate(stmt.args[1:]):
-        _emit_assignment(f"{ptr}[({index}) + {offset}]", [value], ptr_expr, lines, indent)
-    else:
-      target = f"*(double2*)({ptr}{f' + {index}' if index != '0' else ''})"
-      _emit_assignment(target, list(stmt.args[1:]), ptr_expr, lines, indent)
+    value = _emit_scalar(stmt.args[1], ptr_expr)
+    lines.append(f"{pad}SCALY_STORE_{stmt.dtype.name}({target}, {value});" if byte_workspace else f"{pad}{target} = {value};")
   elif stmt.op == ProgramOp.ASSIGN:
     declaration = f"{stmt.dtype.c_type} " if stmt.attrs.get("declare") else ""
-    _emit_assignment(c_ident(stmt.attrs["target"]), [stmt.args[0]], ptr_expr, lines, indent, declaration, index=not integer_data)
+    value = _emit_scalar(stmt.args[0], ptr_expr, index=not integer_data)
+    lines.append(f"{pad}{declaration}{c_ident(stmt.attrs['target'])} = {value};")
   elif stmt.op == ProgramOp.CALL:
     n_in, n_out = int(stmt.attrs["n_in"]), int(stmt.attrs["n_out"])
     ptrs = [_emit_call_arg(a, ptr_expr) for a in stmt.args[: n_in + n_out]]
@@ -630,23 +619,6 @@ def _emit_statement(
     lines.append(f"{pad}SCALY_PRINTF({', '.join([_c_string(fmt), *values])});")
   else:
     raise LoweringError(f"Program IR C renderer: statement op {stmt.op} not yet handled")
-
-
-def _emit_assignment(
-  target: str,
-  values: list[ProgramNode],
-  ptr_expr: dict[str, str],
-  lines: list[str],
-  indent: int,
-  declaration: str = "",
-  *,
-  index: bool = False,
-) -> None:
-  """Render one scalar or paired assignment."""
-  pad = " " * indent
-  parts = [_emit_scalar(value, ptr_expr, index=index) for value in values]
-  rhs = parts[0] if len(parts) == 1 else f"(double2){{{', '.join(parts)}}}"
-  lines.append(f"{pad}{declaration}{target} = {rhs};")
 
 
 def _emit_call_arg(node: ProgramNode, ptr_expr: dict[str, str]) -> str:
@@ -750,11 +722,6 @@ def _emit_scalar(n: ProgramNode, ptr_expr: dict[str, str], var_expr: dict[str, s
       s = f"{_UNARY_C[op]}{'f' if node.dtype == dtypes.float32 else ''}({args[0]})"
     elif op in _BINARY_C:
       s = f"{_BINARY_C[op]}{'f' if node.dtype == dtypes.float32 else ''}({args[0]}, {args[1]})"
-    elif op == ProgramOp.BIT_SELECT:
-      zero = "0.0f" if node.dtype.bits == 32 else "0.0"
-      word = _emit_scalar(node.args[0], ptr_expr, var_expr, index=True)
-      bit = _emit_scalar(node.args[1], ptr_expr, var_expr, index=True)
-      s = f"(((((int64_t)({word})) >> ({bit})) & 1) ? {args[2]} : {zero})"
     else:
       raise LoweringError(f"Program IR C renderer: scalar op {op} not yet handled")
     text[id(node)] = s
@@ -786,17 +753,6 @@ def _lane_defines(nodes: list[ProgramNode], *, dialect: CDialect, vector_libm: V
       "#endif",
     ]
   )
-  lines += [
-    "#if defined(__AVX512F__)",
-    "#define SCALY_REGISTER_SLOTS 256",
-    "#elif defined(__AVX__) || defined(__aarch64__)",
-    "#define SCALY_REGISTER_SLOTS 64",
-    "#elif defined(__SSE2__)",
-    "#define SCALY_REGISTER_SLOTS 32",
-    "#else",
-    "#define SCALY_REGISTER_SLOTS 16",
-    "#endif",
-  ]
   # The operations in each lane vector type's helper bodies, with whether each is floating.
   helper_ops: dict[str, set[tuple[ProgramOp, bool]]] = defaultdict(set)
   if dialect == "gnu":
@@ -804,8 +760,7 @@ def _lane_defines(nodes: list[ProgramNode], *, dialect: CDialect, vector_libm: V
       if n.op == ProgramOp.FOR and "vector_helper" in n.attrs:
         helper_ops[n.args[1].args[0].attrs["lane_vector"]].update((m.op, m.dtype.is_floating) for m in walk_program(n.args[1]))
   for width, rng in {rng.attrs["lane_width"]: rng for rng in ranges}.items():
-    caps = rng.attrs["lane_caps"]
-    cap = f"(SCALY_REGISTER_SLOTS == 256 ? {caps[3]} : SCALY_REGISTER_SLOTS == 64 ? {caps[2]} : SCALY_REGISTER_SLOTS == 32 ? {caps[1]} : {caps[0]})"
+    cap = rng.attrs["lane_cap"]
     lines.append(f"#define {width} (SCALY_VECTOR_WIDTH < {cap} ? SCALY_VECTOR_WIDTH : {cap})")
     if dialect == "gnu":
       # Values and parameters use the natural type: aarch64 GCC 13.1 and 14 to 16.1 crash on a by-value
@@ -824,7 +779,7 @@ def _lane_defines(nodes: list[ProgramNode], *, dialect: CDialect, vector_libm: V
         "}",
       ]
       ops = helper_ops[vec]
-      if any(op == ProgramOp.BIT_SELECT or op == ProgramOp.SELECT and floating for op, floating in ops):
+      if any(op == ProgramOp.SELECT and floating for op, floating in ops):
         lines.append(f"typedef int{dtype.bits}_t {vec}_i{dtype.bits} __attribute__((vector_size({size} * {width})));")
       operations = {op for op, floating in ops if op in _UNARY_C or op in _VECTOR_BINARY and floating}
       math = [line for op in sorted(operations) for line in _vector_math(vec, vec, width, op, vector_libm, dtype)]
@@ -985,17 +940,10 @@ def _emit_vector_body(
 
   def expression(root: ProgramNode) -> str:
     text: dict[ProgramNode, str] = {}
-    lane_bits: dict[str, str] = {}
-    lane_hits: dict[tuple[str, str], str] = {}
     stack = [(root, False)]
     while stack:
       node, ready = stack.pop()
       if node in text:
-        continue
-      if not ready and node.op == ProgramOp.BIT_SELECT:
-        # Only the value is a vector; the word and the bit are integer lane arrays or scalars.
-        stack.append((node, True))
-        stack.append((node.args[2], False))
         continue
       operands = node.args
       if node.op == ProgramOp.SELECT and (operands[0].op not in _VECTOR_COMPARE or operands[0].args[0].dtype != dtype):
@@ -1003,35 +951,6 @@ def _emit_vector_body(
       if not ready and node.op not in (ProgramOp.LOAD, ProgramOp.VAR, ProgramOp.CONST_FLOAT, ProgramOp.CONST_INT):
         stack.append((node, True))
         stack.extend((a, False) for a in reversed(operands))
-        continue
-      if node.op == ProgramOp.BIT_SELECT:
-        word_node, bit_node, value_node = node.args
-        # A word that is the same in every lane, as pack_masks emits it, is read once and broadcast.
-        uniform = not varies(word_node)
-        word_text = _emit_scalar(word_node, {}, first_lane() if uniform else lane_vars, index=True)
-        bit_text = _emit_scalar(bit_node, {}, lane_vars, index=True)
-        if dtype.bits == 32:
-          hit = scope.allocate("kh")
-          lines.append(f"  {vec}_i{dtype.bits} {hit};")
-          lines.append(
-            f"  for (int {lane} = 0; {lane} < {width}; ++{lane}) {hit}[{lane}] = -(int32_t)((((uint64_t)({word_text})) >> ({bit_text})) & 1);"
-          )
-          text[node] = f"(({vec})((({vec}_i{dtype.bits}){text[value_node]}) & {hit}))"
-          continue
-        if bit_text not in lane_bits:
-          lane_bits[bit_text] = scope.allocate("kb")
-          lines.append(f"  {vec}_i{dtype.bits} {lane_bits[bit_text]};")
-          lines.append(f"  for (int {lane} = 0; {lane} < {width}; ++{lane}) {lane_bits[bit_text]}[{lane}] = {bit_text};")
-        if (word_text, bit_text) not in lane_hits:
-          word, hit = scope.allocate("kw"), scope.allocate("kh")
-          lane_hits[word_text, bit_text] = hit
-          if uniform:
-            lines.append(f"  {vec}_i{dtype.bits} {word} = ({vec}_i{dtype.bits}){{}} + (int{dtype.bits}_t)({word_text});")
-          else:
-            lines.append(f"  {vec}_i{dtype.bits} {word};")
-            lines.append(f"  for (int {lane} = 0; {lane} < {width}; ++{lane}) {word}[{lane}] = (int{dtype.bits}_t)({word_text});")
-          lines.append(f"  {vec}_i{dtype.bits} {hit} = (({word} >> {lane_bits[bit_text]}) & 1) == 1;")
-        text[node] = f"(({vec})((({vec}_i{dtype.bits}){text[value_node]}) & {lane_hits[word_text, bit_text]}))"
         continue
       args = [text[a] for a in operands] if ready else []
       if node.op == ProgramOp.LOAD:
@@ -1121,23 +1040,22 @@ def _emit_vector_body(
         destination = _emit_view(target, {}, staged)
         rhs = _emit_scalar(value, {}, staged)
         lines.append(f"  for (long long {lane} = 0; {lane} < {valid_count}; ++{lane}) {destination} = {rhs};")
-      elif stmt.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR):
-        for offset, root in enumerate(stmt.args[1:]):
-          value = expression(root)
-          view = stmt.args[0]
-          pointer = c_ident(view.attrs["buffer"])
-          if view.attrs.get("lane_stride") == 1:
-            first = _emit_scalar(rewrite(view.args[0], unclamped, rebuild=rebuild_program, fixpoint=False), {}, first_lane(), index=True)
-            if view.attrs.get("lane_local"):
-              lines.append(f"  *({vec}_mem*)(&{pointer}[({first}) + {offset}]) = {value};")
-            else:
-              lines.append(f"  {vec}_st(&{pointer}[({first}) + {offset}], {value}, {valid_count});")
+      elif stmt.op == ProgramOp.STORE:
+        view, root = stmt.args
+        value = expression(root)
+        pointer = c_ident(view.attrs["buffer"])
+        if view.attrs.get("lane_stride") == 1:
+          first = _emit_scalar(rewrite(view.args[0], unclamped, rebuild=rebuild_program, fixpoint=False), {}, first_lane(), index=True)
+          if view.attrs.get("lane_local"):
+            lines.append(f"  *({vec}_mem*)(&{pointer}[{first}]) = {value};")
           else:
-            name = scope.allocate("r")
-            index = _emit_scalar(view.args[0], {}, lane_vars, index=True)
-            valid = width if view.attrs.get("lane_local") else valid_count
-            lines.append(f"  {vec} {name} = {value};")
-            lines.append(f"  for (long long {lane} = 0; {lane} < {valid}; ++{lane}) {pointer}[({index}) + {offset}] = {name}[{lane}];")
+            lines.append(f"  {vec}_st(&{pointer}[{first}], {value}, {valid_count});")
+        else:
+          name = scope.allocate("r")
+          index = _emit_scalar(view.args[0], {}, lane_vars, index=True)
+          valid = width if view.attrs.get("lane_local") else valid_count
+          lines.append(f"  {vec} {name} = {value};")
+          lines.append(f"  for (long long {lane} = 0; {lane} < {valid}; ++{lane}) {pointer}[{index}] = {name}[{lane}];")
       else:
         raise LoweringError(f"unsupported vector statement {stmt.op}")
 
