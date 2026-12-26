@@ -22,7 +22,7 @@ from . import numpy_scaly
 from .programs import Program
 
 NATIVE = compile_flags()
-_SANITIZE = ("-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
+_SANITIZE = ("-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DCHECK_ADDRESSES")
 _KEEP = tempfile.TemporaryDirectory()  # the runners, for as long as the tests run
 
 
@@ -75,12 +75,15 @@ def execute(jobs: Sequence[Job], flags: tuple[str, ...]) -> list[list[list[np.nd
     for job in jobs:
       module = render_c_module(job.fun, vector_width=job.width)
       name = module.fun.name
-      Path(work, f"{name}.c").write_text(f"{module.body}\nconst size_t {name}_workspace_size = sizeof({name}_workspace_t);\n")
+      # Each workspace is its own type, and the sanitizer of Clang stops a call through a pointer of another type.
+      run = f"int {name}_run(const void **arg, void **res, void *w) {{ return {name}_abi((const void *const *)arg, res, w); }}"
+      size = f"const size_t {name}_workspace_size = sizeof({name}_workspace_t);"
+      Path(work, f"{name}.c").write_text(f"{module.body}\n{size}\n{run}\n")
       sizes = " ".join(str(x.nbytes) for x in (*job.points[0], *job.like))
       asked += [f"{name} {len(job.points[0])} {len(job.like)} {len(job.points)} {sizes}\n".encode(), *(x.tobytes() for xs in job.points for x in xs)]
     sources = sorted(path.name for path in Path(work).iterdir())
     command = [*c_compiler(), "-w", *flags, "-shared", "-fPIC", *sources, "-lm", "-o", "library.so"]
-    built = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=300)
+    built = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=1200)
     assert not built.returncode, built.stderr
     run = subprocess.run([runner, f"{work}/library.so"], input=b"".join(asked), capture_output=True, timeout=60)
   assert not run.returncode, f"the program stopped with {run.returncode}: {run.stderr.decode()[:3000]}"

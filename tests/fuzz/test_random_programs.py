@@ -161,6 +161,16 @@ def test_a_wrong_result_is_reported(compare, monkeypatch: pytest.MonkeyPatch) ->
     compare([_CHOICE], (1,), NATIVE)
 
 
+def test_the_reference_gives_the_exact_maximum_of_five_ties() -> None:
+  """Five fifths of 2 add up to less than 2."""
+  source = """@sc.function
+def program(x: T((9,), "float64")):
+  return x.max()"""
+  x = np.array([2.0, 1.0, 2.0, 0.0, 2.0, 1.0, 2.0, 0.0, 2.0])
+  (value,), (slope,) = numpy_scaly.along(load(source, numpy_scaly), [x], [np.ones(9)])
+  assert value == 2.0 and np.isclose(slope, 1.0)
+
+
 def test_a_write_past_the_end_is_reported() -> None:
   if sanitizers() == NATIVE:
     pytest.skip("this compiler has no sanitizers")

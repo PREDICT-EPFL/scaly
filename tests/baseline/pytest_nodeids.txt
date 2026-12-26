@@ -3032,6 +3032,7 @@ tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[intel
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[no-avx512f]
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[probe-failed]
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[qemu-tcg]
+tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[wrong-shuffles]
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[xcr0-disabled]
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[zen4-phoenix]
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[zen5-before-strix-halo]
@@ -3640,6 +3641,7 @@ tests/fuzz/test_random_programs.py::test_programs[_values-3]
 tests/fuzz/test_random_programs.py::test_programs_that_once_failed[gradient_of_a_choice]
 tests/fuzz/test_random_programs.py::test_programs_that_once_failed[reads_past_the_end]
 tests/fuzz/test_random_programs.py::test_programs_that_once_failed[result_computed_for_a_choice]
+tests/fuzz/test_random_programs.py::test_the_reference_gives_the_exact_maximum_of_five_ties
 tests/integration/test_acados_race_car.py::test_acados_race_car_straight_line
 tests/integration/test_call_support.py::test_chain_M9_hessian_seed_axis_support_matches_independent_jacobian_images
 tests/integration/test_overlapping_stage_hessian.py::test_overlapping_stage_hessian_matches_numpy[30]
