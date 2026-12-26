@@ -41,13 +41,13 @@ print(render_c_module(rollout, vector_width=1).source)
 the part of the printed `rollout.c` that evaluates the function:
 
 ```c
-static inline void terminal_reordered_raw(const double* z, double* cost) {
-  double v0 = z[18];
-  double v1 = z[19];
+static inline void terminal_raw(const double* __restrict z, double* __restrict cost) {
+  double v0 = z[0];
+  double v1 = z[1];
   cost[0] = ((v0 * v0) + (v1 * v1));
 }
 
-static inline void SCALY_KERNEL_rollout(const double* zs, const double* us, double* zn, double* cost) {
+static inline void SCALY_KERNEL_rollout(const double* __restrict zs, const double* __restrict us, double* __restrict zn, double* __restrict cost) {
   for (long long it = 0; it < 10; ++it) {
     int64_t v0 = (it * 2);
     int64_t v1 = (v0 + 1);
@@ -55,7 +55,7 @@ static inline void SCALY_KERNEL_rollout(const double* zs, const double* us, doub
     zn[v1] = (v2 + (0.10000000000000001 * sin(us[it])));
     zn[v0] = (zs[v0] + (0.10000000000000001 * v2));
   }
-  terminal_reordered_raw(zn, cost);
+  terminal_raw((zn + 18), cost);
 }
 
 int rollout_abi(const void* const* arg, void* const* res, rollout_workspace_t* w) {
@@ -77,9 +77,11 @@ void rollout(const rollout_zs_t* zs, const rollout_us_t* us, rollout_zn_t* zn, r
 
 `euler` has no procedure of its own. A mapped function is lowered inside its
 loop, here as two scalar statements. `terminal` is an ordinary call and keeps a
-procedure. Its name and the indices 18 and 19 show that it reads the last state
-from `zn` directly, so the entry point passes `zn` itself and copies nothing
-(see [lowering](lowering.md#loops-or-scalar-code)).
+procedure. It reads the last state from `zn` directly. The entry point passes a
+pointer to element 18 and copies nothing (see
+[lowering](lowering.md#loops-or-scalar-code)). `__restrict` tells the C compiler
+that the buffers do not overlap, which the caller
+[has to ensure](../guide/codegen.md#buffers-must-not-overlap).
 
 ## Build recipe
 
@@ -126,7 +128,7 @@ are renamed when needed, including C++ keywords in typed headers.
 A `_raw` procedure takes a const pointer per input, a writable pointer per
 output, and one pointer per workspace array it needs. A caller passes the
 slice after its own spills for each dtype. Sibling calls share those slices.
-`terminal_reordered_raw` needs no workspace array.
+`terminal_raw` needs no workspace array.
 
 A module that reaches a solver also exports a build manifest and external
 wrapper sources. Each wrapper compiles with its oracles as a separate C
@@ -168,9 +170,8 @@ statistics described [below](#solver-statistics).
 ### Alignment
 
 The pointer-array entry needs the natural alignment of each input and output
-element type. Vector stores, such as a `double2` store that writes two
-adjacent elements at once, use `aligned(8)` and `may_alias`, so they work on
-naturally aligned double arrays. The typed input and output structs request 16-byte alignment.
+element type. Vector loads and stores use types declared with that alignment and
+`may_alias`, so they work on ordinary arrays. The typed input and output structs request 16-byte alignment.
 Workspace members request 64-byte alignment, and each spilled slot starts at
 a 64-byte offset within its dtype's member.
 

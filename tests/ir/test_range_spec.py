@@ -127,7 +127,6 @@ def _write(value: RangeNode, position: RangeNode = _I) -> RangeNode:
     (lambda: _write(alu(ProgramOp.SELECT, alu(ProgramOp.ISFINITE, const(1)), const(1.0, f64), const(0.0, f64))), "isfinite", "scalar-operands"),
     (lambda: _write(alu(ProgramOp.SELECT, const(1), const(1.0, f64), const(0.0, f64))), "select", "scalar-operands"),
     (lambda: _write(alu(ProgramOp.SELECT, alu(ProgramOp.AND, _I, _I), const(1.0, f64), const(0.0, f64))), "and", "scalar-operands"),
-    (lambda: _write(alu(ProgramOp.BIT_SELECT, const(1.0, f64), const(0), const(1.0, f64))), "bit_select", "scalar-operands"),
     (lambda: _write(alu(ProgramOp.FLOORDIV, const(1.0, f64), const(2.0, f64))), "floordiv", "scalar-operands"),
     (lambda: store(_Y, _I, const(0.0, f64), (_I, range_(5, SparseSlot(None)))), "range", "range-attrs"),  # ty: ignore[invalid-argument-type]
     (lambda: store(_Y, _I, const(0.0, f64), (_I, range_(5, Compressed((-1, 2)), _I))), "range", "range-attrs"),

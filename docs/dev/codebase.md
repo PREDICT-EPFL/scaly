@@ -37,12 +37,14 @@ src/scaly/
       functions.py       names, normalization and types of the functions one lowering reaches, and LoweringError
       index_map.py       affine boxes, tiled regions, affine runs and scatter fan-in of static integer maps
       symbolic.py        exact bounds, evaluation, and the divandmod and table-folding rules
-      in_place.py        proofs that an operation may reuse a buffer, from the entries each operation reads
       rangeify.py        expressions to stores: coordinate rules, scatter pullback, sparse layouts
+      split_stores.py    stores split where the rule that gives their entries changes
       inline_stores.py   cost-based substitution of private stores at indexed reads
+      fuse.py            stores around a loop moved into its body, and loop results nothing reads dropped
       scalarize.py       small ranges and static carried loops written out, with known zeros folded
       schedule.py        each remaining range vectorized or looped for a ScheduleTarget
       contract.py        stored-entry contraction regions and ordered runtime scatters
+      demand.py          which entries are read and when, so that only those are computed
       bufferize.py       stores to the loop nests, buffers and accumulators of one procedure
     program/             C preparation of a bufferized program     (ProgramNode -> ProgramNode)
       __init__.py        explicit PASS_PIPELINE and optimize_program
@@ -53,13 +55,10 @@ src/scaly/
         _common.py            prune_procedures, which drops procedures nothing calls
         merge_procedures.py   one definition for procedures equal up to their local names
         hoist_reciprocals.py  optional invariant divisor reciprocals with scalar-definition checks
+        disjoint.py           the pointer parameters that nothing else overlaps, for restrict
         pack_workspace.py     buffer lifetime packing and spills to the caller's workspace
-        coalesce_stores.py    adjacent store pairing
         prepare_scalar.py     depth bounds for statements that still need scalar scheduling
         narrow_tables.py      constant index tables stored at the width their entries need
-      multistage and colored-Hessian C preparation
-        fold_reorders.py      boundary copies folded into scalarized callees
-        pack_masks.py         multiplier tables of zeros and ones packed into bits
 
   function/              the frontend
     model.py             Function declarations, instance registry, lifted transforms

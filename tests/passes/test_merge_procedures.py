@@ -50,7 +50,7 @@ def _relax_host(c: sc.Matrix44d, d: Annotated[sc.VectorXd, 6]):
 @needs_cc
 def test_two_supports_of_a_carried_loop_call_one_procedure() -> None:
   module = render_c_module(_relax_host, vector_width=1)
-  first, second, named, other = _callees(module.program)
+  other, named, second, first = _callees(module.program)
   assert first == second == named == "relax" != other
   assert sorted(_definitions(module.body, "relax")) == ["relax_raw", f"{other}_raw"]
   rng = np.random.default_rng(587)

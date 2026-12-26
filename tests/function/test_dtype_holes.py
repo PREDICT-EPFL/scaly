@@ -151,7 +151,7 @@ def test_the_generated_entry_takes_the_bound_c_type() -> None:
   scale: Any = sc.Function.build(lambda x: x * 2, (Annotated[sc.DenseTensor, "x"],))
   instance = scale.instantiate((sc.TensorType((4,), f32),))
   source = render_c_source(instance, vector_width=1)
-  assert "(const float* x, float* " in source and "const double*" not in source
+  assert "(const float* __restrict x, float* __restrict " in source and "const double*" not in source
   with pytest.raises(TypeError, match="a dtype hole needs a TensorType binding"):
     scale.instantiate(((4,),))
   assert scale(np.ones(4, np.float32)).dtype == np.float32 and len(scale.instances) == 1

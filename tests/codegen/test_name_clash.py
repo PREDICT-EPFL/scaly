@@ -298,7 +298,7 @@ def test_same_named_callees_on_same_arguments() -> None:
   assert "same_2_raw(" in source
 
 
-@pytest.mark.parametrize("name", ["logf", "new", "_Upper", "has__reserved", "SCALY_SUCCESS", "double2", "k0"])
+@pytest.mark.parametrize("name", ["logf", "new", "_Upper", "has__reserved", "SCALY_SUCCESS", "k0"])
 def test_exported_reserved_symbol_is_a_user_error(name) -> None:
   @sc.function(name)
   def fun(x: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:

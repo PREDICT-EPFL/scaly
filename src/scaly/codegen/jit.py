@@ -267,13 +267,13 @@ def opt_flag() -> str:
   return os.environ.get("SCALY_CC_OPT") or "-O2"
 
 
-HOST_CFLAGS: tuple[str, ...] = (*BuildRecipe(cpu="native").cpu_flags, "-fno-math-errno")
-"""Host CPU target and math flags shared by both benchmark providers."""
+HOST_CFLAGS: tuple[str, ...] = BuildRecipe(cpu="native").release_flags
+"""Host release compiler flags shared by both benchmark providers."""
 
 
 def compile_flags(recipe: BuildRecipe | None = None) -> tuple[str, ...]:
   """Optimization and target flags matching the module recipe, or the native benchmark defaults."""
-  return (opt_flag(), *(HOST_CFLAGS if recipe is None else (*recipe.cpu_flags, "-fno-math-errno")))
+  return (opt_flag(), *(HOST_CFLAGS if recipe is None else recipe.release_flags))
 
 
 def _host_recipe(compiler: tuple[str, ...]) -> BuildRecipe:

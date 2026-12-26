@@ -24,7 +24,7 @@ from scaly.ir.types import CanonicalPattern
 from scaly.linalg import symbolic
 from scaly.linalg.symbolic import ORDERINGS, LDLSymbolic, Ordering
 import scaly.passes.range as range_ir
-from scaly.passes.range import lower_function
+from scaly.passes.range import lower_function, main_proc
 
 from .test_sparse import STATUS, _pattern, _sparse_type, _symmetric, _values
 from .test_symbolic import _arrow, _banded, _multistage, _random
@@ -61,15 +61,10 @@ def _routine(a: np.ndarray, routine: str, ordering: Ordering, name: str = "run")
   return factor
 
 
-def _symbol(routine: str, ordering: Ordering) -> str:
-  """The prefix of the procedure that factors, and for a solve also substitutes."""
-  return f"solve_{routine}_sparse_{ordering}_" if routine in ("pos", "sym") else f"sparse_{routine}_{ordering}_"
-
-
-def _procedure(fn: sc.Function, prefix: str) -> tuple[ProgramNode, str]:
-  """The procedure named from ``prefix`` in the optimized program, and its generated C function."""
-  (proc,) = [proc for proc in lower_function(fn).args if proc.op == ProgramOp.PROC and proc.attrs["name"].startswith(prefix)]
-  match = re.search(rf"static inline void {proc.attrs['name']}_raw\(.*?\n}}\n", render_c_source(fn), re.S)
+def _procedure(fn: sc.Function) -> tuple[ProgramNode, str]:
+  """The entry point in the optimized program, and its generated C function."""
+  proc = main_proc(lower_function(fn))
+  match = re.search(rf"static inline void SCALY_KERNEL_{proc.attrs['name']}\(.*?\n}}\n", render_c_source(fn), re.S)
   assert match is not None
   return proc, match.group(0)
 
@@ -82,14 +77,10 @@ def _generated(fn: sc.Function) -> str:
 
 def _operations(proc: ProgramNode) -> dict[ProgramOp, int]:
   """The floating operations the procedure computes for its outputs other than the status, each value once."""
-  body = proc.args[proc.attrs["param_count"] :]
+  count = proc.attrs["param_count"]
+  body, status = proc.args[count:], proc.args[count - 1].attrs["name"]
   assigned = {stmt.attrs["target"]: stmt.args[0] for stmt in body if stmt.op == ProgramOp.ASSIGN}
-  pending = [
-    value
-    for stmt in body
-    if stmt.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR) and stmt.args[0].attrs["buffer"] != "status"
-    for value in stmt.args[1:]
-  ]
+  pending = [value for stmt in body if stmt.op == ProgramOp.STORE and stmt.args[0].attrs["buffer"] != status for value in stmt.args[1:]]
   seen: set[ProgramNode] = set()
   counts: dict[ProgramOp, int] = {}
   while pending:
@@ -162,8 +153,8 @@ def test_a_pattern_within_the_budget_factors_in_straight_line_code(name: str, ro
   analysis = symbolic.ldl(_pattern(a), ordering)
   fn = _routine(a, routine, ordering)
 
-  proc, body = _procedure(fn, _symbol(routine, ordering))
-  # The entry point reads K and writes L in CSC order straight from the procedure.
+  proc, body = _procedure(fn)
+  # The factorization is expanded in the entry point, which reads K and writes L in CSC order.
   generated = _generated(fn)
   assert "for (" not in generated and "static const" not in generated
   # Every value lives in a C local: the procedure allocates no buffer.
@@ -180,7 +171,7 @@ def test_a_pattern_within_the_budget_factors_in_straight_line_code(name: str, ro
   unrolled = _results(fn, a, routine, b)
   monkeypatch.setattr(range_ir, "ScheduleTarget", partial(range_ir.ScheduleTarget, unroll_budget=0))
   looped_fn = _routine(a, routine, ordering, name="looped")
-  assert "for (" in _procedure(looped_fn, _symbol(routine, ordering))[1]
+  assert "for (" in _generated(looped_fn)
   for value, looped in zip(unrolled, _results(looped_fn, a, routine, b), strict=True):
     np.testing.assert_allclose(value, looped, rtol=1e-14, atol=1e-15)
 
@@ -235,7 +226,7 @@ def test_an_unusable_pivot_sets_the_status_without_an_early_return(routine: str)
   n = a.shape[0]
   iperm = symbolic.ldl(_pattern(a), "amd").iperm
   fn = _routine(a, routine, "amd")
-  proc, source = _procedure(fn, _symbol(routine, "amd"))
+  proc, source = _procedure(fn)
   assert not any(node.op == ProgramOp.IF for node in walk_program(proc))
   assert "return" not in source and "if (" not in source
 
@@ -278,9 +269,8 @@ def test_one_size_over_the_budget_keeps_the_loops(routine: str) -> None:
   for n in (last, last + 1):
     a = _values(_banded(n, 2), np.random.default_rng(22), negative=1 if routine == "sym" else 0)
     fn = _routine(a, routine, "natural")
-    proc, body = _procedure(fn, _symbol(routine, "natural"))
-    assert any(node.op == ProgramOp.FOR and node.args[0].attrs.get("carried") for node in walk_program(proc)) == (n > last)
-    assert ("for (" in body) == (n > last)
+    assert any(node.op == ProgramOp.FOR and node.args[0].attrs.get("carried") for node in walk_program(lower_function(fn))) == (n > last)
+    assert ("for (" in _generated(fn)) == (n > last)
     if routine in ("pos", "sym"):
       b = np.linspace(-1.0, 1.0, n)
       np.testing.assert_allclose(_results(fn, a, routine, b)[0], np.linalg.solve(_symmetric(a), b), rtol=1e-12, atol=1e-13)

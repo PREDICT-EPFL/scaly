@@ -6,7 +6,7 @@ import pytest
 
 import scaly as sc
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
-from scaly.passes.program.vector import LaneBuilder
+from scaly.passes.program.vector import lower_vectors
 from scaly.passes.range import lower_function
 from scaly.utils.names import NameScope
 from tests.codegen.test_float32 import _run_raw
@@ -110,8 +110,11 @@ def test_shared_store_nests_choose_one_vector_axis(tmp_path):
   graph = scalarize(r.RangeGraph((), (), (root,), auto_scalarize=False), target)
   stages = schedule(graph, target, names=NameScope()).stores
   params = [p.buffer("x", dtype, (45,)), p.buffer("y", dtype, (81,))]
-  statements = bufferize(stages, (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
+  statements = bufferize(stages, NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
   program = p.program([p.proc("kernel", params, statements)])
+  assert any("vector_pending" in n.attrs for n in walk_program(program))
+  program = lower_vectors(program)
+  assert any("vector_helper" in n.attrs for n in walk_program(program))
   for chunk in (n for n in walk_program(program) if n.op == ProgramOp.FOR and "vector_helper" in n.attrs):
     assert not any(n.op == ProgramOp.FOR and "vector_helper" in n.attrs for n in walk_program(chunk.args[1]))
   values = np.random.default_rng(560).normal(size=(9, 5))

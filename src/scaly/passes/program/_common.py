@@ -98,7 +98,7 @@ def buffer_refs(stmt: ProgramNode) -> BufferRefs:
   for n in walk_program(stmt):
     if n.op == ProgramOp.LOAD:
       loads.add(n.args[0].attrs["buffer"])
-    elif n.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR):
+    elif n.op == ProgramOp.STORE:
       stores.add(n.args[0].attrs["buffer"])
     elif n.op == ProgramOp.CALL:
       n_in, n_out = n.attrs.get("n_in"), n.attrs.get("n_out")
@@ -125,7 +125,7 @@ def name_scope(prog: ProgramNode) -> NameScope:
 
 
 def prune_procedures(prog: ProgramNode) -> ProgramNode:
-  """Keep procedures reachable from the entry procedure."""
+  """Keep the procedures reachable from the entry procedure, and the constant tables they read."""
   procs = prog.args
   if not procs:
     return prog
@@ -139,7 +139,11 @@ def prune_procedures(prog: ProgramNode) -> ProgramNode:
       continue
     reachable.add(name)
     pending.extend(n.attrs["callee"] for n in walk_program(table[name]) if n.op == ProgramOp.CALL)
-  kept = [proc for proc in procs if proc.attrs["name"] in reachable]
-  if len(kept) == len(procs):
+  kept = []
+  for proc in (proc for proc in procs if proc.attrs["name"] in reachable):
+    refs = buffer_refs(proc)
+    args = tuple(n for n in proc.args if n.op != ProgramOp.BUFFER or "values" not in n.attrs or n.attrs["name"] in refs.reads)
+    kept.append(proc if len(args) == len(proc.args) else ProgramNode(proc.op, args, proc.attrs, dtype=proc.dtype))
+  if len(kept) == len(procs) and all(a is b for a, b in zip(kept, procs, strict=True)):
     return prog
   return ProgramNode(ProgramOp.PROGRAM, tuple(kept), {**prog.attrs, "proc_count": len(kept)}, dtype=prog.dtype)

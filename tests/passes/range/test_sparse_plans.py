@@ -76,7 +76,7 @@ def test_sparse_movement_maps_match_numpy(operation, lowering):
 
 @pytest.mark.parametrize("left", [True, False])
 @pytest.mark.parametrize("vector", [True, False])
-def test_mixed_product_uses_loaded_bounds_and_linear_tables(left, vector):
+def test_mixed_product_uses_linear_tables(left, vector):
   n = 41
   source = sparse.diags_array([list(np.arange(1.0, n)), list(np.arange(2.0, n + 2))], offsets=[-1, 0], shape=(n, n), format="csc")
   pattern = _pattern(source)
@@ -95,8 +95,6 @@ def test_mixed_product_uses_loaded_bounds_and_linear_tables(left, vector):
   assert isinstance(reference, np.ndarray)
   np.testing.assert_allclose(result.toarray() if sparse.issparse(result) else result, reference, atol=1e-12)
   program = _lowered(fn)
-  loaded = [n for n in walk_program(program) if n.op == ProgramOp.RANGE and any(a.op == ProgramOp.LOAD for a in n.args[:2])]
-  assert loaded
   tables = [n for n in walk_program(program) if n.op == ProgramOp.BUFFER and "values" in n.attrs]
   assert sum(np.prod(n.attrs["shape"]) for n in tables) <= 8 * (source.nnz + n)
 

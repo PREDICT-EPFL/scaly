@@ -2,8 +2,8 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c seed_pair_map.c
- * clang -O3 -fno-math-errno -c seed_pair_map.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c seed_pair_map.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c seed_pair_map.c
  * Link with: -lm
  */
 #pragma once
@@ -59,6 +59,7 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+// Keep each result buffer separate from every input and other result, and keep the workspace separate from all buffers.
 void seed_pair_map(const seed_pair_map_x_t* x, const seed_pair_map_d_t* d, seed_pair_map_y_t* y, seed_pair_map_workspace_t* w);
 int seed_pair_map_abi(const void* const* arg, void* const* res, seed_pair_map_workspace_t* w);
 #ifdef __cplusplus

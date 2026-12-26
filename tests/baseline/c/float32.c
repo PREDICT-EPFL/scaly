@@ -2,16 +2,27 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c dynamics_float32.c
- * clang -O3 -fno-math-errno -c dynamics_float32.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c dynamics_float32.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c dynamics_float32.c
  * Link with: -lm
  */
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
-typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
 
 #include <stdbool.h>
+#ifndef NDEBUG
+#include <assert.h>
+struct SCALY_BUFFER { const void* start; size_t bytes; };
+static inline int SCALY_APART(const struct SCALY_BUFFER* buffers, int i, int n) {
+  uintptr_t x = (uintptr_t)buffers[i].start;
+  for (int j = i + 1; j < n; ++j) {
+    uintptr_t y = (uintptr_t)buffers[j].start;
+    if (x <= y ? y - x < buffers[i].bytes : x - y < buffers[j].bytes) return 0;
+  }
+  return 1;
+}
+#endif
 #ifndef SCALY_ALIGNAS
 #ifdef __cplusplus
 #define SCALY_ALIGNAS(n) alignas(n)
@@ -44,7 +55,7 @@ typedef struct {
 extern "C" {
 #endif
 
-static inline void SCALY_KERNEL_dynamics_float32(const float* z, const float* u, float* znext) {
+static inline void SCALY_KERNEL_dynamics_float32(const float* __restrict z, const float* __restrict u, float* __restrict znext) {
   float s0[1];
   float acc = 0.0f;
   for (long long r = 0; r < 2; ++r) {
@@ -69,12 +80,32 @@ int dynamics_float32_abi(const void* const* arg, void* const* res, dynamics_floa
   if (!arg[0]) return SCALY_ERR_NULL_INPUT;
   if (!arg[1]) return SCALY_ERR_NULL_INPUT;
   if (!res[0]) return SCALY_ERR_NULL_RESULT;
+#ifndef NDEBUG
+  {
+    const struct SCALY_BUFFER SCALY_buffers[] = {
+      {res[0], 16},
+      {arg[0], 16},
+      {arg[1], 8},
+    };
+    assert(SCALY_APART(SCALY_buffers, 0, 3) && "znext overlaps another buffer");
+  }
+#endif
   SCALY_KERNEL_dynamics_float32((const float*)arg[0], (const float*)arg[1], (float*)res[0]);
   return SCALY_SUCCESS;
 }
 
 void dynamics_float32(const dynamics_float32_z_t* z, const dynamics_float32_u_t* u, dynamics_float32_znext_t* znext, dynamics_float32_workspace_t* w) {
   (void)w;
+#ifndef NDEBUG
+  {
+    const struct SCALY_BUFFER SCALY_buffers[] = {
+      {znext, 16},
+      {z, 16},
+      {u, 8},
+    };
+    assert(SCALY_APART(SCALY_buffers, 0, 3) && "znext overlaps another buffer");
+  }
+#endif
   SCALY_KERNEL_dynamics_float32((const float*)z->data, (const float*)u->data, (float*)znext->data);
 }
 

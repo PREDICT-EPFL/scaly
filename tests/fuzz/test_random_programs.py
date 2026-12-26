@@ -68,13 +68,79 @@ def test_programs(test: Callable[[list[Program]], None], shard: int) -> None:
   _hunt(test, range(24 * shard, 24 * shard + 24), smooth=test is _derivatives)
 
 
-@pytest.mark.skip(reason="the lowering has three known bugs that new programs run into, listed in internal/notes/fuzzing.md")
 @pytest.mark.slow
 @pytest.mark.parametrize("shard", range(4))
 @pytest.mark.parametrize("test", [_values, _addresses, _derivatives])
 def test_new_programs(test: Callable[[list[Program]], None], shard: int) -> None:
   start = random.randrange(2**40)
   _hunt(test, range(start, start + 240), smooth=test is _derivatives)
+
+
+_READS_PAST_THE_END = Program(
+  """@sc.function
+def zero(a: T((), "float64")):
+  return sc.const(np.zeros((), "float64"))
+
+
+@sc.function
+def program(s: T((), "float64"), x: T((2,), "float64")):
+  first = sc.gather(sc.where(sc.const(np.zeros((), "bool")), x, x), np.array([0, 0]), axis=0)
+  chosen = sc.where(s > 2.0, x, first)
+  return sc.where(chosen.abs().max() < 3.0, sc.vmap(zero, 2)(chosen), sc.const(np.zeros((2,), "float64")))""",
+  (Kind(()), Kind((2,))),
+  (Kind((2,)),),
+  seed=0,
+)
+_RESULT_COMPUTED_FOR_A_CHOICE = Program(
+  """@sc.function
+def zero(a: T((), "float32"), b: T((), "float32")):
+  return sc.const(np.zeros((), "float32"))
+
+
+@sc.function
+def zeros(a: T((), "float32"), b: T((), "float32"), c: T((5,), "float32")):
+  return sc.const(np.zeros((5,), "float32"))
+
+
+@sc.function
+def program(s: T((), "float64"), x: T((5,), "float32")):
+  copy = sc.where(sc.const(np.zeros((), "bool")), x, x)
+  pieces = sc.concat((x[0:2], copy[2:4], x[0:1]), axis=0)
+  mapped = sc.vmap(zero, 5)(sc.const(np.zeros((5,), "float32")), pieces)
+  size = pieces.abs()
+  return sc.tup(mapped, sc.vmap(zeros, 5)(size, sc.where(s < 4.0, copy, mapped), sc.broadcast(size)))""",
+  (Kind(()), Kind((5,), dtype="float32")),
+  (Kind((5,), dtype="float32"), Kind((5, 5), dtype="float32")),
+  seed=0,
+)
+_GRADIENT_OF_A_CHOICE = Program(
+  """@sc.function
+def same(a: T((), "float64")):
+  return a
+
+
+@sc.function
+def program(x: T((40,), "float64"), y: T((40,), "float64")):
+  mapped = sc.vmap(same, 40)(x)
+  pieces = sc.concat((mapped[0:7], mapped[7:15], mapped[20:40], y[35:40]), axis=0)
+  return sc.where(y.min() > -3.0, x, pieces)""",
+  (Kind((40,)), Kind((40,))),
+  (Kind((40,)),),
+  seed=0,
+  smooth=True,
+)
+
+
+@pytest.mark.parametrize(
+  ("test", "program"),
+  [
+    pytest.param(_addresses, _READS_PAST_THE_END, id="reads_past_the_end"),
+    pytest.param(_values, _RESULT_COMPUTED_FOR_A_CHOICE, id="result_computed_for_a_choice"),
+    pytest.param(_derivatives, _GRADIENT_OF_A_CHOICE, id="gradient_of_a_choice"),
+  ],
+)
+def test_programs_that_once_failed(test: Callable[[list[Program]], None], program: Program) -> None:
+  test([program])
 
 
 _CHOICE = Program(
@@ -93,6 +159,16 @@ def test_a_wrong_result_is_reported(compare, monkeypatch: pytest.MonkeyPatch) ->
   monkeypatch.setattr(numpy_scaly, "where", lambda c, yes, no: numpy_scaly.const(np.where(c, no, yes)))
   with pytest.raises(AssertionError, match="NumPy gives|is wrong"):
     compare([_CHOICE], (1,), NATIVE)
+
+
+def test_the_reference_gives_the_exact_maximum_of_five_ties() -> None:
+  """Five fifths of 2 add up to less than 2."""
+  source = """@sc.function
+def program(x: T((9,), "float64")):
+  return x.max()"""
+  x = np.array([2.0, 1.0, 2.0, 0.0, 2.0, 1.0, 2.0, 0.0, 2.0])
+  (value,), (slope,) = numpy_scaly.along(load(source, numpy_scaly), [x], [np.ones(9)])
+  assert value == 2.0 and np.isclose(slope, 1.0)
 
 
 def test_a_write_past_the_end_is_reported() -> None:

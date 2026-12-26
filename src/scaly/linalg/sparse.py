@@ -121,10 +121,8 @@ def _ragged(body: Function, carry: Any, start: Expr, stop: Expr, length: int, *x
 # holds the pivot and column j of L, whose entries are cleared from w for the next column. Column k
 # of L is row k of L^T, so the factorization writes L^T in Scaly's order as it goes.
 #
-# Every carry of these loops, and of the substitutions below, is updated in place: the inner loops
-# thread the work column through the column step, which lowering proves link by link. The loops do
-# not demand it with ``in_place``, which a derivative storing their trajectories would contradict;
-# tests/linalg/test_sparse.py checks it in the generated C instead.
+# The primal factorization and substitutions update every carry in place. Lowering proves reuse
+# link by link as the inner loops thread the work column through the column step.
 
 
 @function("sparse_factor_load")

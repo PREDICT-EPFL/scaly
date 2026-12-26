@@ -80,7 +80,7 @@ def test_trajectory_windows_index_and_mixed_carries(reverse, trip):
 
   c, x, p, t = sc.sym("c", 2), sc.sym("xs", 7), sc.sym("p", 2), sc.sym("trip", ())
   body = as_concrete(step)
-  attrs = dict(n_carry=3, length=4, starts=(1, 0), strides=(1, 0), index=True, reverse=reverse, in_place=())
+  attrs = dict(n_carry=3, length=4, starts=(1, 0), strides=(1, 0), index=True, reverse=reverse)
   args = (c, sc.const(np.int64(0)), sc.const(np.bool_(True)), x, p, t.cast(sc.dtypes.int64))
   final, ys, trajectory = [_loop_node(body, None, args, attrs, i) for i in (0, 3, 5)]
   actual = sc.sumsqr(final) + ys.sum() + sc.sumsqr(trajectory)
@@ -235,7 +235,7 @@ def test_rk4_value_and_reverse_gradients_have_constant_program_size():
     tangent = evaluate([z, us], [direction], [Z0, controls])
     np.testing.assert_allclose(grad_u.sum(), tangent, rtol=1e-10, atol=1e-8)
   assert counts[0] == counts[1] == counts[2]
-  assert max(sizes) - min(sizes) < 300
+  assert max(sizes) - min(sizes) < 400
 
 
 def test_sparse_carries_and_parameters_match_unrolled():

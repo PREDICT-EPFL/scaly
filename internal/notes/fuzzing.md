@@ -73,12 +73,13 @@ What it has found so far:
   `tests/ad/test_vmap.py`.
 - The Hessian through a map whose arguments are `float32` and `float64` raised `TypeError`. Fixed, with
   a test in the same file.
-- Three bugs of the present lowering. A choice between an array and a gather that repeats one entry can
-  read past the end of a stage's value. A value that one result and one choice read can be computed for
-  the choice alone. The gradient of a choice between an array and a concatenation of pieces of a map
-  over it can read a buffer that nothing wrote. The lowering is about to be replaced by one that has
-  none of them. Until then `test_new_programs` is skipped, because it would be likely to run into
-  them, and the fixed programs are ones that pass.
+- Three wrong results of the lowering that `passes/range/` had before it was rebuilt in December 2026. A choice between an
+  array and a gather that repeats one entry read past the end of a stage's value. A value that one result and one choice
+  read was computed for the choice alone. The gradient of a choice between an array and a concatenation of pieces of a map
+  over it read a buffer that nothing wrote. The three programs are in `test_programs_that_once_failed`.
+- Four wrong results of the rebuilt lowering, before it merged: the result of a loop that a condition skips, two scalar
+  carries that swap, work of each step moved in front of the loop, and a row that a loop shifts in place. Fixed, with tests in
+  `tests/passes/range/`.
 - It avoids one known bug,
   [#695](https://github.com/PREDICT-EPFL/scaly/issues/695), by never putting `.block()` or `.scalar()`
   directly on an input. Remove that exception from `_hint` when the issue is fixed.

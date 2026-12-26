@@ -567,7 +567,7 @@ def _loop_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
     strides.append(nseed * width if stride else 0)
   args.extend(expr.args[nc + len(attrs["starts"]) :])
   n_tangent_carries = len(carries) + len(masked_carries)
-  attrs.update(n_carry=nc + n_tangent_carries, starts=tuple(starts), strides=tuple(strides), in_place=())
+  attrs.update(n_carry=nc + n_tangent_carries, starts=tuple(starts), strides=tuple(strides))
   mask_result = None
   if output < nc:
     result = nc + carries.index(output)
@@ -705,15 +705,18 @@ def _vmap_jvp_many(
         indices = c_arr[..., None] * outer_size + start + it_arr[..., None] * stride + unique_j[list(active)][None, None, :, :]
         coefficients = actual_tan.value.reshape(-1)[indices]
         coefficients = np.where(local_support[list(active)][None, None, :, :], coefficients, 0)
-        if np.isin(coefficients, (0, 1)).all() and (np.count_nonzero(coefficients, axis=2) <= 1).all():
-          chosen = coefficients != 0
-          if not chosen.any():
-            continue
-          sources = np.broadcast_to(np.arange(length * active_count * slice_size).reshape(1, length, active_count, slice_size), chosen.shape)
-          targets = np.broadcast_to(np.arange(nseed * length * slice_size).reshape(nseed, length, 1, slice_size), chosen.shape)
-          term = move_mask(mapped_flat, lambda t: _scatter_zero(gather(t, sources[chosen]), targets[chosen], (nseed, length * slice_size)))
-          ret = term if ret is None else _accumulate(ret, term)
+        chosen = coefficients != 0
+        if not chosen.any():
           continue
+        sources = np.broadcast_to(np.arange(length * active_count * slice_size).reshape(1, length, active_count, slice_size), chosen.shape)[chosen]
+        targets = np.broadcast_to(np.arange(nseed * length * slice_size).reshape(nseed, length, 1, slice_size), chosen.shape)[chosen]
+        weights = None if (coefficients[chosen] == 1).all() else Expr.const(coefficients[chosen], dtype=expr.type.dtype)
+        term = move_mask(
+          mapped_flat,
+          lambda t: _scatter_zero(gather(t, sources) if weights is None else weights * gather(t, sources), targets, (nseed, length * slice_size)),
+        )
+        ret = term if ret is None else _accumulate(ret, term)
+        continue
       for pos, c_local in enumerate(active):
         uj_arr = unique_j[c_local].reshape(1, 1, slice_size)
         flat_idx = (c_arr * outer_size + start + it_arr * stride + uj_arr).reshape(-1)
@@ -941,7 +944,6 @@ def _loop_vjp(
     "starts": tuple(starts),
     "strides": tuple(strides),
     "reverse": not attrs["reverse"],
-    "in_place": (),
   }
 
   backward.pop("max_trajectory", None)

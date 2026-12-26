@@ -2,8 +2,8 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c shooting_spjac_eq_z.c
- * clang -O3 -fno-math-errno -c shooting_spjac_eq_z.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c shooting_spjac_eq_z.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c shooting_spjac_eq_z.c
  * Link with: -lm
  */
 #pragma once
@@ -59,6 +59,7 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+// Keep each result buffer separate from every input and other result, and keep the workspace separate from all buffers.
 void shooting_spjac_eq_z(const shooting_spjac_eq_z_z_t* z, const shooting_spjac_eq_z_u_t* u, shooting_spjac_eq_z_spjac_eq_z_t* spjac_eq_z, shooting_spjac_eq_z_workspace_t* w);
 int shooting_spjac_eq_z_abi(const void* const* arg, void* const* res, shooting_spjac_eq_z_workspace_t* w);
 #ifdef __cplusplus

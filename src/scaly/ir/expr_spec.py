@@ -310,7 +310,7 @@ def loop_result_type(attrs: Mapping[str, Any], output: int) -> TensorType | None
 
 def _loop_attrs(expr: Expr) -> str | None:
   """Verify ``LOOP``: ``args = (*inits, *outers[, trip])`` against ``body(*carries, [k], *xs) -> (*carries, *ys)``."""
-  for k in ("callee", "cond", "n_carry", "length", "starts", "strides", "index", "reverse", "in_place", "output"):
+  for k in ("callee", "cond", "n_carry", "length", "starts", "strides", "index", "reverse", "output"):
     if k not in expr.attrs:
       return f"LOOP missing {k!r} attr"
   callee, cond, n_carry, length = expr.attrs["callee"], expr.attrs["cond"], int(expr.attrs["n_carry"]), int(expr.attrs["length"])
@@ -349,8 +349,6 @@ def _loop_attrs(expr: Expr) -> str | None:
       return f"LOOP condition {cond.name!r} must return a bool scalar"
     if expr.attrs["reverse"]:
       return "LOOP with a condition cannot run in reverse"
-  if not all(0 <= int(i) < n_carry for i in expr.attrs["in_place"]) or len(set(expr.attrs["in_place"])) != len(expr.attrs["in_place"]):
-    return f"LOOP in_place {expr.attrs['in_place']} must name distinct carries"
   expected = loop_result_type(expr.attrs, int(expr.attrs["output"]))
   if expected is None or not same(expr.type, expected):
     return f"LOOP result {expr.attrs['output']} {_type_text(expr.type)} != {'out of range' if expected is None else _type_text(expected)}"

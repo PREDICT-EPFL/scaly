@@ -6,6 +6,7 @@ import pytest
 from scipy import sparse
 
 import scaly as sc
+from scaly.codegen import render_c_source
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.expr import matmul
 from scaly.ir.types import CanonicalPattern, dtypes
@@ -64,7 +65,7 @@ def test_sparse_product_matches_scipy_in_declared_layout(case, layout, lowering)
   observed = {}
   lower_function(fn, observe=observed.__setitem__)
   private = [n for n in walk_program(observed["lowered"]) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"]
-  assert [n.attrs["shape"] for n in private] == ([(a.shape[0],)] if pc.nnz else [])
+  assert [n.attrs["shape"] for n in private] == ([(a.shape[0],)] if pc.nnz and lowering == "block" else [])
 
 
 @pytest.mark.parametrize("n,degree", [(64, 5), (128, 32)])
@@ -210,3 +211,18 @@ def test_conditioned_sampled_product_reads_conditions_in_their_own_layout(loweri
   assert isinstance(result, sparse.coo_array)
   actual = result.toarray()
   np.testing.assert_allclose(actual[output.rows, output.cols], expected[output.rows, output.cols], atol=1e-12)
+
+
+def test_a_small_product_of_two_sparse_matrices_follows_a_scalar_hint():
+  a = np.zeros((7, 12))
+  a[[0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6], [0, 2, 7, 1, 3, 8, 2, 4, 7, 3, 8, 4, 9, 5, 10, 6, 11]] = np.arange(1.0, 18.0)
+  kind = sc.TensorType(a.shape, pattern=_pattern(sparse.coo_array(a)))
+
+  @sc.function
+  def condensed(p: Annotated[sc.MatrixXd, (7, 7)], a: Annotated[sc.SparseTensor, kind]) -> Annotated[sc.MatrixXd, (12, 12)]:
+    return (a.T @ (p @ a)).to_dense().scalar()
+
+  source = render_c_source(condensed, vector_width=1)
+  assert "for (long long" not in source and "%" not in source
+  p = np.random.default_rng(3).normal(size=(7, 7))
+  np.testing.assert_allclose(condensed(p, sparse.coo_array(a)), a.T @ p @ a, rtol=1e-13)

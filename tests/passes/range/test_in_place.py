@@ -10,15 +10,27 @@ import scaly as sc
 from scaly.codegen import render_c_source
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.passes.range import lower_function, main_proc
+from tests.passes.range.counting import loop_carry_storage
 
 
 def _loop(body, size, length=3, **kwargs):
   @sc.function
   def run(initial: Annotated[sc.Expr[np.ndarray], size]):
-    result, _ = sc.scan(body, initial, length=length, in_place=(0,), **kwargs)
+    result, _ = sc.scan(body, initial, length=length, **kwargs)
     return result.with_lowering("block")
 
   return run
+
+
+def _check_steps(step, size, *, index=False):
+  initial = np.linspace(-1.5, 2.5, size)
+  expected = initial
+  for k in range(3):
+    result = step(expected, np.int64(k)) if index else step(expected)
+    expected = np.asarray(result[0] if isinstance(result, tuple) else result)
+  fn = _loop(step, size, index=index)
+  np.testing.assert_array_equal(fn(initial), expected)
+  return fn
 
 
 def _carried_loops(node):
@@ -31,27 +43,6 @@ def _lowered_main(fn):
   return main_proc(seen["lowered"])
 
 
-def _inout(fn):
-  root = _lowered_main(fn)
-  output = root.args[root.attrs["input_count"]]
-  carry = output.attrs["name"]
-  copies = {
-    n.attrs["name"]
-    for n in walk_program(root)
-    if n.op == ProgramOp.BUFFER
-    and n.attrs["address_space"] == "private"
-    and n.dtype == output.dtype
-    and math.prod(n.attrs["shape"]) >= math.prod(output.attrs["shape"])
-  }
-  return [
-    loop
-    for loop in _carried_loops(root)
-    if any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == carry for n in walk_program(loop))
-    and any(n.op == ProgramOp.STORE and n.args[0].attrs["buffer"] == carry for n in walk_program(loop))
-    and not any(n.op == ProgramOp.VIEW and n.attrs["buffer"] in copies for n in walk_program(loop))
-  ]
-
-
 def test_last_use():
   @sc.function
   def step(carry: Annotated[sc.VectorXd, 8]):
@@ -62,7 +53,7 @@ def test_last_use():
   for _ in range(3):
     expected[[2, 3]] = expected[[0, 1]] + 1
   np.testing.assert_array_equal(fn(np.arange(8.0)), expected)
-  assert _inout(fn)
+  assert loop_carry_storage(fn) == [[8]]
   root = main_proc(lower_function(fn))
   assert not any(n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private" for n in walk_program(root))
 
@@ -74,14 +65,16 @@ def test_same_runtime_index():
 
   @sc.function
   def run(initial: Annotated[sc.VectorXd, 8], pivot: sc.Scalar64):
-    result, _ = sc.scan(step, initial, (sc.broadcast(pivot.cast(sc.dtypes.int64)),), length=3, in_place=(0,))
+    result, _ = sc.scan(step, initial, (sc.broadcast(pivot.cast(sc.dtypes.int64)),), length=3)
     return result.with_lowering("block")
 
   expected = np.arange(8.0) + 0.5
   expected[4] = 7
   np.testing.assert_array_equal(run(np.arange(8.0) + 0.5, np.array(4.0)), expected)
-  (loop,) = _inout(run)
-  scratch = {n.attrs["name"] for n in walk_program(_lowered_main(run)) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"}
+  assert loop_carry_storage(run) == [[8]]
+  root = _lowered_main(run)
+  (loop,) = _carried_loops(root)
+  scratch = {n.attrs["name"] for n in walk_program(root) if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"}
   assert not any(n.op == ProgramOp.STORE and n.args[0].attrs["buffer"] in scratch for n in walk_program(loop))
 
 
@@ -96,32 +89,39 @@ def test_disjoint_later_read():
   expected[:3] += 1
   expected[4:7] += 2
   np.testing.assert_array_equal(fn(np.arange(8.0)), expected)
-  assert _inout(fn)
+  assert loop_carry_storage(fn) == [[8]]
 
 
-def test_overlapping_later_gather_refuses():
+def test_an_overlapping_later_gather_reads_before_the_update():
   @sc.function
   def step(carry: sc.Vector4d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     first = sc.scatter(carry, j, sc.const(10.0), combine="set")
     return sc.scatter(first, j + 1, sc.gather(carry, j) + 1, combine="set")
 
-  with pytest.raises(NotImplementedError, match="carry"):
-    lower_function(_loop(step, 4, index=True))
+  assert loop_carry_storage(_check_steps(step, 4, index=True)) == [[4]]
 
 
-def test_unknown_runtime_index_refuses_disjointness():
+def test_unknown_runtime_index_keeps_separate_carry_slots():
   @sc.function
-  def step(carry: Annotated[sc.VectorXd, 8], pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
+  def step(carry: Annotated[sc.VectorXd, 600], pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     first = sc.scatter(carry, pivot, sc.gather(carry, pivot) + 1, combine="set")
-    return sc.scatter(first, [7], sc.gather(carry, [0]) + 2, combine="set")
+    return sc.scatter(first, [599], sc.gather(carry, [0]) + 2, combine="set")
 
   @sc.function
-  def run(initial: Annotated[sc.VectorXd, 8], pivot: sc.Scalar64):
-    result, _ = sc.scan(step, initial, (sc.broadcast(pivot.cast(sc.dtypes.int64)),), length=3, in_place=("carry",))
+  def run(initial: Annotated[sc.VectorXd, 600], pivot: sc.Scalar64):
+    result, _ = sc.scan(step, initial, (sc.broadcast(pivot.cast(sc.dtypes.int64)),), length=3)
     return result.with_lowering("block")
 
-  with pytest.raises(NotImplementedError, match="carry"):
-    lower_function(run)
+  initial = np.arange(600.0)
+  for pivot in (0, 1):
+    expected = initial.copy()
+    for _ in range(3):
+      old_head = expected[0]
+      expected[pivot] += 1
+      expected[-1] = old_head + 2
+    np.testing.assert_array_equal(run(initial, np.array(float(pivot))), expected)
+  (storage,) = loop_carry_storage(run)
+  assert 1200 in storage
 
 
 @pytest.mark.parametrize(("length", "reverse"), [(0, False), (1, True), (5, True)])
@@ -136,6 +136,7 @@ def test_lengths_and_reverse_preserve_input(length, reverse):
   expected[:length] += 1
   np.testing.assert_array_equal(fn(initial), expected)
   np.testing.assert_array_equal(initial, np.arange(8.0))
+  assert loop_carry_storage(fn) == ([[8]] if length else [])
 
 
 def test_repeated_same_indices_materialize_before_writing():
@@ -148,37 +149,57 @@ def test_repeated_same_indices_materialize_before_writing():
   for _ in range(3):
     np.add.at(expected, [1, 1], expected[[1, 1]] + 1)
   np.testing.assert_array_equal(fn(np.arange(4.0)), expected)
+  assert loop_carry_storage(fn) == [[4]]
 
 
-def test_returning_old_carry_refuses():
+def test_returning_the_old_carry_stacks_it_before_the_update():
   @sc.function
   def step(carry: sc.Vector4d):
     return sc.scatter(carry, [0], [5.0], combine="set"), carry
 
-  with pytest.raises(NotImplementedError, match="carry"):
-    lower_function(_loop(step, 4))
+  @sc.function
+  def run(initial: sc.Vector4d):
+    final, (history,) = sc.scan(step, initial, length=3)
+    return final.block(), history.block()
+
+  initial = np.arange(4.0)
+  updated = np.array([5.0, 1.0, 2.0, 3.0])
+  final, history = run(initial)
+  np.testing.assert_array_equal(final, updated)
+  np.testing.assert_array_equal(history, [initial, updated, updated])
+  assert loop_carry_storage(run) == [[4, 4]]
+  assert loop_carry_storage(_loop(step, 4)) == [[4]]
 
 
 @pytest.mark.parametrize("source", ["direct", "reshape", "slice"])
-def test_update_source_alias_refuses(source):
-  @sc.function
-  def step(carry: sc.Vector4d):
-    values = carry if source == "direct" else carry.reshape((2, 2)).reshape((4,)) if source == "reshape" else carry[:3]
-    return sc.scatter(carry, [1, 2, 3, 0] if source != "slice" else [1, 2, 3], values, combine="set")
+def test_update_source_alias_keeps_large_carry_slots_separate(source):
+  def step_of(size):
+    @sc.function
+    def step(carry: Annotated[sc.VectorXd, size]):
+      values = carry if source == "direct" else carry.reshape((2, size // 2)).reshape((size,)) if source == "reshape" else carry[:-1]
+      places = [*range(1, size), 0]
+      return sc.scatter(carry, places if source != "slice" else places[:-1], values, combine="set")
 
-  with pytest.raises(NotImplementedError, match="carry"):
-    lower_function(_loop(step, 4))
+    return step
+
+  assert loop_carry_storage(_check_steps(step_of(4), 4)) == [[4, 4]]
+  (storage,) = loop_carry_storage(_check_steps(step_of(600), 600))
+  assert 1200 in storage
 
 
 def test_alias_created_before_update_is_read_after_it():
-  @sc.function
-  def step(carry: sc.Vector4d):
-    old = carry[:2]
-    first = sc.scatter(carry, [0], sc.gather(carry, [2]), combine="set")
-    return sc.scatter(first, [2, 3], old + 1, combine="set")
+  def step_of(size):
+    @sc.function
+    def step(carry: Annotated[sc.VectorXd, size]):
+      old = carry[: size // 2]
+      first = sc.scatter(carry, [0], sc.gather(carry, [2]), combine="set")
+      return sc.scatter(first, [*range(size // 2, size)], old + 1, combine="set")
 
-  with pytest.raises(NotImplementedError, match="carry"):
-    lower_function(_loop(step, 4))
+    return step
+
+  assert loop_carry_storage(_check_steps(step_of(4), 4)) == [[4, 4]]
+  (storage,) = loop_carry_storage(_check_steps(step_of(600), 600))
+  assert 1200 in storage
 
 
 def test_scatter_reuses_a_dead_private_base():
@@ -217,10 +238,11 @@ def test_inplace_helper_name_does_not_collide_with_user_function():
 
   @sc.function
   def run(initial: sc.Vector4d):
-    result, _ = sc.scan(step, initial, length=3, in_place=(0,))
-    return other(result)
+    result, _ = sc.scan(step, initial, length=3)
+    return other(result.block())
 
   np.testing.assert_array_equal(run(np.arange(4.0)), [9, 3, 6, 9])
+  assert loop_carry_storage(run) == [[4]]
   program = lower_function(run)
   names = [proc.attrs["name"] for proc in program.args]
   assert "step_inplace" in names
@@ -233,18 +255,13 @@ def test_floor_regression_numpy_result():
     first = sc.scatter(carry, [0], sc.gather(carry, [1]), combine="set")
     return sc.scatter(first, [0], sc.gather(carry.floor(), [0]) + 0.5, combine="set")
 
-  @sc.function
-  def run(initial: sc.Vector3d):
-    result, _ = sc.scan(step, initial, length=1)
-    return result.with_lowering("block")
-
   initial = np.array([1.5, 2.5, 3.5])
   expected = initial.copy()
   expected[0] = initial[1]
   expected[0] = np.floor(initial[0]) + 0.5
+  run = _loop(step, 3, length=1)
   np.testing.assert_array_equal(run(initial), expected)
-  with pytest.raises(NotImplementedError, match="carry"):
-    lower_function(_loop(step, 3, length=1))
+  assert loop_carry_storage(run) == [[3]]
 
 
 def test_same_index_matrix_broadcast():
@@ -257,6 +274,7 @@ def test_same_index_matrix_broadcast():
   for _ in range(3):
     expected[:, [0, 2]] += [[1], [2]]
   np.testing.assert_array_equal(fn(np.arange(8.0).reshape(2, 4)), expected)
+  assert loop_carry_storage(fn) == [[8]]
 
 
 def test_disjoint_runtime_axis_indices():
@@ -270,6 +288,7 @@ def test_disjoint_runtime_axis_indices():
   expected[:, :3] += 1
   expected[:, 4:7] += 2
   np.testing.assert_array_equal(fn(np.arange(16.0).reshape(2, 8)), expected)
+  assert loop_carry_storage(fn) == [[16]]
 
 
 def test_unchanged_carry_needs_no_step_copy():
@@ -298,7 +317,7 @@ def test_reused_buffer_drops_old_zero_support():
   np.testing.assert_array_equal(run(np.arange(4.0)), [5, 1, 0, 3])
 
 
-def test_float_index_cannot_prove_disjointness():
+def test_a_float_index_is_read_before_the_update():
   @sc.function
   def step(carry: sc.Vector3d, j: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]):
     first = sc.scatter(carry, [0], sc.gather(carry, [0]) + 1, combine="set")
@@ -316,9 +335,9 @@ def test_float_index_cannot_prove_disjointness():
     expected[0] += 1
     expected[2] = value
   np.testing.assert_array_equal(automatic(initial), expected)
-  assert not _inout(automatic)
-  with pytest.raises(NotImplementedError, match="carry"):
-    lower_function(_loop(step, 3, length=18, index=True))
+  rolled = _loop(step, 3, length=18, index=True)
+  np.testing.assert_array_equal(rolled(initial), expected)
+  assert loop_carry_storage(rolled) == [[3]]
 
 
 def test_batched_integer_indices_remain_provable():
@@ -333,7 +352,7 @@ def test_batched_integer_indices_remain_provable():
   expected[:3] += 2
   expected[4:7] += 4
   np.testing.assert_array_equal(fn(np.arange(8.0)), expected)
-  assert _inout(fn)
+  assert loop_carry_storage(fn) == [[8]]
 
 
 def test_large_integer_index_constants_remain_exact():
@@ -345,11 +364,11 @@ def test_large_integer_index_constants_remain_exact():
 
   @sc.function("integer_constant_automatic")
   def automatic(initial: sc.Vector3d):
-    return sc.scan(step, initial, length=1, index=True, in_place=("carry",))[0].with_lowering("block")
+    return sc.scan(step, initial, length=1, index=True)[0].with_lowering("block")
 
   initial = np.array([1.0, 2.0, 3.0])
   np.testing.assert_array_equal(automatic(initial), [2, 2, 2])
-  assert _inout(automatic)
+  assert loop_carry_storage(automatic) == [[3]]
 
 
 def test_print_alias_reads_the_entering_carry():
@@ -364,9 +383,9 @@ def test_print_alias_reads_the_entering_carry():
     return sc.scan(step, initial, length=1)[0]
 
   np.testing.assert_array_equal(automatic(np.array([1.0, 2.0, 3.0])), [3, 1, 3])
-  assert not _inout(automatic)
-  with pytest.raises(NotImplementedError, match="carry"):
-    lower_function(_loop(step, 3, length=1))
+  rolled = _loop(step, 3, length=1)
+  np.testing.assert_array_equal(rolled(np.array([1.0, 2.0, 3.0])), [3, 1, 3])
+  assert loop_carry_storage(rolled) == [[3, 3]]
 
 
 def test_print_alias_stacks_the_entering_carry():
@@ -382,7 +401,7 @@ def test_print_alias_stacks_the_entering_carry():
   final, (stacked,) = automatic(np.array([1.0, 2.0, 3.0]))
   np.testing.assert_array_equal(final, [2, 2, 3])
   np.testing.assert_array_equal(stacked, [[1, 2, 3]])
-  assert _inout(automatic)  # the entering carry is stacked before the step overwrites it
+  assert loop_carry_storage(automatic) == [[3]]  # the entering carry is stacked before the step overwrites it
 
 
 def test_inout_carry_is_not_hoisted():
@@ -392,13 +411,13 @@ def test_inout_carry_is_not_hoisted():
 
   @sc.function
   def run(initial: sc.Vector4d, xs: Annotated[sc.MatrixXd, (3, 2)]):
-    return sc.scan(accumulate, initial, (xs,), length=3, in_place=(0,))[0].with_lowering("block")
+    return sc.scan(accumulate, initial, (xs,), length=3)[0].with_lowering("block")
 
   initial, xs = np.arange(4.0), np.arange(6.0).reshape(3, 2)
   expected = initial.copy()
   expected[:2] += xs.sum(axis=0)
   np.testing.assert_array_equal(run(initial, xs), expected)
-  assert _inout(run)
+  assert loop_carry_storage(run) == [[4]]
 
 
 def test_disjointness_keeps_steps_separate():
@@ -415,19 +434,10 @@ def test_disjointness_keeps_steps_separate():
     expected[j % 2] += 1
     expected[2] = old[1 - j % 2]
   np.testing.assert_array_equal(fn(np.arange(3.0)), expected)
-  assert _inout(fn)
+  assert loop_carry_storage(fn) == [[3]]
 
 
-def test_unknown_carry_name_has_context():
-  @sc.function
-  def step(carry: sc.Vector3d):
-    return carry
-
-  with pytest.raises(ValueError, match="in_place names unknown carry 'missing'"):
-    sc.scan(step, sc.sym("initial", 3), length=1, in_place=("missing",))
-
-
-def test_trajectory_explains_strict_refusal():
+def test_a_used_trajectory_preserves_the_entering_carry():
   from scaly.function.concrete import ConcreteFunction
   from scaly.function.model import as_concrete
   from scaly.function.sugar import _loop_node
@@ -437,13 +447,21 @@ def test_trajectory_explains_strict_refusal():
     return sc.scatter(carry, [0], [2.0], combine="set")
 
   initial = sc.sym("initial", 3)
-  attrs = {"n_carry": 1, "length": 2, "starts": (), "strides": (), "index": False, "reverse": False, "in_place": (0,)}
+  attrs = {"n_carry": 1, "length": 2, "starts": (), "strides": (), "index": False, "reverse": False}
   callee = as_concrete(step)
-  final = _loop_node(callee, None, (initial,), attrs, 0)
-  trajectory = _loop_node(callee, None, (initial,), attrs, 2)
-  run = ConcreteFunction._from_exprs("strict_trajectory", [initial], [final, trajectory], ["initial"], ["final", "trajectory"])
-  with pytest.raises(NotImplementedError, match="carry.*trajectory is used"):
-    lower_function(run)
+  final = _loop_node(callee, None, (initial,), attrs, 0).block()
+  trajectory = _loop_node(callee, None, (initial,), attrs, 2).block()
+  run = ConcreteFunction._from_exprs("saved_trajectory", [initial], [final, trajectory], ["initial"], ["final", "trajectory"])
+  initial_value = np.array([3.0, 4.0, 5.0])
+  expected = initial_value.copy()
+  history = []
+  for _ in range(2):
+    history.append(expected.copy())
+    expected[0] = 2.0
+  got, saved = run(initial_value)
+  np.testing.assert_array_equal(got, expected)
+  np.testing.assert_array_equal(saved, np.concatenate(history))
+  assert loop_carry_storage(run) == [[9]]
 
 
 @pytest.mark.parametrize("hint", ["auto", "block"])
@@ -454,7 +472,7 @@ def test_static_unroll_matches_rolled_in_place(hint):
 
   @sc.function(f"carry_unroll_{hint}")
   def run(initial: sc.Vector4d):
-    final, _ = sc.scan(step, initial, length=4, index=True, in_place=("carry",))
+    final, _ = sc.scan(step, initial, length=4, index=True)
     return final.with_lowering(hint)
 
   initial = np.arange(4.0)
@@ -462,10 +480,10 @@ def test_static_unroll_matches_rolled_in_place(hint):
   program = lower_function(run)
   carried = any(node.op == ProgramOp.RANGE and node.attrs.get("carried") for node in walk_program(program))
   assert carried == (hint == "block")
-  assert bool(_inout(run)) == (hint == "block")
+  assert loop_carry_storage(run) == ([[4]] if hint == "block" else [])
 
 
-def test_unroll_hint_does_not_bypass_in_place_refusal():
+def test_a_scalar_hinted_loop_reads_the_entering_carry():
   @sc.function
   def step(carry: sc.Vector3d):
     printed = sc.print("{}", carry)
@@ -474,11 +492,11 @@ def test_unroll_hint_does_not_bypass_in_place_refusal():
 
   @sc.function
   def run(initial: sc.Vector3d):
-    final, _ = sc.scan(step, initial, length=2, in_place=("carry",))
+    final, _ = sc.scan(step, initial, length=2)
     return final.with_lowering("scalar")
 
-  with pytest.raises(NotImplementedError, match="cannot prove in_place carry 'carry'"):
-    lower_function(run)
+  np.testing.assert_array_equal(run(np.array([1.0, 2.0, 3.0])), [3, 3, 3])
+  assert loop_carry_storage(run) == [[3, 3]]
 
 
 def test_dynamic_index_keeps_an_in_place_loop_rolled():
@@ -488,10 +506,10 @@ def test_dynamic_index_keeps_an_in_place_loop_rolled():
 
   @sc.function
   def run(initial: sc.Vector4d, pivot: sc.Scalar64):
-    return sc.scan(step, initial, (sc.broadcast(pivot.cast(sc.dtypes.int64)),), length=3, in_place=(0,))[0]
+    return sc.scan(step, initial, (sc.broadcast(pivot.cast(sc.dtypes.int64)),), length=3)[0]
 
   np.testing.assert_array_equal(run(np.arange(4.0), np.array(2.0)), [0, 1, 5, 3])
-  assert _inout(run)
+  assert loop_carry_storage(run) == [[4]]
 
 
 # A carry threaded through an inner loop, as a left-looking factorization threads its work column:
@@ -548,12 +566,17 @@ def test_inner_loop_threads_the_carry_in_place():
   assert destination.dtype.is_floating
 
 
-def test_old_carry_read_after_the_inner_loop_refuses():
+def test_an_old_carry_read_after_the_inner_loop_keeps_its_value():
   def after(old, new, j):
     return sc.scatter(new, j, sc.gather(old, j + 4) * 2.0, combine="set")  # reads the old version afterwards
 
-  with pytest.raises(NotImplementedError, match="carry"):
-    lower_function(_threaded(after))
+  def reference(old, new, j):
+    new[j] = old[j + 4] * 2.0
+    return new
+
+  fn = _threaded(after)
+  np.testing.assert_array_equal(fn(np.arange(8.0)), _threaded_reference(reference))
+  assert loop_carry_storage(fn) == [[8], [8]]
 
 
 @sc.function

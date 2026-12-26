@@ -203,7 +203,7 @@ def _procedure(proc: ProgramNode, c_bytes: int, callees: Container[str]) -> Proc
     for stmt in statements:
       if stmt.op == ProgramOp.FOR and "vector_helper" in stmt.attrs:
         counts["vector_loops"] += 1
-        counts["vector_entries"] += trips * stmt.attrs["vector_count"]
+        counts["vector_entries"] += trips * stmt.attrs["vector_count"] * stmt.attrs.get("vector_registers", 1)
         visit(stmt.args[1].args[1:], trips * stmt.attrs["vector_count"])
       elif stmt.op == ProgramOp.FOR:
         visit(stmt.args[1:], trips * _trips(stmt.args[0]))
@@ -214,7 +214,7 @@ def _procedure(proc: ProgramNode, c_bytes: int, callees: Container[str]) -> Proc
         visit(stmt.args[1:], trips)
       else:
         counts["ops"] += count_ops(stmt)
-        if stmt.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR):
+        if stmt.op == ProgramOp.STORE:
           copied = sum(v.op == ProgramOp.LOAD for v in stmt.args[1:])
           zeroed = sum(v.op in (ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT) and v.attrs["value"] == 0 for v in stmt.args[1:])
           counts["copies"] += copied > 0

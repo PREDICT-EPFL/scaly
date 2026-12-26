@@ -293,6 +293,7 @@ def _make_host_cpu(cpu_spec):
     avx10=extra.get("avx10", False),
     avx10_512=extra.get("avx10_512", False),
     tcg=extra.get("tcg", False),
+    shuffles=extra.get("shuffles", True),
   )
 
 
@@ -320,7 +321,7 @@ def _make_host_cpu(cpu_spec):
     pytest.param(
       ("GenuineIntel", 0x13, 0x01, {"avx10": True, "avx10_512": True}), True, ("-march=x86-64-v4", "-mtune=native"), id="intel-diamond-rapids"
     ),
-    # Excluded: Zen 4 erratum, Zen 5 range outsides, Skylake-X/client Intel, no AVX512F, 256-bit AVX10, TCG, disabled XCR0, probe failure
+    # Excluded: Zen 4 erratum, Zen 5 range outsides, Skylake-X/client Intel, no AVX512F, 256-bit AVX10, TCG, disabled XCR0, wrong shuffles, probe failure
     pytest.param(("AuthenticAMD", 0x19, 0x74, {}), False, ("-march=native", "-mno-avx512f"), id="zen4-phoenix"),
     pytest.param(("AuthenticAMD", 0x1A, 0x20, {}), False, ("-march=native", "-mno-avx512f"), id="zen5-strix-point-lo"),
     pytest.param(("AuthenticAMD", 0x1A, 0x50, {}), False, ("-march=native", "-mno-avx512f"), id="zen5-past-granite-ridge"),
@@ -340,6 +341,7 @@ def _make_host_cpu(cpu_spec):
     ),
     pytest.param(("GenuineIntel", 0x06, 0x8F, {"tcg": True}), False, ("-march=native", "-mno-avx512f"), id="qemu-tcg"),
     pytest.param(("GenuineIntel", 0x06, 0x8F, {"os_avx512": False}), False, ("-march=native", "-mno-avx512f"), id="xcr0-disabled"),
+    pytest.param(("AuthenticAMD", 0x1A, 0x44, {"shuffles": False}), False, ("-march=native", "-mno-avx512f"), id="wrong-shuffles"),
     pytest.param(None, False, ("-march=native", "-mno-avx512f"), id="probe-failed"),
   ],
 )
@@ -392,7 +394,7 @@ def test_cpuid_probe_falls_back_to_cache_root_on_noexec_tmp(tmp_path, monkeypatc
     seen_parents.append(parent)
     if parent is None:
       raise PermissionError("noexec")
-    return "6 173 1 1 1 1 1 0 GenuineIntel"
+    return "6 173 1 1 1 1 1 0 1 GenuineIntel"
 
   toolchain._probe_host_cpu.cache_clear()
   monkeypatch.setattr(toolchain, "_run_cpuid_probe", fake_run)
@@ -400,7 +402,7 @@ def test_cpuid_probe_falls_back_to_cache_root_on_noexec_tmp(tmp_path, monkeypatc
   cpu = toolchain._probe_host_cpu(("cc",))
   toolchain._probe_host_cpu.cache_clear()
   assert seen_parents == [None, tmp_path]
-  assert cpu == toolchain._HostCpu("GenuineIntel", 6, 173, True, True, True, True, True, False)
+  assert cpu == toolchain._HostCpu("GenuineIntel", 6, 173, True, True, True, True, True, False, True)
 
 
 @pytest.mark.parametrize("raw,expected", [(None, None), ("", None), ("0", False), ("1", True)])
@@ -480,9 +482,9 @@ def test_build_recipe_validates_render_controls() -> None:
   recipe = BuildRecipe(cpu="x86-64-v3", vector_width=4, vector_libm="glibc")
   assert recipe.cpu_flags == ("-march=x86-64-v3",)
   assert recipe.link_flags == ("-lmvec",)
-  assert "gcc -O3 -march=x86-64-v3 -fno-math-errno -c kernel.c" in recipe.comment("kernel.c")
-  assert "clang -O3 -march=x86-64-v3 -fno-math-errno -fveclib=libmvec -c kernel.c" in recipe.comment("kernel.c")
-  assert "clang -O3 -fno-math-errno -c kernel.c" in BuildRecipe().comment("kernel.c")
+  assert "gcc -O3 -DNDEBUG -march=x86-64-v3 -fno-math-errno -c kernel.c" in recipe.comment("kernel.c")
+  assert "clang -O3 -DNDEBUG -march=x86-64-v3 -fno-math-errno -fveclib=libmvec -c kernel.c" in recipe.comment("kernel.c")
+  assert "clang -O3 -DNDEBUG -fno-math-errno -c kernel.c" in BuildRecipe().comment("kernel.c")
   assert "glibc >= 2.35" in recipe.comment("kernel.c")
 
 

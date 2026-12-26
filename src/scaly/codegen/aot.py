@@ -15,6 +15,7 @@ from scaly.function.extern import CLibrary
 from scaly.codegen.toolchain import find_c_compiler, BuildRecipe, CPU_LEVELS, CDialect, CpuLevel, VectorLibm, VectorWidth
 from scaly.codegen.abi import (
   ALIGNAS,
+  BUFFER_CONTRACT,
   abi_status_defines,
   buffer_idents,
   buffer_structs,
@@ -309,6 +310,7 @@ def _render_header(
     "#ifdef __cplusplus",
     'extern "C" {',
     "#endif",
+    BUFFER_CONTRACT,
     *([] if casadi else [c_api_signature(fun) + ";"]),
     pointer_signature(fun, casadi=casadi) + ";",
     *solver_options_declarations(fun, casadi=casadi),
@@ -602,7 +604,7 @@ def write_module(
   if module._libraries:
     manifest = {
       "source": module.source_name,
-      "compile_flags": ["-O2", *module.recipe.cpu_flags, "-fno-math-errno"],
+      "compile_flags": ["-O2", *module.recipe.release_flags],
       "link": ["m", *(["mvec"] if module.recipe.vector_libm == "glibc" else [])],
       "libraries": export_libraries(module._libraries, out_dir),
     }

@@ -2,8 +2,8 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c shooting.c
- * clang -O3 -fno-math-errno -c shooting.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c shooting.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c shooting.c
  * Link with: -lm
  */
 #pragma once
@@ -54,11 +54,12 @@ typedef struct {
 #define shooting_SZ_ARG 2
 #define shooting_SZ_RES 1
 #define shooting_WORKSPACE_BYTES 0
-#define shooting_FRAME_BYTES 4192
+#define shooting_FRAME_BYTES 4096
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+// Keep each result buffer separate from every input and other result, and keep the workspace separate from all buffers.
 void shooting(const shooting_z_t* z, const shooting_u_t* u, shooting_eq_t* eq, shooting_workspace_t* w);
 int shooting_abi(const void* const* arg, void* const* res, shooting_workspace_t* w);
 #ifdef __cplusplus

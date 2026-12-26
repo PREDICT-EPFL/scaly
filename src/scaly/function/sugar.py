@@ -53,7 +53,6 @@ def _mapped_call(callee: _Callee[Any], length: int, inputs: Any, output: int = 0
       "cond": None,
       "index": False,
       "reverse": False,
-      "in_place": (),
     },
     lowering=common_lowering(*outers) if outers else "auto",
   )
@@ -491,7 +490,6 @@ def _loop(
   index: bool,
   reverse: bool,
   what: str,
-  in_place: tuple[int | str, ...] = (),
   max_trajectory: int | None = None,
 ) -> tuple[Any, tuple[Any, ...], Expr]:
   if not isinstance(body, Function | ConcreteFunction) or cond is not None and not isinstance(cond, Function | ConcreteFunction):
@@ -517,10 +515,6 @@ def _loop(
   if cond is not None:
     cond = Function._from_instance(cond) if isinstance(cond, ConcreteFunction) else cond
     cond = cond._bind(callee.input_spec.unflatten(callee.input_spec.types), what, canonical=True)
-  carry_names = {name: k for k, name in enumerate(callee.input_names[:n_carry])}
-  for name in in_place:
-    if isinstance(name, str) and name not in carry_names:
-      raise ValueError(f"{what}: in_place names unknown carry {name!r}")
   attrs = {
     "n_carry": n_carry,
     "length": length,
@@ -528,7 +522,6 @@ def _loop(
     "strides": tuple(stride for _, stride in layouts[skip:]),
     "index": bool(index),
     "reverse": bool(reverse),
-    "in_place": tuple(carry_names[k] if isinstance(k, str) else k for k in in_place),
   }
   if max_trajectory is not None:
     attrs["max_trajectory"] = int(max_trajectory)
@@ -556,7 +549,6 @@ def scan(
   trip: Expr | int | None = None,
   index: bool = False,
   reverse: bool = False,
-  in_place: tuple[int | str, ...] = (),
   max_trajectory: int | None = None,
 ) -> tuple[Expr, tuple[()]]: ...
 
@@ -571,7 +563,6 @@ def scan[Y](
   trip: Expr | int | None = None,
   index: bool = False,
   reverse: bool = False,
-  in_place: tuple[int | str, ...] = (),
   max_trajectory: int | None = None,
 ) -> tuple[Expr, tuple[Y]]: ...
 
@@ -586,7 +577,6 @@ def scan(
   trip: Expr | int | None = None,
   index: bool = False,
   reverse: bool = False,
-  in_place: tuple[int | str, ...] = (),
   max_trajectory: int | None = None,
 ) -> tuple[Any, tuple[Any, ...]]: ...
 
@@ -600,7 +590,6 @@ def scan(
   trip: Expr | int | None = None,
   index: bool = False,
   reverse: bool = False,
-  in_place: tuple[int | str, ...] = (),
   max_trajectory: int | None = None,
 ) -> tuple[Any, tuple[Any, ...]]:
   """Run ``body`` for ``length`` steps, threading a carry and stacking per-step outputs.
@@ -617,15 +606,13 @@ def scan(
   outputs, each with a leading axis of ``length``. ``trip``, an int64 scalar, runs only the first
   ``max(0, min(trip, length))`` steps. The unused entries of the stacked outputs are zero. With ``reverse``
   the steps run from the last to the first, and step ``k`` still reads slice ``k`` and writes
-  output ``k``. ``in_place`` names carry positions or input names that lowering must prove safe
-  to update in place. Forward derivatives follow the same steps
-  as the primal loop. Reverse derivatives store the entering carries and traverse the steps
-  backwards. ``max_trajectory`` limits the number of stored carry elements for this loop,
-  using the static length even when ``trip`` is smaller. ``None`` leaves it unlimited.
+  output ``k``. Forward derivatives follow the same steps as the primal loop. Reverse derivatives
+  store the entering carries and traverse the steps backwards. ``max_trajectory`` limits the number
+  of stored carry elements using the static length even when ``trip`` is smaller. ``None`` leaves it unlimited.
   Exceeding the limit raises ``ValueError`` and suggests ``sc.custom_derivative``.
   Derivative loops do not inherit the limit.
   """
-  carry, ys, _ = _loop(body, None, init, tuple(xs), length, trip, index, reverse, "scan", in_place, max_trajectory)
+  carry, ys, _ = _loop(body, None, init, tuple(xs), length, trip, index, reverse, "scan", max_trajectory=max_trajectory)
   return carry, ys
 
 

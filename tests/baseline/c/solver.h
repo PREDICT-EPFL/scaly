@@ -2,8 +2,8 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c qp_host.c
- * clang -O3 -fno-math-errno -c qp_host.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c qp_host.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c qp_host.c
  * Link with: -lm
  */
 #pragma once
@@ -101,6 +101,7 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+// Keep each result buffer separate from every input and other result, and keep the workspace separate from all buffers.
 void qp_host(const qp_host_mu_t* mu, qp_host_cost_t* cost, qp_host_workspace_t* w);
 int qp_host_abi(const void* const* arg, void* const* res, qp_host_workspace_t* w);
 int qp_host_abi_with_options(const void* const* arg, void* const* res, qp_host_workspace_t* w, const scaly_solver_option* const* solver_options);

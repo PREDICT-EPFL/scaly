@@ -2,8 +2,8 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c wide.c
- * clang -O3 -fno-math-errno -c wide.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c wide.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c wide.c
  * Link with: -lm
  */
 #include <math.h>
@@ -12,13 +12,30 @@
 #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
 #error "Scaly nonfinite-value semantics cannot be compiled with -ffast-math or -ffinite-math-only"
 #endif
+#ifdef __has_builtin
+#define SCALY_HAS_BUILTIN(x) __has_builtin(x)
+#else
+#define SCALY_HAS_BUILTIN(x) 0
+#endif
 static inline double scaly_minimum(double x, double y) {
+#if defined(__aarch64__) && SCALY_HAS_BUILTIN(__builtin_elementwise_minimum)
+  return __builtin_elementwise_minimum(x, y);
+#else
   return x != x ? x : (x < y ? x : y);
+#endif
 }
 static inline double scaly_maximum(double x, double y) {
+#if defined(__aarch64__) && SCALY_HAS_BUILTIN(__builtin_elementwise_maximum)
+  return __builtin_elementwise_maximum(x, y);
+#else
   return x != x ? x : (x > y ? x : y);
+#endif
 }
-typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
+#ifdef __clang__
+#define SCALY_IN_LANES _Pragma("clang loop vectorize(disable)")
+#else
+#define SCALY_IN_LANES
+#endif
 #ifndef SCALY_VECTOR_WIDTH
 #if defined(__AVX512F__)
 #define SCALY_VECTOR_WIDTH 8
@@ -33,24 +50,27 @@ typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
 #if SCALY_VECTOR_WIDTH != 1 && SCALY_VECTOR_WIDTH != 2 && SCALY_VECTOR_WIDTH != 4 && SCALY_VECTOR_WIDTH != 8
 #error "SCALY_VECTOR_WIDTH must be 1, 2, 4 or 8"
 #endif
-#if defined(__AVX512F__)
-#define SCALY_REGISTER_SLOTS 256
-#elif defined(__AVX__) || defined(__aarch64__)
-#define SCALY_REGISTER_SLOTS 64
-#elif defined(__SSE2__)
-#define SCALY_REGISTER_SLOTS 32
-#else
-#define SCALY_REGISTER_SLOTS 16
-#endif
-#define SCALY_WIDTH_4_4_4_4 (SCALY_VECTOR_WIDTH < (SCALY_REGISTER_SLOTS == 256 ? 4 : SCALY_REGISTER_SLOTS == 64 ? 4 : SCALY_REGISTER_SLOTS == 32 ? 4 : 4) ? SCALY_VECTOR_WIDTH : (SCALY_REGISTER_SLOTS == 256 ? 4 : SCALY_REGISTER_SLOTS == 64 ? 4 : SCALY_REGISTER_SLOTS == 32 ? 4 : 4))
-typedef double lanes_4_4_4_4_vec __attribute__((vector_size(8 * SCALY_WIDTH_4_4_4_4)));
-typedef lanes_4_4_4_4_vec lanes_4_4_4_4_vec_mem __attribute__((aligned(8), may_alias));
-static inline __attribute__((always_inline, unused)) void lanes_4_4_4_4_vec_st(double* p, lanes_4_4_4_4_vec v, long long n) {
-  if (n == SCALY_WIDTH_4_4_4_4) *(lanes_4_4_4_4_vec_mem*)p = v;
+#define SCALY_WIDTH_4 (SCALY_VECTOR_WIDTH < 4 ? SCALY_VECTOR_WIDTH : 4)
+typedef double lanes_4_vec __attribute__((vector_size(8 * SCALY_WIDTH_4)));
+typedef lanes_4_vec lanes_4_vec_mem __attribute__((aligned(8), may_alias));
+static inline __attribute__((always_inline, unused)) void lanes_4_vec_st(double* p, lanes_4_vec v, long long n) {
+  if (n == SCALY_WIDTH_4) *(lanes_4_vec_mem*)p = v;
   else for (long long i = 0; i < n; ++i) p[i] = v[i];
 }
 
 #include <stdbool.h>
+#ifndef NDEBUG
+#include <assert.h>
+struct SCALY_BUFFER { const void* start; size_t bytes; };
+static inline int SCALY_APART(const struct SCALY_BUFFER* buffers, int i, int n) {
+  uintptr_t x = (uintptr_t)buffers[i].start;
+  for (int j = i + 1; j < n; ++j) {
+    uintptr_t y = (uintptr_t)buffers[j].start;
+    if (x <= y ? y - x < buffers[i].bytes : x - y < buffers[j].bytes) return 0;
+  }
+  return 1;
+}
+#endif
 #ifndef SCALY_ALIGNAS
 #ifdef __cplusplus
 #define SCALY_ALIGNAS(n) alignas(n)
@@ -85,33 +105,29 @@ extern "C" {
 #endif
 
 static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, const uint8_t* k_4, double* tail, const double* z) {
-  int64_t v15[SCALY_WIDTH_4_4_4_4];
-  for (long long k = 0; k < SCALY_WIDTH_4_4_4_4; ++k) v15[k] = ((i + k) < 3 ? (i + k) : 3);
-  double ls[SCALY_WIDTH_4_4_4_4];
-  for (long long k = 0; k < SCALY_WIDTH_4_4_4_4; ++k) ls[k] = z[((int64_t)(k_4[v15[k]]))];
-  lanes_4_4_4_4_vec l = *(const lanes_4_4_4_4_vec_mem*)ls;
-  lanes_4_4_4_4_vec_st(&tail[(v15[0]) + 0], l, n);
+  double ls[SCALY_WIDTH_4];
+  for (long long k = 0; k < SCALY_WIDTH_4; ++k) ls[k] = z[((int64_t)(k_4[((i + k) < 3 ? (i + k) : 3)]))];
+  lanes_4_vec l = *(const lanes_4_vec_mem*)ls;
+  lanes_4_vec_st(&tail[i], l, n);
 }
-static inline void SCALY_KERNEL_wide(const double* x, const double* y, double* z, double* tail) {
+static inline void SCALY_KERNEL_wide(const double* __restrict x, const double* __restrict y, double* __restrict z, double* __restrict tail) {
   double s0[40];
   static const uint8_t k[1600] = {6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0, 1, 2, 3, 6, 5, 4, 0};
   static const double k_2[7] = {0, 0.090909090909090912, 0.18181818181818182, 0.27272727272727271, -0.090909090909090912, -0.18181818181818182, -0.27272727272727271};
   static const uint8_t k_3[1600] = {6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0, 5, 3, 1, 4, 6, 2, 0};
   static const uint8_t k_4[4] = {3, 1, 2, 0};
+  SCALY_IN_LANES
   for (long long i = 0; i < 40; i += 4) {
     double acc = 0.0;
     double acc_2 = 0.0;
     double acc_3 = 0.0;
     double acc_4 = 0.0;
-    int64_t v = (i * 40);
-    int64_t v_2 = ((1 + i) * 40);
-    int64_t v_3 = ((2 + i) * 40);
-    int64_t v_4 = ((3 + i) * 40);
     for (long long r = 0; r < 40; ++r) {
-      acc = (acc + (k_2[((int64_t)(k[(v + r)]))] * x[r]));
-      acc_2 = (acc_2 + (k_2[((int64_t)(k[(v_2 + r)]))] * x[r]));
-      acc_3 = (acc_3 + (k_2[((int64_t)(k[(v_3 + r)]))] * x[r]));
-      acc_4 = (acc_4 + (k_2[((int64_t)(k[(v_4 + r)]))] * x[r]));
+      double v = x[r];
+      acc = (acc + (k_2[((int64_t)(k[((i * 40) + r)]))] * v));
+      acc_2 = (acc_2 + (k_2[((int64_t)(k[(((1 + i) * 40) + r)]))] * v));
+      acc_3 = (acc_3 + (k_2[((int64_t)(k[(((2 + i) * 40) + r)]))] * v));
+      acc_4 = (acc_4 + (k_2[((int64_t)(k[(((3 + i) * 40) + r)]))] * v));
     }
     double v0 = (scaly_maximum(acc, 0.0) - (scaly_minimum(acc, 0.0) * 0.5));
     double v1 = y[i];
@@ -133,31 +149,29 @@ static inline void SCALY_KERNEL_wide(const double* x, const double* y, double* z
     double v14 = (atan2(v12, v13) + (pow(v12, 2.5) / (1.0 + fabs(v13))));
     s0[v11] = ((((exp(v12) + log(sqrt(v14))) * ((((((sin(v12) * cos(v14)) + tan(v12)) + asin((v12 * 0.10000000000000001))) + acos((v14 * 0.10000000000000001))) + atan(v14)) + (((sinh(v12) + cosh(v14)) + tanh(v14)) + erf(v12)))) + (floor(v12) + ceil(v14))) / (1.0 + (v13 * v13)));
   }
+  SCALY_IN_LANES
   for (long long i_2 = 0; i_2 < 40; i_2 += 4) {
     double acc_5 = 0.0;
     double acc_6 = 0.0;
     double acc_7 = 0.0;
     double acc_8 = 0.0;
-    int64_t v_5 = (i_2 * 40);
-    int64_t v_6 = ((1 + i_2) * 40);
-    int64_t v_7 = ((2 + i_2) * 40);
-    int64_t v_8 = ((3 + i_2) * 40);
     for (long long r_2 = 0; r_2 < 40; ++r_2) {
-      acc_5 = (acc_5 + (k_2[((int64_t)(k_3[(v_5 + r_2)]))] * s0[r_2]));
-      acc_6 = (acc_6 + (k_2[((int64_t)(k_3[(v_6 + r_2)]))] * s0[r_2]));
-      acc_7 = (acc_7 + (k_2[((int64_t)(k_3[(v_7 + r_2)]))] * s0[r_2]));
-      acc_8 = (acc_8 + (k_2[((int64_t)(k_3[(v_8 + r_2)]))] * s0[r_2]));
+      double v_2 = s0[r_2];
+      acc_5 = (acc_5 + (k_2[((int64_t)(k_3[((i_2 * 40) + r_2)]))] * v_2));
+      acc_6 = (acc_6 + (k_2[((int64_t)(k_3[(((1 + i_2) * 40) + r_2)]))] * v_2));
+      acc_7 = (acc_7 + (k_2[((int64_t)(k_3[(((2 + i_2) * 40) + r_2)]))] * v_2));
+      acc_8 = (acc_8 + (k_2[((int64_t)(k_3[(((3 + i_2) * 40) + r_2)]))] * v_2));
     }
     z[i_2] = acc_5;
     z[(1 + i_2)] = acc_6;
     z[(2 + i_2)] = acc_7;
     z[(3 + i_2)] = acc_8;
   }
-  for (long long i_3_start = 0; i_3_start <= 4 - SCALY_WIDTH_4_4_4_4; i_3_start += SCALY_WIDTH_4_4_4_4) {
-    lanes_1(i_3_start, SCALY_WIDTH_4_4_4_4, k_4, tail, z);
+  for (long long i_3_start = 0; i_3_start <= 4 - SCALY_WIDTH_4; i_3_start += SCALY_WIDTH_4) {
+    lanes_1(i_3_start, SCALY_WIDTH_4, k_4, tail, z);
   }
-#if (4 % SCALY_WIDTH_4_4_4_4) != 0
-  lanes_1(4 - 4 % SCALY_WIDTH_4_4_4_4, 4 % SCALY_WIDTH_4_4_4_4, k_4, tail, z);
+#if (4 % SCALY_WIDTH_4) != 0
+  lanes_1(4 - 4 % SCALY_WIDTH_4, 4 % SCALY_WIDTH_4, k_4, tail, z);
 #endif
 }
 
@@ -168,12 +182,36 @@ int wide_abi(const void* const* arg, void* const* res, wide_workspace_t* w) {
   if (!arg[1]) return SCALY_ERR_NULL_INPUT;
   if (!res[0]) return SCALY_ERR_NULL_RESULT;
   if (!res[1]) return SCALY_ERR_NULL_RESULT;
+#ifndef NDEBUG
+  {
+    const struct SCALY_BUFFER SCALY_buffers[] = {
+      {res[0], 320},
+      {res[1], 32},
+      {arg[0], 320},
+      {arg[1], 320},
+    };
+    assert(SCALY_APART(SCALY_buffers, 0, 4) && "z overlaps another buffer");
+    assert(SCALY_APART(SCALY_buffers, 1, 4) && "tail overlaps another buffer");
+  }
+#endif
   SCALY_KERNEL_wide((const double*)arg[0], (const double*)arg[1], (double*)res[0], (double*)res[1]);
   return SCALY_SUCCESS;
 }
 
 void wide(const wide_x_t* x, const wide_y_t* y, wide_z_t* z, wide_tail_t* tail, wide_workspace_t* w) {
   (void)w;
+#ifndef NDEBUG
+  {
+    const struct SCALY_BUFFER SCALY_buffers[] = {
+      {z, 320},
+      {tail, 32},
+      {x, 320},
+      {y, 320},
+    };
+    assert(SCALY_APART(SCALY_buffers, 0, 4) && "z overlaps another buffer");
+    assert(SCALY_APART(SCALY_buffers, 1, 4) && "tail overlaps another buffer");
+  }
+#endif
   SCALY_KERNEL_wide((const double*)x->data, (const double*)y->data, (double*)z->data, (double*)tail->data);
 }
 

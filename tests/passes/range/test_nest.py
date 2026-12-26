@@ -202,7 +202,7 @@ def test_leading_seed_matvec_access_maps() -> None:
   assert _strides(product, "S", batch, row, reduction.args[0]) == [{batch.attrs["name"]: 5, reduction.args[0].attrs["name"]: 1}]
   assert any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "A" for n in walk_program(reduction))
   assert [r.args[1].attrs["value"] for r in (batch, row)] == [3, 4]
-  assert _strides(product, "t", batch, row) == [{batch.attrs["name"]: 4, row.attrs["name"]: 1}]
+  assert _strides(product, "t", batch, row) == [{batch.attrs["name"]: 4, row.attrs["name"]: 1}] * 4
 
 
 @needs_cc

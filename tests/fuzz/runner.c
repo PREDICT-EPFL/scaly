@@ -3,10 +3,20 @@
  *
  * It is a process of its own, so that a crash or a sanitizer report is a result like any other. Every buffer has exactly
  * the size it needs. The workspace and the outputs start with bytes that make an entry nobody wrote visible. */
+#define _POSIX_C_SOURCE 200112L
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Zig accepts -fsanitize=address and ignores it. */
+#if defined(CHECK_ADDRESSES) && !defined(__SANITIZE_ADDRESS__)
+#if !defined(__has_feature)
+#error "no address sanitizer"
+#elif !__has_feature(address_sanitizer)
+#error "no address sanitizer"
+#endif
+#endif
 
 typedef int (*program_t)(const void **, void **, void *);
 
@@ -24,10 +34,11 @@ int main(int argc, char **argv) {
   int n, m, runs;
   while (scanf("%127s %d %d %d", name, &n, &m, &runs) == 4) {
     program_t program;
-    *(void **)&program = symbol(library, name, "_abi");
+    *(void **)&program = symbol(library, name, "_run");
     const size_t *workspace = symbol(library, name, "_workspace_size");
     size_t *size = malloc((n + m) * sizeof *size);
-    void **buffer = malloc((n + m) * sizeof *buffer), **kept = malloc(n * sizeof *kept), *w = malloc(*workspace);
+    void **buffer = malloc((n + m) * sizeof *buffer), **kept = malloc(n * sizeof *kept), *w;
+    if (posix_memalign(&w, 64, *workspace)) return 2;
     for (int i = 0; i < n + m; ++i) {
       if (scanf("%zu", &size[i]) != 1) return 2;
       buffer[i] = malloc(size[i]);

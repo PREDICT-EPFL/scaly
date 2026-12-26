@@ -124,11 +124,11 @@ def _plan_pack(proc: ProgramNode) -> _PackPlan:
     size = _size_of(packable[buf].attrs["shape"])
     chosen: str | None = None
     for slot, fa in free_at.items():
-      # A scalar temporary must not pin an array slot until its consumer runs.
+      # A scalar pins no array slot, and no array takes a scalar's, so that C can keep scalars in registers.
       if (
         plan.slot_dtype[slot] == dt
         and fa <= first_write[buf]
-        and not (size == 1 and 1 < plan.slot_size[slot])
+        and (size == 1) == (plan.slot_size[slot] == 1)
         and members[slot].isdisjoint(forbidden.get(buf, ()))
         and not any(buf in forbidden.get(member, ()) for member in members[slot])
       ):

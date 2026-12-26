@@ -21,7 +21,7 @@ import numpy as np
 
 from .expr import Expr, ExprOp, _pattern_text, callees_of, topo
 from .program import BINARY_FN_OPS, SCALAR_OPS, UNARY_FN_OPS, ProgramNode, ProgramOp
-from .range import Carried, Compressed, Dense, Mapped, RangeDomain, RangeGraph, RangeNode, RangeOp, toposort
+from .range import CONTROL, Carried, Compressed, Dense, Mapped, RangeDomain, RangeGraph, RangeNode, RangeOp, toposort
 from .types import CanonicalPattern, TensorType, dtypes
 
 if TYPE_CHECKING:
@@ -165,9 +165,7 @@ def _render_expr_region(outputs: Iterable[Expr], *, name: str | None = None) -> 
 # ---------------------------------------------------------------------------
 
 
-_LINES = frozenset(
-  {RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STORE, RangeOp.CONST, RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD}
-)
+_LINES = frozenset({RangeOp.RANGE, RangeOp.REDUCE, RangeOp.STORE, RangeOp.CONST, RangeOp.CALL, RangeOp.CARRIED_LOOP, RangeOp.SPARSE_CONTRACT})
 
 
 def render_range_assembly(graph: RangeGraph | Iterable[RangeNode], *, name: str | None = None) -> str:
@@ -212,7 +210,7 @@ def render_range_assembly(graph: RangeGraph | Iterable[RangeNode], *, name: str 
       text[n] = ref
       if n.op == RangeOp.RANGE:
         ranges[n.attrs["id"]] = ref
-      if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+      if n.op in CONTROL:
         graphs = (*n.attrs.get("branches", ()), n.attrs.get("body"), n.attrs.get("cond"))
         body.extend(indent(render_range_assembly(g), "    ") for g in graphs if g is not None)
   params = declared if declared is not None else sorted(found, key=lambda n: n.attrs["kind"] != "input")
@@ -289,23 +287,21 @@ def _range_asm(n: RangeNode, text: Mapping[RangeNode, str], ranges: Mapping[int,
   if n.op == RangeOp.STORE:
     dest, position, value, *loops = n.args
     return ["range.store ", operand(dest), "[", operand(position), "] = ", operand(value), f" {over(loops)}" if loops else "", *extra()]
-  if n.op in (RangeOp.CALL, RangeOp.CARRIED_LOOP):
+  if n.op in CONTROL:
     rng = n.attrs.get("range")
     domain = f" over {_domain_asm(rng.attrs['domain'])}{_range_flags(rng)}" if rng is not None else ""
     target = n.attrs.get("callee", n.attrs["kind"])
     args = [part for arg in n.args for part in (", ", operand(arg))][1:]
-    in_place = "".join(f" {key}={n.attrs[key]}" for key in ("in_place", "takes_initial") if key in n.attrs)
     marks = [key for key, value in sorted(n.attrs.items()) if value is True]
     return [
       f"range.{n.op.value} @{target}(",
       *args,
-      f") result={n.attrs['output']}{in_place}{domain}",
+      f") result={n.attrs['output']}{domain}",
       " {" + ", ".join(marks) + "}" if marks else "",
     ]
-  if n.op in (RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD):
-    keys = ("outer", "result") if n.op == RangeOp.SPARSE_CONTRACT else ("combine", "mode", *(("in_place",) if "in_place" in n.attrs else ()))
+  if n.op == RangeOp.SPARSE_CONTRACT:
     args = [part for arg in n.args for part in (", ", operand(arg))][1:]
-    return [f"range.{n.op.value} (", *args, ") {" + ", ".join(f"{k}={n.attrs[k]}" for k in keys) + "}"]
+    return [f"range.{n.op.value} (", *args, ") {" + ", ".join(f"{k}={n.attrs[k]}" for k in ("outer", "result")) + "}"]
   if n.op == ProgramOp.CAST:
     return [f"range.cast<{n.dtype.name}>(", operand(n.args[0]), ")", *extra()]
   return [f"range.{n.op.value}(", *[part for arg in n.args for part in (", ", operand(arg))][1:], ")", *extra()]
@@ -382,8 +378,6 @@ def _render_stmt(n: ProgramNode, indent: int, lines: list[str]) -> None:
     lines.append(f"{pad}}}")
   elif n.op == ProgramOp.STORE:
     lines.append(f"{pad}prog.store {_render_scalar(n.args[1])}, {_render_view(n.args[0])} : {n.dtype.name}")
-  elif n.op == ProgramOp.STORE_PAIR:
-    lines.append(f"{pad}prog.store_pair {_render_scalar(n.args[1])}, {_render_scalar(n.args[2])}, {_render_view(n.args[0])} : {n.dtype.name}")
   elif n.op == ProgramOp.ASSIGN:
     lines.append(f"{pad}%{n.attrs['target']} = prog.assign {_render_scalar(n.args[0])} : {n.dtype.name}{_attrs_asm(n.attrs, skip={'target'})}")
   elif n.op == ProgramOp.CALL:

@@ -13,7 +13,7 @@ from scaly.function.sugar import _loop_node
 from scaly.ir.expr import callees_of
 from scaly.ir.layout import SparseLayout
 from scaly.ir.spec import VerifyError
-from scaly.passes.range import lower_function
+from tests.passes.range.counting import loop_carry_storage
 
 DT = 0.1
 from_exprs = ConcreteFunction._from_exprs
@@ -479,8 +479,8 @@ def test_loop_inside_a_map_body(loop: str) -> None:
     np.testing.assert_array_equal(counts, [e[1] for e in expected])
 
 
-def raw_loop(body, cond, args, *, n_carry, length, starts=(), strides=(), index=False, reverse=False, in_place=()):
-  attrs = {"n_carry": n_carry, "length": length, "starts": starts, "strides": strides, "index": index, "reverse": reverse, "in_place": in_place}
+def raw_loop(body, cond, args, *, n_carry, length, starts=(), strides=(), index=False, reverse=False):
+  attrs = {"n_carry": n_carry, "length": length, "starts": starts, "strides": strides, "index": index, "reverse": reverse}
   body, cond = as_concrete(body), None if cond is None else as_concrete(cond)
   return [_loop_node(body, cond, tuple(args), attrs, i) for i in range(2 * n_carry + len(body.outputs) - n_carry + 1)]
 
@@ -571,14 +571,11 @@ def test_callees_and_the_verifier() -> None:
   refused("reads past", starts=(1, 0))
   refused("cannot run in reverse", cond=mix_go3, reverse=True)
   refused("trip operand must be an int64 scalar", args=[c0, c0, xs, sc.const(2.0)])
-  refused("must name distinct carries", in_place=(1,))
   refused("step number", index=True, args=[c0, xs], starts=(0,), strides=(1,))
-  with pytest.raises(NotImplementedError, match="in_place"):
-    lower_function(
-      ConcreteFunction._from_exprs(
-        "refused_inplace", [c0, xs], [sc.scan(mix, c0, (sc.broadcast(c0), xs), length=4, in_place=(0,))[0]], ["c0", "xs"], ["c"]
-      )
-    )
+  run = from_exprs("mix_in_place", [c0, xs], [sc.scan(mix, c0, (sc.broadcast(c0), xs), length=4)[0].block()], ["c0", "xs"], ["c"])
+  start, slices = np.array([0.5, -1.25]), np.array([0.3, -0.7, 1.1, 0.2])
+  np.testing.assert_allclose(run(start, slices), mix_numpy(start, start, slices.tolist())[0], rtol=1e-15)
+  assert loop_carry_storage(run) == [[2]]
   with pytest.raises(ValueError, match=r"expected slice shape \(2,\), got \(3,\)"):
     sc.Function.build(
       lambda c, xs: sc.scan(mix, c, (sc.broadcast(sc.const(np.ones(2))), xs), length=4)[0],
@@ -631,7 +628,13 @@ def test_generated_c_is_constant_in_the_number_of_steps() -> None:
   from scaly.codegen import render_c_source
 
   def source(length: int) -> str:
-    return render_c_source(rollout(length)).replace(f"_{length}", "_N").replace(f" < {length};", " < N;").replace(f"data[{length}]", "data[N]")
+    return (
+      render_c_source(rollout(length))
+      .replace(f"_{length}", "_N")
+      .replace(f" < {length};", " < N;")
+      .replace(f"data[{length}]", "data[N]")
+      .replace(f", {8 * length}}}", ", N_BYTES}")
+    )
 
   assert source(20) == source(200) == source(2000)
   assert source(200).count("for (long long i_loop") == 1
@@ -966,7 +969,7 @@ def _assert_rk4_gradient_program_is_independent_of_the_horizon(lengths: tuple[in
     module = render_c_module(fn)
     sizes.append(len(module.source.encode()))
     counts.append(len(list(walk_program(module.program))))
-  assert max(sizes) - min(sizes) < 200
+  assert max(sizes) - min(sizes) < 500  # At 2000 steps the stored states move from the stack to the workspace.
   assert len(set(counts)) == 1, counts
 
 

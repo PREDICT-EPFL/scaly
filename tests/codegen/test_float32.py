@@ -23,7 +23,6 @@ from scaly.ir.spec import VerifyError
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.arith import constant, fold_program
 from scaly.passes.range import lower_function, main_proc
-from scaly.passes.program.coalesce_stores import coalesce_stores
 from scaly.passes.program.pack_workspace import pack_workspace
 from tests.compilers import c_compiler
 
@@ -256,12 +255,11 @@ def test_sparse_float32_products_keep_ordered_typed_accumulators(mode):
   np.testing.assert_array_equal(fn(values.astype(float)), [np.add.accumulate(values[:3])[-1], values[3]])
 
 
-def test_float32_stores_are_not_coalesced_or_spilled():
+def test_float32_stores_are_not_spilled():
   x = p.buffer("x", dtypes.float32, (2048,), address_space="private")
   y = p.buffer("y", dtypes.float32, (2048,))
   stores = [p.store(p.view(x, [p.const_int(i)]), constant(i, dtypes.float32)) for i in (0, 1)]
   prog = p.program([p.proc("kernel", [y], [x, *stores, p.store(p.view(y, [p.const_int(0)]), p.load(p.view(x, [p.const_int(0)])))])])
-  assert coalesce_stores(prog) is prog
   packed = pack_workspace(prog)
   assert packed.args[0].attrs["sz_w"] == 0
   assert not any("workspace_offset" in n.attrs for n in walk_program(packed))

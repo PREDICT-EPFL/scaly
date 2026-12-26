@@ -1,4 +1,4 @@
-"""Boundary layout copies fold into scalarized callees when their buffers can be reused."""
+"""Calls whose arguments are copied from another layout or buffer: the copies stay small and the values match."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import pytest
 from scipy import sparse
 
 import scaly as sc
-from scaly.codegen.aot import render_c_source
 from scaly.ir.program import ProgramNode, ProgramOp
 from scaly.passes.range import lower_function, main_proc
 
@@ -26,7 +25,7 @@ def _tridiagonal() -> tuple[sparse.csc_array, sc.TensorType]:
 
 
 @pytest.mark.parametrize("layout", ["csr"])
-def test_layout_copies_move_into_the_expanded_callee_they_feed(layout: str) -> None:
+def test_a_scalar_callee_takes_and_returns_the_declared_layout(layout: str) -> None:
   a, a_type = _tridiagonal()
 
   @sc.function("inner")
@@ -38,15 +37,6 @@ def test_layout_copies_move_into_the_expanded_callee_they_feed(layout: str) -> N
     A: Annotated[sc.AnyTensor, a_type, sc.Layout(layout)], x: sc.Vector3d
   ) -> sc.Tup[Annotated[sc.AnyTensor, "y"], Annotated[sc.AnyTensor, a_type, "B", sc.Layout(layout)]]:
     return sc.tup(*inner(A, x))
-
-  # The entry reads and writes the declared layout straight from the callee: no copy loop, index
-  # table or temporary is left. Without the fold, the copies stay.
-  root = main_proc(lower_function(outer))
-  assert [stmt.op for stmt in _body(root)] == [ProgramOp.CALL]
-  source = render_c_source(outer)
-  assert "for (" not in source[source.index('extern "C"') :] and "static const" not in source
-  kept = main_proc(lower_function(outer, fold_reorders=False))
-  assert any(stmt.op == ProgramOp.FOR for stmt in _body(kept))
 
   x = np.array([1.0, 2.0, 3.0])
   y, b = outer(a if layout == "csc" else sparse.csr_array(a), x)
@@ -107,7 +97,7 @@ def test_a_short_copy_into_a_large_buffer_takes_no_memory_of_its_size() -> None:
   def joined(x: sc.Vector2d, big: Annotated[sc.VectorXd, 1000000]):
     return sc.concat([small(x), big])
 
-  lower_function(joined, fold_reorders=False)
+  lower_function(joined)
   tracemalloc.start()
   try:
     lower_function(joined)

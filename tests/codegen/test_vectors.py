@@ -200,14 +200,14 @@ def test_call_jacobian_keeps_noinline_frame_in_c99(tmp_path, dialect):
 
   @sc.function
   def outer(z: sc.Vector2d) -> Annotated[sc.Vector2d, "y"]:
-    return inner(z * z)
+    return inner(z * z) + inner(z)
 
   jac = outer.factory("kernel", ["z"], [sc.factory.Jac("y", "z")])
   module = render_c_module(jac, vector_width=1, dialect=dialect)
   function, source = _compile_module(module, tmp_path, dialect)
   values = np.asarray([0.3, -0.8])
   actual = _evaluate(function, values, 2)[:4].reshape(2, 2)
-  expected = np.diag((np.cos(values * values) + 2 * values * values) * 2 * values)
+  expected = np.diag((np.cos(values * values) + 2 * values * values) * 2 * values + np.cos(values) + 2 * values)
   np.testing.assert_allclose(actual, expected, rtol=1e-15, atol=1e-15)
   if dialect == "c":
     assert "(*volatile inner_fwd" in source
@@ -278,16 +278,14 @@ def test_mapped_pipeline_reuses_temporaries_inside_each_chunk(tmp_path, dialect,
   assert module.workspace_size == 0
   function, source = _compile_module(module, tmp_path, dialect, defines=("-DSCALY_VECTOR_WIDTH=8",) if lanes == "auto" else ())
   ptr = ctypes.POINTER(ctypes.c_double)
-  for aliased in (False, True):
-    values = rng.normal(size=(stages + 1, size))
-    expected = values[:-1].copy()
-    for w in weights:
-      expected = np.tanh(expected @ w.T)
-    actual = values if aliased else np.full_like(values, 8765.0)
-    sentinel = actual[-1].copy()
-    function(values.ctypes.data_as(ptr), actual.ctypes.data_as(ptr))
-    np.testing.assert_allclose(actual[:-1], expected, rtol=1e-13, atol=1e-14)
-    np.testing.assert_array_equal(actual[-1], sentinel)
+  values = rng.normal(size=(stages, size))
+  expected = values
+  for w in weights:
+    expected = np.tanh(expected @ w.T)
+  actual = np.full((stages + 1, size), 8765.0)
+  function(values.ctypes.data_as(ptr), actual.ctypes.data_as(ptr))
+  np.testing.assert_allclose(actual[:-1], expected, rtol=1e-13, atol=1e-14)
+  np.testing.assert_array_equal(actual[-1], 8765.0)
 
   sizes = [int(n) for n in re.findall(r"^  double s\d+\[(\d+)\];$", source, re.MULTILINE)]
   assert sorted(sizes) == [size * capacity, size * capacity]

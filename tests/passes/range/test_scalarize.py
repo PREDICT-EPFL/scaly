@@ -13,10 +13,10 @@ from scaly.ir import range as r
 from scaly.ir.program import ProgramOp, walk_program
 from scaly.ir.range_spec import spec_expanded, verify_range
 from scaly.ir.types import dtypes
+from scaly.passes.program.vector import lower_vectors
 from scaly.passes.range.scalarize import scalarize
 from scaly.passes.range.schedule import ScheduleTarget, schedule
 from scaly.passes.range import symbolic
-from scaly.passes.program.vector import LaneBuilder
 from scaly.passes.range import lower_function
 from scaly.utils.names import NameScope
 from tests.linalg.test_sparse import _pattern, _symmetric, _values
@@ -74,7 +74,7 @@ def test_a_reduction_expands_its_explicit_unroll_with_a_rolled_axis(tmp_path, or
 
   buffers = {"x": p.buffer("x", dtype, (6,)), "y": p.buffer("y", dtype, (1,))}
   names = NameScope(buffers)
-  statements = bufferize(expanded.stores, names, buffers, lanes=LaneBuilder(names))
+  statements = bufferize(expanded.stores, names, buffers)
   program = p.program([p.proc("mixed_reduce", list(buffers.values()), statements)])
   data = np.array([1e16, 0.0, 0.0, -1e16, 2.0, 3.0])
   actual = np.full(1, np.nan)
@@ -211,7 +211,7 @@ def test_scalarize_leaves_only_rolled_ranges_for_schedule() -> None:
 
   seen = {}
   lower_function(run, vector_width=4, observe_range=seen.__setitem__)
-  assert list(seen) == ["rangeify", "inline_stores", "scalarize", "schedule"]
+  assert list(seen) == ["rangeify", "inline_stores", "fuse", "scalarize", "schedule"]
   for name in ("scalarize", "schedule"):
     verify_range(r.RangeGraph((), (), tuple(seen[name])), spec_expanded)
     assert not any(n.op == r.RangeOp.CARRIED_LOOP for n in r.toposort(seen[name]))
@@ -279,7 +279,7 @@ def test_scalarization_leaves_over_budget_stores_rolled(tmp_path) -> None:
     verify_range((expanded,), spec_expanded)
     assert bool(expanded.args[3:]) == (size > 2048)
     params = [p.buffer("x", dtypes.float64, (size,)), p.buffer("y", dtypes.float64, (size,))]
-    body = bufferize((expanded,), (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
+    body = bufferize((expanded,), NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
     program = p.program([p.proc("bounded", params, body)])
     values, actual = np.linspace(-1, 1, size), np.empty(size)
     directory = tmp_path / f"{size}-{compressed}"
@@ -509,10 +509,9 @@ def test_mapped_vectorization_preserves_the_scalarization_growth_cap() -> None:
   maps = [n for n in r.toposort(expanded) if n.op == r.RangeOp.CALL]
   assert [n.attrs["range"].attrs["axis_type"] for n in maps] == [r.AxisType.VECTOR] * 9
   assert [bool(n.attrs["body"].stores[0].args[3:]) for n in maps] == [False] * 8 + [True]
-  body = bufferize(
-    expanded, (scope := NameScope(buf.attrs["name"] for buf in params)), {buf.attrs["name"]: buf for buf in params}, lanes=LaneBuilder(scope)
-  )
-  _render_raw_callee(p.proc("many", params, body), dialect="gnu", vector_libm="glibc")
+  body = bufferize(expanded, NameScope(buf.attrs["name"] for buf in params), {buf.attrs["name"]: buf for buf in params})
+  program = lower_vectors(p.program([p.proc("many", params, body)]))
+  _render_raw_callee(program.args[0], dialect="gnu", vector_libm="glibc")
 
 
 def test_index_folding_keeps_a_loaded_reduction_range_bound() -> None:
@@ -552,25 +551,23 @@ def test_a_sparse_callee_stays_outlined_when_its_caller_exceeds_the_budget() -> 
   callee = scalarize(callee, ScheduleTarget(scalarize_budget=12))
   assert callee.scalar_kernel
 
-  call = r.RangeNode(
-    r.RangeOp.CALL,
-    (x,),
-    {
-      "invocation": "invoke",
-      "kind": "call",
-      "callee": "f",
-      "pure": True,
-      "outputs": ((0, r.param("t", 3, dtypes.float64, "private")),),
-      "output": 0,
-      "size": 3,
-    },
-    dtype=dtypes.float64,
-  )
-  axis = r.range_(2, r.Dense(17))
-  y = r.param("large", 17, dtypes.float64, "output")
-  root = r.store(y, axis, r.index(call, axis % 3), (axis,))
-  expanded = scalarize(r.RangeGraph((x,), (y,), (root,)), ScheduleTarget(scalarize_budget=12), templates=lambda _: callee)
-  assert call in r.toposort(expanded.stores)
+  def call(name: str) -> r.RangeNode:
+    attrs = {"invocation": f"invoke_{name}", "kind": "call", "callee": "f", "pure": True, "output": 0, "size": 3}
+    return r.RangeNode(r.RangeOp.CALL, (x,), {**attrs, "outputs": ((0, r.param(name, 3, dtypes.float64, "private")),)}, dtype=dtypes.float64)
+
+  def expanded(*calls: r.RangeNode) -> list[r.RangeNode]:
+    y = r.param("large", 17 * len(calls), dtypes.float64, "output")
+    axes = [r.range_(2 + i, r.Dense(17)) for i in range(len(calls))]
+    roots = y
+    for i, (axis, node) in enumerate(zip(axes, calls, strict=True)):
+      roots = r.store(roots, axis + 17 * i, r.index(node, axis % 3), (axis,))
+    graph = scalarize(r.RangeGraph((x,), (y,), (roots,)), ScheduleTarget(scalarize_budget=12), templates=lambda _: callee)
+    return r.toposort(graph.stores)
+
+  first, second = call("t"), call("u")
+  assert {first, second} <= set(expanded(first, second))
+  # Expanding the only call copies no code, so the copy that reads it out of order folds into it.
+  assert not any(node.op == r.RangeOp.CALL for node in expanded(first))
 
 
 def _assert_no_index_tables(proc) -> None:
@@ -597,16 +594,11 @@ def test_sparse_factors_and_substitutions_share_the_budget_boundary(routine, str
     a = _values(_banded(n, 2), np.random.default_rng(22), negative=1 if routine == "sym" else 0)
     fn = _routine(a, routine, "natural")
     module = render_c_module(fn, vector_width=1)
-    procedures = module.program.args[:-1]
-    assert procedures
-    any_loop = any(node.op == ProgramOp.FOR for proc in procedures for node in walk_program(proc))
-    assert any_loop == (n == looped)
-    for proc in procedures:
-      body = re.search(rf"static inline void {re.escape(proc.attrs['name'])}_raw\(.*?\n}}\n", module.body, re.S)
-      assert body is not None
-      assert ("for (" in body.group(0)) == (n == looped)
-      if n == straight:
-        assert "static const" not in body.group(0)
+    any_loop = any(node.op == ProgramOp.FOR for proc in module.program.args for node in walk_program(proc))
+    assert any_loop == ("for (long long" in module.body) == (n == looped)
+    if n == straight:
+      assert "static const" not in module.body
+      for proc in module.program.args:
         _assert_no_index_tables(proc)
     b = np.linspace(-1.0, 1.0, n)
     values = _results(fn, a, routine, b)
