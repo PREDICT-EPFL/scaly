@@ -460,7 +460,7 @@ def _end(node: RangeNode, last: bool) -> RangeNode | None:
   """The highest (``last``) or lowest value of ``node`` over its loops, in terms of values that no loop changes."""
   while free := ranges(node):
     terms, constant = linear(node)
-    # An inner loop's bound can depend on an outer one, so the inner loop goes first.
+    # A loop goes before the ones its own bound depends on.
     r = next((r for r in terms if r in free and not any(r in ranges(q) for q in (*free, *terms) if q is not r)), None)
     if r is None or isinstance(domain_of(r), Compressed):
       return None

@@ -41,7 +41,7 @@ from ...ir.range import (
 )
 from ...ir.types import dtypes
 from .index_map import periodic, runs
-from .schedule import ScheduleTarget, _expensive
+from .schedule import ScheduleTarget, expensive
 from .symbolic import (
   TABULATE_LIMIT,
   bounds,
@@ -266,7 +266,7 @@ def split_stores(g: RangeGraph, *, inlined: bool = False) -> RangeGraph:
         arithmetic = [
           a for a in scalar_nodes if a.op == RangeOp.REDUCE or a.dtype.is_floating and isinstance(a.op, ProgramOp) and a.op != ProgramOp.SELECT
         ]
-        cheap = len(arithmetic) <= ScheduleTarget.indexed_assembly_ops and not any(map(_expensive, arithmetic))
+        cheap = len(arithmetic) <= ScheduleTarget.indexed_assembly_ops and not any(map(expensive, arithmetic))
 
         def pays(pieces: list[tuple[np.ndarray, dict[RangeNode, RangeNode], RangeNode]]) -> bool:
           # Cheap work must outweigh the loops it is divided over. A single entry needs none.

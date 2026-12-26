@@ -264,3 +264,28 @@ def test_a_loop_computes_a_result_that_its_own_body_reads_under_a_condition() ->
     first, second = choose.numerical_call(xs, flag)
     np.testing.assert_allclose(first, np.sin(xs) if flag > 0 else xs)
     np.testing.assert_allclose(second, np.sin(xs).sum(axis=0))
+
+
+@needs_cc
+def test_a_product_that_only_one_side_reads_runs_only_on_that_side() -> None:
+  Square = Annotated[sc.MatrixXd, (8, 8)]
+
+  @sc.function
+  def once(A: Square, x: Annotated[sc.VectorXd, 8], y: Annotated[sc.VectorXd, 8], on: sc.Scalar64):
+    return sc.where(on > 0.0, (A @ x).tanh(), y)
+
+  @sc.function
+  def rows(A: Square, B: Square, y: Square, on: Annotated[sc.VectorXd, 8]):
+    return sc.where(on[:, None] > 0.0, B @ A, y)
+
+  for fun in (once, rows):
+    nodes = list(walk_program(_lowered(fun)))
+    (branch,) = [n for n in nodes if n.op == ProgramOp.IF]
+    assert not any(n.op == ProgramOp.SELECT for n in nodes)
+    yes, no = (any(n.op == ProgramOp.MUL and n.dtype.is_floating for n in walk_program(arm)) for arm in branch.args[1:])
+    assert yes and not no
+  A, B, y = np.random.default_rng(0).normal(size=(3, 8, 8))
+  on = np.array([1.0, -1.0, 0.0, np.nan, 2.0, 1.0, -3.0, 1.0])
+  np.testing.assert_allclose(rows.numerical_call(A, B, y, on), np.where(on[:, None] > 0, B @ A, y), rtol=1e-14)
+  for flag in on:
+    np.testing.assert_allclose(once.numerical_call(A, y[0], y[1], flag), np.tanh(A @ y[0]) if flag > 0 else y[1], rtol=1e-14)

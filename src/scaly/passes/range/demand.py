@@ -80,8 +80,12 @@ def _logic(op: ProgramOp, left: RangeNode, right: RangeNode) -> RangeNode:
   if left is absorbing or right is absorbing or left is _not(right):
     return absorbing
   if op == ProgramOp.OR:  # a or (a and b) is a: a longer test would read more than it saves
-    cases = {frozenset(_leaves(ProgramOp.AND, case)): case for side in (left, right) for case in _leaves(op, side)}
-    return reduce(partial(alu, op), [case for terms, case in cases.items() if not any(other < terms for other in cases)])
+    cases = {frozenset(_leaves(ProgramOp.AND, case)): case for case in _leaves(op, left)}
+    for case in _leaves(op, right):
+      terms = frozenset(_leaves(ProgramOp.AND, case))
+      if not any(other <= terms for other in cases):
+        cases = {**{other: c for other, c in cases.items() if not terms < other}, terms: case}
+    return reduce(partial(alu, op), cases.values())
   return alu(op, left, right)
 
 
@@ -91,7 +95,7 @@ def _branch_value(value: RangeNode, cond: RangeNode, truth: bool) -> RangeNode:
 
 def choice(node: RangeNode) -> tuple[RangeNode, RangeNode, RangeNode] | None:
   """A condition that holds or not for a whole run of a store's inner loops, and the values written in either case."""
-  if node.op == RangeOp.STORE and not node.attrs and len(node.args) > 3:
+  if node.op == RangeOp.STORE and not is_update(node) and len(node.args) > 3:
     value = node.args[2]
     if value.op == ProgramOp.SELECT:
       cond, yes, no = value.args
@@ -121,8 +125,7 @@ def _grid(at: RangeNode, axes: tuple[RangeNode, ...]) -> np.ndarray | None:
     return None
   try:
     return tabulate((at,), axes, shape)[0]
-  except (IndexError, ValueError):
-    # A box covering a compressed range can include points outside a table read at valid points.
+  except IndexError:  # an empty table has no entry for a point of the box that the loops never reach
     return None
 
 
@@ -199,7 +202,6 @@ class InputDemand:
   def __init__(self, template: Callable[[str], RangeGraph | None]) -> None:
     self.template = template
     self.summary = cache(self._summary)
-    self.positions = cache(_entries)
 
   def _summary(self, graph: RangeGraph) -> tuple[Entries, ...]:
     entries, _ = _read_entries(graph, self, cut=False)
@@ -301,7 +303,7 @@ def _read_entries(g: RangeGraph, inputs: InputDemand, *, cut: bool) -> tuple[dic
       for n in reads((*write.args[1:3], *(a for r in write.args[3:] for a in r.args))):
         source, position = n.args
         if source.op != RangeOp.CONST and (cut or source in formals):
-          read(source, inputs.positions(position), frozenset((position,)))
+          read(source, _entries(position), frozenset((position,)))
   return entries, stores
 
 

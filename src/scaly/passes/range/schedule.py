@@ -58,7 +58,7 @@ from .symbolic import (
 _COSTLY = frozenset({ProgramOp.DIV}) | frozenset(row.program for row in ELEMENTWISE.values() if row.expensive)
 
 
-def _expensive(n: RangeNode) -> bool:
+def expensive(n: RangeNode) -> bool:
   return n.op == RangeOp.REDUCE or n.dtype.is_floating and n.op in _COSTLY
 
 
@@ -113,8 +113,8 @@ def _store_product(value: RangeNode) -> tuple[RangeNode, tuple[RangeNode, RangeN
   return None
 
 
-_GROUP_WIDTH = 4  # outputs computed together, and the most lanes one register of a wider group holds
-_LANE_GROUPS = (4 * _GROUP_WIDTH, 2 * _GROUP_WIDTH)  # Sums in one register would each wait for their last addition.
+GROUP_WIDTH = 4  # outputs computed together, and the most lanes one register of a wider group holds
+LANE_GROUPS = (4 * GROUP_WIDTH, 2 * GROUP_WIDTH)  # Sums in one register would each wait for their last addition.
 
 
 def _reads(value: RangeNode) -> list[RangeNode]:
@@ -254,7 +254,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
 
   def place_invariants(n: RangeNode) -> RangeNode:
     for a in toposort(n.args[1:3], scalar_args, done=below):
-      flags = (a.op == RangeOp.REDUCE) << 1 | _expensive(a)
+      flags = (a.op == RangeOp.REDUCE) << 1 | expensive(a)
       for b in scalar_args(a):
         flags |= below[b]
       below[a] = flags
@@ -265,7 +265,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     dest, position, value, *loops = split(n).args
     costly = set()
     for a in toposort((position, value), scalar_args):
-      if _expensive(a) or a.dtype.is_floating and any(b in costly for b in scalar_args(a)):
+      if expensive(a) or a.dtype.is_floating and any(b in costly for b in scalar_args(a)):
         costly.add(a)
 
     pending = [(a, tuple(loops)) for a in (position, value)]
@@ -406,7 +406,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
     grouped = (
       reduction_groups(value, row)
       if isinstance(domain_of(row), (Dense, Carried))
-      and (length(domain_of(row)) or 0) >= _GROUP_WIDTH
+      and (length(domain_of(row)) or 0) >= GROUP_WIDTH
       and not any(r is not row for r in vectors)
       and stride(position, row)
       else ()
@@ -419,7 +419,7 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       contiguous = stride(position, row) == 1 and all(
         stride(n.args[1], row) in (0, 1) for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX
       )
-      if vectors and not (contiguous and (length(domain_of(row)) or 0) >= _LANE_GROUPS[-1]):
+      if vectors and not (contiguous and (length(domain_of(row)) or 0) >= LANE_GROUPS[-1]):
         scalar = range_(row.attrs["id"], domain_of(row), *row.args)
         position, value = (substitute(a, {row: scalar}) for a in (position, value))
         loops[-1] = scalar

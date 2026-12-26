@@ -51,7 +51,7 @@ from ..program._common import rebuild_program
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .demand import always, choice, test_of
 from .scalarize import enters_loop
-from .schedule import _GROUP_WIDTH, _LANE_GROUPS, reduction_groups
+from .schedule import GROUP_WIDTH, LANE_GROUPS, reduction_groups
 from .symbolic import (
   WORK_LIMIT,
   ScalarReads,
@@ -253,7 +253,7 @@ class _Bufferize:
       outer = scopes[-1]
       arms = [self.arm(outer), self.arm(outer)]
       for value, arm in zip(values, arms, strict=True):
-        stmt = RangeNode(node.op, (*node.args[:2], value, *loops), dtype=node.dtype)
+        stmt = RangeNode(node.op, (*node.args[:2], value, *loops), node.attrs, dtype=node.dtype)
         self.store(stmt, [*scopes, arm], skip=depth)
       yes, no = (arm.statements for arm in arms)
       if yes or no:
@@ -449,7 +449,7 @@ class _Bufferize:
       return
     scopes = [self.top] if scopes is None else scopes
     if node.attrs.get("reduction_schedule") == "registers":
-      self.nest(loops[:-1], scopes, lambda inner: self.batched(node, inner))
+      self.nest(loops[skip:-1], scopes, lambda inner: self.batched(node, inner))
       return
     target = self.buffer(dest)
 
@@ -468,15 +468,15 @@ class _Bufferize:
     dest, position, value, *loops = node.args
     r = loops[-1]
     domain = domain_of(r)
-    size = length(domain)
+    size = length(domain)  # a loop that runs in lanes has no other bound, so the wide groups end where it says
     assert size is not None
     target = self.buffer(dest)
     dynamic = isinstance(domain, Carried) and bool(r.args)
     stop = self.lower(r.args[0], scopes) if dynamic else p.const_int(size)
-    width = _GROUP_WIDTH
+    width = GROUP_WIDTH
     split = p.mul(p.div(stop, p.const_int(width)), p.const_int(width)) if dynamic else p.const_int(size // width * width)
     reductions = reduction_groups(value, r)
-    lanes = _LANE_GROUPS if r.attrs["axis_type"] == AxisType.VECTOR else ()
+    lanes = LANE_GROUPS if r.attrs["axis_type"] == AxisType.VECTOR else ()
     ends = [0, *(size // group * group for group in lanes)]
     groups = [(p.const_int(first), p.const_int(last), group) for first, last, group in zip(ends, ends[1:], lanes)]
     for first, last, count in (*groups, (p.const_int(ends[-1]), split, width), (split, stop, 1)):
