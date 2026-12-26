@@ -21,6 +21,7 @@ from .toolchain import (
   cache_root,
   compiler_fingerprint,
   directory_fingerprint,
+  no_avx512_flags,
   no_gather_flags,
   no_if_convert_flags,
   no_slp_flags,
@@ -105,6 +106,7 @@ def prepare_library(library: CLibrary, compiler: tuple[str, ...]) -> LibraryBuil
   if isinstance(library, _SolverLibrary) and library.recipe is not None:
     flags += (
       *no_gather_flags(compiler),
+      *no_avx512_flags(compiler),
       *no_slp_flags(compiler),
       *no_if_convert_flags(compiler),
       *vector_libm_flags(compiler, library.recipe.vector_libm),

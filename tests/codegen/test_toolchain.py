@@ -277,6 +277,31 @@ def test_no_if_convert_flags_target_gcc_12_and_13_with_masked_loads(monkeypatch,
   toolchain.no_if_convert_flags.cache_clear()
 
 
+@pytest.mark.parametrize(
+  "version,wrong",
+  [((10, 2), True), ((13, 3), True), ((13, 4), False), ((14, 2), True), ((14, 3), False), ((15, 1), False)],
+  ids=lambda v: "gcc-{}.{}".format(*v) if isinstance(v, tuple) else None,
+)
+def test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly(monkeypatch, version: tuple[int, int], wrong: bool) -> None:
+  """The rule follows the compiler that builds the code, not the default one, and gives it registers of four lanes."""
+  from scaly.codegen import toolchain
+
+  gcc = "#define __x86_64__ 1\n#define __AVX__ 1\n#define __AVX512F__ 1\n#define __GNUC__ {}\n#define __GNUC_MINOR__ {}\n".format(*version)
+  macros = {"gcc": gcc, "clang": gcc + "#define __clang__ 1\n"}
+  monkeypatch.setattr(toolchain, "_native_macros", lambda command: macros[command[0]])
+  for override in (None, True):
+    monkeypatch.setattr(toolchain, "AVX512", override)
+    toolchain.no_avx512_flags.cache_clear()
+    toolchain.native_recipe.cache_clear()
+    off = wrong and not override
+    assert toolchain.no_avx512_flags(("gcc",)) == (("-mno-avx512f",) if off else ())
+    assert toolchain.native_recipe(("gcc",)).vector_width == (4 if off else 8)
+    assert toolchain.no_avx512_flags(("clang",)) == ()
+    assert toolchain.native_recipe(("clang",)).vector_width == 8
+  toolchain.no_avx512_flags.cache_clear()
+  toolchain.native_recipe.cache_clear()
+
+
 def _make_host_cpu(cpu_spec):
   from scaly.codegen import toolchain
 
@@ -293,7 +318,6 @@ def _make_host_cpu(cpu_spec):
     avx10=extra.get("avx10", False),
     avx10_512=extra.get("avx10_512", False),
     tcg=extra.get("tcg", False),
-    shuffles=extra.get("shuffles", True),
   )
 
 
@@ -321,7 +345,7 @@ def _make_host_cpu(cpu_spec):
     pytest.param(
       ("GenuineIntel", 0x13, 0x01, {"avx10": True, "avx10_512": True}), True, ("-march=x86-64-v4", "-mtune=native"), id="intel-diamond-rapids"
     ),
-    # Excluded: Zen 4 erratum, Zen 5 range outsides, Skylake-X/client Intel, no AVX512F, 256-bit AVX10, TCG, disabled XCR0, wrong shuffles, probe failure
+    # Excluded: Zen 4 erratum, Zen 5 range outsides, Skylake-X/client Intel, no AVX512F, 256-bit AVX10, TCG, disabled XCR0, probe failure
     pytest.param(("AuthenticAMD", 0x19, 0x74, {}), False, ("-march=native", "-mno-avx512f"), id="zen4-phoenix"),
     pytest.param(("AuthenticAMD", 0x1A, 0x20, {}), False, ("-march=native", "-mno-avx512f"), id="zen5-strix-point-lo"),
     pytest.param(("AuthenticAMD", 0x1A, 0x50, {}), False, ("-march=native", "-mno-avx512f"), id="zen5-past-granite-ridge"),
@@ -341,7 +365,6 @@ def _make_host_cpu(cpu_spec):
     ),
     pytest.param(("GenuineIntel", 0x06, 0x8F, {"tcg": True}), False, ("-march=native", "-mno-avx512f"), id="qemu-tcg"),
     pytest.param(("GenuineIntel", 0x06, 0x8F, {"os_avx512": False}), False, ("-march=native", "-mno-avx512f"), id="xcr0-disabled"),
-    pytest.param(("AuthenticAMD", 0x1A, 0x44, {"shuffles": False}), False, ("-march=native", "-mno-avx512f"), id="wrong-shuffles"),
     pytest.param(None, False, ("-march=native", "-mno-avx512f"), id="probe-failed"),
   ],
 )
@@ -354,6 +377,7 @@ def test_native_x86_flags_follow_cpuid_policy(monkeypatch, cpu_spec, expected_av
   assert toolchain.BuildRecipe(cpu="native").cpu_flags == expected_flags
   assert ("-avx512f-" in toolchain._zig_cpu()) is not expected_avx512
   assert toolchain.BuildRecipe(cpu="x86-64-v4").cpu_flags == ("-march=x86-64-v4",)
+  assert ("add -mno-avx512f" in toolchain.BuildRecipe(cpu="native").comment("kernel.c")) is expected_avx512
 
 
 @pytest.mark.parametrize(
@@ -394,7 +418,7 @@ def test_cpuid_probe_falls_back_to_cache_root_on_noexec_tmp(tmp_path, monkeypatc
     seen_parents.append(parent)
     if parent is None:
       raise PermissionError("noexec")
-    return "6 173 1 1 1 1 1 0 1 GenuineIntel"
+    return "6 173 1 1 1 1 1 0 GenuineIntel"
 
   toolchain._probe_host_cpu.cache_clear()
   monkeypatch.setattr(toolchain, "_run_cpuid_probe", fake_run)
@@ -402,7 +426,7 @@ def test_cpuid_probe_falls_back_to_cache_root_on_noexec_tmp(tmp_path, monkeypatc
   cpu = toolchain._probe_host_cpu(("cc",))
   toolchain._probe_host_cpu.cache_clear()
   assert seen_parents == [None, tmp_path]
-  assert cpu == toolchain._HostCpu("GenuineIntel", 6, 173, True, True, True, True, True, False, True)
+  assert cpu == toolchain._HostCpu("GenuineIntel", 6, 173, True, True, True, True, True, False)
 
 
 @pytest.mark.parametrize("raw,expected", [(None, None), ("", None), ("0", False), ("1", True)])
@@ -428,7 +452,9 @@ def test_the_compiler_matches_native_avx512_policy(monkeypatch, override: bool |
   toolchain._probe_host_cpu.cache_clear()
   toolchain.no_gather_flags.cache_clear()
   toolchain.native_recipe.cache_clear()
-  flags = (*toolchain.BuildRecipe(cpu="native").cpu_flags, *toolchain.no_gather_flags(compiler.command))
+  toolchain.no_avx512_flags.cache_clear()
+  wrong = toolchain.no_avx512_flags(compiler.command)
+  flags = (*toolchain.BuildRecipe(cpu="native").cpu_flags, *wrong, *toolchain.no_gather_flags(compiler.command))
   macros = subprocess.run(
     [*compiler.command, *flags, "-Werror", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True
   ).stdout
@@ -436,7 +462,8 @@ def test_the_compiler_matches_native_avx512_policy(monkeypatch, override: bool |
   cpu = toolchain._host_cpu()
   if override is None:
     assert cpu is not None and cpu.vendor and cpu.family > 0
-  expected_avx512 = toolchain._native_avx512_supported(cpu) if override is None else False
+  expected_avx512 = override is None and toolchain._native_avx512_supported(cpu) and not wrong
+  toolchain.no_avx512_flags.cache_clear()
   toolchain._probe_host_cpu.cache_clear()
   toolchain.no_gather_flags.cache_clear()
   toolchain.native_recipe.cache_clear()
