@@ -320,7 +320,9 @@ slower, by up to 25%. On the Xeon the dense PIQP solver on the oscillating masse
 - **A product under a condition is skipped too.** The schedule marks a product before conditions are placed, and marked stores were passed over.
 - **AVX-512 depends on the compiler that builds the code.** The first check ran one shuffle with the default compiler while probing the
   processor, which said nothing about another compiler. It is now a rule per GCC version, beside the two others.
-- **Derivatives of constant seeds are assembled as on `main`.** A change made here doubled the C of a 400-stage race-car Hessian and made it 1% slower.
+- **Noted for [#619](https://github.com/PREDICT-EPFL/scaly/issues/619), not changed.** Constant seeds with any weights are now assembled from
+  their nonzero terms. That keeps the index tables of overlapping stages at 3 kB instead of 19 at 30 stages, but a 400-stage race-car
+  Hessian needs 346 kB of workspace against 307 on `main`, and 269 without the change. The rule should look at how often one entry is read.
 
 ## Known limit: C compile time of long straight-line functions
 
