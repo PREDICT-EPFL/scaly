@@ -264,10 +264,11 @@ def _read_entries(g: RangeGraph, inputs: InputDemand, *, cut: bool) -> tuple[dic
         read(arg, coords)
     if stmt.op not in (RangeOp.STORE, RangeOp.SPARSE_CONTRACT) or stmt in regions:
       continue
+    # Every reader comes before its store in this walk, so what one version is read at is not needed after it.
+    coords, found = entries.pop(stmt, _EMPTY), places.pop(stmt, None)
     before: Entries = None
     if stmt.op == RangeOp.STORE and cut and buffer_of(stmt).attrs["kind"] == "private" and not effectful(stmt.args[2], effects):
       dest, at, _, *loops = stmt.args
-      coords, found = entries.get(stmt, _EMPTY), places.get(stmt)
       if coords is None and dest.op == RangeOp.STORE and (size := buffer_of(dest).attrs["size"]) <= WORK_LIMIT:
         coords = frozenset(range(size))
       if coords == _EMPTY:
@@ -296,7 +297,6 @@ def _read_entries(g: RangeGraph, inputs: InputDemand, *, cut: bool) -> tuple[dic
         continue
     new = stores.get(stmt, stmt)
     for write in new.args if new.op == RangeOp.SPARSE_CONTRACT else (new,):
-      found = places.get(stmt)
       read(write.args[0], before, None if found is None else found | {write.args[1]} if is_update(write) else found)
       for n in reads((*write.args[1:3], *(a for r in write.args[3:] for a in r.args))):
         source, position = n.args

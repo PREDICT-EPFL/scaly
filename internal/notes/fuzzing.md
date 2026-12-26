@@ -83,6 +83,8 @@ What it has found so far:
 - Two bugs in splitting a store into several loops, both older than the rebuild and fixed with it. The gradient of two gathers
   with the same indices was wrong, because the split could unroll the inner sum for the outer one. A loop over a mask with
   hundreds of equal runs raised `RecursionError`. Tests in `tests/passes/range/test_rangeify.py`.
+- The pass that finds which entries are read kept one set of entries per store, so a derivative with thousands of
+  single-entry stores took more than 23 GB. Fixed, with a test in `tests/passes/range/test_demand.py`.
 - Compiler bugs. LLVM 19, and so Apple Clang 17 from Xcode 16.4, crashes in its SLP vectorizer on about one program in two thousand.
   `-fno-slp-vectorize` avoids it but made the benchmark programs 13% slower on Apple silicon, so the JIT does not add it. The
   tester compiles such a program again without optimization, as it does programs with more than a megabyte of C.

@@ -436,3 +436,26 @@ def test_a_store_that_never_meets_a_read_is_removed_when_its_bounds_are_known_on
 
   assert stores(1) == 2  # the clear starts right of the diagonal
   assert stores(0) == 3  # the clear reaches the diagonal, which is read
+
+
+def test_a_long_chain_of_single_entry_stores_takes_little_memory() -> None:
+  """A scattered write is one store per entry, and each leaves nearly the whole buffer to the ones before it."""
+  import tracemalloc
+
+  from scaly.ir import range as r
+  from scaly.passes.range.demand import InputDemand, write_what_is_read
+
+  size, writes, dtype = 8000, 1000, sc.dtypes.float64
+  source, private, output = (r.param(name, size, dtype, kind) for name, kind in (("x", "input"), ("t", "private"), ("y", "output")))
+  axis = r.range_(0, r.Dense(size))
+  chain = r.store(private, axis, r.const(0.0, dtype), (axis,))
+  for i in range(writes):
+    chain = r.store(chain, r.const(7 * i), r.index(source, r.const(i)), ())
+  result = r.store(output, axis, r.index(chain, axis), (axis,))
+  tracemalloc.start()
+  try:
+    write_what_is_read(r.RangeGraph((source,), (output,), (result,)), InputDemand(lambda _: None))
+    _, peak = tracemalloc.get_traced_memory()
+  finally:
+    tracemalloc.stop()
+  assert peak < 20e6
