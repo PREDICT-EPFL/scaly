@@ -101,9 +101,7 @@ static inline __attribute__((always_inline)) void lanes_1(long long i_2, long lo
     lanes_8_vec r_2 = lanes_8_vec_sin(l);
     for (long long k = 0; k < n; ++k) vectors[v0[k]] = r_2[k];
   }
-  lanes_8_vec b;
-  for (int k = 0; k < SCALY_WIDTH_8; ++k) b[k] = 0.0;
-  lanes_8_vec acc = b;
+  lanes_8_vec acc = ((double)0.0 - (lanes_8_vec){});
   for (long long r = 0; r < 2; r += 1) {
     double l_2s[SCALY_WIDTH_8];
     for (long long k = 0; k < SCALY_WIDTH_8; ++k) l_2s[k] = xs[((((i_2 + k) < 4 ? (i_2 + k) : 4) * 2) + r)];

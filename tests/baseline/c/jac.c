@@ -91,16 +91,10 @@ static inline __attribute__((always_inline)) void lanes_1(long long i, long long
   for (long long k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) ls[k_4] = k_3[(((int64_t)(k[((i + k_4) < 3 ? (i + k_4) : 3)])) + (i_2 * ((int64_t)(k_2[((i + k_4) < 3 ? (i + k_4) : 3)]))))];
   lanes_4_vec l = *(const lanes_4_vec_mem*)ls;
   lanes_4_vec v4 = l;
-  lanes_4_vec b;
-  for (int k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) b[k_4] = 0.050000000000000003;
   lanes_4_vec l_2;
   if (n == SCALY_WIDTH_4) l_2 = *(const lanes_4_vec_mem*)(&s0[i]);
   else for (long long k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) l_2[k_4] = s0[((i + k_4) < 3 ? (i + k_4) : 3)];
-  lanes_4_vec b_2;
-  for (int k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) b_2[k_4] = v_6;
-  lanes_4_vec b_3;
-  for (int k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) b_3[k_4] = v_7;
-  lanes_4_vec_st(&jac_znext_z[((i + v_4) + 8)], (v4 - (b * ((l_2 * b_2) + (b_3 * v4)))), n);
+  lanes_4_vec_st(&jac_znext_z[((i + v_4) + 8)], (v4 - (((double)0.050000000000000003 - (lanes_4_vec){}) * ((l_2 * ((double)v_6 - (lanes_4_vec){})) + (((double)v_7 - (lanes_4_vec){}) * v4)))), n);
 }
 static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* jac_znext_z, const uint8_t* k_4, const int32_t* k_5, const double* k_6, int64_t i_4, int64_t v_8) {
   double ls[SCALY_WIDTH_4];

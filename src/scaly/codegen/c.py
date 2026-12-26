@@ -990,6 +990,10 @@ def _emit_vector_body(
   def varies(node: ProgramNode) -> bool:
     return any(n.op == ProgramOp.VAR and n.attrs["name"] in per_lane for n in walk_program(node))
 
+  def broadcast(scalar: str) -> str:
+    # Subtracting +0.0 is exact for every value, so the compiler folds it to a plain broadcast; adding 0.0 is not.
+    return f"({dtype.c_type}){scalar} - ({vec}){{}}"
+
   def first_lane() -> dict[str, str]:
     return {**{key: value.replace(f"[{lane}]", "[0]") for key, value in lane_vars.items()}, lane: "0"}
 
@@ -1020,8 +1024,7 @@ def _emit_vector_body(
             lines.append(f"  if ({valid_count} == {width}) {name} = *(const {vec}_mem*)(&{first});")
             lines.append(f"  else for (long long {lane} = 0; {lane} < {width}; ++{lane}) {name}[{lane}] = {_emit_view(view, {}, lane_vars)};")
         elif not varies(view):
-          # Subtracting +0.0 is exact for every value, so the compiler folds it to a plain broadcast; adding 0.0 is not.
-          lines.append(f"  {vec} {name} = ({dtype.c_type}){_emit_view(view, {}, first_lane())} - ({vec}){{}};")
+          lines.append(f"  {vec} {name} = {broadcast(_emit_view(view, {}, first_lane()))};")
         else:
           lines.append(f"  {dtype.c_type} {name}s[{width}];")
           lines.append(f"  for (long long {lane} = 0; {lane} < {width}; ++{lane}) {name}s[{lane}] = {_emit_view(view, {}, lane_vars)};")
@@ -1030,9 +1033,7 @@ def _emit_vector_body(
       elif node.op == ProgramOp.VAR and node.attrs["name"] in vector_vars:
         value = c_ident(node.attrs["name"])
       elif node.op in (ProgramOp.VAR, ProgramOp.CONST_FLOAT, ProgramOp.CONST_INT):
-        value = scope.allocate("b")
-        lines.append(f"  {vec} {value};")
-        lines.append(f"  for (int {lane} = 0; {lane} < {width}; ++{lane}) {value}[{lane}] = {_emit_scalar(node, {})};")
+        value = f"({broadcast(_emit_scalar(node, {}))})"
       elif node.op == ProgramOp.NEG:
         value = f"(-{args[0]})"
       elif node.op == ProgramOp.SELECT:
