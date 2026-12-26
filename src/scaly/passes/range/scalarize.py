@@ -86,6 +86,7 @@ class _ScalarFacts:
 class _Budget:
   remaining: int | None
   work: int | None = WORK_LIMIT
+  longest: int | None = None  # the most terms of one sum
   paid: set[RangeNode] = field(default_factory=set)
   seen: set[RangeNode] = field(default_factory=set)
 
@@ -235,9 +236,14 @@ class _Evaluator:
     result = self.value(start, env, auto) if auto is None or self.has_unroll(start) else start
     op = REDUCTIONS[node.attrs["kind"]]
     memo = self.simplified if auto is None else None
+    terms = 0
     for bindings, kept in self.points(loops, env, node if auto is not None else None, bool(auto)):
       term = self.value(body, bindings, auto)
-      result = rebuild(node, (result, term, *kept)) if kept else _fold(alu(op, result, term), strict=self.strict, memo=memo)
+      before, result = result, rebuild(node, (result, term, *kept)) if kept else _fold(alu(op, result, term), strict=self.strict, memo=memo)
+      # Each term waits for the one before, so a long sum gains nothing from being written out.
+      terms += result is not before and not is_const(result)
+      if self.budget.longest is not None and terms > self.budget.longest:
+        raise _OverBudget
     return result
 
   def value(self, node: RangeNode, env: dict[RangeNode, RangeNode], auto: bool | None = None) -> RangeNode:
@@ -602,7 +608,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     sources: dict[RangeNode, _Buffer] = {}
     invocations: dict[str, dict[int, RangeNode]] = {}
     branch_limits: dict[str, int] = {}
-    callees = Counter(dict((n.attrs["invocation"], n.attrs.get("callee")) for n in nodes if n.op == RangeOp.CALL).values())
+    calls = Counter(dict((n.attrs["invocation"], n.attrs.get("callee")) for n in nodes if n.op == RangeOp.CALL).values())
     copies = [n for n in nodes if n.op == RangeOp.STORE and _reorders(n)]
     reordered = {*copies, *(n.args[2].args[0].attrs.get("invocation") for n in copies)} - {None}
     known: dict[RangeNode, _Buffer] = {}
@@ -686,7 +692,9 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
       return used
 
     def new_budget(cap: int = target.scalarize_budget) -> _Budget:
-      return _Budget(None if forced else min(remaining, growth, cap), work=work_left, paid=contraction_values)
+      return _Budget(
+        None if forced else min(remaining, growth, cap), work=work_left, longest=None if forced else target.unroll_budget, paid=contraction_values
+      )
 
     def emit(dest: RangeNode, array: _Buffer, size: int) -> RangeNode:
       for at in range(size):
@@ -729,17 +737,15 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
           small_call = available > 0 if in_branch else small
           unroll_map = isinstance(domain, Mapped) and (forced or target.vector_width == 1 or domain.length < target.mapped_width)
           can_expand = unroll_map or attrs.get("pure") and templates is not None
-          # Expanding the only call of a scalar callee copies no code, and the copies that reorder its arguments or results fold into it.
+          # The entry expands its only call of a scalar callee when copies that reorder its arguments or results fold into it.
           moved = (
-            (allowed and callees[attrs.get("callee")] == 1 and attrs.get("pure"))
+            (allowed and not enabled and calls[attrs.get("callee")] == 1 and attrs.get("pure"))
             and (invocation in reordered or not reordered.isdisjoint(node.args))
             and (templates is not None and templates(attrs["callee"]).scalar_kernel)
           )
           if (static_loop or moved or enabled and (forced or small_call) and can_expand) and not effectful(result, effects):
             cap = available if in_branch else target.scalarize_budget
-            budget = (
-              _Budget(None if moved or attrs.get("lowering") == "scalar" else target.unroll_budget - 1) if static_loop or moved else new_budget(cap)
-            )
+            budget = _Budget(None if attrs.get("lowering") == "scalar" else target.unroll_budget - 1) if static_loop else new_budget(cap)
             sizes = {slot: attrs["carry_sizes"][slot] if carried and slot < attrs["n_carry"] else buf.attrs["size"] for slot, buf in attrs["outputs"]}
             try:
               budget.use(sum(sizes.values()))
@@ -747,7 +753,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
               for slot, size in sizes.items():
                 for at in range(size):
                   budget.spend(output[slot][at])
-              if not static_loop and not moved:
+              if not static_loop:
                 available = max(0, available - commit(budget, cap))
               for slot, buf in attrs["outputs"]:
                 size = sizes[slot]

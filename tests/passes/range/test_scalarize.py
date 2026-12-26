@@ -233,6 +233,47 @@ def test_the_budget_counts_reduction_work_at_every_output_point() -> None:
   assert scheduled.args[2].args[2].attrs["axis_type"] == r.AxisType.REDUCE
 
 
+def test_a_long_reduction_in_a_callee_stays_a_loop() -> None:
+  """Each term waits for the one before, so writing out more of them only makes the code longer."""
+
+  @sc.function
+  def below(x: Annotated[sc.MatrixXd, (40, 40)]):
+    return x.abs().max() < 1.0
+
+  @sc.function
+  def outer(x: Annotated[sc.MatrixXd, (40, 40)]):
+    return below(x + 1.0)
+
+  nodes = [n.op for n in walk_program(lower_function(outer))]
+  assert ProgramOp.FOR in nodes and nodes.count(ProgramOp.ABS) < 10
+
+
+def test_callers_that_reorder_the_arguments_of_one_callee_share_it() -> None:
+  Square = Annotated[sc.MatrixXd, (32, 32)]
+
+  @sc.function
+  def shared(x: Square):
+    return x.sin()
+
+  @sc.function
+  def first(x: Square):
+    return shared(x.T) + 1.0
+
+  @sc.function
+  def second(x: Square):
+    return shared(x.T) + 2.0
+
+  @sc.function
+  def third(x: Square):
+    return shared(x.T) + 3.0
+
+  @sc.function
+  def fun(x: Square):
+    return first(x) + second(x + 1.0) + third(x + 2.0)
+
+  assert render_c_module(fun).source.count("sin(") <= 32 * 32
+
+
 def test_a_reduction_that_reads_a_runtime_call_stays_rolled() -> None:
   source = r.RangeNode(
     r.RangeOp.CALL,
@@ -551,23 +592,25 @@ def test_a_sparse_callee_stays_outlined_when_its_caller_exceeds_the_budget() -> 
   callee = scalarize(callee, ScheduleTarget(scalarize_budget=12))
   assert callee.scalar_kernel
 
-  def call(name: str) -> r.RangeNode:
-    attrs = {"invocation": f"invoke_{name}", "kind": "call", "callee": "f", "pure": True, "output": 0, "size": 3}
-    return r.RangeNode(r.RangeOp.CALL, (x,), {**attrs, "outputs": ((0, r.param(name, 3, dtypes.float64, "private")),)}, dtype=dtypes.float64)
-
-  def expanded(*calls: r.RangeNode) -> list[r.RangeNode]:
-    y = r.param("large", 17 * len(calls), dtypes.float64, "output")
-    axes = [r.range_(2 + i, r.Dense(17)) for i in range(len(calls))]
-    roots = y
-    for i, (axis, node) in enumerate(zip(axes, calls, strict=True)):
-      roots = r.store(roots, axis + 17 * i, r.index(node, axis % 3), (axis,))
-    graph = scalarize(r.RangeGraph((x,), (y,), (roots,)), ScheduleTarget(scalarize_budget=12), templates=lambda _: callee)
-    return r.toposort(graph.stores)
-
-  first, second = call("t"), call("u")
-  assert {first, second} <= set(expanded(first, second))
-  # Expanding the only call copies no code, so the copy that reads it out of order folds into it.
-  assert not any(node.op == r.RangeOp.CALL for node in expanded(first))
+  call = r.RangeNode(
+    r.RangeOp.CALL,
+    (x,),
+    {
+      "invocation": "invoke",
+      "kind": "call",
+      "callee": "f",
+      "pure": True,
+      "outputs": ((0, r.param("t", 3, dtypes.float64, "private")),),
+      "output": 0,
+      "size": 3,
+    },
+    dtype=dtypes.float64,
+  )
+  axis = r.range_(2, r.Dense(17))
+  y = r.param("large", 17, dtypes.float64, "output")
+  root = r.store(y, axis, r.index(call, axis % 3), (axis,))
+  expanded = scalarize(r.RangeGraph((x,), (y,), (root,)), ScheduleTarget(scalarize_budget=12), templates=lambda _: callee)
+  assert call in r.toposort(expanded.stores)
 
 
 def _assert_no_index_tables(proc) -> None:
