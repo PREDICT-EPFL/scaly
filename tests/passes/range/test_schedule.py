@@ -109,7 +109,7 @@ def test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split(tmp_path, lanes
   (placed,) = placements
   assert [r.domain_of(axis) for axis in placed.args[3:]] == [r.Dense(4), r.Dense(8)]
   assert placed.attrs.get("reduction_schedule") == (None if divide else "registers")
-  assert placed.args[-1].attrs["axis_type"] == (r.AxisType.VECTOR if lanes == 4 and divide else r.AxisType.LOOP)
+  assert placed.args[-1].attrs["axis_type"] == (r.AxisType.VECTOR if lanes == 4 else r.AxisType.LOOP)
 
   buffers = {n.attrs["name"]: p.buffer(n.attrs["name"], dtype, (n.attrs["size"],)) for n in (a, w, b, out)}
   statements = bufferize(graph.stores, names, buffers)
@@ -398,7 +398,8 @@ def test_extrema_of_computed_values_split_into_lanes(tmp_path, domain):
     if bad is not None:
       values[bad] = np.nan
     result = np.zeros(1)
-    _run_raw(program, tmp_path, [values, np.array([17], dtype=np.int64)], [result])
+    (folder := tmp_path / str(bad)).mkdir()  # Windows cannot replace a loaded library.
+    _run_raw(program, folder, [values, np.array([17], dtype=np.int64)], [result])
     np.testing.assert_array_equal(result[0], np.abs(values[:17]).max())
 
 
@@ -655,7 +656,7 @@ def test_matmul_defers_a_transpose_when_copying_preserves_the_schedule(monkeypat
   seen = {}
   program = aot.lower_function(fn, vector_width=4, observe=seen.__setitem__)
   assert _scratch_shapes(main_proc(seen["lowered"])) == []
-  assert any(_accumulator_count(loop) == 4 for loop in _reductions(main_proc(program)))
+  assert any(_accumulator_count(loop) == 2 for loop in _reductions(main_proc(program)))
   rng = np.random.default_rng(71)
   values = tuple(rng.integers(-8, 9, size=shape).astype(float) for shape in shapes)
   a = values[0]

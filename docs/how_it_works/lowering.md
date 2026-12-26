@@ -196,6 +196,11 @@ four partial sums in one or two vector registers. The outer loop steps by four
 and here runs once. The four sums read the same column of `b`, so each of its
 entries is loaded once for all of them.
 
+Eight or more outputs whose reads are contiguous, such as a row of `a @ b` with
+eight columns, run in vector lanes instead. The loop then fills two or four
+registers side by side. With a single register, every addition would wait for
+the one before it.
+
 When a value read in part must still be stored, its buffer holds only what is
 asked for. An elementwise value with several axes is stored over the smallest
 box that holds the entries asked for, so its loops stay contiguous. Any other

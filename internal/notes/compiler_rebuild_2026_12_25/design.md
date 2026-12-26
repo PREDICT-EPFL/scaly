@@ -79,7 +79,7 @@ each machine. This removed about 30 lines and, with the change to the renderer, 
 | M, second part. Keep partial sums in registers | The schedule: a sum stays in a register unless its operands overflow the first-level cache |
 | N. Test a condition once outside the loop | Splitting stores by the condition |
 | O. Drop zero fills nobody reads | Entries that are read |
-| R. Compute four independent outputs together | The schedule |
+| R. Compute four independent outputs together | The schedule. Contiguous outputs run in lanes, 16 or 8 at a time |
 | T. Shift a consumer by one step to fuse it | Fusion |
 | Candidate: tiling the Cholesky column | Falls out of "a loop that carries nothing is a store" |
 
@@ -267,16 +267,33 @@ Open:
    the last bits between compilers. `#pragma STDC FP_CONTRACT OFF` would fix that at some cost in speed.
 2. **May the order of a sum depend on the size budget?** It does on `main` too: a five-term sum is written out in order, or is a
    loop with partial sums, depending on how much else is written out.
-3. **Vector lanes always use the full width.** Unmeasured on x86.
+3. **Vector lanes always use the full width.** Only estimated on x86, see below.
 4. **Who picks block sizes.** Decision 14 of the roadmap leaves them to the author. The branch lets the compiler compute four
-   independent outputs together, and nothing larger.
+   independent outputs together, or 16 and 8 in lanes, and nothing larger.
 
 The branch departs from the roadmap in the last point, and from `range_ir_2026_12_02/design.md` in having no scatter-add operation, no
 separate in-place proof, and one more step between scheduling and storage.
 
+## x86 without an x86 machine
+
+On 2026-12-26 the branch was studied on the Mac for the width x86 uses. Every earlier measurement had used two lanes and Clang.
+
+- **Results.** The suite passes with GCC 16. All 49 benchmark programs agree with their references as AVX2 programs under Rosetta,
+  which needs `ROSETTA_ADVERTISE_AVX=1`. Random programs agree with NumPy at four and eight lanes.
+- **Estimates.** qemu counted how often each block of machine code runs, and llvm-mca priced the blocks for Zen 4. On 49 programs
+  timed on the Radxa board, the same method was off by 14% on a typical program and correlated at 0.90 with the clock. At four
+  lanes it puts the branch at 0.75 of the time of `main` with GCC 13 and 0.69 with Clang 20.
+- **What it found.** The schedule emitted four scalar sums and relied on the C compiler to merge them. That works at two lanes.
+  At four, a 24x24 Gram product took twice the instructions of `main`. Contiguous outputs now run in lanes, in two or four registers.
+- **GCC 13 vectorizes the wrong loop** of four scalar sums: it transposes the operand and adds in order. Turning its loop vectorizer off
+  fixes that product but slows others by up to 31%, so it stays on.
+- **The model's blind spot.** llvm-mca assumes that a load never waits for an earlier store, or that it always does. Products that `main`
+  accumulates in memory depend on which: the 4x32x4 product is estimated at 2.0 times `main` one way and 0.26 the other.
+- **Not covered:** the speed of eight lanes, since neither Rosetta nor qemu runs AVX-512, and differences below about 15%.
+
 ## Before it merges
 
-1. Measure on la015. Nothing here has run on x86 with lanes.
+1. Measure on la015. Nothing here has been timed on x86.
 2. Rewrite the commits as a series a reviewer can follow, one pass at a time.
 
 Done: the random tester is on `main`, in `tests/fuzz/`, and debug builds check that the caller's buffers do not overlap.

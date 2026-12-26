@@ -665,3 +665,33 @@ def test_a_column_major_store_vectorizes_its_unit_stride_axis(tmp_path):
   function, _ = _compile_module(module, tmp_path, "gnu")
   values = np.arange(512, dtype=float)
   np.testing.assert_array_equal(_evaluate(function, values, 512)[:512], values * 2.0 + 1.0)
+
+
+@pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
+@pytest.mark.parametrize("dialect", ["gnu", "c"])
+@pytest.mark.parametrize(("columns", "registers"), [(7, []), (8, [2]), (15, [2]), (24, [2, 4]), (37, [4])])
+def test_sums_of_contiguous_reads_fill_several_registers(tmp_path, lanes, dialect, columns, registers) -> None:
+  """Blocks of 16 and 8 outputs run in lanes at every width, and the other outputs in scalar sums."""
+
+  @sc.function
+  def update(b: Annotated[sc.MatrixXd, (5, columns)]):
+    a = sc.const(np.arange(30.0).reshape(6, 5) - 11)
+    return (1 - a @ b).block()
+
+  module = render_c_module(update, vector_width=lanes, dialect=dialect)
+  assert [n.attrs["vector_registers"] for n in walk_program(module.program) if "vector_registers" in n.attrs] == registers
+  b = np.random.default_rng(3).integers(-9, 10, size=(5, columns)).astype(float)
+  for width in (1, 2, 4, 8) if lanes == "auto" else (lanes,):
+    (folder := tmp_path / str(width)).mkdir()
+    defines = (f"-DSCALY_VECTOR_WIDTH={width}",) if lanes == "auto" else ()
+    function, _ = _compile_module(module, folder, dialect, defines=defines)
+    actual = _evaluate(function, b, 6 * columns)[: 6 * columns].reshape(6, columns)
+    np.testing.assert_array_equal(actual, 1 - (np.arange(30.0).reshape(6, 5) - 11) @ b)
+
+
+def test_sums_of_strided_reads_stay_scalar() -> None:
+  @sc.function
+  def product(a: Annotated[sc.MatrixXd, (16, 5)], x: Annotated[sc.VectorXd, 5]):
+    return (a @ x).block()
+
+  assert not any("vector_helper" in n.attrs for n in walk_program(render_c_module(product, vector_width=4).program))

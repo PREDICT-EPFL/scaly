@@ -862,6 +862,14 @@ def _emit_vector_calls(stmt: ProgramNode, captures: _Captures, ptr_expr: dict[st
   if stmt.attrs.get("vector_single"):
     lines.append(f"{pad}{helper}(0, {count}{suffix});")
     return
+  if "vector_registers" in stmt.attrs:
+    first, last, step = (_emit_scalar(a, ptr_expr, index=True) for a in stmt.args[0].args)
+    lines += [
+      f"{pad}for (long long {outer} = {first}; {outer} < {last}; {outer} += {step}) {{",
+      f"{pad}  {helper}({outer}, {width}{suffix});",
+      f"{pad}}}",
+    ]
+    return
   lines += [
     f"{pad}for (long long {outer} = 0; {outer} <= {count} - {width}; {outer} += {width}) {{",
     f"{pad}  {helper}({outer}, {width}{suffix});",

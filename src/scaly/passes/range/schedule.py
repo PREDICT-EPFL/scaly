@@ -113,7 +113,8 @@ def _store_product(value: RangeNode) -> tuple[RangeNode, tuple[RangeNode, RangeN
   return None
 
 
-_GROUP_WIDTH = 4
+_GROUP_WIDTH = 4  # outputs computed together, and the most lanes one register of a wider group holds
+_LANE_GROUPS = (4 * _GROUP_WIDTH, 2 * _GROUP_WIDTH)  # Sums in one register would each wait for their last addition.
 
 
 def _reads(value: RangeNode) -> list[RangeNode]:
@@ -415,7 +416,10 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       n = RangeNode(n.op, (dest, position, value, *loops), n.attrs, dtype=n.dtype)
       grouped = reduction_groups(value, row)
     if grouped:
-      if vectors:
+      contiguous = stride(position, row) == 1 and all(
+        stride(n.args[1], row) in (0, 1) for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX
+      )
+      if vectors and not (contiguous and (length(domain_of(row)) or 0) >= _LANE_GROUPS[-1]):
         scalar = range_(row.attrs["id"], domain_of(row), *row.args)
         position, value = (substitute(a, {row: scalar}) for a in (position, value))
         loops[-1] = scalar

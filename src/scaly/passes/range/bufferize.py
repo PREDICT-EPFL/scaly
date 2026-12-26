@@ -51,7 +51,7 @@ from ..program._common import rebuild_program
 from ..program.scheduling import ScalarNameAllocator, schedule_values
 from .demand import always, choice, test_of
 from .scalarize import enters_loop
-from .schedule import _GROUP_WIDTH, reduction_groups
+from .schedule import _GROUP_WIDTH, _LANE_GROUPS, reduction_groups
 from .symbolic import (
   WORK_LIMIT,
   ScalarReads,
@@ -476,22 +476,29 @@ class _Bufferize:
     width = _GROUP_WIDTH
     split = p.mul(p.div(stop, p.const_int(width)), p.const_int(width)) if dynamic else p.const_int(size // width * width)
     reductions = reduction_groups(value, r)
-    for first, last, count in ((p.const_int(0), split, width), (split, stop, 1)):
+    lanes = _LANE_GROUPS if r.attrs["axis_type"] == AxisType.VECTOR else ()
+    ends = [0, *(size // group * group for group in lanes)]
+    groups = [(p.const_int(first), p.const_int(last), group) for first, last, group in zip(ends, ends[1:], lanes)]
+    for first, last, count in (*groups, (p.const_int(ends[-1]), split, width), (split, stop, 1)):
       if first is last:
         continue
-      name = self.names.allocate("i")
+      registers = [self.names.allocate("i") for _ in range(count // width)] if count in lanes else []
+      name = registers[0] if registers else self.names.allocate("i")
       statements: list[ProgramNode] = []
       group = _Scope(scopes[-1].bound, statements, scopes[-1].lowered.new_child())
       # With a loaded bound, keep reads inside the group even if they do not depend on its index.
       inside = [group] if dynamic else [*scopes, group]
-      outputs = [{r: _strided_index(p.var(name), j)} for j in range(count)]
+      outputs = [{r: p.var(i)} for i in registers] or [{r: _strided_index(p.var(name), j)} for j in range(count)]
       for reduction in reductions:
         for output, acc in zip(outputs, self.reduce_outputs(reduction, inside, outputs), strict=True):
           output[reduction] = acc
       positions = self.values_for(position, inside, outputs)
       values_ = self.values_for(value, inside, outputs)
       statements.extend(p.store(_view(target, at), v) for at, v in zip(positions, values_, strict=True))
-      scopes[-1].statements.append(p.for_(p.range_(name, first, last, step=count), statements))
+      if registers:
+        self.vector(r, p.range_(name, first, last, kind=RangeKind.GLOBAL), statements, scopes[-1].statements, registers=registers)
+      else:
+        scopes[-1].statements.append(p.for_(p.range_(name, first, last, step=count), statements))
 
   def values_for(self, value: RangeNode, scopes: list[_Scope], outputs: Sequence[dict[RangeNode, ProgramNode]]) -> list[ProgramNode]:
     shared = scopes[-1]
@@ -544,10 +551,19 @@ class _Bufferize:
       outer.statements.append(p.for_(rng, inner.statements))
 
   def vector(
-    self, r: RangeNode, rng: ProgramNode, body: list[ProgramNode], statements: list[ProgramNode], *, local: Sequence[ProgramNode] = ()
+    self,
+    r: RangeNode,
+    rng: ProgramNode,
+    body: list[ProgramNode],
+    statements: list[ProgramNode],
+    *,
+    local: Sequence[ProgramNode] = (),
+    registers: Sequence[str] = (),
   ) -> None:
     loop = p.for_(rng, self.share([*local, *body], scoped=True, lanes=True))
-    statements.append(ProgramNode(loop.op, loop.args, {**loop.attrs, "vector_pending": r.attrs["vector_width"]}, dtype=loop.dtype))
+    statements.append(
+      ProgramNode(loop.op, loop.args, {**loop.attrs, "vector_pending": r.attrs["vector_width"], "registers": tuple(registers)}, dtype=loop.dtype)
+    )
 
   def lower(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
     """``node`` as a program value inside the innermost of ``scopes``, after the values it reads."""
