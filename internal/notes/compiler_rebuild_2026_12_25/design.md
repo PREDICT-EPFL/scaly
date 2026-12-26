@@ -293,6 +293,12 @@ On 2026-12-26 the branch was studied on the Mac for the width x86 uses. Every ea
 - **Not covered:** differences below about 15%, and the speed of eight lanes, since neither Rosetta nor qemu runs AVX-512. By default
   Scaly uses eight lanes on a few processors only, such as Zen 5. la015 is a Zen 4 and uses four.
 
+## Known limit: C compile time of long straight-line functions
+
+`restrict` lets a C compiler group stores that it had to keep apart before. GCC 12 and 13 are slow at this when they tune for a
+Neoverse N2: the first derivatives of a 40x8x40 product, written out as 1,600 sums, take over a minute instead of 9 s without
+`restrict`. GCC 14 takes 24 s, and GCC 13 for x86 takes 8 s, as on `main`. The remedy would be to keep such a product as a loop.
+
 ## Before it merges
 
 1. Measure on la015. Nothing here has been timed on x86.
