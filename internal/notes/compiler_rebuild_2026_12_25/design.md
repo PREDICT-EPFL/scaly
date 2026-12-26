@@ -1,0 +1,288 @@
+# One architecture for the hand-made compiler rules
+
+25 December 2026. A design note from an experiment, on the branch `ted/compiler-rebuild-experiment`. The branch set
+out to answer a question. It is now being polished to merge, and the last section lists what is left.
+
+## The question and the answer
+
+A study for the Raspberry Pi Zero 2 W added seventeen special rules to the compiler (branch
+`ted/pi-zero-compiler-experiment`, called *the prototype* here). They made some solvers up to three times faster, and
+grew the source by 3,800 lines. Each rule recognised one shape in one kind of problem. The question was whether one simpler
+architecture can hold what those rules taught us.
+
+**Yes.** The rebuilt compiler has as many lines as `main` (45 more, out of 32,948), is faster than the prototype on both
+machines measured (except on one solver, on one of them), and most of the seventeen rules are not rules any more. Taking `main` as 1, the solvers and derivatives used
+during the work run in 0.73 of the time on the Radxa Zero 3W and 0.64 on the Mac, against 0.83 and 0.80 for the prototype. Those kept
+aside until the end run in 0.78 and 0.69, against 0.87 and 0.84. Generating the C takes as long as on `main`, within 1% in total.
+
+What is not known: nothing was measured on x86, because la015 was off, and nothing on the Pi itself.
+
+## The idea
+
+> Decide everything on values, before anything has an address. Give values storage last.
+
+In the range dialect a value never changes, and every read names the value it wants. So moving, skipping, splitting or merging
+work needs no proof about memory. The prototype worked on finished loops and buffers, where each rule first had to prove that
+two buffers do not overlap or that nothing writes in between. In a trial, the same rules took 1,150 lines on loops and 215 on
+values.
+
+The order is now: expressions become stores, stores are **split** where they do different things, cheap values are **inlined**,
+work around a loop is **fused** into it, small ranges are written out, only entries that are **read** are written, loops are
+**scheduled**, statements get the **test** under which they run, and then **storage** is assigned.
+
+### Four examples
+
+**Fusion.** An ADMM solver rolls out the dynamics, then clips every state, then updates every multiplier: three loops over
+twenty stages. A store that reads a loop's results one step at a time becomes another result of the loop's body. A store that
+the loop reads one slice at a time becomes a local value of the body. That one rule, applied until nothing moves, leaves one
+loop. The prototype had a matcher for the clip and the multiplier update, one for the producer of a scan's input, and one that
+shifted a consumer by a step.
+
+**A loop that carries nothing is a store.** Once fusion or inlining has removed a scan's carry, the scan is an ordinary store
+over one more range, and everything known about stores applies. The Cholesky column update becomes one triangular product this
+way, and gets blocked like any other product.
+
+**A condition on a statement.** `sc.where(ok, expensive(x), x)` should not run `expensive` when `ok` is false. A backward walk
+finds, for each value, the condition under which someone reads it. Two readers combine with *or*. A statement that runs only
+under a test gets one more range, of one step if the test holds and none otherwise, so no new operation is needed. A test such
+as `norm_inf(r) < tol` is an *all* over the entries, which may stop at the first entry that fails.
+
+**In place without a separate proof.** Every value gets one home: the output its copies end in if nothing interferes, a
+register for a small carry, otherwise a scratch buffer. Values computed straight into outputs are placed first, then updates
+that could overwrite what they start from, then private copies. The separate proof that a carry may be updated in place is
+gone, about 190 lines: whether storage is shared answers the question.
+
+### A maximum shows the pattern
+
+The prototype vectorized a maximum where it could prove that the order of the comparisons does not matter. `main` splits one
+into four accumulators, but tracks the position of each winner, so that of two equal zeros the later one is returned. Neither
+is needed once we say that a maximum does not promise which of `0.0` and `-0.0` it returns, which NumPy and C do not promise
+either. A maximum is then split like a sum, the bookkeeping disappears, and the renderer alone knows how to write a maximum on
+each machine. This removed about 30 lines and, with the change to the renderer, took the interior-point solver from 0.81 to 0.45 of `main` on the Mac.
+
+## What each of the seventeen rules became
+
+| Rule of the prototype | What it became |
+|---|---|
+| B. Check two entries of each threshold test before the loops | The test is an *all* that stops early. The first entry of each is checked before any loop |
+| C. Small scan carries in scalar variables | Storage: a carry read and written at known entries is copied back, and the C compiler keeps it in registers |
+| D. Branch around a copy onto itself | Storage sharing (no copy) and the condition on the statement |
+| E. One `if` around producers that only one branch reads | The condition under which a value is read |
+| F. Fuse a clip with its dual update | Fusion |
+| G. Share work across constant fills | Dropped. Worth nothing on any cell |
+| H. Fuse stage-local work into scans | Fusion |
+| I. Vector maxima and minima | A maximum is split like a sum. The second half of the rule, an unroll cap for short loops, showed nothing here and **needs the Pi** |
+| J. Skip divisions in a guarded ratio minimum | Dropped. Worth 0 to 2% |
+| K, S. Compute only entries that are read, also in vector loops | Only entries that are read are written, decided on values before there are lanes |
+| L. Split loops over fixed index pieces | Splitting stores, once, in one file |
+| M. Tell the C compiler that pointers do not overlap | One 28-line pass. The contract with callers is still to be decided |
+| M, second part. Keep partial sums in registers | The schedule: a sum stays in a register unless its operands overflow the first-level cache |
+| N. Test a condition once outside the loop | Splitting stores by the condition |
+| O. Drop zero fills nobody reads | Entries that are read |
+| R. Compute four independent outputs together | The schedule |
+| T. Shift a consumer by one step to fuse it | Fusion |
+| Candidate: tiling the Cholesky column | Falls out of "a loop that carries nothing is a store" |
+
+## What was deleted
+
+- `passes/range/in_place.py`: the proof that a carry may be updated in place.
+- `passes/program/fold_reorders.py` (314 lines), `pack_masks.py` (170), `coalesce_stores.py` (47), with their two operations.
+  Together they changed nothing measurable except code size, which got smaller without them.
+- The vector width cap. `main` narrows a loop when it estimates that too many values are alive. A scalar loop spills as often,
+  so the cap only lost: it cost the chain Hessian a factor of two.
+- The scatter-add operation: a store can combine with what its buffer holds.
+- The "memory" reduction schedule, three special forms of the threshold test, three constructions of mapped loops, the merge of
+  adjacent stores in the scheduler, and the position tracking of maxima.
+
+`passes/program/` went from 1,705 to 1,226 lines and `passes/range/` from 6,814 to 7,417. Range operations went from 16 to 15,
+and program operations from 63 to 61.
+
+## Issues that fell out
+
+- [#697](https://github.com/PREDICT-EPFL/scaly/issues/697): no one-step loop is left in the interior-point solver, against 40.
+- [#694](https://github.com/PREDICT-EPFL/scaly/issues/694), first half: a product of two sparse matrices follows `.scalar()`.
+  The small triple product runs 15 times faster. Telling the user when a hint is not followed is not done.
+- [#619](https://github.com/PREDICT-EPFL/scaly/issues/619): rows filled by several stores join a loop as one result.
+- [#74](https://github.com/PREDICT-EPFL/scaly/issues/74): implemented, waiting for the contract below.
+- [#492](https://github.com/PREDICT-EPFL/scaly/issues/492): partly. Lanes are built last and the width cap is gone, but a target
+  description is not there.
+
+Not started: [#605](https://github.com/PREDICT-EPFL/scaly/issues/605), [#613](https://github.com/PREDICT-EPFL/scaly/issues/613),
+[#695](https://github.com/PREDICT-EPFL/scaly/issues/695), [#696](https://github.com/PREDICT-EPFL/scaly/issues/696).
+
+## Results
+
+Run time divided by that of `main`, so smaller is faster. Each figure is the geometric mean over problem families, each family
+weighted once. "Held out" cells were not run until the design was frozen.
+
+| | cells | Radxa, prototype | Radxa, rebuild | Mac, prototype | Mac, rebuild |
+|---|---|---|---|---|---|
+| Used during the work, solvers and derivatives | 30 | 0.83 | **0.73** | 0.80 | **0.64** |
+| Used during the work, with the six small kernels | 36 | 0.88 | **0.65** | 0.86 | **0.63** |
+| Held out | 12 | 0.87 | **0.78** | 0.84 | **0.69** |
+
+The first row is the fair summary. In the second, one kernel (`micro_triple/scalar`, 0.07 and 0.09) weighs a lot, because `main` ignores `.scalar()` on it.
+
+Where the rebuild does not win:
+
+- **The safety filter on the Radxa** runs in 0.54, 0.38 and 0.44 of `main` for the three sizes, and the prototype in 0.49, 0.34 and 0.40.
+  It is the problem the prototype was tuned on. On the Mac the rebuild wins by 5 to 12%.
+- **No gain over `main`** (within 3%): `npmpc_decoder/hess` on the Radxa, and the Hessians of `npmpc`, `race_cars` and `unbumpercars` on the
+  Mac. `unbumpercars/hess/4` was measured at both 1.00 and 1.06 on the Mac with unchanged C.
+- **Generating the C takes longer on some solvers.** Over the 49 problems the total is 1.01 of `main` and the geometric mean 1.06.
+  The interior-point solver takes 1.4 times as long, and a Cholesky factorization of size 32 takes 0.17 s instead of 0.03 s,
+  because it is written out as about 2,000 separate writes before unread entries are dropped.
+
+| Divided by `main` | Prototype | Rebuild |
+|---|---|---|
+| Size of the generated C | 1.12 | 0.93 |
+| Time of the C compiler | 0.99 | 0.95 to 0.99 |
+| Size of the machine code | 0.90 | 0.83 |
+| Stack and workspace together | 1.00 | 0.92 |
+
+| Source | `main` | Prototype | Rebuild |
+|---|---|---|---|
+| Lines in `src/scaly` | 32,948 | 36,753 | 32,993 |
+| Passes on the program dialect | 8 | | 7 |
+| Range and program operations | 16 and 63 | | 15 and 61 |
+| Tuned constants | about 18 | | about 15 |
+
+The count is even because what was deleted paid for what was added, not because little changed: about 2,650 lines came and as many went.
+
+**Correctness.** The full suite passes (6,071 tests). Some tests pinned behaviour that was dropped on purpose, and were changed to check the new
+one. More than 8,000 random programs agree with NumPy, most of them bit for bit, and 1,300 give the same bytes as on `main`. An independent final review found
+two wrong results that the suite had missed, both in the conditions on statements. They had one cause: a test was recognised by the shape of a
+store. Each statement now has exactly one test, and both cases are tests. Held-out `shot_nipm/21` is not counted above: its solve ends with an error status on all three compilers.
+
+<details><summary>Every cell</summary>
+
+| Cell | Radxa, prototype | Radxa, rebuild | Mac, prototype | Mac, rebuild |
+|---|---|---|---|---|
+| chain/hess/3 (held out) | 1.00 | 0.68 | 1.01 | 0.48 |
+| chain/hess/5 | 1.00 | 0.59 | 1.00 | 0.50 |
+| chain/hess/9 (held out) | 0.99 | 0.75 | 0.99 | 0.54 |
+| chain/jac/3 (held out) | 1.00 | 0.95 | 1.00 | 0.86 |
+| chain/jac/5 | 1.00 | 0.98 | 1.00 | 0.55 |
+| chain/jac/9 (held out) | 1.00 | 0.66 | 1.00 | 0.55 |
+| cholesky/factor/16 | 1.00 | 0.77 | 1.01 | 0.93 |
+| cholesky/factor/32 | 1.00 | 0.62 | 1.01 | 0.55 |
+| cholesky/factor/4 | 1.00 | 0.80 | 1.00 | 0.90 |
+| micro_gram/product/24 | 1.00 | 0.51 | 1.00 | 0.81 |
+| micro_outer/product/5 | 0.99 | 0.53 | 1.00 | 0.82 |
+| micro_panel/factor/8 | 1.00 | 0.83 | 1.00 | 0.88 |
+| micro_tile/product/32 | 1.00 | 0.64 | 0.98 | 0.61 |
+| micro_triple/product/12 | 1.00 | 0.70 | 0.99 | 0.78 |
+| micro_triple/scalar/12 | 1.00 | 0.07 | 0.99 | 0.09 |
+| npmpc/hess/12 | 0.99 | 0.84 | 0.98 | 0.98 |
+| npmpc/hess/6 | 1.00 | 0.86 | 0.99 | 0.99 |
+| npmpc/jac/12 | 0.98 | 0.89 | 1.01 | 0.79 |
+| npmpc/jac/6 | 1.00 | 0.89 | 0.99 | 0.78 |
+| npmpc_decoder/hess/64 | 0.98 | 1.00 | 1.00 | 0.93 |
+| npmpc_decoder/jac/64 | 1.00 | 0.89 | 1.00 | 0.84 |
+| oscillating_masses/solve_dense/10 | 0.96 | 0.84 | 0.98 | 0.81 |
+| oscillating_masses/solve_dense/20 | 0.95 | 0.90 | 0.94 | 0.85 |
+| oscillating_masses/solve_dense/3 | 0.81 | 0.71 | 0.82 | 0.66 |
+| oscillating_masses/solve_multistage/10 | 0.68 | 0.65 | 0.56 | 0.47 |
+| oscillating_masses/solve_multistage/20 | 0.70 | 0.70 | 0.55 | 0.45 |
+| oscillating_masses/solve_multistage/3 | 0.72 | 0.62 | 0.69 | 0.64 |
+| oscillating_masses/solve_sparse/10 | 0.85 | 0.61 | 0.70 | 0.45 |
+| oscillating_masses/solve_sparse/20 | 0.86 | 0.68 | 0.67 | 0.48 |
+| oscillating_masses/solve_sparse/3 | 0.85 | 0.56 | 0.84 | 0.53 |
+| piqp_random_mpc/solve_multistage/4 (held out) | 0.65 | 0.60 | 0.72 | 0.66 |
+| quadcopter_tracking/solve_multistage/10 | 0.69 | 0.64 | 0.65 | 0.57 |
+| race_cars/hess/10 | 1.00 | 0.93 | 1.01 | 0.99 |
+| race_cars/hess/25 (held out) | 1.00 | 0.90 | 0.99 | 1.01 |
+| race_cars/hess/5 (held out) | 1.00 | 0.91 | 1.01 | 1.00 |
+| race_cars/jac/10 | 1.00 | 0.96 | 1.01 | 0.84 |
+| race_cars/jac/25 (held out) | 1.00 | 0.96 | 1.00 | 0.88 |
+| race_cars/jac/5 (held out) | 1.00 | 0.97 | 1.03 | 0.90 |
+| shot_nipm/solve/20 | 0.91 | 0.71 | 0.79 | 0.46 |
+| tinympc_random/solve/10 | 0.78 | 0.68 | 0.56 | 0.43 |
+| tinympc_random/solve/15 (held out) | 0.86 | 0.77 | 0.58 | 0.42 |
+| tinympc_random/solve/6 | 0.72 | 0.66 | 0.79 | 0.69 |
+| tinympc_safety_filter/solve/10 | 0.49 | 0.54 | 0.50 | 0.45 |
+| tinympc_safety_filter/solve/20 | 0.34 | 0.38 | 0.27 | 0.26 |
+| tinympc_safety_filter/solve/30 | 0.40 | 0.44 | 0.31 | 0.27 |
+| unbumpercars/hess/2 (held out) | 0.93 | 0.89 | 1.01 | 1.00 |
+| unbumpercars/hess/3 | 0.87 | 0.83 | 1.00 | 1.00 |
+| unbumpercars/hess/4 (held out) | 0.88 | 0.84 | 0.98 | 1.06 |
+
+</details>
+
+Medians of repeated runs, one core. Radxa Zero 3W: Cortex-A55 with the clock governor at `performance`, zig's clang. Mac: Apple's clang with `-mcpu=native`.
+
+## Where the ideas came from
+
+Three architectures were proposed by independent agents, each with a small working trial, and each criticised the others.
+
+- **Demand on values, storage last** (Fable). The frame that was chosen. Its proposal to make scan bodies ranges of the parent
+  graph was not: it needs a cyclic value. Extending the nested body gives the same result in 300 lines.
+- **Specialize as one operation, and state legality once** (Astra). Kept. Astra also found that demand must join all results of
+  a call: otherwise a call guarded for one result leaves another unwritten. Its general "place" operation with a model of memory
+  traffic was withdrawn by its author.
+- **Drop the range dialect and work on loops** (Neon). Rejected on its own evidence, and withdrawn. Kept from it: build lanes
+  last, keep sums in registers by default, compute four outputs together.
+
+## What the next rule would cost
+
+A rule about values is now a function over stores, with no question about memory. Checking the first entry of each test before
+any loop, the prototype's rule B, is six lines. Four kinds of change are still expensive:
+
+- **Conditions.** `demand.py` is the newest file and held both late bugs. Change it only with new random programs running, `uv run pytest -m slow tests/fuzz`.
+- **Products.** Five separate choices remain in `schedule.py`: copying a scalar operand, swapping loops for the cache, reading
+  lanes into a contiguous buffer, placing products, and picking the lane axis of a matrix-vector product. One shared rule was
+  tried and made a mapped cell 3.5 times slower, because mapped copies need the lane axis contiguous and scalar copies the
+  reduction axis. Removing the first three costs 1.1 to 8.6 times on some cell. The last two (61 lines) barely matter on either
+  board.
+- **The cost of a value** is computed by four functions with four purposes.
+- **The number of lanes** is stored in three layers, so running float32 in twice as many lanes touches all of them.
+
+## What we would do differently
+
+- **Profile before designing.** The last gap on the Mac had been put down to storage for a day. A profile took ten minutes and
+  pointed at maxima.
+- **Build the random tester first.** Random programs whose values are small multiples of powers of two never round, so NumPy
+  must agree bit for bit. It found two crashes that 6,400 tests missed. Two wrong-result bugs were also missed by the twelve
+  quick benchmark cells and caught by the derivative tests.
+- **Never recognise a node by its shape.** Two wrong results came from it on this branch, in the newest file, after a design that set out to avoid it.
+- **Test that an optimization happens.** A wrong filter once turned all fusion off and every test passed.
+- **Look for the statement that makes a rule unnecessary.** For maxima, the width cap and the in-place proof, the gain came from
+  deleting a promise or an estimate, not from a better rule.
+
+## Decisions
+
+Settled on 2026-12-25:
+
+- **Callers promise that buffers do not overlap** (`restrict`, #74). Results may overlap neither the inputs nor each other, so
+  `step(x, u, x)` from C is no longer allowed. The user guide and the generated header say so, and debug builds check it.
+- **A maximum of two zeros may return either zero**, and which one depends on the machine: `maximum(0.0, -0.0)` is `0.0` on ARM
+  and `-0.0` on x86.
+- **The `in_place=` keyword is gone.** It had become an assertion that changed no generated code, and it could be refused at four
+  lanes though accepted at one. Loops share the storage of their carries whenever that is safe.
+- **This branch is polished and merged as one change**, after the random tester, instead of being rebuilt in steps on `main`.
+
+Open:
+
+1. **Does the generated C state its rounding?** Fused multiply-adds are left to the C compiler today, so results can differ in
+   the last bits between compilers. `#pragma STDC FP_CONTRACT OFF` would fix that at some cost in speed.
+2. **May the order of a sum depend on the size budget?** It does on `main` too: a five-term sum is written out in order, or is a
+   loop with partial sums, depending on how much else is written out.
+3. **Vector lanes always use the full width.** Unmeasured on x86.
+4. **Who picks block sizes.** Decision 14 of the roadmap leaves them to the author. The branch lets the compiler compute four
+   independent outputs together, and nothing larger.
+
+The branch departs from the roadmap in the last point, and from `range_ir_2026_12_02/design.md` in having no scatter-add operation, no
+separate in-place proof, and one more step between scheduling and storage.
+
+## Before it merges
+
+1. Measure on la015. Nothing here has run on x86 with lanes.
+2. Rewrite the commits as a series a reviewer can follow, one pass at a time.
+
+Done: the random tester is on `main`, in `tests/fuzz/`, and debug builds check that the caller's buffers do not overlap.
+
+The renderer has three rules about the target that were measured only on ARM: `restrict`, the maximum instruction, and keeping clang from
+vectorizing across loops already written in blocks (needed by one benchmark on the Mac). Switch each off in turn on la015 and keep what matters there.
+
+Also to check on la015: product placement and the lane axis of matrix-vector products. If they do not matter there
+either, delete them.

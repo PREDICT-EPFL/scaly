@@ -258,8 +258,8 @@ and column `%r1`. The second store writes `%out` at every point of the two
 ranges after `over`. It reads the three sines through `%1`, the first store,
 at the column index alone. A store is the value of its buffer after the write,
 which is why a read names a store and not a buffer. The callback's `name` is
-`rangeify`, `inline_stores`, `scalarize` or `schedule`, the pass that has just
-run. [Lowering and optimization](lowering.md) describes the four.
+`rangeify`, `inline_stores`, `fuse`, `scalarize` or `schedule`, the step that
+has just run. [Lowering and optimization](lowering.md) describes them.
 
 ### Range operations
 
@@ -273,7 +273,7 @@ run. [Lowering and optimization](lowering.md) describes the four.
 | `store`                          | Write a value at a position of a buffer, at every point of its ranges |
 | `call`                           | A call, a mapped call, a branch, a print or external C               |
 | `carried_loop`                   | A loop that carries values from one step to the next                 |
-| `sparse_contract`, `scatter_add` | A product over stored sparse entries, and a scatter whose places are known only at run time |
+| `sparse_contract`                | A product over stored sparse entries                                 |
 
 Scalar arithmetic reuses the program dialect's scalar operations and prints
 with the `range.` prefix. A mapped call, a carried loop and a branch hold their
@@ -339,10 +339,10 @@ the listings below show the final program for each example.
 | `buffer`                     | Storage with a shape, data type and address space          |
 | `view`                       | An indexed location in a buffer                            |
 | `load`, `store`              | Read or write one scalar at a view                         |
-| `store_pair`                 | Write two values to adjacent `float64` elements            |
 | `assign`                     | Assign a scalar variable, optionally declaring it          |
 | `block`                      | A sequence of statements                                   |
 | `range`, `for`               | A loop domain and a loop over it                           |
+| `if`, `break_if`             | A choice between two blocks, and an early end of a loop    |
 | `call`                       | Call another procedure                                     |
 | `const_int`, `const_float`, `var` | Scalar constants and variables                        |
 
@@ -358,12 +358,12 @@ the mapped `loop` into a program loop and keeps the `call`:
 
 ```
 prog.module {function_symbols=[[@stages, "stages"], [@model, "model"], [@terminal, "terminal"]], workspace_dtype=float64} {
-  prog.proc @terminal_reordered(%z: memref<20xfloat64>, %cost: memref<1xfloat64>) {device=host, frame_bytes=4096, input_count=1, lowering="auto", reordered_from="terminal", scalarized=True, sz_w=0, workspace_layout=[]} {
-    %v0 = prog.assign prog.load %z[18] : float64 {declare=True}
-    %v1 = prog.assign prog.load %z[19] : float64 {declare=True}
+  prog.proc @terminal(%z: memref<2xfloat64>, %cost: memref<1xfloat64>) {device=host, disjoint=[0, 1], frame_bytes=4096, input_count=1, lowering="auto", scalarized=True, sz_w=0, workspace_layout=[]} {
+    %v0 = prog.assign prog.load %z[0] : float64 {declare=True}
+    %v1 = prog.assign prog.load %z[1] : float64 {declare=True}
     prog.store prog.add(prog.mul(%v0, %v0), prog.mul(%v1, %v1)), %cost[0] : float64
   }
-  prog.proc @stages(%zs: memref<20xfloat64>, %us: memref<10xfloat64>, %J: memref<1xfloat64>) {device=host, fold_reorders=True, frame_bytes=4256, input_count=2, lowering="auto", sz_w=0, workspace_layout=[]} {
+  prog.proc @stages(%zs: memref<20xfloat64>, %us: memref<10xfloat64>, %J: memref<1xfloat64>) {device=host, disjoint=[0, 1, 2], frame_bytes=4256, input_count=2, lowering="auto", sz_w=0, workspace_layout=[]} {
     %s0 = prog.buffer : memref<20xfloat64, private>
     prog.for %it = 0 to 10 step 1 {kind=serial} {
       %v0 = prog.assign prog.mul(%it, 2) : int64 {declare=True}
@@ -372,7 +372,7 @@ prog.module {function_symbols=[[@stages, "stages"], [@model, "model"], [@termina
       prog.store prog.add(%v2, prog.mul(0.1, prog.load %us[%it])), %s0[%v1] : float64
       prog.store prog.add(prog.load %zs[%v0], prog.mul(0.1, %v2)), %s0[%v0] : float64
     }
-    prog.call @terminal_reordered(%s0, %J) {n_in=1, n_out=1, workspace_offsets=[]}
+    prog.call @terminal(%s0[18], %J) {n_in=1, n_out=1, workspace_offsets=[]}
   }
 }
 ```
@@ -380,12 +380,8 @@ prog.module {function_symbols=[[@stages, "stages"], [@model, "model"], [@termina
 A mapped function has no procedure of its own. Its body is lowered inside the
 loop that maps it, where the `starts` and `strides` of the `loop` node became
 the index arithmetic on `%it`. An ordinary `call` keeps a procedure and passes
-it buffers. Here the procedure is `@terminal_reordered`, which is `terminal`
-reading entries 18 and 19 of its argument. `terminal` takes two values, the end
-of `%s0`. Because `terminal` was written out as scalar statements, which the
-`scalarized=True` attribute records, lowering gave a copy of it the indices of
-the slice, and `stages` passes `%s0` whole. A callee kept in loop form would
-take a view of the two entries instead, printed as `%s0[18]`. The C for
+it buffers. `terminal` takes two values, the end of `%s0`, so the call passes a
+view that starts at element 18, printed as `%s0[18]`. The C for
 `stages`, rendered with `vector_width=1`, follows the program line by line:
 
 ```c
@@ -397,7 +393,7 @@ take a view of the two entries instead, printed as `%s0[18]`. The C for
     s0[v1] = (v2 + (0.10000000000000001 * us[it]));
     s0[v0] = (zs[v0] + (0.10000000000000001 * v2));
   }
-  terminal_reordered_raw(s0, J);
+  terminal_raw((s0 + 18), J);
 ```
 
 A function called from anywhere but the entry point can also be written out
@@ -414,8 +410,7 @@ The attributes on a `prog.proc` line are these:
 | `input_count`      | How many leading parameters are inputs, rendered as `const` pointers |
 | `lowering`         | The combined hint of the function's nodes                            |
 | `scalarized`       | Present when the procedure was written out as scalar statements      |
-| `fold_reorders`    | Present on the entry point, whose copies around calls may be folded into the callees |
-| `reordered_from`   | The procedure this one copies with other indices                     |
+| `disjoint`         | The parameters, by position, that no other parameter overlaps        |
 | `workspace_layout` | Element count per dtype, including scratch for callees               |
 | `sz_w`             | Workspace capacity in bytes, including padding                      |
 | `frame_bytes`      | Estimated stack bytes for this procedure                             |
@@ -446,13 +441,13 @@ the lanes of one group. With `vector_width=4`, the loop of `x.sin() * x` over 64
 elements becomes this (trimmed to the loop headers):
 
 ```
-prog.for %i_start = 0 to 64 step %SCALY_WIDTH_4_4_4_4 {kind=serial} {
-  prog.for %i_lane = 0 to prog.minimum(%SCALY_WIDTH_4_4_4_4, prog.sub(64, %i_start)) step 1 {kind=vector} {
+prog.for %i_start = 0 to 64 step %SCALY_WIDTH_4 {kind=serial} {
+  prog.for %i_lane = 0 to prog.minimum(%SCALY_WIDTH_4, prog.sub(64, %i_start)) step 1 {kind=vector} {
 ```
 
-The width is a C macro rather than a number. It is the smaller of the requested
-vector width and a cap derived from the target's vector registers, so the C
-preprocessor settles it for each target.
+The width is a C macro rather than a number, so that with
+`vector_width="auto"` the C preprocessor settles it for each target. A short
+loop limits it to the smallest power of two not below its iteration count.
 [Lowering and optimization](lowering.md#vectorization) describes vectorization.
 
 ### Program verification

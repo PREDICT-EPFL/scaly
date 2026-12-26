@@ -17,16 +17,19 @@ function and on the functions it calls:
 | --- | --- |
 | Normalization | Simplifies the expressions and merges repeated ones |
 | `rangeify` | Turns the expressions into range stores, and decides which values are stored and at which entries |
+| `split_stores` | [Splits a store](#sums-of-scattered-pieces) where the rule that gives its entries changes |
 | `inline_stores` | Puts a stored value back into its readers when recomputing it costs less than storing and reloading it |
-| `scalarize` | Writes out small ranges and short fixed-length loops as scalar stores |
+| `fuse` | [Moves work into the loop](#work-around-a-loop) whose stages it reads or feeds, then splits and inlines again |
+| `scalarize` | Writes out small ranges and short fixed-length loops as scalar stores, and drops the stores of entries nobody reads |
 | `schedule` | Chooses the ranges to vectorize and arranges the others for the C compiler |
-| `bufferize` | Turns each store into a loop nest of the program dialect |
+| `run_when_needed` | Puts work that only some evaluations use [under a condition](#work-under-a-condition) |
+| `bufferize` | Turns each store into a loop nest of the program dialect, and decides which values [share storage](#temporary-storage) |
 | [C preparation](#c-preparation) | Program passes that pack temporaries and shape statements for C |
 
-Lowering verifies the range graph after each of the four range passes, and the
-program before and after C preparation. To watch a function go through the
-range passes, give `lower_function` an `observe_range` callback, as the example
-of [the range dialect](ir.md#the-range-dialect) does.
+Lowering verifies the range graph between these steps, and the program before
+and after C preparation. To watch a function go through the range passes, give
+`lower_function` an `observe_range` callback, as the example of
+[the range dialect](ir.md#the-range-dialect) does.
 
 ## From expressions to stores
 
@@ -110,10 +113,11 @@ of three, so it is stored. One cheap operation on inputs or constants, such as
 an addition, is recomputed instead, because a load costs about as much.
 
 `inline_stores` then looks at each stored value again with its readers known. A
-value that is a few arithmetic operations, read a few times, goes back into its
-readers and loses its buffer. A value that holds a sum, a call, or a library
-function such as `sin`, `exp` or `pow` always stays stored, so that work is
-never repeated.
+value whose entries are each read once goes back into its reader and loses its
+buffer. So does a value that is a few arithmetic operations, when computing it
+again for every reader costs less than storing and loading it. A value that
+holds a sum, a call, or a library function such as `sin`, `exp` or `pow` stays
+stored when it is read more than once, so that work is never repeated.
 
 A called function becomes its own procedure and a `prog.call`. `sc.vmap` becomes
 a loop with the function's body inside it, and `sc.scan` a loop that carries
@@ -159,32 +163,38 @@ four dot products go straight into `out`, with 12 multiplications instead of
 concatenations and scatters, so a gather at the end of a chain reaches back to
 the values it needs.
 
-The final program has one more loop:
+The final program computes the four sums side by side:
 
 ```
 prog.module {
   prog.proc @column(%a: memref<4x3xfloat64>, %b: memref<3x5xfloat64>, %out: memref<4xfloat64>) {
-    %s0 = prog.buffer : memref<3xfloat64, private>
-    prog.for %i = 0 to 3 step 1 {kind=global} {
-      prog.store prog.load %b[prog.add(prog.mul(%i, 5), 2)], %s0[%i] : float64
-    }
-    prog.for %i_2 = 0 to 4 step 1 {kind=global} {
+    prog.for %i = 0 to 4 step 4 {kind=serial} {
       %acc = prog.assign 0 : float64 {declare=True}
-      %v = prog.assign prog.mul(%i_2, 3) : int64 {declare=True}
+      %acc_2 = prog.assign 0 : float64 {declare=True}
+      %acc_3 = prog.assign 0 : float64 {declare=True}
+      %acc_4 = prog.assign 0 : float64 {declare=True}
       prog.for %r = 0 to 3 step 1 {kind=reduce} {
-        %acc = prog.assign prog.add(%acc, prog.mul(prog.load %a[prog.add(%v, %r)], prog.load %s0[%r])) : float64
+        %v = prog.assign prog.mul(%r, 5) : int64 {declare=True}
+        %v_2 = prog.assign prog.add(%v, 2) : int64 {declare=True}
+        %v_3 = prog.assign prog.load %b[%v_2] : float64 {declare=True}
+        %acc = prog.assign prog.add(%acc, prog.mul(prog.load %a[prog.add(prog.mul(%i, 3), %r)], %v_3)) : float64 {ordered_reduction=True}
+        %acc_2 = prog.assign prog.add(%acc_2, prog.mul(prog.load %a[prog.add(prog.mul(prog.add(1, %i), 3), %r)], %v_3)) : float64 {ordered_reduction=True}
+        %acc_3 = prog.assign prog.add(%acc_3, prog.mul(prog.load %a[prog.add(prog.mul(prog.add(2, %i), 3), %r)], %v_3)) : float64 {ordered_reduction=True}
+        %acc_4 = prog.assign prog.add(%acc_4, prog.mul(prog.load %a[prog.add(prog.mul(prog.add(3, %i), 3), %r)], %v_3)) : float64 {ordered_reduction=True}
       }
-      prog.store %acc, %out[%i_2] : float64
+      prog.store %acc, %out[%i] : float64
+      prog.store %acc_2, %out[prog.add(1, %i)] : float64
+      prog.store %acc_3, %out[prog.add(2, %i)] : float64
+      prog.store %acc_4, %out[prog.add(3, %i)] : float64
     }
   }
 }
 ```
 
-`schedule` added the first loop. The four sums all read the same column of `b`
-at a stride of five, so it copies the column into three adjacent elements once.
-When the sums run without vector lanes, the copy is limited to 4096 elements, a
-field of `ScheduleTarget`. A larger operand is read where it lies, so that a
-large weight matrix is not copied into the caller's workspace.
+`schedule` groups the rows four at a time, which lets the C compiler keep the
+four partial sums in one or two vector registers. The outer loop steps by four
+and here runs once. The four sums read the same column of `b`, so each of its
+entries is loaded once for all of them.
 
 When a value read in part must still be stored, its buffer holds only what is
 asked for. An elementwise value with several axes is stored over the smallest
@@ -297,23 +307,15 @@ entry point, which keeps its calls.
 A hint only chooses between loops and scalar code. Every other step still runs
 on a `.block()` function.
 
-The copies around the entry point's calls are the exception to keeping those
-calls as written. A procedure reads each argument as adjacent elements in
-row-major order. A contiguous slice or a reshape of a buffer already is that,
-so the call takes a pointer into the caller's buffer and nothing is copied. A
-slice of `xs` that starts at element 30 is passed as `xs + 30` in C. The caller
-still copies an argument into a temporary before the call when it writes that
-buffer again before the last call that reads the argument, or when the
-argument's elements are not adjacent in that order, as in a strided or
-transposed slice or a sparse value declared in another layout. A result that
-lands on such elements is copied out the same way. When the callee is scalar
-code, its loads and stores have constant indices. `fold_reorders` then gives a
-copy of the callee the caller's indices instead, and the copy loop, its index
-table and its temporary disappear. A scalar callee reads a contiguous slice
-this way too, in place of taking a pointer. The procedure
-`@terminal_reordered` in
-[Calls and loops after lowering](ir.md#calls-and-loops-after-lowering) is such
-a copy. A temporary that two calls read stays.
+A procedure reads each argument as adjacent elements in row-major order. A
+contiguous slice or a reshape of a buffer already is that, so the call takes a
+pointer into the caller's buffer and nothing is copied. A slice of `xs` that
+starts at element 30 is passed as `xs + 30` in C. The caller still copies an
+argument into a temporary before the call when it writes that buffer again
+before the last call that reads the argument, or when the argument's elements
+are not adjacent in that order, as in a strided or transposed slice or a sparse
+value declared in another layout. A result that lands on such elements is
+copied out the same way.
 
 ## Work shared across stages
 
@@ -342,10 +344,14 @@ front of the loop, where it runs once:
 prog.module {
   prog.proc @horizon(%xs: memref<15xfloat64>, %weights: memref<9xfloat64>, %ys: memref<15xfloat64>) {
     %s0 = prog.buffer : memref<9xfloat64, private>
-    prog.store_pair prog.exp(prog.load %weights[0]), prog.exp(prog.load %weights[1]), %s0[0] : float64
-    prog.store_pair prog.exp(prog.load %weights[2]), prog.exp(prog.load %weights[3]), %s0[2] : float64
-    prog.store_pair prog.exp(prog.load %weights[4]), prog.exp(prog.load %weights[5]), %s0[4] : float64
-    prog.store_pair prog.exp(prog.load %weights[6]), prog.exp(prog.load %weights[7]), %s0[6] : float64
+    prog.store prog.exp(prog.load %weights[0]), %s0[0] : float64
+    prog.store prog.exp(prog.load %weights[1]), %s0[1] : float64
+    prog.store prog.exp(prog.load %weights[2]), %s0[2] : float64
+    prog.store prog.exp(prog.load %weights[3]), %s0[3] : float64
+    prog.store prog.exp(prog.load %weights[4]), %s0[4] : float64
+    prog.store prog.exp(prog.load %weights[5]), %s0[5] : float64
+    prog.store prog.exp(prog.load %weights[6]), %s0[6] : float64
+    prog.store prog.exp(prog.load %weights[7]), %s0[7] : float64
     prog.store prog.exp(prog.load %weights[8]), %s0[8] : float64
     prog.for %it = 0 to 5 step 1 {kind=serial} {
       %v0 = prog.assign prog.mul(%it, 3) : int64 {declare=True}
@@ -398,6 +404,105 @@ The 15-element intermediate result is gone, and so is the work for the two
 outputs per stage that nothing reads. The loop writes straight into `first`,
 and the procedure declares no buffer of its own.
 
+## Work around a loop
+
+A loop is rarely alone. Something prepares its inputs, and something uses its
+results. Here the caller scales the stages before the loop, and adds the scaled
+values to the results after it:
+
+```python
+@sc.function
+def stage(x: sc.Vector3d) -> Annotated[sc.DenseTensor, "y"]:
+    return x.sin().block()
+
+@sc.function
+def damped(xs: Annotated[sc.MatrixXd, (50, 3)]) -> Annotated[sc.DenseTensor, "ys"]:
+    scaled = xs * 0.5
+    return sc.vmap(stage, 50)(scaled) + scaled
+```
+
+As written, this takes three passes over the 150 values, with a buffer of 150
+elements between each pass and the next. `fuse` moves both computations into
+the body of the loop, because each stage uses three entries of `scaled` and the
+sum uses three entries of each stage:
+
+```
+prog.module {
+  prog.proc @damped(%xs: memref<50x3xfloat64>, %ys: memref<50x3xfloat64>) {
+    %s0 = prog.buffer : memref<3xfloat64, private>
+    prog.for %it = 0 to 50 step 1 {kind=serial} {
+      prog.for %i = 0 to 3 step 1 {kind=global} {
+        prog.store prog.sin(prog.mul(prog.load %xs[prog.add(prog.mul(%it, 3), %i)], 0.5)), %s0[%i] : float64
+      }
+      prog.for %i_2 = 0 to 3 step 1 {kind=global} {
+        %v0 = prog.assign prog.add(prog.mul(%it, 3), %i_2) : int64 {declare=True}
+        prog.store prog.add(prog.load %s0[%i_2], prog.mul(prog.load %xs[%v0], 0.5)), %ys[%v0] : float64
+      }
+    }
+  }
+}
+## 1 AttributeError module 'scaly' has no attribute 'ScalarF64'
+## 2 TypeError scan() missing 1 required keyword-only argument: 'length'
+```
+
+One temporary of three elements is left. The values of a stage are used while
+they are still in the processor's cache, which matters most on a long horizon.
+The same happens around an `sc.scan`. A computation that reads the stages in
+another order, such as a reversal of the horizon, stays outside the loop.
+
+## Work under a condition
+
+`sc.where` with one condition for the whole array leaves a choice that is made
+once. Everything that only one side uses can then be skipped:
+
+```python
+@sc.function
+def select(x: Annotated[sc.VectorXd, 20], on: sc.Scalar64) -> Annotated[sc.DenseTensor, "y"]:
+    weights = x.exp()
+    return sc.where(on > 0, weights / weights.sum(), x)
+```
+
+```
+prog.module {
+  prog.proc @select(%x: memref<20xfloat64>, %on: memref<1xfloat64>, %y: memref<20xfloat64>) {
+    %s0 = prog.buffer : memref<20xfloat64, private>
+    prog.if prog.lt(0, prog.load %on[0]) {
+      prog.for %i = 0 to 20 step 1 {kind=global} {
+        prog.store prog.exp(prog.load %x[%i]), %s0[%i] : float64
+      }
+    } else {
+    }
+    %s1 = prog.buffer : memref<1xfloat64, private>
+    prog.if prog.lt(0, prog.load %on[0]) {
+      %acc = prog.assign 0 : float64 {declare=True}
+      prog.for %r = 0 to 20 step 1 {kind=reduce} {
+        %acc = prog.assign prog.add(%acc, prog.load %s0[%r]) : float64 {ordered_reduction=True}
+      }
+      prog.store %acc, %s1[0] : float64
+    } else {
+    }
+    prog.if prog.lt(0, prog.load %on[0]) {
+      %v = prog.assign prog.load %s1[0] : float64 {declare=True}
+      prog.for %i_2 = 0 to 20 step 1 {kind=global} {
+        prog.store prog.div(prog.load %s0[%i_2], %v), %y[%i_2] : float64
+      }
+    } else {
+      prog.for %i_3 = 0 to 20 step 1 {kind=global} {
+        prog.store prog.load %x[%i_3], %y[%i_3] : float64
+      }
+    }
+  }
+}
+```
+
+`run_when_needed` walks back from the results. The division reads the weights
+and their sum only when `on` is positive, so both are computed under the same
+test. The other case copies `x` and evaluates no exponential. A condition that
+differs from entry to entry stays inside the loop as a choice between two
+values, and both may then be computed. So does any condition inside a mapped
+stage that runs in [vector lanes](#vectorization), because the lanes of a group
+run together.
+
 ## Sums of scattered pieces
 
 The gradient of a function of overlapping slices adds one zero-padded
@@ -406,44 +511,46 @@ filled with zeros, and then the temporaries would be summed:
 
 ```python
 @sc.function
-def cost(x: Annotated[sc.VectorXd, 6]) -> Annotated[sc.DenseTensor, "c"]:
-    return (x[0:4].sin()).sum() + (x[2:6].cos()).sum()
+def cost(x: Annotated[sc.VectorXd, 24]) -> Annotated[sc.DenseTensor, "c"]:
+    return (x[0:16].sin()).sum() + (x[8:24].cos()).sum()
 ```
 
 `rangeify` instead asks each contribution only for the entries where it lands,
-and splits the output's store where the set of contributions changes.
-`sc.gradient(cost)` lowers to:
+and `split_stores` splits the output's store where the set of contributions
+changes. `sc.gradient(cost)` lowers to:
 
 ```
 prog.module {
-  prog.proc @cost_grad_c_x(%x: memref<6xfloat64>, %grad_c_x: memref<6xfloat64>) {
-    %s0 = prog.buffer : memref<4xfloat64, private>
-    prog.for %i = 0 to 4 step 1 {kind=global} {
-      prog.store prog.cos(prog.load %x[%i]), %s0[%i] : float64
+  prog.proc @cost_grad_c_x(%x: memref<24xfloat64>, %grad_c_x: memref<24xfloat64>) {
+    %s0 = prog.buffer : memref<16xfloat64, private>
+    prog.for %i = 0 to 16 step 1 {kind=global} {
+      prog.store prog.neg(prog.sin(prog.load %x[prog.add(%i, 8)])), %s0[%i] : float64
     }
-    prog.for %i_2 = 0 to 2 step 1 {kind=global} {
-      prog.store prog.add(0, prog.load %s0[%i_2]), %grad_c_x[%i_2] : float64
+    %s1 = prog.buffer : memref<16xfloat64, private>
+    prog.for %i_2 = 0 to 16 step 1 {kind=global} {
+      prog.store prog.cos(prog.load %x[%i_2]), %s1[%i_2] : float64
     }
-    %s1 = prog.buffer : memref<4xfloat64, private>
-    prog.for %i_3 = 0 to 4 step 1 {kind=global} {
-      prog.store prog.neg(prog.sin(prog.load %x[prog.add(%i_3, 2)])), %s1[%i_3] : float64
+    prog.for %i_3 = 0 to 8 step 1 {kind=global} {
+      prog.store prog.load %s1[%i_3], %grad_c_x[%i_3] : float64
     }
-    prog.for %i_4 = 0 to 2 step 1 {kind=global} {
-      prog.store prog.add(0, prog.load %s1[prog.add(%i_4, 2)]), %grad_c_x[prog.add(%i_4, 4)] : float64
+    prog.for %i_4 = 0 to 8 step 1 {kind=global} {
+      prog.store prog.load %s0[prog.add(%i_4, 8)], %grad_c_x[prog.add(%i_4, 16)] : float64
     }
-    prog.for %i_5 = 0 to 2 step 1 {kind=global} {
-      %v0 = prog.assign prog.add(%i_5, 2) : int64 {declare=True}
-      prog.store prog.add(prog.add(0, prog.load %s1[%i_5]), prog.load %s0[%v0]), %grad_c_x[%v0] : float64
+    prog.for %i_5 = 0 to 8 step 1 {kind=global} {
+      %v0 = prog.assign prog.add(%i_5, 8) : int64 {declare=True}
+      prog.store prog.add(prog.load %s0[%i_5], prog.load %s1[%v0]), %grad_c_x[%v0] : float64
     }
   }
 }
 ```
 
 The slices of `x` are read in place. Each derivative is stored once, in `%s0`
-and `%s1`, because two pieces of the output read it. Elements 0 and 1 of the
-gradient take the cosine alone, elements 4 and 5 the negated sine alone, and
-elements 2 and 3 their sum. The output is never zeroed, and the two six-element
-temporaries never exist.
+and `%s1`, because two pieces of the output read it. The first eight elements of
+the gradient take the cosine alone, the last eight the negated sine alone, and
+the eight between them their sum. The output is never zeroed, and the two
+24-element temporaries never exist. A split has to pay for the loops it adds.
+Pieces of only two or three elements stay in one loop, which picks their
+entries through small constant tables.
 
 ## Repeated constant tables
 
@@ -511,16 +618,15 @@ group helper and its caller:
 static inline void lanes_1(long long i, long long n, double* out, const double* x, const double* y) {
   for (long long k = 0; k < n; ++k) {
     double v0 = y[((i + k) < 9 ? (i + k) : 9)];
-    int64_t v1 = ((i + k) < 9 ? (i + k) : 9);
-    out[v1] = ((sin(x[v1]) + v0) * v0);
+    out[((i + k) < 9 ? (i + k) : 9)] = ((sin(x[((i + k) < 9 ? (i + k) : 9)]) + v0) * v0);
   }
 }
-static inline void SCALY_KERNEL_f(const double* x, const double* y, double* out) {
-  for (long long i_start = 0; i_start <= 10 - SCALY_WIDTH_4_4_4_4; i_start += SCALY_WIDTH_4_4_4_4) {
-    lanes_1(i_start, SCALY_WIDTH_4_4_4_4, out, x, y);
+static inline void SCALY_KERNEL_f(const double* __restrict x, const double* __restrict y, double* __restrict out) {
+  for (long long i_start = 0; i_start <= 10 - SCALY_WIDTH_4; i_start += SCALY_WIDTH_4) {
+    lanes_1(i_start, SCALY_WIDTH_4, out, x, y);
   }
-#if (10 % SCALY_WIDTH_4_4_4_4) != 0
-  lanes_1(10 - 10 % SCALY_WIDTH_4_4_4_4, 10 % SCALY_WIDTH_4_4_4_4, out, x, y);
+#if (10 % SCALY_WIDTH_4) != 0
+  lanes_1(10 - 10 % SCALY_WIDTH_4, 10 % SCALY_WIDTH_4, out, x, y);
 #endif
 }
 ```
@@ -531,21 +637,19 @@ number of valid lanes. Every lane's index is clamped to the last element, 9, so
 no lane reads past the end of an input. Only valid lanes are stored. The arrays
 therefore need no padding, and their layout does not depend on the width.
 
-`SCALY_WIDTH_4_4_4_4` is a preprocessor macro, so the width is fixed when the
-C is compiled. It is the requested width, capped for each loop by an estimate
-of how many values the loop body keeps live against the number of vector
-registers on the target, so a large body gets a smaller width. It is also
-capped at the smallest power of two not below the loop's iteration count. In
-the default `gnu` dialect the helper uses a vector type. It loads and stores
-whole groups from the first element when all lanes are valid, and falls back
-to a per-lane loop with the clamped indices for the partial group.
+`SCALY_WIDTH_4` is a preprocessor macro, so the width is fixed when the C is
+compiled. It is the smaller of the module's vector width and a limit for this
+loop, the smallest power of two not below its iteration count. In the default
+`gnu` dialect the helper uses a vector type. It loads and stores whole groups
+from the first element when all lanes are valid, and falls back to a per-lane
+loop with the clamped indices for the partial group.
 
 A range qualifies when it has at least as many iterations as the width, when
 each iteration writes an element no other iteration touches, and when the
 store's values all have one floating-point type. A mapped loop is vectorized as
 a whole, with its stage inside. A store stays scalar if it converts between
-floating-point types, takes a maximum or a minimum over a range, or still
-holds a call.
+floating-point types, takes a maximum or a minimum over a range for each of its
+entries, or still holds a call.
 
 A long sum is vectorized too. It keeps one partial sum per lane and adds the
 partial sums at the end, so it adds its terms in another order than the
@@ -555,17 +659,15 @@ partial sums at the end, so it adds its terms in another order than the
 
 `bufferize` leaves a complete program. The passes that follow do not change
 what it computes. They run in the order of `PASS_PIPELINE` in
-`src/scaly/passes/program/__init__.py`, after `fold_reorders`:
+`src/scaly/passes/program/__init__.py`:
 
 | Pass | What it does |
 | --- | --- |
-| `fold_reorders` | Folds the copies around the entry point's calls into [copies of the callees](#loops-or-scalar-code) |
 | `prune_procedures` | Removes procedures that nothing calls any more |
 | `merge_procedures` | Keeps one definition of procedures that are equal up to their local names, such as the procedures of two argument supports or two copies of one branch, and sends every call to it |
-| `pack_masks` | Stores the constant tables of zeros and ones that assemble a compressed Hessian as bits, and splits their loop so that it vectorizes |
 | `hoist_reciprocals` | With `reciprocal=True`, turns a division by a value that a loop does not change into a multiplication |
+| `mark_disjoint` | Records which pointers of a procedure can never overlap, which the C states with `restrict` |
 | `pack_workspace` | Shares storage between temporaries whose lifetimes do not overlap |
-| `coalesce_stores` | Pairs stores to adjacent `float64` elements, the `prog.store_pair` lines above |
 | `prepare_scalar` | Bounds scalar expression depth in statements that still need scalar scheduling |
 | `narrow_tables` | Stores each constant index table as `uint8_t` or `int32_t` when its entries fit, and converts every entry it reads back to `int64_t` |
 
@@ -574,9 +676,52 @@ rendering C.
 
 ## Temporary storage
 
-`pack_workspace` lets temporaries share memory when their lifetimes do not
-overlap. In this function each of `P` and `Q` is read at two places by its own
-sum, so both are stored, and `P` is dead before `Q` is computed:
+Two decisions keep temporaries few. `bufferize` first asks whether two values
+can live in the same buffer, and `pack_workspace` then lets different buffers
+share memory when their lifetimes do not overlap.
+
+The first decision removes copies. A scan replaces its state at every step, and
+the new state can be written over the old one if no later read of the step still
+needs an old entry:
+
+```python
+@sc.function
+def step(x: Annotated[sc.VectorXd, 20], u: Annotated[sc.VectorXd, 20]) -> Annotated[sc.DenseTensor, "xn"]:
+    return (x + 0.1 * (u - x.sin())).block()
+
+@sc.function
+def rollout(x0: Annotated[sc.VectorXd, 20], us: Annotated[sc.MatrixXd, (50, 20)]) -> Annotated[sc.DenseTensor, "x"]:
+    x, _ = sc.scan(step, x0, (us,), length=50)
+    return x
+```
+
+```
+prog.module {
+  prog.proc @rollout(%x0: memref<20xfloat64>, %us: memref<50x20xfloat64>, %x: memref<20xfloat64>) {
+    prog.for %i = 0 to 20 step 1 {kind=serial} {
+      prog.store prog.load %x0[%i], %x[%i] : float64
+    }
+    prog.for %i_loop = 0 to 50 step 1 {kind=serial, carried} {
+      prog.for %i_2 = 0 to 20 step 1 {kind=global} {
+        %v0 = prog.assign prog.load %x[%i_2] : float64 {declare=True}
+        prog.store prog.add(%v0, prog.mul(0.1, prog.sub(prog.load %us[prog.add(prog.mul(%i_loop, 20), %i_2)], prog.sin(%v0)))), %x[%i_2] : float64
+      }
+    }
+  }
+}
+```
+
+The old state, the new state and the output are one buffer. Each entry of the
+new state reads only the same entry of the old one, which is still there when
+it is needed. A step that computed `A @ x` instead would read every old entry
+for each new one. The state would then alternate between the two halves of a
+buffer twice its size, which still avoids a copy at every step. `bufferize`
+compares the entries each statement reads and writes, in the order they run,
+and keeps two values in one buffer only when no read can see the wrong one.
+
+The second decision concerns values that stay apart. In this function each of
+`P` and `Q` is read at two places by its own sum, so both are stored, and `P` is
+dead before `Q` is computed:
 
 ```python
 @sc.function
@@ -653,7 +798,9 @@ treats every operand as a real number. To put a NaN in a model, write
 The scalar, loop and vectorized forms of the same function are not promised to
 give bit-identical results. Their expression trees differ, and the C compiler
 rounds each one its own way. A [vectorized sum](#vectorization) also adds its
-terms in another order. The forms can differ at invalid operations too, because
+terms in another order. A maximum or minimum is split the same way, which
+changes only which of two equal zeros, `0.0` or `-0.0`, it returns. The forms can differ at
+invalid operations too, because
 [scalarization skips known-zero entries](#loops-or-scalar-code). Neither the
 JIT nor the recipe for exported code enables `-ffast-math`. Both pass
 `-fno-math-errno`, and the lowering hints do not change these flags.
