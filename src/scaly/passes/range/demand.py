@@ -40,6 +40,7 @@ from .symbolic import (
   bounds,
   box_of,
   buffer_of,
+  from_box,
   is_const,
   ranges,
   scalar_args,
@@ -134,9 +135,16 @@ def _entries(at: RangeNode) -> Entries:
     return frozenset((int(at.attrs["value"]),))
   if not static(at):
     return None
-  axes, _ = box_of((at,))
-  data = _grid(at, axes)
-  return None if data is None else frozenset(map(int, np.unique(data)))
+  # A loop whose length varies reaches only part of its box.
+  trips = {r: r.args[0] for r in ranges(at) if isinstance(d := domain_of(r), Carried) and d.trip and static(r.args[0])}
+  axes, _ = box_of((at, *trips.values()))
+  if (data := _grid(at, axes)) is None:
+    return None
+  reached = np.ones(data.shape, dtype=bool)
+  for r, trip in trips.items():
+    if (last := _grid(trip, axes)) is not None:
+      reached &= np.moveaxis(np.moveaxis(last, axes.index(r), -1) > np.arange(data.shape[axes.index(r)]), -1, axes.index(r))
+  return frozenset(map(int, np.unique(data[reached])))
 
 
 def _affine(data: np.ndarray, axes: Sequence[RangeNode]) -> RangeNode | None:
@@ -155,9 +163,26 @@ def _affine(data: np.ndarray, axes: Sequence[RangeNode]) -> RangeNode | None:
   return simplify(value) if np.array_equal(predicted, data) else None
 
 
-def _cut(store: RangeNode, live: np.ndarray) -> RangeNode:
+def _cut(store: RangeNode, live: np.ndarray, readers: frozenset[RangeNode] | None) -> RangeNode:
+  """``store`` writing only its ``live`` points: a smaller box, one shorter loop when each row is an interval, or a list of places.
+
+  ``readers`` are the positions it is read at, or ``None`` when some are unknown.
+  """
+  loops = store.args[3:]
+  kept = [np.flatnonzero(live.any(tuple(k for k in range(live.ndim) if k != axis))) for axis in range(live.ndim)]
+  shifts = {
+    r: range_(r.attrs["id"], Dense(len(k))) + int(k[0])
+    for r, k in zip(loops, kept, strict=True)
+    if isinstance(d := domain_of(r), Dense) and k[-1] - k[0] + 1 == len(k) < d.length
+  }
+  if shifts:
+    live = live[tuple(slice(int(k[0]), int(k[-1]) + 1) if r in shifts else slice(None) for r, k in zip(loops, kept, strict=True))]
+    store = _along(store, shifts, tuple(next(iter(ranges(shifts[r]))) if r in shifts else r for r in loops))
+    loops = store.args[3:]
+  if live.all():
+    return store
+  *outer, axis = loops
   # An interval with affine bounds can become one shorter loop without testing each point.
-  *outer, axis = store.args[3:]
   trip = live.shape[-1]
   counts = np.count_nonzero(live, axis=-1)
   starts = np.where(counts, np.argmax(live, axis=-1), 0)
@@ -166,16 +191,22 @@ def _cut(store: RangeNode, live: np.ndarray) -> RangeNode:
   uid = axis.attrs["id"]
   if offset is not None and stop is not None and np.array_equal(live, (starts[..., None] <= columns) & (columns < (starts + counts)[..., None])):
     r = range_(uid, Dense(int(stop.attrs["value"]))) if is_const(stop) else range_(uid, Carried(trip, trip=True), stop)
-    position = r + offset if offset is not const(0) else r
-  elif not outer and store.args[2].op != RangeOp.INDEX:  # a list of places costs more than the copies it saves
-    kept = np.flatnonzero(live)
-    r = range_(uid, Dense(len(kept)))
-    position = index(table(kept), r)
-  else:
+    return _along(store, {axis: r + offset if offset is not const(0) else r}, (*outer, r))
+  value = store.args[2]
+  if value.op == RangeOp.INDEX or readers is None:  # a list of places costs more than the copies it saves
     return store
-  mapping = {axis: position}
+  # A product runs faster whole than a tenth of it does entry by entry. Another value stays a box
+  # when its readers go over the whole box, since they then choose its entries with a mask.
+  dense = any(isinstance(domain_of(r), Dense) for n in toposort((value,), scalar_args) if n.op == RangeOp.REDUCE for r in n.args[2:])
+  if 10 * np.count_nonzero(live) <= live.size if dense else sum(math.prod(box_of((at,))[1]) for at in readers) < live.size:
+    r = range_(uid, Dense(int(np.count_nonzero(live))))
+    return _along(store, {a: index(table(k), r) for a, k in zip(loops, np.nonzero(live), strict=True)}, (r,))
+  return store
+
+
+def _along(store: RangeNode, mapping: dict[RangeNode, RangeNode], loops: tuple[RangeNode, ...]) -> RangeNode:
   dest, at, value = store.args[:3]
-  return RangeNode(store.op, (dest, specialize(at, mapping), specialize(value, mapping), *outer, r), store.attrs, dtype=store.dtype)
+  return RangeNode(store.op, (dest, specialize(at, mapping), specialize(value, mapping), *loops), store.attrs, dtype=store.dtype)
 
 
 def _terms(node: RangeNode) -> list[RangeNode] | None:
@@ -239,7 +270,9 @@ def _join(groups: Sequence[Entries]) -> Entries:
   return entries
 
 
-def _read_entries(g: RangeGraph, inputs: InputDemand, *, cut: bool) -> tuple[dict[RangeNode, Entries], dict[RangeNode, RangeNode]]:
+def _read_entries(
+  g: RangeGraph, inputs: InputDemand, *, cut: bool, reshape: bool = False
+) -> tuple[dict[RangeNode, Entries], dict[RangeNode, RangeNode]]:
   """The entries read of each buffer version, and what each private store becomes when it writes only those (with ``cut``)."""
   entries: dict[RangeNode, Entries] = {}
   stores: dict[RangeNode, RangeNode] = {}
@@ -291,8 +324,8 @@ def _read_entries(g: RangeGraph, inputs: InputDemand, *, cut: bool) -> tuple[dic
           dead = not np.any(live)
           if not dead and coords is not None and not is_update(stmt):
             before = coords.difference(map(int, written[live]))
-            if not np.all(live) and not stmt.attrs:
-              stores[stmt] = _cut(stmt, live)
+            if reshape and not np.all(live) and not stmt.attrs:
+              stores[stmt] = _cut(stmt, live, found)
       if dead:
         stores[stmt] = dest
         read(dest, coords, found)
@@ -323,19 +356,55 @@ def _rebuild(g: RangeGraph, become: Callable[[RangeNode], RangeNode], nested: Ca
   return g.with_roots([new[become(r)] for r in g.roots])
 
 
-def write_what_is_read(g: RangeGraph, inputs: InputDemand) -> RangeGraph:
+def _compact(g: RangeGraph) -> RangeGraph:
+  """``g`` with each private buffer holding only the entries that are written, where every position stays as simple."""
+  sites: dict[RangeNode, list[RangeNode]] = {}
+  kept_whole: set[RangeNode] = set()
+  nodes = toposort(g.roots)
+  for n in nodes:
+    if n.op in CONTROL or n.op == RangeOp.SPARSE_CONTRACT:
+      kept_whole.update(map(buffer_of, (n, *n.args)))
+    elif n.op in (RangeOp.STORE, RangeOp.INDEX) and (buffer := buffer_of(n.args[0])).op == RangeOp.PARAM and buffer.attrs["kind"] == "private":
+      sites.setdefault(buffer, []).append(n)
+  new: dict[RangeNode, RangeNode] = {}
+  for buffer, uses in sites.items():
+    size = buffer.attrs["size"]
+    if buffer in kept_whole or not 1 < size <= WORK_LIMIT:
+      continue
+    axes = {n.args[1]: box_of((n.args[1],))[0] for n in uses}
+    grids = {at: _grid(at, free) for at, free in axes.items()}
+    written = np.zeros(size, dtype=bool)
+    if any(grid is None or grid.size and not 0 <= grid.min() <= grid.max() < size for grid in grids.values()):
+      continue
+    for n in uses:
+      if n.op == RangeOp.STORE:
+        written[grids[n.args[1]]] = True
+    if written.all() or not written.any():
+      continue
+    rank = np.cumsum(written) - 1
+    moved = {at: from_box(rank[grid], axes[at]) for at, grid in grids.items()}
+    if not all(written[grids[at]].all() for at in moved):
+      continue
+    new[buffer] = param(buffer.attrs["name"], int(written.sum()), buffer.dtype, "private")
+    for n in uses:
+      new[n] = RangeNode(n.op, (n.args[0], moved[n.args[1]], *n.args[2:]), n.attrs, dtype=n.dtype)
+  return _rebuild(g, lambda n: new.get(n, n), lambda _, b: b) if new else g
+
+
+def write_what_is_read(g: RangeGraph, inputs: InputDemand, *, reshape: bool = False) -> RangeGraph:
   """Write only the entries of private buffers that something reads, including inside nested graphs."""
 
   @cache
   def graph(g: RangeGraph) -> RangeGraph:
-    _, stores = _read_entries(g, inputs, cut=True)
+    _, stores = _read_entries(g, inputs, cut=True, reshape=reshape)
 
     def become(n: RangeNode) -> RangeNode:
       while n in stores and stores[n] is n.args[0]:
         n = n.args[0]
       return stores.get(n, n)
 
-    return _rebuild(g, become, lambda _, b: graph(b))
+    new = _rebuild(g, become, lambda _, b: graph(b))
+    return _compact(new) if reshape else new
 
   return graph(g)
 

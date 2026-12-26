@@ -120,8 +120,8 @@ def lower_function(
     graph = replace(graph, auto_scalarize=original is not fun)
     for name, run in (
       ("rangeify", lambda g: g),
-      ("inline_stores", lambda g: inline_stores(split_stores(g))),
-      ("fuse", lambda g: drop_unread(split_stores(inline_stores(fuse(g, lambda: scope.allocate("s"))), inlined=True))),
+      ("inline_stores", lambda g: inline_stores(split_stores(narrow(g)))),
+      ("fuse", lambda g: drop_unread(split_stores(narrow(inline_stores(fuse(g, lambda: scope.allocate("s")))), inlined=True))),
       ("scalarize", lambda g: write_what_is_read(scalarize(g, target, templates=template), inputs_read)),
     ):
       graph = timed(name, run, graph)
@@ -133,6 +133,9 @@ def lower_function(
     return graph
 
   inputs_read = InputDemand(lambda symbol: template(symbol) if symbol in functions else None)
+
+  def narrow(g: RangeGraph) -> RangeGraph:
+    return write_what_is_read(g, inputs_read, reshape=True)
 
   def lower(symbol: str) -> None:
     original, _ = functions[symbol]

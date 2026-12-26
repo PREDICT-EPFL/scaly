@@ -313,17 +313,17 @@ def test_a_matrix_read_in_overlapping_slices_stages_the_demand_box(start: int) -
 
 @needs_cc
 @pytest.mark.parametrize("expensive", [False, True], ids=["inlined", "staged"])
-def test_disjoint_matrix_slices_keep_an_affine_box_on_both_axes(expensive: bool) -> None:
+def test_disjoint_matrix_slices_compute_only_the_entries_read(expensive: bool) -> None:
   @sc.function(f"disjoint_boxes_{expensive}")
   def disjoint_boxes(x: Annotated[sc.MatrixXd, (20, 30)]):
     y = x.sin() if expensive else x * x
     return (y[7:9, 11:14] + y[10:12, 13:16]).block()
 
   program = lower_function(disjoint_boxes)
-  assert executed(program)[ProgramOp.SIN] == (25 if expensive else 0)
+  assert executed(program)[ProgramOp.SIN] == (12 if expensive else 0)
   proc = main_proc(program)
   assert bool(_buffers(proc, "private")) is expensive
-  assert _divisions(proc) == 0 and not _buffers(proc, "constant")
+  assert _divisions(proc) == 0 and (expensive or not _buffers(proc, "constant"))
   x = np.random.default_rng(559).normal(size=(20, 30))
   y = np.sin(x) if expensive else x * x
   np.testing.assert_allclose(disjoint_boxes(x), y[7:9, 11:14] + y[10:12, 13:16], rtol=1e-14, atol=1e-14)

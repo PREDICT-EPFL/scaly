@@ -16,10 +16,11 @@ function and on the functions it calls:
 | Step | What it does |
 | --- | --- |
 | Normalization | Simplifies the expressions and merges repeated ones |
-| `rangeify` | Turns the expressions into range stores, and decides which values are stored and at which entries |
+| `rangeify` | Turns the expressions into range stores, and decides which values are stored |
+| `write_what_is_read` | Shrinks each stored value to [the entries its readers use](#entries-no-reader-uses) |
 | `split_stores` | [Splits a store](#sums-of-scattered-pieces) where the rule that gives its entries changes |
 | `inline_stores` | Puts a stored value back into its readers when recomputing it costs less than storing and reloading it |
-| `fuse` | [Moves work into the loop](#work-around-a-loop) whose stages it reads or feeds, then splits and inlines again |
+| `fuse` | [Moves work into the loop](#work-around-a-loop) whose stages it reads or feeds, then repeats the three steps above |
 | `scalarize` | Writes out small ranges and short fixed-length loops as scalar stores, and drops the stores of entries nobody reads |
 | `schedule` | Chooses the ranges to vectorize and arranges the others for the C compiler |
 | `run_when_needed` | Puts work that only some evaluations use [under a condition](#work-under-a-condition) |
@@ -201,11 +202,14 @@ eight columns, run in vector lanes instead. The loop then fills two or four
 registers side by side. With a single register, every addition would wait for
 the one before it.
 
-When a value read in part must still be stored, its buffer holds only what is
-asked for. An elementwise value with several axes is stored over the smallest
-box that holds the entries asked for, so its loops stay contiguous. Any other
-value is stored at exactly those entries, through a constant index table when
-arithmetic on the loop counter cannot reach them.
+When a value read in part must still be stored, `write_what_is_read` shrinks
+its store. It keeps the smallest box that holds the entries read, so the loops
+stay contiguous, and shortens the inner loop when each row needs one run of
+entries, as in a triangle. When the readers ask for fewer entries than the box
+has, only those entries are stored, through a constant index table when
+arithmetic on the loop counter cannot reach them. A matrix product keeps the box
+unless a tenth of it or less is read, because a whole product runs faster than
+its entries one by one. The buffer then holds only what is written.
 
 A gather that reads a sum of scatters into zeros, as a sparse Hessian's
 assembly does, takes each scattered value straight from where it is computed.

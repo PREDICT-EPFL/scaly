@@ -312,6 +312,17 @@ GCC before 13.4 and from 14.0 to 14.2 gets a shuffle of AVX-512 wrong, so Scaly 
 slower, by up to 25%. On the Xeon the dense PIQP solver on the oscillating masses is slower with GCC, by 25% at horizon 20 and 9% at horizon
 10, and faster with Clang. Why is not known. Four lanes on both sides, as on la015, has only been estimated.
 
+## Which entries are stored is decided in one place
+
+`rangeify` used to choose a store's entries itself, with rules for boxes, lists of places and gathered products, and `demand.py` cut stores again later.
+`rangeify` now stores a value whole and `write_what_is_read` cuts it, once before any store is inlined and once after fusion, which creates stores of its own.
+
+- **Cutting before the first inlining matters.** A whole value looks too large to compute again at its reads. Cut later, the index tables of overlapping
+  stages take 9.5 kB instead of 2.9 at 30 stages.
+- **A list of places needs few reads, not few entries.** Readers that go over the whole box choose with a mask, and a list only adds a table for each. A rule on the
+  share of entries read took the guarded paper Hessian from 62 to 93 µs on the Mac.
+- **It does not make the C better.** Over the 49 benchmark programs the size is within 1.5%, except `race_cars/hess/5` at 3% more, and generation takes the same time.
+
 ## What the reviews changed
 
 - **A long sum in a called function stays a loop.** Writing it out used to be limited only by the 4,096 operations of a function, so a
