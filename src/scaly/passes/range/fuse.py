@@ -258,6 +258,8 @@ def _as_store(loop: RangeNode, ids: Iterator[int]) -> RangeNode | None:
   attrs, body = loop.attrs, loop.attrs["body"]
   if attrs["n_carry"] or attrs["cond"] is not None or len(attrs["outputs"]) != 1 or "opaque" in (body.lowering, attrs["lowering"]):
     return None
+  if any(effectful(r, {}) for r in body.roots):  # a result that nothing reads may still have to run
+    return None
   ((slot, dest),), steps = attrs["outputs"], attrs["length"]
   root, size = body.stores[slot], attrs["sizes"][slot]
   if root.attrs or root.args[0].op != RangeOp.PARAM or any(n.op in STATEMENTS or n.op == ProgramOp.PRINT for n in toposort(root.args[1:])):

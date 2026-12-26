@@ -205,6 +205,27 @@ def test_a_condition_between_two_rows_of_a_loop_keeps_its_stride() -> None:
   np.testing.assert_array_equal(fun(x, np.asarray(2)), expect)
 
 
+def test_a_loop_runs_its_external_calls_when_nothing_reads_their_result() -> None:
+  Int = Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]
+  count = "static int n;\nvoid count_step(const double* x, double* y, double* w) { (void)w; ++n; y[0] = x[0]; }\n"
+  total = "void read_count(const double* x, double* y, double* w) { (void)x; (void)w; y[0] = n; }\n"
+  library = sc.CLibrary("loop_counter", sources={"loop_counter.c": count + total})
+  count_step, read_count = (sc.extern(library, name, inputs=(sc.Scalar64,), outputs=sc.Scalar64) for name in ("count_step", "read_count"))
+
+  @sc.function
+  def stage(x: sc.Scalar64):
+    return sc.tup((x + 1.0).block(), count_step(x))
+
+  @sc.function
+  def fun(x: sc.Vector3d, n: Int):
+    _, (rows, _) = sc.scan(stage, (), (x,), length=3, trip=n)
+    return sc.tup(rows, read_count(rows.sum()))
+
+  rows, calls = fun(np.array([1.0, 2.0, 3.0]), np.asarray(3))
+  np.testing.assert_array_equal(rows, [2.0, 3.0, 4.0])
+  assert calls == 3
+
+
 def test_simplifying_a_read_leaves_the_store_it_reads_alone() -> None:
   """A store that shares a loop with its reader would otherwise be rewritten with it, and computed a second time."""
   k = range_(0, Dense(7))
