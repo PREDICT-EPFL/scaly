@@ -13,7 +13,6 @@ from scipy import sparse
 import scaly as sc
 import scaly.codegen.aot as aot
 from scaly.codegen.aot import render_c_source
-from scaly.function.model import as_concrete
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.range import (
   AxisType,
@@ -28,6 +27,7 @@ from scaly.ir.range import (
   index,
   length,
   param,
+  range_,
   reduce,
   store,
   table,
@@ -37,12 +37,16 @@ from scaly.ir.types import dtypes
 from scaly.passes.range import lower_function
 from scaly.passes.range.index_map import runs
 from scaly.passes.range.inline_stores import inline_stores
-from scaly.passes.range.rangeify import _Rangeify
+from scaly.passes.range.split_stores import split_stores
 from scaly.passes.range.scalarize import _Budget, _Evaluator
-from scaly.passes.range.symbolic import _EVAL, evaluate, from_box, is_table, simplify, values
+from scaly.passes.range.symbolic import _EVAL, evaluate, from_box, is_table, scalar_args, simplify, values
 from tests.integration.test_sparse_kkt import FAST_PROBLEMS, PROBLEMS, kkt_assembly
 from tests.passes.range.counting import executed
 from tests.passes.range.test_rangeify import needs_cc
+
+
+def _split(root: RangeNode) -> RangeNode:
+  return split_stores(RangeGraph((), (), (root,))).roots[0]
 
 
 def test_affine_runs_compare_differences_without_integer_overflow() -> None:
@@ -52,67 +56,56 @@ def test_affine_runs_compare_differences_without_integer_overflow() -> None:
 
 
 def test_a_static_predicate_can_be_constant_without_pinned_bounds() -> None:
-  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 12, "x"],))
-  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
-  r = compiler.range(Dense(12))
+  r = range_(0, Dense(12))
   mask = alu(ProgramOp.OR, r % 2 < 1, r % 2 >= 1)
   source = param("x", 12, dtypes.float64, "input")
   body = alu(ProgramOp.SELECT, mask, index(source, r), const(0.0, dtypes.float64))
-  result = compiler.split(store(param("y", 12, dtypes.float64, "output"), r, body, (r,)))
+  result = _split(store(param("y", 12, dtypes.float64, "output"), r, body, (r,)))
   assert result.args[2] is index(source, r)
   assert result.args[3:] == (r,)
 
 
 def test_splitting_a_consumer_leaves_its_producers_ranges_bound() -> None:
-  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 40, "x"],))
-  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
-  r = compiler.range(Dense(40))
+  r = range_(0, Dense(40))
   source = param("x", 40, dtypes.float64, "input")
   producer = store(param("t", 40, dtypes.float64, "private"), r, index(source, r % 7), (r,))
   consumer = store(param("y", 40, dtypes.float64, "output"), r, index(producer, r), (r,))
-  assert compiler.split(consumer) is simplify(consumer)
+  assert _split(consumer) is simplify(consumer)
 
 
 @pytest.mark.parametrize("empty_axis", [0, 1])
 def test_an_empty_loop_keeps_its_store_binding(empty_axis: int) -> None:
-  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 12, "x"],))
-  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
-  loops = [compiler.range(Dense(0 if axis == empty_axis else 12)) for axis in range(2)]
+  loops = [range_(0, Dense(0 if axis == empty_axis else 12)) for axis in range(2)]
   r = loops[1 - empty_axis]
   source = param("x", 12, dtypes.float64, "input")
   body = alu(ProgramOp.SELECT, r % 2 < 1, index(source, r), const(0.0, dtypes.float64))
   producer = store(param("t", 1, dtypes.float64, "private"), r, body, loops)
-  assert compiler.split(producer) is producer
+  assert _split(producer) is producer
+  np.testing.assert_array_equal(_run_stores(_split(producer), {"x": np.arange(12.0)}), np.full(1, np.nan))
 
 
 def test_a_boolean_store_keeps_an_invertible_write_domain() -> None:
-  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 40, "x"],))
-  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
-  r = compiler.range(Dense(40))
+  r = range_(0, Dense(40))
   mask = index(table(np.random.default_rng(559).integers(0, 2, 40).astype(bool)), r)
   source = param("x", 40, dtypes.bool_, "input")
   body = alu(ProgramOp.SELECT, mask, index(source, r), const(False, dtypes.bool_))
-  producer = compiler.split(store(param("t", 40, dtypes.bool_, "private"), r, body, (r,)))
+  producer = _split(store(param("t", 40, dtypes.bool_, "private"), r, body, (r,)))
   root = store(param("y", 40, dtypes.bool_, "output"), r, index(producer, r), (r,))
   (result,) = inline_stores(RangeGraph((), (), (root,))).stores
   assert [n for n in toposort((result,)) if n.op == RangeOp.STORE] == [result]
 
 
 def test_a_private_copy_drops_its_unit_loop_before_store_inlining() -> None:
-  fn = sc.Function.build(lambda x: x, (Annotated[sc.Vector1d, "x"],))
-  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
-  r = compiler.range(Dense(1))
+  r = range_(0, Dense(1))
   source = param("x", 1, dtypes.float64, "input")
-  producer = compiler.split(store(param("t", 1, dtypes.float64, "private"), r, index(source, r), (r,)))
+  producer = _split(store(param("t", 1, dtypes.float64, "private"), r, index(source, r), (r,)))
   root = store(param("y", 1, dtypes.float64, "output"), const(0), index(producer, 0), ())
   (result,) = inline_stores(RangeGraph((), (), (root,))).stores
   assert [n for n in toposort((result,)) if n.op == RangeOp.STORE] == [result]
 
 
 def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
-  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 16, "x"],))
-  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
-  row, col = compiler.range(Dense(16)), compiler.range(Dense(16))
+  row, col = range_(0, Dense(16)), range_(1, Dense(16))
   entries = (8 * np.arange(16)[:, None] + np.arange(4)).reshape(-1)
   at = (row * 16 + col) % len(entries)
   result = simplify(index(table(entries), at))
@@ -123,9 +116,7 @@ def test_a_tiled_table_composes_over_a_larger_coordinate_box() -> None:
 
 @pytest.mark.parametrize("boolean", [False, True])
 def test_diagonal_blocks_compress_without_a_table_over_both_axes(boolean: bool) -> None:
-  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 16, "x"],))
-  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
-  row, col = compiler.range(Dense(16)), compiler.range(Dense(16))
+  row, col = range_(0, Dense(16)), range_(1, Dense(16))
   grid = np.indices((16, 16))
   hit = grid[0] // 2 == grid[1] // 2
   data = hit if boolean else np.where(hit, 8 * (grid[0] // 2) + grid[0] % 2 + 2 * (grid[1] % 2), 0)
@@ -135,9 +126,7 @@ def test_diagonal_blocks_compress_without_a_table_over_both_axes(boolean: bool) 
 
 
 def test_composing_seed_tables_preserves_float_bits() -> None:
-  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 32, "x"],))
-  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
-  r = compiler.range(Dense(32))
+  r = range_(0, Dense(32))
   bits = np.tile(np.array([0, 1 << 63, 0x7FF8000000000001, 0x7FF8000000000002], dtype=np.uint64), 8)
   original = index(table(bits.view(np.float64)), (r * 3) % 32)
   result = simplify(original)
@@ -282,15 +271,13 @@ def test_scatter_repeating_only_after_its_stages_tables_one_stage(combine: str) 
 @pytest.mark.parametrize("kind", ["sub", "max"])
 def test_splitting_a_row_pointer_reduction_keeps_its_kind_and_its_valid_reads(kind: str) -> None:
   """Rows with at most one source: a subtraction stays one, and a body that also reads its row is not evaluated at a row without a source."""
-  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 6, "x"],))
-  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
-  r = compiler.range(Dense(6))
-  q = compiler.range(Compressed((0, 1, 1, 1, 1, 1, 2)), r, axis_type=AxisType.REDUCE)
+  r = range_(0, Dense(6))
+  q = range_(1, Compressed((0, 1, 1, 1, 1, 1, 2)), r, axis_type=AxisType.REDUCE)
   entries = np.array([3.0, 0.25, 7.0, 2.0, 1.5, 4.0])
   # 10 q - 2 r is in the table only at the two rows with a source, 0 and 5.
   body = index(table(entries), q * 5 if kind == "sub" else q * 10 - r * 2)
   root = store(param("y", 6, dtypes.float64, "output"), r, reduce(kind, body, (q,), const(1.0, dtypes.float64)), (r,))
-  array = _Evaluator(_Budget(None)).array(compiler.split(root))
+  array = _Evaluator(_Budget(None)).array(_split(root))
   expected = [1.0 - 3.0, 1.0, 1.0, 1.0, 1.0, 1.0 - 4.0] if kind == "sub" else [3.0, 1.0, 1.0, 1.0, 1.0, 3.0]
   assert [array[i].attrs["value"] for i in range(6)] == expected
 
@@ -322,7 +309,9 @@ def _run_stores(root: RangeNode, buffers: dict[str, np.ndarray]) -> np.ndarray:
     if n.op == RangeOp.CONST:
       return n.attrs["value"]
     if n.op == RangeOp.INDEX:
-      return buffers[n.args[0].attrs["name"]][int(value(n.args[1], at))]
+      source, position = n.args
+      data = _run_stores(source, buffers) if source.op == RangeOp.STORE else values(source) if is_table(source) else buffers[source.attrs["name"]]
+      return float(data[int(value(position, at))])
     if n.op == RangeOp.REDUCE:
       start, body, k = n.args
       return value(start, at) + sum(value(body, {**at, **inner}) for inner in points((k,)))
@@ -341,9 +330,7 @@ def _run_stores(root: RangeNode, buffers: dict[str, np.ndarray]) -> np.ndarray:
 
 
 def test_splitting_fixes_a_condition_only_where_a_reduction_body_agrees() -> None:
-  fn = sc.Function.build(lambda x: x, (Annotated[sc.Expr[np.ndarray], 8, "x"],))
-  compiler = _Rangeify(as_concrete(fn), ["x"], lambda: "t", {}, frozenset())
-  r, k = compiler.range(Dense(8)), compiler.range(Dense(3), axis_type=AxisType.REDUCE)
+  r, k = range_(0, Dense(8)), range_(1, Dense(3), axis_type=AxisType.REDUCE)
   f64 = dtypes.float64
   x, w = index(param("x", 8, f64, "input"), r), index(param("w", 3, f64, "input"), k)
   high, low, below = alu(ProgramOp.LT, const(3), r), alu(ProgramOp.LT, r, const(2)), alu(ProgramOp.LT, r, const(3))
@@ -354,4 +341,50 @@ def test_splitting_fixes_a_condition_only_where_a_reduction_body_agrees() -> Non
   )
   root = store(param("y", 8, f64, "output"), r, value, (r,))
   buffers = {"x": np.arange(8.0), "w": np.array([1.0, 2.0, 3.0])}
-  np.testing.assert_array_equal(_run_stores(compiler.split(root), buffers), _run_stores(root, buffers))
+  np.testing.assert_array_equal(_run_stores(_split(root), buffers), _run_stores(root, buffers))
+
+
+@pytest.mark.parametrize("cut", [0, 7, 8])
+def test_nested_cuts_keep_one_producer(cut: int) -> None:
+  r = range_(0, Dense(8))
+  dtype = dtypes.float64
+  source = param("x", 8, dtype, "input")
+  producer = store(param("t", 8, dtype, "private"), r, index(source, r) * const(2.0, dtype), (r,))
+  read = index(producer, r)
+  nested = alu(ProgramOp.SELECT, r < 3, read, alu(ProgramOp.NEG, read))
+  body = alu(ProgramOp.SELECT, r < cut, nested, read + const(1.0, dtype))
+  root = store(param("y", 8, dtype, "output"), r, body, (r,))
+  split = _split(root)
+  points = np.arange(8)
+  x = np.arange(8.0) + 2.0
+  scaled = 2.0 * x
+  np.testing.assert_array_equal(_run_stores(split, {"x": x}), np.where(points < cut, np.where(points < 3, scaled, -scaled), scaled + 1.0))
+  while split.op == RangeOp.STORE:
+    nodes = toposort(split.args[1:3], scalar_args)
+    assert not any(n.op == ProgramOp.SELECT for n in nodes)
+    assert {n.args[0] for n in nodes if n.op == RangeOp.INDEX} == {producer}
+    split = split.args[0]
+
+
+def test_an_all_zero_mask_drops_its_named_read() -> None:
+  r = range_(0, Dense(8))
+  dtype = dtypes.float64
+  source = param("x", 8, dtype, "input")
+  mask = index(table(np.zeros(8, dtype=bool)), r)
+  body = alu(ProgramOp.SELECT, mask, index(source, r), const(-0.0, dtype))
+  root = _split(store(param("y", 8, dtype, "output"), r, body, (r,)))
+  assert source not in toposort((root,))
+  np.testing.assert_array_equal(_run_stores(root, {}).view(np.uint64), np.full(8, -0.0).view(np.uint64))
+
+
+def test_a_mask_around_a_reduction_splits_its_loop() -> None:
+  r, k = range_(0, Dense(8)), range_(1, Dense(3), axis_type=AxisType.REDUCE)
+  dtype = dtypes.float64
+  x, out = param("x", 24, dtype, "input"), param("y", 8, dtype, "output")
+  mask = np.array([False, False, True, True, True, True, True, False])
+  value = reduce("add", index(x, r * 3 + k), (k,))
+  root = store(out, r, alu(ProgramOp.SELECT, index(table(mask), r), value, const(0.0, dtype)), (r,))
+  split = _split(root)
+  assert not any(n.op == ProgramOp.SELECT for n in toposort((split,)))
+  data = np.arange(24.0).reshape(8, 3)
+  np.testing.assert_array_equal(_run_stores(split, {"x": data.ravel()}), np.where(mask, data.sum(axis=1), 0.0))

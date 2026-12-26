@@ -13,26 +13,47 @@ from __future__ import annotations
 
 import math
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from functools import reduce
+from itertools import pairwise
 from typing import Any, overload
 
 import numpy as np
 
 from ...ir.match import Pattern, PatternMatcher, rewrite
 from ...ir.program import ProgramOp
-from ...ir.range import Carried, Compressed, RangeNode, RangeOp, alu, const, domain_of, index, length, table, toposort
+from ...ir.range import (
+  CONTROL,
+  REDUCTIONS,
+  STATEMENTS,
+  Carried,
+  Compressed,
+  RangeNode,
+  RangeOp,
+  alu,
+  const,
+  domain_of,
+  index,
+  length,
+  table,
+  toposort,
+)
 from ...ir.types import dtypes
 from .index_map import affine
 
 type Bound = int | float
 
+TABULATE_LIMIT = 1 << 24
+"""The largest box a static position is evaluated over."""
 _BOUNDS: weakref.WeakKeyDictionary[RangeNode, tuple[Bound, Bound]] = weakref.WeakKeyDictionary()
 _RANGES: weakref.WeakKeyDictionary[RangeNode, frozenset[RangeNode]] = weakref.WeakKeyDictionary()
 _TABLES: weakref.WeakKeyDictionary[RangeNode, np.ndarray] = weakref.WeakKeyDictionary()
+# how many points of an index, or steps of a loop, the compiler works out one by one
+WORK_LIMIT = 65536
 _DISTINCT: weakref.WeakKeyDictionary[RangeNode, bool] = weakref.WeakKeyDictionary()
 _FACTS: weakref.WeakKeyDictionary[RangeNode, tuple[bool, int]] = weakref.WeakKeyDictionary()
 _BOXES: weakref.WeakKeyDictionary[RangeNode, dict[tuple, weakref.ref[RangeNode]]] = weakref.WeakKeyDictionary()
+_BUFFERS: weakref.WeakKeyDictionary[RangeNode, RangeNode] = weakref.WeakKeyDictionary()
 _COMPARE: dict[ProgramOp, Callable[[Bound, Bound, Bound, Bound], bool | None]] = {
   ProgramOp.LT: lambda a0, a1, b0, b1: True if a1 < b0 else False if a0 >= b1 else None,
   ProgramOp.LE: lambda a0, a1, b0, b1: True if a1 <= b0 else False if a0 > b1 else None,
@@ -87,17 +108,79 @@ def scalar_args(node: RangeNode) -> tuple[RangeNode, ...]:
   return node.args[1:] if node.op == RangeOp.INDEX else node.args
 
 
-def store_base(node: RangeNode) -> RangeNode:
-  """The destination at the start of a chain of stores."""
-  while node.op == RangeOp.STORE:
-    node = node.args[0]
-  return node
+def _is_buffer_read(node: RangeNode) -> bool:
+  return node.op == RangeOp.INDEX and not is_table(node.args[0])
 
 
-def _bottom_up[T](node: RangeNode, cache: weakref.WeakKeyDictionary[RangeNode, T], compute: Callable[[RangeNode], T]) -> T:
+class ScalarReads:
+  """The buffer reads below scalar values.
+
+  A value with one reading operand stands for that operand, so a statement's reads take one walk of
+  the reads and the values that combine several, however many statements share them.
+  """
+
+  def __init__(self, order: Sequence[RangeNode] = ()) -> None:
+    self.stand_in: dict[RangeNode, RangeNode | None] = {}
+    self.below: dict[RangeNode, tuple[RangeNode, ...]] = {}
+    self._add(order)
+
+  def _add(self, order: Sequence[RangeNode]) -> None:
+    for node in order:
+      below = () if node.op in STATEMENTS else tuple(dict.fromkeys(r for a in scalar_args(node) if (r := self.stand_in.get(a)) is not None))
+      if _is_buffer_read(node) or len(below) > 1:
+        self.stand_in[node], self.below[node] = node, below
+      else:
+        self.stand_in[node] = below[0] if below else None
+
+  def __call__(self, values: Sequence[RangeNode]) -> list[RangeNode]:
+    """The distinct reads below ``values``."""
+    if any(v not in self.stand_in for v in values):
+      self._add(toposort(values, scalar_args, done=self.stand_in))
+    found, seen = [], set()
+    pending = [n for v in values if (n := self.stand_in[v]) is not None]
+    while pending:
+      node = pending.pop()
+      if node not in seen:
+        seen.add(node)
+        if _is_buffer_read(node):
+          found.append(node)
+        pending.extend(self.below[node])
+    return found
+
+
+def buffer_of(node: RangeNode) -> RangeNode:
+  """The ``PARAM`` holding the storage a node writes or reads."""
+  chain = []
+  while node.op in STATEMENTS:
+    if (buffer := _BUFFERS.get(node)) is not None:
+      break
+    chain.append(node)
+    if node.op in CONTROL:
+      node = dict(node.attrs["outputs"])[node.attrs["output"]]
+      continue
+    node = node.args[node.attrs["result"] if node.op == RangeOp.SPARSE_CONTRACT else 0]
+  else:
+    buffer = node
+  for statement in chain:
+    _BUFFERS[statement] = buffer
+  return buffer
+
+
+def statement_order(roots: Iterable[RangeNode], done: Container[RangeNode] = ()) -> list[RangeNode]:
+  """The order the statements below ``roots`` run in: what a store writes is computed before the stores it adds to,
+  so that an update comes after the other reads of the buffer whose place it may take."""
+  return toposort(roots, lambda n: (*n.args[1:], n.args[0]) if n.op == RangeOp.STORE else n.args, done)
+
+
+def _bottom_up[T](
+  node: RangeNode,
+  cache: weakref.WeakKeyDictionary[RangeNode, T],
+  compute: Callable[[RangeNode], T],
+  below: Callable[[RangeNode], tuple[RangeNode, ...]] | None = None,
+) -> T:
   """``compute(node)``, cached, after every node below it; iterative, so a deep graph cannot overflow the stack."""
   if (hit := cache.get(node)) is None:
-    for n in toposort((node,), done=cache):
+    for n in toposort((node,), below, done=cache) if node.args else (node,):
       cache[n] = compute(n)
     hit = cache[node]
   return hit
@@ -105,13 +188,17 @@ def _bottom_up[T](node: RangeNode, cache: weakref.WeakKeyDictionary[RangeNode, T
 
 def ranges(node: RangeNode) -> frozenset[RangeNode]:
   """The free ranges ``node`` depends on: those not bound by a ``REDUCE`` or ``STORE`` inside it."""
-  return frozenset({node}) if node.op == RangeOp.RANGE else _bottom_up(node, _RANGES, _free)
+  return frozenset({node}) if node.op == RangeOp.RANGE else _bottom_up(node, _RANGES, _free, _free_args)
+
+
+def _free_args(node: RangeNode) -> tuple[RangeNode, ...]:
+  return () if node.op in STATEMENTS else node.args
 
 
 def _free(node: RangeNode) -> frozenset[RangeNode]:
   # A range's own entry stays empty: holding the range in its weak cache entry would keep it alive.
   # A compressed range's bounds depend on its outer range, which the REDUCE binding it depends on.
-  if node.op in (RangeOp.RANGE, RangeOp.STORE):
+  if node.op == RangeOp.RANGE or node.op in STATEMENTS:
     return frozenset()
   free = frozenset().union(*map(_own, node.args))
   if node.op != RangeOp.REDUCE:
@@ -125,7 +212,15 @@ def _own(node: RangeNode) -> frozenset[RangeNode]:
 
 def bounds(node: RangeNode) -> tuple[Bound, Bound]:
   """Exact interval bounds of an integer or Boolean node, ``(-inf, inf)`` when unknown."""
-  return _bottom_up(node, _BOUNDS, _bounds)
+  return _bottom_up(node, _BOUNDS, _bounds, _bound_args)
+
+
+def _bound_args(node: RangeNode) -> tuple[RangeNode, ...]:
+  if "bounds" in node.attrs:
+    return ()
+  if _table_read(node):
+    return node.args[1:]
+  return node.args if node.op in _EVAL and not node.dtype.is_floating else ()
 
 
 def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
@@ -142,6 +237,8 @@ def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
     n = length(domain)
     assert n is not None
     return 0, n - 1
+  if op == RangeOp.INDEX and "entries" in args[0].attrs:
+    return args[0].attrs["entries"]
   if op == RangeOp.INDEX and is_table(args[0]):
     data = values(args[0])
     lo, hi = bounds(args[1])
@@ -168,6 +265,9 @@ def _bounds(node: RangeNode) -> tuple[Bound, Bound]:
       return (x0, x1) if x1 < d else (0, d - 1)
     return x0 // d, (x1 // d if x1 < math.inf else math.inf)
   if op in _COMPARE:
+    if args[0] is args[1] and not args[0].dtype.is_floating:
+      value = int(op in (ProgramOp.LE, ProgramOp.EQ))
+      return value, value
     decided = _COMPARE[ProgramOp(op)](*b[0], *b[1])
     return unknown if decided is None else (int(decided), int(decided))
   if op == ProgramOp.AND:
@@ -223,7 +323,11 @@ def _table_read(node: RangeNode) -> bool:
 
 
 def evaluate(node: RangeNode, env: Mapping[RangeNode, np.ndarray]) -> np.ndarray:
-  """The value of a ``static`` node at every point of ``env``, which maps its ranges to broadcastable arrays."""
+  """The value of a ``static`` node at every point of ``env``, which maps its ranges to broadcastable arrays.
+
+  A loop with a varying trip count is evaluated over its longest trip, and a table read past its end there
+  gives an arbitrary entry: no trip reaches those points.
+  """
   memo: dict[RangeNode, np.ndarray] = {}
   for n in toposort((node,), lambda n: () if n.op == RangeOp.RANGE else n.args):
     if n.op == RangeOp.RANGE:
@@ -233,7 +337,7 @@ def evaluate(node: RangeNode, env: Mapping[RangeNode, np.ndarray]) -> np.ndarray
     elif is_table(n):
       memo[n] = values(n)
     elif n.op == RangeOp.INDEX:
-      memo[n] = memo[n.args[0]][memo[n.args[1]]]
+      memo[n] = memo[n.args[0]].take(memo[n.args[1]], mode="clip")
     else:
       memo[n] = np.asarray(_EVAL[ProgramOp(n.op)](*(memo[a] for a in n.args)))
   return memo[node]
@@ -273,14 +377,17 @@ def affine_box(position: RangeNode, loops: Sequence[RangeNode]) -> Box | None:
   if set(terms) != set(loops):
     return None
   span = 0
-  for rng, stride in sorted(terms.items(), key=lambda pair: abs(pair[1])):
+  axes: list[tuple[RangeNode, int, int]] = []
+  # Of two axes with one stride, the one with a single step is the inner one.
+  for rng, stride in sorted(terms.items(), key=lambda pair: (abs(pair[1]), length(domain_of(pair[0])) or 0)):
     size = length(domain_of(rng))
     if size is None or isinstance(domain_of(rng), Carried) and rng.args or abs(stride) <= span:
       return None
     span += abs(stride) * max(size - 1, 0)
     if stride < 0:
       offset += stride * (size - 1)
-  return offset, tuple((rng, stride, length(domain_of(rng)) or 0) for rng, stride in sorted(terms.items(), key=lambda pair: -abs(pair[1])))
+    axes.insert(0, (rng, stride, size))
+  return offset, tuple(axes)
 
 
 @overload
@@ -312,9 +419,11 @@ def box_coords(box: Box, at: int | RangeNode, memo: dict[RangeNode, RangeNode] |
 
 
 def _key(node: RangeNode) -> tuple:
-  """A deterministic order on nodes for canonical sums: ranges by creation, then structure."""
+  """A deterministic order on nodes for canonical sums: ranges by creation, then structure down to the buffers read."""
   if node.op == RangeOp.RANGE:
     return (0, node.attrs["id"])
+  if node.op in STATEMENTS:
+    node = buffer_of(node)
   attrs = next(((name, node.attrs[name]) for name in ("value", "name", "values", "kind") if name in node.attrs), ("", 0))
   return (1, node.op.value, attrs, tuple(map(_key, node.args)))
 
@@ -345,6 +454,30 @@ def stride(node: RangeNode, axis: RangeNode) -> int | None:
   """The exact affine stride along ``axis``, or ``None`` when an axis-dependent term is not affine."""
   terms, _ = linear(node)
   return None if any(axis in ranges(term) for term in terms if term is not axis) else terms.get(axis, 0)
+
+
+def _end(node: RangeNode, last: bool) -> RangeNode | None:
+  """The highest (``last``) or lowest value of ``node`` over its loops, in terms of values that no loop changes."""
+  while free := ranges(node):
+    terms, constant = linear(node)
+    # An inner loop's bound can depend on an outer one, so the inner loop goes first.
+    r = next((r for r in terms if r in free and not any(r in ranges(q) for q in (*free, *terms) if q is not r)), None)
+    if r is None or isinstance(domain_of(r), Compressed):
+      return None
+    scale = terms.pop(r)
+    node = combine(terms, constant)
+    if (scale > 0) == last:
+      node = node + scale * ((r.args[0] if r.args else const(length(domain_of(r)) or 0)) - 1)
+  return node
+
+
+def apart(a: RangeNode, b: RangeNode) -> bool:
+  """Whether no entry that ``a`` reaches in its loops is one that ``b`` reaches in its own."""
+  for low, high in ((a, b), (b, a)):
+    below, above = _end(low, True), _end(high, False)
+    if below is not None and above is not None and bounds(simplify(below - above))[1] < 0:
+      return True
+  return False
 
 
 def combine(terms: Mapping[RangeNode, int], constant: int) -> RangeNode:
@@ -409,6 +542,19 @@ def _divandmod(node: RangeNode) -> RangeNode | None:
   return combine(moved, c // d) + rest // d if is_div else rest % d
 
 
+def _floored(node: RangeNode) -> RangeNode | None:
+  """Division that rounds down is C's where the dividend cannot be negative."""
+  if _divisor(node) is None or bounds(node.args[0])[0] < 0:
+    return None
+  return alu(ProgramOp.DIV if node.op == ProgramOp.FLOORDIV else ProgramOp.MOD, *node.args)
+
+
+def _promised(node: RangeNode) -> RangeNode | None:
+  """A cast that promises bounds its operand now has by itself."""
+  (low, high), (a, b) = bounds(node), bounds(node.args[0])
+  return node.args[0] if node.args[0].dtype == node.dtype and low <= a and b <= high else None
+
+
 def _pinned(node: RangeNode) -> RangeNode | None:
   lo, hi = bounds(node)
   if lo != hi or not math.isfinite(lo):
@@ -422,6 +568,15 @@ def _select(node: RangeNode) -> RangeNode | None:
     return a if cond.attrs["value"] else b
   if a.op == RangeOp.INDEX and b.op == RangeOp.INDEX and a.args[0] is b.args[0]:
     return index(a.args[0], alu(ProgramOp.SELECT, cond, a.args[1], b.args[1]))
+  yes = a.args[1] if a.op == ProgramOp.SELECT and a.args[0] is cond else a
+  no = b.args[2] if b.op == ProgramOp.SELECT and b.args[0] is cond else b
+  if (yes, no) != (a, b):
+    return RangeNode(node.op, (cond, yes, no), node.attrs, dtype=node.dtype)
+  if node.dtype == dtypes.int64 and a is not b:  # what both positions share stays outside, where its strides show
+    (left, p), (right, q) = linear(a), linear(b)
+    if shared := {t: k for t, k in left.items() if right.get(t) == k}:
+      rest = [combine({t: k for t, k in terms.items() if t not in shared}, c) for terms, c in ((left, p), (right, q))]
+      return combine(shared, 0) + alu(ProgramOp.SELECT, cond, *rest)
   return a if a is b else None
 
 
@@ -469,6 +624,24 @@ def from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
   out = _from_box(data, free)
   known[key] = weakref.ref(out)
   return out
+
+
+def source_map(chosen: np.ndarray, present: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
+  """The source each target reads: ``chosen`` where ``present``, and elsewhere any valid one, since a mask discards its value."""
+  chosen = np.where(present, chosen, 0)
+  if present.any() and not present.all():
+    for axis in range(chosen.ndim):
+      along = chosen.max(axis=axis, keepdims=True)
+      if ((along == chosen) | ~present).all():
+        return from_box(along.squeeze(axis), free[:axis] + free[axis + 1 :])
+  return from_box(chosen, free)
+
+
+def combine_value(kind: str, start: RangeNode | None, value: RangeNode) -> RangeNode:
+  """One source combined into ``start`` by a scatter or reduction of kind ``kind``; ``set`` overwrites it."""
+  if start is None or kind == "set":
+    return value
+  return alu(REDUCTIONS[kind], start, value)
 
 
 def _from_box(data: np.ndarray, free: tuple[RangeNode, ...]) -> RangeNode:
@@ -554,16 +727,16 @@ def fold_table(node: RangeNode) -> RangeNode | None:
     if tiled is not node:
       return tiled
   is_static, longest = _facts(node)
-  free = ranges(node)
   if not is_static:
     return None
+  free = ranges(node)
   if not longest and (node.dtype != dtypes.int64 or node.op not in _SCALARS or all(t.op == RangeOp.RANGE for t in linear(node)[0])):
     return None
   if not free:
     return const(evaluate(node, {}).item(), node.dtype)
   ordered, shape = box_of((node,))
   n = math.prod(shape)
-  if n > max(longest, 65536) or n > longest and node.dtype != dtypes.int64:
+  if n > max(longest, WORK_LIMIT) or n > longest and node.dtype != dtypes.int64:
     return None
   (data,) = tabulate((node,), ordered, shape)
   if n > longest and affine(data) is None:
@@ -589,6 +762,8 @@ SIMPLIFY: PatternMatcher[RangeNode] = PatternMatcher(
     _rule(None, lambda n: True, fold_table),
     *(_rule(op, lambda n: n.dtype == dtypes.int64, _canonical) for op in _SCALARS),
     *(_rule(op, lambda n: n.dtype == dtypes.int64, _divandmod) for op in (ProgramOp.DIV, ProgramOp.MOD)),
+    *(_rule(op, lambda n: n.dtype == dtypes.int64, _floored) for op in (ProgramOp.FLOORDIV, ProgramOp.FLOORMOD)),
+    _rule(ProgramOp.CAST, lambda n: "bounds" in n.attrs, _promised),
     *(_rule(op, lambda n: not n.dtype.is_floating, _extremum) for op in (ProgramOp.MINIMUM, ProgramOp.MAXIMUM)),
     *(_rule(op, lambda n: True, _logic) for op in (ProgramOp.AND, ProgramOp.OR)),
     _rule(ProgramOp.SELECT, lambda n: True, _select),
@@ -597,41 +772,74 @@ SIMPLIFY: PatternMatcher[RangeNode] = PatternMatcher(
 
 
 def rebuild(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
-  # An absent sparse entry adds nothing, while a written zero still adds its sign.
-  if node.op == ProgramOp.ADD:
+  # An absent sparse entry adds nothing, while a zero chosen at run time still adds its sign.
+  attrs = node.attrs
+  if node.op == ProgramOp.ADD and node.dtype.is_floating:
     for old, a, b in ((node.args[0], args[0], args[1]), (node.args[1], args[1], args[0])):
-      if old.attrs.get("absent") and is_const(a) and a.attrs["value"] == 0:
-        return b
-  return RangeNode(node.op, args, node.attrs, dtype=node.dtype)
+      if old.op == ProgramOp.SELECT and is_const(a) and a.attrs["value"] == 0:
+        if old.attrs.get("absent"):
+          return b
+        if not static(old.args[0]):
+          attrs = {**attrs, "strict": True}
+  return RangeNode(node.op, args, attrs, dtype=node.dtype)
 
 
-def replace_ranges(
-  node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, simplify_changed: Callable[[RangeNode], RangeNode] | None = None
-) -> RangeNode:
-  """Replace nodes while leaving the ranges in producer stores bound to those stores.
-
-  For piecewise index maps, simplify each change and drop branches made inactive by the mapping.
-  """
+def replace_ranges(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
+  """Replace nodes, keeping producer stores bound. A memo enables simplification at changed nodes."""
+  if not mapping:
+    return node
 
   def below(n: RangeNode) -> tuple[RangeNode, ...]:
     if n.op == RangeOp.STORE and n is not node:
       return ()
-    if simplify_changed is not None and n.op == ProgramOp.SELECT and (cond := mapping.get(n.args[0])) is not None and is_const(cond):
-      return (n.args[1 if cond.attrs["value"] else 2],)
+    if memo is not None:
+      if n.op == ProgramOp.SELECT and (cond := mapping.get(n.args[0])) is not None and is_const(cond):
+        return (n.args[1 if cond.attrs["value"] else 2],)
+      if n.op in (RangeOp.INDEX, RangeOp.STORE):
+        return n.args[1:]
     return n.args
 
   moved = dict(mapping)
   for n in toposort((node,), below, done=moved):
     children = below(n)
-    if n.op == ProgramOp.SELECT and len(children) == 1:
-      moved[n] = moved[children[0]]
-    elif n.op == RangeOp.STORE and n is not node:
+    if n.op == RangeOp.STORE and n is not node:
       moved[n] = n
+    elif n.op == ProgramOp.SELECT and len(children) == 1:
+      moved[n] = moved[children[0]]
     else:
       args = tuple(moved[a] for a in children)
+      if memo is not None and n.op in (RangeOp.INDEX, RangeOp.STORE):
+        args = (n.args[0], *args)
       result = n if args == n.args else rebuild(n, args)
-      moved[n] = simplify_changed(result) if simplify_changed is not None and result is not n else result
+      moved[n] = simplify(result, memo) if memo is not None and result is not n else result
   return moved[node]
+
+
+def specialize(node: RangeNode, facts: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
+  """Substitute the facts of a branch or interval and simplify up to reads of named values."""
+  return replace_ranges(node, facts, memo={} if memo is None else memo)
+
+
+def intervals(axis: RangeNode, conditions: Sequence[RangeNode], size: int, limit: int) -> list[tuple[int, int, dict[RangeNode, RangeNode]]]:
+  """Find runs with fixed predicate values, within the caller's budget for copying the body."""
+  if not size:
+    return []
+  cuts = {0, size}
+  labels: dict[RangeNode, int | np.ndarray] = {}
+  for cond in conditions:
+    if cond.op == ProgramOp.LT and cond.args[0] is axis and is_const(cond.args[1]):
+      label = int(cond.args[1].attrs["value"])
+      changes = {label} if 0 < label < size else set()
+    else:
+      (label,) = tabulate((cond,), (axis,), (size,))
+      changes = set((np.flatnonzero(label[1:] != label[:-1]) + 1).tolist())
+    if len(cuts | changes) <= limit + 1:
+      labels[cond] = label
+      cuts.update(changes)
+  return [
+    (start, stop, {cond: const(start < label if isinstance(label, int) else bool(label[start]), dtypes.bool_) for cond, label in labels.items()})
+    for start, stop in pairwise(sorted(cuts))
+  ]
 
 
 def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
@@ -640,5 +848,5 @@ def substitute(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo:
 
 
 def simplify(node: RangeNode, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
-  """Apply the rules until none fires anywhere below ``node``."""
-  return rewrite(node, SIMPLIFY, rebuild=rebuild, revisit=True, memo=memo)
+  """Apply the rules until none fires below ``node``, up to the statements whose results it reads."""
+  return rewrite(node, SIMPLIFY, rebuild=rebuild, revisit=True, memo=memo, leaf=lambda n: n.op in STATEMENTS)
