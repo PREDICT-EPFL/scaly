@@ -321,7 +321,10 @@ slower, by up to 25%. On the Xeon the dense PIQP solver on the oscillating masse
   stages take 9.5 kB instead of 2.9 at 30 stages.
 - **A list of places needs few reads, not few entries.** Readers that go over the whole box choose with a mask, and a list only adds a table for each. A rule on the
   share of entries read took the guarded paper Hessian from 62 to 93 µs on the Mac.
-- **It does not make the C better.** Over the 49 benchmark programs the size is within 1.5%, except `race_cars/hess/5` at 3% more, and generation takes the same time.
+- **Loops of varying length are written out too**, when the lengths are known. Triangles now exist before `scalarize`, which used to refuse them, so two small
+  factorizations of the interior-point solver kept loops and the solver took 9% longer.
+- **The C changes little.** Of the 49 benchmark programs, 23 were timed on the Mac because their C changed. `race_cars/hess/5` takes 0.93 of the time, the multistage
+  PIQP solvers 0.96 to 0.99, and the others are within 1.5%. The guarded paper Hessian takes 1.07. Sizes are within 1.5%, except 3% more for `race_cars/hess/5`.
 
 ## What the reviews changed
 

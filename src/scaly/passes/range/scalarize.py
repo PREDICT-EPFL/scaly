@@ -482,11 +482,7 @@ def _trips(r: RangeNode) -> int:
 
 def _can_expand(r: RangeNode) -> bool:
   domain = domain_of(r)
-  return (
-    r.attrs["axis_type"] != AxisType.VECTOR
-    and not (isinstance(domain, Carried) and (domain.trip or domain.cond))
-    and (not isinstance(domain, Compressed) or static(r.args[0]))
-  )
+  return r.attrs["axis_type"] != AxisType.VECTOR and not (isinstance(domain, Carried) and domain.cond) and all(map(static, r.args))
 
 
 def _empty_store(dest: RangeNode, axis: RangeNode) -> RangeNode:

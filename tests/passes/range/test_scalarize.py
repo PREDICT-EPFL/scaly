@@ -54,6 +54,21 @@ def test_a_compressed_unroll_waits_for_its_outer_point() -> None:
   assert values[::-1] == [3.0, 0.0, 4.0]
 
 
+def test_a_small_store_over_a_triangle_is_written_out() -> None:
+  row = r.range_(1, r.Dense(3))
+  column = r.range_(2, r.Carried(3, trip=True), row + 1)
+  position = row * 3 + column
+  value = r.alu(ProgramOp.SIN, r.index(r.param("x", 9, dtypes.float64, "input"), position))
+  root = r.store(r.param("y", 9, dtypes.float64, "output"), position, value, (row, column))
+  (expanded,) = scalarize(r.RangeGraph((), (), (root,)), ScheduleTarget()).stores
+  written = []
+  while expanded.op == r.RangeOp.STORE:
+    assert expanded.args[1] is expanded.args[2].args[0].args[1] and len(expanded.args) == 3
+    written.append(expanded.args[1].attrs["value"])
+    expanded = expanded.args[0]
+  assert written[::-1] == [0, 3, 4, 6, 7, 8]
+
+
 @pytest.mark.parametrize("ordered", [False, True], ids=["unroll-outer", "ordered-unroll-inner"])
 def test_a_reduction_expands_its_explicit_unroll_with_a_rolled_axis(tmp_path, ordered) -> None:
   from scaly.ir import program as p
