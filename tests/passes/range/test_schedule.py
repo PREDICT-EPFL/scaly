@@ -10,13 +10,13 @@ from scipy import sparse
 
 import scaly as sc
 import scaly.codegen.aot as aot
-from scaly.codegen import jit, render_c_module
+from scaly.codegen import jit, render_c_module, render_c_source
 from scaly.codegen.toolchain import BuildRecipe
 from scaly.ir import program as p
 from scaly.ir.expr import ExprOp
 from scaly.ir.program import ProgramOp, RangeKind, walk_program
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
-from scaly.passes.program.vector import LaneBuilder
+from scaly.passes.program.vector import lower_vectors
 from scaly.passes.range import lower_function, main_proc
 from scaly.utils.names import NameScope
 from tests.passes.range.counting import executed
@@ -108,12 +108,12 @@ def test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split(tmp_path, lanes
   assert len(placements) == 1
   (placed,) = placements
   assert [r.domain_of(axis) for axis in placed.args[3:]] == [r.Dense(4), r.Dense(8)]
-  assert bool(placed.attrs.get("outer_reduction")) == (lanes == 4 and not divide)
-  assert placed.args[-1].attrs["axis_type"] == (r.AxisType.VECTOR if lanes == 4 else r.AxisType.LOOP)
+  assert placed.attrs.get("reduction_schedule") == (None if divide else "registers")
+  assert placed.args[-1].attrs["axis_type"] == (r.AxisType.VECTOR if lanes == 4 and divide else r.AxisType.LOOP)
 
   buffers = {n.attrs["name"]: p.buffer(n.attrs["name"], dtype, (n.attrs["size"],)) for n in (a, w, b, out)}
-  statements = bufferize(graph.stores, names, buffers, lanes=LaneBuilder(names))
-  program = p.program([p.proc("nested_dot", list(buffers.values()), statements)])
+  statements = bufferize(graph.stores, names, buffers)
+  program = lower_vectors(p.program([p.proc("nested_dot", list(buffers.values()), statements)]))
   if lanes == 1 and divide:
     assert executed(program)[ProgramOp.DIV] == 4 * 8
   elif lanes == 1:
@@ -129,7 +129,7 @@ def test_a_dot_leaves_unrelated_loops_exposed_by_an_affine_split(tmp_path, lanes
     np.testing.assert_array_equal(actual, (a_data @ w_data) @ b_data.sum(axis=1).T)
 
 
-def test_output_batch_selects_the_dot_when_reductions_share_an_axis(tmp_path):
+def test_grouped_outputs_select_the_dot_when_reductions_share_an_axis(tmp_path):
   from scaly.ir import range as r
   from scaly.ir.range_spec import spec_expanded, verify_range
   from scaly.passes.range.bufferize import bufferize
@@ -149,16 +149,81 @@ def test_output_batch_selects_the_dot_when_reductions_share_an_axis(tmp_path):
   names = NameScope(("a", "weights", "b", "y"))
   scheduled = schedule(original, ScheduleTarget(vector_width=4), names=names)
   verify_range(scheduled, spec_expanded)
-  assert scheduled.stores[0].attrs["output_batch"] == 4
+  assert scheduled.stores[0].attrs["reduction_schedule"] == "registers"
 
   buffers = {n.attrs["name"]: p.buffer(n.attrs["name"], dtype, (n.attrs["size"],)) for n in (a, w, b, y)}
-  statements = bufferize(scheduled.stores, names, buffers, lanes=LaneBuilder(names))
+  statements = bufferize(scheduled.stores, names, buffers)
   program = p.program([p.proc("shared_axis", list(buffers.values()), statements)])
   rng = np.random.default_rng(571)
   a_data, w_data, b_data = [rng.integers(-4, 5, size=shape).astype(float) for shape in ((4, 8), (8,), (4, 8, 2))]
   actual = np.full(4, np.nan)
   _run_raw(program, tmp_path, [a_data, w_data, b_data], [actual])
   np.testing.assert_array_equal(actual, b_data.sum(axis=(1, 2)) + a_data @ w_data)
+
+
+@pytest.mark.parametrize(("rows", "terms"), [(0, 11), (3, 0), (7, 9), (9, 11)])
+def test_grouped_outputs_keep_order_with_loaded_bounds(tmp_path, rows, terms):
+  from scaly.ir import range as r
+  from scaly.ir.range_spec import spec_expanded, verify_range
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from tests.codegen.test_float32 import _run_raw
+
+  a = r.param("a", 9 * 11, dtypes.float64, "input")
+  w = r.param("weights", 11, dtypes.float64, "input")
+  counts = r.param("counts", 2, dtypes.int64, "input")
+  out = r.param("out", 18, dtypes.float64, "output")
+  i = r.range_(0, r.Carried(9, trip=True), r.index(counts, 0))
+  k = r.range_(1, r.Carried(11, trip=True), r.index(counts, 1), axis_type=r.AxisType.REDUCE)
+  value = r.reduce("add", r.index(a, i * 11 + k) * r.index(w, k), (k,))
+  graph = r.RangeGraph((a, w, counts), (out,), (r.store(out, 2 * i, value, (i,)),))
+  params = [p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"],)) for n in (a, w, counts, out)]
+  names = NameScope(n.attrs["name"] for n in params)
+  scheduled = schedule(graph, ScheduleTarget(), names=names)
+  verify_range(scheduled, spec_expanded)
+  assert scheduled.stores[0].attrs["reduction_schedule"] == "registers"
+  body = bufferize(scheduled.stores, names, {n.attrs["name"]: n for n in params})
+  (group,) = (n for n in body if n.op == ProgramOp.FOR and n.args[0].args[2] is p.const_int(4))
+  (reduction,) = _reductions(group)
+  assert sum(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "weights" for n in walk_program(reduction)) == 1
+  program = p.program([p.proc("loaded_group", params, body)])
+  a_data = np.random.default_rng(900).integers(-9, 10, size=(9, 11)).astype(float)
+  a_data[:, 0], a_data[:, 2] = 1e16, -1e16
+  weights = np.ones(11)
+  actual = np.full(18, -997.0)
+  expected = actual.copy()
+  expected[: 2 * rows : 2] = np.cumsum(a_data[:rows, :terms] * weights[:terms], axis=1)[:, -1] if terms else 0
+  _run_raw(program, tmp_path, [a_data, weights, np.array([rows, terms], dtype=np.int64)], [actual])
+  np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
+
+
+@pytest.mark.parametrize("scale", [None, 0.5], ids=["alone", "scaled"])
+@pytest.mark.parametrize("cache_bytes", [0, 32 * 1024])
+def test_the_cache_budget_selects_interchange(tmp_path, cache_bytes, scale):
+  from scaly.ir import range as r
+  from scaly.ir.range_spec import spec_expanded, verify_range
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = dtypes.float64
+  a, w, out = (r.param(name, size, dtype, kind) for name, size, kind in (("a", 11, "input"), ("weights", 99, "input"), ("out", 9, "output")))
+  i, k = r.range_(0, r.Dense(9)), r.range_(1, r.Dense(11), axis_type=r.AxisType.REDUCE)
+  value = r.reduce("add", r.index(a, k) * r.index(w, 9 * k + i), (k,))
+  value = value if scale is None else value * r.const(scale, dtype)
+  graph = r.RangeGraph((a, w), (out,), (r.store(out, i, value, (i,)),))
+  names = NameScope(("a", "weights", "out"))
+  scheduled = schedule(graph, ScheduleTarget(vector_width=4, l1_bytes=cache_bytes), names=names)
+  verify_range(scheduled, spec_expanded)
+  assert any(r.is_update(n) for n in r.toposort(scheduled.stores)) == (not cache_bytes)
+  params = {n.attrs["name"]: p.buffer(n.attrs["name"], dtype, (n.attrs["size"],)) for n in (a, w, out)}
+  body = bufferize(scheduled.stores, names, params)
+  program = lower_vectors(p.program([p.proc("cached_group", list(params.values()), body)]))
+  weights = np.random.default_rng(867).normal(size=(11, 9))
+  x = np.arange(11, dtype=float)
+  actual = np.full(9, np.nan)
+  _run_raw(program, tmp_path, [x, weights], [actual])
+  np.testing.assert_array_equal(actual, np.cumsum(x[:, None] * weights, axis=0)[-1] * (scale or 1.0))
 
 
 def _assert_loaded_reduction_lanes(program, dtype, *, groups=1):
@@ -303,7 +368,7 @@ def test_loaded_extrema_have_lanes_and_propagate_nan(kind, isolated_cache, monke
 
 
 @pytest.mark.parametrize("domain", ["compressed", "carried"])
-def test_loaded_extrema_of_computed_values_stay_rolled(tmp_path, domain):
+def test_extrema_of_computed_values_split_into_lanes(tmp_path, domain):
   from scaly.ir import range as r
   from scaly.ir.range_spec import spec_expanded, verify_range
   from scaly.passes.range.bufferize import bufferize
@@ -322,15 +387,19 @@ def test_loaded_extrema_of_computed_values_stay_rolled(tmp_path, domain):
   names = NameScope(("x", "stop", "y"))
   scheduled = schedule(graph, ScheduleTarget(vector_width=4), names=names)
   verify_range(scheduled, spec_expanded)
-  assert scheduled.stores[0].args[2].args[2].attrs["axis_type"] == r.AxisType.REDUCE
+  assert scheduled.stores[0].args[2].args[2].attrs["axis_type"] == r.AxisType.VECTOR
 
   buffers = {n.attrs["name"]: p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"],)) for n in (x, stop, y)}
-  statements = bufferize(scheduled.stores, names, buffers, lanes=LaneBuilder(names))
+  statements = bufferize(scheduled.stores, names, buffers)
   program = p.program([p.proc("loaded_extrema", list(buffers.values()), statements)])
   data = np.arange(-1.0, -20.0, -1.0)
-  result = np.full(1, np.nan)
-  _run_raw(program, tmp_path, [data, np.array([17], dtype=np.int64)], [result])
-  assert result[0] == np.abs(data[:17]).max()
+  for bad in (None, 0, 6, 16):
+    values = data.copy()
+    if bad is not None:
+      values[bad] = np.nan
+    result = np.zeros(1)
+    _run_raw(program, tmp_path, [values, np.array([17], dtype=np.int64)], [result])
+    np.testing.assert_array_equal(result[0], np.abs(values[:17]).max())
 
 
 @pytest.mark.parametrize("lanes", [1, 4])
@@ -355,19 +424,17 @@ def test_contracted_scan_subtracts_in_order(lanes, isolated_cache, monkeypatch):
 @pytest.mark.parametrize("lanes", [2, 4])
 @pytest.mark.parametrize("dtype", [dtypes.float32, dtypes.float64], ids=["float32", "float64"])
 @pytest.mark.parametrize("kind", ["max", "min"])
-def test_dense_extrema_keep_the_last_zero_sign(kind, dtype, lanes, isolated_cache, monkeypatch):
+def test_dense_extrema_split_into_lanes(kind, dtype, lanes, isolated_cache, monkeypatch):
   @sc.function
   def extrema(x: Annotated[sc.DenseTensor, TensorType((17,), dtype)]):
     return getattr(x, kind)().block()
 
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=lanes))
   values = np.full(17, -1.0 if kind == "max" else 1.0, dtype=dtype.numpy())
-  for first, last in [(0.0, -0.0), (-0.0, 0.0)]:
-    values[[3, 8]] = [first, last]
-    actual = extrema(values)
-    np.testing.assert_array_equal(actual, 0.0)
-    # NumPy's own sign of tied zeros differs by platform, so state the last one directly.
-    assert np.signbit(actual) == np.signbit(last)
+  # Which of two tied zeros is kept is not specified, as in NumPy, so compare values only.
+  for pair in [(0.0, -0.0), (-0.0, 0.0), (0.0, np.nan), (np.nan, 0.0), (np.inf, -np.inf)]:
+    values[[3, 8]] = pair
+    np.testing.assert_array_equal(extrema(values), getattr(np, kind)(values))
   reductions = _reductions(main_proc(aot.lower_function(extrema, vector_width=lanes)))
   assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [1, lanes]
 
@@ -376,47 +443,35 @@ def test_dense_extrema_keep_the_last_zero_sign(kind, dtype, lanes, isolated_cach
     return getattr(sc.where(x < 0.5, x.abs(), 0.0), kind)().block()
 
   reductions = _reductions(main_proc(aot.lower_function(masked, vector_width=lanes)))
-  assert [loop.args[0].args[2].attrs["value"] for loop in reductions] == [1]
+  assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [1, lanes]
   np.testing.assert_array_equal(masked(values), getattr(np, kind)(np.where(values < 0.5, np.abs(values), 0.0)))
 
 
-@pytest.mark.parametrize(
-  ("rows", "lanes", "copied"),
-  [(8, 1, False), (8, 2, True), (8, 4, True), (8, 8, True), (8, "auto", True), (3, "auto", False), (4, "auto", True)],
-)
-def test_gram_transpose_switches_the_reduction_schedule(monkeypatch, isolated_cache, rows, lanes, copied):
-  from scaly.codegen import jit
-
+@pytest.mark.parametrize(("rows", "lanes"), [(8, 1), (8, 2), (8, 4), (8, 8), (8, "auto"), (3, "auto"), (4, "auto")])
+def test_gram_uses_registers_without_a_transpose(monkeypatch, isolated_cache, rows, lanes):
   flags = jit.compile_flags
   monkeypatch.setattr(jit, "compile_flags", lambda recipe=None: (*flags(recipe), "-ffp-contract=off"))
   monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=lanes))
   fn = _function(((rows, 16),), lambda a: a @ a.T)
   a = np.random.default_rng(71).normal(size=(rows, 16))
-
-  seen = {}
-  program = aot.lower_function(fn, vector_width=lanes, observe=seen.__setitem__)
-  proc = main_proc(seen["lowered"])
-  scratch = _scratch_shapes(proc)
-  assert scratch == ([(16 * rows,)] if copied else [])
-  assert (
-    any(
-      n.op == ProgramOp.FOR and n.attrs.get("vector_count") == rows for reduction in _reductions(main_proc(program)) for n in walk_program(reduction)
-    )
-    == copied
-  )
+  proc = _lowered(fn, vector_width=lanes)
+  assert _scratch_shapes(proc) == []
+  assert max(_accumulator_count(loop) for loop in _reductions(proc)) == (4 if rows >= 4 else 1)
+  # Clang must not vectorize across the blocks: it loads columns with ld4 and runs a third slower than main.
+  assert ("SCALY_IN_LANES\n    for" in render_c_source(fn)) == (rows >= 4)
 
   expected = np.zeros((rows, rows))
   for column in a.T:
     expected += column[:, None] * column
   np.testing.assert_array_equal(fn((a,)), expected)
-  if not copied:
-    updates = next(_reductions(proc)).args[1:]
-    assert len(updates) == (4 if rows >= 4 else 1)
-    assert all(n.op == ProgramOp.ASSIGN for n in updates)
 
 
 def _scratch_shapes(proc):
   return [n.attrs["shape"] for n in proc.args if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private"]
+
+
+def _accumulator_count(loop):
+  return len({n.attrs["target"] for n in loop.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")})
 
 
 def _reductions(proc):
@@ -440,8 +495,8 @@ def test_an_outer_table_read_is_computed_before_the_inner_range(tmp_path, lanes)
   params = [p.buffer("x", dtype, (35,)), p.buffer("y", dtype, (35,))]
   scope = NameScope(("x", "y"))
   stages = schedule(r.RangeGraph((), (), (root,), auto_scalarize=False), ScheduleTarget(vector_width=lanes), names=scope).stores
-  body = bufferize(stages, scope, dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
-  program = p.program([p.proc("table_read", params, body)])
+  body = bufferize(stages, scope, dict(zip(("x", "y"), params, strict=True)))
+  program = lower_vectors(p.program([p.proc("table_read", params, body)]))
   (outer_loop,) = [n for n in body if n.op == ProgramOp.FOR]
   table_read = next(n for n in outer_loop.args[1:] if any(a.op == ProgramOp.SIN for a in walk_program(n)))
   assert table_read.op == ProgramOp.ASSIGN
@@ -480,7 +535,7 @@ def test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body(tmp_path):
   read = r.index(r.table(np.array([3.0, 7.0])), at)
   root = r.store(y, row, r.reduce("add", r.alu(ProgramOp.MUL, r.index(x, k), read), (k,)), (row,))
   params = [p.buffer("x", dtype, (2,)), p.buffer("y", dtype, (3,))]
-  body = bufferize([root], (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
+  body = bufferize([root], NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
   program = p.program([p.proc("empty_row", params, body)])
   table = next(n.attrs["name"] for n in body if n.op == ProgramOp.BUFFER and n.dtype.is_floating)
   (outer,) = [n for n in body if n.op == ProgramOp.FOR]
@@ -492,7 +547,7 @@ def test_a_possibly_empty_range_keeps_its_invariant_reads_in_the_body(tmp_path):
   np.testing.assert_array_equal(actual, [6.0, 0.0, 35.0])
 
 
-def test_translated_boxes_preserve_shared_scalar_work(tmp_path, monkeypatch):
+def test_adjacent_stores_preserve_shared_scalar_work(tmp_path, monkeypatch):
   from scaly.ir import range as r
   from scaly.passes.range.bufferize import bufferize
   from scaly.passes.range.schedule import ScheduleTarget, schedule
@@ -524,8 +579,8 @@ def test_translated_boxes_preserve_shared_scalar_work(tmp_path, monkeypatch):
     counts.append(count)
   assert counts[1] <= 2 * counts[0]
   params = [p.buffer("x", sc.dtypes.float64, (16,)), p.buffer("y", sc.dtypes.float64, (16,))]
-  body = bufferize(stages, (scope := NameScope(("x", "y"))), dict(zip(("x", "y"), params, strict=True)), lanes=LaneBuilder(scope))
-  program = p.program([p.proc("translated_boxes", params, body)])
+  body = bufferize(stages, NameScope(("x", "y")), dict(zip(("x", "y"), params, strict=True)))
+  program = p.program([p.proc("adjacent_stores", params, body)])
   values, actual = np.arange(16.0) * 0.25, np.empty(16)
   expected = values.copy()
   for _ in range(12):
@@ -568,14 +623,14 @@ def test_mapped_gram_can_share_its_function_with_a_direct_call(monkeypatch, isol
   mapped = next(n for n in walk_program(root) if n.op == ProgramOp.FOR and (n.args[0].attrs.get("mapped") or n.attrs.get("vector_mapped")))
   direct_call = next(n for n in root.args if n.op == ProgramOp.CALL)
   procs = {n.attrs["name"]: n for n in seen["lowered"].args if n.op == ProgramOp.PROC}
-  assert _scratch_shapes(procs[direct_call.attrs["callee"]]) == [(16 * 8,)]
+  assert _scratch_shapes(procs[direct_call.attrs["callee"]]) == []
   written = {n.args[0].attrs["buffer"] for n in walk_program(mapped) if n.op == ProgramOp.STORE}
   transpose_shapes = [
     n.attrs["shape"]
     for n in root.args
     if n.op == ProgramOp.BUFFER and n.attrs["address_space"] == "private" and n.attrs["name"] in written and n.attrs["shape"] == (16 * 8,)
   ]
-  assert transpose_shapes == ([] if stages == 16 else [(16 * 8,)])
+  assert transpose_shapes == []
   assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_mapped") for n in walk_program(main_proc(program))) == (stages == 16)
 
   rng = np.random.default_rng(71)
@@ -600,8 +655,7 @@ def test_matmul_defers_a_transpose_when_copying_preserves_the_schedule(monkeypat
   seen = {}
   program = aot.lower_function(fn, vector_width=4, observe=seen.__setitem__)
   assert _scratch_shapes(main_proc(seen["lowered"])) == []
-  reduction = next(_reductions(main_proc(program)))
-  assert any(n.op == ProgramOp.FOR and n.attrs.get("vector_count") == 8 for n in walk_program(reduction))
+  assert any(_accumulator_count(loop) == 4 for loop in _reductions(main_proc(program)))
   rng = np.random.default_rng(71)
   values = tuple(rng.integers(-8, 9, size=shape).astype(float) for shape in shapes)
   a = values[0]
@@ -609,13 +663,13 @@ def test_matmul_defers_a_transpose_when_copying_preserves_the_schedule(monkeypat
   np.testing.assert_array_equal(fn(values), expected)
 
 
-def test_reused_left_transpose_is_copied_to_make_the_reduction_contiguous(isolated_cache):
+def test_grouped_products_read_both_transposed_operands_in_place(isolated_cache):
   fn = _function(((16, 6), (9, 16)), lambda a, b: a.T @ b.T)
   proc = _lowered(fn)
-  assert _scratch_shapes(proc) == [(6 * 16,)]
-  assert _scratch_shapes(_lowered(fn, vector_width=4)) == [(16 * 9,)]
+  assert _scratch_shapes(proc) == []
+  assert _scratch_shapes(_lowered(fn, vector_width=4)) == []
   reductions = list(_reductions(proc))
-  assert sorted(len(loop.args) - 1 for loop in reductions) == [1, 4]
+  assert sorted(_accumulator_count(loop) for loop in reductions) == [1, 4]
   assert all(n.op == ProgramOp.ASSIGN for loop in reductions for n in loop.args[1:])
 
   rng = np.random.default_rng(71)
@@ -623,17 +677,27 @@ def test_reused_left_transpose_is_copied_to_make_the_reduction_contiguous(isolat
   np.testing.assert_allclose(np.asarray(fn((a, b))), a.T @ b.T, rtol=1e-14, atol=1e-14)
 
 
-def test_a_scalar_sum_reads_a_strided_operand_over_the_copy_budget_in_place(monkeypatch, isolated_cache):
-  small, large = (_function(((4, k), (k, 2 * k)), lambda x, w: x @ w) for k in (16, 64))
-  assert _scratch_shapes(_lowered(small)) == [(16 * 32,)]
-  assert _scratch_shapes(_lowered(large)) == []
-  # Lanes over the output need the contiguous copy, whatever its size.
-  assert _scratch_shapes(_lowered(_function(((260, 16),), lambda a: a @ a.T), vector_width=4)) == [(16 * 260,)]
+@pytest.mark.parametrize("rows", [3, 4])
+def test_scalar_product_copies_the_reused_strided_operand(tmp_path, rows):
+  from tests.codegen.test_float32 import _run_raw
 
-  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=1))
+  shapes = ((rows, 63), (63, 3))
+  product = _function(shapes, lambda a, b: a @ b)
+  assert _scratch_shapes(_lowered(product)) == ([(63 * 3,)] if rows == 4 else [])
+  rng = np.random.default_rng(814)
+  a, b = [rng.integers(-8, 9, size=shape).astype(float) for shape in shapes]
+  actual = np.empty((rows, 3))
+  _run_raw(render_c_module(product, vector_width=1).program, tmp_path, [a, b], [actual])
+  np.testing.assert_array_equal(actual, a @ b)
+
+
+@pytest.mark.parametrize("k", [16, 64])
+def test_grouped_products_keep_strided_operands_in_place(isolated_cache, k):
+  product = _function(((4, k), (k, 2 * k)), lambda x, w: x @ w)
+  assert _scratch_shapes(_lowered(product)) == []
   rng = np.random.default_rng(644)
-  x, w = rng.normal(size=(4, 64)), rng.normal(size=(64, 128))
-  np.testing.assert_allclose(np.asarray(large((x, w))), x @ w, rtol=1e-14, atol=1e-14)
+  x, w = rng.normal(size=(4, k)), rng.normal(size=(k, 2 * k))
+  np.testing.assert_allclose(np.asarray(product((x, w))), x @ w, rtol=1e-14, atol=1e-14)
 
 
 def test_matmul_defers_a_left_transpose_that_keeps_unit_reduction_stride() -> None:
@@ -680,7 +744,7 @@ def test_demanded_slice_emits_affine_boxes():
   reads(proc, {})
   np.testing.assert_array_equal(np.unique(indices), np.arange(3, 22))
   nests = _nests(proc)
-  assert len(nests) == 3
+  assert len(nests) == 4
   assert not any(_divides(nest) for nest in nests)
 
 
@@ -788,7 +852,7 @@ def test_mapped_and_explicit_matvec_share_the_batch_schedule(tmp_path, lanes):
     assert input_reads and all(view.attrs.get("lane_stride") == (1 if lanes == 8 else 512) for view in input_reads)
     assert all((view.attrs["buffer"] == "X") == (lanes != 8) for view in input_reads)
     assert not any(n.op == ProgramOp.VIEW and n.attrs.get("lane_layout") == "gather" for n in walk_program(proc))
-    schedules.append((chunk.attrs["vector_count"], batch.args[0].attrs["lane_caps"], reduction.args[0].args))
+    schedules.append((chunk.attrs["vector_count"], batch.args[0].attrs["lane_cap"], reduction.args[0].args))
   assert schedules[0] == schedules[1]
 
 
@@ -866,7 +930,7 @@ def test_mapped_runtime_weights_block_four_output_rows(isolated_cache, activatio
     return sc.vmap(layer, 64)(X, sc.broadcast(w))
 
   (reduction,) = _reductions(render_c_module(mapped, vector_width=4).program.args[-1])
-  assert len({n.attrs["target"] for n in reduction.args[1:] if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")}) == 4
+  assert _accumulator_count(reduction) == 4
   rng = np.random.default_rng(5)
   X, w = rng.normal(size=(64, 512)), rng.normal(size=(12, 512))
   expected = X @ w.T
@@ -885,9 +949,8 @@ def test_a_mapped_transposed_matvec_walks_contiguous_weight_rows(isolated_cache)
   proc = main_proc(render_c_module(mapped, vector_width=4).program)
   (chunk,) = [n for n in walk_program(proc) if n.op == ProgramOp.FOR and n.attrs.get("vector_mapped")]
   (reduction,) = _reductions(chunk)
-  (rows,) = [n for n in reduction.args[1:] if n.op == ProgramOp.FOR]
   assert reduction.args[0].args == (p.const_int(0), p.const_int(24), p.const_int(1))
-  assert rows.args[0].args == (p.const_int(0), p.const_int(16), p.const_int(1))
+  assert _accumulator_count(reduction) == 4
   rng = np.random.default_rng(13)
   w, X = rng.normal(size=(24, 16)), rng.normal(size=(8, 24))
   np.testing.assert_allclose(mapped(w, X), 0.5 * (X @ w), rtol=1e-13, atol=1e-13)
@@ -1012,7 +1075,7 @@ def test_stores_over_different_runtime_trip_counts_stay_apart(tmp_path) -> None:
   names = NameScope(("trip", "out"))
   graph = schedule(r.RangeGraph((trip,), (out,), (stores,)), ScheduleTarget(), names=names)
   params = (p.buffer("trip", dtypes.int64, (2,)), p.buffer("out", dtypes.float64, (8,)))
-  body = bufferize(graph.stores, names, {n.attrs["name"]: n for n in params}, lanes=LaneBuilder(names))
+  body = bufferize(graph.stores, names, {n.attrs["name"]: n for n in params})
   actual = np.full(8, -1.0)
   _run_raw(p.program((p.proc("kernel", params, body),)), tmp_path, (np.array([2, 1], dtype=np.int64),), (actual,))
   np.testing.assert_array_equal(actual, [9.0, 9.0, -1.0, -1.0, 9.0, -1.0, -1.0, -1.0])
