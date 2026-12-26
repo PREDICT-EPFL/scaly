@@ -174,7 +174,7 @@ The module lists `model` and `terminal` first. This is the part for `stages`:
   expr.func @stages(%zs: tensor<20xfloat64 diff>, %us: tensor<10xfloat64 diff>) -> (%J: tensor<float64 diff>) {
     %0 = expr.input {lowering="auto", name="zs"} : tensor<20xfloat64 diff>
     %1 = expr.input {lowering="auto", name="us"} : tensor<10xfloat64 diff>
-    %2 = expr.loop(%0, %1) {callee="model", cond=None, in_place=[], index=False, length=10, n_carry=0, output=0, reverse=False, starts=[0, 0], strides=[2, 1]} : tensor<20xfloat64 diff>
+    %2 = expr.loop(%0, %1) {callee="model", cond=None, index=False, length=10, n_carry=0, output=0, reverse=False, starts=[0, 0], strides=[2, 1]} : tensor<20xfloat64 diff>
     %3 = expr.reshape(%2) {shape=[10, 2]} : tensor<10x2xfloat64 diff>
     %4 = expr.reshape(%3) {shape=[20]} : tensor<20xfloat64 diff>
     %5 = expr.slice(%4) {index=[slice(18, None, None)]} : tensor<2xfloat64 diff>

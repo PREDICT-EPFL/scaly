@@ -567,7 +567,7 @@ def _loop_jvp_many(expr: Expr, tangents: Sequence[Expr | None], nseed: int, *, p
     strides.append(nseed * width if stride else 0)
   args.extend(expr.args[nc + len(attrs["starts"]) :])
   n_tangent_carries = len(carries) + len(masked_carries)
-  attrs.update(n_carry=nc + n_tangent_carries, starts=tuple(starts), strides=tuple(strides), in_place=())
+  attrs.update(n_carry=nc + n_tangent_carries, starts=tuple(starts), strides=tuple(strides))
   mask_result = None
   if output < nc:
     result = nc + carries.index(output)
@@ -941,7 +941,6 @@ def _loop_vjp(
     "starts": tuple(starts),
     "strides": tuple(strides),
     "reverse": not attrs["reverse"],
-    "in_place": (),
   }
 
   backward.pop("max_trajectory", None)
