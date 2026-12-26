@@ -19,17 +19,18 @@ from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...ir.range import RangeGraph, RangeNode
 from ...ir.support import Support
-from ...utils.names import c_ident
 from ...ir.range_spec import spec_expanded, verify_range
 from .functions import ExprObserver, LoweringError, _function_names, _normalize_function, main_proc, workspace_dtype
 from ..program import PassTimer, ProgramObserver, optimize_program
-from ..program.fold_reorders import fold_reorders as fold_program_reorders
 from ..program.scheduling import remove_empty_loops
-from ..program.vector import LaneBuilder
+from ..program.vector import lower_vectors
 from .bufferize import bufferize
+from .demand import InputDemand, run_when_needed, write_what_is_read
 from .scalarize import scalarize
 from .rangeify import Graphs, rangeify
+from .fuse import drop_unread, fuse
 from .inline_stores import inline_stores
+from .split_stores import split_stores
 from .schedule import ScheduleTarget, schedule
 
 
@@ -43,14 +44,12 @@ def lower_function(
   vector_width: Literal["auto", 1, 2, 4, 8] = 1,
   frame_budget: int = 65536,
   reserved_names: Iterable[str] = (),
-  fold_reorders: bool = True,
   timer: PassTimer | None = None,
 ) -> ProgramNode:
   """Lower ``fun`` into a verified ``PROGRAM``: every lowered callee ``PROC``, then ``fun``'s main ``PROC`` last.
 
   ``observe_range`` sees the stores after each Range IR pass, under the pass's name.
   ``vector_width`` guides scheduling and ``frame_budget`` caps stack storage.
-  ``fold_reorders`` folds callee boundary reorders into scalar accesses.
   ``timer`` records the time of each pass and verification over every function lowered.
   """
   timer = timer or PassTimer()
@@ -59,9 +58,6 @@ def lower_function(
   fun = as_concrete(fun)
   names, symbols, residuals = _function_names(fun, reserved_names)
   procs = []
-  lanes = LaneBuilder(
-    names.child(c_ident(name) for fn in symbols if isinstance(fn, ConcreteFunction) for name in (*fn.input_names, *fn.output_names))
-  )
   lowered: set[str] = set()
   functions = {symbol: (fn, None) for fn, symbol in symbols.items() if not isinstance(fn, _Extern)}
   variants: dict[ConcreteFunction, dict[tuple[Support, ...], str]] = {}
@@ -121,8 +117,9 @@ def lower_function(
     graph = replace(graph, auto_scalarize=original is not fun)
     for name, run in (
       ("rangeify", lambda g: g),
-      ("inline_stores", inline_stores),
-      ("scalarize", lambda g: scalarize(g, target, templates=template)),
+      ("inline_stores", lambda g: inline_stores(split_stores(g))),
+      ("fuse", lambda g: drop_unread(split_stores(inline_stores(fuse(g, lambda: scope.allocate("s"))), inlined=True))),
+      ("scalarize", lambda g: write_what_is_read(scalarize(g, target, templates=template), inputs_read)),
     ):
       graph = timed(name, run, graph)
       if observe_range is not None and original is fun:
@@ -132,6 +129,8 @@ def lower_function(
     contexts[symbol] = normalized, scope, params
     return graph
 
+  inputs_read = InputDemand(lambda symbol: template(symbol) if symbol in functions else None)
+
   def lower(symbol: str) -> None:
     original, _ = functions[symbol]
     if symbol in lowered:
@@ -140,6 +139,7 @@ def lower_function(
     graph = template(symbol)
     normalized, scope, params = contexts[symbol]
     graph = timed("schedule", schedule, graph, target, names=scope, templates=template)
+    graph = timed("demand", run_when_needed, graph, lambda: scope.allocate("ok"))
     if observe_range is not None and original is fun:
       observe_range("schedule", graph.stores)
     timed("verify_range", verify_range, graph, spec_expanded, _checked=verified)
@@ -150,8 +150,6 @@ def lower_function(
         graph.stores,
         scope,
         {buf.attrs["name"]: buf for buf in params},
-        lanes=lanes,
-        fold_reorders=folds_into_callee if original is fun and fold_reorders else None,
         scheduled=scheduled,
         procedure=branch,
       )
@@ -168,7 +166,6 @@ def lower_function(
           "lowering": normalized._effective_lowering,
           **({"scalarized": True} if graph.scalar_kernel and all(n.op in {ProgramOp.STORE, ProgramOp.ASSIGN} for n in body) else {}),
           **({"noinline": True} if original.role == "forward" else {}),
-          **({"fold_reorders": True} if original is fun and fold_reorders else {}),
         },
         dtype=proc.dtype,
       )
@@ -187,25 +184,9 @@ def lower_function(
     noinline = {"noinline": True} if functions[symbol][0].role == "forward" else {}
     procs.append(ProgramNode(ProgramOp.PROC, proc.args, {**proc.attrs, "input_count": input_count, **noinline}, dtype=proc.dtype))
 
-  def folds_into_callee(symbol: str) -> bool:
-    return functions[symbol][0].role != "forward" and template(symbol).scalar_kernel
-
   lower(symbols[fun])
   prog = p.program(procs)
-  if procs and procs[-1].attrs.get("fold_reorders"):
-    root, specialized = timed("fold_reorders", fold_program_reorders, procs, {pr.attrs["name"] for pr in procs if pr.attrs.get("scalarized")}, names)
-    prog = p.program([*procs[:-1], *specialized, root])
-    cleaned = []
-    for pr in prog.args:
-      referenced = set()
-      for node in walk_program(pr):
-        if node.op == ProgramOp.VIEW:
-          referenced.add(node.attrs["buffer"])
-        elif node.op == ProgramOp.CALL:
-          referenced.update(a.attrs["name"] for a in node.args if a.op == ProgramOp.BUFFER)
-      args = tuple(n for n in pr.args if n.op != ProgramOp.BUFFER or "values" not in n.attrs or n.attrs["name"] in referenced)
-      cleaned.append(ProgramNode(pr.op, args, pr.attrs, dtype=pr.dtype))
-    prog = p.program(cleaned)
+  prog = timed("lower_vectors", lower_vectors, prog, names.occupied)
   externs = tuple(fn for fn in symbols if isinstance(fn, _Extern))
   prog = ProgramNode(
     prog.op,

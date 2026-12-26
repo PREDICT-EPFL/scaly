@@ -131,10 +131,10 @@ def test_lowering_builds_one_graph_per_callee_support_and_varying_inputs(solver_
   assert not rebuilt
 
 
-def test_the_kkt_solves_refine_with_one_procedure_per_operand_support(solver_lowering) -> None:
-  # Each KKT solve traces the refinement again. Only the first, whose operands have another support, stays apart.
+def test_the_kkt_solves_refine_with_one_procedure(solver_lowering) -> None:
+  # Each KKT solve traces the refinement again.
   names = [proc.attrs["name"] for proc in solver_lowering.program.args]
-  assert len([name for name in names if name.startswith("solve_refine")]) == 2
+  assert len([name for name in names if name.startswith("solve_refine")]) == 1
 
 
 _I64 = sc.TensorType((), sc.dtypes.int64)
@@ -177,7 +177,7 @@ def _loss(x: Annotated[sc.VectorXd, 8], ks: Annotated[sc.DenseTensor, _KS]):
 def _separate_call_sites() -> sc.Function:
   """Callees built afresh at each call site: two identical pairs of branches, a pair with other bodies under the same
   names, a pair specialized to a sparse operand, one mapped body over each of its inputs in turn, and one loop body
-  whose carry updates in place except where the gradient stores its trajectory."""
+  that a loop and its gradient both run."""
   grad = sc.gradient(_loss, wrt="x")
 
   @sc.function("reuse_sites")
@@ -203,7 +203,7 @@ def test_callees_built_at_separate_call_sites_share_a_graph_only_when_equivalent
   lower_function(_separate_call_sites(), vector_width=4)
   assert [build[0] for build, count in Counter(builds).items() if count > 1] == []
   names = Counter(build[0] for build in builds)
-  assert (names["reuse_low"], names["reuse_high"], names["reuse_mixed"], names["reuse_step"]) == (3, 3, 2, 2)
+  assert (names["reuse_low"], names["reuse_high"], names["reuse_mixed"], names["reuse_step"]) == (3, 3, 2, 1)
 
 
 def _scanned(update: Callable[[sc.Expr], sc.Expr]) -> tuple[sc.Function, sc.Function]:

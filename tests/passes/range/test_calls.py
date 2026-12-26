@@ -111,7 +111,6 @@ def test_loop_residuals_precede_the_count_and_trajectories(carried) -> None:
     "strides": () if carried else (1,),
     "index": False,
     "reverse": False,
-    "in_place": (),
   }
   primal, residual, count = (_loop_node(callee, None, (x,), attrs, i).with_lowering("block") for i in range(3))
   results = [primal, residual, count.cast(sc.dtypes.float64)]
@@ -276,7 +275,7 @@ def test_small_static_triangle_folds_masked_terms() -> None:
   expanded = ConcreteFunction._from_exprs("triangle", [x], [y], ["x"], ["y"])
   rolled = ConcreteFunction._from_exprs("triangle", [x], [y.block()], ["x"], ["y"])
   assert not _has_carried_loop(expanded)
-  source = render_c_source(expanded)
+  _, _, source = render_c_source(expanded).partition('extern "C" {')
   assert " ? " not in source and "i_loop" not in source
   assert source.count("sin(") == 3
   for v in (np.array([0.1, 0.2, 0.3, 0.4]), np.array([0.1, 0.2, -0.0, -0.0])):
@@ -360,7 +359,7 @@ def test_unrolled_trajectory_writes_its_mutable_storage(size, reverse, tmp_path,
     return c * 2.0
 
   x = sc.sym("x", size)
-  attrs = {"n_carry": 1, "length": 3, "starts": (), "strides": (), "index": False, "reverse": reverse, "in_place": ()}
+  attrs = {"n_carry": 1, "length": 3, "starts": (), "strides": (), "index": False, "reverse": reverse}
   y = _loop_node(as_concrete(double), None, (x,), attrs, 2)
   fn = ConcreteFunction._from_exprs("odd_trajectory", [x], [y], ["x"], ["trajectory"])
   x0 = np.arange(1.0, size + 1)

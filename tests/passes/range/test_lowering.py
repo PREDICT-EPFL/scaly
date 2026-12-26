@@ -18,13 +18,11 @@ from scaly.ir.program import ProgramOp
 _HAVE_CC = find_c_compiler() is not None
 
 
-def test_runtime_scatter_zero_base_emits_memset() -> None:
+def test_a_runtime_scatter_into_zeros_drops_a_negative_index() -> None:
   @sc.function
   def indexed(indices: sc.Vector3d, updates: sc.Vector3d) -> Annotated[sc.AnyTensor, "out"]:
     return sc.scatter(sc.const(np.zeros(8)), indices.cast(sc.dtypes.int64), updates, mode="fill")
 
-  source = render_c_source(indexed)
-  assert "memset(" in source
   np.testing.assert_array_equal(indexed(np.array([1.0, 1.0, -1.0]), np.array([2.0, 3.0, 99.0])), [0, 5, 0, 0, 0, 0, 0, 0])
 
 
@@ -49,7 +47,7 @@ def test_static_scatters_too_large_to_tabulate_push_their_sources(monkeypatch, i
   from scaly.ir.expr import _scatter_zero
   from scaly.ir.types import CanonicalPattern
 
-  monkeypatch.setattr(sys.modules["scaly.passes.range.rangeify"], "_TABULATE_LIMIT", 4)
+  monkeypatch.setattr(sys.modules["scaly.passes.range.rangeify"], "TABULATE_LIMIT", 4)
   x, base = sc.sym("push_x", 4), sc.sym("push_base", (3, 4))
   first, second = [0, 5, 5, 11], [5, 1, 11, 2]
   summed = _scatter_zero(x * x, first, (3, 4)) + _scatter_zero(x, second, (3, 4))
