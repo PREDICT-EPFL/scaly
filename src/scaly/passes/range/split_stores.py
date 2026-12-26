@@ -321,11 +321,11 @@ def split_stores(g: RangeGraph, *, inlined: bool = False) -> RangeGraph:
         cuts |= {0, *(np.flatnonzero(np.diff(entries)) + 1).tolist()} if a.dtype == dtypes.bool_ else {start for start, _ in runs(entries)}
       cuts = sorted(cuts)
       if not 2 < len(cuts) <= 9 or (len(cuts) - 1) * ScheduleTarget.piece_min_run > n:
-        start, stop = max(itertools.pairwise(cuts), key=lambda pair: pair[1] - pair[0])
-        peeled = sorted({0, start, stop, n})
-        if len(peeled) <= 2 or stop - start < (len(peeled) - 1) * ScheduleTarget.piece_min_run:
+        # Cut out every run that pays for two more loops at once, since splitting the rest again nests one call per run.
+        long = [pair for pair in itertools.pairwise(cuts) if pair[1] - pair[0] >= 3 * ScheduleTarget.piece_min_run]
+        cuts = sorted({0, n}.union(*long))
+        if len(cuts) <= 2:
           continue
-        cuts = peeled
       out = dest
       for start, stop in itertools.pairwise(cuts):
         if stop - start > 1:

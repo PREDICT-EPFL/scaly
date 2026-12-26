@@ -567,6 +567,18 @@ def test_a_sum_split_by_term_count_tells_apart_nested_sums_over_the_same_rows() 
   np.testing.assert_array_equal(fn(np.zeros(3), np.array([1.0, 2.0, 3.0])), [0.0, 0.0, 6.0])
 
 
+def test_a_loop_with_thousands_of_constant_runs_is_split_at_once() -> None:
+  keep = np.random.default_rng(0).random((1500, 30)) < 0.5
+  keep[:, :18], keep[:, [0, 18]] = False, True  # one run of 17 zeros in each row
+
+  @sc.function("many_runs")
+  def fn(x: Annotated[sc.VectorXd, keep.size]):
+    return sc.where(sc.const(keep.ravel()), x * x, 0.0).block()
+
+  loops = [n for n in walk_program(main_proc(lower_function(fn))) if n.op == ProgramOp.FOR]
+  assert len(loops) >= len(keep)
+
+
 def triangle(P: sc.Expr, *, strict: bool) -> sc.Expr:
   """``P``'s upper triangle, or its strict part, as ``examples/piqp_scaly/dense/utils.py`` writes it: a scan over the rows comparing column numbers with the row's."""
   n = P.shape[0]
