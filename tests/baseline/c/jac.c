@@ -2,14 +2,23 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c dynamics_jac_znext_z.c
- * clang -O3 -fno-math-errno -c dynamics_jac_znext_z.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c dynamics_jac_znext_z.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c dynamics_jac_znext_z.c
  * Link with: -lm
  */
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
-typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
+#ifdef __has_builtin
+#define SCALY_HAS_BUILTIN(x) __has_builtin(x)
+#else
+#define SCALY_HAS_BUILTIN(x) 0
+#endif
+#ifdef __clang__
+#define SCALY_IN_LANES _Pragma("clang loop vectorize(disable)")
+#else
+#define SCALY_IN_LANES
+#endif
 #ifndef SCALY_VECTOR_WIDTH
 #if defined(__AVX512F__)
 #define SCALY_VECTOR_WIDTH 8
@@ -24,24 +33,27 @@ typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
 #if SCALY_VECTOR_WIDTH != 1 && SCALY_VECTOR_WIDTH != 2 && SCALY_VECTOR_WIDTH != 4 && SCALY_VECTOR_WIDTH != 8
 #error "SCALY_VECTOR_WIDTH must be 1, 2, 4 or 8"
 #endif
-#if defined(__AVX512F__)
-#define SCALY_REGISTER_SLOTS 256
-#elif defined(__AVX__) || defined(__aarch64__)
-#define SCALY_REGISTER_SLOTS 64
-#elif defined(__SSE2__)
-#define SCALY_REGISTER_SLOTS 32
-#else
-#define SCALY_REGISTER_SLOTS 16
-#endif
-#define SCALY_WIDTH_4_4_4_4 (SCALY_VECTOR_WIDTH < (SCALY_REGISTER_SLOTS == 256 ? 4 : SCALY_REGISTER_SLOTS == 64 ? 4 : SCALY_REGISTER_SLOTS == 32 ? 4 : 4) ? SCALY_VECTOR_WIDTH : (SCALY_REGISTER_SLOTS == 256 ? 4 : SCALY_REGISTER_SLOTS == 64 ? 4 : SCALY_REGISTER_SLOTS == 32 ? 4 : 4))
-typedef double lanes_4_4_4_4_vec __attribute__((vector_size(8 * SCALY_WIDTH_4_4_4_4)));
-typedef lanes_4_4_4_4_vec lanes_4_4_4_4_vec_mem __attribute__((aligned(8), may_alias));
-static inline __attribute__((always_inline, unused)) void lanes_4_4_4_4_vec_st(double* p, lanes_4_4_4_4_vec v, long long n) {
-  if (n == SCALY_WIDTH_4_4_4_4) *(lanes_4_4_4_4_vec_mem*)p = v;
+#define SCALY_WIDTH_4 (SCALY_VECTOR_WIDTH < 4 ? SCALY_VECTOR_WIDTH : 4)
+typedef double lanes_4_vec __attribute__((vector_size(8 * SCALY_WIDTH_4)));
+typedef lanes_4_vec lanes_4_vec_mem __attribute__((aligned(8), may_alias));
+static inline __attribute__((always_inline, unused)) void lanes_4_vec_st(double* p, lanes_4_vec v, long long n) {
+  if (n == SCALY_WIDTH_4) *(lanes_4_vec_mem*)p = v;
   else for (long long i = 0; i < n; ++i) p[i] = v[i];
 }
 
 #include <stdbool.h>
+#ifndef NDEBUG
+#include <assert.h>
+struct SCALY_BUFFER { const void* start; size_t bytes; };
+static inline int SCALY_APART(const struct SCALY_BUFFER* buffers, int i, int n) {
+  uintptr_t x = (uintptr_t)buffers[i].start;
+  for (int j = i + 1; j < n; ++j) {
+    uintptr_t y = (uintptr_t)buffers[j].start;
+    if (x <= y ? y - x < buffers[i].bytes : x - y < buffers[j].bytes) return 0;
+  }
+  return 1;
+}
+#endif
 #ifndef SCALY_ALIGNAS
 #ifdef __cplusplus
 #define SCALY_ALIGNAS(n) alignas(n)
@@ -74,56 +86,29 @@ typedef struct {
 extern "C" {
 #endif
 
-static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, const uint8_t* k, const int32_t* k_2, const double* k_3, double* s0, const double* z) {
-  lanes_4_4_4_4_vec b;
-  for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b[k_4] = 0.0;
-  lanes_4_4_4_4_vec acc = b;
-  int64_t v[SCALY_WIDTH_4_4_4_4];
-  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) v[k_4] = ((int64_t)(k[((i + k_4) < 3 ? (i + k_4) : 3)]));
-  int64_t v_2[SCALY_WIDTH_4_4_4_4];
-  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) v_2[k_4] = ((int64_t)(k_2[((i + k_4) < 3 ? (i + k_4) : 3)]));
-  for (long long r = 0; r < 2; r += 1) {
-    lanes_4_4_4_4_vec b_2;
-    for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b_2[k_4] = 2.0;
-    lanes_4_4_4_4_vec l = (double)z[(r + 2)] - (lanes_4_4_4_4_vec){};
-    double l_2s[SCALY_WIDTH_4_4_4_4];
-    for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) l_2s[k_4] = k_3[(v[k_4] + (r * v_2[k_4]))];
-    lanes_4_4_4_4_vec l_2 = *(const lanes_4_4_4_4_vec_mem*)l_2s;
-    acc = (acc + ((b_2 * l) * l_2));
-  }
-  lanes_4_4_4_4_vec b_3;
-  for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b_3[k_4] = 0.10000000000000001;
-  lanes_4_4_4_4_vec_st(&s0[(i) + 0], (b_3 * acc), n);
+static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, double* jac_znext_z, const uint8_t* k, const int32_t* k_2, const double* k_3, const double* s0, int64_t i_2, int64_t v_4, double v_6, double v_7) {
+  double ls[SCALY_WIDTH_4];
+  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) ls[k_4] = k_3[(((int64_t)(k[((i + k_4) < 3 ? (i + k_4) : 3)])) + (i_2 * ((int64_t)(k_2[((i + k_4) < 3 ? (i + k_4) : 3)]))))];
+  lanes_4_vec l = *(const lanes_4_vec_mem*)ls;
+  lanes_4_vec v4 = l;
+  lanes_4_vec b;
+  for (int k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) b[k_4] = 0.050000000000000003;
+  lanes_4_vec l_2;
+  if (n == SCALY_WIDTH_4) l_2 = *(const lanes_4_vec_mem*)(&s0[i]);
+  else for (long long k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) l_2[k_4] = s0[((i + k_4) < 3 ? (i + k_4) : 3)];
+  lanes_4_vec b_2;
+  for (int k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) b_2[k_4] = v_6;
+  lanes_4_vec b_3;
+  for (int k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) b_3[k_4] = v_7;
+  lanes_4_vec_st(&jac_znext_z[((i + v_4) + 8)], (v4 - (b * ((l_2 * b_2) + (b_3 * v4)))), n);
 }
-static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* jac_znext_z, const uint8_t* k, const int32_t* k_2, const double* k_3, const double* s0, int64_t i_2, int64_t v_3, double v_5, double v_6) {
-  int64_t v4[SCALY_WIDTH_4_4_4_4];
-  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) v4[k_4] = ((i + k_4) < 3 ? (i + k_4) : 3);
-  double ls[SCALY_WIDTH_4_4_4_4];
-  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) ls[k_4] = k_3[(((int64_t)(k[v4[k_4]])) + (i_2 * ((int64_t)(k_2[v4[k_4]]))))];
-  lanes_4_4_4_4_vec l = *(const lanes_4_4_4_4_vec_mem*)ls;
-  lanes_4_4_4_4_vec v1 = l;
-  int64_t v2[SCALY_WIDTH_4_4_4_4];
-  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) v2[k_4] = ((i + k_4) < 3 ? (i + k_4) : 3);
-  lanes_4_4_4_4_vec b;
-  for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b[k_4] = 0.050000000000000003;
-  lanes_4_4_4_4_vec l_2;
-  if (n == SCALY_WIDTH_4_4_4_4) l_2 = *(const lanes_4_4_4_4_vec_mem*)(&s0[v2[0]]);
-  else for (long long k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) l_2[k_4] = s0[v2[k_4]];
-  lanes_4_4_4_4_vec b_2;
-  for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b_2[k_4] = v_5;
-  lanes_4_4_4_4_vec b_3;
-  for (int k_4 = 0; k_4 < SCALY_WIDTH_4_4_4_4; ++k_4) b_3[k_4] = v_6;
-  lanes_4_4_4_4_vec_st(&jac_znext_z[(((v2[0] + v_3) + 8)) + 0], (v1 - (b * ((l_2 * b_2) + (b_3 * v1)))), n);
+static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* jac_znext_z, const uint8_t* k_4, const int32_t* k_5, const double* k_6, int64_t i_4, int64_t v_8) {
+  double ls[SCALY_WIDTH_4];
+  for (long long k = 0; k < SCALY_WIDTH_4; ++k) ls[k] = k_6[(((int64_t)(k_4[((i + k) < 3 ? (i + k) : 3)])) + (i_4 * ((int64_t)(k_5[((i + k) < 3 ? (i + k) : 3)]))))];
+  lanes_4_vec l = *(const lanes_4_vec_mem*)ls;
+  lanes_4_vec_st(&jac_znext_z[(i + v_8)], l, n);
 }
-static inline __attribute__((always_inline)) void lanes_3(long long i, long long n, double* jac_znext_z, const uint8_t* k_4, const int32_t* k_5, const double* k_6, int64_t i_4, int64_t v_7) {
-  int64_t v3[SCALY_WIDTH_4_4_4_4];
-  for (long long k = 0; k < SCALY_WIDTH_4_4_4_4; ++k) v3[k] = ((i + k) < 3 ? (i + k) : 3);
-  double ls[SCALY_WIDTH_4_4_4_4];
-  for (long long k = 0; k < SCALY_WIDTH_4_4_4_4; ++k) ls[k] = k_6[(((int64_t)(k_4[v3[k]])) + (i_4 * ((int64_t)(k_5[v3[k]]))))];
-  lanes_4_4_4_4_vec l = *(const lanes_4_4_4_4_vec_mem*)ls;
-  lanes_4_4_4_4_vec_st(&jac_znext_z[((v3[0] + v_7)) + 0], l, n);
-}
-static inline void SCALY_KERNEL_dynamics_jac_znext_z(const double* z, const double* u, double* jac_znext_z) {
+static inline void SCALY_KERNEL_dynamics_jac_znext_z(const double* __restrict z, const double* __restrict u, double* __restrict jac_znext_z) {
   (void)u;
   double s0[4];
   static const uint8_t k[4] = {0, 0, 1, 0};
@@ -133,37 +118,54 @@ static inline void SCALY_KERNEL_dynamics_jac_znext_z(const double* z, const doub
   static const uint8_t k_4[4] = {2, 0, 1, 0};
   static const int32_t k_5[4] = {-2, 2, -1, 1};
   static const double k_6[3] = {0, 0.050000000000000003, 1};
-  for (long long i_start = 0; i_start <= 4 - SCALY_WIDTH_4_4_4_4; i_start += SCALY_WIDTH_4_4_4_4) {
-    lanes_1(i_start, SCALY_WIDTH_4_4_4_4, k, k_2, k_3, s0, z);
-  }
-#if (4 % SCALY_WIDTH_4_4_4_4) != 0
-  lanes_1(4 - 4 % SCALY_WIDTH_4_4_4_4, 4 % SCALY_WIDTH_4_4_4_4, k, k_2, k_3, s0, z);
-#endif
-  double acc_2 = 0.0;
-  for (long long r_2 = 0; r_2 < 2; ++r_2) {
-    double v0 = z[(r_2 + 2)];
-    acc_2 = (acc_2 + (v0 * v0));
-  }
-  s1[0] = (0.10000000000000001 * acc_2);
-  double v_6 = s1[0];
-  for (long long i_2 = 0; i_2 < 2; ++i_2) {
-    int64_t v_3 = (i_2 * 4);
-    int64_t v_4 = (i_2 + 2);
-    double v_5 = z[v_4];
-    for (long long i_3_start = 0; i_3_start <= 4 - SCALY_WIDTH_4_4_4_4; i_3_start += SCALY_WIDTH_4_4_4_4) {
-      lanes_2(i_3_start, SCALY_WIDTH_4_4_4_4, jac_znext_z, k, k_2, k_3, s0, i_2, v_3, v_5, v_6);
+  SCALY_IN_LANES
+  for (long long i = 0; i < 4; i += 4) {
+    double acc = 0.0;
+    double acc_2 = 0.0;
+    double acc_3 = 0.0;
+    double acc_4 = 0.0;
+    for (long long r = 0; r < 2; ++r) {
+      int64_t v = (r + 2);
+      double v_2 = z[v];
+      double v_3 = (2.0 * v_2);
+      int64_t v0 = (1 + i);
+      int64_t v1 = (2 + i);
+      int64_t v2 = (3 + i);
+      acc = (acc + (v_3 * k_3[(((int64_t)(k[i])) + (r * ((int64_t)(k_2[i]))))]));
+      acc_2 = (acc_2 + (v_3 * k_3[(((int64_t)(k[v0])) + (r * ((int64_t)(k_2[v0]))))]));
+      acc_3 = (acc_3 + (v_3 * k_3[(((int64_t)(k[v1])) + (r * ((int64_t)(k_2[v1]))))]));
+      acc_4 = (acc_4 + (v_3 * k_3[(((int64_t)(k[v2])) + (r * ((int64_t)(k_2[v2]))))]));
     }
-#if (4 % SCALY_WIDTH_4_4_4_4) != 0
-    lanes_2(4 - 4 % SCALY_WIDTH_4_4_4_4, 4 % SCALY_WIDTH_4_4_4_4, jac_znext_z, k, k_2, k_3, s0, i_2, v_3, v_5, v_6);
+    s0[i] = (0.10000000000000001 * acc);
+    s0[(1 + i)] = (0.10000000000000001 * acc_2);
+    s0[(2 + i)] = (0.10000000000000001 * acc_3);
+    s0[(3 + i)] = (0.10000000000000001 * acc_4);
+  }
+  double acc_5 = 0.0;
+  for (long long r_2 = 0; r_2 < 2; ++r_2) {
+    double v3 = z[(r_2 + 2)];
+    acc_5 = (acc_5 + (v3 * v3));
+  }
+  s1[0] = (0.10000000000000001 * acc_5);
+  double v_7 = s1[0];
+  for (long long i_2 = 0; i_2 < 2; ++i_2) {
+    int64_t v_4 = (i_2 * 4);
+    int64_t v_5 = (i_2 + 2);
+    double v_6 = z[v_5];
+    for (long long i_3_start = 0; i_3_start <= 4 - SCALY_WIDTH_4; i_3_start += SCALY_WIDTH_4) {
+      lanes_1(i_3_start, SCALY_WIDTH_4, jac_znext_z, k, k_2, k_3, s0, i_2, v_4, v_6, v_7);
+    }
+#if (4 % SCALY_WIDTH_4) != 0
+    lanes_1(4 - 4 % SCALY_WIDTH_4, 4 % SCALY_WIDTH_4, jac_znext_z, k, k_2, k_3, s0, i_2, v_4, v_6, v_7);
 #endif
   }
   for (long long i_4 = 0; i_4 < 2; ++i_4) {
-    int64_t v_7 = (i_4 * 4);
-    for (long long i_5_start = 0; i_5_start <= 4 - SCALY_WIDTH_4_4_4_4; i_5_start += SCALY_WIDTH_4_4_4_4) {
-      lanes_3(i_5_start, SCALY_WIDTH_4_4_4_4, jac_znext_z, k_4, k_5, k_6, i_4, v_7);
+    int64_t v_8 = (i_4 * 4);
+    for (long long i_5_start = 0; i_5_start <= 4 - SCALY_WIDTH_4; i_5_start += SCALY_WIDTH_4) {
+      lanes_2(i_5_start, SCALY_WIDTH_4, jac_znext_z, k_4, k_5, k_6, i_4, v_8);
     }
-#if (4 % SCALY_WIDTH_4_4_4_4) != 0
-    lanes_3(4 - 4 % SCALY_WIDTH_4_4_4_4, 4 % SCALY_WIDTH_4_4_4_4, jac_znext_z, k_4, k_5, k_6, i_4, v_7);
+#if (4 % SCALY_WIDTH_4) != 0
+    lanes_2(4 - 4 % SCALY_WIDTH_4, 4 % SCALY_WIDTH_4, jac_znext_z, k_4, k_5, k_6, i_4, v_8);
 #endif
   }
 }
@@ -174,12 +176,32 @@ int dynamics_jac_znext_z_abi(const void* const* arg, void* const* res, dynamics_
   if (!arg[0]) return SCALY_ERR_NULL_INPUT;
   if (!arg[1]) return SCALY_ERR_NULL_INPUT;
   if (!res[0]) return SCALY_ERR_NULL_RESULT;
+#ifndef NDEBUG
+  {
+    const struct SCALY_BUFFER SCALY_buffers[] = {
+      {res[0], 128},
+      {arg[0], 32},
+      {arg[1], 16},
+    };
+    assert(SCALY_APART(SCALY_buffers, 0, 3) && "jac_znext_z overlaps another buffer");
+  }
+#endif
   SCALY_KERNEL_dynamics_jac_znext_z((const double*)arg[0], (const double*)arg[1], (double*)res[0]);
   return SCALY_SUCCESS;
 }
 
 void dynamics_jac_znext_z(const dynamics_jac_znext_z_z_t* z, const dynamics_jac_znext_z_u_t* u, dynamics_jac_znext_z_jac_znext_z_t* jac_znext_z, dynamics_jac_znext_z_workspace_t* w) {
   (void)w;
+#ifndef NDEBUG
+  {
+    const struct SCALY_BUFFER SCALY_buffers[] = {
+      {jac_znext_z, 128},
+      {z, 32},
+      {u, 16},
+    };
+    assert(SCALY_APART(SCALY_buffers, 0, 3) && "jac_znext_z overlaps another buffer");
+  }
+#endif
   SCALY_KERNEL_dynamics_jac_znext_z((const double*)z->data, (const double*)u->data, (double*)jac_znext_z->data);
 }
 

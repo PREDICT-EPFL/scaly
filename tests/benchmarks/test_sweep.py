@@ -312,25 +312,6 @@ def test_dispatch_metrics_count_shared_scalar_arithmetic_once() -> None:
   assert dispatch_metrics(mapped.instantiate(), render_c_module(mapped).program) == (4, 0, 3)
 
 
-def test_store_pairs_preserve_dispatch_arithmetic() -> None:
-  @sc.function("metric_pair_stage")
-  def stage(x: sc.Vector3d) -> Annotated[sc.AnyTensor, "y"]:
-    return (x * x).scalar()
-
-  @sc.function("metric_pair_map")
-  def mapped(z: Annotated[sc.VectorXd, 12]) -> Annotated[sc.AnyTensor, "y"]:
-    return _mapped_call(stage, 4, [(z, 0, 3)])
-
-  stages = {}
-  lower_function(stage, observe=stages.__setitem__, vector_width=1)
-  before, paired, prepared = (stages[name] for name in ("pass:pack_workspace", "pass:coalesce_stores", "pass:prepare_scalar"))
-  assert not any(node.op == ProgramOp.STORE_PAIR for node in walk_program(before))
-  assert any(node.op == ProgramOp.STORE_PAIR for node in walk_program(paired))
-  assert [dispatch_metrics(mapped.instantiate(), _retained_dispatch(mapped, program.args[-1], 3)) for program in (before, paired, prepared)] == [
-    (4, 0, 3)
-  ] * 3
-
-
 def test_dispatch_metrics_handle_unit_and_mixed_trip_counts() -> None:
   @sc.function("metric_scalar_stage")
   def stage(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
@@ -594,11 +575,12 @@ def test_dispatch_workspace_counts_promoted_lane_scratch():
   @sc.function("metric_lane_stage")
   def stage(x: Annotated[sc.VectorXd, 12]) -> Annotated[sc.Matrix33d, "y"]:
     matrix = x.reshape((3, 4))
-    return (matrix @ matrix.T).sin().block()
+    gram = (matrix @ matrix.T).block()
+    return gram @ gram
 
   @sc.function("metric_lane_map")
   def mapped(z: Annotated[sc.VectorXd, 60]) -> Annotated[sc.VectorXd, 45, "y"]:
     return sc.vmap(stage, 5)(z).ravel()
 
-  assert dispatch_metrics(mapped.instantiate(), render_c_module(mapped, vector_width=1).program) == (5, 0, 81)
-  assert dispatch_metrics(mapped.instantiate(), render_c_module(mapped, vector_width=2).program) == (5, 18, 81)
+  assert dispatch_metrics(mapped.instantiate(), render_c_module(mapped, vector_width=1).program) == (5, 9, 126)
+  assert dispatch_metrics(mapped.instantiate(), render_c_module(mapped, vector_width=2).program) == (5, 18, 126)

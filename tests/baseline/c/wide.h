@@ -2,8 +2,8 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c wide.c
- * clang -O3 -fno-math-errno -c wide.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c wide.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c wide.c
  * Link with: -lm
  */
 #pragma once
@@ -60,6 +60,7 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+// Keep each result buffer separate from every input and other result, and keep the workspace separate from all buffers.
 void wide(const wide_x_t* x, const wide_y_t* y, wide_z_t* z, wide_tail_t* tail, wide_workspace_t* w);
 int wide_abi(const void* const* arg, void* const* res, wide_workspace_t* w);
 #ifdef __cplusplus

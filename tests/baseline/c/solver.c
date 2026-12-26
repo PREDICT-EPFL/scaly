@@ -2,16 +2,27 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c qp_host.c
- * clang -O3 -fno-math-errno -c qp_host.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c qp_host.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c qp_host.c
  * Link with: -lm
  */
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
-typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
 
 #include <stdbool.h>
+#ifndef NDEBUG
+#include <assert.h>
+struct SCALY_BUFFER { const void* start; size_t bytes; };
+static inline int SCALY_APART(const struct SCALY_BUFFER* buffers, int i, int n) {
+  uintptr_t x = (uintptr_t)buffers[i].start;
+  for (int j = i + 1; j < n; ++j) {
+    uintptr_t y = (uintptr_t)buffers[j].start;
+    if (x <= y ? y - x < buffers[i].bytes : x - y < buffers[j].bytes) return 0;
+  }
+  return 1;
+}
+#endif
 #ifndef SCALY_ALIGNAS
 #ifdef __cplusplus
 #define SCALY_ALIGNAS(n) alignas(n)
@@ -89,7 +100,7 @@ void corpus_qp_solve(const double*, const double*, const double*, const double*,
 
 void corpus_qp_set_options(const scaly_solver_option* options);
 int corpus_qp_stats(scaly_solver_stats* out);
-static inline void corpus_qp_support_raw(const double* decision, const double* lam_decision, const double* lam_eq, const double* lam_ineq, const double* mu, double* decision_2, double* lam_decision_2, double* lam_eq_2, double* lam_ineq_2) {
+static inline void corpus_qp_support_raw(const double* decision, const double* lam_decision, const double* lam_eq, const double* lam_ineq, const double* __restrict mu, double* __restrict decision_2, double* __restrict lam_decision_2, double* __restrict lam_eq_2, double* __restrict lam_ineq_2) {
   (void)lam_eq_2;
   (void)lam_ineq_2;
   double s0[1];
@@ -97,7 +108,7 @@ static inline void corpus_qp_support_raw(const double* decision, const double* l
   corpus_qp_solve(decision, lam_decision, lam_eq, lam_ineq, mu, decision_2, lam_decision_2, s0, s1);
 }
 
-static inline void SCALY_KERNEL_qp_host(const double* mu, double* cost) {
+static inline void SCALY_KERNEL_qp_host(const double* __restrict mu, double* __restrict cost) {
   double s0[2];
   double t_3[1];
   double s1[2];
@@ -123,6 +134,15 @@ int qp_host_abi_with_options(const void* const* arg, void* const* res, qp_host_w
   if (!solver_options[0]) return SCALY_ERR_NULL_INPUT;
   if (!arg[0]) return SCALY_ERR_NULL_INPUT;
   if (!res[0]) return SCALY_ERR_NULL_RESULT;
+#ifndef NDEBUG
+  {
+    const struct SCALY_BUFFER SCALY_buffers[] = {
+      {res[0], 8},
+      {arg[0], 16},
+    };
+    assert(SCALY_APART(SCALY_buffers, 0, 2) && "cost overlaps another buffer");
+  }
+#endif
   corpus_qp_set_options(solver_options[0]);
   SCALY_KERNEL_qp_host((const double*)arg[0], (double*)res[0]);
   return SCALY_SUCCESS;
@@ -143,6 +163,15 @@ int qp_host_abi(const void* const* arg, void* const* res, qp_host_workspace_t* w
 
 void qp_host(const qp_host_mu_t* mu, qp_host_cost_t* cost, qp_host_workspace_t* w) {
   (void)w;
+#ifndef NDEBUG
+  {
+    const struct SCALY_BUFFER SCALY_buffers[] = {
+      {cost, 8},
+      {mu, 16},
+    };
+    assert(SCALY_APART(SCALY_buffers, 0, 2) && "cost overlaps another buffer");
+  }
+#endif
   corpus_qp_set_options(corpus_qp_default_options());
   SCALY_KERNEL_qp_host((const double*)mu->data, (double*)cost->data);
 }
