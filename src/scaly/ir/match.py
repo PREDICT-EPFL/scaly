@@ -23,7 +23,7 @@ class _HasOpArgs(Protocol):
 
 
 def toposort[Node: _HasOpArgs](
-  roots: Iterable[Node], below: Callable[[Node], Iterable[Node]] = lambda n: n.args, done: Container[Node] = ()
+  roots: Iterable[Node], below: Callable[[Node], Iterable[Node]] | None = None, done: Container[Node] = ()
 ) -> list[Node]:
   """Every reachable node outside ``done``, each after its dependencies."""
   order: list[Node] = []
@@ -31,14 +31,16 @@ def toposort[Node: _HasOpArgs](
   stack = [(root, False) for root in reversed(tuple(roots))]
   while stack:
     node, ready = stack.pop()
-    if node in seen or node in done:
-      continue
     if ready:
-      seen.add(node)
       order.append(node)
       continue
+    if node in seen or node in done:
+      continue
+    seen.add(node)
     stack.append((node, True))
-    stack.extend((arg, False) for arg in reversed(tuple(below(node))) if arg not in seen)
+    for arg in reversed(node.args if below is None else tuple(below(node))):
+      if arg not in seen:
+        stack.append((arg, False))
   return order
 
 
@@ -120,6 +122,7 @@ def rewrite[Node: _HasOpArgs](
   revisit: bool = False,
   max_steps: int = 1_000_000,
   memo: dict[Node, Node] | None = None,
+  leaf: Callable[[Node], bool] | None = None,
 ) -> Node:
   """Apply ``patterns`` across a graph, bottom up, and return the rewritten root.
 
@@ -130,41 +133,48 @@ def rewrite[Node: _HasOpArgs](
   pass. ``max_steps`` bounds the total number of replacements. ``rebuild`` defaults to the
   expression adapter ``rebuild_expr``. Program adapters may reuse ``memo`` across roots with
   identical patterns, rebuild, and options. Expression nodes do not support caller memoization
-  because their lowering hints depend on traversal provenance.
+  because their lowering hints depend on traversal provenance. A node other than the root that is a
+  ``leaf`` stays as it is, with everything below it.
   """
   if memo is not None and isinstance(root, Expr):
     raise ValueError("caller memoization is only supported for Program nodes")
+  if memo is not None and root in memo:
+    return memo[root]
   matcher = patterns if isinstance(patterns, PatternMatcher) else PatternMatcher(patterns)
   rebuild = rebuild or cast(Callable[[Node, tuple[Node, ...]], Node], rebuild_expr)
-  done: dict[int, Node] = {}
-  lowerings: dict[int, Lowering] = {}
-  forward: dict[int, Node] = {}
-  alive: list[Node] = []
+  done: dict[Node, Node] = {}
+  lowerings: dict[Node, Lowering] = {}
+  forward: dict[Node, Node] = {}
   steps = 0
   stack: list[tuple[Node, bool]] = [(root, False)]
   while stack:
     node, ready = stack.pop()
-    if id(node) in done:
+    if node in done:
       continue
     if memo is not None and node in memo:
-      done[id(node)] = memo[node]
+      done[node] = memo[node]
+      continue
+    if leaf is not None and node is not root and leaf(node):
+      done[node] = node
       continue
     if not ready:
       stack.append((node, True))
-      stack.extend((a, False) for a in reversed(node.args) if id(a) not in done)
+      for arg in reversed(node.args):
+        if arg not in done:
+          stack.append((arg, False))
       continue
-    if (target := forward.pop(id(node), None)) is not None:
-      if id(target) not in done:
+    if (target := forward.pop(node, None)) is not None:
+      if target not in done:
         raise RuntimeError(f"rewrite replacement at {node.op} contains the node it replaces")
-      done[id(node)] = done[id(target)]
+      done[node] = done[target]
       if isinstance(node, Expr):
-        lowerings[id(node)] = lowerings[id(target)]
+        lowerings[node] = lowerings[target]
       if memo is not None:
-        memo[node] = done[id(node)]
+        memo[node] = done[node]
       continue
-    args = tuple(done[id(a)] for a in node.args)
-    cur = node if all(a is b for a, b in zip(args, node.args, strict=True)) else rebuild(node, args)
-    lowering = _combined_lowering(node.lowering, (lowerings[id(arg)] for arg in node.args)) if isinstance(node, Expr) else "auto"
+    args = tuple(done[a] for a in node.args)
+    cur = node if args == node.args else rebuild(node, args)
+    lowering = _combined_lowering(node.lowering, (lowerings[arg] for arg in node.args)) if isinstance(node, Expr) else "auto"
     new = matcher.rewrite(cur)
     while new is not None:
       steps += 1
@@ -172,22 +182,21 @@ def rewrite[Node: _HasOpArgs](
         names = sorted({getattr(p.replacement, "__qualname__", repr(p.replacement)) for p in matcher.candidates(cur.op)})
         raise RuntimeError(f"rewrite exceeded {max_steps} steps at {cur.op} with patterns {names}")
       if isinstance(new, Expr):
-        new = cast(Node, _apply_lowering(new, lowering, preserve_identity=id(new) in lowerings))
-      alive.append(new)
+        new = cast(Node, _apply_lowering(new, lowering, preserve_identity=new in lowerings))
       if revisit:
-        forward[id(node)] = new
+        forward[node] = new
         stack.extend(((node, True), (new, False)))
         break
       cur = new
       new = matcher.rewrite(cur) if fixpoint else None
     else:
-      done[id(node)] = cur
+      done[node] = cur
       if isinstance(node, Expr):
-        lowerings[id(node)] = lowering
-        lowerings[id(cur)] = lowering
+        lowerings[node] = lowering
+        lowerings[cur] = lowering
       if memo is not None:
         memo[node] = cur
-  return done[id(root)]
+  return done[root]
 
 
 def _replace_args(expr: Expr, replacements: dict[int, Expr]) -> Expr:

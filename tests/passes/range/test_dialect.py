@@ -39,15 +39,15 @@ _FUNCTIONS = {
   ),
   "range.call": lambda: sc.Function.build(lambda x: sc.print("{}", x.sin()).block(), (Annotated[sc.Vector3d, "x"],), name="printed"),
   "range.sparse_contract": lambda: sc.Function.build(
-    lambda a, v: (a @ v).block(),
+    lambda a, b: (a @ b).to_dense().block(),
     (
-      Annotated[sc.AnyTensor, sc.TensorType((5, 4, 4), pattern=_DIAG), "a"],
-      Annotated[sc.Vector4d, "v"],
+      Annotated[sc.AnyTensor, sc.TensorType((4, 4), pattern=_DIAG), "a"],
+      Annotated[sc.AnyTensor, sc.TensorType((4, 4), pattern=_DIAG), "b"],
     ),
     name="contract",
   ),
-  "range.scatter_add": lambda: sc.Function.build(
-    lambda x, i, v: sc.scatter(x, i, v).block(),
+  'range.store combine="add"': lambda: sc.Function.build(
+    lambda x, i, v: sc.scatter(x, i, v, combine="add").block(),
     (
       Annotated[sc.Expr[np.ndarray], 6, "x"],
       Annotated[sc.DenseTensor, sc.TensorType((4,), sc.dtypes.int64), "i"],
@@ -62,6 +62,6 @@ _FUNCTIONS = {
 def test_each_op_and_domain_prints_after_every_verified_pass(word: str) -> None:
   seen: dict[str, Sequence[RangeNode]] = {}
   lower_function(_FUNCTIONS[word](), observe_range=seen.__setitem__)
-  assert list(seen) == ["rangeify", "inline_stores", "scalarize", "schedule"]
+  assert list(seen) == ["rangeify", "inline_stores", "fuse", "scalarize", "schedule"]
   text = render_range_assembly(seen["rangeify"])
   assert all(w in text for w in word.split())
