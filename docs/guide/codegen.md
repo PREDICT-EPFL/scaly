@@ -803,7 +803,8 @@ off on AMD Zen 4 (where GCC's AVX-512 code computed wrong values), 256-bit-split
 and clock-throttling AVX-512 parts, and QEMU software emulation. `SCALY_AVX512=1`
 forces AVX-512 on and `SCALY_AVX512=0` forces it off for `native`, while
 `x86-64-v4` always includes it. Set `SCALY_AVX512=1` or choose `x86-64-v4` only
-on a processor known to run AVX-512 correctly. See
+with a processor and a compiler known to handle AVX-512 correctly: GCC 11 to 13.3
+and 14.2 generate wrong code for it. See
 [environment variables](env_vars.md#compiler-selection-and-optimization) for the
 allowlist and exact compiler flags, including the AVX10 handling.
 The other named targets are `x86-64-v3`, `x86-64-v4`, and `apple-m4`.

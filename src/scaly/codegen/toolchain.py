@@ -46,8 +46,9 @@ AVX512: bool | None = _avx512_env()
 ``None`` (default) enables AVX-512 only on allowlisted non-emulated processors with native 512-bit
 execution, keeping it off on AMD Zen 4 (where GCC's AVX-512 code computed wrong values because a
 half-register load into xmm16 to xmm31 can merge the wrong half), processors that split 512-bit
-operations across 256-bit units, Intel chips that reduce clock speed under 512-bit code, and QEMU
-TCG software emulation. ``True`` forces it on; ``False`` forces it off everywhere.
+operations across 256-bit units, Intel chips that reduce clock speed under 512-bit code, QEMU
+TCG software emulation, and compilers that shuffle 512-bit vectors wrongly, such as GCC 13.3.
+``True`` forces it on; ``False`` forces it off everywhere.
 """
 
 _ZIG_AVX512 = (
@@ -156,11 +157,23 @@ class _HostCpu:
   avx10: bool
   avx10_512: bool
   tcg: bool
+  shuffles: bool
 
 
 _CPUID_PROBE = """#include <cpuid.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef __clang__
+static int shuffles(void) { return 1; }
+#else
+typedef double v8 __attribute__((vector_size(64)));
+typedef long long i8 __attribute__((vector_size(64)));
+__attribute__((target("avx512f"))) static int shuffles(void) {
+  v8 x = {0, 1, 2, 3, 4, 5, 6, 7};
+  volatile v8 y = __builtin_shuffle(x, (i8){1, 1, 2, 4, 4, 5, 7, 7});
+  return y[3] == 4;
+}
+#endif
 int main(void) {
   unsigned a, b, c, d, max = __get_cpuid_max(0, NULL);
   char vendor[13] = {0}, hv[13] = {0};
@@ -194,11 +207,15 @@ int main(void) {
       avx10_512 = b >> 18 & 1;
     }
   }
-  printf("%u %u %u %u %u %u %u %u %s\\n", fam, mod, avx512f, os_avx, os_avx512, avx10, avx10_512, tcg, vendor);
+  unsigned right = avx512f && os_avx512 ? shuffles() : 1;
+  printf("%u %u %u %u %u %u %u %u %u %s\\n", fam, mod, avx512f, os_avx, os_avx512, avx10, avx10_512, tcg, right, vendor);
   return 0;
 }
 """
-"""Queries CPUID leaves 0, 1, 7, 0x24, and 0x40000000 plus XCR0."""
+"""Queries CPUID leaves 0, 1, 7, 0x24, and 0x40000000 plus XCR0, and tries one shuffle of a 512-bit vector.
+
+GCC 11 to 13.3 and 14.2 turn a shuffle that moves entries between pairs into ``vpermilpd``, which cannot.
+"""
 
 
 def _run_cpuid_probe(command: tuple[str, ...], parent: Path | None) -> str:
@@ -223,10 +240,10 @@ def _probe_host_cpu(command: tuple[str, ...]) -> _HostCpu | None:
       out = _run_cpuid_probe(command, None)
     except PermissionError:
       out = _run_cpuid_probe(command, cache_root())
-    parts = out.split(maxsplit=8)
-    fam, mod, avx512f, os_avx, os_avx512, avx10, avx10_512, tcg = (int(v) for v in parts[:8])
+    parts = out.split(maxsplit=9)
+    fam, mod, avx512f, os_avx, os_avx512, avx10, avx10_512, tcg, shuffles = (int(v) for v in parts[:9])
     return _HostCpu(
-      vendor=parts[8] if len(parts) == 9 else "",
+      vendor=parts[9] if len(parts) == 10 else "",
       family=fam,
       model=mod,
       avx512f=bool(avx512f),
@@ -235,6 +252,7 @@ def _probe_host_cpu(command: tuple[str, ...]) -> _HostCpu | None:
       avx10=bool(avx10),
       avx10_512=bool(avx10_512),
       tcg=bool(tcg),
+      shuffles=bool(shuffles),
     )
   except (OSError, subprocess.CalledProcessError, ValueError):
     return None
@@ -246,8 +264,8 @@ def _host_cpu() -> _HostCpu | None:
 
 
 def _native_avx512_supported(cpu: _HostCpu | None) -> bool:
-  """Whether ``cpu`` is an allowlisted non-emulated processor with native 512-bit AVX-512."""
-  if cpu is None or cpu.tcg or not (cpu.avx512f and cpu.os_avx512):
+  """Whether ``cpu`` is an allowlisted non-emulated processor with native 512-bit AVX-512 that the compiler gets right."""
+  if cpu is None or cpu.tcg or not (cpu.avx512f and cpu.os_avx512 and cpu.shuffles):
     return False
   if cpu.avx10 and not cpu.avx10_512:
     return False

@@ -61,12 +61,14 @@ GCC's AVX-512 code computed wrong values because a load into one half of a
 register xmm16 to xmm31 can merge the wrong half), mobile Zen 5 parts that split
 512-bit operations across 256-bit execution units, Intel Skylake-X processors
 that lower clock speed under 512-bit instructions, and 256-bit-only AVX10 hosts.
+It is also off when the compiler shuffles 512-bit vectors wrongly, as GCC 11 to 13.3
+and 14.2 do. GCC 13.4 and 15 are correct.
 Using `-march=x86-64-v3` or `-march=x86-64-v4` with `-mtune=native` on AVX10
 hosts avoids a GCC 14.3 and 15 warning on `-mavx10.1` and ensures `-mno-avx512f`
 does not leave AVX-512 enabled. `SCALY_AVX512=1` forces AVX-512 on, and
 `SCALY_AVX512=0` forces it off everywhere. Scaly reads it once, when it is
-imported. Set `SCALY_AVX512=1` only on a processor known to run AVX-512
-correctly.
+imported. Set `SCALY_AVX512=1` only with a processor and a compiler known to
+handle AVX-512 correctly.
 
 The Python compiler detects a fixed vector width for the native CPU. On supported x86-64 hosts
 with glibc 2.35 or newer, it also selects the libmvec vector math library. `SCALY_VECTOR_LIBM=none`
