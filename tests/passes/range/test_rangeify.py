@@ -555,6 +555,18 @@ def test_a_sum_split_by_term_count_leaves_a_maximum_over_the_same_rows_alone() -
   np.testing.assert_array_equal(fn(a, 10 * a), np.where(counts == 1, np.bincount(ids, a), maximum))
 
 
+@needs_cc
+def test_a_sum_split_by_term_count_tells_apart_nested_sums_over_the_same_rows() -> None:
+  """The reverse derivative of two equal gathers is a sum of sums whose row pointers are equal, and only the outer one is split."""
+  picks = np.array([1, 2, 2])
+
+  @sc.function("equal_gathers")
+  def fn(z: Annotated[sc.VectorXd, 3], w: Annotated[sc.VectorXd, 3]):
+    return sc.vjp([sc.gather(sc.gather(z, picks, axis=0), picks, axis=0)], [z], [w])[0]
+
+  np.testing.assert_array_equal(fn(np.zeros(3), np.array([1.0, 2.0, 3.0])), [0.0, 0.0, 6.0])
+
+
 def triangle(P: sc.Expr, *, strict: bool) -> sc.Expr:
   """``P``'s upper triangle, or its strict part, as ``examples/piqp_scaly/dense/utils.py`` writes it: a scan over the rows comparing column numbers with the row's."""
   n = P.shape[0]

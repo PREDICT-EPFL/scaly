@@ -156,7 +156,7 @@ def split_stores(g: RangeGraph, *, inlined: bool = False) -> RangeGraph:
       return node
     scalar_nodes = toposort((position, value), lambda n: () if n.op == RangeOp.STORE else n.args)
     pointers = []
-    by_count: tuple[Compressed, RangeNode, np.ndarray] | None = None
+    by_count: tuple[np.ndarray, RangeNode, RangeNode, np.ndarray] | None = None
     for reduction in scalar_nodes:
       if reduction.op != RangeOp.REDUCE:
         continue
@@ -189,7 +189,7 @@ def split_stores(g: RangeGraph, *, inlined: bool = False) -> RangeGraph:
         else:
           pointers.extend(index(table(ptr), q.args[0] + offset) for offset in (0, 1))
           if reduction.attrs["kind"] == "add" and len(reduction.args) == 3 and by_count is None and (axis := _count_axis(free, counts)):
-            by_count = (domain, *axis)
+            by_count = (ptr, q, *axis)
           continue
         moved = RangeNode(
           RangeOp.REDUCE,
@@ -217,9 +217,8 @@ def split_stores(g: RangeGraph, *, inlined: bool = False) -> RangeGraph:
 
     # A sum whose term count varies along one loop alone, such as a Hessian's diagonal entries taking one
     # more term in every stage, splits that loop by count, and each piece adds its few terms written out.
-    if by_count is not None and not keep_box and by_count[1] not in pinned:
-      compressed, r, line = by_count
-      ptr = np.asarray(compressed.ptr, dtype=np.int64)
+    if by_count is not None and not keep_box and by_count[2] not in pinned:
+      ptr, summed, r, line = by_count
       out = dest
       for count in np.unique(line):
         entries = np.flatnonzero(line == count)
@@ -227,9 +226,8 @@ def split_stores(g: RangeGraph, *, inlined: bool = False) -> RangeGraph:
         moved = replaced(node, {r: const(int(entries[0])) if piece is None else from_box(entries, (piece,))})
         sums = toposort((moved.args[2],), lambda n: () if n.op == RangeOp.STORE else n.args)
         # A piece that selects no term, as where nothing lands, has lost the sum.
-        reduction = next(
-          (n for n in sums if n.op == RangeOp.REDUCE and n.attrs["kind"] == "add" and len(n.args) == 3 and domain_of(n.args[2]) == compressed), None
-        )
+        # Another sum may have the same row pointers, such as the inner one of two equal gathers, so the range's id decides.
+        reduction = next((n for n in sums if n.op == RangeOp.REDUCE and len(n.args) == 3 and n.args[2].attrs["id"] == summed.attrs["id"]), None)
         if reduction is not None:
           start, body, inner = reduction.args
           free, rows = _rows(inner.args[0])
