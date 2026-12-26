@@ -10,12 +10,12 @@ A study for the Raspberry Pi Zero 2 W added seventeen special rules to the compi
 grew the source by 3,800 lines. Each rule recognised one shape in one kind of problem. The question was whether one simpler
 architecture can hold what those rules taught us.
 
-**Yes.** The rebuilt compiler has about as many lines as `main` (200 more, out of 32,978), is faster than the prototype on both
+**Yes.** The rebuilt compiler has about as many lines as `main` (237 more than its 32,978), is faster than the prototype on both
 machines measured (except on one solver, on one of them), and most of the seventeen rules are not rules any more. Taking `main` as 1, the solvers and derivatives used
 during the work run in 0.73 of the time on the Radxa Zero 3W and 0.64 on the Mac, against 0.83 and 0.80 for the prototype. Those kept
 aside until the end run in 0.78 and 0.69, against 0.87 and 0.84. Generating the C takes as long as on `main`, within 1% in total.
 
-On x86 machines hosted by GitHub, the 49 benchmark programs run in 0.62 to 0.66 of the time (see *Timed on x86*).
+On x86 machines hosted by GitHub, 48 benchmark programs run in 0.62 to 0.66 of the time (see *Timed on x86*).
 
 What is not known: nothing was measured on la015, which was off, nor on the Pi itself.
 
@@ -101,7 +101,7 @@ and program operations from 63 to 61.
 
 ## Issues that fell out
 
-- [#697](https://github.com/PREDICT-EPFL/scaly/issues/697): partly. The interior-point solver has 43 one-step loops instead of 75, and a sum
+- [#697](https://github.com/PREDICT-EPFL/scaly/issues/697): partly. The interior-point solver has 45 one-step loops instead of 75, and a sum
   of nine entries at four lanes still ends in a loop from 8 to 9.
 - [#694](https://github.com/PREDICT-EPFL/scaly/issues/694), first half: a product of two sparse matrices follows `.scalar()`.
   The small triple product runs 15 times faster. Telling the user when a hint is not followed is not done.
@@ -282,8 +282,8 @@ separate in-place proof, and one more step between scheduling and storage.
 
 On 2026-12-26 the branch was studied on the Mac for the width x86 uses. Every earlier measurement had used two lanes and Clang.
 
-- **Results.** The suite passes with GCC 16. All 49 benchmark programs agree with their references as AVX2 programs under Rosetta,
-  which needs `ROSETTA_ADVERTISE_AVX=1`. Random programs agree with NumPy at four and eight lanes.
+- **Results.** The suite passes with GCC 16. The benchmark programs agree with their references as AVX2 programs under Rosetta,
+  which needs `ROSETTA_ADVERTISE_AVX=1`, except `shot_nipm/solve/21`, which does not converge on `main` either. Random programs agree with NumPy at four and eight lanes.
 - **Estimates.** qemu counted how often each block of machine code runs, and llvm-mca priced the blocks for Zen 4. On 49 programs
   timed on the Radxa board, the same method was off by 14% on a typical program and correlated at 0.90 with the clock. At four
   lanes it puts the branch at 0.75 of the time of `main` with GCC 13 and 0.69 with Clang 20, on 47 of the programs.
@@ -299,7 +299,8 @@ On 2026-12-26 the branch was studied on the Mac for the width x86 uses. Every ea
 
 ## Timed on x86
 
-Run time divided by that of `main` on hosted GitHub machines, 49 programs, geometric mean over families. `main` against itself gives 1.00.
+Run time divided by that of `main` on hosted GitHub machines, 48 programs, geometric mean over families. `main` against itself gives 1.00.
+`shot_nipm/solve/21` is left out because it does not converge there with either compiler.
 
 | Machine | Compiler | Lanes of `main` | Lanes here | Time |
 |---|---|--:|--:|--:|

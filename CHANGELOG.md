@@ -26,10 +26,10 @@ pass `-DNDEBUG`.
 whenever that is safe.
 
 **Breaking change.** `sc.maximum`, `sc.minimum`, `sc.max` and `sc.min` may return either zero when
-they compare two, depending on the processor.
+both operands are zero, depending on the processor.
 
 The compiler from expressions to loops is new. Most solvers and derivatives run faster, and work
-that only one side of an `sc.where` reads is skipped when the condition holds for the whole
+that only one side of an `sc.where` reads is skipped when one condition decides for the whole
 array. AVX-512 is now off with GCC before 13.4 and from 14.0 to 14.2, which compile
 some of its shuffles wrongly.
 
