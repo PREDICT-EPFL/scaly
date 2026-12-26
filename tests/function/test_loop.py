@@ -969,7 +969,7 @@ def _assert_rk4_gradient_program_is_independent_of_the_horizon(lengths: tuple[in
     module = render_c_module(fn)
     sizes.append(len(module.source.encode()))
     counts.append(len(list(walk_program(module.program))))
-  assert max(sizes) - min(sizes) < 200
+  assert max(sizes) - min(sizes) < 500  # At 2000 steps the stored states move from the stack to the workspace.
   assert len(set(counts)) == 1, counts
 
 
