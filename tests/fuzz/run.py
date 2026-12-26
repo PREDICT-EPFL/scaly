@@ -84,8 +84,10 @@ def execute(jobs: Sequence[Job], flags: tuple[str, ...]) -> list[list[list[np.nd
       Path(work, f"{name}.c").write_text(f"{module.body}\n{size}\n{run}\n")
       sizes = " ".join(str(x.nbytes) for x in (*job.points[0], *job.like))
       asked += [f"{name} {len(job.points[0])} {len(job.like)} {len(job.points)} {sizes}\n".encode(), *(x.tobytes() for xs in job.points for x in xs)]
-    sources = sorted(path.name for path in Path(work).iterdir())
-    command = [*c_compiler(), "-w", *flags, "-shared", "-fPIC", *sources, "-lm", "-o", "library.so"]
+    sources = sorted(Path(work).iterdir())
+    # About one program in five hundred has megabytes of C, for which GCC needs minutes and gigabytes when it optimizes.
+    level = ["-O0"] if any(path.stat().st_size > 1_000_000 for path in sources) else []
+    command = [*c_compiler(), "-w", *flags, *level, "-shared", "-fPIC", *(path.name for path in sources), "-lm", "-o", "library.so"]
     built = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=1200)
     assert not built.returncode, built.stderr
     run = subprocess.run([runner, f"{work}/library.so"], input=b"".join(asked), capture_output=True, timeout=60)
