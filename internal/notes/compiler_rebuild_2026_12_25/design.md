@@ -282,14 +282,16 @@ On 2026-12-26 the branch was studied on the Mac for the width x86 uses. Every ea
   which needs `ROSETTA_ADVERTISE_AVX=1`. Random programs agree with NumPy at four and eight lanes.
 - **Estimates.** qemu counted how often each block of machine code runs, and llvm-mca priced the blocks for Zen 4. On 49 programs
   timed on the Radxa board, the same method was off by 14% on a typical program and correlated at 0.90 with the clock. At four
-  lanes it puts the branch at 0.75 of the time of `main` with GCC 13 and 0.69 with Clang 20.
+  lanes it puts the branch at 0.75 of the time of `main` with GCC 13 and 0.69 with Clang 20, on 47 of the programs.
 - **What it found.** The schedule emitted four scalar sums and relied on the C compiler to merge them. That works at two lanes.
   At four, a 24x24 Gram product took twice the instructions of `main`. Contiguous outputs now run in lanes, in two or four registers.
 - **GCC 13 vectorizes the wrong loop** of four scalar sums: it transposes the operand and adds in order. Turning its loop vectorizer off
   fixes that product but slows others by up to 31%, so it stays on.
 - **The model's blind spot.** llvm-mca assumes that a load never waits for an earlier store, or that it always does. Products that `main`
-  accumulates in memory depend on which: the 4x32x4 product is estimated at 2.0 times `main` one way and 0.26 the other.
-- **Not covered:** the speed of eight lanes, since neither Rosetta nor qemu runs AVX-512, and differences below about 15%.
+  accumulates in memory depend on which: with GCC 13, the 4x32x4 product is estimated at 2.0 times `main` one way and 0.26 the other.
+  The figures above are from the first assumption, the less favourable one. The second gives 0.56 and 0.53.
+- **Not covered:** differences below about 15%, and the speed of eight lanes, since neither Rosetta nor qemu runs AVX-512. By default
+  Scaly uses eight lanes on a few processors only, such as Zen 5. la015 is a Zen 4 and uses four.
 
 ## Before it merges
 
