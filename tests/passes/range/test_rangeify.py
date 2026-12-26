@@ -16,7 +16,7 @@ from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.range import RangeNode, RangeOp, toposort
 from scaly.ir.types import CanonicalPattern, TensorType, dtypes
 from scaly.passes.range import lower_function, main_proc
-from tests.passes.range.counting import executed
+from tests.passes.range.counting import executed, loop_carry_storage
 
 needs_cc = pytest.mark.skipif(find_c_compiler() is None, reason="no C compiler available for JIT numeric check")
 
@@ -508,9 +508,9 @@ def test_merged_loops_in_an_in_place_scan_keep_the_scatter_in_place() -> None:
 
   @sc.function("bumps")
   def host(c: Annotated[sc.VectorXd, size], x: sc.Matrix22d) -> Annotated[sc.VectorXd, size, "c"]:
-    return sc.scan(step, c, (x,), length=2, in_place=(0,))[0]
+    return sc.scan(step, c, (x,), length=2)[0]
 
-  lower_function(host)
+  assert loop_carry_storage(host) == [[size]]
 
 
 def test_a_merged_pair_reading_another_merged_pair_computes_it_once() -> None:
@@ -641,25 +641,20 @@ def test_a_band_inside_a_triangle_keeps_its_runtime_bounds() -> None:
 
 
 def test_a_split_keeps_the_loops_a_runtime_trip_count_reads() -> None:
-  from scaly.function.model import as_concrete
   from scaly.ir import range as r
   from scaly.ir.range_spec import verify_range
-  from scaly.passes.range.rangeify import _Rangeify
+  from scaly.passes.range.split_stores import split_stores
+  from scaly.passes.range.symbolic import buffer_of
 
   n = 7
 
-  @sc.function("identity")
-  def fn(x: Annotated[sc.DenseTensor, sc.TensorType((n, n, n))]):
-    return x
-
-  builder = _Rangeify(as_concrete(fn), ("x",), lambda: "scratch", {}, frozenset())
-  i, j, k = (builder.range(r.Dense(n)) for _ in range(3))
+  i, j, k = (r.range_(uid, r.Dense(n)) for uid in range(3))
   x, at = r.param("x", n**3, dtypes.float64, "input"), (i * n + j) * n + k
   inner = r.alu(ProgramOp.SELECT, k < j, r.index(x, at), r.alu(ProgramOp.NEG, r.index(x, at)))
   ten = r.const(10.0, dtypes.float64)
   value = r.alu(ProgramOp.SELECT, j < i, inner + ten, inner - ten)
-  split = builder.split(r.store(r.param("out", n**3, dtypes.float64, "output"), at, value, (i, j, k)))
-  verify_range(r.RangeGraph((x,), (split.args[0],), (split,)))
+  root = r.store(r.param("out", n**3, dtypes.float64, "output"), at, value, (i, j, k))
+  verify_range(split_stores(r.RangeGraph((x,), (buffer_of(root),), (root,))))
 
 
 @pytest.mark.parametrize("case", ["gather", "scatter", "sparse"])
