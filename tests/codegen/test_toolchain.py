@@ -480,9 +480,9 @@ def test_build_recipe_validates_render_controls() -> None:
   recipe = BuildRecipe(cpu="x86-64-v3", vector_width=4, vector_libm="glibc")
   assert recipe.cpu_flags == ("-march=x86-64-v3",)
   assert recipe.link_flags == ("-lmvec",)
-  assert "gcc -O3 -march=x86-64-v3 -fno-math-errno -c kernel.c" in recipe.comment("kernel.c")
-  assert "clang -O3 -march=x86-64-v3 -fno-math-errno -fveclib=libmvec -c kernel.c" in recipe.comment("kernel.c")
-  assert "clang -O3 -fno-math-errno -c kernel.c" in BuildRecipe().comment("kernel.c")
+  assert "gcc -O3 -DNDEBUG -march=x86-64-v3 -fno-math-errno -c kernel.c" in recipe.comment("kernel.c")
+  assert "clang -O3 -DNDEBUG -march=x86-64-v3 -fno-math-errno -fveclib=libmvec -c kernel.c" in recipe.comment("kernel.c")
+  assert "clang -O3 -DNDEBUG -fno-math-errno -c kernel.c" in BuildRecipe().comment("kernel.c")
   assert "glibc >= 2.35" in recipe.comment("kernel.c")
 
 

@@ -148,6 +148,7 @@ def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callabl
     outputs,
     [f"input_{i}" for i in range(len(inputs))],
     [f"output_{i}" for i in range(len(outputs))],
+    output_layouts=tuple(layout for oracle in oracles for layout in oracle.output_spec.layouts),
   )
   prog = lower_function(
     bundle,
@@ -155,7 +156,6 @@ def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callabl
     vector_width=recipe.vector_width,
     reciprocal=recipe.reciprocal,
     frame_budget=recipe.frame_budget,
-    fold_reorders=False,
   )
   count = int(prog.attrs["proc_count"])
   procs = prog.args[: count - 1]
@@ -210,7 +210,7 @@ def solver_extern(library: _SolverLibrary, recipe: BuildRecipe, prepare: Callabl
     library,
     recipe=recipe,
     sources={f"{symbol}_extern.c": "\n".join(lines) + "\n"},
-    compile_flags=(*library.compile_flags, env("SCALY_CC_OPT") or "-O2", *recipe.cpu_flags, "-fno-math-errno"),
+    compile_flags=(*library.compile_flags, env("SCALY_CC_OPT") or "-O2", *recipe.release_flags),
     link=(*library.link, *(flag[2:] for flag in recipe.link_flags)),
   )
   return _SolverExtern(library, f"{symbol}_solve", fun.input_spec, fun.output_spec, 0, workspace)

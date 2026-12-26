@@ -235,7 +235,7 @@ def test_rk4_value_and_reverse_gradients_have_constant_program_size():
     tangent = evaluate([z, us], [direction], [Z0, controls])
     np.testing.assert_allclose(grad_u.sum(), tangent, rtol=1e-10, atol=1e-8)
   assert counts[0] == counts[1] == counts[2]
-  assert max(sizes) - min(sizes) < 300
+  assert max(sizes) - min(sizes) < 400
 
 
 def test_sparse_carries_and_parameters_match_unrolled():

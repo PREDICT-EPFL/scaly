@@ -14,6 +14,7 @@ from ..solvers.graph import solver_stats_symbols
 from ..utils.names import c_ident as c_ident, header_macros, NameScope
 
 WORKSPACE_MEMBERS = {dtypes.float64: "f64", dtypes.float32: "f32", dtypes.int64: "i64", dtypes.int32: "i32", dtypes.bool_: "b", dtypes.uint8: "u8"}
+BUFFER_CONTRACT = "// Keep each result buffer separate from every input and other result, and keep the workspace separate from all buffers."
 ALIGNAS = [
   "#ifndef SCALY_ALIGNAS",
   "#ifdef __cplusplus",

@@ -229,6 +229,32 @@ The workspace still has type `energy_workspace_t`. The header-only
 the status from `energy_abi`. The [interface reference](../how_it_works/generated_interface.md#the-pointer-abi)
 lists the status codes.
 
+### Buffers must not overlap
+
+An output buffer may not share memory with an input, with another output or with
+the workspace. The generated code tells the C compiler so with `restrict`, and
+an overlap silently gives wrong results. Two inputs may be the same buffer, since
+neither is written.
+
+A simulation loop is where this is easiest to forget. With `advance` from
+[Tuples as C structs](#tuples-as-c-structs), the call
+`advance_grouped(&state, &dt, &state, &workspace)` is not allowed. Keep two
+states and alternate between them:
+
+```c
+advance_state_t states[2] = {state};
+for (int k = 0; k < steps; ++k) {
+    advance_grouped(&states[k % 2], &dt, &states[(k + 1) % 2], &workspace);
+}
+```
+
+A build without `-DNDEBUG` checks every call and stops with a message such as
+`total overlaps another buffer`. The compile command at the top of each generated file sets
+`-DNDEBUG`, which removes the checks, so leave it out while you develop.
+
+A function called from Python needs none of this, because every call returns new
+arrays.
+
 ### Solver options in C
 
 A module containing a solver exports an additional `<name>_abi_with_options`

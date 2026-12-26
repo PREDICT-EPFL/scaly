@@ -113,6 +113,11 @@ class BuildRecipe:
     }[self.cpu]
 
   @property
+  def release_flags(self) -> tuple[str, ...]:
+    """Target and math flags for compiling generated code with assertions disabled."""
+    return ("-DNDEBUG", *self.cpu_flags, "-fno-math-errno")
+
+  @property
   def link_flags(self) -> tuple[str, ...]:
     """Additional libraries required by the selected math implementation."""
     return ("-lmvec",) if self.vector_libm == "glibc" else ()
@@ -121,7 +126,7 @@ class BuildRecipe:
     """Describe the CPU contract and exact object-build commands for generated source."""
     baseline = "host-local native CPU" if self.cpu == "native" else self.cpu
     libc = "glibc x86-64; tanh requires glibc >= 2.35" if self.vector_libm == "glibc" else "scalar libm"
-    flags = ("-O3", *self.cpu_flags, "-fno-math-errno")
+    flags = ("-O3", *self.release_flags)
     veclib = ("-fveclib=libmvec",) if self.vector_libm == "glibc" else ()
     commands = [shlex.join(("gcc", *flags, "-c", source_name)), shlex.join(("clang", *flags, *veclib, "-c", source_name))]
     return "\n".join(

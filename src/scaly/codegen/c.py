@@ -83,6 +83,20 @@ _FAST_MATH_GUARD = [
 ]
 # Defining SCALY_PRINTF before this point reroutes prints, and ``-DSCALY_PRINTF(...)=`` removes them.
 _PRINTF_DEFINES = ["#ifndef SCALY_PRINTF", "#include <stdio.h>", "#define SCALY_PRINTF printf", "#endif"]
+_BUFFER_CHECK_HELPER = [
+  "#ifndef NDEBUG",
+  "#include <assert.h>",
+  "struct SCALY_BUFFER { const void* start; size_t bytes; };",
+  "static inline int SCALY_APART(const struct SCALY_BUFFER* buffers, int i, int n) {",
+  "  uintptr_t x = (uintptr_t)buffers[i].start;",
+  "  for (int j = i + 1; j < n; ++j) {",
+  "    uintptr_t y = (uintptr_t)buffers[j].start;",
+  "    if (x <= y ? y - x < buffers[i].bytes : x - y < buffers[j].bytes) return 0;",
+  "  }",
+  "  return 1;",
+  "}",
+  "#endif",
+]
 
 
 def _includes(
@@ -246,7 +260,38 @@ def _staging_allocation(size: int) -> list[str]:
 
 def entry_types(fun: ConcreteFunction, proc: ProgramNode, *, casadi: bool) -> list[str]:
   layout = proc.attrs.get("workspace_layout", ())
-  return ["#include <stdbool.h>", *ALIGNAS, *buffer_structs(fun, layout), *(_byte_accessors() if casadi else []), ""]
+  checks = _entry_buffer_checks(fun, int(proc.attrs.get("sz_w", 0)))
+  return [
+    "#include <stdbool.h>",
+    *(_BUFFER_CHECK_HELPER if checks else []),
+    *ALIGNAS,
+    *buffer_structs(fun, layout),
+    *(_byte_accessors() if casadi else []),
+    "",
+  ]
+
+
+def _entry_buffer_checks(fun: ConcreteFunction, sz_w: int, *, typed: tuple[list[str], list[str]] | None = None) -> list[str]:
+  in_names, out_names = buffer_idents(fun)
+  in_ptrs, out_ptrs = typed or ([f"arg[{i}]" for i in range(len(in_names))], [f"res[{i}]" for i in range(len(out_names))])
+  inputs, outputs = [
+    [(name, ptr, e.type.storage_size * e.type.dtype.itemsize) for name, ptr, e in zip(names, ptrs, exprs, strict=True) if e.type.storage_size]
+    for names, ptrs, exprs in ((in_names, in_ptrs, fun.inputs), (out_names, out_ptrs, fun.outputs))
+  ]
+  written = [*([("workspace", "w", sz_w)] if sz_w else []), *outputs]
+  buffers = [*written, *inputs]
+  if not written or len(buffers) == 1:
+    return []
+  return [
+    "#ifndef NDEBUG",
+    "  {",
+    "    const struct SCALY_BUFFER SCALY_buffers[] = {",
+    *(f"      {{{ptr}, {size}}}," for _, ptr, size in buffers),
+    "    };",
+    *(f'    assert(SCALY_APART(SCALY_buffers, {i}, {len(buffers)}) && "{name} overlaps another buffer");' for i, (name, _, _) in enumerate(written)),
+    "  }",
+    "#endif",
+  ]
 
 
 def _native_workspace_args(proc: ProgramNode) -> list[str]:
@@ -265,6 +310,7 @@ def render_typed_entry(fun: ConcreteFunction, proc: ProgramNode, *, entry_setup:
   return [
     c_api_signature(fun) + " {",
     *([] if workspace else ["  (void)w;"]),
+    *_entry_buffer_checks(fun, int(proc.attrs.get("sz_w", 0)), typed=(ins, outs)),
     *entry_setup,
     f"  SCALY_KERNEL_{symbol}({', '.join([*params, *workspace])});",
     "}",
@@ -286,7 +332,7 @@ def entry_prologue(fun: ConcreteFunction, sz_w: int, *, casadi: bool, options_co
     ]
   lines += [f"  if (!arg[{i}]) return SCALY_ERR_NULL_INPUT;" for i, expr in enumerate(fun.inputs) if expr.type.storage_size]
   lines += [f"  if (!res[{i}]) return SCALY_ERR_NULL_RESULT;" for i, expr in enumerate(fun.outputs) if expr.type.storage_size]
-  return lines
+  return [*lines, *_entry_buffer_checks(fun, sz_w)]
 
 
 def _render_entry(
@@ -371,13 +417,14 @@ def _render_raw_callee(
   input_count = int(proc.attrs.get("input_count", 0))
   params = list(proc.args[:param_count])
   body = list(proc.args[param_count:])
+  disjoint = () if byte_workspace else proc.attrs.get("disjoint", ())
   ptr_expr: dict[str, str] = _BytePointers(staging=staging) if byte_workspace else {}
   ptr_expr.update((pp.attrs["name"], c_ident(pp.attrs["name"])) for pp in params)
   param_decls = ", ".join(
     [
       *(
         f"{'const ' if i < input_count and pp.attrs.get('intent') != 'inout' else ''}"
-        f"{'unsigned char' if byte_workspace else pp.dtype.c_type}* {c_ident(pp.attrs['name'])}"
+        f"{'unsigned char' if byte_workspace else pp.dtype.c_type}* {'__restrict ' if i in disjoint else ''}{c_ident(pp.attrs['name'])}"
         for i, pp in enumerate(params)
       ),
       *(["unsigned char* SCALY_EXTERN_STORAGE"] if staging else []),
