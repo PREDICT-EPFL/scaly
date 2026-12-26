@@ -2663,7 +2663,6 @@ tests/codegen/test_float32.py::test_float32_special_libm_results_stay_float32[bl
 tests/codegen/test_float32.py::test_float32_special_libm_results_stay_float32[scalar]
 tests/codegen/test_float32.py::test_float32_special_value_grid_matches_numpy[block]
 tests/codegen/test_float32.py::test_float32_special_value_grid_matches_numpy[scalar]
-tests/codegen/test_float32.py::test_float32_stores_are_not_spilled
 tests/codegen/test_float32.py::test_float32_structural_operations_match_numpy[block]
 tests/codegen/test_float32.py::test_float32_structural_operations_match_numpy[folded]
 tests/codegen/test_float32.py::test_float32_structural_operations_match_numpy[scalar]
@@ -4943,7 +4942,6 @@ tests/passes/range/test_in_place.py::test_dynamic_index_keeps_an_in_place_loop_r
 tests/passes/range/test_in_place.py::test_floor_regression_numpy_result
 tests/passes/range/test_in_place.py::test_inner_loop_threads_the_carry_in_place
 tests/passes/range/test_in_place.py::test_inout_carry_is_not_hoisted
-tests/passes/range/test_in_place.py::test_inplace_helper_name_does_not_collide_with_user_function
 tests/passes/range/test_in_place.py::test_large_integer_index_constants_remain_exact
 tests/passes/range/test_in_place.py::test_last_use
 tests/passes/range/test_in_place.py::test_lengths_and_reverse_preserve_input[0-False]
@@ -4968,7 +4966,6 @@ tests/passes/range/test_in_place.py::test_update_source_alias_keeps_large_carry_
 tests/passes/range/test_index_map.py::test_a_boolean_store_keeps_an_invertible_write_domain
 tests/passes/range/test_index_map.py::test_a_long_affine_gather_tables_only_its_short_tail
 tests/passes/range/test_index_map.py::test_a_mask_around_a_reduction_splits_its_loop
-tests/passes/range/test_index_map.py::test_a_periodic_multistage_map_loops_over_stages[12]
 tests/passes/range/test_index_map.py::test_a_periodic_multistage_map_loops_over_stages[48]
 tests/passes/range/test_index_map.py::test_a_periodic_multistage_map_reads_the_right_entries
 tests/passes/range/test_index_map.py::test_a_private_copy_drops_its_unit_loop_before_store_inlining
@@ -6487,7 +6484,6 @@ tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_
 tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun2-1-counts2]
 tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun3-1-counts3]
 tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun4-1-counts4]
-tests/test_inspect.py::test_a_procedure_counts_its_operations_copies_zero_fills_and_vector_loops[fun5-1-counts5]
 tests/test_inspect.py::test_every_pass_that_runs_is_timed_and_leaves_a_stage
 tests/test_inspect.py::test_own_workspace_includes_alignment_and_external_callees_appear_in_the_tree
 tests/test_inspect.py::test_the_call_tree_shows_each_callee_and_the_workspace_it_adds

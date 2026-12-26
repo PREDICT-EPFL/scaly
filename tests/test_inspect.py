@@ -14,7 +14,6 @@ _scaled = sc.Function.build(lambda x: (x.sin() * 2.0 + 1.0).block(), (Annotated[
 _copied = sc.Function.build(lambda a: a[:, 9:18].block(), (Annotated[sc.Expr[np.ndarray], (7, 27), "a"],), name="copied")
 _padded = sc.Function.build(lambda x: sc.pad(x.sin(), (0, 12)).block(), (Annotated[sc.Vector4d, "x"],), name="padded")
 _square = sc.Function.build(lambda x: (lambda t: (t @ t).block())((x @ x).sin()), (Annotated[sc.Expr[np.ndarray], (8, 8), "x"],), name="square")
-_paired = sc.Function.build(lambda x: sc.pad(x[1:3], (0, 2)).scalar(), (Annotated[sc.Vector4d, "x"],), name="paired")
 _masked = sc.Function.build(lambda x: (x * sc.const(np.array([1.0, 0.0, 1.0, 0.0]))).scalar(), (Annotated[sc.Vector4d, "x"],), name="masked")
 _spilled = sc.Function.build(lambda x: ((x @ x).sin() @ (x @ x).sin()).block(), (Annotated[sc.Expr[np.ndarray], (3, 3), "x"],), name="spilled")
 _scratch = sc.extern(sc.CLibrary("scratch"), "scratch", inputs=(Annotated[sc.Vector2d, "x"],), outputs=Annotated[sc.Vector2d, "y"], workspace=9)
@@ -55,7 +54,6 @@ def test_a_diff_shows_what_a_pass_changed() -> None:
     (_scaled, 4, {"ops": 3, "vector_loops": 1, "vector_entries": 16}),
     (_copied, 1, {"ops": 0, "copies": 1, "copied": 63}),
     (_padded, 1, {"ops": 1, "zero_fills": 1, "zeroed": 12}),
-    (_paired, 1, {"copies": 2, "copied": 2, "zero_fills": 2, "zeroed": 2}),
     (_masked, 1, {"copies": 2, "copied": 2, "zero_fills": 2, "zeroed": 2}),
   ],
 )

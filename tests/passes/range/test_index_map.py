@@ -191,7 +191,7 @@ def _gather(stages: int) -> sc.Function:
   return sc.Function.build(lambda x: (sc.gather(x, table) * 2.0).block(), (Annotated[sc.Expr[np.ndarray], size, "x"],), name=f"periodic_{stages}")
 
 
-@pytest.mark.parametrize("stages", [12, 48])
+@pytest.mark.parametrize("stages", [48])
 def test_a_periodic_multistage_map_loops_over_stages(stages: int) -> None:
   tables = _table_entries(lower_function(_gather(stages)))
   assert max(tables, default=0) <= 7

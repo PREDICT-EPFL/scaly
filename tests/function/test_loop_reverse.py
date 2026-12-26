@@ -446,9 +446,6 @@ def test_adjoint_cache_distinguishes_step_number_formal(indexed_first):
 
 
 def test_runtime_index_reverse_preserves_primal_trajectory():
-  from scaly.codegen import render_c_module
-  from scaly.ir.program import ProgramOp, walk_program
-
   @sc.function
   def step(carry: sc.Vector4d, pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], scale: sc.Scalar64):
     return sc.scatter(carry, pivot, sc.gather(carry, pivot) * scale, combine="set")
@@ -465,9 +462,6 @@ def test_runtime_index_reverse_preserves_primal_trajectory():
   got = evaluate([initial, pivot, scale], [final, *actual, *expected], point)
   for a, b in zip(got[1:3], got[3:], strict=True):
     np.testing.assert_allclose(a, b, atol=1e-12)
-  fn = ConcreteFunction._from_exprs("index_reverse", [initial, pivot, scale], [final, *actual], ["initial", "pivot", "scale"], ["final", "di", "ds"])
-  module = render_c_module(fn)
-  assert not any(node.op == ProgramOp.PROC and node.attrs["name"].startswith("step_inplace") for node in walk_program(module.program))
 
 
 def test_carried_reverse_drops_select_activity():

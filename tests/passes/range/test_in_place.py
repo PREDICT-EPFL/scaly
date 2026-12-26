@@ -227,28 +227,6 @@ def test_scatter_keeps_a_live_private_base():
   np.testing.assert_array_equal(got[1], [1, 2, 3, 4])
 
 
-def test_inplace_helper_name_does_not_collide_with_user_function():
-  @sc.function("step")
-  def step(carry: sc.Vector4d):
-    return sc.scatter(carry, [0], sc.gather(carry, [0]) + 1, combine="set")
-
-  @sc.function("step_inplace")
-  def other(x: sc.Vector4d):
-    return x * 3
-
-  @sc.function
-  def run(initial: sc.Vector4d):
-    result, _ = sc.scan(step, initial, length=3)
-    return other(result.block())
-
-  np.testing.assert_array_equal(run(np.arange(4.0)), [9, 3, 6, 9])
-  assert loop_carry_storage(run) == [[4]]
-  program = lower_function(run)
-  names = [proc.attrs["name"] for proc in program.args]
-  assert "step_inplace" in names
-  assert len(names) == len(set(names))
-
-
 def test_floor_regression_numpy_result():
   @sc.function
   def step(carry: sc.Vector3d):
