@@ -15,7 +15,7 @@ machines measured (except on one solver, on one of them), and most of the sevent
 during the work run in 0.73 of the time on the Radxa Zero 3W and 0.64 on the Mac, against 0.83 and 0.80 for the prototype. Those kept
 aside until the end run in 0.78 and 0.69, against 0.87 and 0.84. Generating the C takes as long as on `main`, within 1% in total.
 
-On x86 machines hosted by GitHub, 48 benchmark programs run in 0.62 to 0.66 of the time (see *Timed on x86*).
+On x86 machines hosted by GitHub, 48 benchmark programs run in 0.62 to 0.76 of the time (see *Timed on x86*).
 
 What is not known: nothing was measured on la015, which was off, nor on the Pi itself.
 
@@ -307,10 +307,30 @@ Run time divided by that of `main` on hosted GitHub machines, 48 programs, geome
 | Intel Xeon 6975P-C | GCC 15.2 | 8 | 8 | 0.62 |
 | Intel Xeon 6975P-C | Clang 22 | 8 | 8 | 0.65 |
 | AMD EPYC 9V45 (Zen 5) | GCC 13.3 | 8 | 4 | 0.66 |
+| Intel Xeon 8573C | GCC 13.3 | 4 | 4 | 0.76 |
+| Intel Xeon 8573C | Clang 20 | 4 | 4 | 0.73 |
 
 GCC before 13.4 and from 14.0 to 14.2 gets a shuffle of AVX-512 wrong, so Scaly now leaves AVX-512 off with them. With four lanes against eight, seven programs are
 slower, by up to 25%. On the Xeon the dense PIQP solver on the oscillating masses is slower with GCC, by 25% at horizon 20 and 9% at horizon
-10, and faster with Clang. Why is not known. Four lanes on both sides, as on la015, has only been estimated.
+10, and faster with Clang. Why is not known.
+
+The last two rows turn AVX-512 off with `SCALY_AVX512=0`, which is what la015 uses, and agree with the estimates of 0.75 and 0.69. Two machines gave the same figures.
+Solvers and derivatives alone (39 programs) take 0.70 with GCC and 0.72 with Clang. With GCC 13 these are slower: `micro_tile/product/32` at 3.9, for the reason given
+above and in the range of [#74](https://github.com/PREDICT-EPFL/scaly/issues/74), `cholesky/factor/32` at 1.30, the dense PIQP solver at 1.17 and 1.21 for horizons 10 and 20,
+`npmpc_decoder/hess/64` at 1.05 to 1.07 and `unbumpercars/hess/4` at 1.04. With Clang 20, `cholesky/factor/16` is at 1.15 and `micro_panel/factor/8` at 1.06.
+
+## Tried and dropped: decide which entries are stored in one place
+
+`rangeify` chooses the entries of a stored value from its readers, and `demand.py` cuts stores again later. tinygrad's
+[rangeify rewrite](https://github.com/tinygrad/tinygrad/pull/19548) does such cuts in one late pass. [#704](https://github.com/PREDICT-EPFL/scaly/pull/704) tried the same:
+store every value whole, then cut it. Do not try it again without an answer to the first point.
+
+- **`rangeify` builds index tables, so it must know the entries first.** Two slices of three entries from the sums of a sparse matrix with four stored values and 16 million rows
+  need a table of 16 million rows, and no longer compile. tinygrad has no such tables.
+- **A cut works on listed entries, up to 65,536 of them.** Two small slices of the sine of a 512x512 matrix computed 262,144 sines instead of 15.
+- **It lost speed in several places**, each needing a rule of its own: 50% on the Hessian of the guarded chain of masses, 9% on the interior-point solver, and twice the work
+  for two readers of the same half of a value.
+- **It saved almost no code**, and the C was no faster overall.
 
 ## What the reviews changed
 
