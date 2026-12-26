@@ -15,6 +15,7 @@ import numpy as np
 import scaly as sc
 from scaly.codegen.aot import VectorWidth, render_c_module
 from scaly.codegen.jit import compile_flags
+from scaly.codegen.toolchain import find_c_compiler, no_gather_flags, no_if_convert_flags, no_slp_flags
 from scaly.function.concrete import ConcreteFunction
 from tests.compilers import c_compiler
 
@@ -22,6 +23,8 @@ from . import numpy_scaly
 from .programs import Program
 
 NATIVE = compile_flags()
+if _COMPILER := find_c_compiler():  # the JIT adds these too, since some compilers have bugs
+  NATIVE += tuple(flag for flags in (no_gather_flags, no_slp_flags, no_if_convert_flags) for flag in flags(_COMPILER.command))
 _SANITIZE = ("-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-DCHECK_ADDRESSES")
 _KEEP = tempfile.TemporaryDirectory()  # the runners, for as long as the tests run
 
