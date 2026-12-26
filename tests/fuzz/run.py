@@ -86,9 +86,13 @@ def execute(jobs: Sequence[Job], flags: tuple[str, ...]) -> list[list[list[np.nd
       asked += [f"{name} {len(job.points[0])} {len(job.like)} {len(job.points)} {sizes}\n".encode(), *(x.tobytes() for xs in job.points for x in xs)]
     sources = sorted(Path(work).iterdir())
     # About one program in five hundred has megabytes of C, for which GCC needs minutes and gigabytes when it optimizes.
-    level = ["-O0"] if any(path.stat().st_size > 1_000_000 for path in sources) else []
-    command = [*c_compiler(), "-w", *flags, *level, "-shared", "-fPIC", *(path.name for path in sources), "-lm", "-o", "library.so"]
-    built = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=1200)
+    # LLVM 19, and so Apple Clang 17, crashes on one in a few thousand.
+    large = any(path.stat().st_size > 1_000_000 for path in sources)
+    for level in [["-O0"]] if large else [[], ["-O0"]]:
+      command = [*c_compiler(), "-w", *flags, *level, "-shared", "-fPIC", *(path.name for path in sources), "-lm", "-o", "library.so"]
+      built = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=1200)
+      if not built.returncode:
+        break
     assert not built.returncode, built.stderr
     run = subprocess.run([runner, f"{work}/library.so"], input=b"".join(asked), capture_output=True, timeout=60)
   assert not run.returncode, f"the program stopped with {run.returncode}: {run.stderr.decode()[:3000]}"

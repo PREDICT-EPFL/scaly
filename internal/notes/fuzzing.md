@@ -80,6 +80,12 @@ What it has found so far:
 - Four wrong results of the rebuilt lowering, before it merged: the result of a loop that a condition skips, two scalar
   carries that swap, work of each step moved in front of the loop, and a row that a loop shifts in place. Fixed, with tests in
   `tests/passes/range/`.
+- Two bugs in splitting a store into several loops, both older than the rebuild and fixed with it. The gradient of two gathers
+  with the same indices was wrong, because the split could unroll the inner sum for the outer one. A loop over a mask with
+  hundreds of equal runs raised `RecursionError`. Tests in `tests/passes/range/test_rangeify.py`.
+- Compiler bugs. LLVM 19, and so Apple Clang 17 from Xcode 16.4, crashes in its SLP vectorizer on about one program in two thousand.
+  `-fno-slp-vectorize` avoids it but made the benchmark programs 13% slower on Apple silicon, so the JIT does not add it. The
+  tester compiles such a program again without optimization, as it does programs with more than a megabyte of C.
 - It avoids one known bug,
   [#695](https://github.com/PREDICT-EPFL/scaly/issues/695), by never putting `.block()` or `.scalar()`
   directly on an input. Remove that exception from `_hint` when the issue is fixed.
