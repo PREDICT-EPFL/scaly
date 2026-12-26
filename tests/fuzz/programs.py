@@ -70,6 +70,7 @@ class Body:
 
   def __init__(self, random: Random, ops: list, functions: list[str], depth: int, smooth: bool) -> None:
     self.random, self.ops, self.functions, self.depth, self.smooth = random, ops, functions, depth, smooth
+    self.offset = 0.3 if smooth else 0.0  # so that no comparison is with a limit that rounding reaches, such as 1 for tanh
     self.stored = random.choice([0, 3, 6])  # how many of ten arrays get storage of their own
     self.lines: list[str] = []
     self.kinds: dict[str, Kind] = {}
@@ -248,7 +249,7 @@ def _logic(p: Body) -> None:
 def _bound(p: Body) -> str | None:
   """A test on every entry of an array, which may stop at the first entry that fails it."""
   if x := p.pick(lambda k: array(k) and real(k)):
-    c = float(p.integer(0, min(p.kinds[x].bound, 9)))
+    c = p.integer(0, min(p.kinds[x].bound, 9)) + p.offset
     return p.let(p.one_of(f"{x}.abs().max() < {c}", f"{x}.max() <= {c}", f"{x}.min() > -{c}", f"{c} > {x}.max()"), FLAG)
   return None
 
@@ -263,7 +264,7 @@ def _flag(p: Body) -> str | None:
     new = _bound(p)
   else:
     x = p.pick(lambda k: number(k) and not k.rank)
-    new = x and p.let(f"{x} {p.one_of('<', '>', '<=', '>=')} {p.integer(-2, 4)}{'.0' if real(p.kinds[x]) else ''}", FLAG)
+    new = x and p.let(f"{x} {p.one_of('<', '>', '<=', '>=')} {p.integer(-2, 4) + (p.offset if real(p.kinds[x]) else 0)}", FLAG)
   return p.let(f"{old} {p.one_of('&', '&', '|')} {new}", FLAG) if old and new and how == "both" else new or old
 
 

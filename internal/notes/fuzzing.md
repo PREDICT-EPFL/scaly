@@ -32,7 +32,8 @@ might not fit its dtype. The order of a sum, fused multiply-adds and lanes then 
 difference at all is a bug and there is no tolerance to choose.
 
 **Derivatives have an exact reference.** A second kind of program allows rounded functions such as
-`sin`. The stand-in runs it with a complex step, which gives a derivative without the error of finite
+`sin`. It compares values with numbers such as 1.3 and never with 1, which `tanh` reaches in one library
+and not in another. The stand-in runs it with a complex step, which gives a derivative without the error of finite
 differences. It takes every branch, maximum and rounding as the real run did, and shares the
 derivative at a tie as Scaly documents. Forward mode must agree with that. Reverse mode, the dense and
 the sparse Jacobian must then agree with forward mode. For second derivatives, the gradient of a
