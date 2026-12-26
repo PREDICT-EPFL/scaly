@@ -1,8 +1,11 @@
 """The loop compiler: lower a function through Range IR into a verified, C-ready program with ``lower_function``.
 
-A function's normalized expressions become Range IR stores (``rangeify``), inexpensive private stores are
-substituted at their reads (``inline_stores``), small and sparse ranges are written out (``scalarize``),
-remaining ranges are scheduled (``schedule``), and the stores become a program procedure (``bufferize``).
+A function's normalized expressions become Range IR stores (``rangeify``). Stores whose loops change their
+work part way are cut (``split_stores``), inexpensive private stores are substituted at their reads
+(``inline_stores``), and stores with the same loops share one (``fuse``). Small and sparse ranges are written
+out (``scalarize``) and stores that nothing reads are dropped (``demand``). The remaining ranges are scheduled
+(``schedule``), private work runs only when it is read (``demand``), and the stores become a program procedure
+(``bufferize``).
 """
 
 from __future__ import annotations

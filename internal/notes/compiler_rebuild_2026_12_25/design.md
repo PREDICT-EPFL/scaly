@@ -10,7 +10,7 @@ A study for the Raspberry Pi Zero 2 W added seventeen special rules to the compi
 grew the source by 3,800 lines. Each rule recognised one shape in one kind of problem. The question was whether one simpler
 architecture can hold what those rules taught us.
 
-**Yes.** The rebuilt compiler has as many lines as `main` (45 more, out of 32,948), is faster than the prototype on both
+**Yes.** The rebuilt compiler has about as many lines as `main` (200 more, out of 32,978), is faster than the prototype on both
 machines measured (except on one solver, on one of them), and most of the seventeen rules are not rules any more. Taking `main` as 1, the solvers and derivatives used
 during the work run in 0.73 of the time on the Radxa Zero 3W and 0.64 on the Mac, against 0.83 and 0.80 for the prototype. Those kept
 aside until the end run in 0.78 and 0.69, against 0.87 and 0.84. Generating the C takes as long as on `main`, within 1% in total.
@@ -101,11 +101,13 @@ and program operations from 63 to 61.
 
 ## Issues that fell out
 
-- [#697](https://github.com/PREDICT-EPFL/scaly/issues/697): no one-step loop is left in the interior-point solver, against 40.
+- [#697](https://github.com/PREDICT-EPFL/scaly/issues/697): partly. The interior-point solver has 43 one-step loops instead of 75, and a sum
+  of nine entries at four lanes still ends in a loop from 8 to 9.
 - [#694](https://github.com/PREDICT-EPFL/scaly/issues/694), first half: a product of two sparse matrices follows `.scalar()`.
   The small triple product runs 15 times faster. Telling the user when a hint is not followed is not done.
 - [#619](https://github.com/PREDICT-EPFL/scaly/issues/619): rows filled by several stores join a loop as one result.
-- [#74](https://github.com/PREDICT-EPFL/scaly/issues/74): implemented, waiting for the contract below.
+- [#74](https://github.com/PREDICT-EPFL/scaly/issues/74): the buffers of a call no longer overlap, which it was waiting for. The 4x4 tile still
+  loops over its rows.
 - [#492](https://github.com/PREDICT-EPFL/scaly/issues/492): partly. Lanes are built last and the width cap is gone, but a target
   description is not there.
 
@@ -137,9 +139,9 @@ Where the rebuild does not win:
 
 | Divided by `main` | Prototype | Rebuild |
 |---|---|---|
-| Size of the generated C | 1.12 | 0.93 |
+| Size of the generated C, 36 programs | 1.12 | 0.93 |
 | Time of the C compiler | 0.99 | 0.95 to 0.99 |
-| Size of the machine code | 0.90 | 0.83 |
+| Size of the machine code for a Cortex-A53, 36 programs | 0.90 | 0.83 |
 | Stack and workspace together | 1.00 | 0.92 |
 
 | Source | `main` | Prototype | Rebuild |
@@ -269,7 +271,7 @@ Open:
    the last bits between compilers. `#pragma STDC FP_CONTRACT OFF` would fix that at some cost in speed.
 2. **May the order of a sum depend on the size budget?** It does on `main` too: a five-term sum is written out in order, or is a
    loop with partial sums, depending on how much else is written out.
-3. **Vector lanes always use the full width.** Only estimated on x86, see below.
+3. **Vector lanes always use the full width**, except in outputs computed together, which use registers of at most four lanes.
 4. **Who picks block sizes.** Decision 14 of the roadmap leaves them to the author. The branch lets the compiler compute four
    independent outputs together, or 16 and 8 in lanes, and nothing larger.
 
@@ -305,9 +307,20 @@ Run time divided by that of `main` on hosted GitHub machines, 49 programs, geome
 | Intel Xeon 6975P-C | Clang 22 | 8 | 8 | 0.65 |
 | AMD EPYC 9V45 (Zen 5) | GCC 13.3 | 8 | 4 | 0.66 |
 
-GCC 13.3 gets a shuffle of AVX-512 wrong, so Scaly now leaves AVX-512 off with it. With four lanes against eight, seven programs are
+GCC before 13.4 and from 14.0 to 14.2 gets a shuffle of AVX-512 wrong, so Scaly now leaves AVX-512 off with them. With four lanes against eight, seven programs are
 slower, by up to 25%. On the Xeon the dense PIQP solver on the oscillating masses is slower with GCC, by 25% at horizon 20 and 9% at horizon
 10, and faster with Clang. Why is not known. Four lanes on both sides, as on la015, has only been estimated.
+
+## What the reviews changed
+
+- **A long sum in a called function stays a loop.** Writing it out used to be limited only by the 4,096 operations of a function, so a
+  maximum over 2,000 entries became 64 kB of C that GCC 15 took seconds to compile. A sum now has at most 256 terms when it is
+  written out, because each term waits for the one before. The interior-point solver is 2% faster for it.
+- **The entry copies a call only within that budget.** Before, three callers that transposed the argument of one 32x32 function gave three copies of it.
+- **A product under a condition is skipped too.** The schedule marks a product before conditions are placed, and marked stores were passed over.
+- **AVX-512 depends on the compiler that builds the code.** The first check ran one shuffle with the default compiler while probing the
+  processor, which said nothing about another compiler. It is now a rule per GCC version, beside the two others.
+- **Derivatives of constant seeds are assembled as on `main`.** A change made here doubled the C of a 400-stage race-car Hessian and made it 1% slower.
 
 ## Known limit: C compile time of long straight-line functions
 

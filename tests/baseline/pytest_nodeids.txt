@@ -2517,6 +2517,7 @@ tests/codegen/test_buffer_overlap.py::test_entry_buffer_check_builds[cpp-release
 tests/codegen/test_buffer_overlap.py::test_entry_buffer_overlap[abi]
 tests/codegen/test_buffer_overlap.py::test_entry_buffer_overlap[casadi]
 tests/codegen/test_buffer_overlap.py::test_entry_buffer_overlap[typed]
+tests/codegen/test_buffer_overlap.py::test_two_generated_sources_compile_as_one
 tests/codegen/test_c.py::test_c_api_header_exposes_sparse_output_metadata
 tests/codegen/test_c.py::test_c_header_typed_buffers_compile_and_run_from_c
 tests/codegen/test_c.py::test_c_header_typed_buffers_compile_and_run_from_cpp
@@ -2998,6 +2999,12 @@ tests/codegen/test_sparse_boundary.py::test_sparse_headers_split_shared_names_an
 tests/codegen/test_sparse_boundary.py::test_sparse_output_named_after_function_compiles[c]
 tests/codegen/test_sparse_boundary.py::test_sparse_output_named_after_function_compiles[cpp]
 tests/codegen/test_toolchain.py::test_aot_cli_writes_the_module_pair
+tests/codegen/test_toolchain.py::test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly[gcc-10.2-True]
+tests/codegen/test_toolchain.py::test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly[gcc-13.3-True]
+tests/codegen/test_toolchain.py::test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly[gcc-13.4-False]
+tests/codegen/test_toolchain.py::test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly[gcc-14.2-True]
+tests/codegen/test_toolchain.py::test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly[gcc-14.3-False]
+tests/codegen/test_toolchain.py::test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly[gcc-15.1-False]
 tests/codegen/test_toolchain.py::test_build_recipe_validates_render_controls
 tests/codegen/test_toolchain.py::test_compiler_command_accepts_zig_subcommand[SCALY_CC]
 tests/codegen/test_toolchain.py::test_compiler_fingerprint_changes_with_the_compiler_and_host[command]
@@ -3031,7 +3038,6 @@ tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[intel
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[no-avx512f]
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[probe-failed]
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[qemu-tcg]
-tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[wrong-shuffles]
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[xcr0-disabled]
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[zen4-phoenix]
 tests/codegen/test_toolchain.py::test_native_x86_flags_follow_cpuid_policy[zen5-before-strix-halo]
@@ -4808,6 +4814,7 @@ tests/passes/range/test_conditional_work.py::test_a_flag_read_under_a_condition_
 tests/passes/range/test_conditional_work.py::test_a_guard_reads_nothing_that_only_guarded_work_computes
 tests/passes/range/test_conditional_work.py::test_a_guard_tests_the_entry_that_is_read_and_not_the_one_last_written
 tests/passes/range/test_conditional_work.py::test_a_loop_computes_a_result_that_its_own_body_reads_under_a_condition
+tests/passes/range/test_conditional_work.py::test_a_product_that_only_one_side_reads_runs_only_on_that_side
 tests/passes/range/test_conditional_work.py::test_a_shared_extremum_and_an_opposite_comparison_keep_full_reductions
 tests/passes/range/test_conditional_work.py::test_extremum_conjunction_short_circuits_each_loop_and_preserves_rounding
 tests/passes/range/test_conditional_work.py::test_invariant_choice_specializes_each_arm_and_keeps_prints
@@ -4874,6 +4881,7 @@ tests/passes/range/test_dialect.py::test_each_op_and_domain_prints_after_every_v
 tests/passes/range/test_functions.py::test_non_float64_callee_leaves_are_typed_parameters
 tests/passes/range/test_fuse.py::test_a_chain_of_stores_moves_once_when_its_later_stores_become_movable
 tests/passes/range/test_fuse.py::test_a_condition_between_two_rows_of_a_loop_keeps_its_stride
+tests/passes/range/test_fuse.py::test_a_loop_runs_its_external_calls_when_nothing_reads_their_result
 tests/passes/range/test_fuse.py::test_a_loop_that_runs_once_leaves_the_work_of_each_step_outside
 tests/passes/range/test_fuse.py::test_a_loop_updates_the_rows_of_its_argument_in_place
 tests/passes/range/test_fuse.py::test_a_map_takes_in_what_it_reads_but_not_what_needs_its_step
@@ -5323,6 +5331,7 @@ tests/passes/range/test_scalarize.py::test_a_compressed_unroll_keeps_a_runtime_c
 tests/passes/range/test_scalarize.py::test_a_compressed_unroll_waits_for_its_outer_point
 tests/passes/range/test_scalarize.py::test_a_fixed_dense_body_keeps_its_loop_above_the_budget
 tests/passes/range/test_scalarize.py::test_a_flattened_loop_input_keeps_its_producers_axes
+tests/passes/range/test_scalarize.py::test_a_long_reduction_in_a_callee_stays_a_loop
 tests/passes/range/test_scalarize.py::test_a_long_store_chain_keeps_its_earlier_writes
 tests/passes/range/test_scalarize.py::test_a_reduction_expands_its_explicit_unroll_with_a_rolled_axis[ordered-unroll-inner]
 tests/passes/range/test_scalarize.py::test_a_reduction_expands_its_explicit_unroll_with_a_rolled_axis[unroll-outer]
@@ -5336,6 +5345,7 @@ tests/passes/range/test_scalarize.py::test_a_static_zero_mask_scalarizes_a_dense
 tests/passes/range/test_scalarize.py::test_an_empty_unroll_store_stays_an_empty_write
 tests/passes/range/test_scalarize.py::test_an_explicit_unroll_over_the_budget_keeps_its_producer_expanded
 tests/passes/range/test_scalarize.py::test_an_unreachable_empty_table_read_is_not_evaluated
+tests/passes/range/test_scalarize.py::test_callers_that_reorder_the_arguments_of_one_callee_share_it
 tests/passes/range/test_scalarize.py::test_casting_shared_float_values_keeps_integer_folding_linear
 tests/passes/range/test_scalarize.py::test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled[arithmetic]
 tests/passes/range/test_scalarize.py::test_cond_uses_the_callers_budget_and_keeps_passthrough_rolled[carried]

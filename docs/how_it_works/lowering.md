@@ -446,8 +446,6 @@ prog.module {
     }
   }
 }
-## 1 AttributeError module 'scaly' has no attribute 'ScalarF64'
-## 2 TypeError scan() missing 1 required keyword-only argument: 'length'
 ```
 
 One temporary of three elements is left. The values of a stage are used while

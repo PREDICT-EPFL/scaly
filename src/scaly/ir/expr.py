@@ -1362,12 +1362,12 @@ def cast(x: ExprLike, dtype: DType | str) -> Expr:
 
 
 def minimum(x: ExprLike, y: ExprLike) -> Expr:
-  """Elementwise minimum, propagating NaN. Derivatives split equally at ties."""
+  """Elementwise minimum, propagating NaN. Of two zeros either may come back. Derivatives split equally at ties."""
   return binary(ExprOp.MINIMUM, *_operands(x, y))
 
 
 def maximum(x: ExprLike, y: ExprLike) -> Expr:
-  """Elementwise maximum, propagating NaN. Derivatives split equally at ties."""
+  """Elementwise maximum, propagating NaN. Of two zeros either may come back. Derivatives split equally at ties."""
   return binary(ExprOp.MAXIMUM, *_operands(x, y))
 
 
@@ -1603,7 +1603,7 @@ def _reduce(x: Expr, kind: str, axis: int | tuple[int, ...] | None = None) -> Ex
 
 
 def max(x: ExprLike, axis: int | tuple[int, ...] | None = None, *, keepdims: bool = False) -> Expr:
-  """Maximum over axes, propagating NaN and splitting derivatives equally at ties.
+  """Maximum over axes, propagating NaN and splitting derivatives equally at ties. Of two zeros either may come back.
 
   Axes and ``keepdims`` follow ``Expr.sum``. Structural zeros participate in sparse
   reductions. An empty reduction domain raises ``ValueError`` during construction.
