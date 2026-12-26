@@ -124,10 +124,9 @@ def test_a_product_of_two_matrices_narrows_through_a_table_at_a_tenth_of_its_ent
 
 
 @needs_cc
-@pytest.mark.parametrize(("read", "sines"), [(4, 4), (30, 100)])
-def test_an_elementwise_value_narrows_through_a_table_at_a_twentieth_of_its_entries(read: int, sines: int) -> None:
-  """#427's measured threshold: a stored sine read through a table at a twentieth of its entries or
-  fewer computes those alone, and at 30%, where the study found the table slower, all of them."""
+@pytest.mark.parametrize(("read", "sines"), [(4, 4), (30, 30)])
+def test_an_elementwise_value_computes_the_union_of_two_table_reads(read: int, sines: int) -> None:
+  """Two readers ask for the same entries in different orders, so each sine runs once."""
   picks = np.sort(np.random.default_rng(read).choice(100, read, replace=False))
   fn = _function(f"sines_{read}", ((100,),), lambda x: sc.gather(x.sin(), picks) + sc.gather(x.sin(), picks[::-1]))
   _check(fn, ((100,),), lambda x: np.sin(x)[picks] + np.sin(x)[picks[::-1]])
@@ -198,17 +197,14 @@ def test_a_gather_that_repeats_entries_reads_a_sum_computed_once_per_entry() -> 
 
 
 @needs_cc
-def test_a_computed_part_of_a_concatenation_stays_whole() -> None:
-  """Devrush's second guard: a gather that reads most of a computed part of a concatenation computes
-  the part in its own contiguous loop and reads it from there, instead of through the gather's table
-  at every gathered entry."""
+def test_a_computed_part_of_a_concatenation_runs_at_the_entries_read() -> None:
+  """A gather of a concatenation computes the sine only at the positions the gather reads."""
   picks = np.array([0, 1, 3, 4, 5, 9, 13])
   fn = _function("joined", ((6,), (12,)), lambda a, b: sc.gather(sc.concat([(a * a).sin(), b]), picks))
   _check(fn, ((6,), (12,)), lambda a, b: np.concatenate([np.sin(a * a), b])[picks])
   proc = _lowered_checked(fn)
   loops = [stmt for stmt in proc.args if stmt.op == ProgramOp.FOR and any(n.op == ProgramOp.SIN for n in walk_program(stmt))]
-  assert [trip_count(loop.args[0]) for loop in loops] == [6] and _flops(proc, ProgramOp.SIN) == 6
-  assert not any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"].startswith("k") for n in walk_program(loops[0]))
+  assert [trip_count(loop.args[0]) for loop in loops] == [5] and _flops(proc, ProgramOp.SIN) == 5
 
 
 def _copies(x: sc.Expr) -> dict[str, sc.Expr]:
@@ -353,3 +349,90 @@ def test_a_gather_from_a_huge_value_plans_no_work_in_proportion_to_it(shapes, bo
   """Demand of a value too large to track is the whole value, so a gather reading one of its entries
   lowers without allocating anything of its size."""
   _lowered(_function("huge", shapes, body))
+
+
+@needs_cc
+@pytest.mark.parametrize("mapped", [False, True])
+def test_a_call_demands_only_the_lower_triangle_of_its_argument(mapped: bool) -> None:
+  from scaly.passes.range import lower_function
+  from tests.passes.range.counting import executed
+
+  size = 8
+  matrix = Annotated[sc.MatrixXd, (size, size)]
+  triangle = np.tril_indices(size)
+  positions = np.ravel_multi_index(triangle, (size, size))
+
+  @sc.function
+  def lower(x: matrix):
+    return sc.gather(x.reshape((size * size,)), positions).sin().block()
+
+  if mapped:
+    fn = _function("mapped_triangle", ((3, size, size),), lambda x: sc.vmap(lower, 3)(x.cos().block()))
+    values = np.linspace(-1.0, 1.0, 3 * size * size).reshape(3, size, size)
+    expected = np.sin(np.cos(values[:, triangle[0], triangle[1]]))
+  else:
+    fn = _function("call_triangle", ((size, size),), lambda x: lower(x.cos().block()) + 1.0)
+    values = np.linspace(-1.0, 1.0, size * size).reshape(size, size)
+    expected = np.sin(np.cos(values[triangle])) + 1.0
+
+  np.testing.assert_allclose(fn((values,)), expected, rtol=1e-14)
+  prog = lower_function(fn)
+  assert executed(prog)[ProgramOp.COS] == len(positions) * (3 if mapped else 1)
+  if not mapped:
+    (loop,) = (n for n in walk_program(prog) if n.op == ProgramOp.FOR and n.args[0].args[1].op == ProgramOp.ADD)
+    assert loop.args[0].args[1].args[1].attrs["value"] == 1
+
+
+@needs_cc
+def test_an_overwritten_clear_of_a_private_value_is_removed(tmp_path) -> None:
+  import ctypes
+
+  from scaly.ir import program as p, range as r
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.demand import InputDemand, write_what_is_read
+  from scaly.utils.names import NameScope
+  from tests.codegen.test_vectors import _compile
+  from tests.passes.range.counting import executed
+
+  dtype = sc.dtypes.float64
+  source, private, output = (r.param(name, 8, dtype, kind) for name, kind in (("x", "input"), ("t", "private"), ("y", "output")))
+  clear_axis = r.range_(0, r.Dense(8))
+  update_axis = r.range_(1, r.Dense(4))
+  output_axis = r.range_(2, r.Dense(4))
+  clear = r.store(private, clear_axis, r.const(0.0, dtype), (clear_axis,))
+  update = r.store(clear, 2 * update_axis, r.index(source, update_axis), (update_axis,))
+  result = r.store(output, output_axis, r.alu(ProgramOp.ADD, r.index(update, 2 * output_axis), r.const(1.0, dtype)), (output_axis,))
+  params = [p.buffer("x", dtype, (8,)), p.buffer("y", dtype, (8,))]
+  names = NameScope(("x", "t", "y"))
+  graph = write_what_is_read(r.RangeGraph((source,), (output,), (result,)), InputDemand(lambda _: None))
+  body = bufferize(graph.stores, names, {b.attrs["name"]: b for b in params})
+  prog = p.program([p.proc("kernel", params, body)])
+  assert executed(prog)[ProgramOp.STORE] == 8
+
+  run, _ = _compile(prog, tmp_path)
+  x, out = np.linspace(-7.0, 7.0, 8), np.empty(8)
+  ptr = ctypes.POINTER(ctypes.c_double)
+  run(x.ctypes.data_as(ptr), out.ctypes.data_as(ptr))
+  np.testing.assert_equal(out[:4], x[:4] + 1.0)
+
+
+def test_a_store_that_never_meets_a_read_is_removed_when_its_bounds_are_known_only_at_run_time() -> None:
+  """One step of a factorization clears its row above the diagonal and reads only the part below."""
+  from scaly.ir import range as r
+  from scaly.passes.range.demand import InputDemand, write_what_is_read
+
+  n, dtype = 6, sc.dtypes.float64
+  source, private, output = (r.param(name, n, dtype, kind) for name, kind in (("x", "input"), ("t", "private"), ("y", "output")))
+  step = r.param("k", 1, sc.dtypes.int64, "input", entries=(0, n - 1))
+  k = r.index(step, 0)
+  above, below, lower = r.range_(1, r.Carried(n, trip=True), n - 1 - k), *(r.range_(j, r.Carried(n, trip=True), k + 1) for j in (2, 3))
+
+  def stores(first: int) -> int:
+    clear = r.store(private, k + first + above, r.const(0.0, dtype), (above,))
+    update = r.store(clear, below, r.index(source, below), (below,))
+    result = r.store(output, lower, r.index(update, lower), (lower,))
+    graph = write_what_is_read(r.RangeGraph((source, step), (output,), (result,)), InputDemand(lambda _: None))
+    return sum(node.op == r.RangeOp.STORE for node in r.toposort(graph.roots))
+
+  assert stores(1) == 2  # the clear starts right of the diagonal
+  assert stores(0) == 3  # the clear reaches the diagonal, which is read
