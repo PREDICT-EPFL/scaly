@@ -15,7 +15,9 @@ machines measured (except on one solver, on one of them), and most of the sevent
 during the work run in 0.73 of the time on the Radxa Zero 3W and 0.64 on the Mac, against 0.83 and 0.80 for the prototype. Those kept
 aside until the end run in 0.78 and 0.69, against 0.87 and 0.84. Generating the C takes as long as on `main`, within 1% in total.
 
-What is not known: nothing was measured on x86, because la015 was off, and nothing on the Pi itself.
+On x86 machines hosted by GitHub, the 49 benchmark programs run in 0.62 to 0.66 of the time (see *Timed on x86*).
+
+What is not known: nothing was measured on la015, which was off, nor on the Pi itself.
 
 ## The idea
 
@@ -290,8 +292,22 @@ On 2026-12-26 the branch was studied on the Mac for the width x86 uses. Every ea
 - **The model's blind spot.** llvm-mca assumes that a load never waits for an earlier store, or that it always does. Products that `main`
   accumulates in memory depend on which: with GCC 13, the 4x32x4 product is estimated at 2.0 times `main` one way and 0.26 the other.
   The figures above are from the first assumption, the less favourable one. The second gives 0.56 and 0.53.
-- **Not covered:** differences below about 15%, and the speed of eight lanes, since neither Rosetta nor qemu runs AVX-512. By default
+- **Not covered:** differences below about 15%, and the speed of eight lanes, since neither Rosetta nor qemu runs AVX-512. The timings below cover them. By default
   Scaly uses eight lanes on a few processors only, such as Zen 5. la015 is a Zen 4 and uses four.
+
+## Timed on x86
+
+Run time divided by that of `main` on hosted GitHub machines, 49 programs, geometric mean over families. `main` against itself gives 1.00.
+
+| Machine | Compiler | Lanes of `main` | Lanes here | Time |
+|---|---|--:|--:|--:|
+| Intel Xeon 6975P-C | GCC 15.2 | 8 | 8 | 0.62 |
+| Intel Xeon 6975P-C | Clang 22 | 8 | 8 | 0.65 |
+| AMD EPYC 9V45 (Zen 5) | GCC 13.3 | 8 | 4 | 0.66 |
+
+GCC 13.3 gets a shuffle of AVX-512 wrong, so Scaly now leaves AVX-512 off with it. With four lanes against eight, seven programs are
+slower, by up to 25%. On the Xeon the dense PIQP solver on the oscillating masses is slower with GCC, by 25% at horizon 20 and 9% at horizon
+10, and faster with Clang. Why is not known. Four lanes on both sides, as on la015, has only been estimated.
 
 ## Known limit: C compile time of long straight-line functions
 
@@ -301,7 +317,7 @@ Neoverse N2: the first derivatives of a 40x8x40 product, written out as 1,600 su
 
 ## Before it merges
 
-1. Measure on la015. Nothing here has been timed on x86.
+1. Measure on la015, where both sides use four lanes.
 2. Rewrite the commits as a series a reviewer can follow, one pass at a time.
 
 Done: the random tester is on `main`, in `tests/fuzz/`, and debug builds check that the caller's buffers do not overlap.
