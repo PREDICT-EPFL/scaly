@@ -88,6 +88,11 @@ What it has found so far:
 - Compiler bugs. LLVM 19, and so Apple Clang 17 from Xcode 16.4, crashes in its SLP vectorizer on about one program in two thousand.
   `-fno-slp-vectorize` avoids it but made the benchmark programs 13% slower on Apple silicon, so the JIT does not add it. The
   tester compiles such a program again without optimization, as it does programs with more than a megabyte of C.
+- A maximum over a 40×40 array in the condition of a loop is written out as 1,600 nested `scaly_maximum` calls, with two branches each.
+  GCC 15 needs 6 to 8 s for that file, and more than 20 minutes for one such program with the sanitizers. The limit is 4,096 operations,
+  so `main` before the rebuild did the same up to about 1,000 entries of a matrix. Not fixed. Spelling the helper as
+  `(x != x) | (x > y) ? x : y` gives the same values and compiles ten times faster, but GCC then makes longer code for a clip on
+  x86, so time that first. The tester stops the compiler after five minutes and compiles the program without optimization.
 - It avoids one known bug,
   [#695](https://github.com/PREDICT-EPFL/scaly/issues/695), by never putting `.block()` or `.scalar()`
   directly on an input. Remove that exception from `_hint` when the issue is fixed.
