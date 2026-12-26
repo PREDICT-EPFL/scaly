@@ -47,7 +47,8 @@ static inline __attribute__((always_inline)) lanes_8_vec lanes_8_vec_sin(lanes_8
 }
 
 #include <stdbool.h>
-#ifndef NDEBUG
+#if !defined(NDEBUG) && !defined(SCALY_CHECKS)
+#define SCALY_CHECKS
 #include <assert.h>
 struct SCALY_BUFFER { const void* start; size_t bytes; };
 static inline int SCALY_APART(const struct SCALY_BUFFER* buffers, int i, int n) {

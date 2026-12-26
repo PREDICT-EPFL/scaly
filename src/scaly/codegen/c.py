@@ -84,7 +84,8 @@ _FAST_MATH_GUARD = [
 # Defining SCALY_PRINTF before this point reroutes prints, and ``-DSCALY_PRINTF(...)=`` removes them.
 _PRINTF_DEFINES = ["#ifndef SCALY_PRINTF", "#include <stdio.h>", "#define SCALY_PRINTF printf", "#endif"]
 _BUFFER_CHECK_HELPER = [
-  "#ifndef NDEBUG",
+  "#if !defined(NDEBUG) && !defined(SCALY_CHECKS)",
+  "#define SCALY_CHECKS",
   "#include <assert.h>",
   "struct SCALY_BUFFER { const void* start; size_t bytes; };",
   "static inline int SCALY_APART(const struct SCALY_BUFFER* buffers, int i, int n) {",

@@ -77,3 +77,10 @@ def test_entry_buffer_check_builds(tmp_path, lang, case):
   subprocess.run(
     [*compiler, *flags, "-Wall", "-Wextra", "-Werror", "-pedantic-errors", "-c", str(source), "-o", str(tmp_path / "kernel.o")], check=True
   )
+
+
+def test_two_generated_sources_compile_as_one(tmp_path):
+  for fun in (_pair, _reverse_add):
+    write_module(fun, tmp_path, dialect="c", vector_width=1)
+  (tmp_path / "both.c").write_text('#include "pair.c"\n#include "_reverse_add.c"\n')
+  subprocess.run([*c_compiler(), "-std=c99", "-fsyntax-only", str(tmp_path / "both.c")], check=True)
