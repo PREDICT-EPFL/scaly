@@ -289,3 +289,33 @@ def test_repeated_gather_count_does_not_imply_full_jacobian_coverage():
   np.testing.assert_array_equal(compact.sparsity.to_mask(), [[True, True]])
   np.testing.assert_allclose(actual, [[2 * np.cos(0.3), 3]], rtol=1e-13, atol=1e-13)
   np.testing.assert_allclose(actual, dense, rtol=1e-13, atol=1e-13)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_scalar_constraint_keeps_mapped_jacobian_local(monkeypatch, packed):
+  from scaly.ad import sparse as ad_sparse
+
+  n = 32
+  pattern = CanonicalPattern((n, 2), tuple(range(n)), tuple(i % 2 for i in range(n)))
+  x = _input("scalar_constraint_x", pattern) if packed else sc.sym("scalar_constraint_x", n)
+  raw = sc.values(x)
+  stage = sc.Function.build(lambda t: t.sin(), (sc.Vector1d,), name="scalar_constraint_stage")
+  stages = sc.vmap(stage, n)(sc.window(raw, 0, 1)).ravel()
+  energy = sc.sumsqr(raw)
+  constant_row = sc.stop_gradient(energy).reshape((1,))
+  constraints = sc.concat([energy.reshape((1,)), stages, constant_row])
+
+  color_columns = ad_sparse.column_coloring
+
+  def local_colors(sparsity):
+    colors = color_columns(sparsity)
+    assert max(colors, default=-1) < 2
+    return colors
+
+  monkeypatch.setattr(ad_sparse, "column_coloring", local_colors)
+  jac = sc.sparse_jacobian(constraints, x)
+  dense = sc.jacobian(constraints, x)
+  data = np.linspace(-0.2, 0.9, n)
+  actual, reference = _evaluate("scalar_constraint_jac", [x], [sc.to_dense(jac), dense], [data])
+  np.testing.assert_allclose(actual, reference)
+  np.testing.assert_allclose(actual[0, stored_indices(x.type)], 2 * data)
