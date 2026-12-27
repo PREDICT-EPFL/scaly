@@ -20,6 +20,7 @@ from .problem import Problem, ProblemSpec, bounded, problem
 from .registry import SolverBackend
 
 type QPData[T] = tuple[tuple[T, T], tuple[T, T], tuple[T, T, T]]
+type QPParams = Tup[Tup[MatrixXd, VectorXd], Tup[MatrixXd, VectorXd], Tup[MatrixXd, VectorXd, VectorXd]]
 
 
 class NotQuadratic(ValueError):
@@ -212,13 +213,13 @@ def _qp_data(problem: Problem[Any, Any]) -> tuple[Expr, Expr, Expr, Expr, Expr, 
   return P, c, A, b, G_mat, g_lb, g_ub, x_lb, x_ub
 
 
-def build_qp[SV, NV, SP, NP](
-  problem: Problem[Dual[SV, NV], Dual[SP, NP]],
+def build_qp[V: Dual[Any, Any], P: Dual[Any, Any]](
+  problem: Problem[V, P],
   backend: SolverBackend,
   *,
   name: str,
   options: dict[str, Any] | None,
-) -> SolverFunction[SV, NV, SP, NP]:
+) -> SolverFunction[V, P]:
   """Build a typed QP solver after proving and extracting the problem's matrix data."""
   compile_options, resolved_options = backend.prepare_options(options or {})
   _prove_variable_independent_bounds(problem)
@@ -288,7 +289,7 @@ def build_qp[SV, NV, SP, NP](
   return descriptor_function(descriptor, input_spec, output_spec)
 
 
-def qp_problem(n: int, n_eq: int, n_ineq: int) -> Problem[VectorXd, Dual[QPData[Expr], QPData[np.ndarray]]]:
+def qp_problem(n: int, n_eq: int, n_ineq: int) -> Problem[VectorXd, QPParams]:
   """Return the typed matrix-data form of a quadratic problem."""
   type Objective = Tup[Annotated[MatrixXd, (n, n), "P"], Annotated[VectorXd, n, "c"]]
   type Equalities = Tup[Annotated[MatrixXd, (n_eq, n), "A"], Annotated[VectorXd, n_eq, "b"]]

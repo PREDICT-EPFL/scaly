@@ -16,15 +16,16 @@ from .model import ExternalOracle
 from ..utils.names import c_ident
 
 if TYPE_CHECKING:
+  from ..function.extern import _Extern
   from .model import SolverDescriptor
 
 
-def is_solver_function(fun: ConcreteFunction) -> bool:
+def is_solver_function(fun: ConcreteFunction | _Extern) -> bool:
   """Return whether ``fun`` is a solver's own concrete graph."""
   return fun.descriptor is not None
 
 
-def solver_descriptor(fun: ConcreteFunction) -> SolverDescriptor:
+def solver_descriptor(fun: ConcreteFunction | _Extern) -> SolverDescriptor:
   """The descriptor of ``fun``, a solver's own concrete graph."""
   assert fun.descriptor is not None, f"{fun.name} is not a solver Function"
   return fun.descriptor
@@ -49,11 +50,11 @@ def solver_backends_used(fun: ConcreteFunction) -> tuple[str, ...]:
   found: set[str] = set()
   seen: set[int] = set()
 
-  def visit(fn: ConcreteFunction) -> None:
+  def visit(fn: ConcreteFunction | _Extern) -> None:
     if id(fn) in seen:
       return
     seen.add(id(fn))
-    if is_solver_function(fn):
+    if isinstance(fn, ConcreteFunction) and is_solver_function(fn):
       found.add(solver_descriptor(fn).backend)
       for callee in solver_callees(fn):
         visit(callee)
@@ -83,11 +84,11 @@ def solver_functions(fun: ConcreteFunction) -> tuple[ConcreteFunction, ...]:
   found: dict[str, ConcreteFunction] = {}
   seen: set[int] = set()
 
-  def visit(fn: ConcreteFunction) -> None:
+  def visit(fn: ConcreteFunction | _Extern) -> None:
     if id(fn) in seen:
       return
     seen.add(id(fn))
-    if is_solver_function(fn):
+    if isinstance(fn, ConcreteFunction) and is_solver_function(fn):
       symbol = c_ident(fn.name)
       if symbol in found and found[symbol] is not fn:
         raise ValueError(f"duplicate solver symbol {symbol!r} in one generated translation unit")

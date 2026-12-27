@@ -51,12 +51,12 @@ from .spec import (
 from .concrete import ConcreteFunction
 
 if TYPE_CHECKING:
-  from .annotated import Dual, HasNum, HasSym, Symbolic, _SymTree
+  from .annotated import HasNum, HasSym, Symbolic, _SymTree
 
 
-type _Callee[SO] = Function[object, HasSym[SO]] | ConcreteFunction[Any, Any, SO, Any]
-type _DualCalleeOf[SO] = Function[HasNum[Any], HasSym[SO]] | ConcreteFunction[Any, Any, SO, Any]
-type _DualCallee = Function[HasNum[Any], Any] | ConcreteFunction[Any, Any, Any, Any]
+type _Callee[SO] = Function[object, HasSym[SO]] | ConcreteFunction[object, HasSym[SO]]
+type _DualCalleeOf[SO] = Function[HasNum[Any], HasSym[SO]] | ConcreteFunction[HasNum[Any], HasSym[SO]]
+type _DualCallee = Function[HasNum[Any], Any] | ConcreteFunction[HasNum[Any], Any]
 
 
 def _mapped_call(callee: _Callee[Any], length: int, inputs: Any, output: int = 0) -> Expr:
@@ -363,11 +363,7 @@ class _Mapped(_Derived):
       return mapped.numerical_call(*mapped.input_spec.unflatten(tuple(arrays)))
 
 
-@overload
-def vmap[P, R](callee: Function[P, R], length: int, /) -> Function[P, R]: ...
-@overload
-def vmap[SI, NI, SO, NO](callee: ConcreteFunction[SI, NI, SO, NO], length: int, /) -> Function[Dual[SI, NI], Dual[SO, NO]]: ...
-def vmap(callee: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any], length: int, /) -> Function[Any, Any]:
+def vmap[P, R](callee: Function[P, R] | ConcreteFunction[P, R], length: int, /) -> Function[P, R]:
   """Map independent calls over a leading axis, preserving the signature.
 
   Each output leaf has shape ``(length, *callee_shape)``. Use ``broadcast`` for a whole
@@ -497,7 +493,7 @@ def _trace_capturing(fn: Callable[..., Any], base_spec: _Tuple, name: str) -> _T
   return _TracedClosure(name, base_spec, input_exprs, output_spec, output_exprs, tuple(captures), tuple(prints))
 
 
-def _finalize_captured(traced: _TracedClosure, all_captures: Sequence[Expr]) -> ConcreteFunction[Any, Any, Any, Any]:
+def _finalize_captured(traced: _TracedClosure, all_captures: Sequence[Expr]) -> ConcreteFunction[Any, Any]:
   with pause_tracking_created():
     cap_leaves = _capture_leaves(traced.base_spec.names, all_captures)
     full_spec = _Tuple((*traced.base_spec.parts, *cap_leaves)) if cap_leaves else traced.base_spec
@@ -513,7 +509,7 @@ def _finalize_captured(traced: _TracedClosure, all_captures: Sequence[Expr]) -> 
     return ConcreteFunction.build(traced.name, full_spec, canonical_all, traced.output_spec.with_types(output_types), rewritten)
 
 
-def _pad_concrete_with_captures(callee: ConcreteFunction[Any, Any, Any, Any], all_captures: Sequence[Expr]) -> ConcreteFunction[Any, Any, Any, Any]:
+def _pad_concrete_with_captures(callee: ConcreteFunction[Any, Any], all_captures: Sequence[Expr]) -> ConcreteFunction[Any, Any]:
   """Append ignored capture parameters to an already-traced ``ConcreteFunction`` so it matches a sibling closure."""
   if not all_captures:
     return callee
@@ -611,7 +607,7 @@ def cond(selector: ExprLike, branches: tuple[Any, ...], *operands: Any) -> Any:
   )
   operand_skeleton = cast(tuple[Any, ...], _map_leaves(closure_operands, lambda leaf: leaf.type))
   actuals: tuple[Expr, ...] | None = None
-  traced: list[_TracedClosure | ConcreteFunction[Any, Any, Any, Any]] = []
+  traced: list[_TracedClosure | ConcreteFunction[Any, Any]] = []
   for i, fn in enumerate(branches):
     if _is_closure(fn):
       leaves = tuple(_leaves(closure_operands))
@@ -747,7 +743,7 @@ def _loop(
   skeleton, actuals, layouts, _ = _resolve_mapped_args(spec_root, length, what, mapped_args)
   n_carry, skip = len(leaves), len(leaves) + int(index)
   body_traced: _TracedClosure | None = None
-  body_concrete: ConcreteFunction[Any, Any, Any, Any] | None = None
+  body_concrete: ConcreteFunction[Any, Any] | None = None
   if body_closure:
     body_spec = inferred_input_spec(skeleton, body, layout="csr", use_param_names=True)
     body_traced = _trace_capturing(body, body_spec, _closure_name(body, f"{what}_body"))
@@ -756,7 +752,7 @@ def _loop(
     body_concrete = source._bind(skeleton, what, canonical=True)
   cond_skeleton = body_concrete.input_spec.unflatten(body_concrete.input_spec.types) if body_concrete is not None else skeleton
   cond_traced: _TracedClosure | None = None
-  cond_concrete: ConcreteFunction[Any, Any, Any, Any] | None = None
+  cond_concrete: ConcreteFunction[Any, Any] | None = None
   if cond is not None:
     if cond_closure:
       cond_spec = inferred_input_spec(cond_skeleton, cond, layout="csr", use_param_names=True)
@@ -770,7 +766,7 @@ def _loop(
   else:
     assert body_concrete is not None
     callee = _pad_concrete_with_captures(body_concrete, all_captures)
-  cond_fn: ConcreteFunction[Any, Any, Any, Any] | None = None
+  cond_fn: ConcreteFunction[Any, Any] | None = None
   if cond_traced is not None:
     cond_fn = _finalize_captured(cond_traced, all_captures)
   elif cond_concrete is not None:

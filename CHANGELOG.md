@@ -55,6 +55,10 @@ variables separate from enclosing inputs. Plain Python functions and lambdas pas
 `sc.cond`, `sc.scan`, and `sc.while_loop` automatically capture pre-existing outer `sc.Expr` values
 they read.
 
+`ConcreteFunction[Parameters, Result]` and `Solver[V, P]` now carry two type parameters instead of
+four, `@sc.function(bare=True)` uses `sc.Bare[...]` so symbolic calls are typed by the body, and
+`sc.extern` preserves its declared input and output types.
+
 `scaly.linalg.solve_triangular` takes a sparse triangular matrix, such as the `L`
 of a sparse `ldl`, and `scaly.linalg.permutation` returns the ordering that a
 sparse `cholesky` or `ldl` applies, so that one sparse factorization serves

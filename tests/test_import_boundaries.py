@@ -100,6 +100,7 @@ def test_public_exports_are_canonical() -> None:
   assert not hasattr(sc, "SolverFunction")
   assert not hasattr(sc, "Buffer")
   assert {
+    "Bare",
     "CStruct",
     "Layout",
     "ColumnMajor",

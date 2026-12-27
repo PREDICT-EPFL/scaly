@@ -72,6 +72,7 @@ from .ir.expr import (
 )
 from .function import Function, factory
 from .function.annotated import (
+  Bare,
   Dual,
   Seeded,
   Symbolic,
@@ -158,6 +159,7 @@ __all__ = [
   "OP_INFO",
   "Expr",
   "Function",
+  "Bare",
   "Dual",
   "Seeded",
   "Symbolic",

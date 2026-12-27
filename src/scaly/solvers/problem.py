@@ -15,7 +15,7 @@ from ..function.annotated import Dual, annotation_scope, signature
 from ..function.api import gradient
 from ..function.concrete import ConcreteFunction
 from ..function.model import as_concrete
-from ..function.spec import _Leaf, _Spec, _Tuple, append_parameter, flat_spec
+from ..function.spec import Array, _Leaf, _Spec, _Tuple, append_parameter, flat_spec
 from ..ir.expr import (
   Expr,
   ExprLike,
@@ -397,17 +397,20 @@ def _substitute_spec[SV](spec: ProblemSpec[SV], vars: _Spec, replacements: dict[
   )
 
 
+type _InferredParams = Dual[Expr[Any] | tuple[Expr[Any], ...], Array | tuple[Array, ...]]
+
+
 class _NamedProblem(Protocol):
   @overload
   def __call__[V: Dual[Any, Any], P: Dual[Any, Any]](self, fn: Callable[[V, P], ProblemSpec[Any]], /) -> Problem[V, P]: ...
   @overload
-  def __call__[V: Dual[Any, Any]](self, fn: Callable[[V], ProblemSpec[Any]], /) -> Problem[V, Any]: ...
+  def __call__[V: Dual[Any, Any]](self, fn: Callable[[V], ProblemSpec[Any]], /) -> Problem[V, _InferredParams]: ...
 
 
 @overload
 def problem[V: Dual[Any, Any], P: Dual[Any, Any]](fn: Callable[[V, P], ProblemSpec[Any]], /) -> Problem[V, P]: ...
 @overload
-def problem[V: Dual[Any, Any]](fn: Callable[[V], ProblemSpec[Any]], /) -> Problem[V, Any]: ...
+def problem[V: Dual[Any, Any]](fn: Callable[[V], ProblemSpec[Any]], /) -> Problem[V, _InferredParams]: ...
 @overload
 def problem(label: str, /) -> _NamedProblem: ...
 def problem(body: Callable[..., ProblemSpec[Any]] | str | None = None, /) -> Any:

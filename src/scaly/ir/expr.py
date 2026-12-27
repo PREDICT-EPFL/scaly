@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import EllipsisType
-from typing import TYPE_CHECKING, Any, Generator, Iterable, Iterator, Literal, Mapping, Protocol, Sequence, overload
+from typing import TYPE_CHECKING, Any, Generator, Generic, Iterable, Iterator, Literal, Mapping, Protocol, Sequence, overload
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -495,10 +495,20 @@ class Inv[T]:
   value: T
 
 
+if TYPE_CHECKING:
+  from typing_extensions import TypeVar as _TypeVar
+
+  _Storage = _TypeVar("_Storage", bound=np.ndarray | SparseArray, default=Any)
+else:
+  from typing import TypeVar as _TypeVar
+
+  _Storage = _TypeVar("_Storage")
+
+
 # ``init=False``: ``__new__`` is the whole constructor. A generated ``__init__`` would run again on
 # the node an interning hit returns, which Functions already hold.
 @dataclass(frozen=True, slots=True, weakref_slot=True, eq=False, init=False)
-class Expr[Storage: np.ndarray | SparseArray]:
+class Expr(Generic[_Storage]):
   """One node of the expression graph: an op, its argument nodes and the resulting ``TensorType``.
 
   Nodes are immutable and interned, so building the same expression twice returns the same
@@ -529,7 +539,7 @@ class Expr[Storage: np.ndarray | SparseArray]:
     @property
     def __sym__(self) -> Inv[Expr]: ...
     @property
-    def __num__(self) -> Inv[Storage]: ...
+    def __num__(self) -> Inv[_Storage]: ...
 
   @property
   def id(self) -> int:
@@ -1057,7 +1067,7 @@ def _attrs_key(attrs: Mapping[str, Any]) -> tuple[tuple[str, Any], ...]:
   return tuple((k, key(v)) for k, v in sorted(attrs.items()))
 
 
-def callees_of(node: Expr) -> tuple[ConcreteFunction[Any, Any, Any, Any] | _Extern, ...]:
+def callees_of(node: Expr) -> tuple[ConcreteFunction[Any, Any] | _Extern[Any, Any], ...]:
   """The concrete functions invoked by ``node``, or an empty tuple for other operations."""
   if node.op == ExprOp.COND:
     return node.attrs["branches"]

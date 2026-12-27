@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Sequence, overload
 
 from ..ir.expr import Expr, ExprOp
 from ..utils.names import NameScope, c_ident
@@ -16,7 +16,7 @@ from .spec import _Spec, _Tuple
 
 if TYPE_CHECKING:
   from typing_extensions import TypeForm
-  from .annotated import Dual
+  from .annotated import Dual, Tup, _Dispatch, _SymbolicCall
 
 
 def _files(value: Mapping[str, str] | Sequence[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
@@ -72,7 +72,7 @@ class CLibrary:
 
 
 @dataclass(frozen=True, eq=False)
-class _Extern:
+class _Extern[Parameters, Result]:
   library: CLibrary
   name: str
   input_spec: _Spec
@@ -81,6 +81,13 @@ class _Extern:
   nodes: ClassVar[tuple[Expr, ...]] = ()
   descriptor: ClassVar[None] = None
   rules: ClassVar[None] = None
+
+  if TYPE_CHECKING:
+
+    def _declarations(self) -> tuple[Parameters, Result]: ...
+
+    __call__ = _Dispatch()
+    symbolic_call = _SymbolicCall()
 
   @cached_property
   def inputs(self) -> tuple[Expr, ...]:
@@ -121,16 +128,38 @@ class _Extern:
   def _function(self) -> ConcreteFunction:
     return ConcreteFunction.build(f"{self.name}_extern", self.input_spec, self.inputs, self.output_spec, self._call(self.inputs))
 
-  def symbolic_call(self, *args: Any) -> Any:
-    return self.output_spec.unflatten(self._call(self.input_spec.flatten_symbolic(args, self.name)))
+  if not TYPE_CHECKING:
 
-  def __call__(self, *args: Any) -> Any:
-    return self.symbolic_call(*args) if self.input_spec.is_symbolic(args) else self._function(*args)
+    def symbolic_call(self, *args: Any) -> Any:
+      return self.output_spec.unflatten(self._call(self.input_spec.flatten_symbolic(args, self.name)))
+
+    def __call__(self, *args: Any) -> Any:
+      return self.symbolic_call(*args) if self.input_spec.is_symbolic(args) else self._function(*args)
 
 
-def extern(
-  library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[Dual[Any, Any]], ...], outputs: TypeForm[Dual[Any, Any]], workspace: int = 0
-) -> _Extern:
+# fmt: off
+@overload
+def extern[R: Dual[Any, Any]](library: CLibrary, symbol: str, *, inputs: tuple[()], outputs: TypeForm[R], workspace: int = 0) -> _Extern[Tup[()], R]: ...
+@overload
+def extern[A: Dual[Any, Any], R: Dual[Any, Any]](library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[A]], outputs: TypeForm[R], workspace: int = 0) -> _Extern[Tup[A], R]: ...
+@overload
+def extern[A: Dual[Any, Any], B: Dual[Any, Any], R: Dual[Any, Any]](library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[A], TypeForm[B]], outputs: TypeForm[R], workspace: int = 0) -> _Extern[Tup[A, B], R]: ...
+@overload
+def extern[A: Dual[Any, Any], B: Dual[Any, Any], C: Dual[Any, Any], R: Dual[Any, Any]](library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[A], TypeForm[B], TypeForm[C]], outputs: TypeForm[R], workspace: int = 0) -> _Extern[Tup[A, B, C], R]: ...
+@overload
+def extern[A: Dual[Any, Any], B: Dual[Any, Any], C: Dual[Any, Any], D: Dual[Any, Any], R: Dual[Any, Any]](library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[A], TypeForm[B], TypeForm[C], TypeForm[D]], outputs: TypeForm[R], workspace: int = 0) -> _Extern[Tup[A, B, C, D], R]: ...
+@overload
+def extern[A: Dual[Any, Any], B: Dual[Any, Any], C: Dual[Any, Any], D: Dual[Any, Any], E: Dual[Any, Any], R: Dual[Any, Any]](library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[A], TypeForm[B], TypeForm[C], TypeForm[D], TypeForm[E]], outputs: TypeForm[R], workspace: int = 0) -> _Extern[Tup[A, B, C, D, E], R]: ...
+@overload
+def extern[A: Dual[Any, Any], B: Dual[Any, Any], C: Dual[Any, Any], D: Dual[Any, Any], E: Dual[Any, Any], F: Dual[Any, Any], R: Dual[Any, Any]](library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[A], TypeForm[B], TypeForm[C], TypeForm[D], TypeForm[E], TypeForm[F]], outputs: TypeForm[R], workspace: int = 0) -> _Extern[Tup[A, B, C, D, E, F], R]: ...
+@overload
+def extern[A: Dual[Any, Any], B: Dual[Any, Any], C: Dual[Any, Any], D: Dual[Any, Any], E: Dual[Any, Any], F: Dual[Any, Any], G: Dual[Any, Any], R: Dual[Any, Any]](library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[A], TypeForm[B], TypeForm[C], TypeForm[D], TypeForm[E], TypeForm[F], TypeForm[G]], outputs: TypeForm[R], workspace: int = 0) -> _Extern[Tup[A, B, C, D, E, F, G], R]: ...
+@overload
+def extern[A: Dual[Any, Any], B: Dual[Any, Any], C: Dual[Any, Any], D: Dual[Any, Any], E: Dual[Any, Any], F: Dual[Any, Any], G: Dual[Any, Any], H: Dual[Any, Any], R: Dual[Any, Any]](library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[A], TypeForm[B], TypeForm[C], TypeForm[D], TypeForm[E], TypeForm[F], TypeForm[G], TypeForm[H]], outputs: TypeForm[R], workspace: int = 0) -> _Extern[Tup[A, B, C, D, E, F, G, H], R]: ...
+@overload
+def extern[S, N, R: Dual[Any, Any]](library: CLibrary, symbol: str, *, inputs: tuple[TypeForm[Dual[S, N]], ...], outputs: TypeForm[R], workspace: int = 0) -> _Extern[Dual[tuple[S, ...], tuple[N, ...]], R]: ...
+# fmt: on
+def extern(library: CLibrary, symbol: str, *, inputs: tuple[Any, ...], outputs: Any, workspace: int = 0) -> _Extern[Any, Any]:
   """Declare a concrete external C function and return its callable.
 
   Supply one annotation per positional parameter and a result annotation. Every leaf must have a concrete shape, dtype and stored pattern. The C symbol

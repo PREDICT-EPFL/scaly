@@ -54,7 +54,7 @@ def _masked_seed(cot: Expr, condition: Expr) -> Expr:
 
 
 def body_tangents(
-  callee: ConcreteFunction[Any, Any, Any, Any], outputs: Sequence[int], seeds: dict[int, Expr], nseed: int, pushforward: _Pushforward
+  callee: ConcreteFunction[Any, Any], outputs: Sequence[int], seeds: dict[int, Expr], nseed: int, pushforward: _Pushforward
 ) -> tuple[Expr | None, ...]:
   """Tangents of the selected results of ``callee``, with ``seeds`` keyed by input index.
 
@@ -70,13 +70,13 @@ def body_tangents(
   return tuple(tangents[i] if i in tangents else _rule_tangent(callee, i, seeds, nseed) for i in outputs)
 
 
-def _forward_rule(callee: ConcreteFunction[Any, Any, Any, Any]) -> ConcreteFunction[Any, Any, Any, Any] | None:
+def _forward_rule(callee: ConcreteFunction[Any, Any]) -> ConcreteFunction[Any, Any] | None:
   """The forward rule of ``callee``, ``jvp`` or ``tangent``, or ``None``."""
   rules = callee.rules
   return None if rules is None else rules.jvp or rules.tangent
 
 
-def _rule_tangent(callee: ConcreteFunction[Any, Any, Any, Any], output: int, seeds: dict[int, Expr], nseed: int) -> Expr:
+def _rule_tangent(callee: ConcreteFunction[Any, Any], output: int, seeds: dict[int, Expr], nseed: int) -> Expr:
   """The rule mapped over the seeds. A ``tangent`` rule reads the residuals of a call of ``callee``
   on its own inputs, which a forward helper receives from its caller's invocation."""
   rule = _forward_rule(callee)
@@ -94,7 +94,7 @@ def _rule_tangent(callee: ConcreteFunction[Any, Any, Any, Any], output: int, see
   return _stored_result(_mapped_call(rule, nseed, specs, output), callee.outputs[output], (nseed,))
 
 
-def _reads(callee: ConcreteFunction[Any, Any, Any, Any], output: int) -> tuple[bool, ...]:
+def _reads(callee: ConcreteFunction[Any, Any], output: int) -> tuple[bool, ...]:
   """Which input tangents the derivative of ``callee``'s result ``output`` reads."""
   rule = None if output >= len(callee.outputs) else _forward_rule(callee)
   if rule is None:
@@ -111,9 +111,7 @@ def read_args(expr: Expr) -> tuple[Expr, ...]:
   return tuple(arg for arg, read in zip(expr.args, _reads(expr.attrs["callee"], expr.attrs["output"]), strict=True) if read)
 
 
-def body_cotangents(
-  callee: ConcreteFunction[Any, Any, Any, Any], output: int, wrts: Sequence[int], cotangent: Expr, pullback: _Pullback
-) -> tuple[Expr, ...]:
+def body_cotangents(callee: ConcreteFunction[Any, Any], output: int, wrts: Sequence[int], cotangent: Expr, pullback: _Pullback) -> tuple[Expr, ...]:
   """Cotangents of the inputs ``wrts`` of ``callee`` given the cotangent of its result ``output``.
 
   An output with a reverse rule calls ``bwd`` on the residuals, as results of a call of ``callee``
@@ -183,7 +181,7 @@ def _is_zero_const(expr: Expr) -> bool:
 
 
 def _call_jvp_many_function(
-  callee: ConcreteFunction[Any, Any, Any, Any],
+  callee: ConcreteFunction[Any, Any],
   output_index: int,
   formal_indices: tuple[int, ...],
   nseed: int,
@@ -261,7 +259,7 @@ def _call_jvp_many_function(
   return cast(_JVPMany, cache[key])
 
 
-def _residual_inputs(callee: ConcreteFunction[Any, Any, Any, Any], outputs: list[Expr], taken: set[str | None]) -> tuple[list[Expr], dict[int, Expr]]:
+def _residual_inputs(callee: ConcreteFunction[Any, Any], outputs: list[Expr], taken: set[str | None]) -> tuple[list[Expr], dict[int, Expr]]:
   """Make the residuals that a ``tangent`` rule reads inputs of the forward helper.
 
   ``_rule_tangent`` reads them as results of a call of ``callee`` on its own inputs. Each becomes an
@@ -304,7 +302,7 @@ def _sibling(expr: Expr, result: int) -> Expr:
   return Expr(expr.op, expr.args, template.type, attrs={**expr.attrs, "output": result}, lowering=expr.lowering)
 
 
-def _inline_residuals(callee: ConcreteFunction[Any, Any, Any, Any], exprs: Sequence[Expr | None]) -> tuple[Expr | None, ...]:
+def _inline_residuals(callee: ConcreteFunction[Any, Any], exprs: Sequence[Expr | None]) -> tuple[Expr | None, ...]:
   """Read ``callee``'s residuals in ``exprs`` from its own results, where they are built over its inputs.
 
   A body that also computes ``callee``'s outputs from its results, such as a loop's forward body,
@@ -346,7 +344,7 @@ def map_window(expr: Expr, index: int, phase: int = 0, period: int = 1) -> tuple
 
 
 def _call_jvp_many_const_function(
-  callee: ConcreteFunction[Any, Any, Any, Any],
+  callee: ConcreteFunction[Any, Any],
   output_index: int,
   formal_index: int,
   seed_value: np.ndarray,
@@ -361,7 +359,7 @@ def _call_jvp_many_const_function(
   return fn, arg_indices, active
 
 
-def _pack_jvp_maps(callee: ConcreteFunction[Any, Any, Any, Any], result: Expr, maps: list[Expr]) -> Expr:
+def _pack_jvp_maps(callee: ConcreteFunction[Any, Any], result: Expr, maps: list[Expr]) -> Expr:
   """Share specialized tangent bodies through one mapped result, preserving each seed layout."""
   groups: list[tuple[int, dict[Expr, tuple[Expr, int, int]], list[Expr]]] = []
   for mapped in maps:
@@ -397,7 +395,7 @@ def _pack_jvp_maps(callee: ConcreteFunction[Any, Any, Any, Any], result: Expr, m
       cache[key] = ConcreteFunction._from_exprs(
         helper_name(callee, key), inputs, packed, [names[inp] for inp in inputs], output_names, role="forward"
       )
-    fn = cast(ConcreteFunction[Any, Any, Any, Any], cache[key])
+    fn = cast(ConcreteFunction[Any, Any], cache[key])
     mapped_outputs = [_mapped_call(fn, length, list(bindings.values()), i) for i in range(len(fn.outputs))]
     offsets = [0] * len(fn.outputs)
     for member, out in zip(members, selected_outputs, strict=True):
@@ -424,9 +422,7 @@ def _periodic_seed_tiles(
   return None if period is None else (tiles, period)
 
 
-def _local_seed_colors(
-  callee: ConcreteFunction[Any, Any, Any, Any], output: int, formal: int, nseed: int
-) -> tuple[csr_array, tuple[int, ...]] | None:
+def _local_seed_colors(callee: ConcreteFunction[Any, Any], output: int, formal: int, nseed: int) -> tuple[csr_array, tuple[int, ...]] | None:
   mask = _callee_mask(callee, output, formal, {})
   out, inp = callee.results[output], callee.inputs[formal]
   if out.type.pattern is not None or inp.type.pattern is not None:
@@ -607,7 +603,7 @@ def _vmap_jvp_many(
 
   maps: list[Expr] = []
 
-  def mapped_call(fn: ConcreteFunction[Any, Any, Any, Any], count: int, specs: list[tuple[Expr, int, int]]) -> Expr:
+  def mapped_call(fn: ConcreteFunction[Any, Any], count: int, specs: list[tuple[Expr, int, int]]) -> Expr:
     mapped = _mapped_call(fn, count, specs)
     maps.append(mapped)
     if len(fn.outputs) > 1:
@@ -813,7 +809,7 @@ def _substitute(expr: Expr, replacements: dict[int, Expr]) -> Expr:
 
 
 def _vmap_adj_function(
-  callee: ConcreteFunction[Any, Any, Any, Any], output_index: int, active_formals: tuple[int, ...], *, pullback: _Pullback, masked: bool = False
+  callee: ConcreteFunction[Any, Any], output_index: int, active_formals: tuple[int, ...], *, pullback: _Pullback, masked: bool = False
 ) -> _VmapAdjoint:
   key = HelperKey.of(callee, "adjoint", (output_index,), active_formals, masked=masked)
   cache = callee._memo.helpers

@@ -59,17 +59,17 @@ def _normalize_function(fun: ConcreteFunction, *, residuals: bool = False) -> Co
 
 def _function_names(
   root: ConcreteFunction, reserved_names: Iterable[str]
-) -> tuple[NameScope, dict[ConcreteFunction, str], frozenset[ConcreteFunction]]:
+) -> tuple[NameScope, dict[ConcreteFunction | _Extern, str], frozenset[ConcreteFunction]]:
   """Name reachable functions and find those whose residuals a caller reads."""
 
   names = NameScope(reserved_names)
-  symbols: dict[ConcreteFunction, str] = {}
+  symbols: dict[ConcreteFunction | _Extern, str] = {}
   functions: list[ConcreteFunction] = []
   seen: set[ConcreteFunction] = set()
   residuals: set[ConcreteFunction] = set()
   external_symbols: dict[str, _Extern] = {}
 
-  def visit(function: ConcreteFunction) -> None:
+  def visit(function: ConcreteFunction | _Extern) -> None:
     if isinstance(function, _Extern):
       previous = external_symbols.setdefault(function.name, function)
       if (previous.library, previous.signature) != (function.library, function.signature):
@@ -84,7 +84,11 @@ def _function_names(
     functions.append(function)
     for node in function.nodes:
       for callee in callees_of(node):
-        if callee is node.attrs.get("callee") and len(callee.outputs) <= node.attrs["output"] < len(callee.results):
+        if (
+          isinstance(callee, ConcreteFunction)
+          and callee is node.attrs.get("callee")
+          and len(callee.outputs) <= node.attrs["output"] < len(callee.results)
+        ):
           residuals.add(callee)
         visit(callee)
 
@@ -107,7 +111,7 @@ def workspace_dtype(fun: ConcreteFunction) -> DType:
   return dtypes.float32 if found == {dtypes.float32} else dtypes.uint8
 
 
-def _check_float64_leaves(fun: ConcreteFunction, needs: str) -> None:
+def _check_float64_leaves(fun: ConcreteFunction | _Extern, needs: str) -> None:
   for side, names, leaves in (("input", fun.input_names, fun.inputs), ("output", fun.output_names, fun.outputs)):
     for name, leaf in zip(names, leaves, strict=True):
       if leaf.type.dtype != dtypes.float64:

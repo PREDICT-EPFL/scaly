@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from ..function.annotated import Dual
 from .model import SolverDescriptor, SolverFunction, descriptor_function, solver_options, solver_signature
 from .problem import Problem, _value_order
@@ -9,13 +11,13 @@ from .registry import NlpSolverBackend
 from ._stage import stage_oracles
 
 
-def build_nlp[SV, NV, SP, NP](
-  problem: Problem[Dual[SV, NV], Dual[SP, NP]],
+def build_nlp[V: Dual[Any, Any], P: Dual[Any, Any]](
+  problem: Problem[V, P],
   backend: NlpSolverBackend,
   *,
   name: str,
   options: dict[str, str | int | float] | None,
-) -> SolverFunction[SV, NV, SP, NP]:
+) -> SolverFunction[V, P]:
   """Build a typed plain Function around an NLP plugin descriptor."""
   compile_options, resolved_options = backend.prepare_options(options or {})
   nlp = problem._nlp

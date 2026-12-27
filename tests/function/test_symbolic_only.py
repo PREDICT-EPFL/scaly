@@ -295,7 +295,7 @@ def test_vmap_window_on_record_and_direct_derivative_of_symbolic_only() -> None:
   inst_zero = zero_rec.instantiate()
   assert type(inst_zero()) is TypedPair
   with pytest.raises(TypeError, match="symbolic-only"):
-    inst_zero.numerical_call()
+    cast(Any, inst_zero).numerical_call()
   with pytest.raises(TypeError, match="symbolic-only"):
     cast(Any, sc.vmap(win_fn.instantiate(), 2))(TypedPair(cast(Any, np.ones(2)), cast(Any, np.ones((2, 2)))))
   with pytest.raises(TypeError, match="symbolic-only"):

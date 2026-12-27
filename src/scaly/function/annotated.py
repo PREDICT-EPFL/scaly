@@ -12,6 +12,7 @@ from typing import (
   TYPE_CHECKING,
   Annotated,
   Any,
+  Literal,
   Protocol,
   TypeAliasType,
   cast,
@@ -27,6 +28,7 @@ from ..ir.expr import Expr, Inv, is_named_tuple_type, reads_differently
 from ..ir.layout import Layout as BufferLayout
 from ..ir.types import TensorType, as_shape, dtypes
 from .spec import (
+  Array,
   SparseArray,
   NumericalArray,
   _Spec,
@@ -61,9 +63,9 @@ CSC = Layout("csc")
 """Store sparse entries by column."""
 
 
-type Scalar32 = Annotated[Expr[np.ndarray], TensorType((), dtypes.float32)]
+type Scalar32 = Annotated[Expr[Array], TensorType((), dtypes.float32)]
 """A float32 scalar."""
-type VectorXf = Annotated[Expr[np.ndarray], _Hole(dtype=dtypes.float32, shape_hole=True, rank=1)]
+type VectorXf = Annotated[Expr[Array], _Hole(dtype=dtypes.float32, shape_hole=True, rank=1)]
 """A dense float32 vector of any size."""
 type Vector1f = Annotated[VectorXf, 1]
 """A dense float32 vector of shape (1,)."""
@@ -75,7 +77,7 @@ type Vector4f = Annotated[VectorXf, 4]
 """A dense float32 vector of shape (4,)."""
 type Vector5f = Annotated[VectorXf, 5]
 """A dense float32 vector of shape (5,)."""
-type MatrixXf = Annotated[Expr[np.ndarray], _Hole(dtype=dtypes.float32, shape_hole=True, rank=2)]
+type MatrixXf = Annotated[Expr[Array], _Hole(dtype=dtypes.float32, shape_hole=True, rank=2)]
 """A dense float32 matrix of any size."""
 type Matrix22f = Annotated[MatrixXf, (2, 2)]
 """A dense float32 matrix of shape (2, 2)."""
@@ -83,9 +85,9 @@ type Matrix33f = Annotated[MatrixXf, (3, 3)]
 """A dense float32 matrix of shape (3, 3)."""
 type Matrix44f = Annotated[MatrixXf, (4, 4)]
 """A dense float32 matrix of shape (4, 4)."""
-type Scalar64 = Annotated[Expr[np.ndarray], TensorType((), dtypes.float64)]
+type Scalar64 = Annotated[Expr[Array], TensorType((), dtypes.float64)]
 """A float64 scalar."""
-type VectorXd = Annotated[Expr[np.ndarray], _Hole(dtype=dtypes.float64, shape_hole=True, rank=1)]
+type VectorXd = Annotated[Expr[Array], _Hole(dtype=dtypes.float64, shape_hole=True, rank=1)]
 """A dense float64 vector of any size."""
 type Vector1d = Annotated[VectorXd, 1]
 """A dense float64 vector of shape (1,)."""
@@ -97,7 +99,7 @@ type Vector4d = Annotated[VectorXd, 4]
 """A dense float64 vector of shape (4,)."""
 type Vector5d = Annotated[VectorXd, 5]
 """A dense float64 vector of shape (5,)."""
-type MatrixXd = Annotated[Expr[np.ndarray], _Hole(dtype=dtypes.float64, shape_hole=True, rank=2)]
+type MatrixXd = Annotated[Expr[Array], _Hole(dtype=dtypes.float64, shape_hole=True, rank=2)]
 """A dense float64 matrix of any size."""
 type Matrix22d = Annotated[MatrixXd, (2, 2)]
 """A dense float64 matrix of shape (2, 2)."""
@@ -105,7 +107,7 @@ type Matrix33d = Annotated[MatrixXd, (3, 3)]
 """A dense float64 matrix of shape (3, 3)."""
 type Matrix44d = Annotated[MatrixXd, (4, 4)]
 """A dense float64 matrix of shape (4, 4)."""
-type DenseTensor = Annotated[Expr[np.ndarray], _Hole(shape_hole=True, dtype_hole=True)]
+type DenseTensor = Annotated[Expr[Array], _Hole(shape_hole=True, dtype_hole=True)]
 """A dense tensor whose shape and dtype come from the call."""
 type SparseTensor = Annotated[Expr[SparseArray], _Hole(shape_hole=True, dtype_hole=True, pattern_hole=True, sparse_only=True)]
 """A SciPy sparse tensor. Its shape, dtype and stored pattern can be bound by the call."""
@@ -297,6 +299,13 @@ if TYPE_CHECKING:
     def __get__(self, inst: Any, owner: Any = None) -> Any: ...
   # fmt: on
 
+  class _SeededBare:
+    @overload
+    def __get__(self, inst: Seeded[_BareParams[Any], Any], owner: Any = None) -> Literal[True]: ...
+    @overload
+    def __get__(self, inst: object, owner: Any = None) -> Literal[False]: ...
+    def __get__(self, inst: Any, owner: Any = None) -> Any: ...
+
 
 class Seeded[Parameters, Last]:
   """Add a seed or multiplier to both argument lists of a derivative."""
@@ -306,6 +315,7 @@ class Seeded[Parameters, Last]:
     def _parameters(self) -> Parameters: ...
     def _last(self) -> Last: ...
 
+    _bare = _SeededBare()
     __sym__ = _SeededSym()
     __num__ = _SeededNum()
 
@@ -355,7 +365,11 @@ if TYPE_CHECKING:
 
 
 class Symbolic[*Ts]:
-  """The parameter list of a ``@sc.function(symbolic_only=True)`` declaration."""
+  """The parameter list of a ``@sc.function(symbolic_only=True)`` declaration.
+
+  Write it when annotating a variable or helper that accepts a symbolic-only function,
+  for example ``step: sc.Function[sc.Symbolic[State], State]``.
+  """
 
   if TYPE_CHECKING:
 
@@ -363,6 +377,97 @@ class Symbolic[*Ts]:
     def _emit(self) -> tuple[*Ts]: ...
 
     __sym__ = _SymbolicSym()
+
+
+class Bare[*Ts]:
+  """The parameter list of a ``@sc.function(bare=True)`` declaration.
+
+  Symbolic calls check the body's parameter types ``*Ts``, while numerical calls accept any array
+  arguments. Write it when annotating a bare function parameter, such as
+  ``fn: sc.Function[sc.Bare[sc.Expr], sc.AnyTensor]``.
+  """
+
+  if TYPE_CHECKING:
+
+    @property
+    def _bare(self) -> Literal[True]: ...
+    def _accept(self, *args: *Ts) -> None: ...
+    def _emit(self) -> tuple[*Ts]: ...
+
+    @property
+    def __sym__(self) -> Inv[tuple[*Ts]]: ...
+    @property
+    def __num__(self) -> Inv[Any]: ...
+
+
+type BareResult[S] = Dual[S, Any]
+
+
+if TYPE_CHECKING:
+
+  class _BareParams[S](HasSym[S], Protocol):
+    @property
+    def _bare(self) -> Literal[True]: ...
+
+  class _TypedCallable[Parameters, Result](Protocol):
+    """Any callable carrying declared parameter and result types (``Function``, ``ConcreteFunction``, ``_Extern``)."""
+
+    def _declarations(self) -> tuple[Parameters, Result]: ...
+
+  class _Calls[SI, NI, SO, NO]:
+    """A callable's dispatch once its parameter and result declarations are read both ways."""
+
+    @overload
+    def __call__[*Ns](self: _Calls[SI, tuple[*Ns], SO, NO], *args: *Ns) -> NO: ...
+    @overload
+    def __call__[*Ss](self: _Calls[tuple[*Ss], NI, SO, NO], *args: *Ss) -> SO: ...
+    def __call__(self, *args: Any) -> Any: ...
+
+  class _BareCalls[SI, SO, NO]:
+    """A bare function's call: symbolic arguments match the body's signature, other calls stay open."""
+
+    @overload
+    def __call__[*Ss](self: _BareCalls[tuple[*Ss], SO, NO], *args: *Ss) -> SO: ...
+    @overload
+    def __call__(self, *args: Any) -> NO: ...
+    def __call__(self, *args: Any) -> Any: ...
+
+  class _Single[I, O]:
+    def __call__[*Ts](self: _Single[tuple[*Ts], O], *args: *Ts) -> O: ...
+
+  # A declaration without two interpretations, such as a parameter annotated ``np.ndarray``, falls
+  # through to ``object``, which no call matches. A symbolic-only function has ``HasSym`` parameters
+  # without ``HasNum`` and accepts only symbolic arguments.
+  class _Dispatch:
+    @overload
+    def __get__[SI, SO, NO](self, instance: _TypedCallable[_BareParams[SI], Dual[SO, NO]], owner: object = None) -> _BareCalls[SI, SO, NO]: ...
+    @overload
+    def __get__[SI](self, instance: _TypedCallable[_BareParams[SI], object], owner: object = None) -> _BareCalls[SI, Any, Any]: ...
+    @overload
+    def __get__[SI, NI, SO, NO](self, instance: _TypedCallable[Dual[SI, NI], Dual[SO, NO]], owner: object = None) -> _Calls[SI, NI, SO, NO]: ...
+    @overload
+    def __get__[SI, NI](self, instance: _TypedCallable[Dual[SI, NI], object], owner: object = None) -> _Calls[SI, NI, Any, Any]: ...
+    @overload
+    def __get__[SI, SO: _SymTree](self, instance: _TypedCallable[HasSym[SI], SO], owner: object = None) -> _Single[SI, SO]: ...
+    @overload
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+
+  class _SymbolicCall:
+    @overload
+    def __get__[SI, SO](self, instance: _TypedCallable[HasSym[SI], HasSym[SO]], owner: object = None) -> _Single[SI, SO]: ...
+    @overload
+    def __get__[SI, SO: _SymTree](self, instance: _TypedCallable[HasSym[SI], SO], owner: object = None) -> _Single[SI, SO]: ...
+    @overload
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+
+  class _NumericalCall:
+    @overload
+    def __get__[NI, NO](self, instance: _TypedCallable[HasNum[NI], HasNum[NO]], owner: object = None) -> _Single[NI, NO]: ...
+    @overload
+    def __get__(self, instance: object, owner: object = None) -> object: ...
+    def __get__(self, instance: object, owner: object = None) -> object: ...
 
 
 def tup[*Ts](*items: *Ts) -> Tup[*Ts]:

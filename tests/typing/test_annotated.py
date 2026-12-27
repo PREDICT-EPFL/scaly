@@ -69,10 +69,10 @@ if TYPE_CHECKING:
   assert_type(scale.symbolic_call(ex, ek), sc.Expr)
   assert_type(scale.sparsity(x, k), CanonicalPattern | None)
   assert_type(scale.sparsity(ex, ek), CanonicalPattern | None)
-  assert_type(scale.instantiate(), ConcreteFunction[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], sc.Expr, np.ndarray])
+  assert_type(scale.instantiate(), ConcreteFunction[sc.Tup[Dense, Dense], Dense])
   assert_type(scale.inputs, _Spec | None)
   assert_type(scale.outputs, _Spec | None)
-  assert_type(next(iter(scale.instances.values())), ConcreteFunction[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], sc.Expr, np.ndarray])
+  assert_type(next(iter(scale.instances.values())), ConcreteFunction[sc.Tup[Dense, Dense], Dense])
   assert_type(split.outputs, _Spec | None)
   assert_type(split((np.ones(2), (k, k))), tuple[np.ndarray, tuple[np.ndarray, np.ndarray]])
   assert_type(split((sc.sym("a", 2), (ek, ek))), tuple[sc.Expr, tuple[sc.Expr, sc.Expr]])
@@ -121,12 +121,39 @@ if TYPE_CHECKING:
   def pair_sum(p: tuple[sc.Expr, sc.Expr]) -> sc.Expr:
     return p[0] + p[1]
 
-  step(ex, ex)
-  pair_sum((ex, ex))
+  @sc.function(bare=True)
+  def bare_square(u: sc.Expr) -> sc.Expr:
+    return u * u
+
+  assert_type(step(ex, ex), tuple[sc.Expr, sc.Expr])
+  assert_type(pair_sum((ex, ex)), sc.Expr)
   pair_sum((x, x))
   sc.jacobian(step, of="out0", wrt="in0")
+  assert_type(sc.forward(bare_square)(k, k), np.ndarray)
+  assert_type(sc.forward(bare_square)(ek, ek), sc.Expr)
+  assert_type(sc.adjoint(bare_square)(k, k), np.ndarray)
+  assert_type(sc.lagrangian_hessian(bare_square)(k, k), np.ndarray)
   assert_type(sc.scan(step, ex, (sc.sym("xs", (4, 3)),), length=4), tuple[sc.Expr, tuple[sc.Expr]])
   assert_type(sc.cond(ek > 0, (step, step), ex, ex), tuple[sc.Expr, sc.Expr])
+
+  ext = sc.extern(sc.CLibrary("demo"), "demo_fn", inputs=(sc.Vector3d, sc.Scalar64), outputs=sc.Vector3d)
+  assert_type(ext(x, k), np.ndarray)
+  assert_type(ext(ex, ek), sc.Expr)
+  ext(ex, k)  # ty: ignore[no-matching-overload]
+  ext(x)  # ty: ignore[no-matching-overload]
+  sc.extern(sc.CLibrary("demo"), "bad_fn", inputs=(str,), outputs=sc.Scalar64)  # ty: ignore[no-matching-overload]
+
+  @sc.problem
+  def no_params(v: sc.Vector2d) -> sc.ProblemSpec[sc.Expr]:
+    return sc.ProblemSpec(minimize=v.sumsqr())
+
+  solve = sc.solver(no_params, "ipopt")
+  v2 = np.zeros(2)
+  empty = np.zeros(0)
+  assert_type(solve(()), tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray])
+  assert_type(solve.function(v2, v2, empty, empty, ()), tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray])
+  assert_type(solve.function.instantiate()(v2, v2, empty, empty, ()), tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray])
+  sc.Solver(42)  # ty: ignore[invalid-argument-type]
 
 
 if TYPE_CHECKING:
@@ -176,7 +203,7 @@ if TYPE_CHECKING:
   assert_type(sc.lagrangian_hessian(scale), sc.Function[sc.Seeded[pair, Dense], Dense])
   assert_type(sc.lagrangian_hessian(split)((np.ones(2), (k, k)), (np.ones(2), (k, k))), np.ndarray)
   assert_type(sc.sparse_lagrangian_hessian(scale)(x, k, x), NumericalArray)
-  assert_type(sc.gradient(neg.instantiate()), sc.Function[sc.Dual[tuple[sc.Expr], tuple[NumericalArray]], sc.Expr[NumericalArray]])
+  assert_type(sc.gradient(neg.instantiate()), sc.Function[sc.Tup[Sparse], sc.AnyTensor])
   assert_type(sc.adjoint(neg)(m, m), NumericalArray)
   assert_type(sc.jacobian(scale, wrt="x").instantiate().numerical_call(x, k), np.ndarray)
   assert_type(sc.vmap(scale, 2), sc.Function[sc.Tup[Dense, Dense], Dense])
