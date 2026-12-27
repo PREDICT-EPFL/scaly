@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Sequence
 
 from ...ir import program as p
-from ...ir.program import ProgramNode, ProgramOp
+from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ..arith import CONSTANTS, fold_program
 from ...utils.names import NameScope
 from ._common import rebuild_program, substitute_var, trip_count
@@ -20,10 +20,23 @@ def _fold_index(node: ProgramNode, args: tuple[ProgramNode, ...]) -> ProgramNode
   return node if node.dtype.is_floating and node.op != ProgramOp.SELECT else fold_program(node)
 
 
+def _leaves_loop(body: Sequence[ProgramNode]) -> bool:
+  """Whether ``body`` can leave the loop around it."""
+  return any(s.op == ProgramOp.BREAK_IF or s.op in {ProgramOp.IF, ProgramOp.BLOCK} and _leaves_loop(s.args) for s in body)
+
+
 def remove_trivial_loops(body: Sequence[ProgramNode]) -> list[ProgramNode]:
-  """Drop loops without a step or without work, and put the body of a loop of one step in its place."""
+  """Drop loops without a step or without work, and put the body of a loop of one step in its place, with the indices this makes constant."""
   kept = []
+  constants: dict[str, ProgramNode] = {}
   for stmt in body:
+    for name, value in constants.items():
+      stmt = substitute_var(stmt, name, value, _fold_index)
+    if stmt.op == ProgramOp.ASSIGN and stmt.args[0].op == ProgramOp.CONST_INT:
+      target = stmt.attrs["target"]
+      if sum(n.op == ProgramOp.ASSIGN and n.attrs["target"] == target for n in walk_program(p.block(*body))) == 1:
+        constants[target] = stmt.args[0]
+        continue
     if stmt.op == ProgramOp.FOR:
       rng, *children = stmt.args
       exit_var = stmt.attrs.get("exit_var")
@@ -31,10 +44,10 @@ def remove_trivial_loops(body: Sequence[ProgramNode]) -> list[ProgramNode]:
       if trips == 0:
         continue
       if trips == 1 and "vector_pending" not in stmt.attrs:
-        if children and children[-1].op == ProgramOp.BREAK_IF:  # there is no next step to skip
-          children.pop()
-        kept.extend(remove_trivial_loops([substitute_var(child, rng.attrs["name"], rng.args[0], _fold_index) for child in children]))
-        continue
+        once = children[:-1] if children and children[-1].op == ProgramOp.BREAK_IF else children  # there is no next step to skip
+        if not _leaves_loop(once):
+          kept.extend(remove_trivial_loops([substitute_var(child, rng.attrs["name"], rng.args[0], _fold_index) for child in once]))
+          continue
       children = remove_trivial_loops(children)
       if not children and stmt.args[1:] and not exit_var:
         continue

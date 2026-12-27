@@ -7,9 +7,12 @@ import scaly as sc
 from scipy import sparse
 
 from scaly.codegen import render_c_module
+from scaly.ir import range as r
 from scaly.ir.program import ProgramOp, walk_program
-from scaly.ir.types import CanonicalPattern
+from scaly.ir.range import RangeNode
+from scaly.ir.types import CanonicalPattern, dtypes
 from scaly.passes.range import lower_function
+from scaly.passes.range.symbolic import simplify
 from tests.passes.range.counting import executed
 
 
@@ -143,6 +146,29 @@ def test_specialized_scalar_sparse_extrema_keep_outer_coordinates(kind):
     for (value, index), axis in zip(host(x), axes, strict=True):
       np.testing.assert_equal(value.toarray() if sparse.issparse(value) else value, reference(dense, axis=axis, keepdims=True))
       np.testing.assert_equal(index, arg_reference(dense, axis=axis if axis != () else 1, keepdims=True))
+
+
+def test_known_zeros_that_do_not_fold_leave_no_run_time_mask():
+  """The zeros of the result follow no pattern, so a loop over its entries would need a table as large as the result."""
+  rng = np.random.default_rng(42)
+  left, right = ((rng.random(shape) < 0.32).astype(float) for shape in ((512, 7), (7, 512)))
+
+  @sc.function
+  def product(x: Annotated[sc.MatrixXd, (512, 7)], y: Annotated[sc.MatrixXd, (7, 512)]):
+    return (x * left) @ (y * right)
+
+  module = render_c_module(product, vector_width=1)
+  assert module.workspace_size == 0
+  assert not any(node.op == ProgramOp.SELECT for node in walk_program(module.program))
+  assert len(module.source) < 50_000
+
+
+def test_a_known_zero_does_not_replace_the_select_that_makes_it():
+  """The support of a guarded value has the guard's condition, and only the guard keeps ``1 / 0`` out of the result."""
+  x, i = r.param("x", 4, dtypes.float64, "input"), r.range_(0, r.Dense(4))
+  known, zero = r.index(r.table(np.array([True, False, False, True])), i), r.const(0, dtypes.float64)
+  guarded = r.alu(ProgramOp.SELECT, known, r.alu(ProgramOp.DIV, r.const(1, dtypes.float64), r.index(x, i)), zero)
+  assert simplify(RangeNode(ProgramOp.SELECT, (known, guarded, zero), {"support": True}, dtype=dtypes.float64)) is guarded
 
 
 @pytest.mark.parametrize("width", [16, 128])

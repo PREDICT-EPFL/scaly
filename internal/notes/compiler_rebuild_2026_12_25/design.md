@@ -102,11 +102,11 @@ and program operations from 63 to 61.
 ## Issues that fell out
 
 - [#697](https://github.com/PREDICT-EPFL/scaly/issues/697): partly in the rebuild, where the interior-point solver went from 75 one-step loops to
-  45. The follow-up writes the body of every loop of one step in its place, so none is left.
+  45. The follow-up writes the body of every loop known to take one step in its place.
 - [#694](https://github.com/PREDICT-EPFL/scaly/issues/694): in the rebuild, a product of two sparse matrices follows `.scalar()`, and the small
   triple product runs 15 times faster. The follow-up warns with the operations that a hint left as loops.
 - [#613](https://github.com/PREDICT-EPFL/scaly/issues/613): in the follow-up. Known zeros are stated only at sums, inputs and values stored outside
-  the loop that reads them, and there is no size threshold.
+  the loop that reads them, there is no size threshold, and a statement that does not fold is dropped instead of tested at run time.
 - [#692](https://github.com/PREDICT-EPFL/scaly/issues/692): the right-hand side of the example (2 masses, horizon 10) takes 824 multiply-adds
   instead of 2,816. The issue is still open.
 - [#619](https://github.com/PREDICT-EPFL/scaly/issues/619): rows filled by several stores join a loop as one result.

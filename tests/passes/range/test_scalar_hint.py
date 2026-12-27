@@ -10,11 +10,14 @@ from scipy import sparse
 
 import scaly as sc
 from scaly.codegen import render_c_source
+from scaly.ir.program import ProgramOp, walk_program
+from scaly.passes.range import lower_function, main_proc
 
 type _Pair = Annotated[sc.VectorXf, 2]
 _LEADING, _ = sc.SparsityPattern((2, 3), (0, 1, 1), (0, 0, 1)).canonicalize()
 
 type _Index = Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)]
+type _Indices = Annotated[sc.DenseTensor, sc.TensorType((2,), sc.dtypes.int64)]
 
 
 @sc.function
@@ -62,6 +65,16 @@ def same_tangent(x: sc.Vector3d, dx: sc.Vector3d):
   return dx
 
 
+@sc.function
+def printed(x: sc.Scalar64):
+  return sc.print("{}", x)
+
+
+@sc.function
+def printed_once(x: sc.Vector1d):
+  return sc.vmap(printed, 1)(x)
+
+
 def _update_of_a_copy(x: sc.Expr, i: sc.Expr) -> sc.Expr:
   """The copy that the update writes into is dropped later, because the root is read nowhere after it."""
   root = x.sqrt()
@@ -99,19 +112,21 @@ _REFUSED = {
     (Annotated[sc.VectorXd, 5000],),
     "`sc.cond` (its selector is known only at run time)",
   ),
-  "update": (
-    lambda x, i: sc.index_set(x, i, 1.0),
-    (sc.Vector3d, _Index),
+  "updates": (
+    lambda x, i: sc.index_set(x, i, sc.const(np.ones(2))),
+    (sc.Vector3d, _Indices),
     "an indexed update (an index is known only at run time)",
   ),
-  "large_product": (lambda x: x @ x.T, (Annotated[sc.MatrixXd, (60, 60)],), "a result of 3600 entries (it is too large to write out)"),
+  "large_product": (lambda x: x @ x.T, (Annotated[sc.MatrixXd, (60, 60)],), "a result of size 3600 (it is too large to write out)"),
 }
 
 _FOLLOWED = {
-  "scan": (lambda x: sc.scan(halve, x, length=3)[0], (sc.Vector3d,)),
+  "scan": (lambda x: sc.scan(halve, x, length=300)[0], (sc.Vector3d,)),
+  "early_scan": (lambda x: sc.scan(halve, x, length=3, trip=1)[0], (sc.Vector3d,)),
   "block_callee": (lambda x: 2 * squares(x), (sc.Vector3d,)),
-  "print": (lambda x: 2 * sc.print("{}", x), (sc.Vector3d,)),
+  "print_in_a_callee": (lambda x: 2 * printed_once(x), (sc.Vector1d,)),
   "sparse_product": (_sparse_product, (sc.Vector3d,)),
+  "update": (lambda x, i: sc.index_set(x, i, 1.0), (sc.Vector3d, _Index)),
   "update_of_a_copy": (_update_of_a_copy, (sc.Vector3d, _Index)),
   "gather": (lambda x, i: sc.gather(x, i), (sc.Vector3d, _Index)),
 }
@@ -138,7 +153,15 @@ def test_a_hint_that_leaves_loops_names_the_operation(case) -> None:
 def test_a_hint_that_is_followed_is_silent(case) -> None:
   with warnings.catch_warnings():
     warnings.simplefilter("error")
-    render_c_source(_hinted(f"followed_{case}", *_FOLLOWED[case]), vector_width=1)
+    program = lower_function(_hinted(f"followed_{case}", *_FOLLOWED[case]))
+  assert not any(n.op == ProgramOp.FOR for n in walk_program(main_proc(program)))
+
+
+def test_a_block_hint_in_the_same_function_wins_silently() -> None:
+  fn = _hinted("block_wins", lambda x: 2 * (x * x.sum()).block(), (sc.Vector3d,))
+  with warnings.catch_warnings():
+    warnings.simplefilter("error")
+    assert "for (long long" in render_c_source(fn, vector_width=1)
 
 
 def test_a_hint_is_reported_when_compiling_and_not_at_each_call(isolated_cache) -> None:

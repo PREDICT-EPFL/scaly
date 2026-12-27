@@ -70,7 +70,7 @@ def lower_function(
   contexts = {}
   verified = {}
   scheduled: set[ProgramNode] = set()
-  refused: dict[str, dict[str, None]] = {}  # what each function hinted ``scalar`` keeps as loops
+  refused: dict[str, tuple[tuple[str, str], ...]] = {}  # by procedure, what the functions hinted ``scalar`` keep as loops
 
   @cache
   def normalize(fn: ConcreteFunction) -> ConcreteFunction:
@@ -157,9 +157,7 @@ def lower_function(
       procedure=branch,
     )
     lower_callees(body)
-    if any(n.op in {ProgramOp.FOR, ProgramOp.CALL} for n in walk_program(p.block(*body))):  # a later pass can drop a copy
-      for name, operation in graph.refused:
-        refused.setdefault(name, {})[operation] = None
+    refused[symbol] = graph.refused
     proc = p.proc(symbol, params, body)
     procs.append(
       ProgramNode(
@@ -188,8 +186,23 @@ def lower_function(
     noinline = {"noinline": True} if functions[symbol][0].role == "forward" else {}
     procs.append(ProgramNode(ProgramOp.PROC, proc.args, {**proc.attrs, "input_count": input_count, **noinline}, dtype=proc.dtype))
 
+  @cache
+  def loops(name: str) -> bool:
+    """Whether ``name`` runs a loop, itself or in a procedure it calls that no ``block`` hint keeps."""
+    return any(
+      n.op == ProgramOp.FOR or n.op == ProgramOp.CALL and (callee := n.attrs["callee"]) in finished and callee not in kept and loops(callee)
+      for n in walk_program(finished[name])
+    )
+
   lower(symbols[fun])
-  for name, operations in refused.items():
+  finished = {proc.attrs["name"]: proc for proc in procs}
+  kept = {name for name, proc in finished.items() if proc.attrs.get("lowering") in {"block", "opaque"}}
+  left: dict[str, dict[str, None]] = {}
+  for symbol, operations in refused.items():
+    if operations and loops(symbol):  # a later pass can drop the loop of a refused operation
+      for name, operation in operations:
+        left.setdefault(name, {})[operation] = None
+  for name, operations in left.items():
     message = f"the `.scalar()` hint of function {name!r} left loops in its code, for {', '.join(operations)}"
     warnings.warn(message, skip_file_prefixes=(str(Path(__file__).parents[2]),))
   prog = p.program(procs)

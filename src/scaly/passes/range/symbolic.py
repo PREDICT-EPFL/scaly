@@ -568,6 +568,8 @@ def _select(node: RangeNode) -> RangeNode | None:
     return a if cond.attrs["value"] else b
   if a.op == RangeOp.INDEX and b.op == RangeOp.INDEX and a.args[0] is b.args[0]:
     return index(a.args[0], alu(ProgramOp.SELECT, cond, a.args[1], b.args[1]))
+  if node.attrs.get("support") and a.op == ProgramOp.SELECT and a.args[0] is cond:
+    return a  # which has to stay, unlike a select that only states a support
   yes = a.args[1] if a.op == ProgramOp.SELECT and a.args[0] is cond else a
   no = b.args[2] if b.op == ProgramOp.SELECT and b.args[0] is cond else b
   if (yes, no) != (a, b):

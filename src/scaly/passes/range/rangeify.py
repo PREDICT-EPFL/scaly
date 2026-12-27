@@ -836,7 +836,8 @@ class _Rangeify:
     if support is None or len(support) >= node.type.storage_size:
       return value
     mask = np.fromiter((at in support for at in stored_indices(node.type)), dtype=bool, count=node.type.storage_size)
-    return alu(ProgramOp.SELECT, index(table(mask), self.position(node, coords)), value, const(0, node.type.dtype))
+    known = index(table(mask), self.position(node, coords))
+    return RangeNode(ProgramOp.SELECT, (known, value, const(0, node.type.dtype)), {"support": True}, dtype=node.type.dtype)
 
   # --- rules -----------------------------------------------------------------------------------
 

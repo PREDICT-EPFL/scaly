@@ -228,14 +228,16 @@ def test_a_small_product_of_two_sparse_matrices_follows_a_scalar_hint(scanned, i
     return h + condensed(p, a)
 
   @sc.function
-  def summed(p: Annotated[sc.MatrixXd, (7, 7)], a: Annotated[sc.SparseTensor, kind]) -> Annotated[sc.MatrixXd, (12, 12)]:
-    return sc.scan(step, sc.const(np.zeros((12, 12))), (sc.broadcast(p), sc.broadcast(a)), length=3)[0].scalar()
+  def summed(p: Annotated[sc.DenseTensor, sc.TensorType((50, 7, 7))], a: Annotated[sc.SparseTensor, kind]) -> Annotated[sc.MatrixXd, (12, 12)]:
+    return sc.scan(step, sc.const(np.zeros((12, 12))), (p, sc.broadcast(a)), length=50)[0]
 
   fn = summed if scanned else condensed
   source = render_c_source(fn, vector_width=1)
-  assert "for (long long" not in source and "%" not in source and "static const" not in source
-  p = np.random.default_rng(3).normal(size=(7, 7))
-  np.testing.assert_allclose(fn(p, sparse.coo_array(a)), (3 if scanned else 1) * a.T @ p @ a, rtol=1e-13)
+  if scanned:  # the unhinted scan stays, and its body holds the expanded product
+    source = source[source.index("< 50") : source.index("summed_abi(")]
+  assert "for (long long" not in source and "%" not in source and "static const" not in source and "k[" not in source
+  p = np.random.default_rng(3).normal(size=(50, 7, 7) if scanned else (7, 7))
+  np.testing.assert_allclose(fn(p, sparse.coo_array(a)), a.T @ (p.sum(0) if scanned else p) @ a, rtol=1e-12)
 
 
 def test_a_large_product_without_a_hint_keeps_a_loop_over_a_dense_accumulator():

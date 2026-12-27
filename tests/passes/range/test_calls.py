@@ -303,7 +303,8 @@ def test_condition_and_narrow_store_prevent_expansion() -> None:
   def step(c: sc.Scalar64):
     return (c.cast(sc.dtypes.float32) + sc.const(np.float32(0.1))).cast(sc.dtypes.float64)
 
-  assert _has_carried_loop(_static_scan(step, 2, "scalar"))
+  with pytest.warns(UserWarning, match="float64"):
+    assert _has_carried_loop(_static_scan(step, 2, "scalar"))
 
   @sc.function
   def cond(c: sc.Scalar64):
@@ -312,7 +313,8 @@ def test_condition_and_narrow_store_prevent_expansion() -> None:
   x = sc.sym("x")
   y, _ = sc.while_loop(cond, step, x, max_iter=2)
   fn = ConcreteFunction._from_exprs("conditional", [x], [y.scalar()], ["x"], ["y"])
-  assert _has_carried_loop(fn)
+  with pytest.warns(UserWarning, match="number of steps"):
+    assert _has_carried_loop(fn)
 
 
 @pytest.mark.parametrize("hints", [("scalar", "block"), ("auto", "scalar")])

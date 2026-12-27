@@ -472,8 +472,9 @@ def test_a_scalar_hinted_loop_reads_the_entering_carry():
     final, _ = sc.scan(step, initial, length=2)
     return final.with_lowering("scalar")
 
-  np.testing.assert_array_equal(run(np.array([1.0, 2.0, 3.0])), [3, 3, 3])
-  assert loop_carry_storage(run) == [[3, 3]]
+  with pytest.warns(UserWarning, match="prints"):
+    np.testing.assert_array_equal(run(np.array([1.0, 2.0, 3.0])), [3, 3, 3])
+    assert loop_carry_storage(run) == [[3, 3]]
 
 
 def test_dynamic_index_keeps_an_in_place_loop_rolled():

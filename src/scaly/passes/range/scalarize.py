@@ -85,13 +85,14 @@ class _Unwritten(_Dynamic):
 _RUNTIME_STEPS = "its number of steps is known only at run time"
 _RUNTIME_SELECTOR = "its selector is known only at run time"
 _EFFECTS = "it prints or calls external code"
+_TOO_LARGE = "it is too large to write out"
 
 
 def _operation(node: RangeNode) -> str:
   """How a user knows the operation that lowered to ``node``."""
   attrs = node.attrs
   if node.op == RangeOp.STORE:
-    return "an indexed update" if is_update(node) else f"a result of {buffer_of(node).attrs['size']} entries"
+    return "an indexed update" if is_update(node) else f"a result of size {buffer_of(node).attrs['size']}"
   if node.op == RangeOp.SPARSE_CONTRACT:
     return "a sparse product"
   if attrs["kind"] == "loop":
@@ -125,13 +126,13 @@ class _Budget:
     if self.work is not None:
       self.work -= amount
       if self.work < 0:
-        raise _Dynamic("it is too large to write out")
+        raise _Dynamic(_TOO_LARGE)
 
   def use(self, amount: int) -> None:
     if self.remaining is not None:
       self.remaining -= amount
       if self.remaining < 0:
-        raise _OverBudget
+        raise _OverBudget(_TOO_LARGE)
 
   def spend(self, value: RangeNode) -> None:
     if self.remaining is None or value in self:
@@ -194,6 +195,15 @@ def _fold(node: RangeNode, *, strict: bool = False, memo: dict[RangeNode, RangeN
   memo = {} if memo is None else memo
   memo.update((r, r) for r in ranges(result))
   return simplify(result, memo)
+
+
+def _drop_support(g: RangeGraph) -> RangeGraph:
+  """``g`` without the selects that state a support: those that could fold have, and a known zero need not be made zero at run time."""
+  memo: dict[RangeNode, RangeNode] = {}
+  for n in toposort(g.roots):
+    args = tuple(memo[a] for a in n.args)
+    memo[n] = args[1] if n.attrs.get("support") else n if args == n.args else rebuild(n, args)
+  return g.with_roots([memo[n] for n in g.roots])
 
 
 class _Evaluator:
@@ -282,7 +292,7 @@ class _Evaluator:
       # Each term waits for the one before, so a long sum gains nothing from being written out.
       terms += result is not before and not is_const(result)
       if self.budget.longest is not None and terms > self.budget.longest:
-        raise _OverBudget
+        raise _OverBudget(_TOO_LARGE)
     return result
 
   def value(self, node: RangeNode, env: dict[RangeNode, RangeNode], auto: bool | None = None) -> RangeNode:
@@ -477,7 +487,7 @@ class _Evaluator:
     for j, buf in attrs["outputs"]:
       if j >= nc and j != count_slot:
         row = buf.attrs["size"] // max(attrs["length"], 1)
-        results[j].update((k * row + at, const(0, buf.dtype)) for k in set(range(attrs["length"])) - steps for at in range(row))
+        results[j].update((k * row + at, const(0, buf.dtype)) for at in range(row) for k in range(attrs["length"]) if k not in steps)
     return results
 
 
@@ -635,8 +645,6 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     return kind == "loop" or any(g.lowering not in {"block", "opaque"} and loops_in(g) for g in called)
 
   def report(g: RangeGraph) -> None:
-    if not loops_in(g):
-      return
     # A loop that nothing refused is there for an update that was, such as the copy the update writes into.
     left = [n for n in order(g) if rolled(n) or n in refused]
     for n in [n for n in left if n.attrs.get("invocation", n) in refused] or left:
@@ -663,7 +671,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     # The stores of an update that stays write one buffer in turn.
     frozen = set(
       toposort(
-        (arg for node in nodes for arg in (node.args if node.op == RangeOp.SPARSE_CONTRACT else (node,) if is_update(node) else ())),
+        (arg for node in nodes for arg in (node.args if node.op == RangeOp.SPARSE_CONTRACT else (node,) if is_update(node) and not forced else ())),
         lambda n: n.args[:1] if n.op == RangeOp.STORE else (),
       )
     )
@@ -802,40 +810,38 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
         if invocation not in invocations:
           invocations[invocation] = writes = {}
           domain = domain_of(attrs["range"]) if attrs["kind"] == "loop" else None
-          static_loop = allowed and carried and isinstance(domain, Carried) and not (domain.trip or domain.cond)
+          sequential = allowed and carried and isinstance(domain, Carried)
           small_call = available > 0 if in_branch else small
           unroll_map = isinstance(domain, Mapped) and (forced or target.vector_width == 1 or domain.length < target.mapped_width)
-          can_expand = unroll_map or attrs.get("pure") and templates is not None
+          can_expand = unroll_map or attrs["kind"] == "cond" or attrs.get("pure") and templates is not None
           # The entry expands its only call of a scalar callee when copies that reorder its arguments or results fold into it.
           moved = (
             (allowed and not enabled and calls[attrs.get("callee")] == 1 and attrs.get("pure"))
             and (invocation in reordered or not reordered.isdisjoint(node.args))
             and (templates is not None and templates(attrs["callee"]).scalar_kernel)
           )
-          if (static_loop or moved or enabled and (forced or small_call) and can_expand) and not effectful(result, effects):
+          if (sequential or moved or enabled and (forced or small_call) and can_expand) and not effectful(result, effects):
             cap = available if in_branch else target.scalarize_budget
-            budget = _Budget(None if attrs.get("lowering") == "scalar" else target.unroll_budget - 1) if static_loop else new_budget(cap)
+            budget = _Budget(None if forced or attrs.get("lowering") == "scalar" else target.unroll_budget - 1) if sequential else new_budget(cap)
             sizes = {slot: attrs["carry_sizes"][slot] if carried and slot < attrs["n_carry"] else buf.attrs["size"] for slot, buf in attrs["outputs"]}
             try:
               budget.use(sum(sizes.values()))
-              output = evaluator(budget, args, strict=static_loop).control(result)
+              output = evaluator(budget, args, strict=sequential).control(result)
               for slot, size in sizes.items():
                 for _, value in output[slot].written(size):
                   budget.spend(value)
-              if not static_loop:
+              if not sequential:
                 available = max(0, available - commit(budget, cap))
               for slot, buf in attrs["outputs"]:
                 size = sizes[slot]
                 writes[slot] = emit(buf, output[slot], size) if size else _empty_store(buf, attrs["range"])
             except _Dynamic as error:
               refused[invocation] = error
-              exhausted |= not static_loop and isinstance(error, _OverBudget)
+              exhausted |= not sequential and isinstance(error, _OverBudget)
         if attrs["output"] in invocations[invocation]:
           result = invocations[invocation][attrs["output"]]
         else:
-          if invocation not in refused:
-            why = _EFFECTS if effectful(result, effects) else _RUNTIME_SELECTOR if attrs["kind"] == "cond" else _RUNTIME_STEPS
-            refused[invocation] = _Dynamic(why)
+          refused.setdefault(invocation, _Dynamic(_EFFECTS))
           branch_limit = branch_limits.setdefault(invocation, min(available, remaining)) if "branches" in attrs else None
           # A loop emits its body once, independently of the size of the caller's arrays. A body or
           # condition shared by several calls or enclosing copies is emitted once at each, so
@@ -934,6 +940,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     expanded = g.with_roots([rewritten[n] for n in roots])
     if forced:
       report(expanded)
+    expanded = _drop_support(expanded)
     scalar_kernel = (
       forced
       or allowed

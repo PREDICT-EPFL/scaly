@@ -191,8 +191,8 @@ prog.module {
 
 `schedule` groups the rows four at a time, which lets the C compiler keep the
 four partial sums in one or two vector registers. With more rows, a loop with a
-step of four would go around them. A loop of a single step is never written, so
-the four rows here stand on their own. The four sums read the same column of
+step of four would go around them. The body of a loop known to take a single step
+is written without the loop, so the four rows here stand on their own. The four sums read the same column of
 `b`, so each of its entries is loaded once for all of them.
 
 Eight or more outputs whose reads are contiguous, such as a row of `a @ b` with

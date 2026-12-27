@@ -172,7 +172,7 @@ class RangeGraph:
   scalar_kernel: bool = False
   name: str = ""
   refused: tuple[tuple[str, str], ...] = ()
-  """The operations that a ``scalar`` hint could not write out, each after the function with the hint."""
+  """Pairs of a function with a ``scalar`` hint and an operation, with its reason, that the hint could not write out."""
 
   @property
   def roots(self) -> tuple[RangeNode, ...]:

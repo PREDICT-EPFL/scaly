@@ -251,7 +251,8 @@ Every `RANGE` node also carries an `axis_type: AxisType`:
     `inf * 0` ([Decision 4](../core_compiler_roadmap.md#decisions)). `rangeify` states a support as
     a select that chooses zero outside it, only where the entries are not visible otherwise: at sums, at
     inputs and at values stored outside the loop that reads them
-    ([#613](https://github.com/PREDICT-EPFL/scaly/issues/613)). The zeros then spread through the other operations by folding.
+    ([#613](https://github.com/PREDICT-EPFL/scaly/issues/613)). The zeros then spread through the other operations by folding,
+    and `scalarize` drops each select that did not fold.
 
 ---
 

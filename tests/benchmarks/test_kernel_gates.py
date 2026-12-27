@@ -77,10 +77,10 @@ def test_chain_jacobian_preserves_the_mass_loop(tmp_path: Path) -> None:
   assert lines[1] < 1.2 * lines[0]
 
 
-@pytest.mark.parametrize(("case", "size", "multiplies"), [("npmpc/jac/scaly", 12, 102_876), ("npmpc_decoder/jac/scaly", 64, 352_380)])
+@pytest.mark.parametrize(("case", "size", "multiplies"), [("npmpc/jac/scaly", 12, 85_400), ("npmpc_decoder/jac/scaly", 64, 293_000)])
 def test_npmpc_jacobian_tests_no_support_at_run_time(case: str, size: int, multiplies: int) -> None:
   counts = executed(lower_function(as_concrete(registry.CASES[case].build(size))))
-  assert counts[ProgramOp.SELECT] <= 2700
+  assert counts[ProgramOp.SELECT] <= 540
   assert counts[ProgramOp.MUL] <= multiplies
 
 
