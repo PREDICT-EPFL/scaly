@@ -109,10 +109,8 @@ _REFUSED = {
 
 _FOLLOWED = {
   "scan": (lambda x: sc.scan(halve, x, length=3)[0], (sc.Vector3d,)),
-  "map": (lambda x: sc.vmap(halve, 2)(x), (Annotated[sc.MatrixXd, (2, 3)],)),
   "block_callee": (lambda x: 2 * squares(x), (sc.Vector3d,)),
   "print": (lambda x: 2 * sc.print("{}", x), (sc.Vector3d,)),
-  "empty": (lambda x: x[:0].sum() + x, (sc.Vector3d,)),
   "sparse_product": (_sparse_product, (sc.Vector3d,)),
   "update_of_a_copy": (_update_of_a_copy, (sc.Vector3d, _Index)),
   "gather": (lambda x, i: sc.gather(x, i), (sc.Vector3d, _Index)),

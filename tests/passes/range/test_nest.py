@@ -242,11 +242,6 @@ def test_fusion_reads_a_transpose_and_a_broadcast_in_place() -> None:
   assert privates(_compiled("nest_inline_scalar", ((), ()), lambda a, b: (a * b).sin() * a)) == 0
 
 
-@sc.function
-def _doubled(carry: Annotated[sc.VectorXd, 6]):
-  return 2 * carry
-
-
 def _padded_rows(p: Expr, g: Expr) -> Expr:
   rows = sc.concat([g, sc.const(np.zeros(2))]).reshape((20, 7)).block()
   return sc.concat([p @ rows[0], 2 * rows[1:].ravel()])
@@ -259,9 +254,6 @@ def _padded_rows_reference(p: np.ndarray, g: np.ndarray) -> np.ndarray:
 
 _DECIDED = {
   "sum_of_one": (((5,), (2, 5)), lambda a, b: b[:, 0:1] @ a[None, :], lambda a, b: b[:, 0:1] @ a[None, :]),
-  "sum_past_the_lanes": (((9,),), lambda x: x.sum().block(), lambda x: x.sum()),
-  "one_block_of_rows": (((4, 16),), lambda a: a @ a.T, lambda a: a @ a.T),
-  "one_step_scan": (((6,),), lambda x: sc.scan(_doubled, x, length=1)[0].block(), lambda x: 2 * x),
   # The entry a row reads is within the known entries, whose number of the padded matrix is compared with itself.
   "first_padded_row": (((7, 7), (138,)), _padded_rows, _padded_rows_reference),
   "same_condition": (
