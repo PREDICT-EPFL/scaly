@@ -229,6 +229,53 @@ def test_the_cache_budget_selects_interchange(tmp_path, columns, cache_bytes, sc
   np.testing.assert_array_equal(actual, np.cumsum(x[:, None] * weights, axis=0)[-1] * (scale or 1.0))
 
 
+@pytest.mark.parametrize("lanes", [1, 4])
+@pytest.mark.parametrize("kind", ["terms", "columns", "rows", "skipped"])
+def test_only_rows_with_the_same_limits_are_computed_together(tmp_path, lanes, kind):
+  """The number of terms or of columns differs from row to row, the number of rows is loaded, or some rows are not written."""
+  from scaly.ir import range as r
+  from scaly.ir.range_spec import spec_expanded, verify_range
+  from scaly.passes.range.bufferize import bufferize
+  from scaly.passes.range.schedule import ScheduleTarget, schedule
+  from tests.codegen.test_float32 import _run_raw
+
+  dtype = dtypes.float64
+  a, b, out = (r.param(name, size, dtype, role) for name, size, role in (("a", 30, "input"), ("b", 20, "input"), ("out", 24, "output")))
+  size = {"terms": 5, "columns": 4, "rows": 6, "skipped": 1}[kind]
+  limits = r.param("limits", 6, dtypes.int64, "input", entries=(0, size))
+  row = r.range_(0, r.Carried(6, trip=True), r.index(limits, 0)) if kind == "rows" else r.range_(0, r.Dense(6))
+  limit = r.index(limits, row)
+  column = r.range_(1, r.Carried(4, trip=True), limit) if kind == "columns" else r.range_(1, r.Dense(4))
+  term = (
+    r.range_(2, r.Carried(5, trip=True), limit, axis_type=r.AxisType.REDUCE)
+    if kind == "terms"
+    else r.range_(2, r.Dense(5), axis_type=r.AxisType.REDUCE)
+  )
+  value = r.reduce("add", r.index(a, 5 * row + term) * r.index(b, 4 * term + column), (term,))
+  position = 4 * row + column
+  if kind == "skipped":
+    value = r.alu(ProgramOp.SELECT, r.alu(ProgramOp.EQ, limit, r.const(0)), r.const(0.0, dtype), value)
+  zero = r.range_(3, r.Dense(24))
+  written = r.store(out, position, value, (row, column))
+  written = r.RangeNode(written.op, (r.store(out, zero, r.const(0.0, dtype), (zero,)), *written.args[1:]), written.attrs, dtype=written.dtype)
+  graph = r.RangeGraph((a, b, limits), (out,), (written,))
+  verify_range(graph, spec_expanded)
+  names = NameScope(("a", "b", "limits", "out"))
+  scheduled = schedule(graph, ScheduleTarget(vector_width=lanes), names=names)
+  params = {n.attrs["name"]: p.buffer(n.attrs["name"], n.dtype, (n.attrs["size"],)) for n in (a, b, limits, out)}
+  program = lower_vectors(p.program([p.proc("limited", list(params.values()), bufferize(scheduled.stores, names, params))]))
+  rng = np.random.default_rng(705)
+  x, y = rng.integers(-9, 10, size=(6, 5)).astype(float), rng.integers(-9, 10, size=(5, 4)).astype(float)
+  loaded = np.array([5, 0, 1, 3, 4, 2]) % (size + 1) if kind != "rows" else np.full(6, 5)
+  expected = np.zeros((6, 4))
+  for i in range(6):
+    if not (kind == "rows" and i >= loaded[0] or kind == "skipped" and loaded[i] == 0):
+      terms, columns = loaded[i] if kind == "terms" else 5, loaded[i] if kind == "columns" else 4
+      expected[i, :columns] = x[i, :terms] @ y[:terms, :columns]
+  _run_raw(program, tmp_path, [x, y, loaded.astype(np.int64)], [actual := np.full((6, 4), np.nan)])
+  np.testing.assert_array_equal(actual, expected)
+
+
 @pytest.mark.parametrize("lanes", [2, 4, 8, "auto"])
 def test_a_sum_leaves_a_loop_it_shares_with_grouped_outputs_out_of_lanes(tmp_path, lanes):
   """Partial sums in registers inside outputs that already run in lanes gave wrong numbers."""

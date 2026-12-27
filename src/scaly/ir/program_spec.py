@@ -20,6 +20,9 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
     if result is not None:
       rule, diag = result
       raise VerifyError(f"verify_program: node op={node.op.value} failed rule {rule.description!r}: {diag}")
+  widths = {n.attrs["vector_width"] for n in walk_program(root) if "vector_width" in n.attrs}
+  if len(widths) > 1:
+    raise VerifyError(f"verify_program: one C file has one vector width, got {sorted(map(str, widths))}")
   procs = root.args if root.op == ProgramOp.PROGRAM else (root,)
   signatures: dict[str, tuple[tuple[ProgramNode, ...], tuple[int, ...], int | None]] = {}
   for proc in procs:

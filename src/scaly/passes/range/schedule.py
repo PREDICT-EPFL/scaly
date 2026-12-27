@@ -115,7 +115,7 @@ def _store_product(value: RangeNode) -> tuple[RangeNode, tuple[RangeNode, RangeN
 
 GROUP_WIDTH = 4  # neighbouring outputs computed together, and the most lanes one register of a group holds
 LANE_GROUPS = (4 * GROUP_WIDTH, 2 * GROUP_WIDTH, GROUP_WIDTH)
-GROUP_SIZE = LANE_GROUPS[0]  # Sums that fill fewer registers would each wait for their last addition, so narrow groups take several rows.
+GROUP_SIZE = LANE_GROUPS[0]  # A register waits for its last addition, so narrow groups take several rows to keep other registers busy meanwhile.
 
 
 def _reads(value: RangeNode) -> list[RangeNode]:
@@ -147,8 +147,8 @@ def reduction_groups(value: RangeNode, axis: RangeNode) -> tuple[RangeNode, ...]
 def reads_neighbours(value: RangeNode, axis: RangeNode) -> bool:
   """Whether neighbouring points of the axis share each read or read neighbouring entries, so that one register holds them."""
   positions = (n.args[1] for n in toposort((value,), scalar_args) if n.op == RangeOp.INDEX)
-  # A cast here only promises bounds. It does not change which entry is read.
-  return all(stride(at.args[0] if at.op == ProgramOp.CAST else at, axis) in (0, 1) for at in positions)
+  # A cast that promises bounds does not change which entry is read.
+  return all(stride(at.args[0] if "bounds" in at.attrs else at, axis) in (0, 1) for at in positions)
 
 
 def _every_entry(test: RangeNode, uses: Counter[RangeNode], rewritten: dict[RangeNode, RangeNode]) -> RangeNode | None:
@@ -435,10 +435,9 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
       rows = (
         contiguous
         and not active
-        and not row.args
         and len(loops) > 1
         and isinstance(domain_of(loops[-2]), Dense)
-        and not any(loops[-2] in ranges(limit) for r in grouped for limit in r.args[2].args)
+        and not any(loops[-2] in ranges(limit) for r in (row, *(n.args[2] for n in grouped)) for limit in r.args)
       )
       return RangeNode(n.op, (dest, position, value, *loops), {**n.attrs, "reduction_schedule": "rows" if rows else "registers"}, dtype=n.dtype)
     if active or vectors or any(not isinstance(domain_of(r), Dense) for r in loops) or (product := _store_product(value)) is None:

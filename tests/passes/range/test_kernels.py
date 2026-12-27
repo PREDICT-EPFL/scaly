@@ -120,6 +120,7 @@ def test_rows_of_dot_products_keep_a_register_per_row(tmp_path, lanes) -> None:
   ]
   assert (8 if lanes == 8 else 4) in map(len, sums)
   assert {n.attrs["vector_width"] for n in walk_program(module.program) if "vector_width" in n.attrs} == {lanes}
+  assert not any(n.attrs.get("lane_layout") == "gather" for n in walk_program(module.program)), "every row is loaded as whole registers"
   rng = np.random.default_rng(0)
   matrix, b = rng.normal(size=(21, 21)), rng.normal(size=(21, 8))
   matrix = matrix @ matrix.T + np.eye(21)
@@ -129,6 +130,19 @@ def test_rows_of_dot_products_keep_a_register_per_row(tmp_path, lanes) -> None:
     function, _ = _compile_module(module, folder, "gnu", defines=(f"-DSCALY_VECTOR_WIDTH={width}",) if lanes == "auto" else ())
     actual = _evaluate(function, np.hstack([matrix, b]), 21 * 8)[: 21 * 8].reshape(21, 8)
     np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=1e-12)
+
+
+def test_a_short_row_runs_in_lanes_before_a_longer_loop() -> None:
+  """Its four columns are neighbours in memory. The entries of a column of ``A`` are not."""
+
+  @sc.function
+  def product(A: Annotated[sc.MatrixXd, (8, 32)], B: Annotated[sc.MatrixXd, (32, 4)]):
+    return (A @ B).block()
+
+  (helper,) = [n for n in walk_program(render_c_module(product, vector_width=4).program) if "vector_helper" in n.attrs]
+  loads = {(n.args[0].attrs["buffer"], n.args[0].attrs["lane_stride"]) for n in walk_program(helper) if n.op == ProgramOp.LOAD}
+  assert loads == {("A", 0), ("B", 1)}
+  assert len({n.attrs["target"] for n in walk_program(helper) if n.attrs.get("ordered_reduction")}) == 4
 
 
 @pytest.mark.parametrize(("lanes", "registers"), [(2, 2), (4, 1), (8, 1), ("auto", 2)])

@@ -52,7 +52,7 @@ from ..program._common import rebuild_program
 from ..program.scheduling import ScalarNameAllocator, remove_trivial_loops, schedule_values
 from .demand import always, choice, test_of
 from .scalarize import enters_loop
-from .schedule import GROUP_SIZE, GROUP_WIDTH, LANE_GROUPS, reads_neighbours, reduction_groups
+from .schedule import GROUP_SIZE, GROUP_WIDTH, LANE_GROUPS, reduction_groups
 from .symbolic import (
   WORK_LIMIT,
   ScalarReads,
@@ -495,7 +495,7 @@ class _Bufferize:
         continue
       rows = length(domain_of(axis))
       assert rows is not None
-      together = GROUP_SIZE // count if count > 1 else 1
+      together = GROUP_SIZE // count
       whole = rows // together * together
       for start, end, n in ((0, whole, together), (whole, rows, rows - whole)):
         if start < end:
@@ -1120,7 +1120,7 @@ class _Bufferize:
       into.append(p.for_(p.range_(block, first, end, step=width, kind=RangeKind.REDUCE), updates))
       return partials
 
-    if len(accs) > 1 and reads_neighbours(body, r):
+    if len(accs) > 1:
       # One register per output. C compilers can vectorize separate scalars across the outputs instead, which transposes the operand.
       buf = self.scratch(node.dtype, len(accs) * width)
       registers = [self.names.allocate("i") for _ in range(max(1, width // GROUP_WIDTH))]
