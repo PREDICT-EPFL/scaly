@@ -3496,6 +3496,8 @@ tests/function/test_loop_reverse.py::test_carry_activity_follows_coupling_across
 tests/function/test_loop_reverse.py::test_indexed_loop_derivative_work_grows_linearly[forward_write]
 tests/function/test_loop_reverse.py::test_indexed_loop_derivative_work_grows_linearly[reverse_read]
 tests/function/test_loop_reverse.py::test_indexed_loop_derivative_work_grows_linearly[reverse_write]
+tests/function/test_loop_reverse.py::test_indexed_loop_reverse_work_grows_linearly[adjacent_reads]
+tests/function/test_loop_reverse.py::test_indexed_loop_reverse_work_grows_linearly[sliced_write]
 tests/function/test_loop_reverse.py::test_indexed_while_derivatives_match_unrolled[0-False]
 tests/function/test_loop_reverse.py::test_indexed_while_derivatives_match_unrolled[0-True]
 tests/function/test_loop_reverse.py::test_indexed_while_derivatives_match_unrolled[7-False]

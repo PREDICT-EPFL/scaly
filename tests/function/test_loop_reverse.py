@@ -43,6 +43,38 @@ def test_indexed_loop_derivative_work_grows_linearly(derivative):
   assert large_workspace <= 7 * small_workspace + 128
 
 
+@pytest.mark.parametrize("loop", ["sliced_write", "adjacent_reads"])
+def test_indexed_loop_reverse_work_grows_linearly(loop):
+  def measure(n):
+    if loop == "sliced_write":
+      u = sc.sym("u", n)
+
+      def write(buf, k, value):
+        return sc.scatter(buf, k, value, combine="set")
+
+      final, _ = sc.scan(write, sc.const(np.zeros(n)), (u,), length=n, index=True)
+      cost = sc.sumsqr(final)
+      sample = np.linspace(-1.0, 2.0, n)
+      expected = 2 * sample
+    else:
+      u = sc.sym("u", n + 1)
+
+      def read(total, k, u):
+        return total + sc.gather(u, k) + sc.gather(u, k + 1)
+
+      cost, _ = sc.scan(read, sc.const(0.0), (sc.broadcast(u),), length=n, index=True)
+      sample = np.linspace(-1.0, 2.0, n + 1)
+      expected = np.r_[1.0, np.full(n - 1, 2.0), 1.0]
+    grad = sc.gradient(cost, u)
+    fun = ConcreteFunction._from_exprs("indexed_loop_reverse", [u], [grad], ["u"], ["grad"])
+    np.testing.assert_array_equal(fun(sample), expected)
+    module = render_c_module(fun, frame_budget=0, vector_width=1)
+    return sum(executed(module.program).values())
+
+  small, large = measure(128), measure(512)
+  assert 0 < large <= 7 * small
+
+
 @pytest.mark.parametrize("multiple", [False, True])
 @pytest.mark.parametrize("steps", [0, 7])
 def test_indexed_while_derivatives_match_unrolled(multiple, steps):
