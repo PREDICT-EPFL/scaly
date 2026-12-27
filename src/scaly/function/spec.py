@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import cached_property
 import inspect
 from typing import Any, Literal, cast
 
@@ -97,6 +98,19 @@ def _leaves(value: Any) -> list[Any]:
   return [value]
 
 
+def _map_leaves(spec: _Spec | None, value: Any, what: str, leaf: Callable[[_Spec | None, Any], Any], *, rebuild: bool = True) -> Any:
+  if isinstance(spec, _Tuple):
+    parts = (_map_leaves(part, item, what, leaf, rebuild=rebuild) for part, item in zip(spec.parts, spec.unpack(value, what), strict=True))
+    if rebuild:
+      return record(spec.cls, parts)
+    for _ in parts:
+      pass
+    return None
+  if spec is None and isinstance(value, tuple):
+    return like(value, (_map_leaves(None, item, what, leaf) for item in tuple.__iter__(value)))
+  return leaf(spec, value)
+
+
 class _Spec:
   """The ordered tensor names, types, layouts and nesting of a parameter or result.
 
@@ -149,6 +163,17 @@ class _Spec:
     """The number of leaves."""
     return len(self.names)
 
+  @cached_property
+  def has_records(self) -> bool:
+    return isinstance(self, _Tuple) and (self.cls is not None or any(part.has_records for part in self.parts))
+
+  @cached_property
+  def _leaf_specs(self) -> tuple[_Leaf, ...]:
+    if isinstance(self, _Tuple):
+      return tuple(leaf for part in self.parts for leaf in part._leaf_specs)
+    assert isinstance(self, _Leaf)
+    return (self,)
+
   def symbols(self, *, diff: bool | None = None, trace: object | None = None) -> Any:
     """Create named input expressions with this spec's structure."""
     raise NotImplementedError
@@ -188,17 +213,23 @@ class _Spec:
     leaves = _leaves(value)
     return bool(leaves) and all(isinstance(leaf, Expr) for leaf in leaves)
 
-  def is_numerical(self, value: Any, /) -> bool:
-    """An empty call is numerical."""
-    return not any(isinstance(leaf, Expr) for leaf in _leaves(value))
-
   def flatten_symbolic(self, value: Any, what: str, *, allow_scalar: bool = False) -> tuple[Expr, ...]:
     """Validate and flatten a symbolic value."""
     raise NotImplementedError
 
   def flatten_numerical(self, value: Any, what: str) -> tuple[Array, ...]:
     """Validate and flatten a numerical value."""
-    raise NotImplementedError
+    values: list[Array] = []
+
+    def collect(spec: _Spec | None, item: Any) -> None:
+      assert isinstance(spec, _Leaf)
+      values.append(spec._numerical_value(item, what))
+
+    _map_leaves(self, value, what, collect, rebuild=False)
+    return tuple(values)
+
+  def _numerical_values(self, values: tuple[Any, ...], what: str) -> tuple[Array, ...]:
+    return tuple(leaf._numerical_value(value, what) for leaf, value in zip(self._leaf_specs, values, strict=True))
 
   def unflatten(self, values: tuple[Any, ...]) -> Any:
     """Rebuild this spec's structure from flat values."""
@@ -270,22 +301,31 @@ class _Leaf(_Spec):
       raise ValueError(f"{what}: different stored pattern for {self.names[0]!r}")
     return (value,)
 
-  def flatten_numerical(self, value: NumericalArray, what: str) -> tuple[Array, ...]:
+  @cached_property
+  def _numerical_type(self) -> tuple[TensorType, np.dtype]:
+    type_ = self.types[0]
+    return type_, type_.dtype.numpy()
+
+  def _numerical_value(self, value: NumericalArray, what: str) -> Array:
     if isinstance(value, Expr):
       raise ValueError(f"{what}: expected a numerical value for {self.names[0]!r}, got Expr")
-    dtype = self.types[0].dtype
+    type_, dtype = self._numerical_type
+    shape = type_.shape
     layout = self.layouts[0]
     if isinstance(layout, SparseLayout):
-      return (layout.numerical_values(value, self.shapes[0], dtype.numpy()),)
+      return layout.numerical_values(value, shape, dtype)
     if _is_scipy_sparse(value):
       raise ValueError(f"{what}: sparse argument for dense leaf {self.names[0]!r}")
     array = np.asarray(value)
-    if not np.can_cast(array.dtype, dtype.numpy(), "same_kind"):
-      raise TypeError(f"{what}: cannot cast {array.dtype} to {dtype} for {self.names[0]!r}")
-    array = array.astype(dtype.numpy(), copy=False)
-    if array.shape != self.shapes[0]:
-      raise ValueError(f"{what}: expected shape {self.shapes[0]} for {self.names[0]!r}, got {array.shape}")
-    return (layout.numerical_values(array, self.shapes[0], dtype.numpy()) if layout is not None else np.require(array, requirements="C"),)
+    if array.dtype != dtype:
+      if not np.can_cast(array.dtype, dtype, "same_kind"):
+        raise TypeError(f"{what}: cannot cast {array.dtype} to {type_.dtype} for {self.names[0]!r}")
+      array = array.astype(dtype, copy=False)
+    if array.shape != shape:
+      raise ValueError(f"{what}: expected shape {shape} for {self.names[0]!r}, got {array.shape}")
+    if layout is not None:
+      return layout.numerical_values(array, shape, dtype)
+    return array if array.flags.c_contiguous else np.ascontiguousarray(array)
 
   def unflatten(self, values: tuple[Any, ...]) -> Any:
     if len(values) != 1:
@@ -359,10 +399,6 @@ class _Tuple(_Spec):
   def flatten_symbolic(self, value: Any, what: str, *, allow_scalar: bool = False) -> tuple[Expr, ...]:
     value = self.unpack(value, what)
     return tuple(expr for part, item in zip(self.parts, value, strict=True) for expr in part.flatten_symbolic(item, what, allow_scalar=allow_scalar))
-
-  def flatten_numerical(self, value: Any, what: str) -> tuple[Array, ...]:
-    value = self.unpack(value, what)
-    return tuple(array for part, item in zip(self.parts, value, strict=True) for array in part.flatten_numerical(item, what))
 
   def unflatten(self, values: tuple[Any, ...]) -> Any:
     out: list[Any] = []

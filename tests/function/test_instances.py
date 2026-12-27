@@ -5,18 +5,189 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
+from functools import wraps
 from pathlib import Path
-from typing import Annotated, Protocol
+from threading import Event
+from typing import Annotated, Any, NamedTuple, Protocol
 
 import numpy as np
 import pytest
 from scipy import sparse
 
 import scaly as sc
+from scaly.function.concrete import ConcreteFunction
 from scaly.codegen import render_c_module, render_c_source
 from scaly.function.model import Function
 from scaly.function.spec import NumericalArray
+
+
+def test_warm_numeric_calls_skip_binding_and_keep_fresh_results(monkeypatch) -> None:
+  class Pair(NamedTuple):
+    a: np.ndarray
+    b: np.ndarray
+
+  @sc.function(bare=True)
+  def bare(pair):
+    return pair._replace(a=pair.a + pair.b)
+
+  fixed = sc.Function.build(lambda pair: sc.tup(pair[0] + pair[1], pair[1]), (sc.Tup[sc.Vector2d, sc.Vector2d],))
+  sample = Pair(np.arange(2.0), np.arange(2.0) + 2)
+  functions = (bare, fixed, fixed.with_device("host"))
+  for function in functions:
+    np.testing.assert_array_equal(function(sample if function is bare else tuple(sample))[0], sample.a + sample.b)
+  concrete = fixed.instantiate()
+  concrete.recompile()
+  np.testing.assert_array_equal(fixed(tuple(sample))[0], sample.a + sample.b)
+
+  original = Function._bind
+
+  def bind(function, *args, **kwargs):
+    if function is not bare:
+      pytest.fail("fixed numerical call built a type skeleton")
+    return original(function, *args, **kwargs)
+
+  monkeypatch.setattr(Function, "_bind", bind)
+
+  def evaluate(i: int):
+    value = Pair(sample.a + i, sample.b)
+    for function in functions:
+      result = function(value if function is bare else tuple(value))
+      np.testing.assert_array_equal(result[0], value.a + value.b)
+      result[0].fill(-1)
+      result[1].fill(-1)
+    np.testing.assert_array_equal(value.b, [2, 3])
+
+  with ThreadPoolExecutor(max_workers=4) as pool:
+    list(pool.map(evaluate, range(16)))
+
+
+def test_bare_record_preserves_custom_constructor_on_repeated_calls() -> None:
+  class Box(NamedTuple):
+    value: np.ndarray
+
+  class OffsetBox(Box):
+    def __new__(cls, value):
+      return Box.__new__(cls, value + 1 if isinstance(value, np.ndarray) else value)
+
+  class OffsetRecord(tuple):
+    _fields = Box._fields
+    _asdict = Box._asdict
+    _make = Box._make
+    value = property(lambda self: self[0])
+
+    def __new__(cls, value):
+      return tuple.__new__(cls, (value + 1 if isinstance(value, np.ndarray) else value,))
+
+  @sc.function(bare=True)
+  def get(box):
+    return box.value
+
+  for box in (OffsetBox, OffsetRecord):
+    value = box(np.arange(2.0))
+    for _ in range(2):
+      np.testing.assert_array_equal(get(value), value.value + 1)
+
+
+def test_bare_named_tuple_keeps_a_replaced_constructor(monkeypatch) -> None:
+  class Box(NamedTuple):
+    value: np.ndarray
+
+  @sc.function(bare=True)
+  def get(box):
+    return box.value
+
+  x = np.arange(2.0)
+  original = Box.__new__
+
+  def offset(cls, value):
+    return original(cls, value + 1 if type(value) is np.ndarray else value)
+
+  monkeypatch.setattr(Box, "__new__", staticmethod(offset))
+  box = Box(x)
+  for _ in range(2):
+    np.testing.assert_array_equal(get(box), x + 2)
+
+
+def test_bare_named_tuple_keeps_a_wrapped_constructor(monkeypatch) -> None:
+  class Box(NamedTuple):
+    value: np.ndarray
+
+  @sc.function(bare=True)
+  def get(box):
+    return box.value
+
+  original = Box.__new__
+
+  @wraps(original)
+  def scale(cls, value):
+    return original(cls, value * 10 if type(value) is np.ndarray else value)
+
+  monkeypatch.setattr(Box, "__new__", staticmethod(scale))
+  box = Box(np.ones(2))
+  for _ in range(3):
+    np.testing.assert_array_equal(get(box), [100, 100])
+
+
+def test_warm_numeric_record_constructor_can_return_none(capfd) -> None:
+  class Result(NamedTuple):
+    value: Any
+
+  class DiscardNumeric(Result):
+    def __new__(cls, value):
+      if isinstance(value, np.ndarray):
+        return None
+      return Result.__new__(cls, value)
+
+  @sc.function(bare=True)
+  def discard(x):
+    return DiscardNumeric(sc.print("native evaluation {}", x))
+
+  x = np.array(1.0)
+  assert discard(x) is None
+  assert capfd.readouterr().out.count("native evaluation") == 1
+  instance = discard._resolve((x,), discard.name)
+  for evaluate in (discard, discard.numerical_call, instance, instance.numerical_call):
+    assert evaluate(x) is None
+    assert capfd.readouterr().out.count("native evaluation") == 1
+
+
+def test_warm_bare_call_during_a_concurrent_binding() -> None:
+  @sc.function(bare=True)
+  def twice(x):
+    return x + x
+
+  x = np.arange(2.0)
+  twice(x)
+  start, done = Event(), Event()
+
+  def bind_new_shape() -> None:
+    assert start.wait(5)
+    try:
+      twice.symbolic_call(sc.sym("second", 3))
+    finally:
+      done.set()
+
+  def pause(frame, event, called) -> None:
+    # Pause at the concrete call, or at the former dictionary lookup if it comes back.
+    if (frame.f_code.co_name == "_try_numerical" and event == "c_call" and called is next) or (
+      frame.f_code.co_name == "_evaluate" and event == "call" and isinstance(frame.f_locals["self"], ConcreteFunction)
+    ):
+      start.set()
+      assert done.wait(5)
+
+  with ThreadPoolExecutor(max_workers=1) as pool:
+    binding = pool.submit(bind_new_shape)
+    previous = sys.getprofile()
+    sys.setprofile(pause)
+    try:
+      np.testing.assert_array_equal(twice(x), 2 * x)
+    finally:
+      sys.setprofile(previous)
+      start.set()
+    binding.result()
+  assert len(twice.instances) == 2
 
 
 def test_shape_bindings_trace_once_and_share_symbolic_and_numerical_instances() -> None:

@@ -24,7 +24,7 @@ from ..ir.layout import LeafLayout, sparse_layout
 from ..ir.match import _apply_lowering
 from ..ir.types import DeviceSpec, Lowering, SparsityPattern, TensorType, dtypes
 from .annotated import Layout
-from .spec import NumericalArray, _Spec, flat_spec, flat_parameters, inferred_outputs
+from .spec import NumericalArray, _Spec, _leaves, flat_spec, flat_parameters, inferred_outputs
 
 if TYPE_CHECKING:
   from .annotated import _Dispatch, _NumericalCall, _SymbolicCall
@@ -365,11 +365,7 @@ class ConcreteFunction[Parameters, Result]:
       """
       if self.symbolic_only:
         return self._symbolic(args)
-      if self.input_spec.is_symbolic(args):
-        return self._symbolic(args)
-      if self.input_spec.is_numerical(args):
-        return self._numerical(args)
-      raise TypeError(f"{self.name}: inputs mix Expr and numerical leaves; wrap numerical constants in scaly.const for a symbolic call")
+      return self._evaluate(args)
 
     def symbolic_call(self, *args: Any) -> Any:
       """Embed a call using one symbolic argument per declared parameter."""
@@ -379,7 +375,7 @@ class ConcreteFunction[Parameters, Result]:
       """Compile and evaluate one numerical argument per declared parameter."""
       if self.symbolic_only:
         raise TypeError(f"{self.name}: symbolic-only function cannot be called numerically; call it inside a @sc.function")
-      return self._numerical(args)
+      return self._evaluate(args, numerical=True)
 
   def _symbolic(self, args: tuple[Any, ...]) -> Any:
     actuals = self.input_spec.flatten_symbolic(args, f"{self.name}.symbolic_call")
@@ -393,9 +389,17 @@ class ConcreteFunction[Parameters, Result]:
       for i, out in enumerate(self.results)
     )
 
-  def _numerical(self, args: tuple[Any, ...]) -> Any:
-    actuals = self.input_spec.flatten_numerical(args, f"{self.name}.numerical_call")
-    return self.output_spec.unflatten(self._flat_numerical_call(*actuals))
+  def _evaluate(self, args: tuple[Any, ...], *, flat: bool = False, numerical: bool = False) -> Any:
+    if not numerical:
+      leaves = _leaves(args)
+      symbolic = sum(isinstance(leaf, Expr) for leaf in leaves)
+      if symbolic:
+        if symbolic == len(leaves):
+          return self._symbolic(self.input_spec.unflatten(args) if flat else args)
+        raise TypeError(f"{self.name}: inputs mix Expr and numerical leaves; wrap numerical constants in scaly.const for a symbolic call")
+    what = f"{self.name}.numerical_call"
+    buffers = self.input_spec._numerical_values(args, what) if flat else self.input_spec.flatten_numerical(args, what)
+    return self.output_spec.unflatten(tuple(self._compile()._run_prepared(buffers)))
 
   def compile(self) -> None:
     """Compile ahead of the first numerical call, or reuse the cached library."""

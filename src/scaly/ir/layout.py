@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from copy import copy
 from dataclasses import dataclass, field
 from functools import cached_property
 from math import prod
@@ -14,6 +15,9 @@ from weakref import WeakValueDictionary
 import numpy as np
 
 from .types import CanonicalPattern, SparsityPattern
+
+
+_COMPRESSED_INDEX_DTYPES = (np.dtype(np.int32), np.dtype(np.int64))
 
 
 def _is_scipy_sparse(value: object) -> bool:
@@ -94,6 +98,8 @@ class SparseLayout:
   order: tuple[int, ...]
   _batch_coordinates: dict[tuple[int, ...], tuple[np.ndarray, ...]] = field(init=False, default_factory=dict, repr=False)
 
+  _templates: dict[tuple[tuple[int, ...], np.dtype], SparseArray] = field(init=False, default_factory=dict, repr=False)
+
   @cached_property
   def permutation(self) -> np.ndarray:
     """Indices such that declared values equal canonical values at these slots."""
@@ -145,6 +151,29 @@ class SparseLayout:
       )
     return self._batch_coordinates[shape]
 
+  def _compressed_data(self, value: Any, shape: tuple[int, ...], dtype: np.dtype) -> np.ndarray | None:
+    if self.format == "coo" or len(shape) != 2:
+      return None
+    import scipy.sparse as sparse
+
+    array_type, matrix_type = (sparse.csc_array, sparse.csc_matrix) if self.format == "csc" else (sparse.csr_array, sparse.csr_matrix)
+    cls = type(value)
+    if (
+      (cls is array_type or cls is matrix_type)
+      and value.shape == shape
+      and type(value.data) is np.ndarray
+      and value.data.shape == (self.pattern.nnz,)
+      and value.data.dtype == dtype
+      and type(value.indices) is np.ndarray
+      and type(value.indptr) is np.ndarray
+      and value.indices.dtype == value.indptr.dtype
+      and value.indices.dtype in _COMPRESSED_INDEX_DTYPES
+      and np.array_equal(value.indices, self.indices)
+      and np.array_equal(value.indptr, self.indptr)
+    ):
+      return value.data
+    return None
+
   def numerical_values(self, value: Any, shape: tuple[int, ...], dtype: np.dtype) -> np.ndarray:
     """Copy and canonicalize sparse input as ``dtype``, checking every stored coordinate."""
     storage_shape = (*shape[:-2], self.pattern.nnz)
@@ -161,6 +190,8 @@ class SparseLayout:
       raise ValueError(f"sparse input has shape {value.shape}, expected {shape}")
     if not np.can_cast(value.dtype, dtype, "same_kind"):
       raise TypeError(f"cannot cast {value.dtype} to {dtype}")
+    if (data := self._compressed_data(value, shape, dtype)) is not None:
+      return data.copy()
     copied = coo_array(value, copy=True)
     copied.sum_duplicates()
     coordinates = copied.coords
@@ -176,15 +207,24 @@ class SparseLayout:
 
   def sparse_array(self, values: np.ndarray, shape: tuple[int, ...]) -> SparseArray:
     """Attach the shared read-only indices to a fresh declared-order value buffer."""
-    import scipy.sparse
+    key = (shape, values.dtype)
+    template = self._templates.get(key)
+    if template is None:
+      import scipy.sparse as sparse
 
-    if len(shape) == 2 and self.format != "coo":
-      constructor = scipy.sparse.csc_array if self.format == "csc" else scipy.sparse.csr_array
-      result = constructor((values.reshape(-1), self.indices, self.indptr), shape=shape, copy=False)
-      result.indices, result.indptr = self.indices, self.indptr
-      return result
-    # SciPy's coordinate-tuple overload only covers one and two dimensions.
-    return scipy.sparse.coo_array((values.reshape(-1), self.coordinates(shape)), shape=shape, copy=False)  # ty: ignore[no-matching-overload]
+      # Let SciPy initialize the metadata once. Keep no result values in the template.
+      data = np.broadcast_to(np.empty(1, dtype=values.dtype), (values.size,))
+      if len(shape) == 2 and self.format != "coo":
+        constructor = sparse.csc_array if self.format == "csc" else sparse.csr_array
+        template = constructor((data, self.indices, self.indptr), shape=shape, copy=False)
+        template.indices, template.indptr = self.indices, self.indptr
+      else:
+        # SciPy's coordinate-tuple overload only covers one and two dimensions.
+        template = sparse.coo_array((data, self.coordinates(shape)), shape=shape, copy=False)  # ty: ignore[no-matching-overload]
+      template = self._templates.setdefault(key, template)
+    result = copy(template)
+    result.data = values.reshape(-1)
+    return result
 
 
 if TYPE_CHECKING:

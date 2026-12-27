@@ -25,6 +25,7 @@ The JIT compiles for the machine it runs on, so it also passes the host CPU targ
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import ctypes
 import functools
 import hashlib
@@ -677,7 +678,6 @@ class CompiledFunction:
       raise TypeError(f"expected {self._n_args} inputs, got {len(args)}")
 
     arg_buffers: list[np.ndarray] = []
-    arg_array = (ctypes.c_void_p * max(self._n_args, 1))()
     for i, value in enumerate(args):
       name = self._input_names[i]
       expected_shape = self._input_shapes[i]
@@ -691,8 +691,12 @@ class CompiledFunction:
       if not arr.flags["C_CONTIGUOUS"]:
         arr = np.ascontiguousarray(arr)
       arg_buffers.append(arr)
-      arg_array[i] = arr.ctypes.data
+    return self._run_prepared(arg_buffers)
 
+  def _run_prepared(self, args: Sequence[np.ndarray]) -> list[Any]:
+    arg_array = (ctypes.c_void_p * max(self._n_args, 1))()
+    for i, arr in enumerate(args):
+      arg_array[i] = arr.ctypes.data
     outputs: list[np.ndarray] = []
     res_array = (ctypes.c_void_p * max(self._n_res, 1))()
     for i in range(self._n_res):

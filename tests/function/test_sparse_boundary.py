@@ -18,8 +18,8 @@ COORDINATE_LAYOUT = SparsityPattern(PATTERN.shape, (0, 1, 2, 0), (3, 1, 0, 0))
 LAYOUTS = ("csc", "csr", COORDINATE_LAYOUT)
 
 
-@pytest.mark.parametrize("layout", ["csc", COORDINATE_LAYOUT])
-def test_sparse_leaf_roundtrip_checks_copies_and_shares_indices(layout) -> None:
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_sparse_leaf_roundtrip_checks_copies_and_shares_indices(layout, monkeypatch) -> None:
   leaf = Annotated[sc.AnyTensor, sc.TensorType(PATTERN.shape, pattern=PATTERN), "x", sc.Layout(layout)]
   identity = sc.Function.build(lambda x: x, (leaf,), outputs=leaf, name="sparse_identity")
   source = sparse.coo_array(([3.0, 2.0, 0.0, 5.0, -1.0], ([2, 0, 1, 0, 2], [0, 0, 1, 3, 0])), shape=PATTERN.shape)
@@ -46,6 +46,50 @@ def test_sparse_leaf_roundtrip_checks_copies_and_shares_indices(layout) -> None:
   other = CanonicalPattern(PATTERN.shape, (0, 1, 2, 2), (0, 1, 0, 3))
   with pytest.raises(ValueError, match="pattern"):
     identity.symbolic_call(_Leaf("other", sc.TensorType(PATTERN.shape, pattern=other)).symbols())
+  if isinstance(first, sparse.csc_array | sparse.csr_array):
+    constructor = sparse.csc_matrix if isinstance(first, sparse.csc_array) else sparse.csr_matrix
+    data = np.insert(first.data, 1, first.data[0] / 2)
+    data[0] /= 2
+    index = np.insert(first.indices, 1, first.indices[0])
+    indptr = first.indptr.copy()
+    indptr[1:] += 1
+    end = int(indptr[1])
+    data[:end], index[:end] = data[:end][::-1].copy(), index[:end][::-1].copy()
+    unusual = constructor((data, index, indptr), shape=PATTERN.shape)
+    actual = identity(unusual)  # ty: ignore[no-matching-overload]
+    assert isinstance(actual, sparse.coo_array | sparse.csc_array | sparse.csr_array)
+    np.testing.assert_array_equal(actual.toarray(), source.toarray())
+
+    def unexpected_conversion(*args, **kwargs):
+      pytest.fail("matching compressed input was converted to COO")
+
+    monkeypatch.setattr(sparse.coo_array, "sum_duplicates", unexpected_conversion)
+  third = identity(second)
+  first.data.fill(-1)
+  if isinstance(first, sparse.coo_array):
+    first.coords = tuple(np.zeros_like(axis) for axis in first.coords)
+  else:
+    first.indices, first.indptr = np.zeros_like(first.indices), np.zeros_like(first.indptr)
+  for untouched in (second, third, identity(second)):
+    assert isinstance(untouched, sparse.coo_array | sparse.csc_array | sparse.csr_array)
+    np.testing.assert_array_equal(untouched.toarray(), source.toarray())
+
+
+@pytest.mark.parametrize(
+  ("attribute", "dtype"),
+  [("data", np.dtype(np.float64).newbyteorder("S")), ("data", np.dtype(np.float16)), ("indices", np.dtype(np.int16))],
+)
+def test_compressed_input_keeps_scipy_dtype_diagnostics(attribute, dtype) -> None:
+  leaf = Annotated[sc.AnyTensor, sc.TensorType(PATTERN.shape, pattern=PATTERN), sc.CSC]
+  identity = sc.Function.build(lambda x: x, (leaf,), outputs=leaf)
+  source = sparse.csc_array(([-0.0, 1, 2, 3], (PATTERN.rows, PATTERN.cols)), shape=PATTERN.shape)
+  identity(source)
+  setattr(source, attribute, getattr(source, attribute).astype(dtype))
+  with pytest.raises(ValueError) as expected:
+    sparse.coo_array(source, copy=True)
+  with pytest.raises(type(expected.value)) as actual:
+    identity(source)
+  assert str(actual.value) == str(expected.value)
 
 
 def test_sparse_leaf_type_and_layout_survive_reconstruction() -> None:
