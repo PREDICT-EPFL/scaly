@@ -62,18 +62,14 @@ def body_tangents(
   A designated residual shares that rule. Other results differentiate the body with the caller's
   seed-axis traversal.
   """
-  outputs = tuple(_tangent_output(callee, i) for i in outputs)
+  if callee.rules is not None:
+    outputs = tuple(callee.rules.tangent_output(i) for i in outputs)
   ruled = _forward_rule(callee) is not None
   body = [i for i in outputs if not ruled or i >= len(callee.outputs)]
   tangents = dict(
     zip(body, pushforward([callee.results[i] for i in body], {callee.inputs[k]: seed for k, seed in seeds.items()}, nseed, callee.name))
   )
   return tuple(tangents[i] if i in tangents else _rule_tangent(callee, i, seeds, nseed) for i in outputs)
-
-
-def _tangent_output(callee: ConcreteFunction[Any, Any], result: int) -> int:
-  rules = callee.rules
-  return rules.forward_results[result] if rules is not None and result < len(rules.forward_results) else result
 
 
 def _forward_rule(callee: ConcreteFunction[Any, Any]) -> ConcreteFunction[Any, Any] | None:
@@ -91,6 +87,9 @@ def _rule_tangent(callee: ConcreteFunction[Any, Any], output: int, seeds: dict[i
   leading = callee._call(callee.inputs)[len(callee.outputs) :] if rule is callee.rules.tangent else callee.inputs
   if rule is callee.rules.tangent:
     leading = tuple(res if res.op == ExprOp.INPUT else arg for res, arg in zip(callee.rules.residuals, leading, strict=True))
+  else:
+    reads = _reads(callee, output)
+    seeds = {i: seed for i, seed in seeds.items() if reads[i]}
   specs = [(values(value).ravel(), 0, 0) for value in leading]
   for k, inp in enumerate(callee.inputs):
     seed = seeds.get(k)
@@ -314,7 +313,8 @@ def _sibling(expr: Expr, result: int) -> Expr:
 def forward_call(expr: Expr) -> Expr:
   """Use the same call result for a forward rule and the saved copies that share it."""
   result = expr.attrs["output"]
-  output = _tangent_output(expr.attrs["callee"], result)
+  rules = expr.attrs["callee"].rules
+  output = result if rules is None else rules.tangent_output(result)
   return expr if result == output else _sibling(expr, output)
 
 

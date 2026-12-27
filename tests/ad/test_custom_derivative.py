@@ -395,7 +395,10 @@ def test_a_tangent_rule_replaces_the_forward_derivative() -> None:
   )
 
 
-def test_a_residual_equal_to_an_output_keeps_its_own_derivative() -> None:
+def test_only_designated_residuals_share_the_output_tangent() -> None:
+  from scaly.ad.helpers import HelperKey, helper_name
+  from scaly.function.api import _custom_derivative
+
   @sc.function(bare=True)
   def keep_square(x):
     y = x * x
@@ -406,12 +409,25 @@ def test_a_residual_equal_to_an_output_keeps_its_own_derivative() -> None:
     return y * weight
 
   ruled_square = sc.custom_derivative(square, fwd=keep_square, bwd=backward, tangent=square_tangent)
+  shared_square = _custom_derivative(square, fwd=keep_square, bwd=backward, tangent=square_tangent, residual_tangent_outputs=(0,))
+
+  x = sc.sym("x", 3)
+  names = []
+  for fn, pattern in [(ruled_square, np.eye(3, dtype=bool)), (shared_square, np.ones((3, 3), dtype=bool))]:
+    callee = as_concrete(fn)
+    _, saved = callee._call((x,))
+    np.testing.assert_array_equal(sc.jacobian_sparsity(saved, x).to_mask(), pattern)
+    key = HelperKey.of(callee, "forward", (0, 1), (0,), nseed=1, n_carry=1)
+    names.append(helper_name(callee, key))
+  assert names[0] != names[1]
 
   @sc.function
   def curvature(x: sc.Vector3d):
-    return sc.hessian(ruled_square(x).sum(), x)
+    return sc.hessian(ruled_square(x).sum(), x), sc.hessian(shared_square(x).sum(), x)
 
-  np.testing.assert_allclose(curvature(POINT), np.diag(2.0 * POINT), rtol=1e-15)
+  own, shared = curvature(POINT)
+  np.testing.assert_allclose(own, np.diag(2.0 * POINT), rtol=1e-15)
+  np.testing.assert_allclose(shared, np.diag(3.0 * POINT**2), rtol=1e-15)
 
 
 def test_a_tangent_rule_matches_the_body_at_first_and_second_order() -> None:

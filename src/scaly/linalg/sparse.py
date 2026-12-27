@@ -10,7 +10,7 @@ from typing import Annotated, Any
 import numpy as np
 
 from ..function.annotated import AnyTensor, DenseTensor, Tup, tup, CSR
-from ..function.api import custom_derivative, function
+from ..function.api import _custom_derivative, function
 from ..function.model import Function
 from ..function.sugar import broadcast, scan
 from ..ir.expr import Expr, gather, not_equal, pack, scatter, values, where
@@ -407,7 +407,7 @@ def _solve(kind: str, ordering: Ordering) -> Function:
     tables = _tables(_pattern(K), ordering)
     return tup(_substitute(kind, Lx, d, dB - _symmetric_product(values(dK), X, _pattern(K), tables), tables), _status(0))
 
-  return custom_derivative(body, fwd=fwd, tangent=tangent, bwd=bwd)
+  return _custom_derivative(body, fwd=fwd, tangent=tangent, bwd=bwd, residual_tangent_outputs=(None, None, None, 0))
 
 
 # Triangular solves with a sparse triangular matrix T read its values where they are stored, with
@@ -479,7 +479,7 @@ def _triangular(lower: bool, trans: bool, unit: bool) -> Function:
     zero = Expr.const(np.zeros(pattern.nnz, dtype=X.type.dtype.numpy()), dtype=X.type.dtype)
     return tup(pack(scatter(zero, index(read), entries, combine="set"), pattern), B_bar)
 
-  return custom_derivative(_triangular_substitution(lower, trans, unit), fwd=fwd, bwd=bwd)
+  return _custom_derivative(_triangular_substitution(lower, trans, unit), fwd=fwd, bwd=bwd, residual_tangent_outputs=(None, 0))
 
 
 def solve_triangular(T: Expr, B: Expr, lower: bool, trans: bool, unit: bool) -> Expr:

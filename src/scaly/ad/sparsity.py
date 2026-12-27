@@ -504,7 +504,7 @@ def _matmul_mask(expr: Expr, wrt: Expr, memo: _JacContext) -> sparse.coo_array:
 
 def _declared(callee: ConcreteFunction[Any, Any] | _Extern, output: int) -> bool:
   """Whether the pattern of ``callee``'s result ``output`` is declared rather than read from its body."""
-  return callee.rules is not None and output < len(callee.outputs)
+  return callee.rules is not None and callee.rules.tangent_output(output) < len(callee.outputs)
 
 
 def _callee_mask(
@@ -515,8 +515,9 @@ def _callee_mask(
   A function with custom rules has the pattern it declares, or a dense one; its body need not
   describe the derivative its rules compute.
   """
-  out, formal = callee.results[output], callee.inputs[k]
   rules = callee.rules
+  output = output if rules is None else rules.tangent_output(output)
+  out, formal = callee.results[output], callee.inputs[k]
   if rules is None or output >= len(callee.outputs):
     return _jac_mask(out, formal, memo)
   if rules.sparsity is None:

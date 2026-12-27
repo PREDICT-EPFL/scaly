@@ -129,7 +129,6 @@ tests/ad/test_custom_derivative.py::test_a_carried_scan_reads_the_residuals_of_i
 tests/ad/test_custom_derivative.py::test_a_map_and_a_library_function_honour_the_rules
 tests/ad/test_custom_derivative.py::test_a_mapped_residual_belongs_to_the_mapped_invocation
 tests/ad/test_custom_derivative.py::test_a_mapped_reverse_rule_reads_its_residuals_in_first_and_second_derivatives
-tests/ad/test_custom_derivative.py::test_a_residual_equal_to_an_output_keeps_its_own_derivative
 tests/ad/test_custom_derivative.py::test_a_residual_input_never_takes_a_seed_name[res:0]
 tests/ad/test_custom_derivative.py::test_a_residual_input_never_takes_a_seed_name[res:res:0]
 tests/ad/test_custom_derivative.py::test_a_solve_derivative_reuses_its_factorization
@@ -165,6 +164,7 @@ tests/ad/test_custom_derivative.py::test_incomplete_rules_raise[kwargs3-tangent=
 tests/ad/test_custom_derivative.py::test_incomplete_rules_raise[kwargs4-tangent= needs fwd=]
 tests/ad/test_custom_derivative.py::test_incomplete_rules_raise[kwargs5-not both]
 tests/ad/test_custom_derivative.py::test_one_mapped_direction_skips_local_coloring
+tests/ad/test_custom_derivative.py::test_only_designated_residuals_share_the_output_tangent
 tests/ad/test_custom_derivative.py::test_residual_names_avoid_output_names
 tests/ad/test_custom_derivative.py::test_reverse_compaction_checks_each_callee_once
 tests/ad/test_custom_derivative.py::test_reverse_coordinate_maps_preserve_custom_cotangent_derivatives[direct-broadcast]

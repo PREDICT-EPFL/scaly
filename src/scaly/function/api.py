@@ -667,7 +667,6 @@ def _with_rules(
     )
   forward_results = ()
   if residual_tangent_outputs:
-    assert tangent_rule is not None
     assert all(i is None or 0 <= i < len(outputs) and residual is outputs[i] for residual, i in zip(residuals, residual_tangent_outputs, strict=True))
     n = len(outputs)
     forward_results = (*range(n), *(n + j if i is None else i for j, i in enumerate(residual_tangent_outputs)))

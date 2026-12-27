@@ -44,7 +44,9 @@ class HelperKey:
   @classmethod
   def of(cls, callee: ConcreteFunction, role: Role, outputs: tuple[int, ...], active: tuple[int, ...], **fields: Any) -> HelperKey:
     """The key of a helper of ``callee``, with its lowering hint and its rules."""
-    return cls(role, outputs, active, callee._effective_lowering, rules=callee.rules.key if callee.rules else (), **fields)
+    rules = callee.rules
+    names = () if rules is None else rules.key if role == "forward" else rules.adjoint_key
+    return cls(role, outputs, active, callee._effective_lowering, rules=names, **fields)
 
 
 def helper_name(callee: ConcreteFunction, key: HelperKey) -> str:

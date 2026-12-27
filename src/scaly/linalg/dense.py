@@ -8,7 +8,7 @@ from typing import Annotated, Any
 import numpy as np
 
 from ..function.annotated import DenseTensor, Tup, tup
-from ..function.api import _custom_derivative, custom_derivative, function
+from ..function.api import _custom_derivative, function
 from ..function.model import Function
 from ..function.sugar import broadcast, scan, vmap
 from ..ir.expr import Expr, _operands, argmax, as_expr, equal, from_dense, gather, minimum, promote_dtype, scatter, stack, where, zeros_like
@@ -127,7 +127,7 @@ def _triangular(lower: bool, trans: bool, unit: bool) -> Function:
     dT = from_dense(dT, SparsityPattern.from_mask(mask))
     return _substitution(lower, trans, unit)(T, dB - ((dT.T if trans else dT) @ X).to_dense())
 
-  return custom_derivative(_substitution(lower, trans, unit), fwd=fwd, bwd=bwd, tangent=tangent)
+  return _custom_derivative(_substitution(lower, trans, unit), fwd=fwd, bwd=bwd, tangent=tangent, residual_tangent_outputs=(None, 0))
 
 
 @function("cholesky_dot")
@@ -243,7 +243,7 @@ def _positive_body(K: DenseTensor, B: DenseTensor) -> SolveResult:
   return tup(X, status)
 
 
-_positive = custom_derivative(_positive_body, fwd=_positive_fwd, tangent=_positive_tangent, bwd=_positive_bwd)
+_positive = _custom_derivative(_positive_body, fwd=_positive_fwd, tangent=_positive_tangent, bwd=_positive_bwd, residual_tangent_outputs=(None, 0))
 
 
 def _unusable(pivot: Expr, diagonal: Expr) -> Expr:
@@ -311,7 +311,7 @@ def _ldl_tangent(LD: DenseTensor, dA: DenseTensor) -> LDLResult:
   return tup(L @ (_masked(F, _strict_lower(n)) / _diagonal(LD).reshape((1, n))) + _masked(F, np.eye(n)), _status(0))
 
 
-_ldl = custom_derivative(function("ldl")(_ldl_parts), fwd=_ldl_fwd, tangent=_ldl_tangent)
+_ldl = _custom_derivative(function("ldl")(_ldl_parts), fwd=_ldl_fwd, tangent=_ldl_tangent, residual_tangent_outputs=(0,))
 
 
 @function("lu_dot")
@@ -371,7 +371,7 @@ def _lu(n: int) -> Function:
     L, U = _masked(M, strict) + _like(M, np.eye(n)), _masked(M, 1.0 - strict)
     return tup(_masked(L @ S, strict) + _masked(G - S @ U, 1.0 - strict), zeros_like(perm), zeros_like(perm), _status(0))
 
-  return custom_derivative(function("lu")(parts), fwd=fwd, tangent=tangent)
+  return _custom_derivative(function("lu")(parts), fwd=fwd, tangent=tangent, residual_tangent_outputs=(0, 2))
 
 
 def _ldl_solve(LD: Expr, B: Expr) -> Expr:
@@ -416,7 +416,9 @@ def _symmetric_body(K: DenseTensor, B: DenseTensor) -> SolveResult:
   return tup(X, status)
 
 
-_symmetric = custom_derivative(_symmetric_body, fwd=_symmetric_fwd, tangent=_symmetric_tangent_rule, bwd=_symmetric_bwd)
+_symmetric = _custom_derivative(
+  _symmetric_body, fwd=_symmetric_fwd, tangent=_symmetric_tangent_rule, bwd=_symmetric_bwd, residual_tangent_outputs=(None, 0)
+)
 
 
 @cache
@@ -464,7 +466,7 @@ def _general(n: int) -> Function:
     X, status, _, _ = parts(K, B)
     return tup(X, status)
 
-  return custom_derivative(body, fwd=fwd, tangent=tangent, bwd=bwd)
+  return _custom_derivative(body, fwd=fwd, tangent=tangent, bwd=bwd, residual_tangent_outputs=(None, None, 0))
 
 
 def _dense(name: str, what: str, x: Expr) -> None:

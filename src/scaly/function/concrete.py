@@ -103,11 +103,20 @@ class CustomRules:
   forward_results: tuple[int, ...] = ()
 
   @cached_property
-  def key(self) -> tuple[str, ...]:
-    """A deterministic identity for the names of derivative helpers."""
+  def adjoint_key(self) -> tuple[str, ...]:
+    """Keep naming independent of residual tangent sharing in reverse mode."""
     patterns = "" if self.sparsity is None else hashlib.sha1(repr(self.sparsity).encode()).hexdigest()[:10]
     names = (self.jvp.name if self.jvp else "", self.bwd.name if self.bwd else "", patterns)
     return (*names, self.tangent.name) if self.tangent else names
+
+  @cached_property
+  def key(self) -> tuple[str, ...]:
+    """A deterministic identity for the names of forward helpers."""
+    return (*self.adjoint_key, repr(self.forward_results)) if self.forward_results else self.adjoint_key
+
+  def tangent_output(self, result: int) -> int:
+    """Resolve a saved output to the index used for its tangent."""
+    return self.forward_results[result] if result < len(self.forward_results) else result
 
 
 @dataclass
