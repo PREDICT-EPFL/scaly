@@ -17,11 +17,11 @@ from ..ad.sparse import sparse_hessian as _expr_sparse_hessian
 from ..ad.sparse import sparse_jacobian as _expr_sparse_jacobian
 from ..ir.expr import Expr, substitute
 from ..ir.types import SparsityPattern
-from .annotated import AnyTensor, DenseTensor, DerivativeLayout, Dual, Seeded, Symbolic, Tup, annotation_scope, declarations
+from .annotated import AnyTensor, Bare, BareResult, DenseTensor, DerivativeLayout, Seeded, Symbolic, Tup, annotation_scope, declarations
 from .concrete import ConcreteFunction, CustomRules
 from .factory import Adj, Fwd, Grad, Hess, Jac, SpHess, SpJac
 from .model import Function, _traced, derived_name, lift
-from .spec import NumericalArray, _Spec, _DenseNumerical, _Tuple, _Hole, _Leaf, append_parameter
+from .spec import _Spec, _DenseNumerical, _Tuple, _Hole, _Leaf, append_parameter
 
 
 class _Named(Protocol):
@@ -30,15 +30,15 @@ class _Named(Protocol):
   def __call__[*Ps, R](self, fn: Callable[[*Ps], R], /) -> Function[Tup[*Ps], R]: ...
 
 
-class _Bare(Protocol):
+class _BareDecorator(Protocol):
   """What ``@function(bare=True)`` returns. A body without parameters counts as fully declared."""
 
   @overload
-  def __call__(self, fn: Callable[[], Expr], /) -> Function[Dual[tuple[()], tuple[()]], Dual[Expr, NumericalArray]]: ...
+  def __call__(self, fn: Callable[[], Expr], /) -> Function[Tup[()], AnyTensor]: ...
   @overload
-  def __call__[SO](self, fn: Callable[[], SO], /) -> Function[Dual[tuple[()], tuple[()]], Dual[SO, Any]]: ...
+  def __call__[SO](self, fn: Callable[[], SO], /) -> Function[Tup[()], BareResult[SO]]: ...
   @overload
-  def __call__[*Ss, SO](self, fn: Callable[[*Ss], SO], /) -> Function[Dual[tuple[*Ss], Any], Dual[SO, Any]]: ...
+  def __call__[*Ss, SO](self, fn: Callable[[*Ss], SO], /) -> Function[Bare[*Ss], BareResult[SO]]: ...
 
 
 class _SymbolicOnly(Protocol):
@@ -52,7 +52,7 @@ def function[*Ps, R](fn: Callable[[*Ps], R], /) -> Function[Tup[*Ps], R]: ...
 @overload
 def function(label: str, /) -> _Named: ...
 @overload
-def function(*, bare: Literal[True]) -> _Bare: ...
+def function(*, bare: Literal[True]) -> _BareDecorator: ...
 @overload
 def function(*, symbolic_only: Literal[True]) -> _SymbolicOnly: ...
 @overload
@@ -142,7 +142,7 @@ def _function_names(operation: str, args: tuple[Expr | str, ...], wrt: Expr | st
   return function_of, function_wrt
 
 
-def _typed_result(result: ConcreteFunction[Any, Any, Any, Any], input_spec: _Spec) -> ConcreteFunction:
+def _typed_result(result: ConcreteFunction[Any, Any], input_spec: _Spec) -> ConcreteFunction:
   output_spec = _Leaf(result.output_names[0], result.outputs[0].type, layout=result.output_spec.layouts[0])
   return result._replace(input_spec=input_spec, output_spec=output_spec)
 
@@ -164,7 +164,7 @@ def _declared(source: Function[Any, Any], of: str | None, wrt: str | None) -> tu
 
 
 def _unseeded(
-  source: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any],
+  source: Function[Any, Any] | ConcreteFunction[Any, Any],
   name: str | None,
   of: str | None,
   wrt: str | None,
@@ -562,45 +562,21 @@ def sparse_lagrangian_hessian[P, R](
   return _seeded(fn, None, wrt, name, "sphess", aux_name, triangle, layout)
 
 
-type _Rule = Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any]
+type _Rule = Function[Any, Any] | ConcreteFunction[Any, Any]
 
 
 type _Sparsity = Callable[[str, str, tuple[int, int]], SparsityPattern | np.ndarray]
 
 
-@overload
 def custom_derivative[P, R](
-  fn: Function[P, R],
+  fn: Function[P, R] | ConcreteFunction[P, R],
   *,
   jvp: _Rule | None = None,
   fwd: _Rule | None = None,
   bwd: _Rule | None = None,
   tangent: _Rule | None = None,
   sparsity: _Sparsity | None = None,
-) -> Function[P, R]: ...
-
-
-@overload
-def custom_derivative[SI, NI, SO, NO](
-  fn: ConcreteFunction[SI, NI, SO, NO],
-  *,
-  jvp: _Rule | None = None,
-  fwd: _Rule | None = None,
-  bwd: _Rule | None = None,
-  tangent: _Rule | None = None,
-  sparsity: _Sparsity | None = None,
-) -> Function[Dual[SI, NI], Dual[SO, NO]]: ...
-
-
-def custom_derivative(
-  fn: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any],
-  *,
-  jvp: _Rule | None = None,
-  fwd: _Rule | None = None,
-  bwd: _Rule | None = None,
-  tangent: _Rule | None = None,
-  sparsity: _Sparsity | None = None,
-) -> Function[Any, Any]:
+) -> Function[P, R]:
   """Return ``fn`` with derivative rules that replace differentiating its body.
 
   ``jvp(*inputs, *directions)`` is the forward rule, the product of the Jacobian with a direction.
@@ -643,14 +619,14 @@ def custom_derivative(
 
 
 def _with_rules(
-  concrete: ConcreteFunction[Any, Any, Any, Any],
+  concrete: ConcreteFunction[Any, Any],
   jvp: _Rule | None,
   fwd: _Rule | None,
   bwd: _Rule | None,
   tangent: _Rule | None,
   sparsity: Callable[[str, str, tuple[int, int]], SparsityPattern | np.ndarray] | None,
-) -> ConcreteFunction[Any, Any, Any, Any]:
-  def bind(rule: _Rule, skeleton: tuple[Any, ...], label: str) -> ConcreteFunction[Any, Any, Any, Any]:
+) -> ConcreteFunction[Any, Any]:
+  def bind(rule: _Rule, skeleton: tuple[Any, ...], label: str) -> ConcreteFunction[Any, Any]:
     return (Function._from_instance(rule) if isinstance(rule, ConcreteFunction) else rule)._bind(skeleton, f"{concrete.name}: {label} rule")
 
   def check(label: str, got: tuple[Expr, ...], want: tuple[Expr, ...]) -> None:

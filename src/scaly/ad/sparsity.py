@@ -502,13 +502,13 @@ def _matmul_mask(expr: Expr, wrt: Expr, memo: _JacContext) -> sparse.coo_array:
   return _or(contribution(_jac_mask(x, wrt, memo), y, left=True), contribution(_jac_mask(y, wrt, memo), x, left=False))
 
 
-def _declared(callee: ConcreteFunction[Any, Any, Any, Any] | _Extern, output: int) -> bool:
+def _declared(callee: ConcreteFunction[Any, Any] | _Extern, output: int) -> bool:
   """Whether the pattern of ``callee``'s result ``output`` is declared rather than read from its body."""
   return callee.rules is not None and output < len(callee.outputs)
 
 
 def _callee_mask(
-  callee: ConcreteFunction[Any, Any, Any, Any], output: int, k: int, memo: dict[tuple[int, int], sparse.coo_array] | _JacContext
+  callee: ConcreteFunction[Any, Any], output: int, k: int, memo: dict[tuple[int, int], sparse.coo_array] | _JacContext
 ) -> sparse.coo_array:
   """The pattern of ``callee``'s result ``output`` in its input ``k``.
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 import hashlib
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Literal, Mapping, Sequence, cast, overload
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Literal, Mapping, Sequence, cast
 
 
 from ..ir.expr import (
@@ -27,8 +27,7 @@ from .annotated import Layout
 from .spec import NumericalArray, _Spec, flat_spec, flat_parameters, inferred_outputs
 
 if TYPE_CHECKING:
-  from .annotated import Dual
-  from ..ir.expr import Inv
+  from .annotated import _Dispatch, _NumericalCall, _SymbolicCall
   from ..ir.support import Support
   from ..ad.helpers import HelperKey
   from ..codegen.jit import CompiledFunction
@@ -76,9 +75,9 @@ class DerivSpec:
 Role = Literal["forward", "adjoint"]
 """What built a derived helper Function: a forward-mode or an adjoint call rule."""
 
-type _JVP = tuple[ConcreteFunction[Any, Any, Any, Any], tuple[int, ...], tuple[int, ...]]
-type _JVPMany = tuple[ConcreteFunction[Any, Any, Any, Any], tuple[int, ...], tuple[int, ...], tuple[int, ...]]
-type _VmapAdjoint = tuple[ConcreteFunction[Any, Any, Any, Any], tuple[int, ...]]
+type _JVP = tuple[ConcreteFunction[Any, Any], tuple[int, ...], tuple[int, ...]]
+type _JVPMany = tuple[ConcreteFunction[Any, Any], tuple[int, ...], tuple[int, ...], tuple[int, ...]]
+type _VmapAdjoint = tuple[ConcreteFunction[Any, Any], tuple[int, ...]]
 
 
 @dataclass(frozen=True, eq=False)
@@ -114,13 +113,13 @@ class _Memo:
 
   supports: dict[tuple[Support, ...], dict[Expr, Support]] = field(default_factory=dict)
   compiled: CompiledFunction | None = None
-  derivatives: dict[tuple[str, DerivSpec], ConcreteFunction[Any, Any, Any, Any]] = field(default_factory=dict)
-  maps: dict[int, ConcreteFunction[Any, Any, Any, Any]] = field(default_factory=dict)
-  helpers: dict[HelperKey, ConcreteFunction[Any, Any, Any, Any] | _JVP | _JVPMany | _VmapAdjoint] = field(default_factory=dict)
+  derivatives: dict[tuple[str, DerivSpec], ConcreteFunction[Any, Any]] = field(default_factory=dict)
+  maps: dict[int, ConcreteFunction[Any, Any]] = field(default_factory=dict)
+  helpers: dict[HelperKey, ConcreteFunction[Any, Any] | _JVP | _JVPMany | _VmapAdjoint] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, eq=False, repr=False)
-class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]:
+class ConcreteFunction[Parameters, Result]:
   """A named expression graph: named inputs, named outputs, and the computation between them.
 
   ``ConcreteFunction`` is the unit of composition, differentiation and compilation. Calling ``fn(inputs)``
@@ -142,10 +141,11 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
 
   if TYPE_CHECKING:
 
-    def _declarations(self) -> tuple[Dual[SymbolicInputs, NumericalInputs], Dual[SymbolicOutputs, NumericalOutputs]]: ...
+    def _declarations(self) -> tuple[Parameters, Result]: ...
 
-    # A transform must preserve exact storage types, including unions of sparse and dense arrays.
-    def _signature(self) -> Inv[tuple[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]]: ...
+    __call__ = _Dispatch()
+    symbolic_call = _SymbolicCall()
+    numerical_call = _NumericalCall()
 
   name: str
   input_spec: _Spec
@@ -174,7 +174,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     descriptor: SolverDescriptor | None = None,
     role: Role | None = None,
     symbolic_only: bool = False,
-  ) -> ConcreteFunction[Any, Any, Any, Any]:
+  ) -> ConcreteFunction[Any, Any]:
     """Build a function from a signature and the expressions at its leaves.
 
     ``inputs`` are the ``INPUT`` expressions of ``input_spec``'s leaves and ``outputs`` the
@@ -198,13 +198,13 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
   def _trace(
     cls,
     name: str,
-    fn: Callable[..., SymbolicOutputs],
+    fn: Callable[..., Any],
     inputs: _Spec,
     outputs: _Spec | None,
     output_name: str | None = None,
     output_layout: Literal["csr"] | None = None,
     symbolic_only: bool = False,
-  ) -> ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, NumericalOutputs]:
+  ) -> ConcreteFunction[Any, Any]:
     with pause_tracking_created(), trace_scope() as trace_tag:
       symbolic_inputs = inputs.symbols(trace=trace_tag)
       input_exprs = inputs.flatten_symbolic(symbolic_inputs, f"{name} inputs")
@@ -250,7 +250,7 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     input_layouts: tuple[LeafLayout, ...] | None = None,
     output_layouts: tuple[LeafLayout, ...] | None = None,
     symbolic_only: bool = False,
-  ) -> ConcreteFunction[Any, Any, Any, Any]:
+  ) -> ConcreteFunction[Any, Any]:
     if role is not None:
       if input_layouts is None:
         input_layouts = tuple(sparse_layout(expr.type.pattern, "csr") if expr.type.pattern is not None else None for expr in inputs)
@@ -312,11 +312,11 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     """The output leaf names in C-signature order."""
     return self.output_spec.names
 
-  def _replace(self, **changes: Any) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _replace(self, **changes: Any) -> ConcreteFunction[Any, Any]:
     """The one copy path: a validated copy with ``changes`` applied and no compiled or derived state."""
     return replace(self, **changes)
 
-  def with_device(self, device: DeviceSpec | str) -> ConcreteFunction[Any, Any, Any, Any]:
+  def with_device(self, device: DeviceSpec | str) -> ConcreteFunction[Any, Any]:
     """Return a copy of this ConcreteFunction placed on ``device``."""
     if self.symbolic_only:
       raise TypeError(f"{self.name}: symbolic-only function cannot be compiled standalone; call it inside a @sc.function")
@@ -356,32 +356,34 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
     """The output leaf shapes in C-signature order."""
     return tuple(expr.shape for expr in self.outputs)
 
-  @overload
-  def __call__[*Ns](self: ConcreteFunction[SymbolicInputs, tuple[*Ns], SymbolicOutputs, NumericalOutputs], *args: *Ns) -> NumericalOutputs: ...
+  if not TYPE_CHECKING:
 
-  @overload
-  def __call__[*Ss](self: ConcreteFunction[tuple[*Ss], NumericalInputs, SymbolicOutputs, NumericalOutputs], *args: *Ss) -> SymbolicOutputs: ...
+    def __call__(self, *args: Any) -> Any:
+      """Call one argument per parameter, dispatching on symbolic or numerical leaves.
 
-  def __call__(self, *args: Any) -> SymbolicOutputs | NumericalOutputs:
-    """Call one argument per parameter, dispatching on symbolic or numerical leaves.
+      An empty call evaluates numerically unless the function is symbolic-only. Use ``symbolic_call()`` to embed a zero-input call.
+      """
+      if self.symbolic_only:
+        return self._symbolic(args)
+      if self.input_spec.is_symbolic(args):
+        return self._symbolic(args)
+      if self.input_spec.is_numerical(args):
+        return self._numerical(args)
+      raise TypeError(f"{self.name}: inputs mix Expr and numerical leaves; wrap numerical constants in scaly.const for a symbolic call")
 
-    An empty call evaluates numerically unless the function is symbolic-only. Use ``symbolic_call()`` to embed a zero-input call.
-    """
-    if self.symbolic_only:
+    def symbolic_call(self, *args: Any) -> Any:
+      """Embed a call using one symbolic argument per declared parameter."""
       return self._symbolic(args)
-    if self.input_spec.is_symbolic(args):
-      return self._symbolic(args)
-    if self.input_spec.is_numerical(args):
+
+    def numerical_call(self, *args: Any) -> Any:
+      """Compile and evaluate one numerical argument per declared parameter."""
+      if self.symbolic_only:
+        raise TypeError(f"{self.name}: symbolic-only function cannot be called numerically; call it inside a @sc.function")
       return self._numerical(args)
-    raise TypeError(f"{self.name}: inputs mix Expr and numerical leaves; wrap numerical constants in scaly.const for a symbolic call")
 
-  def symbolic_call[*Ss](self: ConcreteFunction[tuple[*Ss], NumericalInputs, SymbolicOutputs, NumericalOutputs], *args: *Ss) -> SymbolicOutputs:
-    """Embed a call using one symbolic argument per declared parameter."""
-    return self._symbolic(args)
-
-  def _symbolic(self, args: tuple[Any, ...]) -> SymbolicOutputs:
+  def _symbolic(self, args: tuple[Any, ...]) -> Any:
     actuals = self.input_spec.flatten_symbolic(args, f"{self.name}.symbolic_call")
-    return cast(SymbolicOutputs, self.output_spec.unflatten(self._call(actuals)[: len(self.outputs)]))
+    return self.output_spec.unflatten(self._call(actuals)[: len(self.outputs)])
 
   def _call(self, actuals: Sequence[Expr]) -> tuple[Expr, ...]:
     """One ``CALL`` node per result, all of one invocation."""
@@ -391,15 +393,9 @@ class ConcreteFunction[SymbolicInputs, NumericalInputs, SymbolicOutputs, Numeric
       for i, out in enumerate(self.results)
     )
 
-  def numerical_call[*Ns](self: ConcreteFunction[SymbolicInputs, tuple[*Ns], SymbolicOutputs, NumericalOutputs], *args: *Ns) -> NumericalOutputs:
-    """Compile and evaluate one numerical argument per declared parameter."""
-    if self.symbolic_only:
-      raise TypeError(f"{self.name}: symbolic-only function cannot be called numerically; call it inside a @sc.function")
-    return self._numerical(args)
-
-  def _numerical(self, args: tuple[Any, ...]) -> NumericalOutputs:
+  def _numerical(self, args: tuple[Any, ...]) -> Any:
     actuals = self.input_spec.flatten_numerical(args, f"{self.name}.numerical_call")
-    return cast(NumericalOutputs, self.output_spec.unflatten(self._flat_numerical_call(*actuals)))
+    return self.output_spec.unflatten(self._flat_numerical_call(*actuals))
 
   def compile(self) -> None:
     """Compile ahead of the first numerical call, or reuse the cached library."""

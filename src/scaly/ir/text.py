@@ -26,6 +26,7 @@ from .types import CanonicalPattern, TensorType, dtypes
 
 if TYPE_CHECKING:
   from ..function.concrete import ConcreteFunction
+  from ..function.extern import _Extern
   from ..function.model import Function
 
 
@@ -95,11 +96,11 @@ def render_expr_assembly(obj: Function | ConcreteFunction | Expr | Iterable[Expr
   raise TypeError(f"render_expr_assembly expects a ConcreteFunction, an Expr, or an iterable of Expr, got {type(obj).__name__}")
 
 
-def _expr_callees(fun: ConcreteFunction) -> list[ConcreteFunction]:
+def _expr_callees(fun: ConcreteFunction) -> list[ConcreteFunction | _Extern]:
   seen: set[int] = set()
-  ordered: list[ConcreteFunction] = []
+  ordered: list[ConcreteFunction | _Extern] = []
 
-  def visit(fn: ConcreteFunction) -> None:
+  def visit(fn: ConcreteFunction | _Extern) -> None:
     if id(fn) in seen:
       return
     seen.add(id(fn))
@@ -121,7 +122,7 @@ def _render_function_module(fun: ConcreteFunction) -> str:
   return "\n".join(lines)
 
 
-def _render_function_expr_assembly(fun: ConcreteFunction) -> str:
+def _render_function_expr_assembly(fun: ConcreteFunction | _Extern) -> str:
   ins = ", ".join(f"%{n}: {type_asm(e.type)}" for n, e in zip(fun.input_names, fun.inputs, strict=True))
   outs = ", ".join(f"%{n}: {type_asm(e.type)}" for n, e in zip(fun.output_names, fun.outputs, strict=True))
   if not fun.nodes:

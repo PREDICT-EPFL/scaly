@@ -48,7 +48,7 @@ def host(library=None):
 
   @sc.function("external_host")
   def evaluate(x: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "squared"], Annotated[sc.Scalar64, "total"]]:
-    return external(x)
+    return sc.tup(*external(x))
 
   return evaluate
 
@@ -257,4 +257,4 @@ def test_library_rejects_a_bare_string_for_a_sequence_field():
 
 def test_custom_derivative_of_an_extern_asks_for_a_wrapping_function():
   with pytest.raises(TypeError, match="wrap.*Function"):
-    sc.custom_derivative(pair(), sparsity=lambda of, wrt, shape: np.eye(*shape, dtype=bool))  # ty: ignore[no-matching-overload]
+    sc.custom_derivative(pair(), sparsity=lambda of, wrt, shape: np.eye(*shape, dtype=bool))  # ty: ignore[invalid-argument-type]

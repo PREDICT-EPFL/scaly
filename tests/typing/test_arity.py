@@ -12,6 +12,8 @@ from scaly.function.annotated import Tup
 from scaly.function.concrete import ConcreteFunction
 from scaly.function.spec import NumericalArray, _Spec
 from scaly.ir.types import CanonicalPattern
+from scaly.solvers.model import SolverInputs, SolverOutputs
+from scaly.solvers.qp import QPParams
 from scaly.solvers.stats import SolverStats
 
 Dense = sc.Expr[np.ndarray]
@@ -216,20 +218,17 @@ if TYPE_CHECKING:
   def bad_bounds(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=x.sum(), lb=(x, x))  # ty: ignore[invalid-explicit-return]
 
-  assert_type(quadratic_ipopt, sc.Solver[sc.Expr, np.ndarray, sc.Expr, np.ndarray])
+  assert_type(quadratic_ipopt, sc.Solver[sc.Vector3d, sc.Scalar64])
   assert_type(
     quadratic_ipopt.function,
-    sc.Function[
-      sc.Dual[tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
-      sc.Dual[tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
-    ],
+    sc.Function[SolverInputs[sc.Vector3d, sc.Scalar64], SolverOutputs[sc.Vector3d]],
   )
   assert_type(quadratic_ipopt(np.zeros(())), tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray])
   assert_type(quadratic_ipopt(np.zeros(()), x0=np.zeros(3)), tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray])
   assert_type(quadratic_ipopt(sc.sym("scale", ())), tuple[sc.Expr, sc.Expr, sc.Expr, sc.Expr])
   assert_type(
     filter_sqp,
-    sc.Solver[tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray], tuple[sc.Expr, sc.Expr], tuple[np.ndarray, np.ndarray]],
+    sc.Solver[Tup[sc.Vector2d, sc.Vector1d], Tup[sc.Vector4d, sc.Vector2d]],
   )
   assert_type(
     filter_sqp((np.zeros(4), np.zeros(2))),
@@ -242,14 +241,8 @@ if TYPE_CHECKING:
   assert_type(
     filter_sqp.function,
     sc.Function[
-      sc.Dual[
-        tuple[tuple[sc.Expr, sc.Expr], tuple[sc.Expr, sc.Expr], sc.Expr, sc.Expr, tuple[sc.Expr, sc.Expr]],
-        tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray], np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray]],
-      ],
-      sc.Dual[
-        tuple[tuple[sc.Expr, sc.Expr], tuple[sc.Expr, sc.Expr], sc.Expr, sc.Expr],
-        tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray], np.ndarray, np.ndarray],
-      ],
+      SolverInputs[Tup[sc.Vector2d, sc.Vector1d], Tup[sc.Vector4d, sc.Vector2d]],
+      SolverOutputs[Tup[sc.Vector2d, sc.Vector1d]],
     ],
   )
   assert_type(
@@ -276,7 +269,7 @@ if TYPE_CHECKING:
     ),
     tuple[tuple[sc.Expr, sc.Expr], tuple[sc.Expr, sc.Expr], sc.Expr, sc.Expr],
   )
-  assert_type(qp3_piqp, sc.Solver[sc.Expr, np.ndarray, sc.QPData[sc.Expr], sc.QPData[np.ndarray]])
+  assert_type(qp3_piqp, sc.Solver[sc.VectorXd, QPParams])
   assert_type(
     qp3_piqp.function.numerical_call(
       *(
@@ -337,7 +330,7 @@ if TYPE_CHECKING:
     return (x * x).sum() * p
 
   assert_type(template, sc.Function[Tup[sc.Expr[NumericalArray], Dense], Dense])
-  assert_type(template.instantiate((3, ())), ConcreteFunction[tuple[sc.Expr, sc.Expr], tuple[NumericalArray, np.ndarray], sc.Expr, np.ndarray])
+  assert_type(template.instantiate((3, ())), ConcreteFunction[Tup[sc.Expr[NumericalArray], Dense], Dense])
   assert_type(template.instantiate((3, ())).numerical_call(np.zeros(3), np.array(2.0)), np.ndarray)
   assert_type(template.instantiate((3, ())).input_shapes, tuple[tuple[int, ...], ...])
   assert_type(sc.forward(template), sc.Function[sc.Seeded[Tup[sc.AnyTensor, Dense], sc.AnyTensor], Dense])
@@ -350,7 +343,8 @@ if TYPE_CHECKING:
   def bare(x: sc.Expr, p: sc.Expr) -> sc.Expr:
     return x * p
 
-  assert_type(bare, sc.Function[sc.Dual[tuple[sc.Expr, sc.Expr], Any], sc.Dual[sc.Expr, Any]])
+  assert_type(bare, sc.Function[sc.Bare[sc.Expr, sc.Expr], sc.Dual[sc.Expr, Any]])
+  assert_type(bare(sc.sym("x", 3), sc.sym("p", ())), sc.Expr)
   assert_type(bare.symbolic_call(sc.sym("x", 3), sc.sym("p", ())), sc.Expr)
   bare.symbolic_call(np.zeros(3), sc.sym("p", ()))  # ty: ignore[invalid-argument-type]
 
@@ -358,14 +352,14 @@ if TYPE_CHECKING:
   def zero() -> sc.Expr:
     return sc.const(2.0)
 
-  assert_type(zero, sc.Function[sc.Dual[tuple[()], tuple[()]], sc.Dual[sc.Expr, NumericalArray]])
+  assert_type(zero, sc.Function[Tup[()], sc.AnyTensor])
   assert_type(zero(), NumericalArray)
 
   @sc.function(bare=True)
   def zero_pair() -> tuple[sc.Expr, sc.Expr]:
     return sc.const(1.0), sc.const(2.0)
 
-  assert_type(zero_pair, sc.Function[sc.Dual[tuple[()], tuple[()]], sc.Dual[tuple[sc.Expr, sc.Expr], Any]])
+  assert_type(zero_pair, sc.Function[Tup[()], sc.Dual[tuple[sc.Expr, sc.Expr], Any]])
 
   @sc.function
   def inferred(x: sc.Vector3d) -> sc.Tup[sc.Vector3d, sc.Tup[sc.Vector3d, sc.Scalar64]]:

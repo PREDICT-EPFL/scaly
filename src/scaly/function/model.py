@@ -37,25 +37,14 @@ from .spec import (
 if TYPE_CHECKING:
   from typing_extensions import TypeForm
   from ..solvers.stats import SolverStats
-  from .annotated import Dual, HasNum, HasSym, Tup, _SymTree
+  from .annotated import Dual, HasSym, Tup, _Dispatch, _NumericalCall, _SymbolicCall
 
   class _Instances:
     @overload
-    def __get__[SI, NI, SO, NO](
-      self, instance: Function[Dual[SI, NI], Dual[SO, NO]], owner: object = None
-    ) -> dict[Any, ConcreteFunction[SI, NI, SO, NO]]: ...
+    def __get__[P: HasSym[Any], R](self, instance: Function[P, R], owner: object = None) -> dict[Any, ConcreteFunction[P, R]]: ...
     @overload
-    def __get__(self, instance: object, owner: object = None) -> dict[Any, ConcreteFunction[Any, Any, Any, Any]]: ...
-    def __get__(self, instance: object, owner: object = None) -> dict[Any, ConcreteFunction[Any, Any, Any, Any]]: ...
-
-  class _Calls[SI, NI, SO, NO]:
-    """A function's call once its parameter and result declarations are read both ways."""
-
-    @overload
-    def __call__[*Ns](self: _Calls[SI, tuple[*Ns], SO, NO], *args: *Ns) -> NO: ...
-    @overload
-    def __call__[*Ss](self: _Calls[tuple[*Ss], NI, SO, NO], *args: *Ss) -> SO: ...
-    def __call__(self, *args: Any) -> Any: ...
+    def __get__(self, instance: object, owner: object = None) -> dict[Any, ConcreteFunction[Any, Any]]: ...
+    def __get__(self, instance: object, owner: object = None) -> dict[Any, ConcreteFunction[Any, Any]]: ...
 
   class _Sparsity[SI, NI]:
     """``Function.sparsity`` once the parameters are read both ways."""
@@ -82,39 +71,6 @@ if TYPE_CHECKING:
     def __get__[SI, NI](self, instance: Function[Dual[SI, NI], Any], owner: object = None) -> _Sparsity[SI, NI]: ...
     @overload
     def __get__[SI](self, instance: Function[HasSym[SI], Any], owner: object = None) -> _SymSparsity[SI]: ...
-    @overload
-    def __get__(self, instance: object, owner: object = None) -> object: ...
-    def __get__(self, instance: object, owner: object = None) -> object: ...
-
-  class _Single[I, O]:
-    def __call__[*Ts](self: _Single[tuple[*Ts], O], *args: *Ts) -> O: ...
-
-  # A declaration without two interpretations, such as a parameter annotated ``np.ndarray``, falls
-  # through to ``object``, which no call matches. A symbolic-only function has ``HasSym`` parameters
-  # without ``HasNum`` and accepts only symbolic arguments.
-  class _Dispatch:
-    @overload
-    def __get__[SI, NI, SO, NO](self, instance: Function[Dual[SI, NI], Dual[SO, NO]], owner: object = None) -> _Calls[SI, NI, SO, NO]: ...
-    @overload
-    def __get__[SI, NI](self, instance: Function[Dual[SI, NI], object], owner: object = None) -> _Calls[SI, NI, Any, Any]: ...
-    @overload
-    def __get__[SI, SO: _SymTree](self, instance: Function[HasSym[SI], SO], owner: object = None) -> _Single[SI, SO]: ...
-    @overload
-    def __get__(self, instance: object, owner: object = None) -> object: ...
-    def __get__(self, instance: object, owner: object = None) -> object: ...
-
-  class _Symbolic:
-    @overload
-    def __get__[SI, SO](self, instance: Function[HasSym[SI], HasSym[SO]], owner: object = None) -> _Single[SI, SO]: ...
-    @overload
-    def __get__[SI, SO: _SymTree](self, instance: Function[HasSym[SI], SO], owner: object = None) -> _Single[SI, SO]: ...
-    @overload
-    def __get__(self, instance: object, owner: object = None) -> object: ...
-    def __get__(self, instance: object, owner: object = None) -> object: ...
-
-  class _Numerical:
-    @overload
-    def __get__[NI, NO](self, instance: Function[HasNum[NI], HasNum[NO]], owner: object = None) -> _Single[NI, NO]: ...
     @overload
     def __get__(self, instance: object, owner: object = None) -> object: ...
     def __get__(self, instance: object, owner: object = None) -> object: ...
@@ -220,8 +176,8 @@ class Function[Parameters, Result]:
 
     instances: _Instances = field(init=False)
   else:
-    instances: dict[Any, ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
-  _argument_cache: dict[Any, ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
+    instances: dict[Any, ConcreteFunction[Any, Any]] = field(init=False, default_factory=dict)
+  _argument_cache: dict[Any, ConcreteFunction[Any, Any]] = field(init=False, default_factory=dict)
   _instance_names: dict[str, Any] = field(init=False, default_factory=dict)
   _record_tags: dict[type, tuple[str, int]] = field(init=False, default_factory=dict)
   _record_counts: dict[tuple[str, str, tuple[str, ...]], int] = field(init=False, default_factory=dict)
@@ -286,7 +242,7 @@ class Function[Parameters, Result]:
     specs = _Tuple(tuple(_read_spec(hint, p.name, name) for p, hint in zip(parameters, inputs, strict=True)))
     return _traced(Function(name, body, specs, None if outputs is None else _read_spec(outputs, name, name, output=True)))
 
-  def _build(self, types: tuple[TensorType, ...]) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _build(self, types: tuple[TensorType, ...]) -> ConcreteFunction[Any, Any]:
     assert self.inputs is not None
     inputs = self.inputs.with_types(types)
     skeleton = inputs.unflatten(types)
@@ -301,7 +257,7 @@ class Function[Parameters, Result]:
       symbolic_only=self.symbolic_only,
     )
 
-  def _build_materialized(self, spec: _Spec, skeleton: Any) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _build_materialized(self, spec: _Spec, skeleton: Any) -> ConcreteFunction[Any, Any]:
     types = _types(skeleton)
     inputs = spec.with_types(types)
     name = _mangle(self.name, skeleton, types, None, self._named(skeleton))
@@ -315,7 +271,7 @@ class Function[Parameters, Result]:
       symbolic_only=self.symbolic_only,
     )
 
-  def _build_bare(self, skeleton: Any, canonical: bool) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _build_bare(self, skeleton: Any, canonical: bool) -> ConcreteFunction[Any, Any]:
     layout: Literal["csr"] | None = "csr" if canonical or self.symbolic_only else None
     inputs = inferred_input_spec(skeleton, self._fn, layout=layout, use_param_names=self.symbolic_only)
     name = _mangle(self.name, skeleton, _types(skeleton), None, self._named(skeleton)) + ("_csr" if canonical and not self.symbolic_only else "")
@@ -337,7 +293,7 @@ class Function[Parameters, Result]:
     cls_tree = self._key_classes(skeleton)
     return key if cls_tree is None else (key, cls_tree)
 
-  def _cache(self, key: Any, build: Callable[[], ConcreteFunction[Any, Any, Any, Any]]) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _cache(self, key: Any, build: Callable[[], ConcreteFunction[Any, Any]]) -> ConcreteFunction[Parameters, Result]:
     if key not in self.instances:
       instance = build()
       if instance.name in self._instance_names and self._instance_names[instance.name] != key:
@@ -352,16 +308,10 @@ class Function[Parameters, Result]:
     def _result(self) -> Result: ...
 
     __call__ = _Dispatch()
-    symbolic_call = _Symbolic()
-    numerical_call = _Numerical()
+    symbolic_call = _SymbolicCall()
+    numerical_call = _NumericalCall()
 
-  @overload
-  def instantiate[SI, NI, SO, NO](
-    self: Function[Dual[SI, NI], Dual[SO, NO]], shapes: tuple[int | tuple[int, ...] | TensorType, ...] | None = None, /
-  ) -> ConcreteFunction[SI, NI, SO, NO]: ...
-  @overload
-  def instantiate(self, shapes: tuple[int | tuple[int, ...] | TensorType, ...] | None = None, /) -> ConcreteFunction[Any, Any, Any, Any]: ...
-  def instantiate(self, shapes: tuple[int | tuple[int, ...] | TensorType, ...] | None = None, /) -> ConcreteFunction[Any, Any, Any, Any]:
+  def instantiate(self, shapes: tuple[int | tuple[int, ...] | TensorType, ...] | None = None, /) -> ConcreteFunction[Parameters, Result]:
     """Bind input shape holes in flat leaf order and return the cached graph instance.
 
     A fully declared function needs no arguments. Bare functions must be bound by calling them.
@@ -411,10 +361,10 @@ class Function[Parameters, Result]:
     layouts = (() if self.inputs is None else self.inputs.with_types(types).layouts) + (() if self.outputs is None else self.outputs.layouts)
     return (types, layouts) if any(layout is not None for layout in layouts) else types
 
-  def _resolve(self, args: tuple[Any, ...], what: str) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _resolve(self, args: tuple[Any, ...], what: str) -> ConcreteFunction[Any, Any]:
     return self._prepare_arguments(args, what)[0]
 
-  def _prepare_arguments(self, args: tuple[Any, ...], what: str) -> tuple[ConcreteFunction[Any, Any, Any, Any], tuple[Any, ...]]:
+  def _prepare_arguments(self, args: tuple[Any, ...], what: str) -> tuple[ConcreteFunction[Any, Any], tuple[Any, ...]]:
     if self.symbolic_only and any(not isinstance(leaf, Expr) for leaf in _leaves(args)):
       raise TypeError(f"{what}: symbolic-only function requires Expr inputs; wrap numerical constants in scaly.const")
     spec_root = self.inputs
@@ -471,7 +421,7 @@ class Function[Parameters, Result]:
       prepared[index] = prepared[index][..., layout.permutation]
     return instance, cast(tuple[Any, ...], instance.input_spec.unflatten(tuple(prepared)))
 
-  def _bind(self, skeleton: Any, what: str, *, canonical: bool = False) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _bind(self, skeleton: Any, what: str, *, canonical: bool = False) -> ConcreteFunction[Any, Any]:
     """Select the instance for ``skeleton``.
 
     With ``canonical``, a bare instance stores its sparse leaves in canonical (CSR) order at both
@@ -518,8 +468,17 @@ class Function[Parameters, Result]:
       return instance.numerical_call(*prepared)
 
   @classmethod
-  def _from_instance(cls, instance: ConcreteFunction[Any, Any, Any, Any]) -> Function[Any, Any]:
-    function = cls(instance.name, instance.symbolic_call, instance.input_spec, instance.output_spec, symbolic_only=instance.symbolic_only)
+  def _from_instance[P, R](cls, instance: ConcreteFunction[P, R]) -> Function[P, R]:
+    function = cast(
+      Function[P, R],
+      cls(
+        instance.name,
+        cast(Callable[..., Any], instance.symbolic_call),
+        instance.input_spec,
+        instance.output_spec,
+        symbolic_only=instance.symbolic_only,
+      ),
+    )
     function._cache(function._instance_key(instance.input_spec.types), lambda: instance)
     return function
 
@@ -612,7 +571,7 @@ class Function[Parameters, Result]:
     return self.instantiate().solver_stats(name)
 
 
-def as_concrete(function: Function[Any, Any] | ConcreteFunction[Any, Any, Any, Any]) -> ConcreteFunction[Any, Any, Any, Any]:
+def as_concrete[P, R](function: Function[P, R] | ConcreteFunction[P, R]) -> ConcreteFunction[P, R]:
   """Resolve a fully specified declaration at a graph consumer's boundary."""
   return function.instantiate() if isinstance(function, Function) else function
 
@@ -627,11 +586,11 @@ def _traced[F: Function[Any, Any]](function: F) -> F:
 @dataclass(frozen=True, eq=False, repr=False)
 class _Derived(Function[Any, Any]):
   _source: Function[Any, Any] = field(kw_only=True)
-  _transform: Callable[[ConcreteFunction[Any, Any, Any, Any]], ConcreteFunction[Any, Any, Any, Any]] = field(kw_only=True)
+  _transform: Callable[[ConcreteFunction[Any, Any]], ConcreteFunction[Any, Any]] = field(kw_only=True)
   _source_skeleton: Callable[[Any], Any] = field(kw_only=True)
-  _transformed: dict[ConcreteFunction[Any, Any, Any, Any], ConcreteFunction[Any, Any, Any, Any]] = field(init=False, default_factory=dict)
+  _transformed: dict[ConcreteFunction[Any, Any], ConcreteFunction[Any, Any]] = field(init=False, default_factory=dict)
 
-  def _transformed_instance(self, skeleton: Any) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _transformed_instance(self, skeleton: Any) -> ConcreteFunction[Any, Any]:
     source_skeleton = self._source_skeleton(skeleton)
     declared = self._source.inputs
     if (
@@ -651,7 +610,7 @@ class _Derived(Function[Any, Any]):
       self._transformed[source] = self._transform(source)
     return self._transformed[source]
 
-  def _bind(self, skeleton: Any, what: str, *, canonical: bool = False) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _bind(self, skeleton: Any, what: str, *, canonical: bool = False) -> ConcreteFunction[Any, Any]:
     """Give each seed or multiplier whose dtype the declaration leaves open the bound source's dtype.
 
     The arguments of the source alone select its instance, so an open seed dtype takes the dtype
@@ -690,7 +649,7 @@ class _Derived(Function[Any, Any]):
         self._argument_cache[cache_key] = super()._bind(bound, what)
     return super()._bind(skeleton, what)
 
-  def _derive(self, skeleton: Any) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _derive(self, skeleton: Any) -> ConcreteFunction[Any, Any]:
     instance = self._transformed_instance(skeleton)
     expected = instance.input_spec.unflatten(instance.input_spec.types)
 
@@ -707,11 +666,11 @@ class _Derived(Function[Any, Any]):
       raise ValueError(f"{self.name}: seed or argument types do not match the bound source instance")
     return instance
 
-  def _build(self, types: tuple[TensorType, ...]) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _build(self, types: tuple[TensorType, ...]) -> ConcreteFunction[Any, Any]:
     assert self.inputs is not None
     return self._derive(self.inputs.unflatten(types))
 
-  def _build_bare(self, skeleton: Any, canonical: bool) -> ConcreteFunction[Any, Any, Any, Any]:
+  def _build_bare(self, skeleton: Any, canonical: bool) -> ConcreteFunction[Any, Any]:
     return self._derive(skeleton)
 
 
@@ -719,7 +678,7 @@ def lift(
   source: Function[Any, Any],
   inputs: _Spec | None,
   outputs: _Spec | None,
-  transform: Callable[[ConcreteFunction[Any, Any, Any, Any]], ConcreteFunction[Any, Any, Any, Any]],
+  transform: Callable[[ConcreteFunction[Any, Any]], ConcreteFunction[Any, Any]],
   *,
   name: str,
   source_skeleton: Callable[[Any], Any] = lambda skeleton: skeleton,

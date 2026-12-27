@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, NamedTuple, assert_type
 import numpy as np
 
 import scaly as sc
+from scaly.function.concrete import ConcreteFunction
 from scaly.ir.types import CanonicalPattern
 
 if TYPE_CHECKING:
@@ -143,6 +144,11 @@ if TYPE_CHECKING:
   # Plain tuples in sc.where still resolve to Expr (not tuple[float, float]).
   assert_type(sc.where(e > 0, (1.0, 2.0), (3.0, 4.0)), sc.Expr)
 
+  # Symbolic-only concrete instances preserve Symbolic[...].
+  assert_type(lower.instantiate(), ConcreteFunction[sc.Symbolic[Barrier, sc.Expr], Barrier])
+  assert_type(lower.instantiate()(b, e), Barrier)
+  assert_type(zero_arg.instantiate()(), Barrier)
+  zero_arg.instantiate().numerical_call()  # ty: ignore[not-callable]
   # Negative checks
   pure_tensors(arr, arr)  # ty: ignore[invalid-argument-type]
   pure_tensors.numerical_call(arr, arr)  # ty: ignore[not-callable]

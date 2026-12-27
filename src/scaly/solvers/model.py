@@ -14,7 +14,7 @@ from ..ir.layout import DenseLayout
 from ..function.concrete import ConcreteFunction
 from ..function.extern import CLibrary, _Extern
 from ..function.model import Function
-from ..function.annotated import Dual
+from ..function.annotated import DenseTensor, Tup
 from ..function.spec import _Leaf, _Spec, _Tuple, flat_parameters, flat_spec
 from ..ir.types import SparsityPattern, TensorType
 from .stages import StageLayout, detect_stage_layout
@@ -24,10 +24,13 @@ if TYPE_CHECKING:
   from ..codegen.toolchain import BuildRecipe
 
 
-type SolverFunction[SV, NV, SP, NP] = Function[
-  Dual[tuple[SV, SV, Expr, Expr, SP], tuple[NV, NV, np.ndarray, np.ndarray, NP]],
-  Dual[tuple[SV, SV, Expr, Expr], tuple[NV, NV, np.ndarray, np.ndarray]],
-]
+type SolverInputs[V, P] = Tup[V, V, DenseTensor, DenseTensor, P]
+"""The five inputs of a solver's plain ``Function``: ``(vars_init, lam_box0, lam_eq0, lam_ineq0, params)``."""
+
+type SolverOutputs[V] = Tup[V, V, DenseTensor, DenseTensor]
+"""The four outputs of a solver's plain ``Function``: ``(vars, lam_box, lam_eq, lam_ineq)``."""
+
+type SolverFunction[V, P] = Function[SolverInputs[V, P], SolverOutputs[V]]
 """The plain ``Function`` behind a ``Solver``: inputs ``(vars_init, lam_box0, lam_eq0, lam_ineq0, params)``,
 outputs ``(vars, lam_box, lam_eq, lam_ineq)``."""
 
