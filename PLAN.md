@@ -9,7 +9,7 @@ vectorizes the loop over their terms, transposes the operand and adds in order.
 | A group of sums fills four registers, columns first and then rows | `schedule.py`, `bufferize.py` | done |
 | Partial sums of a group of rows are in registers of their own | `bufferize.py`, `vector.py` | done |
 | Counts on 33 programs with GCC 13, GCC 15 and Clang, timing on the Mac and with GCC 13 on ARM | `internal/scratch/gcc13_2026-12-27/` | done |
-| Ask Ted for one timing run on hosted x86 machines | | next |
+| One timing run on two hosted x86 machines (Ted agreed to one) | `internal/scratch/gcc13_2026-12-27/hosted_runs/`, `hosted_cmp.py` | done |
 | Docs | `docs/how_it_works/lowering.md` | done |
 | Snapshots, pruning, review | | after the first of the three pull requests has merged |
 
@@ -23,5 +23,16 @@ vectorizes the loop over their terms, transposes the operand and adds in order.
 - Inside a body that already runs in lanes, four outputs fill four registers, so no rows are added (`npmpc_decoder` lost 5%).
 - The loop interchange for sums that overflow L1 still does not see through promised bounds. Letting it do so made transposed
   triangular solves 10 to 59% slower on the Mac.
+- Accepted cost: with Clang on x86, a triangular solve with exactly four right-hand sides is 26 to 29% slower than main (still 28
+  to 41% faster than before #703), because the lone group of four takes two registers of two lanes there. One register of four
+  lanes would fix it and make the same solve 54% slower with GCC 13 on ARM. Writing both and choosing in C would grow every such kernel.
 
 ## Left out
+- The 64x512x12 product is 17 to 26% slower than before #703 with both compilers on x86 (main is 2.7 to 3.8 times slower). Its sums
+  do not fit in L1, so `accumulate` interchanges the loops instead of grouping the sums. Owner: #74, which does not say so yet.
+
+## To do once #706 has merged
+
+- It writes every loop of one step out in place (`remove_trivial_loops` in `_Bufferize.run`), so the one-step case of `steps` in
+  `bufferize.py` is no longer needed. Remove it, then check that the emitted C does not change.
+- It conflicts with this branch in `tests/passes/range/test_nest.py` only.
