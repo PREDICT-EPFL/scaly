@@ -164,6 +164,7 @@ tests/ad/test_custom_derivative.py::test_incomplete_rules_raise[kwargs2-together
 tests/ad/test_custom_derivative.py::test_incomplete_rules_raise[kwargs3-tangent= needs fwd=]
 tests/ad/test_custom_derivative.py::test_incomplete_rules_raise[kwargs4-tangent= needs fwd=]
 tests/ad/test_custom_derivative.py::test_incomplete_rules_raise[kwargs5-not both]
+tests/ad/test_custom_derivative.py::test_one_mapped_direction_skips_local_coloring
 tests/ad/test_custom_derivative.py::test_residual_names_avoid_output_names
 tests/ad/test_custom_derivative.py::test_reverse_compaction_checks_each_callee_once
 tests/ad/test_custom_derivative.py::test_reverse_coordinate_maps_preserve_custom_cotangent_derivatives[direct-broadcast]

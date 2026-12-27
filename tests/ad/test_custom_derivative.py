@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import scaly as sc
-from scaly.ad import finite_difference
+from scaly.ad import calls, finite_difference
 from scaly.codegen import render_c_source
 from scaly.function.model import as_concrete
 from scaly.ir.expr import is_map, ExprOp, topo
@@ -518,6 +518,23 @@ def test_a_carried_scan_reads_the_residuals_of_its_own_step() -> None:
   callee = as_concrete(step)
   assert not [node for g in _reached(twice) for node in topo(g.results) if node.op == ExprOp.CALL and node.attrs["callee"] is callee]
   np.testing.assert_allclose(twice(np.array(0.7)), 3.0 * 0.7**2 * 3.0 * 0.7, rtol=1e-15)
+
+
+def test_one_mapped_direction_skips_local_coloring(monkeypatch) -> None:
+  def unexpected_coloring(*args):
+    pytest.fail("a single direction cannot benefit from local coloring")
+
+  monkeypatch.setattr(calls, "_callee_mask", unexpected_coloring)
+
+  @sc.function
+  def square_entry(x: sc.Scalar64):
+    return x * x
+
+  @sc.function
+  def direction(x: sc.Vector3d, v: sc.Vector3d):
+    return sc.jvp(sc.vmap(square_entry, 3)(x), x, v)
+
+  np.testing.assert_allclose(direction(POINT, POINT), 2.0 * POINT**2, rtol=1e-14)
 
 
 def test_a_mapped_residual_belongs_to_the_mapped_invocation() -> None:

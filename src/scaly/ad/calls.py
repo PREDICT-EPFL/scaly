@@ -439,6 +439,8 @@ def _periodic_seed_tiles(
 
 
 def _local_seed_colors(callee: ConcreteFunction[Any, Any], output: int, formal: int, nseed: int) -> tuple[csr_array, tuple[int, ...]] | None:
+  if nseed <= 1:
+    return None
   mask = _callee_mask(callee, output, formal, {})
   out, inp = callee.results[output], callee.inputs[formal]
   if out.type.pattern is not None or inp.type.pattern is not None:
