@@ -11,7 +11,8 @@ vectorizes the loop over their terms, transposes the operand and adds in order.
 | Counts on 33 programs with GCC 13, GCC 15 and Clang, timing on the Mac and with GCC 13 on ARM | `internal/scratch/gcc13_2026-12-27/` | done |
 | One timing run on two hosted x86 machines (Ted agreed to one) | `internal/scratch/gcc13_2026-12-27/hosted_runs/`, `hosted_cmp.py` | done |
 | Docs | `docs/how_it_works/lowering.md` | done |
-| Snapshots, pruning, review | | after the first of the three pull requests has merged |
+| Pruning (Sol): 14 cases deleted, 10 restored, one assertion tightened | tests | done, 289 to 275 tests |
+| Snapshots, node-ID baseline, review | | after the first of the three pull requests has merged |
 
 ## Decisions
 - Registers are written out in the C, instead of stopping GCC's loop vectorizer at these loops: the latter needs an
