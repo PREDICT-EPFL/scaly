@@ -425,9 +425,11 @@ def _accumulate_broadcast(total: Expr, cot: Expr) -> Expr:
   if cot.type.pattern is not None or cot.size <= 1:
     return total + cot
 
+  zero_preserving = {ExprOp.ADD, ExprOp.SELECT}
+
   def operands(node: Expr) -> tuple[Expr, ...]:
     # Addition, selection and boolean ops cannot turn the sign of a scatter's zero into a nonzero value.
-    pointwise = node.op in {ExprOp.ADD, ExprOp.SELECT} or (node.type.dtype.is_bool and node.op in ELEMENTWISE)
+    pointwise = node.op in zero_preserving or (node.type.dtype.is_bool and node.op in ELEMENTWISE)
     return node.args if node.size > 1 and pointwise else ()
 
   address = None
@@ -441,7 +443,7 @@ def _accumulate_broadcast(total: Expr, cot: Expr) -> Expr:
         node.op, tuple(scalars[a] for a in args), TensorType((), node.type.dtype, node.type.diff), attrs=dict(node.attrs), lowering=node.lowering
       )
       # Only the value operands determine whether a select is zero away from the address.
-      if node.op in {ExprOp.ADD, ExprOp.SELECT} and all(a in zero_elsewhere for a in args[-2:]):
+      if node.op in zero_preserving and all(a in zero_elsewhere for a in args[-2:]):
         zero_elsewhere.add(node)
     elif node.op == ExprOp.SCATTER and node.shape == cot.shape and node.attrs["combine"] == "add":
       base, index, update = node.args

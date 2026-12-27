@@ -15,7 +15,7 @@ from scaly.passes.range.rangeify import _CONTROL, _RULES
 ROOT = Path(__file__).resolve().parents[1] / "src" / "scaly"
 ELEMENTWISE = COMMON_ELEMENTWISE_UNARY | COMMON_ELEMENTWISE_BINARY | COMMON_ELEMENTWISE_TERNARY
 
-# The elementwise table names every member once; elsewhere only arithmetic identities may.
+# The elementwise table names every member once. Pin individual references elsewhere.
 EXISTING_ELEMENTWISE_REFERENCES = {
   ("ad/rules.py", "ELEMENTWISE"): " ".join(op.name for op in ELEMENTWISE),
   ("passes/expr.py", "_structural_key"): "ADD MUL",
@@ -23,6 +23,7 @@ EXISTING_ELEMENTWISE_REFERENCES = {
   # The masked cotangent a select sends, and the one op whose dtype is its own target.
   ("ad/rules.py", "_mask_of"): "SELECT",
   ("ad/rules.py", "_extremum_partial"): "MAXIMUM",
+  ("ad/rules.py", "_accumulate_broadcast"): "ADD SELECT",
   ("ir/expr_spec.py", "_elementwise_shape_dtype"): "CAST",
   # A sum of scatters accumulates into one buffer at lowering.
   ("passes/range/rangeify.py", "_terms"): "ADD",
