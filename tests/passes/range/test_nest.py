@@ -294,6 +294,12 @@ def test_a_loop_of_one_step_takes_its_early_exit_with_it() -> None:
   assert remove_trivial_loops([early]) == [early]
 
 
+def test_a_loop_of_one_step_still_sets_a_name_declared_outside_it() -> None:
+  declare, update = p.assign("x", p.const_int(1), declare=True), p.assign("x", p.const_int(7))
+  read = p.store(p.view(p.buffer("y", dtypes.int64, (1,)), [p.const_int(0)]), p.var("x"))
+  assert remove_trivial_loops([declare, p.for_(p.range_("i", 0, 1), [update]), read]) == [declare, update, read]
+
+
 def _unbound(stmt: ProgramNode, bound: frozenset[str] = frozenset()) -> set[str]:
   """Loop variables read below ``stmt`` that no enclosing range binds."""
   if stmt.op == ProgramOp.FOR:

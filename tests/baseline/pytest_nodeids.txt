@@ -5179,6 +5179,7 @@ tests/passes/range/test_mapped_stages.py::test_stencil_rewrite_work_is_independe
 tests/passes/range/test_mapped_stages.py::test_transpose_gather_discards_unused_scalar_outputs[31]
 tests/passes/range/test_mapped_stages.py::test_transpose_gather_discards_unused_scalar_outputs[4]
 tests/passes/range/test_mapped_stages.py::test_two_block_gathers_upstream_of_map_still_fuse
+tests/passes/range/test_nest.py::test_a_loop_of_one_step_still_sets_a_name_declared_outside_it
 tests/passes/range/test_nest.py::test_a_loop_of_one_step_takes_its_early_exit_with_it
 tests/passes/range/test_nest.py::test_concat_skips_an_empty_piece
 tests/passes/range/test_nest.py::test_elementwise_matches_numpy[empty_columns]

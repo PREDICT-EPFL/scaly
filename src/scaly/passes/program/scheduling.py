@@ -32,7 +32,7 @@ def remove_trivial_loops(body: Sequence[ProgramNode]) -> list[ProgramNode]:
   for stmt in body:
     for name, value in constants.items():
       stmt = substitute_var(stmt, name, value, _fold_index)
-    if stmt.op == ProgramOp.ASSIGN and stmt.args[0].op == ProgramOp.CONST_INT:
+    if stmt.op == ProgramOp.ASSIGN and stmt.attrs.get("declare") and stmt.args[0].op == ProgramOp.CONST_INT:
       target = stmt.attrs["target"]
       if sum(n.op == ProgramOp.ASSIGN and n.attrs["target"] == target for n in walk_program(p.block(*body))) == 1:
         constants[target] = stmt.args[0]
