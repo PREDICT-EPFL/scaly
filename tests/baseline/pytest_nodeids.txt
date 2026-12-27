@@ -5380,6 +5380,7 @@ tests/passes/range/test_scalar_hint.py::test_a_hint_that_leaves_loops_names_the_
 tests/passes/range/test_scalar_hint.py::test_a_hint_that_leaves_loops_names_the_operation[narrow_scan]
 tests/passes/range/test_scalar_hint.py::test_a_hint_that_leaves_loops_names_the_operation[updates]
 tests/passes/range/test_scalar_hint.py::test_a_hint_that_leaves_loops_names_the_operation[while]
+tests/passes/range/test_scalar_hint.py::test_a_hint_that_leaves_loops_names_the_operation[while_beside_an_update]
 tests/passes/range/test_scalar_hint.py::test_a_hinted_function_whose_merged_loops_leave_gaps_is_written_out[False]
 tests/passes/range/test_scalar_hint.py::test_a_hinted_function_whose_merged_loops_leave_gaps_is_written_out[True]
 tests/passes/range/test_scalarize.py::test_a_compressed_unroll_keeps_a_runtime_call_as_a_read

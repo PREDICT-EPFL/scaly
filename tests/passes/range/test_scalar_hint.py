@@ -117,6 +117,11 @@ _REFUSED = {
     (sc.Vector3d, _Indices),
     "an indexed update (an index is known only at run time)",
   ),
+  "while_beside_an_update": (
+    lambda x, i: sc.concat([_update_of_a_copy(x, i), sc.while_loop(large, halve, x, max_iter=20)[0]]),
+    (sc.Vector3d, _Index),
+    "`sc.while_loop` of `halve` (its number of steps is known only at run time)",
+  ),
   "large_product": (lambda x: x @ x.T, (Annotated[sc.MatrixXd, (60, 60)],), "a result of size 3600 (it is too large to write out)"),
 }
 
@@ -145,7 +150,7 @@ def test_a_hint_that_leaves_loops_names_the_operation(case) -> None:
   assert "for (long long" in source
   (warning,) = caught
   assert f"'refused_{case}'" in str(warning.message)
-  assert str(warning.message).endswith(operation)
+  assert str(warning.message).endswith(f" left loops in its code, for {operation}")
   assert warning.filename == __file__
 
 

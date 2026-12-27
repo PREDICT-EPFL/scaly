@@ -298,7 +298,8 @@ nodes combine into the policy for that function:
 
 A `block` hint anywhere in a function wins over `.scalar()`. Some work cannot
 be written out even with the hint, such as a loop whose length is known only at
-run time. Scaly then keeps that loop and
+run time, or loops of more than 65,536 steps in one function. Scaly then keeps
+the loop and
 [warns](../guide/codegen.md#loops-or-scalar-code), naming the operation. Under
 `auto`, the size limits are fields of `ScheduleTarget` in
 `passes/range/schedule.py`: 4096 scalar operations for the ranges one function

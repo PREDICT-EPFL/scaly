@@ -645,8 +645,7 @@ def scalarize(stores: RangeGraph, target: ScheduleTarget, *, templates: Callable
     return kind == "loop" or any(g.lowering not in {"block", "opaque"} and loops_in(g) for g in called)
 
   def report(g: RangeGraph) -> None:
-    # A loop that nothing refused is there for an update that was, such as the copy the update writes into.
-    left = [n for n in order(g) if rolled(n) or n in refused]
+    left = [n for n in order(g) if rolled(n)]
     for n in [n for n in left if n.attrs.get("invocation", n) in refused] or left:
       error = refused.get(n.attrs.get("invocation", n), _Dynamic("it cannot be written out"))
       ignored[g.name, f"{error.operation or _operation(n)} ({error})"] = None
