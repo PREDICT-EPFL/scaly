@@ -269,13 +269,13 @@ def _use_avx512() -> bool:
   return _native_avx512_supported(_host_cpu()) if AVX512 is None else AVX512
 
 
-type _CompilerKey = tuple[tuple[str, ...], str, int, int, frozenset[tuple[str, str]]]
+type _CompilerKey = tuple[tuple[str, ...], str, int, int, str | None]
 
 
 def _compiler_key(command: tuple[str, ...]) -> _CompilerKey:
   executable = Path(shutil.which(command[0]) or command[0]).resolve()
   stat = executable.stat()
-  return command, str(executable), stat.st_size, stat.st_mtime_ns, frozenset(os.environ.items())
+  return command, str(executable), stat.st_size, stat.st_mtime_ns, os.environ.get("MACOSX_DEPLOYMENT_TARGET")
 
 
 def _native_flags(command: tuple[str, ...]) -> tuple[str, ...]:

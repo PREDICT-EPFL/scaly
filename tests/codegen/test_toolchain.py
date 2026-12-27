@@ -561,17 +561,20 @@ def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monke
     if args[-1] == "--version":
       return subprocess.CompletedProcess(args, 0, outputs["version"], "")
     probes += 1
-    version = os.environ.get("SCALY_TEST_CC_VERSION", first.read_text().strip())
+    version = first.read_text().strip()
+    deployment = os.environ["MACOSX_DEPLOYMENT_TARGET"]
     target = "__aarch64__" if "-mcpu=native" in args and "--target=plain" not in args else "PLAIN"
-    macros = f"{outputs['macros']}#define __clang_major__ {version}\n#define {target} 1\n"
+    macros = f"{outputs['macros']}#define __clang_major__ {version}\n#define {target} 1\n#define DEPLOYMENT_TARGET {deployment}\n"
     return subprocess.CompletedProcess(args, 0, macros, "")
 
   monkeypatch.setattr(toolchain.subprocess, "run", run)
   monkeypatch.setattr(toolchain.platform, "machine", lambda: "arm64")
   monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
+  monkeypatch.setenv("MACOSX_DEPLOYMENT_TARGET", "13.0")
   assert toolchain.native_recipe(command).vector_width == 2
   assert toolchain.no_slp_flags(command) == ("-fno-slp-vectorize",)
   before = toolchain.compiler_fingerprint(command)
+  monkeypatch.setenv("SCALY_TEST_UNRELATED", "changed")
   assert toolchain.compiler_fingerprint(command) == before
   assert probes == 1
 
@@ -591,12 +594,12 @@ def test_compiler_fingerprint_changes_with_the_compiler_and_host(tmp_path, monke
     second.write_text("19\n")
     second.replace(first)
   elif change == "environment":
-    monkeypatch.setenv("SCALY_TEST_CC_VERSION", "19")
+    monkeypatch.setenv("MACOSX_DEPLOYMENT_TARGET", "14.0")
   else:
     monkeypatch.setattr(toolchain.platform, "machine", lambda: "x86_64")
 
   assert toolchain.native_recipe(command).vector_width == (1 if change in {"command", "target"} else 2)
-  assert toolchain.no_slp_flags(command) == (() if change in {"executable", "environment"} else ("-fno-slp-vectorize",))
+  assert toolchain.no_slp_flags(command) == (() if change == "executable" else ("-fno-slp-vectorize",))
   assert toolchain.compiler_fingerprint(command) != before
   assert probes == 2
 
