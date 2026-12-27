@@ -501,10 +501,11 @@ def test_build_recipe_validates_render_controls() -> None:
 
 
 @pytest.mark.parametrize("macros,expected", [("__AVX512F__", 8), ("__AVX__", 4), ("__SSE2__", 2), ("__aarch64__", 2), ("", 1)])
-def test_native_recipe_uses_compiler_target_macros(monkeypatch, macros: str, expected: int) -> None:
+def test_native_recipe_uses_compiler_target_macros(tmp_path, monkeypatch, macros: str, expected: int) -> None:
   from scaly.codegen import toolchain
 
-  toolchain._probe_native_macros.cache_clear()
+  executable = tmp_path / "cc"
+  executable.touch()
   toolchain._native_recipe.cache_clear()
   commands = []
 
@@ -515,11 +516,10 @@ def test_native_recipe_uses_compiler_target_macros(monkeypatch, macros: str, exp
   monkeypatch.setattr(toolchain, "_host_cpu", lambda: None)
   monkeypatch.setattr(toolchain.subprocess, "run", preprocess)
   monkeypatch.setattr(toolchain.platform, "libc_ver", lambda: ("", ""))
-  recipe = toolchain.native_recipe(("cc",))
+  recipe = toolchain.native_recipe((str(executable),))
   assert recipe.vector_width == expected
   assert recipe.vector_libm == "none"
   assert commands[0][-5:] == ["-dM", "-E", "-x", "c", "-"]
-  toolchain._probe_native_macros.cache_clear()
   toolchain._native_recipe.cache_clear()
 
 
