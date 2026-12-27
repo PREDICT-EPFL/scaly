@@ -271,8 +271,10 @@ PROBLEMS = {
   "one_sided_masses": lambda: _one_sided(oscillating_masses(6)),
   "partly_one_sided_masses": lambda: _partly_one_sided(oscillating_masses(6)),
 }
-# the problems a test runs on, the long horizon only with the slow tests
-_cases = lambda names: [pytest.param(name, marks=pytest.mark.slow) if name == "oscillating_masses_76" else name for name in names]  # noqa: E731
+
+
+def _cases(names):
+  return [name if name == "chain_mass_2_15" else pytest.param(name, marks=pytest.mark.slow) for name in names]
 
 
 @pytest.mark.parametrize("backend", [piqp_scaly.SPARSE, SPARSE_MULTISTAGE], ids=lambda backend: backend.name)

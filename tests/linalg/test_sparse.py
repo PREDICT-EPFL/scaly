@@ -100,8 +100,14 @@ def _factor_and_solve(a: np.ndarray, ordering: Ordering):
   return run
 
 
-@pytest.mark.parametrize("ordering", ORDERINGS)
-@pytest.mark.parametrize("name", list(PATTERNS))
+@pytest.mark.parametrize(
+  ("name", "ordering"),
+  [
+    pytest.param(name, ordering, marks=pytest.mark.slow if name == "banded" and ordering != "natural" else ())
+    for name in PATTERNS
+    for ordering in ORDERINGS
+  ],
+)
 def test_factors_and_solves_match_scipy(name: str, ordering: Ordering) -> None:
   rng = np.random.default_rng(1)
   mask = PATTERNS[name]()

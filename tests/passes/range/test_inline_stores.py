@@ -188,7 +188,8 @@ def _tree_size(depth: int, different_coords: bool) -> int:
   return size(seen["pass:pack_workspace"])
 
 
-def test_a_chain_reading_each_value_twice_lowers_in_linear_time(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("depth", [20, pytest.param(200, marks=pytest.mark.slow)])
+def test_a_chain_reading_each_value_twice_lowers_in_linear_time(monkeypatch: pytest.MonkeyPatch, depth: int) -> None:
   visits = 0
   rewrite = symbolic.SIMPLIFY.rewrite
 
@@ -201,10 +202,10 @@ def test_a_chain_reading_each_value_twice_lowers_in_linear_time(monkeypatch: pyt
   # Inlining each value into both readers doubles the tree at every level.
   for different_coords in (False, True):
     visits = 0
-    small = _tree_size(200, different_coords)
+    small = _tree_size(depth, different_coords)
     small_visits = visits
     visits = 0
-    assert _tree_size(2000, different_coords) <= 11 * small
+    assert _tree_size(10 * depth, different_coords) <= 11 * small
     assert visits <= 11 * small_visits
 
 

@@ -324,8 +324,7 @@ def test_cases_follow_piqp(case):
   assert_same_result(ours.result, ref)
 
 
-# Small enough to generate in seconds; the rest of the 48 run with the slow tests.
-FAST_PROBLEMS = ("HS21", "HS35", "HS118", "QAFIRO", "DUALC1")
+FAST_PROBLEMS = ("HS21", "HS35", "HS118", "QAFIRO")
 JITTER_SCALES = (1e-13, 1e-12, 1e-11, 1e-10)
 
 
