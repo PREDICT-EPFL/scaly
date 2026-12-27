@@ -7,6 +7,7 @@ one-way is what lets AD ask this module for a pattern.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -135,7 +136,10 @@ def column_coloring(sparsity: SparsityPattern) -> tuple[int, ...]:
   """
   rows, inverse = np.unique(np.asarray(sparsity.rows, dtype=np.int64), return_inverse=True)
   mask = _incidence((len(rows), sparsity.shape[1]), inverse, np.asarray(sparsity.cols, dtype=np.int64))
-  csr, csc = mask.tocsr(), mask.tocsc()
+  csr = mask.tocsr()
+  if np.any(np.diff(csr.indptr) == sparsity.shape[1]):
+    return tuple(range(sparsity.shape[1]))
+  csc = mask.tocsc()
   row_ptr, col_ind = csr.indptr, csr.indices
   col_ptr, row_ind = csc.indptr, csc.indices
   colors: list[int] = []
@@ -655,52 +659,52 @@ def star_coloring(sparsity: SparsityPattern) -> tuple[int, ...]:
   if rows != cols:
     raise ValueError(f"star coloring requires a square sparsity pattern, got {sparsity.shape}")
 
-  neighbors = [set() for _ in range(rows)]
+  preceding = [set() for _ in range(rows)]
   for row, col in zip(sparsity.rows, sparsity.cols, strict=True):
-    if row != col:
-      neighbors[row].add(col)
-      neighbors[col].add(row)
+    if row < col:
+      preceding[col].add(row)
+    elif col < row:
+      preceding[row].add(col)
 
-  colors = [-1] * rows
+  colors: list[int] = []
+  # For each color, store its only neighbor or -1 once two exist.
+  by_color: list[dict[int, int]] = []
+  # The colors of neighboring centers in two-color stars with at least two leaves.
+  center_colors: defaultdict[int, set[int]] = defaultdict(set)
+  # Release each adjacency set as its color map takes over.
+  preceding.reverse()
   for vertex in range(rows):
+    adjacent = preceding.pop()
+    current: dict[int, int] = {}
+    forbidden: set[int] = set()
+    for neighbor in adjacent:
+      forbidden.update(center_colors.get(neighbor, ()))
+      other_color = colors[neighbor]
+      first = current.setdefault(other_color, neighbor)
+      # For two neighbors of one color, forbid colors that would extend either end of the path.
+      if first != neighbor:
+        if first != -1:
+          forbidden.update(by_color[first])
+          current[other_color] = -1
+        forbidden.update(by_color[neighbor])
+    forbidden.update(current)
     color = 0
-    while _star_color_conflicts(vertex, color, colors, neighbors):
+    while color in forbidden:
       color += 1
-    colors[vertex] = color
+    colors.append(color)
+    by_color.append(current)
+
+    for neighbor in adjacent:
+      other_color = colors[neighbor]
+      if current[other_color] == -1:
+        center_colors[neighbor].add(color)
+      first = by_color[neighbor].setdefault(color, vertex)
+      if first != vertex:
+        center_colors[vertex].add(other_color)
+        if first != -1:
+          center_colors[first].add(other_color)
+          by_color[neighbor][color] = -1
   return tuple(colors)
-
-
-def _star_color_conflicts(vertex: int, color: int, colors: list[int], neighbors: list[set[int]]) -> bool:
-  """Return whether adding ``vertex`` with ``color`` creates a two-colored three-edge path."""
-  if any(colors[neighbor] == color for neighbor in neighbors[vertex] if colors[neighbor] >= 0):
-    return True
-
-  # The new vertex is an endpoint: vertex-u-w-x has colors c,d,c,d. Excluding u from the final
-  # neighbor check keeps this a simple path rather than the backtracking walk vertex-u-w-u.
-  for first in neighbors[vertex]:
-    first_color = colors[first]
-    if first_color < 0 or first_color == color:
-      continue
-    for middle in neighbors[first]:
-      if colors[middle] != color:
-        continue
-      if any(last != first and last != vertex and colors[last] == first_color for last in neighbors[middle]):
-        return True
-
-  # The new vertex is internal: first-vertex-middle-last has colors d,c,d,c. Two distinct
-  # neighbors of the vertex must share d, and the second one must have a c-colored neighbor.
-  by_color: dict[int, list[int]] = {}
-  for neighbor in neighbors[vertex]:
-    neighbor_color = colors[neighbor]
-    if neighbor_color >= 0:
-      by_color.setdefault(neighbor_color, []).append(neighbor)
-  for same_color_neighbors in by_color.values():
-    if len(same_color_neighbors) < 2:
-      continue
-    for middle in same_color_neighbors:
-      if any(last not in same_color_neighbors and last != vertex and colors[last] == color for last in neighbors[middle]):
-        return True
-  return False
 
 
 def _symmetrize_sparsity(sparsity: SparsityPattern) -> SparsityPattern:
