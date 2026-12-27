@@ -25,7 +25,6 @@ from ...ir.support import Support
 from ...ir.range_spec import spec_expanded, verify_range
 from .functions import ExprObserver, LoweringError, _function_names, _normalize_function, main_proc, workspace_dtype
 from ..program import PassTimer, ProgramObserver, optimize_program
-from ..program.scheduling import remove_empty_loops
 from ..program.vector import lower_vectors
 from .bufferize import bufferize
 from .demand import InputDemand, run_when_needed, write_what_is_read
@@ -145,16 +144,14 @@ def lower_function(
     if observe_range is not None and original is fun:
       observe_range("schedule", graph.stores)
     timed("verify_range", verify_range, graph, spec_expanded, _checked=verified)
-    body = remove_empty_loops(
-      timed(
-        "bufferize",
-        bufferize,
-        graph.stores,
-        scope,
-        {buf.attrs["name"]: buf for buf in params},
-        scheduled=scheduled,
-        procedure=branch,
-      )
+    body = timed(
+      "bufferize",
+      bufferize,
+      graph.stores,
+      scope,
+      {buf.attrs["name"]: buf for buf in params},
+      scheduled=scheduled,
+      procedure=branch,
     )
     lower_callees(body)
     proc = p.proc(symbol, params, body)
@@ -180,7 +177,6 @@ def lower_function(
 
   def branch(symbol: str, name: str, params: list[ProgramNode], body: list[ProgramNode], input_count: int) -> None:
     names.occupied.update((name, f"{name}_raw"))
-    body = remove_empty_loops(body)
     lower_callees(body)
     proc = p.proc(name, params, body)
     noinline = {"noinline": True} if functions[symbol][0].role == "forward" else {}

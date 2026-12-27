@@ -7,30 +7,40 @@ from collections.abc import Sequence
 
 from ...ir import program as p
 from ...ir.program import ProgramNode, ProgramOp
-from ..arith import CONSTANTS
+from ..arith import CONSTANTS, fold_program
 from ...utils.names import NameScope
-from ._common import trip_count
+from ._common import rebuild_program, substitute_var, trip_count
 
 MAX_SCALAR_DEPTH = 32
 
 
-def remove_empty_loops(body: Sequence[ProgramNode]) -> list[ProgramNode]:
-  """Drop statically empty loops and any enclosing loops left with no work."""
+def _fold_index(node: ProgramNode, args: tuple[ProgramNode, ...]) -> ProgramNode:
+  """``node`` with new ``args``, folding what a known loop variable decides: index arithmetic and selections, not sums of floats."""
+  node = rebuild_program(node, args)
+  return node if node.dtype.is_floating and node.op != ProgramOp.SELECT else fold_program(node)
+
+
+def remove_trivial_loops(body: Sequence[ProgramNode]) -> list[ProgramNode]:
+  """Drop loops without a step or without work, and put the body of a loop of one step in its place."""
   kept = []
   for stmt in body:
     if stmt.op == ProgramOp.FOR:
       rng, *children = stmt.args
       exit_var = stmt.attrs.get("exit_var")
-      if not exit_var and trip_count(rng) == 0:
+      trips = None if exit_var else trip_count(rng)
+      if trips == 0:
         continue
-      children = remove_empty_loops(children)
+      if trips == 1 and "vector_pending" not in stmt.attrs:
+        kept.extend(remove_trivial_loops([substitute_var(child, rng.attrs["name"], rng.args[0], _fold_index) for child in children]))
+        continue
+      children = remove_trivial_loops(children)
       if not children and stmt.args[1:] and not exit_var:
         continue
       stmt = ProgramNode(stmt.op, (rng, *children), {**stmt.attrs, "body_len": len(children)}, dtype=stmt.dtype)
     elif stmt.op == ProgramOp.IF:
-      stmt = ProgramNode(stmt.op, (stmt.args[0], *remove_empty_loops(stmt.args[1:])), stmt.attrs, dtype=stmt.dtype)
+      stmt = ProgramNode(stmt.op, (stmt.args[0], *remove_trivial_loops(stmt.args[1:])), stmt.attrs, dtype=stmt.dtype)
     elif stmt.op == ProgramOp.BLOCK:
-      stmt = p.block(*remove_empty_loops(stmt.args))
+      stmt = p.block(*remove_trivial_loops(stmt.args))
     kept.append(stmt)
   return kept
 

@@ -149,7 +149,6 @@ def test_specialized_scalar_sparse_extrema_keep_outer_coordinates(kind):
 def test_products_of_any_size_skip_the_columns_known_to_be_zero(width):
   mask = np.zeros(12)
   mask[[1, 2, 3, 8]] = 1
-  matrix, square, vector = Annotated[sc.MatrixXd, (width, 12)], Annotated[sc.MatrixXd, (width, width)], Annotated[sc.VectorXd, width]
 
   def layers(x, w, gate):
     d = x * mask
@@ -157,11 +156,13 @@ def test_products_of_any_size_skip_the_columns_known_to_be_zero(width):
       d = gate[:, None] * (w @ d) + d
     return d
 
-  inner = sc.Function.build(layers, (Annotated[matrix, "x"], Annotated[square, "w"], Annotated[vector, "gate"]), name="absent_columns")
-
-  @sc.function
-  def host(x: matrix, w: square, gate: vector):
-    return inner(x, w, gate)
+  formals = (
+    Annotated[sc.MatrixXd, (width, 12), "x"],
+    Annotated[sc.MatrixXd, (width, width), "w"],
+    Annotated[sc.VectorXd, width, "gate"],
+  )
+  inner = sc.Function.build(layers, formals, name="absent_columns")
+  host = sc.Function.build(lambda x, w, gate: inner(x, w, gate), formals, name="absent_columns_host")
 
   rng = np.random.default_rng(613)
   args = rng.normal(size=(width, 12)), rng.normal(size=(width, width)) / width, rng.normal(size=width)

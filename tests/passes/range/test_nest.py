@@ -11,10 +11,12 @@ import pytest
 
 import scaly as sc
 from scaly.ad.forward import jvp_many
+from scaly.codegen import render_c_module
 from scaly.codegen.toolchain import find_c_compiler
 from scaly.function.concrete import ConcreteFunction
 from scaly.ir.expr import Expr
 from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
+from scaly.passes.program._common import trip_count
 from scaly.passes.range import lower_function, main_proc
 from tests.passes.range.counting import executed
 
@@ -196,13 +198,12 @@ def test_leading_seed_matvec_access_maps() -> None:
   (product,) = [n for n in _nests(proc) if any(v.op == ProgramOp.VIEW and v.attrs["buffer"] == "S" for v in walk_program(n))]
   assert not _divides(product)
   batch = product.args[0]
-  (output,) = [n for n in product.args[1:] if n.op == ProgramOp.FOR]
-  row = output.args[0]
-  (reduction,) = [n for n in output.args[1:] if n.op == ProgramOp.FOR and n.args[0].attrs["kind"] == RangeKind.REDUCE]
-  assert _strides(product, "S", batch, row, reduction.args[0]) == [{batch.attrs["name"]: 5, reduction.args[0].attrs["name"]: 1}]
+  (reduction,) = [n for n in product.args[1:] if n.op == ProgramOp.FOR]
+  assert reduction.args[0].attrs["kind"] == RangeKind.REDUCE
+  assert _strides(product, "S", batch, reduction.args[0]) == [{batch.attrs["name"]: 5, reduction.args[0].attrs["name"]: 1}]
   assert any(n.op == ProgramOp.LOAD and n.args[0].attrs["buffer"] == "A" for n in walk_program(reduction))
-  assert [r.args[1].attrs["value"] for r in (batch, row)] == [3, 4]
-  assert _strides(product, "t", batch, row) == [{batch.attrs["name"]: 4, row.attrs["name"]: 1}] * 4
+  assert batch.args[1].attrs["value"] == 3
+  assert _strides(product, "t", batch) == [{batch.attrs["name"]: 4}] * 4  # one store for each of the four rows
 
 
 @needs_cc
@@ -230,14 +231,58 @@ def test_fusion_reads_a_transpose_and_a_broadcast_in_place() -> None:
   variable, are all evaluated in their consumer's loop."""
 
   def privates(fn: sc.Function) -> int:
-    from scaly.codegen import render_c_module
-
     proc = main_proc(render_c_module(fn, vector_width=1).program)
     return sum(s.op == ProgramOp.BUFFER and s.attrs["address_space"] == "private" for s in proc.args)
 
   assert privates(_compiled("nest_keep_transpose", ((3, 4),), lambda a: a.T.sin())) == 0
   assert privates(_compiled("nest_inline_broadcast", ((3, 4), (4,)), lambda a, b: (a * b).sin())) == 0
   assert privates(_compiled("nest_inline_scalar", ((), ()), lambda a, b: (a * b).sin() * a)) == 0
+
+
+@sc.function
+def _doubled(carry: Annotated[sc.VectorXd, 6]):
+  return 2 * carry
+
+
+def _padded_rows(p: Expr, g: Expr) -> Expr:
+  rows = sc.concat([g, sc.const(np.zeros(2))]).reshape((20, 7)).block()
+  return sc.concat([p @ rows[0], 2 * rows[1:].ravel()])
+
+
+def _padded_rows_reference(p: np.ndarray, g: np.ndarray) -> np.ndarray:
+  rows = np.concatenate([g, np.zeros(2)]).reshape(20, 7)
+  return np.concatenate([p @ rows[0], 2 * rows[1:].ravel()])
+
+
+_DECIDED = {
+  "sum_of_one": (((5,), (2, 5)), lambda a, b: b[:, 0:1] @ a[None, :], lambda a, b: b[:, 0:1] @ a[None, :]),
+  "sum_past_the_lanes": (((9,),), lambda x: x.sum().block(), lambda x: x.sum()),
+  "one_block_of_rows": (((4, 16),), lambda a: a @ a.T, lambda a: a @ a.T),
+  "one_step_scan": (((6,),), lambda x: sc.scan(_doubled, x, length=1)[0].block(), lambda x: 2 * x),
+  # The entry a row reads is within the known entries, whose number of the padded matrix is compared with itself.
+  "first_padded_row": (((7, 7), (138,)), _padded_rows, _padded_rows_reference),
+  "same_condition": (
+    ((9,),),
+    lambda x: sc.where(x > 0, sc.where(x > 0, x, 1.0), 2.0).block(),
+    lambda x: np.where(x > 0, x, 2.0),
+  ),
+}
+
+
+@needs_cc
+@pytest.mark.parametrize("lanes", [1, 4])
+@pytest.mark.parametrize("case", _DECIDED)
+def test_no_loop_of_one_step_and_no_decided_select(case, lanes, isolated_cache) -> None:
+  shapes, body, reference = _DECIDED[case]
+  for node in walk_program(render_c_module(_compiled(f"nest_{case}", shapes, body), vector_width=lanes).program):
+    if node.op == ProgramOp.FOR and not node.attrs.get("exit_var"):
+      assert trip_count(node.args[0]) != 1
+    if node.op == ProgramOp.EQ and node.args[0].dtype.is_integer:
+      assert node.args[0] != node.args[1]
+    if node.op == ProgramOp.SELECT:
+      condition, yes, no = node.args
+      assert not any(arm.op == ProgramOp.SELECT and arm.args[0] == condition for arm in (yes, no))
+  _check(f"nest_{case}_values", shapes, body, reference)
 
 
 def _unbound(stmt: ProgramNode, bound: frozenset[str] = frozenset()) -> set[str]:

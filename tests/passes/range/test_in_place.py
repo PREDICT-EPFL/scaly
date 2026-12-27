@@ -136,7 +136,7 @@ def test_lengths_and_reverse_preserve_input(length, reverse):
   expected[:length] += 1
   np.testing.assert_array_equal(fn(initial), expected)
   np.testing.assert_array_equal(initial, np.arange(8.0))
-  assert loop_carry_storage(fn) == ([[8]] if length else [])
+  assert loop_carry_storage(fn) == ([[8]] if length > 1 else [])
 
 
 def test_repeated_same_indices_materialize_before_writing():
@@ -235,9 +235,8 @@ def test_floor_regression_numpy_result():
 
   initial = np.array([1.5, 2.5, 3.5])
   expected = initial.copy()
-  expected[0] = initial[1]
-  expected[0] = np.floor(initial[0]) + 0.5
-  run = _loop(step, 3, length=1)
+  expected[0] = np.floor(initial[0]) + 0.5  # the second step finds the same floor
+  run = _loop(step, 3, length=2)
   np.testing.assert_array_equal(run(initial), expected)
   assert loop_carry_storage(run) == [[3]]
 
@@ -342,10 +341,10 @@ def test_large_integer_index_constants_remain_exact():
 
   @sc.function("integer_constant_automatic")
   def automatic(initial: sc.Vector3d):
-    return sc.scan(step, initial, length=1, index=True)[0].with_lowering("block")
+    return sc.scan(step, initial, length=2, index=True)[0].with_lowering("block")
 
   initial = np.array([1.0, 2.0, 3.0])
-  np.testing.assert_array_equal(automatic(initial), [2, 2, 2])
+  np.testing.assert_array_equal(automatic(initial), [3, 2, 2])
   assert loop_carry_storage(automatic) == [[3]]
 
 
@@ -361,8 +360,8 @@ def test_print_alias_reads_the_entering_carry():
     return sc.scan(step, initial, length=1)[0]
 
   np.testing.assert_array_equal(automatic(np.array([1.0, 2.0, 3.0])), [3, 1, 3])
-  rolled = _loop(step, 3, length=1)
-  np.testing.assert_array_equal(rolled(np.array([1.0, 2.0, 3.0])), [3, 1, 3])
+  rolled = _loop(step, 3, length=2)
+  np.testing.assert_array_equal(rolled(np.array([1.0, 2.0, 3.0])), [3, 3, 3])
   assert loop_carry_storage(rolled) == [[3, 3]]
 
 
@@ -374,11 +373,11 @@ def test_print_alias_stacks_the_entering_carry():
 
   @sc.function
   def automatic(initial: sc.Vector3d):
-    return sc.scan(step, initial, length=1)
+    return sc.scan(step, initial, length=2)
 
   final, (stacked,) = automatic(np.array([1.0, 2.0, 3.0]))
   np.testing.assert_array_equal(final, [2, 2, 3])
-  np.testing.assert_array_equal(stacked, [[1, 2, 3]])
+  np.testing.assert_array_equal(stacked, [[1, 2, 3], [2, 2, 3]])
   assert loop_carry_storage(automatic) == [[3]]  # the entering carry is stacked before the step overwrites it
 
 

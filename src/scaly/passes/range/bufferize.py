@@ -48,7 +48,7 @@ from ...ir.types import dtypes
 from ...utils.names import NameScope
 from ..arith import constant, fold_program
 from ..program._common import rebuild_program
-from ..program.scheduling import ScalarNameAllocator, schedule_values
+from ..program.scheduling import ScalarNameAllocator, remove_trivial_loops, schedule_values
 from .demand import always, choice, test_of
 from .scalarize import enters_loop
 from .schedule import GROUP_WIDTH, LANE_GROUPS, reduction_groups
@@ -236,7 +236,7 @@ class _Bufferize:
           if body := [s for s in work if s.op != ProgramOp.BUFFER]:
             outer.statements.append(p.if_(test, body))
         self.done.add(node)
-    return self.share(self.top.statements, lanes=lanes)
+    return self.share(remove_trivial_loops(self.top.statements), lanes=lanes)
 
   def arm(self, outer: _Scope) -> _Scope:
     return _Scope(outer.bound, [], outer.lowered.new_child(), guarded=True)
