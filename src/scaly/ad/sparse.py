@@ -92,6 +92,13 @@ class _Compact:
     return pack(values, pattern, shape=pattern.shape)
 
 
+def _changes_float_dtype(expr: Expr) -> bool:
+  if expr.op != ExprOp.CAST:
+    return False
+  source, target = expr.args[0].type.dtype, expr.type.dtype
+  return source.is_floating and target.is_floating and source != target
+
+
 def sparse_jacobian_reference(expr: Expr, wrt: Expr) -> Expr:
   """Reference sparse Jacobian path: build the dense Jacobian and keep its structural nonzeros.
 
@@ -113,14 +120,7 @@ def sparse_jacobian_colored(expr: Expr, wrt: Expr) -> Expr:
 
 
 def _can_reverse_jacobian(expr: Expr) -> bool:
-  for node in topo((expr,)):
-    if callees_of(node) or node.op == ExprOp.MATMUL:
-      return False
-    if node.op == ExprOp.CAST:
-      source, target = node.args[0].type.dtype, node.type.dtype
-      if source.is_floating and target.is_floating and source != target:
-        return False
-  return True
+  return not any(callees_of(node) or node.op == ExprOp.MATMUL or _changes_float_dtype(node) for node in topo((expr,)))
 
 
 def _colored(expr: Expr, wrt: Expr) -> _Compact:
