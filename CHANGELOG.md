@@ -33,7 +33,7 @@ that only one side of an `sc.where` reads is skipped when one condition decides 
 array. AVX-512 is now off with GCC before 13.4 and from 14.0 to 14.2, which compile
 some of its shuffles wrongly.
 
-Type hints are checked with ty 1.0. The operands of `Expr` operators and `sc.*` functions are
+Type hints are checked with ty 1.5. The operands of `Expr` operators and `sc.*` functions are
 typed `ExprLike`, an `Expr` or a NumPy or Python value, and indices are typed `Index`.
 `sc.cond` returns its branches' output type, and `sc.scan` and `sc.while_loop` type their
 results when the body has one carry and at most one output. `Expr.op` is typed `ExprOp`, and
