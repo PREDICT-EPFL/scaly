@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import EllipsisType
-from typing import TYPE_CHECKING, Any, Generator, Iterable, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Generator, Iterable, Iterator, Literal, Mapping, Protocol, Sequence, overload
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -1305,10 +1305,62 @@ def _condition(x: ExprLike) -> Expr:
   return as_expr(x)
 
 
-def where(condition: ExprLike, x: ExprLike, y: ExprLike) -> Expr:
+if TYPE_CHECKING:
+  type _SymTree = Expr[Any] | tuple[_SymTree, ...]
+
+  class _SymNamedTuple(Protocol):
+    def _asdict(self) -> dict[str, Any]: ...
+    def __iter__(self) -> Iterator[_SymTree]: ...
+
+
+def is_named_tuple_type(cls: Any) -> bool:
+  """Whether ``cls`` is a ``NamedTuple`` class (a tuple subclass with string ``_fields`` and tuple helpers)."""
+  return (
+    isinstance(cls, type)
+    and issubclass(cls, tuple)
+    and isinstance(getattr(cls, "_fields", None), tuple)
+    and all(isinstance(field, str) for field in cls._fields)
+    and callable(getattr(cls, "_asdict", None))
+    and callable(getattr(cls, "_make", None))
+  )
+
+
+def is_named_tuple(value: Any) -> bool:
+  """Whether ``value`` is an instance of a ``NamedTuple`` class."""
+  return isinstance(value, tuple) and is_named_tuple_type(type(value))
+
+
+def reads_differently(cls: Any) -> str | None:
+  """Name a method by which ``cls`` stops being read, compared or hashed as the tuple of its fields."""
+  return next((name for name in ("__iter__", "__getitem__", "__len__", "__eq__", "__hash__") if getattr(cls, name) is not getattr(tuple, name)), None)
+
+
+def _where_tree(condition: Expr, x: Any, y: Any) -> Any:
+  if is_named_tuple(x) or is_named_tuple(y):
+    if type(x) is not type(y):
+      raise TypeError(f"where chooses between two named tuples of one class, got {type(x).__name__} and {type(y).__name__}")
+    if overridden := reads_differently(type(x)):
+      raise TypeError(f"{type(x).__name__} overrides {overridden}; a named tuple given to where keeps the tuple's own")
+    return type(x)(*(_where_tree(condition, a, b) for a, b in zip(tuple.__iter__(x), tuple.__iter__(y), strict=True)))
+  if isinstance(x, tuple) or isinstance(y, tuple):
+    if not (isinstance(x, tuple) and isinstance(y, tuple)) or len(x) != len(y):
+      raise TypeError("where chooses between matching tuples of equal length inside a named tuple")
+    return tuple(_where_tree(condition, a, b) for a, b in zip(x, y, strict=True))
+  if not isinstance(x, Expr) or not isinstance(y, Expr):
+    raise TypeError("where on named tuples expects Expr fields; wrap numerical constants in scaly.const")
+  return where(condition, x, y)
+
+
+@overload
+def where[T: _SymNamedTuple](condition: ExprLike, x: T, y: T) -> T: ...
+@overload
+def where(condition: ExprLike, x: ExprLike, y: ExprLike) -> Expr: ...
+def where(condition: ExprLike, x: Any, y: Any) -> Any:
   """Choose elementwise: ``x`` where the bool ``condition`` holds, ``y`` elsewhere.
 
-  The three broadcast together and ``x`` and ``y`` share a dtype. The generated C computes both
+  The three broadcast together and ``x`` and ``y`` share a dtype. Two ``NamedTuple`` instances of
+  the same class are selected field by field, recursing into nested records and tuples. The
+  generated C computes both
   branches, so a branch may be NaN or infinite where it is not chosen, and the derivative ignores
   the branch not chosen too: ``where(x > 0, sqrt(x), 0)`` has derivative zero at ``x = 0``,
   including when a ``Function`` or ``vmap`` computes the square root. The condition has no derivative.
@@ -1321,6 +1373,8 @@ def where(condition: ExprLike, x: ExprLike, y: ExprLike) -> Expr:
   ``where(x > 0, sqrt(x) @ M, 0).sum()`` at ``x = [0, 0]`` gives a zero forward product
   with seed ``[1, 1]``, but gradient ``[NaN, NaN]``.
   """
+  if is_named_tuple(x) or is_named_tuple(y):
+    return _where_tree(_condition(condition), x, y)
   condition = _condition(condition)
   x, y = _operands(x, y)
   dtype = elementwise_dtype(ExprOp.SELECT, condition.type.dtype, x.type.dtype, y.type.dtype)

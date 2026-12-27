@@ -52,7 +52,10 @@ declaration. These are the same argument rules as [mapped calls](functions.md#re
 
 For several carries, pass a tuple as `init` and declare one body parameter for each entry. The body
 returns the next carries before its per-step outputs. Each carry keeps its shape, dtype and sparse
-pattern throughout the loop. Carries may contain nested tuples.
+pattern throughout the loop. Carries may contain nested tuples. To carry a named state as a single
+parameter, use a `typing.NamedTuple` of `sc.Expr` fields with `@sc.function(symbolic_only=True)`.
+The loop keeps the `NamedTuple` class on the returned carry, and `sc.where(condition, a, b)` selects
+between two instances of the same `NamedTuple` class field by field.
 For a body written with `@sc.function(bare=True)`, carries and slices supply the input dtypes and sparse
 patterns, so a sparse carry needs no layout declaration.
 

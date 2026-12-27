@@ -64,6 +64,10 @@ as `Seeded[Tup[Vector3d], DenseTensor]`. Pass the direction as the last argument
     options:
       show_source: false
 
+::: scaly.function.annotated.Symbolic
+    options:
+      show_source: false
+
 ## Building a signature at runtime
 
 `sc.Function.build(body, inputs, outputs=None, name=None)` takes a Python callable

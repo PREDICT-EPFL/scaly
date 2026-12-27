@@ -17,7 +17,7 @@ from ..ad.sparse import sparse_hessian as _expr_sparse_hessian
 from ..ad.sparse import sparse_jacobian as _expr_sparse_jacobian
 from ..ir.expr import Expr, substitute
 from ..ir.types import SparsityPattern
-from .annotated import AnyTensor, DenseTensor, DerivativeLayout, Dual, Seeded, Tup, annotation_scope, declarations
+from .annotated import AnyTensor, DenseTensor, DerivativeLayout, Dual, Seeded, Symbolic, Tup, annotation_scope, declarations
 from .concrete import ConcreteFunction, CustomRules
 from .factory import Adj, Fwd, Grad, Hess, Jac, SpHess, SpJac
 from .model import Function, _traced, derived_name, lift
@@ -41,34 +41,66 @@ class _Bare(Protocol):
   def __call__[*Ss, SO](self, fn: Callable[[*Ss], SO], /) -> Function[Dual[tuple[*Ss], Any], Dual[SO, Any]]: ...
 
 
+class _SymbolicOnly(Protocol):
+  """What ``@function(symbolic_only=True)`` returns: symbolic-only functions supporting ``NamedTuple`` and ``sc.Expr``."""
+
+  def __call__[*Ps, R](self, fn: Callable[[*Ps], R], /) -> Function[Symbolic[*Ps], R]: ...
+
+
 @overload
 def function[*Ps, R](fn: Callable[[*Ps], R], /) -> Function[Tup[*Ps], R]: ...
 @overload
 def function(label: str, /) -> _Named: ...
 @overload
 def function(*, bare: Literal[True]) -> _Bare: ...
-def function(body: Callable[..., Any] | str | None = None, /, *, bare: bool = False) -> Any:
+@overload
+def function(*, symbolic_only: Literal[True]) -> _SymbolicOnly: ...
+@overload
+def function(label: str, /, *, symbolic_only: Literal[True]) -> _SymbolicOnly: ...
+def function(body: Callable[..., Any] | str | None = None, /, *, bare: bool = False, symbolic_only: bool = False) -> Any:
   """Trace a body once for each combination of input shapes, dtypes and sparsity patterns.
 
   Use ``@function`` or ``@function("name")`` to read the signature. Omit the return
   annotation to infer outputs during tracing. With no annotations, the first call
-  determines the input structure too. Use ``@function(bare=True)`` to ignore annotations.
+  determines the input structure too. Use ``@function(bare=True)`` to ignore annotations,
+  or ``@function(symbolic_only=True)`` (optionally with a name) for graph-internal functions
+  that accept ``sc.Expr``, plain tuples and ``NamedTuple`` records and are called symbolically only.
   """
+  if bare and symbolic_only:
+    raise TypeError("choose bare=True or symbolic_only=True, not both")
   if body is None:
     if bare:
       return _bare
-    raise TypeError("use @sc.function to read annotations or @sc.function(bare=True) to ignore them")
+    if symbolic_only:
+      scope = annotation_scope(sys._getframe(1))
+      return lambda fn: _symbolic_only(fn, None, scope(fn))
+    raise TypeError(
+      "use @sc.function to read annotations, @sc.function(symbolic_only=True) for symbolic-only functions, or @sc.function(bare=True) to ignore them"
+    )
   if bare:
     raise TypeError("use @sc.function(bare=True) without a body or name")
   scope = annotation_scope(sys._getframe(1))
   if isinstance(body, str):
+    if symbolic_only:
+      return lambda fn: _symbolic_only(fn, body, scope(fn))
     return lambda fn: _annotated(fn, body, scope(fn))
+  if symbolic_only:
+    raise TypeError("use @sc.function(symbolic_only=True) or @sc.function('name', symbolic_only=True)")
   return _annotated(body, None, scope(body))
 
 
 def _bare(fn: Callable[..., Any], name: str | None = None) -> Function[Any, Any]:
   inputs = None if inspect.signature(fn).parameters else _Tuple(())
   return _traced(Function(name or getattr(fn, "__name__", "fn"), fn, inputs, None))
+
+
+def _symbolic_only(fn: Callable[..., Any], name: str | None, localns: Mapping[str, Any]) -> Function[Any, Any]:
+  function_name = name or getattr(fn, "__name__", "fn")
+  declared = declarations(fn, function_name, localns, symbolic_only=True)
+  if declared is None:
+    inputs = None if inspect.signature(fn).parameters else _Tuple(())
+    return _traced(Function(function_name, fn, inputs, None, symbolic_only=True))
+  return _traced(Function(function_name, fn, *declared, symbolic_only=True))
 
 
 def _annotated(fn: Callable[..., Any], name: str | None, localns: Mapping[str, Any]) -> Function[Any, Any]:
@@ -117,6 +149,10 @@ def _typed_result(result: ConcreteFunction[Any, Any, Any, Any], input_spec: _Spe
 
 def _declared(source: Function[Any, Any], of: str | None, wrt: str | None) -> tuple[_Spec | None, _Spec | None]:
   inputs, outputs = source.inputs, source.outputs
+  if inputs is not None and inputs.is_variadic:
+    inputs = None
+  if outputs is not None and outputs.is_variadic:
+    outputs = None
   if inputs is not None and not inputs.has_holes:
     concrete = source.instantiate()
     inputs, outputs = concrete.input_spec, concrete.output_spec
