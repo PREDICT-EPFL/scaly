@@ -786,37 +786,34 @@ def rebuild(node: RangeNode, args: tuple[RangeNode, ...]) -> RangeNode:
   return RangeNode(node.op, args, attrs, dtype=node.dtype)
 
 
-def replace_ranges(
-  node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None, prune_selects: bool = False
-) -> RangeNode:
-  """Replace nodes, keeping producer stores bound.
-
-  A memo simplifies changed nodes. For constant reads, prune selects on a range replaced by a literal before visiting their branches.
-  """
+def replace_ranges(node: RangeNode, mapping: Mapping[RangeNode, RangeNode], *, memo: dict[RangeNode, RangeNode] | None = None) -> RangeNode:
+  """Replace nodes, keeping producer stores bound. A memo enables simplification at changed nodes."""
   if not mapping:
     return node
 
-  def below(n: RangeNode) -> tuple[RangeNode, ...]:
-    if n.op == RangeOp.STORE and n is not node:
-      return ()
-    if prune_selects and n.op == ProgramOp.SELECT and not n.attrs:
-      cond, yes, no = n.args
-      if cond.op == ProgramOp.LT and cond not in mapping:
-        left, right = cond.args
-        if left.op == RangeOp.RANGE and (value := mapping.get(left)) is not None and is_const(value) and is_const(right) and right not in mapping:
-          return (yes if value.attrs["value"] < right.attrs["value"] else no,)
-    if memo is not None:
-      if n.op == ProgramOp.SELECT and (cond := mapping.get(n.args[0])) is not None and is_const(cond):
-        return (n.args[1 if cond.attrs["value"] else 2],)
-      if n.op in (RangeOp.INDEX, RangeOp.STORE):
-        return n.args[1:]
-    return n.args
-
   moved = dict(mapping)
-  for n in toposort((node,), below, done=moved):
-    children = below(n)
+  pending = [node]
+  while pending:
+    n = pending.pop()
+    if n in moved:
+      continue
     if n.op == RangeOp.STORE and n is not node:
       moved[n] = n
+      continue
+    children = n.args
+    if memo is not None:
+      if n.op == ProgramOp.SELECT:
+        cond, yes, no = n.args
+        if cond not in moved:
+          pending.extend((n, cond))
+          continue
+        if is_const(test := simplify(moved[cond], memo)):
+          children = (yes if test.attrs["value"] else no,)
+      elif n.op in (RangeOp.INDEX, RangeOp.STORE):
+        children = n.args[1:]
+    if missing := [a for a in children if a not in moved]:
+      pending.append(n)
+      pending.extend(reversed(missing))
     elif n.op == ProgramOp.SELECT and len(children) == 1:
       moved[n] = moved[children[0]]
     else:

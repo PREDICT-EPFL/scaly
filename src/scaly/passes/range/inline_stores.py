@@ -10,7 +10,7 @@ from functools import cache
 from ...ad.rules import ELEMENTWISE
 from ...ir.program import ProgramOp
 from ...ir.range import CONTROL, RangeGraph, RangeNode, RangeOp, alu, domain_of, is_update, length, map_subgraphs, toposort
-from .symbolic import affine_box, box_coords, buffer_of, is_const, ranges, replace_ranges, scalar_args, simplify, statement_order, substitute
+from .symbolic import affine_box, box_coords, buffer_of, ranges, scalar_args, simplify, specialize, statement_order, substitute
 
 _EXPENSIVE = frozenset(row.program for row in ELEMENTWISE.values() if row.expensive)
 _MEMORY_COST = 4
@@ -34,10 +34,7 @@ def read_store(store: RangeNode, position: RangeNode, memo: dict[RangeNode, Rang
     box = affine_box(written, loops)
     assert box is not None
     coords = box_coords(box, position, memo)
-    constant_read = is_const(position)
-    if constant_read:
-      coords = {axis: simplify(coord, memo) for axis, coord in coords.items()}
-    moved = simplify(replace_ranges(body, coords, prune_selects=constant_read), memo)
+    moved = simplify(specialize(body, coords, memo=memo), memo)
     if value is None:
       value = moved
     else:

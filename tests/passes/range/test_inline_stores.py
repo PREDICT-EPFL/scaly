@@ -201,11 +201,11 @@ def test_reversed_and_repeated_reads_of_masked_concat_pieces() -> None:
     picked = sc.concat([joined[::-1], joined[2:3], joined[2:3]])
     return sc.gradient((picked * picked * weights).sum(), x)
 
-  x = np.linspace(-1.0, 1.0, size)
   factors = weights[:size][::-1].copy()
   factors[2] += weights[size:].sum()
-  expected = factors * np.where(x > 0, 2 * np.sin(x) * np.cos(x), 2 * x)
-  np.testing.assert_allclose(gradient(x), expected)
+  for x in (np.linspace(-1.0, 1.0, size), np.linspace(1.0, -1.0, size)):
+    expected = factors * np.where(x > 0, 2 * np.sin(x) * np.cos(x), 2 * x)
+    np.testing.assert_allclose(gradient(x), expected)
 
 
 def _tree_size(depth: int, different_coords: bool) -> int:
