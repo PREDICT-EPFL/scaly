@@ -39,6 +39,25 @@ Triangle = Literal["full", "lower", "upper"]
 _TRIANGLES: tuple[Triangle, ...] = ("full", "lower", "upper")
 _MAX_REVERSE_ROWS = 4
 _REVERSE_DIRECTION_RATIO = 8
+_REVERSE_LOOP_BODY_OPS = {
+  ExprOp.INPUT,
+  ExprOp.CONST,
+  ExprOp.CALL,
+  ExprOp.LOOP,
+  ExprOp.ADD,
+  ExprOp.SUB,
+  ExprOp.MUL,
+  ExprOp.NEG,
+  ExprOp.SIN,
+  ExprOp.COS,
+  ExprOp.MINIMUM,
+  ExprOp.MAXIMUM,
+  ExprOp.REDUCE,
+  ExprOp.SLICE,
+  ExprOp.RESHAPE,
+  ExprOp.STACK,
+  ExprOp.CONCAT,
+}
 
 
 def _validate_triangle(triangle: object) -> Triangle:
@@ -123,6 +142,39 @@ def sparse_jacobian_colored(expr: Expr, wrt: Expr) -> Expr:
   return _colored(expr, wrt).leaf()
 
 
+def _can_reverse_jacobian(expr: Expr) -> bool:
+  pending = [(expr, False)]
+  seen: set[tuple[int, bool]] = set()
+  while pending:
+    root, inside_loop = pending.pop()
+    if (root.id, inside_loop) in seen:
+      continue
+    for node in topo((root,)):
+      key = node.id, inside_loop
+      if key in seen:
+        continue
+      seen.add(key)
+      # Backward loops carry cotangents without activity masks.
+      if inside_loop and node.op not in _REVERSE_LOOP_BODY_OPS:
+        return False
+      if _changes_float_dtype(node):
+        return False
+      # These rules can drop cotangent activity. Custom rules can also differ by direction.
+      if node.op in {ExprOp.COND, ExprOp.EXTERN} or (node.op == ExprOp.MATMUL and all(arg.type.pattern is None for arg in node.args)):
+        return False
+      if not callees_of(node):
+        continue
+      callee = node.attrs["callee"]
+      if callee.rules is not None:
+        return False
+      if node.op == ExprOp.LOOP and (limit := node.attrs.get("max_trajectory")) is not None:
+        if node.attrs["length"] * sum(inp.type.storage_size for inp in callee.inputs[: node.attrs["n_carry"]]) > limit:
+          return False
+      carried = inside_loop or (node.op == ExprOp.LOOP and not is_map(node))
+      pending.extend((result, carried) for result in callee.results)
+  return True
+
+
 def _colored(expr: Expr, wrt: Expr, *, mixed: bool = False) -> _Compact:
   _check_wrt(wrt)
   expr = cse(expr)
@@ -138,32 +190,6 @@ def _colored(expr: Expr, wrt: Expr, *, mixed: bool = False) -> _Compact:
   )
   colors = column_coloring(coloring_pattern)
   return _sparse_jacobian_colored(expr, wrt, sparsity, colors)
-
-
-def _can_reverse_jacobian(expr: Expr) -> bool:
-  pending = [expr]
-  seen: set[int] = set()
-  while pending:
-    root = pending.pop()
-    if root.id in seen:
-      continue
-    for node in topo((root,)):
-      if node.id in seen:
-        continue
-      seen.add(node.id)
-      # These rules can drop cotangent activity. Custom rules can also differ by direction.
-      if node.op in {ExprOp.COND, ExprOp.EXTERN} or (node.op == ExprOp.MATMUL and all(arg.type.pattern is None for arg in node.args)):
-        return False
-      if not callees_of(node):
-        continue
-      callee = node.attrs["callee"]
-      if callee.rules is not None:
-        return False
-      if node.op == ExprOp.LOOP and (limit := node.attrs.get("max_trajectory")) is not None:
-        if node.attrs["length"] * sum(inp.type.storage_size for inp in callee.inputs[: node.attrs["n_carry"]]) > limit:
-          return False
-      pending.extend(callee.results)
-  return True
 
 
 def _mixed_jacobian(expr: Expr, wrt: Expr, sparsity: SparsityPattern) -> _Compact | None:

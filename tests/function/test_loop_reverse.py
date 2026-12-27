@@ -532,3 +532,18 @@ def test_wide_sparse_jacobian_respects_scan_trajectory_limit(length, limit, reve
   point = np.linspace(-0.2, 0.6, u.size)
   actual, expected = evaluate([u], [sc.to_dense(jac), reference], [point])
   np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+def test_wide_sparse_jacobian_preserves_finite_rows_at_singular_scan_partial():
+  @sc.function
+  def step(c: sc.Vector2d, u: sc.Scalar64):
+    return sc.stack([c[0] + u.sqrt(), c[1] + u])
+
+  u = sc.sym("wide_singular_scan_u", 16)
+  final, _ = sc.scan(step, sc.const([0.0, 0.0]), (u,), length=u.size)
+  point = np.ones(u.size)
+  point[0] = 0.0
+  jac = sc.to_dense(sc.sparse_jacobian(final, u))
+  actual, dense = evaluate([u], [jac, sc.jacobian(final, u)], [point])
+  np.testing.assert_array_equal(actual[:, 0], np.array([np.inf, 1.0]))
+  np.testing.assert_array_equal(actual, dense)

@@ -2242,6 +2242,7 @@ tests/ad/test_sparse_select.py::test_sparse_select_union_broadcast_and_derivativ
 tests/ad/test_sparse_select.py::test_sparse_select_union_broadcast_and_derivatives[batch1-condition_shape1]
 tests/ad/test_sparse_select.py::test_sparse_select_union_broadcast_and_derivatives[batch2-condition_shape2]
 tests/ad/test_sparse_select.py::test_sparse_select_union_broadcast_and_derivatives[batch3-condition_shape3]
+tests/ad/test_sparse_select.py::test_wide_sparse_jacobian_keeps_nested_forward_precision
 tests/ad/test_sparse_select.py::test_wide_sparse_jacobian_uses_stored_coordinates_and_masks[csc]
 tests/ad/test_sparse_select.py::test_wide_sparse_jacobian_uses_stored_coordinates_and_masks[csr]
 tests/ad/test_sparsity.py::test_batched_matmul_sparsity_memory_follows_active_entries[shapes0-True]
@@ -3527,6 +3528,7 @@ tests/function/test_loop_reverse.py::test_while_inside_map_reverse_matches_finit
 tests/function/test_loop_reverse.py::test_while_reverse_and_second_derivative[-1.0]
 tests/function/test_loop_reverse.py::test_while_reverse_and_second_derivative[100.0]
 tests/function/test_loop_reverse.py::test_while_reverse_and_second_derivative[2.5]
+tests/function/test_loop_reverse.py::test_wide_sparse_jacobian_preserves_finite_rows_at_singular_scan_partial
 tests/function/test_loop_reverse.py::test_wide_sparse_jacobian_respects_scan_trajectory_limit[15-30-False]
 tests/function/test_loop_reverse.py::test_wide_sparse_jacobian_respects_scan_trajectory_limit[32-63-False]
 tests/function/test_loop_reverse.py::test_wide_sparse_jacobian_respects_scan_trajectory_limit[32-64-True]

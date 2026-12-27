@@ -409,3 +409,20 @@ def test_wide_sparse_jacobian_uses_stored_coordinates_and_masks(monkeypatch, lay
   expected_grad = -np.sin(interior)
   expected_grad[active] -= 0.25 / interior[active] ** 1.5
   np.testing.assert_allclose(grad, np.pad(expected_grad, 1), rtol=1e-12, atol=1e-12)
+
+
+def test_wide_sparse_jacobian_keeps_nested_forward_precision():
+  @sc.function
+  def budget(v: Annotated[sc.VectorXf, 16]):
+    return (1e40 * sc.cast(v, sc.dtypes.float64)).sum()
+
+  @sc.function
+  def nested(v: Annotated[sc.VectorXf, 16]):
+    return budget(v)
+
+  point = np.zeros(16, dtype=np.float32)
+  result = sc.sparse_jacobian(nested)(point)
+  assert not isinstance(result, np.ndarray)
+  assert result.dtype == np.float64
+  np.testing.assert_array_equal(result.toarray(), sc.jacobian(nested)(point))
+  np.testing.assert_array_equal(result.toarray(), np.full((1, 16), 1e40))
