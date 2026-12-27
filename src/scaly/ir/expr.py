@@ -439,6 +439,9 @@ def check_stored_pattern(op: ExprOp, args: tuple[Expr, ...], type_: TensorType, 
     return  # The verifier checks the callee signature.
   indices = None
   if op in (ExprOp.GATHER, ExprOp.SCATTER):
+    source = args[0] if op == ExprOp.GATHER else args[2]
+    if type_.pattern is None and source.type.pattern is None:
+      return
     if args[1].value is None:
       if type_.pattern is not None:
         raise ValueError("runtime indexing requires a dense result")
@@ -448,7 +451,7 @@ def check_stored_pattern(op: ExprOp, args: tuple[Expr, ...], type_: TensorType, 
       if type_.pattern is not None:
         raise ValueError("scatter with a nonzero base requires a dense result")
       return
-    args = args[2:] if op == ExprOp.SCATTER else args[:1]
+    args = (source,)
   expected = stored_pattern(op, tuple(arg.type for arg in args), type_.shape, attrs, indices=indices)
   if type_.pattern is not expected:
     raise ValueError(
@@ -1884,11 +1887,13 @@ def gather(x: ExprLike, indices: ExprLike, *, axis: int | None = None, mode: str
     raise TypeError("indices must have dtype int64")
   if mode == "promise_in_bounds" and idx.value is not None:
     _index_array(idx.value, x.size if axis is None else x.shape[axis])
-  if x.type.pattern is not None and (idx.value is None or mode == "fill"):
-    x = to_dense(x)
   shape = index_shape(x.shape, idx.shape, axis)
-  mapped = index_entries(x.shape, idx.value, axis) if idx.value is not None else None
-  pattern = stored_pattern(ExprOp.GATHER, (x.type,), shape, indices=mapped) if mapped is not None else None
+  pattern = None
+  if x.type.pattern is not None:
+    if idx.value is None or mode == "fill":
+      x = to_dense(x)
+    else:
+      pattern = stored_pattern(ExprOp.GATHER, (x.type,), shape, indices=index_entries(x.shape, idx.value, axis))
   return Expr(
     ExprOp.GATHER,
     (x, idx),
@@ -1927,11 +1932,12 @@ def scatter(
     _index_array(idx.value, base.size if axis is None else base.shape[axis])
   if base.type.pattern is not None:
     base = to_dense(base)
-  if values.type.pattern is not None and (idx.value is None or mode == "fill" or combine != "add" or base.support != frozenset()):
-    values = to_dense(values)
   pattern = None
-  if idx.value is not None and base.support == frozenset() and mode == "promise_in_bounds":
-    pattern = stored_pattern(ExprOp.SCATTER, (values.type,), base.shape, indices=index_entries(base.shape, idx.value, axis))
+  if values.type.pattern is not None:
+    if idx.value is None or mode == "fill" or combine != "add" or base.support != frozenset():
+      values = to_dense(values)
+    else:
+      pattern = stored_pattern(ExprOp.SCATTER, (values.type,), base.shape, indices=index_entries(base.shape, idx.value, axis))
   return Expr(
     ExprOp.SCATTER,
     (base, idx, values),
