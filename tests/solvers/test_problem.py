@@ -335,15 +335,15 @@ def test_qp_backend_proves_quadratic_cost_and_affine_constraints() -> None:
   def cubic_equality(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(x * x).sum() + p, eq=(x * x * x,))
 
-  with pytest.raises(sc.NotQuadratic, match=r"eq\[0\] is not affine"):
-    sc.solver(cubic_equality, "piqp")
-
   @sc.problem
   def wavy_inequality(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
     return sc.ProblemSpec(minimize=(x * x).sum() + p, ineq=(sc.bounded(x.sin(), hi=1.0, name="w"),))
 
-  with pytest.raises(sc.NotQuadratic, match="ineq w is not affine"):
-    sc.solver(wavy_inequality, "piqp")
+  for sparse in (False, True):
+    with pytest.raises(sc.NotQuadratic, match=r"eq\[0\] is not affine"):
+      sc.solver(cubic_equality, "piqp", options={"sparse": sparse})
+    with pytest.raises(sc.NotQuadratic, match="ineq w is not affine"):
+      sc.solver(wavy_inequality, "piqp", options={"sparse": sparse})
 
   @sc.problem
   def variable_box_bound(x: sc.Vector2d, p: sc.Scalar64) -> sc.ProblemSpec[sc.Expr]:
