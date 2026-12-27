@@ -213,7 +213,8 @@ def test_conditioned_sampled_product_reads_conditions_in_their_own_layout(loweri
   np.testing.assert_allclose(actual[output.rows, output.cols], expected[output.rows, output.cols], atol=1e-12)
 
 
-def test_a_small_product_of_two_sparse_matrices_follows_a_scalar_hint():
+@pytest.mark.parametrize("scanned", [False, True])
+def test_a_small_product_of_two_sparse_matrices_follows_a_scalar_hint(scanned, isolated_cache):
   a = np.zeros((7, 12))
   a[[0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6], [0, 2, 7, 1, 3, 8, 2, 4, 7, 3, 8, 4, 9, 5, 10, 6, 11]] = np.arange(1.0, 18.0)
   kind = sc.TensorType(a.shape, pattern=_pattern(sparse.coo_array(a)))
@@ -222,7 +223,40 @@ def test_a_small_product_of_two_sparse_matrices_follows_a_scalar_hint():
   def condensed(p: Annotated[sc.MatrixXd, (7, 7)], a: Annotated[sc.SparseTensor, kind]) -> Annotated[sc.MatrixXd, (12, 12)]:
     return (a.T @ (p @ a)).to_dense().scalar()
 
-  source = render_c_source(condensed, vector_width=1)
-  assert "for (long long" not in source and "%" not in source
-  p = np.random.default_rng(3).normal(size=(7, 7))
-  np.testing.assert_allclose(condensed(p, sparse.coo_array(a)), a.T @ p @ a, rtol=1e-13)
+  @sc.function
+  def step(h: Annotated[sc.MatrixXd, (12, 12)], p: Annotated[sc.MatrixXd, (7, 7)], a: Annotated[sc.SparseTensor, kind]):
+    return h + condensed(p, a)
+
+  @sc.function
+  def summed(p: Annotated[sc.DenseTensor, sc.TensorType((50, 7, 7))], a: Annotated[sc.SparseTensor, kind]) -> Annotated[sc.MatrixXd, (12, 12)]:
+    return sc.scan(step, sc.const(np.zeros((12, 12))), (p, sc.broadcast(a)), length=50)[0]
+
+  fn = summed if scanned else condensed
+  source = render_c_source(fn, vector_width=1)
+  if scanned:  # the unhinted scan stays, and its body holds the expanded product
+    source = source[source.index("< 50") : source.index("summed_abi(")]
+  assert "for (long long" not in source and "%" not in source and "static const" not in source and "k[" not in source
+  p = np.random.default_rng(3).normal(size=(50, 7, 7) if scanned else (7, 7))
+  np.testing.assert_allclose(fn(p, sparse.coo_array(a)), a.T @ (p.sum(0) if scanned else p) @ a, rtol=1e-12)
+
+
+def test_a_large_product_without_a_hint_keeps_a_loop_over_a_dense_accumulator():
+  n = 1024
+  tridiagonal = sparse.coo_array(sparse.diags_array([1.0, 2.0, 1.0], offsets=[-1, 0, 1], shape=(n, n)))
+  kind = Annotated[sc.SparseTensor, sc.TensorType((n, n), pattern=_pattern(tridiagonal))]
+
+  @sc.function
+  def square(a: kind):
+    return a @ a
+
+  @sc.function
+  def twice(a: kind):
+    return 2 * square(a)
+
+  observed = {}
+  lower_function(twice, observe=observed.__setitem__)
+  nodes = list(walk_program(observed["lowered"]))
+  assert any(n.op == ProgramOp.FOR for n in nodes)
+  assert (n,) in [b.attrs["shape"] for b in nodes if b.op == ProgramOp.BUFFER and b.attrs["address_space"] == "private"]
+  dense = tridiagonal.toarray()
+  np.testing.assert_allclose(twice(tridiagonal).toarray(), 2 * dense @ dense)

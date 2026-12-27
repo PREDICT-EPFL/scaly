@@ -168,33 +168,32 @@ The final program computes the four sums side by side:
 ```
 prog.module {
   prog.proc @column(%a: memref<4x3xfloat64>, %b: memref<3x5xfloat64>, %out: memref<4xfloat64>) {
-    prog.for %i = 0 to 4 step 4 {kind=serial} {
-      %acc = prog.assign 0 : float64 {declare=True}
-      %acc_2 = prog.assign 0 : float64 {declare=True}
-      %acc_3 = prog.assign 0 : float64 {declare=True}
-      %acc_4 = prog.assign 0 : float64 {declare=True}
-      prog.for %r = 0 to 3 step 1 {kind=reduce} {
-        %v = prog.assign prog.mul(%r, 5) : int64 {declare=True}
-        %v_2 = prog.assign prog.add(%v, 2) : int64 {declare=True}
-        %v_3 = prog.assign prog.load %b[%v_2] : float64 {declare=True}
-        %acc = prog.assign prog.add(%acc, prog.mul(prog.load %a[prog.add(prog.mul(%i, 3), %r)], %v_3)) : float64 {ordered_reduction=True}
-        %acc_2 = prog.assign prog.add(%acc_2, prog.mul(prog.load %a[prog.add(prog.mul(prog.add(1, %i), 3), %r)], %v_3)) : float64 {ordered_reduction=True}
-        %acc_3 = prog.assign prog.add(%acc_3, prog.mul(prog.load %a[prog.add(prog.mul(prog.add(2, %i), 3), %r)], %v_3)) : float64 {ordered_reduction=True}
-        %acc_4 = prog.assign prog.add(%acc_4, prog.mul(prog.load %a[prog.add(prog.mul(prog.add(3, %i), 3), %r)], %v_3)) : float64 {ordered_reduction=True}
-      }
-      prog.store %acc, %out[%i] : float64
-      prog.store %acc_2, %out[prog.add(1, %i)] : float64
-      prog.store %acc_3, %out[prog.add(2, %i)] : float64
-      prog.store %acc_4, %out[prog.add(3, %i)] : float64
+    %acc = prog.assign 0 : float64 {declare=True}
+    %acc_2 = prog.assign 0 : float64 {declare=True}
+    %acc_3 = prog.assign 0 : float64 {declare=True}
+    %acc_4 = prog.assign 0 : float64 {declare=True}
+    prog.for %r = 0 to 3 step 1 {kind=reduce} {
+      %v = prog.assign prog.mul(%r, 5) : int64 {declare=True}
+      %v_2 = prog.assign prog.add(%v, 2) : int64 {declare=True}
+      %v_3 = prog.assign prog.load %b[%v_2] : float64 {declare=True}
+      %acc = prog.assign prog.add(%acc, prog.mul(prog.load %a[%r], %v_3)) : float64 {ordered_reduction=True}
+      %acc_2 = prog.assign prog.add(%acc_2, prog.mul(prog.load %a[prog.add(3, %r)], %v_3)) : float64 {ordered_reduction=True}
+      %acc_3 = prog.assign prog.add(%acc_3, prog.mul(prog.load %a[prog.add(6, %r)], %v_3)) : float64 {ordered_reduction=True}
+      %acc_4 = prog.assign prog.add(%acc_4, prog.mul(prog.load %a[prog.add(9, %r)], %v_3)) : float64 {ordered_reduction=True}
     }
+    prog.store %acc, %out[0] : float64
+    prog.store %acc_2, %out[1] : float64
+    prog.store %acc_3, %out[2] : float64
+    prog.store %acc_4, %out[3] : float64
   }
 }
 ```
 
 `schedule` groups the rows four at a time, which lets the C compiler keep the
-four partial sums in one or two vector registers. The outer loop steps by four
-and here runs once. The four sums read the same column of `b`, so each of its
-entries is loaded once for all of them.
+four partial sums in one or two vector registers. With more rows, a loop with a
+step of four would go around them. The body of a loop known to take a single step
+is written without the loop, so the four rows here stand on their own. The four sums read the same column of
+`b`, so each of its entries is loaded once for all of them.
 
 Eight or more outputs whose reads are contiguous, such as a row of `a @ b` with
 eight columns, run in vector lanes instead. The loop then fills two or four
@@ -294,12 +293,17 @@ nodes combine into the policy for that function:
 | Hint | Effect on the function that holds it |
 | --- | --- |
 | none | `auto`: write out small ranges, except the entry point's own |
-| `.scalar()` | Write out every range, ignoring the size limits, including in the entry point |
+| `.scalar()` | Write out every range that can be, ignoring the size limits, including in the entry point |
 | `.block()` | Keep loops and buffers |
 
-A `block` hint anywhere in a function wins over `.scalar()`. Under `auto`, the
-size limits are fields of `ScheduleTarget` in `passes/range/schedule.py`: 4096
-scalar operations for the ranges one function writes out, and 256 for a
+A `block` hint anywhere in a function wins over `.scalar()`. Some work cannot
+be written out even with the hint, such as a loop whose length is known only at
+run time, or loops of more than 65,536 steps in one function. Scaly then keeps
+the loop and
+[warns](../guide/codegen.md#loops-or-scalar-code), naming the operation. Under
+`auto`, the size limits are fields of `ScheduleTarget` in
+`passes/range/schedule.py`: 4096 scalar operations for the ranges one function
+writes out, where a value that several entries share counts once, and 256 for a
 fixed-length `sc.scan`, which is unrolled below that limit even in the entry
 point. A solver call also keeps its caller in loop form. A derivative built
 from a hinted function inherits the hint, so a scalar stage model gets scalar

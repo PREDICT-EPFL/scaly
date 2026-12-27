@@ -236,7 +236,7 @@ def test_dispatch_metrics_include_stack_scratch_and_exclude_index_arithmetic() -
   assert dispatch_metrics(mapped.instantiate(), render_c_module(mapped).program) == (4, 1, 25)
 
 
-@pytest.mark.parametrize("stages", [1, 5])
+@pytest.mark.parametrize("stages", [2, 5])
 def test_dispatch_metrics_follow_hoisted_callees_and_exclude_the_prologue(stages: int) -> None:
   @sc.function("metric_hoist_stage")
   def stage(inputs: sc.Tup[Annotated[sc.Vector3d, "x"], Annotated[sc.VectorXd, 9, "w"]]) -> Annotated[sc.AnyTensor, "y"]:
@@ -325,7 +325,7 @@ def test_dispatch_metrics_handle_unit_and_mixed_trip_counts() -> None:
   def mixed(z: sc.Vector5d) -> Annotated[sc.AnyTensor, "y"]:
     return sc.concat([_mapped_call(stage, 2, [(z, 0, 1)]), _mapped_call(stage, 3, [(z, 2, 1)])])
 
-  assert dispatch_metrics(unit.instantiate(), render_c_module(unit).program) == (1, 0, 1)
+  assert dispatch_metrics(unit.instantiate(), render_c_module(unit).program) == ("", "", "")  # one stage needs no loop
   assert dispatch_metrics(mixed.instantiate(), render_c_module(mixed).program) == (3, 0, 1)
 
   @sc.function("metric_heavy_stage")
@@ -339,7 +339,7 @@ def test_dispatch_metrics_handle_unit_and_mixed_trip_counts() -> None:
   assert dispatch_metrics(weighted.instantiate(), render_c_module(weighted).program) == (2, 0, 4)
 
 
-def test_unit_dispatch_excludes_an_unmapped_top_level_call() -> None:
+def test_dispatch_metrics_exclude_an_unmapped_top_level_call() -> None:
   @sc.function("metric_unit_stage")
   def stage(x: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
     return (x * x).block()
@@ -349,10 +349,10 @@ def test_unit_dispatch_excludes_an_unmapped_top_level_call() -> None:
     return ((x + 1) * (x + 2)).block()
 
   @sc.function("metric_unit_with_call")
-  def root(z: sc.Vector1d) -> Annotated[sc.AnyTensor, "y"]:
-    return _mapped_call(stage, 1, [(z, 0, 1)]) + other(z)
+  def root(z: sc.Vector2d) -> Annotated[sc.AnyTensor, "y"]:
+    return sc.concat([_mapped_call(stage, 2, [(z, 0, 1)]), other(z[:1])])
 
-  assert dispatch_metrics(root.instantiate(), render_c_module(root).program) == (1, 1, 1)
+  assert dispatch_metrics(root.instantiate(), render_c_module(root).program) == (2, 0, 1)
 
 
 class _InlinePool:

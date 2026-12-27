@@ -9,16 +9,18 @@ from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp, walk_program
 from ...utils.names import c_ident, NameScope
 
+type Rebuild = Callable[[ProgramNode, tuple[ProgramNode, ...]], ProgramNode]
+
 
 def rebuild_program(node: ProgramNode, args: tuple[ProgramNode, ...]) -> ProgramNode:
   """The program-dialect adapter for ``ir.match.rewrite``: ``node`` with new ``args``."""
   return ProgramNode(node.op, args, node.attrs, dtype=node.dtype)
 
 
-def substitute_var(node: ProgramNode, name: str, replacement: ProgramNode) -> ProgramNode:
+def substitute_var(node: ProgramNode, name: str, replacement: ProgramNode, rebuild: Rebuild = rebuild_program) -> ProgramNode:
   """Replace each variable named ``name`` below ``node``."""
   pattern = Pattern(ProgramOp.VAR, lambda n: n.attrs["name"] == name, lambda _n: replacement)
-  return rewrite(node, [pattern], rebuild=rebuild_program, fixpoint=False)
+  return rewrite(node, [pattern], rebuild=rebuild, fixpoint=False)
 
 
 def trip_count(rng: ProgramNode) -> int | None:

@@ -282,7 +282,7 @@ def test_dense_sum_still_splits_into_lanes(lanes, isolated_cache, monkeypatch):
   values = np.arange(size, dtype=np.float64)
   np.testing.assert_array_equal(total(values), values.sum())
   reductions = list(_reductions(main_proc(aot.lower_function(total, vector_width=lanes))))
-  assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [1, lanes]
+  assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [lanes]
 
 
 @pytest.mark.parametrize("dtype", [sc.dtypes.float64, sc.dtypes.float32], ids=["float64", "float32"])
@@ -437,14 +437,14 @@ def test_dense_extrema_split_into_lanes(kind, dtype, lanes, isolated_cache, monk
     values[[3, 8]] = pair
     np.testing.assert_array_equal(extrema(values), getattr(np, kind)(values))
   reductions = _reductions(main_proc(aot.lower_function(extrema, vector_width=lanes)))
-  assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [1, lanes]
+  assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [lanes]
 
   @sc.function
   def masked(x: Annotated[sc.DenseTensor, TensorType((17,), dtype)]):
     return getattr(sc.where(x < 0.5, x.abs(), 0.0), kind)().block()
 
   reductions = _reductions(main_proc(aot.lower_function(masked, vector_width=lanes)))
-  assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [1, lanes]
+  assert sorted(loop.args[0].args[2].attrs["value"] for loop in reductions) == [lanes]
   np.testing.assert_array_equal(masked(values), getattr(np, kind)(np.where(values < 0.5, np.abs(values), 0.0)))
 
 
@@ -459,7 +459,7 @@ def test_gram_uses_registers_without_a_transpose(monkeypatch, isolated_cache, ro
   assert _scratch_shapes(proc) == []
   assert max(_accumulator_count(loop) for loop in _reductions(proc)) == (4 if rows >= 4 else 1)
   # Clang must not vectorize across the blocks: it loads columns with ld4 and runs a third slower than main.
-  assert ("SCALY_IN_LANES\n    for" in render_c_source(fn)) == (rows >= 4)
+  assert ("SCALY_IN_LANES\n    for" in render_c_source(fn)) == (rows > 4)
 
   expected = np.zeros((rows, rows))
   for column in a.T:

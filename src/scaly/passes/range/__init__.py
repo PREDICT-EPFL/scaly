@@ -13,7 +13,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from functools import cache
+from pathlib import Path
 from typing import Literal
+import warnings
 
 from ...function.concrete import ConcreteFunction
 from ...function.extern import _Extern
@@ -25,7 +27,6 @@ from ...ir.support import Support
 from ...ir.range_spec import spec_expanded, verify_range
 from .functions import ExprObserver, LoweringError, _function_names, _normalize_function, main_proc, workspace_dtype
 from ..program import PassTimer, ProgramObserver, optimize_program
-from ..program.scheduling import remove_empty_loops
 from ..program.vector import lower_vectors
 from .bufferize import bufferize
 from .demand import InputDemand, run_when_needed, write_what_is_read
@@ -69,6 +70,7 @@ def lower_function(
   contexts = {}
   verified = {}
   scheduled: set[ProgramNode] = set()
+  refused: dict[str, tuple[tuple[str, str], ...]] = {}  # by procedure, what the functions hinted ``scalar`` keep as loops
 
   @cache
   def normalize(fn: ConcreteFunction) -> ConcreteFunction:
@@ -111,7 +113,6 @@ def lower_function(
       lambda: scope.allocate("t"),
       symbols=symbols,
       residuals=residuals,
-      scalarize=original is not fun or normalized._effective_lowering == "scalar",
       argument_support=arguments,
       specialize=specialize,
       graphs=nested,
@@ -146,18 +147,17 @@ def lower_function(
     if observe_range is not None and original is fun:
       observe_range("schedule", graph.stores)
     timed("verify_range", verify_range, graph, spec_expanded, _checked=verified)
-    body = remove_empty_loops(
-      timed(
-        "bufferize",
-        bufferize,
-        graph.stores,
-        scope,
-        {buf.attrs["name"]: buf for buf in params},
-        scheduled=scheduled,
-        procedure=branch,
-      )
+    body = timed(
+      "bufferize",
+      bufferize,
+      graph.stores,
+      scope,
+      {buf.attrs["name"]: buf for buf in params},
+      scheduled=scheduled,
+      procedure=branch,
     )
     lower_callees(body)
+    refused[symbol] = graph.refused
     proc = p.proc(symbol, params, body)
     procs.append(
       ProgramNode(
@@ -181,13 +181,30 @@ def lower_function(
 
   def branch(symbol: str, name: str, params: list[ProgramNode], body: list[ProgramNode], input_count: int) -> None:
     names.occupied.update((name, f"{name}_raw"))
-    body = remove_empty_loops(body)
     lower_callees(body)
     proc = p.proc(name, params, body)
     noinline = {"noinline": True} if functions[symbol][0].role == "forward" else {}
     procs.append(ProgramNode(ProgramOp.PROC, proc.args, {**proc.attrs, "input_count": input_count, **noinline}, dtype=proc.dtype))
 
+  @cache
+  def loops(name: str) -> bool:
+    """Whether ``name`` runs a loop, itself or in a procedure it calls that no ``block`` hint keeps."""
+    return any(
+      n.op == ProgramOp.FOR or n.op == ProgramOp.CALL and (callee := n.attrs["callee"]) in finished and callee not in kept and loops(callee)
+      for n in walk_program(finished[name])
+    )
+
   lower(symbols[fun])
+  finished = {proc.attrs["name"]: proc for proc in procs}
+  kept = {name for name, proc in finished.items() if proc.attrs.get("lowering") in {"block", "opaque"}}
+  left: dict[str, dict[str, None]] = {}
+  for symbol, operations in refused.items():
+    if operations and loops(symbol):  # a later pass can drop the loop of a refused operation
+      for name, operation in operations:
+        left.setdefault(name, {})[operation] = None
+  for name, operations in left.items():
+    message = f"the `.scalar()` hint of function {name!r} left loops in its code, for {', '.join(operations)}"
+    warnings.warn(message, skip_file_prefixes=(str(Path(__file__).parents[2]),))
   prog = p.program(procs)
   prog = timed("lower_vectors", lower_vectors, prog, names.occupied)
   externs = tuple(fn for fn in symbols if isinstance(fn, _Extern))

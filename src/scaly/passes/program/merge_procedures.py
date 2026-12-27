@@ -54,7 +54,8 @@ def merge_procedures(prog: ProgramNode) -> ProgramNode:
   """Call one definition of each set of procedures whose bodies, parameters and attributes agree up to local names.
 
   The entry procedure and the procedures of named functions are kept. Any other procedure is dropped
-  when it equals one of them or an earlier procedure, and its calls go there.
+  when it equals one of them or an earlier procedure, and its calls go there. Every procedure stays
+  defined before its callers, as C requires.
   """
   procs = prog.args
   if len(procs) < 2:
@@ -100,8 +101,10 @@ def merge_procedures(prog: ProgramNode) -> ProgramNode:
     visit(pr.attrs["name"])
   if not target:
     return prog
-  # A procedure visited before an equal one that is kept may still call the procedure it gave way to.
-  kept = tuple(rewrite(done[pr.attrs["name"]], calls, rebuild=rebuild_program, fixpoint=False) for pr in procs if pr.attrs["name"] not in target)
+  # The kept procedure is defined where the first of its equals was, before all their callers. One visited before it
+  # may still call the procedure it replaces.
+  names = dict.fromkeys(target.get(pr.attrs["name"], pr.attrs["name"]) for pr in procs)
+  kept = tuple(rewrite(done[name], calls, rebuild=rebuild_program, fixpoint=False) for name in names)
   merged = ProgramNode(ProgramOp.PROGRAM, kept, {**prog.attrs, "proc_count": len(kept)}, dtype=prog.dtype)
   # Its callers were compared while they called it, so they may only now equal others. Each round drops a procedure.
   return merge_procedures(merged) if gave_way else merged

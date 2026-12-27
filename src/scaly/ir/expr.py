@@ -722,7 +722,8 @@ class Expr(Generic[_Storage]):
 
     The hint overrides the automatic size limits and applies to the entry point too. Procedures
     expand only when scalar substitution preserves each store's rounding and conversion. A
-    ``block`` hint in the same function wins. See the lowering page of *How it works* for the policy.
+    ``block`` hint in the same function wins. A warning names each operation that stays a loop.
+    See the lowering page of *How it works* for the policy.
     """
     return self.with_lowering("scalar")
 

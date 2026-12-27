@@ -859,6 +859,53 @@ The same choices are available to `scaly_codegen` as `--cpu`,
 `--vector-width`, `--dialect`, `--vector-libm`, and `--reciprocal`. The
 [render-options reference](../api/codegen.md#render-options) lists their values.
 
+## Loops or scalar code
+
+Scaly writes small operations out as straight-line scalar code and keeps loops
+for large ones. Two hints override that choice for the function they appear in.
+`.scalar()` on a result asks for straight-line code, and `.block()` asks for
+loops. [Loops or scalar code](../how_it_works/lowering.md#loops-or-scalar-code)
+explains the default choice and how hints combine.
+
+Some operations stay loops even with `.scalar()`. The code still compiles and
+gives the same result, and a warning names each operation that kept a loop. Here
+the number of steps depends on the input:
+
+```python
+@sc.function
+def halve(x: sc.Vector3d) -> sc.Vector3d:
+    return 0.5 * x
+
+@sc.function(bare=True)
+def too_large(x):
+    return x.sum() > 1.0
+
+@sc.function
+def shrink(x: sc.Vector3d) -> sc.Vector3d:
+    result, _ = sc.while_loop(too_large, halve, x, max_iter=20)
+    return result.scalar()
+
+print(shrink(np.array([1.0, 2.0, 3.0])))  # [0.125 0.25  0.375]
+```
+
+```
+UserWarning: the `.scalar()` hint of function 'shrink' left loops in its code, for `sc.while_loop` of `halve` (its number of steps is known only at run time)
+```
+
+The operations below stay loops too:
+
+- `sc.cond` on a value from the inputs, when a branch contains a loop
+- an update such as `sc.index_set` at several indices from the inputs
+- `sc.scan` over a function that computes in `float32`
+- `sc.vmap` or `sc.scan` over a function with a `.block()` hint
+- the loops of a function that also prints or calls external C
+- a computation too large to write out
+
+To silence the warning, remove the hint, or move the part that can be written
+out into a function of its own and hint that one. Scaly warns when it generates
+the code, not at each call. A function loaded from the
+[cache](#compilation-and-caching-in-python) does not warn again.
+
 ## Compilation and caching in Python
 
 A numerical call compiles on first use unless a matching artifact already

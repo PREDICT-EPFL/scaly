@@ -375,8 +375,9 @@ def test_a_stage_that_runs_out_of_budget_stays_rolled(tmp_path, monkeypatch, cal
     np.testing.assert_allclose(actual, expected, rtol=1e-13)
     return executed(program)[ProgramOp.MUL]
 
+  # The call's stage is 232 operations written out, each counted once however many entries read it.
   rolled, full = (416, 384) if call else (192, 192)
-  assert [multiplies(budget) for budget in (1, 200, 250, 300, 4096)] == [rolled] * 4 + [full]
+  assert [multiplies(budget) for budget in (1, 200, 230, 240, 4096)] == [rolled] * 3 + [full] * 2
 
 
 def test_an_explicit_unroll_over_the_budget_keeps_its_producer_expanded() -> None:

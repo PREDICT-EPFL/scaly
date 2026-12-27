@@ -312,7 +312,7 @@ def test_deferred_reads_keep_the_value_before_an_indexed_write(case: str) -> Non
   @sc.function(f"read_before_update_{case}")
   def fn(x: sc.Vector4d):
     if case == "carry":
-      return sc.scan(stage, x, length=1)[0].block()
+      return sc.scan(stage, x, length=2)[0].block()
     if case == "scatter_sum":
       base = x + 1
       first = _scatter_zero(base, [1, 0, 3, 2], 4)
@@ -327,7 +327,8 @@ def test_deferred_reads_keep_the_value_before_an_indexed_write(case: str) -> Non
     expected = before[[1, 0, 3, 2]]
     expected[0] += 99 + before[1:].sum()
   else:
-    expected[[0, 1]] = before[0] + np.array([1, 2])
+    for _ in range(2 if case == "carry" else 1):
+      expected[[0, 1]] = expected[0] + np.array([1, 2])
   np.testing.assert_array_equal(fn(x), expected)
   np.testing.assert_array_equal(x, np.arange(4.0))
   if case == "carry":
@@ -356,17 +357,17 @@ def test_shared_gather_from_earlier_carry_version(variant: str) -> None:
 
   @sc.function("integration_nested_step_" + variant)
   def nested_step(carry: sc.Vector4d):
-    return sc.scan(step, carry, length=1, index=True)[0].block()
+    return sc.scan(step, carry, length=2, index=True)[0].block()
 
   @sc.function("integration_run_" + variant)
   def run(x: sc.Vector4d):
     if variant == "nested":
       return sc.scan(nested_step, x, length=2)[0].block()
-    return sc.scan(step, x, length=1, index=True)[0].block()
+    return sc.scan(step, x, length=2, index=True)[0].block()
 
   initial = np.arange(4.0)
   expected = initial.copy()
-  for _ in range(2 if variant == "nested" else 1):
+  for step_index in range(4 if variant == "nested" else 2):
     if variant == "index_add":
       expected[3] += 10
       expected[2] += 20
@@ -377,14 +378,14 @@ def test_shared_gather_from_earlier_carry_version(variant: str) -> None:
       expected[3] = 10
       expected[2] = 20
       old = expected[0].copy()
-      expected[0] = old + 1
+      expected[step_index if variant == "runtime" else 0] = old + 1
       expected[1] = old + 2
   actual = run(initial)
   np.testing.assert_array_equal(initial, np.arange(4.0))
   np.testing.assert_array_equal(actual, expected)
   if variant == "nested":
     assert loop_carry_storage(run) == [[4], [4]]
-  elif variant == "index_add":
+  elif variant in ("index_add", "runtime"):  # nothing says that the runtime index misses the entry read
     assert loop_carry_storage(run) == [[4, 4]]
   elif variant != "fill_control":
     assert loop_carry_storage(run) == [[4]]

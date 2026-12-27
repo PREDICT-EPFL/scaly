@@ -248,9 +248,11 @@ Every `RANGE` node also carries an `axis_type: AxisType`:
     than writing known zeros.
   - A support allows folding; it never requires a run-time mask. An absent entry of a dense value
     that is computed anyway may hold what the user's arithmetic gives there, such as NaN from
-    `inf * 0` ([Decision 4](../core_compiler_roadmap.md#decisions)). Range IR still emits
-    support-mask selects in `rangeify` so that `scalarize` can fold; moving that folding into
-    `scalarize` is [#613](https://github.com/PREDICT-EPFL/scaly/issues/613).
+    `inf * 0` ([Decision 4](../core_compiler_roadmap.md#decisions)). `rangeify` states a support as
+    a select that chooses zero outside it, only where the entries are not visible otherwise: at sums, at
+    inputs and at values stored outside the loop that reads them
+    ([#613](https://github.com/PREDICT-EPFL/scaly/issues/613)). The zeros then spread through the other operations by folding,
+    and `scalarize` drops each select that did not fold.
 
 ---
 

@@ -62,6 +62,30 @@ def test_two_supports_of_a_carried_loop_call_one_procedure() -> None:
   np.testing.assert_allclose(_relax_host(c0, d), expected, rtol=1e-14)
 
 
+@sc.function("relax_most")
+def _relax_most(c: sc.Vector4d, d: Annotated[sc.VectorXd, 6]):
+  return (_relax(c, d * _MASKS[0]) * 2.0).block()
+
+
+@sc.function("relax_all_then_most")
+def _relax_all_then_most(c: sc.Vector4d, d: Annotated[sc.VectorXd, 6]):
+  return _relax_most(_relax(c, d), d)
+
+
+@needs_cc
+def test_a_named_procedure_is_defined_before_the_callers_it_gains() -> None:
+  module = render_c_module(_relax_all_then_most, vector_width=1)
+  assert _definitions(module.body, "relax") == ["relax_raw", "relax_most_raw"]
+  rng = np.random.default_rng(706)
+  c0, d = rng.normal(size=4), rng.normal(size=6)
+  expected = c0
+  for scale in (1.0, 2.0):
+    for _ in range(5):
+      expected = expected * 0.5 + np.sin(expected * d[:4])
+    expected = scale * (expected + np.cos(d[:4]))
+  np.testing.assert_allclose(_relax_all_then_most(c0, d), expected, rtol=1e-14)
+
+
 @sc.function("grow")
 def _grow(x: Annotated[sc.VectorXd, 16]):
   return (x * x + 1.0).sin().block()
@@ -107,5 +131,5 @@ def test_callers_merge_once_the_procedure_they_call_gives_way_to_a_named_one() -
   )
   program = ProgramNode(ProgramOp.PROGRAM, procs, {"proc_count": 5, "function_symbols": (("named", "named"),)}, dtype=dtypes.float64)
   merged = merge_procedures(program)
-  assert [pr.attrs["name"] for pr in merged.args] == ["first", "named", "entry"]
+  assert [pr.attrs["name"] for pr in merged.args] == ["named", "first", "entry"]
   assert _callees(merged) == ["first", "first"]

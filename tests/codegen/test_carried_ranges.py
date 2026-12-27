@@ -72,16 +72,22 @@ def test_carried_recurrence_and_trip_count_match_numpy(tmp_path, dialect, lanes,
     out, _, count = _loop(step, more, sc.const(0.0), (sc.broadcast(flags),), length, trip if dynamic else None, True, False, "scan")
     return sc.tup(out, count)
 
+  loops = dynamic or length > 0  # a loop known to take no step is not written
+
   def observe(_name, stage):
     verify_program(stage)
     kept = [n for n in walk_program(stage) if n.op == ProgramOp.FOR and n.args[0].attrs.get("carried")]
+    if not loops:
+      assert not kept
+      return
     assert len(kept) == 1 and kept[0].attrs["exit_var"] is True
     assert any(n.op == ProgramOp.BREAK_IF for n in walk_program(kept[0]))
 
   prog = lower_function(recurrence, observe=observe, vector_width=lanes, reciprocal=reciprocal)
   source = "\n".join([*_includes(dialect=dialect, prog=prog), *_render_raw_callee(prog.args[0], dialect=dialect)])
-  assert re.search(r"long long (\w+) = 0;\n  for \(\1 = 0;", source)
-  assert re.search(r"if \(.*\) break;", source)
+  if loops:
+    assert re.search(r"long long (\w+) = 0;\n  for \(\1 = 0;", source)
+    assert re.search(r"if \(.*\) break;", source)
   path, library = tmp_path / "recurrence.c", tmp_path / "recurrence.so"
   path.write_text(source + "\nvoid run(uint8_t *flags, int64_t *trip, double *out, int64_t *count) { recurrence_raw(flags, trip, out, count); }\n")
   subprocess.run(

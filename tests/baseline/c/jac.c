@@ -87,80 +87,71 @@ typedef struct {
 extern "C" {
 #endif
 
-static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, double* jac_znext_z, const uint8_t* k, const int32_t* k_2, const double* k_3, const double* s0, int64_t i_2, int64_t v_4, double v_6, double v_7) {
+static inline __attribute__((always_inline)) void lanes_1(long long i, long long n, double* jac_znext_z, const double* k, const uint8_t* k_2, const int32_t* k_3, const double* s0, int64_t i_3, int64_t v_5, double v_7, double v_8) {
   double ls[SCALY_WIDTH_4];
-  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) ls[k_4] = k_3[(((int64_t)(k[((i + k_4) < 3 ? (i + k_4) : 3)])) + (i_2 * ((int64_t)(k_2[((i + k_4) < 3 ? (i + k_4) : 3)]))))];
+  for (long long k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) ls[k_4] = k[(((int64_t)(k_2[((i + k_4) < 3 ? (i + k_4) : 3)])) + (i_3 * ((int64_t)(k_3[((i + k_4) < 3 ? (i + k_4) : 3)]))))];
   lanes_4_vec l = *(const lanes_4_vec_mem*)ls;
-  lanes_4_vec v4 = l;
+  lanes_4_vec v1 = l;
   lanes_4_vec l_2;
   if (n == SCALY_WIDTH_4) l_2 = *(const lanes_4_vec_mem*)(&s0[i]);
   else for (long long k_4 = 0; k_4 < SCALY_WIDTH_4; ++k_4) l_2[k_4] = s0[((i + k_4) < 3 ? (i + k_4) : 3)];
-  lanes_4_vec_st(&jac_znext_z[((i + v_4) + 8)], (v4 - (((double)0.050000000000000003 - (lanes_4_vec){}) * ((l_2 * ((double)v_6 - (lanes_4_vec){})) + (((double)v_7 - (lanes_4_vec){}) * v4)))), n);
+  lanes_4_vec_st(&jac_znext_z[((i + v_5) + 8)], (v1 - (((double)0.050000000000000003 - (lanes_4_vec){}) * ((l_2 * ((double)v_7 - (lanes_4_vec){})) + (((double)v_8 - (lanes_4_vec){}) * v1)))), n);
 }
-static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* jac_znext_z, const uint8_t* k_4, const int32_t* k_5, const double* k_6, int64_t i_4, int64_t v_8) {
+static inline __attribute__((always_inline)) void lanes_2(long long i, long long n, double* jac_znext_z, const uint8_t* k_4, const int32_t* k_5, const double* k_6, int64_t i_5, int64_t v_9) {
   double ls[SCALY_WIDTH_4];
-  for (long long k = 0; k < SCALY_WIDTH_4; ++k) ls[k] = k_6[(((int64_t)(k_4[((i + k) < 3 ? (i + k) : 3)])) + (i_4 * ((int64_t)(k_5[((i + k) < 3 ? (i + k) : 3)]))))];
+  for (long long k = 0; k < SCALY_WIDTH_4; ++k) ls[k] = k_6[(((int64_t)(k_4[((i + k) < 3 ? (i + k) : 3)])) + (i_5 * ((int64_t)(k_5[((i + k) < 3 ? (i + k) : 3)]))))];
   lanes_4_vec l = *(const lanes_4_vec_mem*)ls;
-  lanes_4_vec_st(&jac_znext_z[(i + v_8)], l, n);
+  lanes_4_vec_st(&jac_znext_z[(i + v_9)], l, n);
 }
 static inline void SCALY_KERNEL_dynamics_jac_znext_z(const double* __restrict z, const double* __restrict u, double* __restrict jac_znext_z) {
   (void)u;
   double s0[4];
-  static const uint8_t k[4] = {0, 0, 1, 0};
-  static const int32_t k_2[4] = {0, 0, -1, 1};
-  static const double k_3[2] = {0, 1};
+  static const double k[2] = {0, 1};
   double s1[1];
+  static const uint8_t k_2[4] = {0, 0, 1, 0};
+  static const int32_t k_3[4] = {0, 0, -1, 1};
   static const uint8_t k_4[4] = {2, 0, 1, 0};
   static const int32_t k_5[4] = {-2, 2, -1, 1};
   static const double k_6[3] = {0, 0.050000000000000003, 1};
-  SCALY_IN_LANES
-  for (long long i = 0; i < 4; i += 4) {
-    double acc = 0.0;
-    double acc_2 = 0.0;
-    double acc_3 = 0.0;
-    double acc_4 = 0.0;
-    for (long long r = 0; r < 2; ++r) {
-      int64_t v = (r + 2);
-      double v_2 = z[v];
-      double v_3 = (2.0 * v_2);
-      int64_t v0 = (1 + i);
-      int64_t v1 = (2 + i);
-      int64_t v2 = (3 + i);
-      acc = (acc + (v_3 * k_3[(((int64_t)(k[i])) + (r * ((int64_t)(k_2[i]))))]));
-      acc_2 = (acc_2 + (v_3 * k_3[(((int64_t)(k[v0])) + (r * ((int64_t)(k_2[v0]))))]));
-      acc_3 = (acc_3 + (v_3 * k_3[(((int64_t)(k[v1])) + (r * ((int64_t)(k_2[v1]))))]));
-      acc_4 = (acc_4 + (v_3 * k_3[(((int64_t)(k[v2])) + (r * ((int64_t)(k_2[v2]))))]));
-    }
-    s0[i] = (0.10000000000000001 * acc);
-    s0[(1 + i)] = (0.10000000000000001 * acc_2);
-    s0[(2 + i)] = (0.10000000000000001 * acc_3);
-    s0[(3 + i)] = (0.10000000000000001 * acc_4);
+  double v = 0.0;
+  for (long long i = 0; i < 2; ++i) {
+    s0[i] = v;
   }
-  double acc_5 = 0.0;
-  for (long long r_2 = 0; r_2 < 2; ++r_2) {
-    double v3 = z[(r_2 + 2)];
-    acc_5 = (acc_5 + (v3 * v3));
-  }
-  s1[0] = (0.10000000000000001 * acc_5);
-  double v_7 = s1[0];
   for (long long i_2 = 0; i_2 < 2; ++i_2) {
-    int64_t v_4 = (i_2 * 4);
-    int64_t v_5 = (i_2 + 2);
-    double v_6 = z[v_5];
-    for (long long i_3_start = 0; i_3_start <= 4 - SCALY_WIDTH_4; i_3_start += SCALY_WIDTH_4) {
-      lanes_1(i_3_start, SCALY_WIDTH_4, jac_znext_z, k, k_2, k_3, s0, i_2, v_4, v_6, v_7);
+    double acc = 0.0;
+    int64_t v_2 = (i_2 * -1);
+    int64_t v_3 = (i_2 * 2);
+    int64_t v_4 = (v_3 + -1);
+    for (long long r = 0; r < 2; ++r) {
+      acc = (acc + ((2.0 * z[(r + 2)]) * k[((v_2 + (r * v_4)) + 1)]));
+    }
+    s0[(i_2 + 2)] = (0.10000000000000001 * acc);
+  }
+  double acc_2 = 0.0;
+  for (long long r_2 = 0; r_2 < 2; ++r_2) {
+    double v0 = z[(r_2 + 2)];
+    acc_2 = (acc_2 + (v0 * v0));
+  }
+  s1[0] = (0.10000000000000001 * acc_2);
+  double v_8 = s1[0];
+  for (long long i_3 = 0; i_3 < 2; ++i_3) {
+    int64_t v_5 = (i_3 * 4);
+    int64_t v_6 = (i_3 + 2);
+    double v_7 = z[v_6];
+    for (long long i_4_start = 0; i_4_start <= 4 - SCALY_WIDTH_4; i_4_start += SCALY_WIDTH_4) {
+      lanes_1(i_4_start, SCALY_WIDTH_4, jac_znext_z, k, k_2, k_3, s0, i_3, v_5, v_7, v_8);
     }
 #if (4 % SCALY_WIDTH_4) != 0
-    lanes_1(4 - 4 % SCALY_WIDTH_4, 4 % SCALY_WIDTH_4, jac_znext_z, k, k_2, k_3, s0, i_2, v_4, v_6, v_7);
+    lanes_1(4 - 4 % SCALY_WIDTH_4, 4 % SCALY_WIDTH_4, jac_znext_z, k, k_2, k_3, s0, i_3, v_5, v_7, v_8);
 #endif
   }
-  for (long long i_4 = 0; i_4 < 2; ++i_4) {
-    int64_t v_8 = (i_4 * 4);
-    for (long long i_5_start = 0; i_5_start <= 4 - SCALY_WIDTH_4; i_5_start += SCALY_WIDTH_4) {
-      lanes_2(i_5_start, SCALY_WIDTH_4, jac_znext_z, k_4, k_5, k_6, i_4, v_8);
+  for (long long i_5 = 0; i_5 < 2; ++i_5) {
+    int64_t v_9 = (i_5 * 4);
+    for (long long i_6_start = 0; i_6_start <= 4 - SCALY_WIDTH_4; i_6_start += SCALY_WIDTH_4) {
+      lanes_2(i_6_start, SCALY_WIDTH_4, jac_znext_z, k_4, k_5, k_6, i_5, v_9);
     }
 #if (4 % SCALY_WIDTH_4) != 0
-    lanes_2(4 - 4 % SCALY_WIDTH_4, 4 % SCALY_WIDTH_4, jac_znext_z, k_4, k_5, k_6, i_4, v_8);
+    lanes_2(4 - 4 % SCALY_WIDTH_4, 4 % SCALY_WIDTH_4, jac_znext_z, k_4, k_5, k_6, i_5, v_9);
 #endif
   }
 }
