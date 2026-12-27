@@ -4512,6 +4512,7 @@ tests/linalg/test_sparse.py::test_triangular_solves_read_the_matrix_where_it_is_
 tests/linalg/test_sparse.py::test_triangular_solves_read_the_matrix_where_it_is_stored[True-False]
 tests/linalg/test_sparse.py::test_triangular_solves_read_the_matrix_where_it_is_stored[True-True]
 tests/linalg/test_sparse.py::test_triangular_solves_with_one_factor_share_one_kernel
+tests/linalg/test_sparse.py::test_unrolled_cholesky_checks_pivots_independently
 tests/linalg/test_sparse_unrolled.py::test_a_pattern_within_the_budget_factors_in_straight_line_code[arrow, hub first-cholesky-amd]
 tests/linalg/test_sparse_unrolled.py::test_a_pattern_within_the_budget_factors_in_straight_line_code[arrow, hub first-cholesky-natural]
 tests/linalg/test_sparse_unrolled.py::test_a_pattern_within_the_budget_factors_in_straight_line_code[arrow, hub first-cholesky-rcm]

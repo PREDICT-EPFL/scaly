@@ -232,6 +232,25 @@ def test_an_unusable_pivot_sets_the_status_in_the_reordered_numbering(routine: s
   assert _status_of(unstored, routine, ordering) == iperm[4] + 1
 
 
+def test_unrolled_cholesky_checks_pivots_independently() -> None:
+  a = _values(PATTERNS["banded"](), np.random.default_rng(1))
+
+  @sc.function
+  def factor(K: Annotated[sc.AnyTensor, _sparse_type(a)]):
+    return linalg.cholesky(K)
+
+  nodes = list(walk_program(lower_function(factor, vector_width=2)))
+  assert sum(node.op == ProgramOp.SQRT for node in nodes) == a.shape[0]
+  assert sum(node.op in (ProgramOp.EQ, ProgramOp.NE) and node.args[0].dtype == sc.dtypes.int32 for node in nodes) <= 1
+
+  for failure, bad in ((0, 0.0), (4, np.nan), (13, -1.0)):
+    matrix = sparse.csc_array(a)
+    matrix[failure, failure] = bad
+    matrix[-1, -1] = -1.0
+    _, status = factor(matrix)
+    assert status == failure + 1
+
+
 def test_float32_matrices_factor_and_solve_in_float32() -> None:
   rng = np.random.default_rng(5)
   a = _values(PATTERNS["banded"](), rng)
