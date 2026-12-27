@@ -2,8 +2,8 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c dynamics_float32.c
- * clang -O3 -fno-math-errno -c dynamics_float32.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c dynamics_float32.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c dynamics_float32.c
  * Link with: -lm
  */
 #pragma once
@@ -59,6 +59,7 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+// Keep each result buffer separate from every input and other result, and keep the workspace separate from all buffers.
 void dynamics_float32(const dynamics_float32_z_t* z, const dynamics_float32_u_t* u, dynamics_float32_znext_t* znext, dynamics_float32_workspace_t* w);
 int dynamics_float32_abi(const void* const* arg, void* const* res, dynamics_float32_workspace_t* w);
 #ifdef __cplusplus

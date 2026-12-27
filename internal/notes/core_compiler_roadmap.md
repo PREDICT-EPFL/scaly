@@ -496,7 +496,7 @@ issues and said nothing about progress on any capability.*
   - `scaly.linalg`: `solve`, `solve_triangular`, `cholesky`, `ldl` and `lu_factor`, their
     keywords (`assume=`, `ordering=`, `lower=`) and the int32 status;
   - the rule signatures of `sc.custom_derivative` (`jvp`, `fwd`, `bwd`, `tangent`);
-  - `sc.scan`, `sc.while_loop` and `sc.cond`, with `in_place=` and `max_trajectory=`;
+  - `sc.scan` and `sc.while_loop` with `max_trajectory=`, and `sc.cond`;
   - `sc.extern` and `sc.CLibrary`;
   - the builder for optimal-control problems ([#88]);
   - the target description of decision 15, if [#492] makes it public before the tag.
@@ -1004,9 +1004,10 @@ need. A register-blocked dense product written in Python (4×4 blocks of slices,
 `k` panels carrying the block accumulator) must lower to: the block as straight-line code over C
 locals; the accumulator carry in C locals rather than workspace slots; slices read in place; a
 packed layout the user materializes hoisted out of the loops; Function boundaries, loops and
-lowering hints (`.scalar()`, `.block()`) kept. No `restrict`: devrush measured it on every pointer
-at 0.996 in geometric mean over 26 kernels, since private buffers are stack arrays whose address
-never escapes. Each property is a test on the generated C, and a small kernel library in
+lowering hints (`.scalar()`, `.block()`) kept. `restrict` goes on every pointer that no other
+pointer of its procedure can overlap, and callers of the generated C promise the same of the entry's buffers. *Revised 2026-12-25:
+devrush had measured it at 0.996 in geometric mean over 26 kernels on x86, so this decision was "no `restrict`". The
+compiler rebuild measured a gain on ARM, and x86 is to be measured again (`internal/notes/compiler_rebuild_2026_12_25/design.md`).* Each property is a test on the generated C, and a small kernel library in
 `tests/` (a 4×4 product, a panel Cholesky) is measured against the same kernels in BLASFEO.
 
 **[#75]. Demanded entries.** The backward counterpart of support: which entries of a node any
@@ -1376,7 +1377,7 @@ prologue; `pack_workspace` and [#76] count trajectories.
 
 **[#31]. `LOOP`.** A callee op with `args = (*inits, *outers[, trip])` and attrs `callee`, `cond`
 (a Function with the body's inputs that returns one bool, or `None`), `n_carry`, `length`, `starts`,
-`strides` (non-negative; stride 0 is a loop-invariant parameter), `index`, `reverse`, `in_place` and
+`strides` (non-negative; stride 0 is a loop-invariant parameter), `index`, `reverse` and
 `output`. The body is `(*carries, [k], *xs) -> (*carries', *ys)`; carries may have mixed dtypes, and
 each carry's shape, dtype and pattern are the same at entry and exit. Semantics: `T = min(trip,
 length)`; the condition is evaluated before each step on the entering carries, and the loop stops
@@ -1385,7 +1386,7 @@ stacked ys, the int64 trip count, and one trajectory per carry, where `trajector
 entering step `k`. Stacked ys and trajectory slots at or past the trip count are zero-filled, which
 costs a conditional loop an O(length) fill and a plain scan nothing. The condition sees only
 carries and parameters, so any residual it needs must be a carry. Builders `scan(body, init, xs, *,
-length, trip=None, index=False, reverse=False, in_place=())` and `while_loop(cond, body, init, *,
+length, trip=None, index=False, reverse=False)` and `while_loop(cond, body, init, *,
 max_iter, params=(), index=False)` share `vmap`'s slice resolver. The `trip` operand is user-facing:
 it gives a run of run-time length under the static bound `length`, which is what devrush's
 `ragged_add` and `ragged_dot` were for, and the reverse rule of a conditional loop also creates it.
@@ -1548,8 +1549,8 @@ named by a digest of its tables; it replaces `scaly-sqp`'s private `_ldl_symboli
 sparse type's pattern. The factorization is a library Function: an outer
 `LOOP` over columns carrying `L`, `D` and a dense work column, inner loops with run-time trip counts
 over each column's runs ([#31]), gathers and accumulating scatters through the analysis tables, and
-`in_place=("L", "D", "w")`. Chunks of up to eight columns sharing rows are a `COND` over chunk
-widths, each branch summing in registers (devrush: 1.5 to 2.2 times faster than its scan schedule);
+automatic reuse of the carry buffers. Chunks of up to eight columns sharing rows are a `COND` over
+chunk widths, each branch summing in registers (devrush: 1.5 to 2.2 times faster than its scan schedule);
 measure the code size of eight widths on the Maros–Meszaros subset before keeping them. The pivot
 status follows the contract; `inertia()` and `health()` come with it; iterative refinement is a
 `LOOP` around the solve. Gate, and the test of decision 2: the generated C has the loop structure of
@@ -1605,9 +1606,9 @@ overwrote gave `[2.5, 2.5, 3.5]` where NumPy gives `[1.5, 2.5, 3.5]`. Every read
 op, a missing one reads everything, and in-place forms take their names from [#10]'s scope, since a
 user Function named like devrush's `<name>_inplace` took the procedure's place.
 
-`LOOP(in_place=...)` names carries that must be updated in place, and lowering raises when it
-cannot prove it, instead of silently copying O(size) per step. The in-place procedure takes one
-`inout` buffer parameter instead of two aliased pointers; `scalarize` refuses it, `hoist_invariant`
+The `in_place=` keyword was removed because lowering already reuses carry storage when it can prove
+the update is safe. The in-place procedure takes one `inout` buffer parameter instead of two aliased
+pointers; `scalarize` refuses it, `hoist_invariant`
 never treats it as invariant, and `pack_workspace` counts it as read and written. Devrush measured
 an update of four entries in a 100k carry 354 times faster than with two alternating slots.
 
@@ -1741,7 +1742,7 @@ protocol, not the reference machine of `benchmark_protocol.md`.
 | The dense backend cannot use matrix-vector kernels while every sparse product goes through index tables; a parameter-dependent QP Hessian is built dense every solve | `internal/notes/perf_gaps_proposal_2026_09_30.html` (A7), devrush `internal/todo.md` QP Hessian investigation |
 | 984 entries computed where 527 are gathered | `internal/notes/codegen_speed_o7_report.html` |
 | A graph-keyed JIT index takes a second process's first result from 1.3 s to 0.17 s; two reviews found fifteen holes in the key | devrush `internal/todo.md` "The JIT finds a library from the graph, without rendering", `internal/notes/perf_2026_09_30_gaps/` |
-| `restrict` on every pointer: 0.996 in geometric mean over 26 kernels | `internal/notes/codegen_speed_plan_2026_09_30.html` |
+| `restrict` on every pointer: 0.996 in geometric mean over 26 kernels on x86, before stores were fused | `internal/notes/codegen_speed_plan_2026_09_30.html` |
 
 ## How this roadmap was made
 

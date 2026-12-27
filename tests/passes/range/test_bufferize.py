@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 from importlib import import_module
 from collections.abc import Callable
+from functools import partial
 from typing import Any, Literal
 
 import numpy as np
@@ -15,13 +16,27 @@ from scaly.ir import range as r
 from scaly.ir.expr import _scatter_zero
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
 from scaly.ir.types import CanonicalPattern
-from scaly.passes.range import LoweringError, main_proc
+from scaly.passes.range import main_proc
 from scaly.passes.range import lower_function
-from tests.passes.range.counting import executed
+from tests.passes.range.counting import executed, loop_carry_storage
 from tests.passes.range.test_rangeify import needs_cc
 
 _I64 = sc.TensorType((), sc.dtypes.int64)
 _DIAGONAL = CanonicalPattern((32, 32), tuple(range(32)), tuple(range(32)))
+
+
+@needs_cc
+def test_one_term_reduction_keeps_the_start_value() -> None:
+  @sc.function
+  def outer(a: Annotated[sc.VectorXd, 5], b: Annotated[sc.MatrixXd, (2, 5)]):
+    return b[:, :1] @ a[None, :]
+
+  a = np.array([-0.0, 0.0, 1.0, -2.0, 3.0])
+  b = np.array([[2.0] * 5, [-3.0] * 5])
+  actual = np.asarray(outer(a, b))
+  expected = 0.0 + b[:, :1] * a
+  np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
+  assert " < 1;" not in sc.codegen.render_c_source(outer, vector_width=1)
 
 
 def test_sharing_reuses_read_discovery_across_stores(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -49,7 +64,6 @@ def test_sharing_reuses_read_discovery_across_stores(monkeypatch: pytest.MonkeyP
 
 def test_sharing_names_values_without_walking_each_store(monkeypatch: pytest.MonkeyPatch) -> None:
   from scaly.ir import program as p
-  from scaly.passes.program.vector import LaneBuilder
   from scaly.utils.names import NameScope
 
   bufferize_pass = import_module("scaly.passes.range.bufferize")
@@ -78,7 +92,7 @@ def test_sharing_names_values_without_walking_each_store(monkeypatch: pytest.Mon
   statements = [local, *(p.store(p.view(local, [p.const_int(i)]), value) for i in range(40))]
   statements += [p.store(p.view(result, [p.const_int(i)]), p.load(p.view(local, [p.const_int(i)]))) for i in range(40)]
   names = NameScope(("x", "y", "t"))
-  bufferize_pass._Bufferize(names, {"x": source, "y": result}, lanes=LaneBuilder(names)).share(statements, scoped=True)
+  bufferize_pass._Bufferize(names, {"x": source, "y": result}).share(statements, scoped=True)
   assert visits <= 4 * len(list(walk(p.block(*statements))))
 
 
@@ -205,7 +219,7 @@ def _scanned(update: str, calls: int = 1) -> sc.Function:
   def scanned(initial: Annotated[sc.Expr[np.ndarray], _SIZE], ks: Annotated[sc.DenseTensor, sc.TensorType((50,), sc.dtypes.int64)]):
     carry = initial
     for _ in range(calls):
-      carry = sc.scan(bump, carry, (ks,), length=50, in_place=(0,))[0]
+      carry = sc.scan(bump, carry, (ks,), length=50)[0]
     return carry
 
   return scanned
@@ -225,6 +239,7 @@ def _np_scanned(update: str, initial: np.ndarray, ks: np.ndarray, calls: int = 1
 @pytest.mark.parametrize("update", ["add", "set", "static"])
 def test_a_fill_mode_update_runs_in_place_and_matches_numpy(update: str) -> None:
   fn = _scanned(update)
+  assert loop_carry_storage(fn) == [[_SIZE]]
   # One copy of the initial value into the result, then two writes per step.
   assert executed(lower_function(fn))[ProgramOp.STORE] <= _SIZE + 50 * 4
   rng = np.random.default_rng(376)
@@ -297,7 +312,7 @@ def test_deferred_reads_keep_the_value_before_an_indexed_write(case: str) -> Non
   @sc.function(f"read_before_update_{case}")
   def fn(x: sc.Vector4d):
     if case == "carry":
-      return sc.scan(stage, x, length=1, in_place=(0,))[0].block()
+      return sc.scan(stage, x, length=1)[0].block()
     if case == "scatter_sum":
       base = x + 1
       first = _scatter_zero(base, [1, 0, 3, 2], 4)
@@ -315,6 +330,8 @@ def test_deferred_reads_keep_the_value_before_an_indexed_write(case: str) -> Non
     expected[[0, 1]] = before[0] + np.array([1, 2])
   np.testing.assert_array_equal(fn(x), expected)
   np.testing.assert_array_equal(x, np.arange(4.0))
+  if case == "carry":
+    assert loop_carry_storage(fn) == [[4]]
 
 
 @needs_cc
@@ -339,13 +356,13 @@ def test_shared_gather_from_earlier_carry_version(variant: str) -> None:
 
   @sc.function("integration_nested_step_" + variant)
   def nested_step(carry: sc.Vector4d):
-    return sc.scan(step, carry, length=1, index=True, in_place=(0,))[0].block()
+    return sc.scan(step, carry, length=1, index=True)[0].block()
 
   @sc.function("integration_run_" + variant)
   def run(x: sc.Vector4d):
     if variant == "nested":
       return sc.scan(nested_step, x, length=2)[0].block()
-    return sc.scan(step, x, length=1, index=True, in_place=() if variant == "fill_control" else (0,))[0].block()
+    return sc.scan(step, x, length=1, index=True)[0].block()
 
   initial = np.arange(4.0)
   expected = initial.copy()
@@ -365,6 +382,12 @@ def test_shared_gather_from_earlier_carry_version(variant: str) -> None:
   actual = run(initial)
   np.testing.assert_array_equal(initial, np.arange(4.0))
   np.testing.assert_array_equal(actual, expected)
+  if variant == "nested":
+    assert loop_carry_storage(run) == [[4], [4]]
+  elif variant == "index_add":
+    assert loop_carry_storage(run) == [[4, 4]]
+  elif variant != "fill_control":
+    assert loop_carry_storage(run) == [[4]]
 
 
 @needs_cc
@@ -425,6 +448,42 @@ def test_scatter_reads_old_carry_for_each_update() -> None:
   np.testing.assert_array_equal(run(init, ks), expected)
 
 
+@pytest.mark.parametrize("name", ["swap", "fibonacci"])
+@needs_cc
+def test_a_scalar_carry_is_read_before_another_carry_overwrites_it(name: str) -> None:
+  advance = {"swap": lambda a, b: (b, a), "fibonacci": lambda a, b: (a + b, a)}[name]
+
+  @sc.function(name)
+  def step(a: sc.Scalar64, b: sc.Scalar64, unused: sc.Scalar64):
+    return sc.tup(*advance(a, b))
+
+  @sc.function(f"{name}_scan")
+  def run(a: sc.Scalar64, b: sc.Scalar64, x: sc.Vector4d):
+    return sc.scan(step, (a, b), ((x + 1.0).block(),), length=4)[0]
+
+  expected = 5.0, 3.0
+  for _ in range(4):
+    expected = advance(*expected)
+  assert tuple(run(np.array(5.0), np.array(3.0), np.ones(4))) == expected
+
+
+@needs_cc
+def test_a_scan_that_shifts_a_row_in_place_reads_each_entry_first() -> None:
+  @sc.function
+  def swap(held: sc.Scalar64, entry: sc.Scalar64):
+    return sc.tup(entry, held)
+
+  @sc.function
+  def push(row: Annotated[sc.VectorXd, 5], count: Annotated[sc.Expr[np.ndarray], _I64], first: sc.Scalar64):
+    return sc.scan(swap, first, (row,), length=5, trip=count)[1][0]
+
+  @sc.function
+  def run(x: Annotated[sc.VectorXd, 5], count: Annotated[sc.Expr[np.ndarray], _I64]):
+    return sc.scan(push, sc.const(np.zeros(5)), (x,), length=5, index=True, trip=count)[0]
+
+  np.testing.assert_array_equal(run(np.arange(1.0, 6.0), np.array(4)), [4.0, 3.0, 2.0, 0.0, 0.0])
+
+
 @needs_cc
 def test_constant_passed_only_as_a_call_argument() -> None:
   @sc.function
@@ -441,6 +500,7 @@ def test_constant_passed_only_as_a_call_argument() -> None:
 @needs_cc
 def test_two_in_place_scans_of_one_body_emit_no_helper_procedure() -> None:
   fn = _scanned("add", calls=2)
+  assert loop_carry_storage(fn) == [[_SIZE], [_SIZE]]
   prog = lower_function(fn)
   assert sum(proc.attrs["name"].startswith("bump") for proc in prog.args) == 0
   rng = np.random.default_rng(376)
@@ -448,19 +508,21 @@ def test_two_in_place_scans_of_one_body_emit_no_helper_procedure() -> None:
   np.testing.assert_array_equal(fn(initial, ks), _np_scanned("add", initial, ks, calls=2))
 
 
-@sc.function("doubles")
-def doubles(carry: Annotated[sc.VectorXd, 16], k: Annotated[sc.Expr[np.ndarray], _I64]):
-  return carry * 2.0
+@sc.function("reverses")
+def reverses(carry: Annotated[sc.VectorXd, 600], k: Annotated[sc.Expr[np.ndarray], _I64]):
+  return carry[::-1]
 
 
-@sc.function("doubling_scan")
-def doubling_scan(initial: Annotated[sc.VectorXd, 16], ks: Annotated[sc.DenseTensor, sc.TensorType((5,), sc.dtypes.int64)]):
-  return sc.scan(doubles, initial, (ks,), length=5, in_place=(0,))[0]
+@sc.function("reversing_scan")
+def reversing_scan(initial: Annotated[sc.VectorXd, 600], ks: Annotated[sc.DenseTensor, sc.TensorType((5,), sc.dtypes.int64)]):
+  return sc.scan(reverses, initial, (ks,), length=5)[0]
 
 
-def test_an_unprovable_in_place_carry_says_why() -> None:
-  with pytest.raises(LoweringError, match=r"cannot prove in_place carry 'carry' of '\w+' because \w+"):
-    lower_function(doubling_scan)
+@needs_cc
+def test_reversing_a_carry_uses_two_slots() -> None:
+  initial = np.arange(600.0)
+  np.testing.assert_array_equal(reversing_scan(initial, np.arange(5, dtype=np.int64)), initial[::-1])
+  assert loop_carry_storage(reversing_scan) == [[1200]]
 
 
 def _bulk_stores(procedure: ProgramNode, value_op: ProgramOp, minimum: int) -> list[ProgramNode]:
@@ -645,6 +707,30 @@ def test_scatter_reuses_its_last_use_private_base() -> None:
 
 
 @needs_cc
+def test_two_updates_of_one_carry_do_not_share_its_storage() -> None:
+  """The second update starts from the carry, so its storage must not show the first update, which it reads."""
+  entry = Annotated[sc.DenseTensor, sc.TensorType((1,), sc.dtypes.int64)]
+  at = partial(sc.gather, mode="promise_in_bounds")
+  put = partial(sc.scatter, combine="set", mode="promise_in_bounds")
+
+  @sc.function
+  def step(c: Annotated[sc.VectorXd, 40], t: entry) -> Annotated[sc.VectorXd, 40]:
+    first = put(c, t, at(c, t + 1) * 0.5)
+    return put(c, t + 3, at(first, t) * 0.25 + first.sum())
+
+  @sc.function
+  def run(x: Annotated[sc.VectorXd, 40]) -> Annotated[sc.VectorXd, 40]:
+    return sc.scan(step, x, (sc.const(np.arange(7).reshape(7, 1)),), length=7)[0]
+
+  expect = x = np.random.default_rng(0).normal(size=40)
+  for t in range(7):
+    first, expect = expect.copy(), expect.copy()
+    first[t] = expect[t + 1] * 0.5
+    expect[t + 3] = first[t] * 0.25 + first.sum()
+  np.testing.assert_allclose(run(x), expect, rtol=1e-13)
+
+
+@needs_cc
 def test_call_slice_survives_an_in_place_update_to_its_source() -> None:
   @sc.function
   def combine(before: Annotated[sc.VectorXd, 30], after: Annotated[sc.VectorXd, 32]):
@@ -663,7 +749,7 @@ def test_call_slice_survives_an_in_place_update_to_its_source() -> None:
   np.testing.assert_array_equal(update(x, at, delta), before * 3.0 + (before + delta))
 
 
-def test_vector_map_copies_a_contiguous_window_of_an_entry_input() -> None:
+def test_vector_map_reads_a_contiguous_window_of_an_entry_input_in_place() -> None:
   @sc.function
   def energy(a: sc.Vector4d):
     return sc.sumsqr(a).block()
@@ -675,10 +761,8 @@ def test_vector_map_copies_a_contiguous_window_of_an_entry_input() -> None:
 
   main = main_proc(lower_function(mapped, vector_width=4))
   (loop,) = (n for n in main.args if n.attrs.get("vector_mapped"))
-  (scratch,) = (b for b in walk_program(main) if b.op == ProgramOp.BUFFER and b.attrs["address_space"] == "private")
-  (copy,) = (n for n in walk_program(main) if n.op == ProgramOp.STORE and n.args[0].attrs["buffer"] == scratch.attrs["name"])
-  assert copy.args[1].op == ProgramOp.LOAD and copy.args[1].args[0].attrs["buffer"] == "x"
-  assert {n.args[0].attrs["buffer"] for n in walk_program(loop) if n.op == ProgramOp.LOAD} == {scratch.attrs["name"]}
+  assert not any(b.op == ProgramOp.BUFFER and b.attrs["address_space"] == "private" for b in walk_program(main))
+  assert {n.args[0].attrs["buffer"] for n in walk_program(loop) if n.op == ProgramOp.LOAD} == {"x"}
 
 
 @needs_cc

@@ -2,8 +2,8 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c dynamics_jac_znext_z.c
- * clang -O3 -fno-math-errno -c dynamics_jac_znext_z.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c dynamics_jac_znext_z.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c dynamics_jac_znext_z.c
  * Link with: -lm
  */
 #pragma once
@@ -59,6 +59,7 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+// Keep each result buffer separate from every input and other result, and keep the workspace separate from all buffers.
 void dynamics_jac_znext_z(const dynamics_jac_znext_z_z_t* z, const dynamics_jac_znext_z_u_t* u, dynamics_jac_znext_z_jac_znext_z_t* jac_znext_z, dynamics_jac_znext_z_workspace_t* w);
 int dynamics_jac_znext_z_abi(const void* const* arg, void* const* res, dynamics_jac_znext_z_workspace_t* w);
 #ifdef __cplusplus

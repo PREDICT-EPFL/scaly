@@ -37,9 +37,9 @@ summed over every function the compilation reaches. The second gives, for each p
 size in the C source, the floating-point operations it spells out, its copy and zero-fill loops
 and its vector loops. The third is the call tree with the workspace each procedure needs. External functions, such as
 solvers, appear in the tree with the workspace they ask for.
-`report.listing(stage)` prints the IR after one stage. The stages are `normalized`, the four range
-passes `rangeify`, `inline_stores`, `scalarize` and `schedule`, then `lowered` and the program
-passes, and finally `c`. The [IR page](../how_it_works/ir.md) describes the three listings.
+`report.listing(stage)` prints the IR after one stage. The stages are `normalized`, the range
+passes `rangeify`, `inline_stores`, `fuse`, `scalarize` and `schedule`, then `lowered` and the
+program passes, and finally `c`. The [IR page](../how_it_works/ir.md) describes the three listings.
 
 The same report is available from the command line. The target names a `Function` as
 `module:attribute`, as for `scaly_codegen`. With the example above saved as `models.py` in the

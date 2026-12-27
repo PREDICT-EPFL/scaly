@@ -388,7 +388,7 @@ print(clipped_log(np.array([-1.0, 2.0, np.inf])))  # [0.         0.69314718 0.  
 relies on them to recognise a node it has already built. `x == 0` is therefore
 `False`, and `sc.where` refuses it with a message pointing to `sc.equal(x, 0)`.
 
-The generated code computes both branches and keeps one, so the branch not
+The generated code may compute both branches and keep one, so the branch not
 chosen may be NaN or infinite where it is not used, as `log` is at `-1` above.
 Derivatives ignore it as well: `sc.where(x > 0, x.sqrt(), 0.0)` has derivative
 zero at `x = 0`, although the derivative of the square root is infinite there.

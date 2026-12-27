@@ -142,7 +142,7 @@ def build(M: int, N: int, backend: str, work: Path) -> None:
 
   record["stage"] = "compile"
   _write(work / "build.json", record)
-  flags = ["-O2", *recipe.cpu_flags, "-fno-math-errno", *no_gather_flags(cc), *no_if_convert_flags(cc), *vector_libm_flags(cc, recipe.vector_libm)]
+  flags = ["-O2", *recipe.release_flags, *no_gather_flags(cc), *no_if_convert_flags(cc), *vector_libm_flags(cc, recipe.vector_libm)]
   record["compile_command"] = shlex.join([*cc, *flags, "-c"])
   objects = []
   for part, module in modules.items():

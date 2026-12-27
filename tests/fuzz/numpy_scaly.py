@@ -38,7 +38,8 @@ class Array(np.ndarray):
   def _share(self, extreme: np.ndarray, axis: int | None) -> Array:
     """The mean of the entries equal to ``extreme``, which is how a maximum shares its derivative among ties."""
     held = np.asarray(self.real == extreme)
-    return _array(np.sum(np.asarray(self) * _choice(held / held.sum(axis, keepdims=True)), axis))
+    mean = np.sum(np.asarray(self) * _choice(held / held.sum(axis, keepdims=True)), axis)
+    return _array(mean - mean.real + extreme.reshape(mean.shape))  # a mean of equal values can round to another one
 
   def floor(self) -> Array:
     return _array(_choice(np.floor(self.real)))

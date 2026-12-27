@@ -39,7 +39,8 @@ def _render_sphess(length: int, lanes: VectorWidth) -> tuple[str, tuple[str, ...
 
 @pytest.mark.parametrize("lanes", [1, "auto"])
 def test_vmap_sparse_hessian_c_source_is_constant_in_length(lanes: VectorWidth) -> None:
-  rendered = [_render_sphess(length, lanes) for length in (2, 8, 32)]
+  # Two items take two lanes, and so vector types of their own.
+  rendered = [_render_sphess(length, lanes) for length in (8, 16, 32)]
   assert len({source.count("\n") for source, _, _, _ in rendered}) == 1
   assert all(names for _, names, _, _ in rendered)
   assert len({names for _, names, _, _ in rendered}) == 1
@@ -56,7 +57,7 @@ def test_vmap_sparse_hessian_c_source_is_one_mapped_loop(lanes: VectorWidth) -> 
   for length in (2, 8, 32):
     source = _render_sphess(length, lanes)[0]
     if lanes == 1:
-      assert source.count("for (") == 1
+      assert source.count("for (long long") == 1
     else:
       assert "SCALY_VECTOR_WIDTH" in source
 

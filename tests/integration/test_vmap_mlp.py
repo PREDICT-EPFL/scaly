@@ -233,9 +233,9 @@ def test_vmapped_source_is_constant_in_the_horizon_where_the_unrolled_twin_grows
   from scaly.ir.program import ProgramOp
   from scaly.passes.range import lower_function, main_proc
 
-  # Auto widening starts once the horizon supplies a full vector chunk, and the compressed-column
-  # Jacobian hoists its invariant callee work out of the map from three stages on.
-  sizes = (3, 8, 32) if lanes == 1 else (8, 16, 32)
+  # Auto widening starts once the horizon supplies a full vector chunk, and at three stages the first,
+  # middle and last each get their own piece without the terms they lack.
+  sizes = (8, 16, 32)
   for kernel, request in (("spjac", sc.factory.SpJac("eq", "z")), ("sphess", sc.factory.SpHess("gamma", "z"))):
     lines = []
     for stages in sizes:
@@ -245,10 +245,11 @@ def test_vmapped_source_is_constant_in_the_horizon_where_the_unrolled_twin_grows
       lines.append(len(render_c_source(built, vector_width=lanes).splitlines()))
     assert max(lines) < 1.2 * min(lines), f"{kernel} source grew with the horizon: {dict(zip(sizes, lines, strict=True))}"
 
-  unrolled_calls = []
-  for stages in sizes:
+  # At three stages one helper has a single call, which is expanded where it stands.
+  horizons, unrolled_calls = (8, 16, 32), []
+  for stages in horizons:
     built = unrolled(stages).factory(f"vmap_mlp_unrolled_spjac_N{stages}", ["z", "p"], [sc.factory.SpJac("eq", "z")])
     proc = main_proc(lower_function(built))
     body = proc.args[int(proc.attrs["param_count"]) :]
     unrolled_calls.append(sum(stmt.op == ProgramOp.CALL for stmt in body))
-  assert unrolled_calls == list(sizes), f"the unrolled twin should retain one caller dispatch per stage: {unrolled_calls}"
+  assert unrolled_calls == list(horizons), f"the unrolled twin should retain one caller dispatch per stage: {unrolled_calls}"

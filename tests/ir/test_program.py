@@ -78,20 +78,6 @@ def test_scalar_declaration_verifies_and_prints() -> None:
   assert "%shared = prog.assign 2 : float64 {declare=True}" in render_program_assembly(proc)
 
 
-def test_paired_store_verifies_and_prints() -> None:
-  out = p.buffer("out", dtypes.float64, (2,))
-  stmt = p.store_pair(p.view(out, [p.const_int(0)]), p.const_float(1), p.const_float(2))
-  proc = p.proc("paired", [out], [stmt])
-  verify_program(proc)
-  assert "prog.store_pair 1, 2, %out[0] : float64" in render_program_assembly(proc)
-
-
-def test_paired_store_rejects_non_double_values() -> None:
-  out = p.buffer("out", dtypes.float64, (2,))
-  with pytest.raises(TypeError, match="requires float64"):
-    p.store_pair(p.view(out, [p.const_int(0)]), p.const_float(1), p.const_float(2, dtypes.float32))
-
-
 def test_program_rejects_duplicate_procedure_names() -> None:
   with pytest.raises(VerifyError, match="duplicate procedure name 'same'"):
     verify_program(p.program([p.proc("same", [], []), p.proc("same", [], [])]))
@@ -243,20 +229,6 @@ def test_interning_shares_numpy_scalars_with_their_python_kind() -> None:
   assert p.const_float(np.float64(1.5)) is p.const_float(1.5)
 
 
-def test_bit_select_builds_verifies_and_prints():
-  mask = p.const_buffer("mask", dtypes.uint8, (2,), [5, 0])
-  x = p.buffer("x", dtypes.float64, (16,))
-  y = p.buffer("y", dtypes.float64, (16,))
-  i = p.var("i")
-  word = p.load(p.view(mask, [p.div(i, p.const_int(8))]))
-  value = p.bit_select(word, p.mod(i, p.const_int(8)), p.load(p.view(x, [i])))
-  prog = p.program([p.proc("kernel", [x, y], [mask, p.for_(p.range_("i", 0, 16), [p.store(p.view(y, [i]), value)])])])
-  verify_program(prog)
-  assert "prog.bit_select(prog.load %mask[prog.div(%i, 8)], prog.mod(%i, 8), prog.load %x[%i])" in render_program_assembly(prog)
-  with pytest.raises(TypeError, match="integer word and bit"):
-    p.bit_select(p.load(p.view(x, [i])), i, p.load(p.view(x, [i])))
-
-
 def test_carried_loop_builds_verifies_and_prints():
   flag = p.buffer("flag", dtypes.bool_, (1,))
   loop = p.for_(p.range_("i", 0, 3, carried=True), [p.break_if(p.load(p.view(flag, [p.const_int(0)])))], exit_var=True)
@@ -269,19 +241,17 @@ def test_carried_loop_builds_verifies_and_prints():
   assert "carried" not in p.range_("chunk", 0, 3).attrs
 
 
-@pytest.mark.parametrize("where", ["serial", "no_exit", "nested", "shared"])
-def test_break_requires_the_nearest_loop_to_be_carried_with_an_exit_variable(where):
+@pytest.mark.parametrize("where", ["serial", "nested", "shared"])
+def test_break_requires_the_nearest_loop_to_be_carried(where):
   stop = p.break_if(p.var("flag", dtypes.bool_))
   carried = lambda body: p.for_(p.range_("i", 0, 3, carried=True), body, exit_var=True)
   if where == "serial":
     root = p.for_(p.range_("i", 0, 3), [stop], exit_var=True)
-  elif where == "no_exit":
-    root = p.for_(p.range_("i", 0, 3, carried=True), [stop])
   elif where == "nested":
     root = carried([p.for_(p.range_("j", 0, 3), [p.block(stop)])])
   else:
     root = p.proc("shared", [], [carried([stop]), p.for_(p.range_("j", 0, 3), [stop])])
-  with pytest.raises(VerifyError, match="BREAK_IF.*carried.*exit_var|exit_var.*carried"):
+  with pytest.raises(VerifyError, match="BREAK_IF.*carried|exit_var.*carried"):
     verify_program(root)
 
 

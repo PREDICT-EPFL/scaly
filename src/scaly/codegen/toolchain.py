@@ -113,6 +113,11 @@ class BuildRecipe:
     }[self.cpu]
 
   @property
+  def release_flags(self) -> tuple[str, ...]:
+    """Target and math flags for compiling generated code with assertions disabled."""
+    return ("-DNDEBUG", *self.cpu_flags, "-fno-math-errno")
+
+  @property
   def link_flags(self) -> tuple[str, ...]:
     """Additional libraries required by the selected math implementation."""
     return ("-lmvec",) if self.vector_libm == "glibc" else ()
@@ -121,9 +126,10 @@ class BuildRecipe:
     """Describe the CPU contract and exact object-build commands for generated source."""
     baseline = "host-local native CPU" if self.cpu == "native" else self.cpu
     libc = "glibc x86-64; tanh requires glibc >= 2.35" if self.vector_libm == "glibc" else "scalar libm"
-    flags = ("-O3", *self.cpu_flags, "-fno-math-errno")
+    flags = ("-O3", *self.release_flags)
     veclib = ("-fveclib=libmvec",) if self.vector_libm == "glibc" else ()
     commands = [shlex.join(("gcc", *flags, "-c", source_name)), shlex.join(("clang", *flags, *veclib, "-c", source_name))]
+    avx512 = self.cpu == "x86-64-v4" or self.cpu == "native" and not _arm() and _use_avx512()
     return "\n".join(
       (
         "/* Scaly build recipe",
@@ -131,6 +137,7 @@ class BuildRecipe:
         f" * vector_width={self.vector_width}, dialect={self.dialect}, vector_libm={self.vector_libm}, reciprocal={self.reciprocal}, frame_budget={self.frame_budget}",
         f" * Math library: {libc}",
         *(f" * {command}" for command in commands),
+        *([" * GCC before 13.4 and from 14.0 to 14.2 miscompiles AVX-512 shuffles: add -mno-avx512f."] if avx512 else []),
         " * Link with: " + " ".join((*self.link_flags, "-lm")),
         " */",
         "",
@@ -282,7 +289,15 @@ def native_recipe(command: tuple[str, ...]) -> BuildRecipe:
   """Resolve the fixed host vector width and the available native math library for JIT compilation."""
   macros = _macro_values(command)
   sve256 = macros.get("__ARM_FEATURE_SVE_BITS", "0").isdigit() and int(macros.get("__ARM_FEATURE_SVE_BITS", "0")) >= 256
-  vector_width = 8 if "__AVX512F__" in macros else 4 if "__AVX__" in macros or sve256 else 2 if {"__SSE2__", "__aarch64__"} & macros.keys() else 1
+  vector_width = (
+    8
+    if "__AVX512F__" in macros and not no_avx512_flags(command)
+    else 4
+    if "__AVX__" in macros or sve256
+    else 2
+    if {"__SSE2__", "__aarch64__"} & macros.keys()
+    else 1
+  )
   libc, version = platform.libc_ver()
   version_parts = tuple(int(part) for part in version.split(".")[:2]) if version and all(p.isdigit() for p in version.split(".")[:2]) else ()
   vector_libm = "glibc" if "__x86_64__" in macros and libc == "glibc" and version_parts >= (2, 35) and vector_width > 1 else "none"
@@ -314,6 +329,20 @@ def no_gather_flags(command: tuple[str, ...]) -> tuple[str, ...]:
     return (_zig_cpu(),)
   flags = ("-mno-gather", "-mno-scatter")
   return flags if subprocess.run([*command, *flags, "-E", "-x", "c", "-"], input="", capture_output=True).returncode == 0 else ()
+
+
+@lru_cache(maxsize=8)
+def no_avx512_flags(command: tuple[str, ...]) -> tuple[str, ...]:
+  """``-mno-avx512f`` for GCC before 13.4 and from 14.0 to 14.2, unless ``SCALY_AVX512`` forces AVX-512 on.
+
+  They turn a shuffle that moves entries of a 512-bit vector between pairs into ``vpermilpd``,
+  which cannot, and their own vectorizer writes such shuffles.
+  """
+  macros = _macro_values(command)
+  if AVX512 or "__clang__" in macros or not {"__GNUC__", "__x86_64__"} <= macros.keys():
+    return ()
+  version = int(macros["__GNUC__"]), int(macros["__GNUC_MINOR__"])
+  return ("-mno-avx512f",) if version < (13, 4) or (14, 0) <= version < (14, 3) else ()
 
 
 @lru_cache(maxsize=8)

@@ -6,6 +6,7 @@ import pytest
 
 import scaly as sc
 from scaly.function.concrete import ConcreteFunction
+from tests.passes.range.counting import loop_carry_storage
 
 
 def evaluate(inputs, outputs, point):
@@ -94,7 +95,7 @@ def test_trip_index_windows_mixed_carries_and_trajectories(reverse, trip):
 
   c, x, p, t = sc.sym("c", 2), sc.sym("xs", 10), sc.sym("p", 2), sc.sym("trip", ())
   body = as_concrete(step)
-  attrs = dict(n_carry=3, length=4, starts=(1, 0), strides=(2, 0), index=True, reverse=reverse, in_place=())
+  attrs = dict(n_carry=3, length=4, starts=(1, 0), strides=(2, 0), index=True, reverse=reverse)
   args = (c, sc.const(np.int64(0)), sc.const(np.bool_(True)), x, p, t.cast(sc.dtypes.int64))
   out = [_loop_node(body, None, args, attrs, i) for i in (0, 3, 5)]
   check_derivatives([c, x, p, t], out, [np.array([0.2, -0.3]), np.linspace(0.1, 0.5, 10), np.array([0.7, 0.8]), np.array(float(trip) + 0.25)])
@@ -234,7 +235,7 @@ def test_runtime_index_update_through_an_in_place_scan():
 
   initial, pivot, scale = sc.sym("initial", 4), sc.sym("pivot", ()), sc.sym("scale", ())
   index = pivot.cast(sc.dtypes.int64)
-  final, _ = sc.scan(step, initial, (sc.broadcast(index), sc.broadcast(scale)), length=3, in_place=("carry",))
+  final, _ = sc.scan(step, initial, (sc.broadcast(index), sc.broadcast(scale)), length=3)
   reference = initial
   for _ in range(3):
     reference = step(reference, index, scale)
@@ -244,6 +245,8 @@ def test_runtime_index_update_through_an_in_place_scan():
   expected = point[0].copy()
   expected[1] *= 0.7**3
   np.testing.assert_allclose(primal, expected, atol=1e-12)
+  run = ConcreteFunction._from_exprs("runtime_update", [initial, pivot, scale], [final], ["initial", "pivot", "scale"], ["final"])
+  assert loop_carry_storage(run) == [[4]]
 
 
 @pytest.mark.parametrize("rolled", [False, True], ids=["static", "rolled"])

@@ -1,10 +1,35 @@
-"""Count the floating-point operations a lowered program runs, by running its loops over their bounds."""
+"""Measure storage and work in lowered programs."""
 
 from __future__ import annotations
 
 from collections import Counter
+from math import prod
 
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
+from scaly.passes.range import lower_function, main_proc
+
+
+def loop_carry_storage(fun) -> list[list[int]]:
+  """Sizes of the final carry and any carry-sized scratch accessed in each rolled loop."""
+  seen = {}
+  lower_function(fun, observe=seen.__setitem__)
+  proc = main_proc(seen["lowered"])
+  carry = proc.args[proc.attrs["input_count"]]
+  size = prod(carry.attrs["shape"])
+  sizes = {
+    buf.attrs["name"]: prod(buf.attrs["shape"])
+    for buf in walk_program(proc)
+    if buf.op == ProgramOp.BUFFER
+    and buf.dtype == carry.dtype
+    and (buf is carry or buf.attrs["address_space"] == "private")
+    and prod(buf.attrs["shape"]) >= size
+  }
+  return [
+    sorted(sizes[name] for name in {n.attrs["buffer"] for n in walk_program(loop) if n.op == ProgramOp.VIEW} & sizes.keys())
+    for loop in walk_program(proc)
+    if loop.op == ProgramOp.FOR and loop.args[0].attrs.get("carried")
+  ]
+
 
 _INTEGER = {
   ProgramOp.ADD: lambda a, b: a + b,
@@ -61,7 +86,7 @@ def executed(program: ProgramNode) -> Counter[ProgramOp]:
         statements(stmt.args[1:], env)
       elif stmt.op == ProgramOp.CALL and stmt.attrs["callee"] in procs:
         run(procs[stmt.attrs["callee"]])
-      elif stmt.op in (ProgramOp.STORE, ProgramOp.STORE_PAIR, ProgramOp.ASSIGN):
+      elif stmt.op in (ProgramOp.STORE, ProgramOp.ASSIGN):
         if stmt.op != ProgramOp.ASSIGN:
           counts[ProgramOp.STORE] += 1 if stmt.op == ProgramOp.STORE else 2
         for arg in stmt.args:

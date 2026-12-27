@@ -412,7 +412,7 @@ def test_jit_compile_command_targets_host(isolated_cache: Path, monkeypatch: pyt
   assert compiler is not None
   tuning = list(no_gather_flags(compiler.command))
   assert cmd[: len(compiler.command) + len(flags) + len(tuning)] == [*compiler.command, *flags, *tuning]
-  assert "-fno-math-errno" in flags and any(flag.endswith("=native") for flag in flags)
+  assert {"-DNDEBUG", "-fno-math-errno"} <= set(flags) and any(flag.endswith("=native") for flag in flags)
 
 
 def test_jit_compiles_from_the_temporary_directory(isolated_cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:

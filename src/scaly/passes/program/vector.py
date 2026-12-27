@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
+from functools import cache
 from typing import Literal
 
 from ...ir import program as p
@@ -10,33 +11,14 @@ from ...ir.match import Pattern, rewrite
 from ...ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
 from ...ir.types import DType
 from ...utils.names import C_MATH, NameScope
-from ._common import rebuild_program, substitute_var
+from ._common import _proc_parts, _rebuild_proc, name_scope, rebuild_program, substitute_var, trip_count
+
+
+_REGISTER_LANES = 4  # A body that handles several registers side by side covers the same outputs on any wider target.
 
 
 def _minimum(left: ProgramNode, right: ProgramNode) -> ProgramNode:
   return ProgramNode(ProgramOp.MINIMUM, (left, right), dtype=left.dtype)
-
-
-def _peak_live(body: list[ProgramNode]) -> int:
-  def flatten(statements: list[ProgramNode]) -> list[ProgramNode]:
-    return [node for stmt in statements for node in (flatten(list(stmt.args[1:])) if stmt.op == ProgramOp.FOR else [stmt])]
-
-  body = flatten(body)
-  definitions = {n.attrs["target"]: i for i, n in enumerate(body) if n.op == ProgramOp.ASSIGN and n.dtype.is_floating}
-  last = dict(definitions)
-  for i, stmt in enumerate(body):
-    for node in walk_program(stmt):
-      if node.op == ProgramOp.VAR and node.attrs["name"] in definitions:
-        last[node.attrs["name"]] = i
-  events: dict[int, int] = {}
-  for name, first in definitions.items():
-    events[first] = events.get(first, 0) + 1
-    events[last[name] + 1] = events.get(last[name] + 1, 0) - 1
-  live = peak = 0
-  for i in sorted(events):
-    live += events[i]
-    peak = max(peak, live)
-  return max(1, peak)
 
 
 class LaneBuilder:
@@ -44,7 +26,7 @@ class LaneBuilder:
 
   def __init__(self, names: NameScope) -> None:
     self.names = names
-    self.widths: dict[tuple[tuple[int, ...], DType], tuple[str, str]] = {}
+    self.widths: dict[tuple[int, DType], tuple[str, str]] = {}
     self.helpers = 0
 
   def build(
@@ -58,32 +40,39 @@ class LaneBuilder:
     stride_of: Callable[[ProgramNode], int | None],
     *,
     local_owners: Collection[str] = (),
-    expand_index: Callable[[ProgramNode], ProgramNode] = lambda n: n,
     single_group: bool = False,
+    registers: Sequence[str] = (),
   ) -> tuple[ProgramNode, list[ProgramNode]]:
-    """Wrap a scheduled scalar body in chunk and lane ranges, promoting its private buffers."""
-    peak = _peak_live(inner)
-    trip_cap = 1 << (count - 1).bit_length()
-    fits = [w for w in (1, 2, 4, 8) if w <= trip_cap and (vector_width == "auto" or w <= vector_width)]
-    caps = tuple(max(w for w in fits if peak * w <= 4 * slots or w == 1) for slots in (16, 32, 64, 256))
-    cap = caps[-1]
+    """Wrap a scheduled scalar body in chunk and lane ranges, promoting its private buffers.
+
+    ``registers`` names the index of each register of lanes that the body handles side by side. The count is then a multiple of
+    what one run of the body covers at any width.
+    """
+    cap = min(1 << (count - 1).bit_length(), 8 if vector_width == "auto" else vector_width)
+    if registers:
+      cap = min(cap, _REGISTER_LANES)
     self.helpers += 1
     helper = self.names.allocate(f"lanes_{self.helpers}")
-    if (caps, dtype) not in self.widths:
-      key = "_".join(map(str, caps)) + ("_f32" if dtype.bits == 32 else "")
-      self.widths[caps, dtype] = (
+    if (cap, dtype) not in self.widths:
+      key = f"{cap}_f32" if dtype.bits == 32 else str(cap)
+      self.widths[cap, dtype] = (
         self.names.allocate(f"SCALY_WIDTH_{key}", generated=True),
         self.names.allocate(f"lanes_{key}_vec", suffixes=("_mem", "_st", f"_i{dtype.bits}", *(f"_{name}" for name in sorted(C_MATH)))),
       )
-    width_macro, vector = self.widths[caps, dtype]
+    width_macro, vector = self.widths[cap, dtype]
     width = p.var(width_macro)
     outer_name = spellings.allocate(f"{rng.attrs['name']}_start")
     lane_name = spellings.allocate(f"{rng.attrs['name']}_lane")
     outer, lane = p.var(outer_name), p.var(lane_name)
-    index = _minimum(p.add(outer, lane), p.const_int(count - 1))
-    if rng.args[0].attrs.get("value") != 0:
-      index = p.add(rng.args[0], index)
-    valid = _minimum(width, p.sub(p.const_int(count), outer))
+    if registers:
+      start, stop, _ = rng.args
+      indices = {name: p.add(p.add(outer, lane), p.mul(p.const_int(i), width)) for i, name in enumerate(registers)}
+      valid = width
+    else:
+      start, stop = p.const_int(0), p.const_int(count)
+      index = _minimum(p.add(outer, lane), p.const_int(count - 1))
+      indices = {rng.attrs["name"]: index if rng.args[0].attrs.get("value") == 0 else p.add(rng.args[0], index)}
+      valid = _minimum(width, p.sub(p.const_int(count), outer))
     lane_range = p.range_(lane_name, 0, valid, kind=RangeKind.VECTOR)
     lane_range = ProgramNode(
       lane_range.op,
@@ -92,11 +81,9 @@ class LaneBuilder:
         **lane_range.attrs,
         "vector_width": vector_width,
         "lane_cap": cap,
-        "lane_caps": caps,
         "lane_width": width_macro,
         "lane_vector": vector,
         "lane_dtype": dtype,
-        "peak_live": peak,
       },
       dtype=lane_range.dtype,
     )
@@ -120,10 +107,11 @@ class LaneBuilder:
       inner_index = p.add(p.mul(scalar_index, width), lane)
       attrs = {key: value for key, value in node.attrs.items() if key != "lane_stride"} | {"lane_local": True}
       # Each lane owns one element of a slot, so the lanes are contiguous only when they share the slot.
-      expanded = expand_index(scalar_index)
-      if not any(n.op == ProgramOp.VAR and n.attrs["name"] == rng.attrs["name"] for n in walk_program(expanded)):
+      if stride_of(node) == 0:
         attrs["lane_stride"] = 1
         attrs["lane_layout"] = "contiguous"
+      else:
+        attrs["lane_layout"] = "gather"
       return ProgramNode(node.op, (inner_index,), attrs, dtype=node.dtype)
 
     accesses = Pattern(ProgramOp.VIEW, lambda _n: True, access)
@@ -141,15 +129,18 @@ class LaneBuilder:
           promoted.append(node)
         elif node.op == ProgramOp.FOR:
           children = promote(list(node.args[1:]))
-          kept.append(ProgramNode(node.op, (node.args[0], *children), {**node.attrs, "body_len": len(children)}, dtype=node.dtype))
+          attrs = dict(node.attrs)
+          kept.append(ProgramNode(node.op, (node.args[0], *children), {**attrs, "body_len": len(children)}, dtype=node.dtype))
         else:
           kept.append(node)
       return kept
 
     promoted: list[ProgramNode] = []
     inner = promote(inner)
-    vector = p.for_(lane_range, [substitute_var(n, rng.attrs["name"], index) for n in inner])
-    outer_range = p.range_(outer_name, 0, count, step=width, kind=RangeKind.SERIAL)
+    for name, index in indices.items():
+      inner = [substitute_var(n, name, index) for n in inner]
+    vector = p.for_(lane_range, inner)
+    outer_range = p.range_(outer_name, start, stop, step=p.mul(p.const_int(max(1, len(registers))), width), kind=RangeKind.SERIAL)
     result = p.for_(outer_range, [vector])
     return ProgramNode(
       result.op,
@@ -157,9 +148,85 @@ class LaneBuilder:
       {
         **result.attrs,
         "vector_helper": helper,
-        "vector_count": count,
+        "vector_count": count // max(1, len(registers)),
         "vector_mapped": bool(rng.attrs.get("mapped")),
-        **({"vector_single": True} if single_group and vector_width != "auto" and count == vector_width and min(caps) == count else {}),
+        **(
+          {"vector_registers": len(registers)}
+          if registers
+          else {"vector_single": True}
+          if single_group and vector_width != "auto" and count == vector_width
+          else {}
+        ),
       },
       dtype=result.dtype,
     ), promoted
+
+
+def lower_vectors(prog: ProgramNode, reserved: Collection[str] = ()) -> ProgramNode:
+  """Build helpers and lay out per-lane scratch for the loops selected by range scheduling."""
+  if not any("vector_pending" in n.attrs for n in walk_program(prog)):
+    return prog
+  names = name_scope(prog)
+  names.occupied.update(reserved)
+  lanes = LaneBuilder(names)
+  procs = []
+  for proc in prog.args:
+    params, body = _proc_parts(proc)
+    spellings = name_scope(proc)
+    promoted: list[ProgramNode] = []
+
+    def lower(stmt: ProgramNode) -> ProgramNode:
+      rng, *inner = stmt.args
+      nodes = tuple(walk_program(p.block(*inner)))
+      count = trip_count(rng)
+      dtype = next((n.dtype for n in nodes if n.op in (ProgramOp.STORE, ProgramOp.ASSIGN) and n.dtype.is_floating), None)
+      if not count or dtype is None:
+        return p.for_(rng, inner)
+      owners = {n.attrs["name"] for n in nodes if n.op == ProgramOp.BUFFER and "values" not in n.attrs}
+      indices = {n.attrs["target"]: n.args[0] for n in nodes if n.op == ProgramOp.ASSIGN and n.dtype.is_integer and n.attrs.get("declare")}
+      updated = {n.attrs["target"] for n in nodes if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")}
+      registers = stmt.attrs["registers"]
+      axes = registers or (rng.attrs["name"],)
+
+      @cache
+      def stride(node: ProgramNode) -> int | None:
+        if node.op == ProgramOp.VAR:
+          name = node.attrs["name"]
+          return 1 if name in axes else None if name in updated else stride(indices[name]) if name in indices else 0
+        if node.op == ProgramOp.VIEW and node.attrs["buffer"] in owners:
+          return None
+        steps = tuple(map(stride, node.args))
+        if all(s == 0 for s in steps):
+          return 0
+        if node.op in (ProgramOp.ADD, ProgramOp.SUB) and steps[0] is not None and steps[1] is not None:
+          return steps[0] + (steps[1] if node.op == ProgramOp.ADD else -steps[1])
+        if node.op == ProgramOp.NEG and steps[0] is not None:
+          return -steps[0]
+        if node.op == ProgramOp.MUL:
+          for a, step in zip(reversed(node.args), steps, strict=True):
+            if a.op == ProgramOp.CONST_INT and step is not None:
+              return int(a.attrs["value"]) * step
+        return None
+
+      result, storage = lanes.build(
+        rng,
+        inner,
+        count,
+        dtype,
+        stmt.attrs["vector_pending"],
+        spellings,
+        lambda view: stride(view.args[0]),
+        local_owners=owners,
+        single_group=True,
+        registers=registers,
+      )
+      promoted.extend(ProgramNode(buf.op, buf.args, {**buf.attrs, "chunk_scope": result.attrs["vector_helper"]}, dtype=buf.dtype) for buf in storage)
+      return result
+
+    pending = Pattern(ProgramOp.FOR, lambda n: "vector_pending" in n.attrs, lower)
+    memo: dict[ProgramNode, ProgramNode] = {}
+    body = [rewrite(stmt, [pending], rebuild=rebuild_program, fixpoint=False, memo=memo) for stmt in body]
+    insert_at = next((i for i, stmt in enumerate(body) if stmt.op != ProgramOp.BUFFER), len(body))
+    body[insert_at:insert_at] = promoted
+    procs.append(_rebuild_proc(proc, params, body))
+  return ProgramNode(prog.op, tuple(procs), prog.attrs, dtype=prog.dtype)

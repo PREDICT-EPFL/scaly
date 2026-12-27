@@ -43,7 +43,7 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
       children = node.args
       if declared is not None:
         if op == ProgramOp.BREAK_IF and not can_break:
-          raise VerifyError("verify_program: BREAK_IF requires the nearest loop to be carried with exit_var")
+          raise VerifyError("verify_program: BREAK_IF requires the nearest loop to be carried")
         if op == ProgramOp.PROC:
           can_break = False
           declared = set()
@@ -57,8 +57,8 @@ def verify_program(root: ProgramNode, spec: Spec | None = None) -> None:
           for name in dict.fromkeys(arg.attrs["name"] for arg in node.args[pc:] if arg.op == ProgramOp.BUFFER):
             _declare_name(name, declared)
         elif op == ProgramOp.FOR:
-          can_break = bool(node.attrs.get("exit_var"))
-          if can_break:
+          can_break = bool(node.args[0].attrs.get("carried"))
+          if node.attrs.get("exit_var"):
             _declare_name(node.args[0].attrs["name"], declared)
           declared = set()
           if "vector_helper" in node.attrs:
@@ -195,18 +195,6 @@ def _store_attrs(n: ProgramNode) -> str | None:
   return None
 
 
-def _store_pair_attrs(n: ProgramNode) -> str | None:
-  if len(n.args) != 3:
-    return f"STORE_PAIR expects 3 args (view, first, second), got {len(n.args)}"
-  if n.args[0].op != ProgramOp.VIEW:
-    return "STORE_PAIR target must be VIEW"
-  if n.args[0].dtype.c_type != "double" or n.dtype.c_type != "double":
-    return "STORE_PAIR target must have double dtype"
-  if any(value.op not in SCALAR_OPS or value.dtype.c_type != "double" for value in n.args[1:]):
-    return "STORE_PAIR values must be double scalars"
-  return None
-
-
 def _assign_attrs(n: ProgramNode) -> str | None:
   if not isinstance(n.attrs.get("target"), str):
     return "ASSIGN missing string 'target' attr"
@@ -296,17 +284,6 @@ def _print_pieces(n: ProgramNode) -> str | None:
   return None
 
 
-def _bit_select_operands(n: ProgramNode) -> str | None:
-  if len(n.args) != 3:
-    return f"BIT_SELECT takes word, bit and value, got {len(n.args)} args"
-  word, bit, value = n.args
-  if not word.dtype.is_integer or not bit.dtype.is_integer:
-    return f"BIT_SELECT word and bit must be integer, got {word.dtype} and {bit.dtype}"
-  if not value.dtype.is_floating or n.dtype != value.dtype:
-    return f"BIT_SELECT value must be floating and match the node dtype, got {value.dtype} for {n.dtype}"
-  return None
-
-
 _BOOL_RESULT = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE, ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT, ProgramOp.ISFINITE})
 
 
@@ -352,7 +329,6 @@ spec_program_full = Spec(
     Rule(ProgramOp.VIEW, "view-scalar-args", _view_args_scalar),
     Rule(ProgramOp.LOAD, "load-takes-view", _load_takes_view),
     Rule(ProgramOp.STORE, "store-attrs", _store_attrs),
-    Rule(ProgramOp.STORE_PAIR, "store-pair-attrs", _store_pair_attrs),
     Rule(ProgramOp.ASSIGN, "assign-attrs", _assign_attrs),
     Rule(ProgramOp.RANGE, "range-attrs", _range_kind),
     Rule(ProgramOp.FOR, "for-body", _for_body),
@@ -362,7 +338,6 @@ spec_program_full = Spec(
     Rule(ProgramOp.PRINT, "print-pieces", _print_pieces),
     Rule(ProgramOp.PROGRAM, "program-procs", _program_procs),
     Rule(ProgramOp.PROC, "proc-params", _proc_params),
-    Rule(ProgramOp.BIT_SELECT, "bit-select-operands", _bit_select_operands),
     *(Rule(op, "typed-scalar", _typed_scalar) for op in (*_BOOL_RESULT, ProgramOp.SELECT, ProgramOp.FLOORDIV, ProgramOp.FLOORMOD)),
   ]
 )

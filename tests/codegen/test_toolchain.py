@@ -277,6 +277,31 @@ def test_no_if_convert_flags_target_gcc_12_and_13_with_masked_loads(monkeypatch,
   toolchain.no_if_convert_flags.cache_clear()
 
 
+@pytest.mark.parametrize(
+  "version,wrong",
+  [((10, 2), True), ((13, 3), True), ((13, 4), False), ((14, 2), True), ((14, 3), False), ((15, 1), False)],
+  ids=lambda v: "gcc-{}.{}".format(*v) if isinstance(v, tuple) else None,
+)
+def test_avx512_is_off_with_the_gcc_versions_that_shuffle_it_wrongly(monkeypatch, version: tuple[int, int], wrong: bool) -> None:
+  """The rule follows the compiler that builds the code, not the default one, and gives it registers of four lanes."""
+  from scaly.codegen import toolchain
+
+  gcc = "#define __x86_64__ 1\n#define __AVX__ 1\n#define __AVX512F__ 1\n#define __GNUC__ {}\n#define __GNUC_MINOR__ {}\n".format(*version)
+  macros = {"gcc": gcc, "clang": gcc + "#define __clang__ 1\n"}
+  monkeypatch.setattr(toolchain, "_native_macros", lambda command: macros[command[0]])
+  for override in (None, True):
+    monkeypatch.setattr(toolchain, "AVX512", override)
+    toolchain.no_avx512_flags.cache_clear()
+    toolchain.native_recipe.cache_clear()
+    off = wrong and not override
+    assert toolchain.no_avx512_flags(("gcc",)) == (("-mno-avx512f",) if off else ())
+    assert toolchain.native_recipe(("gcc",)).vector_width == (4 if off else 8)
+    assert toolchain.no_avx512_flags(("clang",)) == ()
+    assert toolchain.native_recipe(("clang",)).vector_width == 8
+  toolchain.no_avx512_flags.cache_clear()
+  toolchain.native_recipe.cache_clear()
+
+
 def _make_host_cpu(cpu_spec):
   from scaly.codegen import toolchain
 
@@ -352,6 +377,7 @@ def test_native_x86_flags_follow_cpuid_policy(monkeypatch, cpu_spec, expected_av
   assert toolchain.BuildRecipe(cpu="native").cpu_flags == expected_flags
   assert ("-avx512f-" in toolchain._zig_cpu()) is not expected_avx512
   assert toolchain.BuildRecipe(cpu="x86-64-v4").cpu_flags == ("-march=x86-64-v4",)
+  assert ("add -mno-avx512f" in toolchain.BuildRecipe(cpu="native").comment("kernel.c")) is expected_avx512
 
 
 @pytest.mark.parametrize(
@@ -426,7 +452,9 @@ def test_the_compiler_matches_native_avx512_policy(monkeypatch, override: bool |
   toolchain._probe_host_cpu.cache_clear()
   toolchain.no_gather_flags.cache_clear()
   toolchain.native_recipe.cache_clear()
-  flags = (*toolchain.BuildRecipe(cpu="native").cpu_flags, *toolchain.no_gather_flags(compiler.command))
+  toolchain.no_avx512_flags.cache_clear()
+  wrong = toolchain.no_avx512_flags(compiler.command)
+  flags = (*toolchain.BuildRecipe(cpu="native").cpu_flags, *wrong, *toolchain.no_gather_flags(compiler.command))
   macros = subprocess.run(
     [*compiler.command, *flags, "-Werror", "-dM", "-E", "-x", "c", "-"], input="", text=True, capture_output=True, check=True
   ).stdout
@@ -434,7 +462,8 @@ def test_the_compiler_matches_native_avx512_policy(monkeypatch, override: bool |
   cpu = toolchain._host_cpu()
   if override is None:
     assert cpu is not None and cpu.vendor and cpu.family > 0
-  expected_avx512 = toolchain._native_avx512_supported(cpu) if override is None else False
+  expected_avx512 = override is None and toolchain._native_avx512_supported(cpu) and not wrong
+  toolchain.no_avx512_flags.cache_clear()
   toolchain._probe_host_cpu.cache_clear()
   toolchain.no_gather_flags.cache_clear()
   toolchain.native_recipe.cache_clear()
@@ -480,9 +509,9 @@ def test_build_recipe_validates_render_controls() -> None:
   recipe = BuildRecipe(cpu="x86-64-v3", vector_width=4, vector_libm="glibc")
   assert recipe.cpu_flags == ("-march=x86-64-v3",)
   assert recipe.link_flags == ("-lmvec",)
-  assert "gcc -O3 -march=x86-64-v3 -fno-math-errno -c kernel.c" in recipe.comment("kernel.c")
-  assert "clang -O3 -march=x86-64-v3 -fno-math-errno -fveclib=libmvec -c kernel.c" in recipe.comment("kernel.c")
-  assert "clang -O3 -fno-math-errno -c kernel.c" in BuildRecipe().comment("kernel.c")
+  assert "gcc -O3 -DNDEBUG -march=x86-64-v3 -fno-math-errno -c kernel.c" in recipe.comment("kernel.c")
+  assert "clang -O3 -DNDEBUG -march=x86-64-v3 -fno-math-errno -fveclib=libmvec -c kernel.c" in recipe.comment("kernel.c")
+  assert "clang -O3 -DNDEBUG -fno-math-errno -c kernel.c" in BuildRecipe().comment("kernel.c")
   assert "glibc >= 2.35" in recipe.comment("kernel.c")
 
 

@@ -16,6 +16,23 @@ Use `sc.Tup[...]` for nested tuples or `sc.Tup.of(*fields)` at runtime.
 This removes `sc.arg`, `sc.group`, `sc.Tree` and `Function.from_trees`. Use `@sc.function(bare=True)`
 to skip annotations. Empty parentheses now raise an error.
 
+**Breaking change.** From C, the buffers of a call may no longer overlap: a result may not
+share memory with an input, another result or the workspace. Two inputs may still be the
+same buffer. The generated code relies on this, and a build without `-DNDEBUG` checks every
+call. The build commands printed in the generated source and the builds Scaly runs itself now
+pass `-DNDEBUG`.
+
+**Breaking change.** `sc.scan` no longer takes `in_place=`. Loops reuse the storage of a carry
+whenever that is safe.
+
+**Breaking change.** `sc.maximum`, `sc.minimum`, `sc.max` and `sc.min` may return either zero when
+both operands are zero, depending on the processor.
+
+The compiler from expressions to loops is new. Most solvers and derivatives run faster, and work
+that only one side of an `sc.where` reads is skipped when one condition decides for the whole
+array. AVX-512 is now off with GCC before 13.4 and from 14.0 to 14.2, which compile
+some of its shuffles wrongly.
+
 Type hints are checked with ty 1.0. The operands of `Expr` operators and `sc.*` functions are
 typed `ExprLike`, an `Expr` or a NumPy or Python value, and indices are typed `Index`.
 `sc.cond` returns its branches' output type, and `sc.scan` and `sc.while_loop` type their

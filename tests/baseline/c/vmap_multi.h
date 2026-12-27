@@ -2,8 +2,8 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c multi_output.c
- * clang -O3 -fno-math-errno -c multi_output.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c multi_output.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c multi_output.c
  * Link with: -lm
  */
 #pragma once
@@ -59,6 +59,7 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+// Keep each result buffer separate from every input and other result, and keep the workspace separate from all buffers.
 void multi_output(const multi_output_xs_t* xs, multi_output_vectors_t* vectors, multi_output_totals_t* totals, multi_output_workspace_t* w);
 int multi_output_abi(const void* const* arg, void* const* res, multi_output_workspace_t* w);
 #ifdef __cplusplus

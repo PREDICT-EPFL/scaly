@@ -69,7 +69,7 @@ def test_carried_recurrence_and_trip_count_match_numpy(tmp_path, dialect, lanes,
   def recurrence(
     flags: Annotated[sc.Expr[np.ndarray], flags_type], trip: Annotated[sc.Expr[np.ndarray], index_type]
   ) -> sc.Tup[Annotated[sc.AnyTensor, "out"], Annotated[sc.AnyTensor, "count"]]:
-    out, _, count = _loop(step, more, sc.const(0.0), (sc.broadcast(flags),), length, trip if dynamic else None, True, False, "scan", ())
+    out, _, count = _loop(step, more, sc.const(0.0), (sc.broadcast(flags),), length, trip if dynamic else None, True, False, "scan")
     return sc.tup(out, count)
 
   def observe(_name, stage):

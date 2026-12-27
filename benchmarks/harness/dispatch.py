@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import operator
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
+
 import numpy as np
 
 from scaly.function.concrete import ConcreteFunction
@@ -40,12 +44,26 @@ _ARITHMETIC_OPS = frozenset(
 )
 
 
-def _static_trip_count(rng: ProgramNode) -> int | None:
-  start, stop, step = rng.args
-  if any(node.op != ProgramOp.CONST_INT for node in (start, stop, step)) or int(step.attrs["value"]) <= 0:
+_INTEGER_OPS: dict[ProgramOp, Callable[[int, int], int]] = {ProgramOp.ADD: operator.add, ProgramOp.SUB: operator.sub, ProgramOp.MUL: operator.mul}
+
+
+def _integer(node: ProgramNode, env: Mapping[str, int]) -> int | None:
+  if node.op == ProgramOp.CONST_INT:
+    return int(node.attrs["value"])
+  if node.op == ProgramOp.VAR:
+    return env.get(node.attrs["name"])
+  if (op := _INTEGER_OPS.get(ProgramOp(node.op))) is None:
     return None
-  span = int(stop.attrs["value"]) - int(start.attrs["value"])
-  return max(0, -(-span // int(step.attrs["value"])))
+  left, right = (_integer(a, env) for a in node.args)
+  return None if left is None or right is None else op(left, right)
+
+
+def _static_trip_count(rng: ProgramNode, env: Mapping[str, int] = MappingProxyType({})) -> int | None:
+  """The trips of a loop whose bounds depend on nothing but the enclosing loops in ``env``."""
+  start, stop, step = (_integer(a, env) for a in rng.args)
+  if start is None or stop is None or step is None or step <= 0:
+    return None
+  return max(0, -(-(stop - start) // step))
 
 
 def dispatch_metrics(fun: ConcreteFunction, prog: ProgramNode) -> tuple[int | str, int | str, int | str]:
@@ -65,20 +83,26 @@ def dispatch_metrics(fun: ConcreteFunction, prog: ProgramNode) -> tuple[int | st
   arithmetic_cache: dict[str, int] = {}
   workspace_cache: dict[str, int] = {}
 
-  def arithmetic(node: ProgramNode) -> int:
+  def arithmetic(node: ProgramNode, env: Mapping[str, int] = MappingProxyType({})) -> int:
     if node.op == ProgramOp.FOR and "vector_helper" in node.attrs:
-      return int(node.attrs["vector_count"]) * sum(arithmetic(child) for child in node.args[1].args[1:])
+      return int(node.attrs["vector_count"]) * sum(arithmetic(child, env) for child in node.args[1].args[1:])
     if node.op == ProgramOp.FOR:
-      count = _static_trip_count(node.args[0])
+      rng, *body = node.args
+      count = _static_trip_count(rng, env)
       if count is None:
         raise LookupError("dynamic loop has no static arithmetic count")
-      return count * sum(arithmetic(child) for child in node.args[1:])
+      name = rng.attrs["name"]
+      bounds = (a for child in body for n in walk_program(child) if n.op == ProgramOp.RANGE for a in walk_program(n))
+      if not any(a.op == ProgramOp.VAR and a.attrs["name"] == name for a in bounds):
+        return count * sum(arithmetic(child, env) for child in body)
+      first, step = (_integer(a, env) or 0 for a in (rng.args[0], rng.args[2]))
+      return sum(arithmetic(child, {**env, name: first + step * k}) for k in range(count) for child in body)
     if node.op == ProgramOp.CALL:
       callee = str(node.attrs["callee"])
       if callee not in procs:
         raise LookupError(f"callee {callee!r} has no Program IR procedure")
       return proc_arithmetic(callee)
-    return (1 if node.op in _ARITHMETIC_OPS and node.dtype.is_floating else 0) + sum(arithmetic(child) for child in node.args)
+    return (1 if node.op in _ARITHMETIC_OPS and node.dtype.is_floating else 0) + sum(arithmetic(child, env) for child in node.args)
 
   def proc_arithmetic(name: str) -> int:
     if name not in arithmetic_cache:

@@ -65,7 +65,7 @@ _FUNCTIONS = {
 def _listing(name: str) -> str:
   seen: list[Sequence[RangeNode]] = []
   lower_function(_FUNCTIONS[name](), observe_range=lambda phase, stages: seen.append(stages))
-  return render_range_assembly(seen[0], name=name)
+  return render_range_assembly(seen[1], name=name)
 
 
 def test_a_slice_copy_is_one_store_over_two_ranges() -> None:

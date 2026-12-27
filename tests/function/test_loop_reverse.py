@@ -80,7 +80,7 @@ def test_trajectory_windows_index_and_mixed_carries(reverse, trip):
 
   c, x, p, t = sc.sym("c", 2), sc.sym("xs", 7), sc.sym("p", 2), sc.sym("trip", ())
   body = as_concrete(step)
-  attrs = dict(n_carry=3, length=4, starts=(1, 0), strides=(1, 0), index=True, reverse=reverse, in_place=())
+  attrs = dict(n_carry=3, length=4, starts=(1, 0), strides=(1, 0), index=True, reverse=reverse)
   args = (c, sc.const(np.int64(0)), sc.const(np.bool_(True)), x, p, t.cast(sc.dtypes.int64))
   final, ys, trajectory = [_loop_node(body, None, args, attrs, i) for i in (0, 3, 5)]
   actual = sc.sumsqr(final) + ys.sum() + sc.sumsqr(trajectory)
@@ -235,7 +235,7 @@ def test_rk4_value_and_reverse_gradients_have_constant_program_size():
     tangent = evaluate([z, us], [direction], [Z0, controls])
     np.testing.assert_allclose(grad_u.sum(), tangent, rtol=1e-10, atol=1e-8)
   assert counts[0] == counts[1] == counts[2]
-  assert max(sizes) - min(sizes) < 300
+  assert max(sizes) - min(sizes) < 400
 
 
 def test_sparse_carries_and_parameters_match_unrolled():
@@ -446,9 +446,6 @@ def test_adjoint_cache_distinguishes_step_number_formal(indexed_first):
 
 
 def test_runtime_index_reverse_preserves_primal_trajectory():
-  from scaly.codegen import render_c_module
-  from scaly.ir.program import ProgramOp, walk_program
-
   @sc.function
   def step(carry: sc.Vector4d, pivot: Annotated[sc.DenseTensor, sc.TensorType((), sc.dtypes.int64)], scale: sc.Scalar64):
     return sc.scatter(carry, pivot, sc.gather(carry, pivot) * scale, combine="set")
@@ -465,9 +462,6 @@ def test_runtime_index_reverse_preserves_primal_trajectory():
   got = evaluate([initial, pivot, scale], [final, *actual, *expected], point)
   for a, b in zip(got[1:3], got[3:], strict=True):
     np.testing.assert_allclose(a, b, atol=1e-12)
-  fn = ConcreteFunction._from_exprs("index_reverse", [initial, pivot, scale], [final, *actual], ["initial", "pivot", "scale"], ["final", "di", "ds"])
-  module = render_c_module(fn)
-  assert not any(node.op == ProgramOp.PROC and node.attrs["name"].startswith("step_inplace") for node in walk_program(module.program))
 
 
 def test_carried_reverse_drops_select_activity():

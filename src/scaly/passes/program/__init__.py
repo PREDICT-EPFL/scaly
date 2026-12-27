@@ -1,7 +1,4 @@
-"""The Program IR passes that prepare a bufferized program for C, in order, their observer interface and the pass timer.
-
-``passes.range.lower_function`` runs ``fold_reorders`` when enabled, before ``PASS_PIPELINE``.
-"""
+"""The Program IR passes that prepare a bufferized program for C, in order, their observer interface and the pass timer."""
 
 from __future__ import annotations
 
@@ -12,11 +9,10 @@ from typing import Any
 from ...ir.program import ProgramNode
 from ...ir.program_spec import verify_program
 from ._common import prune_procedures
-from .coalesce_stores import coalesce_stores
+from .disjoint import mark_disjoint
 from .hoist_reciprocals import hoist_reciprocals
 from .merge_procedures import merge_procedures
 from .narrow_tables import narrow_tables
-from .pack_masks import pack_masks
 from .pack_workspace import pack_workspace
 from .prepare_scalar import prepare_scalar_expressions
 
@@ -25,10 +21,9 @@ ProgramObserver = Callable[[str, ProgramNode], None]
 PASS_PIPELINE: tuple[tuple[str, PassFn], ...] = (
   ("prune_procedures", prune_procedures),
   ("merge_procedures", merge_procedures),
-  ("pack_masks", pack_masks),
   ("hoist_reciprocals", hoist_reciprocals),
+  ("mark_disjoint", mark_disjoint),
   ("pack_workspace", pack_workspace),
-  ("coalesce_stores", coalesce_stores),
   ("prepare_scalar", prepare_scalar_expressions),
   ("narrow_tables", narrow_tables),
 )

@@ -28,7 +28,7 @@ def test_helper_names_are_stable_across_fresh_builds() -> None:
     @sc.function("named_jacobian")
     def jacobian(inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector2d, "y"]]) -> Annotated[sc.AnyTensor, "j"]:
       x, y = inputs
-      return sc.jacobian(stage((x, y)), x)
+      return sc.jacobian(stage((x, y)) + stage((x, 2.0 * y)), x)
 
     return render_c_source(jacobian, vector_width=1)
 
@@ -45,7 +45,7 @@ def test_same_named_callees_get_distinct_helper_procedures() -> None:
     inputs: sc.Tup[Annotated[sc.Vector2d, "x"], Annotated[sc.Vector2d, "y"]],
   ) -> sc.Tup[Annotated[sc.AnyTensor, "a"], Annotated[sc.AnyTensor, "b"]]:
     x, y = inputs
-    return sc.tup(first((x, y)), second((x, y)))
+    return sc.tup(first((x, y)) + first((x, 2.0 * y)), second((x, y)) + second((x, 2.0 * y)))
 
   jac = twins.factory("twins_jac", ["x", "y"], [sc.factory.Jac("a", "x"), sc.factory.Jac("b", "x")])
   procs = [str(proc.attrs["name"]) for proc in lower_function(jac).args[:-1]]
@@ -53,5 +53,5 @@ def test_same_named_callees_get_distinct_helper_procedures() -> None:
   assert len(helpers) == 2 and helpers[0] != helpers[1]
   x, y = np.array([0.3, -0.7]), np.array([1.1, 0.4])
   ja, jb = jac(x, y)
-  np.testing.assert_allclose(ja, np.diag(np.cos(x * y) * y), rtol=1e-14, atol=1e-14)
-  np.testing.assert_allclose(jb, np.diag(3.0 * np.cos(x * y) * y), rtol=1e-14, atol=1e-14)
+  np.testing.assert_allclose(ja, np.diag(np.cos(x * y) * y + np.cos(2 * x * y) * 2 * y), rtol=1e-14, atol=1e-14)
+  np.testing.assert_allclose(jb, np.diag(3.0 * (np.cos(x * y) * y + np.cos(2 * x * y) * 2 * y)), rtol=1e-14, atol=1e-14)

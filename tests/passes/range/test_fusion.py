@@ -607,8 +607,8 @@ def test_sparse_fusion_leaves_shared_work_hoistable_in_a_carried_body() -> None:
 
 @needs_cc
 def test_loop_operands_are_computed_once_outside_the_carried_range() -> None:
-  """A loop reads its operands from buffers, so a value computed for it, whether shared by every step
-  or sliced per step, runs once before the carried range and never inside it."""
+  """An operand every step shares runs once, before the carried range. An operand sliced per step runs in the step
+  that reads it, which costs the same work and no buffer."""
 
   @sc.function
   def step(c: sc.Vector3d, w: sc.Vector3d, v: sc.Vector3d) -> sc.Tup[Annotated[sc.Vector3d, "cn"], Annotated[sc.Scalar64, "y"]]:
@@ -621,7 +621,7 @@ def test_loop_operands_are_computed_once_outside_the_carried_range() -> None:
 
   proc = _lowered(fn)
   loop = _carried_loop(proc)
-  assert not any(n.op in (ProgramOp.SIN, ProgramOp.EXP) for n in walk_program(loop))
+  assert _work(loop, ProgramOp.SIN) == 0
   assert _work(proc, ProgramOp.SIN) == 3 and _work(proc, ProgramOp.EXP) == 12
   rng = np.random.default_rng(31)
   c0, w, v = rng.uniform(-1, 1, 3), rng.uniform(-1, 1, 3), rng.uniform(-1, 1, (4, 3))

@@ -145,7 +145,7 @@ def test_sparse_hessian_lower_triangle_has_only_surviving_stage_stores(objective
   hess = base.factory("range_hess", ["z", "lam:f", "lam:g"], [sc.factory.SpHess("gamma", "z", triangle="lower")], aux={"gamma": ["f", "g"]})
   prog = lower_function(hess)
   _assert_fused(prog)
-  assert sum(n.op in {ProgramOp.STORE, ProgramOp.STORE_PAIR} for n in walk_program(main_proc(prog))) <= max_stores
+  assert sum(n.op == ProgramOp.STORE for n in walk_program(main_proc(prog))) <= max_stores
   data = np.linspace(-0.7, 1.1, 2 * length)
   multipliers = np.linspace(-0.3, 0.8, length)
   objective_weight = np.array(0.9)

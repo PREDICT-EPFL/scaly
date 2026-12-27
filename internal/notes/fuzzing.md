@@ -32,7 +32,8 @@ might not fit its dtype. The order of a sum, fused multiply-adds and lanes then 
 difference at all is a bug and there is no tolerance to choose.
 
 **Derivatives have an exact reference.** A second kind of program allows rounded functions such as
-`sin`. The stand-in runs it with a complex step, which gives a derivative without the error of finite
+`sin`. It compares values with numbers such as 1.3 and never with 1, which `tanh` reaches in one library
+and not in another. The stand-in runs it with a complex step, which gives a derivative without the error of finite
 differences. It takes every branch, maximum and rounding as the real run did, and shares the
 derivative at a tie as Scaly documents. Forward mode must agree with that. Reverse mode, the dense and
 the sparse Jacobian must then agree with forward mode. For second derivatives, the gradient of a
@@ -73,12 +74,26 @@ What it has found so far:
   `tests/ad/test_vmap.py`.
 - The Hessian through a map whose arguments are `float32` and `float64` raised `TypeError`. Fixed, with
   a test in the same file.
-- Three bugs of the present lowering. A choice between an array and a gather that repeats one entry can
-  read past the end of a stage's value. A value that one result and one choice read can be computed for
-  the choice alone. The gradient of a choice between an array and a concatenation of pieces of a map
-  over it can read a buffer that nothing wrote. The lowering is about to be replaced by one that has
-  none of them. Until then `test_new_programs` is skipped, because it would be likely to run into
-  them, and the fixed programs are ones that pass.
+- Three wrong results of the lowering that `passes/range/` had before it was rebuilt in December 2026. A choice between an
+  array and a gather that repeats one entry read past the end of a stage's value. A value that one result and one choice
+  read was computed for the choice alone. The gradient of a choice between an array and a concatenation of pieces of a map
+  over it read a buffer that nothing wrote. The three programs are in `test_programs_that_once_failed`.
+- Four wrong results of the rebuilt lowering, before it merged: the result of a loop that a condition skips, two scalar
+  carries that swap, work of each step moved in front of the loop, and a row that a loop shifts in place. Fixed, with tests in
+  `tests/passes/range/`.
+- Two bugs in splitting a store into several loops, both older than the rebuild and fixed with it. The gradient of two gathers
+  with the same indices was wrong, because the split could unroll the inner sum for the outer one. A loop over a mask with
+  hundreds of equal runs raised `RecursionError`. Tests in `tests/passes/range/test_rangeify.py`.
+- The pass that finds which entries are read kept one set of entries per store, so a derivative with thousands of
+  single-entry stores took more than 23 GB. Fixed, with a test in `tests/passes/range/test_demand.py`.
+- Compiler bugs. LLVM 19, and so Apple Clang 17 from Xcode 16.4, crashes in its SLP vectorizer on about one program in two thousand.
+  `-fno-slp-vectorize` avoids it but made the benchmark programs 13% slower on Apple silicon, so the JIT does not add it. The
+  tester compiles such a program again without optimization, as it does programs with more than a megabyte of C.
+- A maximum over a 40×40 array in the condition of a loop is written out as 1,600 nested `scaly_maximum` calls, with two branches each.
+  GCC 15 needs 6 to 8 s for that file, and more than 20 minutes for one such program with the sanitizers. The limit is 4,096 operations,
+  so `main` before the rebuild did the same up to about 1,000 entries of a matrix. Not fixed. Spelling the helper as
+  `(x != x) | (x > y) ? x : y` gives the same values and compiles ten times faster, but GCC then makes longer code for a clip on
+  x86, so time that first. The tester stops the compiler after five minutes and compiles the program without optimization.
 - It avoids one known bug,
   [#695](https://github.com/PREDICT-EPFL/scaly/issues/695), by never putting `.block()` or `.scalar()`
   directly on an input. Remove that exception from `_hint` when the issue is fixed.

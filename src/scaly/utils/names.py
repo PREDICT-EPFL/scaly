@@ -38,7 +38,7 @@ _RESERVED = (
   | set(ENTRY_PARAMETERS)
   | set(
     """
-  double2 NULL NAN INFINITY HUGE_VAL HUGE_VALF HUGE_VALL
+  NULL NAN INFINITY HUGE_VAL HUGE_VALF HUGE_VALL assert NDEBUG
   size_t ptrdiff_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t memcpy memmove memset memcmp malloc calloc realloc free abort exit
   printf fprintf sprintf snprintf vprintf vfprintf vsprintf vsnprintf scanf fscanf sscanf getchar
   putchar puts fputs fgets fread fwrite fopen fclose fflush fseek ftell rewind fgetpos fsetpos feof
@@ -62,6 +62,7 @@ def header_macros(
   solvers = tuple(solvers)
   return {
     "NULL",
+    "NDEBUG",
     *(f"{symbol}_{macro}" for macro in ("SZ_ARG", "SZ_RES", "WORKSPACE_BYTES", "FRAME_BYTES")),
     *(("casadi_int", "casadi_real", f"{symbol}_SZ_IW") if casadi else ()),
     *((f"{symbol}_N_SOLVERS",) if solvers else ()),

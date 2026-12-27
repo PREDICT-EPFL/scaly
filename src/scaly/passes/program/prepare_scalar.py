@@ -33,12 +33,6 @@ def prepare_scalar_expressions(prog: ProgramNode, *, scheduled: Set[ProgramNode]
         target = ProgramNode(ProgramOp.VIEW, index, stmt.args[0].attrs, dtype=stmt.args[0].dtype)
         out.extend((*declarations, p.store(target, roots[-1])))
         continue
-      if stmt.op == ProgramOp.STORE_PAIR:
-        declarations, roots = schedule_values((*stmt.args[0].args, *stmt.args[1:]), names)
-        index_count = len(stmt.args[0].args)
-        target = ProgramNode(ProgramOp.VIEW, roots[:index_count], stmt.args[0].attrs, dtype=stmt.args[0].dtype)
-        out.extend((*declarations, p.store_pair(target, roots[-2], roots[-1])))
-        continue
       if stmt.op == ProgramOp.ASSIGN:
         declarations, roots = schedule_values((stmt.args[0],), names)
         out.extend((*declarations, ProgramNode(stmt.op, (roots[0],), stmt.attrs, dtype=stmt.dtype)))

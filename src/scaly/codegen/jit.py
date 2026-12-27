@@ -64,6 +64,7 @@ from .toolchain import (
   compiler_fingerprint,
   find_c_compiler,
   native_recipe,
+  no_avx512_flags,
   no_gather_flags,
   no_if_convert_flags,
   no_slp_flags,
@@ -267,13 +268,13 @@ def opt_flag() -> str:
   return os.environ.get("SCALY_CC_OPT") or "-O2"
 
 
-HOST_CFLAGS: tuple[str, ...] = (*BuildRecipe(cpu="native").cpu_flags, "-fno-math-errno")
-"""Host CPU target and math flags shared by both benchmark providers."""
+HOST_CFLAGS: tuple[str, ...] = BuildRecipe(cpu="native").release_flags
+"""Host release compiler flags shared by both benchmark providers."""
 
 
 def compile_flags(recipe: BuildRecipe | None = None) -> tuple[str, ...]:
   """Optimization and target flags matching the module recipe, or the native benchmark defaults."""
-  return (opt_flag(), *(HOST_CFLAGS if recipe is None else (*recipe.cpu_flags, "-fno-math-errno")))
+  return (opt_flag(), *(HOST_CFLAGS if recipe is None else recipe.release_flags))
 
 
 def _host_recipe(compiler: tuple[str, ...]) -> BuildRecipe:
@@ -320,6 +321,7 @@ def _compile_command(
     *compiler,
     *compile_flags(recipe),
     *no_gather_flags(compiler),
+    *no_avx512_flags(compiler),
     *no_slp_flags(compiler),
     *no_if_convert_flags(compiler),
     *vector_libm_flags(compiler, recipe.vector_libm),

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import weakref
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
@@ -38,7 +38,11 @@ class RangeOp(StrEnum):
   CALL = "call"
   CARRIED_LOOP = "carried_loop"
   SPARSE_CONTRACT = "sparse_contract"
-  SCATTER_ADD = "scatter_add"
+
+
+# the ops that hand work to another body, and all the ops that write storage
+CONTROL = frozenset({RangeOp.CALL, RangeOp.CARRIED_LOOP})
+STATEMENTS = CONTROL | {RangeOp.STORE, RangeOp.SPARSE_CONTRACT}
 
 
 class AxisType(StrEnum):
@@ -110,7 +114,7 @@ class RangeNode:
 
   def __new__(cls, op: RangeOp | ProgramOp, args: tuple[RangeNode, ...] = (), attrs: Mapping[str, Any] | None = None, *, dtype: DType) -> RangeNode:
     attrs = attrs or {}
-    key = (type(op), op.value, tuple(weakref.ref(a) for a in args), _attrs_key(attrs), dtype)
+    key = (type(op), op, tuple(weakref.ref(a) for a in args), _attrs_key(attrs), dtype)
     if (cached := _CACHE.get(key)) is not None:
       return cached
     node = object.__new__(cls)
@@ -180,6 +184,29 @@ class RangeGraph:
     return replace(self, hoisted=tuple(roots[:split]), stores=tuple(roots[split:]))
 
 
+def nested_args(n: RangeNode) -> tuple[RangeNode, ...]:
+  """The arguments of ``n``, its loop axis and the roots of its body, condition and branches."""
+  if n.op not in CONTROL:
+    return n.args
+  graphs = (*n.attrs.get("branches", ()), n.attrs.get("body"), n.attrs.get("cond"))
+  return (*n.args, *(r for g in graphs if g is not None for r in g.roots), *((n.attrs["range"],) if "range" in n.attrs else ()))
+
+
+def fresh_ids(roots: Iterable[RangeNode]) -> Iterator[int]:
+  """Numbers for new ranges, above that of every range below ``roots``, in nested graphs too."""
+  last = max((n.attrs["id"] for n in toposort(roots, nested_args) if n.op == RangeOp.RANGE), default=-1)
+  return iter(range(last + 1, 1 << 62))
+
+
+def effectful(root: RangeNode, known: dict[RangeNode, bool]) -> bool:
+  """Whether computing ``root`` runs a call with effects, such as a print. ``known`` keeps the answers of earlier calls."""
+
+  for n in toposort((root,), nested_args, done=known):
+    calls = n.op == RangeOp.CALL and n.attrs["kind"] in {"print", "extern", "call"} and not n.attrs.get("pure")
+    known[n] = calls or any(known[c] for c in nested_args(n))
+  return known[root]
+
+
 def map_subgraphs(attrs: dict[str, Any], visit: Callable[[RangeGraph, str], RangeGraph]) -> None:
   """Rewrite the body, condition and branches of a control node in place on an attribute copy."""
   for key in ("body", "cond"):
@@ -191,7 +218,17 @@ def map_subgraphs(attrs: dict[str, Any], visit: Callable[[RangeGraph, str], Rang
 
 def const(value: int | float | bool, dtype: DType = dtypes.int64) -> RangeNode:
   """A scalar constant, stored with ``dtype``'s NumPy value."""
-  return RangeNode(RangeOp.CONST, attrs={"value": np.asarray(value).astype(dtype.numpy()).item()}, dtype=dtype)
+  if not (
+    type(value) is int
+    and dtype is dtypes.int64
+    and -(1 << 63) <= value < 1 << 63
+    or type(value) is float
+    and dtype is dtypes.float64
+    or type(value) is bool
+    and dtype is dtypes.bool_
+  ):
+    value = np.asarray(value).astype(dtype.numpy()).item()
+  return RangeNode(RangeOp.CONST, attrs={"value": value}, dtype=dtype)
 
 
 def as_node(x: RangeNode | int) -> RangeNode:
@@ -204,9 +241,14 @@ def table(values: np.ndarray) -> RangeNode:
   return RangeNode(RangeOp.CONST, attrs={"values": values.tobytes()}, dtype=as_dtype(values.dtype.name))
 
 
-def param(name: str, size: int, dtype: DType, kind: str) -> RangeNode:
-  """A flat buffer of ``size`` entries: ``kind`` is ``input``, ``output`` or ``private``."""
-  return RangeNode(RangeOp.PARAM, attrs={"name": name, "size": size, "kind": kind}, dtype=dtype)
+# How two terms of each kind of reduction combine.
+REDUCTIONS = {"add": ProgramOp.ADD, "sub": ProgramOp.SUB, "max": ProgramOp.MAXIMUM, "min": ProgramOp.MINIMUM, "all": ProgramOp.AND}
+
+
+def param(name: str, size: int, dtype: DType, kind: str, entries: tuple[int, int] | None = None) -> RangeNode:
+  """A flat buffer of ``size`` entries: ``kind`` is ``input``, ``output`` or ``private``. ``entries`` bounds what an input holds."""
+  attrs = {"name": name, "size": size, "kind": kind, **({"entries": entries} if entries else {})}
+  return RangeNode(RangeOp.PARAM, attrs=attrs, dtype=dtype)
 
 
 def range_(uid: int, domain: RangeDomain, *args: RangeNode, axis_type: AxisType = AxisType.LOOP) -> RangeNode:
@@ -234,9 +276,21 @@ def identity(kind: str, dtype: DType) -> RangeNode:
   return const(-math.inf if kind == "max" else math.inf, dtype)
 
 
-def store(dest: RangeNode, position: RangeNode, value: RangeNode, ranges: Iterable[RangeNode]) -> RangeNode:
-  """Write ``value`` at ``position`` of ``dest``'s buffer at every point of ``ranges``, outermost first."""
-  return RangeNode(RangeOp.STORE, (dest, position, value, *ranges), dtype=value.dtype)
+def store(
+  dest: RangeNode, position: RangeNode, value: RangeNode, ranges: Iterable[RangeNode], *, combine: str | None = None, guard: bool = False
+) -> RangeNode:
+  """Write ``value`` at ``position`` of ``dest``'s buffer at every point of ``ranges``, outermost first.
+
+  ``combine`` is the reduction (``add``, ``max`` or ``min``) of the entry there and ``value``, one point after
+  another, and ``guard`` drops the points with a negative position. Such a store is an update (`is_update`).
+  """
+  attrs = {**({"combine": combine} if combine else {}), **({"guard": True} if guard else {})}
+  return RangeNode(RangeOp.STORE, (dest, position, value, *ranges), attrs, dtype=value.dtype)
+
+
+def is_update(node: RangeNode) -> bool:
+  """Whether ``node`` is a store whose entries depend on what its buffer held or on its order."""
+  return node.op == RangeOp.STORE and ("combine" in node.attrs or "guard" in node.attrs)
 
 
 def sparse_contract(regions: Iterable[RangeNode], *, outer: int = 0, result: int = 0) -> RangeNode:
@@ -249,16 +303,6 @@ def sparse_contract(regions: Iterable[RangeNode], *, outer: int = 0, result: int
   return RangeNode(RangeOp.SPARSE_CONTRACT, regions, {"outer": outer, "result": result}, dtype=regions[result].dtype)
 
 
-def scatter_add(initial: RangeNode, updates: RangeNode, *, combine: str, mode: str, in_place: bool = False) -> RangeNode:
-  """Initialize a buffer, then apply ``updates`` in source order, including repeated destinations.
-
-  In ``fill`` mode an update at a negative position is dropped. ``in_place`` says nothing reads the
-  value ``initial`` copies after the updates, so they may run in that value's buffer.
-  """
-  attrs = {"combine": combine, "mode": mode, **({"in_place": True} if in_place else {})}
-  return RangeNode(RangeOp.SCATTER_ADD, (initial, updates), attrs, dtype=initial.dtype)
-
-
 _PREDICATES = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE, ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT, ProgramOp.ISFINITE})
 
 
@@ -266,7 +310,7 @@ def alu(op: ProgramOp, *args: RangeNode, dtype: DType | None = None) -> RangeNod
   """A scalar ``ProgramOp`` on nodes. The dtype follows the op unless given, as a ``CAST`` must."""
   assert op in SCALAR_OPS, op
   if dtype is None:
-    dtype = dtypes.bool_ if op in _PREDICATES else args[-1].dtype if op in (ProgramOp.SELECT, ProgramOp.BIT_SELECT) else args[0].dtype
+    dtype = dtypes.bool_ if op in _PREDICATES else args[-1].dtype if op == ProgramOp.SELECT else args[0].dtype
   return RangeNode(op, args, dtype=dtype)
 
 

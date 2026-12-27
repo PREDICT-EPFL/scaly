@@ -1,4 +1,4 @@
-"""The sparse Hessian of a sum over overlapping stage windows, whose assembly pack_masks rewrites, against NumPy."""
+"""The sparse Hessian of a sum over overlapping stage windows against NumPy."""
 
 from __future__ import annotations
 
@@ -50,14 +50,16 @@ def _dense_hessian(z: np.ndarray, stages: int) -> np.ndarray:
 
 
 @pytest.mark.parametrize("stages", [8, 30])
-def test_overlapping_stage_hessian_matches_numpy_through_packed_masks(stages):
+def test_overlapping_stage_hessian_matches_numpy(stages):
   hess = sc.sparse_hessian(_cost(stages), "cost", "z")
   observed = {}
   lower_function(hess, observe=lambda name, prog: observed.__setitem__(name, prog))
-  assert any(n.op == ProgramOp.BIT_SELECT for n in walk_program(observed["pass:pack_masks"])), "the assembly should take the packed path"
   table_bytes = sum(
-    len(n.attrs["values"]) * n.dtype.itemsize for n in walk_program(observed["pass:pack_masks"]) if n.op == ProgramOp.BUFFER and "values" in n.attrs
+    len(n.attrs["values"]) * n.dtype.itemsize
+    for n in walk_program(observed["pass:narrow_tables"])
+    if n.op == ProgramOp.BUFFER and "values" in n.attrs
   )
+
   assert table_bytes <= {8: 1216, 30: 4508}[stages]
 
   pattern = hess.sparsity()

@@ -60,6 +60,35 @@ def test_cholesky_matches_numpy_and_reads_the_lower_triangle() -> None:
   assert status == 0
 
 
+def test_grouped_cholesky_and_triangular_solve_match_numpy(monkeypatch, isolated_cache) -> None:
+  from scaly.codegen import jit
+  from scaly.codegen.toolchain import BuildRecipe
+
+  n, rhs = 17, 7
+
+  @sc.function
+  def factor_and_solve(A: Annotated[sc.MatrixXd, (n, n)], b: Annotated[sc.MatrixXd, (n, rhs)]):
+    L, status = linalg.cholesky(A)
+    return sc.tup(L, status, linalg.solve_triangular(L, b, lower=True))
+
+  flags = jit.compile_flags
+  monkeypatch.setattr(jit, "compile_flags", lambda recipe=None: (*flags(recipe), "-ffp-contract=off"))
+  monkeypatch.setattr(jit, "native_recipe", lambda _: BuildRecipe(cpu="native", vector_width=2))
+  rng = np.random.default_rng(710)
+  A, b = _spd(rng, n), rng.normal(size=(n, rhs))
+  L, status, solved = factor_and_solve(A, b)
+  expected = np.linalg.cholesky(np.tril(A) + np.tril(A, -1).T)
+  assert status == 0
+  np.testing.assert_allclose(L, expected, rtol=1e-13, atol=1e-14)
+  np.testing.assert_allclose(solved, np.linalg.solve(expected, b), rtol=1e-13, atol=1e-14)
+  groups = [
+    n
+    for n in walk_program(range_ir.lower_function(factor_and_solve, vector_width=2))
+    if n.op == ProgramOp.FOR and n.args[0].args[2].attrs.get("value") == 4
+  ]
+  assert len(groups) >= 2
+
+
 EPS = np.finfo(np.float64).eps
 
 
@@ -253,5 +282,5 @@ def test_the_primal_loops_update_their_carries_in_place(monkeypatch) -> None:
   def solve(K: Annotated[sc.MatrixXd, (N, N)], b: Annotated[sc.VectorXd, N]) -> Annotated[sc.VectorXd, N, "x"]:
     return linalg.solve(K, b, assume="pos")[0]
 
-  loops = {"cholesky": 2, "solve_triangular_lnn": 1, "solve_triangular_ltn": 1}
+  loops = {"cholesky": 1, "solve_triangular_lnn": 1, "solve_triangular_ltn": 1}
   assert _in_place_loop_counts(solve, monkeypatch, loops) == loops

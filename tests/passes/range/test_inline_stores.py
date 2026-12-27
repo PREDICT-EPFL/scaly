@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 import scaly as sc
+from scaly.codegen import render_c_source
 from scaly.ir import range as r
 from scaly.function.concrete import ConcreteFunction
 from scaly.ir.program import ProgramNode, ProgramOp, walk_program
@@ -229,3 +230,25 @@ def test_cheap_work_is_not_recomputed_across_a_large_loop() -> None:
   staged = r.store(r.param("t", 8, sc.dtypes.float64, "private"), source, value, (source,))
   (rewritten,) = inline_stores(r.RangeGraph((), (), (_read_over_rows(staged, 8, 16),))).stores
   assert staged in toposort((rewritten,))
+
+
+@pytest.mark.parametrize("dtype", ["bool", "int64"])
+def test_a_chain_of_shared_values_does_not_double_at_each_step(dtype: str) -> None:
+  def chain(depth: int) -> sc.Function:
+    @sc.function
+    def run(y: Annotated[sc.VectorXd, 40]):
+      x = y > 0 if dtype == "bool" else y.cast(sc.dtypes.int64)
+      for d in range(depth):
+        shifted = sc.concat([x[d + 1 :], x[: d + 1]])
+        x = x[::-1] & ~shifted if dtype == "bool" else x[::-1] * 3 + shifted // 7
+      return x
+
+    return run
+
+  assert len(render_c_source(chain(16))) < 3 * len(render_c_source(chain(8)))
+  y = np.linspace(-20.0, 30.0, 40)
+  expected = y > 0 if dtype == "bool" else y.astype(np.int64)
+  for d in range(16):
+    shifted = np.roll(expected, -d - 1)
+    expected = expected[::-1] & ~shifted if dtype == "bool" else expected[::-1] * 3 + shifted // 7
+  np.testing.assert_array_equal(chain(16)(y), expected)

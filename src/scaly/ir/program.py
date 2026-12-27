@@ -53,7 +53,6 @@ class ProgramOp(StrEnum):
   RANGE = "range"
   ASSIGN = "assign"
   STORE = "store"
-  STORE_PAIR = "store_pair"
   CALL = "call"
   PRINT = "print"
   BREAK_IF = "break_if"
@@ -90,7 +89,6 @@ class ProgramOp(StrEnum):
   ATAN2 = "atan2"
   MINIMUM = "minimum"
   MAXIMUM = "maximum"
-  BIT_SELECT = "bit_select"
   LT = "lt"
   LE = "le"
   EQ = "eq"
@@ -150,7 +148,6 @@ SCALAR_OPS: frozenset[ProgramOp] = frozenset(
     ProgramOp.ATAN2,
     ProgramOp.MINIMUM,
     ProgramOp.MAXIMUM,
-    ProgramOp.BIT_SELECT,
     ProgramOp.LT,
     ProgramOp.LE,
     ProgramOp.EQ,
@@ -216,7 +213,7 @@ def _attr_key(v: Any) -> Any:
 
 
 def _attrs_key(attrs: Mapping[str, Any]) -> tuple[Any, ...]:
-  return tuple((k, _attr_key(v)) for k, v in sorted(attrs.items()))
+  return tuple((k, _attr_key(v)) for k, v in sorted(attrs.items())) if attrs else ()
 
 
 # ``init=False``: ``__new__`` is the whole constructor. A generated ``__init__`` would run again on
@@ -383,17 +380,6 @@ def store(view_node: ProgramNode, value: ProgramNode) -> ProgramNode:
   return ProgramNode(ProgramOp.STORE, (view_node, value), dtype=value.dtype)
 
 
-def store_pair(view_node: ProgramNode, first: ProgramNode, second: ProgramNode) -> ProgramNode:
-  """Store two float64 values at a view and its next scalar element."""
-  if view_node.op != ProgramOp.VIEW:
-    raise TypeError(f"store_pair expects a VIEW target, got {view_node.op}")
-  if first.op not in SCALAR_OPS or second.op not in SCALAR_OPS:
-    raise TypeError("store_pair values must be scalar ProgramNodes")
-  if view_node.dtype != dtypes.float64 or first.dtype != dtypes.float64 or second.dtype != dtypes.float64:
-    raise TypeError("store_pair requires float64 target and values")
-  return ProgramNode(ProgramOp.STORE_PAIR, (view_node, first, second), dtype=dtypes.float64)
-
-
 def assign(target: str, value: ProgramNode, dtype: DType | None = None, *, declare: bool = False) -> ProgramNode:
   """Assign a scalar value, optionally declaring a new typed local variable."""
   if value.op not in SCALAR_OPS:
@@ -432,7 +418,7 @@ def if_(cond: ProgramNode, then: Sequence[ProgramNode], otherwise: Sequence[Prog
 
 
 def break_if(cond: ProgramNode) -> ProgramNode:
-  """Leave the nearest carried loop with an exit variable when a bool scalar holds."""
+  """Leave the nearest loop, which must be carried, when a bool scalar holds."""
   if cond.op not in SCALAR_OPS or not cond.dtype.is_bool:
     raise TypeError(f"break_if needs a bool scalar, got {cond.op} {cond.dtype}")
   return ProgramNode(ProgramOp.BREAK_IF, (cond,), dtype=dtypes.float64)
@@ -500,19 +486,6 @@ def div(x: ProgramNode, y: ProgramNode) -> ProgramNode:
 
 def mod(x: ProgramNode, y: ProgramNode) -> ProgramNode:
   return _scalar_binop(ProgramOp.MOD, x, y)
-
-
-def bit_select(word: ProgramNode, bit: ProgramNode, value: ProgramNode) -> ProgramNode:
-  """``value`` where bit ``bit`` of ``word`` is set, else zero of ``value``'s dtype.
-
-  A 0/1 multiplier stored as bits. A cleared bit is a structural zero: like ``x * 0`` in
-  simplification it gives ``+0.0`` even for an infinite, NaN or negative ``value``.
-  """
-  if any(n.op not in SCALAR_OPS for n in (word, bit, value)):
-    raise TypeError("bit_select requires scalar ProgramNode operands")
-  if not word.dtype.is_integer or not bit.dtype.is_integer or not value.dtype.is_floating:
-    raise TypeError(f"bit_select takes an integer word and bit and a floating value, got {word.dtype}, {bit.dtype}, {value.dtype}")
-  return ProgramNode(ProgramOp.BIT_SELECT, (word, bit, value), dtype=value.dtype)
 
 
 def neg(x: ProgramNode) -> ProgramNode:

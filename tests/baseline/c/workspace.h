@@ -2,8 +2,8 @@
  * CPU baseline: generic
  * vector_width=auto, dialect=gnu, vector_libm=none, reciprocal=False, frame_budget=65536
  * Math library: scalar libm
- * gcc -O3 -fno-math-errno -c workspace.c
- * clang -O3 -fno-math-errno -c workspace.c
+ * gcc -O3 -DNDEBUG -fno-math-errno -c workspace.c
+ * clang -O3 -DNDEBUG -fno-math-errno -c workspace.c
  * Link with: -lm
  */
 #pragma once
@@ -59,6 +59,7 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+// Keep each result buffer separate from every input and other result, and keep the workspace separate from all buffers.
 void workspace(const workspace_x_t* x, workspace_sum_t* sum, workspace_sumsqr_t* sumsqr, workspace_workspace_t* w);
 int workspace_abi(const void* const* arg, void* const* res, workspace_workspace_t* w);
 #ifdef __cplusplus

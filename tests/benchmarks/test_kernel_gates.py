@@ -187,9 +187,9 @@ def test_unbumpercars_hessian_keeps_its_car_and_pair_loops() -> None:
   # Range IR inlines the row functions, so the step and wall rows become a loop over the cars and the
   # pair rows a loop over the pairs. The source-line bound is what catches unrolled wall rows, since
   # the car loops include the step. Storage for every car grows with C, so the loops are compared by
-  # how many loops and buffers they hold, not by their shapes.
+  # how many loops and buffers they hold, not by their shapes. With four cars some loops are too short for lanes.
   lines, families = [], []
-  for ncars in (4, 8):
+  for ncars in (8, 16):
     module = render_c_module(_unbumpercars_hessian(ncars))
     lines.append(len(module.body.splitlines()))
     family_of = {ncars: "car", ncars * (ncars - 1) // 2: "pair"}
@@ -207,8 +207,8 @@ def test_unbumpercars_hessian_keeps_its_car_and_pair_loops() -> None:
       found.append((family_of.get(trips, str(trips)), sum(n.op == ProgramOp.FOR for n in body), sum(n.op == ProgramOp.BUFFER for n in body)))
     assert {"pair", "car"} <= {family for family, _, _ in found}, f"the Hessian lost a mapped row family at C={ncars}: {found}"
     families.append(sorted(found))
-  assert lines[1] - lines[0] < 100, f"the Hessian source grew with the car count from C=4 to C=8: {lines}"
-  assert families[0] == families[1], f"the Hessian's car and pair loops changed between C=4 and C=8: {families}"
+  assert lines[1] - lines[0] < 100, f"the Hessian source grew with the car count from C=8 to C=16: {lines}"
+  assert families[0] == families[1], f"the Hessian's car and pair loops changed between C=8 and C=16: {families}"
 
 
 def test_unbumpercars_c32_hessian_assembly_reads_narrow_index_tables() -> None:

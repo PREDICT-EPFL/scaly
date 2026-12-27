@@ -4,7 +4,6 @@
 #include <time.h>
 #include <string.h>
 #include "piqp/piqp.h"
-typedef double double2 __attribute__((vector_size(16), aligned(8), may_alias));
 #ifndef SCALY_SOLVER_STATS_DEFINED
 #define SCALY_SOLVER_STATS_DEFINED
 #define SCALY_SOLVER_STATS_VERSION 3
@@ -57,12 +56,17 @@ static double scaly_clock_s(void) {
 #define SCALY_SOLVER_OPTION_DEFINED
 typedef struct { const char* name; int kind; int64_t integer; double number; const char* text; } scaly_solver_option;
 #endif
-static inline void corpus_qp_oracle_entry_raw(const double* mu, double* qp_P, double* qp_c, double* qp_x_lb, double* qp_x_ub) {
-  *(double2*)(qp_P) = (double2){1.0, 0.0};
-  *(double2*)(qp_P + 2) = (double2){0.0, 1.0};
-  *(double2*)(qp_c) = (double2){(-mu[0]), (-mu[1])};
-  *(double2*)(qp_x_lb) = (double2){((double)(-INFINITY)), ((double)(-INFINITY))};
-  *(double2*)(qp_x_ub) = (double2){((double)INFINITY), ((double)INFINITY)};
+static inline void corpus_qp_oracle_entry_raw(const double* __restrict mu, double* __restrict qp_P, double* __restrict qp_c, double* __restrict qp_x_lb, double* __restrict qp_x_ub) {
+  qp_P[0] = 1.0;
+  qp_P[1] = 0.0;
+  qp_P[2] = 0.0;
+  qp_P[3] = 1.0;
+  qp_c[0] = (-mu[0]);
+  qp_c[1] = (-mu[1]);
+  qp_x_lb[0] = ((double)(-INFINITY));
+  qp_x_lb[1] = ((double)(-INFINITY));
+  qp_x_ub[0] = ((double)INFINITY);
+  qp_x_ub[1] = ((double)INFINITY);
 }
 static scaly_solver_stats corpus_qp_stats_data;
 // PIQP 0.7.0 solver wrapper for corpus_qp (n=2, p=0, m=0, nnz P/A/G = 4/0/0).

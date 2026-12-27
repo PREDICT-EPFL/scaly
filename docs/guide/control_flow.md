@@ -56,10 +56,8 @@ pattern throughout the loop. Carries may contain nested tuples.
 For a body written with `@sc.function(bare=True)`, carries and slices supply the input dtypes and sparse
 patterns, so a sparse carry needs no layout declaration.
 
-`in_place=` names carry positions or input names that lowering must prove safe to update in
-place. Reverse mode needs the entering carries, so it refuses a strict in-place request on a
-carry whose trajectory is used. Leave the argument unset when requesting these derivatives.
-Automatic carry reuse never overwrites a trajectory needed by the backward pass.
+Scaly updates carries in place automatically when no old value is read after the new one is
+written. It preserves any carry trajectory needed by the backward pass.
 
 With `index=True`, the body takes an int64 scalar step number after its carries and before its
 sliced inputs. `reverse=True` executes steps in descending order. Step `k` still reads input slice

@@ -9,7 +9,7 @@ from collections.abc import Iterable, Sequence
 
 from .layout import SparseLayout
 from .program import SCALAR_OPS, UNARY_FN_OPS, ProgramOp
-from .range import AxisType, Carried, Compressed, Dense, Mapped, RangeGraph, RangeNode, RangeOp, SparseSlot, toposort
+from .range import CONTROL, AxisType, Carried, Compressed, Dense, Mapped, RangeGraph, RangeNode, RangeOp, SparseSlot, is_update, toposort
 from .spec import Rule, Spec, VerifyError
 from .types import DType
 
@@ -17,7 +17,7 @@ _SCALAR_OPS = SCALAR_OPS - {ProgramOp.CONST_INT, ProgramOp.CONST_FLOAT, ProgramO
 _UNARY_OPS = UNARY_FN_OPS | {ProgramOp.NEG, ProgramOp.NOT, ProgramOp.ISFINITE, ProgramOp.CAST}
 _COMPARISONS = frozenset({ProgramOp.LT, ProgramOp.LE, ProgramOp.EQ, ProgramOp.NE})
 _LOGIC = frozenset({ProgramOp.AND, ProgramOp.OR, ProgramOp.NOT})
-_STORAGE = frozenset({RangeOp.STORE, RangeOp.SPARSE_CONTRACT, RangeOp.SCATTER_ADD})
+_STORAGE = frozenset({RangeOp.STORE, RangeOp.SPARSE_CONTRACT})
 _LOOP_AXES = frozenset({AxisType.LOOP, AxisType.VECTOR, AxisType.UNROLL})
 _REDUCE_AXES = frozenset({AxisType.REDUCE, AxisType.VECTOR, AxisType.UNROLL})
 
@@ -56,7 +56,7 @@ def verify_range(
     if result is not None:
       rule, diag = result
       raise VerifyError(f"verify_range: node op={node.op.value} failed rule {rule.description!r}: {diag}")
-    if node.op in {RangeOp.CALL, RangeOp.CARRIED_LOOP}:
+    if node.op in CONTROL:
       for nested in (*node.attrs.get("branches", ()), node.attrs.get("body"), node.attrs.get("cond")):
         if nested is not None and (id(nested), spec) not in checked:
           verify_range(nested, spec, _checked=checked)
@@ -80,7 +80,7 @@ def verify_range(
 
 
 def _is_value(n: RangeNode) -> bool:
-  return n.op not in {RangeOp.PARAM, RangeOp.CALL, RangeOp.CARRIED_LOOP, *_STORAGE} and not (n.op == RangeOp.CONST and "values" in n.attrs)
+  return n.op not in {RangeOp.PARAM, *CONTROL, *_STORAGE} and not (n.op == RangeOp.CONST and "values" in n.attrs)
 
 
 def _dtype_is_dtype(n: RangeNode) -> str | None:
@@ -139,9 +139,9 @@ def _range_attrs(n: RangeNode) -> str | None:
       if (
         not domain.trip
         or len(n.args) not in ({1, 2} if n.attrs["axis_type"] == AxisType.VECTOR else {1})
-        or any(not _is_value(a) or not a.dtype.is_integer for a in n.args)
+        or any(not _is_value(a) or not (a.dtype.is_integer or a.dtype.is_bool and domain.length == 1) for a in n.args)
       ):
-        return "Carried RANGE takes an integer trip count and, for VECTOR, an optional integer chunk origin"
+        return "Carried RANGE takes an integer trip count, or a test for one step, and, for VECTOR, an optional integer chunk origin"
     elif n.args:
       return "Dense and Mapped RANGE take no args"
     if isinstance(domain, Carried) and (
@@ -172,9 +172,7 @@ def _index_operands(n: RangeNode) -> str | None:
   if len(n.args) != 2:
     return "INDEX takes a source and a position"
   source, position = n.args
-  if source.op not in {RangeOp.PARAM, RangeOp.CALL, RangeOp.CARRIED_LOOP, *_STORAGE} and not (
-    source.op == RangeOp.CONST and "values" in source.attrs
-  ):
+  if source.op not in {RangeOp.PARAM, *CONTROL, *_STORAGE} and not (source.op == RangeOp.CONST and "values" in source.attrs):
     return "INDEX source must be a PARAM, storage op, call or table CONST"
   if source.op == RangeOp.PARAM and source.attrs["kind"] != "input":
     return "INDEX reads an output or private buffer through the STORE that writes it"
@@ -207,17 +205,19 @@ def _control_operands(n: RangeNode) -> str | None:
   buf = buffers[n.attrs["output"]]
   if buf.dtype != n.dtype or buf.attrs["size"] != n.attrs.get("size"):
     return "control result dtype and size must match its selected buffer"
-  if any(a.op not in {RangeOp.PARAM, RangeOp.STORE, RangeOp.CALL, RangeOp.CARRIED_LOOP} for a in n.args):
+  # The test under which the statement runs, if any, comes last.
+  args = n.args[:-1] if n.args and n.args[-1].op == RangeOp.RANGE and n.args[-1].attrs["domain"] == Carried(1, trip=True) else n.args
+  if any(a.op not in {RangeOp.PARAM, *CONTROL, RangeOp.STORE} for a in args):
     return "control inputs must be buffers or stored results"
   kind = n.attrs.get("kind")
   if kind not in {"call", "extern", "print", "cond", "loop"}:
     return "CALL kind must be call, extern, print, cond or loop"
   if kind in {"call", "extern"} and not isinstance(n.attrs.get("callee"), str):
     return "CALL requires a callee symbol"
-  if kind == "print" and (not n.args or not isinstance(n.attrs.get("format"), str) or len(n.attrs.get("shapes", ())) != len(n.args)):
+  if kind == "print" and (not args or not isinstance(n.attrs.get("format"), str) or len(n.attrs.get("shapes", ())) != len(args)):
     return "print CALL requires a format and one shape per input"
   if kind == "cond" and (
-    not n.args
+    not args
     or not isinstance(n.attrs.get("branches"), tuple)
     or not n.attrs["branches"]
     or any(not isinstance(g, RangeGraph) for g in n.attrs["branches"])
@@ -244,23 +244,20 @@ def _control_operands(n: RangeNode) -> str | None:
     if isinstance(domain, Mapped) and rng.attrs["axis_type"] not in _LOOP_AXES:
       return "a mapped loop range has AxisType.LOOP, VECTOR or UNROLL"
     nc = n.attrs.get("n_carry")
-    if not isinstance(nc, int) or nc < 0 or nc > len(n.args) or nc > len(body.outputs):
+    if not isinstance(nc, int) or nc < 0 or nc > len(args) or nc > len(body.outputs):
       return "loop carry count must fit its inputs and body outputs"
     if len(n.attrs.get("starts", ())) != len(n.attrs.get("strides", ())):
       return "loop starts and strides must have equal lengths"
     ns = len(n.attrs["starts"])
     indexed = n.attrs.get("index")
-    if not isinstance(indexed, bool) or len(body.inputs) != nc + indexed + ns or len(n.args) not in {nc + ns, nc + ns + 1}:
+    if not isinstance(indexed, bool) or len(body.inputs) != nc + indexed + ns or len(args) not in {nc + ns, nc + ns + 1}:
       return "loop arguments must match its carry, index and sliced input slots"
     if domain.length != n.attrs.get("length") or not isinstance(n.attrs.get("reverse"), bool):
       return "loop range length and direction must match its invocation"
-    if isinstance(domain, Mapped) and (nc or cond is not None or indexed or n.attrs["reverse"] or len(n.args) != ns):
+    if isinstance(domain, Mapped) and (nc or cond is not None or indexed or n.attrs["reverse"] or len(args) != ns):
       return "mapped loop must have independent, forward, static invocations"
-    if isinstance(domain, Carried) and (domain.trip != (len(n.args) > nc + ns) or domain.cond != (cond is not None)):
+    if isinstance(domain, Carried) and (domain.trip != (len(args) > nc + ns) or domain.cond != (cond is not None)):
       return "carried domain trip and condition flags must match its invocation"
-    in_place, taken = n.attrs.get("in_place", ()), n.attrs.get("takes_initial", ())
-    if list(in_place) != sorted(set(in_place)) or any(not 0 <= j < nc for j in in_place) or not set(taken) <= set(in_place):
-      return "in-place carries must be distinct carry slots, and a loop takes only in-place initial values"
     if cond is not None and (
       len(cond.inputs) != len(body.inputs) or not cond.outputs or not cond.outputs[0].dtype.is_bool or cond.outputs[0].attrs.get("size") != 1
     ):
@@ -290,8 +287,8 @@ def _control_operands(n: RangeNode) -> str | None:
       if root is not buf:
         return "nested graph store must write its declared output buffer"
     if kind == "cond" and (
-      len(graph.inputs) != len(n.args) - 1
-      or any(buf.dtype != a.dtype or buf.attrs["size"] != _extent(a) for buf, a in zip(graph.inputs, n.args[1:], strict=True))
+      len(graph.inputs) != len(args) - 1
+      or any(buf.dtype != a.dtype or buf.attrs["size"] != _extent(a) for buf, a in zip(graph.inputs, args[1:], strict=True))
     ):
       return "conditional branch arguments must match its operands in number, dtype and size"
     if kind == "cond" and any(
@@ -309,8 +306,10 @@ def _extent(n: RangeNode) -> int:
 
 
 def _reduce_operands(n: RangeNode) -> str | None:
-  if len(n.args) < 3 or n.attrs.get("kind") not in {"add", "sub", "max", "min"}:
-    return "REDUCE takes start, body and at least one range, with kind add, sub, max or min"
+  if len(n.args) < 3 or n.attrs.get("kind") not in {"add", "sub", "max", "min", "all"}:
+    return "REDUCE takes start, body and at least one range, with kind add, sub, max, min or all"
+  if (n.attrs["kind"] == "all") != n.dtype.is_bool:
+    return "REDUCE of kind all, and no other, tests booleans"
   if n.attrs["kind"] == "sub" and n.attrs.get("ordered") is not True:
     return "subtraction REDUCE must preserve sequential order"
   start, body, *loops = n.args
@@ -335,13 +334,15 @@ def _store_operands(n: RangeNode) -> str | None:
     return "STORE position must be an integer value"
   if not _is_value(value) or value.dtype != n.dtype:
     return "STORE value must be a value of its dtype"
+  if n.attrs.get("combine", "add") not in {"add", "max", "min"} or is_update(n) and dest.op != RangeOp.STORE:
+    return "a STORE that combines takes add, max or min, and an update writes over another STORE"
   if any(r.op != RangeOp.RANGE or r.attrs["axis_type"] not in _LOOP_AXES for r in loops) or len(set(loops)) != len(loops):
     return "STORE ranges must be distinct and have AxisType.LOOP, VECTOR or UNROLL"
   return None
 
 
 def _scalar_operands(n: RangeNode) -> str | None:
-  arity = 1 if n.op in _UNARY_OPS else 3 if n.op in {ProgramOp.SELECT, ProgramOp.BIT_SELECT} else 2
+  arity = 1 if n.op in _UNARY_OPS else 3 if n.op == ProgramOp.SELECT else 2
   if len(n.args) != arity:
     return f"{n.op.value} expects {arity} args, got {len(n.args)}"
   if any(not _is_value(a) for a in n.args):
@@ -358,10 +359,6 @@ def _scalar_operands(n: RangeNode) -> str | None:
   elif n.op == ProgramOp.SELECT:
     if not n.args[0].dtype.is_bool or any(a.dtype != n.dtype for a in n.args[1:]):
       return "SELECT takes a bool condition and two values of its dtype"
-  elif n.op == ProgramOp.BIT_SELECT:
-    word, bit, value = n.args
-    if not word.dtype.is_integer or not bit.dtype.is_integer or not value.dtype.is_floating or value.dtype != n.dtype:
-      return "BIT_SELECT takes integer word and bit, and a floating value of its dtype"
   elif n.op != ProgramOp.CAST:
     if any(a.dtype != n.dtype for a in n.args):
       return f"{n.op.value} takes operands of its dtype"
@@ -381,18 +378,6 @@ def _sparse_contract_operands(n: RangeNode) -> str | None:
     return "SPARSE_CONTRACT regions must share their outer range prefix"
   if n.args[result].dtype != n.dtype:
     return "SPARSE_CONTRACT dtype must match its result region"
-  return None
-
-
-def _scatter_add_operands(n: RangeNode) -> str | None:
-  if len(n.args) != 2 or any(a.op != RangeOp.STORE or a.dtype != n.dtype for a in n.args):
-    return "SCATTER_ADD takes initialization and update STORE nodes of its dtype"
-  if n.args[1].args[0] is not n.args[0]:
-    return "SCATTER_ADD updates must write the initialized buffer"
-  if n.attrs.get("combine") not in {"add", "set", "max", "min"} or n.attrs.get("mode") not in {"promise_in_bounds", "fill"}:
-    return "SCATTER_ADD requires combine add, set, max or min, and mode promise_in_bounds or fill"
-  if n.attrs.get("in_place", True) is not True:
-    return "SCATTER_ADD in_place is set only as True"
   return None
 
 
@@ -426,7 +411,7 @@ def _verify_scope(order: Sequence[RangeNode]) -> None:
         raise VerifyError(f"verify_range: node op={node.op.value} failed rule 'range-scope': range {uid} escapes the store")
     else:
       bound[node] = set().union(*(bound[a] for a in node.args))
-      free[node] = set().union(*(free[a] for a in node.args))
+      free[node] = set().union(*(free[a] for a in node.args)) - (set(node.args) if node.op in CONTROL else set())
       if node.op == RangeOp.RANGE:
         free[node].add(node)
 
@@ -444,7 +429,6 @@ spec_range = Spec(
     Rule(RangeOp.CALL, "call-operands", _control_operands),
     Rule(RangeOp.CARRIED_LOOP, "carried-loop-operands", _control_operands),
     Rule(RangeOp.SPARSE_CONTRACT, "sparse-contract-operands", _sparse_contract_operands),
-    Rule(RangeOp.SCATTER_ADD, "scatter-add-operands", _scatter_add_operands),
     *(Rule(op, "scalar-operands", _scalar_operands) for op in _SCALAR_OPS),
   ]
 )

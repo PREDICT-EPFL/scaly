@@ -229,6 +229,32 @@ The workspace still has type `energy_workspace_t`. The header-only
 the status from `energy_abi`. The [interface reference](../how_it_works/generated_interface.md#the-pointer-abi)
 lists the status codes.
 
+### Buffers must not overlap
+
+An output buffer may not share memory with an input, with another output or with
+the workspace. The generated code tells the C compiler so with `restrict`, and
+an overlap silently gives wrong results. Two inputs may be the same buffer, since
+neither is written.
+
+A simulation loop is where this is easiest to forget. With `advance` from
+[Tuples as C structs](#tuples-as-c-structs), the call
+`advance_grouped(&state, &dt, &state, &workspace)` is not allowed. Keep two
+states and alternate between them:
+
+```c
+advance_state_t states[2] = {state};
+for (int k = 0; k < steps; ++k) {
+    advance_grouped(&states[k % 2], &dt, &states[(k + 1) % 2], &workspace);
+}
+```
+
+A build without `-DNDEBUG` checks every call and stops with a message such as
+`total overlaps another buffer`. The compile command at the top of each generated file sets
+`-DNDEBUG`, which removes the checks, so leave it out while you develop.
+
+A function called from Python needs none of this, because every call returns new
+arrays.
+
 ### Solver options in C
 
 A module containing a solver exports an additional `<name>_abi_with_options`
@@ -777,7 +803,8 @@ off on AMD Zen 4 (where GCC's AVX-512 code computed wrong values), 256-bit-split
 and clock-throttling AVX-512 parts, and QEMU software emulation. `SCALY_AVX512=1`
 forces AVX-512 on and `SCALY_AVX512=0` forces it off for `native`, while
 `x86-64-v4` always includes it. Set `SCALY_AVX512=1` or choose `x86-64-v4` only
-on a processor known to run AVX-512 correctly. See
+with a processor and a compiler known to handle AVX-512 correctly: GCC 11 to 13.3
+and 14.2 generate wrong code for it. See
 [environment variables](env_vars.md#compiler-selection-and-optimization) for the
 allowlist and exact compiler flags, including the AVX10 handling.
 The other named targets are `x86-64-v3`, `x86-64-v4`, and `apple-m4`.
