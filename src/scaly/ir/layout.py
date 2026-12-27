@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 from functools import cached_property
 from math import prod
 from threading import Lock
-from typing import Any, Literal
+from types import UnionType
+from typing import TYPE_CHECKING, Any, Literal
 from weakref import WeakValueDictionary
 
 import numpy as np
-from scipy import sparse
 
 from .types import CanonicalPattern, SparsityPattern
+
+
+def _is_scipy_sparse(value: object) -> bool:
+  if type(value) is np.ndarray:
+    return False
+  issparse = getattr(sys.modules.get("scipy.sparse"), "issparse", None)
+  return issparse is not None and issparse(value)
 
 
 def _readonly(value: Any) -> np.ndarray:
@@ -21,9 +29,11 @@ def _readonly(value: Any) -> np.ndarray:
 
 def bind_sparse(value: Any, dtype: np.dtype) -> tuple[CanonicalPattern, np.ndarray]:
   """Canonicalize a copied SciPy argument as ``dtype`` and recover its shared matrix pattern."""
+  from scipy.sparse import coo_array
+
   if not np.can_cast(value.dtype, dtype, "same_kind"):
     raise TypeError(f"cannot cast {value.dtype} to {dtype}")
-  copied = sparse.coo_array(value, copy=True)
+  copied = coo_array(value, copy=True)
   copied.sum_duplicates()
   shape = copied.shape
   if len(shape) < 2:
@@ -138,18 +148,20 @@ class SparseLayout:
   def numerical_values(self, value: Any, shape: tuple[int, ...], dtype: np.dtype) -> np.ndarray:
     """Copy and canonicalize sparse input as ``dtype``, checking every stored coordinate."""
     storage_shape = (*shape[:-2], self.pattern.nnz)
-    if not sparse.issparse(value):
+    if not _is_scipy_sparse(value):
       array = np.asarray(value)
       if array.shape != storage_shape:
         raise ValueError(f"expected a sparse array of shape {shape} or stored values of shape {storage_shape}, got {array.shape}")
       if not np.can_cast(array.dtype, dtype, "same_kind"):
         raise TypeError(f"cannot cast {array.dtype} to {dtype}")
       return np.require(array, dtype=dtype, requirements="C")
+    from scipy.sparse import coo_array
+
     if value.shape != shape:
       raise ValueError(f"sparse input has shape {value.shape}, expected {shape}")
     if not np.can_cast(value.dtype, dtype, "same_kind"):
       raise TypeError(f"cannot cast {value.dtype} to {dtype}")
-    copied = sparse.coo_array(value, copy=True)
+    copied = coo_array(value, copy=True)
     copied.sum_duplicates()
     coordinates = copied.coords
     order = np.lexsort(tuple(reversed(coordinates)))
@@ -164,16 +176,31 @@ class SparseLayout:
 
   def sparse_array(self, values: np.ndarray, shape: tuple[int, ...]) -> SparseArray:
     """Attach the shared read-only indices to a fresh declared-order value buffer."""
+    import scipy.sparse
+
     if len(shape) == 2 and self.format != "coo":
-      constructor = sparse.csc_array if self.format == "csc" else sparse.csr_array
+      constructor = scipy.sparse.csc_array if self.format == "csc" else scipy.sparse.csr_array
       result = constructor((values.reshape(-1), self.indices, self.indptr), shape=shape, copy=False)
       result.indices, result.indptr = self.indices, self.indptr
       return result
     # SciPy's coordinate-tuple overload only covers one and two dimensions.
-    return sparse.coo_array((values.reshape(-1), self.coordinates(shape)), shape=shape, copy=False)  # ty: ignore[no-matching-overload]
+    return scipy.sparse.coo_array((values.reshape(-1), self.coordinates(shape)), shape=shape, copy=False)  # ty: ignore[no-matching-overload]
 
 
-type SparseArray = sparse.coo_array | sparse.csr_array | sparse.csc_array
+if TYPE_CHECKING:
+  from scipy.sparse import coo_array, csc_array, csr_array
+
+  type SparseArray = coo_array | csr_array | csc_array
+else:
+
+  def _sparse_array_types() -> UnionType:
+    from scipy.sparse import coo_array, csc_array, csr_array
+
+    return coo_array | csr_array | csc_array
+
+  type SparseArray = _sparse_array_types()
+
+
 type LeafLayout = DenseLayout | SparseLayout | None
 type Layout = str | SparsityPattern | SparseLayout | DenseLayout | None
 _LAYOUTS: WeakValueDictionary[tuple[Any, ...], SparseLayout] = WeakValueDictionary()

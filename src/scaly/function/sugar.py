@@ -8,7 +8,6 @@ from itertools import repeat
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import numpy as np
-from scipy import sparse
 
 from ..ir.expr import (
   Expr,
@@ -28,7 +27,7 @@ from ..ir.expr import (
   values,
 )
 from ..ir.expr_spec import loop_result_type
-from ..ir.layout import bind_sparse
+from ..ir.layout import _is_scipy_sparse, bind_sparse
 from ..ir.types import CanonicalPattern, DType, TensorType
 from .model import Function, _Derived, _bound_dtype, _check_bare_leaf, _traced, as_concrete
 from .spec import (
@@ -205,8 +204,8 @@ def _resolve_mapped_args(
     if spec is None:
       _check_bare_leaf(value, name)
     is_expr = isinstance(value, Expr)
-    actual: Any = value if is_expr or sparse.issparse(value) else np.asarray(value)
-    if spec is None and (sparse.issparse(actual) or is_expr and actual.type.pattern is not None):
+    actual: Any = value if is_expr or _is_scipy_sparse(value) else np.asarray(value)
+    if spec is None and (_is_scipy_sparse(actual) or is_expr and actual.type.pattern is not None):
       decl = _Hole(shape_hole=True, pattern_hole=True)
     infer_dtype = spec is None or _dtype_hole(decl)
     dtype = _bound_dtype(actual) if infer_dtype else TensorType(()).dtype if decl is None else decl.dtype
@@ -218,7 +217,7 @@ def _resolve_mapped_args(
       assert isinstance(decl, _Hole)
       if isinstance(marker, _Window):
         raise TypeError("window cannot bind a pattern hole; instantiate the callee first")
-      pattern, canonical = bind_sparse(actual, dtype.numpy()) if sparse.issparse(actual) else (actual.type.pattern if is_expr else None, None)
+      pattern, canonical = bind_sparse(actual, dtype.numpy()) if _is_scipy_sparse(actual) else (actual.type.pattern if is_expr else None, None)
       if decl.shape_hole and pattern is None:
         decl = None
       else:
@@ -685,7 +684,7 @@ def _hole_constants(item: Any, holes: Iterator[DType | None]) -> Any:
   if isinstance(item, _Window):
     return _Window(_hole_constants(item.value, holes), item.start, item.stride)
   dtype = next(holes, False)
-  if isinstance(item, Expr) or sparse.issparse(item):
+  if isinstance(item, Expr) or _is_scipy_sparse(item):
     return item
   if dtype is None:
     return Expr.const(np.asarray(item))

@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Generator, Generic, Iterable, Iterator, L
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .layout import SparseArray
+from .layout import _is_scipy_sparse, SparseArray
 from .support import Support, compute_support, index_entries, index_shape, reduce_entries, slice_entries, transpose_entries, _constant_condition
 from .types import (
   CanonicalPattern,
@@ -635,12 +635,12 @@ class Expr(Generic[_Storage]):
     and explicitly stored zeros stay stored. ``pattern`` instead makes ``value`` the stored values
     of a sparse constant, in the pattern's coordinate order.
     """
-    from scipy import sparse
+    if _is_scipy_sparse(value):
+      from scipy.sparse import coo_array
 
-    if sparse.issparse(value):
       if pattern is not None:
         raise ValueError("a SciPy sparse constant already declares its pattern")
-      coo = sparse.coo_array(value, copy=True)
+      coo = coo_array(value, copy=True)
       if len(coo.shape) < 2:
         raise ValueError("a sparse constant must have at least two axes")
       coo.sum_duplicates()
