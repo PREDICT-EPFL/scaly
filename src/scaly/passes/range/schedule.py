@@ -429,8 +429,10 @@ def schedule(stores: RangeGraph, target: ScheduleTarget, *, names: NameScope, te
         scalar = range_(row.attrs["id"], domain_of(row), *row.args)
         position, value = (substitute(a, {row: scalar}) for a in (position, value))
         loops[-1] = scalar
+      # In a body that already runs in lanes, every output fills a register of its own.
       rows = (
         contiguous
+        and not active
         and not row.args
         and len(loops) > 1
         and isinstance(domain_of(loops[-2]), Dense)
@@ -725,7 +727,7 @@ def _vectorize(stores: RangeGraph, target: ScheduleTarget, templates: Callable[[
       if node.op == RangeOp.RANGE and node in selected:
         if node in offsets:
           args = (*args, rewritten[offsets[node]])
-        attrs = {**attrs, "axis_type": AxisType.VECTOR, "vector_width": width if node.attrs["axis_type"] == AxisType.REDUCE else target.vector_width}
+        attrs = {**attrs, "axis_type": AxisType.VECTOR, "vector_width": target.vector_width}
       elif node.op == RangeOp.REDUCE and node.attrs.get("promoted") and any(r in selected for r in node.args[2:]):
         attrs = {**attrs, "ordered": False}
         if attrs["kind"] == "sub":

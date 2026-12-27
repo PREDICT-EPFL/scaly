@@ -524,11 +524,13 @@ class _Bufferize:
     if not lanes:
       self.steps(first, last, count, scopes, lambda at, inner: self.group(node, rows, [_strided_index(at, j) for j in range(count)], inner))
       return
-    names = [self.names.allocate("i") for _ in range(count // GROUP_WIDTH)]
+    # One register would run twice where registers have two lanes, and its sums wait for their last addition everywhere.
+    width = GROUP_WIDTH if len(rows) * count > GROUP_WIDTH else GROUP_WIDTH // 2
+    names = [self.names.allocate("i") for _ in range(count // width)]
     inner = _Scope(scopes[-1].bound, [], scopes[-1].lowered.new_child())
     self.group(node, rows, [p.var(name) for name in names], [*scopes, inner])
     rng = p.range_(names[0], first, last, kind=RangeKind.GLOBAL)
-    self.vector(node.args[-1], rng, inner.statements, scopes[-1].statements, registers=names if len(names) > 1 else ())
+    self.vector(node.args[-1], rng, inner.statements, scopes[-1].statements, registers=names, register_lanes=width)
 
   def group(self, node: RangeNode, rows: list[dict[RangeNode, ProgramNode]], columns: list[ProgramNode], scopes: list[_Scope]) -> None:
     """Run the sums of the outputs at ``rows`` and ``columns`` in the same loops."""
@@ -604,10 +606,16 @@ class _Bufferize:
     *,
     local: Sequence[ProgramNode] = (),
     registers: Sequence[str] = (),
+    register_lanes: int = GROUP_WIDTH,
   ) -> None:
     loop = p.for_(rng, self.share([*local, *body], scoped=True, lanes=True))
     statements.append(
-      ProgramNode(loop.op, loop.args, {**loop.attrs, "vector_pending": r.attrs["vector_width"], "registers": tuple(registers)}, dtype=loop.dtype)
+      ProgramNode(
+        loop.op,
+        loop.args,
+        {**loop.attrs, "vector_pending": r.attrs["vector_width"], "registers": tuple(registers), "register_lanes": register_lanes},
+        dtype=loop.dtype,
+      )
     )
 
   def lower(self, node: RangeNode, scopes: list[_Scope]) -> ProgramNode:
@@ -1070,7 +1078,7 @@ class _Bufferize:
   def partial_reduce(self, node: RangeNode, scopes: list[_Scope], outputs: Sequence[dict[RangeNode, ProgramNode]]) -> list[ProgramNode]:
     start, body, r = node.args
     domain = domain_of(r)
-    width = r.attrs["vector_width"]
+    width = GROUP_WIDTH if r.attrs["vector_width"] == "auto" else r.attrs["vector_width"]
     kind = node.attrs["kind"]
     if isinstance(domain, Compressed):
       ptr = self.table(table(np.asarray(domain.ptr, dtype=np.int64)))
@@ -1117,11 +1125,11 @@ class _Bufferize:
     if len(accs) > 1 and reads_neighbours(body, r):
       # One register per output. C compilers can vectorize separate scalars across the outputs instead, which transposes the operand.
       buf = self.scratch(node.dtype, len(accs) * width)
-      lane = p.var(self.names.allocate("i"))
+      registers = [self.names.allocate("i") for _ in range(max(1, width // GROUP_WIDTH))]
       inner: list[ProgramNode] = []
-      (registers,) = sums([p.add(p.var(block), lane)], inner)
-      inner.extend(p.store(_view(buf, p.add(p.const_int(j * width), lane)), acc) for j, acc in enumerate(registers))
-      self.vector(r, p.range_(lane.attrs["name"], 0, width, kind=RangeKind.GLOBAL), inner, statements)
+      for name, accs_ in zip(registers, sums([p.add(p.var(block), p.var(name)) for name in registers], inner), strict=True):
+        inner.extend(p.store(_view(buf, p.add(p.const_int(j * width), p.var(name))), acc) for j, acc in enumerate(accs_))
+      self.vector(r, p.range_(registers[0], 0, width, kind=RangeKind.GLOBAL), inner, statements, registers=registers)
       partials = [[p.load(_view(buf, p.const_int(j * width + i))) for j in range(len(accs))] for i in range(width)]
     else:
       partials = sums([_strided_index(p.var(block), i) for i in range(width)], statements)

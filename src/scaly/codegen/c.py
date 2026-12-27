@@ -780,7 +780,7 @@ def _lane_defines(nodes: list[ProgramNode], *, dialect: CDialect, vector_libm: V
   ranges = [n for n in nodes if n.op == ProgramOp.RANGE and "vector_width" in n.attrs]
   if not ranges:
     return []
-  vector_width = ranges[0].attrs["vector_width"]
+  (vector_width,) = {n.attrs["vector_width"] for n in ranges}
   lines = (
     [f"#define SCALY_VECTOR_WIDTH {vector_width}"]
     if vector_width != "auto"

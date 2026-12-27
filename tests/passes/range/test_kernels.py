@@ -11,6 +11,8 @@ import scaly as sc
 from scaly.codegen import render_c_module
 from scaly.ir.program import ProgramNode, ProgramOp, RangeKind, walk_program
 from tests.codegen.test_float32 import _run_raw
+from tests.codegen.test_vectors import _evaluate
+from tests.passes.range.test_vectorize import _compile_module
 
 
 @sc.function
@@ -106,18 +108,23 @@ def test_rows_of_dot_products_keep_a_register_per_row(tmp_path, lanes) -> None:
   """The column update of a Cholesky factorization: four rows times one shared row, with a loaded number of terms."""
 
   @sc.function
-  def factor(A: Annotated[sc.MatrixXd, (21, 21)]):
-    return sc.linalg.cholesky(A)
+  def solve(Ab: Annotated[sc.MatrixXd, (21, 29)]):
+    return sc.linalg.solve_triangular(sc.linalg.cholesky(Ab[:, :21])[0], Ab[:, 21:], lower=True)
 
-  module = render_c_module(factor, vector_width=lanes)
+  module = render_c_module(solve, vector_width=lanes)
   sums = [
     {n.attrs["target"] for n in walk_program(h) if n.op == ProgramOp.ASSIGN and not n.attrs.get("declare")}
     for h in walk_program(module.program)
     if "vector_helper" in h.attrs
   ]
-  assert 4 in map(len, sums)
-  matrix = np.random.default_rng(0).normal(size=(21, 21))
+  assert (8 if lanes == 8 else 4) in map(len, sums)
+  assert {n.attrs["vector_width"] for n in walk_program(module.program) if "vector_width" in n.attrs} == {lanes}
+  rng = np.random.default_rng(0)
+  matrix, b = rng.normal(size=(21, 21)), rng.normal(size=(21, 8))
   matrix = matrix @ matrix.T + np.eye(21)
-  _run_raw(module.program, tmp_path, [matrix], [actual := np.empty((21, 21)), status := np.ones(1, dtype=np.int32)])
-  assert not status[0]
-  np.testing.assert_allclose(actual, np.linalg.cholesky(matrix), rtol=1e-12, atol=1e-12)
+  expected = np.linalg.solve(np.linalg.cholesky(matrix), b)
+  for width in (1, 2, 4, 8) if lanes == "auto" else (lanes,):
+    (folder := tmp_path / str(width)).mkdir()
+    function, _ = _compile_module(module, folder, "gnu", defines=(f"-DSCALY_VECTOR_WIDTH={width}",) if lanes == "auto" else ())
+    actual = _evaluate(function, np.hstack([matrix, b]), 21 * 8)[: 21 * 8].reshape(21, 8)
+    np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=1e-12)
