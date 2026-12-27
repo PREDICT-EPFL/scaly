@@ -89,7 +89,7 @@ def _rule_tangent(callee: ConcreteFunction[Any, Any], output: int, seeds: dict[i
   rule = _forward_rule(callee)
   assert rule is not None and callee.rules is not None
   leading = callee._call(callee.inputs)[len(callee.outputs) :] if rule is callee.rules.tangent else callee.inputs
-  if rule is callee.rules.tangent and not callee.rules.forward_results:
+  if rule is callee.rules.tangent:
     leading = tuple(res if res.op == ExprOp.INPUT else arg for res, arg in zip(callee.rules.residuals, leading, strict=True))
   specs = [(values(value).ravel(), 0, 0) for value in leading]
   for k, inp in enumerate(callee.inputs):
