@@ -150,7 +150,7 @@ class _Spec:
     """The number of leaves."""
     return len(self.names)
 
-  def symbols(self, *, diff: bool | None = None) -> Any:
+  def symbols(self, *, diff: bool | None = None, trace: object | None = None) -> Any:
     """Create named input expressions with this spec's structure."""
     raise NotImplementedError
 
@@ -237,11 +237,11 @@ class _Leaf(_Spec):
     else:
       self.layouts = (sparse_layout(decl.pattern, "csc" if layout is None else layout),)
 
-  def symbols(self, *, diff: bool | None = None) -> Expr:
+  def symbols(self, *, diff: bool | None = None, trace: object | None = None) -> Expr:
     type_ = self.types[0]
     if diff is not None:
       type_ = replace(type_, diff=diff)
-    return Expr(ExprOp.INPUT, type=type_, name=self.names[0])
+    return Expr(ExprOp.INPUT, type=type_, name=self.names[0], attrs={"_trace": trace} if trace is not None else None)
 
   def relabel(self, prefix: str) -> _Leaf:
     return _Leaf(prefix + self.names[0], self.decls[0], layout=self.layouts[0] or self._layout_decls[0])
@@ -343,8 +343,8 @@ class _Tuple(_Spec):
       return tuple(tuple.__iter__(value)) if self.cls is not None else value
     raise ValueError(f"{what}: value does not have the declared structure of {self.names or self.parameter}")
 
-  def symbols(self, *, diff: bool | None = None) -> Any:
-    return record(self.cls, (part.symbols(diff=diff) for part in self.parts))
+  def symbols(self, *, diff: bool | None = None, trace: object | None = None) -> Any:
+    return record(self.cls, (part.symbols(diff=diff, trace=trace) for part in self.parts))
 
   def relabel(self, prefix: str) -> _Tuple:
     return self.with_parts(tuple(part.relabel(prefix) for part in self.parts))

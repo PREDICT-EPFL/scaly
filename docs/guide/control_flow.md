@@ -155,6 +155,46 @@ An integer selector can choose among more than two branches. Its value is
 clamped to the range of branch indices. The selector has no derivative. Derivatives follow the
 selected branch, and structural sparsity includes the dependencies of every branch.
 
+## Inline callables and automatic capture
+
+A decorated `@sc.function` (including `@sc.function(symbolic_only=True)` and `@sc.function(bare=True)`)
+is a standalone procedure and refuses expressions captured from an enclosing `@sc.function` or
+`@sc.problem`, even when a parameter shares the same name. Top-level functions keep untagged
+inputs, so a module-level `sc.sym` with the same name and type still matches a top-level parameter.
+
+When a loop body, loop condition or branch is specific to one call site, pass a plain Python
+function or lambda directly to `sc.scan`, `sc.while_loop` or `sc.cond`. Inline callables can use
+`sc.Expr` values from the enclosing function. Scaly passes them to the loop or branch as extra
+inputs:
+
+```python
+from typing import NamedTuple
+import numpy as np
+import scaly as sc
+
+class Barrier(NamedTuple):
+    mu: sc.Expr
+    go: sc.Expr
+
+@sc.function
+def lower_to(mu0: sc.Scalar64, floor: sc.Scalar64, rate: sc.Scalar64) -> sc.Scalar64:
+    def step(s: Barrier) -> Barrier:
+        nw = sc.maximum(rate * s.mu, floor)
+        return Barrier(nw, nw > floor)
+
+    final, _ = sc.while_loop(lambda s: s.go, step, Barrier(mu0, mu0 > floor), max_iter=30)
+    return final.mu
+
+print(lower_to(np.array(1.0), np.array(1e-3), np.array(0.2)))
+# 0.001
+```
+
+Only pre-existing outer expressions are captured. Expressions built inside an inline `cond` branch
+stay inside that branch and run only when it is selected. Expressions built inside an inline `scan`
+or `while_loop` body stay in the loop body graph (matching explicit `params=`), while lowering may
+still move pure loop-invariant calculations before the loop. Derivatives flow through captured
+expressions as through explicit parameters.
+
 ## Derivatives and trajectory storage
 
 Both loops support forward and reverse derivatives. They differentiate the calculation along the

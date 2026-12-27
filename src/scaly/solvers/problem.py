@@ -16,7 +16,19 @@ from ..function.api import gradient
 from ..function.concrete import ConcreteFunction
 from ..function.model import as_concrete
 from ..function.spec import _Leaf, _Spec, _Tuple, append_parameter, flat_spec
-from ..ir.expr import Expr, ExprLike, ExprOp, as_expr, check_prints_reach, concat, promote_dtype, recording_prints, substitute
+from ..ir.expr import (
+  Expr,
+  ExprLike,
+  ExprOp,
+  as_expr,
+  check_prints_reach,
+  concat,
+  pause_tracking_created,
+  promote_dtype,
+  recording_prints,
+  substitute,
+  trace_scope,
+)
 from ..ir.layout import SparseLayout
 from ..ir.types import SparsityPattern, TensorType
 from ..passes.expr import simplify_cse_fixpoint
@@ -431,33 +443,54 @@ def _declared_problem(fn: Callable[..., ProblemSpec[Any]], name: str, localns: M
 
 def _trace_problem(fn: Callable[..., ProblemSpec[Any]], vars: _Spec, params: _Spec | None, name: str | None) -> Problem[Any, Any]:
   problem_name = name or getattr(fn, "__name__", "problem")
-  symbolic_vars = vars.symbols(diff=True)
-  var_exprs = vars.flatten_symbolic(symbolic_vars, f"{problem_name} variables")
-  resolved_vars = vars.with_types(tuple(expr.type for expr in var_exprs))
+  with pause_tracking_created(), trace_scope() as trace_tag:
+    symbolic_vars = vars.symbols(diff=True, trace=trace_tag)
+    var_exprs = vars.flatten_symbolic(symbolic_vars, f"{problem_name} variables")
+    resolved_vars = vars.with_types(tuple(expr.type for expr in var_exprs))
 
-  if params is not None:
-    symbolic_params = params.symbols(diff=False)
-    param_exprs = params.flatten_symbolic(symbolic_params, f"{problem_name} parameters")
-    resolved_params = params.with_types(tuple(expr.type for expr in param_exprs))
+    if params is not None:
+      symbolic_params = params.symbols(diff=False, trace=trace_tag)
+      param_exprs = params.flatten_symbolic(symbolic_params, f"{problem_name} parameters")
+      resolved_params = params.with_types(tuple(expr.type for expr in param_exprs))
+      with recording_prints() as prints:
+        spec = _normalize_spec(fn(symbolic_vars, symbolic_params), vars)
+      check_prints_reach(prints, _spec_exprs(spec, vars), f"problem {problem_name!r}")
+      declared = {expr.id for expr in (*var_exprs, *param_exprs)}
+      undeclared = [expr.name or f"%{expr.id}" for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in declared]
+      if undeclared:
+        if trace_tag is not None:
+          raise ValueError(
+            f"problem {problem_name!r} captures undeclared symbolic inputs: {undeclared} from an enclosing scope; "
+            "pass them through the parameter argument"
+          )
+        raise ValueError(f"problem {problem_name!r} has undeclared symbolic inputs: {undeclared}")
+      if trace_tag is not None:
+        canonical_vars = vars.flatten_symbolic(vars.symbols(diff=True), f"{problem_name} variables")
+        canonical_params = params.flatten_symbolic(params.symbols(diff=False), f"{problem_name} parameters")
+        replacements = {
+          **dict(zip(var_exprs, canonical_vars, strict=True)),
+          **dict(zip(param_exprs, canonical_params, strict=True)),
+        }
+        spec = _substitute_spec(spec, vars, replacements)
+        var_exprs, param_exprs = canonical_vars, canonical_params
+      return Problem(problem_name, spec, resolved_vars, resolved_params, var_exprs, param_exprs)
+
     with recording_prints() as prints:
-      spec = _normalize_spec(fn(symbolic_vars, symbolic_params), vars)
+      spec = _normalize_spec(fn(symbolic_vars), vars)
     check_prints_reach(prints, _spec_exprs(spec, vars), f"problem {problem_name!r}")
-    declared = {expr.id for expr in (*var_exprs, *param_exprs)}
-    undeclared = [expr.name or f"%{expr.id}" for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in declared]
-    if undeclared:
-      raise ValueError(f"problem {problem_name!r} has undeclared symbolic inputs: {undeclared}")
-    return Problem(problem_name, spec, resolved_vars, resolved_params, var_exprs, param_exprs)
-
-  with recording_prints() as prints:
-    spec = _normalize_spec(fn(symbolic_vars), vars)
-  check_prints_reach(prints, _spec_exprs(spec, vars), f"problem {problem_name!r}")
-  free = tuple(expr for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in {var.id for var in var_exprs})
-  if any(expr.name is None for expr in free):
-    raise ValueError(f"problem {problem_name!r} has unnamed inferred parameters")
-  inferred_params = flat_spec(
-    cast(tuple[str, ...], tuple(expr.name for expr in free)),
-    tuple(TensorType(expr.shape, expr.type.dtype, diff=False) for expr in free),
-  )
-  param_exprs = inferred_params.flatten_symbolic(inferred_params.symbols(diff=False), f"{problem_name} parameters")
-  replacements = dict(zip(free, param_exprs, strict=True))
-  return Problem(problem_name, _substitute_spec(spec, vars, replacements), resolved_vars, inferred_params, var_exprs, param_exprs)
+    free = tuple(expr for expr in collect_free_inputs(_spec_exprs(spec, vars)) if expr.id not in {var.id for var in var_exprs})
+    if any(expr.name is None for expr in free):
+      raise ValueError(f"problem {problem_name!r} has unnamed inferred parameters")
+    if overlap := [expr.name for expr in free if expr.name in vars.names]:
+      raise ValueError(f"problem {problem_name!r} captures symbolic inputs matching variable names: {overlap}; declare a second parameter argument")
+    inferred_params = flat_spec(
+      cast(tuple[str, ...], tuple(expr.name for expr in free)),
+      tuple(TensorType(expr.shape, expr.type.dtype, diff=False) for expr in free),
+    )
+    param_exprs = inferred_params.flatten_symbolic(inferred_params.symbols(diff=False), f"{problem_name} parameters")
+    replacements = dict(zip(free, param_exprs, strict=True))
+    if trace_tag is not None:
+      canonical_vars = vars.flatten_symbolic(vars.symbols(diff=True), f"{problem_name} variables")
+      replacements.update(zip(var_exprs, canonical_vars, strict=True))
+      var_exprs = canonical_vars
+    return Problem(problem_name, _substitute_spec(spec, vars, replacements), resolved_vars, inferred_params, var_exprs, param_exprs)

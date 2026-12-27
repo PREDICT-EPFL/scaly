@@ -48,6 +48,13 @@ plain fixed or variable-length `tuple[...]`, and `typing.NamedTuple` records wit
 array signature. Named tuples preserve their class across calls, `sc.vmap`, `sc.scan`,
 `sc.while_loop`, `sc.cond`, and `sc.where`.
 
+Nested decorated `@sc.function` and `@sc.problem` bodies isolate their formal inputs from enclosing
+scopes. Nested `@sc.function` and two-argument `@sc.problem` bodies refuse captured outer
+expressions even when parameter names match, and one-argument `@sc.problem` bodies keep decision
+variables separate from enclosing inputs. Plain Python functions and lambdas passed directly to
+`sc.cond`, `sc.scan`, and `sc.while_loop` automatically capture pre-existing outer `sc.Expr` values
+they read.
+
 `scaly.linalg.solve_triangular` takes a sparse triangular matrix, such as the `L`
 of a sparse `ldl`, and `scaly.linalg.permutation` returns the ordering that a
 sparse `cholesky` or `ldl` applies, so that one sparse factorization serves
