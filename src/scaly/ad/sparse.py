@@ -13,7 +13,7 @@ from typing import Literal
 import numpy as np
 
 from ..function.sugar import _mapped_call
-from ..ir.expr import Expr, ExprOp, is_map, _index_values, concat, gather, pack, _scatter_zero, values as stored_values
+from ..ir.expr import Expr, ExprOp, is_map, _index_values, callees_of, concat, gather, pack, _scatter_zero, topo, values as stored_values
 from ..passes.expr import cse, simplify, simplify_cse_fixpoint
 from .derivatives import gradient, jacobian
 from .calls import _call_jvp_many_const_function, map_window
@@ -392,7 +392,7 @@ def sparse_hessian(expr: Expr, wrt: Expr, *, triangle: Triangle = "full") -> Exp
 
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration. ``triangle``
   selects the entries stored: ``"full"`` keeps the whole symmetric pattern, ``"lower"`` and
-  ``"upper"`` keep one triangle with the diagonal. All of them come from one star-colored JVP batch.
+  ``"upper"`` keep one triangle with the diagonal. Each comes from the same compressed JVP batch.
   """
   return _sparse_hessian(expr, wrt, triangle=triangle).leaf()
 
@@ -411,7 +411,8 @@ def _sparse_hessian(expr: Expr, wrt: Expr, *, triangle: Triangle = "full") -> _C
     entries = stored_indices(wrt.type)
     cols = tuple(map(int, entries[np.asarray(compact.cols, dtype=np.int64)]))
     relation = SparsityPattern((grad.size, wrt.size), compact.rows, cols)
-    result = _sparse_jacobian_colored(grad, wrt, relation, column_coloring(compact))
+    colors, recovery = _compact_hessian_coloring(expr, compact)
+    result = _sparse_jacobian_colored(grad, wrt, relation, colors, recovery)
     rows = entries[np.asarray(compact.rows, dtype=np.int64)]
     sparsity = SparsityPattern((wrt.size, wrt.size), tuple(map(int, rows)), cols)
     return replace(result, sparsity=sparsity).triangle(triangle)
@@ -420,3 +421,16 @@ def _sparse_hessian(expr: Expr, wrt: Expr, *, triangle: Triangle = "full") -> _C
   colors = star_coloring(sparsity)
   recovery = _star_recovery_indices(sparsity, colors)
   return _sparse_jacobian_colored(gradient_expr, wrt, sparsity, colors, recovery).triangle(triangle)
+
+
+def _compact_hessian_coloring(expr: Expr, pattern: SparsityPattern) -> tuple[tuple[int, ...], np.ndarray | None]:
+  if pattern.shape[0] >= 64 and pattern.nnz:
+    lengths = np.bincount(np.asarray(pattern.rows, dtype=np.int64))
+    width = lengths.max()
+    # A long row forces at least this many column colors. Star recovery is worthwhile when
+    # a few such rows dominate otherwise sparse work, and uses symmetry across the two orientations.
+    if width >= 64 and pattern.nnz <= 8 * np.count_nonzero(lengths) and not any(callees_of(node) for node in topo((expr,))):
+      colors = star_coloring(pattern)
+      if 4 * (max(colors) + 1) <= width:
+        return colors, _star_recovery_indices(pattern, colors)
+  return column_coloring(pattern), None
