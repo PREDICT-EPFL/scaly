@@ -146,10 +146,11 @@ include = ["benchmarks/**"]
 replace-imports-with-any = ["casadi.**"]
 
 [tool.pytest.ini_options]
-addopts = ["-m", "not slow"]
+addopts = ["-m", "not slow and not nightly"]
 testpaths = ["tests", "plugins"]
 norecursedirs = ["third_party", ".venv"]
 markers = [
-  "slow: excluded by default; include with -m=",
+  "slow: expanded coverage on Platforms and Nightly",
+  "nightly: exhaustive or randomized coverage on Nightly",
   "solver(name): needs a loadable vendored solver; skipped without it, selected by CI's solver job",
 ]

@@ -274,7 +274,8 @@ PROBLEMS = {
 
 
 def _cases(names):
-  return [name if name == "chain_mass_2_15" else pytest.param(name, marks=pytest.mark.slow) for name in names]
+  marks = {"chain_mass_2_15": (), "chain_mass_2_40": pytest.mark.nightly, "oscillating_masses_76": pytest.mark.nightly}
+  return [pytest.param(name, marks=marks.get(name, pytest.mark.slow)) for name in names]
 
 
 @pytest.mark.parametrize("backend", [piqp_scaly.SPARSE, SPARSE_MULTISTAGE], ids=lambda backend: backend.name)

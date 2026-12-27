@@ -68,7 +68,7 @@ def test_programs(test: Callable[[list[Program]], None], shard: int) -> None:
   _hunt(test, range(24 * shard, 24 * shard + 24), smooth=test is _derivatives)
 
 
-@pytest.mark.slow
+@pytest.mark.nightly
 @pytest.mark.parametrize("shard", range(4))
 @pytest.mark.parametrize("test", [_values, _addresses, _derivatives])
 def test_new_programs(test: Callable[[list[Program]], None], shard: int) -> None:

@@ -350,7 +350,9 @@ def _reference_outcomes(problem: Mapping[str, Any]) -> set[tuple[Any, int]]:
 
 
 @pytest.mark.solver("piqp")
-@pytest.mark.parametrize("name", [pytest.param(name, marks=() if name in FAST_PROBLEMS else pytest.mark.slow) for name in maros_meszaros.problems()])
+@pytest.mark.parametrize(
+  "name", [pytest.param(name, marks=() if name in FAST_PROBLEMS else pytest.mark.nightly) for name in maros_meszaros.problems()]
+)
 def test_maros_meszaros_follows_piqp(name):
   """Same status, iterations and objective, unless the problem is sensitive to rounding.
 

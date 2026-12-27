@@ -17,13 +17,13 @@ jobs:
   platforms:
     uses: ./.github/workflows/ci-platform.yml
     with:
-      include-slow: true
+      pytest-tier: platforms
 
   verify:
     uses: ./.github/workflows/ci-platform.yml
     with:
       suite: verify
-      include-slow: true
+      pytest-tier: platforms
       environments: '[{"platform":"linux-x86_64","runner":"ubuntu-latest"}]'
 
   # Generated C for Cortex-A53 runs under user-mode emulation, so this checks values, not speed.

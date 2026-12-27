@@ -13,9 +13,9 @@ inputs:
   suite:
     description: ci, smoke, verify, toolchain, python or benchmarks
     default: ci
-  include-slow:
-    description: Include tests marked slow
-    default: 'false'
+  pytest-tier:
+    description: default, platforms or nightly
+    default: default
   python:
     description: Python version, or the repository default
     default: ''
@@ -142,11 +142,15 @@ runs:
       if: inputs.suite != 'benchmarks' && inputs.suite != 'smoke'
       shell: bash
       env:
-        INCLUDE_SLOW: ${{ inputs.include-slow }}
+        PYTEST_TIER: ${{ inputs.pytest-tier }}
         SCALY_JIT_KEY: ${{ inputs.suite == 'verify' && 'verify' || '' }}
       run: |
-        flags=()
-        if [ "$INCLUDE_SLOW" = true ]; then flags+=(-m=); fi
+        case "$PYTEST_TIER" in
+          default) flags=() ;;
+          platforms) flags=(-m "not nightly") ;;
+          nightly) flags=(-m=) ;;
+          *) echo "Unknown pytest tier $PYTEST_TIER" >&2; exit 1 ;;
+        esac
         uv run pytest -n=auto --dist=worksteal --durations=25 "${flags[@]}"
 
     - name: Benchmark smoke
