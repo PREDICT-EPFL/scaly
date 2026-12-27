@@ -37,3 +37,5 @@ vectorizes the loop over their terms, transposes the operand and adds in order.
 - It writes every loop of one step out in place (`remove_trivial_loops` in `_Bufferize.run`), so the one-step case of `steps` in
   `bufferize.py` is no longer needed. Remove it, then check that the emitted C does not change.
 - It conflicts with this branch in `tests/passes/range/test_nest.py` only.
+- #709, #710, #712 and #713 are on main too: run `uv sync` (ty 1.5.0), then `uv run ty check --error-on-warning` (`ConcreteFunction` is
+  `[Parameters, Result]`, `Solver` is `[V, P]`), and refresh the node-ID baseline against main, checked with `uv run pytest --collect-only -q -m=`.
