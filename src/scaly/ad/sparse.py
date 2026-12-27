@@ -13,7 +13,7 @@ from typing import Literal
 import numpy as np
 
 from ..function.sugar import _mapped_call
-from ..ir.expr import Expr, ExprOp, is_map, _index_values, callees_of, concat, gather, pack, _scatter_zero, topo, values as stored_values
+from ..ir.expr import Expr, ExprOp, is_map, _index_values, concat, gather, pack, _scatter_zero, values as stored_values
 from ..passes.expr import cse, simplify, simplify_cse_fixpoint
 from .derivatives import gradient, jacobian
 from .calls import _call_jvp_many_const_function, map_window
@@ -92,13 +92,6 @@ class _Compact:
     return pack(values, pattern, shape=pattern.shape)
 
 
-def _changes_float_dtype(expr: Expr) -> bool:
-  if expr.op != ExprOp.CAST:
-    return False
-  source, target = expr.args[0].type.dtype, expr.type.dtype
-  return source.is_floating and target.is_floating and source != target
-
-
 def sparse_jacobian_reference(expr: Expr, wrt: Expr) -> Expr:
   """Reference sparse Jacobian path: build the dense Jacobian and keep its structural nonzeros.
 
@@ -117,10 +110,6 @@ def sparse_jacobian_colored(expr: Expr, wrt: Expr) -> Expr:
   ``wrt`` must be an independent input from ``sc.sym`` or a Function declaration.
   """
   return _colored(expr, wrt).leaf()
-
-
-def _can_reverse_jacobian(expr: Expr) -> bool:
-  return not any(callees_of(node) or node.op == ExprOp.MATMUL or _changes_float_dtype(node) for node in topo((expr,)))
 
 
 def _colored(expr: Expr, wrt: Expr) -> _Compact:
@@ -235,8 +224,6 @@ def _sparse_jacobian_structured(expr: Expr, wrt: Expr) -> _Compact | None:
   for piece, row_offset in pieces:
     if is_map(piece):
       sj = _sparse_jacobian_vmap(piece, wrt)
-    elif piece.op == ExprOp.RESHAPE and piece.args[0].shape == () and wrt.type.storage_size >= 8:
-      sj = _sparse_jacobian_scalar(piece.args[0], wrt)
     else:
       sj = _colored(piece, wrt)
     if sj.coloring_width is not None:
@@ -255,17 +242,6 @@ def _sparse_jacobian_structured(expr: Expr, wrt: Expr) -> _Compact | None:
   flat = [a for v in global_values for a in (v.args if v.op == ExprOp.CONCAT and v.attrs.get("axis", 0) == 0 else (v,))]
   values = flat[0] if len(flat) == 1 else concat(flat, axis=0)
   return _Compact(sparsity, simplify_cse_fixpoint(values), coloring_width)
-
-
-def _sparse_jacobian_scalar(expr: Expr, wrt: Expr) -> _Compact:
-  if not _can_reverse_jacobian(expr):
-    return _colored(expr, wrt)
-  sparsity = jacobian_sparsity(expr, wrt)
-  if not sparsity.nnz:
-    return _sparse_jacobian_colored(expr, wrt, sparsity, ())
-  cols = _stored_slots(wrt.type, np.asarray(sparsity.cols, dtype=np.int64))
-  values = gather(stored_values(gradient(expr, wrt)), cols)
-  return _Compact(sparsity, values, 0)
 
 
 def _split_axis0_pieces(expr: Expr) -> list[tuple[Expr, int]] | None:

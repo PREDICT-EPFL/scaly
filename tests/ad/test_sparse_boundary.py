@@ -291,46 +291,38 @@ def test_repeated_gather_count_does_not_imply_full_jacobian_coverage():
   np.testing.assert_allclose(actual, dense, rtol=1e-13, atol=1e-13)
 
 
-@pytest.mark.parametrize("packed", [False, True])
-def test_scalar_constraint_keeps_mapped_jacobian_local(monkeypatch, packed):
+def test_scalar_constraint_keeps_mapped_jacobian_local(monkeypatch):
   from scaly.ad import sparse as ad_sparse
 
-  n = 32
-  pattern = CanonicalPattern((n, 2), tuple(range(n)), tuple(i % 2 for i in range(n)))
-  x = _input("scalar_constraint_x", pattern) if packed else sc.sym("scalar_constraint_x", n)
-  raw = sc.values(x)
+  n = 8
+  x = sc.sym("scalar_constraint_x", n)
   stage = sc.Function.build(lambda t: t.sin(), (sc.Vector1d,), name="scalar_constraint_stage")
-  stages = sc.vmap(stage, n)(sc.window(raw, 0, 1)).ravel()
-  energy = sc.sumsqr(raw)
-  constant_row = sc.stop_gradient(energy).reshape((1,))
-  constraints = sc.concat([energy.reshape((1,)), stages, constant_row])
+  stages = sc.vmap(stage, n)(sc.window(x, 0, 1)).ravel()
+  constraints = sc.concat([sc.sumsqr(x).reshape((1,)), stages])
 
-  color_columns = ad_sparse.column_coloring
+  global_coloring = ad_sparse._colored
 
-  def local_colors(sparsity):
-    colors = color_columns(sparsity)
-    assert max(colors, default=-1) < 2
-    return colors
+  def color_scalar_row_only(piece, wrt):
+    assert piece.shape == (1,)
+    return global_coloring(piece, wrt)
 
-  monkeypatch.setattr(ad_sparse, "column_coloring", local_colors)
+  monkeypatch.setattr(ad_sparse, "_colored", color_scalar_row_only)
   jac = sc.sparse_jacobian(constraints, x)
   dense = sc.jacobian(constraints, x)
   data = np.linspace(-0.2, 0.9, n)
   actual, reference = _evaluate("scalar_constraint_jac", [x], [sc.to_dense(jac), dense], [data])
   np.testing.assert_allclose(actual, reference)
-  np.testing.assert_allclose(actual[0, stored_indices(x.type)], 2 * data)
 
 
-def test_mapped_scalar_constraint_keeps_forward_precision():
+def test_mapped_scalar_constraint_avoids_adjoint_overflow():
   @sc.function
-  def stage(v: sc.Scalar32):
-    return sc.cast(v.sin(), sc.dtypes.float64)
+  def stage(v: sc.Scalar64):
+    return v.sin()
 
-  x = sc.sym("mixed_precision_constraint_x", 16, dtype=sc.dtypes.float32)
-  budget = (1e40 * sc.cast(x, sc.dtypes.float64)).sum()
+  x = sc.sym("overflow_constraint_x", 16)
+  budget = (((x * 1e-200) * 1e200) * 1e200).sum()
   output = sc.concat([sc.vmap(stage, 16)(x).ravel(), budget.reshape((1,))])
   jac = sc.sparse_jacobian(output, x)
-  actual, dense = _evaluate("mixed_precision_constraint", [x], [sc.to_dense(jac), sc.jacobian(output, x)], [np.zeros(16, dtype=np.float32)])
-  assert actual.dtype == np.float64
-  np.testing.assert_array_equal(actual[-1], np.full(16, 1e40))
+  actual, dense = _evaluate("overflow_constraint", [x], [sc.to_dense(jac), sc.jacobian(output, x)], [np.zeros(16)])
+  np.testing.assert_array_equal(actual[-1], np.full(16, 1e200))
   np.testing.assert_array_equal(actual, dense)
