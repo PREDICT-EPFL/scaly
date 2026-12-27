@@ -78,6 +78,8 @@ plugins/scaly-sqp/tests/test_nlp_sqp.py::test_same_sqp_wrapper_accepts_casadi_co
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_bakes_csc_patterns_from_the_descriptor_sparsity
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_bound_complementarity_uses_the_slack_selected_by_multiplier_sign
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_continues_with_best_iterate_after_qp_max_iter
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_convexifies_a_hub_first_hessian_without_fill[dense]
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_convexifies_a_hub_first_hessian_without_fill[sparse]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_diagnostics_stats_fields
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_does_not_accept_unconverged_unconstrained_iterate
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_enforces_coupled_constraints_and_reports_box_multiplier
@@ -94,6 +96,8 @@ plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_maps_lower_and_full_hessian_pa
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_maps_lower_and_full_hessian_patterns_to_first_canonical_sources[lower-scrambled]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_max_iter_status
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_raises_a_negative_pivot_to_its_magnitude
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_recovers_from_negative_curvature_in_the_warm_start_hessian[False]
+plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_recovers_from_negative_curvature_in_the_warm_start_hessian[True]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_rejects_invalid_options[options0-line_search_beta]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_rejects_invalid_options[options1-regularization]
 plugins/scaly-sqp/tests/test_nlp_sqp.py::test_sqp_rejects_invalid_options[options2-max_iter]

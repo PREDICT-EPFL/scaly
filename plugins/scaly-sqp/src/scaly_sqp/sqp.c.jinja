@@ -6,8 +6,7 @@ with a modified sparse LDL^T: factorize, and whenever a pivot is not at
 least min_reg raise it to its own magnitude. Because only diagonal entries
 are touched, L*D*L^T equals the assembled P plus that diagonal, so the
 correction is an exact diagonal shift and `shift` is zero wherever the
-assembled matrix is already positive definite. The whole pass costs
-O(nnz(L)) instead of a dense O(n^3) probe. #}
+assembled matrix is already positive definite with pivots above min_reg. #}
 {% macro convexify() %}
 for (int k = 0; k < {{ nnz_p }}; ++k) { int src = P_src[k]; P_x[k] = src >= 0 ? hess_buf[src] : 0.0; }
 {% if nh %}
@@ -18,9 +17,15 @@ shift = 0.0;
 for (int i = 0; i < {{ n }}; ++i) { ldl_flag[i] = -1; ldl_y[i] = 0.0; }
 for (int k = 0; k < {{ n }}; ++k) {
   int top = {{ n }}; ldl_flag[k] = k; ldl_nz[k] = 0;
+{% if ldl_ordered %}
+  for (int p = ldl_a_p[k]; p < ldl_a_p[k + 1]; ++p) {
+    int i = ldl_a_i[p];
+    ldl_y[i] += P_x[ldl_a_src[p]];
+{% else %}
   for (int p = P_p[k]; p < P_p[k + 1]; ++p) {
     int i = (int)P_i[p]; if (i > k) continue;
     ldl_y[i] += P_x[p];
+{% endif %}
     int len = 0;
     for (; ldl_flag[i] != k; i = ldl_parent[i]) { ldl_pattern[len++] = i; ldl_flag[i] = k; }
     while (len > 0) ldl_pattern[--top] = ldl_pattern[--len];
@@ -36,7 +41,7 @@ for (int k = 0; k < {{ n }}; ++k) {
    by a near-zero pivot drives subsequent pivots negative and the shift
    runs away (9.4e19 -> 2.0e46 -> 4.8e89 on canonical race). #}
   double target = fabs(dk); if (target < min_reg) target = min_reg;
-  if (target > dk) { double e = target - dk; P_x[P_diag[k]] += e; if (e > shift) shift = e; dk = target; }
+  if (target > dk) { double e = target - dk; P_x[{{ 'ldl_diag' if ldl_ordered else 'P_diag' }}[k]] += e; if (e > shift) shift = e; dk = target; }
   ldl_d[k] = dk;
 }
 {%- endmacro %}
@@ -84,7 +89,9 @@ static void {{ raw_symbol }}({{ signature }}) {
 {# Oracle values use their sparsity's COO order; fills use source-index tables. #}
 {{ int_table('const int', 'jac_rows', jrows) }}
 {{ int_table('const int', 'jac_cols', jcols) }}
+{% if qp_mode == 'sparse' or not ldl_ordered %}
 {{ int_table('piqp_int', 'P_p', p_ptr) }}
+{% endif %}
 {{ int_table('piqp_int', 'P_i', p_rows) }}
 {% if qp_mode == 'dense' %}
 {{ int_table('const int', 'P_j', p_cols) }}
@@ -95,6 +102,13 @@ static void {{ raw_symbol }}({{ signature }}) {
 {# Symbolic LDL^T of the P pattern for the modified factorization. #}
 {{ int_table('const int', 'ldl_parent', ldl_parent) }}
 {{ int_table('const int', 'ldl_p', ldl_ptr) }}
+{% if ldl_ordered %}
+{% set ptr, rows, src, diag = ldl_ordered %}
+{{ int_table('const int', 'ldl_a_p', ptr) }}
+{{ int_table('const int', 'ldl_a_i', rows) }}
+{{ int_table('const int', 'ldl_a_src', src) }}
+{{ int_table('const int', 'ldl_diag', diag) }}
+{% endif %}
 {% if nh %}
 {{ int_table('const int', 'normal_slot', normal_slot) }}
 {{ int_table('const int', 'normal_a', normal_a) }}

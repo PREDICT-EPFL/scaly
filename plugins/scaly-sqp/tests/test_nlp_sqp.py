@@ -140,6 +140,49 @@ def _c_table(source: str, name: str) -> list[int]:
   return [int(value) for value in match.group(1).split(",")]
 
 
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("qp", ["sparse", "dense"])
+def test_sqp_convexifies_a_hub_first_hessian_without_fill(qp: str) -> None:
+  weights = np.linspace(0.1, 0.6, 6)
+  n = len(weights) + 1
+  x = sc.sym("x", n)
+  solver = build_nlp(
+    x=x,
+    f=0.5 * (sc.sumsqr(x[1:]) - x[0] ** 2) + x[0] * sc.dot(sc.const(weights), x[1:]),
+    x_lb=np.r_[-1.0, np.full(n - 1, -np.inf)],
+    x_ub=np.r_[1.0, np.full(n - 1, np.inf)],
+    solver="sqp",
+    options={"qp": qp, "tol": 1e-8, "qp_tol": 1e-9},
+  )
+  # Eliminating the hub first makes the factor dense. Eliminating the leaves keeps only the original edges.
+  assert _c_table(render_c_source(solver.function), "ldl_p")[-1] == len(weights)
+  out = solve_nlp(solver, np.r_[0.3, np.zeros(n - 1)], np.zeros(0), np.zeros(0), np.zeros(n))
+  assert solver.stats().status == sc.ScalySolveStatus.OK
+  assert abs(out["x"][0]) == pytest.approx(1.0, abs=1e-7)
+  np.testing.assert_allclose(out["x"][1:], -out["x"][0] * weights, atol=1e-7)
+
+
+@pytest.mark.solver("sqp")
+@pytest.mark.parametrize("tangential", [False, True])
+def test_sqp_recovers_from_negative_curvature_in_the_warm_start_hessian(tangential: bool) -> None:
+  target = np.array([0.1, 0.0, 0.3, -0.6, 0.2, -0.1, 0.3, 0.0])
+  x = sc.sym("x", len(target))
+  d = x - sc.const(target)
+  solver = build_nlp(
+    x=x,
+    f=0.5 * sc.sumsqr(d) + 0.1 * d[0] * d[1:].sum(),
+    h_eq=sc.stack([x[-1] + 0.5 * x[1 if tangential else -1] ** 2]),
+    solver="sqp",
+    options={"tol": 1e-8, "qp_tol": 1e-9},
+  )
+  out = solve_nlp(solver, np.zeros_like(target), np.array([-3.0]), np.zeros(0), np.zeros_like(target))
+  stats = solver.stats()
+  assert stats.status == sc.ScalySolveStatus.OK
+  assert stats.n_eval_h == stats.iter + int(tangential)
+  np.testing.assert_allclose(out["x"], target, atol=1e-6)
+  np.testing.assert_allclose(out["h_eq"], 0.0, atol=1e-8)
+
+
 def _coupled_problem(name: str, *, solver: str = "sqp", **options) -> sc.Solver:
   """Scrambled Jacobian/Hessian patterns: the objective couples (0,3) and (1,2),
   the constraints touch non-adjacent variables, so a wrong COO-to-CSC

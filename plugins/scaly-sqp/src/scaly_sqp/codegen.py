@@ -87,7 +87,19 @@ def render_wrapper(fun: ConcreteFunction, ctx: SolverWrapperCtx) -> list[str]:
   a_ptr, a_rows, _, a_src = _csc([(r, c, k) for k, (r, c) in enumerate(zip(jrows, jcols, strict=True)) if r < nh], n)
   g_ptr, g_rows, _, g_src = _csc([(r - nh, c, k) for k, (r, c) in enumerate(zip(jrows, jcols, strict=True)) if r >= nh], n)
   nnz_j, nnz_h, nnz_p = len(jrows), len(hrows), len(p_rows)
-  analysis = symbolic.ldl(CanonicalPattern((n, n), tuple(p_rows), tuple(p_cols)), "natural")
+  pattern = CanonicalPattern((n, n), tuple(p_rows), tuple(p_cols))
+  analysis = symbolic.ldl(pattern, "natural")
+  ldl_ordered = None
+  # Reordering adds an indexed read per input entry. Keep the natural order for small savings.
+  if analysis.nnz_l - (nnz_p - n) >= nnz_p:
+    ordered = symbolic.ldl(pattern, "amd")
+    if analysis.nnz_l - ordered.nnz_l >= nnz_p:
+      iperm = ordered.iperm
+      ptr, rows, _, src = _csc(
+        [(min(iperm[r], iperm[c]), max(iperm[r], iperm[c]), k) for k, (r, c) in enumerate(zip(p_rows, p_cols, strict=True))], n
+      )
+      ldl_ordered = ptr, rows, src, [p_diag[i] for i in ordered.perm]
+      analysis = ordered
   ldl_parent, ldl_ptr, nnz_l = list(analysis.parent), list(analysis.l_ptr), analysis.nnz_l
   normal_slot = [p_slot[(r, c)] for r, c, _, _ in normal_terms]
   normal_a = [ka for _, _, ka, _ in normal_terms]
@@ -143,6 +155,7 @@ def render_wrapper(fun: ConcreteFunction, ctx: SolverWrapperCtx) -> list[str]:
     g_src=g_src,
     ldl_parent=ldl_parent,
     ldl_ptr=ldl_ptr,
+    ldl_ordered=ldl_ordered,
     normal_slot=normal_slot,
     normal_a=normal_a,
     normal_b=normal_b,

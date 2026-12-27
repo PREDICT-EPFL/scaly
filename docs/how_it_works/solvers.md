@@ -241,12 +241,14 @@ are equalities, the pattern of \(A^\top A\), where \(A=\nabla h(x_k)\).
 1. Assemble \(B=\nabla^2_{xx}\mathcal{L}+\nu A^\top A+\delta I\), where
    \(\delta\) is the `regularization` option and \(\nu=0\) at first. The
    \(\delta I\) term is always added.
-2. Factorize \(B=LDL^\top\) with a sparse factorization whose symbolic
-   analysis is also done at code generation[^ldl]. Whenever a pivot \(d_k\)
-   falls below \(\delta\), raise it to \(\max(|d_k|,\delta)\) and add the same
-   amount to \(B_{kk}\). Only the diagonal changes, so the factorization is
-   exactly that of \(B+E\) for a diagonal \(E\), in the spirit of modified
-   Cholesky methods[^nw].
+2. Factorize \(B\) into \(LDL^\top\) in the order chosen at code generation.
+   Use approximate minimum degree ordering when it removes at least one factor
+   entry for every entry read from the upper triangle of \(B\)[^ldl].
+   Whenever a pivot \(d_k\) falls below \(\delta\), raise it to
+   \(\max(|d_k|,\delta)\) and add the same amount to the corresponding
+   diagonal of \(B\) in the original variable order. This factorizes \(B+E\)
+   for a diagonal \(E\) that depends on the pivot order, in the spirit of
+   modified Cholesky methods[^nw].
 3. With equalities, if \(E\neq 0\), start again from step 1 with
    \(\nu=1,10,100,\dots\), up to ten attempts in all. Adding \(\nu A^\top A\)
    leaves the curvature along the linearized constraints unchanged and makes
