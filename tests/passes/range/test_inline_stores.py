@@ -166,6 +166,7 @@ def test_a_guarded_read_still_clamps_an_untrusted_position() -> None:
   np.testing.assert_array_equal(evaluate(rewritten.args[2], {output: np.arange(4)}), [-7.0, 0.5, 2.5, -7.0])
 
 
+@pytest.mark.usefixtures("isolated_cache")
 def test_constant_reads_of_a_concatenation_skip_inactive_pieces(monkeypatch: pytest.MonkeyPatch) -> None:
   size = 40
   visits = 0
