@@ -13,7 +13,7 @@ from typing import Literal
 import numpy as np
 
 from ..function.sugar import _mapped_call
-from ..ir.expr import Expr, ExprOp, is_map, _index_values, concat, gather, pack, _scatter_zero, values as stored_values
+from ..ir.expr import Expr, ExprOp, is_map, _index_values, callees_of, concat, gather, pack, _scatter_zero, topo, values as stored_values
 from ..passes.expr import cse, simplify, simplify_cse_fixpoint
 from .derivatives import gradient, jacobian
 from .calls import _call_jvp_many_const_function, map_window
@@ -224,6 +224,8 @@ def _sparse_jacobian_structured(expr: Expr, wrt: Expr) -> _Compact | None:
   for piece, row_offset in pieces:
     if is_map(piece):
       sj = _sparse_jacobian_vmap(piece, wrt)
+    elif piece.op == ExprOp.RESHAPE and piece.args[0].shape == () and wrt.type.storage_size >= 8:
+      sj = _sparse_jacobian_scalar(piece.args[0], wrt)
     else:
       sj = _colored(piece, wrt)
     if sj.coloring_width is not None:
@@ -244,6 +246,18 @@ def _sparse_jacobian_structured(expr: Expr, wrt: Expr) -> _Compact | None:
   return _Compact(sparsity, simplify_cse_fixpoint(values), coloring_width)
 
 
+def _sparse_jacobian_scalar(expr: Expr, wrt: Expr) -> _Compact:
+  # Keep the forward path for custom rules, trajectory limits, and products that drop reverse activity masks.
+  if any(callees_of(node) or node.op == ExprOp.MATMUL for node in topo((expr,))):
+    return _colored(expr, wrt)
+  sparsity = jacobian_sparsity(expr, wrt)
+  if not sparsity.nnz:
+    return _sparse_jacobian_colored(expr, wrt, sparsity, ())
+  cols = _stored_slots(wrt.type, np.asarray(sparsity.cols, dtype=np.int64))
+  values = gather(stored_values(gradient(expr, wrt)), cols)
+  return _Compact(sparsity, values, 0)
+
+
 def _split_axis0_pieces(expr: Expr) -> list[tuple[Expr, int]] | None:
   """Split ``expr`` into a list of ``(piece, row_offset)`` along axis 0.
 
@@ -251,7 +265,7 @@ def _split_axis0_pieces(expr: Expr) -> list[tuple[Expr, int]] | None:
   Split their rank-1 producers and axis-0 concatenations; return ``None`` for other layouts.
   """
 
-  while expr.op == ExprOp.RESHAPE:
+  while expr.op == ExprOp.RESHAPE and expr.args[0].shape:
     expr = expr.args[0]
   if len(expr.shape) != 1:
     return None
